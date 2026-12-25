@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
+#include <memory>
+#include <mutex>
 
 namespace amr {
 template <int Stride>
@@ -21,10 +24,14 @@ constexpr uint32_t kHeader = 160;
 constexpr uint32_t kTerrainVersion = 4;
 constexpr const char* kTerrainAlgorithm = "level-collision-3-terrain-1";
 // The levels of Mirror's Edge also carry the solids that the PC checks a box against: SolidCounts and its arrays.
-// Version 6 adds the materials: MeshMaterials and the three fields that point at them. Version 5 had the solids only.
-constexpr uint32_t kSolidsVersion = 6;
-constexpr const char* kSolidsAlgorithm = "level-collision-6";
-constexpr const char* kSolidsTerrainAlgorithm = "level-collision-6-terrain-1";
+// Version 6 added the materials: MeshMaterials and the three fields that point at them. Version 5 had the solids only.
+// Version 7 keeps the arrays of a mesh together: vertices, nodes, triangles, up to 4 bytes. A mesh of kSharedBytes or more
+// lies behind the front of the file, so that a loader can compare it with one that another level brought.
+constexpr uint32_t kSolidsVersion = 7;
+constexpr const char* kSolidsAlgorithm = "level-collision-7";
+constexpr const char* kSolidsTerrainAlgorithm = "level-collision-7-terrain-1";
+constexpr uint32_t kSharedBytes = 4096;
+inline bool old_solids(uint32_t version) { return version == 5 || version == 6; }
 inline bool valid_version(unsigned format, uint32_t version) {
     return version == format || (format == 3 && (version == kTerrainVersion || version == kSolidsVersion));
 }
@@ -50,6 +57,22 @@ struct Triangle { uint16_t vertex[3], ordinal; uint8_t source, section; };
 struct Mesh {
     uint8_t hash[16];
     uint32_t vertex, vertices, triangle, triangles, node, nodes;
+};
+// Behind the key of version 7. The checksum of the header covers the front only, each shared mesh has its own (kSums).
+struct Front { uint32_t bytes, shared; };
+inline size_t mesh_bytes(const Mesh& mesh) {
+    return (size_t(mesh.vertices) * sizeof(Vec3) + size_t(mesh.nodes) * sizeof(Node) +
+            size_t(mesh.triangles) * sizeof(Triangle) + 3) & ~size_t(3);
+}
+// The arrays of one mesh, wherever they are.
+struct Part {
+    const Vec3* vertices = nullptr;
+    const Node* nodes = nullptr;
+    const Triangle* triangles = nullptr;
+    Part() = default;
+    Part(const uint8_t* bytes, const Mesh& mesh)
+        : vertices(reinterpret_cast<const Vec3*>(bytes)), nodes(reinterpret_cast<const Node*>(vertices + mesh.vertices)),
+          triangles(reinterpret_cast<const Triangle*>(nodes + mesh.nodes)) {}
 };
 struct Instance {
     Box box;
@@ -307,11 +330,22 @@ struct ProjectionCache {
     const Face& project(const Instance& in, const Triangle& tri, const Vec3* positions, bool reverse);
 };
 
+// The arrays of one mesh in their own block. Never written after the loader checked them.
+struct SharedMesh {
+    Mesh mesh;           // the hash and the three counts name it, its places are those of the first file
+    uint64_t sum = 0;    // CacheHash of the bytes
+    uint32_t sources = 0, leaves = 0;  // what the check of the arrays found
+    size_t size = 0;
+    std::unique_ptr<uint8_t[]> bytes;
+    bool named_like(const Mesh& other, uint64_t other_sum, size_t other_size) const {
+        return sum == other_sum && size == other_size && !std::memcmp(mesh.hash, other.hash, sizeof mesh.hash) &&
+               mesh.vertices == other.vertices && mesh.nodes == other.nodes && mesh.triangles == other.triangles;
+    }
+};
+
 struct View {
     const Mesh* meshes = nullptr;
-    const Vec3* vertices = nullptr;
-    const Triangle* triangles = nullptr;
-    const Node* nodes = nullptr;
+    const Part* parts = nullptr;  // one for each mesh
     const Instance* instances = nullptr;
     const Node* tlas = nullptr;
     const uint32_t* order = nullptr;
@@ -334,6 +368,23 @@ struct View {
     uint32_t bsp_group = kNoGroup;  // of the triangles of the level BSP
 };
 } // namespace alc3
+
+// The meshes that the resident levels of one collision world hold. It owns none of them: a level holds a counted
+// reference to each, and the last one frees the block. Loaders and the game thread may use the same list.
+class CollisionMeshList {
+public:
+    // A mesh of the same name with an owner, or null. The caller becomes an owner in the same step.
+    // `after` goes on behind an earlier answer that had other bytes.
+    std::shared_ptr<const alc3::SharedMesh> find(const alc3::Mesh& mesh, uint64_t sum, size_t size, size_t& after);
+    void add(const std::shared_ptr<const alc3::SharedMesh>& mesh);
+    size_t alive() const;
+private:
+    mutable std::mutex lock_;
+    std::vector<std::weak_ptr<const alc3::SharedMesh>> known_;
+    std::vector<uint64_t> sums_;  // of known_
+};
+// Each level keeps its own copy: ME_OWN_MESHES=1 on the host, own_meshes.flag on the console.
+extern bool own_meshes;
 
 class Package;
 bool package_has_terrain(const Package&);

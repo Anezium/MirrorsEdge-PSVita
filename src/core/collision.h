@@ -55,7 +55,8 @@ extern bool batch_groups_slow;
 class Linker;
 struct PcHullSpace;
 struct OctreeThing;
-namespace alc3 { struct Cook; struct View; struct Instance; struct ProjectionCache; struct WindowClip; struct MeshMaterials; }
+namespace alc3 { struct Cook; struct View; struct Instance; struct ProjectionCache; struct WindowClip; struct MeshMaterials; struct Part; struct SharedMesh; }
+class CollisionMeshList;
 using CollisionActorFilter = std::function<bool(const Object*)>;
 
 enum class CollisionSource : uint8_t {
@@ -282,7 +283,8 @@ public:
                            const std::vector<std::string>& sources, std::string* error) const;
     bool load_level_cooked(const std::string& path, Linker& lk,
                            const std::vector<uint8_t>& key,
-                           const std::vector<std::string>& sources, std::string* error, unsigned format = 1);
+                           const std::vector<std::string>& sources, std::string* error, unsigned format = 1,
+                           CollisionMeshList* known = nullptr);
     // Loader-owned read/validation. No Linker, names, properties or world access.
     struct LevelPrepareCost {
         uint64_t read_allocate_us=0, integrity_us=0, validate_us=0;
@@ -290,7 +292,8 @@ public:
     };
     bool prepare_level_cooked(const std::string& path, const std::vector<uint8_t>& key,
                               std::string* error, LevelPrepareCost* cost = nullptr,
-                              std::unique_ptr<uint8_t[]> image = {}, size_t image_bytes = 0, size_t image_capacity = 0, unsigned format = 1);
+                              std::unique_ptr<uint8_t[]> image = {}, size_t image_bytes = 0, size_t image_capacity = 0, unsigned format = 1,
+                              CollisionMeshList* known = nullptr, std::vector<uint8_t>* found_key = nullptr);
     // Game-owner relocation after private validation; geometry stays unpublished.
     struct BindCursor {
         std::vector<const Package*> packages;
@@ -309,6 +312,7 @@ public:
     };
     void marked_geometry(uint8_t (*marks)(const Object*), std::vector<MarkedGeometry>& out) const;
     bool line_near(const MarkedGeometry& at, const Vec3& start, const Vec3& end) const;
+    const std::vector<std::shared_ptr<const alc3::SharedMesh>>& shared_meshes() const { return shared_meshes_; }
     const void* resident_block() const { return level_block_.get(); }
     bool same_triangles(const CollisionGeometry& other, std::string* error) const;
 
@@ -499,8 +503,11 @@ private:
     std::vector<uint8_t> level_image_header(const char* magic, uint32_t version,
                                              const std::vector<uint8_t>& key) const;
     bool write_level_image(std::vector<uint8_t>& image, const std::string& path, Linker& lk,
-                           const std::vector<std::string>& sources, std::string* error) const;
-    bool prepare_instanced_arrays(std::string* error);
+                           const std::vector<std::string>& sources, std::string* error,
+                           const std::vector<uint8_t>* shared = nullptr) const;
+    // Hands over the next bytes of the image that is being read.
+    using ImageRead = std::function<bool(void*, size_t)>;
+    bool prepare_instanced_arrays(std::string* error, const ImageRead& read, size_t shared_bytes, CollisionMeshList* known);
     bool bind_instanced_movers(uint32_t& index, uint64_t deadline);
     const InstancedMover* instanced_mover(uint32_t index) const;
     const alc3::Instance& live_instance(const InstancedMover& mover) const;
@@ -527,6 +534,8 @@ private:
     bool instanced_triangle(size_t index, Vec3 out[3], uint32_t* group = nullptr) const;
     size_t level_relocations_ = 0;
     std::unique_ptr<alc3::View> instanced_;
+    std::vector<alc3::Part> mesh_parts_;
+    std::vector<std::shared_ptr<const alc3::SharedMesh>> shared_meshes_;  // this level is one of their owners
     void clear_sweep_cache();
     struct SweepCache;
     mutable std::unique_ptr<SweepCache> sweep_cache_;

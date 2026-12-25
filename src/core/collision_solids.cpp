@@ -70,7 +70,7 @@ bool prepare_solids(View& view, size_t& at, size_t end, const uint8_t* image, ui
     std::vector<uint8_t> most(meshes);
     for (uint32_t m = 0; m < meshes; ++m)
         for (uint32_t i = 0; i < view.meshes[m].triangles; ++i)
-            most[m] = std::max(most[m], view.triangles[view.meshes[m].triangle + i].section);
+            most[m] = std::max(most[m], view.parts[m].triangles[i].section);
     for (uint32_t i = 0; i < view.instance_count; ++i) {
         const auto& in = view.instances[i];
         if (in.materials == kNoGroup) {
@@ -126,7 +126,7 @@ bool prepare_solids(View& view, size_t& at, size_t end, const uint8_t* image, ui
                 return fail("hull");
             for (uint32_t i = 0; i < hull.triangles; ++i) {
                 const uint32_t t = view.hull_triangles[triangles + i];
-                if (t >= view.meshes[m].triangles || view.triangles[view.meshes[m].triangle + t].source != hull.source)
+                if (t >= view.meshes[m].triangles || view.parts[m].triangles[t].source != hull.source)
                     return fail("triangle of a hull");
             }
             vectors += count;

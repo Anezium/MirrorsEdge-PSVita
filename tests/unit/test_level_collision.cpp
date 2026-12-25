@@ -12,12 +12,15 @@
 #include "core/scenario.h"
 #include "collision_revision.h"
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem>
 #include <fstream>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 using namespace amr;
 namespace {
@@ -30,7 +33,8 @@ struct File {
 };
 std::vector<uint8_t> key{1,2,3,4,5,6,7,8};
 void geometry(CollisionGeometry& g){for(int i=0;i<30;++i)g.add_box({float(i*10),0,0},{2,3,4});g.finalize();}
-void rehash(std::vector<uint8_t>& b){CacheHash h;h.update(b.data(),128);h.update(b.data()+136,b.size()-136);uint64_t n=h.digest();std::memcpy(b.data()+128,&n,8);}
+void rehash(std::vector<uint8_t>& b){size_t n0=b.size();if(b[3]=='3'&&b[4]>=7){uint32_t nk,front;std::memcpy(&nk,b.data()+12,4);std::memcpy(&front,b.data()+160+nk,4);n0=front;}
+ CacheHash h;h.update(b.data(),128);h.update(b.data()+136,n0-136);uint64_t n=h.digest();std::memcpy(b.data()+128,&n,8);}
 }
 // Header-inline collision math instantiated in this test target must round
 // like amr_core: one rounding per multiply and add, no fused multiply-add.
@@ -827,8 +831,10 @@ TEST(alc3_window_overflow_preserves_other_meshes) {
     alc3::Mesh mesh{};
     alc3::View view{};
     view.meshes = &mesh;
-    view.vertices = positions;
-    view.triangles = &tri;
+    alc3::Part part;
+    part.vertices = positions;
+    part.triangles = &tri;
+    view.parts = &part;
     std::vector<alc3::Node> nodes;
     auto tree = [&](auto&& self, unsigned count) -> void {
         const auto i = nodes.size();
@@ -842,7 +848,7 @@ TEST(alc3_window_overflow_preserves_other_meshes) {
     auto build = [&](int slot, unsigned count) {
         nodes.clear();
         tree(tree,count);
-        view.nodes = nodes.data();
+        part.nodes = nodes.data();
         clip.build(clip.slots[slot],view,in);
     };
     build(1,64);
@@ -2141,9 +2147,16 @@ struct SolidLevel {
 
 size_t solids_offset(const std::vector<uint8_t>& image) {
     const auto word = [&](size_t offset) { uint32_t v; std::memcpy(&v, image.data() + offset, 4); return size_t(v); };
-    const size_t at = alc3::kHeader + word(12) + word(136) * sizeof(alc3::Mesh) + word(16) * sizeof(Vec3) + word(28) * sizeof(alc3::Node) +
-                      word(148) * (sizeof(alc3::Instance) + 4) + word(140) * sizeof(alc3::Triangle) + word(20) * 3;
-    return (at + 3) & ~size_t(3);
+    const size_t meshes = alc3::kHeader + word(12) + sizeof(alc3::Front);
+    size_t at = meshes + word(136) * sizeof(alc3::Mesh) + word(meshes - 4) * 8 + word(148) * (sizeof(alc3::Instance) + 4) +
+                word(152) * sizeof(alc3::Node) + word(20) * 3;
+    at = (at + 3) & ~size_t(3);
+    for (size_t m = 0; m < word(136); ++m) {
+        alc3::Mesh mesh;
+        std::memcpy(&mesh, image.data() + meshes + m * sizeof mesh, sizeof mesh);
+        if (alc3::mesh_bytes(mesh) < alc3::kSharedBytes) at += alc3::mesh_bytes(mesh);
+    }
+    return at;
 }
 }
 
@@ -2167,11 +2180,14 @@ TEST(alc3_solids_section_keeps_the_tree_and_the_hulls) {
     std::copy(image.begin(), image.end(), copy);
     const auto word = [&](size_t offset) { uint32_t v; std::memcpy(&v, copy + offset, 4); return size_t(v); };
     alc3::View view;
-    view.meshes = reinterpret_cast<const alc3::Mesh*>(copy + alc3::kHeader + word(12));
-    const size_t vertices = alc3::kHeader + word(12) + word(136) * sizeof(alc3::Mesh);
-    view.vertices = reinterpret_cast<const Vec3*>(copy + vertices);
-    view.triangles = reinterpret_cast<const alc3::Triangle*>(copy + vertices + word(16) * sizeof(Vec3) + word(28) * sizeof(alc3::Node) +
-                                                             word(148) * (sizeof(alc3::Instance) + 4));
+    view.meshes = reinterpret_cast<const alc3::Mesh*>(copy + alc3::kHeader + word(12) + sizeof(alc3::Front));
+    std::vector<alc3::Part> parts;
+    size_t behind = at;
+    for (size_t m = word(136); m--;) {  // this level has small meshes only, right before the solids
+        behind -= alc3::mesh_bytes(view.meshes[m]);
+        parts.insert(parts.begin(), alc3::Part(copy + behind, view.meshes[m]));
+    }
+    view.parts = parts.data();
     size_t next = at;
     bool terrain = true;
     CHECK(alc3::prepare_solids(view, next, image.size() - word(24) * 20, copy, uint32_t(word(20)), &terrain, &error));
@@ -2190,11 +2206,10 @@ TEST(alc3_solids_section_keeps_the_tree_and_the_hulls) {
         CHECK(!std::memcmp(view.hull_vectors + hull.vectors, want.points.data(), 8 * sizeof(Vec3)));
         CHECK(!std::memcmp(view.hull_vectors + hull.vectors + 8, want.faces.data(), 3 * sizeof(Vec3)));
         CHECK(!std::memcmp(view.hull_vectors + hull.vectors + 11, want.edges.data(), 3 * sizeof(Vec3)));
-        const auto& mesh = view.meshes[m];
         for (uint32_t i = 0; i < hull.triangles; ++i) {
-            const auto& t = view.triangles[mesh.triangle + view.hull_triangles[hull.triangle + i]];
+            const auto& t = parts[m].triangles[view.hull_triangles[hull.triangle + i]];
             for (int c = 0; c < 3; ++c)
-                CHECK(!std::memcmp(&view.vertices[mesh.vertex + t.vertex[c]], &level.cook.meshes[0][i].p[c], sizeof(Vec3)));
+                CHECK(!std::memcmp(&parts[m].vertices[t.vertex[c]], &level.cook.meshes[0][i].p[c], sizeof(Vec3)));
         }
     }
     CHECK_EQ(sets, 1u);
@@ -2396,18 +2411,18 @@ TEST(alc3_cook_of_another_version_stops_with_a_clear_line) {
     CHECK_EQ(unsigned(file.read()[4]), 3u);
     CHECK(loaded.load_level_cooked(file.path, linker, key, {}, &error, 3));
     CHECK(!loaded.load_level_cooked(file.path, linker, solids_key(), {}, &error, 3));
-    CHECK(error == "ALC3: this collision was cooked as version 3, this program needs version 6: cook the chapter again");
+    CHECK(error == "ALC3: this collision was cooked as version 3, this program needs version 7: cook the chapter again");
     CHECK(!loaded.resident_block());
     CHECK(level.flat.save_level_instanced(file.path, linker, solids_key(), {}, &error, &level.cook));
     CHECK(!loaded.load_level_cooked(file.path, linker, key, {}, &error, 3));
-    CHECK(error == "ALC3: this collision was cooked as version 6, this program needs version 3: cook the chapter again");
+    CHECK(error == "ALC3: this collision was cooked as version 7, this program needs version 3: cook the chapter again");
     // The solids of version 5 had no materials.
     auto old = file.read();
     old[4] = 5;
     rehash(old);
     file.write(old);
     CHECK(!loaded.load_level_cooked(file.path, linker, solids_key(), {}, &error, 3));
-    CHECK(error == "ALC3: this collision was cooked as version 5, this program needs version 6: cook the chapter again");
+    CHECK(error == "ALC3: this collision was cooked as version 5, this program needs version 7: cook the chapter again");
 }
 
 // What the PC writes into a hit: the element of a mesh that a line met, the body of a hull, the surface of the BSP. A box names
@@ -2475,7 +2490,7 @@ TEST(alc3_contact_names_its_material) {
     const auto found = std::search(image.begin() + long(begin), image.end(), reinterpret_cast<const uint8_t*>(first), reinterpret_cast<const uint8_t*>(first + 3));
     CHECK(found != image.end());
     const auto word_of = [&](size_t offset) { uint32_t v; std::memcpy(&v, image.data() + offset, 4); return size_t(v); };
-    const size_t instances = alc3::kHeader + word_of(12) + word_of(136) * sizeof(alc3::Mesh) + word_of(16) * sizeof(Vec3) + word_of(144) * sizeof(alc3::Node);
+    const size_t instances = alc3::kHeader + word_of(12) + sizeof(alc3::Front) + word_of(136) * sizeof(alc3::Mesh) + word_of(alc3::kHeader + word_of(12) + 4) * 8;
     const struct { size_t offset; uint32_t value; } damage[] = {
         {size_t(found - image.begin()), 0xfffffffeu},                        // a mesh that is none
         {size_t(found - image.begin()) + 8, 5},                              // an element less than its triangles name
@@ -2494,4 +2509,262 @@ TEST(alc3_contact_names_its_material) {
         if (error.rfind("ALC3 solids: ", 0)) std::printf("    damage %zu: %s\n", size_t(&d - damage), error.c_str());
         CHECK(error.rfind("ALC3 solids: ", 0) == 0);
     }
+}
+
+namespace {
+// The same field of boxes in every level, one mesh of the cook, and `more` boxes of another kind that are the level's own.
+struct FieldLevel {
+    CollisionGeometry flat;
+    File file;
+    std::string error;
+    explicit FieldLevel(int more, int boxes = 900) {
+        for (int i = 0; i < boxes; ++i) flat.add_box({float(i * 10), float(i % 7), 0}, {2, 3, 4});
+        for (int i = 0; i < more; ++i) flat.add_box({float(i * 10), 500.f + more, 0}, {2, 3, 4}, nullptr, nullptr, CollisionSource::Convex);
+        flat.finalize();
+        Linker linker;
+        CHECK(flat.save_level_instanced(file.path, linker, solids_key(), {}, &error));
+    }
+    std::unique_ptr<CollisionGeometry> load(CollisionMeshList* known) {
+        Linker linker;
+        auto out = std::make_unique<CollisionGeometry>();
+        if (!out->load_level_cooked(file.path, linker, solids_key(), {}, &error, 3, known)) return {};
+        return out;
+    }
+};
+// The first mesh of the file, as the loader knows it.
+alc3::SharedMesh first_mesh(const std::vector<uint8_t>& image) {
+    const auto word = [&](size_t offset) { uint32_t v; std::memcpy(&v, image.data() + offset, 4); return size_t(v); };
+    const size_t lead = alc3::kHeader + word(12);
+    alc3::SharedMesh out;
+    std::memcpy(&out.mesh, image.data() + lead + sizeof(alc3::Front), sizeof out.mesh);
+    std::memcpy(&out.sum, image.data() + lead + sizeof(alc3::Front) + word(136) * sizeof out.mesh, 8);
+    out.size = alc3::mesh_bytes(out.mesh);
+    out.bytes.reset(new uint8_t[out.size]);
+    std::memcpy(out.bytes.get(), image.data() + word(lead), out.size);
+    return out;
+}
+struct OwnMeshes {
+    const bool before = own_meshes;
+    explicit OwnMeshes(bool on) { own_meshes = on; }
+    ~OwnMeshes() { own_meshes = before; }
+};
+}
+
+TEST(alc3_levels_share_a_mesh_until_the_last_one_leaves) {
+    OwnMeshes share(false);
+    FieldLevel a(1), b(3), c(5);
+    CollisionMeshList known;
+    auto first = a.load(&known), second = b.load(&known);
+    CHECK(first && second);
+    if (!first || !second) return;
+    CHECK_EQ(first->shared_meshes().size(), 1u);
+    CHECK_EQ(known.alive(), 1u);
+    CHECK(first->shared_meshes()[0] == second->shared_meshes()[0]);
+    CHECK(first->shared_meshes()[0]->size > 64 * 1024);  // more than one window of the comparison
+    CHECK(second->stats().bytes + first->shared_meshes()[0]->size < first->stats().bytes + 4096);
+    // The level that brought it leaves first.
+    first.reset();
+    CHECK_EQ(known.alive(), 1u);
+    CHECK(b.flat.same_triangles(*second, &b.error));
+    auto third = c.load(&known);
+    CHECK(third && third->shared_meshes()[0] == second->shared_meshes()[0]);
+    second.reset();
+    CHECK(third && c.flat.same_triangles(*third, &c.error));
+    // After the last one nothing is left, and the next load reads the file again.
+    third.reset();
+    CHECK_EQ(known.alive(), 0u);
+    auto again = a.load(&known);
+    CHECK(again && a.flat.same_triangles(*again, &a.error));
+    CHECK_EQ(known.alive(), 1u);
+    // Loading a level anew into the same object, as after a death.
+    Linker linker;
+    CHECK(again->load_level_cooked(a.file.path, linker, solids_key(), {}, &a.error, 3, &known));
+    CHECK(a.flat.same_triangles(*again, &a.error));
+    CHECK_EQ(known.alive(), 1u);
+
+    OwnMeshes apart(true);
+    auto alone = b.load(&known);
+    CHECK(alone && alone->shared_meshes()[0] != again->shared_meshes()[0]);
+    CHECK(b.flat.same_triangles(*alone, &b.error));
+}
+
+TEST(alc3_two_chapters_share_no_mesh) {
+    OwnMeshes share(false);
+    FieldLevel a(1), b(3);
+    auto chapter = std::make_unique<LevelCollisionWorld>();
+    auto next = std::make_unique<LevelCollisionWorld>();
+    auto first = a.load(chapter->meshes.get()), second = b.load(next->meshes.get());
+    CHECK(first && second && first->shared_meshes()[0] != second->shared_meshes()[0]);
+    CHECK_EQ(next->meshes->alive(), 1u);
+    // The first chapter ends while a level of it is still in the hands of a loader.
+    CHECK(chapter->adopt("A", std::move(first)));
+    auto late = b.load(chapter->meshes.get());
+    chapter.reset();
+    CHECK(late && b.flat.same_triangles(*late, &b.error));
+    CHECK(second && b.flat.same_triangles(*second, &b.error));
+}
+
+TEST(alc3_a_mesh_of_the_same_name_with_other_bytes_stays_apart) {
+    OwnMeshes share(false);
+    FieldLevel a(1);
+    const auto image = a.file.read();
+    const auto real = first_mesh(image);
+    CHECK(real.size > 2 * 64 * 1024);
+    CollisionMeshList elsewhere;
+    const auto checked = a.load(&elsewhere);
+    if (!checked) return;
+    for (const size_t at : {size_t(0), size_t(64 * 1024 - 1), size_t(64 * 1024), real.size - 1}) {
+        for (const bool real_too : {false, true}) {
+            auto other = std::make_shared<alc3::SharedMesh>(first_mesh(image));
+            other->bytes[at] ^= 1;
+            CollisionMeshList known;
+            known.add(other);
+            const auto& behind = checked->shared_meshes()[0];
+            if (real_too) known.add(behind);
+            auto level = a.load(&known);
+            CHECK(level && a.flat.same_triangles(*level, &a.error));
+            if (!level) continue;
+            CHECK(level->shared_meshes()[0] != other);
+            CHECK(!std::memcmp(level->shared_meshes()[0]->bytes.get(), real.bytes.get(), real.size));
+            CHECK_EQ(level->shared_meshes()[0] == behind, real_too);
+        }
+    }
+}
+
+TEST(alc3_a_load_that_stops_leaves_the_shared_meshes_whole) {
+    OwnMeshes share(false);
+    FieldLevel a(1), b(3);
+    const auto whole = b.file.read();
+    const auto mesh = first_mesh(whole);
+    const size_t begin = whole.size() - mesh.size;  // its only shared mesh ends the file
+    for (const bool resident : {true, false}) {
+        CollisionMeshList known;
+        std::unique_ptr<CollisionGeometry> first;
+        if (resident) first = a.load(&known);
+        const size_t before = known.alive();
+        CHECK_EQ(before, size_t(resident));
+        const auto refused = [&](const std::vector<uint8_t>& bytes) {
+            b.file.write(bytes);
+            CHECK(!b.load(&known));
+            CHECK_EQ(known.alive(), before);
+        };
+        for (const size_t cut : {size_t(100), begin - 40, begin, begin + 1, begin + 64 * 1024, whole.size() - 1})
+            refused({whole.begin(), whole.begin() + std::ptrdiff_t(cut)});
+        auto longer = whole;
+        longer.push_back(0);
+        refused(longer);
+        // A byte of the mesh is wrong on the card. The last bit of a corner moves it by a hair, often to the inside of its
+        // box: only the checksum of the mesh sees that.
+        for (const size_t at : {begin, begin + 70000, begin + mesh.size / 2}) {
+            auto bad = whole;
+            bad[at] ^= 0x40;
+            refused(bad);
+        }
+        for (size_t corner = 0; corner < 40; ++corner) {
+            auto bad = whole;
+            bad[begin + corner * 12] ^= 1;
+            refused(bad);
+        }
+        b.file.write(whole);
+        auto second = b.load(&known);
+        CHECK(second && b.flat.same_triangles(*second, &b.error));
+        if (first) CHECK(a.flat.same_triangles(*first, &a.error));
+        if (first && second) CHECK(first->shared_meshes()[0] == second->shared_meshes()[0]);
+    }
+}
+
+// The loader looks for a mesh in the moment in which the game drops the last level with it. It gets a whole mesh or none.
+TEST(alc3_the_last_owner_leaves_while_a_loader_asks) {
+    alc3::Mesh name{};
+    name.vertices = 64, name.nodes = 2, name.triangles = 30;
+    const size_t size = 4096;
+    CollisionMeshList known;
+    std::atomic<int> round{0}, ready{0};
+    std::shared_ptr<const alc3::SharedMesh> last;
+    constexpr int kRounds = 20000;
+    std::thread game([&] {
+        for (int i = 1; i <= kRounds; ++i) {
+            while (round.load(std::memory_order_acquire) != i) {}
+            last.reset();
+            ready.store(i, std::memory_order_release);
+        }
+    });
+    int taken = 0, broken = 0;
+    for (int i = 1; i <= kRounds; ++i) {
+        auto mesh = std::make_shared<alc3::SharedMesh>();
+        mesh->mesh = name;
+        mesh->sum = 7;
+        mesh->size = size;
+        mesh->bytes.reset(new uint8_t[size]);
+        std::memset(mesh->bytes.get(), i & 255, size);
+        last = std::move(mesh);
+        known.add(last);
+        round.store(i, std::memory_order_release);
+        for (volatile int spin = i % 512; spin > 0;) spin = spin - 1;
+        size_t after = 0;
+        const auto got = known.find(name, 7, size, after);
+        while (ready.load(std::memory_order_acquire) != i) {}
+        if (!got) continue;
+        ++taken;
+        for (size_t b = 0; b < size; ++b) broken += got->bytes[b] != uint8_t(i & 255);
+    }
+    game.join();
+    CHECK_EQ(broken, 0);
+    CHECK_EQ(known.alive(), 0u);
+    std::printf("  the loader won %d of %d times\n", taken, kRounds);
+    CHECK(taken > 0 && taken < kRounds);
+}
+
+// Every triangle of the staged levels of a zone, with one list for all: the corners of each level are those of its own cook
+// before and after the others leave.
+TEST(me_campaign_shared_meshes_keep_every_corner) {
+    OwnMeshes share(false);
+    const char* roots[] = {std::getenv("ME_STORY_STAGE"), std::getenv("ME_FLIGHT_STAGE")};
+    size_t levels = 0, shared = 0, blocks = 0;
+    for (const char* root : roots) {
+        if (!root) continue;
+        std::vector<std::filesystem::path> zones;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(root, std::filesystem::directory_options::follow_directory_symlink))
+            if (entry.is_directory() && entry.path().filename() == "collision") zones.push_back(entry.path());
+        std::sort(zones.begin(), zones.end());
+        for (const auto& zone : zones) {
+            std::vector<std::filesystem::path> files;
+            for (const auto& entry : std::filesystem::directory_iterator(zone))
+                if (entry.path().extension() == ".alc") files.push_back(entry.path());
+            std::sort(files.begin(), files.end());
+            CollisionMeshList known;
+            std::vector<std::unique_ptr<CollisionGeometry>> loaded;
+            const auto whole = [&](const CollisionGeometry& level) {
+                uint64_t stored = 0, computed = 1;
+                bool inside = false;
+                std::string error;
+                return level.instanced_corner_hash(stored, computed, inside, &error) && stored == computed && inside;
+            };
+            for (const auto& path : files) {
+                std::vector<uint8_t> key;
+                auto level = std::make_unique<CollisionGeometry>();
+                std::string error;
+                const bool ok = level->prepare_level_cooked(path.string(), key, &error, nullptr, {}, 0, 0, 3, &known, &key);
+                if (!ok) std::printf("  %s: %s\n", path.string().c_str(), error.c_str());
+                CHECK(ok && whole(*level));
+                shared += level->shared_meshes().size();
+                loaded.push_back(std::move(level));
+                ++levels;
+            }
+            blocks += known.alive();
+            // The oldest leave first, then every other one.
+            for (const size_t step : {3u, 2u}) {
+                for (size_t i = 0; i < loaded.size(); i += step) loaded[i].reset();
+                for (const auto& level : loaded) CHECK(!level || whole(*level));
+            }
+            loaded.clear();
+            CHECK_EQ(known.alive(), 0u);
+        }
+    }
+    if (!levels) {
+        std::printf("SKIP: needs ME_STORY_STAGE or ME_FLIGHT_STAGE\n");
+        return;
+    }
+    std::printf("  %zu levels hold %zu meshes in %zu blocks\n", levels, shared, blocks);
+    CHECK(blocks < shared);
 }

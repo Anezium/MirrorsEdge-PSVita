@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 159)
+## Optimisations (`perf`, 160)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -168,6 +168,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Keep each pose as a plan and evaluate only the bones asked for](perf-pose-bone-chain.md) | engine-in-game-file | vita-measured | In the fights of Flight the bones of the characters take 57 to 65 % of the animation time. |
 | [Keep the turns of a clip in the short form of the package](perf-packed-clip-keys.md) | engine-in-game-file | host-proven | Chapter 2 keeps 16 MB more in the heap than chapter 1 at its fullest place. |
 | [Let a falling ragdoll land on simple collision](perf-ragdoll-floor.md) | engine-in-game-file | host-proven | Nine dead bots kept falling below the street during Flight's Office vent. |
+| [Levels in memory together hold one copy of a collision mesh](perf-shared-collision-meshes.md) | engine-in-game-file | host-proven | At its fullest place chapter 2 holds 21 MB of cooked collision. |
 | [List the slots of her animation trees once for a scene](perf-scene-slots.md) | engine-in-game-file | host-proven | A scene with her body cost 36 k to 49 k instructions a tick before any clip was read. |
 | [Look up music banks in linker slot order](perf-music-bank-index.md) | engine-in-game-file | host-proven | Crossfades intermittently stall the game thread while resolving a named music bank. |
 | [Move one actor in the list of attached actors, do not build it again](perf-attached-actor-list.md) | engine-in-game-file | host-proven | A mover of Matinee carries the actors that name it as their `Base`. |

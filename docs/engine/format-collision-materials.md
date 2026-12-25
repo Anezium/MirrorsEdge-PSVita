@@ -15,7 +15,7 @@ On the PC a triangle of a mesh carries the number of its element, and the mesh a
 package away after the load. The cook kept the shape and lost the element.
 
 ## Change
-ALC3 version 6, algorithm `level-collision-6`. It is version 5 plus:
+ALC3 version 6, algorithm `level-collision-6`. It is version 5 plus the following. [Version 7](perf-shared-collision-meshes.md) has the same arrays in another order.
 - `Triangle::section`, the element of a kDOP triangle, in a byte that was free.
 - `Instance::materials`, a place in the lists. The field held a second copy of `first_id` before.
 - `BspNode::material`, a place in the list of the BSP, where the number of the surface was.

@@ -488,9 +488,36 @@ bool CollisionGeometry::save_level_instanced(const std::string& path, Linker& lk
     put(image, 148, uint32_t(instances.size()));
     put(image, 152, uint32_t(tlas.size()));
     put(image, 156, baked);
-    append(image, meshes); append(image, positions); append(image, nodes);
-    append(image, instances); append(image, tlas); append(image, order);
-    append(image, triangles); append(image, rank);
+    std::vector<uint8_t> shared;
+    if (!solids) {
+        append(image, meshes); append(image, positions); append(image, nodes);
+        append(image, instances); append(image, tlas); append(image, order);
+        append(image, triangles); append(image, rank);
+    } else {
+        std::vector<uint8_t> small;
+        std::vector<uint64_t> sums;
+        for (const Mesh& mesh : meshes) {
+            auto& to = mesh_bytes(mesh) < kSharedBytes ? small : shared;
+            const size_t start = to.size();
+            const auto add = [&](const auto* records, uint32_t count) {
+                const auto* bytes = reinterpret_cast<const uint8_t*>(records);
+                to.insert(to.end(), bytes, bytes + size_t(count) * sizeof *records);
+            };
+            add(positions.data() + mesh.vertex, mesh.vertices);
+            add(nodes.data() + mesh.node, mesh.nodes);
+            add(triangles.data() + mesh.triangle, mesh.triangles);
+            to.resize(start + mesh_bytes(mesh), 0);
+            if (&to != &shared) continue;
+            CacheHash sum;
+            sum.update(to.data() + start, to.size() - start);
+            sums.push_back(sum.digest());
+        }
+        append(image, std::vector<Front>{{0, uint32_t(sums.size())}});  // write_level_image knows the length
+        append(image, meshes); append(image, sums); append(image, instances); append(image, tlas); append(image, order);
+        append(image, rank);
+        image.resize((image.size() + 3) & ~size_t(3), 0);
+        append(image, small);
+    }
     if (solids) {
         image.resize((image.size() + 3) & ~size_t(3), 0);
         const SolidsInput none;
@@ -521,10 +548,85 @@ bool CollisionGeometry::save_level_instanced(const std::string& path, Linker& lk
     }
     const uint64_t hash = corners_hash.digest();
     std::memcpy(image.data() + kCornerHashOffset, &hash, sizeof hash);
-    return write_level_image(image, path, lk, sources, error);
+    return write_level_image(image, path, lk, sources, error, solids ? &shared : nullptr);
 }
 
-bool CollisionGeometry::prepare_instanced_arrays(std::string* error) {
+#ifdef __vita__
+bool own_meshes = false;
+#else
+bool own_meshes = std::getenv("ME_OWN_MESHES") != nullptr;
+#endif
+
+std::shared_ptr<const SharedMesh> CollisionMeshList::find(const Mesh& mesh, uint64_t sum, size_t size, size_t& after) {
+    std::lock_guard<std::mutex> hold(lock_);
+    for (; after < sums_.size(); ++after) {
+        if (sums_[after] != sum) continue;
+        // One step: either this is an owner before the last one leaves, or there is no mesh any more.
+        if (auto owner = known_[after].lock(); owner && owner->named_like(mesh, sum, size)) {
+            ++after;
+            return owner;
+        }
+    }
+    return {};
+}
+void CollisionMeshList::add(const std::shared_ptr<const SharedMesh>& mesh) {
+    std::lock_guard<std::mutex> hold(lock_);
+    for (size_t i = 0; i < known_.size(); ++i) {
+        if (!known_[i].expired()) continue;
+        known_[i] = mesh;
+        sums_[i] = mesh->sum;
+        return;
+    }
+    known_.push_back(mesh);
+    sums_.push_back(mesh->sum);
+}
+size_t CollisionMeshList::alive() const {
+    std::lock_guard<std::mutex> hold(lock_);
+    return size_t(std::count_if(known_.begin(), known_.end(), [](const auto& mesh) { return !mesh.expired(); }));
+}
+
+namespace {
+// Reads one mesh. As long as its bytes are those of a resident one, only a small window of the file is in memory.
+struct SharedMeshReader {
+    const std::function<bool(void*, size_t)>& read;
+    CollisionMeshList* known;
+    std::vector<uint8_t> window;
+
+    std::shared_ptr<const SharedMesh> take(const Mesh& mesh, uint64_t sum, size_t size, std::unique_ptr<SharedMesh>& fresh) {
+        std::shared_ptr<const SharedMesh> like;
+        size_t after = 0, done = 0, got = 0;
+        if (known && !own_meshes) like = known->find(mesh, sum, size, after);
+        if (like) window.resize(64 * 1024);
+        while (like && done < size) {
+            got = std::min(size - done, window.size());
+            if (!read(window.data(), got)) return {};
+            if (std::memcmp(window.data(), like->bytes.get() + done, got)) break;
+            done += got;
+            got = 0;
+        }
+        if (like && done == size) return like;
+        auto own = std::make_unique<SharedMesh>();
+        own->mesh = mesh;
+        own->sum = sum;
+        own->size = size;
+        own->bytes.reset(new uint8_t[size]);
+        if (done) std::memcpy(own->bytes.get(), like->bytes.get(), done);
+        if (got) std::memcpy(own->bytes.get() + done, window.data(), got);
+        if (!read(own->bytes.get() + done + got, size - done - got)) return {};
+        CacheHash hash;
+        hash.update(own->bytes.get(), size);
+        if (hash.digest() != sum) return {};
+        // Another mesh of this name can still be the one.
+        while (like && (like = known->find(mesh, sum, size, after)))
+            if (!std::memcmp(like->bytes.get(), own->bytes.get(), size)) return like;
+        fresh = std::move(own);
+        return {};
+    }
+};
+}
+
+bool CollisionGeometry::prepare_instanced_arrays(std::string* error, const ImageRead& read, size_t shared_bytes,
+                                                 CollisionMeshList* known) {
     using namespace alc3;
     auto fail = [&](const char* why) { if (error) *error = std::string("ALC3: ") + why; return false; };
     const uint8_t* b = level_block_.get();
@@ -543,14 +645,41 @@ bool CollisionGeometry::prepare_instanced_arrays(std::string* error) {
         array = reinterpret_cast<const Record*>(b + at);
         at += size_t(count) * sizeof(Record);
     };
-    view_array(view.meshes, nm);
-    view_array(view.vertices, nv);
-    view_array(view.nodes, nb);
-    view_array(view.instances, ni);
-    view_array(view.tlas, nl);
-    view_array(view.order, ni);
-    view_array(view.triangles, ns);
-    view.rank = b + at;
+    const Vec3* all_vertices = nullptr;
+    const Node* all_nodes = nullptr;
+    const alc3::Triangle* all_triangles = nullptr;
+    const uint8_t* sums = nullptr;
+    uint32_t shared_count = 0;
+    size_t small = 0;
+    if (solids) {
+        shared_count = word(b + at + 4);
+        at += sizeof(Front);
+        // The other sections check their own ends, against each other and against the relocations.
+        if (shared_count > nm || at + uint64_t(nm) * sizeof(Mesh) + uint64_t(shared_count) * 8 +
+                uint64_t(ni) * (sizeof(Instance) + 4) + uint64_t(nl) * sizeof(Node) + uint64_t(nt) * 3 > level_relocations_)
+            return fail("front length");
+        view_array(view.meshes, nm);
+        sums = b + at;
+        at += size_t(shared_count) * 8;
+        view_array(view.instances, ni);
+        view_array(view.tlas, nl);
+        view_array(view.order, ni);
+        view.rank = b + at;
+        small = (at + size_t(nt) * 3 + 3) & ~size_t(3);
+    } else {
+        view_array(view.meshes, nm);
+        view_array(all_vertices, nv);
+        view_array(all_nodes, nb);
+        view_array(view.instances, ni);
+        view_array(view.tlas, nl);
+        view_array(view.order, ni);
+        view_array(all_triangles, ns);
+        view.rank = b + at;
+    }
+    mesh_parts_.resize(nm);
+    view.parts = mesh_parts_.data();
+    shared_meshes_.reserve(shared_count);
+    SharedMeshReader reader{read, known, {}};
     view.instance_count = ni;
     view.mesh_triangles = nt;
 
@@ -564,9 +693,44 @@ bool CollisionGeometry::prepare_instanced_arrays(std::string* error) {
             mesh.vertices > kMeshLimit || mesh.triangles > kMeshLimit ||
             mesh.vertices > nv - v || mesh.triangles > ns - t || mesh.nodes > nb - n)
             return fail("mesh ranges");
-        const auto* vertices = view.vertices + v;
-        const auto* triangles = view.triangles + t;
-        const auto* nodes = view.nodes + n;
+        auto& part = mesh_parts_[j];
+        SharedMesh* own = nullptr;
+        const size_t leaves_before = leaves;
+        if (!solids) {
+            part.vertices = all_vertices + v;
+            part.nodes = all_nodes + n;
+            part.triangles = all_triangles + t;
+        } else if (const size_t size = mesh_bytes(mesh); size < kSharedBytes) {
+            if (size > level_relocations_ - small) return fail("small mesh");
+            part = Part(b + small, mesh);
+            small += size;
+        } else {
+            const size_t index = shared_meshes_.size();
+            if (index == shared_count || size > shared_bytes) return fail("shared mesh");
+            shared_bytes -= size;
+            uint64_t sum;
+            std::memcpy(&sum, sums + index * 8, 8);
+            std::unique_ptr<SharedMesh> fresh;
+            auto same = reader.take(mesh, sum, size, fresh);
+            if (same) {
+                part = Part(same->bytes.get(), mesh);
+                sources[j] = same->sources;
+                leaves += same->leaves;
+                shared_meshes_.push_back(std::move(same));
+                v += mesh.vertices;
+                t += mesh.triangles;
+                n += mesh.nodes;
+                continue;
+            }
+            if (!fresh) return fail("payload hash");
+            own = fresh.get();
+            part = Part(own->bytes.get(), mesh);
+            stats_.bytes += size;
+            shared_meshes_.push_back(std::move(fresh));
+        }
+        const auto* vertices = part.vertices;
+        const auto* triangles = part.triangles;
+        const auto* nodes = part.nodes;
         for (uint32_t i = 0; i < mesh.vertices; ++i)
             if (!finite(vertices[i])) return fail("mesh position");
         Permutation ordinals(mesh.triangles);
@@ -584,11 +748,17 @@ bool CollisionGeometry::prepare_instanced_arrays(std::string* error) {
                     if (!encloses(leaf.box, {vertices[index], vertices[index]})) return false;
             return true;
         })) return fail("mesh BVH");
+        if (own) {  // checked: other levels may use it from now on
+            own->sources = sources[j];
+            own->leaves = uint32_t(leaves - leaves_before);
+            if (known && !own_meshes) known->add(shared_meshes_.back());
+        }
         v += mesh.vertices;
         t += mesh.triangles;
         n += mesh.nodes;
     }
-    if (v != nv || t != ns || n != nb) return fail("unowned mesh ranges");
+    if (v != nv || t != ns || n != nb || shared_meshes_.size() != shared_count || (solids && shared_bytes))
+        return fail("unowned mesh ranges");
 
     Box global{};
     std::memcpy(&global, b + 32, sizeof global);
@@ -599,7 +769,7 @@ bool CollisionGeometry::prepare_instanced_arrays(std::string* error) {
         if (!finite(in.scale) || !valid_box(in.box) || !encloses(global, in.box) || in.mesh() >= nm || in.first_id != first ||
             (!solids && in.materials != first) || (!in.identity() && !regular(in))) return fail("instance ranges/transform");
         const auto& mesh = view.meshes[in.mesh()];
-        const Box projected = in.project(view.nodes[mesh.node].box);
+        const Box projected = in.project(view.parts[in.mesh()].nodes[0].box);
         if (!valid_box(projected) || !encloses(projected, in.box) || mesh.triangles > nt - first)
             return fail("instance bounds/triangle range");
         for (uint32_t s = 0; s < kSources; ++s) {
@@ -627,7 +797,7 @@ bool CollisionGeometry::prepare_instanced_arrays(std::string* error) {
             (word(b + 4) == 3 && !encloses(view.tlas[0].box, global)))
             return fail("instance BVH");
     }
-    at += size_t(nt) * 3;
+    at = solids ? small : at + size_t(nt) * 3;
     bool terrain = word(b + 4) == kTerrainVersion;
     if (solids && !prepare_solids(view, at, level_relocations_, b, nt, &terrain, error)) return false;
     stats_.bvh_leaves = leaves;
@@ -653,8 +823,8 @@ bool CollisionGeometry::instanced_corner_hash(uint64_t& stored, uint64_t& comput
         for (uint32_t j = 0; j < view.instance_count; ++j) {
             const auto& in = view.instances[j];
             const auto& mesh = view.meshes[in.mesh()];
-            const auto* triangles = view.triangles + mesh.triangle;
-            const auto* vertices = view.vertices + mesh.vertex;
+            const auto* triangles = view.parts[in.mesh()].triangles;
+            const auto* vertices = view.parts[in.mesh()].vertices;
             if (in.mesh() != previous_mesh) {
                 by_ordinal.resize(mesh.triangles);
                 for (uint32_t i = 0; i < mesh.triangles; ++i)

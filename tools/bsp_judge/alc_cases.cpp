@@ -14,6 +14,7 @@ struct Level {
     std::vector<Vec3> corners;  // of the triangles
     std::vector<uint64_t> image;
     alc3::View view;
+    std::vector<alc3::Part> parts;
     bool open(const std::string& path) {
         std::ifstream f(path, std::ios::binary);
         std::vector<char> b((std::istreambuf_iterator<char>(f)), {});
@@ -23,17 +24,24 @@ struct Level {
         const auto* d = reinterpret_cast<const uint8_t*>(image.data());
         const auto word = [&](size_t o) { uint32_t v; std::memcpy(&v, d + o, 4); return size_t(v); };
         if (word(4) != alc3::kSolidsVersion) return false;
-        size_t at = alc3::kHeader + word(12);
+        size_t at = alc3::kHeader + word(12) + sizeof(alc3::Front), behind = word(at - 8);
+        const size_t shared = word(at - 4), front = behind;
         view.meshes = reinterpret_cast<const alc3::Mesh*>(d + at);
-        at += word(136) * sizeof(alc3::Mesh) + word(16) * sizeof(Vec3) + word(144) * sizeof(alc3::Node);
+        at += word(136) * sizeof(alc3::Mesh) + shared * 8;
         view.instances = reinterpret_cast<const alc3::Instance*>(d + at);
         view.instance_count = uint32_t(word(148));
         at += word(148) * (sizeof(alc3::Instance) + 4) + word(152) * sizeof(alc3::Node);
-        view.triangles = reinterpret_cast<const alc3::Triangle*>(d + at);
-        at += word(140) * sizeof(alc3::Triangle) + word(20) * 3;
+        at = (at + word(20) * 3 + 3) & ~size_t(3);
+        for (size_t m = 0; m < word(136); ++m) {
+            const size_t size = alc3::mesh_bytes(view.meshes[m]);
+            auto& from = size < alc3::kSharedBytes ? at : behind;
+            parts.emplace_back(d + from, view.meshes[m]);
+            from += size;
+        }
+        view.parts = parts.data();
         bool terrain;
         std::string why;
-        if (alc3::prepare_solids(view, at, b.size() - word(24) * 20, d, uint32_t(word(20)), &terrain, &why)) return true;
+        if (alc3::prepare_solids(view, at, front - word(24) * 20, d, uint32_t(word(20)), &terrain, &why)) return true;
         std::fprintf(stderr, "%s: %s\n", path.c_str(), why.c_str());
         return false;
     }
