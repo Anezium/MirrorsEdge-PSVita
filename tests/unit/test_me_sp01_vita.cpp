@@ -43,6 +43,7 @@
 #include "core/engine_events.h"
 #include "core/kismet.h"
 #include "core/level_collision.h"
+#include "core/octree_order.h"
 #include "core/me_weapon_tick.h"
 #include "core/me_ai.h"
 #include "core/me_cover.h"
@@ -5206,6 +5207,65 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         std::printf("    %s: %s\n", at.c_str(), e.what());
         CHECK(false);
     }
+}
+
+// Which placement carries a component: the index of each level against a scan of all its placements. Also after a level
+// left and came back, and after objects left.
+TEST(me_flight_component_index_answers_as_the_scan) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage || !data) { amrtest::skip("requires the Flight stage and data"); return; }
+    auto points = campaign::chapter_for_id("SP01b")->checkpoints;
+    CHECK(!points.empty());
+    points.push_back(points.front());
+    Sp01VitaSession session;
+    std::set<std::string> seen, before, left;
+    size_t compared = 0, back = 0, forgotten = 0;
+    for (size_t p = 0; p < points.size(); ++p) {
+        if (!p) flight_at(session, data, stage, points[p].name);
+        else {
+            std::string why;
+            if (!session.resume_checkpoint(points[p].name, why)) throw std::runtime_error(points[p].name + ": " + why);
+            take_zone_swap(session, points[p].name);
+        }
+        for (int i = 0; i < 60; ++i) idle_tick(session, session.story().scene.world.frame());
+        auto* world = &session.story().scene.collision;
+        CHECK(world->size() > 0);
+        std::set<std::string> here;
+        world->each_level([&](const std::string& name, const CollisionGeometry& level) {
+            const size_t count = level.check_components();
+            CHECK(count > 0);
+            here.insert(name);
+            back += left.erase(name);
+            if (seen.insert(name).second) compared += count;
+        });
+        for (const auto& name : before) if (!here.count(name)) left.insert(name);
+        before = here;
+    }
+    // Every third component leaves. It must not be found again, and the others stay where they were.
+    auto* world = &session.story().scene.collision;
+    std::map<std::string, std::vector<const Object*>> gone;
+    ObjectSet removed;
+    world->each_level([&](const std::string& name, const CollisionGeometry& level) {
+        const auto all = level.components();
+        for (size_t i = 0; i < all.size(); i += 3) {
+            gone[name].push_back(all[i]);
+            removed.insert(const_cast<Object*>(all[i]));
+        }
+    });
+    world->forget_objects(removed);
+    world->each_level([&](const std::string& name, const CollisionGeometry& level) {
+        CHECK(level.check_components(gone[name]) > 0);
+        for (const auto* component : gone[name]) {
+            OctreeThing thing{};
+            CHECK(!level.octree_thing(component, &thing));
+            ++forgotten;
+        }
+    });
+    std::printf("    %zu levels, %zu components, %zu levels came back, %zu components left\n", seen.size(), compared, back, forgotten);
+    CHECK(seen.size() > 1);
+    CHECK(back > 0);
+    CHECK(forgotten > 0);
 }
 
 // Chase restores E5 directly. Playing from the office can also show E5
