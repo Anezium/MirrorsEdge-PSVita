@@ -3796,7 +3796,7 @@ bool AudioRuntime::hears(Object* actor, Object* cue, const Vec3& from) {
 }
 
 Object* AudioRuntime::actor_play_sound(Object* actor, Object* cue, const Vec3* location,
-                                       bool use_location, bool* started, SoundTie tie) {
+                                       bool use_location, bool* started, SoundTie tie, float subtitle_priority) {
     ++stats_.native_calls;
     if (started) *started = false;
     if (!ready_ || !cue) return nullptr;
@@ -3810,7 +3810,7 @@ Object* AudioRuntime::actor_play_sound(Object* actor, Object* cue, const Vec3* l
         src = &loc;
     }
     const uint32_t id = start_cue(cue, actor, nullptr, nullptr, src, 1.0f, 1.0f, src != nullptr,
-                                  false, "PlaySound");
+                                  false, "PlaySound", nullptr, false, subtitle_priority);
     if (id && actor && !use_location && lk_.profile() == GameProfile::MirrorsEdge)
         bindings_.at(id).follow_owner = true;
     if (id) bindings_.at(id).tie = tie;
@@ -3911,7 +3911,8 @@ bool audio_anim_notify(World& world, Object* owner, Object* component, Object* n
             location = world.get_vec(owner, "Location");
     }
     // 0xd0834f makes the component a part of the owner. What 0x12b5e30 does was not read.
-    audio->actor_play_sound(owner, cue, &location, !follow, nullptr, character ? SoundTie::Unknown : SoundTie::Part);
+    audio->actor_play_sound(owner, cue, &location, !follow, nullptr, character ? SoundTie::Unknown : SoundTie::Part,
+                            character ? 1.f : me_notify_subtitle_priority);
     return true;
 }
 
