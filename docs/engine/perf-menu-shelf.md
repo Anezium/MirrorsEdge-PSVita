@@ -40,7 +40,8 @@ Only with the shelf on; without it nothing below runs.
 ## Why it is safe
 The values come from the same bytes, through the same code, from the same defaults as at the loading. A window of the level
 (`TdSplashHint`) and the pause both stop the game while they open, so the reading falls in no frame of play; in the whole
-of Flight nothing else opened a scene.
+of Flight nothing else opened a scene. Two scenes do open while the game runs, `TdSupersMessage` and `TdDiskAccessIndicator`
+(READ: their `bPauseGameWhileActive` is false). So do not turn the shelf on before their values are kept or their cost measured.
 
 ## Proof
 MEASURED on the host, on the source of the g16 rehearsal (264d7daa) with this change:
@@ -82,6 +83,7 @@ options reads 262 to 555 objects more: 0.02 to 0.05 s. Closing the last scene co
 
 ## Limits and reuse
 No run on the console yet: the time of the first pause is the number to look at there (`menu scenes read` in the log).
-A script that reads a widget of a closed scene finds nothing, where the PC finds the value of the package; none did in Flight.
+A script that reads a widget whose values were given back is stopped with an error, where the PC finds the value of the
+package; none did in Flight.
 OFF by default. An empty file `menu_shelf.flag` in the data folder of the console turns it on, read when the program starts; on
 the host `ME_MENU_SHELF=1`. It is the reserve for a chapter that needs the memory more than it minds the first pause.

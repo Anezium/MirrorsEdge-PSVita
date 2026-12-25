@@ -14,13 +14,8 @@
 
 namespace amr::ui {
 
-#ifdef __vita__
-bool menu_shelf = false;
-bool scenes_checked = false;
-#else
 bool menu_shelf = std::getenv("ME_MENU_SHELF") != nullptr;
 bool scenes_checked = std::getenv("ME_SCENES_CHECK") != nullptr;
-#endif
 
 LoanCount last_loan;
 
