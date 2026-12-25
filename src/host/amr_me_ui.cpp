@@ -1579,7 +1579,7 @@ int wires(Linker& linker, const std::vector<std::string>& types) {
 int main(int argc, char** argv) {
     const std::string command = argc > 3 ? argv[2] : "";
     if (command != "reach" && command != "wires" && command != "fields" && !((command == "places" || command == "open" || command == "press") && argc > 5) &&
-        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack" || command == "actions" || command == "widgets" || command == "tabs" || command == "lists" || command == "providers" || command == "race" || command == "paths" || command == "texts" || command == "rows" || command == "draw" || command == "game" || command == "director" || command == "films" || command == "chapter") &&
+        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack" || command == "actions" || command == "widgets" || command == "tabs" || command == "rest" || command == "lists" || command == "providers" || command == "race" || command == "paths" || command == "texts" || command == "rows" || command == "draw" || command == "game" || command == "director" || command == "films" || command == "chapter") &&
           argc > 4)) {
         std::fprintf(stderr, "usage: %s <dir> reach <Package.Scene>...\n"
                              "       %s <dir> places|open <width> <height> <Package.Scene>...\n"
@@ -1647,6 +1647,8 @@ int main(int argc, char** argv) {
         return ui_widget_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "tabs")
         return ui_tab_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
+    if (command == "rest")
+        return ui_rest_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "race")
         return ui_race_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "draw") return ui_draw_bench(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
