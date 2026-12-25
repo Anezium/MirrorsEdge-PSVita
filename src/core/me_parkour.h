@@ -148,6 +148,9 @@ private:
 // The LocalToWorld of a pawn's body, which is renewed after the tick of the body and not when the pawn turns. It starts at the
 // component: the turn of the rig (RotOrigin), which the PC has in it, is left out.
 void me_place_body(World& world, Object* pawn, Object* mesh);
+// The LocalToWorld of the muzzle flash of a gun, at its socket. TdDummyPawn.GetPawnViewLocation, where the shots of an
+// invisible shooter start, is the one script that reads the place of a flash.
+void me_place_flash(World& world, Object* gun);
 void me_body_place(World& world, Object* pawn, Object* mesh, float (&out)[4][4]);
 // What ATdPawn (012baa50) sets on a clip after a slot has started it.
 void me_set_custom_anim_options(World& world, Object* slot, Object* sequence, bool root_motion, bool root_rotation);

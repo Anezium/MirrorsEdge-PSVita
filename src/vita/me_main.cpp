@@ -1351,6 +1351,8 @@ int main() {
         amr::hit_pictures = sceIoGetstat(AMR_VITA_DATA_ROOT "/hit_pictures.flag", &mode_stat) == 0;
         amr::near_focus = sceIoGetstat(AMR_VITA_DATA_ROOT "/near_focus.flag", &mode_stat) == 0;
         std::fprintf(file, "ME hit_pictures=%d near_focus=%d\n", amr::hit_pictures, amr::near_focus);
+        amr::physx_gate_shots = sceIoGetstat(AMR_VITA_DATA_ROOT "/physx_gate_shots.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME physx_gate_shots=%d\n", amr::physx_gate_shots);
         amr::me_forward_hint = sceIoGetstat(AMR_VITA_DATA_ROOT "/forward_hint.flag", &mode_stat) == 0;
         if (FILE* flag = amr::me_forward_hint ? std::fopen(AMR_VITA_DATA_ROOT "/forward_hint.flag", "r") : nullptr) {
             char word[16]{};

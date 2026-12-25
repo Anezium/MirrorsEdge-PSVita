@@ -925,6 +925,31 @@ void me_place_body(World& w, Object* pawn, Object* mesh) {
     std::memcpy(mesh->props + place->offset, m, sizeof m);
 }
 
+void me_place_flash(World& w, Object* gun) {
+    auto* flash = w.get_object(gun, "MuzzleFlashPSC");
+    // Mirror's Edge has no AttachedToSkelComponent, so the mesh comes from the gun: a shooter without a body holds the
+    // third person one.
+    auto* mesh = w.get_object(gun, "Mesh3p");
+    auto* place = flash ? w.prop_of(flash, "LocalToWorld") : nullptr;
+    float m[4][4]{};
+    if (!mesh || !place || place->size() != sizeof m) return;
+    Vec3 origin{}, at;
+    Rot3 import{}, turn;
+    Mat4 body;
+    auto* tree = animtree_runtime(w, mesh);
+    if (!tree || !tree->socket_transform(w.get_name(gun, "MuzzleFlashSocket"), 1, &at, &turn)) return;
+    animtree_mesh_import(w.linker(), w.get_object(mesh, "SkeletalMesh"), &origin, &import);
+    if (!animtree_mesh_matrix(w, mesh, origin, import, body)) return;
+    float own[4][3];
+    collision_rot_axes(turn.pitch, turn.yaw, turn.roll, own[0], own[1], own[2]);
+    own[3][0] = at.x; own[3][1] = at.y; own[3][2] = at.z;
+    for (int i = 0; i < 4; ++i)
+        for (int k = 0; k < 3; ++k)
+            m[i][k] = own[i][0]*body.m[k] + own[i][1]*body.m[4+k] + own[i][2]*body.m[8+k] + (i == 3 ? body.m[12+k] : 0.f);
+    m[3][3] = 1.f;
+    std::memcpy(flash->props + place->offset, m, sizeof m);
+}
+
 void me_body_place(World& w, Object* pawn, Object* mesh, float (&out)[4][4]) {
     auto* place = w.prop_of(mesh, "LocalToWorld");
     if (!place || place->size() != sizeof out) throw VmError{"missing LocalToWorld of a body"};

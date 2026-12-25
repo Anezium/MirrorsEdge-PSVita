@@ -1487,6 +1487,7 @@ enum TickRole : uint32_t {
     TickHelicopter = 1u << 9, TickPilot = 1u << 10, TickAnchor = 1u << 11,
     TickTdAIManager = 1u << 12, TickTdHud = 1u << 13, TickHeliSniper = 1u << 14, TickTdWeapon = 1u << 15,
     TickTdVoice = 1u << 16, TickFlare = 1u << 17, TickLate = 1u << 18, TickCrowd = 1u << 19,
+    TickDummyPawn = 1u << 20,
 };
 }
 
@@ -1515,6 +1516,7 @@ uint32_t World::tick_class_roles(const Class* cls) {
         if (base == td_weapon_class_) roles |= TickTdWeapon;
         if (base == td_voice_manager_class_) roles |= TickTdVoice;
         if (base == flare_class_) roles |= TickFlare;
+        if (base == dummy_pawn_class_) roles |= TickDummyPawn;
     }
     if (iterating_me_actors_ && cls->cdo && get_byte(cls->cdo, "TickGroup") == 2) roles |= TickLate;
     entry = {cls, roles};
@@ -1785,6 +1787,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         td_weapon_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdWeapon") : nullptr;
         td_voice_manager_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIVoiceOverManager") : nullptr;
         flare_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdDirectionalFlareEmitter") : nullptr;
+        dummy_pawn_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdDummyPawn") : nullptr;
         fight_binding_revision_ = lk_.binding_revision();
         tick_class_bindings_.fill({});
     }
@@ -1863,6 +1866,8 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
                 script_profile::Origin profile_origin(script_profile::Phase::Tick, this, a);
 #endif
                 dispatch_event(a, target.fn, "Tick", fill_first_float, &dt);
+                // It has just put its gun at the marker and turned it to the target; the flash goes with it.
+                if ((roles & TickDummyPawn) && is_live(a)) me_place_flash(*this, get_object(a, "Weapon"));
             } else if (!roles && (awake_slow ? !a->state : !runs_state(vm_, a)) &&
                        (!timers_prop_ || !reinterpret_cast<const ScriptArray*>(a->props + timers_prop_->offset)->num)) {
                 // No callback has run since the live check. Empty events on
