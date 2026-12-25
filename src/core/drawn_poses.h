@@ -19,12 +19,25 @@ namespace amr {
 // drawn_poses_slow.flag on the console, ME_DRAWN_POSES_SLOW on the host.
 extern bool drawn_poses_slow;
 
+// If the camera changes LOD between two captures the new weights still need the old pose.
+// Materialize it before an asset departs, or on demand when the LOD actually changes.
+class RetainedPose : PlanReader {
+public:
+    void save(const PosePlan& plan) { plan_ = plan; }
+    void read(std::vector<BoneXform>& out) { settle(); out = complete_; }
+private:
+    void settle() override;
+    PosePlan plan_;
+    std::vector<BoneXform> complete_;
+};
+
 class DrawnPoses : PlanReader {
 public:
     DrawnPoses() = default;
     ~DrawnPoses() override { settle(); }
     // Between two render jobs. `out` gets its size now and its bones at finish().
     void add(const PosePlan& plan, std::vector<BoneXform>& out);
+    void limit(std::vector<BoneXform>& out, const std::vector<uint8_t>& used, RetainedPose& retained);
     // Return when every pose is there. finish() is for the thread that skins,
     // settle() for the game thread.
     void finish() { run(render_work_); }
@@ -45,6 +58,7 @@ private:
         std::vector<BoneXform> local;
     };
     struct Job {
+        BoneSet bones;
         PosePlan plan;  // its memory stays for the next picture
         std::vector<BoneXform>* out = nullptr;
         std::atomic<bool> taken{false};

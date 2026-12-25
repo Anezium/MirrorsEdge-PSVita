@@ -138,6 +138,9 @@ struct AliceLevelRule {
 
 struct AliceMesh {
     std::vector<AliceBone> bones;
+    // Original indices, in skeleton order. Bone zero sets the scale of the normal palette.
+    std::vector<uint8_t> used_bones;
+    void collect_used_bones();
     std::vector<AliceVertex> vertices;
     std::vector<uint16_t> indices;
     std::vector<AliceSection> sections;

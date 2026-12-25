@@ -133,3 +133,39 @@ TEST(skin_palette_and_vertex_scalar_parity) {
     std::printf("skin_vertex_position %.3f Mverts/s checksum %.9g\n",
                 repeats * vertices.size() / (seconds * 1.e6), checksum);
 }
+
+#include "vita/skin_kernel.h"
+
+TEST(me_skin_used_bones_exact_sparse_palette) {
+    AliceMesh mesh;
+    mesh.bones.resize(108);
+    mesh.vertices.resize(127);
+    mesh.bind_normals.resize(4 * mesh.vertices.size(), 128);
+    for (unsigned i = 0; i < mesh.vertices.size(); ++i) {
+        auto& v = mesh.vertices[i];
+        v.pos = {float(i), -3.f, 42.f};
+        v.bone[0] = 106;
+        v.bone[1] = 7;
+        v.bone[2] = 255;  // zero weight
+        v.weight[0] = i % 2 ? 255 : 127;
+        v.weight[1] = 255 - v.weight[0];
+        mesh.bind_normals[i * 4 + 2] = 255;
+    }
+    mesh.collect_used_bones();
+    CHECK(mesh.used_bones == std::vector<uint8_t>({0, 7, 106}));
+    CHECK(alice_prepare_skin_lines(&mesh));
+    SkinPalette full, sparse;
+    size_t calls = 0;
+    const auto matrix = [&](size_t i) {
+        ++calls;
+        return alice_actor_matrix_scaled({float(i * 35), -23.f, 48.f}, int(i * 3341), 1.25f);
+    };
+    full.build(mesh.bones.size(), matrix);
+    calls = 0;
+    sparse.build_used(mesh, matrix);
+    CHECK_EQ(calls, size_t(3));
+    std::vector<AliceDrawVertex> a(mesh.vertices.size()), b(a.size());
+    skin_lines_range(mesh, full, a.data(), 0, a.size());
+    skin_lines_range(mesh, sparse, b.data(), 0, b.size());
+    CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) == 0);
+}
