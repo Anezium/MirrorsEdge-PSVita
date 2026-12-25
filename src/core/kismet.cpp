@@ -29,6 +29,7 @@
 #include "crowd.h"
 #include "matinee.h"
 #include "me_ai.h"
+#include "me_factories.h"
 #include "me_fade.h"
 #include "me_training.h"
 #include "me_world.h"
@@ -5004,8 +5005,9 @@ bool Kismet::actor_factory_publish(Object* op, Object* factory, Object* spawned,
     set_int_field(world_, op, "LastSpawnIdx", index);
     bool fired;
     if (lk_.profile() == GameProfile::MirrorsEdge) {
-        // 0125b970: the first output only with the last man. 00e26f30, every other factory: with each actor.
-        write_spawned(numbered);
+        // 0125b970: the first output only with the last man. 00e26f30 and 00e26e70: with each actor. Only the last one, the
+        // plain factory, has a variable without a number.
+        write_spawned(has_class(op, lk_.find_class("Engine.SeqAct_ActorFactoryEx")) ? numbered : "Spawned");
         const bool all = !has_class(op, lk_.find_class("TdGame.SeqAct_TdActorFactory")) || done;
         fired = all && fire_output(op, 0);
         fired |= activate_named_output_link(op, numbered);
@@ -5269,6 +5271,35 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
         }
         return emitter;
     }
+    if (fcls == "Engine.ActorFactoryPhysicsAsset" && !loose_old) {
+        // 00ee2390. A thing with loose parts, thrown.
+        auto* asset = object_ref(world_, factory, "PhysicsAsset");
+        auto* mesh = object_ref(world_, factory, "SkeletalMesh");
+        if (asset && !mesh) mesh = object_ref(world_, asset, "DefaultSkelMesh");
+        auto kind = [&](const char* field) {
+            auto* v = object_ref(world_, factory, field);
+            return v && v->kind == ObjKind::Class ? static_cast<Class*>(v) : nullptr;
+        };
+        auto* type = kind("GameplayActorClass") ? kind("GameplayActorClass") : kind("NewActorClass");
+        auto* thing = asset && mesh && type ? world_.spawn(type, nullptr, Name{}, loc, rot, nullptr, nullptr) : nullptr;
+        auto* component = thing ? object_ref(world_, thing, "SkeletalMeshComponent") : nullptr;
+        if (!component) return thing;
+        world_.set_object(component, "SkeletalMesh", mesh);
+        world_.set_object(component, "PhysicsAsset", asset);
+        world_.set_object(thing, "ReplicatedMesh", mesh);
+        world_.set_object(thing, "ReplicatedPhysAsset", asset);
+        for (const char* flag : {"bNotifyRigidBodyCollision", "bUseCompartment", "bCastDynamicShadow"})
+            world_.set_bool(component, flag, world_.get_bool(factory, flag));
+        world_.set_vec(thing, "DrawScale3D", world_.get_vec(factory, "DrawScale3D"));
+        world_.set_bool(thing, "bDamageAppliesImpulse", world_.get_bool(factory, "bDamageAppliesImpulse"));
+        world_.set_vec(thing, "Velocity", world_.get_vec(factory, "InitialVelocity"));
+        if (vm_.me_state) {
+            auto& bodies = vm_.me_state->rigid_bodies;
+            if (bodies.of(world_, component, thing) && world_.get_bool(factory, "bStartAwake")) bodies.wake(component);
+        }
+        return thing;
+    }
+    if (Object* made = nullptr; lk_.profile() == GameProfile::MirrorsEdge && me_factory_create(vm_, factory, loc, rot, made)) return made;
     if (fcls == "TdGame.TdActorFactoryPickup") {
         // 011bd460: the weapon first, then the pickup that holds it.
         auto* type = class_value(world_, factory, "InventoryClass");
@@ -6329,6 +6360,19 @@ int Kismet::notify_death(Object* pawn, Object* instigator) {
         if (activate_event(ev, originator, evt_instigator, nullptr, false)) ++fired;
     }
     return fired;
+}
+
+void Kismet::notify_rigid_collision(Object* actor, Object* other, float speed, Vec3 at) {
+    const auto* kind = lk_.find_class("Engine.SeqEvent_RigidBodyCollision");
+    if (checkpoint_boot_ || !actor || !kind) return;
+    for (Object* ev : object_array(world_, actor, "GeneratedEvents")) {
+        if (!ev || !ev->is_a(kind) || !(speed > world_.get_float(ev, "MinCollisionVelocity"))) continue;
+        if (!check_activate(ev, actor, other, nullptr, false)) continue;
+        for (Object* var : variables_matching(ev, nullptr, "ImpactVelocity"))
+            if (world_.prop_of(var, "FloatValue")) world_.set_float(var, "FloatValue", speed);
+        for (Object* var : variables_matching(ev, nullptr, "ImpactLocation"))
+            if (world_.prop_of(var, "VectValue")) world_.set_vec(var, "VectValue", at);
+    }
 }
 
 // AActor::Destroyed: the engine fires the actor's SeqEvent_Destroyed events.

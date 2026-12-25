@@ -45,6 +45,7 @@
 #include "core/particle_source.h"
 #include "core/vm.h"
 #include "core/world.h"
+#include "me_one_map.h"
 #include "temp_dir.h"
 #include "test.h"
 
@@ -684,44 +685,6 @@ struct Graphs {
             say_order(k, dt);
             for (size_t i = 0; i < ops.size(); ++i) std::fprintf(out, "%s", state(i).c_str());
         }
-    }
-};
-
-// One map alone, with the scripts of the game.
-struct Map {
-    MeRuntime rt;
-    std::unique_ptr<World> world;
-    Map(const std::string& map, const std::string& data, const std::string& plain) {
-        std::string why;
-        auto wanted = campaign::chapter_packages(campaign::chapter_for_map("Escape_p")->zones.front());
-        wanted.resize(8);  // the scripts and the start-up package
-        std::vector<std::string> maps;  // one, or some with commas
-        std::istringstream list(map);
-        for (std::string name; std::getline(list, name, ',');) maps.push_back(name);
-        wanted.insert(wanted.end(), maps.begin(), maps.end());
-        for (const auto& name : wanted) {
-            auto p = Package::load_file(plain + "/" + name + ".upk", Package::Mode::kStream, &why);
-            if (!p) p = Package::load_file(data + "/plain/" + name + ".upk", Package::Mode::kStream, &why);
-            if (!p) throw std::runtime_error(name + ": " + why);
-            rt.linker.add_package(std::move(p));
-        }
-        rt.linker.link();
-        if (!load_pc_config(data + "/game", "INT", &rt.config, &why)) throw std::runtime_error(why);
-        instantiate_all(rt.linker, &rt.instances, [&] { rt.applied = apply_config(rt.linker, rt.config, rt.config); });
-        (void)take_native_export_errors();  // a map alone misses the meshes and sounds of its neighbours
-        rt.vm = std::make_unique<Vm>(rt.linker);
-        rt.vm->register_core_natives();
-        world = std::make_unique<World>(rt.linker, *rt.vm);
-        rt.vm->world = world.get();
-        if (!world->adopt_levels(maps, &why)) throw std::runtime_error(map + ": " + why);
-        register_kismet_natives(*rt.vm, *world);
-        world->register_natives();
-        register_engine_actor_natives(*rt.vm, *world);
-        register_anim_natives(*rt.vm, *world);
-        register_me_pc_startup_natives(*rt.vm);
-        register_me_gameplay_natives(*rt.vm);
-        register_me_player_natives(*rt.vm);
-        register_me_parkour_natives(*world, *rt.vm);
     }
 };
 
@@ -1411,6 +1374,37 @@ TEST(me_scene_switches_every_emitter_of_a_group) {
         ++groups;
     }
     CHECK(groups > 0);
+}
+
+// 0x00e26e70: the plain factory action puts what it made in `Spawned`. The two trains of chapter 6 play their sound from that emitter.
+TEST(me_kismet_a_plain_factory_names_what_it_made) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string name = "Factory_Pursu_Spt";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    auto& lk = map.rt.linker;
+    w.enable_particle_life({});
+    MeNativeState state;
+    map.rt.vm->me_state = &state;
+    std::string why;
+    CHECK(w.kismet()->initialize({name}, &why));
+    std::vector<Object*> actions;
+    for (auto* o : lk.objects())
+        if (o && o->props && o->cls == lk.find_class("Engine.SeqAct_ActorFactory") && o->path().rfind(name, 0) == 0 &&
+            !w.kismet()->variables_matching(o, nullptr, "Spawned").empty()) actions.push_back(o);
+    CHECK_EQ(actions.size(), size_t(2));
+    for (auto* action : actions) CHECK(w.kismet()->activate_input(action, 0));
+    for (int i = 0; i < 20; ++i) w.kismet()->tick(1.f / 30);  // SpawnDelay is half a second
+    const auto* emitter = lk.find_class("Engine.Emitter");
+    for (auto* action : actions) {
+        auto* made = w.get_object(w.kismet()->variables_matching(action, nullptr, "Spawned").front(), "ObjValue");
+        std::printf("    %s made %s\n", action->path().c_str(), made ? made->path().c_str() : "nothing");
+        CHECK(made && w.is_live(made) && made->is_a(emitter));
+    }
 }
 
 // WorldInfo.ControllerList and PawnList of the PC take each newcomer in front (0x00b83040, 0x00b85420) and its loops walk

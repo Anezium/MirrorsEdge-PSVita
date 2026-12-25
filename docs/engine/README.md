@@ -197,7 +197,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 368)
+## Behaviour of the original engine (`rule`, 371)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -223,6 +223,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A lighting channel that is not written comes from the class](rule-inherited-lighting-channels.md) | engine | host-proven | Security cameras, police cars and lift buttons came out black in the shade: no sky light reached them. |
 | [A line meets the hulls and the BSP tree, and triangles keep their own normal](rule-line-meets-solids.md) | engine | host-proven | Lines carry sight, shots and the search for floors and ledges. |
 | [A link between two covers has the cost of the engine](rule-links-between-covers.md) | engine | host-proven | A guard could follow a cover slip, a mantle or a wall climb of the engine, moves that no pawn of this game can do. |
+| [A loose prop of a level has a body, asleep until something asks](rule-loose-props-of-a-level.md) | engine | host-proven | A loose thing of a level moved after a blow or a barge only. |
 | [A mesh without simple collision answers with its triangles](rule-mesh-without-simple-collision.md) | engine | host-proven | A floor of the storm drain let every box through, and a glass wall of the lobby let boxes and lines through. |
 | [A move touches the volumes it crosses](rule-volumes-along-a-move.md) | engine | host-proven | In Jacknife the player lands on a girder that must turn under her. |
 | [A mover pushes who stands in its way](rule-a-mover-pushes-who-stands-in-its-way.md) | engine | host-proven | A door that opened went through her, and a lift door closed on her without a word. |
@@ -440,6 +441,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A fresh TdActorFactoryAI spawn resolves the default template to Assault](rule-default-assault.md) | game | host-proven | At 01bPlaza_Tunnels six officers spawned without weapons. |
 | [A gate for the PhysX hardware may let gunfire through](rule-physx-gate-gunfire.md) | game | host-proven | On a PC with PhysX the glass of the footbridges before the Plaza breaks under gunfire while Faith runs across. |
 | [A guard who chases her starts the move of his link, and takes a run-up](rule-the-links-of-a-runner.md) | game | host-proven | The runners who chase Faith (TdBotPawn_PursuitCop) go over the roofs of chapters 6 and 8 on links that hold a move. |
+| [A level can make loose objects, moving meshes and still ones](rule-factories-of-loose-objects.md) | game | host-proven | Pieces that a level makes while it plays never came: two counterweights of the lift in chapter 6, three pieces of wreck in the vents of chapter 7, the plate that falls when it is shot. |
 | [A link with a move costs a guard more than a walk](rule-link-with-a-move-costs-more.md) | game | host-proven | A policeman who chases Faith can jump, vault, slide and run on walls between two path nodes. |
 | [A move that flies meets the air and the walls as on the PC](rule-flight-of-a-move-against-the-pc.md) | game | host-proven | Faith climbed sideways along a ledge at 60 units per second. |
 | [A new pawn has a history of rest](rule-new-pawn-has-rested.md) | game | host-proven | In the first three seconds after a start or a respawn, `AverageSpeed` of a pawn was too high. |
@@ -540,6 +542,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The nodes of a hang, a climb and a weapon in the hands, compared with the PC program](rule-hang-and-climb-nodes.md) | game | host-proven | [The first group](rule-animation-nodes-against-the-pc.md) left the nodes that Faith uses on a ledge, a swing, a ladder and a pipe, and the start of each node, without a comparison. |
 | [The pause menu refuses the restart only while a lift holds the player, not whenever the PC does](rule-menu-restart-refused.md) | game | host-proven | A restart from the menu during the second lift of Flight, while the next level loads, left the player unable to change move: she ran, but could not barge the first door. |
 | [The picture of a death goes dark over three seconds, as the effect of the PC](rule-death-goes-dark-in-three-seconds.md) | game | host-proven | A death took 0.75 s to a black screen, with a red tint. |
+| [The plain factory action puts what it made in its variable](rule-plain-factory-names-what-it-made.md) | game | host-proven | What a level makes with a plain `SeqAct_ActorFactory` could not be used by the actions after it. |
 | [The policemen speak when the queue of the PC lets them](rule-policeman-voices.md) | game | host-proven | No policeman ever spoke, and the pursuit helicopter gave no order over its radio. |
 | [The policemen take cover](rule-guards-take-cover.md) | game | host-proven | On PC a policeman goes to cover when Faith holds a weapon, or when he is under fire, and she is far enough. |
 | [The pursuit cop runs on after a jump, climbs with his clip and ends his slide](rule-pursuit-cop-moves.md) | game | host-proven | The pursuit cop has moves that no other guard has. |
