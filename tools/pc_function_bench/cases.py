@@ -946,6 +946,8 @@ class Ground:
     """The ground of terrain.h: eight strips along x, each with a height and a slope. Answers the sweeps and the rays."""
     def __init__(self, v):
         self.high, self.slope = [real(v[f'high{n}']) for n in range(8)], [real(v[f'slope{n}']) for n in range(8)]
+        # A case of a tight place also names a ceiling over each strip and a wall at both sides.
+        self.roof, self.side = ([real(v[f'roof{n}']) for n in range(8)], real(v['side'])) if 'roof0' in v else (None, 0.)
 
     @staticmethod
     def strip(x):
@@ -953,6 +955,13 @@ class Ground:
 
     def sweep(self, a, b, half):
         bottom = f32(a[2] - half)
+        if self.roof and a[0] == b[0] and a[1] == b[1] and b[2] > a[2]:
+            head, end, r = f32(a[2] + half), f32(b[2] + half), self.roof[self.strip(a[0])]
+            if not end > r:
+                return None
+            if head >= r:
+                return 0., tuple(a), -1.
+            return f32(f32(r - head) / f32(end - head)), (a[0], a[1], f32(r - half)), -1.
         if a[0] == b[0] and a[1] == b[1]:
             n = self.strip(a[0])
             top, end = self.high[n], f32(b[2] - half)
@@ -961,10 +970,14 @@ class Ground:
             if bottom <= top:
                 return 0., tuple(a), self.slope[n]
             return f32(f32(bottom - top) / f32(bottom - end)), (a[0], a[1], f32(top + half)), self.slope[n]
-        over = f32(bottom + f32(.05))
-        if not self.high[self.strip(b[0])] > over:
+        over, head = f32(bottom + f32(.05)), f32(f32(a[2] + half) - f32(.05))
+
+        def shut(at):
+            n = self.strip(at[0])
+            return self.high[n] > over or bool(self.roof) and (self.roof[n] < head or abs(at[1]) > self.side)
+        if not shut(b):
             return None
-        t = 0. if self.high[self.strip(a[0])] > over else .5
+        t = 0. if shut(a) else .5
         return t, (*(f32(a[k] + f32(f32(b[k] - a[k]) * t)) for k in range(2)), a[2]), 0.
 
     def ray(self, a, b):
@@ -1042,6 +1055,21 @@ def on_strips(v, r):
 case('reach_walk', 0xF38370, 0xF38B45, 'src/core/me_navigation.cpp:ReachWalk', WALKER, [F('aimed', 'b'), *axes('at', -800, 800, far=False), *axes('point', -800, 800, far=False), *axes('goal.Location', -800, 800, far=False), *axes('self.Location', -800, 800, far=False), *WALKER_SIZE, *GROUND],
      [('ret', 'b'), ('sweeps', 'i'), *[(f'stands+{4 * k}', 'f') for k in range(3)]], title='APawn::walkReachable, can he walk there', args=['&point', '&at', 0, ('aimed', 'goal')], ret='b', blocks={'at': 12, 'point': 12}, readable=['at', 'point'], host_args=[], shape=on_strips, arrays={'manager.AIControllers': 1},
      same_estimate=True, classes={'self': 0}, refs=WALKER_REFS, globals={0x1FFBCA4: 0, 0x2020740: 0, 0x1FFBE04: 1}, code=WALK_CODE, stubs=WALK_STUBS, note='on a ground of eight strips; water, ladders, places that hurt and jumps not compared')
+
+# The same walk under a ceiling and between two walls. He is 180 high, or 124 crouched: some ceilings are too low for a
+# step, some for him, and the walls are now beside the way and now across it.
+TIGHT = [*[F(f'roof{n}', 'f', choices=[bits(x) for x in (130., 185., 200., 215., 230., 400.)]) for n in range(8)], F('side', 'f', choices=[bits(x) for x in (120., 200., 240., 300.)])]
+
+
+def in_a_tight_place(v, r):
+    on_strips(v, r)
+    for n in range(8):
+        v[f'roof{n}'] = bits(real(v[f'high{n}']) + r.choice((130., 185., 200., 215., 230., 400., 400., 400.)))
+
+
+case('reach_walk_tight', 0xF38370, 0xF38B45, 'src/core/me_navigation.cpp:ReachWalk', WALKER, [F('aimed', 'b'), *axes('at', -800, 800, far=False), *axes('point', -800, 800, far=False), *axes('goal.Location', -800, 800, far=False), *axes('self.Location', -800, 800, far=False), *WALKER_SIZE, *GROUND, *TIGHT],
+     [('ret', 'b'), ('sweeps', 'i'), *[(f'stands+{4 * k}', 'f') for k in range(3)]], title='APawn::walkReachable, in a tight place', host='reach_walk', args=['&point', '&at', 0, ('aimed', 'goal')], ret='b', blocks={'at': 12, 'point': 12}, readable=['at', 'point'], host_args=[], shape=in_a_tight_place, arrays={'manager.AIControllers': 1},
+     same_estimate=True, classes={'self': 0}, refs=WALKER_REFS, globals={0x1FFBCA4: 0, 0x2020740: 0, 0x1FFBE04: 1}, code=WALK_CODE, stubs=WALK_STUBS, note='as reach_walk, with a ceiling over each strip and a wall at both sides; water, ladders, places that hurt and jumps not compared')
 
 
 # Has he arrived at a node: its own margins.
