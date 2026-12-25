@@ -1056,7 +1056,7 @@ bool pass_node(World& w, Object* bot, Object* pawn, Vec3 at, Vec3 point, float a
         const Vec3 leg{point.x - from.x, point.y - from.y, point.z - from.z};
         auto* target = w.get_object(bot, "MoveTarget");
         if (w.get_byte(pawn, "CurrentWalkingState") == 4 && away < 100.f &&
-            target != w.get_object(bot, "OldMoveTarget") && target != next) {
+            target != w.get_object(bot, "OldMoveTarget") && (!next || target != next)) {
             const Vec3 a = direction(point, next ? w.get_vec(next, "Location") : w.get_vec(bot, "MovePoint"));
             const Vec3 b = direction({}, leg);
             if (a.x * b.x + a.y * b.y + a.z * b.z < .9f) {
