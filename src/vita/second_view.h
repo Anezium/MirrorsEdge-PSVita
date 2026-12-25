@@ -128,6 +128,8 @@ struct SmallPicture {
 };
 // Small pictures of 32 by 32 can be asked for. Before Renderer::init.
 inline bool small_pictures = false;
+// Lines of the picture of a mirror, 272 or 368. 0: the mirrors of the levels show nothing. Before Renderer::init.
+inline unsigned mirror_lines = 0;
 
 // When a picture goes to the GPU again: a picture that is as good as the last costs nothing.
 struct SecondPace {

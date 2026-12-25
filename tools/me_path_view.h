@@ -22,6 +22,7 @@
 #include "vita/scene_batch.h"
 #include "vita/scene_file.h"
 #include "vita/scene_lod_stream.h"
+#include "vita/second_view.h"
 
 namespace amr::me::path_view {
 
@@ -32,6 +33,9 @@ struct View {
     float exposure = 1, gamma = 2;
     bool true_depth = false;  // beams of light fade before the surface behind them, not before the measured room
     double seconds = 0;       // place of the moving noise in shafts of light
+    float roll = 0;           // radians
+    bool mirrored = false;    // what the eye sees in the mirror below, with nothing that is behind it
+    float mirror_n[3]{}, mirror_d = 0;
     bool beam_backs = false;  // draws beams from behind too where they are dark, as beam_backs.flag does
 };
 
@@ -151,10 +155,18 @@ struct Picture {
 
 using Textures = std::function<const Chain&(int)>;
 
+// The picture of a mirror on the surfaces that show it, as tex_mirror_f.cg adds it.
+struct Reflection {
+    const Picture& picture;       // of the same view, mirrored, of any size
+    std::vector<int> factor;      // by material: the one whose image the picture is multiplied by, -1 for the others
+    bool lit = false;
+    std::vector<uint8_t>* worn = nullptr;  // the pixels that show it
+};
+
 // One thread. `scene` has passed through batch_irradiance_scene.
 inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, const Textures& texture,
                     const View& view, int width, int height, float console_width = 960, const BeamSeen& beam_seen = {},
-                    const TextureSeen& texture_seen = {}) {
+                    const TextureSeen& texture_seen = {}, const Reflection* reflection = nullptr) {
     using namespace vita;
     Picture out;
     out.w = width;
@@ -168,11 +180,29 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
     out.covered.assign(pixels, 0);
     const float tx = std::tan(view.fov * 3.14159265f / 360), ty = tx * height / width;
     const float cy = std::cos(view.yaw), sy = std::sin(view.yaw), cp = std::cos(view.pitch), sp = std::sin(view.pitch);
-    const float fwd[3] = {cy * cp, sy * cp, sp}, right[3] = {-sy, cy, 0}, up[3] = {-cy * sp, -sy * sp, cp};
+    const float fwd[3] = {cy * cp, sy * cp, sp};
+    float right[3] = {-sy, cy, 0}, up[3] = {-cy * sp, -sy * sp, cp};
+    for (int k = 0; k < 3; ++k) {
+        const float r = right[k], u = up[k];
+        right[k] = std::cos(view.roll) * r - std::sin(view.roll) * u;
+        up[k] = std::cos(view.roll) * u + std::sin(view.roll) * r;
+    }
+    float eye[3], behind_mirror[4]{};  // the eye among the things, and the depth of the mirror along a ray
+    const auto side = [&](const float* p) {
+        return view.mirror_n[0] * p[0] + view.mirror_n[1] * p[1] + view.mirror_n[2] * p[2] - view.mirror_d;
+    };
+    for (int k = 0; k < 3; ++k) eye[k] = view.eye[k] - (view.mirrored ? 2 * side(view.eye) * view.mirror_n[k] : 0.f);
+    if (view.mirrored) {
+        const auto along = [&](const float* a) { return a[0] * view.mirror_n[0] + a[1] * view.mirror_n[1] + a[2] * view.mirror_n[2]; };
+        behind_mirror[0] = along(right) * tx, behind_mirror[1] = along(up) * ty, behind_mirror[2] = along(fwd);
+        behind_mirror[3] = -side(view.eye);
+    }
     std::vector<float> seen(scene.vertices.size() * 3);
     for (size_t i = 0; i < scene.vertices.size(); ++i) {
         const auto& v = scene.vertices[i];
-        const float q[3] = {v.x - view.eye[0], v.y - view.eye[1], v.z - view.eye[2]};
+        const float place[3] = {v.x, v.y, v.z}, away = view.mirrored ? 2 * side(place) : 0.f;
+        float q[3];
+        for (int k = 0; k < 3; ++k) q[k] = place[k] - away * view.mirror_n[k] - view.eye[k];
         float* c = &seen[i * 3];
         c[0] = (q[0] * right[0] + q[1] * right[1] + q[2] * right[2]) / tx;
         c[1] = (q[0] * up[0] + q[1] * up[1] + q[2] * up[2]) / ty;
@@ -230,7 +260,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             float read[2]{};
             const float x_ = me::beam::at_pixel(kind,
                 [&](int j, int k) { const auto& q = scene.vertices[v[j]]; return k == 0 ? q.x : k == 1 ? q.y : q.z; },
-                [&](int j) { return reinterpret_cast<const uint8_t*>(&scene.vertices[v[j]]) + 12; }, w, view.eye, depth,
+                [&](int j) { return reinterpret_cast<const uint8_t*>(&scene.vertices[v[j]]) + 12; }, w, eye, depth,
                 [&](int layer, float s, float t) {
                     float texel[4];
                     chain.bilinear(chain.levels.front(), s, t, texel);
@@ -370,6 +400,11 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
                 float r[2], w[3], depth, facing;
                 ray(x + .5f, y + .5f, r);
                 if (!p.at(r[0], r[1], w, &depth, &facing)) continue;
+                if (view.mirrored) {
+                    facing = -facing;
+                    // Of the world behind the glass, only what is further than the glass.
+                    if (depth * (behind_mirror[0] * r[0] + behind_mirror[1] * r[1] + behind_mirror[2]) > behind_mirror[3]) continue;
+                }
                 // The converter normalises winding: a front face is negative.
                 if (facing > 0 && (!(m.flags & kMaterialTwoSided) || ((d.flags & kSceneDarkBehind) && !view.beam_backs))) continue;
                 if (w[0] < 0 || w[1] < 0 || w[2] < 0 || depth < 10) continue;
@@ -404,6 +439,23 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             float steps[2] = {};
             shade(d, scene.materials[d.material_index], h.corner, p, x, y, w, depth, rgb, &out.light[i * 3], &alpha, &blend, false, steps);
             if (texture_seen && steps[0] > 0) texture_seen({i, h.draw, steps[0], steps[1], false});
+            const int factor = reflection ? reflection->factor[size_t(d.material_index)] : -1;
+            if (factor >= 0) {
+                const auto& m = scene.materials[size_t(factor)];
+                float part[3], light[3];
+                shade(d, m, h.corner, p, x, y, w, depth, part, light, &alpha, &blend);
+                const auto& mirror = reflection->picture;
+                const float at[2] = {std::clamp((x + .5f) * mirror.w / width - .5f, 0.f, float(mirror.w - 1)),
+                                     std::clamp((y + .5f) * mirror.h / height - .5f, 0.f, float(mirror.h - 1))};
+                const int mx = std::min(int(at[0]), mirror.w - 2), my = std::min(int(at[1]), mirror.h - 2);
+                for (int k = 0; k < 3; ++k) {
+                    const auto read = [&](int a, int b) { return std::min(1.f, mirror.rgb[(size_t(my + b) * mirror.w + mx + a) * 3 + k]); };
+                    const float fx = at[0] - mx, fy = at[1] - my;
+                    const float seen_ = (read(0, 0) * (1 - fx) + read(1, 0) * fx) * (1 - fy) + (read(0, 1) * (1 - fx) + read(1, 1) * fx) * fy;
+                    rgb[k] += seen_ * part[k] * (reflection->lit ? light[k] : 1.f);
+                }
+                if (reflection->worn) (*reflection->worn)[i] = 1;
+            }
             out.vertex[i] = int32_t(h.corner[0]);
         }
         auto& l = layers[i];
@@ -478,7 +530,7 @@ public:
     Geometry move(const View& view, int frames = 1) {
         vita::Camera cam;
         cam.x = view.eye[0]; cam.y = view.eye[1]; cam.z = view.eye[2];
-        cam.yaw = view.yaw; cam.pitch = view.pitch;
+        cam.yaw = view.yaw; cam.pitch = view.pitch; cam.roll = view.roll;
         cam.fov_y = vita::camera_vertical_fov(view.fov, 960.f / 544.f);
         cam.zfar = 1000000.f;
         for (int i = 0; i < frames; ++i) {
@@ -487,6 +539,13 @@ public:
         }
         applied = stream_.applied();
         return {stream_.draws(), buffer_};
+    }
+    // The triangles of a second view, as Renderer::draw_second takes them.
+    Geometry look(const vita::SecondView& view, size_t room, float bias, vita::SecondList* list) const {
+        std::vector<uint16_t> indices(room);
+        list->begin(indices.data(), room);
+        stream_.look(view, bias, *list);
+        return {list->draws, std::move(indices)};
     }
     std::vector<int8_t> applied;  // level of each cluster in the last frame
 

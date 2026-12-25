@@ -815,6 +815,7 @@ bool Renderer::create_pipelines(LogFn log) {
         if (independent && table && screen_effects && scene_target_) create_over(log);
         if (lens_flares) create_flares(log);
         if (small_pictures) create_second(small_.picture, 32, 32, 48 * 1024, log);
+        if (mirror_lines && !create_mirror(log)) release_mirror();
         if (effects_cheap && (hit_.target || speed_.fs)) create_cheap_grade(log);
 #endif
     }
@@ -1746,6 +1747,7 @@ bool Renderer::bind_material_views() {
     for (size_t m = 0; m < materials.size(); ++m)
         if (MeAirlinerTrail::matches(materials[m])) bind_airliner_trail(m);
     bind_screen_films();
+    bind_mirrors();
 #endif
     return true;
 }
@@ -4324,6 +4326,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         small_.drawn = small_.id;
         small_.asked = false;
     }
+    prepare_mirror(scene_draws, camera, double(t_draw0) / 1e6);
 #endif
     const int current = back_;
     // render_scale below 1.0 sends the 3D scene to the smaller target; the
@@ -4643,6 +4646,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         }
     }
 
+#ifdef ME_VITA
+    if (!hsr_opaque_ || material_pass == 2)
+        draw_mirror(scene_draws, wvp, unsigned(scaled ? scene_width_ : width_), unsigned(scaled ? scene_height_ : height_));
+#endif
     if (!hsr_opaque_ || material_pass == 2) draw_marks(wvp, camera.znear);
 
     // Blended materials, sorted back to front. Additive order does not matter,
@@ -5187,6 +5194,7 @@ void Renderer::shutdown() {
         release_hit_pass();
         release_flares();
         release_second(small_.picture);
+        release_mirror();
         if (empty_.target) sceGxmDestroyRenderTarget(empty_.target);
         free_block(&empty_.memory);
         release_speed_blur();

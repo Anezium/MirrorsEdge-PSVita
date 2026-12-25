@@ -9,6 +9,7 @@
 // shaders/README.md) and loaded from app0:shaders or ux0:data/amr/shaders.
 #pragma once
 #include "core/me_fade.h"
+#include "core/me_mirror.h"
 #include "vita/post_lut.h"
 #include "vita/contact_shadow.h"
 #ifdef ME_VITA
@@ -963,6 +964,25 @@ private:
     void release_second(SecondPicture& p);
     void draw_second(SecondPicture& p, const SecondView& view, GpuScene::Id id, double seconds);
     void second_tint(const SceneMaterial* m, int slot, float tint[4]) const;
+    // The mirrors of the level (render_mirror.cpp). Empty when their key is off.
+    static constexpr size_t kMirrorIndices = 192 * 1024;
+    struct Mirrors {
+        struct Known { me::Mirror mirror; size_t material; };  // the material has what the picture is multiplied by
+        std::vector<Known> known;
+        std::vector<int16_t> of_material;  // place in `known`, -1: shows no mirror
+        SecondPicture picture;
+        SecondPace pace;
+        int shown = -1, drawn = -1;        // of this frame, and the one that is in the picture
+        Program fragment;
+        SceGxmFragmentProgram* fs = nullptr;
+        const SceGxmProgramParameter *light = nullptr, *pixel = nullptr;
+        unsigned units[3]{};
+    } mirror_;
+    bool create_mirror(LogFn log);
+    void release_mirror();
+    void bind_mirrors();
+    void prepare_mirror(const std::vector<SceneDraw>& draws, const Camera& camera, double seconds);
+    void draw_mirror(const std::vector<SceneDraw>& draws, const float* wvp, unsigned width, unsigned height);
     // The flares of the lens (render_flare.cpp). Empty when their key is off.
     struct Flares {
         struct Slot {
