@@ -1,5 +1,5 @@
 // A particle that shows its own light, into the small picture of the smoke (core/particle_half.h).
-// Its alpha is what the smoke takes away from the frame.
+// It holds colours before any light, and how much there is of the smoke in its alpha. particle_join_f makes the light.
 // The frame holds encoded light: read it, mix in linear light as the PC does, write it back. The sums run in half, which
 // particle_look_steps_of_the_console_match_the_reference holds to one or two steps of 255.
 half3 decodeFrame(half3 code)
@@ -17,7 +17,7 @@ __nativecolor __regformat unsigned char4 main(
             half4 picture : TEXCOORD2, half4 behind : TEXCOORD3,
             __regformat unsigned char4 frame : FRAGCOLOR,
             uniform sampler2D tex,
-            uniform half4 uMix)  // what stays of the frame under an opacity of 1, opacity, the same times the light behind, picture times it
+            uniform half4 uMix)  // 0: light is added and nothing goes away under it; opacity
 {
     half4 texel = tex2D(tex, uv0);
     half3 light = texel.rgb * texel.rgb;  // the cook stores the square root
@@ -26,6 +26,6 @@ __nativecolor __regformat unsigned char4 main(
     cover = saturate(cover * uMix.y);
     light *= picture.rgb;
     half3 sum = encodeXbox(there * (1.0 - cover * uMix.x) + cover * light);
-    half taken = 1.0 - (1.0 - half(frame.a) * (1.0/255.0)) * (1.0 - cover * uMix.x);
+    half taken = 1.0 - (1.0 - half(frame.a) * (1.0/255.0)) * (1.0 - cover);
     return unsigned char4(unsigned char3(sum * 255.0 + 0.5), (unsigned char)(taken * 255.0 + 0.5));
 }

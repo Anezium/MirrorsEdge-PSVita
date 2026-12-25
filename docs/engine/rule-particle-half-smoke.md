@@ -3,7 +3,7 @@ title: Broad smoke is drawn at half its size, one quad for the sprites that lie 
 kind: rule
 scope: engine
 status: proposed
-commits: []
+commits: [2c1b286b3]
 files: [src/core/particle_half.h, src/vita/particle_render.cpp, src/vita/render.cpp, shaders/particle_smoke_f.cg, shaders/particle_smoke2_f.cg, shaders/particle_join_v.cg, shaders/particle_join_f.cg, shaders/particle_clear_f.cg]
 games: [Mirror's Edge]
 ---
@@ -17,11 +17,13 @@ The cost follows the pixels, not the sprites. Smoke has no fine detail, so a qua
 ## Change
 - A batch that covers at least an eighth of the screen is sorted from far to near and cut into parts. A part reaches at most 50
   units, or a tenth of its distance, in depth.
-- Before the world, each part is drawn into a rectangle of a picture of 512 x 512, at half the size. Its colour is the light that the
-  smoke adds, its alpha what the smoke takes from the frame. The sums are those of `particle_look_f`.
-- In the world, one quad at the middle depth of the part puts it into the frame, at the turn that the batch has among the glass.
-- A batch stays at full size when it follows the light behind it, has a cut edge, finds no room, or when the two steps together
-  cost more than 0.7 of the pixels of before.
+- Before the world, each part is drawn into a rectangle of a picture of 512 x 512, at half the size. The picture holds the colours of
+  the sprites over each other and how much there is of the smoke, before any light. So the light behind, which half of the smokes of
+  the game read, is not needed there.
+- In the world, one quad at the middle depth of the part makes the light of it with the frame behind, as `particle_look_f` does for
+  one sprite, at the turn that the batch has among the glass.
+- A batch stays at full size when it has a cut edge, when the colour of the particle goes into the light behind but not into its own
+  picture, when it finds no room, or when the two steps together cost more than 0.7 of the pixels of before.
 
 ## Why it is safe
 Without broad smoke in view there is no additional scene. When the picture or a program is not there, all is drawn as before.
@@ -29,6 +31,9 @@ Without broad smoke in view there is no additional scene. When the picture or a 
 
 ## Proof
 `particle_half_size_smoke_covers_its_sprites`: each sprite is inside its rectangle, rectangles do not touch, all sprites are kept.
+`particle_half_size_smoke_has_the_colours_of_the_whole`: five kinds of look, three lights behind. One sprite: the same light within
+1e-5. Ten over each other: within 3.2 percent (MEASURED on the host) of sprites that all read the frame from before the effect, which is what
+one draw of the PC does.
 Not compared on the console yet.
 
 ## Gain
@@ -37,4 +42,7 @@ RESULTS
 ## Limits and reuse
 - A wall that stands inside a part cuts it at one depth, not sprite by sprite.
 - The sprites of a part are drawn from far to near, those of the PC in the order that the emitter keeps.
+- At full size a sprite reads the frame with the sprites before it already in it, so a dense effect that multiplies the light behind
+  gets brighter than on the PC (COMPUTED: a splash four sprites deep, 2.5 times). The small picture does not have this fault. Effects
+  under an eighth of the screen still do.
 - The eighth, the 50 units, the tenth and the 0.7 are choices. The memory is 1 MiB of video memory, only when particles are on.

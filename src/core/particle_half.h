@@ -3,6 +3,7 @@
 // a batch goes into a rectangle of a small picture first, a quarter of the pixels, and one quad puts it into the frame.
 // The quad stands at one depth, so the sprites of a part lie close behind each other. docs/engine/rule-particle-half-smoke.md
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -17,6 +18,7 @@ struct HalfPart {
     int x = 0, y = 0, w = 0, h = 0;            // place in the frame, in half pixels from the top left. May reach over its edge.
     int at_x = 0, at_y = 0;                    // place in the picture
     float depth = 0;                           // of the quad, along the view: the middle of the part
+    float bright = 1;                          // the picture holds the colours divided by this
 };
 
 struct HalfPlan {
@@ -51,11 +53,52 @@ private:
     }
 };
 
-// The sum of smoke can be kept as light and what it leaves of the frame. A share of the opacity or of the light that follows
-// what is behind cannot, and an edge that is cut out would get soft.
+// The small picture holds the colours and the opacity of the sprites over each other, before any light. The quad makes of them what
+// `shade` makes of one sprite. It has one colour, so the picture and the light behind cannot both have that of the particle, and an
+// edge that is cut out would get soft.
 inline bool can_be_half(const VisualBatch& b) {
     const Look* const l = b.material ? b.material->look.get() : nullptr;
-    return l && !b.mesh && !l->reads_light() && !(l->clip > 0);
+    if (!l || b.mesh || l->clip > 0) return false;
+    const bool picture = l->picture != Look::Rgb{0,0,0} || l->picture_behind != 0, behind = l->behind != Look::Rgb{0,0,0};
+    return !(behind && l->tint_behind && picture);
+}
+
+// The numbers of the two steps. `cover`, `color`: what the sprites leave in the picture. `opacity` is that of the look when it does not
+// follow the light behind, and then the quad has 1.
+struct HalfLook {
+    bool tint = false;                       // the colour of the particle is in the picture
+    float opacity = 1;                       // in the picture
+    float share = 1, share_behind = 0;       // of the quad: share + share_behind x the brightness behind
+    Look::Rgb own{}, scene{}, behind{};      // light = color x own + there x (color x scene + cover x behind)
+    float keep = 1;                          // 0: light is added
+};
+inline HalfLook half_look(const Look& l, float bright) {
+    HalfLook h;
+    const bool picture = l.picture != Look::Rgb{0,0,0} || l.picture_behind != 0;
+    h.tint = picture ? l.tint_picture : l.tint_behind;
+    if (l.opacity_behind != 0) h.share = l.opacity, h.share_behind = l.opacity_behind;
+    else h.opacity = l.opacity;
+    for (size_t k = 0; k < 3; ++k) {
+        h.own[k] = l.picture[k]*bright;
+        h.scene[k] = picture ? l.picture_behind*bright : l.behind[k]*bright;  // without a picture its texture is white
+        h.behind[k] = picture ? l.behind[k] : 0;
+    }
+    h.keep = l.add ? 0.f : 1.f;
+    return h;
+}
+// The reference of shaders/particle_smoke_f.cg: one sprite more in the picture. `alpha` is the opacity of its texel.
+inline void half_add(const HalfLook& h, bool add, const Look::Rgb& texel, float alpha, const Look::Rgb& particle, float bright, std::array<float,4>* held) {
+    const float a = std::min(std::max(alpha*h.opacity,0.f),1.f);
+    for (size_t k = 0; k < 3; ++k) (*held)[k] = (*held)[k]*(add ? 1 : 1-a)+a*texel[k]*(h.tint ? particle[k] : 1)/bright;
+    (*held)[3] = 1-(1-(*held)[3])*(1-a);
+}
+// The reference of shaders/particle_join_f.cg.
+inline Look::Rgb half_join(const HalfLook& h, const std::array<float,4>& held, const Look::Rgb& there) {
+    const float o = std::min(std::max(h.share+h.share_behind*brightness(there),0.f),1/std::max(held[3],1e-3f));
+    Look::Rgb out;
+    for (size_t k = 0; k < 3; ++k)
+        out[k] = there[k]*(1-held[3]*o*h.keep)+o*(held[k]*h.own[k]+there[k]*(held[k]*h.scene[k]+held[3]*h.behind[k]));
+    return out;
 }
 
 inline void HalfPlan::make(const VisualFrame& frame, const VisualView& v) {
@@ -121,6 +164,9 @@ inline void HalfPlan::make(const VisualFrame& frame, const VisualView& v) {
             continue;
         }
         taken.push_back({batch.first,batch.count});
+        for (size_t i = kept; i < parts.size(); ++i)
+            for (uint32_t q = 0; q < parts[i].count; ++q)
+                parts[i].bright = std::max(parts[i].bright,frame.vertices[sprites_[parts[i].first-batch.first+q].quad*4].rgb_scale());
         for (const auto& s : sprites_) sorted.insert(sorted.end(),frame.vertices.begin()+s.quad*4,frame.vertices.begin()+s.quad*4+4);
         before += covered; small += in_picture; quads += in_frame;
     }

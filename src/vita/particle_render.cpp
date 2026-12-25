@@ -232,7 +232,7 @@ bool Renderer::draw_particle_looks(const particles::VisualFrame& frame, const fl
         if (half.next < half.plan.parts.size() && half.plan.parts[half.next].batch == particle_batch_) {
             const size_t first = half.next;
             while (half.next < half.plan.parts.size() && half.plan.parts[half.next].batch == particle_batch_) ++half.next;
-            draw_half_smoke(half.join,quads+first,half.next-first,wvp);
+            for (size_t i = first; i < half.next; ++i) draw_half_smoke(half.join,quads+i,wvp,&half.plan.parts[i],look);
             bound = -1;
             continue;
         }
@@ -247,7 +247,7 @@ bool Renderer::draw_particle_looks(const particles::VisualFrame& frame, const fl
 }
 
 // The vertex program is set already. `kind`: 0 its own light, 1 the light behind too, kSmoke.
-bool Renderer::bind_particle_look(const particles::VisualBatch& batch, const Texture& texture, const float wvp[16], int kind) {
+bool Renderer::bind_particle_look(const particles::VisualBatch& batch, const Texture& texture, const float wvp[16], int kind, float bright) {
         const auto& s = look_shaders_;
         const auto* look = batch.material->look.get();
         const auto& v = s.vertex[batch.mesh];
@@ -256,11 +256,16 @@ bool Renderer::bind_particle_look(const particles::VisualBatch& batch, const Tex
         if (sceGxmReserveVertexDefaultUniformBuffer(context_,&vertex) < 0 || !vertex ||
             sceGxmReserveFragmentDefaultUniformBuffer(context_,&fragment) < 0 || !fragment) return false;
         const float tile[] = {1.f/float(batch.columns),1.f/float(batch.rows)};
-        const float picture[] = {look->picture[0]*exposure_,look->picture[1]*exposure_,look->picture[2]*exposure_,look->tint_picture?1.f:0.f};
+        float picture[] = {look->picture[0]*exposure_,look->picture[1]*exposure_,look->picture[2]*exposure_,look->tint_picture?1.f:0.f};
         const float behind[] = {look->behind[0],look->behind[1],look->behind[2],look->tint_behind?1.f:0.f};
         const auto steps = particles::cover_steps(*look,batch.peak);
         // The frame holds light times the exposure.
-        const float mix[] = {look->add?0.f:1.f,look->opacity,look->opacity_behind/exposure_,look->picture_behind};
+        float mix[] = {look->add?0.f:1.f,look->opacity,look->opacity_behind/exposure_,look->picture_behind};
+        if (kind == kSmoke) {  // before any light, see core/particle_half.h
+            const auto half = particles::half_look(*look,bright);
+            picture[0] = picture[1] = picture[2] = 1/bright, picture[3] = half.tint;
+            mix[1] = half.opacity;
+        }
         sceGxmSetUniformDataF(vertex,v.wvp,0,16,wvp);
         sceGxmSetUniformDataF(vertex,v.tile,0,2,tile);
         sceGxmSetUniformDataF(vertex,v.picture,0,4,picture);
@@ -282,6 +287,8 @@ bool Renderer::init_half_smoke(LogFn log) {
         !load_program("particle_clear_f","app0:shaders",false,&h.pixels[1],log) || !create_particle_vertices(h.vertex,&h.vs)) return false;
     h.wvp = find(h.vertex,"wvp");
     const auto* sampler = find(h.pixels[0],"tex");
+    static const char* const constants[] = {"uOwn","uScene","uBehind","uShare"};
+    for (int i = 0; i < 4; ++i) if (!(h.constant[i] = find(h.pixels[0],constants[i]))) return false;
     if (!h.wvp || !sampler) return false;
     h.unit = sceGxmProgramParameterGetResourceIndex(sampler);
     for (int i = 0; i < 2; ++i)
@@ -308,15 +315,26 @@ bool Renderer::init_half_smoke(LogFn log) {
 }
 
 // The quads of the parts, `quad` in the page of this frame: they empty a place of the picture, or put it into the frame.
-void Renderer::draw_half_smoke(const SceGxmFragmentProgram* fs, size_t quad, size_t count, const float wvp[16]) {
+void Renderer::draw_half_smoke(const SceGxmFragmentProgram* fs, size_t quad, const float wvp[16], const particles::HalfPart* part, const particles::Look* look) {
     const auto& h = half_smoke_;
     void* vertex = nullptr;
     sceGxmSetVertexProgram(context_,h.vs);
     sceGxmSetFragmentProgram(context_,fs);
     if (sceGxmReserveVertexDefaultUniformBuffer(context_,&vertex) < 0 || !vertex) return;
     sceGxmSetUniformDataF(vertex,h.wvp,0,16,wvp);
-    if (fs == h.join) sceGxmSetFragmentTexture(context_,h.unit,&h.picture);
-    sceGxmDraw(context_,SCE_GXM_PRIMITIVE_TRIANGLES,SCE_GXM_INDEX_FORMAT_U16,static_cast<const uint16_t*>(particle_indices_.base)+6*quad,6*count);
+    if (part) {
+        // The frame holds light times the exposure.
+        const auto l = particles::half_look(*look,part->bright);
+        const float own[] = {l.own[0]*exposure_,l.own[1]*exposure_,l.own[2]*exposure_}, share[] = {l.share,l.share_behind/exposure_,l.keep};
+        void* fragment = nullptr;
+        if (sceGxmReserveFragmentDefaultUniformBuffer(context_,&fragment) < 0 || !fragment) return;
+        sceGxmSetUniformDataF(fragment,h.constant[0],0,3,own);
+        sceGxmSetUniformDataF(fragment,h.constant[1],0,3,l.scene.data());
+        sceGxmSetUniformDataF(fragment,h.constant[2],0,3,l.behind.data());
+        sceGxmSetUniformDataF(fragment,h.constant[3],0,3,share);
+        sceGxmSetFragmentTexture(context_,h.unit,&h.picture);
+    }
+    sceGxmDraw(context_,SCE_GXM_PRIMITIVE_TRIANGLES,SCE_GXM_INDEX_FORMAT_U16,static_cast<const uint16_t*>(particle_indices_.base)+6*quad,6);
     ++draw_calls_;
 }
 
@@ -339,9 +357,9 @@ void Renderer::draw_smoke_picture(const particles::VisualFrame& frame, const flo
         // The place of the frame, at half its size, moved to the place in the picture.
         sceGxmSetViewport(context_,view_w*.25f+float(p.at_x-p.x),view_w*.25f,view_h*.25f+float(p.at_y-p.y),view_h*-.25f,.5f,.5f);
         sceGxmSetRegionClip(context_,SCE_GXM_REGION_CLIP_OUTSIDE,unsigned(p.at_x),unsigned(p.at_y),unsigned(p.at_x+p.w-1),unsigned(p.at_y+p.h-1));
-        draw_half_smoke(h.clear,quads+i,1,wvp);
+        draw_half_smoke(h.clear,quads+i,wvp);
         sceGxmSetVertexProgram(context_,look_shaders_.vertex[0].vs);
-        if (!bind_particle_look(batch,it->second.texture,wvp,kSmoke)) break;
+        if (!bind_particle_look(batch,it->second.texture,wvp,kSmoke,p.bright)) break;
         sceGxmDraw(context_,SCE_GXM_PRIMITIVE_TRIANGLES,SCE_GXM_INDEX_FORMAT_U16,static_cast<const uint16_t*>(particle_indices_.base)+6*p.first,6*p.count);
         ++draw_calls_;
     }

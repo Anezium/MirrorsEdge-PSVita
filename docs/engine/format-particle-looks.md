@@ -3,7 +3,7 @@ title: What the console gets of a particle material, one picture and a line of n
 kind: format
 scope: game
 status: proposed
-commits: [SHA]
+commits: [ff1ea1b39, fad01c37d, 1fe1f3c7a, e07de8d46]
 files: [src/core/particle_look.h, src/core/particle_look.cpp, tools/me_cook_particles.cpp, tools/me_particle_material.h, shaders/particle_look_f.cg, src/vita/particle_render.cpp]
 games: [Mirror's Edge]
 ---
@@ -40,15 +40,22 @@ behind it. It chooses the simplest look that follows, then measures the rest of 
 - An opaque piece (paper, metal, shell cases) covers all of its shape. A material that multiplies the frame shows what is behind it
   through its picture. A lit one (leaves, cloth) stands under one light for all, .6: a choice, the PC lights each piece where it is.
   A reflection is the mean of its cube. A pulse of the time stands still.
+- Pictures and meshes that the effects take from the packages of the levels are read too.
+- A texture that lies on the screen while the particle flies over it (the glint of small glass) lies on the particle.
+- In some the colour of a particle mixes the pictures in the channels of one texture and white is an empty one (growing sparks). All
+  particles then have the first channel that shows something.
+- A change with the side or the distance that no rule describes is ignored when it is at most .35 of what the particle changes at all.
 - The batches go between the glass and the light beams, far to near, each by the middle of its emitter.
 - `core/particle_look.h` has the reference of the shader, `shade`.
 
 ## Why it is safe
 Without `particles.flag` the list is not read, no effect has a picture side, and nothing is drawn. A material that the look cannot
-follow (12 codes of 255 in the mean) is left out and named. It is never drawn wrongly without a word.
+follow (12 codes of 255 in the mean, and more than .3 of what would be missing without it) is left out and named. It is never drawn wrongly without a word.
 
 ## Proof
-RESULTS
+COUNTED with all effects of the game: 253 materials, 212 drawn, 16 MB of pictures. `particle_look_steps_of_the_console_match_the_reference`
+holds the shader to one or two codes of the reference. `particle_visual` and `particle_look` check each rule of the list with numbers made
+by hand.
 
 ## Limits and reuse
 - `soft`, the fade in front of a surface, is in the file and not drawn: a sprite cuts a wall with a hard edge.

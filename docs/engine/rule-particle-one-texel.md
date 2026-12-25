@@ -3,7 +3,7 @@ title: A sprite whose module names a part without a size shows one texel, so it 
 kind: rule
 scope: engine
 status: proposed
-commits: [SHA]
+commits: [973f4f695, cd16c8c1a]
 files: [src/core/particle_program.cpp, src/core/particle_program.h, src/core/particle_visual.cpp]
 games: [Mirror's Edge]
 ---
@@ -26,7 +26,7 @@ It needs both: the module with a size of zero, and an emitter with pieces. The p
 
 ## Proof
 - The ten modules and the two textures were read with a program from the packages of the player.
-- `particle_visual_a_part_without_size_is_not_drawn`. RESULTS
+- `particle_visual_a_part_without_size_is_not_drawn`.
 
 ## Limits and reuse
 A part with a size is not supported and shows piece 0. The game has none.

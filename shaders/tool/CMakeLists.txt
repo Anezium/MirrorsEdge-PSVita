@@ -111,6 +111,11 @@ vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR s
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_decal_bright_f.cg shaders/tex_decal_bright_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_add_f.cg shaders/tex_add_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_look_v.cg shaders/particle_look_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_smoke_f.cg shaders/particle_smoke_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_smoke2_f.cg shaders/particle_smoke2_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_join_v.cg shaders/particle_join_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_join_f.cg shaders/particle_join_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_clear_f.cg shaders/particle_clear_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_look_mesh_v.cg shaders/particle_look_mesh_v.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_look_f.cg shaders/particle_look_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_look2_f.cg shaders/particle_look2_f.cg

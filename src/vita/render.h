@@ -521,9 +521,9 @@ private:
     bool create_particle_vertices(const Program& program, SceGxmVertexProgram** out);
 #ifdef ME_VITA
     bool stage_particle_looks(const particles::VisualFrame& frame, const Camera& camera);
-    bool bind_particle_look(const particles::VisualBatch& batch, const Texture& texture, const float wvp[16], int kind);
+    bool bind_particle_look(const particles::VisualBatch& batch, const Texture& texture, const float wvp[16], int kind, float bright = 1);
     bool init_half_smoke(LogFn log);
-    void draw_half_smoke(const SceGxmFragmentProgram* fs, size_t quad, size_t count, const float wvp[16]);
+    void draw_half_smoke(const SceGxmFragmentProgram* fs, size_t quad, const float wvp[16], const particles::HalfPart* part = nullptr, const particles::Look* look = nullptr);
     void draw_smoke_picture(const particles::VisualFrame& frame, const float wvp[16]);
     bool draw_particle_looks(const particles::VisualFrame& frame, const float wvp[16], float distance);
 #endif
@@ -1105,7 +1105,7 @@ private:
         Program vertex, pixels[2];
         SceGxmVertexProgram* vs = nullptr;
         SceGxmFragmentProgram *join = nullptr, *clear = nullptr;
-        const SceGxmProgramParameter* wvp = nullptr;
+        const SceGxmProgramParameter *wvp = nullptr, *constant[4]{};
         unsigned unit = 0;
         MemBlock memory;
         SceGxmTexture picture{};

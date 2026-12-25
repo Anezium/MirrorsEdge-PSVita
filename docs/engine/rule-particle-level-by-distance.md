@@ -3,7 +3,7 @@ title: An effect far away takes the level of detail that its distances name
 kind: rule
 scope: engine
 status: proposed
-commits: [SHA]
+commits: [ff1ea1b39]
 files: [src/core/particle_visual.cpp, src/core/particle_program.cpp, src/core/particle_life.cpp]
 games: [Mirror's Edge]
 ---

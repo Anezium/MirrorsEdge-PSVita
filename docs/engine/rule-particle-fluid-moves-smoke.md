@@ -3,7 +3,7 @@ title: Smoke, steam and flying paper are moved by a fluid, in steps of at most 0
 kind: rule
 scope: engine
 status: proposed
-commits: []
+commits: [1606960ca, 7657714bc, ec929aa62, a365605f2]
 files: [src/core/particle_program.h, src/core/particle_program.cpp, src/core/particle_life.cpp, src/core/particle_visual.cpp, src/vita/scene_app.cpp, src/vita/me_main.cpp, tools/particle_cost.h, tests/unit/test_particle_visual.cpp, tests/unit/test_particle_tape.cpp]
 games: [Mirror's Edge]
 ---
@@ -44,7 +44,8 @@ move push limit"` on the host, `no_fluid_clock.flag`, `no_fluid_move.flag`, `no_
 An effect that comes back into sight catches up in steps of .1 s. Levels of other games have no `fluid`.
 
 ## Why it is safe
-RESULTS
+Only levels of the two PhysX kinds get a `fluid`. Each of the four parts can be switched off alone, and the tests of the tapes turn red
+without it. The clock side keeps the time of the game, so an effect ends when it did.
 
 ## Proof
 `particle_tape_fluid_moves_as_on_the_pc` compares the last step of each particle on the tapes, with the values of the packages.

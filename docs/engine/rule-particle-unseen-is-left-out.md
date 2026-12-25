@@ -3,7 +3,7 @@ title: A sprite that changes nothing on the screen is not drawn
 kind: rule
 scope: engine
 status: proposed
-commits: []
+commits: [30ba17a4d]
 files: [src/core/particle_look.h, src/core/particle_visual.h, src/core/particle_visual.cpp]
 games: [Mirror's Edge]
 ---

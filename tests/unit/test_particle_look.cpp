@@ -618,7 +618,47 @@ TEST(particle_half_size_smoke_covers_its_sprites) {
     auto little = fill(1,5);
     plan.make(little,v);
     CHECK(plan.parts.empty());
-    look->opacity_behind = .5f;  // follows the light behind: it stays in the frame
+    look->clip = .5f;  // a hard edge: it stays in the frame
     plan.make(close,v);
     CHECK(plan.parts.empty());
+}
+
+// The two steps give what `shade` gives for one sprite. The PC draws the sprites of an emitter in one call, and all of them read the same
+// copy of the frame, from before that call: so ten over each other are compared with `shade` on that copy, blended one by one.
+TEST(particle_half_size_smoke_has_the_colours_of_the_whole) {
+    Look looks[5];
+    for (auto& l : looks) l.fade = Fade::Once, l.tint_behind = false;
+    looks[0].picture = {.4f,.5f,.6f};
+    looks[1].picture = {2,1.5f,1}, looks[1].add = true;
+    looks[2].picture = {0,0,0}, looks[2].picture_behind = 1.6f, looks[2].opacity = 1.54f, looks[2].opacity_behind = -1.08f;  // water rings
+    looks[3].picture = {.1f,.1f,.1f}, looks[3].picture_behind = 1.9f, looks[3].behind = {.4f,.4f,.4f}, looks[3].opacity = .94f, looks[3].opacity_behind = .12f;
+    looks[4].picture = {0,0,0}, looks[4].behind = {4.9f,4.9f,4.9f}, looks[4].tint_behind = true;  // splash
+    float worst = 0;
+    for (const auto& l : looks) {
+        VisualMaterial m{"smoke","smoke.vtex"};
+        m.look = std::make_shared<Look>(l);
+        VisualBatch batch{&m,0,2};
+        CHECK(can_be_half(batch));
+        for (const Look::Rgb behind : {Look::Rgb{.05f,.06f,.08f},Look::Rgb{.3f,.25f,.2f},Look::Rgb{.8f,.8f,.7f}}) for (int layers : {1,2,4,10}) {
+            const float bright = 2;
+            const auto h = half_look(l,bright);
+            std::array<float,4> held{};
+            auto whole = behind;
+            const float c = l.picture == Look::Rgb{0,0,0} && l.picture_behind == 0 ? 1.f : .7f;  // its picture is white then
+            for (int i = 0; i < layers; ++i) {
+                const std::array<float,4> texel{c,c,c,.2f+.05f*float(i%4)}, particle{1.4f-.1f*float(i),.9f,.5f+.05f*float(i),.5f};
+                const float o = std::clamp(texel[3]*particle[3]*(l.opacity+l.opacity_behind*brightness(behind)),0.f,1.f)*(l.add ? 0.f : 1.f);
+                const auto lit = shade(l,texel,particle,behind);
+                for (size_t k = 0; k < 3; ++k) whole[k] = whole[k]*(1-o)+lit[k]-behind[k]*(1-o);
+                half_add(h,l.add,{c,c,c},texel[3]*particle[3],{particle[0],particle[1],particle[2]},bright,&held);
+            }
+            const auto got = half_join(h,held,behind);
+            for (size_t k = 0; k < 3; ++k) {
+                if (layers == 1) CHECK_NEAR(got[k],whole[k],1e-5);
+                else worst = std::max(worst,std::fabs(got[k]-whole[k])/std::max(.1f,whole[k]));
+            }
+        }
+    }
+    std::printf("    ten layers: worst share %.3f\n",double(worst));
+    CHECK(worst < .1f);
 }

@@ -3,7 +3,7 @@ title: An effect that nobody can see is not simulated, and catches up when it is
 kind: rule
 scope: engine
 status: proposed
-commits: [SHA]
+commits: [ff1ea1b39, a365605f2]
 files: [src/core/particle_visual.cpp, src/core/particle_visual.h]
 games: [Mirror's Edge]
 ---

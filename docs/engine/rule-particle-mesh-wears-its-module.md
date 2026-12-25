@@ -3,7 +3,7 @@ title: A mesh particle wears the material that its module names
 kind: rule
 scope: engine
 status: proposed
-commits: [SHA]
+commits: [ff1ea1b39]
 files: [src/core/particle_source.h, src/host/particle_cook.cpp, tools/me_cook_particles.cpp]
 games: [Mirror's Edge]
 ---
@@ -21,7 +21,7 @@ For each part of the mesh, in this order: the material of the level when `bOverr
 An emitter without the module gets what it had.
 
 ## Proof
-RESULTS
+`particle_me_mesh_wears_the_material_of_its_module` reads the effects of the game.
 
 ## Limits and reuse
 Only the first part of a mesh is drawn. How many meshes have a second one is not counted.

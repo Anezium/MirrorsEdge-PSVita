@@ -3,7 +3,7 @@ title: A component that a script attaches to a bone follows that bone, with its 
 kind: rule
 scope: engine
 status: proposed
-commits: [SHA]
+commits: [ff1ea1b39]
 files: [src/core/natives_engine.cpp, src/core/particle_life.cpp, src/core/particle_visual.cpp, src/core/animtree.cpp]
 games: [Alice, Mirror's Edge]
 ---

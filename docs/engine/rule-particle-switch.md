@@ -3,7 +3,7 @@ title: The particles have three steps, none, all with smoke that thins out as it
 kind: rule
 scope: engine
 status: proposed
-commits: []
+commits: [30ba17a4d, 4e576f479]
 files: [src/core/particle_visual.h, src/core/particle_visual.cpp, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---

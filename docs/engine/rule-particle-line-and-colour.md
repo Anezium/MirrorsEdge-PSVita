@@ -3,7 +3,7 @@ title: Particles turn about a line, and take a colour or a direction that the ga
 kind: rule
 scope: engine
 status: proposed
-commits: []
+commits: [9a258fe54]
 files: [src/core/particle_program.h, src/core/particle_program.cpp, src/core/particle_visual.cpp]
 games: [Mirror's Edge]
 ---
