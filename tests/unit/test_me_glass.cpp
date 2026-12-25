@@ -200,7 +200,8 @@ std::string facts(World& w, Object* actor) {
 
 const char* kWays[] = {"shot", "barge", "her barge"};
 
-// `covered`: panes that the level itself keeps from everybody (a solid plane lies over the roof glass of the plaza).
+// `covered`: panes that the level itself keeps from everybody. (Nine of the plaza were, by a box over the roof glass. The box is stretched
+// unevenly, and the PC passes such boxes, 0x00dd450a: of 400 lines and 400 boxes at it none stops.)
 // `passed_by`: panes that her move leaves alone, their actors are not interactable (the display cases).
 void break_all(int zone, int covered = 0, int passed_by = 0) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
@@ -329,4 +330,4 @@ TEST(me_glass_zone_4) { break_all(4); }
 TEST(me_glass_zone_5) { break_all(5); }
 TEST(me_glass_zone_6) { break_all(6); }
 TEST(me_glass_zone_7) { break_all(7); }
-TEST(me_glass_zone_8) { break_all(8, 9); }
+TEST(me_glass_zone_8) { break_all(8); }
