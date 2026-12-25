@@ -192,6 +192,7 @@ private:
     std::vector<int> place_;  // of each image in the scene that assemble() makes, -1
     std::vector<uint8_t> named_;  // levels that do not fit beside the others, once in the log until they come or go
     std::vector<uint8_t> failed_;  // predictions not to read again until they are demanded or dropped
+    std::vector<bool> tiled_;  // With light_tiled: the images that load() rearranges. Else empty.
     std::vector<Span> image_spans_;  // One claim per shared image until its last owner leaves.
     std::map<std::string, unsigned> by_name_;
     size_t generation_ = 0, reads_ = 0;

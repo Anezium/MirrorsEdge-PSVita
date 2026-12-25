@@ -299,9 +299,14 @@ bool Resident::open(const std::string& path, size_t video_limit, bool phy_lights
         why = "stream pool allocation failed";
         return false;
     }
-    if (light_tiled)
-        for (auto& i : dir_.images)
-            if (tiles(i)) i.desc.swizzled = 1;  // The descriptor of the renderer and the read follow this.
+    tiled_.clear();
+    if (light_tiled) {
+        tiled_.resize(dir_.images.size());
+        for (size_t i = 0; i < tiled_.size(); ++i) {
+            tiled_[i] = tiles(dir_.images[i]);
+            if (tiled_[i]) dir_.images[i].desc.swizzled = 1;  // The descriptor of the renderer follows this.
+        }
+    }
     chunks_.resize(dir_.levels.size());
     failed_.resize(dir_.levels.size());
     named_.resize(dir_.levels.size());
@@ -359,7 +364,8 @@ bool Resident::load(Chunk& chunk) {
     };
     for (auto i : fresh_) {
         const auto& image = dir_.images[i];
-        if (!(image.light && image.desc.swizzled ? read_tiled(image, image_data(i)) : read(image.span, image_data(i)))) return false;
+        // Only what open() has changed: a compressed light map is in this order in the pack already.
+        if (!(!tiled_.empty() && tiled_[i] ? read_tiled(image, image_data(i)) : read(image.span, image_data(i)))) return false;
     }
     return true;
 }

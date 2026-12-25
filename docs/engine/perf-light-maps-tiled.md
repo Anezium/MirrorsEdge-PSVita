@@ -26,6 +26,9 @@ the picture is only written, never read back: it lies in memory without cache.
 ## Proof
 - `gxm_swizzle_bands_of_rows_give_the_same_level`: eight sizes against the slow form.
 - `level_resident_light_maps_in_the_order_of_the_gpu`: every zone of the Flight read twice, each light map compared texel by texel.
+- `level_resident_compressed_light_map_is_read_as_it_is`: a compressed light map, switch off and on, is not touched. It failed with
+  the first form, which looked at the descriptor of the picture instead of the list of pictures that the switch has changed. No
+  light map of the Flight is compressed.
 - The touched files compile for the Vita. Not linked, not run.
 
 ## Gain
