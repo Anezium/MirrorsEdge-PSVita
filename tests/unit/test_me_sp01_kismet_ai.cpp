@@ -1409,6 +1409,9 @@ TEST(me_sp01_bot_disarmed_body_sleeps_on_mesh_triangles) {
 
 // The body of a policeman who is shot beside something. The parts of the PC meet walls and rails with their shapes; ours
 // knew only the floor below each part, and went into the wall or through the rail.
+// His pose before the fall comes from the opening of the chapter. The film carries Faith away, he turns to her as soon as he
+// is there, the turn puts him on his feet, and without the level there is no floor: he falls and plays HitMeleeOverEdge, with a
+// hand 53 units in front of him. So the obstacles stand 65 units away.
 struct Obstacle { Vec3 middle, half; };  // from the feet of the policeman, who is pushed along Y
 
 static bool line_meets(const Obstacle& box, Vec3 a, Vec3 b, float inside) {
@@ -1485,6 +1488,18 @@ static void body_beside(const char* what, const std::vector<Obstacle>& obstacles
                 return out;
             };
             auto last = places();
+            // A part that starts inside an obstacle counts as a crossing when it comes out, and says nothing about the fall.
+            bool clear = true;
+            for (size_t i = 0; i < last.size(); ++i)
+                for (const auto& o : obstacles)
+                    if (line_meets(o, last[i], last[i], 0)) {
+                        clear = false;
+                        std::printf("    %s: before the fall his %s is inside the obstacle, at %.1f %.1f %.1f from his feet. His pose has "
+                                    "changed: find out why, then move the obstacle\n", what, skeleton->bones[parts[i]].name.c_str(),
+                                    last[i].x, last[i].y, last[i].z);
+                    }
+            CHECK(clear);
+            if (!clear) return;
             size_t through = 0, over = 0, busiest = 0;
             float gap = 0, degrees = 0, shake = 0;
             std::vector<float> steps;  // of the part that moved most, tick by tick
@@ -1542,16 +1557,16 @@ TEST(me_sp01_bot_dead_body_on_an_open_roof) {
 }
 
 TEST(me_sp01_bot_dead_body_stops_at_a_wall) {
-    body_beside("wall", {{{0, 55, 150}, {300, 10, 150}}}, 500, 2, true);
+    body_beside("wall", {{{0, 75, 150}, {300, 10, 150}}}, 500, 2, true);
 }
 
 TEST(me_sp01_bot_dead_body_stops_at_a_parapet) {
-    body_beside("parapet", {{{0, 60, 50}, {300, 15, 50}}}, 75, 2, false);
+    body_beside("parapet", {{{0, 80, 50}, {300, 15, 50}}}, 95, 2, false);
 }
 
 // S_H112_Rail_L2u: the simple collision of most railings of the game is a plate like this one.
 TEST(me_sp01_bot_dead_body_does_not_pass_a_railing) {
-    body_beside("railing", {{{0, 50, 48}, {300, 5, 48}}}, 55, 3, false);
+    body_beside("railing", {{{0, 70, 48}, {300, 5, 48}}}, 75, 3, false);
 }
 
 // S_Catwalksystem_05_Railing256: a rail of 8 by 4 on posts, and a bar of 2 by 8 half way.
