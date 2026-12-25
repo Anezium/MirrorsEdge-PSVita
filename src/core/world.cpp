@@ -23,6 +23,7 @@
 #include "me_voice.h"
 #include "me_world.h"
 #include "particle_life.h"
+#include "me_decal_marks.h"
 #include "natives_engine.h"
 #include "npc_notifies.h"
 #include "npc_projectile.h"
@@ -148,6 +149,7 @@ World::World(Linker& lk, Vm& vm) : ui_(*this), lk_(lk), vm_(vm) {
     pawn_class_ = lk.find_class("Engine.Pawn");
     camera_class_ = lk.find_class("Engine.Camera");
     vm.world = this;
+    if (lk.profile() == GameProfile::MirrorsEdge) decal_marks_ = std::make_unique<DecalMarks>(*this);
     // The properties the every-actor paths read, resolved once: the class
     // layout never changes after linking. The kind check keeps the fast paths
     // below equivalent to get_bool/get_float (which reject a different kind).
@@ -1487,6 +1489,8 @@ enum TickRole : uint32_t {
     TickHelicopter = 1u << 9, TickPilot = 1u << 10, TickAnchor = 1u << 11,
     TickTdAIManager = 1u << 12, TickTdHud = 1u << 13, TickHeliSniper = 1u << 14, TickTdWeapon = 1u << 15,
     TickTdVoice = 1u << 16, TickFlare = 1u << 17, TickLate = 1u << 18, TickCrowd = 1u << 19,
+    TickDecals = 1u << 20,
+    TickDummyPawn = 1u << 21,
 };
 }
 
@@ -1510,11 +1514,13 @@ uint32_t World::tick_class_roles(const Class* cls) {
         if (base == heli_sniper_class_) roles |= TickHeliSniper;
         if (base == dynamic_anchor_class_) roles |= TickAnchor;
         if (base == crowd_agent_class_) roles |= TickCrowd;
+        if (base == decal_manager_class_) roles |= TickDecals;
         if (base == td_ai_manager_class_) roles |= TickTdAIManager;
         if (base == td_hud_class_) roles |= TickTdHud;
         if (base == td_weapon_class_) roles |= TickTdWeapon;
         if (base == td_voice_manager_class_) roles |= TickTdVoice;
         if (base == flare_class_) roles |= TickFlare;
+        if (base == dummy_pawn_class_) roles |= TickDummyPawn;
     }
     if (iterating_me_actors_ && cls->cdo && get_byte(cls->cdo, "TickGroup") == 2) roles |= TickLate;
     entry = {cls, roles};
@@ -1780,11 +1786,13 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         heli_sniper_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAI_HeliSniper") : nullptr;
         dynamic_anchor_class_ = iterating_me_actors_ ? lk_.find_class("Engine.DynamicAnchor") : nullptr;
         crowd_agent_class_ = iterating_me_actors_ ? lk_.find_class("Engine.CrowdAgent") : nullptr;
+        decal_manager_class_ = decal_marks_ ? lk_.find_class("Engine.DecalManager") : nullptr;
         td_ai_manager_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIManager") : nullptr;
         td_hud_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdHUD") : nullptr;
         td_weapon_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdWeapon") : nullptr;
         td_voice_manager_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIVoiceOverManager") : nullptr;
         flare_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdDirectionalFlareEmitter") : nullptr;
+        dummy_pawn_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdDummyPawn") : nullptr;
         fight_binding_revision_ = lk_.binding_revision();
         tick_class_bindings_.fill({});
     }
@@ -1863,6 +1871,8 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
                 script_profile::Origin profile_origin(script_profile::Phase::Tick, this, a);
 #endif
                 dispatch_event(a, target.fn, "Tick", fill_first_float, &dt);
+                // It has just put its gun at the marker and turned it to the target; the flash goes with it.
+                if ((roles & TickDummyPawn) && is_live(a)) me_place_flash(*this, get_object(a, "Weapon"));
             } else if (!roles && (awake_slow ? !a->state : !runs_state(vm_, a)) &&
                        (!timers_prop_ || !reinterpret_cast<const ScriptArray*>(a->props + timers_prop_->offset)->num)) {
                 // No callback has run since the live check. Empty events on
@@ -1971,6 +1981,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         if ((roles & TickCrowd) && is_live(a)) me_tick_crowd_agent(*this, a, dt);
         if ((roles & TickTdHud) && is_live(a)) me_tick_hud(vm_, a, dt);
         if ((roles & TickTdWeapon) && is_live(a)) me_tick_weapon(*this, a, dt);
+        if ((roles & TickDecals) && is_live(a)) decal_marks_->tick(a, dt);
         if ((roles & TickFlare) && is_live(a) && local_player_) me_tick_flare(*this, a, local_player_->player_camera());
         // The PC ticks the components of an actor before the next actor: a
         // clip his controller starts later in this frame moves from the next.
@@ -2443,6 +2454,7 @@ void World::remove_level(const ObjectSet& removed) {
     clear_camera_preset_references(*this, removed);
     forget_streamed_levels(removed);
     if (particle_life_) particle_life_->remove(removed);
+    if (decal_marks_) decal_marks_->remove(removed);
     if (sphinx_) {
         sphinx_->remove_level(removed);
         if (!sphinx_->active()) sphinx_.reset();
@@ -2571,6 +2583,7 @@ void World::forget_unloaded_objects(const ObjectSet& removed) {
     if (!released) {
         ui_.remove(removed);
         if (particle_life_) particle_life_->remove(removed);
+        if (decal_marks_) decal_marks_->remove(removed);
         if (sphinx_) {
             sphinx_->remove_level(removed);
             if (!sphinx_->active()) sphinx_.reset();

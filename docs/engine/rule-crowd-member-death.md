@@ -34,4 +34,4 @@ Changes the game, not played yet: a shot crowd member no longer stands in the wa
 ## Limits and reuse
 - Our spawner does not give an agent its `ActionSeqNode` and `ActionBlendNode` (READ). Without them neither the PC nor ours
   plays an animation, so our agents lose their collision and nothing else is seen.
-- The films (Bink) are not decoded. Screens with a film are in chapters 1, 3, 6, 8 and 9. They show no film here.
+- The films themselves are in `rule-films-on-surfaces.md`.

@@ -23,6 +23,7 @@
 #include "exit_step.h"
 #include "kismet.h"
 #include "matinee.h"
+#include "me_level_factories.h"
 #include "me_placement.h"
 #include "ui/ui.h"
 #include "me_training.h"
@@ -1253,10 +1254,55 @@ LevelCollisionIdentity::Cost adopt_collision(const campaign::ChapterSpec& chapte
 
 Object* weapon_mesh(Linker& lk, const Class* bot, bool local) {
     const auto path = apt::property(bot ? bot->cdo : nullptr, "MainWeaponClass").as<ScriptArray>(PropKind::Str);
-    auto* type = path.data ? lk.find_class(str_get(path)) : nullptr;
+    return weapon_class_mesh(lk, path.data ? lk.find_class(str_get(path)) : nullptr, local);
+}
+
+Object* weapon_class_mesh(Linker& lk, const Class* type, bool local) {
     auto* component = apt::property(type ? type->cdo : nullptr, local ? "Mesh1p" : "Mesh3p").object();
     auto* mesh = animtree_loaded_mesh(lk, apt::property(component, "SkeletalMesh").object());
     return mesh && mesh->package && mesh->export_index >= 0 ? mesh : nullptr;
+}
+
+void template_weapons(Linker& lk, const Class* bot, std::vector<GivenWeapon>& out) {
+    const auto give = [&](apt::Value value) {
+        const auto text = value.as<ScriptArray>(PropKind::Str);
+        if (!text.data || text.num < 2) return;
+        const auto path = str_get(text);
+        out.push_back({nullptr, lk.find_class(path), path, 1});
+    };
+    if (!bot || !bot->cdo) return;
+    give(apt::property(bot->cdo, "MainWeaponClass"));
+    const auto others = apt::property(bot->cdo, "OtherWeaponClasses");
+    for (int i = 0; i < others.array().num; ++i) give(others.element(i));
+}
+
+std::vector<GivenWeapon> given_weapons(Linker& lk, size_t package) {
+    std::vector<GivenWeapon> out;
+    const auto* weapon = lk.find_class("TdGame.TdWeapon");
+    const auto give = [&](Object* from, Object* type, int bots) {
+        if (!weapon || !type || type->kind != ObjKind::Class) return;
+        auto* cls = static_cast<Class*>(type);
+        if (cls->cdo && cls->cdo->is_a(weapon)) out.push_back({from, cls, cls->path(), bots});
+    };
+    const auto give_all = [&](Object* from, const char* field, Object* owner, int bots) {
+        const auto list = apt::property(owner, field);
+        for (int i = 0; i < list.array().num; ++i) give(from, list.element(i).object(), bots);
+    };
+    for (const auto& row : me_level_factories(lk, package)) {
+        const bool bot = apt::is_a(row.factory, "TdActorFactoryAI");
+        const int count = bot ? std::max(1, apt::property(row.action, "SpawnCount").as<int32_t>(PropKind::Int, 1)) : 0;
+        const size_t first = out.size();
+        if (bot) template_weapons(lk, td_factory_template(lk, row.action, row.factory), out);
+        for (size_t i = first; i < out.size(); ++i) out[i].from = row.action, out[i].bots = count;
+        give_all(row.action, "InventoryList", row.factory, count);
+        give(row.action, apt::property(row.factory, "InventoryClass").object(), 0);
+    }
+    for (auto* o : lk.package_exports(package)) {
+        if (!o || !o->props || (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
+        if (apt::is_a(o, "SeqAct_GiveInventory")) give_all(o, "InventoryList", o, 0);
+        else if (apt::is_a(o, "PickupFactory")) give(o, apt::property(o, "InventoryType").object(), 0);
+    }
+    return out;
 }
 
 bool retain_whole = std::getenv("ME_RETAIN_WHOLE") != nullptr;
@@ -1374,7 +1420,10 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
             auto* maker = apt::property(o, "Factory").object();
             if (!maker || !maker->is_a(spawn)) return;
             const auto* guard = td_factory_template(lk, o, maker);
-            for (bool local : {true, false}) keep_mesh(weapon_mesh(lk, guard, local));
+            std::vector<GivenWeapon> guns;
+            template_weapons(lk, guard, guns);
+            for (const auto& gun : guns)
+                for (bool local : {true, false}) keep_mesh(weapon_class_mesh(lk, gun.weapon, local));
             if (!guard) return;
             for (const char* field : {"SkeletalMesh", "AdditionalSkeletalMesh"}) {
                 const auto path = apt::property(guard->cdo, field).as<ScriptArray>(PropKind::Str);

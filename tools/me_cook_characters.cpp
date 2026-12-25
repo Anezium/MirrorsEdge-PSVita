@@ -1,5 +1,6 @@
 // SP00 host cook. Only the VSK1/VAN1/VTX1 readers are needed on the target.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -26,8 +27,14 @@
 #include "core/texture.h"
 #include "host/bc3_alpha.h"
 #include "host/vsk_write.h"
+#include "me_mark_cook.h"
 #include "vita/alice_file.h"
+#include "vita/me_characters.h"
 #include "vita/skin_neon.h"
+
+// Compiled in this tool, not named in CMakeLists.txt: a package on top of a release keeps the build files of its program.
+#include "../third_party/meshoptimizer/allocator.cpp"
+#include "../third_party/meshoptimizer/simplifier.cpp"
 
 namespace fs = std::filesystem;
 using namespace amr;
@@ -100,10 +107,12 @@ bool exported_asset(Object* obj) {
     return obj && obj->package && obj->export_index >= 0;
 }
 
+// Names have no case: the sniper template says SK_TKY_Cop_Swat_Sniper, its package SK_TKY_Cop_SWAT_Sniper.
 Object* export_by_path(Linker& lk, const std::string& path) {
     if (path.empty()) return nullptr;
+    const auto wanted = NameTable::lower(path);
     for (Object* obj : lk.objects())
-        if (exported_asset(obj) && obj->path() == path) return obj;
+        if (exported_asset(obj) && NameTable::lower(obj->path()) == wanted) return obj;
     return nullptr;
 }
 
@@ -377,6 +386,17 @@ struct Cook {
         return result;
     }
 
+    // A picture that the cook computes from a material graph.
+    void made_texture(const std::string& id, const TextureData& map) {
+        const auto path = (dst / (id + ".vtex")).string();
+        std::string why;
+        TextureData check;
+        if (!write_vita_texture(map, path, &why) || !read_vita_texture(path, &check, &why) ||
+            map.mips.size() != check.mips.size() || map.mips[0].data != check.mips[0].data)
+            throw std::runtime_error(id + ": texture round trip failed: " + why);
+        texture_bytes += fs::file_size(path);
+    }
+
     VitaMeshMaterial material(Object* obj) {
         if (!obj) throw std::runtime_error("missing material");
         const auto info = resolve_material(lk, obj);
@@ -385,16 +405,15 @@ struct Cook {
             if (textures.insert(id).second) {
                 const auto outdoors = cube_image("M_GenericCubemaps.Outdoors.CM_GenericOutdoors");
                 const auto highlights = cube_image("M_GenericCubemaps.Materials.CM_GenericHighlights_01");
-                const auto map = me_glass_map(*glass, outdoors, highlights);
-                const auto path = (dst / (id + ".vtex")).string();
-                std::string why;
-                TextureData check;
-                if (!write_vita_texture(map, path, &why) || !read_vita_texture(path, &check, &why) ||
-                    map.mips.size() != check.mips.size() || map.mips[0].data != check.mips[0].data)
-                    throw std::runtime_error("aircraft glass round trip failed: " + why);
-                texture_bytes += fs::file_size(path);
+                made_texture(id, me_glass_map(*glass, outdoors, highlights));
             }
             return {obj->path(), id, false, false, true, vita::kMeAircraftGlass};
+        }
+        if (obj->path() == kMeScopeLens) {
+            const std::string id = "ScopeLens";
+            if (textures.insert(id).second)
+                made_texture(id, me_scope_lens_map(cube_image("M_GenericCubemaps.Materials.CM_GenericHighlights_01")));
+            return {obj->path(), id, info.two_sided, false, false};
         }
         auto* tex = info.texture;
         if (!tex || !tex->package || tex->export_index < 0) {
@@ -438,8 +457,15 @@ struct Cook {
                     throw std::runtime_error("mip mismatch: " + path);
             texture_bytes += fs::file_size(path);
         }
+        uint32_t flags = pan ? vita::kMeRotorPan : spin ? vita::kMeRotorSpin : 0u;
+        const auto tint = me_loi_tint(info);
+        if (tint.on && !flags) {
+            flags = vita::kMeLoiTint;
+            for (int k = 0; k < 3; ++k) flags |= uint32_t(std::clamp(tint.colour[k], 0.f, 1.f) * 255.f + .5f) << (8 + 8 * k);
+            report << "    LOI tint " << tint.colour[0] << ',' << tint.colour[1] << ',' << tint.colour[2] << '\n';
+        }
         return {obj->path(), id, info.two_sided, info.blend == MaterialBlend::Masked,
-                info.blend == MaterialBlend::Translucent, pan ? vita::kMeRotorPan : spin ? vita::kMeRotorSpin : 0u};
+                info.blend == MaterialBlend::Translucent, flags};
     }
 
     // The row with the light that LOI_Strength adds to a material, for the materials that have it.
@@ -531,6 +557,18 @@ struct Cook {
         }
     }
 
+    // The sections of a lighter level name their material through a table.
+    static void map_materials(Object* object, uint32_t level, SkelMesh& mesh) {
+        const auto map = apt::property(object, "LODInfo").element(int(level)).field("LODMaterialMap");
+        if (!map.array().num) return;
+        for (auto& section : mesh.sections) {
+            section.material_index = map.element(section.material_index).as<int32_t>(PropKind::Int, -1);
+            if (section.material_index < 0 || size_t(section.material_index) >= mesh.materials.size())
+                throw std::runtime_error(object->path() + ": bad material of a level");
+            section.material = mesh.materials[size_t(section.material_index)];
+        }
+    }
+
     // The geometry of one level with its attachments merged. An attachment is
     // drawn at the level of its body (PC 0x00d1db79), or at its own last one.
     SkelMesh geometry(const Part& part, Object* component, uint32_t level) {
@@ -540,15 +578,7 @@ struct Cook {
             const uint32_t own = std::min(level, out.levels - 1);
             if (!own) return true;
             if (!load_skeletal_mesh(lk, object, &out, &error, SkelPlatform::Xenon, own)) return false;
-            // The sections of a lighter level name their material through a table.
-            const auto map = apt::property(object, "LODInfo").element(int(own)).field("LODMaterialMap");
-            for (auto& section : out.sections) {
-                if (!map.array().num) break;
-                section.material_index = map.element(section.material_index).as<int32_t>(PropKind::Int, -1);
-                if (section.material_index < 0 || size_t(section.material_index) >= out.materials.size())
-                    throw std::runtime_error(object->path() + ": bad material of a level");
-                section.material = out.materials[size_t(section.material_index)];
-            }
+            map_materials(object, own, out);
             return true;
         };
         SkelMesh source;
@@ -613,8 +643,65 @@ struct Cook {
         report << '\n';
     }
 
-    void mesh(Part& part, Object* default_material = nullptr, Object* component = nullptr) {
+    // Take vertices away until `most` are left. Each part keeps its share of the triangles.
+    void lighten(SkelMesh& mesh, size_t most) {
+        const size_t from = mesh.vertices.size();
+        // Vertices that differ by a small crease of the light only become one, else each of them would keep its triangles.
+        std::map<std::array<float, 5>, std::vector<uint16_t>> places;
+        std::vector<uint16_t> one(from);
+        for (size_t i = 0; i < from; ++i) {
+            const auto& v = mesh.vertices[i];
+            auto& group = places[{v.pos.x, v.pos.y, v.pos.z, v.u, v.v}];
+            const auto found = std::find_if(group.begin(), group.end(), [&](uint16_t j) {
+                const auto& w = mesh.vertices[j];
+                return v.normal.x * w.normal.x + v.normal.y * w.normal.y + v.normal.z * w.normal.z > .5f &&
+                       std::equal(v.bone, v.bone + 4, w.bone) && std::equal(v.weight, v.weight + 4, w.weight);
+            });
+            one[i] = found == group.end() ? uint16_t(i) : *found;
+            if (found == group.end()) group.push_back(uint16_t(i));
+        }
+        for (auto& index : mesh.indices) index = one[index];
+        const auto indices = mesh.indices;
+        const auto sections = mesh.sections;
+        for (float share = float(most) / float(from); mesh.vertices.size() > most; share *= .9f) {
+            if (share < .05f) throw std::runtime_error(mesh.name + ": cannot be made light enough");
+            std::vector<uint32_t> kept;
+            mesh.sections = sections;
+            for (auto& section : mesh.sections) {
+                const std::vector<uint32_t> all(indices.begin() + section.first_index,
+                                                indices.begin() + section.first_index + section.index_count);
+                std::vector<uint32_t> part(all.size());
+                part.resize(meshopt_simplify(part.data(), all.data(), all.size(), &mesh_positions(mesh)[0].x,
+                                             from, sizeof(Vec3), std::max<size_t>(size_t(float(all.size()) * share) / 3 * 3, 12), 1.f));
+                section.first_index = uint32_t(kept.size());
+                section.index_count = uint32_t(part.size());
+                kept.insert(kept.end(), part.begin(), part.end());
+            }
+            std::set<uint32_t> used(kept.begin(), kept.end());
+            if (used.size() > most) continue;
+            std::map<uint32_t, uint16_t> place;
+            std::vector<SkelVertex> vertices;
+            for (const uint32_t v : used) {
+                place[v] = uint16_t(vertices.size());
+                vertices.push_back(mesh.vertices[v]);
+            }
+            mesh.vertices = std::move(vertices);
+            mesh.extra_uvs.clear();  // bake_coordinates has used them
+            mesh.indices.clear();
+            for (const uint32_t v : kept) mesh.indices.push_back(place[v]);
+        }
+        report << "  " << mesh.name << " lighter: " << from << " to " << mesh.vertices.size() << " vertices, "
+               << indices.size() / 3 << " to " << mesh.indices.size() / 3 << " triangles\n";
+    }
+    static std::vector<Vec3> mesh_positions(const SkelMesh& mesh) {
+        std::vector<Vec3> out;
+        for (const auto& v : mesh.vertices) out.push_back(v.pos);
+        return out;
+    }
+
+    void mesh(Part& part, Object* default_material = nullptr, Object* component = nullptr, size_t most_vertices = 0) {
         part.source = geometry(part, component, 0);
+        if (most_vertices && part.source.vertices.size() > most_vertices) lighten(part.source, most_vertices);
         const uint32_t count = lighter_levels ? part.source.levels : 1;
         write(part.source, part.object, default_material, part.file, {0, uint16_t(count > 1 ? count : 0)}, part.runtime);
         ++meshes;
@@ -632,18 +719,15 @@ struct Cook {
         }
     }
 
-    void weapon(const std::string& name, std::set<Object*>& seen) {
-        auto* bot = lk.find_class(name);
-        const auto path = string_property(bot ? bot->cdo : nullptr, "MainWeaponClass");
-        auto* type = path.empty() ? nullptr : lk.find_class(path);
-        for (auto* key : {"Mesh1p", "Mesh3p"}) {
-            auto* component = object_property(type ? type->cdo : nullptr, key);
-            auto* asset = object_property(component, "SkeletalMesh");
-            if (!exported_asset(asset))
-                throw std::runtime_error("missing weapon on " + name + ": " + path + "." + key);
-            // Both views and several templates can use a single export.
+    static std::string weapon_file(Object* asset) { return "weapon-" + asset_id(asset) + ".vsk"; }
+
+    // The mesh of both views. Several weapons can use a single export.
+    void weapon(const sp01::GivenWeapon& gun, std::set<Object*>& seen) {
+        for (const bool local : {true, false}) {
+            auto* asset = sp01::weapon_class_mesh(lk, gun.weapon, local);
+            if (!asset) throw std::runtime_error("no weapon mesh: " + (gun.from ? gun.from->path() + ": " : "") + gun.name);
             if (!seen.insert(asset).second) continue;
-            Part part{"weapon-" + asset_id(asset) + ".vsk", asset};
+            Part part{weapon_file(asset), asset};
             loi_light = true;
             mesh(part);
             loi_light = false;
@@ -653,7 +737,12 @@ struct Cook {
     template<size_t N>
     void weapons(const char* const (&templates)[N]) {
         std::set<Object*> seen;
-        for (const auto* name : templates) weapon(name, seen);
+        for (const auto* name : templates) {
+            std::vector<sp01::GivenWeapon> guns;
+            sp01::template_weapons(lk, lk.find_class(name), guns);
+            if (guns.empty()) throw std::runtime_error(std::string("missing weapon on ") + name);
+            for (const auto& gun : guns) weapon(gun, seen);
+        }
     }
 
     void verify_pose(const Actor& actor, const AnimSequence& seq, const std::vector<size_t>& tracks,
@@ -895,6 +984,9 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
     std::set<std::string> files;
     std::map<Object*, const Rig*> actors;
     std::set<Object*> placed;
+    // A row of the console for an actor that stands in the level holds this many (kPropVertices of vita/me_sp01_vita.h),
+    // and an actor with more is not drawn at all. The hidden bags have 3,235 and one torn cloth of a crane 1,681.
+    constexpr size_t kPlacedVertices = 1200;
     size_t prepared = 0;
     auto prepare_rig = [&](Object* actor, Object* component, Object* mesh,
                            const std::vector<Object*>& tracks) -> const Rig& {
@@ -940,7 +1032,7 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
                 if (!files.insert(rig.file).second)
                     throw std::runtime_error("conflicting cast variants for " + rig.file);
                 Part part{rig.file, mesh};
-                cook.mesh(part, fallback, component);
+                cook.mesh(part, fallback, component, placed.count(actor) ? kPlacedVertices : 0);
                 if (skeleton_id(part.source) != rig.signature || part.runtime.bones.size() != bind.bones.size())
                     throw std::runtime_error(rig.file + ": skeleton mismatch");
                 for (size_t i = 0; i < bind.bones.size(); ++i)
@@ -1040,17 +1132,83 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
     std::puts(cook.report.str().c_str());
 }
 
-// The bodies that the factories of one zone can create and that the --sp01
-// cook, which only sees the packages of Edge, does not write. Both are drawn as
-// one mesh: the PC game leaves out the head that the shotgun template names.
-// The shotgun is in the package of that zone alone. The FN Minimi of the gunner
-// is left out: it is the largest weapon, and sizes every weapon row of the game.
+// The meshes of the weapons that the levels of one zone give, and how many
+// policemen can hold each one at the same time: those of all the actions together.
+struct ZoneWeapons {
+    std::vector<sp01::GivenWeapon> given;
+    std::map<Object*, int> bots;
+
+    explicit ZoneWeapons(Linker& lk) {
+        for (size_t i = 0; i < lk.packages().size(); ++i)
+            for (auto& gun : sp01::given_weapons(lk, i)) given.push_back(std::move(gun));
+        for (const auto& gun : given) {
+            std::set<Object*> meshes;
+            for (const bool local : {true, false}) {
+                auto* mesh = sp01::weapon_class_mesh(lk, gun.weapon, local);
+                if (!mesh) throw std::runtime_error("no weapon mesh: " + gun.from->path() + ": " + gun.name);
+                meshes.insert(mesh);
+            }
+            for (auto* mesh : meshes) bots[mesh] += gun.bots;
+        }
+    }
+};
+
+// weapons.list of a characters directory: how many policemen of one zone can hold a weapon, the most of all the zones.
+void note_weapon_holders(const fs::path& dir, const std::map<std::string, int>& bots) {
+    auto most = vita::me_weapon_holders(dir.string());
+    for (const auto& [file, count] : bots) {
+        auto& known = most[file];
+        known = std::max(known, count);
+    }
+    std::ofstream out(dir / vita::kMeWeaponList, std::ios::binary);
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    for (const auto& [file, count] : most) out << file << '\t' << count << '\n';
+}
+
+// Every weapon that a level of the zone gives must be in the characters directory. One line each.
+int check_weapons(const fs::path& data, const fs::path& zone, const fs::path& dir) {
+    MeRuntime runtime;
+    boot_cast(runtime, data, zone);
+    const ZoneWeapons weapons(runtime.linker);
+    const auto holders = vita::me_weapon_holders(dir.string());
+    std::map<std::string, std::string> from;
+    for (const auto& gun : weapons.given)
+        for (const bool local : {true, false})
+            from.emplace(Cook::weapon_file(sp01::weapon_class_mesh(runtime.linker, gun.weapon, local)),
+                         gun.name + " " + gun.from->package->name() + "." + gun.from->path());
+    int missing = 0;
+    for (const auto& [mesh, bots] : weapons.bots) {
+        const auto file = Cook::weapon_file(mesh);
+        const bool present = fs::is_regular_file(dir / file);
+        const auto known = holders.find(file);
+        const bool room = known == holders.end() || known->second >= bots;  // a weapon without a line has every row
+        missing += !present || !room;
+        SkelMesh shape;
+        std::string why, vertices;
+        for (uint32_t level = 0; !level || level < shape.levels; ++level) {
+            if (!load_skeletal_mesh(runtime.linker, mesh, &shape, &why, SkelPlatform::Xenon, level)) throw std::runtime_error(mesh->path() + ": " + why);
+            vertices += (level ? "," : "") + std::to_string(shape.vertices.size());
+        }
+        std::printf("%s %s mesh=%s vertices=%s bots=%d from=%s\n", !present ? "MISSING" : !room ? "NO-ROOM" : "ok", file.c_str(),
+                    mesh->path().c_str(), vertices.c_str(), bots, from.at(file).c_str());
+    }
+    std::printf("%s: weapons=%zu missing=%d\n", zone.string().c_str(), weapons.bots.size(), missing);
+    return missing ? 1 : 0;
+}
+
+// What the factories of one zone can create and that the --sp01 cook, which only
+// sees the packages of Edge, does not write: bodies, aircraft and every weapon that
+// the zone gives. A body is drawn as one mesh: the PC game leaves out the head that
+// the shotgun template names. A weapon can be in the package of that zone alone.
+// A template here says its body file: none when --sp01 writes it. ZoneWeapons gives the weapons.
 void cook_bots(const fs::path& data, const fs::path& zone, const fs::path& output) {
     const std::map<std::string, std::string> files = {
         {"TdGame.AITemplate_PatrolCop", ""}, {"TdGame.AITemplate_PatrolCop2", ""},
         {"TdGame.AITemplate_PatrolCop3", ""}, {"TdGame.AITemplate_Assault", ""},
+        {"TdGame.AITemplate_Assault_MP5K", ""},
         {"TdGame.AITemplate_Gunner", "cop-support.vsk"},
         {"TdGame.AITemplate_PatrolCop_Remington", "cop-patrol-riot.vsk"},
+        {"TdGame.AITemplate_SniperCop", "cop-gunner.vsk"},
     };
     const std::map<std::string, std::string> aircraft = {
         {"VH_Helicopter_01.SK_VH_Helicopter_01", ""},  // the --sp01 cook writes it
@@ -1085,12 +1243,25 @@ void cook_bots(const fs::path& data, const fs::path& zone, const fs::path& outpu
         Part body{entry->second, template_asset(lk, type, "SkeletalMesh")};
         cook.report << '\n' << type->path() << '\n';
         cook.mesh(body);
-        if (type->path() != "TdGame.AITemplate_PatrolCop_Remington") continue;
-        std::set<Object*> weapons;
-        cook.active_texture_cap = 512;  // as the other weapons
-        cook.weapon(type->path(), weapons);
-        cook.active_texture_cap = 256;
     }
+    // The weapons of --sp01 stay as it wrote them, and any guard can hold them.
+    std::set<Object*> written;
+    for (const auto* name : sp01::kArmedTemplates)
+        for (const bool local : {true, false}) {
+            auto* mesh = sp01::weapon_mesh(lk, lk.find_class(name), local);
+            if (mesh && fs::is_regular_file(output / Cook::weapon_file(mesh))) written.insert(mesh);
+        }
+    const ZoneWeapons weapons(lk);
+    std::map<std::string, int> holders;
+    for (const auto& [mesh, bots] : weapons.bots)
+        if (!written.count(mesh)) holders[Cook::weapon_file(mesh)] = bots;
+    cook.active_texture_cap = 512;  // as the other weapons
+    const size_t weapon_mesh = cook.mesh_bytes, weapon_texture = cook.texture_bytes;
+    cook.report << "\nweapons\n";
+    for (const auto& gun : weapons.given) cook.weapon(gun, written);
+    for (const auto& [file, bots] : holders) cook.report << file << " bots=" << bots << '\n';
+    cook.report << "weapons VSK1=" << cook.mesh_bytes - weapon_mesh << " VTX1=" << cook.texture_bytes - weapon_texture << '\n';
+    note_weapon_holders(output, holders);
     cook.report << "\nmeshes=" << cook.meshes << " textures=" << cook.textures.size() << " VSK1=" << cook.mesh_bytes
                 << " VTX1=" << cook.texture_bytes << '\n';
     std::ofstream report(output / "bots-report.txt");
@@ -1160,6 +1331,7 @@ void cook_crowd(const fs::path& data, const fs::path& output, const std::vector<
             for (uint32_t level = 0; level < detailed.levels; ++level) {
                 SkelMesh part;
                 if (!load_skeletal_mesh(lk, mesh, &part, &why, SkelPlatform::Xenon, level)) throw std::runtime_error(mesh->path() + ": " + why);
+                if (level) Cook::map_materials(mesh, level, part);
                 check_skeleton(detailed, part);
                 std::vector<VitaMeshMaterial> table;
                 for (auto* material : part.materials) {
@@ -1170,11 +1342,8 @@ void cook_crowd(const fs::path& data, const fs::path& output, const std::vector<
                     save(texture, short_name(texture), shadow);
                     table.push_back({material->path(), short_name(texture), info.two_sided, false, shadow});
                 }
-                for (const auto& section : part.sections)
-                    for (uint32_t i = 0; i < section.index_count; ++i) {
-                        const auto& v = part.vertices.at(part.indices.at(section.first_index + i));
-                        if (v.weight[0] != 255) throw std::runtime_error(mesh->path() + ": a vertex with two bones");
-                    }
+                // The draw takes the skinning of the guards, so a vertex can follow several bones.
+                const auto blended = std::count_if(part.vertices.begin(), part.vertices.end(), [](const auto& v) { return v.weight[0] != 255; });
                 VitaMeshLevel rule{uint16_t(level), uint16_t(detailed.levels > 1 ? detailed.levels : 0)};
                 if (level) {
                     const auto info = apt::property(mesh, "LODInfo").element(int(level));
@@ -1189,7 +1358,7 @@ void cook_crowd(const fs::path& data, const fs::path& output, const std::vector<
                     throw std::runtime_error(name + ": " + why);
                 bytes += check.file_bytes;
                 report << name << " source=" << mesh->path() << " bones=" << part.bones.size() << " vertices=" << part.vertices.size()
-                       << " triangles=" << part.indices.size() / 3 << " below=" << rule.factor << " bytes=" << check.file_bytes << " sections";
+                       << " blended=" << blended << " triangles=" << part.indices.size() / 3 << " below=" << rule.factor << " bytes=" << check.file_bytes << " sections";
                 for (const auto& section : check.sections) report << ' ' << table.at(size_t(section.material)).texture << ':' << section.index_count / 3;
                 report << '\n';
             }
@@ -1298,7 +1467,71 @@ void configure_enemy_clips(Actor& actor) {
 
 }  // namespace
 
+// The sheet of the marks of a chapter: marks.vtex, and marks.tsv with the cell of each material.
+void cook_marks(const fs::path& data, const fs::path& output, const std::vector<fs::path>& zones) {
+    fs::create_directories(output);
+    std::map<std::string, me::MarkPicture> found;
+    std::map<std::string, std::string> left;
+    for (const auto& zone : zones) {
+        MeRuntime runtime;
+        boot_cast(runtime, data, zone);
+        auto& lk = runtime.linker;
+        Cook cook(lk, data / "game/TdGame/CookedPC", output, 512, "Marks " + zone.string(), false);
+        const auto load = [&](Object* tex) {
+            TextureData image;
+            std::string why;
+            if (!tex || !load_texture(tex, cook.owners, 256, &image, &why)) throw std::runtime_error((tex ? tex->path() : "no picture") + ": " + why);
+            return image;
+        };
+        for (size_t i = 0; i < lk.packages().size(); ++i)
+            for (auto* o : lk.package_exports(i)) {
+                if (!me::script_decal(o)) continue;
+                auto* material = apt::property(o, "DecalMaterial").object();
+                if (!material || found.count(material->path())) continue;
+                me::MarkPicture picture;
+                std::string why;
+                if (me::mark_picture(lk, o, material, load, picture, why)) found.emplace(material->path(), std::move(picture));
+                else left[material->path()] = why;
+            }
+    }
+    for (const auto& one : found) left.erase(one.first);
+    std::vector<me::MarkPicture> all, shines;
+    std::ostringstream list;
+    const auto cells = [](size_t count) { int across = 1; while (size_t(across) * across < count) across *= 2; return across; };
+    for (auto& [path, picture] : found) {
+        std::printf("mark %s %s %.3f to %.3f\n", path.c_str(), picture.shines ? "adds" : "factor", picture.least, picture.most);
+        // One that leaves the wall as it is has no cell.
+        const bool nothing = picture.shines ? picture.most < .002f : picture.least > .998f && picture.most < 1.002f;
+        auto& sheet = picture.shines ? shines : all;
+        list << path << '\t' << (nothing ? -1 : int(sheet.size()));
+        if (picture.shines && !nothing) list << '\t' << picture.power;
+        list << '\n';
+        if (!nothing) sheet.push_back(std::move(picture));
+    }
+    for (const auto& [path, why] : left) std::printf("left %s: %s\n", path.c_str(), why.c_str());
+    const int across = cells(all.size());
+    bool brightens = false;
+    float gain = 0;
+    std::string why;
+    const auto sheet = me::mark_sheet(all, across, &brightens);
+    if (!write_vita_texture(sheet, (output / "marks.vtex").string(), &why)) throw std::runtime_error("marks.vtex: " + why);
+    std::ostringstream head;
+    head << "sheet\t" << across << '\t' << brightens << '\n';
+    if (!shines.empty()) {
+        const auto light = me::shine_sheet(shines, cells(shines.size()), &gain);
+        if (!write_vita_texture(light, (output / "shines.vtex").string(), &why)) throw std::runtime_error("shines.vtex: " + why);
+        head << "shines\t" << cells(shines.size()) << '\t' << gain << '\n';
+    }
+    std::ofstream(output / "marks.tsv", std::ios::binary) << head.str() << list.str();
+    std::printf("marks %zu that shine, up to %.3f\n", shines.size(), gain);
+    std::printf("marks %zu on a sheet of %d cells a row, %d a side, %s\n", all.size(), across, across * me::kMarkCell, brightens ? "brightens" : "darkens");
+}
+
 int main(int argc, char** argv) try {
+    if (argc >= 5 && std::string(argv[1]) == "--marks") {
+        cook_marks(argv[2], argv[3], {argv + 4, argv + argc});
+        return 0;
+    }
     if (argc == 5 && std::string(argv[1]) == "--cast") {
         cook_cast(argv[2], argv[3], argv[4]);
         return 0;
@@ -1307,6 +1540,7 @@ int main(int argc, char** argv) try {
         cook_bots(argv[2], argv[3], argv[4]);
         return 0;
     }
+    if (argc == 5 && std::string(argv[1]) == "--check-weapons") return check_weapons(argv[2], argv[3], argv[4]);
     if (argc >= 5 && std::string(argv[1]) == "--crowd") {
         cook_crowd(argv[2], argv[3], {argv + 4, argv + argc});
         return 0;
@@ -1395,7 +1629,9 @@ int main(int argc, char** argv) try {
                              "       me_cook_characters --sp00-weapons <data root> <output directory>\n"
                              "       me_cook_characters --cast <data root> <zone with plain/> <characters directory>\n"
                              "       me_cook_characters --bots <data root> <zone with plain/> <characters directory>\n"
+                             "       me_cook_characters --check-weapons <data root> <zone with plain/> <characters directory>\n"
                              "       me_cook_characters --cast-list <characters directory with cast-*.tsv>\n"
+                             "       me_cook_characters --marks <data root> <characters directory> <zones with plain/>\n"
                              "       me_cook_characters --sp01 <data root> <sp01 stage> <output directory>\n");
         return 2;
     }

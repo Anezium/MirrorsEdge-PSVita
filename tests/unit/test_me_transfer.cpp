@@ -552,6 +552,134 @@ TEST(me_transfer_added_light_matches_the_formula_of_the_haze) {
     CHECK(!SunHazeTerms(haze, camera, aspect, gain).seen);
 }
 
+// The fog of a level, against the formula of the PC written in the other way: the length of a ray inside each layer.
+TEST(me_transfer_fog_of_a_level_matches_its_formula) {
+    const MeFogLayer sky{11000, 5.e-6f, {.33f, .42f, .57f}, 1.e6f, 10000};
+    const MeFogLayer shaft{-8083, .001f, {0, 0, 0}, 9423.5f, 2000}, haze{-1200, 7.5e-5f, {.5f, .4f, .3f}, 1.e5f, 100};
+    const MeFogLayer low{-9000, .002f, {.1f, .1f, .1f}, 5000, 0}, lost{-20000, .01f, {1, 1, 1}, 5000, 0};
+    MeHeightFog fog;
+    for (const auto& layer : {shaft, lost, sky, low, haze}) fog.add(layer);
+    CHECK_EQ(fog.count, 4);  // the lowest of five is lost, as on the PC
+    for (int i = 1; i < 4; ++i) CHECK(fog.layer[i - 1].height > fog.layer[i].height);
+    const float aspect = 960.f / 544, gain = .7f;
+    int checked = 0, black = 0;
+    for (float eye : {20000.f, 3000.f, -5000.f, -8500.f, -15000.f}) for (float pitch : {-1.4f, -.3f, 0.f, .6f}) {
+        MeHeightFog::Term terms[MeHeightFog::most];
+        CHECK_EQ(fog.terms(eye, terms), 4);
+        // Far to near: those under the eye from the lowest up, then those over it from the highest down.
+        for (int i = 1; i < 4; ++i) CHECK(terms[i - 1].top > 0 ? terms[i].top > 0 && terms[i].top < terms[i - 1].top : terms[i].top > terms[i - 1].top);
+        Camera camera{100, -200, eye, .4f, pitch};
+        camera.fov_y = 1;
+        camera.zfar = 1000000;
+        const HeightFogTerms view(fog, camera, aspect, gain);
+        const auto axes = camera_axes(camera);
+        for (float u : {.02f, .5f, .9f}) for (float v : {.1f, .6f, .97f}) for (float along : {50.f, 4000.f, 30000.f, 1000000.f}) {
+            const float x = (2 * u - 1) * std::tan(.5f) * aspect, y = (1 - 2 * v) * std::tan(.5f), deep = std::min(along, 65535.f);
+            const double end = eye + double(deep) * (axes.forward.z + axes.right.z * x + axes.up.z * y);
+            double left = 1, light[3]{};
+            for (const auto& t : terms) {
+                const double top = t.top + eye, bottom = t.low + eye, rise = end - eye;
+                const double inside = std::max(0., std::min(std::max<double>(eye, end), top) - std::max(std::min<double>(eye, end), bottom)) / std::fabs(rise);
+                const double way = std::max(0.f, deep - t.start) * inside, one = way < t.reach ? std::exp2(way * t.scale) : 0;
+                left *= one;
+                for (int k = 0; k < 3; ++k) light[k] = light[k] * one + t.light[k] * gain * (1 - one);
+            }
+            const float before[3] = {.1f, 0, .2f};
+            float got[4];
+            view.pixel(u, v, along, before, got);
+            for (int k = 0; k < 3; ++k) CHECK_NEAR(got[k] * got[k], float(std::min(1., light[k] + before[k] * before[k])), .004f);
+            CHECK_NEAR(got[3], float(std::max(1. / 255, std::sqrt(left))), .003f);
+            ++checked;
+            black += left == 0;
+        }
+    }
+    CHECK(checked > 200 && black > 10);
+}
+
+TEST(me_transfer_fog_costs_nothing_where_it_is_not_seen) {
+    MeHeightFog fog;
+    Camera camera{0, 0, 0, 0, 1.2f};
+    camera.fov_y = .8f;
+    camera.zfar = 100000;
+    CHECK(!HeightFogTerms(fog, camera, 1.76f, 1).seen());
+    fog.add({-8000, .001f, {0, 0, 0}, 9423.5f, 2000});
+    CHECK(!HeightFogTerms(fog, camera, 1.76f, 1).seen());  // it lies below, the camera looks up
+    camera.pitch = -1.2f;
+    CHECK(HeightFogTerms(fog, camera, 1.76f, 1).seen());
+    // No layer that was left out can change a picture by a step.
+    fog.add({500, 1.e-9f, {1, 1, 1}, 1.e8f, 0});
+    CHECK_EQ(HeightFogTerms(fog, camera, 1.76f, 1).count, 1);
+    // Three layers use the program of four: the one that is not there lets everything through.
+    MeHeightFog three;
+    for (float height : {-500.f, -2000.f, -4000.f}) three.add({height, 1.e-4f, {.2f, .2f, .2f}, 1.e8f, 0});
+    const HeightFogTerms view(three, camera, 1.76f, 1);
+    CHECK_EQ(view.count, 3);
+    CHECK_EQ(view.layers(), 4);
+    const float none[3]{};
+    float got[4];
+    view.pixel(.5f, .5f, 1000, none, got);
+    CHECK(got[3] > .9f && got[3] < 1);
+}
+
+// Down the shaft of chapter 2, with the values of its three levels: what the last pass shows against the exact colour.
+TEST(me_transfer_fog_hides_the_bottom_of_the_shaft) {
+    MeHeightFog fog;
+    const float grey = std::pow(.5f, 2.2f);
+    fog.add({-8083.42f, .001f, {0, 0, 0}, 9423.5f, 2000});
+    fog.add({-8044.58f, .0015f, {0, 0, 0}, 9423.5f, 2000});
+    fog.add({-6431, 1.5e-5f, {.15f * std::pow(137 / 255.f, 2.2f), .15f * std::pow(141 / 255.f, 2.2f), .15f * std::pow(109 / 255.f, 2.2f)}, 12912, 2000});
+    float worst = 0;
+    for (float eye : {-6000.f, -7200.f}) {
+        Camera camera{0, 0, eye, 0, -1.55f};
+        camera.fov_y = .9f;
+        camera.zfar = 100000;
+        const HeightFogTerms view(fog, camera, 960.f / 544, 1);
+        MeHeightFog::Term terms[MeHeightFog::most];
+        const int count = fog.terms(eye, terms);
+        float before = 1;
+        for (float down : {1000.f, 2000.f, 2500.f, 3000.f, 4000.f, 6000.f, 9000.f, 14000.f}) {
+            const float rise = .5f * (view.slope[0] + view.slope[1]) + view.slope[2], none[3]{};
+            float exact[3] = {grey, grey, grey}, got[4];
+            for (int i = 0; i < count; ++i) {
+                const float left = terms[i].left(down, down * rise);
+                for (int k = 0; k < 3; ++k) exact[k] = exact[k] * left + terms[i].light[k] * (1 - left);
+            }
+            view.pixel(.5f, .5f, down, none, got);
+            const float want = xbox_linear_to_gamma_fast(exact[1]) * 255;
+            const float stored = xbox_linear_to_gamma_fast(grey) * got[3];
+            const float ours = xbox_linear_to_gamma_fast(xbox_gamma_to_linear_fast(stored) + got[1] * got[1]) * 255;
+            std::printf("shaft, eye %.0f, %.0f down: exact %.1f, ours %.1f, without fog %.1f of 255\n", eye, down, want, ours, xbox_linear_to_gamma_fast(grey) * 255);
+            worst = std::max(worst, std::fabs(want - ours));
+            CHECK(want <= before * 255 + .01f);
+            before = want / 255;
+        }
+        CHECK(before < .1f);  // the bottom is gone
+    }
+    CHECK(worst < 18);
+}
+
+TEST(me_transfer_fog_dims_the_stored_scene) {
+    // One product for a curve of four lines: how far from the exact picture.
+    float worst = 0, sum = 0, thin = 0;
+    int thins = 0;
+    for (int e = 0; e <= 200; ++e) for (int c = 0; c < 256; ++c) {
+        const float left = e / 200.f, stored = c / 255.f;
+        const float want = xbox_linear_to_gamma_fast(xbox_gamma_to_linear_fast(stored) * left);
+        const float gap = 255 * std::fabs(stored * std::sqrt(left) - want);
+        worst = std::max(worst, gap);
+        sum += gap;
+        if (left > .7f) thin += gap, ++thins;
+    }
+    std::printf("share of the fog: worst %.1f of 255, mean %.2f, %.2f where more than .7 is left\n", worst, sum / (201 * 256), thin / thins);
+    CHECK(worst < 18 && thin / thins < 2.1f);
+    // The exposure measures the scene under the fog.
+    std::vector<uint32_t> scene(32 * 18, 0xffffffffu), light(8 * 4, 0x01000000u);
+    PostLut::SceneSample sample{scene.data(), 32, 18, light.data(), 8, 4};
+    CHECK_NEAR(sample.luminance(1), 1.f, .001f);
+    sample.fogged = true;
+    CHECK(sample.luminance(1) < .001f);
+}
+
 // tex_lit_half_f and tex_lit_half_srgb_f against tex_lit_f_post_opaque: every sum rounded to half, then the 8 bits.
 TEST(me_transfer_scene_in_half_gives_the_same_picture) {
     const auto half = [](float x) { return half_to_float(float_to_half(x)); };
