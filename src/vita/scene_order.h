@@ -104,7 +104,7 @@ public:
     // The same result as build(), when the draws show the same things as in the frame before (Resident::upload).
     bool keep(const std::vector<SceneDraw>& draws, const std::vector<float>& centers, const SceneTables& tables,
               const Look& look, const Camera& eye, SceneMaterialAudit& audit) {
-        if (!good_ || revision_ != tables.revision() || !(look == look_)) return false;
+        if (!good_ || revision_ != tables.revision() || look != look_) return false;
         audit.draws += counted_[0];
         audit.no_material += counted_[1];
         audit.no_texture += counted_[2];
