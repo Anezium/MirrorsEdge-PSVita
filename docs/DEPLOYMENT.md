@@ -71,7 +71,7 @@ are in `tools/deploy/recipes` of the commit that is built:
 | `game` | the game file inside the repository, such as `games/mirrors-edge.json` |
 | `env` | variables for the steps, which also get `SRC`, `WORK`, `OUT`, `COMMIT`, `REPO` and `RECIPE` |
 | `external` | list of `{name, path}`: every path outside the work folder that a step reads, given to it as a variable |
-| `needs` | `data`, the folder of the private data, and `parent`, the commit that this release goes on top of; `accepted` is optional, see below |
+| `needs` | `data`, the folder of the private data, and `parent`, the commit that this release goes on top of, and `parent_receipt`, the `receipt.json` of that release; `accepted` is optional, see below |
 | `build`, `gates` | lists of `{name, run}`; `run` is a bash command |
 | `cook` | `run`, `tools` (files whose hash decides whether to cook) and `inputs` |
 | `makes` | files that the build must make, such as `eboot.bin`; removed before it starts |
@@ -92,6 +92,16 @@ said yes and when. The gate prints these items apart as `NAMED accepted-by-name`
 holds them in full as `accepted_by_name`. An entry for another commit, with another text, without one of its fields,
 twice, or without its red item is red, and an item that nobody named stays red. Nothing else can be accepted this way:
 no case, no image, no other gate.
+
+A name holds for one release and does not pass on. The gate compares with `parent` and does not refuse what was
+already there, so it reads `accepted_by_name` in `parent_receipt` and asks each of those items again: it is red until
+it is repaired, also when nothing of it changed. A state that fell must be back where it was, over any number of
+releases. A release is red (`parent-receipt`, which nobody can accept by name) when that receipt is missing, is not
+readable or is of another commit, or when one of its items cannot be found in the parent or asked again. A release
+without `parent` is red too (`no-parent`); for the first release of a game a person accepts that by name.
+
+Two limits: an accepted function that loses the address in its comment is no longer asked, as any function without an
+address; and the falls of the table that nobody accepted are seen for its last change only.
 
 ### Short Flight trials
 
