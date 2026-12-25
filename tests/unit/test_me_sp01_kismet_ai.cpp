@@ -35,6 +35,7 @@
 #include "core/me_path_fields.h"
 #include "core/me_placement.h"
 #include "core/me_ragdoll.h"
+#include "core/me_rigid_body.h"
 #include "core/me_sp01.h"
 #include "core/movement.h"
 #include "core/particle_source.h"
@@ -2456,10 +2457,10 @@ TEST(me_sp01_bot_dead_body_is_blown_part_by_part) {
     });
 }
 
-// A policeman who falls dead is heard: Dying.RigidBodyCollision plays one of three sounds by the speed of the part that lands, for a
-// contact with a floor. READ in the script: over 200, 300 and 500 units a second. No recording of the PC tells what it sounds like.
-struct FallSound { std::string cue; Vec3 at; };
-std::vector<FallSound> fall_sounds;
+// A policeman who falls dead makes no sound. Dying.RigidBodyCollision has three, for a speed over 200, 300 and 500 units a second, but it
+// reads the second side of the contact. MEASURED on the PC (reports/ragdoll-pc/parapet-landing.tsv): he is the first side in all 8
+// contacts with the ground, the ground has a speed of 0, and none of the three sounds is played.
+std::vector<std::string> fall_sounds;
 std::string fall_cues[3];  // soft, medium, hard: a step that he still plays is no fall
 void hear_fall(Vm& vm, Frame& f, Object*, uint8_t*) {
     auto* cue = vm.get_object(f);
@@ -2469,10 +2470,10 @@ void hear_fall(Vm& vm, Frame& f, Object*, uint8_t*) {
     for (int i = 0; i < 2; ++i) (void)vm.get_bool(f);
     vm.finish(f);
     const std::string name = cue ? names().str(cue->name) : "none";
-    if (std::find(std::begin(fall_cues), std::end(fall_cues), name) != std::end(fall_cues)) fall_sounds.push_back({name, at});
+    if (std::find(std::begin(fall_cues), std::end(fall_cues), name) != std::end(fall_cues)) fall_sounds.push_back(name);
 }
 
-TEST(me_sp01_bot_dead_body_is_heard_when_it_lands) {
+TEST(me_sp01_bot_dead_body_lands_without_a_sound_as_on_the_pc) {
     patrol_case([](World& w, sp01::Session& s, Object*) {
         stream_factory_floor(s);
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
@@ -2493,6 +2494,19 @@ TEST(me_sp01_bot_dead_body_is_heard_when_it_lands) {
         const std::string hard = names().str(w.get_object(pawn, "BodyFallHard")->name), medium = names().str(w.get_object(pawn, "BodyFallMedium")->name),
                           soft = names().str(w.get_object(pawn, "BodyFallSoft")->name);
         fall_cues[0] = soft, fall_cues[1] = medium, fall_cues[2] = hard;
+        // The 8 contacts of the PC, through the script: silent as they are, and heard with the two sides changed, so the script listens.
+        struct Contact { float normal, speed; };
+        const Contact pc[] = {{1.00000012f, -181.744736f}, {1.00000119f, -232.214706f}, {.652069628f, -228.598831f}, {.325065881f, -227.896851f},
+                              {0, -290.782471f}, {0, -308.928284f}, {.999999285f, -222.654205f}, {.980313897f, -346.321136f}};
+        for (const bool changed : {false, true}) {
+            fall_sounds.clear();
+            for (const auto& c : pc) {
+                MeContactInfo info{w.get_vec(pawn, "Location"), {0, 0, c.normal}, {}};
+                info.speeds[changed] = {0, 0, c.speed};
+                CHECK(w.event_parms(pawn, "RigidBodyCollision", [&](Function* fn, uint8_t* parms) { me_tell_components(fn, parms, mesh, nullptr, &info); }));
+            }
+            CHECK_EQ(fall_sounds.size(), size_t(changed ? 4 : 0));
+        }
         const auto falls = [&](float speed, bool whole) {
             w.set_float(mesh, "PhysicsWeight", 0.f);
             patrol_ticks(s, 1);
@@ -2504,24 +2518,14 @@ TEST(me_sp01_bot_dead_body_is_heard_when_it_lands) {
             CHECK(parts && parts->body_count() == 16);
             if (!parts) return;
             if (whole) parts->set_velocity({0, 0, speed}, false);
-            size_t late = 0;
+            size_t landings = 0;  // contacts that the script would play a sound for, had it read the other side
             for (int i = 0; i < 240; ++i) {
                 patrol_ticks(s, 1);
-                if (i == 119) late = fall_sounds.size();
+                for (const auto& touch : parts->touches()) landings += std::fabs(touch.normal.z) > .5f && touch.speed.z < -200.f;
             }
-            size_t counts[3]{};
-            for (const auto& one : fall_sounds) {
-                counts[0] += one.cue == soft;
-                counts[1] += one.cue == medium;
-                counts[2] += one.cue == hard;
-                const Vec3 at = w.get_vec(pawn, "Location");
-                CHECK(std::hypot(one.at.x - at.x, one.at.y - at.y) < 300.f && std::abs(one.at.z - at.z) < 300.f);
-            }
-            std::printf("    %s %.0f: %zu soft, %zu medium, %zu hard, %zu after two seconds\n", whole ? "thrown down at" : "falls from", speed, counts[0], counts[1], counts[2],
-                        fall_sounds.size() - late);
-            CHECK(!fall_sounds.empty());
-            CHECK_EQ(fall_sounds.size(), late);  // a body that lies is silent
-            if (whole) CHECK(counts[2] > 0);
+            std::printf("    %s %.0f: %zu landings, %zu sounds\n", whole ? "thrown down at" : "falls from", speed, landings, fall_sounds.size());
+            CHECK(landings > 0);
+            CHECK(fall_sounds.empty());
         };
         falls(0, false);
         falls(-700, true);
