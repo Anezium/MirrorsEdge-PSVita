@@ -2,7 +2,7 @@
 title: Cast the long line of the camera only when its answer can matter
 kind: perf
 scope: game
-status: host-proven
+status: vita-measured
 commits: [28eed248, 3ca19f72]
 files: [src/core/me_player.cpp, src/core/me_fade.h, src/core/world.cpp, src/core/actor_collision.h, src/core/actor_collision.cpp, src/core/collision.h, src/core/collision.cpp, src/core/level_collision.h, src/core/level_collision.cpp, src/core/movement.h, src/vita/me_main.cpp, tools/pc_function_bench/host_view.cpp, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
@@ -72,13 +72,18 @@ one, -3.7 %):
 | Scene | Host | Host, slowest tenth of the ticks | Vita |
 | --- | --- | --- | --- |
 | RPA_Lower | 1.239 to 1.186, -4.3 % | 1.829 to 1.757 | not measured |
-| Office fight | 3.025 to 2.951, -2.5 % | 5.016 to 4.923 | not measured |
+| Office fight | 3.025 to 2.951, -2.5 % | 5.016 to 4.923 | see below |
 | Avenue, without the ticks that load a level | 2.772 to 2.684, -3.2 % | 4.829 to 4.702 | not measured |
 | Tunnels | 2.318 to 2.219, -4.3 % | 3.874 to 3.783 | not measured |
 
 Without the line for the lens, on g15, mean of three seeds: RPA_Lower 1.147 to 1.114 (-2.8 %), Avenue 2.768 to 2.749. In the
 Office and the tunnels the change is smaller than the noise (0.02 to 0.05). All actors and poses are the same, `UpdateDOF`
 runs 13,625 to 20,293 script steps less.
+
+Vita, MEASURED: trial program ad858fdd, 90 s from Office_AfterCS on the same ticks, one run with this and [the steps of a pose](perf-pose-steps.md) off against two
+with both on. A tick falls from 21.55 to 20.81 ms on average and from 31.20 to 30.73 in the slowest tenth, the collision from 4.67 to
+4.14 and the poses from 7.63 to 7.39. Two equal runs differ by 0.06 and 0.18. The two switches were not measured apart. The collision part most likely
+belongs to this one.
 
 The look itself: 155,000 to 39,000 instructions in the Office, 126,000 to 65,000 at RPA_Lower, where she stands still
 for six seconds and the short line is cast each tick.

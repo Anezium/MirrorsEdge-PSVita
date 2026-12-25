@@ -443,10 +443,24 @@ void instance_me_meshes(World& world, const std::vector<Object*>& objects) {
     auto* mesh_class = lk.find_class("Engine.StaticMeshComponent");
     if (!mesh_class || lk.profile() != GameProfile::MirrorsEdge)
         throw std::logic_error("expected PC mesh metadata");
+    auto* ambient = lk.find_class("Engine.AmbientSound");
+    auto* sound_class = lk.find_class("Engine.AudioComponent");
     // Check the cheap archetype flags before consulting Level metadata.
     for (auto* actor : objects) {
         if (!actor || !actor->archetype || !(actor->archetype->flags & RF_ArchetypeObject) ||
             !me_placed_actor(actor)) continue;
+        // The PC gives a loaded object its own copy of every component of its template (0x011106a0). Without one, all the
+        // machines of a prefab are one sound. Only placed sounds need it here: no other shared component is heard or seen.
+        if (ambient && own_sounds && actor->is_a(ambient)) {
+            auto* sound = world.get_object(actor, "AudioComponent");
+            if (sound && sound->outer != actor) {
+                world.instance_template_children(actor, actor->archetype, sound_class);
+                sound = world.get_object(actor, "AudioComponent");
+                if (!sound || sound->outer != actor) throw std::runtime_error("cannot instance inherited sound: " + actor->path());
+                sound->package = actor->package;
+            }
+            continue;
+        }
         auto* source = me_primary_mesh(actor);
         if (!source || source->outer == actor) continue;
         if (source->outer != actor->archetype || !source->is_a(mesh_class) ||
@@ -596,19 +610,6 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     return true;
 }
 
-bool me_player_input_action(World& world, Object* op) {
-    // The pawn forwards these actions to its controller, which owns
-    // cinematic mode and the independent move, look and button locks.
-    const bool disable = op->cls->name == names().make("SeqAct_TdDisablePlayerInput");
-    if (!disable && op->cls->name != names().make("SeqAct_TdEnablePlayerInput")) return false;
-    if (world.get_bool(op, "bCallHandler")) {
-        const char* handler = disable ? "OnTdDisablePlayerInput" : "OnTdEnablePlayerInput";
-        for (auto* target : world.kismet()->linked_object_values(op, "Target"))
-            if (world.is_live(target)) world.call_with_object(target, names().make(handler), op, handler);
-    }
-    return true;
-}
-
 bool me_cutscene_menu(World& world, MeHudKey key, MeHudMenu menu) {
     // GBA_InGameMenu executes SkipCutscene before OpenInGameMenu.
     // The cinematic button lock suppresses the objectives screen.
@@ -672,8 +673,7 @@ MeHud& MeWorld::enable_hud(MeHudLanguage language) {
     hud_->enter_game();
     hud_->set_resume_only(true);
     world.kismet()->set_action_observer([this, messages](Object* op, int input) {
-        if (!op || !op->cls || !op->props || me_player_input_action(world, op)) return;
-        if (op->cls == messages && !menus_) me_tutorial_message_action(world, *hud_, op, input);
+        if (op && op->cls == messages && op->props && !menus_) me_tutorial_message_action(world, *hud_, op, input);
     });
     hud_->observe_captions(*audio);
     return *hud_;

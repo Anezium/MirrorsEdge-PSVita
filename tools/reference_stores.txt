@@ -79,6 +79,7 @@ me_player.cpp | 1 | call | std::memcpy(args + seq->offset, &sequence, sizeof seq
 me_player.cpp | 1 | null | std::memcpy(camera->props + pending->offset + actor->offset, &none, sizeof none);
 me_player.cpp | 1 | lent | std::memcpy(out, &n, sizeof n);
 me_rigid_body.cpp | 1 | call | if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Object && next < 2) std::memcpy(parms + p->offset, &parts[next++], sizeof(Object*));
+me_sp01.cpp | 1 | call | if (auto* p = fn->find_prop(names().make("PC"))) std::memcpy(parms + p->offset, &pc, sizeof pc);
 me_sp01.cpp | 1 | same | else if (!add) values[count++] = values[i];
 me_sp01.cpp | 1 | call | if (result) std::memcpy(result, &client, sizeof client);
 me_sp01.cpp | 1 | call | if (result) std::memcpy(result, &found, sizeof found);
