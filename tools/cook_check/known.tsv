@@ -24,7 +24,7 @@ sp01_z0/scene	M_Rooftops.M_C_RooftopsMat_02	averaged-slow-layer	1
 sp01_z0/scene	M_Rooftops.M_C_RooftopsMat_03	averaged-slow-layer	1
 sp01_z0/scene	None	blend-not-compiled	1
 sp01_z0/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	5
-sp01_z0/scene	P_Maintenance.CardboardBox_01.M_CardboardBox_01	no-light	2
+sp01_z0/scene	P_Maintenance.CardboardBox_01.M_CardboardBox_01	no-light BC1	2
 sp01_z0/scene	P_Renovation.Scaffolding_01.M_Scaffolding_01	DiffuseColor=unsupported MaterialExpressionCeil	2
 sp01_z0/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	1
 sp01_z0/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	1
@@ -60,7 +60,7 @@ sp01_z2/scene	M_Rooftops.M_C_RooftopsMat_02	averaged-slow-layer	1
 sp01_z2/scene	M_Rooftops.M_C_RooftopsMat_03	averaged-slow-layer	1
 sp01_z2/scene	None	blend-not-compiled	1
 sp01_z2/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	2
-sp01_z2/scene	P_Maintenance.CardboardBox_01.M_CardboardBox_01	no-light	1
+sp01_z2/scene	P_Maintenance.CardboardBox_01.M_CardboardBox_01	no-light BC1	1
 sp01_z2/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	2
 sp01_z2/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	1
 sp01_z2/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	2
@@ -332,7 +332,7 @@ sp01b/E8/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
 sp01b/E8/scene	VH_Bus_01.M_Tyre	cutout-by-texture-only	1
 sp01b/E8/scene	VH_Hatch_01.M_Tyre	cutout-by-texture-only	2
 sp01b/E8/scene	VH_PoliceVan_01.M_Tyre	cutout-by-texture-only	1
-sp01b/E8/scene	VH_SUV_01.M_Tyre	cutout-by-texture-only	1
+sp01b/E8/scene	VH_SUV_01.M_Tyre	cutout-by-texture-only	2
 sp01b/E8/scene	VH_Sedan_01.M_Tyre	cutout-by-texture-only	2
 sp01b/E8/scene	VH_Taxi_01.M_Tyre	cutout-by-texture-only	2
 sp01b/E8/scene	VH_Truckbase_01.M_Tyre	cutout-by-texture-only	2
