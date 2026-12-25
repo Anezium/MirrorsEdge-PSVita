@@ -23,7 +23,7 @@ was off with them. And a sum whose result goes back into one of its terms lost i
 A variable that no later link fills is written as before. The rules of the title end with the title.
 
 ## Proof
-The bench of PC functions runs the sums of the PC program beside ours: the same bits (`cases_kismet.py`).
+The bench of PC functions runs the sums of the PC program beside ours: the same bits (`cases_kismet.py`). Run on 25 December, before g19 was merged into the branch.
 
 ## Gain
 A correction.

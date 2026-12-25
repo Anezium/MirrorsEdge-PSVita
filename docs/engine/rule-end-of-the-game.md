@@ -24,7 +24,7 @@ level before the credits are over: READ, the console runs the same code.
 
 ## Proof
 `test_the_last_chapter_ends_with_the_names_and_the_title` in `tests/test_me_menus_play.py`: the names start black, move, and the title comes at
-their end and also after CIRCLE; the logo opens. Passed on the Mac by the lane that wrote it (25 December).
+their end and also after CIRCLE; the logo opens. Passed on the Mac by the lane that wrote it (25 December), before g19 was merged into its branch.
 
 ## Gain
 A check that was missing.
