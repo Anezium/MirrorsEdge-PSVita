@@ -58,8 +58,8 @@ same tool runs on a console that has `libshacccg.suprx` installed. It is a
 development tool only; the level app never compiles shaders at runtime.
 
 Provenance: the GXP images were produced from the `.cg` sources in this folder
-by that tool on 2026-11-14; `ui_column_f` and `ui_veil_f` on 2026-12-24, in
-Vita3K, with `tex_add_f` compiled in the same run as a control: the same bytes. Building the tool again with the same compiler
+by that tool on 2026-11-14; `ui_column_f` and `ui_veil_f` on 2026-12-24, the five `*_lamp_*` on 2026-12-25, in
+Vita3K, with `tex_add_f` compiled in the same runs as a control: the same bytes. Building the tool again with the same compiler
 reproduces the same bytes (checked twice; the compile is deterministic). No
 third-party shader binary is included.
 
