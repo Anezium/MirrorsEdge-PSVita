@@ -1213,8 +1213,7 @@ bool me_can_see_by_points(World& w, Object* controller, Vec3 from, Vec3 to, Rot3
     float ahead[3];
     rot_to_vector(look.pitch, look.yaw, ahead);
     if (w.get_float(pawn, "PeripheralVision") > ahead[1] * line.y + ahead[0] * line.x + ahead[2] * line.z) return false;
-    SweepHit hit;
-    return !me_trace::world_ray(pawn, from, to, 0x22286, hit);
+    return !me_world_between(pawn, from, to, 0x22286);
 }
 
 void me_tick_pilot_sight(World& w, Object* bot) {

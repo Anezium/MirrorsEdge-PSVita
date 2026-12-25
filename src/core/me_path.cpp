@@ -29,7 +29,15 @@
 namespace amr {
 bool travel_slow = std::getenv("ME_TRAVEL_SLOW") != nullptr;
 bool search_slow = std::getenv("ME_SEARCH_SLOW") != nullptr;
+bool sight_points_slow = std::getenv("ME_SIGHT_POINTS_SLOW") != nullptr;
 bool node_walk_off = std::getenv("ME_NODE_WALK_OFF") != nullptr;
+
+bool me_world_between(Object* source, Vec3 from, Vec3 to, uint32_t flags) {
+    if (!sight_points_slow) return me_trace::world_blocks(source, from, to, flags, RayPurpose::Visibility);
+    SweepHit hit;
+    return me_trace::world_ray(source, from, to, flags, hit);
+}
+
 namespace {
 
 using path::reach_spec;

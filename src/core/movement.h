@@ -77,6 +77,12 @@ public:
     }
     // True when a box with LineTraceQuery::past_end gets the answer of the PC, bit by bit. Then nothing has to be made up for.
     virtual bool component_sweeps() const { return false; }
+    // False when the line cannot meet geometry of an actor with one of these marks. `marks` reads flags that no code
+    // changes while a level is there. An actor that moved in this tick counts at his new place.
+    virtual bool may_meet(const Vec3& start, const Vec3& end, uint8_t wanted, uint8_t (*marks)(const Object*)) {
+        (void)start; (void)end; (void)wanted; (void)marks;
+        return true;
+    }
     virtual const CollisionStats& stats() const = 0;
     virtual bool point_check(const Vec3& location, const Vec3& extent, SweepHit* hit,
                              bool complex, const CollisionActorFilter* filter = nullptr) const {

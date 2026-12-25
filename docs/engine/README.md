@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 141)
+## Optimisations (`perf`, 145)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -33,6 +33,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Append whole object names before folding path keys](perf-bulk-path-folding.md) | engine | host-proven | Path construction accounted for most export registration instructions on a streamed arrival. |
 | [Ask only the events that hear the end of an actor](perf-destroy-events.md) | engine | vita-measured | On the Vita the tick that ends the policemen of `Escape_Off_Spt` spends 46.7 ms on it. |
 | [Ask only the leaving level what its code still needs](perf-departure-code-check.md) | engine | host-proven | A level with code stops the console for up to 658 ms when it leaves. |
+| [Ask the switches of an actor once per batch of casts](perf-batch-switches.md) | engine | host-proven | A policeman who asks whether he can walk to a node makes 25 to 40 box casts, about one million host instructions. |
 | [Bind an arriving level in steps that the clock can really end](perf-bind-in-steps.md) | engine | host-proven | The bind of a level stops when the time of its tick is over. |
 | [Bind Kismet fields once and scan outputs only after a write](perf-kismet-output-scan.md) | engine | host-proven | Kismet has almost nothing to do on most ticks, yet it was the largest user of name lookups: 2,906,177 calls of `find_prop` out of 3,402,517 over 900 ticks of Alice L1, 2,093,772 of them in Matinee (`docs/TICK_COST.md`). |
 | [Bind particle fields once and never create names while looking up](perf-particle-bindings.md) | engine | host-proven | The particle clock runs for each component on each tick, and spent its time searching fields by name and sorting. |
@@ -109,6 +110,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Prepare the next levels only in the room that a frame has left](perf-elastic-preparation.md) | engine | proposed | In the trial of the whole Flight route the streaming took 4.9 ms of the mean late frame. |
 | [Read an array of plain numbers in one go](perf-plain-number-arrays.md) | engine | host-proven | The preparation of a level can only stop between two objects. |
 | [Read the frame and the bones of a mesh without decoding it](perf-mesh-frame-from-kept-bytes.md) | engine | vita-measured | On two frames of Flight, ticks 10,077 and 17,210, the picture capture cost 16.7 M host instructions instead of 0.7 M. |
+| [Read the movers of a level again only after a store into one of them](perf-mover-mark.md) | engine | host-proven | Each cast looked at every mover (door, lift, train) of every level: is its collision on, has its place changed, is its box in the way. |
 | [Read the next zone while the current one is played](perf-scene-prefetch.md) | engine | host-proven | At a zone change the player waits for the scene file, its LOD file and its textures to be read from the card. |
 | [Read the particle templates of a level before its actors start](perf-particle-templates-ahead.md) | engine | host-proven | All actors of an arriving level start in one tick. |
 | [Read the texts and the clusters of a display level in one block each](perf-display-level-in-blocks.md) | engine | host-proven | The thread that reads the display half of a level shares the heap with the game thread. |
@@ -144,6 +146,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Visit each node of a guard's graph once to bound his waiting pose](perf-pose-reach-walk.md) | engine | host-proven | A footstep ray asks 6.7 guards how far their bodies can reach. |
 | [Write the log on another thread](perf-log-thread.md) | engine | vita-measured | Frame 1687 of the Office route spent 6.2 to 7.7 ms in its log lines (trial 8, runs A1 to A3, field `logging`). |
 | [Write the text of a spawn trace only for a reader](perf-factory-trace-text.md) | engine | host-proven | The tick in which a factory creates a policeman of the Office fight ran 15.2 M host instructions. |
+| [A walk asked twice in one condition is swept once](perf-walk-asked-twice.md) | engine-in-game-file | host-proven | The slowest ticks of a fight are those where several guards choose a new goal. |
 | [Bind navigation fields per search and group walking sweeps](perf-path-fields.md) | engine-in-game-file | vita-measured | One controller can retry a blocked route and walk probe every tick. |
 | [Bind repeated movement and firing reads by class](perf-native-field-reads.md) | engine-in-game-file | host-proven | Walking, velocity integration and bot fire decisions repeatedly resolve the same field names on the same pawn or controller. |
 | [Bound animated bodies before sampling the trace pose](perf-skeletal-line-reach.md) | engine-in-game-file | host-proven | Short footstep traces built poses for bots across the room. |
@@ -151,6 +154,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Do not pose a looping prop whose whole clip is out of view](perf-prop-clip-bounds.md) | engine-in-game-file | host-proven | A placed object that plays a looping clip (a flag, a fan) was posed on every frame, wherever it was. |
 | [Do not skin characters that are out of view or did not move](perf-skin-only-what-changed.md) | engine-in-game-file | host-proven | Cinematics place many skeletal actors, and most of them are behind the camera or stand still. |
 | [Evaluate the poses of the drawn characters in the render job](perf-drawn-pose-in-render-job.md) | engine-in-game-file | host-proven | With the pose plans ([Keep each pose as a plan](perf-pose-bone-chain.md)) a tick no longer builds a whole pose. |
+| [Evaluate the steps of a pose without the work that nobody reads](perf-pose-steps.md) | engine-in-game-file | host-proven | In the Office fight the script phase grew by 2.4 ms on the console between two builds. |
 | [Filter teleport contacts in snapshot order](perf-destination-candidates.md) | engine-in-game-file | vita-measured | Teleporting bots pay for two passes over the level, including thousands of actors without usable collision bounds. |
 | [Keep each pose as a plan and evaluate only the bones asked for](perf-pose-bone-chain.md) | engine-in-game-file | vita-measured | In the fights of Flight the bones of the characters take 57 to 65 % of the animation time. |
 | [Let a falling ragdoll land on simple collision](perf-ragdoll-floor.md) | engine-in-game-file | host-proven | Nine dead bots kept falling below the street during Flight's Office vent. |
@@ -285,6 +289,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A clip starts again when its node becomes relevant](rule-clip-restart-on-relevance.md) | engine-in-game-file | host-proven | A clip that came back into the tree went on from where it had been left. |
 | [A component switched off leaves its actor on, and a weapon on the ground touches with its cylinder](rule-weapon-on-the-ground-touches.md) | engine-in-game-file | host-proven | Faith could not pick up a weapon that lies on the ground, neither the one she threw away nor that of a dead policeman. |
 | [A factory of policemen stays active until its men have died](rule-factory-active-until-its-men-die.md) | engine-in-game-file | host-proven | In After_Office both squads came twice at the same places: 14 policemen, 7 on the PC. |
+| [A guard who tests a walk stands a little before what he meets](rule-guard-walk-contact.md) | engine-in-game-file | host-proven | This is a change of rule, not only of speed. |
 | [A hit turns Faith's view](rule-hit-turns-view.md) | engine-in-game-file | host-proven | - When a bullet, a blow or a taser hit Faith, only the screen changed. |
 | [A jump between ledges searches with both hands, from a ledge as from a ladder](rule-ledge-transfer-search.md) | engine-in-game-file | host-proven | In the vent of Flight, a jump to the left from one ledge to the next (3505.8, 2065.3, 13091.7) brought Faith 46.7 units too low: z 12997.0, 13043.7 on the PC. |
 | [A Matinee reads all its inputs together, and has no scene when Stop or Pause wakes it](rule-matinee-all-inputs-of-an-update.md) | engine-in-game-file | host-proven | A Stop or a Pause sent to a door that slept made it send "Reversed" or "Completed", and what hangs on that output ran. |

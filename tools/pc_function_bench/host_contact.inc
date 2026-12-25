@@ -39,4 +39,22 @@ const pcbench::Register speed("bot_velocity", [](Bench& b) {
         td.calc_velocity(b.number("dt"), b.number("limit"), b.number("friction"), b.loose("brake"));
     };
 });
+// One contact with a static mesh: the shape that the flags choose, then the step back.
+const pcbench::Register mesh_contact("mesh_contact", [](Bench& b) {
+    return [&b] {
+        const auto at = [&](const char* key) {
+            const std::string k = key;
+            return Vec3{b.number(k + "+0"), b.number(k + "+4"), b.number(k + "+8")};
+        };
+        const Vec3 from = at("from"), to = at("to"), box = at("box");
+        const bool ray = box.x == 0.f && box.y == 0.f && box.z == 0.f;
+        SweepHit h{};
+        h.time = b.number("raw");
+        const bool simple = !(b.loose("flags") & 0x20100) && b.loose(ray ? "mesh+196" : "mesh+200");
+        h.source = simple ? CollisionSource::Convex : CollisionSource::StaticMesh;
+        me_trace::component_contact(h, from, to, box);
+        b.number("hit+8") = h.location.x, b.number("hit+12") = h.location.y, b.number("hit+16") = h.location.z;
+        b.number("hit+32") = h.time;
+    };
+});
 }  // namespace

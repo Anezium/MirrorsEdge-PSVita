@@ -829,6 +829,7 @@ inline void Vm::call_native_address(Frame& f, Object* ctx, Function* fn, uint8_t
         return call_function(f, ctx, fn, result);
     ++stats_.calls;
     ++natives_;
+    if (!(fn->func_flags & FUNC_Still)) ++world_touches;
     fn->native_fn(*this, f, ctx, result);
 }
 
@@ -1051,7 +1052,7 @@ bool reports_collision(const Property* p) {
     static const uint32_t reported[] = {
         names().make("CollideActors").index, names().make("bCollideActors").index,
         names().make("bWorldGeometry").index, names().make("CollisionComponent").index};
-    return std::find(std::begin(reported), std::end(reported), p->name.index) != std::end(reported);
+    return std::find(std::begin(reported), std::end(reported), p->name.index) != std::end(reported) || stops_a_sweep(p);
 }
 
 struct Operator {

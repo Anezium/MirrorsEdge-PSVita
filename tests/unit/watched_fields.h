@@ -167,7 +167,8 @@ struct StoreForms {
 inline size_t watched_fields_are_scalars(const amr::Linker& lk) {
     size_t watched = 0;
     for (uint32_t id = 1; const auto* o = lk.object(id); ++id) {
-        if (o->kind != amr::ObjKind::Property || !static_cast<const amr::Property*>(o)->watched) continue;
+        if (o->kind != amr::ObjKind::Property || !static_cast<const amr::Property*>(o)->watched ||
+            static_cast<const amr::Property*>(o)->poses) continue;
         const auto* p = static_cast<const amr::Property*>(o);
         ++watched;
         CHECK(p->outer && p->outer->kind == amr::ObjKind::Class && p->array_dim == 1);

@@ -1283,6 +1283,147 @@ TEST(touch_check_of_the_game_hears_every_store) {
     actor_collision_reset();
 }
 
+// A sweep trusts the last look at the movers while mover_mark stays.
+// Each way to move a door, or to switch it off, must change it.
+TEST(mover_mark_hears_every_way_to_move_a_door) {
+    const auto* root = configured_dir("ME_CAMPAIGN_PLAIN");
+    if (!root) { amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data"); return; }
+    Fixture f;
+    std::string err;
+    for (auto name : {"Core", "Engine"}) {
+        auto package = Package::load_file(std::string(root) + "/" + name + ".upk", &err);
+        if (!package) throw std::runtime_error(err);
+        f.lk.add_package(std::move(package));
+    }
+    if (!f.load({})) { CHECK(false); return; }
+    auto b = f.builder();
+    auto& w = *f.world;
+    auto* door = w.spawn(f.lk.find_class("Engine.InterpActor"), nullptr, {}, {}, {}, nullptr, nullptr);
+    CHECK(door);
+    if (!door) return;
+    auto* mesh = w.get_object(door, "StaticMeshComponent");
+    CHECK(mesh);
+    if (!mesh) return;
+    register_engine_actor_natives(*f.vm, w);
+    CHECK_EQ(mover_mark, uint64_t(0));  // no tick runs
+    const auto changes = [&](const char* way, bool want, auto&& store) {
+        const MoverMarkScope tick;
+        const uint64_t before = mover_mark;
+        CHECK(before != 0);
+        store();
+        if ((mover_mark != before) != want) {
+            std::printf("    %s: the mark %s\n", way, want ? "stayed" : "changed");
+            CHECK(false);
+        }
+    };
+    const auto hears = [&](const char* way, auto&& store) { changes(way, true, store); };
+    // A plain actor stays unheard, or every step of a pawn would change the mark.
+    auto* other = w.spawn(f.lk.find_class("Engine.Trigger"), nullptr, {}, {}, {}, nullptr, nullptr);
+    CHECK(other);
+    if (!other) return;
+    changes("actor that is no mover", false, [&] { w.set_vec(other, "Location", {1, 0, 0}); });
+    changes("flag of an actor that is no mover", false, [&] { w.set_bool(other, "bCollideActors", true); });
+
+    // The setters of the engine, with the place of the field known and not known.
+    const std::string location = "Location", turned = "Rotation";
+    for (int i = 0; i < 3; ++i) {
+        hears("set_vec", [&] { w.set_vec(door, "Location", {float(i), 2, 3}); });
+        hears("set_vec of a buffer", [&] { w.set_vec(door, location.c_str(), {float(i), 4, 3}); });
+        hears("set_rot", [&] { w.set_rot(door, "Rotation", {0, i, 0}); });
+        hears("set_rot of a buffer", [&] { w.set_rot(door, turned.c_str(), {i, 0, 0}); });
+        hears("set_float", [&] { w.set_float(door, "DrawScale", 1.f + float(i)); });
+        hears("set_bool", [&] { w.set_bool(door, "bCollideActors", !w.get_bool(door, "bCollideActors")); });
+        hears("set_vec of the component", [&] { w.set_vec(mesh, "Translation", {float(i), 0, 0}); });
+        hears("set_object", [&] { w.set_object(door, "CollisionComponent", mesh); });
+    }
+
+    // Script, in both interpreters.
+    amrtest::StoreForms forms{*f.vm, w, door, f.lk.find_function(door->cls, names().make("PostBeginPlay"))};
+    const auto at = [&](const Object* o, const char* name) {
+        const auto* p = o->cls->find_prop(names().make(name));
+        if (!p) throw std::runtime_error(std::string("no field ") + name);
+        return p;
+    };
+    const auto script = [&](const char* way, bool want = true) {
+        auto fn = forms.function();
+        for (const auto mode : {VmCode::Original, VmCode::Decoded}) {
+            f.vm->configure_code(mode);
+            for (int i = 0; i < 20; ++i) {
+                // From another place each time: the engine does not store what is there already.
+                w.set_vec(door, "Location", {0, 0, float(i)});
+                w.set_rot(door, "Rotation", {0, 100 + i, 0});
+                w.set_bool(door, "bCollideActors", false);
+                changes(way, want, [&] {
+                    uint8_t parms[64]{};
+                    try { f.vm->call(door, fn.get(), parms); }
+                    catch (const VmError& e) { throw std::runtime_error(std::string(way) + ": " + e.message); }
+                });
+            }
+            CHECK_EQ(fn->decoded.script != nullptr, mode == VmCode::Decoded);
+        }
+        f.vm->configure_code(VmCode::Original);
+    };
+    const auto vector = [&](float x, float y, float z) {
+        const Vec3 v{x, y, z};
+        forms.t(EX_VectorConst).bytes(&v, sizeof v);
+    };
+    const auto call = [&](const char* name) -> amrtest::StoreForms& {
+        auto* fn = f.lk.find_function(door->cls, names().make(name));
+        if (!fn) throw std::runtime_error(std::string("no function ") + name);
+        return forms.t(EX_FinalFunction).object(fn);
+    };
+    forms.t(EX_Let).instance(at(door, "Location")); vector(7, 8, 9); script("assignment of a vector");
+    forms.t(EX_Let).instance(at(door, "Rotation")).t(EX_DefaultVariable).object(at(door, "Rotation"));
+    script("assignment of a rotator");
+    forms.t(EX_Let).instance(at(door, "DrawScale")).number(2.f); script("assignment of a number");
+    forms.t(EX_Let).through_self(at(door, "DrawScale")).number(2.f); script("assignment through a context");
+    forms.t(EX_LetBool).t(EX_BoolVariable).instance(at(door, "bCollideWorld")).t(EX_True); script("plain flag", false);
+    forms.t(EX_LetBool).t(EX_BoolVariable).instance(at(door, "bCollideActors")).t(EX_True); script("watched flag");
+    const auto part = [&](const char* field, const char* name) {
+        const auto* p = at(door, field);
+        const auto* type = static_cast<const Struct*>(p->ref);
+        const Property* member = nullptr;
+        for (const auto* q : type->own_props) if (names().str(q->name) == name) member = q;
+        CHECK(member != nullptr);
+        forms.t(EX_StructMember).object(member).object(type).t(0).t(1).instance(p);
+    };
+    forms.t(EX_Let); part("PrePivot", "Z"); forms.number(5.f); script("one part of a vector");
+    forms.t(EX_Let); part("Rotation", "Yaw"); forms.t(EX_IntOne); script("one part of a rotator");
+    // The functions of the engine that move an actor, and one that only answers.
+    call("SetLocation"); vector(1, 2, 3); forms.t(EX_EndFunctionParms); script("SetLocation");
+    call("Move"); vector(1, 0, 0); forms.t(EX_EndFunctionParms); script("Move");
+    call("SetRotation").t(EX_DefaultVariable).object(at(door, "Rotation")).t(EX_EndFunctionParms); script("SetRotation");
+    call("SetCollision").t(EX_True).t(EX_False).t(EX_EndFunctionParms); script("SetCollision");
+    call("SetPhysics").t(EX_ByteConst).t(0).t(EX_EndFunctionParms); script("SetPhysics", false);
+    forms.t(EX_Let).instance(at(door, "NetPriority")).number(2.f); script("any other field of the door", false);
+
+    // A function has the address of a field: nothing is kept until the tick ends.
+    {
+        const MoverMarkScope tick;
+        f.vm->lent(door, at(door, "Location"));
+        CHECK_EQ(mover_mark, uint64_t(0));
+        w.set_vec(door, "Location", {});
+        CHECK_EQ(mover_mark, uint64_t(0));
+    }
+
+    // Matinee, and the action of a sequence that starts it.
+    auto rig = make_rig(f, "Actor");
+    CHECK(rig.interp && rig.track);
+    if (!rig.interp || !rig.track) return;
+    bind_actor(f, rig, door);
+    Builder::vector_curve(rig.track, "PosTrack", {{0.f, {0, 0, 0}}, {1.f, {100, 0, 0}}});
+    Builder::vector_curve(rig.track, "EulerTrack", {{0.f, {0, 0, 0}}, {1.f, {0, 0, 90}}});
+    CHECK(f.kismet->adopt_sequence(rig.seq, &err));
+    CHECK(f.kismet->activate_input(rig.interp, 0));
+    for (int i = 0; i < 3; ++i) hears("Matinee", [&] { f.kismet->tick(.1f); });
+    CHECK_EQ(mover_mark, uint64_t(0));
+    // Switched off, no mark is ever given.
+    struct Restore { bool slow = mover_mark_slow; ~Restore() { mover_mark_slow = slow; } } restore;
+    mover_mark_slow = true;
+    const MoverMarkScope tick;
+    CHECK_EQ(mover_mark, uint64_t(0));
+}
+
 // The door of a cabin opens while the cabin goes up and turns. Its track starts from
 // a place on the cabin (0x00e51ad0, 0x00e3ca00) and it keeps the place it reaches (0x00f04761).
 TEST(matinee_me_door_opens_on_a_moving_cabin_and_stays_open) {

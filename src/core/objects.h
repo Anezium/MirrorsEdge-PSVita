@@ -204,6 +204,7 @@ struct Class : State {
     std::vector<std::pair<Name, Object*>> component_defaults;
     std::vector<std::pair<Object*, Object*>> interfaces;
     bool intrinsic = false;  // synthesized: Core's native-only classes (Class, Function, ...)
+    mutable uint8_t mover = 0;  // cache of note_mover_store(): 0 unknown, 1 no, 2 yes
     Class* super_class() const { return static_cast<Class*>(super); }
 };
 
@@ -229,6 +230,7 @@ struct Property : Field {
     HeaderProperty header = HeaderProperty::Unlinked;
     mutable uint8_t refers = 0;  // cache of holds_references(): 0 unknown, 1 no, 2 yes
     bool watched = false;  // the tick keeps an answer that hangs on this field: see World::stored
+    bool poses = false;    // a watched field that places an actor or a component
     int32_t size() const { return elem_size * array_dim; }
 };
 
@@ -253,6 +255,8 @@ constexpr uint32_t FUNC_Const = 0x00008000;
 constexpr uint32_t FUNC_Delegate = 0x00100000;
 constexpr uint32_t FUNC_HasOutParms = 0x00400000;
 constexpr uint32_t FUNC_HasDefaults = 0x00800000;
+// Our own bit: this native moves nothing and switches no collision. See world_touches in vm_inline.h.
+constexpr uint32_t FUNC_Still = 0x80000000;
 
 // Property flags (EPropertyFlags), low bits used by the VM.
 constexpr uint64_t CPF_Edit = 0x0000000000000001ull;

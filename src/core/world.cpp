@@ -1479,11 +1479,14 @@ void World::sleep_tick(size_t slot) {
 }
 
 void World::field_stored(Object* owner, const Property* p, bool lent) {
+    if (p->poses) return note_mover_store(owner, lent);
     ++watched_stores_;
     if (p == static_prop_) tick_dirty_ = true;
     else if (p == life_span_ || p == tick_disabled_) wake(owner);
-    else if (std::find(collision_props_.begin(), collision_props_.end(), p) != collision_props_.end())
+    else if (std::find(collision_props_.begin(), collision_props_.end(), p) != collision_props_.end()) {
         actor_collision_note_store(lent);
+        note_mover_store(owner, lent);
+    }
     else ++skip_zero_stores_;
 }
 
@@ -1625,6 +1628,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
 #endif
         if (!streaming_instance() || !streaming_instance()->sliced()) streaming_tick(frame_);
     }
+    const MoverMarkScope mover_marks;
     set_world_time(dt);
     if (local_player_ && ui_.runtime().captures()) local_player_->begin_frame();
     // Sequence actions can spawn actors and change their physics before any
@@ -1753,6 +1757,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
                 perf::RootZone<perf::RootManager> root;
                 me_tick_ai_manager(*this, a, dt);
             }
+            if (roles & TickTdHud) me_settle_look(*this, a);
             perf::Zone z(perf::kActorEvents);
             const auto target = vm_.tick_target(a);
             if (target.fn && !target.empty) {

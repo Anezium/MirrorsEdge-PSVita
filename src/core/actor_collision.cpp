@@ -55,6 +55,7 @@ bool actor_scan_slow = std::getenv("ME_ACTOR_SCAN_SLOW") != nullptr;
 uint64_t touch_index_builds = 0;
 bool check_level_index = std::getenv("ME_CHECK_LEVEL_INDEX") != nullptr;
 bool touch_gates_slow = std::getenv("ME_TOUCH_GATES_SLOW") != nullptr;
+bool destinations_slow = std::getenv("ME_DESTINATIONS_SLOW") != nullptr;
 bool trace_lists_slow = std::getenv("ME_TRACE_LISTS_SLOW") != nullptr;
 uint64_t trace_list_visits = 0;
 
@@ -1657,7 +1658,31 @@ public:
         if (!index || !index->index_destinations(w)) return false;
         index->sync(w);
         if (index->duplicate_ || !index->destinations_.ready) return false;
-        index->destinations_.collect(first, slots, moved, encroach);
+        const bool counted = !destinations_slow && counts_stores(w);
+        index->destinations_.collect(first, slots, moved, encroach, counted ? settled_stores(w) : UINT64_MAX);
+#if ME_HOST_CHECKS
+        static const bool check = std::getenv("ME_CHECK_DESTINATIONS") != nullptr;
+        if (check && counted) {
+            struct Audit {
+                unsigned long long scans = 0, kept = 0, lent = 0, slots = 0, differences = 0;
+                ~Audit() {
+                    std::fprintf(stderr, "ME_CHECK_DESTINATIONS scans=%llu kept=%llu lent=%llu slots=%llu differences=%llu\n",
+                                 scans, kept, lent, slots, differences);
+                }
+            };
+            static Audit audit;
+            static uint64_t before = UINT64_MAX;
+            const uint64_t now = settled_stores(w);
+            std::vector<uint32_t> all;
+            index->destinations_.collect(first, all, moved, encroach);
+            ++audit.scans;
+            audit.kept += now == before && now != UINT64_MAX;
+            audit.lent += now == UINT64_MAX;
+            audit.slots += all.size();
+            audit.differences += all != slots;
+            before = now;
+        }
+#endif
         return true;
     }
 
@@ -1796,8 +1821,9 @@ private:
                 return bounds.kind == ActorShape::Kind::Bounds;
             }
 
+            bool relinked() const { return object_prop(actor, primary) != component; }
             bool possible(const ActorShape& moved, bool encroach) const {
-                if (object_prop(actor, primary) != component) return true;
+                if (relinked()) return true;
                 // in_world_geometry excludes every primary brush here.
                 if (encroach) return false;
                 if (!moved.valid() || shapes_overlap(moved, bounds) ||
@@ -1812,6 +1838,10 @@ private:
         std::vector<Disabled> disabled;
         std::vector<Unsupported> unsupported;
         std::vector<uint32_t> candidates;
+        // The slots whose gate had changed when it was last read, in no order, and the stores counted by then. Each
+        // word of a gate is one of the counted fields, so without another store the answer is the same.
+        mutable std::vector<uint32_t> woken, woken_brushes;
+        mutable uint64_t woken_at = UINT64_MAX;
 
         // `stays` has None for the actors that were released. If another one
         // names an object that goes, all of it is made again.
@@ -1825,6 +1855,7 @@ private:
 
         // The actors that stay keep their order. Their slots are now `moved`.
         void renumber(size_t first, const std::vector<uint32_t>& moved) {
+            woken_at = UINT64_MAX;
             const auto compact = [&](auto& list, auto slot_of) {
                 auto out = std::lower_bound(list.begin(), list.end(), first,
                     [&](auto& gate, size_t slot) { return slot_of(gate) < slot; });
@@ -1844,6 +1875,7 @@ private:
         }
 
         void truncate(size_t first) {
+            woken_at = UINT64_MAX;
             while (!brushes.empty() && brushes.back().slot >= first) brushes.pop_back();
             while (!disabled.empty() && disabled.back().slot >= first) disabled.pop_back();
             while (!unsupported.empty() && unsupported.back().slot >= first) unsupported.pop_back();
@@ -1851,6 +1883,7 @@ private:
         }
 
         void append(World& w, Object* actor, uint32_t slot) {
+            woken_at = UINT64_MAX;
             if (!actor || !actor->cls || !actor->props || is_level_streaming_volume(actor)) return;
             const auto& cls = collision_class(actor->cls);
             const auto* flag = cls.fields[CollideActors];
@@ -1897,11 +1930,7 @@ private:
                 if (changed(*gate)) slots.push_back(gate->slot);
         }
 
-        void collect(size_t first, std::vector<uint32_t>& slots, const ActorShape& moved, bool encroach) const {
-            auto begin = candidates.begin();
-            if (first) begin = std::lower_bound(begin, candidates.end(), first);
-            slots.assign(begin, candidates.end());
-            const size_t count = slots.size();
+        void read_gates(size_t first, std::vector<uint32_t>& slots) const {
             gather(disabled, first, slots, [](const Disabled& gate) {
                 return (load(gate.flags) & gate.mask) != 0;
             });
@@ -1910,7 +1939,35 @@ private:
                 std::memcpy(&current, gate.link, sizeof current);
                 return current != gate.component;
             });
-            if (!brushes.empty()) {
+        }
+
+        // `stores` counts the stores into the words of the gates, UINT64_MAX when it is not known.
+        void collect(size_t first, std::vector<uint32_t>& slots, const ActorShape& moved, bool encroach,
+                     uint64_t stores = UINT64_MAX) const {
+            auto begin = candidates.begin();
+            if (first) begin = std::lower_bound(begin, candidates.end(), first);
+            slots.assign(begin, candidates.end());
+            const size_t count = slots.size();
+            const bool counted = stores != UINT64_MAX;
+            if (counted) {
+                if (woken_at != stores) {
+                    woken.clear();
+                    woken_brushes.clear();
+                    read_gates(0, woken);
+                    for (const auto& box : brushes)
+                        if (box.relinked()) woken_brushes.push_back(box.slot);
+                    woken_at = stores;
+                }
+                for (const uint32_t slot : woken)
+                    if (slot >= first) slots.push_back(slot);
+            } else {
+                read_gates(first, slots);
+            }
+            if (counted && encroach) {
+                // Only another primary component makes a brush possible here.
+                for (const uint32_t slot : woken_brushes)
+                    if (slot >= first) slots.push_back(slot);
+            } else if (!brushes.empty()) {
                 auto it = brushes.begin();
                 if (first) it = std::lower_bound(it, brushes.end(), first,
                     [](const BrushBox& box, size_t slot) { return box.slot < slot; });
@@ -3643,7 +3700,8 @@ bool destination_contact(World& w, Object* actor, Object* other, const ActorShap
 // Scan the original suffix if a nested call changed the world list.
 class DestinationScan {
     World& w;
-    const std::vector<Object*>& actors;
+    const std::vector<Object*>* actors;
+    std::vector<Object*> snapshot;
     const uint64_t revision;
     std::vector<uint32_t> slots;
     size_t cursor = 0, index = 0;
@@ -3652,9 +3710,18 @@ class DestinationScan {
     bool indexed;
 
 public:
-    DestinationScan(World& world, const std::vector<Object*>& snapshot, const ActorShape& shape, bool check)
-        : w(world), actors(snapshot), revision(w.actor_list_revision()), moved(shape), encroach(check),
-          indexed(TouchBroadphase::destinations(w, 0, slots, moved, encroach)) {}
+    DestinationScan(World& world, const ActorShape& shape, bool check)
+        : w(world), actors(&world.actors()), revision(w.actor_list_revision()), moved(shape), encroach(check),
+          indexed(TouchBroadphase::destinations(w, 0, slots, moved, encroach)) {
+        if (destinations_slow) before_event();
+    }
+
+    // The scan goes through the actors of its start. A function that is about to run may change the list.
+    void before_event() {
+        if (actors == &snapshot) return;
+        snapshot = *actors;
+        actors = &snapshot;
+    }
 
     void after_event() {
         indexed = indexed && revision == w.actor_list_revision() &&
@@ -3663,14 +3730,14 @@ public:
     }
 
     bool next(Object* actor, Object*& other, ActorShape& candidate) {
-        while (cursor < actors.size()) {
+        while (cursor < actors->size()) {
             if (indexed) {
-                const size_t slot = index == slots.size() ? actors.size() : slots[index++];
+                const size_t slot = index == slots.size() ? actors->size() : slots[index++];
 #if ME_HOST_CHECKS
                 static const bool check = std::getenv("ME_CHECK_TELEPORT");
                 if (check) {
                     for (; cursor < slot; ++cursor) {
-                        auto* skipped = actors[cursor];
+                        auto* skipped = (*actors)[cursor];
                         if (destination_pair(w, actor, skipped) && !(encroach && in_world_geometry(skipped)) &&
                             overlaps_destination(w, moved, skipped, actor_shape(w, skipped)))
                             throw VmError{"missing destination slot: " + skipped->path()};
@@ -3678,9 +3745,9 @@ public:
                 }
 #endif
                 cursor = slot;
-                if (cursor == actors.size()) return false;
+                if (cursor == actors->size()) return false;
             }
-            other = actors[cursor++];
+            other = (*actors)[cursor++];
             if (destination_contact(w, actor, other, moved, encroach, candidate)) return true;
         }
         return false;
@@ -3754,14 +3821,14 @@ bool actor_destination_encroached(World& world, Object* actor, const Vec3& desti
     auto shape = actor_shape(world, actor);
     shape.location = shape.valid()
         ? vadd(shape.location, vsub(destination, origin)) : destination;
-    const auto actors = world.actors();
     std::vector<Object*> encroached;
-    DestinationScan scan(world, actors, shape, true);
+    DestinationScan scan(world, shape, true);
     Object* other;
     ActorShape candidate;
     while (scan.next(actor, other, candidate)) {
         if (!blocks_source(actor, other, candidate.component)) continue;
         bool veto = false;
+        scan.before_event();
         world.event_parms(actor, "EncroachingOn", [&](Function* fn, uint8_t* parms) {
             fill_object(fn, parms, "Other", other);
         }, [&](Function* fn, const uint8_t* parms) {
@@ -3917,7 +3984,6 @@ void actor_refresh_destination_touches(World& world, Object* actor) {
     perf::FrameTimer timer(&perf::FrameTimers::destination);
     auto shape = actor_shape(world, actor);
     if (!shape.valid()) shape.location = world.get_vec(actor, "Location");
-    const auto actors = world.actors();
     std::set<Object*> accepted;
     std::vector<Object*> old;
     if (auto* property = own_prop(actor, Touching); property && actor->props) {
@@ -3932,7 +3998,7 @@ void actor_refresh_destination_touches(World& world, Object* actor) {
             }
         }
     }
-    DestinationScan scan(world, actors, shape, false);
+    DestinationScan scan(world, shape, false);
     Object* other;
     ActorShape candidate;
     while (world.is_live(actor) && scan.next(actor, other, candidate)) {
@@ -3945,6 +4011,7 @@ void actor_refresh_destination_touches(World& world, Object* actor) {
             if (!volume_narrow_phase(world, vol, vol == actor ? shape : candidate, body, true, &normal))
                 continue;
             accepted.insert(other);
+            scan.before_event();
             volume_begin(world, pawn, vol, normal);
             scan.after_event();
         } else {
@@ -3952,6 +4019,7 @@ void actor_refresh_destination_touches(World& world, Object* actor) {
                 (shape.valid() && !bodies_touch(world, shape, candidate))) continue;
             accepted.insert(other);
             if (std::find(old.begin(), old.end(), other) == old.end()) {
+                scan.before_event();
                 touch_begin(world, actor, other, shape, candidate);
                 scan.after_event();
             } else tracked_touching(world, actor).insert(other);
@@ -4828,27 +4896,38 @@ std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& s
     return out;
 }
 
+void me_trace::WalkBlockers::read(World& w, Object* pawn, const ActorLineTrace& policy) {
+    auto append = [&](Object* actor) {
+        if (!trace_actor_candidate(w, actor, pawn, true, &policy)) return;
+        const auto shape = actor_shape(w, actor);
+        if (shape.valid()) actors_.push_back({actor, shape});
+        // The walk only sweeps: a ray asks actor_trace.
+        const auto second = second_cylinder(actor, policy.source, false);
+        if (second.valid()) actors_.push_back({actor, second});
+    };
+    if (const auto* gates = TouchBroadphase::blockers(w, false)) {
+        for (const auto& gate : *gates)
+            if (gate.enabled()) append(gate.actor);
+    } else {
+        for (auto* actor : w.motion_candidates()) append(actor);
+    }
+    ready_ = true;
+}
+
+bool me_trace::WalkBlockers::same(const WalkBlockers& other) const {
+    return std::equal(actors_.begin(), actors_.end(), other.actors_.begin(), other.actors_.end(), [](const auto& a, const auto& b) {
+        const ActorShape &x = a.shape, &y = b.shape;
+        return a.actor == b.actor && x.kind == y.kind && x.component == y.component && x.blocks == y.blocks &&
+               !std::memcmp(&x.location, &y.location, sizeof x.location) &&
+               !std::memcmp(&x.half_extent, &y.half_extent, sizeof x.half_extent);
+    });
+}
+
 bool me_trace::WalkBlockers::trace(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent,
                                    const ActorLineTrace& policy, CollisionHit* hit) {
     perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kActorTrace);
-    if (!ready_) {
-        auto append = [&](Object* actor) {
-            if (!trace_actor_candidate(w, actor, pawn, true, &policy)) return;
-            const auto shape = actor_shape(w, actor);
-            if (shape.valid()) actors_.push_back({actor, shape});
-            // The walk only sweeps: a ray asks actor_trace.
-            const auto second = second_cylinder(actor, policy.source, false);
-            if (second.valid()) actors_.push_back({actor, second});
-        };
-        if (const auto* gates = TouchBroadphase::blockers(w, false)) {
-            for (const auto& gate : *gates)
-                if (gate.enabled()) append(gate.actor);
-        } else {
-            for (auto* actor : w.motion_candidates()) append(actor);
-        }
-        ready_ = true;
-    }
+    if (!ready_) read(w, pawn, policy);
 
     bool found = false;
     for (const auto& candidate : actors_) {
@@ -4928,6 +5007,23 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
     }
     if (found && hit) *hit = best;
     return found;
+}
+
+ActorsOnLine actors_on_line(World& w, Object* self, const Vec3& start, const Vec3& end, float soon,
+                            const ActorLineTrace& script, const std::function<bool(Object*)>& wanted) {
+    ActorsOnLine out;
+    const auto* gates = TouchBroadphase::blockers(w, false);
+    if (!gates) return {true, true};
+    for (const auto& gate : *gates) {
+        if (!gate.enabled() || gate.place.no_script || gate.place.clear(gate.actor, start, end, {}) ||
+            !trace_actor_candidate(w, gate.actor, self, true, &script)) continue;
+        CollisionHit h;
+        if (!line_check_actor_shape(w, gate.actor, self, start, end, {}, &script, &h)) continue;
+        out.soon = out.soon || h.time <= soon;
+        out.wanted = out.wanted || wanted(gate.actor);
+        if (out.soon || out.wanted) break;  // the caller casts the line in both cases
+    }
+    return out;
 }
 
 std::vector<Object*> actor_trace_candidates(World& w, Object* self, bool only_blocking, const ActorLineTrace& script,

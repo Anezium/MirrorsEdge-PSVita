@@ -9,9 +9,15 @@
 
 namespace amr::me_trace {
 template<class... Rest>
-bool ground_sweep(World& w, Object* pawn, Vec3 from, Vec3 to, Vec3 size, uint32_t flags, SweepHit& hit, Rest&&... rest) {
-    if (!pcbench::Ground::here()) return movement_hit(w, pawn, from, to, size, flags, hit, std::forward<Rest>(rest)...);
-    return pcbench::Ground::sweep(from, to, size, hit);
+bool ground_sweep(World& w, Object* pawn, Vec3 from, Vec3 to, Vec3 size, uint32_t flags, SweepHit& hit, bool simple = false,
+                  bool component = false, Rest&&... rest) {
+    if (!pcbench::Ground::here()) return movement_hit(w, pawn, from, to, size, flags, hit, simple, component, std::forward<Rest>(rest)...);
+    const bool found = pcbench::Ground::sweep(from, to, size, hit);
+    if (found && component) component_contact(hit, from, to, size);
+    const Vec3 at = found ? hit.location : to;
+    auto& b = *pcbench::current;
+    b.number("stands+0") = at.x, b.number("stands+4") = at.y, b.number("stands+8") = at.z;
+    return found;
 }
 template<class... Rest>
 bool ground_ray(Object* pawn, Vec3 from, Vec3 to, uint32_t flags, RayPurpose purpose, Rest&&... rest) {
@@ -52,7 +58,7 @@ void standing_size(Bench& b) {
 
 const pcbench::Register walk("reach_walk", [](Bench& b) {
     return [&b] {
-        b.loose("sweeps") = 0;
+        b.loose("sweeps") = b.loose("stands+0") = b.loose("stands+4") = b.loose("stands+8") = 0;
         standing_size(b);
         b.loose("ret") = ReachWalk(b.world, b.object("self"), place(b, "at"), b.loose("aimed") ? b.object("goal") : nullptr).to(place(b, "point"));
     };

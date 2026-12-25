@@ -210,6 +210,17 @@ inline uint8_t* checked_prop_addr(Object* obj, const Property* p) {
     return (p->offset >= 0 && bytes >= 0 && p->offset <= limit - bytes) ? obj->props + p->offset : nullptr;
 }
 
+// The other flags that decide what a sweep meets.
+inline bool stops_a_sweep(const Property* p) {
+    static const uint32_t flags[] = {
+        names().make("bBlockActors").index, names().make("BlockActors").index, names().make("BlockNonZeroExtent").index,
+        names().make("bBlockNPCOnly").index, names().make("bBlockingDesiredNPC").index, names().make("bPawnsOnly").index,
+        names().make("bSkipBlockingCheckWithAlice").index, names().make("bSkipBlockingCheckWithOtherNPC").index,
+        names().make("bSkipBlockingCheckWithDesiredBlockingVolumn").index, names().make("bIgnoreAIPawnBlockingVolumes").index,
+        names().make("bStationary").index, names().make("bCollideWorld").index};
+    return std::find(std::begin(flags), std::end(flags), p->name.index) != std::end(flags);
+}
+
 // The motion candidate snapshot keys on the writes that can flip its
 // exclusions; the store opcodes report them here. Interned names compare by
 // index, so non-collision stores require no string comparison.
@@ -221,6 +232,8 @@ inline void note_collision_write(const Property* p) {
     static const uint32_t geometry = names().make("bWorldGeometry").index;
     if (index == collide || index == bcollide || index == geometry || index == component)
         actor_collision_note_write();
+    else if (!stops_a_sweep(p)) return;
+    ++world_touches;
 }
 
 }  // namespace vm_detail
