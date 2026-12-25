@@ -196,7 +196,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 346)
+## Behaviour of the original engine (`rule`, 348)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -421,6 +421,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A dead policeman is pushed at the bone that was hit](rule-push-on-the-bone-that-was-hit.md) | game | host-proven | The body of a policeman who was shot fell as if every bullet had hit the middle of it. |
 | [A factory sets its policeman up over eleven hidden ticks](rule-factory-bot-setup.md) | game | host-proven | Plaza, end of chapter 1. |
 | [A fresh TdActorFactoryAI spawn resolves the default template to Assault](rule-default-assault.md) | game | host-proven | At 01bPlaza_Tunnels six officers spawned without weapons. |
+| [A gate for the PhysX hardware may let gunfire through](rule-physx-gate-gunfire.md) | game | host-proven | On a PC with PhysX the glass of the footbridges before the Plaza breaks under gunfire while Faith runs across. |
 | [A guard who chases her starts the move of his link, and takes a run-up](rule-the-links-of-a-runner.md) | game | host-proven | The runners who chase Faith (TdBotPawn_PursuitCop) go over the roofs of chapters 6 and 8 on links that hold a move. |
 | [A link with a move costs a guard more than a walk](rule-link-with-a-move-costs-more.md) | game | host-proven | A policeman who chases Faith can jump, vault, slide and run on walls between two path nodes. |
 | [A move that flies meets the air and the walls as on the PC](rule-flight-of-a-move-against-the-pc.md) | game | host-proven | Faith climbed sideways along a ledge at 60 units per second. |
@@ -459,6 +460,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A wall jump checks headroom on the free side of the wall](rule-wall-jump-clearance.md) | game | host-proven | A jump off a wall run can lose all upward speed beside a thin wall in Flight. |
 | [After the wall kick she can jump in the air for one tick, the kick glitch of the speedrunners](rule-wall-kick-jump-in-the-air.md) | game | host-proven | Speedrunners kick off a wall run and then jump in the air, with nothing under her. |
 | [An assist that presses the jump of the kick glitch for a player who holds the button](rule-auto-kick-glitch.md) | game | host-proven | The jump after a wall kick must be pressed in one tick ([the rule](rule-wall-kick-jump-in-the-air.md)). |
+| [An invisible shooter fires from the muzzle of its gun](rule-invisible-shooter-muzzle.md) | game | host-proven | Kismet fires at things with invisible shooters, `SeqAct_TdDummyWeaponFire`. |
 | [Before he walks, a policeman stands up and lets go the nodes he has passed](rule-guard-orders-before-the-walk.md) | game | host-proven | A crouched policeman with a move order slid along in his crouch. |
 | [Brightness and contrast of the options](rule-interface-brightness-and-contrast.md) | game | host-proven | The two lines of the video page did nothing, and were disabled. |
 | [Continue and the chapters of the menus read the furthest checkpoint of the save](rule-interface-place-in-the-story.md) | game | host-proven | With a save in chapter 1 the main menu offered no Continue. |

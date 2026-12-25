@@ -49,6 +49,7 @@
 namespace amr {
 
 bool kismet_queue_slow = std::getenv("ME_KISMET_QUEUE_SLOW") != nullptr;
+bool physx_gate_shots = std::getenv("ME_PHYSX_GATE_SHOTS") != nullptr;
 namespace {
 
 Property* prop_of(Struct* s, const char* name) {
@@ -2417,7 +2418,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     if (cls == "TdGame.SeqAct_TdPhysXGate") {
         // 0125e6a0, bPhysXNotGate XOR the hardware PhysX flag (zero on Vita).
         kset_bool(op, KbAutoActivateOutputLinks, false);
-        if (!input_index && world_.get_bool(op, "bPhysXNotGate")) fire_output(op, 0);
+        if (input_index) return;
+        if (world_.get_bool(op, "bPhysXNotGate") || (physx_gate_shots && only_shots_behind(op))) fire_output(op, 0);
         return;
     }
     if (cls == "TdGame.SeqAct_TdDisarmRopeburn") {
@@ -6963,6 +6965,26 @@ std::vector<Object*> Kismet::linked_ops(Object* op, Class* want, bool recurse) {
         }
     }
     return out;
+}
+
+// Bullets hit panes and walls with or without the PhysX hardware. Cloth, force fields and loose pieces need it, so one
+// action of another kind keeps the gate shut, and so does a shot at a cloth, which is a SkeletalMeshActor.
+bool Kismet::only_shots_behind(Object* gate) {
+    std::vector<Object*> found = linked_ops(gate, nullptr, false);
+    bool shots = false;
+    for (size_t i = 0; i < found.size(); ++i) {
+        auto* op = found[i];
+        if (apt::is_a(op, "SeqAct_TdDummyWeaponFire")) {
+            for (auto* target : linked_object_values(op, "Target"))
+                if (target && apt::is_a(target, "SkeletalMeshActor")) return false;
+            shots = true;
+        } else if (!apt::is_a(op, "SeqAct_Gate") && !apt::is_a(op, "SeqAct_Delay")) {
+            return false;
+        }
+        for (auto* next : linked_ops(op, nullptr, false))
+            if (std::find(found.begin(), found.end(), next) == found.end()) found.push_back(next);
+    }
+    return shots;
 }
 
 void Kismet::abort_for(Object* actor) {
