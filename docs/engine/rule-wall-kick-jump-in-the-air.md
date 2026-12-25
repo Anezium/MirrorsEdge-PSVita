@@ -3,7 +3,7 @@ title: After the wall kick she can jump in the air for one tick, the kick glitch
 kind: rule
 scope: game
 status: host-proven
-commits: []
+commits: [fb29c29a]
 files: [tests/unit/test_me_sp01_vita.cpp, src/core/me_parkour.cpp, src/core/movement.cpp, src/core/natives_engine.cpp]
 games: [Mirror's Edge]
 ---
