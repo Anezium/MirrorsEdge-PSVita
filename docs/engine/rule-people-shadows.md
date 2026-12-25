@@ -53,6 +53,8 @@ Not done: a picture beside the PC, the state of a route with the flag on and off
 
 ## Limits and reuse
 - The shadow lies on one plane. It is not bent up a wall or over stairs, and its edge is hard.
+- On a floor brighter than white the shadow is darker than on the PC, which multiplies the light before it cuts it at white.
+  `reports/ragdoll-pc/parapet-rest.png` of the PC shows such a roof, with a pale shadow. Not compared yet.
 - The fade along the shadow is one number for each person. That the PC fades it with the falloff of the lamp is a guess:
   its pixel shader is not read.
 - Faith, the prologue, and weapons on the ground have none yet.

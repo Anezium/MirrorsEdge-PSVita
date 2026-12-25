@@ -43,7 +43,8 @@ inline void add_shadows(const std::vector<Person>& people, const View& view, Pic
                 const float z = 1/((1-v-w)/a.z + v/b.z + w/c.z);
                 if (std::abs(eye*(1 - out.depth[pixel]/z)) > vita::kShadowSlack) continue;  // how high the surface is over the plane
                 done[pixel] = 1;
-                for (int k = 0; k < 3; ++k) out.rgb[pixel*3+k] *= s.frame[k]*s.frame[k];
+                for (int k = 0; k < 3; ++k)  // the picture of the console ends at white, before the shadow comes
+                    out.rgb[pixel*3+k] = std::min(1.f, out.rgb[pixel*3+k])*s.frame[k]*s.frame[k];
             }
         }
     }
