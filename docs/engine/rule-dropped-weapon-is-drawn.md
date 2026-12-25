@@ -3,8 +3,8 @@ title: A dropped weapon is drawn where its body lies
 kind: rule
 scope: engine
 status: host-proven
-commits: [491316b5]
-files: [src/vita/me_characters.cpp, src/vita/me_characters.h, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, src/vita/scene_app.cpp, src/core/me_rigid_body.h]
+commits: [491316b5, 9549a8cd]
+files: [src/vita/me_characters.cpp, src/vita/me_characters.h, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, src/vita/scene_app.cpp, src/core/me_rigid_body.cpp, src/core/me_rigid_body.h]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -20,11 +20,14 @@ What the PC does, READ in the scripts:
   keeps the flags of its template (`rule-new-with-a-template.md`).
 - It stays 1,000 seconds (`TimeThrownWeaponStaysInWorld`). In the last second, or 0.1 s after the throw when it has no rounds left, it
   goes to the state `FadeOut`. There it goes as soon as nobody has seen it for 0.1 s (`LastRenderTime`).
+- `TdPawn.TossWeapon` throws it with 50 forward, 200 to the right and 80 down, turned by the view with its pitch.
+- The engine sees a mesh with a physics asset by the box around its bodies in the world, and a sphere with half the diagonal of that box
+  (GOG 0x00d1fb60, 0x00bd7de0, 0x00695b70), not by the bounds of the mesh in the package.
 - It is never red. `TdWeapon.InitLOIMtrlInstances` colours the mesh in the hand only.
 
 ## Change
 1. `me_dropped_weapons` lists the pickups that have a body and are in the picture, the nearest first, and sets their
-   `LastRenderTime`. Before, an empty weapon went even while she looked at it.
+   `LastRenderTime`. Before, an empty weapon went even while she looked at it. `Body::bounds` gives the box and the sphere of the PC.
 2. The nearest four, up to 12,000 units away, get a row. These are the last rows of the policemen's weapons, which fill theirs from the first and
    come before them. No new memory.
 3. A row keeps its weapon while it is chosen. The vertices are made again only when the weapon moves or changes its level of detail.
@@ -39,7 +42,13 @@ What the PC does, READ in the scripts:
 - What moves the weapon, what touches it and who may take it did not change. Only `LastRenderTime` is new for the scripts.
 
 ## Proof
-MEASURED on the host. The PC has no record of a pickup, so the place and the time are compared with our own body and with the scripts:
+MEASURED on the host, the first two against records of the PC (the shotgun thrown in the lobby of the Elevator level, 30 ticks a second):
+- `me_flight_a_dropped_weapon_falls_as_on_the_pc`: in the first eleven ticks 0.153 units and 0.0007 units/s off. She stands 0.15 higher in ours.
+  At rest 4.15 units and 3.40 degrees off, asleep in tick 38, on the PC in tick 28.
+- `me_flight_an_empty_weapon_fades_as_on_the_pc`: thrown with the view 40 degrees down, the speed is within 0.01 units/s. It fades in tick 3, on the PC in
+  tick 2. It stays while it is in the picture and goes four ticks after it was last seen.
+- `me_flight_the_mesh_of_a_dropped_weapon_keeps_its_flags`: SetPickupMesh for every loaded weapon with a physics asset. Of 89 flags only those that
+  the script sets differ from the template, and `bAttached`.
 - `me_flight_a_dropped_weapon_is_drawn`, the shotgun thrown away at Elev_R1-St1: drawn on every tick from her hand to the ground,
   still after 65 ticks, lowest point 2.05 units under the floor line of her cylinder. At rest it is not skinned again, and its light was read twice. Behind her
   it has no row; when she looks again nothing is skinned. Empty, it stays 60 ticks while she looks at it, and goes within five
@@ -58,4 +67,9 @@ Cost, instructions MEASURED on the host, time COMPUTED for the console with 6.9 
 - No body of ours casts a shadow, so a dropped weapon has none either. The PC gives it one.
 - Four at a time. With eight armed policemen in the picture there is no row left for a dropped weapon.
 - A pickup without a body is not drawn. Every weapon of the game names a physics asset, so each one has a body.
-- The fall was not compared with the PC: there is no record of a pickup (`rule-grenade-and-dropped-weapon-body.md`).
+- It comes to rest 4 units and 3 degrees beside the place of the PC, because its body is the box of its mesh and not the shapes of the physics
+  asset (`rule-grenade-and-dropped-weapon-body.md`).
+- An actor first ticks in the tick after its spawn in ours, on the PC in the tick of its spawn. So the times of a pickup are one tick late.
+  In ours every actor that is spawned in play waits like that (`World::tick` walks a copy of the list). On the PC only the pickup was measured.
+- The PC deletes the empty weapon of the record in tick 9, when its bounds are still in the picture. The cause is not known. GUESS: the
+  render thread writes `LastRenderTime` one or two ticks late, which at 30 ticks a second is most of the 0.1 s. Ours goes in tick 14.

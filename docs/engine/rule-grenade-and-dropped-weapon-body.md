@@ -93,8 +93,8 @@ any distance and behind his back.
 
 ## Limits and reuse
 - The second grenade loses a little more speed in its bounce on the PC. Cause unknown.
-- The packages of the weapons are not on the console, so a dropped weapon has the box of its drawn mesh instead of its own shapes. Its
-  fall was not compared with the PC. The second body of the Minimi is left out.
+- The packages of the weapons are not on the console, so a dropped weapon has the box of its drawn mesh instead of its own shapes. It
+  flies as on the PC and rests 4 units and 3 degrees beside it (`rule-dropped-weapon-is-drawn.md`). The second body of the Minimi is left out.
 - A body meets the level alone: no other body, no pawn.
 - GUESS: the sound of a bounce is asked above 2 m/s. The PC compares a force with a threshold.
 - `AddRadialImpulse` does not use the mass, so it moves a body only when it asks for a change of speed.
