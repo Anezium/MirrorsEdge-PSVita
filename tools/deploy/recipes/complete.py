@@ -126,6 +126,23 @@ def crowd(out):
                 yield f"crowd: {folder}/{row[2] if len(row) > 2 else '?'} is not there"
 
 
+def placed(out):
+    """A body that stands in a level fits its row of the console. The game leaves out a larger one, and only the log says so."""
+    row = 1200  # kPropVertices of src/vita/me_sp01_vita.h
+    for table in sorted(out.rglob("characters/cast.list")):
+        seen = set()
+        for cells in (line.split("\t") for line in table.read_text(encoding="utf-8").splitlines()):
+            if len(cells) < 5 or cells[4] != "placed" or cells[2] in seen:
+                continue
+            seen.add(cells[2])
+            head = (table.parent / cells[2]).read_bytes()[:20] if filled(table.parent / cells[2]) else b""
+            name = f"placed bodies: {table.parent.relative_to(out)}/{cells[2]} ({cells[3]})"
+            if head[:4] != b"VSK1" or len(head) < 20:
+                yield name + " is not there"
+            elif int.from_bytes(head[16:20], "little") > row:
+                yield f"{name} has {int.from_bytes(head[16:20], 'little')} vertices, a row holds {row}"
+
+
 def zones(folder):
     """Every zone folder and live set of the table of the chapter is there with its list and the packages of its levels."""
     count, live, packages = 0, 0, {p.name for p in folder.glob("[EL]*/plain/*.upk")}
@@ -149,7 +166,7 @@ def zones(folder):
 
 
 def check(src, out, game, languages):
-    missing = list(voices(out, languages))
+    missing = [*voices(out, languages), *placed(out)]
     if (src / "tools/me_cook_films.py").is_file():
         missing += films(out, game, languages)
     if (src / "tools/me_cook_menus.cpp").is_file():
@@ -164,7 +181,7 @@ def check(src, out, game, languages):
 def main(argv):
     if argv[1:2] == ["--chapter"] and len(argv) > 4:
         chapter, out, languages = argv[2], Path(argv[3]), argv[4:]
-        missing = [*voices(out, languages, (chapter + "/audio",)), *reach(out, chapter), *zones(out / chapter)]
+        missing = [*voices(out, languages, (chapter + "/audio",)), *reach(out, chapter), *zones(out / chapter), *placed(out)]
         for line in missing:
             print("RED    ", line)
         print(f"package of {chapter}: {len(missing)} things missing, languages {' '.join(languages)}")

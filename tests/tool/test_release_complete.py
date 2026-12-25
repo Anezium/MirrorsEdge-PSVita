@@ -217,6 +217,20 @@ class Chapter(unittest.TestCase):
         (self.out / "sp02/L0/zone.levels").unlink()
         self.assertEqual(self.missing(), ["zones: L0/zone.levels is not there"])
 
+    def test_a_placed_body_larger_than_its_row_is_named(self):
+        def body(name, vertices):
+            self.put("characters/" + name, "")
+            (self.out / "sp02/characters" / name).write_bytes(b"VSK1" + bytes(12) + vertices.to_bytes(4, "little") + bytes(92))
+        self.put("characters/cast.list", "Drain_p\t1\tbag.vsk\tBag.SK_Bag\tplaced\t\t1\n"
+                 "Drain_p\t2\tbag.vsk\tBag.SK_Bag\tplaced\t\t1\nDrain_p\t3\tman.vsk\tA.SK_Man\tdriven\t\t1\n")
+        body("bag.vsk", 1200)
+        body("man.vsk", 9000)
+        self.assertEqual(self.missing(), [])
+        body("bag.vsk", 3235)
+        self.assertEqual(self.missing(), ["placed bodies: sp02/characters/bag.vsk (Bag.SK_Bag) has 3235 vertices, a row holds 1200"])
+        (self.out / "sp02/characters/bag.vsk").unlink()
+        self.assertEqual(self.missing(), ["placed bodies: sp02/characters/bag.vsk (Bag.SK_Bag) is not there"])
+
     def test_the_table_the_pack_and_the_sounds_are_asked_for(self):
         for name, said in (("levels.vlp", "zones: levels.vlp is not there"), ("audio/FRA/audio.vst", "voices: sp02/audio/FRA/audio.vst is not there"),
                            ("levels.reach", "draw distances: sp02/levels.reach is not there"), ("chapter.tsv", "zones: chapter.tsv is not there or names no zone")):

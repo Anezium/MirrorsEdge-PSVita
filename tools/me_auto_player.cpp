@@ -514,6 +514,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     bool skipping = false;
     const bool level_report = std::getenv("ME_ROUTE_LEVELS");
     std::string left_undrawn, held;
+    size_t undrawn_said = 0;
     std::vector<std::string> late;  // levels that the drawn scene holds and shows once they are loaded
     for (int frame = 0; ; ++frame) {
         if (script_trace && w.kismet()) w.kismet()->set_trace(true);
@@ -559,6 +560,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             draws.sample(game,frame);
             people.sample(game,frame);
             streams.skin(game.characters(),frame);
+            // What the chapter places and the character cook does not hold. Each is named once.
+            for (const auto& list = game.characters().undrawn(); undrawn_said < list.size(); ++undrawn_said)
+                std::fprintf(stderr,"not drawn frame=%d E%d: %s\n",frame,game.active_zone_index(),list[undrawn_said].c_str());
         }
         console.frame(game.story(), frame, display.reads());
         if (game.story().awaits_levels()) {  // no game time passes, so the route does not move on
