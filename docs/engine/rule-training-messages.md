@@ -39,7 +39,8 @@ tick later with the menus, because the game stands still while its page is open;
 Our HUD shows a 38th text for one tick (4816, the start of a lesson clears it); the scene never opens it.
 Two hint windows open besides (ticks 605 and 6832), which only exist with the menus.
 MEASURED: pictures of the scenes. The page of objectives reads "Les bases, Commandes de base" after the change of the cast.
-`tests/test_me_training_menus.py` repeats this and is red before the change: the program stops at the first lesson.
+`tests/test_me_training_menus.py` repeats this. The same route with the new eyes and the old action stops at the first lesson
+(exit 2, line 5): no scene opens.
 `tests/unit/test_vm.cpp`: the cast.
 
 ## Limits and reuse
