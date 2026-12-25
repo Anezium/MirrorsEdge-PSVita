@@ -1,6 +1,8 @@
 // ME_LIGHT_TABLE=file: the light of everybody of the route, every ME_LIGHT_EVERY ticks (10), with the lamps in it.
 // ME_LIGHT_STAND="8000 9000": the last drawn policeman, put where she stands, to see the light of any place of the route.
 // ME_LIGHT_MODEL=file: take him from there.
+// ME_LIGHT_AT=file: rows of NAME WHO TICK X Y Z YAW EYE_X EYE_Y EYE_Z EYE_YAW EYE_PITCH FOV, angles in degrees. From TICK on,
+// the first drawn body whose name holds WHO is put at that place, for a picture of the PC with a known camera.
 // ME_LIGHT_PEOPLE=dir and ME_LIGHT_FRAMES="7000 7100": the drawn people of these ticks for me_path_view --people.
 #pragma once
 
@@ -25,9 +27,12 @@ class RouteLight {
     me::Person model_;
     Vec3 model_at_{};
     int every_ = 10;
+    struct Place { std::string name, who; int tick = 0; Vec3 at{}; float yaw = 0; Vec3 eye{}; float eye_yaw = 0, pitch = 0, fov = 90; };
+    std::vector<Place> places_;
     std::vector<AliceDrawVertex> arms_, legs_;
     std::vector<std::vector<AliceDrawVertex>> buffers_;
     std::vector<AliceDrawVertex*> outputs_;
+    static constexpr float kDegree = 3.14159265f/180;
 
 public:
     RouteLight() {
@@ -54,16 +59,22 @@ public:
             }
             model_at_ = {(lo.x+hi.x)/2, (lo.y+hi.y)/2, lo.z + 90};
         }
+        if (const char* path = std::getenv("ME_LIGHT_AT")) {
+            std::ifstream in(path);
+            for (Place p; in >> p.name >> p.who >> p.tick >> p.at.x >> p.at.y >> p.at.z >> p.yaw >> p.eye.x >> p.eye.y >> p.eye.z >>
+                          p.eye_yaw >> p.pitch >> p.fov;) places_.push_back(p);
+            if (places_.empty()) throw std::runtime_error("no places in ME_LIGHT_AT");
+        }
         if (!dir_.empty()) std::filesystem::create_directories(dir_);
         if (table_) std::fprintf(table_, "frame\tzone\tperson\tx\ty\tz\tdistance\tview\tlamps\trays\tred\tgreen\tblue\t"
                                          "lamp_red\tlamp_green\tlamp_blue\tdx\tdy\tdz\tparts\n");
     }
     RouteLight(const RouteLight&) = delete;
     ~RouteLight() { if (table_) std::fclose(table_); }
-    bool enabled() const { return table_ || !frames_.empty(); }
+    bool enabled() const { return table_ || !frames_.empty() || !places_.empty(); }
 
     void prepare(Sp01VitaCharacters& cast) {
-        if (frames_.empty()) return;
+        if (frames_.empty() && places_.empty()) return;
         arms_.resize(cast.upper.vertices.size());
         legs_.resize(cast.parts.at(0).vertices.size());
         for (auto size : cast.draw_capacities()) buffers_.emplace_back(size);
@@ -71,10 +82,11 @@ public:
     }
 
     // The light of `actor` with nothing remembered: a report must not change what the game shows.
-    static LightSphere now(World& w, Object* actor, Object* mesh, std::vector<CharacterLights::Part>* parts = nullptr) {
+    static LightSphere now(World& w, Object* actor, Object* mesh, std::vector<CharacterLights::Part>* parts = nullptr,
+                           const Vec3* place = nullptr) {
         auto& lights = w.vm().me_state->character_lights;
         const auto set = CharacterLights::settings(w, mesh);
-        const Vec3 at = w.get_vec(actor, "Location");
+        const Vec3 at = place ? *place : w.get_vec(actor, "Location");
         auto light = lights.sum(w, actor, at, set, false, parts);
         light.add(lights.sum(w, actor, at, set, true, parts));
         return light;
@@ -98,7 +110,9 @@ public:
     }
 
     void sample(Sp01VitaSession& game, int frame) {
-        const bool row = table_ && frame % every_ == 0, picture = frames_.count(frame), stand = stand_.count(frame);
+        const bool row = table_ && frame % every_ == 0, stand = stand_.count(frame),
+                   place = std::any_of(places_.begin(), places_.end(), [&](const Place& p) { return frame >= p.tick; }),
+                   picture = frames_.count(frame) || place;
         if (!row && !picture && !stand) return;
         auto& w = game.story().scene.world;
         if (!w.vm().me_state || !w.local_player()) return;
@@ -154,6 +168,7 @@ public:
             throw std::runtime_error("cannot skin the cast");
         std::vector<me::Person> people;
         std::vector<Object*> actors;
+        std::vector<size_t> rows;
         for (size_t i = 0; i < cast.live_npc_count(); ++i) {
             const int mesh = cast.draw_mesh(i);
             const auto& npc = cast.live_npc(i);
@@ -171,7 +186,39 @@ public:
             }
             people.push_back(std::move(p));
             actors.push_back(npc.actor);
+            rows.push_back(i);
         }
+        for (auto p = places_.begin(); p != places_.end();) {
+            size_t i = 0;
+            while (i < people.size() && people[i].name.find(p->who) == std::string::npos) ++i;
+            if (frame < p->tick || i == people.size()) { ++p; continue; }
+            const Vec3 was = w.get_vec(actors[i], "Location");
+            const float turn = p->yaw*kDegree - float(w.get_rot(actors[i], "Rotation").yaw)*3.14159265f/32768;
+            const float c = std::cos(turn), s = std::sin(turn);
+            auto one = people[i];
+            for (auto& v : one.vertices) {
+                const float x = v.x-was.x, y = v.y-was.y, nx = v.nx/127.5f-1, ny = v.ny/127.5f-1;
+                v.x = p->at.x + c*x - s*y, v.y = p->at.y + s*x + c*y, v.z += p->at.z-was.z;
+                v.nx = uint8_t(std::clamp((c*nx - s*ny + 1)*127.5f + .5f, 0.f, 255.f));
+                v.ny = uint8_t(std::clamp((s*nx + c*ny + 1)*127.5f + .5f, 0.f, 255.f));
+            }
+            std::vector<CharacterLights::Part> parts;
+            one.light = now(w, actors[i], cast.live_npc(rows[i]).component, &parts, &p->at);
+            std::vector<me::Person> alone{one};
+            me::PeopleFile(dir_ + "/" + p->name + ".people", true).people(alone);
+            std::ofstream(dir_ + "/cameras.tsv", std::ios::app) << 'E' << game.active_zone_index() << '\t' << p->name << '\t' << p->eye.x
+                << '\t' << p->eye.y << '\t' << p->eye.z << '\t' << p->eye_yaw*kDegree << '\t' << p->pitch*kDegree << '\t' << p->fov << "\t1\t2\n";
+            const auto shade = character_shade(one.light);
+            std::fprintf(stderr, "light at %s tick %d %s: ambient %.3f %.3f %.3f lamp %.3f %.3f %.3f from %.2f %.2f %.2f\n", p->name.c_str(),
+                         frame, one.name.c_str(), double(shade.ambient[0]), double(shade.ambient[1]), double(shade.ambient[2]),
+                         double(shade.lamp[0]), double(shade.lamp[1]), double(shade.lamp[2]), double(shade.direction.x),
+                         double(shade.direction.y), double(shade.direction.z));
+            for (const auto& part : parts)
+                std::fprintf(stderr, "    %s %.3f %.3f %.3f\n", part.light->actor->path().c_str(), double(part.color[0]),
+                             double(part.color[1]), double(part.color[2]));
+            p = places_.erase(p);
+        }
+        if (!frames_.count(frame)) return;
         for (size_t i = 0; i < people.size(); ++i) {
             camera_before(w, game, actors[i], frame, people, i);
             if (people[i].name.find("TdBotPawn") != std::string::npos) model_ = people[i], model_at_ = w.get_vec(actors[i], "Location");

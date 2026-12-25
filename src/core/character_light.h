@@ -86,6 +86,7 @@ public:
                     std::vector<Part>* parts = nullptr);
 
     const std::vector<Light>& lights() const { return lights_; }
+    size_t riding() const { return riding_.size(); }
     struct Counts { uint64_t sums = 0, rays = 0, near = 0, late = 0; } counts;
 
 private:
@@ -116,10 +117,10 @@ private:
     std::vector<State*> due_;
     int riding_rays_ = 0;
     uint32_t ticks_ = 0;
-    bool rides_ = false;
     double now_ = 0;
     bool ready_ = false;
     std::vector<Light> lights_;
+    std::vector<uint32_t> standing_, riding_;  // places in lights_: most of the hundreds stand, and only the others are asked in every tick
     std::vector<State> states_;
     std::vector<Fields> fields_;
 

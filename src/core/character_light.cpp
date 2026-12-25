@@ -243,6 +243,7 @@ void CharacterLights::actor_listed(World& w, Object* actor) {
     l.outer = std::cos(outer*kPi/180);
     l.inner = std::cos(inner*kPi/180);
     place(w, l);
+    (l.dynamic ? riding_ : standing_).push_back(uint32_t(lights_.size()));
     lights_.push_back(l);
 }
 
@@ -255,6 +256,9 @@ void CharacterLights::actor_unlisted(const Object* actor) {
 }
 
 void CharacterLights::again() {
+    standing_.clear();
+    riding_.clear();
+    for (size_t i = 0; i < lights_.size(); ++i) (lights_[i].dynamic ? riding_ : standing_).push_back(uint32_t(i));
     for (auto& s : states_) {  // the places in the list have changed
         s.building = false;
         s.answers.clear();
@@ -276,10 +280,12 @@ void CharacterLights::reset() {
     lights_.clear();
     states_.clear();
     fields_.clear();
+    again();
 }
 
 void CharacterLights::scan(World& w) {
     lights_.clear();
+    again();
     ready_ = true;
     for (Object* a : w.actors()) if (w.is_live(a)) actor_listed(w, a);
 }
@@ -303,9 +309,10 @@ float CharacterLights::bounce(World& w, Object* mesh) {
 
 bool CharacterLights::gather(World& w, const Object* source, const Vec3& at, const Settings& s, bool dynamic,
                              LightSphere& out, size_t& from_light, int* rays, State* state, std::vector<Part>* parts) {
-    for (; from_light < lights_.size(); ++from_light) {
-        auto& l = lights_[from_light];
-        if (l.dynamic != dynamic || !((s.environment ? l.channels : l.plain) & s.channels)) continue;
+    const auto& order = dynamic ? riding_ : standing_;
+    for (; from_light < order.size(); ++from_light) {
+        auto& l = lights_[order[from_light]];
+        if (!((s.environment ? l.channels : l.plain) & s.channels)) continue;
         // Once a tick for everybody; a sum out of turn asks again.
         if (l.changes && (!rays || l.read != ticks_)) {
             l.read = ticks_;
@@ -430,7 +437,6 @@ void CharacterLights::tick(World& w, double now) {
         finish(*s, now);
     }
     riding_rays_ = kRays;
-    rides_ = std::any_of(lights_.begin(), lights_.end(), [](const Light& l) { return l.dynamic; });
 }
 
 const CharacterLights::Lit& CharacterLights::sample(World& w, const Object* key, Object* mesh, const Vec3& at, double now, bool visible) {
@@ -461,10 +467,8 @@ const CharacterLights::Lit& CharacterLights::sample(World& w, const Object* key,
     }
     s.before = now;
     s.shown.direct = s.current;
-    if (rides_) {
-        size_t light = 0;
-        gather(w, key, at, s.settings, true, s.shown.direct, light, &riding_rays_, &s, nullptr);
-    }
+    size_t light = 0;
+    gather(w, key, at, s.settings, true, s.shown.direct, light, &riding_rays_, &s, nullptr);
     return s.shown;
 }
 
