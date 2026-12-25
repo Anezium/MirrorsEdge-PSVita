@@ -199,7 +199,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 377)
+## Behaviour of the original engine (`rule`, 378)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -215,6 +215,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A crossfader mixes its two clips even when no blend runs](rule-crossfader-shares.md) | engine | host-proven | While Faith hung under a bar, her legs were in the wrong place: the left foot up to 38 units, the right foot up to 24, the hands about 1. |
 | [A cylinder that nobody carries is round for a sweep](rule-upright-cylinder-check.md) | engine | host-proven | A box or a line that passed the corner of a cylinder was stopped by the square around it. |
 | [A destroyed actor is freed at the next collection](rule-collect-destroyed-actors.md) | engine | host-proven | A story played from its start to the Avenue lift stopped with `std::bad_alloc`. |
+| [A flight route and a replay of the pad never write in the save of the player](rule-automatic-runs-keep-the-save.md) | engine | host-proven | Found by a review. |
 | [A font of the menus is read from a package that is still open](rule-interface-pictures-of-open-packages.md) | engine | host-proven | In a chapter the texts of the pause had no letters: "short read" for every page of the fonts. |
 | [A Fresnel term of power zero is one from everywhere](rule-fresnel-of-power-zero.md) | engine | host-proven | The gold tower beside the footbridge of Flight was too dark, with half of its reflection. |
 | [A hard-attached pawn that blocks actors moves as any other rider](rule-hard-attached-pawn-swept.md) | engine | host-proven | After a film that attaches the player to a mover (`bHardAttach`), a walking player who later stood on another moving floor was no longer carried by it as the PC carries her. |
@@ -310,7 +311,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The bones of a mesh do not depend on who asked before](rule-mesh-bones-asked-twice.md) | engine | host-proven | In Jacknife the game stops when Stormdrain_StdP_Spt arrives: "native export is unavailable after package release". |
 | [The bytes that a closed package kept are there for one read](rule-kept-bytes-one-read.md) | engine | host-proven | The riot shield stopped no shot when its package was closed, as it is on the console. |
 | [The chest keeps its own direction when the legs play another clip](rule-chest-in-body-space.md) | engine | host-proven | A body that walks or turns with one clip and holds a gun with another one had its chest, arms and gun turned by its hips. |
-| [The city behind the menu shows the chosen chapter in red, and its water has light and waves](rule-water-behind-the-menu.md) | engine | proposed | In the city behind the menu the building of the chosen chapter stayed white, the water was black and nothing moved on it. |
+| [The city behind the menu shows the chosen chapter in red, and its water has light and waves](rule-water-behind-the-menu.md) | engine | host-proven | In the city behind the menu the building of the chosen chapter stayed white, the water was black and nothing moved on it. |
 | [The decals of a level are drawn from the pieces that its package stores](rule-decals-from-stored-pieces.md) | engine | host-proven | Signs, letters, floor plans, stripes on glass, stains and puddles were missing. |
 | [The direction of a particle born in a sphere or a cylinder is drawn once, as on the PC](rule-particle-birth-direction.md) | engine | host-proven | Dust and sparks born in a cylinder filled the circle evenly. |
 | [The director track of a Matinee moves the view of the player and gives it back](rule-director-view.md) | engine | host-proven | 1. |
@@ -336,7 +337,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The rise of a tuck jump is a step like the others](rule-tuck-jump-rise.md) | engine | host-proven | - Under a ceiling, a tuck jump rose a little further than on the PC. |
 | [The room of a beam of light does not depend on the zone that is cooked](rule-beam-room-of-the-chapter.md) | engine | host-proven | The level pack of SP02 stopped with "E1 changed Stormdrain_All-std_Slc_Lgts". |
 | [The sine table of rotations is the one of the PC](rule-sine-table.md) | engine | host-proven | Every rotation reads a table of 16,384 sines. |
-| [The small films turn while a level loads, with the words of the game's script, drawn by a thread without the GPU](rule-films-while-loading.md) | engine | proposed | While a level loads the PC turns a small film: red figures that fight on a white ground. |
+| [The small films turn while a level loads, with the words of the game's script, drawn by a thread without the GPU](rule-films-while-loading.md) | engine | host-proven | While a level loads the PC turns a small film: red figures that fight on a white ground. |
 | [The stores behind the menus answer as the PC stores do](rule-interface-stores.md) | engine | host-proven | The widgets name what they show with a text such as `<Store:list;2.field>`. |
 | [The turn of a clip turns the policeman who plays it](rule-clip-turns-policeman.md) | engine | host-proven | Two of the three guards who come out of the lift of the Office kept the heading of the lift. |
 | [The turn of a clip turns whoever owns the mesh, Faith too](rule-clip-turns-its-owner.md) | engine | host-proven | In the kick from above (move 82) Faith kept her heading. |
