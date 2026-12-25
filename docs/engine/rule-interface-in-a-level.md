@@ -3,8 +3,8 @@ title: A level opens and closes the scenes of the menus, and starts and ends wit
 kind: rule
 scope: engine
 status: host-proven
-commits: [6eb7bc7c, 344d908e, 045bc86c, 8dc02d99, 88a57898, a71111a7, 38108dae, b81367d2, 0f94588a]
-files: [src/core/kismet.cpp, src/core/me_menus.cpp, src/core/me_title.cpp, src/core/ui/base_scene.cpp, src/core/ui/base_sequence.cpp, src/core/ui/base_natives.cpp]
+commits: [6eb7bc7c, 344d908e, 045bc86c, 8dc02d99, 88a57898, a71111a7, 38108dae, b81367d2, 0f94588a, 416ebce4]
+files: [src/core/kismet.cpp, src/core/me_menus.cpp, src/core/me_title.cpp, src/core/ui/base_scene.cpp, src/core/ui/base_sequence.cpp, src/core/ui/base_natives.cpp, src/core/me_menus.h, src/core/me_world.cpp, src/core/player.cpp, src/core/game.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -31,6 +31,7 @@ MEASURED, tools/ui_tree_bench/stack.py, 4 seeds, 27,520 values, 0 different from
 0x011e6da0, open and close by an operation 0x00e6d290 and 0x00e6d390, take and free an object 0x00cb13e0 and
 0x00cb1470. The bench found two faults, repaired: opening a scene that is open already is a success, and the class of
 the provider was never read, so it took any object.
+MEASURED, tests/unit/test_me_menus.cpp: the words of an order of the menus and what each one asks for.
 MEASURED, tests/test_me_menus_play.py: ten ways of a player, from the title to the end of a chapter.
 
 ## Limits and reuse

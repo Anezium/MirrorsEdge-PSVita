@@ -3,7 +3,7 @@ title: Interface scenes open, close and run their events with the scripts of the
 kind: rule
 scope: engine
 status: host-proven
-commits: [f9d5c9b6, ccbee8d8, 25924312, a558402b, c01b2e1f, 06b9d44d, 4f854060, b2c35a39, e5a043e6, 992ec17f]
+commits: [f9d5c9b6, ccbee8d8, 25924312, a558402b, c01b2e1f, 06b9d44d, 4f854060, b2c35a39, e5a043e6, 992ec17f, b6077f61, 80182f79, 462de20d]
 files: [src/core/ui/base_scene.cpp, src/core/ui/base_sequence.cpp, src/core/ui/base_natives.cpp, src/host/amr_me_ui.cpp, tools/ui_tree_bench/stack.py, tools/ui_tree_bench/draw.py, tools/ui_tree_bench/bench.py]
 games: [Mirror's Edge]
 ---
@@ -23,6 +23,13 @@ The sign of the disk at work has its own place above the stack: it moves and is 
 A scene starts and stops a film over the whole screen through the film player of the engine (`Runtime::films`); its keys
 wait meanwhile. A step of time goes through the open scenes by number, as the PC does: a script may close or open one
 meanwhile. The keys that a scene wants are asked again only when a scene or a script says so. The controller of the interface is the class of the game, which holds that wait.
+
+A step of time (0x011e6b50, 0x00c2e000) goes through the open scenes by number, because a script opens and closes scenes while
+the list is read: a scene behind one that closes itself waits for the next step, and one that opens is reached in this one. Ours
+walked a copy of the list. The sign of the disk comes last and is never the top scene. What the scenes want of the keys is asked again
+only after `RequestInputProcessingUpdate` (0x00adb3e0), and a scene that asks for new styles gets them (0x00c82a20).
+`ConditionalPropagateEnabledState` (0x00c63370, 0x00c65340) gives the state of a widget to those below it: first its children, then what
+is below each of them (0x00c62e30). Ours went down each child first.
 
 ## Why it is safe
 Nothing calls it yet outside the host tool: the present menus do not change.
