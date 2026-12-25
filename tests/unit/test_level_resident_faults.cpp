@@ -294,7 +294,7 @@ TEST(level_resident_full_bank_in_pieces_is_packed_again) {
 // The same with the tickets of the game. The levels are read again only once the game stands still behind the loading
 // picture, and once only. A level that does not fit even then is named, with what is missing.
 TEST(level_resident_full_bank_in_pieces_is_read_again_behind_the_loading_picture) {
-    Pack pack({{"One", 0, small}, {"Two", 1, small}, {"Three", 2, small}, {"Wide", 2, 2*small}, {"More", 0, 2*small}}, 2);
+    Pack pack({{"One", 0, small}, {"Two", 1, small}, {"Three", 2, small}, {"Wide", 2, 2*small}, {"More", 0, 2*small}, {"Other", 1, 2*small}}, 3);
     Display d(pack);
     auto gate = d.resident.share_gate();
     const auto arrive = [&](const char* name) {
@@ -327,7 +327,12 @@ TEST(level_resident_full_bank_in_pieces_is_read_again_behind_the_loading_picture
     const auto more = arrive("More");
     CHECK(d.settle(shown, {}));
     CHECK(!gate->reload_wanted && gate->no_room == "More" && gate->entries().at(more).no_room);
-    CHECK_EQ(d.resident.shortages().too_big, 1u);
+    const auto other = arrive("Other");  // two of them: each is named once
+    for (int frame = 0; frame < 3; ++frame) CHECK(d.settle(shown, {}));
+    CHECK_EQ(d.resident.shortages().too_big, 2u);
+    gate->cancel(other);
+    d.requests.pop_back();
+    CHECK(d.settle(shown, {}));
     CHECK_EQ(d.resident.shortages().reloaded, 1u);
     CHECK_EQ(d.resident.reads(), reads+4);
     // The game loads it and does not show it: nobody has to wait for its picture.

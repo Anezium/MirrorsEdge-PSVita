@@ -293,6 +293,7 @@ bool Resident::open(const std::string& path, size_t video_limit, bool phy_lights
     }
     chunks_.resize(dir_.levels.size());
     failed_.resize(dir_.levels.size());
+    named_.resize(dir_.levels.size());
     refs_.resize(dir_.images.size());
     for (unsigned i = 0; i < chunks_.size(); ++i) by_name_[dir_.levels[i].name] = i;
     image_spans_.resize(dir_.images.size());
@@ -758,10 +759,10 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
         } else if (!fit({i})) {
             why = std::string("the display pools can never hold ") + dir_.levels[i].name;
             return Room::Failed;
-        } else if (dir_.levels[i].name != too_big_) {
-            too_big_ = dir_.levels[i].name;
+        } else if (!named_[i]) {
+            named_[i] = true;
             ++shortages_.too_big;
-            if (log_) log_(("stream_too_big level=" + too_big_ + " missing" + lack).c_str());
+            if (log_) log_((std::string("stream_too_big level=") + dir_.levels[i].name + " missing" + lack).c_str());
         }
         if (full.empty()) full = dir_.levels[i].name;
         if (chapter_) waiting[i] = true;
@@ -813,7 +814,7 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
         chapter_->reload_wanted = reload_wanted;
         chapter_->reload_now = false;
     }
-    if (full.empty()) too_big_.clear();
+    for (unsigned i = 0; i < named_.size(); ++i) if (chunks_[i] || wanted[i] < Arrival) named_[i] = false;
     if (full != no_room_) {
         if (!full.empty()) ++shortages_.waited;
         if (log_) log_((full.empty() ? "stream_room_found level=" + no_room_ : "stream_no_room level=" + full).c_str());

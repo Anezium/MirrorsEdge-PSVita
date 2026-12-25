@@ -170,7 +170,7 @@ private:
     Directory dir_;
     DrawReaches reaches_;  // empty: no distance
     Pools pools_;
-    std::string path_, read_error_, no_room_, too_big_;
+    std::string path_, read_error_, no_room_;
     SceneLodOptions options_;
     Log log_ = nullptr;
     // Boot loads and guesses have no game owner. Their publication must
@@ -181,6 +181,7 @@ private:
     std::vector<Chunk*> visible_;
     std::vector<unsigned> refs_, fresh_;
     std::vector<int> place_;  // of each image in the scene that assemble() makes, -1
+    std::vector<uint8_t> named_;  // levels that do not fit beside the others, once in the log until they come or go
     std::vector<uint8_t> failed_;  // predictions not to read again until they are demanded or dropped
     std::vector<Span> image_spans_;  // One claim per shared image until its last owner leaves.
     std::map<std::string, unsigned> by_name_;

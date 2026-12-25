@@ -10,6 +10,7 @@
 #include "host/world_state_hash.h"
 #include "route_stage.h"
 #include "world_dump.h"
+#include "core/natives_engine.h"
 #include "core/me_fade.h"
 #include "core/test_switch.h"
 #include "hull_watch.h"
@@ -625,6 +626,24 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
                     std::fprintf(stderr,"kill frame=%d change=%d changing=%d\n",frame,changes,int(changing));
                     w.event(pawn,"Suicide");
                 }
+            }
+        }
+        // ME_ROUTE_PUT="FRAME X Y Z;...": the player stands there from that frame on, to see what a detour brings.
+        if (static const char* put = std::getenv("ME_ROUTE_PUT"); put) {
+            int at = 0, read = 0;
+            Vec3 to{};
+            for (const char* p = put; std::sscanf(p,"%d %f %f %f%n",&at,&to.x,&to.y,&to.z,&read) == 4; p += read+1) {
+                const auto* player = w.local_player();
+                auto* pawn = player && player->controller() ? w.get_object(player->controller(),"Pawn") : nullptr;
+                if (at == frame && pawn && w.is_live(pawn)) {
+                    pawn_set_slide_base(w,pawn,nullptr,{0,0,1});
+                    w.set_bool(pawn,"bJustTeleported",true);
+                    w.set_vec(pawn,"Location",to);
+                    for (const char* still : {"Velocity","Acceleration"}) w.set_vec(pawn,still,{});
+                    w.set_float(pawn,"EnterFallingHeight",to.z);
+                    std::fprintf(stderr,"put frame=%d at=%.0f,%.0f,%.0f\n",frame,to.x,to.y,to.z);
+                }
+                if (!p[read]) break;
             }
         }
         const bool ticked = game.tick_pad(pad);
