@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -124,6 +125,42 @@ TEST(mesh_shapes_of_the_player_fit_her_cooked_arms) {
     CHECK(pawn != nullptr);
     const auto targets = morph_targets(apt::property(pawn->cdo, "Mesh1p").object());
     CHECK_EQ(targets.size(), 4u);
+
+    // The weights of her own tree: each node puts one shape on, and a weight under .01 is nothing (PC 0x00d0e620).
+    auto* component = apt::property(pawn->cdo, "Mesh1p").object();
+    auto* tree = apt::property(component, "AnimTreeTemplate").object();
+    CHECK(tree != nullptr);
+    if (!tree) return;
+    const auto* animations = component->cls->find_prop(names().make("Animations"));
+    std::memcpy(component->props + animations->offset, &tree, sizeof tree);
+    std::vector<float*> weights;
+    for (size_t i = 0; i < lk.packages().size(); ++i)
+        for (auto* object : lk.package_exports(i))
+            if (object && object->cls && object->outer == tree && names().str(object->cls->name) == "MorphNodeWeight")
+                weights.push_back(reinterpret_cast<float*>(object->props + object->cls->find_prop(names().make("NodeWeight"))->offset));
+    CHECK_EQ(weights.size(), 4u);
+    std::vector<ActiveMorph> active;
+    std::vector<Name> seen;
+    for (auto* weight : weights) {
+        for (auto* other : weights) *other = 0.f;
+        active_morphs(component, &active);
+        CHECK(active.empty());
+        *weight = .0099f;
+        active_morphs(component, &active);
+        CHECK(active.empty());
+        *weight = .375f;
+        active_morphs(component, &active);
+        CHECK_EQ(active.size(), 1u);
+        if (active.size() != 1) continue;
+        CHECK(active[0].weight == .375f);
+        CHECK(std::find(seen.begin(), seen.end(), active[0].name) == seen.end());
+        CHECK(std::any_of(targets.begin(), targets.end(), [&](Object* t) { return t->name == active[0].name; }));
+        seen.push_back(active[0].name);
+    }
+    for (auto* weight : weights) *weight = .5f;
+    active_morphs(component, &active);
+    CHECK_EQ(active.size(), 4u);
+
     AliceMesh mesh;
     CHECK(load_alice_mesh(arms, &mesh, &why, BindNormals::Authored, SkinLayout::Lines));
     const AliceMesh bind = mesh;
@@ -133,7 +170,7 @@ TEST(mesh_shapes_of_the_player_fit_her_cooked_arms) {
         {"RightForeArmRollBlend90", 253, 2.5472f}, {"RightForeArmRollBlend90m", 233, 2.0893f}};
     for (size_t i = 0; i < targets.size() && i < 4; ++i) {
         MorphShape shape;
-        CHECK(load_morph_shape(targets[i], &shape, &why));
+        if (!load_morph_shape(targets[i], &shape, &why)) throw std::runtime_error(why);
         CHECK(shape.name == names().make(want[i].name));
         CHECK_EQ(shape.deltas.size(), want[i].count);
         CHECK(shapes.add(mesh, shape, &why));

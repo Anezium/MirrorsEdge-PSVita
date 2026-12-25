@@ -3467,7 +3467,7 @@ TEST(matinee_me_a_scene_ends_with_its_level) {
     RetailMovement retail;
     auto& w = *f.world;
     auto b = f.builder();
-    auto* level = b.make("Engine.Level", nullptr, "Leaving");
+    auto* level = b.make("Core.Object", nullptr, "Leaving");
     auto* door = b.make("Engine.InterpActor", nullptr, "Door");
     CHECK(level && door);
     if (!level || !door) return;
