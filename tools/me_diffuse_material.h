@@ -219,9 +219,10 @@ struct Node {
     int width = 1;
     unsigned streams = 0;
     bool clamp_u = false, clamp_v = false;
+    bool nearest = false;  // the texture is not filtered: one texel, one tile
     bool operator==(const Node& n) const {
         return op == n.op && a == n.a && b == n.b && c == n.c && value == n.value && width == n.width &&
-               streams == n.streams && clamp_u == n.clamp_u && clamp_v == n.clamp_v;
+               streams == n.streams && clamp_u == n.clamp_u && clamp_v == n.clamp_v && nearest == n.nearest;
     }
 };
 
@@ -332,6 +333,11 @@ struct Program {
                 const auto& p = images.at(n.b);
                 float u = n.clamp_u ? a[0] : a[0]-std::floor(a[0]);
                 float v = n.clamp_v ? a[1] : a[1]-std::floor(a[1]);
+                if (n.nearest) {
+                    const int x = std::clamp(int(std::floor(u*p.w)),0,p.w-1), y = std::clamp(int(std::floor(v*p.h)),0,p.h-1);
+                    for (int k = 0; k < 4; ++k) out[k] = p.at(x,y,k);
+                    continue;
+                }
                 for (int k = 0; k < 4; ++k)
                     out[k] = p.sample(u,v,k,n.clamp_u,n.clamp_v);
                 continue;
@@ -620,17 +626,18 @@ struct Compiler {
             auto it = std::find(p.textures.begin(),p.textures.end(),t);
             int i = int(it-p.textures.begin());
             if (it == p.textures.end()) p.textures.push_back(t);
-            auto clamps = [&](const char* axis) {
+            auto is = [&](const char* axis, const char* mode) {
                 auto* prop = t->cls->find_prop(names().make(axis));
                 if (!prop || prop->pk != PropKind::Byte || !prop->ref ||
                     prop->ref->kind != ObjKind::Enum || !t->props) return false;
                 const auto& modes = static_cast<const Enum*>(prop->ref)->values;
                 const auto index = t->props[prop->offset];
-                return index < modes.size() && modes[index] == names().make("TA_Clamp");
+                return index < modes.size() && modes[index] == names().make(mode);
             };
             Node sample{Op::Sample,uv,i};
-            sample.clamp_u = clamps("AddressX");
-            sample.clamp_v = clamps("AddressY");
+            sample.clamp_u = is("AddressX","TA_Clamp");
+            sample.clamp_v = is("AddressY","TA_Clamp");
+            sample.nearest = is("Filter","TF_Nearest");
             return p.emit(sample);
         }
         if (runner_strength(e)) {
@@ -899,10 +906,11 @@ inline Streams vertex_uv(const RenderMesh& mesh, unsigned i) {
     return result;
 }
 
-// Rasterize in the non-overlapping lightmap chart. Other UVs are attributes,
+// Rasterize in the non-overlapping lightmap chart, or in a window of it: `origin` and `size`. Other UVs are attributes,
 // never substituted for each other. Extend chart edges into the padding.
 inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsigned count,
-                                  int channel, int w, int h, std::vector<Vec>* colors = nullptr) {
+                                  int channel, int w, int h, std::vector<Vec>* colors = nullptr,
+                                  UV origin = {0,0}, UV size = {1,1}, bool window = false) {
     if (channel < 0 || channel >= 4 || w <= 0 || h <= 0 ||
         w > std::numeric_limits<int>::max()/h || count%3 ||
         first > mesh.indices.size() || count > mesh.indices.size()-first) return {};
@@ -913,8 +921,10 @@ inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsign
             (mesh.num_tex_coords >= 4 && i >= mesh.more_uvs[1].size()) ||
             (colors && i >= mesh.vertex_colors.size())) return {};
         const auto uv = vertex_uv(mesh,i);
-        for (auto x : uv[channel])
-            if (!std::isfinite(x) || x < -1e-4f || x > 1.f+1e-4f) return {};
+        for (int k=0;k<2;++k) {
+            const float x = (uv[channel][k]-origin[k])/size[k];
+            if (!std::isfinite(x) || (!window && (x < -1e-4f || x > 1.f+1e-4f))) return {};
+        }
     }
     std::vector<Streams> table(w*h);
     if (colors) colors->resize(w*h);
@@ -925,6 +935,7 @@ inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsign
         const auto b = vertex_uv(mesh,mesh.indices.at(j+1));
         const auto c = vertex_uv(mesh,mesh.indices.at(j+2));
         auto u = a[channel], v = b[channel], t = c[channel];
+        for (auto* corner : {&u,&v,&t}) for (int k=0;k<2;++k) (*corner)[k] = ((*corner)[k]-origin[k])/size[k];
         float dx = v[0]-u[0], dy = v[1]-u[1], ex = t[0]-u[0], ey = t[1]-u[1];
         float det = dx*ey-dy*ex;
         if (std::abs(det) < 1e-12f) continue;
@@ -937,6 +948,7 @@ inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsign
             float f=(s*ey-r*ex)/det, g=(dx*r-dy*s)/det;
             if (f < -1e-6f || g < -1e-6f || f+g > 1.f+1e-6f) continue;
             int id=y*w+x;
+            if (window && filled[id]) continue;  // on the edge of two pieces that touch in the chart
             auto assign = [&](float& dest, float value) {
                 if (!std::isfinite(value) || (filled[id] && std::abs(dest-value)>1e-4f)) return false;
                 dest=value;
