@@ -251,7 +251,17 @@ TEST(audio_stream_reads_a_zone_ahead_inside_its_budget) {
     CHECK(bank);
     if (!bank) return;
     const auto feed = AudioFeed::start(bank);
-    const auto wait = [&] { CHECK(amrtest::wait_for_reads([&] { return !feed->warming(); })); };
+    // The reader stands still between two steps. Two waves that the test takes make room for a ring, and the reader
+    // would start on the next waves between two checks.
+    const auto wait = [&] {
+        feed->pause(false);
+        CHECK(amrtest::wait_for_reads([&] { return !feed->warming(); }));
+        feed->pause(true);
+    };
+    const auto warm_is = [&](size_t least, size_t most) {
+        feed->pause(false);
+        return amrtest::wait_for_reads([&] { return feed->warm_bytes() >= least && feed->warm_bytes() <= most; });
+    };
     const size_t fits = AudioFeed::kMaxBytes / bytes;
     CHECK(fits > 200 && fits < 300);
     feed->warm("@warm.0");
@@ -268,6 +278,8 @@ TEST(audio_stream_reads_a_zone_ahead_inside_its_budget) {
     };
     CHECK(ready(0) && ready(int(fits) - 1) && !ready(int(fits)) && !ready(299));
     CHECK_EQ(feed->warm_bytes(), (fits - 2) * bytes);
+    // The room of the two is for the next two of the list.
+    CHECK(warm_is(fits * bytes, fits * bytes));
     // The game holds more. The end of the list makes room.
     feed->set_held(AudioFeed::kMaxBytes / 2);
     feed->warm("@warm.1");
@@ -285,10 +297,6 @@ TEST(audio_stream_reads_a_zone_ahead_inside_its_budget) {
     wait();
     CHECK(ready(0) && ready(1) && ready(151));
     // The game holds much for a while. What had to go comes back with the room.
-    const auto warm_is = [&](size_t least, size_t most) {
-        feed->wake();
-        return amrtest::wait_for_reads([&] { return feed->warm_bytes() >= least && feed->warm_bytes() <= most; });
-    };
     feed->set_held(AudioFeed::kMaxBytes / 2);
     CHECK(warm_is(0, AudioFeed::kMaxBytes / 2));
     feed->set_held(0);
