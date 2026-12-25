@@ -4965,8 +4965,10 @@ void Renderer::shutdown() {
         if (particle_vertex_program_)
             sceGxmShaderPatcherReleaseVertexProgram(patcher_,particle_vertex_program_);
 #ifdef ME_VITA
-        if (look_shaders_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_,look_shaders_.vs);
-        if (look_shaders_.vertex.id) sceGxmShaderPatcherUnregisterProgram(patcher_,look_shaders_.vertex.id);
+        for (auto& vertex : look_shaders_.vertex) {
+            if (vertex.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_,vertex.vs);
+            if (vertex.program.id) sceGxmShaderPatcherUnregisterProgram(patcher_,vertex.program.id);
+        }
         for (int i = 0; i < 4; ++i) {
             if (auto* fs = look_shaders_.fs[i/2][i%2]) sceGxmShaderPatcherReleaseFragmentProgram(patcher_,fs);
             if (auto id = look_shaders_.fragment[i/2][i%2].id) sceGxmShaderPatcherUnregisterProgram(patcher_,id);
@@ -5057,7 +5059,7 @@ void Renderer::shutdown() {
     reset_crowd();
     for (auto& program : particle_programs_) std::free(program.data);
 #ifdef ME_VITA
-    std::free(look_shaders_.vertex.data);
+    for (auto& vertex : look_shaders_.vertex) std::free(vertex.program.data);
     for (auto& pair : look_shaders_.fragment) for (auto& program : pair) std::free(program.data);
 #endif
     free_block(&particle_ring_);

@@ -307,6 +307,10 @@ void Renderer::prepare_particle_textures(const particles::VisualFrame& frame) {
 #ifdef ME_VITA
     // A picture that comes late is read from the card between two frames: one at a time.
     if (look_shaders_.ready) {
+        // First those that are there already: a picture that comes in must not push out one that this frame draws.
+        for (const auto* batch : order)
+            if (const auto it = particle_textures_.find(batch->material->texture); it != particle_textures_.end() && it->second.texture.width)
+                it->second.last_use = frame_index_+1;
         bool read = false;
         for (const auto* batch : order) {
             const auto it = particle_textures_.find(batch->material->texture);

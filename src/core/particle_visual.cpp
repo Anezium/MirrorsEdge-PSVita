@@ -7,6 +7,7 @@
 #include "ue_math.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <deque>
 #include <map>
@@ -16,6 +17,14 @@
 #endif
 
 namespace amr::particles {
+#ifdef __vita__
+bool draw_unseen = false;
+float cover_limit = 0;
+#else
+bool draw_unseen = std::getenv("ME_PARTICLE_UNSEEN") != nullptr;
+float cover_limit = std::getenv("ME_PARTICLE_COVER_LIMIT") ? float(std::atof(std::getenv("ME_PARTICLE_COVER_LIMIT"))) : 0.f;
+#endif
+
 namespace {
 constexpr float tau = 6.283185307179586f;
 constexpr Vec3 one{1,1,1};
@@ -1497,17 +1506,20 @@ void append_batch(const VisualMaterial& material, size_t first, uint16_t columns
                   bool mesh = false, Flip flip = {}) {
     const size_t count = frame.vertices.size()/4-first;
     if (!count) return;
+    double pixels = frame.pixels;
+    for (const auto& batch : frame.batches) pixels -= batch.pixels;
     if (!frame.batches.empty()) {
         auto& prev = frame.batches.back();
         if (prev.material->key == material.key && prev.material->texture == material.texture &&
             prev.material->blend == material.blend && prev.two_tap == two_tap &&
             prev.columns == columns && prev.rows == rows && prev.peak == peak && prev.mesh == mesh) {
             prev.count += count;
+            prev.pixels += pixels;
             prev.priority = std::max(prev.priority,priority);
             return;
         }
     }
-    frame.batches.push_back({&material,uint32_t(first),uint32_t(count),columns,rows,two_tap,priority,peak,mesh,flip});
+    frame.batches.push_back({&material,uint32_t(first),uint32_t(count),columns,rows,two_tap,priority,peak,mesh,flip,pixels});
 }
 
 void draw_ribbon(const std::deque<TrailPoint>& points, const SwingLayer* layer, const Lod& lod,
@@ -1693,7 +1705,9 @@ void draw_mesh_contact(const Component& c, const Emitter& e, const VisualView& v
 void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
     frame.vertices.clear();
     frame.batches.clear();
-    frame.pixels = 0;
+    frame.pixels = frame.unseen_pixels = 0;
+    frame.too_large_pixels = 0;
+    frame.unseen = frame.too_large = 0;
     if (!(v.aspect > 0 && v.tan_half_vertical > 0)) return;
 
     size_t mesh_quads = 0;
@@ -1793,13 +1807,24 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
             if (moves) q.first = clock.first, q.second = clock.second, q.blend = byte(clock.blend);
             const float pixels = locked ? geometry_pixels(4,[&](size_t k) { return corner(q,unsigned(k)); },v) : covered_pixels(q,v,depth);
             if (!(pixels > 0)) continue;
-            frame.pixels += pixels;
+            const float thin = look && !look->add && !locked ? thinned(std::fmax(std::fabs(x),std::fabs(y))/(depth*v.tan_half_vertical)) : 1.f;
+            if (!(thin > 0)) {
+                ++frame.too_large;
+                frame.too_large_pixels += pixels;
+                continue;
+            }
             Vec3 color = p.color.get(i);
+            if (look && !draw_unseen && (pixels < unseen_pixels || most_of(*look,fades(i),depth,{color.x,color.y,color.z})*thin < unseen_change)) {
+                ++frame.unseen;
+                frame.unseen_pixels += pixels;
+                continue;
+            }
+            frame.pixels += pixels;
             if (look && look->pick) q.first = q.second = picked(color.x,color.y), q.blend = 0, color = {color.z,color.z,color.z};
             q.exponent = color_exponent(color);
             const float inv_scale = 1.f/float(1u << q.exponent);
             q.rgba = {byte(color.x*inv_scale),byte(color.y*inv_scale),byte(color.z*inv_scale),
-                      byte(look ? presence(look->fade,fades(i))/peak*close_of(*look,depth) : p.alpha[i])};
+                      byte(look ? presence(look->fade,fades(i))/peak*close_of(*look,depth)*thin : p.alpha[i])};
             append_quad(q,frame);
         }
         if (moves)

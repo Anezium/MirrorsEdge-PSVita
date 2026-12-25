@@ -80,6 +80,19 @@ inline float close_of(const Look& l, float depth) {
     return l.close > 0 ? std::fmin(std::fmax((depth-10)/l.close,0.f),1.f) : 1.f;
 }
 
+// The most that one sprite can change a colour of the screen, 1 = from black to white. `light`: the colour of the particle.
+inline float most_of(const Look& l, float alpha, float depth, Look::Rgb light) {
+    const auto c = cover(l,alpha);
+    const float there = std::fmin(std::fmax(c.offset,c.scale+c.offset),1.f)*close_of(l,depth)*(l.opacity+l.opacity_behind);
+    float shine = l.add ? 0.f : 1.f;
+    for (size_t k = 0; k < 3; ++k) {
+        if (l.pick) light[k] = light[2];
+        const float own = (l.picture[k]+l.picture_behind)*(l.tint_picture ? light[k] : 1)+l.behind[k]*(l.tint_behind ? light[k] : 1);
+        shine = std::fmax(shine,std::fmax(own,std::sqrt(std::fmax(own,0.f))));  // the console adds the roots
+    }
+    return there*shine;
+}
+
 // How much of its width a beam keeps at this distance.
 inline float line_of(const Look& l, float depth) {
     return l.line > 0 ? std::fmin(std::fmax(depth/l.line,0.f),1.f) : 1.f;

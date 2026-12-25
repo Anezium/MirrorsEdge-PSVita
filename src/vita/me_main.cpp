@@ -1341,8 +1341,12 @@ int main() {
             std::string why;
             if (!amr::particles::looks().load(AMR_VITA_DATA_ROOT "/particles/looks.tsv", &why))
                 std::fprintf(file, "ME particles: %s\n", why.c_str());
+            if (std::FILE* value = std::fopen(AMR_VITA_DATA_ROOT "/particles.flag", "r")) {
+                if (std::fgetc(value) == '1') amr::particles::cover_limit = amr::particles::small_cover;
+                std::fclose(value);
+            }
         }
-        std::fprintf(file, "ME particles=%u\n", unsigned(amr::particles::looks().size()));
+        std::fprintf(file, "ME particles=%u cover_limit=%.3f\n", unsigned(amr::particles::looks().size()), double(amr::particles::cover_limit));
         amr::vita::particles_blink = sceIoGetstat(AMR_VITA_DATA_ROOT "/particle_gpu.flag", &mode_stat) == 0;
         std::fprintf(file, "ME particles_blink=%d\n", amr::vita::particles_blink);
         amr::vita::sun_haze = sceIoGetstat(AMR_VITA_DATA_ROOT "/sun_haze.flag", &mode_stat) == 0;
@@ -1451,6 +1455,7 @@ int main() {
         amr::particles::fluid_clock_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_fluid_clock.flag", &mode_stat) == 0;
         amr::particles::fluid_move_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_fluid_move.flag", &mode_stat) == 0;
         amr::particles::fluid_push_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_fluid_push.flag", &mode_stat) == 0;
+        amr::particles::draw_unseen = sceIoGetstat(AMR_VITA_DATA_ROOT "/draw_unseen_particles.flag", &mode_stat) == 0;
         amr::particles::fluid_limit_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_fluid_limit.flag", &mode_stat) == 0;
         std::fprintf(file, "ME no_fluid_clock=%d no_fluid_move=%d no_fluid_push=%d no_fluid_limit=%d\n", amr::particles::fluid_clock_off,
                      amr::particles::fluid_move_off, amr::particles::fluid_push_off, amr::particles::fluid_limit_off);

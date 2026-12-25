@@ -480,6 +480,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         }
         return true;
     };
+    bool draw_effects = false;
+    const auto particle_world = [&]() -> World& {
+        return options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world;
+    };
     if (live_me) {
         if (scripted || options.qualification ||
             (!streamed && !live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved))) return 1;
@@ -646,10 +650,6 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 #ifdef ME_VITA
     std::vector<particles::VisualCommand> effect_commands;
     particles::VisualFrame effect_frame;
-    bool draw_effects = false;
-    const auto particle_world = [&]() -> World& {
-        return options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world;
-    };
     // Destroy the owner first on every exit, including an exception from the VM.
     SceneFramePipeline render_owner(live_me && !options.serial_lanes, options.hold_first ? live_me : options.me_sp01 &&
         options.me_sp01->story().active_checkpoint() == "Rooftop_Action", options.snapshot_serial);
