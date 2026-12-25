@@ -199,7 +199,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 378)
+## Behaviour of the original engine (`rule`, 379)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -359,6 +359,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A hit turns Faith's view](rule-hit-turns-view.md) | engine-in-game-file | host-proven | - When a bullet, a blow or a taser hit Faith, only the screen changed. |
 | [A jump between ledges searches with both hands, from a ledge as from a ladder](rule-ledge-transfer-search.md) | engine-in-game-file | host-proven | In the vent of Flight, a jump to the left from one ledge to the next (3505.8, 2065.3, 13091.7) brought Faith 46.7 units too low: z 12997.0, 13043.7 on the PC. |
 | [A level without its hulls and its BSP tree does not start](rule-level-needs-its-solids.md) | engine-in-game-file | host-proven | Two traces of a move had a second way for a level that has triangles only: `movement_trace` pushed the start of the box away from a wall, and `me_movement_trace_for_blocking` asked a box of .70710678 of her radius on the way up. |
+| [A loose piece that a level makes is drawn where it lies](rule-pieces-made-in-play-are-drawn.md) | engine-in-game-file | host-proven | The counterweights of the lift (chapter 6), the wreck of the vents (7), the cover plate that falls (4 and 9) existed, fell and pushed, but nothing drew them. |
 | [A Matinee reads all its inputs together, and has no scene when Stop or Pause wakes it](rule-matinee-all-inputs-of-an-update.md) | engine-in-game-file | host-proven | A Stop or a Pause sent to a door that slept made it send "Reversed" or "Completed", and what hangs on that output ran. |
 | [A policeman who lands forgets the nodes he flew over](rule-landing-drops-passed-nodes.md) | engine-in-game-file | host-proven | - After a jump a policeman kept the nodes of his route that he had flown over, and could walk back to them. |
 | [A policeman with an enemy hears nothing](rule-policeman-hearing.md) | engine-in-game-file | host-proven | A player who hid from the policemen was still known to all of them. |

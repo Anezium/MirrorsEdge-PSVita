@@ -1,6 +1,6 @@
 // Usage: me_path_view --scenes <chapter dir> --cameras <tsv> [--captures <dir>]
 //                     [--report <tsv>] [--pictures <dir>] [--threads 6]
-//                     [--depths <tsv>] [--surfaces <tsv>]
+//                     [--depths <tsv>] [--surfaces <tsv>] [--bodies 1]  the meshes that Kismet or a factory gives, where they were cooked
 //                     [--depths <tsv>] [--cheap 1]  the full and the cheap way of --haze and --bloom, only that
 //                     [--data <game data> --plain <dir> --chapter SP01b [--haze 1] [--bloom 1] [--hit health=.3,blur=.75]]
 //
@@ -676,8 +676,11 @@ int run(int argc, char** argv) {
         {
             vita::SceneData scene;
             vita::SceneLods lods;
-            if (!load_scene_file(file.string(), &scene, &why) ||
-                !load_scene_lods(file.string() + ".vsl", file.string(), scene, &lods, &why, false) ||
+            if (!load_scene_file(file.string(), &scene, &why)) fail(file.string() + ": " + why);
+            if (arg.count("--bodies") && arg["--bodies"] != "0")
+                for (auto& d : scene.draws)
+                    if (d.binding_index >= 0 && scene.bindings[size_t(d.binding_index)].body()) d.flags &= ~vita::kSceneInitiallyHidden;
+            if (!load_scene_lods(file.string() + ".vsl", file.string(), scene, &lods, &why, false) ||
                 !zone.open(std::move(scene), std::move(lods), &why)) fail(file.string() + ": " + why);
         }
         const auto& scene = zone.scene;
