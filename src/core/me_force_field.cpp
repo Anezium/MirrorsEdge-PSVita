@@ -26,6 +26,7 @@ void MeForceFields::tick(World& w) {
             if (round) {
                 const float r = w.get_float(a, "ForceRadius");
                 f.ball = {at, r, w.get_float(a, "ForceStrength"), w.get_float(a, "SwirlStrength"), w.get_byte(a, "ForceFalloff") == 1};
+                f.torque = w.get_float(a, "SpinTorque");
                 f.low = {at.x - r, at.y - r, at.z - r};
                 f.high = {at.x + r, at.y + r, at.z + r};
                 if (w.get_byte(a, "RadialForceMode") == 1) w.set_bool(a, "bForceActive", false);

@@ -18,14 +18,18 @@ script of a prop makes after it asks `GetKActorPhysMaterial`, and that native an
 ## Change
 1. **The push of a field at a point** (0x00ea79e0, 0x00ea6dd0): `MeCylinderField`, `MeRoundField`.
 2. **The fields of a tick**: `MeForceFields::tick` lists those with `bForceActive`. A round field of the kind `RFT_Impulse` goes off after one tick.
-3. **Whom they push** (0x00d45220): each body in the box of a field with `bForceApplyToRigidBodies`, when its channel is in `CollideWithChannels`. The
-   push is a force on the centre of mass and wakes the body. A field never makes a body.
+3. **Whom they push** (0x00d45220): each body in the box of a field with `bForceApplyToRigidBodies`, when its channel is in `CollideWithChannels`, not
+   with `bIgnoreForceField`, and for a round field not with `bIgnoreRadialForce`. The push acts on the centre of mass and wakes the body. A prop of the
+   level that a field reaches gets its body then.
+   **Units**: the place goes in in world units, the speed in metres a second, and the answer is a force in newtons (0x00f8c9a0 and 0x00f8c4f0 copy the
+   numbers as they are). A lift of 15 on a box of mass 3 is 5 m/s2. The first version here took world units for both: 50 times too fast and too weak.
+   A round field also turns each body with `SpinTorque` about the z axis of the world (0x00ea7190).
 4. **A field that was shut down.** With PhysX off the script shuts the actors of the group `PhysXOnly` down when their level begins. That sets `bStasis`
    and leaves `bForceActive`. The PC then skips the tick after 5 seconds without being seen (0x00b51860), so the field pushes for the first 5 seconds
    of the world. `World::rests_in_stasis` asks the same.
 5. **The material of a prop** (0x00af8fe0): the override of the part, else that of the mesh. `me_prop_material`.
 
-Switch: `ME_LOOSE_OLD=1`, on the console `loose_old.flag`, as for [the loose props](rule-loose-props-of-a-level.md).
+Switch: off by default. `ME_LOOSE_NEW=1`, on the console `loose_new.flag`, as for [the loose props](rule-loose-props-of-a-level.md).
 
 ## Why it is safe
 - With PhysX off, the only props near a live field are those of the storm drain pile, which has no bodies here. So only a thrown or dropped thing can
@@ -33,12 +37,14 @@ Switch: `ME_LOOSE_OLD=1`, on the console `loose_old.flag`, as for [the loose pro
 - A level without fields walks an empty list.
 
 ## Proof
-NOT RUN YET. The changed files pass the compiler. Written and waiting:
+MEASURED on the host on 25 December 2026, all of them pass, and the Vita compiler takes the changed files. With the old units put back,
+`me_force_field_pushes_a_loose_body` fails twice (-0.522 instead of 0.009 m/s after a tick in the lift, 2.999 instead of 2.458 m/s in the pull). The two
+bench cases were not run again: the push at a point did not change.
 
 | Case | What it holds |
 |---|---|
 | bench `field_cylinder`, `field_round` | the push at a point against the PC program |
-| `me_force_field_pushes_a_loose_body` | a body in a funnel gets lift and gravity, not when the field is off or for other channels; no body is made |
+| `me_force_field_pushes_a_loose_body` | a body in a funnel gets lift and gravity in SI units, not when the field is off, for other channels or with a flag of the part; the speed that `EscapeVelocity` asks; `SpinTorque` |
 | `me_force_field_of_the_impulse_kind_lives_one_tick` | the blast of the boss room is there for one tick |
 | `me_loose_prop_with_a_material_gets_its_sound_and_dust` | the office door has both parts |
 | `me_actors_that_need_physx_are_shut_down` | who is shut down and who stays, and that a shut-down field stops after 5 seconds |

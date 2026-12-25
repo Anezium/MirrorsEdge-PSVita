@@ -1176,12 +1176,12 @@ Object* World::game_engine() {
 }
 
 Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const Rot3& rot,
-                     Object* tmpl, std::string* why, Object* instigator) {
-    Object* a = make_actor(cls, owner, tag, tmpl, why);
+                     Object* tmpl, std::string* why, Object* instigator, Object* level) {
+    Object* a = make_actor(cls, owner, tag, tmpl, why, level);
     return a ? enter_actor(a, owner, loc, rot, why, instigator) : nullptr;
 }
 
-Object* World::make_actor(Class* cls, Object* owner, Name tag, Object* tmpl, std::string* why) {
+Object* World::make_actor(Class* cls, Object* owner, Name tag, Object* tmpl, std::string* why, Object* level) {
     auto refuse = [&](const char* m) -> Object* {
         if (why) *why = m;
         return nullptr;
@@ -1199,7 +1199,7 @@ Object* World::make_actor(Class* cls, Object* owner, Name tag, Object* tmpl, std
 
     // UWorld::SpawnActor 0x00c15794: the level of the owner, else the current
     // level. An emitter of a script level leaves with that level.
-    Object* level = world_info_ ? world_info_->outer : nullptr;
+    if (!level && world_info_) level = world_info_->outer;
     if (owner && owner->outer) level = owner->outer;
     Object* a = vm_.new_object(cls, level, Name{}, copy_slow ? nullptr : tmpl);
     if (a->name.none())
@@ -2579,7 +2579,10 @@ void World::mesh_swapped(Object* actor, Object* component, Object* before, Objec
 }
 
 void World::forget_unloaded_objects(const ObjectSet& removed) {
-    if (vm_.me_state) vm_.me_state->rigid_bodies.remove(removed);
+    if (vm_.me_state) {
+        vm_.me_state->rigid_bodies.remove(removed);
+        vm_.me_state->force_fields.clear();  // its list names actors
+    }
     if (!mesh_swaps_.empty()) {
         const auto gone = std::remove_if(mesh_swaps_.begin(), mesh_swaps_.end(), [&](const MeshSwap& s) {
             return removed.count(s.actor) || removed.count(s.component) || removed.count(s.mesh);

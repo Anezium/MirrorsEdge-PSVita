@@ -482,7 +482,10 @@ TEST(collision_nearby_leaves_match_full_walk_with_live_base_and_streaming) {
     auto* actor = linker.resolve(package, 1);
     auto* component = linker.resolve(package, 2);
     Class mover;
+    Class moving;  // the parent of InterpActor and KActor
+    moving.name = names().make("DynamicSMActor");
     mover.name = names().make("InterpActor");
+    mover.super = &moving;
     Property location;
     location.name = names().make("Location");
     location.pk = PropKind::Struct;

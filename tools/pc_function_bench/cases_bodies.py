@@ -174,4 +174,4 @@ CASES.append(Case('field_cylinder', 0xEA79E0, 0xEA7E36, 'src/core/me_force_field
 CASES.append(Case('field_round', 0xEA6DD0, 0xEA6F35, 'src/core/me_force_field.h:me_field_push', {'self': 'RB_RadialForceActor'},
     [*vec('origin', -2000, 2000, far=False), F('field+8', 'f', 50, 2000, far=False), F('field+12', 'f', -1700, 1700, far=False), F('field+16', 'f', -30, 30, far=False), F('field+24', 'y', 0, 1), *POINT_IN],
     PUSH, title='the push of a round field on one point', shape=ball, blocks={'field': 0x1C, 'origin': 12, 'place': 12, 'speed': 12, 'push': 12}, refs={'field+4': 'origin'}, edges=False,
-    **{**ASKED, 'readable': ASKED['readable'] + ['origin']}))
+    code=[(0x4250E0, 0x42519E)], same_estimate=True, **{**ASKED, 'readable': ASKED['readable'] + ['origin']}))

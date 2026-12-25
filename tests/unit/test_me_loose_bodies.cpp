@@ -8,14 +8,15 @@
 #include <functional>
 
 #include "core/animtree.h"
-#include "core/me_force_field.h"
 #include "core/me_factories.h"
+#include "core/me_force_field.h"
 #include "core/me_level_factories.h"
 #include "core/me_rigid_body.h"
 #include "core/movement.h"
 #include "core/particle_source.h"
 #include "core/scene_binding.h"
 #include "core/streaming.h"
+#include "loose_new_way.h"
 #include "me_one_map.h"
 #include "test.h"
 #include "vita/me_sp01_vita.h"
@@ -37,6 +38,7 @@ std::string folder_of(const std::string& level) {
 
 // A level alone, with a wide floor where the test wants one.
 struct Loose {
+    LooseNewWay way;
     MeNativeState state;
     Map map;
     World& w = *map.world;
@@ -82,6 +84,22 @@ bool has(const char* level) {
 }
 
 }  // namespace
+
+// The way before is the one a player gets: a call that wakes the door gives it no body, and the same call does with the switch.
+TEST(me_loose_prop_waits_for_its_switch) {
+    CHECK_EQ(loose_old, std::getenv("ME_LOOSE_NEW") == nullptr);
+    if (!has("Escape_Off")) return;
+    Loose game("Escape_Off");
+    auto* door = game.placed("Escape_Off", "KActor_4");
+    CHECK(door != nullptr);
+    if (!door) return;
+    loose_old = true;
+    game.call(game.part(door), "WakeRigidBody");
+    CHECK_EQ(game.bodies.size(), size_t(0));
+    loose_old = false;
+    game.call(game.part(door), "WakeRigidBody");
+    CHECK_EQ(game.bodies.awake(), size_t(1));
+}
 
 // The loose door of the office. It has no body until something asks. Awake it falls and comes to rest, and then the scene
 // has nothing left to walk and sends no ray.
@@ -136,6 +154,72 @@ TEST(me_loose_prop_asleep_costs_nothing) {
     for (int i = 0; i < 5; ++i) game.bodies.step(w, kTick);
     CHECK_EQ(w.get_vec(door, "Location").z, left.z);
     CHECK_EQ(game.bodies.awake(), size_t(0));
+}
+
+// A checkpoint calls Reset on every prop of the level. One that nobody moved gets no body from it, and one that flies stops
+// at once: scripts read the speed of the actor.
+TEST(me_loose_prop_put_back_leaves_no_body_and_no_speed) {
+    if (!has("Escape_Off")) return;
+    Loose game("Escape_Off");
+    auto& w = game.w;
+    auto* door = game.placed("Escape_Off", "KActor_4");
+    CHECK(door != nullptr);
+    if (!door) return;
+    auto* part = game.part(door);
+    const Vec3 stood = w.get_vec(door, "Location");
+    const Rot3 turn = w.get_rot(door, "Rotation");
+    w.set_vec(door, "InitialLocation", stood);
+    w.set_rot(door, "InitialRotation", turn);
+    game.call(door, "Reset");
+    CHECK_EQ(game.bodies.size(), size_t(0));
+    CHECK_EQ(w.get_vec(door, "Location").z, stood.z);
+    CHECK_EQ(w.get_rot(door, "Rotation").yaw, turn.yaw);
+    game.call(part, "AddRadialImpulse", [&](const std::string& name, uint8_t* to) {  // a blast that does not reach it
+        const Vec3 origin{stood.x - 100, stood.y, stood.z};
+        const float reach = 10, much = 500;
+        if (name == "Origin") std::memcpy(to, &origin, sizeof origin);
+        if (name == "Radius") std::memcpy(to, &reach, sizeof reach);
+        if (name == "Strength") std::memcpy(to, &much, sizeof much);
+    });
+    CHECK_EQ(game.bodies.size(), size_t(0));
+    game.call(part, "AddImpulse", [](const std::string& name, uint8_t* at) {
+        const Vec3 up{0, 0, 90000};
+        if (name == "Impulse") std::memcpy(at, &up, sizeof up);
+    });
+    for (int i = 0; i < 3; ++i) game.bodies.step(w, kTick);
+    CHECK(w.get_vec(door, "Velocity").z > 10);
+    game.call(door, "Reset");
+    const Vec3 speed = w.get_vec(door, "Velocity"), spin = w.get_vec(door, "AngularVelocity");
+    CHECK(speed.x == 0 && speed.y == 0 && speed.z == 0 && spin.x == 0 && spin.y == 0 && spin.z == 0);
+    CHECK_EQ(w.get_vec(door, "Location").z, stood.z);
+    for (int i = 0; i < 3; ++i) game.bodies.step(w, kTick);
+    CHECK_EQ(w.get_vec(door, "Location").z, stood.z);
+    CHECK_EQ(game.bodies.awake(), size_t(0));
+}
+
+// 0x00ee1a67: bSpawnInSameLevel puts the thing in the level of the action, so it leaves with that level. Without the flag it
+// belongs to the world. Six factories of the game set it: three of the boat, two of the factory roof, one of the subway.
+TEST(me_loose_prop_of_a_factory_belongs_to_the_level_that_asks) {
+    if (!has("Boat_p") || !has("Boat_Deck_Spt")) return;
+    Loose game("Boat_p,Boat_Deck_Spt");
+    auto& w = game.w;
+    const auto* level = w.linker().find_class("Engine.Level");
+    int kept = 0;
+    for (auto* factory : w.linker().objects()) {
+        if (!factory || !factory->cls || factory->cls->path() != "Engine.ActorFactoryRigidBody" || !w.get_bool(factory, "bSpawnInSameLevel")) continue;
+        Object* made = nullptr;
+        CHECK(me_factory_create(*game.map.rt.vm, factory, {0, 0, 500}, {}, made) && made);
+        if (!made) continue;
+        ++kept;
+        CHECK(made->outer && made->outer->is_a(level) && made->outer->path().rfind("Boat_Deck_Spt.", 0) == 0);
+        CHECK(made->outer != w.world_info()->outer);
+        CHECK(!w.get_object(made, "Owner"));
+        w.set_bool(factory, "bSpawnInSameLevel", false);
+        Object* other = nullptr;
+        CHECK(me_factory_create(*game.map.rt.vm, factory, {0, 0, 900}, {}, other) && other);
+        if (other) CHECK(other->outer == w.world_info()->outer);
+    }
+    CHECK_EQ(kept, 3);
 }
 
 // AddRadialImpulse (0x00d44fb0): a change of speed is the same for every body, a push is divided by its mass.
@@ -541,6 +625,7 @@ TEST(me_loose_prop_what_a_factory_makes_is_drawn) {
         amrtest::skip("needs ME_CAMPAIGN_DATA_ROOT, ME_STORY_STAGE with the characters of SP02 and ME_STORY_TABLE");
         return;
     }
+    const LooseNewWay way;
     std::ifstream input(table);
     campaign::add_chapters(input);
     Sp01VitaSession session;
@@ -605,17 +690,20 @@ TEST(me_loose_prop_what_a_factory_makes_is_drawn) {
     for (const auto& line : cast.undrawn()) CHECK(line.find("SK_Rat") == std::string::npos);
 }
 
-// A funnel of the level over a box: it pushes the body that is there, asleep or not, and never makes one.
+// A field of the level over a box: the force is in newtons and the speed in metres a second, as the PC hands them over (0x00d45220).
 TEST(me_force_field_pushes_a_loose_body) {
     if (!has("Cranes_Plaza_Spt")) return;
     Loose game("Cranes_Plaza_Spt");
     auto& w = game.w;
     auto& fields = game.state.force_fields;
-    size_t next = 0;
-    Object* funnel = nullptr;
-    while (auto* one = w.next_actor_of_class(w.linker().find_class("Engine.RB_CylindricalForceActor"), &next))
-        if (!w.get_bool(one, "bPhysXMutatable")) funnel = one;
-    Object *prop = nullptr, *part = nullptr;
+    Object *funnel = nullptr, *ball = nullptr, *prop = nullptr, *part = nullptr;
+    for (const auto& [kind, found] : {std::pair<const char*, Object**>{"Engine.RB_CylindricalForceActor", &funnel}, {"Engine.RB_RadialForceActor", &ball}}) {
+        size_t next = 0;
+        while (auto* one = w.next_actor_of_class(w.linker().find_class(kind), &next)) {
+            w.set_bool(one, "bForceActive", false);
+            if (!w.get_bool(one, "bPhysXMutatable")) *found = one;
+        }
+    }
     size_t cursor = 0;
     while (auto* one = w.next_actor_of_class(w.linker().find_class("Engine.KActor"), &cursor)) {
         part = game.part(one);
@@ -624,19 +712,19 @@ TEST(me_force_field_pushes_a_loose_body) {
             break;
         }
     }
-    CHECK(funnel && prop);
-    if (!funnel || !prop) return;
-    next = 0;
-    while (auto* other = w.next_actor_of_class(w.linker().find_class("Engine.RB_CylindricalForceActor"), &next)) w.set_bool(other, "bForceActive", false);
-    next = 0;
-    while (auto* other = w.next_actor_of_class(w.linker().find_class("Engine.RB_RadialForceActor"), &next)) w.set_bool(other, "bForceActive", false);
-    w.set_vec(funnel, "Location", w.get_vec(prop, "Location"));
-    w.set_rot(funnel, "Rotation", {});
+    CHECK(funnel && ball && prop);
+    if (!funnel || !ball || !prop) return;
+    const auto place = [&](Object* field) {
+        w.set_vec(field, "Location", w.get_vec(prop, "Location"));
+        w.set_rot(field, "Rotation", {});
+        w.set_bool(field, "bForceApplyToRigidBodies", true);
+        w.set_float(field, "ForceRadius", 1000);
+    };
+    place(funnel);
     for (const auto* zero : {"RadialStrength", "RotationalStrength", "HeightOffset"}) w.set_float(funnel, zero, 0);
-    w.set_float(funnel, "LiftStrength", 4000);
+    w.set_float(funnel, "LiftStrength", 15);
     w.set_float(funnel, "LiftFalloffHeight", 1);
-    for (const auto* size : {"ForceRadius", "ForceTopRadius", "ForceHeight"}) w.set_float(funnel, size, 1000);
-    w.set_bool(funnel, "bForceApplyToRigidBodies", true);
+    for (const auto* size : {"ForceTopRadius", "ForceHeight"}) w.set_float(funnel, size, 1000);
     const auto tick = [&] {
         fields.tick(w);
         game.bodies.drive(w, fields.active());
@@ -644,19 +732,21 @@ TEST(me_force_field_pushes_a_loose_body) {
     };
     tick();
     CHECK_EQ(fields.active().size(), size_t(0));
-    w.set_bool(funnel, "bForceActive", true);
-    tick();
-    CHECK_EQ(fields.active().size(), size_t(1));
     CHECK_EQ(game.bodies.size(), size_t(0));
 
-    auto* body = game.bodies.of(w, part, prop);
-    CHECK(body != nullptr);
-    if (!body) return;
-    CHECK(body->asleep);
-    const float fall = actor_gravity_z(w, prop) / 50.f, lift = 4000.f / 50.f / body->mass;
+    // A prop that says no to fields stays asleep. Without the flag the first tick wakes it.
+    w.set_bool(funnel, "bForceActive", true);
+    w.set_bool(part, "bIgnoreForceField", true);
+    tick();
+    CHECK_EQ(fields.active().size(), size_t(1));
+    auto* body = game.bodies.find(part);
+    CHECK(!body || body->asleep);
+    w.set_bool(part, "bIgnoreForceField", false);
     tick();
     body = game.bodies.find(part);
     CHECK(body && !body->asleep);
+    if (!body) return;
+    const float fall = actor_gravity_z(w, prop) / 50.f, lift = 15.f / body->mass;
     std::printf("    lift %.3f m/s2, gravity %.3f, speed after a tick %.4f\n", lift, fall, body->velocity.z);
     CHECK_NEAR(body->velocity.z, (lift + fall) * kTick, .01f * std::fabs(lift + fall) * kTick);
 
@@ -666,11 +756,48 @@ TEST(me_force_field_pushes_a_loose_body) {
     tick();
     CHECK_NEAR(body->velocity.z - before, fall * kTick, .02f * std::fabs(fall) * kTick);
     w.set_bool(funnel, "bForceActive", true);
+    auto* channels = funnel->props + w.prop_of(funnel, "CollideWithChannels")->offset;
+    uint32_t all = 0;
     const uint32_t none = 0;
-    std::memcpy(funnel->props + w.prop_of(funnel, "CollideWithChannels")->offset, &none, sizeof none);
+    std::memcpy(&all, channels, sizeof all);
+    std::memcpy(channels, &none, sizeof none);
     before = body->velocity.z;
     tick();
     CHECK_NEAR(body->velocity.z - before, fall * kTick, .02f * std::fabs(fall) * kTick);
+    std::memcpy(channels, &all, sizeof all);
+
+    // A funnel that holds what leaves its axis slower than 100. The body does 3 m/s, which is 150 world units.
+    w.set_bool(funnel, "bForceApplyToProjectiles", false);
+    w.set_float(funnel, "LiftStrength", 0);
+    w.set_float(funnel, "RadialStrength", -30);
+    w.set_float(funnel, "EscapeVelocity", 100);
+    body->velocity = {3, 0, 0};
+    const Vec3 middle{body->position.x * 50 - 500, body->position.y * 50, body->position.z * 50};
+    w.set_vec(funnel, "Location", middle);
+    tick();
+    std::printf("    held back: %.4f of 3 m/s\n", body->velocity.x);
+    CHECK_NEAR(body->velocity.x, 3 - 15.f / body->mass * kTick, .1f * kTick * 15.f / body->mass);
+    w.set_bool(funnel, "bForceActive", false);
+
+    // The round field turns a body as well, and has a flag of its own.
+    place(ball);
+    w.set_vec(ball, "Location", {body->position.x * 50, body->position.y * 50, body->position.z * 50});
+    w.set_byte(ball, "RadialForceMode", 0);
+    w.set_float(ball, "ForceStrength", 0);
+    w.set_float(ball, "SwirlStrength", 0);
+    w.set_float(ball, "SpinTorque", 5);
+    std::memcpy(ball->props + w.prop_of(ball, "CollideWithChannels")->offset, &all, sizeof all);
+    w.set_bool(ball, "bForceActive", true);
+    body->angular = {};
+    w.set_bool(part, "bIgnoreRadialForce", true);
+    tick();
+    CHECK_EQ(body->angular.z, 0.f);
+    w.set_bool(part, "bIgnoreRadialForce", false);
+    const Vec3 turns = body->turn({0, 0, 5});
+    tick();
+    std::printf("    spin after a tick %.4f\n", body->angular.z);
+    CHECK(turns.z > 0);
+    CHECK_NEAR(body->angular.z, turns.z / body->mass * kTick, .05f * turns.z / body->mass * kTick);
 }
 
 // The one blast of the boss room of chapter 2: it is there for one tick, for the particles only, and is weaker away from its middle.
@@ -709,8 +836,8 @@ TEST(me_force_field_of_the_impulse_kind_lives_one_tick) {
 // The script of a prop makes the parts for its sound and its dust from the material that GetKActorPhysMaterial answers. The loose
 // door of the office is the one prop of the game that lives with PhysX off and has such a material.
 TEST(me_loose_prop_with_a_material_gets_its_sound_and_dust) {
-    if (!has("Escape_Off_Spt")) return;
-    Loose game("Escape_Off_Spt");
+    if (!has("Escape_Off")) return;
+    Loose game("Escape_Off");
     auto& w = game.w;
     int with = 0, without = 0;
     size_t next = 0;

@@ -9,7 +9,8 @@
 namespace amr {
 class World;
 
-// A/B control: a loose prop gets a body from a blow alone, a bounce is heard above 2 m/s. loose_old.flag
+// A/B control: a loose prop gets a body from a blow alone, a bounce is heard above 2 m/s. On until the bodies have been
+// measured on the console: ME_LOOSE_NEW, or loose_new.flag there, gives every loose prop its body.
 extern bool loose_old;
 
 // Actors that the physics library of the PC moves (PHYS_RigidBody), one body each: a thrown grenade, a dropped weapon,
@@ -28,7 +29,7 @@ public:
         Vec3 position{};            // of the centre of mass
         Vec3 velocity{}, angular{};
         Vec3 pushed{}, twisted{};   // the part of both that an impulse gave since the last step: nothing bounces with it
-        Vec3 driven{};              // what the fields of this tick give, metres a second a second
+        Vec3 driven{}, turned{};    // what the fields of this tick give: metres, and radians, a second a second
         Vec3 center{};              // centre of mass seen from the bone
         float inertia[9]{};         // inverse, for a mass of one
         float mass = 1;             // only an impulse asks for it: one body on a still world
@@ -49,6 +50,8 @@ public:
         };
         void step(float gravity, float dt, std::vector<Plane>& planes);
         Vec3 bone() const;
+        // The change of the spin that a torque gives to a mass of one, both in the axes of the world.
+        Vec3 turn(Vec3 torque) const;
         // An impulse in world units, at a place in world units.
         void push(Vec3 impulse, Vec3 at, bool speed);
     };
@@ -62,13 +65,16 @@ public:
     Object* part(const Object* actor) const;
     // Every change of the speed of a body wakes it.
     void wake(Object* component);
-    void sleep(Object* component);
+    void sleep(World& world, Object* component);
+    // Drops the new body of a prop that still sleeps where the level put it.
+    bool leave(Object* component);
     // AddRadialImpulse on one component, 0x00d44fb0. `speed`: a change of speed, else the mass divides it.
     void blast(World& world, Object* component, Object* whole, Vec3 origin, float radius, float strength, bool fades, bool speed);
     void remove(const Object* actor);
     void remove(const ObjectSet& unloaded);
     void place(World& world, Object* component, const Vec3* at, const Rot3* rotation);
-    // The fields push the bodies that stand in them, and wake them (0x00d45fa0, 0x00d45220). They make no body.
+    // The fields push the bodies that stand in them, and wake them (0x00d45fa0, 0x00d45220). A prop of the
+    // level that a field reaches gets its body here.
     void drive(World& world, const std::vector<struct MeForceField>& fields);
     void step(World& world, float dt);
     bool drives(World& world, const Object* actor);
@@ -107,6 +113,7 @@ private:
     std::vector<Touch> touches_;
     size_t rays_ = 0;
     uint32_t made_ = 0;
+    bool driven_ = false;  // a field pushed something in the last tick
 };
 
 // A contact, 0x00ea6840. The speed of one side is the one that its actor kept, or that of the point of contact when it kept none.
