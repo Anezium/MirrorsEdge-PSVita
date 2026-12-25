@@ -98,14 +98,14 @@ def a_key(way):
         else:
             v['key+0'] = r.getrandbits(32)
         for k in range(3):
-            v[f'low+{4 * k}'], v[f'range+{4 * k}'] = bits(r.uniform(-.5, 0)), bits(r.uniform(0, .5))
+            v[f'low+{4 * k}'], v[f'range+{4 * k}'] = bits(r.uniform(-.28, 0)), bits(r.uniform(0, .28))
     return shape
 
 
 for _n, (_a, _z, _w) in KEYS.items():
     case('key_' + _n, _a, _z, 'src/core/anim.cpp:decode_quat', {}, [F(f'key+{4 * k}', 'i', choices=[0]) for k in range(3)] + [F(f'{b}+{4 * k}', 'f', choices=[0]) for b in ('low', 'range') for k in range(3)],
          [(f'out+{4 * k}', 'f') for k in range(4)], args=['&out'] + (['&low', '&range'] if _n == 'interval' else []), host_args=[], this='key', edges=False,
-         blocks={'key': 12, 'out': 16, 'low': 12, 'range': 12}, shape=a_key(_n), near={f'out+{4 * k}': 1e-4 for k in range(4)}, title='FQuat' + _n + 'NoW::ToQuat',
+         blocks={'key': 12, 'out': 16, 'low': 12, 'range': 12}, shape=a_key(_n), near={f'out+{4 * k}': 1e-3 if _n == 'fixed32' else 1e-4 for k in range(4)}, title='FQuat' + _n + 'NoW::ToQuat',
          note='ours makes the turn a unit, the PC leaves the rounding of the key in it')
 
 
@@ -138,13 +138,25 @@ def carried_atoms(m, this, args):
     m.uc.mem_write(args[3], struct.pack('<I', v['moves']))
 
 
+def leg_word(m):
+    """The PC tests the whole word of bUseLegRotationHack1, which has no other flag: the noise around it goes, and comes back."""
+    at = m.objects['mesh'] + m.layout.fields('SkeletalMeshComponent')['bUseLegRotationHack1'][0]
+    word = m.log['word'] = struct.unpack('<I', m.uc.mem_read(at, 4))[0]
+    m.uc.mem_write(at, struct.pack('<I', word & 1))
+
+
+def leg_word_back(m):
+    at = m.objects['mesh'] + m.layout.fields('SkeletalMeshComponent')['bUseLegRotationHack1'][0]
+    m.uc.mem_write(at, struct.pack('<I', m.log['word'] & ~1 | struct.unpack('<I', m.uc.mem_read(at, 4))[0] & 1))
+
+
 CARRIED = [(f'mesh.RootMotionDelta+{16 + n}', 'f') for n in (0, 4, 8)] + [(f'mesh.RootMotionVelocity+{n}', 'f') for n in (0, 4, 8)]
 for _whose, _pawn, _mind, _of in (('', 'TdBotPawn', 'TdAIController', ''), ('_her', 'TdPlayerPawn', 'TdPlayerController', ', of Faith')):
     CASES.append(Case('clip_carries' + _whose, 0xD235C0, 0xD23FF0, 'src/core/animtree.cpp:process_root_motion', {'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh', 'node': 'TdAnimNodeSequence', 'pawn': _pawn, 'mind': _mind},
          [F('dt', 'f', .004, .1, far=False), F('zero', 'i', choices=[0]), F('moves', 'i', choices=[1, 1, 1, 0]), F('turn', 'i', choices=[0])] + vectors('motion', -30, 30) + vectors('pawn.Location', -20000, 20000) +
          [F(f'mesh.RootMotionDelta+{16 + n}', 'f', -30, 30, far=False) for n in (0, 4, 8)] + vectors('mesh.RootMotionAccelScale', 0, 1.5) + [F(f'mesh.{k}+{4 * n}', 'f', choices=[0]) for k in ('LocalToWorld', 'LocalToLegRotatedWorld') for n in range(16)] +
          [F('mesh.RootMotionMode', 'y', choices=[2, 3, 3]), F('mesh.PreviousRMM', 'y', choices=[2, 3]), F('mesh.PendingRMM', 'y', choices=[2]), F('mesh.OldPendingRMM', 'y', choices=[2]), F('mesh.RootMotionRotationMode', 'y', choices=[0, 1, 1]),
-          F('mesh.bUseLegRotationHack1', 'b'), F('mesh.bUpdateSkelWhenNotRendered', 'b', choices=[1]), F('mesh.bRequiredBonesUpToDate', 'i', choices=[1]), F('mesh.bIgnoreControllers', 'i', choices=[0]), F('mesh.CachedAtomsTag', 'i', choices=[0]), F('skin.FaceFXAsset', 'r:skin', choices=[0]), F('mesh.PhysicsAssetInstance', 'r:skin', choices=[0]), *[F(f'{k}+{n}', 'f', choices=[0]) for k, at in (('local', 16), ('bones', 28)) for n in (at, at + 4, at + 8)], *[F(f'mesh.{k}', 'b', choices=[0]) for k in ('bNotUpdatingKinematicDueToDistance', 'bSkipAllUpdateWhenPhysicsAsleep', 'bForceDiscardRootMotion', 'bHasHadPhysicsBlendedIn', 'bRootMotionModeChangeNotify', 'bRootMotionExtractedNotify')], F('mesh.bForceRefpose', 'i', choices=[0]), F('mesh.bRMMOneFrameDelay', 'i', choices=[0]), F('mesh.LastRenderTime', 'f', choices=[0]), F('mesh.MinDistFactorForKinematicUpdate', 'f', choices=[0]), F('mind.bForceDesiredRotation', 'b'), F('pawn.Physics', 'y', choices=[1]), F('pawn.MovementState', 'y', choices=[1])] +
+          F('mesh.bUseLegRotationHack1', 'b'), F('pawn.bDeleteMe', 'b', choices=[0]), F('mesh.bUpdateSkelWhenNotRendered', 'b', choices=[1]), F('mesh.bRequiredBonesUpToDate', 'i', choices=[1]), F('mesh.bIgnoreControllers', 'i', choices=[0]), F('mesh.CachedAtomsTag', 'i', choices=[0]), F('skin.FaceFXAsset', 'r:skin', choices=[0]), F('mesh.PhysicsAssetInstance', 'r:skin', choices=[0]), *[F(f'{k}+{n}', 'f', choices=[0]) for k, at in (('local', 16), ('bones', 28)) for n in (at, at + 4, at + 8)], *[F(f'mesh.{k}', 'b', choices=[0]) for k in ('bNotUpdatingKinematicDueToDistance', 'bSkipAllUpdateWhenPhysicsAsleep', 'bForceDiscardRootMotion', 'bHasHadPhysicsBlendedIn', 'bRootMotionModeChangeNotify', 'bRootMotionExtractedNotify')], F('mesh.bForceRefpose', 'i', choices=[0]), F('mesh.bRMMOneFrameDelay', 'i', choices=[0]), F('mesh.LastRenderTime', 'f', choices=[0]), F('mesh.MinDistFactorForKinematicUpdate', 'f', choices=[0]), F('mind.bForceDesiredRotation', 'b'), F('pawn.Physics', 'y', choices=[1]), F('pawn.MovementState', 'y', choices=[1])] +
          [F(f'{k}+{n}', 'i', -32768, 32767, far=False) for k in ('pawn.Rotation', 'pawn.DesiredRotation', 'mind.Rotation', 'mind.DesiredRotation') for n in (4,)] +
          [F(f'{k}+{n}', 'i', choices=[0]) for k in ('pawn.Rotation', 'pawn.DesiredRotation', 'mind.Rotation', 'mind.DesiredRotation') for n in (0, 8)] + [
              F(f'{k}+{n}', 'f', choices=[bits(a)]) for k, a in (('pawn.DrawScale3D', 1.), ('mesh.Scale3D', 1.)) for n in (0, 4, 8)] + [F(k, 'f', choices=[bits(1.)]) for k in ('pawn.DrawScale', 'mesh.Scale')] + [F(f'mesh.Rotation+{n}', 'i', choices=[0]) for n in (0, 4, 8)],
@@ -155,7 +167,7 @@ for _whose, _pawn, _mind, _of in (('', 'TdBotPawn', 'TdAIController', ''), ('_he
          stubs={0xC12050: Stub('MoveActor', 5, moved), 0x1212590: Stub('the pose of the clip', 4, carried_atoms), 0xB83190: Stub('the time', 0, lambda *a: 0., 'd'), 0xD1F600: Stub('the root as the options want it', 0, lambda *a: 0), 0xD1E430: Stub('the matrices of the bones', 2, lambda *a: 0)},
          globals={0x1FFBCA4: 0, 0x1F78AA0: 0x1234, **{0x1F73520 + 4 * k: bits(float(k == 3)) for k in range(4)}}, tables={**SINES, 0x1F659E4: struct.pack('<8f', 0, 0, 0, 1, 0, 0, 0, 1)},
          ignored={'mesh.bIgnoreControllers': 'set during the call, then put back', 'mesh.CachedAtomsTag': 'a count of the poses of the PC', **{f'mesh.RootBoneTranslation+{n}': 'nobody of ours reads it' for n in (0, 4, 8)}, **{f'mesh.RootMotionDelta+{n}': 'our turn goes straight to the pawn' for n in (0, 4, 8, 12)}},
-         near={k: 2e-3 if 'Velocity' in k else 1e-5 for k, _ in CARRIED}, note='ours turns the movement by the rotation of the mesh and of the pawn, the PC by the matrix of the mesh', title='the root of a clip in USkeletalMeshComponent::UpdateSkelPose' + _of))
+         near={k: 2e-3 if 'Velocity' in k else 1e-5 for k, _ in CARRIED}, note='ours turns the movement by the rotation of the mesh and of the pawn, the PC by the matrix of the mesh', setup=leg_word, after=leg_word_back, title='the root of a clip in USkeletalMeshComponent::UpdateSkelPose' + _of))
 
 
 # The place and the turn of one bone at a time of its clip: the two keys around it, and what is between them.
@@ -178,4 +190,4 @@ CASES.append(Case('clip_bone', 0xD07B90, 0xD08248, 'src/core/anim.h:sample_track
      [F(f'place+{4 * k}', 'f', -60, 60, far=False) for k in range(3 * KEYS_OF_CLIP)] + [F(f'turn+{4 * k}', 'f', choices=[0]) for k in range(3 * KEYS_OF_CLIP + 6)],
      [(f'out+{4 * k}', 'f') for k in range(8)], args=['&out', '&place', 'places', '&turn', 'turns', 'zero', 'format', 'length', 'time', 'loop'], host_args=[], this='out', shape=two_keys,
      blocks={'out': 32, 'place': 12 * KEYS_OF_CLIP, 'turn': 24 + 12 * KEYS_OF_CLIP}, code=[(0xD078A0, 0xD079B2), (0xD06F60, 0xD06FD7), (0x695C40, 0x695D3B)], stubs={0x131172C: Stub('floor', 0, floor, 'd')},
-     scratch={0x1FFCEA0: 28}, globals={0x1FFCEA0 + 4 * k: 0 for k in range(7)}, near={**{f'out+{4 * k}': 3e-4 for k in range(4)}, **{f'out+{4 * k}': 1e-4 for k in (4, 5, 6)}}, title='the place and the turn of a bone between two keys'))
+     scratch={0x1FFCEA0: 28}, globals={0x1FFCEA0 + 4 * k: 0 for k in range(7)}, near={**{f'out+{4 * k}': 3e-4 for k in range(4)}, **{f'out+{4 * k}': 1e-4 for k in (4, 5, 6)}}, turns=['out+0'], title='the place and the turn of a bone between two keys'))

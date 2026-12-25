@@ -442,5 +442,5 @@ NEXT = dict(this='self', args=['&point', 'away'], ret='b', host='next_node', hos
 NEXT_OUT = [('ret', 'b'), *DROP_OUT, ('bot.bSkipReachableTest', 'b')]
 case('next_node_first', 0x12347C0, 0x12349D6, 'src/core/me_path.cpp pass_node', GUARD, [*NEXT_IN, F('bot.bFirstMoveTowards', 'b', choices=[1]), F('bot.bIsWalkingToNode', 'b', choices=[1])], NEXT_OUT,
      title='ATdBotPawn (our name: PassFirstNode), the next place of his route on his first leg', note='he walks to a node, which only the rule of 0x01234d10 reads: that one then says no', **NEXT)
-case('next_node', 0x1234D10, 0x1234FD9, 'src/core/me_path.cpp pass_node', GUARD, [*NEXT_IN, F('bot.bFirstMoveTowards', 'b', choices=[0]), few('bot.bIsWalkingToNode', 0, 0, 0, 1)], NEXT_OUT,
-     title='ATdBotPawn (our name: PassNode), the next place of his route', **NEXT)
+case('next_node', 0x1234D10, 0x1234FD9, 'src/core/me_path.cpp pass_node', GUARD, [*NEXT_IN, F('bot.bFirstMoveTowards', 'b', choices=[0]), few('bot.bIsWalkingToNode', 0, 0, 0, 1), F('bot.bWaitForRotation', 'b', choices=[0])], NEXT_OUT,
+     title='ATdBotPawn (our name: PassNode), the next place of his route', note='he does not wait for a turn: the tick has ended before, on both sides', **NEXT)

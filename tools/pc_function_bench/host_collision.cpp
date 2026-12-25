@@ -30,6 +30,7 @@ const pcbench::Register volume("volume_trace", [](pcbench::Bench& b) {
 });
 // What a ray may meet, with the rule that its flags ask for (script_line_trace gives a ray of the scripts the same one).
 const pcbench::Register ray_meets("ray_meets", [](pcbench::Bench& b) {
+    actor_collision_bind(b.world.linker());  // the classes of the volumes
     return [&b, self = b.object("self"), pawn = b.object("pawn"), mesh = b.object("mesh")] {
         const uint32_t flags = b.loose("flags");
         ActorLineTrace ray{pawn, flags & 0x20 ? ActorTraceTargets::Projectile : flags & 0x40 ? ActorTraceTargets::Blocking : ActorTraceTargets::World,

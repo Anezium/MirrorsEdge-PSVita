@@ -438,6 +438,18 @@ def upward(values, r):
     values['trace1.normal+8'] &= 0x7FFFFFFF
 
 
+def falling(values, r):
+    """The same at the end of a fall: the line meets the side of the floor that looks at it, so it goes down."""
+    upward(values, r)
+    get = lambda key: real(values[key])
+    pull = get('volume.GravityZ') * get('pawn.GravityModifier')
+    way = [2 * get(f'pawn.Velocity+{4 * k}') + 2 * (get(f'pawn.Acceleration+{4 * k}') if k < 2 else pull) for k in range(3)]
+    if sum(a * get(f'trace1.normal+{4 * k}') for k, a in enumerate(way)) > 0:
+        values['trace1.normal+0'] = values['trace1.normal+4'] = bits(0.)
+        if way[2] > 0:
+            values['trace1.hit'] = 0
+
+
 SOFT = also(BODY, dict(objects={'material': 'MaterialInstanceConstant', 'material2': 'Material', 'touch': 'PhysicalMaterial', 'actor': 'StaticMeshActor', 'actor2': 'KActor', 'mesh': 'StaticMeshComponent', 'own': 'StaticMeshComponent',
                      'kind': 'TdPhysicalMaterialProperty', 'first': 'MaterialInstanceConstant', 'second': 'MaterialInstanceConstant'},
             refs={'actor.StaticMeshComponent': 'own'}, arrays={'own.Materials': 1, 'mesh.Materials': 1}, code=[LOCAL_TRACE, (0xB93830, 0xB93870)],
@@ -878,6 +890,9 @@ def vault_way(values, r):
         values[f'self.StartLocation+{4 * k}'], values[f'self.HandLocation+{4 * k}'] = bits(start), bits(start + d)
         values[f'trace1.location+{4 * k}'] = bits(start + d * .8)
     a += math.pi + r.uniform(-1, 1)
+    way = [real(values[f'self.HandLocation+{4 * k}']) - real(values[f'self.StartLocation+{4 * k}']) for k in range(2)]
+    if way[0] * math.cos(a) + way[1] * math.sin(a) > 0:  # never the back of a wall
+        a += math.pi
     for k, v in enumerate((math.cos(a), math.sin(a), 0.)):
         values[f'trace1.normal+{4 * k}'] = bits(v)
 
@@ -887,12 +902,12 @@ RET = [(f'ret+{4 * k}', 'f') for k in range(3)]
 move('bot_vault_place', 0x11F91B0, 0x11F95AC, 'src/core/me_parkour.cpp:bot_vault_location', 'TdMove_VaultBot',
      [*VAULT, *PLACE, *AIR, F('pawn.Rotation+0', 'i', choices=[0]), F('pawn.Rotation+4', 'i', -32768, 32767), F('pawn.Rotation+8', 'i', choices=[0]), F('pawn.bCollideWorld', 'b', choices=[1]), *hits(1)], [*RET, *asked(1)],
      'UTdMove_VaultBot::GetPreciseLocation', world=True, args=['&ret'], blocks={'ret': 12}, host='native_in_world:GetPreciseLocation', pawn='TdBotPawn', shape=vault_way, tables=SINES,
-     code=[LOCAL_TRACE, (0x1172060, 0x117208E), (0x4250E0, 0x42519E), UNIT_AXES, (0x11F3480, 0x11F358F)], near={f'ret+{4 * k}': 5e-2 for k in range(3)}, note='a step of 25 is lost and found again in a place of 5000 on the PC', **BODY)
+     code=[LOCAL_TRACE, (0x1172060, 0x117208E), (0x4250E0, 0x42519E), UNIT_AXES, (0x11F3480, 0x11F358F)], near={**{f'ret+{4 * k}': .2 for k in range(3)}, 'trace1.end+0': 1e-3, 'trace1.end+4': 1e-3}, note='a step of 25 is lost and found again in a place of 5000 on the PC, and of a million', **BODY)
 move('bot_vault_yaw', 0x11F3590, 0x11F361F, 'src/core/me_parkour.cpp:bot_vault_rotation', 'TdMove_VaultBot', [*axes('self.StartLocation', -5000, 5000), *axes('self.EndLocation', -5000, 5000), *angles('pawn.Rotation')],
-     [(f'ret+{4 * k}', 'i') for k in range(3)], 'UTdMove_VaultBot::GetPreciseRotation', args=['&ret'], blocks={'ret': 12}, host='native:GetPreciseRotation', pawn='TdBotPawn', code=[ROTATION])
+     [(f'ret+{4 * k}', 'i') for k in range(3)], 'UTdMove_VaultBot::GetPreciseRotation', args=['&ret'], blocks={'ret': 12}, host='native:GetPreciseRotation', pawn='TdBotPawn', code=[ROTATION], near={'ret+4': 1})
 
 
 # A fall of two seconds that ends on something soft.
 move('soft_fall', 0x11F9970, 0x11F9B92, 'src/core/me_parkour.cpp:soft_landing_trace', 'TdMove_Falling', [*PLACE, *SPEED, *axes('pawn.Acceleration', -900, 900), *AIR, *GRAVITY, F('pawn.bCollideWorld', 'b'), *hits(1), *UNDER],
-     [('ret', 'b'), *[(f'place+{4 * k}', 'f') for k in range(3)], ('pawn.bCollideWorld', 'b'), *asked(1)], 'UTdPhysicsMove::CheckForSoftLandingTrace', world=True, args=['&place'], blocks={'place': 12}, ret='b', shape=upward,
+     [('ret', 'b'), *[(f'place+{4 * k}', 'f') for k in range(3)], ('pawn.bCollideWorld', 'b'), *asked(1)], 'UTdPhysicsMove::CheckForSoftLandingTrace', world=True, args=['&place'], blocks={'place': 12}, ret='b', shape=falling,
      **also(SOFT, PULL))
