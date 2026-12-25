@@ -17,6 +17,12 @@ namespace amr {
 namespace {
 // Made in play: no package holds it, and it stands in the persistent level.
 bool made(const Object* actor) { return actor && actor->export_index < 0; }
+// What is made has no package of its own: that of its level counts.
+bool of_this_game(const Object* component) {
+    const auto* actor = component->outer;
+    const auto* package = component->package ? component->package : made(actor) && actor->outer ? actor->outer->package : nullptr;
+    return package && package->summary().is_me();
+}
 bool flag(Object* o, const char* n) {
     Property* p = o && o->cls ? o->cls->find_prop(names().make(n)) : nullptr;
     return p && o->props && p->pk == PropKind::Bool && bool_get(p, o->props + p->offset);
@@ -173,7 +179,7 @@ const char* scene_door_path() {
 }
 bool scene_binding_target(Object* c) {
     if (!c || !c->outer || !c->cls || !same_name(names().str(c->cls->name), "StaticMeshComponent")) return false;
-    if (c->package && c->package->summary().is_me())
+    if (of_this_game(c))
         return c->outer->cls && (c->outer->cls->name == names().make("InterpActor") || made(c->outer));
     return c->outer->path() == scene_door_path();
 }
@@ -335,7 +341,7 @@ void SceneBindingPlan::Target::bind(Object* a, Object* c, const Target* like) {
     valid = false;
     level = size_t(-1);
     if (!a->outer->package || !a->outer->package->summary().is_me() ||
-        !c->package || !c->package->summary().is_me() || !scene_binding_target(c)) return;
+        !of_this_game(c) || !scene_binding_target(c)) return;
     if (like && like->actor_class == a->cls->id && like->component_class == c->cls->id) {
         location = like->location, rotation = like->rotation, scale = like->scale, scale3d = like->scale3d;
         hidden = like->hidden, deleted = like->deleted, hidden_game = like->hidden_game;
