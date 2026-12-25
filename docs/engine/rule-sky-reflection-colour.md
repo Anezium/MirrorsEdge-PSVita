@@ -30,5 +30,7 @@ They now compute each colour from the graphs in the packages of the PC game (`Es
 and #716, `Escape_Intro_Bac` #4681) with the colour of the sky, to 0.00001. In the cooked scenes two facades turn blue, the others stay grey.
 
 ## Limits and reuse
+Since [the highlight of the light map](rule-highlight-of-the-light-map.md) every cube gives its own mean. The two colours above stay for tools that
+compile a graph without its pictures.
 Not seen on a console yet. Four small views in E0 get worse by .3 to 3.5 on less than 2 % of the picture. Indoors three objects use the
 sky cube and turn a little bluer: the frosted glass of the Office doors, one desk part, the steel bin. Another game gives its own cube and mean.

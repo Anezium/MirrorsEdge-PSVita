@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <optional>
 
 #include <limits>
@@ -15,6 +16,7 @@
 #include "core/material.h"
 #include "core/mesh.h"
 #include "host/bc3_alpha.h"
+#include "host/me_aircraft.h"
 #include "me_ad_material.h"
 #include "me_material_parameters.h"
 #include "vita/scene_file.h"
@@ -393,6 +395,7 @@ struct Settings {
     float runner = 0;                     // strength of Runner Vision
     bool keep_dark = false;               // keep a glow that is black in this look
     std::optional<float> depth;           // the distance to the eye, for a graph that reads it
+    std::function<TextureData(Object*)> load;  // with it, reflections and highlights take the values of their pictures
 };
 
 // What stands for a reflection, which has no direction in a baked image. The sky and the city are the mean of that cube
@@ -400,6 +403,51 @@ struct Settings {
 inline Vec reflected_light(const std::string& cube) {
     if (cube == "M_GenericCubemaps.Outdoors.CM_GenericOutdoors") return {.293f,.357f,.583f,1};
     return {.18f,.18f,.18f,1};
+}
+
+// The three directions of a light map, in the frame of the surface (x, y, z of each).
+inline constexpr float kLightDirections[3][3] = {{0,.81649658f,.57735027f}, {-.70710678f,-.40824829f,.57735027f},
+                                                 {.70710678f,-.40824829f,.57735027f}};
+
+// Calls `use` with directions that reflect the view, as often as the pixels of a flat surface show them from anywhere.
+template<class Use>
+void seen_reflections(Use use, int count = 4096) {
+    for (int i = 0; i < count; ++i) {
+        const float z = std::sqrt(1-(i+.5f)/count), flat = std::sqrt(1-z*z), turn = i*2.39996323f;
+        use(Vec3{flat*std::cos(turn),flat*std::sin(turn),z},1.f/count);
+    }
+}
+
+// How much of its SpecularColor a surface shows under a light of one, over all views. The PC adds, for each direction of
+// the light map, light x max(0, reflection . direction) ^ (SpecularPower + 1).
+inline float highlight(float power) {
+    float sum = 0;
+    seen_reflections([&](Vec3 r, float share) {
+        for (const auto& d : kLightDirections)
+            sum += share*std::pow(std::max(0.f,r.x*d[0]+r.y*d[1]+r.z*d[2]),power+1);
+    });
+    return sum;
+}
+
+// The mean colour that a cube picture shows, over the same views.
+template<class Load>
+Vec mean_reflection(Object* cube, Load load) {
+    MeCubeImage image;
+    const char* sides[] = {"FacePosX","FaceNegX","FacePosY","FaceNegY","FacePosZ","FaceNegZ"};
+    for (int i = 0; i < 6; ++i) {
+        auto* face = apt::property(cube,sides[i]).object();
+        if (!face) throw std::runtime_error("cube without a face");
+        const ads::Plane plane(load(face));
+        image.faces[i].side = plane.w;
+        for (int y = 0; y < plane.h; ++y) for (int x = 0; x < plane.w; ++x)
+            image.faces[i].pixels.push_back({plane.at(x,y,0),plane.at(x,y,1),plane.at(x,y,2)});
+    }
+    Vec out{0,0,0,1};
+    seen_reflections([&](Vec3 r, float share) {
+        const auto c = image.sample(r);
+        for (int k = 0; k < 3; ++k) out[k] += share*c[k];
+    });
+    return out;
 }
 
 struct Compiler {
@@ -413,6 +461,7 @@ struct Compiler {
     diffuse::Inputs inputs;
     Program p;
     std::map<Object*, int> registers;
+    std::map<Object*, Vec> means;
     std::ostringstream trace;
     bool control_root = false;
     bool live = false;  // keep what the eye and the time change
@@ -437,6 +486,14 @@ struct Compiler {
                 if (auto* e = list.element(i).object(); e && apt::type_name(e) == "MaterialExpressionCosine") screen = true;
         }
         return *screen;
+    }
+    static std::vector<int> inputs_of(const Node& n) {
+        switch (n.op) {
+        case Op::Constant: case Op::Coord: case Op::Cube: case Op::Fresnel: case Op::Vertex: case Op::View: case Op::Reflect: return {};
+        case Op::Sample: case Op::Mask: case Op::Invert: case Op::Abs: case Op::Frac: case Op::Pan: return {n.a};
+        case Op::Lerp: case Op::Clamp: return {n.a,n.b,n.c};
+        default: return {n.a,n.b};
+        }
     }
     // The value of a register that holds one number everywhere.
     std::optional<float> number_of(int id) const {
@@ -551,7 +608,7 @@ struct Compiler {
                 // Neutral incident radiance proxy. Keep the actual graph's
                 // reflection weights, tint, exponent and desaturation.
                 p.reflection = true;
-                return p.emit({Op::Cube,0,0,0,reflected_light(t->path()),4});
+                return p.emit({Op::Cube,0,0,0,settings.load ? mean_reflection(t,settings.load) : reflected_light(t->path()),4});
             }
             if (!is_level_texture(t)) throw std::runtime_error("non-2D texture");
             int uv = inputs.pin(e,"Coordinates") ? pin(e,"Coordinates") :
@@ -649,6 +706,105 @@ struct Compiler {
         return n.op == Op::Constant && n.value[0] == 0 && n.value[1] == 0 && n.value[2] == 0;
     }
 
+    Vec mean_of(Object* texture) {
+        auto [it, fresh] = means.emplace(texture,Vec{});
+        if (!fresh) return it->second;
+        const ads::Plane plane(settings.load(texture));
+        std::array<double,4> sum{};
+        for (int y = 0; y < plane.h; ++y) for (int x = 0; x < plane.w; ++x)
+            for (int k = 0; k < 4; ++k) sum[k] += plane.at(x,y,k);
+        for (int k = 0; k < 4; ++k) it->second[k] = float(sum[k]/plane.w/plane.h);
+        return it->second;
+    }
+
+    // One number for a register that may follow a picture.
+    float typical(int id) {
+        Program q;
+        std::map<int,int> at;
+        const std::function<int(int)> copy = [&](int from) {
+            if (auto it = at.find(from); it != at.end()) return it->second;
+            Node n = p.code[from];
+            if (n.op == Op::Sample) return at[from] = q.emit({Op::Constant,0,0,0,mean_of(p.textures[n.b]),4});
+            if (n.streams & (vertex_input | view_input)) throw std::runtime_error("view");
+            const auto parts = inputs_of(n);
+            if (parts.size() > 0) n.a = copy(parts[0]);
+            if (parts.size() > 1) n.b = copy(parts[1]);
+            if (parts.size() > 2) n.c = copy(parts[2]);
+            return at[from] = q.emit(n);
+        };
+        const int out = copy(id);
+        std::vector<Vec> reg;
+        if (!q.evaluate({},{},reg) || !(reg[out][0] >= 0)) throw std::runtime_error("power");
+        return reg[out][0];
+    }
+
+    // The highlight of the light map: SpecularColor under the light of the surface, for no view in particular. The image
+    // has room for the pattern of the colour, so a highlight with other coordinates gives its mean.
+    void shine() {
+        auto* base = inputs.base;
+        const auto lighting = apt::property(base,"LightingModel");
+        if (!inputs.pin(base,"SpecularColor") || (lighting.data && lighting.as<uint8_t>(PropKind::Byte) != 0)) return;
+        const auto saved = p;
+        const auto saved_registers = registers;
+        const auto give_up = [&](const std::string& why) {
+            p = saved;
+            registers = saved_registers;
+            trace << " highlight-dropped=" << why;
+        };
+        try {
+            const int diffuse = p.color;
+            trace << " SpecularColor:";
+            const int colour = pin(base,"SpecularColor");
+            const float power = inputs.pin(base,"SpecularPower") ? typical(pin(base,"SpecularPower")) : 15.f;
+            std::vector<bool> read(p.code.size());
+            const std::function<void(int)> walk = [&](int id) {
+                if (read[id]) return;
+                read[id] = true;
+                const auto& n = p.code[id];
+                for (int next : inputs_of(n)) walk(next);
+            };
+            walk(diffuse);
+            std::vector<int> patterns;
+            for (size_t i = 0; i < read.size(); ++i) if (read[i] && p.code[i].op == Op::Sample) patterns.push_back(p.code[i].a);
+            std::map<int,int> copies;
+            const std::function<int(int)> copy = [&](int id) {
+                if (auto it = copies.find(id); it != copies.end()) return it->second;
+                Node n = p.code[id];
+                if (n.op == Op::Vertex || n.op == Op::View || n.op == Op::Reflect || n.op == Op::Fade || n.op == Op::Pan)
+                    throw std::runtime_error("view");
+                if (n.op == Op::Sample && std::none_of(patterns.begin(),patterns.end(),[&](int other) { return p.code[other] == p.code[n.a]; })) {
+                    return copies[id] = p.emit({Op::Constant,0,0,0,mean_of(p.textures[n.b]),4});
+                }
+                const auto from = inputs_of(n);
+                if (n.op != Op::Sample) {
+                    if (from.size() > 0) n.a = copy(from[0]);
+                    if (from.size() > 1) n.b = copy(from[1]);
+                    if (from.size() > 2) n.c = copy(from[2]);
+                }
+                return copies[id] = p.emit(n);
+            };
+            const int light = p.emit({Op::Multiply,copy(colour),p.constant(highlight(power))});
+            p.color = p.emit({Op::Add,diffuse,light});
+            // What was only read for its mean must not ask for its texels.
+            for (size_t i = saved.code.size(); i < p.code.size(); ++i)
+                if (p.code[i].op == Op::Sample && std::none_of(copies.begin(),copies.end(),[&](const auto& c) { return size_t(c.second) == i; }))
+                    p.code[i] = Node{Op::Constant,0,0,0,{},4};
+            for (int i = int(p.textures.size()); i-- > int(saved.textures.size());) {
+                if (std::any_of(p.code.begin(),p.code.end(),[&](const Node& n) { return n.op == Op::Sample && n.b == i; })) continue;
+                p.textures.erase(p.textures.begin()+i);
+                for (auto& n : p.code) if (n.op == Op::Sample && n.b > i) --n.b;
+            }
+            registers = saved_registers;
+            p.controls = saved.controls;
+            p.rgb_inputs = saved.rgb_inputs;
+            p.reflection = saved.reflection;
+            p.fresnel = saved.fresnel;
+            trace << " highlight power=" << power;
+        } catch (const std::runtime_error& e) {
+            give_up(e.what());
+        }
+    }
+
     Program compile(MaterialBlend blend) {
         auto* base = inputs.base;
         if (!apt::is_a(base,"Material")) { p.color_error = true; p.error = "missing master"; return p; }
@@ -692,6 +848,7 @@ struct Compiler {
             control_root = false;
         }
         p.color = root("DiffuseColor",p.color_error);
+        if (settings.load && p.color >= 0 && !p.color_error) shine();
         if (p.color < 0 && !p.color_error) {
             p.emission = root("EmissiveColor",p.color_error);
             p.color = p.emission;

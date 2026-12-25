@@ -59,6 +59,35 @@ TEST(me_material_graph_only_the_outdoor_reflection_is_blue) {
     CHECK(sky[0]>.18f && sky[2]>sky[1] && sky[1]>sky[0]);
 }
 
+// The PC adds SpecularColor under each direction of the light map. The image of a surface holds the part of it that is
+// typical of a view, and a pattern with other coordinates than the colour gives its mean.
+TEST(me_material_graph_highlight_of_the_light_map_is_in_the_image) {
+    Expression colour("MaterialExpressionConstant"), bright("MaterialExpressionConstant"), power("MaterialExpressionConstant");
+    colour.field("R",PropKind::Float,.1f);
+    bright.field("R",PropKind::Float,.5f);
+    power.field("R",PropKind::Float,4.f);
+    const auto value = [&](bool pictures, bool with_power, uint8_t lighting) {
+        Expression material("Material");
+        material.pin("DiffuseColor",&colour);
+        material.pin("SpecularColor",&bright);
+        if (with_power) material.pin("SpecularPower",&power);
+        material.field("LightingModel",PropKind::Byte,lighting);
+        Settings settings;
+        if (pictures) settings.load = [](Object*) -> TextureData { throw std::runtime_error("no picture here"); };
+        const auto p = Compiler(&material,settings).compile(MaterialBlend::Opaque);
+        CHECK(p.complete());
+        std::vector<Vec> reg;
+        CHECK(p.evaluate({},{},reg));
+        return reg.at(p.color)[0];
+    };
+    CHECK_NEAR(value(false,true,0),.1f,1e-6f);                       // no pictures, the authored colour alone
+    CHECK_NEAR(value(true,true,0),.1f+.5f*highlight(4),1e-6f);
+    CHECK_NEAR(value(true,false,0),.1f+.5f*highlight(15),1e-6f);  // the power of a material that names none
+    CHECK_NEAR(value(true,true,1),.1f,1e-6f);                         // light without a direction has no highlight
+    CHECK(highlight(1) > highlight(4) && highlight(4) > highlight(20) && highlight(64) > 0);
+    CHECK(highlight(4) < .6f);
+}
+
 // A screen shows its pictures in turn, by the sign of a wave of the time. The cook takes the one of the time 0.
 TEST(me_material_graph_screen_is_baked_at_the_time_zero) {
     Expression time("MaterialExpressionTime"), speed("MaterialExpressionScalarParameter"), clock("MaterialExpressionMultiply");

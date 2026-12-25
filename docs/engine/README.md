@@ -171,7 +171,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 312)
+## Behaviour of the original engine (`rule`, 313)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -337,6 +337,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Never let the colour grade curve go down](rule-grade-curve-never-falls.md) | engine-in-game-file | host-proven | On the roofs of Flight, bright walls and floors showed green, sky blue, turquoise, purple and yellow patches. |
 | [Only the fixed world stands between her and the policeman she disarms](rule-fixed-world-between-disarm.md) | engine-in-game-file | host-proven | A disarm was refused when a pawn, a door or a prop stood on the line between the two. |
 | [Policemen see through what the level marks for them](rule-policeman-sees-through-glass.md) | engine-in-game-file | host-proven | In the Office, policemen lost the player behind clear glass. |
+| [Put the highlight of the light map in the baked colour](rule-highlight-of-the-light-map.md) | engine-in-game-file | host-proven | Metal, tiles, bricks and carpets were too dark beside the PC, and the black pipes of the service rooms too light. |
 | [Read material parameters that have no name](rule-unnamed-material-parameter.md) | engine-in-game-file | host-proven | Lamps that are off glowed green-yellow, and lamps that are white were cyan. |
 | [Script that waits for the levels ahead stops the world, in slices](rule-block-while-loading.md) | engine-in-game-file | host-proven | The game closed when the player reached the next zone before its levels. |
 | [Scripted sounds play on every target, go down behind a wall and end with their longest wave](rule-scripted-sounds.md) | engine-in-game-file | host-proven | A helicopter or a radio behind a wall was as loud as in the open. |

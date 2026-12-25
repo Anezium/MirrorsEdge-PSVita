@@ -367,6 +367,7 @@ struct Cook {
     std::map<Object*, bool> emitters;
     std::set<int> glowing_slots;
     std::map<Object*, graph::Program> programs;
+    inline static bool highlights = true;  // --no-highlights: the images without SpecularColor, for a comparison
     std::optional<SettableScalars> settable;
     float least_emission = 0;  // what the other looks of the surface need
     float surface_light = .5f;  // the light that the image is exact at
@@ -875,6 +876,7 @@ struct Cook {
              info.blend == MaterialBlend::Additive)) {
             graph::Settings settings;
             settings.keep_dark = settable->count(obj) != 0;  // Kismet may light it
+            if (highlights) settings.load = [this](Object* tex) { return source(tex,64); };
             prog->second = graph::Compiler(obj,settings).compile(info.blend);
         }
         const auto& p = prog->second;
@@ -949,7 +951,9 @@ struct Cook {
                                          : lower_added(info,p,mesh,first,count,mat,rule);
             } else if (!special && info.blend != MaterialBlend::Modulate) {
                 const auto live = settable->find(obj);
-                states = material_states(obj,info.blend,p,live == settable->end() ? nullptr : &live->second,loi);
+                graph::Settings pictures;
+                if (highlights) pictures.load = [this](Object* tex) { return source(tex,64); };
+                states = material_states(obj,info.blend,p,live == settable->end() ? nullptr : &live->second,loi,8,pictures);
                 least_emission = 0;
                 if (!states.empty() && p.glow >= 0) {
                     if (lit && moving_light) surface_light = moving_light();
@@ -2352,7 +2356,7 @@ int main(int argc, char** argv) try {
     if (argc < 3) {
         std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] "
                      "[--only boot,link,collision,scene[,audio]] [--chapters table] [--survey file] [--zone z0|pt2|all | "
-                     "--chapter id [--set E0,E2|checkpoint] [--shared-textures] | --backdrop map [--light 512]]\n";
+                     "--chapter id [--set E0,E2|checkpoint] [--shared-textures] | --backdrop map [--light 512]] [--no-highlights]\n";
         return 2;
     }
     std::cout << std::unitbuf;
@@ -2366,6 +2370,7 @@ int main(int argc, char** argv) try {
     for (int i = 3; i < argc; ++i) {
         const std::string key = argv[i];
         if (key == "--shared-textures") { shared = true; continue; }
+        if (key == "--no-highlights") { me::story_cook::Cook::highlights = false; continue; }
         require(++i < argc && *argv[i], "missing value: " + key);
         const std::string value = argv[i];
         if (key == "--max-diffuse" && (value == "128" || value == "256" || value == "512")) limit = std::stoi(value);

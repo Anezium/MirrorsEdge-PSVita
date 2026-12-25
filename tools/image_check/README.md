@@ -89,6 +89,9 @@ The report has one row for each surface whose hue differs by more than .06 on 40
 material, light map, levels with their pixels, both colours, both lights and the worst place. The row `added` tells how
 far the pixels under additive light are from the PC, and how far measured rooms are from the depth.
 
+`--surfaces table.tsv` writes one row for each view and material: the mean colour of the PC, ours with the grade, with the light of
+the air, without the grade, and by how much its light would have to grow to reach the PC. Use it to judge brightness.
+
 Exit code 1 means a level of detail changed a colour. Differences from the PC never fail the run: a surface in another
 place, a sign or a screen that is not cooked, bloom and blur count as well.
 

@@ -33,7 +33,7 @@ struct MaterialState {
 // Every other look of a compiled material. `base` is its authored look without the paint. Empty
 // when there is none, or when there are more than `most`.
 inline std::vector<MaterialState> material_states(Object* obj, MaterialBlend blend, const graph::Program& base,
-        const std::map<std::string, std::set<float>>* settable, bool runner, size_t most = 8) {
+        const std::map<std::string, std::set<float>>* settable, bool runner, size_t most = 8, const graph::Settings& from = {}) {
     std::vector<vita::MeMaterialLook> looks{{}};
     for (const auto& [name, authored] : base.scalars) {
         if (!settable) break;
@@ -61,7 +61,7 @@ inline std::vector<MaterialState> material_states(Object* obj, MaterialBlend ble
     std::vector<MaterialState> out;
     if (looks.size() > most + 1) return out;
     for (size_t i = 1; i < looks.size(); ++i) {
-        graph::Settings settings;
+        graph::Settings settings = from;
         for (const auto& s : looks[i].scalars) settings.scalars[s.name] = s.value;
         settings.runner = looks[i].runner ? 1.f : 0.f;
         settings.keep_dark = true;
