@@ -464,6 +464,7 @@ void collect_nodes_by_name(AnimCache& c, Object* root, std::vector<Object*>* out
     if (!root) return;
     static const uint32_t object_scope = names().intern("Object");
     const Name component_backlink = names().make("SkelComponent");
+    const Name aim_source = names().make("TemplateNode");  // of World::aim_poses, in the template
     std::vector<Object*> stack{root};
     std::set<Object*> seen;
     while (!stack.empty()) {
@@ -477,7 +478,7 @@ void collect_nodes_by_name(AnimCache& c, Object* root, std::vector<Object*>* out
             if (x && is_anim_object(c, x) && !seen.count(x)) stack.push_back(x);
         };
         for (Property* p : o->cls->all_props) {
-            if (!p || p->name == component_backlink) continue;
+            if (!p || p->name == component_backlink || p->name == aim_source) continue;
             // Core.Object's ObjectArchetype and Outer lead out of this tree:
             // an instanced root's archetype is the cooked template, whose
             // nodes another spawn's runtime may already reference.
@@ -537,8 +538,9 @@ NodeClass& node_class(AnimCache& c, Object* o) {
     };
     static const uint32_t object_scope = names().intern("Object");
     const Name component_backlink = names().make("SkelComponent");
+    const Name aim_source = names().make("TemplateNode");  // of World::aim_poses, in the template
     for (const Property* p : o->cls->all_props) {
-        if (!p || p->name == component_backlink) continue;
+        if (!p || p->name == component_backlink || p->name == aim_source) continue;
         // Core.Object's ObjectArchetype and Outer lead out of this tree:
         // an instanced root's archetype is the cooked template, whose
         // nodes another spawn's runtime may already reference.

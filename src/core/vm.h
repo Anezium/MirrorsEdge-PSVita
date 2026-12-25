@@ -184,7 +184,9 @@ public:
     // copies the class defaults.
     // The values are those of `model`, an object of the same class, or else
     // the defaults of the class. The archetype stays the default object.
-    Object* new_object(Class* cls, Object* outer, Name name, const Object* model = nullptr);
+    // `left_out`: an array that the new object does not take over from the model.
+    Object* new_object(Class* cls, Object* outer, Name name, const Object* model = nullptr,
+                       const Property* left_out = nullptr);
     // For ordering live snapshots only. Slot recycling and VM compaction
     // can change these ranks, so never store one in a persistent index.
     uint64_t object_order(const Object* object) const;

@@ -71,6 +71,8 @@ extern bool copy_slow;
 
 // Whole structs (all_props), value points at the struct's first byte.
 void struct_copy(const Struct* s, uint8_t* dst, const uint8_t* src);
+// The same without `left_out`, an array of `s` itself. The value at `dst` stays as it was.
+void struct_copy_without(const Struct* s, uint8_t* dst, const uint8_t* src, const Property* left_out);
 void struct_destroy(const Struct* s, uint8_t* value);
 // GC reference fixup, including nested structs, arrays, interfaces and delegates.
 // Build the reference layout once per type during a single unload. Layouts

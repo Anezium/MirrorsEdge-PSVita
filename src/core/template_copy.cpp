@@ -34,8 +34,10 @@ struct TemplateSlots {
         int stride;
     };
     using List = std::vector<Slot>;
+    const World* world = nullptr;
     uint32_t owner = 0;
     uint64_t revision = 0;
+    bool copies = false;  // aim_copies when the layouts were made
     std::unordered_map<const Struct*, List> layouts;
     std::unordered_map<const Property*, List> elements;
 
@@ -64,8 +66,11 @@ struct TemplateSlots {
     const List& layout(const Struct* type) {
         auto [it, fresh] = layouts.try_emplace(type);
         auto& slots = it->second;  // References survive nested map insertions.
-        if (fresh)
-            for (auto* field : type->all_props) append(slots, field, field->offset);
+        if (!fresh) return slots;
+        // What stays with the template is not a part of the copy.
+        const auto* poses = world && type->kind == ObjKind::Class ? world->aim_poses(static_cast<const Class*>(type)) : nullptr;
+        for (auto* field : type->all_props)
+            if (!poses || (field != poses->profiles && field != poses->source)) append(slots, field, field->offset);
         return slots;
     }
 
@@ -166,6 +171,7 @@ struct TemplateCopies::Builder {
         return true;
     }
     bool build(Object* model) {
+        slots.world = &world;
         list.bases = 1;
         list.parts.push_back({model, nullptr, 0, -1, -1, offset_of(model, "ObjectArchetype")});
         for (Object* base = model; base && instances.emplace(base, 0).second; base = base->archetype) {
@@ -374,8 +380,9 @@ void TemplateCopies::run(const List& list, Object* root) {
 
 bool TemplateCopies::copy(Object* root, Object* model, const Class* child_class) {
     if (copy_slow || !model->id || !model->cls || !model->props || root == model) return false;
-    if (revision_ != world_.linker().binding_revision()) {
+    if (revision_ != world_.linker().binding_revision() || copies_ != aim_copies) {
         lists_.clear();
+        copies_ = aim_copies;
         revision_ = world_.linker().binding_revision();
     }
     // Most templates of a level are copied once. The second copy makes the list.
@@ -400,6 +407,7 @@ bool TemplateCopies::copy(Object* root, Object* model, const Class* child_class)
     ++used_;
     if (!Check::on()) return run(list, root), true;
     Check check{child_class};
+    check.slots.world = &world_;
     check.before(root);
     run(list, root);
     check.after(root, model, made_);
@@ -431,12 +439,14 @@ void World::instance_template_children(Object* instance, Object* model, const Cl
     // Only immutable descriptors cross calls. Drop all of them before
     // touching a different world or a changed set of linked packages.
     static thread_local TemplateSlots slots;
-    if (slots.owner != generation_ || slots.revision != lk_.binding_revision()) {
+    if (slots.owner != generation_ || slots.revision != lk_.binding_revision() || slots.copies != aim_copies) {
         slots.layouts.clear();
         slots.elements.clear();
         slots.owner = generation_;
         slots.revision = lk_.binding_revision();
+        slots.copies = aim_copies;
     }
+    slots.world = this;
     auto visit = [&](Object* object, auto& remap) {
         auto report = [&](auto&, Object* ref) -> Object* {
             Object* copy = remap(remap, ref);
@@ -452,7 +462,7 @@ void World::instance_template_children(Object* instance, Object* model, const Cl
         if (child_class && !ref->is_a(child_class)) return ref;
         Object* outer = self(self, ref->outer);
         if (outer == ref->outer) return ref;
-        Object* child = new_subobject(ref->cls, outer, ref);
+        Object* child = new_tree_part(ref, outer);
         instances.emplace(ref, child);
         visit(child, self);
         set_object(child, "ObjectArchetype", ref);

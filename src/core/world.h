@@ -44,6 +44,8 @@ extern bool events_slow;
 extern bool leave_slow;
 // A/B control: read everything that script made at each collection of destroyed actors. collect_slow.flag
 extern bool collect_slow;
+// A/B control: every animation tree has its own copy of the aim poses of its template, as before. aim_copies.flag
+extern bool aim_copies;
 // Host check (ME_CHECK_DESTROY): read the whole lists as well, and stop at the first difference.
 extern bool destroy_check;
 // Test hook: what the end of actors has read so far.
@@ -66,6 +68,10 @@ public:
     Object* new_subobject(Class* cls, Object* owner, Object* model = nullptr, Name name = {});
     Object* new_subobject_at(Object* model, Object* owner, int32_t outer_at, int32_t owner_at);
     void instance_template_children(Object* instance, Object* model, const Class* child_class = nullptr);
+    // UAnimNodeAimOffset::PostAnimNodeInstance (0x00cfe210): the copy of a node names the node that it was made from
+    // and leaves the aim poses there. Null for a class that has none.
+    struct AimPoses { const Class* node = nullptr; const Property* profiles = nullptr; const Property* source = nullptr; };
+    const AimPoses* aim_poses(const Class* cls) const;
     TemplateCopies* template_copies() const { return template_copies_.get(); }
     ObjectSet level_unload_candidates(ObjectSet exports) const;
     void associate_spawned_controller(Object* pawn, Object* controller);
@@ -389,6 +395,10 @@ private:
     std::unique_ptr<Kismet> kismet_;
     std::unique_ptr<ParticleLife> particle_life_;
     std::unique_ptr<TemplateCopies> template_copies_;
+    mutable AimPoses aim_poses_;
+    mutable bool aim_poses_known_ = false;
+    Object* new_tree_part(Object* model, Object* owner);
+    void name_aim_source(Object* node, Object* model, const AimPoses& poses);
     void forget_unloaded_objects(const ObjectSet& removed);
     void prune_level_objects(const ObjectSet& removed);
     size_t released_ = 0;  // objects of the release_level that the collection has yet to follow

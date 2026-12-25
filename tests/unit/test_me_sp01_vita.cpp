@@ -8812,6 +8812,82 @@ TEST(me_flight_template_lists_copy_each_tree_as_the_walk) {
     }
 }
 
+// The copy of a tree leaves the aim poses in the template, as UAnimNodeAimOffset::PostAnimNodeInstance (0x00cfe210)
+// does: about 600 KB for each policeman. The first copy takes the walk, the later ones the list.
+TEST(me_flight_policemen_read_the_aim_poses_of_their_template) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    struct Restore {
+        bool copies = aim_copies, slow = template_list_slow;
+        ~Restore() { aim_copies = copies, template_list_slow = slow; }
+    } restore;
+    aim_copies = false;
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(90);
+    const auto men = game.policemen();
+    CHECK(!men.empty());
+    const auto poses = [](Object* node, size_t* bytes = nullptr) {
+        const auto profiles = apt::property(node, "Profiles");
+        for (int i = 0; bytes && i < profiles.array().num; ++i) {
+            const auto parts = profiles.element(i).field("AimComponents");
+            *bytes += size_t(parts.array().num) * size_t(prop_element_stride(prop_inner(parts.property)));
+        }
+        return profiles.array().num;
+    };
+    size_t nodes = 0, bytes = 0;
+    for (auto* man : men) {
+        auto* runtime = animtree_runtime(w, w.get_object(man, "Mesh"));
+        CHECK(runtime != nullptr);
+        if (!runtime) continue;
+        for (auto* node : runtime->nodes()) {
+            if (!apt::is_a(node, "AnimNodeAimOffset")) continue;
+            ++nodes;
+            CHECK(!node->package);  // the reference to the template leads no node of it into this tree
+            CHECK_EQ(poses(node), 0);
+            CHECK(node->archetype && w.get_object(node, "TemplateNode") == node->archetype);
+            CHECK(poses(node->archetype, &bytes) > 0);
+        }
+    }
+    CHECK(nodes >= men.size());
+    std::printf("    %zu policemen, %zu aim nodes, %zu bytes that they do not copy\n", men.size(), nodes, bytes);
+    CHECK(bytes > men.size() * 300000);
+    // The switch gives each copy its own poses again, by the walk and by the list.
+    auto* tree = w.get_object(w.get_object(men.front(), "Mesh"), "AnimTreeTemplate");
+    for (const bool copies : {true, false})
+        for (const bool slow : {true, false, false, false}) {
+            aim_copies = copies;
+            template_list_slow = slow;
+            auto* made = w.new_subobject(tree->cls, game.pawn(), tree);
+            w.instance_template_children(made, tree);
+            size_t held = 0, seen = 0;
+            std::set<Object*> known{made};
+            std::vector<Object*> open{made};
+            while (!open.empty()) {
+                auto* node = open.back();
+                open.pop_back();
+                if (apt::is_a(node, "AnimNodeAimOffset")) {
+                    ++seen;
+                    CHECK_EQ(poses(node), copies ? poses(node->archetype) : 0);
+                    CHECK(w.get_object(node, "TemplateNode") == (copies ? nullptr : node->archetype));
+                    poses(node, &held);
+                }
+                if (!apt::is_a(node, "AnimNodeBlendBase")) continue;
+                const auto children = apt::property(node, "Children");
+                for (int i = 0; i < children.array().num; ++i)
+                    if (auto* child = children.element(i).field("Anim").object(); child && known.insert(child).second)
+                        open.push_back(child);
+            }
+            CHECK(seen > 0 && (held > 300000) == copies);
+        }
+    check_no_script_gap(w);
+}
+
 // A policeman of the Plaza keeps the distance of his weapon, as in the PC
 // recording: 3000 units, 400 more while he advances.
 TEST(me_flight_plaza_policemen_keep_the_distance_of_their_weapon) {

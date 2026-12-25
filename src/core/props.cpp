@@ -641,6 +641,19 @@ bool prop_identical_elem(const Property* p, const uint8_t* a, const uint8_t* b) 
     return identical_elem(p, a, b);
 }
 
+void struct_copy_without(const Struct* s, uint8_t* dst, const uint8_t* src, const Property* left_out) {
+    if (!s || !dst || !src || dst == src) return;
+    if (!by_property()) {
+        for (const auto& step : copy_plan(s)->steps) {
+            if (!step.owned) std::memcpy(dst + step.offset, src + step.offset, size_t(step.bytes));
+            else if (step.offset != left_out->offset) copy_elem(step.owned, dst + step.offset, src + step.offset);
+        }
+        return;
+    }
+    for (const Property* p : s->all_props)
+        if (p != left_out && p->offset >= 0) prop_copy(p, dst + p->offset, src + p->offset);
+}
+
 #if ME_HOST_CHECKS
 static void check_copy(const Struct* s, const uint8_t* dst, const uint8_t* src);
 #endif
