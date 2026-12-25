@@ -30,6 +30,7 @@ inline constexpr const char* kArmedTemplates[] = {
 // The mesh of the weapon that a bot template equips, in the view of its owner or
 // in the view of the others. Null while no level in memory exports it.
 Object* weapon_mesh(Linker& lk, const Class* bot_template, bool local);
+Object* weapon_class_mesh(Linker& lk, const Class* weapon, bool local);
 
 // SP00's sparring partner uses the same TdBotPawn and AI setup as story bots.
 void register_bot_natives(Vm& vm);
@@ -61,11 +62,12 @@ void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates*
 // The same work for levels that arrive, in steps. The levels stay linked
 // until the last step: the cursor holds their objects.
 struct StoryRetention {
-    size_t package = 0, cursor = 0, kept = 0, decoded = 0;
+    size_t package = 0, cursor = 0, kept = 0, decoded = 0, figured = 0;
     bool listed = false;
     std::set<std::string_view> template_paths;  // of StoryTemplates::paths
     std::set<Object*> sets, meshes, components;
     std::vector<Object*> roots, assets, people;  // people: bodies and clips of the pedestrians
+    std::vector<Object*> figures;               // meshes of the figures that stand in a level
 };
 // False when the time was `over` before the last step.
 bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates& templates, StoryRetention& work,

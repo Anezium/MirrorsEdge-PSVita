@@ -14,11 +14,13 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "vita/me_crowd_draw.h"
+#include "automation/me_route.h"
 #include "core/actor_collision.h"
 #include "core/animtree.h"
 #include "core/crowd.h"
@@ -6312,3 +6314,89 @@ TEST(me_sp01_kismet_ai_flight_crowd_drawn) {
         CHECK(most > 5 && !apart && !wrong && moved == 3 && street.undrawn().empty());
     });
 }
+
+// The story as the console plays it, from a save. False without the data.
+static bool start_story(vita::Sp01VitaSession& game, const char* chapter, const char* save) {
+    const auto* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    const auto* stage = std::getenv("ME_STORY_STAGE");
+    const auto* table = std::getenv("ME_STORY_TABLE");
+    if (!data || !stage || !table) {
+        std::printf("SKIP: needs campaign data, ME_STORY_STAGE and ME_STORY_TABLE\n");
+        return false;
+    }
+    std::ifstream chapters(table);
+    campaign::add_chapters(chapters);
+    vita::Sp01VitaOptions opt;
+    opt.root = data;
+    opt.stage = std::string(stage) + "/" + NameTable::lower(chapter);
+    opt.chapter = chapter;
+    opt.audio_checkpoint = save;
+    std::string why;
+    if (!game.boot(opt, why) || !game.start(why) || !game.resume_checkpoint(save, why)) throw std::runtime_error(why);
+    return true;
+}
+
+// The boss of chapter 4, by the pad alone from the save before the fight. The scene opens one window for the button that changes
+// the weapon. With a press in the window she has to walk on: the end of the fight must give the controls back. With `miss` she
+// first lets the window pass, dies and starts again.
+static void disarm_the_boss(bool miss) {
+    vita::Sp01VitaSession game;
+    if (!start_story(game, "SP04", "Subway_bossfight")) return;
+    auto& w = game.story().scene.world;
+    w.kismet()->set_trace(true);
+    std::istringstream route("check Subway_bossfight 3\nwait 1\nrun -70 -11966 7168 155 14\nwait 100\ncheck boss_fight_no_cs 4\n");
+    const auto steps = route::read(route);
+    route::Player player(steps, 30, "Subway_bossfight");
+    size_t cursor = 0;
+    int deaths = 0, failed = 0, won = 0, last = -1, pressed = 0, reached = 0;
+    bool dead = false;
+    float walked = 0;
+    Vec3 from{};
+    for (int frame = 0; frame < 4500 && walked < 100; ++frame) {
+        const auto view = vita::observe(game);
+        deaths += view.dead && !dead;
+        dead = view.dead;
+        PadSample pad = vita::controls(route::Pad{});
+        if (view.checkpoint != "boss_fight_no_cs") pad = vita::controls(player.tick(view));
+        else {
+            if (!reached) std::printf("    checkpoint after the fight at tick %d (%.0f %.0f %.0f)\n", frame, view.x, view.y, view.z);
+            if (!reached) reached = frame, from = {view.x, view.y, view.z};
+            // From here on the stick has to move her. She stands at the edge of the roof and looks over it, so she walks back.
+            pad.ly = 255;
+            if (view.move == 1) walked = std::hypot(view.x - from.x, view.y - from.y);
+        }
+        const auto& records = w.kismet()->trace_lines();
+        for (; cursor < records.size(); ++cursor) {
+            const auto& s = records[cursor].second;
+            if (deaths == miss && !pressed && s.find("\"Complete\" -> TdGame.SeqAct_TdEnablePlayerInput") != std::string::npos) {
+                pad.buttons |= MeTriangle;
+                pressed = frame;
+            }
+            if (s.find("out TdGame.SeqAct_TdDisarmRopeburn ") == std::string::npos) continue;
+            const bool success = s.find("\"Succeeded\"") != std::string::npos;
+            CHECK(success == (pressed != 0));  // never the other output too
+            if (std::exchange(last, frame) != frame) ++(success ? won : failed);  // one line for each link
+        }
+        if (!game.tick_pad(pad)) throw std::runtime_error("the game stopped at tick " + std::to_string(frame));
+    }
+    std::printf("    deaths %d, failed %d, pressed at %d, won %d, walked %.0f\n", deaths, failed, pressed, won, walked);
+    CHECK(deaths == miss && failed == miss && pressed && won == 1 && reached);
+    CHECK(walked >= 100 && !dead);
+    CHECK(w.event_errors().empty());
+    CHECK(take_native_export_errors().empty());
+}
+TEST(me_campaign_disarm_first_try) { disarm_the_boss(false); }
+TEST(me_campaign_disarm_retry_from_save) { disarm_the_boss(true); }
+
+// What a level shows some seconds after the start has to be there when its package is closed: the shield of a riot policeman,
+// whose class is a text in his template, and a figure that hangs hidden on the helicopter of the last scene.
+static void stand_for(const char* chapter, const char* save, int seconds) {
+    vita::Sp01VitaSession game;
+    if (!start_story(game, chapter, save)) return;
+    auto pad = vita::controls(route::Pad{});
+    for (int tick = 0; tick < 30 * seconds; ++tick)
+        if (!game.tick_pad(pad)) throw std::runtime_error("the game stopped at tick " + std::to_string(tick));
+    CHECK(take_native_export_errors().empty());
+}
+TEST(me_campaign_shield_of_a_riot_policeman_is_kept) { stand_for("SP05", "Mall_Ambush", 20); }
+TEST(me_campaign_hidden_figure_of_the_last_scene_is_kept) { stand_for("SP09", "End_game", 20); }
