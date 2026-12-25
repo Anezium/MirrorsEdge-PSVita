@@ -3,7 +3,7 @@ title: A box meets a triangle of a mesh like on the PC
 kind: rule
 scope: engine
 status: host-proven
-commits: []
+commits: [a2efd55f]
 files: [src/core/hull_check.cpp, src/core/hull_check.h, src/core/collision.cpp, tests/unit/test_hull_check.cpp, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
 ---
