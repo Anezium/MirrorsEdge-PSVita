@@ -153,8 +153,10 @@ class Recipe(unittest.TestCase):
 
     def test_every_sound_bank_is_cooked_for_every_language_with_its_packages(self):
         banks = [line for line in (self.shared + self.cook).split("\n") if "/me_cook_audio" in line]
-        self.assertEqual(len(banks), 3)  # a chapter with streamed levels, the tutorial, the two of the Edge
-        for line in banks:
+        menus = [line for line in banks if " --menus " in line]  # songs and buttons, the same in every language
+        self.assertEqual(len(menus), 1)
+        self.assertEqual(len(banks), 4)  # a chapter with streamed levels, the tutorial, the two of the Edge, the menus
+        for line in [b for b in banks if b not in menus]:
             self.assertRegex(line, r'--loc "\$[ST]/[\w-]+"')
             self.assertRegex(line, r"--lang \$[l4]")
         for cook, call in ((self.cook, 'streamed_bank sp01b "$C" $O/sp01b/audio $l'), (self.read("chapter-cook.sh"), 'streamed_bank $ID "$X" $F/audio $l')):
