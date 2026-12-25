@@ -1158,6 +1158,8 @@ int main() {
         std::fprintf(file, "ME probe_batch_slow=%d\n", amr::probe_batch_slow);
         amr::wide_window_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/wide_window_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME wide_window_slow=%d\n", amr::wide_window_slow);
+        amr::batch_groups_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/batch_groups_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME batch_groups_slow=%d\n", amr::batch_groups_slow);
         amr::awake_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/awake_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME awake_slow=%d\n", amr::awake_slow);
         amr::base_list_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/base_list_slow.flag", &mode_stat) == 0;

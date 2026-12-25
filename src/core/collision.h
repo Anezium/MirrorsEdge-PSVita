@@ -51,6 +51,8 @@ extern bool wide_window_slow;
 extern bool hull_triangles;
 extern bool bsp_triangles;  // A/B control: boxes meet the faces of the level BSP, as before, not its solids
 extern bool ray_triangles;  // A/B control: lines meet triangles everywhere, as before, not the hulls and the BSP tree
+// Until 9f229c7f every cast of a batch asked the live switches of each actor in its way again.
+extern bool batch_groups_slow;
 
 class Linker;
 struct PcHullSpace;
@@ -156,6 +158,10 @@ struct LineTraceQuery {
     // The issuing walking step also guarantees no mover enable/disable
     // or transform changes until it issues a new batch.
     bool nearby_movers = false;
+    // Names the rules of `accept` and `filter`, nonzero when they depend only on this number and on what stays
+    // the same for the whole batch. trace_group_enabled then answers once per actor and batch.
+    uint32_t rules = 0;
+    static constexpr uint32_t kMoveRules = 1u << 31, kPawnRules = 1u << 30;  // with trace flags below
     bool accepts(Object* actor, Object* component, CollisionSource source) const {
         return (!filter || (*filter)(actor)) && (!accept || accept(context, actor, component, source));
     }

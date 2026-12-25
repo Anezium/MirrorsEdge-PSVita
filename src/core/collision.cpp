@@ -73,6 +73,7 @@ bool wide_window_slow = false;
 bool hull_triangles = false;
 bool bsp_triangles = false;
 bool ray_triangles = false;
+bool batch_groups_slow = false;
 #else
 bool pose_slow = std::getenv("ME_POSE_SLOW") != nullptr;
 bool mover_tree_slow = std::getenv("ME_MOVER_TREE_SLOW") != nullptr;
@@ -83,6 +84,7 @@ bool wide_window_slow = std::getenv("ME_WIDE_WINDOW_SLOW") != nullptr;
 bool hull_triangles = std::getenv("ME_HULL_TRIANGLES") != nullptr;
 bool bsp_triangles = std::getenv("ME_BSP_TRIANGLES") != nullptr;
 bool ray_triangles = std::getenv("ME_RAY_TRIANGLES") != nullptr;
+bool batch_groups_slow = std::getenv("ME_BATCH_GROUPS_SLOW") != nullptr;
 #endif
 
 struct MeshData {
@@ -1601,8 +1603,39 @@ bool CollisionGeometry::trace_group_enabled(const Group& g, uint8_t extent_mask,
     // mover takes the flag away for a moment.
     if (query && query->td_move_extent &&
         !(g.actor_block.read(g.actor, true) && g.component_block.read(g.component, true))) return false;
-    return group_enabled(g, extent_mask == 1) &&
-           (!query || query->accepts(g.actor, g.component, source));
+    const auto ask = [&] {
+        return group_enabled(g, extent_mask == 1) && (!query || query->accepts(g.actor, g.component, source));
+    };
+    if (!query || !query->rules || !query->sweep_batch || batch_groups_slow) return ask();
+    struct Kept {
+        uint64_t batch = 0;
+        const Group* group = nullptr;
+        uint32_t rules = 0;
+        uint8_t mask = 0;
+        bool on = false;
+    };
+    static Kept kept[256];
+    auto& k = kept[((uint32_t(uintptr_t(&g) >> 3) ^ query->rules) * 0x9e3779b1u) >> 24];
+    if (k.batch == query->sweep_batch && k.group == &g && k.rules == query->rules && k.mask == extent_mask) {
+#if ME_HOST_CHECKS
+        static const bool check = std::getenv("ME_CHECK_BATCH_GROUPS") != nullptr;
+        if (check) {
+            struct Audit {
+                unsigned long long kept = 0, off = 0, differences = 0;
+                ~Audit() {
+                    std::fprintf(stderr, "ME_CHECK_BATCH_GROUPS kept=%llu off=%llu differences=%llu\n", kept, off, differences);
+                }
+            };
+            static Audit audit;
+            ++audit.kept;
+            audit.off += !k.on;
+            audit.differences += k.on != ask();
+        }
+#endif
+        return k.on;
+    }
+    k = {query->sweep_batch, &g, query->rules, extent_mask, ask()};
+    return k.on;
 }
 
 void LineTraceQuery::collect(const CollisionHit& hit) const {
