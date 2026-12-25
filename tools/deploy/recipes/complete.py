@@ -82,7 +82,7 @@ def voices(out, languages, banks=BANKS):
 
 
 def menus(out):
-    for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/city/TdMainMenu.vsc"):
+    for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/A_HUD.upk", "menus/TdMainMenu_Audio0.upk", "menus/audio/audio.vap", "menus/city/TdMainMenu.vsc"):
         if not filled(out / name):
             yield f"menus: {name} is not there"
 

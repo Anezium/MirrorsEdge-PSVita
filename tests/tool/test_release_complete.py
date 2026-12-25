@@ -44,7 +44,7 @@ class Complete(unittest.TestCase):
         self.put(self.out / "films/films.tsv", "\n".join("\t".join(r) for r in [("name", "seconds", "sound", "language", "file"), *rows]) + "\n")
         for r in rows:
             self.put(self.out / "films" / r[4], "film")
-        for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/city/TdMainMenu.vsc"):
+        for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/A_HUD.upk", "menus/TdMainMenu_Audio0.upk", "menus/audio/audio.vap", "menus/city/TdMainMenu.vsc"):
             self.put(self.out / name, "x")
         self.put(self.game / "Engine/Config/BaseEngine.ini", "[a]")
         self.put(self.out / "game/Engine/Config/BaseEngine.ini", "[a]")

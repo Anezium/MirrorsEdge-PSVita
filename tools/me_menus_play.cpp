@@ -308,6 +308,12 @@ int main(int argc, char** argv) try {
     const auto play = [&](MeMenus& menus, World& w, const std::function<MeMenuOrder()>& next_frame) {
         menus.runtime().resize(1280.f, 720.f);
         say(menus, w, "start");
+        if (auto* audio = std::getenv("ME_SOUND") ? audio_instance() : nullptr)
+            audio->set_voice_observer([](const AudioMixer::Event& e) {
+                using Kind = AudioMixer::Event::Kind;
+                if (e.leaf < 0 || e.kind == Kind::Start)
+                    std::cout << "sound\t" << (e.kind == Kind::Start ? "starts" : e.kind == Kind::Finish ? "ends" : "stops") << '\t' << e.instance << '\t' << e.cue << '\n';
+            });
         if (auto* audio = audio_instance())
             audio->on_group_volume = [](const std::string& group, float gain) { std::cout << "volume\t" << group << '\t' << gain << '\n'; };
         const auto frame = [&] {
@@ -318,6 +324,18 @@ int main(int argc, char** argv) try {
         size_t told = 0;
         while (next < argc) {
             const std::string step = argv[next++];
+            if (step.rfind("wav:", 0) == 0) {  // wav:<file>: all that was heard since the start of this place
+                auto* audio = audio_instance();
+                if (!audio || !audio->write_wav(step.substr(4))) throw std::runtime_error("no sound for " + step);
+                continue;
+            }
+            if (step == "sound") {
+                const auto* audio = audio_instance();
+                if (!audio) throw std::runtime_error("no sound");
+                const auto& s = audio->stats();
+                std::cout << "mixer\t" << (audio->ready() ? "ready" : "not ready: " + audio->error()) << "\theld " << s.encoded_bytes << "\terrors " << s.errors << '\n';
+                continue;
+            }
             if (step == "memory") {
                 memory(menus);
                 continue;
@@ -562,6 +580,15 @@ int main(int argc, char** argv) try {
     };
     const char* asked = std::getenv("ME_LANGUAGE");
     const std::string language = asked ? asked : "FRA";
+    // ME_SOUND=<folder with the bank of the menus>, ME_VOICES=<folder with the bank of the level>: what plays, and wav:<file>.
+    if (const char* menus = std::getenv("ME_SOUND")) {
+        const char* voices = std::getenv("ME_VOICES");
+        AudioRuntimeOptions options;
+        options.asset_dir = voices ? voices : menus;
+        options.menus = menus;
+        options.capture = true;
+        audio_set_options(options);
+    }
     int faults = 0;
     // The three places of the program, each with its own machine, as on the console.
     const auto title = [&](const std::string& root, const std::string& folders) {
@@ -590,6 +617,7 @@ int main(int argc, char** argv) try {
             PadSample sample;
             sample.dt = pad.dt;
             if (!menus.paused()) session.tick_pad(sample);
+            else audio_tick(pad.dt, true);
             menus.step(pad.dt);
             return menus.take_order();
         });
@@ -629,6 +657,7 @@ int main(int argc, char** argv) try {
             PadSample sample;
             sample.dt = pad.dt;
             if (!menus.paused()) session.tick(sample);
+            else audio_tick(pad.dt, true);
             menus.step(pad.dt);
             return menus.take_order();
         });

@@ -1549,6 +1549,98 @@ TEST(me_music_tracks_for_the_pc_bench) {
     std::fclose(none);
 }
 
+// SeqAct_SetMusicTrack of the title with random banks and tracks for tools/kismet_bench/set_music.py: the bank before, the
+// track, the bank after. ME_SET_MUSIC=OUT,SEED,CASES asks for the file; ME_CAMPAIGN_PLAIN holds the maps of the title.
+TEST(me_set_music_track_for_the_pc_bench) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN"), *wish = std::getenv("ME_SET_MUSIC");
+    if (!data || !plain || !wish) {
+        amrtest::skip("requires ME_SP01_DATA, ME_CAMPAIGN_PLAIN and ME_SET_MUSIC");
+        return;
+    }
+    char path[512];
+    unsigned seed = 0;
+    int cases = 0;
+    CHECK(std::sscanf(wish, "%511[^,],%u,%d", path, &seed, &cases) == 3);
+    std::FILE* out = std::fopen(path, "w");
+    CHECK(out);
+    Map map("TdMainMenu,TdMainMenu_Audio0", data, plain);
+    auto& lk = map.rt.linker;
+    World& w = *map.world;
+    const auto dice = [&](uint32_t sides) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % sides;
+    };
+    std::string why;
+    CHECK(w.kismet()->initialize({"TdMainMenu", "TdMainMenu_Audio0"}, &why));
+    Object *op = nullptr, *bank = nullptr, *track = nullptr, *named = nullptr;
+    std::vector<Object*> cues{nullptr};
+    for (auto* o : lk.objects()) {
+        if (!o || !o->cls || !o->props || o->path().find("Default__") != std::string::npos) continue;
+        const auto type = names().str(o->cls->name);
+        if (type == "SeqAct_SetMusicTrack") op = o;
+        if (type == "SeqVar_MusicTrackBank") bank = o;
+        if (type == "SeqVar_MusicTrack") track = o;
+        if (type == "SeqVar_Named" && names().str(w.get_name(o, "FindVarName")) == "MusicBank") named = o;
+        if (type == "SoundCue") cues.push_back(o);
+    }
+    CHECK(op && bank && track && named && cues.size() > 1);
+    std::FILE* none = std::tmpfile();
+    Graphs graph{none, map.rt, w, 1, false, false, false, false, false};
+    const char* types[] = {"ambientMusic", "combat", "chase", "stealth", "ambientMusic_2"};
+    std::map<uint32_t, int> numbers;
+    const auto fill = [&](const apt::Value& t) {
+        for (const char* f : {"FadeInTime", "FadeInVolumeLevel", "DelayBetweenOldAndNewTrack", "FadeOutTime", "FadeOutVolumeLevel"})
+            graph.put(t.field("Params").field(f), float(dice(1000)) / 128.f);
+        graph.put(t.field("TrackType"), names().make_split(types[dice(5)]));
+        graph.put(t.field("TheSoundCue"), cues[dice(uint32_t(cues.size()))]);
+        const auto flag = t.field("bAutoPlay");
+        bool_set(flag.property, const_cast<uint8_t*>(flag.data), dice(2));
+    };
+    const auto print = [&](const apt::Value& t) {
+        for (const char* f : {"FadeInTime", "FadeInVolumeLevel", "DelayBetweenOldAndNewTrack", "FadeOutTime", "FadeOutVolumeLevel"})
+            std::fprintf(out, "%u,", bits(t.field("Params").field(f).as<float>(PropKind::Float)));
+        const auto type = t.field("TrackType").as<Name>(PropKind::Name);
+        const auto cue = std::find(cues.begin(), cues.end(), t.field("TheSoundCue").object());
+        std::fprintf(out, "%d,%d,%d,%d,", numbers.emplace(type.index, int(numbers.size()) + 1).first->second, type.number, int(cue - cues.begin()),
+                     int(t.field("bAutoPlay").flag()));
+    };
+    const auto tracks = [&] { return graph.at(bank, "MusicTrackBank"); };
+    const auto print_bank = [&] {
+        for (int32_t i = 0; i < tracks().array().num; ++i) print(tracks().element(i));
+        std::fprintf(out, "\t");
+    };
+    const auto links = graph.at(op, "VariableLinks");
+    const auto link = [&](const char* name) {
+        for (int32_t i = 0; i < links.array().num; ++i)
+            if (words(links.element(i).field("LinkDesc")) == name) return links.element(i).field("LinkedVariables");
+        throw std::runtime_error(name);
+    };
+    const Name bank_name = w.get_name(bank, "VarName");
+    for (int n = 0; n < cases; ++n) {
+        const auto list = graph.resize(tracks(), int32_t(dice(5)));
+        for (int32_t i = 0; i < list.array().num; ++i) fill(list.element(i));
+        const auto mine = graph.at(track, "MusicTrack");
+        fill(mine);
+        const int way = dice(6) ? 0 : 1 + int(dice(2));  // the bank is linked, has the name of the action, or is not there
+        const bool there = dice(8) != 0;                 // the track is linked
+        graph.resize(link("MusicTrackBank"), way ? 0 : 1);
+        if (!way) graph.put(link("MusicTrackBank").element(0), named);
+        w.set_name(op, "TrackBankName", way == 2 ? names().make("NobodyHasThisName") : bank_name);
+        graph.resize(link("MusicTrack"), there ? 1 : 0);
+        if (there) graph.put(link("MusicTrack").element(0), track);
+        std::fprintf(out, "%d\t", way);
+        print_bank();
+        if (there) print(mine);
+        std::fprintf(out, there ? "\t" : "-\t");
+        CHECK(w.kismet()->activate_input(op, 0));
+        print_bank();
+        std::fprintf(out, "\n");
+        w.kismet()->tick(1.f / 30.f);
+    }
+    std::fclose(out);
+    std::fclose(none);
+}
+
 // Two places of the first chapter. The policemen of the lift: the stinger of SeqAct_PlaySound plays to its end over the new
 // chase music, although its Out asks for a fade in the same step. The way out at the bottom: the fade of the action of the
 // lift leaves the chase music of the next level alone. ME_MUSIC_LIST prints what plays at each second.
