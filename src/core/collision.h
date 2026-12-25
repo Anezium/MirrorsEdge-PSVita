@@ -34,6 +34,8 @@ extern bool mover_rows_slow;
 // no script between them: ledges, hands against a wall, a walk to a point.
 extern bool probe_batch_slow;
 extern bool wide_window_slow;
+// Until 9f229c7f every cast of a batch asked the live switches of each actor in its way again.
+extern bool batch_groups_slow;
 
 class Linker;
 namespace alc3 { struct Cook; struct View; struct Instance; struct ProjectionCache; struct WindowClip; }
@@ -121,6 +123,10 @@ struct LineTraceQuery {
     // The issuing walking step also guarantees no mover enable/disable
     // or transform changes until it issues a new batch.
     bool nearby_movers = false;
+    // Names the rules of `accept` and `filter`, nonzero when they depend only on this number and on what stays
+    // the same for the whole batch. trace_group_enabled then answers once per actor and batch.
+    uint32_t rules = 0;
+    static constexpr uint32_t kMoveRules = 1u << 31, kPawnRules = 1u << 30;  // with trace flags below
     bool accepts(Object* actor, Object* component, CollisionSource source) const {
         return (!filter || (*filter)(actor)) && (!accept || accept(context, actor, component, source));
     }
