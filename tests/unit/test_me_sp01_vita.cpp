@@ -8345,70 +8345,106 @@ TEST(me_flight_gunner_holds_the_machine_gun) {
     if (capacities.size() > Sp01VitaCharacters::kPlayerWeapon + 1) CHECK_EQ(capacities[Sp01VitaCharacters::kPlayerWeapon + 1], 6425u);
 }
 
-// The places of Faith are those of a PC recording of the same helicopter (footbridge, 25 Dec 2026, 103 rounds).
+// The places of Faith are those of a PC recording of the same helicopter (footbridge, 25 Dec 2026, 103 rounds). She
+// never sees the gunner there. The PC then keeps the pose of his birth, and each round starts at the same place beside
+// him: 43.3 ahead, 5.5 to the right, 2.3 below. Ours goes on to aim, which moves the start.
 TEST(me_flight_gunner_shoots_from_the_place_of_the_pc) {
     const char *data, *stage;
     if (!flight_data(data, stage)) return;
     ShotgunOfficers game(data, stage, "Elev_R1-St1", "", 0);
     auto& w = *game.w;
-    for (int i = 0; i < 60; ++i) game.tick();
-    game.put({14484, 47025, 3295}, 16384);
-    for (int i = 0; i < 10; ++i) game.tick();
-    game.put({14939.6f, 48763, 2441}, 16384);
-    for (int i = 0; i < 88; ++i) game.tick();
-    game.put({14930, 51300, 1392}, 16384);
-    for (const auto& pair : w.kismet()->spawned())
-        if (w.is_live(pair.pawn)) std::printf("    before: %s\n", pair.pawn->path().c_str());
+    const Vec3 pc{43.3f, 5.5f, -2.3f};
+    const auto far = [](const Vec3& a, const Vec3& b) {
+        return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z));
+    };
     std::map<Object*, int> ammo;
-    int rounds = 0, flashes = 0, held = 0, seen = 0;
-    for (int i = 0; i < 260; ++i) {
-        w.set_float(game.player(), "Health", 100.f);
+    int rounds = 0, flashes = 0;
+    float birth = 1e9f, furthest = 0;
+    std::set<std::string> empty;
+    size_t nodes = 0;
+    // The start of a round in the frame of the gunner: ahead, right, up.
+    const auto start = [&](Object* bot) {
+        Vec3 from{};
+        w.event_parms(bot, "GetWeaponStartTraceLocation", {}, [&](Function* fn, const uint8_t* args) {
+            std::memcpy(&from, args + fn->return_prop->offset, sizeof from);
+        });
+        const auto at = w.get_vec(bot, "Location");
+        const auto turn = w.get_rot(bot, "Rotation");
+        const float k = 3.14159265f / 32768.f, x = from.x - at.x, y = from.y - at.y, z = from.z - at.z;
+        const float sp = std::sin(float(turn.pitch) * k), cp = std::cos(float(turn.pitch) * k), sy = std::sin(float(turn.yaw) * k),
+                    cy = std::cos(float(turn.yaw) * k), sr = std::sin(float(turn.roll) * k), cr = std::cos(float(turn.roll) * k);
+        return Vec3{x * cp * cy + y * cp * sy + z * sp, x * (sr * sp * cy - cr * sy) + y * (sr * sp * sy + cr * cy) - z * sr * cp,
+                    -x * (cr * sp * cy + sr * sy) + y * (cy * sr - cr * sp * sy) + z * cr * cp};
+    };
+    // His body must hold no empty stand-in of an import that a loaded level carries. Those of the class defaults of a
+    // weapon (effects, sounds) are resolved by their readers.
+    const auto stand_ins = [&](Object* holder) {
+        if (!holder || !holder->cls) return;
+        const auto look = [&](const Property* p, Object* o) {
+            if (!o || !o->synthesized || o->is_field()) return;
+            size_t loaded = 0;
+            for (auto* other : w.linker().objects())
+                loaded += other && !other->synthesized && other->export_index >= 0 && other->name == o->name && other->path() == o->path();
+            if (loaded) empty.insert(names().str(p->name) + " " + o->path());
+        };
+        for (const auto* p : holder->cls->all_props) {
+            if (p->pk == PropKind::Object || p->pk == PropKind::Component) {
+                look(p, apt::property(holder, names().str(p->name).c_str()).object());
+            } else if (p->pk == PropKind::Array) {
+                const auto list = apt::property(holder, names().str(p->name).c_str());
+                if (list.array().num == 0 || !prop_inner(const_cast<Property*>(p))) continue;
+                const auto inner = prop_inner(const_cast<Property*>(p))->pk;
+                if (inner != PropKind::Object && inner != PropKind::Component) continue;
+                for (int i = 0; i < list.array().num; ++i) look(p, list.element(i).object());
+            }
+        }
+    };
+    const auto step = [&] {
         game.tick();
         for (const auto& pair : w.kismet()->spawned()) {
             auto* bot = pair.pawn;
             auto* gun = w.is_live(bot) ? w.get_object(bot, "Weapon") : nullptr;
             if (!w.is_live(gun) || gun->cls->path() != "TdSharedContent.TdWeapon_Machinegun_FNMinimi") continue;
             const int now = apt::property(gun, "AmmoCount").as<int>(PropKind::Int);
-            const auto known = ammo.emplace(bot, now).first;
+            const auto [known, fresh] = ammo.emplace(bot, now);
+            if (fresh) {
+                auto* mesh = w.get_object(bot, "Mesh3p");
+                if (auto* tree = animtree_runtime(w, mesh)) nodes = tree->nodes().size();
+                for (auto* holder : {bot, mesh, w.get_object(bot, "Controller")}) stand_ins(holder);
+            }
+            if (!w.get_bool(bot, "bHidden")) birth = std::min(birth, far(start(bot), pc));
             const bool shot = now < known->second;
             known->second = now;
-            const auto at = w.get_vec(bot, "Location");
-            const auto turn = w.get_rot(bot, "Rotation");
-            Vec3 from{};
-            w.event_parms(bot, "GetWeaponStartTraceLocation", {}, [&](Function* fn, const uint8_t* args) {
-                std::memcpy(&from, args + fn->return_prop->offset, sizeof from);
-            });
-            auto* flash = w.get_object(gun, "MuzzleFlashPSC");
             if (!shot) continue;
             ++rounds;
-            const float yaw = float(turn.yaw) * 3.14159265f / 32768.f, x = from.x - at.x, y = from.y - at.y;
-            auto* aim = w.get_object(w.get_object(bot, "Controller"), "AimBot");
-            const auto goal = aim ? w.get_vec(aim, "CurrentAimPoint") : Vec3{};
-            const float dx = goal.x - from.x, dy = goal.y - from.y;
-            std::printf("    SHOT %d %.2f %.2f %.2f yaw %.2f pitch %.2f | %s flash %s\n", i, double(x * std::cos(yaw) + y * std::sin(yaw)),
-                        double(y * std::cos(yaw) - x * std::sin(yaw)), double(from.z - at.z),
-                        std::remainder((std::atan2(dy, dx) - yaw) * 57.29578, 360.), std::atan2(goal.z - from.z, std::hypot(dx, dy)) * 57.29578,
-                        gun->cls->path().c_str(), flash && w.get_object(flash, "Template") ? w.get_object(flash, "Template")->path().c_str() : "none");
+            const auto from = start(bot);
+            furthest = std::max(furthest, far(from, pc));
+            auto* flash = w.get_object(gun, "MuzzleFlashPSC");
             flashes += flash && w.get_object(flash, "Template");
+            if (rounds <= 3) std::printf("    round %d starts %.2f %.2f %.2f from him\n", rounds, double(from.x), double(from.y), double(from.z));
         }
-        for (size_t slot = Sp01VitaCharacters::kPlayerWeapon + 1; slot < Sp01VitaCharacters::kFirstProp; ++slot) {
-            const int mesh = game.session.characters().draw_mesh(slot);
-            held += mesh >= 0 && game.session.characters().npcs[size_t(game.session.characters().base_mesh(mesh))].vertices.size() == 10748;
-        }
-        seen += !ammo.empty();
-        if (i % 40 == 0) {
-            const auto me = w.get_vec(game.player(), "Location");
-            std::printf("    she %.0f %.0f %.0f\n", double(me.x), double(me.y), double(me.z));
-            for (const auto& pair : w.kismet()->spawned()) {
-                if (!w.is_live(pair.pawn)) continue;
-                const auto at = w.get_vec(pair.pawn, "Location");
-                std::printf("    %d %s %.0f %.0f %.0f\n", i, pair.pawn->path().c_str(), double(at.x), double(at.y), double(at.z));
-            }
-        }
+    };
+    for (int i = 0; i < 60; ++i) step();
+    game.put({14484, 47025, 3295}, 16384);
+    for (int i = 0; i < 10; ++i) step();
+    game.put({14939.6f, 48763, 2441}, 16384);
+    for (int i = 0; i < 88; ++i) step();
+    game.put({14930, 51300, 1392}, 16384);
+    for (int i = 0; i < 160; ++i) {
+        w.set_float(game.player(), "Health", 100.f);
+        w.set_vec(game.player(), "Location", {14930, 51300 + 23.65f * float(i), 1381.15f});
+        w.set_vec(game.player(), "Velocity", {0, 709, 0});
+        step();
     }
-    std::printf("    %d rounds, %d with a flash, machine gun drawn on %d of %d ticks\n", rounds, flashes, held, seen);
+    for (const auto& line : empty) std::printf("    empty stand-in: %s\n", line.c_str());
+    std::printf("    %d rounds, %d with a flash, tree of %zu nodes, start %.2f from the PC in the first pose, at most %.2f later\n", rounds,
+                flashes, nodes, double(birth), double(furthest));
     CHECK(rounds > 5);
     CHECK_EQ(flashes, rounds);
+    CHECK_EQ(nodes, 17u);
+    CHECK(empty.empty());
+    CHECK(birth < .2f);
+    CHECK(furthest < 35);
 }
 
 namespace {
