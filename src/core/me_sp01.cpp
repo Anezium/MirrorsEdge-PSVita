@@ -2404,7 +2404,8 @@ bool Session::end_lift_script(std::string& error) {
     for (const auto& level : expected)
         if (level != chapter_->persistent) streaming->request(level, true);
     respawn_levels_ = missing_checkpoint_levels();
-    respawn_levels_.insert(respawn_levels_.end(), outgoing.begin(), outgoing.end());
+    for (const auto& level : outgoing)  // one that was only on its way is gone with its request
+        if (streaming->level_loaded(level)) respawn_levels_.push_back(level);
     return true;
 }
 
@@ -2650,7 +2651,8 @@ bool Session::tick(const PadSample& pad) {
         if (changes.size() > first_change) streaming->record_arrival(changes.back().frame, tick.finish());
         return true;
     }
-    if (respawns && !finish_checkpoint_reload(false)) return false;
+    // Also when nothing was left to wait for: no tick of play between a death and the new start.
+    if ((respawns || (!white_fades_off && reloads_scripts())) && !finish_checkpoint_reload(false)) return false;
     if (!menus_) me_tick_load_indicator(scene.world);
     if (pt2_input_ && !scene.collision.level(chapter_->input_handoff_level)) {
         pt2_input_->take_keys(input_);

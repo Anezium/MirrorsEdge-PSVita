@@ -39,7 +39,9 @@ The game thread chooses, and the mixer thread gets the result as a command, so b
   and from commands on a thread. Three wrong programs are red in it: a loop that waits, `bAlwaysPlay` ignored, a mixer
   thread that is not told.
 - `me_audio_every_placed_sound_is_its_own`: the sounds that play at three places of each zone, against the rule of the PC
-  computed in the test. It needs game data. **Not run yet on this port.** `ME_AMBIENT_COST=1` also counts the instructions.
+  computed in the test. It needs game data. It passed on this port on 25 December, and passes
+  with `ME_AMBIENT_SHARED=1` as the check of the old rule. A sound counts as lost only inside the smallest reach that the PC can
+  draw for it (`0x00B7DD60`). `ME_AMBIENT_COST=1` also counts the instructions.
 
 ## Limits and reuse
 - **The cost on the console is not measured.** The limit is 0.3 ms per frame.

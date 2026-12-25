@@ -6906,6 +6906,48 @@ static void second_lift_lets_go(LiftMoment moment, bool death) {
 TEST(me_flight_lift_lets_go_after_a_restart_on_its_first_tick) { second_lift_lets_go(LiftMoment::FirstTick, false); }
 TEST(me_flight_lift_lets_go_after_a_death_while_it_loads) { second_lift_lets_go(LiftMoment::Loading, true); }
 TEST(me_flight_lift_lets_go_after_a_restart_while_it_loads) { second_lift_lets_go(LiftMoment::Loading, false); }
+// The lift has asked for a next level that is not there yet, and all levels of her checkpoint still stand, though one
+// is to go: nothing to wait for. The new start comes in that tick, before the old world plays on. Found by a review.
+TEST(me_flight_lift_restart_leaves_no_tick_to_the_old_world) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& story = lift.session.story();
+        auto& w = lift.w;
+        auto& stream = *story.streaming;
+        const auto levels = sp01::restore_levels(w, sp01::checkpoint(w, story.active_checkpoint()));
+        std::vector<std::string> hers, others;
+        for (const std::string level : campaign::chapter_for_id("SP01b")->sublevels)
+            (std::find(levels.begin(), levels.end(), level) != levels.end() ? hers : others).push_back(level);
+        const auto rest = [&] {
+            return std::count_if(others.begin(), others.end(), [&](const auto& level) { return stream.level_loaded(level); });
+        };
+        lift.corridor();
+        for (const auto& level : others) stream.release_request(level);
+        for (int i = 0; i < 900 && rest(); ++i) lift.ticks(1);
+        lift.enter();
+        lift.ticks(3, MeCross);
+        for (int i = 0; i < 300 && w.get_bool(lift.pawn(), "bAllowMoveChange"); ++i) lift.ticks(1);
+        CHECK(!w.get_bool(lift.pawn(), "bAllowMoveChange"));
+        for (const auto& level : others) stream.release_request(level);
+        std::printf("    checkpoint %s, %zu levels of hers, %d others there\n", story.active_checkpoint().c_str(), hers.size(), int(rest()));
+        CHECK(!hers.empty() && !others.empty());
+        CHECK_EQ(int(rest()), 0);
+        for (const auto& level : hers) CHECK(stream.level_visible(level));
+        if (hers.empty() || others.empty()) return;
+        stream.set_slice_units(1);
+        CHECK(stream.request(others.front(), true));
+        CHECK(stream.release_request(hers.back()));
+
+        auto* old = lift.pawn();
+        CHECK(w.event(w.get_object(w.world_info(), "Game"), "ResetLevel"));
+        CHECK(w.get_bool(w.world_info(), "bReloadScriptLevels"));
+        const int frame = w.frame();
+        int waits = 0;
+        for (; waits < 3000 && w.frame() == frame; ++waits) lift.ticks(1);
+        std::printf("    the world goes on after %d ticks\n", waits);
+        CHECK(!w.get_bool(w.world_info(), "bReloadScriptLevels"));
+        CHECK(lift.pawn() && lift.pawn() != old);
+    });
+}
 TEST(me_flight_lift_lets_go_after_a_restart_on_its_last_tick) { second_lift_lets_go(LiftMoment::LastTick, false); }
 
 static void first_lift_lets_go(LiftMoment moment, bool death) {
