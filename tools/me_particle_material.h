@@ -11,6 +11,7 @@
 #include "core/particle_look.h"
 #include "core/mesh.h"
 #include "me_diffuse_material.h"
+#include "../third_party/meshoptimizer/meshoptimizer.h"
 #include "vita/lightmap_math.h"
 
 namespace amr::me::particle {
@@ -156,8 +157,55 @@ inline bool covers_by_colour(const Graph& g, const Rgb& colour) {
     return off > .05*white;
 }
 
+// A flat piece of a mesh in copies of its picture that lie side by side: cut along their edges, and each part moved into the
+// first copy. A hundredth over an edge only smears it and is not worth a cut.
+using Corner = particles::Shape::Corner;
+inline void cut_to_picture(std::vector<Corner> piece, std::vector<Corner>* out) {
+    for (float Corner::* axis : {&Corner::u,&Corner::v}) {
+        float low = 1e9f, high = -1e9f;
+        for (const auto& c : piece) low = std::min(low,c.*axis), high = std::max(high,c.*axis);
+        const float first = std::floor(low+.02f), edge = first+1;
+        if (high > edge+.1f) {
+            std::vector<Corner> parts[2];
+            for (size_t i = 0; i < piece.size(); ++i) {
+                const Corner &a = piece[i], &b = piece[(i+1)%piece.size()];
+                const float da = a.*axis-edge, db = b.*axis-edge;
+                if (da <= 0) parts[0].push_back(a);
+                if (da >= 0) parts[1].push_back(a);
+                if (da*db < 0) {
+                    const float t = da/(da-db);
+                    Corner c;
+                    for (float Corner::* m : {&Corner::x,&Corner::y,&Corner::z,&Corner::u,&Corner::v,&Corner::nx,&Corner::ny,&Corner::nz})
+                        c.*m = a.*m+(b.*m-a.*m)*t;
+                    c.*axis = edge;
+                    parts[0].push_back(c), parts[1].push_back(c);
+                }
+            }
+            for (auto& p : parts) if (p.size() > 2) cut_to_picture(std::move(p),out);
+            return;
+        }
+        for (auto& c : piece) c.*axis -= first;
+    }
+    for (size_t i = 2; i < piece.size(); ++i) out->insert(out->end(),{piece[0],piece[i-1],piece[i]});
+}
+
+// Fewer triangles for a mesh of too many. The answer is how far its surface moved, as a part of its size, and 0 without a change.
+constexpr float moved_most = .05f;
+inline float fewer_triangles(const std::vector<RenderVertex>& vertices, std::vector<uint32_t>* part, size_t most) {
+    if (part->size() <= 3*most) return 0;
+    std::vector<float> also;
+    for (const auto& v : vertices) also.insert(also.end(),{v.u,v.v,v.normal.x,v.normal.y,v.normal.z});
+    const float weights[] = {.5f,.5f,.1f,.1f,.1f};
+    std::vector<uint32_t> out(part->size());
+    float moved = 0;
+    out.resize(meshopt_simplifyWithAttributes(out.data(),part->data(),part->size(),&vertices[0].pos.x,vertices.size(),sizeof(RenderVertex),
+                                              also.data(),5*sizeof(float),weights,5,nullptr,3*most,moved_most,0,&moved));
+    if (!out.empty()) *part = std::move(out);
+    return moved;
+}
+
 // The first part of a mesh, as the particles wear it.
-struct Worn { bool tried = false; Object* own = nullptr; particles::Shape shape; std::string why; size_t count = 0; };
+struct Worn { bool tried = false; Object* own = nullptr; particles::Shape shape; std::string why; size_t count = 0; float moved = 0; };
 inline Worn shape_of(Linker& linker, Object* mesh, int most) {
     Worn out;
     out.tried = true;
@@ -168,20 +216,25 @@ inline Worn shape_of(Linker& linker, Object* mesh, int most) {
     out.own = part.material;
     if (part.material) out.shape.material = part.material->path();
     out.count = part.index_count;
-    if (int(part.index_count) > 3*most) return out.why = "of many triangles", out;
-    float low = 0, high = 1;
-    for (uint32_t i = 0; i+2 < part.index_count; i += 3) {
-        const auto corner = [&](uint32_t k) -> const auto& { return m.vertices[m.indices[part.first_index+i+k]]; };
-        // The picture repeats, so a triangle that lies in another copy of it is moved into the first.
-        const float u = std::floor(std::min({corner(0).u,corner(1).u,corner(2).u})+.02f), v = std::floor(std::min({corner(0).v,corner(1).v,corner(2).v})+.02f);
-        for (uint32_t k = 0; k < 3; ++k) {
-            const auto& c = corner(k);
-            out.shape.corners.push_back({c.pos.x,c.pos.y,c.pos.z,c.u-u,c.v-v,c.normal.x,c.normal.y,c.normal.z});
-            low = std::min({low,c.u-u,c.v-v}), high = std::max({high,c.u-u,c.v-v});
+    std::vector<uint32_t> all(m.indices.begin()+part.first_index,m.indices.begin()+part.first_index+part.index_count);
+    // Cutting makes triangles, so a mesh that comes out with too many starts again with fewer.
+    for (size_t limit = size_t(most); limit >= size_t(most)/4; limit = limit*3/4) {
+        auto some = all;
+        out.moved = fewer_triangles(m.vertices,&some,limit);
+        if (some.size() > 3*limit) break;
+        out.shape.corners.clear();
+        for (size_t i = 0; i+2 < some.size(); i += 3) {
+            std::vector<Corner> piece;
+            for (size_t k = 0; k < 3; ++k) {
+                const auto& c = m.vertices[some[i+k]];
+                piece.push_back({c.pos.x,c.pos.y,c.pos.z,c.u,c.v,c.normal.x,c.normal.y,c.normal.z});
+            }
+            cut_to_picture(std::move(piece),&out.shape.corners);
         }
+        if (out.shape.corners.size() <= 3*size_t(most)) return out;
     }
-    if (low < -.1f || high > 1.1f)  // a little over the edge only smears it
-        out.why = "wears its picture more than once, from "+std::to_string(low)+" to "+std::to_string(high);
+    out.shape.corners.clear();
+    out.why = "of many triangles";
     return out;
 }
 

@@ -346,7 +346,11 @@ int main(int argc, char** argv) {
                             double(fitted.look.strength),there,fitted.picture.alpha.size(),fitted.compared,particles::look_line(path,fitted.look).c_str());
             }
             size_t can = 0;
-            for (const auto& m : use.meshes) if (shapes[m].why.empty()) worn.insert(m), ++can;
+            for (const auto& m : use.meshes) if (shapes[m].why.empty()) {
+                if (worn.insert(m).second && shapes[m].moved > 0)
+                    std::printf("mesh with fewer triangles, %zu of %zu corners, moved %.3f of its size: %s\n",shapes[m].shape.corners.size(),shapes[m].count,double(shapes[m].moved),m.c_str());
+                ++can;
+            }
             for (const auto& m : use.meshes) if (!shapes[m].why.empty()) std::printf("mesh %s, %zu corners: %s\n",shapes[m].why.c_str(),shapes[m].count,m.c_str());
             if (!use.meshes.empty() && !can && !use.sprites) { refuse("mesh: "+shapes[*use.meshes.begin()].why); continue; }
             char name[32];
