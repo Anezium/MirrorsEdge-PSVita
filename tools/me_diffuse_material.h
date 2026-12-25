@@ -577,6 +577,21 @@ struct Compiler {
             return p.emit({Op::Fade,pin(e,"Alpha",1),pin(e,"Bias",number(e,"Bias")),0,{number(e,"BiasScale",1)}});
         if (settings.still && type == "Panner")
             return inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}});
+        if (settings.still && type == "Rotator") {
+            // It stands at the angle of time 0, or of its own clock when that is a number (the shadow of the fan in the subway).
+            const int at = inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}});
+            const auto clock = inputs.pin(e,"Time") ? number_of(pin(e,"Time")) : std::optional<float>(0);
+            if (clock) {
+                const float angle = *clock * number(e,"Speed",.25f);
+                if (angle == 0) return at;
+                const auto pair = [&](float x, float y) { return p.emit({Op::Constant,0,0,0,{x,y,0,0},2}); };
+                const int centre = pair(number(e,"CenterX",.5f),number(e,"CenterY",.5f));
+                const int from = p.emit({Op::Subtract,at,centre});
+                const int x = p.emit({Op::Dot,from,pair(std::cos(angle),-std::sin(angle))});
+                const int y = p.emit({Op::Dot,from,pair(std::sin(angle),std::cos(angle))});
+                return p.emit({Op::Add,p.emit({Op::Append,x,y}),centre});
+            }
+        }
         if (live && type == "Panner")
             return p.emit({Op::Pan,inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}}),
                            0,0,{number(e,"SpeedX"),number(e,"SpeedY")}});
