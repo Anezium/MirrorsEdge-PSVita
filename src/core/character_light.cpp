@@ -184,6 +184,15 @@ CharacterShade character_shade(const LightSphere& light) {
     return out;
 }
 
+SpotCone spot_cone(float inner, float outer) {
+    constexpr float kDegree = kPi/180;
+    // 0x00f62690: the inner angle has the upper hand, the outer one is never less than a thousandth of a radian wider.
+    const float in = std::clamp(inner, 0.f, 89.f)*kDegree;
+    const float out = std::min(std::max(outer*kDegree, in + .001f), 89.f*kDegree + .001f);
+    const float a = std::cos(in), b = std::cos(out);
+    return {a, b, 1/(a - b)};
+}
+
 CharacterShade character_shade(LightSphere light, float bounce, const float glow[3]) {
     light.bounce(bounce);
     light.glow(glow);  // 0x00ff52fb: after the bounce
@@ -273,10 +282,7 @@ void CharacterLights::actor_listed(World& w, Object* actor) {
     l.composite = w.get_bool(c, "bCastCompositeShadow");
     l.changes = l.dynamic || !w.get_bool(actor, "bStatic");
     reach(l);
-    const float outer = std::clamp(w.get_float(c, "OuterConeAngle"), 0.f, 89.f);
-    const float inner = std::clamp(w.get_float(c, "InnerConeAngle"), 0.f, outer);
-    l.outer = std::cos(outer*kPi/180);
-    l.inner = std::cos(inner*kPi/180);
+    if (l.kind == Kind::Spot) l.cone = spot_cone(w.get_float(c, "InnerConeAngle"), w.get_float(c, "OuterConeAngle"));
     place(w, l);
     lights_.push_back(l);
     if (l.dynamic) riding_.push_back(uint32_t(lights_.size()-1));
@@ -422,7 +428,7 @@ bool CharacterLights::gather(World& w, const Object* source, const Vec3& at, con
             const float length = std::sqrt(square);
             if (length > 0) from = {d.x/length, d.y/length, d.z/length};
             if (l.kind == Light::Kind::Spot) {
-                const float k = std::clamp((-dot(from, l.direction)-l.outer)/std::max(1e-4f, l.inner-l.outer), 0.f, 1.f);
+                const float k = std::clamp((-dot(from, l.direction)-l.cone.outer)*l.cone.scale, 0.f, 1.f);
                 if (k <= 0) continue;
                 gain = k*k;
             }

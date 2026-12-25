@@ -163,6 +163,22 @@ TEST(character_light_of_today_is_the_same_in_the_new_program) {
     }
 }
 
+// 0x00f62690. A map can give a spot an outer angle below its inner one.
+TEST(character_light_spot_opens_to_its_inner_angle) {
+    const auto angles = [](float inner, float outer, double in, double out) {
+        const auto c = spot_cone(inner, outer);
+        CHECK(std::abs(std::acos(double(c.inner)) - in) < 2e-4);
+        CHECK(std::abs(std::acos(double(c.outer)) - out) < 2e-4);
+        CHECK(c.scale > 0 && std::abs(double(c.scale)*(double(c.inner) - double(c.outer)) - 1) < 1e-3);
+    };
+    const double degree = 3.14159265358979/180;
+    angles(20, 44, 20*degree, 44*degree);
+    angles(40, 20, 40*degree, 40*degree + .001);
+    angles(0, 0, 0, .001);
+    angles(-5, 30, 0, 30*degree);
+    angles(120, 150, 89*degree, 89*degree + .001);
+}
+
 TEST(character_light_follows_the_lamps_of_a_level) {
     const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
     const std::vector<std::string> maps{"Subway_Train_Spt", "Boat_Deck_Spt", "Escape_Off_Lgts"};
@@ -187,6 +203,16 @@ TEST(character_light_follows_the_lamps_of_a_level) {
     int moved = 0, faded = 0;
     using Kind = CharacterLights::Light::Kind;
     const auto rows = lights.lights();
+    int spots = 0, narrow = 0;
+    for (const auto& l : rows) if (l.kind == Kind::Spot) {
+        const float inner = w.get_float(l.component, "InnerConeAngle"), outer = w.get_float(l.component, "OuterConeAngle");
+        const auto want = spot_cone(inner, outer);
+        CHECK(l.cone.inner == want.inner && l.cone.outer == want.outer && l.cone.scale == want.scale);
+        ++spots;
+        narrow += outer < inner;
+    }
+    std::printf("    %d spots, %d with the outer angle below the inner one\n", spots, narrow);
+    CHECK(spots > 0);
     for (const auto& l : rows) {
         if (!l.channels || !l.changes || (l.kind != Kind::Point && l.kind != Kind::Spot)) continue;
         const auto expect = [&](Vec3 lamp, float brightness, const uint8_t rgb[3], float radius) {

@@ -33,6 +33,13 @@ struct LightSphere {
 };
 
 // What the program of the characters shows: ambient + lamp * max(floor, n.direction).
+// What a spot keeps of its two angles, in degrees (0x00f62690).
+struct SpotCone {
+    float inner = 1, outer = 0;  // cosines
+    float scale = 1;             // of the step from the outer to the inner one
+};
+SpotCone spot_cone(float inner, float outer);
+
 struct CharacterShade {
     float ambient[3]{1, 1, 1}, lamp[3]{};
     Vec3 direction{0, 0, 1};
@@ -69,7 +76,8 @@ public:
         uint32_t read = 0;  // the tick that read its place and radius
         uint32_t channels = 0, plain = 0;  // for a light environment, for a mesh without one
         Vec3 at{}, direction{};  // the way the light travels
-        float radius = 0, falloff = 2, inner = 1, outer = 0;  // cosines
+        float radius = 0, falloff = 2;
+        SpotCone cone;
     };
     // The light environment of one actor.
     struct Settings {

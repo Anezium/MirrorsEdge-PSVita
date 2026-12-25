@@ -18,6 +18,7 @@ point into second order spherical harmonics, one set per colour.
   radius (0x00ff1490). `CompositeDynamic` of the lamp takes the place of `Dynamic`. A mesh that names no channel gets
   `Dynamic` when it is attached (0x00d321a0).
 - Its strength is `(1 - d²/r²)^falloff`, times the square of the cone for a spot, times the colour (`(byte/255)^2.2`, 0x0115e240, not the sRGB curve) and the brightness.
+  The inner angle of a spot has the upper hand: the outer one is never less than .001 rad wider (0x00f62690).
 - A lamp that casts shadows asks one ray (0x00ff11e0). The sky asks none.
 - Lamps that stand are summed every 0.3 s, give or take a fifth, for somebody in the picture, and every 4 s for the
   others. Far from the eye of the player this wait is longer: by the distance over twice the radius of the bounds, between 1
