@@ -8003,6 +8003,14 @@ const SkelMesh* animtree_cached_mesh(Linker& lk, Object* mesh) {
     return &entry->mesh;
 }
 
+const SkelMesh* animtree_kept_mesh(Linker& lk, Object* mesh) {
+    if (!mesh) return nullptr;
+    const auto* package = mesh->package;
+    if (package && package->released() && !cache(lk).meshes.count(mesh) &&
+        (mesh->export_index < 0 || !package->retained_native_export_bytes(size_t(mesh->export_index)))) return nullptr;
+    return animtree_cached_mesh(lk, mesh);
+}
+
 void animtree_keep_mesh_box(Linker& lk, Object* mesh) {
     auto& boxes = cache(lk).mesh_boxes;
     if (!apt::is_a(mesh, "SkeletalMesh") || boxes.count(mesh)) return;

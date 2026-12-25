@@ -283,6 +283,7 @@ public:
     bool start_feed(bool wait);
     AudioFeed* feed() const { return feed_.get(); }
     bool has_asset(const std::string& key) const;
+    bool on_its_way(const std::string& key) const;  // asked for, and its first part is not read yet
     // Frees the encoded data that `keep` refuses and that no voice reads, and
     // reports each key. Call between ticks. Returns the bytes freed.
     bool output_rests() const;  // the output thread has nothing to do
@@ -796,7 +797,10 @@ private:
     void lower_for_speech(Object* cue);
     CueEntry* cue_entry(Object* cue);
     const AudioAsset* lookup_asset(const std::string& package, const std::string& object) const;
-    bool load_encoded(const AudioAsset& asset);
+    // A turn of a loop that draws again keeps only the first part of its wave: another wave plays next, and in the end
+    // all of them would stay. Nothing plays the next turn yet, so it is not late when it has to be read first.
+    enum class Use : uint8_t { Sound, Turn, NextTurn };
+    bool load_encoded(const AudioAsset& asset, Use use = Use::Sound);
     AudioAsset planned(const AudioAsset& asset) const;
     uint32_t start_cue(Object* cue, Object* owner, Object* component, Object* op,
                        const Vec3* location, float volume, float pitch, bool spatial, bool ambient,

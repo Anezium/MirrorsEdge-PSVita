@@ -11649,3 +11649,34 @@ TEST(me_flight_two_blasts_throw_the_dead_rat) {
     }
     check_no_script_gap(w);
 }
+
+// A sound in a clip without a bone starts at the mesh. The level has closed its package, and nobody kept the mesh of the rat:
+// asking for it is the error that stops the game at the next change of zone.
+TEST(me_flight_a_sound_without_a_bone_asks_no_closed_package) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    FlightLift game{session};
+    auto& w = game.w;
+    auto& vm = *session.runtime().vm;
+    auto* audio = audio_instance(vm);
+    auto* rat = game.named("Escape_Intro_Spt.TheWorld.PersistentLevel.KAsset_0");
+    auto* component = w.get_object(rat, "SkeletalMeshComponent");
+    auto* mesh = w.get_object(component, "SkeletalMesh");
+    auto* cue = audio ? audio->find_cue("TdGame.A_Material_Footstep.Metal_Ladder._02_Female_FootStepWalk") : nullptr;
+    auto* notify = vm.new_object(w.linker().find_class("Engine.AnimNotify_Sound"), nullptr, names().make("TestSoundWithoutBone"));
+    CHECK(mesh && cue && notify);
+    if (!mesh || !cue || !notify) return;
+    CHECK(mesh->package && mesh->package->released() && !mesh->package->retained_native_export_bytes(size_t(mesh->export_index)));
+    w.set_object(notify, "SoundCue", cue);
+    w.set_bool(notify, "bFollowActor", false);  // a sound that follows its actor needs no place of its own
+    CHECK(take_native_export_errors().empty());
+    const auto before = audio->stats().requests;
+    CHECK(audio_anim_notify(w, rat, component, notify, nullptr, 0));
+    CHECK_EQ(audio->stats().requests, before + 1);
+    for (const auto& why : take_native_export_errors()) {
+        std::printf("    %s\n", why.c_str());
+        CHECK(false);
+    }
+}

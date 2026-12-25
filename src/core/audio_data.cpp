@@ -1978,6 +1978,24 @@ bool AudioBank::read_more(const AudioAsset& a, std::vector<uint8_t>& data, uint3
     return pos + n < a.bytes || crc == a.crc;
 }
 
+bool AudioBank::read_rest(const AudioAsset& a, std::vector<uint8_t>& data, uint32_t& at, uint32_t& crc) const {
+    if (!stream_ || a.channels < 1 || a.bytes > max_wave || at >= a.bytes || a.offset > stream_->payload_bytes ||
+        a.bytes > stream_->payload_bytes - a.offset) return false;
+    const uint32_t channel = a.bytes / uint32_t(a.channels), head = a.head / uint32_t(a.channels), in = at % channel;
+    if (2 * head > channel) return false;
+    const bool known = in < head;
+    const auto n = std::min(65536u, (known ? head : channel) - in);
+    const size_t size = data.size();
+    if (!at) data.reserve(a.bytes - a.head);
+    // The check covers the whole wave. The first part of a channel is read to where its rest goes next.
+    data.resize(size + n);
+    if (!stream_->read(data.data() + size, n, stream_->payload_offset + a.offset + at)) return false;
+    crc = body_blob_crc32(data.data() + size, n, crc);
+    if (known) data.resize(size);
+    at += n;
+    return at < a.bytes || crc == a.crc;
+}
+
 bool AudioBank::read_chunk(const AudioAsset& a, uint32_t chunk, uint8_t* data) const {
     constexpr uint32_t block = 260;
     const uint32_t samples = uint32_t(kImaSamplesPerBlock);

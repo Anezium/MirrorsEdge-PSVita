@@ -1187,6 +1187,11 @@ bool AudioMixer::has_asset(const std::string& key) const {
     return assets_.find(key) != assets_.end() || (bank_ && bank_->find(key));
 }
 
+bool AudioMixer::on_its_way(const std::string& key) const {
+    const auto it = assets_.find(key);
+    return it != assets_.end() && it->second->wave->state.load(std::memory_order_acquire) == AudioWave::State::Pending;
+}
+
 bool AudioMixer::output_rests() const { return !output_ || output_->rests(); }
 
 size_t AudioMixer::release_assets(const std::function<bool(const AudioAsset&)>& keep,
@@ -1333,11 +1338,12 @@ AudioMixer::Encoded AudioMixer::encoded_block(Voice& v, uint32_t block, uint32_t
         return state == AudioWave::State::Pending ? Encoded::Wait : Encoded::Failed;
     const auto& bytes = chunk ? wave.whole : wave.bytes;
     const size_t channels = size_t(std::max(1, a.channels));
+    const size_t first = chunk ? AudioBank::kChunkBlocks : 0;
     const size_t blocks = a.head && !chunk ? AudioBank::kChunkBlocks
-                                           : (size_t(a.frames) + kImaSamplesPerBlock - 1) / kImaSamplesPerBlock;
-    if ((channels - 1) * blocks + block >= bytes.size() / block_bytes) return Encoded::Failed;
+                                           : (size_t(a.frames) + kImaSamplesPerBlock - 1) / kImaSamplesPerBlock - first;
+    if ((channels - 1) * blocks + block - first >= bytes.size() / block_bytes) return Encoded::Failed;
     *stride = blocks * block_bytes;
-    *data = bytes.data() + size_t(block) * block_bytes;
+    *data = bytes.data() + (block - first) * block_bytes;
     return Encoded::Ready;
 }
 
@@ -1862,7 +1868,8 @@ AudioMixer::Voice AudioMixer::make_voice(const AudioLeaf& leaf, const AudioPlan&
 void AudioMixer::prepare_output(Voice& voice) {
     if (voice.is_ima && voice.channels > 0 && voice.channels <= 8)
         voice.block.reserve(kImaSamplesPerBlock * size_t(voice.channels));
-    if (!feed_ || !AudioStream::streams(voice.asset->info)) return;
+    // The rest of the wave is in memory, or on its way there, only when a sound asked for it.
+    if (!feed_ || !voice.asset->info.head || voice.asset->wave->rest) return;
     voice.stream = std::make_shared<AudioStream>(voice.asset->info, voice.loop_begin,
         voice.loop_end > voice.loop_begin ? voice.loop_end : voice.frames, voice.loops_left);
     feed_->open(voice.stream);
@@ -2187,8 +2194,10 @@ void AudioMixer::tick_frames(uint32_t frames, bool paused) {
         Instance& inst = kv.second;
         if (paused && !inst.ui) continue;
         bool any = false;
-        for (Voice& v : inst.voices)
+        for (Voice& v : inst.voices) {
             if (!v.finished) any = true;
+            else v.stream.reset();  // the next turn of the loop can be seconds away
+        }
         if (!any && !goes_on(inst)) {
             inst.finished = true;
             done_.push_back(kv.first);
@@ -2806,7 +2815,7 @@ AudioAsset AudioRuntime::planned(const AudioAsset& asset) const {
     return out;
 }
 
-bool AudioRuntime::load_encoded(const AudioAsset& asset) {
+bool AudioRuntime::load_encoded(const AudioAsset& asset, Use use) {
     if (asset.codec != "ima") return true;
     if (loaded_assets_.count(asset.key())) return true;
     std::vector<uint8_t> bytes;
@@ -2822,12 +2831,12 @@ bool AudioRuntime::load_encoded(const AudioAsset& asset) {
         if (mixer_.feed_) {
             // The game only asks. The mixer plays when the data is there.
             bool ready = false;
-            auto wave = mixer_.feed_->take(want, ready, hit ? &bytes : nullptr);
-            if (!ready) {
+            auto wave = mixer_.feed_->take(want, ready, hit ? &bytes : nullptr, use == Use::Sound);
+            if (!ready && use != Use::NextTurn) {
                 ++stats_.bank_fallback_reads;
                 cold_reads_.push_back(key);
             }
-            const size_t rest = want.head && !AudioStream::streams(want) ? want.bytes : 0;
+            const size_t rest = use == Use::Sound && want.head && !AudioStream::streams(want) ? want.bytes - want.head : 0;
             mixer_.add_asset(want, std::move(wave), want.resident() + rest);
             loaded_assets_.insert(key);
             stats_.encoded_bytes = mixer_.stats().encoded_bytes;
@@ -3000,7 +3009,7 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
     }
     for (const AudioLeaf& leaf : plan.leaves) {
         const auto* asset = asset_by_key(leaf.asset_key);
-        if (asset && !load_encoded(*asset)) {
+        if (asset && !load_encoded(*asset, leaf.round >= 0 ? Use::Turn : Use::Sound)) {
             char buf[512];
             std::snprintf(buf, sizeof buf, "audio f%d missing file cue=%s", frame_,
                           cue_label(cue).c_str());
@@ -3161,7 +3170,7 @@ void AudioRuntime::draw_round(CueEntry& entry, Binding& b, Binding::Round& round
         for (auto& leaf : round.next.leaves) leaf.volume = 0.f;
 #endif
     for (const auto& leaf : round.next.leaves)
-        if (const auto* asset = asset_by_key(leaf.asset_key)) load_encoded(*asset);
+        if (const auto* asset = asset_by_key(leaf.asset_key)) load_encoded(*asset, Use::NextTurn);
 }
 
 // 00B7FE50: when all the waves below a loop have ended, the nodes there begin anew in the next tick.
@@ -3182,7 +3191,14 @@ void AudioRuntime::start_rounds() {
             AudioPlan plan = std::exchange(round.next, {});
             // A wave that nobody played yet may have left memory since.
             for (const auto& leaf : plan.leaves)
-                if (const auto* asset = asset_by_key(leaf.asset_key)) load_encoded(*asset);
+                if (const auto* asset = asset_by_key(leaf.asset_key)) {
+                    // Asked for a whole turn ago. Late is a wave that is still on its way now.
+                    if (loaded_assets_.count(leaf.asset_key) && mixer_.on_its_way(leaf.asset_key)) {
+                        ++stats_.bank_fallback_reads;
+                        cold_reads_.push_back(leaf.asset_key);
+                    }
+                    load_encoded(*asset, Use::Turn);
+                }
             while (round.leaves.size() < plan.leaves.size()) round.leaves.push_back(b.leaves++);
             std::vector<int> leaves(round.leaves.begin(), round.leaves.begin() + std::ptrdiff_t(plan.leaves.size()));
             if (!mixer_.add(id, plan, leaves)) continue;
@@ -3885,7 +3901,8 @@ bool audio_anim_notify(World& world, Object* owner, Object* component, Object* n
         // 0xd083ae / 0x1212785 copy LocalToWorld.W (+a0..a8).
         // v536 serializes Origin and RotOrigin in the native mesh tail,
         // outside the reflected property block. Use the same rig as rendering.
-        const auto* mesh = animtree_cached_mesh(world.linker(), obj_object(component, "SkeletalMesh"));
+        // The mesh of a level prop leaves with its package. The sound then has the place of the component.
+        const auto* mesh = animtree_kept_mesh(world.linker(), obj_object(component, "SkeletalMesh"));
         Mat4 matrix;
         if (mesh && animtree_mesh_matrix(world, component, mesh->mesh_origin,
                 {mesh->rot_origin[0], mesh->rot_origin[1], mesh->rot_origin[2]}, matrix))

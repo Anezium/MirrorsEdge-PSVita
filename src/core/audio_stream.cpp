@@ -44,7 +44,9 @@ AudioStream::AudioStream(const AudioAsset& asset, uint32_t loop_begin, uint32_t 
       // The interpolation can read the sample after the last one of the loop.
       last_(chunk_of(std::min(loop_end, asset.frames - 1))),
       chunk_bytes_(AudioBank::kChunkBlocks * kBlockBytes * uint32_t(asset.channels)), loops_(loops) {
-    for (auto& slot : slots_) slot.bytes.resize(chunk_bytes_);
+    // A short wave that plays once never fills the whole ring.
+    used_ = loops_ == 1 ? std::min(kChunks, last_) : kChunks;
+    for (uint32_t i = 0; i < used_; ++i) slots_[i].bytes.resize(chunk_bytes_);
     advance();
 }
 
@@ -107,7 +109,7 @@ struct AudioFeed::Impl {
     struct Request {
         AudioAsset asset;
         std::shared_ptr<AudioWave> wave;
-        uint32_t crc = 0;
+        uint32_t crc = 0, at = 0;  // of the rest
     };
     struct Warm {
         std::shared_ptr<AudioWave> wave;
@@ -130,6 +132,7 @@ struct AudioFeed::Impl {
     std::unordered_map<uint64_t, Given> given;        // sync. By payload
     std::string label;                                // sync. The next list
     bool again = false;                               // sync. The game let go a wave of the list
+    bool dropped = false;                             // sync. A wave of the list had no room
     size_t ring_bytes = 0;                            // sync
     bool closing = false, paused = false;             // sync
     std::atomic<size_t> held{0}, warm_bytes{0};
@@ -166,6 +169,7 @@ struct AudioFeed::Impl {
             else return false;
             auto it = cache.find(payload);
             if (it == cache.end()) continue;
+            dropped = true;
             warm_bytes -= it->second.bytes;
             cache.erase(it);
         }
@@ -209,6 +213,12 @@ struct AudioFeed::Impl {
             sync.lock();
             return true;
         }
+        // Room is back when the largest ring fits again. Less would read the same waves with every ring that comes and goes.
+        constexpr size_t ring = size_t(AudioStream::kChunks) * AudioBank::kChunkBlocks * kBlockBytes * 2;
+        if (dropped && held + warm_bytes + ring_bytes + ring <= kMaxBytes) {
+            dropped = false;
+            again = warming = true;
+        }
         if (std::exchange(again, false)) at = 0;
         for (unsigned seen = 0; at < list.size(); ++seen) {
             if (seen == 16) {  // let the game in, and look at what it asked for
@@ -223,7 +233,7 @@ struct AudioFeed::Impl {
             request.asset.head = AudioStream::head_bytes(request.asset);
             const uint32_t bytes = request.asset.resident();
             // A large wave that does not fit leaves room for shorter ones.
-            if (!make_room(bytes, at)) { ++at; continue; }
+            if (!make_room(bytes, at)) { dropped = true; ++at; continue; }
             keep = std::max(keep, ++at);
             request.wave = std::make_shared<AudioWave>();
             cache[row.payload] = {request.wave, bytes};
@@ -256,9 +266,9 @@ struct AudioFeed::Impl {
         bool ok = false;
         try {
             if (request.wave.use_count() == 1) return false;
-            ok = bank->read_more(request.asset, wave.whole, request.crc);
+            ok = bank->read_rest(request.asset, wave.whole, request.at, request.crc);
         } catch (...) { /* As above. */ }
-        if (ok && wave.whole.size() < request.asset.bytes) return true;
+        if (ok && request.at < request.asset.bytes) return true;
         if (!ok) ++failures;
         wave.whole_state.store(ok ? AudioWave::State::Ready : AudioWave::State::Failed, std::memory_order_release);
         return false;
@@ -322,7 +332,7 @@ std::shared_ptr<AudioFeed> AudioFeed::start(std::shared_ptr<AudioBank> bank) {
     return std::shared_ptr<AudioFeed>(new AudioFeed(std::move(impl)));
 }
 
-std::shared_ptr<AudioWave> AudioFeed::take(const AudioAsset& asset, bool& warm, std::vector<uint8_t>* have) {
+std::shared_ptr<AudioWave> AudioFeed::take(const AudioAsset& asset, bool& warm, std::vector<uint8_t>* have, bool rest) {
     std::shared_ptr<AudioWave> wave;
     impl_->sync.lock();
     auto& given = impl_->given[asset.payload()];
@@ -344,10 +354,9 @@ std::shared_ptr<AudioWave> AudioFeed::take(const AudioAsset& asset, bool& warm, 
         impl_->requests.push_back({asset, wave});
     }
     given.wave = wave;
-    if (asset.head && !AudioStream::streams(asset) && !given.whole) {
+    if (rest && asset.head && !AudioStream::streams(asset) && !given.whole) {
         given.whole = true;
         impl_->rests.push_back({asset, wave});
-        impl_->rests.back().asset.head = 0;
     }
     impl_->sync.signal();
     impl_->sync.unlock();
