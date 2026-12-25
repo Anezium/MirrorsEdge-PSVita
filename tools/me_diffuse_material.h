@@ -1355,6 +1355,31 @@ inline float headroom_gain(const std::vector<float>& rgb, Headroom to) {
     return std::ceil(std::min(gain,2.55f)*100.f-.01f)/100.f;
 }
 
+// The parts of a section that share no vertex, each as a mesh of its own.
+inline std::vector<RenderMesh> pieces(const RenderMesh& mesh, unsigned first, unsigned count) {
+    std::map<uint32_t,uint32_t> up;
+    auto top = [&](uint32_t i) {
+        while (up.try_emplace(i,i).first->second != i) i=up[i];
+        return i;
+    };
+    for (size_t j=first;j+2<size_t(first)+count;j+=3)
+        for (int k=1;k<3;++k) up[top(mesh.indices.at(j+k))]=top(mesh.indices.at(j));
+    std::map<uint32_t,std::vector<uint32_t>> parts;
+    for (size_t j=first;j+2<size_t(first)+count;j+=3) {
+        auto& p = parts[top(mesh.indices[j])];
+        p.insert(p.end(),{mesh.indices[j],mesh.indices[j+1],mesh.indices[j+2]});
+    }
+    std::vector<RenderMesh> out;
+    for (auto& [at,indices] : parts) {
+        auto& m = out.emplace_back();
+        m.vertices=mesh.vertices;
+        m.more_uvs=mesh.more_uvs;
+        m.num_tex_coords=mesh.num_tex_coords;
+        m.indices.assign(indices.begin(),indices.end());
+    }
+    return out;
+}
+
 // Several waves that run through each other at their own speeds cover next to nothing at one instant, and much a moment later.
 // Their picture takes the mean coverage. One layer that slides (a line of text) has a true picture at time 0 and keeps it.
 template<class Compile>
@@ -1400,7 +1425,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     std::vector<Vec> colors;
     std::vector<Streams> table;
     int side = limit;  // of a picture in a chart
-    bool sheets = false;
+    std::vector<std::vector<Streams>> sheets;  // the chart of each sheet of a mesh whose sheets lie on each other
     if (mixed && mesh && mesh->lightmap_channel >= 0 && mesh->lightmap_channel < 4 &&
         unsigned(mesh->lightmap_channel) < mesh->num_tex_coords && limit >= 4 && !(limit&(limit-1))) {
         out.uv.channel = mesh->lightmap_channel;
@@ -1427,7 +1452,10 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
                     out.uv.channel = k;
                 }
             if (table.empty()) return out;
-            sheets = true;
+            for (const auto& piece : pieces(*mesh,first,count)) {
+                sheets.push_back(chart(piece,0,unsigned(piece.indices.size()),out.uv.channel,side,side,nullptr,{0,0},{1,1},false,true));
+                if (sheets.back().empty()) sheets.pop_back();
+            }
             out.averaged = "sheets-of-one-chart";
         } else {
             p = flatten(p,sources,[&](const Lines& l) {
@@ -1551,12 +1579,17 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
             float a=reg[p.alpha][0];
             if (!std::isfinite(a)) return {};
             a=std::clamp(a,0.f,1.f);
-            if (sheets && !p.moments.empty()) {
-                for (const auto& q : p.moments) {
-                    if (!q.evaluate(uv,sources,reg) || !std::isfinite(reg[q.alpha][0])) return {};
-                    a+=std::clamp(reg[q.alpha][0],0.f,1.f);
-                }
-                a/=float(p.moments.size()+1);
+            if (!sheets.empty()) {
+                // Together the sheets must cover what they cover with a picture each: the mean of all of them, at all moments,
+                // under the mean angle of what the eye sees of a surface (the mean cosine over its visible area is pi/4).
+                a=0;
+                for (const auto& sheet : sheets)
+                    for (size_t m=0;m<=p.moments.size();++m) {
+                        const auto& q = m ? p.moments[m-1] : p;
+                        if (!q.evaluate(sheet[i],sources,reg,.785398f) || !std::isfinite(reg[q.alpha][0])) return {};
+                        a+=std::clamp(reg[q.alpha][0],0.f,1.f);
+                    }
+                a/=float(sheets.size()*(p.moments.size()+1));
             }
             if (p.masked && p.clip>0 && p.clip<1)
                 a=cutout_alpha(a,p.clip);
