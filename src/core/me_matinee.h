@@ -102,6 +102,9 @@ class MeMatineeCast {
 public:
     bool prepare(World& world, std::string& error);
     bool prepare_level(World& world, const std::string& name, std::string& error);
+    // The clips of `track` that prepare_level will read for `actor`, for a decode ahead of it. `tracks` are all of
+    // that actor. One clip too many or too few is no error.
+    static std::vector<Object*> clips(Object* actor, Object* track, const std::vector<Object*>& tracks);
     void drop(const std::string& name);
     void update(World& world);
     // The scene went on from one time to another without a jump: the events of the clips in between.

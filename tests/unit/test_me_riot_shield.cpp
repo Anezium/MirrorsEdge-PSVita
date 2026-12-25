@@ -188,3 +188,49 @@ TEST(me_riot_shield_stops_a_shot_from_the_front) {
     actor_trace(w, player, {middle.x + 300 * at.m[8], middle.y + 300 * at.m[9], middle.z + 300 * at.m[10]}, middle, {}, false, &simple, &shot);
     CHECK(simple.component != plate);
 }
+
+// The same mesh from a closed package, as in play: the bytes that the package kept are there for one read.
+TEST(me_riot_shield_keeps_its_triangles_in_a_closed_package) {
+    const char* folder = std::getenv("ME_RIOT_PACKAGES");
+    if (!folder) {
+        amrtest::skip("ME_RIOT_PACKAGES unset");
+        return;
+    }
+    Linker lk;
+    std::string error;
+    for (const char* name : {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame", "WP_RiotShield"}) {
+        auto pkg = Package::load_file(std::string(folder) + "/" + name + ".upk", Package::Mode::kStream, &error);
+        if (!pkg) throw std::runtime_error(name + (": " + error));
+        lk.add_package(std::move(pkg));
+    }
+    InstanceStats instances;
+    lk.link();
+    instantiate_all(lk, &instances);
+    auto* plate = lk.find("WP_RiotShield.SK_WP_RiotShield");
+    CHECK(plate != nullptr);
+    if (!plate) return;
+    animtree_retain_native_assets(lk, {plate}, "test", true);
+    for (const auto& pkg : lk.packages()) pkg->release_bytes();
+    const auto index = size_t(plate->export_index);
+    CHECK(plate->package->retained_native_export_bytes(index) > 0);
+    // The bones alone use up nothing.
+    SkelMesh bones, whole;
+    CHECK(load_skeletal_bind_pose(lk, plate, &bones, &error));
+    CHECK(plate->package->retained_native_export_bytes(index) > 0);
+    CHECK(load_skeletal_mesh(lk, plate, &whole, &error));
+    CHECK_EQ(plate->package->retained_native_export_bytes(index), 0u);
+    for (const auto* mesh : {&bones, &whole}) {
+        CHECK_EQ(mesh->bone_triangles.size(), 1u);
+        if (!mesh->bone_triangles.empty()) CHECK_EQ(mesh->bone_triangles[0].triangles.size(), 1086u);
+    }
+#ifdef AMR_TEST_SWITCHES
+    bool refused = false;
+    std::vector<uint8_t> bytes;
+    try {
+        (void)plate->package->peek_native_export(index, 16, bytes);
+    } catch (const std::logic_error&) {
+        refused = true;
+    }
+    CHECK(refused);
+#endif
+}

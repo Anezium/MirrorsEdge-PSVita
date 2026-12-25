@@ -1054,14 +1054,15 @@ bool read_bone_triangles(const uint8_t* data, size_t size, size_t pos, std::vect
     return false;
 }
 
-// Only a mesh that names such bones has triangles to read. This read uses up no bytes that a closed package kept.
-static void add_bone_triangles(const Object* mesh, SkelMesh* out) {
+// Only a mesh that names such bones has triangles to read. `whole` is its body if the caller has read all of it: that
+// read used up the bytes that a closed package kept. Without it, this one uses up none.
+static void add_bone_triangles(const Object* mesh, const CookedBody* whole, SkelMesh* out) {
     const Property* bones = mesh->cls ? mesh->cls->find_prop(names().make("PerPolyCollisionBones")) : nullptr;
     if (!bones || bones->pk != PropKind::Array || !mesh->props || !mesh->package->summary().is_me() ||
         !reinterpret_cast<const ScriptArray*>(mesh->props + bones->offset)->num) return;
     CookedBody body;
-    if (read_cooked_body_prefix(*mesh->package, size_t(mesh->export_index), SIZE_MAX, &body))
-        read_bone_triangles(body.data, body.size, body.tail, &out->bone_triangles, nullptr);
+    if (!whole && read_cooked_body_prefix(*mesh->package, size_t(mesh->export_index), SIZE_MAX, &body)) whole = &body;
+    if (whole) read_bone_triangles(whole->data, whole->size, whole->tail, &out->bone_triangles, nullptr);
 }
 
 static void mark_root_motion_bone(const Object* mesh, SkelMesh* out) {
@@ -1092,7 +1093,7 @@ static bool load_mesh_data(Linker& lk, Object* mesh, SkelMesh* out, std::string*
         prefix.name = std::move(out->name);
         *out = std::move(prefix);
         mark_root_motion_bone(mesh, out);
-        add_bone_triangles(mesh, out);
+        add_bone_triangles(mesh, nullptr, out);
         if (error) error->clear();
         return true;
     }
@@ -1104,7 +1105,7 @@ static bool load_mesh_data(Linker& lk, Object* mesh, SkelMesh* out, std::string*
     if (!read_skeletal_mesh_data(body.data,body.size,body.tail,mesh->package,&lk,out,error,bones_only,platform,level))
         return false;
     mark_root_motion_bone(mesh, out);
-    add_bone_triangles(mesh, out);
+    add_bone_triangles(mesh, &body, out);
     return true;
 }
 
@@ -1115,6 +1116,21 @@ bool load_skeletal_mesh(Linker& lk, Object* mesh, SkelMesh* out, std::string* er
 
 bool load_skeletal_bind_pose(Linker& lk, Object* mesh, SkelMesh* out, std::string* error) {
     return load_mesh_data(lk,mesh,out,error,true,SkelPlatform::Xenon);
+}
+
+bool name_skeletal_mesh(Linker& lk, Object* object, SkelMesh* mesh) {
+    SkelMesh bones;
+    if (!load_skeletal_bind_pose(lk, object, &bones, nullptr) || bones.bones.size() != mesh->bones.size() ||
+        bones.materials.size() != mesh->materials.size()) return false;
+    mesh->name = std::move(bones.name);
+    mesh->bones = std::move(bones.bones);
+    mesh->materials = std::move(bones.materials);
+    mesh->bone_triangles = std::move(bones.bone_triangles);
+    mesh->root_motion_bone = bones.root_motion_bone;
+    for (auto& section : mesh->sections)
+        if (section.material_index >= 0 && size_t(section.material_index) < mesh->materials.size())
+            section.material = mesh->materials[size_t(section.material_index)];
+    return true;
 }
 
 }  // namespace amr

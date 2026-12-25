@@ -125,6 +125,10 @@ struct AnimSequenceSource {
     size_t tail = 0;
     int32_t package_version = 0;
 };
+// The part that comes from the properties of the clip: all but `cooked` and `tail`.
+bool describe_anim_sequence(Object* sequence, AnimSequenceSource* source, std::string* error);
+bool same_anim_description(const AnimSequence& a, const AnimSequence& b);
+bool same_anim_description(const AnimSequenceSource& a, const AnimSequenceSource& b);
 // Gather and consume package data on the owner thread. The key decoder only
 // uses the owned snapshot and never dereferences metadata.object.
 bool prepare_anim_sequence(Object* sequence, AnimSequenceSource* source, std::string* error);

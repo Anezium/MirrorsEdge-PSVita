@@ -123,6 +123,7 @@ set(AMR_CORE_SOURCES
   src/core/material.cpp
   src/core/skelmesh.cpp
   src/core/anim.cpp
+  src/core/decode_ahead.cpp
   src/core/animtree.cpp
   src/core/me_body.cpp
   src/core/pose_plan.cpp
@@ -600,6 +601,7 @@ else()
     tests/unit/test_level_stream_gate.cpp
     tests/unit/test_matinee.cpp
     tests/unit/test_texture.cpp tests/unit/test_collision.cpp tests/unit/test_mesh.cpp
+    tests/unit/test_decode_ahead.cpp
     tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_pose_plan.cpp tests/unit/test_me_pose_pc.cpp
     tests/unit/test_actor_collision.cpp
     tests/unit/test_gxm_swizzle.cpp

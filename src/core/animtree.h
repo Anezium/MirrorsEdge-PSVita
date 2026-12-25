@@ -244,6 +244,13 @@ inline constexpr const char* blade_probe_clips[] = {
     "AliceW_WP1_Mele_Attack_1_A","AliceW_WP1_Mele_Attack_2_A","AliceW_WP1_Mele_Attack_3_A"
 };
 void animtree_preload_particle_sockets(Linker& lk, const std::vector<Object*>& objects);
+// Asks the reader thread for clips and meshes that this level or a later one will use. The first use takes the
+// result, or decodes as before if it is not there. `soon`: a level waits for them, see animtree_decoded_ahead.
+void animtree_decode_ahead(Linker& lk, const std::vector<Object*>& assets, bool soon);
+// Nothing that was asked with `soon` is left to do. `wait`: come back only then.
+bool animtree_decoded_ahead(Linker& lk, bool wait);
+struct AheadWork;  // decode_ahead.h
+AheadWork animtree_ahead_work(const Linker& lk);
 // Decode once, sharing the tree cache even if no live component exists yet.
 // The pointer expires when its level or the linker's cache is released.
 // In Mirror's Edge it has the skeleton, frame, bounds, materials and bone triangles. The vertices are there after
