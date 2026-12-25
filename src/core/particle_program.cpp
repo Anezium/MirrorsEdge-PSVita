@@ -1245,6 +1245,7 @@ void Decoder::level(Side& s, Lod& lod, const Object* level) {
             const Vec3 more = vector(f.field("ExternalAcceleration"));
             fluid.pull = {fluid.pull.x+more.x,fluid.pull.y+more.y,fluid.pull.z+more.z};
             fluid.damping = number(f, "Damping");
+            fluid.farthest = number(f, "MaxMotionDistance");
         }
         lod.fluid = fluid;
     }

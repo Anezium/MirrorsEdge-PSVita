@@ -197,6 +197,7 @@ struct Component {
     float missed_fluid = 0;
     float reach = 0;       // the farthest part of it from its origin
     bool returning = false, late = false;
+    bool shown = true;     // false: its owner, its component or its level is hidden
     int lod = 0;  // of the automatic method: kept while the effect is out of sight, as on the PC
 
     bool active = true, pending = false, pose_known = false, player_owned = false;
@@ -390,7 +391,7 @@ void plan(Emitter& e, const Component& c) {
         (l.legacy ? e.seconds >= e.duration * float(e.loops+1) : e.loop_time >= e.duration);
     if (looped) {
         ++e.loops;
-        if (!l.legacy) e.loop_time -= e.duration;
+        if (!l.legacy) e.loop_time = c.late ? std::fmod(e.loop_time,e.duration) : e.loop_time-e.duration;
         std::fill(e.fired.begin(),e.fired.end(),0);
         if (l.recalc || (l.delay_first && e.loops==1)) timing(e,*c.program);
         for (size_t j = 0; j < l.modules.size(); ++j)
@@ -769,8 +770,9 @@ void simulate(Component& c, Emitter& e, size_t births, const std::vector<MeForce
     // The fluid went through its step before the modules see the particles. A new one waits for the next step.
     const auto flow = [&](size_t i, float seconds) {
         Vec3 place = p.position.get(i), speed = p.velocity.get(i);
-        for (float left = seconds; left > 1e-6f; left -= .02f)
-            fluid->move(place,speed,std::min(left,.02f),fields.empty() ? Vec3{} : push_at(fields,place,speed));
+        const float piece = c.late ? .1f : .02f;  // up to twelve steps of a half second come together in catch_up
+        for (float left = seconds; left > 1e-6f; left -= piece)
+            fluid->move(place,speed,std::min(left,piece),fields.empty() ? Vec3{} : push_at(fields,place,speed));
         p.position.set(i,place), p.velocity.set(i,speed);
     };
     for (size_t i = 0; fluid && i < old_count; ++i) flow(i,dt);
@@ -806,6 +808,8 @@ void simulate(Component& c, Emitter& e, size_t births, const std::vector<MeForce
         p.alpha[i]=p.base_alpha[i];
     }
     bool orbit = false;
+    // A long step of catch_up would show a particle far behind the limit that kills it: look where the step ends.
+    const float ahead = c.late && !fluid ? dt : 0;
     for (size_t j = 0; j < l.modules.size(); ++j) {
         const auto& m = l.modules[j];
         if (!updates(m.kind) || !p.count()) continue;
@@ -814,7 +818,7 @@ void simulate(Component& c, Emitter& e, size_t births, const std::vector<MeForce
             if (m.flag3) height *= c.pose.scale.z;
             if (!m.flag2) height += c.pose.origin.z;
             e.cull([&](size_t i) {
-                const Vec3 pos = p.position.get(i);
+                const Vec3 pos = add(p.position.get(i),mul(p.velocity.get(i),ahead));
                 const float z = l.local ? normal(c.pose,pos).z : pos.z;
                 return m.flag1 ? z < height : z > height;
             });
@@ -823,7 +827,7 @@ void simulate(Component& c, Emitter& e, size_t births, const std::vector<MeForce
             Vec3 low = m.value.value(e.time,e.rng,params), high = m.extra.value(e.time,e.rng,params);
             if (!m.flag2) { low = add(low,c.pose.origin); high = add(high,c.pose.origin); }
             e.cull([&](size_t i) {
-                const Vec3 pos = p.position.get(i);
+                const Vec3 pos = add(p.position.get(i),mul(p.velocity.get(i),ahead));
                 return box_kills(l.local ? normal(c.pose,pos) : pos,low,high,m.flag1);
             });
         } else {
@@ -897,7 +901,14 @@ void pass_time(Component& c, float seconds, float share) {
         float left = e.level->fluid ? seconds*share : seconds;
         const bool turns = e.duration > .0001f;
         if (turns && !e.level->loops) left = std::fmod(left,e.duration);
-        for (int n = 0; left > 0 && n < 64; ++n) {
+        for (int n = 0; left > 0 && n < 4; ++n) {
+            if (turns && n == 1) {  // the first turn settled the delay and the duration: go through the whole ones at once
+                const int whole = int(std::min(left/e.duration,1e6f));
+                e.loops += whole;
+                e.seconds += float(whole)*e.duration;
+                left -= float(whole)*e.duration;
+                if (!(left > 0)) break;
+            }
             c.dt = c.fluid_dt = turns ? std::min(left,e.duration) : left;
             plan(e,c);
             left -= c.dt;
@@ -1161,7 +1172,7 @@ struct VisualSimulator::Impl {
         // List in component/slot order for deterministic tie breaks.
         for (auto& entry : components) {
             auto& c = entry.second;
-            if (c.missed > 0) continue;  // out of sight
+            if (c.missed > 0 || !c.shown) continue;  // out of sight
             c.reserved_cue = false;
             Work* job = nullptr;
             if (c.pending) {
@@ -1317,6 +1328,17 @@ void VisualSimulator::advance(const std::vector<VisualCommand>& commands, const 
         case VisualAction::Parameters:
             c.parameters = cmd.parameters;
             break;
+        case VisualAction::Rewind:
+            for (auto& e : c.emitters) {
+                e.seconds = e.loop_time = e.time = 0;
+                e.loops = 0;
+                std::fill(e.fired.begin(),e.fired.end(),0);
+            }
+            break;
+        case VisualAction::Show:
+            c.shown = cmd.shown;
+            if (!c.shown) c.returning = false;
+            break;
         case VisualAction::Step: {
             c.pose = cmd.pose;
             c.owner_scale = cmd.owner_scale;
@@ -1328,7 +1350,7 @@ void VisualSimulator::advance(const std::vector<VisualCommand>& commands, const 
             c.suppress = cmd.suppress;
             // The PC gives the effects of this game a cube of a fixed size (0x012cb0e0). Before the first particle we
             // have only its origin, so take a room around it.
-            const bool in_sight = !s.sighted || can_hold(s.view,c.pose.origin,std::max(c.reach,1000.f));
+            const bool in_sight = c.shown && (!s.sighted || can_hold(s.view,c.pose.origin,std::max(c.reach,1000.f)));
             if (!cmd.by_distance) c.lod = cmd.lod;
             else if (s.sighted && in_sight)
                 c.lod = level_at(c.program->distances,length(sub(c.pose.origin,s.view.camera.origin)));
@@ -1357,7 +1379,7 @@ void VisualSimulator::advance(const std::vector<VisualCommand>& commands, const 
     s.counters.effects = s.components.size();
     if (s.sighted)
         for (auto& kv : s.components) {
-            if (kv.second.missed > 0) ++s.counters.away;
+            if (kv.second.missed > 0 || !kv.second.shown) ++s.counters.away;
             else kv.second.reach = std::max(kv.second.reach,reach_of(kv.second));
         }
     for (const auto& kv : s.components)
@@ -1704,7 +1726,7 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
         const Component& c = kv.second;
         for (const auto& e : c.emitters) {
             if (!e.live.count()) continue;
-            if (c.missed > 0) continue;  // out of sight
+            if (c.missed > 0 || !c.shown) continue;  // out of sight
             const auto& m = e.level->visual->material;
             if (m.distortion || m.texture.empty()) continue;
             if (e.level->visual->render_mode && !e.level->mesh) continue;  // PC 0x00d9b820

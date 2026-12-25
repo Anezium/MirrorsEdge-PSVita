@@ -30,7 +30,7 @@ struct TrailSample {
 using TrailSamples = std::vector<TrailSample>;
 
 enum class VisualAction : uint8_t {
-    Activate, Deactivate, Kill, Remove, Parameters, Step, TrailWindow, TrailTick
+    Activate, Deactivate, Kill, Remove, Parameters, Step, Rewind, Show, TrailWindow, TrailTick
 };
 
 struct VisualCommand {
@@ -52,6 +52,7 @@ struct VisualCommand {
     int lod = 0;
     bool by_distance = false; // the simulator takes the level from the distance to the eye, `lod` counts until it knows the eye
     bool suppress = false, just_attached = false, player_owned = false, mesh_marked = false;
+    bool shown = true; // Show only
 };
 
 // The level of detail of the PC for an effect of the automatic method: the last one whose distance is reached.

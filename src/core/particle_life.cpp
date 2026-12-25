@@ -233,6 +233,7 @@ struct ParticleLife::Record {
     Name visual_socket;
     VisualPose visual_offset;
     bool visual_published = false;
+    bool visual_shown = true;  // what the visual side was told last
     bool visual_by_distance = false;
     float visual_fov = 0;
     std::vector<float> warmup_steps;
@@ -289,6 +290,8 @@ struct ParticleLife::TickProperties {
           bJustAttached(apt::find_property(cls, "bJustAttached")),
           bWasCompleted(apt::find_property(cls, "bWasCompleted")),
           TimeDilation(apt::find_property(cls, "TimeDilation")),
+          bHidden(apt::find_property(cls, "bHidden")),
+          HiddenGame(apt::find_property(cls, "HiddenGame")),
           ReplayState(apt::find_property(cls, "ReplayState")),
           bWasDeactivated(apt::find_property(cls, "bWasDeactivated")) {}
 
@@ -313,6 +316,8 @@ struct ParticleLife::TickProperties {
     const Property* bJustAttached;
     const Property* bWasCompleted;
     const Property* TimeDilation;
+    const Property* bHidden;
+    const Property* HiddenGame;
     const Property* ReplayState;
     const Property* bWasDeactivated;
 };
@@ -507,7 +512,7 @@ void ParticleLife::visual_activate(Record& r) {
     cmd.program = r.program->visual;
     cmd.image = r.program->visual_image;
     cmd.template_id = r.program->visual_id;
-    r.visual_published = true;
+    r.visual_published = r.visual_shown = true;
     r.visual_fov = get_real(r.component, "FOV");
     visual_parameters(r);
 }
@@ -839,6 +844,7 @@ void ParticleLife::rewind_emitters(Object* component) {
         instance->loops = 0;
         instance->reset_bursts();
     }
+    if (r->visual_published) visual_command(*r, VisualAction::Rewind);
     event(r, "rewind");
 }
 
@@ -1366,6 +1372,20 @@ void ParticleLife::tick(float dt) {
     // Eligibility is snapshotted before any component callback, as before.
     // Attachment/actor mutations only dirty the order for the next tick.
     for (auto& group : order) group.eligible = world_.ticks_actor(group.actor);
+    // The PC does not draw a hidden effect, and a level that is not visible has no components at all. The clock of a
+    // hidden effect goes on when its actor ticks.
+    if (config_.visual) for (const auto& group : order) {
+        const bool seen = world_.actor_render_visible(group.actor);
+        for (uint32_t serial : *group.serials) {
+            Record* r = records_[serial].get();
+            if (!r || !r->visual_published || !r->owner || !world_.is_live(r->owner)) continue;
+            const bool shown = seen && !TickFields{r->owner}.flag(tick_properties(r->owner, TickRole::Owner).bHidden) &&
+                !TickFields{r->component}.flag(tick_properties(r->component, TickRole::Component).HiddenGame);
+            if (shown == r->visual_shown) continue;
+            r->visual_shown = shown;
+            visual_command(*r, VisualAction::Show).shown = shown;
+        }
+    }
     for (const auto& group : order) {
         if (!group.eligible) continue;
         for (uint32_t serial : *group.serials) {
