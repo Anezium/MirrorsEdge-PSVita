@@ -2,9 +2,9 @@
 title: Give a forearm its other shape when the hand turns
 kind: rule
 scope: engine
-status: proposed
-commits: [76fef6d9]
-files: [src/core/morph.h, src/core/morph.cpp, src/core/me_player.cpp, src/core/animtree.cpp, src/vita/mesh_shapes.h, src/vita/mesh_shapes.cpp, src/vita/me_sp01_vita.cpp, tests/unit/test_mesh_shapes.cpp]
+status: host-proven
+commits: [d8cbf4aa, b1b8fb91]
+files: [src/core/morph.h, src/core/morph.cpp, src/core/me_player.cpp, src/core/animtree.cpp, src/core/anim.cpp, src/vita/mesh_shapes.h, src/vita/mesh_shapes.cpp, src/vita/me_sp01_vita.cpp, tests/unit/test_mesh_shapes.cpp, tools/pc_function_bench/cases_player.py, tools/pc_function_bench/host_player.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -22,9 +22,12 @@ Read in the executable:
 - It does nothing when the first material of the mesh is not a constant instance.
 - `UAnimTree::GetActiveMorphs` (0x00cef0b0) collects the shapes. A weight node under .01 gives nothing (0x00d0e620).
 - A component looks for a target in its last set first (0x00d1a040).
+- `SetNodeWeight` (0x00d0d430) writes the number as it is: no limit, no rest.
 
 A target is a list of vertices of level 0 with a move and a change of the normal, 18 bytes each. The four have 257, 230,
-253 and 233 of the 4,037 vertices.
+253 and 233 of the 4,037 vertices. None of the four sets a property: their list of properties is empty. The reader of
+exports refused such a list, so the first version of this change drew nothing new, without an error in a test. It now says
+where the empty list ends, and the checks of the target decide.
 
 ## Change
 `core/morph.h` reads a target from the package and the weights from the tree of any component. `MeshShapes` adds the
@@ -38,11 +41,13 @@ Only the weights of the four nodes are written, and only the drawing reads them.
 than the target names is refused.
 
 ## Proof
+- Machine code: case `forearms` runs 0x012b48c0 with 0x00d0d430 on 4,000 pairs of bones. The four weights are the same to
+  0.0003.
 - `mesh_shapes_move_their_vertices_and_give_them_back`: two shapes with a common vertex, both layouts of the skin data. A
   shape that goes off leaves the bytes of the bind pose.
 - `mesh_shapes_follow_the_turn_of_a_forearm`: known turns, the arm in any direction.
 - `mesh_shapes_of_the_player_fit_her_cooked_arms`: the four targets of the package on the cooked mesh. Each moved vertex
-  hangs on a bone of that arm.
+  hangs on a bone of that arm. The weights of her own tree put on one shape each, and a weight of .0099 none.
 
 ## Limits and reuse
 - The place in the executable that adds a shape to the vertices was not found. That the change of the normal is added and

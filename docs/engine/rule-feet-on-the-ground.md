@@ -3,8 +3,8 @@ title: The feet of Faith stand on a slope after a crouch
 kind: rule
 scope: engine
 status: host-proven
-commits: [c8c96c30]
-files: [src/core/foot_placement.h, src/core/foot_placement.cpp, src/core/pose_plan.h, src/core/pose_plan.cpp, src/core/animtree.cpp, src/core/natives_anim.cpp, tools/pc_function_bench/cases_anim.py, tools/pc_function_bench/host_anim.cpp]
+commits: [c8c96c30, 661819a0, 3c407672]
+files: [src/core/foot_placement.h, src/core/foot_placement.cpp, src/core/pose_plan.h, src/core/pose_plan.cpp, src/core/animtree.cpp, src/core/natives_anim.cpp, tools/pc_function_bench/cases_anim.py, tools/pc_function_bench/host_anim.cpp, tools/pc_oracle/feet_on_ground.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -39,10 +39,17 @@ Only bones change, and no rule of the game reads the feet of Faith while the con
 one comparison for each of the four controls.
 
 ## Proof
-PROOF_HERE
+- Machine code: cases `foot_placement` (the settings of Faith) and `foot_placement_all` (every option, the turn of the foot
+  too) give the same ray, goal, flags and three bones on 4,000 inputs each, to 0.02 unit. The first version of the ray was
+  red on 242 of 300 inputs: it leaned in Z too.
+- Recordings: `tools/pc_oracle/feet_on_ground.py` reads the two recordings of the PC where the control is on, 32 pairs of
+  feet. In 22 the foot goes where the rule says to 0.04 unit, in 29 to 0.25. The other three, up to 1.5 units, are the two
+  ticks where she lands, when the height of the floor under her is not known from the record. In two of the 32 the check is
+  weak, because no foot is stretched as far as it may.
 
 ## Limits and reuse
 - When the ray meets nothing, the PC reads a normal that nobody has written: what happens then depends on what was in memory.
   Here the leg stretches by `MaxDownAdjustment`, 4 or 5 units. This is a choice.
-- The controls of `AT_Cop` have the turn of the foot. No script switches them on.
+- The controls of `AT_Cop` have the turn of the foot. The two functions that switch feet on and off belong to
+  `TdPlayerPawn`, so no policeman uses them. The bench proves the turn all the same.
 - A tree with bones along another axis than Y is left alone, with a note in the log.
