@@ -903,6 +903,7 @@ TEST(me_pop_ups_are_drawn_where_the_scripts_draw_them) {
     auto *pawn = make("TdGame.TdPlayerPawn", "Pop_Pawn"), *player = make("Engine.LocalPlayer", "Pop_Player");
     auto *canvas = make("Engine.Canvas", "Pop_Canvas"), *service = make("Tp.TpSystem", "Pop_Service");
     auto* pads = make("Tp.TpUoSystem", "Pop_Pads", service);
+    w.set_game_config(map.rt.config);  // where Localize looks
     Object *text_font = make("Engine.MultiFont", "Pop_Text"), *key_font = make("Engine.MultiFont", "Pop_Keys");
     Object *bag = make("Engine.Texture2D", "Pop_Bag"), *check = make("Engine.Texture2D", "Pop_Check");
     for (auto* icon : {bag, check}) whole(icon, "SizeX", 32), whole(icon, "SizeY", 32);
@@ -2078,8 +2079,8 @@ TEST(me_reticle_mark_is_the_one_the_scripts_draw) {
             const auto &b = drawn[i];
             CHECK_EQ(a.texture_id, pack.sprite(b.id)->texture);
             CHECK_EQ(a.rgba, b.color);
-            CHECK_NEAR(a.w / .75f, b.w, .001f), CHECK_NEAR(a.h / .75f, b.h, .001f);
-            CHECK_NEAR(a.x / .75f, b.x, .001f), CHECK_NEAR((a.y - 2) / .75f, b.y, .001f);  // 540 lines of 544
+            CHECK_NEAR(a.w / .75f, b.w, .001f); CHECK_NEAR(a.h / .75f, b.h, .001f);
+            CHECK_NEAR(a.x / .75f, b.x, .001f); CHECK_NEAR((a.y - 2) / .75f, b.y, .001f);  // 540 lines of 544
         }
     }
     for (const auto& [what, times] : w.event_errors()) { std::printf("  script error: %s (%d)\n", what.c_str(), times); CHECK(false); }

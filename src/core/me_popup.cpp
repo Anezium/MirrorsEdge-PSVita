@@ -40,6 +40,8 @@ MePopUp me_pop_up(World& w, Object* controller) {
     out.alpha = (time < 1.f ? time : time > last - 1.f ? last - time : 1.f) * out.fade;
     if (auto* text = w.prop_of(hud, "PopUpMessage"); text && text->pk == PropKind::Str)
         out.text = str_get(*reinterpret_cast<const ScriptArray*>(hud->props + text->offset));
+    // Without the menus of the PC nobody counts the bags: no icon alone.
+    if (out.text.empty()) out = {};
     return out;
 }
 
