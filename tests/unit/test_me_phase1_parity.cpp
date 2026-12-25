@@ -1837,8 +1837,7 @@ TEST(me_parkour_phase2a_precise_dispatch_timers) {
     CHECK_NEAR(aim(4, {5,0,-4}).z, -32.f+.125f*g, .001f);
     CHECK_EQ(mock.calls.size(), size_t(1));
     if (!mock.calls.empty()) {
-        // The PC asks for any contact (0x200), we for the nearest: the caller reads only yes or no.
-        CHECK_EQ(mock.calls.back().mask | 0x200u, 0x26ceu);
+        CHECK_EQ(mock.calls.back().mask, 0x26ceu);
         CHECK_EQ(mock.calls.back().end.z, -4.f);
         CHECK_EQ(mock.calls.back().extent.x, 30.f);
     }
@@ -2278,8 +2277,7 @@ TEST(me_parkour_phase2a_grab_and_slide) {
     if (!mock.calls.empty()) {
         CHECK_EQ(mock.calls[0].extent.x, 30.f);
         CHECK_EQ(mock.calls[0].extent.z, 90.f);
-        // The PC asks for any contact (0x200), we for the nearest: the caller reads only yes or no.
-        CHECK_EQ(mock.calls[0].mask | 0x200u, 0x26ceu);
+        CHECK_EQ(mock.calls[0].mask, 0x26ceu);
     }
     put_field(p->cls, p->props, "SwingControl1p", static_cast<Object*>(nullptr));
     w.set_float(slide, "SlideAbortSpeed", 500.f);
