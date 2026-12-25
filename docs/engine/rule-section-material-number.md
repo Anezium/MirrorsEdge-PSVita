@@ -25,7 +25,8 @@ An earlier explanation, that a missing cube reflection made the band, was wrong.
 ## Change
 `me_section_materials`, called by the reader of the PC mesh for the whole list. `RenderSection::source_index` stays the number.
 
-## What else asks for the material of a section
+## Why it is safe
+A mesh whose sections stand in the order of their numbers keeps its materials. The other readers of the number agree:
 - A material set on the component, in the package or later by `SetMaterial`, is kept by number. The cook reads
   `Materials[source_index]` and `mutable-draws` carries the same number, so an override lands on the section that the PC gives it to.
 - The material of a contact (0x00be3ec0) goes through the same PC function. The lists of the collision are in the order of the
@@ -40,5 +41,5 @@ An earlier explanation, that a missing cube reflection made the band, was wrong.
 - The shed at the camera of the PC picture, PC / before / after: the band is gone and the vent plates have their metal. The picture
   is of the host. Not played, not seen on the console. The trees were not compared with a PC picture.
 
-## Cost
+## Limits and reuse
 No code in the frame. The number of draws can change where two sections now share a material. The scenes must be cooked again.
