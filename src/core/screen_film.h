@@ -51,7 +51,8 @@ public:
     const std::string& movie() const { return movie_; }  // "M_LCDScreens.CityEye.TM_CityEye_Widescreen_01"
     const std::vector<uint8_t>& picture() const { return picture_; }
     // Of a film in rows: the blocks that the last next() changed, as A8B8G8R8 pixels. `stride` counts pixels.
-    void draw(uint32_t* pixels, size_t stride) const;
+    // `ink` stays over them.
+    void draw(uint32_t* pixels, size_t stride, const class ScreenInk* ink = nullptr) const;
     size_t memory() const { return picture_.size() + packed_.size() + raw_.size() + offsets_.size() * 4; }
 
 private:

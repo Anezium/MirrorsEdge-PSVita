@@ -3896,8 +3896,10 @@ void Renderer::show_loading(LoadingFrame& frame, const char* word) {
     // A film that this renderer has not covered yet goes on, there is nothing to draw.
     const bool goes_on = loading_film_ && loading_film_->runs();
     const std::string file = goes_on || !frame.film ? std::string() : frame.film();
+    ScreenInk ink;
+    if (!goes_on && frame.words) ink = frame.words();
     if (!goes_on) {
-        present_loading_banner(file.empty() ? word : "");
+        present_loading_banner(file.empty() && !ink ? word : "");
         if (front_ == previous) return;
     }
 #else
@@ -3914,9 +3916,10 @@ void Renderer::show_loading(LoadingFrame& frame, const char* word) {
     block = MemBlock{};
 #ifdef ME_VITA
     frame.playing_ = std::move(loading_film_);
+    ink.draw(static_cast<uint32_t*>(frame.base_), size_t(width_));  // until the first picture of the film, or for the whole load
     if (file.empty()) return;
     frame.playing_ = std::make_unique<MeLoadingFilm>();
-    if (!frame.playing_->start(file, static_cast<uint32_t*>(frame.base_), width_, height_)) frame.playing_.reset();
+    if (!frame.playing_->start(file, static_cast<uint32_t*>(frame.base_), width_, height_, std::move(ink))) frame.playing_.reset();
 #endif
 }
 

@@ -206,6 +206,13 @@ int main() {
             size.w = right;
             const auto kept = clip(m, left, right, text(in), end, &size);
             out << hex(size.w) << ' ' << hex(size.h) << ' ' << token(kept);
+        } else if (kind == "L") {
+            const float x = number(in), y = number(in), right = number(in);
+            std::vector<ParagraphLine> lines;
+            const auto all = text(in);
+            paragraph(*m.font, m.height, y, right, all, lines);
+            out << lines.size();
+            for (const auto& line : lines) out << ' ' << hex(x) << ' ' << hex(line.y) << ' ' << token(all.substr(line.first, line.count));
         } else if (kind == "D") {
             const float x = number(in), y = number(in);
             const bool rounds = whole(in) != 0;

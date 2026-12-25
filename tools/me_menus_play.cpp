@@ -23,6 +23,7 @@
 #include "core/me_campaign.h"
 #include "core/ui/base.h"
 #include "core/ui/data.h"
+#include "core/ui/loading_words.h"
 #include "core/ui/widget_objects.h"
 #include "host/ui_picture.h"
 #include "vita/me_ui_gxm.h"
@@ -131,6 +132,25 @@ const char* go_name(MeMenuOrder::Go go) {
     return text[int(go)];
 }
 }  // namespace
+
+// The words of a load over a page of one grey (ME_GROUND, 0..1), as the console draws them from the pack ME_PICTURES.
+void picture_of(const LoadingWords& over, const std::string& file) {
+    const char *from = std::getenv("ME_PICTURES"), *language = std::getenv("ME_LANGUAGE"), *shade = std::getenv("ME_GROUND");
+    ui::PicturePack pack;
+    ScreenInk ink;
+    std::string why = "no ME_PICTURES";
+    if (language) pack.set_language(language);
+    if (!from || !pack.open(from, &why) || !ink.make(over, pack, 960, 544, &why)) return void(std::cout << "ink\t" << why << '\n');
+    const uint32_t ground = shade ? uint32_t(std::atof(shade) * 255.) : 255u;
+    std::vector<uint32_t> screen(960 * 544, 0xff000000u | ground * 0x010101u);
+    ink.draw(screen.data(), 960);
+    std::cout << "ink\t" << ink.memory() << " bytes\n";
+    std::FILE* out = std::fopen(file.c_str(), "wb");
+    if (!out) return;
+    std::fprintf(out, "P6\n960 544\n255\n");
+    for (const uint32_t p : screen) std::fwrite(&p, 1, 3, out);
+    std::fclose(out);
+}
 
 // What the open scenes hold in video memory on the console, with the pack ME_PICTURES of me_cook_menus.
 void memory(MeMenus& menus) {
@@ -259,6 +279,7 @@ void voices(MeTitle& title, const std::string& root, MeHudLanguage language) {
 // Steps: a button, a number of frames to wait, memory, camera, heap, made, bags, room:<bytes>, picture:<file.ppm>, list:<word of a class
 // name>, last, which gives this level the place of the last chapter, looks:<parameter>, credits,
 // seen:<frames>, scene:<path>, event:<game, pawn, player>:<name>, to:<widget>, which goes down until that one has the focus, playable, which goes to
+// words:<film>:<map>[:<picture>], the texts of a load over white,
 // where the pad rules, effects, which reads what the options have done to a chapter, or save, which reads where profile.sav goes on.
 int main(int argc, char** argv) try {
     if (argc < 5) {
@@ -446,6 +467,16 @@ int main(int argc, char** argv) try {
                 Object* scene = nullptr;
                 if (!source || !menus.runtime().open(source, 0, &scene) || !scene) throw std::runtime_error("not open: " + step.substr(6));
                 say(menus, w, step);
+                continue;
+            }
+            if (step.rfind("words:", 0) == 0) {  // words:<film>:<map>[:<picture>]: what the script writes over that film, drawn from ME_PICTURES
+                const auto words = cut(step);
+                const auto over = ui::loading_words(menus.runtime(), words.at(1), words.size() > 2 ? words[2] : "");
+                std::map<std::pair<int, std::string>, int> rows;
+                for (const auto& c : over.letters) ++rows[{int(c.y), over.pages[c.page]}];
+                std::cout << step << '\t' << over.letters.size() << " letters\n";
+                for (const auto& row : rows) std::cout << "row\t" << row.first.first << '\t' << row.second << '\t' << row.first.second << '\n';
+                if (words.size() > 3) picture_of(over, words[3]);
                 continue;
             }
             if (step.rfind("looks:", 0) == 0) {  // looks:<parameter>: what the scripts gave to the materials of the map that have it

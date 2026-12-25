@@ -461,7 +461,9 @@ public:
 };
 
 // The film of the start and the one before a chapter: the place that was left is gone and the next one is not there yet.
-void show_film(FILE* file, FilmShow& show, const std::string& name, amr::vita::LoadingFrame& loading, const char* word) {
+// `over`: the words of the game's script for a film of the story.
+void show_film(FILE* file, FilmShow& show, const std::string& name, amr::vita::LoadingFrame& loading, const char* word, const amr::LoadingWords& over = {},
+               const char* language = "") {
     if (!show.films.installed(name)) {
         report(file, "film " + name + ": not installed, the game goes on without it");
         return;
@@ -471,6 +473,9 @@ void show_film(FILE* file, FilmShow& show, const std::string& name, amr::vita::L
     renderer.set_presentation(true, 3, 1u);
     if (renderer.init(960, 544, render_log, &loading)) {
         show.attach(renderer);
+        amr::vita::MeUiGxm words;
+        bool written = !over;
+        if (over) words.set_language(language), words.stage(over, {});
         if (show.films.play(name, false)) {
             amr::MeLivePad<SceCtrlData> input;
             while (show.films.playing()) {
@@ -480,11 +485,17 @@ void show_film(FILE* file, FilmShow& show, const std::string& name, amr::vita::L
                 show.films.released(input.released);
                 show.films.step(0.f);
                 renderer.wait_previous_frame();
+                if (!std::exchange(written, true)) {
+                    if (words.init(renderer, menu_pack) && words.flush()) renderer.me_ui = &words;
+                    else report(file, "film " + name + ": without its words, " + words.error());
+                }
                 if (show.frame()) renderer.present_me_hud_frame();
             }
             report(file, "film " + name + ": over");
         }
         renderer.wait_previous_frame();
+        renderer.me_ui = nullptr;
+        words.close();
         show.detach();
         renderer.show_loading(loading, word);
     } else {
@@ -1765,11 +1776,25 @@ int main() {
         loading.film = [&] {
             const auto dice = [](int sides) { return 1 + int(sceKernelGetProcessTimeLow() % unsigned(std::max(sides, 1))); };
             const bool known = !show.films.texts().files.empty();
-            const auto name = known ? show.films.loading_film(loading_map, dice) : std::string("LoadingSimple");
+            const auto name = !order.loading_film.empty() ? order.loading_film
+                              : known ? show.films.loading_film(loading_map, dice) : std::string("LoadingSimple");
             const auto path = std::string(film_folder) + "/" + amr::NameTable::lower(name) + ".film";
             SceIoStat there;
             return sceIoGetstat(path.c_str(), &there) < 0 ? std::string() : path;
         };
+    amr::me_loading_clock = [] { return uint32_t(sceKernelGetProcessTimeLow()); };
+    loading.words = [&] {
+        amr::ScreenInk ink;
+        if (!order.words) return ink;
+        const auto begin = sceKernelGetProcessTimeWide();
+        amr::ui::PicturePack pack;
+        std::string why;
+        pack.set_language(amr::me_language_code(profile.language));
+        if (pack.open(menu_pack, &why)) ink.make(order.words, pack, 960, 544, &why);
+        report(file, "loading words: " + std::to_string(order.words.letters.size()) + " letters, " + std::to_string(ink.memory()) + " bytes, us=" +
+                         std::to_string(sceKernelGetProcessTimeWide() - begin) + (why.empty() ? "" : ", " + why));
+        return ink;
+    };
     Target target = direct_story ? Target::Story
                   : direct_sp00 ? Target::SP00Live
                   : direct_qual ? Target::SP00Qual
@@ -1830,7 +1855,8 @@ int main() {
                     continue;
                 }
             }
-            if (std::exchange(order.opening_film, false)) show_film(file, show, show.films.story_film(order.map), loading, amr::me_loading_banner(profile.language));
+            if (std::exchange(order.opening_film, false)) show_film(file, show, show.films.story_film(order.map), loading, amr::me_loading_banner(profile.language), order.opening_words,
+                          amr::me_language_code(profile.language));
             // Direct boot flags bypass the title renderer.
             if (!loading.ready()) {
                 loading.start_us = sceKernelGetProcessTimeWide();

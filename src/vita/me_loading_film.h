@@ -7,6 +7,9 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
+#include <utility>
+
+#include "core/screen_ink.h"
 
 namespace amr::vita {
 
@@ -19,7 +22,8 @@ public:
 
     // `pixels` is the A8B8G8R8 picture on the display and stays there until stop(). A film that is missing or damaged
     // leaves the picture as it is.
-    bool start(const std::string& file, uint32_t* pixels, int width, int height);
+    // `ink`: the words that stay over the film.
+    bool start(const std::string& file, uint32_t* pixels, int width, int height, ScreenInk ink = {});
     void stop();  // nothing is written after it
     bool runs() const { return thread_ >= 0; }
     // For the log, after stop().
@@ -31,6 +35,7 @@ private:
     void work();
 
     std::string file_, why_;
+    ScreenInk ink_;
     uint32_t* pixels_ = nullptr;
     int width_ = 0, height_ = 0, shown_ = 0;
     SceUID thread_ = -1;

@@ -81,7 +81,8 @@ class LoadingFrame {
 public:
     uint64_t start_us = 0;
 #ifdef ME_VITA
-    std::function<std::string()> film;  // the file of the film for the load that begins, empty: the word stays
+    std::function<std::string()> film;  // the file of the film for the load that begins, empty: the page stays
+    std::function<ScreenInk()> words;   // of the game's script, over the film and over the page. Empty: our own word on the page
 #endif
     LoadingFrame() = default;
     LoadingFrame(const LoadingFrame&) = delete;

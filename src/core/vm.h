@@ -536,6 +536,7 @@ private:
 };
 
 uint32_t core_natives_random_draw();
+uint32_t core_natives_swap_random(uint32_t state);  // of the stream of random_draw; gives back the one before
 uint32_t core_natives_crt_rand();  // shared retail MSVC rand stream
 uint32_t core_natives_crt_state();
 uint32_t core_natives_projectile_rand();

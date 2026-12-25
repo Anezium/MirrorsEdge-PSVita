@@ -10,9 +10,10 @@
 
 namespace amr::vita {
 
-bool MeLoadingFilm::start(const std::string& file, uint32_t* pixels, int width, int height) {
+bool MeLoadingFilm::start(const std::string& file, uint32_t* pixels, int width, int height, ScreenInk ink) {
     stop();
     file_ = file;
+    ink_ = std::move(ink);
     why_.clear();
     pixels_ = pixels;
     width_ = width;
@@ -57,7 +58,7 @@ void MeLoadingFilm::work() {
         for (; due > 0 && !stop_.load(std::memory_order_relaxed); --due) {
             if (film.last() && !(header.flags & kScreenFilmLoops)) return;
             if (!film.next(why_)) return;
-            film.draw(pixels_, size_t(width_));
+            film.draw(pixels_, size_t(width_), ink_ ? &ink_ : nullptr);
             ++shown_;
         }
         sceDisplayWaitVblankStart();

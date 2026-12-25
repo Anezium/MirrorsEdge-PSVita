@@ -5,6 +5,7 @@
 
 #include "core/gxm_swizzle.h"
 #include "core/lz_block.h"
+#include "core/screen_ink.h"
 
 namespace amr {
 
@@ -76,7 +77,8 @@ bool ScreenFilm::next(std::string& why) {
     return true;
 }
 
-void ScreenFilm::draw(uint32_t* pixels, size_t stride) const {
+void ScreenFilm::draw(uint32_t* pixels, size_t stride, const ScreenInk* ink) const {
+    size_t inked = 0;
     if (!(header_.flags & kScreenFilmRows) || !at_) return;
     const size_t wide = header_.width / 4, blocks = header_.blocks();
     const uint8_t* from = raw_.data() + header_.mask();
@@ -100,8 +102,10 @@ void ScreenFilm::draw(uint32_t* pixels, size_t stride) const {
         }
         for (int k = 0; k < 4; ++k) colour[k] = 0xff000000u | part[k][2] << 16 | part[k][1] << 8 | part[k][0];
         uint32_t* to = pixels + i / wide * 4 * stride + i % wide * 4;
-        for (int y = 0; y < 4; ++y, to += stride)
-            for (int x = 0; x < 4; ++x, bits >>= 2) to[x] = colour[bits & 3];
+        uint32_t own[16];  // one write to the screen: the words do not blink
+        for (int k = 0; k < 16; ++k, bits >>= 2) own[k] = colour[bits & 3];
+        if (ink) ink->mix(i, own, &inked);
+        for (int y = 0; y < 4; ++y, to += stride) std::memcpy(to, own + y * 4, 16);
     }
 }
 

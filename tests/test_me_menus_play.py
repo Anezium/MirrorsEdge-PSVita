@@ -55,6 +55,7 @@ WALKS = {  # the place, a save, and what the player does: buttons and numbers of
                        "start 60 up 20 cross 60 cross 60 cross 60 150 cross 90 cross 60 60"),
     "whole path": ("whole", "SP01a:Before_Balance_Walk", "150 cross 90 cross 60 60 start 60 down 20 cross 60 circle 60 circle 60 "
                    "start 60 up 20 cross 60 cross 60 cross 60 150"),
+    "words of a load": ("title", "", "150 words:LoadingFaith01:edge_p words:LoadingFaith02:tt_edge_p words:Scene_01:edge_p words:LoadingSimple:TdMainMenu"),
     "whole chapter": ("whole", "SP01a:Before_Balance_Walk", "150 cross 90 down 20 cross 60 right 30 cross 60 right 30 cross 60 60"),
     "film of the title": ("title", "", "150 2700 2700 60"),
     "film of the title skipped": ("title", "", "150 2700 60 start 60 start 90"),
@@ -234,6 +235,22 @@ class Menus(unittest.TestCase):
     def test_a_chapter_that_is_not_there_is_said_and_the_place_is_kept(self):
         self.assertEqual(self.order("no next chapter")[0], "absent")
         self.assertIn(["save", "SP01a", "After_Intro"], self.rows("no next chapter"))
+
+    # TdGameEngine.OnLoadLevel: LOADING and a hint, LOADING CHAPTER over its shadow, LOADING MAIN MENU. Empty without the natives.
+    def test_the_script_writes_over_the_film_of_a_load(self):
+        loads, rows = [], []
+        for row in self.rows("words of a load"):
+            if row[0].startswith("words:"):
+                loads.append((row[0].split(":")[1], int(row[1].split()[0])))
+                rows.append([])
+            if row[0] == "row":
+                rows[-1].append((int(row[1]), int(row[2])))
+        self.assertEqual([name for name, _ in loads], ["LoadingFaith01", "LoadingFaith02", "Scene_01", "LoadingSimple"])
+        for level in rows[:2]:  # one line of the title, and a hint of several lines that starts at 0.87 of the height
+            self.assertGreaterEqual(len({y for y, _ in level}), 3)
+        self.assertEqual(loads[2][1] % 2, 0)
+        self.assertGreater(loads[2][1], 0)
+        self.assertGreater(loads[3][1], 0)
 
     def test_the_circle_of_the_sign_turns_over_its_shadow(self):
         """-5 radians a second on the coordinates of the material, so the picture goes the way of a clock."""

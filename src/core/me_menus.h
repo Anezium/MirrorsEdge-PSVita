@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/me_save.h"
+#include "core/screen_ink.h"
 #include "core/ui/shelf.h"
 
 namespace amr {
@@ -36,8 +37,14 @@ struct MeMenuOrder {
     std::string checkpoint;  // empty: where the chapter begins
     std::string options;     // "?..." as the game mode reads them
     bool opening_film = false;
+    // For the wait that follows. Only with the films (me_films) and for an order that leaves the map.
+    std::string loading_film;     // "LoadingFaith02"
+    LoadingWords words;           // over that film, or over the still page
+    LoadingWords opening_words;  // over the film of the story
     explicit operator bool() const { return go != Go::None; }
 };
+// A clock that chooses the film and the hint of a load, null: the game's own stream of numbers, for a bench.
+extern uint32_t (*me_loading_clock)();
 MeMenuOrder me_menu_order(const std::string& command);
 
 // The packages that hold the skin, the fonts and the scenes, to link with the ones of a level. A level has its own scenes,
@@ -104,6 +111,7 @@ public:
     Object* store(const char* name) const;  // "TdGameData"
 
 private:
+    void choose_loading();
     void button(uint32_t bit, bool down);
     void game_button(uint32_t bit);
     void put_skins_away();
