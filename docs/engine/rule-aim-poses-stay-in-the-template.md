@@ -3,7 +3,7 @@ title: The aim poses of an animation tree stay in its template
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: []
+commits: [0febec04]
 files: [src/core/world.cpp, src/core/world.h, src/core/template_copy.cpp, src/core/template_copy.h, src/core/vm.cpp, src/core/vm.h, src/core/props.cpp, src/core/props.h, src/core/animtree.cpp, src/core/animtree.h, src/vita/me_main.cpp, tools/reference_stores.txt, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -45,11 +45,14 @@ source node in `TemplateNode` and empties `Profiles` in the copy. Seven classes 
 - `ME_CHECK_TEMPLATE_LIST=1` on the same route: 1,318 copies, 93,101 references, 0 differences.
 
 ## Gain
-Host, measured: largest heap of the parts of Flight seed 1, this change alone: Avenue 299.8 to 290.6 MB, `Office_AfterCS` 269.1
+### Host
+Measured: largest heap of the parts of Flight seed 1, this change alone: Avenue 299.8 to 290.6 MB, `Office_AfterCS` 269.1
 to 261.3 MB, tunnels to the Plaza 289.5 to 285.8 MB, Plaza 225.3 to 217.5 MB. The numbers count the rounding of the allocator. The tables are names and 32-bit floats, so the console saves nearly the same bytes (computed).
 
-Building a man, host, measured on 58 men of Flight seed 1: 0.38 million instructions less for each, 1.3 for the first.
-The console has not timed it.
+Building a man, measured on 58 men of Flight seed 1: 0.38 million instructions less for each, 1.3 for the first.
+
+### Vita
+Not measured yet. Compare the free memory in the Avenue and the arrival of a man with and without `aim_copies.flag`.
 
 ## Limits and reuse
 - A tool that shows the poses of a man must read them through `TemplateNode`.

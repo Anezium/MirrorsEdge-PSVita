@@ -3,7 +3,7 @@ title: Build an animation tree from one row per node class
 kind: perf
 scope: engine
 status: host-proven
-commits: [7e7c9391, 577a5f43, a4de1683]
+commits: [7e7c9391, 577a5f43, a4de1683, b69bf5ce]
 files: [src/core/animtree.cpp, src/core/animtree.h, src/vita/me_main.cpp]
 games: [Mirror's Edge, Alice]
 ---

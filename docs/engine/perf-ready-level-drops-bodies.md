@@ -3,7 +3,7 @@ title: A level that waits to be shown keeps three kinds of bodies only
 kind: perf
 scope: engine
 status: host-proven
-commits: []
+commits: [74eabfa2]
 files: [src/core/package.cpp, src/core/package.h, src/core/streaming.cpp, src/core/streaming.h, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---
@@ -35,9 +35,13 @@ of the meshes that move. A level that comes back after a death or a restart is a
 - The same runs against the switch: same actors, poses, order of events and objects in every tick.
 
 ## Gain
-Host, measured, Flight seed 1, largest heap of each part, this change alone: Office 266.4 to 257.7 MB, `After_Office` 266.2 to 255.4 MB,
+### Host
+Measured, Flight seed 1, largest heap of each part, this change alone: Office 266.4 to 257.7 MB, `After_Office` 266.2 to 255.4 MB,
 Avenue 287.8 to 275.2 MB. At tick 15,000 the program holds 10.2 MB less. Bodies are file bytes, so the console saves
-the same number (computed).
+the same number (computed). The packages read the same bytes from the card, in as many reads.
+
+### Vita
+Not measured yet. Compare the least free memory in the Avenue with and without `level_bodies.flag`.
 
 ## Limits and reuse
 Another game can have an arrival that reads a fourth kind. `ME_CHECK_LATE_BODIES=1` names each body that was read again.
