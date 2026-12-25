@@ -954,6 +954,7 @@ bool CollisionGeometry::bind_level_cooked(Linker& lk,
     }
     if (deadline && i != start && step_watch.mark("groups") >= deadline) return true;
     if (!bind_instanced_movers(progress.instance, deadline)) return true;
+    wear_present_meshes(lk);
     read_actor_order(lk);
     index_components();
     progress.done = true;
@@ -1485,6 +1486,14 @@ bool LevelCollisionWorld::replace_static_mesh(Linker& lk, Object* component) {
             return entry.geometry->replace_static_mesh(lk, component);
     }
     return true; // The level has no baked collider to replace.
+}
+
+bool LevelCollisionWorld::wear_mesh(Object* component) {
+    if (!component || !component->package) return true;
+    clear_windows();
+    for (auto& entry : levels_)
+        if (entry.name == component->package->name()) return entry.geometry->wear_mesh(component);
+    return true;
 }
 
 bool LevelCollisionWorld::component_box(const Object* component, Vec3* low, Vec3* high) const {

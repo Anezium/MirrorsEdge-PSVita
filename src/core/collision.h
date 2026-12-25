@@ -162,7 +162,10 @@ struct LineTraceQuery {
     // Names the rules of `accept` and `filter`, nonzero when they depend only on this number and on what stays
     // the same for the whole batch. trace_group_enabled then answers once per actor and batch.
     uint32_t rules = 0;
-    static constexpr uint32_t kMoveRules = 1u << 31, kPawnRules = 1u << 30;  // with trace flags below
+    // The body that asks, for a line that stands for it. A volume then stops it by BlockRigidBody and the channels of the two
+    // (0x00d4dd80), whatever it does to lines. Only a volume.
+    const Object* body = nullptr;
+    static constexpr uint32_t kMoveRules = 1u << 31, kPawnRules = 1u << 30, kBodyRules = 1u << 29;  // with trace flags below
     bool accepts(Object* actor, Object* component, CollisionSource source) const {
         return (!filter || (*filter)(actor)) && (!accept || accept(context, actor, component, source));
     }
@@ -385,6 +388,9 @@ public:
     void remove_objects(const ObjectSet& removed);
     bool append_level(Linker& lk, const std::string& level, std::string* error);
     bool replace_static_mesh(Linker& lk, Object* component);
+    // A mover of the cooked level gets the placement of the mesh that its component holds now. A mesh without collision
+    // leaves it with none. False when the cook does not know the mesh of a mover that is here: it keeps what it had.
+    bool wear_mesh(Object* component);
     void add_triangle(const Vec3& a, const Vec3& b, const Vec3& c, Object* actor = nullptr,
                       Object* component = nullptr, CollisionSource source = CollisionSource::Synthetic,
                       bool blocks_ray = true, bool blocks_box = true, uint8_t complex_mask = 0);
@@ -431,6 +437,14 @@ private:
     bool mover_marks_ = true;  // each component belongs to its mover, so the marks hear of it
     void capture_mover(const InstancedMover& mover) const;
     std::vector<uint8_t> instanced_mover_mask_;
+    // The placements of the movers that Kismet can give another mesh: 0 is the one of the package, the others are the spare
+    // ones by number. `instanced_movers_` has the one that the mover wears, and the mask covers all of them.
+    // `own` of number 0: the mesh of the package, when the mover wore it as its collision came in.
+    struct SpareMover { Object* component; uint32_t number, index; const Object* own = nullptr; };
+    std::vector<SpareMover> spare_movers_;
+    std::unordered_map<const Object*, std::vector<Object*>> mesh_choices_;  // of the actors of these
+    bool add_mover(uint32_t index, size_t at);
+    void drop_mover(size_t at);
     std::vector<uint16_t> actor_order_;  // of each placement: the place of its actor in ULevel::Actors
     struct ComponentPlace {
         const Object* component;
@@ -532,6 +546,7 @@ private:
     using ImageRead = std::function<bool(void*, size_t)>;
     bool prepare_instanced_arrays(std::string* error, const ImageRead& read, size_t shared_bytes, CollisionMeshList* known);
     bool bind_instanced_movers(uint32_t& index, uint64_t deadline);
+    void wear_present_meshes(Linker& lk);
     const InstancedMover* instanced_mover(uint32_t index) const;
     const alc3::Instance& live_instance(const InstancedMover& mover) const;
     bool cook_terrain(Linker&, const std::string&, alc3::Cook&, std::string*);

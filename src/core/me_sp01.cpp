@@ -18,6 +18,7 @@
 #include "step_watch.h"
 #include "actor_collision.h"
 #include "animtree.h"
+#include "face_anim.h"
 #include "audio_runtime.h"
 #include "body_blob.h"
 #include "decode_ahead.h"
@@ -1604,6 +1605,11 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
         }
     }
     if (!work.kept) step_watch.mark("story objects");
+    if (!std::exchange(work.faces, true)) {
+        for (size_t i = 0; i < lk.packages().size(); ++i)
+            if (packages.empty() || contains(packages, lk.packages()[i]->name())) animtree_faces(lk).keep(lk, lk.package_exports(i));
+        if (expired("faces")) return false;
+    }
     const auto by = packages.empty() ? std::string("story startup") : packages.front();
     // Play wants only the skeleton of a figure. It is small and read now, so the triangles are not kept. The body of a guard or
     // a weapon that is also a figure stays whole for the renderer.

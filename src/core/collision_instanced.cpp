@@ -360,6 +360,7 @@ bool CollisionGeometry::save_level_instanced(const std::string& path, Linker& lk
             }
             hash = sha.digest();
         }
+        if (meshes.size() >> kSpareShift) return UINT32_MAX;
         const auto result = mesh_ids.emplace(hash, uint32_t(meshes.size()));
         if (result.second) {
             std::copy_n(hash.begin(), sizeof mesh.hash, mesh.hash);
@@ -444,6 +445,7 @@ bool CollisionGeometry::save_level_instanced(const std::string& path, Linker& lk
         std::copy_n(p.matrix, 12, in.matrix);
         in.scale = p.scale;
         in.materials = materials_of(p.materials);
+        in.mesh_flags = p.spare << kSpareShift;
         uint32_t mesh = UINT32_MAX;
         if (p.local_mesh != UINT32_MAX && regular(in)) {
             auto& id = local_ids[p.local_mesh];
@@ -452,6 +454,8 @@ bool CollisionGeometry::save_level_instanced(const std::string& path, Linker& lk
             if (!hulls_fit) return fail("a hull with more than 65,535 points, directions or triangles");
             mesh = id;
         }
+        // Without a mesh of its own nothing could take a spare placement out of the way.
+        if (mesh == UINT32_MAX && p.spare) return fail("a spare placement without its mesh");
         if (mesh == UINT32_MAX) {
             ++baked;
             for (uint32_t i = p.first_id; i < first; ++i) {

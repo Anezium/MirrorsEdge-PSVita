@@ -135,6 +135,7 @@ set(AMR_CORE_SOURCES
   src/core/animtree.cpp
   src/core/me_body.cpp
   src/core/pose_plan.cpp
+  src/core/foot_placement.cpp
   src/core/drawn_poses.cpp
   src/core/natives_anim.cpp
   src/core/audio_data.cpp
@@ -218,8 +219,8 @@ list(APPEND AMR_CORE_SOURCES
 
 add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
 target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp src/core/me_player.cpp
-  src/core/me_training.cpp src/core/me_matinee.cpp src/core/me_runner_vision.cpp src/core/me_scene_lamps.cpp src/core/me_navigation.cpp src/core/me_nav_octree.cpp
-  src/core/me_path.cpp src/core/me_ai.cpp src/core/me_cover.cpp src/core/me_ragdoll.cpp src/core/me_rigid_body.cpp src/core/me_force_field.cpp src/core/me_factories.cpp src/core/me_helicopter.cpp
+  src/core/me_training.cpp src/core/me_matinee.cpp src/core/me_runner_vision.cpp src/core/me_scene_lamps.cpp src/core/morph.cpp src/core/me_navigation.cpp src/core/me_nav_octree.cpp
+  src/core/me_path.cpp src/core/me_ai.cpp src/core/me_cover.cpp src/core/face_anim.cpp src/core/me_ragdoll.cpp src/core/me_rigid_body.cpp src/core/me_body_pairs.cpp src/core/me_force_field.cpp src/core/me_factories.cpp src/core/me_helicopter.cpp
   src/core/me_helicopter_route.cpp
   src/core/me_fade.cpp src/core/me_weapon_tick.cpp src/core/me_hud_effects.cpp src/core/me_hud_sparks.cpp src/core/me_screen_light.cpp src/core/me_flare.cpp src/core/me_hud.cpp src/core/me_popup.cpp src/core/me_ui_pack.cpp src/core/me_menus.cpp src/core/me_films.cpp src/core/screen_film.cpp src/core/me_title.cpp src/core/me_save.cpp src/core/me_language.cpp src/core/me_texts.cpp src/core/card_writer.cpp src/core/me_parkour.cpp src/core/screen_ink.cpp
   src/core/me_campaign.cpp src/core/me_sp01.cpp)
@@ -275,7 +276,7 @@ endif()
 set(AMR_SKIN_WORKERS 3 CACHE STRING "Skin participants including main (1..3)")
 add_library(amr_skin STATIC src/vita/skin_workers.cpp)
 target_sources(amr_skin PRIVATE src/vita/frame_pipeline.cpp src/vita/frame_probe.cpp src/vita/gpu_scenes.cpp src/vita/skin_kernel.cpp
-               src/vita/me_mesh_level.cpp src/vita/me_crowd_draw.cpp src/vita/me_mark_draw.cpp)
+               src/vita/me_mesh_level.cpp src/vita/me_crowd_draw.cpp src/vita/me_mark_draw.cpp src/vita/mesh_shapes.cpp)
 target_link_libraries(amr_skin PUBLIC amr_core)
 target_compile_definitions(amr_skin PUBLIC AMR_SKIN_WORKERS=${AMR_SKIN_WORKERS})
 if(AMR_VITA)
@@ -636,7 +637,7 @@ else()
     tests/unit/test_matinee.cpp
     tests/unit/test_texture.cpp tests/unit/test_collision.cpp tests/unit/test_mesh.cpp
     tests/unit/test_decode_ahead.cpp
-    tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_pose_plan.cpp tests/unit/test_me_pose_pc.cpp
+    tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_pose_plan.cpp tests/unit/test_me_pose_pc.cpp tests/unit/test_me_face.cpp
     tests/unit/test_actor_collision.cpp
     tests/unit/test_gxm_swizzle.cpp
     tests/unit/test_audio.cpp
@@ -1101,9 +1102,9 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_vita_glue.cpp
     src/vita/me_hud_gxm.cpp src/vita/me_ui_gxm.cpp src/vita/me_audio_bridge.cpp tests/unit/test_me_ui_gxm.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_sp01_vita.cpp src/vita/me_sp01_vita.cpp)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fall_death_1to1.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fall_death_1to1.cpp tests/unit/test_me_worn_mesh.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_fade.cpp tests/unit/test_me_glass.cpp tests/unit/test_me_voice.cpp
-    tests/unit/test_me_kismet_handlers.cpp tests/unit/test_me_kismet_graphs.cpp tests/unit/test_me_loose_bodies.cpp tests/unit/test_me_grab_ends.cpp)
+    tests/unit/test_me_kismet_handlers.cpp tests/unit/test_me_kismet_graphs.cpp tests/unit/test_me_loose_bodies.cpp tests/unit/test_me_grab_ends.cpp tests/unit/test_mesh_shapes.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_respawn_reload.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_training.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_weapon_visual.cpp tests/unit/test_me_decal_marks.cpp)

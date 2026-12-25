@@ -34,6 +34,7 @@
 #include "props.h"
 #include "actor_collision.h"
 #include "animtree.h"
+#include "face_anim.h"
 #include "streaming.h"
 #include "weapon_contact.h"
 #include "npc_projectile.h"
@@ -52,6 +53,7 @@
 #include "me_native_gaps.h"
 #include "me_ai.h"
 #include "me_navigation.h"
+#include "me_ragdoll.h"
 #include "me_world.h"
 #include "movement.h"
 #include "npc_notifies.h"
@@ -1037,11 +1039,16 @@ void n_PrimitiveSetActorCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
 
 // UPrimitiveComponent::RigidBodyIsAwake queries the physics body's sim state.
 // TdPickup.CheckForRigidBodySleepState asks it every second. An actor without
-// a body here is at rest.
+// a body here is at rest. A figure that fell answers for all its parts (0x00d46860).
+MeRagdoll* fallen(Vm& vm, Object* component);
 void n_RigidBodyIsAwake(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name bone = vm.get_name(f);
     vm.finish(f);
     (void)bone;
+    if (const auto* parts = fallen(vm, self)) {
+        if (r) put_bool(r, !parts->asleep());
+        return;
+    }
     const auto* body = vm.me_state ? vm.me_state->rigid_bodies.find(self) : nullptr;
     if (r) put_bool(r, body && !body->asleep);
 }
@@ -3248,6 +3255,10 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
                 prepare_breakable_mesh_bounds(owner);
             } else if (pc) {
                 if (owner && self == obj_ref(w, owner, "StaticMeshComponent")) w.mesh_swapped(owner, self, current, mesh);
+                // The PC takes the component out of the level and puts it back with the new mesh (0x004a2960, 0x004a0f60).
+                if (!wear_level_mesh(self) && w.get_bool(owner, "bCollideActors") && w.get_bool(self, "CollideActors"))
+                    log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
+                             "the cooked collision of the level lacks the new mesh of an actor that collides: it keeps the old one");
             } else {
                 log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
                          "the mesh is written without rebuilding world geometry");
@@ -3510,26 +3521,34 @@ void n_EnableForceTranslucency(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "written and no material fades");
 }
 
-// UFaceFXAsset::MountFaceFXAnimSet: attaches a facial animation set to the
-// asset. FaceFX is not implemented.
-void n_MountFaceFXAnimSet(Vm& vm, Frame& f, Object*, uint8_t* r) {
+// The face of a figure, face_anim.h. The other game has none.
+bool has_faces(Vm& vm) { return vm.linker().profile() == GameProfile::MirrorsEdge; }
+
+void n_MountFaceFXAnimSet(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* set = vm.get_object(f);
     vm.finish(f);
-    (void)r;
-    (void)set;
+    if (has_faces(vm)) return animtree_faces(vm.linker()).mount(self, set);
     log_once(vm, "Engine.FaceFXAsset.MountFaceFXAnimSet",
              "FaceFX is not implemented; the animation set is not mounted");
 }
 
-// USkeletalMeshComponent::PlayFaceFXAnim: no face moves here, so nothing starts. The action PlayFaceFXAnim asks for it
-// through the handler of its target, also in the training level.
-void n_PlayFaceFXAnim(Vm& vm, Frame& f, Object*, uint8_t* r) {
-    vm.get_object(f);
-    vm.get_str(f);
-    vm.get_str(f);
+// The action PlayFaceFXAnim asks for it through the handler of its target.
+void n_PlayFaceFXAnim(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* set = vm.get_object(f);
+    const auto clip = vm.get_str(f), group = vm.get_str(f);
     vm.finish(f);
-    if (r) put_bool(r, false);
-    log_once(vm, "Engine.SkeletalMeshComponent.PlayFaceFXAnim", "PlayFaceFXAnim: FaceFX not implemented, no face animation");
+    const bool plays = has_faces(vm) && animtree_faces(vm.linker()).play(self, set, clip, group);
+    if (r) put_bool(r, plays);
+}
+
+void n_StopFaceFXAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    if (has_faces(vm)) animtree_faces(vm.linker()).stop(self);
+}
+
+void n_IsPlayingFaceFXAnim(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_bool(r, has_faces(vm) && animtree_faces(vm.linker()).playing(self));
 }
 
 // Only Alice's player-pawn overrides use these cooked effects. The shared
@@ -7130,7 +7149,13 @@ bool change_speed(Vm& vm, Frame& f, Object* component, Vec3 MeRigidBodies::Body:
     return true;
 }
 
-// PrimitiveComponent.AddRadialImpulse (00D45C80).
+// The parts of a figure that fell. Null while it stands: its bodies are held by the pose, and a push passes them by.
+MeRagdoll* fallen(Vm& vm, Object* component) {
+    if (!vm.me_state || loose_old || !component || !vm.world || !vm.world->find_animtree_runtime(component)) return nullptr;
+    return animtree_runtime(*vm.world, component)->ragdoll();
+}
+
+// PrimitiveComponent.AddRadialImpulse (00D45C80), and 00D48AB0 for a mesh with a skeleton.
 void n_AddRadialImpulse(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Vec3 origin{};
     vm.get_struct(f, &origin, sizeof origin);
@@ -7139,6 +7164,10 @@ void n_AddRadialImpulse(Vm& vm, Frame& f, Object* self, uint8_t*) {
     bool speed = vm.get_bool(f);
     if (!vm.last_parm_given()) speed = false;
     vm.finish(f);
+    if (auto* parts = fallen(vm, self)) {
+        if (!W(vm, f).get_bool(self, "bIgnoreRadialImpulse")) parts->blast(origin, radius, strength, falloff == 1, speed);
+        return;
+    }
     if (vm.me_state && (speed || !loose_old)) vm.me_state->rigid_bodies.blast(W(vm, f), self, nullptr, origin, radius, strength, falloff == 1, speed);
 }
 
@@ -7157,6 +7186,7 @@ void n_SetRBLinearVelocity(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (!vm.last_parm_given()) add = false;
     vm.finish(f);
     (void)r;
+    if (auto* parts = fallen(vm, self)) return parts->set_velocity(vel, add);
     if (change_speed(vm, f, self, &MeRigidBodies::Body::velocity, {vel.x * .02f, vel.y * .02f, vel.z * .02f}, add)) return;
     log_once(vm, "Engine.PrimitiveComponent.SetRBLinearVelocity",
              "no rigid body exists; the velocity is dropped");
@@ -7167,6 +7197,7 @@ void n_WakeRigidBody(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)vm.get_name(f);
     vm.finish(f);
     (void)r;
+    if (auto* parts = fallen(vm, self)) return parts->wake();
     if (rigid_body(vm, f, self)) {
         vm.me_state->rigid_bodies.wake(self);
         return;
@@ -7179,6 +7210,7 @@ void n_WakeRigidBody(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void n_PutRigidBodyToSleep(Vm& vm, Frame& f, Object* self, uint8_t*) {
     (void)vm.get_name(f);
     vm.finish(f);
+    if (auto* parts = fallen(vm, self)) return parts->sleep();
     if (vm.me_state && vm.me_state->rigid_bodies.find(self)) {
         vm.me_state->rigid_bodies.sleep(W(vm, f), self);
         return;
@@ -7212,6 +7244,14 @@ void n_FireRadialImpulse(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (!loose_old)
         for (const auto& [name, part] : {std::pair<const char*, const char*>{"Engine.KActor", "StaticMeshComponent"}, {"TdGame.TdPickup", nullptr}, {"TdGame.TdProj_Grenade", nullptr}})
             blow(name, part);
+    if (!loose_old && vm.me_state) {  // and those who fell, part by part
+        size_t cursor = 0;
+        while (auto* pawn = w.next_actor_of_class(w.pawn_class(), &cursor)) {
+            auto* mesh = w.get_object(pawn, w.prop_of(pawn, "Mesh3p") ? "Mesh3p" : "Mesh");
+            auto* parts = mesh && w.get_bool(pawn, "bCollideActors") && w.get_bool(mesh, "CollideActors") && !w.get_bool(mesh, "bIgnoreRadialImpulse") ? fallen(vm, mesh) : nullptr;
+            if (parts) parts->blast(origin, wide, much, fades, speed);
+        }
+    }
     if (!owner || !w.get_bool(self, "bCauseFracture")) return;
     auto* fractured = w.linker().find_class("Engine.FracturedStaticMeshActor");
     if (!fractured) return;
@@ -7853,6 +7893,14 @@ bool actor_set_physics(World& w, Object* actor, uint8_t physics, Object* floor_a
     }
     if (Object* volume = get_obj_ref(w, actor, "PhysicsVolume"))
         w.event(volume, "PhysicsChangedFor", fill_first_object_parm, &actor);
+    // The end of 0x00efa9e0: the body is set free and wakes (0x00d42a30), also one without any speed.
+    if (physics == 10 && w.vm().me_state && !loose_old && w.linker().profile() == GameProfile::MirrorsEdge && w.is_live(actor) &&
+        get_byte(w, actor, "Physics", 0) == 10) {
+        // A grenade and a dropped weapon get their speed next, and wake with it.
+        auto& bodies = w.vm().me_state->rigid_bodies;
+        auto* component = bodies.moves(w, actor) && !bodies.drives(w, actor) ? w.get_object(actor, "CollisionComponent") : nullptr;
+        if (component && bodies.of(w, component)) bodies.wake(component);
+    }
     return true;
 }
 NativeFn alice_camera_project_native() { return n_AliceCameraProject; }
@@ -8171,6 +8219,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeyIndex", n_GetAliceKeyIndex),
         NATIVE_CASE("Engine.FaceFXAsset.MountFaceFXAnimSet", n_MountFaceFXAnimSet),
         NATIVE_CASE("Engine.SkeletalMeshComponent.PlayFaceFXAnim", n_PlayFaceFXAnim),
+        NATIVE_CASE("Engine.SkeletalMeshComponent.StopFaceFXAnim", n_StopFaceFXAnim),
+        NATIVE_CASE("Engine.SkeletalMeshComponent.IsPlayingFaceFXAnim", n_IsPlayingFaceFXAnim),
         NATIVE_CASE("Engine.Actor.EnableForceTranslucency", n_EnableForceTranslucency),
         NATIVE_CASE("Engine.PrimitiveComponent.EnableForceTranslucency", n_EnableForceTranslucency),
         NATIVE_CASE("AliceGame.AlicePawn.GetCurAbilityCamera", n_GetCurAbilityCamera),

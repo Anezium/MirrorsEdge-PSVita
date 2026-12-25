@@ -9,6 +9,7 @@
 #include "audio_runtime.h"
 #include "detmath.h"
 #include "engine_events.h"
+#include "face_anim.h"
 #include "field_row.h"
 #include "kismet.h"
 #include "matinee.h"
@@ -565,9 +566,23 @@ float MeMatineeActor::clock(const Key& key, float position, bool& looping) {
     return me_clip_time(key.first, key.last, std::max(0.f, position - key.start) * key.rate, key.reverse, looping);
 }
 
+// The face goes on when no track of the body is active, and leaves nothing behind.
 void MeMatineeActor::update(World& w) {
+    if (!w.is_live(component_->outer)) return;
+    for (const auto& [bone, local] : under_face_) pose_[bone] = local;
+    under_face_.clear();
+    pose_body(w);
+    const auto* face = animtree_faces(w.linker()).moves(w, component_, mesh_);
+    if (!face || pose_.empty()) return;
+    for (const auto& move : *face) {
+        under_face_.emplace_back(move.bone, pose_[move.bone]);
+        move.apply(pose_[move.bone]);
+    }
+}
+
+void MeMatineeActor::pose_body(World& w) {
     auto* actor = component_->outer;
-    if (tracks_.empty() || !w.is_live(actor)) return;
+    if (tracks_.empty()) return;
     float position = 0;
     const auto active = tracks_.find(w.kismet()->matinee()->anim_control(actor, position));
     if (active == tracks_.end() || active->second.empty()) return;

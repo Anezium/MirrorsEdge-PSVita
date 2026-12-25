@@ -3463,6 +3463,23 @@ void restore_actor_contacts(World& w, Object* pawn, const PawnContacts& saved) {
                  live_actor(pv) && g_physics_volume_class && pv->is_a(g_physics_volume_class) ? pv : nullptr);
 }
 
+// A pair of mover_touches_pawn that holds. The actor pass leaves the meshes of the level to the collision world.
+static bool in_mover_mesh(World& w, const ActorShape& body, Object* other) {
+    auto* world = collision_world();
+    if (!world || !w.is_live(other) || !bool_prop(other, CollideActors)) return false;
+    auto* component = object_prop(other, CollisionComponent);
+    return component && class_contains(component, StaticMesh) &&
+           world->overlaps_component(component, body.location, body.half_extent);
+}
+
+void mover_touches_pawn(World& w, Object* mover, Object* pawn) {
+    if (!tracked_touching(w, pawn).insert(mover).second) return;
+    // The end of 0x00c12f50: without a normal of the check it is the way from the pawn to the place of the mover.
+    const Vec3 way = vsub(w.get_vec(mover, "Location"), w.get_vec(pawn, "Location"));
+    const float length = detmath::sqrt(way.x * way.x + way.y * way.y + way.z * way.z);
+    begin_pair(w, mover, pawn, length > 0.f ? vmul(way, 1.f / length) : Vec3{});
+}
+
 void tick_actor_collision(World& w, Object* pawn) {
     perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kActorTouch);
@@ -3498,6 +3515,9 @@ void tick_actor_collision(World& w, Object* pawn) {
     }
     if (index) touch_pairs(w, pawn, ps, touching, seen, IndexCursor(w, pawn, ps, false, touching, index));
     else touch_pairs(w, pawn, ps, touching, seen, ScanCursor(w));
+    if (mirrors_edge(w))
+        for (auto* other : touching)
+            if (!in_list(seen, other) && in_mover_mesh(w, ps, other)) seen.push_back(other);
     // Pairs that left the actor list or stopped colliding.
     const auto less = [&](Object* a, Object* b) { return w.vm().object_order(a) < w.vm().object_order(b); };
     for (;;) {

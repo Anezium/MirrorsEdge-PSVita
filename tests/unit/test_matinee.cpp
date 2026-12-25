@@ -3409,3 +3409,87 @@ TEST(me_cinematic_cast_flight_office_and_player) {
     }
 }
 #endif
+
+// 0x00f04201: a scene moves a pawn along its track while his clip gives the speed. He goes as far as the clip went, and
+// no further than the track.
+TEST(matinee_me_a_pawn_with_a_clip_goes_no_further_than_the_clip) {
+    Fixture f;
+    std::string err;
+    if (!load_retail(f)) return;
+    RetailMovement retail;
+    struct Case { uint8_t mode, previous; float clip, x, left; } cases[] = {
+        {1, 1, 3.f, 3.f, 0.f},    // the clip is shorter than the track
+        {1, 1, 40.f, 10.f, 0.f},  // the track is shorter
+        {1, 1, 0.f, 0.f, 0.f},    // a clip that stands still
+        {1, 2, 3.f, 10.f, 3.f},   // the first tick after RMM_Ignore
+        {0, 1, 3.f, 10.f, 3.f},   // the clip does not give the speed
+        {2, 1, 3.f, 10.f, 3.f},
+    };
+    auto& w = *f.world;
+    auto b = f.builder();
+    int n = 0;
+    for (const auto& c : cases) {
+        auto* pawn = b.make("Engine.Pawn", nullptr, ("Walker" + std::to_string(++n)).c_str());
+        auto* mesh = b.make("Engine.SkeletalMeshComponent", pawn, "Mesh");
+        CHECK(pawn && mesh);
+        if (!pawn || !mesh) return;
+        w.set_object(pawn, "Mesh", mesh);
+        w.adopt_streamed_level(nullptr, {pawn});
+        w.set_byte(mesh, "RootMotionMode", c.mode);
+        w.set_byte(mesh, "PreviousRMM", c.previous);
+        auto* delta = Builder::prop(mesh, "RootMotionDelta");
+        auto* part = delta ? prop_struct_type(delta)->find_prop(names().make("Translation")) : nullptr;
+        CHECK(part);
+        if (!part) return;
+        auto* at = mesh->props + delta->offset + part->offset;
+        const Vec3 step{0.f, c.clip, 0.f};  // the way of the clip does not count, only its length
+        std::memcpy(at, &step, sizeof step);
+        auto rig = make_rig(f, "Actor");
+        bind_actor(f, rig, pawn);
+        Builder::vector_curve(rig.track, "PosTrack", {{0.f, {0, 0, 0}}, {1.f, {100, 0, 0}}});
+        CHECK(f.kismet->adopt_sequence(rig.seq, &err));
+        CHECK(f.kismet->activate_input(rig.interp, 0));
+        f.kismet->tick(.1f);
+        const auto place = w.get_vec(pawn, "Location");
+        CHECK(near(place.x, c.x) && near(place.y, 0.f));
+        Vec3 left;
+        std::memcpy(&left, at, sizeof left);
+        CHECK(near(left.y, c.left));
+        w.destroy(pawn);
+    }
+}
+
+// 0x00e44e90: a scene ends with its level. What it moved stays, no output fires, and the action takes no more input.
+TEST(matinee_me_a_scene_ends_with_its_level) {
+    Fixture f;
+    std::string err;
+    if (!load_retail(f)) return;
+    RetailMovement retail;
+    auto& w = *f.world;
+    auto b = f.builder();
+    auto* level = b.make("Core.Object", nullptr, "Leaving");
+    auto* door = b.make("Engine.InterpActor", nullptr, "Door");
+    CHECK(level && door);
+    if (!level || !door) return;
+    w.adopt_streamed_level(nullptr, {door});
+    auto rig = make_rig(f, "Actor");
+    rig.seq->outer = level;
+    bind_actor(f, rig, door);
+    Builder::set_bool(rig.interp, "bRewindOnPlay", true);
+    Builder::vector_curve(rig.track, "PosTrack", {{0.f, {0, 0, 0}}, {1.f, {100, 0, 0}}});
+    CHECK(f.kismet->adopt_sequence(rig.seq, &err));
+    CHECK(f.kismet->activate_input(rig.interp, 0));
+    f.kismet->tick(.25f);
+    f.kismet->tick(.25f);
+    const float reached = w.get_vec(door, "Location").x;
+    CHECK(near(reached, 50.f));
+    CHECK(f.matinee()->wants_update(rig.interp));
+    f.kismet->clean_up_level(level);
+    CHECK(!f.matinee()->wants_update(rig.interp));
+    for (int i = 0; i < 8; ++i) f.kismet->tick(.25f);
+    CHECK(near(w.get_vec(door, "Location").x, reached));
+    CHECK(!get_int(rig.value, "bValue"));
+    CHECK(!f.kismet->activate_input(rig.interp, 0));
+    f.kismet->tick(.25f);
+    CHECK(near(w.get_vec(door, "Location").x, reached));
+}

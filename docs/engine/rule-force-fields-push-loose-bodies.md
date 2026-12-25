@@ -53,7 +53,8 @@ bench cases were not run again: the push at a point did not change.
 None measured. In the retail levels little is seen: the sound and the dust of one door, and a grenade or a weapon that lies in a funnel.
 
 ## Limits and reuse
-- Cloth, dead figures and her hair are not pushed.
+- Her hair is not pushed. A dead figure is, see [the fallen figure](rule-a-fallen-figure-is-pushed-in-each-part.md). Every placed cloth is off on the PC too.
+- A field leaves the list with its actor. A linear round field without a radius gives 0 in its middle, where the PC divides 0 by 0.
 - Particles take the push too, see [the fluid](rule-particle-fluid-moves-smoke.md).
 - Exclude volumes are not read. No package has one.
 - The default material of the engine is left out. It is in no package.
