@@ -1169,12 +1169,12 @@ Object* World::game_engine() {
 }
 
 Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const Rot3& rot,
-                     Object* tmpl, std::string* why, Object* instigator, bool anywhere) {
-    Object* a = make_actor(cls, owner, tag, tmpl, why);
+                     Object* tmpl, std::string* why, Object* instigator, Object* level, bool anywhere) {
+    Object* a = make_actor(cls, owner, tag, tmpl, why, level);
     return a ? enter_actor(a, owner, loc, rot, why, instigator, anywhere) : nullptr;
 }
 
-Object* World::make_actor(Class* cls, Object* owner, Name tag, Object* tmpl, std::string* why) {
+Object* World::make_actor(Class* cls, Object* owner, Name tag, Object* tmpl, std::string* why, Object* level) {
     auto refuse = [&](const char* m) -> Object* {
         if (why) *why = m;
         return nullptr;
@@ -1192,7 +1192,7 @@ Object* World::make_actor(Class* cls, Object* owner, Name tag, Object* tmpl, std
 
     // UWorld::SpawnActor 0x00c15794: the level of the owner, else the current
     // level. An emitter of a script level leaves with that level.
-    Object* level = world_info_ ? world_info_->outer : nullptr;
+    if (!level && world_info_) level = world_info_->outer;
     if (owner && owner->outer) level = owner->outer;
     Object* a = vm_.new_object(cls, level, Name{}, copy_slow ? nullptr : tmpl);
     if (a->name.none())
@@ -2331,7 +2331,7 @@ void n_Spawn(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (!room) why = "no room";
     }
     Object* a = (room && cls && cls->kind == ObjKind::Class)
-                    ? w.spawn(static_cast<Class*>(cls), owner, tag, loc, rot, tmpl, &why, w.get_object(self, "Instigator"), anywhere)
+                    ? w.spawn(static_cast<Class*>(cls), owner, tag, loc, rot, tmpl, &why, w.get_object(self, "Instigator"), nullptr, anywhere)
                     : nullptr;
     if (!a) vm.log().push_back("Spawn " + (cls ? cls->path() : std::string("None")) + " failed: " + why);
     if (r) put_object(r, a);
