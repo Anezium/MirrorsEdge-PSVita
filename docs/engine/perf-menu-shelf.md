@@ -33,7 +33,6 @@ stack that asked for them, with the menus minus without.
   in a level (`MeMenus::save_memory`): the title always has a scene.
 - `Package::rest` closes the file and drops the body tables; `Package::wake` opens it again and wants the same size.
 - `build_again` runs the code of the loading on a list of objects, and leaves alone what has its values.
-
 - The training keeps everything (`SceneUse::Often`). MEASURED on the host over the whole training with the shelf on: 39 scenes
   read, 36 of them the message of a lesson with 143 widgets, which opens while the player runs.
 
