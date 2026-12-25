@@ -88,3 +88,5 @@ rc=0; for p in "${pids[@]}"; do wait $p || rc=1; done; [ $rc = 0 ] || { tail -n 
 # the texts, the letters and the captions; the captions stand in every bank, under the English voices where a language has none
 banks=(); for d in audio sp01_z0/audio sp01_z2/audio sp01b/audio; do [ ! -d $O/$d ] || banks+=(--voices $O/$d); done
 languages card "$C/game" "$O" --fonts "$S/menus" --captions "$L/me_cook_captions" "${banks[@]}" >languages.log 2>&1
+# last: the collision files of this cook, so that the package takes none of another program
+python3 "$RECIPE/signed.py" note "$H" "$S" relink.log

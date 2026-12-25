@@ -91,6 +91,10 @@ data, the test data and `FILMS`, the folder that `me_cook_films.py` made: the fi
 its films, menus or pedestrians, so the presence gate runs `complete.py`: whatever a cook of this commit can make and
 the package lacks is red, and so is a film or a sound bank without one of the languages.
 
+The same gate runs `signed.py`. Bodies (`.amb`) and collision (`.alc`, `alc3.sources`) are made for one exact program. The first and the last
+hold its revision, and the gate reads it. An `.alc` file does not name the program, and the game would take one of an older cook, so the last
+line of cook.sh notes the hash of each one it made. The package may hold no other.
+
 `needs.accepted` is a list of red items of the table of needs that a person took for ONE release. Each entry is
 `{commit, code, item, detail, reason, repair, by, date}`: the full hash of the commit that is released, the reason
 code, the item and its text as the gate prints them, why this release may go out with it, where it is repaired, who
