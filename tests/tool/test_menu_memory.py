@@ -57,12 +57,12 @@ class MenuMemory(unittest.TestCase):
         self.assertIn("refused at the ticks [200]", text)
 
     def chapter(self, most):
-        """A chapter that no console has played: play.tsv and play.log of tools/chapter_play.py."""
+        """A chapter that no console has played: play.tsv and play.out of tools/chapter_play.py."""
         with tempfile.TemporaryDirectory() as d:
             run = Path(d)
             (run / "play.tsv").write_text("frame\tcheckpoint\tresult\n0\tCanals\trunning\n300\tEnd\tfail\n")
             (run / "play.tsv.live.tsv").write_text(f"last_frame\tcheckpoint\tsamples\tleast_bytes\tmost_bytes\n299\tCanals\t299\t1\t{most}\n300\tEnd\t1\t1\t100000000\n")
-            (run / "play.log").write_text("pause\t50\tplay\t200000000\npause\t50\tTdSPPause\t201000000\npause\t50\tno scene\t200000000\n")
+            (run / "play.out").write_text("pause\t50\tplay\t200000000\npause\t50\tTdSPPause\t201000000\npause\t50\tno scene\t200000000\n")
             (run / "reference.tsv").write_text(REFERENCE)
             text = io.StringIO()
             with contextlib.redirect_stdout(text):
@@ -81,12 +81,12 @@ class MenuMemory(unittest.TestCase):
             run = Path(d)
             head = "frame\tcheckpoint\tresult\n0\tCanals\trunning\n"
             (run / "play.tsv").write_text(head + "300\tEnd\tfail\n")
-            (run / "play.log").write_text("")
+            (run / "play.out").write_text("")
             (run / "play.tsv.live.tsv").write_text("last_frame\tcheckpoint\tsamples\tleast_bytes\tmost_bytes\n299\tCanals\t299\t1\t200000000\n300\tEnd\t1\t1\t100000000\n")
             for n, tick, page, place in ((0, 50, 1, "Canals"), (1, 200, 2, "End")):
                 (run / f"pages{n}").mkdir()
                 (run / f"pages{n}/play.tsv").write_text(head + f"{tick}\t{place}\tfail\n")  # it stopped early
-                (run / f"pages{n}/play.log").write_text(f"pause\t{tick}\tplay\t9000000\npause\t{tick}\tTdSPPause\t{9000000 + page * 1000000}\npause\t{tick}\tno scene\t9000000\n")
+                (run / f"pages{n}/play.out").write_text(f"pause\t{tick}\tplay\t9000000\npause\t{tick}\tTdSPPause\t{9000000 + page * 1000000}\npause\t{tick}\tno scene\t9000000\n")
             held, pages, refused, opened, red = menu_table.measure(run, [50, 200, 250])
         self.assertEqual((pages, refused, opened, red), ({"Canals": 1000000, "End": 2000000}, [], 2, []))
         self.assertEqual(held["Canals"], (299, 200000000))

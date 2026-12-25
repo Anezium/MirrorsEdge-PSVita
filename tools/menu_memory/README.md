@@ -23,8 +23,8 @@ Now nothing is subtracted between two plays of the package.
 most that a part of Flight holds on the console beyond 0.844 x its host bytes.
 
 A pause changes the fights that follow it. In chapter 2 the player then died at a place that the route passes without one, and
-the play ended at frame 4,805. So one play without a pause gives the heap of every tick, and four more give the pages, each
-with a pause every 1000 frames of its quarter. These four may stop early. A part where no pause opened gets the dearest page.
+the play ended at frame 4,805. So one play without a pause gives the heap of every tick, and three more give the pages, each
+with a pause every 1000 frames of its third. These three may stop early. A part where no pause opened gets the dearest page.
 
 ## Proof
 MEASURED, whole Flight, bytes per part:

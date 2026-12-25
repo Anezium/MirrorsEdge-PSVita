@@ -66,9 +66,9 @@ def measure(run, stops):
     if not held:
         red.append("the program wrote no heap per tick: it is older than this gate")
     pages, refused, apart = {}, [], sorted(run.glob("pages*")) if table.name == "play.tsv" else []
-    seen, where = pauses(run / ("play.log" if table.name == "play.tsv" else "on.out")) if not apart else {}, {}
+    seen, where = pauses(run / ("play.out" if table.name == "play.tsv" else "on.out")) if not apart else {}, {}
     for folder in apart:  # each opens the pause at other stops, on its own way through the chapter
-        there = pauses(folder / "play.log")
+        there = pauses(folder / "play.out")
         seen.update(there)
         where.update(dict.fromkeys(there, rows(folder / "play.tsv")))
     for tick in stops:

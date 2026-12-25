@@ -5,7 +5,7 @@
 
 GAME.json: "packs" / CHAPTER / "play" holds the route, the reading times of the console, the first checkpoint, the one
 that the last step reaches, and the seed. DATA and STAGE (the staged folder of the chapter) are those of the package.
-OUT gets the route, play.tsv and play.log. --judge: read an OUT that is there already. --menus: load the real menus and
+OUT gets the route, play.tsv, play.out and play.log (stderr: in one file the two would cut each other's lines). --judge: read an OUT that is there already. --menus: load the real menus and
 write the heap of every tick, for tools/menu_memory/menu_table.py. With --stops the play also opens the pause with each
 of its pages at these ticks. A pause can change what follows, such as a shot of a guard, so such a play may stop early:
 only its pauses count.
@@ -43,8 +43,8 @@ def command(info, src, player, data, stage, out):
 
 
 def faults(out, end, unmeasured=("missing_draws",)):
-    table, log = out / "play.tsv", out / "play.log"
-    text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+    table = out / "play.tsv"
+    text = "\n".join(f.read_text(encoding="utf-8", errors="replace") for f in (out / "play.out", out / "play.log") if f.is_file())
     rows = []
     if table.is_file():
         with open(table, encoding="utf-8", newline="") as f:
@@ -80,16 +80,16 @@ def main():
     info = json.loads(a.game.read_text(encoding="utf-8"))["packs"][a.chapter]
     a.out.mkdir(parents=True, exist_ok=True)
     if not a.judge:
-        for name in ("play.tsv", "play.log"):
+        for name in ("play.tsv", "play.out", "play.log"):
             (a.out / name).unlink(missing_ok=True)
         env, line = command(info, a.game.resolve().parents[1], a.player, a.data, a.stage, a.out)
         if a.menus:  # the last stop comes after the end: the route is played whole
             env.update(ME_GC="indexed", ME_ROUTE_HEAP="1", ME_ROUTE_PAUSE_REFUSED="1", ME_ROUTE_PAUSE=(a.stops and a.stops + ",") + "999999", ME_ROUTE_MENUS=str(a.menus))
-        with open(a.out / "play.log", "wb") as log:
-            code = subprocess.run(line, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
+        with open(a.out / "play.out", "wb") as text, open(a.out / "play.log", "wb") as log:
+            code = subprocess.run(line, env=env, stdout=text, stderr=log).returncode
         print(f"the player left with {code}")
     if a.stops:
-        ticks = set(re.findall(r"^pause\t(\d+)\t", (a.out / "play.log").read_text(encoding="utf-8", errors="replace"), re.M))
+        ticks = set(re.findall(r"^pause\t(\d+)\t", (a.out / "play.out").read_text(encoding="utf-8", errors="replace"), re.M))
         print(f"{len(ticks)} of {len(a.stops.split(','))} stops reached")
         return 0 if ticks else 1
     # The heap play leaves the watch of the hulls out, because the watch allocates. The other play has it.
