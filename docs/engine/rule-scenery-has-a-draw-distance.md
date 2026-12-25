@@ -2,8 +2,8 @@
 title: Scenery is left out beyond its own draw distance
 kind: rule
 scope: engine
-status: proposed
-commits: []
+status: host-proven
+commits: [bd9ebd04, 27c51941]
 files: [src/vita/draw_reach.h, src/vita/scene_lod_stream.cpp, src/vita/level_resident.cpp, src/core/player.cpp, src/core/mesh.cpp, tools/me_sp01_cook.cpp, tools/me_decal_cook.h, tools/me_stream_cook.cpp]
 games: [Mirror's Edge]
 ---
@@ -33,15 +33,28 @@ no limit at all, and the log says so. `draw_distance_off.flag` does the same by 
 draws can only fall.
 
 ## Proof
-Not built and not run yet. Written: `lod_stream_leaves_out_what_is_beyond_its_draw_distance` and
-`draw_reaches_file_round_trip`.
+Unit cases `lod_stream_leaves_out_what_is_beyond_its_draw_distance` and `draw_reaches_file_round_trip`, and the cases of the
+stream, the resident levels and the scenes: no failure. The changed console files compile with the console compiler.
 
-COMPUTED before the code, from the distances in the packages: at 214 places of the route of chapter 1 the PC rule hides
-115 of the 613 meshes in front of the eye. Replay of 530 frames of a console run, with the measured cost of a draw and of a
-triangle: about .6 ms at the start of the chase, .3 ms on the avenue, under .05 ms in the office. About one draw in five
-was matched to a wrong object in that count, so these are estimates.
+The nine scenes of chapter 1 were cooked with it: 3,945 objects have a row. A second reader of the packages, written apart, gives
+the same centre (within .08 units) and the same distance for the 3,665 that it can read, and contradicts none. The other 280 take
+their mesh from an archetype, which it does not follow. It also finds 29 standing objects with a distance that have no row: they
+are always drawn.
 
-Cost, COMPUTED: 57 to 94 KB of memory for each package.
+Way of a whole console run through the new pack, seven parts, 10,200 frames, the direction of the eye taken from the way, some
+frames with a closer look: the rule of the PC, worked out again per object in double precision, against each cluster of the
+stream. Nothing drawn that must be gone, nothing missing that must be drawn. A draw that comes back can start at another level
+of detail than one that never left, like a draw that was outside the view.
+
+Not proven: a picture beside the PC, a run on a console, a pack that passes `--check` of `pack_flight.sh` (the trial used
+collisions of an older cook, so the check of their source refused it).
+
+## Gain
+Small, less than thought before the code. On that way 1 to 8 draws of 300 to 540 and .3 to 1.6 % of the triangles go. The stream
+already leaves out what is under 14 pixels, and most objects beyond their distance are that small. The earlier estimate of .3 to .6 ms
+is too high. Its worth is to show what the PC shows.
+
+`levels.reach` of chapter 1 is 115 KB.
 
 ## Limits and reuse
 Only the streamed levels have it. The scenes that load whole (the tutorial, the first zones) keep drawing at any distance.
