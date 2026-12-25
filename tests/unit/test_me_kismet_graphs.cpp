@@ -1055,7 +1055,8 @@ TEST(me_scenes_move_components_materials_and_particles) {
 TEST(me_scene_lamps_follow_their_scenes) {
     const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
     const struct { const char* map; bool fades, moves; } maps[] = {
-        {"Subway_Train_Spt", true, true}, {"Subway_FanP_Spt", true, false}, {"Stormdrain_boss_Slc_spt", false, false}};
+        {"Subway_Train_Spt", true, true}, {"Subway_FanP_Spt", true, false}, {"Stormdrain_boss_Slc_spt", false, false},
+        {"Boat_Deck_Spt", true, false}, {"Scraper_Heli_Spt", true, false}};  // the flash of a barrel, the helicopter on the roof
     for (const auto& want : maps) {
         const std::string name = want.map;
         if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
