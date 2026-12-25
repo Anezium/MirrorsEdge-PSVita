@@ -692,7 +692,8 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
                  "sp02/E10/alc3.receipt", "sp02/E10/plain/me-boot.id", "sp02/E10/plain/Core.amb",
                  "sp01b/E0/scene/scene.meta", "sp01b/E0/scene/textures.vtp", "sp01b/E0/scene/textures.vtp.gen",
                  "sp01b/textures/textures.gen", "sp01b/characters/cast.list", "sp01b/characters/weapon-Pkg-1.vsk",
-                 "sp01b/characters/cop-swat.vsk", "sp01b/audio/INT/audio.vap", "sp01b/audio/FRA/audio-manifest.txt"]
+                 "sp01b/characters/cop-swat.vsk", "sp01b/characters/bodies.list", "sp01b/characters/body-ch_a-sk_b.vsk",
+                 "sp01b/audio/INT/audio.vap", "sp01b/audio/FRA/audio-manifest.txt"]
         for name in ("sp01b/characters/player.vsk", "sp01b/characters/weapon-Pkg-1.l1.vsk",
                      "sp01b/characters/weapon-Pkg-0.vsk", "sp01b/audio/player/audio.vap",
                      "sp01b/E1/plain/notes.txt", "sp01b/E1/scene/other.txt", "sp01b/textures/a.vtex"):
@@ -1208,12 +1209,28 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             self.accept(logs, "first")
 
     def test_a_known_gap_is_accepted(self):
+        # The list of the game can be empty, so the test brings its own line.
+        gap, other = "SP01 cast not drawn: Office_Paper", "SP01 cast not drawn: Office_Paper_2"
         self.config["accepted"] = (self.root / "accepted").as_posix()
-        logs = self.play("one", self.release()["id"], roof=30)
-        with open(logs / "roof.log", "a") as f:
-            f.write(next(iter(accept.perf_check.KNOWN)) + "\n")
-        done = self.accept(logs, "first")
-        self.assertEqual(done["routes"]["roof"]["known"], list(accept.perf_check.KNOWN))
+        one = self.release()["id"]
+
+        def played(name, *lines):
+            logs = self.play(name, one, roof=30)
+            with open(logs / "roof.log", "a") as f:
+                f.writelines(line + "\n" for line in lines)
+            return logs
+
+        with unittest.mock.patch.object(accept.perf_check, "KNOWN", {}), self.assertRaisesRegex(release.Refused, gap):
+            self.accept(played("no list", gap), "first")
+        printed = io.StringIO()
+        with unittest.mock.patch.object(accept.perf_check, "KNOWN", {gap: "it waits for its picture"}):
+            for name, lines in (("other", [other]), ("both", [gap, other])):
+                with self.subTest(name), self.assertRaisesRegex(release.Refused, other):
+                    self.accept(played(name, *lines), "first")
+            with contextlib.redirect_stdout(printed):
+                done = accept.accept(self.config, played("known", gap), "first")
+        self.assertEqual(done["routes"]["roof"]["known"], [gap])
+        self.assertIn(f"KNOWN roof: {gap} (it waits for its picture)", printed.getvalue())
 
     def routed(self):
         """A release that ships the route file, and is accepted as the first one."""

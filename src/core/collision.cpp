@@ -5046,7 +5046,6 @@ void CollisionGeometry::bind_moving_brushes(Linker& lk, const std::vector<std::s
 }
 
 void CollisionGeometry::bind_moving_brushes(Linker& lk, const std::string* levels, size_t level_count) {
-    moving_brushes_.clear();
     std::vector<Object*> actors;
     const auto& packages = lk.packages();
     const Name blocking_volume = names().make("BlockingVolume");
@@ -5060,6 +5059,12 @@ void CollisionGeometry::bind_moving_brushes(Linker& lk, const std::string* level
             }
         }
     }
+    bind_moving_brushes(lk, std::move(actors));
+}
+
+bool CollisionGeometry::bind_moving_brushes(Linker& lk, std::vector<Object*> actors, std::string* error) {
+    moving_brushes_.clear();
+    bool read = true;
     std::sort(actors.begin(), actors.end(), package_export_less);
     for (Object* actor : actors) {
         Object* component = prop_object(actor, "BrushComponent");
@@ -5075,6 +5080,10 @@ void CollisionGeometry::bind_moving_brushes(Linker& lk, const std::string* level
         CollisionStats count;
         parse_polys(lk, polys, actor, &brush->placed, &count, &count.bad_exports,
                     InstanceTransform{}, component);
+        if (count.bad_exports) {
+            read = false;
+            if (error) *error = "cannot read the polygons of " + actor->path();
+        }
         if (!brush->placed.triangle_count()) continue;
         brush->flags = brush->placed.groups_.front();
         brush->local_vertices = brush->placed.vertices_;
@@ -5095,6 +5104,7 @@ void CollisionGeometry::bind_moving_brushes(Linker& lk, const std::string* level
         group.replaced_brush = std::any_of(moving_brushes_.begin(), moving_brushes_.end(),
             [&](const auto& brush) { return brush->actor == group.actor; });
     }
+    return read;
 }
 
 void collision_cache_inputs(Linker& lk, const std::vector<std::string>& level_names,

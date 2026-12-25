@@ -35,7 +35,7 @@ bool Renderer::create_light_pass(LogFn log) {
         SceGxmRenderTargetParams size{};
         size.width = kLightWidth;
         size.height = kLightHeight;
-        size.scenesPerFrame = 4;
+        size.scenesPerFrame = 5;
         size.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
         size.driverMemBlock = -1;
         bool good = sceGxmCreateRenderTarget(&size, &light_.target) >= 0;
@@ -128,12 +128,14 @@ void Renderer::prepare_light(const Camera& camera, bool new_colours) {
     light_.haze = sun_haze ? SunHazeTerms(haze, camera, float(width_) / height_, exposure_) : SunHazeTerms();
     light_.glare = GlareTerms(exposure_, camera.znear, camera.zfar, scene_width_, scene_height_);
     if (fog_.ready) fog_.terms = HeightFogTerms(post_lut_.camera.fog(), camera, float(width_) / height_, exposure_);
-    light_.seen = bloom || light_.haze.seen || fog_.terms.seen();
+    if (charged_.ready) charged_.terms = ChargedTerms(post_lut_.fade.charged, exposure_);
+    const bool late = fog_.terms.seen() || charged_.terms.seen();
+    light_.seen = bloom || light_.haze.seen || late;
     if (!light_.seen) return;
     // The cheap last pass has a table of its own. A fade, a death and a hit keep their programs.
     const bool other = (fade_.fs && screen_fade_.amount > 0.f) || death_.shows(screen_fade_) || (speed_.shows() && !cheap_grade_.ready) ||
                        (hit_.target && hit_.now.shown());
-    const bool direct = cheap_.direct = cheap_.ready && !other && (bloom || fog_.terms.seen() || SunHazeMesh(light_.haze).fits);
+    const bool direct = cheap_.direct = cheap_.ready && !other && (bloom || late || SunHazeMesh(light_.haze).fits);
     if (!(direct ? cheap_.stale : light_.stale)) return;
     // The frame before may still read the table.
     if (was_seen) sceGxmFinish(context_);
@@ -147,6 +149,7 @@ void Renderer::draw_light_picture() {
     if (cheap_.ready) {
         draw_cheap_light();
         if (fog_.terms.seen()) draw_fog();
+        if (charged_.terms.seen()) draw_charged();
         return;
     }
     if (light_.haze.seen) draw_light_step(LightPass::kHaze);

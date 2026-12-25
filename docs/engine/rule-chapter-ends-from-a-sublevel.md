@@ -41,4 +41,4 @@ A correction. It lets chapters 3, 4, 5, 6 and 9 go on to what follows.
 ## Limits and reuse
 - Not played: chapters 3 to 9 are not cooked. Their `chapters.tsv` must be made again.
 - With `real_menus.flag` the scripts of the PC start the next chapter, and nothing here changes that.
-- After chapter 9 our own menus go to the title, without the credits.
+- After chapter 9 our own menus go to the title, without the credits. With the menus of the PC they come: rule-end-of-the-game.md.

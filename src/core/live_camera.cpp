@@ -11,6 +11,7 @@
 #include <algorithm>
 #include "world.h"
 #include "linker.h"
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <utility>
@@ -500,5 +501,13 @@ void register_live_camera_natives(Vm& vm) {
     vm.register_native("GameFramework.GamePlayerCamera.CacheLastTargetBaseInfo", cache_target_base);
     vm.register_native("GameFramework.GameThirdPersonCamera.PlayerUpdateCamera", player_update_camera);
     register_ability_camera_natives(vm);
+}
+
+bool director_tracks_off = std::getenv("ME_DIRECTOR_TRACKS_OFF") != nullptr;
+
+bool me_owner_looks(World& w, Object* component) {
+    auto* player = w.local_player();
+    auto* target = player ? w.get_object(player->controller(), "ViewTarget") : nullptr;
+    return !w.is_live(target) || !w.get_bool(component, "bOnlyOwnerSee") || target == component->outer || target == player->controller();
 }
 }

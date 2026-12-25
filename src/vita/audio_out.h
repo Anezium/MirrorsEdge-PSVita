@@ -67,6 +67,9 @@ void audio_out_push(const int16_t* frames, size_t count);
 void audio_out_close(AudioOutStats* stats);
 // Snapshot; safe to call while the drain thread is running.
 AudioOutStats audio_out_stats();
+// The world that played has gone. The port and its thread stay for the next one, without a sample to play; the counters end
+// as at a close and begin again with the next open.
+void audio_out_rest(AudioOutStats* stats);
 
 }  // namespace vita
 }  // namespace amr

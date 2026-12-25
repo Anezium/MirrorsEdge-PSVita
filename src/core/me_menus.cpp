@@ -12,7 +12,9 @@
 #include "core/player.h"
 #include "core/ui/base.h"
 #include "core/ui/data.h"
+#include "core/ui/loading_words.h"
 #include "core/ui/shelf.h"
+#include "core/vm.h"
 #include "core/world.h"
 
 namespace amr {
@@ -21,6 +23,7 @@ bool me_real_menus = false;
 size_t (*me_menu_room)() = nullptr;
 std::vector<std::string> me_menu_folders;
 MeFilms* me_films = nullptr;
+uint32_t (*me_loading_clock)() = nullptr;
 
 namespace {
 
@@ -79,7 +82,7 @@ MeMenuOrder me_menu_order(const std::string& command) {
 }
 
 std::vector<std::string> me_menu_packages(bool title) {
-    std::vector<std::string> names = {"EngineFonts", "DefaultUISkin", "UI_Fonts_Final", "UI_Skins", "TdUIResources"};
+    std::vector<std::string> names = {"EngineFonts", "DefaultUISkin", "UI_Fonts_Final", kMeMenuSounds, "UI_Skins", "TdUIResources"};
     // Every map of the story holds a copy of its pause, and TdGame one of all the options, as the PC program loads them.
     if (title) names.insert(names.end(), {"TdUI", "TdUI_FrontEnd", "TdUI_InGame", "TdUI_InGame_Tutorial", "TdUI_Options"});
     names.insert(names.end(), {"UI_Fonts_PS3", "UI_Menus"});
@@ -103,6 +106,7 @@ void add_me_menu_packages(Linker& linker, const std::string& data) {
         std::string why;
         for (const auto& folder : folders)
             if ((package = Package::load_file(folder + "/" + name + ".upk", Package::Mode::kStream, &why))) break;
+        if (!package && name == kMeMenuSounds) continue;
         if (!package || !package->summary().is_me()) throw std::runtime_error("menus: " + name + ": expected v536/43 " + why);
         linker.add_package(std::move(package));
     }
@@ -264,8 +268,26 @@ void MeMenus::give_back() {
     notes_.push_back("scenes given back: " + std::to_string(removed.size()) + " objects us=" + std::to_string(activation_clock() - begin));
 }
 
+// The film of the load and what the game's script writes over it, 0x011c6040 and OnLoadLevel. The PC loads behind the film of
+// the story; here the load comes after it and has a film of its own.
+void MeMenus::choose_loading() {
+    using Go = MeMenuOrder::Go;
+    if (!me_films) return;
+    if (me_films->texts().files.empty() && world_.game_config()) me_films->settings(*world_.game_config());
+    // The numbers of the game go on as if nobody had asked.
+    const uint32_t before = core_natives_swap_random(0);
+    core_natives_swap_random(me_loading_clock ? me_loading_clock() : before);
+    core_natives_random_draw();
+    const std::string map = order_.go == Go::MainMenu ? "TdMainMenu" : order_.map;
+    if (order_.opening_film) order_.opening_words = ui::loading_words(*runtime_, me_films->story_film(map), map);
+    order_.loading_film = me_films->loading_film(map, [](int most) { return most > 0 ? 1 + int(core_natives_random_draw() >> 8) % most : 1; });
+    order_.words = ui::loading_words(*runtime_, order_.loading_film, map);
+    core_natives_swap_random(before);
+}
+
 MeMenuOrder MeMenus::take_order() {
     using Go = MeMenuOrder::Go;
+    if (order_.go == Go::Play || order_.go == Go::MainMenu) choose_loading();
     if (order_.go == Go::Play || order_.go == Go::MainMenu || order_.go == Go::Absent) ui::leave_level(*runtime_);
     return std::exchange(order_, {});
 }

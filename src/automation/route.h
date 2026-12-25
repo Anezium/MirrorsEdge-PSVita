@@ -25,7 +25,7 @@ struct View {
     bool film = false;  // a film that the player may skip is playing, see Player::needs_film
     bool complete = false;  // the chapter is over and the screen that says so is up
     float lean = 0;     // on a beam: how far she leans, -1 to 1. She falls after she stays at one of the ends
-    bool foe = false;   // the partner or the enemy of the lesson lives, at this place
+    bool foe = false;   // the partner or the enemy of the lesson lives, at this place. In a disarm: the nearest armed enemy
     float foe_x = 0, foe_y = 0, foe_z = 0;
     bool held = false;  // the game has taken the controls to show something: the clock of a step stands still
     float swing = 0;    // on a bar (move 60): the angle, positive in front of it
@@ -33,6 +33,7 @@ struct View {
     float base_x = 0, base_y = 0, base_z = 0;
     int base_yaw = 0;
     bool completed = false;  // the scripts of the chapter have reached its end
+    bool armed = false, disarm = false;  // see Player::needs_foe. disarm: the game would let her take the weapon
 };
 struct Step {
     std::string op, name;
@@ -108,6 +109,13 @@ inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
         }
         bool valid = true;
         if (s.op == "wait" || s.op == "use" || s.op == "attack" || s.op == "crouch") row >> s.seconds;
+        else if (s.op == "disarm") {
+            row >> s.seconds;
+            if (row && !row.eof() && !(row >> std::ws).eof()) {
+                row >> s.radius;
+                valid = s.radius > 0 && s.radius < 5000;
+            }
+        }
         else if (s.op == "check") {
             row >> s.name >> s.seconds;
             std::string word;
@@ -211,11 +219,13 @@ class Player {
     const void* ride_on = nullptr;
     int ride_off = 0;       // ticks on another mover
     float ride_base[3]{};   // last pivot and yaw of the mover
+    float walk_x = 0, walk_y = 0;  // disarm: her place in the last tick
+    int blocked = 0, around = 0, side = 1;
     bool resumed = true;    // no checkpoint awarded since the start of the run or the last death
     std::vector<bool> died;
     void seek(size_t at) {
         cursor = at;
-        stale = age = phase = 0;
+        stale = age = phase = blocked = around = 0;
         best = 1e30f;
     }
     size_t resume_at(size_t at) const {
@@ -288,6 +298,34 @@ class Player {
         if (near) p.lx = p.ly = 128;  // turn in place
         return true;
     }
+    // Go up to the nearest armed enemy, take the weapon when the game opens the window, then drop it.
+    // She keeps a step away until he strikes, as he shoots or strikes from any distance.
+    // Held by an obstacle, she goes half a second to one side, the next time to the other.
+    bool disarm(const View& v, Pad& p) {
+        if (!phase && v.armed) phase = 1;
+        if (phase == 1 && v.move == 1) { phase = 2; age = 0; }
+        if (phase && !v.armed) return false;
+        const int tap = std::max(1,hz/15);
+        if (phase == 2 && age % (hz/2) < tap) p.key = Key::Weapon;
+        if (!phase && v.foe) {
+            const float dx = v.foe_x-v.x, dy = v.foe_y-v.y;
+            p = toward(dx,dy,v.yaw);
+            const bool near = dx*dx+dy*dy < 110*110;
+            blocked = !near && std::hypot(v.x-walk_x,v.y-walk_y) < 1 ? blocked+1 : 0;
+            walk_x = v.x; walk_y = v.y;
+            if (blocked >= hz/3 && !around) { around = hz/2; side = -side; blocked = 0; }
+            if (near) { p.lx = p.ly = 128; around = 0; }
+            else if (around) {
+                --around;
+                const float turn = turn_to(dx,dy,v.yaw) + side * 1.2f;
+                p.lx = axis(std::sin(turn));
+                p.ly = axis(-std::cos(turn));
+            }
+            if (v.disarm) p.key = Key::Weapon;
+        }
+        ++age;
+        return true;
+    }
     // Run from one side of the pivot of a mover to the other, to be a hard target,
     // until the mover has dropped by z or the time is over. The two ends turn with it. The view stays
     // on the point of the next step, to leave without a turn. Radius 0 stands still.
@@ -342,6 +380,8 @@ public:
         return !done() && (path[cursor].op == "skip" || path[cursor].name == "film" ||
                            (cursor+1 < path.size() && path[cursor+1].op == "skip"));
     }
+    // The same for the enemies.
+    bool needs_foe() const { return !done() && path[cursor].op == "disarm"; }
     const Step* step() const { return cursor < path.size() ? &path[cursor] : nullptr; }
     Pad tick(const View& v) { return tick(v, [](const std::string&) { return false; }); }
     template<class Ready>
@@ -441,6 +481,18 @@ public:
                 const float dx = s.x-v.x, dy = s.y-v.y, dz = s.z-v.z;
                 seek(cursor+1 + (dx*dx+dy*dy+dz*dz > s.radius*s.radius ? s.steps : 0));
                 continue;
+            } else if (s.op == "disarm") {
+                Pad p;
+                // The enemies are in the view from the second tick on.
+                const float dx = v.foe_x-v.x, dy = v.foe_y-v.y, dz = v.foe_z-v.z;
+                if (s.radius > 0 && age == 1 && !v.armed && (!v.foe || dx*dx+dy*dy+dz*dz > s.radius*s.radius)) {
+                    seek(cursor+1);
+                    continue;
+                }
+                if (!expired) {
+                    if (!disarm(v,p)) { seek(cursor+1); continue; }
+                    return p;
+                }
             } else if (s.op == "ride") {
                 Pad p;
                 if (expired || !ride(s,v,p)) { seek(cursor+1); continue; }

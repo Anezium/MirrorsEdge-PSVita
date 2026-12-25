@@ -274,6 +274,8 @@ public:
     static size_t native_group_size();
     void bind_moving_brushes(Linker& lk, const std::string& level);
     void bind_moving_brushes(Linker& lk, const std::vector<std::string>& levels);
+    // The volumes of one level that move, already found. Their polygons are read here, so before the package lets its bytes go.
+    bool bind_moving_brushes(Linker& lk, std::vector<Object*> actors, std::string* error = nullptr);
     bool instanced_corner_hash(uint64_t& stored, uint64_t& computed,
                                bool& contains_corners, std::string* error) const;
 

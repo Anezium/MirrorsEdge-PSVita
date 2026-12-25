@@ -129,8 +129,9 @@ are in `tools/deploy/recipes` of the commit that is built:
 
 The recipe cooks everything that the package holds and copies nothing from an earlier release. `external` names the game
 data, the test data and `FILMS`, the folder that `me_cook_films.py` made: the films do not depend on the commit, but
-`cook.inputs` lists them. `SCREENS` is the same for the films of televisions and computers (`me_screen_frames.py`): without
-it the recipe takes `DATA_ROOT/screens`, or makes them with ffmpeg. `env.LANGUAGES` holds the languages of the card, the first one first. The game goes on without
+`cook.inputs` lists them. `SCREENS` is the same for the films of televisions and computers (`me_screen_frames.py`): the
+recipes of the Flight and of a chapter take the ones that it or `DATA_ROOT/screens` holds and make the others with ffmpeg, before
+the first zone. `env.LANGUAGES` holds the languages of the card, the first one first. The game goes on without
 its films, menus or pedestrians, so the presence gate runs `complete.py`: whatever a cook of this commit can make and
 the package lacks is red, and so is a film or a sound bank without one of the languages.
 
@@ -180,13 +181,15 @@ chapter then never changes because of the second.
   `streamed.sh`, which `cook.sh` uses for the Flight too, so there is one way for both.
 - A live set (`L0`, `L1`, ...) holds the packages and the collision of zones that play together. It has no scene: the
   picture comes from the pack.
-- `chapter.tsv` goes on the card: it is the table of the chapter, and the game and the tools read the same one.
+- `chapter.tsv` goes on the card: it is the table of the chapter, and the game and the tools read the same one. The maps give its
+  levels and checkpoints. `me_campaign_survey.py --tasks collision` adds a row `asset` for each package that the levels need besides
+  the startup ones and a row `volumes` for each level with movement volumes. Without them the game opens no `*.volumes.alc`: no ladder.
 
 Its gates:
 
 | Gate | Red when |
 | --- | --- |
-| `chapter-presence.sh` | a file that this commit can cook for the chapter is missing |
+| `chapter-presence.sh` | a file that this commit can cook for the chapter is missing: levels, sounds, draw distances, films of screens, rows of `chapter.tsv` for movement volumes and loose packages, marks of shots, weapons, pedestrians |
 | `chapter-play.sh` | the automatic player does not reach the last checkpoint, at the speed of the console, without a fault and without a wait for a level |
 | `chapter-memory.sh` | the heap of a place, with the real menus open, is over the line that Flight gave on the console |
 

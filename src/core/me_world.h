@@ -96,6 +96,7 @@ struct MeHudLiveTelemetry {
     MeScreenFade fade;
     MeCameraFade camera_fade;
     MeHitPicture hit;
+    MeOverPicture over;
     std::vector<MeFlare> flares;
     float speed_blur = 0.f;  // what MeSpeedBlur gives to the shader
     float display_gamma = 0.f;  // 0: the profile has not spoken, the renderer keeps its own

@@ -43,6 +43,8 @@ public:
         int light_width, light_height;
         bool light_moved;  // it holds places in the table, LightTable::code
         bool fogged;  // its alpha is what the fog leaves of the scene, HeightFogTerms
+        // The PC measures in its tone mapping (0x012d64e0 calls 0x012d37e0), after the slow time has changed the colours.
+        const float* tint;  // null: none
 
         float luminance(float gain) const {
             if (!pixels || width <= 0 || height <= 0 || !(gain > 0)) return .25f;
@@ -70,6 +72,7 @@ public:
             }
             // SM3 0x6a0575e substitutes neutral 0.25 for an empty red sample.
             if (sum[0] == 0) return .25f;
+            if (tint) for (int k = 0; k < 3; ++k) sum[k] *= tint[k];
             return (sum[0]*.3f + sum[1]*.59f + sum[2]*.11f) / (144*gain);
         }
     };
@@ -96,7 +99,9 @@ public:
         const bool fades = fade.amount > 0;
         const float white = range(s) / std::max(1 - fade.amount, 1 / 16.f);
         const bool fits = !(room > 0) || (need <= peak && peak <= std::max(white, need * 1.12f));
-        const bool same_fade = fade.amount == faded.amount && (!fades || std::equal(fade.color, fade.color + 3, faded.color));
+        const bool tints = fade.tints();  // the slow time: into the table as well
+        const bool same_fade = fade.amount == faded.amount && (!fades || std::equal(fade.color, fade.color + 3, faded.color)) &&
+                               std::equal(fade.scene, fade.scene + 3, faded.scene);
         if (me_curves && gamma == g && built_contrast_ == contrast && fits && same_fade && same_grade(s, cached)) {
             cached.desaturation = s.desaturation;
             return false;
@@ -107,7 +112,7 @@ public:
         // Share the expensive exponent across channels with identical levels.
         const auto same_levels = [&](int k) {
             return s.highlights[k] == s.highlights[0] && s.midtones[k] == s.midtones[0] &&
-                   s.shadows[k] == s.shadows[0] && (!fades || fade.color[k] == fade.color[0]);
+                   s.shadows[k] == s.shadows[0] && (!fades || fade.color[k] == fade.color[0]) && fade.scene[k] == fade.scene[0];
         };
         const bool shared[] = {false, same_levels(1), same_levels(2)};
         // 012D2A59..012D2BBD: the contrast of the options is added to each slope, before the repair of the curve.
@@ -123,7 +128,7 @@ public:
             for (int k = 0; k < 3; ++k) {
                 float x = first;
                 if (!shared[k]) {
-                    x = me_level(s, linear, k);
+                    x = me_level(s, linear * fade.scene[k], k);
                     if (fades) x = x * (1 - fade.amount) + fade.color[k] * fade.amount;
                     cut |= (x >= 1 ? 1u : x <= .0001f ? 2u : 0u) << (2 * k);
                     x = std::pow(std::max(.0001f, x), 1.f / g);
@@ -138,7 +143,7 @@ public:
             data[i][3] = half(1.f);
         };
         // A fade makes a new table in each frame: every entry in the dark, every eighth above it.
-        const unsigned fine = fades ? 256 : size;
+        const unsigned fine = fades || tints ? 256 : size;
         float at[3], next[3], mid[3];
         for (unsigned i = 0; i < fine; ++i) row(i, at), store(i, at);
         for (unsigned i = fine, cut = fine < size ? row(fine, at) : 0; i < size; i += 8) {

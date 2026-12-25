@@ -1,3 +1,5 @@
+#include <fstream>
+#include <iterator>
 #include <cstdlib>
 #include <limits>
 #include <random>
@@ -5,6 +7,7 @@
 #include "core/me_sp01.h"
 #include "core/mesh.h"
 #include "vita/added_light.h"
+#include "vita/fall_picture.h"
 #include "vita/hit_picture.h"
 #include "vita/camera.h"
 #include "vita/decal.h"
@@ -383,6 +386,135 @@ TEST(me_transfer_display_gamma_is_the_setting_of_the_pc) {
             CHECK_NEAR(out[1], std::pow(xbox_gamma_to_linear_fast(stored), 1.f / gamma), .002f);
         }
     }
+}
+
+// The slow time changes the light of the scene colour by colour, before the levels and before the measure of the exposure.
+TEST(me_transfer_slow_time_is_in_the_colour_table) {
+    PostLut plain, lut;
+    auto p = edge();
+    p.shadows[0] = .02f;
+    p.highlights[1] = 1.3f;
+    plain.build_me(p, 2.f);
+    lut.build_me(p, 2.f);
+    const MePostCurve curve(p);
+    float worst = 0;
+    for (float slow : {.1f, .5f, .8f}) {
+        lut.fade.scene[1] = 1 + .2f * slow, lut.fade.scene[2] = 1 + .75f * slow;
+        CHECK(lut.rebuild_me(p, 2.f));
+        CHECK(!lut.rebuild_me(p, 2.f));
+        for (int i = 0; i <= 2000; ++i) {
+            const float light = lut.peak * i / 2000 * (i / 2000.f), e = xbox_linear_to_gamma_fast(light / lut.peak);
+            const float in[3] = {e, e, e};
+            float out[3];
+            lut.apply(in, out);
+            for (int k = 0; k < 3; ++k)
+                worst = std::max(worst, std::fabs(out[k] - curve.evaluate(std::pow(std::max(.0001f, me_level(p, light * lut.fade.scene[k], k)), 1 / 2.f), k)));
+        }
+    }
+    std::printf("slow time: worst %.3f of 255\n", worst * 255);
+    CHECK(worst < 1.f / 255);
+    lut.fade = {};
+    CHECK(lut.rebuild_me(p, 2.f));
+    CHECK(lut.data == plain.data);
+    std::vector<uint32_t> scene(32 * 18, 0xffffffffu);
+    PostLut::SceneSample sample{scene.data(), 32, 18};
+    const float tint[3] = {1, 1.2f, 1.75f};
+    sample.tint = tint;
+    CHECK_NEAR(sample.luminance(1), .3f + .59f * 1.2f + .11f * 1.75f, 1e-4f);
+}
+
+// The flash of a full slow time against the graph of M_FX_FullScreenFX_Reactiontime_01, one pixel after the other.
+TEST(me_transfer_flash_of_a_full_slow_time) {
+    CHECK(!ChargedTerms().seen() && !ChargedTerms(0, 1).seen());
+    const auto unit = [](double x) { return std::clamp(x, 0., 1.); };
+    double worst = 0, most = 0;
+    for (float c : {.001f, .3f, 1.f}) for (float gain : {.3f, .9f}) {
+        const ChargedTerms terms(c, gain);
+        CHECK(terms.seen());
+        for (int y = 0; y < kLightHeight; ++y) for (int x = 0; x < kLightWidth; ++x) {
+            const float u = (x + .5f) / kLightWidth, v = (y + .5f) / kLightHeight;
+            const float scene[3] = {u, .5f, 1 - v}, before[4] = {.1f, 0, .2f, .8f};
+            float got[4];
+            terms.pixel(u, v, scene, before, got);
+            const double off = std::pow((u - .5) * 1.777, 2) + std::pow(v - .5, 2);
+            const double base = (1 - unit(1 + (15000 * off - 1) * c)) * c + unit(off) * .25 * c;
+            double light[3], grey = 0;  // before the exposure, as the PC has it
+            for (int k = 0; k < 3; ++k) light[k] = std::pow(scene[k] * .8, 2) / gain, grey += light[k] * (k == 0 ? .3 : k == 1 ? .59 : .11);
+            const double low[3] = {.1, .25, .5}, high[3] = {1, 3, 15};
+            for (int k = 0; k < 3; ++k) {
+                const double add = (low[k] + (high[k] - low[k]) * grey) * base;
+                worst = std::max(worst, std::fabs(got[k] - std::sqrt(unit(add * gain + before[k] * before[k]))));
+                most = std::max(most, add);
+            }
+            CHECK_EQ(got[3], .8f);
+        }
+    }
+    std::printf("flash: worst %.4f of 255, most light %.2f\n", worst * 255, most);
+    CHECK(worst < .1 / 255);
+}
+
+// The picture of a long fall against the graph of M_FX_FullScreenFX_FalltoyourDeath_01, and the grid between its corners.
+TEST(me_transfer_long_fall_pulls_the_picture) {
+    TaserPicture picture;
+    std::mt19937 random(3);
+    float rough[TaserPicture::side + 1][TaserPicture::side + 1];
+    for (auto& row : rough) for (float& v : row) v = float(random() >> 8) / float(1 << 24);
+    for (int y = 0; y < TaserPicture::side; ++y) for (int x = 0; x < TaserPicture::side; ++x)
+        picture.noise.push_back(uint8_t(rough[y / 8 * 8][x / 8 * 8] * 200));  // clouds, not grains
+    for (auto& v : picture.ramp) v = uint8_t(random() >> 24);
+    // The clouds of the game are softer than these: how good the grid is can only be told with them.
+    bool real = false;
+    if (const char* file = std::getenv("ME_TASER_FX")) {
+        std::ifstream in(file, std::ios::binary);
+        real = picture.read(std::vector<uint8_t>(std::istreambuf_iterator<char>(in), {}));
+        CHECK(real);
+    }
+    double worst = 0, between = 0, most = 0;
+    for (float fast : {.05f, .5f, .99f}) for (double time : {.3, 17.77, 5000.1}) {
+        const FallTerms terms(fast, time, picture);
+        const auto wave = [&](double period) { return std::sin(2 * 3.14159265358979 * time / period); };
+        const double jump = std::min(1., picture.beat(float(std::fmod(fast * time, 1.))) + std::clamp(wave(1) * wave(.78) * wave(1.2), .1, .25));
+        const double beat = std::clamp(.5 + std::clamp(wave(.35) * wave(.25) * wave(.45), 0., .1), 0., 1.);
+        const auto exact = [&](double u, double v, double out[2]) {
+            const auto cloud = [&](double a, double b) { return picture.cloud(float(a - std::floor(a)), float(b - std::floor(b))); };
+            out[0] = u * (1 - jump * cloud(u * .15 + .06 * time, v * .1 + .1 * time) * fast * beat);
+            out[1] = v * (1 - jump * cloud(u * .24 - .2 * time, v * .18 + .02 * time) * fast * beat);
+        };
+        std::vector<FallGrid::Vertex> grid(FallGrid::points);
+        FallGrid::fill(terms, picture, grid.data());
+        for (int y = 0; y <= 100; ++y) for (int x = 0; x <= 100; ++x) {
+            const float u = x / 100.f, v = y / 100.f;
+            float got[2];
+            double want[2];
+            terms.place(picture, u, v, got);
+            exact(u, v, want);
+            for (int k = 0; k < 2; ++k) worst = std::max(worst, std::fabs(got[k] - want[k]));
+            most = std::max(most, u - want[0]);
+            // The two triangles of a cell, cut from the upper left to the lower right.
+            const float a = std::min(u * FallGrid::columns, FallGrid::columns - .001f), b = std::min(v * FallGrid::rows, FallGrid::rows - .001f);
+            const auto* at = &grid[size_t(int(b)) * (FallGrid::columns + 1) + size_t(int(a))];
+            const auto &p00 = at[0], &p10 = at[1], &p01 = at[FallGrid::columns + 1], &p11 = at[FallGrid::columns + 2];
+            const float fx = a - int(a), fy = b - int(b);
+            const float cell = fx > fy ? p00.u + (p10.u - p00.u) * fx + (p11.u - p10.u) * fy : p00.u + (p01.u - p00.u) * fy + (p11.u - p01.u) * fx;
+            between = std::max(between, std::fabs(cell - want[0]) * 960);
+        }
+    }
+    std::printf("long fall: worst %.5f of the screen, the grid %.2f pixels, pulled by %.2f at most\n", worst, between, most);
+    CHECK(worst < 1e-3);  // the speeds are floats, as on the PC
+    if (real) CHECK(between < 4);
+    CHECK(most > .1);
+    CHECK_EQ(FallTerms(0, 3, picture).pull, 0.f);
+    // The scope: clear in the middle, black at its round border and outside.
+    CHECK_EQ(ScopePicture::glass(.5f, .5f), 1.f);
+    CHECK_EQ(ScopePicture::glass(0, .5f), 0.f);
+    CHECK_EQ(ScopePicture::glass(.5f, 0), 0.f);
+    CHECK(ScopePicture::glass(.5f, .15f) > .9f);
+    ScopePicture scope, back;
+    scope.width = 16, scope.height = 4, scope.part.assign(64, 7);
+    auto file = scope.write();
+    CHECK(back.read(file) && back.part == scope.part && back.width == 16 && back.height == 4);
+    file.pop_back();
+    CHECK(!ScopePicture().read(file));
 }
 
 TEST(me_transfer_retired_frame_meter_and_desaturation) {

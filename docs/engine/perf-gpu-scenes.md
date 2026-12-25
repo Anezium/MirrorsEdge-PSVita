@@ -3,7 +3,7 @@ title: Time every GPU scene of a frame without the wait for the screen
 kind: perf
 scope: engine
 status: host-proven
-commits: [7135d44c]
+commits: [7135d44c, 25643bf4]
 files: [src/vita/gpu_scenes.h, src/vita/gpu_scenes.cpp, src/vita/gpu_scenes_gxm.h, src/vita/gpu_scenes_gxm.cpp, src/vita/render.cpp, src/vita/scene_app.cpp, tools/gpu_scenes.py]
 games: [Mirror's Edge]
 ---
@@ -22,6 +22,9 @@ at once, torn, without a wait. The CPU holds 30 frames a second itself, before t
 same steps. The records go to `frames/<run>.gpu` where the frame probe writes its own file, and `tools/gpu_scenes.py`
 reads them. With the word `empty` in the flag, each frame has one more scene of 16 by 16 pixels without a triangle: its
 time is the error of the method. The two GPU fields of the frame probe stay 0 in such a run.
+
+The fog of a level and the flash of the slow time are scenes of their own too (`fog`, `flash`). Before, no pair was given to them and their
+time was counted in the scene drawn after them. A record has grown from 168 to 192 bytes; the reader takes both.
 
 ## Why it is safe
 Without the file there is no thread, no memory and no notification more, and the calls to GXM are the same as before.

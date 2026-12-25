@@ -19,7 +19,14 @@ languages() { python3 "$SRC/tools/me_languages.py" "$@" --languages "$LANGUAGES"
 # one. The first zone cooks in GRAPH. Each other one cooks in its own directory, because the cooks write their light planes there.
 # A live set (L0) gives packages and collision only: its levels stand in the scenes of the zones that they join.
 # ZONE_OPTIONS: more options of the cook, such as --chapters TABLE.
-# SCREENS: the folder with the pictures of the films on screens, when the chapter has some (cook.sh).
+# SCREENS: the folder of screen_films, the pictures of the films that televisions and computers show (docs/engine/rule-films-on-surfaces.md).
+# screen_films PACKAGE...: the films of these packages come from the player's data and do not depend on the commit, so those that
+# SCREENS=<folder that me_screen_frames.py made> or the data root holds are linked. ffmpeg makes only the others, and without it the cook
+# stops here, not after its zones.
+screen_films() { local f from=${SCREENS:-$D/screens}; SCREENS=$S/screens; rm -rf "$SCREENS"; mkdir "$SCREENS"
+ for f in "$from"/*.frames; do [ ! -e "$f" ] || ln -s "$f" "$SCREENS/"; done
+ python3 "$SRC/tools/me_screen_frames.py" "$SCREENS" "$@" --ffmpeg "${FFMPEG:-ffmpeg}" >screens.log 2>&1 || { tail -2 screens.log; exit 1; }
+ echo screens-ok; }
 zone_dir() { [[ $1 == E* ]] && echo $S/zone${1#E} || echo $S/zone-$1; }  # E3: zone3, L3: zone-L3
 streamed_zone() { local only=boot,collision,scene; [[ $4 != L* ]] || only=boot,collision
  $L/me_sp01_cook "$2" "$3" --chapter $1 $ZONE_OPTIONS --set $4 --shared-textures --only $only ${SCREENS:+--screens "$SCREENS"} >$S/zone${4#E}.log 2>&1; echo zone${4#E}-ok; }
@@ -36,5 +43,6 @@ people() { $L/me_cook_characters "$@"; }
 # streamed_cast DATA OUT TAG FOLDER...: the enemies and the people of the cut scenes of each zone folder. The report of zone n is cast-TAGn.tsv.
 streamed_cast() { local data=$1 out=$2 tag=$3 n=0 z; shift 3
  for z in "$@"; do people --bots "$data" $z $out; people --cast "$data" $z $out; mv $out/cast.tsv $out/cast-$tag$n.tsv; n=$((n+1)); done
- people --cast-list $out; }
+ people --cast-list $out
+ for z in "$@"; do people --check-weapons "$data" $z $out; done; }
 ZONE_OPTIONS= BANK_OPTIONS=

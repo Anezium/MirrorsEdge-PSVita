@@ -61,12 +61,11 @@ tolerance and radius check apply in both cases.
 ## Limits and reuse
 The rule is for every port: never filter by a list of names without a log. Limits of the present code: 40 props of
 1,200 vertices. The check compares names, not positions or counts.
-Two bodies exist only in Flight. `me_cook_characters --bots <data> <zone> <characters>` reads the AI factories of one
-zone and writes them, and fails on a template it does not know. The zone E7 holds both:
-- the helicopter gunner (`SK_TKY_Cop_Support_LowPoly`, eleven actions in E4 to E8) as `cop-support.vsk`;
-- the officer with a shotgun (`SK_TKY_Cop_Patrol_PK`, one action in E7) as `cop-patrol-riot.vsk`. He has the 88 bones
-  of the other patrol body, six of them in another order, so one mesh cannot stand for the other.
+The bodies of the enemies are not named in the code any more: see
+[the bodies of the enemies](rule-enemy-bodies-from-templates.md). A pack of before keeps its `cop-support.vsk` and
+`cop-patrol-riot.vsk`, which are still read. The officer with a shotgun (`SK_TKY_Cop_Patrol_PK`, one action in E7) has
+the 88 bones of the other patrol body, six of them in another order, so one mesh cannot stand for the other.
 
 His template also names a separate head. The PC game does not draw it: the recorded component list of the two officers
 holds the body and the shotgun only. Do not add an asset because a template names it; look at what the PC draws.
-The shotgun is cooked with them, the FN Minimi is not: see [the weapon of one zone](rule-weapon-of-one-zone.md).
+The weapons are cooked with them: see [the weapon of one zone](rule-weapon-of-one-zone.md).

@@ -47,7 +47,7 @@ def compare(pc, assets, components, cast, reports):
         elif row["component_class"] == "StaticMeshComponent":
             if mesh.lower() not in meshes:
                 yield "missing", level, mesh, row["actor"]
-        elif row["actor_class"].startswith("SkeletalMeshActor"):
+        elif row["actor_class"].startswith(("SkeletalMeshActor", "KAsset")):
             shown[level, mesh].add(row["actor"])
         elif mesh.lower() not in cooked:
             yield "missing", level, mesh, row["actor"]

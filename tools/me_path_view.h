@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "core/me_beam.h"
+#include "core/me_waves.h"
 #include "core/mesh.h"
 #include "core/texture.h"
 #include "host/me_aircraft.h"
@@ -53,6 +54,16 @@ struct BeamFragment {
     const float* sample; // the two texels that it read
 };
 using BeamSeen = std::function<void(const BeamFragment&)>;
+
+// One pixel that shows a picture, not a light page: how many texels of its largest level one console pixel steps over,
+// along the longer side, which picks the level, and along the shorter one. Under one the picture is stretched.
+struct TextureFragment {
+    size_t pixel;
+    int draw;  // in the geometry of the view
+    float longer, shorter;
+    bool blended;
+};
+using TextureSeen = std::function<void(const TextureFragment&)>;
 
 // Times the pull of the console. A larger one shows the pixels where a decal loses against its own wall.
 inline float decal_pull = 1;
@@ -314,7 +325,8 @@ using Textures = std::function<const Chain&(int)>;
 
 // One thread. `scene` has passed through batch_irradiance_scene.
 inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, const Textures& texture,
-                    const View& view, int width, int height, float console_width = 960, const BeamSeen& beam_seen = {}) {
+                    const View& view, int width, int height, float console_width = 960, const BeamSeen& beam_seen = {},
+                    const TextureSeen& texture_seen = {}) {
     using namespace vita;
     Picture out;
     out.w = width;
@@ -373,7 +385,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
 
     // Colour, light and alpha of a surface at a pixel.
     const auto shade = [&](const SceneDraw& d, const SceneMaterial& m, const uint32_t v[3], const Plane& p, int x, int y,
-                           const float w[3], float depth, float rgb[3], float light[3], float* alpha, char* blend, bool back = false) {
+                           const float w[3], float depth, float rgb[3], float light[3], float* alpha, char* blend, bool back = false, float* steps = nullptr) {
         *alpha = 1;
         *blend = 'o';
         std::fill_n(light, 3, 1.f);
@@ -417,9 +429,32 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             const auto& chain = texture(m.texture_index);
             const float u0 = uv(w, 0), v0 = uv(w, 1);
             const float du[2] = {uv(near_[0], 0) - u0, uv(near_[1], 0) - u0}, dv[2] = {uv(near_[0], 1) - v0, uv(near_[1], 1) - v0};
-            chain.sample(u0, v0, du, dv, base);
-            std::copy_n(base, 3, encoded);
-            if (chain.srgb) for (int k = 0; k < 3; ++k) base[k] = decode_srgb(base[k]);
+            const auto stepped = [&](const float su[2], const float sv[2]) {
+                if (!steps || chain.levels.empty()) return;
+                const auto& top = chain.levels.front();
+                const float a[2] = {su[0] * top.w, sv[0] * top.h}, b[2] = {su[1] * top.w, sv[1] * top.h};
+                const float sum = a[0] * a[0] + a[1] * a[1] + b[0] * b[0] + b[1] * b[1], area = a[0] * b[1] - a[1] * b[0];
+                const float half = std::sqrt(std::max(0.f, sum * sum / 4 - area * area));
+                const float most = std::sqrt(sum / 2 + half), least = std::sqrt(std::max(0.f, sum / 2 - half));
+                // Of two reads of one picture, the one with the smaller steps asks for the larger picture.
+                if (steps[0] > 0 && steps[0] <= most) return;
+                steps[0] = most, steps[1] = least;
+            };
+            if (const auto sheet = m.has_added_light() ? me::waves::read(m.name) : std::nullopt) {
+                for (const auto& side : {sheet->first, sheet->second}) {
+                    const auto now = me::waves::placed(side, view.seconds);
+                    const float su[2] = {du[0] * now[0], du[1] * now[0]}, sv[2] = {dv[0] * now[1], dv[1] * now[1]};
+                    float one[4];
+                    chain.sample(u0 * now[0] + now[2], v0 * now[1] + now[3], su, sv, one);
+                    stepped(su, sv);
+                    for (int k = 0; k < 3; ++k) base[k] *= chain.srgb ? decode_srgb(one[k]) : one[k];
+                }
+            } else {
+                chain.sample(u0, v0, du, dv, base);
+                stepped(du, dv);
+                std::copy_n(base, 3, encoded);
+                if (chain.srgb) for (int k = 0; k < 3; ++k) base[k] = decode_srgb(base[k]);
+            }
         }
         if ((m.flags & kMaterialMasked) && base[3] < .5f) return false;
         if (m.flags & kMaterialVertexLight) {
@@ -560,7 +595,9 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
                 float rgb[3], light[3], alpha;
                 char blend;
                 if (blended) {
-                    if (!shade(d, m, v, p, x, y, w, depth, rgb, light, &alpha, &blend, facing > 0)) continue;
+                    float steps[2] = {};
+                    if (!shade(d, m, v, p, x, y, w, depth, rgb, light, &alpha, &blend, facing > 0, steps)) continue;
+                    if (texture_seen && steps[0] > 0) texture_seen({i, int(di), steps[0], steps[1], true});
                     layers[i].push_back({tested, {rgb[0], rgb[1], rgb[2]}, alpha, blend, d.material_index});
                     ++out.pixels[int(di)][1];
                 } else {
@@ -601,7 +638,9 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             char blend;
             ray(x + .5f, y + .5f, r);
             p.at(r[0], r[1], w, &depth, &facing);
-            shade(d, scene.materials[d.material_index], h.corner, p, x, y, w, depth, rgb, &out.light[i * 3], &alpha, &blend);
+            float steps[2] = {};
+            shade(d, scene.materials[d.material_index], h.corner, p, x, y, w, depth, rgb, &out.light[i * 3], &alpha, &blend, false, steps);
+            if (texture_seen && steps[0] > 0) texture_seen({i, h.draw, steps[0], steps[1], false});
             out.vertex[i] = int32_t(h.corner[0]);
             ++out.pixels[h.draw][0];
         }

@@ -3622,10 +3622,10 @@ void MeParkourInput::release(uint32_t buttons, const Send& send) {
     }
 }
 
-void MeParkourInput::update(uint32_t buttons, const Send& send) {
-    const uint32_t pressed = buttons & ~down_;
+void MeParkourInput::update(uint32_t buttons, const Send& send, uint32_t again) {
+    const uint32_t pressed = buttons & (~down_ | again);
     down_ = buttons;
-    release(~buttons, send);
+    release(~buttons | again, send);
     for (const auto& b : bindings) {
         if (!(pressed & b.button)) continue;
         held_ |= b.button;
@@ -3682,6 +3682,7 @@ void MeParkourInput::flush(World& w, Object* controller) { release(~0u, commands
 bool MeParkourInput::tick(MeWorld& session, const PadSample& pad) {
     PadSample sample = pad;
     sample.buttons = actions(pad.buttons);
+    sample.again = actions(pad.again);
     auto& w = session.world;
     auto* player = w.local_player();
     if (!player || !player->player_input()) throw std::logic_error("no active ME player");
@@ -3703,7 +3704,7 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& pad) {
             if (sample.buttons & MeL1) player->set_axis("aUp", 100.f * dt);
         }
         if (active && me_auto_kick_glitch) press_after_kick(w, pawn, sample.buttons, commands(w, player->controller()));
-        update(active ? sample.buttons : sample.buttons & MeStart, commands(w, player->controller()));
+        update(active ? sample.buttons : sample.buttons & MeStart, commands(w, player->controller()), active ? sample.again : 0);
         return true;
     });
     if (gameplay && pawn && w.is_live(pawn)) {

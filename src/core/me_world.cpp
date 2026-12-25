@@ -792,6 +792,7 @@ MeHudLiveTelemetry MeWorld::hud_telemetry() {
     out.fade = me_screen_fade(world);
     out.camera_fade = me_camera_fade(world);
     if (hit_pictures || near_focus) out.hit = me_hit_picture(world);
+    if (screen_effects) out.over = me_over_picture(world, lp->controller());
     if (lens_flares) me_flares(world, out.flares);
     PlayerCameraPOV eye;
     if (speed_blur && lp->camera_pov(&eye)) {
@@ -799,8 +800,10 @@ MeHudLiveTelemetry MeWorld::hud_telemetry() {
         const float at[3] = {eye.location.x, eye.location.y, eye.location.z};
         float look[3];
         rot_to_vector(eye.rotation.pitch, eye.rotation.yaw, look);
-        speed_blur_.step({}, at, look, world.get_float(info, "DeltaSeconds") * world.get_float(info, "TdTimeDilation"));
-        out.speed_blur = speed_blur_.amount({});
+        const auto settings = screen_effects ? me_speed_blur_settings(world, world.get_object(world.get_object(lp->controller(), "myHUD"), "EffectManager"))
+                                             : MeSpeedBlurSettings{};
+        speed_blur_.step(settings, at, look, world.get_float(info, "DeltaSeconds") * world.get_float(info, "TdTimeDilation"));
+        out.speed_blur = speed_blur_.amount(settings);
     }
     Object* controller = lp->controller();
     Object* pawn = world.get_object(controller, "Pawn");

@@ -55,7 +55,7 @@ and never turns red.
 The op `shot` of the recorder holds the pawn: the press never ends and Kismet never runs. Use `snap`.
 
 ## Limits and reuse
-Needs a new cook. The paint of a glowing surface changes in one step at half strength instead of a
+Needs a new cook. A material or a value that comes to the action through a variable is followed too ([the city behind the menu](rule-water-behind-the-menu.md)). The paint of a glowing surface changes in one step at half strength instead of a
 fade. A material with more than eight looks keeps the authored one. Vector parameters are not covered.
 An image is exact at one light only, so a surface whose lamps differ from side to side is off on the
 darker side. The red channel of the arrow is lower than on the PC (77 against 155): the reflection of the

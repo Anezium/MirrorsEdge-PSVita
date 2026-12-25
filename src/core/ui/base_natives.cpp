@@ -5,6 +5,7 @@
 #include "core/me_world.h"
 #include "core/player.h"
 #include "core/ui/base.h"
+#include "core/ui/loading_words.h"
 
 namespace amr::ui {
 
@@ -699,6 +700,7 @@ void add_natives(Runtime& r) {
         {"Engine.UIScreenObject.RequestFormattingUpdate", RequestFormattingUpdate},
         {"Ts.TsSystem.GetLastError", NoError}};
     for (const auto& native : natives) r.vm.register_native(native.path, native.run);
+    add_overlays(r);
 }
 
 }  // namespace amr::ui

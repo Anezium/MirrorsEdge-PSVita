@@ -1,4 +1,5 @@
 // Scenes: made ready, opened on the stack of the client, left.
+#include "core/audio_runtime.h"
 #include "core/kismet.h"
 #include "core/me_world.h"
 #include "core/ui/base.h"
@@ -619,6 +620,15 @@ Object* Runtime::focused(const Object* container, int32_t player) const {
     return focused_control(const_cast<Object*>(container), true, player);
 }
 
+namespace {
+// The controller of the player says it, 0x00ef81a0, as Actor.PlaySound does: PlayerController.ClientHearSound.
+void play_on_player(Runtime& r, Object* cue, int32_t) {
+    auto* audio = audio_instance(r.vm);
+    auto* controller = r.world.get_object(r.impl().player, "Actor");
+    if (audio && controller) audio->actor_play_sound(controller, cue, nullptr, false, nullptr);
+}
+}  // namespace
+
 // UIInteraction.PlayUISound 0x00c30bd0
 bool Runtime::sound(Name cue, int32_t player) {
     if (impl_->probe && impl_->probe(nullptr, "sound " + names().str(cue), nullptr)) return true;
@@ -634,6 +644,7 @@ bool Runtime::sound(Name cue, int32_t player) {
 }
 
 void add_scenes(Runtime& r) {
+    r.impl().play = play_on_player;
     WidgetOps ops;
     ops.initialize = widget_initialize;
     widget_class(r, "Engine.UIObject", ops);

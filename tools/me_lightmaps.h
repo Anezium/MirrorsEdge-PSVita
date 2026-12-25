@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -95,12 +96,38 @@ struct ChartAxis {
     }
 };
 
+// The level cook asks in which texel a vertex is (scene_chunk_cook.h, Chart::include). On the centre of a texel the
+// rounding of a float answers, and that depends on where the chart is in its page: one level then has two forms in two
+// zones, and the pack refuses it. So move such a vertex by a few thousandths of a texel. From 1/16 on the product of a
+// half and a size up to 1024 fits a float together with the place, so there is nothing to round.
+inline uint16_t off_texel_centre(uint16_t uv, int texels) {
+    for (;; ++uv) {
+        if (half_to_float(uv) >= 1.f / 16) return uv;
+        const float at = half_to_float(uv) * texels - .5f;
+        if (std::abs(at - std::round(at)) >= 1.f / 512) return uv;
+    }
+}
+
+// A colour that lies once over a surface and multiplies its light: see me_spread_layer.h.
+struct Stain {
+    float density[2] = {};  // the texels that it needs for one unit of the light UV
+    std::function<std::vector<std::array<float, 3>>(int w, int h, std::array<float, 2> origin, std::array<float, 2> size)> paint;
+};
+
 // Repack only the sampled portions of the three directional pages. Charts
 // sharing a source page have independent scales, including at their borders.
 class LightPages {
     struct Image {
         int w, h;
         std::vector<uint8_t> rgba;
+    };
+    // One piece of a surface with a stain.
+    struct Part {
+        int at[2], texels[2];               // in the chart
+        std::array<float, 2> origin, extent;  // in the light UV
+        float from[2], texel[2];            // the place of its first texel and the size of one, in texels of the planes
+        int low[2], high[2];                // the texels of the planes that are its own
+        std::vector<std::array<float, 3>> colours;
     };
     struct Chart {
         const Image* planes[3];
@@ -109,6 +136,7 @@ class LightPages {
         int w, h;
         size_t binding;
         float emission = 0.f;
+        std::vector<Part> parts;  // of a chart with a stain
     };
     int side = 1024;
     struct Page {
@@ -221,23 +249,142 @@ public:
         return int(chart.binding);
     }
 
+    // The light of one draw times its stain. The pieces of the surface can be far apart in the light UV, so each gets its
+    // own rectangle in the chart, and the vertices of the draw, which no other draw has, take the new places. A piece has
+    // the texels that the stain needs, and never fewer than the light.
+    int append_stained(vita::SceneData& scene, const MeLightMap& lm, const std::string& name, const vita::SceneDraw& draw,
+                       float emission, const Stain& stain) {
+        Chart chart{};
+        chart.emission = emission;
+        for (int p = 0; p < 3; ++p) {
+            chart.planes[p] = plane(lm.planes[p]);
+            std::copy_n(lm.scales[p], 3, chart.scales[p]);
+        }
+        const int size[] = {chart.planes[0]->w, chart.planes[0]->h};
+        // Triangles that share a place in the light UV are one piece.
+        std::vector<int> root(draw.vertex_count);
+        for (size_t i = 0; i < root.size(); ++i) root[i] = int(i);
+        const auto find = [&](int i) { while (root[i] != i) i = root[i] = root[root[i]]; return i; };
+        const auto vertex = [&](size_t i) -> vita::SceneVertex& { return scene.vertices[draw.first_vertex + i]; };
+        std::map<std::pair<uint16_t, uint16_t>, int> places;
+        for (size_t i = 0; i < root.size(); ++i) {
+            const auto [it, fresh] = places.try_emplace({vertex(i).u2, vertex(i).v2}, int(i));
+            if (!fresh) root[find(int(i))] = find(it->second);
+        }
+        for (size_t i = 0; i < draw.index_count; i += 3) {
+            const auto* t = &scene.indices[draw.first_index + i];
+            root[find(t[1])] = find(t[0]);
+            root[find(t[2])] = find(t[0]);
+        }
+        struct Piece { float low[2] = {INFINITY, INFINITY}, high[2] = {-INFINITY, -INFINITY}; Part part; };
+        std::map<int, Piece> pieces;
+        for (size_t i = 0; i < root.size(); ++i) {
+            auto& piece = pieces[find(int(i))];
+            const float uv[] = {half_to_float(vertex(i).u2), half_to_float(vertex(i).v2)};
+            for (int k = 0; k < 2; ++k) piece.low[k] = std::min(piece.low[k], uv[k]), piece.high[k] = std::max(piece.high[k], uv[k]);
+        }
+        for (float share = 1;; share *= .8f) {
+            if (share < .01f) throw std::runtime_error(name + ": a stain that fits no page");
+            std::vector<Part*> order;
+            int widest = 0;
+            for (auto& [id, piece] : pieces) {
+                for (int k = 0; k < 2; ++k) {
+                    const float light = std::abs(lm.uv_scale[k]) * size[k], span = std::max(piece.high[k] - piece.low[k], 1e-4f);
+                    const int inner = std::max(2, int(std::ceil(span * std::max(light, stain.density[k]) * share)));
+                    piece.part.texels[k] = inner + 2;  // one texel of border on each side
+                    piece.part.origin[k] = piece.low[k] - span / inner;
+                    piece.part.extent[k] = span / inner * (inner + 2);
+                }
+                widest = std::max(widest, piece.part.texels[0]);
+                order.push_back(&piece.part);
+            }
+            std::stable_sort(order.begin(), order.end(), [](const Part* a, const Part* b) { return a->texels[1] > b->texels[1]; });
+            // Rows of pieces, in the width that takes the fewest texels. The level cook copies one texel more than the shader
+            // reads (scene_chunk_cook.h, Chart::include): an empty one goes round the chart, or the copy takes a neighbour's.
+            const auto pack = [&](int width) {
+                int x = 1, y = 1, row = 0;
+                for (auto* part : order) {
+                    if (x + part->texels[0] > width - 1) y += row, x = 1, row = 0;
+                    part->at[0] = x;
+                    part->at[1] = y;
+                    x += part->texels[0];
+                    row = std::max(row, part->texels[1]);
+                }
+                return y + row + 1;
+            };
+            int best = 0;
+            for (int width = widest + 2; width <= side; width += 4) {
+                const int height = pack(width);
+                if (height <= side && (!best || width * height < best * pack(best))) best = width;
+            }
+            if (!best) continue;
+            chart.h = pack(best);
+            chart.w = best;
+            break;
+        }
+        for (auto& [id, piece] : pieces) {
+            auto& part = piece.part;
+            for (int k = 0; k < 2; ++k) {
+                part.from[k] = (part.origin[k] * lm.uv_scale[k] + lm.uv_bias[k]) * size[k];
+                part.texel[k] = part.extent[k] / part.texels[k] * lm.uv_scale[k] * size[k];
+                const int a = int(std::floor((piece.low[k] * lm.uv_scale[k] + lm.uv_bias[k]) * size[k] - .5f)),
+                          b = int(std::floor((piece.high[k] * lm.uv_scale[k] + lm.uv_bias[k]) * size[k] - .5f));
+                part.low[k] = std::clamp(std::min(a, b), 0, size[k] - 1);
+                part.high[k] = std::clamp(std::max(a, b) + 1, 0, size[k] - 1);
+            }
+            part.colours = stain.paint(part.texels[0], part.texels[1], part.origin, part.extent);
+        }
+        for (size_t i = 0; i < root.size(); ++i) {
+            const auto& part = pieces.at(find(int(i))).part;
+            auto& v = vertex(i);
+            const auto moved = [&](uint16_t uv, int k) {
+                const int side_of_chart = k ? chart.h : chart.w;
+                return off_texel_centre(float_to_half((part.at[k] + (half_to_float(uv) - part.origin[k]) / part.extent[k] * part.texels[k]) / side_of_chart), side_of_chart);
+            };
+            v.u2 = moved(v.u2, 0);
+            v.v2 = moved(v.v2, 1);
+        }
+        for (auto& [id, piece] : pieces) chart.parts.push_back(std::move(piece.part));
+        chart.binding = scene.lightmaps.size();
+        vita::SceneLightmap binding;
+        binding.name = name;
+        binding.flags = 2;
+        binding.uv_scale[0] = float(chart.w) / side;
+        binding.uv_scale[1] = float(chart.h) / side;
+        binding.uv_bias[0] = binding.uv_bias[1] = 0;
+        charts_.push_back(std::move(chart));
+        scene.lightmaps.push_back(binding);
+        return int(charts_.back().binding);
+    }
+
     // E = D * amount. Add the amount to the linear irradiance, so that
     // D * (light + amount) works even in shadow. A billboard shares the
     // mesh's source chart with the frame, which must keep its own light.
     void bind_mesh(vita::SceneData& scene, const MeLightMap& lm, const std::string& name,
-                   size_t first_vertex, size_t first_draw, const std::vector<float>& emission) {
+                   size_t first_vertex, size_t first_draw, const std::vector<float>& emission,
+                   const std::map<int, Stain>& stains = {}) {
         const size_t first = charts_.size();
         for (size_t j = first_draw; j < scene.draws.size(); ++j) {
             auto& draw = scene.draws[j];
             const float amount = emission.at(draw.material_index);
+            if (const auto it = stains.find(draw.material_index); it != stains.end()) {
+                draw.lightmap_index = append_stained(scene, lm, name, draw, amount, it->second);
+                continue;
+            }
             size_t k = first;
-            while (k < charts_.size() && charts_[k].emission != amount) ++k;
+            while (k < charts_.size() && (charts_[k].emission != amount || !charts_[k].parts.empty())) ++k;
             if (k == charts_.size()) {
                 append(scene, lm, name, first_vertex);
                 charts_.back().emission = amount;
             }
             draw.lightmap_index = int(charts_[k].binding);
         }
+    }
+
+    // Of a chart with a stain, which stands beside the usual chart of the mesh. 0 for any other.
+    size_t stained_bytes(size_t binding) const {
+        for (const auto& c : charts_) if (c.binding == binding && !c.parts.empty()) return size_t(c.w) * c.h * 4;
+        return 0;
     }
 
     void bake(vita::SceneData& scene, const std::filesystem::path& dst) {
@@ -259,16 +406,41 @@ public:
             bind.uv_bias[0] += float(left) / side;
             bind.uv_bias[1] += float(top) / side;
             const auto& src = *chart.planes[0];
+            const auto light = [&](int sx, int sy, float rgb[3]) {
+                for (int k = 0; k < 3; ++k) {
+                    uint8_t samples[3];
+                    for (int p = 0; p < 3; ++p)
+                        samples[p] = chart.planes[p]->rgba[(sy * src.w + sx) * 4 + k];
+                    rgb[k] = directional_light(samples, chart.scales, k, false, chart.emission);
+                }
+            };
+            for (const auto& part : chart.parts)
+                for (int y = 0; y < part.texels[1]; ++y) for (int x = 0; x < part.texels[0]; ++x) {
+                    int from[2][2];
+                    float share[2][2];
+                    for (int k = 0; k < 2; ++k) {
+                        const float place = part.from[k] + ((k ? y : x) + .5f) * part.texel[k] - .5f;
+                        const int low = int(std::floor(place));
+                        share[k][1] = place - low;
+                        share[k][0] = 1 - share[k][1];
+                        for (int i = 0; i < 2; ++i) from[k][i] = std::clamp(low + i, part.low[k], part.high[k]);
+                    }
+                    float rgb[3] = {};
+                    for (int j = 0; j < 2; ++j) for (int i = 0; i < 2; ++i) {
+                        float one[3];
+                        light(from[0][i], from[1][j], one);
+                        for (int k = 0; k < 3; ++k) rgb[k] += share[0][i] * share[1][j] * one[k];
+                    }
+                    const auto& colour = part.colours[size_t(y) * part.texels[0] + x];
+                    page.pixels[(top + part.at[1] + y) * side + left + part.at[0] + x] =
+                        encode_rgb9e5(rgb[0] * colour[0], rgb[1] * colour[1], rgb[2] * colour[2]);
+                }
+            if (!chart.parts.empty()) continue;
             for (int y = 0; y < chart.h; ++y) {
                 for (int x = 0; x < chart.w; ++x) {
                     const int sx = chart.axes[0].source(x, src.w), sy = chart.axes[1].source(y, src.h);
                     float rgb[3];
-                    for (int k = 0; k < 3; ++k) {
-                        uint8_t samples[3];
-                        for (int p = 0; p < 3; ++p)
-                            samples[p] = chart.planes[p]->rgba[(sy * src.w + sx) * 4 + k];
-                        rgb[k] = directional_light(samples, chart.scales, k, false, chart.emission);
-                    }
+                    light(sx, sy, rgb);
                     page.pixels[(top + y) * side + left + x] = encode_rgb9e5(rgb[0], rgb[1], rgb[2]);
                 }
             }

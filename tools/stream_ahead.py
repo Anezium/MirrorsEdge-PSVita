@@ -159,7 +159,8 @@ def plan(args):
         if level not in targets and any(level in run[0] for run in runs):
             print("only one route loads " + level, file=sys.stderr)
     targets.sort(key=lambda level: (runs[0][0][level], names[level]))
-    # A level is needed at the first checkpoint after its request whose restore set has it. The visits of
+    # A level is needed at the first checkpoint after its request whose restore set has it, or at its request
+    # if the player waits at that checkpoint behind a shut door (--door). The visits of
     # the game take their time as well: its own and those of the levels after it.
     first = checkpoints[next(cells[1] for cells in rows if cells[0] == "default")]
     start = {}
@@ -169,7 +170,9 @@ def plan(args):
         for level in targets:
             later = [reached[c[1]] for c in rows if c[0] == "checkpoint" and reached.get(c[1], 0) > asked[level] and
                      level in zones[int(c[2])]]
-            need[level] = min(later) if later else asked[level]
+            passed = [(tick, name) for name, tick in reached.items() if name in checkpoints and tick <= asked[level]]
+            shut = bool(passed) and max(passed)[1] in args.door and level in checkpoints[max(passed)[1]]
+            need[level] = min(later) if later and not shut else asked[level]
         reading = building = 1 << 30  # when the next level takes the reader, and the free time
         for level in sorted(targets, key=lambda level: (asked[level], names[level]), reverse=True):
             visits = max(shown.get(other, 0) for other in targets if need[other] == need[level]) - turn.get(level, asked[level])
@@ -177,7 +180,7 @@ def plan(args):
             building = min(building, ready) - build(run, level) * args.spare
             reading = min(reading, building) - reader[level] * args.spare
             start[n, level] = reading
-    print("# Computed by tools/stream_ahead.py for %s." % args.chapter)
+    print("# Computed by tools/stream_ahead.py for %s%s." % (args.chapter, "".join(", door at " + name for name in args.door)))
     for target in targets:
         choices = []
         for level in names:
@@ -216,6 +219,8 @@ def main():
         two.add_argument(name)
     two.add_argument("logs", nargs="+")
     two.add_argument("--spare", type=float, default=1.3, help="how much slower than the figures a level may be")
+    two.add_argument("--door", action="append", default=[], metavar="CHECKPOINT",
+                     help="a checkpoint that comes before a door opens on the levels asked for there")
     two.add_argument("--reserve", type=int, default=150, help="ticks to be ready before the need")
     two.set_defaults(run=plan)
     args = parser.parse_args()

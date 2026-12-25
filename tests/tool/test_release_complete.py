@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import io
+import os
 import re
 import shutil
 import subprocess
@@ -44,7 +45,8 @@ class Complete(unittest.TestCase):
         self.put(self.out / "films/films.tsv", "\n".join("\t".join(r) for r in [("name", "seconds", "sound", "language", "file"), *rows]) + "\n")
         for r in rows:
             self.put(self.out / "films" / r[4], "film")
-        for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/city/TdMainMenu.vsc"):
+        self.put(self.out / "films/loadingsimple.film", "film")
+        for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/A_HUD.upk", "menus/TdMainMenu_Audio0.upk", "menus/audio/audio.vap", "menus/city/TdMainMenu.vsc"):
             self.put(self.out / name, "x")
         self.put(self.game / "Engine/Config/BaseEngine.ini", "[a]")
         self.put(self.out / "game/Engine/Config/BaseEngine.ini", "[a]")
@@ -60,6 +62,10 @@ class Complete(unittest.TestCase):
             self.put(self.out / folder / "shines.vtex", "x")
         self.put(self.out / "sp01b/characters/weapons.list", "weapon-A-1.vsk\t2\n")
         self.put(self.out / "sp01b/characters/weapon-A-1.vsk", "x")
+        self.put(self.src / "src/host/me_view_material.h", "x")
+        self.put(self.out / "sp01b/characters/bodies.list", "a.b\t-\tbody-a-b.vsk\t2\tweapon-S-1.vsk\na.c\t-\tbody-a-c.vsk\t0\t-\n")
+        for name in ("body-a-b.vsk", "body-a-c.vsk", "weapon-S-1.vsk"):
+            self.put(self.out / "sp01b/characters" / name, "x")
 
     def put(self, path, text):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -76,9 +82,10 @@ class Complete(unittest.TestCase):
         self.assertIn("RED     films: scene_01 has no voices in DEU", said.getvalue())
 
     def test_each_thing_that_goes_is_named(self):
-        for path in ("films", "films/films.tsv", "films/scene_02_INT.mp4", "films/startupmovie_-.mp4", "menus.meup", "languages.txt", "menus",
+        for path in ("films", "films/films.tsv", "films/scene_02_INT.mp4", "films/startupmovie_-.mp4", "films/loadingsimple.film", "menus.meup", "languages.txt", "menus",
                      "menus/city", "game", "game/Engine/Config/BaseEngine.ini", "game/TdGame/Config", "game/TdGame/Localization/FRA", "sp01_z0/audio/FRA", "sp01_z2/audio/INT/audio.vst", "audio/FRA/audio.vap", "sp01b/characters/crowd.list",
                      "sp01b/characters/weapons.list", "sp01b/characters/weapon-A-1.vsk",
+                     "sp01b/characters/bodies.list", "sp01b/characters/body-a-c.vsk", "sp01b/characters/weapon-S-1.vsk",
                      "sp01_z0/scene/characters/crowd.list", "sp01_z0/scene/characters/crowd-man.vsk", "sp00/characters/marks.tsv",
                      "sp01b/characters/marks.vtex", "sp01_z0/scene/characters/shines.vtex"):
             with self.subTest(path):
@@ -153,8 +160,10 @@ class Recipe(unittest.TestCase):
 
     def test_every_sound_bank_is_cooked_for_every_language_with_its_packages(self):
         banks = [line for line in (self.shared + self.cook).split("\n") if "/me_cook_audio" in line]
-        self.assertEqual(len(banks), 3)  # a chapter with streamed levels, the tutorial, the two of the Edge
-        for line in banks:
+        menus = [line for line in banks if " --menus " in line]  # songs and buttons, the same in every language
+        self.assertEqual(len(menus), 1)
+        self.assertEqual(len(banks), 4)  # a chapter with streamed levels, the tutorial, the two of the Edge, the menus
+        for line in [b for b in banks if b not in menus]:
             self.assertRegex(line, r'--loc "\$[ST]/[\w-]+"')
             self.assertRegex(line, r"--lang \$[l4]")
         for cook, call in ((self.cook, 'streamed_bank sp01b "$C" $O/sp01b/audio $l'), (self.read("chapter-cook.sh"), 'streamed_bank $ID "$X" $F/audio $l')):
@@ -198,6 +207,29 @@ echo went on"""
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertEqual(done.stdout.splitlines(), ["failed: b.log", "me_cook_audio: graph_missing=393", "failed: unwritten.log"])
 
+    def test_the_films_of_the_screens_are_all_there_before_the_first_zone(self):
+        shared = (RECIPE / "streamed.sh").read_text(encoding="utf-8")
+        for name, zones in (("cook.sh", "streamed_zones "), ("chapter-cook.sh", "streamed_zones ")):
+            cook = self.read(name)
+            self.assertLess(cook.index("screen_films "), cook.index(zones), name)
+        part = shared[shared.index("screen_films() {"):shared.index("zone_dir() {")]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for made in ("src/tools", "data/screens", "stage"):
+                (root / made).mkdir(parents=True)
+            (root / "data/screens/old.frames").write_text("x")
+            # The tool makes the film that is not there with the program that it gets, and stops when that fails.
+            (root / "src/tools/me_screen_frames.py").write_text(
+                "import pathlib, subprocess, sys\nout = pathlib.Path(sys.argv[1])\n"
+                "for p in sys.argv[2:sys.argv.index('--ffmpeg')]:\n"
+                "    if not (out / (p + '.frames')).is_file():\n        subprocess.run([sys.argv[-1]], check=True)\n        (out / (p + '.frames')).write_text(p)\n")
+            run = 'set -euo pipefail\nSRC=$PWD/src D=$PWD/data S=$PWD/stage; cd stage\n' + part + 'screen_films old $FILM; ls $SCREENS'
+            for film, tool, code, said in (("", "false", 0, ["screens-ok", "old.frames"]), ("new", "true", 0, ["screens-ok", "new.frames", "old.frames"]), ("new", "false", 1, None)):
+                done = subprocess.run(["bash", "-c", run], cwd=folder, capture_output=True, text=True, env={**os.environ, "FILM": film, "FFMPEG": tool})
+                self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+                if said:
+                    self.assertEqual(done.stdout.split(), said)
+
 
 class Chapter(unittest.TestCase):
     """A package of one chapter: each zone and live set of its table came with its levels, sounds and draw distances."""
@@ -205,7 +237,13 @@ class Chapter(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.out = Path(folder.name)
-        self.put("chapter.tsv", "chapter\tSP02\tDrains\tDrain_p\t2\nlevel\tDrain_A\t0\t1\nlevel\tDrain_B\nlevel\tDrain_C\t1\nlive\t0\tDrain_A\tDrain_B\n")
+        table = ("chapter\tSP02\tDrains\tDrain_p\t2\nlevel\tDrain_A\t0\t1\nlevel\tDrain_B\nlevel\tDrain_C\t1\nlive\t0\tDrain_A\tDrain_B\n"
+                 "asset\tFX_Rain\nvolumes\tDrain_A\n")
+        self.table = self.put("chapter.tsv", table)
+        self.survey = self.out / "survey.tsv"
+        self.survey.write_text(table, encoding="utf-8")
+        for name in ("E0/plain/FX_Rain.upk", "E1/plain/FX_Rain.upk", "E0/plain/TdGame.upk", "E0/collision/Drain_A.volumes.alc"):
+            self.put(name, name)
         for zone, levels, packages in (("E0", "Drain_p Drain_A", "Drain_p Drain_A"), ("E1", "Drain_p Drain_A Drain_C", "Drain_C"), ("L0", "Drain_p Drain_A Drain_B", "Drain_B")):
             self.put(zone + "/zone.levels", levels.replace(" ", "\n") + "\n")
             for name in packages.split():
@@ -213,9 +251,13 @@ class Chapter(unittest.TestCase):
         scenes = [self.put(f"E{i}/scene/Drain_p.vsc", f"scene {i}") for i in (0, 1)]
         named = b"".join(hashlib.sha256(p.read_bytes()).digest() for p in scenes)
         (self.out / "sp02/levels.reach").write_bytes(b"VDR1" + (2).to_bytes(4, "little") + bytes(4) + named)
-        for name in ("levels.vlp", "E0/stream-ahead.txt", "E0/stream-units.txt", "characters/cast.list", "characters/celeste.vsk",
-                     "audio/FRA/audio.vap", "audio/FRA/audio.vst"):
+        for name in ("levels.vlp", "E0/stream-ahead.txt", "E0/stream-units.txt", "characters/cast.list", "characters/celeste.vsk", "characters/body-a.vsk",
+                     "audio/FRA/audio.vap", "audio/FRA/audio.vst", "characters/marks.vtex", "characters/weapon-A-1.vsk"):
             self.put(name, name)
+        self.put("characters/marks.tsv", "sheet\t8\t1\nFx.Metal\t0\n")
+        self.put("characters/weapons.list", "weapon-A-1.vsk\t2\n")
+        self.put("characters/crowd.list", "")
+        self.put("characters/bodies.list", "ch.sk\t-\tbody-a.vsk\t2\t-\n")
 
     def put(self, name, text):
         path = self.out / "sp02" / name
@@ -226,7 +268,7 @@ class Chapter(unittest.TestCase):
     def missing(self):
         shown = io.StringIO()
         with contextlib.redirect_stdout(shown):
-            code = complete.main(["complete.py", "--chapter", "sp02", str(self.out), "FRA"])
+            code = complete.main(["complete.py", "--chapter", "sp02", "--survey", str(self.survey), str(self.out), "FRA"])
         found = [line.split(None, 1)[1] for line in shown.getvalue().splitlines() if line.startswith("RED")]
         self.assertEqual(code, 1 if found else 0)
         return found
@@ -239,6 +281,19 @@ class Chapter(unittest.TestCase):
         self.assertEqual(self.missing(), ["zones: no package of Drain_B, asked by L0"])
         (self.out / "sp02/L0/zone.levels").unlink()
         self.assertEqual(self.missing(), ["zones: L0/zone.levels is not there"])
+
+    def test_the_table_names_the_volumes_and_the_loose_packages(self):
+        whole = self.table.read_text(encoding="utf-8")
+        # What me_chapter_table.py alone writes: no row of the two.
+        self.table.write_text(whole.partition("asset")[0], encoding="utf-8")
+        self.assertEqual(self.missing(), ['table: chapter.tsv has no row "volumes" for Drain_A', 'table: chapter.tsv has no row "asset" for FX_Rain'])
+        self.table.write_text(whole + "volumes\tDrain_C\nasset\tFX_Snow\n", encoding="utf-8")
+        self.assertEqual(self.missing(), ["table: chapter.tsv names Drain_C, no movement volumes of it", "table: chapter.tsv names FX_Snow, no package of it"])
+        self.table.write_text(whole, encoding="utf-8")
+        self.survey.write_text(whole + "asset\tFX_Fog\n", encoding="utf-8")  # the survey asked for it, and no zone got it
+        self.assertEqual(self.missing(), ['table: chapter.tsv has no row "asset" for FX_Fog'])
+        self.survey.unlink()
+        self.assertEqual(self.missing(), ["table: the survey of the chapter is not there"])
 
     def test_a_placed_body_larger_than_its_row_is_named(self):
         def body(name, vertices):
@@ -262,6 +317,23 @@ class Chapter(unittest.TestCase):
             path.unlink()
             self.assertEqual(self.missing(), [said])
             path.write_bytes(kept)
+
+    def test_the_marks_the_weapons_the_pedestrians_and_the_screens_are_asked_for(self):
+        for name, said in (("characters/marks.tsv", "marks: sp02/characters/marks.tsv names no picture"),
+                           ("characters/marks.vtex", "marks: sp02/characters/marks.vtex is not there"),
+                           ("characters/weapons.list", "weapons: sp02/characters/weapons.list is not there"),
+                           ("characters/weapon-A-1.vsk", "weapons: weapon-A-1.vsk is not there"),
+                           ("characters/crowd.list", "crowd: sp02/characters/crowd.list names no body")):
+            path = self.out / "sp02" / name
+            kept = path.read_bytes()
+            path.unlink()
+            self.assertEqual(self.missing(), [said])
+            path.write_bytes(kept)
+        self.put("characters/crowd.list", "mesh\tPeds.Man\tcrowd-man.vsk\n")
+        self.assertEqual(self.missing(), ["crowd: sp02/characters/crowd-man.vsk is not there"])
+        self.put("characters/crowd.list", "")
+        self.put("E1/scene/materials.tsv", "Tv\t0\ta.vtex\tgraph BC1 film=12ab\n")
+        self.assertEqual(self.missing(), ["screens: sp02/E1 Tv: 12ab.film is not there"])
 
 
 if __name__ == "__main__":

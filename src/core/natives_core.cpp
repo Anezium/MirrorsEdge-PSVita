@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 #include "detmath.h"
 #include "pc_placement.h"
@@ -1039,6 +1040,8 @@ uint32_t core_natives_random_draw() {
     g_rng = g_rng * 1664525u + 1013904223u;
     return g_rng;
 }
+
+uint32_t core_natives_swap_random(uint32_t state) { return std::exchange(g_rng, state); }
 
 uint32_t core_natives_crt_rand() {
     g_crt_rng = g_crt_rng * 214013u + 2531011u;

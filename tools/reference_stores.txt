@@ -37,14 +37,14 @@ kismet.cpp | 1 | lent | if (out) std::memcpy(out, &vars[next++], sizeof(Object*)
 kismet.cpp | 1 | caller | prop_copy(dst_prop, dst, src);
 kismet.cpp | 1 | call | std::memcpy(p + arg->offset, &point, sizeof point);
 kismet.cpp | 1 | call | std::memcpy(p + pr->offset, &dup, sizeof dup);
+kismet.cpp | 1 | same | std::memcpy(data + size_t(a) * stride, &points[size_t(b)], sizeof(Object*));
+kismet.cpp | 1 | same | std::memcpy(data + size_t(b) * stride, &points[size_t(a)], sizeof(Object*));
 kismet.cpp | 5 | call | std::memcpy(parms + action->offset, &op, sizeof op);
 kismet.cpp | 1 | call | std::memcpy(parms + p->offset, &mesh, sizeof mesh);
 kismet.cpp | 2 | call | std::memcpy(parms + p->offset, &op, sizeof op);
 kismet.cpp | 1 | call | std::memcpy(parms + p->offset, &pawn, sizeof pawn);
 kismet.cpp | 1 | call | std::memcpy(parms + p->offset, &tmpl, sizeof tmpl);
 kismet.cpp | 1 | lent | std::memcpy(static_cast<uint8_t*>(arr->data) + (first + i) * size_t(es),
-kismet.cpp | 1 | same | std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(arr->num - 1 - i) * size_t(es),
-kismet.cpp | 1 | same | std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), &b, sizeof b);
 kismet.cpp | 1 | null | while (list->num > live) agents[--list->num] = nullptr;
 linker.cpp | 1 | load | prop_copy(p, o->props + p->offset, base->props + p->offset);
 linker.cpp | 1 | load | struct_copy(o->cls, o->props, base->props);  // by the plan of the class
