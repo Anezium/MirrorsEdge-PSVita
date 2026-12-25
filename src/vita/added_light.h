@@ -81,6 +81,7 @@ struct HeightFogTerms {
     float slope[3]{}, depth[3]{};  // slope: how much the ray of a pixel rises for one unit along the view
     float ends[MeHeightFog::most][4]{}, light[MeHeightFog::most][4]{};  // top, low, half of the scale, start in the units of 1 / depth; light, reach
     int count = 0;
+    static constexpr float dark = 2.1f;
 
     HeightFogTerms() = default;
     // `gain`: from linear light to the stored scene. A layer too thin to change a step of the picture is left out.
@@ -131,7 +132,9 @@ struct HeightFogTerms {
             for (int k = 0; k < 3; ++k) sum[k] = sum[k] * left + light[i][k] * (1 - left);
         }
         for (int k = 0; k < 3; ++k) out[k] = std::min(1.f, std::sqrt(sum[k] + before[k] * before[k]));
-        out[3] = std::max(1.f / 255, root);  // never 0: a picture without fog may be all 0
+        // The scene is stored near a root of its light, but its darkest part is a straight line: a wall of which a tenth is
+        // left has less than a root of its number. 2.1 is right for a middle grey, and changes nothing above .23.
+        out[3] = std::max(1.f / 255, std::min(root, dark * root * root));  // never 0: a picture without fog may be all 0
     }
 };
 
