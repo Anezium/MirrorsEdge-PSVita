@@ -77,12 +77,12 @@ TEST(me_mirror_picture_shows_what_the_material_makes_of_the_light) {
     const float masks[4] = {.1f, .3f, .6f, 1};
     std::vector<float> baked;
     for (float m : masks) for (int k = 0; k < 3; ++k) baked.push_back(material(mean, .5f, m, k));
-    const auto s = me::mirror::see(me::mirror::half_of(sides(), 64), [&](const std::array<float, 4>& light, std::vector<float>& to) {
+    const auto s = me::mirror::see(me::mirror::half_of(sides(), 256), [&](const std::array<float, 4>& light, std::vector<float>& to) {
         to.clear();
         for (float m : masks) for (int k = 0; k < 3; ++k) to.push_back(material(light.data(), (1 - light[3]) * (1 - light[3]), m, k));
     }, baked);
-    CHECK_EQ(int(s.sky.levels), 5);
-    CHECK_EQ(int(s.bytes.size()), (64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4) / 2);
+    CHECK_EQ(int(s.sky.levels), 7);
+    CHECK_EQ(int(s.bytes.size()), (4096 * 16 + 4096 * 4 + 4096 + 1024 + 256 + 64 + 16) / 2);
     CHECK_EQ(int(s.sky.bytes), int(s.bytes.size()));
     CHECK_NEAR(s.left, 0, 1e-2f);  // here every place is the same line of its colour
     const MeCubeImage cube = sides();
@@ -90,7 +90,7 @@ TEST(me_mirror_picture_shows_what_the_material_makes_of_the_light) {
         const float size = std::sqrt(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]), d[3] = {way[0] / size, way[1] / size, way[2] / size};
         const auto c = cube.sample({d[0], d[1], d[2]});
         for (int i = 0; i < 4; ++i) for (int k = 0; k < 3; ++k)
-            CHECK_NEAR(shown(s, d, baked[size_t(i) * 3 + k], k), material(c.data(), (1 - d[2]) * (1 - d[2]), masks[i], k), .06f);
+            CHECK_NEAR(shown(s, d, baked[size_t(i) * 3 + k], k), material(c.data(), (1 - d[2]) * (1 - d[2]), masks[i], k), .03f);
     }
 }
 
@@ -98,7 +98,7 @@ TEST(me_mirror_frame_follows_the_picture_of_the_surface) {
     // A wall that looks along -X. U runs along +Y, V down; then the same with U turned round.
     for (const float turn : {1.f, -1.f}) {
         SceneData s;
-        for (const auto [y, z] : {std::pair{0.f, 0.f}, {100.f, 0.f}, {100.f, 100.f}, {0.f, 100.f}}) {
+        for (const auto& [y, z] : {std::pair{0.f, 0.f}, {100.f, 0.f}, {100.f, 100.f}, {0.f, 100.f}}) {
             SceneVertex v;
             v.y = y, v.z = z;
             v.u = float_to_half(turn * y / 100), v.v = float_to_half(-z / 100);
