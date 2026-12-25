@@ -3767,6 +3767,13 @@ void set_body_volume(World& world, Object* actor, bool pawn, Object* body_volume
 // bLatent controls subsequent PawnUpdate calls, not physical membership.
 template<class Inside>
 Object* pick_pawn_volume(World& w, Object* pawn, Object* fallback, const std::vector<Object*>& candidates, Inside inside_volume) {
+    // PC 00C11CB0: who hangs on a bone, or collides with nothing, is where his base is.
+    auto* base = w.get_object(pawn, "Base");
+    if ((base && w.get_object(pawn, "BaseSkelComponent")) ||
+        !(w.get_bool(pawn, "bCollideWorld") || bool_prop(pawn, CollideActors))) {
+        auto* his = base ? w.get_object(base, "PhysicsVolume") : nullptr;
+        return his ? his : fallback;
+    }
     auto* volume = fallback;
     int32_t priority = -1000000;
     for (auto* candidate : candidates) {
