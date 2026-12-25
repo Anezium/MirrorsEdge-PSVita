@@ -17,6 +17,7 @@
 #include "automation/menu_hint.h"
 #include "core/me_menus.h"
 #include "core/me_save.h"
+#include "core/me_world.h"
 #include "core/particle_source.h"
 #include "core/ui/ui.h"
 #include "vita/me_sp01_vita.h"
@@ -46,9 +47,11 @@ public:
     void enable(amr::vita::Sp01VitaSession& game) {
         if (amr::me_real_menus) game.story().enable_menus(&profile, "", "?AllowCPSaving=TRUE?AllowLevelAchievements=TRUE");
     }
-    // True when the run is over.
-    bool visit(amr::vita::Sp01VitaSession& game, int frame) {
-        auto* menus = game.story().menus();
+    void enable(amr::MeWorld& training) {
+        if (amr::me_real_menus) training.enable_menus(&profile, "", "");
+    }
+    // A step of the menus. The windows that the level opened are closed as a player does it.
+    static void close_windows(amr::MeMenus* menus, int frame) {
         if (menus) menus->step(1.f / 30), menus->give_back(), menus->take_notes();
         amr::HintReader reader;
         for (int i = 0; menus && menus->hint_open(); ++i) {  // the game stands still: no tick of the route
@@ -60,6 +63,11 @@ public:
             menus->step(pad.dt);
             menus->give_back();
         }
+    }
+    // True when the run is over.
+    bool visit(amr::vita::Sp01VitaSession& game, int frame) {
+        auto* menus = game.story().menus();
+        close_windows(menus, frame);
         if (std::find(stops.begin(), stops.end(), frame) == stops.end()) return false;
         heap("play", frame);
         if (menus) {
