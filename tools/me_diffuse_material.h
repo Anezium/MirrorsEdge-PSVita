@@ -596,6 +596,8 @@ struct Compiler {
         // constant alpha. They must never be reduced to white by a baker.
         if (live && type == "DepthBiasedAlpha")
             return p.emit({Op::Fade,pin(e,"Alpha",1),pin(e,"Bias",number(e,"Bias")),0,{number(e,"BiasScale",1)}});
+        // A soft edge where the surface meets another one. Away from there it has its own opacity.
+        if (settings.still && type == "DepthBiasedAlpha") return pin(e,"Alpha",1);
         if (settings.still && type == "Panner") {
             const int at = inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}});
             const float x = number(e,"SpeedX"), y = number(e,"SpeedY");

@@ -1045,7 +1045,10 @@ struct Cook {
         // An additive graph keeps its Panner for the waves. One that is no wave falls back to the still picture too.
         const bool slides = info.blend == MaterialBlend::Additive && std::any_of(prog->second.code.begin(),prog->second.code.end(),
                                                                                 [](const auto& n) { return n.op == graph::Op::Pan; });
-        if ((still || slides) && !still_programs.count(obj)) {
+        // A blended surface with a soft edge against what stands behind it: the program is whole, but no picture holds the edge.
+        const bool soft = !special && obj && info.blend == MaterialBlend::Translucent && prog->second.complete() &&
+                          (graph::streams(prog->second,4) & graph::view_input);
+        if ((still || slides || soft) && !still_programs.count(obj)) {
             // A surface is one stored picture, so one that slides or turns over its mesh (water, foam, a fan) stands where it
             // begins. Without this a waterfall is a grey wall.
             graph::Settings settings;
@@ -1065,6 +1068,10 @@ struct Cook {
                 });
         }
         still = still && (multiplies || still_programs.at(obj).complete());
+        if (soft) {
+            const auto& q = still_programs.at(obj);
+            still = q.complete() && !(graph::streams(q,4) & graph::view_input);
+        }
         const auto& p = still ? still_programs.at(obj) : prog->second;
         const unsigned used = graph::streams(p,mesh ? mesh->num_tex_coords : 2);
         const bool mixed = (used & graph::vertex_input) || (used & (used-1)) != 0;
