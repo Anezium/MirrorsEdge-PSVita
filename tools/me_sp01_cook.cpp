@@ -1333,22 +1333,30 @@ struct Cook {
         }
         scene.materials.push_back(std::move(mat));
         if (compiled) add_looks(states,info,mesh,first,count,shaded,loi);
-        if (compiled && p.mirror) {
+        // The base of a material has a sky for the picture of its mirror when the map stands behind a menu, or black. The two looks
+        // of the mirror need the picture itself.
+        graph::Settings plain;
+        plain.sky = sky;
+        plain.film = [](Object* t) { return screens.find(t) != nullptr; };
+        plain.reflects = reflects;
+        plain.still = still;
+        if (highlights) plain.load = [this](Object* tex) { return source(tex,64); };
+        std::optional<graph::Program> behind_menu;
+        if (compiled && sky_light && !special && obj) {
+            plain.keep_dark = settable->count(obj) != 0;
+            behind_menu = graph::Compiler(obj,plain).compile(info.blend);
+        }
+        const auto& glass = behind_menu ? *behind_menu : p;
+        if (compiled && glass.mirror) {
             // Under the picture the surface has its own colour only: the highlights of the sun would stand over the picture as a
             // grey veil. The surface keeps them for a console that draws no mirrors.
-            graph::Settings plain;
-            plain.sky = sky;
-            plain.film = [](Object* t) { return screens.find(t) != nullptr; };
-            plain.reflects = reflects;
-            plain.still = still;
             plain.keep_dark = settable->count(obj) != 0;
-            if (highlights) plain.load = [this](Object* tex) { return source(tex,64); };
             plain.highlight = false;
             MaterialState under;
             under.program = graph::Compiler(obj,plain).compile(info.blend);
             under.look.mirror = "UNDER";
             if (states.empty() && !under.program.same(p)) add_looks({under},info,mesh,first,count,shaded,loi);
-            add_mirror(info,p,mesh,first,count,!glows_only(obj),size_t(it->second));
+            add_mirror(info,glass,mesh,first,count,!glows_only(obj),size_t(it->second));
         }
         if (compiled && !film_file.empty()) {
             // No draw uses it: it says which film the surface shows.
