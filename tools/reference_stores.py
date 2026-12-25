@@ -39,8 +39,6 @@ REASONS = {
     "struct": "defaults of a struct type; when one names a leaving object, Linker::remember goes back to the full walk",
     "plain": "the copied type holds no object reference",
     "load": "part of a package load or an object creation, which reports the owner as a whole",
-    "debt": "open until g20: td-nodes reports the store. The class of a weapon on the "
-            "ground can leave with its level; the report of Inventory, two lines before, covers it",
 }
 REPORT = re.compile(r"\b(note_reference|note_store|remember_references|store_reference|note_lifetime|lend)\(")
 COMPILER = re.compile(r"(?:^|/)(src/core/[\w.]+):(\d+):\d+: warning: .*object reference store")
