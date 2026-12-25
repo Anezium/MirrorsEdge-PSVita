@@ -1653,6 +1653,8 @@ import cases_masks  # noqa: E402  masks of bones, rotations in a clip
 CASES += cases_masks.CASES
 import cases_movers  # noqa: E402  movers that push a pawn
 CASES += cases_movers.CASES
+import cases_touches  # noqa: E402  the pairs of actors that touch
+CASES += cases_touches.CASES
 import cases_anim  # noqa: E402  the nodes of the animation trees
 CASES += list(cases_anim.CASES)
 import cases_nodes  # noqa: E402  nodes, bone controls, sequence actions, sounds and HUD effects

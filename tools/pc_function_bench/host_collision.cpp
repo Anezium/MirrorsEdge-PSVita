@@ -4,9 +4,22 @@
 namespace amr::me_trace {
 bool ray_of_the_case(World&, Object* source, Vec3 from, Vec3 to, uint32_t flags, SweepHit& hit);
 }
+// The events of the level that hang on an actor. The cases of the touches write them down.
+#include "core/kismet.h"
+#include "core/world.h"
+namespace amr {
+struct LevelOfTheCase {
+    void notify_touch(Object* originator, Object* instigator, bool begin);
+};
+LevelOfTheCase* level_of_the_case();
+}
 #define world_or_mover_ray ray_of_the_case
+#define Kismet LevelOfTheCase
+#define kismet() generation() ? level_of_the_case() : nullptr
 #include "core/actor_collision.cpp"
 #undef world_or_mover_ray
+#undef Kismet
+#undef kismet
 #include "core/me_rigid_body.h"
 #include "host.h"
 
@@ -14,6 +27,55 @@ using namespace amr;
 using pcbench::Bench;
 
 namespace {
+void note_touch(Bench& b, uint32_t what, Object* who) {
+    b.loose("event.trail") = b.loose("event.trail") * 8 + what * 2 + (who == b.object("other"));
+}
+}  // namespace
+namespace amr {
+void LevelOfTheCase::notify_touch(Object* originator, Object*, bool) {
+    if (pcbench::current->has("has_self")) note_touch(*pcbench::current, 2, originator);
+}
+LevelOfTheCase* level_of_the_case() {
+    static LevelOfTheCase level;
+    return &level;
+}
+}  // namespace amr
+namespace {
+pcbench::Maker touches(bool begin) {
+    return [begin](Bench& b) {
+        actor_collision_bind(b.world.linker());
+        auto *self = b.object("self"), *other = b.object("other");
+        const auto count = [&b](Object* actor) {
+            return reinterpret_cast<const ScriptArray*>(actor->props + b.world.prop_of(actor, "Touching")->offset)->num;
+        };
+        b.heard = [&b, self, other](const std::string& name, Object* actor, const Bench::Write&) {
+            if (name == "Touch" || name == "UnTouch") note_touch(b, 1, actor);
+            if (name == "Touch" && b.loose("leaves")) touching_remove(actor, actor == self ? other : self);
+        };
+        return [&b, self, other, count, begin] {
+            b.loose("event.trail") = 0;
+            touching_remove(self, other);
+            touching_remove(other, self);
+            if (b.loose("has_self")) touching_add(self, other);
+            if (b.loose("has_other")) touching_add(other, self);
+            const bool paired = b.loose("has_self") && b.loose("has_other");
+            tracked_volumes(b.world, self).clear();
+            if (is_volume(other)) {
+                if (paired) tracked_volumes(b.world, self)[other] = true;
+                if (begin) volume_begin(b.world, self, other, {});
+                else volume_end(b.world, self, other, true, true);
+            } else if (begin) {
+                touch_begin(b.world, self, other, {}, {});
+            } else {
+                touch_end(b.world, self, other, {}, {});
+            }
+            b.loose("event.has.self") = uint32_t(count(self));
+            b.loose("event.has.other") = uint32_t(count(other));
+        };
+    };
+}
+const pcbench::Register touch_pair("touch_pair", touches(true));
+const pcbench::Register touch_left("touch_left", touches(false));
 const pcbench::Register seen("should_trace", [](Bench& b) {
     auto* pawn = b.object("self");
     auto* wide = b.object("wide");

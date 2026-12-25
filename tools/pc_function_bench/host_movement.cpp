@@ -66,11 +66,17 @@ struct NumberedWorld final : CollisionWorld {
         hit->actor = b.object(guard ? "guard" : "wall");
         return true;
     }
-    bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit* hit, const Vec3* delta, const LineTraceQuery*) override {
+    bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit* hit, const Vec3* delta, const LineTraceQuery* query) override {
         if (delta->x == 0 && delta->y == 0 && delta->z == 0) return false;
         const auto n = ++b.loose("event.moves");
         if (n <= 12) keep(b, "event.move" + std::to_string(n), *delta);
-        return ask(hit, delta->x, delta->y, delta->z);
+        if (!ask(hit, delta->x, delta->y, delta->z)) return false;
+        if (!b.has("inside")) return true;
+        // Only the case "move_actor" asks for what a move does with its contact.
+        hit->start_penetrating = b.loose("inside") != 0;
+        if (!query || !query->accept || query->accept(query->context, hit->actor, nullptr, hit->source)) return true;
+        *hit = {};
+        return false;
     }
     bool line_trace(const Vec3& start, const Vec3& end, const Vec3& extent, SweepHit* hit, const Object*, float, bool, SweepContact, const LineTraceQuery*) override {
         keep(b, "event.look.start", start);
@@ -131,6 +137,26 @@ const pcbench::Register step_up("step_up", among_walls([](Bench& b, TdPhysics& t
     b.number("hit+32") = h.time;
     keep(b, "hit", h.normal, 20);
 }));
+const pcbench::Register move_actor("move_actor", [](Bench& b) {
+    auto run = among_walls([](Bench& b, TdPhysics& td) {
+        for (const auto* key : {"bumps", "Bump"}) b.loose(std::string("event.") + key) = 0;
+        const auto h = td.move(vector(b, "delta"), b.loose("flags"));
+        b.number("hit+32") = h.time;
+        b.loose("event.actor") = !h.actor ? 0 : h.actor == b.object("wall") ? 1 : 2;
+    })(b);
+    // Who hears of the bump, in which order, and the normal of the last one.
+    b.answer = [&b](Object* actor, const char* name, const Bench::Write& write, const Bench::Read&) {
+        if (std::strcmp(name, "Bump")) return;
+        auto* fn = b.world.linker().find_function(actor->cls, names().make(name));
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+        write(fn, parms.data());
+        Vec3 normal;
+        std::memcpy(&normal, parms.data() + fn->find_prop(names().make("HitNormal"))->offset, sizeof normal);
+        keep(b, "event.bump", normal);
+        b.loose("event.bumps") = b.loose("event.bumps") * 4 + (actor == b.object("self") ? 1 : actor == b.object("wall") ? 2 : 3);
+    };
+    return run;
+});
 const pcbench::Register move_smooth("move_smooth", among_walls([](Bench& b, TdPhysics& td) { td.move_smooth(vector(b, "delta")); }));
 // The world of a mover that comes to stand in two pawns. It answers by the number of the pawn.
 struct NumberedPush final : PushSteps {
@@ -293,7 +319,8 @@ bool bench_find_spot(World& w, Object* pawn, Vec3 extent, Vec3& spot) {
     return true;
 }
 bool bench_far_move(World& w, Object* actor, Vec3 to) {
-    if (!pcbench::current->has("spot.found")) return actor_checked_far_move(w, actor, to);
+    if (pcbench::current->has("fits") && !pcbench::current->loose("fits")) return false;
+    if (!pcbench::current->has("spot.found") && !pcbench::current->has("fits")) return actor_checked_far_move(w, actor, to);
     w.set_vec(actor, "Location", to);
     return true;
 }
