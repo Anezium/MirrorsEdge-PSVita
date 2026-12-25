@@ -135,6 +135,7 @@ set(AMR_CORE_SOURCES
   src/core/animtree.cpp
   src/core/me_body.cpp
   src/core/pose_plan.cpp
+  src/core/foot_placement.cpp
   src/core/drawn_poses.cpp
   src/core/natives_anim.cpp
   src/core/audio_data.cpp

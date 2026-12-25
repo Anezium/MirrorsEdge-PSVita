@@ -1520,6 +1520,8 @@ int main() {
         std::fprintf(file, "ME mover_tree_slow=%d\n", amr::mover_tree_slow);
         amr::pose_chain_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_chain_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME pose_chain_slow=%d\n", amr::pose_chain_slow);
+        amr::feet_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/feet_off.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME feet_off=%d\n", amr::feet_off);
         amr::own_meshes = sceIoGetstat(AMR_VITA_DATA_ROOT "/own_meshes.flag", &mode_stat) == 0;
         std::fprintf(file, "ME own_meshes=%d\n", amr::own_meshes);
         amr::anim_whole_keys = sceIoGetstat(AMR_VITA_DATA_ROOT "/whole_keys.flag", &mode_stat) == 0;
