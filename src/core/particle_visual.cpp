@@ -1,3 +1,4 @@
+#include "host_checks.h"
 #include "me_force_field.h"
 #include "particle_cylinder.h"
 #include "particle_kill_box.h"
@@ -17,12 +18,12 @@
 #endif
 
 namespace amr::particles {
-#ifdef __vita__
-bool draw_unseen = false;
-float cover_limit = 0;
-#else
+#if ME_HOST_CHECKS
 bool draw_unseen = std::getenv("ME_PARTICLE_UNSEEN") != nullptr;
 float cover_limit = std::getenv("ME_PARTICLE_COVER_LIMIT") ? float(std::atof(std::getenv("ME_PARTICLE_COVER_LIMIT"))) : 0.f;
+#else
+bool draw_unseen = false;
+float cover_limit = 0;
 #endif
 
 namespace {
