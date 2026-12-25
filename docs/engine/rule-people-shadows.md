@@ -46,7 +46,10 @@ the collision, so no actor changes either way.
 the pressed vertex against a ray worked out by hand (at most .0008 pixels away), the depth tests for surfaces from 3,000
 units below to 40 above, and the outline of 26 meshes (at least .844 of it, with at most 987 triangles).
 
-Not done: a picture beside the PC, a wrong program for each case, and the price on the console.
+Six wrong programs are red in them: the lift the other way, the plane forgotten, the rest counted twice, no end, no root, any
+vertex of a box.
+
+Not done: a picture beside the PC, the state of a route with the flag on and off, and the price on the console.
 
 ## Limits and reuse
 - The shadow lies on one plane. It is not bent up a wall or over stairs, and its edge is hard.
