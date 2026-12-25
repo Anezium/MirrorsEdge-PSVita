@@ -515,8 +515,8 @@ TEST(me_force_field_of_the_impulse_kind_lives_one_tick) {
 // The script of a prop makes the parts for its sound and its dust from the material that GetKActorPhysMaterial answers. The loose
 // door of the office is the one prop of the game that lives with PhysX off and has such a material.
 TEST(me_loose_prop_with_a_material_gets_its_sound_and_dust) {
-    if (!has("Escape_Off_Spt")) return;
-    Loose game("Escape_Off_Spt");
+    if (!has("Escape_Off")) return;
+    Loose game("Escape_Off");
     auto& w = game.w;
     int with = 0, without = 0;
     size_t next = 0;
