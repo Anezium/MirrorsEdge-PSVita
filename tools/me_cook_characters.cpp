@@ -30,6 +30,7 @@
 #include "chapter_argument.h"
 #include "host/bc3_alpha.h"
 #include "host/vsk_write.h"
+#include "me_cast_clip.h"
 #include "me_mark_cook.h"
 #include "vita/alice_file.h"
 #include "vita/me_characters.h"
@@ -1143,8 +1144,8 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
             auto* asset = sets.element(i).object();
             if (!asset) continue;
             if (!load_anim_set(lk, asset, &set, &why)) throw std::runtime_error(asset->path() + ": " + why);
-            for (const auto& clip : set.sequences) {
-                if (!(names().make(clip.name) == name)) continue;
+            if (const auto* found = me_cast_clip(set, name)) {
+                const auto& clip = *found;
                 const auto file = "cast-" + asset_id(clip.object) + ".van";
                 vita::AliceAnim check;
                 if (written.insert(file).second &&
@@ -1154,8 +1155,7 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
                 return file + '\t' + std::to_string(apt::property(node, "Rate").as<float>(PropKind::Float));
             }
         }
-        // Many retail flags name a clip that none of their sets holds. The
-        // PC game leaves them in the bind pose.
+        // The PC game leaves an actor in the bind pose when none of its sets holds the clip.
         cook.report << "  " << actor->path() << ": no sequence " << names().str(name) << " in its sets\n";
         return std::string("\t1");
     };
