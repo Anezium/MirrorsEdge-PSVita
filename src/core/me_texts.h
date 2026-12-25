@@ -16,6 +16,7 @@ enum class MeText : uint8_t {
     WallrunHint,  // %1 the jump, %2 the turn
     Cross, Circle, Square, Triangle, Up, Left, Right, LeftStick, RightStick,
     NoVoices, NoChapter, MainMenu,
+    ArrowUp, ArrowLeft, ArrowRight,  // in a sentence, where "right" alone does not say that it is a button
     Count
 };
 const char* me_text(MeText text, MeHudLanguage language);
