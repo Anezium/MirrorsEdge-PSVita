@@ -14,7 +14,9 @@
 #include "core/me_hud.h"
 #include "core/me_sp01.h"
 #include "core/me_world.h"
+#include "core/me_popup.h"
 #include "core/player.h"
+#include "core/props.h"
 #include "test.h"
 #include "vita/me_sp01_vita.h"
 
@@ -325,4 +327,50 @@ TEST(me_fade_nodes_of_the_story_follow_the_curve) {
     for (int i = 0; i < 3; ++i) story.tick();
     CHECK(!w.get_bool(nodes[1], "bActive"));
     CHECK_EQ(story.tick().amount, 0.f);
+}
+
+// CallPopUp of the scripts gives the message, DrawPopUp says how long and how strong: one second to come, one to go.
+TEST(me_pop_up_the_messages_of_the_scripts_reach_the_hud) {
+    const char *data = story_data(), *stage = flight_stage();
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Story story("SP01b", data, stage);
+    story.at("After_Office");
+    for (int i = 0; i < 60; ++i) story.tick();
+    auto& w = story.w();
+    const auto now = [&] { return story.session.story().hud_telemetry().popup; };
+    const auto wait = [&](float seconds) { for (int i = 0; i < int(std::lround(seconds / kStep)); ++i) story.tick(); };
+    CHECK_EQ(int(now().kind), 0);
+
+    CHECK(w.event(story.pc(), "TriggerPickupFlash"));  // what a new bag calls: five seconds
+    wait(.5f);
+    auto bag = now();
+    std::printf("    bag '%s'\n", bag.text.c_str());
+    CHECK_EQ(int(bag.kind), int(MePopUp::Bag));
+    CHECK(bag.text.find("/3") != std::string::npos && bag.text.find("/30)") != std::string::npos);
+    CHECK_NEAR(bag.alpha, .5f, .05f);
+    wait(2.f);
+    CHECK_EQ(now().alpha, 1.f);
+    wait(2.f);
+    CHECK_NEAR(now().alpha, .5f, .05f);
+    wait(.7f);
+    CHECK_EQ(int(now().kind), 0);
+
+    // A scene: 1.2 seconds after its start the button that skips it, and none once she plays again.
+    const auto cinematic = [&](bool on) {
+        CHECK(w.event_parms(story.pc(), "SetCinematicMode", [&](Function* fn, uint8_t* args) {
+            for (auto* p : fn->own_props)
+                if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Bool) bool_set(p, args + p->offset, on);
+        }));
+    };
+    cinematic(true);
+    wait(1.f);
+    CHECK_EQ(int(now().kind), 0);
+    wait(1.f);
+    const auto skip = now();
+    std::printf("    scene '%s'\n", skip.text.c_str());
+    CHECK_EQ(int(skip.kind), int(MePopUp::Skip));
+    CHECK(!skip.text.empty() && skip.text.find('?') == std::string::npos);
+    cinematic(false);
+    CHECK_EQ(int(now().kind), 0);
+    CHECK_EQ(int(w.get_byte(story.hud(), "PopUpType")), 0);
 }
