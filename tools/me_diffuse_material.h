@@ -1526,7 +1526,7 @@ template<class Load>
 Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh = nullptr,
             unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false,
             bool shaded = true, float least_emission = 0, float light = .5f, std::vector<float>* linear = nullptr,
-            Headroom headroom = Headroom::None, bool exact_emission = false) {
+            Headroom headroom = Headroom::None, bool exact_emission = false, int chart_channel = -1) {
     Result out;
     Program p = source;
     if (!p.complete() || (p.color < 0 && p.alpha < 0)) return out;
@@ -1544,7 +1544,15 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     std::vector<Streams> table;
     int side = limit;  // of a picture in a chart
     std::vector<std::vector<Streams>> sheets;  // the chart of each sheet of a mesh whose sheets lie on each other
-    if (mixed && mesh && mesh->lightmap_channel >= 0 && mesh->lightmap_channel < 4 &&
+    // A second pass on the same vertices can require the chart of the first pass,
+    // even if its own graph only reads one of the source UV channels.
+    if (chart_channel >= 0) {
+        if (!mesh || chart_channel >= channels || chart_channel >= 4) return out;
+        table = chart(*mesh,first,count,chart_channel,limit,limit,vertex ? &colors : nullptr);
+        if (table.empty()) return out;
+        out.uv.channel = chart_channel;
+        mixed = true;
+    } else if (mixed && mesh && mesh->lightmap_channel >= 0 && mesh->lightmap_channel < 4 &&
         unsigned(mesh->lightmap_channel) < mesh->num_tex_coords && limit >= 4 && !(limit&(limit-1))) {
         out.uv.channel = mesh->lightmap_channel;
         table = chart(*mesh,first,count,out.uv.channel,limit,limit,vertex ? &colors : nullptr);

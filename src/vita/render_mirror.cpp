@@ -31,7 +31,9 @@ bool Renderer::create_mirror(LogFn log) {
                                                             SCE_GXM_MULTISAMPLE_NONE, nullptr, prog_tex_lit_v_.gxm, &m.fs);
     log_gxm(rc, "CreateFragmentProgram(tex_mirror)", log);
     if (rc < 0) return false;
-    return create_second(m.picture, mirror_lines > 272 ? 640 : 480, mirror_lines, kMirrorIndices, log);
+    size_t whole = 0;
+    for (const auto& draw : scene_draws_) whole += draw.index_count;
+    return create_second(m.picture, mirror_lines > 272 ? 640 : 480, mirror_lines, mirror_index_capacity(whole), log);
 }
 
 void Renderer::release_mirror() {

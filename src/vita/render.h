@@ -1004,7 +1004,6 @@ private:
     void draw_second(SecondPicture& p, const SecondView& view, GpuScene::Id id, double seconds);
     void second_tint(const SceneMaterial* m, int slot, float tint[4]) const;
     // The mirrors of the level (render_mirror.cpp). Empty when their key is off.
-    static constexpr size_t kMirrorIndices = 192 * 1024;
     struct Mirrors {
         struct Known { me::Mirror mirror; size_t material; };  // the material has what the picture is multiplied by
         std::vector<Known> known;

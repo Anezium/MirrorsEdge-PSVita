@@ -142,6 +142,13 @@ inline SecondView mirrored_view(const Camera& camera, float aspect, unsigned hei
     return v;
 }
 
+// A small fixed scene can have nearly identical LODs. A coarser choice will
+// never recover the triangles dropped by a short buffer in that case.
+// Streamed scenes have no fixed list at allocation time and keep their budget.
+inline constexpr size_t mirror_index_capacity(size_t whole) {
+    return whole > 192 * 1024 && whole <= 288 * 1024 ? whole : 192 * 1024;
+}
+
 // The list of one frame. The indices go straight to memory of the GPU: `room` is what it holds.
 struct SecondList {
     uint16_t* indices = nullptr;

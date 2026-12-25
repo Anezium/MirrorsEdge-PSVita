@@ -728,7 +728,7 @@ struct Cook {
         vita::SceneMaterial mat;
         std::string rule = " mirror-of=" + std::to_string(slot);
         const auto base = baked_uv.find(int(slot));
-        if (part && why.empty() && (base == baked_uv.end() || !lower_added(info,part->factor,mesh,first,count,mat,rule))) why = "mirror-not-baked";
+        if (part && why.empty() && (base == baked_uv.end() || !lower_added(info,part->factor,mesh,first,count,mat,rule,&base->second))) why = "mirror-not-baked";
         if (const auto uv = baked_uv.find(at); why.empty() && mat.texture_index >= 0 &&
             (uv == baked_uv.end() || uv->second.channel != base->second.channel || uv->second.u != base->second.u ||
              uv->second.v != base->second.v)) why = "mirror-repeats-otherwise";  // they share the vertices
@@ -1039,7 +1039,8 @@ struct Cook {
 
     // Any other additive surface that does not depend on the eye: its light is an image.
     bool lower_added(const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh,
-                     unsigned first, unsigned count, vita::SceneMaterial& mat, std::string& rule) {
+                     unsigned first, unsigned count, vita::SceneMaterial& mat, std::string& rule,
+                     const MaterialCoordinates* shared_uv = nullptr) {
         const bool live = graph::streams(p,4) & graph::view_input;
         if (!p.complete() || p.color < 0 || p.emitter || live) {
             ++diagnostics;
@@ -1048,11 +1049,22 @@ struct Cook {
             return false;
         }
         auto load = [&](Object* tex) { return source(tex, max_diffuse); };
-        auto out = graph::bake(p, load, max_diffuse, mesh, first, count);
+        int chart_channel = -1;
+        const auto bake_factor = [&](graph::Vec scale) {
+            return graph::bake(p, load, max_diffuse, mesh, first, count, scale, false, true, 0, .5f,
+                               nullptr, graph::Headroom::None, false, chart_channel);
+        };
+        auto out = bake_factor(graph::scalar(1));
+        if (shared_uv && mesh && out.valid && !out.image.mips.empty() &&
+            shared_uv->u == 1 && shared_uv->v == 1 &&
+            (out.uv.channel != shared_uv->channel || out.uv.u != 1 || out.uv.v != 1)) {
+            chart_channel = shared_uv->channel;
+            out = bake_factor(graph::scalar(1));
+        }
         graph::Vec factor = graph::scalar(1);
         for (int k = 0; k < 3; ++k) factor[k] = out.peak[k];
         // Light may be brighter than one, or very dim. Give each channel the full range of the image.
-        if (out.valid && !out.image.mips.empty()) out = graph::bake(p, load, max_diffuse, mesh, first, count, factor);
+        if (out.valid && !out.image.mips.empty()) out = bake_factor(factor);
         if (!out.valid) {
             ++diagnostics;
             rule += " diagnostic=unrepresentable-UV-or-value";
