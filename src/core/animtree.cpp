@@ -10,6 +10,7 @@
 #include "me_matinee.h"
 #include "me_parkour.h"
 #include "me_ragdoll.h"
+#include "me_rigid_body.h"
 #include "me_world.h"
 #include "npc_notifies.h"
 #include "pose_plan.h"
