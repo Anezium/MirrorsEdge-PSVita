@@ -1019,6 +1019,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                             renderer.set_npc_carry(i, sp01_cast.draw_carry(i));
                             renderer.set_npc_red(i, sp01_cast.draw_red(i));
                             renderer.set_npc_shade(i, sp01_cast.draw_shade(i));
+                            size_t body = 0;
+                            const auto* shadow = sp01_cast.draw_shadow(i, &body);
+                            renderer.set_npc_shadow(i, shadow, body);
                             sp01_npc_vis[i] = 1;
                             ++visible_now;
                         } else {

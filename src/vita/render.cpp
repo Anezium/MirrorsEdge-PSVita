@@ -45,6 +45,10 @@ constexpr int kVertexStride = 24;       // SceneVertex, and the UI vertex copy
 static_assert(offsetof(AliceDrawVertex, nx) == 16 && offsetof(AliceDrawVertex, ny) == 17 &&
               offsetof(AliceDrawVertex, nz) == 18 && sizeof(AliceDrawVertex) == kVertexStride);
 
+// Of the stencil: where a body is, and where a shadow may fall.
+constexpr unsigned kBodyBit = 0x80, kShadowBit = 1;
+constexpr size_t kShadowTriangles = 1000;
+
 // The light of everybody whom no light of the levels reaches: Faith's own arms, and all with rooftop_light.flag.
 // One constant RGB term and one shared first-order direction. Fold the warm sun's mean into the cool sky/roof hemisphere
 // average, and combine the oblique sun with the upward sky gradient.
@@ -2717,6 +2721,11 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
     size_t instance_bytes = 0;
     for (const AliceMesh& mesh : meshes)
         index_bytes += align_up(uint32_t(mesh.indices.size() * sizeof(uint16_t)), 16);
+    std::vector<std::vector<uint16_t>> shadows(people_shadows ? meshes.size() : 0);
+    for (size_t i = 0; i < shadows.size(); ++i) {
+        shadows[i] = shadow_triangles(meshes[i], kShadowTriangles);
+        index_bytes += align_up(uint32_t(shadows[i].size() * sizeof(uint16_t)), 16);
+    }
     for (size_t count : npc_instance_capacity_)
         instance_bytes += align_up(uint32_t(count * sizeof(AliceDrawVertex)), 16);
     if (index_bytes + instance_bytes == 0) return true;
@@ -2809,6 +2818,12 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
         nm.indices = reinterpret_cast<uint16_t*>(cursor);
         std::memcpy(nm.indices, mesh.indices.data(), nm.index_count * sizeof(uint16_t));
         cursor += align_up(uint32_t(nm.index_count * sizeof(uint16_t)), 16);
+        if (m < shadows.size() && !shadows[m].empty()) {
+            nm.shadow = reinterpret_cast<uint16_t*>(cursor);
+            nm.shadow_count = shadows[m].size();
+            std::memcpy(nm.shadow, shadows[m].data(), nm.shadow_count * sizeof(uint16_t));
+            cursor += align_up(uint32_t(nm.shadow_count * sizeof(uint16_t)), 16);
+        }
         nm.sections = mesh.sections;
         nm.materials = mesh.materials;
         nm.material_texture.assign(mesh.materials.size(), -1);
@@ -2871,6 +2886,7 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
     npc_carry_.assign(npc_instance_vertices_.size(), {});
     npc_red_.assign(npc_instance_vertices_.size(), 0.f);
     npc_shades_.assign(npc_instance_vertices_.size(), {});
+    npc_shadows_.assign(npc_instance_vertices_.size(), {});
     npc_lights_ready_.assign(npc_instance_vertices_.size(), 0);
     return true;
 }
@@ -2905,6 +2921,10 @@ void Renderer::set_npc_carry(size_t instance, const Mat4* carry) {
 
 void Renderer::set_npc_red(size_t instance, float amount) {
     if (instance < npc_red_.size()) npc_red_[instance] = amount;
+}
+
+void Renderer::set_npc_shadow(size_t instance, const BodyShadow* shadow, size_t body) {
+    if (instance < npc_shadows_.size()) npc_shadows_[instance] = {body, shadow ? *shadow : BodyShadow{}};
 }
 
 void Renderer::set_npc_shade(size_t instance, const CharacterShade* shade) {
@@ -4005,6 +4025,67 @@ void Renderer::present_me_hud_frame() {
 }
 #endif
 
+// People carry a bit of the stencil, which nothing else uses, so that no shadow falls on them.
+void Renderer::mark_bodies(bool on) {
+    if (!people_shadows) return;
+    sceGxmSetFrontStencilRef(context_, kBodyBit);
+    sceGxmSetFrontStencilFunc(context_, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
+                              on ? SCE_GXM_STENCIL_OP_REPLACE : SCE_GXM_STENCIL_OP_KEEP, 0xff, on ? kBodyBit : 0);
+}
+
+// docs/engine/rule-people-shadows.md. First the pixels whose surface is not below the floor of the body, without a colour.
+// Then those of them whose surface is not above it, each once. A wall in front, the drop behind a roof and the bodies stay as they are.
+void Renderer::draw_body_shadows(const float wvp[16], const Camera& camera) {
+    bool any = false;
+    for (size_t body = 0; body < npc_shadows_.size(); ++body) {
+        if (!npc_shadows_[body].second.on || npc_shadows_[body].first != body) continue;
+        const auto each = [&](float lift) {
+            for (size_t i = 0; i < npc_shadows_.size(); ++i) {
+                const auto& [owner, shadow] = npc_shadows_[i];
+                if (owner != body || !shadow.on || i >= npc_instance_visible_.size() || !npc_instance_visible_[i]) continue;
+                const int mesh = npc_instance_mesh_[i];
+                if (mesh < 0 || !npc_instance_vertices_[i] || !npc_meshes_[size_t(mesh)].shadow) continue;
+                float flat[16], moved[16];
+                if (!press_body(shadow, wvp, {camera.x, camera.y, camera.z}, lift, flat)) continue;
+                const float* view = flat;
+                if (npc_carry_[i].first) {
+                    scene_matrix_multiply(flat, npc_carry_[i].second.m, moved);
+                    view = moved;
+                }
+                sceGxmSetVertexStream(context_, 0, npc_instance_vertices_[i]);
+                set_vertex_matrix(view);
+                sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                           npc_meshes_[size_t(mesh)].shadow, unsigned(npc_meshes_[size_t(mesh)].shadow_count));
+                ++draw_calls_;
+            }
+        };
+        if (!any) {
+            any = true;
+            sceGxmSetVertexProgram(context_, vertex_program_);
+            bind_material_fragment(0, false, 3);
+            sceGxmSetFragmentTexture(context_, texture_unit_, &white_texture_);
+            sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+            sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+            sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+        }
+        const auto& frame = npc_shadows_[body].second.frame;
+        const float tint[4] = {frame[0], frame[1], frame[2], 1.f};
+        set_fragment_tint(tint, false);
+        sceGxmSetFrontStencilRef(context_, kShadowBit);
+        sceGxmSetFrontFragmentProgramEnable(context_, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
+        sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_GREATER_EQUAL);
+        sceGxmSetFrontStencilFunc(context_, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
+                                  SCE_GXM_STENCIL_OP_REPLACE, kBodyBit, kShadowBit);
+        each(-kShadowSlack);
+        sceGxmSetFrontFragmentProgramEnable(context_, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
+        sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
+        sceGxmSetFrontStencilFunc(context_, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_ZERO,
+                                  SCE_GXM_STENCIL_OP_ZERO, kBodyBit | kShadowBit, kShadowBit);
+        each(kShadowSlack);
+    }
+    if (any) mark_bodies(false);
+}
+
 void Renderer::draw_contacts(const ContactFrame& contacts, const float wvp[16]) {
     const bool player = alice_draw_ && character_visible_ && character_vertex_base_ &&
                         character_index_base_ && contacts.slots[0].opacity > 0.f;
@@ -4445,6 +4526,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         }
     }
 
+    if (people_shadows && npc_draw_ && (!hsr_opaque_ || material_pass == 2)) draw_body_shadows(wvp, camera);
+
     // Blended materials, sorted back to front. Additive order does not matter,
     // but translucent/modulate do; sorting all three by centroid distance keeps
     // the cheap path uniform.
@@ -4620,6 +4703,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     // Alice: CPU-skinned vertices in a dynamic 24-byte stream, four material
     // sections, drawn with the lit character program: her probe light comes
     // from the baked irradiance around her skinned bounds (docs/NPC.md).
+    mark_bodies(material_pass < 2);
     if (alice_draw_ && character_visible_ && character_vertex_base_ && character_index_base_) {
         if ((!hsr_opaque_ || material_pass == 0) && char_light_ && !probes_.empty()) update_character_light(character_vertices(), character_vertex_count_);
         // Bind both programs before reserving the per-draw default uniforms.
@@ -4805,6 +4889,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         if (!hsr_opaque_ || material_pass == 2) draw_crowd(wvp, 1);
     }
 
+    mark_bodies(false);
     } // material class passes
 
     if (contact && contact_vertices_) draw_contacts(*contact, wvp);

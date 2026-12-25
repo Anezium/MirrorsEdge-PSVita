@@ -10,6 +10,7 @@
 #pragma once
 #include "core/me_fade.h"
 #include "vita/post_lut.h"
+#include "vita/body_shadow.h"
 #include "vita/contact_shadow.h"
 #ifdef ME_VITA
 #include "vita/added_light.h"
@@ -300,6 +301,8 @@ public:
     void set_npc_red(size_t instance, float amount);
     // Null: the constant light of before.
     void set_npc_shade(size_t instance, const CharacterShade* shade);
+    // The shadow that a row throws on the floor. Rows with the same `body` make one shadow. Null: none.
+    void set_npc_shadow(size_t instance, const BodyShadow* shadow, size_t body = 0);
     // Her arms and her legs. Null: the constant light.
     void set_player_shade(const CharacterShade* arms, const CharacterShade* legs);
     // The people in the street, crowd_render.cpp. Nothing is taken before upload_crowd().
@@ -437,6 +440,8 @@ private:
         uint16_t* indices = nullptr;
         size_t index_count = 0;
         size_t vertex_count = 0;
+        uint16_t* shadow = nullptr;  // fewer triangles over the same vertices, body_shadow.h
+        size_t shadow_count = 0;
         std::vector<AliceSection> sections;
         std::vector<AliceMaterial> materials;
         std::vector<int> material_texture;
@@ -457,6 +462,8 @@ private:
     void prewarm_particle_textures();
     void draw_particles(const particles::VisualFrame& frame, const float wvp[16], bool probe);
     void draw_contacts(const ContactFrame& contacts, const float wvp[16]);
+    void draw_body_shadows(const float wvp[16], const Camera& camera);
+    void mark_bodies(bool on);
     bool build_textures(const SceneData& scene, const std::string& texture_dir, LogFn log);
     // Font atlas, white texel, clear/upscale quads and the UI vertex/index
     // streams (ui_mem_). Called by init(); idempotent.
@@ -1005,6 +1012,7 @@ private:
     std::vector<std::pair<bool, Mat4>> npc_carry_;
     std::vector<float> npc_red_;
     std::vector<std::pair<bool, CharacterShade>> npc_shades_;
+    std::vector<std::pair<size_t, BodyShadow>> npc_shadows_;  // the slot of the body
     std::pair<bool, CharacterShade> arms_shade_, legs_shade_;
     float char_scale_ = 1;  // of the light that the vertex program was given last
     size_t npc_vertex_bytes_ = 0;

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 #include "actor_collision.h"
@@ -11,6 +12,7 @@
 #include "world.h"
 
 namespace amr {
+bool people_shadows = std::getenv("ME_PEOPLE_SHADOWS") != nullptr;
 namespace {
 constexpr float kPi = 3.14159265358979f;
 // 0x00ff11e0: movers, the level, what casts a shadow, and stop at the first hit. People are left out: the PC meets them
@@ -178,6 +180,20 @@ CharacterShade character_shade(LightSphere light, float bounce, const float glow
     return character_shade(light);
 }
 
+ShadowShade shadow_shade(const LightSphere& cast) {
+    ShadowShade out;
+    LightSphere rest;
+    const auto lamp = cast.main_lamp(&rest);
+    if (std::max({lamp.color[0], lamp.color[1], lamp.color[2]}) <= 0) return out;
+    out.any = true;
+    out.towards = lamp.towards;
+    for (int k = 0; k < 3; ++k) {
+        const float even = rest.c[k][0]/.282095f;  // the rest without a direction
+        out.left[k] = std::clamp(even/std::max(even + lamp.color[k], 1e-5f), 0.f, 1.f);
+    }
+    return out;
+}
+
 // Where a class of light components keeps what the game can change.
 struct CharacterLights::Fields {
     const Class* cls;
@@ -241,6 +257,7 @@ void CharacterLights::actor_listed(World& w, Object* actor) {
     l.dynamic = !fixed && l.kind != Kind::Sky;
     if (l.kind == Kind::Sky && !w.get_bool(actor, "bStatic")) l.dynamic = true;
     l.shadows = l.kind != Kind::Sky && w.get_bool(c, "CastShadows") && w.get_bool(c, "CastStaticShadows");
+    l.composite = w.get_bool(c, "bCastCompositeShadow");
     l.changes = l.dynamic || !w.get_bool(actor, "bStatic");
     reach(l);
     const float outer = std::clamp(w.get_float(c, "OuterConeAngle"), 0.f, 89.f);
@@ -305,6 +322,12 @@ CharacterLights::Settings CharacterLights::settings(World& w, Object* mesh) {
     s.hidden = w.get_float(e, "InvisibleUpdateTime");
     s.bounce = w.get_float(e, "BouncedLightingIntensity");
     if (const auto* p = apt::find_property(e->cls, "AmbientGlow")) std::memcpy(s.glow, e->props + p->offset, sizeof s.glow);
+    s.casts = people_shadows && w.get_bool(e, "bCastShadows");
+    if (!s.casts) return s;
+    if (const auto* p = apt::find_property(e->cls, "AmbientShadowColor")) std::memcpy(s.ambient, e->props + p->offset, 12);
+    s.ambient_from = w.get_vec(e, "AmbientShadowSourceDirection");
+    s.light_distance = w.get_float(e, "LightDistance");
+    s.shadow_distance = w.get_float(e, "ShadowDistance");
     return s;
 }
 
@@ -314,7 +337,7 @@ float CharacterLights::bounce(World& w, Object* mesh) {
 }
 
 bool CharacterLights::gather(World& w, const Object* source, const Vec3& at, const Settings& s, bool dynamic,
-                             LightSphere& out, size_t& from_light, int* rays, State* state, std::vector<Part>* parts) {
+                             LightSphere& out, LightSphere* cast, size_t& from_light, int* rays, State* state, std::vector<Part>* parts) {
     const auto& order = dynamic ? riding_ : standing_;
     for (; from_light < order.size(); ++from_light) {
         auto& l = lights_[order[from_light]];
@@ -353,6 +376,7 @@ bool CharacterLights::gather(World& w, const Object* source, const Vec3& at, con
             ++counts.near;
             Fields::read(f.lower_color, f.lower_brightness, props, lower);
             out.sky(color, lower);
+            if (cast && l.composite) cast->sky(color, lower);
         } else {
             if ((color[0]+color[1]+color[2])*gain <= 0) continue;
             if (l.shadows) {
@@ -381,6 +405,7 @@ bool CharacterLights::gather(World& w, const Object* source, const Vec3& at, con
             ++counts.near;
             for (float& x : color) x *= gain;
             out.lamp(from, color);
+            if (cast && l.composite) cast->lamp(from, color);
         }
         if (parts) parts->push_back({&l, from, {color[0], color[1], color[2]}, {lower[0], lower[1], lower[2]}});
     }
@@ -392,7 +417,7 @@ LightSphere CharacterLights::sum(World& w, const Object* source, const Vec3& at,
     if (!ready_) scan(w);
     LightSphere out;
     size_t light = 0;
-    gather(w, source, at, s, dynamic, out, light, nullptr, nullptr, parts);
+    gather(w, source, at, s, dynamic, out, nullptr, light, nullptr, nullptr, parts);
     out.bounce(s.bounce);
     out.glow(s.glow);
     return out;
@@ -401,6 +426,12 @@ LightSphere CharacterLights::sum(World& w, const Object* source, const Vec3& at,
 void CharacterLights::start(World& w, State& s, Object* mesh, const Vec3& at) {
     s.settings = settings(w, mesh);
     s.built = {};
+    s.built_cast = {};
+    if (s.settings.casts) {
+        const Vec3 d = s.settings.ambient_from;
+        const float length = std::sqrt(dot(d, d));
+        if (length > 1e-4f) s.built_cast.lamp({d.x/length, d.y/length, d.z/length}, s.settings.ambient);
+    }
     s.light = 0;
     s.building = true;
     s.from = at;
@@ -411,12 +442,16 @@ void CharacterLights::finish(State& s, double now) {
     s.building = false;
     s.shown.bounce = s.settings.bounce;
     std::copy_n(s.settings.glow, 3, s.shown.glow);
+    s.shown.casts = s.settings.casts;
+    s.shown.light_distance = s.settings.light_distance;
+    s.shown.shadow_distance = s.settings.shadow_distance;
     // 0x00ff5b40: the time to the next sum is spread by a fifth to either side, so that people do not ask together.
     s.draws = s.draws*1664525u + 1013904223u;
     const float spread = .8f + .4f*float(s.draws >> 8)/float(1 << 24);
     s.next_time = now + spread*(s.visible ? s.settings.interval : s.settings.hidden);
     s.next = s.built;
-    if (!s.ready || !s.visible) s.current = s.next;  // nobody sees the step
+    s.next_cast = s.built_cast;
+    if (!s.ready || !s.visible) s.current = s.next, s.cast = s.next_cast;  // nobody sees the step
     s.ready = true;
     s.answers.erase(std::remove_if(s.answers.begin(), s.answers.end(), [&](const Answer& a) { return now - a.when > 2*kStanding; }),
                     s.answers.end());
@@ -441,7 +476,7 @@ void CharacterLights::tick(World& w, double now) {
     for (auto& s : states_) if (s.building) due.push_back(&s);
     std::sort(due.begin(), due.end(), [](const State* a, const State* b) { return a->next_time < b->next_time; });
     for (State* s : due) {
-        if (!gather(w, s->key, s->from, s->settings, false, s->built, s->light, &rays, s, nullptr)) break;
+        if (!gather(w, s->key, s->from, s->settings, false, s->built, s->settings.casts ? &s->built_cast : nullptr, s->light, &rays, s, nullptr)) break;
         finish(*s, now);
     }
     riding_rays_ = kRays;
@@ -466,17 +501,20 @@ const CharacterLights::Lit& CharacterLights::sample(World& w, const Object* key,
     if (!s.ready) {
         // In the picture before the first sum is done: now, whatever it costs.
         ++counts.late;
-        gather(w, key, s.from, s.settings, false, s.built, s.light, nullptr, &s, nullptr);
+        gather(w, key, s.from, s.settings, false, s.built, s.settings.casts ? &s.built_cast : nullptr, s.light, nullptr, &s, nullptr);
         finish(s, now);
     } else {
         // 0x00ff29d0: in a straight line, so that it arrives when the next sum is due.
         const double left = std::max(s.next_time - s.before, 1e-5);
-        s.current.towards(s.next, float(std::clamp((now - s.before)/left, 0., 1.)));
+        const float alpha = float(std::clamp((now - s.before)/left, 0., 1.));
+        s.current.towards(s.next, alpha);
+        if (s.shown.casts) s.cast.towards(s.next_cast, alpha);
     }
     s.before = now;
     s.shown.direct = s.current;
+    if (s.shown.casts) s.shown.cast = s.cast;
     size_t light = 0;
-    gather(w, key, at, s.settings, true, s.shown.direct, light, &riding_rays_, &s, nullptr);
+    gather(w, key, at, s.settings, true, s.shown.direct, s.shown.casts ? &s.shown.cast : nullptr, light, &riding_rays_, &s, nullptr);
     return s.shown;
 }
 

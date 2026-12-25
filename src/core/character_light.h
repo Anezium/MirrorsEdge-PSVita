@@ -42,6 +42,17 @@ struct CharacterShade {
 CharacterShade character_shade(const LightSphere& light);
 CharacterShade character_shade(LightSphere light, float bounce, const float glow[3]);
 
+// What is left of the light of the ground in the shadow of a body, and where the shadow comes from. 0x00ff3e50
+struct ShadowShade {
+    bool any = false;
+    Vec3 towards{0, 0, 1};
+    float left[3]{1, 1, 1};
+};
+ShadowShade shadow_shade(const LightSphere& cast);
+
+// Shadows under people, people_shadows.flag on the console, ME_PEOPLE_SHADOWS on the host. Off: nothing is summed for them.
+extern bool people_shadows;
+
 class CharacterLights {
 public:
     struct Light {
@@ -49,6 +60,7 @@ public:
         bool dynamic = false;  // rides or was made in the game: read again in every tick
         bool changes = false;  // not bStatic: a scene may fade it or change its radius while it stands
         bool shadows = false;
+        bool composite = false;  // bCastCompositeShadow: takes part in the one shadow of a body
         Object* actor = nullptr;
         Object* component = nullptr;
         uint32_t read = 0;  // the tick that read its place and radius
@@ -61,6 +73,11 @@ public:
         uint32_t channels = 0;
         bool environment = false;  // a mesh without one meets the lamps by their own channels
         float interval = .3f, hidden = 4.f, bounce = 0, glow[3]{};
+        bool casts = false;
+        // The lamp that makes a shadow where no other does, and the distances of the light and of the end, in radii.
+        float ambient[3]{.15f, .15f, .15f};
+        Vec3 ambient_from{0, 0, 1};
+        float light_distance = 1.5f, shadow_distance = 1;
     };
     // One light of the last sum, for reports of the host.
     struct Part { const Light* light; Vec3 towards; float color[3], lower[3]; };
@@ -71,7 +88,11 @@ public:
     void reset();
 
     // What sample() gives: the light before the bounce, which is a setting of each mesh of the actor, and before the glow.
-    struct Lit { LightSphere direct; float bounce = 0, glow[3]{}; };
+    struct Lit {
+        LightSphere direct, cast;  // cast: of the lamps that make the shadow
+        float bounce = 0, glow[3]{}, light_distance = 0, shadow_distance = 0;
+        bool casts = false;
+    };
     // Once a tick, before sample(): a few rays for the sums that are due.
     void tick(World& w, double now);
     // The light at `at` of the actor `key` now. Once a tick for everybody in the picture. Somebody outside of it who is
@@ -98,6 +119,7 @@ private:
         Vec3 from{};
         Lit shown;
         LightSphere current, next, built;  // built: the sum that is being made, up to `light`
+        LightSphere cast, next_cast, built_cast;  // the same of the lamps that make the shadow
         size_t light = 0;
         double next_time = 0, before = 0;
         uint32_t draws = 0;
@@ -114,7 +136,7 @@ private:
     void finish(State& state, double now);
     // From `light` on. False when the rays are used up: go on in the next tick.
     bool gather(World& w, const Object* source, const Vec3& at, const Settings& settings, bool dynamic, LightSphere& out,
-                size_t& light, int* rays, State* state, std::vector<Part>* parts);
+                LightSphere* cast, size_t& light, int* rays, State* state, std::vector<Part>* parts);
     std::vector<State*> due_;
     int riding_rays_ = 0;
     uint32_t ticks_ = 0;
