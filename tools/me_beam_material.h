@@ -187,6 +187,58 @@ inline TextureData pack_layers(const ads::Plane& a, int channel_a, const ads::Pl
     return t;
 }
 
+// A mesh of a beam, and the part of it that is behind a wall.
+struct Piece {
+    std::vector<V3> at;
+    std::vector<Corner> corner;
+    std::vector<uint16_t> index;
+};
+inline Piece piece_behind(const Piece& mesh, const V3& wall, const V3& towards) {
+    Piece out;
+    std::map<uint16_t,uint16_t> whole;                         // corner of the mesh to corner of the piece
+    std::map<std::pair<uint16_t,uint16_t>,uint16_t> cut;       // the same for an edge that the wall cuts
+    const auto depth = [&](uint16_t i) {
+        const auto& p = mesh.at.at(i);
+        return dot(towards,{wall[0]-p[0],wall[1]-p[1],wall[2]-p[2]});
+    };
+    const auto keep = [&](uint16_t i) {
+        const auto [it,fresh] = whole.emplace(i,uint16_t(out.at.size()));
+        if (fresh) { out.at.push_back(mesh.at[i]); out.corner.push_back(mesh.corner.at(i)); }
+        return it->second;
+    };
+    const auto on_wall = [&](uint16_t a, uint16_t b) {
+        if (b < a) std::swap(a,b);
+        const auto [it,fresh] = cut.emplace(std::pair(a,b),uint16_t(out.at.size()));
+        if (fresh) {
+            const float t = depth(a)/(depth(a)-depth(b));
+            const auto mix = [&](float x, float y) { return x+t*(y-x); };
+            V3 p;
+            Corner c;
+            const auto &u = mesh.corner.at(a), &v = mesh.corner.at(b);
+            c.u = mix(u.u,v.u); c.v = mix(u.v,v.v);
+            for (int k=0;k<3;++k) {
+                p[k] = mix(mesh.at[a][k],mesh.at[b][k]);
+                c.normal[k] = mix(u.normal[k],v.normal[k]);
+                c.tangent[k] = mix(u.tangent[k],v.tangent[k]);
+            }
+            out.at.push_back(p);
+            out.corner.push_back(c);
+        }
+        return it->second;
+    };
+    for (size_t j=0;j+2<mesh.index.size();j+=3) {
+        std::vector<uint16_t> shape;
+        for (int k=0;k<3;++k) {
+            const uint16_t a = mesh.index[j+k], b = mesh.index[j+(k+1)%3];
+            const bool in = depth(a) > 0, next = depth(b) > 0;
+            if (in) shape.push_back(keep(a));
+            if (in != next) shape.push_back(on_wall(a,b));
+        }
+        for (size_t k=2;k<shape.size();++k) for (auto i : {shape[0],shape[k-1],shape[k]}) out.index.push_back(i);
+    }
+    return out;
+}
+
 // Free room along the three axes, up to the largest byte. Only the front of a
 // surface counts: the top of a cone often starts inside its lamp or above the ceiling.
 class Rooms {
@@ -226,7 +278,8 @@ public:
     }
     // Where a beam enters the room that it lights: the first point on its way with only fronts around it.
     // The lamp end is often inside the lamp or above the ceiling, and the middle can be behind the lit wall.
-    V3 entry(const V3& lamp, const V3& end) const {
+    V3 entry(const V3& lamp, const V3& end) const { return opening(lamp,end).value_or(lamp); }
+    std::optional<V3> opening(const V3& lamp, const V3& end) const {
         constexpr int steps = 64;
         for (int i=0;i<=steps;++i) {
             V3 at;
@@ -242,7 +295,7 @@ public:
             });
             if (std::all_of(open.begin(),open.end(),[](bool o) { return o; })) return at;
         }
-        return lamp;
+        return std::nullopt;
     }
     // The room of a corner as it is seen from a point inside the beam. The rim of a cone often goes
     // through a wall. What such a corner needs is not the room next door, but how far it is behind
@@ -272,6 +325,31 @@ public:
         float nearest;
         V3 front;
         return meet(inside,end,nearest,front) ? nearest : 1.f;
+    }
+    // Where a beam comes out behind the first wall on its way: the plane of that wall, towards the lamp, and a point of the
+    // beam in the room behind. Nothing when the rest is shorter than `least`, or when there is no room.
+    struct Behind { V3 wall, towards, inside; };
+    std::optional<Behind> behind(const V3& inside, const V3& end, float least = 30) const {
+        float part;
+        Behind out;
+        if (!meet(inside,end,part,out.towards)) return std::nullopt;
+        const V3 way{end[0]-inside[0],end[1]-inside[1],end[2]-inside[2]};
+        const float length = std::sqrt(dot(way,way));
+        if (!((1-part)*length > least)) return std::nullopt;
+        const float past = part+.6f/length;  // a surface closer than half a unit does not count as open
+        V3 from;
+        for (int k=0;k<3;++k) { out.wall[k] = inside[k]+part*way[k]; from[k] = inside[k]+past*way[k]; }
+        const auto found = opening(from,end);
+        if (!found) return std::nullopt;
+        out.inside = *found;
+        const V3 rest{end[0]-out.inside[0],end[1]-out.inside[1],end[2]-out.inside[2]};
+        if (!(std::sqrt(dot(rest,rest)) > least)) return std::nullopt;
+        return out;
+    }
+    bool sees(const V3& inside, const V3& at) const {
+        float part;
+        V3 front;
+        return !meet(inside,at,part,front);
     }
     size_t walls() const { return walls_.size(); }
 

@@ -332,6 +332,7 @@ struct Cook {
     std::map<Object*, bool> emitters;
     std::set<int> glowing_slots;
     std::map<Object*, graph::Program> programs, still_programs;
+    inline static bool beams_behind = true;  // --no-beams-behind: a beam ends on the first wall
     inline static bool highlights = true;  // --no-highlights: the images without SpecularColor, for a comparison
     std::optional<SettableScalars> settable;
     std::optional<SettableColours> colours;
@@ -393,6 +394,7 @@ struct Cook {
     std::set<size_t> moving_draws;
     std::vector<Vec3>* emitted_normals = nullptr;
     std::vector<size_t> beam_draws;
+    std::map<size_t, std::string> beam_reach;  // the row of reach.tsv of a beam, without its draw
     // Cloth that only PhysX shows, and what stands there without PhysX. See me_strip_door.h.
     struct Hanging {
         Object *component, *material;
@@ -1345,8 +1347,10 @@ struct Cook {
         for (auto it = objects.begin(); it != objects.end(); ++it) {
             if (std::find(objects.begin(), it, *it) != it) continue;
             const auto& r = reaches.at(*it);
-            reach_rows << scene.draws.size() - 1 << '\t' << r.centre[0] << '\t' << r.centre[1] << '\t' << r.centre[2]
-                       << '\t' << r.distance << '\n';
+            std::ostringstream row;
+            row << '\t' << r.centre[0] << '\t' << r.centre[1] << '\t' << r.centre[2] << '\t' << r.distance << '\n';
+            reach_rows << scene.draws.size() - 1 << row.str();
+            if (!beam_draws.empty() && beam_draws.back() == scene.draws.size() - 1) beam_reach[beam_draws.back()] = row.str();
         }
     }
 
@@ -1938,10 +1942,10 @@ struct Cook {
                 }
             }
             // A beam has no soft end at a wall: say how many meet one before their far end, and the most that is lost.
-            size_t cut = 0;
+            size_t cut = 0, behind = 0, beside = 0;
             float kept = 1;
             for (const auto i : draws) {
-                const auto& d = scene.draws[i];
+                const auto d = scene.draws[i];  // a copy: the rest of a beam adds a draw
                 const auto packed_end = [&](size_t v) { return reinterpret_cast<uint8_t*>(&scene.vertices[d.first_vertex + v]) + 12; };
                 // v runs from the lamp to the far end.
                 beam::V3 ends[2]{}, middle{};
@@ -1972,10 +1976,58 @@ struct Cook {
                     std::copy_n(packed.begin() + 2, 2, bytes + 2);
                     std::copy_n(packed.begin() + 8, 4, bytes + 8);
                 }
+                if (!beams_behind || !lamp || part >= .98f) continue;
+                switch (beam_behind(i, rooms, inside, ends[1])) {
+                case 1: ++behind; break;
+                case 2: ++beside; break;
+                }
             }
             std::cout << "beam rooms: level=" << level << " binding=" << binding << " draws=" << draws.size() << " walls=" << rooms.walls()
-                      << " cut_by_wall=" << cut << " least_kept=" << kept << '\n';
+                      << " cut_by_wall=" << cut << " least_kept=" << kept << " behind=" << behind << " beside=" << beside << '\n';
         }
+    }
+
+    // The PC draws the whole mesh of a cone, so its light goes on in the room behind the wall. The room of a corner is
+    // measured from one side of the wall only: the rest is a draw of its own, cut off at the wall, with the room behind.
+    // 0: nothing is left there. 2: the cone also passes beside the wall, and that light would count twice.
+    int beam_behind(size_t draw, const beam::Rooms& rooms, const beam::V3& inside, const beam::V3& end) {
+        const auto place = rooms.behind(inside, end);
+        if (!place) return 0;
+        auto d = scene.draws[draw];
+        beam::Piece mesh;
+        for (uint32_t v = 0; v < d.vertex_count; ++v) {
+            const auto& from = scene.vertices[d.first_vertex + v];
+            mesh.at.push_back({from.x, from.y, from.z});
+            mesh.corner.push_back(beam::unpack(reinterpret_cast<const uint8_t*>(&from) + 12));
+        }
+        mesh.index.assign(scene.indices.begin() + d.first_index, scene.indices.begin() + d.first_index + d.index_count);
+        const auto piece = beam::piece_behind(mesh, place->wall, place->towards);
+        if (piece.index.empty()) return 0;
+        if (piece.at.size() > 65535) throw std::runtime_error("section exceeds local index limit");
+        for (const auto& p : piece.at) {
+            const beam::V3 past{place->wall[0] - p[0], place->wall[1] - p[1], place->wall[2] - p[2]};
+            const float size = std::sqrt(beam::dot(place->towards, place->towards));
+            if (beam::dot(place->towards, past) > 5 * size && rooms.sees(inside, p)) return 2;
+        }
+        d.first_vertex = uint32_t(scene.vertices.size());
+        d.vertex_count = uint32_t(piece.at.size());
+        d.first_index = uint32_t(scene.indices.size());
+        d.index_count = uint32_t(piece.index.size());
+        for (size_t v = 0; v < piece.at.size(); ++v) {
+            auto corner = piece.corner[v];
+            corner.room = rooms.around(piece.at[v], place->inside);
+            vita::SceneVertex to;
+            to.x = piece.at[v][0]; to.y = piece.at[v][1]; to.z = piece.at[v][2];
+            const auto packed = beam::pack(corner);
+            std::memcpy(reinterpret_cast<uint8_t*>(&to) + 12, packed.data(), packed.size());
+            scene.vertices.push_back(to);
+        }
+        for (const auto i : piece.index) scene.indices.push_back(i);
+        if (const auto row = beam_reach.find(draw); row != beam_reach.end()) reach_rows << scene.draws.size() << row->second;
+        if (moving_draws.count(draw)) moving_draws.insert(scene.draws.size());
+        draw_levels.push_back(std::string(draw_levels[draw]));
+        scene.draws.push_back(d);
+        return 1;
     }
 
     void prepare_planes(const MeLightMap& light) {
@@ -2074,12 +2126,9 @@ struct Cook {
         survey.run(stem, "scene", "strip doors", [&] { emit_strip_doors(); });
         emit_wire_meshes();
         decals.rest();
-        // One row for each draw of the scene, so only now: a fence joins several panels.
         if (draw_levels.size() != scene.draws.size()) throw std::runtime_error("a draw without its level");
-        for (size_t i = 0; i < draw_levels.size(); ++i)
-            levels << scene.draws[i].first_index << ',' << scene.draws[i].index_count << ',' << draw_levels[i] << '\n';
         bind_late_levels();
-        levels.close(); reach_rows.close(); views.close(); provenance.close();
+        views.close(); provenance.close();
         std::cout << "graph_bakes=" << baked << " emissive=" << glowing << " translucent_BC3=" << coverage
                   << " scalar_opacity=" << scalar_alpha << " looks=" << looks << " worn=" << worn_draws << " tinted=" << tinted << " beams=" << beam_materials << " added_light=" << added_light << " diagnostics=" << diagnostics << '\n';
         if (campaign) {
@@ -2125,6 +2174,11 @@ struct Cook {
         light_movers();
         fill_beam_rooms();
         if (pattern_size) write_patterns();
+        // One row for each draw of the scene, so only now: a fence joins several panels, and a beam goes on behind a wall.
+        if (draw_levels.size() != scene.draws.size()) throw std::runtime_error("a draw without its level");
+        for (size_t i = 0; i < draw_levels.size(); ++i)
+            levels << scene.draws[i].first_index << ',' << scene.draws[i].index_count << ',' << draw_levels[i] << '\n';
+        levels.close(); reach_rows.close();
         pages.bake(scene, dst);
         const auto& texture_dir = catalog.empty() ? dst : catalog;
         if (!catalog.empty()) intern_textures(dst, scene.textures, catalog);
@@ -2682,7 +2736,7 @@ int main(int argc, char** argv) try {
     if (argc < 3) {
         std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] [--no-budget] [--pattern-size 128|256|512] "
                      "[--only boot,link,collision,scene[,audio]] [--chapters table] [--survey file] [--zone z0|pt2|all | "
-                     "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] | --backdrop map [--light 512]] [--no-highlights] [--no-late-levels] [--screens <me_screen_frames.py>] [--no-screen-times]\n";
+                     "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] | --backdrop map [--light 512]] [--no-highlights] [--no-beams-behind] [--no-late-levels] [--screens <me_screen_frames.py>] [--no-screen-times]\n";
         return 2;
     }
     std::cout << std::unitbuf;
@@ -2700,6 +2754,7 @@ int main(int argc, char** argv) try {
         if (key == "--no-late-levels") { late_too = false; continue; }  // the zones as before docs/engine/rule-late-levels.md
         if (key == "--no-budget") { me::story_cook::Cook::no_budget = true; continue; }
         if (key == "--no-screen-times") { me::story_cook::Cook::screen_times = false; continue; }
+        if (key == "--no-beams-behind") { me::story_cook::Cook::beams_behind = false; continue; }
         if (key == "--no-highlights") { me::story_cook::Cook::highlights = false; continue; }
         require(++i < argc && *argv[i], "missing value: " + key);
         const std::string value = argv[i];
