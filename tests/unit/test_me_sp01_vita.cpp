@@ -7651,27 +7651,31 @@ TEST(me_story_every_man_of_the_zone_is_drawn) {
     if (!session.load_characters(why)) throw std::runtime_error(why);
     auto& w = session.story().scene.world;
     auto& cast = session.characters();
-    std::map<const Class*, Object*> kinds;
+    std::map<const Class*, std::vector<Object*>> kinds;
     for (auto* o : w.linker().objects()) {
         if (!o || o->export_index < 0 || !apt::is_a(o, "SeqAct_ActorFactory") || o->flags & RF_ClassDefaultObject) continue;
         auto* factory = apt::property(o, "Factory").object();
-        if (factory && apt::is_a(factory, "TdActorFactoryAI")) kinds.emplace(td_factory_template(w.linker(), o, factory), o);
+        if (factory && apt::is_a(factory, "TdActorFactoryAI")) kinds[td_factory_template(w.linker(), o, factory)].push_back(o);
     }
     CHECK(!kinds.empty());
     size_t men_undrawn = 0;
-    for (const auto& [type, factory] : kinds) {
+    for (const auto& [type, factories] : kinds) {
         const auto look = sp01::template_look(w.linker(), type);
-        const size_t before = w.kismet()->spawned().size();
-        CHECK(w.kismet()->activate_input(factory, 0));
+        size_t next = 0;
         Object* man = nullptr;
         size_t row = 0;
         bool body = false, gun = false, shield = false;
-        for (int tick = 0; tick < 150 && !(body && gun && (shield || !look.shield)); ++tick) {
+        for (int tick = 0, last = 150; tick < last && !(body && gun && (shield || !look.shield)); ++tick) {
+            // One factory can wait for a place out of sight, or put its men in a helicopter: then the next one.
+            if (!man && next < factories.size() && tick == int(next) * 60) {
+                CHECK(w.kismet()->activate_input(factories[next++], 0));
+                last = tick + 150;
+            }
             idle_tick(session, 0);
             const auto& spawned = w.kismet()->spawned();
-            // The level can make other men, or an aircraft, in the same moment.
-            for (size_t i = before; i < spawned.size() && !man; ++i) {
-                auto* pawn = spawned[i].pawn;
+            // The checkpoint can have made him already, and the level makes other men and aircraft.
+            for (size_t i = spawned.size(); i > 0 && !man; --i) {
+                auto* pawn = spawned[i - 1].pawn;
                 auto* figure = w.is_live(pawn) && w.prop_of(pawn, "Mesh3p") ? w.get_object(w.get_object(pawn, "Mesh3p"), "SkeletalMesh") : nullptr;
                 if (figure && look.body && NameTable::lower(figure->path()) == NameTable::lower(look.body->path())) man = pawn;
             }
