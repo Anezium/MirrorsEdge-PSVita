@@ -119,6 +119,7 @@ The real game was recorded at the same place, crouched, without input (30 ticks 
   stands in the cabin. The second lift of the Office (Escape_Off_Spt.InterpActor_3) does it from the wall between the
   cabins.
 - Only pawns are pushed. Projectiles and loose objects are not.
+- A mover that blocks nobody pushes nobody and [touches whom it covers](rule-a-mover-touches-whom-it-covers.md).
 - Pawns are taken in the order of the actor list. The PC takes them in the order of its hash, which shows only when two
   pawns touch the same mover in the same tick.
 - After a seek the PC divides the whole jump by one tick. Ours leaves that way out, so no jump gets such a speed.

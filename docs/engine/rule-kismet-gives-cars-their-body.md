@@ -4,7 +4,7 @@ kind: rule
 scope: engine-in-game-file
 status: host-proven
 commits: [66070263, 06c3b0ac, 2f8c79a4]
-files: [src/core/natives_engine.cpp, src/core/world.cpp, src/core/world.h, src/core/scene_binding.cpp, src/core/scene_binding.h, src/vita/render.cpp, src/vita/render.h, src/vita/level_resident.cpp, src/vita/me_sp01_vita.cpp, tools/me_mesh_bodies.h, tools/me_sp01_cook.cpp, tools/me_sp01_play.cpp, tests/unit/test_me_sp01_vita.cpp]
+files: [src/core/natives_engine.cpp, src/core/world.cpp, src/core/world.h, src/core/scene_binding.cpp, src/core/scene_binding.h, src/vita/render.cpp, src/vita/render.h, src/vita/level_resident.cpp, src/vita/me_sp01_vita.cpp, src/core/me_mesh_bodies.h, tools/me_sp01_cook.cpp, tools/me_sp01_play.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -51,10 +51,6 @@ In the picture: the same number of cars, 21.2 thousand triangles in all of them 
 ## Limits and reuse
 - Cook the scenes and their texture packs again, else nothing changes in the picture.
 - A copy has the baked light of one car. MEASURED: .21 to .24 grey, as the placed cars.
-- Open: the collision of an actor stays that of its placed mesh. READ on the PC: `SetStaticMesh` (0x00be5380) ends the physics body (slot
-  0x144, 0x00d437a0), takes the component out of the level and puts it back with the new mesh (0x004a2960, 0x004a0f60), and makes a
-  new physics body from that mesh (slot 0x13c, 0x00d4d360). So traces and physics meet the new body there.
-  For the traffic it changes nothing. MEASURED: all 63 cars of the Edge have `CollideActors` and `bCollideActors` off in our running
-  game. READ in the packages: the changed actors of 22 other levels override `CollideActors` too. Those of `Subway_Roof_Spt` (3)
-  and `Subway_Train_Spt` (4) do not, and have a `bCollideActors` of their own: look there first when that chapter is played.
+- The collision of an actor follows its mesh since [a mover touches whom it covers](rule-a-mover-touches-whom-it-covers.md). For the traffic it
+  changes nothing. MEASURED: all 63 cars of the Edge have `CollideActors` and `bCollideActors` off in our running game.
 - Not played yet.
