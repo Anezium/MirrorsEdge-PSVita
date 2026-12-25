@@ -89,5 +89,10 @@ the PC runs them. "Ran" means trial 12: 30 launches and the whole Flight twice, 
 The two steps on the card that a test can stop (`me_save_step`) are under `ME_HOST_CHECKS`: the console has no trace of them.
 
 ## Limits and reuse
+**Closing the game with a save still waiting** (READ in `me_main.cpp`, not tried on the console). After a normal exit the
+program does not end: the thread that writes goes on and the save reaches the card. The end after an error and the end of a
+recorded route wait up to 5 s for the saves, then up to 10 s for the log. Closing the game from the LiveArea stops the
+program and this code gets no notice: a save that still waits is lost, and the one before stays whole (on the host, with
+the program killed during a write).
 `save_inline.flag` brings back the save in the frame. The panel comes later than before by the time the card takes.
 On the Vita the pause menu still saves on the game thread, where nothing moves.
