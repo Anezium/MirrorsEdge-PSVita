@@ -142,7 +142,7 @@ uint64_t mover_mark = 0;
 namespace {
 uint64_t mover_marks_given = 0;  // a mark is never used twice
 bool places_mover(const Object* o) {
-    static const Name want = names().make("InterpActor");
+    static const Name want = names().make("DynamicSMActor");  // of InterpActor, and of KActor, which a script or its body moves
     const auto of_class = [](const Class* cls) {
         if (!cls->mover) {
             cls->mover = 1;
@@ -2679,7 +2679,7 @@ void CollisionGeometry::index_components() {
     if (!report) return;
     const size_t compared = check_components();
     if (!compared) std::abort();
-    std::fprintf(stderr, "component index: %zu components as the scan, %u placements, %zu entries\n", compared, view.instance_count, all.size());
+    std::fprintf(stderr, "component index: %u components as the scan, %u placements, %u entries\n", unsigned(compared), view.instance_count, unsigned(all.size()));
 #endif
 }
 
@@ -2821,7 +2821,7 @@ bool CollisionGeometry::bind_instanced_movers(uint32_t& index, uint64_t deadline
         for (const uint32_t id : instance.groups) {
             if (id == alc3::kNoGroup) continue;
             const auto& group = level_groups_[id];
-            if (group.component && class_named(group.actor, "InterpActor")) {
+            if (group.component && class_named(group.actor, "DynamicSMActor")) {
                 if (instanced_mover_mask_.empty()) instanced_mover_mask_.resize(instanced_->instance_count);
                 instanced_mover_mask_[index] = true;
                 instanced_movers_.emplace_back(index, group.actor, group.component);

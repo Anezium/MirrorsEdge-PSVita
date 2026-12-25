@@ -67,7 +67,7 @@ MEASURED on the host, the first two against records of the PC (the shotgun throw
   four again, the same four. When the two nearest have no cooked mesh, the next one gets the only row. One that is moved while nobody looks shows its new place.
 - The prologue case also checks that a weapon at rest is not skinned again in a slot that has it, and that its light is read twice.
 - `me_flight_the_mesh_of_a_dropped_weapon_keeps_its_flags` reads the cull distance of each weapon. All are 0, so no distance hides one.
-- On g20 2ab41799 all 88 cases of weapons, disarms, grenades, blasts, loose props, guards, rows and factories pass, none skipped.
+- On g20 a974bbbc all 117 cases of weapons, disarms, grenades, blasts, props, doors, guards, rows and factories pass, none skipped.
 - Wrong programs for the rows: entries looked up only among the free rows (four rows again show three), no turn for the next one, the addresses' order turned
   round, a rest without a number of its own, no memory of the two slots, no new light at rest. Each makes its check red.
 

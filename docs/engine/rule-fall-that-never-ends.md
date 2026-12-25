@@ -51,8 +51,14 @@ The place she wants is (1895.113, 8838.775, 3076.200), 15 units inside the roof 
 out, the case fails 4 checks (also on g20 61581175, where 91 cases of falls, grabs, vaults and walls pass beside it). `me_grab_a_fall_that_moves_is_the_one_of_the_pc` compares 81 falls beside the same corner
 with and without the rule: the same places to the last bit. Of 2,700 starts, 3 hung before.
 
+`me_grab_in_a_corner_goes_as_on_the_pc`, against starts recorded on the PC at 30 Hz: three starts agree to the last digit in place, speed down and move
+at ticks 0, 1 and 2 or 59, one of them the hang. 20 more, by place, view and stick, end as on the PC: grab, vault, fall or hang.
+
+`tools/routes/jacknife-corner.route` plays chapter 2 from the corner (`ME_ROUTE_FLY` in its head). With the rule of the PC she stands there for
+179 ticks and the play stops. With ours she is free after 14 ticks at one place and plays to the end of the chapter, 8,295 ticks. Seeds 1, 2, 3, 4 and 6 give the same play.
+
 ## Limits and reuse
-Owner's choice against the original, 25 Dec 2026, see `docs/ME_ORIGINAL_BUGS.md`, bug 4. The PC program was read; a recording of the corner
-on the PC is asked for. Not played yet. She still hangs for half a second. A place where both the slide and the way
+Owner's choice against the original, 25 Dec 2026, see `docs/ME_ORIGINAL_BUGS.md`, bug 4. The PC hangs there too (recorded). Not played by a person yet.
+One start differs: from (1765.607, 8854.838, 3044.861) with the view at -12000 the PC hangs and ours lets go after 4 ticks and falls. The cause is not known. She still hangs for half a second. A place where both the slide and the way
 down are blocked holds her as before. Other corners where she stops in the air in another move (`SP03_Plaza_04`) can have
 the same cause and were not tried.

@@ -341,13 +341,25 @@ void MeRigidBodies::wake(Object* component) {
     list(component, entry);
 }
 
-void MeRigidBodies::sleep(Object* component) {
+void MeRigidBodies::sleep(World& w, Object* component) {
     const auto it = bodies_.find(component);
     if (it == bodies_.end()) return;
     auto& entry = it->second;
-    entry.body.asleep = true;
-    entry.body.velocity = entry.body.angular = {};
-    if (entry.prop) entry.moving = false;  // the actor already stands where the body does
+    auto& body = entry.body;
+    body.asleep = true;
+    body.velocity = body.angular = body.pushed = body.twisted = {};
+    if (!entry.prop) return;
+    entry.moving = false;  // the actor already stands where the body does
+    w.set_vec(entry.actor, "Velocity", {});
+    w.set_vec(entry.actor, "AngularVelocity", {});
+}
+
+// A prop that nobody moved needs no body: it was only asked where it is.
+bool MeRigidBodies::leave(Object* component) {
+    const auto it = bodies_.find(component);
+    if (it == bodies_.end() || !it->second.prop || !it->second.body.asleep || it->second.listed) return false;
+    bodies_.erase(it);
+    return true;
 }
 
 void MeRigidBodies::remove(const Object* actor) {
@@ -372,10 +384,14 @@ void MeRigidBodies::remove(const ObjectSet& unloaded) {
 
 void MeRigidBodies::blast(World& w, Object* component, Object* whole, Vec3 origin, float radius, float strength, bool fades, bool speed) {
     if (w.get_bool(component, "bIgnoreRadialImpulse")) return;
+    const bool had = find(component);
     auto* body = of(w, component, whole);
     if (!body) return;
     const Vec3 push = me_radial_impulse(origin, radius, strength, fades, body->position);
-    if (push.x == 0.f && push.y == 0.f && push.z == 0.f) return;
+    if (push.x == 0.f && push.y == 0.f && push.z == 0.f) {
+        if (!had) leave(component);
+        return;
+    }
     body->velocity = add(body->velocity, speed ? push : mul(push, 1.f / body->mass));
     wake(component);
 }
@@ -510,6 +526,7 @@ MeRigidBodies::Body* MeRigidBodies::of(World& w, Object* component, Object* whol
 
 // SetRBPosition and SetRBRotation move the bone. A turn leaves the bone where it is.
 void MeRigidBodies::place(World& w, Object* component, const Vec3* at, const Rot3* rotation) {
+    const bool had = find(component);
     auto* body = of(w, component);
     if (!body) return;
     Vec3 bone = at ? mul(*at, 1.f / kUnits) : body->bone();
@@ -519,6 +536,7 @@ void MeRigidBodies::place(World& w, Object* component, const Vec3* at, const Rot
     if (entry.prop) {  // as the script gave it: a turn that goes through the body and back loses a unit
         if (at) w.set_vec(entry.actor, "Location", *at);
         if (rotation) w.set_rot(entry.actor, "Rotation", *rotation);
+        if (!had) leave(component);  // KActor.Reset puts each prop of the level back
         return;
     }
     entry.moving = true;  // one that sleeps shows its new place once

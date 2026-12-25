@@ -64,6 +64,7 @@
 #include "temp_dir.h"
 #include "test.h"
 #include "arrival_trace.h"
+#include "loose_new_way.h"
 #include "host/me_aircraft.h"
 #include "vita/me_sp01_vita.h"
 #include "vita/camera.h"
@@ -8254,24 +8255,24 @@ TEST(me_flight_bot_without_a_cooked_mesh_is_reported) {
     });
 }
 
-// The people that a scene of the zone moves have a cooked body, whoever they are. ME_STORY_GUARDS names the chapter,
-// the checkpoint and the level of the scenes.
+// The people that a scene of the zone moves have a cooked body, whoever they are. ME_STORY_SCENE names the chapter, the
+// checkpoint and the level of the scenes, by default the last ones of the game. ME_STORY_STAGE/sp09 has the bodies.
 TEST(me_story_the_people_of_a_scene_are_drawn) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
-    const char* wish = std::getenv("ME_STORY_GUARDS");
-    std::istringstream words(wish ? wish : "");
+    const char* wish = std::getenv("ME_STORY_SCENE");
+    std::istringstream words(wish ? wish : "SP09 End_game Scraper_Heli_Spt");
     std::string point, level, why;
     Sp01VitaOptions opt;
     words >> opt.chapter >> point >> level;
-    if (!data || !stage || !table || level.empty()) {
-        amrtest::skip("needs ME_SP01_DATA, ME_STORY_STAGE, ME_STORY_TABLE and ME_STORY_GUARDS with a level");
+    opt.stage = std::string(stage ? stage : "") + "/" + NameTable::lower(opt.chapter);
+    if (!data || !stage || !table || level.empty() || !std::filesystem::exists(opt.stage + "/characters/cast.list")) {
+        amrtest::skip("needs ME_SP01_DATA, ME_STORY_TABLE and ME_STORY_STAGE with the bodies of the chapter of ME_STORY_SCENE");
         return;
     }
     std::ifstream rows(table);
     campaign::add_chapters(rows);
     opt.language = "INT";
     opt.root = data;
-    opt.stage = stage;
     Sp01VitaSession session;
     if (!session.boot(opt, why) || !session.start(why) || !session.resume_checkpoint(point, why)) throw std::runtime_error(point + ": " + why);
     take_zone_swap(session, point);
@@ -8512,15 +8513,18 @@ TEST(me_story_every_man_of_the_zone_fights) {
 // The sniper on the roof before her at the start of chapter 6 is 158 m away. The PC draws a person at any distance.
 TEST(me_story_a_far_sniper_is_drawn) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
-    const char* wish = std::getenv("ME_STORY_GUARDS");
-    if (!data || !stage || !table || !wish || std::string_view(wish) != "SP06 Start_point") { amrtest::skip("needs ME_SP01_DATA, ME_STORY_TABLE, ME_STORY_STAGE of SP06 and ME_STORY_GUARDS=SP06 Start_point"); return; }
+    const std::string stage_of = std::string(stage ? stage : "") + "/sp06";
+    if (!data || !stage || !table || !std::filesystem::exists(stage_of + "/characters/bodies.list")) {
+        amrtest::skip("needs ME_SP01_DATA, ME_STORY_TABLE and ME_STORY_STAGE with the bodies of SP06");
+        return;
+    }
     std::ifstream rows(table);
     campaign::add_chapters(rows);
     Sp01VitaOptions opt;
     opt.chapter = "SP06";
     opt.language = "INT";
     opt.root = data;
-    opt.stage = stage;
+    opt.stage = stage_of;
     std::string why;
     Sp01VitaSession session;
     if (!session.boot(opt, why) || !session.start(why)) throw std::runtime_error(why);
@@ -9258,7 +9262,7 @@ TEST(me_flight_dropped_weapons_share_the_rows) {
             CHECK(false);
             return;
         }
-        w.vm().me_state->rigid_bodies.sleep(parts.back());  // they stay where they are
+        w.vm().me_state->rigid_bodies.sleep(w, parts.back());  // they stay where they are
     }
     // Which of the five are in the picture, as digits.
     const auto drawn = [&](size_t rows) {
@@ -14032,6 +14036,98 @@ TEST(me_flight_the_loose_door_of_the_office_stops_a_walk) {
     walk({5590, 1550, 12815}, 29674, {5554.18f, 1561.73f, 0});
     const auto after = w.get_vec(door, "Location");
     CHECK(after.x == place.x && after.y == place.y && after.z == place.z && w.get_rot(door, "Rotation").yaw == turn.yaw);
+}
+
+// The door takes its collision along. Its body falls beside its place, and she walks through the place where it stood and
+// is stopped where it lies. The level had kept the solid door at the old place: an invisible wall.
+TEST(me_flight_the_loose_door_of_the_office_leaves_no_wall_behind) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    const LooseNewWay way;
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    FlightLift game{session};
+    auto& w = game.w;
+    auto* door = game.named("Escape_Off.TheWorld.PersistentLevel.KActor_4");
+    auto* part = w.get_object(door, "StaticMeshComponent");
+    const Vec3 stood = w.get_vec(door, "Location");
+    game.ticks(240);  // the lift of the checkpoint carries her until it arrives
+    const auto walk = [&](const char* what) {
+        game.put({5349, 1624, 12815}, -3072);
+        game.ticks(25);
+        game.ticks(90, 0, true);
+        const Vec3 at = w.get_vec(game.pawn(), "Location"), lies = w.get_vec(door, "Location");
+        std::printf("    %s: she is at %.1f %.1f, the door at %.1f %.1f %.1f, collides %d\n", what, double(at.x), double(at.y),
+                    double(lies.x), double(lies.y), double(lies.z), w.get_bool(door, "bCollideActors"));
+        return at;
+    };
+    // The line of her walk through the middle of the leaf, asked of the door alone: a volume that stops policemen stands in the
+    // same doorway. The place of the door is its hinge, so the line is kept in the axes of the door and turns with it.
+    const auto axes = [&](float m[3][3]) {
+        const Rot3 turn = w.get_rot(door, "Rotation");
+        matrix_axes(turn.pitch, turn.yaw, turn.roll, m[0], m[1], m[2]);
+    };
+    float line[2][3];
+    {
+        float m[3][3];
+        axes(m);
+        const float ends[2][3] = {{5450, 1588, 12815}, {5570, 1562, 12815}};
+        for (int e = 0; e < 2; ++e)
+            for (int i = 0; i < 3; ++i)
+                line[e][i] = (ends[e][0] - stood.x) * m[i][0] + (ends[e][1] - stood.y) * m[i][1] + (ends[e][2] - stood.z) * m[i][2];
+    }
+    const auto wall = [&](Vec3 at) {
+        float m[3][3];
+        axes(m);
+        Vec3 ends[2];
+        for (int e = 0; e < 2; ++e)
+            ends[e] = {at.x + line[e][0] * m[0][0] + line[e][1] * m[1][0] + line[e][2] * m[2][0],
+                       at.y + line[e][0] * m[0][1] + line[e][1] * m[1][1] + line[e][2] * m[2][1],
+                       at.z + line[e][0] * m[0][2] + line[e][1] * m[1][2] + line[e][2] * m[2][2]};
+        SweepHit hit;
+        LineTraceQuery query;
+        query.context = door;
+        query.accept = [](const void* wanted, Object* actor, Object*, CollisionSource) { return actor == wanted; };
+        return collision_world()->line_trace(ends[0], ends[1], {2, 2, 2}, &hit, nullptr, -2.f, false, SweepContact::Any, &query) && hit.actor == door;
+    };
+    CHECK(walk("it stands").x < 5470);
+    CHECK(wall(stood));
+    const Vec3 aside{stood.x, stood.y, stood.z + 600};
+    const auto put_door = [&](Vec3 to) {
+        CHECK(w.event_parms(part, "SetRBPosition", [&](Function* fn, uint8_t* args) {
+            for (auto* p : fn->own_props) if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Struct) std::memcpy(args + p->offset, &to, sizeof to);
+        }));
+    };
+    put_door(aside);
+    CHECK_NEAR(w.get_vec(door, "Location").z, aside.z, .01f);
+    CHECK(w.get_bool(door, "bCollideActors"));
+    CHECK(!wall(stood));
+    CHECK(wall(aside));
+    CHECK(walk("it is away").x > 5600);
+    put_door(stood);
+    CHECK(wall(stood));
+    CHECK(!wall(aside));
+    CHECK(walk("it is back").x < 5470);
+    // And with the body itself, which writes the place in each tick.
+    CHECK(w.event_parms(part, "AddImpulse", [&](Function* fn, uint8_t* args) {
+        for (auto* p : fn->own_props) if ((p->prop_flags & CPF_Parm) && p->name == names().make("Impulse")) {
+            const Vec3 up{0, 0, 2000};
+            std::memcpy(args + p->offset, &up, sizeof up);
+        }
+    }));
+    // Its first blow against the level takes its collision away (the level hears it), and then nothing stops there.
+    float top = 0;
+    int solid = 0, gone = 0;
+    for (int i = 0; i < 12; ++i) {
+        game.ticks(1);
+        const Vec3 now = w.get_vec(door, "Location");
+        top = std::max(top, now.z - stood.z);
+        const bool collides = w.get_bool(door, "bCollideActors");
+        ++(collides ? solid : gone);
+        CHECK_EQ(wall(now), collides);
+    }
+    std::printf("    a blow lifts it %.1f, solid for %d ticks, then not for %d\n", double(top), solid, gone);
+    CHECK(top > 20 && solid > 3 && gone > 0);
 }
 
 // The same door under a blow and a burst. The PC (24 Dec 2026, loose-door-pc/lane-a, dkick and dburst): it stays at
