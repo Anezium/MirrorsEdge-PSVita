@@ -1617,7 +1617,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         const auto audio = options.me_audio->stats();
         const auto* mix = audio_instance();
         log_line(log, "%s audio voices=%d nonzero_grains=%llu underruns=%llu errors=%d "
-                      "queued=%llu shortage=%llu reprime=%llu steals=%d assets_failed=%d extra=%lld "
+                      "queued=%llu shortage=%llu reprime=%llu steals=%d assets_failed=%d extra=%s "
                       "lowest=%d low_mixes=%llu low_error=%d",
                  live_tag, audio.active_voices, (unsigned long long)audio.output.nonzero_grains,
                  (unsigned long long)audio.output.underruns, audio.output.output_errors,
@@ -1625,7 +1625,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                  (unsigned long long)audio.output.shortage_grains,
                  (unsigned long long)audio.output.reprime_grains,
                  mix ? mix->mixer().stats().voice_steals : 0, mix ? mix->stats().errors : 0,
-                 (long long)audio.extra_frames, options.me_audio->take_lowest_queue(),
+                 std::to_string(audio.extra_frames).c_str(), options.me_audio->take_lowest_queue(),
                  (unsigned long long)audio.low_mixes, audio.mix_low_error);
         report_threads([&](const char* line) { log_line(log, "%s", line); });
     }
