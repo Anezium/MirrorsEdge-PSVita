@@ -46,7 +46,7 @@ struct CurvePoint {
 // FRawDistributionFloat/Vector. On the console a distribution object that
 // survived the cook wins over the baked lookup table.
 struct Distribution {
-    enum class Source : uint8_t { Missing, Table, Constant, Uniform, ConstantCurve, Parameter };
+    enum class Source : uint8_t { Missing, Table, Constant, Uniform, ConstantCurve, UniformCurve, Parameter };
     Source source = Source::Missing;
     bool vector = false;
     // Baked lookup table (header pair, then chunks).
@@ -55,7 +55,10 @@ struct Distribution {
     float time_scale = 0, start_time = 0;
     // Constant (a) or Uniform (a..b).
     Vec3 a{}, b{};
-    std::vector<CurvePoint> curve[3];
+    std::vector<CurvePoint> curve[3]; // UniformCurve: the points of one end, then those of the other end
+    // EDistributionVectorLockFlags: 1 y=x, 2 z=x, 3 z=y, 4 y=z=x. A locked axis draws nothing.
+    uint8_t locked = 0;
+    bool extremes = false; // Uniform: one draw chooses an end
     // DistributionFloatParticleParameter.
     Name parameter;
     std::string parameter_key;  // visual programs use the spelling without interning

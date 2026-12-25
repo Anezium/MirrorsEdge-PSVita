@@ -111,7 +111,7 @@ public:
     // Test/diagnostic access to a single live particle.
     struct Sample {
         Vec3 position{}, velocity{}, size{}, color{}, orbit{};
-        float alpha = 1, age = 0, lifetime = 0, rotation = 0, rotation_rate = 0, blend = 0;
+        float alpha = 1, age = 0, lifetime = 0, relative = 0, rotation = 0, rotation_rate = 0, blend = 0;
         uint8_t first = 0, second = 0;
         std::array<float, 4> dynamic{};
         Vec3 mesh_rotation{};
@@ -123,6 +123,19 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+// One module on one particle, from a state recorded on the PC (tests/unit/test_particle_tape.cpp).
+struct ModuleCall {
+    size_t slot = 0, lod = 0, module = 0;
+    bool birth = false;
+    float dt = 0, clock = 0;     // step, or age at birth; emitter time
+    VisualPose pose;
+    Random rng;
+    VisualSimulator::Sample now; // before the call, then after it
+    Vec3 base_velocity{}, base_size{}, base_color{}, acceleration{}, mesh_rotation{}, mesh_rate{};
+    float base_alpha = 1, base_rotation_rate = 0, image_time = 0;
+};
+bool replay_module(const Program& program, ModuleCall& call); // false when the level is not simulated
 
 // Calibrated layers over the center of the combat view, in the same sprite
 // stream and blend path as ordinary particles. No world actors are involved.

@@ -191,6 +191,32 @@ template<class V> void curve(std::vector<CurvePoint>* out, const V& interp, bool
     });
 }
 
+// InterpCurveVector2D or InterpCurveTwoVectors: each point holds both ends of the range.
+template<class V> void range_curve(Distribution& d, const V& interp) {
+    static constexpr const char* ends[2][2] = {{"X","Y"},{"v1","v2"}};
+    std::vector<CurvePoint> high[3];
+    interp.structure().field("Points").each([&](const auto& entry) {
+        const auto p = entry.structure();
+        for (int end = 0; end < 2; ++end) {
+            Vec3 v[3];
+            static constexpr const char* parts[] = {"OutVal","ArriveTangent","LeaveTangent"};
+            for (int k = 0; k < 3; ++k) {
+                const auto pair = p.field(parts[k]).structure();
+                v[k] = d.vector ? vector(pair.field(ends[1][end])) : Vec3{number(pair,ends[0][end]),0,0};
+            }
+            for (int axis = 0; axis < (d.vector ? 3 : 1); ++axis) {
+                CurvePoint point;
+                point.in = number(p, "InVal");
+                point.mode = byte(p, "InterpMode");
+                point.out = (&v[0].x)[axis]; point.arrive = (&v[1].x)[axis]; point.leave = (&v[2].x)[axis];
+                (end ? high : d.curve)[axis].push_back(point);
+            }
+        }
+    });
+    for (int axis = 0; axis < 3; ++axis)
+        d.curve[axis].insert(d.curve[axis].end(), high[axis].begin(), high[axis].end());
+}
+
 // The distribution object that survived the cook. Unknown classes leave the
 // source Missing, which the completion classifier reports.
 template<class V> void source(Distribution& d, std::string_view type, const V& fields, bool visual) {
@@ -215,6 +241,14 @@ template<class V> void source(Distribution& d, std::string_view type, const V& f
     } else if (type == "DistributionFloatConstantCurve" || type == "DistributionVectorConstantCurve") {
         d.source = Distribution::Source::ConstantCurve;
         curve(d.curve, fields.field("ConstantCurve"), d.vector);
+    } else if (visual && (type == "DistributionFloatUniformCurve" || type == "DistributionVectorUniformCurve")) {
+        // The lifecycle does not read these two yet: they would move its random stream.
+        d.source = Distribution::Source::UniformCurve;
+        range_curve(d, fields.field("ConstantCurve"));
+    }
+    if (visual && d.vector) {
+        if (type != "DistributionVectorUniformCurve") d.locked = byte(fields, "LockedAxes");
+        d.extremes = flag(fields, "bUseExtremes");
     }
 }
 
@@ -253,7 +287,8 @@ Distribution distribution(const Cooked& field, bool visual) {
     const auto type = field.image->string(r.u32());
     if (visual) {
         d.visual_table = true;
-        finish_table(d);
+        // A table without an operation was never marked as baked: the object, when it is there, decides.
+        if (d.op || type.empty()) finish_table(d);
     }
     if (d.source == Distribution::Source::Missing)
         source(d, type, Cooked{field.image, {}, 0, r, true}, visual);
@@ -306,7 +341,7 @@ Distribution distribution(const Reflected& field, bool visual) {
     const auto* object = part(6).object();
     if (visual) {
         d.visual_table = true;
-        finish_table(d);
+        if (d.op || !object) finish_table(d); // as above
     }
     if (d.source == Distribution::Source::Missing)
         source(d, type_text(object), ObjectFields{object}, visual);
@@ -642,8 +677,7 @@ template<class V> void template_fields(Program& p, const V& fields) {
     p.warmup_rate = number(fields, "WarmupTickRate");
 }
 
-float curve_eval(const std::vector<CurvePoint>& points, float in) {
-    const size_t n = points.size();
+float curve_eval(const CurvePoint* points, size_t n, float in) {
     if (!n) return 0;
     if (n < 2 || in <= points[0].in) return points[0].out;
     if (in >= points[n - 1].in) return points[n - 1].out;
@@ -659,6 +693,17 @@ float curve_eval(const std::vector<CurvePoint>& points, float in) {
     const float a2 = alpha * alpha, a3 = a2 * alpha;
     return ((2 * a3) - (3 * a2) + 1) * p0.out + (a3 - (2 * a2) + alpha) * (p0.leave * diff) +
            (a3 - a2) * (p1.arrive * diff) + ((-2 * a3) + (3 * a2)) * p1.out;
+}
+float curve_eval(const std::vector<CurvePoint>& points, float in) { return curve_eval(points.data(), points.size(), in); }
+
+Vec3 lock_axes(Vec3 v, unsigned mode) {
+    if (mode == 1 || mode == 4) v.y = v.x;
+    if (mode == 2 || mode == 4) v.z = v.x;
+    if (mode == 3) v.z = v.y;
+    return v;
+}
+bool axis_locked(unsigned mode, unsigned axis) {
+    return axis == 1 ? mode == 1 || mode == 4 : axis == 2 && mode >= 2;
 }
 
 } // namespace
@@ -696,7 +741,7 @@ bool Parameters::scalar(const std::string& key, float* out) const {
 
 bool Distribution::draws() const {
     switch (source) {
-    case Source::Uniform: return true;
+    case Source::Uniform: case Source::UniformCurve: return true;
     case Source::Table: return op == 2 || op == 3;
     default: return false;
     }
@@ -711,12 +756,28 @@ Vec3 Distribution::value(float time, Random& rng, const Parameters& params) cons
         // Max + (Min - Max) * r per component, one draw each.
         const float* lo = &a.x; const float* hi = &b.x;
         float out[3]{};
-        for (unsigned i = 0; i < dimension; ++i) out[i] = hi[i] + (lo[i] - hi[i]) * rng.draw();
-        return {out[0], out[1], out[2]};
+        if (extremes) return lock_axes(rng.draw() > .5f ? b : a, locked); // PC 00de1290
+        for (unsigned i = 0; i < dimension; ++i)
+            if (!axis_locked(locked, i)) out[i] = hi[i] + (lo[i] - hi[i]) * rng.draw();
+        return lock_axes({out[0], out[1], out[2]}, locked);
     }
     case Source::ConstantCurve:
-        return {curve_eval(curve[0], time), vector ? curve_eval(curve[1], time) : 0.f,
-                vector ? curve_eval(curve[2], time) : 0.f};
+        return lock_axes({curve_eval(curve[0], time), vector ? curve_eval(curve[1], time) : 0.f,
+                          vector ? curve_eval(curve[2], time) : 0.f}, locked);
+    case Source::UniformCurve: {
+        const size_t n = curve[0].size()/2;
+        float from[3]{}, to[3]{}, out[3]{};
+        for (unsigned i = 0; i < dimension; ++i) {
+            from[i] = curve_eval(curve[i].data(), n, time);
+            to[i] = curve_eval(curve[i].data()+n, n, time);
+        }
+        if (extremes) {
+            const float* end = rng.draw() > .5f ? from : to;
+            return {end[0], end[1], end[2]};
+        }
+        for (unsigned i = dimension; i-- > 0;) out[i] = from[i] + (to[i] - from[i]) * rng.draw(); // PC 00de4500: z first
+        return {out[0], out[1], out[2]};
+    }
     case Source::Parameter: {
         float input = 0;
         const bool found = parameter_key.empty() ? params.scalar(parameter, &input)

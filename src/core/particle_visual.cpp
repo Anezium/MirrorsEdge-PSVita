@@ -812,6 +812,51 @@ void simulate(Component& c, Emitter& e, size_t births) {
 }
 } // namespace
 
+bool replay_module(const Program& program, ModuleCall& call) {
+    if (call.slot >= program.slots.size() || call.lod >= program.slots[call.slot].lods.size()) return false;
+    Component c;
+    c.program = {std::shared_ptr<const Program>{}, &program};
+    c.pose = call.pose;
+    c.dt = call.dt;
+    c.emitters.resize(program.slots.size());
+    Emitter& e = c.emitters[call.slot];
+    e.slot = &program.slots[call.slot];
+    e.level = &e.slot->lods[call.lod];
+    const size_t count = e.level->modules.size();
+    if (!e.level->visual || call.module >= count) return false;
+    e.acceleration.resize(count);
+    e.orbits.resize(count);
+    e.rng = call.rng;
+    e.seeded.assign(count,call.rng);
+    e.time = call.clock;
+    e.resize(1);
+    auto& p = e.live;
+    auto& s = call.now;
+    auto& push = e.acceleration[call.module];
+    const bool pushes = e.level->modules[call.module].kind == Kind::Acceleration;
+    auto exchange = [&](bool in) {
+        auto vec = [&](auto& column, Vec3& v) { if (in) column.set(0,v); else v = column.get(0); };
+        auto one = [&](auto& column, auto& v) { if (in) column[0] = v; else v = column[0]; };
+        vec(p.position,s.position); vec(p.velocity,s.velocity); vec(p.base_velocity,call.base_velocity);
+        vec(p.size,s.size); vec(p.base_size,call.base_size);
+        vec(p.color,s.color); vec(p.base_color,call.base_color);
+        one(p.alpha,s.alpha); one(p.base_alpha,call.base_alpha);
+        one(p.age,s.age); one(p.lifetime,s.lifetime);
+        one(p.relative,s.relative);
+        one(p.rotation,s.rotation); one(p.rotation_rate,s.rotation_rate);
+        one(p.base_rotation_rate,call.base_rotation_rate);
+        one(p.first,s.first); one(p.second,s.second); one(p.blend,s.blend);
+        one(p.subuv_time,call.image_time);
+        if (pushes) vec(push,call.acceleration);
+        if (e.level->mesh) { one(p.mesh_rotation,call.mesh_rotation); one(p.mesh_rotation_rate,call.mesh_rate); }
+    };
+    exchange(true);
+    apply_module(e,c,call.module,0,call.birth);
+    exchange(false);
+    call.rng = e.rng;
+    return true;
+}
+
 VisualPose visual_socket_attachment(const VisualPose& mesh, const VisualPose& socket,
                                     const VisualPose& relative, VisualPose ordinary,
                                     bool absolute_translation, bool absolute_rotation,
@@ -1159,7 +1204,7 @@ bool VisualSimulator::sample(uint32_t id, size_t slot, size_t i, Sample* out) co
     const auto& p = it->second.emitters[slot].live;
     if (i >= p.count()) return false;
     *out = {p.position.get(i),p.velocity.get(i),p.size.get(i),p.color.get(i),p.orbit.get(i),
-            p.alpha[i],p.age[i],p.lifetime[i],p.rotation[i],p.rotation_rate[i],p.blend[i],
+            p.alpha[i],p.age[i],p.lifetime[i],p.relative[i],p.rotation[i],p.rotation_rate[i],p.blend[i],
             p.first[i],p.second[i],p.dynamic.empty()?std::array<float,4>{}:p.dynamic[i],
             p.mesh_rotation.empty()?Vec3{}:p.mesh_rotation[i]};
     return true;
