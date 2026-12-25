@@ -1166,6 +1166,22 @@ Session::~Session() {
 }
 
 namespace {
+// What TdCheckpoint.OnTdCheckpoint asks before it takes the checkpoint: input 0 has the impulse, and the player is not dead.
+// Before the login there is nobody to ask.
+bool takes_checkpoint(World& w, Object* op, Object* target) {
+    if (!w.get_bool(op, "bCallHandler")) return false;
+    if (!w.local_player()) return true;
+    auto* pc = w.local_player()->controller();
+    bool takes = false;
+    w.event_parms(target, "ShouldDoCheckpoint", [&](Function* fn, uint8_t* parms) {
+        if (auto* p = fn->find_prop(names().make("PC"))) std::memcpy(parms + p->offset, &pc, sizeof pc);
+    }, [&](Function* fn, const uint8_t* parms) {
+        for (auto* p : fn->own_props)
+            if ((p->prop_flags & CPF_ReturnParm) && p->pk == PropKind::Bool) takes = bool_get(p, parms + p->offset);
+    });
+    return takes;
+}
+
 bool contains(const Levels& levels, const std::string& level) {
     return std::find(levels.begin(), levels.end(), level) != levels.end();
 }
@@ -1849,13 +1865,13 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
                 blocking_action_ = op->path();
                 streaming->record_publication("stream needed f" + std::to_string(scene.world.frame()) + " " + blocking_action_);
             }
-            if (op->cls->name == names().make("SeqAct_TdCheckpoint")) {
+            if (op->cls->name == names().make("SeqAct_TdCheckpoint") && pin == 0) {
                 auto targets = scene.world.kismet()->linked_object_values(op, "Checkpoint");
                 if (targets.size() != 1 || !targets.front()) throw std::runtime_error("invalid checkpoint link");
                 auto* target = targets.front();
                 const auto* next = chapter_->checkpoint(str_get(array(target, "CheckpointName", PropKind::Str)));
                 const auto* current = chapter_->checkpoint(active_checkpoint());
-                if (next && next->can_follow(current)) {
+                if (next && next->can_follow(current) && takes_checkpoint(scene.world, op, target)) {
                     select_checkpoint(target);
                     if (active_checkpoint() == going_to_) going_to_.clear();
                 }
@@ -2116,7 +2132,7 @@ void Session::select_checkpoint(Object* start) {
 void Session::tutorial_action(Object* op, int input) {
     if ((!hud_ && !menus_) || !op || !op->cls || !op->props) return;
     // With the real menus the script of the action opens its own scene.
-    if (me_player_input_action(scene.world, op) || menus_ || op->cls != tutorial_messages_) return;
+    if (menus_ || op->cls != tutorial_messages_) return;
     me_tutorial_message_action(scene.world, *hud_, op, input);
 }
 
