@@ -40,7 +40,7 @@ No whole Flight was played with it, and nothing was measured on the console.
 
 ## Gain
 
-MEASURED on the host, instructions per tick, seed 1.
+Host, MEASURED, instructions per tick, seed 1. Vita: not measured yet.
 
 | Place | Part | Before | After | |
 | --- | --- | --- | --- | --- |
