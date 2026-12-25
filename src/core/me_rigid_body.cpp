@@ -16,7 +16,7 @@
 #include "world.h"
 
 namespace amr {
-bool loose_old = std::getenv("ME_LOOSE_OLD") != nullptr;
+bool loose_old = std::getenv("ME_LOOSE_NEW") == nullptr;
 
 namespace {
 // Read in the PC executable 58de3df2 unless marked. PhysX default: known from the documentation of the library.

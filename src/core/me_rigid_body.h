@@ -9,7 +9,8 @@
 namespace amr {
 class World;
 
-// A/B control: a loose prop gets a body from a blow alone, a bounce is heard above 2 m/s. loose_old.flag
+// A/B control: a loose prop gets a body from a blow alone, a bounce is heard above 2 m/s. On until the bodies have been
+// measured on the console: ME_LOOSE_NEW, or loose_new.flag there, gives every loose prop its body.
 extern bool loose_old;
 
 // Actors that the physics library of the PC moves (PHYS_RigidBody), one body each: a thrown grenade, a dropped weapon,
