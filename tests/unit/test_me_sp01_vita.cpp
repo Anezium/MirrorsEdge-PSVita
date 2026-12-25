@@ -1111,7 +1111,7 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
                 throw std::runtime_error(why);
             SceneBindingPlan plan(rows);
             if (!session.commit_zone_swap(zone, plan, why)) throw std::runtime_error(why);
-            const size_t bodies = size_t(std::count_if(rows.begin(), rows.end(), [](const auto& b) { return b.body(); }));
+            const size_t bodies = size_t(std::count_if(rows.begin(), rows.end(), [](const auto& b) { return b.body() || b.late(); }));
             CHECK_EQ(rows.size() - bodies, count);
             CHECK(session.sync_bindings(plan).size() >= rows.size());
             CHECK(session.bindings_complete() && session.active_zone_index() == zone);

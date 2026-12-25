@@ -513,6 +513,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     bool skipping = false;
     const bool level_report = std::getenv("ME_ROUTE_LEVELS");
     std::string left_undrawn;
+    std::vector<std::string> late;  // levels that the drawn scene holds and shows once they are loaded
     for (int frame = 0; ; ++frame) {
         if (script_trace && w.kismet()) w.kismet()->set_trace(true);
         if (census) {
@@ -531,13 +532,16 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             std::vector<SceneBinding> rows;
             if (!load_scene_bindings(game.zone_scene_path(zone),&rows,&why) ||
                 !game.commit_zone_swap(zone,SceneBindingPlan(rows),why)) throw std::runtime_error(why);
+            late.clear();
+            for (const auto& row : rows) if (row.late()) late.push_back(row.component);
         }
         // ME_ROUTE_LEVELS=1: the levels in memory that the drawn zone leaves out, each time the list changes.
         if (level_report && game.story().streaming) {
             const auto* drawn = spec ? &spec->zones[size_t(game.active_zone_index())] : nullptr;
             std::string out;
             for (const auto& l : game.story().streaming->state().levels())
-                if (l.loaded && drawn && std::find(drawn->begin(),drawn->end(),l.name) == drawn->end()) out += " "+l.name;
+                if (l.loaded && drawn && std::find(drawn->begin(),drawn->end(),l.name) == drawn->end())
+                    out += (std::find(late.begin(),late.end(),l.name) == late.end() ? " " : " late:")+l.name;
             if (out != left_undrawn)
                 std::fprintf(stderr,"undrawn frame=%d E%d %s:%s\n",frame,game.active_zone_index(),
                     game.story().active_checkpoint().c_str(),(left_undrawn = out).c_str());

@@ -1784,6 +1784,24 @@ struct Cook {
         }
     }
 
+    // Levels that arrive after the zone is drawn. All that stands still in one has one binding, to show with it.
+    std::vector<std::string> late;
+
+    void bind_late_levels() {
+        for (const auto& name : late) {
+            const auto index = int32_t(scene.bindings.size());
+            size_t draws = 0;
+            for (size_t i = 0; i < scene.draws.size(); ++i)
+                if (draw_levels[i] == name && scene.draws[i].binding_index < 0) scene.draws[i].binding_index = index, ++draws;
+            std::cout << "late level " << name << " draws=" << draws << '\n';
+            SceneBinding binding;
+            binding.actor = SceneBinding::whole_level;
+            binding.component = binding.level = name;
+            for (int k = 0; k < 4; ++k) binding.baked_actor[5 * k] = 1.f;
+            scene.bindings.push_back(std::move(binding));
+        }
+    }
+
     void finish(size_t map_count) {
         survey.run(stem, "scene", "strip doors", [&] { emit_strip_doors(); });
         emit_wire_meshes();
@@ -1792,6 +1810,7 @@ struct Cook {
         if (draw_levels.size() != scene.draws.size()) throw std::runtime_error("a draw without its level");
         for (size_t i = 0; i < draw_levels.size(); ++i)
             levels << scene.draws[i].first_index << ',' << scene.draws[i].index_count << ',' << draw_levels[i] << '\n';
+        bind_late_levels();
         levels.close(); reach_rows.close(); views.close(); provenance.close();
         std::cout << "graph_bakes=" << baked << " emissive=" << glowing << " translucent_BC3=" << coverage
                   << " scalar_opacity=" << scalar_alpha << " looks=" << looks << " beams=" << beam_materials << " added_light=" << added_light << " diagnostics=" << diagnostics << '\n';
@@ -2173,11 +2192,13 @@ void lod(const fs::path& bin, const fs::path& scene, const std::string& stem) {
 // Even a single --set invocation must see the same lights and the same walls. Keep
 // this linker separate from the zone used for collision, materials and checkpoints.
 me::story_cook::ChapterLights chapter_lights(const campaign::ChapterSpec& spec, const fs::path& data,
-                                            const fs::path& input) {
+                                            const fs::path& input, bool late) {
     me::story_cook::ChapterLights result;
     // Visit each source map once, in its first authored restore. A union of two
     // restores is not itself a valid world and may contain incompatible scripts.
-    for (const auto& levels : spec.zones) {
+    std::vector<Levels> sets;
+    for (const auto& zone : spec.zones) sets.push_back(late ? campaign::scene_levels(spec, zone) : zone);
+    for (const auto& levels : sets) {
         if (std::all_of(levels.begin(), levels.end(), [&](const auto& name) { return result.maps.count(name); }))
             continue;
         MeRuntime rt;
@@ -2190,7 +2211,10 @@ me::story_cook::ChapterLights chapter_lights(const campaign::ChapterSpec& spec, 
         for (size_t n = 0; n < rt.linker.packages().size(); ++n) {
             const auto& name = rt.linker.packages()[n]->name();
             if (std::find(levels.begin(), levels.end(), name) == levels.end() || result.maps.count(name)) continue;
-            result.neighbours[name] = me::mover_levels(spec.zones, name);
+            // The movers of a checkpoint's levels keep the lights of those; a late level sees all that is there with it.
+            const bool listed = std::any_of(spec.zones.begin(), spec.zones.end(),
+                [&](const auto& zone) { return std::find(zone.begin(), zone.end(), name) != zone.end(); });
+            result.neighbours[name] = me::mover_levels(listed ? spec.zones : sets, name);
             cook.gathering = &result.maps[name];
             for (auto* obj : rt.linker.package_exports(n)) cook.collect(obj);
         }
@@ -2202,7 +2226,8 @@ void cook_scene(MeRuntime& rt, World& w, const fs::path& data, const fs::path& i
                 const fs::path& scene, const Levels& levels, int limit,
                 const std::string& checkpoint_name, const std::string& stem,
                 bool story = false, const fs::path& catalog = {},
-                const me::story_cook::ChapterLights* lights = nullptr, bool backdrop = false, int light_side = 0) {
+                const me::story_cook::ChapterLights* lights = nullptr, bool backdrop = false, int light_side = 0,
+                const Levels& late = {}) {
     auto& lk = rt.linker;
     auto* start = sp01::checkpoint(w, checkpoint_name);
     if (backdrop) {
@@ -2240,17 +2265,20 @@ void cook_scene(MeRuntime& rt, World& w, const fs::path& data, const fs::path& i
                           limit, start, stem, story, catalog);
     cook.chapter = lights;
     cook.pages.limit(light_side);
+    cook.late = late;
+    auto drawn = levels;
+    drawn.insert(drawn.end(), late.begin(), late.end());
     for (size_t n = 0; n < lk.packages().size(); ++n) {
-        if (std::find(levels.begin(), levels.end(), lk.packages()[n]->name()) == levels.end()) continue;
+        if (std::find(drawn.begin(), drawn.end(), lk.packages()[n]->name()) == drawn.end()) continue;
         for (auto* obj : lk.package_exports(n))
             survey.run(lk.packages()[n]->name(), "decal", obj ? obj->path() : "", [&] { cook.decals.find(obj); });
     }
     for (size_t n = 0; n < lk.packages().size(); ++n) {
-        if (std::find(levels.begin(), levels.end(), lk.packages()[n]->name()) == levels.end()) continue;
+        if (std::find(drawn.begin(), drawn.end(), lk.packages()[n]->name()) == drawn.end()) continue;
         for (auto* obj : lk.package_exports(n))
             survey.run(lk.packages()[n]->name(), "scene", obj ? obj->path() : "", [&] { cook.collect(obj); });
     }
-    cook.finish(levels.size());
+    cook.finish(drawn.size());
 }
 
 std::vector<uint8_t> read_file(const fs::path& path) {
@@ -2383,7 +2411,7 @@ int main(int argc, char** argv) try {
     if (argc < 3) {
         std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] "
                      "[--only boot,link,collision,scene[,audio]] [--chapters table] [--survey file] [--zone z0|pt2|all | "
-                     "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] | --backdrop map [--light 512]] [--no-highlights]\n";
+                     "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] | --backdrop map [--light 512]] [--no-highlights] [--no-late-levels]\n";
         return 2;
     }
     std::cout << std::unitbuf;
@@ -2391,12 +2419,13 @@ int main(int argc, char** argv) try {
     const auto plain = (stage / "plain").string();
     int limit = 128;
     std::string zone, chapter, sets;
-    bool shared = false, backdrop = false;
+    bool shared = false, backdrop = false, late_too = true;
     int light_side = 0;
     std::set<std::string> tasks;
     for (int i = 3; i < argc; ++i) {
         const std::string key = argv[i];
         if (key == "--shared-textures") { shared = true; continue; }
+        if (key == "--no-late-levels") { late_too = false; continue; }  // the zones as before docs/engine/rule-late-levels.md
         if (key == "--no-highlights") { me::story_cook::Cook::highlights = false; continue; }
         require(++i < argc && *argv[i], "missing value: " + key);
         const std::string value = argv[i];
@@ -2441,7 +2470,7 @@ int main(int argc, char** argv) try {
         me::story_cook::ChapterLights lights;
         if (run("scene") && spec->zones.size() > 1) {
             survey.zone = spec->id;
-            survey.run(spec->persistent, "lighting", "", [&] { lights = chapter_lights(*spec, data, input); });
+            survey.run(spec->persistent, "lighting", "", [&] { lights = chapter_lights(*spec, data, input, late_too); });
         }
         for (const auto& set : selection) {
             const auto& levels = spec->providers(set.zone);
@@ -2473,10 +2502,24 @@ int main(int argc, char** argv) try {
                 campaign::prepare_collision_cook(world);
                 collisions(rt.linker, levels, dir / "collision", true);
             }
+            const auto late = late_too ? campaign::late_levels(*spec, levels) : Levels{};
             if (run("scene")) survey.run(levels.front(), "scene", set.checkpoint, [&] {
-                cook_scene(rt, world, data, input, dir / "scene", levels, limit, set.checkpoint,
-                           spec->persistent, true, shared ? root / "textures" : fs::path{},
-                           lights.maps.empty() ? nullptr : &lights, backdrop, light_side);
+                const auto cook = [&](MeRuntime& runtime, World& w) {
+                    cook_scene(runtime, w, data, input, dir / "scene", levels, limit, set.checkpoint,
+                               spec->persistent, true, shared ? root / "textures" : fs::path{},
+                               lights.maps.empty() ? nullptr : &lights, backdrop, light_side, late);
+                };
+                if (late.empty()) cook(rt, world);
+                else {
+                    // A world of its own: the boot images and the collision of the zone hold the levels of its checkpoint alone.
+                    const auto all = campaign::scene_levels(*spec, levels);
+                    MeRuntime runtime;
+                    sp01::boot(runtime, data.string(), (input / "plain").string(), all, "INT");
+                    World with(runtime.linker, *runtime.vm);
+                    instance_me_meshes(with);
+                    if (!with.adopt_levels(all, &why)) throw std::runtime_error(why);
+                    cook(runtime, with);
+                }
                 lod(fs::absolute(argv[0]).parent_path(), dir / "scene", spec->persistent);
             });
         }

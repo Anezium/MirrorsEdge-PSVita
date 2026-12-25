@@ -368,6 +368,30 @@ TEST(me_campaign_table_adds_chapters) {
     CHECK(spec == chapter_for_id("SP77"));
 }
 
+// Kismet loads some levels together with those of a zone that no checkpoint names: the city behind a roof, an arena.
+TEST(me_campaign_late_levels_follow_the_load_that_brings_a_zone) {
+    std::istringstream table(
+        "chapter\tSP78\tTest\tQuay_p\t3\nlevel\tQuay_Start\t0\nlevel\tQuay_Hall\t1\nlevel\tQuay_Hall_Art\t1\t2\n"
+        "level\tQuay_Far\t2\nlevel\tQuay_City\nlevel\tQuay_Song\nlevel\tQuay_Other\n"
+        "checkpoint\tStart\t0\t0\ncheckpoint\tHall\t1\t10\ncheckpoint\tFar\t2\t20\ndefault\tStart\n"
+        "load\t7\tQuay_Hall\tQuay_Hall_Art\tQuay_City\nload\t8\tQuay_Song\nload\t9\tQuay_Far\tQuay_City\tQuay_Other\n"
+        "volume\t3\tQuay_Hall\tQuay_Other\n");
+    add_chapters(table);
+    const auto* spec = chapter_for_id("SP78");
+    CHECK(spec != nullptr);
+    if (!spec) return;
+    CHECK(late_levels(*spec, spec->zones.at(0)).empty());
+    // Two of the three levels of the first load. Not the load of one level, not the volume, and in WorldInfo order.
+    CHECK(late_levels(*spec, spec->zones.at(1)) == Levels{"Quay_City"});
+    CHECK(scene_levels(*spec, spec->zones.at(1)) == Levels({"Quay_p", "Quay_Hall", "Quay_Hall_Art", "Quay_City"}));
+    CHECK(late_levels(*spec, spec->zones.at(2)).empty());  // one of three is another room's load
+    // The cook of the picture may open that set. It is no place to start from.
+    CHECK(chapter_packages(scene_levels(*spec, spec->zones.at(1))).back() == "Quay_City");
+    bool rejected = false;
+    try { chapter_levels(scene_levels(*spec, spec->zones.at(1))); } catch (const std::runtime_error&) { rejected = true; }
+    CHECK(rejected);
+}
+
 TEST(me_campaign_authored_sets_and_unloads) {
     auto verify = [](const char* id, size_t count, size_t groups, const std::vector<size_t>& sizes) {
         const auto& spec = *chapter_for_id(id);

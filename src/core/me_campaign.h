@@ -62,6 +62,11 @@ const Levels& chapter_levels(const Levels& levels);
 Levels read_chapter_levels(std::istream& stream);
 Levels read_chapter_levels(const std::string& file);
 Levels chapter_packages(const Levels& levels);
+// The levels that Kismet loads together with those of a zone and that no checkpoint lists for it, such as the city behind
+// a roof. They are in memory while the zone is drawn. In WorldInfo order.
+Levels late_levels(const ChapterSpec& spec, const Levels& zone);
+// The levels of the picture of a zone: its own, then the late ones.
+Levels scene_levels(const ChapterSpec& spec, const Levels& zone);
 Levels startup_packages();
 
 // For a disposable host cooker world, before baking fixed collision.

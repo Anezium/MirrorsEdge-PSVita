@@ -14,6 +14,10 @@ struct SceneBinding {
     // where one of them stands. `actor` is this mark and `component` the path of the mesh.
     static constexpr const char* any_actor = "*";
     bool body() const { return actor == any_actor; }
+    // All that stands still in a level that arrives after its zone is drawn, for example a backdrop. `actor` is this mark
+    // and `component` the name of the level. It shows while the level is loaded and visible.
+    static constexpr const char* whole_level = "**";
+    bool late() const { return actor == whole_level; }
     // Box of the cooked vertices of a body, found when the scene is read. Empty when nobody measured it.
     float lo[3] = {}, hi[3] = {-1, -1, -1};
     bool boxed() const { return hi[0] >= lo[0]; }
@@ -51,7 +55,7 @@ public:
     // Another draw list for the same world. A binding that was there stays resolved.
     void replace(const std::vector<SceneBinding>& bindings);
     const std::vector<SceneBindingState>& sync(World& world, const StreamingState* streaming);
-    // After sync: the bindings without an actor because their level, one of `zone`, is not loaded.
+    // After sync: the bindings without an actor because their level, one of `zone` or a late one, is not loaded.
     size_t absent(const StreamingState& streaming, const std::vector<std::string>& zone) const;
 
     // While character capture owns the property caches, only use bound
@@ -64,7 +68,7 @@ public:
 #else
     void check(World&, const StreamingState*) const {}
 #endif
-    size_t placed_actors() const;  // rows of the scene that name an actor, so without the bodies
+    size_t placed_actors() const;  // rows of the scene that name an actor, so without the bodies and the late levels
     size_t questions() const { return questions_; }  // bindings searched by path so far
 
 private:
@@ -91,7 +95,7 @@ private:
         const Object* actor = nullptr;  // for comparison only
         std::vector<Name> component_path;
         uint64_t miss_revision = ~uint64_t(0);
-        bool body = false;
+        bool body = false, late = false;
     };
     std::vector<SceneBinding> bindings_;  // Those of the scene, then the wearers of its bodies.
     std::vector<Target> targets_;

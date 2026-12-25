@@ -157,6 +157,11 @@ SceneBindingState body_state(std::pair<uint32_t, uint32_t> range) {
     s.count = range.second;
     return s;
 }
+SceneBindingState late_state(const SceneBinding& b, const StreamingState* stream) {
+    auto s = body_state({0, 0});
+    s.visible = !stream || (stream->is_loaded(b.component) && stream->is_visible(b.component));
+    return s;
+}
 bool is_swapped(const std::vector<const Object*>& swapped, const Object* actor) {
     return !swapped.empty() && std::binary_search(swapped.begin(), swapped.end(), actor);
 }
@@ -212,6 +217,7 @@ std::vector<SceneBindingState> sync_scene_bindings(const std::vector<SceneBindin
     for(size_t i=0;i<bs.size();++i) {
         const auto& b=bs[i];
         if (b.body()) { states[i] = body_state(ranges[i]); continue; }
+        if (b.late()) { states[i] = late_state(b, stream); continue; }
         auto* a = resolve_actor(b, w);
         auto* c = mesh_component(a);
         if (a && c && a->outer && c->path()==b.component && a->outer->path()==b.level)
@@ -226,6 +232,7 @@ bool mover_bind_slow = std::getenv("ME_MOVER_BIND_SLOW") != nullptr;
 SceneBindingPlan::SceneBindingPlan(const std::vector<SceneBinding>& bindings)
     : bindings_(bindings), targets_(bindings.size()), states_(bindings.size()), placed_(bindings.size()) {
     for (size_t i = 0; i < placed_; ++i) {
+        targets_[i].late = bindings_[i].late();
         if (!bindings_[i].body()) continue;
         targets_[i].body = true;
         states_[i] = body_state({0, 0});
@@ -233,7 +240,7 @@ SceneBindingPlan::SceneBindingPlan(const std::vector<SceneBinding>& bindings)
 }
 
 size_t SceneBindingPlan::placed_actors() const {
-    return size_t(std::count_if(targets_.begin(), targets_.begin() + std::ptrdiff_t(placed_), [](const Target& t) { return !t.body; }));
+    return size_t(std::count_if(targets_.begin(), targets_.begin() + std::ptrdiff_t(placed_), [](const Target& t) { return !t.body && !t.late; }));
 }
 
 // A mesh change is rare next to the frames, so the wearers are listed anew. Each keeps what is known of it.
@@ -410,7 +417,8 @@ size_t SceneBindingPlan::absent(const StreamingState& stream, const std::vector<
         if (states_[i].resolved) continue;
         const auto name = bindings_[i].level.substr(0, bindings_[i].level.find('.'));
         const auto* level = stream.find(name);
-        count += level && !level->loaded && std::find(zone.begin(), zone.end(), name) != zone.end();
+        const bool late = std::any_of(bindings_.begin(), bindings_.end(), [&](const auto& b) { return b.late() && b.component == name; });
+        count += level && !level->loaded && (late || std::find(zone.begin(), zone.end(), name) != zone.end());
     }
     return count;
 }
@@ -436,6 +444,7 @@ bool SceneBindingPlan::sync_impl(World& w, const StreamingState* stream, bool bo
         const auto& b = bindings_[i];
         auto& target = targets_[i];
         if (target.body) continue;
+        if (target.late) { states_[i] = late_state(b, stream); continue; }
         if (stream && same_world && target.component_path.empty() &&
             target.miss_revision == actor_rev) {
             continue;

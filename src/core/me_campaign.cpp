@@ -523,10 +523,35 @@ Levels startup_packages() {
     return {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame", "TdSharedContent", "TdSpContent"};
 }
 
+Levels late_levels(const ChapterSpec& spec, const Levels& zone) {
+    Levels late;
+    const auto in = [](const Levels& levels, const std::string& name) {
+        return std::find(levels.begin(), levels.end(), name) != levels.end();
+    };
+    std::vector<const ChapterSpec::Request*> with;  // the actions that bring at least half of their levels to this zone
+    for (const auto& load : spec.loads) {
+        const auto own = size_t(std::count_if(load.levels.begin(), load.levels.end(), [&](const auto& name) { return in(zone, name); }));
+        if (load.levels.size() > 1 && 2 * own >= load.levels.size()) with.push_back(&load);
+    }
+    for (const auto& name : spec.sublevels)
+        if (!in(zone, name) && std::any_of(with.begin(), with.end(), [&](const auto* load) { return in(load->levels, name); }))
+            late.push_back(name);
+    return late;
+}
+
+Levels scene_levels(const ChapterSpec& spec, const Levels& zone) {
+    auto levels = zone;
+    const auto late = late_levels(spec, zone);
+    levels.insert(levels.end(), late.begin(), late.end());
+    return levels;
+}
+
 Levels chapter_packages(const Levels& levels) {
     const auto* spec = levels.empty() ? nullptr : chapter_for_map(levels.front());
     const bool live = spec && std::find(spec->live_sets.begin(), spec->live_sets.end(), levels) != spec->live_sets.end();
-    const auto& zone = live ? levels : chapter_levels(levels);
+    const bool scene = spec && std::any_of(spec->zones.begin(), spec->zones.end(),
+        [&](const auto& zone) { return levels.size() > zone.size() && scene_levels(*spec, zone) == levels; });
+    const auto& zone = live || scene ? levels : chapter_levels(levels);
     const auto& assets = spec->assets;
     auto names = startup_packages();
     names.insert(names.end(), assets.begin(), assets.end());

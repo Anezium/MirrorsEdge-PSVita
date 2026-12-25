@@ -3,7 +3,7 @@ title: The decals of a level are drawn from the pieces that its package stores
 kind: rule
 scope: engine
 status: host-proven
-commits: [a198cb01, 87b8ab71, 893fd933, 8c0e4180, a7b090d1, 82b5c96d, acccc50d, 92bb50ea]
+commits: [a198cb01, 87b8ab71, 893fd933, 8c0e4180, a7b090d1, 82b5c96d, acccc50d, 92bb50ea, 04c9effb]
 files: [src/core/mesh.cpp, src/vita/decal.h, src/vita/scene_file.h, src/vita/render.cpp, src/vita/me_main.cpp, shaders/tex_decal_f.cg, shaders/tex_decal_bright_f.cg, tools/me_decal_cook.h, tools/me_sp01_cook.cpp, tools/me_cook_scene.cpp, tools/me_diffuse_material.h, tools/scene_lod_cook.h, tools/me_path_view.h]
 games: [Mirror's Edge]
 ---
