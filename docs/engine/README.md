@@ -167,7 +167,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 263)
+## Behaviour of the original engine (`rule`, 264)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -203,6 +203,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A widget takes its font, colours and images from the skin as on the PC](rule-interface-styles.md) | engine | host-proven | Every widget of the real menus names a style of the skin and looks different in each of its states. |
 | [Advance streamed levels after sequence visits](rule-stream-visits.md) | engine | proposed | A group of levels can disappear before the next sequence visit, making a successor run too early. |
 | [An actor is fitted in the world at its spawn point](rule-spawn-in-free-space.md) | engine | host-proven | The officers of Flight E7 had their feet in the ground until their first jump: centre at z 1348.2, 1389.0 on the PC. |
+| [An animation group keeps the clip that fires its marks, and chooses the clip it follows on each tick](rule-animation-group-leaders.md) | engine | host-proven | Clips of one group (`AnimGroups` of the tree) play in step: one of them leads the time, one may fire its marks (steps, sounds). |
 | [An effect that a startup class names is found in the level that carries it](rule-effect-named-at-startup.md) | engine | host-proven | The muzzle flash, the tracer and the shells of a weapon had no emitter at all: the effect started, lived for no time and made nothing. |
 | [Animations of the interface change opacity and colour as on the PC](rule-interface-animations.md) | engine | host-proven | The logo, the stars of a race and the picture of the pad fade and flash by small animations of the engine. |
 | [Apply PrePivot before actor scale and rotation when placing brushes](rule-brush-prepivot.md) | engine | host-proven | Flight skipped RPA_Lower. |
