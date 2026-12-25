@@ -30,6 +30,18 @@ class Package;
 extern bool window_slow;
 extern bool mover_tree_slow;
 extern bool mover_rows_slow;
+// The number of stores into the pose or the collision flag of a mover. 0 outside of a tick
+// or while such a field is lent: then each query reads the movers itself. The
+// first query of a tick always reads them.
+extern uint64_t mover_mark;
+extern bool mover_mark_slow;
+void note_mover_store(const Object* owner, bool lent);
+struct MoverMarkScope {
+    MoverMarkScope();
+    ~MoverMarkScope() { mover_mark = 0; }
+    MoverMarkScope(const MoverMarkScope&) = delete;
+    MoverMarkScope& operator=(const MoverMarkScope&) = delete;
+};
 // A/B control for one mover list per native probe that casts a few rays with
 // no script between them: ledges, hands against a wall, a walk to a point.
 extern bool probe_batch_slow;
@@ -355,15 +367,25 @@ private:
     mutable std::vector<MoverRow> mover_rows_;
     mutable std::vector<std::unique_ptr<MoverRest>> mover_rests_;
     mutable std::vector<uint64_t> mover_batches_;  // the sweep batch that last checked each pose
+    bool mover_marks_ = true;  // each component belongs to its mover, so the marks hear of it
     void capture_mover(const InstancedMover& mover) const;
     std::vector<uint8_t> instanced_mover_mask_;
+    struct NearMover;
     struct MoverWindow {
         uint64_t batch = 0;
         Vec3 lo{}, hi{};
-        std::vector<uint32_t> indices;
+        std::vector<NearMover> movers;
         bool busy = false;
     };
     mutable MoverWindow mover_window_;
+    // The movers that collide and where they are, as of one mover_mark.
+    struct MoverList {
+        uint64_t mark = 0;
+        std::vector<NearMover> movers;
+    };
+    mutable MoverList mover_list_;
+    void read_movers() const;
+    void check_mover_list() const;
     mutable uint32_t mover_pose_ = 0;
 
     struct Triangle {

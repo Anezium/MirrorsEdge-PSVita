@@ -204,6 +204,7 @@ struct Class : State {
     std::vector<std::pair<Name, Object*>> component_defaults;
     std::vector<std::pair<Object*, Object*>> interfaces;
     bool intrinsic = false;  // synthesized: Core's native-only classes (Class, Function, ...)
+    mutable uint8_t mover = 0;  // cache of note_mover_store(): 0 unknown, 1 no, 2 yes
     Class* super_class() const { return static_cast<Class*>(super); }
 };
 
@@ -229,6 +230,7 @@ struct Property : Field {
     HeaderProperty header = HeaderProperty::Unlinked;
     mutable uint8_t refers = 0;  // cache of holds_references(): 0 unknown, 1 no, 2 yes
     bool watched = false;  // the tick keeps an answer that hangs on this field: see World::stored
+    bool poses = false;    // a watched field that places an actor or a component
     int32_t size() const { return elem_size * array_dim; }
 };
 
