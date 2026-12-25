@@ -73,6 +73,12 @@ for _name, _pc, _end, _what, _args in (('touch_pair', 0xB967E0, 0xB96821, 'AActo
              note='the mover is self. The place and the normal of the contact are other cases. Ours takes the partner off both lists before the first script'))
 
 
+# The flash of the slow time when it is full again.
+CHARGED = [f'self.PP{k}Charged' for k in ('FadeInTimer', 'PeakDurationTimer', 'FadeOutTimer', 'TargetStrength', 'CurrentStrength')]
+CASES.append(Case('activate_charged', 0x12613C0, 0x126140E, 'src/core/me_parkour.cpp:activate_charged', {'self': 'TdHudEffect_ReactionTime', 'effect': 'PostProcessEffect'},
+     [*[F(f'self.PPStrengthCharged+{k}', 'f', 0, 2) for k in (8, 12, 16)], F('self.bIsActive', 'b'), F('effect.bShowInGame', 'b')], [*[(k, 'f') for k in CHARGED], ('self.bIsActive', 'b'), ('effect.bShowInGame', 'b')],
+     title='UTdHudEffect_ReactionTime::ActivateCharged', host='native:ActivateCharged', refs={'self.Effect': 'effect'}, rows=400))
+
 # The volume a pawn is in. Its touches say which volumes ask. The head has a volume too: nothing in this game asks for it.
 VOLUMES = ('one', 'two', 'three')
 
