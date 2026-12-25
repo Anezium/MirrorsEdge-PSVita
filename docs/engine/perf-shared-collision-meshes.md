@@ -74,4 +74,10 @@ Not measured.
 
 All collision of Mirror's Edge has to be cooked again. A file of version 5 or 6 stops with a line that says so.
 
-The host cannot say what 700 more blocks of 4 to 500 kB do to the console's heap. Compare the largest free block there with `own_meshes.flag`. That flag keeps the many blocks, so compare with the build before as well. If the blocks hurt, a larger `kSharedBytes` lowers their number: the median shared mesh has 11 kB.
+The host cannot say what 700 more blocks of 4 to 500 kB do to the console's heap. Compare three things there, on the roofs of chapter 2 or at the Avenue, each with its own collision files:
+
+1. The build before this change.
+2. This build with `own_meshes.flag`: the many blocks without the sharing.
+3. This build without the flag.
+
+Read the largest free block and the longest unload of a level each time. If 2 is worse than 1, the blocks hurt. A larger `kSharedBytes` then lowers their number: the median shared mesh has 11 kB.
