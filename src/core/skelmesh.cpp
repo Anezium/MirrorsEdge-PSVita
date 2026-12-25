@@ -88,6 +88,18 @@ Quat quat_mul(const Quat& a, const Quat& b) {
     };
 }
 
+Quat pc_multiply(Quat a, Quat b) {
+    const float t0 = (b.y - b.z)*(a.z - a.y);
+    const float t2 = (b.z + b.y)*(a.w - a.x);
+    const float t3 = (b.w - b.x)*(a.y + a.z);
+    const float t4 = (b.x + b.y)*(a.x + a.z);
+    const float t5 = (b.w - b.z)*(a.y + a.w);
+    const float t6 = (b.w + b.z)*(a.w - a.y);
+    const float sum = (t6 + t5) + t4;
+    const float half = ((b.x - b.y)*(a.z - a.x) + sum)*.5f;
+    return {((b.x + b.w)*(a.x + a.w) + half) - sum, (half + t2) - t6, (half + t3) - t5, (half + t0) - t4};
+}
+
 Quat quat_from_axes(Vec3 x, Vec3 y) {
     const auto unit = [](Vec3 a) {
         const float s = 1.f / std::sqrt(std::max(a.x*a.x + a.y*a.y + a.z*a.z, 1.e-12f));

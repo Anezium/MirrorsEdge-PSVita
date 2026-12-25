@@ -52,7 +52,7 @@ All 50 Matinees together carry 230 tracks:
 | Engine.InterpTrackFloatProp | 11 | yes |
 | Engine.InterpTrackSound | 19 | no (audio) |
 | Engine.InterpTrackEvent | 6 | yes |
-| Engine.InterpTrackFaceFX | 4 | no (FaceFX) |
+| Engine.InterpTrackFaceFX | 4 | no; yes in Mirror's Edge ([the faces](engine/rule-face-clips.md)) |
 | Engine.InterpTrackDirector | 3 | streaming view and live camera target |
 | Engine.InterpTrackVisibility | 2 | yes |
 | Engine.InterpTrackFade | 1 | yes (`me_camera_fade`, drawn by the colour table) |

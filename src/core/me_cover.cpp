@@ -151,19 +151,6 @@ Quat pc_quat(Rot3 r) {
     return {q[0], q[1], q[2], q[3]};
 }
 
-// 0x00481e10, `a` is the object of the call.
-Quat pc_multiply(Quat a, Quat b) {
-    const float t0 = (b.y - b.z)*(a.z - a.y);
-    const float t2 = (b.z + b.y)*(a.w - a.x);
-    const float t3 = (b.w - b.x)*(a.y + a.z);
-    const float t4 = (b.x + b.y)*(a.x + a.z);
-    const float t5 = (b.w - b.z)*(a.y + a.w);
-    const float t6 = (b.w + b.z)*(a.w - a.y);
-    const float sum = (t6 + t5) + t4;
-    const float half = ((b.x - b.y)*(a.z - a.x) + sum)*.5f;
-    return {((b.x + b.w)*(a.x + a.w) + half) - sum, (half + t2) - t6, (half + t3) - t5, (half + t0) - t4};
-}
-
 int32_t nearest(double v) { return int32_t(std::nearbyint(float(v))); }
 
 // 0x004814e0 and 0x0116f0a0.

@@ -203,7 +203,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 411)
+## Behaviour of the original engine (`rule`, 415)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -244,6 +244,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A particle born in a cylinder keeps no speed along its axis, in every space](rule-particle-born-in-a-cylinder.md) | engine | host-proven | The dust of a landing flew up or down as well as outwards. |
 | [A pawn on a bone, or without collision, is in the volume of its base](rule-volume-of-a-pawn-on-a-bone.md) | engine | host-proven | The physics volume of a pawn decides its gravity and tells volumes and guards that somebody came or left (`TdBotPawn.PhysicsVolumeChange` keeps a guard moving). |
 | [A pawn that a scene carries begins and ends its touches](rule-a-carried-pawn-touches.md) | engine | host-proven | Chapter 6 never ended. |
+| [A pawn with a clip that moves him goes no further on a track than the clip](rule-clip-and-track-together.md) | engine | host-proven | A scene can move a pawn along a track while he plays a clip that has its own steps. |
 | [A point check tests one shape of a static mesh](rule-point-check-one-shape.md) | engine | host-proven | In the canals of Jacknife the player grabbed a ledge and hung 90 units too low. |
 | [A policeman's controller hears of a wall before he does](rule-controller-hears-of-walls.md) | engine | host-proven | - A policeman who walked into a wall (backing away from Faith, for example) kept pushing against it. |
 | [A ray that starts inside a volume or in solid BSP touches it at once](rule-ray-starts-in-solid.md) | engine | host-proven | In the vent of Flight, a jump at two walls left Faith hanging in the middle of the wall: z 12980.2 at x 3505.8 and 12995.7 at x 4097.3. |
@@ -291,6 +292,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Each component works on its own copy of the animation tree](rule-animtree-copy-per-component.md) | engine | host-proven | In Jacknife the unload of `Stormdrain_All-std_Slc_Spt` was refused after the player had used the first valve: "unsafe metadata reference". |
 | [Each turn of a sound loop draws its wave and its wait again](rule-sound-loops-draw-again.md) | engine | host-proven | A sound with a loop that Kismet starts repeated its first wave without an end and without a silence: the squeak of the train wheels, the sirens, the metal gates, some winds. |
 | [Events of the interface run their operations at the next step of time, as on the PC](rule-interface-sequences.md) | engine | host-proven | What hangs on a click ran inside the click. |
+| [Give a forearm its other shape when the hand turns](rule-arm-shapes.md) | engine | host-proven | When Faith turns a hand, the skin of the forearm narrows at the wrist. |
 | [Guards who come together are made over their hidden ticks](rule-guards-arrive-in-parts.md) | engine | host-proven | Three factories of the Office fire in one tick. |
 | [How a Kismet impulse travels, and when delays and nested sequences fire](rule-kismet-impulse-order.md) | engine | host-proven | A prefab sequence fired "NPC Spawned", "NPC Dead" and "tutorial done" at the same moment, and saves did nothing. |
 | [How a move track of a Matinee turns its actor](rule-matinee-turns-of-a-mover.md) | engine | host-proven | A vent and a car of Escape turned the wrong way round, up to 179 degrees off. |
@@ -338,8 +340,10 @@ Inside a kind, what any UE3 game can use comes first.
 | [The decals of a level are drawn from the pieces that its package stores](rule-decals-from-stored-pieces.md) | engine | host-proven | Signs, letters, floor plans, stripes on glass, stains and puddles were missing. |
 | [The direction of a particle born in a sphere or a cylinder is drawn once, as on the PC](rule-particle-birth-direction.md) | engine | host-proven | Dust and sparks born in a cylinder filled the circle evenly. |
 | [The director track of a Matinee moves the view of the player and gives it back](rule-director-view.md) | engine | host-proven | 1. |
+| [The faces of the story figures move when they speak](rule-face-clips.md) | engine | host-proven | Kate, Celeste, Jacknife, Ropeburn, Miller and Kreeg speak with a closed mouth. |
 | [The fade of the camera is a part of the colour table, and costs the GPU nothing](rule-camera-fade-in-the-colour-table.md) | engine | host-proven | The world gives the fade of the camera (`rule-scene-camera-fade`), and no code drew it. |
 | [The fade track of a scene moves the fade of the camera, as SeqAct_CameraFade does](rule-scene-camera-fade.md) | engine | host-proven | Four scenes fade the picture to or from black, and ours showed the bare scene: the end of the canals (`Stormdrain_Std`, black in 3 of its 10 seconds), two scenes of `Stormdrain_StdE`, and the end of the convoy chase (`Convoy_Chase`, 5 seconds). |
+| [The feet of Faith stand on a slope after a crouch](rule-feet-on-the-ground.md) | engine | host-proven | For about 0.4 s after she crouches from a walk or stands up again, on a slope or on a step, a foot floated or sank where the PC puts it on the floor. |
 | [The first contact: BSP first, then times that are already pulled back](rule-first-contact-of-a-check.md) | engine | host-proven | Each thing alone gave the right contact, and the check of the world still chose another one. |
 | [The flares of the lens are drawn, behind a key](rule-lens-flares.md) | engine | host-proven | On the PC the sun has rays and small coloured reflections, and lamps glare. |
 | [The fog of a level is drawn, behind a key](rule-height-fog.md) | engine | host-proven | A level can hold `HeightFog` actors: air under a height that dims what lies behind it and gives its own light. |
@@ -548,7 +552,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Street officers receive their action impulses and crowd spawners update live agents](rule-street-actions.md) | game | host-proven | The continuous Flight route reached Plaza with six missing action reports after Avenue. |
 | [Suppression fire on the move, and a colleague in the line of fire](rule-guards-suppression-and-colleagues.md) | game | host-proven | Two small rules of the guns of the policemen were not those of the PC. |
 | [The acceleration that the stick asks for in a walk](rule-acceleration-of-the-walk.md) | game | host-proven | On one input in eleven the acceleration or the rest of the sprint energy was not the one of the PC. |
-| [The actions of a leaving level end the policemen they made](rule-actions-clean-up-their-level.md) | game | host-proven | Policemen stayed alive when the level that had made them left. |
+| [The actions of a leaving level end the policemen they made and the scenes they play](rule-actions-clean-up-their-level.md) | game | host-proven | Policemen stayed alive when the level that had made them left. |
 | [The actions that lock and free the input run once, and a dead player takes no checkpoint](rule-input-actions-run-once.md) | game | host-proven | Two actions of the levels did not do what the game does. |
 | [The actors around a place that can be seen from it](rule-visible-colliding-actors.md) | game | host-proven | `foreach VisibleCollidingActors` (native 312) gave every actor in the radius, also those behind a wall or a door. |
 | [The aim of a policeman closes in on the player he sees](rule-policeman-aim.md) | game | host-proven | No bullet of an ordinary policeman could hurt the player, in any chapter. |

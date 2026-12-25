@@ -1,6 +1,7 @@
 // What the controller of the player does around a scene and a load. Our side of cases_player.py.
 #include "core/matinee.h"
 #include "core/me_world.h"
+#include "core/morph.h"
 #include "core/natives_engine.h"
 #include "core/script.h"
 #include "core/linker.h"
@@ -12,6 +13,24 @@ using namespace amr;
 using pcbench::Bench;
 
 namespace {
+// The turn of each forearm and the shapes that it puts on.
+const pcbench::Register forearms("forearms", [](Bench& b) {
+    return [&b] {
+        const auto matrix = [&](const char* name) {
+            Mat4 m;
+            for (int i = 0; i < 16; ++i) m.m[i] = b.number(name + std::string("+") + std::to_string(4 * i));
+            return m;
+        };
+        if (!b.world.get_bool(b.object("self"), "bHasMorphNodes") || !b.loose("constant")) return;
+        const char* const bones[][2] = {{"right", "right_roll"}, {"left", "left_roll"}};
+        for (int arm = 0; arm < 2; ++arm) {
+            const auto weights = forearm_weights(forearm_turn(matrix(bones[arm][0]), matrix(bones[arm][1])));
+            b.world.set_float(b.object("node" + std::to_string(2 * arm)), "NodeWeight", weights.one);
+            b.world.set_float(b.object("node" + std::to_string(2 * arm + 1)), "NodeWeight", weights.other);
+        }
+    };
+});
+
 template<bool Skip> pcbench::Maker cutscene() {
     return [](Bench& b) {
         return [&b] {

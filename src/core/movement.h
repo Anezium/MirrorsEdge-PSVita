@@ -220,6 +220,8 @@ RetailStepOpening retail_step_opening(float normal_z, float approach, float accu
                                       float limit, float walkable, bool walking);
 bool retail_step_recurse(float approach, float time, float length_squared);
 Vec3 retail_step_project(Vec3 delta, Vec3 normal, float time);
+// Where a track takes a pawn whose clip moves him too: at most as far as the clip went.
+Vec3 me_track_step_of_a_clip(World&, Object* pawn, const Vec3& from, const Vec3& to);
 // Event portion of a retail swept move, after the clipped location commit.
 void retail_move_notify_blocking_hit(World&, Object* mover, const SweepHit&);
 float retail_step_pullback(float distance, bool accurate);

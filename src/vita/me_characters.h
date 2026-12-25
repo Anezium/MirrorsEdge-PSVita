@@ -31,6 +31,8 @@ struct PlayerShade {
 };
 PlayerShade player_shade(World& world, Object* arms);
 
+// Her forearms keep one shape when the hand turns, as before. arm_shapes_off.flag, ME_ARM_SHAPES_OFF.
+extern bool arm_shapes_off;
 Object* me_weapon_mesh(World& world, const Class* bot_template, bool local);
 Object* me_weapon_mesh(World& world, const char* bot_template, bool local);
 std::string me_weapon_file(Object* asset, const std::string& dir);

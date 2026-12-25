@@ -26,6 +26,7 @@
 #include "vita/me_crowd_draw.h"
 #include "vita/me_mark_draw.h"
 #include "vita/me_mesh_level.h"
+#include "vita/mesh_shapes.h"
 #include "vita/npc_cull.h"
 
 namespace amr::vita {
@@ -279,6 +280,7 @@ public:
     // The shadow that the body or the weapon of a slot throws on the floor, and the slot of the body that it belongs to.
     // Null for most: people_shadows is off, no lamp makes one, no floor is near, or four others are nearer.
     const BodyShadow* draw_shadow(size_t slot, size_t* body = nullptr) const;
+    const MeshShapes& arm_shapes() const { return arm_shapes_; }
     // Bots and cinematic actors with a mesh that this pack cannot draw, one line each.
     // Anything here is missing from the picture.
     const std::vector<std::string>& undrawn() const { return undrawn_; }
@@ -514,6 +516,8 @@ private:
     std::vector<Mat4> palette_;
     std::vector<float> normals_;
     SkinPalette bones_;
+    MeshShapes arm_shapes_;  // of `upper`
+    std::vector<ActiveMorph> active_shapes_;
     std::unique_ptr<SkinWorkers> workers_;
     uint64_t revision_ = ~uint64_t(0);
     NpcScan scan_;

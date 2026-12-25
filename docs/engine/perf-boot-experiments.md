@@ -33,6 +33,7 @@ Read the flags once at the data root next to `quality30.flag`. The boot log alwa
 | `cores.flag` | Turns something new **on**: [the game alone on its core](perf-thread-layout.md). |
 | `pose_chain_slow.flag` | Builds each pose whole, not [as a plan that gives the bones asked for](perf-pose-bone-chain.md). Printed on its own line. |
 | `pose_steps_slow.flag` | Evaluates [the steps of a pose](perf-pose-steps.md) with the work that nobody reads, as before. Printed on its own line. |
+| `faces_still.flag` | [The faces of the story figures](rule-face-clips.md) do not move when they speak, as before. A change of picture. Printed on its own line. |
 | `base_list_slow.flag` | [The list of attached actors](perf-attached-actor-list.md) is built from all the actors after each change, as before. Printed on its own line. |
 | `awake_slow.flag` | Asks [every actor for work](perf-awake-actors.md) on each tick, as before. Printed on its own line. |
 | `idle_nodes_slow.flag` | Visits [every animation node](perf-idle-anim-nodes.md) of a tree on each tick, as before. Printed on its own line. |

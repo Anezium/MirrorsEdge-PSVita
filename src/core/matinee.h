@@ -229,6 +229,8 @@ public:
     bool wants_update(Object* op) const;
     // Kismet removed the op from its latent list (FinishSequence, abort).
     void detach(Object* op);
+    // The level of the action leaves while it may play.
+    void clean_up(Object* op);
     void abort_for(Object* actor);
     void remove_actor(Object* actor);
     void remove_level(const ObjectSet& removed);
@@ -391,6 +393,9 @@ private:
         bool prop_saved = false;
         float saved_float = 0.f;
         Vec3 saved_vec{};
+        // Of a track of a face: its last update, and whether a key has played.
+        float face_last = 0.f;
+        bool face_first = true;
     };
 
     struct GroupInst {
@@ -461,6 +466,8 @@ private:
     // Playback.
     void stop_play(Play* play, bool restore);
     void terminate(Play* play, bool restore);
+    void give_body_back(const GroupInst& group);
+    void stop_face(const TrackInst& track);
     void fire_output(Play* play, int index);
     // Mirror's Edge.
     MatineeClock::Rules rules(const Play& play) const;
@@ -473,6 +480,7 @@ private:
                        float simulation_dt = 0.f);
     void update_track(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev, bool jump,
                       bool include_prev, float simulation_dt);
+    void update_face(TrackInst& ti, float time, bool jump);
     void fire_events(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev, bool jump,
                      bool include_prev);
     void notify_event(Play* play, const std::string& name);

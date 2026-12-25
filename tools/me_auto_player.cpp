@@ -778,6 +778,11 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             static_cast<unsigned long long>(c.sums),static_cast<unsigned long long>(c.late),
             static_cast<unsigned long long>(c.rays),static_cast<unsigned long long>(c.near));
     }
+    if (snapshot) {
+        const auto& shapes = game.characters().arm_shapes().counts();
+        std::fprintf(stderr,"arm shapes: %llu changes, %zu vertices, highest weight %.3f\n",
+            static_cast<unsigned long long>(shapes.applied),shapes.vertices,shapes.most);
+    }
     if (snapshot) std::fprintf(stderr,"mover bindings: full syncs %llu, searched by path %llu, path entries forced %llu\n",
         static_cast<unsigned long long>(full_syncs),static_cast<unsigned long long>(plan.questions()),static_cast<unsigned long long>(forced_paths));
     streams.join();

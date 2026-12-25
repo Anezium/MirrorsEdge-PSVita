@@ -711,6 +711,111 @@ for keeps in (0, 1):
          near={k: 4e-3 if n % 16 > 11 else 1e-3 if keeps else 4e-4 for n, (k, _) in enumerate(LIMB_OUT)}, note='the PC goes through matrices and the angle of the elbow', title='UTdSkelControlLimb::CalculateNewBoneTransforms' + ', the arm keeps its roll' * keeps)
 
 
+# The ground under a foot. Bone 0 is the root, 1 the hip, 2 the knee, 3 the foot. The ray is answered here, and compared.
+def foot_shape(v, r):
+    q = any_turn(r)
+    at = [r.uniform(-2000, 2000) for _ in range(3)]
+    space = [real(bits(a)) for a in rows_of(q, at)]
+    v.update({f'world+{4 * k}': bits(a) for k, a in enumerate(space)})
+    world = []
+    for n, size in enumerate((30, 15, 42, 40)):
+        q = [real(bits(a)) for a in any_turn(r)]
+        way = [r.gauss(0, 1) for _ in range(3)]
+        length = math.sqrt(sum(a * a for a in way)) or 1.
+        at = [real(bits(a * size * r.uniform(.8, 1.2) / length)) for a in way]
+        v.update({f'local+{32 * n + 4 * k}': bits(a) for k, a in enumerate(q + at)})
+        own = rows_of(q, at)
+        world.append(product(own, world[n - 1]) if n else own)
+    v.update({f'bases+{64 * n + 4 * k}': bits(a) for n, m in enumerate(world) for k, a in enumerate(m)})
+    hip, foot = (product(world[n], space)[12:15] for n in (1, 3))
+    way = [b - a for a, b in zip(hip, foot)]
+    length = math.sqrt(sum(a * a for a in way)) or 1.
+    down = max(r.uniform(-60, 20), 8 - length) + real(v['self.FootOffset'])  # at the hip itself the leg has no direction
+    v.update({f'place+{4 * k}': bits(foot[k] + way[k] / length * down) for k in range(3)})
+    up = [r.gauss(0, .5), r.gauss(0, .5), 1.] if r.random() < .8 else [r.gauss(0, 1) for _ in range(3)]
+    length = math.sqrt(sum(a * a for a in up)) or 1.
+    v.update({f'normal+{4 * k}': bits(up[k] / length) for k in range(3)})
+    if r.random() < .5:  # near where the control had it
+        v['self.InterpolatedPosition'] = bits(foot[2] + r.uniform(-.2, .2))
+
+
+def foot_memory(m):
+    m.allow(m.objects['mesh'] + 0x70, 64)
+    m.compare(m.objects['self'] + 0xE8, 12)
+
+
+def foot_world(m):
+    m.uc.mem_write(m.objects['mesh'] + 0x70, struct.pack('<16I', *(m.log['values'][f'world+{4 * k}'] for k in range(16))))
+
+
+def foot_ray(m, this, args):
+    for n, at in enumerate(args[:2]):
+        for k, a in enumerate(struct.unpack('<3I', m.uc.mem_read(at, 12))):
+            m.log[f'ray+{12 * n + 4 * k}'] = a
+    for at, name in zip(args[2:], ('place', 'normal')):
+        m.uc.mem_write(at, struct.pack('<3I', *(m.log['values'][f'{name}+{4 * k}'] for k in range(3))))
+    return m.log['values']['met']
+
+
+def bone_of_foot(m, this, args):
+    """The rotation of a bone in the component, a quaternion."""
+    v = m.log['values']
+    q = (0., 0., 0., 1.)
+    for n in range(2):
+        b = [real(v[f'local+{32 * n + 4 * k}']) for k in range(4)]
+        q = (q[3] * b[0] + q[0] * b[3] + q[1] * b[2] - q[2] * b[1], q[3] * b[1] - q[0] * b[2] + q[1] * b[3] + q[2] * b[0],
+             q[3] * b[2] + q[0] * b[1] - q[1] * b[0] + q[2] * b[3], q[3] * b[3] - q[0] * b[0] - q[1] * b[1] - q[2] * b[2])
+    m.uc.mem_write(args[0], struct.pack('<4f', *q))
+    return args[0]
+
+
+def foot_space(m, this, args):
+    """The matrix from the component to a space: the world for the foot, then the bone of the knee."""
+    import numpy as np
+    v = m.log['values']
+    if args[2] & 0xFF == 3:
+        own = np.linalg.inv(np.array([real(v[f'bases+{128 + 4 * k}']) for k in range(16)]).reshape(4, 4))
+    else:
+        own = np.array([real(v[f'world+{4 * k}']) for k in range(16)]).reshape(4, 4)
+    m.uc.mem_write(args[0], struct.pack('<16f', *own.ravel()))
+    return args[0]
+
+
+FOOT_OUT = [(f'ray+{4 * k}', 'f') for k in range(6)] + [(f'self.EffectorLocation+{4 * k}', 'f') for k in range(3)] + [('self.EffectorLocationSpace', 'y')] + [
+    (f'self.{k}', 'b') for k in ('bAdjustFootPlacement', 'bAdjustFootRotation', 'bResetOnActivated')] + [('self.InterpolatedPosition', 'f')] + LIMB_OUT
+FOOT_NEAR = {**{f'ray+{4 * k}': 4e-3 for k in range(6)}, **{f'self.EffectorLocation+{4 * k}': 4e-3 for k in range(3)}, 'self.InterpolatedPosition': 4e-3,
+             **{k: 2e-2 if n % 16 > 11 else 2e-3 for n, (k, _) in enumerate(LIMB_OUT)}}
+for faith in (1, 0):  # the feet of Faith, then every choice of the control
+    free = lambda name, is_on: F(f'self.{name}', 'b', choices=[is_on]) if faith else F(f'self.{name}', 'b')
+    case('foot_placement' if faith else 'foot_placement_all', 0x1223770, 0x12246AC, 'src/core/foot_placement.cpp',
+         {'self': 'TdSkelControlFootPlacement', 'mesh': 'TdSkeletalMeshComponent', 'skin': 'SkeletalMesh', 'pawn': 'TdPlayerPawn', 'info': 'WorldInfo'},
+         [F('td_pawn', 'i', choices=[1, 1, 1, 0]), F('met', 'i', choices=[1, 1, 1, 0]), F('foot', 'i', choices=[3])] +
+         [F(f'{n}+{4 * k}', 'f', choices=[0]) for n, count in (('local', 32), ('bases', 64), ('world', 16), ('place', 3), ('normal', 3)) for k in range(count)] +
+         [F(f'bones+{0x48 * n + 0x38}', 'i', choices=[max(n - 1, 0)]) for n in range(4)] +
+         [F('info.DeltaSeconds', 'f', choices=[0, bits(1 / 60), bits(1 / 30), bits(.1)]), F('pawn.SmoothOffset', 'f', choices=[0, 0, bits(3.)]), F('pawn.Floor+0', 'f', choices=[bits(.2)]), F('pawn.Floor+4', 'f', choices=[bits(.1)]),
+          F('pawn.Floor+8', 'f', choices=[bits(1.), bits(.95), bits(.9)]),
+          F('self.FootOffset', 'f', choices=[bits(11.), bits(6.), bits(10.)]), F('self.MaxUpAdjustment', 'f', choices=[bits(50.)]), F('self.MaxDownAdjustment', 'f', choices=[bits(4.), bits(5.), 0]),
+          F('self.MaxFootOrientAdjust', 'f', choices=[bits(45.), bits(10.)]), F('self.PositionInterpolationSpeed', 'f', choices=[bits(20.)]), F('self.RotationInterpolationSpeed', 'f', choices=[bits(20.)]),
+          F('self.InterpolatedPosition', 'f', -2000, 2000, far=False), free('bOrientFootToGround', 0), free('bInterpolateRotation', 0), free('bInterpolatePosition', 0), free('bOnlyEnableForUpAdjustment', 0), free('bAlignFootPlacement', 1),
+          F('self.bAdjustFootPlacement', 'b'), F('self.bAdjustFootRotation', 'b'), F('self.bResetOnActivated', 'b'), F('self.FootUpAxis', 'y', choices=[1, 2, 4]), F('self.bInvertFootUpAxis', 'b'),
+          F('self.FootRotOffset+0', 'i', choices=[0]), F('self.FootRotOffset+4', 'i', choices=[0]), F('self.FootRotOffset+8', 'i', choices=[9102, 0x100000000 - 6917]),
+          F('self.InterpolatedRotation+0', 'i', -9000, 9000, far=False), F('self.InterpolatedRotation+4', 'i', -32768, 32767, far=False), F('self.InterpolatedRotation+8', 'i', -32768, 32767, far=False),
+          F('self.BoneAxis', 'y', choices=[2]), F('self.JointAxis', 'y', choices=[1]), F('self.bInvertBoneAxis', 'b'), F('self.bInvertJointAxis', 'b', choices=[0]), F('self.bMaintainEffectorRelRot', 'b', choices=[0]),
+          F('self.bTakeRotationFromEffectorSpace', 'b', choices=[0]), F('self.EffectorSpaceBoneName', 'i', choices=[0]), F('self.EffectorSpaceBoneName+4', 'i', choices=[0]), F('self.JointTargetSpaceBoneName', 'i', choices=[0]),
+          F('self.JointTargetSpaceBoneName+4', 'i', choices=[0]), F('self.JointTargetLocationSpace', 'y', choices=[3])] + vectors('self.JointTargetLocation', -20, 20),
+         FOOT_OUT, host='foot_placement', args=['foot', '&mesh', '&result'], host_args=[], refs={'mesh.SkeletalMesh': 'skin', 'mesh.Owner': 'pawn'}, blocks={'result': 12, 'out': 192, 'local': 128, 'bases': 256, 'world': 64, 'place': 12, 'normal': 12, 'bones': 4 * 0x48},
+         lists={'result': ('out', 3), 'mesh.SpaceBases': ('bases', 4), 'mesh.LocalAtoms': ('local', 4), 'skin.RefSkeleton': ('bones', 4)}, shape=foot_shape, once=foot_memory, setup=foot_world,
+         code=[(0xD15120, 0xD1624D), (0x4465B0, 0x4466D0), (0x116E730, 0x116E96F), (0x4250E0, 0x4251C0), (0xD101E0, 0xD10640), (0xD10110, 0xD101D2), (0x4A0D40, 0x4A0F00), (0x4814E0, 0x481621), (0x116F0A0, 0x116F1C0),
+               (0x116F460, 0x116F6FD), (0xD0FE30, 0xD0FEEA), (0x446CD0, 0x446D10), (0x1171940, 0x1171B07), (0xEEDC30, 0xEEDCB0), (0x1172000, 0x1172058)],
+         stubs={0xB822C0: Stub('the world info', 0, lambda m, this, args: m.objects['info']), 0x11C3390: Stub('is it a pawn of the game', 0, lambda m, this, args: stack(m) if m.log['values']['td_pawn'] else 0),
+                'TdSkeletalMeshComponent+0x21c': Stub('the ray', 4, foot_ray), 0x40ADC0: Stub('make room', 3, lambda *a: 0), 0x44A940: Stub('inverse of a matrix', 1, inverse), 0xD1B6B0: Stub('the matrix of a space', 5, foot_space),
+                0xD1A900: Stub('the rotation of a bone', 4, bone_of_foot), 0x1311908: Stub('acos', 0, lambda m, this, args: math.acos(max(-1., min(1., m.x87(0)))), '1'),
+                0x13118EA: Stub('asin', 0, lambda m, this, args: math.asin(max(-1., min(1., m.x87(0)))), '1')},
+         globals={0x1FFBCA4: 0, 0x2020740: 0}, tables={**SINES, 0x1F734E0: struct.pack('<16f', *(float(k % 5 == 0) for k in range(16)))},
+         ignored={f'self.InterpolatedRotation+{n}': 'an angle that no foot of Faith uses' for n in (0, 4, 8)} if faith else {}, near=FOOT_NEAR,
+         note='the PC goes through matrices; no goal within 8 units of the hip', title='UTdSkelControlFootPlacement::CalculateNewBoneTransforms' + ('' if faith else ', every option'))
+
+
 # Six poses of a run: forward, right and left, then backward, right and left.
 def directional_shape(v, r):
     if abs(real(v['pawn.Velocity+0'])) < .01:  # she moves; standing still both sides keep the last direction

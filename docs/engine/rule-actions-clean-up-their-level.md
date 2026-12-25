@@ -1,10 +1,10 @@
 ---
-title: The actions of a leaving level end the policemen they made
+title: The actions of a leaving level end the policemen they made and the scenes they play
 kind: rule
 scope: game
 status: host-proven
-commits: [b71129fe, 8230751b]
-files: [src/core/kismet.cpp, src/core/kismet.h, src/core/streaming.cpp]
+commits: [b71129fe, 8230751b, 95e42e1a]
+files: [src/core/kismet.cpp, src/core/kismet.h, src/core/streaming.cpp, src/core/matinee.cpp, src/core/matinee.h, tests/unit/test_matinee.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -29,6 +29,7 @@ the sequences of the level in order, with their children:
 | `SeqAct_TdActorFactory` | the pawn of each member of its `Team`, then the team |
 | `SeqVar_AITeam` | the same, for the team that it holds |
 | `SeqAct_TdHelicopterFactory` | all that is in `SpawnedChoppers` |
+| `SeqAct_Interp` | the scene that it plays |
 
 These are normal destructions: the script runs, and the controller, the weapon and the inventory go as after any other
 `Destroy`. Between the hide and the unload the factories of the level make nothing. If the level is shown again, they
@@ -40,6 +41,12 @@ factory of the next level stays, because he is in its team. The dead are in no t
 A man joins the team at the end of [his setup](rule-factory-bot-setup.md), eleven ticks after his spawn. When the level
 leaves before, the factory destroys him too: `me_flight_level_takes_the_policeman_it_sets_up`. Without that he would stay
 hidden in the game for ever. What the PC does with him was not read.
+
+A scene ends as `USeqAct_Interp::CleanUp` (0x00e44e90) ends it: its sounds stop unless the track lets them go on, its fade,
+its focus and its view of the camera go back, and a body that it animated hears `FinishAnimControl`. What it moved stays
+where it is, no output fires, and nobody hears `InterpolationFinished`. The action also leaves the list of each actor that
+waits for it (`LatentActions`). Between the hide and the unload it takes no input and does not move on. Before, such a
+scene went on between the two, and could still fire its outputs.
 
 ## Why it is safe
 It is the rule of the original, in its order: clean up, hide, unload. The pass runs script, so it comes before the first
@@ -66,6 +73,9 @@ gunners, the controllers and three teams go, the player stays. `me_flight_police
 one of them far away and takes one out of his team. When the street leaves, the pawns, controllers, weapons and teams go
 at that tick, and the man without a team stays. The test fails without the change.
 
+`matinee_me_a_scene_ends_with_its_level`: a door is half way when the level of its scene is cleaned up. It stays there,
+the output does not fire, and a new Play does nothing. The end of a scene was read in 0x00e44e90 and 0x00e3fb20.
+
 ## Gain
 Measured on the host (Mac, arm64), the same route and seeds, before and after. The PC is the owner's recorded play. The
 policemen are the mean number alive, the cost is the median of the game tick in million instructions.
@@ -83,6 +93,6 @@ In the Avenue two gunners in the air are gone (7.0 to 5.0 on average) and the me
 loaded in the same frames. The cheapest tenth of the frames goes from 3.2 to 2.9. Not measured on the console.
 
 ## Limits and reuse
-- `USeqAct_Interp` 0x00e44e90 has its own version too. It is not looked at here.
+- The PC also destroys the actor that repeats a scene over the network. There is no network here.
 - The original also forgets a policeman whose setup is not complete (`DeferPawn`): he is in no team yet, so he stays.
 - In a new game, look for every class that fills the virtual 0x14c of `USequenceObject`, and see what it ends.

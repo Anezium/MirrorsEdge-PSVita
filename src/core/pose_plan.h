@@ -312,6 +312,10 @@ struct LimbPull {
     bool keeps_roll = false;   // the upper arm keeps its roll
     bool takes_turn = false;   // the hand turns like `from`
     bool before_springs = false;
+    bool along_y = false;      // the bones are along Y and bend around X, as a leg, not along X around Y
+    // Of a foot: the bones may stay where they are, and the foot may turn to the ground.
+    bool bends = true, turns = false;
+    Quat turn;
     void apply(const SkelMesh& mesh, BoneXform* local) const;
 };
 
@@ -377,6 +381,17 @@ struct HeadLook {
 
 // A plan can wait while a level leaves. animtree_remove_level reads it before that only if it points at
 // something that goes: a new pointer here has to be known to `names_departing` there.
+// What the clip of a face does to one bone, after the clips of the body and before the controls.
+struct FaceMove {
+    size_t bone = 0;
+    Quat turn;
+    Vec3 shift{};
+    void apply(BoneXform& local) const {
+        if (turn.w * turn.w < 1.f) local.rot = pc_multiply(turn, local.rot);
+        local.pos = {local.pos.x + shift.x, local.pos.y + shift.y, local.pos.z + shift.z};
+    }
+};
+
 struct PosePlan {
     enum class Do : uint8_t { Clip, Rest, Mask, Aim, Hide, Bind, Blend };  // Rest: the reference pose
     struct Step {
@@ -399,8 +414,10 @@ struct PosePlan {
     bool discard_root = false;
     bool swings = false;
     SwingPose swing;
+    std::vector<FaceMove> face;
     std::vector<BoneShift> shifts;
     std::vector<LimbPull> limbs;  // in the order of the tree
+    std::vector<LimbPull> feet;   // on the ground, found from the pose without them
     std::vector<BoneTurn> turns;
     std::vector<BoneAim> arms;
     HeadLook look;            // last: the chest and its springs come before
@@ -426,8 +443,8 @@ struct PoseWork {
 // A/B control: the steps as before docs/engine/perf-pose-steps.md. pose_steps_slow.flag, ME_POSE_STEPS_SLOW
 extern bool pose_steps_slow;
 
-// The controls of a pose, in the order of the tree. Null `bones` for all of them.
-void apply_controls(const std::vector<BoneShift>& shifts, const std::vector<LimbPull>& limbs, const std::vector<BoneTurn>& turns,
+// The face, then the controls of a pose, in the order of the tree (0x00d23f8d). Null `bones` for all of them.
+void apply_controls(const std::vector<FaceMove>& face, const std::vector<BoneShift>& shifts, const std::vector<LimbPull>& limbs, const std::vector<BoneTurn>& turns,
                     const std::vector<BoneAim>& arms,
                     const HeadLook& look, const SkelMesh& mesh, const BoneSet* bones, BoneXform* local);
 // Writes the local transforms of `bones` to `out`, indexed by bone.

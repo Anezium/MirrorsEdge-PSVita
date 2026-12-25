@@ -92,6 +92,8 @@ PlayerShade player_shade(World& w, Object* arms) {
     return out;
 }
 
+bool arm_shapes_off = std::getenv("ME_ARM_SHAPES_OFF") != nullptr;
+
 Object* me_weapon_mesh(World& w, const char* bot_template, bool local) {
     return me_weapon_mesh(w, w.linker().find_class(bot_template), local);
 }

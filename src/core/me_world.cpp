@@ -11,6 +11,7 @@
 #include "activation_timing.h"
 #include <cstdio>
 #include "animtree.h"
+#include "face_anim.h"
 #include "audio_runtime.h"
 #include "kismet.h"
 #include "me_matinee.h"
@@ -584,6 +585,7 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     state_.matinee_cast = matinee_cast_.get();
     animtree_preload(lk);
     retain_me_training_assets(world);
+    for (size_t i = 0; i < lk.packages().size(); ++i) animtree_faces(lk).keep(lk, lk.package_exports(i));
     const auto failures = take_native_export_errors();
     if (!failures.empty()) {
         error = failures.front();
