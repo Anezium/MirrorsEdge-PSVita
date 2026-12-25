@@ -404,6 +404,17 @@ const std::vector<SceneBindingState>& SceneBindingPlan::sync(World& w, const Str
     return states_;
 }
 
+size_t SceneBindingPlan::absent(const StreamingState& stream, const std::vector<std::string>& zone) const {
+    size_t count = 0;
+    for (size_t i = 0; i < bindings_.size(); ++i) {
+        if (states_[i].resolved) continue;
+        const auto name = bindings_[i].level.substr(0, bindings_[i].level.find('.'));
+        const auto* level = stream.find(name);
+        count += level && !level->loaded && std::find(zone.begin(), zone.end(), name) != zone.end();
+    }
+    return count;
+}
+
 const std::vector<SceneBindingState>* SceneBindingPlan::sync_bound(World& w, const StreamingState* stream) {
     return sync_impl(w, stream, true) ? &states_ : nullptr;
 }

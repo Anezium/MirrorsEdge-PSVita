@@ -730,4 +730,9 @@ TEST(route_compares_the_zones_entered_with_those_of_its_checkpoints) {
     CHECK(amr::zone_gap(chapter, inside, "A", {0}).empty());
     CHECK(!amr::zone_gap(chapter, inside, "A", {0, 1}).empty());
     CHECK(gap("A", {0, 2, 1, 3}) == "entered the zones 0 2 1 3, the checkpoints lie in 0 2 3");
+    chapter.zones = {{"p"}, {"p", "x"}, {"p", "room"}, {"p", "room", "hall"}};
+    CHECK(gap("A", {0, 3}).empty());  // the room is part of the hall, which stays drawn
+    CHECK(!gap("A", {0, 2}).empty());
+    chapter.zones[2].push_back("lights");
+    CHECK(!gap("A", {0, 3}).empty());
 }
