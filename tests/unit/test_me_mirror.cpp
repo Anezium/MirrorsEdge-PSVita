@@ -3,6 +3,7 @@
 #include <filesystem>
 
 #include "../../tools/me_mirror_cook.h"
+#include "vita/scene_batch.h"
 
 namespace {
 using namespace amr;
@@ -24,9 +25,8 @@ MirrorFile whole() {
     f.sources.resize(2);
     f.skies = {{8, 2, 0, 40}};
     f.looks.resize(1);
-    f.levels["Town"] = {3, 10, 0, 5, {{1, 0, 4, 9, 0}}};
+    f.levels["Town"] = {3, 10, {{1, 0}}};
     f.sky_bytes = 40;
-    f.frames = 5;
     return f;
 }
 // As the vertex program: the eye in the frame of the surface, mirrored.
@@ -105,21 +105,9 @@ TEST(me_mirror_picture_shows_what_the_material_makes_of_the_light) {
 TEST(me_mirror_frame_follows_the_picture_of_the_surface) {
     // A wall that looks along -X. U runs along +Y, V down; then the same with U turned round.
     for (const float turn : {1.f, -1.f}) {
-        SceneData s;
-        for (const auto& [y, z] : {std::pair{0.f, 0.f}, {100.f, 0.f}, {100.f, 100.f}, {0.f, 100.f}}) {
-            SceneVertex v;
-            v.y = y, v.z = z;
-            v.u = float_to_half(turn * y / 100), v.v = float_to_half(-z / 100);
-            v.nx = 0, v.ny = v.nz = 128;
-            s.vertices.push_back(v);
-        }
-        for (uint16_t i : {0, 1, 2, 0, 2, 3}) s.indices.push_back(i);
-        SceneDraw d;
-        d.index_count = 6, d.vertex_count = 4;
-        const auto f = me::mirror::frames(s, d);
-        CHECK(f.size() == 4);
-        if (!(f.size() == 4)) return;
-        for (const auto& v : f) {
+        const double normal[3] = {-1, 0, 0}, tangent[3] = {0, turn, 0};
+        const auto v = me::mirror::turn(normal, tangent, turn);
+        {
             // Normal x tangent = (0, 0, -turn); V grows downwards, so the second axis of the picture is that or its opposite.
             CHECK(turn > 0 ? v.turn[3] > 0 : v.turn[3] < 0);
             const float straight[3] = {-1, 0, 0}, along[3] = {0, turn, 0}, down[3] = {0, 0, -1};
@@ -144,76 +132,60 @@ TEST(me_mirror_frame_of_any_surface_is_a_turn) {
         for (float& x : t) x /= size;
         const float side = n % 2 ? 1.f : -1.f;
         for (int k = 0; k < 3; ++k) b[k] = side * (c[(k + 1) % 3] * t[(k + 2) % 3] - c[(k + 2) % 3] * t[(k + 1) % 3]);
-        SceneData s;
-        for (int i = 0; i < 3; ++i) {
-            const float u = i == 1, v = i == 2;
-            SceneVertex p;
-            p.x = u * t[0] + v * b[0], p.y = u * t[1] + v * b[1], p.z = u * t[2] + v * b[2];
-            p.u = float_to_half(u), p.v = float_to_half(v);
-            p.nx = uint8_t(std::lround(c[0] * 127.5f + 127.5f)), p.ny = uint8_t(std::lround(c[1] * 127.5f + 127.5f)), p.nz = uint8_t(std::lround(c[2] * 127.5f + 127.5f));
-            s.vertices.push_back(p);
-        }
-        for (uint16_t i : {0, 1, 2}) s.indices.push_back(i);
-        SceneDraw d;
-        d.index_count = 3, d.vertex_count = 3;
-        const auto f = me::mirror::frames(s, d);
+        const double normal[3] = {c[0] * 3, c[1] * 3, c[2] * 3}, tangent[3] = {t[0] + .2 * c[0], t[1] + .2 * c[1], t[2] + .2 * c[2]};
+        const auto f = me::mirror::turn(normal, tangent, side);
         for (int k = 0; k < 3; ++k) {
-            CHECK_NEAR(seen(f[0], c)[k], k == 2, .03f);
-            CHECK_NEAR(seen(f[0], t)[k], k == 0 ? -1 : 0, .03f);
-            CHECK_NEAR(seen(f[0], b)[k], k == 1 ? -1 : 0, .03f);
+            CHECK_NEAR(seen(f, c)[k], k == 2, .03f);
+            CHECK_NEAR(seen(f, t)[k], k == 0 ? -1 : 0, .03f);
+            CHECK_NEAR(seen(f, b)[k], k == 1 ? -1 : 0, .03f);
         }
     }
 }
 
-TEST(me_mirror_frames_of_materials_share_one_row) {
-    const std::vector<std::vector<uint32_t>> sets = {{10, 11, 14, 15}, {5, 6}, {100, 101}, {}, {0, 1, 2, 3, 4, 5, 6}};
-    uint32_t length = 0;
-    const auto at = me::mirror::fold(sets, length);
-    CHECK_EQ(int(length), 15);  // 15 vertices, and no gap is left
-    std::vector<int> taken(length);
-    for (size_t i = 0; i < sets.size(); ++i) for (uint32_t v : sets[i]) {
-        const size_t place = at[i] + v - sets[i][0];
-        CHECK(place < taken.size());
-        if (place < taken.size()) ++taken[place];
+TEST(me_mirror_frame_stands_before_the_place_in_the_light_map) {
+    for (int n = 0; n < 1000; ++n) {
+        const float at[2] = {n / 999.f, std::fabs(std::sin(n * 1.3f))};
+        SceneVertex v;
+        v.x = 5, v.u = 7;
+        std::memcpy(reinterpret_cast<uint8_t*>(&v) + 16, at, 8);
+        const int8_t turn[4] = {1, -2, int8_t(n % 127), -127};
+        small_light_place(v, turn);
+        uint16_t small[2];
+        std::memcpy(small, reinterpret_cast<uint8_t*>(&v) + 20, 4);
+        CHECK(!std::memcmp(reinterpret_cast<uint8_t*>(&v) + 16, turn, 4) && v.x == 5 && v.u == 7);
+        // A hundredth of a texel on the widest page.
+        for (int k = 0; k < 2; ++k) CHECK_NEAR(small[k] / 65535.f * 1024, at[k] * 1024, .01f);
     }
-    for (int n : taken) CHECK_EQ(n, 1);
 }
 
 TEST(me_mirror_file_comes_back_and_a_bad_one_is_refused) {
     const auto path = mirror_path("me_mirror_test.mirror");
     std::vector<uint8_t> pictures(40, 7);
-    std::vector<MirrorFrame> frames(5);
-    frames[4].turn[3] = -127;
-    CHECK(whole().write(path, pictures, frames));
+    CHECK(whole().write(path, pictures));
     MirrorFile f;
     CHECK(f.open(path));
     if (!(f.open(path))) return;
-    CHECK_EQ(int(f.levels.at("Town").rows.at(0).begin), 4);
+    CHECK_EQ(int(f.levels.at("Town").vertices), 10);
     CHECK_EQ(int(f.levels.at("Town").rows.at(0).material), 1);
     std::vector<uint8_t> p(40);
-    std::vector<MirrorFrame> back(5);
-    CHECK(f.load(p.data(), back.data()));
+    CHECK(f.load(p.data()));
     CHECK(p == pictures);
-    CHECK_EQ(int(back[4].turn[3]), -127);
-    CHECK(!f.load(p.data(), back.data()));  // once
+    CHECK(!f.load(p.data()));  // once
     const auto refused = [&](auto change) {
         auto bad = whole();
         change(bad);
-        return !bad.write(path, std::vector<uint8_t>(bad.sky_bytes), std::vector<MirrorFrame>(bad.frames));
+        return !bad.write(path, std::vector<uint8_t>(bad.sky_bytes));
     };
-    CHECK(refused([](MirrorFile& b) { b.levels["Town"].rows[0].end = 11; }));  // past the vertices of the level
-    CHECK(refused([](MirrorFile& b) { b.levels["Town"].first = 1; }));        // past the frames
-    CHECK(refused([](MirrorFile& b) { b.levels["Town"].rows[0].at = 1; }));
     CHECK(refused([](MirrorFile& b) { b.levels["Town"].rows[0].look = 1; }));
     CHECK(refused([](MirrorFile& b) { b.levels["Town"].rows[0].material = 3; }));
     CHECK(refused([](MirrorFile& b) { b.skies[0].bytes = 32; }));
     CHECK(refused([](MirrorFile& b) { b.looks[0].sky = 1; }));
     // A file that ends too early.
-    CHECK(whole().write(path, pictures, frames));
+    CHECK(whole().write(path, pictures));
     std::filesystem::resize_file(path, std::filesystem::file_size(path) - 1);
     CHECK(f.open(path));
     if (!(f.open(path))) return;
-    CHECK(!f.load(p.data(), back.data()));
+    CHECK(!f.load(p.data()));
     f = {};
     std::filesystem::remove(path);
 }

@@ -64,13 +64,13 @@ bool decode(char version, const Level& l, const std::vector<uint8_t>& meta, cons
     scene.bindings.resize(r.count());
     scene.lightmaps.resize(r.count());
     std::vector<float> centers(scene.draws.size()*3);
-    std::vector<uint32_t> logical(version == '3' ? scene.draws.size() : 0);
+    std::vector<uint32_t> logical(version >= '3' ? scene.draws.size() : 0);
     auto valid = [](int v, size_t n) { return v == -1 || (v >= 0 && size_t(v) < n); };
     for (size_t i = 0; i < scene.draws.size(); ++i) {
         auto& d = scene.draws[i];
         r.scalar(d);
         r.read(centers.data()+i*3, 12);
-        if (version == '3') r.scalar(logical[i]);
+        if (version >= '3') r.scalar(logical[i]);
         if (uint64_t(d.first_vertex)+d.vertex_count > l.vertices.bytes/24 ||
             uint64_t(d.first_index)+d.index_count > l.indices.bytes/2 ||
             !valid(d.binding_index, scene.bindings.size()) || !valid(d.material_index, scene.materials.size()) ||

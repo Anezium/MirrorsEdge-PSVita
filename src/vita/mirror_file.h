@@ -28,13 +28,13 @@ struct MirrorLook {
     float at[3]{}, by[3]{}, mean[3]{};
     uint32_t sky = 0;
 };
-// Of a material of a level: its vertices lie between `begin` and `end` of the level, and the frame of the first is at `at`.
-struct MirrorRow { uint32_t material = 0, look = 0, begin = 0, end = 0, at = 0; };
+struct MirrorRow { uint32_t material = 0, look = 0; };  // of a material of a level
 // The frame of a vertex, as the turn (x, y, z, w) of the axes to tangent, normal x tangent and normal. The sign of w is the
-// side of the second axis: a turn and its opposite are the same, so the sign is free.
+// side of the second axis: a turn and its opposite are the same, so the sign is free. It stands in the vertex itself, before the
+// place in the light map (scene_batch.h, small_light_places). So the level brings it, and it takes no memory of its own.
 struct MirrorFrame { int8_t turn[4]{}; };
 struct MirrorSky { uint32_t side = 0, levels = 0, at = 0, bytes = 0; };    // BC1, down to 4 by 4
-static_assert(sizeof(MirrorLook) == 40 && sizeof(MirrorRow) == 20 && sizeof(MirrorFrame) == 4 && sizeof(MirrorSky) == 16, "VMR2");
+static_assert(sizeof(MirrorLook) == 40 && sizeof(MirrorRow) == 8 && sizeof(MirrorFrame) == 4 && sizeof(MirrorSky) == 16, "VMR3");
 
 // The place of a direction in front of a surface, 0 to 1 on both axes, and back. The pixel program does the first.
 inline void mirror_place(const float d[3], float uv[2]) {
@@ -53,69 +53,64 @@ inline void mirror_direction(float u, float v, float d[3]) {
 
 class MirrorFile {
 public:
-    // The console cuts and joins the draws of one material as it likes, over a window of the vertices of the level. So the
-    // frames of one material stand like its vertices. The gaps between them hold the frames of other materials.
-    struct Level { uint32_t materials = 0, vertices = 0, first = 0, count = 0; std::vector<MirrorRow> rows; };  // frames of the level
+    struct Level { uint32_t materials = 0, vertices = 0; std::vector<MirrorRow> rows; };
     std::vector<Sha256Digest> sources;  // the scenes of the cook, as in the level pack
     std::vector<MirrorSky> skies;
     std::vector<MirrorLook> looks;
     std::map<std::string, Level> levels;
-    uint32_t sky_bytes = 0, frames = 0;
+    uint32_t sky_bytes = 0;
 
-    bool write(const std::string& path, const std::vector<uint8_t>& pictures, const std::vector<MirrorFrame>& all) const {
+    bool write(const std::string& path, const std::vector<uint8_t>& pictures) const {
         File f(std::fopen(path.c_str(), "wb"));
-        const uint32_t counts[6] = {uint32_t(sources.size()), uint32_t(skies.size()), uint32_t(looks.size()),
-                                    uint32_t(levels.size()), sky_bytes, frames};
-        if (!f || pictures.size() != sky_bytes || all.size() != frames || !valid()) return false;
-        bool ok = put(f, "VMR2", 4) && put(f, counts, sizeof counts) && put(f, sources.data(), sources.size() * sizeof sources[0]) &&
+        const uint32_t counts[5] = {uint32_t(sources.size()), uint32_t(skies.size()), uint32_t(looks.size()),
+                                    uint32_t(levels.size()), sky_bytes};
+        if (!f || pictures.size() != sky_bytes || !valid()) return false;
+        bool ok = put(f, "VMR3", 4) && put(f, counts, sizeof counts) && put(f, sources.data(), sources.size() * sizeof sources[0]) &&
                   put(f, skies.data(), skies.size() * sizeof skies[0]) && put(f, looks.data(), looks.size() * sizeof looks[0]);
         for (const auto& [name, level] : levels) {
             Head head;
             if (name.size() >= sizeof head.name) return false;
             std::memcpy(head.name, name.data(), name.size());
-            const uint32_t numbers[6] = {level.materials, level.vertices, level.first, level.count, 0, uint32_t(level.rows.size())};
+            const uint32_t numbers[3] = {level.materials, level.vertices, uint32_t(level.rows.size())};
             std::memcpy(head.numbers, numbers, sizeof numbers);
             ok = ok && put(f, &head, sizeof head) && put(f, level.rows.data(), level.rows.size() * sizeof(MirrorRow));
         }
-        ok = ok && put(f, pictures.data(), pictures.size()) && put(f, all.data(), all.size() * sizeof(MirrorFrame));
+        ok = ok && put(f, pictures.data(), pictures.size());
         return ok && !std::fclose(f.release());
     }
 
-    // The tables only. `load` then puts the two large parts where the GPU reads them, and closes the file.
+    // The tables only. `load` then puts the pictures where the GPU reads them, and closes the file.
     bool open(const std::string& path) {
         *this = {};
         file_.reset(std::fopen(path.c_str(), "rb"));
         char magic[4];
-        uint32_t counts[6];
-        if (!file_ || !get(file_, magic, 4) || std::memcmp(magic, "VMR2", 4) || !get(file_, counts, sizeof counts) ||
-            counts[0] > 256 || counts[1] > 4096 || counts[2] > 1u << 16 || counts[3] > 4096 || counts[4] > 1u << 24 ||
-            counts[5] > 1u << 21) return false;
+        uint32_t counts[5];
+        if (!file_ || !get(file_, magic, 4) || std::memcmp(magic, "VMR3", 4) || !get(file_, counts, sizeof counts) ||
+            counts[0] > 256 || counts[1] > 4096 || counts[2] > 1u << 16 || counts[3] > 4096 || counts[4] > 1u << 24) return false;
         sources.resize(counts[0]);
         skies.resize(counts[1]);
         looks.resize(counts[2]);
         sky_bytes = counts[4];
-        frames = counts[5];
         if (!get(file_, sources.data(), sources.size() * sizeof sources[0]) || !get(file_, skies.data(), skies.size() * sizeof skies[0]) ||
             !get(file_, looks.data(), looks.size() * sizeof looks[0])) return false;
         for (uint32_t i = 0; i < counts[3]; ++i) {
             Head head;
-            if (!get(file_, &head, sizeof head) || head.name[sizeof head.name - 1] || head.numbers[5] > 1u << 16) return false;
-            Level level{head.numbers[0], head.numbers[1], head.numbers[2], head.numbers[3], {}};
-            level.rows.resize(head.numbers[5]);
+            if (!get(file_, &head, sizeof head) || head.name[sizeof head.name - 1] || head.numbers[2] > 1u << 16) return false;
+            Level level{head.numbers[0], head.numbers[1], {}};
+            level.rows.resize(head.numbers[2]);
             if (!get(file_, level.rows.data(), level.rows.size() * sizeof(MirrorRow)) ||
                 !levels.emplace(head.name, std::move(level)).second) return false;
         }
         return valid();
     }
-    bool load(void* pictures, void* all) {
-        const bool ok = file_ && get(file_, pictures, sky_bytes) && get(file_, all, size_t(frames) * sizeof(MirrorFrame)) &&
-                        std::fgetc(file_.get()) == EOF;
+    bool load(void* pictures) {
+        const bool ok = file_ && get(file_, pictures, sky_bytes) && std::fgetc(file_.get()) == EOF;
         file_.reset();
         return ok;
     }
 
 private:
-    struct Head { char name[96]{}; uint32_t numbers[6]{}; };
+    struct Head { char name[96]{}; uint32_t numbers[3]{}; };
     struct Close { void operator()(FILE* f) const { if (f) std::fclose(f); } };
     using File = std::unique_ptr<FILE, Close>;
     File file_;
@@ -126,18 +121,15 @@ private:
         for (; levels; --levels, side /= 2) bytes += side * side / 2;
         return bytes;
     }
-    // Nothing in the file may lead the GPU out of its two blocks.
+    // Nothing in the file may lead the GPU out of its block.
     bool valid() const {
         for (const auto& s : skies)
             if (s.side < 4 || s.side > 1024 || (s.side & (s.side - 1)) || !s.levels || s.levels > 9 || (s.side >> (s.levels - 1)) < 4 ||
                 s.bytes != chain_bytes(s.side, s.levels) || s.at % 16 || s.at > sky_bytes || s.bytes > sky_bytes - s.at) return false;
         for (const auto& l : looks) if (l.sky >= skies.size()) return false;
-        for (const auto& [name, l] : levels) {
-            if (l.first > frames || l.count > frames - l.first) return false;
-            for (size_t i = 0; i < l.rows.size(); ++i)
-                if (l.rows[i].begin > l.rows[i].end || l.rows[i].end > l.vertices || l.rows[i].at < l.first || l.rows[i].at > l.first + l.count ||
-                    l.rows[i].end - l.rows[i].begin > l.first + l.count - l.rows[i].at || l.rows[i].material >= l.materials || l.rows[i].look >= looks.size() || (i && l.rows[i].material <= l.rows[i - 1].material)) return false;
-        }
+        for (const auto& [name, l] : levels) for (size_t i = 0; i < l.rows.size(); ++i)
+            if (l.rows[i].material >= l.materials || l.rows[i].look >= looks.size() ||
+                (i && l.rows[i].material <= l.rows[i - 1].material)) return false;
         return true;
     }
 };

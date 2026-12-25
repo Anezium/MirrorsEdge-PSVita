@@ -21,12 +21,12 @@ bool Renderer::create_mirrors(const std::string& path, const std::vector<Sha256D
         if (!m.file.open(path)) return false;
         why = "levels.mirror is of other scenes";
         if (m.file.sources != sources) return false;
+        why = "the level pack has no frames for it";
+        if (!small_light_) return false;
         why = "no memory";
-        if (!alloc_block(&m.pictures, m.file.sky_bytes, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, SCE_GXM_MEMORY_ATTRIB_READ, "me_mirror_sky", log) ||
-            !alloc_block(&m.frames, m.file.frames * sizeof(MirrorFrame), SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, SCE_GXM_MEMORY_ATTRIB_READ,
-                         "me_mirror_frames", log)) return false;
+        if (!alloc_block(&m.pictures, m.file.sky_bytes, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, SCE_GXM_MEMORY_ATTRIB_READ, "me_mirror_sky", log)) return false;
         why = "levels.mirror is not whole";
-        if (!m.file.load(m.pictures.base, m.frames.base)) return false;
+        if (!m.file.load(m.pictures.base)) return false;
         why = "a picture is refused";
         for (const auto& s : m.file.skies) {
             Texture texture;
@@ -41,23 +41,21 @@ bool Renderer::create_mirrors(const std::string& path, const std::vector<Sha256D
         if (!load_program("tex_mirror_v", "app0:shaders", true, &m.vertex, log) ||
             !load_program("tex_mirror_f", "app0:shaders", false, &m.fragment, log)) return false;
         const auto vertex = [&](const char* name) { return sceGxmProgramFindParameterByName(m.vertex.gxm, name); };
-        const struct { const char* name; uint8_t stream, offset, format, count; } inputs[4] = {
-            {"aPosition", 0, 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3}, {"aTexcoord", 0, 12, SCE_GXM_ATTRIBUTE_FORMAT_F16, 2},
-            {"aLightmap", 0, 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2}, {"aTurn", 1, 0, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 4}};
+        const struct { const char* name; uint8_t offset, format, count; } inputs[4] = {
+            {"aPosition", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3}, {"aTexcoord", 12, SCE_GXM_ATTRIBUTE_FORMAT_F16, 2},
+            {"aLightmap", 20, SCE_GXM_ATTRIBUTE_FORMAT_U16N, 2}, {"aTurn", 16, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 4}};
         SceGxmVertexAttribute a[4]{};
         for (int i = 0; i < 4; ++i) {
             const auto* p = vertex(inputs[i].name);
             if (!p) return false;
-            a[i].streamIndex = inputs[i].stream;
             a[i].offset = inputs[i].offset;
             a[i].format = inputs[i].format;
             a[i].componentCount = inputs[i].count;
             a[i].regIndex = sceGxmProgramParameterGetResourceIndex(p);
         }
-        SceGxmVertexStream streams[2]{};
-        streams[0].stride = sizeof(SceneVertex);
-        streams[1].stride = sizeof(MirrorFrame);
-        for (auto& s : streams) s.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+        SceGxmVertexStream stream{};
+        stream.stride = sizeof(SceneVertex);
+        stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
         m.wvp = vertex("wvp");
         m.eye = vertex("uEye");
         const char* const names[6] = {"uTint", "uLmTint", "uDirTint", "uMirrorAt", "uMirrorBy", "uSkyMean"};
@@ -75,16 +73,15 @@ bool Renderer::create_mirrors(const std::string& path, const std::vector<Sha256D
         glass.colorDst = glass.alphaDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         glass.colorMask = SCE_GXM_COLOR_MASK_ALL;
         const SceGxmBlendInfo* const blends[2] = {nullptr, &glass};
-        if (!m.wvp || !m.eye || sceGxmShaderPatcherCreateVertexProgram(patcher_, m.vertex.id, a, 4, streams, 2, &m.vs) < 0) return false;
+        if (!m.wvp || !m.eye || sceGxmShaderPatcherCreateVertexProgram(patcher_, m.vertex.id, a, 4, &stream, 1, &m.vs) < 0) return false;
         for (int i = 0; i < 2; ++i)
             if (sceGxmShaderPatcherCreateFragmentProgram(patcher_, m.fragment.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
                                                          SCE_GXM_MULTISAMPLE_NONE, blends[i], m.vertex.gxm, &m.fs[i]) < 0) return false;
         return true;
     }();
     char line[160];
-    if (ready) std::snprintf(line, sizeof line, "render: reflections on, %u materials, %u pictures of %u KB, frames %u KB",
-                             unsigned(mirrors_.file.looks.size()), unsigned(mirrors_.skies.size()), unsigned(mirrors_.file.sky_bytes / 1024),
-                             unsigned(mirrors_.file.frames * sizeof(MirrorFrame) / 1024));
+    if (ready) std::snprintf(line, sizeof line, "render: reflections on, %u materials, %u pictures of %u KB",
+                             unsigned(mirrors_.file.looks.size()), unsigned(mirrors_.skies.size()), unsigned(mirrors_.file.sky_bytes / 1024));
     else std::snprintf(line, sizeof line, "render: no reflections, %s", why);
     if (!ready) release_mirrors();
     if (log) log(line);
@@ -100,11 +97,10 @@ void Renderer::release_mirrors() {
         std::free(program->data);
     }
     free_block(&m.pictures);
-    free_block(&m.frames);
     m = {};
 }
 
-// The levels on the screen have changed, and with them the places of their materials and vertices.
+// The levels on the screen have changed, and with them the places of their materials.
 void Renderer::place_mirrors() {
     auto& m = mirrors_;
     m.materials.clear();
@@ -116,17 +112,14 @@ void Renderer::place_mirrors() {
         const auto& level = found->second;
         if (level.materials != chunk->scene.materials.size() || level.vertices != entry.vertices.bytes / sizeof(SceneVertex)) continue;
         m.materials.resize(size_t(chunk->material) + level.materials);
-        const auto start = int32_t(chunk->vertices.start / sizeof(SceneVertex));
-        for (const auto& row : level.rows)
-            m.materials[size_t(chunk->material) + row.material] = {&m.file.looks[row.look], int32_t(row.at) - int32_t(row.begin) - start};
+        for (const auto& row : level.rows) m.materials[size_t(chunk->material) + row.material] = &m.file.looks[row.look];
     }
 }
 
 // Sets all that the draw needs but its cull mode. The caller then draws, and must forget what it had set before.
-bool Renderer::bind_mirror(const Mirrors::Place& place, const SceneDraw& draw, bool glass, const float wvp[16], const Camera& camera,
+bool Renderer::bind_mirror(const MirrorLook& look, const SceneDraw& draw, bool glass, const float wvp[16], const Camera& camera,
                            const float tint[4], const float light[4], float emission, const SceGxmTexture* picture, const SceGxmTexture* light_map) {
     auto& m = mirrors_;
-    const auto& look = *place.look;
     void *vertex = nullptr, *fragment = nullptr;
     sceGxmSetVertexProgram(context_, m.vs);
     sceGxmSetFragmentProgram(context_, m.fs[glass]);
@@ -142,7 +135,6 @@ bool Renderer::bind_mirror(const Mirrors::Place& place, const SceneDraw& draw, b
     sceGxmSetFragmentTexture(context_, m.unit[1], light_map);
     sceGxmSetFragmentTexture(context_, m.unit[2], &m.skies[look.sky]);
     sceGxmSetVertexStream(context_, 0, static_cast<uint8_t*>(vertex_base_) + size_t(draw.first_vertex) * sizeof(SceneVertex));
-    sceGxmSetVertexStream(context_, 1, static_cast<uint8_t*>(m.frames.base) + (int32_t(draw.first_vertex) + place.frames) * int32_t(sizeof(MirrorFrame)));
     return true;
 }
 }}  // namespace amr::vita

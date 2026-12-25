@@ -1316,7 +1316,6 @@ struct Cook {
                     v.u2 = float_to_half(pair(channel)[0]);
                     v.v2 = float_to_half(pair(channel)[1]);
                 }
-                scene.vertices.push_back(v);
                 Frame frame;
                 frame.normal = pose ? pose->normal(src.normal) : src.normal;
                 frame.tangent = pose ? pose->direction(src.tangent) : src.tangent;
@@ -1333,6 +1332,13 @@ struct Cook {
                     for (int k = 0; k < 3; ++k) dot += (f[k]*s1-e[k]*s2)*(area < 0 ? -1.f : 1.f)*y[k];
                     frame.side = dot < 0 ? -1.f : 1.f;
                 }
+                if (mirror_rows && !vertex && !is_beam) {
+                    // The level pack puts these four bytes before the place in the light map; without a mirror they are 0.
+                    const double n[3] = {frame.normal.x, frame.normal.y, frame.normal.z}, t[3] = {frame.tangent.x, frame.tangent.y, frame.tangent.z};
+                    const auto turn = me::mirror::turn(n, t, frame.side);
+                    std::memcpy(&v.nx, turn.turn, sizeof turn);
+                }
+                scene.vertices.push_back(v);
                 frames.resize(scene.vertices.size());
                 frames.back() = frame;
                 if (emitted_normals) emitted_normals->push_back(pose ? pose->normal(src.normal) : src.normal);

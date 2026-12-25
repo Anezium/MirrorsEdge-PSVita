@@ -100,93 +100,42 @@ inline Seen see(const Half& half, const Answer& answer, const std::vector<float>
     return s;
 }
 
-// The frame of each vertex of a draw: its normal from the scene, and the first axis along the U of its picture. The
-// picture repeats with a positive factor, so this is the axis of the first channel wherever the picture uses it.
-inline std::vector<vita::MirrorFrame> frames(const vita::SceneData& scene, const vita::SceneDraw& d) {
-    std::vector<std::array<double, 6>> axes(d.vertex_count);
-    const auto* v = scene.vertices.data() + d.first_vertex;
-    for (uint32_t i = 0; i + 2 < d.index_count; i += 3) {
-        const uint16_t* t = scene.indices.data() + d.first_index + i;
-        double e[2][3], uv[2][2];
-        for (int j = 0; j < 2; ++j) {
-            const auto &a = v[t[0]], &b = v[t[j + 1]];
-            e[j][0] = b.x - a.x, e[j][1] = b.y - a.y, e[j][2] = b.z - a.z;
-            uv[j][0] = half_to_float(b.u) - half_to_float(a.u), uv[j][1] = half_to_float(b.v) - half_to_float(a.v);
-        }
-        const double area = uv[0][0] * uv[1][1] - uv[1][0] * uv[0][1], sign = area < 0 ? -1 : 1;
-        if (area == 0) continue;
-        for (int k = 0; k < 3; ++k) {
-            const double x = (e[0][k] * uv[1][1] - e[1][k] * uv[0][1]) * sign, y = (e[1][k] * uv[0][0] - e[0][k] * uv[1][0]) * sign;
-            for (int j = 0; j < 3; ++j) axes[t[j]][k] += x, axes[t[j]][k + 3] += y;
-        }
+// The frame of a vertex: its normal, the axis along U of the first channel, and on which side of both V lies.
+inline vita::MirrorFrame turn(const double normal[3], const double tangent[3], float hand) {
+    const auto unit = [](double* p) {
+        const double size = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+        if (size > 1e-12) for (int k = 0; k < 3; ++k) p[k] /= size;
+        return size > 1e-12;
+    };
+    double m[3] = {normal[0], normal[1], normal[2]}, a[3] = {tangent[0], tangent[1], tangent[2]};
+    if (!unit(m)) m[2] = 1;
+    const double along = a[0] * m[0] + a[1] * m[1] + a[2] * m[2];
+    for (int k = 0; k < 3; ++k) a[k] -= along * m[k];
+    if (!unit(a)) {  // no axis in the mesh: any one does
+        const int flat = std::fabs(m[0]) < .7 ? 0 : 1;
+        for (int k = 0; k < 3; ++k) a[k] = (k == flat) - m[flat] * m[k];
+        unit(a);
     }
-    std::vector<vita::MirrorFrame> out(d.vertex_count);
-    for (uint32_t i = 0; i < d.vertex_count; ++i) {
-        const double n[3] = {v[i].nx / 127.5 - 1, v[i].ny / 127.5 - 1, v[i].nz / 127.5 - 1};
-        auto& a = axes[i];
-        const auto unit = [](double* p) {
-            const double size = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
-            if (size > 1e-12) for (int k = 0; k < 3; ++k) p[k] /= size;
-            return size > 1e-12;
-        };
-        double m[3] = {n[0], n[1], n[2]};
-        unit(m);
-        const double along = a[0] * m[0] + a[1] * m[1] + a[2] * m[2];
-        for (int k = 0; k < 3; ++k) a[k] -= along * m[k];
-        if (!unit(a.data())) {  // no axis in the picture: any one does
-            const int flat = std::fabs(m[0]) < .7 ? 0 : 1;
-            for (int k = 0; k < 3; ++k) a[k] = (k == flat) - m[flat] * m[k];
-            unit(a.data());
-        }
-        const double c[3] = {m[1] * a[2] - m[2] * a[1], m[2] * a[0] - m[0] * a[2], m[0] * a[1] - m[1] * a[0]};
-        // The turn whose columns are tangent, c and normal, from its largest part.
-        const double r[3][3] = {{a[0], c[0], m[0]}, {a[1], c[1], m[1]}, {a[2], c[2], m[2]}};
-        const double four[4] = {1 + r[0][0] - r[1][1] - r[2][2], 1 - r[0][0] + r[1][1] - r[2][2], 1 - r[0][0] - r[1][1] + r[2][2], 1 + r[0][0] + r[1][1] + r[2][2]};
-        const int big = int(std::max_element(four, four + 4) - four);
-        double q[4];
-        q[big] = std::sqrt(std::max(0., four[big])) / 2;
-        const double part = 1 / (4 * q[big]);
-        if (big == 3) for (int k = 0; k < 3; ++k) q[k] = (r[(k + 2) % 3][(k + 1) % 3] - r[(k + 1) % 3][(k + 2) % 3]) * part;
-        else {
-            const int j = (big + 1) % 3, k = (big + 2) % 3;
-            q[3] = (r[k][j] - r[j][k]) * part;
-            q[j] = (r[j][big] + r[big][j]) * part;
-            q[k] = (r[k][big] + r[big][k]) * part;
-        }
-        const double side = c[0] * a[3] + c[1] * a[4] + c[2] * a[5] < 0 ? -1 : 1, turn = q[3] < 0 ? -side : side;
-        for (int k = 0; k < 4; ++k) out[i].turn[k] = int8_t(std::lround(q[k] * turn * 127));
-        if (!out[i].turn[3]) out[i].turn[3] = int8_t(side);
+    const double c[3] = {m[1] * a[2] - m[2] * a[1], m[2] * a[0] - m[0] * a[2], m[0] * a[1] - m[1] * a[0]};
+    // The turn whose columns are tangent, c and normal, from its largest part.
+    const double r[3][3] = {{a[0], c[0], m[0]}, {a[1], c[1], m[1]}, {a[2], c[2], m[2]}};
+    const double four[4] = {1 + r[0][0] - r[1][1] - r[2][2], 1 - r[0][0] + r[1][1] - r[2][2], 1 - r[0][0] - r[1][1] + r[2][2], 1 + r[0][0] + r[1][1] + r[2][2]};
+    const int big = int(std::max_element(four, four + 4) - four);
+    double q[4];
+    q[big] = std::sqrt(std::max(0., four[big])) / 2;
+    const double part = 1 / (4 * q[big]);
+    if (big == 3) for (int k = 0; k < 3; ++k) q[k] = (r[(k + 2) % 3][(k + 1) % 3] - r[(k + 1) % 3][(k + 2) % 3]) * part;
+    else {
+        const int j = (big + 1) % 3, k = (big + 2) % 3;
+        q[3] = (r[k][j] - r[j][k]) * part;
+        q[j] = (r[j][big] + r[big][j]) * part;
+        q[k] = (r[k][big] + r[big][k]) * part;
     }
+    const double side = hand < 0 ? -1 : 1, way = q[3] < 0 ? -side : side;
+    vita::MirrorFrame out;
+    for (int k = 0; k < 4; ++k) out.turn[k] = int8_t(std::lround(q[k] * way * 127));
+    if (!out.turn[3]) out.turn[3] = int8_t(side);
     return out;
-}
-
-// Puts the frames of several materials into one row of them. Each keeps the distances between its vertices, and its gaps
-// take the vertices of others. `sets`: the vertices of each, in order. Gives the place of the first vertex of each.
-inline std::vector<uint32_t> fold(const std::vector<std::vector<uint32_t>>& sets, uint32_t& length) {
-    std::vector<size_t> order(sets.size());
-    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
-    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return sets[a].size() > sets[b].size(); });
-    std::vector<uint8_t> used;
-    std::vector<uint32_t> at(sets.size());
-    length = 0;
-    for (const size_t i : order) {
-        const auto& set = sets[i];
-        if (set.empty()) continue;
-        uint32_t place = 0;
-        for (size_t j = 0; j < set.size();) {
-            size_t p = size_t(place) + set[j] - set[0], free = p;
-            while (free < used.size() && used[free]) ++free;
-            if (free == p) { ++j; continue; }
-            place += uint32_t(free - p);
-            j = 0;
-        }
-        const size_t end = size_t(place) + set.back() - set[0] + 1;
-        if (used.size() < end) used.resize(end);
-        for (const uint32_t v : set) used[place + v - set[0]] = 1;
-        at[i] = place;
-        length = std::max(length, uint32_t(end));
-    }
-    return at;
 }
 
 } // namespace amr::me::mirror

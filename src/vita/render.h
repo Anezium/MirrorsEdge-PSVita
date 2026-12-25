@@ -647,7 +647,7 @@ private:
     struct LampPrograms {
         struct Vertex {
             Program program;
-            SceGxmVertexProgram* vs = nullptr;
+            SceGxmVertexProgram* vs[2]{};  // 1: small_light_
             const SceGxmProgramParameter *wvp = nullptr, *place = nullptr, *emission = nullptr;
         } vertex[2];  // 1: vertex light
         struct Fragment {
@@ -900,10 +900,9 @@ private:
     // The real reflections (render_mirror.cpp). Empty when their key is off or the chapter has no levels.mirror.
     struct Mirrors {
         MirrorFile file;
-        MemBlock pictures, frames;
+        MemBlock pictures;
         std::vector<SceGxmTexture> skies;
-        struct Place { const MirrorLook* look = nullptr; int32_t frames = 0; };  // frames: from a vertex of the pool to its frame
-        std::vector<Place> materials;  // of the scene on the screen
+        std::vector<const MirrorLook*> materials;  // of the scene on the screen
         Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;
         SceGxmFragmentProgram* fs[2]{};  // 1: glass
@@ -913,12 +912,12 @@ private:
     bool create_mirrors(const std::string& path, const std::vector<Sha256Digest>& sources, LogFn log);
     void release_mirrors();
     void place_mirrors();
-    const Mirrors::Place* mirror_of(const SceneDraw& draw, int32_t mover) const {
+    const MirrorLook* mirror_of(const SceneDraw& draw, int32_t mover) const {
         const auto& all = mirrors_.materials;
         if (size_t(draw.material_index) >= all.size() || mover >= 0 || (draw.flags & kSceneDecal)) return nullptr;
-        return all[size_t(draw.material_index)].look ? &all[size_t(draw.material_index)] : nullptr;
+        return all[size_t(draw.material_index)];
     }
-    bool bind_mirror(const Mirrors::Place& place, const SceneDraw& draw, bool glass, const float wvp[16], const Camera& camera,
+    bool bind_mirror(const MirrorLook& look, const SceneDraw& draw, bool glass, const float wvp[16], const Camera& camera,
                      const float tint[4], const float light[4], float emission, const SceGxmTexture* picture, const SceGxmTexture* light_map);
     struct EmptyScene {  // 16 by 16 without a triangle: what the timing itself costs
         bool wanted = false;
@@ -970,7 +969,8 @@ private:
     Program prog_tex_char_v_;
     Program prog_tex_char_f_;
     SceGxmVertexProgram* vertex_program_ = nullptr;
-    SceGxmVertexProgram* vertex_program_lit_ = nullptr;
+    SceGxmVertexProgram* vertex_program_lit_[2]{};  // 1: small_light_
+    bool small_light_ = false;  // the open level pack holds the place in the light map in 16 bits (small_light_place)
     SceGxmVertexProgram* vertex_program_char_ = nullptr;
     // Opt-in, fixed 360-frame differential capture; never enabled by default.
     bool audit_enabled_ = false;

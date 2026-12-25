@@ -35,7 +35,8 @@ struct Level {
 };
 struct Header {
     std::array<char, 3> magic{'V', 'L', 'P'};
-    char version = '2';
+    char version = '2';  // 4: 3 with vertices of small_light_place (scene_batch.h)
+    bool small_light() const { return version == '4'; }
     uint32_t bytes = 0;
     uint32_t capacity[PoolCount]{};
     uint32_t levels = 0, images = 0, refs = 0;

@@ -1,4 +1,5 @@
 #include "vita/scene_batch.h"
+#include <algorithm>
 #include <array>
 #include <map>
 #include <cmath>
@@ -76,6 +77,15 @@ bool batch_lit_scene(const SceneData& input, SceneData* output,
 void irradiance_vertex_uv(const SceneVertex& v,float* u,float* w) {
     const auto* bytes=reinterpret_cast<const uint8_t*>(&v);
     std::memcpy(u,bytes+16,4);std::memcpy(w,bytes+20,4);
+}
+void small_light_place(SceneVertex& v, const void* first) {
+    float at[2];
+    uint16_t small[2];
+    irradiance_vertex_uv(v, at, at + 1);
+    for (int k = 0; k < 2; ++k) small[k] = uint16_t(std::lround(std::clamp(at[k], 0.f, 1.f) * 65535));
+    auto* bytes = reinterpret_cast<uint8_t*>(&v);
+    std::memcpy(bytes + 16, first, 4);
+    std::memcpy(bytes + 20, small, 4);
 }
 bool batch_irradiance_scene(SceneData input,SceneData* output,std::string* error,bool preserve_draws) {
     auto fail=[&](const char* why){if(error)*error=why;return false;};

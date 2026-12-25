@@ -4,6 +4,7 @@
 #include "core/level_collision.h"
 #include "core/native_retention.h"
 #include "packed_image.h"
+#include "me_mirror_rows.h"
 #include "scene_weld.h"
 #include "level_budget.h"
 #include "vita/level_pack.h"
@@ -179,6 +180,8 @@ struct Pack {
     std::map<std::string, unsigned> ids;
     std::ofstream out;
     fs::path root;
+    me::mirror::Rows mirrors;  // not empty: their vertices hold a frame, and all the small place in the light map
+    size_t framed = 0;
     uint32_t offset() {
         auto at = out.tellp();
         if (at < 0 || at > INT32_MAX) throw std::runtime_error("level pack exceeds 2 GiB");
@@ -193,10 +196,22 @@ struct Pack {
         std::string why;
         SceneData scene, mapped;
         SceneLods lod;
-        if (!load_scene_file(path, &scene, &why) ||
-            !load_scene_lods(path + ".vsl", path, scene, &lod, &why) ||
-            !batch_irradiance_scene(std::move(scene), &mapped, &why, true))
+        if (!load_scene_file(path, &scene, &why) || !load_scene_lods(path + ".vsl", path, scene, &lod, &why)) throw std::runtime_error(why);
+        std::vector<std::array<uint8_t, 4>> frames;  // batch_irradiance_scene writes over them
+        if (!mirrors.materials.empty()) {
+            frames.resize(scene.vertices.size());
+            for (const auto& draw : scene.draws) if (mirrors.of(scene, draw))
+                for (uint32_t i = draw.first_vertex; i < draw.first_vertex + draw.vertex_count; ++i) std::memcpy(&frames[i], &scene.vertices[i].nx, 4);
+        }
+        if (!batch_irradiance_scene(std::move(scene), &mapped, &why, true))
             throw std::runtime_error(why);
+        if (!frames.empty()) for (const auto& draw : mapped.draws) {
+            if (draw.material_index >= 0 && mapped.materials[size_t(draw.material_index)].flags & kMaterialVertexLight) continue;
+            for (uint32_t i = draw.first_vertex; i < draw.first_vertex + draw.vertex_count; ++i) {
+                small_light_place(mapped.vertices[i], frames[i].data());
+                framed += frames[i] != std::array<uint8_t, 4>{};
+            }
+        }
         l.first = uint32_t(d.refs.size());
         l.count = uint32_t(mapped.textures.size());
         for (const auto& name : mapped.textures) {
@@ -267,7 +282,7 @@ struct Pack {
         };
         add(spec.persistent);
         for (const auto& key : spec.sublevels) add(key);
-        d.header.version = '3';
+        d.header.version = mirrors.materials.empty() ? '3' : '4';
         d.sources.resize(spec.zones.size());
         std::ifstream id(root / "cook.id", std::ios::binary);
         if (!id.read(reinterpret_cast<char*>(d.sources.data()), d.sources.size()*sizeof(Sha256Digest)) ||
@@ -317,6 +332,7 @@ struct Pack {
         std::string why;
         if (!check.open(path, why)) throw std::runtime_error(why);
         std::cout << d.levels.size() << " levels " << ids.size() << " textures " << d.header.bytes << " bytes\n";
+        if (!mirrors.materials.empty()) std::cout << framed << " vertices with a frame for a reflection\n";
     }
 };
 } // namespace
@@ -325,14 +341,15 @@ int main(int argc, char** argv) try {
     amr::campaign::take_chapter_table(argc, argv);
     if (argc < 3) throw std::runtime_error(
         "me_stream_pack [--chapters FILE] chapter chunks file 0+2[+package] ... | --check file --free VIDEO PHY USER "
-        "[--cap bytes] [--user-lights] [--zone-blocks count] [--stage chapter dir]");
+        "[--cap bytes] [--user-lights] [--zone-blocks count] [--stage chapter dir]\n  --mirrors stage least: for levels.mirror (me_mirror_pack)");
     const bool check = std::string(argv[1]) == "--check";
     auto* spec = check ? nullptr : amr::campaign::chapter_for_id(argv[1]);
     if (!check && (!spec || argc < 5)) throw std::runtime_error("unknown or incomplete chapter");
     ResidentSets sets;
     LevelBudget profile;
     bool measured = false;
-    std::string stage;
+    std::string stage, mirror_stage;
+    float mirror_least = 0;
     for (int i = check ? 3 : 4; i < argc; ++i) {
         const std::string arg = argv[i];
         if (check && arg == "--stage" && i+2 < argc) {
@@ -351,6 +368,7 @@ int main(int argc, char** argv) try {
             measured = true;
         } else if (arg == "--cap" && i+1 < argc) profile.video_limit = number(argv[++i]);
         else if (arg == "--user-lights") profile.phy_lights = false;
+        else if (arg == "--mirrors" && i+2 < argc) mirror_stage = argv[++i], mirror_least = std::stof(argv[++i]);
         else if (arg == "--zone-blocks" && i+1 < argc) profile.zone_blocks = number(argv[++i]);
         else {
             if (check || arg.empty() || arg.back() == '+') throw std::runtime_error("invalid resident set");
@@ -387,6 +405,10 @@ int main(int argc, char** argv) try {
     try {
         Pack p;
         p.root = argv[2];
+        if (!mirror_stage.empty()) {
+            p.mirrors.least = mirror_least;
+            p.mirrors.read(mirror_stage, spec->zones.size());
+        }
         p.run(*spec, temp.string(), sets, profile);
         fs::rename(temp, file);
     } catch (...) {

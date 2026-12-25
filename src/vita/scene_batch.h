@@ -14,6 +14,9 @@ struct SceneLightScale {
 void irradiance_vertex_uv(const SceneVertex& v,float* u,float* w);
 // Pass an rvalue after sidecar validation to reuse the source vertex buffer.
 bool batch_irradiance_scene(SceneData input,SceneData* output,std::string* error, bool preserve_draws = false);
+// Of vertices that went through batch_irradiance_scene: the place in the light map in 16 bits per axis, at offset 20, and
+// before it `first`, the four bytes that this sets free. A level pack of version 4 holds such vertices. Vertex lights stay.
+void small_light_place(SceneVertex& v, const void* first);
 bool batch_lit_scene(const SceneData& input, SceneData* output,
                      std::vector<SceneLightScale>* scales, std::string* error);
 }}

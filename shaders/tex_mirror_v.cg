@@ -1,4 +1,4 @@
-// tex_lit_v with the eye in the frame of the surface. Stream 1 holds this frame as a turn; the sign of w is its side.
+// tex_lit_v with the eye in the frame of the surface. The vertex holds this frame as a turn; the sign of w is its side.
 void main(float3 aPosition : POSITION,
           float2 aTexcoord : TEXCOORD0,
           float2 aLightmap : TEXCOORD1,

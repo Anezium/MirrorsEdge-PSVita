@@ -44,14 +44,16 @@ def make(game, src, chapter, host, stage, chunks):
     if chunks.exists():
         shutil.rmtree(chunks)
     pack = stage / "levels.vlp.new"
+    # Scenes cooked with --mirrors: the vertices of the pack hold what reflections.flag needs, and levels.mirror the rest.
+    mirrors = any(stage.glob("E*/scene/mirrors.tsv"))
+    frames = ["--mirrors", stage, MIRROR_LEAST] if mirrors else []
     subprocess.run([host / "me_stream_cook", *table(stage), info["id"], stage, chunks, *info["cook"], "--verify"], check=True)
-    subprocess.run([host / "me_stream_pack", *table(stage), info["id"], chunks, pack, *rows, *free, "--cap", CAP], check=True)
+    subprocess.run([host / "me_stream_pack", *table(stage), info["id"], chunks, pack, *rows, *free, *frames, "--cap", CAP], check=True)
     subprocess.run(check_command([host / "me_stream_pack"], pack, stage, info), check=True)
     shutil.copyfile(chunks / "levels.reach", stage / "levels.reach")
     pack.replace(stage / "levels.vlp")
-    # What reflections.flag draws, when the scenes were cooked with --mirrors.
     (stage / "levels.mirror").unlink(missing_ok=True)
-    if any(stage.glob("E*/scene/mirrors.tsv")):
+    if mirrors:
         subprocess.run([host / "me_mirror_pack", stage / "levels.vlp", chunks, stage, stage / "levels.mirror", MIRROR_LEAST], check=True)
     ahead = (src / info["ahead"]).read_bytes().replace(b"\r\n", b"\n")
     (stage / "E0/stream-ahead.txt").write_bytes(ahead)

@@ -28,7 +28,7 @@ bool Directory::open(const std::string& path, std::string& error) {
     auto close = [](FILE* f) { std::fclose(f); };
     std::unique_ptr<FILE, decltype(close)> f(std::fopen(path.c_str(), "rb"), close);
     if (!f || std::fread(&header, sizeof header, 1, f.get()) != 1 ||
-        header.magic != Header{}.magic || (header.version != '1' && header.version != '2' && header.version != '3') ||
+        header.magic != Header{}.magic || header.version < '1' || header.version > '4' ||
         !header.levels || header.levels > 4096 ||
         header.images > 16384 || header.refs > 262144 || header.bytes > INT32_MAX ||
         std::fseek(f.get(), 0, SEEK_END) || std::ftell(f.get()) != long(header.bytes) ||
@@ -43,7 +43,7 @@ bool Directory::open(const std::string& path, std::string& error) {
     sources.clear();
     uint32_t zones = 0;
     if (!read(levels, header.levels) || !read(images, header.images) || !read(refs, header.refs) ||
-        (header.version == '3' && (std::fread(&zones, 4, 1, f.get()) != 1 ||
+        (header.version >= '3' && (std::fread(&zones, 4, 1, f.get()) != 1 ||
                                    !zones || zones > 256 || !read(sources, zones))) ||
         header.checksum != checksum()) {
         error = "bad level directory";

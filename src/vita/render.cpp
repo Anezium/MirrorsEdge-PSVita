@@ -863,9 +863,13 @@ bool Renderer::create_pipelines(LogFn log) {
     lit_stream.stride = kVertexStride;
     lit_stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
     int rc = sceGxmShaderPatcherCreateVertexProgram(patcher_, prog_tex_lit_v_.id, lit_attributes, 3,
-                                                &lit_stream, 1, &vertex_program_lit_);
+                                                &lit_stream, 1, &vertex_program_lit_[0]);
     log_gxm(rc, "CreateVertexProgram(tex_lit)", log);
     if (rc < 0) return false;
+    lit_attributes[2].offset = 20;
+    lit_attributes[2].format = SCE_GXM_ATTRIBUTE_FORMAT_U16N;
+    rc = sceGxmShaderPatcherCreateVertexProgram(patcher_, prog_tex_lit_v_.id, lit_attributes, 3, &lit_stream, 1, &vertex_program_lit_[1]);
+    if (rc < 0) { log_gxm(rc, "CreateVertexProgram(tex_lit, small)", log); return false; }
 
     // Keep the unlit pair's second-UV program out of the fast path; the lit
     // program above replaces it for level draws.
@@ -1953,6 +1957,7 @@ bool Renderer::open_levels(const std::string& path, size_t video_limit, bool phy
     if (!levels_->open(path, video_limit, phy_lights, lod_options_, log_, error_)) return false;
     vertex_base_ = levels_->pools().address(levels::Vertex, {0, 1});
     index_base_ = reinterpret_cast<uint16_t*>(levels_->pools().address(levels::Index, {0, 1}));
+    small_light_ = levels_->directory().header.small_light();
     if (reflections) create_mirrors(path.substr(0, path.rfind('/') + 1) + "levels.mirror", levels_->directory().sources, log_);
     return vertex_base_ && index_base_;
 }
@@ -3155,7 +3160,11 @@ void Renderer::create_lamp_programs(LogFn log) {
             SceGxmVertexStream stream{};
             stream.stride = kVertexStride;
             stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
-            if (sceGxmShaderPatcherCreateVertexProgram(patcher_, v.program.id, attributes, 3, &stream, 1, &v.vs) < 0) return false;
+            if (sceGxmShaderPatcherCreateVertexProgram(patcher_, v.program.id, attributes, 3, &stream, 1, &v.vs[0]) < 0) return false;
+            if (light) continue;
+            attributes[2].offset = 20;
+            attributes[2].format = SCE_GXM_ATTRIBUTE_FORMAT_U16N;
+            if (sceGxmShaderPatcherCreateVertexProgram(patcher_, v.program.id, attributes, 3, &stream, 1, &v.vs[1]) < 0) return false;
         }
         const char* names[3] = {"tex_lit_lamp_f", "tex_lit_lamp_srgb_f", "tex_vc_lamp_f"};
         for (int k = 0; k < 3; ++k) {
@@ -4529,7 +4538,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     cur_tex0 = cur_tex1 = nullptr;
                     continue;
                 }
-                const SceGxmVertexProgram* vp = lamp ? lamp_.vertex[vertex_light].vs : vertex_light ? vertex_program_vc_ : vertex_program_lit_;
+                const SceGxmVertexProgram* vp = lamp ? lamp_.vertex[vertex_light].vs[small_light_ && !vertex_light] : vertex_light ? vertex_program_vc_ : vertex_program_lit_[small_light_];
                 if (vp != cur_vp) {
                     sceGxmSetVertexProgram(context_, vp);
                     cur_vp = vp;
@@ -4691,7 +4700,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 #endif
             const bool vertex_light = (flags & kMaterialVertexLight) != 0;
             const bool masked = (flags & kMaterialMasked) != 0;
-            const SceGxmVertexProgram* vp = vertex_light ? vertex_program_vc_ : vertex_program_lit_;
+            const SceGxmVertexProgram* vp = vertex_light ? vertex_program_vc_ : vertex_program_lit_[small_light_];
             if (vp != cur_vp) {
                 sceGxmSetVertexProgram(context_, vp);
                 cur_vp = vp;
@@ -5124,7 +5133,7 @@ void Renderer::shutdown() {
             if (f.program.id) sceGxmShaderPatcherUnregisterProgram(patcher_, f.program.id);
         }
         for (auto& v : lamp_.vertex) {
-            if (v.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, v.vs);
+            for (auto* vs : v.vs) if (vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, vs);
             if (v.program.id) sceGxmShaderPatcherUnregisterProgram(patcher_, v.program.id);
         }
         if (fragment_post_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_post_);
@@ -5188,8 +5197,7 @@ void Renderer::shutdown() {
         if (vertex_program_char_)
             sceGxmShaderPatcherReleaseVertexProgram(patcher_, vertex_program_char_);
         if (vertex_program_) sceGxmShaderPatcherReleaseVertexProgram(patcher_, vertex_program_);
-        if (vertex_program_lit_)
-            sceGxmShaderPatcherReleaseVertexProgram(patcher_, vertex_program_lit_);
+        for (auto* vs : vertex_program_lit_) if (vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, vs);
         if (vertex_program_lm_)
             sceGxmShaderPatcherReleaseVertexProgram(patcher_, vertex_program_lm_);
         if (vertex_program_vc_) sceGxmShaderPatcherReleaseVertexProgram(patcher_, vertex_program_vc_);
