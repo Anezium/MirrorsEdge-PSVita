@@ -319,7 +319,11 @@ struct PawnMovementInfo {
     int landings = 0;
     int falling_ticks = 0;
     int failed_landings = 0;  // APawn +3C0, reset on accepted support
+    float held_in_fall = 0;   // seconds a fall of the player has not moved her at all
 };
+// A wall can refuse every tick of a fall: speed zero, for ever (docs/ME_ORIGINAL_BUGS.md, bug 4). True is the rule of the
+// PC and the default. The console application clears it: after half a second the player slides down the wall.
+inline bool fall_holds = true;
 void set_pawn_kynapse_rotation(Object* pawn, bool enabled);
 void forget_pawn_movement(const Object* pawn);
 void forget_pawn_movement(const ObjectSet& removed);

@@ -201,7 +201,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 387)
+## Behaviour of the original engine (`rule`, 388)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -434,6 +434,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The levels of a checkpoint are a set](rule-checkpoint-level-set.md) | engine-in-game-file | host-proven | Zone E6 of Subway_p did not cook: `invalid checkpoint level`. |
 | [The mixer of the next zone keeps the volumes and the background sound](rule-new-mixer-of-a-zone.md) | engine-in-game-file | host-proven | Found by reading. |
 | [The picture of a zone holds the levels that arrive with it and that no checkpoint names](rule-late-levels.md) | engine-in-game-file | host-proven | In chapter 2 the ceiling lamps of a corridor before the roofs, parts of the skyline at the exit of the drain, a wall near the last fight and the houses behind the drain are in memory and not in the picture. |
+| [The player slides down after half a second when a wall refuses every tick of a fall](rule-fall-that-never-ends.md) | engine-in-game-file | host-proven | In the first play of chapter 2 on the console, Faith jumped off a wall after ChaseJK, took hold of an edge in the inside corner of two roof pieces and stayed there in the air, in move 14 (`TdMove_IntoGrab`), until the play was stopped 302 frames later. |
 | [The skip of a cutscene fades the sounds of the player controller](rule-cutscene-skip-ends-controller-sounds.md) | engine-in-game-file | host-proven | After the skip of a cutscene, its dialogue and its subtitles went on. |
 | [The sparks of a hit stand before the camera, on the side of the shot](rule-hud-hit-sparks.md) | engine-in-game-file | host-proven | A hit by a bullet or by a taser made the view jerk and the colours change, but no sparks. |
 | [The tick that reaches the goal of a move still flies, and a move finds its floor where the PC does](rule-last-flying-step.md) | engine-in-game-file | host-proven | - At the end of a vault Faith stood still for one tick, 25 units (a thirtieth of a second) behind the PC for the rest of the run. |
