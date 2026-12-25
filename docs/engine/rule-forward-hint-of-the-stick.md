@@ -3,8 +3,8 @@ title: A stick up to 30 degrees off is still "forward" for her moves, as on the 
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [1a9cd1d3]
-files: [src/core/me_parkour.cpp, src/core/me_parkour.h, src/vita/me_main.cpp, tools/me_auto_player.cpp, tests/unit/test_me_sp01_vita.cpp]
+commits: [1a9cd1d3, f288226f]
+files: [src/core/me_parkour.cpp, src/core/me_parkour.h, src/vita/me_main.cpp, tools/me_auto_player.cpp, tests/unit/test_me_sp01_vita.cpp, tests/unit/test_me_parkour.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -32,6 +32,9 @@ let go" of the controller get their values back. So a half push to the side and 
 
 The automatic player ignores the switch with `ME_ROUTE_PC_STICK`: that stick has the cut of the PC already.
 
+The file is empty, or holds the word `slide_ours` (`ME_FORWARD_HINT=slide_ours`): then a slide, short or long, keeps the steering of the
+port, and all other moves get the cut of the PC. The question is put to the active move, `TdMove_Slide` and `TdMove_RumpSlide`.
+
 ## Why it is safe
 Without the file the script of the game runs as before. With it, the walk, the turn and the look keep their values: the axes are put back.
 
@@ -52,8 +55,10 @@ Without the file the script of the game runs as before. With it, the walk, the t
 Two things of today get harder, as they are on the PC:
 - The long slide down the glass in the chase needs the stick further to the side. The automatic player, whose stick was tuned to our rule, slides
   too straight there and falls to her death, 3 of 3 times. With the stick of the PC (`ME_ROUTE_PC_STICK`) it does the same, 3 of 3.
+  With `slide_ours` it passes, 3 of 3.
 - The run along a wall asks for a side in the first 30 units after a jump (`TdMove_WallRun.CanDoMove`): with a side it looks for a wall beside
-  her, else ahead. A stick 18 to 30 degrees off now looks ahead. No test covers it.
+  her, else ahead. A stick 18 to 30 degrees off now looks ahead, and can miss a wall that is beside her. `slide_ours`
+  does not change this.
 
 The dodge jump wants .96 to the side and the dodges off a wall .8. No answer changes there.
 
@@ -70,6 +75,10 @@ The dodge jump wants .96 to the side and the dodges off a wall .8. No answer cha
 
 - The wall before Rooftop_Action, 12 tries with the seeds 1-9 and 21-23, flag on: over it in 12 of 12, on her feet at tick 224 after her first
   step. Without it 259. The PC 211, by another line, because the walk keeps our dead zone.
+- `me_parkour_sp00_forward_hint_and_a_wall_beside_her`, the first units after a jump, a wall on her left within 50 units, the stick 0 to 45
+  degrees to that side: of 1,932 questions 1,178 give a wall run with our hint and 983 with the one of the PC. All 195 that are lost lie
+  where the two hints differ, most when she faces along the wall (65 of 140). None is won.
+- `slide_ours`: the glass slide of the chase 3 of 3. The wall before Rooftop_Action 12 of 12, each tick the same as with the empty file.
 - Switch off, against the build before it (94764af3): the whole Flight, 14,333 ticks, and the Edge, 10,268 ticks. What is drawn and her pose are
   the same in every tick, the whole world in every 60th. The Flight stops in both at line 259 of the route, where the dodge jump of
   that base takes a jump that was a plain one. It does not come from this change.
