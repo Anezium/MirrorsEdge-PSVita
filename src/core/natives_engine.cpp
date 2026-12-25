@@ -650,12 +650,19 @@ bool me_place_on_bone(World& world, Object* child, const Object* component) {
     return true;
 }
 
+static const bool carried_old = std::getenv("ME_CARRIED_OLD") != nullptr;  // A/B control: no touches on the way
+
 void me_place_attached(World& world, const ScriptArray& attached, const Object* component, int depth) {
     if (depth > 8) return;
     for (int32_t i = 0; i < attached.num; ++i) {
         auto* child = object_array_at(attached, i);
-        if (!world.is_live(child) || !me_place_on_bone(world, child, component)) continue;
+        if (!world.is_live(child)) continue;
+        const Vec3 from = world.get_vec(child, "Location");
+        if (!me_place_on_bone(world, child, component)) continue;
         if (const auto* more = object_array(child, "Attached"); more && more->num) me_place_attached(world, *more, nullptr, depth + 1);
+        // 0x00d1dad7 moves it with MoveActor: touches begin (0x00c12edb), then others end (0x00c12ee8). Every touch of ours
+        // is one of a pawn. One that a scene carries has no physics that would look for them.
+        if (!carried_old && world.is_live(child) && child->is_a(world.pawn_class())) pawn_was_carried(world, child, from);
     }
 }
 

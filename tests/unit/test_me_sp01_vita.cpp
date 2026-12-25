@@ -2691,6 +2691,47 @@ RecordedScene read_scene(const char* path) {
     return scene;
 }
 
+// A scene carries her on a bone. The PC moves her there with MoveActor (0x00d1dad7), which begins and ends her touches
+// (0x00c12edb, 0x00c12ee8). Without it the end of chapter 6, a trigger on the way of the helicopter, never came.
+TEST(me_scene_that_carries_her_begins_and_ends_her_touches) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Start");
+    FlightLift game{session};
+    auto& w = game.w;
+    const auto carried = [&] { return apt::property(game.pawn(), "BaseSkelComponent").object() != nullptr; };
+    const auto far = [](Vec3 a, Vec3 b) { return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z); };
+    Object* trigger = nullptr;
+    int began = -1, ended = -1, placed = -1;
+    float at_begin = 0, at_end = 0;
+    Vec3 before = w.get_vec(game.pawn(), "Location");
+    for (int i = 0; i < 1500 && ended < 0; ++i) {
+        game.ticks(1);
+        const Vec3 at = w.get_vec(game.pawn(), "Location");
+        const Vec3 step{at.x - before.x, at.y - before.y, at.z - before.z};
+        before = at;
+        if (!trigger) {
+            if (!carried() || far(step, {}) < 5) continue;
+            trigger = w.spawn(w.linker().find_class("Engine.Trigger"), nullptr, {}, {at.x + 20 * step.x, at.y + 20 * step.y, at.z + 20 * step.z}, {}, nullptr, nullptr);
+            CHECK(trigger != nullptr);
+            if (!trigger) return;
+            placed = i;
+            continue;
+        }
+        if (!carried()) break;
+        const auto list = apt::property(game.pawn(), "Touching");
+        bool touches = false;
+        for (int k = 0; k < list.array().num; ++k) touches |= list.element(k).object() == trigger;
+        const float away = far(at, w.get_vec(trigger, "Location"));
+        if (touches && began < 0) began = i, at_begin = away;
+        if (!touches && began >= 0) ended = i, at_end = away;
+    }
+    std::printf("    a trigger on the way of the scene, placed at %d: touched at %d, %.0f units off, left at %d, %.0f units off\n", placed, began,
+                double(at_begin), ended, double(at_end));
+    CHECK(placed >= 0 && began > placed && ended > began);
+}
+
 // 0x012b9fd0, 0x012be9a0, 0x012beab0. The bag handoff brings her body into the scene over 0.3 seconds, by the curve of the
 // scene, and every scene lets it go in 0.1. A skip in the middle of the first fade leaves nothing of it.
 TEST(me_scene_fades_into_her_body_and_out_of_it) {
