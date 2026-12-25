@@ -10,6 +10,7 @@
 #include "automation/me_route.h"
 #include "../../tools/me_host_display.h"
 #include "../../tools/me_mesh_bodies.h"
+#include "../../tools/me_worn_materials.h"
 #include "core/particle_life.h"
 #include "core/particle_program.h"
 #include "../../src/core/work_counts.h"
@@ -1694,6 +1695,36 @@ TEST(mesh_changes_of_kismet_reach_the_picture) {
     CHECK(shown > 5);
     CHECK_EQ(bad, 0u);
     CHECK_EQ(unlike, 0u);
+}
+
+// The screen of the first lift goes from the news to an advertisement. The cook and the game must call the surface and its
+// material by the same names, or the picture stays.
+TEST(material_changes_of_kismet_reach_the_picture) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    auto& w = session.story().scene.world;
+    const auto& params = w.vm().me_state->material_params;
+    int changed = 0;
+    for (const auto& [surface, materials] : amr::me::worn_materials(w.linker())) {
+        const auto [mesh, section] = surface;
+        if (!w.is_live(mesh->outer)) continue;
+        const auto where = mesh->package->name() + '|' + mesh->path() + '|' + std::to_string(section);
+        CHECK(!params.worn(where));
+        for (auto* op : w.linker().objects()) {
+            const auto targets = amr::me::kismet_targets(op, "SeqAct_SetMaterial");
+            if (std::find(targets.begin(), targets.end(), mesh->outer) == targets.end() || w.get_int(op, "MaterialIndex") != section) continue;
+            CHECK(w.kismet()->activate_input(op, 0));
+            for (int i = 0; i < 3; ++i) CHECK(session.tick_pad({}));
+            auto* asked = w.get_object(op, "NewMaterial");
+            const auto* now = params.worn(where);
+            std::printf("    %s wears %s\n", where.c_str(), now ? now->c_str() : "nothing new");
+            CHECK(now && *now == (asked ? asked->path() : "None"));
+            ++changed;
+        }
+    }
+    CHECK(changed > 0);
 }
 
 // The scenes of the Edge hold each of those bodies once for its level, where the actor of its row stands.

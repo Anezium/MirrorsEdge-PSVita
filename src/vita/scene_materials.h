@@ -1,6 +1,7 @@
 #pragma once
 // The materials of the scene on screen, and what each of them shows now.
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -114,6 +115,10 @@ public:
     bool off(const SceneDraw& draw) const { return materials_.off(draw.material_index); }
     void set_runner_strength(size_t material, float strength) {
         if (material < materials_.size()) materials_[material].runner_strength = strength;
+    }
+    // Of a material that has a base tint.
+    void set_colour(size_t material, const float* rgb) {
+        if (material < materials_.size() && materials_[material].has_base_tint()) std::copy_n(rgb, 3, materials_[material].loi_color);
     }
     void add_flags(size_t material, uint32_t flags) { materials_[material].flags |= flags; }
     int base(size_t material) const { return base_[material]; }

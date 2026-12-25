@@ -168,10 +168,11 @@ private:
 // A look of a material other than the one it was authored with. The scene has it as a material that
 // no draw uses, under the name "<path>@<slot of the authored look>:LOI,<scalar>=<value>/<authored>".
 // A surface with a film has ":FILM=<name of the film file>", and one whose picture changes with the time ":TIME=<start>/<turn>".
+// With TINT it is no look: the authored image is multiplied by each scalar and its <value>, for the red, green and blue.
 struct MeMaterialLook {
     struct Scalar { std::string name; float value, authored; };
     std::vector<Scalar> scalars;
-    bool runner = false;
+    bool runner = false, tint = false;
     std::string film;
     float from = 0, turn = 0;  // seconds: shows from `from` on, in each turn
 
@@ -184,6 +185,7 @@ struct MeMaterialLook {
             std::snprintf(text, sizeof text, "TIME=%.9g/%.9g,", from, turn);
             out += text;
         }
+        if (tint) out += "TINT,";
         for (const auto& s : scalars) {
             char text[48];
             std::snprintf(text, sizeof text, "=%.9g/%.9g,", s.value, s.authored);
@@ -207,6 +209,7 @@ struct MeMaterialLook {
                 from = std::strtof(part.c_str() + 5, nullptr);
                 turn = std::strtof(part.c_str() + slash + 1, nullptr);
             }
+            else if (part == "TINT") tint = true;
             else if (equal != std::string::npos && slash != std::string::npos)
                 scalars.push_back({part.substr(0, equal), std::strtof(part.c_str() + equal + 1, nullptr),
                                    std::strtof(part.c_str() + slash + 1, nullptr)});
@@ -228,10 +231,13 @@ public:
             if (slot_of_[base] < 0) {
                 slot_of_[base] = int(slots_.size());
                 slots_.push_back({base, base});
-                for (const auto& s : look.scalars)
-                    slots_.back().live.push_back({MeMaterialParams::key(WornMaterial::material(path), s.name), s.authored, s.authored});
             }
             auto& slot = slots_[size_t(slot_of_[base])];
+            if (look.tint && look.scalars.size() != 3) continue;
+            auto& live = look.tint ? slot.tint : slot.live;
+            if (live.empty()) for (const auto& s : look.scalars)
+                live.push_back({MeMaterialParams::key(WornMaterial::material(path), s.name), s.authored, s.authored, s.value});
+            if (look.tint) continue;
             slot.paint |= look.runner;
             if (look.turn > 0) slot.turn = look.turn;
             slot.looks.push_back({i, std::move(look)});
@@ -249,12 +255,20 @@ public:
     }
 
     // `seconds`: the clock of the level, that the PC gives its materials.
+    // publish(material, look), and tint(material, rgb) for a material whose colour a scene moves.
     template<class Publish>
-    void capture(const MeMaterialParams& params, double seconds, Publish publish) {
+    void capture(const MeMaterialParams& params, double seconds, Publish publish) { capture(params, seconds, publish, [](size_t, const float*) {}); }
+    template<class Publish, class Tint>
+    void capture(const MeMaterialParams& params, double seconds, Publish publish, Tint tint) {
         const bool changed = revision_ != params.revision();
         revision_ = params.revision();
         for (auto& slot : slots_) {
             if (changed) for (auto& s : slot.live) s.value = params.get(s.key, s.authored);
+            if (changed && !slot.tint.empty()) {
+                float rgb[3];
+                for (int k = 0; k < 3; ++k) rgb[k] = params.get(slot.tint[size_t(k)].key, slot.tint[size_t(k)].authored) * slot.tint[size_t(k)].factor;
+                tint(slot.material, rgb);
+            }
             if (slot.turn > 0) {
                 // The authored look is the one of the time 0. The last one that has begun shows.
                 const float now = float(std::fmod(std::max(seconds, 0.), double(slot.turn)));
@@ -283,12 +297,12 @@ public:
     }
 
 private:
-    struct Live { std::string key; float value, authored; };
+    struct Live { std::string key; float value, authored, factor; };
     struct Slot {
         size_t material, shown;
         float strength = 0, turn = 0;
         bool paint = false;
-        std::vector<Live> live;
+        std::vector<Live> live, tint;
         std::vector<std::pair<size_t, MeMaterialLook>> looks;
     };
     std::vector<int> slot_of_;

@@ -8,7 +8,7 @@ namespace amr {
 
 struct Object;
 
-// Scalar parameters that Kismet or script set on a material instance, by the
+// Parameters that Kismet or script set on a material instance, by the
 // path of the instance, and the materials that they put on a mesh of a level.
 // Renderers copy values, never VM pointers.
 class MeMaterialParams {
@@ -23,6 +23,10 @@ public:
         if (!fresh && it->second == value) return;
         it->second = value;
         ++revision_;
+    }
+    // A colour is three scalars: "<parameter>.r", ".g" and ".b".
+    void set_colour(const std::string& material, const std::string& parameter, const float* rgb) {
+        for (int k = 0; k < 3; ++k) set(material, parameter + '.' + "rgb"[k], rgb[k]);
     }
     float get(const std::string& full_key, float fallback) const {
         const auto it = values_.find(full_key);

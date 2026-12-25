@@ -3332,6 +3332,11 @@ void n_SetVectorParameterValue(Vm& vm, Frame& f, Object* self, uint8_t* r, const
     vm.get_struct(f, colour, sizeof colour);
     vm.finish(f);
     (void)r;
+    if (vm.me_state && self && self->package) {
+        float rgb[3];
+        std::memcpy(rgb, colour, sizeof rgb);
+        vm.me_state->material_params.set_colour(self->path(), names().str(parameter), rgb);
+    }
     if (store_parameter(vm, self, "VectorParameterValues", parameter, colour, sizeof colour)) return;
     log_once(vm, native,
              "the scene's materials are resolved once at load (material.cpp); runtime parameter "

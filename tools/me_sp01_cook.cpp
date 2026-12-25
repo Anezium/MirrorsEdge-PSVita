@@ -334,9 +334,10 @@ struct Cook {
     std::map<Object*, graph::Program> programs, still_programs;
     inline static bool highlights = true;  // --no-highlights: the images without SpecularColor, for a comparison
     std::optional<SettableScalars> settable;
+    std::optional<SettableColours> colours;
     std::optional<WornMaterials> worn;
     vita::WornMaterial wearing;  // the surface that is cooked now, when Kismet changes its material
-    int worn_draws = 0;
+    int worn_draws = 0, tinted = 0;
     float least_emission = 0;  // what the other looks of the surface need
     float surface_light = .5f;  // the light that the image is exact at
     static inline ScreenFrames screens;  // --screens
@@ -665,6 +666,41 @@ struct Cook {
         rule += " film=" + film_file;
         std::cout << "film " << name << ' ' << film_file << ' ' << bytes.size() << " bytes, " << source.pictures << " pictures\n";
         return true;
+    }
+
+    // A surface whose whole colour is a multiple of the colour that a scene moves: one image and a tint follow it exactly.
+    struct Tint {
+        vita::MeMaterialLook look;
+        graph::Program white;  // with that colour at one
+    };
+    std::optional<Tint> moving_tint(Object* obj, const MaterialInfo& info, const graph::Program& p,
+                                    const std::map<std::string, std::set<std::array<float, 3>>>& moved, const RenderMesh* mesh,
+                                    unsigned first, unsigned count, graph::Settings settings) {
+        if (!p.complete() || p.color < 0 || p.glow >= 0 || p.fades || info.blend != MaterialBlend::Opaque) return std::nullopt;
+        std::string name;
+        for (const auto& [parameter, values] : moved) if (p.colours.count(parameter)) {
+            if (!name.empty()) return std::nullopt;
+            name = parameter;
+        }
+        if (name.empty()) return std::nullopt;
+        settings.keep_dark = true;
+        std::vector<float> colour[3];
+        Tint out;
+        for (int i = 0; i < 3; ++i) {
+            settings.colours[name] = {float(i),float(i),float(i),1};
+            auto with = graph::Compiler(obj,settings).compile(info.blend);
+            const int cap = 64;
+            const auto image = graph::bake(with,[&](Object* tex) { return source(tex,cap); },cap,mesh,first,count,
+                                           graph::scalar(1),false,false,0,.5f,&colour[i]);
+            if (!image.valid) return std::nullopt;
+            if (i == 1) out.white = std::move(with);
+        }
+        if (colour[0].size() != colour[1].size() || colour[1].size() != colour[2].size()) return std::nullopt;
+        for (size_t i = 0; i < colour[0].size(); ++i)
+            if (colour[0][i] > 1e-5f || std::abs(colour[2][i]-2*colour[1][i]) > 1e-4f*std::max(1.f,colour[2][i])) return std::nullopt;
+        for (int k = 0; k < 3; ++k) out.look.scalars.push_back({name + '.' + "rgb"[k],1,p.colours.at(name)[k]});
+        out.look.tint = true;
+        return out;
     }
 
     // The other looks of the material in `slot` follow it. No draw uses them: the game swaps them in.
@@ -996,14 +1032,16 @@ struct Cook {
         const bool special = roof || dome || ad.mask ||
                              mat.name == "VH_BackdropVehicles.Airliner_01.M_AirlinerTrail";
         if (!settable) settable = settable_scalars(lk);
+        if (!colours) colours = settable_colours(lk);
+        const auto moved = colours->find(obj);
         auto [prog, compile] = programs.try_emplace(obj);
         if (compile && !special && obj &&
             (info.blend == MaterialBlend::Opaque || info.blend == MaterialBlend::Translucent ||
              info.blend == MaterialBlend::Masked || info.blend == MaterialBlend::Modulate ||
              info.blend == MaterialBlend::Additive)) {
             graph::Settings settings;
-            settings.keep_dark = settable->count(obj) != 0;  // Kismet may light it
             settings.film = [](Object* t) { return screens.find(t) != nullptr; };
+            settings.keep_dark = settable->count(obj) != 0 || moved != colours->end();  // Kismet may light it
             if (highlights) settings.load = [this](Object* tex) { return source(tex,64); };
             prog->second = graph::Compiler(obj,settings).compile(info.blend);
         }
@@ -1029,6 +1067,7 @@ struct Cook {
         bool compiled = false;
         std::string rule;
         std::vector<MaterialState> states;
+        std::optional<Tint> tint;
         if (lightless) {
             rule = " diagnostic=no-light";
             ++diagnostics;
@@ -1090,7 +1129,13 @@ struct Cook {
                 const auto live = settable->find(obj);
                 graph::Settings pictures;
                 if (highlights) pictures.load = [this](Object* tex) { return source(tex,64); };
-                states = material_states(obj,info.blend,p,live == settable->end() ? nullptr : &live->second,loi,8,pictures);
+                tint = moved == colours->end() || loi || lit || shaded ? std::nullopt : moving_tint(obj,info,p,moved->second,mesh,first,count,pictures);
+                states = material_states(obj,info.blend,p,live == settable->end() ? nullptr : &live->second,loi,8,pictures,
+                                         moved == colours->end() || tint ? nullptr : &moved->second);
+                if (moved != colours->end() && !tint && states.empty()) {
+                    rule += " diagnostic=colour-of-a-scene-not-baked";
+                    ++diagnostics;
+                }
                 least_emission = 0;
                 if (p.timed && states.empty() && screen_times)
                     states = timed_states(obj,info.blend,p,pictures,[this](Object* tex) { return source(tex,64); });
@@ -1107,8 +1152,17 @@ struct Cook {
                         most = std::max(most,bake(info,s.program,mat.name,mesh,first,count,graph::scalar(1),encoded,shaded).emission);
                     least_emission = most;
                 }
-                has_looks = !states.empty();
-                compiled = lower(info,p,mesh,first,count,shaded,loi,mat,rule);
+                has_looks = !states.empty() || tint;
+                compiled = lower(info,tint ? tint->white : p,mesh,first,count,shaded,loi,mat,rule);
+                if (!compiled) tint.reset();
+                if (tint) {
+                    auto& scalars = tint->look.scalars;
+                    for (int k = 0; k < 3; ++k) {
+                        scalars[k].value = mat.has_base_tint() ? mat.loi_color[k] : 1.f;
+                        mat.loi_color[k] = scalars[k].value*scalars[k].authored;
+                    }
+                    mat.flags |= vita::SceneMaterial::kBaseTint;
+                }
             }
             if (!compiled) {
                 if (!special && !additive && p.control_only(info.texture) && !info.opacity_texture) {
@@ -1173,6 +1227,15 @@ struct Cook {
             scene.materials.push_back(std::move(shows));
         }
         film_file.clear();
+        if (tint) {
+            const auto slot = size_t(it->second);
+            auto entry = scene.materials[slot];  // no draw uses it: it tells the game what the colour is multiplied by
+            entry.name = tint->look.name(entry.name,slot);
+            rules.push_back("tint look-of=" + std::to_string(slot));
+            emission.push_back(0);
+            scene.materials.push_back(std::move(entry));
+            ++tinted;
+        }
         least_emission = 0;
         has_looks = false;
         surface_light = .5f;
@@ -2018,7 +2081,7 @@ struct Cook {
         bind_late_levels();
         levels.close(); reach_rows.close(); views.close(); provenance.close();
         std::cout << "graph_bakes=" << baked << " emissive=" << glowing << " translucent_BC3=" << coverage
-                  << " scalar_opacity=" << scalar_alpha << " looks=" << looks << " worn=" << worn_draws << " beams=" << beam_materials << " added_light=" << added_light << " diagnostics=" << diagnostics << '\n';
+                  << " scalar_opacity=" << scalar_alpha << " looks=" << looks << " worn=" << worn_draws << " tinted=" << tinted << " beams=" << beam_materials << " added_light=" << added_light << " diagnostics=" << diagnostics << '\n';
         if (campaign) {
             mutable_draws.close();
             std::ofstream inventory;
