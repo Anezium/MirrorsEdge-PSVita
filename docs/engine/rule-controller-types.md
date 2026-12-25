@@ -32,7 +32,9 @@ whether the pawn and the weapon can zoom, so the arrow does nothing with another
 
 The names of the buttons in the texts follow the type, in the hints of the present menus and in the store
 `StringAliasBindings` of the real ones. The PC looks for the key of the command (0x012BB060, 0x00C1BBA0), then for its
-picture (0x0128AB50). The buttons that the console does not have get another name: L, R, or a word for an arrow.
+picture (0x0128AB50). The buttons that the console does not have get another name: a word for an arrow. L and R
+have the game's pictures of L1 and R1, the only shoulders without a second row that it has. The PC with a pad draws a
+picture there too. The letter alone looked like the picture of the left stick, which is an "L" as well.
 The game has no picture of an arrow, and its word is the key of a keyboard: French said "DROIT pour tourner". The word is
 ours (`core/me_texts.cpp`): "FLÈCHE DROITE" in a sentence, "DROITE" in the list of the pad. A language that is not in our
 table keeps the word of the game.

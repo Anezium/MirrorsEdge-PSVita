@@ -183,11 +183,13 @@ std::string pad_key(const Object* input, const std::string& command) {
 
 // The button of this console that does the command, where it is not the one of the PlayStation 3. The pad has two
 // shoulders, L and R, and the arrows do what R1, R3 and the time button do there. Empty: the same button.
+// L and R have the pictures of L1 and R1: a letter alone looks like the picture of the left stick, an "L" too.
 // The game has no picture of an arrow. Its word is the key of a keyboard ("DROIT" in French): ours says that it is an
 // arrow in a sentence, and is one word in the list of the page of the pad.
 std::string own_button(Runtime& rt, const std::string& command, bool swapped, bool sentence) {
-    if (same_text(command, "GBA_Jump")) return swapped ? "R" : "L";
-    if (same_text(command, "GBA_Crouch")) return swapped ? "L" : "R";
+    const bool jump = same_text(command, "GBA_Jump");
+    if (jump || same_text(command, "GBA_Crouch"))
+        return rt.localize("TdButtonFont", jump != swapped ? "PS3_LeftBumper" : "PS3_RightBumper", "TdGameUI");
     if (same_text(command, "GBA_Fire")) return rt.localize("TdButtonFont", "PS3_X", "TdGameUI");
     struct Arrow { const char *command, *key; MeText sentence, word; };
     static constexpr Arrow arrows[] = {{"GBA_LookBehind", "GMS_Right", MeText::ArrowRight, MeText::Right},
