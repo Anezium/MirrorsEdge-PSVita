@@ -41,6 +41,8 @@ std::string quoted(const std::string& text) {
     }
     return out + '"';
 }
+// A text that can be written to is a better match for std::quoted, which a header of the library can bring in.
+std::string quoted(std::string& text) { return quoted(static_cast<const std::string&>(text)); }
 
 int texts(const std::string& game, const std::string& language) {
     ConfigDb db;

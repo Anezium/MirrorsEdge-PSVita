@@ -72,6 +72,11 @@ jump -8088 -4060 6680 40 3
 climb -8088 -4140 6861 60 5
 run -7680 -4140 6861 60 6
 run -7600 -4060 6861 50 6
+# The railing holds her but lets her not up, as on the PC. The edge of the roof below it does: a jump from where she stands.
+wait .3
+face -7400 -4060 2
+ahead jump 0.2
+wait .8
 climb -7400 -4080 7141 80 8
 run -7290 -4200 7112 60 6
 run -7300 -4420 7112 60 6

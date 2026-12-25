@@ -3260,25 +3260,14 @@ bool MeParkourInput::move_by_clip(World& w, Object* pawn, float dt) {
     // tick later: until then she flies on with the speed of the clip (00EFC460, no root motion in mode 2).
     if (carried && w.get_byte(mesh, "RootMotionMode") == 2) return carried_ = true;
     if ((!step.x && !step.y && !step.z) || w.get_byte(mesh, "RootMotionMode") != 3) return false;
-    const auto pos = w.get_vec(pawn, "Location");
-    Vec3 end{pos.x + step.x, pos.y + step.y, pos.z + step.z};
-    if (w.get_bool(pawn, "bCollideWorld")) {
-        auto extent = actor_shape(w, pawn).half_extent;
-        const auto filter = blocking_volume_trace_filter(pawn);
-        LineTraceQuery query{};
-        query.filter = &filter;
-        SweepHit hit;
-        if (collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit, &step, &query))
-            end = hit.location;
-    }
-    w.set_vec(pawn, "Location", end);
-    // She keeps this speed when the clip ends.
-    w.set_vec(pawn, "Velocity", {(end.x - pos.x) / dt, (end.y - pos.y) / dt, (end.z - pos.z) / dt});
+    me_fly_by(w, pawn, dt, step);  // she keeps the speed of this step when the clip ends
     carried_ = true;
     return false;
 }
 
 void MeParkourInput::take_root_motion(World& w, Object* pawn) {
+    // The PC samples the clip before the mesh follows the turn of this tick: her path is one more tick behind her body.
+    const int body = w.get_rot(pawn, "Rotation").yaw, behind = std::exchange(body_yaw_, body);
     const auto state = w.get_byte(pawn, "MovementState");
     const bool turning = (state == 24 || state == 25 || state == 50 || state == 60) &&
                          w.get_bool(pawn, "bIsUsingRootRotation");
@@ -3324,15 +3313,25 @@ void MeParkourInput::take_root_motion(World& w, Object* pawn) {
         if (balance_fall && (v.x || v.y || v.z)) return;
         // LadderEnterTop's translation stays in its starting frame as the
         // root turns the pawn through 180 degrees to face the ladder.
-        auto yaw = state == 22 ? w.get_rot(w.get_object(move, "Ladder"), "Rotation").yaw + 32768
-                               : w.get_rot(pawn, "Rotation").yaw;
+        auto yaw = state == 22 ? w.get_rot(w.get_object(move, "Ladder"), "Rotation").yaw + 32768 : corner ? body : behind;
         // Corner clips translate in the original facing frame, with +X
         // towards the left. Remove the rotation already applied to the pawn.
         if (corner) yaw -= root_yaw(q0);
         const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
         // The fall clips use Faith's mesh RotOrigin (0,-16384,16384): +X is left.
         const float forward = to.z - from.z, right = (corner || balance_fall) ? from.x - to.x : to.x - from.x;
-        const Vec3 delta{x*forward - y*right, y*forward + x*right, from.y - to.y};
+        Vec3 delta{x*forward - y*right, y*forward + x*right, from.y - to.y};
+        // While a script has the mesh follow the legs, the clip goes along their matrix, not along her body (0x00d23846).
+        if (const auto* legs = w.get_bool(mesh, "bUseLegRotationHack1") ? w.prop_of(mesh, "LocalToLegRotatedWorld") : nullptr) {
+            const auto r = w.get_rot(mesh, "Rotation");
+            float axes[3][3], m[4][4];
+            collision_rot_axes(r.pitch, r.yaw, r.roll, axes[0], axes[1], axes[2]);
+            std::memcpy(m, mesh->props + legs->offset, sizeof m);
+            float in[3];
+            for (int i = 0; i < 3; ++i) in[i] = forward*axes[i][0] + right*axes[i][1] + (from.y - to.y)*axes[i][2];
+            delta = {in[0]*m[0][0] + in[1]*m[1][0] + in[2]*m[2][0], in[0]*m[0][1] + in[1]*m[1][1] + in[2]*m[2][1],
+                     in[0]*m[0][2] + in[1]*m[1][2] + in[2]*m[2][2]};
+        }
         step_ = {step_.x + delta.x, step_.y + delta.y, step_.z + delta.z};
         step_state_ = state;
         // The PC top exit changes to Walking through the sequence's

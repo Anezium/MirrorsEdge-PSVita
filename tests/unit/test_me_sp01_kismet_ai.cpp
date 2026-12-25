@@ -5824,7 +5824,7 @@ TEST(me_sp01_kismet_ai_flight_crowd_starts) {
     // The PC has the same twelve at the plaza: six in the street, six under the bridge.
     flight_world(8, [&](sp01::Session& session, const GameStartup& game) {
         auto& w = session.scene.world;
-        // He stands still under the fire of the policemen, and a dead player touches nothing.
+        // Health held: the policemen kill a player who stands still in 9 s (rule-blend-inside-a-blend), and the dead touch nothing.
         for (int i = 0; i < 20; ++i) flight_int(game.pawn, "Health", 100), run(w, .5f);
         std::vector<CrowdPerson> all;
         me_crowd_people(w, all);

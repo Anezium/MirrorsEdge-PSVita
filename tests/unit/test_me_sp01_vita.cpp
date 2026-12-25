@@ -5025,6 +5025,55 @@ TEST(me_edge_a_policeman_lunges_at_her_as_on_the_pc) {
     CHECK_NEAR(back, 34.7f, 1.f);
 }
 
+// She hangs at the railing over the roof of News_Chopper and lets go with the stick forward. In the real game (30 Hz) jump
+// does nothing there, a ceiling leaves no room, and she falls past the edge below it down to the roof.
+TEST(me_edge_she_lets_go_of_the_railing_and_falls_to_the_roof_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) return amrtest::skip("set ME_SP01_DATA and ME_SP01_STAGE");
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+        !session.resume_checkpoint("News_Chopper", why)) throw std::runtime_error(why);
+    FlightLift game{session};
+    auto& w = game.w;
+    game.put({-7600, -4031, 6861.1f}, -1449);
+    game.ticks(60);
+    actor_set_physics(w, game.pawn(), 2);
+    w.event_parms(game.pawn(), "SetMove", [&](Function* fn, uint8_t* args) { args[fn->find_prop(names().make("NewMove"))->offset] = 2; });
+    game.put({-7595.9f, -4031.3f, 7113.9f}, -1449);
+    const auto at = [&] { return w.get_vec(game.pawn(), "Location"); };
+    const auto tick = [&](bool forward, uint32_t buttons = 0) {
+        PadSample pad{};
+        pad.dt = 1.f / 30;
+        pad.ly = forward ? 0 : 128;
+        pad.buttons = buttons;
+        CHECK(session.tick_pad(pad));
+    };
+    for (int i = 0; i < 60 && game.move() != 3; ++i) tick(true);
+    for (int i = 0; i < 18; ++i) tick(i < 3);
+    CHECK_EQ(game.move(), 3);
+    CHECK_NEAR(at().z, 7108.2f, .1f);
+    for (int i = 0; i < 45; ++i) {
+        tick(false, i % 15 < 6 ? MeL1 : 0);
+        CHECK_EQ(game.move(), 3);
+    }
+    int let_go = -1, lands = -1;
+    for (int i = 0; i < 66 && lands < 0; ++i) {
+        tick(true, i < 6 ? MeL2 : 0);
+        if (let_go < 0 && game.move() == 2) let_go = i;
+        if (let_go >= 0) std::printf("    tick %d: %.3f %.3f %.3f move %d\n", i, double(at().x), double(at().y), double(at().z), game.move());
+        if (let_go >= 0 && game.move() != 2) lands = i;
+    }
+    CHECK_EQ(let_go, 10);
+    CHECK_EQ(lands, 27);
+    CHECK_EQ(game.move(), 1);
+    CHECK_NEAR(at().z, 6861.15f, .2f);
+}
+
 // She stands still and he strikes again. PC (pc-melee-blow.tsv): the same policeman of Rooftop_Action, the same place, his
 // AI untouched. He starts to walk (move 42, 22 ticks) from 207 units and strikes from 135, 76 ticks after his first blow, twice.
 // The test for a blow runs on a timer of .1 to .4 s with a random part: ours takes 75 to 78 ticks, by the tick of the start.
@@ -5509,6 +5558,202 @@ TEST(me_flight_the_door_of_the_mall_waits_no_longer_than_its_script) {
         CHECK(waits > 50 && waits < 62);  // 61 units of her height at 1.1 units in a tick
         CHECK_NEAR(mall.w.get_vec(mall.door, "Location").z, 317.3f, 1.2f);  // her middle on the floor
     });
+}
+
+// A recording of the real game: she crouches at (11915, 68688) and nobody touches the pad. The door rests on her for 55
+// ticks, falls through her in one tick, and four pushes put her out of the doorway, unhurt. The pushes need the hull of
+// the door: a line that starts inside one gets its normal from its own way.
+TEST(me_flight_the_door_of_the_mall_puts_her_out_as_on_the_pc) {
+    at_mall_door([](MallDoor& mall) {
+        const auto door = [&] { return mall.w.get_vec(mall.door, "Location").z; };
+        const auto health = [&] {
+            const auto* p = mall.game.pawn()->cls->find_prop(names().make("Health"));
+            int32_t v = 0;
+            std::memcpy(&v, mall.game.pawn()->props + p->offset, sizeof v);
+            return v;
+        };
+        const int before = health();
+        for (int i = 0; i < 30 && door() > 378.1f; ++i) mall.game.ticks(1, MeL2);
+        CHECK_NEAR(door(), 378.067566f, 1e-4f);
+        int rest = 0;
+        for (; rest < 120; ++rest) {
+            mall.game.ticks(1, MeL2);
+            if (door() < 370) break;
+        }
+        CHECK_EQ(rest, 55);
+        CHECK_NEAR(door(), 317.082214f, 1e-4f);
+        const float pc[][2] = {{11915.0947f, 68688.2578f}, {11912.1914f, 68718.1172f}, {11909.29f, 68747.9766f}, {11906.3877f, 68777.8281f},
+                               {11876.5859f, 68777.8359f}, {11876.5859f, 68777.8359f}};
+        for (const auto& want : pc) {
+            const Vec3 at = mall.here();
+            std::printf("    door %.3f, she %.3f %.3f %.3f, on the PC %.3f %.3f\n", double(door()), double(at.x), double(at.y), double(at.z), double(want[0]), double(want[1]));
+            CHECK(std::fabs(at.x - want[0]) < .01f && std::fabs(at.y - want[1]) < .01f);
+            mall.game.ticks(1, MeL2);
+        }
+        mall.game.ticks(100, MeL2);
+        const Vec3 at = mall.here();
+        CHECK(std::fabs(at.x - 11876.5859f) < .01f && std::fabs(at.y - 68777.8359f) < .01f && std::fabs(at.z - 320.150024f) < .01f);
+        CHECK(mall.game.move() == 15 && health() == before);
+        CHECK_NEAR(door(), 255.998993f, .01f);
+    });
+}
+
+// She is put against the wall under the roof with the cranes (Escape_St1), as the recorder did it in the real game.
+struct FenceFall {
+    FlightLift& game;
+    World& w = game.w;
+    FenceFall(FlightLift& lift, Vec3 from, Vec3 speed, bool on_the_wall) : game(lift) {
+        game.ticks(420);  // the lift opens, before that the game refuses the moves of her hands
+        game.put({11110, 48900, 3700}, -16384);
+        game.ticks(60);
+        game.put(from, -16384);
+        actor_set_physics(w, game.pawn(), 2);
+        set_move(2);
+        if (on_the_wall) {
+            set_move(5);
+            actor_set_physics(w, game.pawn(), 12);
+        }
+        w.set_vec(game.pawn(), "Location", from);
+        w.set_vec(game.pawn(), "Velocity", speed);
+    }
+    void set_move(uint8_t move) {
+        w.event_parms(game.pawn(), "SetMove", [&](Function* fn, uint8_t* args) { args[fn->find_prop(names().make("NewMove"))->offset] = move; });
+    }
+    Vec3 tick(int view, float forward, float strafe, bool jump) {
+        w.set_rot(game.pc, "Rotation", {0, view, 0});
+        take_zone_swap(game.session, "fence");
+        PadSample pad{};
+        pad.dt = 1.f / 30;
+        pad.buttons = jump ? MeL1 : 0;
+        pad.ly = uint8_t(128 - std::lround(forward * 128));
+        pad.lx = uint8_t(128 + std::lround(strafe * 127));
+        CHECK(game.session.tick_pad(pad));
+        return w.get_vec(game.pawn(), "Location");
+    }
+};
+
+// Three falls in front of the fence on the roof with the cranes, recorded in the real game (30 Hz, jump at tick 15). The
+// top of the fence is an edge for her hands, at 3604.2. The roof behind it has a lower one, at 3508.2, which the PC never
+// gives: the line that looks for it starts inside the fence.
+TEST(me_flight_she_never_hangs_behind_the_fence_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) return amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE");
+    struct Tick { int view; float forward, strafe; };
+    struct Fall { const char* name; Vec3 from, speed; Tick first[6]; float heights[6]; int catches, climbs; };
+    const Fall falls[] = {
+        {"past it, beside the wall", {11038.2666f, 47604.707f, 3615.62109f}, {0, -282.539032f, -496.36554f},
+         {{47138, .9141f, .622f}, {48082, .9375f, .5591f}, {49026, .9609f, .5039f}, {-15568, .9766f, .4488f}, {-14684, .9844f, .3937f}, {-13920, .9844f, .4016f}},
+         {3598.187f, 3578.975f, 3557.985f, 3535.218f, 3510.673f, 3484.351f}, -1, -1},
+        {"the same away from the wall", {11095, 47604.707f, 3615.62109f}, {0, -282.539032f, -496.36554f},
+         {{47138, .9141f, .622f}, {48082, .9375f, .5591f}, {49026, .9609f, .5039f}, {-15568, .9766f, .4488f}, {-14684, .9844f, .3937f}, {-13920, .9844f, .4016f}},
+         {3604.2f, 3604.2f, 3604.2f, 3604.2f, 3604.2f, 3604.2f}, 1, 15},
+        {"higher, beside the wall", {11038.2559f, 47603.8008f, 3639.93848f}, {0, -656.166565f, -433.821564f},
+         {{48143, .9375f, .5591f}, {-16449, .9609f, .5039f}, {-15525, .9766f, .4488f}, {-14662, .9688f, .4803f}, {-15153, .9609f, .5118f}, {-15645, .9453f, .5433f}},
+         {3624.589f, 3608.350f, 3604.2f, 3604.2f, 3604.2f, 3604.2f}, 3, 15}};
+    for (const auto& fall : falls) {
+        Sp01VitaSession session;
+        flight_at(session, data, stage, "Elev_R1-St1");
+        FlightLift game{session};
+        FenceFall her(game, fall.from, fall.speed, false);
+        int caught = -1, climbs = -1;
+        for (int i = 0; i < 40; ++i) {
+            const auto& t = fall.first[std::min(i, 5)];
+            const Vec3 at = her.tick(i < 6 ? t.view : -16384, t.forward, t.strafe, i >= 15 && i < 28);
+            if (i < 6) std::printf("    %s: tick %d at %.3f %.3f %.3f move %d, on the PC z %.3f\n", fall.name, i, double(at.x), double(at.y), double(at.z), game.move(), double(fall.heights[i]));
+            if (i < 6) CHECK_NEAR(at.z, fall.heights[i], .1f);
+            if (game.move() == 3 && caught < 0) caught = i;
+            if (game.move() == 10 && climbs < 0) climbs = i;
+        }
+        CHECK_EQ(caught, fall.catches);
+        std::printf("    %s: hangs at tick %d, climbs at tick %d\n", fall.name, caught, climbs);
+        CHECK_EQ(climbs, fall.climbs);
+    }
+}
+
+// The jump key goes down in the tick in which she meets the wall. The wall jump still takes. On her way down her hands find
+// the fence, she slips off it five ticks later and falls. The same recording, 30 Hz.
+TEST(me_flight_a_wall_jump_on_the_last_tick_of_the_wall_run_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) return amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE");
+    struct Tick { int view; float forward, strafe; int jump; float z; int move; };
+    const Tick pc[] = {
+        {46194, 0.8828f, 0.6772f, 1, 3664.01f, 12}, {47138, 0.9141f, 0.622f, 1, 3680.20f, 12}, {48082, 0.9375f, 0.5591f, 1, 3694.61f, 12},
+        {49026, 0.9609f, 0.5039f, 1, 3707.25f, 12}, {-15568, 0.9766f, 0.4488f, 1, 3718.10f, 12}, {-14684, 0.9844f, 0.3937f, 1, 3727.18f, 12},
+        {-13920, 0.9844f, 0.4016f, 1, 3734.48f, 12}, {-14007, 0.9766f, 0.4488f, 1, 3740.01f, 12}, {-14686, 0.9609f, 0.4882f, 1, 3743.75f, 12},
+        {-15365, 0.9453f, 0.5354f, 1, 3745.72f, 12}, {-16044, 0.9375f, 0.5512f, 1, 3745.91f, 12}, {-16384, 0.9375f, 0.5512f, 1, 3744.32f, 12},
+        {-16384, 0.9375f, 0.5512f, 1, 3740.95f, 12}, {-16384, 0.9375f, 0.5512f, 1, 3735.81f, 12}, {-16384, 0.9375f, 0.5512f, 1, 3728.89f, 12},
+        {-16384, 0.9375f, 0.5512f, 0, 3720.19f, 12}, {-16384, 0.9375f, 0.5512f, 1, 3709.71f, 12}, {-16384, 0.9375f, 0.5512f, 1, 3697.46f, 12},
+        {-16384, 0.9375f, 0.5512f, 1, 3690.99f, 12}, {-16384, 0.9375f, 0.5512f, 1, 3676.07f, 2}, {-16384, 0.9375f, 0.5512f, 1, 3660.26f, 14},
+        {-16384, 0.9375f, 0.5512f, 1, 3643.56f, 14}, {-16384, 0.9375f, 0.5512f, 1, 3625.97f, 14}, {-16384, 0.9375f, 0.5512f, 1, 3607.50f, 14},
+        {-16384, 0.9375f, 0.5512f, 1, 3604.20f, 14}, {-16384, 0.9375f, 0.5512f, 1, 3599.13f, 2}, {-16384, 0.9453f, 0.5512f, 1, 3592.27f, 2}};
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Elev_R1-St1");
+    FlightLift game{session};
+    FenceFall her(game, {11038.2666f, 47635.8906f, 3646.0459f}, {0, -654.023376f, -426.37204f}, true);
+    int tick = 0;
+    for (const auto& t : pc) {
+        const Vec3 at = her.tick(t.view, t.forward, t.strafe, t.jump);
+        std::printf("    tick %d at %.3f %.3f %.3f move %d, on the PC z %.2f move %d\n", tick++, double(at.x), double(at.y), double(at.z), game.move(), double(t.z), t.move);
+        CHECK_NEAR(at.z, t.z, .1f);
+        CHECK_EQ(game.move(), t.move);
+    }
+}
+
+// She climbs over the fence of the roof with the cranes (Escape_St1) and looks to her left, recorded in the real game at 30 Hz.
+// Her body follows the view when the script lets the camera go. Her path stays straight while the mesh follows her legs. After
+// that it turns with her body, two ticks behind, and a wall lets her slide.
+TEST(me_flight_a_pull_up_over_a_fence_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) return amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Elev_R1-St1");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(420);  // the lift opens, before that the game refuses the moves of her hands
+    game.put({11110, 48900, 3700}, -16384);
+    game.ticks(60);
+    game.put({11038.2559f, 47603.8008f, 3639.93848f}, -16384);
+    actor_set_physics(w, game.pawn(), 2);
+    w.event_parms(game.pawn(), "SetMove", [&](Function* fn, uint8_t* args) { args[fn->find_prop(names().make("NewMove"))->offset] = 2; });
+    w.set_vec(game.pawn(), "Location", {11038.2559f, 47603.8008f, 3639.93848f});
+    w.set_vec(game.pawn(), "Velocity", {0, -656.166565f, -433.821564f});
+    const auto tick = [&](int view, bool jump) {
+        w.set_rot(game.pc, "Rotation", {0, view, 0});
+        take_zone_swap(session, "fence");
+        PadSample pad{};
+        pad.dt = 1.f / 30;
+        pad.buttons = jump ? MeL1 : 0;
+        pad.ly = 6;
+        CHECK(session.tick_pad(pad));
+        return w.get_vec(game.pawn(), "Location");
+    };
+    for (int i = 0; i < 15; ++i) tick(i ? -16384 : 48143, false);
+    CHECK_EQ(game.move(), 3);
+    w.set_vec(game.pawn(), "Location", {11038.0869f, 47604.625f, 3604.19995f});  // .17 beside it, by the way of her fall
+    constexpr int views[] = {-15440, -14496, -13552, -13280, -13039, -12819, -12617, -12429, -12251, -12084};  // from tick 9
+    constexpr struct { int tick; Vec3 at; int yaw; } pc[] = {
+        {1, {11038.0869f, 47600.8984f, 3613.39844f}, -16384}, {8, {11038.0869f, 47575.0391f, 3678.05762f}, -16384},
+        {14, {11038.0869f, 47529.0039f, 3706.97754f}, -16384}, {18, {11038.0869f, 47498.0391f, 3690.26855f}, -15811},
+        {19, {11038.0869f, 47487.082f, 3682.5874f}, -15238}, {20, {11038.7002f, 47475.9062f, 3674.00293f}, -14665},
+        {21, {11039.9473f, 47464.582f, 3674.00293f}, -14092}, {22, {11041.8408f, 47453.1758f, 3674.00293f}, -13519},
+        {23, {11044.3896f, 47441.7617f, 3674.00293f}, -12946}, {24, {11047.5869f, 47441.4961f, 3674.00293f}, -12372},
+        {25, {11051.4229f, 47441.4805f, 3674.00293f}, -12084}, {28, {11065.3936f, 47441.4492f, 3674.00293f}, -12084}};
+    float worst = 0;
+    const auto* want = std::begin(pc);
+    for (int i = 0; want != std::end(pc); ++i) {
+        const Vec3 now = tick(i < 9 ? -16384 : views[std::min(i - 9, 9)], i < 13);
+        if (i != want->tick) continue;
+        const int yaw = int(int16_t(w.get_rot(game.pawn(), "Rotation").yaw));
+        const float off = std::max({std::fabs(now.x - want->at.x), std::fabs(now.y - want->at.y), std::fabs(now.z - want->at.z)});
+        std::printf("    tick %d: %.3f %.3f %.3f yaw %d move %d, on the PC %.3f %.3f %.3f yaw %d\n", i, double(now.x), double(now.y),
+                    double(now.z), yaw, game.move(), double(want->at.x), double(want->at.y), double(want->at.z), want->yaw);
+        CHECK_EQ(game.move(), 10);
+        CHECK(off < .1f);
+        CHECK(std::abs(yaw - want->yaw) < 2);
+        worst = std::max(worst, off);
+        ++want;
+    }
+    std::printf("    at most %.4f from the PC\n", double(worst));
 }
 
 // A policeman follows the player into the lift and ends the game there, just
@@ -11503,5 +11748,41 @@ TEST(me_flight_two_blasts_throw_the_dead_rat) {
     CHECK(still == 60);          // the body comes to rest
     CHECK(top > lay.z + 5.f);
     CHECK(std::fabs(at.z - lay.z) < 200.f);
+    // The packages are closed. A mesh that nobody kept, asked for by the blast, stopped the game at the next change of zone.
+    for (const auto& why : take_native_export_errors()) {
+        std::printf("    %s\n", why.c_str());
+        CHECK(false);
+    }
     check_no_script_gap(w);
+}
+
+// A sound in a clip without a bone starts at the mesh. The level has closed its package, and nobody kept the mesh of the rat:
+// asking for it is the error that stops the game at the next change of zone.
+TEST(me_flight_a_sound_without_a_bone_asks_no_closed_package) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    FlightLift game{session};
+    auto& w = game.w;
+    auto& vm = *session.runtime().vm;
+    auto* audio = audio_instance(vm);
+    auto* rat = game.named("Escape_Intro_Spt.TheWorld.PersistentLevel.KAsset_0");
+    auto* component = w.get_object(rat, "SkeletalMeshComponent");
+    auto* mesh = w.get_object(component, "SkeletalMesh");
+    auto* cue = audio ? audio->find_cue("TdGame.A_Material_Footstep.Metal_Ladder._02_Female_FootStepWalk") : nullptr;
+    auto* notify = vm.new_object(w.linker().find_class("Engine.AnimNotify_Sound"), nullptr, names().make("TestSoundWithoutBone"));
+    CHECK(mesh && cue && notify);
+    if (!mesh || !cue || !notify) return;
+    CHECK(mesh->package && mesh->package->released() && !mesh->package->retained_native_export_bytes(size_t(mesh->export_index)));
+    w.set_object(notify, "SoundCue", cue);
+    w.set_bool(notify, "bFollowActor", false);  // a sound that follows its actor needs no place of its own
+    CHECK(take_native_export_errors().empty());
+    const auto before = audio->stats().requests;
+    CHECK(audio_anim_notify(w, rat, component, notify, nullptr, 0));
+    CHECK_EQ(audio->stats().requests, before + 1);
+    for (const auto& why : take_native_export_errors()) {
+        std::printf("    %s\n", why.c_str());
+        CHECK(false);
+    }
 }

@@ -249,6 +249,8 @@ struct MeshBox { Vec3 origin{}, extent{}; };
 void animtree_keep_mesh_box(Linker& lk, Object* mesh);
 const MeshBox* animtree_mesh_box(const Linker& lk, Object* mesh);
 const SkelMesh* animtree_cached_mesh(Linker& lk, Object* mesh);
+// The same, or null without an error when the package has closed and nobody kept the mesh.
+const SkelMesh* animtree_kept_mesh(Linker& lk, Object* mesh);
 // The skeleton, frame and materials of a mesh, without its geometry. From the mesh that a tree has decoded, if
 // any: it used up the bytes that a closed package kept. Else as load_skeletal_bind_pose.
 bool animtree_bind_pose(Linker& lk, Object* mesh, SkelMesh* out, std::string* error);

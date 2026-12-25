@@ -330,11 +330,11 @@ MeRigidBodies::Body* MeRigidBodies::of(World& w, Object* component, Object* whol
     }
     const bool stiff = whole && asset && is_loose_asset(w, actor, asset);
     if (!asset || !(stiff || drives(w, actor))) return nullptr;
-    const auto* mesh = animtree_cached_mesh(w.linker(), w.get_object(component, "SkeletalMesh"));
     if (stiff) {
         Entry entry;
         entry.actor = actor;
         entry.drawn = Quat{0, 0, 0, 1};
+        // Nobody kept the mesh of a level prop when its package closed: asking for it here is an error that stops the game.
         // The skeleton of the mesh is not on the console, so the place of each shape is unknown: the largest one stands for all,
         // on the origin of the actor. The level puts that origin on the floor.
         const Vec3 half = largest_box(asset);
@@ -343,6 +343,7 @@ MeRigidBodies::Body* MeRigidBodies::of(World& w, Object* component, Object* whol
         entry.body.position = add(mul(w.get_vec(actor, "Location"), 1.f / kUnits), quat_rotate(entry.body.rotation, entry.body.center));
         return &bodies_.emplace(component, std::move(entry)).first->second.body;
     }
+    const auto* mesh = animtree_cached_mesh(w.linker(), w.get_object(component, "SkeletalMesh"));
     if (!mesh || mesh->bones.empty()) return nullptr;
     // The packages of the weapons are not on the console: their asset is a name without content. The box of the drawn
     // mesh is close to the box of the asset. The importer of the engine made that box twice as large, but added only a

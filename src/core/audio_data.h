@@ -460,6 +460,9 @@ public:
     bool read_chunk(const AudioAsset& asset, uint32_t chunk, uint8_t* data) const;
     // The next piece of a whole wave after `data`. The last one checks the wave.
     bool read_more(const AudioAsset& asset, std::vector<uint8_t>& data, uint32_t& crc) const;
+    // The same without the first part (`asset.head`), which the caller has: `data` gets the blocks after it, channel by
+    // channel. `at` counts what was read of the payload.
+    bool read_rest(const AudioAsset& asset, std::vector<uint8_t>& data, uint32_t& at, uint32_t& crc) const;
 private:
     template <class Keys> bool cue_keys(std::string_view label, Keys& keys) const;
     struct Row { std::string_view key; const uint8_t* fields; };

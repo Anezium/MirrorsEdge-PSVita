@@ -94,9 +94,9 @@ TEST(audio_stream_plays_the_samples_of_a_wave_in_memory) {
     struct Case { int wave; uint32_t loops; float pitch; int ticks; };
     for (const auto& c : {Case{0, 1, 1.f, 240}, Case{1, 0, 1.f, 900}, Case{1, 3, 1.31f, 700}, Case{2, 0, .8f, 700}, Case{3, 1, 1.f, 8},
                           Case{4, 1, 1.f, 100}, Case{4, 4, 1.13f, 360}, Case{5, 0, .9f, 400}}) {
-        std::vector<int16_t> sound[2];
-        Events events[2];
-        for (int streamed = 0; streamed < 2; ++streamed) {
+        std::vector<int16_t> sound[3];
+        Events events[3];
+        for (int streamed = 0; streamed < 3; ++streamed) {
             AudioMixer mixer;
             mixer.set_bank(bank);
             mixer.set_capture(true);
@@ -109,10 +109,13 @@ TEST(audio_stream_plays_the_samples_of_a_wave_in_memory) {
                 AudioAsset asset;
                 CHECK(bank->find(w.asset.key(), &asset));
                 asset.head = AudioStream::head_bytes(asset);
+                // A long wave always has a ring. The rest of a shorter one is read whole, or has a ring in a loop that draws again.
+                const bool whole = streamed == 1 && asset.head && !AudioStream::streams(asset);
+                const size_t held = whole ? asset.bytes : asset.resident();
                 bool warm = true;
-                mixer.add_asset(asset, mixer.feed()->take(asset, warm), asset.resident());
+                mixer.add_asset(asset, mixer.feed()->take(asset, warm, nullptr, whole), held);
                 CHECK(!warm);
-                CHECK_EQ(mixer.encoded_bytes(), size_t(asset.resident()));
+                CHECK_EQ(mixer.encoded_bytes(), held);
             } else {
                 mixer.add_asset(w.asset, w.bytes);
             }
@@ -128,8 +131,8 @@ TEST(audio_stream_plays_the_samples_of_a_wave_in_memory) {
             mixer.shutdown_output();
         }
         CHECK_EQ(sound[0].size(), size_t(c.ticks) * 1600 * 2);
-        CHECK(sound[0] == sound[1]);
-        CHECK(events[0].rows == events[1].rows);
+        CHECK(sound[0] == sound[1] && sound[0] == sound[2]);
+        CHECK(events[0].rows == events[1].rows && events[0].rows == events[2].rows);
     }
 }
 
@@ -248,7 +251,17 @@ TEST(audio_stream_reads_a_zone_ahead_inside_its_budget) {
     CHECK(bank);
     if (!bank) return;
     const auto feed = AudioFeed::start(bank);
-    const auto wait = [&] { CHECK(amrtest::wait_for_reads([&] { return !feed->warming(); })); };
+    // The reader stands still between two steps. Two waves that the test takes make room for a ring, and the reader
+    // would start on the next waves between two checks.
+    const auto wait = [&] {
+        feed->pause(false);
+        CHECK(amrtest::wait_for_reads([&] { return !feed->warming(); }));
+        feed->pause(true);
+    };
+    const auto warm_is = [&](size_t least, size_t most) {
+        feed->pause(false);
+        return amrtest::wait_for_reads([&] { return feed->warm_bytes() >= least && feed->warm_bytes() <= most; });
+    };
     const size_t fits = AudioFeed::kMaxBytes / bytes;
     CHECK(fits > 200 && fits < 300);
     feed->warm("@warm.0");
@@ -265,6 +278,8 @@ TEST(audio_stream_reads_a_zone_ahead_inside_its_budget) {
     };
     CHECK(ready(0) && ready(int(fits) - 1) && !ready(int(fits)) && !ready(299));
     CHECK_EQ(feed->warm_bytes(), (fits - 2) * bytes);
+    // The room of the two is for the next two of the list.
+    CHECK(warm_is(fits * bytes, fits * bytes));
     // The game holds more. The end of the list makes room.
     feed->set_held(AudioFeed::kMaxBytes / 2);
     feed->warm("@warm.1");
@@ -281,6 +296,11 @@ TEST(audio_stream_reads_a_zone_ahead_inside_its_budget) {
     feed->forget(gone);
     wait();
     CHECK(ready(0) && ready(1) && ready(151));
+    // The game holds much for a while. What had to go comes back with the room.
+    feed->set_held(AudioFeed::kMaxBytes / 2);
+    CHECK(warm_is(0, AudioFeed::kMaxBytes / 2));
+    feed->set_held(0);
+    CHECK(warm_is(fits * bytes, fits * bytes));
     // Only the first chunk of a long wave, but before the short ones. The
     // ambience comes last, wherever the list has it.
     feed->warm("@warm.2");
@@ -324,7 +344,7 @@ TEST(audio_stream_holds_a_payload_once_whatever_its_names) {
     const auto feed = mixer.feed();
     feed->warm("@warm.0");
     CHECK(amrtest::wait_for_reads([&] { return !feed->warming(); }));
-    const size_t shot = waves[0].bytes.size(), long_head = 64 * 260, long_whole = waves[2].bytes.size();
+    const size_t shot = waves[0].bytes.size(), long_head = 64 * 260, long_whole = waves[2].bytes.size() - long_head;
     CHECK_EQ(feed->warm_bytes(), 2 * shot + long_head);
     std::map<std::string, std::shared_ptr<AudioWave>> got;
     const auto take = [&](const std::string& key) {
@@ -335,7 +355,7 @@ TEST(audio_stream_holds_a_payload_once_whatever_its_names) {
         auto wave = feed->take(asset, warm);
         CHECK(warm);
         got[key] = wave;
-        mixer.add_asset(asset, wave, asset.head ? asset.head + asset.bytes : asset.bytes);
+        mixer.add_asset(asset, wave, asset.bytes);
     };
     for (const auto& a : rows) take(a.key());
     CHECK_EQ(feed->warm_bytes(), 0u);
@@ -348,7 +368,9 @@ TEST(audio_stream_holds_a_payload_once_whatever_its_names) {
     // The rest of the long one is read once for its three keys.
     const auto& whole = got["Test|Long"];
     CHECK(amrtest::wait_for_reads([&] { return whole->whole_state.load() != AudioWave::State::Pending; }));
-    CHECK(whole->whole == waves[2].bytes);
+    auto all = whole->bytes;  // the rest does not hold the first part a second time
+    all.insert(all.end(), whole->whole.begin(), whole->whole.end());
+    CHECK(all == waves[2].bytes);
     // It leaves with the last package that has it, and can be read ahead again.
     const auto leave = [&](const std::string& package) {
         return mixer.release_assets([&](const AudioAsset& a) { return a.package != package; }, [](const std::string&) {});

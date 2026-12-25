@@ -45,7 +45,7 @@ have ended, every node there starts afresh (`0x00b7fe50`, `0x00b7fd90`). Only pl
 | Case | Host | Vita |
 | --- | --- | --- |
 | Turns of the wheels in five minutes (MEASURED), PC 3 to 6 s apart | 1 to 61 | not measured |
-| Room for sounds (READ) | the same 16 MiB; the waves of the next turn push out the oldest ones | not measured |
+| Room for sounds (READ) | the same 16 MiB; a turn keeps only the first part of its wave, see [the room of played sounds](perf-room-of-played-sounds.md) | not measured |
 
 ## Limits and reuse
 - The PC sees the end of a wave in its next tick, and so do we: one tick of silence between two turns.
