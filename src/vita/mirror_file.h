@@ -28,10 +28,13 @@ struct MirrorLook {
     float at[3]{}, by[3]{}, mean[3]{};
     uint32_t sky = 0;
 };
-struct MirrorRow { uint32_t material = 0, look = 0; };                     // material of its level
-struct MirrorFrame { int8_t normal[4]{}, tangent[4]{}; };                  // tangent[3]: the side of the third axis
+// Of a material of a level: its vertices lie between `begin` and `end` of the level, and the frame of the first is at `at`.
+struct MirrorRow { uint32_t material = 0, look = 0, begin = 0, end = 0, at = 0; };
+// The frame of a vertex, as the turn (x, y, z, w) of the axes to tangent, normal x tangent and normal. The sign of w is the
+// side of the second axis: a turn and its opposite are the same, so the sign is free.
+struct MirrorFrame { int8_t turn[4]{}; };
 struct MirrorSky { uint32_t side = 0, levels = 0, at = 0, bytes = 0; };    // BC1, down to 4 by 4
-static_assert(sizeof(MirrorLook) == 40 && sizeof(MirrorRow) == 8 && sizeof(MirrorFrame) == 8 && sizeof(MirrorSky) == 16, "VMR2");
+static_assert(sizeof(MirrorLook) == 40 && sizeof(MirrorRow) == 20 && sizeof(MirrorFrame) == 4 && sizeof(MirrorSky) == 16, "VMR2");
 
 // The place of a direction in front of a surface, 0 to 1 on both axes, and back. The pixel program does the first.
 inline void mirror_place(const float d[3], float uv[2]) {
@@ -51,8 +54,8 @@ inline void mirror_direction(float u, float v, float d[3]) {
 class MirrorFile {
 public:
     // The console cuts and joins the draws of one material as it likes, over a window of the vertices of the level. So the
-    // frames stand like these vertices: those from `begin` on are at `first`.
-    struct Level { uint32_t materials = 0, vertices = 0, begin = 0, count = 0, first = 0; std::vector<MirrorRow> rows; };
+    // frames of one material stand like its vertices. The gaps between them hold the frames of other materials.
+    struct Level { uint32_t materials = 0, vertices = 0, first = 0, count = 0; std::vector<MirrorRow> rows; };  // frames of the level
     std::vector<Sha256Digest> sources;  // the scenes of the cook, as in the level pack
     std::vector<MirrorSky> skies;
     std::vector<MirrorLook> looks;
@@ -70,7 +73,7 @@ public:
             Head head;
             if (name.size() >= sizeof head.name) return false;
             std::memcpy(head.name, name.data(), name.size());
-            const uint32_t numbers[6] = {level.materials, level.vertices, level.begin, level.count, level.first, uint32_t(level.rows.size())};
+            const uint32_t numbers[6] = {level.materials, level.vertices, level.first, level.count, 0, uint32_t(level.rows.size())};
             std::memcpy(head.numbers, numbers, sizeof numbers);
             ok = ok && put(f, &head, sizeof head) && put(f, level.rows.data(), level.rows.size() * sizeof(MirrorRow));
         }
@@ -97,7 +100,7 @@ public:
         for (uint32_t i = 0; i < counts[3]; ++i) {
             Head head;
             if (!get(file_, &head, sizeof head) || head.name[sizeof head.name - 1] || head.numbers[5] > 1u << 16) return false;
-            Level level{head.numbers[0], head.numbers[1], head.numbers[2], head.numbers[3], head.numbers[4], {}};
+            Level level{head.numbers[0], head.numbers[1], head.numbers[2], head.numbers[3], {}};
             level.rows.resize(head.numbers[5]);
             if (!get(file_, level.rows.data(), level.rows.size() * sizeof(MirrorRow)) ||
                 !levels.emplace(head.name, std::move(level)).second) return false;
@@ -130,9 +133,10 @@ private:
                 s.bytes != chain_bytes(s.side, s.levels) || s.at % 16 || s.at > sky_bytes || s.bytes > sky_bytes - s.at) return false;
         for (const auto& l : looks) if (l.sky >= skies.size()) return false;
         for (const auto& [name, l] : levels) {
-            if (l.begin > l.vertices || l.count > l.vertices - l.begin || l.first > frames || l.count > frames - l.first) return false;
+            if (l.first > frames || l.count > frames - l.first) return false;
             for (size_t i = 0; i < l.rows.size(); ++i)
-                if (l.rows[i].material >= l.materials || l.rows[i].look >= looks.size() || (i && l.rows[i].material <= l.rows[i - 1].material)) return false;
+                if (l.rows[i].begin > l.rows[i].end || l.rows[i].end > l.vertices || l.rows[i].at < l.first || l.rows[i].at > l.first + l.count ||
+                    l.rows[i].end - l.rows[i].begin > l.first + l.count - l.rows[i].at || l.rows[i].material >= l.materials || l.rows[i].look >= looks.size() || (i && l.rows[i].material <= l.rows[i - 1].material)) return false;
         }
         return true;
     }

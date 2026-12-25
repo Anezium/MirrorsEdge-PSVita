@@ -86,8 +86,7 @@ int main(int argc, char** argv) try {
         level.vertices = uint32_t(vertices.size());
         std::vector<MirrorFrame> mine(vertices.size());
         std::map<uint32_t, uint32_t> used;  // material, look
-        uint32_t end = 0;
-        level.begin = level.vertices;
+        std::map<uint32_t, std::set<uint32_t>> read;  // material, vertices
         for (size_t i = 0; i < draws.size(); ++i) {
             const auto& d = draws[i];
             if (d.material_index < 0 || d.flags & kSceneDecal || scene_draw_moves(d)) continue;
@@ -139,23 +138,31 @@ int main(int argc, char** argv) try {
             }
             require(at == d.first_vertex + d.vertex_count, std::string(l.name) + " lost a vertex");
             used.emplace(uint32_t(d.material_index), look->second);
-            level.begin = std::min(level.begin, d.first_vertex);
-            end = std::max(end, at);
-            needed += d.vertex_count;
+            auto& mine_too = read[uint32_t(d.material_index)];
+            for (uint32_t v = d.first_vertex; v < at; ++v) mine_too.insert(mine_too.end(), v);
             ++reflecting;
         }
         if (used.empty()) continue;
-        for (const auto& [material, look] : used) level.rows.push_back({material, look});
-        level.count = end - level.begin;
+        std::vector<std::vector<uint32_t>> sets;
+        for (const auto& [material, look] : used) sets.emplace_back(read[material].begin(), read[material].end()), needed += sets.back().size();
+        const auto places = me::mirror::fold(sets, level.count);
         level.first = uint32_t(frames.size());
-        frames.insert(frames.end(), mine.begin() + level.begin, mine.begin() + end);
+        frames.resize(frames.size() + level.count);
+        size_t row = 0;
+        for (const auto& [material, look] : used) {
+            const auto& set = sets[row];
+            level.rows.push_back({material, look, set.front(), set.back() + 1, level.first + places[row]});
+            for (const uint32_t v : set) frames[level.first + places[row] + v - set.front()] = mine[v];
+            ++row;
+        }
+        std::cout << "level\t" << l.name << '\t' << level.rows.size() << " materials\t" << level.count * sizeof(MirrorFrame) << " bytes of frames\n";
         out.levels.emplace(l.name, std::move(level));
     }
     out.sky_bytes = uint32_t(pictures.size());
     out.frames = uint32_t(frames.size());
     require(out.write(argv[4], pictures, frames), "cannot write " + std::string(argv[4]));
     std::cout << "mirrors: " << reflecting << " draws, " << out.looks.size() << " materials, " << out.skies.size() << " pictures "
-              << pictures.size() << " bytes, frames " << frames.size() * sizeof(MirrorFrame) << " bytes, of them read " << needed * sizeof(MirrorFrame) << "; vertex lit, left out: " << vertex_lit << '\n';
+              << pictures.size() << " bytes, frames " << frames.size() * sizeof(MirrorFrame) << " bytes, full " << needed * sizeof(MirrorFrame) << "; vertex lit, left out: " << vertex_lit << '\n';
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "me_mirror_pack: " << e.what() << '\n';

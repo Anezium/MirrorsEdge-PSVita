@@ -21,7 +21,11 @@ The cook put the mean of the cube picture into the picture of the surface. The p
   the pixel program does not know of them.
 - One line per channel says how much of it a place shows: `colour + (at + by * colour) * (light - mean)`. The picture of the surface
   already holds the mean, so with the switch off nothing changes.
-- `levels.mirror` stands beside the level pack: pictures, looks and the frame of each vertex. `reflections.flag` turns it on.
+- `levels.mirror` stands beside the level pack: pictures, looks and frames. `reflections.flag` turns it on.
+- The frame of a vertex (normal, tangent, side) is one turn in 4 bytes. The tangent is needed even without a normal map: the PC reads the
+  cube in this frame, so without it the picture would be turned at random. Only vertices of reflecting surfaces have one. The console draws
+  a material with the indices of the level, so the frames of a material keep the distances between its vertices, and the frames of other
+  materials fill the gaps (`fold`).
 
 A first form kept the cube in the picture and one share for the Fresnel term, power 5. The gold tower of Flight showed why that is not
 enough: its material squares the light, makes it 60 % grey and the result 25 % grey (READ), so the tower was too red. Of 44 materials with
@@ -32,7 +36,7 @@ a Fresnel term in one zone, two have the power 5 (MEASURED).
 - `levels.mirror` is refused when it is of other scenes, and no number in it can lead the GPU out of its two blocks.
 
 ## Proof
-Not finished: unit tests `me_mirror_` written and not run, no picture of this form yet, no console figure.
+Not finished: unit tests `me_mirror_` green (6), no picture of this form yet, no console figure.
 
 ## Limits and reuse
 - The normal map does not bend the reflection.

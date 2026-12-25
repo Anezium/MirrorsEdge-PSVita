@@ -41,12 +41,11 @@ bool Renderer::create_mirrors(const std::string& path, const std::vector<Sha256D
         if (!load_program("tex_mirror_v", "app0:shaders", true, &m.vertex, log) ||
             !load_program("tex_mirror_f", "app0:shaders", false, &m.fragment, log)) return false;
         const auto vertex = [&](const char* name) { return sceGxmProgramFindParameterByName(m.vertex.gxm, name); };
-        const struct { const char* name; uint8_t stream, offset, format, count; } inputs[5] = {
+        const struct { const char* name; uint8_t stream, offset, format, count; } inputs[4] = {
             {"aPosition", 0, 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3}, {"aTexcoord", 0, 12, SCE_GXM_ATTRIBUTE_FORMAT_F16, 2},
-            {"aLightmap", 0, 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2}, {"aNormal", 1, 0, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 4},
-            {"aTangent", 1, 4, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 4}};
-        SceGxmVertexAttribute a[5]{};
-        for (int i = 0; i < 5; ++i) {
+            {"aLightmap", 0, 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2}, {"aTurn", 1, 0, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 4}};
+        SceGxmVertexAttribute a[4]{};
+        for (int i = 0; i < 4; ++i) {
             const auto* p = vertex(inputs[i].name);
             if (!p) return false;
             a[i].streamIndex = inputs[i].stream;
@@ -76,7 +75,7 @@ bool Renderer::create_mirrors(const std::string& path, const std::vector<Sha256D
         glass.colorDst = glass.alphaDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         glass.colorMask = SCE_GXM_COLOR_MASK_ALL;
         const SceGxmBlendInfo* const blends[2] = {nullptr, &glass};
-        if (!m.wvp || !m.eye || sceGxmShaderPatcherCreateVertexProgram(patcher_, m.vertex.id, a, 5, streams, 2, &m.vs) < 0) return false;
+        if (!m.wvp || !m.eye || sceGxmShaderPatcherCreateVertexProgram(patcher_, m.vertex.id, a, 4, streams, 2, &m.vs) < 0) return false;
         for (int i = 0; i < 2; ++i)
             if (sceGxmShaderPatcherCreateFragmentProgram(patcher_, m.fragment.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
                                                          SCE_GXM_MULTISAMPLE_NONE, blends[i], m.vertex.gxm, &m.fs[i]) < 0) return false;
@@ -117,8 +116,9 @@ void Renderer::place_mirrors() {
         const auto& level = found->second;
         if (level.materials != chunk->scene.materials.size() || level.vertices != entry.vertices.bytes / sizeof(SceneVertex)) continue;
         m.materials.resize(size_t(chunk->material) + level.materials);
-        const auto frames = int32_t(level.first) - int32_t(level.begin) - int32_t(chunk->vertices.start / sizeof(SceneVertex));
-        for (const auto& row : level.rows) m.materials[size_t(chunk->material) + row.material] = {&m.file.looks[row.look], frames};
+        const auto start = int32_t(chunk->vertices.start / sizeof(SceneVertex));
+        for (const auto& row : level.rows)
+            m.materials[size_t(chunk->material) + row.material] = {&m.file.looks[row.look], int32_t(row.at) - int32_t(row.begin) - start};
     }
 }
 

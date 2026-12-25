@@ -1,9 +1,8 @@
-// tex_lit_v with the eye in the frame of the surface. Stream 1 holds normal and tangent; aTangent.w is the side.
+// tex_lit_v with the eye in the frame of the surface. Stream 1 holds this frame as a turn; the sign of w is its side.
 void main(float3 aPosition : POSITION,
           float2 aTexcoord : TEXCOORD0,
           float2 aLightmap : TEXCOORD1,
-          float4 aNormal : TEXCOORD2,
-          float4 aTangent : TEXCOORD3,
+          float4 aTurn : TEXCOORD2,
           uniform float4x4 wvp,
           uniform float3 uEye,
           float4 out vPosition : POSITION,
@@ -15,6 +14,7 @@ void main(float3 aPosition : POSITION,
     vTexcoord = aTexcoord;
     vLightmap = aLightmap;
     float3 to = uEye - aPosition;
+    to += 2.0f * cross(aTurn.xyz, cross(aTurn.xyz, to) - aTurn.w * to);
     // The eye mirrored at a flat normal: along the surface it turns round.
-    vMirror = float3(-dot(to, aTangent.xyz), -dot(to, cross(aNormal.xyz, aTangent.xyz)) * aTangent.w, dot(to, aNormal.xyz));
+    vMirror = float3(-to.x, aTurn.w < 0.0f ? to.y : -to.y, to.z);
 }

@@ -8,6 +8,7 @@
 #include "vita/mirror_file.h"
 #include "vita/scene_file.h"
 
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <vector>
@@ -138,13 +139,54 @@ inline std::vector<vita::MirrorFrame> frames(const vita::SceneData& scene, const
             unit(a.data());
         }
         const double c[3] = {m[1] * a[2] - m[2] * a[1], m[2] * a[0] - m[0] * a[2], m[0] * a[1] - m[1] * a[0]};
-        for (int k = 0; k < 3; ++k) {
-            out[i].normal[k] = int8_t(std::lround(m[k] * 127));
-            out[i].tangent[k] = int8_t(std::lround(a[k] * 127));
+        // The turn whose columns are tangent, c and normal, from its largest part.
+        const double r[3][3] = {{a[0], c[0], m[0]}, {a[1], c[1], m[1]}, {a[2], c[2], m[2]}};
+        const double four[4] = {1 + r[0][0] - r[1][1] - r[2][2], 1 - r[0][0] + r[1][1] - r[2][2], 1 - r[0][0] - r[1][1] + r[2][2], 1 + r[0][0] + r[1][1] + r[2][2]};
+        const int big = int(std::max_element(four, four + 4) - four);
+        double q[4];
+        q[big] = std::sqrt(std::max(0., four[big])) / 2;
+        const double part = 1 / (4 * q[big]);
+        if (big == 3) for (int k = 0; k < 3; ++k) q[k] = (r[(k + 2) % 3][(k + 1) % 3] - r[(k + 1) % 3][(k + 2) % 3]) * part;
+        else {
+            const int j = (big + 1) % 3, k = (big + 2) % 3;
+            q[3] = (r[k][j] - r[j][k]) * part;
+            q[j] = (r[j][big] + r[big][j]) * part;
+            q[k] = (r[k][big] + r[big][k]) * part;
         }
-        out[i].tangent[3] = c[0] * a[3] + c[1] * a[4] + c[2] * a[5] < 0 ? -127 : 127;
+        const double side = c[0] * a[3] + c[1] * a[4] + c[2] * a[5] < 0 ? -1 : 1, turn = q[3] < 0 ? -side : side;
+        for (int k = 0; k < 4; ++k) out[i].turn[k] = int8_t(std::lround(q[k] * turn * 127));
+        if (!out[i].turn[3]) out[i].turn[3] = int8_t(side);
     }
     return out;
+}
+
+// Puts the frames of several materials into one row of them. Each keeps the distances between its vertices, and its gaps
+// take the vertices of others. `sets`: the vertices of each, in order. Gives the place of the first vertex of each.
+inline std::vector<uint32_t> fold(const std::vector<std::vector<uint32_t>>& sets, uint32_t& length) {
+    std::vector<size_t> order(sets.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return sets[a].size() > sets[b].size(); });
+    std::vector<uint8_t> used;
+    std::vector<uint32_t> at(sets.size());
+    length = 0;
+    for (const size_t i : order) {
+        const auto& set = sets[i];
+        if (set.empty()) continue;
+        uint32_t place = 0;
+        for (size_t j = 0; j < set.size();) {
+            size_t p = size_t(place) + set[j] - set[0], free = p;
+            while (free < used.size() && used[free]) ++free;
+            if (free == p) { ++j; continue; }
+            place += uint32_t(free - p);
+            j = 0;
+        }
+        const size_t end = size_t(place) + set.back() - set[0] + 1;
+        if (used.size() < end) used.resize(end);
+        for (const uint32_t v : set) used[place + v - set[0]] = 1;
+        at[i] = place;
+        length = std::max(length, uint32_t(end));
+    }
+    return at;
 }
 
 } // namespace amr::me::mirror
