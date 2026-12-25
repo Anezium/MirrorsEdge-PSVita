@@ -27,6 +27,7 @@
 #include "core/matinee.h"
 #include "core/crowd.h"
 #include "core/me_decal_marks.h"
+#include "core/me_hud_sparks.h"
 #include "core/me_navigation.h"
 #include "core/movement.h"
 #include "core/mover_push.h"
@@ -1335,6 +1336,8 @@ int main() {
         std::fprintf(file, "ME decals=%d\n", amr::vita::decals);
         amr::no_bullet_marks = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_bullet_marks.flag", &mode_stat) == 0;
         if (std::ifstream limit(AMR_VITA_DATA_ROOT "/bullet_marks.txt"); limit && !(limit >> amr::bullet_mark_limit)) amr::bullet_mark_limit = -1;
+        amr::no_hit_sparks = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_hit_sparks.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME hit_sparks=%d\n", !amr::no_hit_sparks);
         std::fprintf(file, "ME bullet_marks=%d limit=%d\n", !amr::no_bullet_marks, amr::bullet_mark_limit);
         amr::vita::beam_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME beam_slow=%d\n", amr::vita::beam_slow);

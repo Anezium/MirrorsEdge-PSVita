@@ -16,6 +16,7 @@
 #include <string>
 
 #include "me_fade.h"
+#include "me_hud_sparks.h"
 #include "me_navigation.h"
 #include "me_path_fields.h"
 #include "actor_collision.h"
@@ -423,6 +424,7 @@ void display_hit(Vm& vm, Frame& f, Object* manager, uint8_t*) {
             if (auto* p = fn->find_prop(names().make("bRealTime"))) bool_set(p, args + p->offset, true);
         });
     if (order.view) play_hit_reaction(vm, f, pawn, order.taser ? .5f : side, order.taser);
+    if (order.particles) me_hit_sparks(w, manager, w.get_object(manager, order.taser ? "TaserHitEffect" : "BulletHitEffect"), order.taser ? .5f : side);
 }
 
 float relative_extent(float base, float x, float y);

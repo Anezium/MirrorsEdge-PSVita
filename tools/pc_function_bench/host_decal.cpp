@@ -1,5 +1,6 @@
-// The marks of bullets.
+// The marks of bullets, and the sparks before the eye.
 #include "core/me_decal_marks.h"
+#include "core/me_hud_sparks.h"
 #include "core/world.h"
 
 #include "host.h"
@@ -38,4 +39,12 @@ const pcbench::Register meets("decal_meets", [](Bench& b) {
         b.loose("ret") = me_decal_meets(frame(b), corner);
     };
 });
+const pcbench::Register spark("spark_place", [](Bench& b) {
+    return [&b] {
+        const auto turn = [&](const char* k) { return int32_t(b.loose(k)); };
+        const Vec3 at = me_spark_place({b.number("origin+0"), b.number("origin+4"), b.number("origin+8")}, {turn("camera+0"), turn("camera+4"), turn("camera+8")}, b.number("side"));
+        b.number("out+0") = at.x, b.number("out+4") = at.y, b.number("out+8") = at.z;
+    };
+});
+const pcbench::Register sparks("sparks_follow", [](Bench& b) { return [&b] { me_step_hit_sparks(b.world, b.object("manager")); }; });
 }  // namespace

@@ -84,6 +84,37 @@ void marks_end(World& w) {
     CHECK_EQ(marks.marks().size(), size_t(1));
     marks.tick(*manager, 31);
 }
+
+// Four emitters take turns (0x01262550) and stay before the camera (0x01262260).
+void sparks_of_a_hit(World& w, Object* manager, Object* pawn) {
+    CHECK(manager != nullptr);
+    if (!manager) return;
+    for (int hit = 0; hit < 5; ++hit) {
+        const auto* slots = w.prop_of(manager, "DirectionalParticleSystemSlots");
+        Object* emitter = nullptr;
+        std::memcpy(&emitter, manager->props + slots->offset + (hit % 4) * slots->elem_size +
+                    prop_struct_type(slots)->find_prop(names().make("EffectEmitter"))->offset, sizeof emitter);
+        CHECK(emitter != nullptr);
+        if (!emitter) return;
+        auto* sparks = w.get_object(emitter, "ParticleSystemComponent");
+        w.set_float(manager, "SpazzElapse", 0);
+        const Vec3 dir{1, 0, 0};
+        const int damage = 1;
+        const uint8_t bullet = 0;
+        w.event_parms(manager, "DisplayHit", [&](Function* fn, uint8_t* args) {
+            give(fn, args, "HitDir", &dir, sizeof dir);
+            give(fn, args, "Damage", &damage, sizeof damage);
+            give(fn, args, "DamageType", &bullet, sizeof bullet);
+        }, {}, true);
+        auto* system = w.get_object(sparks, "Template");
+        CHECK(system && system == w.get_object(w.get_object(manager, "BulletHitEffect"), "Particles"));
+        CHECK(w.get_bool(sparks, "bAttached") && w.get_bool(sparks, "bIsActive") && w.get_object(sparks, "Owner") == pawn);
+        const Vec3 at = w.get_vec(sparks, "Translation");
+        std::printf("sparks %s at %.1f %.1f %.1f of her\n", system ? system->path().c_str() : "-", at.x, at.y, at.z);
+        const float far = std::sqrt(at.x * at.x + at.y * at.y + at.z * at.z);
+        CHECK(far > 20 && far < 200);
+    }
+}
 }  // namespace
 
 TEST(me_weapon_visual_sp00_disarm_and_fire) {
@@ -273,6 +304,7 @@ TEST(me_weapon_visual_sp00_disarm_and_fire) {
             CHECK(std::abs((c.at.x - at.x) * n.x + (c.at.y - at.y) * n.y + (c.at.z - at.z) * n.z) < 8.f);
     }
     marks_end(w);
+    sparks_of_a_hit(w, w.get_object(w.get_object(w.get_object(game.pawn, "Controller"), "myHUD"), "EffectManager"), game.pawn);
     step(26);
     step(3, MeTriangle);
     step(90);
