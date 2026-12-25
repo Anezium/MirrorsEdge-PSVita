@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 CAP = "83886080"
+MIRROR_LEAST = "0.2"  # light that a surface must add for a light of one more, to get a reflection
 KNOWN = {"sp01b": {"id": "SP01b"}}  # a release of before this list
 
 
@@ -48,6 +49,10 @@ def make(game, src, chapter, host, stage, chunks):
     subprocess.run(check_command([host / "me_stream_pack"], pack, stage, info), check=True)
     shutil.copyfile(chunks / "levels.reach", stage / "levels.reach")
     pack.replace(stage / "levels.vlp")
+    # What reflections.flag draws, when the scenes were cooked with --mirrors.
+    (stage / "levels.mirror").unlink(missing_ok=True)
+    if any(stage.glob("E*/scene/mirrors.tsv")):
+        subprocess.run([host / "me_mirror_pack", stage / "levels.vlp", chunks, stage, stage / "levels.mirror", MIRROR_LEAST], check=True)
     ahead = (src / info["ahead"]).read_bytes().replace(b"\r\n", b"\n")
     (stage / "E0/stream-ahead.txt").write_bytes(ahead)
     (stage / "E0/stream-units.txt").write_bytes(b"8192\n")

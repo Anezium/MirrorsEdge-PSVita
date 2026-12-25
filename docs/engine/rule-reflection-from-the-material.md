@@ -1,0 +1,42 @@
+---
+title: A surface shows a real reflection, from a picture that its own material makes
+kind: rule
+scope: engine
+status: draft
+commits: [4494c76b6]
+files: [tools/me_mirror_cook.h, tools/me_mirror_pack.cpp, tools/me_sp01_cook.cpp, src/vita/mirror_file.h, src/vita/render_mirror.cpp, shaders/tex_mirror_f.cg]
+games: [Mirror's Edge]
+---
+## Problem
+Glass, metal and gold facades showed one flat colour. On the PC they show the sky and trees, and change when the player moves.
+
+## Cause
+The cook put the mean of the cube picture into the picture of the surface. The part that depends on the view was not drawn.
+
+## Change
+- The PC reads the cube in the frame of the surface, not of the world (READ). A flat surface therefore sees only the half of the cube in
+  front of it, and this half fits one square picture (`mirror_place`).
+- That picture does not hold the light of the cube. It holds what the material makes of it: the cook runs the program of the material at
+  64 places for each direction and takes their mean. Any power, tint, desaturation or Fresnel term of the graph is then in the picture, and
+  the pixel program does not know of them.
+- One line per channel says how much of it a place shows: `colour + (at + by * colour) * (light - mean)`. The picture of the surface
+  already holds the mean, so with the switch off nothing changes.
+- `levels.mirror` stands beside the level pack: pictures, looks and the frame of each vertex. `reflections.flag` turns it on.
+
+A first form kept the cube in the picture and one share for the Fresnel term, power 5. The gold tower of Flight showed why that is not
+enough: its material squares the light, makes it 60 % grey and the result 25 % grey (READ), so the tower was too red. Of 44 materials with
+a Fresnel term in one zone, two have the power 5 (MEASURED).
+
+## Why it is safe
+- Off by default. The level pack does not change.
+- `levels.mirror` is refused when it is of other scenes, and no number in it can lead the GPU out of its two blocks.
+
+## Proof
+Not finished: unit tests `me_mirror_` written and not run, no picture of this form yet, no console figure.
+
+## Limits and reuse
+- The normal map does not bend the reflection.
+- A pane keeps its opacity from every angle.
+- A material with two cubes gets the light of the first in both.
+- Movers, decals, cut-out, vertex-lit and lamp-lit surfaces keep the mean.
+- Any engine whose materials add a cube picture can use it: the cook only needs to run the material for a given light and angle.
