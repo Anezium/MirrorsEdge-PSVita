@@ -154,10 +154,10 @@ struct VisualLod {
     bool sprite = true;
     uint8_t subuv = 0, alignment = 0;
     uint8_t render_mode = 0;  // EmitterRenderMode: only 0 draws a sprite, 3 is a helper for the others
-    // ParticleModuleSubUVDirect with bDirectUV: the module names the part of the picture. In all of the game that part has
-    // no size, so the whole sprite is one texel from the edge of its picture.
-    bool direct = false, no_part = false;
-    bool one_texel() const { return direct && no_part && subuv; }
+    // ParticleModuleSubUVDirect names the part of the picture. In all of the game that part has no size, so the whole sprite
+    // is one texel from the edge of its picture.
+    bool no_part = false;
+    bool one_texel() const { return no_part && subuv; }
     uint8_t lock_axis = 0;    // ParticleModuleOrientationAxisLock: 0 faces the camera, 1 to 6 lie on X, Y, Z, -X, -Y, -Z
     uint16_t columns = 1, rows = 1;
     int32_t random_changes = 0;

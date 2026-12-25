@@ -15,14 +15,14 @@ picture. The PC shows next to nothing there. Chapters 4, 6, 7 and 9 have them.
 `ParticleModuleSubUVDirect` was not named in our code. An emitter with pieces and without another module showed piece 0.
 
 ## Change
-- The PC (0x00d77040) reads `SubUVPosition` and `SubUVSize` over the life of the particle when the emitter has pieces. With
-  `bDirectUV` the corners are position / pieces and (position + size) / pieces (0x00d8b8bb, 0x00d8ba84, 0x00d8bc64).
+- The PC (0x00d77040) reads `SubUVPosition` and `SubUVSize` over the life of the particle when the emitter has pieces, and
+  sets `bDirectUV`. The corners are then position / pieces and (position + size) / pieces (0x00d8b8bb, 0x00d8ba84, 0x00d8bc64).
 - All ten modules of the game leave both at the value of the class, which is zero. The four corners then read the same texel, the
   first one of the picture. Its opacity is 0 for the gas can and 9 of 255 for the barrel.
 - We do not draw such a sprite.
 
 ## Why it is safe
-It needs all three: the module with a size of zero, `bDirectUV` and pieces. The particles live on, for the emitters that ask for them.
+It needs both: the module with a size of zero, and an emitter with pieces. The particles live on, for the emitters that ask for them.
 
 ## Proof
 - The ten modules and the two textures were read with a program from the packages of the player.

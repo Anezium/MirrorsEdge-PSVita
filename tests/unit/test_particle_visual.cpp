@@ -715,20 +715,20 @@ TEST(particle_visual_a_helper_is_not_drawn) {
         CHECK_EQ(frame.vertices.size(),mode ? 0u : 4u);
     }
 }
-// ParticleModuleSubUVDirect names a part without a size: the PC stretches one texel over the sprite (0x00d8b8bb). Only with
-// bDirectUV and a picture made of pieces does it use that part at all.
+// ParticleModuleSubUVDirect names a part without a size: the PC stretches one texel over the sprite (0x00d8b8bb). Without
+// a picture made of pieces it does not use that part at all.
 TEST(particle_visual_a_part_without_size_is_not_drawn) {
-    for (unsigned with = 0; with < 8; ++with) {
+    for (unsigned with = 0; with < 4; ++with) {
         auto p = effect();
         auto& v = *p->slots[0].lods[0].visual;
-        v.direct = with&1; v.no_part = with&2; v.subuv = with&4 ? 3 : 0;
+        v.no_part = with&1; v.subuv = with&2 ? 3 : 0;
         v.columns = v.rows = 4;
         VisualSimulator s;
         s.advance({start(p),step()});
         VisualFrame frame;
         s.build({},frame);
         CHECK_EQ(s.stats().live,1u);
-        CHECK_EQ(frame.vertices.size(),with == 7 ? 0u : 4u);
+        CHECK_EQ(frame.vertices.size(),with == 3 ? 0u : 4u);
     }
 }
 // A sprite of 4 by 8 on an axis, whatever the camera does. First corner: u 0, v 0. Last: u 1, v 1.
