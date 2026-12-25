@@ -1,9 +1,9 @@
 ---
-title: Keep the better of the two passes of the BC1 encoder
+title: Keep the best of the passes of the BC1 encoder
 kind: format
 scope: engine
 status: host-proven
-commits: [ebdb8aea]
+commits: [ebdb8aea, c2b1d655]
 files: [src/host/bc1_encode.h, tests/unit/test_me_material_graph.cpp]
 games: [Alice, Mirror's Edge]
 ---
@@ -18,6 +18,8 @@ second pass was kept without a comparison, up to 57 of 255 away from the source.
 
 ## Change
 The encoder adds up the error of each pass and keeps the better one. A tie keeps the second pass, as before.
+A third try takes two neighbouring steps of each channel, so that the colour at one third between them is the mean of the block. One
+step alone is up to 4 codes off, by another amount in green than in red and blue: a plain grey got a tint.
 
 ## Why it is safe
 By construction no block gets a larger error. The format, the size and the number of mips do not change. The BC3 images
@@ -26,6 +28,8 @@ use the same colour blocks.
 ## Proof
 `me_bc1_nearly_plain_block_keeps_its_colour` is red on the old encoder. On two million nearly plain random blocks the
 largest error goes from 57 to 6, and the blocks that are off by more than 12 go from 58169 to 0.
+Third try: over the 256 plain greys the mean squared error of a texel goes from 13.0 to 1.5, and no block of 800,000 random ones gets
+worse. `me_bc1_plain_grey_keeps_its_hue`: at most 2 codes off. The grey facade `M_BDR01_01` was 1.25 codes off in green.
 
 ## Gain
 In Flight 803 of 1066 cooked images change. In 132 of the 801 that are not strips some blocks change by more than 16 of
