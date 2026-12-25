@@ -2332,7 +2332,8 @@ void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
         // pickup-mesh copy in TdPickup.SetPickupMesh relies on it).
         if (archetype && archetype->props && archetype->is_a(static_cast<Class*>(cls))) {
             for (Property* prop : static_cast<Class*>(cls)->all_props) {
-                prop_destroy(prop, o->props + prop->offset);
+                // prop_destroy clears the whole word of a flag, and with it the flags that share the word.
+                if (prop_requires_destroy(prop)) prop_destroy(prop, o->props + prop->offset);
                 prop_copy(prop, o->props + prop->offset, archetype->props + prop->offset);
             }
             o->archetype = archetype;
