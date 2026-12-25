@@ -61,7 +61,9 @@ Measured on the console on 25 December 2026 (firmware 3.60, VitaShell 2.02, two 
 * The vitastream plugin (screen capture) holds the USB port. Its versions up to 2.5 fail to hand it to VitaShell on this console
   (0x80028005); the two mounts used a repaired build. A console without the plugin does not have this question.
 
-Not known: an install of a whole release this way. VitaShell must mount the memory card, not the card of the games: the check of the
+Two whole releases went this way the same day: 1,965 MB in 10 min 43 s and 1,531 MB in 10 min 13 s, each file read back.
+`verify --full` of 3,791 MB took 9 minutes. After the second install Windows refused the eject once, a file was still in use, and accepted
+it 20 s later: the tool now asks for 30 s. VitaShell must mount the memory card, not the card of the games: the check of the
 app folder refuses the other one.
 
 `verify --full` reads every file back and compares its hash; it takes about 20 minutes for 3 GB. `adopt`
