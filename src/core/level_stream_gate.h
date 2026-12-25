@@ -20,11 +20,13 @@ constexpr int kReadsAfterShow = 2;
 // The display can service entries() even while gameplay waits for a level.
 // At a frame boundary, publish only when the game requests visibility and
 // both payloads are complete. Published means resident, not always visible:
-// hiding a loaded level does not release it. Cancel failed/pending loads,
+// hiding a loaded level does not release it. Only its picture may leave when
+// another level finds no room, and it is read again before the level shows. Cancel failed/pending loads,
 // release published ones on unload. The renderer must still fence GPU use.
 class LevelStreamGate {
 public:
     using Ticket = uint64_t;
+    std::string no_room;  // the level that the display has no memory for while those on screen stay
     struct Entry {
         std::string level;
         bool game_ready = false;

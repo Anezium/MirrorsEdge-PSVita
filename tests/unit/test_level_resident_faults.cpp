@@ -29,7 +29,8 @@ struct Pack {
     fs::path path;
     std::vector<uint32_t> ends;  // end of each level in the file, in the order given
 
-    explicit Pack(const std::vector<Made>& levels) {
+    // spare: more places for indices and LODs than for vertices.
+    explicit Pack(const std::vector<Made>& levels, int spare = 0) {
         static unsigned serial = 0;
         path = fs::temp_directory_path() / ("levels-" + std::to_string(serial++) + "-" +
             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".vlp");
@@ -81,8 +82,8 @@ struct Pack {
             d.levels.push_back(l);
         }
         d.header.capacity[Vertex] = slots*slot_bytes;
-        d.header.capacity[Index] = slots*16;
-        d.header.capacity[Lod] = slots*128;
+        d.header.capacity[Index] = (slots+spare)*16;
+        d.header.capacity[Lod] = (slots+spare)*128;
         d.header.levels = uint32_t(levels.size());
         d.header.bytes = at;
         d.header.checksum = d.checksum();
@@ -224,6 +225,56 @@ TEST(level_resident_sliced_arrival_keeps_hidden_bytes_until_release) {
     CHECK_EQ(d.fences, fences+3);
 }
 
+// A bank for two levels, and a third one arrives. The game goes on, and draws the third once another has left.
+TEST(level_resident_full_bank_waits_for_a_departure) {
+    Pack pack({{"Here", 0, small}, {"Old", 1, small}, {"New", 1, small}});
+    Display d(pack);
+    auto gate = d.resident.share_gate();
+    const auto arrive = [&](const char* name) {
+        const auto id = gate->request(name);
+        d.requests.emplace_back(name, id);
+        return id;
+    };
+    const auto old = arrive("Old");
+    CHECK(d.settle({"Here"}, {}));
+    CHECK(gate->game_ready(old) && gate->publish(old));
+    CHECK(d.settle({"Here", "Old"}, {}));
+    const auto id = arrive("New");
+    CHECK(d.settle({"Here", "Old"}, {}));
+    CHECK((d.drawn() == Names{"Here", "Old"}));
+    CHECK(gate->no_room == "New");
+    CHECK(gate->game_ready(id) && !gate->ready(id));
+    // The game hides the old level. It is still loaded: its picture can be read again, so the new one gets its place.
+    CHECK(d.settle({"Here"}, {}));
+    CHECK(gate->no_room.empty());
+    CHECK(gate->ready(id) && gate->publish(id));
+    CHECK(d.settle({"Here", "New"}, {}));
+    CHECK((d.drawn() == Names{"Here", "New"}));
+    // A hidden level that lost its place does not fight for it.
+    const auto reads = d.resident.reads();
+    for (int frame = 0; frame < 5; ++frame) CHECK(d.settle({"Here", "New"}, {}));
+    CHECK_EQ(d.resident.reads(), reads);
+    // Shown again, it takes the place back from the one that is hidden now.
+    CHECK(d.settle({"Here", "Old"}, {}));
+    CHECK((d.drawn() == Names{"Here", "Old"}));
+    CHECK(gate->entries().at(old).published && gate->entries().at(id).published);
+}
+
+// The free memory is enough, but in two pieces. The levels on screen move together.
+TEST(level_resident_full_bank_in_pieces_is_packed_again) {
+    Pack pack({{"One", 0, small}, {"Two", 1, small}, {"Three", 2, small}, {"Wide", 2, 2*small}}, 1);
+    // Six times `small`: One at 0, Two at 2, Three at 4. No hole has room for Wide.
+    Display d(pack);
+    CHECK(d.settle({"One", "Two", "Three"}, {}));
+    CHECK((d.drawn() == Names{"One", "Two", "Three"}));
+    CHECK(d.resident.pools().largest(Vertex) < 2*small);
+    CHECK(d.settle({"One", "Two", "Three", "Wide"}, {}));
+    CHECK((d.drawn() == Names{"One", "Two", "Three", "Wide"}));
+    CHECK(d.resident.no_room().empty());
+    d.resident.clear([] {});
+    for (unsigned pool = 0; pool < PoolCount; ++pool) CHECK_EQ(d.resident.pools().used(pool), 0u);
+}
+
 TEST(level_resident_sliced_prediction_and_continue_use_live_tickets) {
     Pack pack({{"Here", 0, small}, {"Next", 1, small}});
     Display d(pack);
@@ -343,12 +394,17 @@ TEST(level_resident_demand_uses_a_free_slot_until_release) {
     const auto& pools = d.resident.pools();
     CHECK_EQ(pools.used(Vertex), 2u * small);
     CHECK_EQ(pools.used(Index), 12u);
-    CHECK(!d.update({"Here", "Detour", "Next"}, {}));
-    CHECK(d.why.find("full display pool") != std::string::npos);
+    // Two places for three levels: the game goes on with what there is, and the third comes with the first free place.
+    CHECK(d.settle({"Here", "Detour", "Next"}, {}));
+    CHECK((d.drawn() == Names{"Here", "Detour"}));
+    CHECK(d.resident.no_room() == "Next");
+    CHECK(d.settle({"Here", "Next"}, {}));
+    CHECK((d.drawn() == Names{"Here", "Next"}));
+    CHECK(d.resident.no_room().empty());
     d.resident.clear([] {});
     for (unsigned pool = 0; pool < PoolCount; ++pool) CHECK_EQ(pools.used(pool), 0u);
     CHECK(d.settle({"Here", "Next"}, {}));
-    CHECK_EQ(d.resident.reads(), 4u);
+    CHECK_EQ(d.resident.reads(), 5u);
 }
 
 // A publication waits for the GPU and binds every material again. Music has no material.
