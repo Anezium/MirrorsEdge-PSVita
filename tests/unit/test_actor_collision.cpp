@@ -934,6 +934,67 @@ TEST(actor_collision_destination_hears_the_stores_into_its_gates) {
     destinations_slow = false;
 }
 
+// The short list of projectile targets follows the flags, the coming and the leaving of the actors.
+TEST(actor_collision_particles_find_the_targets_of_now) {
+    std::vector<int> seen[2];
+    for (const bool slow : {true, false}) {
+        particle_scan_slow = slow;
+        Fixture f;
+        CHECK(f.ok);
+        if (!f.ok) break;
+        auto& summary = const_cast<PackageSummary&>(f.lk.packages().front()->summary());
+        summary.version = 536;
+        summary.licensee = 43;
+        auto& w = *f.world;
+        w.configure_touch_broadphase(TouchBroadphaseMode::Check);
+        std::vector<Object*> actors{f.by_name("Trigger_0"), f.by_name("PhysicsVolume_0"), f.by_name("Blocker")};
+        for (Object* actor : actors) {
+            CHECK(actor);
+            if (!actor) return;
+            f.component(actor, 20.f, 20.f);
+            for (const char* flag : {"bBlockActors", "bProjTarget"}) w.set_bool(actor, flag, false);
+            w.set_bool(actor, "bCollideActors", true);
+            w.set_vec(actor, "Location", {100.f, 0.f, 0.f});
+        }
+        const ActorLineTrace policy{nullptr, ActorTraceTargets::Projectile};
+        const auto look = [&] {
+            const auto found = actor_trace_candidates(w, nullptr, false, policy, {100.f, 0.f, 0.f}, {30.f, 30.f, 30.f});
+            unsigned bits = 0;
+            int last = -1;
+            for (Object* actor : found) {
+                const auto it = std::find(actors.begin(), actors.end(), actor);
+                if (it == actors.end()) continue;
+                const int i = int(it - actors.begin());
+                bits = bits * 31 + unsigned(i) + 1;
+                last = i;
+            }
+            CollisionHit hit;
+            const bool struck = actor_trace(w, nullptr, {0.f, 0.f, 0.f}, {200.f, 0.f, 0.f}, {}, false, &hit, &policy);
+            seen[slow].push_back(int(bits & 0x7fffffff));
+            seen[slow].push_back(struck ? int(std::find(actors.begin(), actors.end(), hit.actor) - actors.begin()) : -1);
+            return last;
+        };
+        look();
+        uint32_t random = 7;
+        for (int step = 0; step < 300; ++step) {
+            random = random * 1664525u + 1013904223u;
+            Object* actor = actors[(random >> 8) % actors.size()];
+            static const char* const flags[] = {"bBlockActors", "bProjTarget", "bWorldGeometry", "bCollideActors"};
+            w.set_bool(actor, flags[(random >> 16) % 4], random >> 24 & 1);
+            if ((random >> 20) % 16 == 0)
+                if (Object* more = w.spawn(f.lk.find_class("Engine.Trigger"), nullptr, {}, {100.f, 0.f, 0.f}, {}, nullptr, nullptr)) {
+                    f.component(more, 10.f, 10.f);
+                    actors.push_back(more);
+                }
+            if (step % 3) look();
+        }
+        CHECK(actors.size() > 5);
+    }
+    particle_scan_slow = false;
+    CHECK(seen[0] == seen[1]);
+    CHECK(std::count_if(seen[0].begin(), seen[0].end(), [](int n) { return n > 0; }) > 50);
+}
+
 TEST(actor_collision_destination_contact_resamples_live_cylinder) {
     Fixture f;
     CHECK(f.ok);

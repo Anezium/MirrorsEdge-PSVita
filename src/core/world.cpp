@@ -1481,6 +1481,7 @@ void World::sleep_tick(size_t slot) {
 void World::field_stored(Object* owner, const Property* p, bool lent) {
     if (p->poses) return note_mover_store(owner, lent);
     ++watched_stores_;
+    if (p->aims) return actor_collision_note_aim(*this, owner, lent);
     if (p == static_prop_) tick_dirty_ = true;
     else if (p == life_span_ || p == tick_disabled_) wake(owner);
     else if (std::find(collision_props_.begin(), collision_props_.end(), p) != collision_props_.end()) {

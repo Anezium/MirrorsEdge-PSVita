@@ -231,6 +231,7 @@ struct Property : Field {
     mutable uint8_t refers = 0;  // cache of holds_references(): 0 unknown, 1 no, 2 yes
     bool watched = false;  // the tick keeps an answer that hangs on this field: see World::stored
     bool poses = false;    // a watched field that places an actor or a component
+    bool aims = false;     // a watched field that can make a projectile target of an actor
     int32_t size() const { return elem_size * array_dim; }
 };
 

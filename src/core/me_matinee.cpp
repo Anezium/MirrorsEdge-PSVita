@@ -9,6 +9,7 @@
 #include "audio_runtime.h"
 #include "detmath.h"
 #include "engine_events.h"
+#include "field_row.h"
 #include "kismet.h"
 #include "matinee.h"
 #include "particle_source.h"
@@ -458,6 +459,16 @@ void MeMatineeCast::pose_player(World& world, Object* actor, Object* track, floa
     for (const char* mesh : {"Mesh1p", "Mesh3p"}) {
         auto* tree = animtree_runtime(world, world.get_object(pawn, mesh));
         if (!tree) continue;
+        if (!scene_slots_slow) {
+            static FieldRows<1> rows{{{{"NodeName", PropKind::Name}}}};
+            for (auto* node : tree->slot_nodes()) {
+                const auto* called = rows.of(world, node, scene_slots_slow);
+                if ((called ? called->read<Name>(node) : apt::property(node, "NodeName").as<Name>(PropKind::Name)) != name) continue;
+                tree->scene_clip(node, 0, key.name, place, looping);
+                tree->scene_weights(node, {weight});
+            }
+            continue;
+        }
         for (auto* node : tree->nodes()) {
             if (!apt::is_a(node, "AnimNodeSlot") || apt::property(node, "NodeName").as<Name>(PropKind::Name) != name) continue;
             tree->scene_clip(node, 0, key.name, place, looping);

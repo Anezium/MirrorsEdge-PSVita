@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 147)
+## Optimisations (`perf`, 151)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -119,6 +119,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Record every frame of a run in memory and write it outside of play](perf-frame-probe.md) | engine | host-proven | An average frame time does not show where a run was slow, and writing a log line per frame makes the run slower. |
 | [Release only the actors that leave from the touch index](perf-touch-index-departure.md) | engine | vita-measured | In the frame after each of the six levels that leave when the Office ends, collision took 16 to 30 ms more than in the frames around it (trial 8, three runs). |
 | [Remember the leaves and sweeps of a mover until its placement changes](perf-standing-mover-leaves.md) | engine | vita-measured | On the console the median collision time of the Avenue rose from 8.6 ms (a4577916) to 11.1 ms (e1b250d8). |
+| [Remember the number of a bone, and the fields of a head that follows her](perf-head-focus-bones.md) | engine | host-proven | The head and the eyes of each policeman cost about 18 k instructions a tick, 118 k in the Office fight. |
 | [Remember where the drawn movers are in the actor list](perf-scene-binding-plan.md) | engine | host-proven | The renderer draws a static scene cooked offline, with matrices for the few parts that move. |
 | [Remove a level in one pass over the native tables](perf-level-removal-set.md) | engine | host-proven | Removing a level took up to 52.8 million host instructions on the Flight route. |
 | [Replace a hot script function by C++ only when its bytecode is recognised](perf-vm-verified-fast-bodies.md) | engine | host-proven | A few small script functions run hundreds of times per frame, for example the predicates that ask whether a bot is walking or whether input is ignored. |
@@ -157,8 +158,11 @@ Inside a kind, what any UE3 game can use comes first.
 | [Evaluate the poses of the drawn characters in the render job](perf-drawn-pose-in-render-job.md) | engine-in-game-file | host-proven | With the pose plans ([Keep each pose as a plan](perf-pose-bone-chain.md)) a tick no longer builds a whole pose. |
 | [Evaluate the steps of a pose without the work that nobody reads](perf-pose-steps.md) | engine-in-game-file | host-proven | In the Office fight the script phase grew by 2.4 ms on the console between two builds. |
 | [Filter teleport contacts in snapshot order](perf-destination-candidates.md) | engine-in-game-file | vita-measured | Teleporting bots pay for two passes over the level, including thousands of actors without usable collision bounds. |
+| [Find the fields of the small special ticks once for each class](perf-tick-field-rows.md) | engine-in-game-file | host-proven | The HUD effects, the voices of the policemen, the weapons and the lens flares run a native tick each frame. |
+| [Give the rays of particles the short list of what they can hit](perf-particle-target-list.md) | engine-in-game-file | host-proven | Each emitter whose particles collide looked at all actors with collision, to find those near its rays. |
 | [Keep each pose as a plan and evaluate only the bones asked for](perf-pose-bone-chain.md) | engine-in-game-file | vita-measured | In the fights of Flight the bones of the characters take 57 to 65 % of the animation time. |
 | [Let a falling ragdoll land on simple collision](perf-ragdoll-floor.md) | engine-in-game-file | host-proven | Nine dead bots kept falling below the street during Flight's Office vent. |
+| [List the slots of her animation trees once for a scene](perf-scene-slots.md) | engine-in-game-file | host-proven | A scene with her body cost 36 k to 49 k instructions a tick before any clip was read. |
 | [Look up music banks in linker slot order](perf-music-bank-index.md) | engine-in-game-file | host-proven | Crossfades intermittently stall the game thread while resolving a named music bank. |
 | [Move one actor in the list of attached actors, do not build it again](perf-attached-actor-list.md) | engine-in-game-file | host-proven | A mover of Matinee carries the actors that name it as their `Base`. |
 | [Read route search fields by offset and share the mover list between its rays](perf-route-search-direct.md) | engine-in-game-file | host-proven | `FindPathToward` took 399,000 instructions per call in the Office fight of Flight. |

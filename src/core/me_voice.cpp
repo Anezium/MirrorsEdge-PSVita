@@ -1,6 +1,7 @@
 #include "me_voice.h"
 
 #include "audio_runtime.h"
+#include "field_row.h"
 #include "particle_source.h"
 #include "world.h"
 
@@ -88,6 +89,113 @@ void recover(Value defs, float dt, float seconds) {
             put_float(row + current->offset, std::min(max, value + (max / seconds) * dt));
     }
 }
+
+void dispatch(World& w, Object* manager, float now, int index, float best);
+
+struct VoiceFields {
+    enum { Postponed, VoiceOvers, Recovery, Chatter, LastTrigger, NextDelay, Quiet, LastVo, LastSpeaker, Count };
+    FieldRows<Count> rows{{{{"PostponedItems", PropKind::Array}, {"VoiceOvers", PropKind::Array}, {"PrioRecoveryTime", PropKind::Float},
+        {"ChatterQueue", PropKind::Array}, {"LastTriggerTime", PropKind::Float}, {"NextTriggerDelay", PropKind::Float},
+        {"QuietUntil", PropKind::Float}, {"LastVo", PropKind::Byte}, {"LastSpeakerBot", PropKind::Object}}}};
+
+    // The structs of the three lists, found again for another class of manager.
+    const Property* known = nullptr;
+    uint64_t generation = 0;
+    bool whole = false;
+    int32_t until = 0, def_stride = 0, item_stride = 0;
+    int32_t prio = 0, current = 0, max_delay = 0, min_delay = 0, triggered = 0, spam = 0, repeat = 0;
+    uint32_t repeat_mask = 0;
+    int32_t vo = 0, speaker = 0, item_time = 0;
+
+    bool bind(const FieldAt* at) {
+        if (known == at[VoiceOvers].prop && generation == class_generation()) return whole;
+        known = at[VoiceOvers].prop;
+        generation = class_generation();
+        whole = true;
+        const auto place = [&](const Property* list, const char* name, PropKind kind) {
+            const auto* p = apt::find_property(prop_struct_type(prop_inner(list)), name);
+            whole = whole && field_is(p, kind);
+            return p ? p->offset : 0;
+        };
+        const auto *defs = at[VoiceOvers].prop, *items = at[Chatter].prop;
+        until = place(at[Postponed].prop, "PostponedUntil", PropKind::Float);
+        prio = place(defs, "Prio", PropKind::Float);
+        current = place(defs, "currentPrio", PropKind::Float);
+        max_delay = place(defs, "maxDelayTime", PropKind::Float);
+        min_delay = place(defs, "minDelayTime", PropKind::Float);
+        triggered = place(defs, "triggeredTime", PropKind::Float);
+        spam = place(defs, "spamTime", PropKind::Float);
+        repeat = place(defs, "bCanRepeat", PropKind::Bool);
+        vo = place(items, "VO", PropKind::Byte);
+        speaker = place(items, "Speaker", PropKind::Object);
+        item_time = place(items, "TimeTriggered", PropKind::Float);
+        if (!whole) return false;
+        repeat_mask = apt::find_property(prop_struct_type(prop_inner(defs)), "bCanRepeat")->bool_mask;
+        def_stride = prop_element_stride(prop_inner(defs));
+        item_stride = prop_element_stride(prop_inner(items));
+        return true;
+    }
+};
+
+template<class T>
+T part(const uint8_t* row, int32_t offset) {
+    T value;
+    std::memcpy(&value, row + offset, sizeof value);
+    return value;
+}
+
+// me_tick_voice with the places of the fields. False: nothing was done, ask by name. The same reads and writes in the same order.
+bool tick_bound(World& w, Object* manager, float dt, float now) {
+    using F = VoiceFields;
+    static F f;
+    const auto* at = f.rows.of(w, manager, world_ticks_slow);
+    if (!at || !f.bind(at)) return false;
+    // A line of the radio can run a script, but no script frees the class of its own manager.
+    const auto pending = at[F::Postponed].read<ScriptArray>(manager);
+    if (pending.num && !(pending.data && !(now > part<float>(static_cast<uint8_t*>(pending.data), f.until)))) radio(w, manager, now);
+    const auto defs = at[F::VoiceOvers].read<ScriptArray>(manager);
+    if (!defs.num) return true;
+    auto* const lines = static_cast<uint8_t*>(defs.data);
+    const float seconds = at[F::Recovery].number(manager);
+    auto* row = lines;
+    for (int i = 0; i < defs.num; ++i, row += f.def_stride) {
+        const float max = part<float>(row, f.prio), value = part<float>(row, f.current);
+        if (value < max) put_float(row + f.current, std::min(max, value + (max / seconds) * dt));
+    }
+
+    const auto line = [&](int id) { return lines && id < defs.num ? lines + size_t(id) * f.def_stride : nullptr; };
+    auto queue = at[F::Chatter].read<ScriptArray>(manager);
+    for (int i = queue.num - 1; i >= 0; --i) {
+        const auto* item = static_cast<uint8_t*>(queue.data) + size_t(i) * f.item_stride;
+        const auto* def = line(part<uint8_t>(item, f.vo));
+        auto* pawn = part<Object*>(item, f.speaker);
+        if (!def || now - part<float>(item, f.item_time) > part<float>(def, f.max_delay) || (pawn && !w.get_object(pawn, "Controller"))) {
+            remove_item(manager, {at[F::Chatter].prop, manager->props + at[F::Chatter].offset}, i);
+            queue = at[F::Chatter].read<ScriptArray>(manager);
+        }
+    }
+
+    const float last = at[F::LastTrigger].number(manager);
+    if ((last > 0 && now - last < at[F::NextDelay].number(manager)) || at[F::Quiet].number(manager) > now) return true;
+
+    const auto previous = at[F::LastVo].read<uint8_t>(manager);
+    float best = 0;
+    int index = -1;
+    for (int i = 0; i < queue.num; ++i) {
+        const auto* item = static_cast<uint8_t*>(queue.data) + size_t(i) * f.item_stride;
+        const auto id = part<uint8_t>(item, f.vo);
+        const auto* def = line(id);  // the loop above took out the others
+        const float priority = part<float>(def, f.current);
+        if (priority > best && now - part<float>(def, f.triggered) > part<float>(def, f.spam) &&
+            (id != previous || (part<uint32_t>(def, f.repeat) & f.repeat_mask)) &&
+            now - part<float>(item, f.item_time) >= part<float>(def, f.min_delay)) {
+            best = priority;
+            index = i;
+        }
+    }
+    if (index >= 0 || (last > 0 && at[F::LastSpeaker].link(manager))) dispatch(w, manager, now, index, best);
+    return true;
+}
 }  // namespace
 
 void me_voice_friends(Vm& vm, Frame& f, Object* ai, uint8_t* result) {
@@ -101,6 +209,7 @@ void me_voice_friends(Vm& vm, Frame& f, Object* ai, uint8_t* result) {
 
 // ATdAIVoiceOverManager::TickSpecial, GOG 41238, 012491C0.
 void me_tick_voice(World& w, Object* manager, float dt, float now) {
+    if (tick_bound(w, manager, dt, now)) return;
     radio(w, manager, now);
     const auto defs = apt::property(manager, "VoiceOvers");
     if (!defs.array().num) return;
@@ -136,6 +245,15 @@ void me_tick_voice(World& w, Object* manager, float dt, float now) {
         }
     }
 
+    dispatch(w, manager, now, index, best);
+}
+
+namespace {
+// The last speaker stops, and the winner of the queue speaks.
+void dispatch(World& w, Object* manager, float now, int index, float best) {
+    const auto defs = apt::property(manager, "VoiceOvers"), queue = apt::property(manager, "ChatterQueue");
+    const float last = w.get_float(manager, "LastTriggerTime");
+    const auto previous = w.get_byte(manager, "LastVo");
     auto* bot = w.get_object(manager, "LastSpeakerBot");
     if (last > 0 && bot && w.is_live(bot)) {
         const auto anim = defs.element(previous).field("AnimName").as<Name>(PropKind::Name);
@@ -169,4 +287,5 @@ void me_tick_voice(World& w, Object* manager, float dt, float now) {
     }
     remove_item(manager, queue, index);
 }
+}  // namespace
 }  // namespace amr
