@@ -1686,7 +1686,8 @@ bool draw_mesh(const Component& c, const Emitter& e, size_t i, const VisualView&
     const bool rim = look && look->rim > 0, one_sided = look && !look->two_sided;
     const auto place = [&](Vec3 local) {
         if (!look || !(look->line > 0)) return transform(local);
-        const float width = line_of(*look,dot(sub(transform({local.x,0,0}),view.camera.origin),view.camera.axes[0]));
+        // Not cut at 0: from an end behind the eye the width then grows as it should along the triangle.
+        const float width = std::min(dot(sub(transform({local.x,0,0}),view.camera.origin),view.camera.axes[0])/look->line,1.f);
         return transform({local.x,local.y*width,local.z*width});
     };
     for (size_t t = 0; t < triangles.size(); t += 3) {

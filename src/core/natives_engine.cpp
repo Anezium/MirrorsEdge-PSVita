@@ -6637,6 +6637,8 @@ void n_ReattachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (Property* p = class_prop(component, "bAttached"))
             if (p->pk == PropKind::Bool) bool_set(p, component->props + p->offset, false);
     }
+    ParticleLife* const life = W(vm, f).particle_life();
+    if (life) life->detached(component);
     array_add(self, "Components", component);
     if (component->props) {
         if (Property* p = class_prop(component, "Owner"))
@@ -6644,6 +6646,7 @@ void n_ReattachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (Property* p = class_prop(component, "bAttached"))
             if (p->pk == PropKind::Bool) bool_set(p, component->props + p->offset, true);
     }
+    if (life) life->attached(component, self);
     log_once(vm, "Engine.Actor.ReattachComponent",
              "the component is detached and re-added to Components with Owner/bAttached set; the "
              "component scene and bWillReattach are not simulated");

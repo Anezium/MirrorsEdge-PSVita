@@ -211,7 +211,7 @@ int main(int argc, char** argv) {
                 side = 2, w = h = side*std::min({2*tile,w,h});
             } else if (book.columns) {
                 side = int(std::lround(std::sqrt(float(book.columns*book.rows)))), step = book.step;
-                if (moves || side*side != book.columns*book.rows) { refuse("a flip-book of another size"); continue; }
+                if (moves || use.pieces || side*side != book.columns*book.rows) { refuse("a flip-book of another size"); continue; }
                 w = h = side*std::min(tile,std::max(w/book.columns,h/book.rows));
             } else if (moves) w = h = side*std::min({tile,w,h});
             if (use.colour && !use.colours && !pick && look::covers_by_colour(g,*use.colour)) g.colour = use.colour;
