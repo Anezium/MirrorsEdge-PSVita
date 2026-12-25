@@ -63,7 +63,7 @@ struct Graphs {
     MeRuntime& rt;
     World& world;
     uint32_t seed;
-    bool nested, only_start, once, more, chance, scene, sound;
+    bool nested, only_start, once, more, chance, scene, sound, linked;
     Object* cue = nullptr;
     int graph = 0;
     std::vector<Object*> pool;
@@ -97,6 +97,18 @@ struct Graphs {
     void flag(const apt::Value& to, bool on) {
         if (!to.data) throw std::runtime_error("a flag is missing");
         bool_set(to.property, const_cast<uint8_t*>(to.data), on);
+    }
+    // A link that fills a field of the action. The floats and whole numbers of one link are added, the flags must all be set.
+    void name_link(Object* o, const char* field, const std::vector<Object*>& to) {
+        const auto links = at(o, "VariableLinks");
+        const int32_t n = links.array().num;
+        const auto link = resize(links, n + 1).element(n);
+        const auto kind = at(o, field).property->pk;
+        text(link.field("LinkDesc"), field);
+        put(link.field("PropertyName"), names().make(field));
+        put(link.field("ExpectedType"), static_cast<Object*>(rt.linker.find_class(kind == PropKind::Float ? "Engine.SeqVar_Float" : kind == PropKind::Bool ? "Engine.SeqVar_Bool" : "Engine.SeqVar_Int")));
+        const auto list = resize(link.field("LinkedVariables"), int32_t(to.size()));
+        for (size_t k = 0; k < to.size(); ++k) put(list.element(int32_t(k)), to[k]);
     }
     void text(const apt::Value& to, const char* s) { str_set(*reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(to.data)), s); }
 
@@ -144,7 +156,6 @@ struct Graphs {
             say("bLatentExecution");
             say("bAutoActivateOutputLinks");
             if (action) say("bCallHandler");
-            if (op.type == "SeqAct_Delay") say("Duration");
             if (op.type == "SeqAct_Gate") say("AutoCloseCount");
             if (op.type == "SeqAct_PlaySound") say("ExtraDelay"), s += "\tcue=" + std::to_string(int(at(op.o, "PlaySound").object() != nullptr));
             if (op.type == "SeqCond_Increment") say("IncrementAmount"), say("ValueB");
@@ -154,14 +165,15 @@ struct Graphs {
             if (op.type == "SeqAct_ForceMaterialMipsResident") say("ForceDuration");
             if (op.type == "SeqCond_CompareFloat") say("ValueA"), say("ValueB");
             if (op.type == "SeqAct_Interp")
-                for (const char* name : {"PlayRate", "ForceStartPosition", "bLooping", "bRewindOnPlay", "bNoResetOnRewind", "bRewindIfAlreadyPlaying", "bForceStartPos"}) say(name);
-            if (event) say("MaxTriggerCount"), say("ReTriggerDelay"), say("bPlayerOnly"), say("bClientSideOnly");
+                for (const char* name : {"ForceStartPosition", "bLooping", "bRewindOnPlay", "bNoResetOnRewind", "bRewindIfAlreadyPlaying", "bForceStartPos"}) say(name);
+            if (event) say("ReTriggerDelay"), say("bPlayerOnly"), say("bClientSideOnly");
         }
-        if (event) say("bEnabled"), say("TriggerCount");
+        if (event) say("bEnabled"), say("TriggerCount"), say("MaxTriggerCount");
         else say("bActive"), say("ActivateCount");
         if (op.type == "SeqAct_Delay" || op.type == "SeqAct_ForceMaterialMipsResident") say("RemainingTime");
+        if (op.type == "SeqAct_Delay") say("Duration");
         if (op.type == "SeqAct_DelaySwitch") say("CurrentIdx"), say("SwitchDelay"), say("NextLinkTime");
-        if (op.type == "SeqAct_Interp") say("Position"), say("bIsPlaying"), say("bPaused"), say("bReversePlayback");
+        if (op.type == "SeqAct_Interp") say("Position"), say("bIsPlaying"), say("bPaused"), say("bReversePlayback"), say("PlayRate"), say("bIsSkippable");
         if (op.type == "SeqAct_Gate") say("bOpen");
         if (op.type == "SeqAct_PlaySound") say("SoundDuration"), say("bStopped");
         if (op.type == "SeqAct_Switch") say("Indices");
@@ -208,6 +220,8 @@ struct Graphs {
                 world.set_object(ops[size_t(op)].o, "InterpData", ops[size_t(data)].o);
             }
         for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqVar_Bool", seq);
+        if (linked)
+            for (const char* type : {"Engine.SeqVar_RandomFloat", "Engine.SeqVar_Float", "Engine.SeqVar_RandomFloat", "Engine.SeqVar_Int", "Engine.SeqVar_Int"}) add(type, seq);
         if (nested && depth < 2)
             for (int i = depth ? int(dice(4) == 0) : int(dice(3)); i-- > 0;) {
                 const int child = add("Engine.Sequence", seq);
@@ -311,6 +325,17 @@ struct Graphs {
                 for (int32_t k = 0; k < list.array().num; ++k) put(list.element(k), ops[size_t(vars[size_t(k)])].o);
             }
         }
+        if (linked) {
+            const auto some = [&](const char* field, const std::set<std::string>& types) {
+                std::vector<Object*> to;
+                for (int v : of(op.parent, types))
+                    if (dice(2)) to.push_back(ops[size_t(v)].o);
+                name_link(o, field, to);
+            };
+            if (op.type == "SeqAct_Interp") some("PlayRate", {"SeqVar_Float", "SeqVar_RandomFloat"}), some("bIsSkippable", {"SeqVar_Bool"});
+            if (op.type == "SeqAct_Delay") some("Duration", {"SeqVar_Float", "SeqVar_RandomFloat"});
+            if (op.type == "SeqEvent_RemoteEvent") some("MaxTriggerCount", {"SeqVar_Int"});
+        }
         if (op.type == "SeqAct_Toggle") {
             const auto events = of(op.parent, {"SeqEvent_RemoteEvent"});
             const auto link = resize(at(o, "EventLinks"), 1).element(0);
@@ -346,8 +371,16 @@ struct Graphs {
             for (int32_t k = 0; k < list.array().num; ++k) std::fprintf(out, "\t%d", number(list.element(k).object()));
             std::fprintf(out, "\n");
         };
-        for (int32_t k = 0; k < at(op.o, "VariableLinks").array().num; ++k)
+        for (int32_t k = 0; k < at(op.o, "VariableLinks").array().num; ++k) {
+            const auto link = at(op.o, "VariableLinks").element(k);
+            if (const auto field = link.field("PropertyName").as<Name>(PropKind::Name); !field.none()) {
+                std::fprintf(out, "named\t%d\t%s\t%s", i, names().str(field).c_str(), short_name(static_cast<const Class*>(link.field("ExpectedType").object())).c_str());
+                for (int32_t n = 0; n < link.field("LinkedVariables").array().num; ++n) std::fprintf(out, "\t%d", id(link.field("LinkedVariables").element(n).object()));
+                std::fprintf(out, "\n");
+                continue;
+            }
             row(op.type != "SeqAct_DelaySwitch" ? "vars" : k ? "index" : "delay", at(op.o, "VariableLinks").element(k).field("LinkedVariables"), id);
+        }
         if (at(op.o, "EventLinks").array().num) row("events", at(op.o, "EventLinks").element(0).field("LinkedEvents"), id);
         if (op.type == "SeqAct_Toggle")
             row("targets", at(op.o, "Targets"), [&](const Object* o) {
@@ -541,6 +574,15 @@ struct Graphs {
                 wire(links.element(0), "Delay", linked("Delay", {"SeqVar_Float", "SeqVar_RandomFloat"}));
                 wire(links.element(1), "Active Link", linked("Active Link", {"SeqVar_Int"}));
             }
+            if (same)
+                for (int32_t k = 0; wires.data && k < wires.array().num; ++k) {
+                    const std::string field = names().str(wires.element(k).field("PropertyName").as<Name>(PropKind::Name));
+                    if (field != "PlayRate" && field != "ForceStartPosition" && field != "bIsSkippable" && field != "Duration" && field != "MaxTriggerCount") continue;
+                    std::vector<Object*> to;
+                    for (int32_t n = 0; n < wires.element(k).field("LinkedVariables").array().num; ++n)
+                        if (const auto t = number.find(wires.element(k).field("LinkedVariables").element(n).object()); t != number.end()) to.push_back(ops[size_t(t->second)].o);
+                    if (!to.empty()) name_link(o, field.c_str(), to);
+                }
             if (type == "SeqAct_Toggle") {
                 std::vector<Object*> events;
                 const auto rows = at(old, "EventLinks");
@@ -845,7 +887,7 @@ TEST(me_kismet_graphs_for_the_pc_bench) {
     std::FILE* out = std::fopen(words[0].c_str(), "w");
     CHECK(out);
     const auto has = [&](const char* word) { return std::find(words.begin() + 3, words.end(), word) != words.end(); };
-    Graphs graphs{out, map.rt, *map.world, uint32_t(std::strtoul(words[1].c_str(), nullptr, 10)), !has("flat"), has("start"), has("once"), has("more"), has("chance"), has("scene"), has("sound")};
+    Graphs graphs{out, map.rt, *map.world, uint32_t(std::strtoul(words[1].c_str(), nullptr, 10)), !has("flat"), has("start"), has("once"), has("more"), has("chance"), has("scene"), has("sound"), has("linked")};
     graphs.cue = map.rt.vm->new_object(map.rt.linker.find_class("Engine.SoundCue"), map.world->world_info()->outer, names().make("KG_Cue"));
     graphs.actors();
     for (int n = std::atoi(words[2].c_str()); n-- > 0;) graphs.one();
@@ -1156,7 +1198,7 @@ TEST(me_kismet_real_maps_for_the_pc_bench) {
         if (o && o->props && o->package && o->package->name() == name && o->is_a(sequence) && !map.world->get_object(o, "ParentSequence")) roots.push_back(o);
     std::FILE* out = std::fopen(file, "w");
     CHECK(out && !roots.empty());
-    Graphs graphs{out, map.rt, *map.world, 1, true, false, false, false, false, false};
+    Graphs graphs{out, map.rt, *map.world, 1, true, false, false, false, false, false, false};
     for (auto* root : roots) graphs.real(root);
     std::fclose(out);
 }
@@ -1594,4 +1636,73 @@ TEST(me_music_of_one_level_leaves_that_of_another_alone) {
     run(1.f);
     CHECK(chase->second.back() < tick - 28 && lift->second.back() == tick - 1);
 #endif
+}
+
+namespace {
+
+// The first Matinee of a map that fills `field` from a variable of this class, already started, with nothing else running.
+struct LinkedScene {
+    std::unique_ptr<Map> map;
+    Object *scene = nullptr, *variable = nullptr;
+    LinkedScene(const std::string& name, const char* field, const char* type) {
+        const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+        if (!data || !plain) return;
+        map = std::make_unique<Map>(name, data, plain);
+        std::string why;
+        if (!kismet().initialize({name}, &why)) throw std::runtime_error(why);
+        for (auto* o : map->rt.linker.objects()) {
+            if (scene || !o || !o->props || !o->package || o->package->name() != name || !o->is_a(map->rt.linker.find_class("Engine.SeqAct_Interp"))) continue;
+            const auto links = apt::property(o, "VariableLinks");
+            for (int32_t i = 0; links.data && i < links.array().num; ++i) {
+                const auto to = links.element(i).field("LinkedVariables");
+                if (links.element(i).field("PropertyName").as<Name>(PropKind::Name) != names().make(field) || to.array().num != 1) continue;
+                if (auto* v = to.element(0).object(); v && short_name(v->cls) == type) scene = o, variable = v;
+            }
+        }
+        if (!scene) throw std::runtime_error("no such scene in " + name);
+        core_natives_seed(1);
+        kismet().force_input(scene, 0);
+    }
+    Kismet& kismet() { return *map->world->kismet(); }
+};
+
+}  // namespace
+
+// The opening of the Edge cannot be skipped any more once Faith has landed: the scene itself clears the flag that is linked to it.
+TEST(me_scene_that_runs_reads_its_linked_flag) {
+    LinkedScene s("Edge_Pt1_CS", "bIsSkippable", "SeqVar_Bool");
+    if (!s.map) return amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
+    auto& w = *s.map->world;
+    const auto allowed = [&] { return apt::property(s.variable, "bValue").as<int32_t>(PropKind::Int) != 0; };
+    CHECK(allowed());
+    int landed = -1, tick = 0;
+    for (; tick < 63 * 30 && landed < 0; ++tick) {
+        s.kismet().tick(1.f / 30.f);
+        CHECK(w.get_bool(s.scene, "bIsSkippable"));
+        if (!allowed()) landed = tick;
+    }
+    std::printf("    the flag falls at %.1f s of the scene\n", double(w.get_float(s.scene, "Position")));
+    CHECK(landed > 0);
+    s.kismet().tick(1.f / 30.f);
+    CHECK(w.get_bool(s.scene, "bIsPlaying"));
+    CHECK(!w.get_bool(s.scene, "bIsSkippable"));
+}
+
+// A Matinee whose speed is linked to a random number takes a new one in each step, one draw each time.
+TEST(me_scene_that_runs_draws_its_speed_again) {
+    LinkedScene s("Escape_St1_Spt", "PlayRate", "SeqVar_RandomFloat");
+    if (!s.map) return amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
+    auto& w = *s.map->world;
+    const float low = w.get_float(s.variable, "Min"), high = w.get_float(s.variable, "Max");
+    CHECK(high > low);
+    uint32_t dice = 1;
+    for (int tick = 0; tick < 20; ++tick) {
+        const float before = w.get_float(s.scene, "Position");
+        s.kismet().tick(1.f / 30.f);
+        CHECK(w.get_bool(s.scene, "bIsPlaying"));
+        dice = dice * 214013u + 2531011u;
+        const float rate = low + (high - low) * (float(dice >> 16 & 0x7FFF) * (1.f / 32767.f));
+        CHECK_EQ(w.get_float(s.scene, "PlayRate"), rate);
+        CHECK_NEAR(w.get_float(s.scene, "Position") - before, rate / 30.f, 1e-4f);  // used in the same step
+    }
 }

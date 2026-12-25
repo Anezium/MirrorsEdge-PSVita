@@ -183,6 +183,7 @@ public:
     void radial_damage(Object* op);
     bool delay_switch_update(Object* op, float dt, bool* produced_output);
     void publish_variables(Object* op);
+    void return_variables(Object* op);
     void abort_for(Object* actor);
     // Before a level stops being visible: its actions end what they made. Runs script.
     void clean_up_level(Object* level);

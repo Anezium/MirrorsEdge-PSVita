@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The order of the level sequences, one command: all.sh AMR_UNIT_TESTS WORK_FOLDER [PYTHON]
-# 1. 980 random graphs in eleven kinds: ours writes them, the PC program runs them, graphs.py compares.
+# 1. 1220 random graphs in twelve kinds: ours writes them, the PC program runs them, graphs.py compares.
 # 2. The radial damage in three maps with few actors: radial.py compares it the same way.
 #    Then the music of two maps: random orders to their actions, and the volume of every track in each tick (music.py).
 # 3. The real sequences of the maps of chapters 0 and 1, run by both: the links, delays, numbers and Matinee lengths of the
@@ -35,6 +35,9 @@ graphs 8 120 start,once,more,chance & b=$!
 wait $a || red=1; wait $b || red=1
 graphs 9 160 start,once,scene & a=$!
 graphs 10 160 start,scene,more,chance & b=$!
+wait $a || red=1; wait $b || red=1
+graphs 11 160 start,once,scene,linked & a=$!
+graphs 12 80 start,scene,more,chance,linked & b=$!
 wait $a || red=1; wait $b || red=1
 
 for map in Tutorial_p Edge_Pt2_Spt Escape_Off-R1_Spt; do

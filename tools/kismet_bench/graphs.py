@@ -4,7 +4,8 @@ The unit test me_kismet_graphs_for_the_pc_bench writes the sequences and what ou
 sequences are built in the memory of the emulated PC program, with the vtables of its own classes, and its own code gets
 the same events and the same steps of time: the event 0x00e123d0, the sequence 0x00e12300 with its run 0x00e11ae0, the
 queue 0x00e0e530, and the actions: Toggle 0x00e1c7d0, the common part 0x00e12820, Delay, Switch, Gate, Increment, Compare,
-DelaySwitch, ForceMaterialMipsResident, Matinee without tracks, Finish, PlaySound and the sequence inside a sequence. Compared after each step: the order in which actions start, the actors whose
+DelaySwitch, ForceMaterialMipsResident, Matinee without tracks, Finish, PlaySound and the sequence inside a sequence. Before each step
+of an action its linked variables are read (0x00e0e240): sums, flags and random numbers. Compared after each step: the order in which actions start, the actors whose
 handler runs, every flag, count, variable, impulse and disabled link.
 
     python graphs.py FILE [...]    (KISMET_BENCH_PC names the folder of ui_tree_bench)
@@ -32,11 +33,12 @@ IS_CLIENT, BEGUN = 0xB81700, 0xB83130
 FIND_DATA = 0xE4DF70
 FUNCTIONS = {0xE1C7D0: 'Toggle', 0xE12820: 'the common part of an action', 0xE123D0: 'an event', 0xE12300: 'the step of a sequence',
              0xE1EBF0: 'DelaySwitch', 0xE1ECD0: 'its clock', 0xE19750: 'CompareFloat', 0xE0BD80: 'RandomSwitch', 0xE36500: 'ActivateRemoteEvent',
+             0xE0E240: 'the linked variables', 0xE1D000: 'floats', 0xE1D370: 'whole numbers', 0xE1CDC0: 'flags', 0xE0CEC0: 'a random float',
              0xE0BBE0: 'the time of ForceMaterialMipsResident',
              0xE11AE0: 'the run of its actions', 0xE0E530: 'the queue', 0xE37C50: 'a sequence starts', 0xE12CA0: 'Finish', 0xE52070: 'a Matinee starts', 0xE522E0: 'its inputs', 0xE51DD0: 'its clock', 0xE44F80: 'its end',
              0xE27EA0: 'PlaySound', 0xE282E0: 'the step of PlaySound'}
 IN, OUT, VAR, EVENTS = 0x20, 0x2C, 0x40, 0x24  # sizes of a link
-FLOATS = {'RemainingTime', 'SoundDuration', 'SwitchDelay', 'NextLinkTime', 'FloatValue', 'Position', 'PlayRate', 'ForceStartPosition', 'InterpLength'}
+FLOATS = {'RemainingTime', 'SoundDuration', 'SwitchDelay', 'NextLinkTime', 'FloatValue', 'Position', 'PlayRate', 'ForceStartPosition', 'InterpLength', 'Duration'}
 LINKS = {'vars': [('Bool', 'USeqVar_Bool')], 'delay': [('Delay', 'USeqVar_Float'), ('Active Link', 'USeqVar_Int')]}
 
 
@@ -101,7 +103,8 @@ class Pc(Tree):
         if name in ('Indices', 'AutoDisabledIndices'):
             data, count = self.read(at + self.offset(kind, name), '<II')
             return '[' + ','.join(str(self.read(data + 4 * i, '<i')) for i in range(count))
-        return self.read(at + self.offset(kind, name), '<I' if name in FLOATS else '<i')
+        value = self.read(at + self.offset(kind, name), '<I' if name in FLOATS else '<i')
+        return int(value != 0) if name == 'bValue' else value  # the PC writes the bit of the field back, 0x00e1cf10
 
     def set(self, at, kind, name, text):
         if name == 'cue':
@@ -192,6 +195,7 @@ class Run:
         pc.who, pc.order, pc.data = {}, [], {}
         self.graph += 1
         pc.dice = self.graph
+        self.named = collections.defaultdict(list)
         self.ops, self.links, self.lists, self.step, self.now, self.lost, self.joined = {}, [], [], 0, 0., None, False
 
     def join(self):
@@ -215,6 +219,22 @@ class Run:
                     pc.write(link + 0x18, '<II', int(off) << 1, hook)
                     pc.write(link + 0x20, '<I', int(late))
             pc.put(at, kind, field, '<III', data, len(rows), len(rows))
+        for op, rows in self.named.items():
+            at, kind, _ = ops[op]
+            data = pc.alloc(VAR * len(rows))
+            for i, (field, variable, *ids) in enumerate(rows):
+                link, what = data + VAR * i, pc.alloc(0x100)  # the property, as a search by name would leave it in the link
+                flag = field[0] == 'b'
+                offset, bit = pc.flag(kind, field) if flag else (pc.offset(kind, field), 0)
+                pc.write(what + 0x34, '<I', pc.type({'Float': 'UFloatProperty', 'Bool': 'UBoolProperty', 'Int': 'UIntProperty'}[variable[7:]]))
+                pc.write(what + 0x64, '<I', offset)
+                pc.write(what + 0x84, '<I', 1 << bit)
+                pc.write(link, '<I', pc.type('U' + variable))
+                pc.write(link + 16, '<III', *pc.string(field))
+                pc.write(link + 0x24, '<II', pc.name(field), 0)
+                pc.write(link + 0x3C, '<I', what)
+                self.lists.append((link + 4, ids))
+            pc.put(at, kind, 'VariableLinks', '<III', data, len(rows), len(rows))
         for at, ids in self.lists:
             to = [ops[int(x)][0] for x in ids]
             pc.write(at, '<III', pc.new('<%dI' % len(to), *to) if to else 0, len(to), len(to))
@@ -265,6 +285,8 @@ class Run:
                 pc.write(at + 0xC4, '<II', pc.name('OnToggle'), 0)
         else:
             at, name, _ = self.ops[int(v[0])]
+            if kind == 'named':
+                return self.named[int(v[0])].append(v[1:])
             if kind == 'data':
                 pc.data[at] = int(v[1])  # the packages save no InterpData: the action finds it
                 return
@@ -317,7 +339,7 @@ class Run:
     def file(self, path):
         for line, row in enumerate(pathlib.Path(path).read_text(encoding='utf-8').splitlines(), 1):
             kind, *v = row.split('\t')
-            if kind in ('chain', 'pool', 'function', 'graph', 'link', 'op', 'data', 'targets', 'vars', 'delay', 'index', 'events'):
+            if kind in ('chain', 'pool', 'function', 'graph', 'link', 'op', 'data', 'targets', 'vars', 'delay', 'index', 'events', 'named'):
                 self.build(kind, v)
             else:
                 if not self.joined:
