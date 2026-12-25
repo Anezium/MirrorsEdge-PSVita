@@ -121,6 +121,31 @@ const pcbench::Register box_in_hull("box_in_hull", [](Bench& b) {
         b.number("deep+0") = out.depth;
     };
 });
+// A ray at one body of a bone.
+pcbench::Maker ray_at(PhysicsElement kind) {
+    return [kind](Bench& b) {
+        return [&b, kind] {
+            const auto vector = [&](const std::string& key) {
+                return Vec3{b.number(key + "+0"), b.number(key + "+4"), b.number(key + "+8")};
+            };
+            Mat4 frame;
+            for (int n = 0; n < 16; ++n) frame.m[n] = b.number("matrix+" + std::to_string(4 * n));
+            const float scale = b.number("scale");
+            const auto size = [&](int n) { return b.has("elem+" + std::to_string(64 + 4 * n)) ? scale * b.number("elem+" + std::to_string(64 + 4 * n)) : 0.f; };
+            CollisionHit hit{};
+            const bool met = physics_element_line_check(frame, kind, {size(0), size(1), size(2)}, vector("start"), vector("end"), hit);
+            b.loose("ret") = !met;
+            if (!met) return;
+            b.number("hit+32") = hit.time;
+            b.number("hit+20") = hit.normal.x;
+            b.number("hit+24") = hit.normal.y;
+            b.number("hit+28") = hit.normal.z;
+        };
+    };
+}
+const pcbench::Register ray_sphere("ray_sphere", ray_at(PhysicsElement::Sphere));
+const pcbench::Register ray_box("ray_box", ray_at(PhysicsElement::Box));
+const pcbench::Register ray_sphyl("ray_sphyl", ray_at(PhysicsElement::Sphyl));
 // The volume a pawn is in, and who hears that it is another one.
 const pcbench::Register pawn_zone("pawn_zone", [](Bench& b) {
     actor_collision_bind(b.world.linker());

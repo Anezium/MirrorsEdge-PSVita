@@ -1,6 +1,8 @@
 """Two actors that begin or cease to touch: who hears of it, and in which order. Addresses and field names only."""
+import math
 import struct
-from bench import Case, F
+from bench import Case, F, bits, real
+import hulls
 from bot_pawn import on_stack
 from pcfn import Stub
 
@@ -119,3 +121,36 @@ for _name, _who in (('pawn_zone', 'TdPlayerPawn'), ('pawn_zone_guard', 'TdBotPaw
                 0xC0F6C0: Stub('PawnLeavingVolume', 1, heard(1)), 0xC0F590: Stub('PhysicsVolumeChange', 1, heard(2)), 0xC10290: Stub('NotifyPhysicsVolumeChange', 1, heard(3)), 0xC0F710: Stub('PawnEnteredVolume', 1, heard(4)),
                 0xC10220: Stub('NotifyHeadVolumeChange', 1, lambda m, this, args: 1), 0xC10350: Stub('HeadVolumeChange', 1, lambda m, this, args: 0)},
          note='the touches of the pawn are given, and which volume holds its place'))
+
+
+# A ray at one body of a bone: who is hit. The matrix is that of the body in the world.
+def aimed(v, r):
+    """Rays that pass near the skin of the body, some that begin inside and some that end before it."""
+    rows = hulls.turned(r)
+    if any(abs(sum(x * x for x in row) - 1.) > 1e-6 for row in rows):
+        rows = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]  # a body has no scale in its matrix
+    at = [r.uniform(-3000, 3000) for _ in range(3)]
+    for a, row in enumerate(rows + [at]):
+        for k in range(4):
+            v[f'matrix+{16 * a + 4 * k}'] = bits(row[k] if k < 3 else float(a == 3))
+    scale = real(v['scale'])
+    size = [real(v.get(f'elem+{64 + 4 * k}', 0)) * scale for k in range(3)]
+    reach = max(size)
+    skin = [r.gauss(0, 1) for _ in range(3)]
+    n = math.sqrt(sum(x * x for x in skin)) or 1.
+    near = [at[k] + skin[k] / n * reach * r.choice([0., .3, .5, .7, .95, 1., 1.05]) for k in range(3)]
+    way = [r.gauss(0, 1) for _ in range(3)] if r.random() < .7 else r.choice(rows)
+    n = math.sqrt(sum(x * x for x in way)) or 1.
+    back, on = r.choice([0., .5, 1.5, 4., 30.]) * reach, r.choice([-.5, .2, 1., 4., 30.]) * reach
+    for k in range(3):
+        v[f'start+{4 * k}'] = bits(near[k] - way[k] / n * back)
+        v[f'end+{4 * k}'] = bits(near[k] + way[k] / n * on)
+
+
+for _name, _pc, _end, _sizes, _what, _code in (
+        ('ray_sphere', 0xDCF160, 0xDCF27A, 1, 'FKSphereElem::LineCheck', []), ('ray_box', 0xDCFB80, 0xDD0A49, 3, 'FKBoxElem::LineCheck', [(0x116F870, 0x116FC20)]), ('ray_sphyl', 0xDD1310, 0xDD1B05, 2, 'FKSphylElem::LineCheck', [(0x4250E0, 0x4251C0)])):
+    CASES.append(Case(_name, _pc, _end, 'src/core/actor_collision.cpp:physics_element_line_check', {}, [F('scale', 'f', .5, 1.5, far=False, edges=[1.]), *[F(f'elem+{64 + 4 * k}', 'f', 2, 60, far=False) for k in range(_sizes)], *[F(f'matrix+{4 * k}', 'f', choices=[0]) for k in range(16)],
+         *[F(f'{n}+{4 * k}', 'f', choices=[0]) for n in ('start', 'end', 'extent') for k in range(3)], F('hit+32', 'f', choices=[bits(1.)]), *[F(f'hit+{k}', 'f', choices=[0]) for k in (8, 12, 16, 20, 24, 28)]],
+         [('ret', 'b'), ('hit+32', 'f'), *[(f'hit+{k}', 'f') for k in (20, 24, 28)]], title=_what + ' for a ray', this='elem', args=['&hit', '&matrix', 'scale', '&end', '&start', '&extent'], ret='b', edges=False, shape=aimed, host=_name,
+         blocks={'elem': 0x60, 'matrix': 64, 'hit': 0x4C, 'start': 12, 'end': 12, 'extent': 12}, readable=['elem', 'matrix', 'hit', 'start', 'end', 'extent'], code=[(0xDCEE70, 0xDCF157), *_code], ignored={f'hit+{k}': 'the place, which follows from the time' for k in (8, 12, 16)},
+         near={**{f'hit+{k}': 1e-5 for k in (20, 24, 28)}, 'hit+32': 1e-6}, note='rays only: a ray of a shot or of the sight has no width'))
