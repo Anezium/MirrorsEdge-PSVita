@@ -61,6 +61,27 @@ bool invert(const float m[9], float out[9]) {
     }
     return true;
 }
+// A convex shape is read as the box around it. That is the shape itself when each corner is one of the box.
+bool only_boxes(Object* setup) {
+    const auto elements = apt::property(setup, "AggGeom").field("ConvexElems");
+    for (int i = 0; i < elements.array().num; ++i) {
+        const auto corners = elements.element(i).field("VertexData");
+        if (!corners.array().num) continue;
+        Vec3 low = corners.element(0).as<Vec3>(PropKind::Struct), high = low;
+        for (const bool check : {false, true})
+            for (int k = 0; k < corners.array().num; ++k) {
+                const auto p = corners.element(k).as<Vec3>(PropKind::Struct);
+                if (!check) {
+                    low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+                    high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+                    continue;
+                }
+                const auto inside = [](float v, float a, float b) { return std::min(v - a, b - v) > .5f + .05f * (b - a); };
+                if (inside(p.x, low.x, high.x) || inside(p.y, low.y, high.y) || inside(p.z, low.z, high.z)) return false;
+            }
+    }
+    return true;
+}
 }  // namespace
 
 // The shapes of a body, with the scale of the component. Creation on the PC: 0x00bd9c20.
@@ -373,10 +394,13 @@ void MeRigidBodies::remove(const Object* actor) {
         awake_.erase(std::remove(awake_.begin(), awake_.end(), it->first), awake_.end());
         it = bodies_.erase(it);
     }
+    fixed_.erase(const_cast<Object*>(actor));
 }
 
 void MeRigidBodies::remove(const ObjectSet& unloaded) {
     moved_.clear();
+    fixed_.clear();
+    near_ = 0;
     for (auto& [component, entry] : bodies_) entry.looks = 0, entry.walls.clear();
     const auto gone = [&](Object* component) {
         const auto it = bodies_.find(component);
@@ -725,15 +749,78 @@ static MeBodyShape shape_at(const MeRigidBodies::Body& body, const MeRigidBodies
     return {add(body.position, turn(s.center)), turn(s.x), turn(s.y), turn(s.z), s.radius};
 }
 
-// Each of the two takes the channel of the other, 0x00f8c6b0.
-static bool channels_agree(World& w, Object* one, Object* other) {
-    const auto takes = [&](Object* a, Object* b) {
-        const auto channel = w.get_byte(b, "RBChannel");
-        uint32_t mask = 0;  // one bit for each ERBCollisionChannel
-        if (const auto* p = w.prop_of(a, "RBCollideWithChannels")) std::memcpy(&mask, a->props + p->offset, sizeof mask);
-        return channel < 32 && (mask >> channel & 1);
-    };
-    return takes(one, other) && takes(other, one);
+static MeBodyChannels channels_of(World& w, Object* component) {
+    MeBodyChannels c;
+    c.is = w.get_byte(component, "RBChannel");
+    if (const auto* p = w.prop_of(component, "RBCollideWithChannels")) std::memcpy(&c.takes, component->props + p->offset, sizeof c.takes);
+    return c;
+}
+
+static bool channels_agree(World& w, Object* one, Object* other) { return channels_of(w, one).agree(channels_of(w, other)); }
+
+// The PC gives an `InterpActor` with BlockRigidBody a body that only its track moves. The contact of two boxes finds the short way
+// out when one stands in the other, which a ray from the middle cannot.
+MeRigidBodies::Entry* MeRigidBodies::mover(World& w, Object* actor) {
+    auto* component = w.is_live(actor) ? w.get_object(actor, "StaticMeshComponent") : nullptr;
+    if (!component || !w.get_bool(component, "BlockRigidBody") || !w.get_bool(component, "CollideActors") || !w.get_bool(actor, "bCollideActors")) return nullptr;
+    auto* mesh = w.get_object(component, "StaticMesh");
+    auto& entry = fixed_[actor];
+    auto& body = entry.body;
+    if (!entry.actor || entry.mesh != mesh) {
+        entry = {};
+        entry.actor = actor;
+        entry.mesh = mesh;
+        entry.fixed = true;
+        auto* setup = mesh ? w.linker().find_export_child(mesh, names().make("RB_BodySetup")) : nullptr;
+        const Vec3 one = w.get_vec(actor, "DrawScale3D"), two = w.get_vec(component, "Scale3D");
+        if (!setup || !body.read(setup, w.get_float(component, "Scale") * w.get_float(actor, "DrawScale"), {}, {}, {one.x * two.x, one.y * two.y, one.z * two.z})) body.shapes.clear();
+        entry.exact = setup && only_boxes(setup);
+        body.mass = 1e30f;
+    }
+    if (body.shapes.empty()) return nullptr;
+    body.rotation = quat_normalize(quat_mul(quat_from_rot(w.get_rot(actor, "Rotation")), quat_from_rot(w.get_rot(component, "Rotation"))));
+    body.position = add(mul(w.get_vec(actor, "Location"), 1.f / kUnits), quat_rotate(body.rotation, body.center));
+    body.velocity = body.angular = {};
+    for (const auto& m : moved_) {
+        if (m.actor != actor) continue;
+        const Vec3 at = mul(body.position, kUnits), was = add(m.was, quat_rotate(m.back, sub(at, m.now)));
+        body.velocity = mul(sub(at, was), 1.f / (kUnits * tick_seconds_));
+        const float side = m.back.w < 0 ? 2.f : -2.f;  // `back` turns the other way
+        body.angular = mul({m.back.x, m.back.y, m.back.z}, side / tick_seconds_);
+    }
+    body.asleep = !(dot(body.velocity, body.velocity) > 0) && !(dot(body.angular, body.angular) > 0);
+    return &entry;
+}
+
+// The movers that a body which is awake can touch in this tick.
+void MeRigidBodies::near_movers(World& w, float dt) {
+    near_ = 0;
+    const auto* kind = w.linker().find_class("Engine.InterpActor");
+    if (!kind) return;
+    size_t cursor = 0;
+    while (auto* actor = w.next_actor_of_class(kind, &cursor)) {
+        const Vec3 at = mul(w.get_vec(actor, "Location"), 1.f / kUnits);
+        const auto known = fixed_.find(actor);
+        // One that was not read yet can stand this far from its place.
+        const float wide = known != fixed_.end() && known->second.mesh ? known->second.body.reach + length(known->second.body.center) : 20.f;
+        bool close = false;
+        for (auto* component : awake_) {
+            const auto it = bodies_.find(component);
+            if (it == bodies_.end() || it->second.body.asleep || !it->second.prop) continue;
+            const auto& body = it->second.body;
+            const Vec3 d = sub(at, body.position);
+            const float far = wide + body.reach + length(body.velocity) * dt + kAhead;
+            if (dot(d, d) < far * far) close = true;
+        }
+        auto* entry = close ? mover(w, actor) : nullptr;
+        if (!entry || !entry->exact) continue;
+        if (near_ == walls_.size()) walls_.push_back(std::make_unique<Member>());
+        auto& m = *walls_[near_++];
+        m.component = w.get_object(actor, "StaticMeshComponent");
+        m.entry = entry;
+        m.channels = channels_of(w, m.component);
+        m.work.pushed = m.work.twisted = {};
+    }
 }
 
 void MeRigidBodies::moved(Object* actor, Vec3 at, const Rot3& rotation) {
@@ -761,24 +848,27 @@ void MeRigidBodies::wake_by_movers(World& w) {
     while (auto* actor = prop ? w.next_actor_of_class(prop, &cursor) : nullptr)
         if (w.get_byte(actor, "Physics") == 10) sleepers.push_back({actor, nullptr, w.get_vec(actor, "Location")});
     for (auto& m : moved_) {
-        const auto shape = actor_shape(w, m.actor);
-        if (!shape.valid() || !shape.component || !w.get_bool(shape.component, "BlockRigidBody")) continue;
-        const Vec3 half = shape.half_extent;
-        m.middle = mul(shape.location, 1.f / kUnits);
-        m.half = mul(half, 1.f / kUnits);
+        const auto* solid = mover(w, m.actor);
+        if (!solid) continue;
+        const float reach = solid->body.reach;
+        const Vec3 half{reach * kUnits, reach * kUnits, reach * kUnits}, middle = mul(solid->body.position, kUnits);
+        auto* component = w.get_object(m.actor, "StaticMeshComponent");
+        m.middle = solid->body.position;
+        m.half = {reach, reach, reach};
         for (auto& s : sleepers) {
             constexpr float kFar = 500;  // no loose prop of the game reaches farther from its place
-            const Vec3 d = sub(s.at, shape.location);
+            const Vec3 d = sub(s.at, middle);
             if (std::fabs(d.x) > half.x + kFar || std::fabs(d.y) > half.y + kFar || std::fabs(d.z) > half.z + kFar) continue;
             if (!s.component) s.component = w.get_object(s.actor, "StaticMeshComponent");
-            if (!s.component || !w.get_bool(s.component, "BlockRigidBody") || !channels_agree(w, s.component, shape.component)) continue;
+            if (!s.component || !w.get_bool(s.component, "BlockRigidBody") || !channels_agree(w, s.component, component)) continue;
             const bool had = find(s.component);
             const auto* body = of(w, s.component, s.actor);
             if (!body || !body->asleep) continue;
-            const float k = 1.f / kUnits;
-            const MeBodyShape box{mul(shape.location, k), {half.x * k, 0, 0}, {0, half.y * k, 0}, {0, 0, half.z * k}, 0};
-            MeShapeContact found[kMeShapeContacts];
-            if (std::any_of(body->shapes.begin(), body->shapes.end(), [&](const Body::Shape& one) { return me_shape_contacts(shape_at(*body, one), box, found) > 0; })) wake(s.component);
+            const auto met = [&](const Body::Shape& one) {
+                MeShapeContact found[kMeShapeContacts];
+                return std::any_of(solid->body.shapes.begin(), solid->body.shapes.end(), [&](const Body::Shape& other) { return me_shape_contacts(shape_at(*body, one), shape_at(solid->body, other), found) > 0; });
+            };
+            if (std::any_of(body->shapes.begin(), body->shapes.end(), met)) wake(s.component);
             else if (!had) leave(s.component);
         }
     }
@@ -792,6 +882,7 @@ void MeRigidBodies::join(World& w, Object* component, Entry& entry) {
     m.entry = &entry;
     m.gravity = actor_gravity_z(w, entry.actor) / kUnits;
     m.collides = w.get_bool(component, "BlockRigidBody");
+    m.channels = channels_of(w, component);
     m.struck = false;
     m.touches.clear();
     m.planes.clear();
@@ -824,10 +915,11 @@ void MeRigidBodies::gather(World& w, Object* component, Entry& entry, float dt) 
             join(w, one.second, other);
         }
     }
-    if (members_ < 2) return;
-    // The walls of a body are not the other bodies: those give way.
+    if (members_ < 2 && !near_) return;
+    // The walls of a body are not the other bodies, and not the movers: those meet it shape against shape.
     std::vector<const Object*> loose;
     for (size_t i = 0; i < members_; ++i) loose.push_back(group_[i]->entry->actor);
+    for (size_t i = 0; i < near_; ++i) loose.push_back(walls_[i]->entry->actor);
     for (size_t i = 0; i < members_; ++i)
         group_[i]->filter = [loose, world = blocking_volume_trace_filter(group_[i]->entry->actor, 0x86)](const Object* o) {
             return std::find(loose.begin(), loose.end(), o) == loose.end() && world(o);
@@ -919,6 +1011,9 @@ void MeRigidBodies::step_group(float h) {
                 m->work.held = true;
             }
         }
+    for (size_t i = 0; i < members_; ++i)
+        for (size_t k = 0; k < near_; ++k)
+            if (group_[i]->entry->prop && !group_[i]->entry->body.asleep && group_[i]->collides && group_[i]->channels.agree(walls_[k]->channels)) meet(*group_[i], *walls_[k], h);
     for (int i = 0; i < kPasses; ++i) {
         for (size_t k = 0; k < members_; ++k) {
             auto& m = *group_[k];
@@ -932,6 +1027,7 @@ void MeRigidBodies::step_group(float h) {
     for (bool changed = true; changed;) {
         changed = false;
         for (const auto& p : pairs_) {
+            if (p.other->entry->fixed) continue;
             float &a = p.one->entry->body.quiet, &b = p.other->entry->body.quiet;
             if ((a >= kWakeSeconds) == (b >= kWakeSeconds)) continue;
             a = std::min(a, b);
@@ -1052,7 +1148,11 @@ void MeRigidBodies::step_all(World& w, float dt) {
     dt = std::min(dt, .3333f);
     const int steps = std::clamp(int(std::ceil(dt / kStep)), 1, 5);
     ++tick_;
-    if (!loose_old) near_props(w, dt);
+    near_ = 0;
+    if (!loose_old) {
+        near_props(w, dt);
+        near_movers(w, dt);
+    }
     order_ = awake_;
     struct Told { Object* component; bool struck; std::vector<Touch> touches; };
     std::vector<Told> told;

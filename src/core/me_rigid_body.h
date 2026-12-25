@@ -17,6 +17,14 @@ extern bool loose_old;
 // Tests and comparisons on the host: every step casts all its rays again.
 extern bool loose_rays_slow;
 
+// What a body is and what it takes. Two meet when one of them takes the channel of the other: 0x00f8c6b0 gives a shape its channel
+// and its mask, and the scene compares them crosswise (0x00ac525d). The still meshes and the volumes of a level take nobody.
+struct MeBodyChannels {
+    uint32_t takes = 0;  // one bit for each ERBCollisionChannel
+    uint8_t is = 0;
+    bool agree(const MeBodyChannels& other) const { return (other.is < 32 && (takes >> other.is & 1)) || (is < 32 && (other.takes >> is & 1)); }
+};
+
 // Actors that the physics library of the PC moves (PHYS_RigidBody), one body each: a thrown grenade, a dropped weapon,
 // a dead rat that a blast throws, a loose door that she barges.
 // The scene steps once a frame, after the actors. It walks the bodies that are awake: one that sleeps costs nothing.
@@ -119,6 +127,9 @@ private:
         bool moving = true;
         bool prop = false;  // a KActor: the actor turns with its body, and each corner meets what is around it
         bool listed = false;
+        bool fixed = false;   // a mover: nothing pushes it, it only goes where its track puts it
+        bool exact = true;    // its shapes are those of the mesh, not boxes round them
+        const Object* mesh = nullptr;  // of a mover: a script can dress it anew
         uint32_t stepped = 0;  // the tick that moved it last
         uint32_t number = 0;  // in the order in which they were made
         // What the rays found, kept while no corner moved farther than they looked ahead.
@@ -143,6 +154,7 @@ private:
         Entry* entry = nullptr;
         float gravity = 0;
         bool collides = false, struck = false;
+        MeBodyChannels channels;
         CollisionActorFilter filter;
         std::vector<Vec3> arms;
         struct Round { Vec3 center{}; float radius = 0; };
@@ -168,6 +180,8 @@ private:
     void look_ahead(Member& member, float h);
     void near_props(World& world, float dt);
     void wake_by_movers(World& world);
+    Entry* mover(World& world, Object* actor);
+    void near_movers(World& world, float dt);
     void join(World& world, Object* component, Entry& entry);
     void gather(World& world, Object* component, Entry& entry, float dt);
     void meet(Member& one, Member& other, float h);
@@ -177,6 +191,9 @@ private:
     std::vector<Object*> awake_, order_;
     std::vector<std::unique_ptr<Member>> group_;  // the first `members_`; the rest are kept for later ticks
     size_t members_ = 0;
+    std::unordered_map<Object*, Entry> fixed_;       // the movers that something loose came near, by actor
+    std::vector<std::unique_ptr<Member>> walls_;     // those near a body that is awake: the first `near_`
+    size_t near_ = 0;
     struct Moved {
         Object* actor = nullptr;
         Vec3 was{};

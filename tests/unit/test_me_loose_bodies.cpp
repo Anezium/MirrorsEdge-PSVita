@@ -1050,14 +1050,18 @@ TEST(me_body_pairs_the_pile_jumps_as_on_the_pc) {
             const bool met = me_trace::body_ray(pile[1], part, {x, y, 3640}, {x, y, 3400}, hit, &not_loose), too = me_trace::body_ray(pile[1], part, m, {x, y, 3576}, slant, &not_loose);
             if (met || too) std::printf("      DBG x %.0f y %.0f: down %d z %.2f %s | from the middle %d at %.1f %.1f %.2f normal %.2f %.2f %.2f %s\n", double(x), double(y), met, double(hit.location.z), hit.actor ? hit.actor->path().c_str() + 36 : "-", too, double(slant.location.x), double(slant.location.y), double(slant.location.z), double(slant.normal.x), double(slant.normal.y), double(slant.normal.z), slant.actor ? slant.actor->path().c_str() + 36 : "-");
         }
+        const auto mask = [&](Object* c) { uint32_t m = 0; if (const auto* q = c ? w.prop_of(c, "RBCollideWithChannels") : nullptr) std::memcpy(&m, c->props + q->offset, 4); return m; };
+        std::printf("      DBG block channel %d mask %08x\n", int(w.get_byte(game.part(pile[4]), "RBChannel")), mask(game.part(pile[4])));
+        for (const char* path : {"Stormdrain_boss_art.TheWorld.PersistentLevel.StaticMeshActor_29", "Stormdrain_boss_art.TheWorld.PersistentLevel.StaticMeshActor_17", "Stormdrain_boss_art.TheWorld.PersistentLevel.StaticMeshActor_32"})
+            if (auto* o = game.find(path)) std::printf("      DBG mover static %s channel %d mask %08x rigid %d\n", path + 43, int(w.get_byte(game.part(o), "RBChannel")), mask(game.part(o)), w.get_bool(game.part(o), "BlockRigidBody"));
         for (const char* name : {"InterpActor_0", "InterpActor_1", "InterpActor_2"})
             if (auto* o = game.placed("Stormdrain_boss_Spt", name)) {
                 const auto q = actor_shape(w, o);
                 auto* c = w.get_object(o, "StaticMeshComponent");
                 auto* mesh = c ? w.get_object(c, "StaticMesh") : nullptr;
                 const Vec3 at = w.get_vec(o, "Location");
-                std::printf("      DBG mover %s mesh %s at %.0f %.0f %.1f box %.0f %.0f %.1f half %.0f %.0f %.1f rigid %d hidden %d collide %d %d channel %d agrees\n", name, mesh ? mesh->path().c_str() : "-", double(at.x), double(at.y), double(at.z), double(q.location.x), double(q.location.y), double(q.location.z),
-                            double(q.half_extent.x), double(q.half_extent.y), double(q.half_extent.z), c && w.get_bool(c, "BlockRigidBody"), w.get_bool(o, "bHidden"), w.get_bool(o, "bCollideActors"), w.get_bool(o, "bBlockActors"), c ? int(w.get_byte(c, "RBChannel")) : -1);
+                std::printf("      DBG mover %s mesh %s at %.0f %.0f %.1f box %.0f %.0f %.1f half %.0f %.0f %.1f rigid %d hidden %d collide %d %d channel %d mask %08x\n", name, mesh ? mesh->path().c_str() : "-", double(at.x), double(at.y), double(at.z), double(q.location.x), double(q.location.y), double(q.location.z),
+                            double(q.half_extent.x), double(q.half_extent.y), double(q.half_extent.z), c && w.get_bool(c, "BlockRigidBody"), w.get_bool(o, "bHidden"), w.get_bool(o, "bCollideActors"), w.get_bool(o, "bBlockActors"), c ? int(w.get_byte(c, "RBChannel")) : -1, mask(c));
             }
         for (size_t i = 2; i < 8; ++i) if (const auto* o = game.bodies.find(game.part(pile[i]))) for (const auto& q : o->shapes)
             std::printf("      DBG block %zu at %.1f %.1f %.1f half %.1f %.1f %.1f\n", i, double(o->position.x * 50), double(o->position.y * 50), double(o->position.z * 50), double(q.x.x * 50 + q.y.x * 50 + q.z.x * 50), double(q.x.y * 50 + q.y.y * 50 + q.z.y * 50), double(q.x.z * 50 + q.y.z * 50 + q.z.z * 50));
@@ -1100,56 +1104,54 @@ TEST(me_body_pairs_the_pile_jumps_as_on_the_pc) {
     // CHECKS
 }
 
-// 0x00d46230. The PC moves the body of an actor that a track moves, and what lies in its way wakes and is pushed. A mover that
-// goes away from a sleeping prop leaves it asleep.
+// 0x00d46230. The PC moves the body of an actor that a track moves, and what lies in its way wakes and is pushed. A swing pole
+// of the storm drain is laid beside a sleeping block and goes 90 units towards it, or away.
 TEST(me_loose_prop_a_mover_pushes_it) {
-    if (!has("Escape_Off")) return;
-    const auto played = [](float way, bool told) {
-        Loose game("Escape_Off");
+    if (!has("Stormdrain_boss_Spt")) return;
+    const auto played = [](float way, bool told, size_t* most) {
+        Loose game("Stormdrain_boss_Spt");
         auto& w = game.w;
         instance_me_meshes(w);
-        std::string why;
-        CHECK(game.ground.geometry.build_level(w.linker(), "Escape_Off", &why));
-        auto* door = game.placed("Escape_Off", "KActor_4");
-        CHECK(door != nullptr);
-        if (!door) return 0.f;
-        auto* part = game.part(door);
-        const Vec3 stood = w.get_vec(door, "Location");
-        game.call(part, "WakeRigidBody");
+        for (int i = 0; i < 8; ++i)  // only one block
+            if (auto* o = game.placed("Stormdrain_boss_Spt", ("KActor_" + std::to_string(i)).c_str())) w.set_byte(o, "Physics", i == 6 ? 10 : 0);
+        auto *block = game.placed("Stormdrain_boss_Spt", "KActor_6"), *pole = game.placed("Stormdrain_boss_Spt", "InterpActor_0");
+        CHECK(block && pole);
+        if (!block || !pole) return 0.f;
+        const Vec3 high = w.get_vec(block, "Location");
+        game.floor({high.x, high.y, high.z - 20});
+        game.call(game.part(block), "WakeRigidBody");
         for (int i = 0; i < 600 && game.bodies.awake(); ++i) game.bodies.step(w, kTick);
         CHECK_EQ(game.bodies.awake(), size_t(0));
-        const auto lies = actor_shape(w, door);
-        // The widest mover of the level, turned as it is, with its side one unit from the door.
-        Object* mover = nullptr;
-        ActorShape shape{};
-        size_t cursor = 0;
-        const auto* kind = w.linker().find_class("Engine.InterpActor");
-        while (auto* o = w.next_actor_of_class(kind, &cursor)) {
-            const auto one = actor_shape(w, o);
-            if (!one.valid() || !one.component || !w.get_bool(one.component, "BlockRigidBody") || one.half_extent.z < 40) continue;
-            if (!mover || one.half_extent.y > shape.half_extent.y) { mover = o; shape = one; }
-        }
-        CHECK(mover != nullptr);
-        if (!mover) return 0.f;
-        const Vec3 at = w.get_vec(mover, "Location"), off{shape.location.x - at.x, shape.location.y - at.y, shape.location.z - at.z};
-        Vec3 now{lies.location.x - lies.half_extent.x - shape.half_extent.x - 1 - off.x, lies.location.y - off.y, lies.location.z - off.z};
-        w.set_vec(mover, "Location", now);
+        const auto* body = game.bodies.find(game.part(block));
+        CHECK(body != nullptr);
+        if (!body) return 0.f;
+        // The block is 26 wide and the pole 12, with their skins. The pole is longer than the block on both sides.
+        const Vec3 middle{body->position.x * 50, body->position.y * 50, body->position.z * 50}, old = w.get_vec(pole, "Location");
+        Vec3 now{middle.x - 13.2f - 6.f - 1.f, middle.y, middle.z};
+        w.set_vec(pole, "Location", now);
+        game.bodies.moved(pole, old, w.get_rot(pole, "Rotation"));
         game.bodies.step(w, kTick);
+        CHECK_EQ(game.bodies.awake(), size_t(0));
+        *most = 0;
         for (int i = 0; i < 30; ++i) {
             const Vec3 was = now;
             now.x += way;
-            w.set_vec(mover, "Location", now);
-            if (told) game.bodies.moved(mover, was, w.get_rot(mover, "Rotation"));
+            w.set_vec(pole, "Location", now);
+            if (told) game.bodies.moved(pole, was, w.get_rot(pole, "Rotation"));
             game.bodies.step(w, kTick);
+            *most = std::max(*most, game.bodies.awake());
         }
-        const Vec3 then = w.get_vec(door, "Location");
-        std::printf("    %s goes %.0f a tick%s: the door went %.1f %.1f %.1f, from where the level has it %.1f\n", mover->path().c_str(), double(way), told ? "" : ", untold", double(then.x - lies.location.x),
-                    double(then.y - lies.location.y), double(then.z - lies.location.z), double(then.x - stood.x));
-        return then.x - stood.x;
+        const float went = body->position.x * 50 - middle.x;
+        std::printf("    the pole goes %.0f a tick%s: the block goes %.1f, %zu awake, ends at a speed of %.1f\n", double(way), told ? "" : ", untold", double(went), *most, double(game.speed(game.part(block)) * 50));
+        return went;
     };
-    const float pushed = played(3, true), left = played(-3, true), untold = played(3, false);
-    CHECK(pushed > left + 40);
-    CHECK_NEAR(left, untold, .01f);
+    size_t awake[3]{};
+    const float pushed = played(3, true, &awake[0]), left = played(-3, true, &awake[1]), untold = played(3, false, &awake[2]);
+    CHECK(pushed > 80 && pushed < 130);
+    CHECK_EQ(awake[0], size_t(1));
+    CHECK_EQ(left, 0.f);
+    CHECK_EQ(awake[1], size_t(0));
+    CHECK_EQ(untold, 0.f);
 }
 
 // 0x00d4dd80. A volume that lets every line through stops a loose thing when it has BlockRigidBody, and the channels of the two agree.

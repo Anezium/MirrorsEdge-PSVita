@@ -1649,8 +1649,8 @@ bool CollisionGeometry::Group::unused_shape(bool ray) const {
     }
 }
 
-// Two bodies meet when each has the channel of the other in its mask (0x00f8c6b0). The flags of RBCollideWithChannels are
-// the channels in their order.
+// Two bodies meet when one of them has the channel of the other in its mask (0x00f8c6b0, 0x00ac525d). The flags of
+// RBCollideWithChannels are the channels in their order.
 static bool bodies_meet(const Object* one, const Object* other) {
     const auto wants = [](const Object* o, uint8_t channel) {
         const auto* p = find_prop(const_cast<Object*>(o), "RBCollideWithChannels");
@@ -1667,7 +1667,7 @@ static bool bodies_meet(const Object* one, const Object* other) {
         const auto* p = find_prop(const_cast<Object*>(o), "RBChannel");
         return p && o->props ? o->props[p->offset] : uint8_t(0);
     };
-    return wants(one, channel(other)) && wants(other, channel(one));
+    return wants(one, channel(other)) || wants(other, channel(one));
 }
 
 bool CollisionGeometry::trace_group_enabled(const Group& g, uint8_t extent_mask,
