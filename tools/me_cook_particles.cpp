@@ -162,16 +162,13 @@ int main(int argc, char** argv) {
             Object* base = compiler.inputs.base;
             if (!base || !base->props) { refuse("no material"); continue; }
             g.blend = MaterialBlend(apt::property(base,"BlendMode").as<uint8_t>(PropKind::Byte));
-            if (g.blend != MaterialBlend::Translucent && g.blend != MaterialBlend::Additive && g.blend != MaterialBlend::Masked) {
-                refuse("blend mode "+std::to_string(int(g.blend)));
-                continue;
-            }
-            if (apt::property(base,"LightingModel").as<uint8_t>(PropKind::Byte) != 2) { refuse("lit"); continue; }
-            if (compiler.inputs.pin(base,"Distortion")) { refuse("distortion"); continue; }
+            const bool bends = compiler.inputs.pin(base,"Distortion");  // what is behind. The rest of such a material is drawn
+            const bool lit = apt::property(base,"LightingModel").as<uint8_t>(PropKind::Byte) != 2;
             compiler.p.clip = compiler.number(base,"OpacityMaskClipValue",.5f);
             if (compiler.inputs.pin(base,"EmissiveColor")) g.emission = compiler.pin(base,"EmissiveColor");
+            if (lit && compiler.inputs.pin(base,"DiffuseColor")) g.diffuse = compiler.pin(base,"DiffuseColor");
             const char* pin = g.blend == MaterialBlend::Masked ? "OpacityMask" : "Opacity";
-            if (compiler.inputs.pin(base,pin)) g.opacity = compiler.pin(base,pin,1);
+            if (g.blend != MaterialBlend::Opaque && g.blend != MaterialBlend::Modulate && compiler.inputs.pin(base,pin)) g.opacity = compiler.pin(base,pin,1);
             g.program = std::move(compiler.p);
             if (one) {
                 for (const auto& by : use.all) std::printf("used by %s\n",by.c_str());
@@ -220,6 +217,7 @@ int main(int argc, char** argv) {
             if (use.colour && !use.colours && !pick && look::covers_by_colour(g,*use.colour)) g.colour = use.colour;
             if (one && g.colour) std::printf("always of the colour %g %g %g\n",double((*g.colour)[0]),double((*g.colour)[1]),double((*g.colour)[2]));
             auto fitted = look::fit(g,w,h,side,step,pick);
+            if (!fitted.compared) { refuse(bends ? "distortion" : "nothing to see"); continue; }
             fitted.look.jumps = book.columns > 0, fitted.look.soft = look::soft_of(g.program);
             // A light of 12 codes of 255 too much or too little, in the mean, is another effect.
             if (one && fitted.mean > 12) std::printf("mean %g\n",double(fitted.mean));

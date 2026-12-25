@@ -762,12 +762,13 @@ struct Compiler {
             if (a == b) return a;
             return p.emit({Op::Lerp,a,b,pin(e,"Alpha",.5f)});
         }
-        if (type == "Time" && !live && is_screen()) {
+        // In a particle a number that only the time changes, the pulse of a lamp, stands still.
+        if (type == "Time" && (settings.scene || (!live && is_screen()))) {
             trace << '=' << settings.time;
             p.timed = true;
             return p.constant(settings.time);
         }
-        if ((type == "Sine" || type == "Cosine") && !live && is_screen()) {
+        if ((type == "Sine" || type == "Cosine") && (settings.scene || (!live && is_screen()))) {
             // Nothing else than the time may move it: a wave over the surface is not one picture.
             if (const auto x = number_of(pin(e,"Input"))) {
                 const float period = number(e,"Period",1), angle = period > 0 ? *x * 6.28318531f / period : *x;

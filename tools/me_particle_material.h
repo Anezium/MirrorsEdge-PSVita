@@ -23,6 +23,7 @@ using Rgba = std::array<float,4>;
 struct Graph {
     graph::Program program;
     int emission = -1, opacity = -1;
+    int diffuse = -1;  // of a lit material: it shows under `lamp`
     MaterialBlend blend = MaterialBlend::Opaque;
     std::vector<ads::Plane> images;
     // Every emitter gives its particles this colour. The look then holds it, and takes no other from the particle.
@@ -31,10 +32,13 @@ struct Graph {
 // Far enough that nothing of a material is thinner for being near.
 constexpr float far_away = 8000;
 
+// The light on a lit piece (paper, leaves, cloth). The PC lights each one where it is, ours all have the same. A choice, not a
+// figure of the PC.
+constexpr float lamp = .6f;
+
 // What our look leaves out. Empty when the graph has none of it.
 inline std::string left_out(const graph::Program& p) {
     for (const auto& n : p.code) {
-        if (n.op == graph::Op::Reflect || n.op == graph::Op::Cube) return "reflection";
         if (n.op == graph::Op::View && !n.b) return "place on the screen";
         // Of the place on the screen we have the third and the fourth part, which are the distance, see fit_close.
         const auto from = graph::Compiler::inputs_of(n);
@@ -99,7 +103,12 @@ public:
         uv.fill({u,v});
         g_.program.evaluate(uv,g_.images,reg_,facing,particle,depth,&look);
         Seen s;
-        for (int k = 0; k < 3; ++k) s.light[k] = g_.emission < 0 ? 0 : std::max(0.f,reg_[g_.emission][k]);
+        for (int k = 0; k < 3; ++k) {
+            s.light[k] = g_.emission < 0 ? 0 : std::max(0.f,reg_[g_.emission][k]);
+            if (g_.diffuse >= 0) s.light[k] += lamp*std::max(0.f,reg_[g_.diffuse][k]);
+            // It multiplies the frame: all of it is there, and shows what is behind through its colour.
+            if (g_.blend == MaterialBlend::Modulate) s.light[k] *= behind[k];
+        }
         float a = g_.opacity < 0 ? 1 : reg_[g_.opacity][0];
         s.opacity = std::clamp(a,0.f,4.f);  // some go far over one before the particle fades them
         return s;
