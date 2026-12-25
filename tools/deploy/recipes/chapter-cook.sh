@@ -16,6 +16,13 @@ mkdir $G; for d in plain texture-views; do [ ! -d survey/$MAP/$d ] || mv survey/
 cp survey/chapters.tsv $F/chapter.tsv; T=$F/chapter.tsv
 zones=$(awk -F'\t' '$1=="chapter"{print $5}' $T); live=$(grep -c "^live" $T || true); [ "$zones" -gt 0 ]
 ALL=$(for ((n=0;n<zones;n++)); do echo E$n; done; for ((n=0;n<live;n++)); do echo L$n; done)
+# The voices: a level of the chapter has one more package for each language. STAGE_KIT has them for the first chapters only, so the
+# player's own files give the others, and the banks read them beside the levels.
+shopt -s nocaseglob nullglob
+for l in $(languages voices "$C/game"); do for f in $C/game/TdGame/CookedPC/Maps/$ID/*_LOC_$l.upk; do
+ [ -e $S/audio-plain/${f##*/} ] || python3 "$SRC/tools/me_unpack.py" -o $S/audio-plain "$f"; done; done >voices.log 2>&1
+shopt -u nocaseglob nullglob
+for f in $G/plain/*.upk; do [ -e $S/audio-plain/${f##*/} ] || ln -s $f $S/audio-plain/; done
 # the data root of the cooks: the game, the packages of the chapter, and those that all chapters share
 ln -s $C/game $X/game; for f in $G/plain/*.upk $S/audio-plain/*.upk; do [ -e $X/plain/${f##*/} ] || ln -s $f $X/plain/; done
 screen_films $X/plain/*.upk
