@@ -7822,7 +7822,7 @@ bool actor_set_physics(World& w, Object* actor, uint8_t physics, Object* floor_a
         // A grenade and a dropped weapon get their speed next, and wake with it.
         auto& bodies = w.vm().me_state->rigid_bodies;
         auto* component = bodies.moves(w, actor) && !bodies.drives(w, actor) ? w.get_object(actor, "CollisionComponent") : nullptr;
-        if (component && bodies.of(w, component) && !bodies.sunk(w, component)) bodies.wake(component);
+        if (component && bodies.of(w, component)) bodies.wake(component);
     }
     return true;
 }

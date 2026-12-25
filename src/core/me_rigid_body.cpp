@@ -322,20 +322,6 @@ void MeRigidBodies::sleep(Object* component) {
     if (entry.prop) entry.moving = false;  // the actor already stands where the body does
 }
 
-bool MeRigidBodies::sunk(World& w, Object* component) {
-    const auto it = bodies_.find(component);
-    if (it == bodies_.end()) return false;
-    const auto& body = it->second.body;
-    float top = 0;
-    for (const auto& s : body.shapes) {
-        const Vec3 x = quat_rotate(body.rotation, s.x), y = quat_rotate(body.rotation, s.y), z = quat_rotate(body.rotation, s.z);
-        top = std::max(top, quat_rotate(body.rotation, s.center).z + s.radius + std::fabs(x.z) + std::fabs(y.z) + std::fabs(z.z));
-    }
-    const Vec3 middle = mul(body.position, kUnits);
-    SweepHit hit{};
-    return me_trace::body_ray(it->second.actor, component, add(middle, {0, 0, top * kUnits}), middle, hit) && hit.normal.z > .5f;
-}
-
 void MeRigidBodies::remove(const Object* actor) {
     for (auto it = bodies_.begin(); it != bodies_.end();) {
         if (it->second.actor != actor) {
