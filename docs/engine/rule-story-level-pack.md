@@ -64,12 +64,38 @@ Reserve for the display, computed by `me_stream_pack`:
 Whole neighbour zones of Jacknife side by side would need 83.4 MB of video memory. That is why its rows are the sets that
 a run holds.
 
+### Chapters 5 to 7
+
+The table gives bytes reserved by the host allocator, with the three free banks of Heat
+(85,983,232 / 27,262,976 / 56,623,104 bytes), the 80 MiB video cap and 655,360 additional bytes
+for worker stacks in main memory. The main column excludes those stacks. Each pack passed
+`--check --stage` against its scenes and collision sources.
+
+| Chapter | Restore rows | Sweep rows in `tools/routes` | Video | Contiguous | Main | Levels | Textures |
+|---|---|---|---:|---:|---:|---:|---:|
+| Mall | 0–9 | `mall.level-sets.txt` (17) | 82,575,360 | 25,165,824 | 48,975,872 | 72 | 916 |
+| Factory | 0–6 | `factory.level-sets.txt` (13) | 65,798,144 | 8,388,608 | 29,437,952 | 52 | 842 |
+| Boat | 0–6 | `boat.level-sets.txt` (9) | 51,904,512 | 7,340,032 | 26,456,064 | 50 | 598 |
+
+The rows cover the second sweep, including its uncertain sets. For Mall the first survey also paired
+load 1622 with E0, E1 and E2. Those three predictions overflowed the banks. This load of the second half
+of the shopping centre follows the Finished pin of unload 1630, from the touch at (−41296, 12064, −176).
+The later sweep traced this chain to the shopping centre. The rows keep the earlier survey's overlap of
+the highway with R1 as a precaution. In a continuous run from After_puzzle through Sluice_Hw the last
+highway level left at frame 2460, before R1_Spt arrived at 2466. Both runs, with and without the pack,
+reached CombatRooftops at frame 3238.
+
+The seed 1 checks with the packs also played Start_point to factory_renovafterCS (30 frames) and
+Celeste to chapter completion (1675 frames). The display reported no missing levels or reallocations
+in these three samples. They do not measure free memory on the device or cover every detour.
+
+To repeat the bank checks, set `ME_STREAM_PACK` to the host executable, `ME_STORY_TABLE` to the chapter table,
+and `ME_STORY_STAGE` and `ME_CHAPTER_CHUNKS` to the roots of the staged chapters and verified stream cooks.
+Each root has folders `sp05`, `sp06` and `sp07`. Run `python tests/tool/test_level_sets.py StoryPacks`.
+
 ## Limits and reuse
 - All 17 streaming volumes of Jacknife are disabled in its map. Script alone loads its levels, so the sets are few. A
   chapter with live volumes needs its detours through them (`ME_ROUTE_PUT`).
 - Not built for the Vita yet, and not run there. The heap is an estimate (`ME_ROUTE_LIMIT=measure`): 234.3 MB at most in
   Jacknife, in E7, without the pause menu.
-- The Mall host trial verified the LODs of E0 to E9 and L2, then wrote and reopened a pack of 72 levels and 916 textures.
-  Its rows were the ten restores with their drawn late levels, the first two live sets and E8 with L2. It used the free
-  bank sizes in `games/mirrors-edge-sp03.json`. A release still needs rows from actual plays and the free banks of that
-  chapter on the console.
+- A release still needs the chapter's own free banks on the console and more plays with the display enabled.

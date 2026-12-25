@@ -20,6 +20,41 @@ class Sets(unittest.TestCase):
         self.assertEqual(level_sets.largest(level_sets.held(lines)), [frozenset("ABC"), frozenset("CD")])
 
 
+class StoryPacks(unittest.TestCase):
+    chapters = (("sp05", "mall", 10), ("sp06", "factory", 7), ("sp07", "boat", 7))
+
+    @staticmethod
+    def rows(name):
+        return (ROOT / "tools/routes" / (name + ".level-sets.txt")).read_text(encoding="utf-8").splitlines()
+
+    def test_sweep_rows_are_maximal_and_fit_the_mask_with_all_restores(self):
+        for chapter, name, zones in self.chapters:
+            with self.subTest(chapter=chapter):
+                rows = self.rows(name)
+                sets = [frozenset(row.split("+")) for row in rows]
+                self.assertTrue(rows)
+                self.assertLessEqual(zones + len(rows), 64)
+                self.assertEqual(rows, ["+".join(sorted(row)) for row in level_sets.largest(sets)])
+
+    def test_story_packs_fit_the_three_banks_and_match_their_sources(self):
+        need = ("ME_STREAM_PACK", "ME_STORY_TABLE", "ME_STORY_STAGE", "ME_CHAPTER_CHUNKS")
+        if not all(os.environ.get(key) for key in need):
+            self.skipTest("needs " + ", ".join(need))
+        tool, table, stage, chunks = (os.environ[key] for key in need)
+        profile = json.loads((ROOT / "games/mirrors-edge-sp03.json").read_text(encoding="utf-8"))["packs"]["sp03"]
+        budget = ["--free", *map(str, profile["free"]), "--cap", "83886080"]
+        command = [tool, "--chapters", table]
+        for chapter, name, zones in self.chapters:
+            with self.subTest(chapter=chapter), tempfile.TemporaryDirectory() as folder:
+                pack = Path(folder) / "levels.vlp"
+                build = [chapter.upper(), Path(chunks) / chapter, pack, *map(str, range(zones)), *self.rows(name)]
+                check = ["--check", pack, "--stage", chapter.upper(), Path(stage) / chapter]
+                for args in (build, check):
+                    run = subprocess.run([*command, *args, *budget], text=True, stdout=subprocess.PIPE,
+                                         stderr=subprocess.STDOUT)
+                    self.assertEqual(run.returncode, 0, run.stdout[-1200:])
+
+
 class Jacknife(unittest.TestCase):
     def play(self, folder, name, **more):
         need = ("ME_PLAYER_EXE", "ME_CAMPAIGN_DATA_ROOT", "ME_STORY_STAGE", "ME_STORY_TABLE", "ME_STORY_PACK")
