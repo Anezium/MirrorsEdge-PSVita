@@ -1,6 +1,7 @@
 """Everything that the program of this commit can show is in the package, or the release stops.
 
     python3 complete.py SRC OUT GAME LANGUAGE...
+    python3 complete.py --chapter sp02 OUT LANGUAGE...    a package of one chapter, on top of a release
 
 The game goes on without its films, its menus or its pedestrians and leaves one line in a log, so a package without
 them looks well on the host. This asks SRC what its cooks can make, GAME (the PC game) which films it plays, and OUT for
@@ -62,10 +63,10 @@ def films(out, game, languages):
                     yield f"films: {name} has no voices in {language}"
 
 
-def voices(out, languages):
+def voices(out, languages, banks=BANKS):
     if not languages:
         yield "voices: no language"
-    for bank in BANKS:
+    for bank in banks:
         sounds = {}
         for language in languages:
             missing = [n for n in ("audio.vap", "audio.vst") if not filled(out / bank / language / n)]
@@ -100,18 +101,18 @@ def settings(out, game, languages):
             yield f"settings: no texts in {language}"
 
 
-def reach(out):
+def reach(out, chapter="sp01b"):
     """The draw distances of the level pack. The game draws everything without them, or with those of other scenes, and only the log says so."""
-    path = out / "sp01b/levels.reach"
+    path = out / chapter / "levels.reach"
     data = path.read_bytes() if path.is_file() else b""
     if data[:4] != b"VDR1" or len(data) < 12:
-        yield "draw distances: sp01b/levels.reach is not there"
+        yield f"draw distances: {chapter}/levels.reach is not there"
         return
     count = int.from_bytes(data[4:8], "little")
     named = {data[12 + 32 * i:44 + 32 * i] for i in range(count)}
-    scenes = {hashlib.sha256(p.read_bytes()).digest() for p in out.glob("sp01b/E*/scene/*.vsc")}
+    scenes = {hashlib.sha256(p.read_bytes()).digest() for p in out.glob(chapter + "/E*/scene/*.vsc")}
     if not named or named != scenes:
-        yield "draw distances: sp01b/levels.reach is of other scenes"
+        yield f"draw distances: {chapter}/levels.reach is of other scenes"
 
 
 def crowd(out):
@@ -123,6 +124,28 @@ def crowd(out):
         for row in meshes:
             if len(row) < 3 or not filled(out / folder / row[2]):
                 yield f"crowd: {folder}/{row[2] if len(row) > 2 else '?'} is not there"
+
+
+def zones(folder):
+    """Every zone folder and live set of the table of the chapter is there with its list and the packages of its levels."""
+    count, live, packages = 0, 0, {p.name for p in folder.glob("[EL]*/plain/*.upk")}
+    for row in (folder / "chapter.tsv").read_text(encoding="utf-8").splitlines() if filled(folder / "chapter.tsv") else []:
+        key, *cells = row.split("\t")
+        count, live = count + (int(cells[3]) if key == "chapter" else 0), live + (key == "live")
+        if key == "level" and len(cells) > 1 and cells[0] + ".upk" not in packages:
+            yield f"zones: no package of {cells[0]}"
+    if not count:
+        yield "zones: chapter.tsv is not there or names no zone"
+    for zone in [f"E{i}" for i in range(count)] + [f"L{i}" for i in range(live)]:
+        levels = (folder / zone / "zone.levels").read_text().split() if filled(folder / zone / "zone.levels") else []
+        if not levels:
+            yield f"zones: {zone}/zone.levels is not there"
+        for level in levels:
+            if level + ".upk" not in packages:
+                yield f"zones: no package of {level}, asked by {zone}"
+    for name in ("levels.vlp", "E0/stream-ahead.txt", "E0/stream-units.txt", "characters/cast.list", "characters/celeste.vsk"):
+        if not filled(folder / name):
+            yield f"zones: {name} is not there"
 
 
 def check(src, out, game, languages):
@@ -139,6 +162,13 @@ def check(src, out, game, languages):
 
 
 def main(argv):
+    if argv[1:2] == ["--chapter"] and len(argv) > 4:
+        chapter, out, languages = argv[2], Path(argv[3]), argv[4:]
+        missing = [*voices(out, languages, (chapter + "/audio",)), *reach(out, chapter), *zones(out / chapter)]
+        for line in missing:
+            print("RED    ", line)
+        print(f"package of {chapter}: {len(missing)} things missing, languages {' '.join(languages)}")
+        return 1 if missing else 0
     if len(argv) < 5:
         print(__doc__, file=sys.stderr)
         return 2

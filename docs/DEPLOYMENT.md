@@ -224,7 +224,7 @@ input and start with fresh output. Preserve the existing audio and character ste
 
 After assembling the stage, finish the pack command with
 
-    bash "$SRC/tools/deploy/pack_flight.sh" "$WORK/host" "$OUT/sp01b"
+    python3 "$SRC/tools/deploy/level_pack.py" "$SRC/games/mirrors-edge.json" sp01b "$WORK/host" "$OUT/sp01b" "$WORK/stage/chunks"
 
 This runs the [sublevel cook and overlap recipe](engine/platform-level-residency.md)
 in temporary storage and checks the resulting pack before replacing levels.vlp.

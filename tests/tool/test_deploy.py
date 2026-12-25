@@ -229,11 +229,11 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertEqual(len(checks.read_text(encoding="utf-8").splitlines()), 4)
         self.ftp.writes.clear()
         (self.root / "out/sp01b/E0/scene/Escape_p.vsc").write_bytes(b"stale")
-        with self.assertRaisesRegex(release.Refused, "level pack check failed"):
+        with self.assertRaisesRegex(release.Refused, "level pack check of sp01b failed"):
             self.install(override="without a receipt")
         self.assertEqual(self.ftp.writes, [])
         self.config["pack"] += '; echo stale > "$OUT/sp01b/levels.vlp"'
-        with self.assertRaisesRegex(release.Refused, "level pack check failed"):
+        with self.assertRaisesRegex(release.Refused, "level pack check of sp01b failed"):
             self.release()
         self.assertFalse((self.root / "work/receipt.json").exists())
 
@@ -512,6 +512,69 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         with self.assertRaisesRegex(release.Refused, "cook.tools"):
             self.install(override="try without tool")
         self.assertEqual(self.ftp.writes, [])
+
+    def test_the_pack_of_any_chapter_is_checked_with_its_own_table_and_room(self):
+        self.flight()
+        checker = self.root / "repo/checker"
+        checker.write_text('#!/bin/bash\necho "$*" >> "$(dirname "$0")/asked"\n', encoding="utf-8")
+        (self.root / "repo/game.json").write_text(json.dumps({"programs": {}, "images": [], "gates": ["gate"], "packs": {
+            "sp01b": {"id": "SP01b"}, "sp02": {"id": "SP02", "free": [3, 2, 1]}}}))
+        self.config["pack"] += '; mkdir -p "$OUT/sp02/E0/scene"; echo a | tee "$OUT/sp02/levels.vlp" > "$OUT/sp02/chapter.tsv"'
+        self.config["chapters"].append("sp02")
+        self.commit()
+        self.release()
+        out = self.config["out"]
+        self.assertEqual(sorted((self.root / "work/asked").read_text().splitlines()), [
+            f"--chapters {out}/sp02/chapter.tsv --check {out}/sp02/levels.vlp --stage SP02 {out}/sp02 --free 3 2 1 --cap 83886080",
+            f"--check {out}/sp01b/levels.vlp --stage SP01b {out}/sp01b --cap 83886080"])
+        self.config["host_only"].append("chapter.tsv")
+        with self.assertRaisesRegex(release.Refused, "would omit sp02/chapter.tsv"):
+            self.install()
+        self.config["pack"] += '; mkdir "$OUT/sp03"; echo a > "$OUT/sp03/levels.vlp"'
+        with self.assertRaisesRegex(release.Refused, "sp03/levels.vlp: the game file describes no level pack"):
+            self.release()
+
+    def test_a_package_of_one_chapter_goes_on_top_of_its_release_and_has_its_own_receipt(self):
+        (self.root / "repo/chapter.json").write_text('{"on_top": true, "programs": {}, "images": [], "gates": ["gate"]}')
+        self.commit()
+        self.release()
+        base = self.config
+        self.config = dict(base, work=(self.root / "work2").as_posix(), out=(self.root / "out2").as_posix(), package="sp02",
+                           game="chapter.json", base=base["work"], chapters=["sp02"], gates=[dict(name="gate", run="true")],
+                           cook=dict(tools=[(self.root / "work2/tool").as_posix()],
+                                     run='rm -rf "$OUT"; mkdir -p "$OUT/sp02/E0"; cp "$WORK/tool" "$OUT/sp02/E0/a.upk"'), pack="true")
+        chapter = self.config
+        first = self.release()
+        self.assertEqual(first["base"], json.loads((self.root / "work/receipt.json").read_text())["id"])
+        with self.assertRaisesRegex(release.Refused, "goes on top of"):  # the release is not on the console yet
+            self.install()
+        self.assertEqual(self.ftp.writes, [])
+        self.config = base
+        self.install()
+        there = dict(self.ftp.files)
+        self.config = chapter
+        self.install()
+        added = {k for k in self.ftp.files if self.ftp.files[k] != there.get(k)}
+        self.assertEqual(added, {"ux0:/data/me/" + n for n in ("sp02/E0/a.upk", "sp02.receipt", "sp02.manifest")})
+        self.assertEqual({k: self.ftp.files[k] for k in there}, there)
+        # The release changes: the chapter of the old one is named, and its package no longer fits.
+        self.commit("two")
+        self.config = base
+        self.release()
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown):
+            install.install(self.console(), self.config)
+        self.assertIn("LEFT OF ANOTHER RELEASE: sp02", shown.getvalue())
+        self.assertIn("ux0:/data/me/sp02/E0/a.upk", self.ftp.files)
+        self.config = chapter
+        with self.assertRaisesRegex(release.Refused, "goes on top of"):
+            self.install()
+        with self.assertRaisesRegex(release.Refused, "no green receipt of"):
+            with contextlib.redirect_stdout(io.StringIO()):
+                release.release(self.config, "HEAD~1")
+        del self.config["base"]
+        with self.assertRaisesRegex(release.Refused, "has \"package\" and \"base\""):
+            self.release()
 
     def test_rollback_removes_unlisted_zone_files_even_with_a_matching_receipt(self):
         self.config["pack"] += ('; mkdir -p "$OUT/sp01b/E0"; echo live > "$OUT/sp01b/E0/zone.levels"; '
@@ -824,13 +887,15 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             install.shipped(files, self.config)
 
     def test_a_shared_package_is_sent_where_the_loader_reads_it(self):
-        self.config["once"] = ["sp0*/E*.upk"]
+        self.config["once"] = ["sp0*/[EL]*.upk"]
         shipped = lambda *names: set(install.shipped(dict.fromkeys(names, "1"), self.config))
         # E9 comes before E10 for the loader, and after it as text.
         self.assertEqual(shipped("sp02/E10/plain/a.upk", "sp02/E9/plain/a.upk"), {"sp02/E9/plain/a.upk"})
         # Flight reads its other route, E1, last.
         self.assertEqual(shipped("sp01b/E1/plain/a.upk", "sp01b/E2/plain/a.upk", "sp01b/E8/plain/a.upk"), {"sp01b/E2/plain/a.upk"})
         self.assertEqual(shipped("sp01b/E0/plain/a.upk", "sp01b/E1/plain/a.upk"), {"sp01b/E0/plain/a.upk"})
+        # The live sets come after all zones.
+        self.assertEqual(shipped("sp02/L0/plain/a.upk", "sp02/E10/plain/a.upk"), {"sp02/E10/plain/a.upk"})
         # A chapter never reads the folders of another one.
         self.assertEqual(shipped("sp01b/E2/plain/a.upk", "sp02/E1/plain/a.upk"), {"sp01b/E2/plain/a.upk", "sp02/E1/plain/a.upk"})
 

@@ -24,10 +24,11 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import level_pack  # noqa: E402
 from gates import commit as commit_gate, lineage, needs as needs_gate, plan  # noqa: E402
 
 RECEIPT, MANIFEST = "build.receipt", "build.manifest"
-FLIGHT_PACK = "sp01b/levels.vlp"
+LEVEL_PACK = "/levels.vlp"  # in the folder of a chapter
 EBOOT = "eboot.bin"
 
 
@@ -142,26 +143,32 @@ def run(name, command, env, log_dir):
 
 def check_level_pack(config, files, receipt):
     """Check the final scene files even on a cached cook or a receipt override."""
-    if FLIGHT_PACK not in files:
+    packed = [name for name in files if name.count("/") == 1 and name.endswith(LEVEL_PACK)]
+    if not packed:
         return
-    pack = Path(config["out"]).expanduser() / FLIGHT_PACK
     tools = [Path(p).expanduser() for p in config["cook"]["tools"] if Path(p).name == "me_stream_pack"]
     if len(tools) != 1 or not tools[0].is_file():
-        raise Refused("Flight requires me_stream_pack in cook.tools")
+        raise Refused("a level pack requires me_stream_pack in cook.tools")
     tool = tools[0]
     if not receipt.get("override") and receipt.get("tools", {}).get(tool.name) != digest(tool):
         raise Refused("me_stream_pack differs from the release tool")
     # install.py --files-at: the files are read from Windows, the tool runs in the Linux that holds them.
     at, linux = config.get("files_at"), config.get("linux", [])
     named = (lambda p: "/" + p.relative_to(at).as_posix()) if at else str
-    command = [*linux, named(tool if at else tool.resolve()), "--check", named(pack), "--stage", "SP01b", named(pack.parent), "--cap", "83886080"]
-    try:
-        result = subprocess.run(command, capture_output=True, text=True)
-    except OSError as e:
-        raise Refused(f"cannot check {pack}: {e}") from e
-    if result.returncode:
-        raise Refused(f"Flight level pack check failed: {result.stderr.strip() or result.stdout.strip()}")
-    print("ok  Flight level pack matches staged scenes", flush=True)
+    game = Path(config["work"]).expanduser() / "src" / config.get("game", "")
+    known = level_pack.packs(json.loads(game.read_text(encoding="utf-8")) if game.is_file() else {})
+    for name in packed:
+        pack, chapter = Path(config["out"]).expanduser() / name, name.partition("/")[0]
+        if chapter not in known:
+            raise Refused(f"{name}: the game file describes no level pack of this chapter")
+        command = level_pack.check_command([*linux, named(tool if at else tool.resolve())], pack, pack.parent, known[chapter], named)
+        try:
+            result = subprocess.run(command, capture_output=True, text=True)
+        except OSError as e:
+            raise Refused(f"cannot check {pack}: {e}") from e
+        if result.returncode:
+            raise Refused(f"level pack check of {chapter} failed: {result.stderr.strip() or result.stdout.strip()}")
+        print(f"ok  level pack of {chapter} matches its staged scenes", flush=True)
 
 
 def refuse_early(config, game, commit, src, work):
@@ -173,6 +180,19 @@ def refuse_early(config, game, commit, src, work):
     if verdict.reds:
         raise Refused("; ".join(f"{code} {item}: {detail}" for code, items in verdict.reds.items()
                                 for item, detail in items.items()))
+
+
+def read_base(config, game, commit):
+    """{"base": id} for a package that goes on top of a release of the same commit, such as one more chapter."""
+    if len({"base" in config, "package" in config, bool(game.get("on_top"))}) != 1:
+        raise Refused("a package that goes on top of a release has \"package\" and \"base\", and \"on_top\" in its game file")
+    if "base" not in config:
+        return {}
+    path = Path(config["base"]).expanduser() / "receipt.json"
+    receipt = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    if not receipt or receipt["id"] != identity(receipt) or "override" in receipt or receipt["commit"] != commit:
+        raise Refused(f"{path} is no green receipt of {commit[:12]}")
+    return {"base": receipt["id"]}
 
 
 def release(config, commit):
@@ -192,8 +212,9 @@ def release(config, commit):
                REPO=str(Path(config["repo"]).expanduser()), RECIPE=str(src / "tools/deploy/recipes"),
                **{e["name"]: e["path"] for e in config.get("external", [])}, **config.get("env", {}))
     refuse_early(config, game, full, src, work)
+    base = read_base(config, game, full)
     plan.write(work / "expected.tsv", plan.make(src, game), full)
-    receipt = dict(version=2, commit=full, steps=[], tools={}, cook_key="", gates=[])
+    receipt = dict(version=2, commit=full, **base, steps=[], tools={}, cook_key="", gates=[])
     # A build system keeps an output that is newer than its sources, even one copied from another
     # build. Remove the cook tools, so that the ones that run are always linked from this commit.
     # The same for the executable: a step that hides a failed compiler would leave the previous one.
