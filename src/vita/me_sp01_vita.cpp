@@ -28,6 +28,7 @@
 #include "core/engine_clock.h"
 #include "core/exit_step.h"
 #include "core/kismet.h"
+#include "core/live_camera.h"
 #include "core/me_helicopter.h"
 #include "core/particle_source.h"
 #include "core/me_matinee.h"
@@ -1149,7 +1150,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
             placement_ = placement;
             if (plan) drawn_.add(*plan, pose_);
             else pose_.swap(next_pose_);
-            first_person_visible_ = true;
+            first_person_visible_ = me_owner_looks(w, component);
         }
     }
     if (people_) people_->hide();
