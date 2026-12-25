@@ -1465,11 +1465,11 @@ struct Cook {
         if (gathering) return;
         if (scene.draws.size() == first_draw && !waiting) throw std::runtime_error(obj->path() + ": empty mesh");
         // The lamps of a scene ask for the channels while the game runs. Most meshes have the ones of a common wall, and the
-        // PC gives those to a mesh whose channels nobody set.
-        const uint32_t channels = lighting_channels(obj), common = channel_bits(obj, {"BSP", "Static"});
-        if (!apt::property(obj, "LightingChannels").field("bInitialized").flag()) {
-            ++unset_channels;
-        } else if (!channels || channels & ~common) {
+        // PC gives those to a mesh whose channels nobody set, unless it moves.
+        const uint32_t channels = mobile ? moving_channels(obj) : lighting_channels(obj), common = channel_bits(obj, {"BSP", "Static"});
+        const bool unset = !apt::property(obj, "LightingChannels").field("bInitialized").flag();
+        unset_channels += unset;
+        if ((mobile || !unset) && (!channels || channels & ~common)) {
             if (channels >> 24) throw std::runtime_error(obj->path() + ": lighting channels past the flags of a draw");
             for (size_t j = first_draw; j < scene.draws.size(); ++j) scene.draws[j].flags |= vita::scene_channel_flags(channels);
             own_channels += scene.draws.size() - first_draw;
@@ -1699,7 +1699,7 @@ struct Cook {
 
     LitActor lit_actor(Object* component, const RenderMesh& mesh, const Transform& pose) const {
         LitActor out;
-        out.channels = lighting_channels(component);
+        out.channels = moving_channels(component);
         const auto* environment = value<Object*>(component, "LightEnvironment", PropKind::Component);
         if (!environment) environment = value<Object*>(component, "LightEnvironment", PropKind::Object);
         out.environment = environment && flag(environment, "bEnabled");
