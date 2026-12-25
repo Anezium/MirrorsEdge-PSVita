@@ -689,7 +689,9 @@ bool Sp01VitaCharacters::load_weapons(World& w, const std::string& dir, const ca
         if (zone && (!op->package || std::find(zone->begin(), zone->end(), op->package->name()) == zone->end())) return;
         for (bool local : {true, false}) want(me_weapon_mesh(w, type, local));
     });
-    // The player can carry a weapon out of its zone.
+    // One that lies on the ground stays when its zone goes, and the player can carry one out of its zone.
+    if (w.vm().me_state) w.vm().me_state->rigid_bodies.pickups([&](Object* actor, Object* component, bool) {
+        if (w.is_live(actor)) want(w.get_object(component, "SkeletalMesh")); });
     auto* player = w.local_player();
     auto* pawn = player ? w.get_object(player->controller(), "Pawn") : nullptr;
     auto* held = pawn ? w.get_object(pawn, "Weapon") : nullptr;
@@ -741,6 +743,7 @@ bool Sp01VitaCharacters::load_weapons(World& w, const std::string& dir, const ca
     weapon_exports_ = std::move(exports);
     undrawn_weapons_.clear();
     weapons_.fill({});
+    dropped_.fill({});
     for (auto& cache : weapon_cache_) cache = {};
     return true;
 }
@@ -753,6 +756,7 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     levels_.clear();
     weapon_exports_.clear();
     weapons_.fill({});
+    dropped_.fill({});
     props_.clear();
     prop_draws_.fill({});
     cast_.clear();
@@ -1112,9 +1116,11 @@ const Object* Sp01VitaCharacters::draw_component(size_t slot) const {
 }
 
 bool Sp01VitaCharacters::take_row(size_t slot, TakenRow& taken, bool* keep_light) const {
-    const TakenRow now{draw_mesh(slot), draw_component(slot)};
-    if (now.mesh == taken.mesh && now.component == taken.component) return false;
-    *keep_light = taken.mesh >= 0 && now.component == taken.component && base_mesh(taken.mesh) == base_mesh(now.mesh);
+    const TakenRow now{draw_mesh(slot), draw_component(slot),
+                       slot >= kPlayerWeapon && slot < kFirstProp && weapons_[slot - kPlayerWeapon].rests};
+    if (now.mesh == taken.mesh && now.component == taken.component && now.rests == taken.rests) return false;
+    *keep_light = taken.mesh >= 0 && now.component == taken.component && now.rests == taken.rests &&
+                  base_mesh(taken.mesh) == base_mesh(now.mesh);
     taken = now;
     return true;
 }
@@ -1391,16 +1397,8 @@ void Sp01VitaCharacters::capture_weapons(World& w, Object* player_mesh) {
                     bool refresh, uint64_t serial) {
         auto* asset = pose.capture(w, body, index == 0, basis, refresh);
         if (!asset) return;
-        auto found = std::find_if(weapon_exports_.begin(), weapon_exports_.end(), [&](const auto& e) { return e.is(asset); });
-        const size_t mesh = npc_rigs_.size() + size_t(found - weapon_exports_.begin());
-        const bool cooked = found != weapon_exports_.end();
-        if (cooked && pose.pose.size() == npcs[mesh].bones.size()) {
-            weapons_[index] = {&pose, int(mesh), serial};
-        } else if (std::find(undrawn_weapons_.begin(), undrawn_weapons_.end(), asset) == undrawn_weapons_.end()) {
-            undrawn_weapons_.push_back(asset);
-            note_undrawn(w.get_object(body->outer, "Weapon"), asset,
-                         cooked ? "another weapon skeleton" : "no cooked weapon");
-        }
+        const int mesh = weapon_mesh_of(asset, pose.pose.size(), w.get_object(body->outer, "Weapon"));
+        if (mesh >= 0) weapons_[index] = {&pose, mesh, serial};
     };
     if (first_person_visible_) bind(0, player_weapon_, player_mesh, placement_, true, ++pose_serial_);
     size_t index = 1;
@@ -1418,6 +1416,58 @@ void Sp01VitaCharacters::capture_weapons(World& w, Object* player_mesh) {
         draw.mesh = level_mesh(draw.mesh, runtime.gun.drawn);
         ++index;
     }
+    capture_dropped(w, weapons_.size() - index);
+}
+
+// The row of a cooked weapon in `npcs`, or -1 with one line for each mesh that this pack cannot draw.
+int Sp01VitaCharacters::weapon_mesh_of(const Object* asset, size_t bones, const Object* weapon) {
+    const auto found = std::find_if(weapon_exports_.begin(), weapon_exports_.end(), [&](const auto& e) { return e.is(asset); });
+    const size_t mesh = npc_rigs_.size() + size_t(found - weapon_exports_.begin());
+    const bool cooked = found != weapon_exports_.end();
+    if (cooked && bones == npcs[mesh].bones.size()) return int(mesh);
+    if (std::find(undrawn_weapons_.begin(), undrawn_weapons_.end(), asset) == undrawn_weapons_.end()) {
+        undrawn_weapons_.push_back(asset);
+        note_undrawn(weapon, asset, cooked ? "another weapon skeleton" : "no cooked weapon");
+    }
+    return -1;
+}
+
+void Sp01VitaCharacters::capture_dropped(World& w, size_t free_rows) {
+    const size_t rows = std::min(free_rows, kMaxDropped);
+    for (auto& row : dropped_) row.drawn = false;
+    const auto seen = me_dropped_weapons(w);
+    if (seen.empty() || !rows) return;
+    const auto row_of = [&](const Object* component) {
+        return size_t(std::find_if(dropped_.begin(), dropped_.begin() + rows, [&](const auto& row) {
+            return row.component == component; }) - dropped_.begin()); };
+    std::vector<RowClaim> claims;
+    for (const auto& one : seen)
+        claims.push_back({one.distance_sq <= kSp01NpcDrawSq, row_of(one.component) < rows, true, one.distance_sq});
+    const auto chosen = choose_rows(claims, rows);
+    // Those who have a row first, so that nobody takes it from them.
+    for (const bool newcomers : {false, true})
+        for (const size_t i : chosen) {
+            const auto& one = seen[i];
+            if (!claims[i].in_picture || claims[i].holds == newcomers) continue;
+            size_t at = row_of(one.component);
+            if (newcomers) {
+                at = row_of(nullptr);  // an empty row, or that of a weapon out of the picture
+                for (size_t r = 0; at == rows && r < rows; ++r)
+                    if (!dropped_[r].drawn && std::none_of(chosen.begin(), chosen.end(), [&](size_t j) {
+                            return claims[j].in_picture && seen[j].component == dropped_[r].component; })) at = r;
+                if (at == rows) continue;
+            }
+            auto& row = dropped_[at];
+            bool moved = false;
+            const auto* asset = row.pose.capture_dropped(w, one.component, &moved);
+            const int mesh = asset ? weapon_mesh_of(asset, row.pose.pose.size(), one.actor) : -1;
+            if (mesh < 0) continue;
+            row.component = one.component;
+            row.drawn = true;
+            if (moved) measure(w, row.level, one.component, mesh, row.pose.pose, row.pose.placement);
+            if (choose_level(row.level, mesh) || moved || !row.serial) row.serial = ++pose_serial_;
+            weapons_[weapons_.size() - 1 - at] = {&row.pose, level_mesh(mesh, row.level.drawn), row.serial, kMaxLiveNpcs, one.rests};
+        }
 }
 
 Mat4 rigid_carry(Vec3 from, const Rot3& from_rot, Vec3 to, const Rot3& to_rot) {

@@ -249,6 +249,7 @@ public:
     struct TakenRow {
         int mesh = -1;
         const Object* component = nullptr;
+        bool rests = false;  // a dropped weapon: where it lies has another light than the hand it left
     };
     bool take_row(size_t slot, TakenRow& taken, bool* keep_light) const;
     // Null when the vertices of this row are already in their place.
@@ -357,7 +358,20 @@ private:
         int mesh = -1;
         uint64_t serial = 0;
         size_t row = kMaxLiveNpcs;
+        bool rests = false;
     };
+    // Dropped weapons take the last rows of the weapons. The policemen fill theirs from the first and come before them.
+    static constexpr size_t kMaxDropped = 4;
+    struct Dropped {
+        const Object* component = nullptr;  // compared only
+        MeWeaponPose pose;
+        Level level;
+        uint64_t serial = 0;
+        bool drawn = false;
+    };
+    std::array<Dropped, kMaxDropped> dropped_;
+    void capture_dropped(World& w, size_t free_rows);
+    int weapon_mesh_of(const Object* asset, size_t bones, const Object* weapon);
     struct WeaponCache {
         std::vector<AliceDrawVertex> vertices;
         uint64_t serial = 0;

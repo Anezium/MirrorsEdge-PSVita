@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
@@ -42,12 +43,28 @@ struct MeWeaponPose {
     SkinPalette bones;  // instead of the two above when the mesh has lines
     float red = 0;  // of the sign that she can take it, me_weapon_red
     Object* capture(World& world, Object* body, bool local, const Mat4& basis, bool refresh = true);
+    // A weapon that nobody holds: the component of a TdPickup, where its body is. `moved` says if anything changed
+    // since the last capture of the same component.
+    Object* capture_dropped(World& world, Object* component, bool* moved);
     void prepare(const AliceMesh& mesh);
     Object* component() const { return component_; }
 private:
     Object* component_ = nullptr;
     Object* asset_ = nullptr;
 };
+
+// Dropped weapons are not drawn, as before. dropped_weapons_off.flag on the console, ME_DROPPED_WEAPONS_OFF on the host.
+extern bool dropped_weapons_off;
+
+// A dropped weapon in the picture. Its row stays the same while it is chosen.
+struct MeDroppedWeapon {
+    Object *actor = nullptr, *component = nullptr;
+    bool rests = false;
+    float distance_sq = 0;
+};
+// The dropped weapons that the camera can see, the nearest first. Each one counts as seen, which is what an empty weapon
+// waits for: it goes when nobody has seen it for a tenth of a second (TdPickup.FadeOut.Tick).
+std::vector<MeDroppedWeapon> me_dropped_weapons(World& world);
 
 // Capture the completed world tick on the game thread. The render owner
 // consumes only the copied pose, never the tree or the actor pointers.
@@ -60,22 +77,23 @@ public:
     // How red the weapon of a row of `visible` is.
     float draw_red(size_t row) const { return row && row < visible.size() && visible[row] ? weapons_[row - 1].red : 0.f; }
     bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc,
-              AliceDrawVertex* held = nullptr, AliceDrawVertex* partner_held = nullptr);
+              AliceDrawVertex* held = nullptr, AliceDrawVertex* partner_held = nullptr, AliceDrawVertex* dropped = nullptr);
     const std::string& weapon_warning() const { return weapon_warning_; }
 
     AliceMesh upper;
     std::vector<AliceMesh> parts, npcs;
-    // GXM rows are the partner and, when cooked, the local and partner
-    // weapons. Two components can share geometry but not pose or visibility.
+    // GXM rows are the partner and, when cooked, the local weapon, that of
+    // the partner and a dropped one. Two components can share geometry but not pose or visibility.
     std::vector<int> instance_meshes;
     std::vector<uint8_t> visible;
 
 private:
-    MeWeaponPose weapons_[2];
-    Object* weapon_mesh_[2]{};
+    std::array<MeWeaponPose, 3> weapons_;
+    std::array<Object*, 3> weapon_mesh_{};
     std::string weapon_warning_;
     bool load_weapons(World& world, const std::string& dir);
     void capture_weapon(World& world, size_t index, Object* body, const Mat4& placement);
+    void capture_dropped(World& world);
     size_t skinned_vertices_ = 0;
     AliceAnim stand_;
     bool first_person_visible_ = false;

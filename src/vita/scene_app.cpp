@@ -1038,10 +1038,14 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (sp00_visible != cast.visible) {
                     if (sp00_visible[0] != cast.visible[0])
                         snapshot_log("SP00 Celeste visible=%d frame=%d", int(cast.visible[0]), frames + 1);
-                    if (cast.visible.size() == 3 &&
-                        (sp00_visible[1] != cast.visible[1] || sp00_visible[2] != cast.visible[2]))
+                    if (cast.visible.size() == 4 &&
+                        (sp00_visible[1] != cast.visible[1] || sp00_visible[2] != cast.visible[2] ||
+                         sp00_visible[3] != cast.visible[3]))
                         snapshot_log("SP00 weapon player=%d partner=%d frame=%d",
                                  int(cast.visible[1]), int(cast.visible[2]), frames + 1);
+                    // Each fall ends somewhere else, so the light there is read again.
+                    if (cast.visible.size() == 4 && cast.visible[3] && !sp00_visible[3])
+                        renderer.relight_npc(3);
                     sp00_visible = cast.visible;
                     renderer.set_npc_visible(sp00_visible);
                 }
@@ -1277,7 +1281,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     }
                 } else {
                     skinned = cast.skin(renderer.character_vertices(), renderer.character_part_vertices(0),
-                                        renderer.npc_vertices(0), renderer.npc_vertices(1), renderer.npc_vertices(2));
+                                        renderer.npc_vertices(0), renderer.npc_vertices(1), renderer.npc_vertices(2),
+                                        renderer.npc_vertices(3));
                 }
                 if (!skinned) throw std::runtime_error("ME live skin failed");
                 const auto skinned_at = now_us();

@@ -5,6 +5,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <dirent.h>
 #include <string_view>
@@ -19,6 +20,7 @@
 #include "core/player.h"
 #include "core/texture.h"
 #include "core/world.h"
+#include "vita/npc_cull.h"
 
 namespace amr::vita {
 namespace {
@@ -140,7 +142,8 @@ bool load_me_weapon_mesh(World& w, Object* asset, const std::string& dir,
 }
 
 bool MeCharacters::load_weapons(World& w, const std::string& dir) {
-    for (size_t i = 0; i < 2; ++i) {
+    // Hers, that of her partner, and the one on the floor: the course has a single kind of weapon.
+    for (size_t i = 0; i < weapons_.size(); ++i) {
         auto& weapon = weapons_[i];
         auto* asset = me_weapon_mesh(w, "TdGame.AITemplate_Tutorial", i == 0);
         if (!asset || !asset->package || asset->export_index < 0) {
@@ -148,8 +151,9 @@ bool MeCharacters::load_weapons(World& w, const std::string& dir) {
             return false;
         }
         weapon_mesh_[i] = asset;
-        if (i && asset == weapon_mesh_[0]) {
-            instance_meshes.push_back(instance_meshes[1]);
+        const auto same = size_t(std::find(weapon_mesh_.begin(), weapon_mesh_.begin() + i, asset) - weapon_mesh_.begin());
+        if (same < i) {
+            instance_meshes.push_back(instance_meshes[same + 1]);
         } else {
             instance_meshes.push_back(int(npcs.size()));
             if (!load_me_weapon_mesh(w, asset, dir, npcs.emplace_back(), weapon_warning_)) return false;
@@ -167,6 +171,19 @@ void MeCharacters::capture_weapon(World& w, size_t index, Object* body, const Ma
     if (weapon.capture(w, body, index == 0, placement) == weapon_mesh_[index] &&
         weapon.pose.size() == npcs[instance_meshes[index + 1]].bones.size())
         visible[index + 1] = 1;
+}
+
+void MeCharacters::capture_dropped(World& w) {
+    const size_t row = weapons_.size();  // the last one
+    if (visible.size() <= row) return;
+    auto& weapon = weapons_[row - 1];
+    for (const auto& lying : me_dropped_weapons(w)) {
+        bool moved = false;
+        if (weapon.capture_dropped(w, lying.component, &moved) != weapon_mesh_[row - 1] ||
+            weapon.pose.size() != npcs[instance_meshes[row]].bones.size()) continue;
+        visible[row] = 1;
+        return;
+    }
 }
 
 Object* MeWeaponPose::capture(World& w, Object* body, bool local, const Mat4& body_placement, bool refresh) {
@@ -215,6 +232,60 @@ Object* MeWeaponPose::capture(World& w, Object* body, bool local, const Mat4& bo
     component_ = component;
     asset_ = asset;
     return asset;
+}
+
+Object* MeWeaponPose::capture_dropped(World& w, Object* component, bool* moved) {
+    *moved = false;
+    auto* asset = w.get_object(component, "SkeletalMesh");
+    auto* tree = asset ? animtree_runtime(w, component) : nullptr;
+    const auto* rig = tree ? tree->mesh() : nullptr;
+    if (!rig) return component_ = nullptr;
+    const auto* r = rig->rot_origin;
+    Mat4 now;
+    std::vector<BoneXform> bones;
+    // Nothing moves the tree of a pickup before somebody asks for its pose.
+    if (!(tree->live_render_bones(&bones) || tree->render_bones(&bones)) || bones.size() != rig->bones.size() ||
+        !animtree_mesh_matrix(w, component, rig->mesh_origin, {r[0], r[1], r[2]}, now)) return component_ = nullptr;
+    *moved = component_ != component || asset_ != asset || pose.size() != bones.size() ||
+             std::memcmp(&placement, &now, sizeof now) ||
+             std::memcmp(pose.data(), bones.data(), bones.size() * sizeof(BoneXform));
+    placement = now;
+    pose.swap(bones);
+    red = 0;  // The PC reddens the mesh in a hand only (TdWeapon.InitLOIMtrlInstances).
+    component_ = component;
+    asset_ = asset;
+    return asset;
+}
+
+bool dropped_weapons_off = std::getenv("ME_DROPPED_WEAPONS_OFF") != nullptr;
+
+std::vector<MeDroppedWeapon> me_dropped_weapons(World& w) {
+    std::vector<MeDroppedWeapon> seen;
+    if (dropped_weapons_off || !w.vm().me_state || !w.vm().me_state->rigid_bodies.size()) return seen;
+    auto* player = w.local_player();
+    PlayerCameraPOV view;
+    if (!player || !player->camera_pov(&view)) return seen;
+    Camera eye;
+    eye.znear = 0.f;
+    eye.zfar = 1000000.f;
+    camera_set_view(eye, view.location, view.rotation, view.fov, 960.f / 544.f);
+    const auto frustum = frustum_from_camera(eye, 960.f / 544.f);
+    w.vm().me_state->rigid_bodies.pickups([&](Object* actor, Object* component, bool rests) {
+        if (!w.is_live(actor) || !w.actor_render_visible(actor) || w.get_bool(actor, "bHidden") ||
+            w.get_bool(component, "HiddenGame")) return;
+        const auto* rig = animtree_cached_mesh(w.linker(), w.get_object(component, "SkeletalMesh"));
+        if (!rig) return;
+        // The origin of the mesh is on the bone that the body moves.
+        const Vec3 at = w.get_vec(actor, "Location"), middle = rig->bounds_origin;
+        const float radius = rig->bounds_radius + std::sqrt(middle.x * middle.x + middle.y * middle.y + middle.z * middle.z);
+        if (!sphere_in_frustum(frustum, at, radius)) return;
+        const float x = at.x - view.location.x, y = at.y - view.location.y, z = at.z - view.location.z;
+        seen.push_back({actor, component, rests, x * x + y * y + z * z});
+        w.set_float(actor, "LastRenderTime", float(w.time()));
+    });
+    std::sort(seen.begin(), seen.end(), [](const auto& a, const auto& b) {
+        return a.distance_sq != b.distance_sq ? a.distance_sq < b.distance_sq : a.actor->id < b.actor->id; });
+    return seen;
 }
 
 void MeWeaponPose::prepare(const AliceMesh& mesh) {
@@ -304,6 +375,7 @@ bool MeCharacters::capture(World& w) {
     if (pose_.empty()) return false;
     if (first_person_visible_ && visible.size() > 1)
         capture_weapon(w, 0, component, placement_);
+    capture_dropped(w);
     if (revision_ != w.actor_list_revision()) bind_celeste(w);
     // Kismet hides the placed runner and spawns a possessed tutorial pawn
     // for combat. Both actors use the same cooked Celeste rig and draw slot.
@@ -348,12 +420,12 @@ bool MeCharacters::capture(World& w) {
 }
 
 bool MeCharacters::skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc,
-                        AliceDrawVertex* held, AliceDrawVertex* partner_held) {
+                        AliceDrawVertex* held, AliceDrawVertex* partner_held, AliceDrawVertex* dropped) {
     if (!arms || !legs || !npc || pose_.empty()) return false;
     // The live tree already composed parents. Re-composing them here would
     // double every joint rotation, including the camera's EyeJoint.
     build_palette(upper, pose_, placement_, palette_, normals_);
-    me_skin::Segment segments[5] = {
+    me_skin::Segment segments[6] = {
         {&upper, &palette_, &normals_, arms, upper.vertices.size()},
         {&parts[0], &palette_, &normals_, legs, parts[0].vertices.size()},
         {},
@@ -404,7 +476,7 @@ bool MeCharacters::skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawV
     }
     for (size_t row = 1; row < visible.size(); ++row) {
         if (!visible[row]) continue;
-        auto* dst = row == 1 ? held : partner_held;
+        auto* dst = row == 1 ? held : row == 2 ? partner_held : dropped;
         if (!dst) return false;
         auto& weapon = weapons_[row - 1];
         const auto& mesh = npcs[instance_meshes[row]];

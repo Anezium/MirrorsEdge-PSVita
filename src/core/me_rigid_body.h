@@ -54,6 +54,11 @@ public:
     void step(World& world, float dt);
     bool drives(World& world, const Object* actor);
     size_t size() const { return bodies_.size(); }
+    // The dropped weapons: the actor, its component, whether it rests. In no order.
+    template <class Fn> void pickups(Fn&& fn) const {
+        for (const auto& [component, entry] : bodies_)
+            if (entry.before_scene) fn(entry.actor, component, entry.body.asleep);
+    }
     size_t rays() const { return rays_; }
 
 private:

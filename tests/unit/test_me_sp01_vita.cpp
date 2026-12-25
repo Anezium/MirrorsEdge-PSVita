@@ -8093,6 +8093,144 @@ TEST(me_flight_player_takes_and_drops_the_shotgun) {
     if (back >= 0) CHECK_EQ(apt::property(w.get_object(game.player(), "Weapon"), "AmmoCount").as<int>(PropKind::Int), 5);
 }
 
+namespace {
+
+// The rows of the renderer as the game fills them, and what they hold of one component.
+struct DrawnRows {
+    ShotgunOfficers& game;
+    std::vector<std::vector<vita::AliceDrawVertex>> rows;
+    std::vector<vita::AliceDrawVertex> arms, legs;
+    std::vector<vita::AliceDrawVertex*> outputs;
+    Sp01VitaCharacters::NpcSkinSlot bank;
+    std::vector<Sp01VitaCharacters::TakenRow> taken;
+    size_t slot = 0, lit = 0;  // of the component, and how often its light was read
+    Vec3 middle{};
+    float low = 0;
+
+    explicit DrawnRows(ShotgunOfficers& g) : game(g) {
+        auto& cast = game.session.characters();
+        for (const size_t size : cast.draw_capacities()) rows.emplace_back(size);
+        for (auto& row : rows) outputs.push_back(row.data());
+        arms.resize(cast.upper.vertices.size());
+        legs.resize(cast.parts[0].vertices.size());
+        taken.resize(rows.size());
+    }
+    // False when no row draws it.
+    bool find(const Object* component) {
+        auto& cast = game.session.characters();
+        CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size(), &bank));
+        slot = 0;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const int mesh = cast.draw_mesh(i);
+            if (mesh < 0) continue;
+            bool keep_light = false;
+            const bool other = cast.take_row(i, taken[i], &keep_light);
+            if (taken[i].component != component) continue;
+            CHECK_EQ(slot, 0u);
+            slot = i;
+            lit += other && !keep_light;
+            const size_t count = cast.npcs[size_t(mesh)].vertices.size();
+            middle = {}, low = 1.e9f;
+            for (size_t v = 0; v < count; ++v) {
+                middle = {middle.x + rows[i][v].x / count, middle.y + rows[i][v].y / count, middle.z + rows[i][v].z / count};
+                low = std::min(low, rows[i][v].z);
+            }
+        }
+        return slot != 0;
+    }
+};
+
+}  // namespace
+
+// The PC draws a TdPickup with the mesh of the weapon, where its body is, until it goes.
+TEST(me_flight_a_dropped_weapon_is_drawn) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    ShotgunOfficers game(data, stage, "Elev_R1-St1", "", 0);
+    auto& w = *game.w;
+    auto& cast = game.session.characters();
+    if (take_shotgun(game) < 0) { CHECK(false); return; }
+    for (int i = 0; i < 30; ++i) game.tick();
+    const auto *pickup = w.linker().find_class("TdGame.TdPickup"), *officer = w.linker().find_class("TdGame.TdBotPawn");
+    auto* eyes = w.local_player()->controller();
+    DrawnRows drawn(game);
+    Object* lying = nullptr;
+    const auto look = [&](int turn) {  // at the weapon, or away from it
+        const Vec3 from = w.get_vec(game.player(), "Location"), at = w.get_vec(lying ? lying : game.player(), "Location"),
+                   to{at.x - from.x, at.y - from.y, at.z - from.z - 60.f};
+        if (lying) w.set_rot(eyes, "Rotation", {int(std::atan2(to.z, std::hypot(to.x, to.y)) * 10430.378f),
+                                                int(std::atan2(to.y, to.x) * 10430.378f) + turn, 0});
+    };
+    int fell = 0, missed = 0, rests = -1;
+    uint64_t serial = 0;
+    for (int i = 0; i < 150; ++i) {
+        for (auto* o : w.actors()) {
+            if (!w.is_live(o)) continue;
+            if (o->is_a(officer)) w.set_vec(o, "Location", {15056, 54880, 928});
+            else if (o->is_a(pickup)) lying = o;
+        }
+        look(0);
+        game.tick(i < 3 ? MeTriangle : 0);
+        if (!lying) continue;
+        auto* component = w.get_object(lying, "CollisionComponent");
+        const auto* body = w.vm().me_state->rigid_bodies.find(component);
+        if (!body) { CHECK(false); return; }
+        if (!drawn.find(component)) {
+            ++missed;
+            continue;
+        }
+        CHECK(drawn.slot > Sp01VitaCharacters::kPlayerWeapon && drawn.slot < Sp01VitaCharacters::kFirstProp);
+        const int mesh = cast.base_mesh(cast.draw_mesh(drawn.slot));
+        CHECK_EQ(cast.npcs[size_t(mesh)].vertices.size(), 3593u);
+        CHECK_EQ(cast.draw_red(drawn.slot), 0.f);
+        CHECK_EQ(w.get_float(lying, "LastRenderTime"), float(w.time()));
+        const auto at = w.get_vec(lying, "Location");
+        const Vec3 off{drawn.middle.x - at.x, drawn.middle.y - at.y, drawn.middle.z - at.z};
+        CHECK(std::sqrt(off.x * off.x + off.y * off.y + off.z * off.z) < 60.f);
+        const uint64_t now = drawn.bank.rows[drawn.slot].serial;
+        if (body->asleep && rests >= 0 && i > rests + 1) CHECK_EQ(now, serial);  // nothing is skinned again
+        else ++fell;
+        if (body->asleep && rests < 0) rests = i;
+        serial = now;
+    }
+    if (!lying) { CHECK(false); return; }
+    auto* component = w.get_object(lying, "CollisionComponent");
+    const float floor = w.get_vec(game.player(), "Location").z - w.get_float(w.get_object(game.player(), "CylinderComponent"), "CollisionHeight");
+    std::printf("    drawn in the air for %d ticks, at rest from %d, out of the picture %d, lowest point %.2f over her floor\n", fell, rests,
+                missed, double(drawn.low - floor));
+    CHECK(rests > 0 && fell > 10 && missed < 5);
+    CHECK(std::fabs(drawn.low - floor) < 6.f);
+    CHECK_EQ(drawn.lit, 2u);  // when it leaves her hand and where it lies
+
+    // Away from it there is no row, and nothing to skin when it comes back.
+    look(32768);
+    game.tick();
+    CHECK(!drawn.find(component));
+    look(0);
+    game.tick();
+    CHECK(drawn.find(component));
+    CHECK_EQ(drawn.bank.rows[drawn.slot].serial, serial);
+    CHECK(cast.undrawn().empty());
+
+    // An empty weapon goes when nobody has seen it for a tenth of a second, not before (TdPickup.FadeOut.Tick).
+    w.event(lying, "Timer");  // the last second of its time
+    CHECK(w.script_state(lying)->state && w.script_state(lying)->state->name == names().make("FadeOut"));
+    for (int i = 0; i < 60; ++i) {
+        look(0);
+        game.tick();
+    }
+    CHECK(w.is_live(lying));
+    vita::dropped_weapons_off = true;
+    look(0);
+    game.tick();
+    CHECK(!drawn.find(component));
+    game.tick();
+    CHECK(w.is_live(lying));
+    for (int i = 0; i < 4; ++i) game.tick();
+    CHECK(!w.is_live(lying));
+    vita::dropped_weapons_off = false;
+}
+
 // The weapon of a dead officer lies where he fell. She takes it with the same button.
 TEST(me_flight_player_takes_the_weapon_of_a_dead_officer) {
     const char *data, *stage;

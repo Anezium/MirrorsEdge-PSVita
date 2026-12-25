@@ -246,8 +246,8 @@ void combat_from_checkpoint(CombatRun run, int hz = 30) {
                 cast.npcs[cast.instance_meshes[row]].vertices.size() : 0;
             return std::vector<vita::AliceDrawVertex>(count);
         };
-        auto held = weapon_buffer(1), other = weapon_buffer(2);
-        if (!cast.skin(arms.data(), legs.data(), body.data(), held.data(), other.data()))
+        auto held = weapon_buffer(1), other = weapon_buffer(2), dropped = weapon_buffer(3);
+        if (!cast.skin(arms.data(), legs.data(), body.data(), held.data(), other.data(), dropped.data()))
             throw std::runtime_error("SP00 combat skinning failed");
         return body;
     };
