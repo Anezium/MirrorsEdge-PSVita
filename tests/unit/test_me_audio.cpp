@@ -4,6 +4,7 @@
 #include <type_traits>
 #include <fstream>
 #include <set>
+#include <sstream>
 #include "temp_dir.h"
 #include <cstdint>
 #include <cstdio>
@@ -1018,15 +1019,27 @@ TEST(me_audio_every_placed_sound_is_its_own) {
         return;
     }
     const bool shared = own_sounds_off;
-    struct Zone { const char* chapter; size_t zone; std::string banks; };
-    const Zone zones[] = {{"sp00", 0, sp00 ? sp00 : ""},
-                          {"sp01a", 0, edge ? std::string(edge) + "/audio" : ""},
-                          {"sp01a", 2, edge ? std::string(edge) + "/../sp01_z2/audio" : ""},
-                          {"sp01b", 0, flight ? flight : ""}};
+    struct Zone { std::string chapter; size_t zone; std::string banks; };
+    std::vector<Zone> zones = {{"sp00", 0, sp00 ? sp00 : ""},
+                               {"sp01a", 0, edge ? std::string(edge) + "/audio" : ""},
+                               {"sp01a", 2, edge ? std::string(edge) + "/../sp01_z2/audio" : ""},
+                               {"sp01b", 0, flight ? flight : ""}};
+    // Zones of the later chapters: ME_OWN_SOUNDS_ZONES="sp03 0 sp05 2", with ME_STORY_TABLE and ME_STORY_STAGE. They run alone.
+    const char *wish = std::getenv("ME_OWN_SOUNDS_ZONES"), *table = std::getenv("ME_STORY_TABLE"), *story = std::getenv("ME_STORY_STAGE");
+    if (wish && table && story) {
+        std::ifstream rows(table);
+        campaign::add_chapters(rows);
+        zones.clear();
+        std::istringstream words(wish);
+        for (Zone zone; words >> zone.chapter >> zone.zone;) {
+            zone.banks = std::string(story) + "/" + zone.chapter + "/audio";
+            zones.push_back(zone);
+        }
+    }
     for (const auto& zone : zones) {
         const auto* chapter = campaign::chapter_for_id(zone.chapter);
         if (zone.banks.empty()) {
-            std::printf("    %s: no bank\n", zone.chapter);
+            std::printf("    %s: no bank\n", zone.chapter.c_str());
             continue;
         }
         const campaign::Levels tutorial{"Tutorial_p", "Tutorial_Art", "Tutorial_LW", "Tutorial_Spt", "Tutorial_lgts", "Tutorial_Bac", "Tutorial_Aud"};
@@ -1052,7 +1065,7 @@ TEST(me_audio_every_placed_sound_is_its_own) {
         if (!w.adopt_levels(levels, &why)) throw std::runtime_error(why);
         const auto saved = audio_options();
         AudioRuntimeOptions options;
-        options.asset_dir = zone.banks + "/INT";
+        options.asset_dir = zone.banks + (std::ifstream(zone.banks + "/INT/audio.vap") ? "/INT" : "/FRA");
         options.threaded = std::getenv("ME_AMBIENT_COST");
         audio_set_options(options);
         register_audio_natives(vm, w);
@@ -1096,7 +1109,7 @@ TEST(me_audio_every_placed_sound_is_its_own) {
         std::sort(places.rbegin(), places.rend());
         int limited = 0;
         for (const auto& e : all) limited += e.limited;
-        std::printf("    %s zone %zu: %zu placed sounds, %zu of their own, %d stopped by the limit, at most %d in reach\n", zone.chapter,
+        std::printf("    %s zone %zu: %zu placed sounds, %zu of their own, %d stopped by the limit, at most %d in reach\n", zone.chapter.c_str(),
                     zone.zone, all.size(), sounds.size(), limited, places.empty() ? 0 : places[0].first);
         if (all.empty()) continue;
         if (!shared) CHECK_EQ(sounds.size(), all.size());
@@ -1131,7 +1144,7 @@ TEST(me_audio_every_placed_sound_is_its_own) {
                     game += b - a;
                     mix += instructions() - b;
                 }
-                std::printf("    COST %s zone %zu place %zu: game %.0f instructions a tick, mix %.0f\n", zone.chapter, zone.zone, rank,
+                std::printf("    COST %s zone %zu place %zu: game %.0f instructions a tick, mix %.0f\n", zone.chapter.c_str(), zone.zone, rank,
                             double(game) / 300, double(mix) / 300);
             }
             const auto before = audio->mixer().stats();
@@ -1139,7 +1152,7 @@ TEST(me_audio_every_placed_sound_is_its_own) {
             for (int i = 0; i < 300; ++i) audio->tick(1.f / 30);
             const auto& s = audio->mixer().stats();
             std::printf("    %s zone %zu place %zu (%.0f %.0f %.0f): tick %.1f us, mix cpu %.1f us, voice frames %llu, most voices %d, "
-                        "without a channel %d, steals %d, waves %zu bytes, errors %d\n", zone.chapter, zone.zone, rank, here.x, here.y, here.z,
+                        "without a channel %d, steals %d, waves %zu bytes, errors %d\n", zone.chapter.c_str(), zone.zone, rank, here.x, here.y, here.z,
                         std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / 300,
                         (s.mix_cpu_ms - before.mix_cpu_ms) * 1000 / 300, (unsigned long long)(s.voice_frames - before.voice_frames) / 300,
                         s.max_active, audio->mixer().without_channel(), s.voice_steals, audio->mixer().encoded_bytes(), audio->stats().errors);
