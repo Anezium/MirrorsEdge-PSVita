@@ -527,7 +527,11 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
             const Emitter& src = c.emitters[e.sibling_slot[j]];
             const size_t count = &src == &e ? i : src.live.count();
             if (!count) break;
-            const size_t k = m.mode ? e.sibling_cursor[j]++ % count : size_t(rng.draw()*float(count));
+            size_t k;
+            if (m.mode) {  // PC 0x00d71e80 counts before it takes one, so the first turn is that of the second particle
+                if (++e.sibling_cursor[j] >= count) e.sibling_cursor[j] = 0;
+                k = e.sibling_cursor[j];
+            } else k = size_t(rng.draw()*float(count));
             Vec3 pos = src.live.position.get(k);
             Vec3 vel = src.live.velocity.get(k);
             if (src.level->local && !l.local) { pos = point(c.pose,pos); vel = normal(c.pose,vel); }

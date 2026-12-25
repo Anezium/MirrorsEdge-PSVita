@@ -22,6 +22,8 @@ moved to another axis. Nobody read SizeMultiplyVelocity, RotationRateMultiplyLif
   twice: the PC sets the rates back before the births (0x01096b30).
 - KillBox (0x00d6fb60) takes away what is strictly inside, or not inside. The box follows the component and does not turn.
   The PC turns the local place of a particle but does not add the place of the component, so ours does not either.
+- LocationEmitter that takes the particles of its source in turn counts first (0x00d71e80), so it starts at the second one. READ, not
+  compared with a recording. Ours started at the first.
 
 ## Why it is safe
 The first three points are on the drawing side, which has its own random numbers: births, ends and landing sounds stay the
