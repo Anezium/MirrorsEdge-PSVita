@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 144)
+## Optimisations (`perf`, 145)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -74,6 +74,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Give casts of up to 224 units wider windows of their own](perf-wide-trace-windows.md) | engine | host-proven | Hands, ledge probes and tests of a point are longer than a walking step. |
 | [Give hot property names two ways per set](perf-property-cache-ways.md) | engine | host-proven | Competing spellings evicted names before the next property lookup. |
 | [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md) | engine | vita-measured | The GPU shaded walls that are hidden behind other walls. |
+| [Go on from the last key of a track, and leave the queue of the running actions as it is](perf-kismet-running-actions.md) | engine | host-proven | A fan, a lamp or a train on a loop is a Kismet action that runs for the whole level. |
 | [Hold the encoded animations of a level across its reload](perf-respawn-held-animations.md) | engine | host-proven | A respawn [loads the script levels again](rule-script-level-reload.md) behind a white screen. |
 | [Index actors by their Base for Matinee moves](perf-matinee-base-lookup.md) | engine | host-proven | When Matinee moves an actor, everything standing on it must follow. |
 | [Index the actor list by class for foreach iterators](perf-actor-class-index.md) | engine | host-proven | `foreach AllActors` and `DynamicActors` read every actor of the level to return none or two. |
