@@ -3,7 +3,7 @@ title: The aim poses of an animation tree stay in its template
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [0febec04]
+commits: [0febec04, 69a2dcd0]
 files: [src/core/world.cpp, src/core/world.h, src/core/template_copy.cpp, src/core/template_copy.h, src/core/vm.cpp, src/core/vm.h, src/core/props.cpp, src/core/props.h, src/core/animtree.cpp, src/core/animtree.h, src/vita/me_main.cpp, tools/reference_stores.txt, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
