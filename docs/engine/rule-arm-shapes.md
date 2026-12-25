@@ -3,7 +3,7 @@ title: Give a forearm its other shape when the hand turns
 kind: rule
 scope: engine
 status: proposed
-commits: []
+commits: [76fef6d9]
 files: [src/core/morph.h, src/core/morph.cpp, src/core/me_player.cpp, src/core/animtree.cpp, src/vita/mesh_shapes.h, src/vita/mesh_shapes.cpp, src/vita/me_sp01_vita.cpp, tests/unit/test_mesh_shapes.cpp]
 games: [Mirror's Edge]
 ---
