@@ -723,11 +723,12 @@ struct Cook {
                     bool light, size_t slot) {
         std::string why;
         const auto part = me::mirrors::part(p, &why);
+        if (part && info.blend != MaterialBlend::Opaque && info.blend != MaterialBlend::Masked) why = "mirror-on-a-blended-surface";
         const auto at = int(scene.materials.size());
         vita::SceneMaterial mat;
         std::string rule = " mirror-of=" + std::to_string(slot);
         const auto base = baked_uv.find(int(slot));
-        if (part && (base == baked_uv.end() || !lower_added(info,part->factor,mesh,first,count,mat,rule))) why = "mirror-not-baked";
+        if (part && why.empty() && (base == baked_uv.end() || !lower_added(info,part->factor,mesh,first,count,mat,rule))) why = "mirror-not-baked";
         if (const auto uv = baked_uv.find(at); why.empty() && mat.texture_index >= 0 &&
             (uv == baked_uv.end() || uv->second.channel != base->second.channel || uv->second.u != base->second.u ||
              uv->second.v != base->second.v)) why = "mirror-repeats-otherwise";  // they share the vertices

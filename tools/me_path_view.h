@@ -441,7 +441,9 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             if (texture_seen && steps[0] > 0) texture_seen({i, h.draw, steps[0], steps[1], false});
             const int factor = reflection ? reflection->factor[size_t(d.material_index)] : -1;
             if (factor >= 0) {
-                const auto& m = scene.materials[size_t(factor)];
+                // Its own colour without light: the light of the surface comes once, below.
+                auto m = scene.materials[size_t(factor)];
+                m.flags = (m.flags & ~kMaterialVertexLight) | kMaterialAdditive;
                 float part[3], light[3];
                 shade(d, m, h.corner, p, x, y, w, depth, part, light, &alpha, &blend);
                 const auto& mirror = reflection->picture;

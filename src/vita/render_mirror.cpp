@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <utility>
+#include <vector>
 
 #include "vita/me_scene_material.h"
 #include "vita/render.h"
@@ -49,6 +51,7 @@ void Renderer::bind_mirrors() {
     m.pace = {};
     if (!m.picture.target) return;
     const auto& materials = tables_.materials();
+    std::vector<std::pair<size_t, size_t>> under;
     for (size_t i = 0; i < materials.size(); ++i) {
         if (materials[i].name.find("MIRROR=") == std::string::npos) continue;
         MeMaterialLook look;
@@ -56,15 +59,20 @@ void Renderer::bind_mirrors() {
         size_t base = 0;
         if (!look.parse(materials[i].name, &path, &base) || base >= i || materials[base].name != path) continue;
         if (look.mirror == "UNDER") {
-            tables_.show(base, i);
+            under.emplace_back(base, i);
             continue;
         }
+        // draw_mirror adds the picture to what covers. For a blended surface it would be drawn for nothing.
+        if (materials[base].flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate)) continue;
         const auto mirror = me::Mirror::read(look.mirror);
         if (!mirror) continue;
         m.of_material.resize(materials.size(), -1);
         m.of_material[base] = int16_t(m.known.size());
         m.known.push_back({*mirror, i});
     }
+    // Without its mirror a surface keeps the look that stands for one.
+    for (const auto& [base, look] : under)
+        if (base < m.of_material.size() && m.of_material[base] >= 0) tables_.show(base, look);
 }
 
 // The picture of this frame, before its scene. The PC draws none for a mirror that no surface in sight shows.
