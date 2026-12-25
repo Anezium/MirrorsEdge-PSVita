@@ -73,6 +73,7 @@ bool wide_window_slow = false;
 bool box_faces_old = false;
 bool ray_triangles = false;
 bool batch_groups_slow = false;
+bool component_index_slow = false;
 #else
 bool pose_slow = std::getenv("ME_POSE_SLOW") != nullptr;
 bool mover_tree_slow = std::getenv("ME_MOVER_TREE_SLOW") != nullptr;
@@ -83,6 +84,7 @@ bool wide_window_slow = std::getenv("ME_WIDE_WINDOW_SLOW") != nullptr;
 bool box_faces_old = std::getenv("ME_BOX_FACES_OLD") != nullptr;
 bool ray_triangles = std::getenv("ME_RAY_TRIANGLES") != nullptr;
 bool batch_groups_slow = std::getenv("ME_BATCH_GROUPS_SLOW") != nullptr;
+bool component_index_slow = std::getenv("ME_COMPONENT_INDEX_SLOW") != nullptr;
 #endif
 
 struct MeshData {
@@ -1425,6 +1427,7 @@ void CollisionGeometry::clear() {
     mover_batches_.clear();
     instanced_mover_mask_.clear();
     instanced_.reset();
+    component_places_.clear();
     mesh_parts_.clear();
     shared_meshes_.clear();
     hull_spaces_.reset();
@@ -2597,20 +2600,99 @@ size_t CollisionGeometry::count_touching(const Vec3& lo, const Vec3& hi, size_t 
     return count;
 }
 
+// The first placement that carries each component. Built when the groups have their objects.
+void CollisionGeometry::index_components() {
+    auto& all = component_places_;
+    all.clear();
+    if (!instanced_) return;
+    const auto& view = *instanced_;
+    for (uint32_t i = 0; i < view.instance_count; ++i)
+        for (const uint32_t id : view.instances[i].groups)
+            if (id != alc3::kNoGroup && level_groups_[id].component) all.push_back({level_groups_[id].component, i});
+    std::sort(all.begin(), all.end(), [](const ComponentPlace& a, const ComponentPlace& b) {
+        return a.component != b.component ? std::less<>()(a.component, b.component) : a.instance < b.instance;
+    });
+    all.erase(std::unique(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.component == b.component; }), all.end());
+    all.shrink_to_fit();
+#if ME_HOST_CHECKS
+    static const bool report = std::getenv("ME_COMPONENT_INDEX_CHECK") != nullptr;
+    if (!report) return;
+    const size_t compared = check_components();
+    if (!compared) std::abort();
+    std::fprintf(stderr, "component index: %zu components as the scan, %u placements, %zu entries\n", compared, view.instance_count, all.size());
+#endif
+}
+
+// Groups lost their component. The first placement of one that stays can only move forward.
+void CollisionGeometry::forget_components(const ObjectSet& removed) {
+    if (!instanced_) return;
+    size_t kept = 0;
+    for (auto place : component_places_) {
+        if (removed.count(place.component)) continue;  // no scan of the whole level for each one that left
+        place.instance = scan_component(place.component, place.instance);
+        if (place.instance != UINT32_MAX) component_places_[kept++] = place;
+    }
+    component_places_.resize(kept);
+}
+
+uint32_t CollisionGeometry::scan_component(const Object* component, uint32_t from) const {
+    for (uint32_t i = from; i < instanced_->instance_count; ++i)
+        for (const uint32_t id : instanced_->instances[i].groups)
+            if (id != alc3::kNoGroup && level_groups_[id].component == component) return i;
+    return UINT32_MAX;
+}
+
+uint32_t CollisionGeometry::component_instance(const Object* component) const {
+    if (component_index_slow) return scan_component(component);
+    const auto at = std::lower_bound(component_places_.begin(), component_places_.end(), component,
+                                     [](const ComponentPlace& a, const Object* b) { return std::less<>()(a.component, b); });
+    const uint32_t found = at != component_places_.end() && at->component == component ? at->instance : UINT32_MAX;
+#if ME_HOST_CHECKS
+    static const bool check = std::getenv("ME_COMPONENT_INDEX_CHECK") != nullptr;
+    if (check && found != scan_component(component)) {
+        std::fprintf(stderr, "component index: differs from the scan\n");
+        std::abort();
+    }
+#endif
+    return found;
+}
+
+std::vector<const Object*> CollisionGeometry::components() const {
+    std::vector<const Object*> all;
+    for (size_t i = 0; level_block_ && i < stats_.groups; ++i)
+        if (level_groups_[i].component) all.push_back(level_groups_[i].component);
+    return all;
+}
+
+size_t CollisionGeometry::check_components(const std::vector<const Object*>& also) const {
+    if (!instanced_) return 0;
+    auto asked = components();
+    // The address of this geometry is that of no object.
+    asked.push_back(reinterpret_cast<const Object*>(this));
+    asked.insert(asked.end(), also.begin(), also.end());
+    const bool slow = component_index_slow;
+    bool same = true;
+    for (const auto* component : asked) {
+        OctreeThing now{}, before{};
+        component_index_slow = false;
+        const bool found = octree_thing(component, &now);
+        component_index_slow = true;
+        const bool scanned = octree_thing(component, &before);
+        same &= found == scanned && std::memcmp(&now.lo, &before.lo, sizeof now.lo) == 0 && std::memcmp(&now.hi, &before.hi, sizeof now.hi) == 0 &&
+                now.order == before.order && now.moves == before.moves;
+    }
+    component_index_slow = slow;
+    return same ? asked.size() : 0;
+}
+
 bool CollisionGeometry::octree_thing(const Object* component, OctreeThing* out) const {
     if (!instanced_ || !component) return false;
-    const auto& view = *instanced_;
-    for (uint32_t i = 0; i < view.instance_count; ++i) {
-        const auto& in = view.instances[i];
-        for (const uint32_t id : in.groups) {
-            if (id == alc3::kNoGroup || level_groups_[id].component != component) continue;
-            const auto* mover = instanced_mover(i);
-            const alc3::Box box = mover ? live_instance(*mover).box : in.box;
-            *out = {sub(box.lo, {1, 1, 1}), add(box.hi, {1, 1, 1}), i < actor_order_.size() ? actor_order_[i] : i, mover != nullptr};
-            return true;
-        }
-    }
-    return false;
+    const uint32_t i = component_instance(component);
+    if (i == UINT32_MAX) return false;
+    const auto* mover = instanced_mover(i);
+    const alc3::Box box = mover ? live_instance(*mover).box : instanced_->instances[i].box;
+    *out = {sub(box.lo, {1, 1, 1}), add(box.hi, {1, 1, 1}), i < actor_order_.size() ? actor_order_[i] : i, mover != nullptr};
+    return true;
 }
 
 // ULevel::Actors: the level itself, how many, one reference each. It is the order in which the actors get their components.
@@ -5094,16 +5176,19 @@ bool CollisionGeometry::bind_moving_brushes(Linker& lk, std::vector<Object*> act
     // Rebind live flags and suppress their stale poses without rewriting images.
     Group* groups = level_block_ ? level_groups_ : groups_.data();
     const size_t count = level_block_ ? stats_.groups : groups_.size();
+    bool named = false;
     for (size_t i = 0; i < count; ++i) {
         auto& group = groups[i];
         if (group.source != uint8_t(CollisionSource::Brush)) continue;
         if (!group.component) {
             group.component = prop_object(group.actor, "BrushComponent");
+            named |= group.component != nullptr;
             bind_group_properties(group);
         }
         group.replaced_brush = std::any_of(moving_brushes_.begin(), moving_brushes_.end(),
             [&](const auto& brush) { return brush->actor == group.actor; });
     }
+    if (named && level_block_) index_components();
     return read;
 }
 
@@ -5413,13 +5498,16 @@ void CollisionGeometry::remove_objects(const ObjectSet& removed) {
     mover_rows_.erase(mover_rows_.begin() + ptrdiff_t(kept), mover_rows_.end());
     mover_batches_.resize(kept);
     if (level_block_) {
+        bool left = false;
         for (size_t i = 0; i < stats_.groups; ++i) {
             Group& group = level_groups_[i];
             if (removed.count(group.actor) || removed.count(group.component)) {
+                left |= group.component != nullptr;
                 group = Group{};
                 group.blocks = 0;
             }
         }
+        if (left) forget_components(removed);
         return;
     }
     std::vector<uint32_t> group_map(groups_.size(), UINT32_MAX);
