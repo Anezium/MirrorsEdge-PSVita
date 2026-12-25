@@ -104,6 +104,7 @@ set(AMR_CORE_SOURCES
   src/core/collision_solids.cpp
   src/core/collision_cook.cpp
   src/core/lz_block.cpp
+  src/core/vfs.cpp
   src/core/cache_hash.cpp
   src/core/file_version.cpp
   src/core/actor_collision.cpp
@@ -242,6 +243,8 @@ endif()
 target_include_directories(amr_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 # Faults that tests put back (src/core/test_switch.h). On the console only a trial program may have them.
 if(AMR_VITA)
+  # Newlib exposes funopen for BSD-visible builds only.
+  set_source_files_properties(src/core/vfs.cpp PROPERTIES COMPILE_DEFINITIONS _DEFAULT_SOURCE)
   option(AMR_TEST_SWITCHES "Compile the faults that tests put back" OFF)
 else()
   option(AMR_TEST_SWITCHES "Compile the faults that tests put back" ON)
@@ -628,6 +631,7 @@ else()
   target_link_libraries(ui_data_tests PRIVATE amr_core)
   add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_name_block.cpp tests/unit/test_bsp_check.cpp tests/unit/test_hull_check.cpp tests/unit/test_cylinder_check.cpp tests/unit/test_find_spot.cpp tests/unit/test_particle_read.cpp tests/unit/test_octree_order.cpp tests/unit/test_lock_retry.cpp tests/unit/test_package.cpp
     tests/unit/test_upk_stripper.cpp
+    tests/unit/test_mepak_vfs.cpp
     tests/unit/test_props.cpp tests/unit/test_vm.cpp tests/unit/test_natives_core.cpp
     tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_ui_data.cpp tests/unit/test_me_language.cpp
     tests/unit/test_ui_draw_batches.cpp tests/unit/test_save_sign.cpp tests/unit/test_game.cpp
@@ -1160,6 +1164,11 @@ else()
   find_path(AMR_LZ4_INCLUDE lz4hc.h HINTS /opt/homebrew/include REQUIRED)
   find_library(AMR_LZ4_LIBRARY lz4 HINTS /opt/homebrew/lib REQUIRED)
   target_include_directories(amr_core PRIVATE ${AMR_LZ4_INCLUDE})
+  add_executable(me_pack_container tools/me_pack_container.cpp)
+  target_include_directories(me_pack_container PRIVATE ${AMR_LZ4_INCLUDE})
+  target_link_libraries(me_pack_container PRIVATE amr_core ${AMR_LZ4_LIBRARY})
+  add_dependencies(amr_unit_tests me_pack_container)
+  set_source_files_properties(tests/unit/test_mepak_vfs.cpp PROPERTIES COMPILE_DEFINITIONS "ME_PACK_TOOL=\"$<TARGET_FILE:me_pack_container>\"")
   target_link_libraries(amr_core PUBLIC ${AMR_LZ4_LIBRARY})
   find_path(AMR_ZSTD_INCLUDE zstd.h HINTS /opt/homebrew/include REQUIRED)
   find_library(AMR_ZSTD_LIBRARY zstd HINTS /opt/homebrew/lib REQUIRED)

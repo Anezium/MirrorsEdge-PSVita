@@ -4,6 +4,7 @@
 #include <string>
 
 #include "core/level_collision.h"
+#include "core/vfs.h"
 #include "core/me_campaign.h"
 #include "vita/level_pack.h"
 
@@ -13,8 +14,7 @@ namespace amr {
 // of its own, so the card can hold one of another build, or half of one.
 inline std::string chapter_build_problem(const campaign::ChapterSpec& chapter, const std::string& folder) {
     const auto is_file = [](const std::string& path) {
-        FILE* f = std::fopen(path.c_str(), "rb");
-        return f && !std::fclose(f);
+        return vfs::exists(path);
     };
     // The installer takes the receipt away first and writes it last. A card that it never wrote has neither file.
     if (is_file(folder + ".manifest") && !is_file(folder + ".receipt")) return "its install was cut";

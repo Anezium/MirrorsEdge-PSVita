@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "vita/scene_texture_stream.h"
 #include "core/native_thread.h"
 #include "core/thread_layout.h"
@@ -54,12 +55,11 @@ int SceneTextureStream::entry(unsigned, void* arg) {
 }
 
 void SceneTextureStream::read_next() {
-    const auto fd = sceIoOpen(path_.c_str(), SCE_O_RDONLY, 0);
-    if (fd < 0) return;
-    if (sceIoLseek(fd, offset_, SCE_SEEK_SET) == SceOff(offset_)) {
+    auto file = vfs::File::open(path_);
+    if (file && file->seek(offset_)) {
         while (!cancel_.load() && filled_ < stored_) {
             const size_t n = std::min<size_t>(64 * 1024, stored_ - filled_);
-            const auto got = sceIoRead(fd, static_cast<uint8_t*>(data_) + filled_, n);
+            const auto got = file->read(static_cast<uint8_t*>(data_) + filled_, n);
             if (got <= 0 || size_t(got) > n) break;
             filled_ += size_t(got);
             // Give streamed music and collision reads priority on the card.
@@ -67,7 +67,6 @@ void SceneTextureStream::read_next() {
                 sceKernelDelayThread(10000);
         }
     }
-    sceIoClose(fd);
 }
 
 size_t SceneTextureStream::stop() {

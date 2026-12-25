@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "vita/me_mark_draw.h"
 
 #include <algorithm>
@@ -46,7 +47,7 @@ MarkShine shine_of(const DecalMark& mark, size_t first, float power) {
 bool MeMarkDraw::load(World& w, const std::string& dir, std::string& error) {
     auto* marks = w.decal_marks();
     if (!marks || no_bullet_marks) return error = "marks are off", false;
-    std::ifstream in(dir + "/marks.tsv");
+    auto in = amr::vfs::input(dir + "/marks.tsv");
     if (!in) return error = "no marks.tsv", false;
     std::string line, path;
     int cells = 0;

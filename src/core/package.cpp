@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "arrival_timing.h"
 #include "package.h"
 #include "activation_timing.h"
@@ -99,7 +100,7 @@ std::unique_ptr<PackageFile> PackageFile::open(const std::string& path, std::str
     std::string* err = error ? error : &dummy;
     FileVersion version{};
     if (!file_version(path, version)) version = {};
-    std::FILE* f = std::fopen(path.c_str(), "rb");
+    std::FILE* f = amr::vfs::open_stdio(path.c_str());
     if (!f) {
         *err = "cannot open " + path;
         return nullptr;

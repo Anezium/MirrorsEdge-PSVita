@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "core/anim_sampling.h"
 #include "vita/alice_file.h"
 #include "vita/skin_neon.h"
@@ -32,7 +33,7 @@ int16_t rdi16(const uint8_t* p) { return int16_t(rd16(p)); }
 int32_t rdi32(const uint8_t* p) { return int32_t(rd32(p)); }
 
 bool read_all(const std::string& path, std::vector<uint8_t>* out, std::string* error) {
-    std::FILE* f = std::fopen(path.c_str(), "rb");
+    std::FILE* f = amr::vfs::open_stdio(path.c_str());
     if (!f) {
         if (error) *error = "cannot open " + path;
         return false;

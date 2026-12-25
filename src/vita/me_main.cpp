@@ -1,4 +1,6 @@
+#include "core/vfs.h"
 #include <algorithm>
+#include <optional>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -243,7 +245,7 @@ void render_log(const char* line) {
 }
 
 bool read_views(FILE* file, amr::vita::SceneAppOptions& options) {
-    FILE* views = std::fopen((options.scene_path + ".views").c_str(), "r");
+    FILE* views = amr::vfs::open_stdio(options.scene_path + ".views");
     if (!views) {
         report(file, "missing SP00 qualification views");
         return false;
@@ -263,6 +265,18 @@ bool read_views(FILE* file, amr::vita::SceneAppOptions& options) {
     return valid;
 }
 
+// Keep the chapter mounted during validation and during play. Readers
+// already handed to workers keep the archive alive until they close.
+struct ChapterMount {
+    std::string path;
+    explicit ChapterMount(const std::string& folder) : path(folder+".mepak") {
+        if (!amr::vfs::exists(AMR_VITA_DATA_ROOT "/loose_files.flag") &&
+            amr::vfs::exists(path) && !amr::vfs::mount_pack(path,folder))
+            throw std::runtime_error("invalid " + path);
+    }
+    ~ChapterMount() { amr::vfs::unmount_pack(path); }
+};
+
 // The story chapters on the card, in story order. The prologue has its own folder names.
 std::vector<amr::MeChapter> installed_chapters() {
     std::vector<amr::MeChapter> out;
@@ -272,8 +286,9 @@ std::vector<amr::MeChapter> installed_chapters() {
         if (!spec) continue;
         const auto stage = chapter == amr::MeChapter::SP01 ? std::string("/sp01_z0/scene/")
                          : "/" + amr::NameTable::lower(spec->id) + "/E0/scene/";
-        SceIoStat st{};
-        if (sceIoGetstat((root + stage + spec->persistent + ".vsc").c_str(), &st) == 0) out.push_back(chapter);
+        if (amr::vfs::exists(root + stage + spec->persistent + ".vsc") ||
+            (!amr::vfs::exists(std::string(root) + "/loose_files.flag") &&
+             amr::vfs::exists(std::string(root) + "/" + amr::NameTable::lower(spec->id) + ".mepak"))) out.push_back(chapter);
     }
     return out;
 }
@@ -291,6 +306,7 @@ std::vector<std::string> read_chapters(FILE* file, std::vector<amr::MeChapter>& 
         const auto* spec = amr::campaign::chapter_for_id(id);
         std::string why;
         try {
+            ChapterMount mounted(folder);
             if (amr::read_chapter_table(folder + "/chapter.tsv", id))
                 report(file, "chapter table: " + id + " level sets=" + std::to_string(spec->provider_count()));
             if (chapter == amr::MeChapter::SP01) return false;
@@ -740,12 +756,12 @@ struct GeometryRead {
             }
         }
         if (!worker && !error.empty()) return;
-        SceIoStat vsc{}, vsl{};
+        uint64_t vsc{}, vsl{};
         SceKernelFreeMemorySizeInfo mem{};
         mem.size = sizeof mem;
         if (sceKernelGetFreeMemorySize(&mem) < 0 ||
-            sceIoGetstat(path.c_str(), &vsc) < 0 ||
-            sceIoGetstat((path + ".vsl").c_str(), &vsl) < 0) return;
+            !amr::vfs::stat_size(path,&vsc) ||
+            !amr::vfs::stat_size(path + ".vsl",&vsl)) return;
         const auto used = size_t(mallinfo().uordblks);
         spare = used < _newlib_heap_size_user ? _newlib_heap_size_user - used : 0;
         using amr::vita::ScenePrefetch;
@@ -754,12 +770,12 @@ struct GeometryRead {
         const auto fallback = startup || after_teardown ? amr::vita::SceneFallback::Block
                                                         : amr::vita::SceneFallback::None;
         const bool whole = startup
-            ? ScenePrefetch::fits_startup(spare, mem.size_user, vsc.st_size, vsl.st_size)
-            : ScenePrefetch::fits_live(spare, mem.size_user, vsc.st_size, vsl.st_size);
+            ? ScenePrefetch::fits_startup(spare, mem.size_user, vsc, vsl)
+            : ScenePrefetch::fits_live(spare, mem.size_user, vsc, vsl);
         const bool fits = resume_lods
-            ? ScenePrefetch::fits_stage(spare, mem.size_user, vsl.st_size, true)
+            ? ScenePrefetch::fits_stage(spare, mem.size_user, vsl, true)
             : whole || (!startup && !after_teardown &&
-                        ScenePrefetch::fits_stage(spare, mem.size_user, vsc.st_size, false));
+                        ScenePrefetch::fits_stage(spare, mem.size_user, vsc, false));
         std::fprintf(file, "geometry_prefetch path=%s start=%d lod_only=%d heap_spare=%u user_free=%u\n",
                      path.c_str(), int(fits), int(resume_lods), unsigned(spare), unsigned(mem.size_user));
         if (!fits) return;
@@ -895,7 +911,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     // Any chapter with a pack beside its zones keeps its picture from one zone to the next. Without: one scene per zone.
     const std::string pack = session.stage() + "/levels.vlp";
     bool streamed = false;
-    if (sceIoGetstat(pack.c_str(), &marker) == 0 &&
+    if (amr::vfs::exists(pack) &&
         sceIoGetstat(AMR_VITA_DATA_ROOT "/zones.flag", &marker) < 0) {
         std::string reason;
         streamed = amr::vita::levels::use_level_pack(pack, session.stage(), spec.persistent,
@@ -1184,7 +1200,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
                  " misses=" + blobs.misses);
     report(file, "SP00 loaded");
     SceIoStat st{};
-    if (!live && sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/SP00.vsc", &st) != 0) return true;
+    if (!live && !amr::vfs::exists(AMR_VITA_DATA_ROOT "/sp00/SP00.vsc")) return true;
 
     amr::MePost post;
     std::string why;
@@ -1329,6 +1345,8 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
 
 int main() {
     sceIoMkdir(root, 0777);
+    const auto base = std::string(root) + "/base.mepak";
+    if (amr::vfs::exists(base) && !amr::vfs::mount_pack(base,root)) return 1;
     SceIoStat log_stat{};
     log_inline = sceIoGetstat(AMR_VITA_DATA_ROOT "/log_inline.flag", &log_stat) == 0;
     constexpr const char* log_path = AMR_VITA_DATA_ROOT "/boot.log";
@@ -1930,8 +1948,7 @@ int main() {
             const auto name = !order.loading_film.empty() ? order.loading_film
                               : known ? show.films.loading_film(loading_map, dice) : std::string("LoadingSimple");
             const auto path = std::string(film_folder) + "/" + amr::NameTable::lower(name) + ".film";
-            SceIoStat there;
-            return sceIoGetstat(path.c_str(), &there) < 0 ? std::string() : path;
+            return amr::vfs::exists(path) ? path : std::string();
         };
     amr::me_loading_clock = [] { return uint32_t(sceKernelGetProcessTimeLow()); };
     loading.words = [&] {
@@ -2002,6 +2019,9 @@ int main() {
                 }
                 continue;
             }
+            std::optional<ChapterMount> mounted;
+            if (target == Target::Story)
+                mounted.emplace(std::string(root) + "/" + amr::NameTable::lower(amr::me_chapter_id(chapter)));
             // Without any voices a chapter cannot start: the player reads why, and is back at the main menu.
             if (target != Target::SP00Qual && !replay && !route_boot) {
                 const char* id = target == Target::Story ? amr::me_chapter_id(chapter) : "SP00";

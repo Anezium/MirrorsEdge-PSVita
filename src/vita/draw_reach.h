@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 // How far each piece of scenery is drawn. The PC (InitViews, 0x00CE3070) leaves an object out when the distance from
 // the eye to the centre of its bounds, times the field of view over the usual one, is above its CachedCullDistance.
 // Its decals go with it: the decal draws (0x00DB4A70, 0x00DB6D80) run for a drawn object only.
@@ -66,7 +67,7 @@ public:
 
     bool read(const std::string& path) {
         levels.clear();
-        File f(std::fopen(path.c_str(), "rb"));
+        File f(amr::vfs::open_stdio(path.c_str()));
         char magic[4];
         uint32_t counts[2];
         if (!f || !get(f, magic, 4) || std::memcmp(magic, "VDR1", 4) || !get(f, counts, sizeof counts) ||

@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "me_world.h"
 
 #include <algorithm>
@@ -515,7 +516,7 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
         const auto& src = package->source_path();
         const auto slash = src.find_last_of("/\\");
         if (slash == std::string::npos) continue;
-        std::ifstream stamp(src.substr(0, slash) + "/me-boot.id");
+        auto stamp = amr::vfs::input(src.substr(0, slash) + "/me-boot.id");
         std::string pack_id;
         if (std::getline(stamp, pack_id)) {
             while (!pack_id.empty() && (pack_id.back() == '\r' || pack_id.back() == '\n'))

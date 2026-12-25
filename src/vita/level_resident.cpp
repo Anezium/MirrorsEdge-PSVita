@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "vita/level_resident.h"
 #include "vita/me_scene_material.h"
 #include "vita/beam_sides.h"
@@ -319,7 +320,7 @@ bool Resident::open(const std::string& path, size_t video_limit, bool phy_lights
 bool Resident::load(Chunk& chunk) {
     const auto& l = dir_.levels[chunk.level];
     auto close = [](FILE* f) { std::fclose(f); };
-    std::unique_ptr<FILE, decltype(close)> file(std::fopen(path_.c_str(), "rb"), close);
+    std::unique_ptr<FILE, decltype(close)> file(amr::vfs::open_stdio(path_.c_str()), close);
     if (!file) return false;
     std::setvbuf(file.get(), nullptr, _IONBF, 0);
     auto read = [&](Span s, uint8_t* p) {

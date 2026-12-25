@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "vita/me_crowd_draw.h"
 
 #include <algorithm>
@@ -26,7 +27,7 @@ bool same_skeleton(const AliceMesh& cooked, const SkelMesh& live) {
 }  // namespace
 
 bool MeCrowdDraw::load(const std::string& dir, std::string& error) {
-    std::ifstream in(dir + "/crowd.list");
+    auto in = amr::vfs::input(dir + "/crowd.list");
     if (!in) return error = "no crowd.list", false;
     std::string line;
     size_t largest = 0;

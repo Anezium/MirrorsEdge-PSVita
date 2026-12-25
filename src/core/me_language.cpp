@@ -1,6 +1,5 @@
+#include "core/vfs.h"
 #include "core/me_language.h"
-
-#include <sys/stat.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -10,9 +9,9 @@ namespace {
 constexpr const char* kCodes[kMeLanguages] = {"FRA", "INT", "DEU", "ESN", "ITA", "POL", "RUS", "CZE", "HUN", "POR"};
 constexpr uint8_t kText = 4, kBlock = 6;  // the types of a setting that have a size and bytes
 
-bool there(const std::string& path) {
-    struct stat info {};
-    return stat(path.c_str(), &info) == 0;
+bool folder_present(const std::string& path) {
+    std::vector<std::string> files;
+    return vfs::list_dir(path,&files);
 }
 
 struct Record {
@@ -75,7 +74,7 @@ static bool own_letters(MeHudLanguage language) {
 
 std::vector<MeHudLanguage> me_languages_on_card(const std::string& root) {
     std::string list;
-    if (auto* file = std::fopen((root + "/" + kMeLanguagesFile).c_str(), "rb")) {
+    if (auto* file = amr::vfs::open_stdio((root + "/" + kMeLanguagesFile).c_str())) {
         char bytes[256];
         list.assign(bytes, std::fread(bytes, 1, sizeof bytes, file));
         std::fclose(file);
@@ -90,8 +89,8 @@ std::vector<MeHudLanguage> me_languages_on_card(const std::string& root) {
         MeHudLanguage language;
         if (me_language_for_code(list.substr(from, at - from), language) &&
             std::find(out.begin(), out.end(), language) == out.end() &&
-            there(root + "/game/TdGame/Localization/" + me_language_code(language)) &&
-            (!own_letters(language) || there(root + "/menus/" + me_language_code(language) + "/UI_Fonts_Final.upk")))
+            folder_present(root + "/game/TdGame/Localization/" + me_language_code(language)) &&
+            (!own_letters(language) || vfs::exists(root + "/menus/" + me_language_code(language) + "/UI_Fonts_Final.upk")))
             out.push_back(language);
     }
     if (out.empty()) out.push_back(MeHudLanguage::INT);
@@ -120,10 +119,10 @@ std::string me_captions_path(const std::string& voices, const std::string& code)
 
 std::string me_voice_dir(const std::string& dir, MeHudLanguage language, const char* file) {
     const auto of = [&](MeHudLanguage l) { return dir + "/" + me_language_code(l); };
-    if (there(of(language) + "/" + file)) return of(language);
-    if (there(of(MeHudLanguage::INT) + "/" + file)) return of(MeHudLanguage::INT);
+    if (vfs::exists(of(language) + "/" + file)) return of(language);
+    if (vfs::exists(of(MeHudLanguage::INT) + "/" + file)) return of(MeHudLanguage::INT);
     for (int i = 0; i < kMeLanguages; ++i)
-        if (there(of(MeHudLanguage(i)) + "/" + file)) return of(MeHudLanguage(i));
+        if (vfs::exists(of(MeHudLanguage(i)) + "/" + file)) return of(MeHudLanguage(i));
     return {};
 }
 
@@ -134,7 +133,7 @@ std::string me_missing_voices(const std::string& root, const std::string& chapte
     if (chapter == "SP00") parts = {root};
     if (chapter == "SP01a") {  // the only one with voices beside each of its two parts
         parts = {root + "/sp01_z0"};
-        if (there(root + "/sp01_z2")) parts.push_back(root + "/sp01_z2");
+        if (folder_present(root + "/sp01_z2")) parts.push_back(root + "/sp01_z2");
     }
     const bool speaks = language != MeHudLanguage::CZE && language != MeHudLanguage::HUN && language != MeHudLanguage::POR;
     for (const auto& part : parts)

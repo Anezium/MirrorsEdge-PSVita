@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "audio_prefetch.h"
 #include "audio_data.h"
 
@@ -66,7 +67,7 @@ struct AudioPrefetch::Impl {
     // Parse the small, pack-bound plan before creating any worker. No paths
     // are taken from the audio graph or resolved by the worker.
     bool plan(const std::string& dir) {
-        File file(std::fopen((dir + "/w1-prefetch.txt").c_str(), "rb"), std::fclose);
+        File file(amr::vfs::open_stdio((dir + "/w1-prefetch.txt").c_str()), std::fclose);
         if (!file) return false;
         std::string text(kMaxPlan + 1, '\0');
         const size_t n = std::fread(text.data(), 1, text.size(), file.get());
@@ -108,7 +109,7 @@ struct AudioPrefetch::Impl {
     }
 
     static bool read(Entry& entry) {
-        File file(std::fopen(entry.path.c_str(), "rb"), std::fclose);
+        File file(amr::vfs::open_stdio(entry.path.c_str()), std::fclose);
         if (!file) return false;
         Sha256 hash;
         entry.data.resize(entry.size);

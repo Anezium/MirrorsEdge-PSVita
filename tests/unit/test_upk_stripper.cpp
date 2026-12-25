@@ -8,6 +8,8 @@ namespace fs = std::filesystem;
 using namespace amr;
 using namespace amr::strip;
 
+static void compare_retail_exports(const char* from, const char* to);
+
 TEST(upk_stripper_pc536_mixed_exports) {
     // One import and one export for each type. Four bytes of depends
     // per export, then NetIndex, None and 88 bytes of native data.
@@ -64,12 +66,15 @@ TEST(upk_stripper_pc536_mixed_exports) {
     CHECK_EQ(p->exports().back().serial_size,44);
     for (int i = 2; i < n-1; ++i) CHECK_EQ(p->exports()[i].serial_size,100);
     CHECK_EQ(compact(*pkg,true).size(),p->file_size()+32);
-}
 
-TEST(upk_stripper_retail_exports) {
+    // Also check every export when qualifying a real post-cook stage.
     const char* from = std::getenv("ME_STRIP_SOURCE");
     const char* to = std::getenv("ME_STRIP_STAGE");
-    if (!from || !to) return amrtest::skip("set ME_STRIP_SOURCE and ME_STRIP_STAGE");
+    CHECK(bool(from) == bool(to));
+    if (from && to) compare_retail_exports(from,to);
+}
+
+static void compare_retail_exports(const char* from, const char* to) {
     size_t files = 0;
     for (const auto& file : fs::recursive_directory_iterator(from)) {
         if (file.path().extension() != ".upk") continue;

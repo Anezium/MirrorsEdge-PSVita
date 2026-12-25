@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "vita/render.h"
 #ifdef ME_AUTO_PLAYER
 #include "automation/present.h"
@@ -687,7 +688,7 @@ bool Renderer::load_program(const char* name, const std::string& shader_dir, boo
     std::FILE* f = nullptr;
     std::string path;
     for (const std::string& p : paths) {
-        f = std::fopen(p.c_str(), "rb");
+        f = amr::vfs::open_stdio(p.c_str());
         if (f) {
             path = p;
             break;
@@ -1333,7 +1334,10 @@ public:
                       const std::string& path, const std::string& dir) const {
         const bool shared = path != dir + "/textures.vtp";
         const auto& time = shared ? generation_time_ : pack_time_;
-        return time.year && stamp(time) >= stamp(latest_) && pack.matches_sources(names, sizes_) &&
+        FileVersion version{};
+        const bool current = time.year ? stamp(time) >= stamp(latest_) :
+            !latest_.year && vfs::packed_version(path,version);
+        return current && pack.matches_sources(names, sizes_) &&
                (!shared || pack.current_generation(path, dir));
     }
 #endif
@@ -1343,9 +1347,8 @@ public:
         if (!whole_chains || names.empty()) return;
         for (const auto& name : names) sizes_.emplace(name + suffix, 0);
         const auto fd = sceIoDopen(dir.c_str());
-        if (fd < 0) return;
         SceIoDirent entry{};
-        while (sceIoDread(fd, &entry) > 0) {
+        while (fd >= 0 && sceIoDread(fd, &entry) > 0) {
             auto it = sizes_.find(entry.d_name);
             const auto bytes = entry.d_stat.st_size;
             if (it != sizes_.end() && bytes > 48 && bytes <= 16 * 1024 * 1024) {
@@ -1357,7 +1360,12 @@ public:
                 generation_time_ = entry.d_stat.st_mtime;
             }
         }
-        sceIoDclose(fd);
+        if (fd >= 0) sceIoDclose(fd);
+        for (auto& pair : sizes_) if (!pair.second) {
+            FileVersion v{};
+            if (vfs::packed_version(dir+"/"+pair.first,v) && v[0] > 48 && v[0] <= 16*1024*1024)
+                pair.second = size_t(v[0]);
+        }
         buffer_.resize(64 * 1024);
 #else
         (void)dir; (void)names; (void)suffix; (void)whole_chains;
@@ -1379,7 +1387,7 @@ public:
               std::string* error) {
         if (!h.levels.empty()) return read_vita_texture(path, data, error);
         if (!h.file_bytes) return false;
-        struct File { FILE* f; ~File() { if (f) std::fclose(f); } } file{std::fopen(path.c_str(), "rb")};
+        struct File { FILE* f; ~File() { if (f) std::fclose(f); } } file{amr::vfs::open_stdio(path.c_str())};
         if (!file.f) { *error = "cannot open " + path; return false; }
         std::setvbuf(file.f, buffer_.data(), _IOFBF, buffer_.size());
         *error = "invalid or truncated VTX1";
@@ -2037,7 +2045,7 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
         return false;
     }
     log_ = log;
-    if (std::FILE* marker = std::fopen(AMR_VITA_DATA_ROOT "/render-audit", "rb")) {
+    if (std::FILE* marker = amr::vfs::open_stdio(AMR_VITA_DATA_ROOT "/render-audit")) {
         audit_enabled_ = true;
         std::fclose(marker);
     }
@@ -2503,7 +2511,7 @@ bool Renderer::create_me_ui_programs() {
     const auto blend = alpha_blend_info();
     const auto there = [](const char* name) {
         for (const char* folder : {"app0:shaders/", AMR_VITA_DATA_ROOT "/shaders/"})
-            if (std::FILE* f = std::fopen((std::string(folder) + name + ".gxp").c_str(), "rb")) return std::fclose(f), true;
+            if (std::FILE* f = amr::vfs::open_stdio((std::string(folder) + name + ".gxp").c_str())) return std::fclose(f), true;
         return false;
     };
     if (!ui.column_fs && there("ui_column_f") && load_program("ui_column_f", "app0:shaders", false, &ui.column, log_)) {

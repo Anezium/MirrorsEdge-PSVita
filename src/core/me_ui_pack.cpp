@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "me_ui_pack.h"
 
 #include <algorithm>
@@ -57,15 +58,10 @@ struct Reader {
 };
 
 bool read_file(const std::string& path, std::vector<uint8_t>* out) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return false;
-    in.seekg(0, std::ios::end);
-    const auto size = in.tellg();
-    if (size < 0) return false;
-    in.seekg(0, std::ios::beg);
-    out->resize(size_t(size));
-    if (!out->empty()) in.read(reinterpret_cast<char*>(out->data()), std::streamsize(out->size()));
-    return in.good() || (in.eof() && out->size() == size_t(size));
+    auto f = vfs::File::open(path);
+    if (!f || f->size() > INT32_MAX) return false;
+    out->resize(size_t(f->size()));
+    return f->read_at(0,out->data(),out->size());
 }
 
 bool write_file(const std::string& path, const std::vector<uint8_t>& bytes) {

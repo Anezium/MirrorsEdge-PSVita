@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #pragma once
 
 #include <cerrno>
@@ -14,10 +15,8 @@ namespace amr {
 // (docs/engine/format-live-level-sets.md). Returns false when there is no file, and then nothing changes. Throws when the
 // file cannot be used: a chapter with such a file is not complete without it.
 inline bool read_chapter_table(const std::string& path, const std::string& id) {
-    if (auto* probe = std::fopen(path.c_str(), "rb")) std::fclose(probe);
-    else if (errno == ENOENT) return false;
-    else throw std::runtime_error(std::string("cannot open it: ") + std::strerror(errno));
-    std::ifstream table(path, std::ios::binary);
+    if (!vfs::exists(path)) return false;
+    auto table = amr::vfs::input(path, std::ios::binary);
     if (!table) throw std::runtime_error("cannot open it");
     const auto has_sets = [&] {
         const auto* spec = campaign::chapter_for_id(id);

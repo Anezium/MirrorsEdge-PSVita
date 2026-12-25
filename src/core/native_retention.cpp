@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "native_retention.h"
 
 #include <cerrno>
@@ -44,7 +45,7 @@ bool package_name(const std::string& name) {
 // is absent or malformed, which means no cooked cache can be identified (the
 // loader and the collision builder then take their fallback paths).
 std::string read_pack_stamp(const std::string& path) {
-    std::FILE* f = std::fopen(path.c_str(), "rb");
+    std::FILE* f = amr::vfs::open_stdio(path.c_str());
     if (!f) return std::string();
     char buf[66];
     const size_t got = std::fread(buf, 1, sizeof buf, f);
@@ -64,7 +65,7 @@ NativeRetention::Open NativeRetention::open(const std::string& path,
     };
     error.clear();
     *this = {};
-    std::unique_ptr<std::FILE, decltype(&std::fclose)> f(std::fopen(path.c_str(), "rb"), std::fclose);
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> f(amr::vfs::open_stdio(path.c_str()), std::fclose);
     if (!f) return errno == ENOENT ? Open::Missing : fail("cannot open");
     if (std::fseek(f.get(), 0, SEEK_END)) return fail("cannot seek");
     const auto length = std::ftell(f.get());

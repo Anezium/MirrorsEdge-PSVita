@@ -746,6 +746,10 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             throw std::runtime_error("tick stopped: " + why);
         }
     }
+    if (std::getenv("ME_ROUTE_STATE_HASH")) {
+        WorldStateHash final;
+        std::fprintf(stderr,"final world %016llx\n",static_cast<unsigned long long>(final.world(w)));
+    }
     if (hulls) {
         const auto& n = hulls->count();
         std::fprintf(stderr,"hulls: %ld sweeps of pawns, %ld began inside with a way out, %ld held, %ld sank\n",
@@ -827,6 +831,11 @@ int main(int argc, char** argv) try {
     }
     if (argc != 5 && argc != 6 && !(argc == 8 && std::string(argv[5]) == "--continue"))
         throw std::runtime_error("usage: me_auto_player [--chapters TABLE] [--chapter ID] DATA STAGE ROUTE TABLE [FROM | --continue AT EARLIER]");
+    for (const std::string dir : {std::string(argv[1]),std::string(argv[2])}) {
+        const auto pack = dir == argv[1] ? dir+"/base.mepak" : dir+".mepak";
+        if (!vfs::exists(std::string(argv[1])+"/loose_files.flag") && vfs::exists(pack) &&
+            !vfs::mount_pack(pack,dir)) throw std::runtime_error("invalid " + pack);
+    }
     std::ifstream file(argv[3]);
     route::Window window;
     const auto steps = route::read(file, &window);

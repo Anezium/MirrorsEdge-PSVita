@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "file_version.h"
 
 namespace amr {
@@ -13,7 +14,7 @@ bool version_of(const FileStat& s, FileVersion& v) {
 }
 bool file_version(const std::string& path, FileVersion& v) {
     FileStat s{};
-    return sceIoGetstat(path.c_str(), &s) >= 0 && version_of(s, v);
+    return (sceIoGetstat(path.c_str(), &s) >= 0 && version_of(s, v)) || vfs::packed_version(path,v);
 }
 #else
 bool version_of(const FileStat& s, FileVersion& v) {
@@ -29,7 +30,7 @@ bool version_of(const FileStat& s, FileVersion& v) {
 }
 bool file_version(const std::string& path, FileVersion& v) {
     FileStat s{};
-    return !stat(path.c_str(), &s) && version_of(s, v);
+    return (!stat(path.c_str(), &s) && version_of(s, v)) || vfs::packed_version(path,v);
 }
 #endif
 

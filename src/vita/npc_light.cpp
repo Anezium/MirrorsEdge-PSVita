@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "vita/npc_light.h"
 
 #include <algorithm>
@@ -210,7 +211,7 @@ bool LightProbeGrid::save(const std::string& path, std::string* error) const {
 }
 
 bool LightProbeGrid::load(const std::string& path, std::string* error) {
-    std::FILE* f = std::fopen(path.c_str(), "rb");
+    std::FILE* f = amr::vfs::open_stdio(path.c_str());
     if (!f) {
         if (error) *error = "cannot read " + path;
         return false;

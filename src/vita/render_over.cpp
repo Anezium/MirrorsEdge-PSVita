@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 // What a long fall and the scope of a rifle do to the finished picture (screen_effects.flag): one more draw, blended with
 // the pixel that is there. So they go over every last pass alike, and cost nothing while they do not show.
 #ifdef ME_VITA
@@ -17,7 +18,7 @@ namespace amr { namespace vita {
 namespace {
 std::vector<uint8_t> small_file(const char* path, size_t most) {
     std::vector<uint8_t> data;
-    if (std::FILE* file = std::fopen(path, "rb")) {
+    if (std::FILE* file = amr::vfs::open_stdio(path)) {
         data.resize(most + 1);
         data.resize(std::fread(data.data(), 1, data.size(), file));
         std::fclose(file);

@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "core/native_thread.h"
 #include "engine_clock.h"
 #include "core/thread_layout.h"
@@ -39,21 +40,13 @@ bool safe(const std::string& s) {
            s.find("..") == std::string::npos && s.find(' ')==std::string::npos;
 }
 bool file_size(const std::string& p,uint64_t n) {
-    struct stat st{};return !stat(p.c_str(),&st) && S_ISREG(st.st_mode) && uint64_t(st.st_size)==n;
+    uint64_t size;
+    return vfs::stat_size(p,&size) && size == n;
 }
-// ALC payloads are sequential and already have a final allocation. On
-// Vita read directly into it, rather than via the libc stdio buffer.
 class CollisionFile {
 public:
-#ifdef __vita__
-    explicit CollisionFile(const char* path) : fd_(path ? sceIoOpen(path, SCE_O_RDONLY, 0) : -1) {}
-    ~CollisionFile() { if (fd_ >= 0) sceIoClose(fd_); }
-    explicit operator bool() const { return fd_ >= 0; }
-#else
-    explicit CollisionFile(const char* path) : file_(path ? std::fopen(path, "rb") : nullptr) {}
-    ~CollisionFile() { if (file_) std::fclose(file_); }
-    explicit operator bool() const { return file_ != nullptr; }
-#endif
+    explicit CollisionFile(const char* path) : file_(path ? vfs::File::open(path) : nullptr) {}
+    explicit operator bool() const { return bool(file_); }
     CollisionFile(const CollisionFile&) = delete;
     CollisionFile& operator=(const CollisionFile&) = delete;
     bool exact(uint8_t* dst, size_t count) {
@@ -73,22 +66,14 @@ public:
 private:
     int64_t read(uint8_t* dst, size_t count) {
         const auto start = clock_us();
-#ifdef __vita__
-        const auto got = int64_t(sceIoRead(fd_, dst, count));
-#else
-        const auto n = std::fread(dst, 1, count, file_);
-        const auto got = std::ferror(file_) ? -1 : int64_t(n);
-#endif
+        const auto n = file_->read(dst,count);
+        const auto got = !n && file_->tell() < file_->size() ? -1 : int64_t(n);
         read_us += clock_us() - start;
         ++calls;
         if (got > 0) bytes += uint64_t(got);
         return got;
     }
-#ifdef __vita__
-    SceUID fd_;
-#else
-    std::FILE* file_;
-#endif
+    std::unique_ptr<vfs::File> file_;
 };
 class Signal {
 public:
@@ -426,7 +411,7 @@ AsyncLevelLoader::AsyncLevelLoader(const std::string& directory,const std::strin
                                  bool verify_corners) {
     // The catalog is only a locator. The owner independently verifies the
     // exact runtime key before any prepared geometry becomes resident.
-    std::unique_ptr<FILE,decltype(&std::fclose)> f(std::fopen((directory+"/async.idx").c_str(),"rb"),std::fclose);
+    std::unique_ptr<FILE,decltype(&std::fclose)> f(amr::vfs::open_stdio((directory+"/async.idx").c_str()),std::fclose);
     auto fail=[&](const char* e){error_=e;};
     if(!f){fail("async catalog absent");return;}
     char line[1024];

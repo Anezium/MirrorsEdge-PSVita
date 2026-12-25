@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "texture.h"
 #include "mesh.h"
 
@@ -1497,7 +1498,7 @@ bool TextureCacheSet::read(const std::string& cache_name, int32_t offset, int32_
         path += cache_name;
         if (path.size() < 4 || path.compare(path.size() - 4, 4, ".tfc") != 0) path += ".tfc";
     }
-    std::FILE* f = std::fopen(path.c_str(), "rb");
+    std::FILE* f = amr::vfs::open_stdio(path.c_str());
     if (!f) {
         if (error) *error = "cannot open " + path;
         return false;
@@ -1650,7 +1651,7 @@ bool write_vita_texture(const TextureData& tex, const std::string& path,
 
 bool read_vita_texture(const std::string& path, TextureData* tex, std::string* error) {
     if (!tex) return false;
-    std::FILE* f = std::fopen(path.c_str(), "rb");
+    std::FILE* f = amr::vfs::open_stdio(path.c_str());
     if (!f) {
         if (error) *error = "cannot open " + path;
         return false;
@@ -1742,7 +1743,7 @@ size_t vita_texture_scene_arena_bytes(const VitaTextureChain& chain, bool mips) 
 bool scan_vita_texture_chain(const std::string& path, VitaTextureChain* chain,
                              std::string* error) {
     if (!chain) return false;
-    std::FILE* f = std::fopen(path.c_str(), "rb");
+    std::FILE* f = amr::vfs::open_stdio(path.c_str());
     if (!f) {
         if (error) *error = "cannot open " + path;
         return false;

@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "vita/npc_file.h"
 
 #include <cstdio>
@@ -126,7 +127,7 @@ bool parse_npc_manifest(const std::string& text, std::vector<NpcEntry>* out,
 
 bool read_npc_manifest(const std::string& path, std::vector<NpcEntry>* out, std::string* error,
                        int* skipped) {
-    std::FILE* f = std::fopen(path.c_str(), "rb");
+    std::FILE* f = amr::vfs::open_stdio(path.c_str());
     if (!f) {
         if (error) *error = "cannot read " + path;
         return false;
