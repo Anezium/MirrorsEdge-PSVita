@@ -3,7 +3,7 @@ title: Shadows of people on the floor
 kind: rule
 scope: engine
 status: proposed
-commits: [c0e1857e8]
+commits: [c0e1857e8, 7973c3ccb]
 files: [src/core/character_light.h, src/core/character_light.cpp, src/vita/body_shadow.h, src/vita/body_shadow.cpp, src/vita/me_sp01_vita.cpp, src/vita/render.cpp, src/vita/scene_app.cpp, tests/unit/test_body_shadow.cpp, tools/me_people_picture.h]
 games: [Mirror's Edge]
 ---
@@ -58,7 +58,7 @@ Not done: a picture beside the PC, the state of a route with the flag on and off
   `reports/ragdoll-pc/parapet-rest.png` of the PC shows such a roof, with a pale shadow. Not compared yet.
 - The fade along the shadow is one number for each person. That the PC fades it with the falloff of the lamp is a guess:
   its pixel shader is not read.
-- Faith, the prologue, and weapons on the ground have none yet.
+- Faith, the prologue, weapons on the ground, and the picture in a mirror have none yet.
 - No video memory. About 6 KB of ordinary memory for each mesh. GPU, COMPUTED: .8 ms for four people, the console decides.
   The lists are made while a zone loads: 27 ms for the 59 meshes of the Flight on the Mac, MEASURED.
 - It fits any game with this component. Another renderer needs a stencil and the same two tests of the depth.
