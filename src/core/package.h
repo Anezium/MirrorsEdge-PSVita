@@ -313,6 +313,12 @@ public:
     // The read accounting (file_bytes_read) keeps its value after release.
     void release_bytes();
 
+    // For a package of which little is read, seldom: closes the file and drops the cached bodies, also after
+    // release_bytes(). wake() opens it again, and says no when it is not the same file any more. read_range() wakes a
+    // package that rests; export_reader() needs a wake() before, and again a rest() after.
+    void rest();
+    bool wake() const;
+
     // Read accounting for the loader. `export_bytes_read` is the serialised
     // size of every export whose body was asked for at least once;
     // `export_body_bytes_used` is how far into those bodies the parsers
@@ -482,8 +488,9 @@ private:
     // accounting stays readable after the bodies are gone.
     uint64_t released_bytes_read_ = 0;
     bool released_ = false;
+    bool resting_ = false;
     bool activation_bundle_ = false;
-    std::unique_ptr<PackageFile> file_;
+    mutable std::unique_ptr<PackageFile> file_;
     // The cooked body blob, when this package has one (src/core/body_blob.h).
     std::unique_ptr<BodyBlob> blob_;
     // Bodies read so far, one entry per export. The bytes live in large arena

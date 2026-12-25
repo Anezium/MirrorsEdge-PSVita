@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/me_save.h"
+#include "core/ui/shelf.h"
 
 namespace amr {
 
@@ -48,6 +49,10 @@ extern size_t (*me_menu_room)();
 bool me_menu_package(const std::string& name);
 // Opens them into a linker that is not linked yet, without the ones that are there already.
 void add_me_menu_packages(class Linker& linker, const std::string& data);
+// When all is built and linked: the bytes of the packages go, and so do the scenes until one is opened (ui/shelf.h).
+// The training keeps its scenes: it opens one for each message, while the player runs.
+enum class SceneUse : uint8_t { Seldom, Often };
+void release_me_packages(class Linker& linker, SceneUse use);
 
 // The buttons of the console, with the bits of its pad.
 struct MeMenuPad {
@@ -89,17 +94,24 @@ public:
     // For the log. Once.
     std::vector<std::string> take_notes() { return std::exchange(notes_, {}); }
 
+    // For a level, where the menus are closed most of the time: their skins and fonts are read when a scene opens, and
+    // go when the last one has closed.
+    void save_memory();
+
     ui::Runtime& runtime() { return *runtime_; }
     Object* store(const char* name) const;  // "TdGameData"
 
 private:
     void button(uint32_t bit, bool down);
     void game_button(uint32_t bit);
+    void put_skins_away();
 
     World& world_;
     Vm& vm_;
     LocalPlayer& player_;
     std::unique_ptr<ui::Runtime> runtime_;
+    ui::SkinShelf skins_;
+    bool save_memory_ = false;
     MeMenuOrder order_;
     std::vector<std::string> notes_;
     bool plain_pause_ = false;

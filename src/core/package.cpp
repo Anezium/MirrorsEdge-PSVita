@@ -1132,8 +1132,8 @@ size_t Package::export_body_bytes_used(size_t i) const {
 }
 
 uint64_t Package::file_bytes_read() const {
-    const uint64_t raw = file_ ? file_->bytes_read()
-                               : (released_ ? released_bytes_read_ : file_size_);
+    const uint64_t raw = file_ && !resting_ ? file_->bytes_read()
+                               : (released_ || resting_ ? released_bytes_read_ : file_size_);
     return raw > reread_bytes_ ? raw - reread_bytes_ : 0;
 }
 
@@ -1151,6 +1151,28 @@ void Package::release_bytes() {
     blob_.reset();
     file_.reset();
     released_ = true;
+}
+
+void Package::rest() {
+    if (mode_ != Mode::kStream) return;
+    discard_staged_assets();
+    if (!released_ && !resting_) release_bodies();
+    if (file_ && !resting_) remember_bytes_read();
+    file_.reset();
+    std::vector<BodyRef>().swap(bodies_);
+    std::vector<uint8_t>().swap(scratch_);
+    std::vector<uint8_t>().swap(reread_known_);
+    resting_ = bodies_released_ = true;
+}
+
+bool Package::wake() const {
+    if (file_) return true;
+    if (!resting_) return false;
+    auto file = PackageFile::open(source_path_, nullptr, *context_);
+    if (!file || file->size() != file_size_) return false;
+    file_ = std::move(file);
+    bodies_.assign(exports_.size(), BodyRef{});
+    return true;
 }
 
 void Package::release_bodies() {
@@ -1267,7 +1289,7 @@ bool Package::read_range(uint64_t offset, void* dst, size_t n) const {
             }
         }
     }
-    if (!file_) return false;
+    if (!wake()) return false;
     return file_->read(offset, dst, n);
 }
 

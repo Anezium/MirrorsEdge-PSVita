@@ -5,7 +5,9 @@
 #include <unordered_map>
 #include <vector>
 #include "core/cache_hash.h"
+#include "core/me_menus.h"
 #include "core/names.h"
+#include "core/package.h"
 #include "core/particle_life.h"
 #include "core/world.h"
 namespace amr {
@@ -94,8 +96,22 @@ struct WorldStateHash {
         // differences against particle_life 0 come from finish callbacks.
         static const bool skip_particles = std::getenv("AMR_STATE_HASH_SKIP_PARTICLES") != nullptr;
         const Class* psc = skip_particles ? w.linker().find_class("Engine.ParticleSystemComponent") : nullptr;
+        // AMR_STATE_HASH_SKIP_SCENES=1 leaves out what may be on the shelf (ui/shelf.h): the scenes of the packages with
+        // all they hold, and the skins and fonts of the menus.
+        static const bool skip_scenes = std::getenv("AMR_STATE_HASH_SKIP_SCENES") != nullptr;
+        const Class* scenes = skip_scenes ? w.linker().find_class("Engine.UIScene") : nullptr;
+        std::unordered_map<const Package*, bool> skins;
+        const auto shelved = [&](const Object* o) {
+            if (!scenes || !o->package) return false;
+            const auto [it, fresh] = skins.try_emplace(o->package, false);
+            if (fresh) it->second = me_menu_package(o->package->name());
+            if (it->second) return true;
+            for (const Object* outer = o; outer; outer = outer->outer)
+                if (outer->is_a(scenes)) return true;
+            return false;
+        };
         const auto whole = [&](const Object* o) {
-            if (!o || !o->props || !o->cls) return;
+            if (!o || !o->props || !o->cls || shelved(o)) return;
             if (psc && o->is_a(psc)) return;
             object(o); object(o->cls); object(o->outer); object(o->archetype);
             for (Property* p : o->cls->all_props) { object(p); value(p, o->props + p->offset); }

@@ -72,6 +72,7 @@ struct Runtime::Impl {
     std::set<std::string> unwritten;       // classes of operations that wait for their code
     void (*restyle)(Runtime&, Object* widget) = nullptr;  // 0x00c81910, given by the data part
     std::string (*label_text)(Runtime&, Object* widget, const std::string& text) = nullptr;  // given by the data part
+    std::function<void()> scene_wanted;  // before a scene is copied: what it draws with must be there
     void (*scene_shown)(Runtime&, Object* scene) = nullptr;  // before the first focus, given by the data part
     void (*play)(Runtime&, Object* cue, int32_t player) = nullptr;
     std::vector<Object*> closed;  // copies of scenes that nobody shows any more, for MeMenus::give_back

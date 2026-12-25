@@ -1,4 +1,5 @@
 #include "core/ui/base.h"
+#include "core/ui/shelf.h"
 #include "core/ui/text_property.h"
 
 #include <algorithm>
@@ -178,18 +179,22 @@ void own_components(Runtime& r, Object* made) {
 
 // 0x00c22c40: the scene of a package stays as it is, and the client works on a copy with all it holds.
 Object* copy_scene(Runtime& r, Object* source) {
+    if (r.impl().scene_wanted) r.impl().scene_wanted();
     auto& vm = r.vm;
     Vm::LeavingSpawn leaves(vm);  // MeMenus frees it when it is closed
     std::unordered_map<Object*, Object*> copies;
     std::vector<Object*> held;
     for (auto* o : vm.linker().objects()) {
-        if (!o || o->package != source->package || o->is_field() || !o->props) continue;
+        if (!o || o->package != source->package || o->is_field()) continue;
         for (auto* outer = o; outer; outer = outer->outer)
             if (outer == source) {
                 held.push_back(o);
                 break;
             }
     }
+    const SceneLoan loan(vm, held);
+    last_loan.scene = source->path();
+    held.erase(std::remove_if(held.begin(), held.end(), [](const Object* o) { return !o->props; }), held.end());
     const std::function<Object*(Object*)> copy = [&](Object* o) -> Object* {
         auto [it, fresh] = copies.try_emplace(o, nullptr);
         if (!fresh) return it->second;

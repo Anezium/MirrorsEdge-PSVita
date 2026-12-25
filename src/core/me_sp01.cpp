@@ -1644,8 +1644,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
             [this](const Levels& batch, uint64_t deadline) { return prepare_arrivals(batch, deadline); }
         });
     }
-    for (const auto& pkg : lk.packages())
-        if (!me_menu_package(pkg->name())) pkg->release_bytes();
+    release_me_packages(lk, SceneUse::Seldom);
     streaming->set_event_sink([this](const StreamingEvent& change) { stream_changed(change); });
     w.kismet()->set_action_observer([this](Object* op, int pin) {
         if (op->package == scene.world.world_info()->package) {
@@ -1956,6 +1955,7 @@ void Session::enable_menus(MeProfile* profile, const std::string& save_dir, cons
     menus_ = std::make_unique<MeMenus>(scene.world, *runtime_.vm, *player_);
     std::string error;
     if (!menus_->start(profile, save_dir, error)) throw std::runtime_error("menus: " + error);
+    menus_->save_memory();
     state_.scene_client = menus_->runtime().client;
     state_.tutorial_message = nullptr;  // that of our HUD, when it was there first
     menu_options_ = options;
