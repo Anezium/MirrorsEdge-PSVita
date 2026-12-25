@@ -1271,6 +1271,53 @@ const pcbench::Register scene_slot("scene_slot", [](Bench& b) {
         runtime->scene_clip(b.object("self"), int(b.loose("channel")), loose_name(b, "name"), b.number("place"), b.loose("loops") != 0);
     };
 });
+const pcbench::Register play_in_slot("play_in_slot", [](Bench& b) {
+    auto* runtime = tree_of_clip(b, true);
+    auto& im = *runtime->impl();
+    auto *slot = b.object("self"), *next = b.object("next"), *mesh = b.object("mesh");
+    im.nodes.push_back(next);
+    im.node_indices[next] = 2;
+    im.kinds.push_back(Kind::Sequence);
+    im.children.push_back({});
+    im.children[0].push_back(next);
+    im.child_indices = {{-1, 1, 2}, {}, {}};
+    im.node_props.resize(3);
+    im.node_props[2].tick = new AnimTreeRuntime::Impl::TickProps(next);
+    im.node_props[2].anim_seq_name = prop(next, "AnimSeqName");
+    im.node_props[0].tick = new AnimTreeRuntime::Impl::TickProps(slot);
+    for (size_t n = 1; n < 3; ++n) im.node_props[n].clip = new AnimTreeRuntime::Impl::ClipProps(b.object("clip0"));
+    im.global_scale = prop(mesh, "GlobalAnimRateScale");
+    im.seq_states.resize(3);
+    im.has_sequence = {0, 1, 1};
+    im.tick_weights.assign(3, 0.f);
+    im.node_issuing_notifies.assign(3, 0);
+    im.node_sequences.assign(3, nullptr);
+    im.node_sequence_name.assign(3, {});
+    im.sequence_entries.assign(3, nullptr);
+    im.slot_sequence.assign(3, nullptr);
+    im.has_blend = {1, 0, 0};
+    im.blends.resize(3);
+    return [&b, runtime, slot] {
+        auto& im = *runtime->impl();
+        const auto& f = *im.node_props[0].tick;
+        // The next row gives the clips other names.
+        im.sequence_lookup = {};
+        im.node_sequences.assign(3, nullptr);
+        im.node_sequence_name.assign(3, {});
+        auto& blend = im.blends[0];
+        blend.reset(3, 0);
+        blend.target = read_int(slot, f.target_child);
+        blend.blend_left = blend.blend_time = read_float(slot, f.blend_left);
+        const auto* children = read_array(slot, f.children);
+        const int stride = prop_element_stride(prop_inner(f.children));
+        for (int c = 0; c < 3; ++c)
+            std::memcpy(&blend.weight[size_t(c)], static_cast<uint8_t*>(children->data) + c * stride + f.child_weight->offset, 4);
+        const float length = runtime->play_custom_anim(slot, loose_name(b, "name"), b.number("rate"), b.number("in"), b.number("out"), b.loose("loop") != 0, b.loose("over") != 0, 0.f);
+        b.number("ret") = length;
+        // Ours keeps the clip beside the node.
+        for (int n = 1; n < 3; ++n) write_object(im.nodes[size_t(n)], prop(im.nodes[size_t(n)], "AnimSeq"), im.node_sequences[size_t(n)]);
+    };
+});
 const pcbench::Register notify_sound("notify_sound", [](Bench& b) {
     auto* sound = b.object("sound");
     return [&b, sound] { write_bool(sound, prop(sound, "bUseOwnerLocation"), me_notify_follows(b.world, b.object("self"))); };

@@ -59,6 +59,25 @@ case('scene_slot', 0xD04450, 0xD044F9, 'src/core/animtree.cpp:AnimTreeRuntime::s
      stubs={**LINKUP, 0xCF0580: cast()}, ignored=KEPT, refs=FOUND['refs'], outer=FOUND['outer'], arrays={**FOUND['arrays'], 'self.Children': 2},
      note='the events of the clip are called by MeMatineeCast::play_events in the game')
 
+# A clip of a move in a slot with two channels: which channel takes it, what goes on when the same clip is asked again.
+PAIR = ['seq', 'next']
+case('play_in_slot', 0xCF67A0, 0xCF6958, 'src/core/animtree.cpp:AnimTreeRuntime::play_custom_anim', {'self': 'TdAnimNodeSlot', **HOLDS, 'seq': 'TdAnimNodeSequence', 'next': 'TdAnimNodeSequence'},
+     [*[f for f in NAMED if not f.key.startswith('seq.')], F('rate', 'f', -2, 2, edges=[0., 1.]), F('in', 'f', 0, 1, edges=[0., .2]), F('out', 'f', 0, 1, edges=[0., .2]), F('loop', 'i', choices=[0, 0, 1]), F('over', 'i', choices=[0, 0, 1]),
+      F('self.CustomChildIndex', 'i', choices=[0xFFFFFFFF, 0, 1, 1, 2, 2]), F('self.TargetChildIndex', 'i', 0, 2, far=False), F('self.BlendTimeToGo', 'f', 0, 1), F('self.PendingBlendOutTime', 'f', -1, 1), F('self.bIsPlayingCustomAnim', 'b'),
+      *[F(f'self.Children[{n}].Weight', 'f', 0, 1, edges=[0., 1e-6, .5, 1.], far=False) for n in range(3)], *[F(f'self.TargetWeight[{n}]', 'f', 0, 1, far=False) for n in range(3)],
+      F('self.Children[0].Anim', 'i', choices=[0]), *[F(f'self.Children[{n + 1}].Anim', f'r:{s}', choices=[1]) for n, s in enumerate(PAIR)], F('mesh.GlobalAnimRateScale', 'f', .5, 2),
+      *[F(f'{c}.RateScale', 'f', .5, 2) for c in CLIPS],
+      *[f for s in PAIR for f in (F(f'{s}.AnimSeqName+0', 'i', choices=[0, 5, 5, 6, 7]), F(f'{s}.AnimSeqName+4', 'i', choices=[0, 0, 0, 1]), F(f'{s}.AnimSeq', 'r:clip0', choices=[0]), F(f'{s}.AnimLinkupIndex', 'i', choices=[0xFFFFFFFF, 0]),
+        F(f'{s}.bIsIssuingNotifies', 'b', choices=[0, 0, 0, 1]), F(f'{s}.bPlaying', 'b'), F(f'{s}.bLooping', 'b'), F(f'{s}.bLoopingWithNotify', 'b', choices=[0, 0, 1]), F(f'{s}.bCauseActorAnimEnd', 'b'), F(f'{s}.bCauseActorAnimPlay', 'b', choices=[0]),
+        F(f'{s}.bForceRefposeWhenNotPlaying', 'b', choices=[0]), F(f'{s}.CurrentTime', 'f', 0, 5), F(f'{s}.PreviousTime', 'f', 0, 5), F(f'{s}.Rate', 'f', -2, 2), F(f'{s}.SynchGroupName+0', 'i', choices=[0]), F(f'{s}.SynchGroupName+4', 'i', choices=[0]))]],
+     [('ret', 'f'), ('self.CustomChildIndex', 'i'), ('self.TargetChildIndex', 'i'), ('self.BlendTimeToGo', 'f'), ('self.PendingBlendOutTime', 'f'), ('self.bIsPlayingCustomAnim', 'b'),
+      *[(f'self.Children[{n}].Weight', 'f') for n in range(3)], *[(f'self.TargetWeight[{n}]', 'f') for n in range(3)],
+      *[(f'{s}.{k}', t) for s in PAIR for k, t in (('AnimSeqName+0', 'i'), ('AnimSeqName+4', 'i'), ('AnimLinkupIndex', 'i'), ('AnimSeq', 'r:clip0'), ('bPlaying', 'b'), ('bLooping', 'b'), ('bCauseActorAnimEnd', 'b'), ('CurrentTime', 'f'), ('PreviousTime', 'f'), ('Rate', 'f'))]],
+     ret='f', title='UAnimNodeSlot::PlayCustomAnim with its search of a channel, SetAnim, PlayAnim, SetActiveChild and GetAnimPlaybackLength', args=['name+0', 'name+4', 'rate', 'in', 'out', 'loop', 'over'], host_args=[], blocks={'name': 8},
+     code=[*FIND, (0x41E0B0, 0x41E0D5), (0x415D60, 0x415D85), (0xCEFE70, 0xCEFF76), (0xCEFF80, 0xCF0036), (0xCF31B0, 0xCF3270), (0xD02C10, 0xD02C8C), (0x120DFD0, 0x120E016), (0xD045D0, 0xD04676), (0xD023D0, 0xD02430)],
+     stubs={**LINKUP, 0xCF0580: cast(), 0xD05FF0: Stub('nothing', 0, lambda *a: 0), 0xD02660: Stub('nothing', 0, lambda *a: 0)}, scratch={0x1FFCE74: 4}, globals={0x1FFCE74: 0}, classes={'seq': 0x1FFCE74, 'next': 0x1FFCE74}, ignored={**KEPT, 'next.CachedBoneAtoms+4': KEPT['seq.CachedBoneAtoms+4']}, elements={'self.Children': CHILD},
+     refs={**FOUND['refs'], 'next.SkelComponent': 'mesh', 'self.SkelComponent': 'mesh'}, outer=FOUND['outer'], arrays={**FOUND['arrays'], 'self.Children': 3, 'self.TargetWeight': 3})
+
 # The weapon of a policeman chooses how the arms aim.
 PROFILES = 3
 case('aim_profile', 0xCEF790, 0xCEF812, 'src/core/me_player.cpp:set_aim_profile', {'self': 'TdAnimNodeAimOffset', 'model': 'TdAnimNodeAimOffset'},

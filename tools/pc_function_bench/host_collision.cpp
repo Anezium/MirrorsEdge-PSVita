@@ -51,6 +51,7 @@ pcbench::Maker touches(bool begin) {
         const auto count = [&b](Object* actor) {
             return reinterpret_cast<const ScriptArray*>(actor->props + b.world.prop_of(actor, "Touching")->offset)->num;
         };
+        b.counted = {"Touch", "UnTouch"};
         b.heard = [&b, self, other](const std::string& name, Object* actor, const Bench::Write&) {
             if (name == "Touch" || name == "UnTouch") note_touch(b, 1, actor);
             if (name == "Touch" && b.loose("leaves")) touching_remove(actor, actor == self ? other : self);
@@ -146,6 +147,50 @@ pcbench::Maker ray_at(PhysicsElement kind) {
 const pcbench::Register ray_sphere("ray_sphere", ray_at(PhysicsElement::Sphere));
 const pcbench::Register ray_box("ray_box", ray_at(PhysicsElement::Box));
 const pcbench::Register ray_sphyl("ray_sphyl", ray_at(PhysicsElement::Sphyl));
+// The same ray at a whole body with one part of each kind, each there or not.
+const pcbench::Register ray_body("ray_body", [](Bench& b) {
+    return [&b, part = b.object("part"), planes = std::make_shared<std::vector<float>>(4 * 9)] {
+        const auto number = [&](const char* key, int at) { return b.number(std::string(key) + "+" + std::to_string(at)); };
+        const auto vector = [&](const char* key) { return Vec3{number(key, 0), number(key, 4), number(key, 8)}; };
+        const auto body = apt::property(part, "BrushAggGeom");
+        const auto one = [&](const char* list, int count) {
+            const auto all = body.field(list);
+            auto& array = raw_array(all);
+            if (!array.data) array_resize(array, 1, prop_element_stride(prop_inner(all.property)));
+            array.num = 1;
+            const auto element = all.element(0);
+            array.num = int32_t(b.loose("geom+" + std::to_string(count)));
+            return element;
+        };
+        const auto shape = [&](const char* list, int count, const char* key, std::initializer_list<const char*> sizes) {
+            const auto element = one(list, count);
+            const auto matrix = element.field("TM");
+            int k = 0;
+            for (const char* plane : {"XPlane", "YPlane", "ZPlane", "WPlane"}) {
+                const auto row = matrix.field(plane);
+                for (const char* axis : {"X", "Y", "Z", "W"}) *reinterpret_cast<float*>(const_cast<uint8_t*>(row.field(axis).data)) = number(key, 4 * k++);
+            }
+            for (const char* size : sizes) *reinterpret_cast<float*>(const_cast<uint8_t*>(element.field(size).data)) = number(key, 4 * k++);
+        };
+        shape("SphereElems", 4, "ball", {"Radius"});
+        shape("BoxElems", 16, "box", {"X", "Y", "Z"});
+        shape("SphylElems", 28, "pill", {"Radius", "Length"});
+        auto& faces = raw_array(one("ConvexElems", 40).field("FacePlaneData"));
+        for (int n = 0; n < 9; ++n)
+            for (int k = 0; k < 4; ++k) (*planes)[size_t(4 * n + k)] = number("planes", 16 * n + 4 * ((k + 3) % 4));  // ours keeps W first
+        faces.data = planes->data();
+        faces.num = faces.max = 9;
+        Mat4 frame;
+        for (int n = 0; n < 16; ++n) frame.m[n] = number("matrix", 4 * n);
+        CollisionHit hit{};
+        const bool met = aggregate_line_check(body, frame, b.number("scale"), vector("start"), vector("end"), hit);
+        b.loose("ret") = !met;
+        if (!met) return;
+        b.number("hit+32") = hit.time;
+        const float out[] = {hit.location.x, hit.location.y, hit.location.z, hit.normal.x, hit.normal.y, hit.normal.z};
+        for (int k = 0; k < 6; ++k) b.number("hit+" + std::to_string(8 + 4 * k)) = out[k];
+    };
+});
 // The volume a pawn is in, and who hears that it is another one.
 const pcbench::Register pawn_zone("pawn_zone", [](Bench& b) {
     actor_collision_bind(b.world.linker());
@@ -155,6 +200,7 @@ const pcbench::Register pawn_zone("pawn_zone", [](Bench& b) {
         for (uint32_t n = 0; n < 3; ++n) if (o == all[n]) return n + 1;
         return o == b.object("plain") ? 4 : o ? 5 : 0;
     };
+    b.counted = {"PawnLeavingVolume", "PhysicsVolumeChange", "NotifyPhysicsVolumeChange", "PawnEnteredVolume"};
     b.heard = [&b, number](const std::string& name, Object* actor, const Bench::Write&) {
         const uint32_t what = name == "PawnLeavingVolume" ? 1 : name == "PhysicsVolumeChange" ? 2 : name == "NotifyPhysicsVolumeChange" ? 3 : name == "PawnEnteredVolume" ? 4 : 0;
         if (what) b.loose("event.trail") = b.loose("event.trail") * 32 + what * 6 + number(actor);

@@ -136,6 +136,8 @@ def far(m, this, args):
 
 def bump(m, this, args):
     number = next(n for n, name in ((1, 'self'), (2, 'wall'), (3, 'guard')) if m.objects[name] == this)
+    if number == 2:
+        return 0  # the event of a placed mesh is empty, ours does not call it
     m.log['event.bumps'] = m.log.get('event.bumps', 0) * 4 + number
     for k in range(3):
         m.log[f'event.bump+{4 * k}'] = args[2 + k]
@@ -159,7 +161,7 @@ for _name, _who, _she in (('move_actor', 'TdPlayerPawn', 1), ('move_actor_guard'
     CASES.append(Case(_name, 0xC12050, 0xC12F4A, 'src/core/movement.cpp:move', {'self': _who, 'body': 'CylinderComponent', 'wall': 'StaticMeshActor', 'guard': 'TdBotPawn'},
          [*WORLD, *CYLINDER, *axes('self.Location', -5000, 5000, far=False), *axes('delta', -60, 60), *axes('want', -1, 1), F('up', 'f', -30, 30, far=False, choices=[0, 0, bits(-37.)]), F('flags', 'i', choices=[0, 0, 1]), *[F(f'rot+{4 * k}', 'i') for k in range(3)], F('inside', 'b', choices=[0, 0, 0, 1]), F('fits', 'b', choices=[1, 1, 0]),
           *[F(f'self.Rotation+{4 * k}', 'i', -32768, 32768, far=False) for k in range(3)], F('self.bCollideWorld', 'b', choices=[1, 1, 1, 1, 0]), F('self.bCollideActors', 'b', choices=[0]), F('self.bBlockActors', 'b', choices=[1]), F('self.bDeleteMe', 'b', choices=[0]), F('self.bStatic', 'b', choices=[0]),
-          F('self.bMovable', 'b', choices=[1]), F('self.Physics', 'y', choices=[1, 1, 2, 10, 13]), F('self.Base', 'r:wall', choices=[0, 1]), F('self.bHardAttach', 'b', choices=[0, 0, 0, 1]), F('self.BaseSkelComponent', 'r:body', choices=[0, 0, 0, 1]), F('self.Controller', 'r:wall', choices=[0]), F('guard.Controller', 'r:wall', choices=[0]), *axes('self.RelativeLocation', -90, 90, far=False),
+          F('self.bMovable', 'b', choices=[1]), F('self.bAlwaysEncroachCheck', 'b', choices=[0]), F('self.Physics', 'y', choices=[1, 1, 2, 10, 13]), F('self.Base', 'r:wall', choices=[0, 1]), F('self.bHardAttach', 'b', choices=[0, 0, 0, 1]), F('self.BaseSkelComponent', 'r:body', choices=[0, 0, 0, 1]), F('self.Controller', 'r:wall', choices=[0]), F('guard.Controller', 'r:wall', choices=[0]), *axes('self.RelativeLocation', -90, 90, far=False),
           *axes('wall.Location', -5000, 5000, far=False), F('wall.Base', 'r:self', choices=[0]), F('guard.Base', 'r:self', choices=[0]), F('wall.bWorldGeometry', 'b'), F('guard.bWorldGeometry', 'b', choices=[0]), F('wall.bDeleteMe', 'b', choices=[0]), F('guard.bDeleteMe', 'b', choices=[0]), *[F(f'hit+{20 + 4 * k}', 'f', choices=[0]) for k in range(3)]],
          [*triple('self.Location'), *triple('self.Rotation', 'i'), *triple('self.RelativeLocation'), ('hit+32', 'f'), ('event.actor', 'i'), ('event.asks', 'i'), ('event.bumps', 'i'), *triple('event.bump')], title='UWorld::MoveActor of ' + ('Faith' if _she else 'a policeman'), this='level', args=['&self', '&delta', '&rot', 'flags', '&hit'],
          host='move_actor', blocks={'level': 0x180, 'delta': 12, 'rot': 12, 'hit': 76, 'met': 76}, readable=['level', 'delta', 'rot', 'hit', 'met'], refs={'self.CylinderComponent': 'body', 'self.CollisionComponent': 'body'}, globals={0x1FFBCA4: 'level', 0x20186E0: 0x1000, 0x20186EC: 0x2000},
