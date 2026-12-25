@@ -244,7 +244,7 @@ run 11210 50440 4253 48 5
 run 11204 49936 4253 38 3
 jump 11120 49070 3677 124 6
 run 11082 48570 3677 42 3
-jump 10960 47460 3677 210 6
+jump 10960 47460 3677 460 6
 # Release jump on the rail. A quick vault leaves time for another jump before the door.
 climb 11190 47216 3677 380 5
 run 11190 47216 3677 100 5
