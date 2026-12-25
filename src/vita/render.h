@@ -1037,7 +1037,8 @@ private:
         unsigned sampler = 0;
     } added_[4];  // cone; shaft or card; baked, then sliding waves, after the vertex program of textured draws
     bool create_light_shaders(LogFn log);
-    void draw_loi_glow(const NpcMesh& mesh, float amount, const float* wvp);
+    void draw_loi_glow(const NpcMesh& mesh, float amount, const float* wvp, SceGxmCullMode front);
+    void draw_npcs(const float* wvp, const Camera& camera, int material_pass, bool turned = false);
     bool bind_added_light(const SceneMaterial& material, int slot, const float* wvp, const float* delta,
                           const Camera& camera, double seconds);
     struct AircraftShaders {
@@ -1206,7 +1207,7 @@ private:
     std::vector<CrowdMesh> crowd_meshes_;
     std::vector<MeCrowdDraw::Group> crowd_groups_;
     unsigned crowd_bank_ = 0;
-    void draw_crowd(const float wvp[16], int pass);
+    void draw_crowd(const float wvp[16], int pass, bool turned = false);
     bool fill_crowd(const MeCrowdDraw& street, const std::string& texture_dir, LogFn log);
     void reset_crowd();
     MemBlock mark_mem_, mark_tex_mem_;

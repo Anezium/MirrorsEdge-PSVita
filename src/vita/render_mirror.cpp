@@ -45,6 +45,7 @@ void Renderer::bind_mirrors() {
     m.known.clear();
     m.of_material.clear();
     m.shown = -1;
+    mirror_in_sight.set({});
     m.pace = {};
     if (!m.picture.target) return;
     const auto& materials = tables_.materials();
@@ -91,17 +92,22 @@ void Renderer::prepare_mirror(const std::vector<SceneDraw>& draws, const Camera&
         for (int k = 0; k < 3; ++k) away += (eye[k] - mirror.place[k]) * (eye[k] - mirror.place[k]);
         if (away < least) least = away, m.shown = at;
     }
-    if (m.shown < 0) return;
+    if (m.shown < 0) {
+        mirror_in_sight.set({});
+        return;
+    }
     const auto& mirror = m.known[size_t(m.shown)].mirror;
+    Plane plane;
+    std::copy_n(mirror.normal, 3, plane.n);
+    plane.d = mirror.normal[0] * mirror.place[0] + mirror.normal[1] * mirror.place[1] + mirror.normal[2] * mirror.place[2];
+    mirror_in_sight.set(plane);
     // Two mirrors that show in turn share the picture.
     if (m.drawn != m.shown) m.pace = {};
     m.pace.seconds = mirror.rate > 0 ? 1. / mirror.rate : INFINITY;
     if (!m.pace.due(seconds, eye)) return;
-    Plane plane;
-    std::copy_n(mirror.normal, 3, plane.n);
-    plane.d = mirror.normal[0] * mirror.place[0] + mirror.normal[1] * mirror.place[1] + mirror.normal[2] * mirror.place[2];
     auto view = mirrored_view(camera, aspect, m.picture.height, plane);
     view.reach = mirror.reach;
+    view.people = true;
     draw_second(m.picture, view, GpuScene::Mirror, seconds);
     m.pace.done(seconds, eye);
     m.drawn = m.shown;

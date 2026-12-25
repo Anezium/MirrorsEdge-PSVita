@@ -210,13 +210,28 @@ void Renderer::draw_second(SecondPicture& p, const SecondView& view, GpuScene::I
         ++p.draws;
         p.triangles += draw.index_count / 3;
     };
+    // As in the scene: who is drawn has the same vertices, light and materials there.
+    const auto people = [&](int kind) {
+        if (!view.people || (!hsr_opaque_ && kind != 1)) return;
+        const unsigned before = draw_calls_;
+        draw_npcs(view.matrix, eye, kind, view.turned);
+        if (!crowd_groups_.empty()) {
+            if (!hsr_opaque_ || kind == 0) draw_crowd(view.matrix, 0, view.turned);
+            if (!hsr_opaque_ || kind == 2) draw_crowd(view.matrix, 1, view.turned);
+        }
+        p.draws += draw_calls_ - before;
+        sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
+    };
     for (const auto& d : opaque_order_) submit(d.index, d.mover, 0);
+    people(0);
     for (const auto& d : masked_order_) submit(d.index, d.mover, 0);
+    people(1);
     sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
     for (const auto& d : blended_order_) {
         const auto* material = tables_.picture(list.draws[d.index]).material;
         submit(d.index, d.mover, (material->flags & kMaterialAdditive) ? 2 : (material->flags & kMaterialModulate) ? 3 : 1);
     }
+    people(2);
     sceGxmMidSceneFlush(context_, SCE_GXM_MEMORY_ATTRIB_READ, nullptr, nullptr);
     end_scene(id);
     p.frame = frame_index_;

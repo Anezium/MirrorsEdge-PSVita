@@ -1,4 +1,5 @@
 #include "vita/me_sp01_vita.h"
+#include "vita/second_view.h"
 #include "core/host_checks.h"
 #include "vita/frame_probe.h"
 #include "vita/frame_pipeline.h"
@@ -1198,6 +1199,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         eye.zfar = 1000000.f;
         camera_set_view(eye, view.location, view.rotation, view.fov, 960.f / 544.f);
         frustum = frustum_from_camera(eye, 960.f / 544.f);
+        if (const auto mirror = mirror_in_sight.get()) frustum.mirror(mirror->n, mirror->d);
         level_view_ = LevelView::from(eye, 544.f);
     }
     picture_ = {camera, frustum, anchor};

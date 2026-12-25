@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <optional>
 #include <vector>
 
@@ -30,6 +31,7 @@ struct SecondView {
     bool turned = false;     // the triangles turn the other way
     bool movers = true;      // false: only what never moves
     bool blended = true;     // false: only what covers what is behind it
+    bool people = false;     // the characters and the crowd: those whose pose is made for this frame
 };
 
 inline bool invert(const float m[16], double out[16]) {
@@ -130,6 +132,17 @@ struct SmallPicture {
 inline bool small_pictures = false;
 // Lines of the picture of a mirror, 272 or 368. 0: the mirrors of the levels show nothing. Before Renderer::init.
 inline unsigned mirror_lines = 0;
+// The mirror that the last picture showed: who stands in front of it needs a pose, also behind the camera. The
+// renderer writes it while the game makes the next frame, so the pose of who comes into a mirror is one or two pictures late.
+class MirrorInSight {
+public:
+    void set(const std::optional<Plane>& plane) { std::lock_guard<std::mutex> hold(lock_); plane_ = plane; }
+    std::optional<Plane> get() const { std::lock_guard<std::mutex> hold(lock_); return plane_; }
+private:
+    mutable std::mutex lock_;
+    std::optional<Plane> plane_;
+};
+inline MirrorInSight mirror_in_sight;
 
 // When a picture goes to the GPU again: a picture that is as good as the last costs nothing.
 struct SecondPace {
