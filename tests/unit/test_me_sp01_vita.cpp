@@ -9805,6 +9805,7 @@ TEST(me_flight_policemen_turn_at_the_speed_of_their_template) {
     const auto squad = game.policemen();
     CHECK(!squad.empty());
     if (squad.empty()) return;
+    w.set_bool(game.pc, "bGodMode", true);  // or they shoot her down, and the checkpoint takes them away
     const auto rate = [&](Object* pawn) { return w.get_rot(w.get_object(pawn, "myController"), "RotationRate").yaw; };
     for (auto* bot : squad) CHECK_EQ(rate(bot), 60000);
 
@@ -9826,6 +9827,15 @@ TEST(me_flight_policemen_turn_at_the_speed_of_their_template) {
             before[bot] = w.is_live(bot) ? w.get_rot(bot, "Rotation").yaw : 0;
             leaned[bot] = w.is_live(bot) ? lean_yaw(bot) : 0;
         }
+        // Who looks at her keeps his body to her while he walks (01238bdc), so she has to change sides for a turn.
+        if (tick >= 100 && tick % 40 == 20)
+            for (auto* bot : squad)
+                if (w.is_live(bot)) {
+                    const auto at = w.get_vec(bot, "Location");
+                    const auto her = w.get_vec(game.pawn(), "Location");
+                    game.put({2 * at.x - her.x, 2 * at.y - her.y, her.z}, 0);
+                    break;
+                }
         game.ticks(1);
         for (auto* bot : squad)
             if (w.is_live(bot)) {
@@ -10403,13 +10413,14 @@ TEST(me_flight_policemen_aim_with_their_chest) {
                 if (!tree || !ai) continue;
                 Object* fire = nullptr;
                 bool stands = false, aims = false, chest = false;
+                int shots_on = 0;
                 for (auto* node : tree->nodes()) {
                     const float weight = tree->node_weight(node);
                     if (weight <= 0.f) continue;
                     if (apt::is_a(node, "AnimNodeSequence")) {
                         const auto clip = w.get_name(node, "AnimSeqName");
                         stands |= weight > .999f && clip == names().make("Stand");
-                        if (clip == names().make("standfire")) fire = node;
+                        if (clip == names().make("standfire")) fire = node, ++shots_on;
                     } else if (apt::is_a(node, "AnimNodeAimOffset")) {
                         aims |= weight > .999f && w.get_name(node, "NodeName") == names().make("IdleAimOffset");
                     }
@@ -10429,6 +10440,8 @@ TEST(me_flight_policemen_aim_with_their_chest) {
                 const float aside = std::abs(int16_t(w.get_rot(ai, "AimingRotation").yaw - w.get_rot(bot, "Rotation").yaw)) * 360.f / 65536.f;
                 float expected = pc[at].rifle - (aside < 15.f ? aside * 1.8f / 15.f : 1.8f + (aside - 15.f) * 2.2f / 15.f);
                 if (fire) {
+                    // His first shot after a walk, while the last one of the walk still holds his arms.
+                    if (shots_on > 1) continue;
                     // A shot that began in a walk plays on his arms alone (Custom_Weapon). Those of the PC are of men who
                     // stand: their whole upper body plays it. This leaves out 4 rows of 162 over the six seeds.
                     for (auto* node : tree->nodes()) {

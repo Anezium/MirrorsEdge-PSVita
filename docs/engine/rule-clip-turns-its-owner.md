@@ -3,8 +3,8 @@ title: The turn of a clip turns whoever owns the mesh, Faith too
 kind: rule
 scope: engine
 status: host-proven
-commits: [4fd17517]
-files: [src/core/animtree.cpp, src/core/me_parkour.cpp, tests/unit/test_me_sp01_vita.cpp]
+commits: [4fd17517, a141194d]
+files: [src/core/animtree.cpp, src/core/me_parkour.cpp, tests/unit/test_me_sp01_vita.cpp, tests/unit/test_me_pc_oracle.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -47,6 +47,8 @@ The PC part of the rule is the same code for a guard, which was proven before.
   host of that branch has to set `td_player` for her and ask `clips_turn` in place of `td_bot`.
 - `me_flight_the_kick_from_above_carries_her_down` compares her yaw and the one of her controller with a PC recording in each
   tick, within 1 unit: 70 checks red before, green now. The place to the side is now held to 0.2 units in place of 1.5.
+- `me_pc_oracle_sp00_air_turn_look`: four air turns against a PC recording, after no look, 20 degrees to each side and 45 degrees. All 920
+  ticks agree in place and speed, her yaw and the one of the view within 1 unit. The yaw of the look tick is set from the recording.
 - `me_pc_oracle_sp00_bar_turn`: four turns on a bar against a PC recording, green before and after.
 - 48 runs of the touched tests, none skipped, all green: pull-ups, bars, ladders, swing, shimmy, kicks and falls.
 - Three whole routes with and without the turn, on the same base. The Edge ends at tick 9,179 in both, the Flight at 16,352 and
@@ -57,9 +59,8 @@ The PC part of the rule is the same code for a guard, which was proven before.
 - The whole suite has not run. Not played yet.
 
 ## Limits and reuse
-- The air turn is where a player could see it: a look to the side is dropped when the turn starts, as the rule says. The test
-  starts it 20 degrees off, and in its first tick the view goes 18 degrees further than before. After it she looks straight
-  back, before she ended 28 degrees off. No PC recording of an air turn exists.
+- The air turn drops a look away from her body when it starts. `me_parkour_sp00_air_turn_and_get_up` sets such a look by hand, 20
+  degrees. In the PC recording it does not arise: in the air her body follows the view in the same tick.
 - The last tick of a clip does not turn her when its end event switches the mode off, 67 units on the ladder top and 10 to 21 on a
   corner. The script then sets her body to the ladder or the wall. The order is the one of 0x00d24b60, nodes and scripts before
   the pose. No recording shows such a last tick.

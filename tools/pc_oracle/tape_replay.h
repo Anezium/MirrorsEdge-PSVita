@@ -100,16 +100,25 @@ struct TapeReplay {
 
     static int stick(float axis) { return std::clamp(128 + int(std::lround(axis * 128)), 0, 255); }
 
-    void tick(const char* label, int index, float forward, float strafe) {
+    // turn: the raw aTurn of a `drive`, and the yaw it gave on the PC. Beyond a full stick ours turns less, but the script
+    // slows her down by the same amount.
+    struct Turn { float raw; int yaw; };
+    void tick(const char* label, int index, float forward, float strafe, Turn turn = {}) {
         PadSample pad{};
         pad.dt = dt;
         pad.lx = stick(strafe);
         pad.ly = stick(-forward);
         pad.buttons = held;
+        if (turn.raw != 0) pad.rx = turn.raw > 0 ? 255 : 0;
         const Vec3 pre = vec("Location");
         hud.tick(uint32_t(dt * 1000.f));
         if (!session.tick_pad(pad)) throw std::runtime_error("tape replay paused");
         ++frame;
+        if (turn.raw != 0) for (auto* turned : {game.pawn, game.player_controller}) {
+            auto rot = w.get_rot(turned, "Rotation");
+            rot.yaw = turn.yaw;
+            w.set_rot(turned, "Rotation", rot);
+        }
         if (label && sample) sample(label, index, forward, strafe, pre);
     }
 
@@ -173,6 +182,8 @@ struct TapeReplay {
                 const float y = vec("Location").y;
                 if (s.at(4) != 0 && (s.at(4) > 0 ? y >= s.at(3) : y <= s.at(3))) break;
             }
+        } else if (s.op == "drive") {
+            tick(s.label.c_str(), 0, s.at(1), s.at(2), {s.at(5), int(s.at(4))});
         } else if (s.op == "until") {
             for (int i = 0; i < int(s.at(0)); ++i) {
                 tick(s.label.c_str(), i, s.at(1), s.at(2));

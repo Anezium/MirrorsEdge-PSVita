@@ -76,6 +76,7 @@ and `--hz 60`. Route runs stop on death or pawn replacement.
 | `sp00_box_natural` | Step heights and headroom on moved boxes | `step*_rest` and `low*_rest` are natural; `deep`, `deep_low`, `gone_settle` follow a `put`, `deep_raw` a `raw` |
 | `sp00_buttons` | Crouch, jump, 180 turn, slide, vault | Natural |
 | `sp00_bar_turn` | The turn on a bar, pressed 9, 12, 15 and 18 ticks after she takes it. The golden file also has the yaw | Each follows a `put` in the air with a `vel` |
+| `sp00_air_turn_look` | The turn in the air after a look of 0, 20, -20 and 45 degrees. The golden file also has the yaw of her body and of the view | Each follows a `put` |
 | `sp00_rail_flat`, `sp00_rail_flat_60` | The railing at the planks from flat boards, where only the timer ends the vault, and after a jump. The second is for 60 Hz: a tick of a tape is one frame | Natural |
 | `sp01b_lift_death`, `sp01b_lift_policeman` | The lift of Flight: a death after the button, a policeman in front of it | All follow a `put`. Run with `--map "Escape_p?LoadCheckpoint=Chase_SolarPanels?Game=TdGame.TdSPStoryGame?AllowCPSaving=FALSE"` |
 | `sp01b_lift_buttons` | The call button and the inside button of the first lift, pressed; one picture every 0.3 s | Natural presses after a `put`. Needs `--mode d3d` and the checkpoint `after_intro_flight` |
