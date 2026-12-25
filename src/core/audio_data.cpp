@@ -1001,6 +1001,7 @@ std::vector<Object*> read_node(Object* o, AudioNodeInfo& n, int* empty_slots, bo
     if (n.cls == "SoundNodeRandom") {
         // 00B7F0EF: the PC picks an empty slot like another one, and that play is silent.
         n.weights.resize(children.size(), 1.f);
+        if (empty_slots) *empty_slots += int(std::count(children.begin(), children.end(), nullptr));
         return children;
     }
     if (!n.input_volume.empty()) n.input_volume.resize(children.size(), 1.f);
@@ -1146,8 +1147,9 @@ struct Builder {
 
         for (Object* child : children) {
             if (!child) {
-                ++out->graph_missing;
+                // The PC keeps an empty slot of a choice, and read_node has counted it: no sound is missing there.
                 if (n.cls == "SoundNodeRandom" && pc_audio(o)) cue->nodes[size_t(index)].children.push_back(-1);
+                else ++out->graph_missing;
                 continue;
             }
             const int ci = capture_node(child, index, depth + 1, cue);
