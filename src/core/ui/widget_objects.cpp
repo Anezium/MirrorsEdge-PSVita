@@ -789,7 +789,7 @@ void draw_image(Runtime& r, Object* component, const ImageBox& place, float alph
 // AnimationLoading, the picture of the sign that the disk is at work: a white circle that turns over its own shadow. Its
 // expressions: the place times 1.05, less .04 for the shadow, turned around the middle by -5 radians a second of real time
 // (the rows of the turn: 0x00bf1a40); the opacity is c + .5 (1 - c) s. The picture turns here and not its coordinates.
-const Object* sign_picture(const Object* material, FName name) {  // among the pictures that its expressions read
+const Object* sign_picture(const Object* material, Name name) {  // among the pictures that its expressions read
     const auto nodes = apt::property(material, "Expressions");
     for (int32_t i = 0; nodes.data && i < nodes.array().num; ++i)
         if (const auto* node = nodes.element(i).object(); node && apt::is_a(node, "MaterialExpressionTextureSample"))
