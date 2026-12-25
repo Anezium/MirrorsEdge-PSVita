@@ -551,11 +551,7 @@ bool CollisionGeometry::save_level_instanced(const std::string& path, Linker& lk
     return write_level_image(image, path, lk, sources, error, solids ? &shared : nullptr);
 }
 
-#ifdef __vita__
-bool own_meshes = false;
-#else
 bool own_meshes = std::getenv("ME_OWN_MESHES") != nullptr;
-#endif
 
 std::shared_ptr<const SharedMesh> CollisionMeshList::find(const Mesh& mesh, uint64_t sum, size_t size, size_t& after) {
     std::lock_guard<std::mutex> hold(lock_);
