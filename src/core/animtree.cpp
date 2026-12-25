@@ -5974,12 +5974,19 @@ void place_feet(AnimTreeRuntime::Impl* im, std::vector<LimbPull>& out, Pose pose
     who.slope = who.td_pawn && w.get_vec(im->owner, "Floor").z != 1.f;
     who.settled = who.td_pawn && w.get_float(im->owner, "SmoothOffset") == 0.f;
     who.dt = w.get_float(w.world_info(), "DeltaSeconds");
+    static const bool trace = std::getenv("ME_FEET_TRACE") != nullptr;
     // 0x012c6a90. When the ray meets nothing the PC reads a normal that nobody has written; here the leg then stretches.
     const auto ask = [&](const FootRay& ray) {
         SweepHit met;
         Ground ground;
         ground.hit = me_trace::movement_hit(w, im->owner, ray.hip, ray.end, {}, 0x2086, met);
         ground.place = met.location, ground.normal = ground.hit ? met.normal : Vec3{0, 0, 1};
+        if (trace) {
+            const auto at = w.get_vec(im->owner, "Location");
+            std::fprintf(stderr, "foot_ray hip %.3f %.3f %.3f foot %.3f %.3f %.3f end %.3f %.3f %.3f hit %d at %.3f %.3f %.3f floor %.4f level %d settled %d", ray.hip.x - at.x,
+                         ray.hip.y - at.y, ray.hip.z - at.z, ray.foot.x - at.x, ray.foot.y - at.y, ray.foot.z - at.z, ray.end.x - at.x, ray.end.y - at.y,
+                         ray.end.z - at.z, ground.hit, ground.place.x - at.x, ground.place.y - at.y, ground.place.z - at.z, ground.normal.z, !who.slope, who.settled);
+        }
         return ground;
     };
     for (const auto& control : im->foot_controls) {
@@ -5991,6 +5998,10 @@ void place_feet(AnimTreeRuntime::Impl* im, std::vector<LimbPull>& out, Pose pose
         const size_t before = out.size();
         place_foot(w, control.object, im->mesh_entry->mesh, control.pull, space, pose(chain), who, ask, &out);
         if (out.size() > before) out.back().strength = strength;
+        if (trace) {
+            const auto at = w.get_vec(im->owner, "Location"), to = w.get_vec(control.object, "EffectorLocation");
+            std::fprintf(stderr, " goal %.3f %.3f %.3f moves %d strength %.3f bone %zu\n", to.x - at.x, to.y - at.y, to.z - at.z, out.size() > before, strength, size_t(control.pull.hand));
+        }
     }
 }
 
