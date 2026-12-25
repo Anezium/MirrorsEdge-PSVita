@@ -962,6 +962,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     renderer.set_material_look(i, look);
                 });
                 renderer.set_film_states(state->material_params, !paused && menu == MeHudMenu::None);
+                if (scene_lamps) {
+                    auto& lamps = live_world.vm().me_state->scene_lamps;
+                    lamps.update(live_world);
+                    renderer.set_scene_lamps(lamps.live(), lamps.surface());
+                }
             }
             if (cost) dressed_at = now_us();
             if (const auto* profile = hud->profile()) {

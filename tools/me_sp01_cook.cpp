@@ -360,6 +360,7 @@ struct Cook {
     int placed = 0, hidden = 0, absent = 0, overrides = 0, vertex_lit = 0, atlas_lit = 0;
     int models = 0, bsp_faces = 0, num_views = 0, override_lists = 0;
     int override_slots = 0, non_null_slots = 0, loi_actors = 0, loi_draws = 0;
+    size_t own_channels = 0, unset_channels = 0;  // draws with other lighting channels than a wall, meshes without any
     // Moving meshes without a light map: lit in finish(), when every light and wall is known.
     struct Mover {
         LitActor actor;
@@ -1349,6 +1350,16 @@ struct Cook {
         }
         if (gathering) return;
         if (scene.draws.size() == first_draw && !waiting) throw std::runtime_error(obj->path() + ": empty mesh");
+        // The lamps of a scene ask for the channels while the game runs. Most meshes have the ones of a common wall, and the
+        // PC gives those to a mesh whose channels nobody set.
+        const uint32_t channels = lighting_channels(obj), common = channel_bits(obj, {"BSP", "Static"});
+        if (!apt::property(obj, "LightingChannels").field("bInitialized").flag()) {
+            ++unset_channels;
+        } else if (!channels || channels & ~common) {
+            if (channels >> 24) throw std::runtime_error(obj->path() + ": lighting channels past the flags of a draw");
+            for (size_t j = first_draw; j < scene.draws.size(); ++j) scene.draws[j].flags |= vita::scene_channel_flags(channels);
+            own_channels += scene.draws.size() - first_draw;
+        }
         if (bound) {
             for (size_t j = first_draw; j < scene.draws.size(); ++j) {
                 scene.draws[j].binding_index = int32_t(scene.bindings.size());
@@ -1750,6 +1761,9 @@ struct Cook {
                     rooms.add(corner(0), corner(1), corner(2), flags & vita::kMaterialTwoSided);
                 }
             }
+            // A beam has no soft end at a wall: say how many meet one before their far end, and the most that is lost.
+            size_t cut = 0;
+            float kept = 1;
             for (const auto i : draws) {
                 const auto& d = scene.draws[i];
                 const auto packed_end = [&](size_t v) { return reinterpret_cast<uint8_t*>(&scene.vertices[d.first_vertex + v]) + 12; };
@@ -1769,6 +1783,9 @@ struct Cook {
                 // lights is around its middle.
                 const bool lamp = beam::unpack(scene.materials.at(d.material_index).flags).kind == beam::Kind::Cone;
                 const auto inside = lamp ? rooms.entry(ends[0], ends[1]) : middle;
+                const float part = rooms.free_part(inside, ends[1]);
+                cut += part < .98f;
+                kept = std::min(kept, part);
                 for (uint32_t v = 0; v < d.vertex_count; ++v) {
                     const size_t id = d.first_vertex + v;
                     auto* bytes = packed_end(v);
@@ -1780,7 +1797,8 @@ struct Cook {
                     std::copy_n(packed.begin() + 8, 4, bytes + 8);
                 }
             }
-            std::cout << "beam rooms: level=" << level << " binding=" << binding << " draws=" << draws.size() << " walls=" << rooms.walls() << '\n';
+            std::cout << "beam rooms: level=" << level << " binding=" << binding << " draws=" << draws.size() << " walls=" << rooms.walls()
+                      << " cut_by_wall=" << cut << " least_kept=" << kept << '\n';
         }
     }
 
@@ -1904,7 +1922,7 @@ struct Cook {
         }
         std::printf("placements=%d absent=%d hidden=%d overrides=%d atlas=%d vertex=%d BSP=%d/%d views=%d\n",
                     placed, absent, hidden, overrides, atlas_lit, vertex_lit, models, bsp_faces, num_views);
-        std::printf("strip_doors=%d\n", strip_doors);
+        std::printf("strip_doors=%d own_lighting_channels=%zu unset=%zu\n", strip_doors, own_channels, unset_channels);
         const char* label = campaign ? stem.c_str() : "Edge";
         std::printf("%s bindings=%zu material_lists=%d\n", label, scene.bindings.size(), override_lists);
         std::printf("%s slots=%d non_null=%d LOI actors=%d draws=%d\n",
