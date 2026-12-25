@@ -1699,7 +1699,10 @@ void Vm::step_token(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
             return;
         }
         prop_addr = nullptr;
-        step(f, ctx, nullptr);
+        {
+            MemberBase base(*this, f.code[f.ip]);
+            step(f, ctx, nullptr);
+        }
         prop = member;
         if (prop_addr) prop_addr += member->offset;
         if (result) {
@@ -1850,7 +1853,7 @@ void Vm::array_element(Frame& f, int32_t idx, uint8_t* result) {
     auto* arr = reinterpret_cast<ScriptArray*>(prop_addr);
     auto* inner = static_cast<Property*>(prop->ref);
     if (idx < 0 || idx >= arr->num) {
-        if (result || idx < 0) {
+        if (result || idx < 0 || fixed_lists_) {
             warn(f, "accessed array '" + names().str(prop->name) + "' out of bounds");
             prop_addr = nullptr;
             prop = inner;
@@ -1862,7 +1865,7 @@ void Vm::array_element(Frame& f, int32_t idx, uint8_t* result) {
         if (inner->pk == PropKind::Struct && inner->ref) {
             auto* ss = static_cast<ScriptStruct*>(inner->ref);
             if (!ss->defaults.empty())
-                for (int32_t i = old; i <= idx; ++i)
+                for (int32_t i = old; i < idx; ++i)  // the PC (0x0114B38D) leaves the last one at zero
                     struct_copy(ss, static_cast<uint8_t*>(arr->data) + i * inner->elem_size,
                                 ss->defaults.data());
         }
@@ -1944,7 +1947,10 @@ void Vm::copy_struct_member(Frame& f, Object* ctx, uint8_t* result,
                             const Struct* type, Property* member) {
     SmallBuf buffer(type->props_size);
     prop_addr = nullptr;
-    step(f, ctx, buffer.data);
+    {
+        MemberBase base(*this, f.code[f.ip]);
+        step(f, ctx, buffer.data);
+    }
     prop = member;
     if (result) prop_copy(member, result, buffer.data + member->offset);
     struct_destroy(type, buffer.data);

@@ -271,7 +271,10 @@ next:
         ++steps_;
         f.ip += 3 + 2 * W;
         prop_addr = nullptr;
-        run<W>(f, ctx, nullptr);
+        {
+            MemberBase base(*this, f.code[f.ip]);
+            run<W>(f, ctx, nullptr);
+        }
         prop = Operand<W>::template load<Property>(at + 1);
         if (!prop_addr) return 0;
         prop_addr += prop->offset;
@@ -466,7 +469,10 @@ next:
         ++steps_;
         f.ip += 3 + 2 * W;
         prop_addr = nullptr;
-        run<W>(f, ctx, nullptr);
+        {
+            MemberBase base(*this, f.code[f.ip]);
+            run<W>(f, ctx, nullptr);
+        }
         auto* member = Operand<W>::template load<Property>(at + 1);
         prop = member;
         if (prop_addr) prop_addr += member->offset;

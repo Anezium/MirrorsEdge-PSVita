@@ -46,6 +46,14 @@ The railing is the plate of `S_H112_Rail_L2u`, 10 units thick and 96 high. READ 
 plate as their simple collision. With the sweep taken out, wall, parapet and railing are RED (22, 21 and 17 checks), and the open
 roof gives the same falls to the last digit. `ME_RAGDOLL_OPEN=1` gives the same three REDs with the same counts.
 
+The first face of each obstacle stands 65 units from the policeman (45 at first). His pose before the fall depends on where Faith is
+when he appears, because he turns to her at once. On g5 she still stood at the start of the chapter and he fell in the pose of a run.
+Now the film of the opening carries her along, so he turns, finds no floor (the case loads no level) and plays `HitMeleeOverEdge`, as
+`TdBotPawn.Falling` asks. That clip holds the left hand 53 units in front of him, inside the old wall. MEASURED: with Faith held at her
+old place, g15 gives the pose of g5 to a tenth of a unit. A part that starts inside an obstacle now fails the case with its own text.
+With the new places `ME_RAGDOLL_OPEN=1` gives 20, 27 and 24 red checks. At 100 and 200 units a second he comes to rest before the
+obstacle. No recording of the PC shows this clip, so its pose is not compared with the PC.
+
 Two bodies of the PC, one each at a wall and at a parapet of the Edge (`reports/ragdoll-pc`). Ours, dropped from the same pawn places
 with the same speeds but from another pose, end 41 and 49 units away from the hips of the PC. At the wall theirs sits with the head on
 the bricks after 4.3 s, ours lies flat beside it after 2.1 s. At the parapet both lie with the head on it, after 2.2 and 2.3 s.

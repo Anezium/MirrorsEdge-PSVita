@@ -97,7 +97,13 @@ uc.emu_start(at + 0x100, at + 0x100 + len(program))
 mantissa = struct.unpack('<Q', uc.mem_read(at + 16, 8))[0]
 check('x87 rounds to 53 bits, as in the game', not m.fail and mantissa & 0x7FF == 0 and mantissa == int(math.ldexp(1 / 3, 65)), hex(mantissa))
 
+if not pcfn.reference_estimate:
+    print(f'skip  the two estimates of the processor: they need {bench.WORK / "estimate.dll"}')
+    print(f'{len(bad)} wrong')
+    sys.exit(1 if bad else 0)
+
 # The same path as in a function: rsqrtss xmm0, xmm1, then a store of the result.
+m.estimate, m.guessed = pcfn.reference_estimate, False  # `average_speed` has no estimate, so the machine did not take it
 program = b'\xf3\x0f\x52\xc1' + b'\xf3\x0f\x11\x05' + struct.pack('<I', at + 32)
 uc.mem_write(at + 0x180, program)
 m.main.estimates[at + 0x180] = next(pcfn_md.disasm(program, at + 0x180))

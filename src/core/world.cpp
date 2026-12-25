@@ -473,7 +473,8 @@ bool World::event_parms(Object* o, const char* name,
                         const std::function<void(Function*, uint8_t*)>& fill,
                         const std::function<void(Function*, const uint8_t*)>& read, bool native_buffer) {
     if (!o) return false;
-    Function* fn = vm_.find_function(o, names().make(name));
+    // The memo of names keeps every address for good: only one of the program itself goes there.
+    Function* fn = vm_.find_function(o, is_literal(name) ? names().make(name) : names().make(std::string(name)));
     if (!fn) return false;
     ParmBuf parms(fn->props_size);
     if (fill) fill(fn, parms.data);
@@ -2448,7 +2449,24 @@ void World::forget_streamed_levels(const ObjectSet& removed) {
         else ++it;
 }
 
+void World::mesh_swapped(Object* actor, Object* component, Object* before, Object* now) {
+    auto it = std::find_if(mesh_swaps_.begin(), mesh_swaps_.end(),
+                           [&](const MeshSwap& s) { return s.component == component; });
+    if (it == mesh_swaps_.end()) mesh_swaps_.push_back({actor, component, before, now});
+    else it->mesh = now;
+    ++mesh_swap_revision_;
+}
+
 void World::forget_unloaded_objects(const ObjectSet& removed) {
+    if (!mesh_swaps_.empty()) {
+        const auto gone = std::remove_if(mesh_swaps_.begin(), mesh_swaps_.end(), [&](const MeshSwap& s) {
+            return removed.count(s.actor) || removed.count(s.component) || removed.count(s.mesh);
+        });
+        if (gone != mesh_swaps_.end()) {
+            mesh_swaps_.erase(gone, mesh_swaps_.end());
+            ++mesh_swap_revision_;
+        }
+    }
     // The final set, while the property storage is still valid. It holds what
     // release_level had, so the same size is the same set.
     const bool released = std::exchange(released_, 0) == removed.size();

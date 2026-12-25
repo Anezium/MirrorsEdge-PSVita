@@ -8,6 +8,7 @@
 #include "me_fade.h"
 #include "config.h"
 #include "me_save.h"
+#include "me_texts.h"
 
 namespace amr {
 
@@ -16,7 +17,7 @@ class AudioRuntime;
 class AudioMixer;
 class Kismet;
 
-enum class MeHudMenu { None, Pause, Main, Objectives, Options, Complete };
+enum class MeHudMenu { None, Pause, Main, Objectives, Options, Complete, Message };
 enum class MeHudKey { Up, Down, Left, Right, Cross, Circle, Start, Select };
 enum class MeHudAction {
     None, Pause, Resume, LastCheckpoint, Restart, Language, QuitToMenu, StartSP00, StartSP01, Objectives,
@@ -72,6 +73,8 @@ public:
     MeHud(const ConfigDb& db, MeHudLanguage language);
     void load_catalog(const ConfigDb& db, MeHudLanguage language);
     const MeHudState& state() const { return state_; }
+    // Those that the row of our options goes through: what is on the card.
+    void set_languages(std::vector<MeHudLanguage> on_card) { languages_ = std::move(on_card); }
     void set_reticle(MeHudState::Reticle mode) { state_.reticle = mode; }
     void set_progress(const std::string& objective, const std::string& checkpoint);
     // TdTutorialMessages key or TdTuContent MCDesc[n]. Zero holds until cleared.
@@ -94,6 +97,8 @@ public:
     void tutorial_move_changed(uint8_t challenge, uint8_t move);
     void chapter_complete(MeChapter chapter);
     void enter_game();
+    // A page of its own that says `text`, then `detail`. Cross, circle and start answer QuitToMenu.
+    void message(MeText text, const std::string& detail);
     void set_resume_only(bool value) { resume_only_ = value; refresh_menu(); }
     void set_checkpoint_available(bool value) { checkpoint_available_ = value; refresh_menu(); }
     void set_health_ratio(float value);
@@ -153,7 +158,8 @@ private:
     };
     struct Cue { uint32_t at; std::string text; };
     MeHudState state_;
-    Catalog catalogs_[2];
+    Catalog catalogs_[kMeLanguages];
+    std::vector<MeHudLanguage> languages_{MeHudLanguage::FRA, MeHudLanguage::INT};
     std::string prompt_key_, subtitle_key_;
     bool sp01_ = false, caption_ = false;
     std::vector<MeChapter> chapters_;
@@ -175,6 +181,7 @@ private:
     std::vector<MeHudAction> menu_actions_;
     const Catalog& catalog() const { return catalogs_[int(state_.language)]; }
     void refresh_menu();
+    MeHudLanguage next_language(bool forward) const;
     bool refresh_prompt();
     bool refresh_subtitles();
     void retire_cues();

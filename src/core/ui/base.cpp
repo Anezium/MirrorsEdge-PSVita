@@ -31,6 +31,7 @@ Object* viewport_of(Runtime& r, Object* player) {
         const auto* type = r.world.linker().find_class(get_text(engine, "ConsoleClassName"));
         r.world.set_object(viewport, "ViewportConsole", make(r, type ? type->path().c_str() : "Engine.Console", viewport));
     }
+    if (player) r.world.set_object(player, "ViewportClient", viewport);
     const Property* property = nullptr;
     auto* players = reinterpret_cast<ScriptArray*>(slot(engine, "GamePlayers", &property));
     if (player && players && !players->num) {
@@ -51,7 +52,7 @@ bool Runtime::start(std::string* error) {
         return type ? vm.new_object(type, outer, type->name) : nullptr;
     };
     auto* viewport = viewport_of(*this, impl_->player);
-    if (!(interaction = made("Engine.UIInteraction", viewport))) return false;
+    if (!(interaction = made("TdGame.TdUIInteraction", viewport))) return false;
     world.set_object(viewport, "UIController", interaction);
     if (!(client = made("TdGame.TdGameUISceneClient", interaction))) return false;
     world.set_object(interaction, "SceneClient", client);
@@ -63,7 +64,7 @@ bool Runtime::start(std::string* error) {
         }
         world.set_object(client, "ActiveSkin", skin);
     }
-    if (!start_data(*this, impl_->player, error)) return false;
+    if (!start_data(*this, impl_->player_logs_in ? nullptr : impl_->player, error)) return false;
     world.set_object(interaction, "DataStoreManager", stores);
     world.set_object(client, "DataStoreManager", stores);
     if (auto* controller = world.get_object(impl_->player, "Actor"))

@@ -1,8 +1,14 @@
 // The events of the widgets and the operations that hang on them.
 #include "core/kismet.h"
 #include "core/ui/base.h"
+#include "core/ui/text_property.h"
+#include "core/ui/data.h"
+#include "core/ue_math.h"
 
 #include <algorithm>
+#include <climits>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace amr::ui {
@@ -70,24 +76,97 @@ apt::Value slot(const Object* variable, PropKind kind) {
     return {};
 }
 
+const char* wanted_of(PropKind kind) {
+    return kind == PropKind::Object ? "SeqVar_Object" : kind == PropKind::Int ? "SeqVar_Int"
+         : kind == PropKind::Str ? "SeqVar_String" : kind == PropKind::Name ? "SeqVar_Name" : "SeqVar_Float";
+}
+
 // USequenceOp.GetObjectVars and the like: all the variables of the links with this description.
-// 0x00e1bca0 and its sisters. Only the links that expect this very class count, 0x00e1ba20.
+// 0x00e1bca0 and its sisters. Only the links that expect this very class count, 0x00e1ba20; for objects a class above
+// it will do, and a list of objects gives all it holds, 0x00e25e30.
 std::vector<apt::Value> slots(const Object* op, const std::string* text, PropKind kind) {
     std::vector<apt::Value> out;
-    const char* wanted = kind == PropKind::Object ? "SeqVar_Object" : kind == PropKind::Int ? "SeqVar_Int"
-                       : kind == PropKind::Str ? "SeqVar_String" : kind == PropKind::Name ? "SeqVar_Name" : "SeqVar_Float";
+    const char* wanted = wanted_of(kind);
     const auto links = apt::property(op, "VariableLinks");
     for (int32_t i = 0; i < links.array().num; ++i) {
         const auto link = links.element(i);
-        const auto* expected = link.field("ExpectedType").object();
-        if (!expected || names().str(expected->name) != wanted) continue;
+        const auto* expected = static_cast<const Class*>(link.field("ExpectedType").object());
+        if (!expected) continue;
+        const std::string type = names().str(expected->name);
+        const bool objects = kind == PropKind::Object, lists = objects && type == "SeqVar_ObjectList";
+        if (type != wanted && !lists && !(objects && (type == "SequenceVariable" || type == "SequenceObject"))) continue;
         if (text && text_of(link.field("LinkDesc")) != *text) continue;
         const auto variables = link.field("LinkedVariables").array();
         for (int32_t k = 0; k < variables.num; ++k)
-            if (auto* variable = static_cast<Object**>(variables.data)[k])
-                if (const auto value = slot(variable, kind); value.data) out.push_back(value);
+            if (auto* variable = static_cast<Object**>(variables.data)[k]) {
+                const bool list = objects && apt::is_a(variable, "SeqVar_ObjectList");
+                if (list) {
+                    const auto held = apt::property(variable, "ObjList");
+                    for (int32_t n = 0; n < held.array().num; ++n) out.push_back(held.element(n));
+                } else if (const auto value = slot(variable, kind); value.data && !lists) {
+                    out.push_back(value);
+                }
+            }
     }
     return out;
+}
+
+// The class a union stands for in a link: the first of its own that the expected one is or comes from.
+std::string union_kind(const Object* variable, const Object* expected) {
+    const auto supported = apt::property(variable, "SupportedVariableClasses");
+    for (int32_t i = 0; expected && i < supported.array().num; ++i)
+        for (auto* type = static_cast<const Class*>(expected); type; type = type->super_class())
+            if (type == supported.element(i).object()) return names().str(type->name);
+    return {};
+}
+
+// SeqVar_Union 180, 0x00e1c950: what was written as one kind is there as every other kind too. The page of the
+// checkpoints reads the number of the chapter as a text and gives it on as a number.
+// Left out: the object that a text names; no menu reads it.
+void spread(Object* variable, const Object* expected) {
+    if (!apt::is_a(variable, "SeqVar_Union")) return;
+    const auto put = [&](const char* name, auto value) { std::memcpy(writable(apt::property(variable, name)), &value, sizeof value); };
+    const auto put_text = [&](const std::string& text) {
+        str_set(*reinterpret_cast<ScriptArray*>(writable(apt::property(variable, "StringValue"))), text);
+    };
+    const std::string kind = union_kind(variable, expected);
+    Object* const nothing = nullptr;
+    if (kind == "SeqVar_Bool") {
+        const int32_t on = apt::property(variable, "BoolValue").as<int32_t>(PropKind::Int);
+        put("IntValue", on), put("FloatValue", float(on)), put_text(on ? "True" : "False");
+    } else if (kind == "SeqVar_Int") {
+        const int32_t whole = apt::property(variable, "IntValue").as<int32_t>(PropKind::Int);
+        put("BoolValue", int32_t(whole != 0)), put("FloatValue", float(whole)), put_text(std::to_string(whole));
+    } else if (kind == "SeqVar_Object") {
+        const Object* held = apt::property(variable, "ObjectValue").object();
+        put("IntValue", int32_t(0)), put("FloatValue", 0.f), put("BoolValue", int32_t(held != nullptr));
+        put_text(held ? held->path() : "None");
+        return;
+    } else if (kind == "SeqVar_String") {
+        const std::string text = text_of(apt::property(variable, "StringValue"));
+        const auto is = [&](std::initializer_list<const char*> words) {
+            return std::any_of(words.begin(), words.end(), [&](const char* word) { return same_text(text, word); });
+        };
+        int32_t whole = 0, on = 0;
+        float number = 0;
+        if (is({"1", "True", "Yes"})) {
+            whole = on = 1;
+        } else if (!text.empty() && !is({"0", "False", "No"})) {
+            const std::string digits = text.substr(0, text.find_first_not_of("+-0123456789.eE \t"));
+            on = 1;
+            whole = int32_t(std::clamp<long long>(std::strtoll(digits.c_str(), nullptr, 10), INT32_MIN, INT32_MAX));
+            number = float(std::strtod(digits.c_str(), nullptr));
+        }
+        put("BoolValue", on), put("IntValue", whole), put("FloatValue", number);
+    } else if (kind == "SeqVar_Float") {
+        const float number = apt::property(variable, "FloatValue").as<float>(PropKind::Float);
+        char text[64];
+        std::snprintf(text, sizeof text, "%f", double(number));
+        put("BoolValue", int32_t(number != 0)), put("IntValue", ue_trunc(number)), put_text(text);
+    } else {
+        return;
+    }
+    put("ObjectValue", nothing);
 }
 
 template<class T>
@@ -100,19 +179,39 @@ void put_all(const Object* op, const char* text, PropKind kind, T value) {
 bool carries(const apt::Value& link, PropKind kind) {
     const auto variables = link.field("LinkedVariables").array();
     for (int32_t k = 0; k < variables.num; ++k)
-        if (auto* variable = static_cast<Object**>(variables.data)[k]) return slot(variable, kind).data != nullptr;
+        if (auto* variable = static_cast<Object**>(variables.data)[k]) {
+            if (apt::is_a(variable, "SeqVar_Union") &&  // 0x00e08470, 0x00e084f0
+                union_kind(variable, link.field("ExpectedType").object()) != wanted_of(kind)) return false;
+            return slot(variable, kind).data || (kind == PropKind::Object && apt::is_a(variable, "SeqVar_ObjectList"));
+        }
     return false;
+}
+
+void write_variable(Object* op, const apt::Value& link) {
+    const auto name = link.field("PropertyName").as<Name>(PropKind::Name);
+    if (name.none()) return;
+    const auto from = property_named(op, std::string(names().str(name)));
+    if (!from.data) return;
+    const std::string text = text_of(link.field("LinkDesc"));
+    const bool list = from.property->pk == PropKind::Array;
+    const auto* inner = list ? prop_inner(from.property) : from.property;
+    if (!carries(link, inner->pk) || (list && (inner->pk == PropKind::Str || inner->pk == PropKind::Name))) return;
+    const auto to = slots(op, &text, inner->pk);
+    const int32_t count = list ? std::min<int32_t>(from.array().num, int32_t(to.size())) : int32_t(to.size());
+    for (int32_t k = 0; k < count; ++k)
+        prop_copy_elem(to[size_t(k)].property, writable(to[size_t(k)]), list ? from.element(k).data : from.data);
 }
 
 }  // namespace
 
-void read_variables(Object* op) {  // USequenceOp 154, 0x00e0e240
+// USequenceOp 154, 0x00e0e240
+void read_variables(Object* op) {
     const auto links = apt::property(op, "VariableLinks");
     for (int32_t i = 0; i < links.array().num; ++i) {
         const auto link = links.element(i);
         const auto name = link.field("PropertyName").as<Name>(PropKind::Name);
         if (name.none()) continue;
-        const auto to = apt::property(op, names().str(name).c_str());
+        const auto to = property_named(op, std::string(names().str(name)));
         if (!to.data) continue;
         const std::string text = text_of(link.field("LinkDesc"));
         const bool list = to.property->pk == PropKind::Array;
@@ -155,22 +254,15 @@ void read_variables(Object* op) {  // USequenceOp 154, 0x00e0e240
     }
 }
 
-void write_variables(Object* op) {  // USequenceOp 150, 0x00e0e300
+// USequenceOp 150, 0x00e0e300
+void write_variables(Object* op) {
     const auto links = apt::property(op, "VariableLinks");
     for (int32_t i = 0; i < links.array().num; ++i) {
         const auto link = links.element(i);
-        const auto name = link.field("PropertyName").as<Name>(PropKind::Name);
-        if (name.none()) continue;
-        const auto from = apt::property(op, names().str(name).c_str());
-        if (!from.data) continue;
-        const std::string text = text_of(link.field("LinkDesc"));
-        const bool list = from.property->pk == PropKind::Array;
-        const auto* inner = list ? prop_inner(from.property) : from.property;
-        if (!carries(link, inner->pk) || (list && (inner->pk == PropKind::Str || inner->pk == PropKind::Name))) continue;
-        const auto to = slots(op, &text, inner->pk);
-        const int32_t count = list ? std::min<int32_t>(from.array().num, int32_t(to.size())) : int32_t(to.size());
-        for (int32_t k = 0; k < count; ++k)
-            prop_copy_elem(to[size_t(k)].property, writable(to[size_t(k)]), list ? from.element(k).data : from.data);
+        write_variable(op, link);
+        const auto held = link.field("LinkedVariables").array();
+        for (int32_t k = 0; k < held.num; ++k)
+            if (auto* variable = static_cast<Object**>(held.data)[k]) spread(variable, link.field("ExpectedType").object());
     }
 }
 
@@ -211,14 +303,16 @@ void call_handler(Runtime& r, Object* op) {
             event_call(r, target, name.c_str(), {op});
 }
 
-void action_variables(Object* op) {  // UIAction 16C, 0x00e60160
+// UIAction 16C, 0x00e60160
+void action_variables(Object* op) {
     put_all(op, "Player Index", PropKind::Int, apt::property(op, "PlayerIndex").as<int32_t>(PropKind::Int));
     put_all(op, "Gamepad Id", PropKind::Int, apt::property(op, "GamepadID").as<int32_t>(PropKind::Int));
 }
 
 }  // namespace
 
-void action_activated(Runtime& r, Object* op) {  // UIAction 0x00e6ce60
+// UIAction 0x00e6ce60
+void action_activated(Runtime& r, Object* op) {
     if (r.world.get_bool(op, "bAutoTargetOwner") && !apt::property(op, "Targets").array().num)
         if (auto* owner = owner_of_sequence(r, op)) append(op, "Targets", owner);
     action_variables(op);
@@ -228,7 +322,8 @@ void raise_output(Object* op, int32_t i) { raise(op, "OutputLinks", i); }
 
 namespace {
 
-void action_over(Runtime& r, Object* op) {  // UIAction 0x00e6ceb0, SequenceOp 0x00e07f60
+// UIAction 0x00e6ceb0, SequenceOp 0x00e07f60
+void action_over(Runtime& r, Object* op) {
     if (op->is_a(r.impl().types.action) && r.world.get_bool(op, "bAutoTargetOwner")) {
         const auto targets = apt::property(op, "Targets").array();
         if (targets.num == 1 && *static_cast<Object**>(targets.data) == owner_of_sequence(r, op)) remove_at(op, "Targets", 0);
@@ -236,7 +331,8 @@ void action_over(Runtime& r, Object* op) {  // UIAction 0x00e6ceb0, SequenceOp 0
     if (r.world.get_bool(op, "bAutoActivateOutputLinks")) raise_all(op);
 }
 
-void compare_int(Runtime&, Object* op) {  // SeqCond_CompareInt 0x00e198a0
+// SeqCond_CompareInt 0x00e198a0
+void compare_int(Runtime&, Object* op) {
     const int32_t a = apt::property(op, "ValueA").as<int32_t>(PropKind::Int);
     const int32_t b = apt::property(op, "ValueB").as<int32_t>(PropKind::Int);
     const bool result[] = {a <= b, a > b, a == b, a < b, a >= b};
@@ -244,7 +340,8 @@ void compare_int(Runtime&, Object* op) {  // SeqCond_CompareInt 0x00e198a0
         if (result[i]) raise(op, "OutputLinks", i, true);
 }
 
-void change_state(Runtime& r, Object* op) {  // UIAction_ActivateState 0x00e6cf90
+// UIAction_ActivateState 0x00e6cf90
+void change_state(Runtime& r, Object* op) {
     r.world.set_bool(op, "bStateChangeFailed", false);
     action_activated(r, op);
     const int32_t player = apt::property(op, "PlayerIndex").as<int32_t>(PropKind::Int);
@@ -264,7 +361,8 @@ void change_state(Runtime& r, Object* op) {  // UIAction_ActivateState 0x00e6cf9
     raise(op, "OutputLinks", failed ? 1 : 0);
 }
 
-void set_focus_action(Runtime& r, Object* op) {  // UIAction_SetFocus 0x00e6e4b0: widgets only, for the first player
+// UIAction_SetFocus 0x00e6e4b0: widgets only, for the first player
+void set_focus_action(Runtime& r, Object* op) {
     action_activated(r, op);
     for (int32_t i = 0; i < apt::property(op, "Targets").array().num; ++i) {
         auto* target = static_cast<Object**>(apt::property(op, "Targets").array().data)[i];
@@ -272,14 +370,37 @@ void set_focus_action(Runtime& r, Object* op) {  // UIAction_SetFocus 0x00e6e4b0
     }
 }
 
-void activate_level_event(Runtime& r, Object* op) {  // UIAction_ActivateLevelEvent 0x00e6e900
+// UIAction_ActivateLevelEvent 0x00e6e900
+void activate_level_event(Runtime& r, Object* op) {
     action_activated(r, op);
     raise(op, "OutputLinks", level_event(r, r.world.get_name(op, "EventName")) ? 1 : 0);
 }
 
+Object* scene_of_action(Runtime& r, Object* op) {  // UIAction.GetOwner, then UIScreenObject 17C
+    auto* o = owner_of_sequence(r, op);
+    while (o && !apt::is_a(o, "UIScene")) o = r.world.get_object(o, "Owner");
+    return o;
+}
+// UIAction_OpenScene 0x00e6d290
+void open_scene_action(Runtime& r, Object* op) {
+    action_activated(r, op);
+    Object* opened = nullptr;
+    const bool done = r.open(r.world.get_object(op, "Scene"), 0, &opened);
+    r.world.set_object(op, "OpenedScene", opened);
+    raise(op, "OutputLinks", done ? 0 : 1);  // also when the scene was open before
+}
+// UIAction_CloseScene 0x00e6d390
+void close_scene_action(Runtime& r, Object* op) {
+    action_activated(r, op);
+    auto* scene = r.world.get_object(op, "Scene");
+    if (!scene && r.world.get_bool(op, "bAutoTargetOwner")) scene = scene_of_action(r, op);
+    raise(op, "OutputLinks", r.close(scene) ? 0 : 1);
+}
+
 // ---- running ----
 
-Object* running_sequence(Runtime& r, Object* op) {  // 0x00e6ca60: a sequence of a state runs in the one above it
+// 0x00e6ca60: a sequence of a state runs in the one above it
+Object* running_sequence(Runtime& r, Object* op) {
     auto* sequence = apt::property(op, "ParentSequence").object();
     auto* own = sequence;
     while (sequence && sequence->is_a(r.impl().types.state_sequence))
@@ -287,7 +408,8 @@ Object* running_sequence(Runtime& r, Object* op) {  // 0x00e6ca60: a sequence of
     return sequence ? sequence : own;
 }
 
-void queue(Object* sequence, Object* op, bool top) {  // USequence.QueueSequenceOp 0x00e0e530
+// USequence.QueueSequenceOp 0x00e0e530
+void queue(Object* sequence, Object* op, bool top) {
     if (!op || find_in(sequence, "ActiveSequenceOps", op) >= 0) return;
     append(sequence, "ActiveSequenceOps", op);
     if (top) return;
@@ -307,7 +429,8 @@ void receive(Runtime& r, Object* sequence, Object* from, const Link& link, bool 
     queue(sequence, link.op, top);
 }
 
-void run(Runtime& r, Object* sequence, float dt) {  // USequence.ExecuteActiveOps 0x00e11ae0
+// USequence.ExecuteActiveOps 0x00e11ae0
+void run(Runtime& r, Object* sequence, float dt) {
     auto& w = r.world;
     std::vector<Object*> latent;
     for (int step = 0; step < 999; ++step) {  // a sequence that turns on itself stops there
@@ -333,7 +456,7 @@ void run(Runtime& r, Object* sequence, float dt) {  // USequence.ExecuteActiveOp
             event_call(r, op, "Deactivated", {});
             write_variables(op);
         } else if (w.get_bool(op, "bLatentExecution")) {
-            latent.push_back(op);
+            if (std::find(latent.begin(), latent.end(), op) == latent.end()) latent.push_back(op);  // once, 0x00e0c1d0
         }
         const auto outputs = apt::property(op, "OutputLinks");
         if (over || w.get_bool(op, "bLatentExecution"))
@@ -456,7 +579,7 @@ bool event_call(Runtime& r, Object* o, const char* name, const std::vector<Arg>&
 
 bool delegate_call(Runtime& r, Object* o, const char* name, const std::vector<Arg>& args, bool* result) {
     if (result) *result = false;
-    const auto bound = apt::property(o, (std::string("__") + name + "__Delegate").c_str())
+    const auto bound = property_named(o, std::string("__") + name + "__Delegate")
                            .as<ScriptDelegate>(PropKind::Delegate);
     if (bound.function.none()) return false;
     return event_call(r, bound.object ? bound.object : o, names().str(bound.function).c_str(), args, result);
@@ -466,6 +589,21 @@ Object* owner_of_sequence(Runtime& r, Object* op) {
     for (auto* outer = op ? op->outer : nullptr; outer; outer = outer->outer)
         if (is_widget(r, outer) || outer->is_a(r.impl().scene_type)) return outer;
     return nullptr;
+}
+
+void event_variables(Runtime& r, Object* event) {  // UIEvent 16C
+    auto* activator = r.world.get_object(event, "EventActivator");
+    const auto number = [&](const char* name) { return apt::property(event, name).as<int32_t>(PropKind::Int); };
+    put_all(event, "Activator", PropKind::Object, activator);  // 0x00e5fee0
+    for (const char* name : {"Player Index", "Gamepad Id"})  // one pad, the one of the player
+        put_all(event, name, PropKind::Int, number("PlayerIndex"));
+    if (activator && r.world.get_object(event, "EventOwner") && event->is_a(r.impl().types.state_event) &&
+        apt::is_a(activator, "UIState"))  // 0x00e60090
+        put_all(event, "State", PropKind::Object, activator);
+    if (apt::is_a(event, "UIEvent_TdOptionChanged")) {  // 0x0126c520
+        put_all(event, "Old Index", PropKind::Int, number("PreviousIndex"));
+        put_all(event, "New Index", PropKind::Int, number("CurrentIndex"));
+    }
 }
 
 // UIEvent 194: 0x00e61070 asks, 0x00e6ca60 runs.
@@ -494,10 +632,7 @@ bool activate_event(Runtime& r, Object* event, int32_t player, Object* owner, Ob
     w.set_bool(event, "bActive", true);
     w.set_float(event, "ActivationTime", now);
     event_call(r, event, "Activated", {});
-    put_all(event, "Activator", PropKind::Object, activator);  // 0x00e5fee0
-    put_all(event, "Player Index", PropKind::Int, player);
-    put_all(event, "Gamepad Id", PropKind::Int, player);
-    if (event->is_a(r.impl().types.state_event)) put_all(event, "State", PropKind::Object, activator);  // 0x00e60090
+    event_variables(r, event);
     raise_all(event);
 
     auto* sequence = running_sequence(r, event);
@@ -549,7 +684,8 @@ void make_events(Runtime& r, Object* o) {
                 r.world.set_object(sequence, "ParentSequence", container);
 }
 
-void tick_sequence(Runtime& r, Object* sequence, float dt) {  // USequence 158, 0x00e12300
+// USequence 158, 0x00e12300
+void tick_sequence(Runtime& r, Object* sequence, float dt) {
     for (auto* above = sequence; above; above = apt::property(above, "ParentSequence").object())  // 0x00e06730
         if (!r.world.get_bool(above, "bEnabled")) return;
     auto& delayed = r.impl().delayed;
@@ -564,7 +700,8 @@ void tick_sequence(Runtime& r, Object* sequence, float dt) {  // USequence 158, 
     run(r, sequence, dt);
 }
 
-bool level_event(Runtime& r, Name event) {  // 0x0129ed00
+// 0x0129ed00
+bool level_event(Runtime& r, Name event) {
     auto* kismet = r.world.kismet();
     if (!kismet || !r.impl().player) return false;
     bool found = false;
@@ -578,13 +715,39 @@ bool level_event(Runtime& r, Name event) {  // 0x0129ed00
 
 void action_class(Runtime& r, const char* path, const ActionOps& ops) { r.impl().action_tables[path] = ops; }
 
-bool caption_over(Runtime& r, Object* op, float) {  // UIAction_TdMainMenuStickCaptionAnimation 0x012820b0
+// UIAction_TdMainMenuStickCaptionAnimation 0x012820b0
+bool caption_over(Runtime& r, Object* op, float) {
     const bool over = r.world.get_bool(op, "bIsDone");
     if (over) raise(op, "OutputLinks", 0);
     return over;
 }
 
+// 0x00c54330: where the scene client has the cursor. Nothing moves it without a mouse.
+bool cursor_position(Runtime& r, int32_t& x, int32_t& y) {
+    if (!r.client) return false;
+    const auto* place = reinterpret_cast<const int32_t*>(apt::property(r.client, "MousePosition").data);
+    x = place[0], y = place[1];
+    return true;
+}
+
+uint32_t level_action(Runtime& r, Object* op) {
+    const auto& ops = action_ops(r, op);
+    if (!ops.activated) return 0;
+    ops.activated(r, op);
+    uint32_t outputs = 0;
+    const auto links = apt::property(op, "OutputLinks").array();
+    for (int32_t i = 0; i < links.num && i < 32; ++i) {
+        const auto impulse = entry(op, "OutputLinks", i).field("bHasImpulse");
+        if (!impulse.flag()) continue;
+        outputs |= 1u << i;
+        set_flag(impulse, false);
+    }
+    return outputs;
+}
+
 void add_actions(Runtime& r) {
+    action_class(r, "Engine.UIAction_OpenScene", {open_scene_action});
+    action_class(r, "Engine.UIAction_CloseScene", {close_scene_action});
     action_class(r, "TdGame.UIAction_TdMainMenuStickCaptionAnimation", {nullptr, caption_over});
     action_class(r, "Engine.SequenceAction", {call_handler});
     action_class(r, "Engine.UIAction", {action_activated});

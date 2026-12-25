@@ -356,6 +356,15 @@ private:
     std::vector<NativeFn> by_index_;
     std::vector<CoreOp> inline_core_by_index_;
     bool skipped_optional_ = false;
+    // On while the element of a list is worked out under a member, list[i].x. Such a list never grows, read or written.
+    // It stays on for all that runs below, as on the PC: its index, and the functions that the index calls.
+    bool fixed_lists_ = false;
+    struct MemberBase {
+        bool& fixed;
+        const bool before = fixed;
+        MemberBase(Vm& vm, uint8_t token) : fixed(vm.fixed_lists_) { if (token == EX_DynArrayElement) fixed = true; }
+        ~MemberBase() { fixed = before; }
+    };
     StateFrame* state_frame_of(const Object* o) const {
         for (StateFrame* sf = o ? o->state : nullptr; sf; sf = sf->next_owner)
             if (sf->owner == this) return sf;

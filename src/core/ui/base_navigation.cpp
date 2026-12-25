@@ -73,7 +73,8 @@ void chain_children(Runtime& r, Object* o) {
     }
 }
 
-Box box_of(Runtime& r, Object* o) {  // 0x00c78480
+// 0x00c78480
+Box box_of(Runtime& r, Object* o) {
     Box box{o, {}, r.world.get_float(o, "ZDepth")};
     for (int face = 0; face < FaceCount; ++face) box.edge[face] = get_position(r, o, Face(face), Scale::PixelViewport);
     return box;
@@ -128,24 +129,34 @@ Object* neighbour(Object* widget, Face face) {
     return links->target[face];
 }
 
-bool holds(Runtime& r, Object* o, const Object* child) {  // UIScreenObject.ContainsChild 0x00c59300, with all below
+// UIScreenObject.ContainsChild 0x00c59300, with all below
+bool holds(Runtime& r, Object* o, const Object* child) {
     for (int32_t i = 0; child && i < children_of(r, o).num; ++i)
         if (auto* one = child_of(r, o, i); one && (one == child || holds(r, one, child))) return true;
     return false;
 }
 
-bool focus_first(Runtime& r, Object* o, int32_t player, bool first) {
-    const auto& ops = r.ops(o);
-    return ops.focus_end ? ops.focus_end(r, o, player, first) : focus_first_here(r, o, player, first);
+bool focus_first(Runtime& r, Object* o, Object* sender, int32_t player, bool first) {
+    return r.ops(o).focus_first(r, o, sender, player, first);
 }
-bool focus_first_here(Runtime& r, Object* o, int32_t player, bool first) {  // 148, 0x00c5a4a0 and 14C, 0x00c5a510
-    const auto* links = targets(o, player);
-    auto* child = links ? first ? links->first : links->last : nullptr;
-    return child && (focus_first(r, child, player, first) || r.ops(o).set_focus_to_child(r, o, child, player));
+bool navigate(Runtime& r, Object* o, Object* sender, Face face, int32_t player) {
+    return r.ops(o).navigate(r, o, sender, face, player);
+}
+bool next_control(Runtime& r, Object* o, Object* sender, int32_t player, bool forward) {
+    return r.ops(o).next_control(r, o, sender, player, forward);
 }
 
-bool navigate(Runtime& r, Object* o, Object* sender, Face face, int32_t player) {  // UIScreenObject 158, 0x00c744c0
-    if (const auto& ops = r.ops(o); ops.focus_sender) sender = ops.focus_sender(r, o, sender);
+namespace {
+
+// 148, 0x00c5a4a0 and 14C, 0x00c5a510
+bool screen_focus_first(Runtime& r, Object* o, Object*, int32_t player, bool first) {
+    const auto* links = targets(o, player);
+    auto* child = links ? first ? links->first : links->last : nullptr;
+    return child && (focus_first(r, child, nullptr, player, first) || r.ops(o).set_focus_to_child(r, o, child, player));
+}
+
+// UIScreenObject 158, 0x00c744c0
+bool screen_navigate(Runtime& r, Object* o, Object* sender, Face face, int32_t player) {
     if (sender && is_widget(r, sender) && holds(r, o, sender)) {
         auto* next = neighbour(sender, face);
         auto* ahead = next;
@@ -161,19 +172,21 @@ bool navigate(Runtime& r, Object* o, Object* sender, Face face, int32_t player) 
 }
 
 // UIScreenObject 150, 0x00c74360 and 154, 0x00c74410
-bool next_control(Runtime& r, Object* o, Object* sender, int32_t player, bool forward) {
-    if (const auto& ops = r.ops(o); ops.focus_sender) sender = ops.focus_sender(r, o, sender);
+bool screen_next_control(Runtime& r, Object* o, Object* sender, int32_t player, bool forward) {
     if (is_widget(r, sender) && holds(r, o, sender)) {
         const auto* links = targets(sender, player);
         auto* next = links ? forward ? links->next : links->previous : nullptr;
-        if (next && (focus_first(r, next, player, forward) || r.ops(o).set_focus_to_child(r, o, next, player))) return true;
+        if (next && (focus_first(r, next, nullptr, player, forward) || r.ops(o).set_focus_to_child(r, o, next, player))) return true;
     }
     auto* parent = parent_of(r, o);
     if (parent && sender != parent && next_control(r, parent, o, player, forward)) return true;
-    return focus_first(r, o, player, forward);
+    return focus_first(r, o, nullptr, player, forward);
 }
 
-void rebuild_navigation(Runtime& r, Object* o) {  // 128, 0x00c5a1d0
+}  // namespace
+
+// 128, 0x00c5a1d0
+void rebuild_navigation(Runtime& r, Object* o) {
     number_children(r, o);
     chain_children(r, o);
     if (const auto& ops = r.ops(o); ops.auto_navigation) ops.auto_navigation(r, o);
@@ -185,6 +198,11 @@ void add_navigation(Runtime& r) {
     WidgetOps widget;
     widget.auto_navigation = find_neighbours;
     widget_class(r, "Engine.UIObject", widget);
+    WidgetOps screen;
+    screen.focus_first = screen_focus_first;
+    screen.navigate = screen_navigate;
+    screen.next_control = screen_next_control;
+    widget_class(r, "Engine.UIScreenObject", screen);
 }
 
 }  // namespace amr::ui

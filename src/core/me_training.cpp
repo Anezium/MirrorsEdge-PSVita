@@ -450,45 +450,6 @@ void update_me_training_opponent(World& world) {
     me_track_player_without_team(world, ai);
 }
 
-bool advance_me_training_root(World& w, Object* pawn, Object* node,
-                              const AnimSequence& seq, float previous, float current) {
-    // TriggerCannedAnim requests both root channels for the rear disarm.
-    // The front disarm deliberately keeps both actors in place.
-    if (w.get_byte(pawn, "MovementState") != 36 || !w.get_bool(pawn, "bIsUsingRootRotation") ||
-        !w.get_bool(pawn, "bIsUsingRootMotion") || seq.tracks.empty()) return false;
-    auto* slot = w.get_object(pawn, "CustomCannedNode3p");
-    auto* tree = slot ? animtree_runtime_for_object(w, slot) : nullptr;
-    if (!tree || tree->custom_sequence(slot) != node) return false;
-    // The two bodies share an authored frame (+Z forward, -Y up). Keep
-    // translation in that starting frame while the partner turns to face
-    // the player. The slot's first root pose remains on the skeleton.
-    const auto& root = seq.tracks.front();
-    Vec3 a{}, b{};
-    Quat qa{}, qb{};
-    sample_track(root, previous, seq.length, false, &a, &qa, AnimBasis::PcRoot);
-    sample_track(root, current, seq.length, false, &b, &qb, AnimBasis::PcRoot);
-    auto yaw = [](Quat q) { return ue_round(detmath::atan2(-q.y, q.w) * (65536.f / 3.1415926535897932f)); };
-    auto rotation = w.get_rot(pawn, "Rotation");
-    const int start_yaw = yaw(qa);
-    const float forward = b.z - a.z, right = b.x - a.x;
-    if (forward != 0.f || right != 0.f || a.y != b.y) {
-        const int base = rotation.yaw - start_yaw + (root.rot.empty() ? 0 : yaw(root.rot.front()));
-        const float x = UeMath::get().cos_u(base), y = UeMath::get().sin_u(base);
-        const Vec3 delta{x * forward - y * right, y * forward + x * right, a.y - b.y};
-        // Actor.Move sweeps the active cylinder without resetting its base.
-        w.event_parms(pawn, "Move", [&](Function* fn, uint8_t* args) {
-            auto* p = fn->find_prop(names().make("Delta"));
-            if (!p || p->pk != PropKind::Struct || p->size() != sizeof delta)
-                throw VmError{"unexpected Actor.Move ABI"};
-            std::memcpy(args + p->offset, &delta, sizeof delta);
-        }, {}, true);
-    }
-    rotation.yaw = int16_t(rotation.yaw + yaw(qb) - start_yaw);
-    w.set_rot(pawn, "Rotation", rotation);
-    w.set_rot(pawn, "DesiredRotation", rotation);
-    return true;
-}
-
 namespace {
 
 constexpr uint8_t kWalking = 1;

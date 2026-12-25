@@ -51,6 +51,10 @@
 #include <thread>
 #endif
 
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
+
 namespace amr {
 namespace {
 
@@ -794,6 +798,7 @@ struct AudioMixer::Output {
         }
         sync.lock();
         while (count == slots.size()) sync.wait_releasing(true);
+        waiting += frame.frames;
         slots[(head + count) % slots.size()] = std::move(frame);
         ++count;
         allow_idle = bool(reserve);
@@ -861,7 +866,7 @@ struct AudioMixer::Output {
         threaded = false;
     }
 
-    void render(Frame& frame) {
+    void render(Frame& frame, uint32_t later = 0) {
         assert(renderer.frame_counter_ == frame.tick);
         renderer.set_output_rate(frame.rate);
         for (auto& command : frame.commands) {
@@ -891,7 +896,7 @@ struct AudioMixer::Output {
         // A replay or a capped game tick can run slower than the device
         // clock. Only the live renderer can advance further; cue callbacks,
         // voice limits, RNG and simulation time stay on the original tick.
-        const uint32_t extra = reserve && frame.frames ? reserve(frame.frames) : 0;
+        const uint32_t extra = reserve && frame.frames ? reserve(frame.frames, later) : 0;
         const uint32_t rendered = frame.frames + extra;
         renderer.tick_frames(rendered, frame.paused);
         // Decoder failure can end a render voice early. Only the game clock
@@ -915,21 +920,23 @@ struct AudioMixer::Output {
             Frame frame;
             if (!idle) {
                 frame = std::move(slots[head]);
+                waiting -= frame.frames;
                 head = (head + 1) % slots.size();
                 if (count-- == slots.size()) sync.signal(true);
             }
             busy = true;
+            const uint32_t later = waiting;
             sync.unlock();
 
             try {
                 if (!failed && !idle) {
                     last_paused = frame.paused;
-                    render(frame);
+                    render(frame, later);
                 } else if (!failed) {
                     // Wall-clock wakeup during e.g. a long file read on the
                     // game thread. Render existing voices with the last
                     // listener/paused state, without consuming a game tick.
-                    if (const auto extra = reserve(0)) {
+                    if (const auto extra = reserve(0, 0)) {
                         renderer.tick_frames(extra, last_paused);
                         --renderer.frame_counter_;
                         sink(renderer.block_.data(), extra);
@@ -969,6 +976,7 @@ struct AudioMixer::Output {
     size_t head = 0;
     size_t count = 0;
     size_t high_water = 0;
+    uint32_t waiting = 0;       // frames of the ticks in the slots, protected by sync
     uint64_t run_clocks = 0;
     bool allow_idle = false;    // protected by sync
     bool held = false;          // protected by sync
@@ -1496,6 +1504,64 @@ static float low_pass_step(float high, float rate) {
     return std::min(1.f, (std::sqrt(m * m + 2.f * m * rest) - m) / rest);
 }
 
+// `n` frames of a voice that stay inside one decoded block. The same arithmetic in the same order as the loop of
+// render_voice, so the same bits.
+template <int kChannels>
+static double mix_block(const int16_t* pcm, uint32_t first, double cursor, double step, float gl, float gr, float env,
+                        float* __restrict out_l, float* __restrict out_r, size_t n) {
+    constexpr size_t kBatch = 32;
+    int16_t pair[kBatch * 2 * kChannels];  // the frame at the cursor and the next one
+    float part[kBatch];
+#ifdef __ARM_NEON
+    const float32x4_t left = vdupq_n_f32(gl), right = vdupq_n_f32(gr), envelope = vdupq_n_f32(env);
+    const auto wide = [](int16x4_t x) { return vcvtq_n_f32_s32(vmovl_s16(x), 15); };  // / 32768, exact
+#endif
+    while (n) {
+        const size_t count = std::min(n, kBatch);
+        for (size_t i = 0; i < count; ++i) {
+            const uint32_t frame = uint32_t(cursor);
+            part[i] = float(cursor - double(frame));
+            std::memcpy(pair + i * 2 * kChannels, pcm + size_t(frame - first) * kChannels, 4 * kChannels);
+            cursor += step;
+        }
+        size_t i = 0;
+#ifdef __ARM_NEON
+        for (; i + 4 <= count; i += 4) {
+            const float32x4_t frac = vld1q_f32(part + i);
+            float32x4_t l, r;
+            if constexpr (kChannels == 1) {
+                const int16x4x2_t at = vld2_s16(pair + i * 2);
+                const float32x4_t x = wide(at.val[0]);
+                l = r = vaddq_f32(x, vmulq_f32(vsubq_f32(wide(at.val[1]), x), frac));
+            } else {
+                const int16x4x4_t at = vld4_s16(pair + i * 4);
+                const float32x4_t x = wide(at.val[0]), y = wide(at.val[1]);
+                l = vaddq_f32(x, vmulq_f32(vsubq_f32(wide(at.val[2]), x), frac));
+                r = vaddq_f32(y, vmulq_f32(vsubq_f32(wide(at.val[3]), y), frac));
+            }
+            vst1q_f32(out_l + i, vaddq_f32(vld1q_f32(out_l + i), vmulq_f32(vmulq_f32(l, left), envelope)));
+            vst1q_f32(out_r + i, vaddq_f32(vld1q_f32(out_r + i), vmulq_f32(vmulq_f32(r, right), envelope)));
+        }
+#endif
+        for (; i < count; ++i) {
+            const int16_t* at = pair + i * 2 * kChannels;
+            const float x = float(at[0]) / 32768.0f, y = float(at[kChannels]) / 32768.0f;
+            const float l = x + (y - x) * part[i];
+            float r = l;
+            if constexpr (kChannels == 2) {
+                const float x1 = float(at[1]) / 32768.0f, y1 = float(at[3]) / 32768.0f;
+                r = x1 + (y1 - x1) * part[i];
+            }
+            out_l[i] += l * gl * env;
+            out_r[i] += r * gr * env;
+        }
+        out_l += count;
+        out_r += count;
+        n -= count;
+    }
+    return cursor;
+}
+
 void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frames) {
     if (v.finished) return;
     if (!v.asset) {
@@ -1583,7 +1649,32 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
     const float pass = muffled ? low_pass_step(high, float(rate_)) : 1.f;
     bool fresh = muffled && !v.muffled;
     v.muffled = muffled;
+    // Nearly every voice: from sample to sample only the place in the wave changes.
+    bool plain = is_ima && !fading && !muffled && !sink && v.step > 0.0 && (a.channels == 1 || a.channels == 2);
+#ifdef AMR_TEST_SWITCHES
+    plain &= !every_sample;
+#endif
+    const float level = v.pc_audio ? clampf(v.fade_to, 0.f, max_envelope) : v.fade_to;
     for (size_t i = start; i < frames; ++i) {
+        if (plain && v.cursor >= 0.0 &&
+            (silent || (v.block_index == uint32_t(v.cursor) / block_frames && v.block.size() > vch))) {
+            // As far as the next frame is in this block too, and the loop does not end.
+            const uint32_t first = v.block_index * block_frames;
+            const double last =
+                silent ? loop_end_d : std::min(double(first + uint32_t(v.block.size() / vch) - 1), loop_end_d);
+            const double room = (last - v.cursor) / v.step - 1.0;
+            const size_t n = room >= 1.0 ? size_t(std::min(double(frames - i), room)) : 0;
+            if (n) {
+                if (silent)
+                    for (size_t k = 0; k < n; ++k) v.cursor += v.step;
+                else
+                    v.cursor = (a.channels == 1 ? mix_block<1> : mix_block<2>)(
+                        v.block.data(), first, v.cursor, v.step, gl, gr, level, out_l + i, out_r + i, n);
+                v.frames_played += n;
+                i += n;
+                if (i == frames) break;
+            }
+        }
         float l = 0.0f;
         float r = 0.0f;
         if (!silent) {
@@ -1733,6 +1824,7 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
             if (v.loops_left == 0 || v.loops_left > 1) {
                 if (v.loops_left > 1) --v.loops_left;
                 v.cursor -= double(loop_len);
+                if (v.cursor >= loop_end_d) v.cursor = v.loop_begin;  // a loop shorter than one step
                 if (vorbis_codec) {
                     v.vorbis->prefetch->rewind();
                     v.vstart = 0.0;
@@ -2503,7 +2595,8 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
         return false;
     }
     // Optional on both VAP1 and loose installations. Never open it on a worker.
-    mixer_.load_captions(options.asset_dir + "/audio.vst");
+    if (options.captions.empty() || !mixer_.load_captions(options.captions))
+        mixer_.load_captions(options.asset_dir + "/audio.vst");
     int parsed = 0;
     mixer_.bank_ = AudioBank::open(options.asset_dir + "/audio.vap", error_);
     if (mixer_.bank_) {
@@ -3796,7 +3889,7 @@ bool AudioRuntime::hears(Object* actor, Object* cue, const Vec3& from) {
 }
 
 Object* AudioRuntime::actor_play_sound(Object* actor, Object* cue, const Vec3* location,
-                                       bool use_location, bool* started, SoundTie tie) {
+                                       bool use_location, bool* started, SoundTie tie, float subtitle_priority) {
     ++stats_.native_calls;
     if (started) *started = false;
     if (!ready_ || !cue) return nullptr;
@@ -3810,7 +3903,7 @@ Object* AudioRuntime::actor_play_sound(Object* actor, Object* cue, const Vec3* l
         src = &loc;
     }
     const uint32_t id = start_cue(cue, actor, nullptr, nullptr, src, 1.0f, 1.0f, src != nullptr,
-                                  false, "PlaySound");
+                                  false, "PlaySound", nullptr, false, subtitle_priority);
     if (id && actor && !use_location && lk_.profile() == GameProfile::MirrorsEdge)
         bindings_.at(id).follow_owner = true;
     if (id) bindings_.at(id).tie = tie;
@@ -3911,7 +4004,8 @@ bool audio_anim_notify(World& world, Object* owner, Object* component, Object* n
             location = world.get_vec(owner, "Location");
     }
     // 0xd0834f makes the component a part of the owner. What 0x12b5e30 does was not read.
-    audio->actor_play_sound(owner, cue, &location, !follow, nullptr, character ? SoundTie::Unknown : SoundTie::Part);
+    audio->actor_play_sound(owner, cue, &location, !follow, nullptr, character ? SoundTie::Unknown : SoundTie::Part,
+                            character ? 1.f : me_notify_subtitle_priority);
     return true;
 }
 
@@ -3924,6 +4018,7 @@ uint32_t AudioRuntime::play_director_cue(Object* cue, float volume, float pitch,
 }
 
 void AudioRuntime::set_group_volume(const std::string& group, float gain) {
+    if (on_group_volume) on_group_volume(group, gain);
     if (lk_.profile() == GameProfile::MirrorsEdge) {
         const auto name = names().make(group);
         const bool master = name == names().make("Master");

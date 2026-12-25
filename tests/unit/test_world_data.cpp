@@ -614,7 +614,7 @@ TEST(world_actor_iterators_real_packages) {
 
     IterProbe all_out = run_actor_iterator(r.lk, vm, w, all, actor_class, self, true);
     CHECK_EQ(size_t(all_out.count), live);
-    CHECK(all_out.last != nullptr);
+    CHECK(all_out.last == nullptr);  // a loop that has met all leaves its variable at None, PC 0x00ef3860
 
     IterProbe dyn_out = run_actor_iterator(r.lk, vm, w, dynamic, actor_class, self, true);
     CHECK_EQ(size_t(dyn_out.count), non_static);

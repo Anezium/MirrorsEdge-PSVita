@@ -3,13 +3,16 @@
 #endif
 #include "core/card_writer.h"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <csignal>
 #include <cstdlib>
 #include <exception>
 #include <string>
 
 #include "core/engine_clock.h"
+#include "core/host_checks.h"
 #include "core/thread_layout.h"
 
 namespace amr {
@@ -99,6 +102,10 @@ void CardWriter::run() {
             Job job = std::move(jobs_.front().job);
             jobs_.pop_front();
             sync_.unlock();
+#if ME_HOST_CHECKS
+            // A slow card, for the tests of what the game does meanwhile.
+            if (const char* delay = std::getenv("AMR_CARD_DELAY_MS")) std::this_thread::sleep_for(std::chrono::milliseconds(std::min(20000, std::max(0, std::atoi(delay)))));
+#endif
             try { job(); } catch (const std::exception&) {}  // a job reports its own failures
         }
         sync_.lock();

@@ -5,10 +5,12 @@
 #include <map>
 
 #include "core/config.h"
+#include "core/kismet.h"
 #include "core/linker.h"
 #include "core/me_world.h"
 #include "core/ui/base.h"
 #include "core/ui/data.h"
+#include "core/ui/widget_credits.h"
 
 namespace amr {
 namespace {
@@ -131,6 +133,7 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
     ui::add_store(runtime, runtime.stores, store, nullptr);
     ui::add_store(runtime, runtime.stores, maps, nullptr);
     const std::string fake_tag = names().str(world.get_name(store, "Tag")), map_tag = names().str(world.get_name(maps, "Tag"));
+    std::printf("tag\t%s\n", fake_tag.c_str());
     int32_t all_maps = 0;
     for (std::string file; !(file = ui::map_text(maps, all_maps, "Filename")).empty(); ++all_maps) {
         std::printf("map\t'%s\t'%s\n", file.c_str(), ui::map_text(maps, all_maps, "MapName").c_str());
@@ -171,7 +174,8 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
             things.push_back(made(type));
             number[things.back()] = int(things.size()) - 1;
         }
-        const char* const kinds[] = {"Int", "String", "Name", "Object"};
+        const char* const kinds[] = {"Int", "String", "Name", "Object", "Union", "ObjectList", "Float", "Bool", "Player"};
+        const char* const words[] = {"", "0", "1", "true", "No", "12", "-7", "3.25", "12abc", "abc", "-0.5e1"};
         const uint32_t own = pick == 0 ? 0 : pick < 3 ? pick : 3;
         const auto list = apt::property(op, "VariableLinks");
         auto& array = *reinterpret_cast<ScriptArray*>(at(op, "VariableLinks"));
@@ -186,14 +190,14 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
             std::memcpy(const_cast<uint8_t*>(link.field("PropertyName").data), &name, sizeof name);
             auto& held_by = *reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(link.field("LinkedVariables").data));
             array_resize(held_by, int32_t(dice(4)), sizeof(Object*));
-            const char* expected = kinds[dice(6) ? own : dice(4)];
+            const char* expected = kinds[dice(6) ? own : pick > 2 && dice(2) ? 5 : dice(9)];
             const Object* type = linker.find_class(std::string("Engine.SeqVar_") + expected);
             std::memcpy(const_cast<uint8_t*>(link.field("ExpectedType").data), &type, sizeof type);
             std::printf("link\t%s\t%s\t%s", text, names().str(name).c_str(), expected);
             for (int32_t k = 0; k < held_by.num; ++k) {
                 Object* variable = nullptr;
                 if (dice(8)) {
-                    const uint32_t kind = dice(6) ? own : dice(4);
+                    const uint32_t kind = dice(4) ? own : dice(6);
                     variable = made((std::string("Engine.SeqVar_") + kinds[kind]).c_str());
                     variables.push_back({variable, kind});
                     std::printf("\t%s", kinds[kind]);
@@ -204,13 +208,29 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
             }
             std::printf("\n");
         }
+        const auto names_one = [&](const std::string& text) {
+            for (const auto* one : things)
+                if (one && one->path() == text) return true;
+            return false;
+        };
         const auto told = [&](const char* when) {
             std::printf("%s", when);
             for (const auto& one : variables)
                 if (one.second == 0) std::printf("\t%d", ui::get_int(one.first, "IntValue"));
                 else if (one.second == 1) std::printf("\t'%s", ui::get_text(one.first, "StrValue").c_str());
                 else if (one.second == 2) std::printf("\t%s", names().str(world.get_name(one.first, "NameValue")).c_str());
-                else std::printf("\t%d", who(world.get_object(one.first, "ObjValue")));
+                else if (one.second == 3) std::printf("\t%d", who(world.get_object(one.first, "ObjValue")));
+                else if (one.second == 4) {
+                    const Object* held = world.get_object(one.first, "ObjectValue");
+                    const std::string text = ui::get_text(one.first, "StringValue");
+                    std::printf("\t%d|%d|%u|%d|%s", ui::get_int(one.first, "IntValue"), ui::get_int(one.first, "BoolValue"),
+                                bits(world.get_float(one.first, "FloatValue")), who(held),
+                                names_one(text) ? "path" : text.c_str());
+                } else {
+                    const auto held = apt::property(one.first, "ObjList").array();
+                    std::printf("\t");
+                    for (int32_t k = 0; k < held.num; ++k) std::printf("%d ", who(static_cast<Object**>(held.data)[k]));
+                }
             std::printf("\n");
         };
         const auto fill = [&] {
@@ -218,12 +238,22 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
                 if (one.second == 0) ui::set_int(one.first, "IntValue", int32_t(dice(50)) - 10);
                 else if (one.second == 1) ui::set_text(one.first, "StrValue", text());
                 else if (one.second == 2) world.set_name(one.first, "NameValue", names().make(dice(2) ? "Red" : "Blue"));
-                else world.set_object(one.first, "ObjValue", things[dice(4)]);
+                else if (one.second == 3) world.set_object(one.first, "ObjValue", things[dice(4)]);
+                else if (one.second == 4) {
+                    ui::set_int(one.first, "IntValue", int32_t(dice(50)) - 10), ui::set_int(one.first, "BoolValue", int32_t(dice(2)));
+                    world.set_float(one.first, "FloatValue", float(int32_t(dice(400)) - 100) / 8);
+                    ui::set_text(one.first, "StringValue", words[dice(11)]);
+                    world.set_object(one.first, "ObjectValue", things[dice(4)]);
+                } else {
+                    std::vector<Object*> all;
+                    for (uint32_t i = dice(4); i > 0; --i) all.push_back(things[dice(4)]);
+                    objects(one.first, "ObjList", all);
+                }
         };
         const auto change = [&] {
             const char* name = tied[pick].property;
             if (pick == 0) set_int(op, name, int32_t(dice(9)));
-            if (pick == 1) set_text(op, name, text());
+            if (pick == 1) set_text(op, name, dice(2) ? words[dice(11)] : text());
             if (pick == 2) set_name(op, name, dice(2) ? "Green" : "None");
             if (pick < 3) return;
             std::vector<Object*> all;
@@ -342,7 +372,10 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
             std::printf("\n");
         };
         if (type < 2) {
-            set_text(op, "DataFieldMarkupString", dice(6) ? "<" + fake_tag + ":Field>" : "");
+            const std::string good = "<" + fake_tag + ":Field>";
+            const std::string odd[] = {"", "words", "words" + good, good + "words", good + good, "<" + fake_tag + ":Field", "<Nobody:Field>",
+                                       "<" + fake_tag + ">", "<:Field>", "<" + fake_tag + ":>", "<" + fake_tag + ":Field;1.Name>"};
+            set_text(op, "DataFieldMarkupString", dice(3) ? good : odd[dice(11)]);
             auto* scene = dice(3) ? nullptr : nodes[0];
             world.set_object(op, "TargetScene", scene);
             std::printf("set\tTargetScene\tobject\t%d\n", who(scene));
@@ -435,6 +468,191 @@ int ui_action_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int c
             std::printf("\t%d", world.get_bool(level, name));
         }
         std::printf("\ncoming\t%d\n", me_level_on_its_way(world, level));
+    }
+    // What an event writes in its variables.
+    for (int n = 0; n < count; ++n) {
+        number.clear();
+        const char* const events[] = {"Engine.UIEvent", "Engine.UIEvent_OnEnterState", "TdGame.UIEvent_TdOptionChanged"};
+        auto* event = made(events[dice(3)]);
+        const char* const activators[] = {"Engine.UIState_Focused", "Engine.UILabel"};
+        const uint32_t which = dice(3);
+        auto* activator = which < 2 ? made(activators[which]) : nullptr;
+        if (activator) number[activator] = 1;
+        world.set_object(event, "EventActivator", activator);
+        auto* owner = dice(4) ? made("Engine.UILabel") : nullptr;
+        world.set_object(event, "EventOwner", owner);
+        std::printf("owner\t%d\n", owner != nullptr);
+        std::printf("event\t%s\t%s", names().str(event->cls->name).c_str(), activator ? activators[which] + 7 : "-");
+        for (const char* name : {"PlayerIndex", "CurrentIndex", "PreviousIndex"}) {
+            ui::set_number(event, name, int32_t(dice(30)) - 5);
+            std::printf("\t%d", ui::get_int(event, name));
+        }
+        const char* const texts[] = {"Activator", "Player Index", "Gamepad Id", "State", "Old Index", "New Index", "Other"};
+        array_resize(*reinterpret_cast<ScriptArray*>(at(event, "VariableLinks")), 5,
+                     prop_element_stride(prop_inner(apt::property(event, "VariableLinks").property)));
+        std::vector<Object*> variables;
+        for (int32_t i = 0; i < 5; ++i) {
+            const auto link = apt::property(event, "VariableLinks").element(i);
+            const uint32_t text = dice(7);
+            auto* variable = made(dice(6) == 0 ? (text % 3 ? "Engine.SeqVar_Object" : "Engine.SeqVar_Int")
+                                               : (text % 3 ? "Engine.SeqVar_Int" : "Engine.SeqVar_Object"));
+            const Object* type = variable->cls;
+            str_set(*reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(link.field("LinkDesc").data)), texts[text]);
+            std::memcpy(const_cast<uint8_t*>(link.field("ExpectedType").data), &type, sizeof type);
+            auto& held_by = *reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(link.field("LinkedVariables").data));
+            array_resize(held_by, 1, sizeof(Object*));
+            static_cast<Object**>(held_by.data)[0] = variable;
+            variables.push_back(variable);
+            std::printf("\t%s\t%s", texts[text], names().str(variable->cls->name).c_str());
+        }
+        ui::event_variables(runtime, event);
+        std::printf("\nheld by");
+        for (auto* variable : variables)
+            if (apt::is_a(variable, "SeqVar_Int")) std::printf("\t%d", ui::get_int(variable, "IntValue"));
+            else std::printf("\t%d", who(world.get_object(variable, "ObjValue")));
+        std::printf("\n");
+    }
+    // The times of the time trials, and the films that a scene starts.
+    for (int i = 0; i < count; ++i) {
+        const float t = float(int32_t(dice(2000000)) - 200000) / float(1 + dice(999));
+        std::printf("time\t%u\t%s\n", bits(t), ui::time_text(t).c_str());
+        char seconds[32];
+        std::snprintf(seconds, sizeof seconds, i % 3 ? "%.3f" : "%g", double(t));
+        std::printf("written time\t%s\t%s\n", seconds, ui::time_text(float(std::strtod(seconds, nullptr))).c_str());
+    }
+    struct Films : BinkMovieBackend {
+        bool on = false;
+        std::string heard;
+        bool start(const std::string& name) override { return heard += " start:" + name, true; }
+        bool playing() override { return on; }
+        void stop() override { heard += " stop"; }
+    } films;
+    {
+        runtime.interaction = made("TdGame.TdUIInteraction");
+        runtime.impl().probe = [&](Object* o, const std::string& what, bool*) {
+            if (o == runtime.interaction)
+                films.heard += " " + what + (runtime.impl().given && int((*runtime.impl().given)[0].number) ? ":1" : ":0");
+            return true;
+        };
+        for (int i = 0; i < count; ++i) {
+            const bool start_screen = dice(2) != 0;
+            auto* scene = made(start_screen ? "TdGame.TdUIScene_Start" : "TdGame.TdUIScene");
+            if (start_screen) world.set_float(scene, "TimeElapsed", 3.f);
+            runtime.films = dice(6) ? &films : nullptr;
+            std::printf("films\t%d\t%d\n", start_screen, runtime.films != nullptr);
+            for (int step = 0; step < 8; ++step) {
+                const uint32_t what = dice(start_screen ? 2 : 3);
+                const std::string name = text();
+                const bool block = dice(2) != 0;
+                films.on = dice(2) != 0;
+                films.heard.clear();
+                if (what == 0) ui::start_film(runtime, scene, name, block);
+                if (what == 1) ui::stop_film(runtime, scene);
+                if (what == 2) ui::tick_game_scene(runtime, scene, true, 0.f);
+                std::printf("film\t%u\t'%s\t%d\t%d\nfilmed\t'%s\t%d\t%d\t%u\t%s\n", what, name.c_str(), block, films.on,
+                            films.heard.c_str(), world.get_bool(scene, "bCurrentlyPlayingMovie"),
+                            world.get_bool(scene, "bIsBlockingInputDuringMovie"),
+                            start_screen ? bits(world.get_float(scene, "TimeElapsed")) : 0,
+                            str_get(*reinterpret_cast<const ScriptArray*>(apt::property(scene, "CurrentPlayingMovieName").data)).c_str());
+            }
+        }
+    }
+    runtime.films = &films;
+    films.on = true;
+    std::printf("attract\t%s\n",
+                str_get(*reinterpret_cast<const ScriptArray*>(apt::property(made("TdGame.TdUIScene_Start"), "MovieName").data)).c_str());
+    // The names that go up at the end: random blocks, some parts for one machine only.
+    for (int i = 0; i < count / 4; ++i) {
+        std::map<std::string, std::string> table;
+        ui::Credits c;
+        c.count = 1 + int32_t(dice(9)), c.most = 1 + int32_t(dice(6));
+        c.speed = float(1 + dice(40)) / 3.f, c.last = dice(2) != 0;
+        const auto set = [&](const std::string& key, const std::string& value) { table[key] = value; };
+        const char* const words[] = {"", "Lead Team", "x", "<PC>", "<PS3>only", "a<PC>after", "a < b", "Someone Long Named"};
+        for (int32_t b = 0; b < c.count; ++b) {
+            const std::string block = "Block" + std::to_string(b);
+            const uint32_t parts = dice(4);
+            set(block + "Header", words[dice(3)]), set(block + "SubBlocks", std::to_string(parts));
+            for (uint32_t p = 0; p < parts; ++p) {
+                const std::string part = block + "SubBlock" + std::to_string(p);
+                const uint32_t names = dice(5);
+                set(part + "Header", words[dice(8)]), set(part + "Names", std::to_string(names));
+                for (uint32_t n = 0; n < names; ++n) set(part + "Name" + std::to_string(n), words[dice(8)]);
+            }
+        }
+        const float place[4] = {float(dice(400)) / 3.f, float(300 + dice(700)) / 1.5f, float(200 + dice(1000)) / 1.7f,
+                                float(200 + dice(600)) / 1.3f};
+        float now = float(dice(1000)) / 7.f;
+        std::printf("credits\t%d\t%d\t%u\t%d\t%u\t%u\t%u\t%u\t%u", c.count, c.most, bits(c.speed), c.last, bits(place[0]),
+                    bits(place[1]), bits(place[2]), bits(place[3]), bits(now));
+        for (const auto& row : table) std::printf("\t%s=%s", row.first.c_str(), row.second.c_str());
+        std::string drawn;
+        c.text = [&](const std::string& key) { return table[key]; };
+        c.measure = [](ui::Credits::Kind font, const std::string& line) {
+            return ui::Extent{float(line.size()) * 6.5f + float(font), line.empty() ? 0.f : 10.f + 3.f * float(font)};
+        };
+        c.draw = [&](ui::Credits::Kind font, float x, float y, const std::string& line) {
+            if (!line.empty())
+                drawn += " " + std::to_string(int(font)) + ":" + std::to_string(bits(x)) + ":" + std::to_string(bits(y)) + ":" + line;
+        };
+        c.read();
+        c.start = now;
+        const auto told = [&](bool over) {
+            std::printf("\ncredited\t%d\t%d\t%u\t%u\t%zu\t'%s", over, c.offset, bits(c.start), bits(c.shift), c.blocks.size(),
+                        drawn.c_str());
+        };
+        told(false);
+        for (int step = 0; step < 60; ++step) {
+            now += float(dice(200)) / 60.f;
+            drawn.clear();
+            std::printf("\nroll\t%u", bits(now));
+            const bool over = c.show(now, place[0], place[1], place[2], place[3]);
+            told(over);
+        }
+        std::printf("\n");
+    }
+    // What some scenes add to their tick.
+    runtime.client = made("TdGame.TdGameUISceneClient");
+    std::string heard;
+    runtime.impl().probe = [&](Object*, const std::string& what, bool*) {
+        if (what == "SetVisibility" || what == "Tick") heard += " " + what;
+        return true;
+    };
+    const char* const scenes[] = {"TdUIScene_Start", "TdUIScene_SupersMessage", "TdUIScene_TutorialHUDMessage", "TdUIScene", "TdUIScene_MainMenu"};
+    const char* const times[] = {"Opacity", "TimeElapsed", "TimeElapsedInScene", "TimeTillAttractMovie", "TimeTillStartButton", "Duration"};
+    const char* const flags[] = {"bSkippedfirstTick", "bBlockAttractMode", "bCurrentlyPlayingMovie", "bAutoClose"};
+    for (int i = 0; i < count; ++i) {
+        const char* kind = scenes[dice(5)];
+        auto* scene = made((std::string("TdGame.") + kind).c_str());
+        auto* other = made("TdGame.TdUIScene");
+        const bool top = dice(4) != 0;
+        world.set_bool(other, "bPauseGameWhileActive", dice(4) == 0);
+        const auto has = [&](const char* name) { return apt::property(scene, name).data != nullptr; };
+        for (const char* name : times)
+            if (has(name)) world.set_float(scene, name, float(dice(24)) / 8.f);
+        for (const char* name : flags)
+            if (has(name)) world.set_bool(scene, name, dice(3) != 0);
+        if (has("PressStartLabel")) world.set_object(scene, "PressStartLabel", made("Engine.UILabel"));
+        world.set_bool(scene, "bPauseGameWhileActive", dice(5) == 0);
+        const auto told = [&] {
+            for (const char* name : times)
+                if (has(name)) std::printf("\t%s\t%u", name, bits(world.get_float(scene, name)));
+            for (const char* name : flags)
+                if (has(name)) std::printf("\t%s\t%d", name, world.get_bool(scene, name));
+        };
+        objects(runtime.client, "ActiveScenes", top ? std::vector<Object*>{other, scene} : std::vector<Object*>{scene, other});
+        const float dt = float(1 + dice(16)) / 16.f;
+        std::printf("scene\t%s\t%d\t%d\t%d\t%u", kind, top, world.get_bool(scene, "bPauseGameWhileActive"),
+                    world.get_bool(other, "bPauseGameWhileActive"), bits(dt));
+        told();
+        heard.clear(), films.heard.clear();
+        ui::tick_game_scene(runtime, scene, top, dt);
+        bool open = false;
+        const auto left = apt::property(runtime.client, "ActiveScenes").array();
+        for (int32_t k = 0; k < left.num; ++k) open |= static_cast<Object**>(left.data)[k] == scene;
+        std::printf("\nafter\t%d%s%s", open, films.heard.c_str(), heard.c_str());
+        told();
+        std::printf("\n");
     }
     return 0;
 }

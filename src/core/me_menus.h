@@ -1,0 +1,111 @@
+// The menus of the PC game inside a running world: the interface of ui.h with the keys of this console, and the
+// commands of its scripts turned into what the program starts next.
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "core/me_save.h"
+
+namespace amr {
+
+class LocalPlayer;
+class Object;
+class Vm;
+class World;
+namespace ui { class Runtime; }
+
+// The menus of the player's packages in place of the ones of MeHud. One switch for the title and for the pause.
+extern bool me_real_menus;
+// Where their packages are, besides the folders of the level.
+extern std::vector<std::string> me_menu_folders;
+// Who plays the films of the scenes. Without one, a film is over as soon as it starts.
+class MeFilms;
+extern MeFilms* me_films;
+
+// What a command of the scripts asks for: "start Edge_p?LoadCheckpoint=Edge_Start?AllowCPSaving=TRUE", "quit".
+struct MeMenuOrder {
+    enum class Go : uint8_t { None, Play, MainMenu, Quit, Unknown, Absent };  // Absent: a map that we do not have
+    Go go = Go::None;
+    MeChapter chapter = MeChapter::SP00;
+    std::string map;         // lower case, "edge_p"
+    std::string checkpoint;  // empty: where the chapter begins
+    std::string options;     // "?..." as the game mode reads them
+    bool opening_film = false;
+    explicit operator bool() const { return go != Go::None; }
+};
+MeMenuOrder me_menu_order(const std::string& command);
+
+// The packages that hold the skin, the fonts and the scenes, to link with the ones of a level. A level has its own scenes,
+// as TdGame has the ones of the options.
+std::vector<std::string> me_menu_packages(bool title);
+// Free bytes for the scenes of a pause, given by the program that has a limit.
+extern size_t (*me_menu_room)();
+// One of them, while they are in use: its pictures and fonts are read when a scene shows them, so its file stays open.
+bool me_menu_package(const std::string& name);
+// Opens them into a linker that is not linked yet, without the ones that are there already.
+void add_me_menu_packages(class Linker& linker, const std::string& data);
+
+// The buttons of the console, with the bits of its pad.
+struct MeMenuPad {
+    enum Button : uint32_t {
+        Select = 1u << 0, Start = 1u << 3, Up = 1u << 4, Right = 1u << 5, Down = 1u << 6, Left = 1u << 7,
+        L = 1u << 8, R = 1u << 9, Triangle = 1u << 12, Circle = 1u << 13, Cross = 1u << 14, Square = 1u << 15
+    };
+    uint32_t buttons = 0;
+    float lx = 0.f, ly = 0.f;  // -1 to 1, up and right are positive
+    float dt = 1.f / 30.f;
+};
+
+class MeMenus {
+public:
+    // Before the login: the game mode and the checkpoints are data of these menus.
+    MeMenus(World& world, Vm& vm, LocalPlayer& player);
+    ~MeMenus();
+    bool start(MeProfile* profile, const std::string& save_dir, std::string& error);
+    // After the login: the controller learns its player data.
+    void login();
+
+    // One frame of the console: the keys, then the step of the world unless paused(), then the step of the scenes.
+    void keys(const MeMenuPad& pad);
+    void step(float dt);
+    // After step, once nobody draws the frame before: frees the scenes that are closed. The PC program leaves that to its
+    // next collection.
+    void give_back();
+    // The buttons that a scene took and that are still down. The game must not see them.
+    uint32_t taken() const { return taken_; }
+    bool paused() const;
+    bool scene_open() const;
+    // A window of the level (SeqAct_TdTriggerSplashHint) is on top: the game stands still until its button.
+    bool hint_open() const;
+    bool open(const std::string& scene, std::string& error);  // "TdUI_FrontEnd.TdStartScreen"
+    // The last command, once.
+    MeMenuOrder take_order();
+    // The pause was asked for and has no room: the program shows its own. Once.
+    bool take_plain_pause() { return std::exchange(plain_pause_, false); }
+    // For the log. Once.
+    std::vector<std::string> take_notes() { return std::exchange(notes_, {}); }
+
+    ui::Runtime& runtime() { return *runtime_; }
+    Object* store(const char* name) const;  // "TdGameData"
+
+private:
+    void button(uint32_t bit, bool down);
+    void game_button(uint32_t bit);
+
+    World& world_;
+    Vm& vm_;
+    LocalPlayer& player_;
+    std::unique_ptr<ui::Runtime> runtime_;
+    MeMenuOrder order_;
+    std::vector<std::string> notes_;
+    bool plain_pause_ = false;
+    uint32_t down_ = 0, taken_ = 0;
+    float first_repeat_ = 0.2f, next_repeat_ = 0.1f;
+    float held_[16] = {};
+};
+
+}  // namespace amr

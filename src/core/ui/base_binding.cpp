@@ -1,6 +1,7 @@
 // What a widget shows can come from a data store. Its scripts change the source, and the store tells of a new value.
 // The functions of the interface UIDataStoreSubscriber, which the PC keeps in a table of its own for each class.
 #include "core/ui/base.h"
+#include "core/ui/data.h"
 
 namespace amr::ui {
 namespace {
@@ -27,7 +28,8 @@ bool refresh(Runtime& r, Object* o, int32_t binding) {
     if (const auto& ops = r.ops(o); ops.show_value) ops.show_value(r, o);
     return true;
 }
-void clear(Runtime& r, Object* o) {  // 0x00c82170, 0x00c7eaa0
+// 0x00c82170, 0x00c7eaa0
+void clear(Runtime& r, Object* o) {
     r.unbind(o, source_of(o));
 }
 
@@ -39,7 +41,7 @@ void SetDataStoreBinding(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     auto* markup = markup_of(self);
     if (running->impl().label_text) text = running->impl().label_text(*running, self, text);
-    if (!markup || str_get(*markup) == text) return;
+    if (!markup || same_text(str_get(*markup), text)) return;  // 0x0045add0 compares letters of any case
     str_set(*markup, text);
     if (const auto& ops = running->ops(self); ops.refresh_value) ops.refresh_value(*running, self, binding);
 }
@@ -87,16 +89,19 @@ void SaveSubscriberValue(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     if (out) put_bool(out, done);
 }
 
+// 1C0, 0x00c62680 and 0x00e9c400: the panel of the safe region lays itself out.
+bool can_be_docked(const Object* o) { return !apt::is_a(o, "UISafeRegionPanel"); }
 // UIObject.SetDockTarget 0x00c74ca0: false when nothing may change.
 bool set_dock_target(Runtime& r, Object* o, uint8_t face, Object* target, uint8_t target_face) {
     auto& dock = dock_of(r, o);
-    if (face >= FaceCount || target == o) return false;
+    if (face >= FaceCount || target == o || !can_be_docked(o)) return false;
     const bool widget = is_widget(r, target);
     if (widget && target_face < FaceCount) {
         const auto& other = dock_of(r, target);
         if (other.target[target_face] == o && other.target_face[target_face] == face) return false;
     }
-    if (dock.target[face] == target && dock.target_face[face] == target_face) return true;
+    auto* now = dock.target[face] == dock.owner ? nullptr : dock.target[face];  // 0x00c1f790: the scene reads as none
+    if (now == target && dock.target_face[face] == target_face) return true;
     dock.target[face] = !target ? nullptr : widget ? target : dock.owner;  // 0x00c21930: the scene is the widget itself
     dock.target_face[face] = target_face;
     r.request(o, Runtime::Docking | Runtime::Positions);
@@ -105,13 +110,35 @@ bool set_dock_target(Runtime& r, Object* o, uint8_t face, Object* target, uint8_
 // UIObject 220, 0x00c56000 and 0x00c21990
 bool set_dock_padding(Runtime& r, Object* o, uint8_t face, float value, uint8_t scale, bool change_scale) {
     auto& dock = dock_of(r, o);
-    if (!dock.owner || face >= FaceCount || scale > uint8_t(PadScale::PercentViewport)) return false;
+    if (!can_be_docked(o) || !dock.owner || face >= FaceCount || scale > uint8_t(PadScale::PercentViewport)) return false;
     if (change_scale) dock.padding_scale[face] = PadScale(scale);
     set_padding(r, o, Face(face), value, PadScale(scale));
     r.request(o, Runtime::Docking | Runtime::Positions);
     return true;
 }
-void SetDockParameters(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00c56070
+// 0x00c74ca0, 0x00adf290
+void SetDockTarget(Vm& vm, Frame& f, Object* self, uint8_t* out) {
+    const uint8_t face = vm.get_byte(f);
+    auto* target = vm.get_object(f);
+    const uint8_t target_face = vm.get_byte(f);
+    vm.finish(f);
+    const bool done = set_dock_target(*running, self, face, target, target_face);
+    if (out) put_bool(out, done);
+}
+// 0x00adf460: what is not given is 0
+void SetDockPadding(Vm& vm, Frame& f, Object* self, uint8_t* out) {
+    const uint8_t face = vm.get_byte(f);
+    const float padding = vm.get_float(f);
+    uint8_t scale = vm.get_byte(f);
+    if (!vm.last_parm_given()) scale = 0;
+    bool change_scale = vm.get_bool(f);
+    if (!vm.last_parm_given()) change_scale = false;
+    vm.finish(f);
+    const bool done = set_dock_padding(*running, self, face, padding, scale, change_scale);
+    if (out) put_bool(out, done);
+}
+// 0x00c56070
+void SetDockParameters(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const uint8_t face = vm.get_byte(f);
     auto* target = vm.get_object(f);
     const uint8_t target_face = vm.get_byte(f);
@@ -149,6 +176,8 @@ void add_bindings(Runtime& r) {
             r.vm.register_native(path + "NotifyDataStoreValueUpdated", NotifyDataStoreValueUpdated);
         r.vm.register_native(path + "SaveSubscriberValue", SaveSubscriberValue);
     }
+    r.vm.register_native("Engine.UIObject.SetDockTarget", SetDockTarget);
+    r.vm.register_native("Engine.UIObject.SetDockPadding", SetDockPadding);
     r.vm.register_native("Engine.UIObject.SetDockParameters", SetDockParameters);
 }
 

@@ -1711,6 +1711,8 @@ import controller_cases  # the controller of the policemen, the legs of a route,
 controller_cases.cases(case, {SINES: SINE_TABLE}, CASES)
 import cases_matinee  # the inputs of a Matinee
 CASES += cases_matinee.CASES
+import cases_script  # the words of the scripts
+CASES += cases_script.CASES
 import cases_joined  # two repairs at once
 CASES += cases_joined.CASES
 

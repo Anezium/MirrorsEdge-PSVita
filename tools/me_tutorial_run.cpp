@@ -8,6 +8,7 @@
 #include "core/me_runtime.h"
 #include "core/natives_engine.h"
 #include "me_route_jitter.h"
+#include "me_route_menus.h"
 #include "vita/me_characters.h"
 
 using namespace amr;
@@ -33,6 +34,7 @@ int run_tutorial(const char* pack, const char* stage, const std::vector<route::S
     me_fall_step = 1.f/60;  // as on the console
     me_edge_push_stops_grab = false;
     if (const char* seed = std::getenv("ME_ROUTE_BOOT_SEED")) core_natives_seed(uint32_t(std::strtoul(seed,nullptr,0)));
+    RouteMenus menus;  // before the packages: with ME_ROUTE_MENUS those of the interface come too
     MeRuntime runtime;
     if (!runtime.boot(pack,"FRA",[](const auto&) {},MeRuntime::Use::PrepareWorld)) throw std::runtime_error("SP00 boot");
     if (const char* banks = std::getenv("ME_AUDIO_BANKS")) {
@@ -52,6 +54,7 @@ int run_tutorial(const char* pack, const char* stage, const std::vector<route::S
     hud.bind_profile(&profile);
     hud.set_chapter_id("SP00");
     hud.set_resume_only(false);
+    menus.enable(game);
     const auto begun = game.start();
     if (!begun.error.empty() || !begun.pawn) throw std::runtime_error("SP00 start: " + begun.error);
     const char* bodies = std::getenv("ME_CHARACTER_DIR");
@@ -76,6 +79,7 @@ int run_tutorial(const char* pack, const char* stage, const std::vector<route::S
         const int began = frame;
         std::string shown;
         for (;; ++frame) {
+            RouteMenus::close_windows(game.menus(),frame);
             const auto v = eyes.observe(game);
             const auto input = player->tick(v,[&](const std::string& name) { return TutorialEyes::ready(game,name); });
             menu.update(game,input.key);

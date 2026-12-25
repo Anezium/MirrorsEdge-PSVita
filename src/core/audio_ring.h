@@ -56,11 +56,16 @@ constexpr size_t kAudioThreadPrerollFrames = 8192;
 // A slow fixed-step replay may supply 1600 frames while the port uses
 // 2400. Leave two grains of hysteresis for normal presentation jitter.
 // Bound extra work to one 50 ms interval and the live sink's block limit.
-inline uint32_t audio_reserve_frames(size_t queued, uint32_t incoming) {
+// `waiting`: frames of the game ticks that the mixer has received and not yet
+// mixed. A late mixer finds a short queue, but that sound is on its way. Without
+// it every late tick gets extra frames, which make the mixer later still, and
+// all of them stay in the queue once it has caught up.
+inline uint32_t audio_reserve_frames(size_t queued, uint32_t incoming, uint32_t waiting = 0) {
     constexpr size_t low = kAudioThreadPrerollFrames - 2 * kAudioOutputGrainFrames;
     // Between game ticks replenish one grain only below the emergency
     // watermark. Ten-millisecond wakeups leave several device periods spare.
     if (!incoming) return queued < 4 * kAudioOutputGrainFrames ? kAudioOutputGrainFrames : 0;
+    queued += waiting;
     if (incoming >= 4800 || queued + incoming >= low) return 0;
     const auto deficit = uint32_t(low - queued - incoming);
     return std::min(deficit, std::min(2400u, 4800u - incoming));

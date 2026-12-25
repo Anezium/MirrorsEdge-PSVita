@@ -3,11 +3,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 
 #include "core/anim.h"
 #include "core/animtree.h"
@@ -2009,6 +2011,77 @@ TEST(me_matinee_shares_a_mesh_of_a_closed_package) {
     ask("after a tree", false);
     std::printf("    %zu rigs on %zu shared meshes\n", rigs.size(), meshes.size());
 }
+// The two scenes of this level hang her on their stand-in at once, while the weight of its clip still grows.
+TEST(me_stand_in_takes_the_weight_of_its_track) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const char* table = std::getenv("ME_STORY_TABLE");
+    const std::string name = "Factory_Roof-Lbay_Spt";
+    if (!data || !plain || !table || !fs::exists(fs::path(plain) / (name + ".upk"))) {
+        amrtest::skip("needs ME_SP01_DATA, ME_STORY_TABLE and ME_CAMPAIGN_PLAIN with Factory");
+        return;
+    }
+    std::ifstream rows(table);
+    add_chapters(rows);
+    const auto* chapter = chapter_for_map("Factory_p");
+    CHECK(chapter != nullptr);
+    if (!chapter) return;
+    const auto zone = std::find_if(chapter->zones.begin(), chapter->zones.end(), [&](const Levels& z) { return std::find(z.begin(), z.end(), name) != z.end(); });
+    CHECK(zone != chapter->zones.end());
+    if (zone == chapter->zones.end()) return;
+    const auto& levels = *zone;
+    MeRuntime rt;
+    sp01::boot(rt, data, plain, levels, "INT");
+    World w(rt.linker, *rt.vm);
+    instance_me_meshes(w);
+    register_kismet_natives(*rt.vm, w);
+    std::string why;
+    CHECK(w.adopt_levels(levels, &why));
+    auto& matinee = *w.kismet()->matinee();
+    MeMatineeCast cast;
+    CHECK(cast.prepare_level(w, name, why));
+    int scenes = 0, grown = 0;
+    float most = 0;
+    for (const auto& target : matinee.skeletal_targets(name)) {
+        if (target.movement || !target.actor || !target.track || !apt::is_a(target.actor, "SkeletalMeshActorMAT")) continue;
+        const auto* rig = cast.find(apt::property(target.actor, "SkeletalMeshComponent").object());
+        CHECK(rig != nullptr);
+        if (!rig) continue;
+        CHECK(w.kismet()->activate_input(target.op, 0));
+        ++scenes;
+        const auto points = apt::property(target.track, "FloatTrack").field("Points");
+        for (int tick = 0; tick < 15; ++tick) {
+            matinee.update(target.op, 1.f / 30);
+            float position = 0;
+            if (matinee.anim_control(target.actor, position) != target.track) continue;
+            const float weight = matinee.eval_float_curve(target.track, "FloatTrack", position);
+            cast.update(w);
+            const auto shown = rig->local_pose();
+            std::vector<float> kept;
+            for (int i = 0; i < points.array().num; ++i) {
+                auto& value = *reinterpret_cast<float*>(const_cast<uint8_t*>(static_cast<const uint8_t*>(points.element(i).field("OutVal").data)));
+                kept.push_back(std::exchange(value, 1.f));
+            }
+            cast.update(w);
+            const auto whole = rig->local_pose();
+            for (int i = 0; i < points.array().num; ++i)
+                std::memcpy(const_cast<uint8_t*>(static_cast<const uint8_t*>(points.element(i).field("OutVal").data)), &kept[size_t(i)], 4);
+            grown += weight > .01f && weight < .99f;
+            float off = 0;
+            for (size_t i = 0; i < shown.size(); ++i) {
+                const Vec3 a = rig->mesh().bones[i].ref.pos, b = whole[i].pos, p = shown[i].pos;
+                off = std::max({off, std::abs(p.x - (a.x + (b.x - a.x) * weight)), std::abs(p.y - (a.y + (b.y - a.y) * weight)),
+                                std::abs(p.z - (a.z + (b.z - a.z) * weight))});
+                most = std::max(most, std::hypot(p.x - b.x, p.y - b.y, p.z - b.z));
+            }
+            CHECK(off < .01f);
+        }
+    }
+    CHECK_EQ(scenes, 2);
+    CHECK(grown >= 8);
+    std::printf("    %d scenes, %d ticks with a growing weight, up to %.1f units from the whole clip\n", scenes, grown, double(most));
+}
+
 // The Matinee of an arriving level moves policemen whose mesh stands in a startup package, closed since the start.
 // Two ticks: on the next a volume asks for Stormdrain_StdP_Bac, and this harness cooks the walls of the zones only.
 TEST(me_campaign_resume_gate) { live("Stormdrain_p", "Gate1", 60, 2, Restore::Resume); }

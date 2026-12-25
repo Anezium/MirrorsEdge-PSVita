@@ -7,12 +7,15 @@ mkdir -p $WORK/char-root $WORK/campaign-root; ln -sfn $CAMPAIGN_PLAIN $WORK/camp
 ln -sf $O/sp00/characters/* $WORK/char-root/; [ -e $O/sp00/characters/celeste-stand.van ] || ln -sfn $O/sp01b/characters/celeste-stand.van $WORK/char-root/
 rm -rf $S/ui; $S/lzo/me_cook_ui $D $S/ui > ui.log 2>&1 || { cat ui.log; exit 1; }
 export D  # me_skel_pc_sp00 reads this very name
+# Every package of the campaign, for the cases that ask for a level of another chapter, under those of Flight with their voices.
+rm -rf $WORK/campaign-plain; mkdir $WORK/campaign-plain; ln -s $CAMPAIGN_PLAIN/* $WORK/campaign-plain/; ln -sf $S/audio-plain/* $WORK/campaign-plain/
 export ME_SP01_DATA=$T ME_SP01_STAGE=$T/sp01_z0 ME_SP00_DATA=$T/sp00 ME_SP00_ALC=$O/sp00/collision ME_DATA_ROOT=$T/sp00 ME_SCENE_DIR=$O/sp00 ME_SP01_SCENE_ROOT=$O
 export ME_FLIGHT_STAGE=$O/sp01b ME_FLIGHT_AUDIO_BANKS=$O/sp01b/audio ME_CAST_CHARACTERS=$O/sp01b/characters ME_MATERIAL_FLIGHT=$O/sp01b ME_LADDER_FLIGHT=$O/sp01b
-export ME_LEVEL_PACK=$O/sp01b/levels.vlp ME_LEVEL_CHUNKS=$S/chunks ME_CAMPAIGN_PLAIN=$S/audio-plain ME_CAPTION_BANKS=$S/captions ME_CAPTION_COOK_LOC=$S/audio-plain ME_UI_STAGE=$S/ui
+export ME_LEVEL_PACK=$O/sp01b/levels.vlp ME_LEVEL_CHUNKS=$S/chunks ME_CAMPAIGN_PLAIN=$WORK/campaign-plain ME_CAPTION_BANKS=$S/captions ME_CAPTION_COOK_LOC=$S/audio-plain ME_UI_STAGE=$S/ui
 export ME_SIM_PERF_REPLAY=1 ME_SIM_PERF_PACK=$T/sp00 ME_SIM_PERF_ALC=$O/sp00/collision ME_CHARACTER_DIR=$WORK/char-root ME_AUDIO_DATA_ROOT=$T/sp00 ME_AUDIO_BANKS=$O/audio
 export ME_PLAZA_PLAIN=$CAMPAIGN_PLAIN ME_MATERIAL_PLAIN=$CAMPAIGN_PLAIN ME_MATERIAL_CAMPAIGN_PLAIN=$CAMPAIGN_PLAIN ME_CAMPAIGN_DATA_ROOT=$WORK/campaign-root
 export ME_TRANSFER_DATA=$D ME_TRANSFER_EDGE=$T/sp01_z0/plain ME_TRANSFER_ESCAPE=$S/audio-plain ME_SWEEP_RECORDINGS=$D/reports/gates/sweeps/full_1
+export ME_FILMS=$O/films ME_GAME=$COOK_DATA/game ME_CROWD_CHARACTERS=$O/sp01b/characters
 # The other game of this engine: its cases guard code that both games run.
 export AMR_PACKAGE_DIR=$OTHER_GAME/packages AMR_PARTICLE_DATA_DIR=$OTHER_GAME/packages AMR_TEXTURE_DIR=$OTHER_GAME/CookedXenon AMR_NAV_PACKAGE_DIR=$OTHER_GAME/packages AMR_W1_FIGHT_PACKAGES=$OTHER_GAME/packages AMR_W1_COALESCED=$OTHER_GAME/CookedXenon/Coalesced_INT.bin
 # The combat tape was recorded on the cooked collision of each level: on the global one it meets nobody.

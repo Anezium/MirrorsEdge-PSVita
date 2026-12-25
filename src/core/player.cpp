@@ -352,19 +352,29 @@ LocalPlayer::~LocalPlayer() {
     world_.detach_local_player(this);
 }
 
+Object* LocalPlayer::make_object(std::string* why) {
+    auto fail = [&](const char* m) {
+        if (why) *why = m;
+        return nullptr;
+    };
+    if (object_) return object_;
+    Class* cls = vm_.linker().find_class("Engine.LocalPlayer");
+    if (!cls || cls->intrinsic || !cls->cdo) return fail("Engine.LocalPlayer is not a usable class");
+    object_ = vm_.new_object(cls, world_.game_engine(), names().make("LocalPlayer_0"));
+    if (!object_) return fail("could not create Engine.LocalPlayer");
+    set_object_on(object_, "Outer", world_.game_engine());
+    return object_;
+}
+
 bool LocalPlayer::create(Object* controller, std::string* why) {
     auto fail = [&](const char* m) {
         if (why) *why = m;
         return false;
     };
     if (!controller) return fail("no PlayerController");
-    Class* cls = vm_.linker().find_class("Engine.LocalPlayer");
-    if (!cls || cls->intrinsic || !cls->cdo) return fail("Engine.LocalPlayer is not a usable class");
-    if (object_) return fail("the local player already exists");
-
-    object_ = vm_.new_object(cls, world_.game_engine(), names().make("LocalPlayer_0"));
-    if (!object_) return fail("could not create Engine.LocalPlayer");
-    set_object_on(object_, "Outer", world_.game_engine());
+    if (controller_) return fail("the local player already exists");
+    if (!make_object(why)) return false;
+    const auto* cls = object_->cls;
 
     // ULocalPlayer defaults: the controller link, the network speed the login
     // path reads (GameInfo.PostLogin asks Player.CurrentNetSpeed) and the
@@ -403,6 +413,16 @@ bool LocalPlayer::create(Object* controller, std::string* why) {
 
     world_.set_local_player(this);
     live_blocked_mask_ |= world_.take_live_key_rearm() & kLivePadAllButtons;
+    // 00b93616: the last thing that SetPlayer does. Its script makes the stores of the player, which reads the profile,
+    // and OnProfileReadComplete then gives every option to the game. Without the services there is no profile to read.
+    if (world_.get_object(world_.game_engine(), "OnlineSubsystem")) {
+        world_.event(controller_, "ReceivedPlayer");
+        // The profile comes before the store of the buttons is there, and that store is what tells of new bindings.
+        if (auto* state = vm_.me_state; state && state->input) {
+            state->input->bind(input_);
+            if (state->hud) state->hud->set_shoulders_swapped(state->input->shoulders_swapped());
+        }
+    }
     return true;
 }
 
@@ -464,7 +484,7 @@ void LocalPlayer::set_axis(const char* axis, PadBindingAxis binding) {
             if (std::strcmp(axis, kAxes[i])) continue;
             raw[i] = binding.raw;
             const size_t base = i & ~size_t(1);
-            const auto stick = me_stick(raw[base], raw[base + 1]);
+            const auto stick = base ? me_stick(raw[base], raw[base + 1]) : me_walk_stick(raw[0], raw[1]);
             set_float_on(input_, kAxes[base], stick[0]);
             set_float_on(input_, kAxes[base + 1], stick[1]);
             return;
@@ -938,6 +958,7 @@ static bool read_pov(Object* camera, const char* holder, PlayerCameraPOV* out) {
     if (!out) return false;
     *out = {};
     if (!camera) return false;
+    out->usual_fov = get_float_on(camera, "DefaultFOV");
     Property* cc = prop_on(camera, holder);
     if (!cc || !cc->ref || !camera->props) return false;
     Property* pp = static_cast<Struct*>(cc->ref)->find_prop(names().make("POV"));

@@ -52,7 +52,8 @@ struct Reader {
 };
 
 bool decode(char version, const Level& l, const std::vector<uint8_t>& meta, const uint8_t* payload,
-            const uint8_t* vertices, void* index, const SceneLodOptions& options, Chunk& chunk) {
+            const uint8_t* vertices, void* index, const SceneLodOptions& options, Chunk& chunk,
+            const DrawReaches::Level* reach) {
     static_assert(sizeof(SceneLodCluster) == 72 && sizeof(SceneDraw) == 32, "VLP1 records");
     const bool relative = version != '1';
     Reader r{meta.data(), meta.size()};
@@ -118,6 +119,16 @@ bool decode(char version, const Level& l, const std::vector<uint8_t>& meta, cons
                 if ((relative ? local[c.first[k]+p] : words[c.first[k]+p] - d.first_vertex) >= d.vertex_count) return false;
         }
     }
+    for (unsigned j = 0; j < l.clusters; ++j) {
+        const auto binding = scene.draws[clusters[j].draw].binding_index;
+        if (binding < 0) continue;
+        auto& b = scene.bindings[size_t(binding)];
+        const bool fresh = !b.boxed();
+        for (int k = 0; k < 3; ++k) {
+            b.lo[k] = fresh ? clusters[j].bounds.lo[k] : std::min(b.lo[k], clusters[j].bounds.lo[k]);
+            b.hi[k] = fresh ? clusters[j].bounds.hi[k] : std::max(b.hi[k], clusters[j].bounds.hi[k]);
+        }
+    }
     const auto start = std::chrono::steady_clock::now();
     BeamSides sides(scene.draws, scene.materials, reinterpret_cast<const SceneVertex*>(vertices));
     for (unsigned j = 0; sides.beams() && j < l.clusters; ++j) {
@@ -129,9 +140,10 @@ bool decode(char version, const Level& l, const std::vector<uint8_t>& meta, cons
     chunk.beams = unsigned(sides.beams());
     chunk.dark_behind = sides.mark(scene.draws);
     chunk.sides_us = unsigned(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count());
-    return chunk.stream.reset_view({{groups,l.groups}, {clusters,l.clusters}, {words,relative ? 0u : l.words},
+    if (!chunk.stream.reset_view({{groups,l.groups}, {clusters,l.clusters}, {words,relative ? 0u : l.words},
                                     {exact,l.groups}, {local,relative ? l.words : 0u}},
-                                   scene.draws, &centers, options, index, l.indices.bytes, std::move(logical));
+                                   scene.draws, &centers, options, index, l.indices.bytes, std::move(logical))) return false;
+    return !reach || (reach->draws == scene.draws.size() && chunk.stream.set_reaches(*reach));
 }
 } // namespace
 
@@ -264,6 +276,12 @@ bool Resident::open(const std::string& path, size_t video_limit, bool phy_lights
     if (!options.enabled || !options.index16 || !dir_.open(path, why)) return false;
     path_ = path;
     log_ = log;
+    // Beside the pack, from the same cook. Without it everything is drawn at any distance.
+    const auto beside = path.substr(0, path.rfind('.')) + ".reach";
+    const bool reach = draw_distance && reaches_.read(beside) && !dir_.sources.empty() && reaches_.sources == dir_.sources;
+    if (!reach) reaches_ = {};
+    if (log) log(("draw distance: " + std::string(reach ? "on" : "off") + ", levels " +
+                  std::to_string(reaches_.levels.size())).c_str());
     options_ = options;
     if (!pools_.init(dir_.header, video_limit, phy_lights, log)) {
         why = "stream pool allocation failed";
@@ -301,8 +319,10 @@ bool Resident::load(Chunk& chunk) {
     CacheHash hash;
     hash.update(meta.data(), meta.size());
     hash.update(lod, l.lod.bytes);
+    const auto reach = reaches_.levels.find(l.name);
     if (hash.digest() != l.checksum || !decode(dir_.header.version, l, meta, lod, pools_.address(Vertex, chunk.vertices),
-                                             pools_.address(Index, chunk.indices), options_, chunk))
+                                             pools_.address(Index, chunk.indices), options_, chunk,
+                                             reach == reaches_.levels.end() ? nullptr : &reach->second))
         return false;
     mark_.decoded = engine_clock_us();
     for (auto i : fresh_)

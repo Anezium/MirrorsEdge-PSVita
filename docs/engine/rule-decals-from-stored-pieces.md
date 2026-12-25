@@ -64,6 +64,7 @@ corners 46 of them differed. The cook stops if the stored texture place and the 
 
 ## Limits and reuse
 - Left out and listed in `decals.tsv` beside the scene: decals without stored triangles, and those that take light or are solid.
-- 21 decals of chapters 0 and 1 have a DepthBias of their own; they get the default. The draw distance of a decal (20,000 units) is not used.
+- 21 decals of chapters 0 and 1 have a DepthBias of their own; they get the default. The draw distance of a decal
+  (20,000 units) is not used; the PC does not read it either, a decal goes with [its surface](rule-scenery-has-a-draw-distance.md).
 - A decal on a pane that breaks must go with it. The binding does it, but no level cooked so far has such a pane, so it is not proven.
 - Marks made in play (bullets, blood) are another function.

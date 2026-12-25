@@ -2252,6 +2252,36 @@ TEST(alc3_box_asks_the_tree_of_a_level_not_its_faces) {
     CHECK(side.hit && side.source == CollisionSource::Convex);
 }
 
+// Cranes_Off_Art of the PC keeps nodes that no walk from the root reaches. They have no corners and point at nodes in use.
+TEST(alc3_spare_nodes_of_a_tree_do_not_refuse_the_level) {
+    SolidLevel level;
+    CollisionGeometry loaded;
+    Linker linker;
+    File file;
+    std::string error;
+    auto& nodes = level.cook.solids.nodes;
+    for (int16_t i = 1; i < 6; ++i) {
+        auto spare = nodes[size_t(i)];
+        spare.triangles = 0, spare.vertices = 0, spare.coplanar = i;
+        nodes.push_back(spare);
+    }
+    CHECK(level.flat.save_level_instanced(file.path, linker, solids_key(), {}, &error, &level.cook));
+    CHECK(loaded.load_level_cooked(file.path, linker, solids_key(), {}, &error, 3));
+    const auto fall = loaded.line_trace({100, 64, 66}, {100, 64, 56}, {30, 30, 61});
+    CHECK(fall.hit && fall.source == CollisionSource::Bsp && fall.normal.z == 1.f && fall.triangle == 2);
+    CHECK_NEAR(fall.time, .5f, 1e-6f);
+
+    // Two ways from the root to one node, or a way back, still refuse it.
+    for (const int16_t to : {int16_t(3), int16_t(1)}) {
+        SolidLevel bad;
+        bad.cook.solids.nodes[4].coplanar = to;
+        CHECK(bad.flat.save_level_instanced(file.path, linker, solids_key(), {}, &error, &bad.cook));
+        CollisionGeometry refused;
+        CHECK(!refused.load_level_cooked(file.path, linker, solids_key(), {}, &error, 3));
+        CHECK(error == "ALC3 solids: BSP tree");
+    }
+}
+
 TEST(alc3_line_asks_the_tree_and_the_hull) {
     SolidLevel level;
     CollisionGeometry loaded;

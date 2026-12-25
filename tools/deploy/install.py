@@ -18,6 +18,12 @@ A chapter leaves the console only when "remove_chapters" names it.
 `adopt` is for a console filled by other means: it reads every file back, and writes the manifest
 and the receipt only when all of them are the ones of the release. It sends nothing else.
 
+`--drive X:` does the same on the memory card, mounted on this PC by the USB mode of VitaShell: same plan, same order,
+same receipt. It refuses a drive without the app of the configuration, copies the saves to the work folder before it
+writes, reads each file back from the card, never leaves the route of the automatic player there, and ejects the drive.
+Wi-Fi stays the default. With the Python of Windows, `--files-at \\\\wsl.localhost\\NAME` says where the Linux paths of the
+configuration begin. `--drive FOLDER` rehearses on a plain folder.
+
 `--override REASON` accepts files without a receipt. The reason goes into the receipt.
 """
 import argparse
@@ -32,12 +38,14 @@ import sys
 import time
 from pathlib import Path
 
+import card
 from release import (EBOOT, FLIGHT_PACK, MANIFEST, RECEIPT, Refused, app_inventory, app_payload,
                      check_level_pack, digests, identity, manifest_text, parse_manifest)
 
 APP = "app0:/"
 DONE = "flight.done"  # the last file of a run, for a program that knows it
 LEAVE = 15  # seconds after it: the process itself still has to end
+PLAYER_FILES = ("flight.route", "flight.watch")
 CLOSING = 240  # seconds after the end of a run, for a program that does not write it
 
 
@@ -149,6 +157,82 @@ class Console:
                 print("removed", name, flush=True)
 
 
+class Drive(Console):
+    """The same operations on the memory card as a drive of this PC."""
+
+    def __init__(self, config, name):
+        # The route starts the automatic player by itself, so it is neither sent nor left by this way in.
+        config["host_only"] = [*config.get("host_only", []), *PLAYER_FILES]
+        self.config, self.listed = config, {}
+        self.root, self.letter = card.root_of(name, *(config[k].partition(":")[2].strip("/") for k in ("app", "data")))
+
+    def real(self, path):
+        return self.root / path.partition(":")[2].strip("/")
+
+    def folder(self, path, required=False):
+        if path not in self.listed:
+            try:
+                rows = [(p.name, None if p.is_dir() else p.stat().st_size) for p in self.real(path).iterdir()]
+            except OSError as e:
+                if required or self.real(path).exists():
+                    raise Refused(f"cannot list {path}: {e}") from e
+                return {}
+            self.listed[path] = dict(rows)
+        return self.listed[path]
+
+    def get(self, name):
+        return None if self.size(name) is None else b"".join(card.pieces(self.real(self.path(name))))
+
+    def sha256(self, name, tries=1):
+        return card.sha256(self.real(self.path(name)))
+
+    def ensure(self, folder):
+        parent, _, last = folder.rpartition("/")
+        if folder not in (self.config["app"], self.config["data"]) and self.folder(parent).get(last, 0) is not None:
+            self.ensure(parent)
+            self.real(folder).mkdir()
+            self.folder(parent)[last] = None
+
+    def put(self, name, data):
+        parent, _, last = self.path(name).rpartition("/")
+        self.ensure(parent)
+        card.write(self.real(self.path(name)), data)
+        self.folder(parent)[last] = len(data)
+
+    def delete(self, name):
+        if self.size(name) is not None:
+            try:
+                self.real(self.path(name)).unlink()
+            except OSError as e:
+                raise Refused(f"cannot remove {name}: {e}") from e
+            parent, _, last = self.path(name).rpartition("/")
+            del self.folder(parent)[last]
+
+    def before_writing(self, size):
+        """The saves are copied to the work folder and compared, and the files fit."""
+        card.check_room(self.root, size)
+        there = Path(self.config["work"]).expanduser() / "saves" / time.strftime("%Y%m%d-%H%M%S")
+        saves = protected(self, self.config)
+        for name, sha in saves.items():
+            copy = there / name
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(self.get(name))
+            if hashlib.sha256(copy.read_bytes()).hexdigest() != sha:
+                raise Refused(f"the copy of {name} differs from the card")
+        print(f"{len(saves)} saves copied to {there} and compared" if saves else "no saves on the card", flush=True)
+        for name in self.player_files():
+            self.delete(name)
+
+    def player_files(self):
+        return [n for n in PLAYER_FILES if self.size(n) is not None]
+
+    def leave(self):
+        if not self.letter:
+            return print("a folder, not a card: nothing to eject")
+        left = card.eject(self.letter)
+        print("NOT EJECTED: " + left if left else f"{self.letter}: is ejected, the cable may leave")
+
+
 def signs_end(eboot):
     """This program writes DONE when it has closed its other files."""
     return DONE.encode() in eboot
@@ -201,7 +285,7 @@ def load(config, override=""):
     if FLIGHT_PACK in files:
         sent = set(shipped(files, config))
         for name in files:
-            if name == FLIGHT_PACK or (name.startswith("sp01b/E") and name.endswith((".vsc", ".vsc.vsl"))):
+            if name in (FLIGHT_PACK, "sp01b/levels.reach") or (name.startswith("sp01b/E") and name.endswith((".vsc", ".vsc.vsl"))):
                 if name not in sent:
                     raise Refused("install would omit " + name)
     return out, files, text, receipt, app
@@ -267,6 +351,7 @@ CHARACTERS = (r"cast\.list|weapon-[\w.-]+-[1-9][0-9]*\.vsk|"
               r"(?:cop-patrol-(?:head[45]|riot)|cop-support|helicopter|bag|pigeon|kate|faith-cinematic)\.vsk")
 
 
+LANGUAGES = ("FRA", "INT", "DEU", "ESN", "ITA", "POL", "RUS", "CZE", "HUN", "POR")  # tools/me_languages.py
 CHAPTER = re.compile(r"sp00|sp01_z0|sp01_z2|sp01b|sp0[2-9]")
 
 
@@ -341,8 +426,8 @@ def stale_zone_files(console, owned):
             audio = chapter + "/audio"
             languages = console.folder(data + "/" + audio, required=True)
             for lang, size in languages.items():
-                if size is None and lang in ("FRA", "INT"):
-                    scan(audio + "/" + lang, r"audio\.vap|audio-manifest\.txt")
+                if size is None and lang in LANGUAGES:
+                    scan(audio + "/" + lang, r"audio\.vap|audio\.vst|audio-manifest\.txt")
     return sorted(stale)
 
 
@@ -398,6 +483,8 @@ def install(console, config, override=""):
     todo, changed, stale, old = difference(console, out, files, config, receipt["app_files"])
     before = protected(console, config)
     there, _ = console_state(console)
+    if isinstance(console, Drive):
+        console.before_writing(sum((out / k).stat().st_size for k in todo) + sum(len(app[k]) for k in changed))
     console.delete(RECEIPT)
     console.delete(DONE)
     console.remove_stale(stale)
@@ -472,11 +559,24 @@ def verify(console, config, full=False):
         raise Refused(f"the console holds {there and there['id']}, not {receipt['id']}")
     if there != receipt:
         raise Refused("the console receipt was edited")
+    if isinstance(console, Drive) and console.player_files():
+        raise Refused("the automatic player would start: " + ", ".join(console.player_files()))
     if todo:
         raise Refused(f"{len(todo)} files differ: " + ", ".join(todo[:5]))
     if full:
         read_back(console, out, files, config, receipt["app_files"])
     print("the console holds", receipt["id"])
+
+
+def at_wsl(config, folder):
+    """The configuration names Linux paths, and this is the Python of Windows: folder is \\\\wsl.localhost\\NAME."""
+    distro = re.fullmatch(r"[\\/]{2}wsl(?:\.localhost|\$)[\\/]([\w.-]+)[\\/]?", folder)
+    if not distro:
+        raise SystemExit("--files-at wants \\\\wsl.localhost\\NAME")
+    folder = folder.rstrip("/\\")
+    config["work"], config["out"] = folder + config["work"], folder + config["out"]
+    config["cook"]["tools"] = [folder + p for p in config["cook"]["tools"]]
+    config["files_at"], config["linux"] = folder + "/", ["wsl.exe", "-d", distro[1], "--exec"]
 
 
 def main():
@@ -485,18 +585,24 @@ def main():
     parser.add_argument("action", choices=("plan", "install", "verify", "adopt"))
     parser.add_argument("--full", action="store_true", help="verify: read every file back")
     parser.add_argument("--override", default="", metavar="REASON")
+    parser.add_argument("--drive", metavar="X:", help="the memory card as a drive of this PC, in place of Wi-Fi")
+    parser.add_argument("--files-at", default="", metavar="FOLDER", help="with --drive: where the paths of the configuration begin")
     a = parser.parse_args()
     config = json.loads(Path(a.config).read_text(encoding="utf-8"))
+    shell = ["bash", "-c"]
+    if a.files_at:
+        at_wsl(config, a.files_at)
+        shell = [*config["linux"], *shell]
     try:
         if a.action in ("install", "adopt") and config.get("guard"):
             # For example: is the console reserved for this work?
-            if subprocess.run(["bash", "-c", config["guard"]]).returncode:
+            if subprocess.run([*shell, config["guard"]]).returncode:
                 raise Refused("the guard command refused the console")
-        console = Console(config)
+        console = Drive(config, a.drive) if a.drive else Console(config)
         if a.action == "plan":
             out, files, _, receipt, app = load(config, a.override)
             todo, changed, stale, there = difference(console, out, files, config, receipt["app_files"])
-            for name in stale:
+            for name in [*stale, *(console.player_files() if a.drive else [])]:
                 print("would remove", name)
             there_too = {n for n, s in console.folder(config["data"], required=True).items() if s is None and CHAPTER.fullmatch(n)}
             if there_too - cleaned_chapters(config, shipped(files, config)):
@@ -512,8 +618,15 @@ def main():
             adopt(console, config)
         else:
             verify(console, config, a.full)
+        if a.drive and a.action != "plan":
+            console.leave()
     except Refused as e:
         print("refused:", e, file=sys.stderr)
+        return 1
+    except OSError as e:
+        if not a.drive:
+            raise
+        print(f"refused: the drive stopped: {e}. Without a receipt the install is not complete: run the same command again", file=sys.stderr)
         return 1
 
 

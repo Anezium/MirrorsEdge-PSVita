@@ -291,8 +291,11 @@ int main(int argc, char** argv) try {
     vita::SceneData scene;
     std::string why;
     if (!vita::load_scene_file(root + "/scene/Edge_p.vsc", &scene, &why)) throw std::runtime_error(why);
-    check(scene.triangle_count() == 938148 && scene.draws.size() == 4310 && scene.bindings.size() == 101,
-          "unexpected Edge geometry");
+    const auto body = [&](const auto& draw) { return draw.binding_index >= 0 && scene.bindings[size_t(draw.binding_index)].body(); };
+    size_t triangles = 0, draws = 0;
+    for (const auto& draw : scene.draws) if (!body(draw)) { ++draws; triangles += draw.index_count / 3; }
+    const auto placed = std::count_if(scene.bindings.begin(), scene.bindings.end(), [](const auto& b) { return !b.body(); });
+    check(triangles == 938148 && draws == 4310 && placed == 101, "unexpected Edge geometry");
     SceneBindingPlan plan(scene.bindings);
     perf::on = true;
     const auto game = session.start();

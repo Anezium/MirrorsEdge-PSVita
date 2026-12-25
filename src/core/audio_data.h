@@ -430,7 +430,7 @@ private:
 
 #ifndef __vita__
 bool audio_write_captions(const std::string& path, const std::string& language,
-                          const std::vector<AudioWaveInfo>& waves);
+                          const std::vector<AudioWaveInfo>& waves, bool utf8 = false);  // else the bytes of a package
 std::string audio_caption_utf8(const std::string& text);
 #endif
 
@@ -446,6 +446,7 @@ public:
     static std::shared_ptr<AudioBank> open(const std::string& path, std::string& error);
     size_t size() const { return waves_.size(); }
     size_t cue_count() const { return cues_.size(); }
+    std::string_view wave_key(size_t i) const { return waves_.at(i).key; }
     std::string_view cue_label(size_t i) const { return cues_.at(i).key; }
     bool find(std::string_view key, AudioAsset* out = nullptr) const;
     bool cue(std::string_view label, std::vector<std::string>& keys) const;

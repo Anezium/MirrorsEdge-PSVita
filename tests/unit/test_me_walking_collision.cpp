@@ -372,6 +372,63 @@ TEST(me_walking_sp00_a_box_that_begins_in_a_hull_comes_out) {
     });
 }
 
+// The pull-up at C12 of the training, recorded in the real game at 30 Hz with the same views (tick 0 is the press of jump).
+struct PullUp { int tick; Vec3 at; };
+void pulls_up_as_on_the_pc(const PullUp* first, const PullUp* last) {
+    on_sp00([&](Walk& r) {
+        auto& w = r.w;
+        const auto move = [&] { return int(w.get_byte(r.game.pawn, "MovementState")); };
+        r.start({-7400, -3169, 4800}, 0);  // on the roof, then in the air before the edge
+        const auto view = [&](int yaw) { w.set_rot(r.game.player_controller, "Rotation", {0, yaw, 0}); };
+        w.set_vec(r.game.pawn, "Location", {-7506, -3169, 4625});
+        w.set_vec(r.game.pawn, "Velocity", {});
+        actor_set_physics(w, r.game.pawn, 2);
+        w.event_parms(r.game.pawn, "SetMove", [&](Function* fn, uint8_t* args) { args[fn->find_prop(names().make("NewMove"))->offset] = 2; });
+        w.set_vec(r.game.pawn, "Location", {-7506, -3169, 4625});
+        w.set_vec(r.game.pawn, "Velocity", {});
+        for (int i = 0; i < 40 && move() != 3; ++i) view(0), r.tick(128, 0);
+        for (int i = 0; i < 20; ++i) view(0), r.tick(128, 128);
+        CHECK_EQ(move(), 3);
+        const Vec3 hang = r.pos();
+        CHECK(std::fabs(hang.x + 7503) < .01f && std::fabs(hang.y + 3169) < .01f && std::fabs(hang.z - 4612.2f) < .01f);
+        // She looks to her left while the clip carries her.
+        constexpr int views[] = {0, 0, 0, 0, 0, 0, 0, -886, -1772, -2658, -3544, -3807, -4026, -4209, -4362, -4489, -4594, -4681, -4681,
+                                 -4681, -4681, -4681, -4757, -4757, -4757, -4837, -4837, -4920, -4920, -5003, -5003, -5003, -5079};
+        constexpr int count = int(sizeof views / sizeof *views);
+        float worst = 0;
+        for (int i = 0; first != last; ++i) {
+            view(views[std::min(i, count - 1)]);
+            r.tick(128, 2, i < 14 ? MeL1 : 0);
+            if (i != first->tick) continue;
+            const Vec3 now = r.pos(), want = first++->at;
+            const float off = std::max({std::fabs(now.x - want.x), std::fabs(now.y - want.y), std::fabs(now.z - want.z)});
+            std::printf("    tick %d: %.3f %.3f %.3f move %d, on the PC %.3f %.3f %.3f\n", i, double(now.x), double(now.y), double(now.z),
+                        move(), double(want.x), double(want.y), double(want.z));
+            CHECK_EQ(move(), i < 60 ? 10 : 1);
+            CHECK(off < .1f);
+            worst = std::max(worst, off);
+        }
+        std::printf("    at most %.4f from the PC\n", double(worst));
+    });
+}
+
+// The clip carries her straight at the wall although she looks away: the script has the mesh follow her legs, which face it.
+TEST(me_parkour_sp00_a_pull_up_goes_straight_at_the_wall_as_on_the_pc) {
+    constexpr PullUp pc[] = {{1, {-7503.04199f, -3169, 4627.00781f}}, {8, {-7503.25098f, -3169, 4712.51416f}},
+                             {16, {-7505.86133f, -3169, 4715.69238f}}, {24, {-7502.30566f, -3169, 4712.896f}},
+                             {30, {-7490.875f, -3169, 4742.1167f}}, {36, {-7476.05078f, -3169, 4769.36816f}}, {41, {-7462.40283f, -3169, 4780.68115f}}};
+    pulls_up_as_on_the_pc(std::begin(pc), std::end(pc));
+}
+
+// Then the script turns collision on. She is 16 units deep in the roof, and MoveActor (0x00c12494) looks for a free place:
+// on the roof, in the same tick. The clip goes on from there, along her body. Before, she stood still in the air for 18 ticks.
+TEST(me_parkour_sp00_a_pull_up_comes_out_of_the_roof_as_on_the_pc) {
+    constexpr PullUp pc[] = {{41, {-7462.40283f, -3169, 4780.68115f}}, {42, {-7462.90088f, -3169, 4797}}, {43, {-7460.45361f, -3170.2959f, 4798.7959f}},
+                             {48, {-7448.52686f, -3176.6123f, 4805.82324f}}, {54, {-7435.84131f, -3183.33032f, 4809.52686f}},
+                             {59, {-7433.34326f, -3184.65308f, 4811.625f}}, {60, {-7431.06934f, -3185.85718f, 4812.36572f}}};
+    pulls_up_as_on_the_pc(std::begin(pc), std::end(pc));
+}
+
 // The last leg of a vault is as long as the timer of the move. A frame that left a little of that time
 // gave her a tick with no way to go, and the script then turned her whole speed down the wall.
 TEST(me_walking_sp00_a_vault_keeps_its_speed_at_any_frame) {

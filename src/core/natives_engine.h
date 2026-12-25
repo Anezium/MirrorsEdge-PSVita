@@ -95,4 +95,6 @@ Object* render_physical_material(World& world, Object* material);
 // AActor::FastTrace: something of the world is between the two places.
 bool fast_trace_blocked(World& world, Object* self, Vec3 start, Vec3 end, Vec3 extent, bool bullet);
 
+std::string me_map_name(const std::string& file, const std::string& title, bool prefix);  // WorldInfo.GetMapName
+
 }  // namespace amr

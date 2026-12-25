@@ -99,6 +99,8 @@ float value_of(Runtime& r, Object* o, Face face, Scale scale, bool no_padding) {
     return resolve(r, o, face, scale, no_padding, no_padding);
 }
 
+}  // namespace
+
 // 0x00c1f490: the pixels of one unit of an extent.
 float extent_unit(Runtime& r, Object* o, bool vertical, Scale scale) {
     if (scale == Scale::PercentViewport) {
@@ -109,6 +111,8 @@ float extent_unit(Runtime& r, Object* o, bool vertical, Scale scale) {
     if (!base || scale == Scale::PixelOwner) base = scene_of(r, o);
     return raw_extent(r, base, vertical, Scale::PixelViewport, false);
 }
+
+namespace {
 
 // 0x00c21520. An extent has its own list of units (EUIExtentEvalType), here by their numbers.
 float raw_extent(Runtime& r, Object* o, bool vertical, Scale scale, bool no_padding) {
@@ -140,7 +144,8 @@ float padding_unit(Runtime& r, Object* widget, Face face, PadScale scale) {
     return viewport_size(r, widget, size) ? size[vertical] : kNoViewport[vertical];
 }
 
-void invalidate(Runtime& r, Object* o, Face face) {  // 0x00c1df00
+// 0x00c1df00
+void invalidate(Runtime& r, Object* o, Face face) {
     position_of(r, o).invalid[face] = 1;
     r.ops(o).invalidate_position(r, o, face);
 }
@@ -290,7 +295,8 @@ void widget_resolve_face(Runtime& r, Object* widget, Face face) {
     }
 }
 
-int resolved_count(Runtime& r, Object* widget) {  // 0x00c560e0
+// 0x00c560e0
+int resolved_count(Runtime& r, Object* widget) {
     int count = 0;
     for (const uint8_t face : dock_of(r, widget).resolved) count += face != 0;
     return count;
@@ -377,9 +383,9 @@ void widget_resolution_changed(Runtime& r, Object* o, const float* before, const
         if (percent(position.scale[last])) {
             see(before);
             const float extent = raw_extent(r, o, vertical, Scale::PixelOwner, false);
-            const float ratio = before[!vertical] / now[!vertical];
+            const double ratio = double(before[!vertical]) / double(now[!vertical]);  // rounded once, at the end
             see(now);
-            change_value(r, o, extent / ratio, last, Scale::PixelOwner);
+            change_value(r, o, float(double(extent) / ratio), last, Scale::PixelOwner);
         }
     }
     r.ops(o).position_changed(r, o);  // 0x00c7d770, after the matrix of the rotation
@@ -411,6 +417,8 @@ void scene_pre_render(Runtime& r, Object* scene) {
     screen_pre_render(r, scene);
     set_scene_flag(scene, r.impl().fields.pre_rendered, true);
 }
+
+}  // namespace
 
 // 0x00c95d10 and 0x00c95f30: every child of the panel goes to one side, or to the middle.
 void align_children(Runtime& r, Object* panel, bool vertical, uint8_t where) {
@@ -447,6 +455,8 @@ void align_children(Runtime& r, Object* panel, bool vertical, uint8_t where) {
     }
 }
 
+namespace {
+
 // UIContainer 0x00e98650, UIComp_AutoAlignment 0x00c98d20
 void container_resolve_face(Runtime& r, Object* panel, Face face) {
     widget_resolve_face(r, panel, face);
@@ -464,7 +474,8 @@ void safe_region_resolve_face(Runtime& r, Object* panel, Face face) {
     auto* scene = scene_of(r, panel);
     float size[2];
     if (!resolved_count(r, panel) && scene && viewport_size(r, scene, size)) {
-        constexpr float kNarrow = 4.f / 3.f, kWide = 1.77778f;  // 0x01c47194, 0x01c8a51c
+        // 0x01c47194, 0x01c8a51c, 0x01c8a520, 0x01c1b728: close to 4:3 and 16:9, not equal
+        constexpr float kNarrow = 1.333333f, kWide = 1.777778f, kLow = 0.7500002f, kFlat = 0.56249994f;
         const float ratio = size[1] != 0.f ? size[0] / size[1] : kNarrow;
         const bool narrow = r.world.get_bool(panel, "bForce4x3AspectRatio");
         const auto parts = apt::property(panel, "RegionPercentages");
@@ -475,10 +486,10 @@ void safe_region_resolve_face(Runtime& r, Object* panel, Face face) {
         float width = part * size[0], height = part * size[1];
         if (narrow && std::fabs(ratio - kNarrow) > kSame) {
             if (ratio > kNarrow) width = height * kNarrow;
-            else height = width * 0.75f;
+            else height = width * kLow;
         } else if (!narrow && r.world.get_bool(panel, "bForce16x9AspectRatio") && std::fabs(ratio - kWide) > kSame) {
             if (ratio > kWide) width = height * kWide;
-            else height = width * 0.5625f;
+            else height = width * kFlat;
         }
         const float left = size[0] * 0.5f - width * 0.5f, top = size[1] * 0.5f - height * 0.5f;
         const float edges[FaceCount] = {left, top, left + width, top + height};
@@ -541,7 +552,7 @@ float get_padding(Runtime& r, Object* widget, Face face, PadScale scale) {
 void set_padding(Runtime& r, Object* widget, Face face, float value, PadScale scale) {
     auto& dock = dock_of(r, widget);
     const PadScale stored = dock.padding_scale[face];
-    if (scale != stored || !dock.target[face]) {
+    if (scale != stored || !dock.owner) {
         value *= padding_unit(r, widget, face, scale);
         if (stored != PadScale::Pixels) value /= padding_unit(r, widget, face, stored);
     }

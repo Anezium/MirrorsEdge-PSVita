@@ -10,6 +10,7 @@
 #include "game.h"
 #include "level_collision.h"
 #include "me_hud.h"
+#include "me_menus.h"
 #include "me_nav_octree.h"
 #include "me_parkour.h"
 #include "me_post.h"
@@ -37,6 +38,7 @@ bool me_level_on_its_way(World& world, Object* level);  // the test of one of th
 // The native Tick of TdUIScene_LoadIndicator (GOG 0x0129f3c0). It alone gives
 // the controls back after TdHUD.NotifyDiskAccess(true, 10).
 void me_tick_load_indicator(World& world);
+void me_tick_load_indicator(World& world, Object* scene);
 void me_set_control_strength(World& w, Object* control, float strength, float blend);
 void me_walk_off_ledge(World& w, Object* pawn);
 // TdHeadFocusHandler.Tick: the head and the eyes of a policeman.
@@ -52,6 +54,8 @@ bool me_movement_trace_for_blocking(World& w, Object* move, Object* pawn, Vec3 e
 
 // Unit-disc response for a pair of normalized Vita stick axes.
 std::array<float, 2> me_stick(float x, float y);
+// The same for the stick that walks: a pushed corner stays longer than 1, as on the PC.
+std::array<float, 2> me_walk_stick(float x, float y);
 
 struct MeNativeState {
     std::array<float, 4> stick_axes{};
@@ -85,6 +89,7 @@ struct MeHudLiveTelemetry {
     bool reaction_active = false;
     bool enemy_targeted = false;
     int32_t weapon_ammo = -1;
+    int8_t reticle = -1;  // 0 hidden, 1 shown, -1 while the menus of the PC are not in use: profile.sav decides
     MeScreenFade fade;
     MeCameraFade camera_fade;
     MeHitPicture hit;
@@ -107,6 +112,9 @@ public:
     bool prepare(const std::string& directory, std::string& error);
     MeHud& enable_hud(MeHudLanguage language);
     MeHudAction press_hud(MeHudKey key);
+    // The menus of the player's packages, which must be linked. After prepare, before start.
+    void enable_menus(MeProfile* profile, const std::string& save_dir, const std::string& options);
+    MeMenus* menus() { return menus_.get(); }
     GameStartup start();
     bool tick_pad(const PadSample& sample);
     bool player_view(PlayerCameraPOV& view, std::string& error);
@@ -123,6 +131,8 @@ private:
     MeSpeedBlur speed_blur_;
     std::vector<std::string> levels_;
     std::unique_ptr<LocalPlayer> player_;
+    std::unique_ptr<MeMenus> menus_;
+    std::string menu_options_;
     MeParkourInput input_;
     std::unique_ptr<MeHud> hud_;
     std::unique_ptr<MeMatineeCast> matinee_cast_;

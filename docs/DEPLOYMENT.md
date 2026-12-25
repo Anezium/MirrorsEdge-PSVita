@@ -32,6 +32,35 @@ receipt id at the start of `boot.log`, which ties each log to a commit. `verify`
 console holds the release, for example after another build was measured. `--override REASON`
 installs without a receipt and keeps the reason on the console.
 
+### The memory card as a drive of the PC
+
+Wi-Fi is the default. For a large release, `--drive X:` writes to the memory card that the USB mode of VitaShell shows on the PC:
+
+    python tools/deploy/install.py CONFIG plan --drive X: --files-at \\wsl.localhost\NAME
+    python tools/deploy/install.py CONFIG install --drive X: --files-at \\wsl.localhost\NAME
+    python tools/deploy/install.py CONFIG verify --full --drive X: --files-at \\wsl.localhost\NAME
+
+It runs with the Python of Windows; `--files-at` says where the Linux paths of the configuration begin. The plan, the order, the guard,
+the receipt and the way back (the same command with the configuration of the other release) are those of Wi-Fi. What differs:
+
+* Only a removable drive that holds the app of the configuration and its data folder is written.
+* Before the first write the saves are copied to `WORK/saves/TIME` and compared, and the free room is checked (200 MB stay free).
+* `flight.route` and `flight.watch` are neither sent nor left, because they start the automatic player. `verify` refuses a card with them.
+* Each file is flushed and read back without the cache of Windows, so the hash is the one of the card.
+* At the end the drive is flushed and ejected. "NOT EJECTED" says what to do by hand. After `install` the drive is gone:
+  mount it again for `verify --full`.
+* If the cable leaves, the card has no receipt. Run the same command again: it goes on with what is missing.
+
+`--drive FOLDER` does the same on a plain folder, as a rehearsal.
+
+Not known before the first real try, which is made with the owner present and never at night:
+
+* On this console the USB port belongs to the vitastream plugin (the PC sees VID_054C PID_1337, the screen capture). VitaShell may need it
+  switched off for that time. This is a change of the plugins, so the owner makes it.
+* VitaShell must mount the memory card, not the card of the games: the check of the app folder refuses the other one.
+* Whether Windows shows the card as a removable drive. If it does not, the tool refuses it and stops there.
+* Whether Windows lets the tool lock and eject the drive without administrator rights, and the speed of the USB mode.
+
 `verify --full` reads every file back and compares its hash; it takes about 20 minutes for 3 GB. `adopt`
 does the same for a console that was filled by other means, and writes the manifest and the receipt
 only when every file matches. It sends no other file.
@@ -84,6 +113,16 @@ are in `tools/deploy/recipes` of the commit that is built:
 | `chapters` | the chapter folders that this release holds, such as `["sp01b", "sp02"]`; only these are cleaned |
 | `remove_chapters` | chapter folders to take off the console: their recognized files go, and `plan` prints each one |
 | `guard` | command that must succeed before anything is written to the console |
+
+The recipe cooks everything that the package holds and copies nothing from an earlier release. `external` names the game
+data, the test data and `FILMS`, the folder that `me_cook_films.py` made: the films do not depend on the commit, but
+`cook.inputs` lists them. `env.LANGUAGES` holds the languages of the card, the first one first. The game goes on without
+its films, menus or pedestrians, so the presence gate runs `complete.py`: whatever a cook of this commit can make and
+the package lacks is red, and so is a film or a sound bank without one of the languages.
+
+The same gate runs `signed.py`. Bodies (`.amb`) and collision (`.alc`, `alc3.sources`) are made for one exact program. The first and the last
+hold its revision, and the gate reads it. An `.alc` file does not name the program, and the game would take one of an older cook, so the last
+line of cook.sh notes the hash of each one it made. The package may hold no other.
 
 `needs.accepted` is a list of red items of the table of needs that a person took for ONE release. Each entry is
 `{commit, code, item, detail, reason, repair, by, date}`: the full hash of the commit that is released, the reason

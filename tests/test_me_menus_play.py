@@ -1,0 +1,316 @@
+"""The ways of a player through the real menus, one test for each: title, new game, pause, options, quit, death, ends.
+
+It needs the player's files, so it is skipped without them:
+  ME_MENUS_PROGRAM   the built me_menus_play
+  ME_MENUS_PACKAGES  a folder with the expanded menu packages, also the data root of the title
+  ME_MENUS_FRONT     a folder with TdMainMenu.upk and, from `me_cook_collision title`, its TdMainMenu.alc
+  ME_MENUS_STAGE     the data of the prologue with its collision `sp01_z0`, and the training in `sp00` with `collision`
+  ME_GAME            the folder of the game
+"""
+import math
+import concurrent.futures
+import os
+import subprocess
+import tempfile
+import unittest
+
+PROGRAM, PACKAGES, FRONT, STAGE = (os.environ.get("ME_MENUS_" + n) for n in ("PROGRAM", "PACKAGES", "FRONT", "STAGE"))
+STORY = "?AllowCPSaving=TRUE?AllowLevelAchievements=TRUE"
+END = "op:SeqAct_TdTutorialCompleted"
+VISIT = "start 20 down 15 cross 40 cross 40 circle 30 circle 30 circle 30 heap "  # the pause, the options, a page of them, back
+SOFTER = "60 start 30 down 20 cross 60 down 20 down 20 cross 60 down 20 left 20"  # the music, one step down
+WALKS = {  # the place, a save, and what the player does: buttons and numbers of frames
+    "new game": ("title", "", "150 cross 90 cross 60 cross 60"),
+    "title floor": ("title", "", "30 300"),
+    "continue": ("title", "SP01a:News_Chopper", "150 cross 90 cross 60"),
+    "pause": ("story", "", "60 start 30 circle 30 start 30"),
+    "options": ("story", "", "60 start 30 down 20 cross 60 cross 60 down 20 circle 40 circle 40 circle 60 30 start 40"),
+    "fifty visits": ("story", "", "60 " + 50 * VISIT),
+    "no room": ("story", "", "60 room:1000000 start 30 room:6000000 60 start 30"),
+    "volume thrown away": ("story", "", f"{SOFTER} circle 60 cross 60 circle 40"),
+    "bag": ("story", "", "10 playable 30 bags op:SeqAct_TdRegisterStat 30 bags", "10 bags"),
+    "hint": ("story", "", "10 playable 30 op:SeqAct_TdTriggerSplashHint 60 cross 60 " + f"{SOFTER} cross 60 circle 40",
+             "10 playable 30 op:SeqAct_TdTriggerSplashHint 60"),  # seen: kept by the next save of the profile, here the one of the options
+    "hint in the training": ("training", "", "60 op:SeqAct_TdTriggerSplashHint 60 cross 60"),
+    "volume kept": ("story", "", f"{SOFTER} cross 60 circle 40", f"{SOFTER} circle 60 cross 60"),  # then a second program
+    "quit": ("story", "", "60 start 30 up 20 cross 40 cross 40 cross 40"),
+    "death": ("story", "", "60 event:pawn:Suicide 60 120 120 120 start 30 circle 30"),
+    "last checkpoint": ("story", "", "60 event:game:RestartFromLastCheckpoint 60 120 120 start 30"),
+    "end of chapter": ("story", "", "60 op:SeqAct_TdLevelCompleted 120 60"),
+    "no next chapter": ("story", "", "10 playable 30 op:SeqAct_TdLevelCompleted:Cranes_p:SP03_Start 120 60 save"),
+    "sign of the disk": ("title", "", "150 cross 90 disk:1 5 drawn:LoadingCircle 6 drawn:LoadingCircle disk:7 5 disk:4 5"),
+    "stay in training": ("training", "", f"60 kismet {END} 90 kismet circle 60 60 kismet start 30 circle 30"),
+    "leave training": ("training", "", f"60 {END} 90 cross 60 60"),
+    "city": ("title", "", "150 camera cross 60 camera 300 camera"),
+    "no network": ("title", "", "150 down 30 cross 90 right 60 cross 60 30 circle 60 60 cross 60 circle 60"),
+    # One program from the title to the level and back, as on the console.
+    "whole new game": ("whole", "", "150 cross 90 cross 60 cross 60 60 start 60 up 20 cross 60 cross 60 cross 60 150"),
+    "whole continue": ("whole", "SP01a:Before_Balance_Walk", "150 cross 90 cross 60 60 start 60 circle 60 "
+                       "start 60 up 20 cross 60 cross 60 cross 60 150 cross 90 cross 60 60"),
+    "whole path": ("whole", "SP01a:Before_Balance_Walk", "150 cross 90 cross 60 60 start 60 down 20 cross 60 circle 60 circle 60 "
+                   "start 60 up 20 cross 60 cross 60 cross 60 150"),
+    "whole chapter": ("whole", "SP01a:Before_Balance_Walk", "150 cross 90 down 20 cross 60 right 30 cross 60 right 30 cross 60 60"),
+    "film of the title": ("title", "", "150 2700 2700 60"),
+    "film of the title skipped": ("title", "", "150 2700 60 start 60 start 90"),
+    "film before the training": ("whole", "", "150 cross 90 cross 60 cross 60 3000 60"),
+    "film before the training skipped": ("whole", "", "150 cross 90 cross 60 cross 300 square 30 cross 60"),
+}
+# The lengths of the player's films (tools/me_cook_films.py writes this table); the program needs nothing else of them here.
+FILMS = "name\tseconds\tsound\tlanguage\tfile\nscene_01\t76.009\tMovieVoice\tFRA\t-\nattract_movie\t91.124\tMovieEffects\t-\t-\n"
+runs = {}
+
+
+def walk(name):
+    place, save, *programs = WALKS[name]
+    with tempfile.TemporaryDirectory() as home:
+        folder = os.path.join(home, "save")
+        os.mkdir(folder)
+        films = os.path.join(home, "films")
+        if name.startswith("film"):
+            os.mkdir(films)
+            with open(os.path.join(films, "films.tsv"), "w", encoding="utf-8", newline="\n") as out:
+                out.write(FILMS)
+        given = {"title": [PACKAGES, folder, f"{PACKAGES}:{FRONT}"],
+                 "story": [STAGE, folder, f"{STAGE}/sp01_z0", PACKAGES, STORY],
+                 "whole": [PACKAGES, folder, STAGE, f"{PACKAGES}:{FRONT}"],
+                 "training": [f"{STAGE}/sp00", folder, f"{STAGE}/sp00/collision", PACKAGES, "?Game=TdGame.TdSPTutorialGame"]}[place]
+        for steps in programs:
+            run = subprocess.run([PROGRAM, place, *given, *steps.split()], text=True, encoding="utf-8", errors="replace",
+                                 capture_output=True, cwd=home, timeout=300,
+                                 env={**os.environ, "HOME": home, **({"ME_FILMS": films} if name.startswith("film") else {}), **({"ME_SAVE": save} if save else {})})
+            if run.returncode:
+                break
+        beside = sorted(set(os.listdir(home)) - {"save", "films"})  # a save outside the folder that was given
+    rows = [line.split("\t") for line in run.stdout.splitlines()
+            if "\t" in line and not line.startswith(("log", "startup"))]
+    first = next((i for i, r in enumerate(rows) if r[0] == "start"), len(rows))
+    return run, rows[first:], beside
+
+
+def setUpModule():
+    if not all((PROGRAM, PACKAGES, FRONT, STAGE)):
+        raise unittest.SkipTest("the player's files are not given")
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        runs.update(zip(WALKS, pool.map(walk, WALKS)))
+
+
+class Menus(unittest.TestCase):
+    def rows(self, name):
+        run, rows, _ = runs[name]
+        self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+        return rows
+
+    def order(self, name):
+        last = self.rows(name)[-1]
+        self.assertEqual(last[0], "order", last)
+        return last[1:]
+
+    def scenes(self, name):
+        return [(r[1], r[2], r[3]) for r in self.rows(name) if len(r) > 3 and r[0] not in ("op", "order", "volume", "kismet")]
+
+    def test_a_level_opens_its_hint_once(self):
+        for name in ("hint", "hint in the training"):
+            run, rows, _ = runs[name]
+            self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+        shown = self.scenes("hint in the training")
+        self.assertIn(("TdSplashHint", "ButtonBar", "paused"), shown)
+        self.assertEqual(shown[-1][0], "")
+        self.assertEqual(shown[-1][2], "runs")
+        self.assertIn("op", [r[0] for r in self.rows("hint")])
+        self.assertFalse([s for s in self.scenes("hint") if "TdSplashHint" in s[0]])
+
+    def test_new_game_starts_the_training(self):
+        self.assertIn(("tdstart>TdMainMenu", "NewGameButton", "runs"), self.scenes("new game"))
+        go, chapter, _, options = self.order("new game")
+        self.assertEqual((go, chapter), ("play", "SP00"))
+        self.assertIn("Game=TdGame.TdSPTutorialGame", options)
+
+    def test_the_player_of_the_title_stands_on_its_floor(self):
+        """MEASURED on the PC: she falls from 420.8, stands before tick 25 and stays at (-79.898, -467.835, 96.617)."""
+        self.assertEqual([r[4] for r in self.rows("title floor")[-2:]], ["at -80 -468 97 health 100"] * 2)
+
+    def test_continue_starts_at_the_saved_checkpoint(self):
+        self.assertIn(("tdstart>TdMainMenu", "LoadGameButton", "runs"), self.scenes("continue"))
+        self.assertEqual(self.order("continue")[:3], ["play", "SP01a", "News_Chopper"])
+
+    def test_the_map_holds_the_camera_behind_the_menu(self):
+        pawn, *seen = [[float(x) for x in r[1].split()] for r in self.rows("city") if r[0] == "camera"]
+        self.assertEqual(len(seen), 2)
+        self.assertNotEqual(pawn[6], seen[0][6])  # the lens of the director, not the one of the player who falls
+        self.assertEqual(seen[0][6], seen[1][6])
+        self.assertLess(abs(seen[0][2] - seen[1][2]), 1)
+        self.assertGreater(abs(seen[0][0] - seen[1][0]) + abs(seen[0][1] - seen[1][1]), 10)  # it goes round the city
+
+    def test_pause_stops_the_game_and_resume_gives_it_back(self):
+        seen = self.scenes("pause")
+        self.assertEqual(seen[3], ("TdSPPause", "ResumeGameButton", "paused"))
+        self.assertEqual(seen[5], ("", "-", "runs"))
+        self.assertEqual(seen[-1], ("TdSPPause", "ResumeGameButton", "paused"))
+
+    def test_options_open_over_the_pause_and_go_back(self):
+        seen = self.scenes("options")
+        self.assertTrue(any(">" in scene for scene, _, _ in seen), seen)
+        self.assertIn(("", "-", "runs"), seen[4:])
+        self.assertEqual(seen[-1][::2], ("TdSPPause", "paused"))
+
+    def test_fifty_visits_give_everything_back(self):
+        held = [int(r[1]) for r in self.rows("fifty visits") if r[0] == "heap"]
+        self.assertEqual(len(held), 50)
+        # The first visits fill tables that stay. Then each page leaves the two objects its scripts make outside of it.
+        self.assertLess((held[-1] - held[5]) / 44, 4500, held)
+
+    def test_without_room_the_plain_pause_is_asked_for(self):
+        rows = self.rows("no room")
+        self.assertEqual(sum(r[0] == "plain pause" for r in rows), 1)
+        self.assertEqual(sum(r[0] == "note" and "no room" in r[1] for r in rows), 1)
+        seen = self.scenes("no room")
+        self.assertEqual(seen[3], ("", "-", "runs"))
+        self.assertEqual(seen[-1], ("TdSPPause", "ResumeGameButton", "paused"))  # with room for it
+
+    def music(self, name):
+        return [r[2] for r in self.rows(name) if r[0] == "volume" and r[1] == "Music"]
+
+    def test_a_volume_is_heard_at_once_and_comes_back_when_thrown_away(self):
+        heard = self.music("volume thrown away")
+        self.assertEqual((heard[0], heard[-1]), ("0.4", "0.5"))
+        self.assertEqual(self.scenes("volume thrown away")[-1][0], "TdSPPause")
+
+    def test_a_volume_that_was_kept_is_there_in_the_next_program(self):
+        heard = self.music("volume kept")
+        self.assertEqual((heard[0], heard[-1]), ("0.3", "0.4"))
+
+    def test_a_hidden_bag_that_was_found_is_there_in_the_next_program(self):
+        run, rows, _ = runs["bag"]
+        self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+        first = next(r for r in rows if r[0] == "bags")[1]
+        self.assertRegex(first, r"^\d+ $")
+
+    def test_quit_asks_and_goes_to_the_main_menu(self):
+        self.assertTrue(any("TdMessageBox" in scene for scene, _, _ in self.scenes("quit")))
+        self.assertEqual(self.order("quit")[0], "main menu")
+
+    def films(self, name):
+        return [r[1:] for r in self.rows(name) if r[0] == "film"]
+
+    def test_the_film_of_the_title_plays_to_its_end(self):
+        self.assertEqual(self.films("film of the title")[:2], [["attract_movie", "starts"], ["attract_movie", "ends", "91"]])
+        self.assertEqual(self.scenes("film of the title")[-1][::2], ("tdstart", "runs"))
+
+    def test_a_button_ends_the_film_of_the_title_and_the_next_one_opens_the_menu(self):
+        self.assertEqual([f[:2] for f in self.films("film of the title skipped")], [["attract_movie", "starts"], ["attract_movie", "ends"]])
+        seen = [scene for scene, _, _ in self.scenes("film of the title skipped")]
+        self.assertEqual(seen[-4:], ["tdstart", "tdstart", "tdstart>TdMainMenu", "tdstart>TdMainMenu"])
+
+    def test_the_film_before_the_training_has_its_length(self):
+        self.assertEqual(self.films("film before the training"), [["scene_01", "starts"], ["scene_01", "ends", "76"]])
+        self.assertEqual(self.scenes("film before the training")[-1], ("", "-", "runs"))
+
+    def test_the_film_before_the_training_ends_with_a_button_of_the_pc(self):
+        self.assertEqual([f[:2] for f in self.films("film before the training skipped")], [["scene_01", "starts"], ["scene_01", "skipped"]])
+        self.assertEqual(self.films("film before the training skipped")[1][2], "11")
+        self.assertEqual(self.scenes("film before the training skipped")[-1], ("", "-", "runs"))
+
+    def test_death_brings_the_player_back(self):
+        health = [r[4].split()[-1] for r in self.rows("death") if len(r) > 4 and "health" in r[4]]
+        self.assertIn("0", health)
+        self.assertEqual(health[-1], "100")
+        self.assertEqual(self.scenes("death")[-1], ("", "-", "runs"))
+
+    def test_the_pause_opens_after_the_last_checkpoint(self):
+        self.assertEqual(self.scenes("last checkpoint")[-1][::2], ("TdSPPause", "paused"))
+
+    def test_the_end_of_a_chapter_starts_the_next(self):
+        self.assertEqual(self.order("end of chapter")[:3], ["play", "SP01b", "Start"])
+
+    def test_a_chapter_that_is_not_there_is_said_and_the_place_is_kept(self):
+        self.assertEqual(self.order("no next chapter")[0], "absent")
+        self.assertIn(["save", "SP01a", "After_Intro"], self.rows("no next chapter"))
+
+    def test_the_circle_of_the_sign_turns_over_its_shadow(self):
+        """-5 radians a second on the coordinates of the material, so the picture goes the way of a clock."""
+        drawn = [[float(v) for v in r[1:]] for r in self.rows("sign of the disk") if r[0] == "drawn"]
+        self.assertEqual([r[:2] for r in drawn], [[1, .51], [1, 1]] * 2)
+        ways = []
+        for one in drawn:
+            x, y = one[2::2], one[3::2]
+            ways.append(math.atan2(y[1] - y[0], x[1] - x[0]))
+            self.assertAlmostEqual(math.hypot(x[1] - x[0], y[1] - y[0]), 50.6 / 1.05, delta=.1)
+        self.assertAlmostEqual((ways[3] - ways[1]) % (2 * math.pi), 6 * 5 / 30, delta=.01)
+        self.assertAlmostEqual(drawn[0][2] - drawn[1][2], .04 / 1.05 * 50.6, delta=.01)
+
+    def test_the_sign_of_the_disk_has_the_text_of_its_kind(self):
+        """The scripts give no text to a short access, and the one of the player's language to a save."""
+        signs = [r[1] for r in self.rows("sign of the disk") if r[0] == "sign"]
+        self.assertEqual([signs[0], signs[2]], ["'", "'"])
+        self.assertGreater(len(signs[1]), 20)
+
+    def test_the_player_may_stay_in_the_training(self):
+        seen = self.scenes("stay in training")
+        self.assertIn("TdMessageBox", [scene for scene, _, _ in seen])
+        self.assertIn("TdTutorialPause", [scene for scene, _, _ in seen])
+        self.assertEqual(seen[-1], ("", "-", "runs"))
+
+    def test_the_level_comes_back_only_when_the_player_has_chosen_to_stay(self):
+        rows = self.rows("stay in training")
+        chosen = next(i for i, r in enumerate(rows) if r[0] == "circle")
+        shown = [i for i, r in enumerate(rows) if r[0] == "kismet" and '"StayInTutorial" -> Engine.SeqAct_ToggleHidden' in r[1]]
+        self.assertEqual(len(shown), 1)
+        self.assertGreater(shown[0], chosen)
+        self.assertTrue(any(r[0] == "kismet" and "activate TdGame.SeqAct_TdTutorialCompleted" in r[1] for r in rows[:chosen]))
+
+    def test_the_end_of_the_training_goes_to_the_main_menu(self):
+        self.assertIn("TdMessageBox", [scene for scene, _, _ in self.scenes("leave training")])
+        self.assertEqual(self.order("leave training")[0], "main menu")
+
+    def test_a_race_without_network_is_offline(self):
+        seen = [scene for scene, _, _ in self.scenes("no network")]
+        self.assertIn("tdstart>TdMainMenu>TdOnlineCheck", seen)
+        self.assertIn("tdstart>TdMainMenu>TdTTSelectStretchOffline", seen)
+        self.assertEqual(seen[-1], "tdstart>TdMainMenu")
+
+    def orders(self, name):
+        return [r[1:4] for r in self.rows(name) if r[0] == "order"]
+
+    def test_new_game_to_the_first_ticks_and_back(self):
+        self.assertEqual(self.orders("whole new game")[0], ["play", "SP00", ""])
+        self.assertEqual([o[0] for o in self.orders("whole new game")], ["play", "main menu"])
+        seen = self.scenes("whole new game")
+        self.assertIn(("TdTutorialPause", "ResumeGameButton", "paused"), seen)
+        self.assertEqual(seen[-1][::2], ("tdstart", "runs"))
+
+    def test_the_path_of_a_player_from_the_title_and_back(self):
+        """Title, main menu, continue, game, pause, options, pause, game, pause, title: one program, in this order."""
+        seen = self.scenes("whole path")
+        wanted = [("tdstart", "runs"), ("tdstart>TdMainMenu", "runs"), ("", "runs"), ("TdSPPause", "paused"),
+                  ("TdSPPause>TdPauseOptions", "paused"), ("TdSPPause", "paused"), ("", "runs"), ("TdSPPause", "paused"),
+                  ("TdSPPause>TdMessageBox", "paused"), ("tdstart", "runs")]
+        for scene, state in wanted:
+            place = next((i for i, row in enumerate(seen) if row[0].startswith(scene) and bool(row[0]) == bool(scene)
+                          and row[0].count(">") == scene.count(">") and row[2] == state), None)
+            self.assertIsNotNone(place, (scene, state, seen))
+            seen = seen[place:]
+        self.assertEqual({row[0] for row in seen}, {"tdstart"})  # no scene of the level is left
+        self.assertEqual([o[0] for o in self.orders("whole path")], ["play", "main menu"])
+
+    def test_continue_pause_quit_and_continue_again(self):
+        there = ["play", "SP01a", "Before_Balance_Walk"]
+        orders = self.orders("whole continue")
+        self.assertEqual((orders[0], orders[1][0], orders[2]), (there, "main menu", there))
+        seen = self.scenes("whole continue")
+        paused = seen.index(("TdSPPause", "ResumeGameButton", "paused"))
+        self.assertIn(("", "-", "runs"), seen[paused:])
+        self.assertEqual(seen[-1], ("", "-", "runs"))
+        starts = [r[4] for r in self.rows("whole continue") if r[0] == "start" and len(r) > 4]
+        self.assertIn(starts[1], starts[2:])  # the same place both times (the pause is a button "start" as well)
+
+    def test_a_chapter_and_a_checkpoint_chosen_by_keys(self):
+        self.assertIn("tdstart>TdMainMenu>TdLoadLevel>TdLoadCheckpoint", [scene for scene, _, _ in self.scenes("whole chapter")])
+        self.assertEqual(self.orders("whole chapter"), [["play", "SP01a", "After_Intro"]])
+        self.assertEqual(self.scenes("whole chapter")[-1], ("", "-", "runs"))
+
+    def test_only_the_given_folder_holds_a_save(self):
+        self.assertEqual({name: run[2] for name, run in runs.items() if run[2]}, {})
+
+
+if __name__ == "__main__":
+    unittest.main()

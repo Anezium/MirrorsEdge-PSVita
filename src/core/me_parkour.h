@@ -32,11 +32,8 @@ float me_inv_sqrt(float square);
 Vec3 me_check_ledge(World& world, Object* pawn, Vec3 delta, uint64_t* batch = nullptr);
 float me_pawn_gravity_z(World& world, Object* pawn);
 Object* me_move_at(World& world, Object* pawn, uint8_t state);  // Pawn.Moves[state]
-struct MeZiplineStep;
-// APawn::physFlying (0x00f00c30). The first gives the pawn the speed of this tick and returns the way to go.
-Vec3 me_flight(World& world, Object* pawn, Object* move, const MeZiplineStep& step, float dt);
-void me_fly(World& world, Object* pawn, float dt);  // the whole tick, with what a wall does to her
-void me_fly_with_clip(World& world, Object* pawn, float dt);  // the same with the speed of the clip of her slot
+void me_fly(World& world, Object* pawn, float dt);  // APawn::physFlying (0x00f00c30), with what a wall does to her
+void me_fly_by(World& world, Object* pawn, float dt, Vec3 step);  // the same with the speed of a step of a clip
 long double me_pawn_gravity_wide(World& world, Object* pawn);  // before the rounding to a float
 bool me_precise_walk_velocity(World& w, Object* pawn, Vec3& velocity, Vec3 acc, float speed, float dt);
 float me_slide_friction(World& world, Object* pawn);
@@ -136,11 +133,16 @@ private:
     Vec3 step_{};             // of the clip in the last tick
     uint8_t step_state_ = 0;  // MovementState of that tick
     bool carried_ = false;    // the clip moved her in the last tick
+    int body_yaw_ = 0;        // of the pawn at the end of the last tick
     uint32_t down_ = 0;  // buttons of the last sample
     uint32_t held_ = 0;  // those whose press was sent and whose release was not
     bool shoulders_swapped_ = false, sticks_swapped_ = false;
 };
 
+// The LocalToWorld of a pawn's body, which is renewed after the tick of the body and not when the pawn turns. It starts at the
+// component: the turn of the rig (RotOrigin), which the PC has in it, is left out.
+void me_place_body(World& world, Object* pawn, Object* mesh);
+void me_body_place(World& world, Object* pawn, Object* mesh, float (&out)[4][4]);
 // What ATdPawn (012baa50) sets on a clip after a slot has started it.
 void me_set_custom_anim_options(World& world, Object* slot, Object* sequence, bool root_motion, bool root_rotation);
 void register_me_parkour_natives(World& world, Vm& vm);

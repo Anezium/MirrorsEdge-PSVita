@@ -208,6 +208,8 @@ CASES.append(Case('fade_step', 0x1258DA0, 0x1258DE8, 'src/core/me_fade.cpp:me_fa
 action('tutorial_message', 0x125EC40, 0x125EC8F, 'SeqAct_TdTutorialMessage', 'USeqAct_TdTutorialMessage::UpdateOp', {}, [], [F('info.Pauser', 'r:rep', choices=[0]), F('self.bAutoActivateOutputLinks', 'b', choices=[0]), *STATE], [('ret', 'b')],
        more={'info': 'WorldInfo', 'rep': 'PlayerReplicationInfo', 'seq': 'Sequence'}, stubs={0xB822C0: Stub('GetWorldInfo', 0, lambda m, *a: m.objects['info']), FIND: Stub('find', 3, lambda *a: 1), RUN: Stub('BeginShowTutorialMessage', 3, lambda *a: 0)},
        globals={0x1FFBCA4: 0, 0x2055B4C: 0, 0x2055B50: 0}, code=[(0xE07F60, 0xE07FC0)], note='outputs only: the HUD of the port shows the message when the action starts', **ENDS)
+action('tutorial_completed', 0x125EB50, 0x125EB59, 'SeqAct_TdTutorialCompleted', 'USeqAct_TdTutorialCompleted::UpdateOp', {}, [], [F('self.bFinished', 'b'), F('self.bAutoActivateOutputLinks', 'b'), ALONE, *STATE], [('ret', 'b')],
+       more={'seq': 'Sequence'}, code=[(0xE07F60, 0xE07FC0)], ours='src/core/kismet.cpp:run_native_update', note='with the end of an action, which raises its outputs', **ENDS)
 action('throw_grenade', 0x1254EC0, 0x1254F04, 'SeqAct_AIThrowGrenade', 'USeqAct_AIThrowGrenade::Activated', {}, ['bot'],
        [F('self.GrenadeTargetArea', 'r:area', choices=[1, 1, 0]), ALONE, AUTO, *STATE], [], {0x2055A94: ('ThrowGrenade', [], 0)}, pins=1,
        arrays={'self.Targets': 0}, more={'area': 'TdGrenadeTargetArea', 'seq': 'Sequence'}, host='start_targets')

@@ -5,6 +5,7 @@
 #include <functional>
 #include <set>
 
+#include "core/config.h"
 #include "core/ui/ui.h"
 #include "core/vm.h"
 #include "core/world.h"
@@ -51,11 +52,13 @@ struct Delayed {  // USequence.DelayedActivatedOps
 struct Input;  // base_input.cpp
 struct Drawn;  // widget_objects.h
 struct Lists;  // widget_lists.cpp
+struct Credits;  // widget_credits.h
 
 struct Runtime::Impl {
     std::shared_ptr<Input> input;
     std::shared_ptr<Drawn> drawn;                     // the texts and the fonts of the open scenes
     std::shared_ptr<Lists> lists;                     // the lists of the open scenes
+    std::shared_ptr<Credits> credits;                 // while their scene is open
     std::function<void(std::vector<Name>&)> pressed;  // the keys that are down when a menu opens
     std::vector<Delayed> delayed;
     Types types;
@@ -64,14 +67,17 @@ struct Runtime::Impl {
     // For the bench: hears every call of a script, and answers it in place of the script when it returns true.
     std::function<bool(Object* self, const std::string& what, bool* result)> probe;
     const std::vector<struct Arg>* given = nullptr;  // what the call that the probe hears was given
+    bool input_due = false;  // a script changed what a scene wants of the keys: 0x00c2ddc0 at the next step
     bool pause_due = false;  // the scenes changed: the game is told at the next step whether it must stand still
     std::set<std::string> unwritten;       // classes of operations that wait for their code
     void (*restyle)(Runtime&, Object* widget) = nullptr;  // 0x00c81910, given by the data part
     std::string (*label_text)(Runtime&, Object* widget, const std::string& text) = nullptr;  // given by the data part
     void (*scene_shown)(Runtime&, Object* scene) = nullptr;  // before the first focus, given by the data part
     void (*play)(Runtime&, Object* cue, int32_t player) = nullptr;
-    NativeFn console_before = nullptr;  // PlayerController.ConsoleCommand of the game, given back at the end
+    std::vector<Object*> closed;  // copies of scenes that nobody shows any more, for MeMenus::give_back
+    std::vector<std::pair<const char*, NativeFn>> before;  // natives of the game that this replaces, given back at the end
     Object* player = nullptr;      // the Engine.LocalPlayer that the menus belong to
+    bool player_logs_in = false;  // PlayerController.ReceivedPlayer makes the stores of the player, not start
     Class* widget_type = nullptr;  // Engine.UIObject
     Class* scene_type = nullptr;   // Engine.UIScene
     Fields fields;
@@ -111,7 +117,9 @@ inline Face opposite(Face face) { return Face((face + 2) & 3); }  // 0x00c54200
 // which is always zero here: there is one player and no split screen.
 float get_position(Runtime& r, Object* o, Face face, Scale scale, bool zero_origin = false, bool no_padding = false);
 float get_extent(Runtime& r, Object* o, bool vertical, Scale scale, bool no_padding = false);
+float extent_unit(Runtime& r, Object* o, bool vertical, Scale scale);  // the pixels of one unit of an extent
 void set_position(Runtime& r, Object* o, float value, Face face, Scale scale, bool zero_origin = false);
+void align_children(Runtime& r, Object* panel, bool vertical, uint8_t where);  // 0 first side, 1 middle, 2 last side
 bool viewport_size(Runtime& r, Object* o, float* size);
 void change_face(Runtime& r, Object* o, float value, Face face, Scale scale);  // 0x00c23f80, SetPositionValue
 // The value of a padding of a docked face, in this unit.
@@ -155,6 +163,7 @@ bool activate_class(Runtime& r, Object* o, const Class* type, int32_t player, Ob
 bool deactivate_class(Runtime& r, Object* o, const Class* type, int32_t player, Object** which = nullptr);
 bool enabled(Runtime& r, Object* o, int32_t player, bool owners);
 Object* focused_control(Object* o, bool deep, int32_t player);
+Object* last_focused(Object* o, int32_t player);
 void make_states(Runtime& r, Object* o);
 void enter_first_state(Runtime& r, Object* o, int32_t player);
 void add_states(Runtime& r);
@@ -180,6 +189,8 @@ void write_variables(Object* op);  // 150, 0x00e0e300: after it
 const ActionOps& action_ops(Runtime& r, const Object* op);
 void action_activated(Runtime& r, Object* op);  // what every operation of the interface does first
 void raise_output(Object* op, int32_t i);
+bool cursor_position(Runtime& r, int32_t& x, int32_t& y);  // UIRoot.GetCursorPosition
+uint32_t level_action(Runtime& r, Object* op);  // for Kismet::interface_action
 
 // ---- animations, base_animation.cpp ----
 void tick_animation(Runtime& r, Object* o, float dt);
@@ -189,9 +200,8 @@ void add_animation(Runtime& r);
 // ---- navigation, base_navigation.cpp ----
 void rebuild_navigation(Runtime& r, Object* o);
 bool navigate(Runtime& r, Object* o, Object* sender, Face face, int32_t player);
-bool focus_first(Runtime& r, Object* o, int32_t player, bool first);       // of its class
-bool focus_first_here(Runtime& r, Object* o, int32_t player, bool first);  // of every class
 bool next_control(Runtime& r, Object* o, Object* sender, int32_t player, bool forward);
+bool focus_first(Runtime& r, Object* o, Object* sender, int32_t player, bool first);
 void add_navigation(Runtime& r);
 
 // ---- keys, base_input.cpp ----
@@ -200,7 +210,14 @@ std::vector<Object*> key_listeners(Runtime& r, Object* scene, Name key, int32_t 
 bool scene_input(Runtime& r, Object* scene, InputEvent event);  // UIScene 23C, true: no scene below may have it
 void forget_input(Runtime& r, Object* scene);
 void update_input(Runtime& r);
+void start_film(Runtime& r, Object* scene, const std::string& name, bool block_input, bool may_skip = false);
+void stop_film(Runtime& r, Object* scene);
+void event_variables(Runtime& r, Object* event);  // what an event writes in its variables
+std::string time_text(float seconds);  // minutes, seconds and hundredths
+void tick_game_scene(Runtime& r, Object* scene, bool top, float dt);  // what some classes of scenes add to their tick
 bool interface_active(Runtime& r, uint32_t flags);  // IsUIActive 0x00c237a0
+bool background_pale(const Runtime& r);  // the game behind the menu loses its colours: SaturateBackground of the scenes
+float menu_fade(const Runtime& r);  // 0..1, the whole interface while a scene comes or goes: TdUIBlurEffect without its blur
 void pass_time(Runtime& r, float dt);
 void add_input(Runtime& r);
 
@@ -209,19 +226,32 @@ int32_t player_count(Runtime& r);              // 0x00c2f990
 void track_players(Runtime& r, Object* o);     // the lists with one entry per player
 int32_t best_player(Runtime& r, Object* o);    // UIScreenObject.GetBestPlayerIndex
 Object* find_child(Runtime& r, Object* o, Name tag, bool deep);
+void insert_first(Runtime& r, Object* o, Object* child);  // 0x00c73b30 for a new child: the owners up to the scene are told
+void take_children(Runtime& r, Object* o, bool deep);  // the script variables for the widgets of their names
 Object* copy_scene(Runtime& r, Object* source);  // runtime.cpp
 void own_components(Runtime& r, Object* made);   // for a widget made while the menu runs
 Object* scene_by_tag(Runtime& r, Name tag, Object* player);
+bool open_disk_scene(Runtime& r, Object* source, Object** opened);
+bool close_disk_scene(Runtime& r);
+const ConfigKey* engine_setting(Runtime& r, const char* section, const char* key);  // of Engine.ini
+void tell_pause(Runtime& r);  // the game must stand still, or go on
 Object* initialize_scene(Runtime& r, Object* source, Object* player);
 void activate_scene(Runtime& r, Object* scene);
 bool deactivate_scene(Runtime& r, Object* scene);
+void close_all_scenes(Runtime& r);
+bool bind_provider(Runtime& r, Object* provider, Object* source);  // UIDynamicDataProvider
+void unbind_provider(Runtime& r, Object* provider);
+void leave_level(Runtime& r);  // the scripts hear that the game ends here, then no scene is left
 void add_scenes(Runtime& r);
 void add_natives(Runtime& r);
 void add_bindings(Runtime& r);  // base_binding.cpp
+std::vector<Object*> all_children(Runtime& r, Object* o);  // a whole row, then what is under each of them
 bool set_dock_parameters(Runtime& r, Object* o, Face face, Object* target, Face target_face, float padding);  // in pixels
 bool dock_to(Runtime& r, Object* o, Face face, Object* target, Face target_face, float padding);  // in the unit that the face has
 bool scene_active(Runtime& r, Object* scene);
 void save_values(Runtime& r, Object* scene);  // UIScene.SaveSceneDataValues 0x00c63f50, and the widgets stay subscribed
+// Parse(text, "XL=", number) of the program, 0x010dfa60: small or big letters, at the start of a word. data_stores.cpp
+bool number_after(const std::string& text, const char* key, float& out);
 inline void restyle(Runtime& r, Object* widget) {
     if (r.impl().probe && r.impl().probe(widget, "restyle", nullptr)) return;
     if (r.impl().restyle) r.impl().restyle(r, widget);

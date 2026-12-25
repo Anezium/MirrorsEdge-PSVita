@@ -29,4 +29,4 @@ MEASURED on the host with the scenes of the player and pad keys: Main menu, New 
 The scripts of the game write these texts, not us.
 
 ## Limits and reuse
-Nobody runs the command yet: the game must give `Runtime::command` a function that loads the map.
+`MeMenus` turns the command into an order for the loop of the program, see rule-interface-in-a-level.md.

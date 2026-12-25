@@ -1,4 +1,5 @@
 #include "core/ui/base.h"
+#include "core/ui/text_property.h"
 
 #include <algorithm>
 #include <cstring>
@@ -44,7 +45,7 @@ int32_t offset_of(const Class* type, const char* name, int32_t size, std::string
 
 Runtime::Runtime(World& world, Vm& vm) : world(world), vm(vm), impl_(std::make_unique<Impl>()) {}
 Runtime::~Runtime() {
-    if (impl_->console_before) vm.register_native("Engine.PlayerController.ConsoleCommand", impl_->console_before);
+    for (const auto& native : impl_->before) vm.register_native(native.first, native.second);
 }
 
 void widget_class(Runtime& r, const char* path, const WidgetOps& ops) {
@@ -134,7 +135,7 @@ const float* Runtime::edges(const Object* widget) const {
 
 bool Runtime::delegate(Object* object, const char* name, const std::vector<uint8_t>& parameters, bool* result) {
     if (result) *result = false;
-    const auto property = apt::property(object, (std::string("__") + name + "__Delegate").c_str());
+    const auto property = property_named(object, std::string("__") + name + "__Delegate");
     const auto bound = property.as<ScriptDelegate>(PropKind::Delegate);
     if (!bound.function.index) return false;
     auto* target = bound.object ? bound.object : object;
@@ -178,6 +179,7 @@ void own_components(Runtime& r, Object* made) {
 // 0x00c22c40: the scene of a package stays as it is, and the client works on a copy with all it holds.
 Object* copy_scene(Runtime& r, Object* source) {
     auto& vm = r.vm;
+    Vm::LeavingSpawn leaves(vm);  // MeMenus frees it when it is closed
     std::unordered_map<Object*, Object*> copies;
     std::vector<Object*> held;
     for (auto* o : vm.linker().objects()) {

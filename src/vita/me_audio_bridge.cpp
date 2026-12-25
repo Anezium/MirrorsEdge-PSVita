@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "core/audio_ring.h"
+#include "core/me_language.h"
 
 #ifdef __vita__
 #include <psp2/kernel/threadmgr.h>
@@ -45,7 +46,7 @@ void MeAudioBridge::restore_mix() {
 #endif
 }
 
-void MeLiveAudioSink::operator()(const int16_t* stereo, size_t frames) {
+void MeLiveAudioSink::operator()(const int16_t* stereo, size_t frames, size_t waiting) {
     // The simulation caps a long frame at 50 ms. Even occasional 54 ms
     // frames can deplete the ring over a long run or while paused. Recover
     // gently below the normal reserve. At one grain below preroll the
@@ -54,7 +55,12 @@ void MeLiveAudioSink::operator()(const int16_t* stereo, size_t frames) {
     constexpr uint32_t expansion_period = 192;
     constexpr size_t range = kAudioOutputGrainFrames / 2;
     constexpr size_t target = kAudioThreadPrerollFrames - range;
-    constexpr uint32_t divisor = expansion_period * range;
+    constexpr int32_t divisor = expansion_period * range;
+    // The other way: nothing takes a surplus away, because the port plays what
+    // it gets at one speed. The start leaves at most the preroll, the tick that
+    // completes it (50 ms) and one grain. Above that, one frame in 192 is taken
+    // out until the preroll is all that is left.
+    constexpr size_t surplus = kAudioThreadPrerollFrames + max_frames / 2 + kAudioOutputGrainFrames;
     if (!stereo || !frames) return;
     const auto output = audio_out_stats();
     if (!output.frames_played || frames < 2 || frames > max_frames) {
@@ -63,13 +69,14 @@ void MeLiveAudioSink::operator()(const int16_t* stereo, size_t frames) {
     }
     // Hardware consumes in whole grains. Smooth the response so the phase
     // of the two threads does not cause abrupt block-to-block rate changes.
-    const size_t projected = size_t(output.frames_queued) + frames;
+    const size_t projected = size_t(output.frames_queued) + waiting + frames;
     const size_t deficit = projected < target ? target - projected : 0;
-    filtered_ = (7 * filtered_ + uint32_t(std::min(deficit, range))) / 8;
-    fraction_ += uint32_t(frames) * filtered_;
-    const size_t extra = fraction_ / divisor;
+    draining_ = projected > (draining_ ? kAudioThreadPrerollFrames : surplus);
+    filtered_ = (7 * filtered_ + (draining_ ? -int32_t(range) : int32_t(std::min(deficit, range)))) / 8;
+    fraction_ += int32_t(frames) * filtered_;
+    const int32_t extra = fraction_ / divisor;
     fraction_ %= divisor;
-    if (!extra) {
+    if (!extra || int32_t(frames) + extra < 2) {
         audio_out_push(stereo, frames);
         return;
     }
@@ -97,6 +104,7 @@ bool MeAudioBridge::init(const std::string& bank_dir, void (*log)(const char*), 
     if (port_owner || bank_dir.empty() || audio_instance()) return false;
     AudioRuntimeOptions options;
     options.asset_dir = bank_dir;
+    if (!captions_.empty()) options.captions = me_captions_path(bank_dir, captions_);
     options.threaded = true;
     options.timing = false;
     options.contacts = contacts;
@@ -136,16 +144,17 @@ void MeAudioBridge::install_live_sink(AudioRuntime& audio) {
     const bool low = mix_below_skin_;
     audio.set_output_sink([this, low, sink = MeLiveAudioSink{&extra_frames_}](const int16_t* pcm, size_t frames) mutable {
         if (low) restore_mix();
-        sink(pcm, frames);
-    }, [this, low](uint32_t frames) {
+        sink(pcm, frames, waiting_);
+    }, [this, low](uint32_t frames, uint32_t waiting) {
         // The mixer asks this just before it mixes, and does not mix when it
         // was woken without a tick (frames is 0) and gets 0 back.
+        waiting_ = waiting;
         const auto out = audio_out_stats();
         if (!out.frames_played) return 0u;
         const auto queued = uint32_t(out.frames_queued);
         auto lowest = lowest_queue_.load(std::memory_order_relaxed);
         while (queued < lowest && !lowest_queue_.compare_exchange_weak(lowest, queued, std::memory_order_relaxed)) {}
-        const auto extra = audio_reserve_frames(queued, frames);
+        const auto extra = audio_reserve_frames(queued, frames, waiting);
         if (extra) extra_frames_.fetch_add(extra, std::memory_order_relaxed);
         if (low && (frames || extra)) lower_mix();
         return extra;

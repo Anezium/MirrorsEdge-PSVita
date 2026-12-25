@@ -577,6 +577,24 @@ int16_t ima_step_sample(int16_t predictor, int index, int nibble, int* next_inde
     return clamp_i16(p);
 }
 
+// What each nibble does at each index: the change of the predictor above, the next index in the low byte.
+struct ImaSteps {
+    int32_t row[89][16];
+    ImaSteps() {
+        for (int index = 0; index < 89; ++index)
+            for (int nibble = 0; nibble < 16; ++nibble) {
+                const int step = kImaStep[index];
+                int diff = step >> 3;
+                if (nibble & 1) diff += step >> 2;
+                if (nibble & 2) diff += step >> 1;
+                if (nibble & 4) diff += step;
+                const int next = std::clamp(index + int(kImaIndex[nibble]), 0, 88);
+                row[index][nibble] = ((nibble & 8) ? -diff : diff) * 256 + next;
+            }
+    }
+};
+const ImaSteps ima_steps;
+
 int ima_best_nibble(int16_t predictor, int index, int16_t target) {
     int best = 0;
     int best_err = 1 << 30;
@@ -651,27 +669,32 @@ bool ima_decode(const uint8_t* data, size_t bytes, int channels, size_t frames,
     }
     const size_t blocks = (frames + kImaSamplesPerBlock - 1) / kImaSamplesPerBlock;
     if (bytes < blocks * size_t(channels) * 260) return false;
-    pcm->assign(frames * size_t(channels), 0);
+    pcm->resize(frames * size_t(channels));
     size_t at = 0;
     for (int c = 0; c < channels; ++c) {
         for (size_t b = 0; b < blocks; ++b) {
             const size_t start = b * kImaSamplesPerBlock;
             const size_t count = std::min<size_t>(kImaSamplesPerBlock, frames - start);
             if (count == 0) break;
-            int16_t predictor = int16_t(le16(data + at));
-            int index = data[at + 2];
+            int32_t predictor = int16_t(le16(data + at));
+            int32_t index = data[at + 2];
             if (index > 88) return false;
-            at += 4;
-            (*pcm)[start * size_t(channels) + size_t(c)] = predictor;
-            for (size_t i = 1; i < kImaSamplesPerBlock; ++i) {
-                const uint8_t packed = data[at + (i - 1) / 2];
-                const int nibble = ((i - 1) & 1) ? (packed >> 4) : (packed & 15);
-                int next = index;
-                predictor = ima_step_sample(predictor, index, nibble, &next);
-                index = next;
-                if (i < count) (*pcm)[(start + i) * size_t(channels) + size_t(c)] = predictor;
+            const uint8_t* packed = data + at + 4;
+            int16_t* out = pcm->data() + start * size_t(channels) + size_t(c);
+            *out = int16_t(predictor);
+            const auto step = [&](int nibble) {
+                const int32_t row = ima_steps.row[index][nibble];
+                index = row & 255;
+                predictor = clamp_i16(predictor + (row >> 8));
+                *(out += channels) = int16_t(predictor);
+            };
+            size_t left = count - 1;
+            for (; left >= 2; left -= 2, ++packed) {
+                step(*packed & 15);
+                step(*packed >> 4);
             }
-            at += 256;
+            if (left) step(*packed & 15);
+            at += 260;
         }
     }
     return true;
@@ -1001,6 +1024,7 @@ std::vector<Object*> read_node(Object* o, AudioNodeInfo& n, int* empty_slots, bo
     if (n.cls == "SoundNodeRandom") {
         // 00B7F0EF: the PC picks an empty slot like another one, and that play is silent.
         n.weights.resize(children.size(), 1.f);
+        if (empty_slots) *empty_slots += int(std::count(children.begin(), children.end(), nullptr));
         return children;
     }
     if (!n.input_volume.empty()) n.input_volume.resize(children.size(), 1.f);
@@ -1146,8 +1170,9 @@ struct Builder {
 
         for (Object* child : children) {
             if (!child) {
-                ++out->graph_missing;
+                // The PC keeps an empty slot of a choice, and read_node has counted it: no sound is missing there.
                 if (n.cls == "SoundNodeRandom" && pc_audio(o)) cue->nodes[size_t(index)].children.push_back(-1);
+                else ++out->graph_missing;
                 continue;
             }
             const int ci = capture_node(child, index, depth + 1, cue);
@@ -1782,7 +1807,7 @@ std::string audio_caption_utf8(const std::string& text) {
 }
 
 bool audio_write_captions(const std::string& path, const std::string& language,
-                          const std::vector<AudioWaveInfo>& waves) {
+                          const std::vector<AudioWaveInfo>& waves, bool utf8) {
     if (!caption_language(language)) return false;
     std::map<std::string, const AudioWaveInfo*> order;
     for (const auto& w : waves) {
@@ -1826,7 +1851,7 @@ bool audio_write_captions(const std::string& path, const std::string& language,
             std::memcpy(&bits, &cue.time, sizeof bits);
             put(at, bits);
             put(at + 4, bytes.size() - base);
-            append(audio_caption_utf8(cue.text));
+            append(utf8 ? cue.text : audio_caption_utf8(cue.text));
             at += 8;
         }
         if (bytes.size() > max_index) return false;

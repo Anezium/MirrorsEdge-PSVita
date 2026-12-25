@@ -187,6 +187,10 @@ struct AudioSubtitlePolicy {
 
 class AudioMixer {
 public:
+#ifdef AMR_TEST_SWITCHES
+    inline static bool every_sample = false;  // the loop that looks at everything for each sample
+    const std::vector<float>& mixed(bool right) const { return right ? mix_r_ : mix_l_; }
+#endif
     struct Event {
         enum class Kind { Start, Finish, Stop } kind = Kind::Start;
         uint32_t instance = 0;
@@ -335,7 +339,8 @@ public:
     void hold_output(bool on);
     void flush_output();
     void shutdown_output();
-    using OutputReserve = std::function<uint32_t(uint32_t)>;
+    // Extra frames to mix with a tick of `frames`, while later ticks of `waiting` frames are already there.
+    using OutputReserve = std::function<uint32_t(uint32_t frames, uint32_t waiting)>;
     void set_output_sink(OutputSink sink, OutputReserve reserve = {});
     void set_capture(bool on);
     const std::vector<int16_t>& captured() const;
@@ -500,6 +505,7 @@ private:
 
 struct AudioRuntimeOptions {
     std::string asset_dir;    // directory holding audio-manifest.txt
+    std::string captions;     // the audio.vst of another language than the voices; else the one of asset_dir
     uint32_t seed = 0x51ED2701u;
     int max_voices = 32;
     bool trace = false;
@@ -578,6 +584,8 @@ enum class SoundTie : uint8_t {
 Object* me_character_cue(World& world, Object* owner, Object* notify);
 // The sound of a clip moves with the actor, and does not stay where it began.
 bool me_notify_follows(World& world, Object* notify);
+// UAnimNotify_Sound::Notify gives every sound of a clip this priority (00d0841c). A character sound (012126c0) keeps 1.
+constexpr float me_notify_subtitle_priority = 10000.f;
 
 // Who speaks for SeqAct_TdPlaySoundOnRandomAI (01259a60): the first guard that stands between the two distances of the
 // action from the player. `controllers` is WorldInfo.ControllerList: the newest first.
@@ -595,7 +603,7 @@ public:
 
     // Native surface.
     Object* actor_play_sound(Object* actor, Object* cue, const Vec3* location, bool use_location,
-                             bool* started, SoundTie tie = SoundTie::Unknown);
+                             bool* started, SoundTie tie = SoundTie::Unknown, float subtitle_priority = 1.f);
     // PlayerController.HearSound (PC 0x00ef4480): a sound out of the reach of its cue does not start at all.
     bool hears(Object* actor, Object* cue, const Vec3& from);
     void play_ui_sound(Object* cue);
@@ -625,6 +633,7 @@ public:
     void set_wave_parameter(Object* component, Name name, Object* wave);
     void set_sound_mode(const std::string& mode);
     void set_group_volume(const std::string& group, float gain);
+    std::function<void(const std::string&, float)> on_group_volume;  // a test listens here
     float cue_duration(Object* cue);
 
     // Kismet audio actions: the SeqAct_* classes are engine C++ in the game, so
@@ -675,6 +684,7 @@ public:
     // Trace followed by the console parser's mixer counters.
     void log_summary(const std::function<void(const char*)>& log) const;
     const AudioMixer& mixer() const { return mixer_; }
+    const AudioGroups& groups() const { return groups_; }
     Linker& linker() const { return lk_; }
     const World& world() const { return world_; }
     const Vm& vm() const { return vm_; }

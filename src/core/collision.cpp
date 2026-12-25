@@ -3252,6 +3252,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         // Marked cooks already encode the per-mesh policy.
         bool pc_body = false;
         bool reverse_pc_faces = false;
+        bool marked = false;
         const auto kdop = in.groups[uint8_t(CollisionSource::StaticMesh)];
         const auto convex = in.groups[uint8_t(CollisionSource::Convex)];
         const auto mesh_group = kdop != alc3::kNoGroup ? kdop : convex;
@@ -3289,9 +3290,10 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         if ((pawn_sweep || movement_trace || by_hull || by_ray) && mesh_group != alc3::kNoGroup) {
             const auto& group = level_groups_[mesh_group];
             const auto* component = group.component;
-            if (!(group.blocks & Group::MeshPolicy) && component && component->package &&
-                component->package->summary().is_me()) {
-                pc_body = !(query && query->complex) && !group.by_faces(ray && !point);
+            if (component && component->package && component->package->summary().is_me()) {
+                // A marked cook has already left out the shape that this mesh does not use, and wound its hulls outward.
+                marked = group.blocks & Group::MeshPolicy;
+                pc_body = !marked && !(query && query->complex) && !group.by_faces(ray && !point);
                 if (pc_body) eligible &= ~(1u << uint8_t(CollisionSource::StaticMesh));
                 else if (group.by_faces(ray && !point)) eligible &= 1u << uint8_t(CollisionSource::StaticMesh);
                 if (!eligible) return false;
@@ -3437,10 +3439,10 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 if (!(eligible & (1u << tri.source))) continue;
                 const auto source = CollisionSource(tri.source);
                 const bool reverse = reverse_pc_faces &&
-                    (source == CollisionSource::StaticMesh || source == CollisionSource::Convex);
+                    (source == CollisionSource::StaticMesh || (source == CollisionSource::Convex && !marked));
                 const uint32_t rank = in.first_id + i;
                 const auto& group = level_groups_[in.groups[tri.source]];
-                const bool box_axes = (pc_body && source == CollisionSource::Convex) ||
+                const bool box_axes = ((pc_body || marked) && source == CollisionSource::Convex) ||
                                       (pc_brush && source == CollisionSource::Brush);
                 if (cache) {
                     const auto& t = cache->project(in, tri, positions, reverse);

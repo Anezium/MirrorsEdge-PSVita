@@ -155,6 +155,7 @@ public:
 
 private:
     Directory dir_;
+    DrawReaches reaches_;  // empty: no distance
     Pools pools_;
     std::string path_, read_error_;
     SceneLodOptions options_;

@@ -20,6 +20,9 @@ On purpose, our rule differs from the PC. `me_stick` takes the two axes together
 direction, then the output grows from 0 to 1 over the rest. The same push gives the same speed along an axis and on a
 diagonal, and nothing jumps at the edge of the dead zone. It serves both sticks, walking and looking.
 
+A corner of the stick that walks, longer than 1, goes to the script as it is
+([why](rule-stick-corner-reaches-the-script.md)).
+
 The owner of the project decided on 24 December 2026 to keep this rule for the release.
 
 ## Why it is safe

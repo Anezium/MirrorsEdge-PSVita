@@ -156,7 +156,8 @@ int32_t ListLayout::navigate(bool forward, bool page, bool across, bool* taken) 
         return -1;
     }
     const int32_t end = forward ? count() - 1 : 0;
-    for (int32_t at = index;;) {
+    // Without a choice and with every element refused the program turns here for ever; ours gives up.
+    for (int32_t at = index, tries = 2 * count() + 2; tries; --tries) {
         const bool over = at == end;
         at = std::min(std::max(at + step, 0), count() - 1);
         if (over) {
@@ -170,6 +171,7 @@ int32_t ListLayout::navigate(bool forward, bool page, bool across, bool* taken) 
         }
         step = sign;
     }
+    return -1;
 }
 
 bool ListLayout::chosen(int32_t source) const { return std::find(selected.begin(), selected.end(), source) != selected.end(); }

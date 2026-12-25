@@ -11,6 +11,7 @@
 #include "core/me_parkour.h"
 #include "core/me_world.h"
 #include "core/player.h"
+#include "core/ui/base.h"
 #include "core/ui/data.h"
 #include "core/world.h"
 
@@ -46,7 +47,8 @@ Name tag_of(const Object* store) {  // 158 GetDataStoreID, the default value of 
 }
 
 // The scene of a widget, or the scene itself.
-Object* scene_data(Runtime& rt, Object* scene) {  // 00c5a580
+// 00c5a580
+Object* scene_data(Runtime& rt, Object* scene) {
     if (!scene) return nullptr;
     if (auto* data = rt.world.get_object(scene, "SceneData")) return data;
     auto* data = make(rt, "Engine.SceneDataStore", scene);
@@ -58,18 +60,19 @@ Object* scene_data(Runtime& rt, Object* scene) {  // 00c5a580
 class Strings : public Provider {
     // 00cc0d00: file.section.key. What is not found gives an empty text, and still counts as an answer.
     bool get(Runtime& rt, Object*, const std::string& field, int32_t, FieldValue& out) const override {
-        const auto first = field.find('.');
-        const auto second = first == std::string::npos ? first : field.find('.', first + 1);
-        if (second == std::string::npos) return false;
-        const auto third = field.find('.', second + 1);
+        std::vector<std::string> parts;  // 010e5f50, which leaves the empty ones out
+        for (size_t at = 0, end; at < field.size(); at = end + 1) {
+            end = std::min(field.find('.', at), field.size());
+            if (end > at) parts.push_back(field.substr(at, end - at));
+        }
+        if (parts.size() < 3) return false;
         out.type = FieldType::Property;
-        out.text = rt.localize(field.substr(first + 1, second - first - 1),
-                               field.substr(second + 1, third == std::string::npos ? third : third - second - 1),
-                               field.substr(0, first));
+        out.text = rt.localize(parts[1], parts[2], parts[0]);
         out.set = true;
         return out.text.compare(0, 2, "<?") != 0;
     }
-    bool parse(Runtime&, Object* self, const std::string& markup, Target& out) const override {  // 00cb9eb0
+    // 00cb9eb0
+    bool parse(Runtime&, Object* self, const std::string& markup, Target& out) const override {
         out = {self, markup, -1};
         return true;
     }
@@ -84,12 +87,11 @@ class Images : public Provider {
         if (!image || !apt::is_a(image, "Surface")) return false;
         out.type = FieldType::Property;
         out.image = image;
-        auto number = [&](const char* key) {
-            const auto at = field.find(key);
-            return at == std::string::npos ? 0.f : float(std::atof(field.c_str() + at + 3));
-        };
-        out.current = number("XL=");
-        out.maximum = number("YL=");
+        out.current = out.maximum = 0.f;
+        if (cut != std::string::npos && cut + 1 < field.size()) {
+            number_after(field, "XL=", out.current);
+            number_after(field, "YL=", out.maximum);
+        }
         out.set = true;
         return true;
     }
@@ -102,7 +104,9 @@ class Images : public Provider {
 // Engine.UIDataStore_StringAliasMap and the two of the game: the picture of a button by its meaning.
 class AliasMap : public Provider {
 protected:
-    static int32_t find(const Object* self, const std::string& field, const char* set) {  // 00cc2450
+    // 00cc2450
+    static int32_t find(const Object* self, const std::string& wanted, const char* set) {
+        const std::string field = wanted.empty() ? "None" : wanted;
         const auto list = apt::property(self, "MenuInputMapArray");
         int32_t found = -1;
         for (int32_t i = 0; i < list.array().num; ++i) {
@@ -117,22 +121,26 @@ protected:
         const auto entry = apt::property(self, "MenuInputMapArray").element(index);
         return entry.data ? str_get(entry.field("MappedText").as<ScriptArray>(PropKind::Str)) : std::string();
     }
-    virtual std::string alias(Runtime&, Object* self, const std::string& field) const {  // 00cc2510
+    // 00cc2510
+    virtual std::string alias(Runtime&, Object* self, const std::string& field) const {
         return text(self, find(self, field, "None"));
     }
 
-    bool get(Runtime& rt, Object* self, const std::string& field, int32_t, FieldValue& out) const override {  // 00cb37b0
+    // 00cb37b0
+    bool get(Runtime& rt, Object* self, const std::string& field, int32_t, FieldValue& out) const override {
         out.type = FieldType::Property;
         out.text = alias(rt, self, field);
         out.set = true;
         return true;
     }
-    void fields(Runtime&, Object* self, std::vector<Field>& out) const override {  // 00ccb0b0
+    // 00ccb0b0
+    void fields(Runtime&, Object* self, std::vector<Field>& out) const override {
         const auto list = apt::property(self, "MenuInputMapArray");
         for (int32_t i = 0; i < list.array().num; ++i)
             out.push_back({names().str(list.element(i).field("FieldName").as<Name>(PropKind::Name)), FieldType::Property, {}});
     }
-    void registered(Runtime& rt, Object* self, Object* player) const override {  // 00cd66f0
+    // 00cd66f0
+    void registered(Runtime& rt, Object* self, Object* player) const override {
         if (player) set_int(self, "PlayerIndex", 0);
         rt.world.event_parms(self, "Registered", [&](Function* fn, uint8_t* parms) {
             if (!fn->own_props.empty()) std::memcpy(parms + fn->own_props[0]->offset, &player, sizeof player);
@@ -184,7 +192,8 @@ std::string own_button(Runtime& rt, const std::string& command, bool swapped) {
     return {};
 }
 
-Object* player_input(World& w) {  // 00cb3820, then down to the input of the only player
+// 00cb3820, then down to the input of the only player
+Object* player_input(World& w) {
     const auto players = apt::property(w.game_engine(), "GamePlayers");
     auto* player = players.array().num > 0 ? players.element(0).object() : nullptr;
     auto* controller = player ? w.get_object(player, "Actor") : nullptr;
@@ -207,6 +216,7 @@ class BindingsMap : public AliasMap {
 };
 
 // Controller types of the options: the scripts call this when they have written the bindings.
+// 0x01298c10
 void BindingsChanged(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.finish(f);
     auto* state = vm.me_state;
@@ -215,30 +225,6 @@ void BindingsChanged(Vm& vm, Frame& f, Object*, uint8_t*) {
     state->input->bind(input);
     if (state->hud) state->hud->set_shoulders_swapped(state->input->shoulders_swapped());
 }
-
-// 00cb1280...: a scene hands its questions to a provider of named fields.
-class SceneStore : public Provider {
-    Object* default_provider(Runtime& rt, Object* self) const override {
-        return rt.world.get_object(self, "SceneDataProvider");
-    }
-    void initialize(Runtime& rt, Object* self) const override {  // 00cd7550
-        if (rt.world.get_object(self, "SceneDataProvider")) return;
-        auto* data = make(rt, "Engine.UIDynamicFieldProvider", self);
-        rt.world.set_object(self, "SceneDataProvider", data);
-        rt.world.event(data, "InitializeRuntimeFields");
-    }
-    void fields(Runtime& rt, Object* self, std::vector<Field>& out) const override {
-        if (auto* data = default_provider(rt, self)) provider(data).fields(rt, data, out);
-    }
-    bool get(Runtime& rt, Object* self, const std::string& field, int32_t index, FieldValue& out) const override {
-        auto* data = default_provider(rt, self);
-        return data && provider(data).get(rt, data, field, index, out);
-    }
-    bool set(Runtime& rt, Object* self, const std::string& field, int32_t index, const FieldValue& value) const override {
-        auto* data = default_provider(rt, self);
-        return data && provider(data).set(rt, data, field, index, value);
-    }
-};
 
 }  // namespace
 
@@ -383,6 +369,19 @@ void provider_class(const char* name, std::unique_ptr<Provider> entry) {
     table()[name_key(names().make_split(name))] = std::move(entry);
 }
 
+bool number_after(const std::string& text, const char* key, float& out) {
+    const size_t size = std::strlen(key);
+    const auto small = [](char c) { return c >= 'A' && c <= 'Z' ? char(c + 32) : c; };
+    bool word = false;
+    for (size_t i = 0; i < text.size(); ++i) {  // 010de950
+        size_t n = word ? size : 0;
+        while (!word && n < size && i + n < text.size() && small(text[i + n]) == small(key[n])) ++n;
+        if (!word && n == size) return out = float(std::atof(text.c_str() + i + size)), true;
+        word = (small(text[i]) >= 'a' && small(text[i]) <= 'z') || (text[i] >= '0' && text[i] <= '9');
+    }
+    return false;
+}
+
 bool cut_provider(std::string& markup, std::string& first) {
     auto at = markup.find(':');
     if (at == std::string::npos) at = markup.find('.');
@@ -434,12 +433,14 @@ bool Provider::writable(Runtime&, Object* self) const {
     const auto access = apt::property(self, "WriteAccessType");
     return access.data && *access.data != 0;
 }
-void Provider::registered(Runtime& rt, Object* self, Object* player) const {  // 00cb11f0
+// 00cb11f0
+void Provider::registered(Runtime& rt, Object* self, Object* player) const {
     rt.world.event_parms(self, "Registered", [&](Function* fn, uint8_t* parms) {
         if (!fn->own_props.empty()) std::memcpy(parms + fn->own_props[0]->offset, &player, sizeof player);
     }, nullptr);
 }
-void Provider::unregistered(Runtime& rt, Object* self, Object* player) const {  // 00cb1230
+// 00cb1230
+void Provider::unregistered(Runtime& rt, Object* self, Object* player) const {
     rt.world.event_parms(self, "Unregistered", [&](Function* fn, uint8_t* parms) {
         if (!fn->own_props.empty()) std::memcpy(parms + fn->own_props[0]->offset, &player, sizeof player);
     }, nullptr);
@@ -491,10 +492,10 @@ void add_stores(Runtime& rt) {
     provider_class("UIDataStore_TdStringAliasMap", std::make_unique<GameAliasMap>());
     provider_class("UIDataStore_TdStringAliasBindingsMap", std::make_unique<BindingsMap>());
     rt.vm.register_native("TdGame.UIDataStore_TdStringAliasBindingsMap.ClearBoundKeyCache", BindingsChanged);
-    provider_class("SceneDataStore", std::make_unique<SceneStore>());
 }
 
 // 00ccd750: the stores of the configuration, in its order. The players' ones wait for a player.
+// 00ccd750
 void start_stores(Runtime& rt, Object* client, Object* player) {
     auto make_all = [&](const char* list, Object* owner) {
         const auto names_of = apt::property(client, list);
@@ -503,9 +504,15 @@ void start_stores(Runtime& rt, Object* client, Object* player) {
             types.push_back(str_get(names_of.element(i).as<ScriptArray>(PropKind::Str)));
         for (const auto& type : types)
             if (auto* cls = rt.world.linker().find_class(type))
-                if (auto* made = create_store(rt, client, cls)) add_store(rt, client, made, owner);
+                if (auto* made = create_store(rt, client, cls); made && !same_text(names().str(tag_of(made)), "None"))
+                    add_store(rt, client, made, owner);
     };
     make_all("GlobalDataStoreClasses", nullptr);
+    // 00ccd8e0: the classes of a player are kept too. The login finds there which stores to make (FindDataStoreClass).
+    const auto of_player = apt::property(client, "PlayerDataStoreClassNames");
+    for (int32_t i = 0; i < of_player.array().num; ++i)
+        if (auto* cls = rt.world.linker().find_class(str_get(of_player.element(i).as<ScriptArray>(PropKind::Str))))
+            add_object(*array_of(client, "PlayerDataStoreClasses"), cls);
     if (player) make_all("PlayerDataStoreClassNames", player);
 }
 

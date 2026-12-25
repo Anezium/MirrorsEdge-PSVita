@@ -1322,17 +1322,30 @@ void n_GetAllNavInRadius(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (r) put_bool(r, !found.empty());
 }
 
+}  // namespace
+
+// 0x00b8b680. The title of the level when it has one; else its file, without what stands before a dash.
+std::string me_map_name(const std::string& file, const std::string& title, bool prefix) {
+    if (prefix) return file;
+    if (!title.empty()) return title;
+    const auto dash = file.find('-');
+    return dash == std::string::npos ? file : file.substr(dash + 1);
+}
+
+namespace {
+
 // UWorldInfo::GetMapName (SUB_82585DA8): the persistent level's package name.
-// `bIncludePrefix` only selects the path form; this runtime has one level and
-// no streaming levels, so both return the package name.
 void n_GetMapName(Vm& vm, Frame& f, Object*, uint8_t* r) {
     bool include_prefix = vm.get_bool(f);
     if (!vm.last_parm_given()) include_prefix = false;
     vm.finish(f);
-    (void)include_prefix;
     World& w = W(vm, f);
     Object* level = w.world_info() ? w.world_info()->outer : nullptr;
     std::string name = level && level->package ? level->package->name() : "";
+    if (w.world_info() && w.linker().profile() == GameProfile::MirrorsEdge) {
+        const auto* title = w.world_info()->cls->find_prop(names().make("Title"));
+        name = me_map_name(name, title ? str_get(*reinterpret_cast<const ScriptArray*>(w.world_info()->props + title->offset)) : "", include_prefix);
+    }
     if (r) put_str(r, name);
 }
 
@@ -3165,6 +3178,8 @@ void n_SetPhysicsAsset(Vm& vm, Frame& f, Object* self, uint8_t*) {
 // UStaticMeshComponent::SetStaticMesh (SUB_82742F88): refuses a no-op without
 // bForce and a static owner, otherwise stores the mesh. A placed breakable
 // collision component switches to its replacement mesh on the same tick.
+// The PC (0x00be5380) asks the owner for bStatic alone: the cars of the
+// streets are InterpActors, and those have bNoDelete.
 void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* mesh = vm.get_object(f);
     bool force = vm.get_bool(f);
@@ -3179,8 +3194,9 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (mesh != current || force) {
         Object* owner = obj_ref(w, self, "Owner");
         if (!owner && self) owner = self->outer;
+        const bool pc = w.linker().profile() == GameProfile::MirrorsEdge;
         const bool owner_static =
-            owner && (w.get_bool(owner, "bStatic") || w.get_bool(owner, "bNoDelete"));
+            owner && (w.get_bool(owner, "bStatic") || (!pc && w.get_bool(owner, "bNoDelete")));
         if (!owner_static && p && p->pk == PropKind::Object && self->props) {
             store_reference(self, p->offset, mesh);
             auto* breakable = w.linker().find_class("AliceGame.GameBreakableActor");
@@ -3198,6 +3214,8 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
                     return;
                 }
                 prepare_breakable_mesh_bounds(owner);
+            } else if (pc) {
+                if (owner && self == obj_ref(w, owner, "StaticMeshComponent")) w.mesh_swapped(owner, self, current, mesh);
             } else {
                 log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
                          "the mesh is written without rebuilding world geometry");

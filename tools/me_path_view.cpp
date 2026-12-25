@@ -1,6 +1,6 @@
 // Usage: me_path_view --scenes <chapter dir> --cameras <tsv> [--captures <dir>]
 //                     [--report <tsv>] [--pictures <dir>] [--threads 6]
-//                     [--depths <tsv>]
+//                     [--depths <tsv>] [--surfaces <tsv>]
 //                     [--data <game data> --plain <dir> --chapter SP01b [--haze 1] [--bloom 1] [--hit health=.3,blur=.75]]
 //
 // Follows a camera path through cooked scenes with the geometry the console
@@ -456,6 +456,12 @@ int run(int argc, char** argv) {
     if (arg.count("--depths")) depths.open(arg["--depths"]);
     report << "camera\tagainst\tdraw\tmaterial\tlight_map\tlevels\tpixels\tbad\tworst\tours\treference\tlight\treference_light\tat\n";
 
+    // --surfaces: each material of each view beside the capture, with the grade and without, the light of the air when it is
+    // asked for, and by how much its light would have to grow to give the PC colour.
+    std::ofstream surfaces;
+    if (arg.count("--surfaces")) surfaces.open(arg["--surfaces"]);
+    surfaces << "camera\tmaterial\tpixels\tpc\tours\twith_air\tno_grade\tlinear\tlight\tlight_factor\tpc_white\twhite\n";
+
     int red = 0, against_pc = 0;
     for (size_t first = 0; first < views.size();) {
         size_t last = first;
@@ -651,6 +657,50 @@ int run(int argc, char** argv) {
                         text << v.name << '\t' << (against ? "pc" : "full") << '\t' << d << '\t' << m.name << '\t'
                              << ((m.flags & vita::kMaterialVertexLight) ? "vertices" : source.lightmap_index < 0 ? "none"
                                  : scene.lightmaps[source.lightmap_index].name) << '\t' << b << '\n';
+                    }
+                }
+                std::vector<float> air;
+                if (surfaces.is_open() && has_pc && !grade.empty()) {
+                    if (hazy || glows) air = console_picture(grade[job.view - first], v,
+                        [&](const View& view) { return draw(scene, job.geometry, texture, view, kWidth, kHeight); }, hazy, glows);
+                    struct Row { size_t n = 0, pc_white = 0, white = 0; double pc[3]{}, ours[3]{}, air[3]{}, plain[3]{}, linear[3]{}, light[3]{}; };
+                    std::map<int, Row> rows;
+                    for (int y = 1; y + 1 < kHeight; ++y) for (int x = 1; x + 1 < kWidth; ++x) {
+                        const size_t i = size_t(y) * kWidth + x;
+                        const auto material = [&](size_t j) { return ours.vertex[j] < 0 ? -1 : scene.draws[zone.owner[ours.vertex[j]]].material_index; };
+                        const int m = material(i);
+                        if (m < 0 || ours.added[i] || m != material(i - 1) || m != material(i + 1) || m != material(i - kWidth) || m != material(i + kWidth)) continue;
+                        auto& r = rows[m];
+                        ++r.n;
+                        const auto white = [](const float* c) { return c[0] > .996f && c[1] > .996f && c[2] > .996f; };
+                        r.pc_white += white(&pc[i * 3]);
+                        r.white += white(air.empty() ? &seen[i * 3] : &air[i * 3]);
+                        for (int k = 0; k < 3; ++k) {
+                            r.pc[k] += pc[i * 3 + k], r.ours[k] += seen[i * 3 + k], r.plain[k] += ours.at(v, i, k);
+                            r.linear[k] += ours.rgb[i * 3 + k], r.light[k] += ours.light[i * 3 + k];
+                            r.air[k] += air.empty() ? 0 : air[i * 3 + k];
+                        }
+                    }
+                    std::lock_guard<std::mutex> lock(order);
+                    for (auto& [m, r] : rows) {
+                        if (r.n < 150) continue;
+                        for (auto* c : {r.pc, r.ours, r.air, r.plain, r.linear, r.light}) for (int k = 0; k < 3; ++k) c[k] /= double(r.n);
+                        const auto grey = [](const auto& c) { return c[0] * .3 + c[1] * .59 + c[2] * .11; };
+                        float low = 1 / 16.f, high = 16;
+                        for (int step = 0; step < 30; ++step) {
+                            const float middle = std::sqrt(low * high);
+                            float in[3], out[3];
+                            for (int k = 0; k < 3; ++k) in[k] = float(r.linear[k]) * middle;
+                            Finish::graded(grade[job.view - first], in, v.exposure, v.gamma, out);
+                            (grey(out) < grey(r.pc) ? low : high) = middle;
+                        }
+                        surfaces << v.name << '\t' << scene.materials[m].name << '\t' << r.n;
+                        for (auto* c : {r.pc, r.ours, r.air, r.plain, r.linear, r.light}) {
+                            char b[64];
+                            std::snprintf(b, sizeof b, "\t%.3f %.3f %.3f", c[0], c[1], c[2]);
+                            surfaces << b;
+                        }
+                        surfaces << '\t' << low << '\t' << r.pc_white << '\t' << r.white << std::endl;
                     }
                 }
                 if (!pictures.empty() && (hazy || glows) && !grade.empty()) {

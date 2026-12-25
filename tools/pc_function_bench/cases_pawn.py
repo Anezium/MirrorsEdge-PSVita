@@ -64,9 +64,11 @@ case('mesh_height', 0x12B1610, 0x12B1654, 'src/core/me_parkour.cpp:247',
 
 
 def placed(v, r):
-    """LocalToWorld as the component keeps it: the RotOrigin of the rig, whose Y points down, the turn of the mesh, that of the pawn, the place."""
+    """LocalToWorld as the component keeps it: the RotOrigin of the rig, whose Y points down, the turn of the mesh, that of the pawn, the place.
+    The pawn has turned since the last tick of the body: the matrix has the yaw of before."""
     v['self.Rotation+4'] &= 0xFFFF
     yaw, own = (int.from_bytes(v[k].to_bytes(4, 'little'), 'little', signed=True) * math.pi / 32768 for k in ('self.Rotation+4', 'mesh.Rotation+4'))
+    yaw -= int.from_bytes(v['since'].to_bytes(4, 'little'), 'little', signed=True) * math.pi / 32768
     c, s = math.cos(yaw + own), math.sin(yaw + own)
     rows = [(s, -c, 0, 0), (0, 0, -1, 0), (c, s, 0, 0),
             [real(v[f'self.Location+{4 * k}']) + (real(v['mesh.Translation+8']) if k == 2 else 0) for k in range(3)] + [1]]
@@ -77,12 +79,12 @@ def placed(v, r):
 
 MATRIX = [4 * k for k in range(16)]
 case('leg_matrix', 0x12BA830, 0x12BA8A9, 'src/core/me_parkour.cpp:847', {'self': 'TdBotPawn', 'mesh': 'TdSkeletalMeshComponent'},
-     [F('yaw', 'i', -32768, 32767), F('self.Rotation+4', 'i', 0, 65535), F('mesh.Rotation+4', 'i', choices=[0, -16384 & 0xFFFFFFFF]), *axes('self.Location', -9000, 9000, far=False),
+     [F('yaw', 'i', -32768, 32767), F('since', 'i', -4000, 4000), F('self.Rotation+4', 'i', 0, 65535), F('mesh.Rotation+4', 'i', choices=[0, -16384 & 0xFFFFFFFF]), *axes('self.Location', -9000, 9000, far=False),
       F('mesh.Translation+8', 'f', -100, 0, far=False), *[F(k, 'i', choices=[0]) for k in ('mesh.Rotation+0', 'mesh.Rotation+8')],
       *[F(k, 'f', choices=[0]) for k in ('mesh.Translation+0', 'mesh.Translation+4')], *[F(f'mesh.LocalToWorld+{k}', 'f') for k in MATRIX]],
      [(f'mesh.LocalToLegRotatedWorld+{k}', 'f') for k in MATRIX], title='ATdPawn::UpdateLegToWorldMatrix', args=['yaw'], host='leg_matrix', host_args=[],
-     refs={'self.Mesh': 'mesh'}, code=[(0x4A0D70, 0x4A0F10), (0x4465B0, 0x446800)], shape=placed, tables=SINES, near={f'mesh.LocalToLegRotatedWorld+{k}': 4e-4 for k in MATRIX[:12]},
-     note='the mesh turns about the vertical alone and stands over the origin of the pawn; ours leaves the turn of the rig out, the bench puts it in. One turn of two is a step of the sine table')
+     refs={'self.Mesh': 'mesh'}, code=[(0x4A0D70, 0x4A0F10), (0x4465B0, 0x446800)], shape=placed, tables=SINES, near={f'mesh.LocalToLegRotatedWorld+{k}': 2e-7 for k in MATRIX[:12]},
+     note='the mesh turns about the vertical alone and stands over the origin of the pawn; ours leaves the turn of the rig out, the bench puts it in')
 
 
 def cleared(m, this, args):

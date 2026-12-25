@@ -1,0 +1,172 @@
+"""A package without something that its program can show is red, and the cook makes each language and each character itself."""
+import contextlib
+import hashlib
+import io
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+RECIPE = ROOT / "tools/deploy/recipes"
+sys.path.insert(0, str(RECIPE))
+import complete  # noqa: E402
+
+SETTINGS = """[TdGame.TdGameEngine]
+DefaultLoadGameMovie = LoadingSimple
++StartupMovies = StartupMovie
+[LoadMovies]
++tutorial_P = scene_01
+; edge, no loading movie
++escape_p = scene_02
+[Other]
++a = scene_99
+"""
+FILMS = {"scene_01": "FRA INT", "scene_02": "FRA INT", "loadingsimple": "-", "startupmovie": "-", "attract_movie": "-"}
+
+
+class Complete(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.src, self.out, self.game = (Path(folder.name) / n for n in ("src", "out", "game"))
+        self.put(self.game / "TdGame/Config/DefaultEngine.ini", SETTINGS)
+        for name, text in (("me_cook_films.py", "x"), ("me_cook_menus.cpp", "x"), ("me_cook_characters.cpp", 'if (a == "--crowd")')):
+            self.put(self.src / "tools" / name, text)
+        for bank in complete.BANKS:
+            for language in ("FRA", "INT"):
+                self.put(self.out / bank / language / "audio.vap", bank + language)
+                self.put(self.out / bank / language / "audio.vst", "text")
+        rows = [(name, "1.0", "", language, f"{name}_{language}.mp4") for name, said in FILMS.items() for language in said.split()]
+        self.put(self.out / "films/films.tsv", "\n".join("\t".join(r) for r in [("name", "seconds", "sound", "language", "file"), *rows]) + "\n")
+        for r in rows:
+            self.put(self.out / "films" / r[4], "film")
+        for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/city/TdMainMenu.vsc"):
+            self.put(self.out / name, "x")
+        self.put(self.game / "Engine/Config/BaseEngine.ini", "[a]")
+        self.put(self.out / "game/Engine/Config/BaseEngine.ini", "[a]")
+        self.put(self.out / "game/TdGame/Config/DefaultEngine.ini", SETTINGS)
+        for language in ("FRA", "INT", "DEU"):
+            self.put(self.out / f"game/TdGame/Localization/{language}/a.{language.lower()}", "text")
+        for folder in complete.CROWDS:
+            self.put(self.out / folder / "crowd.list", "mesh\tPeds.Man\tcrowd-man.vsk\nclothes\tPeds.A\t0\t0\n")
+            self.put(self.out / folder / "crowd-man.vsk", "x")
+
+    def put(self, path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def missing(self, *languages):
+        return complete.check(self.src, self.out, self.game, languages or ("FRA", "INT"))
+
+    def test_a_whole_package_misses_nothing(self):
+        self.assertEqual(self.missing(), [])
+        args = ["complete.py", str(self.src), str(self.out), str(self.game)]
+        with contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual([complete.main([*args, *spoken]) for spoken in (("FRA", "INT"), ("FRA", "DEU"), ())], [0, 1, 2])
+        self.assertIn("RED     films: scene_01 has no voices in DEU", said.getvalue())
+
+    def test_each_thing_that_goes_is_named(self):
+        for path in ("films", "films/films.tsv", "films/scene_02_INT.mp4", "films/startupmovie_-.mp4", "menus.meup", "languages.txt", "menus",
+                     "menus/city", "game", "game/Engine/Config/BaseEngine.ini", "game/TdGame/Config", "game/TdGame/Localization/FRA", "sp01_z0/audio/FRA", "sp01_z2/audio/INT/audio.vst", "audio/FRA/audio.vap", "sp01b/characters/crowd.list",
+                     "sp01_z0/scene/characters/crowd.list", "sp01_z0/scene/characters/crowd-man.vsk"):
+            with self.subTest(path):
+                kept, gone = self.out / path, self.out.parent / "gone"
+                shutil.move(kept, gone)
+                self.assertNotEqual(self.missing(), [])
+                shutil.move(gone, kept)
+        self.assertEqual(self.missing(), [])
+
+    def test_the_settings_are_those_of_the_pc_game(self):
+        self.put(self.out / "game/Engine/Config/BaseEngine.ini", "[b]")
+        self.assertEqual(self.missing(), ["settings: game/Engine/Config/BaseEngine.ini is not the one of the PC game"])
+        (self.game / "Engine/Config/BaseEngine.ini").unlink()
+        self.assertEqual(self.missing(), ["settings: the PC game has none in Engine/Config"])
+
+    def test_the_draw_distances_are_those_of_the_scenes(self):
+        self.put(self.src / "src/vita/draw_reach.h", "x")
+        self.assertEqual(self.missing(), ["draw distances: sp01b/levels.reach is not there"])
+        digests = []
+        for zone in ("E0", "E1"):
+            self.put(self.out / f"sp01b/{zone}/scene/Escape_p.vsc", zone)
+            digests.append(hashlib.sha256(zone.encode()).digest())
+        (self.out / "sp01b/levels.reach").write_bytes(b"VDR1" + bytes([2, 0, 0, 0, 0, 0, 0, 0]) + b"".join(digests))
+        self.assertEqual(self.missing(), [])
+        self.put(self.out / "sp01b/E1/scene/Escape_p.vsc", "cooked again")
+        self.assertEqual(self.missing(), ["draw distances: sp01b/levels.reach is of other scenes"])
+
+    def test_an_empty_file_is_a_missing_one(self):
+        self.put(self.out / "films/scene_01_FRA.mp4", "")
+        self.assertEqual(self.missing(), ["films: scene_01_FRA.mp4 is not there", "films: scene_01 has no voices in FRA"])
+
+    def test_a_film_speaks_every_language_of_the_package(self):
+        self.put(self.out / "films/films.tsv", (self.out / "films/films.tsv").read_text().replace("\tINT\t", "\tDEU\t"))
+        self.assertEqual(self.missing(), ["films: scene_01 has no voices in INT", "films: scene_02 has no voices in INT"])
+        self.assertEqual(self.missing("FRA"), [])
+
+    def test_two_languages_with_the_same_voices_are_red(self):
+        shutil.copy(self.out / "sp01_z0/audio/INT/audio.vap", self.out / "sp01_z0/audio/FRA/audio.vap")
+        self.assertEqual(self.missing(), ["voices: sp01_z0/audio speaks the same in FRA and INT"])
+
+    def test_a_commit_without_the_cook_asks_for_nothing(self):
+        for name in ("me_cook_films.py", "me_cook_menus.cpp"):
+            (self.src / "tools" / name).unlink()
+        self.put(self.src / "tools/me_cook_characters.cpp", "no such option")
+        for name in ("films", "menus"):
+            shutil.rmtree(self.out / name)
+        (self.out / complete.CROWDS[0] / "crowd.list").unlink()
+        self.assertEqual(self.missing(), [])
+
+
+class Recipe(unittest.TestCase):
+    def setUp(self):
+        self.cook = re.sub(r"(?m)^\s*#.*\n", "", (RECIPE / "cook.sh").read_text(encoding="utf-8"))
+
+    def test_every_sound_bank_is_cooked_for_every_language_with_its_packages(self):
+        banks = [line for line in self.cook.split("\n") if "/me_cook_audio" in line]
+        self.assertEqual(len(banks), 3)  # Flight, the tutorial, the two of the Edge
+        for line in banks:
+            self.assertRegex(line, r'--loc "\$[ST]/[\w-]+"')
+            self.assertIn("--lang $l", line)
+        self.assertEqual(self.cook.count("for l in $VOICES"), 3)
+        self.assertNotRegex(self.cook, r"for l in [A-Z]{3}")
+
+    def test_the_characters_and_the_pedestrians_come_from_this_cook(self):
+        self.assertEqual(re.findall(r'people --crowd "\$T" \$c (.*?) >', self.cook), ['"$T/sp01_z0"', '"${E[@]}"'])
+        self.assertLess(self.cook.index('people --cast "$C"'), self.cook.index('people "$C" $c'), "--cast shrinks two pictures of the tutorial")
+        for name in ("cook.sh", "env.sh"):
+            self.assertNotRegex((RECIPE / name).read_text(encoding="utf-8"), "PREVIOUS_OUT|CAST_ROOT")
+
+    def test_the_presence_gate_asks_for_the_whole_package(self):
+        text = (RECIPE / "presence.sh").read_text(encoding="utf-8")
+        self.assertIn("python3 $RECIPE/complete.py $SRC $O", text)
+        self.assertEqual(text.count("|| rc=1"), 3)
+        self.assertTrue(text.rstrip().endswith("exit $rc"))
+        cases = (RECIPE / "cases.sh").read_text(encoding="utf-8")
+        for name in ("ME_FILMS=$O/films", "ME_GAME=", "ME_CROWD_CHARACTERS=$O/"):
+            self.assertIn(name, cases)
+
+    def test_a_cook_that_stops_names_the_job_and_its_last_log(self):
+        cook = (RECIPE / "cook.sh").read_text(encoding="utf-8")
+        self.assertNotIn("pids+=($!)", cook.replace("job() { pids+=($!);", ""), "a job without its log")
+        started = re.findall(r"\) (?:>\S+ 2>&1 )?&(.*)", cook)
+        self.assertGreater(len(started), 5)
+        self.assertEqual([line for line in started if not line.startswith(" job ")], [])
+        parts = cook[cook.index("pids=(); declare"):cook.index("# the languages of the card")]
+        run = """set -euo pipefail
+( echo first >a.log; sleep 1.1; echo "me_cook_audio: graph_missing=393" >b.log; false; echo never ) & job a.log b.log
+( echo fine >c.log ) & job c.log
+( false ) & job unwritten.log
+gather
+echo went on"""
+        with tempfile.TemporaryDirectory() as folder:
+            done = subprocess.run(["bash", "-c", parts + run], cwd=folder, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertEqual(done.stdout.splitlines(), ["failed: b.log", "me_cook_audio: graph_missing=393", "failed: unwritten.log"])
+
+
+if __name__ == "__main__":
+    unittest.main()

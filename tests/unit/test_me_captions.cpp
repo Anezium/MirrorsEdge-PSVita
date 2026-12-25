@@ -339,7 +339,7 @@ TEST(me_captions_component_action_arbitration_stop_skip_and_corrupt_fallback) {
     ScriptStruct line;
     line.kind = ObjKind::ScriptStruct;
     Linker lk;
-    lk.add_package(caption_package("Engine", {"AudioComponent", "SoundNodeWave", "SoundCue",
+    lk.add_package(caption_package("Engine", {"AudioComponent", "SoundNodeWave", "SoundNodeRandom", "SoundCue",
         "SeqAct_PlaySound", "InterpTrackSound", "Sequence", "GameEngine", "SeqAct_Interp", "InterpData"}));
     lk.add_package(caption_package("TdGame", {"SeqAct_TdTriggerSubtitle"}));
     if (!lk.link() || !lk.errors().empty()) throw std::runtime_error("caption fixture link failed");
@@ -371,7 +371,8 @@ TEST(me_captions_component_action_arbitration_stop_skip_and_corrupt_fallback) {
     field(ac, "bSuppressSubtitles", P::Bool);
     auto* wc = type("Engine.SoundNodeWave");
     auto* primary = field(wc, "Subtitles", P::Array, field(nullptr, "BadInner", P::Int));
-    field(type("Engine.SoundCue"), "FirstNode", P::Object);
+    auto* first_node = field(type("Engine.SoundCue"), "FirstNode", P::Object);
+    auto* slots = field(type("Engine.SoundNodeRandom"), "ChildNodes", P::Array, field(nullptr, "Child", P::Object));
     auto* most = field(type("Engine.SoundCue"), "MaxConcurrentPlayCount", P::Int);
     auto* never_above = field(type("Engine.SoundCue"), "AbsoluteMaxConcurrentPlayCount", P::Int);
     field(type("Engine.SoundCue"), "timeToLive", P::Float);
@@ -416,6 +417,26 @@ TEST(me_captions_component_action_arbitration_stop_skip_and_corrupt_fallback) {
     CHECK(audio_build_inventory(lk, {"Engine"}, &inv, &why));
     CHECK(!inv.wave_problems && inv.waves[0].subtitle_count == 1 &&
           inv.waves[0].subtitles.size() == 1 && inv.waves[0].subtitles.front().text == "Primary");
+
+    // An empty slot of a random choice is silent on the PC. The cook must count it apart: a missing sound stops the cook.
+    {
+        Object *inputs[] = {voice, nullptr, voice}, *cue = ac->cdo;
+        const Object was_node = *legacy, was_cue = *cue;
+        std::vector<uint8_t> node_props(type("Engine.SoundNodeRandom")->props_size), cue_props(type("Engine.SoundCue")->props_size);
+        const ScriptArray children{inputs, 3, 3};
+        std::memcpy(node_props.data() + slots->offset, &children, sizeof children);
+        std::memcpy(cue_props.data() + first_node->offset, &legacy, sizeof legacy);
+        legacy->cls = type("Engine.SoundNodeRandom"); legacy->props = node_props.data();
+        cue->cls = type("Engine.SoundCue"); cue->props = cue_props.data();
+        AudioInventory choice;
+        CHECK(audio_build_inventory(lk, {"Engine"}, &choice, &why));
+        legacy->cls = was_node.cls; legacy->props = was_node.props;
+        cue->cls = was_cue.cls; cue->props = was_cue.props;
+        CHECK_EQ(choice.graph_missing, 0);
+        CHECK_EQ(choice.empty_slots, 1);
+        CHECK(choice.cues.size() == 1 && !choice.cues[0].nodes.empty() && choice.cues[0].nodes[0].children.size() == 3u &&
+              choice.cues[0].nodes[0].children[1] == -1);
+    }
 
     amrtest::TempDir tmp("me-caption-bindings-XXXXXX");
     const auto path = tmp.path + "/audio.vst";
@@ -515,6 +536,10 @@ TEST(me_captions_component_action_arbitration_stop_skip_and_corrupt_fallback) {
     CHECK(audio.mixer().caption().instance == story);
     audio.kismet_stop_sound(op);
     CHECK(text == "Story" && audio.mixer().caption().priority == 1.f);
+    // PC 00D08330: a sound of a clip has the priority of a story line, and takes the screen from a plain sound.
+    audio.actor_play_sound(nullptr, cue, nullptr, false, nullptr, SoundTie::Part, me_notify_subtitle_priority);
+    tick();
+    CHECK(text == "Story" && audio.mixer().caption().priority == 10000.f);
     audio.stop_group({}, 0);
     CHECK(text == "Look");
     str_set(prompt, " \t");

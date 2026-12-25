@@ -130,15 +130,17 @@ int main() {
             for (float& v : place.edges) v = number(in);
             for (bool& v : place.docked) v = whole(in) != 0;
             place.resolved = uint8_t(whole(in));
-            place.auto_width = whole(in) != 0;
+            const int by_text = whole(in);
+            place.auto_width = by_text & 1, place.auto_height = by_text & 2;
             place.least_width = number(in);
+            place.least_height = number(in);
             place.clamp = number(in);
             for (float& v : place.padding) v = number(in);
-            const float text = number(in);
+            const float text = number(in), text_tall = number(in);
             if (kind == "A") {
-                out << hex(string_width(place, text));
+                out << hex(string_height(place, text_tall)) << ' ' << hex(string_width(place, text));
             } else if (kind == "O") {
-                const float size[2] = {text, number(in)};
+                const float size[2] = {text, text_tall};
                 uint8_t align[2];
                 for (uint8_t& v : align) v = uint8_t(whole(in));
                 float at[4];
@@ -150,6 +152,27 @@ int main() {
                 else out << hex(box.x) << ' ' << hex(box.y) << ' ' << hex(box.w) << ' ' << hex(box.h) << ' ' << hex(box.height);
             }
             std::cout << out.str() << '\n';
+            continue;
+        }
+        if (kind == "P") {
+            const float width = number(in), height = number(in), x = number(in), y = number(in), away = number(in);
+            std::cout << hex(seen(x, width * .5f, away, width)) << ' ' << hex(seen(y, height * .5f, away, width)) << '\n';
+            continue;
+        }
+        if (kind == "K") {
+            bool docked[4], done[4] = {};
+            for (bool& v : docked) v = whole(in) != 0;
+            const int by_text = whole(in), face = whole(in);
+            const auto walk = [&](const auto& self, int f) -> void {
+                if (done[f]) return;
+                int before[3];
+                const int n = text_faces(docked, by_text & 1, by_text & 2, f, before);
+                for (int i = 0; i < n; ++i) self(self, before[i]);
+                done[f] = true;
+                out << f << ' ';
+            };
+            walk(walk, face);
+            std::cout << out.str() << "ok\n";
             continue;
         }
         if (kind == "S") {

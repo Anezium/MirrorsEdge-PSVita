@@ -3,6 +3,7 @@
 #include "core/ui/widget_objects.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -153,8 +154,8 @@ struct Writer {
 bool style_named(Runtime& r, const Writer& writer, const std::string& tag, StyleValue& out) {
     const auto& own = writer.reference;
     const auto name = own.field("DefaultStyleTag");
-    Name wanted;
-    if (!own.data || !name.data || !apt::existing_name(tag.c_str(), &wanted)) return false;
+    const Name wanted{names().find(tag), 0};  // not by the memo of existing_name, which would keep this text for good
+    if (!own.data || !name.data || wanted.index == UINT32_MAX) return false;
     std::vector<uint8_t> reference(size_t(own.property->elem_size), 0);
     std::memcpy(reference.data() + (name.data - own.data), &wanted, sizeof wanted);
     return r.style(writer.widget, reference.data(), out);
@@ -169,57 +170,17 @@ bool string_style(Runtime& r, Object* component, StyleValue& out) {
 
 // ---- the text ----
 
-// UUIStringNodeModifier: what <Styles:>, <Fonts:> and <Color:> change for the rest of the text.
-struct Modifier {
-    struct Group {
-        StyleValue style;
-        std::vector<Object*> fonts;
-    };
-    std::vector<Group> groups;
-    StyleValue now;
-    explicit Modifier(const StyleValue& base) : groups{{base, {}}}, now(base) {}
-
-    bool styles(Runtime& r, const Writer& writer, const std::string& field) {  // 0x00c50ea0
-        if (field == "/") {
-            if (groups.size() > 1) groups.pop_back();
-            now = groups.back().style;
-            if (!groups.back().fonts.empty()) now.font = groups.back().fonts.back();
-            return true;
-        }
-        StyleValue style;
-        if (!style_named(r, writer, field, style)) return false;
-        groups.push_back({style, {}});
-        now = style;
-        return true;
-    }
-    bool fonts(Runtime& r, const std::string& field) {  // 0x00cb5b40
-        auto& stack = groups.back().fonts;
-        if (field == "/") {
-            if (stack.empty()) return true;
-            stack.pop_back();
-            if (stack.empty()) now = groups.back().style;
-            else now.font = stack.back();
-            return true;
-        }
-        auto* font = r.world.linker().find(field);
-        if (!apt::is_a(font, "Font")) return false;
-        if (std::find(stack.begin(), stack.end(), font) == stack.end()) {  // 0x00caa8d0
-            stack.push_back(font);
-            now.font = font;
-        }
-        return true;
-    }
-    bool color(const std::string& field) {  // 0x00cb33c0
-        static const char* const kParts[] = {"R=", "G=", "B=", "A="};
-        for (int i = 0; i < 4; ++i)
-            if (const auto at = field.find(kParts[i]); at != std::string::npos)
-                now.text_color[i] = float(std::atof(field.c_str() + at + 2));
-        return true;
-    }
+struct Modifier : TextLook {
+    using TextLook::TextLook;
     bool apply(Runtime& r, const Writer& writer, const Chunk& chunk) {
         const auto field = narrow(chunk.field);
-        if (chunk.store == u"Styles") return styles(r, writer, field);
-        if (chunk.store == u"Fonts") return fonts(r, field);
+        if (chunk.store == u"Styles")
+            return style_markup(field, [&](const std::string& name, StyleValue& out) { return style_named(r, writer, name, out); });
+        if (chunk.store == u"Fonts")
+            return font_markup(field, [&](const std::string& name) {
+                auto* font = r.world.linker().find(name);
+                return apt::is_a(font, "Font") ? font : nullptr;
+            });
         return chunk.store == u"Color" && color(field);
     }
 };
@@ -231,7 +192,8 @@ struct Parser {
     Modifier style;
     bool plain;
 
-    void add(std::u16string text, Object* picture = nullptr) {  // 0x00cbaf60
+    // 0x00cbaf60
+    void add(std::u16string text, Object* picture = nullptr) {
         TextNode node;
         node.text = std::move(text);
         node.source = int(state.source.size());
@@ -249,7 +211,8 @@ struct Parser {
         state.looks.push_back(look);
         state.pictures.push_back(picture);
     }
-    void parse(std::u16string_view text, int depth = 0) {  // 0x00cae8c0
+    // 0x00cae8c0
+    void parse(std::u16string_view text, int depth = 0) {
         for (const auto& chunk : chunks(text, plain)) {
             if (!chunk.markup) {
                 add(chunk.source);
@@ -278,6 +241,13 @@ struct Parser {
     }
 };
 
+// AutoSizeParameters: across, then down.
+auto auto_size(Object* component, bool down) {
+    auto size = apt::property(component, "AutoSizeParameters");
+    if (down && size.data) size.data += size.property->elem_size;
+    return size;
+}
+
 StringPlace place_of(Runtime& r, Object* component, const StyleValue& style) {
     StringPlace place;
     auto* widget = component->outer;
@@ -288,15 +258,18 @@ StringPlace place_of(Runtime& r, Object* component, const StyleValue& style) {
         place.resolved |= uint8_t((dock.resolved[i] != 0) << i);
     }
     viewport_size(r, widget, place.viewport);
-    const auto size = apt::property(component, "AutoSizeParameters");  // [0]: across
-    place.auto_width = size.field("bAutoSizeEnabled").flag();
-    if (place.auto_width) {
+    for (const bool down : {false, true}) {
+        const auto size = auto_size(component, down);
+        const bool on = size.field("bAutoSizeEnabled").flag();
+        (down ? place.auto_height : place.auto_width) = on;
+        if (!on) continue;
         const auto least = size.field("Extent");
         const float value = least.field("Value").as<float>(PropKind::Float);
         const auto unit = least.field("EvalType").as<uint8_t>(PropKind::Byte);  // EUIExtentEvalType
         auto* base = unit == 1 ? widget : unit == 2 ? parent_of(r, widget) : scene_of(r, widget);  // 0x00c1f490
-        place.least_width = !unit ? value : unit == 4 ? value * place.viewport[0]
-                                                      : value * get_extent(r, base, false, Scale::PixelViewport);
+        (down ? place.least_height : place.least_width) = !unit ? value
+                                                          : unit == 4 ? value * place.viewport[down]
+                                                                      : value * get_extent(r, base, down, Scale::PixelViewport);
     }
     if (auto region = apt::property(component, "ClampRegion"); region.data) {
         region.data += region.property->elem_size;  // [1]: down
@@ -321,18 +294,21 @@ TextRules rules_of(Runtime& r, const StyleValue& style, const float* viewport) {
 }
 
 // 0x00c931a0
-void size_widget(Runtime& r, Object* component, const StringPlace& place, float text) {
-    if (!place.auto_width || (place.docked[Left] && place.docked[Right])) return;
+void size_widget(Runtime& r, Object* component, const StringPlace& place, const Extent& text) {
     auto* widget = component->outer;
     auto* bounds = bounds_of(r, widget);
-    const float width = string_width(place, text);
-    const bool left = !place.docked[Left] && place.docked[Right];
-    const Face face = left ? Left : Right;
-    const float value = left ? bounds[Right] - width : width;
-    change_face(r, widget, value, face, left ? Scale::PixelViewport : Scale::PixelOwner);
-    bounds[face] = left ? value : bounds[Left] + width;
-    position_of(r, widget).invalid[face] = 0;
-    dock_of(r, widget).resolved[face] = 1;
+    const auto set = [&](Face near, Face far, float size) {
+        if (place.docked[near] && place.docked[far]) return;
+        const bool before = !place.docked[near] && place.docked[far];
+        const Face face = before ? near : far;
+        const float value = before ? bounds[far] - size : size;
+        change_face(r, widget, value, face, before ? Scale::PixelViewport : Scale::PixelOwner);
+        bounds[face] = before ? value : bounds[near] + size;
+        position_of(r, widget).invalid[face] = 0;
+        dock_of(r, widget).resolved[face] = 1;
+    };
+    if (place.auto_height) set(Top, Bottom, string_height(place, text.h));
+    if (place.auto_width) set(Left, Right, string_width(place, text.w));
 }
 
 void quad(const Object* texture, float x, float y, float w, float h, const float* uv, const float* color, float alpha,
@@ -353,11 +329,26 @@ void quad(const Object* texture, float x, float y, float w, float h, const float
     out.quads.push_back(q);
 }
 
+void draw_glyphs(const LoadedFont& font, const TextMetrics& m, float x, float y, std::u16string_view text, bool whole,
+                 const float* color, float alpha, DrawList& out) {
+    static std::vector<Glyph> glyphs;
+    glyphs.clear();
+    draw_text(m, x, y, text, whole, glyphs);
+    for (const auto& glyph : glyphs) {
+        const auto& c = *glyph.character;
+        const auto* page = c.texture < font.pages.size() ? font.pages[c.texture] : nullptr;
+        float size[2];
+        if (!page || !picture_size(page, size) || !(glyph.w > 0.f) || !(glyph.h > 0.f)) continue;
+        const float uv[4] = {float(c.u) / size[0], float(c.v) / size[1], float(c.u + c.w) / size[0],
+                             float(c.v + c.h) / size[1]};
+        quad(page, glyph.x, glyph.y, glyph.w, glyph.h, uv, color, alpha, out);
+    }
+}
+
 // `color` null: each piece has the one of its own style.
 void draw_nodes(Runtime& r, const StringState& state, const TextBox& box, const TextRules& rules, bool whole,
                 const float* color, float alpha, DrawList& out) {
     std::vector<TextRun> runs;
-    std::vector<Glyph> glyphs;
     place(rules, box, state.nodes, runs);
     for (const auto& run : runs) {
         const auto& node = *run.node;
@@ -374,17 +365,7 @@ void draw_nodes(Runtime& r, const StringState& state, const TextBox& box, const 
         std::copy(node.scale, node.scale + 2, m.scale);
         std::copy(node.style.spacing, node.style.spacing + 2, m.spacing);
         m.height = box.height;
-        glyphs.clear();
-        draw_text(m, run.x, run.y, node.text, whole, glyphs);
-        for (const auto& glyph : glyphs) {
-            const auto& c = *glyph.character;
-            const auto* page = c.texture < font->pages.size() ? font->pages[c.texture] : nullptr;
-            float size[2];
-            if (!page || !picture_size(page, size) || !(glyph.w > 0.f) || !(glyph.h > 0.f)) continue;
-            const float uv[4] = {float(c.u) / size[0], float(c.v) / size[1], float(c.u + c.w) / size[0],
-                                 float(c.v + c.h) / size[1]};
-            quad(page, glyph.x, glyph.y, glyph.w, glyph.h, uv, color ? color : look.text_color, alpha, out);
-        }
+        draw_glyphs(*font, m, run.x, run.y, node.text, whole, color ? color : look.text_color, alpha, out);
     }
 }
 
@@ -412,6 +393,78 @@ void read_text(Runtime& r, const Writer& writer, const StyleValue& style, bool p
 
 }  // namespace
 
+Extent line_size(Runtime& r, const Object* font, const std::string& text) {
+    const auto* loaded = load_font(r, font);
+    TextMetrics m;
+    m.font = loaded ? &loaded->font : nullptr;
+    m.height = text_height(r.viewport()[0]);
+    return measure(m, widen(text));
+}
+void draw_line(Runtime& r, const Object* font, const std::string& text, float x, float y, bool whole, const float* color,
+               float alpha, DrawList& out) {
+    const auto* loaded = load_font(r, font);
+    if (!loaded) return;
+    TextMetrics m;
+    m.font = &loaded->font;
+    m.height = text_height(r.viewport()[0]);
+    draw_glyphs(*loaded, m, x, y, widen(text), whole, color, alpha, out);
+}
+
+// 0x00ca9ae0
+bool TextLook::open_style(const StyleValue& style) {
+    if (!style.data) return false;
+    for (size_t i = 1; i < groups.size(); ++i)  // the first is the look of the text itself
+        if (groups[i].style.data == style.data) return false;  // a style that is open already is not opened again
+    groups.push_back({style, {}});
+    now = style;
+    return true;
+}
+// 0x00c50ea0
+bool TextLook::style_markup(const std::string& field, const std::function<bool(const std::string&, StyleValue&)>& find) {
+    if (field.empty()) return false;
+    if (field == "/") return close_style(), true;
+    StyleValue style;
+    if (!find(field, style) || !style.data) return false;  // no such style, or nothing in it for this state
+    open_style(style);
+    return true;  // also when it was open
+}
+// 0x00cb5b40
+bool TextLook::font_markup(const std::string& field, const std::function<Object*(const std::string&)>& find) {
+    if (field.empty()) return false;
+    if (field == "/") return close_font(), true;
+    auto* font = find(field);
+    if (font) open_font(font);
+    return font != nullptr;
+}
+// 0x00cabc30
+void TextLook::close_style() {
+    if (groups.size() < 2) return;
+    groups.pop_back();
+    now = groups.back().style;
+    if (!groups.back().fonts.empty()) now.font = groups.back().fonts.back();
+}
+// 0x00caa8d0
+void TextLook::open_font(Object* font) {
+    auto& stack = groups.back().fonts;
+    if (std::find(stack.begin(), stack.end(), font) != stack.end()) return;
+    stack.push_back(font);
+    now.font = font;
+}
+// 0x00caa940
+void TextLook::close_font() {
+    auto& stack = groups.back().fonts;
+    if (stack.empty()) return;
+    stack.pop_back();
+    if (stack.empty()) now = groups.back().style;
+    else now.font = stack.back();
+}
+// 0x00cb33c0
+bool TextLook::color(const std::string& field) {
+    static const char* const kParts[] = {"R=", "G=", "B=", "A="};
+    for (int i = 0; i < 4; ++i) number_after(field, kParts[i], now.text_color[i]);
+    return true;
+}
+
 bool told(Runtime& r, Object* component, const std::string& what) {
     return r.impl().probe && r.impl().probe(component, what, nullptr);
 }
@@ -425,11 +478,48 @@ Drawn& drawn(Runtime& r) {
     return *one;
 }
 
+void forget_drawn(Runtime& r, Object* scene) {
+    auto& all = drawn(r);
+    for (auto it = all.strings.begin(); it != all.strings.end();) {
+        const Object* o = it->first;
+        while (o && o != scene) o = o->outer;
+        it = o ? all.strings.erase(it) : std::next(it);
+    }
+    if (!apt::property(r.client, "ActiveScenes").array().num && !r.world.get_object(r.client, "DiskAccessScene")) all = {};
+}
+
+const Object* readable(const Linker& linker, const Object* object) {
+    if (!object || !object->package || !object->package->released()) return object;
+    const auto path = object->path();
+    for (const auto* other : linker.objects())
+        if (other && other->name == object->name && other->cls == object->cls && other->package && !other->package->released() &&
+            other->export_index >= 0 && other->path() == path)
+            return other;
+    return object;
+}
+
+// TdGame holds its own copy of six western fonts, and what names a font by its path gets that one. With Polish letters the PC
+// has one font of that path, with these letters: ours is the one of the package that the path names.
+const Object* font_of_package(const Linker& linker, const Object* font) {
+    const Object* root = font;
+    while (root->outer) root = root->outer;
+    if (!font->package || font->package->fname() == root->name) return font;
+    for (size_t i = 0; i < linker.packages().size(); ++i) {
+        if (linker.packages()[i]->fname() != root->name) continue;
+        for (const auto* o : linker.package_exports(i))
+            if (o && o->name == font->name && o->cls == font->cls && o->path() == font->path()) return o;
+    }
+    return font;
+}
+
 // UFont. The tables of the characters are properties, the three that follow them are not: CharRemap, KerningPairs and
 // KerningPairPageStarts.
 const LoadedFont* load_font(Runtime& r, const Object* object) {
     if (!object) return nullptr;
     auto& fonts = drawn(r).fonts;
+    auto& own = drawn(r).own_fonts[object];
+    if (!own) own = font_of_package(r.world.linker(), object);
+    object = own;
     if (const auto it = fonts.find(object); it != fonts.end()) return it->second.font.count ? &it->second : nullptr;
     auto& made = fonts[object];
     auto fail = [&](const std::string& why) -> const LoadedFont* {
@@ -459,6 +549,7 @@ const LoadedFont* load_font(Runtime& r, const Object* object) {
 
     size_t at = 0;
     std::string error;
+    object = readable(r.world.linker(), object);
     if (!object->package || object->export_index < 0) return fail("a font of no package");
     if (!audio_native_tail_offset(*object->package, object->export_index, &at, &error)) return fail(error);
     const auto& entry = object->package->exports()[size_t(object->export_index)];
@@ -535,7 +626,7 @@ void resolve_text(Runtime& r, Object* component) {
     state.waiting = false;
     state.extent = format(rules_of(r, style, place.viewport), box, state.source, state.nodes);
     state.box = box;
-    size_widget(r, component, place, state.extent.w);
+    size_widget(r, component, place, state.extent);
 }
 
 void set_free_text(StringState& state, const std::string& value) {
@@ -622,8 +713,8 @@ void draw_string(Runtime& r, Object* component, float alpha, DrawList& out) {
     draw_nodes(r, state, plan.box, plan.rules, plan.whole, nullptr, alpha, out);
 }
 
-// The faces that a text needs before it can be laid out. With an automatic width the free side comes after all the
-// others; without one the order is height, then width. False for a circle.
+// The faces that a text needs before it can be laid out (text_faces), then the ones that they hang on. False for a
+// circle.
 bool text_docking(Runtime& r, Object* component, std::vector<DockingNode>& stack, Face face) {
     if (told(r, component, "docking", face)) return true;
     auto* widget = component->outer;
@@ -632,25 +723,13 @@ bool text_docking(Runtime& r, Object* component, std::vector<DockingNode>& stack
     auto& dock = dock_of(r, widget);
     if (dock.linking[face]) return false;  // a circle
     dock.linking[face] = 1;
-    const auto docked = [&](int f) { return dock.target_face[f] < kUndocked; };
-    const Face across = docked(Right) && !docked(Left) ? Right : Left, far_across = across == Left ? Right : Left;
-    const Face down = docked(Bottom) && !docked(Top) ? Bottom : Top, far_down = down == Top ? Bottom : Top;
-    const bool both_across = docked(Left) && docked(Right), both_down = docked(Top) && docked(Bottom);
-    bool ok = true;
-    const auto after = [&](std::initializer_list<Face> faces) {
-        for (const Face f : faces) ok = ok && text_docking(r, component, stack, f);
-    };
-    if (apt::property(component, "AutoSizeParameters").field("bAutoSizeEnabled").flag()) {
-        if (face == far_across && !both_across) after({far_down, down, across});
-        else if (face == far_down && !both_down && !docked(face)) after({down});
-    } else if (face == far_down && !docked(face)) {
-        after({down});
-    } else if (face == down && !docked(face)) {
-        after({far_across});
-    } else if (face == far_across && !both_across && !docked(face)) {
-        after({across});
-    }
-    if (docked(face))
+    bool docked[4], ok = true;
+    for (int i = 0; i < 4; ++i) docked[i] = dock.target_face[i] < kUndocked;
+    int before[3];
+    const int count = text_faces(docked, auto_size(component, false).field("bAutoSizeEnabled").flag(),
+                                 auto_size(component, true).field("bAutoSizeEnabled").flag(), face, before);
+    for (int i = 0; i < count; ++i) ok = ok && text_docking(r, component, stack, Face(before[i]));
+    if (docked[face])
         if (auto* target = dock.target[face] == dock.owner ? nullptr : dock.target[face])
             ok = r.ops(target).add_docking_node(r, target, stack, Face(dock.target_face[face])) && ok;
     stack.push_back({widget, face});
@@ -693,7 +772,35 @@ void draw_image(Runtime& r, Object* component, const ImageBox& place, float alph
     draw_picture(r, picture, mine, style, box, alpha, out);
 }
 
-void draw_picture(Runtime&, Object* picture, bool mine, const StyleValue& style, const ImageBox& box, float alpha, DrawList& out) {
+// AnimationLoading, the picture of the sign that the disk is at work: a white circle that turns over its own shadow. Its
+// expressions: the place times 1.05, less .04 for the shadow, turned around the middle by -5 radians a second of real time
+// (the rows of the turn: 0x00bf1a40); the opacity is c + .5 (1 - c) s. The picture turns here and not its coordinates.
+const Object* turning_circle(const Object* picture) {
+    static const auto kLoading = names().make("AnimationLoading");
+    if (picture->name != kLoading || apt::type_name(picture) != "Material") return nullptr;
+    const auto nodes = apt::property(picture, "Expressions");
+    for (int32_t i = 0; nodes.data && i < nodes.array().num; ++i)
+        if (const auto* node = nodes.element(i).object(); node && apt::is_a(node, "MaterialExpressionTextureSample"))
+            return apt::property(node, "Texture").object();
+    return nullptr;
+}
+void draw_circle(const Object* circle, const Tile& t, float seconds, float alpha, DrawList& out) {
+    const double turn = std::fmod(double(seconds) * -5., 2. * 3.14159265358979323846);
+    const float s = float(std::sin(turn)), c = float(std::cos(turn)), whole[4] = {0, 0, 1, 1};
+    static const float shadow[4] = {0.f, .31f, .51f, .5f}, white[4] = {1, 1, 1, 1};
+    for (const bool under : {true, false}) {
+        quad(circle, 0, 0, 1, 1, whole, under ? shadow : white, alpha, out);
+        auto& q = out.quads.back();
+        q.opacity = true;
+        for (int i = 0; i < 4; ++i) {
+            const float x = q.x[i] - .5f, y = q.y[i] - .5f, off = under ? .54f : .5f;
+            q.x[i] = t.x + ((c * x + s * y + off) / 1.05f - t.u) / t.ul * t.w;
+            q.y[i] = t.y + ((c * y - s * x + off) / 1.05f - t.v) / t.vl * t.h;
+        }
+    }
+}
+
+void draw_picture(Runtime& r, Object* picture, bool mine, const StyleValue& style, const ImageBox& box, float alpha, DrawList& out) {
     ImageLook look;
     for (int i = 0; i < 2; ++i) {
         look.adjust[i] = Adjust(style.image_adjust[i]);
@@ -707,6 +814,11 @@ void draw_picture(Runtime&, Object* picture, bool mine, const StyleValue& style,
     image_tiles(size, mine, look, box, tiles);
     int16_t column = -1;
     if (Column c; read_column(picture, c)) column = int16_t(out.columns.size()), out.columns.push_back(c);
+    if (const auto* circle = turning_circle(picture)) {
+        const float seconds = r.world.get_float(r.world.world_info(), "RealTimeSeconds");
+        for (const auto& t : tiles) draw_circle(circle, t, seconds, style.image_color[3] * alpha, out);
+        return;
+    }
     for (const auto& t : tiles) {
         const float uv[4] = {t.u, t.v, t.u + t.ul, t.v + t.vl};
         quad(picture, t.x, t.y, t.w, t.h, uv, style.image_color, alpha, out);

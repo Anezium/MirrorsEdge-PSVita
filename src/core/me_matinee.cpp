@@ -13,6 +13,7 @@
 #include "kismet.h"
 #include "matinee.h"
 #include "particle_source.h"
+#include "pose_plan.h"
 #include "stream.h"
 #include "world.h"
 
@@ -250,6 +251,17 @@ const SkelMesh* MeMatineeCast::bind_mesh(const Object* asset) const {
     return nullptr;
 }
 
+// The nodes of an animation tree that a scene writes its clips in. An actor without a tree has a single clip.
+static int scene_slots(Object* node, Name slot) {
+    if (!node) return 0;
+    if (apt::is_a(node, "AnimNodeSlot")) return apt::property(node, "NodeName").as<Name>(PropKind::Name) == slot;
+    if (apt::is_a(node, "AnimNodeSequence")) return 0;
+    int count = 0;
+    const auto children = apt::property(node, "Children");
+    for (int i = 0; i < children.array().num; ++i) count += scene_slots(children.element(i).field("Anim").object(), slot);
+    return count;
+}
+
 bool MeMatineeActor::prepare(World& w, Object* actor, Object* component,
                              const std::vector<Object*>& tracks, std::string& error) {
     if (!actor || !actor->package || !component || component->outer != actor) {
@@ -278,6 +290,11 @@ bool MeMatineeActor::prepare(World& w, Object* actor, Object* component,
             error = track->path() + ": " + error;
             return false;
         }
+        auto* tree = apt::property(component, "Animations").object();
+        if (!tree) tree = apt::property(component, "AnimTreeTemplate").object();
+        if (apt::is_a(actor, "SkeletalMeshActorMAT") &&
+            scene_slots(tree, apt::property(track, "SlotName").as<Name>(PropKind::Name)))
+            weighted_.push_back(track);
     }
     return true;
 }
@@ -477,17 +494,6 @@ void MeMatineeCast::pose_player(World& world, Object* actor, Object* track, floa
     }
 }
 
-// The nodes of an animation tree that a scene writes its clips in. An actor without a tree has a single clip.
-static int scene_slots(Object* node, Name slot) {
-    if (!node) return 0;
-    if (apt::is_a(node, "AnimNodeSlot")) return apt::property(node, "NodeName").as<Name>(PropKind::Name) == slot;
-    if (apt::is_a(node, "AnimNodeSequence")) return 0;
-    int count = 0;
-    const auto children = apt::property(node, "Children");
-    for (int i = 0; i < children.array().num; ++i) count += scene_slots(children.element(i).field("Anim").object(), slot);
-    return count;
-}
-
 void MeMatineeActor::play_events(World& w, Object* track, float from, float to, Object* pawn) const {
     const auto found = tracks_.find(track);
     if (found == tracks_.end()) return;
@@ -563,6 +569,19 @@ void MeMatineeActor::update(World& w) {
             pose.pos = {pose.pos.x - first.pos.x, pose.pos.y - first.pos.y, pose.pos.z - first.pos.z};
         }
         rules_.finish(pose);
+    }
+    // 0x00e501a0, 0x00d27140: the slot takes the curve of the track as its weight. The rest is the pose of the mesh, since
+    // nothing plays behind the slot. 0x00cefc10: whole from .99999, nothing under .00001.
+    if (std::find(weighted_.begin(), weighted_.end(), active->first) == weighted_.end()) return;
+    const float weight = w.kismet()->matinee()->eval_float_curve(active->first, "FloatTrack", position);
+    if (weight >= .99999f) return;
+    PoseAcc blend;
+    blend.reset(pose_.size());
+    for (size_t i = 0; i < pose_.size(); ++i) {
+        const auto& ref = mesh_.bones[i].ref;
+        blend.add_bone(i, ref.pos, ref.rot, 1.f - std::max(weight, 0.f));
+        if (weight >= .00001f) blend.add_bone(i, pose_[i].pos, pose_[i].rot, weight);
+        pose_[i] = blend.bone(i, ref);
     }
 }
 }  // namespace amr

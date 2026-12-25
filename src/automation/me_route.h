@@ -70,22 +70,22 @@ inline PadSample controls(route::Pad p) {
 }
 // The recorder of the PC sends the pad of a route through the PC bindings, which cut 30% of each axis on its own. The
 // port cuts 15% of the length of the stick (me_stick), so the same route walks another line. This writes the values of
-// the PC back through the cut of the port: the script then gets what it gets on the PC. A corner of the stick is the one
-// difference left, because the port keeps the pair inside the unit circle.
+// the PC back through the cut of the port: the script then gets what it gets on the PC. A corner of the stick that looks is
+// the one difference left, because the port keeps that pair inside the unit circle.
 inline void stick_as_on_pc(PadSample& pad) {
-    const auto pair = [](int& bx, int& by) {
+    const auto pair = [](int& bx, int& by, bool walks) {
         const auto cut = [](int v) {
             const float raw = float(v-128)/128.f, size = std::abs(raw);  // the recorder: both ends of a stick are 128 steps away
             return size <= .3f ? 0.f : std::copysign((size-.3f)/.7f,raw);
         };
         const auto byte = [](float v) { return 128+int(std::lround((v < 0.f ? 128.f : 127.f)*v)); };
         const float x = cut(bx), y = cut(by), length = std::sqrt(x*x+y*y);
-        const float scale = length > 0.f ? (.15f+.85f*std::min(length,1.f))/length : 0.f;
+        const float scale = length > 1.f && walks ? 1.f : length > 0.f ? (.15f+.85f*std::min(length,1.f))/length : 0.f;
         bx = byte(x*scale);
         by = byte(y*scale);
     };
-    pair(pad.lx,pad.ly);
-    pair(pad.rx,pad.ry);
+    pair(pad.lx,pad.ly,true);
+    pair(pad.rx,pad.ry,false);
 }
 // SELECT is not part of a gameplay sample. The game answers to its release (me_pad.h).
 class SkipButton {

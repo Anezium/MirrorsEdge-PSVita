@@ -11,7 +11,7 @@ import pathlib, sys
 
 from bench import Tree
 
-ASK, FIRE, UPDATE = 0x190, 0x198, 0x158  # two slots of an event, and one of the sequence
+ASK, BOTH, FIRE, UPDATE = 0x190, 0x194, 0x198, 0x158  # two slots of an event, and one of the sequence
 FIND_FUNCTION_OR_NONE = 0x1109010
 IN, OUT = 0x20, 0x2C  # sizes of a link
 
@@ -98,7 +98,9 @@ def compare(path):
             if kind == 'fire':
                 event = ops[int(v[0])][0]
                 table = pc.read(event, '<I')
-                if pc.call(pc.read(table + ASK, '<I'), event, 0, owner, owner, int(v[1]), 0):
+                if number % 2:  # asked and fired in one call, 0x00e5e5d0
+                    ran = int(pc.call(pc.read(table + BOTH, '<I'), event, 0, owner, owner, int(v[1]), 0) != 0)
+                elif pc.call(pc.read(table + ASK, '<I'), event, 0, owner, owner, int(v[1]), 0):
                     ran = int(pc.call(pc.read(table + FIRE, '<I'), event, 0, owner, owner, int(v[1]), 0) != 0)
             else:
                 pc.call(pc.read(pc.read(sequence, '<I') + UPDATE, '<I'), sequence, int(v[0]))

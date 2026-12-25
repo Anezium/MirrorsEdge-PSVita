@@ -47,11 +47,13 @@
 #include "me_diffuse_material.h"
 #include "me_material_states.h"
 #include "me_lightmaps.h"
+#include "me_mesh_bodies.h"
 #include "me_mover_light.h"
 #include "me_scene_writer.h"
 #include "me_sky.h"
 #include "me_strip_door.h"
 #include "me_wire_mesh.h"
+#include "vita/draw_reach.h"
 #include "vita/me_scene_material.h"
 #include "vita/scene_batch.h"
 
@@ -365,6 +367,7 @@ struct Cook {
     std::map<Object*, bool> emitters;
     std::set<int> glowing_slots;
     std::map<Object*, graph::Program> programs;
+    inline static bool highlights = true;  // --no-highlights: the images without SpecularColor, for a comparison
     std::optional<SettableScalars> settable;
     float least_emission = 0;  // what the other looks of the surface need
     float surface_light = .5f;  // the light that the image is exact at
@@ -428,6 +431,9 @@ struct Cook {
     LevelDecals<Cook, Transform> decals{*this};  // me_decal_cook.h
     bool joining = false;  // the next draw becomes a part of the last one
     std::vector<std::string> draw_levels;  // the level of each draw
+    // How far each placed mesh is drawn: vita/draw_reach.h. Only of those that have a distance and stand still.
+    std::map<Object*, vita::DrawReach> reaches;
+    std::ofstream reach_rows;
 
     static bool is_backdrop_texture(const std::string& package, const std::string& mat_name) {
         if (mat_name.compare(0, 16, "M_Advertisement.") == 0 ||
@@ -465,6 +471,10 @@ struct Cook {
             file->exceptions(std::ios::failbit | std::ios::badbit);
         levels.open(dst / "source-map.csv");
         levels << "first_index,index_count,level\n";
+        reach_rows.exceptions(std::ios::failbit | std::ios::badbit);
+        reach_rows.open(dst / "reach.tsv");
+        reach_rows << std::setprecision(9) << "draw\tx\ty\tz\tdistance\n";
+        decals.drawn = [&](const std::vector<Object*>& surfaces) { reach(surfaces); };
         views.open(dst / (stem + ".vsc.views"));
         views << std::setprecision(9);
         provenance.exceptions(std::ios::failbit | std::ios::badbit);
@@ -866,6 +876,7 @@ struct Cook {
              info.blend == MaterialBlend::Additive)) {
             graph::Settings settings;
             settings.keep_dark = settable->count(obj) != 0;  // Kismet may light it
+            if (highlights) settings.load = [this](Object* tex) { return source(tex,64); };
             prog->second = graph::Compiler(obj,settings).compile(info.blend);
         }
         const auto& p = prog->second;
@@ -940,7 +951,9 @@ struct Cook {
                                          : lower_added(info,p,mesh,first,count,mat,rule);
             } else if (!special && info.blend != MaterialBlend::Modulate) {
                 const auto live = settable->find(obj);
-                states = material_states(obj,info.blend,p,live == settable->end() ? nullptr : &live->second,loi);
+                graph::Settings pictures;
+                if (highlights) pictures.load = [this](Object* tex) { return source(tex,64); };
+                states = material_states(obj,info.blend,p,live == settable->end() ? nullptr : &live->second,loi,8,pictures);
                 least_emission = 0;
                 if (!states.empty() && p.glow >= 0) {
                     if (lit && moving_light) surface_light = moving_light();
@@ -1100,8 +1113,55 @@ struct Cook {
         });
     }
 
-    void component(Object* obj) {
-        auto* asset = value<Object*>(obj, "StaticMesh", PropKind::Object);
+    // The last draw is made of these objects. It is always drawn when one of them is.
+    void reach(const std::vector<Object*>& objects) {
+        for (auto* obj : objects) if (!reaches.count(obj)) return;
+        for (auto it = objects.begin(); it != objects.end(); ++it) {
+            if (std::find(objects.begin(), it, *it) != it) continue;
+            const auto& r = reaches.at(*it);
+            reach_rows << scene.draws.size() - 1 << '\t' << r.centre[0] << '\t' << r.centre[1] << '\t' << r.centre[2]
+                       << '\t' << r.distance << '\n';
+        }
+    }
+
+    // Every mesh that an action can give to actors of its level, once: where the first of them stands, with its light.
+    // The live scene shows it for each actor that wears it (core/scene_binding.h).
+    void collect_bodies(Object* op) {
+        const auto targets = mesh_targets(op);
+        auto* body = targets.empty() ? nullptr : value<Object*>(op, "NewStaticMesh", PropKind::Object);
+        if (!body) return;
+        for (auto* actor : targets) {
+            auto* mesh = me_primary_mesh(actor);
+            SceneBinding ignored;
+            if (actor->package != op->package || !mesh || mesh->outer != actor || !capture_scene_binding(mesh, &ignored)) {
+                std::cout << "body left out: " << body->path() << " for " << actor->path() << '\n';
+                continue;
+            }
+            const auto materials = value<ScriptArray>(mesh, "Materials", PropKind::Array);
+            for (int i = 0; i < materials.num; ++i)
+                if (static_cast<Object**>(materials.data)[i])
+                    std::cout << "body with a material of its actor: " << actor->path() << '\n';
+            const auto pose = local_pose(mesh);
+            const auto [it, fresh] = bodies.try_emplace(std::pair<Object*, Object*>{actor->outer, body}, pose);
+            if (fresh) component(mesh, body);
+            else if (it->second != pose)
+                std::cout << "body at another place in its actor: " << actor->path() << '\n';
+        }
+    }
+
+    // What the matrix of the actor does not hold.
+    static std::array<float, 13> local_pose(Object* mesh) {
+        const auto t = value<Vec3>(mesh, "Translation", PropKind::Struct), s = value<Vec3>(mesh, "Scale3D", PropKind::Struct),
+                   v = value<Vec3>(mesh->outer, "PrePivot", PropKind::Struct),
+                   a = value<Vec3>(mesh->outer, "DrawScale3D", PropKind::Struct);
+        const auto r = value<Rot3>(mesh, "Rotation", PropKind::Struct);
+        return {t.x, t.y, t.z, s.x, s.y, s.z, v.x, v.y, v.z, value<float>(mesh, "Scale", PropKind::Float),
+                float(r.pitch), float(r.yaw) + float(r.roll) * 65536.f, a.x * a.y * a.z < 0 ? -1.f : 1.f};
+    }
+    std::map<std::pair<Object*, Object*>, std::array<float, 13>> bodies;  // level and mesh
+
+    void component(Object* obj, Object* body = nullptr) {
+        auto* asset = body ? body : value<Object*>(obj, "StaticMesh", PropKind::Object);
         if (!asset || !obj->outer || !obj->outer->cls) { ++absent; return; }
         const auto owner = obj->outer->cls->name;
         const auto array = value<ScriptArray>(obj, "Materials", PropKind::Array);
@@ -1111,10 +1171,14 @@ struct Cook {
             if (static_cast<Object**>(array.data)[i]) ++non_null_slots;
         SceneBinding binding;
         const bool bound = capture_scene_binding(obj, &binding);
+        if (body) {
+            binding.actor = SceneBinding::any_actor;
+            binding.component = body->path();
+        }
         // Keep other dynamic actors in the audit, with ordinary unbound draws.
         const bool mobile = bound || (campaign && apt::is_a(obj->outer, "DynamicSMActor"));
         if (gathering && mobile) return;
-        const bool hidden_game = flag(obj, "HiddenGame") || flag(obj->outer, "bHidden");
+        const bool hidden_game = body || flag(obj, "HiddenGame") || flag(obj->outer, "bHidden");
         if ((!mobile && hidden_game) || owner == names().make("CameraActor")) {
             ++hidden;
             return;
@@ -1125,7 +1189,7 @@ struct Cook {
             throw std::runtime_error(asset->path() + ": " + why);
         std::vector<MeLightMap> lods;
         auto* light_source = obj->export_index < 0 ? obj->archetype : obj;
-        if (!gathering && !read_me_lightmaps(lk, light_source, &lods, &why)) throw std::runtime_error(obj->path() + ": " + why);
+        if (!gathering && !body && !read_me_lightmaps(lk, light_source, &lods, &why)) throw std::runtime_error(obj->path() + ": " + why);
         const auto* light = lods.empty() ? nullptr : &lods[0];
         const auto channel = mesh.lightmap_channel;
         if (light && light->type == MeLightMap::Type::Atlas &&
@@ -1138,7 +1202,12 @@ struct Cook {
         }
         const auto first_draw = scene.draws.size(), first_vertex = scene.vertices.size();
         const Transform pose(obj);
-        if (!gathering && strip::physx_group(obj->outer) == strip::Group::Remove) {
+        const float distance = value<float>(obj, "CachedCullDistance", PropKind::Float);
+        if (!gathering && !mobile && distance > 0) {
+            const auto c = pose.point(mesh.bounds_origin);
+            reaches[obj] = {0, {c.x, c.y, c.z}, distance};
+        }
+        if (!gathering && !body && strip::physx_group(obj->outer) == strip::Group::Remove) {
             strip::Box box;
             for (const auto& v : mesh.vertices) box.add(pose.point(v.pos));
             replacements.emplace_back(box, obj->path());
@@ -1166,7 +1235,7 @@ struct Cook {
                 ++waiting;
                 continue;
             }
-            if (campaign && s.index_count && (mobile || apt::is_a(mat, "MaterialInstance")))
+            if (campaign && !body && s.index_count && (mobile || apt::is_a(mat, "MaterialInstance")))
                 list_mutable(obj, mat, s.source_index, hidden_game);
             RenderMesh local;
             const auto& src = dome_section_mesh(mat, mesh, local);
@@ -1191,6 +1260,7 @@ struct Cook {
             if (mobile && s.index_count) moving_draws.insert(scene.draws.size());
             emit(obj->package->name(), src.vertices, src.indices, s.first_index, s.index_count,
                  mat, &pose, used, channel, &src, loi_actor ? obj->outer : nullptr);
+            if (s.index_count) reach({obj});
             if (emitted_normals) movers.push_back(std::move(mover));
             emitted_normals = nullptr;
             moving_light = nullptr;
@@ -1214,7 +1284,7 @@ struct Cook {
                 if (glows(scene.draws[j])) scene.draws[j].lightmap_index = -1;
             ++atlas_lit;
         }
-        decals.follow(obj, first_draw, bound ? int32_t(scene.bindings.size()) - 1 : -1);
+        if (!body) decals.follow(obj, first_draw, bound ? int32_t(scene.bindings.size()) - 1 : -1);
         ++placed;
     }
 
@@ -1248,6 +1318,9 @@ struct Cook {
                          all[fence[0]].material, &panel.pose, panel.light ? &*panel.light : nullptr, panel.mesh->lightmap_channel, panel.mesh);
                     if (std::exchange(joining, false)) wire::join_last_draw(scene);
                 }
+                std::vector<Object*> joined;
+                for (const auto i : fence) joined.push_back(all[i].component);
+                reach(joined);
             }
             std::cout << "wire meshes: " << level << " panels=" << all.size() << " draws=" << fences.size() << '\n';
         }
@@ -1648,6 +1721,7 @@ struct Cook {
         if (kind == names().make("StaticMeshComponent") && me_placed_actor(obj->outer) &&
             !(obj->flags & RF_ArchetypeObject)) component(obj);
         if (auto* inherited = me_inherited_mesh(obj)) component(inherited);
+        if (!gathering) collect_bodies(obj);
         if (!chapter && me_placed_actor(obj) && apt::is_a(obj, "Light")) place_light(obj);
         if (me_placed_actor(obj) && apt::is_a(obj, "SkeletalMeshActor")) hanging(obj);
         if (kind == names().make("Model") && obj->outer && obj->outer->cls &&
@@ -1692,7 +1766,7 @@ struct Cook {
         if (draw_levels.size() != scene.draws.size()) throw std::runtime_error("a draw without its level");
         for (size_t i = 0; i < draw_levels.size(); ++i)
             levels << scene.draws[i].first_index << ',' << scene.draws[i].index_count << ',' << draw_levels[i] << '\n';
-        levels.close(); views.close(); provenance.close();
+        levels.close(); reach_rows.close(); views.close(); provenance.close();
         std::cout << "graph_bakes=" << baked << " emissive=" << glowing << " translucent_BC3=" << coverage
                   << " scalar_opacity=" << scalar_alpha << " looks=" << looks << " beams=" << beam_materials << " added_light=" << added_light << " diagnostics=" << diagnostics << '\n';
         if (campaign) {
@@ -2100,10 +2174,15 @@ void cook_scene(MeRuntime& rt, World& w, const fs::path& data, const fs::path& i
                 const fs::path& scene, const Levels& levels, int limit,
                 const std::string& checkpoint_name, const std::string& stem,
                 bool story = false, const fs::path& catalog = {},
-                const me::story_cook::ChapterLights* lights = nullptr) {
+                const me::story_cook::ChapterLights* lights = nullptr, bool backdrop = false, int light_side = 0) {
     auto& lk = rt.linker;
     auto* start = sp01::checkpoint(w, checkpoint_name);
-    if (story && checkpoint_name.empty()) {
+    if (backdrop) {
+        // The map behind a menu has no player and no checkpoint: its first camera is the view.
+        for (auto* actor : w.actors())
+            if (!start && actor && apt::is_a(actor, "CameraActor")) start = actor;
+        require(start, "a map behind a menu needs a camera");
+    } else if (story && checkpoint_name.empty()) {
         // A zone-only restore (Stormdrain #1157) has a StreamingLevels
         // array but no spawn. Verify the operation and use a nearby authored
         // checkpoint solely as the representative view for the LOD writer.
@@ -2133,6 +2212,7 @@ void cook_scene(MeRuntime& rt, World& w, const fs::path& data, const fs::path& i
     me::story_cook::Cook cook(lk, input / "light-planes", scene, data / "game/TdGame/CookedPC",
                           limit, start, stem, story, catalog);
     cook.chapter = lights;
+    cook.pages.limit(light_side);
     for (size_t n = 0; n < lk.packages().size(); ++n) {
         if (std::find(levels.begin(), levels.end(), lk.packages()[n]->name()) == levels.end()) continue;
         for (auto* obj : lk.package_exports(n))
@@ -2276,7 +2356,7 @@ int main(int argc, char** argv) try {
     if (argc < 3) {
         std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] "
                      "[--only boot,link,collision,scene[,audio]] [--chapters table] [--survey file] [--zone z0|pt2|all | "
-                     "--chapter id [--set E0,E2|checkpoint] [--shared-textures]]\n";
+                     "--chapter id [--set E0,E2|checkpoint] [--shared-textures] | --backdrop map [--light 512]] [--no-highlights]\n";
         return 2;
     }
     std::cout << std::unitbuf;
@@ -2284,11 +2364,13 @@ int main(int argc, char** argv) try {
     const auto plain = (stage / "plain").string();
     int limit = 128;
     std::string zone, chapter, sets;
-    bool shared = false;
+    bool shared = false, backdrop = false;
+    int light_side = 0;
     std::set<std::string> tasks;
     for (int i = 3; i < argc; ++i) {
         const std::string key = argv[i];
         if (key == "--shared-textures") { shared = true; continue; }
+        if (key == "--no-highlights") { me::story_cook::Cook::highlights = false; continue; }
         require(++i < argc && *argv[i], "missing value: " + key);
         const std::string value = argv[i];
         if (key == "--max-diffuse" && (value == "128" || value == "256" || value == "512")) limit = std::stoi(value);
@@ -2310,6 +2392,14 @@ int main(int argc, char** argv) try {
             require(bool(me::story_cook::survey), "cannot write " + value);
         }
         else if (key == "--set") sets = value;
+        else if (key == "--backdrop") {
+            // One map, one zone, no checkpoint in the map: the city behind the menus.
+            std::istringstream table("chapter\t" + value + "\t" + value + "\t" + value + "\t1\ncheckpoint\tbackdrop\t0\t0\ndefault\tbackdrop\n");
+            campaign::add_chapters(table);
+            chapter = value;
+            backdrop = true;
+        }
+        else if (key == "--light" && (value == "256" || value == "512" || value == "1024")) light_side = std::stoi(value);
         else if (key == "--zone" && (value == "z0" || value == "pt2" || value == "all")) zone = value;
         else throw std::runtime_error("invalid option: " + key + " " + value);
     }
@@ -2358,7 +2448,7 @@ int main(int argc, char** argv) try {
             if (run("scene")) survey.run(levels.front(), "scene", set.checkpoint, [&] {
                 cook_scene(rt, world, data, input, dir / "scene", levels, limit, set.checkpoint,
                            spec->persistent, true, shared ? root / "textures" : fs::path{},
-                           lights.maps.empty() ? nullptr : &lights);
+                           lights.maps.empty() ? nullptr : &lights, backdrop, light_side);
                 lod(fs::absolute(argv[0]).parent_path(), dir / "scene", spec->persistent);
             });
         }

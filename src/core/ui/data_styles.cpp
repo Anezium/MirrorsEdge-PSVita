@@ -111,7 +111,8 @@ const Object* template_of(const Object* state) {
     return state;
 }
 
-Object* data_for(Runtime& rt, const Object* style, const Object* state) {  // 00c4fe80
+// 00c4fe80
+Object* data_for(Runtime& rt, const Object* style, const Object* state) {
     const auto* first = template_of(state);
     for (; style; style = parent_style(style)) {
         const auto& table = states_of(rt, style);
@@ -126,7 +127,8 @@ Object* data_for(Runtime& rt, const Object* style, const Object* state) {  // 00
     return nullptr;
 }
 
-Object* data_for_class(Runtime& rt, const Object* style, const Class* type) {  // 00c4ffe0
+// 00c4ffe0
+Object* data_for_class(Runtime& rt, const Object* style, const Class* type) {
     for (; style; style = apt::is_a(style->archetype, "UIStyle") ? style->archetype : nullptr)
         for (const auto& [state, data] : states_of(rt, style))
             if (state && state->cls == type && data) return data;
@@ -134,7 +136,8 @@ Object* data_for_class(Runtime& rt, const Object* style, const Class* type) {  /
 }
 
 // One half of a UIStyle_Combo: data of its own, else the data of another style for a state.
-Object* part(Runtime& rt, const Object* combo, const char* name) {  // 00c50620
+// 00c50620
+Object* part(Runtime& rt, const Object* combo, const char* name) {
     const auto from = apt::property(combo, name);
     const auto* owner = from.field("OwnerStyle").object();
     if (!owner && apt::is_a(combo->outer, "UIStyle")) owner = combo->outer;  // 00c504a0
@@ -203,6 +206,7 @@ void image_part(const Object* image, StyleValue& out) {
 // 00c50840, always from the start: a part that the style has not is black and without a picture or a font.
 StyleValue combined(Runtime& rt, const Object* data) {
     StyleValue out;
+    out.data = data;
     const bool combo = apt::is_a(data, "UIStyle_Combo");
     const auto* text = combo ? part(rt, data, "TextStyle") : data;
     const auto* image = combo ? part(rt, data, "ImageStyle") : data;
