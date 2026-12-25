@@ -15,6 +15,7 @@
 #include "core/particle_source.h"
 #include "core/scene_binding.h"
 #include "core/streaming.h"
+#include "loose_new_way.h"
 #include "me_one_map.h"
 #include "test.h"
 #include "vita/me_sp01_vita.h"
@@ -34,16 +35,9 @@ std::string folder_of(const std::string& level) {
     return {};
 }
 
-// Every loose prop with its body, whatever the program starts with.
-struct NewWay {
-    bool before = loose_old;
-    NewWay() { loose_old = false; }
-    ~NewWay() { loose_old = before; }
-};
-
 // A level alone, with a wide floor where the test wants one.
 struct Loose {
-    NewWay way;
+    LooseNewWay way;
     MeNativeState state;
     Map map;
     World& w = *map.world;
@@ -630,7 +624,7 @@ TEST(me_loose_prop_what_a_factory_makes_is_drawn) {
         amrtest::skip("needs ME_CAMPAIGN_DATA_ROOT, ME_STORY_STAGE with the characters of SP02 and ME_STORY_TABLE");
         return;
     }
-    const NewWay way;
+    const LooseNewWay way;
     std::ifstream input(table);
     campaign::add_chapters(input);
     Sp01VitaSession session;

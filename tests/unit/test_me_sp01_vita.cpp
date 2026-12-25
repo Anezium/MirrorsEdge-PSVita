@@ -64,6 +64,7 @@
 #include "temp_dir.h"
 #include "test.h"
 #include "arrival_trace.h"
+#include "loose_new_way.h"
 #include "host/me_aircraft.h"
 #include "vita/me_sp01_vita.h"
 #include "vita/camera.h"
@@ -13599,6 +13600,7 @@ TEST(me_flight_the_loose_door_of_the_office_stops_a_walk) {
 TEST(me_flight_the_loose_door_of_the_office_leaves_no_wall_behind) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    const LooseNewWay way;
     Sp01VitaSession session;
     flight_at(session, data, stage, "Office");
     FlightLift game{session};
