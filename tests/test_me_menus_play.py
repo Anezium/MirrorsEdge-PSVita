@@ -161,7 +161,7 @@ class Menus(unittest.TestCase):
         # The first visits fill tables that stay. Then each page leaves the two objects its scripts make outside of it.
         # MEASURED: 38 visits leave 143 KB with the scenes kept in memory and 146 KB with the shelf, in the same number of
         # pieces. The counter of the C library adds the small pieces that it keeps for itself: 4.2 and 4.7 KB for a visit.
-        self.assertLess((held[-1] - held[5]) / 44, 5000, held)
+        self.assertLess((held[-1] - held[5]) / 44, 5000 if "ME_MENU_SHELF" in os.environ else 4500, held)
 
     def test_without_room_the_plain_pause_is_asked_for(self):
         rows = self.rows("no room")
