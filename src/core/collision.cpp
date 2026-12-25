@@ -114,6 +114,8 @@ struct CollisionAssetCache {
     std::unordered_map<size_t, TerrainAlphaMaps> terrain;
     std::unordered_map<size_t, MeshData> meshes;
     std::unordered_map<size_t, int32_t> first_materials;
+    struct Slot { int32_t number, reference; };
+    std::unordered_map<size_t, std::vector<Slot>> slots;
 
     static CollisionAssetCache* get(const Package& package) {
         return package.collision_assets_.get();
@@ -4855,6 +4857,73 @@ static const MeshData* prepare_collision_mesh(Linker& linker, Object* mesh) {
     if (!decoded.ok && package.released())
         package.report_native_export_error(index, "static mesh collision decode failed after package release");
     return &decoded;
+}
+
+// A v536 mesh starts with NetIndex and tags. Read only the tag list and slot table, even after
+// release_bytes(). A fresh handle must still name the same file. Leave one-shot animation data intact.
+static void keep_mesh_materials(Object* mesh, std::vector<CollisionAssetCache::Slot>& slots) {
+    auto& pkg = *mesh->package;
+    const auto& ex = pkg.exports()[size_t(mesh->export_index)];
+    if (ex.serial_size <= 0 || ex.serial_offset < 0 || pkg.summary().has_state_frame(mesh->flags)) return;
+    const auto size = size_t(ex.serial_size);
+    std::unique_ptr<PackageFile> file;
+    if (pkg.released()) {
+        if (pkg.source_version() == FileVersion{}) return;
+        file = PackageFile::open(pkg.source_path(), nullptr);
+        if (!file || file->version() != pkg.source_version() || file->size() != pkg.file_size()) return;
+    }
+    size_t pos = 0;
+    const auto read = [&](void* dst, size_t n) {
+        const auto offset = uint64_t(ex.serial_offset) + pos;
+        if (!in_range(pos, n, size) || !(file ? file->read(offset, dst, n) : pkg.read_range(offset, dst, n))) return false;
+        pos += n;
+        return true;
+    };
+    BodyTags tags;
+    for (size_t n = std::min<size_t>(size, 512); ; n = std::min(size, n*2)) {
+        tags.owned.resize(n);
+        pos = 0;
+        if (!read(tags.owned.data(), n)) return;
+        if (parse_tags_at(pkg, tags.owned.data(), n, 4, &tags.tags, &tags.end)) break;
+        if (n == size) return;
+    }
+    const bool skel = class_named(mesh, "SkeletalMesh");
+    pos = tags.end + 32;  // bounds and BodySetup, or UV count and bounds
+    if (!skel) {
+        for (uint32_t stride : {32u, 8u}) {
+            uint32_t bulk[2];
+            if (!read(bulk, 8) || bulk[0] != stride || bulk[1] > (size_t(ex.serial_size)-pos)/stride) return;
+            pos += bulk[1]*stride;
+        }
+        uint32_t header[6];  // InternalVersion, LOD count and empty raw triangles, as in me_lod
+        if (!read(header, sizeof header) || header[0] != 16 || !header[1] || header[1] > 4 ||
+            header[2] || header[3] || header[4] || header[5] != uint64_t(ex.serial_offset) + pos) return;
+    }
+    uint32_t count;
+    if (!read(&count, 4) || !count || count > 4096) return;
+    std::vector<CollisionAssetCache::Slot> rows(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        int32_t row[10];
+        if (!read(row, skel ? 4 : sizeof row)) return;
+        rows[i] = {skel ? int32_t(i) : row[8], row[0]};
+        if (!skel) {
+            if (uint32_t(row[9]) > (size_t(ex.serial_size)-pos)/8) return;
+            pos += size_t(row[9])*8;
+        }
+    }
+    slots = std::move(rows);
+}
+
+Object* me_mesh_material(Linker& lk, Object* mesh, int32_t slot) {
+    if (!mesh || !mesh->package || !mesh->package->summary().is_me() || slot < 0 ||
+        size_t(mesh->export_index) >= mesh->package->exports().size() ||
+        !(class_named(mesh, "StaticMesh") || class_named(mesh, "SkeletalMesh"))) return nullptr;
+    auto [it, first] = CollisionAssetCache::prepare(*mesh->package).slots.try_emplace(size_t(mesh->export_index));
+    if (first) keep_mesh_materials(mesh, it->second);
+    const auto& slots = it->second;
+    if (size_t(slot) < slots.size()) slot = slots[size_t(slot)].number;
+    for (const auto& s : slots) if (s.number == slot) return lk.resolve(mesh->package, s.reference);
+    return nullptr;
 }
 
 Object* static_mesh_first_material(Linker& linker, Object* mesh) {
