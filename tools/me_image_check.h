@@ -198,9 +198,11 @@ inline Frame shade(const vita::SceneData& scene, const TextureSource& texture, c
                                                                 mix(&vita::SceneVertex::v2) * l.uv_scale[1] + l.uv_bias[1], s);
                                 std::copy_n(s, 3, light);
                             }
+                            // The vertex-lit shader multiplies encoded colours, by the gain too.
+                            const float gain = m.flags & vita::kMaterialVertexLight ? std::pow(m.diffuse_gain(), 2.2f) : m.diffuse_gain();
                             for (int k = 0; k < 3; ++k)
                                 layer.rgb[k] = m.has_added_light() ? base[k] * m.loi_color[k] :
-                                               base[k] * m.base_color(k, textured) * m.diffuse_gain() * light[k];
+                                               base[k] * m.base_color(k, textured) * gain * light[k];
                             if (m.flags & vita::kMaterialAdditive) layer.blend = '+';
                             else if (vita::multiplies_frame(m, d)) {
                                 // The picture holds the root of the factor, and for a decal that brightens a part of it in the alpha.

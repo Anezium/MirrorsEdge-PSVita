@@ -88,6 +88,34 @@ TEST(me_material_graph_highlight_of_the_light_map_is_in_the_image) {
     CHECK(highlight(4) < .6f);
 }
 
+// An image holds at most one. A colour over it keeps its light: the image is darker and the gain of the surface takes
+// the rest back, in the hundredths of the scene file.
+TEST(me_material_graph_image_over_one_keeps_its_light_in_the_gain) {
+    CHECK_EQ(headroom_gain({.2f,1.f,.7f},Headroom::Linear),1.f);
+    CHECK_EQ(headroom_gain({.2f,1.5f,.7f},Headroom::Linear),1.5f);
+    CHECK_EQ(headroom_gain({.2f,1.5f,.7f},Headroom::None),1.f);
+    CHECK_NEAR(headroom_gain({1.204f},Headroom::Linear),1.21f,1e-6f);   // rounded up, so that the brightest texel fits
+    CHECK_NEAR(headroom_gain({9.f},Headroom::Linear),2.55f,1e-6f);
+    const float vertex = headroom_gain({2.f},Headroom::Encoded);        // the vertex-lit shader multiplies encoded colours
+    CHECK(headroom_scale(vertex,Headroom::Encoded) >= 2.f && headroom_scale(vertex-.01f,Headroom::Encoded) < 2.f);
+    for (const float x : {.004f,.02f,.1f,.6f,1.f}) {
+        CHECK_NEAR(under_gain(x,1.5f,Headroom::Linear)*1.5f,x,1e-6f);
+        const float code = vita::xbox_linear_to_gamma_fast(under_gain(x,vertex,Headroom::Encoded));
+        CHECK_NEAR(code*vertex,vita::xbox_linear_to_gamma_fast(x),.002f);  // the dark tones too
+    }
+    Expression bright("MaterialExpressionConstant"), base("Material");
+    bright.field("R",PropKind::Float,1.5f);
+    base.pin("DiffuseColor",&bright);
+    const auto p = Compiler(&base).compile(MaterialBlend::Opaque);
+    const auto none = [](Object*) { return TextureData{}; };
+    for (const auto headroom : {Headroom::None,Headroom::Linear}) {
+        const auto out = bake(p,none,4,nullptr,0,0,scalar(1),true,true,0,.5f,nullptr,headroom);
+        CHECK(out.valid && !out.image.mips.empty());
+        CHECK_EQ(out.gain,headroom == Headroom::Linear ? 1.5f : 1.f);
+    }
+    CHECK_EQ(bake(p,none,4,nullptr,0,0,scalar(1.5f),false,true,0,.5f,nullptr,Headroom::Linear).gain,1.f);  // the tint has it already
+}
+
 // A screen shows its pictures in turn, by the sign of a wave of the time. The cook takes the one of the time 0.
 TEST(me_material_graph_screen_is_baked_at_the_time_zero) {
     Expression time("MaterialExpressionTime"), speed("MaterialExpressionScalarParameter"), clock("MaterialExpressionMultiply");
