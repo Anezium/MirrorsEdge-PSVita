@@ -123,20 +123,28 @@ void Renderer::release_light_pass() {
 void Renderer::prepare_light(const Camera& camera, bool new_colours) {
     if (!light_.target) return;
     light_.stale = light_.stale || new_colours;
+    cheap_.stale = cheap_.stale || new_colours;
     const bool was_seen = light_.seen;
     const auto& haze = post_lut_.camera.settings().haze;
     light_.haze = sun_haze ? SunHazeTerms(haze, camera, float(width_) / height_, exposure_) : SunHazeTerms();
     light_.glare = GlareTerms(exposure_, camera.znear, camera.zfar, scene_width_, scene_height_);
     light_.seen = bloom || light_.haze.seen;
-    if (!light_.seen || !light_.stale) return;
+    if (!light_.seen) return;
+    // The cheap last pass has a table of its own. A fade, a death and a hit keep their programs.
+    const bool other = (fade_.fs && screen_fade_.amount > 0.f) || death_.shows(screen_fade_) || (speed_.shows() && !cheap_grade_.ready) ||
+                       (hit_.target && hit_.now.shown());
+    const bool direct = cheap_.direct = cheap_.ready && !other && (bloom || SunHazeMesh(light_.haze).fits);
+    if (!(direct ? cheap_.stale : light_.stale)) return;
     // The frame before may still read the table.
     if (was_seen) sceGxmFinish(context_);
-    light_.table->build(post_lut_, light_.table_pixels);
-    light_.stale = false;
+    if (direct) light_.table->build_direct(post_lut_, cheap_.table_pixels);
+    else light_.table->build(post_lut_, light_.table_pixels);
+    (direct ? cheap_.stale : light_.stale) = false;
 }
 
 // The haze first, as on the PC: what it lifts above white glows too. The scenes of one context run in order.
 void Renderer::draw_light_picture() {
+    if (cheap_.ready) return draw_cheap_light();
     if (light_.haze.seen) draw_light_step(LightPass::kHaze);
     if (!bloom) return;
     for (auto step : {LightPass::kGather, LightPass::kAcross, LightPass::kDown}) draw_light_step(step);
@@ -181,6 +189,14 @@ void Renderer::draw_light_step(LightPass::Which which) {
 
 void Renderer::bind_light_grade(bool fades) {
     const bool dies = !fades && death_.shows(screen_fade_);
+    if (cheap_.direct) {
+        const auto& cheap = cheap_.programs[CheapLight::kGrade];
+        sceGxmSetFragmentProgram(context_, cheap.fs);
+        sceGxmSetFragmentTexture(context_, cheap.unit[0], &scene_texture_);
+        sceGxmSetFragmentTexture(context_, cheap.unit[1], &cheap_.table_texture);
+        sceGxmSetFragmentTexture(context_, cheap.unit[2], light_texture());
+        return;
+    }
     const auto& p = light_.programs[fades ? LightPass::kGradeFade : dies ? LightPass::kGradeDeath : LightPass::kGrade];
     sceGxmSetFragmentProgram(context_, p.fs);
     void* uniforms = nullptr;
@@ -199,7 +215,7 @@ void Renderer::bind_light_grade(bool fades) {
     }
     sceGxmSetFragmentTexture(context_, p.unit[LightPass::kScene], &scene_texture_);
     sceGxmSetFragmentTexture(context_, p.unit[LightPass::kTable], &light_.table_texture);
-    sceGxmSetFragmentTexture(context_, p.unit[LightPass::kLight], &light_.picture[0]);
+    sceGxmSetFragmentTexture(context_, p.unit[LightPass::kLight], light_texture());
 }
 
 bool Renderer::create_speed_blur(LogFn log) {
@@ -227,6 +243,7 @@ bool Renderer::create_speed_blur(LogFn log) {
         speed_.scene = sceGxmProgramParameterGetResourceIndex(scene);
         speed_.table = sceGxmProgramParameterGetResourceIndex(table);
         const SpeedMesh mesh;
+        std::copy_n(mesh.longest, SpeedMesh::rings, speed_.longest);
         const size_t vertices = mesh.points.size() * sizeof(ScreenVertex);
         if (!alloc_block(&speed_.mesh, vertices + sizeof mesh.indices, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                          SCE_GXM_MEMORY_ATTRIB_READ, "me_speed_blur", log)) return false;
@@ -268,6 +285,10 @@ void Renderer::draw_speed_grade() {
     }
     constexpr unsigned middle = 3 * SpeedMesh::steps, ring = 6 * SpeedMesh::steps * SpeedMesh::rings;
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, speed_.indices, middle);
+    if (cheap_grade_.ready && (!light_.seen || cheap_.direct)) {
+        ++draw_calls_;
+        return draw_cheap_rings();
+    }
     const auto& lit = light_.programs[LightPass::kGradeSpeed];
     sceGxmSetFragmentProgram(context_, light_.seen ? lit.fs : speed_.fs);
     sceGxmSetVertexProgram(context_, speed_.vs);
@@ -277,7 +298,7 @@ void Renderer::draw_speed_grade() {
     if (light_.seen) {
         sceGxmSetFragmentTexture(context_, lit.unit[LightPass::kScene], &scene_texture_);
         sceGxmSetFragmentTexture(context_, lit.unit[LightPass::kTable], &light_.table_texture);
-        sceGxmSetFragmentTexture(context_, lit.unit[LightPass::kLight], &light_.picture[0]);
+        sceGxmSetFragmentTexture(context_, lit.unit[LightPass::kLight], light_texture());
     } else {
         sceGxmSetFragmentTexture(context_, speed_.table, &post_lut_texture_);
         sceGxmSetFragmentTexture(context_, speed_.scene, &scene_texture_);

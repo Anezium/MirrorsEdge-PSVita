@@ -184,6 +184,7 @@ void Renderer::prepare_hit(const Camera& camera) {
 }
 
 void Renderer::draw_hit_lens() {
+    if (hit_is_cheap()) return draw_cheap_lens();
     if (hit_.now.lens()) {
         draw_hit_step(HitPass::kGather);
         draw_hit_step(HitPass::kAcross);
@@ -217,13 +218,23 @@ void Renderer::draw_hit_step(HitPass::Which which) {
                                  hit_.now.lens() ? &hit_.picture[1] : &hit_.black);
         if (!across) {
             sceGxmSetFragmentTexture(context_, p.unit[HitPass::kSharp], &scene_texture_);
-            sceGxmSetFragmentTexture(context_, p.unit[HitPass::kLight], light_.seen ? &light_.picture[0] : &hit_.black);
+            sceGxmSetFragmentTexture(context_, p.unit[HitPass::kLight], light_.seen ? light_texture() : &hit_.black);
         }
     }
     sceGxmSetVertexStream(context_, 0, upscale_vertices_);
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, ui_indices_, 6);
     ++draw_calls_;
     sceGxmEndScene(context_, nullptr, nullptr);
+}
+
+void Renderer::set_taser_vertices() {
+    const TaserTerms terms(hit_.now, hit_.taser);
+    void* moves = nullptr;
+    sceGxmSetVertexProgram(context_, hit_.taser_vs);
+    sceGxmReserveVertexDefaultUniformBuffer(context_, &moves);
+    sceGxmSetUniformDataF(moves, hit_.tile, 0, 4, TaserTerms::tile);
+    sceGxmSetUniformDataF(moves, hit_.pan, 0, 4, terms.pan);
+    sceGxmSetUniformDataF(moves, hit_.taser_mix, 0, 4, terms.mix);
 }
 
 // After draw_upscale_quad has set the states.
@@ -235,7 +246,7 @@ void Renderer::draw_hit_grade(bool fades) {
     const bool tased = !fades && !dies && hit_.now.taser > 0;
     HitGrid::fill(hit_.now, vertices, tased ? &hit_.taser : nullptr);
     const auto& p = hit_.programs[fades ? HitPass::kGradeFade : dies ? HitPass::kGradeDeath : tased ? HitPass::kGradeTaser : HitPass::kGrade];
-    sceGxmSetVertexProgram(context_, tased ? hit_.taser_vs : hit_.vs);
+    if (!tased) sceGxmSetVertexProgram(context_, hit_.vs);
     sceGxmSetFragmentProgram(context_, p.fs);
     void* uniforms = nullptr;
     sceGxmReserveFragmentDefaultUniformBuffer(context_, &uniforms);
@@ -243,12 +254,7 @@ void Renderer::draw_hit_grade(bool fades) {
     sceGxmSetUniformDataF(uniforms, p.constant[HitPass::kMix], 0, 2, mix.mix);
     sceGxmSetUniformDataF(uniforms, p.constant[HitPass::kGrey], 0, 3, mix.grey);
     if (tased) {
-        const TaserTerms terms(hit_.now, hit_.taser);
-        void* moves = nullptr;
-        sceGxmReserveVertexDefaultUniformBuffer(context_, &moves);
-        sceGxmSetUniformDataF(moves, hit_.tile, 0, 4, TaserTerms::tile);
-        sceGxmSetUniformDataF(moves, hit_.pan, 0, 4, terms.pan);
-        sceGxmSetUniformDataF(moves, hit_.taser_mix, 0, 4, terms.mix);
+        set_taser_vertices();
         sceGxmSetFragmentTexture(context_, p.unit[HitPass::kClouds], &hit_.clouds);
     } else if (fades) {
         const auto& c = screen_fade_.color;
