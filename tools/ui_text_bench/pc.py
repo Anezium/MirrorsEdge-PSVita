@@ -9,7 +9,7 @@ import unicorn
 from unicorn import x86_const as ux
 
 EXE = pathlib.Path('E:/PSVita/Mirrors-Edge/MirrorsEdge-Data/game/Binaries/MirrorsEdge.exe')
-STACK, HEAP, HEAP_SIZE, THUNKS, STOP = 0x20000000, 0x30000000, 0x4000000, 0x0E000000, 0x0F000000
+STACK, HEAP, HEAP_SIZE, THUNKS, STOP = 0x20000000, 0x30000000, 0x8000000, 0x0E000000, 0x0F000000
 MALLOC = 0x2018708       # the pointer to the allocator of the engine
 # Vtables, constructors.
 FONT, MULTI_FONT, STRING, TEXT_NODE, WRAPPED_NODE = 0x1BB6770, 0x1BBC900, 0x1AA6AE8, 0x1C4E91C, 0x1C4EBDC
