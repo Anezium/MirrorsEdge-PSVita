@@ -29,6 +29,10 @@ struct View {
     float foe_x = 0, foe_y = 0, foe_z = 0;
     bool held = false;  // the game has taken the controls to show something: the clock of a step stands still
     float swing = 0;    // on a bar (move 60): the angle, positive in front of it
+    const void* mover = nullptr;  // the mover under the player, with its pivot and yaw
+    float base_x = 0, base_y = 0, base_z = 0;
+    int base_yaw = 0;
+    bool completed = false;  // the scripts of the chapter have reached its end
 };
 struct Step {
     std::string op, name;
@@ -38,6 +42,7 @@ struct Step {
     bool resumed = false;  // check: the game does not award it after a resume at the check before
     Key keys[2] = {Key::None, Key::None};  // press, ahead, hold, go
     int state = 0;                         // go: the MovementState that ends it
+    int steps = 0;                         // near: how many steps are only for a player who is there
     bool straight = false;  // jump, climb, hold, go: on the ground the stick is straight ahead, the view alone steers
 };
 
@@ -102,7 +107,7 @@ inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
             continue;
         }
         bool valid = true;
-        if (s.op == "wait" || s.op == "use" || s.op == "attack") row >> s.seconds;
+        if (s.op == "wait" || s.op == "use" || s.op == "attack" || s.op == "crouch") row >> s.seconds;
         else if (s.op == "check") {
             row >> s.name >> s.seconds;
             std::string word;
@@ -120,7 +125,20 @@ inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
         else if (s.op == "event") {
             row >> s.name >> s.seconds;
             valid = s.name == "ground" || s.name == "hang" || s.name == "interact" || s.name == "film" ||
-                    s.name == "complete";
+                    s.name == "complete" || s.name == "completed";
+        }
+        else if (s.op == "descend" || s.op == "ascend") {
+            row >> s.z >> s.seconds;
+            valid = std::isfinite(s.z);
+        }
+        else if (s.op == "ride") {
+            row >> s.radius >> s.z >> s.seconds;
+            valid = (s.radius == 0 || s.radius > 45) && s.radius < 5000 && s.z > 0 && s.z < 5000;
+        }
+        else if (s.op == "near") {  // the next steps are for a player who is there, others go past them
+            row >> s.x >> s.y >> s.z >> s.radius >> s.steps;
+            s.seconds = 1;
+            valid = s.radius > 0 && s.radius < 5000 && s.steps > 0 && std::isfinite(s.x+s.y+s.z);
         }
         else if (s.op == "skip") s.seconds = 2;  // for the film to end
         else if (s.op == "press" || s.op == "ahead") {
@@ -171,8 +189,11 @@ inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
         steps.push_back(s);
     }
     if (steps.empty() || steps.front().op != "check" || file.bad() ||
-        (steps.back().op != "check" && steps.back().name != "complete"))
+        (steps.back().op != "check" && steps.back().name != "complete" && steps.back().name != "completed"))
         throw std::runtime_error("route must begin at a checkpoint and end at one or with the chapter");
+    for (size_t i = 0; i < steps.size(); ++i) for (int k = 1; k <= steps[i].steps; ++k)
+        if (i+k+1 >= steps.size() || steps[i+k].op == "check" || steps[i+k].op == "near")
+            throw std::runtime_error("near passes a checkpoint, line " + std::to_string(steps[i].line));
     if (window && window->frames && std::none_of(steps.begin(), steps.end(), [&](const Step& s) {
             return s.op == "check" && s.name == window->start;
         })) throw std::runtime_error("unknown route checkpoint");
@@ -186,6 +207,11 @@ class Player {
     float best = 1e30f, swung = 0, last_z = 0;
     bool dying = false;
     std::string absent;
+    float ride_x = 0, ride_y = 0, ride_z = 0;
+    const void* ride_on = nullptr;
+    int ride_off = 0;       // ticks on another mover
+    float ride_base[3]{};   // last pivot and yaw of the mover
+    bool resumed = true;    // no checkpoint awarded since the start of the run or the last death
     std::vector<bool> died;
     void seek(size_t at) {
         cursor = at;
@@ -262,6 +288,41 @@ class Player {
         if (near) p.lx = p.ly = 128;  // turn in place
         return true;
     }
+    // Run from one side of the pivot of a mover to the other, to be a hard target,
+    // until the mover has dropped by z or the time is over. The two ends turn with it. The view stays
+    // on the point of the next step, to leave without a turn. Radius 0 stands still.
+    bool ride(const Step& s, const View& v, Pad& p) {
+        if (!v.mover) return true;
+        // A strut can carry her for a tick. She changes mover once she stays on the other one.
+        ride_off = v.mover == ride_on ? 0 : ride_off+1;
+        const bool fresh = !phase || ride_off > hz/3;
+        if (fresh || !ride_off) {
+            ride_base[0] = v.base_x;
+            ride_base[1] = v.base_y;
+            ride_base[2] = v.base_yaw * kRadians;
+        }
+        const float c = std::cos(ride_base[2]), n = std::sin(ride_base[2]);
+        if (fresh) {
+            ride_on = v.mover;
+            ride_off = 0;
+            const float dx = v.x-v.base_x, dy = v.y-v.base_y;
+            const float size = s.radius / std::max(1.f, std::sqrt(dx*dx+dy*dy));
+            ride_x = (dx*c+dy*n)*size;
+            ride_y = (dy*c-dx*n)*size;
+            ride_z = v.base_z;
+            phase = -1;
+        }
+        if (!ride_off && v.base_z < ride_z-s.z) return false;
+        for (int i = 0; i < 2 && s.radius > 0; ++i, phase = -phase) {
+            const float dx = ride_base[0] + float(phase)*(ride_x*c-ride_y*n) - v.x;
+            const float dy = ride_base[1] + float(phase)*(ride_x*n+ride_y*c) - v.y;
+            p = toward(dx,dy,v.yaw);
+            if (dx*dx+dy*dy > 45*45) break;
+        }
+        if (cursor+1 < path.size() && path[cursor+1].op != "check")
+            p.rx = toward(path[cursor+1].x-v.x,path[cursor+1].y-v.y,v.yaw).rx;
+        return true;
+    }
 public:
     int deaths = 0, planned = 0, max_stale = 0;
     std::string failure;
@@ -308,6 +369,7 @@ public:
             for (size_t i=restart; i<path.size(); ++i)
                 if (path[i].op == "check" && path[i].name == v.checkpoint) { restart = i; break; }
             seek(resume_at(restart));
+            resumed = true;
         }
         if (v.held && path[cursor].op != "until" && path[cursor].op != "check" && path[cursor].op != "event") {
             if (++held > 90*hz) fail("the controls do not come back");
@@ -321,7 +383,7 @@ public:
                 if (ready(s.name)) { seek(cursor+1); continue; }
             } else if (s.op == "event") {
                 const int state = s.name == "ground" ? 1 : s.name == "hang" ? 3 : 39;
-                if (s.name == "film" ? v.film : s.name == "complete" ? v.complete : v.move == state) { seek(cursor+1); continue; }
+                if (s.name == "film" ? v.film : s.name == "complete" ? v.complete : s.name == "completed" ? v.completed : v.move == state) { seek(cursor+1); continue; }
             } else if (s.op == "face") {
                 // Turn in place before Use, even when the approach was a strafe.
                 const float turn = turn_to(s.x-v.x,s.y-v.y,v.yaw);
@@ -332,14 +394,26 @@ public:
                     p.rx = axis(turn * 5.f);
                     return p;
                 }
+            } else if (s.op == "descend" || s.op == "ascend") {
+                // Wait for the mount to finish. Steering towards a world
+                // point would rotate the camera and send the stick forward.
+                const bool up = s.op == "ascend";
+                // The way up may leave the ladder by itself before this tick.
+                if (up ? v.z >= s.z : v.move == 21 && v.z <= s.z) { seek(cursor+1); continue; }
+                if (!expired) {
+                    ++age;
+                    Pad p;
+                    if (v.move == 21) p.ly = up ? 0 : 255;
+                    return p;
+                }
             } else if (s.op == "check") {
                 if (v.checkpoint == s.name) {
-                    if (cursor > restart) retries = 0;
+                    if (cursor > restart) { retries = 0; resumed = false; }
                     restart = cursor;
                     seek(cursor+1);
                     continue;
                 }
-                if (expired && s.name == absent) { seek(cursor+1); continue; }
+                if (expired && (s.name == absent || (s.resumed && resumed))) { seek(cursor+1); continue; }
             } else if (s.op == "skip" || s.op == "look") {
                 Pad p;
                 if (s.op == "skip" ? skip(v,p) : look(s,v,p)) return failure.empty() ? p : Pad{};
@@ -363,12 +437,22 @@ public:
                 if (s.op == "ahead") p.ly = 0;  // where she looks, for a move that turns the view itself
                 hold(p,s);
                 return p;
-            } else if (s.op == "wait" || s.op == "use" || s.op == "attack") {
+            } else if (s.op == "near") {
+                const float dx = s.x-v.x, dy = s.y-v.y, dz = s.z-v.z;
+                seek(cursor+1 + (dx*dx+dy*dy+dz*dz > s.radius*s.radius ? s.steps : 0));
+                continue;
+            } else if (s.op == "ride") {
+                Pad p;
+                if (expired || !ride(s,v,p)) { seek(cursor+1); continue; }
+                ++age;
+                return p;
+            } else if (s.op == "wait" || s.op == "use" || s.op == "attack" || s.op == "crouch") {
                 if (expired) { seek(cursor+1); continue; }
                 ++age;
                 Pad p;
                 if (s.op == "use") p.key = Key::Use;
                 if (s.op == "attack") p.key = Key::Attack;
+                if (s.op == "crouch") p.key = Key::Slide;
                 return p;
             } else {
                 const float dx = s.x-v.x, dy = s.y-v.y, dz = s.z-v.z;
@@ -407,6 +491,8 @@ public:
                     if (s.op == "barge" && age % (hz/3+1) == 0) p.key = Key::Attack;
                     // On a beam the side stick corrects the lean. The game itself keeps her on the middle line.
                     if (v.move == 29) p.lx = axis(v.lean * -4.f);
+                    // On a ledge, only a push to the side counts.
+                    if (v.move == 30 && s.op != "edge") { p.lx = p.lx < 128 ? 0 : 255; p.ly = 128; }
                     ++age;
                     return p;
                 }

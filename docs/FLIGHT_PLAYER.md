@@ -138,7 +138,7 @@ other guards, such as the one with the 600-second wait, needs no targets of its 
 
 One operation per line, whitespace separated. A hash starts a comment. All
 time limits are in simulated seconds. The first operation must be `check`, the last
-`check` or `event complete`. The interpreter evaluates the current point before emitting a sample.
+`check`, `event complete` or `event completed`. The interpreter evaluates the current point before emitting a sample.
 
 | Operation | Meaning |
 | --- | --- |
@@ -165,6 +165,11 @@ time limits are in simulated seconds. The first operation must be `check`, the l
 | `edge X Y Z R LIMIT` | Move along a ledge with her face to the wall. |
 | `roll X Y Z R LIMIT` | `run` that presses crouch once, 0.15 s before the ground. |
 | `cross X Y Z R LIMIT` | `run` that also ends when the game has given the next checkpoint. |
+| `descend Z LIMIT`, `ascend Z LIMIT` | On a ladder or a pipe: go down or up until she is past the height Z. |
+| `ride R DROP LIMIT` | On a moving platform: run between two points R from its middle, which turn with it, until it has gone down by DROP. R 0 stands still. |
+| `near X Y Z R N` | The next N steps are only for a player who is within R of the point. Others go on after them. |
+| `crouch SECONDS` | Hold the crouch button. |
+| `event completed LIMIT` | Wait for the scripts of the chapter to reach its end. A route may end with it. |
 | `die`, `fatal_jump` with the same five arguments | Run or jump towards a hazard. Only observed death completes the step. Waiting within the radius for the hazard does not count as a stall. The deadline still applies. |
 
 The game performs respawns. A planned fatal leg is consumed once. Two retries

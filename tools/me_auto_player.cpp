@@ -648,13 +648,20 @@ static void report_left_open() {
 
 int main(int argc, char** argv) try {
     std::string chapter;
+    if (argc > 2 && std::string(argv[1]) == "--chapters") {  // a table of tools/me_chapter_table.py
+        std::ifstream table(argv[2]);
+        if (!table) throw std::runtime_error(std::string("cannot read ") + argv[2]);
+        campaign::add_chapters(table);
+        argc -= 2;
+        argv += 2;
+    }
     if (argc > 2 && std::string(argv[1]) == "--chapter") {
         chapter = argv[2];
         argc -= 2;
         argv += 2;
     }
     if (argc != 5 && argc != 6 && !(argc == 8 && std::string(argv[5]) == "--continue"))
-        throw std::runtime_error("usage: me_auto_player [--chapter ID] DATA STAGE ROUTE TABLE [FROM | --continue AT EARLIER]");
+        throw std::runtime_error("usage: me_auto_player [--chapters TABLE] [--chapter ID] DATA STAGE ROUTE TABLE [FROM | --continue AT EARLIER]");
     std::ifstream file(argv[3]);
     route::Window window;
     const auto steps = route::read(file, &window);

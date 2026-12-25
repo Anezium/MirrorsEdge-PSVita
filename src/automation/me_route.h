@@ -51,10 +51,20 @@ inline route::View observe(Sp01VitaSession& game, bool film = false) {
     float lean = 0;
     if (move == 29)
         if (auto* beam = me_move_at(w,pawn,uint8_t(move))) lean = w.get_float(beam,"BalanceFactor");
-    return {p.x,p.y,p.z,view.yaw,move,
+    route::View v{p.x,p.y,p.z,view.yaw,move,
             !live || apt::property(pawn,"Health").as<int>(PropKind::Int) <= 0,game.story().active_checkpoint(),
             view.pitch,film && film_to_skip(w,pc),
             game.hud() && game.hud()->state().menu == MeHudMenu::Complete,lean};
+    if (auto* base = live ? w.get_object(pawn,"Base") : nullptr; base && apt::is_a(base,"InterpActor")) {
+        const auto at = w.get_vec(base,"Location");
+        v.mover = base;
+        v.base_x = at.x;
+        v.base_y = at.y;
+        v.base_z = at.z;
+        v.base_yaw = w.get_rot(base,"Rotation").yaw;
+    }
+    v.completed = game.story().level_completed() != nullptr;
+    return v;
 }
 
 inline PadSample controls(route::Pad p) {
