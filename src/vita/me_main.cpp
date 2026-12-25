@@ -1409,6 +1409,13 @@ int main() {
         std::fprintf(file, "ME bullet_marks=%d limit=%d\n", !amr::no_bullet_marks, amr::bullet_mark_limit);
         amr::vita::screen_films = sceIoGetstat(AMR_VITA_DATA_ROOT "/screens_off.flag", &mode_stat) != 0;
         std::fprintf(file, "ME screen_films=%d\n", amr::vita::screen_films);
+        // The mirrors of the levels, 480 by 272. With "368" in the file, 640 by 368.
+        if (FILE* flag = std::fopen(AMR_VITA_DATA_ROOT "/mirror.flag", "r")) {
+            int lines = 0;
+            amr::vita::mirror_lines = std::fscanf(flag, "%d", &lines) == 1 && lines == 368 ? 368 : 272;
+            std::fclose(flag);
+        }
+        std::fprintf(file, "ME mirror=%u\n", amr::vita::mirror_lines);
         amr::vita::beam_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME beam_slow=%d\n", amr::vita::beam_slow);
         amr::vita::beam_backs = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_backs.flag", &mode_stat) == 0;

@@ -201,7 +201,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 390)
+## Behaviour of the original engine (`rule`, 391)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -306,6 +306,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Reverse the triangles of meshes placed with a negative scale](rule-mirrored-mesh-winding.md) | engine | host-proven | Some walls and props were seen from the inside, or disappeared, once hidden faces were removed. |
 | [Scenery is left out beyond its own draw distance](rule-scenery-has-a-draw-distance.md) | engine | host-proven | The makers gave many placed meshes a distance beyond which they are not drawn. |
 | [SeqAct_ChangeCollision writes the flags of the mesh too](rule-change-collision-writes-the-mesh.md) | engine | host-proven | Resuming Jacknife at the checkpoint `construction` dropped the player through a girder, three times in a row. |
+| [Show the scene in the mirrors of a level](rule-mirrors-of-a-level.md) | engine | host-proven | A level can place an actor that reflects the scene into a texture, and a material that shows the texture where it stands on the screen. |
 | [Sliders, option buttons and the boxes of widgets follow the PC](rule-interface-values.md) | engine | host-proven | A widget gives a box to each of its pictures and texts, and a slider or an option button changes a value with a key. |
 | [Sparks, dust and sound of the doors that a Matinee breaks open](rule-matinee-doors-of-a-barge.md) | engine | host-proven | The doors that Faith breaks open were twice as loud as on the PC, and had no sparks and no dust. |
 | [Speed curve, size by speed, spin by life and kill box of the particles, as on the PC](rule-particle-speed-size-spin.md) | engine | host-proven | Debris, dust and smoke of a turned effect flew the wrong way, into the wall for some. |

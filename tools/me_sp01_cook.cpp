@@ -48,6 +48,7 @@
 #include "me_decal_cook.h"
 #include "me_diffuse_material.h"
 #include "me_material_states.h"
+#include "me_mirror_material.h"
 #include "me_screens.h"
 #include "me_worn_materials.h"
 #include "me_lightmaps.h"
@@ -424,6 +425,11 @@ struct Cook {
     std::map<std::string, std::vector<Panel>> panels;  // by level
     LevelDecals<Cook, Transform> decals{*this};  // me_decal_cook.h
     bool mirrors = false;  // the map behind the menu: its water shows a picture that the PC draws from below
+    std::optional<std::map<Object*, me::Mirror>> level_mirrors;  // by the picture that each one draws
+    std::function<bool(Object*)> reflects = [this](Object* t) {
+        if (!level_mirrors) level_mirrors = me::mirrors::of_maps(lk, [](Object* component) { return Transform(component); });
+        return level_mirrors->count(t) != 0;
+    };
     std::optional<graph::Vec> sky_light;  // the mean light of its sky, which stands for that picture
     bool joining = false;  // the next draw becomes a part of the last one
     std::vector<std::string> draw_levels;  // the level of each draw
@@ -709,6 +715,36 @@ struct Cook {
         for (int k = 0; k < 3; ++k) out.look.scalars.push_back({name + '.' + "rgb"[k],1,p.colours.at(name)[k]});
         out.look.tint = true;
         return out;
+    }
+
+    // The part of the surface in `slot` that the picture of a mirror gives. No draw uses it: the renderer adds it.
+    void add_mirror(const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh, unsigned first, unsigned count,
+                    bool light, size_t slot) {
+        std::string why;
+        const auto part = me::mirrors::part(p, &why);
+        const auto at = int(scene.materials.size());
+        vita::SceneMaterial mat;
+        std::string rule = " mirror-of=" + std::to_string(slot);
+        const auto base = baked_uv.find(int(slot));
+        if (part && (base == baked_uv.end() || !lower_added(info,part->factor,mesh,first,count,mat,rule))) why = "mirror-not-baked";
+        if (const auto uv = baked_uv.find(at); why.empty() && mat.texture_index >= 0 &&
+            (uv == baked_uv.end() || uv->second.channel != base->second.channel || uv->second.u != base->second.u ||
+             uv->second.v != base->second.v)) why = "mirror-repeats-otherwise";  // they share the vertices
+        if (!why.empty()) {
+            baked_uv.erase(at);
+            ++diagnostics;
+            rules.at(slot) += " diagnostic=" + why;
+            return;
+        }
+        auto mirror = level_mirrors->at(p.mirror);
+        mirror.lit = part->lit && light;
+        vita::MeMaterialLook look;
+        look.mirror = mirror.text();
+        mat.name = look.name(scene.materials.at(slot).name, slot);
+        std::cout << "mirror " << mat.name << ' ' << p.mirror->path() << '\n';
+        emission.push_back(0);
+        rules.push_back("graph" + rule);
+        scene.materials.push_back(std::move(mat));
     }
 
     // The other looks of the material in `slot` follow it. No draw uses them: the game swaps them in.
@@ -1082,6 +1118,7 @@ struct Cook {
             settings.mirror = sky_light;
             settings.sky = sky;
             settings.film = [](Object* t) { return screens.find(t) != nullptr; };
+            settings.reflects = reflects;
             settings.keep_dark = settable->count(obj) != 0 || moved != colours->end();  // Kismet may light it
             if (highlights) settings.load = [this](Object* tex) { return source(tex,64); };
             prog->second = graph::Compiler(obj,settings).compile(info.blend);
@@ -1104,6 +1141,7 @@ struct Cook {
                 settings.keep_dark = settable->count(obj) != 0;
                 settings.mirror = sky_light;
                 settings.film = [](Object* t) { return screens.find(t) != nullptr; };
+                settings.reflects = reflects;
                 if (highlights) settings.load = [this](Object* tex) { return source(tex,64); };
             }
             const auto it = still_programs.emplace(obj, graph::fullest([&](float away) {
@@ -1293,6 +1331,23 @@ struct Cook {
         }
         scene.materials.push_back(std::move(mat));
         if (compiled) add_looks(states,info,mesh,first,count,shaded,loi);
+        if (compiled && p.mirror) {
+            // Under the picture the surface has its own colour only: the highlights of the sun would stand over the picture as a
+            // grey veil. The surface keeps them for a console that draws no mirrors.
+            graph::Settings plain;
+            plain.sky = sky;
+            plain.film = [](Object* t) { return screens.find(t) != nullptr; };
+            plain.reflects = reflects;
+            plain.still = still;
+            plain.keep_dark = settable->count(obj) != 0;
+            if (highlights) plain.load = [this](Object* tex) { return source(tex,64); };
+            plain.highlight = false;
+            MaterialState under;
+            under.program = graph::Compiler(obj,plain).compile(info.blend);
+            under.look.mirror = "UNDER";
+            if (states.empty() && !under.program.same(p)) add_looks({under},info,mesh,first,count,shaded,loi);
+            add_mirror(info,p,mesh,first,count,!glows_only(obj),size_t(it->second));
+        }
         if (compiled && !film_file.empty()) {
             // No draw uses it: it says which film the surface shows.
             const size_t slot = size_t(it->second);

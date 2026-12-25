@@ -36,13 +36,18 @@ NpcSphere npc_world_sphere(const NpcSphere& local, const Mat4& actor);
 struct Frustum {
     // Inward normals in [0..2], plane offset in [3]: dot(p, n) + d >= 0 inside.
     float plane[6][4] = {};
+    // What a mirror in the picture shows: the same planes seen through it, and only its own side.
+    float turned[7][4] = {};
+    bool mirrored = false;
+    // The mirror is n . p = d, with n of length 1 to the side that it shows. Of what a level draws, not of what it does.
+    void mirror(const float n[3], float d);
 };
 
 // The game loop's 960x544 perspective frustum from the live camera, built with
 // the same basis and half-angles as camera_view_projection (camera.cpp).
 Frustum frustum_from_camera(const Camera& camera, float aspect);
 
-// True when any part of the sphere is inside the frustum.
+// True when any part of the sphere is inside the frustum, or in what its mirror shows.
 bool sphere_in_frustum(const Frustum& frustum, const Vec3& center, float radius);
 
 // A whole pose can be rejected only when every bone lies outside a

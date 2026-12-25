@@ -142,23 +142,42 @@ bool NpcPoseBounds::outside(const Frustum& frustum) const {
     // A computed plane need not be exactly unit length. Confirm with
     // the same ordered float operations as sphere_in_frustum, maximizing
     // each term independently. Tangency remains visible.
-    for (const auto& p : frustum.plane) {
-        const float distance = p[0] * (p[0] < 0 ? lo.x : hi.x) +
-                               p[1] * (p[1] < 0 ? lo.y : hi.y) +
-                               p[2] * (p[2] < 0 ? lo.z : hi.z) + p[3];
-        if (distance < -radius) return true;
+    const auto beyond = [&](const float (*planes)[4], int count) {
+        for (int i = 0; i < count; ++i) {
+            const float* p = planes[i];
+            const float distance = p[0] * (p[0] < 0 ? lo.x : hi.x) +
+                                   p[1] * (p[1] < 0 ? lo.y : hi.y) +
+                                   p[2] * (p[2] < 0 ? lo.z : hi.z) + p[3];
+            if (distance < -radius) return true;
+        }
+        return false;
+    };
+    return beyond(frustum.plane, 6) && (!frustum.mirrored || beyond(frustum.turned, 7));
+}
+
+void Frustum::mirror(const float n[3], float d) {
+    for (int i = 0; i < 6; ++i) {
+        const float* p = plane[i];
+        const float along = p[0] * n[0] + p[1] * n[1] + p[2] * n[2];
+        for (int k = 0; k < 3; ++k) turned[i][k] = p[k] - 2 * along * n[k];
+        turned[i][3] = p[3] + 2 * along * d;
     }
-    return false;
+    for (int k = 0; k < 3; ++k) turned[6][k] = n[k];
+    turned[6][3] = -d;
+    mirrored = true;
 }
 
 bool sphere_in_frustum(const Frustum& frustum, const Vec3& center, float radius) {
-    for (int i = 0; i < 6; ++i) {
-        const float* p = frustum.plane[i];
-        const float distance = p[0] * center.x + p[1] * center.y + p[2] * center.z + p[3];
-        // Strictly behind one plane by more than the radius: no part is visible.
-        if (distance < -radius) return false;
-    }
-    return true;
+    const auto inside = [&](const float (*planes)[4], int count) {
+        for (int i = 0; i < count; ++i) {
+            const float* p = planes[i];
+            const float distance = p[0] * center.x + p[1] * center.y + p[2] * center.z + p[3];
+            // Strictly behind one plane by more than the radius: no part is visible.
+            if (distance < -radius) return false;
+        }
+        return true;
+    };
+    return inside(frustum.plane, 6) || (frustum.mirrored && inside(frustum.turned, 7));
 }
 
 } }  // namespace amr::vita

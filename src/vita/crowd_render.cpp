@@ -90,11 +90,11 @@ void Renderer::set_crowd(unsigned bank, const std::vector<MeCrowdDraw::Group>& g
 }
 
 // `pass` 0 is the bodies, 1 the shadows on the ground.
-void Renderer::draw_crowd(const float wvp[16], int pass) {
+void Renderer::draw_crowd(const float wvp[16], int pass, bool turned) {
     if (crowd_groups_.empty() || crowd_meshes_.empty() || !vertex_program_char_) return;
     sceGxmSetVertexProgram(context_, char_light_ ? vertex_program_char_ : vertex_program_);
     sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
-    sceGxmSetCullMode(context_, SCE_GXM_CULL_CW);
+    sceGxmSetCullMode(context_, turned ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_CW);
     sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
     sceGxmSetFrontDepthWriteEnable(context_, pass ? SCE_GXM_DEPTH_WRITE_DISABLED : SCE_GXM_DEPTH_WRITE_ENABLED);
     bind_material_fragment(char_light_ ? 2 : 0, false, pass ? 1 : 0);

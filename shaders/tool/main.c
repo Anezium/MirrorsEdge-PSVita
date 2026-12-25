@@ -219,6 +219,7 @@ int main(void) {
         compile_file("tex_beam_noise_slow_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_add_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_waves_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_mirror_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_flare_v", SHARK_VERTEX_SHADER);
         compile_file("tex_flare_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_flare_two_f", SHARK_FRAGMENT_SHADER);

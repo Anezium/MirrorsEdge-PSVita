@@ -168,18 +168,21 @@ private:
 // A look of a material other than the one it was authored with. The scene has it as a material that
 // no draw uses, under the name "<path>@<slot of the authored look>:LOI,<scalar>=<value>/<authored>".
 // A surface with a film has ":FILM=<name of the film file>", and one whose picture changes with the time ":TIME=<start>/<turn>".
+// The part of a surface that a mirror gives has ":MIRROR=<amr::me::Mirror>": its image is what the picture is multiplied by.
+// ":MIRROR=UNDER" is the surface itself while the picture shows, without the grey that stands for its highlights otherwise.
 // With TINT it is no look: the authored image is multiplied by each scalar and its <value>, for the red, green and blue.
 struct MeMaterialLook {
     struct Scalar { std::string name; float value, authored; };
     std::vector<Scalar> scalars;
     bool runner = false, tint = false;
-    std::string film;
+    std::string film, mirror;
     float from = 0, turn = 0;  // seconds: shows from `from` on, in each turn
 
     std::string name(const std::string& path, size_t slot) const {
         std::string out = path + '@' + std::to_string(slot) + ':';
         if (runner) out += "LOI,";
         if (!film.empty()) out += "FILM=" + film + ',';
+        if (!mirror.empty()) out += "MIRROR=" + mirror + ',';
         if (turn > 0) {
             char text[48];
             std::snprintf(text, sizeof text, "TIME=%.9g/%.9g,", from, turn);
@@ -205,6 +208,7 @@ struct MeMaterialLook {
             const auto equal = part.find('='), slash = part.find('/');
             if (part == "LOI") runner = true;
             else if (part.compare(0, 5, "FILM=") == 0) film = part.substr(5);
+            else if (part.compare(0, 7, "MIRROR=") == 0) mirror = part.substr(7);
             else if (part.compare(0, 5, "TIME=") == 0 && slash != std::string::npos) {
                 from = std::strtof(part.c_str() + 5, nullptr);
                 turn = std::strtof(part.c_str() + slash + 1, nullptr);
@@ -227,7 +231,7 @@ public:
             std::string path;
             size_t base = 0;
             if (!look.parse(scene.materials[i].name, &path, &base) || base >= i ||
-                scene.materials[base].name != path || !look.film.empty()) continue;
+                scene.materials[base].name != path || !look.film.empty() || !look.mirror.empty()) continue;
             if (slot_of_[base] < 0) {
                 slot_of_[base] = int(slots_.size());
                 slots_.push_back({base, base});
