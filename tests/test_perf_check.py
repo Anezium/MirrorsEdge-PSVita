@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import perf_check
@@ -69,10 +70,13 @@ class PerfCheck(unittest.TestCase):
 
     def test_known_gap_is_printed_and_is_not_red(self):
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        with mock.patch.dict(perf_check.KNOWN, {MINIMI: "its reason"}), contextlib.redirect_stdout(out):
             self.assertEqual(self.run_check(log(more=MINIMI + "\n")), 0)
         self.assertIn("KNOWN roof: " + MINIMI, out.getvalue())
-        self.assertIn("1.87 MB", out.getvalue())
+        self.assertIn("its reason", out.getvalue())
+
+    def test_a_weapon_that_is_not_drawn_is_red(self):
+        self.assertEqual(self.run_check(log(more=MINIMI + "\n")), 1)
 
     def test_only_the_exact_known_line_is_accepted(self):
         for line in (MINIMI.replace("no cooked weapon", "another weapon skeleton"),
@@ -82,7 +86,7 @@ class PerfCheck(unittest.TestCase):
                      "SP01 cast not drawn: CH_TKY_Cop_Support.SK_TKY_Cop_Support_LowPoly "
                      "TdGame.TdBotPawn_Gunner: no cooked mesh",
                      MINIMI + " and more"):
-            with self.subTest(line):
+            with self.subTest(line), mock.patch.dict(perf_check.KNOWN, {MINIMI: "its reason"}):
                 self.assertEqual(self.run_check(log(more=line + "\n")), 1)
                 self.assertEqual(self.run_check(log(more=MINIMI + "\n" + line + "\n")), 1)
 

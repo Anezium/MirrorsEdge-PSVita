@@ -183,19 +183,13 @@ inline Object* reach_spec(Object* from, Object* to) {
     return nullptr;
 }
 
-// Links that no guard takes. A mantle over a cover asks for bCanMantle (UMantleReachSpec::CostFor, 0x00f9fe60), which
-// neither the pawns of the engine nor those of the game have.
-inline bool closed(Object* spec) {
-    return apt::is_a(spec, "ProscribedReachSpec") || apt::is_a(spec, "MantleReachSpec");
-}
-
 struct SpecFields {
     explicit SpecFields(Object* o)
-        : type(o ? o->cls : nullptr), proscribed(o && closed(o)),
-          move(o && apt::is_a(o, "TdMoveReachSpec")) {}
+        : type(o ? o->cls : nullptr), proscribed(o && apt::is_a(o, "ProscribedReachSpec")),
+          move(o && apt::is_a(o, "TdMoveReachSpec")), forced(o && apt::is_a(o, "ForcedReachSpec")) {}
 
     Class* type;
-    bool proscribed, move;
+    bool proscribed, move, forced;
     Field radius{type, "CollisionRadius"};
     Field height{type, "CollisionHeight"};
     Field landing{type, "MaxLandingVelocity"};

@@ -1,6 +1,7 @@
 """Link the tools that read LZO textures of the PC game. The host build has no LZO.
 
     relink.py           the cook tools and the test programs, for cook.sh
+    relink.py NAME...   only these cook tools, for chapter-cook.sh
     relink.py --tests   the test programs only, for pack.sh, so in every run: a cook that is reused leaves the
                         programs of its own commit. WORK/tests.json then names the commit and the sha256 of each
                         test program, and cases.py runs no other.
@@ -31,8 +32,9 @@ if tests:
  programs=sorted({r['id'].split('/')[1] for r in rows if r['kind']=='case'}-{'-'})
  run(['ninja','-C',str(h),*sorted({*TESTS,*programs})])
 obj=lzo('/src/core/texture.cpp','me_sp01_cook')
-ui=lzo('/tools/me_cook_ui.cpp','me_cook_ui')
-for target in TESTS if tests else ['me_sp01_cook','me_cook_scene','me_cook_characters','me_cook_menus','me_cook_captions',*TESTS]:
+targets=TESTS if tests else sys.argv[1:] or ['me_sp01_cook','me_cook_scene','me_cook_characters','me_cook_menus','me_cook_captions',*TESTS]
+ui=lzo('/tools/me_cook_ui.cpp','me_cook_ui') if 'me_cook_ui' in targets else None
+for target in targets:
  (out/target).unlink(missing_ok=True)
  cmd=shlex.split(commands(target)[-1])[2:-2]
  cmd[cmd.index('-o')+1]=str(out/target)

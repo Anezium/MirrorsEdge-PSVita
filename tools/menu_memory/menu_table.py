@@ -1,4 +1,4 @@
-"""menu_table.py RUN STOPS TABLE HEAP_MIB STATIC_BYTES REFERENCE: the memory that is left on the console in each part of Flight.
+"""menu_table.py RUN STOPS TABLE HEAP_MIB STATIC_BYTES REFERENCE [CHAPTER_PLAY]: the memory that is left on the console in each part of Flight.
 
 RUN           on.out, on.err, on.exit, on.tsv and on.tsv.live.tsv of ONE play with the real menus, from menu_memory.sh
 STATIC_BYTES  what the program holds outside the heap more than the program of the reference
@@ -7,6 +7,10 @@ REFERENCE     per part: the most bytes that a console play held, and the most th
 most of a part = the highest heap of all its ticks, loading included, + the dearest page of the menus that a stop in it opened
 left = heap - console of the reference - 0.844 x (most of the part - host of the reference) - STATIC_BYTES
 Nothing is taken off between two plays of the package, so it does not matter where a level is in its loading at a stop.
+CHAPTER_PLAY  RUN is a folder of tools/chapter_play.py --menus, for a chapter that no console has played. Its folders pages*
+              are the plays that open the pause. Each may stop early, and a part without a pause gets the dearest pages. The parts
+              are not in the reference: each one gets the most that a part of the reference holds on the console beyond
+              0.844 x its host bytes.
 Red under 8 MB, and when a number is missing. MB are 1,000,000 bytes.
 """
 import csv
@@ -43,24 +47,34 @@ def part_at(table, tick):
 
 
 def measure(run, stops):
-    """({part: (samples, most bytes)}, {part: dearest pages in bytes}, refused ticks, [faults])"""
+    """({part: (samples, most bytes)}, {part: dearest pages in bytes}, refused ticks, stops with pages, [faults])"""
     red = []
     code = (run / "on.exit").read_text().strip() if (run / "on.exit").is_file() else "none"
     route = rows(run / "on.tsv")
     end = route[-1] if route else {}
+    if (run / "play.tsv").is_file():
+        route, code, end = rows(run / "play.tsv"), "0", dict(result="pass", checkpoint="Plaza")  # judged by chapter_play.py
     if code != "0" or (end.get("result"), end.get("checkpoint")) != ("pass", "Plaza"):
         error = (run / "on.err").read_text(encoding="utf-8", errors="replace").strip().splitlines() if (run / "on.err").is_file() else []
         why = f": {error[-1]}" if error and code != "0" else ""
-        return {}, {}, [], [f"the play ended with exit {code} at {end.get('checkpoint') or 'no place'} with {end.get('result') or 'no result'}, not with pass at Plaza{why}"]
-    held = {}
-    for row in rows(Path(str(run / "on.tsv") + ".live.tsv")):  # a part that is entered twice has two rows
+        return {}, {}, [], 0, [f"the play ended with exit {code} at {end.get('checkpoint') or 'no place'} with {end.get('result') or 'no result'}, not with pass at Plaza{why}"]
+    held, opened = {}, 0
+    table = run / ("play.tsv" if (run / "play.tsv").is_file() else "on.tsv")
+    for row in rows(Path(str(table) + ".live.tsv")):  # a part that is entered twice has two rows
         n, most = held.get(row["checkpoint"], (0, 0))
         held[row["checkpoint"]] = n + int(row["samples"]), max(most, int(row["most_bytes"]))
     if not held:
         red.append("the program wrote no heap per tick: it is older than this gate")
-    seen, pages, refused = pauses(run / "on.out"), {}, []
+    pages, refused, apart = {}, [], sorted(run.glob("pages*")) if table.name == "play.tsv" else []
+    seen, where = pauses(run / ("play.out" if table.name == "play.tsv" else "on.out")) if not apart else {}, {}
+    for folder in apart:  # each opens the pause at other stops, on its own way through the chapter
+        there = pauses(folder / "play.out")
+        seen.update(there)
+        where.update(dict.fromkeys(there, rows(folder / "play.tsv")))
     for tick in stops:
         at = seen.get(tick)
+        if not at and apart:
+            continue
         if not at:
             red.append(f"no figure at tick {tick}")
         elif at[-1][0] == "refused":
@@ -68,11 +82,12 @@ def measure(run, stops):
         elif len(at) < 3:
             red.append(f"tick {tick}: the pause has no pages")
         else:
-            part = part_at(route, tick)
+            part = part_at(where.get(tick, route), tick)
+            opened += 1
             pages[part] = max(pages.get(part, 0), max(b for _, b in at) - at[0][1])
     if not pages:
         red.append("the pause never opened")
-    return held, pages, refused, red
+    return held, pages, refused, opened, red
 
 
 def left(held, page, console, host, heap, static):
@@ -81,9 +96,13 @@ def left(held, page, console, host, heap, static):
     return holds, heap - holds
 
 
-def main(run, stops, table, heap_mib, static, reference):
-    held, pages, refused, red = measure(Path(run), [int(s) for s in stops.split(",")])
+def main(run, stops, table, heap_mib, static, reference, unmeasured=""):
+    held, pages, refused, opened, red = measure(Path(run), [int(s) for s in stops.split(",")])
     known = {r["part"]: (int(r["console_bytes"]), int(r["host_bytes"])) for r in rows(Path(reference))}
+    if unmeasured and known:
+        beyond = round(max(console - FACTOR * host for console, host in known.values()))
+        known = dict.fromkeys(held, (beyond, 0))
+        print(f"no console play of this chapter: each part gets {beyond / 1e6:.2f} MB beyond {FACTOR} x its host bytes, the most of the reference")
     if not red:
         red += [f"the reference has no part {p}" for p in held if p not in known]
         red += [f"the play has no part {p}" for p in known if p not in held]
@@ -106,7 +125,7 @@ def main(run, stops, table, heap_mib, static, reference):
     if refused:
         print(f"the pause was refused at the ticks {refused}")
     part, *_, free = min(lines, key=lambda x: x[-1])
-    print(f"MEASURED on the host: one play of this package, the heap at each of {sum(x[1] for x in lines)} ticks and with each page open at {len(stops.split(',')) - len(refused)} stops")
+    print(f"MEASURED on the host: one play of this package, the heap at each of {sum(x[1] for x in lines)} ticks and with each page open at {opened} stops")
     print("MEASURED before: the reference, one play on the console and the same release on the host")
     print(f"COMPUTED: left = heap {heap / 1e6:.1f} MB - console of the reference - {FACTOR} x (host most + pages - host of the reference) - static {int(static) / 1e6:.2f} MB")
     print("NOT INCLUDED: holes in the heap; the largest free block is smaller than the free memory")

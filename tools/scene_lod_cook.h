@@ -20,7 +20,7 @@ inline LodTotals cook_scene_lods(const SceneData& scene, const std::vector<uint3
                                 const std::vector<uint8_t>& seams = {}) {
     LodTotals result;
     // Offline merge keys use final atlas page identity; UV affines stay per vertex.
-    using Group=std::tuple<int,int,int,int,int>;
+    using Group=std::tuple<int,int,int,int,int,uint32_t>;
     std::map<Group,uint32_t> groups;
     auto& totals = result.triangles;
     auto& maxerror = result.errors;
@@ -51,7 +51,7 @@ inline LodTotals cook_scene_lods(const SceneData& scene, const std::vector<uint3
         for(auto&entry:cells){auto&src=entry.second;SceneLodCluster c;c.draw=uint32_t(di);c.level=std::get<0>(entry.first);
             int page=d.lightmap_index<0?-1:scene.lightmaps[d.lightmap_index].texture_index;
             const int material_key = (scene.flags & kSceneDistinctMaterials) ? d.material_index : m ? m->texture_index : -1;
-            Group key{material_key,int(flags),page,d.binding_index,exact?int(di)+1:0};
+            Group key{material_key,int(flags),page,d.binding_index,exact?int(di)+1:0,scene_draw_channels(d,~0u)};
             auto found=groups.find(key);if(found==groups.end()){c.group=uint32_t(s.groups.size());s.groups.push_back(uint32_t(di));groups[key]=c.group;}else c.group=found->second;
             c.bounds={{INFINITY,INFINITY,INFINITY},{-INFINITY,-INFINITY,-INFINITY}};
             for(unsigned index:src){auto&v=scene.vertices[d.first_vertex+index];float a[]={v.x,v.y,v.z};for(int k=0;k<3;++k){c.bounds.lo[k]=std::min(c.bounds.lo[k],a[k]);c.bounds.hi[k]=std::max(c.bounds.hi[k],a[k]);}}

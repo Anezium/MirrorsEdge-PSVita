@@ -50,6 +50,7 @@
 namespace amr {
 
 bool kismet_queue_slow = std::getenv("ME_KISMET_QUEUE_SLOW") != nullptr;
+bool physx_gate_shots = std::getenv("ME_PHYSX_GATE_SHOTS") != nullptr;
 namespace {
 
 Property* prop_of(Struct* s, const char* name) {
@@ -2422,7 +2423,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     if (cls == "TdGame.SeqAct_TdPhysXGate") {
         // 0125e6a0, bPhysXNotGate XOR the hardware PhysX flag (zero on Vita).
         kset_bool(op, KbAutoActivateOutputLinks, false);
-        if (!input_index && world_.get_bool(op, "bPhysXNotGate")) fire_output(op, 0);
+        if (input_index) return;
+        if (world_.get_bool(op, "bPhysXNotGate") || (physx_gate_shots && only_shots_behind(op))) fire_output(op, 0);
         return;
     }
     if (cls == "TdGame.SeqAct_TdDisarmRopeburn") {
@@ -4763,7 +4765,9 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
         world_.set_float(op, "RemainingDelay", remaining - dt);
         return int_field(world_, op, "SpawnedCount") >= int_field(world_, op, "SpawnCount");
     }
-    if (policemen && ai_arrival != AiArrival::Together && !has_man_to_recycle(op)) {
+    // Only a man comes in stages. A weapon that is laid down has no pawn to build.
+    if (policemen && ai_arrival != AiArrival::Together && !has_class(factory, lk_.find_class("TdGame.TdActorFactoryPickup")) &&
+        !has_man_to_recycle(op)) {
         if (ai_arrival == AiArrival::Stages) {
             const bool busy = arrival_tick(op, factory);
             me_keep_guard_places(world_, arrivals_.to_come());
@@ -4775,23 +4779,21 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
     }
     if (points.size() > 1) {
         const uint8_t selection = world_.get_byte(op, "PointSelection");
-        if (selection == 0) {  // PS_Normal
-        } else if (selection == 2) {  // PS_Reverse: reverse the property array
-            Property* p = world_.prop_of(op, "SpawnPoints");
-            Property* inner = prop_inner(p);
-            const int32_t es = prop_element_stride(inner);
-            auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
-            for (int32_t i = 0; i < arr->num / 2; ++i) {
-                Object* a = points[size_t(i)];
-                Object* b = points[size_t(arr->num - 1 - i)];
-                std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), &b, sizeof b);
-                std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(arr->num - 1 - i) * size_t(es),
-                            &a, sizeof a);
-            }
-            points = object_array(world_, op, "SpawnPoints");
-        } else {
-            log_once("factory-random", "Kismet actor factory: PS_Random point selection is not "
-                                       "implemented; points are used in order");
+        Property* p = world_.prop_of(op, "SpawnPoints");
+        const size_t stride = size_t(prop_element_stride(prop_inner(p)));
+        auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+        // Both orders stay in the array of the action.
+        const auto swap = [&](int32_t a, int32_t b) {
+            auto* data = static_cast<uint8_t*>(arr->data);
+            std::memcpy(data + size_t(a) * stride, &points[size_t(b)], sizeof(Object*));
+            std::memcpy(data + size_t(b) * stride, &points[size_t(a)], sizeof(Object*));
+            std::swap(points[size_t(a)], points[size_t(b)]);
+        };
+        if (selection == 1) {  // PS_Random, 0x0125b7d9 and 0x00e08799: shuffled before each creation, then the first
+            for (int32_t i = 0; i < arr->num; ++i) swap(i + int32_t(core_natives_crt_rand() % uint32_t(arr->num - i)), i);
+            set_int_field(world_, op, "LastSpawnIdx", -1);
+        } else if (selection == 2) {  // PS_Reverse
+            for (int32_t i = 0; i < arr->num / 2; ++i) swap(i, arr->num - 1 - i);
         }
     }
     Object* spawned = nullptr;
@@ -5208,6 +5210,13 @@ bool Kismet::td_defer_step(Object* op, Object* factory) {
     return false;
 }
 
+static Class* class_value(World& w, Object* o, const char* field) {
+    auto* p = w.prop_of(o, field);
+    Object* v = nullptr;
+    if (p && p->pk == PropKind::Class) std::memcpy(&v, o->props + p->offset, sizeof v);
+    return v && v->kind == ObjKind::Class ? static_cast<Class*>(v) : nullptr;
+}
+
 Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op,
                                      bool& recycled, Arrival* man) {
     perf::FrameTimer timer(&perf::FrameTimers::factory);
@@ -5257,6 +5266,36 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
         return thing;
     }
     if (Object* made = nullptr; lk_.profile() == GameProfile::MirrorsEdge && me_factory_create(vm_, factory, loc, rot, made)) return made;
+    if (fcls == "TdGame.TdActorFactoryPickup") {
+        // 011bd460: the weapon first, then the pickup that holds it.
+        auto* type = class_value(world_, factory, "InventoryClass");
+        auto* inside = type ? world_.spawn(type, nullptr, Name{}, loc, rot, nullptr, nullptr) : nullptr;
+        if (!inside) return nullptr;
+        auto* shape = class_value(world_, inside, "DroppedPickupClass");
+        if (!shape) shape = class_value(world_, factory, "NewActorClass");
+        auto* pickup = shape ? world_.spawn(shape, nullptr, Name{}, loc, rot, nullptr, nullptr) : nullptr;
+        if (!pickup || !has_class(pickup, lk_.find_class("TdGame.TdPickup"))) {
+            world_.destroy(inside);
+            return nullptr;
+        }
+        world_.set_object(pickup, "Inventory", inside);
+        if (auto* p = world_.prop_of(pickup, "InventoryClass")) store_reference(pickup, p->offset, type);  // its level can leave
+        world_.call_with_object(pickup, names().make("SetPickupMesh"), world_.get_object(inside, "DroppedPickupMesh"),
+                                "TdPickup.SetPickupMesh");
+        world_.set_float(pickup, "LifeSpan", world_.get_bool(factory, "bLiveForever")
+                                                 ? 0.f : world_.get_float(factory, "LifeSpanInSeconds"));
+        if (has_class(op, lk_.find_class("TdGame.SeqAct_TdActorFactory")))
+            world_.event_parms(pickup, "SetAmmoCountByDifficulty", [&](Function* fn, uint8_t* parms) {
+                const char* const fields[] = {"MainWeaponAmmoDrop_Easy", "MainWeaponAmmoDrop_Medium", "MainWeaponAmmoDrop_Hard"};
+                size_t i = 0;
+                for (Property* p : fn->own_props) {
+                    if (!(p->prop_flags & CPF_Parm) || p->pk != PropKind::Int || i == 3) continue;
+                    const int32_t count = int_field(world_, op, fields[i++]);
+                    std::memcpy(parms + p->offset, &count, sizeof count);
+                }
+            });
+        return pickup;
+    }
     if (fcls != "AliceGame.AliceActorFactoryArchetypeAI" && !td_ai && !td_heli) {
         log_once("factory:" + fcls, "Kismet actor factory: CreateActor of " + fcls +
                                         " is not implemented; no actor is created");
@@ -7023,6 +7062,26 @@ std::vector<Object*> Kismet::linked_ops(Object* op, Class* want, bool recurse) {
         }
     }
     return out;
+}
+
+// Bullets hit panes and walls with or without the PhysX hardware. Cloth, force fields and loose pieces need it, so one
+// action of another kind keeps the gate shut, and so does a shot at a cloth, which is a SkeletalMeshActor.
+bool Kismet::only_shots_behind(Object* gate) {
+    std::vector<Object*> found = linked_ops(gate, nullptr, false);
+    bool shots = false;
+    for (size_t i = 0; i < found.size(); ++i) {
+        auto* op = found[i];
+        if (apt::is_a(op, "SeqAct_TdDummyWeaponFire")) {
+            for (auto* target : linked_object_values(op, "Target"))
+                if (target && apt::is_a(target, "SkeletalMeshActor")) return false;
+            shots = true;
+        } else if (!apt::is_a(op, "SeqAct_Gate") && !apt::is_a(op, "SeqAct_Delay")) {
+            return false;
+        }
+        for (auto* next : linked_ops(op, nullptr, false))
+            if (std::find(found.begin(), found.end(), next) == found.end()) found.push_back(next);
+    }
+    return shots;
 }
 
 void Kismet::abort_for(Object* actor) {

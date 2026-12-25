@@ -30,10 +30,7 @@ MEASURES = {
 }
 BAD = (rb"SP01 cast not drawn: .*", rb".*VM error:.*", rb"script error: .*", rb".*renderer failed.*", rb".*exception:.*")
 # The gaps that are accepted for now, each with its reason. The whole line must be equal.
-KNOWN = {
-    "SP01 cast not drawn: WP_FNMinimi.SK_FNMinimi TdSharedContent.TdWeapon_Machinegun_FNMinimi: no cooked weapon":
-        "the gun of the helicopter gunner would cost 1.87 MB in every zone; it waits for a memory figure of the console",
-}
+KNOWN = {}
 # measure of a window: (allowed rise, unit). Two runs of one build differ by 0.3 ms and 0.3 points.
 WINDOW = {"tick": (.5, "ms"), "tick_p90": (.5, "ms"), "slow": (1., "%")}
 ENOUGH = 300  # frames of a window that is judged

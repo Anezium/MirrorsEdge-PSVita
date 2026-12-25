@@ -1156,6 +1156,45 @@ TEST(me_audio_sp01_each_place_has_its_background) {
     run(12.f);  // longer than any of these waves: they turn in a loop
     CHECK(audio->component_is_playing(sound(before)));
     std::printf("    %d places, most voices at once %d\n", int(rooms.size()), audio->mixer().stats().max_active);
+    // The echo is that of the place of the view, not of her: half a second behind a door it is on its way there, and
+    // after FadeTime it is all there (01029CA0). Two places of one type share it.
+    {
+        std::set<int> types;
+        int last = audio->echo_type();
+        for (auto* room : rooms) {
+            const auto settings = apt::property(room, "Settings");
+            const int type = settings.field("ReverbType").as<uint8_t>(PropKind::Byte);
+            const float level = 2.f * settings.field("Volume").as<float>(PropKind::Float);
+            const float seconds = settings.field("FadeTime").as<float>(PropKind::Float);
+            const float from = audio->mixer().place().level;
+            audio->set_listener(w.get_vec(room, "Location"), 0, 0);
+            for (int i = 0; i < 15; ++i) audio->tick(1.f / 30);
+            CHECK_EQ(audio->echo_type(), type);
+            if (type != last && type && level != from) {
+                const float now = audio->mixer().place().level;
+                CHECK(now > std::min(from, level) && now < std::max(from, level));
+            }
+            for (float t = 0; t < seconds; t += 1.f / 30) audio->tick(1.f / 30);
+            if (type != last) {
+                CHECK_NEAR(audio->mixer().place().level, type ? level : 0.f, 1e-6f);
+                CHECK_EQ(audio->mixer().place().decay, echo_preset(type).decay);
+            }
+            types.insert(last = type);
+        }
+        std::printf("    %d kinds of echo\n", int(types.size()));
+        CHECK(types.size() >= 2);
+        // Out of all of them the level has its own, DefaultReverbSettings.
+        audio->set_listener({home.x, home.y, home.z + 500000.f}, 0, 0);
+        for (int i = 0; i < 70; ++i) audio->tick(1.f / 30);
+        CHECK_EQ(audio->echo_type(), int(apt::property(w.world_info(), "DefaultReverbSettings").field("ReverbType").as<uint8_t>(PropKind::Byte)));
+        // The groups that the PC keeps dry.
+        const auto& groups = audio->groups();
+        std::string dry;
+        const auto rows = apt::property(runtime.linker.find_class("Engine.AudioDevice")->cdo, "SoundGroups");
+        for (int i = 0; i < rows.array().num; ++i)
+            if (groups.dry >> (i + 1) & 1) dry += names().str(rows.element(i).field("GroupName").as<Name>(PropKind::Name)) + " ";
+        std::printf("    dry: %s\n", dry.c_str());
+    }
     // Nowhere, then back within the fade: the PC leaves that place silent.
     w.set_vec(pawn, "Location", {home.x, home.y, home.z + 500000.f});
     run(.5f);

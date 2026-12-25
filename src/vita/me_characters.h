@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,6 +26,20 @@ struct MeWeaponExport {
 };
 // Every weapon of a characters directory, sorted by file name, without the lighter levels.
 std::vector<MeWeaponExport> me_cooked_weapons(const std::string& dir);
+// Which files the cook gave a number of holders, and that number: at most so many guards hold it at the same time.
+// Any guard can hold a weapon without a line.
+inline constexpr const char* kMeWeaponList = "weapons.list";
+std::map<std::string, int> me_weapon_holders(const std::string& dir);
+// The bodies that the cook wrote for the men of a chapter: `body` and `head` are paths of meshes in lower case, `head` is
+// "-" without one. `men` is how many one zone can make in all, the most of its zones, or 0 when that is not known.
+// `shield` is the file of what they hold in the other hand, or "-".
+struct MeCookedBody {
+    std::string body, head, file, shield;
+    int men = 0;
+};
+inline constexpr const char* kMeBodyList = "bodies.list";
+std::vector<MeCookedBody> me_cooked_bodies(const std::string& dir);
+void write_me_cooked_bodies(const std::string& dir, const std::vector<MeCookedBody>& bodies);
 // The mesh alone, for a weapon whose level is not in memory yet.
 bool load_me_weapon_file(const std::string& dir, const std::string& file, AliceMesh& mesh, std::string& error,
                          SkinLayout layout = SkinLayout::Split);
@@ -41,7 +56,9 @@ struct MeWeaponPose {
     std::vector<float> normals;
     SkinPalette bones;  // instead of the two above when the mesh has lines
     float red = 0;  // of the sign that she can take it, me_weapon_red
-    Object* capture(World& world, Object* body, bool local, const Mat4& basis, bool refresh = true);
+    // `holder` is the field of the pawn with the actor that has the mesh, `mesh` the field of that actor.
+    Object* capture(World& world, Object* body, bool local, const Mat4& basis, bool refresh = true,
+                    const char* holder = "Weapon", const char* mesh = "Mesh");
     void prepare(const AliceMesh& mesh);
     Object* component() const { return component_; }
 private:
