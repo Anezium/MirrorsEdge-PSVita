@@ -1750,6 +1750,7 @@ import bot_pawn  # the policemen themselves
 import cases_light  # noqa: E402  the haze, the blur of speed, one tick of the HUD effects
 import cover_cases
 cover_cases.cases(case, {SINES: SINE_TABLE})
+import cases_decal  # noqa: E402  the marks of bullets
 import cases_head  # noqa: E402  the head and the eyelids of the policemen
 import cases_sounds  # noqa: E402  the limit of one sound
 CASES += cases_sounds.CASES

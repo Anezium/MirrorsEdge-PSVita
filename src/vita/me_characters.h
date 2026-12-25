@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,6 +26,10 @@ struct MeWeaponExport {
 };
 // Every weapon of a characters directory, sorted by file name, without the lighter levels.
 std::vector<MeWeaponExport> me_cooked_weapons(const std::string& dir);
+// Which files the cook gave a number of holders, and that number: at most so many guards hold it at the same time.
+// Any guard can hold a weapon without a line.
+inline constexpr const char* kMeWeaponList = "weapons.list";
+std::map<std::string, int> me_weapon_holders(const std::string& dir);
 // The mesh alone, for a weapon whose level is not in memory yet.
 bool load_me_weapon_file(const std::string& dir, const std::string& file, AliceMesh& mesh, std::string& error,
                          SkinLayout layout = SkinLayout::Split);

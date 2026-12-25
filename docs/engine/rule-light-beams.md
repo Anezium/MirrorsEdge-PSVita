@@ -124,7 +124,9 @@ the test: no light. Half of the 2,200 refused triangles do have light there.
 ## Limits and reuse
 - Doors and lifts do not shorten a beam, and a room is a box: an open door in it gives an error of up to .2 on a few
   pixels.
-- A cone that goes through a wall is not drawn in the room behind.
+- A cone that goes through a wall is not drawn in the room behind. It ends on the wall with no soft end: accepted
+  (N22 of the list of missing things). The cook prints how many beams meet a wall before their far end (`cut_by_wall`)
+  and the smallest part of a beam that is left (`least_kept`), on the line `beam rooms` of each level.
 - The light that a lit additive glass reflects is left out (`additive-reflected-light-dropped`).
 - The long shafts of the office are not visible from the path of the player, so their pictures are not compared.
 - The gain is not measured on a console yet. `sides_us` neither.

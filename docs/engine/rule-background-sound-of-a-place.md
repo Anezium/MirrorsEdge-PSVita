@@ -42,4 +42,4 @@ The sounds use the voices, fades and reads that the mixer already had. No conver
   is over goes silent.
 - The level makes the first roof of Edge a room, so its outside sounds are at 0.15, on the PC too.
 - In the Tutorial the two loops are empty in the data of the game.
-- Not done: the echo. The low-pass of the groups and the mix groups `Indoor` and `Outdoor` came later: [the sound nodes](rule-sound-nodes.md).
+- The echo came later: [the echo of a place](rule-echo-of-a-place.md). The low-pass of the groups and the mix groups `Indoor` and `Outdoor` came later: [the sound nodes](rule-sound-nodes.md).

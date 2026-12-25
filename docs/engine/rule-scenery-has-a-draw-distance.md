@@ -46,7 +46,7 @@ frames with a closer look: the rule of the PC, worked out again per object in do
 stream. Nothing drawn that must be gone, nothing missing that must be drawn. A draw that comes back can start at another level
 of detail than one that never left, like a draw that was outside the view.
 
-Not proven: a picture beside the PC, a run on a console, a pack that passes `--check` of `pack_flight.sh` (the trial used
+Not proven: a picture beside the PC, a run on a console, a pack that passes `--check` of `level_pack.py` (the trial used
 collisions of an older cook, so the check of their source refused it).
 
 ## Gain

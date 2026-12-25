@@ -30,6 +30,18 @@ inline constexpr const char* kArmedTemplates[] = {
 // The mesh of the weapon that a bot template equips, in the view of its owner or
 // in the view of the others. Null while no level in memory exports it.
 Object* weapon_mesh(Linker& lk, const Class* bot_template, bool local);
+Object* weapon_class_mesh(Linker& lk, const Class* weapon, bool local);
+
+// A weapon that a level gives. The one list for the cook, the memory and the check.
+struct GivenWeapon {
+    Object* from = nullptr;         // the action or the actor that gives it
+    const Class* weapon = nullptr;  // null when `name` is not a class in memory
+    std::string name;
+    int bots = 0;  // policemen that one action makes with it, 0 when only the player can take it
+};
+// PC script TdBotPawn.SetupTemplate: MainWeaponClass, then each of OtherWeaponClasses.
+void template_weapons(Linker& lk, const Class* bot_template, std::vector<GivenWeapon>& out);
+std::vector<GivenWeapon> given_weapons(Linker& lk, size_t package);
 
 // SP00's sparring partner uses the same TdBotPawn and AI setup as story bots.
 void register_bot_natives(Vm& vm);
@@ -127,6 +139,7 @@ private:
     MeRuntime& runtime_;
     const campaign::ChapterSpec* chapter_ = nullptr;
     const campaign::Destination* completion_ = nullptr;
+    campaign::Destination end_;  // of a chapter whose table names none
     std::string initial_checkpoint_;
     std::string root_;
     Levels zone_roots_;

@@ -148,7 +148,7 @@ struct Picture {
 // What a drawn reflection needs, from the sidecar of the cook.
 struct Reflections {
     struct Row { int cube = -1; float mean[3]{}; bool edge = false; Chain gain, square; int bump = -1; float tile[2]{}; float zero[3]{}, slope[3]{};
-                 float exponent = 0, alpha[2]{-1, -1}; Chain side[4]; };  // Fresnel: the reflected part and the change of the rest, from the front and along the surface
+                 float exponent = 0, alpha[2]{-1, -1}, share[2]{1, 0}; Chain side[4]; };  // Fresnel: the reflected part and the change of the rest, from the front and along the surface
     struct Frame { float normal[3], tangent[3], side; };
     std::map<int, Row> rows;  // by material
     std::vector<MeCubeImage> cubes;
@@ -192,6 +192,15 @@ struct Reflections {
             }
             r.gain = smaller(l);
             r.square = smaller(l2);
+            if (r.exponent > 0) {
+                double sum[3]{};
+                const auto &a = r.gain.levels.front(), &b = r.square.levels.front();
+                for (size_t i = 0; i < a.rgba.size(); ++i) if (i % 4 < 3) {
+                    sum[0] += a.rgba[i] + 2 * r.mean[i % 4] * b.rgba[i];
+                    for (int j = 0; j < 2; ++j) sum[1 + j] += r.side[j].levels.front().rgba[i];
+                }
+                if (sum[0] > 0) r.share[0] = float(sum[1] / sum[0]), r.share[1] = float((sum[2] - sum[1]) / sum[0]);
+            }
             if (r.bump >= 0 && !bumps.count(r.bump)) {
                 std::ifstream file(dir / ("reflect-n" + std::to_string(r.bump) + ".f32"), std::ios::binary);
                 int32_t size[2]{};
@@ -424,7 +433,9 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
                 for (int k = 0; k < 3; ++k) rgb[k] = std::max(0.f, rgb[k] + (at[2][k] + (at[3][k] - at[2][k]) * edge + (at[0][k] + (at[1][k] - at[0][k]) * edge) * (c[k] - r.mean[k])) * light[k]);
                 if (r.alpha[0] >= 0 && r.alpha[1] >= 0) base[3] = r.alpha[0] + (r.alpha[1] - r.alpha[0]) * edge, seen_alpha = base[3];
             } else
-            for (int k = 0; k < 3; ++k) rgb[k] = std::max(0.f, rgb[k] + (much[k] * (c[k] - r.mean[k]) + twice[k] * (c[k] * c[k] - r.mean[k] * r.mean[k])) * light[k] * reflections->strength);
+            // The short form keeps one share for the whole surface: from the front, and what the angle adds.
+            const float seen = reflections->line && r.exponent > 0 ? r.share[0] + r.share[1] * std::pow(std::max(0.f, 1 - facing), r.exponent) : 1;
+            for (int k = 0; k < 3; ++k) rgb[k] = std::max(0.f, rgb[k] + (much[k] * (c[k] * seen - r.mean[k]) + twice[k] * (c[k] * c[k] - r.mean[k] * r.mean[k])) * light[k] * reflections->strength);
         }
         if (m.has_added_light()) {
             *blend = '+';

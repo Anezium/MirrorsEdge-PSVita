@@ -253,6 +253,8 @@ struct Program {
     std::map<std::string,float> scalars;  // authored value of each scalar parameter, lower-case
     bool runner = false;                  // reads the strength of Runner Vision
     bool fades = false;                   // reads the distance to the eye, taken from the settings
+    bool timed = false;                   // reads the time, taken from the settings
+    Object* film = nullptr;               // the TextureMovie that it shows
     std::string trace, error;
 
     int emit(Node n) {
@@ -402,6 +404,8 @@ struct Settings {
     std::optional<float> depth;           // the distance to the eye, for a graph that reads it
     std::function<TextureData(Object*)> load;  // with it, reflections and highlights take the values of their pictures
     Object* sky = nullptr;                     // CubeMapOverride of the map that is cooked
+    std::function<bool(Object*)> film;  // true for a TextureMovie whose pictures the cook has
+    float time = 0;                     // of a screen that changes its picture with the time
 };
 
 // The cube that a material shows. The PC marks a cube with "CM_GenericOutdoor" in its name (0x00e9fd24) and reads the
@@ -628,7 +632,11 @@ struct Compiler {
                 if (std::find(p.cubes.begin(),p.cubes.end(),cube) == p.cubes.end()) p.cubes.push_back(cube);
                 return p.emit({Op::Cube,0,0,0,settings.load ? mean_reflection(cube,settings.load) : reflected_light(t->path()),4});
             }
-            if (!is_level_texture(t)) throw std::runtime_error("non-2D texture");
+            const bool film = settings.film && settings.film(t);
+            if (film) {
+                if (p.film && p.film != t) throw std::runtime_error("two films");
+                p.film = t;
+            } else if (!is_level_texture(t)) throw std::runtime_error("non-2D texture");
             int uv = inputs.pin(e,"Coordinates") ? pin(e,"Coordinates") :
                 p.emit({Op::Coord,0,0,0,{1,1}});
             auto it = std::find(p.textures.begin(),p.textures.end(),t);
@@ -677,8 +685,9 @@ struct Compiler {
             return p.emit({Op::Lerp,a,b,pin(e,"Alpha",.5f)});
         }
         if (type == "Time" && !live && is_screen()) {
-            trace << "=0";
-            return p.constant(0);
+            trace << '=' << settings.time;
+            p.timed = true;
+            return p.constant(settings.time);
         }
         if ((type == "Sine" || type == "Cosine") && !live && is_screen()) {
             // Nothing else than the time may move it: a wave over the surface is not one picture.
@@ -1285,7 +1294,7 @@ inline std::optional<DepthGain> depth_gain(const Program& p) {
 // under a middling light, and everywhere when E has the hue of D.
 // `least` is an emission that another look of the same surface needs: they share the light map.
 inline float fit_emission(std::vector<float>& base, const std::vector<float>& glow, bool shaded, float least = 0,
-                          float light = .5f) {
+                          float light = .5f, bool exact = false) {
     constexpr float most = 8;
     float d=0, e=0, peak=0;
     for (size_t i=0;i<base.size();++i) {
@@ -1298,7 +1307,7 @@ inline float fit_emission(std::vector<float>& base, const std::vector<float>& gl
         // Keep the base bright enough for BC1, and at most one.
         amount=std::min(e/std::max(d,1e-3f),(d*light+e)/.1f-light);
         amount=std::ceil(std::clamp(std::max(amount,peak-light),0.f,most)*16)/16;
-        amount=std::max(amount,least);
+        amount=exact ? least : std::max(amount,least);  // the pictures of a film share it
     }
     for (size_t i=0;i<base.size();++i)
         base[i]=shaded ? (base[i]*light+glow[i])/(light+amount) : base[i]+glow[i];
@@ -1328,7 +1337,7 @@ template<class Load>
 Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh = nullptr,
             unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false,
             bool shaded = true, float least_emission = 0, float light = .5f, std::vector<float>* linear = nullptr,
-            Headroom headroom = Headroom::None) {
+            Headroom headroom = Headroom::None, bool exact_emission = false) {
     Result out;
     Program p = source;
     if (!p.complete() || (p.color < 0 && p.alpha < 0)) return out;
@@ -1487,7 +1496,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         }
     }
     if (p.glow >= 0) {
-        out.emission=fit_emission(rgb,glow,shaded,least_emission,light);
+        out.emission=fit_emission(rgb,glow,shaded,least_emission,light,exact_emission);
         std::copy_n(rgb.begin(),3,out.solid.begin());
         for (auto& c : rgb) c=std::min(c,1.f);
     } else if (headroom != Headroom::None) {

@@ -5,6 +5,9 @@ source $RECIPE/env.sh
 for l in sp01_z0/scene/characters sp01_z0/audio sp01_z2/audio; do [ ! -L $T/$l ] || rm $T/$l; ln -sT $O/$l $T/$l; done
 mkdir -p $WORK/char-root $WORK/campaign-root; ln -sfn $CAMPAIGN_PLAIN $WORK/campaign-root/plain; ln -sfn $T/game $WORK/campaign-root/game
 ln -sf $O/sp00/characters/* $WORK/char-root/; [ -e $O/sp00/characters/celeste-stand.van ] || ln -sfn $O/sp01b/characters/celeste-stand.van $WORK/char-root/
+# The packages of the riot shield alone, and the folder where the Kismet, music and damage cases write their files for the PC bench.
+mkdir -p $WORK/riot $WORK/kismet/order
+ln -sf $COOK_DATA/game/TdGame/CookedPC/Characters/{AT_Cop,CH_TKY_Cop_Riot}.upk $COOK_DATA/game/TdGame/CookedPC/Weapons/WP_RiotShield.upk $CAMPAIGN_PLAIN/{Core,Engine,GameFramework,TdGame,Tp,Ts}.upk $WORK/riot/
 rm -rf $S/ui; $S/lzo/me_cook_ui $D $S/ui > ui.log 2>&1 || { cat ui.log; exit 1; }
 export D  # me_skel_pc_sp00 reads this very name
 # Every package of the campaign, for the cases that ask for a level of another chapter, under those of Flight with their voices.

@@ -9,6 +9,7 @@
 
 #include "game.h"
 #include "level_collision.h"
+#include "me_flare.h"
 #include "me_hud.h"
 #include "me_menus.h"
 #include "me_nav_octree.h"
@@ -16,6 +17,7 @@
 #include "me_post.h"
 #include "me_fade.h"
 #include "me_material_params.h"
+#include "me_scene_lamps.h"
 #include "me_rigid_body.h"
 #include "me_runner_vision.h"
 #include "player.h"
@@ -68,6 +70,7 @@ struct MeNativeState {
     MeMatineeCast* matinee_cast = nullptr;
     MeRunnerVision runner_vision;
     MeMaterialParams material_params;
+    MeSceneLamps scene_lamps;
     MeRigidBodies rigid_bodies;
     NavOctree navigation;
     Object* scene_client = nullptr;
@@ -93,6 +96,7 @@ struct MeHudLiveTelemetry {
     MeScreenFade fade;
     MeCameraFade camera_fade;
     MeHitPicture hit;
+    std::vector<MeFlare> flares;
     float speed_blur = 0.f;  // what MeSpeedBlur gives to the shader
     float display_gamma = 0.f;  // 0: the profile has not spoken, the renderer keeps its own
     std::string active_objective_id;

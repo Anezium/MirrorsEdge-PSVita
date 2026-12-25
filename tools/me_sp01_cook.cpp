@@ -46,8 +46,10 @@
 #include "me_decal_cook.h"
 #include "me_diffuse_material.h"
 #include "me_material_states.h"
+#include "me_screens.h"
 #include "me_lightmaps.h"
 #include "me_mesh_bodies.h"
+#include "me_mirror_cook.h"
 #include "me_mover_light.h"
 #include "me_scene_writer.h"
 #include "me_sky.h"
@@ -334,6 +336,12 @@ struct Cook {
     std::optional<SettableScalars> settable;
     float least_emission = 0;  // what the other looks of the surface need
     float surface_light = .5f;  // the light that the image is exact at
+    static inline ScreenFrames screens;  // --screens
+    static inline fs::path screens_out;  // the films of the console
+    static inline bool screen_times = true;  // --no-screen-times: a screen keeps its first picture
+    bool filming = false;                // the pictures of a film are baked: full size, and one emission
+    std::map<Object*, TextureData> film_layers;
+    std::string film_file;               // of the material that `lower` made last
     std::function<float()> moving_light;  // the light of the moving section that is cooked now
     int looks = 0;
     std::map<Object*, std::optional<beam::Match>> beams;  // what the additive materials are
@@ -354,6 +362,7 @@ struct Cook {
     int placed = 0, hidden = 0, absent = 0, overrides = 0, vertex_lit = 0, atlas_lit = 0;
     int models = 0, bsp_faces = 0, num_views = 0, override_lists = 0;
     int override_slots = 0, non_null_slots = 0, loi_actors = 0, loi_draws = 0;
+    size_t own_channels = 0, unset_channels = 0;  // draws with other lighting channels than a wall, meshes without any
     // Moving meshes without a light map: lit in finish(), when every light and wall is known.
     struct Mover {
         LitActor actor;
@@ -455,6 +464,14 @@ struct Cook {
 
     TextureData source(Object* obj, int limit = -1) {
         if (!obj) throw std::runtime_error("missing texture source");
+        if (screens.find(obj)) return screens.picture(obj, filming ? 0 : limit < 0 ? max_diffuse : limit);
+        if (filming) {
+            if (auto it = film_layers.find(obj); it != film_layers.end()) return it->second;
+            filming = false;
+            auto layer = source(obj, limit);
+            filming = true;
+            return film_layers.emplace(obj, std::move(layer)).first->second;
+        }
         TextureData t;
         std::string error;
         if (campaign && obj->package && obj->package->name() == "FX_TextureGeneric") {
@@ -554,7 +571,7 @@ struct Cook {
                         is_backdrop_texture(info.material->package->name(),name) ? max_backdrop : max_diffuse;
         const auto run = [&](const graph::Program& program) {
             return graph::bake(program,[&](Object* tex) { return source(tex,cap); },
-                               cap,mesh,first,count,factor,encoded,shaded,least_emission,surface_light,nullptr,headroom);
+                               cap,mesh,first,count,factor,encoded,shaded,least_emission,surface_light,nullptr,headroom,p.film != nullptr);
         };
         auto out = run(p);
         if (p.fades && mesh && out.valid)
@@ -562,14 +579,42 @@ struct Cook {
         return out;
     }
 
-    // Host only: what a drawn reflection needs, beside the scene. me_path_view --reflect 1 reads it.
+    // What a drawn reflection needs, beside the scene: mirrors.tsv for me_mirror_pack, and with --reflect-files the whole
+    // pictures of it, which me_path_view --reflect reads.
+    inline static bool mirror_rows = false, mirror_files = false;
     std::map<Object*, int> cubes, bumps;
+    std::ofstream mirror_table;
+    void mirror_row(int slot, Object* cube, const std::vector<float>& colour, const std::vector<float>& amount,
+                    const std::vector<float>& front, const std::vector<float>& edge, const graph::Vec& mean) {
+        const auto& mat = scene.materials.at(slot);
+        if (mat.texture_index < 0 && !mat.has_base_tint()) return;
+        const float light[3] = {mean[0], mean[1], mean[2]};
+        const auto s = mirror::shorten(colour, amount, front, edge, light);
+        if (!mirror_table.is_open()) {
+            mirror_table.open(dst / "mirrors.tsv");
+            mirror_table << "material\ttexture\tcube\tamount\tleft\tat\tby\tfront\tangle\tmean\n";
+        }
+        mirror_table << mat.name << '\t' << (mat.texture_index < 0 ? "-" : scene.textures.at(mat.texture_index)) << '\t' << cube->path()
+                     << '\t' << s.amount << '\t' << s.left;
+        for (const auto* v : {s.look.at, s.look.by}) mirror_table << '\t' << v[0] << ' ' << v[1] << ' ' << v[2];
+        mirror_table << '\t' << s.look.front << '\t' << s.look.angle << '\t' << light[0] << ' ' << light[1] << ' ' << light[2] << '\n';
+    }
+    MeCubeImage cube_image(Object* cube) {
+        const char* sides[] = {"FacePosX","FaceNegX","FacePosY","FaceNegY","FacePosZ","FaceNegZ"};
+        MeCubeImage image;
+        for (int f = 0; f < 6; ++f) {
+            const ads::Plane plane(source(apt::property(cube,sides[f]).object(),256));
+            image.faces[f].side = plane.w;
+            for (int y = 0; y < plane.h; ++y) for (int x = 0; x < plane.w; ++x) image.faces[f].pixels.push_back({plane.at(x,y,0),plane.at(x,y,1),plane.at(x,y,2)});
+        }
+        return image;
+    }
     std::ofstream mirrors, mirror_gains, mirror_edges;
     struct Frame { Vec3 normal, tangent; float side = 1; };
     std::vector<Frame> frames;  // of each vertex
     void reflect(int slot, const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh, unsigned first, unsigned count) {
         const auto uv = baked_uv.find(slot);
-        if (p.cubes.empty() || !p.complete() || p.color < 0 || uv == baked_uv.end()) return;
+        if (!mirror_rows || p.cubes.empty() || !p.complete() || p.color < 0 || uv == baked_uv.end()) return;
         const int cap = info.material && info.material->package &&
                         is_backdrop_texture(info.material->package->name(),scene.materials[slot].name) ? max_backdrop : max_diffuse;
         graph::Vec mean{};
@@ -586,25 +631,31 @@ struct Cook {
             if (!made.valid || made.uv.channel != uv->second.channel || made.uv.u != uv->second.u || made.uv.v != uv->second.v) return;
         }
         if (part[0].size() != part[1].size() || part[0].size() != part[2].size()) return;
-        if (!mirrors.is_open()) { mirrors.open(dst / "reflect.tsv"); mirror_gains.open(dst / "reflect.gain", std::ios::binary); mirror_edges.open(dst / "reflect.edge", std::ios::binary); }
+        if (mirror_files && !mirrors.is_open()) { mirrors.open(dst / "reflect.tsv"); mirror_gains.open(dst / "reflect.gain", std::ios::binary); mirror_edges.open(dst / "reflect.edge", std::ios::binary); }
         auto [it, fresh] = cubes.emplace(p.cubes.front(),int(cubes.size()));
         if (fresh) {
-            const char* sides[] = {"FacePosX","FaceNegX","FacePosY","FaceNegY","FacePosZ","FaceNegZ"};
-            std::ofstream out(dst / ("reflect-" + std::to_string(it->second) + ".f32"), std::ios::binary);
-            for (auto* side : sides) {
-                const ads::Plane plane(source(apt::property(it->first,side).object(),256));
-                const int32_t n = plane.w;
+            const auto image = cube_image(it->first);
+            vita::MirrorSky sky;
+            const auto bytes = mirror::picture(image,256,sky);
+            std::ofstream half(dst / ("mirror-" + it->first->path() + ".sky"), std::ios::binary);
+            half.write(reinterpret_cast<const char*>(&sky),sizeof sky);
+            half.write(reinterpret_cast<const char*>(bytes.data()),std::streamsize(bytes.size()));
+            std::ofstream out;
+            if (mirror_files) out.open(dst / ("reflect-" + std::to_string(it->second) + ".f32"), std::ios::binary);
+            for (const auto& face : image.faces) {
+                const int32_t n = face.side;
                 out.write(reinterpret_cast<const char*>(&n),4);
-                for (int y = 0; y < plane.h; ++y) for (int x = 0; x < plane.w; ++x)
-                    for (int k = 0; k < 3; ++k) { const float c = plane.at(x,y,k); out.write(reinterpret_cast<const char*>(&c),4); }
+                out.write(reinterpret_cast<const char*>(face.pixels.data()),std::streamsize(face.pixels.size()*12));
             }
         }
         const int w = made.image.mips.empty() ? 1 : made.image.mips[0].width, h = made.image.mips.empty() ? 1 : made.image.mips[0].height;
+        std::vector<float> amount(part[1].size()), front, edge;
         for (int i = 0; i < w*h; ++i) for (int k = 0; k < 3; ++k) {
             // The colour is a + b c + d c c of the reflected colour c.
             const float a = part[0][i*3+k], m = part[1][i*3+k]-a, t = part[2][i*3+k]-a, u = mean[k];
             const float g[2] = {u > 0 ? (4*m-t)/(2*u) : 0.f, u > 0 ? (t-2*m)/(2*u*u) : 0.f};
             mirror_gains.write(reinterpret_cast<const char*>(g),8);
+            amount[i*3+k] = g[0]+2*u*g[1];
         }
         mirrors << slot << '\t' << it->second << '\t' << it->first->path() << '\t' << p.cubes.size() << '\t' << p.fresnel << '\t' << w << '\t' << h;
         for (int k = 0; k < 3; ++k) mirrors << '\t' << mean[k];
@@ -612,7 +663,7 @@ struct Cook {
         if (p.bump && int(p.bump_uv[0]) == uv->second.channel) {
             auto [at, first_time] = bumps.emplace(p.bump,int(bumps.size()));
             bump = at->second;
-            if (first_time) {
+            if (first_time && mirror_files) {
                 auto data = source(p.bump,cap);
                 const ads::Plane plane(data);
                 std::ofstream out(dst / ("reflect-n" + std::to_string(bump) + ".f32"), std::ios::binary);
@@ -642,8 +693,69 @@ struct Cook {
             const float u = mean[i%3];
             const float g[4] = {u > 0 ? (side[1][i]-side[0][i])/u : 0.f, u > 0 ? (side[3][i]-side[2][i])/u : 0.f, side[1][i]-part[1][i], side[3][i]-part[1][i]};
             mirror_edges.write(reinterpret_cast<const char*>(g),16);
+            front.push_back(g[0]), edge.push_back(g[1]);
         }
         mirrors << '\t' << exponent << '\t' << alpha[0] << '\t' << alpha[1] << '\n';
+        // The picture of the half cube holds one power of the Fresnel term.
+        if (exponent != mirror::kPower) front.clear(), edge.clear();
+        mirror_row(slot,it->first,part[1],amount,front,edge,mean);
+    }
+
+    // The largest emission that a picture of the film needs. All its pictures and the light map share one.
+    float film_emission(const MaterialInfo& info, const graph::Program& p, const std::string& name, const RenderMesh* mesh,
+                        unsigned first, unsigned count, bool encoded, bool shaded) {
+        auto free = p;
+        free.film = nullptr;  // the bake looks for it
+        float most = 0;
+        const uint32_t pictures = screens.find(p.film)->pictures, step = std::max(1u, pictures / 24);
+        for (screens.at = 0; screens.at < pictures; screens.at += step)
+            most = std::max(most, bake(info,free,name,mesh,first,count,graph::scalar(1),encoded,shaded).emission);
+        screens.at = 0;
+        return most;
+    }
+
+    // The film of the surface whose first picture is `still`. False: only that picture stays.
+    bool make_film(const MaterialInfo& info, const graph::Program& p, const std::string& name, const RenderMesh* mesh, unsigned first,
+                   unsigned count, graph::Vec factor, bool encoded, bool shaded, graph::Headroom headroom,
+                   const graph::Result& still, std::string& rule) {
+        const auto& source = *screens.find(p.film);
+        std::unique_ptr<ScreenFilmWriter> film;
+        const auto drop = [&](const char* why) {
+            ++diagnostics;
+            rule += std::string(" diagnostic=film-") + why;
+            screens.at = 0;
+            filming = false;
+            film_layers.clear();
+            return false;
+        };
+        filming = true;
+        for (screens.at = 0; screens.at < source.pictures; ++screens.at) {
+            const auto out = bake(info,p,name,mesh,first,count,factor,encoded,shaded,headroom);
+            if (!out.valid || out.image.mips.empty() || out.image.format != TextureFormat::DXT1) return drop("not-baked");
+            if (out.emission != still.emission || out.gain != still.gain || out.uv.channel != still.uv.channel ||
+                out.uv.u != still.uv.u || out.uv.v != still.uv.v) return drop("changes-its-light");
+            const auto& mip = out.image.mips.front();
+            if (!film) film = std::make_unique<ScreenFilmWriter>(mip.width, mip.height, source.rate,
+                (source.loops ? kScreenFilmLoops : 0) | (source.starts ? kScreenFilmStarts : 0), p.film->path());
+            if (!film->add(mip.data)) return drop("size");
+        }
+        screens.at = 0;
+        filming = false;
+        film_layers.clear();
+        const auto bytes = film->finish();
+        Sha256 hash;
+        hash.update(bytes.data(), bytes.size());
+        film_file = sha256_hex(hash.digest()).substr(0, 16);
+        fs::create_directories(screens_out);
+        const auto part = screens_out / (film_file + ".part");
+        std::ofstream file(part, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+        file.close();
+        if (!file) throw std::runtime_error("cannot write " + part.string());
+        fs::rename(part, screens_out / (film_file + ".film"));
+        rule += " film=" + film_file;
+        std::cout << "film " << name << ' ' << film_file << ' ' << bytes.size() << " bytes, " << source.pictures << " pictures\n";
+        return true;
     }
 
     // The other looks of the material in `slot` follow it. No draw uses them: the game swaps them in.
@@ -812,6 +924,8 @@ struct Cook {
             auto name = "Graph-" + sha256_hex(texture_digest(out.image)) + ".vtex";
             mat.texture_index = store(out.image,name,info,false);
             ++baked;
+            if (p.film && !screens_out.empty())
+                make_film(info,p,mat.name,mesh,first,count,factor,vertex_lit || runner,shaded,headroom,out,rule);
             if (bc3 && !p.masked) ++coverage;
         }
         if (out.opacity) {
@@ -942,6 +1056,7 @@ struct Cook {
             graph::Settings settings;
             settings.keep_dark = settable->count(obj) != 0;  // Kismet may light it
             settings.sky = sky;
+            settings.film = [](Object* t) { return screens.find(t) != nullptr; };
             if (highlights) settings.load = [this](Object* tex) { return source(tex,64); };
             prog->second = graph::Compiler(obj,settings).compile(info.blend);
         }
@@ -1031,6 +1146,13 @@ struct Cook {
                 if (highlights) pictures.load = [this](Object* tex) { return source(tex,64); };
                 states = material_states(obj,info.blend,p,live == settable->end() ? nullptr : &live->second,loi,8,pictures);
                 least_emission = 0;
+                if (p.timed && states.empty() && screen_times)
+                    states = timed_states(obj,info.blend,p,pictures,[this](Object* tex) { return source(tex,64); });
+                film_file.clear();
+                if (p.film && p.glow >= 0) {
+                    if (lit && moving_light) surface_light = moving_light();
+                    least_emission = film_emission(info,p,mat.name,mesh,first,count,lit || loi,shaded);
+                }
                 if (!states.empty() && p.glow >= 0) {
                     if (lit && moving_light) surface_light = moving_light();
                     const bool encoded = lit || loi;
@@ -1088,6 +1210,18 @@ struct Cook {
         scene.materials.push_back(std::move(mat));
         if (compiled) reflect(int(scene.materials.size())-1,info,p,mesh,first,count);
         if (compiled) add_looks(states,info,mesh,first,count,shaded,loi);
+        if (compiled && !film_file.empty()) {
+            // No draw uses it: it says which film the surface shows.
+            const size_t slot = size_t(it->second);
+            auto shows = scene.materials.at(slot);
+            vita::MeMaterialLook look;
+            look.film = film_file;
+            shows.name = look.name(shows.name, slot);
+            emission.push_back(emission.at(slot));
+            rules.push_back("film-of=" + std::to_string(slot));
+            scene.materials.push_back(std::move(shows));
+        }
+        film_file.clear();
         least_emission = 0;
         surface_light = .5f;
         return it->second;
@@ -1362,6 +1496,16 @@ struct Cook {
         }
         if (gathering) return;
         if (scene.draws.size() == first_draw && !waiting) throw std::runtime_error(obj->path() + ": empty mesh");
+        // The lamps of a scene ask for the channels while the game runs. Most meshes have the ones of a common wall, and the
+        // PC gives those to a mesh whose channels nobody set.
+        const uint32_t channels = lighting_channels(obj), common = channel_bits(obj, {"BSP", "Static"});
+        if (!apt::property(obj, "LightingChannels").field("bInitialized").flag()) {
+            ++unset_channels;
+        } else if (!channels || channels & ~common) {
+            if (channels >> 24) throw std::runtime_error(obj->path() + ": lighting channels past the flags of a draw");
+            for (size_t j = first_draw; j < scene.draws.size(); ++j) scene.draws[j].flags |= vita::scene_channel_flags(channels);
+            own_channels += scene.draws.size() - first_draw;
+        }
         if (bound) {
             for (size_t j = first_draw; j < scene.draws.size(); ++j) {
                 scene.draws[j].binding_index = int32_t(scene.bindings.size());
@@ -1764,6 +1908,9 @@ struct Cook {
                     rooms.add(corner(0), corner(1), corner(2), flags & vita::kMaterialTwoSided);
                 }
             }
+            // A beam has no soft end at a wall: say how many meet one before their far end, and the most that is lost.
+            size_t cut = 0;
+            float kept = 1;
             for (const auto i : draws) {
                 const auto& d = scene.draws[i];
                 const auto packed_end = [&](size_t v) { return reinterpret_cast<uint8_t*>(&scene.vertices[d.first_vertex + v]) + 12; };
@@ -1783,6 +1930,9 @@ struct Cook {
                 // lights is around its middle.
                 const bool lamp = beam::unpack(scene.materials.at(d.material_index).flags).kind == beam::Kind::Cone;
                 const auto inside = lamp ? rooms.entry(ends[0], ends[1]) : middle;
+                const float part = rooms.free_part(inside, ends[1]);
+                cut += part < .98f;
+                kept = std::min(kept, part);
                 for (uint32_t v = 0; v < d.vertex_count; ++v) {
                     const size_t id = d.first_vertex + v;
                     auto* bytes = packed_end(v);
@@ -1794,7 +1944,8 @@ struct Cook {
                     std::copy_n(packed.begin() + 8, 4, bytes + 8);
                 }
             }
-            std::cout << "beam rooms: level=" << level << " binding=" << binding << " draws=" << draws.size() << " walls=" << rooms.walls() << '\n';
+            std::cout << "beam rooms: level=" << level << " binding=" << binding << " draws=" << draws.size() << " walls=" << rooms.walls()
+                      << " cut_by_wall=" << cut << " least_kept=" << kept << '\n';
         }
     }
 
@@ -1918,7 +2069,7 @@ struct Cook {
         }
         std::printf("placements=%d absent=%d hidden=%d overrides=%d atlas=%d vertex=%d BSP=%d/%d views=%d\n",
                     placed, absent, hidden, overrides, atlas_lit, vertex_lit, models, bsp_faces, num_views);
-        std::printf("strip_doors=%d\n", strip_doors);
+        std::printf("strip_doors=%d own_lighting_channels=%zu unset=%zu\n", strip_doors, own_channels, unset_channels);
         const char* label = campaign ? stem.c_str() : "Edge";
         std::printf("%s bindings=%zu material_lists=%d\n", label, scene.bindings.size(), override_lists);
         std::printf("%s slots=%d non_null=%d LOI actors=%d draws=%d\n",
@@ -2506,7 +2657,7 @@ int main(int argc, char** argv) try {
     if (argc < 3) {
         std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] "
                      "[--only boot,link,collision,scene[,audio]] [--chapters table] [--survey file] [--zone z0|pt2|all | "
-                     "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] | --backdrop map [--light 512]] [--no-highlights] [--no-late-levels]\n";
+                     "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] | --backdrop map [--light 512]] [--no-highlights] [--mirrors] [--no-late-levels] [--screens <me_screen_frames.py>] [--no-screen-times]\n";
         return 2;
     }
     std::cout << std::unitbuf;
@@ -2522,6 +2673,9 @@ int main(int argc, char** argv) try {
         const std::string key = argv[i];
         if (key == "--shared-textures") { shared = true; continue; }
         if (key == "--no-late-levels") { late_too = false; continue; }  // the zones as before docs/engine/rule-late-levels.md
+        if (key == "--no-screen-times") { me::story_cook::Cook::screen_times = false; continue; }
+        if (key == "--mirrors") { me::story_cook::Cook::mirror_rows = true; continue; }
+        if (key == "--reflect-files") { me::story_cook::Cook::mirror_rows = me::story_cook::Cook::mirror_files = true; continue; }
         if (key == "--no-highlights") { me::story_cook::Cook::highlights = false; continue; }
         require(++i < argc && *argv[i], "missing value: " + key);
         const std::string value = argv[i];
@@ -2544,6 +2698,10 @@ int main(int argc, char** argv) try {
             me::story_cook::survey.file.open(value);
             require(bool(me::story_cook::survey), "cannot write " + value);
         }
+        else if (key == "--screens") {
+            require(fs::is_directory(value), "no folder " + value);
+            me::story_cook::Cook::screens.folder = value;
+        }
         else if (key == "--set") sets = value;
         else if (key == "--backdrop") {
             // One map, one zone, no checkpoint in the map: the city behind the menus.
@@ -2564,6 +2722,7 @@ int main(int argc, char** argv) try {
         require(!refused.count(spec->id), "the table of " + spec->id + " names other levels than this program: write it again");
         require(!tasks.count("audio"), "chapter audio is a separate cook");
         const auto root = input / NameTable::lower(spec->id);
+        if (!me::story_cook::Cook::screens.folder.empty()) me::story_cook::Cook::screens_out = root / "screens";
         StagedPackages staged;
         const auto selection = selected_sets(*spec, sets);
         me::story_cook::ChapterLights lights;
