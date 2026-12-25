@@ -1488,8 +1488,9 @@ int main() {
         amr::check_parts_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/check_parts_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME ray_triangles=%d check_parts_slow=%d\n", amr::ray_triangles, amr::check_parts_slow);
         amr::me_no_hull_push = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_hull_push.flag", &mode_stat) == 0;
+        amr::no_moving_hull = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_moving_hull.flag", &mode_stat) == 0;
         amr::no_hit_materials = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_hit_materials.flag", &mode_stat) == 0;
-        std::fprintf(file, "ME no_hull_push=%d no_hit_materials=%d\n", amr::me_no_hull_push, amr::no_hit_materials);
+        std::fprintf(file, "ME no_hull_push=%d no_moving_hull=%d no_hit_materials=%d\n", amr::me_no_hull_push, amr::no_moving_hull, amr::no_hit_materials);
         amr::travel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/travel_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME travel_slow=%d\n", amr::travel_slow);
         amr::copy_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/copy_slow.flag", &mode_stat) == 0;
