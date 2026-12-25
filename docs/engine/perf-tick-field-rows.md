@@ -3,7 +3,7 @@ title: Find the fields of the small special ticks once for each class
 kind: perf
 scope: engine-in-game-file
 status: host-proven
-commits: []
+commits: [3c1c5564]
 files: [src/core/field_row.h, src/core/me_player.cpp, src/core/me_voice.cpp, src/core/me_weapon_tick.cpp, src/core/me_hud_effects.cpp, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---

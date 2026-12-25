@@ -3,7 +3,7 @@ title: Remember the number of a bone, and the fields of a head that follows her
 kind: perf
 scope: engine
 status: host-proven
-commits: [cfa793f2]
+commits: [6e281308]
 files: [src/core/animtree.cpp, src/core/me_training.cpp, src/core/me_player.cpp, src/core/field_row.h, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---
