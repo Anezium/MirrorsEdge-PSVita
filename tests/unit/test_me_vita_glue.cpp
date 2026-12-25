@@ -202,6 +202,28 @@ TEST(me_vita_glue_audio_keeps_one_port_for_all_worlds) {
     CHECK(!port_open);
 }
 
+// The title gives the volumes of the player to the groups before its sound is bound: they stay.
+TEST(me_vita_glue_audio_keeps_the_volume_that_the_menus_gave) {
+    amrtest::TempDir bank("me-glue-XXXXXX");
+    std::ofstream(bank.path + "/audio-manifest.txt")
+        << "wave\tTest\tA\tima\t48000\t1\t512\t260\tunused.ima\tsfx\t0\t0\t1\t1\n";
+    for (const bool own : {false, true}) {
+        Linker linker;
+        Vm vm(linker);
+        World world(linker, vm);
+        MeAudioBridge bridge;
+        CHECK(bridge.init(bank.path));
+        register_audio_runtime(vm, world);
+        float master = -1.f;  // the last one that the mixer got
+        audio_instance()->on_group_volume = [&](const std::string& group, float gain) { if (group == "Master") master = gain; };
+        audio_instance()->set_group_volume("Master", .3f);
+        if (own) bridge.set_master_volume(.8f);
+        CHECK(bridge.bind());
+        CHECK_EQ(master, own ? .8f : .3f);
+        audio_instance()->on_group_volume = nullptr;
+    }
+}
+
 TEST(me_vita_glue_audio_threaded_frames_pause_and_ring_pressure) {
     amrtest::TempDir bank("me-glue-XXXXXX");
     std::ofstream(bank.path + "/audio-manifest.txt")

@@ -96,6 +96,7 @@ private:
     bool mix_below_skin_ = false;
     std::atomic<bool> mix_low_{false};  // written by the mixer thread
     float gain_ = 1.f;
+    bool gain_given_ = false;
     bool paused_ = false;
     bool live_output_ = false;
 };
