@@ -148,7 +148,7 @@ TEST(particle_completion_template_delay) {
         uint32_t first_only = 0, recalc = 0;
     } required_values;
     struct LodValues { Object* required; Object* spawn; };
-    struct SpawnValues { ScriptArray rate_table; };
+    struct SpawnValues { ScriptArray rate_table; uint8_t op, chunk; };
     Class system_class, emitter_class, lod_class, required_class, spawn_class;
     ScriptStruct raw;
     raw.kind = ObjKind::ScriptStruct;
@@ -186,10 +186,13 @@ TEST(particle_completion_template_delay) {
     add(required_class, "bDurationRecalcEachLoop", PropKind::Bool, offsetof(RequiredValues, recalc), 4);
     add(spawn_class, "Rate", PropKind::Struct, 0, sizeof(SpawnValues), &raw);
     add(raw, "LookupTable", PropKind::Array, 0, sizeof(ScriptArray), &float_inner);
+    // A saved table always has its operation and its chunk size (rule-inherited-struct-members): here one constant.
+    add(raw, "Op", PropKind::Byte, offsetof(SpawnValues, op), 1);
+    add(raw, "LookupTableChunkSize", PropKind::Byte, offsetof(SpawnValues, chunk), 1);
 
     Object system, emitter, lod, required, spawn;
     float zeros[4]{};
-    SpawnValues spawn_values{{zeros, 4, 4}};
+    SpawnValues spawn_values{{zeros, 4, 4}, 1, 1};
     LodValues lod_values{&required, &spawn};
     Object* lod_slot = &lod;
     ScriptArray lods{&lod_slot, 1, 1};
