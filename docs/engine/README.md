@@ -24,12 +24,13 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 142)
+## Optimisations (`perf`, 143)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
 | [A level that returns is not read twice to prove it did not change](perf-respawn-source-dates.md) | engine | host-proven | After a death the console stood still for 25.4 s, and for 20.3 s after the next one. |
 | [A played sound keeps no more memory than its wave, and a turn of a loop only the first part](perf-room-of-played-sounds.md) | engine | host-proven | After the checkpoint `After_Balance_Walk` a cistern picked a wave that was not in memory, so it started late (`me_sp01_vita_continue_story`, red since the loops draw again). |
+| [A short loop for the voices that only play](perf-audio-short-loop.md) | engine | host-proven | At the worst places of the first Edge and Flight zones the mixer runs 7 to 9 million instructions per tick on an Apple M5, for 32 heard voices. |
 | [Append whole object names before folding path keys](perf-bulk-path-folding.md) | engine | host-proven | Path construction accounted for most export registration instructions on a streamed arrival. |
 | [Ask only the events that hear the end of an actor](perf-destroy-events.md) | engine | vita-measured | On the Vita the tick that ends the policemen of `Escape_Off_Spt` spends 46.7 ms on it. |
 | [Ask only the leaving level what its code still needs](perf-departure-code-check.md) | engine | host-proven | A level with code stops the console for up to 658 ms when it leaves. |
