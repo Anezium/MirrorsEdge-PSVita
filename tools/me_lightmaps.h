@@ -96,6 +96,18 @@ struct ChartAxis {
     }
 };
 
+// The level cook asks in which texel a vertex is (scene_chunk_cook.h, Chart::include). On the centre of a texel the
+// rounding of a float answers, and that depends on where the chart is in its page: one level then has two forms in two
+// zones, and the pack refuses it. So move such a vertex by a few thousandths of a texel. From 1/16 on the product of a
+// half and a size up to 1024 fits a float together with the place, so there is nothing to round.
+inline uint16_t off_texel_centre(uint16_t uv, int texels) {
+    for (;; ++uv) {
+        if (half_to_float(uv) >= 1.f / 16) return uv;
+        const float at = half_to_float(uv) * texels - .5f;
+        if (std::abs(at - std::round(at)) >= 1.f / 512) return uv;
+    }
+}
+
 // A colour that lies once over a surface and multiplies its light: see me_spread_layer.h.
 struct Stain {
     float density[2] = {};  // the texels that it needs for one unit of the light UV
@@ -287,20 +299,21 @@ public:
                 order.push_back(&piece.part);
             }
             std::stable_sort(order.begin(), order.end(), [](const Part* a, const Part* b) { return a->texels[1] > b->texels[1]; });
-            // Rows of pieces, in the width that takes the fewest texels.
+            // Rows of pieces, in the width that takes the fewest texels. The level cook copies one texel more than the shader
+            // reads (scene_chunk_cook.h, Chart::include): an empty one goes round the chart, or the copy takes a neighbour's.
             const auto pack = [&](int width) {
-                int x = 0, y = 0, row = 0;
+                int x = 1, y = 1, row = 0;
                 for (auto* part : order) {
-                    if (x + part->texels[0] > width) y += row, x = row = 0;
+                    if (x + part->texels[0] > width - 1) y += row, x = 1, row = 0;
                     part->at[0] = x;
                     part->at[1] = y;
                     x += part->texels[0];
                     row = std::max(row, part->texels[1]);
                 }
-                return y + row;
+                return y + row + 1;
             };
             int best = 0;
-            for (int width = widest; width <= side; width += 4) {
+            for (int width = widest + 2; width <= side; width += 4) {
                 const int height = pack(width);
                 if (height <= side && (!best || width * height < best * pack(best))) best = width;
             }
@@ -325,7 +338,8 @@ public:
             const auto& part = pieces.at(find(int(i))).part;
             auto& v = vertex(i);
             const auto moved = [&](uint16_t uv, int k) {
-                return float_to_half((part.at[k] + (half_to_float(uv) - part.origin[k]) / part.extent[k] * part.texels[k]) / (k ? chart.h : chart.w));
+                const int side_of_chart = k ? chart.h : chart.w;
+                return off_texel_centre(float_to_half((part.at[k] + (half_to_float(uv) - part.origin[k]) / part.extent[k] * part.texels[k]) / side_of_chart), side_of_chart);
             };
             v.u2 = moved(v.u2, 0);
             v.v2 = moved(v.v2, 1);

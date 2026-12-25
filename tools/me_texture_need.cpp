@@ -94,13 +94,15 @@ struct Shown {
     }
 };
 
-struct Gain { uint64_t pixels = 0; double off = 0; };
+// `off`: how far the two cooks are apart. `before` and `after`: how far each is from the reference.
+struct Gain { uint64_t pixels = 0; double off = 0, before = 0, after = 0; };
 
 int run(int argc, char** argv) {
     std::map<std::string, std::string> arg;
     for (int i = 1; i + 1 < argc; i += 2) arg[argv[i]] = argv[i + 1];
     if (argc % 2 == 0 || !arg.count("--scenes") || !arg.count("--cameras") || !arg.count("--report"))
-        fail("usage: me_texture_need --scenes <chapter dir> --cameras <tsv> --report <tsv> [--threads 4] [--width 480]");
+        fail("usage: me_texture_need --scenes <chapter dir> --cameras <tsv> --report <tsv> [--threads 4] [--width 480] "
+             "[--against <chapter dir> --gain <tsv> [--reference <chapter dir>]]");
     const auto views = read_views(arg["--cameras"]);
     const int threads = arg.count("--threads") ? std::stoi(arg["--threads"]) : 4;
     const int width = arg.count("--width") ? std::stoi(arg["--width"]) : 480, height = width * 544 / 960;
@@ -113,7 +115,7 @@ int run(int argc, char** argv) {
     std::ofstream gain;
     if (arg.count("--against")) {
         gain.open(arg.at("--gain"));
-        gain << "zone\tpattern\tview\tpixels\toff\n";
+        gain << "zone\tpattern\tview\tpixels\toff" << (arg.count("--reference") ? "\tbefore\tafter\n" : "\n");
     }
     for (size_t first = 0; first < views.size();) {
         size_t last = first;
@@ -125,14 +127,16 @@ int run(int argc, char** argv) {
         const Textures texture = [&](int i) -> const Chain& { return chains[i]; };
         std::unique_ptr<Shown> apart;
         if (gain.is_open()) apart = std::make_unique<Shown>(other, views[first].zone, false);
-        std::map<int, std::map<size_t, Gain>> gains;
+        std::unique_ptr<Shown> reference;  // the same zone with larger pictures, from the code that the patterns do not use
+        if (apart && arg.count("--reference")) reference = std::make_unique<Shown>(arg.at("--reference"), views[first].zone, false);
+        std::map<int, std::map<size_t, Gain>> gains;  // -1: everything without a pattern
         std::map<int, Need> needs;
         std::mutex order;
         size_t next = first;
         std::atomic<bool> bad{false};
         const auto work = [&] {
             for (;;) {
-                Geometry geometry, again;
+                Geometry geometry, again, third;
                 size_t view;
                 {
                     std::lock_guard<std::mutex> lock(order);
@@ -140,6 +144,7 @@ int run(int argc, char** argv) {
                     view = next++;
                     geometry = zone.move(views[view], view == first ? 60 : 2);
                     if (apart) again = apart->zone.move(views[view], view == first ? 60 : 2);
+                    if (reference) third = reference->zone.move(views[view], view == first ? 60 : 2);
                 }
                 std::map<int, Need> mine;
                 const auto picture = draw(scene, geometry, texture, views[view], width, height, 960, {}, [&](const TextureFragment& f) {
@@ -149,13 +154,28 @@ int run(int argc, char** argv) {
                 std::map<int, Gain> off;
                 if (apart) {
                     const auto theirs = draw(apart->zone.scene, again, [&](int i) -> const Chain& { return apart->chains[i]; }, views[view], width, height);
+                    decltype(draw(scene, geometry, texture, views[view], width, height)) best;
+                    if (reference) best = draw(reference->zone.scene, third, [&](int i) -> const Chain& { return reference->chains[i]; }, views[view], width, height);
+                    const auto same_place = [&](const auto& a, const auto& b, size_t i) {
+                        return a.vertex[i] >= 0 && b.vertex[i] >= 0 && std::abs(a.depth[i] - b.depth[i]) <= .01f * a.depth[i];
+                    };
                     for (size_t i = 0; i < theirs.vertex.size(); ++i) {
-                        if (theirs.vertex[i] < 0 || picture.vertex[i] < 0 || std::abs(theirs.depth[i] - picture.depth[i]) > .01f * theirs.depth[i]) continue;
-                        const int m = apart->zone.scene.draws[apart->zone.owner[theirs.vertex[i]]].material_index;
-                        if (!apart->patterns.count(m)) continue;
+                        if (!same_place(theirs, picture, i) || (reference && !same_place(theirs, best, i))) continue;
+                        int m = apart->zone.scene.draws[apart->zone.owner[theirs.vertex[i]]].material_index;
+                        if (!apart->patterns.count(m)) {
+                            if (!reference) continue;
+                            m = -1;
+                        }
                         auto& g = off[m];
                         ++g.pixels;
-                        for (int k = 0; k < 3; ++k) g.off += std::abs(theirs.at(views[view], i, k) - picture.at(views[view], i, k)) / 3;
+                        for (int k = 0; k < 3; ++k) {
+                            const float a = picture.at(views[view], i, k), b = theirs.at(views[view], i, k);
+                            g.off += std::abs(b - a) / 3;
+                            if (!reference) continue;
+                            const float c = best.at(views[view], i, k);
+                            g.before += std::abs(a - c) / 3;
+                            g.after += std::abs(b - c) / 3;
+                        }
                     }
                 }
                 std::lock_guard<std::mutex> lock(order);
@@ -180,8 +200,11 @@ int run(int argc, char** argv) {
         std::vector<std::thread> pool;
         for (int t = 0; t < threads; ++t) pool.emplace_back(work);
         for (auto& t : pool) t.join();
-        for (const auto& [m, seen] : gains) for (const auto& [view, g] : seen)
-            gain << views[first].zone << '\t' << apart->patterns.at(m) << '\t' << views[view].name << '\t' << g.pixels << '\t' << g.off << '\n';
+        for (const auto& [m, seen] : gains) for (const auto& [view, g] : seen) {
+            gain << views[first].zone << '\t' << (m < 0 ? "-" : apart->patterns.at(m)) << '\t' << views[view].name << '\t' << g.pixels << '\t' << g.off;
+            if (reference) gain << '\t' << g.before << '\t' << g.after;
+            gain << '\n';
+        }
         for (const auto& [m, n] : needs) {
             const auto& mat = scene.materials[m];
             const auto& top = chains[mat.texture_index].levels.front();

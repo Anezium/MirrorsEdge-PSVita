@@ -62,10 +62,11 @@ std::optional<Spread> spread(Program p, Load load, const RenderMesh& mesh, unsig
         std::vector<UV> places;   // of the pattern, where the product is fitted
         std::vector<Vec> shown;   // the pattern there
         size_t few = 0;           // that many of them are enough to paint, the brightest
-        Vec at(Streams uv, const Vec& colour, const UV& place, std::vector<Vec>& reg) const {
+        Vec at(Streams uv, const Vec& colour, const UV& place, std::vector<Vec>& reg, const Program* other = nullptr) const {
             for (int k=0;k<4;++k) if (stream(k,channels) == keep) uv[k]=place;
-            if (!p.evaluate(uv,images,reg,-1,colour)) return scalar(NAN);
-            return reg[p.color];
+            const auto& q = other ? *other : p;
+            if (!q.evaluate(uv,images,reg,-1,colour)) return scalar(NAN);
+            return reg[q.color];
         }
         Vec rest(const Streams& uv, const Vec& colour, std::vector<Vec>& reg, size_t used) const {
             Vec sum{}, square{};
@@ -83,6 +84,7 @@ std::optional<Spread> spread(Program p, Load load, const RenderMesh& mesh, unsig
 
     // The texels of each spread picture for one unit of the light UV, on the middle triangle of the surface. One that
     // needs more than a page repeats too: it keeps its mean, and the pattern of the other UV is what shows.
+    const Program whole = p;
     std::array<float,2> density{};
     for (size_t i=0;i<p.code.size();++i) {
         const auto& n=p.code[i];
@@ -175,7 +177,7 @@ std::optional<Spread> spread(Program p, Load load, const RenderMesh& mesh, unsig
     for (size_t i : some) {
         const auto rest=s->rest(table[i],colour(i),reg,s->few);
         for (size_t j=0;j<s->places.size();j+=3) {
-            const auto c=s->at(table[i],colour(i),s->places[j],reg);
+            const auto c=s->at(table[i],colour(i),s->places[j],reg,&whole);
             for (int k=0;k<3;++k) {
                 missed+=std::pow(c[k]-rest[k]*s->shown[j][k],2);
                 all+=c[k]*c[k];
@@ -223,6 +225,45 @@ std::optional<Spread> spread(Program p, Load load, const RenderMesh& mesh, unsig
         return out;
     };
     return out;
+}
+
+// How far a baked image is from its material, all over the surface: the mean difference of the encoded colours.
+// `linear` is what bake() gives, `stain` the rest that multiplies the light, if there is one.
+template<class Load>
+float distance(const Program& p, Load load, const RenderMesh& mesh, unsigned first, unsigned count, const Result& image,
+               const std::vector<float>& linear, const Stain* stain = nullptr) {
+    constexpr int side = 128;
+    const int channels = mesh.num_tex_coords;
+    const bool vertex = streams(p,channels) & vertex_input;
+    std::vector<Vec> colours;
+    const auto table = chart(mesh,first,count,mesh.lightmap_channel,side,side,vertex ? &colours : nullptr);
+    if (table.empty() || !image.valid) return INFINITY;
+    std::vector<ads::Plane> planes;
+    for (auto* t : p.textures) planes.emplace_back(load(t));
+    std::vector<std::array<float,3>> rest;
+    if (stain && stain->paint) rest = stain->paint(side,side,UV{0,0},UV{1,1});
+    const int w = image.image.mips.empty() ? 0 : image.image.mips[0].width, h = w ? image.image.mips[0].height : 0;
+    std::vector<Vec> reg;
+    double sum = 0;
+    for (size_t i=0;i<table.size();++i) {
+        if (!p.evaluate(table[i],planes,reg,-1,vertex ? colours[i] : scalar(1))) return INFINITY;
+        const auto& uv = table[i][stream(image.uv.channel,channels)];
+        const float x=uv[0]*image.uv.u*w-.5f, y=uv[1]*image.uv.v*h-.5f, fx=x-std::floor(x), fy=y-std::floor(y);
+        for (int k=0;k<3;++k) {
+            float shown = image.solid[k];
+            if (w) {
+                const auto texel = [&](int dx, int dy) {
+                    const auto wrap = [](float at, int size) { return int(at-std::floor(at/size)*size) % size; };
+                    return linear[(size_t(wrap(std::floor(y)+dy,h))*w+wrap(std::floor(x)+dx,w))*3+k];
+                };
+                shown = (texel(0,0)*(1-fx)+texel(1,0)*fx)*(1-fy)+(texel(0,1)*(1-fx)+texel(1,1)*fx)*fy;
+            }
+            if (!rest.empty()) shown *= rest[i][k];
+            const auto code = [](float v) { return std::pow(std::max(v,0.f),1/2.2f); };
+            sum += std::abs(code(shown)-code(reg[p.color][k]));
+        }
+    }
+    return float(sum/(3*table.size()));
 }
 
 }  // namespace amr::me::graph

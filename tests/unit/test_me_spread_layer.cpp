@@ -114,6 +114,39 @@ TEST(me_spread_layer_a_tile_mask_leaves_the_pattern) {
     }
 }
 
+// The dirt of a flower bed in Flight: the tiles have the other UV and repeat too often for a chart. Their mean took their
+// place, the split found no error, and the tiles were gone.
+TEST(me_spread_layer_a_lost_layer_counts_as_a_worse_picture) {
+    const auto mesh = a_floor();
+    const auto gap = [&](const Program& p, const auto& load, const Program& shown, int limit, const Stain* stain = nullptr) {
+        std::vector<float> linear;
+        const auto image = bake(shown, load, limit, &mesh, 0, 6, scalar(1), false, true, 0, .5f, &linear);
+        return distance(p, load, mesh, 0, 6, image, linear, stain);
+    };
+    Object grain, tiles;
+    Program p;
+    p.textures = {&grain, &tiles};
+    const int fine = p.select(p.emit({Op::Sample, p.emit({Op::Coord, 1, 0, 0, {4, 4}}), 0}), 7),
+              tile = p.select(p.emit({Op::Sample, p.emit({Op::Coord, 2, 0, 0, {6, 6}}), 1}), 7);
+    p.color = p.emit({Op::Multiply, fine, tile});
+    const auto load = [&](Object* t) {
+        if (t == &grain) return picture(8, [](int x, int) { const uint8_t v = x & 1 ? 200 : 198; return std::array<uint8_t, 3>{v, v, v}; });
+        return picture(256, [](int x, int y) { const uint8_t v = x < 40 || y < 40 ? 150 : 230; return std::array<uint8_t, 3>{v, v, v}; });
+    };
+    const auto lost = spread(p, load, mesh, 0, 6);
+    CHECK(lost.has_value());
+    if (!lost) return;
+    CHECK_EQ(streams(lost->pattern, 3), 1u << 1);
+    CHECK(lost->error > .05f);
+    CHECK(gap(p, load, lost->pattern, 128, &lost->stain) > 1.5f * gap(p, load, p, 128));
+
+    TwoLayers two;
+    two.p.color = two.p.emit({Op::Multiply, two.tile, two.choice});
+    const auto kept = spread(two.p, std::ref(two), mesh, 0, 6);
+    CHECK(kept.has_value());
+    if (kept) CHECK(gap(two.p, std::ref(two), kept->pattern, 16, &kept->stain) < .5f * gap(two.p, std::ref(two), two.p, 16));
+}
+
 TEST(me_spread_layer_says_when_a_colour_is_no_product) {
     TwoLayers two;
     auto& p = two.p;
@@ -143,6 +176,26 @@ TEST(me_spread_layer_without_a_change_needs_no_chart) {
     auto dark = mesh;
     dark.lightmap_channel = -1;
     CHECK(!spread(two.p, std::ref(two), dark, 0, 6));
+}
+
+// The question of the level cook, scene_chunk_cook.h: in which texel is this vertex?
+TEST(me_light_pages_a_vertex_keeps_its_texel_at_any_place_of_the_page) {
+    size_t unsure = 0, moved_far = 0, differ = 0;
+    for (int texels : {6, 8, 14, 16, 78, 209, 551, 640, 1000}) for (uint16_t uv = 0; half_to_float(uv) <= 1; ++uv) {
+        const auto texel = [&](uint16_t at, int left) {
+            return int(std::floor((half_to_float(at) * (float(texels) / 1024) + float(left) / 1024) * 1024 - .5f)) - left;
+        };
+        const uint16_t safe = off_texel_centre(uv, texels);
+        const int here = texel(safe, 0), raw = texel(uv, 0);
+        if (std::abs(half_to_float(safe) - half_to_float(uv)) * texels > 1.f / 30) ++moved_far;
+        for (int left = 1; left <= 1024 - texels; left += 1 + left / 5) {
+            differ += texel(safe, left) != here;
+            unsure += texel(uv, left) != raw;
+        }
+    }
+    CHECK(unsure > 0);  // the trap is there
+    CHECK_EQ(differ, size_t(0));
+    CHECK_EQ(moved_far, size_t(0));
 }
 
 TEST(me_light_pages_a_stain_multiplies_the_light_of_its_draw) {
@@ -204,6 +257,18 @@ TEST(me_light_pages_a_stain_multiplies_the_light_of_its_draw) {
     CHECK_EQ(pages.stained_bytes(size_t(scene.draws[1].lightmap_index)), size_t(0));
     // Both pieces side by side, and not the empty space between them.
     CHECK(pages.stained_bytes(size_t(scene.draws[0].lightmap_index)) < size_t(2 * 46 * 20 * 4));
+    for (int i = 0; i < 8; ++i) {
+        const auto& at = scene.lightmaps[scene.draws[0].lightmap_index];
+        CHECK_EQ(scene.vertices[i].u2, off_texel_centre(scene.vertices[i].u2, int(at.uv_scale[0] * 1024)));
+        CHECK_EQ(scene.vertices[i].v2, off_texel_centre(scene.vertices[i].v2, int(at.uv_scale[1] * 1024)));
+        // What the level cook copies for this vertex is all in the chart: a texel before and three after.
+        for (int k = 0; k < 2; ++k) {
+            const float texels = at.uv_scale[k] * 1024;
+            const int low = int(std::floor(half_to_float(k ? scene.vertices[i].v2 : scene.vertices[i].u2) * texels - .5f));
+            CHECK(low >= 1);
+            CHECK(low + 3 <= int(texels));
+        }
+    }
     pages.bake(scene, dir.path);
     CHECK_EQ(scene.textures.size(), size_t(1));
     TextureData page;

@@ -343,6 +343,7 @@ struct Cook {
     // --pattern-size, --patterns: keep a pattern that repeats apart from what is spread over the surface, for all surfaces
     // where it works or for those of a list, with the size of each. See docs/engine/rule-pattern-apart.md.
     inline static int pattern_size = 0;
+    inline static bool no_budget = false;  // a scene to compare with, for no console
     inline static std::map<std::string, int> chosen;
     std::map<int, std::string> pattern_keys;  // by material, of those that are apart
     static std::string pattern_key(Object* material, Object* mesh, unsigned first) {
@@ -720,6 +721,20 @@ struct Cook {
                 std::snprintf(text,sizeof text," spread-error=%.3f density=%.0f,%.0f",apart->error,apart->stain.density[0],apart->stain.density[1]);
                 rule += text;
                 if (apart->error > .1f) apart.reset();
+            }
+            // Never a worse picture than the usual one: both beside the material itself.
+            if (apart) {
+                const auto full = [&](Object* tex) { return source(tex,1024); };
+                const int cap = is_backdrop_texture(info.material->package->name(),mat.name) ? max_backdrop : max_diffuse;
+                std::vector<float> linear;
+                const auto usual = graph::bake(p,[&](Object* tex) { return source(tex,cap); },cap,mesh,first,count,graph::scalar(1),false,shaded,0,.5f,&linear);
+                const float before = graph::distance(p,full,*mesh,first,count,usual,linear);
+                const auto pattern = graph::bake(apart->pattern,[&](Object* tex) { return source(tex,size); },size,mesh,first,count,graph::scalar(1),false,shaded,0,.5f,&linear);
+                const float after = graph::distance(p,full,*mesh,first,count,pattern,linear,&apart->stain);
+                char text[64];
+                std::snprintf(text,sizeof text," gap=%.4f,%.4f",before,after);
+                rule += text;
+                if (!(after < before)) apart.reset();
             }
         }
         const auto headroom = !room ? graph::Headroom::None : vertex_lit ? graph::Headroom::Encoded : graph::Headroom::Linear;
@@ -1960,10 +1975,10 @@ struct Cook {
                   << " max_diffuse=" << max_diffuse << " max_backdrop=" << max_backdrop
                   << " dedup=" << texture_dedups << '\n';
         // With every pattern apart the scene is only measured: no console gets it.
-        const bool measured = pattern_size && chosen.empty();
+        const bool measured = (pattern_size && chosen.empty()) || no_budget;
         if (!measured && max_diffuse == 128 && gpu > 85u * 1024 * 1024)
             throw std::runtime_error("static scene exceeds 85 MiB CDRAM budget: " + std::to_string(gpu >> 20) + " MiB");
-        if (max_diffuse > 128 && gpu_user_vb > 85u * 1024 * 1024)
+        if (!measured && max_diffuse > 128 && gpu_user_vb > 85u * 1024 * 1024)
             throw std::runtime_error("HD texture+index CDRAM exceeds 85 MiB budget");
         std::printf("VSC1 vertices=%zu triangles=%zu draws=%zu textured=%zu batches=%zu materials=%zu "
                     "masked=%zu translucent=%zu additive=%zu two_sided=%zu VTX1=%zu arena=%zu\n",
@@ -2449,7 +2464,7 @@ void audio(const fs::path& data, const fs::path& input, const fs::path& boot_sta
 
 int main(int argc, char** argv) try {
     if (argc < 3) {
-        std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] [--pattern-size 128|256|512] "
+        std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] [--no-budget] [--pattern-size 128|256|512] "
                      "[--only boot,link,collision,scene[,audio]] [--chapters table] [--survey file] [--zone z0|pt2|all | "
                      "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] | --backdrop map [--light 512]] [--no-highlights] [--no-late-levels]\n";
         return 2;
@@ -2467,6 +2482,7 @@ int main(int argc, char** argv) try {
         const std::string key = argv[i];
         if (key == "--shared-textures") { shared = true; continue; }
         if (key == "--no-late-levels") { late_too = false; continue; }  // the zones as before docs/engine/rule-late-levels.md
+        if (key == "--no-budget") { me::story_cook::Cook::no_budget = true; continue; }
         if (key == "--no-highlights") { me::story_cook::Cook::highlights = false; continue; }
         require(++i < argc && *argv[i], "missing value: " + key);
         const std::string value = argv[i];
