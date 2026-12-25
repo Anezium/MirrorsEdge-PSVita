@@ -3,7 +3,7 @@ title: Levels in memory together hold one copy of a collision mesh
 kind: perf
 scope: engine-in-game-file
 status: host-proven
-commits: [324b0c52]
+commits: [324b0c52, 6e8cca93]
 files: [src/core/collision_instanced.cpp, src/core/collision_instanced.h, src/core/level_collision.cpp, src/core/level_collision.h, src/core/async_package_loader.cpp, src/core/me_sp01.cpp, src/vita/me_main.cpp, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
 ---
@@ -71,6 +71,8 @@ A level whose meshes are all new loads up to 2 % slower. Levels below 40 µs los
 Not measured.
 
 ## Limits and reuse
+
+The length of an image that comes from a bundle must be the one in its header (`alc3_an_image_of_another_length_is_refused`). The bytes that a collision world reports hold every mesh as long as one level or a loader has it, whoever brought it (`alc3_the_world_counts_a_shared_mesh_while_it_stays`).
 
 All collision of Mirror's Edge has to be cooked again. A file of version 5 or 6 stops with a line that says so.
 

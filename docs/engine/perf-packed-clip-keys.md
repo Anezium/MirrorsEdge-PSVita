@@ -56,3 +56,5 @@ Not measured.
 A pose now decodes two turns for each bone and clip. That costs 0.05 s in 4,158 frames on the host, 12 µs a frame, 2 %. The console is not measured. Compare `whole_keys.flag` there on the Office fight.
 
 A limit on the decoded clips that drops the one not used for longest was written and measured (branch `me/clip-limit`). Before this change a limit of 4 MB took 3 MB off the heap of chapter 2. After it, limits of 2, 3, 4 and 6 MB do not lower the largest heap: clips in use cannot go, and a clip that may return needs its packed bytes kept.
+
+`MeParkourInput` keeps the root of 19 parkour clips by the address of the clip and never drops one. A scan of all packages of the campaign finds the clips of her two bodies in `TdGame.u` and `AS_C1P_*`, `AS_F3P_*` only, and no level holds one. They stay for the whole game, so this list needs no pruning. `AS_BF_SP07_PursuitFemale` and `AS_AI_PursuitCop_OneHanded` hold one clip each with such a name, for other bodies. The lookup goes by her own clip and never asks for them.
