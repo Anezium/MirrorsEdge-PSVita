@@ -55,7 +55,7 @@ def before_a_wall(values, r):
     values.update({'pawn.Rotation+0': r.choice([0, 0, r.randrange(-9000, 9000) & 0xFFFF]), 'pawn.Rotation+4': int((yaw + r.uniform(-.4, .4)) * 32768 / math.pi) & 0xFFFF, 'pawn.Rotation+8': 0})
 
 
-bot('bot_vault_place', 0x11F91B0, 0x11F95C0, 2680, 'TdMove_VaultBot',
+bot('bot_vault_place_at_a_wall', 0x11F91B0, 0x11F95C0, 2680, 'TdMove_VaultBot',
     [*PLACE, *angles('pawn.Rotation'), *axes('self.StartLocation', -3000, 3000), *axes('self.HandLocation', -3000, 3000), F('self.bVaultOnto', 'b'), F('self.bHighVault', 'b'), *AIR, *hits(1)],
     [*[(f'ret+{4 * k}', 'f') for k in range(3)], *asked(1)], 'UTdMove_VaultBot::GetPreciseLocation', world=True, args=['&ret'], blocks={'ret': 12}, host='native_in_world:GetPreciseLocation', pawn='TdBotPawn', shape=before_a_wall, edges=False,
     near={f'ret+{4 * k}': .04 for k in range(3)}, tables={mv.SINE: mv.our_sines},

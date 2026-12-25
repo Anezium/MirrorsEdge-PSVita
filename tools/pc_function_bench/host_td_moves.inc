@@ -234,7 +234,6 @@ const pcbench::Register zip_flight("zipline_flight", in_world([](Bench& b, Objec
     me_fly(b.world, pawn, b.number("dt"));
 }));
 const pcbench::Register landing_place("native_in_world:GetPreciseLandingLocation", native_in_world("GetPreciseLandingLocation"));
-const pcbench::Register vault_place("native_in_world:GetPreciseLocation", native_in_world("GetPreciseLocation"));
 const pcbench::Register bot_tick("bot_tick", in_world([](Bench& b, Object*, Object* pawn) { me_tick_bot_move(b.world, pawn, b.number("dt")); }));
 const pcbench::Register to_pipe("transfer_to_ladder", in_world([](Bench& b, Object* move, Object* pawn) {
     std::vector<MeLadderBrush> brushes;
