@@ -923,35 +923,29 @@ TEST(matinee_me_a_mover_pushes_the_same_from_each_side) {
     CHECK_EQ(pushed, 24);
 }
 
-// The flags of a mover are kept for its class. A later game can get the memory of that class for its own one, with other
-// properties. The rooms are opened, and nothing moves in them, until that happens.
-TEST(matinee_me_a_mover_of_a_later_game_pushes_with_a_class_at_an_old_address) {
-    const auto pushes = [](PushRoom& r) {
-        r.play({320, 0, 0});
-        r.tick(24);
-        return r.at(r.pawn).x > 70.f;
-    };
-    const auto open = [](PushRoom& r) { return r.open({0, 0, 0}, {20, 100, 100}, {2000, 0, 0}, {10, 100, 100}, {43, 0, 0}); };
-    int met = 0;
-    for (int games = 0; games < 5; ++games) {
-        const Class* old = nullptr;
-        {
-            PushRoom first;
-            if (!open(first)) return;
-            CHECK(pushes(first));
-            old = first.mover->cls;
-        }
-        for (int i = 0; i < 40; ++i) {
-            PushRoom next;
-            if (!open(next)) return;
-            if (next.mover->cls != old) continue;
-            ++met;
-            CHECK(pushes(next));
-            break;
-        }
-    }
-    std::printf("    a class at the address of the last one: %d times\n", met);
-    if (!met) amrtest::skip("no class came back to an old address");
+// The flags of a mover are kept for its class until a class is freed. A later game can get the memory of that class for its
+// own one, with its properties elsewhere. The allocator decides when that happens, so here the class itself changes: the
+// name bNoEncroachCheck leads to another property, one that is set. Nobody may ask the old one after a class was freed.
+TEST(matinee_me_a_mover_reads_its_flags_again_when_a_class_was_freed) {
+    PushRoom r;
+    if (!r.open({0, 0, 0}, {20, 100, 100}, {2000, 0, 0}, {10, 100, 100}, {43, 0, 0})) return;
+    r.play({320, 0, 0});
+    r.tick(12);
+    const float pushed = r.at(r.pawn).x;
+    CHECK(pushed > 50.f);  // the flags have been read
+    auto* cls = r.mover->cls;
+    auto* set = cls->find_prop(names().make("bBlockActors"));
+    const auto key = name_key(names().make("bNoEncroachCheck"));
+    const auto slot = std::find_if(cls->prop_index.begin(), cls->prop_index.end(), [&](const auto& e) { return e.prop && e.key == key; });
+    CHECK(set && slot != cls->prop_index.end());
+    if (!set || slot == cls->prop_index.end()) return;
+    slot->prop = set;
+    r.tick(1);
+    CHECK(r.at(r.pawn).x > pushed);  // no class was freed: what was kept still holds
+    const float before = r.at(r.pawn).x;
+    ++g_class_generation;
+    r.tick(11);
+    CHECK_EQ(r.at(r.pawn).x, before);
 }
 
 // A lamp of a lift that is only in its Attached list, without a Base, goes along both ways.

@@ -65,8 +65,10 @@ the normal, the way back turned round, the script asked too early, the mover tha
 
 Unit cases on boxes: a push, a squeeze with and without `bStopOnEncroach`, a lift under a ceiling, a seek of the track.
 
-`matinee_me_a_mover_of_a_later_game_pushes_with_a_class_at_an_old_address` opens games until a class comes back at the old
-address. MEASURED on the Mac: that happens in 4 of 5 tries, and without the change she is not pushed in any of the four.
+`matinee_me_a_mover_reads_its_flags_again_when_a_class_was_freed`: while a mover pushes her, the name of a flag in its
+class leads to another property. The kept one holds until `class_generation()` rises, then the new one counts. MEASURED on
+the Mac: red without the change. An earlier case opened games until a class came back at an old address, which happened on
+the Mac in 4 of 5 tries and never with the allocator of Linux.
 
 Unit cases on the data of the game:
 
