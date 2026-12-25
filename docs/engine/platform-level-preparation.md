@@ -106,7 +106,7 @@ maps, P the folder of the chapter's packages and F that of Flight.
 
 ```sh
 python3 tools/stream_ahead.py figures T SP02 P F > tools/routes/jacknife.console-stream.txt
-# Play the watching and the skipping route (skipping() of flight_stream_route.py), without a model or a list:
+# Play the watching and the skipping route (skipping_films() of flight_stream_route.py), without a model or a list:
 AMR_STREAM_UNITS=8192 AMR_TRACE_ARRIVALS=1 ME_ROUTE_UNHURT=1 me_auto_player ... 2> watch.log
 python3 tools/stream_ahead.py plan T SP02 tools/routes/jacknife.console-stream.txt watch.log skip.log > tools/routes/jacknife.stream-ahead.txt
 ```

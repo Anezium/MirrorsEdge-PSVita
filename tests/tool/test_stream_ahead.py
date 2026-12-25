@@ -14,7 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import stream_ahead  # noqa: E402
-from flight_stream_route import patient, skipping  # noqa: E402
+from flight_stream_route import patient, skipping_films  # noqa: E402
 
 TABLE = """chapter\tT\tToy\tToy_p\t3
 level\tYard\t0
@@ -84,10 +84,10 @@ class PlanTest(unittest.TestCase):
         self.assertLess(start + slope * 40, 200)
 
     def test_skipping_route(self):
-        self.assertEqual(skipping("check A 5\n#skip event film 9\nwait 14\nrun 1 2 3 4 5\n"),
+        self.assertEqual(skipping_films("check A 5\n#skip event film 9\nwait 14\nrun 1 2 3 4 5\n"),
                          "check A 5\nevent film 9\nskip\nrun 1 2 3 4 5\n")
         with self.assertRaises(ValueError):
-            skipping("check A 5\n")
+            skipping_films("check A 5\n")
 
 
 class JacknifeTest(unittest.TestCase):
@@ -123,7 +123,7 @@ class JacknifeTest(unittest.TestCase):
             (root / "console.txt").write_text(figures, encoding="utf-8")
             (root / "slower.txt").write_text("\n".join(map(slower, figures.splitlines())), encoding="utf-8")
             (root / "watch.route").write_text(patient(route), encoding="utf-8")
-            (root / "skip.route").write_text(patient(skipping(route)), encoding="utf-8")
+            (root / "skip.route").write_text(patient(skipping_films(route)), encoding="utf-8")
 
             for speed in ("console", "slower"):
                 runs = {}
