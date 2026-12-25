@@ -3,7 +3,7 @@ title: A thrown grenade and a dropped weapon are moved by one rigid body
 kind: rule
 scope: engine
 status: host-proven
-commits: [3c6cb2e3, 7ceece6c, 4b395524, b9589a8a, 8dd1ddc8, d5c47809, 42a52a32, 423731ed, 9d0c57e8, b803766e, 213fbf4b, 811c0d23, e7dd5005, 5c3835f1, 512cc01f, 9fc7a957]
+commits: [3c6cb2e3, 7ceece6c, 4b395524, b9589a8a, 8dd1ddc8, d5c47809, 42a52a32, 423731ed, 9d0c57e8, b803766e, 213fbf4b, 811c0d23, e7dd5005, 5c3835f1, 512cc01f, 9fc7a957, b430c566]
 files: [src/core/me_rigid_body.cpp, src/core/me_rigid_body.h, src/core/natives_engine.cpp, src/core/world.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -31,6 +31,8 @@ On the PC the physics library moves both (`PHYS_RigidBody`, number 10). `SetRBLi
    level throw. The rat is ONE stiff body, its nine joints are not simulated. Its skeleton is not on the console, so the largest box of its physics
    asset (the hip) stands for the whole body. GUESS: the box stands upright on the origin of the actor, which the level puts on the floor.
    With its middle on that origin, the ray along its speed met the floor from below and stopped the throw.
+   The box needs no mesh, so none is asked for. The first form asked for the mesh of the rat all the same. No level keeps the mesh of such a prop
+   when its package closes, a late request is an error, and the game stopped with it at the next change of zone, the office.
 9. `PrimitiveComponent.AddImpulse` gives a body to a `KActor`: the loose door of the office, which her barge pushes. A `KActor` has the shapes of
    the `RB_BodySetup` of its mesh (a convex shape is taken as the box around its corners), the material of its component, and a mass, by which an
    impulse is divided. The actor turns with its body. Its 44 corner and edge points each ask a ray, because a door in its frame touches the post,
@@ -78,6 +80,13 @@ any distance and behind his back.
 
   She runs through in both. Five seconds later the level hides it.
 - The rat: `me_flight_two_blasts_throw_the_dead_rat`: 23 units up, at rest 133 units away. Its flight was not compared with the PC.
+- The same case asks that no kept asset was missed. Without the change it is red with `CH_Rat.SK_Rat: native export was not retained before package
+  release`, the line that ended four whole Flights at Office, tick 2259.
+- READ, who asks for a mesh or a clip late (every caller of `ensure_mesh`, `animtree_cached_mesh` and `read_native_export` in `src/core` and
+  `src/vita`). Only skeletal meshes and clips write the error that stops the game. A static mesh of a loose prop, the riot shield and a body of the
+  level come from the collision, which writes none. A dropped weapon and a grenade ask the same cache that
+  drew them. `warm_bot_meshes` and the sockets of effects look at the kept bytes first. One caller is left without such a look: a sound in a clip
+  without a bone, played at its place (`audio_runtime.cpp`). No route has met it.
 - The dropped shotgun rests on the ground after 43 ticks, and she picks it up.
 - Cases of the player, against the branch below: 324 cases, none changed, 16 red with both. The two new ones pass.
 
