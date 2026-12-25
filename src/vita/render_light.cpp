@@ -184,7 +184,8 @@ void Renderer::draw_light_step(LightPass::Which which) {
     sceGxmSetVertexStream(context_, 0, upscale_vertices_);
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, ui_indices_, 6);
     ++draw_calls_;
-    sceGxmEndScene(context_, nullptr, nullptr);
+    static constexpr GpuScene::Id ids[] = {GpuScene::Haze, GpuScene::Glare, GpuScene::GlareAcross, GpuScene::GlareDown};
+    end_scene(ids[which == LightPass::kHaze ? 0 : which == LightPass::kGather ? 1 : across ? 2 : 3]);
 }
 
 void Renderer::bind_light_grade(bool fades) {

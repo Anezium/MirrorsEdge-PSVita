@@ -40,6 +40,7 @@
 #endif
 #include "automation/device_record.h"
 #include "vita/camera.h"
+#include "vita/gpu_scenes.h"
 #include "vita/gpu_timing.h"
 #include "vita/present_timing.h"
 #include "vita/presentation_options.h"
@@ -155,6 +156,10 @@ public:
     void set_zone_loading(const char* word) { zone_loading_ = word; }  // null: no picture
 #endif
     const GpuTiming& gpu_timing() const { return gpu_timing_; }
+    // gpu_measure.flag, before init: every scene of a frame is timed, nobody waits for the screen, and GpuTiming stays off.
+    void measure_scenes(GpuFrames* frames, bool empty) { gpu_frames_ = frames; empty_.wanted = frames && empty; }
+    void set_measured_frame(uint32_t frame) { measured_frame_ = frame; }
+    void collect_scenes() { gpu_scenes_.collect(); }
     double display_wait_ms() const { return display_wait_ms_; }
     double finish_wait_ms() const { return finish_wait_ms_; }
     struct DrawPhaseUs { uint64_t select = 0, lod = 0, sort = 0, submit = 0, end = 0; };
@@ -387,6 +392,11 @@ private:
     int draw_percent_=100;
     std::vector<SceneBounds> scene_bounds_;
     GpuTiming gpu_timing_;
+    GpuScenes gpu_scenes_;
+    GpuFrames* gpu_frames_ = nullptr;
+    uint32_t measured_frame_ = 0;
+    bool create_empty_scene(LogFn log);
+    void end_scene(GpuScene::Id id, bool last = false, const SceGxmNotification* vertex = nullptr, const SceGxmNotification* fragment = nullptr);
     std::string scene_audit_ = "normal";
     bool scene_cull_ = true, scene_cull_flip_ = false;
     bool runner_vision_ = false;
@@ -820,6 +830,12 @@ private:
     void release_flares();
     void prepare_flares(const Camera& camera, double seconds);
     void draw_flares(const float wvp[16]);
+    struct EmptyScene {  // 16 by 16 without a triangle: what the timing itself costs
+        bool wanted = false;
+        SceGxmRenderTarget* target = nullptr;
+        SceGxmColorSurface surface{};
+        MemBlock memory;
+    } empty_;
     struct HazeShader {
         Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;
