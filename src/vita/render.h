@@ -305,7 +305,7 @@ public:
     void set_npc_visible(const std::vector<uint8_t>& visible);
     // Moves the world space vertices of a row at draw time. Null draws them where they are.
     void set_npc_carry(size_t instance, const Mat4* carry);
-    // How strong the LOI light of the materials of a row is, 0 to 1. At 0 nothing more is drawn.
+    // How strong Runner Vision is on a row, 0 to 1: the light of a weapon and the colour of a body.
     void set_npc_red(size_t instance, float amount);
     // The people in the street, crowd_render.cpp. Nothing is taken before upload_crowd().
     // When it fails they are not drawn, and the game goes on.
@@ -547,7 +547,7 @@ private:
     // Character draws: one vertex uniform block (WVP plus the instance's probe
     // light) and one fragment block (tint, transfer flag, alpha cutoff).
     void set_character_uniforms(const float m[16], const CharacterLight& light);
-    void set_character_fragment(float tint, bool srgb, bool masked);
+    void set_character_fragment(float tint, bool srgb, bool masked, uint32_t flags = 0, float red = 0.f);
     // Centre and extent of a skinned stream without touching every vertex.
     bool character_bounds(const AliceDrawVertex* vertices, size_t count, float center[3],
                           float extent[3]) const;

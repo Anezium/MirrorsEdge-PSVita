@@ -2515,6 +2515,7 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
             if (id == 8046) helicopter = frame;
         });
 
+        float skids = 0;
         bool bag_pose = false, heli_pose = false, camera_moved = false, grounded = false;
         int phase = 0, held = 0, seeks = 0;
         for (; frame < 70 * hz && session.hud()->state().menu != MeHudMenu::Complete; ++frame) {
@@ -2579,6 +2580,16 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
             CHECK(rig->sequence()->name == (final ? "sp01_helicopter_hang" : "sp01_baghandoff_faith"));
             if (drawn)
                 check_staged_pose(session, final ? Sp01NpcMeshKind::Helicopter : Sp01NpcMeshKind::Celeste);
+            if (drawn && final) {
+                // Its skids are red as she hangs there: the actor of the level is an object of Runner Vision.
+                const auto& cast = session.characters();
+                for (size_t i = 0; i < cast.live_npcs().size(); ++i) {
+                    const auto& row = cast.live_npcs()[i];
+                    if (row.kind != Sp01NpcMeshKind::Helicopter || !row.visible) continue;
+                    CHECK_EQ(cast.draw_red(i), w.vm().me_state->runner_vision.strength_of(row.actor));
+                    skids = std::max(skids, cast.draw_red(i));
+                }
+            }
             PlayerCameraPOV view;
             if (!session.player_view(view, why)) throw std::runtime_error(why);
             if (std::abs(int16_t(view.rotation.pitch)) > 500) camera_moved = true;
@@ -2588,6 +2599,7 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
         story.set_action_observer({});
         CHECK(bag_pose && heli_pose && grounded && camera_moved);
         CHECK(handoff > 0 && released > handoff && helicopter > released);
+        if (drawn && !skip) CHECK_NEAR(skids, 1.f, 0.f);
         CHECK_EQ(seeks, skip ? 2 : 0);
         CHECK_EQ(complete, 1);
         CHECK(story.level_completed() && story.level_completed()->map == "Escape_p" &&

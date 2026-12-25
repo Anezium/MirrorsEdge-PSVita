@@ -3152,14 +3152,14 @@ void Renderer::set_character_uniforms(const float m[16], const CharacterLight& s
     sceGxmSetUniformDataF(buffer, char_dir_param_, 0, 4, direction);
 }
 
-void Renderer::set_character_fragment(float tint, bool srgb, bool masked) {
+void Renderer::set_character_fragment(float tint, bool srgb, bool masked, uint32_t flags, float red) {
+    const float c[4] = {tint * loi_tint_channel(flags, 0, red), tint * loi_tint_channel(flags, 1, red),
+                        tint * loi_tint_channel(flags, 2, red), 1.0f};
     if (!char_light_) {
-        const float c[4] = {tint, tint, tint, 1.0f};
         set_fragment_tint(c, masked); return;
     }
     void* buffer = nullptr;
     if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
-    const float c[4] = {tint, tint, tint, 1.0f};
     sceGxmSetUniformDataF(buffer, active_hsr_ ? hsr_[2].tint : char_tint_param_, 0, 4, c);
     const float transfer[4] = {0, 0, 0, srgb ? 1.0f : 0.0f};
     sceGxmSetUniformDataF(buffer, active_hsr_ ? hsr_[2].transfer : char_transfer_param_, 0, 4, transfer);
@@ -4814,7 +4814,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                         sceGxmSetCullMode(context_, character_cull(flags));
                         bind_material_fragment(char_light_ ? 2 : 0, masked, translucent ? 1 : 0);
                         set_character_fragment(slot >= 0 ? 1.0f : 0.55f,
-                                               slot >= 0 && npc_textures_[size_t(slot)].srgb, masked);
+                                               slot >= 0 && npc_textures_[size_t(slot)].srgb, masked, flags,
+                                               npc_red_[instance]);
                     }
                     sceGxmSetFrontDepthWriteEnable(context_, translucent ? SCE_GXM_DEPTH_WRITE_DISABLED
                                                                          : SCE_GXM_DEPTH_WRITE_ENABLED);
