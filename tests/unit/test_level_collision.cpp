@@ -1347,7 +1347,10 @@ TEST(alc3_mover_rows_see_each_live_word_and_follow_removal) {
         return fields.back().get();
     };
     Class actor_class, component_class;
+    Class moving;  // the parent of InterpActor and KActor
+    moving.name = names().make("DynamicSMActor");
     actor_class.name = names().make("InterpActor");
+    actor_class.super = &moving;
     const auto s12 = [&](const char* name, size_t at) { return field(name, PropKind::Struct, 12, at); };
     const auto s4 = [&](const char* name, size_t at) { return field(name, PropKind::Float, 4, at); };
     actor_class.own_props = {s12("Location", offsetof(ActorPose, location)), s12("Rotation", offsetof(ActorPose, rotation)),
@@ -1517,7 +1520,10 @@ TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
     auto* component = linker.resolve(package, 2);
     CHECK(component->outer == actor);
     Class actor_class, component_class;
+    Class moving;  // the parent of InterpActor and KActor
+    moving.name = names().make("DynamicSMActor");
     actor_class.name = names().make("InterpActor");
+    actor_class.super = &moving;
     Property location, scale;
     for (auto* property : {&location, &scale}) {
         property->pk = PropKind::Struct;

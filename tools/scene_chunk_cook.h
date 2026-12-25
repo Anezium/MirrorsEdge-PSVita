@@ -89,7 +89,8 @@ struct Extract {
 
     void append(const SceneData& src, SceneDraw d) {
         auto& dst = chunk.scene;
-        dst.flags = src.flags;
+        // Whether runner materials have an actor is a word about these materials. The rest of the zone has no say in it.
+        dst.flags = (src.flags & ~kSceneRunnerActors) | (dst.flags & kSceneRunnerActors);
         auto map = [](int& id, auto& ids, auto& table, const auto& source) {
             if (id < 0) return false;
             auto [it, inserted] = ids.emplace(id, int(table.size()));
@@ -100,6 +101,7 @@ struct Extract {
         const int source = d.material_index;
         if (map(d.material_index, materials, dst.materials, src.materials)) {
             map(dst.materials.back().texture_index, textures, dst.textures, src.textures);
+            if (src.materials.at(size_t(source)).flags & kMaterialRunnerVision) dst.flags |= src.flags & kSceneRunnerActors;
             // No draw names the other looks of a material. They follow it, under its new slot.
             for (size_t i = size_t(source) + 1; i < src.materials.size(); ++i) {
                 MeMaterialLook look;

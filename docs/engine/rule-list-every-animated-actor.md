@@ -3,8 +3,8 @@ title: Draw every animated actor and pawn, and report the ones that cannot be dr
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [6bda9ed0, b301045a, 194bab37, 06f364f1, 20c2dc0a, 71bf7e80, 2a0f66120]
-files: [src/core/animtree.cpp, src/vita/render.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, tools/me_cook_characters.cpp, tests/unit/test_me_sp01_vita.cpp, tools/presence_check/presence_check.py]
+commits: [6bda9ed0, b301045a, 194bab37, 06f364f1, 20c2dc0a, 71bf7e80, 2a0f66120, 5726f236]
+files: [src/core/animtree.cpp, src/vita/render.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, tools/me_cook_characters.cpp, tools/me_cast_clip.h, tests/unit/test_me_cast_clip.cpp, tests/unit/test_me_sp01_vita.cpp, tools/presence_check/presence_check.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -23,7 +23,10 @@ The cook had a fixed list of cinematic meshes. An actor out of this list was ski
   mesh, or a mesh with another skeleton, the log names the body and the pawn class. Before, such a pawn kept its
   collision and vanished without a line.
 - `tools/presence_check` compares the list of meshes drawn by the PC game in a scene with our cooked files.
-- Four flags name a clip that is in none of their sets. On PC they keep the bind pose, and so here.
+- An actor whose sets do not hold its clip keeps the bind pose, as on the PC. The cook report names it.
+- A clip whose name ends in a number, like `Windy_90`, is found (`tools/me_cast_clip.h`). A cooked name keeps the number
+  apart ("Windy", 91), and the cook compared it with the whole text. 46 flags stood still for it: 22 in chapter 1, 13
+  in Flight, 11 in the training level. They had been taken for flags without a clip.
 
 - A person of a scene can have a rig of his own in some packs, like Kate in the Office. The code sent every Kate to that
   rig, also in a pack without it, and she was left out although `cast.list` named her file. A pack without the rig now
@@ -53,6 +56,11 @@ List of drawn meshes from the running PC game: with the old cook, the paper and 
 
 `me_flight_bot_without_a_cooked_mesh_is_reported` gives one policeman a body out of the pack and expects its line.
 `me_flight_shotgun_officer_is_drawn_with_his_own_bones` draws the officer, then swaps two bones and expects the line.
+
+`me_cast_clip_with_a_number_at_its_end_is_found` is red with the comparison of before. Cast lists cooked again and compared
+with those of the release of before: 22 rows of chapter 1, 13 of Flight (zones E0 and E7) and 11 of the training level have
+got a clip; no other row has changed for it. A clip file has 13,455 bytes, five files in all. Each flag in view is now
+posed in every frame, like the flags that already moved: not measured on the console.
 
 PC reference of 2026-12-22: 14 drawn poses of the officers and 10 of the gunners, 88 matrices each. With these
 matrices the cooked meshes differ from the package meshes by 0.00006 units at most. With the bone order of the other

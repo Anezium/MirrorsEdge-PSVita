@@ -112,6 +112,8 @@ The first difference in time is the first spawn. Factories 4 and 5 of `Escape_St
 - `PS_Random` shuffles the linked places before each creation, then takes the first (PC 0x0125b7d9 for the policemen,
   0x00e08799 for the base): `me_flight_factory_that_chooses_by_chance_shuffles_its_places`. The game uses it for five groups
   of the convoy (chapter 8) and two of the pursuit (chapter 6). The draws are the ones of our own seed, not of the PC.
+  READ at 0x01258690: a place that `SpawnActor` refuses is passed over, and the next place of the same order is tried in the same
+  tick. The case wants a man at the first place, or at a later one when another man stands on each place before it.
 - `bCheckSpawnCollision` is not implemented. The PC action stays active until its dead reach
   `SpawnCount`; ours ends with the last spawn. `bForceStasis` does not stop a policeman here.
 - A script `Spawn` asks FindSpot too, see [the spawn rule](rule-spawn-in-free-space.md).

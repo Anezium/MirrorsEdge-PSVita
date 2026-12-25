@@ -3,6 +3,7 @@
 #include "core/me_trace.h"
 #include "core/particle_source.h"
 #include "core/player.h"
+#include "me_skin_rows.h"
 #include "vita/me_sp01_vita.h"
 #include <cstring>
 #include <fstream>
@@ -100,8 +101,7 @@ struct Sp01LevelTrace {
 class RouteDraws {
     std::ofstream out;
     std::vector<AliceDrawVertex> arms, legs;
-    std::vector<std::vector<AliceDrawVertex>> buffers;
-    std::vector<AliceDrawVertex*> outputs;
+    SkinRows buffers;
     route::DrawAudit audit;
     std::ofstream skin;
     Sp01SkinPoses poses;
@@ -133,15 +133,14 @@ public:
         if (!enabled()) return;
         arms.resize(cast.upper.vertices.size());
         legs.resize(cast.parts.at(0).vertices.size());
-        for (auto size : cast.draw_capacities()) buffers.emplace_back(size);
-        for (auto& row : buffers) outputs.push_back(row.data());
         if (const char* path = std::getenv("ME_ROUTE_POSES")) poses.open(path, cast);
     }
     void sample(Sp01VitaSession& game, int frame) {
         if (!enabled()) return;
         auto& w = game.story().scene.world;
         auto& cast = game.characters();
-        if (!cast.skin_multi(arms.data(),legs.data(),outputs.data(),outputs.size()))
+        buffers.fit(cast);
+        if (!cast.skin_multi(arms.data(),legs.data(),buffers.outputs(),buffers.size()))
             throw std::runtime_error("draw audit failed to skin cast");
         poses.sample(cast);
         levels.sample(cast,frame);
