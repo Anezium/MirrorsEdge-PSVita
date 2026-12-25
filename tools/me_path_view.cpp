@@ -717,6 +717,23 @@ int run(int argc, char** argv) {
                     return p;
                 };
                 const auto ours = made(job.geometry, v);
+                if (arg.count("--at")) {  // X Y ... of the picture: the surface there
+                    std::istringstream in(arg.at("--at"));
+                    for (int x, y; in >> x >> y;) {
+                        const size_t i = size_t(y) * kWidth + size_t(x);
+                        const int corner = ours.vertex[i];
+                        for (size_t n = 0; corner >= 0 && n < scene.draws.size(); ++n) {
+                            const auto& d = scene.draws[n];
+                            if (uint32_t(corner) < d.first_vertex || uint32_t(corner) >= d.first_vertex + d.vertex_count) continue;
+                            const auto& q = scene.vertices[size_t(corner)];
+                            const auto& m = scene.materials[d.material_index];
+                            const auto* tone = reinterpret_cast<const uint16_t*>(reinterpret_cast<const char*>(&q) + 16);
+                            std::printf("at %d %d draw %zu %s flags %x light map %d, rgb %.4f %.4f %.4f light %.4f %.4f %.4f, corner %.0f %.0f %.0f, last words %g %g %g\n", x, y, n,
+                                        m.name.c_str(), m.flags, d.lightmap_index, ours.rgb[i * 3], ours.rgb[i * 3 + 1], ours.rgb[i * 3 + 2], ours.light[i * 3],
+                                        ours.light[i * 3 + 1], ours.light[i * 3 + 2], q.x, q.y, q.z, half_to_float(tone[0]), half_to_float(tone[1]), half_to_float(tone[2]));
+                        }
+                    }
+                }
                 if (depths.is_open()) {
                     // What the eye rests on, and how much of the picture is well behind it.
                     const float eye = ours.depth[size_t(kHeight / 2) * kWidth + kWidth / 2];

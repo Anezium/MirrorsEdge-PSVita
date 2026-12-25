@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -164,7 +165,7 @@ struct Reflections {
     }
     std::vector<Frame> frames;  // by vertex
     float strength = 1;
-    bool swapped = true;  // the pictures of the PC fit with the binormal first
+    bool swapped = !std::getenv("ME_CUBE_PLAIN");  // the pictures of the PC fit with the binormal first
     bool read(const std::filesystem::path& dir, int side) {
         std::ifstream in(dir / "reflect.tsv"), gains(dir / "reflect.gain", std::ios::binary), all(dir / "reflect.frames", std::ios::binary);
         for (std::string line; std::getline(in, line);) {
