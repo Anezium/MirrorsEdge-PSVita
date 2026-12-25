@@ -62,6 +62,9 @@ def films(out, game, languages):
             for language in languages:
                 if language not in spoken[name]:
                     yield f"films: {name} has no voices in {language}"
+    for name in sorted(spoken):
+        if name.startswith("loading") and not filled(out / "films" / f"{name}.film"):
+            yield f"films: {name}.film, which shows while a level loads, is not there"
 
 
 def voices(out, languages, banks=BANKS):
@@ -82,7 +85,7 @@ def voices(out, languages, banks=BANKS):
 
 
 def menus(out):
-    for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/city/TdMainMenu.vsc"):
+    for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/A_HUD.upk", "menus/TdMainMenu_Audio0.upk", "menus/audio/audio.vap", "menus/city/TdMainMenu.vsc"):
         if not filled(out / name):
             yield f"menus: {name} is not there"
 
@@ -160,7 +163,7 @@ def placed(out):
     for table in sorted(out.rglob("characters/cast.list")):
         seen = set()
         for cells in (line.split("\t") for line in table.read_text(encoding="utf-8").splitlines()):
-            if len(cells) < 5 or cells[4] != "placed" or cells[2] in seen:
+            if len(cells) < 5 or cells[4] not in ("placed", "factory") or cells[2] in seen:
                 continue
             seen.add(cells[2])
             head = (table.parent / cells[2]).read_bytes()[:20] if filled(table.parent / cells[2]) else b""

@@ -45,7 +45,8 @@ class Complete(unittest.TestCase):
         self.put(self.out / "films/films.tsv", "\n".join("\t".join(r) for r in [("name", "seconds", "sound", "language", "file"), *rows]) + "\n")
         for r in rows:
             self.put(self.out / "films" / r[4], "film")
-        for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/city/TdMainMenu.vsc"):
+        self.put(self.out / "films/loadingsimple.film", "film")
+        for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/A_HUD.upk", "menus/TdMainMenu_Audio0.upk", "menus/audio/audio.vap", "menus/city/TdMainMenu.vsc"):
             self.put(self.out / name, "x")
         self.put(self.game / "Engine/Config/BaseEngine.ini", "[a]")
         self.put(self.out / "game/Engine/Config/BaseEngine.ini", "[a]")
@@ -81,7 +82,7 @@ class Complete(unittest.TestCase):
         self.assertIn("RED     films: scene_01 has no voices in DEU", said.getvalue())
 
     def test_each_thing_that_goes_is_named(self):
-        for path in ("films", "films/films.tsv", "films/scene_02_INT.mp4", "films/startupmovie_-.mp4", "menus.meup", "languages.txt", "menus",
+        for path in ("films", "films/films.tsv", "films/scene_02_INT.mp4", "films/startupmovie_-.mp4", "films/loadingsimple.film", "menus.meup", "languages.txt", "menus",
                      "menus/city", "game", "game/Engine/Config/BaseEngine.ini", "game/TdGame/Config", "game/TdGame/Localization/FRA", "sp01_z0/audio/FRA", "sp01_z2/audio/INT/audio.vst", "audio/FRA/audio.vap", "sp01b/characters/crowd.list",
                      "sp01b/characters/weapons.list", "sp01b/characters/weapon-A-1.vsk",
                      "sp01b/characters/bodies.list", "sp01b/characters/body-a-c.vsk", "sp01b/characters/weapon-S-1.vsk",
@@ -159,8 +160,10 @@ class Recipe(unittest.TestCase):
 
     def test_every_sound_bank_is_cooked_for_every_language_with_its_packages(self):
         banks = [line for line in (self.shared + self.cook).split("\n") if "/me_cook_audio" in line]
-        self.assertEqual(len(banks), 3)  # a chapter with streamed levels, the tutorial, the two of the Edge
-        for line in banks:
+        menus = [line for line in banks if " --menus " in line]  # songs and buttons, the same in every language
+        self.assertEqual(len(menus), 1)
+        self.assertEqual(len(banks), 4)  # a chapter with streamed levels, the tutorial, the two of the Edge, the menus
+        for line in [b for b in banks if b not in menus]:
             self.assertRegex(line, r'--loc "\$[ST]/[\w-]+"')
             self.assertRegex(line, r"--lang \$[l4]")
         for cook, call in ((self.cook, 'streamed_bank sp01b "$C" $O/sp01b/audio $l'), (self.read("chapter-cook.sh"), 'streamed_bank $ID "$X" $F/audio $l')):
