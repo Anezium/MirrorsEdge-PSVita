@@ -33,7 +33,22 @@ Two faults, one behind the other:
 - A level without a `SeqAct_SetStaticMesh` cooks to the same file.
 
 ## Proof
-@@PROOF@@
+All MEASURED on the host with the game data.
+
+`me_campaign_bars_of_the_tunnel_hurt_her` starts chapter 4 at `Train_Ride`, puts her on the roof of the train and lets her stand:
+
+| Program | Blows of 20 | Other damage |
+| --- | --- | --- |
+| this one | 6 | 0 |
+| without the touch of a mover (red) | 0 | 0 |
+| without the change of the mesh (this case stays green) | 3, all from bars that were placed as bars | 0 |
+
+`me_worn_mesh_gives_its_collision` gives the 7 actors of `Subway_Train_Spt` and `Subway_Roof_Spt` each of their meshes, 22 changes. After each
+one 400 casts are compared with a level cooked with that mesh, bit for bit: 8,800 casts, 0 wrong. Without the change of the mesh 1,306 are wrong.
+
+The rings draw their mesh again at every round, about every 240 ticks, for as long as she rides.
+
+Not run: the full suite. No chapter was played from start to end with it.
 
 ## Gain
 The bars hurt, as on the PC.
