@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -22,6 +24,7 @@
 #include "linker.h"
 #include "matinee.h"
 #include "movement.h"
+#include "particle_source.h"
 #include "props.h"
 #include "ue_math.h"
 
@@ -1786,42 +1789,239 @@ uint8_t team_number(World& w, Object* pawn) {
 bool of_class(World& w, Object* actor, const char* cls) { return actor && actor->is_a(w.linker().find_class(cls)); }
 }  // namespace
 
-void me_look_ahead(World& w, Object* hud) {
-    if (w.get_bool(hud, "bAnimatedFocusDistance")) return;
-    auto* player = w.get_object(hud, "PlayerOwner");
-    auto* pawn = w.get_object(player, "Pawn");
-    w.set_bool(hud, "bCrosshairOnEnemy", false);
-    const auto see = [&](Object* target, float distance) {
-        w.set_object(hud, "TargetingActor", target);
-        w.set_float(hud, "TargetingHitDistance", distance);
-    };
-    PlayerCameraPOV view;
-    SweepHit hit;
-    Vec3 start{};
+bool look_ahead_slow = std::getenv("ME_LOOK_AHEAD_SLOW") != nullptr;
+
+namespace {
+// What the game keeps of the long line from the camera.
+struct Ahead {
+    Object* target = nullptr;
+    bool enemy = false;
+    Object* shown = nullptr;  // the object that ActivateLOI is for
     bool found = false;
-    if (pawn && read_view_target(w.get_object(player, "PlayerCamera"), &view) && collision_world()) {
-        float ahead[3];
-        rot_to_vector(view.rotation.pitch, view.rotation.yaw, ahead);
-        const float reach = w.get_float(hud, "TargetingMaxDistance");
-        start = view.location;
-        const Vec3 end{ahead[0]*reach + start.x, ahead[1]*reach + start.y, ahead[2]*reach + start.z};
-        found = me_trace::movement_hit(w, pawn, start, end, {}, 0xa24df, hit, false, true);
+    Vec3 at{};
+    float distance = 0.f;
+};
+
+constexpr uint32_t look_flags = 0xa24df;
+enum : uint8_t { Sticky = 1, Shown = 2 };
+
+// Both flags are in the packages. No script and no native function writes them.
+uint8_t look_marks(const Object* actor) {
+    if (!actor || !actor->cls) return 0;
+    return uint8_t((apt::is_a(actor, "InterpActor") && apt::property(actor, "bIsStickyWhenAimedAt").flag() ? Sticky : 0) |
+                   (apt::property(actor, "bLOIObject").flag() ? Shown : 0));
+}
+
+float nothing_ahead(World& w) {
+    return w.get_float(w.linker().find_class("TdGame.TdHUD")->cdo, "TargetingMaxDistance");
+}
+
+Ahead whole_line(World& w, bool shows, Object* pawn, Vec3 start, Vec3 end) {
+    Ahead out;
+    SweepHit hit;
+    if (!me_trace::movement_hit(w, pawn, start, end, {}, look_flags, hit, false, true)) {
+        out.distance = nothing_ahead(w);
+        return out;
     }
-    if (!found) return see(nullptr, w.get_float(w.linker().find_class("TdGame.TdHUD")->cdo, "TargetingMaxDistance"));
-    w.set_vec(hud, "TargetingHitLocation", hit.location);
+    out.found = true;
+    out.at = hit.location;
     const double x = double(start.x) - hit.location.x, y = double(start.y) - hit.location.y, z = double(start.z) - hit.location.z;
-    const float distance = float(std::sqrt((z*z + y*y) + x*x));
-    if (hit.actor && w.get_bool(player, "bCanSeeLOI") && w.get_bool(hit.actor, "bLOIObject")) {
+    out.distance = float(std::sqrt((z*z + y*y) + x*x));
+    if (hit.actor && shows && w.get_bool(hit.actor, "bLOIObject")) {
         auto* info = w.get_object(w.world_info(), "GRI");
         const auto* kept = w.prop_of(info, "GameClass");
         const auto* game = kept ? *reinterpret_cast<Object* const*>(info->props + kept->offset) : nullptr;
-        if (!game || names().str(game->name) != "TdSPTimeTrialGame") w.event(hit.actor, "ActivateLOI");
+        if (!game || names().str(game->name) != "TdSPTimeTrialGame") out.shown = hit.actor;
     }
     if (of_class(w, hit.actor, "Engine.Pawn") && read_int(hit.actor, "Health") > 0) {
-        w.set_bool(hud, "bCrosshairOnEnemy", team_number(w, hit.actor) != team_number(w, pawn));
-        return see(hit.actor, distance);
+        out.enemy = team_number(w, hit.actor) != team_number(w, pawn);
+        out.target = hit.actor;
+    } else if (of_class(w, hit.actor, "Engine.InterpActor") && w.get_bool(hit.actor, "bIsStickyWhenAimedAt")) {
+        out.target = hit.actor;
     }
-    see(of_class(w, hit.actor, "Engine.InterpActor") && w.get_bool(hit.actor, "bIsStickyWhenAimedAt") ? hit.actor : nullptr, distance);
+    return out;
+}
+
+// Who reads the distance: TdHudEffectManager, in the script tick of the HUD, one tick after the look. The lens takes it
+// up to AutofocusMaxDistance and not at all while she is faster than 300 (UpdateDOF, byte 163), from there on every
+// distance is the same to it. The picture of the slow time has the distance itself.
+float focus_reach(World& w, Object* hud) {
+    auto* lens = w.get_object(w.get_object(hud, "EffectManager"), "DOFAndBloomPP");
+    return lens && w.get_bool(lens, "bAutofocus") ? w.get_float(lens, "AutofocusMaxDistance") : 0.f;
+}
+bool focus_moves(World& w, Object* pawn) { return !(w.get_float(pawn, "VelocityMagnitude") > 300.f); }
+
+// True when the whole line can give something else than "nothing": a living pawn, a sticky mover or an object of the
+// runner's vision on it, any body within `reach`, or with `walls` anything at all within it.
+bool look_matters(World& w, bool shows, Object* pawn, Vec3 start, Vec3 end, float reach, bool walls) {
+    const uint8_t wanted = Sticky | (shows ? Shown : 0);
+    if (collision_world()->may_meet(start, end, wanted, look_marks)) return true;
+    const Vec3 way{end.x - start.x, end.y - start.y, end.z - start.z};
+    const float length = std::sqrt(way.x*way.x + way.y*way.y + way.z*way.z);
+    // The PC takes up to 4 units off a contact.
+    const float part = reach > 0.f && length > 0.f ? std::min(1.f, (reach + 8.f) / length) : 0.f;
+    ActorLineTrace policy{pawn, ActorTraceTargets::Blocking};
+    policy.flags = look_flags;
+    policy.complex = (look_flags & 0x20000u) != 0;
+    const auto bodies = actors_on_line(w, pawn, start, end, part > 0.f ? part : -1.f, policy, [&](Object* actor) {
+        return (of_class(w, actor, "Engine.Pawn") && read_int(actor, "Health") > 0) || (look_marks(actor) & wanted);
+    });
+    if (bodies.wanted || bodies.soon) return true;
+    if (!walls || !(part > 0.f)) return false;
+    auto query = policy.geometry_query();
+    const auto filter = blocking_volume_trace_filter(pawn, look_flags);
+    query.filter = &filter;
+    const Vec3 near{start.x + way.x*part, start.y + way.y*part, start.z + way.z*part};
+    SweepHit hit;
+    return collision_world()->line_trace(start, near, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
+}
+
+// A line that was left out. What is nearer than `clear` was looked for and is not there.
+struct LeftOut {
+    const Object* hud = nullptr;
+    uint64_t world = 0;
+    Vec3 start{}, end{};
+    float clear = 0.f;
+} left_out;
+
+#if ME_HOST_CHECKS
+struct LookAudit {
+    unsigned long long looks = 0, cast = 0, late = 0, read = 0, other = 0;
+    unsigned long long solid = 0, movers = 0, more = 0, met[4]{};  // the lines of aim(): at a pawn, a sticky mover, an object that is shown, left out
+    float distance = -1.f;
+    uint32_t dice = 1;
+    bool on = std::getenv("ME_CHECK_LOOK_AHEAD") != nullptr;
+    ~LookAudit() {
+        if (on) std::fprintf(stderr, "ME_CHECK_LOOK_AHEAD looks=%llu whole=%llu late=%llu distance read=%llu other=%llu, "
+                             "more lines=%llu pawn=%llu sticky=%llu shown=%llu left out=%llu, from inside a solid=%llu sticky there=%llu\n",
+                             looks, cast, late, read, other, more, met[0], met[1], met[2], met[3], solid, movers);
+    }
+    void look(const Ahead& whole, bool matters, float reach) {
+        ++looks;
+        cast += matters;
+        distance = whole.distance;
+        compare(whole, matters, reach);
+    }
+    // She seldom looks at one of the few on her own. So look at each of them, and somewhere else.
+    void aim(World& w, Object* pawn, Vec3 start, float length, float reach) {
+        const auto cast_at = [&](Vec3 start, Vec3 way) {
+            const float size = std::sqrt(way.x*way.x + way.y*way.y + way.z*way.z);
+            if (!(size > 1.f)) return;
+            const float by = length / size;
+            const Vec3 end{start.x + way.x*by, start.y + way.y*by, start.z + way.z*by};
+            const bool matters = look_matters(w, true, pawn, start, end, reach, true);
+            const auto whole = whole_line(w, true, pawn, start, end);
+            ++more;
+            met[0] += of_class(w, whole.target, "Engine.Pawn");
+            met[1] += of_class(w, whole.target, "Engine.InterpActor");
+            met[2] += whole.shown != nullptr;
+            met[3] += !matters;
+            compare(whole, matters, reach);
+        };
+        const auto part = [&] { return float((dice = dice * 1664525u + 1013904223u) >> 16) / 65536.f - .5f; };
+        for (Object* o : w.actors()) {
+            if (!o || !w.is_live(o) || o == pawn || !(look_marks(o) || of_class(w, o, "Engine.Pawn"))) continue;
+            movers += look_marks(o) & Sticky;
+            const auto body = actor_shape(w, o);
+            const Vec3 at = body.valid() ? body.location : w.get_vec(o, "Location"), half = body.valid() ? body.half_extent : Vec3{32, 32, 32};
+            // From her eyes, and from a place close to it, where no wall is between. Up to a tenth past its edge.
+            const Vec3 to{at.x + part()*2.2f*half.x, at.y + part()*2.2f*half.y, at.z + part()*2.2f*half.z};
+            const float out = 1.f + part(), away = half.x + half.y + half.z + 200.f;
+            const Vec3 close{to.x + part()*2.f*out*away, to.y + part()*2.f*out*away, to.z + part()*2.f*out*away};
+            for (const Vec3& from : {start, close}) {
+                const Vec3 way{to.x - from.x, to.y - from.y, to.z - from.z};
+                if (way.x*way.x + way.y*way.y + way.z*way.z < length*length) cast_at(from, way);
+            }
+        }
+        for (int i = 0; i < 4; ++i) cast_at(start, {part()*9.f, part()*9.f, part()*9.f});
+    }
+    // The first difference of the target, the crosshair or the object that is shown stops the program.
+    void compare(const Ahead& whole, bool matters, float reach) {
+        // From inside a BSP solid the distance is 0 and no wall is near.
+        if (!matters && whole.found && whole.distance == 0.f) ++solid;
+        if (!matters && (whole.target || whole.enemy || whole.shown || (whole.found && whole.distance > 0.f && whole.distance < reach)))
+            throw std::logic_error("the long line was left out and met " +
+                                   std::string(whole.target ? whole.target->path() : whole.shown ? whole.shown->path() : "a near wall"));
+    }
+    void reads(World& w, Object* hud, bool slow_time, float reach) {
+        if (distance < 0.f || !(slow_time || reach > 0.f)) return;
+        ++read;
+        const auto seen = [&](float d) { return slow_time ? d : std::min(d, reach); };
+        const float now = w.get_float(hud, "TargetingHitDistance");
+        if (seen(now) == seen(distance)) return;
+        ++other;
+        std::fprintf(stderr, "ME_CHECK_LOOK_AHEAD the reader has %.9g, the look had %.9g\n", now, distance);
+    }
+};
+LookAudit& look_audit() {
+    static LookAudit audit;
+    return audit;
+}
+#endif
+}  // namespace
+
+void me_look_ahead(World& w, Object* hud) {
+    left_out.hud = nullptr;
+    if (w.get_bool(hud, "bAnimatedFocusDistance")) return;
+    auto* player = w.get_object(hud, "PlayerOwner");
+    auto* pawn = w.get_object(player, "Pawn");
+    PlayerCameraPOV view;
+    Ahead ahead;
+    ahead.distance = -1.f;
+    if (pawn && read_view_target(w.get_object(player, "PlayerCamera"), &view) && collision_world()) {
+        float way[3];
+        rot_to_vector(view.rotation.pitch, view.rotation.yaw, way);
+        const float reach = w.get_float(hud, "TargetingMaxDistance");
+        const Vec3 start = view.location;
+        const Vec3 end{way[0]*reach + start.x, way[1]*reach + start.y, way[2]*reach + start.z};
+        const bool shows = w.get_bool(player, "bCanSeeLOI");
+        const float focus = look_ahead_slow ? 0.f : focus_reach(w, hud);
+        const bool walls = focus_moves(w, pawn);
+        const bool cast = look_ahead_slow || look_matters(w, shows, pawn, start, end, focus, walls);
+#if ME_HOST_CHECKS
+        if (look_audit().on) {
+            look_audit().look(whole_line(w, shows, pawn, start, end), cast, walls ? focus : 0.f);
+            look_audit().aim(w, pawn, start, reach, focus);
+        }
+#endif
+        if (cast) ahead = whole_line(w, shows, pawn, start, end);
+        else left_out = {hud, w.generation(), start, end, walls ? focus : 0.f};
+    }
+    if (ahead.distance < 0.f) ahead.distance = nothing_ahead(w);
+    if (ahead.found) w.set_vec(hud, "TargetingHitLocation", ahead.at);
+    if (ahead.shown) {
+        w.set_bool(hud, "bCrosshairOnEnemy", false);
+        w.event(ahead.shown, "ActivateLOI");
+    }
+    w.set_bool(hud, "bCrosshairOnEnemy", ahead.enemy);
+    w.set_object(hud, "TargetingActor", ahead.target);
+    w.set_float(hud, "TargetingHitDistance", ahead.distance);
+}
+
+void me_settle_look(World& w, Object* hud) {
+    const LeftOut line = left_out;
+    left_out.hud = nullptr;
+#if ME_HOST_CHECKS
+    if (line.hud != hud && !look_audit().on) return;
+#else
+    if (line.hud != hud) return;
+#endif
+    auto* player = w.get_object(hud, "PlayerOwner");
+    auto* pawn = w.get_object(player, "Pawn");
+    if (!pawn) return;
+    const bool slow_time = w.get_bool(w.get_object(hud, "EffectManager"), "bReactionTimeActivated");
+    const float reach = focus_moves(w, pawn) ? focus_reach(w, hud) : 0.f;
+    // A cutscene that began since then has put its own distance there.
+    if (line.hud == hud && line.world == w.generation() && collision_world() && (slow_time || reach > line.clear) &&
+        w.get_float(hud, "TargetingHitDistance") == nothing_ahead(w)) {
+        w.set_float(hud, "TargetingHitDistance", whole_line(w, w.get_bool(player, "bCanSeeLOI"), pawn, line.start, line.end).distance);
+#if ME_HOST_CHECKS
+        ++look_audit().late;
+#endif
+    }
+#if ME_HOST_CHECKS
+    if (look_audit().on && !w.get_bool(hud, "bAnimatedFocusDistance")) look_audit().reads(w, hud, slow_time, reach);
+#endif
 }
 
 void me_tick_flare(World& w, Object* flare, Object* camera) {

@@ -1378,7 +1378,16 @@ TEST(alc3_mover_rows_see_each_live_word_and_follow_removal) {
     CHECK(flat.save_level_instanced(cache.path, linker, key, sources, &error, &cook));
     CollisionGeometry kept;
     CHECK(kept.load_level_cooked(cache.path, linker, key, sources, &error, 3));
-    int differences = 0, hits = 0;
+    int differences = 0, hits = 0, unseen = 0, left_out = 0;
+    std::vector<CollisionGeometry::MarkedGeometry> places;
+    const auto mover_marks = [](const Object* o) -> uint8_t { return o && o->cls && o->cls->name == names().make("InterpActor"); };
+    const auto named = [&](const Object* actor, const Vec3& a, const Vec3& b) {
+        static const Object* wanted;
+        wanted = actor;
+        places.clear();
+        kept.marked_geometry([](const Object* o) -> uint8_t { return o && o == wanted; }, places);
+        return std::any_of(places.begin(), places.end(), [&](const auto& at) { return kept.line_near(at, a, b); });
+    };
     const auto compare = [&] {
         CollisionGeometry fresh;
         CHECK(fresh.load_level_cooked(cache.path, linker, key, sources, &error, 3));
@@ -1387,12 +1396,19 @@ TEST(alc3_mover_rows_see_each_live_word_and_follow_removal) {
                 const Vec3 a{x, y, 60}, b{x, y, -60};
                 const auto now = kept.line_trace(a, b), want = fresh.line_trace(a, b);
                 hits += want.hit;
+                // A line that meets a mover also comes near one of the places that the level names for him now.
+                unseen += want.hit && !named(want.actor, a, b);
+                left_out += !named(actors[0], a, b);
                 differences += now.hit != want.hit || now.time != want.time || now.actor != want.actor ||
                                std::memcmp(&now.normal, &want.normal, sizeof(Vec3)) != 0;
             }
     };
     compare();
     CHECK(hits > 20);
+    CHECK(left_out > hits);
+    places.clear();
+    kept.marked_geometry(mover_marks, places);
+    CHECK_EQ(places.size(), size_t(3));
     for (int i = 0; i < 3; ++i) {
         const auto pose = poses[i];
         const auto local = locals[i];
@@ -1418,6 +1434,7 @@ TEST(alc3_mover_rows_see_each_live_word_and_follow_removal) {
         actors[i]->props = reinterpret_cast<uint8_t*>(&poses[i]); compare();
     }
     CHECK_EQ(differences, 0);
+    CHECK_EQ(unseen, 0);
     // Under a mark the last look at the movers counts until a store is told.
     {
         const auto top = [&] { return kept.line_trace({0,-12,60}, {0,-12,-60}); };

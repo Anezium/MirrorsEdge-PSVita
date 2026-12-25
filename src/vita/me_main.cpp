@@ -1235,6 +1235,8 @@ int main() {
         amr::teleport_full = experiments.teleport_full;
         amr::destinations_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/destinations_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME destinations_slow=%d\n", amr::destinations_slow);
+        amr::look_ahead_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/look_ahead_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME look_ahead_slow=%d\n", amr::look_ahead_slow);
         experiments.fall_frame = sceIoGetstat(AMR_VITA_DATA_ROOT "/fall_frame.flag", &mode_stat) == 0;
         amr::me_fall_step = experiments.fall_frame ? 0.f : 1.f / 60;
         experiments.edge_evade = sceIoGetstat(AMR_VITA_DATA_ROOT "/edge_evade.flag", &mode_stat) == 0;

@@ -1757,6 +1757,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
                 perf::RootZone<perf::RootManager> root;
                 me_tick_ai_manager(*this, a, dt);
             }
+            if (roles & TickTdHud) me_settle_look(*this, a);
             perf::Zone z(perf::kActorEvents);
             const auto target = vm_.tick_target(a);
             if (target.fn && !target.empty) {

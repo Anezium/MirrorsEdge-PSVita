@@ -4998,6 +4998,23 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
     return found;
 }
 
+ActorsOnLine actors_on_line(World& w, Object* self, const Vec3& start, const Vec3& end, float soon,
+                            const ActorLineTrace& script, const std::function<bool(Object*)>& wanted) {
+    ActorsOnLine out;
+    const auto* gates = TouchBroadphase::blockers(w, false);
+    if (!gates) return {true, true};
+    for (const auto& gate : *gates) {
+        if (!gate.enabled() || gate.place.no_script || gate.place.clear(gate.actor, start, end, {}) ||
+            !trace_actor_candidate(w, gate.actor, self, true, &script)) continue;
+        CollisionHit h;
+        if (!line_check_actor_shape(w, gate.actor, self, start, end, {}, &script, &h)) continue;
+        out.soon = out.soon || h.time <= soon;
+        out.wanted = out.wanted || wanted(gate.actor);
+        if (out.soon || out.wanted) break;  // the caller casts the line in both cases
+    }
+    return out;
+}
+
 std::vector<Object*> actor_trace_candidates(World& w, Object* self, bool only_blocking, const ActorLineTrace& script,
                                             const Vec3& centre, const Vec3& half) {
     // True when no body of the pawn comes near the box. The same bound as for one ray.

@@ -136,6 +136,7 @@ public:
                      const CollisionActorFilter* filter = nullptr) const override;
     bool component_box(const Object*, Vec3*, Vec3*) const override;
     bool overlaps_component(const Object*, const Vec3&, const Vec3&) const override;
+    bool may_meet(const Vec3&, const Vec3&, uint8_t wanted, uint8_t (*marks)(const Object*)) override;
     const CollisionStats& stats() const override { return stats_; }
     bool contains(const Vec3&, float) const override;
     bool triangle_vertices(size_t index, Vec3 out[3]) const;
@@ -149,6 +150,10 @@ public:
 private:
     struct Entry { std::string name; std::unique_ptr<CollisionGeometry> geometry; };
     std::vector<Entry> levels_;
+    // The geometry of marked actors, one list for all levels. Emptied with the windows, when a level comes or goes.
+    struct Marked { uint32_t level; CollisionGeometry::MarkedGeometry at; };
+    std::vector<Marked> marked_;
+    uint8_t (*marked_by_)(const Object*) = nullptr;
 
     // Repeated short pawn sweeps visit the same few static primitives
     // across a large number of streamed levels. Cache no collision result.

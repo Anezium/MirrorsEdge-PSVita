@@ -1160,7 +1160,24 @@ void LevelCollisionWorld::drop(const std::string& name) {
 const CollisionGeometry* LevelCollisionWorld::level(const std::string& name) const {
     for(const auto& e:levels_)if(e.name==name)return e.geometry.get();return nullptr;
 }
+bool LevelCollisionWorld::may_meet(const Vec3& start, const Vec3& end, uint8_t wanted, uint8_t (*marks)(const Object*)) {
+    if (marked_by_ != marks) {
+        marked_.clear();
+        std::vector<CollisionGeometry::MarkedGeometry> found;
+        for (size_t i = 0; i < levels_.size(); ++i) {
+            found.clear();
+            levels_[i].geometry->marked_geometry(marks, found);
+            for (const auto& at : found) marked_.push_back({uint32_t(i), at});
+        }
+        marked_by_ = marks;
+    }
+    for (const auto& m : marked_)
+        if ((m.at.marks & wanted) && levels_[m.level].geometry->line_near(m.at, start, end)) return true;
+    return false;
+}
 void LevelCollisionWorld::clear_windows() {
+    marked_.clear();
+    marked_by_ = nullptr;
     ray_hints_.fill({});
     for (auto& level : levels_) level.geometry->clear_sweep_cache();
     windows_.clear();

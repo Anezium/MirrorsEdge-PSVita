@@ -2753,6 +2753,47 @@ const CollisionGeometry::InstancedMover* CollisionGeometry::instanced_mover(uint
     return it != instanced_movers_.end() && it->index == index ? &*it : nullptr;
 }
 
+void CollisionGeometry::marked_geometry(uint8_t (*marks)(const Object*), std::vector<MarkedGeometry>& out) const {
+    const auto anywhere = [&](const Object* actor) {
+        if (const uint8_t m = marks(actor)) out.push_back({MarkedGeometry::Anywhere, m, 0, {}, {}});
+    };
+    if (instanced_) {
+        const auto& view = *instanced_;
+        for (uint32_t i = 0; i < view.instance_count; ++i) {
+            if (!instanced_mover_mask_.empty() && instanced_mover_mask_[i]) continue;
+            const auto& in = view.instances[i];
+            uint8_t m = 0;
+            for (const uint32_t id : in.groups)
+                if (id != alc3::kNoGroup) m |= marks(level_groups_[id].actor);
+            if (m) out.push_back({MarkedGeometry::Still, m, 0, in.box.lo, in.box.hi});
+        }
+        for (size_t i = 0; i < instanced_movers_.size(); ++i)
+            if (const uint8_t m = marks(instanced_movers_[i].actor))
+                out.push_back({MarkedGeometry::Mover, m, uint32_t(i), {}, {}});
+        for (uint32_t i = 0; i < view.tile_count; ++i) anywhere(level_groups_[view.tiles[i].group].actor);
+    } else {
+        for (size_t i = 0; i < stats_.groups; ++i) anywhere(group_data()[i].actor);
+    }
+    for (const auto& brush : moving_brushes_) anywhere(brush->actor);
+    for (const auto& mesh : replacement_meshes_) anywhere(mesh.first->outer);
+}
+
+bool CollisionGeometry::line_near(const MarkedGeometry& at, const Vec3& start, const Vec3& end) const {
+    if (at.kind == MarkedGeometry::Anywhere) return true;
+    Vec3 lo = at.lo, hi = at.hi;
+    if (at.kind == MarkedGeometry::Mover) {
+        const auto& mover = instanced_movers_[at.mover];
+        if (!mover.shared_collision.read(mover.actor, true)) return false;
+        const auto& box = live_instance(mover).box;
+        lo = box.lo;
+        hi = box.hi;
+    }
+    // A whole unit of room, more than the rounding of the box tests of a cast.
+    const Vec3 room{1, 1, 1};
+    float near;
+    return slab_test(sub(lo, room), add(hi, room), start, SlabDirection(sub(end, start)), 1.f, &near);
+}
+
 // Copy what the next scans compare into the mover's row. A level holds a few
 // kinds of `rest` only. One that changes its scale all the time could make any
 // number of them: past the limit a mover is checked through its own record.

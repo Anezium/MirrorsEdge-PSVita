@@ -299,6 +299,15 @@ public:
     };
     bool bind_level_cooked(Linker& lk, const std::vector<std::string>& sources,
                            std::string* error, BindCursor* cursor = nullptr, uint64_t deadline = 0);
+    // One place where a marked actor has geometry: a box that stands still, a mover, or a place without a known box.
+    struct MarkedGeometry {
+        enum Kind : uint8_t { Still, Mover, Anywhere } kind;
+        uint8_t marks;
+        uint32_t mover;
+        Vec3 lo, hi;
+    };
+    void marked_geometry(uint8_t (*marks)(const Object*), std::vector<MarkedGeometry>& out) const;
+    bool line_near(const MarkedGeometry& at, const Vec3& start, const Vec3& end) const;
     const void* resident_block() const { return level_block_.get(); }
     bool same_triangles(const CollisionGeometry& other, std::string* error) const;
 
