@@ -6,8 +6,9 @@
 #include <utility>
 
 #include "core/me_title.h"
+#include "core/me_world.h"
 #include "core/player.h"
-#include "vita/me_scene_material.h"
+#include "core/world.h"
 
 namespace amr::vita {
 
@@ -20,6 +21,7 @@ bool TitleCity::read(const std::string& scene, MeTitle& title, std::string& why)
     restore_me_opacity(scene_, linker);
     if (!read_me_post(linker, scene.substr(slash + 1), post_, why)) return false;
     movers_ = std::make_unique<SceneBindingPlan>(scene_.bindings);
+    looks_ = std::make_unique<MeMaterialStates>(scene_);
     std::copy_n(scene_.bounds_min, 3, low_);
     std::copy_n(scene_.bounds_max, 3, high_);
     return true;
@@ -59,6 +61,9 @@ void TitleCity::draw(Renderer& renderer, MeTitle& title) {
         seen_ = true;
     }
     if (!seen_) return renderer.present_me_hud_frame();
+    if (const auto* state = title.world().vm().me_state)
+        looks_->capture(state->material_params, title.world().get_float(title.world().world_info(), "TimeSeconds"),
+                        [&](size_t material, size_t look) { renderer.set_material_look(material, look); });
     renderer.select_me_post(camera_);
     renderer.apply_scene_snapshot(movers_->sync(title.world(), nullptr));
     renderer.draw_frame(camera_, nullptr);

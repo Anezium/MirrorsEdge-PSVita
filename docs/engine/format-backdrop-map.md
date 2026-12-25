@@ -39,8 +39,8 @@ show the city, its light and the water.
 COMPUTED: 12.3 MB of video memory less than with the pages of the chapters. The title has no other scene, so the memory of a chapter is free there.
 
 ## Limits and reuse
-- Three materials are not finished: the reflections (a cube texture), the waves (they need the clock) and one with a blend that is not compiled.
-- The red building of the chosen chapter comes from the Kismet of the map and is not drawn yet. The camera is in [its own entry](rule-director-view.md).
+- The water, its waves and the red building came later: [the water behind the menu](rule-water-behind-the-menu.md). One material with a blend that is not compiled is left.
+- The camera is in [its own entry](rule-director-view.md).
 - Beside a capture of the PC the buildings stand in the same place. The sky of the PC goes from grey to white and its far buildings fade; ours do not.
 - Nothing was seen on the console: the time it takes to load and the frame rate have to be watched there.
 - Any game of the engine whose menu has a map: only the name of the map changes.
