@@ -1640,7 +1640,8 @@ TEST(watched_fields_hear_every_store) {
     world.set_bool(actor, "bCollideActors", false);
     forms.heard("set_bool of a literal", collides, 1, flag(true));
     forms.heard("next set_bool of a literal", collides, 1, flag(false));
-    forms.unwatched(at("GroundSpeed"), at("bCollideWorld"));
+    forms.unwatched(at("GroundSpeed"), at("bRouteBeginPlayEvenIfStatic"));
+    forms.stops_sweeps(at("bCollideWorld"), at("bRouteBeginPlayEvenIfStatic"));
     const auto literal = [&] { world.set_float(actor, "LifeSpan", 1.f); };
     forms.heard("first set_float of a literal", life, 1, literal);
     forms.heard("next set_float of a literal", life, 1, literal);
