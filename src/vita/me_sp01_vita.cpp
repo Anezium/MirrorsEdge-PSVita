@@ -28,11 +28,13 @@
 #include "core/engine_clock.h"
 #include "core/exit_step.h"
 #include "core/kismet.h"
+#include "core/live_camera.h"
 #include "core/me_helicopter.h"
 #include "core/particle_source.h"
 #include "core/me_matinee.h"
 #include "core/player.h"
 #include "core/world.h"
+#include "core/zone_ambience.h"
 
 namespace amr::vita {
 bool zone_commit_slow = std::getenv("ME_ZONE_COMMIT_SLOW") != nullptr;
@@ -149,15 +151,14 @@ float cast_radius(Sp01NpcMeshKind kind) {
     }
 }
 
-// The rigs a pack always names. Any other cinematic mesh comes from cast.list.
+// The people of a scene that have a rig of their own in some packs. A pack without that rig, and any other
+// cinematic mesh, take the file of cast.list.
 bool cinematic_kind(const std::string& path, Sp01NpcMeshKind* kind) {
     if (path == "ch_celeste.sk_celeste") *kind = Sp01NpcMeshKind::Celeste;
     else if (path == "ch_tky_cop_patrol_female.sk_tky_cop_patrol_female" ||
              path == "ch_kate.sk_kate") *kind = Sp01NpcMeshKind::Kate;
-    else if (path.rfind("ch_faith_cinematic.", 0) == 0) *kind = Sp01NpcMeshKind::Faith;
     else if (path == "ch_tky_cop_patrol.sk_tky_cop_patrol") *kind = Sp01NpcMeshKind::PatrolCop;
     else if (path == "ch_tky_cop_swat.ch_tky_cop_swat") *kind = Sp01NpcMeshKind::Swat;
-    else if (path == "ch_tky_cop_swat.sk_tky_cop_swat_sniper") *kind = Sp01NpcMeshKind::Gunner;
     else if (path == "vh_helicopter_01.sk_vh_helicopter_01") *kind = Sp01NpcMeshKind::Helicopter;
     else if (path == "bag.sk_bag") *kind = Sp01NpcMeshKind::Bag;
     else if (path == "ch_pigeon.sk_pigeon") *kind = Sp01NpcMeshKind::Pigeon;
@@ -367,14 +368,7 @@ int Sp01VitaCharacters::bot_rig(const std::string& body, const std::string& head
         return rig(head.find("head_4") != std::string::npos ? Sp01NpcMeshKind::PatrolCopHead4 :
                    head.find("head_5") != std::string::npos ? Sp01NpcMeshKind::PatrolCopHead5 :
                                                               Sp01NpcMeshKind::PatrolCop);
-    if (body == "ch_tky_cop_swat.sk_tky_cop_swat_sniper" || body.find("cop_gunner") != std::string::npos)
-        return rig(Sp01NpcMeshKind::Gunner);
-    if (body.find("cop_assault") != std::string::npos) return rig(Sp01NpcMeshKind::Assault);
-    if (body == "ch_tky_cop_swat.ch_tky_cop_swat") {
-        // The retail Assault template uses the standard SWAT mesh.
-        const int assault = rig(Sp01NpcMeshKind::Assault);
-        return assault >= 0 ? assault : rig(Sp01NpcMeshKind::Swat);
-    }
+    if (body == "ch_tky_cop_swat.ch_tky_cop_swat") return rig(Sp01NpcMeshKind::Swat);
     if (body.find("helicopter") != std::string::npos) return rig(Sp01NpcMeshKind::Helicopter);
     return -1;
 }
@@ -423,7 +417,7 @@ RowClaim Sp01VitaCharacters::claim_row(World& w, Sp01LiveNpc& guard, bool holds)
     claim.distance_sq = guard.distance_sq = x*x + y*y + z*z;
     claim.holds = holds;
     claim.shown = !hidden_npc(w, guard.actor, guard.component);
-    claim.in_picture = claim.shown && claim.distance_sq <= kSp01NpcDrawSq && in_frustum(w, guard, at, claim.distance_sq, nullptr);
+    claim.in_picture = claim.shown && in_frustum(w, guard, at, claim.distance_sq, nullptr);
     return claim;
 }
 
@@ -506,6 +500,7 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
     size_t potential_bots = 0, potential_helicopters = 0;
     auto* bot_class = w.linker().find_class("TdGame.TdBotPawn");
     auto* skeletal_class = w.linker().find_class("Engine.SkeletalMeshActor");
+    auto* loose_class = w.linker().find_class("Engine.KAsset");
     auto* helicopter_class = w.linker().find_class("TdGame.TdVehicle_Helicopter");
     // Most actors have none of the fields read by npc_mesh_component.
     // Check their classes in the contiguous index before reading thousands
@@ -536,9 +531,12 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         const auto* any_mesh = component_mesh(w, any_component);
         const auto& path = scan_.path(any_mesh);
         const CastActor* listed = nullptr;
-        if (any_mesh && skeletal_class && actor->is_a(skeletal_class) && !cast_.empty()) {
-            const auto found = cast_.find({actor->package->name(), actor->export_index + 1});
+        if (any_mesh && !cast_.empty() && ((skeletal_class && actor->is_a(skeletal_class)) || (loose_class && actor->is_a(loose_class)))) {
+            // One that a factory made has no place in a package: its mesh names it.
+            const auto made = actor->export_index < 0 ? made_.find(path) : made_.end();
+            const auto found = actor->export_index < 0 ? cast_.end() : cast_.find({actor->package->name(), actor->export_index + 1});
             if (found != cast_.end()) listed = &found->second;
+            else if (made != made_.end()) listed = &made->second;
             else if (!binding && !me_transparent_rig(any_component, 1) && !hidden_npc(w, actor, any_component))
                 note_undrawn(actor, any_mesh, "not in cast.list");
         }
@@ -551,10 +549,8 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         }
         if (binding || path == "ch_celeste.sk_celeste") {
             Sp01NpcMeshKind kind = Sp01NpcMeshKind::Cast;
-            int slot = -1;
-            if (cinematic_kind(path, &kind)) {
-                slot = slot_for(kind);
-            } else {
+            int slot = cinematic_kind(path, &kind) ? slot_for(kind) : -1;
+            if (slot < 0) {
                 // Faith's own body plays through the first-person view.
                 if (me_first_person_rig(any_mesh)) continue;
                 if (listed) slot = listed->rig;
@@ -767,6 +763,7 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     props_.clear();
     prop_draws_.fill({});
     cast_.clear();
+    made_.clear();
     cast_clips_.clear();
     undrawn_.clear();
     live_npcs_.clear();
@@ -815,9 +812,6 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
         {Sp01NpcMeshKind::Bag, "bag.vsk", nullptr, false},
         {Sp01NpcMeshKind::Pigeon, "pigeon.vsk", nullptr, false},
         {Sp01NpcMeshKind::Kate, "kate.vsk", nullptr, false},
-        {Sp01NpcMeshKind::Faith, "faith-cinematic.vsk", nullptr, false},
-        {Sp01NpcMeshKind::Assault, "cop-assault.vsk", "cop-assault-stand.van", false},
-        {Sp01NpcMeshKind::Gunner, "cop-gunner.vsk", "cop-gunner-stand.van", false},
         {Sp01NpcMeshKind::HelicopterGunner, "cop-support.vsk", nullptr, false},
         {Sp01NpcMeshKind::PatrolCopRiot, "cop-patrol-riot.vsk", nullptr, false},
     };
@@ -958,7 +952,7 @@ int Sp01VitaCharacters::base_mesh(int mesh) const {
 }
 
 // cast.list names the cooked mesh of every cinematic actor of the chapter:
-// level, export number, file, source mesh, matinee or placed, clip, rate,
+// level, export number, file, source mesh, matinee, placed or factory, clip, rate,
 // import origin and rotation, separated by tabs. Older packs
 // have no list. A listed file that is absent is an error, never a skipped actor.
 bool Sp01VitaCharacters::load_cast(const std::string& dir, std::string& error) {
@@ -979,9 +973,11 @@ bool Sp01VitaCharacters::load_cast(const std::string& dir, std::string& error) {
             error = "malformed cast.list: " + line;
             return false;
         }
-        entry_actor.placed = type == "placed";
+        const bool made = type == "factory";
+        entry_actor.placed = type == "placed" || made;
         Sp01NpcMeshKind known;
-        if (!entry_actor.placed && cinematic_kind(NameTable::lower(mesh), &known)) {
+        if (!entry_actor.placed && cinematic_kind(NameTable::lower(mesh), &known) &&
+            std::any_of(npc_rigs_.begin(), npc_rigs_.end(), [&](const NpcRig& rig) { return rig.kind == known; })) {
             cast_[{level, std::atoi(id.c_str())}] = entry_actor;
             continue;
         }
@@ -1008,7 +1004,8 @@ bool Sp01VitaCharacters::load_cast(const std::string& dir, std::string& error) {
             entry_actor.reach = npc_clip_sphere(npcs[size_t(entry_actor.rig)], cast_clips_[size_t(entry_actor.clip)],
                                                 npc_rigs_[size_t(entry_actor.rig)].bounds);
         }
-        cast_[{level, std::atoi(id.c_str())}] = entry_actor;
+        if (made) made_[NameTable::lower(mesh)] = entry_actor;
+        else cast_[{level, std::atoi(id.c_str())}] = entry_actor;
     }
     return true;
 }
@@ -1171,7 +1168,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
             placement_ = placement;
             if (plan) drawn_.add(*plan, pose_);
             else pose_.swap(next_pose_);
-            first_person_visible_ = true;
+            first_person_visible_ = me_owner_looks(w, component);
         }
     }
     if (people_) people_->hide();
@@ -1228,7 +1225,6 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
                     synchronized[i] = row.kind == Sp01NpcMeshKind::Celeste ||
                                       row.kind == Sp01NpcMeshKind::Helicopter ||
                                       row.kind == Sp01NpcMeshKind::Kate ||
-                                      row.kind == Sp01NpcMeshKind::Faith ||
                                       row.kind == Sp01NpcMeshKind::Bag;
                     p = mat4_point(frames[i], rig->local_pose().front().pos);
                 }
@@ -1240,8 +1236,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         row.live_pose = !runtime.pose.empty() && (runtime.component_pose || row.matinee);
         row.fallback_pose = !runtime.pose.empty() && !row.live_pose;
         row.visible = row.mesh >= 0 && size_t(row.mesh) < npcs.size() && shown && in_view &&
-                      (!row.matinee || staged[i]) &&
-                      (row.kind == Sp01NpcMeshKind::Helicopter || row.distance_sq <= kSp01NpcDrawSq);
+                      (!row.matinee || staged[i]);
         if (!row.visible) runtime.needs_refresh = true;
         due[i] = row.visible && (runtime.needs_refresh || synchronized[i] || row.distance_sq <= kSp01NpcNearSq ||
                                  !runtime.skinned_serial || now >= runtime.next_capture);
@@ -1855,7 +1850,7 @@ void Sp01VitaSession::prepare_chapter_content() {
 Sp01VitaSession::~Sp01VitaSession() {
     story_.reset();
     begin_exit_step("audio port and characters");
-    audio_.shutdown();
+    audio_.leave_world();
 }
 
 bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
@@ -2379,7 +2374,7 @@ std::string Sp01VitaSession::zone_audio_dir(Sp01RenderZone zone) const {
     return zone_audio_dir(zone == Sp01RenderZone::Zone2 ? 2 : 0);
 }
 
-bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) {
+bool Sp01VitaSession::restart_audio(const std::string& dir, const SoundDeviceState* before, std::string& error) {
     if (!story_) {
         error = "missing SP01 story";
         return false;
@@ -2387,15 +2382,13 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
     using Clock = std::chrono::steady_clock;
     using Millis = std::chrono::duration<double, std::milli>;
     const auto start = Clock::now();
-    const float saved_volume = audio_.master_volume();
-    audio_.shutdown();
+    audio_.leave_world();
     release_world_audio(story_->scene.world);
     const auto stopped = Clock::now();
     if (!audio_.init(dir)) {
         error = "SP01 zone audio open failed: " + std::to_string(audio_.stats().output.open_error);
         return false;
     }
-    audio_.set_master_volume(saved_volume);
     const auto opened = Clock::now();
     register_audio_runtime(*runtime_.vm, story_->scene.world);
     auto* mix = audio_instance(*runtime_.vm);
@@ -2412,6 +2405,9 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
         error = "SP01 zone audio bind failed: " + (mix ? mix->error() : std::string("missing mixer"));
         return false;
     }
+    if (before) mix->continue_from(*before);  // after bind, which sets the main volume
+    if (auto* player = story_->scene.world.local_player(); player && player->controller())
+        if (auto* pawn = story_->scene.world.get_object(player->controller(), "Pawn")) me_zone_in_new_mixer(story_->scene.world, pawn, *mix);
     install_caption_observer();
     swap_timing_.shutdown_ms = Millis(stopped - start).count();
     swap_timing_.init_ms = Millis(opened - stopped).count();
@@ -2508,9 +2504,10 @@ bool Sp01VitaSession::commit_zone_swap(int zone, SceneBindingPlan& plan, std::st
         if (mix->needs_kismet_poll()) audio_poll_kismet();
         if (!edge() && !sound_inline && unsigned(zone) != audio_zone_ && mix->preload_zone(unsigned(zone)))
             audio_zone_ = unsigned(zone);
-    } else if (!restart_audio(next_audio, audio_error)) {
+    } else if (const auto before = audio_instance(*runtime_.vm) ? std::make_optional(audio_instance(*runtime_.vm)->device_state()) : std::nullopt;
+               !restart_audio(next_audio, before ? &*before : nullptr, audio_error)) {
         std::string rollback_error;
-        const bool rolled_back = restart_audio(previous_audio, rollback_error);
+        const bool rolled_back = restart_audio(previous_audio, before ? &*before : nullptr, rollback_error);
         error = audio_error;
         if (!rolled_back) error += "; Zone0 audio rollback failed: " + rollback_error;
         return false;

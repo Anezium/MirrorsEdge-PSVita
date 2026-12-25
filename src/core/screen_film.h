@@ -29,6 +29,9 @@ struct ScreenFilmHeader {
 };
 static_assert(sizeof(ScreenFilmHeader) == 32, "MSF1 header");
 constexpr uint32_t kScreenFilmLoops = 1, kScreenFilmStarts = 2;  // Looping and AutoPlay of the TextureMovie
+// The blocks are in rows, for a film that the processor draws over the whole screen: any size in steps of 4. The reader
+// then keeps no picture, only what changed: docs/engine/rule-films-while-loading.md
+constexpr uint32_t kScreenFilmRows = 4;
 
 class ScreenFilm {
 public:
@@ -47,6 +50,9 @@ public:
     const ScreenFilmHeader& header() const { return header_; }
     const std::string& movie() const { return movie_; }  // "M_LCDScreens.CityEye.TM_CityEye_Widescreen_01"
     const std::vector<uint8_t>& picture() const { return picture_; }
+    // Of a film in rows: the blocks that the last next() changed, as A8B8G8R8 pixels. `stride` counts pixels.
+    // `ink` stays over them.
+    void draw(uint32_t* pixels, size_t stride, const class ScreenInk* ink = nullptr) const;
     size_t memory() const { return picture_.size() + packed_.size() + raw_.size() + offsets_.size() * 4; }
 
 private:

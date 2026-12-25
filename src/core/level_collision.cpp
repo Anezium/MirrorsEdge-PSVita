@@ -955,6 +955,7 @@ bool CollisionGeometry::bind_level_cooked(Linker& lk,
     if (deadline && i != start && step_watch.mark("groups") >= deadline) return true;
     if (!bind_instanced_movers(progress.instance, deadline)) return true;
     read_actor_order(lk);
+    index_components();
     progress.done = true;
     if(error)error->clear();return true;
 }

@@ -611,6 +611,87 @@ TEST(route_skip_fails_without_a_film_and_when_the_film_goes_on) {
     CHECK_NEAR(c.ticks, 2 * kHz, 2);
 }
 
+TEST(route_disarm_takes_the_weapon_in_the_window_and_drops_it) {
+    std::istringstream file("check A 1\ndisarm 5\ncheck A 1\n");
+    route::Player p(route::read(file), 30, "A");
+    route::View view{0,0,0,0,1,false,"A"};
+    p.tick(view);
+    CHECK(p.needs_foe());
+    CHECK_EQ(p.tick(view).ly, 128);  // nobody in sight: she waits
+
+    view.foe = true;
+    view.foe_x = 500;
+    auto pad = p.tick(view);
+    CHECK(pad.ly < 128 && pad.key == route::Key::None);
+
+    view.x = 420;  // within 110 units she stands and waits for the blow
+    pad = p.tick(view);
+    CHECK(pad.lx == 128 && pad.ly == 128 && pad.key == route::Key::None);
+    view.disarm = true;
+    CHECK(p.tick(view).key == route::Key::Weapon);
+
+    view.disarm = view.foe = false;
+    view.armed = true;
+    view.move = 18;
+    for (int i = 0; i < 20; ++i) CHECK(p.tick(view).key == route::Key::None);
+    view.move = 1;
+    CHECK(p.tick(view).key == route::Key::Weapon);
+    view.armed = false;
+    p.tick(view);
+    CHECK(!p.needs_foe());
+    CHECK(p.failure.empty());
+}
+
+TEST(route_disarm_fails_when_nobody_can_be_disarmed) {
+    std::istringstream file("check A 1\ndisarm 1\ncheck A 1\n");
+    route::Player p(route::read(file), 30, "A");
+    route::View view{0,0,0,0,1,false,"A"};
+    for (int i = 0; i < 60 && p.failure.empty(); ++i) p.tick(view);
+    CHECK(p.failure == "timeout line 2");
+}
+
+TEST(route_disarm_walks_around_an_obstacle) {
+    // A post stands at x 100 between her and the enemy at x 500. It is 60 units wide.
+    std::istringstream file("check A 1\ndisarm 15\ncheck A 1\n");
+    route::Player p(route::read(file), 30, "A");
+    route::View view{0,0,0,0,1,false,"A"};
+    p.tick(view);
+    view.foe = true;
+    view.foe_x = 500;
+    for (int i = 0; i < 300 && view.x < 380 && p.failure.empty(); ++i) {
+        const auto pad = p.tick(view);
+        // She looks along x: the stick moves her forwards and to the right, behind a dead zone, and she slides.
+        const auto stick = [](int value) {
+            const int push = std::max(0, std::abs(value-128) - 39);
+            return value < 128 ? -push/88.f*13 : push/88.f*13;
+        };
+        const auto post = [](float x, float y) { return x > 100 && x < 130 && std::abs(y) < 30; };
+        if (const float x = view.x - stick(pad.ly); !post(x,view.y)) view.x = x;
+        if (const float y = view.y + stick(pad.lx); !post(view.x,y)) view.y = y;
+    }
+    CHECK(view.x >= 380);
+    CHECK(p.failure.empty());
+}
+
+TEST(route_disarm_with_a_radius_leaves_a_distant_enemy_alone) {
+    for (const float height : {0.f, 900.f}) for (const float far : {500.f, 1500.f}) {
+        std::istringstream file("check A 1\ndisarm 5 900\ncheck B 1\n");
+        route::Player p(route::read(file), 30, "A");
+        route::View view{0,0,0,0,1,false,"A"};
+        p.tick(view);
+        view.foe = true;
+        view.foe_x = far;
+        view.foe_z = height;
+        for (int i = 0; i < 3; ++i) p.tick(view);
+        CHECK_EQ(p.line(), far > 900 || height > 800 ? 3 : 2);
+    }
+    std::istringstream file("check A 1\ndisarm 5 900\ncheck B 1\n");
+    route::Player p(route::read(file), 30, "A");
+    route::View view{0,0,0,0,1,false,"A"};
+    for (int i = 0; i < 3; ++i) p.tick(view);
+    CHECK_EQ(p.line(), 3);  // nobody armed is there
+}
+
 TEST(route_event_film_waits_for_a_film) {
     auto p = player("event film 1\nskip");
     Body b;

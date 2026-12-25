@@ -7,16 +7,17 @@
 #include <vector>
 namespace amr { namespace vita {
 
-// A scene keeps its number for ever: a new one goes to the end. They are drawn in this order, but for Empty and Last.
+// A scene keeps its number for ever: a new one goes to the end. They are drawn in this order, but for Empty,
+// Last, and Fog and Flash, which follow the light.
 struct GpuScene {
     enum Id : uint8_t { World, Haze, Glare, GlareAcross, GlareDown, CheapHaze, CheapGlow, CheapBlur, CheapJoin,
-                        Lens, LensAcross, LensDown, CheapLens, CheapLensBlur, CheapLensJoin, TaserField, Last, Empty, Count };
+                        Lens, LensAcross, LensDown, CheapLens, CheapLensBlur, CheapLensJoin, TaserField, Last, Empty, Fog, Flash, Count };
     static const char* name(int id);
 };
 
 // Times in microseconds since `begin`, in the order of `scene`.
 struct GpuFrame {
-    static constexpr int kMost = 11;  // the most scenes in a frame: world, haze, 3 glare, 4 lens, empty, last
+    static constexpr int kMost = 13;  // the most scenes in a frame: world, haze, 3 glare, fog, flash, 4 lens, empty, last
     uint64_t begin;                   // process time
     uint32_t frame;                   // number of the FrameRecord
     uint32_t made;                    // bit i: scene i was drawn
@@ -25,12 +26,12 @@ struct GpuFrame {
                                       // when the watcher came for it. Without the bit the time is only an upper limit.
     uint8_t scene[kMost], scenes;
 };
-static_assert(sizeof(GpuFrame) == 168, "tools/gpu_scenes.py reads this layout");
+static_assert(sizeof(GpuFrame) == 192, "tools/gpu_scenes.py reads this layout");
 
 // Reserved at boot. One thread adds, another may write the file meanwhile.
 class GpuFrames {
 public:
-    static constexpr size_t kFrames = 14400;  // 8 minutes at 30 FPS, 2.3 MiB
+    static constexpr size_t kFrames = 14400;  // 8 minutes at 30 FPS, 2.6 MiB
     void reserve(size_t frames) { records_.assign(frames, GpuFrame{}); }
     bool on() const { return !records_.empty(); }
     void add(const GpuFrame& f) {

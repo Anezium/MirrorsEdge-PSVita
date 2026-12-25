@@ -1437,6 +1437,7 @@ void AudioGroups::load(const Object* device) {
         local[i] = props.field("Volume").as<float>(PropKind::Float, 1.f);
         max_distance[i] = props.field("MaxUpdateDistance").as<float>(PropKind::Float);
         if (props.field("bNoReverb").flag()) dry |= 1u << i;
+        if (props.field("bIsUISound").flag()) ui |= 1u << i;
     }
     // 0xb6db90 -> 0xb6b208 recursively multiplies child by parent.
     for (int i = 1; i <= count; ++i) {
@@ -1960,8 +1961,10 @@ std::shared_ptr<AudioBank> AudioBank::open(const std::string& path, std::string&
 bool AudioBank::find(std::string_view key, AudioAsset* out) const {
     auto it = std::lower_bound(waves_.begin(), waves_.end(), key,
                                [](const Row& row, auto k) { return row.key < k; });
-    if (it == waves_.end() || it->key != key) return false;
+    if (it == waves_.end() || it->key != key) return next_ && next_->find(key, out);
     if (!out) return true;
+    out->bank = this;
+    out->followed = followed_;
     const auto* p = it->fields;
     const auto bar = key.find('|');
     out->package = key.substr(0, bar);
@@ -1986,7 +1989,7 @@ template <class Keys>
 bool AudioBank::cue_keys(std::string_view label, Keys& keys) const {
     auto it = std::lower_bound(cues_.begin(), cues_.end(), label,
                                [](const Row& row, auto k) { return row.key < k; });
-    if (it == cues_.end() || it->key != label) return false;
+    if (it == cues_.end() || it->key != label) return next_ && next_->cue_keys(label, keys);
     const auto* p = it->fields;
     for (uint32_t i = 0; i < word(p); ++i)
         keys.emplace_back(waves_[word(p + 4 + 4*i)].key);
@@ -1998,6 +2001,7 @@ bool AudioBank::cue(std::string_view label, std::vector<std::string_view>& keys)
 
 bool AudioBank::read(const AudioAsset& a, std::vector<uint8_t>& data,
                      const std::function<bool()>& cancelled) const {
+    if (a.bank && a.bank != this) return a.bank->read(a, data, cancelled);
     data.clear();
     if (!stream_ || !a.bytes || a.bytes > max_wave || a.offset > stream_->payload_bytes ||
         a.bytes > stream_->payload_bytes - a.offset) return false;
@@ -2019,6 +2023,7 @@ bool AudioBank::read(const AudioAsset& a, std::vector<uint8_t>& data,
 }
 
 bool AudioBank::read_more(const AudioAsset& a, std::vector<uint8_t>& data, uint32_t& crc) const {
+    if (a.bank && a.bank != this) return a.bank->read_more(a, data, crc);
     const auto pos = uint32_t(data.size());
     if (!stream_ || a.bytes > max_wave || pos >= a.bytes || a.offset > stream_->payload_bytes ||
         a.bytes > stream_->payload_bytes - a.offset) return false;
@@ -2031,6 +2036,7 @@ bool AudioBank::read_more(const AudioAsset& a, std::vector<uint8_t>& data, uint3
 }
 
 bool AudioBank::read_rest(const AudioAsset& a, std::vector<uint8_t>& data, uint32_t& at, uint32_t& crc) const {
+    if (a.bank && a.bank != this) return a.bank->read_rest(a, data, at, crc);
     if (!stream_ || a.channels < 1 || a.bytes > max_wave || at >= a.bytes || a.offset > stream_->payload_bytes ||
         a.bytes > stream_->payload_bytes - a.offset) return false;
     const uint32_t channel = a.bytes / uint32_t(a.channels), head = a.head / uint32_t(a.channels), in = at % channel;
@@ -2049,6 +2055,7 @@ bool AudioBank::read_rest(const AudioAsset& a, std::vector<uint8_t>& data, uint3
 }
 
 bool AudioBank::read_chunk(const AudioAsset& a, uint32_t chunk, uint8_t* data) const {
+    if (a.bank && a.bank != this) return a.bank->read_chunk(a, chunk, data);
     constexpr uint32_t block = 260;
     const uint32_t samples = uint32_t(kImaSamplesPerBlock);
     const uint32_t blocks = a.frames / samples + (a.frames % samples != 0);

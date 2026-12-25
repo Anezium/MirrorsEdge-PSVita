@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -12,9 +13,12 @@
 #include "core/kismet.h"
 #include "core/me_fade.h"
 #include "core/me_hud.h"
+#include "core/me_menus.h"
 #include "core/me_sp01.h"
 #include "core/me_world.h"
+#include "core/me_popup.h"
 #include "core/player.h"
+#include "core/props.h"
 #include "test.h"
 #include "vita/me_sp01_vita.h"
 
@@ -49,14 +53,16 @@ void pc_material(const float scene[3], const float color[3], float fade_in_amoun
 struct Story {
     Sp01VitaSession session;
 
-    Story(const char* chapter, const char* data, const char* stage) {
+    Story(const char* chapter, const char* data, const char* stage, MeProfile* menus = nullptr) {
         Sp01VitaOptions opt;
         if (chapter) opt.chapter = chapter;
         opt.language = "FRA";
         opt.root = data;
         opt.stage = stage;
         std::string why;
-        if (!session.boot(opt, why) || !session.start(why)) throw std::runtime_error(why);
+        if (!session.boot(opt, why)) throw std::runtime_error(why);
+        if (menus) session.story().enable_menus(menus, "", "?AllowCPSaving=TRUE?AllowLevelAchievements=TRUE");
+        if (!session.start(why)) throw std::runtime_error(why);
     }
     World& w() { return session.story().scene.world; }
     Object* pc() { return w().local_player()->controller(); }
@@ -325,4 +331,62 @@ TEST(me_fade_nodes_of_the_story_follow_the_curve) {
     for (int i = 0; i < 3; ++i) story.tick();
     CHECK(!w.get_bool(nodes[1], "bActive"));
     CHECK_EQ(story.tick().amount, 0.f);
+}
+
+// CallPopUp of the scripts gives the message, DrawPopUp says how long and how strong: one second to come, one to go.
+TEST(me_pop_up_the_messages_of_the_scripts_reach_the_hud) {
+    const char *data = story_data(), *stage = flight_stage();
+    const char* menus = std::getenv("ME_ROUTE_MENUS");  // the counts of the bags come from the data stores of the menus
+    if (!data || !stage || !menus) { amrtest::skip("needs ME_SP01_DATA, ME_FLIGHT_STAGE and ME_ROUTE_MENUS"); return; }
+    struct Menus {
+        const bool before = me_real_menus;
+        const std::vector<std::string> folders = me_menu_folders;
+        explicit Menus(const char* list) {
+            me_real_menus = true, me_menu_folders.clear();
+            std::istringstream in(list);
+            for (std::string one; std::getline(in, one, ':');) me_menu_folders.push_back(one);
+        }
+        ~Menus() { me_real_menus = before, me_menu_folders = folders; }
+    } real(menus);
+    MeProfile profile = default_me_profile();
+    Story story("SP01b", data, stage, &profile);
+    story.at("After_Office");
+    for (int i = 0; i < 60; ++i) story.tick();
+    auto& w = story.w();
+    const auto now = [&] { return story.session.story().hud_telemetry().popup; };
+    const auto wait = [&](float seconds) { for (int i = 0; i < int(std::lround(seconds / kStep)); ++i) story.tick(); };
+    CHECK_EQ(int(now().kind), 0);
+
+    CHECK(w.event(story.pc(), "TriggerPickupFlash"));  // what a new bag calls: five seconds
+    wait(.5f);
+    auto bag = now();
+    std::printf("    bag '%s'\n", bag.text.c_str());
+    CHECK_EQ(int(bag.kind), int(MePopUp::Bag));
+    CHECK(bag.text.find("/3") != std::string::npos && bag.text.find("/30)") != std::string::npos);
+    CHECK_NEAR(bag.alpha, .5f, .05f);
+    wait(2.f);
+    CHECK_EQ(now().alpha, 1.f);
+    wait(2.f);
+    CHECK_NEAR(now().alpha, .5f, .05f);
+    wait(.7f);
+    CHECK_EQ(int(now().kind), 0);
+
+    // A scene that leaves the display alone: 1.2 seconds after its start the button that skips it, and none once she plays again.
+    const auto cinematic = [&](bool on) {
+        CHECK(w.event_parms(story.pc(), "SetCinematicMode", [&](Function* fn, uint8_t* args) {
+            for (auto* p : fn->own_props)
+                if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Bool) bool_set(p, args + p->offset, on && names().str(p->name) != std::string("bAffectsHUD"));
+        }));
+    };
+    cinematic(true);
+    wait(1.f);
+    CHECK_EQ(int(now().kind), 0);
+    wait(1.f);
+    const auto skip = now();
+    std::printf("    scene '%s'\n", skip.text.c_str());
+    CHECK_EQ(int(skip.kind), int(MePopUp::Skip));
+    CHECK(!skip.text.empty() && skip.text.find('?') == std::string::npos);
+    cinematic(false);
+    CHECK_EQ(int(now().kind), 0);
+    CHECK_EQ(int(w.get_byte(story.hud(), "PopUpType")), 0);
 }

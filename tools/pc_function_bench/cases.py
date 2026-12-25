@@ -1965,5 +1965,7 @@ case('component_collision', 0xD32520, 0xD325FB, 'src/core/natives_engine.cpp:933
      blocks={'frame': 32, 'code': 8}, readable=['code'], ignored={'frame+12': 'the place in the script'}, refs={'self.Owner': 'owner', 'frame+8': 'self', 'frame+12': 'code'},
      words={'code+0': 0x00162727}, globals={0x20504E0 + 4 * 0x27: 0xD32600},
      stubs={0xD32600: Stub('the next argument', 2, next_flag), 0xC169A0: Stub('attach again later', 0, lambda m, this, args: 0)})
+import cases_bodies  # noqa: E402  what two bodies that touch tell
+CASES += cases_bodies.CASES
 import cases_contact  # noqa: E402  which actor stops which
 CASES += cases_contact.CASES

@@ -1,5 +1,6 @@
 #include "arrival_timing.h"
 #include "me_sp01.h"
+#include "field_row.h"
 #include "crowd.h"
 
 #include <algorithm>
@@ -208,8 +209,12 @@ Property* struct_field(Struct* type, const char* name, PropKind kind) {
 // PC 0x00cf3270 reads the active child of an AnimNodeSlot and dynamic-casts
 // it to AnimNodeSequence. The first child is the default pose, hence the
 // strict `index > 0` test in retail.
+FieldRows<2> slot_rows{{{{"Children", PropKind::Array}, {"CustomChildIndex", PropKind::Int}}}};
 Object* active_slot_sequence(World& w, Object* slot) {
     if (!slot) return nullptr;
+    // Most slots play nothing, and their list does not matter then.
+    const auto* at = slot_rows.of(w, slot, move_test_slow);
+    if (at && at[1].read<int32_t>(slot) <= 0) return nullptr;
     auto* children_prop = w.prop_of(slot, "Children");
     if (!children_prop || children_prop->pk != PropKind::Array) return nullptr;
     auto* inner = prop_inner(children_prop);
@@ -230,19 +235,24 @@ Object* active_slot_sequence(World& w, Object* slot) {
 }
 
 // PC 0x0120d170 and 0x0120d1d0: the custom clip of a slot is playing and is one of two transitions. That is not the
-// state of the pawn itself. `slot` names the nodes without their view.
-uint32_t busy_with(World& w, Object* pawn, const char* slot, const char* one, const char* two) {
+// state of the pawn itself. The slot is the one of his full or of his upper body.
+enum { WearMesh, WearMesh1p, FullBody1p, FullBody3p, UpperBody1p, UpperBody3p, WearCount };
+FieldRows<WearCount> wear_rows{{{{"Mesh", PropKind::Object}, {"Mesh1p", PropKind::Object}, {"CustomFullBodyNode1p", PropKind::Object},
+    {"CustomFullBodyNode3p", PropKind::Object}, {"CustomUpperBodyNode1p", PropKind::Object}, {"CustomUpperBodyNode3p", PropKind::Object}}}};
+FieldRows<2> clip_rows{{{{"bPlaying", PropKind::Bool}, {"AnimSeqName", PropKind::Name}}}};
+uint32_t busy_with(World& w, Object* pawn, bool full, const char* one, const char* two) {
     if (!pawn) return 0;
-    Object* mesh = w.get_object(pawn, "Mesh");
-    const bool first_person = mesh == w.get_object(pawn, "Mesh1p");
-    Object* sequence = active_slot_sequence(w, w.get_object(pawn, (std::string(slot) + (first_person ? "1p" : "3p")).c_str()));
-    if (!sequence || !w.get_bool(sequence, "bPlaying")) return 0;
-    const Name animation = w.get_name(sequence, "AnimSeqName");
+    const FieldView wear(wear_rows, w, pawn, move_test_slow);
+    const bool first_person = wear.link(WearMesh) == wear.link(WearMesh1p);
+    Object* sequence = active_slot_sequence(w, wear.link((full ? FullBody1p : UpperBody1p) + !first_person));
+    const FieldView clip(clip_rows, w, sequence, move_test_slow);
+    if (!sequence || !clip.flag(0)) return 0;
+    const Name animation = clip.at ? clip.at[1].read<Name>(sequence) : w.get_name(sequence, "AnimSeqName");
     return animation == names().make(one) || animation == names().make(two);
 }
 
 uint32_t busy_crouching(World& w, Object* pawn) {
-    return busy_with(w, pawn, "CustomFullBodyNode", "CrouchIntoStand", "StandIntoCrouch");
+    return busy_with(w, pawn, true, "CrouchIntoStand", "StandIntoCrouch");
 }
 
 void td_bot_is_busy_crouching(Vm& vm, Frame& f, Object* self, uint8_t* result) {
@@ -263,7 +273,7 @@ void td_ai_anim_is_busy_crouching(Vm& vm, Frame& f, Object* self, uint8_t* resul
 void td_ai_anim_is_busy_melee(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
     auto& w = *vm.world;
-    if (result) put_bool(result, busy_with(w, w.get_object(self, "AiPawn"), "CustomUpperBodyNode", "StandToMeleeStand", "StandMeleeToStand"));
+    if (result) put_bool(result, busy_with(w, w.get_object(self, "AiPawn"), false, "StandToMeleeStand", "StandMeleeToStand"));
 }
 
 // 0x0120cfa0
@@ -1156,6 +1166,22 @@ Session::~Session() {
 }
 
 namespace {
+// What TdCheckpoint.OnTdCheckpoint asks before it takes the checkpoint: input 0 has the impulse, and the player is not dead.
+// Before the login there is nobody to ask.
+bool takes_checkpoint(World& w, Object* op, Object* target) {
+    if (!w.get_bool(op, "bCallHandler")) return false;
+    if (!w.local_player()) return true;
+    auto* pc = w.local_player()->controller();
+    bool takes = false;
+    w.event_parms(target, "ShouldDoCheckpoint", [&](Function* fn, uint8_t* parms) {
+        if (auto* p = fn->find_prop(names().make("PC"))) std::memcpy(parms + p->offset, &pc, sizeof pc);
+    }, [&](Function* fn, const uint8_t* parms) {
+        for (auto* p : fn->own_props)
+            if ((p->prop_flags & CPF_ReturnParm) && p->pk == PropKind::Bool) takes = bool_get(p, parms + p->offset);
+    });
+    return takes;
+}
+
 bool contains(const Levels& levels, const std::string& level) {
     return std::find(levels.begin(), levels.end(), level) != levels.end();
 }
@@ -1839,13 +1865,13 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
                 blocking_action_ = op->path();
                 streaming->record_publication("stream needed f" + std::to_string(scene.world.frame()) + " " + blocking_action_);
             }
-            if (op->cls->name == names().make("SeqAct_TdCheckpoint")) {
+            if (op->cls->name == names().make("SeqAct_TdCheckpoint") && pin == 0) {
                 auto targets = scene.world.kismet()->linked_object_values(op, "Checkpoint");
                 if (targets.size() != 1 || !targets.front()) throw std::runtime_error("invalid checkpoint link");
                 auto* target = targets.front();
                 const auto* next = chapter_->checkpoint(str_get(array(target, "CheckpointName", PropKind::Str)));
                 const auto* current = chapter_->checkpoint(active_checkpoint());
-                if (next && next->can_follow(current)) {
+                if (next && next->can_follow(current) && takes_checkpoint(scene.world, op, target)) {
                     select_checkpoint(target);
                     if (active_checkpoint() == going_to_) going_to_.clear();
                 }
@@ -1855,6 +1881,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
                 if (!going_to_.empty()) scene.world.kismet()->leave_handler_out();
             }
         }
+        if (op->cls->name == names().make("SeqAct_TdInElevator")) lift_holds_ = pin == 0;
         tutorial_action(op, pin);
         if (action_observer_) action_observer_(op, pin);
     });
@@ -2105,7 +2132,7 @@ void Session::select_checkpoint(Object* start) {
 void Session::tutorial_action(Object* op, int input) {
     if ((!hud_ && !menus_) || !op || !op->cls || !op->props) return;
     // With the real menus the script of the action opens its own scene.
-    if (me_player_input_action(scene.world, op) || menus_ || op->cls != tutorial_messages_) return;
+    if (menus_ || op->cls != tutorial_messages_) return;
     me_tutorial_message_action(scene.world, *hud_, op, input);
 }
 
@@ -2352,6 +2379,8 @@ bool Session::reload_script_levels(std::string& error) {
     return true;
 }
 
+bool lift_restart_off = std::getenv("ME_LIFT_RESTART_OFF") != nullptr;
+
 Levels Session::missing_checkpoint_levels() {
     Levels missing;
     auto& w = scene.world;
@@ -2361,6 +2390,39 @@ Levels Session::missing_checkpoint_levels() {
         if (level != chapter_->persistent && streaming->state().wants_visible(level) && !streaming->level_visible(level))
             missing.push_back(level);
     return missing;
+}
+
+// Not the PC rule, on purpose. A lift holds the player while the persistent
+// level exchanges the levels around her. The restart resets the script levels,
+// and the checkpoint starts the ride as if its levels were there, but that
+// exchange goes on: it holds her again after the ride, with nothing left to let
+// go, or takes the floor away. So it ends here. If it has not asked for all levels
+// of the checkpoint yet, the world gets the set of Continue. A restart outside a
+// lift keeps the exchange: nothing would start it again.
+bool Session::end_lift_script(std::string& error) {
+    auto& w = scene.world;
+    auto* start = checkpoint(w, active_checkpoint());
+    if (!start) return true;
+    w.kismet()->end_persistent_work();
+    const auto expected = restore_levels(w, start);
+    if (std::all_of(expected.begin(), expected.end(), [&](const auto& level) {
+            return level == chapter_->persistent || streaming->state().wants_visible(level);
+        })) return true;
+    Levels outgoing;
+    for (const auto& level : chapter_->sublevels) {
+        const bool loaded = streaming->level_loaded(level);
+        if (!contains(expected, level) && (loaded ? level_can_unload(level) : streaming->state().wants_loaded(level)))
+            outgoing.push_back(level);
+    }
+    boot_log(runtime_.data_root, "lift restart checkpoint=" + active_checkpoint() + " outgoing=" + std::to_string(outgoing.size()));
+    if (!streaming->sliced()) return drop_levels(outgoing, error) && load_levels(expected, error);
+    for (const auto& level : outgoing) streaming->release_request(level);
+    for (const auto& level : expected)
+        if (level != chapter_->persistent) streaming->request(level, true);
+    respawn_levels_ = missing_checkpoint_levels();
+    for (const auto& level : outgoing)  // one that was only on its way is gone with its request
+        if (streaming->level_loaded(level)) respawn_levels_.push_back(level);
+    return true;
 }
 
 bool Session::finish_checkpoint_reload(bool wait) {
@@ -2374,11 +2436,15 @@ bool Session::finish_checkpoint_reload(bool wait) {
         if (!white_fades_off) hud_->clear_death();
         else if (hud_->state().dying) hud_->checkpoint_blackout();
     }
+    std::string error;
+    if (std::exchange(lift_holds_, false) && !lift_restart_off && !script_levels_fresh_ && !end_lift_script(error)) {
+        boot_log(runtime_.data_root, "lift script: " + error);
+        return false;
+    }
     // 0x011c6360 first finishes every pending level. The player only needs the
     // levels of the checkpoint: the world waits for those, still flagged.
-    std::string error;
     if (!script_levels_fresh_ && streaming->sliced()) {
-        respawn_levels_ = missing_checkpoint_levels();
+        if (respawn_levels_.empty()) respawn_levels_ = missing_checkpoint_levels();
         if (!respawn_levels_.empty()) {
             if (wait) return true;
             const auto late = std::exchange(respawn_levels_, {});
@@ -2522,15 +2588,16 @@ bool Session::awaits_levels() const {
     if (streaming->flush_pending() && !streaming->settled()) return true;
     if (!streaming->waits_for_room().empty() || streaming->reload_for_room()) return true;
     return std::any_of(respawn_levels_.begin(), respawn_levels_.end(), [&](const auto& level) {
-        return streaming->state().wants_visible(level) && !streaming->level_visible(level);
+        const auto& state = streaming->state();
+        return state.wants_loaded(level) ? state.wants_visible(level) && !state.is_visible(level) : state.is_loaded(level);
     });
 }
 
 // UGameEngine::Tick 0x00ecde90 flushes the levels that script waits for between
 // two world ticks. The PC blocks there, so no game time passes: neither script
 // nor the player can tell how long it took. The console needs seconds. It gives
-// each frame one slice and leaves the world as it is. The menu and the sound
-// wait too, as they do on a pause.
+// each frame one slice and leaves the world as it is. The menu waits too. The
+// sounds play on, as on the PC.
 bool Session::hold_for_levels(float dt) {
     constexpr int limit = 60 * 30;  // about a minute, then play goes on without the levels
     auto& w = scene.world;
@@ -2578,7 +2645,8 @@ bool Session::hold_for_levels(float dt) {
         streaming->flush_step();
     }
     perf::RootZone<perf::RootAudio> audio;
-    audio_tick(dt, true);
+    if (respawn_levels_.empty() && !reload) audio_play_on(dt);
+    else audio_tick(dt, true);  // a restart keeps them still
     return true;
 }
 
@@ -2599,7 +2667,8 @@ bool Session::tick(const PadSample& pad) {
         if (changes.size() > first_change) streaming->record_arrival(changes.back().frame, tick.finish());
         return true;
     }
-    if (respawns && !finish_checkpoint_reload(false)) return false;
+    // Also when nothing was left to wait for: no tick of play between a death and the new start.
+    if ((respawns || (!white_fades_off && reloads_scripts())) && !finish_checkpoint_reload(false)) return false;
     if (!menus_) me_tick_load_indicator(scene.world);
     if (pt2_input_ && !scene.collision.level(chapter_->input_handoff_level)) {
         pt2_input_->take_keys(input_);
@@ -2639,6 +2708,9 @@ bool amr::me_bot_busy_crouching(World& w, Object* pawn) { return sp01::busy_crou
 // 01232F80: the state script keeps in the animation controller, or either
 // direction of the crouch transition.
 bool amr::me_bot_crouches(World& w, Object* pawn) {
+    return me_bot_crouch_state(w, pawn) || sp01::busy_crouching(w, pawn);
+}
+bool amr::me_bot_crouch_state(World& w, Object* pawn) {
     auto* animation = w.get_object(pawn, "myAnimationController");
-    return (animation && w.get_byte(animation, "AnimationState") == 1) || sp01::busy_crouching(w, pawn);
+    return animation && w.get_byte(animation, "AnimationState") == 1;
 }

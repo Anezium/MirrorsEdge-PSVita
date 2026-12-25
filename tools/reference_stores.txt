@@ -10,7 +10,6 @@
 #   struct defaults of a struct type; when one names a leaving object, Linker::remember goes back to the full walk
 #   plain  the copied type holds no object reference
 #   load   part of a package load or an object creation, which reports the owner as a whole
-#   debt   open until g20: td-nodes reports the store. The class of a weapon on the ground can leave with its level; the report of Inventory, two lines before, covers it
 actor_collision.cpp | 1 | call | std::memcpy(parms + p->offset, &value, sizeof value);
 animtree.cpp | 1 | caller | if (offset >= 0 && o && o->props) std::memcpy(o->props + offset, &value, sizeof(T));
 animtree.cpp | 1 | call | std::memcpy(parms + p->offset, &comp, sizeof comp);
@@ -34,7 +33,6 @@ instance.cpp | 1 | load | struct_copy(s, dst, ss->defaults.data());
 instance.cpp | 1 | load | struct_copy(ss, buf + p->offset + size_t(i) * size_t(es), ss->defaults.data());
 kismet.cpp | 1 | same | agents[live++] = agent;
 kismet.cpp | 1 | call | if (Property* p = fn->find_prop(names().make(name))) std::memcpy(parms + p->offset, &value, sizeof value);
-kismet.cpp | 1 | debt | if (auto* p = world_.prop_of(pickup, "InventoryClass")) std::memcpy(pickup->props + p->offset, &type, sizeof type);
 kismet.cpp | 1 | lent | if (out) std::memcpy(out, &vars[next++], sizeof(Object*));
 kismet.cpp | 1 | caller | prop_copy(dst_prop, dst, src);
 kismet.cpp | 1 | call | std::memcpy(p + arg->offset, &point, sizeof point);
@@ -80,6 +78,8 @@ me_player.cpp | 1 | call | std::memcpy(args + owner->offset, &pc, sizeof pc);
 me_player.cpp | 1 | call | std::memcpy(args + seq->offset, &sequence, sizeof sequence);
 me_player.cpp | 1 | null | std::memcpy(camera->props + pending->offset + actor->offset, &none, sizeof none);
 me_player.cpp | 1 | lent | std::memcpy(out, &n, sizeof n);
+me_rigid_body.cpp | 1 | call | if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Object && next < 2) std::memcpy(parms + p->offset, &parts[next++], sizeof(Object*));
+me_sp01.cpp | 1 | call | if (auto* p = fn->find_prop(names().make("PC"))) std::memcpy(parms + p->offset, &pc, sizeof pc);
 me_sp01.cpp | 1 | same | else if (!add) values[count++] = values[i];
 me_sp01.cpp | 1 | call | if (result) std::memcpy(result, &client, sizeof client);
 me_sp01.cpp | 1 | call | if (result) std::memcpy(result, &found, sizeof found);

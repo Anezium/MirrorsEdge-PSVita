@@ -237,11 +237,11 @@ void* Renderer::begin_late_light(const SceGxmColorSurface& surface, SceGxmFragme
     return uniforms;
 }
 
-void Renderer::end_late_light() {
+void Renderer::end_late_light(GpuScene::Id id) {
     sceGxmSetVertexStream(context_, 0, upscale_vertices_);
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, ui_indices_, 6);
     ++draw_calls_;
-    sceGxmEndScene(context_, nullptr, nullptr);
+    end_scene(id);
 }
 
 // After the cheap light, whose target and last table it uses.
@@ -301,7 +301,7 @@ void Renderer::draw_fog() {
     sceGxmSetUniformDataF(uniforms, p.constant[FogPass::kCode], 0, 2, cheap_.direct && !charged_.terms.seen() ? LightTable::code : plain);
     sceGxmSetFragmentTexture(context_, p.depth, &light_.depth);
     sceGxmSetFragmentTexture(context_, p.light, bloom || light_.haze.seen ? light_below() : &light_.black);
-    end_late_light();
+    end_late_light(GpuScene::Fog);
 }
 
 // After the cheap light as well.
@@ -342,7 +342,7 @@ void Renderer::draw_charged() {
     sceGxmSetUniformDataF(uniforms, p.constant[2], 0, 3, code);
     sceGxmSetFragmentTexture(context_, p.scene, &scene_texture_);
     sceGxmSetFragmentTexture(context_, p.light, bloom || light_.haze.seen || fogged ? light_unflashed() : &light_.black);
-    end_late_light();
+    end_late_light(GpuScene::Flash);
 }
 }}  // namespace amr::vita
 #endif

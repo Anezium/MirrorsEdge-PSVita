@@ -36,7 +36,7 @@ namespace {
 
 struct Options {
     fs::path root, output, loc, levels, plain;
-    bool packed = true, native_rate = false, captions_only = false, sample = false;
+    bool packed = true, native_rate = false, captions_only = false, sample = false, menus = false;
     const campaign::ChapterSpec* chapter = nullptr;
     std::string sets;
     std::vector<std::string> languages;
@@ -260,7 +260,7 @@ void add_zone_plans(const Linker& lk, const campaign::ChapterSpec& chapter, cons
     }
 }
 
-// `levels`: the maps of the story in this bank, the persistent one first.
+// `levels`: the maps of the story in this bank, the persistent one first. Without one no zone has a plan.
 Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv, const Options& options,
                const std::string& lang, const campaign::Levels& levels, std::ostream& report) {
     fs::create_directories(dir);
@@ -323,13 +323,13 @@ Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv, const
     }
     if (options.packed) {
         const auto path = (dir / "audio.vap").string();
-        const auto* chapter = campaign::chapter_for_map(levels.at(0));
+        const auto* chapter = levels.empty() ? nullptr : campaign::chapter_for_map(levels.front());
         // The tutorial is not in the table of the campaign: one zone with all its levels.
         // Its score is the loop of the menu, in a package of its own.
         campaign::ChapterSpec single;
         single.zones.push_back(levels);
         single.assets.push_back("A_M_Menu");
-        add_zone_plans(lk, chapter ? *chapter : single, {levels.begin(), levels.end()}, inv, rows, report);
+        if (!levels.empty()) add_zone_plans(lk, chapter ? *chapter : single, {levels.begin(), levels.end()}, inv, rows, report);
         require(audio_write_bank(path, rows, inv.cues, payload), "cannot write " + path);
         std::string error;
         auto bank = AudioBank::open(path, error);
@@ -643,6 +643,33 @@ void cook_chapter(const Options& options, const std::string& lang, const fs::pat
            << " graph_missing=0 wave_problems=0 decode_errors=0 readback=ok\n";
 }
 
+// The bank of the menus: the sounds of the buttons and the songs of the maps TdMainMenu_Audio0 to 20. No language has its
+// own. The game opens it at the title and beside the bank of every level.
+void cook_menus(const Options& options, const std::string& lang, const fs::path& dir, std::ostream& report) {
+    MeRuntime runtime;
+    auto& lk = runtime.linker;
+    std::string error;
+    campaign::Levels sources{"A_HUD"};
+    for (int i = 0; i <= 20; ++i) sources.push_back("TdMainMenu_Audio" + std::to_string(i));
+    auto packages = campaign::startup_packages();
+    packages.insert(packages.end(), sources.begin(), sources.end());
+    for (const auto& name : packages) {
+        const auto path = options.plain / (name + ".upk");
+        auto pkg = Package::load_file(path.string(), Package::Mode::kStream, &error);
+        require(pkg && pkg->summary().is_me(), path.string() + ": " + error);
+        lk.add_package(std::move(pkg));
+    }
+    require(lk.link() && lk.errors().empty(), lk.errors().empty() ? "incomplete link of the menus" : lk.errors().front());
+    require(instantiate_all(lk, &runtime.instances) && !runtime.instances.failures, "instances of the menus");
+    AudioInventory inv;
+    if (!audio_build_inventory(lk, sources, &inv, &error)) throw std::runtime_error(error);
+    require(!inv.graph_missing && !inv.wave_problems, "incomplete sounds of the menus");
+    for (const auto& name : sources) require(inv.cues_per_package[name] > 0, name + ": no sound");
+    const auto total = convert(dir, lk, inv, options, lang, {}, report);
+    report << "menus cues=" << inv.cue_objects << " waves=" << inv.wave_objects << " seconds=" << total.seconds
+           << " vap_bytes=" << fs::file_size(dir / "audio.vap") << '\n';
+}
+
 // A zone can be captioned before its gameplay boot is implemented. Link
 // only its localized exports under the same language-neutral package names.
 // The --levels manifest supplies disk stems, never paths to arbitrary files.
@@ -741,6 +768,10 @@ uint64_t cook(const Options& options, const std::string& lang, std::ostream& rep
     require(!fs::exists(dir), "expected a new language directory: " + dir.string());
     if (options.captions_only) {
         cook_overlay_captions(options, lang, dir, report);
+        return 0;
+    }
+    if (options.menus) {
+        cook_menus(options, lang, dir, report);
         return 0;
     }
     if (options.chapter) {
@@ -856,7 +887,7 @@ int main(int argc, char** argv) try {
     if (argc < 3) {
         std::fprintf(stderr, "usage: me_cook_audio <data root> <output root> [--loc <expanded LOC dir>] "
                              "[--sample] [--lang INT|FRA|DEU|ESN|ITA|POL|RUS] ... [--levels <SP01 zone.levels>] [--plain <dir>] "
-                             "[--chapters FILE] [--chapter ID --sets E0,E2|J0,J1|all] [--format vap|loose|vst] [--rate 24000|native]\n");
+                             "[--menus] [--chapters FILE] [--chapter ID --sets E0,E2|J0,J1|all] [--format vap|loose|vst] [--rate 24000|native]\n");
         return 2;
     }
     Options options;
@@ -868,6 +899,10 @@ int main(int argc, char** argv) try {
         const std::string key = argv[i];
         if (key == "--sample") {
             options.sample = true;
+            continue;
+        }
+        if (key == "--menus") {
+            options.menus = true;
             continue;
         }
         require(i + 1 < argc, "missing value for " + key);
@@ -906,14 +941,16 @@ int main(int argc, char** argv) try {
     require(options.chapter ? options.levels.empty() && options.packed && !options.sets.empty() : options.sets.empty(),
             "use --chapter with --sets and packed output, without --levels");
     if (options.loc.empty()) options.loc = options.chapter ? options.plain : options.root / "plain";
+    require(!options.menus || (options.packed && !options.chapter && options.levels.empty()), "--menus stands alone");
+    if (options.menus) options.languages = {"INT"};
     if (options.languages.empty()) options.languages = {"FRA", "INT"};
     std::ostringstream report;
     report << std::fixed << std::setprecision(6)
-           << (options.captions_only ? "Localized VST1\n" : options.chapter ? "Campaign VAP1\n" : options.levels.empty() ? "SP00 GOG 41238 / v536 lic43 / IMA ADPCM\n"
+           << (options.captions_only ? "Localized VST1\n" : options.chapter ? "Campaign VAP1\n" : options.menus ? "Menus VAP1\n" : options.levels.empty() ? "SP00 GOG 41238 / v536 lic43 / IMA ADPCM\n"
               "Includes TdGame shared exports and one separate menu music probe (A_M_Menu).\n" : "SP01 IMA ADPCM\n");
     std::map<std::string, uint64_t> voices;
     for (const auto& lang : options.languages) voices[lang] = cook(options, lang, report);
-    if (!options.chapter && options.levels.empty() && voices.size() > 1) {
+    if (!options.menus && !options.chapter && options.levels.empty() && voices.size() > 1) {
         std::set<uint64_t> spoken;
         for (const auto& [lang, voice] : voices) spoken.insert(voice);
         require(spoken.size() == voices.size(), "two languages produced identical Hint 5 PCM");

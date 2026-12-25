@@ -1438,6 +1438,7 @@ bool World::destroy(Object* a) {
     set_bool(a, "bDeleteMe", true);
     if (!a->id) ended_.push_back(a);
     if (particle_life_) particle_life_->actor_destroyed(a);
+    if (vm_.me_state) vm_.me_state->rigid_bodies.remove(a);
     leave_routes(a);
     clear_all_timers(a, nullptr);
     // actors_ never holds an object twice, so one slot leaves both lists.
@@ -2009,7 +2010,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     // input drivers without a controller in this frame's actor snapshot.
     if (!player_dispatched && local_player_) dispatch_player();
     // The physics scene steps after the actors (PC 0x00ac2da0, called at 0x00b5bba6).
-    if (vm_.me_state && vm_.me_state->rigid_bodies.size()) vm_.me_state->rigid_bodies.step(*this, dt);
+    if (vm_.me_state) vm_.me_state->rigid_bodies.step(*this, dt);
     {
         perf::RootZone<perf::RootAnimTree> root;
         perf::Zone z(perf::kAnimTree);
@@ -2567,6 +2568,7 @@ void World::mesh_swapped(Object* actor, Object* component, Object* before, Objec
 }
 
 void World::forget_unloaded_objects(const ObjectSet& removed) {
+    if (vm_.me_state) vm_.me_state->rigid_bodies.remove(removed);
     if (!mesh_swaps_.empty()) {
         const auto gone = std::remove_if(mesh_swaps_.begin(), mesh_swaps_.end(), [&](const MeshSwap& s) {
             return removed.count(s.actor) || removed.count(s.component) || removed.count(s.mesh);
@@ -2621,6 +2623,7 @@ void World::prune_level_objects(const ObjectSet& removed) {
         me_unlink_navigation(*this, removed);
         vm_.me_state->runner_vision.remove(removed);
         vm_.me_state->scene_lamps.remove(removed);
+        vm_.me_state->material_params.remove(removed);
         if (removed.count(vm_.me_state->last_movement_trace_actor))
             vm_.me_state->last_movement_trace_actor = nullptr;
     }

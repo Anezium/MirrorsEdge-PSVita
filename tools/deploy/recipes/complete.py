@@ -62,6 +62,9 @@ def films(out, game, languages):
             for language in languages:
                 if language not in spoken[name]:
                     yield f"films: {name} has no voices in {language}"
+    for name in sorted(spoken):
+        if name.startswith("loading") and not filled(out / "films" / f"{name}.film"):
+            yield f"films: {name}.film, which shows while a level loads, is not there"
 
 
 def voices(out, languages, banks=BANKS):
@@ -82,7 +85,7 @@ def voices(out, languages, banks=BANKS):
 
 
 def menus(out):
-    for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/city/TdMainMenu.vsc"):
+    for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/A_HUD.upk", "menus/TdMainMenu_Audio0.upk", "menus/audio/audio.vap", "menus/city/TdMainMenu.vsc"):
         if not filled(out / name):
             yield f"menus: {name} is not there"
 
@@ -131,6 +134,13 @@ def screens(out):
                     yield f"screens: {where} {name}: {word}"
 
 
+def patterns(out, parts=("sp01b/E*", "sp01_z*")):
+    """The surfaces whose pattern stands apart. Without the lists of the private data the cook makes the usual, blurred pictures."""
+    for part in parts:
+        if not any("pattern-apart" in t.read_text(encoding="utf-8") for t in out.glob(part + "/scene/materials.tsv")):
+            yield f"patterns: no material of {part} has its pattern apart, so the cook had no list"
+
+
 def crowd(out, folders=CROWDS):
     for folder in folders:
         rows = out / folder / "crowd.list"
@@ -160,7 +170,7 @@ def placed(out):
     for table in sorted(out.rglob("characters/cast.list")):
         seen = set()
         for cells in (line.split("\t") for line in table.read_text(encoding="utf-8").splitlines()):
-            if len(cells) < 5 or cells[4] != "placed" or cells[2] in seen:
+            if len(cells) < 5 or cells[4] not in ("placed", "factory") or cells[2] in seen:
                 continue
             seen.add(cells[2])
             head = (table.parent / cells[2]).read_bytes()[:20] if filled(table.parent / cells[2]) else b""
@@ -227,6 +237,8 @@ def check(src, out, game, languages):
         missing += reach(out)
     if (src / "tools/me_screens.h").is_file():
         missing += screens(out)
+    if (src / "tools/me_spread_layer.h").is_file():
+        missing += patterns(out)
     if '"--crowd"' in (src / "tools/me_cook_characters.cpp").read_text(encoding="utf-8"):
         missing += crowd(out)
     if '"--marks"' in (src / "tools/me_cook_characters.cpp").read_text(encoding="utf-8"):
@@ -238,13 +250,45 @@ def check(src, out, game, languages):
     return missing
 
 
+STARTUP = {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame", "TdSharedContent", "TdSpContent"}
+
+
+def named_in(path):
+    """{row: names} of a table of chapters."""
+    found = {}
+    for row in path.read_text(encoding="utf-8").splitlines() if filled(path) else []:
+        key, *cells = row.split("\t")
+        found.setdefault(key, []).append(cells)
+    return {key: {cells[2] if key == "chapter" else cells[0] for cells in rows} for key, rows in found.items()}
+
+
+def loose(folder, survey):
+    """The table of the card names each level with movement volumes and each package that is no level. The game opens a *.volumes.alc
+    only for a level with such a row: without it no ladder works, and nothing says so. `survey`: the table of me_campaign_survey.py."""
+    table, wanted = named_in(folder / "chapter.tsv"), named_in(survey)
+    if not table:
+        return  # zones() says it
+    if not wanted:
+        yield "table: the survey of the chapter is not there"
+    files = {p.name.removesuffix(".volumes.alc") for p in folder.glob("[EL]*/collision/*.volumes.alc")}
+    packages = {p.stem for p in folder.glob("[EL]*/plain/*.upk")} - STARTUP - table.get("chapter", set()) - table.get("level", set())
+    for key, there, what in (("volumes", files, "movement volumes"), ("asset", packages, "package")):
+        named = table.get(key, set())
+        for name in sorted((there | wanted.get(key, set())) - named):
+            yield f"table: chapter.tsv has no row \"{key}\" for {name}"
+        for name in sorted(named - there):
+            yield f"table: chapter.tsv names {name}, no {what} of it"
+
+
 def main(argv):
+    survey = Path(argv.pop(argv.index("--survey") + 1)) if "--survey" in argv else Path()
+    argv = [a for a in argv if a != "--survey"]
     if argv[1:2] == ["--chapter"] and len(argv) > 4:
         chapter, out, languages = argv[2], Path(argv[3]), argv[4:]
         people = chapter + "/characters"
         crowds = out / people / "crowd.list"
         nobody = crowds.is_file() and not crowds.stat().st_size  # the cook looked, and the chapter has no pedestrian
-        missing = [*voices(out, languages, (chapter + "/audio",)), *reach(out, chapter), *zones(out / chapter), *placed(out),
+        missing = [*voices(out, languages, (chapter + "/audio",)), *reach(out, chapter), *zones(out / chapter), *loose(out / chapter, survey), *placed(out),
                    *screens(out), *([] if nobody else crowd(out, (people,))), *marks(out, (people,)), *weapons(out, people),
                    *bodies(out / people)]
         for line in missing:

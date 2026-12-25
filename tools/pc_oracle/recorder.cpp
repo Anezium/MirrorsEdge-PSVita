@@ -138,6 +138,8 @@ DWORD WINAPI pad_state(DWORD user, void* out) {
         if (controls.key == route::Key::Use) s->buttons = 0x1000;
         if (controls.key == route::Key::Attack) s->rt = 255;
         if (controls.key == route::Key::Skip) s->buttons = 0x0020;  // BACK
+        if (controls.key == route::Key::Weapon) s->buttons = 0x8000;  // Y
+        if (controls.key == route::Key::Turn) s->buttons = 0x0200;  // RB
         return ERROR_SUCCESS;
     }
     s->ly = SHORT(g_axis[0] * 32767);

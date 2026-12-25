@@ -3421,6 +3421,7 @@ bool Streaming::request(const std::string& name, bool visible, bool count) {
 }
 
 bool Streaming::apply_request(const std::string& name, bool visible, bool count) {
+    if (present_ && !present_(name)) return false;
     if (arrivals_.prepare) {
         const auto* row = state_.find(name);
         if (row && (row->kismet_load || row->loaded || row->pending))

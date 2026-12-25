@@ -86,6 +86,7 @@ struct SceneAppOptions {
     bool hold_first = true;    // the loading image and the silence last one tick longer. Off: only for Rooftop_Action
     bool snapshot_serial = false;
     bool early_snapshot = false;  // early_snapshot.flag: docs/engine/perf-early-snapshot.md
+    bool pad_late = false;  // pad_late.flag: docs/engine/perf-pad-late.md
     bool skin_copy = false;
     bool serial_list = false;  // build the scenery list after the skin
     bool stream_fixed = true;  // the streaming time follows the frame before, else the room of the running one

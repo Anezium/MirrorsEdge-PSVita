@@ -19,12 +19,13 @@ Two Cg program pairs draw the level:
 | `tex_beam_noise_f.cg` | fragment | the same, after `tex_beam_noise_v`: moving noise in `tex`, `uLight` (colour times exposure) |
 | `tex_beam_slow_f.cg`, `tex_beam_noise_slow_f.cg` | fragment | the first programs of cones and shafts, both after `tex_beam_v`; only `beam_slow.flag` loads them |
 | `tex_add_f.cg` | fragment | additive surface with a baked colour, and the red of a weapon, after `tex_v`: `tex`, `uLight` |
+| `tex_waves_f.cg` | fragment | additive surface that multiplies two sliding copies of its picture, after `tex_v`: `tex`, `uLight`, `uFirst`, `uSecond` (F32x4: tiles, place) |
 | `tex_flare_v.cg` | vertex | flares of the lens: `aPosition` (F32x3), `aTexcoord` (two places), `aLight`, `wvp` |
 | `tex_flare_f.cg`, `tex_flare_two_f.cg` | fragment | one picture, or two that are multiplied: `tex`, `other`; read the frame, created as `tex_add_f` |
 | `ui_column_f.cg` | fragment | the columns of the menus, after `tex_vc_v`: three masks, `uEdges`, `uField`, `uSelect`, `uStick` |
 | `ui_veil_f.cg` | fragment | the pale game behind the pause, after `tex_v`: reads the frame (`FRAGCOLOR`), created as `tex_add_f` |
 
-The beams and `tex_add_f` read the frame (`FRAGCOLOR`), add linear light and encode the sum. They write the format
+The beams, `tex_add_f` and `tex_waves_f` read the frame (`FRAGCOLOR`), add linear light and encode the sum. They write the format
 of the frame themselves, so they are created with `SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED` and no blend
 info. The compiler accepts them only with its extensions, see `shaders/tool/main.c`.
 
@@ -60,7 +61,7 @@ same tool runs on a console that has `libshacccg.suprx` installed. It is a
 development tool only; the level app never compiles shaders at runtime.
 
 Provenance: the GXP images were produced from the `.cg` sources in this folder
-by that tool on 2026-11-14; `ui_column_f` and `ui_veil_f` on 2026-12-24, the five `*_lamp_*` on 2026-12-25, in
+by that tool on 2026-11-14; `ui_column_f` and `ui_veil_f` on 2026-12-24, the five `*_lamp_*` and `tex_waves_f` on 2026-12-25, in
 Vita3K, with `tex_add_f` compiled in the same runs as a control: the same bytes. Building the tool again with the same compiler
 reproduces the same bytes (checked twice; the compile is deterministic). No
 third-party shader binary is included.

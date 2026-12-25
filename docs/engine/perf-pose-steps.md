@@ -2,7 +2,7 @@
 title: Evaluate the steps of a pose without the work that nobody reads
 kind: perf
 scope: engine-in-game-file
-status: host-proven
+status: vita-measured
 commits: [9936fe09]
 files: [src/core/pose_plan.cpp, src/core/pose_plan.h, src/vita/me_main.cpp, tests/unit/test_pose_plan.cpp]
 games: [Mirror's Edge]
@@ -36,11 +36,11 @@ Each pose of two runs was evaluated both ways and compared byte by byte, seed 1:
 
 `pose_steps_give_the_bytes_of_the_old_steps` compares both on a made plan, with 40 sets of bones, four strengths of the masks and nine directions of each aim. Three wrong programs fail: one that clears nothing, one that forgets the parents of a mask, and one that does not bring a parent to length one. The first fails in the test of the drawn poses, not in this one.
 
-No whole Flight was played with it, and nothing was measured on the console.
+No whole Flight was played with it, and the console came later (see the gain).
 
 ## Gain
 
-Host, MEASURED, instructions per tick, seed 1. Vita: not measured yet.
+Host, MEASURED, instructions per tick, seed 1.
 
 | Place | Part | Before | After | |
 | --- | --- | --- | --- | --- |
@@ -50,6 +50,11 @@ Host, MEASURED, instructions per tick, seed 1. Vita: not measured yet.
 | Tunnels | whole tick | 2.411 M | 2.393 M | -0.7 % |
 
 One question about the head of a policeman falls from 38.0 k to 29.3 k instructions. The drawn poses use the same code in the render job; their gain was not measured.
+
+Vita, MEASURED: trial program ad858fdd, 90 s from Office_AfterCS on the same ticks, one run with this and [the long line of the camera](perf-look-ahead.md) off against two
+with both on. A tick falls from 21.55 to 20.81 ms on average and from 31.20 to 30.73 in the slowest tenth, the collision from 4.67 to
+4.14 and the poses from 7.63 to 7.39. Two equal runs differ by 0.06 and 0.18. The two switches were not measured apart. The part of
+the poses most likely belongs to this one.
 
 ## Limits and reuse
 

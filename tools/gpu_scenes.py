@@ -12,9 +12,11 @@ import csv
 import statistics
 import struct
 
-MOST = 11
 HEADER = struct.Struct("<4s5I64s40s512s")
-FRAME = struct.Struct(f"<Q2I{3 * MOST}II{MOST}BB4x")
+MOST = 13
+FRAME = struct.Struct(f"<Q2I{3 * MOST}II{MOST}BB2x")
+OLDER = struct.Struct("<Q2I33II11BB4x")  # up to 25 December: 11 scenes, and the fog was counted in the scene after it
+LAYOUTS = {FRAME.size: (FRAME, MOST), OLDER.size: (OLDER, 11)}
 NEAR = 30  # microseconds: two ends seen together, so the first of them was seen too late
 
 
@@ -31,16 +33,17 @@ def read(path):
         if len(data) - at < HEADER.size:
             raise ValueError(f"{path}: truncated header at {at}")
         magic, version, size, count, lost, kinds, scene, checkpoint, names = HEADER.unpack_from(data, at)
-        if magic != b"MEGS" or version != 1 or size != FRAME.size or kinds > 32:
+        if magic != b"MEGS" or version != 1 or size not in LAYOUTS or kinds > 32:
             raise ValueError(f"{path}: unsupported gpu record v{version} size {size} at {at}")
+        layout, most = LAYOUTS[size]
         names = [text(names[i * 16:i * 16 + 16]) for i in range(kinds)]
         at += HEADER.size
         if len(data) - at < count * size:
             raise ValueError(f"{path}: truncated records at {at}")
         frames = []
-        for r in FRAME.iter_unpack(data[at:at + count * size]):
-            submit, vertex, fragment = (r[3 + k * MOST:3 + (k + 1) * MOST] for k in range(3))
-            waited, ids, made = r[3 + 3 * MOST], r[4 + 3 * MOST:4 + 4 * MOST], r[-1]
+        for r in layout.iter_unpack(data[at:at + count * size]):
+            submit, vertex, fragment = (r[3 + k * most:3 + (k + 1) * most] for k in range(3))
+            waited, ids, made = r[3 + 3 * most], r[4 + 3 * most:4 + 4 * most], r[-1]
             scenes = [dict(name=names[ids[k]], submit=submit[k], vertex=vertex[k], fragment=fragment[k],
                            vertex_waited=bool(waited >> k & 1), fragment_waited=bool(waited >> 16 + k & 1)) for k in range(made)]
             before = 0

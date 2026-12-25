@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/me_save.h"
+#include "core/screen_ink.h"
 #include "core/ui/shelf.h"
 
 namespace amr {
@@ -36,13 +37,21 @@ struct MeMenuOrder {
     std::string checkpoint;  // empty: where the chapter begins
     std::string options;     // "?..." as the game mode reads them
     bool opening_film = false;
+    // For the wait that follows. Only with the films (me_films) and for an order that leaves the map.
+    std::string loading_film;     // "LoadingFaith02"
+    LoadingWords words;           // over that film, or over the still page
+    LoadingWords opening_words;  // over the film of the story
     explicit operator bool() const { return go != Go::None; }
 };
+// A clock that chooses the film and the hint of a load, null: the game's own stream of numbers, for a bench.
+extern uint32_t (*me_loading_clock)();
 MeMenuOrder me_menu_order(const std::string& command);
 
 // The packages that hold the skin, the fonts and the scenes, to link with the ones of a level. A level has its own scenes,
 // as TdGame has the ones of the options.
 std::vector<std::string> me_menu_packages(bool title);
+// The sounds of the buttons. A card without them has silent menus.
+constexpr const char* kMeMenuSounds = "A_HUD";
 // Free bytes for the scenes of a pause, given by the program that has a limit.
 extern size_t (*me_menu_room)();
 // One of them, while they are in use: its pictures and fonts are read when a scene shows them, so its file stays open.
@@ -102,9 +111,11 @@ public:
     Object* store(const char* name) const;  // "TdGameData"
 
 private:
+    void choose_loading();
     void button(uint32_t bit, bool down);
     void game_button(uint32_t bit);
     void put_skins_away();
+    void note_pages();
 
     World& world_;
     Vm& vm_;
@@ -114,6 +125,7 @@ private:
     bool save_memory_ = false;
     MeMenuOrder order_;
     std::vector<std::string> notes_;
+    std::vector<std::pair<Object*, std::string>> pages_;  // the open scenes that the log has named
     bool plain_pause_ = false;
     uint32_t down_ = 0, taken_ = 0;
     float first_repeat_ = 0.2f, next_repeat_ = 0.1f;

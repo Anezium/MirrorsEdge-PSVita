@@ -152,6 +152,8 @@ public:
     // SeqEvent_Used: bPlayerOnly, the proximity class arrays, InteractDistance
     // and the bAimToInteract facing test, then the "Used" output (0).
     bool used_check(Object* event, Object* originator, Object* instigator, bool test = false);
+    // A contact of a rigid body, 0x00ea4670: the events of the actor that ask for a slower one than `speed`.
+    void notify_rigid_collision(Object* actor, Object* other, float speed, Vec3 at);
     // The engine's touch notification: every registered SeqEvent_Touch whose
     // Originator is `originator` is checked against `instigator`.
     void notify_touch(Object* originator, Object* instigator, bool begin);
@@ -223,6 +225,9 @@ public:
     // nothing. While `out` is set, script finds no streamed level that has not
     // ticked since it arrived, so ResetLevel leaves it as authored.
     void leave_new_levels_out(bool out);
+    // Ends the timers and level exchanges of the persistent level and takes
+    // back the impulses that wait in it. Sequence.Reset does not.
+    void end_persistent_work();
     Matinee* matinee() const { return matinee_.get(); }
     // One trace line (Matinee and the Kismet hooks share the --kismet-trace
     // buffer; the frame prefix is added by trace()).
@@ -447,7 +452,10 @@ private:
     void ai_move_to_actor_activated(Object* op, int input_index);
     bool ai_move_to_actor_update(Object* op, float dt, bool* produced_output);
     void td_play_sound_activated(Object* op, int input_index, bool starts);
+    const uint8_t* linked_music_track(Object* op, const char* link, Struct*& type);
+    Object* music_bank(Object* op);
     const uint8_t* music_track(Object* op, bool custom, Name wanted, Struct*& type);
+    void set_music_track_activated(Object* op);
     void crossfade_music_activated(Object* op, int input_index);
     bool crossfade_music_update(Object* op, bool* produced_output);
 
