@@ -684,7 +684,7 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_material.cpp)
   add_test(NAME scene_material_classification COMMAND amr_unit_tests scene_material_opacity_only_rgb)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_tick_pmu.cpp tests/unit/test_phase_pmu.cpp)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_frame_pipeline.cpp tests/unit/test_frame_probe.cpp tests/unit/test_gpu_scenes.cpp tests/unit/test_skin_ring_layout.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_frame_pipeline.cpp tests/unit/test_frame_probe.cpp tests/unit/test_gpu_scenes.cpp tests/unit/test_menu_pictures.cpp tests/unit/test_skin_ring_layout.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_live_pad.cpp tests/unit/test_route.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_reference_stores.cpp)
   # The absolute path of the checkout goes only to the files that read it. Given to the whole program, it

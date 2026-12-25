@@ -134,7 +134,7 @@ class Menus(unittest.TestCase):
 
     def test_the_player_of_the_title_stands_on_its_floor(self):
         """MEASURED on the PC: she falls from 420.8, stands before tick 25 and stays at (-79.898, -467.835, 96.617)."""
-        self.assertEqual([r[4] for r in self.rows("title floor")[-2:]], ["at -80 -468 97 health 100"] * 2)
+        self.assertEqual([r[4] for r in self.rows("title floor") if r[0] != "note"][-2:], ["at -80 -468 97 health 100"] * 2)
 
     def test_continue_starts_at_the_saved_checkpoint(self):
         self.assertIn(("tdstart>TdMainMenu", "LoadGameButton", "runs"), self.scenes("continue"))
@@ -159,6 +159,21 @@ class Menus(unittest.TestCase):
         self.assertTrue(any(">" in scene for scene, _, _ in seen), seen)
         self.assertIn(("", "-", "runs"), seen[4:])
         self.assertEqual(seen[-1][::2], ("TdSPPause", "paused"))
+
+    def test_the_log_names_each_page_once(self):
+        def pages(name):
+            return [r[1].removeprefix("real menu page ") for r in self.rows(name) if r[0] == "note" and r[1].startswith("real menu page ")]
+        # The pause, its options, a page of them, back to the game, and the pause again: a line for each step and none between.
+        seen, left = pages("options"), []
+        self.assertEqual(seen[0], "open: TdSPPause")
+        self.assertIn("open: TdPauseOptions", seen)
+        for line in seen:
+            what, name = line.split(": ")
+            left.append(name) if what == "open" else left.remove(name)
+        self.assertEqual(left, ["TdSPPause"])
+        self.assertLess(len(seen), 14)
+        self.assertIn("open: TdMainMenu", pages("new game"))
+        self.assertFalse([line for line in pages("stay in training") if "HUDMessage" in line])
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "the program reads its heap with glibc (mallinfo2)")
     def test_fifty_visits_give_everything_back(self):
