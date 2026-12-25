@@ -1044,7 +1044,9 @@ TEST(me_audio_office_short_loop_gives_the_same_bits) {
         std::vector<std::pair<std::string, Object*>> cues;
         for (auto* o : rt.linker.objects())
             if (o && apt::is_a(o, "SoundCue")) cues.push_back({o->path(), o});
-        std::sort(cues.begin(), cues.end());
+        // Many cues come with several packages under one name. They stay in the order of the linker: by address, each run would
+        // play them in another order.
+        std::stable_sort(cues.begin(), cues.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
         const auto here = w.get_vec(actor, "Location");
         std::fill(std::begin(AudioMixer::frames_by_loop), std::end(AudioMixer::frames_by_loop), 0);
         std::vector<Object*> started;
