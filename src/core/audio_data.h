@@ -226,6 +226,7 @@ struct AudioGroups {
     Gains volume{}, max_distance{};
     uint32_t dry = 0;  // bNoReverb: a bit for every group that no place echoes
     uint32_t ui = 0;   // bIsUISound: the groups that play on while the game stands still (0x00b6fc7f, 0x00b70329)
+    uint32_t always = 0, endless = 0;  // bAlwaysPlay, bUberAlwaysPlay: they replace the bits of the component
     Gains high{};  // what is left of the high tones now: the LowPassAdjuster of the sound mode
 private:
     std::array<Name, 32> groups{};

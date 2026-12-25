@@ -1009,6 +1009,49 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
     CHECK_EQ(audio->stats().errors, 0);
 }
 
+// The sounds of some levels, from the packages of the PC, without a player.
+namespace {
+struct LevelSounds {
+    MeRuntime rt;
+    std::unique_ptr<Vm> vm;
+    std::unique_ptr<World> world;
+    AudioRuntime* audio = nullptr;
+};
+std::unique_ptr<LevelSounds> sounds_of(const std::vector<std::string>& packages, const campaign::Levels& levels, const std::string& banks,
+                                       bool own, AudioHeardRing* heard = nullptr) {
+    const std::string plain = std::getenv("ME_CAMPAIGN_PLAIN"), data = std::getenv("ME_SP01_DATA");
+    auto out = std::make_unique<LevelSounds>();
+    auto& rt = out->rt;
+    std::string why;
+    for (const auto& name : packages) {
+        auto p = Package::load_file(plain + "/" + name + ".upk", Package::Mode::kStream, &why);
+        if (!p) p = Package::load_file(data + "/plain/" + name + ".upk", Package::Mode::kStream, &why);
+        if (!p) throw std::runtime_error(name + ": " + why);
+        rt.linker.add_package(std::move(p));
+    }
+    rt.linker.link();
+    if (!load_pc_config(data + "/game", "INT", &rt.config, &why)) throw std::runtime_error(why);
+    instantiate_all(rt.linker, &rt.instances, [&] { rt.applied = apply_config(rt.linker, rt.config, rt.config); });
+    (void)take_native_export_errors();
+    out->vm = std::make_unique<Vm>(rt.linker);
+    out->world = std::make_unique<World>(rt.linker, *out->vm);
+    if (own) instance_me_meshes(*out->world, rt.linker.objects());
+    if (!out->world->adopt_levels(levels, &why)) throw std::runtime_error(why);
+    const auto saved = audio_options();
+    AudioRuntimeOptions options;
+    options.asset_dir = banks + (std::ifstream(banks + "/INT/audio.vap") ? "/INT" : "/FRA");
+    options.threaded = std::getenv("ME_AMBIENT_COST");
+    options.heard = heard;
+    audio_set_options(options);
+    register_audio_natives(*out->vm, *out->world);
+    audio_set_options(saved);
+    auto* audio = audio_instance(*out->vm);
+    CHECK(audio && audio->ready());
+    if (audio && audio->ready()) out->audio = audio;
+    return out;
+}
+}  // namespace
+
 // 0x011106a0: the PC gives each loaded actor its own copy of the components of its template, so each machine of a prefab
 // is a sound of its own. The loudest 32 waves sound, and a loop that loses its channel is over for good (0x00b6b340).
 // The worst place of each zone also prints what it costs. ME_AMBIENT_SHARED=1 shows the game without the switch.
@@ -1053,32 +1096,12 @@ TEST(me_audio_every_placed_sound_is_its_own) {
         auto packages = campaign::startup_packages();
         packages.insert(packages.end(), levels.begin(), levels.end());
         if (chapter) packages = campaign::chapter_packages(levels);
-        MeRuntime rt;
-        std::string why;
-        for (const auto& name : packages) {
-            auto p = Package::load_file(std::string(plain) + "/" + name + ".upk", Package::Mode::kStream, &why);
-            if (!p) p = Package::load_file(std::string(data) + "/plain/" + name + ".upk", Package::Mode::kStream, &why);
-            if (!p) throw std::runtime_error(name + ": " + why);
-            rt.linker.add_package(std::move(p));
-        }
-        rt.linker.link();
-        if (!load_pc_config(std::string(data) + "/game", "INT", &rt.config, &why)) throw std::runtime_error(why);
-        instantiate_all(rt.linker, &rt.instances, [&] { rt.applied = apply_config(rt.linker, rt.config, rt.config); });
-        (void)take_native_export_errors();
-        Vm vm(rt.linker);
-        World w(rt.linker, vm);
-        if (!shared) instance_me_meshes(w, rt.linker.objects());
-        if (!w.adopt_levels(levels, &why)) throw std::runtime_error(why);
-        const auto saved = audio_options();
-        AudioRuntimeOptions options;
-        options.asset_dir = zone.banks + (std::ifstream(zone.banks + "/INT/audio.vap") ? "/INT" : "/FRA");
-        options.threaded = std::getenv("ME_AMBIENT_COST");
-        audio_set_options(options);
-        register_audio_natives(vm, w);
-        audio_set_options(saved);
-        auto* audio = audio_instance(vm);
-        CHECK(audio && audio->ready());
-        if (!audio || !audio->ready()) return;
+        const auto booted = sounds_of(packages, levels, zone.banks, !shared);
+        auto& rt = booted->rt;
+        auto& w = *booted->world;
+        auto* audio = booted->audio;
+        if (!audio) return;
+        const bool threaded = std::getenv("ME_AMBIENT_COST");
 
         // What the PC plays: each actor in order counts for the limit of its cue, then its distance decides.
         struct Emitter { Object *actor, *sound, *cue; Vec3 at; float reach, spread; bool limited, pauses; };
@@ -1139,7 +1162,7 @@ TEST(me_audio_every_placed_sound_is_its_own) {
                 return uint64_t(0);
 #endif
             };
-            if (options.threaded) {
+            if (threaded) {
                 uint64_t game = 0, mix = 0;
                 for (int round = 0; round < 10; ++round) {
                     audio->flush_output();
@@ -1188,6 +1211,150 @@ TEST(me_audio_every_placed_sound_is_its_own) {
         }
         for (const auto& wave : audio->cold_waves()) std::printf("      cold %s\n", wave.c_str());
     }
+}
+
+// The group of a cue says which waves come first and which are never ended, whatever the component says (0x00b6fc54, 0x00b6fc66).
+// Forty loud loops around her have more waves than the PC has channels: a line of the story is still heard to its end.
+TEST(me_audio_no_loop_cuts_a_line_of_dialogue) {
+    const char *plain = std::getenv("ME_CAMPAIGN_PLAIN"), *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP01_STAGE");
+    if (!plain || !data || !stage) {
+        amrtest::skip("ME_CAMPAIGN_PLAIN, ME_SP01_DATA or ME_SP01_STAGE unset");
+        return;
+    }
+    struct Switch {
+        bool before = own_sounds;
+        ~Switch() { own_sounds = before; }
+    } keep;
+    own_sounds = true;
+    const auto levels = campaign::chapter_for_id("sp01a")->zones.at(0);
+    AudioHeardRing ring;
+    const auto booted = sounds_of(campaign::chapter_packages(levels), levels, std::string(stage) + "/audio", true, &ring);
+    auto* audio = booted->audio;
+    if (!audio) return;
+    auto& w = *booted->world;
+    auto& lk = booted->rt.linker;
+    const auto& groups = audio->groups();
+    std::string first, both;
+    const auto rows = apt::property(lk.find_class("Engine.AudioDevice")->cdo, "SoundGroups");
+    for (int i = 0; i < rows.array().num; ++i) {
+        const auto name = names().str(rows.element(i).field("GroupName").as<Name>(PropKind::Name)) + " ";
+        if (groups.endless >> (i + 1) & 1) {
+            both += name;
+            CHECK(groups.always >> (i + 1) & 1);
+        } else if (groups.always >> (i + 1) & 1) first += name;
+    }
+    std::printf("    first: %s\n    first and never ended: %s\n", first.c_str(), both.c_str());
+    CHECK(!first.empty() && !both.empty());
+
+    // Two cues with one loop each that nothing limits, and the lines that the bank of the level has.
+    std::vector<std::pair<Object*, float>> loops;  // and the volume of the wave
+    float loudest = 0;
+    struct Line { Object* cue; double seconds; int waves; };
+    std::map<std::string, Line> lines;
+    for (auto* cue : lk.objects()) {
+        if (!cue || !cue->cls || names().str(cue->cls->name) != "SoundCue" || !cue->props) continue;
+        AudioCueInfo info;
+        audio_capture_cue(cue, &info, [&](AudioNodeInfo& n) {  // the voices are in the bank only, as in the game
+            AudioAsset asset;
+            const bool found = audio->mixer().bank()->find(n.wave_package + "|" + n.wave_object, &asset);
+            n.wave_volume = asset.volume;
+            return found;
+        });
+        double seconds = 0;
+        float level = 0;  // of its loudest wave
+        int waves = 0;
+        bool simple = true, turns = false, chain = false;
+        for (const auto& n : info.nodes) {
+            AudioAsset asset;
+            if (!n.wave_object.empty()) {
+                ++waves;
+                level = std::max(level, n.wave_volume * info.volume_multiplier);
+                simple &= audio->mixer().bank()->find(n.wave_package + "|" + n.wave_object, &asset);
+                if (simple) seconds += double(asset.frames) / asset.sample_rate;
+            } else {
+                turns |= n.cls == "SoundNodeLooping";
+                chain |= n.cls == "SoundNodeConcatenator";
+                simple &= n.cls == "SoundNodeLooping" || n.cls == "SoundNodeConcatenator" || n.cls == "SoundNodeAttenuation" || n.cls == "TdSoundNodeMixGroup";
+            }
+        }
+        if (!simple || !waves) continue;
+        const auto group = groups.index(w.get_name(cue, "SoundGroup"));
+        if (turns && waves == 1 && !(groups.always >> group & 1) && loops.size() < 2 && level > 0) loops.push_back({cue, level / info.volume_multiplier});
+        // A line of the radio is the voice, then the click of the radio.
+        if (!turns && (chain || waves == 1) && groups.endless >> group & 1 && seconds > 1 && seconds < 8)
+            if (lines.try_emplace(names().str(w.get_name(cue, "SoundGroup")), Line{cue, seconds, waves}).second) loudest = std::max(loudest, level);
+    }
+    CHECK_EQ(loops.size(), 2u);
+    CHECK(!lines.empty());
+    if (loops.size() != 2 || lines.empty()) return;
+    const int32_t many = 1000;
+    // Louder than every line, by less than the 1 that a wave which comes first gets. The second one is in a group that comes first too, but may be ended.
+    for (const auto& [cue, volume] : loops) {
+        w.set_float(cue, "VolumeMultiplier", (loudest + .5f) / volume);
+        for (const char* limit : {"MaxConcurrentPlayCount", "AbsoluteMaxConcurrentPlayCount"})
+            if (auto* p = w.prop_of(cue, limit)) std::memcpy(cue->props + p->offset, &many, 4);
+    }
+    w.set_name(loops[1].first, "SoundGroup", names().make(first.substr(0, first.find(' '))));
+
+    const Vec3 here{0, 0, 1e6f};  // far from the sounds of the level
+    audio->set_listener(here, 0, 0);
+    struct End { int tick = 0, waves = 0; bool cut = false; };
+    std::map<std::string, End> ended;
+    int tick = 0, cut_loops = 0;
+    audio->set_voice_observer([&](const AudioMixer::Event& e) {
+        if (e.kind != AudioMixer::Event::Kind::Finish || e.leaf < 0) return;
+        auto& end = ended[e.cue];
+        end.tick = tick;
+        ++end.waves;
+        end.cut |= e.dropped;
+        cut_loops += e.dropped;
+    });
+    const auto run = [&](int n) { for (int i = 0; i < n; ++i, ++tick) audio->tick(1.f / 30); };
+    const auto around = [&](Object* cue, int count, bool always) {
+        std::vector<Object*> out;
+        for (int i = 0; i < count; ++i) {
+            out.push_back(audio->create_component(nullptr, cue, false, true, &here));
+            w.set_bool(out.back(), "bAlwaysPlay", always);
+            audio->component_play(out.back());
+        }
+        return out;
+    };
+    const auto playing = [&](const std::vector<Object*>& all) {
+        return int(std::count_if(all.begin(), all.end(), [&](auto* c) { return audio->component_is_playing(c); }));
+    };
+    for (const bool ranked : {false, true}) {
+        // The bit of the component counts for nothing: with it these loops would come before the line.
+        const auto noise = around(loops[ranked].first, 40, true);
+        run(5);
+        CHECK(cut_loops >= 8);
+        for (const auto& [group, line] : lines) {
+            std::set<std::string> heard;
+            const auto listen = [&] { audio->take_heard([&](const std::string& cue, const std::string&, float) { heard.insert(cue); }); };
+            listen();
+            heard.clear();
+            ended.clear();
+            const int start = tick;
+            bool started = false;
+            audio->actor_play_sound(nullptr, line.cue, nullptr, false, &started);
+            CHECK(started);
+            run(int(line.seconds * 30) + 90);
+            listen();
+            const auto end = std::find_if(ended.begin(), ended.end(), [&](const auto& e) { return e.first.find(names().str(line.cue->name)) != std::string::npos; });
+            CHECK(end != ended.end());
+            if (end == ended.end()) continue;
+            std::printf("    %s %s: %.2f s, ended after %.2f s%s, %s\n", ranked ? "among sounds that come first," : "among loops,", group.c_str(), line.seconds,
+                        double(end->second.tick - start) / 30, end->second.cut ? ", CUT" : "", heard.count(end->first) ? "heard" : "not heard");
+            CHECK(!end->second.cut);
+            CHECK_EQ(end->second.waves, line.waves);
+            CHECK_NEAR(double(end->second.tick - start) / 30, line.seconds, .1);
+            if (!ranked) CHECK(heard.count(end->first));
+        }
+        CHECK(playing(noise) > 0);
+        for (auto* c : noise) audio->component_stop(c);
+        run(5);
+        cut_loops = 0;
+    }
+    CHECK_EQ(audio->stats().errors, 0);
 }
 
 // Every cue of the Office, played from its bank through the short loop and the old one: the sounds near and far, some that fade,
