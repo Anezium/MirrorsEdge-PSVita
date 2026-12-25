@@ -114,6 +114,21 @@ def reach(out):
         yield "draw distances: sp01b/levels.reach is of other scenes"
 
 
+def screens(out):
+    """The films of televisions and computers. Without its file a screen shows one still picture, or nothing at all."""
+    for table in sorted(out.glob("sp*/E*/scene/materials.tsv")):
+        where = table.relative_to(out).as_posix().split("/scene/")[0]
+        for row in table.read_text(encoding="utf-8").splitlines():
+            name, *_, rule = row.split("\t")
+            if "=non-2D texture" in rule:
+                yield f"screens: {where} {name} has a film that the cook did not get"
+            for word in rule.split():
+                if word.startswith("film=") and not filled(table.parents[2] / "screens" / f"{word[5:]}.film"):
+                    yield f"screens: {where} {name}: {word[5:]}.film is not there"
+                elif word.startswith("diagnostic=film-"):
+                    yield f"screens: {where} {name}: {word}"
+
+
 def crowd(out):
     for folder in CROWDS:
         rows = out / folder / "crowd.list"
@@ -133,6 +148,8 @@ def check(src, out, game, languages):
         missing += [*menus(out), *settings(out, game, languages)]
     if (src / "src/vita/draw_reach.h").is_file():
         missing += reach(out)
+    if (src / "tools/me_screens.h").is_file():
+        missing += screens(out)
     if '"--crowd"' in (src / "tools/me_cook_characters.cpp").read_text(encoding="utf-8"):
         missing += crowd(out)
     return missing

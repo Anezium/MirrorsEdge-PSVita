@@ -98,6 +98,15 @@ class Complete(unittest.TestCase):
         self.put(self.out / "sp01b/E1/scene/Escape_p.vsc", "cooked again")
         self.assertEqual(self.missing(), ["draw distances: sp01b/levels.reach is of other scenes"])
 
+    def test_a_screen_has_its_film(self):
+        self.put(self.src / "tools/me_screens.h", "x")
+        self.put(self.out / "sp01b/E7/scene/materials.tsv", "material\tflags\ttexture\trule\nTv\t0\ta.vtex\tgraph BC1 film=12ab\n")
+        self.assertEqual(self.missing(), ["screens: sp01b/E7 Tv: 12ab.film is not there"])
+        self.put(self.out / "sp01b/screens/12ab.film", "x")
+        self.assertEqual(self.missing(), [])
+        self.put(self.out / "sp01b/E7/scene/materials.tsv", "Tv\t0\t-\tno texture expression diagnostic=EmissiveColor=non-2D texture \n")
+        self.assertEqual(self.missing(), ["screens: sp01b/E7 Tv has a film that the cook did not get"])
+
     def test_an_empty_file_is_a_missing_one(self):
         self.put(self.out / "films/scene_01_FRA.mp4", "")
         self.assertEqual(self.missing(), ["films: scene_01_FRA.mp4 is not there", "films: scene_01 has no voices in FRA"])

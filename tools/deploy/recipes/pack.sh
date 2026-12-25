@@ -17,7 +17,7 @@ def link(p,q):
 def merge(d,t):
     for p in d.rglob('*'):
         if p.is_file(): link(p,t/p.relative_to(d))
-merge(s/'graph/sp01b/E0',f/'E0'); merge(s/'graph/sp01b/textures',f/'textures')
+merge(s/'graph/sp01b/E0',f/'E0'); merge(s/'graph/sp01b/textures',f/'textures'); merge(s/'graph/sp01b/screens',f/'screens')
 for n in range(1,9):
     assert (s/f'zone{n}/sp01b/E{n}/scene/Escape_p.vsc.vsl').is_file(); merge(s/f'zone{n}/sp01b',f)
 P

@@ -36,6 +36,12 @@ if [ -n "${COOK_FILMS:-}" ]; then FILMS=$S/films
  python3 "$SRC/tools/me_cook_films.py" "$COOK_FILMS" "$FILMS" $VOICES --ffmpeg "${FFMPEG:-ffmpeg}" --ffprobe "${FFPROBE:-ffprobe}" >films.log 2>&1 || { tail -2 films.log; exit 1; }; fi
 [ -n "${FILMS:-}" ] && [ -f "$FILMS/films.tsv" ] || { echo "no films: name FILMS or COOK_FILMS"; exit 1; }
 cp -a "$FILMS" $O/films; echo films-ok
+# the pictures of the films that televisions and computers show (docs/engine/rule-films-on-surfaces.md). They come from the player's
+# packages and do not depend on the commit either: SCREENS=<folder that me_screen_frames.py made>, or ffmpeg makes them here
+SCREENS=${SCREENS:-$D/screens}
+if ! ls "$SCREENS"/*.frames >/dev/null 2>&1; then SCREENS=$S/screens
+ python3 "$SRC/tools/me_screen_frames.py" "$SCREENS" "$T"/plain/*.upk --ffmpeg "${FFMPEG:-ffmpeg}" >screens.log 2>&1 || { tail -2 screens.log; exit 1; }; fi
+echo screens-ok
 # the bank of Flight has the plans of each zone
 for l in $VOICES; do room; rm -rf $O/sp01b/audio/$l audio-$l
  ( $H/me_cook_audio "$C" "$S/audio-$l" --plain "$S/audio-plain" --loc "$S/audio-plain" --chapter sp01b --sets all --format vap --lang $l >audio-$l.log 2>&1
@@ -62,11 +68,11 @@ room; ( rm -rf menus; mkdir menus; python3 "$SRC/tools/me_unpack.py" -o "$S/menu
   # the city behind the main menu (docs/engine/format-backdrop-map.md), one scene of 14 MB
   mkdir -p city/plain city/light-planes; for f in $C/plain/{Core,Engine,GameFramework,Ts,Tp,TdGame,TdSharedContent,TdSpContent}.upk $S/menus/TdMainMenu.upk; do ln -sfn $f city/plain/; done
   $L/me_sp01_cook "$C" "$S/city" --backdrop TdMainMenu --light 512 --max-diffuse 256 --only scene && mkdir -p $O/menus/city && cp city/tdmainmenu/E0/scene/*.{vsc,vsl,vtex} $O/menus/city/ ) >menus.log 2>&1 & job menus.log
-room; ( $L/me_sp01_cook "$T" "$G" --chapter sp01b --set E0 --shared-textures --only boot,collision,scene >zone0.log 2>&1; echo zone0-ok ) & job zone0.log
+room; ( $L/me_sp01_cook "$T" "$G" --chapter sp01b --set E0 --shared-textures --only boot,collision,scene --screens "$SCREENS" >zone0.log 2>&1; echo zone0-ok ) & job zone0.log
 gather
 # each zone cooks in its own input directory, because the cooks write their light planes there
 for n in 1 2 3 4 5 6 7 8; do mkdir zone$n; ln -s $G/plain zone$n/plain; cp -al $G/texture-views zone$n/; done
-for n in 1 2 3 4 5 6 7 8; do room; ( $L/me_sp01_cook "$T" "$S/zone$n" --chapter sp01b --set E$n --shared-textures --only boot,collision,scene >zone$n.log 2>&1; echo zone$n-ok ) & job zone$n.log; done
+for n in 1 2 3 4 5 6 7 8; do room; ( $L/me_sp01_cook "$T" "$S/zone$n" --chapter sp01b --set E$n --shared-textures --only boot,collision,scene --screens "$SCREENS" >zone$n.log 2>&1; echo zone$n-ok ) & job zone$n.log; done
 gather
 room; ( ME_ALC_SEED_OUT=$T/sp01_z0/alc3.sources $L/me_sp01_cook "$T" "$T" --zone all --max-diffuse 128 --only collision,scene >edge.log 2>&1
   cp -al $T/sp01_z0/{zone0,zone2,alc3.sources,zone*.levels} $O/sp01_z0/; cp -al $T/sp01_z0/scene/. $O/sp01_z0/scene/; cp -al $T/sp01_z2/{scene,zone2.levels} $O/sp01_z2/
