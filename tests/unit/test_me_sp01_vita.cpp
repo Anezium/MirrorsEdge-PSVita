@@ -7659,6 +7659,13 @@ TEST(me_story_every_man_of_the_zone_is_drawn) {
     }
     CHECK(!kinds.empty());
     size_t men_undrawn = 0;
+    // One row can be larger than the others, for a rare large body.
+    const auto rows_of = cast.draw_capacities();
+    CHECK(rows_of.size() > Sp01VitaCharacters::kPlayerWeapon + 1);
+    size_t total = 0;
+    for (size_t i = 0; i < rows_of.size() && i < Sp01VitaCharacters::kFirstProp; ++i) total += rows_of[i];
+    for (size_t i = 1; i < Sp01VitaCharacters::kPlayerWeapon; ++i) CHECK(rows_of[i] == rows_of[1] && rows_of[i] <= rows_of[0]);
+    std::printf("    rows: first body %zu, other bodies %zu, bodies and weapons %zu vertices\n", rows_of[0], rows_of[1], total);
     for (const auto& [type, factories] : kinds) {
         const auto look = sp01::template_look(w.linker(), type);
         size_t next = 0;
