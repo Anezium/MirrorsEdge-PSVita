@@ -29,6 +29,10 @@ inline constexpr bool kMatineeConsumesAnimControl = false;
 // as before. base_list_slow.flag on the console, ME_BASE_LIST_SLOW on the host.
 extern bool base_list_slow;
 
+// The keys of a track are searched from the first one and its turn is made again at each update, as before.
+// matinee_keys_slow.flag on the console, ME_MATINEE_KEYS_SLOW on the host.
+extern bool matinee_keys_slow;
+
 // The inputs, the clock and the end of a SeqAct_Interp of Mirror's Edge. `act` does what a change of
 // position asks for: Rebase starts the relative moves again from where the actors stand, Jump and Run
 // move the tracks to `to`; `position` is still the old one during the call.
@@ -146,6 +150,39 @@ inline Rot3 euler_rotation(Vec3 euler) {
 }
 Rot3 matinee_look_at(Vec3 from, Vec3 to);
 Rot3 matinee_turn_between(Rot3 a, Rot3 b, float alpha);
+// What the turn between two rotations has at every place of the way. A track asks for the same two until its next key.
+struct MatineeTurn {
+    bool made = false;
+    Rot3 a{}, b{};
+    float from[4]{}, to[4]{};  // the quaternions
+    float dot = 0.f, angle = 0.f, over = 0.f;
+};
+Rot3 matinee_turn_between(MatineeTurn& kept, Rot3 a, Rot3 b, float alpha);
+
+// Where the last search among the keys of a track ended. A search passes each key that is not after the time, up to
+// the first one that is. While the time is not before the latest key that it passed, those keys are passed again, in
+// order or not, so the next search goes on from there. Another array or an earlier time starts from the first key.
+struct MatineeKeyPlace {
+    const void* keys = nullptr;
+    int32_t count = 0;
+    int32_t passed = 0;
+    float latest = 0.f;
+    // The key before the time, or -1 for a time that is not after the first key. `at(i)` reads the time of one key.
+    // A curve ends at the time of its last key, whatever the others say. A turn (0x00e41080) does not ask that.
+    template <class At>
+    int32_t find(const void* data, int32_t n, float time, bool curve, const At& at) {
+        if (time <= at(0)) return -1;
+        if (curve && time >= at(n - 1)) return n - 1;
+        if (data != keys || n != count || !(time >= latest)) keys = data, count = n, passed = 0;
+        while (passed + 1 < n) {
+            const float next = at(passed + 1);
+            if (curve ? !(next <= time) : time < next) break;
+            latest = passed && !(next > latest) ? latest : next;
+            ++passed;
+        }
+        return passed;
+    }
+};
 MatineePlace matinee_place_from_start(const MatineePlace& key, const MatineePlace& start, const MatineePlace& first);
 
 // The rotation of a move track with bUseQuatInterpolation (0x00e41080): no curve and no tangents, a turn
@@ -284,6 +321,7 @@ private:
         Property* out_z = nullptr;
         Property* out_w = nullptr;
         int32_t stride = 0;
+        mutable MatineeKeyPlace place;  // of the keys that `points` holds
         bool valid() const { return points && point && in && out && stride > 0; }
     };
 
@@ -293,6 +331,7 @@ private:
     struct TrackMeta {
         CurveRef pos;             // PosTrack, FloatTrack, VectorTrack, LinearColorTrack
         CurveRef euler;           // EulerTrack (InterpTrackMove)
+        mutable MatineeTurn turn; // between the two keys of EulerTrack around the time
         Property* disable = nullptr;       // bDisableTrack
         // InterpTrackMove
         Property* move_frame = nullptr;

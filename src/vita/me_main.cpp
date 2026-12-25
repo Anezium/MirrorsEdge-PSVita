@@ -1152,6 +1152,10 @@ int main() {
         if (experiments.pmu) amr::vita::start_pmu(experiments.pmu, file);
         amr::mover_rows_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_rows_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME mover_rows_slow=%d\n", amr::mover_rows_slow);
+        amr::matinee_keys_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/matinee_keys_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME matinee_keys_slow=%d\n", amr::matinee_keys_slow);
+        amr::kismet_queue_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/kismet_queue_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME kismet_queue_slow=%d\n", amr::kismet_queue_slow);
         amr::mover_mark_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_mark_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME mover_mark_slow=%d\n", amr::mover_mark_slow);
         amr::probe_batch_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/probe_batch_slow.flag", &mode_stat) == 0;

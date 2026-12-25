@@ -1899,6 +1899,64 @@ TEST(matinee_me_camera_looks_at_its_group_from_where_it_stood) {
     CHECK(near(float(f.world->get_rot(camera, "Rotation").yaw), 24576.f, 2.f));  // from (100, 0, 0)
 }
 
+// Each search among the keys goes on from the one before it. It has to find what a search from the first key finds:
+// for times that go on, go back or jump, for keys out of order or at one time, and after another array.
+TEST(matinee_keys_go_on_from_the_last_search) {
+    uint32_t dice = 7;
+    const auto roll = [&](uint32_t n) { return ((dice = dice * 1664525u + 1013904223u) >> 8) % n; };
+    int went_on = 0, back = 0;
+    for (int round = 0; round < 400; ++round) {
+        std::vector<float> keys[2];
+        for (auto& k : keys) {
+            const int n = 1 + int(roll(9));  // often as many keys in both arrays
+            float at = 0.f;
+            for (int i = 0; i < n; ++i) k.push_back(at += .5f * float(roll(4)));
+            if (round % 3 == 0) std::swap(k[roll(uint32_t(n))], k[roll(uint32_t(n))]);
+        }
+        for (const bool curve : {true, false}) {
+            MatineeKeyPlace place;
+            float time = 0.f;
+            for (int step = 0; step < 60; ++step) {
+                const auto& k = keys[step / 7 % 2];
+                const uint32_t how = roll(8);
+                const float before = time;
+                time = how == 0 ? .25f * float(roll(60)) : how == 1 ? time - .5f : how == 2 ? k[roll(uint32_t(k.size()))] : time + .25f * float(roll(3));
+                if (how == 3 && roll(6) == 0) time = std::nanf("");
+                const int32_t n = int32_t(k.size());
+                const auto at = [&](int32_t i) { return k[size_t(i)]; };
+                int32_t from_first = 0;
+                if (time <= k[0]) from_first = -1;
+                else if (curve && time >= k.back()) from_first = n - 1;
+                else while (from_first + 1 < n && (curve ? k[size_t(from_first) + 1] <= time : !(time < k[size_t(from_first) + 1]))) ++from_first;
+                went_on += place.keys == k.data() && place.passed > 0 && time >= place.latest;
+                back += time < before;
+                CHECK_EQ(place.find(k.data(), n, time, curve, at), from_first);
+                if (std::isnan(time)) time = 0.f;
+            }
+        }
+    }
+    CHECK(went_on > 1000);
+    CHECK(back > 1000);
+}
+
+// A turn that is kept gives every bit of one that is made again, also when either end changes, or by whole turns only.
+TEST(matinee_kept_turn_gives_the_same_bits) {
+    const Rot3 ends[] = {{0, 0, 0}, {0, 0x8000, 0}, {0, -0x8000, 0}, {0, 0x18000, 0}, {0x10000, 0, 0}, {5, 3, -2},
+                         {0x2000, 0x7000, 0x1234}, {-0x3000, 0x9000, 0x4000}};
+    MatineeTurn kept;
+    uint32_t dice = 3;
+    int a = 0, b = 1;
+    for (int step = 0; step < 4000; ++step) {
+        dice = dice * 1664525u + 1013904223u;
+        if (step % 5 == 0) (step % 10 ? a : b) = int(dice >> 10 & 7);
+        const float alpha = float(dice >> 12 & 1023) / 1023.f;
+        const Rot3 now = matinee_turn_between(kept, ends[a], ends[b], alpha), again = matinee_turn_between(ends[a], ends[b], alpha);
+        CHECK_EQ(now.pitch, again.pitch);
+        CHECK_EQ(now.yaw, again.yaw);
+        CHECK_EQ(now.roll, again.roll);
+    }
+}
+
 TEST(matinee_float_property_track) {
     if (skip_if_no_data()) return;
     Fixture f;
