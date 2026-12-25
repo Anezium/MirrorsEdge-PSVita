@@ -6841,6 +6841,16 @@ void Kismet::return_variables(Object* op) {
     if (!p || p->pk != PropKind::Array) return;
     auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
     const int32_t es = stride_of(p);
+    // The PC writes the links in their order. A sum that goes back into one of its terms stays there: its link comes later.
+    const auto filled_later = [&](int32_t i, const Object* v) {
+        for (++i; i < arr->num; ++i) {
+            const uint8_t* e = static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(es);
+            if (!bool_at(n_.vl_write, e) || !has_variables(n_.vl_vars, e)) continue;
+            for (Object* o : link_objects(op, i))
+                if (o == v || (o && resolve_named(o) == v)) return true;
+        }
+        return false;
+    };
     for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
         uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
         const Name field = name_at(n_.vl_prop, e);
@@ -6852,7 +6862,7 @@ void Kismet::return_variables(Object* op) {
         for (Object* v : link_objects(op, i)) {
             if (v && !kprop(v, kind)) v = resolve_named(v);
             Property* to = v && v->props ? kprop(v, kind) : nullptr;
-            if (!to) continue;
+            if (!to || filled_later(i, v)) continue;
             if (from->pk == PropKind::Float) read_float_variable(v, to, lk_.profile());
             std::memcpy(v->props + to->offset, from->pk == PropKind::Float ? static_cast<const void*>(op->props + from->offset) : &number, 4);
         }
