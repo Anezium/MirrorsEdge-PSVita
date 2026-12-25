@@ -30,5 +30,5 @@ It writes the numbers of the effects and of their materials. The renderer draws 
 bit, 102 of 134 branches. The case `hud_manager` of the hit effects runs on the same tick: 13,479 inputs, same.
 
 ## Limits and reuse
-The sparks of a hit in front of the camera (0x01262260) are left out: ours makes none. Bench only, no picture was
+The sparks of a hit in front of the camera (0x01262260) have [their own entry](rule-hud-hit-sparks.md). Bench only, no picture was
 compared, and several of these effects have no drawing yet. Cost: some reads of fields each tick, not measured.

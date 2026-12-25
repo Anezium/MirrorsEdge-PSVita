@@ -28,11 +28,13 @@
 #include "core/engine_clock.h"
 #include "core/exit_step.h"
 #include "core/kismet.h"
+#include "core/live_camera.h"
 #include "core/me_helicopter.h"
 #include "core/particle_source.h"
 #include "core/me_matinee.h"
 #include "core/player.h"
 #include "core/world.h"
+#include "core/zone_ambience.h"
 
 namespace amr::vita {
 bool zone_commit_slow = std::getenv("ME_ZONE_COMMIT_SLOW") != nullptr;
@@ -149,15 +151,14 @@ float cast_radius(Sp01NpcMeshKind kind) {
     }
 }
 
-// The rigs a pack always names. Any other cinematic mesh comes from cast.list.
+// The people of a scene that have a rig of their own in some packs. A pack without that rig, and any other
+// cinematic mesh, take the file of cast.list.
 bool cinematic_kind(const std::string& path, Sp01NpcMeshKind* kind) {
     if (path == "ch_celeste.sk_celeste") *kind = Sp01NpcMeshKind::Celeste;
     else if (path == "ch_tky_cop_patrol_female.sk_tky_cop_patrol_female" ||
              path == "ch_kate.sk_kate") *kind = Sp01NpcMeshKind::Kate;
-    else if (path.rfind("ch_faith_cinematic.", 0) == 0) *kind = Sp01NpcMeshKind::Faith;
     else if (path == "ch_tky_cop_patrol.sk_tky_cop_patrol") *kind = Sp01NpcMeshKind::PatrolCop;
     else if (path == "ch_tky_cop_swat.ch_tky_cop_swat") *kind = Sp01NpcMeshKind::Swat;
-    else if (path == "ch_tky_cop_swat.sk_tky_cop_swat_sniper") *kind = Sp01NpcMeshKind::Gunner;
     else if (path == "vh_helicopter_01.sk_vh_helicopter_01") *kind = Sp01NpcMeshKind::Helicopter;
     else if (path == "bag.sk_bag") *kind = Sp01NpcMeshKind::Bag;
     else if (path == "ch_pigeon.sk_pigeon") *kind = Sp01NpcMeshKind::Pigeon;
@@ -350,6 +351,14 @@ int Sp01VitaCharacters::bot_rig(const std::string& body, const std::string& head
             if (npc_rigs_[i].kind == kind) return int(i);
         return -1;
     };
+    // What the cook wrote for the men of this chapter. A man without a separate head on the PC has none here either.
+    for (const auto* wanted : {&head, static_cast<const std::string*>(nullptr)})
+        for (const auto& row : bodies_) {
+            if (row.body != body || (wanted ? row.head != (wanted->empty() ? "-" : *wanted) : false)) continue;
+            for (size_t i = 0; i < npc_rigs_.size(); ++i)
+                if (npc_rigs_[i].mesh_file == row.file) return int(i);
+        }
+    // Packs from before the list.
     // Kate shares a package prefix with male patrols.
     if (body == "ch_tky_cop_patrol_female.sk_tky_cop_patrol_female") return rig(Sp01NpcMeshKind::Kate);
     // Same bones as the other patrol body in another order, and another geometry.
@@ -359,14 +368,7 @@ int Sp01VitaCharacters::bot_rig(const std::string& body, const std::string& head
         return rig(head.find("head_4") != std::string::npos ? Sp01NpcMeshKind::PatrolCopHead4 :
                    head.find("head_5") != std::string::npos ? Sp01NpcMeshKind::PatrolCopHead5 :
                                                               Sp01NpcMeshKind::PatrolCop);
-    if (body == "ch_tky_cop_swat.sk_tky_cop_swat_sniper" || body.find("cop_gunner") != std::string::npos)
-        return rig(Sp01NpcMeshKind::Gunner);
-    if (body.find("cop_assault") != std::string::npos) return rig(Sp01NpcMeshKind::Assault);
-    if (body == "ch_tky_cop_swat.ch_tky_cop_swat") {
-        // The retail Assault template uses the standard SWAT mesh.
-        const int assault = rig(Sp01NpcMeshKind::Assault);
-        return assault >= 0 ? assault : rig(Sp01NpcMeshKind::Swat);
-    }
+    if (body == "ch_tky_cop_swat.ch_tky_cop_swat") return rig(Sp01NpcMeshKind::Swat);
     if (body.find("helicopter") != std::string::npos) return rig(Sp01NpcMeshKind::Helicopter);
     return -1;
 }
@@ -415,7 +417,7 @@ RowClaim Sp01VitaCharacters::claim_row(World& w, Sp01LiveNpc& guard, bool holds)
     claim.distance_sq = guard.distance_sq = x*x + y*y + z*z;
     claim.holds = holds;
     claim.shown = !hidden_npc(w, guard.actor, guard.component);
-    claim.in_picture = claim.shown && claim.distance_sq <= kSp01NpcDrawSq && in_frustum(w, guard, at, claim.distance_sq, nullptr);
+    claim.in_picture = claim.shown && in_frustum(w, guard, at, claim.distance_sq, nullptr);
     return claim;
 }
 
@@ -547,10 +549,8 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         }
         if (binding || path == "ch_celeste.sk_celeste") {
             Sp01NpcMeshKind kind = Sp01NpcMeshKind::Cast;
-            int slot = -1;
-            if (cinematic_kind(path, &kind)) {
-                slot = slot_for(kind);
-            } else {
+            int slot = cinematic_kind(path, &kind) ? slot_for(kind) : -1;
+            if (slot < 0) {
                 // Faith's own body plays through the first-person view.
                 if (me_first_person_rig(any_mesh)) continue;
                 if (listed) slot = listed->rig;
@@ -655,6 +655,7 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
             break;
         }
     }
+    seat_large_body();
     visible.assign(std::max<size_t>(1, live_npcs_.size()), 0);
 }
 
@@ -692,6 +693,7 @@ bool Sp01VitaCharacters::load_weapons(World& w, const std::string& dir, const ca
         // A level of the zone before can still be in memory.
         if (zone && (!op->package || std::find(zone->begin(), zone->end(), op->package->name()) == zone->end())) return;
         for (bool local : {true, false}) want(me_weapon_mesh(w, type, local));
+        want(sp01::template_look(w.linker(), type).shield);
     });
     // The player can carry a weapon out of its zone.
     auto* player = w.local_player();
@@ -743,6 +745,7 @@ bool Sp01VitaCharacters::load_weapons(World& w, const std::string& dir, const ca
     }
     npcs.shrink_to_fit();
     weapon_exports_ = std::move(exports);
+    size_weapon_rows(dir);
     undrawn_weapons_.clear();
     weapons_.fill({});
     for (auto& cache : weapon_cache_) cache = {};
@@ -782,6 +785,11 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
             people_.reset();
         }
     }
+    marks_ = std::make_unique<MeMarkDraw>();
+    if (std::string why; !marks_->load(w, dir, why)) {
+        undrawn_.push_back("the marks of shots: " + why);
+        marks_.reset();
+    }
 
     struct Spec {
         Sp01NpcMeshKind kind;
@@ -804,9 +812,6 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
         {Sp01NpcMeshKind::Bag, "bag.vsk", nullptr, false},
         {Sp01NpcMeshKind::Pigeon, "pigeon.vsk", nullptr, false},
         {Sp01NpcMeshKind::Kate, "kate.vsk", nullptr, false},
-        {Sp01NpcMeshKind::Faith, "faith-cinematic.vsk", nullptr, false},
-        {Sp01NpcMeshKind::Assault, "cop-assault.vsk", "cop-assault-stand.van", false},
-        {Sp01NpcMeshKind::Gunner, "cop-gunner.vsk", "cop-gunner-stand.van", false},
         {Sp01NpcMeshKind::HelicopterGunner, "cop-support.vsk", nullptr, false},
         {Sp01NpcMeshKind::PatrolCopRiot, "cop-patrol-riot.vsk", nullptr, false},
     };
@@ -850,11 +855,22 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
         }
         npc_rigs_.push_back(std::move(rig));
     }
+    bodies_ = me_cooked_bodies(dir);
+    for (const auto& row : bodies_) {
+        if (std::any_of(npc_rigs_.begin(), npc_rigs_.end(), [&](const auto& rig) { return rig.mesh_file == row.file; })) continue;
+        npcs.emplace_back();
+        if (!load_mesh(row.file, npcs.back())) return false;
+        NpcRig rig;
+        rig.kind = Sp01NpcMeshKind::Listed;
+        rig.mesh_file = row.file;
+        npc_rigs_.push_back(std::move(rig));
+    }
     if (!load_cast(dir, error)) return false;
     if (npc_available()) visible.assign(1, 0);
     // Geometry is shared by export. Pose, ownership and visibility are
     // sampled from the live component on each pawn, including pickups.
     if (!load_weapons(w, dir, zone, error)) return false;
+    size_body_rows();
 
     bind_npcs(w, true);
     auto* component = first_person(w);
@@ -960,7 +976,8 @@ bool Sp01VitaCharacters::load_cast(const std::string& dir, std::string& error) {
         const bool made = type == "factory";
         entry_actor.placed = type == "placed" || made;
         Sp01NpcMeshKind known;
-        if (!entry_actor.placed && cinematic_kind(NameTable::lower(mesh), &known)) {
+        if (!entry_actor.placed && cinematic_kind(NameTable::lower(mesh), &known) &&
+            std::any_of(npc_rigs_.begin(), npc_rigs_.end(), [&](const NpcRig& rig) { return rig.kind == known; })) {
             cast_[{level, std::atoi(id.c_str())}] = entry_actor;
             continue;
         }
@@ -1151,10 +1168,11 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
             placement_ = placement;
             if (plan) drawn_.add(*plan, pose_);
             else pose_.swap(next_pose_);
-            first_person_visible_ = true;
+            first_person_visible_ = me_owner_looks(w, component);
         }
     }
     if (people_) people_->hide();
+    if (marks_) marks_->capture(w);
     if (pose_.empty()) return false;
     if (cost) cost->player = lap();
     if (!npc_available()) {
@@ -1207,7 +1225,6 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
                     synchronized[i] = row.kind == Sp01NpcMeshKind::Celeste ||
                                       row.kind == Sp01NpcMeshKind::Helicopter ||
                                       row.kind == Sp01NpcMeshKind::Kate ||
-                                      row.kind == Sp01NpcMeshKind::Faith ||
                                       row.kind == Sp01NpcMeshKind::Bag;
                     p = mat4_point(frames[i], rig->local_pose().front().pos);
                 }
@@ -1219,8 +1236,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         row.live_pose = !runtime.pose.empty() && (runtime.component_pose || row.matinee);
         row.fallback_pose = !runtime.pose.empty() && !row.live_pose;
         row.visible = row.mesh >= 0 && size_t(row.mesh) < npcs.size() && shown && in_view &&
-                      (!row.matinee || staged[i]) &&
-                      (row.kind == Sp01NpcMeshKind::Helicopter || row.distance_sq <= kSp01NpcDrawSq);
+                      (!row.matinee || staged[i]);
         if (!row.visible) runtime.needs_refresh = true;
         due[i] = row.visible && (runtime.needs_refresh || synchronized[i] || row.distance_sq <= kSp01NpcNearSq ||
                                  !runtime.skinned_serial || now >= runtime.next_capture);
@@ -1265,6 +1281,9 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         row.visible = row.visible && (runtime.selected || (!runtime.needs_refresh && runtime.skinned_serial));
         visible[i] = row.visible;
         if (!row.visible) continue;
+        const auto& paints = npcs[size_t(row.mesh)].materials;
+        row.red = w.vm().me_state && std::any_of(paints.begin(), paints.end(), [](const auto& m) { return m.flags & kMeLoiTint; })
+            ? w.vm().me_state->runner_vision.strength_of(row.actor) : 0.f;
         // Feed rendered NPC visibility back to UnrealScript's MaintainEnemyList /
         // GetHumanTarget (needed for live disarm targeting on Vita).
         w.set_float(row.actor, "LastRenderTime", float(now));
@@ -1377,11 +1396,16 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         auto& row = live_npcs_[i];
         auto& runtime = npc_runtime_[i];
         if (!row.visible) continue;
-        if (choose_level(runtime.body, row.mesh) && !runtime.selected) {
+        choose_level(runtime.body, row.mesh);
+        // The row can be too small for a large body: then a lighter level.
+        int level = runtime.body.drawn;
+        const int last = int(levels_[size_t(row.mesh)].rules.size());
+        while (level < last && npcs[size_t(level_mesh(row.mesh, level))].vertices.size() > body_rows_[i]) ++level;
+        if (level != runtime.body_level && !runtime.selected) {
             runtime.pose_serial = ++pose_serial_;
             runtime.relevel = true;
         }
-        row.level = runtime.body.drawn;
+        row.level = runtime.body_level = level;
     }
     if (cost) cost->guards = lap();
     if (people_ && camera) people_->capture(w, frustum, level_view_, drawn_);
@@ -1394,36 +1418,61 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
 
 void Sp01VitaCharacters::capture_weapons(World& w, Object* player_mesh) {
     weapons_.fill({});
-    auto bind = [&](size_t index, MeWeaponPose& pose, Object* body, const Mat4& basis,
-                    bool refresh, uint64_t serial) {
-        auto* asset = pose.capture(w, body, index == 0, basis, refresh);
-        if (!asset) return;
-        auto found = std::find_if(weapon_exports_.begin(), weapon_exports_.end(), [&](const auto& e) { return e.is(asset); });
-        const size_t mesh = npc_rigs_.size() + size_t(found - weapon_exports_.begin());
-        const bool cooked = found != weapon_exports_.end();
-        if (cooked && pose.pose.size() == npcs[mesh].bones.size()) {
-            weapons_[index] = {&pose, int(mesh), serial};
-        } else if (std::find(undrawn_weapons_.begin(), undrawn_weapons_.end(), asset) == undrawn_weapons_.end()) {
-            undrawn_weapons_.push_back(asset);
-            note_undrawn(w.get_object(body->outer, "Weapon"), asset,
-                         cooked ? "another weapon skeleton" : "no cooked weapon");
-        }
+    const auto missing = [&](Object* body, Object* asset, const char* why) {
+        if (std::find(undrawn_weapons_.begin(), undrawn_weapons_.end(), asset) != undrawn_weapons_.end()) return;
+        undrawn_weapons_.push_back(asset);
+        note_undrawn(w.get_object(body->outer, "Weapon"), asset, why);
     };
-    if (first_person_visible_) bind(0, player_weapon_, player_mesh, placement_, true, ++pose_serial_);
-    size_t index = 1;
-    for (size_t i = 0; i < live_npcs_.size() && index < weapons_.size(); ++i) {
+    // The detailed mesh of the weapon in hand, or -1.
+    const auto bind = [&](MeWeaponPose& pose, Object* asset, Object* body) {
+        const auto found = std::find_if(weapon_exports_.begin(), weapon_exports_.end(), [&](const auto& e) { return e.is(asset); });
+        const size_t mesh = npc_rigs_.size() + size_t(found - weapon_exports_.begin());
+        if (found == weapon_exports_.end()) return missing(body, asset, "no cooked weapon"), -1;
+        if (pose.pose.size() != npcs[mesh].bones.size()) return missing(body, asset, "another weapon skeleton"), -1;
+        return int(mesh);
+    };
+    if (first_person_visible_) {
+        ++pose_serial_;
+        auto* asset = player_weapon_.capture(w, player_mesh, true, placement_, true);
+        if (const int mesh = asset ? bind(player_weapon_, asset, player_mesh) : -1; mesh >= 0) weapons_[0] = {&player_weapon_, mesh, pose_serial_};
+    }
+    const size_t first_shield = kFirstShield - kPlayerWeapon, guns = std::min(first_shield, weapon_rows_.size());
+    size_t shield = first_shield;
+    for (size_t i = 0; i < live_npcs_.size(); ++i) {
         const auto& row = live_npcs_[i];
         auto& runtime = npc_runtime_[i];
         if (!row.visible || !runtime.component_pose || !row.component || row.matinee) continue;
-        bind(index, runtime.weapon, row.component, row.placement, runtime.selected, runtime.gun_serial);
-        auto& draw = weapons_[index];
-        if (!draw.pose) continue;
-        draw.row = i;
-        if (runtime.selected)
-            measure(w, runtime.gun, draw.pose->component(), draw.mesh, draw.pose->pose, draw.pose->placement);
-        if (choose_level(runtime.gun, draw.mesh) && !runtime.selected) draw.serial = runtime.gun_serial = ++pose_serial_;
-        draw.mesh = level_mesh(draw.mesh, runtime.gun.drawn);
-        ++index;
+        if (weapon_rows_.size() > first_shield) {
+            auto& pose = runtime.shield;
+            auto* asset = pose.capture(w, row.component, false, row.placement, runtime.selected, "myShield", "Mesh3p");
+            const int mesh = asset ? bind(pose, asset, row.component) : -1;
+            if (mesh >= 0 && (shield >= weapon_rows_.size() || npcs[size_t(mesh)].vertices.size() > weapon_rows_[shield]))
+                missing(row.component, asset, "no shield row with room");
+            else if (mesh >= 0)
+                weapons_[shield++] = {&pose, mesh, runtime.gun_serial, i};
+        }
+        auto& pose = runtime.weapon;
+        auto* asset = pose.capture(w, row.component, false, row.placement, runtime.selected);
+        const int mesh = asset ? bind(pose, asset, row.component) : -1;
+        if (mesh < 0) continue;
+        if (runtime.selected) measure(w, runtime.gun, pose.component(), mesh, pose.pose, pose.placement);
+        choose_level(runtime.gun, mesh);
+        // The first free row with room. When the large ones are taken, by nearer guards, a lighter level fits.
+        size_t index = guns;
+        int level = runtime.gun.drawn;
+        for (; level <= int(levels_[size_t(mesh)].rules.size()); ++level) {
+            const size_t size = npcs[size_t(level_mesh(mesh, level))].vertices.size();
+            for (index = 1; index < guns; ++index)
+                if (!weapons_[index].pose && size <= weapon_rows_[index]) break;
+            if (index < guns) break;
+        }
+        if (index >= guns) {
+            missing(row.component, asset, "no weapon row with room");
+            continue;
+        }
+        if (level != runtime.gun_level && !runtime.selected) runtime.gun_serial = ++pose_serial_;
+        runtime.gun_level = level;
+        weapons_[index] = {&pose, level_mesh(mesh, level), runtime.gun_serial, i};
     }
 }
 
@@ -1443,6 +1492,7 @@ const Mat4* Sp01VitaCharacters::draw_carry(size_t slot) const {
 }
 
 float Sp01VitaCharacters::draw_red(size_t slot) const {
+    if (slot < live_npcs_.size() && slot < kMaxLiveNpcs) return live_npcs_[slot].red;
     if (slot < kPlayerWeapon || slot >= kFirstProp) return 0.f;
     const auto* pose = weapons_[slot - kPlayerWeapon].pose;
     return pose ? pose->red : 0.f;
@@ -1456,15 +1506,90 @@ int Sp01VitaCharacters::draw_mesh(size_t slot) const {
     return slot < kMaxDraws ? prop_draws_[slot - kFirstProp].mesh : -1;
 }
 
+// A weapon without a line in weapons.list fits in every row. A larger one gets a row for each man who can hold it. When
+// its lighter level fits in every row, one is enough: the nearest man has it. The rows go from the smallest to the
+// largest, so that the first free one with room leaves the large ones to the large weapons.
+void Sp01VitaCharacters::size_weapon_rows(const std::string& dir) {
+    weapon_rows_.clear();
+    if (weapon_exports_.empty()) return;
+    const auto holders = me_weapon_holders(dir);
+    std::vector<size_t> sizes, shields;
+    std::vector<bool> shield(weapon_exports_.size());
+    for (const auto& row : bodies_)
+        for (size_t i = 0; i < weapon_exports_.size(); ++i) {
+            if (weapon_exports_[i].file() != row.shield) continue;
+            shield[i] = true;
+            shields.insert(shields.end(), size_t(std::max(1, row.men)), npcs[npc_rigs_.size() + i].vertices.size());
+        }
+    size_t largest = 0, common = 0;
+    for (const bool listed : {false, true}) {
+        for (size_t i = 0; i < weapon_exports_.size(); ++i) {
+            const auto known = holders.find(weapon_exports_[i].file());
+            if (shield[i] || listed != (known != holders.end())) continue;
+            const int mesh = int(npc_rigs_.size() + i);
+            const size_t size = npcs[size_t(mesh)].vertices.size(), lightest = npcs[size_t(level_mesh(mesh, int(levels_[size_t(mesh)].rules.size())))].vertices.size();
+            largest = std::max(largest, size);
+            if (!listed) common = std::max(common, size);
+            const size_t men = listed ? size_t(std::max(0, known->second)) : kMaxLiveBots;
+            sizes.insert(sizes.end(), std::min(men, listed && lightest <= common ? kLargeWeaponRows : kMaxLiveBots), size);
+        }
+    }
+    std::sort(sizes.rbegin(), sizes.rend());
+    sizes.resize(kMaxLiveBots);
+    weapon_rows_.push_back(largest);  // she can take any of them
+    weapon_rows_.insert(weapon_rows_.end(), sizes.rbegin(), sizes.rend());
+    std::sort(shields.rbegin(), shields.rend());
+    shields.resize(std::min(shields.size(), kMaxShields));
+    // One size: which man takes which row changes from one picture to the next.
+    if (!shields.empty()) weapon_rows_.insert(weapon_rows_.end(), shields.size(), shields[0]);
+}
+
+// How many men of one zone can have this body at most, or 0 when nothing says so.
+int Sp01VitaCharacters::body_men(size_t rig) const {
+    for (const auto& row : bodies_)
+        if (row.file == npc_rigs_[rig].mesh_file) return row.men;
+    return 0;
+}
+
+// Every row takes any body, but a rare one that is larger than all the others and that has a lighter level gets its
+// detailed mesh in the first row only. In another row it shows the lighter level.
+void Sp01VitaCharacters::size_body_rows() {
+    size_t common = 0, largest = 0;
+    for (const bool rare : {false, true})
+        for (size_t i = 0; i < npc_rigs_.size(); ++i) {
+            if (npc_rigs_[i].kind == Sp01NpcMeshKind::Prop) continue;
+            const auto& rules = levels_[i].rules;
+            const int men = body_men(i);
+            if (rare != (men > 0 && men <= kRareMen && !rules.empty())) continue;
+            const size_t size = npcs[i].vertices.size();
+            largest = std::max(largest, size);
+            common = std::max(common, rare ? npcs[size_t(level_mesh(int(i), int(rules.size())))].vertices.size() : size);
+        }
+    body_rows_.assign(kMaxLiveNpcs, common);
+    body_rows_[0] = largest;
+}
+
+// Puts the nearest man whose body needs the first row there. The rows of the guards stay together, so this waits while
+// more guards than rows are near.
+void Sp01VitaCharacters::seat_large_body() {
+    if (body_rows_.empty() || !guards_.empty()) return;
+    size_t seat = live_npcs_.size();
+    for (size_t i = 0; i < live_npcs_.size(); ++i)
+        if (npcs[size_t(live_npcs_[i].mesh)].vertices.size() > body_rows_.back() &&
+            (seat == live_npcs_.size() || live_npcs_[i].distance_sq < live_npcs_[seat].distance_sq)) seat = i;
+    if (seat == live_npcs_.size() || !seat) return;
+    std::swap(live_npcs_[0], live_npcs_[seat]);
+    std::swap(npc_runtime_[0], npc_runtime_[seat]);
+}
+
 std::vector<size_t> Sp01VitaCharacters::draw_capacities() const {
     if (npcs.empty()) return {};
-    size_t body = 0, weapon = 0, prop = 0;
-    for (size_t i = 0; i < levels_.size(); ++i) {  // no level is larger than its detailed mesh
-        auto& size = i >= npc_rigs_.size() ? weapon : npc_rigs_[i].kind == Sp01NpcMeshKind::Prop ? prop : body;
-        size = std::max(size, npcs[i].vertices.size());
-    }
-    std::vector<size_t> slots(kMaxLiveNpcs, body);
-    if (weapon || prop) slots.resize(kFirstProp, weapon);
+    size_t prop = 0;
+    for (size_t i = 0; i < npc_rigs_.size(); ++i)  // no level is larger than its detailed mesh
+        if (npc_rigs_[i].kind == Sp01NpcMeshKind::Prop) prop = std::max(prop, npcs[i].vertices.size());
+    std::vector<size_t> slots = body_rows_;
+    slots.insert(slots.end(), weapon_rows_.begin(), weapon_rows_.end());
+    if (prop) slots.resize(kFirstProp, 0);
     if (prop) slots.resize(kMaxDraws, prop);
     return slots;
 }
@@ -1725,7 +1850,7 @@ void Sp01VitaSession::prepare_chapter_content() {
 Sp01VitaSession::~Sp01VitaSession() {
     story_.reset();
     begin_exit_step("audio port and characters");
-    audio_.shutdown();
+    audio_.leave_world();
 }
 
 bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
@@ -2249,7 +2374,7 @@ std::string Sp01VitaSession::zone_audio_dir(Sp01RenderZone zone) const {
     return zone_audio_dir(zone == Sp01RenderZone::Zone2 ? 2 : 0);
 }
 
-bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) {
+bool Sp01VitaSession::restart_audio(const std::string& dir, const SoundDeviceState* before, std::string& error) {
     if (!story_) {
         error = "missing SP01 story";
         return false;
@@ -2257,15 +2382,13 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
     using Clock = std::chrono::steady_clock;
     using Millis = std::chrono::duration<double, std::milli>;
     const auto start = Clock::now();
-    const float saved_volume = audio_.master_volume();
-    audio_.shutdown();
+    audio_.leave_world();
     release_world_audio(story_->scene.world);
     const auto stopped = Clock::now();
     if (!audio_.init(dir)) {
         error = "SP01 zone audio open failed: " + std::to_string(audio_.stats().output.open_error);
         return false;
     }
-    audio_.set_master_volume(saved_volume);
     const auto opened = Clock::now();
     register_audio_runtime(*runtime_.vm, story_->scene.world);
     auto* mix = audio_instance(*runtime_.vm);
@@ -2282,6 +2405,9 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
         error = "SP01 zone audio bind failed: " + (mix ? mix->error() : std::string("missing mixer"));
         return false;
     }
+    if (before) mix->continue_from(*before);  // after bind, which sets the main volume
+    if (auto* player = story_->scene.world.local_player(); player && player->controller())
+        if (auto* pawn = story_->scene.world.get_object(player->controller(), "Pawn")) me_zone_in_new_mixer(story_->scene.world, pawn, *mix);
     install_caption_observer();
     swap_timing_.shutdown_ms = Millis(stopped - start).count();
     swap_timing_.init_ms = Millis(opened - stopped).count();
@@ -2378,9 +2504,10 @@ bool Sp01VitaSession::commit_zone_swap(int zone, SceneBindingPlan& plan, std::st
         if (mix->needs_kismet_poll()) audio_poll_kismet();
         if (!edge() && !sound_inline && unsigned(zone) != audio_zone_ && mix->preload_zone(unsigned(zone)))
             audio_zone_ = unsigned(zone);
-    } else if (!restart_audio(next_audio, audio_error)) {
+    } else if (const auto before = audio_instance(*runtime_.vm) ? std::make_optional(audio_instance(*runtime_.vm)->device_state()) : std::nullopt;
+               !restart_audio(next_audio, before ? &*before : nullptr, audio_error)) {
         std::string rollback_error;
-        const bool rolled_back = restart_audio(previous_audio, rollback_error);
+        const bool rolled_back = restart_audio(previous_audio, before ? &*before : nullptr, rollback_error);
         error = audio_error;
         if (!rolled_back) error += "; Zone0 audio rollback failed: " + rollback_error;
         return false;

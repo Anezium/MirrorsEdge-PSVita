@@ -443,10 +443,24 @@ void instance_me_meshes(World& world, const std::vector<Object*>& objects) {
     auto* mesh_class = lk.find_class("Engine.StaticMeshComponent");
     if (!mesh_class || lk.profile() != GameProfile::MirrorsEdge)
         throw std::logic_error("expected PC mesh metadata");
+    auto* ambient = lk.find_class("Engine.AmbientSound");
+    auto* sound_class = lk.find_class("Engine.AudioComponent");
     // Check the cheap archetype flags before consulting Level metadata.
     for (auto* actor : objects) {
         if (!actor || !actor->archetype || !(actor->archetype->flags & RF_ArchetypeObject) ||
             !me_placed_actor(actor)) continue;
+        // The PC gives a loaded object its own copy of every component of its template (0x011106a0). Without one, all the
+        // machines of a prefab are one sound. Only placed sounds need it here: no other shared component is heard or seen.
+        if (ambient && own_sounds && actor->is_a(ambient)) {
+            auto* sound = world.get_object(actor, "AudioComponent");
+            if (sound && sound->outer != actor) {
+                world.instance_template_children(actor, actor->archetype, sound_class);
+                sound = world.get_object(actor, "AudioComponent");
+                if (!sound || sound->outer != actor) throw std::runtime_error("cannot instance inherited sound: " + actor->path());
+                sound->package = actor->package;
+            }
+            continue;
+        }
         auto* source = me_primary_mesh(actor);
         if (!source || source->outer == actor) continue;
         if (source->outer != actor->archetype || !source->is_a(mesh_class) ||
@@ -596,19 +610,6 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     return true;
 }
 
-bool me_player_input_action(World& world, Object* op) {
-    // The pawn forwards these actions to its controller, which owns
-    // cinematic mode and the independent move, look and button locks.
-    const bool disable = op->cls->name == names().make("SeqAct_TdDisablePlayerInput");
-    if (!disable && op->cls->name != names().make("SeqAct_TdEnablePlayerInput")) return false;
-    if (world.get_bool(op, "bCallHandler")) {
-        const char* handler = disable ? "OnTdDisablePlayerInput" : "OnTdEnablePlayerInput";
-        for (auto* target : world.kismet()->linked_object_values(op, "Target"))
-            if (world.is_live(target)) world.call_with_object(target, names().make(handler), op, handler);
-    }
-    return true;
-}
-
 bool me_cutscene_menu(World& world, MeHudKey key, MeHudMenu menu) {
     // GBA_InGameMenu executes SkipCutscene before OpenInGameMenu.
     // The cinematic button lock suppresses the objectives screen.
@@ -672,8 +673,7 @@ MeHud& MeWorld::enable_hud(MeHudLanguage language) {
     hud_->enter_game();
     hud_->set_resume_only(true);
     world.kismet()->set_action_observer([this, messages](Object* op, int input) {
-        if (!op || !op->cls || !op->props || me_player_input_action(world, op)) return;
-        if (op->cls == messages && !menus_) me_tutorial_message_action(world, *hud_, op, input);
+        if (op && op->cls == messages && op->props && !menus_) me_tutorial_message_action(world, *hud_, op, input);
     });
     hud_->observe_captions(*audio);
     return *hud_;
@@ -792,14 +792,18 @@ MeHudLiveTelemetry MeWorld::hud_telemetry() {
     out.fade = me_screen_fade(world);
     out.camera_fade = me_camera_fade(world);
     if (hit_pictures || near_focus) out.hit = me_hit_picture(world);
+    if (screen_effects) out.over = me_over_picture(world, lp->controller());
+    if (lens_flares) me_flares(world, out.flares);
     PlayerCameraPOV eye;
     if (speed_blur && lp->camera_pov(&eye)) {
         auto* info = world.world_info();
         const float at[3] = {eye.location.x, eye.location.y, eye.location.z};
         float look[3];
         rot_to_vector(eye.rotation.pitch, eye.rotation.yaw, look);
-        speed_blur_.step({}, at, look, world.get_float(info, "DeltaSeconds") * world.get_float(info, "TdTimeDilation"));
-        out.speed_blur = speed_blur_.amount({});
+        const auto settings = screen_effects ? me_speed_blur_settings(world, world.get_object(world.get_object(lp->controller(), "myHUD"), "EffectManager"))
+                                             : MeSpeedBlurSettings{};
+        speed_blur_.step(settings, at, look, world.get_float(info, "DeltaSeconds") * world.get_float(info, "TdTimeDilation"));
+        out.speed_blur = speed_blur_.amount(settings);
     }
     Object* controller = lp->controller();
     Object* pawn = world.get_object(controller, "Pawn");
@@ -825,7 +829,9 @@ MeHudLiveTelemetry MeWorld::hud_telemetry() {
     const float target_range = object_float(controller, "CloseCombatMaxRange", 300.f);
     out.enemy_targeted = me_melee_target(world, controller, target_range) != nullptr;
 
+    out.popup = me_pop_up(world, controller);
     if (me_real_menus) out.reticle = shows_reticle(world, controller, pawn);
+    out.reticle_mark = me_reticle_mark(world, controller);
     Object* weapon = world.get_object(pawn, "Weapon");
     if (!weapon) weapon = world.get_object(pawn, "MyWeapon");
     if (weapon) {

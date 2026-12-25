@@ -57,7 +57,10 @@ bool Renderer::create_cheap_grade(LogFn log) {
             {"light_speed_direct_f", runs && cheap_.ready, &speed_.vertex, {}, {"tex", "table", "light"}},
             {"light_speed3_direct_f", runs && cheap_.ready, &cheap_grade_.three.program, {}, {"tex", "table", "light"}},
             {"grade_direct_f", runs, &cheap_grade_.three.program, {}, {"tex", "postLut"}},
-            {"grade_light_direct_f", runs && cheap_.ready, &cheap_grade_.three.program, {}, {"tex", "table", "light"}}};
+            {"grade_light_direct_f", runs && cheap_.ready, &cheap_grade_.three.program, {}, {"tex", "table", "light"}},
+            {"light_speed_fog_f", runs && fog_.ready, &speed_.vertex, {}, {"tex", "table", "light"}},
+            {"light_speed3_fog_f", runs && fog_.ready, &cheap_grade_.three.program, {}, {"tex", "table", "light"}},
+            {"grade_light_fog_f", runs && fog_.ready, &cheap_grade_.three.program, {}, {"tex", "table", "light"}}};
         for (int i = 0; i < Pass::kPrograms; ++i) {
             const auto& from = programs[i];
             auto& p = cheap_grade_.programs[i];
@@ -177,7 +180,7 @@ void Renderer::draw_cheap_grade_step(CheapGrade::Which which) {
     sceGxmSetVertexStream(context_, 0, field ? static_cast<const void*>(hit_.vertices[hit_.frame]) : upscale_vertices_);
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, field ? hit_.indices : ui_indices_, field ? HitGrid::corners : 6);
     ++draw_calls_;
-    sceGxmEndScene(context_, nullptr, nullptr);
+    end_scene(gather ? GpuScene::CheapLens : blur ? GpuScene::CheapLensBlur : field ? GpuScene::TaserField : GpuScene::CheapLensJoin);
 }
 
 void Renderer::draw_cheap_hit() {
@@ -202,13 +205,13 @@ void Renderer::draw_cheap_hit() {
 // The rings around the middle, after the middle itself.
 void Renderer::draw_cheap_rings() {
     constexpr unsigned ring = 6 * SpeedMesh::steps;
-    const bool lit = light_.seen;
+    const bool lit = light_.seen, fogged = lit && fog_.terms.seen();
     for (int i = 0; i < SpeedMesh::rings; ++i) {
         const int reads = SpeedMesh::reads(speed_.longest[i] * speed_.amount);
         const bool four = reads == 4;
-        const auto& p = cheap_grade_.programs[four ? lit ? CheapGrade::kLightSpeed : CheapGrade::kSpeed
-                                             : reads == 3 ? lit ? CheapGrade::kLightSpeed3 : CheapGrade::kSpeed3
-                                                          : lit ? CheapGrade::kLightSpeed1 : CheapGrade::kSpeed1];
+        const auto& p = cheap_grade_.programs[four ? fogged ? CheapGrade::kFogSpeed : lit ? CheapGrade::kLightSpeed : CheapGrade::kSpeed
+                                : reads == 3 ? fogged ? CheapGrade::kFogSpeed3 : lit ? CheapGrade::kLightSpeed3 : CheapGrade::kSpeed3
+                                             : fogged ? CheapGrade::kFogSpeed1 : lit ? CheapGrade::kLightSpeed1 : CheapGrade::kSpeed1];
         // Not the vertex program of the middle for one read: the length of the line stands where the depth would be.
         const float amount = reads == 1 ? 0 : speed_.amount;
         sceGxmSetVertexProgram(context_, four ? speed_.vs : cheap_grade_.three.vs);

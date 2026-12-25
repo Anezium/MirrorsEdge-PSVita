@@ -61,6 +61,9 @@ inline bool me_forward_hint = false;
 // The word keep_ours in forward_hint.flag: where the cut of the PC takes something away, the answer of the port stays. These
 // are the steering of a slide and the wall beside her in the first units after a jump.
 inline bool me_forward_hint_keep_ours = false;
+// auto_kick_glitch.flag, an assist, off in the game as it is: a jump button that is held through a wall kick is pressed once more
+// in the one tick after the kick in which she stands on nothing. docs/engine/rule-auto-kick-glitch.md
+inline bool me_auto_kick_glitch = false;
 void me_advance_coil(World& world, Object* pawn, Object* move, float dt);
 void me_tick_bot_move(World& world, Object* pawn, float dt);
 void me_prepare_bot_path(World& world, Object* bot, Object* pawn, Object* spec, Object* goal);
@@ -88,7 +91,8 @@ public:
     // Retain the parkour root tracks before MeWorld::prepare releases package bytes.
     explicit MeParkourInput(Linker& linker);
     using Send = std::function<void(const char*)>;
-    void update(uint32_t buttons, const Send& send);
+    // `again`: keys of `buttons` that were let go and pressed again since the last update.
+    void update(uint32_t buttons, const Send& send, uint32_t again = 0);
     // PlayerInput.ResetInput: release every key the player holds. A button that
     // is still down does nothing until it is pressed again.
     void flush(const Send& send) { release(~0u, send); }
@@ -97,6 +101,7 @@ public:
     void take_keys(const MeParkourInput& other) {
         held_ = other.held_; down_ = other.down_;
         shoulders_swapped_ = other.shoulders_swapped_; sticks_swapped_ = other.sticks_swapped_;
+        kicked_ = other.kicked_;
     }
     // The four controller types of the options, read from the Bindings that they write in the PlayerInput.
     // A, the game's own files: every button does what the table in me_parkour.cpp says. B: the sticks change
@@ -116,6 +121,7 @@ public:
 
 private:
     void release(uint32_t buttons, const Send& send);
+    void press_after_kick(World& w, Object* pawn, uint32_t buttons, const Send& send);
     // The PC takes the step of a clip when the mesh ticks and moves the pawn by it in her next tick (00EFC460).
     void take_root_motion(World& w, Object* pawn);
     void check_checkpoints(MeWorld& session, Object* pawn);
@@ -143,6 +149,7 @@ private:
     uint32_t down_ = 0;  // buttons of the last sample
     uint32_t held_ = 0;  // those whose press was sent and whose release was not
     bool shoulders_swapped_ = false, sticks_swapped_ = false;
+    bool kicked_ = false;  // in the wall kick when the last tick read the buttons
 };
 
 // The LocalToWorld of a pawn's body, which is renewed after the tick of the body and not when the pawn turns. It starts at the

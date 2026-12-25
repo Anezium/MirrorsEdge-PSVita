@@ -766,7 +766,9 @@ size_t SceneLodStream::rebuild(Group& g) {
 void SceneLodStream::flatten() {
     draws_.clear();
     centers_.clear();
+    draw_groups_.clear();
     for (const auto& g : groups_) {
+        draw_groups_.insert(draw_groups_.end(), g.draws.size() + g.single, uint32_t(&g - groups_.data()));
         if (g.single) {
             draws_.push_back(g.only);
             centers_.insert(centers_.end(), g.only_center.begin(), g.only_center.end());
@@ -774,6 +776,15 @@ void SceneLodStream::flatten() {
         draws_.insert(draws_.end(), g.draws.begin(), g.draws.end());
         centers_.insert(centers_.end(), g.centers.begin(), g.centers.end());
     }
+}
+
+const SceneBounds& SceneLodStream::group_box(size_t draw) {
+    if (group_boxes_.empty()) {
+        group_boxes_.assign(groups_.size(), {{INFINITY, INFINITY, INFINITY}, {-INFINITY, -INFINITY, -INFINITY}});
+        for (size_t g = 0; g < groups_.size(); ++g)
+            for (const auto i : groups_[g].members) grow(group_boxes_[g], lods_.clusters[i].bounds);
+    }
+    return group_boxes_[draw_groups_[draw]];
 }
 
 SceneLodStream::Update SceneLodStream::upload(size_t byte_budget) {

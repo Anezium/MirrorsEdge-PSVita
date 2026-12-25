@@ -110,7 +110,9 @@ void draw_free_text(Runtime& r, Object* widget, const StringState& state, const 
 // ---- a line that a widget writes itself: no markup, no box ----
 Extent line_size(Runtime& r, const Object* font, const std::string& text);  // 0x00c37f80
 void draw_line(Runtime& r, const Object* font, const std::string& text, float x, float y, bool whole, const float* color,
-               float alpha, DrawList& out);  // 0x00c3d510
+               float alpha, DrawList& out, float across = 1.f, float height = 0.f);  // 0x00c3d510. `height` 0: the one of the viewport
+// Over several lines, on no whole pixels, until `width`. 0x00c3daf0
+void draw_paragraph(Runtime& r, const Object* font, const std::string& text, float x, float y, float width, const float* color, DrawList& out);
 
 // ---- UIComp_DrawImage ----
 void set_image(Runtime& r, Object* component, Object* picture);             // 0x00c8f5d0

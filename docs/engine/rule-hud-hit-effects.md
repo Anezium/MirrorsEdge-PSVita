@@ -74,6 +74,6 @@ Red before green: without the wait, or without the rule that a weaker blur never
 cases differ on 1643 and 636 of 2000 inputs. Not measured on the console.
 
 ## Limits and reuse
-Still missing: the particles (0x01262550, 0x01262260), the reaction time while it runs (0x01262ca0), the long fall
+The particles (0x01262550, 0x01262260) have [their own entry](rule-hud-hit-sparks.md). Still missing: the reaction time while it runs (0x01262ca0), the long fall
 (`UncontrolledFallingEffect`) and the saturation. Each drawn effect costs GPU time that has to be measured.
 The envelope is generic: a game with the same fade, hold and fade rule can take it.

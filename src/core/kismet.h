@@ -225,6 +225,9 @@ public:
     // nothing. While `out` is set, script finds no streamed level that has not
     // ticked since it arrived, so ResetLevel leaves it as authored.
     void leave_new_levels_out(bool out);
+    // Ends the timers and level exchanges of the persistent level and takes
+    // back the impulses that wait in it. Sequence.Reset does not.
+    void end_persistent_work();
     Matinee* matinee() const { return matinee_.get(); }
     // One trace line (Matinee and the Kismet hooks share the --kismet-trace
     // buffer; the frame prefix is added by trace()).
@@ -449,7 +452,10 @@ private:
     void ai_move_to_actor_activated(Object* op, int input_index);
     bool ai_move_to_actor_update(Object* op, float dt, bool* produced_output);
     void td_play_sound_activated(Object* op, int input_index, bool starts);
+    const uint8_t* linked_music_track(Object* op, const char* link, Struct*& type);
+    Object* music_bank(Object* op);
     const uint8_t* music_track(Object* op, bool custom, Name wanted, Struct*& type);
+    void set_music_track_activated(Object* op);
     void crossfade_music_activated(Object* op, int input_index);
     bool crossfade_music_update(Object* op, bool* produced_output);
 
@@ -463,6 +469,7 @@ private:
     // The events linked to an op's EventLinks (SeqAct_AttachToEvent).
     std::vector<Object*> event_link_events(Object* op);
     Object* var_object(Object* var);
+    void append_objects(Object* var, std::vector<Object*>& out, bool retain_null = false);
     bool var_bool(Object* var, bool* ok);
     bool set_var_bool(Object* var, bool value);
     int32_t var_int(Object* var, bool* ok);
@@ -510,6 +517,7 @@ private:
     Class* seq_var_class_ = nullptr;
     Class* seq_var_object_class_ = nullptr;
     Class* seq_var_external_class_ = nullptr;
+    Class* seq_var_list_class_ = nullptr;
     Class* seq_action_class_ = nullptr;
     Class* ui_action_class_ = nullptr;
     Class* latent_class_ = nullptr;

@@ -23,6 +23,7 @@
 #include "me_voice.h"
 #include "me_world.h"
 #include "particle_life.h"
+#include "me_decal_marks.h"
 #include "natives_engine.h"
 #include "npc_notifies.h"
 #include "npc_projectile.h"
@@ -148,6 +149,7 @@ World::World(Linker& lk, Vm& vm) : ui_(*this), lk_(lk), vm_(vm) {
     pawn_class_ = lk.find_class("Engine.Pawn");
     camera_class_ = lk.find_class("Engine.Camera");
     vm.world = this;
+    if (lk.profile() == GameProfile::MirrorsEdge) decal_marks_ = std::make_unique<DecalMarks>(*this);
     // The properties the every-actor paths read, resolved once: the class
     // layout never changes after linking. The kind check keeps the fast paths
     // below equivalent to get_bool/get_float (which reject a different kind).
@@ -1083,6 +1085,7 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
     if (added && vm_.me_state) {
         me_link_navigation(*this, level, ordered);
         vm_.me_state->runner_vision.level_added();
+        vm_.me_state->scene_lamps.level_added();
     }
     if (begun_play_ && original_begin_route) route_level(level);
     return added;
@@ -1495,7 +1498,8 @@ enum TickRole : uint32_t {
     TickHelicopter = 1u << 9, TickPilot = 1u << 10, TickAnchor = 1u << 11,
     TickTdAIManager = 1u << 12, TickTdHud = 1u << 13, TickHeliSniper = 1u << 14, TickTdWeapon = 1u << 15,
     TickTdVoice = 1u << 16, TickFlare = 1u << 17, TickLate = 1u << 18, TickCrowd = 1u << 19,
-    TickDummyPawn = 1u << 20,
+    TickDecals = 1u << 20,
+    TickDummyPawn = 1u << 21,
 };
 }
 
@@ -1519,6 +1523,7 @@ uint32_t World::tick_class_roles(const Class* cls) {
         if (base == heli_sniper_class_) roles |= TickHeliSniper;
         if (base == dynamic_anchor_class_) roles |= TickAnchor;
         if (base == crowd_agent_class_) roles |= TickCrowd;
+        if (base == decal_manager_class_) roles |= TickDecals;
         if (base == td_ai_manager_class_) roles |= TickTdAIManager;
         if (base == td_hud_class_) roles |= TickTdHud;
         if (base == td_weapon_class_) roles |= TickTdWeapon;
@@ -1790,6 +1795,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         heli_sniper_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAI_HeliSniper") : nullptr;
         dynamic_anchor_class_ = iterating_me_actors_ ? lk_.find_class("Engine.DynamicAnchor") : nullptr;
         crowd_agent_class_ = iterating_me_actors_ ? lk_.find_class("Engine.CrowdAgent") : nullptr;
+        decal_manager_class_ = decal_marks_ ? lk_.find_class("Engine.DecalManager") : nullptr;
         td_ai_manager_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIManager") : nullptr;
         td_hud_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdHUD") : nullptr;
         td_weapon_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdWeapon") : nullptr;
@@ -1984,6 +1990,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         if ((roles & TickCrowd) && is_live(a)) me_tick_crowd_agent(*this, a, dt);
         if ((roles & TickTdHud) && is_live(a)) me_tick_hud(vm_, a, dt);
         if ((roles & TickTdWeapon) && is_live(a)) me_tick_weapon(*this, a, dt);
+        if ((roles & TickDecals) && is_live(a)) decal_marks_->tick(a, dt);
         if ((roles & TickFlare) && is_live(a) && local_player_) me_tick_flare(*this, a, local_player_->player_camera());
         // The PC ticks the components of an actor before the next actor: a
         // clip his controller starts later in this frame moves from the next.
@@ -2460,6 +2467,7 @@ void World::remove_level(const ObjectSet& removed) {
     clear_camera_preset_references(*this, removed);
     forget_streamed_levels(removed);
     if (particle_life_) particle_life_->remove(removed);
+    if (decal_marks_) decal_marks_->remove(removed);
     if (sphinx_) {
         sphinx_->remove_level(removed);
         if (!sphinx_->active()) sphinx_.reset();
@@ -2589,6 +2597,7 @@ void World::forget_unloaded_objects(const ObjectSet& removed) {
     if (!released) {
         ui_.remove(removed);
         if (particle_life_) particle_life_->remove(removed);
+        if (decal_marks_) decal_marks_->remove(removed);
         if (sphinx_) {
             sphinx_->remove_level(removed);
             if (!sphinx_->active()) sphinx_.reset();
@@ -2624,6 +2633,8 @@ void World::prune_level_objects(const ObjectSet& removed) {
     if (vm_.me_state) {
         me_unlink_navigation(*this, removed);
         vm_.me_state->runner_vision.remove(removed);
+        vm_.me_state->scene_lamps.remove(removed);
+        vm_.me_state->material_params.remove(removed);
         if (removed.count(vm_.me_state->last_movement_trace_actor))
             vm_.me_state->last_movement_trace_actor = nullptr;
     }

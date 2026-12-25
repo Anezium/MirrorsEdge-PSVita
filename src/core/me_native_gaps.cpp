@@ -25,7 +25,6 @@ constexpr Gap kTicks[] = {
     {"TdBotPawn", "TickSpecial", 0x01233B30, "the leg yaw and the root of a turn animation"},
     {"TdHUD", "TickSpecial", 0x012679D0, "the full-screen effects other than the fade and the death"},
     {"TdGhostManager", "Tick", 0x011BC890, "the recording of a time trial ghost"},
-    {"DecalManager", "TickSpecial", 0x00FC3940, "the lifetime of decals"},
     {"PortalTeleporter", "TickSpecial", 0x00F9A9D0, "sight through the portal"},
     {"RB_Thruster", "Tick", 0x00EA0DF0, "the thrust on a rigid body"},
     {"RB_RadialForceActor", "TickSpecial", 0x00EA7360, "the force on cloth and on a dead figure"},

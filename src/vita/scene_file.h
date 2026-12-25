@@ -52,6 +52,13 @@ constexpr uint32_t kSceneDecalBrightens = 1u << 5;
 // The binding of the draw only says when it shows (SceneBinding::late). The cook sets this: it has levels of detail and a
 // fixed place, like a draw without a binding.
 constexpr uint32_t kSceneStandsStill = 1u << 6;
+// The lighting channels of the mesh are in the bits from 8 on, as in its component. Without this bit it has the ones of a
+// common wall (BSP or Static).
+constexpr uint32_t kSceneOwnChannels = 1u << 7;
+constexpr uint32_t scene_channel_flags(uint32_t channels) { return kSceneOwnChannels | channels << 8; }
+inline uint32_t scene_draw_channels(const SceneDraw& d, uint32_t common) {
+    return d.flags & kSceneOwnChannels ? d.flags >> 8 : common;
+}
 inline bool scene_draw_moves(const SceneDraw& d) { return d.binding_index >= 0 && !(d.flags & kSceneStandsStill); }
 
 // Material flags in the scene file.

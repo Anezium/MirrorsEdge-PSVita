@@ -27,6 +27,7 @@ public:
     uint64_t revision() const { return revision_; }
     int find(const std::string& path) const;
     float strength(int index) const;
+    float strength_of(const Object* actor) const;  // 0 for an actor that Runner Vision does not show
 
     struct Proximity {
         Vec3 center{}, direction{};

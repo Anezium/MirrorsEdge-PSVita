@@ -14,7 +14,7 @@ With crowd.flag the people of the station, the plaza and the street of the Fligh
 No body, no clothes and no picture of them were cooked, and the ten rows of the characters are for guards and cinematics.
 
 ## Change
-- Cook: `me_cook_characters --crowd DATA OUT ZONE...` reads the crowd spawners: the two bodies (13 bones, one per vertex) with
+- Cook: `me_cook_characters --crowd DATA OUT ZONE...` reads the crowd spawners: the bodies (13 bones) with
   their lighter level, the clothes at half size (512), the flat shadow, and crowd.list. 230,476 bytes for all zones.
 - Clothes: M_PedsMaterial reads one picture at UV / 4 + (UV_V, meshType), times .35. The square of each of the 16 clothes is
   written into the vertices, so all people of a mesh and a level share one draw, and one more for their shadows.
@@ -24,6 +24,10 @@ No body, no clothes and no picture of them were cooked, and the ten rows of the 
 
 - Loading: the bodies and clips are decoded when their level arrives. The station starts its people from a trigger in front of the
   player, and the first of them made that picture 14.7 ms longer. It is 3.1 ms now, for 12 new people at once.
+- Chapter 2 has a third body, the construction worker, with a picture of his own. Two things of the cook were wrong for him:
+  it refused his 7 vertices that follow two bones, although the draw uses the skinning of the guards, which blends; and it
+  did not read `LODMaterialMap`, so his lighter body wore the picture of the shadow. The bodies of the Flight have the same
+  order in both levels: their files did not change by a byte.
 
 ## Why it is safe
 Off by default. Without crowd.list the people are not drawn and the log says so; a broken file of the pack does the same.

@@ -36,6 +36,9 @@ MEASURED on the code of the console compiler, NEON path, in an ARM emulator: 250
 250 voices give 0 different in each of the three denormal modes of the processor that were tried. The place in the wave at the end is the same too. Not yet run on the console.
 MEASURED on x86, `me_audio_office_short_loop_gives_the_same_bits`: the 690 cues loaded with the Office, played from its real bank, near and far, a
 quarter of them fading in and a third fading out, up to 60 voices: 2,592,000 samples, 2,589,365 not zero, 0 different. The bank of Flight holds no Vorbis.
+The case was red on Linux on 25 December, by its own fault: 222 of the 690 cues have the name of another one, and it put those in the order of their
+addresses, which changes from run to run. The old loop differed from itself. In the runs that had the same order, both loops gave 0 different samples.
+Equal names now keep the order of the linker.
 
 ## Gain
 Host: MEASURED instructions per voice sample of the code of the console compiler, counted in the emulator, decoding included. The waves of

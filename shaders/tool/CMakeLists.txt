@@ -56,6 +56,17 @@ vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR s
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glow_blur_f.cg shaders/glow_blur_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glow_root_f.cg shaders/glow_root_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glow_join_f.cg shaders/glow_join_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../fog_f.cg shaders/fog_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../charged_f.cg shaders/charged_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../over_fall_v.cg shaders/over_fall_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../over_fall_f.cg shaders/over_fall_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../over_fall_light_f.cg shaders/over_fall_light_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../over_scope_f.cg shaders/over_scope_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../fog4_f.cg shaders/fog4_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../fog2_f.cg shaders/fog2_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_light_fog_f.cg shaders/grade_light_fog_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../light_speed_fog_f.cg shaders/light_speed_fog_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../light_speed3_fog_f.cg shaders/light_speed3_fog_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_light_direct_f.cg shaders/grade_light_direct_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../speed_v.cg shaders/speed_v.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_speed_f.cg shaders/grade_speed_f.cg
@@ -105,5 +116,9 @@ vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR s
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_look2_f.cg shaders/particle_look2_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_look_behind_f.cg shaders/particle_look_behind_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_look2_behind_f.cg shaders/particle_look2_behind_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_waves_f.cg shaders/tex_waves_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_flare_v.cg shaders/tex_flare_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_flare_f.cg shaders/tex_flare_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_flare_two_f.cg shaders/tex_flare_two_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../ui_column_f.cg shaders/ui_column_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../ui_veil_f.cg shaders/ui_veil_f.cg)

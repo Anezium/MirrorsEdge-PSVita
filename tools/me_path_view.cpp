@@ -1,6 +1,7 @@
 // Usage: me_path_view --scenes <chapter dir> --cameras <tsv> [--captures <dir>]
 //                     [--report <tsv>] [--pictures <dir>] [--threads 6]
-//                     [--depths <tsv>] [--surfaces <tsv>]
+//                     [--depths <tsv>] [--surfaces <tsv>] [--wear <part of a material path>]
+//                     [--bodies 1]  the meshes that Kismet or a factory gives, where they were cooked
 //                     [--depths <tsv>] [--cheap 1]  the full and the cheap way of --haze and --bloom, only that
 //                     [--data <game data> --plain <dir> --chapter SP01b [--haze 1] [--bloom 1] [--hit health=.3,blur=.75]]
 //
@@ -18,6 +19,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <sstream>
 #include <thread>
 
@@ -25,7 +27,9 @@
 #include "core/me_runtime.h"
 #include "core/me_sp01.h"
 #include "core/world.h"
+#include "me_flare_view.h"
 #include "me_path_view.h"
+#include "vita/scene_worn.h"
 #include "vita/speed_mesh.h"
 #include "vita/added_light.h"
 #include "vita/hit_picture.h"
@@ -59,6 +63,27 @@ std::vector<View> read_views(const fs::path& path) {
     return out;
 }
 
+// --wear: each surface that Kismet can give a material with `asked` in its path shows it, as after the event.
+void wear(vita::SceneData& scene, const std::string& asked) {
+    std::map<std::string, int> chosen;
+    const auto worn = [&](const vita::SceneDraw& d, vita::WornMaterial& w) {
+        return d.material_index >= 0 && w.parse(scene.materials[d.material_index].name);
+    };
+    vita::WornMaterial w;
+    for (const auto& d : scene.draws)
+        if (worn(d, w) && !w.asked.empty() && w.asked.find(asked) != std::string::npos) chosen.emplace(w.where, d.material_index);
+    for (auto& d : scene.draws) {
+        if (!worn(d, w)) continue;
+        const auto it = chosen.find(w.where);
+        if (it == chosen.end()) continue;
+        if (it->second != d.material_index) { d.flags |= vita::kSceneInitiallyHidden; continue; }
+        d.flags &= ~vita::kSceneInitiallyHidden;
+        const auto& at = scene.vertices[d.first_vertex];
+        std::printf("wears %s at %.0f %.0f %.0f\n", scene.materials[d.material_index].name.c_str(), at.x, at.y, at.z);
+    }
+    if (chosen.empty()) fail("--wear: no surface can wear " + asked);
+}
+
 // 32-bit top-down BMP of the recorder.
 std::vector<float> capture(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
@@ -90,8 +115,12 @@ void write_ppm(const fs::path& path, const std::function<float(size_t, int)>& va
     out.write(reinterpret_cast<const char*>(b.data()), std::streamsize(b.size()));
 }
 
-// Grade of the PC game at each camera, read from the volumes of the zone.
-std::vector<MePostSettings> grades(const std::string& data, const std::string& plain, const std::string& chapter,
+// Grade of the PC game at each camera, read from the volumes of the zone, and the fog of its levels.
+struct Grade : MePostSettings {
+    MeHeightFog fog;
+    Grade(const MePostSettings& s, const MeHeightFog& f = {}) : MePostSettings(s), fog(f) {}
+};
+std::vector<Grade> grades(const std::string& data, const std::string& plain, const std::string& chapter,
                                    const std::vector<View>& views, size_t first, size_t last) {
     // The tutorial is no chapter of the story: the settings of its persistent map, without the volumes.
     if (chapter == "tutorial") {
@@ -100,7 +129,7 @@ std::vector<MePostSettings> grades(const std::string& data, const std::string& p
         MePost post;
         std::string why;
         if (!read_me_post(rt.linker, "Tutorial_p", post, why)) fail(why);
-        return std::vector<MePostSettings>(last - first, post);
+        return std::vector<Grade>(last - first, Grade(post));
     }
     const auto* spec = campaign::chapter_for_id(chapter);
     if (!spec) fail("unknown chapter " + chapter);
@@ -115,10 +144,10 @@ std::vector<MePostSettings> grades(const std::string& data, const std::string& p
     world.capture_volume_model_bounds(world.actors());
     MePostVolumeEvaluator at;
     at.reset(post);
-    std::vector<MePostSettings> out;
+    std::vector<Grade> out;
     for (size_t i = first; i < last; ++i) {
         for (int n = 0; n < 2; ++n) at.update_camera(views[i].eye[0], views[i].eye[1], views[i].eye[2], 1000);
-        out.push_back(at.settings());
+        out.emplace_back(at.settings(), at.fog());
     }
     return out;
 }
@@ -174,6 +203,53 @@ void add_haze(const MeHaze& haze, const View& v, Picture& p) {
         float more[3];
         haze.light(facing, p.vertex[i] < 0 ? 65535.f : p.depth[i] * length, more);
         for (int k = 0; k < 3; ++k) p.rgb[i * 3 + k] += more[k];
+    }
+}
+
+// The fog of the levels on the light of the scene, before the exposure. `exact`: the formula of each pixel; else as the
+// console does it, with the scene and the small picture in 8 bits, for the exposure of the view.
+void add_fog(const MeHeightFog& fog, const View& v, Picture& p, bool exact) {
+    using namespace vita;
+    Camera camera{v.eye[0], v.eye[1], v.eye[2], v.yaw, v.pitch};
+    camera.fov_y = 2 * std::atan(std::tan(v.fov * 3.14159265f / 360) * kHeight / kWidth);
+    camera.zfar = 1000000;
+    const HeightFogTerms view(fog, camera, float(kWidth) / kHeight, exact ? 1 : v.exposure);
+    if (!view.seen()) return;
+    if (exact) {
+        MeHeightFog::Term terms[MeHeightFog::most];
+        const int count = fog.terms(v.eye[2], terms);
+        for (size_t i = 0; i < p.depth.size(); ++i) {
+            const float along = p.vertex[i] < 0 ? 65535.f : std::min(p.depth[i], 65535.f);
+            const float rise = (i % kWidth + .5f) / kWidth * view.slope[0] + (i / kWidth + .5f) / kHeight * view.slope[1] + view.slope[2];
+            for (int n = 0; n < count; ++n) {
+                const float left = terms[n].left(along, along * rise);
+                for (int k = 0; k < 3; ++k) p.rgb[i * 3 + k] = p.rgb[i * 3 + k] * left + terms[n].light[k] * (1 - left);
+            }
+        }
+        return;
+    }
+    std::vector<float> small(size_t(kLightWidth) * kLightHeight * 4);
+    for (int y = 0; y < kLightHeight; ++y) for (int x = 0; x < kLightWidth; ++x) {
+        const float a = (x + .5f) / kLightWidth, b = (y + .5f) / kLightHeight, none[3]{};
+        const size_t i = size_t(b * kHeight) * kWidth + size_t(a * kWidth);
+        float* to = &small[(size_t(y) * kLightWidth + x) * 4];
+        view.pixel(a, b, p.vertex[i] < 0 ? camera.zfar : p.depth[i], none, to);
+        for (int k = 0; k < 4; ++k) to[k] = std::round(to[k] * 255) / 255;
+    }
+    for (size_t i = 0; i < p.depth.size(); ++i) {
+        const float x = std::clamp((i % kWidth + .5f) / kWidth * kLightWidth - .5f, 0.f, kLightWidth - 1.001f);
+        const float y = std::clamp((i / kWidth + .5f) / kHeight * kLightHeight - .5f, 0.f, kLightHeight - 1.001f);
+        const int x0 = int(x), y0 = int(y);
+        float read[4];
+        for (int k = 0; k < 4; ++k) {
+            const auto at = [&](int a, int b) { return small[(size_t(b) * kLightWidth + a) * 4 + k]; };
+            const float up = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * (x - x0), low = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * (x - x0);
+            read[k] = up + (low - up) * (y - y0);
+        }
+        for (int k = 0; k < 3; ++k) {
+            const float stored = std::round(xbox_linear_to_gamma_fast(std::max(0.f, p.rgb[i * 3 + k]) * v.exposure) * 255) / 255;
+            p.rgb[i * 3 + k] = (xbox_gamma_to_linear_fast(stored * read[3]) + read[k] * read[k]) / v.exposure;
+        }
     }
 }
 
@@ -595,8 +671,10 @@ int run(int argc, char** argv) {
     decals_exact = arg.count("--decals-exact") && arg["--decals-exact"] != "0";
     const int threads = arg.count("--threads") ? std::stoi(arg["--threads"]) : 6;
     const float screen_gamma = arg.count("--gamma") ? std::stof(arg["--gamma"]) : kMeDisplayGamma;
+    const FlareScene lens(arg.count("--flares") ? arg["--flares"] : "");  // FILE SECONDS NAME X Y Z ...
     const bool hazy = arg.count("--haze") && arg["--haze"] != "0", glows = arg.count("--bloom") && arg["--bloom"] != "0";
     const fs::path root = arg["--scenes"], pictures = arg["--pictures"], captures = arg["--captures"];
+    height_fog = arg.count("--fog");
     if (!pictures.empty()) fs::create_directories(pictures);
     std::ofstream report;
     if (arg.count("--report")) report.open(arg["--report"]);
@@ -622,9 +700,13 @@ int run(int argc, char** argv) {
         {
             vita::SceneData scene;
             vita::SceneLods lods;
-            if (!load_scene_file(file.string(), &scene, &why) ||
-                !load_scene_lods(file.string() + ".vsl", file.string(), scene, &lods, &why, false) ||
-                !zone.open(std::move(scene), std::move(lods), &why)) fail(file.string() + ": " + why);
+            if (!load_scene_file(file.string(), &scene, &why)) fail(file.string() + ": " + why);
+            if (arg.count("--bodies") && arg["--bodies"] != "0")
+                for (auto& d : scene.draws)
+                    if (d.binding_index >= 0 && scene.bindings[size_t(d.binding_index)].body()) d.flags &= ~vita::kSceneInitiallyHidden;
+            if (!load_scene_lods(file.string() + ".vsl", file.string(), scene, &lods, &why, false)) fail(file.string() + ": " + why);
+            if (arg.count("--wear")) wear(scene, arg["--wear"]);
+            if (!zone.open(std::move(scene), std::move(lods), &why)) fail(file.string() + ": " + why);
         }
         const auto& scene = zone.scene;
         std::vector<Chain> chains(scene.textures.size());
@@ -648,7 +730,7 @@ int run(int argc, char** argv) {
             for (auto& t : pool) t.join();
             if (!bad.empty()) fail(bad);
         }
-        std::vector<MePostSettings> grade;
+        std::vector<Grade> grade;
         if (arg.count("--data")) grade = grades(arg["--data"], arg.count("--plain") ? arg["--plain"] : root.string(),
                                                 arg.count("--chapter") ? arg["--chapter"] : "SP01b", views, first, last);
         const Textures texture = [&](int i) -> const Chain& { return chains[i]; };
@@ -677,6 +759,7 @@ int run(int argc, char** argv) {
                 const auto made = [&](const Geometry& geometry, const View& view) {
                     auto p = with_particles(draw(scene, geometry, texture, view, kWidth, kHeight), view);
                     if (hazy && !grade.empty()) add_haze(grade[job.view - first].haze, view, p);
+                    lens.add(view, p, kWidth, kHeight, 1, false);
                     return p;
                 };
                 const auto ours = made(job.geometry, v);
@@ -705,6 +788,54 @@ int run(int argc, char** argv) {
                     return out;
                 };
                 const auto seen = screen(ours), whole = screen(full);
+                if (arg.count("--fog") && !grade.empty()) {
+                    // --fog <dir>: captures of the PC with its fog switched off; --captures holds those with it.
+                    const auto& g = grade[job.view - first];
+                    const fs::path bare = fs::path(arg["--fog"]) / (v.name + ".bmp");
+                    const auto shown = [&](const Picture& p, const View& at) {
+                        std::vector<float> out(p.rgb.size());
+                        for (size_t i = 0; i < out.size(); i += 3) Finish::graded(g, &p.rgb[i], at.exposure, at.gamma, &out[i]);
+                        return out;
+                    };
+                    // A shot does not say its exposure: the one that gives the brightness of the shot without fog.
+                    View w = v;
+                    if (fs::exists(bare)) {
+                        const auto clear = capture(bare);
+                        const double want = std::accumulate(clear.begin(), clear.end(), 0.);
+                        float low = .25f, high = 4;
+                        for (int step = 0; step < 12; ++step) {
+                            w.exposure = std::sqrt(low * high);
+                            const auto now = shown(ours, w);
+                            (std::accumulate(now.begin(), now.end(), 0.) < want ? low : high) = w.exposure;
+                        }
+                    }
+                    auto exact = ours, console = ours;
+                    add_fog(g.fog, w, exact, true), add_fog(g.fog, w, console, false);
+                    const auto seen = shown(ours, w), a = shown(exact, w), b = shown(console, w);
+                    double way[3], effect[3], pc_effect = 0, apart = 0, was = 0, is = 0;
+                    picture_gap(a, b, way), picture_gap(seen, a, effect);
+                    const bool both = has_pc && fs::exists(bare);
+                    if (both) {
+                        const auto clear = capture(bare);
+                        for (size_t i = 0; i < a.size(); ++i) {
+                            const double change = (pc[i] - clear[i]) * 255;
+                            pc_effect += std::abs(change), apart += std::abs(change - (a[i] - seen[i]) * 255);
+                            was += std::abs(pc[i] - seen[i]) * 255, is += std::abs(pc[i] - a[i]) * 255;
+                        }
+                    }
+                    const double n = double(a.size());
+                    std::printf("fog %s %s: exposure %.2f, %d layers; ours changes %.2f, most %.0f; console from exact %.2f, 1 in 1000 over %.0f", v.zone.c_str(),
+                                v.name.c_str(), w.exposure, g.fog.count, effect[0], effect[2], way[0], way[1]);
+                    if (both) std::printf("; the PC changes %.2f, ours differs from that by %.2f; picture from the PC %.2f, without fog %.2f", pc_effect / n,
+                                          apart / n, is / n, was / n);
+                    std::printf("\n");
+                    if (!pictures.empty()) {
+                        write_ppm(pictures / (v.name + ".clear.ppm"), [&](size_t i, int k) { return seen[i * 3 + k]; });
+                        write_ppm(pictures / (v.name + ".fog.ppm"), [&](size_t i, int k) { return a[i * 3 + k]; });
+                        write_ppm(pictures / (v.name + ".fogconsole.ppm"), [&](size_t i, int k) { return b[i * 3 + k]; });
+                    }
+                    continue;
+                }
                 if (arg.count("--hit") && !grade.empty()) {
                     const auto hit = read_hit(arg["--hit"]);
                     vita::TaserPicture taser;
@@ -855,7 +986,7 @@ int run(int argc, char** argv) {
                 std::vector<float> air;
                 if (surfaces.is_open() && has_pc && !grade.empty()) {
                     if (hazy || glows) air = console_picture(grade[job.view - first], v,
-                        [&](const View& view) { return with_particles(draw(scene, job.geometry, texture, view, kWidth, kHeight), view); }, hazy, glows);
+                        [&](const View& view) { auto p = with_particles(draw(scene, job.geometry, texture, view, kWidth, kHeight), view); lens.add(view, p, kWidth, kHeight, 1, false); return p; }, hazy, glows);
                     struct Row { size_t n = 0, pc_white = 0, white = 0; double pc[3]{}, ours[3]{}, air[3]{}, plain[3]{}, linear[3]{}, light[3]{}; };
                     std::map<int, Row> rows;
                     for (int y = 1; y + 1 < kHeight; ++y) for (int x = 1; x + 1 < kWidth; ++x) {
@@ -898,7 +1029,7 @@ int run(int argc, char** argv) {
                 }
                 if (!pictures.empty() && (hazy || glows) && !grade.empty()) {
                     const auto shown = console_picture(grade[job.view - first], v,
-                        [&](const View& view) { return with_particles(draw(scene, job.geometry, texture, view, kWidth, kHeight), view); }, hazy, glows);
+                        [&](const View& view) { auto p = with_particles(draw(scene, job.geometry, texture, view, kWidth, kHeight), view); lens.add(view, p, kWidth, kHeight, 1, true); return p; }, hazy, glows);
                     write_ppm(pictures / (v.name + ".console.ppm"), [&](size_t i, int k) { return shown[i * 3 + k]; });
                 }
                 if (!pictures.empty()) {

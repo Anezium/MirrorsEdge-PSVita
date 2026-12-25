@@ -1921,6 +1921,12 @@ bool init_graph(AnimTreeRuntime::Impl* im) {
     if (im->tree_root) return true;
     perf::SpawnPart cost(perf::SpawnTime::Build);
     im->tree_root = get_object(im->component, "AnimTreeTemplate");
+    if (im->tree_root && im->tree_root->synthesized) {
+        // As for the mesh: a startup default can name a tree that only the levels carry, and the PC reads it at the
+        // import. Only this instance changes, the default stays ready for the next level.
+        im->tree_root = im->world->linker().loaded_copy(im->tree_root, "AnimTree");
+        im->world->set_object(im->component, "AnimTreeTemplate", im->tree_root);
+    }
     if (!im->tree_root) {
         im->world->note_once("animtree: component has no AnimTreeTemplate");
         return false;
@@ -6394,7 +6400,7 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
         const Property* legs = (im->td_bot || im->td_player) && world->get_bool(mesh, "bUseLegRotationHack1")
                                    ? world->prop_of(mesh, "LocalToLegRotatedWorld") : nullptr;
         // Without it 00D23916 takes LocalToWorld, the place that the body had after its last tick (me_place_body).
-        const bool kept = im->td_bot && owner && world->get_object(owner, "Mesh") == mesh;
+        const bool kept = (im->td_bot || im->td_player) && owner && world->get_object(owner, "Mesh") == mesh;
         if (!legs && !kept) delta = rotate(world->get_rot(mesh, "Rotation"), delta);
         if (owner)
             delta = scaled(delta, cached_vec(im, owner, "DrawScale3D"), cached_float(im, owner, "DrawScale", 1.0f));

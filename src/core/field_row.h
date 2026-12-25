@@ -27,6 +27,9 @@ inline bool scene_slots_slow = std::getenv("ME_SCENE_SLOTS_SLOW") != nullptr;
 // The same for the spread of the shots of the policemen and the distances they fight at:
 // ME_GUARD_TICKS_SLOW=1, guard_ticks_slow.flag.
 inline bool guard_ticks_slow = std::getenv("ME_GUARD_TICKS_SLOW") != nullptr;
+// The same for the test of the move that a policeman is in, and ask twice whether he is on his way into a crouch:
+// ME_MOVE_TEST_SLOW=1, move_test_slow.flag.
+inline bool move_test_slow = std::getenv("ME_MOVE_TEST_SLOW") != nullptr;
 
 struct FieldWant {
     const char* name;
@@ -143,11 +146,14 @@ template<size_t N>
 struct FieldView {
     World& w;
     Object* o;
-    const FieldRows<N>& rows;
+    FieldRows<N>& rows;
     const FieldAt* at;
+    bool slow;
 
-    FieldView(FieldRows<N>& all, World& world, Object* object, bool slow)
-        : w(world), o(object), rows(all), at(all.of(world, object, slow)) {}
+    FieldView(FieldRows<N>& all, World& world, Object* object, bool by_name)
+        : w(world), o(object), rows(all), at(all.of(world, object, by_name)), slow(by_name) {}
+    // After a script, which can free a class.
+    void renew() { at = rows.of(w, o, slow); }
     explicit operator bool() const { return o != nullptr; }
     float number(int i) const { return at ? at[i].number(o) : w.get_float(o, rows.name(size_t(i))); }
     bool flag(int i) const { return at ? at[i].flag(o) : w.get_bool(o, rows.name(size_t(i))); }
@@ -162,6 +168,11 @@ struct FieldView {
     void set(int i, bool v) const { at ? at[i].set_flag(w, o, v) : w.set_bool(o, rows.name(size_t(i)), v); }
     void set(int i, const Vec3& v) const { at ? at[i].set(w, o, v) : w.set_vec(o, rows.name(size_t(i)), v); }
     void set(int i, const Rot3& v) const { at ? at[i].set(w, o, v) : w.set_rot(o, rows.name(size_t(i)), v); }
+    // A whole number that nobody watches.
+    void put(int i, int32_t v) const {
+        const auto* p = at ? at[i].prop : w.prop_of(o, rows.name(size_t(i)));
+        if (p && p->pk == PropKind::Int && o->props) std::memcpy(o->props + p->offset, &v, sizeof v);
+    }
 };
 
 }  // namespace amr

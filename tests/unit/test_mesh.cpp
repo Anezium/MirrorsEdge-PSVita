@@ -515,6 +515,23 @@ TEST(mesh_trace_retention_reads_only_needed_ranges_and_survives_release) {
         }
     }
 }
+TEST(mesh_pc_section_materials_are_looked_up_twice) {
+    Object wall, roof, plug, vent;
+    auto drawn = [](std::vector<RenderSection> sections) {
+        me_section_materials(sections);
+        std::vector<const Object*> out;
+        for (const auto& s : sections) out.push_back(s.material);
+        return out;
+    };
+    using List = std::vector<const Object*>;
+    // Numbers in the order of the sections: every section keeps its own material.
+    CHECK(drawn({{&wall, 0, 3, 0}, {&roof, 3, 3, 1}, {&vent, 6, 3, 2}}) == (List{&wall, &roof, &vent}));
+    // A big shed of the first chapter has the numbers 0 3 1 2.
+    CHECK(drawn({{&wall, 0, 3, 0}, {&roof, 3, 3, 3}, {&plug, 6, 3, 1}, {&vent, 9, 3, 2}}) == (List{&wall, &vent, &roof, &plug}));
+    // A number past the list is looked for as it is. The first of two equal numbers wins.
+    CHECK(drawn({{&wall, 0, 3, 7}, {&roof, 3, 3, 0}}) == (List{&wall, &wall}));
+    CHECK(drawn({{&wall, 0, 3, 0}, {&roof, 3, 3, 0}}) == (List{&wall, &wall}));
+}
 TEST(mesh_pc_four_texture_channels) {
     std::vector<uint8_t> bytes;
     auto word = [&](uint32_t x) {

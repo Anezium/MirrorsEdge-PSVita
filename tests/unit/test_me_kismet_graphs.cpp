@@ -21,18 +21,25 @@
 #include <string>
 #include <vector>
 
+#include "core/collision_instanced.h"
+#include "hull_reference.h"
 #include "core/actor_collision.h"
 #include "core/animtree.h"
 #include "core/audio_data.h"
 #include "core/audio_runtime.h"
 #include "core/instance.h"
 #include "core/kismet.h"
+#include "core/live_camera.h"
 #include "core/matinee.h"
 #include "core/particle_life.h"
 #include "core/me_campaign.h"
 #include "core/me_fade.h"
+#include "core/me_hud.h"
+#include "core/me_popup.h"
+#include "core/me_ui_pack.h"
 #include "core/me_matinee.h"
 #include "core/me_parkour.h"
+#include "core/me_post.h"
 #include "core/me_runtime.h"
 #include "core/me_sp01.h"
 #include "core/me_training.h"
@@ -180,6 +187,7 @@ struct Graphs {
         if (op.type == "SeqAct_Switch") say("Indices");
         if (op.type == "SeqAct_RandomSwitch") say("AutoDisabledIndices");
         if (op.type == "SeqCond_Increment") say("ValueA");
+        if (op.type == "SeqAct_SetInt" || op.type == "SeqAct_SetFloat") say("Value"), say("Target");
         return s;
     }
     std::string impulses(Object* o) {
@@ -222,7 +230,8 @@ struct Graphs {
             }
         for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqVar_Bool", seq);
         if (linked)
-            for (const char* type : {"Engine.SeqVar_RandomFloat", "Engine.SeqVar_Float", "Engine.SeqVar_RandomFloat", "Engine.SeqVar_Int", "Engine.SeqVar_Int"}) add(type, seq);
+            for (const char* type : {"Engine.SeqVar_RandomFloat", "Engine.SeqVar_Float", "Engine.SeqVar_RandomFloat", "Engine.SeqVar_Int", "Engine.SeqVar_Int",
+                                     "Engine.SeqAct_SetInt", "Engine.SeqAct_SetInt", "Engine.SeqAct_SetFloat"}) add(type, seq);
         if (nested && depth < 2)
             for (int i = depth ? int(dice(4) == 0) : int(dice(3)); i-- > 0;) {
                 const int child = add("Engine.Sequence", seq);
@@ -299,6 +308,8 @@ struct Graphs {
         if (op.type == "SeqAct_Delay") put(at(o, "Duration"), float(dice(8)) / 16.f);
         if (op.type == "SeqAct_Gate") flag(at(o, "bOpen"), dice(2)), put(at(o, "AutoCloseCount"), int32_t(dice(4)));
         if (op.type == "SeqCond_Increment") put(at(o, "ValueB"), int32_t(1 + dice(9))), put(at(o, "IncrementAmount"), int32_t(1));
+        if (op.type == "SeqAct_SetInt") put(at(o, "Value"), int32_t(dice(9)));
+        if (op.type == "SeqAct_SetFloat") put(at(o, "Value"), float(dice(5)) / 32.f);
         if (op.type == "SeqAct_Switch") {
             flag(at(o, "bLooping"), dice(2));
             flag(at(o, "bAutoDisableLinks"), dice(5) == 0);
@@ -334,6 +345,8 @@ struct Graphs {
                 name_link(o, field, to);
             };
             if (op.type == "SeqAct_Interp") some("PlayRate", {"SeqVar_Float", "SeqVar_RandomFloat"}), some("bIsSkippable", {"SeqVar_Bool"});
+            if (op.type == "SeqAct_SetInt") some("Value", {"SeqVar_Int"}), some("Target", {"SeqVar_Int"});
+            if (op.type == "SeqAct_SetFloat") some("Value", {"SeqVar_Float", "SeqVar_RandomFloat"}), some("Target", {"SeqVar_Float"});
             if (op.type == "SeqAct_Delay") some("Duration", {"SeqVar_Float", "SeqVar_RandomFloat"});
             if (op.type == "SeqEvent_RemoteEvent") some("MaxTriggerCount", {"SeqVar_Int"});
         }
@@ -835,6 +848,332 @@ TEST(me_hurt_pictures_over_time) {
     CHECK(look("running", 60, 400) <= 0.f);
 }
 
+// The small messages: the scripts of the game call them up and draw them on a canvas that notes each call; ours must put the
+// same pictures and letters at the same places. Text and places come from the game, nothing is typed here but a bag's count.
+TEST(me_pop_ups_are_drawn_where_the_scripts_draw_them) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN"), *ui = std::getenv("ME_UI_PACK");
+    const std::string name = "Edge_Pt1_Bac3";
+    if (!data || !plain || !ui || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA, ME_CAMPAIGN_PLAIN with %s and ME_UI_PACK", name.c_str());
+        return;
+    }
+    MeUiPack pack;
+    std::string why;
+    CHECK(pack.load(ui, &why));
+    const auto &letters = *pack.font(MeUiFontRole::SmallBold), &buttons = *pack.font(MeUiFontRole::Buttons);
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    auto& vm = *map.rt.vm;
+    MeNativeState session;
+    vm.me_state = &session;
+    const auto make = [&](const char* type, const char* as, Object* outer = nullptr) {
+        auto* cls = map.rt.linker.find_class(type);
+        if (!cls) throw std::runtime_error(std::string("no class ") + type);
+        return vm.new_object(cls, outer ? outer : w.world_info()->outer, names().make(as));
+    };
+    const auto whole = [&](Object* o, const char* key, int32_t v) { std::memcpy(o->props + w.prop_of(o, key)->offset, &v, sizeof v); };
+    auto *hud = make("TdGame.TdSPHUD", "Pop_Hud"), *controller = make("TdGame.TdPlayerController", "Pop_Controller");
+    auto *pawn = make("TdGame.TdPlayerPawn", "Pop_Pawn"), *player = make("Engine.LocalPlayer", "Pop_Player");
+    auto *canvas = make("Engine.Canvas", "Pop_Canvas"), *service = make("Tp.TpSystem", "Pop_Service");
+    auto* pads = make("Tp.TpUoSystem", "Pop_Pads", service);
+    w.set_game_config(map.rt.config);  // where Localize looks
+    Object *text_font = make("Engine.MultiFont", "Pop_Text"), *key_font = make("Engine.MultiFont", "Pop_Keys");
+    Object *bag = make("Engine.Texture2D", "Pop_Bag"), *check = make("Engine.Texture2D", "Pop_Check");
+    for (auto* icon : {bag, check}) whole(icon, "SizeX", 32), whole(icon, "SizeY", 32);
+    whole(pawn, "Health", 100);
+    whole(pads, "LastInputDeviceConnectedMask", 1);
+    CHECK(w.event_parms(service, "SetSystemInterface", [&](Function* fn, uint8_t* args) { std::memcpy(args + fn->own_props[0]->offset, &pads, sizeof pads); }));
+    w.set_object(controller, "OnlineSub", service);
+    w.set_object(controller, "Player", player);
+    w.set_object(controller, "Pawn", pawn);
+    w.set_object(controller, "myHUD", hud);
+    w.set_object(controller, "WorldInfo", w.world_info());
+    w.set_object(hud, "PlayerOwner", controller);
+    w.set_object(hud, "WorldInfo", w.world_info());
+    w.set_object(hud, "Canvas", canvas);
+    w.set_object(hud, "TinyFont", text_font), w.set_object(hud, "ButtonFontPS3", key_font), w.set_object(hud, "ButtonFontXBOX", key_font);
+    w.set_object(hud, "BagIcon", bag), w.set_object(hud, "CheckIcon", check);
+    w.set_float(canvas, "ClipX", 960), w.set_float(canvas, "ClipY", 544);
+    whole(canvas, "SizeX", 960), whole(canvas, "SizeY", 544);
+
+    // The canvas of the PC. Sizes as in 0x00c3e640: the letters of 720 lines, whole pixels, no space of the font before a blank.
+    struct Quad { float x, y, w, h; uint32_t color; };
+    static std::vector<Quad> drawn;
+    static const MeUiPack* on;
+    static const MeUiFont *text_rows, *key_rows;
+    static Object* keys;
+    constexpr float scale = float(double(960.f) * double(.56249994f)) / 720;
+    on = &pack, text_rows = &letters, key_rows = &buttons, keys = key_font;
+    static const auto run = [](const std::string& text, bool key, const std::function<void(const MeUiGlyph&, float)>& each) {
+        const auto& font = key ? *key_rows : *text_rows;
+        const auto codes = me_ui_decode_utf8(text);
+        float pen = 0;
+        for (size_t i = 0; i < codes.size(); ++i) {
+            const auto* glyph = on->glyph(font, codes[i]);
+            if (!glyph) throw std::runtime_error("no letter for " + text);
+            if (each) each(*glyph, pen);
+            pen += (glyph->w + (i + 1 < codes.size() && codes[i + 1] != ' ' ? font.kerning : 0)) * scale;
+        }
+        return pen;
+    };
+    vm.register_native("Engine.Canvas.SetPos", [](Vm& m, Frame& f, Object* self, uint8_t*) {
+        const float x = m.get_float(f), y = m.get_float(f);
+        m.finish(f);
+        m.world->set_float(self, "CurX", x), m.world->set_float(self, "CurY", y);
+    });
+    vm.register_native("Engine.Canvas.StrLen", [](Vm& m, Frame& f, Object* self, uint8_t*) {
+        const auto text = m.get_str(f);
+        float spare[2]{};
+        auto* wide = m.get_ref(f, reinterpret_cast<uint8_t*>(&spare[0]));
+        auto* tall = m.get_ref(f, reinterpret_cast<uint8_t*>(&spare[1]));
+        m.finish(f);
+        const bool key = m.world->get_object(self, "Font") == keys;
+        const float size[2] = {std::trunc(run(text, key, {})), std::trunc((key ? 35 : 25) * scale)};
+        std::memcpy(wide, &size[0], 4), std::memcpy(tall, &size[1], 4);
+    });
+    vm.register_native("Engine.Canvas.DrawText", [](Vm& m, Frame& f, Object* self, uint8_t*) {
+        const auto text = m.get_str(f);
+        m.get_bool(f), m.get_float(f), m.get_float(f);
+        m.finish(f);
+        const float x = m.world->get_float(self, "CurX"), y = m.world->get_float(self, "CurY");
+        uint8_t c[4];  // B G R A
+        std::memcpy(c, self->props + m.world->prop_of(self, "DrawColor")->offset, 4);
+        run(text, m.world->get_object(self, "Font") == keys, [&](const MeUiGlyph& g, float pen) {
+            drawn.push_back({x + pen, y + g.vertical_offset * scale, g.w * scale, g.h * scale,
+                             uint32_t(c[2]) << 24 | uint32_t(c[1]) << 16 | uint32_t(c[0]) << 8 | c[3]});
+        });
+    });
+    vm.register_native("Engine.Canvas.DrawColorizedTile", [](Vm& m, Frame& f, Object* self, uint8_t*) {
+        m.get_object(f);
+        const float wide = m.get_float(f), tall = m.get_float(f);
+        for (int i = 0; i < 4; ++i) m.get_float(f);
+        float c[4];
+        m.get_struct(f, c, sizeof c);
+        m.finish(f);
+        drawn.push_back({m.world->get_float(self, "CurX"), m.world->get_float(self, "CurY"), wide, tall, 0xffffff00u | uint8_t(c[3] * 255)});
+    });
+    vm.register_native("Engine.Font.GetMaxCharHeight", [](Vm& m, Frame& f, Object*, uint8_t* result) {
+        m.finish(f);
+        const float tallest = 38;
+        if (result) std::memcpy(result, &tallest, 4);
+    });
+    vm.register_native("Engine.Font.GetScalingFactor", [](Vm& m, Frame& f, Object*, uint8_t* result) {
+        const float factor = m.get_float(f) / 720;
+        m.finish(f);
+        if (result) std::memcpy(result, &factor, 4);
+    });
+    vm.register_native("Engine.UIRoot.IsConsole", [](Vm& m, Frame& f, Object*, uint8_t* result) {
+        m.get_byte(f);
+        m.finish(f);
+        const uint32_t yes = 1;
+        if (result) std::memcpy(result, &yes, 4);
+    });
+
+    MeHud ours(map.rt.config, MeHudLanguage::INT);
+    ours.set_reticle(MeHudState::Reticle::Off);
+    std::vector<MeHudSprite> quads;
+    CHECK(ours.draw_textured(pack, quads));
+    CHECK(quads.empty());
+    float worst = 0;
+    int compared = 0;
+    const char* keys_of[] = {nullptr, "PopUp1", "PopUp2", "PopUp3", nullptr, "PopUp4"};
+    for (int kind = 1; kind <= 5; ++kind) for (const float fade : {1.f, .5f}) for (const float age : {.25f, 1.f, 3.f, 7.5f, 8.1f}) {
+        w.set_float(w.world_info(), "TimeSeconds", 100);
+        w.set_float(hud, "FadeAmount", fade);
+        w.set_bool(controller, "bCinematicMode", kind == 5);
+        CHECK(w.event_parms(controller, "CallPopUp", [&](Function* fn, uint8_t* args) {
+            const float last = 8;
+            for (Property* p : fn->own_props) {
+                if (p->pk == PropKind::Byte && !std::strcmp(names().str(p->name).c_str(), "Type")) args[p->offset] = uint8_t(kind);
+                if (p->pk == PropKind::Float) std::memcpy(args + p->offset, &last, 4);
+            }
+        }));
+        auto& message = *reinterpret_cast<ScriptArray*>(hud->props + w.prop_of(hud, "PopUpMessage")->offset);
+        if (kind == 4) str_set(message, "1/3  (4/30)");
+        const auto said = str_get(message);
+        if (keys_of[kind]) {
+            const auto* section = map.rt.config.section("TdGameUI", "TdPopUps");
+            const auto* line = section ? section->find(keys_of[kind]) : nullptr;
+            CHECK(line && line->value.find(said) != std::string::npos && !said.empty());
+        }
+        w.set_float(w.world_info(), "TimeSeconds", 100 + age);
+        // Ours first: it takes an old message away, as the script does, and must see it before.
+        const uint8_t before = w.get_byte(hud, "PopUpType");
+        CHECK_EQ(int(before), kind);
+        const auto seen = me_pop_up(w, controller);
+        const uint8_t after = w.get_byte(hud, "PopUpType");
+        w.set_byte(hud, "PopUpType", before);
+        drawn.clear();
+        CHECK(w.event_parms(hud, "DrawPopUp", [](Function*, uint8_t*) {}));
+        CHECK_EQ(int(after), int(w.get_byte(hud, "PopUpType")));
+        CHECK_EQ(seen.shown(), !drawn.empty());
+        ours.set_pop_up(seen);
+        CHECK(ours.draw_textured(pack, quads));
+        if (kind == 1) {  // the arrow has no picture: its name stands before the text, from the place of the message
+            CHECK(quads.empty() == !seen.shown());
+            if (!quads.empty()) CHECK_NEAR(quads.back().y, drawn.back().y, .01f);
+            continue;
+        }
+        CHECK_EQ(quads.size(), drawn.size());
+        for (size_t i = 0; i < std::min(quads.size(), drawn.size()); ++i) {
+            const auto &a = quads[i];
+            const auto &b = drawn[i];
+            for (const float gap : {a.x - b.x, a.y - b.y, a.w - b.w, a.h - b.h}) worst = std::max(worst, std::fabs(gap));
+            CHECK_EQ(a.rgba, b.color);
+            ++compared;
+        }
+    }
+    for (const auto& [what, times] : w.event_errors()) { std::printf("  script error: %s (%d)\n", what.c_str(), times); CHECK(false); }
+    std::printf("  %d pictures and letters, worst %.5f of a pixel\n", compared, worst);
+    CHECK(compared > 200);
+    CHECK(worst < .01f);
+    // Nothing over a pause, a death, or without the display.
+    CHECK(w.event_parms(controller, "CallPopUp", [&](Function* fn, uint8_t* args) {
+        const float last = 8;
+        for (Property* p : fn->own_props) {
+            if (p->pk == PropKind::Byte) args[p->offset] = 3;
+            if (p->pk == PropKind::Float) std::memcpy(args + p->offset, &last, 4);
+        }
+    }));
+    w.set_float(w.world_info(), "TimeSeconds", w.get_float(w.world_info(), "TimeSeconds") + 2);
+    CHECK(me_pop_up(w, controller).shown());
+    whole(pawn, "Health", 0);
+    CHECK(!me_pop_up(w, controller).shown());
+    whole(pawn, "Health", 100);
+    w.set_bool(hud, "bShowHUD", false);
+    CHECK(!me_pop_up(w, controller).shown());
+    w.set_bool(hud, "bShowHUD", true);
+    w.set_byte(controller, "bIgnoreButtonInput", 1);
+    CHECK(!me_pop_up(w, controller).shown());
+}
+
+// screen_effects.flag: the scripts of the display find their effects in the chain and drive them; the picture follows.
+TEST(me_slow_time_and_its_flash_reach_the_picture) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string name = "Edge_Pt1_Bac3";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    MeNativeState session;  // the scripts ask the running game
+    map.rt.vm->me_state = &session;
+    auto& w = *map.world;
+    const auto make = [&](const char* type, const char* as, Object* outer = nullptr) {
+        return map.rt.vm->new_object(map.rt.linker.find_class(type), outer ? outer : w.world_info()->outer, names().make(as));
+    };
+    w.set_object(w.world_info(), "Game", make("TdGame.TdSPGame", "Slow_Game"));  // without one the scripts leave the slow time out
+    constexpr float step = 1.f / 30;
+    for (const bool on : {false, true}) {
+        auto* hud = make("TdGame.TdSPHUD", "Slow_Hud");
+        auto* manager = make("TdGame.TdHudEffectManager", "Slow_Effects", hud);
+        auto* controller = make("TdGame.TdPlayerController", "Slow_Controller");
+        auto* pawn = make("TdGame.TdPlayerPawn", "Slow_Pawn");
+        auto* player = make("Engine.LocalPlayer", "Slow_Player");
+        screen_effects = on;
+        me_give_screen_effects(w, *map.rt.vm, player);
+        screen_effects = false;
+        w.set_object(controller, "Player", player);
+        w.set_object(controller, "Pawn", pawn);
+        w.set_object(controller, "WorldInfo", w.world_info());
+        w.set_object(controller, "myHUD", hud);
+        w.set_object(hud, "PlayerOwner", controller);
+        w.set_object(hud, "WorldInfo", w.world_info());
+        w.set_object(pawn, "WorldInfo", w.world_info());
+        w.set_object(hud, "EffectManager", manager);
+        CHECK(w.event_parms(manager, "StartUp", [](Function*, uint8_t*) {}));
+        for (const auto& [what, times] : w.event_errors()) std::printf("  script error: %s (%d)\n", what.c_str(), times);
+        w.set_object(manager, "ThePlayerPawn", pawn);
+        w.set_object(manager, "TheHUD", hud);
+        const auto seen = [&] {
+            MeCameraFade out;
+            me_slow_time_picture(w, manager, out);
+            return out;
+        };
+        CHECK(!seen().tints() && seen().charged == 0);
+        if (!on) {
+            CHECK(!w.get_object(w.get_object(manager, "ReactionTimeEffect"), "Effect"));
+            CHECK(!w.get_object(manager, "MotionBlur"));
+            continue;
+        }
+        // The flash: up in half a second, half a second at its most, down in half a second.
+        CHECK(w.event_parms(manager, "ActivateReactionTimeTeaser", [](Function*, uint8_t*) {}));
+        float most = 0, shown = 0, whole = 0;
+        constexpr float fine = 1.f / 240;  // a phase ends with a frame: at 30 pictures a second each is up to a frame longer
+        for (int i = 0; i < 480; ++i) {
+            me_step_hud_effects(w, hud, fine, fine);
+            const auto now = seen();
+            CHECK(!now.tints());
+            most = std::max(most, now.charged);
+            shown += now.charged > 0 ? fine : 0, whole += now.charged > .99999f ? fine : 0;
+        }
+        std::printf("  flash: most %.3f, shown %.2f s, whole %.2f s\n", most, shown, whole);
+        CHECK_NEAR(most, 1, 1e-4f);
+        CHECK_NEAR(shown, 1.5f, .02f);
+        CHECK_NEAR(whole, .5f, .02f);
+        CHECK_EQ(seen().charged, 0.f);
+        // The slow time: as strong as the time is slow.
+        w.set_bool(manager, "bReactionTimeActivated", true);
+        for (float speed : {.8f, .3f}) {
+            w.set_float(w.world_info(), "TimeDilation", speed);
+            me_step_hud_effects(w, hud, step, step);
+            CHECK_NEAR(seen().scene[0], 1, 1e-6f);
+            CHECK_NEAR(seen().scene[1], 1 + .2f * (1 - speed), 1e-5f);
+            CHECK_NEAR(seen().scene[2], 1 + .75f * (1 - speed), 1e-5f);
+            CHECK_EQ(seen().charged, 0.f);
+        }
+        w.set_float(w.world_info(), "TimeDilation", 1);
+        w.set_bool(manager, "bReactionTimeActivated", false);
+        me_step_hud_effects(w, hud, step, step);
+        CHECK(!seen().tints());
+        // A scene holds the blur in one direction, with the values of chapter 4, then lets it go.
+        CHECK(!me_speed_blur_settings(w, manager).forced);
+        CHECK(w.event_parms(manager, "ActivateForcedMotionBlur", [&](Function* fn, uint8_t* args) {
+            const float amount = 1, way[3] = {10, 128, 10};
+            for (Property* p : fn->own_props) {
+                if (p->pk == PropKind::Float) std::memcpy(args + p->offset, &amount, 4);
+                if (p->pk == PropKind::Struct) std::memcpy(args + p->offset, way, sizeof way);
+            }
+        }));
+        const auto held = me_speed_blur_settings(w, manager);
+        CHECK(held.forced && held.forced_amount == 1 && held.forced_way[0] == 10 && held.forced_way[1] == 128 && held.forced_way[2] == 10);
+        CHECK(w.event_parms(manager, "DeActivateForcedMotionBlur", [](Function*, uint8_t*) {}));
+        CHECK(!me_speed_blur_settings(w, manager).forced);
+        // A long fall: above 2000 units in a second the picture is pulled, half of the way in each second.
+        const auto fall = [&](float down, int frames) {
+            const Vec3 speed{0, 0, down};
+            w.set_vec(pawn, "Velocity", speed);
+            for (int i = 0; i < frames; ++i)
+                CHECK(w.event_parms(manager, "UpdateUncontrolledFalling", [&](Function* fn, uint8_t* args) {
+                    for (Property* p : fn->own_props)
+                        if (p->pk == PropKind::Float) { std::memcpy(args + p->offset, &step, 4); break; }
+                }));
+            return me_over_picture(w, controller).fall;
+        };
+        const float slow = fall(-1500, 5), half = fall(-2500, 30), full = fall(-2500, 60), after = fall(0, 90);
+        std::printf("  fall: slow %.3f, after a second %.3f, after three %.3f, on the ground %.3f\n", slow, half, full, after);
+        CHECK_EQ(slow, 0.f);
+        CHECK_NEAR(half, .5f, .04f);
+        CHECK_NEAR(full, .99f, .01f);
+        CHECK(after < .02f);
+        // The rifle finds its scope in the chain and shows it.
+        CHECK(!me_over_picture(w, controller).scope);
+        if (auto* type = map.rt.linker.find_class("TdSharedContent.TdWeapon_Sniper_BarretM95")) {
+            auto* rifle = map.rt.vm->new_object(type, w.world_info()->outer, names().make("Slow_Rifle"));
+            w.set_object(pawn, "Controller", controller);
+            w.set_object(rifle, "Instigator", pawn);
+            CHECK(w.event_parms(rifle, "InitiateScopeEffect", [](Function*, uint8_t*) {}));
+            auto* effect = w.get_object(rifle, "ScopeEffect");
+            CHECK(effect);
+            std::printf("  scope: the rifle has its effect: %d, shown %d\n", effect != nullptr, me_over_picture(w, controller).scope);
+            w.set_bool(effect, "bShowInGame", true);
+            CHECK(me_over_picture(w, controller).scope);
+            w.set_bool(effect, "bShowInGame", false);
+            CHECK(!me_over_picture(w, controller).scope);
+        } else CHECK(false);
+    }
+}
+
 TEST(me_kismet_graphs_for_the_pc_bench) {
     const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN"), *wish = std::getenv("ME_KISMET_GRAPHS");
     if (!data || !plain || !wish) {
@@ -909,6 +1248,77 @@ TEST(me_scene_fades_the_camera_of_the_player) {
     CHECK_EQ(run(180).amount, 1.f);  // it stays to the end of the scene
     CHECK_EQ(run(30).amount, 0.f);
     CHECK(!w.get_bool(camera, "bEnableFading"));
+}
+
+// The last scene of the game: its director track gives the view to the camera of the scene for 65 seconds, then back (0x00e42290,
+// 0x00e424a0). No other scene of the level takes the view.
+TEST(me_scene_director_holds_the_view_to_the_end_of_the_game) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    const std::string name = "Scraper_Heli_Spt";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_MATERIAL_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    auto& k = *w.kismet();
+    auto& lk = map.rt.linker;
+    auto* pc = map.rt.vm->new_object(lk.find_class("TdGame.TdPlayerController"), w.world_info()->outer, names().make("Scene_PC"));
+    auto* camera = map.rt.vm->new_object(lk.find_class("Engine.Camera"), w.world_info()->outer, names().make("Scene_Camera"));
+    CHECK(pc && camera);
+    if (!pc || !camera) return;
+    LocalPlayer player(w, *map.rt.vm);
+    std::string why;
+    (void)player.create(pc, &why);  // no game: only the link to the controller counts here
+    w.set_object(pc, "PlayerCamera", camera);
+    w.set_object(camera, "PCOwner", pc);
+    w.set_local_player(&player);
+    CHECK(k.initialize({name}, &why));
+    const auto looks_at = [&] { return apt::property(camera, "ViewTarget").field("Target").object(); };
+    CHECK(w.event_parms(pc, "SetViewTarget", [&](Function* fn, uint8_t* args) {
+        std::memcpy(args + fn->find_prop(names().make("NewViewTarget"))->offset, &pc, sizeof pc);
+    }));
+    CHECK(looks_at() == pc);
+    if (!director_tracks_off) k.matinee()->directed_player = pc;
+    int scenes = 0;
+    for (auto* o : lk.objects()) {
+        if (!o || !o->props || !o->package || o->package->name() != name || !o->is_a(lk.find_class("Engine.SeqAct_Interp"))) continue;
+        Object* clock = nullptr;
+        const auto links = apt::property(o, "VariableLinks");
+        for (int i = 0; i < links.array().num; ++i)
+            for (int j = 0; j < links.element(i).field("LinkedVariables").array().num; ++j)
+                if (auto* v = links.element(i).field("LinkedVariables").element(j).object(); v && v->is_a(lk.find_class("Engine.InterpData"))) clock = v;
+        bool cut = false;
+        const auto groups = apt::property(clock, "InterpGroups");
+        for (int i = 0; clock && i < groups.array().num; ++i)
+            for (int j = 0; j < apt::property(groups.element(i).object(), "InterpTracks").array().num; ++j)
+                cut |= apt::property(apt::property(groups.element(i).object(), "InterpTracks").element(j).object(), "CutTrack").array().num > 0;
+        if (!cut) continue;
+        ++scenes;
+        const float length = w.get_float(clock, "InterpLength");
+        CHECK(k.activate_input(o, 0));
+        int held = 0, tick = 0;
+        for (; tick < 70 * 30; ++tick) {
+            k.tick(1.f / 30);
+            if (looks_at() != pc) ++held;
+            else if (held) break;
+            if (held == 1) CHECK(apt::is_a(looks_at(), "CameraActor"));
+        }
+        std::printf("    %s: %.1f s, the camera has the view for %d ticks, from tick %d\n", names().str(o->name).c_str(), double(length), held, tick - held);
+        CHECK_NEAR(length, 65.f, 1.f);
+        CHECK(std::abs(held - int(length * 30)) <= 2);
+        CHECK(looks_at() == pc);
+        // The same scene again from its start, and its level leaves in the middle of it.
+        w.set_bool(o, "bRewindOnPlay", true);
+        CHECK(k.activate_input(o, 0));
+        for (int i = 0; i < 300; ++i) k.tick(1.f / 30);
+        CHECK(apt::is_a(looks_at(), "CameraActor"));
+        ObjectSet leaves;
+        leaves.insert(o);
+        k.matinee()->remove_level(leaves);
+        CHECK(looks_at() == pc);
+    }
+    CHECK_EQ(scenes, 1);
 }
 
 // Lights, fogs, materials and particles that a scene moves. Each scene of these maps with such a track runs alone, and at three
@@ -1014,6 +1424,92 @@ TEST(me_scenes_move_components_materials_and_particles) {
     }
 }
 
+// What the renderer gets of the lamps that a scene switches, moves or fades, against the actors read by name.
+TEST(me_scene_lamps_follow_their_scenes) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const struct { const char* map; bool fades, moves; } maps[] = {
+        {"Subway_Train_Spt", true, true}, {"Subway_FanP_Spt", true, false}, {"Stormdrain_boss_Slc_spt", false, false},
+        {"Boat_Deck_Spt", true, false}, {"Scraper_Heli_Spt", true, false}};  // the flash of a barrel, the helicopter on the roof
+    for (const auto& want : maps) {
+        const std::string name = want.map;
+        if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+            amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+            return;
+        }
+        Map map(name, data, plain);
+        auto& w = *map.world;
+        auto& k = *w.kismet();
+        auto& lk = map.rt.linker;
+        MeNativeState state;
+        map.rt.vm->me_state = &state;
+        std::string why;
+        CHECK(k.initialize({name}, &why));
+        std::vector<Object*> actors, scenes;
+        for (auto* a : w.actors())
+            if (a->is_a(lk.find_class("Engine.PointLightMovable")) || a->is_a(lk.find_class("Engine.SpotLightMovable"))) actors.push_back(a);
+        for (auto* o : lk.objects())
+            if (o && o->props && o->package && o->package->name() == name && o->is_a(lk.find_class("Engine.SeqAct_Interp"))) scenes.push_back(o);
+        CHECK(!actors.empty());
+        int wrong = 0;
+        size_t most = 0;
+        std::map<Object*, std::set<float>> strengths, places;
+        const auto look = [&] {
+            state.scene_lamps.update(w);
+            const auto& live = state.scene_lamps.live();
+            size_t next = 0;
+            for (auto* a : actors) {
+                auto* c = w.get_object(a, "LightComponent");
+                const float brightness = w.get_float(c, "Brightness"), radius = w.get_float(c, "Radius");
+                const auto colour = apt::property(c, "LightColor");
+                const uint8_t rgb[] = {colour.field("R").as<uint8_t>(PropKind::Byte), colour.field("G").as<uint8_t>(PropKind::Byte),
+                                       colour.field("B").as<uint8_t>(PropKind::Byte)};
+                if (!w.get_bool(c, "bEnabled") || brightness <= 0 || radius <= 0 || !(rgb[0] | rgb[1] | rgb[2])) continue;
+                if (next == live.size()) { ++wrong; continue; }
+                const auto& l = live[next++];
+                const Vec3 at = w.get_vec(a, "Location");
+                wrong += l.origin.x != at.x || l.origin.y != at.y || l.origin.z != at.z || l.radius != radius ||
+                         l.falloff != w.get_float(c, "FalloffExponent");
+                for (int i = 0; i < 3; ++i) {
+                    const float want = std::pow(rgb[i] / 255.f, 2.2f) * brightness;
+                    wrong += std::abs(l.color[size_t(i)] - want) > 1e-5f * want;
+                }
+                const bool spot = a->is_a(lk.find_class("Engine.SpotLightMovable"));
+                wrong += spot != (l.kind == me::PlacedLight::Kind::Spot) || !l.channels;
+                if (spot) wrong += std::abs(l.outer - std::cos(std::min(w.get_float(c, "OuterConeAngle"), 89.f) * 3.14159265f / 180)) > 1e-6f;
+                strengths[a].insert(brightness);
+                places[a].insert(at.x + at.y + at.z);
+            }
+            wrong += next != live.size();
+            most = std::max(most, live.size());
+        };
+        look();
+        // An explosion is switched on by its script, then its scene makes it grow.
+        for (auto* o : lk.objects())
+            if (o && o->props && o->package && o->package->name() == name && o->is_a(lk.find_class("Engine.SeqAct_Toggle"))) k.activate_input(o, 0);
+        k.tick(1.f / 30);
+        look();
+        for (auto* scene : scenes) {
+            w.set_bool(scene, "bLooping", false);
+            CHECK(k.activate_input(scene, 0));
+            for (int step = 0; step < 60; ++step) {
+                k.tick(1.f / 30);
+                look();
+            }
+        }
+        const auto changed = [](const auto& seen) {
+            return std::count_if(seen.begin(), seen.end(), [](const auto& s) { return s.second.size() > 1; });
+        };
+        std::printf("    %s: %zu placed, %zu on at once, %td change strength, %td move, %d wrong\n", name.c_str(), actors.size(),
+                    most, changed(strengths), changed(places), wrong);
+        CHECK_EQ(wrong, 0);
+        CHECK_EQ(state.scene_lamps.placed(), actors.size());
+        CHECK(most > 0);
+        CHECK(!want.fades || changed(strengths) > 0);
+        CHECK(!want.moves || changed(places) > 0);
+        map.rt.vm->me_state = nullptr;
+    }
+}
+
 // 0x00e4f380 gives a place in the scene to each actor of a group, not to the first alone.
 TEST(me_scene_moves_every_actor_of_a_group) {
     const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
@@ -1097,6 +1593,37 @@ TEST(me_scene_switches_every_emitter_of_a_group) {
         ++groups;
     }
     CHECK(groups > 0);
+}
+
+// 0x00e26e70: the plain factory action puts what it made in `Spawned`. The two trains of chapter 6 play their sound from that emitter.
+TEST(me_kismet_a_plain_factory_names_what_it_made) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string name = "Factory_Pursu_Spt";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    auto& lk = map.rt.linker;
+    w.enable_particle_life({});
+    MeNativeState state;
+    map.rt.vm->me_state = &state;
+    std::string why;
+    CHECK(w.kismet()->initialize({name}, &why));
+    std::vector<Object*> actions;
+    for (auto* o : lk.objects())
+        if (o && o->props && o->cls == lk.find_class("Engine.SeqAct_ActorFactory") && o->path().rfind(name, 0) == 0 &&
+            !w.kismet()->variables_matching(o, nullptr, "Spawned").empty()) actions.push_back(o);
+    CHECK_EQ(actions.size(), size_t(2));
+    for (auto* action : actions) CHECK(w.kismet()->activate_input(action, 0));
+    for (int i = 0; i < 20; ++i) w.kismet()->tick(1.f / 30);  // SpawnDelay is half a second
+    const auto* emitter = lk.find_class("Engine.Emitter");
+    for (auto* action : actions) {
+        auto* made = w.get_object(w.kismet()->variables_matching(action, nullptr, "Spawned").front(), "ObjValue");
+        std::printf("    %s made %s\n", action->path().c_str(), made ? made->path().c_str() : "nothing");
+        CHECK(made && w.is_live(made) && made->is_a(emitter));
+    }
 }
 
 // WorldInfo.ControllerList and PawnList of the PC take each newcomer in front (0x00b83040, 0x00b85420) and its loops walk
@@ -1271,6 +1798,51 @@ TEST(me_radial_damage_reaches_the_actors) {
         hurt += text.find(" radial damage 50 ") != std::string::npos;
     }
     CHECK(hurt == expected);
+    std::fclose(none);
+}
+
+// 0x00e18890, 0x00e187d0: the number of the action itself goes into the target, that of a linked variable before it.
+TEST(me_set_int_and_float_fill_their_targets) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
+        return;
+    }
+    Map map("Escape_Off-R1_Spt", data, plain);
+    World& w = *map.world;
+    std::FILE* none = std::tmpfile();
+    Graphs graph{none, map.rt, w, 1, false, false, false, false, false};
+    const int seq = graph.add("Engine.Sequence", -1), whole = graph.add("Engine.SeqAct_SetInt", seq), linked = graph.add("Engine.SeqAct_SetInt", seq), real = graph.add("Engine.SeqAct_SetFloat", seq),
+              song = graph.add("Engine.SeqVar_Int", seq), other = graph.add("Engine.SeqVar_Int", seq), speed = graph.add("Engine.SeqVar_Float", seq);
+    const auto o = [&](int i) { return graph.ops[size_t(i)].o; };
+    w.set_bool(o(seq), "bEnabled", true);
+    for (int op : {whole, linked, real}) graph.resize(graph.at(o(op), "InputLinks"), 1);
+    graph.put(graph.at(o(whole), "Value"), int32_t(10));
+    graph.put(graph.at(o(linked), "Value"), int32_t(10));
+    graph.put(graph.at(o(real), "Value"), .75f);
+    graph.put(graph.at(o(other), "IntValue"), int32_t(4));
+    graph.name_link(o(whole), "Value", {});
+    graph.name_link(o(whole), "Target", {o(song)});
+    graph.name_link(o(linked), "Value", {o(other)});
+    graph.name_link(o(linked), "Target", {o(song)});
+    graph.name_link(o(real), "Target", {o(speed)});
+    for (const auto& link : {graph.at(o(whole), "VariableLinks").element(1), graph.at(o(linked), "VariableLinks").element(1), graph.at(o(real), "VariableLinks").element(0)}) {
+        const auto writes = link.field("bWriteable");  // as in the packages
+        bool_set(writes.property, const_cast<uint8_t*>(writes.data), true);
+    }
+    Kismet k(map.rt.linker, *map.rt.vm, w);
+    k.register_natives();
+    std::string why;
+    CHECK(k.adopt_sequence(o(seq), &why));
+    const auto run = [&](int op) {
+        k.activate_input(o(op), 0);
+        k.tick(1.f / 30.f);
+    };
+    run(whole), run(real);
+    CHECK_EQ(graph.at(o(song), "IntValue").as<int32_t>(PropKind::Int), 10);
+    CHECK_EQ(w.get_float(o(speed), "FloatValue"), .75f);
+    run(linked);
+    CHECK_EQ(graph.at(o(song), "IntValue").as<int32_t>(PropKind::Int), 4);
     std::fclose(none);
 }
 
@@ -1512,6 +2084,98 @@ TEST(me_music_tracks_for_the_pc_bench) {
     std::fclose(none);
 }
 
+// SeqAct_SetMusicTrack of the title with random banks and tracks for tools/kismet_bench/set_music.py: the bank before, the
+// track, the bank after. ME_SET_MUSIC=OUT,SEED,CASES asks for the file; ME_CAMPAIGN_PLAIN holds the maps of the title.
+TEST(me_set_music_track_for_the_pc_bench) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN"), *wish = std::getenv("ME_SET_MUSIC");
+    if (!data || !plain || !wish) {
+        amrtest::skip("requires ME_SP01_DATA, ME_CAMPAIGN_PLAIN and ME_SET_MUSIC");
+        return;
+    }
+    char path[512];
+    unsigned seed = 0;
+    int cases = 0;
+    CHECK(std::sscanf(wish, "%511[^,],%u,%d", path, &seed, &cases) == 3);
+    std::FILE* out = std::fopen(path, "w");
+    CHECK(out);
+    Map map("TdMainMenu,TdMainMenu_Audio0", data, plain);
+    auto& lk = map.rt.linker;
+    World& w = *map.world;
+    const auto dice = [&](uint32_t sides) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % sides;
+    };
+    std::string why;
+    CHECK(w.kismet()->initialize({"TdMainMenu", "TdMainMenu_Audio0"}, &why));
+    Object *op = nullptr, *bank = nullptr, *track = nullptr, *named = nullptr;
+    std::vector<Object*> cues{nullptr};
+    for (auto* o : lk.objects()) {
+        if (!o || !o->cls || !o->props || o->path().find("Default__") != std::string::npos) continue;
+        const auto type = names().str(o->cls->name);
+        if (type == "SeqAct_SetMusicTrack") op = o;
+        if (type == "SeqVar_MusicTrackBank") bank = o;
+        if (type == "SeqVar_MusicTrack") track = o;
+        if (type == "SeqVar_Named" && names().str(w.get_name(o, "FindVarName")) == "MusicBank") named = o;
+        if (type == "SoundCue") cues.push_back(o);
+    }
+    CHECK(op && bank && track && named && cues.size() > 1);
+    std::FILE* none = std::tmpfile();
+    Graphs graph{none, map.rt, w, 1, false, false, false, false, false};
+    const char* types[] = {"ambientMusic", "combat", "chase", "stealth", "ambientMusic_2"};
+    std::map<uint32_t, int> numbers;
+    const auto fill = [&](const apt::Value& t) {
+        for (const char* f : {"FadeInTime", "FadeInVolumeLevel", "DelayBetweenOldAndNewTrack", "FadeOutTime", "FadeOutVolumeLevel"})
+            graph.put(t.field("Params").field(f), float(dice(1000)) / 128.f);
+        graph.put(t.field("TrackType"), names().make_split(types[dice(5)]));
+        graph.put(t.field("TheSoundCue"), cues[dice(uint32_t(cues.size()))]);
+        const auto flag = t.field("bAutoPlay");
+        bool_set(flag.property, const_cast<uint8_t*>(flag.data), dice(2));
+    };
+    const auto print = [&](const apt::Value& t) {
+        for (const char* f : {"FadeInTime", "FadeInVolumeLevel", "DelayBetweenOldAndNewTrack", "FadeOutTime", "FadeOutVolumeLevel"})
+            std::fprintf(out, "%u,", bits(t.field("Params").field(f).as<float>(PropKind::Float)));
+        const auto type = t.field("TrackType").as<Name>(PropKind::Name);
+        const auto cue = std::find(cues.begin(), cues.end(), t.field("TheSoundCue").object());
+        std::fprintf(out, "%d,%d,%d,%d,", numbers.emplace(type.index, int(numbers.size()) + 1).first->second, type.number, int(cue - cues.begin()),
+                     int(t.field("bAutoPlay").flag()));
+    };
+    const auto tracks = [&] { return graph.at(bank, "MusicTrackBank"); };
+    const auto print_bank = [&] {
+        for (int32_t i = 0; i < tracks().array().num; ++i) print(tracks().element(i));
+        std::fprintf(out, "\t");
+    };
+    const auto links = graph.at(op, "VariableLinks");
+    const auto link = [&](const char* name) {
+        for (int32_t i = 0; i < links.array().num; ++i)
+            if (words(links.element(i).field("LinkDesc")) == name) return links.element(i).field("LinkedVariables");
+        throw std::runtime_error(name);
+    };
+    const Name bank_name = w.get_name(bank, "VarName");
+    for (int n = 0; n < cases; ++n) {
+        const auto list = graph.resize(tracks(), int32_t(dice(5)));
+        for (int32_t i = 0; i < list.array().num; ++i) fill(list.element(i));
+        const auto mine = graph.at(track, "MusicTrack");
+        fill(mine);
+        const int way = dice(6) ? 0 : 1 + int(dice(2));  // the bank is linked, has the name of the action, or is not there
+        const bool there = dice(8) != 0;                 // the track is linked
+        graph.resize(link("MusicTrackBank"), way ? 0 : 1);
+        if (!way) graph.put(link("MusicTrackBank").element(0), named);
+        w.set_name(op, "TrackBankName", way == 2 ? names().make("NobodyHasThisName") : bank_name);
+        graph.resize(link("MusicTrack"), there ? 1 : 0);
+        if (there) graph.put(link("MusicTrack").element(0), track);
+        std::fprintf(out, "%d\t", way);
+        print_bank();
+        if (there) print(mine);
+        std::fprintf(out, there ? "\t" : "-\t");
+        CHECK(w.kismet()->activate_input(op, 0));
+        print_bank();
+        std::fprintf(out, "\n");
+        w.kismet()->tick(1.f / 30.f);
+    }
+    std::fclose(out);
+    std::fclose(none);
+}
+
 // Two places of the first chapter. The policemen of the lift: the stinger of SeqAct_PlaySound plays to its end over the new
 // chase music, although its Out asks for a fade in the same step. The way out at the bottom: the fade of the action of the
 // lift leaves the chase music of the next level alone. ME_MUSIC_LIST prints what plays at each second.
@@ -1668,4 +2332,189 @@ TEST(me_scene_that_runs_draws_its_speed_again) {
         CHECK_EQ(w.get_float(s.scene, "PlayRate"), rate);
         CHECK_NEAR(w.get_float(s.scene, "Position") - before, rate / 30.f, 1e-4f);  // used in the same step
     }
+}
+
+// The mark in the middle of the screen: DrawLivingHUD of the scripts on a canvas of 1280 x 720 that notes each picture, and
+// ours, which draws on 960 x 540 of it.
+TEST(me_reticle_mark_is_the_one_the_scripts_draw) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN"), *ui = std::getenv("ME_UI_PACK");
+    const std::string name = "Edge_Pt1_Bac3";
+    MeUiPack pack;
+    std::string why;
+    if (!data || !plain || !ui || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk") || !pack.load(ui, &why) ||
+        !pack.sprite(MeUiSpriteId::CrossHairWeapon)) {
+        amrtest::skip("requires ME_SP01_DATA, ME_CAMPAIGN_PLAIN with %s and ME_UI_PACK with the marks", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    auto& vm = *map.rt.vm;
+    MeNativeState session;
+    vm.me_state = &session;
+    const auto make = [&](const char* type, const char* as) {
+        auto* cls = map.rt.linker.find_class(type);
+        if (!cls) throw std::runtime_error(std::string("no class ") + type);
+        return vm.new_object(cls, w.world_info()->outer, names().make(as));
+    };
+    const auto whole = [&](Object* o, const char* key, int32_t v) { std::memcpy(o->props + w.prop_of(o, key)->offset, &v, sizeof v); };
+    auto *hud = make("TdGame.TdSPHUD", "Mark_Hud"), *controller = make("TdGame.TdPlayerController", "Mark_Controller");
+    auto *pawn = make("TdGame.TdPlayerPawn", "Mark_Pawn"), *canvas = make("Engine.Canvas", "Mark_Canvas");
+    auto* weapon = make("TdGame.TdWeapon_Light", "Mark_Weapon");
+    const std::pair<const char*, MeUiSpriteId> pictures[] = {{"UnarmedCrossHair", MeUiSpriteId::CrossHairUnarmed},
+        {"ReactionCrossHair", MeUiSpriteId::CrossHairReaction}, {"WeaponCrossHair", MeUiSpriteId::CrossHairWeapon}};
+    static std::vector<std::pair<Object*, MeUiSpriteId>> known;
+    known.clear();
+    for (const auto& [key, id] : pictures) {
+        auto* picture = make("Engine.Texture2D", key);
+        whole(picture, "SizeX", pack.sprite(id)->w), whole(picture, "SizeY", pack.sprite(id)->h);
+        w.set_object(hud, key, picture);
+        known.push_back({picture, id});
+    }
+    whole(pawn, "Health", 100);
+    w.set_object(controller, "Pawn", pawn);
+    w.set_object(controller, "myHUD", hud);
+    w.set_object(controller, "WorldInfo", w.world_info());
+    w.set_object(hud, "PlayerOwner", controller);
+    w.set_object(hud, "WorldInfo", w.world_info());
+    w.set_object(hud, "Canvas", canvas);
+    w.set_byte(hud, "DrawReticuleFlag", 2);
+    w.set_float(canvas, "ClipX", 1280), w.set_float(canvas, "ClipY", 720);
+    w.set_float(w.world_info(), "TimeSeconds", 100);
+
+    struct Quad { MeUiSpriteId id; float x, y, w, h; uint32_t color; };
+    static std::vector<Quad> drawn;
+    vm.register_native("Engine.Canvas.SetPos", [](Vm& m, Frame& f, Object* self, uint8_t*) {
+        const float x = m.get_float(f), y = m.get_float(f);
+        m.finish(f);
+        m.world->set_float(self, "CurX", x), m.world->set_float(self, "CurY", y);
+    });
+    vm.register_native("Engine.Canvas.DrawColorizedTile", [](Vm& m, Frame& f, Object* self, uint8_t*) {
+        auto* picture = m.get_object(f);
+        const float wide = m.get_float(f), tall = m.get_float(f);
+        for (int i = 0; i < 4; ++i) m.get_float(f);
+        float c[4];
+        m.get_struct(f, c, sizeof c);
+        m.finish(f);
+        uint32_t color = 0;
+        for (const float v : c) color = color << 8 | uint32_t(v * 255 + .5f);
+        for (const auto& [object, id] : known) if (object == picture)
+            drawn.push_back({id, m.world->get_float(self, "CurX"), m.world->get_float(self, "CurY"), wide, tall, color});
+    });
+    MeHud ours(map.rt.config, MeHudLanguage::INT);
+    ours.set_reticle(MeHudState::Reticle::Dot);
+    std::vector<MeHudSprite> quads;
+    for (const bool armed : {false, true}) for (const float energy : {0.f, 99.f, 100.f}) for (const float until : {0.f, 101.f}) {
+        w.set_object(pawn, "Weapon", armed ? weapon : nullptr);
+        w.set_float(controller, "ReactionTimeEnergy", energy);
+        w.set_float(pawn, "LastEnemyHitTimeOut", until);
+        drawn.clear();
+        CHECK(w.event_parms(hud, "DrawLivingHUD", [](Function*, uint8_t*) {}));
+        CHECK_EQ(drawn.size(), size_t(armed ? 2 : 1));
+        ours.set_reticle_mark(me_reticle_mark(w, controller));
+        CHECK(ours.draw_textured(pack, quads));
+        CHECK_EQ(quads.size(), drawn.size());
+        for (size_t i = 0; i < std::min(quads.size(), drawn.size()); ++i) {
+            const auto &a = quads[i];
+            const auto &b = drawn[i];
+            CHECK_EQ(a.texture_id, pack.sprite(b.id)->texture);
+            CHECK_EQ(a.rgba, b.color);
+            CHECK_NEAR(a.w / .75f, b.w, .001f); CHECK_NEAR(a.h / .75f, b.h, .001f);
+            CHECK_NEAR(a.x / .75f, b.x, .001f); CHECK_NEAR((a.y - 2) / .75f, b.y, .001f);  // 540 lines of 544
+        }
+    }
+    for (const auto& [what, times] : w.event_errors()) { std::printf("  script error: %s (%d)\n", what.c_str(), times); CHECK(false); }
+}
+
+// Two gates of the storm drain are blocking volumes that her touch of a trigger switches on, and she still stands in the gate
+// then. The PC takes the brush as a whole: she may leave by the nearer side and by no other. Every depth in both halves of
+// the gate, and every place of a running tick at which the switch can find her.
+TEST(me_gate_that_shuts_around_her_lets_her_out_like_the_pc) {
+    namespace hr = hull_reference;
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string name = "Stormdrain_p";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    const Vec3 body{30, 30, 90};
+    const auto v = [](const Vec3& p) { return hr::V{p.x, p.y, p.z}; };
+    int gates = 0;
+    for (auto* gate : w.actors()) {
+        if (!gate || !apt::is_a(gate, "DynamicBlockingVolume") || !gate->package || gate->package->name() != name) continue;
+        ++gates;
+        set_collision_type(w, gate, 2);  // COLLIDE_BlockAll, as the script does
+        CollisionGeometry level;
+        level.bind_moving_brushes(map.rt.linker, name);
+        auto* component = w.get_object(gate, "BrushComponent");
+        std::vector<alc3::LocalHull> lists;
+        CHECK(alc3::read_hulls(component, "BrushAggGeom", CollisionSource::Brush, &lists));
+        CHECK_EQ(lists.size(), size_t(1));
+        Vec3 lo{}, hi{};
+        CHECK(level.component_box(component, &lo, &hi));
+        if (lists.size() != 1) return;
+        hr::Hull pc;
+        for (const auto& p : lists[0].points) pc.points.push_back(v(p));
+        for (const auto& p : lists[0].faces) pc.faces.push_back(v(p));
+        for (const auto& p : lists[0].edges) pc.edges.push_back(v(p));
+        const Vec3 place = w.get_vec(gate, "Location"), pivot = w.get_vec(gate, "PrePivot");
+        const Vec3 origin{place.x - pivot.x, place.y - pivot.y, place.z - pivot.z};
+        const auto reference = [&](const Vec3& at, const Vec3& move) {
+            const Vec3 from{at.x - origin.x, at.y - origin.y, at.z - origin.z};
+            return hr::line_check(pc, v(from), v({from.x + move.x, from.y + move.y, from.z + move.z}), v(body));
+        };
+        const float x = (lo.x + hi.x) * .5f, z = lo.z + 92;
+        // Her own move leaves out the faces that look along it (GeometryCollisionWorld::sweep_cylinder). The traces of
+        // the scripts do not. The PC has one answer for both.
+        for (const bool her_move : {true, false}) {
+        int ways = 0, closed = 0, stops = 0, open = 0, unmarked = 0, stands = 0, missed = 0;
+        for (float y = lo.y - 60; y <= hi.y + 60; y += 1.7f)
+            for (int turn = 0; turn < 360; turn += 14)
+                for (float step : {3.f, 11.f, 24.f}) {
+                    const float yaw = turn * .0174533f;
+                    const Vec3 at{x, y, z}, move{std::sin(yaw) * step, std::cos(yaw) * step, 0};
+                    const auto want = reference(at, move);
+                    const auto hit = level.line_trace(at, {at.x + move.x, at.y + move.y, at.z}, body, nullptr, -2.f, her_move,
+                                                      SweepContact::Blocking, &move);
+                    if (want.kind == hr::Hit::Miss) {
+                        ++ways;
+                        // A touch at the very end of the move is rounding, as for the stops below.
+                        if (hit.hit && hit.time < 1 - 2e-3f && !closed++)
+                            std::printf("    closed: y %.4f turn %d step %g, stopped at %.6f, normal %.4f %.4f, began inside %d\n", y, turn,
+                                        step, hit.time, hit.normal.x, hit.normal.y, hit.start_penetrating);
+                    } else {
+                        ++stops;
+                        open += !hit.hit || std::fabs(hit.time - want.time) > 2e-3f;
+                        unmarked += hit.start_penetrating != (want.kind == hr::Hit::Inside);
+                    }
+                }
+        for (float y = lo.y - 28; y <= hi.y + 28; y += 1.7f) {
+            ++stands;
+            missed += !level.point_check({x, y, z}, body);
+        }
+        CHECK(!level.point_check({x, lo.y - 31, z}, body) && !level.point_check({x, hi.y + 31, z}, body));
+        // She runs north at 24 a tick, and the switch finds her anywhere from the middle of the gate on.
+        int held = 0;
+        for (int late = 0; late < 24; ++late) {
+            Vec3 at{x, (lo.y + hi.y) * .5f + 1 + late, z};
+            const Vec3 move{0, 24, 0};
+            for (int tick = 0; tick < 6; ++tick) {
+                const auto hit = level.line_trace(at, {at.x, at.y + 24, at.z}, body, nullptr, -2.f, her_move, SweepContact::Blocking, &move);
+                if (hit.hit) break;
+                at.y += 24;
+            }
+            held += at.y < hi.y + 30;
+        }
+        std::printf("    %s y %g..%g, %s: %d of %d ways out closed, %d of %d stops wrong, %d not marked, stands unseen %d of %d, held %d of 24\n",
+                    gate->path().c_str(), lo.y, hi.y, her_move ? "her move" : "a trace", closed, ways, open, stops, unmarked, missed, stands, held);
+        CHECK(ways > 500 && stops > 500);
+        CHECK_EQ(closed, 0);
+        CHECK_EQ(open, 0);
+        CHECK_EQ(unmarked, 0);
+        CHECK_EQ(missed, 0);
+        CHECK_EQ(held, 0);
+        }
+    }
+    CHECK_EQ(gates, 2);
 }

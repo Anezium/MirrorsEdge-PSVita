@@ -465,6 +465,7 @@ bool me_lod(Reader& r, Package& pkg, Linker* lk, RenderMesh& mesh, std::string* 
         r.skip(fragments * 8);
         mesh.sections.push_back(s);
     }
+    me_section_materials(mesh.sections);
     Reader positions, attribs, aux, indices;
     uint32_t count;
     const auto stride = r.u32(), stored = r.u32();
@@ -550,6 +551,20 @@ bool me_lod(Reader& r, Package& pkg, Linker* lk, RenderMesh& mesh, std::string* 
 }
 
 }  // namespace
+
+// The material that the PC draws a section with. FLODInfo (0x00db6602) asks the component with the MaterialIndex of the section,
+// and GetMaterial (0x00be5640) uses that number as a place in the list of the sections, takes the MaterialIndex found there,
+// and then the first section that has it. The number read twice changes the material when a mesh keeps its sections in
+// another order than its numbers. A material that the component sets is asked before, with the number itself.
+void me_section_materials(std::vector<RenderSection>& sections) {
+    const auto stored = sections;
+    for (auto& s : sections) {
+        const auto place = uint32_t(s.source_index);
+        const auto wanted = place < stored.size() ? stored[place].source_index : s.source_index;
+        const auto found = std::find_if(stored.begin(), stored.end(), [&](const auto& x) { return x.source_index == wanted; });
+        s.material = found->material;  // the section itself has the number at least
+    }
+}
 
 bool skip_mesh_section_tail(const uint8_t* data, size_t size, size_t& pos, bool* ps3) {
     if (!in_range(pos, 4, size)) return false;

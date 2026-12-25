@@ -38,4 +38,5 @@ an input of the first. `me_scene_fades_the_camera_of_the_player` plays the real 
 seconds, black from 3 seconds to the end, nothing after it. Not played.
 
 ## Limits and reuse
-Any game with director scenes can use it. The fade of the sound that `SeqAct_CameraFade` can ask for is another thing.
+Any game with director scenes can use it. No sound fades with the picture: this game has no field `bFadeAudio`, and none of its 641 packages
+places a `SeqAct_CameraFade`.

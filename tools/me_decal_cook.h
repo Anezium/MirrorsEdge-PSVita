@@ -86,8 +86,14 @@ DecalFactor bake_decal_factor(const graph::Program& p, const Load& load, int lim
     auto out = graph::bake(p, load, limit, mesh, first, count, graph::scalar(1), false, true, 0, .5f, &linear);
     const float most = std::max({out.peak[0], out.peak[1], out.peak[2]});
     const bool brightens = out.valid && most > 1.001f;
-    if (out.valid && !out.image.mips.empty()) write_roots(out.image, std::move(linear), brightens);
-    if (!out.valid || out.image.mips.empty()) {
+    // A painted line is one colour: no texture, no coordinate, so the bake leaves no picture. It gets the smallest one.
+    if (out.valid && out.image.mips.empty()) {
+        linear.clear();
+        for (int i = 0; i < 16; ++i) linear.insert(linear.end(), out.solid.begin(), out.solid.begin() + 3);
+        out.image = encode_linear_bc1("Graph", linear, 4, 4);
+    }
+    if (out.valid) write_roots(out.image, std::move(linear), brightens);
+    if (!out.valid) {
         rule += " diagnostic=decal-picture";
         return {};
     }

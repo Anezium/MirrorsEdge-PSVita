@@ -9,6 +9,7 @@
 
 #include "game.h"
 #include "level_collision.h"
+#include "me_flare.h"
 #include "me_hud.h"
 #include "me_menus.h"
 #include "me_nav_octree.h"
@@ -17,6 +18,7 @@
 #include "me_fade.h"
 #include "me_material_params.h"
 #include "me_force_field.h"
+#include "me_scene_lamps.h"
 #include "me_rigid_body.h"
 #include "me_runner_vision.h"
 #include "player.h"
@@ -29,7 +31,6 @@ class MeMatineeCast;
 void register_me_pc_startup_natives(Vm& vm);
 void register_me_player_natives(Vm& vm);
 // Shared TdGame actions for both the tutorial and the story HUD.
-bool me_player_input_action(World& world, Object* op);
 uint32_t me_hud_milliseconds(double seconds);
 void me_tutorial_message_action(World& world, MeHud& hud, Object* op, int input);
 bool me_cutscene_menu(World& world, MeHudKey key, MeHudMenu menu);
@@ -69,6 +70,7 @@ struct MeNativeState {
     MeMatineeCast* matinee_cast = nullptr;
     MeRunnerVision runner_vision;
     MeMaterialParams material_params;
+    MeSceneLamps scene_lamps;
     MeRigidBodies rigid_bodies;
     MeForceFields force_fields;
     NavOctree navigation;
@@ -91,10 +93,14 @@ struct MeHudLiveTelemetry {
     bool reaction_active = false;
     bool enemy_targeted = false;
     int32_t weapon_ammo = -1;
+    MePopUp popup;
     int8_t reticle = -1;  // 0 hidden, 1 shown, -1 while the menus of the PC are not in use: profile.sav decides
+    MeReticleMark reticle_mark;
     MeScreenFade fade;
     MeCameraFade camera_fade;
     MeHitPicture hit;
+    MeOverPicture over;
+    std::vector<MeFlare> flares;
     float speed_blur = 0.f;  // what MeSpeedBlur gives to the shader
     float display_gamma = 0.f;  // 0: the profile has not spoken, the renderer keeps its own
     std::string active_objective_id;

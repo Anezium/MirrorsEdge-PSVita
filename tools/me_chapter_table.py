@@ -4,7 +4,7 @@
     python tools/me_chapter_table.py MAPS_DIR            print a summary per chapter
     python tools/me_chapter_table.py MAPS_DIR --json F   write the descriptions
     python tools/me_chapter_table.py MAPS_DIR --table F  write them for campaign::add_chapters
-    python tools/me_chapter_table.py MAPS_DIR --check    compare with the hand-written chapters
+    python tools/me_chapter_table.py MAPS_DIR --check    compare with the hand-written chapters, and follow the story
 
 MAPS_DIR is TdGame/CookedPC/Maps of the installed game.
 """
@@ -26,6 +26,13 @@ SOURCE = Path(__file__).resolve().parents[1] / "src/core/me_campaign.cpp"
 def persistent_maps(root):
     """The story maps in order. TT_ maps are time trials and TutorialA0x their copies."""
     return [p for d in sorted(root.glob("SP0*")) for p in sorted(d.glob("*_p.me1")) if not p.name.startswith("TT_")]
+
+
+def ends_of(graph):
+    """Where SeqAct_TdLevelCompleted leads. The last chapter names a map and no checkpoint."""
+    nodes = [graph.nodes[i] for i in graph.of_type("SeqAct_TdLevelCompleted")]
+    return sorted({(text(n["NextLevelName"]), text(n["NextCheckpointName"]) if "NextCheckpointName" in n else "")
+                   for n in nodes if "NextLevelName" in n})
 
 
 def describe(path):
@@ -78,14 +85,14 @@ def describe(path):
         group = frozenset(request["levels"])
         if group and group not in live and not any(group <= z for z in zones + other):
             live.append(group)
-    ends = [(text(graph.nodes[i]["NextLevelName"]), text(graph.nodes[i]["NextCheckpointName"]))
-            for i in graph.of_type("SeqAct_TdLevelCompleted") if "NextLevelName" in graph.nodes[i]
-            and "NextCheckpointName" in graph.nodes[i]]
+    # Subway_p, Factory_p and Scraper_p leave their end to a sublevel.
+    ends = ends_of(graph) or sorted({e for name in levels.values() if name.endswith("_Spt")
+                                     for e in ends_of(Graph(path.with_name(name + ".me1"), strict=False))})
     # SP01 holds two chapters: SP01a and SP01b.
     same = [p.stem for p in persistent_maps(path.parents[1]) if p.parent == path.parent]
     chapter = path.parent.name + ("abcdef"[same.index(path.stem)] if len(same) > 1 else "")
     return dict(id=chapter, persistent=path.stem, problems=problems, folder=path.parent.name, sublevels=list(levels.values()),
-                default_checkpoint=default, completion=sorted(set(ends)), checkpoints=checkpoints,
+                default_checkpoint=default, completion=ends, checkpoints=checkpoints,
                 zones=[ordered(z) for z in zones], other_zones=[ordered(z) for z in other],
                 unload=unload, load=load, volume=volumes, live=[ordered(z) for z in live],
                 unrequested=ordered(set(levels.values()) - set().union(*zones, *other, *live)),
@@ -161,6 +168,25 @@ def compare(made, hand):
     return red
 
 
+def chain(made):
+    """What is wrong with the way from one chapter to the next. The actions do not keep the letters of the maps."""
+    red, maps = [], {name.lower(): c for name, c in made.items()}
+    story = [name for name, c in made.items() if c["folder"] != "SP00"]  # the training has no end of its own
+    for name, following in zip(story, story[1:] + ["tdmainmenu"]):
+        ends = made[name]["completion"]
+        if len(ends) != 1:
+            red.append(f"{name}: {len(ends)} ends in the chapter, expected one")
+            continue
+        (target, point), = ends
+        if target.lower() != following.lower():
+            red.append(f"{name}: leads to {target}, expected {following}")
+        elif following in made and point.lower() not in {p["name"].lower() for p in maps[target.lower()]["checkpoints"]}:
+            red.append(f"{name}: {target} has no checkpoint {point}")
+    if len(story) != 10:
+        red.append(f"{len(story)} chapters after the training, expected 10")
+    return red
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("maps", type=Path)
@@ -190,7 +216,9 @@ def main():
             bad += len(red)
             print(name, "same" if not red else "")
             print("".join(f"  {r}\n" for r in red), end="")
-        return bool(bad)
+        red = chain(made)
+        print("the story goes from chapter to chapter" if not red else "\n".join(red))
+        return bool(bad or red)
 
 
 if __name__ == "__main__":

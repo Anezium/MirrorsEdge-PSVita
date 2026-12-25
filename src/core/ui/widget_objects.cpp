@@ -401,13 +401,26 @@ Extent line_size(Runtime& r, const Object* font, const std::string& text) {
     return measure(m, widen(text));
 }
 void draw_line(Runtime& r, const Object* font, const std::string& text, float x, float y, bool whole, const float* color,
-               float alpha, DrawList& out) {
+               float alpha, DrawList& out, float across, float height) {
+    const auto* loaded = load_font(r, font);
+    if (!loaded) return;
+    TextMetrics m;
+    m.font = &loaded->font;
+    m.scale[0] = across;
+    m.height = height != 0.f ? height : text_height(r.viewport()[0]);
+    draw_glyphs(*loaded, m, x, y, widen(text), whole, color, alpha, out);
+}
+
+void draw_paragraph(Runtime& r, const Object* font, const std::string& text, float x, float y, float width, const float* color, DrawList& out) {
     const auto* loaded = load_font(r, font);
     if (!loaded) return;
     TextMetrics m;
     m.font = &loaded->font;
     m.height = text_height(r.viewport()[0]);
-    draw_glyphs(*loaded, m, x, y, widen(text), whole, color, alpha, out);
+    std::vector<ParagraphLine> lines;
+    const auto wide = widen(text);
+    paragraph(loaded->font, m.height, y, width, wide, lines);
+    for (const auto& line : lines) draw_glyphs(*loaded, m, x, line.y, std::u16string_view(wide).substr(line.first, line.count), false, color, 1.f, out);
 }
 
 // 0x00ca9ae0

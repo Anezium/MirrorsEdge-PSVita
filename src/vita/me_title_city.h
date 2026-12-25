@@ -6,6 +6,7 @@
 #include <string>
 
 #include "core/me_post.h"
+#include "vita/me_scene_material.h"
 #include "vita/render.h"
 #include "vita/scene_file.h"
 
@@ -29,6 +30,7 @@ private:
     SceneData scene_;
     MePost post_;
     std::unique_ptr<SceneBindingPlan> movers_;
+    std::unique_ptr<MeMaterialStates> looks_;  // the building of the chosen chapter is red
     Camera camera_;
     float low_[3] = {}, high_[3] = {};
     bool seen_ = false;

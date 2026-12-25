@@ -13,12 +13,15 @@
 #include "vita/contact_shadow.h"
 #ifdef ME_VITA
 #include "vita/added_light.h"
+#include "vita/fall_picture.h"
+#include "vita/flare_picture.h"
 #include "vita/hit_picture.h"
 #endif
 
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include "core/particle_visual.h"
@@ -33,12 +36,19 @@
 #include "vita/alice_file.h"
 #include "vita/me_aircraft.h"
 #include "vita/me_crowd_draw.h"
+#include "vita/me_mark_draw.h"
 #ifdef ME_VITA
+#include "vita/lamp_light.h"
 #include "vita/me_scene_material.h"
+#ifdef ME_VITA
+#include "vita/me_screen_films.h"
+#include "vita/me_loading_film.h"
+#endif
 #include "vita/level_resident.h"
 #endif
 #include "automation/device_record.h"
 #include "vita/camera.h"
+#include "vita/gpu_scenes_gxm.h"
 #include "vita/gpu_timing.h"
 #include "vita/present_timing.h"
 #include "vita/presentation_options.h"
@@ -62,6 +72,8 @@ inline bool particles_blink = false;
 
 // scene_half.flag: the pixels of the scene under a light map are computed in half (create_half_scene).
 inline bool scene_half = false;
+// The films of televisions and computers. Off: each shows the picture of its material (screens_off.flag).
+inline bool screen_films = true;
 
 // The displayed loading buffer outlives GXM during a level change. The
 // next renderer adopts it as its front buffer without a second allocation.
@@ -70,15 +82,31 @@ class LoadingFrame {
     SceUID uid_ = -1;
     void* base_ = nullptr;
     size_t size_ = 0;
+#ifdef ME_VITA
+    std::unique_ptr<MeLoadingFilm> playing_;  // draws into this picture, also after a renderer has adopted it
+#endif
 public:
     uint64_t start_us = 0;
+#ifdef ME_VITA
+    std::function<std::string()> film;  // the file of the film for the load that begins, empty: the page stays
+    std::function<ScreenInk()> words;   // of the game's script, over the film and over the page. Empty: our own word on the page
+#endif
     LoadingFrame() = default;
     LoadingFrame(const LoadingFrame&) = delete;
     LoadingFrame& operator=(const LoadingFrame&) = delete;
-    ~LoadingFrame() { if (uid_ >= 0) sceKernelFreeMemBlock(uid_); }
+    ~LoadingFrame() { reset(); }
     bool ready() const { return uid_ >= 0; }
+    // The picture stays, its film ends: the program is over.
+    void still() {
+#ifdef ME_VITA
+        playing_.reset();
+#endif
+    }
     // A failed load leaves the frame without a renderer to adopt it.
     void reset() {
+#ifdef ME_VITA
+        playing_.reset();
+#endif
         if (uid_ >= 0) sceKernelFreeMemBlock(uid_);
         uid_ = -1;
     }
@@ -86,7 +114,7 @@ public:
 
 struct RenderStats {
     uint64_t textures_us = 0;
-    int scene_draws = 0, scene_triangles = 0;
+    int scene_draws = 0, scene_triangles = 0, lamp_draws = 0;
     int draws = 0;
     int triangles = 0;
     int textures = 0;
@@ -157,6 +185,10 @@ public:
     void set_zone_loading(const char* word) { zone_loading_ = word; }  // null: no picture
 #endif
     const GpuTiming& gpu_timing() const { return gpu_timing_; }
+    // gpu_measure.flag, before init: every scene of a frame is timed, nobody waits for the screen, and GpuTiming stays off.
+    void measure_scenes(GpuFrames* frames, bool empty) { gpu_frames_ = frames; empty_.wanted = frames && empty; }
+    void set_measured_frame(uint32_t frame) { measured_frame_ = frame; }
+    void collect_scenes() { gpu_scenes_.collect(); }
     double display_wait_ms() const { return display_wait_ms_; }
     double finish_wait_ms() const { return finish_wait_ms_; }
     struct DrawPhaseUs { uint64_t select = 0, lod = 0, sort = 0, submit = 0, end = 0; };
@@ -186,6 +218,17 @@ public:
     void set_material_look(size_t material, size_t look) {
         tables_.show(material, look);
     }
+#ifdef ME_VITA
+    void set_film_states(const MeMaterialParams& params, bool runs) { films_.state(params, runs); }
+#endif
+    void set_material_colour(size_t material, const float* rgb) { tables_.set_colour(material, rgb); }
+    // The draws of a material that its surface does not wear now are off.
+    void turn_material(size_t material, bool on) { tables_.turn(material, on); }
+    // The lamps of a scene that give light in this picture. `surface`: the lighting channels of a wall. Only with scene_lamps.
+    void set_scene_lamps(const std::vector<me::PlacedLight>& lamps, uint32_t surface) {
+        scene_lamps_ = lamps;
+        lamp_surface_ = surface;
+    }
     void set_me_post(const MePost& post) {
         me_post_enabled_ = true;
         grade_mode_ = "post";
@@ -207,6 +250,8 @@ public:
     void set_speed_blur(float amount) { speed_.amount = amount; }
     // True when the console draws them (render_hit.cpp).
     bool set_hit_picture(const MeHitPicture& hit);
+    void set_over_picture(const MeOverPicture& over) { over_.now = over; }
+    void set_flares(const std::vector<MeFlare>& flares);  // the flares of the lens of this frame, nothing without their key
 #endif
     void set_lightmap_format(const std::string& format) { lightmap_format_ = format; }
     void set_post_impl(const std::string& impl, const std::string& scene_path) {
@@ -299,13 +344,18 @@ public:
     void set_npc_visible(const std::vector<uint8_t>& visible);
     // Moves the world space vertices of a row at draw time. Null draws them where they are.
     void set_npc_carry(size_t instance, const Mat4* carry);
-    // How strong the LOI light of the materials of a row is, 0 to 1. At 0 nothing more is drawn.
+    // How strong Runner Vision is on a row, 0 to 1: the light of a weapon and the colour of a body.
     void set_npc_red(size_t instance, float amount);
     // The people in the street, crowd_render.cpp. Nothing is taken before upload_crowd().
     // When it fails they are not drawn, and the game goes on.
     bool upload_crowd(const MeCrowdDraw& street, const std::string& texture_dir, LogFn log);
     AliceDrawVertex* crowd_vertices(unsigned bank) const { return crowd_vertices_[bank & 1]; }
     void set_crowd(unsigned bank, const std::vector<MeCrowdDraw::Group>& groups);
+    // The marks of shots, mark_render.cpp: MeMarkDraw writes the vertices. Nothing is taken before upload_marks().
+    bool upload_marks(const std::string& texture_dir, const MeMarkDraw& marks, LogFn log);
+    SceneVertex* mark_vertices(unsigned bank) const { return mark_vertices_[bank & 1]; }
+    // After write(), on the thread that draws.
+    void set_marks(unsigned bank, const MeMarkDraw& marks);
     void set_character_visible(bool visible) { character_visible_ = visible; }
     // The baked-irradiance probe grid the character lights sample, or null when
     // the deploy has no irradiance.probes file.
@@ -393,6 +443,11 @@ private:
     int draw_percent_=100;
     std::vector<SceneBounds> scene_bounds_;
     GpuTiming gpu_timing_;
+    GpuScenes gpu_scenes_;
+    GpuFrames* gpu_frames_ = nullptr;
+    uint32_t measured_frame_ = 0;
+    bool create_empty_scene(LogFn log);
+    void end_scene(GpuScene::Id id, bool last = false, const SceGxmNotification* vertex = nullptr, const SceGxmNotification* fragment = nullptr);
     std::string scene_audit_ = "normal";
     bool scene_cull_ = true, scene_cull_flip_ = false;
     bool runner_vision_ = false;
@@ -546,7 +601,7 @@ private:
     // Character draws: one vertex uniform block (WVP plus the instance's probe
     // light) and one fragment block (tint, transfer flag, alpha cutoff).
     void set_character_uniforms(const float m[16], const CharacterLight& light);
-    void set_character_fragment(float tint, bool srgb, bool masked);
+    void set_character_fragment(float tint, bool srgb, bool masked, uint32_t flags = 0, float red = 0.f);
     // Centre and extent of a skinned stream without touching every vertex.
     bool character_bounds(const AliceDrawVertex* vertices, size_t count, float center[3],
                           float extent[3]) const;
@@ -623,6 +678,26 @@ private:
     // scene_half: family 1 in half, without and with the curve of an sRGB image. Same picture, cheaper pixels.
     HsrFragment half_[2];
     bool half_ready_ = false;
+    // The scene under one lamp more than its baked light: on a light map, on an sRGB image with a light map, on vertex light.
+    struct LampPrograms {
+        struct Vertex {
+            Program program;
+            SceGxmVertexProgram* vs = nullptr;
+            const SceGxmProgramParameter *wvp = nullptr, *place = nullptr, *emission = nullptr;
+        } vertex[2];  // 1: vertex light
+        struct Fragment {
+            Program program;
+            SceGxmFragmentProgram* fs = nullptr;
+            const SceGxmProgramParameter *tint = nullptr, *direction = nullptr, *colour = nullptr, *cone = nullptr;
+        } fragment[3];
+        bool ready = false;
+    } lamp_;
+    std::vector<me::PlacedLight> scene_lamps_;
+    uint32_t lamp_surface_ = 0;
+    void create_lamp_programs(LogFn log);
+    int lamp_for(size_t draw, uint32_t channels);
+    void set_lamp(const me::PlacedLight& lamp, bool vertex_light, bool srgb, const float wvp[16], float emission,
+                  const float tint[4]);
     const HsrFragment* lit_ = &hsr_[1];  // what family 1 uses for this draw
     void create_half_scene(const SceGxmBlendInfo* const* blends, LogFn log);
     void choose_lit(bool srgb, bool audit) { lit_ = half_ready_ && !audit ? &half_[srgb] : &hsr_[1]; }
@@ -726,11 +801,81 @@ private:
     void draw_cheap_step(CheapLight::Which which, const SunHazeMesh* mesh = nullptr);
     // The added light of the frame: the small picture when it is the glare alone, the cheap way.
     bool light_is_small() const { return cheap_.ready && !light_.haze.seen; }
-    const SceGxmTexture* light_texture() const { return light_is_small() ? &cheap_.picture : &light_.picture[0]; }
+    const SceGxmTexture* light_below() const { return light_is_small() ? &cheap_.picture : &light_.picture[0]; }
+    const SceGxmTexture* light_unflashed() const { return fog_.terms.seen() ? &fog_.picture : light_below(); }
+    const SceGxmTexture* light_texture() const { return charged_.terms.seen() ? &charged_.picture : light_unflashed(); }
+    // The fog of a level over that light (render_cheap.cpp). Empty without height_fog.flag or without the cheap way.
+    struct FogPass {
+        enum Which { kOne, kTwo, kFour, kPrograms };
+        enum Constant { kSlope, kDepthTerms, kEnds, kLight, kCode, kConstants };
+        struct Step {
+            Program fragment;
+            SceGxmFragmentProgram* fs = nullptr;
+            const SceGxmProgramParameter* constant[kConstants]{};
+            unsigned depth = 0, light = 0;
+        } programs[kPrograms];
+        struct Last {
+            Program fragment;
+            SceGxmFragmentProgram* fs = nullptr;
+            unsigned unit[3]{};
+        } last;  // CheapLight::kGrade under the fog
+        MemBlock memory;
+        SceGxmColorSurface surface{};
+        SceGxmTexture picture{};
+        HeightFogTerms terms;  // of the frame; before prepare_light, of the one before
+        bool ready = false;
+    } fog_;
+    bool create_fog(LogFn log);
+    // One more picture as large as the light, and a scene over the whole of it.
+    bool make_late_light(MemBlock& memory, SceGxmTexture& picture, SceGxmColorSurface& surface, const char* name, LogFn log);
+    void* begin_late_light(const SceGxmColorSurface& surface, SceGxmFragmentProgram* fs);
+    void end_late_light(GpuScene::Id id);
+    // The flash of a full slow time, over all of that light. Empty without screen_effects.flag or without the cheap way.
+    struct ChargedPass {
+        Program fragment;
+        SceGxmFragmentProgram* fs = nullptr;
+        const SceGxmProgramParameter* constant[3]{};  // uRing, uDim, uCode
+        unsigned scene = 0, light = 0;
+        MemBlock memory;
+        SceGxmColorSurface surface{};
+        SceGxmTexture picture{};
+        ChargedTerms terms;  // of the frame; before prepare_light, of the one before
+        bool ready = false;
+    } charged_;
+    bool create_charged(LogFn log);
+    void release_charged();
+    void draw_charged();
+    void release_fog();
+    void draw_fog();
+    // A long fall and the scope of a rifle, over the finished picture: render_over.cpp. Empty without screen_effects.flag.
+    struct OverPass {
+        struct Step {
+            Program fragment;
+            SceGxmFragmentProgram* fs = nullptr;
+            const SceGxmProgramParameter* much = nullptr;
+            int unit[3] = {-1, -1, -1};  // tex, table, light
+        } fall, lit_fall, scope;
+        Program vertex;
+        SceGxmVertexProgram* vs = nullptr;
+        MemBlock mesh, memory;
+        FallGrid::Vertex* vertices[2]{};
+        uint16_t* indices = nullptr;
+        SceGxmTexture glass{};
+        TaserPicture clouds;
+        MeOverPicture now;
+        int frame = 0;
+        unsigned grids = 0, grid_us = 0, grid_most = 0;  // of the fall that shows
+        bool falls = false, scopes = false;
+    } over_;
+    bool create_over(LogFn log);
+    void release_over();
+    bool load_over(const char* name, SceGxmProgram const* vertex, bool darkens, OverPass::Step& step, LogFn log);
+    void draw_over();
     // The cheap way of a hit and of a fast run: render_cheap_grade.cpp.
     struct CheapGrade {
         static constexpr int kWidth = GlowTerms::width, kHeight = GlowTerms::height;
-        enum Which { kGather, kBlur, kJoin, kHit, kHitBare, kField, kTaser, kSpeed, kSpeed3, kLightSpeed, kLightSpeed3, kSpeed1, kLightSpeed1, kPrograms };
+        enum Which { kGather, kBlur, kJoin, kHit, kHitBare, kField, kTaser, kSpeed, kSpeed3, kLightSpeed, kLightSpeed3, kSpeed1, kLightSpeed1,
+                     kFogSpeed, kFogSpeed3, kFogSpeed1, kPrograms };
         struct Step {
             Program fragment;
             SceGxmFragmentProgram* fs = nullptr;
@@ -808,6 +953,35 @@ private:
     void draw_hit_step(HitPass::Which which);
     void draw_hit_grade(bool fades);
     void set_taser_vertices();
+    // The flares of the lens (render_flare.cpp). Empty when their key is off.
+    struct Flares {
+        struct Slot {
+            std::vector<const void*> owners;  // whose box each number counts
+            unsigned serial = 0;              // the frame that wrote it, plus 1; 0 once read
+        } slots[2];
+        FlareFile file;
+        FlarePicture picture;
+        std::vector<MeFlare> now;
+        std::vector<std::pair<const void*, float>> seen;
+        std::vector<SceGxmTexture> textures;
+        MemBlock pictures, ring;
+        Program vertex, fragment[2];
+        SceGxmVertexProgram* vs = nullptr;
+        SceGxmFragmentProgram* fs[2]{};
+        const SceGxmProgramParameter* wvp = nullptr;
+        unsigned unit[2][2]{};
+        Slot* used = nullptr;
+    } flares_;
+    bool create_flares(LogFn log);
+    void release_flares();
+    void prepare_flares(const Camera& camera, double seconds);
+    void draw_flares(const float wvp[16]);
+    struct EmptyScene {  // 16 by 16 without a triangle: what the timing itself costs
+        bool wanted = false;
+        SceGxmRenderTarget* target = nullptr;
+        SceGxmColorSurface surface{};
+        MemBlock memory;
+    } empty_;
     struct HazeShader {
         Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;
@@ -825,13 +999,13 @@ private:
     } me_ui_;
     // Additive light, added to the decoded frame: beams (core/me_beam.h) and baked surfaces.
     struct LightShaders {
-        enum Constant { kMatrix, kCamera, kLight, kFade, kScroll, kGain, kConstants };
+        enum Constant { kMatrix, kCamera, kLight, kFade, kScroll, kGain, kFirst, kSecond, kConstants };
         Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;
         SceGxmFragmentProgram* fs = nullptr;
         const SceGxmProgramParameter* in[2][kConstants]{};  // vertex program, pixel program: null where it has no use for one
         unsigned sampler = 0;
-    } added_[3];  // cone; shaft or card; baked, after the vertex program of textured draws
+    } added_[4];  // cone; shaft or card; baked, then sliding waves, after the vertex program of textured draws
     bool create_light_shaders(LogFn log);
     void draw_loi_glow(const NpcMesh& mesh, float amount, const float* wvp);
     bool bind_added_light(const SceneMaterial& material, int slot, const float* wvp, const float* delta,
@@ -953,6 +1127,10 @@ private:
     MemBlock airliner_alpha_;
     int airliner_slot_ = -1;
     void bind_airliner_trail(size_t material);
+    MeScreenFilms films_;
+    int film_first_ = 0x7fffffff;  // the films are the last of textures_
+    bool show_film(int film, const void* picture, unsigned width, unsigned height);
+    void bind_screen_films();
     MemBlock shared_texture_mem_;
     SceneTextureStream* texture_stream_ = nullptr;
     uint64_t shared_identity_ = 0;
@@ -1016,6 +1194,22 @@ private:
     void draw_crowd(const float wvp[16], int pass);
     bool fill_crowd(const MeCrowdDraw& street, const std::string& texture_dir, LogFn log);
     void reset_crowd();
+    MemBlock mark_mem_, mark_tex_mem_;
+    SceneVertex* mark_vertices_[2]{};
+    uint16_t* mark_indices_ = nullptr;
+    Texture mark_texture_;
+    size_t mark_corners_ = 0;
+    unsigned mark_bank_ = 0;
+    bool mark_brightens_ = false;
+    // Those that add light: their own sheet, and one draw each because their light goes with the eye.
+    MemBlock shine_mem_;
+    Texture shine_texture_;
+    std::vector<MarkShine> shines_;
+    float shine_gain_ = 0;
+    void draw_marks(const float wvp[16], float znear);
+    bool upload_shines(const std::string& texture_dir, float gain, LogFn log);
+    void draw_shines(const float wvp[16], const Camera& camera);
+    void reset_marks();
     MemBlock npc_mem_;
     MemBlock npc_tex_mem_;
     std::vector<Texture> npc_textures_;
@@ -1062,6 +1256,12 @@ private:
     int draw_calls_ = 0;
     bool gxm_initialized_ = false;
     bool shutdown_done_ = false;
+#ifdef ME_VITA
+    std::unique_ptr<MeLoadingFilm> loading_film_;  // goes on until the first picture of this renderer
+    void end_loading_film();
+#else
+    void end_loading_film() {}
+#endif
 
 };
 

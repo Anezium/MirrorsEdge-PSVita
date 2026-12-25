@@ -145,7 +145,7 @@ run 1150 -34923 -3300 96 4
 run 1500 -34766 -3300 92 5
 run 1810 -34742 -3300 110 4
 run 2155 -34822 -3300 34 3
-jump 2650 -34975 -3300 116 4
+jump 2650 -34840 -3300 116 4
 run 2840 -35136 -3300 90 4
 run 3041 -35419 -3300 96 4
 run 3220 -35842 -3300 86 5
@@ -156,7 +156,7 @@ run 2800 -37250 -4067 83 4
 run 2290 -37548 -4067 75 4
 check Container_cp2 3 resumed
 run 2120 -37584 -4067 40 4
-jump 1570 -37596 -4067 108 4
+jump 1590 -37690 -4067 108 4
 run 1280 -37501 -4067 84 4
 run 975 -37344 -4067 75 4
 run 788 -37130 -4067 60 4
@@ -171,11 +171,11 @@ run 1500 -34766 -4835 92 5
 run 1810 -34742 -4835 110 4
 run 1940 -34700 -4835 57 4
 run 2170 -34750 -4835 34 4
-jump 2650 -34975 -4835 116 4
+jump 2650 -34840 -4835 116 4
 run 2840 -35136 -4835 90 4
 run 3041 -35419 -4835 96 4
 run 3220 -35842 -4835 86 5
-jump 3340 -36386 -4910 120 4
+jump 3270 -36386 -4910 120 4
 wait 0.47
 jump 3110 -37052 -5312 135 4
 descend -6090 5
@@ -463,7 +463,7 @@ run 2330 -9210 -7271 60 6
 run 2570 -9210 -7271 25 6
 wait 0.4
 run 2650 -9040 -7271 40 6
-jump 2760 -8640 -7304 60 5
+jump 2790 -8470 -7304 110 5
 run 2800 -8450 -7304 60 3
 wait 3
 face 3300 -8210 3
@@ -471,16 +471,9 @@ run 3300 -8210 -7225 280 5
 jump 3300 -8210 -7225 50 4
 run 3380 -8100 -7225 40 5
 run 3410 -7600 -7225 40 6
-run 3385 -7440 -7225 30 6
-climb 3225 -7020 -7150 60 5
-event hang 3
-wait 0.5
-climb 3160 -6940 -7225 45 6
-wait 0.4
-run 3095 -6985 -7225 25 4
-wait 0.4
-face 3245 -6960 2
-climb 3225 -6985 -7100 60 4
+run 3386 -7480 -7225 30 6
+# Straight to the pipe of the way out. Aimed at the ledge below, she caught the pipe or the ledge by half a unit.
+climb 3240 -7000 -6970 80 5
 ascend -6175 15
 wait 0.4
 face 3330 -7240 3
@@ -513,6 +506,15 @@ event ground 4
 run 2980 -6830 -3980 50 6
 run 2760 -6650 -3980 50 6
 check Exit_checkpoint2 3
+# The valve beside the platform turns off the water in the shaft. Until then the water is a wall: the PC gives it a
+# collision, and the jump below goes straight through its place.
+run 2632 -6496 -3980 20 5
+wait 0.4
+face 2584 -6448 3
+use 0.3
+event interact 2
+event ground 12
+wait 2.5
 run 2680 -6600 -3980 30 5
 wait 0.4
 face 2024 -6540 3
@@ -767,9 +769,10 @@ jump 17396 1375 3150 50 5
 climb 17396 900 3150 80 8
 climb 17396 480 3312 60 8
 event ground 3
-run 17380 330 3319 40 5
-run 17370 130 3319 30 5
-jump 17364 -204 3451 38 3
+# The pipe hangs on the wall to the west. She takes it only while she looks a little west, so come from the east side.
+run 17395 330 3319 40 5
+run 17395 130 3319 30 5
+jump 17340 -204 3451 80 3
 ascend 4030 12
 wait .4
 face 17364 -564 3

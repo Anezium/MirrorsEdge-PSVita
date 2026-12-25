@@ -17,6 +17,10 @@ to them. The list should only shrink. When the check prints `better`, write the
 list again with `--freeze` in the same commit as the fix, so that the case
 cannot come back.
 
+`known-sp02.tsv` is the same for the package of chapter 2: 276 entries in 11 scenes, the first cook of 2026-12-25. Reasons that
+chapter 1 does not have: the water of the storm drain and its foam stand still (`MaterialExpressionPanner`), fog, light
+shafts and splashes (`runtime-view`), and lights that are drawn as a flat colour (`no-light emission=0 solid`).
+
 Some reasons name a surface that is cooked, with a known loss:
 
 | Reason | Meaning |

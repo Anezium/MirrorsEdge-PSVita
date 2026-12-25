@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "core/me_beam.h"
+#include "core/me_waves.h"
 #include "core/mesh.h"
 #include "core/texture.h"
 #include "vita/decal.h"
@@ -179,7 +180,15 @@ inline Frame shade(const vita::SceneData& scene, const TextureSource& texture, c
                         } else {
                             float base[4] = {1, 1, 1, 1}, light[3] = {1, 1, 1};
                             const bool textured = m.texture_index >= 0;
-                            if (textured) texture(m.texture_index).sample(mix(&vita::SceneVertex::u), mix(&vita::SceneVertex::v), base);
+                            const float u = mix(&vita::SceneVertex::u), v = mix(&vita::SceneVertex::v);
+                            const auto sheet = m.has_added_light() ? waves::read(m.name) : std::nullopt;
+                            if (textured && sheet) {
+                                for (const auto& s : {sheet->first, sheet->second}) {
+                                    float one[4];
+                                    texture(m.texture_index).sample(u * s[0], v * s[1], one);  // as they lie at time 0
+                                    for (int k = 0; k < 3; ++k) base[k] *= one[k];
+                                }
+                            } else if (textured) texture(m.texture_index).sample(u, v, base);
                             if ((m.flags & vita::kMaterialMasked) && base[3] < .5f) continue;
                             if (m.flags & vita::kMaterialVertexLight) {
                                 for (int k = 0; k < 3; ++k) {

@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace amr {
@@ -18,12 +19,15 @@ struct UiVertex {
 };
 static_assert(sizeof(UiVertex) == 20, "the vertex format of the renderer");
 
+void stored_color(const float* linear, uint8_t* out);  // four of them, as in UiVertex
+
 struct UiBatch {
-    const Object* texture = nullptr;  // null: plain colour
+    const Object* texture = nullptr;  // null: plain colour, or the picture of the name in `page`
     int32_t column = -1;              // in DrawList.columns: drawn with the program of the columns
     uint8_t blend = 0;
     bool opacity = false;             // as in Quad
     uint32_t first = 0, quads = 0;    // four vertices each
+    const std::string* page = nullptr;
 };
 
 struct UiBatches {

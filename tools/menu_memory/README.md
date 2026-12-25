@@ -18,6 +18,14 @@ Before 25 December 2026 the gate played twice, without and with the menus, and s
 stop. At a stop where rooms were loading the two were not at the same point, and the menus seemed to take 2.5 to 6.9 MB.
 Now nothing is subtracted between two plays of the package.
 
+## A chapter that no console has played
+`tools/deploy/recipes/chapter-memory.sh` uses the same formula. The reference has no part of such a chapter, so each part gets the
+most that a part of Flight holds on the console beyond 0.844 x its host bytes.
+
+A pause changes the fights that follow it. In chapter 2 the player then died at a place that the route passes without one, and
+the play ended at frame 4,805. So one play without a pause gives the heap of every tick, and three more give the pages, each
+with a pause every 1000 frames of its third. These three may stop early. A part where no pause opened gets the dearest page.
+
 ## Proof
 MEASURED, whole Flight, bytes per part:
 

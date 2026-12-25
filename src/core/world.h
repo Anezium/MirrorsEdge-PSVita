@@ -25,6 +25,7 @@ class CheckpointRuntime;
 struct CheckpointSnapshot;
 class LocalPlayer;
 class ParticleLife;
+class DecalMarks;
 class TemplateCopies;
 struct ParticleLifeConfig;
 class AnimTreeRuntime;
@@ -208,6 +209,8 @@ public:
     // The authoritative particle lifecycle (particle_life 1). Null when off.
     ParticleLife* particle_life() const { return particle_life_.get(); }
     void enable_particle_life(const ParticleLifeConfig& config);
+    // The marks of bullets on the walls, me_decal_marks.h. Null in another game.
+    DecalMarks* decal_marks() const { return decal_marks_.get(); }
     // Calls `function` on `target` with `arg` in its first object parameter;
     // script errors are counted like event errors. False when not found.
     bool call_with_object(Object* target, Name function, Object* arg, const char* label);
@@ -396,6 +399,7 @@ private:
     friend void register_kismet_natives(Vm&, World&, bool);
     std::unique_ptr<Kismet> kismet_;
     std::unique_ptr<ParticleLife> particle_life_;
+    std::unique_ptr<DecalMarks> decal_marks_;
     std::unique_ptr<TemplateCopies> template_copies_;
     mutable AimPoses aim_poses_;
     mutable bool aim_poses_known_ = false;
@@ -449,6 +453,7 @@ private:
     Class* heli_sniper_class_ = nullptr;
     Class* dynamic_anchor_class_ = nullptr;
     Class* crowd_agent_class_ = nullptr;
+    Class* decal_manager_class_ = nullptr;
     Class* td_ai_manager_class_ = nullptr;
     Class* td_hud_class_ = nullptr;
     Class* td_weapon_class_ = nullptr;

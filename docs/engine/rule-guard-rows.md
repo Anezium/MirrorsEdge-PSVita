@@ -3,7 +3,7 @@ title: Give the rows of the renderer to the guards in the picture
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [a0933149, 607f5a54]
+commits: [a0933149, 607f5a54, 0f56faa31]
 files: [src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, src/vita/scene_app.cpp, tools/me_route_people.h, tools/route_people.py, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -28,6 +28,8 @@ another guard with the same mesh kept the light of the first.
   the picture, `share_guard_rows` chooses again and replaces only the rows that change hands.
 - `take_row` tells the renderer when another guard, weapon or prop is in a row. The light is then
   sampled again.
+- No distance hides a person. The first renderer left out everybody past 12,000 units, a number of our own. READ: the
+  defaults of the pawns in the PC scripts set no cull distance.
 
 ## Why it is safe
 Eight guards or fewer take their rows as before. `kNpcSkinBudget` is still 3 bodies per capture.
@@ -40,8 +42,8 @@ A new guard in view can take the skin of another for one capture, because the bu
 
 ## Proof
 `ME_ROUTE_PEOPLE=FILE me_auto_player ...` writes each guard of each tick, and `tools/route_people.py` lists those
-in view who are not drawn: not hidden, middle of the body in the picture, no wall before him, 12000 units
-at most. MEASURED on 90bd84ac, with a complete set of characters:
+in view who are not drawn: not hidden, middle of the body in the picture, no wall before him. MEASURED on 90bd84ac
+up to 12,000 units, with a complete set of characters:
 
 | Route | Seed | Guards lost in view, before | After |
 |---|---|---|---|
@@ -58,6 +60,9 @@ At most six guards touch the picture at a time, so eight rows are enough on this
   Without `share_guard_rows` 6 of 8 and 2 of 4 are drawn. Without the factor 1.2 a row changes hands 20 times.
 - `me_flight_a_guard_has_his_own_light` passes rows between guards with the same mesh. With the old test of the
   row, 14 bodies were drawn with the light of another guard.
+- `me_story_a_far_sniper_is_drawn`: the sniper at the start of chapter 6, 150 m and more away, is drawn in 260 ticks of 260.
+  With the limit he was not drawn in 1,076 ticks of 1,200. On the whole Flight the limit left out one body in 28 ticks of
+  8,699, so its removal costs next to nothing there.
 - `me_rows_go_to_the_guards_in_the_picture` checks the order of `choose_rows`.
 
 Cost, MEASURED on the host in the Office fight, seeds 2 and 3: with nine guards 2,900 instructions per capture,
@@ -66,4 +71,4 @@ the counter included. The full choice took 20,500 to 24,400, in 3 captures of ab
 
 ## Limits and reuse
 With more than eight guards in the picture at once, one has no row and the full choice runs on each capture.
-No route has shown that. A stage without the bodies of `me_cook_characters --bots` reports the crew of the helicopter as lost. Cook them first.
+No route has shown that. Standing 40 s at 145 checkpoints of chapters 2 to 9 gave six guards in the picture at most. A stage without the bodies of `me_cook_characters --bots` reports the crew of the helicopter as lost. Cook them first.

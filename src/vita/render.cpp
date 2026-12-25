@@ -6,6 +6,7 @@
 #include "vita/scene_batch.h"
 #include "vita/decal.h"
 #include "core/me_beam.h"
+#include "core/me_waves.h"
 #ifdef ME_VITA
 #include "vita/me_film_gxm.h"
 #include "vita/me_hud_gxm.h"
@@ -346,6 +347,9 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame) {
             }
             display_mem_[i] = {frame->uid_, frame->base_, frame->size_, true};
             frame->uid_ = -1;
+#ifdef ME_VITA
+            loading_film_ = std::move(frame->playing_);
+#endif
         } else if (!alloc_block(&display_mem_[i], size_t(width) * height * 4,
                          SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                          SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
@@ -578,7 +582,15 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame) {
     std::snprintf(line, sizeof line, "render: present_sync %s present_log %s (final-scene fragment sync retained)",
                   present_options_.sync_name(), present_options_.log_name());
     if (log) log(line);
-    const bool timing_ready = gpu_timing_.init();
+    if (gpu_frames_) {
+        const bool ready = gpu_scenes_.init(gpu_frames_) && (!empty_.wanted || create_empty_scene(log));
+        std::string names;
+        for (int i = 0; i < GpuScene::Count; ++i) names += (i ? "," : "") + std::string(GpuScene::name(i));
+        std::snprintf(line, sizeof line, "render: gpu_measure %s, scene target %dx%d, screen %dx%d, vsync %d", ready ? "on" : "REFUSED",
+                      scene_target_ ? scene_width_ : width_, scene_target_ ? scene_height_ : height_, width_, height_, int(vsync_));
+        if (log) log(line), log(("ME gpu_measure=1 scenes=" + names).c_str());
+    }
+    const bool timing_ready = !gpu_frames_ && gpu_timing_.init();
     if (log) log(timing_ready ?
         "render: GPU notification observer enabled; submit-start to vertex/fragment completion (CPU observed, scheduling upper bound; not GPU execution duration)" :
         "render: GPU notification observer unavailable");
@@ -793,8 +805,15 @@ bool Renderer::create_pipelines(LogFn log) {
 #ifdef ME_VITA
         if (independent && table && (!create_fade_shader(log) || !create_death_shader(log))) return false;
         if (independent && table && speed_blur && scene_target_) create_speed_blur(log);
-        if (independent && table && (sun_haze || bloom) && create_light_pass(log) && effects_cheap) create_cheap_light(log);
+        if (independent && table && (sun_haze || bloom || height_fog || screen_effects) && create_light_pass(log) && effects_cheap &&
+            create_cheap_light(log)) {
+            if (height_fog) create_fog(log);
+            if (screen_effects) create_charged(log);
+        }
+        if (height_fog && !fog_.ready && log) log("render: no fog, it needs effects_cheap.flag and the cheap way of the added light");
         if (independent && table && (hit_pictures || near_focus)) create_hit_pass(log);
+        if (independent && table && screen_effects && scene_target_) create_over(log);
+        if (lens_flares) create_flares(log);
         if (effects_cheap && (hit_.target || speed_.fs)) create_cheap_grade(log);
 #endif
     }
@@ -1044,6 +1063,7 @@ bool Renderer::create_pipelines(LogFn log) {
         }
         const SceGxmBlendInfo* blends[4] = {nullptr, &blend, &additive, &modulate};
         if (scene_half && std::string(suffix) == "_post") create_half_scene(blends, log);
+        if (scene_lamps && std::string(suffix) == "_post") create_lamp_programs(log);
     }
 
     SceGxmBlendInfo brightens = modulate;
@@ -1656,6 +1676,38 @@ void Renderer::bind_airliner_trail(size_t material) {
     tables_.add_flags(material, kMaterialConstantOpacity);
     if (log_) log_("render: airliner opacity unavailable, skipping trail");
 }
+
+bool Renderer::show_film(int film, const void* picture, unsigned width, unsigned height) {
+    auto& view = textures_[size_t(film_first_ + film)];
+    Texture next = view;
+    if (!describe_texture(&next, const_cast<void*>(picture), SCE_GXM_TEXTURE_FORMAT_UBC1, width, height, 1,
+                          width * height / 2, true, "screen film", log_)) return false;
+    view = next;
+    return true;
+}
+
+// The material before ":FILM=" shows the film. Until its first picture, and without the file, its own image stays.
+void Renderer::bind_screen_films() {
+    films_.begin();
+    film_first_ = int(textures_.size());
+    const auto& materials = tables_.materials();
+    for (size_t m = 0; screen_films && m < materials.size(); ++m) {
+        if (materials[m].name.find("FILM=") == std::string::npos) continue;
+        MeMaterialLook look;
+        std::string path;
+        size_t base = 0;
+        if (!look.parse(materials[m].name, &path, &base) || look.film.empty() || base >= m ||
+            materials[base].name != path || tables_.base(base) < 0) continue;
+        const int film = films_.use(look.film);
+        if (film_first_ + film == int(textures_.size())) textures_.push_back(Texture(textures_[size_t(tables_.base(base))]));
+        tables_.set_base(base, film_first_ + film);
+    }
+    for (int i = 0; i < films_.count(); ++i) {
+        unsigned width = 0, height = 0;
+        if (const void* picture = films_.picture(i, &width, &height)) show_film(i, picture, width, height);
+    }
+    films_.end(log_);
+}
 #endif
 
 bool Renderer::bind_scene_textures(const SceneData& scene, const std::vector<std::string>& names,
@@ -1692,6 +1744,7 @@ bool Renderer::bind_material_views() {
 #ifdef ME_VITA
     for (size_t m = 0; m < materials.size(); ++m)
         if (MeAirlinerTrail::matches(materials[m])) bind_airliner_trail(m);
+    bind_screen_films();
 #endif
     return true;
 }
@@ -1902,6 +1955,7 @@ void Renderer::mark_publication(int from, int to) {
 }
 
 bool Renderer::open_levels(const std::string& path, size_t video_limit, bool phy_lights) {
+    films_.folder = path.substr(0, path.find_last_of('/')) + "/screens";
     level_allocator_ = std::make_unique<LevelAllocator>();
     levels_ = std::make_unique<levels::Resident>(*level_allocator_);
     if (!levels_->open(path, video_limit, phy_lights, lod_options_, log_, error_)) return false;
@@ -2509,17 +2563,18 @@ bool Renderer::create_haze_shader(LogFn log) {
 }
 
 bool Renderer::create_light_shaders(LogFn log) {
-    static const char* const constants[] = {"wvp", "uCamera", "uLight", "uFade", "uScroll", "uGain"};
+    static const char* const constants[] = {"wvp", "uCamera", "uLight", "uFade", "uScroll", "uGain",
+                                             "uFirst", "uSecond"};
     const struct { const char *vertex, *fragment; unsigned needs; } programs[] = {
         {"tex_beam_v", beam_slow ? "tex_beam_slow_f" : "tex_beam_f", 0xf},
         {beam_slow ? "tex_beam_v" : "tex_beam_noise_v", beam_slow ? "tex_beam_noise_slow_f" : "tex_beam_noise_f",
          beam_slow ? 0x1fu : 0x3fu},
-        {nullptr, "tex_add_f", 0x4}};
+        {nullptr, "tex_add_f", 0x4}, {nullptr, "tex_waves_f", 0xc4}};
     const struct { const char* name; unsigned offset; SceGxmAttributeFormat format; uint8_t count; } inputs[] = {
         {"aPosition", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3}, {"aRoom", 12, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4},
         {"aFrame", 16, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 4}, {"aWalls", 20, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}};
     const auto param = [](const Program& p, const char* name) { return sceGxmProgramFindParameterByName(p.gxm, name); };
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         auto& kind = added_[i];
         if (kind.fs) continue;
         const auto& names = programs[i];
@@ -2569,7 +2624,8 @@ bool Renderer::bind_added_light(const SceneMaterial& material, int slot, const f
                                 const Camera& camera, double seconds) {
     const bool beam = material.is_beam();
     const auto light = me::beam::unpack(material.flags);
-    const auto& kind = added_[!beam ? 2 : light.kind == me::beam::Kind::Cone ? 0 : 1];
+    const auto sheet = beam || slot < 0 ? std::nullopt : me::waves::read(material.name);
+    const auto& kind = added_[sheet ? 3 : !beam ? 2 : light.kind == me::beam::Kind::Cone ? 0 : 1];
     if (!kind.fs) return false;
     float moved[16];
     if (delta) scene_matrix_multiply(wvp, delta, moved);
@@ -2587,6 +2643,10 @@ bool Renderer::bind_added_light(const SceneMaterial& material, int slot, const f
     float tint[4] = {0, 0, 0, light.strength};
     for (int k = 0; k < 3; ++k) tint[k] = material.loi_color[k] * exposure_;
     set(LightShaders::kLight, 4, tint);
+    if (sheet) {
+        set(LightShaders::kFirst, 4, me::waves::placed(sheet->first, seconds).data());
+        set(LightShaders::kSecond, 4, me::waves::placed(sheet->second, seconds).data());
+    }
     if (beam) {
         me::beam::V3 eye{camera.x, camera.y, camera.z};
         if (delta) eye = me::beam::eye_before(delta, eye);
@@ -3031,6 +3091,7 @@ void Renderer::wait_previous_frame() {
         double(display_done - start) / 1000.0 : 0;
     finish_wait_ms_ = double(finish_done - display_done) / 1000.0;
     gpu_timing_.collect();
+    gpu_scenes_.collect();
     if (particle_probe_pending_ && log_ && (frame_index_ <= 2 || frame_index_ % 30 == 0)) {
         char line[256];
         std::snprintf(line, sizeof line, "particle probe f%u pixels %.0f ring_bytes %u copy_us %u "
@@ -3081,6 +3142,86 @@ void Renderer::create_half_scene(const SceGxmBlendInfo* const* blends, LogFn log
     if (log) log(half_ready_ ? "render: scene pixels in half" : "render: scene pixels in half refused, the usual program stays");
 }
 
+void Renderer::create_lamp_programs(LogFn log) {
+    lamp_.ready = [&] {
+        for (int light = 0; light < 2; ++light) {
+            auto& v = lamp_.vertex[light];
+            if (!load_program(light ? "tex_vc_lamp_v" : "tex_lit_lamp_v", "app0:shaders", true, &v.program, log)) return false;
+            const auto find = [&](const char* name) { return sceGxmProgramFindParameterByName(v.program.gxm, name); };
+            const SceGxmProgramParameter* fields[3] = {find("aPosition"), find("aTexcoord"), find(light ? "aColor" : "aLightmap")};
+            v.wvp = find("wvp");
+            v.place = find("uLampPlace");
+            v.emission = find("uEmission");
+            if (!fields[0] || !fields[1] || !fields[2] || !v.wvp || !v.place || (light && !v.emission)) return false;
+            // The vertices of tex_lit_v and tex_vc_v.
+            const SceGxmAttributeFormat formats[3] = {SCE_GXM_ATTRIBUTE_FORMAT_F32, SCE_GXM_ATTRIBUTE_FORMAT_F16,
+                                                      light ? SCE_GXM_ATTRIBUTE_FORMAT_F16 : SCE_GXM_ATTRIBUTE_FORMAT_F32};
+            const unsigned offsets[3] = {0, 12, 16}, counts[3] = {3, 2, light ? 4u : 2u};
+            SceGxmVertexAttribute attributes[3]{};
+            for (int k = 0; k < 3; ++k) {
+                attributes[k].offset = uint16_t(offsets[k]);
+                attributes[k].format = uint8_t(formats[k]);
+                attributes[k].componentCount = uint8_t(counts[k]);
+                attributes[k].regIndex = uint16_t(sceGxmProgramParameterGetResourceIndex(fields[k]));
+            }
+            SceGxmVertexStream stream{};
+            stream.stride = kVertexStride;
+            stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+            if (sceGxmShaderPatcherCreateVertexProgram(patcher_, v.program.id, attributes, 3, &stream, 1, &v.vs) < 0) return false;
+        }
+        const char* names[3] = {"tex_lit_lamp_f", "tex_lit_lamp_srgb_f", "tex_vc_lamp_f"};
+        for (int k = 0; k < 3; ++k) {
+            auto& f = lamp_.fragment[k];
+            if (!load_program(names[k], "app0:shaders", false, &f.program, log)) return false;
+            const auto find = [&](const char* name) { return sceGxmProgramFindParameterByName(f.program.gxm, name); };
+            const auto *image = find("tex"), *light = find("texLm");
+            f.tint = find("uTint");
+            f.direction = find("uDirTint");
+            f.colour = find("uLampColour");
+            f.cone = find("uLampCone");
+            if (!f.tint || !f.colour || !f.cone || !image || sceGxmProgramIsDiscardUsed(f.program.gxm) ||
+                sceGxmProgramParameterGetResourceIndex(image) != texture_unit_ ||
+                (k < 2 && (!f.direction || !light || sceGxmProgramParameterGetResourceIndex(light) != lm_texture_unit_)))
+                return false;
+            if (sceGxmShaderPatcherCreateFragmentProgram(patcher_, f.program.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+                    SCE_GXM_MULTISAMPLE_NONE, nullptr, lamp_.vertex[k == 2].program.gxm, &f.fs) < 0) return false;
+        }
+        return true;
+    }();
+    if (!lamp_.ready) error_.clear();
+    if (log) log(lamp_.ready ? "render: scene lamps on walls" : "render: scene lamps on walls refused, the walls keep their baked light");
+}
+
+int Renderer::lamp_for(size_t draw, uint32_t channels) {
+#ifdef ME_VITA
+    if (levels_) {
+        const auto [stream, own] = levels_->source(draw);
+        return LampChoice(scene_lamps_, *stream, own, channels).lamp;
+    }
+#endif
+    return LampChoice(scene_lamps_, lod_stream_, draw, channels).lamp;
+}
+
+void Renderer::set_lamp(const me::PlacedLight& lamp, bool vertex_light, bool srgb, const float wvp[16], float emission,
+                        const float tint[4]) {
+    const LampTerms terms(lamp);
+    const auto& v = lamp_.vertex[vertex_light];
+    const auto& f = lamp_.fragment[vertex_light ? 2 : srgb];
+    void* buffer = nullptr;
+    if (sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer) >= 0 && buffer) {
+        sceGxmSetUniformDataF(buffer, v.wvp, 0, 16, wvp);
+        sceGxmSetUniformDataF(buffer, v.place, 0, 4, terms.place);
+        if (vertex_light) sceGxmSetUniformDataF(buffer, v.emission, 0, 1, &emission);
+    }
+    buffer = nullptr;
+    if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
+    const float direction[4] = {emission, 0, 0, 1};
+    sceGxmSetUniformDataF(buffer, f.tint, 0, 4, tint);
+    if (!vertex_light) sceGxmSetUniformDataF(buffer, f.direction, 0, 4, direction);
+    sceGxmSetUniformDataF(buffer, f.colour, 0, 4, terms.colour);
+    sceGxmSetUniformDataF(buffer, f.cone, 0, 4, terms.cone);
+}
+
 SceGxmFragmentProgram* Renderer::material_fragment_program(int family, bool masked, int blend) const {
     const bool hsr = hsr_opaque_ && !masked;
     SceGxmFragmentProgram* legacy[3][4] = {
@@ -3116,14 +3257,14 @@ void Renderer::set_character_uniforms(const float m[16], const CharacterLight& s
     sceGxmSetUniformDataF(buffer, char_dir_param_, 0, 4, direction);
 }
 
-void Renderer::set_character_fragment(float tint, bool srgb, bool masked) {
+void Renderer::set_character_fragment(float tint, bool srgb, bool masked, uint32_t flags, float red) {
+    const float c[4] = {tint * loi_tint_channel(flags, 0, red), tint * loi_tint_channel(flags, 1, red),
+                        tint * loi_tint_channel(flags, 2, red), 1.0f};
     if (!char_light_) {
-        const float c[4] = {tint, tint, tint, 1.0f};
         set_fragment_tint(c, masked); return;
     }
     void* buffer = nullptr;
     if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
-    const float c[4] = {tint, tint, tint, 1.0f};
     sceGxmSetUniformDataF(buffer, active_hsr_ ? hsr_[2].tint : char_tint_param_, 0, 4, c);
     const float transfer[4] = {0, 0, 0, srgb ? 1.0f : 0.0f};
     sceGxmSetUniformDataF(buffer, active_hsr_ ? hsr_[2].transfer : char_transfer_param_, 0, 4, transfer);
@@ -3830,12 +3971,36 @@ void Renderer::draw_upscale_quad() {
     ++draw_calls_;
 }
 
+#ifdef ME_VITA
+void Renderer::end_loading_film() {
+    if (!loading_film_) return;
+    loading_film_->stop();
+    char line[240];
+    std::snprintf(line, sizeof line, "loading film: %d pictures%s%s", loading_film_->shown(),
+                  loading_film_->why().empty() ? "" : ", ", loading_film_->why().c_str());
+    if (log_) log_(line);
+    loading_film_.reset();
+}
+#endif
+
 void Renderer::show_loading(LoadingFrame& frame, const char* word) {
     if (frame.ready()) return;
     frame.start_us = sceKernelGetProcessTimeWide();
     const int previous = front_;
+#ifdef ME_VITA
+    // A film that this renderer has not covered yet goes on, there is nothing to draw.
+    const bool goes_on = loading_film_ && loading_film_->runs();
+    const std::string file = goes_on || !frame.film ? std::string() : frame.film();
+    ScreenInk ink;
+    if (!goes_on && frame.words) ink = frame.words();
+    if (!goes_on) {
+        present_loading_banner(file.empty() && !ink ? word : "");
+        if (front_ == previous) return;
+    }
+#else
     present_loading_banner(word);
     if (front_ == previous) return;
+#endif
     sceGxmFinish(context_);
     sceGxmDisplayQueueFinish();
     auto& block = display_mem_[front_];
@@ -3844,6 +4009,13 @@ void Renderer::show_loading(LoadingFrame& frame, const char* word) {
     frame.base_ = block.base;
     frame.size_ = block.size;
     block = MemBlock{};
+#ifdef ME_VITA
+    frame.playing_ = std::move(loading_film_);
+    ink.draw(static_cast<uint32_t*>(frame.base_), size_t(width_));  // until the first picture of the film, or for the whole load
+    if (file.empty()) return;
+    frame.playing_ = std::make_unique<MeLoadingFilm>();
+    if (!frame.playing_->start(file, static_cast<uint32_t*>(frame.base_), width_, height_, std::move(ink))) frame.playing_.reset();
+#endif
 }
 
 void Renderer::draw_loading_banner(const char* text) {
@@ -3923,6 +4095,7 @@ void Renderer::present_loading_banner(const char* text) {
         submit_failed(rc, "loading banner sceGxmEndScene");
         return;  // not queued: the same back buffer is reused next frame
     }
+    end_loading_film();
     DisplayData data{display_buffer_[back_], vsync_, 0, unsigned(back_), nullptr, false, 1u};
     rc = sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
     if (rc < 0) {
@@ -3977,6 +4150,7 @@ void Renderer::present_me_hud_frame() {
         log_gxm(rc, "me_hud sceGxmEndScene", log_);
         return;
     }
+    end_loading_film();
     DisplayData data{display_buffer_[back_], vsync_, 0, unsigned(back_), nullptr, false, vsync_interval_};
     rc = sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
     if (rc < 0) {
@@ -4045,11 +4219,17 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         PostLut::SceneSample before{finished_frames_ == frame_index_ ? scene_color_mem_.base : nullptr, scene_width_,
                                     scene_height_};
 #ifdef ME_VITA
+        if (post_lut_.faded.tints()) before.tint = post_lut_.faded.scene;
         if (light_.seen) {
             const bool small = light_is_small();
             before.light = small ? sceGxmTextureGetData(&cheap_.picture) : light_.memory.base;
             before.light_width = small ? GlowTerms::width : kLightWidth, before.light_height = small ? GlowTerms::height : kLightHeight;
             before.light_moved = cheap_.direct;
+            if (fog_.terms.seen() || charged_.terms.seen()) {
+                before.light = charged_.terms.seen() ? charged_.memory.base : fog_.memory.base;
+                before.light_width = kLightWidth, before.light_height = kLightHeight;
+                before.fogged = fog_.terms.seen();
+            }
         }
 #endif
         const bool new_colours = post_lut_.me_curves ? post_lut_.adapt_me(sceKernelGetProcessTimeWide(), display_gamma_,
@@ -4085,6 +4265,14 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     if (!waited_previous_frame_) wait_previous_frame();
     waited_previous_frame_ = false;
     const uint64_t t_draw0 = sceKernelGetProcessTimeWide();
+#ifdef ME_VITA
+    films_.turn(t_draw0, [&](int film, void* picture, unsigned width, unsigned height) {
+        show_film(film, picture, width, height);
+    });
+#endif
+#ifdef ME_VITA
+    prepare_flares(camera, double(t_draw0) / 1e6);
+#endif
     uint64_t pre_select_us = 0;
     if (lod_options_.enabled) {
         // The previous scene has retired. Publish dirty slices before BeginScene.
@@ -4127,6 +4315,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     particle_probe_pixels_ = 0;
     particle_probe_bytes_ = 0;
     particle_copy_us_ = 0;
+    gpu_scenes_.begin(measured_frame_);
     gpu_timing_.begin();
     const int current = back_;
     // render_scale below 1.0 sends the 3D scene to the smaller target; the
@@ -4173,7 +4362,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
     sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
 
-    stats_.scene_draws = stats_.scene_triangles = 0;
+    stats_.scene_draws = stats_.scene_triangles = stats_.lamp_draws = 0;
     std::vector<unsigned char> keep;
     if(qualification_ && !lod_options_.enabled) {
         keep.assign(scene_draws.size(), 1);
@@ -4239,12 +4428,16 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     opaque_order_.clear();
     masked_order_.clear();
     blended_order_.clear();
+    const bool lamps_on = lamp_.ready && lod_options_.enabled && hsr_opaque_ && !audit_no_lightmap && !scene_lamps_.empty();
     for (size_t i = 0; i < scene_draws.size(); ++i) {
         const SceneDraw& draw = scene_draws[i];
-        if (!visible(draw)) continue;
+        if (!visible(draw) || tables_.off(draw)) continue;
         const auto [material, slot, lm_slot] = tables_.picture(draw);
         if (material_audit_.draw(material, slot, draw.material_index) && log_)
             log_(("scene_materials LACK " + material_audit_.first).c_str());
+#ifdef ME_VITA
+        if (slot >= film_first_ && slot < film_first_ + films_.count()) films_.seen(slot - film_first_);
+#endif
         const uint32_t flags = material ? material->flags : 0;
         int32_t mover = qualification_ ? -1 : draw.binding_index;
         int32_t last = mover;
@@ -4298,10 +4491,15 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             (uint64_t(flags >> 16) << 36) |
             (uint64_t(uint32_t(lm_slot + 1) & 0xffffu) << 20) |
             (uint64_t(uint32_t(slot + 1) & 0xffffu) << 4);
+        // Seven bits at the top: the lamp of the draw, after all the draws that have none. A surface without baked light
+        // (a screen, a sky) takes no light at all.
+        const int lamp = lamps_on && !masked && !scene_draw_moves(draw) && (vertex_light || lm_slot >= 0)
+                             ? lamp_for(i, scene_draw_channels(draw, lamp_surface_)) : -1;
+        const uint64_t lit_key = key | uint64_t(lamp >= 0 && lamp < 127 ? lamp + 1 : 0) << 57;
         for (; mover <= last; ++mover) {
             if (!shown(mover)) continue;
             if (hsr_opaque_ && masked) masked_order_.push_back({key, uint32_t(i), mover});
-            else opaque_order_.push_back({key, uint32_t(i), mover});
+            else opaque_order_.push_back({lit_key, uint32_t(i), mover});
         }
     }
     auto order_less = [](const SceneDrawOrder& a, const SceneDrawOrder& b) { return a.key < b.key; };
@@ -4357,14 +4555,17 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 }
                 const bool vertex_light = (flags & kMaterialVertexLight) != 0;
                 const bool masked = (flags & kMaterialMasked) != 0;
-                const SceGxmVertexProgram* vp = vertex_light ? vertex_program_vc_ : vertex_program_lit_;
+                const bool srgb = !audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb;
+                const auto* lamp = masked || !(entry.key >> 57) ? nullptr : &scene_lamps_[size_t(entry.key >> 57) - 1];
+                const SceGxmVertexProgram* vp = lamp ? lamp_.vertex[vertex_light].vs : vertex_light ? vertex_program_vc_ : vertex_program_lit_;
                 if (vp != cur_vp) {
                     sceGxmSetVertexProgram(context_, vp);
                     cur_vp = vp;
                     cur_wvp_static = false;
                 }
-                choose_lit(!audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb, audit_no_lightmap);
-                const SceGxmFragmentProgram* fp = material_fragment_program(vertex_light ? 0 : 1, masked, 0);
+                choose_lit(srgb, audit_no_lightmap);
+                const SceGxmFragmentProgram* fp = lamp ? lamp_.fragment[vertex_light ? 2 : srgb].fs :
+                    material_fragment_program(vertex_light ? 0 : 1, masked, 0);
                 active_hsr_ = hsr_opaque_ && !masked;
                 if (fp != cur_fp) {
                     sceGxmSetFragmentProgram(context_, fp);
@@ -4373,11 +4574,15 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 }
 
                 const float emission = material && !audit_no_lightmap ? material->emitted_light(runner_vision_) : 0.f;
-                draw_matrix(entry.mover, vertex_light, emission, cur_wvp_static, cur_emission, wvp);
+                if (!lamp) draw_matrix(entry.mover, vertex_light, emission, cur_wvp_static, cur_emission, wvp);
 
                 float tint[4];
                 material_tint(material, slot, tint);
-                if (vertex_light) {
+                if (lamp) {
+                    set_lamp(*lamp, vertex_light, srgb, wvp, emission, tint);
+                    ++stats_.lamp_draws;
+                    cur_wvp_static = cur_frag_valid = false;
+                } else if (vertex_light) {
                     if (!cur_frag_valid || !cur_frag_vc || cur_frag_masked != masked || !same4(cur_tint, tint)) {
                         set_fragment_tint(tint, masked);
                         std::copy_n(tint, 4, cur_tint);
@@ -4429,6 +4634,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             }
         }
     }
+
+    if (!hsr_opaque_ || material_pass == 2) draw_marks(wvp, camera.znear);
 
     // Blended materials, sorted back to front. Additive order does not matter,
     // but translucent/modulate do; sorting all three by centroid distance keeps
@@ -4602,6 +4809,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         }
     }
 
+    if (!hsr_opaque_ || material_pass == 2) draw_shines(wvp, camera);
+
     // Alice: CPU-skinned vertices in a dynamic 24-byte stream, four material
     // sections, drawn with the lit character program: her probe light comes
     // from the baked irradiance around her skinned bounds (docs/NPC.md).
@@ -4761,7 +4970,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                         sceGxmSetCullMode(context_, character_cull(flags));
                         bind_material_fragment(char_light_ ? 2 : 0, masked, translucent ? 1 : 0);
                         set_character_fragment(slot >= 0 ? 1.0f : 0.55f,
-                                               slot >= 0 && npc_textures_[size_t(slot)].srgb, masked);
+                                               slot >= 0 && npc_textures_[size_t(slot)].srgb, masked, flags,
+                                               npc_red_[instance]);
                     }
                     sceGxmSetFrontDepthWriteEnable(context_, translucent ? SCE_GXM_DEPTH_WRITE_DISABLED
                                                                          : SCE_GXM_DEPTH_WRITE_ENABLED);
@@ -4792,6 +5002,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 
     if (particle_frame && !particle_frame->vertices.empty())
         draw_particles(*particle_frame,wvp,particle_probe);
+#ifdef ME_VITA
+    draw_flares(wvp);
+#endif
 
     // Render scale: one linear-filtered quad takes the scene target to the
     // display in a second scene (the overlay stays at the display resolution and
@@ -4800,8 +5013,12 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     const uint64_t t_before_end = sceKernelGetProcessTimeWide();
     if (scaled) {
         sceGxmMidSceneFlush(context_, SCE_GXM_MEMORY_ATTRIB_READ, nullptr, nullptr);
-        sceGxmEndScene(context_, particle_probe ? gpu_timing_.vertex() : nullptr,
-                       particle_probe ? gpu_timing_.fragment() : nullptr);
+        end_scene(GpuScene::World, false, particle_probe ? gpu_timing_.vertex() : nullptr,
+                  particle_probe ? gpu_timing_.fragment() : nullptr);
+        if (empty_.target) {
+            sceGxmBeginScene(context_, 0, empty_.target, nullptr, nullptr, nullptr, &empty_.surface, nullptr);
+            end_scene(GpuScene::Empty);
+        }
 #ifdef ME_VITA
         if (light_.seen) draw_light_picture();
         if (hit_.seen) draw_hit_lens();
@@ -4810,6 +5027,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                          &color_surface_[current], nullptr);
         sceGxmSetDefaultRegionClipAndViewport(context_, unsigned(width_), unsigned(height_));
         draw_upscale_quad();
+#ifdef ME_VITA
+        draw_over();
+#endif
     }
 
     draw_native_ui();
@@ -4835,8 +5055,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     }
 
     const bool notify_final = !particle_probe || !scaled;
-    sceGxmEndScene(context_, notify_final ? gpu_timing_.vertex() : nullptr,
-                   notify_final ? gpu_timing_.fragment() : nullptr);
+    end_scene(scaled ? GpuScene::Last : GpuScene::World, true, notify_final ? gpu_timing_.vertex() : nullptr,
+              notify_final ? gpu_timing_.fragment() : nullptr);
     gpu_timing_.submitted();
     bool timestamp = present_options_.log == PresentationOptions::Log::Cadence;
 #ifdef ME_VITA
@@ -4855,6 +5075,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 #ifdef ME_VITA
     if (const auto next = std::exchange(drawn_, {})) next();
 #endif
+    end_loading_film();
     sceGxmDisplayQueueAddEntry(shown, drawn, &data);
     const uint64_t t_after_end = sceKernelGetProcessTimeWide();
     last_draw_phases_ = {pre_select_us,
@@ -4864,10 +5085,33 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                          t_after_end > t_before_end ? t_after_end - t_before_end : 0};
 }
 
+bool Renderer::create_empty_scene(LogFn log) {
+    SceGxmRenderTargetParams params{};
+    params.width = params.height = 16;
+    params.scenesPerFrame = 1;
+    params.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+    params.driverMemBlock = -1;
+    return alloc_block(&empty_.memory, 4096, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                       SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, "empty_scene", log) &&
+           sceGxmColorSurfaceInit(&empty_.surface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
+                                  SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, 16, 16, 32, empty_.memory.base) >= 0 &&
+           sceGxmCreateRenderTarget(&params, &empty_.target) >= 0;
+}
+
+// The two notes are those of GpuTiming, for the usual run.
+void Renderer::end_scene(GpuScene::Id id, bool last, const SceGxmNotification* vertex, const SceGxmNotification* fragment) {
+    if (!gpu_scenes_.on()) return void(sceGxmEndScene(context_, vertex, fragment));
+    const auto& notes = gpu_scenes_.next();
+    sceGxmEndScene(context_, &notes.vertex, &notes.fragment);
+    gpu_scenes_.ended(id, last);
+}
+
 void Renderer::shutdown() {
     if (shutdown_done_) return;
     shutdown_done_ = true;
+    end_loading_film();
     gpu_timing_.shutdown();
+    gpu_scenes_.shutdown();
     if (context_) {
         sceGxmFinish(context_);
         sceGxmDisplayQueueFinish();
@@ -4889,6 +5133,14 @@ void Renderer::shutdown() {
         for (auto* h : {&hsr_[0], &hsr_[1], &hsr_[2], &half_[0], &half_[1]}) {
             for (auto* p : h->patched) if (p) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, p);
             if (h->program.id) sceGxmShaderPatcherUnregisterProgram(patcher_, h->program.id);
+        }
+        for (auto& f : lamp_.fragment) {
+            if (f.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, f.fs);
+            if (f.program.id) sceGxmShaderPatcherUnregisterProgram(patcher_, f.program.id);
+        }
+        for (auto& v : lamp_.vertex) {
+            if (v.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, v.vs);
+            if (v.program.id) sceGxmShaderPatcherUnregisterProgram(patcher_, v.program.id);
         }
         if (fragment_post_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_post_);
         if (fragment_opaque_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_opaque_);
@@ -4914,6 +5166,9 @@ void Renderer::shutdown() {
         if (death_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, death_.fs);
         if (death_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, death_.fragment.id);
         release_cheap_grade();
+        release_fog();
+        release_charged();
+        release_over();
         release_cheap_light();
         for (auto* fs : {me_ui_.pictures, me_ui_.column_fs, me_ui_.veil_fs})
             if (fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fs);
@@ -4922,6 +5177,9 @@ void Renderer::shutdown() {
             if (program->id) sceGxmShaderPatcherUnregisterProgram(patcher_, program->id);
         release_light_pass();
         release_hit_pass();
+        release_flares();
+        if (empty_.target) sceGxmDestroyRenderTarget(empty_.target);
+        free_block(&empty_.memory);
         release_speed_blur();
         if (haze_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, haze_.fs);
         if (haze_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, haze_.vs);
@@ -4979,6 +5237,9 @@ void Renderer::shutdown() {
     }
     for (auto* h : {&hsr_[0], &hsr_[1], &hsr_[2], &half_[0], &half_[1]}) { std::free(h->program.data); *h = HsrFragment{}; }
     half_ready_ = false;
+    for (auto& f : lamp_.fragment) std::free(f.program.data);
+    for (auto& v : lamp_.vertex) std::free(v.program.data);
+    lamp_ = {};
     lit_ = &hsr_[1];
     active_hsr_ = false;
     std::free(prog_tex_v_.data);
@@ -5055,6 +5316,7 @@ void Renderer::shutdown() {
     ui_indices_ = clear_indices_ = nullptr;
     reset_character();
     reset_crowd();
+    reset_marks();
     for (auto& program : particle_programs_) std::free(program.data);
 #ifdef ME_VITA
     std::free(look_shaders_.vertex.data);
@@ -5071,6 +5333,7 @@ void Renderer::shutdown() {
     free_block(&airliner_alpha_);
     airliner_trail_ = {};
     airliner_slot_ = -1;
+    films_.shutdown();
     // Finish and the display queue drain above precede this handover. GXM
     // context ownership ends here even if the underlying CDRAM stays live.
     if (retain_shared_ && texture_stream_ && shared_texture_mem_.mapped &&

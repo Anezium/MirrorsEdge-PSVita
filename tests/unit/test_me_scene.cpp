@@ -1005,7 +1005,7 @@ TEST(me_material_states_follow_the_parameters_and_the_paint) {
     amr::MeMaterialParams params;
     size_t shown = 1;
     auto capture = [&] {
-        states.capture(params, [&](size_t slot, size_t now) { CHECK_EQ(slot, 1u); shown = now; });
+        states.capture(params, 0, [&](size_t slot, size_t now) { CHECK_EQ(slot, 1u); shown = now; });
         return shown;
     };
     CHECK_EQ(capture(), 1u);
@@ -1019,6 +1019,98 @@ TEST(me_material_states_follow_the_parameters_and_the_paint) {
     CHECK_EQ(capture(), 2u);
     params.set(button, "LightSingle", 1);
     CHECK_EQ(capture(), 1u);
+}
+
+TEST(me_material_states_tint_with_the_colour_of_a_scene) {
+    const std::string lamp = "Lifts.Lamp";
+    SceneData scene;
+    SceneMaterial m;
+    m.name = lamp;
+    m.flags = SceneMaterial::kBaseTint;
+    m.loi_color[0] = .5f;
+    scene.materials.push_back(m);
+    MeMaterialLook look;
+    look.tint = true;
+    look.scalars = {{"lightcolour.r", 2, .25f}, {"lightcolour.g", 1, .5f}, {"lightcolour.b", 1, 1}};
+    m.name = look.name(lamp, 0);
+    CHECK(m.name == lamp + "@0:TINT,lightcolour.r=2/0.25,lightcolour.g=1/0.5,lightcolour.b=1/1");
+    scene.materials.push_back(m);
+    SceneTables tables;
+    tables.publish(scene, {}, {});
+    MeMaterialStates states(scene);
+    amr::MeMaterialParams params;
+    int looks = 0, tints = 0;
+    const auto capture = [&] {
+        states.capture(params, 0, [&](size_t, size_t) { ++looks; }, [&](size_t i, const float* rgb) { ++tints; tables.set_colour(i, rgb); });
+        return std::array<float, 3>{tables.materials()[0].loi_color[0], tables.materials()[0].loi_color[1], tables.materials()[0].loi_color[2]};
+    };
+    CHECK(capture() == (std::array<float, 3>{.5f, .5f, 1}));
+    const float orange[] = {1.5f, .25f, .125f};
+    params.set_colour(lamp, "LightColour", orange);
+    CHECK(capture() == (std::array<float, 3>{3, .25f, .125f}));
+    capture();
+    CHECK_EQ(tints, 2);  // nothing to do while the colour stays
+    CHECK_EQ(looks, 0);
+}
+
+TEST(me_worn_materials_follow_kismet) {
+    const std::string where = "Escape|TheWorld.PersistentLevel.InterpActor_5.StaticMeshComponent_9|4";
+    SceneData scene;
+    auto add = [&](std::string name) {
+        SceneMaterial m;
+        m.name = std::move(name);
+        scene.materials.push_back(std::move(m));
+        SceneDraw d;
+        d.material_index = int32_t(scene.draws.size());
+        scene.draws.push_back(d);
+    };
+    add("Walls.Wall");
+    add(WornMaterial{"Lifts.News", where, ""}.name());
+    add(WornMaterial{"Lifts.Ad", where, "Lifts.Ad"}.name());
+    add(WornMaterial{"Lifts.Glass", where, "None"}.name());
+    MeMaterialLook look;
+    look.scalars = {{"lightup", 1, 0}};
+    add(look.name(scene.materials[2].name, 2));
+
+    WornMaterial worn;
+    CHECK(!worn.parse("Walls.Wall") && !worn.parse(scene.materials[4].name));
+    CHECK(worn.parse(scene.materials[2].name) && worn.where == where && worn.path == "Lifts.Ad" && worn.asked == "Lifts.Ad");
+
+    SceneTables tables;
+    tables.publish(scene, {}, {});
+    const auto on = [&] {
+        std::string out;
+        for (size_t i = 0; i < 4; ++i) out += tables.off(scene.draws[i]) ? '-' : char('0' + i);
+        return out;
+    };
+    CHECK(on() == "01--");  // before the first frame of the game too
+    MeWornMaterials materials(scene);
+    CHECK_EQ(materials.surfaces(), 1u);
+    amr::MeMaterialParams params;
+    const auto capture = [&] {
+        materials.capture(params, [&](size_t i, bool shown) { tables.turn(i, shown); });
+        return on();
+    };
+    CHECK(capture() == "01--");
+    amr::Object lift, other;
+    params.wear(&lift, where, "Lifts.Ad");
+    CHECK(capture() == "0-2-");
+    params.wear(&lift, where, "None");
+    CHECK(capture() == "0--3");
+    params.wear(&lift, where, "Lifts.News");  // the one of the level, by its own name
+    CHECK(capture() == "01--");
+    params.wear(&lift, where, "Lifts.Ad");
+    params.remove(std::set<amr::Object*>{&other});
+    CHECK(capture() == "0-2-");
+    params.remove(std::set<amr::Object*>{&lift});  // the level leaves and comes back
+    CHECK(capture() == "01--");
+
+    // Kismet lights the parameter of the material, whoever wears it.
+    MeMaterialStates states(scene);
+    size_t shown = 2;
+    params.set("Lifts.Ad", "LightUp", 1);
+    states.capture(params, 0, [&](size_t, size_t now) { shown = now; });
+    CHECK_EQ(shown, 4u);
 }
 
 TEST(me_scene_material_base_tint_keeps_old_fallback_and_runner_colours_separate) {

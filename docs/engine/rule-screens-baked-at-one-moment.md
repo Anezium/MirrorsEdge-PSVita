@@ -27,5 +27,5 @@ Test `me_material_graph_screen_is_baked_at_the_time_zero`. Flight zones E0 and E
 material is the same line for line. The screen behind the desk of the Office shows the same photo as the capture of the PC.
 
 ## Limits and reuse
-Not seen on a console yet. The picture stands still: the PC changes it every 5 seconds, over 20 seconds. The memory is 5 to 11 KB for each
+Not seen on a console yet. The other pictures of the turn come from `rule-films-on-surfaces.md`. The memory is 5 to 11 KB for each
 screen. The Fresnel term takes its middle value, as everywhere in the cook, so a screen seen straight on is a little dimmer than on the PC.

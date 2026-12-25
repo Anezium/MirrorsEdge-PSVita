@@ -837,6 +837,7 @@ inline void Vm::call_native_address(Frame& f, Object* ctx, Function* fn, uint8_t
     ++natives_;
     if (!(fn->func_flags & FUNC_Still)) ++world_touches;
     fn->native_fn(*this, f, ctx, result);
+    skipped_optional_ = false;
 }
 
 // A function given by its address in the code.
