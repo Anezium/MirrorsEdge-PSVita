@@ -2,16 +2,20 @@
 # the zones, the sounds and the people of a chapter whose levels come and go one by one, for a chapter of the table of the game.
 source $RECIPE/env.sh; source $RECIPE/streamed.sh; L=$S/lzo; F=$O/$CHAPTER
 ID=${CHAPTER^^}; X=$S/data
-rm -rf out lzo graph data zone* audio-[A-Z]*; : > cook.started
+rm -rf out lzo graph survey data zone* audio-[A-Z]*; : > cook.started
 python3 "$RECIPE/relink.py" me_sp01_cook me_cook_characters me_cook_captions > relink.log 2>&1
 [ -x "$L/amr_scene_lod_build" ] || { echo "no amr_scene_lod_build beside me_sp01_cook: every scene cook needs it"; exit 1; }
 mkdir -p $F $X/plain
-# The part of the table of this chapter also goes on the card (src/vita/me_chapter_table.h).
+# The table of this chapter also goes on the card (src/vita/me_chapter_table.h). The maps give its levels and checkpoints. The survey
+# links each zone until no package is missing and cooks its collision once: these are the rows "asset" and "volumes", without which the
+# game loads no loose package and opens no ladder. It also leaves the packages that every cook below reads.
 python3 "$SRC/tools/me_chapter_table.py" $C/game/TdGame/CookedPC/Maps --table table.tsv > table.log 2>&1
-awk -F'\t' -v id=$ID '$1=="chapter"{on=$2==id} on' table.tsv > $F/chapter.tsv; T=$F/chapter.tsv
+MAP=$(awk -F'\t' -v id=$ID '$1=="chapter"&&$2==id{print $4}' table.tsv); [ -n "$MAP" ] || { echo "no chapter $ID in the table of the game"; exit 1; }
+python3 "$SRC/tools/me_campaign_survey.py" $C $S/survey $L/me_sp01_cook $MAP --tasks collision --jobs ${JOBS:-4} > survey.log 2>&1 || { tail -3 survey.log; exit 1; }
+mkdir $G; for d in plain texture-views; do [ ! -d survey/$MAP/$d ] || mv survey/$MAP/$d $G/; done
+cp survey/chapters.tsv $F/chapter.tsv; T=$F/chapter.tsv
 zones=$(awk -F'\t' '$1=="chapter"{print $5}' $T); live=$(grep -c "^live" $T || true); [ "$zones" -gt 0 ]
 ALL=$(for ((n=0;n<zones;n++)); do echo E$n; done; for ((n=0;n<live;n++)); do echo L$n; done)
-python3 "$SRC/tools/me_sp01_graph.py" $C $G --chapter $CHAPTER > graph.log 2>&1
 # the data root of the cooks: the game, the packages of the chapter, and those that all chapters share
 ln -s $C/game $X/game; for f in $G/plain/*.upk $S/audio-plain/*.upk; do [ -e $X/plain/${f##*/} ] || ln -s $f $X/plain/; done
 screen_films $X/plain/*.upk

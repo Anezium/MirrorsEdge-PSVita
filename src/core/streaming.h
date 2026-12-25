@@ -227,6 +227,8 @@ public:
 
     void enable_package_worker(const std::string& directory, const std::string& pack_id);
     void set_loader(Loader loader) { loader_ = std::move(loader); }
+    // Optional: whether the player has the package of a level. A request for one that is missing does nothing.
+    void set_present(std::function<bool(const std::string&)> present) { present_ = std::move(present); }
     // Appearance assets share the package linker without being adopted as a level.
     bool load_asset_package(const std::string& name);
     bool queue_asset_package(const std::string& name, std::function<void(bool)> completion);
@@ -579,6 +581,7 @@ private:
     Vm& vm_;
     World& world_;
     Loader loader_;
+    std::function<bool(const std::string&)> present_;
     std::vector<std::pair<std::string, std::function<void(bool)>>> pending_assets_;
     std::unique_ptr<AsyncPackageLoader> package_worker_;
     std::unique_ptr<Package> load_package(const std::string& name, std::string* error);

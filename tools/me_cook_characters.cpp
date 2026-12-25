@@ -19,6 +19,7 @@
 #include "core/kismet.h"
 #include "core/material.h"
 #include "core/matinee.h"
+#include "core/me_level_factories.h"
 #include "core/me_matinee.h"
 #include "core/particle_source.h"
 #include "host/me_aircraft.h"
@@ -685,7 +686,8 @@ struct Cook {
     }
 
     // Take vertices away until `most` are left. Each part keeps its share of the triangles.
-    void lighten(SkelMesh& mesh, size_t most) {
+    // False, and the mesh as it was, when that would leave too little of it.
+    bool lighten(SkelMesh& mesh, size_t most) {
         const size_t from = mesh.vertices.size();
         // Vertices that differ by a small crease of the light only become one, else each of them would keep its triangles.
         std::map<std::array<float, 5>, std::vector<uint16_t>> places;
@@ -701,11 +703,16 @@ struct Cook {
             one[i] = found == group.end() ? uint16_t(i) : *found;
             if (found == group.end()) group.push_back(uint16_t(i));
         }
+        const auto authored = mesh.indices;
         for (auto& index : mesh.indices) index = one[index];
         const auto indices = mesh.indices;
         const auto sections = mesh.sections;
         for (float share = float(most) / float(from); mesh.vertices.size() > most; share *= .9f) {
-            if (share < .05f) throw std::runtime_error(mesh.name + ": cannot be made light enough");
+            if (share < .05f) {
+                mesh.indices = authored;
+                mesh.sections = sections;
+                return false;
+            }
             std::vector<uint32_t> kept;
             mesh.sections = sections;
             for (auto& section : mesh.sections) {
@@ -733,6 +740,7 @@ struct Cook {
         }
         report << "  " << mesh.name << " lighter: " << from << " to " << mesh.vertices.size() << " vertices, "
                << indices.size() / 3 << " to " << mesh.indices.size() / 3 << " triangles\n";
+        return true;
     }
     static std::vector<Vec3> mesh_positions(const SkelMesh& mesh) {
         std::vector<Vec3> out;
@@ -740,9 +748,13 @@ struct Cook {
         return out;
     }
 
-    void mesh(Part& part, Object* default_material = nullptr, Object* component = nullptr, size_t most_vertices = 0) {
+    // False, and nothing is written, when it does not fit in `most_vertices`.
+    bool mesh(Part& part, Object* default_material = nullptr, Object* component = nullptr, size_t most_vertices = 0) {
         part.source = geometry(part, component, 0);
-        if (most_vertices && part.source.vertices.size() > most_vertices) lighten(part.source, most_vertices);
+        if (most_vertices && part.source.vertices.size() > most_vertices) {
+            if (!lighten(part.source, most_vertices)) return false;
+            part.source.levels = 1;  // the levels of the package are larger than this one
+        }
         const uint32_t count = lighter_levels ? part.source.levels : 1;
         write(part.source, part.object, default_material, part.file, {0, uint16_t(count > 1 ? count : 0)}, part.runtime);
         ++meshes;
@@ -758,6 +770,7 @@ struct Cook {
             write(light, part.object, default_material, vita::alice_level_file(part.file, int(level)),
                   {uint16_t(level), uint16_t(count), factor.as<float>(PropKind::Float), hysteresis.as<float>(PropKind::Float)}, runtime);
         }
+        return true;
     }
 
     static std::string weapon_file(Object* asset) { return "weapon-" + asset_id(asset) + ".vsk"; }
@@ -1042,17 +1055,20 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
         if (!mesh) {
             auto& empty = rigs["empty"];
             empty.role = "empty-helper";
+            empty.basis = "0 0 0\t0 0 0";
             return empty;
         }
         // Validate each actor's channels once, even when actors share a VSK.
+        // What a factory makes has its mesh as it is: no component, no channel.
         MeMatineeActor binding;
+        SkelMesh made;
         std::string why;
-        if (!binding.prepare(world, actor, component, tracks, why))
+        if (component ? !binding.prepare(world, actor, component, tracks, why) : !load_skeletal_bind_pose(lk, mesh, &made, &why))
             throw std::runtime_error(actor->path() + ": " + why);
         ++prepared;
-        const auto& bind = binding.mesh();
-        const auto overrides = apt::property(component, "Materials");
-        const auto slots = std::min<size_t>(overrides.array().num, bind.materials.size());
+        const auto& bind = component ? binding.mesh() : made;
+        const auto overrides = component ? apt::property(component, "Materials") : apt::Value{};
+        const auto slots = component ? std::min<size_t>(overrides.array().num, bind.materials.size()) : 0;
         std::string key = asset_id(mesh);
         for (size_t i = 0; i < slots; ++i) {
             auto* mat = overrides.element(int(i)).object();
@@ -1061,6 +1077,11 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
                 throw std::runtime_error(actor->path() + ": unresolved cast material override");
             key += "/" + std::to_string(i) + "=" + asset_id(mat);
         }
+        // The light form of a large body is for those who stand in the level. A scene that moves the same body takes all of it.
+        // What a factory makes takes the same row of the console.
+        const bool stands = !component || placed.count(actor) != 0;
+        if (stands && !me_first_person_rig(mesh) && (!component || binding.component()) &&
+            cook.geometry(Part{"", mesh}, component, 0).vertices.size() > kPlacedVertices) key += "/placed";
         auto& rig = rigs[key];
         if (rig.role.empty()) {
             rig.signature = skeleton_id(bind);
@@ -1069,7 +1090,7 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
                   << '\t' << bind.rot_origin[0] << ' ' << bind.rot_origin[1] << ' ' << bind.rot_origin[2];
             rig.basis = basis.str();
             if (me_first_person_rig(mesh)) rig.role = "1p-driver";
-            else if (!binding.component()) rig.role = "transparent";
+            else if (component && !binding.component()) rig.role = "transparent";
             else {
                 rig.role = "mesh";
                 auto* skin = slots > 3 ? overrides.element(3).object() : nullptr;
@@ -1081,17 +1102,28 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
                 if (!files.insert(rig.file).second)
                     throw std::runtime_error("conflicting cast variants for " + rig.file);
                 Part part{rig.file, mesh};
-                cook.mesh(part, fallback, component, placed.count(actor) ? kPlacedVertices : 0);
-                if (skeleton_id(part.source) != rig.signature || part.runtime.bones.size() != bind.bones.size())
-                    throw std::runtime_error(rig.file + ": skeleton mismatch");
-                for (size_t i = 0; i < bind.bones.size(); ++i)
-                    if (part.runtime.bones[i].name != bind.bones[i].name ||
-                        part.runtime.bones[i].parent != bind.bones[i].parent)
-                        throw std::runtime_error(rig.file + ": cooked bone mismatch");
-                if (kate && office && (part.runtime.materials.size() <= 3 || part.runtime.materials[3].texture < 0))
-                    throw std::runtime_error(rig.file + ": missing Office skin texture");
-                cook.report << "  materials=" << bind.materials.size() << " skeleton=" << rig.signature << '\n';
+                if (!cook.mesh(part, fallback, component, stands ? kPlacedVertices : 0)) {
+                    files.erase(rig.file);
+                    rig.file.clear();
+                    rig.role = "too-large";
+                } else {
+                    if (skeleton_id(part.source) != rig.signature || part.runtime.bones.size() != bind.bones.size())
+                        throw std::runtime_error(rig.file + ": skeleton mismatch");
+                    for (size_t i = 0; i < bind.bones.size(); ++i)
+                        if (part.runtime.bones[i].name != bind.bones[i].name ||
+                            part.runtime.bones[i].parent != bind.bones[i].parent)
+                            throw std::runtime_error(rig.file + ": cooked bone mismatch");
+                    if (kate && office && (part.runtime.materials.size() <= 3 || part.runtime.materials[3].texture < 0))
+                        throw std::runtime_error(rig.file + ": missing Office skin texture");
+                    cook.report << "  materials=" << bind.materials.size() << " skeleton=" << rig.signature << '\n';
+                }
             }
+        }
+        // Left out while it is hidden. If the game shows it, the console names it: "not in cast.list".
+        if (rig.role == "too-large") {
+            if (!component || !apt::property(actor, "bHidden").flag())
+                throw std::runtime_error(actor->path() + ": " + mesh->path() + " cannot be made light enough");
+            cook.report << "  " << actor->path() << " is hidden and too large for a prop row, left out: " << mesh->path() << '\n';
         }
         return rig;
     };
@@ -1142,9 +1174,9 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
             channels.try_emplace(child);
             targets.push_back({nullptr, nullptr, child, nullptr, false});
         }
-        // And those no Matinee moves, like the flags on a distant roof.
+        // And those no Matinee moves, like the flags on a distant roof, and the loose ones of the physics, like a dead rat.
         for (auto* actor : lk.package_exports(i)) {
-            if (!apt::is_a(actor, "SkeletalMeshActor") || (actor->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) ||
+            if (!(apt::is_a(actor, "SkeletalMeshActor") || apt::is_a(actor, "KAsset")) || (actor->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) ||
                 channels.count(actor) || !me_cast_mesh(object_property(actor, "SkeletalMeshComponent"))) continue;
             channels.try_emplace(actor);
             placed.insert(actor);
@@ -1170,6 +1202,15 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
                  << component->export_index+1 << '\t' << apt::property(actor, "bHidden").flag() << '\t'
                  << rig.role << '\t' << (mesh ? mesh->path() : "") << '\t' << rig.file << '\t' << rig.signature << '\t'
                  << (placed.count(actor) && rig.role == "mesh" ? idle_clip(actor) : "\t1") << '\t' << rig.basis << '\n';
+        }
+        // What the factories of the level can make. The game knows such an actor by its mesh: it has no place in the package.
+        std::set<Object*> made;
+        for (const auto& [action, factory, mesh] : me_level_factories(lk, i)) {
+            if (!apt::property(factory, "SkeletalMesh").object() || !made.insert(factory).second) continue;
+            if (!exported_asset(mesh)) throw std::runtime_error(factory->path() + ": unresolved mesh");
+            const auto& rig = prepare_rig(factory, nullptr, mesh, {});
+            rows << package->name() << "\t0\t0\t0\tfactory\t" << factory->export_index + 1 << "\t0\t0\t" << rig.role << '\t' << mesh->path()
+                 << '\t' << rig.file << '\t' << rig.signature << "\t\t1\t" << rig.basis << '\n';
         }
     }
     rows.close();
@@ -1582,12 +1623,12 @@ void cook_crowd(const fs::path& data, const fs::path& output, const std::vector<
 void write_cast_list(const fs::path& dir) {
     std::set<std::string> rows;
     std::map<std::string, std::string> owners;
-    size_t tables = 0;
-    for (const auto& entry : fs::directory_iterator(dir)) {
-        const auto name = entry.path().filename().string();
-        if (name.rfind("cast-", 0) != 0 || entry.path().extension() != ".tsv") continue;
-        ++tables;
-        std::ifstream in(entry.path());
+    std::set<fs::path> tables;
+    for (const auto& entry : fs::directory_iterator(dir))
+        if (entry.path().filename().string().rfind("cast-", 0) == 0 && entry.path().extension() == ".tsv") tables.insert(entry.path());
+    for (const auto& table : tables) {
+        const auto name = table.filename().string();
+        std::ifstream in(table);
         std::string line;
         std::getline(in, line);
         while (std::getline(in, line)) {
@@ -1601,18 +1642,23 @@ void write_cast_list(const fs::path& dir) {
             const auto owner = cell[0] + '\t' + cell[5];
             if (!cell[12].empty() && !fs::is_regular_file(dir / cell[12]))
                 throw std::runtime_error(name + ": no clip file " + cell[12]);
-            const auto value = cell[10] + '\t' + cell[9] + '\t' + (cell[4] == "placed" ? "placed" : "matinee") + '\t' +
-                               cell[12] + '\t' + cell[13] + '\t' + cell[14] + '\t' + cell[15];
-            if (owners.emplace(owner, value).first->second != value)
+            const auto type = cell[9] + '\t' + (cell[4] == "placed" || cell[4] == "factory" ? cell[4] : "matinee") + '\t';
+            const auto rest = '\t' + cell[13] + '\t' + cell[14] + '\t' + cell[15];
+            // A file has the name of the first actor or package of its zone, so two zones can name one mesh or clip
+            // differently. The first zone is kept.
+            const auto known = owners.emplace(owner, type + cell[11] + (cell[12].empty() ? "" : "+clip") + rest);
+            if (known.first->second != type + cell[11] + (cell[12].empty() ? "" : "+clip") + rest)
                 throw std::runtime_error("two meshes for actor " + owner);
+            if (!known.second) continue;
+            const auto value = cell[10] + '\t' + type + cell[12] + rest;
             rows.insert(owner + '\t' + value + '\n');
         }
     }
-    if (!tables) throw std::runtime_error("no cast-*.tsv in " + dir.string());
+    if (tables.empty()) throw std::runtime_error("no cast-*.tsv in " + dir.string());
     std::ofstream out(dir / "cast.list", std::ios::binary);
     out.exceptions(std::ios::badbit | std::ios::failbit);
     for (const auto& row : rows) out << row;
-    std::printf("cast.list tables=%zu actors=%zu\n", tables, rows.size());
+    std::printf("cast.list tables=%zu actors=%zu\n", tables.size(), rows.size());
 }
 
 void configure_enemy_clips(Actor& actor) {

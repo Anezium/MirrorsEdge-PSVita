@@ -21,6 +21,10 @@ if [ -n "${COOK_FILMS:-}" ]; then FILMS=$S/films
  python3 "$SRC/tools/me_cook_films.py" "$COOK_FILMS" "$FILMS" $VOICES --ffmpeg "${FFMPEG:-ffmpeg}" --ffprobe "${FFPROBE:-ffprobe}" >films.log 2>&1 || { tail -2 films.log; exit 1; }; fi
 [ -n "${FILMS:-}" ] && [ -f "$FILMS/films.tsv" ] || { echo "no films: name FILMS or COOK_FILMS"; exit 1; }
 cp -a "$FILMS" $O/films; echo films-ok
+# the small films of the loads once more, for a thread that draws them without the GPU (docs/engine/rule-films-while-loading.md)
+for f in $O/films/loading*.mp4; do n=$(basename "$f" .mp4)
+ "${FFMPEG:-ffmpeg}" -v error -i "$f" -f rawvideo -pix_fmt rgb24 - | $H/me_cook_loading_film 960 544 30 $n $O/films/$n.film >>loading-films.log 2>&1 ||
+  { tail -2 loading-films.log; exit 1; }; done; echo loading-films-ok
 screen_films "$T"/plain/*.upk
 # the bank of Flight has the plans of each zone
 for l in $VOICES; do room; ( streamed_bank sp01b "$C" $O/sp01b/audio $l ) & job audio-$l.log; done
@@ -38,9 +42,11 @@ room; ( rm -rf menus; mkdir menus; python3 "$SRC/tools/me_unpack.py" -o "$S/menu
   for f in $C/plain/*.upk; do [ -e menus/${f##*/} ] || ln -s $f menus/; done  # last: never written through
   $L/me_cook_menus "$S/menus" "$C/game" "$O/menus.meup" $LETTERS
   # what me_menu_packages and MeTitle open (src/core/me_menus.cpp, me_title.cpp), beside the packages in plain
-  python3 "$SRC/tools/me_unpack.py" -o "$S/menus" "$C/game/TdGame/CookedPC/Maps/Menu/TdMainMenu.me1"; mkdir -p $O/menus
+  python3 "$SRC/tools/me_unpack.py" -o "$S/menus" $C/game/TdGame/CookedPC/Maps/Menu/TdMainMenu{,_Audio*}.me1 "$C/game/TdGame/CookedPC/Audio/A_HUD.upk"; mkdir -p $O/menus
   for n in EngineFonts DefaultUISkin UI_Fonts_Final UI_Skins TdUIResources TdUI TdUI_FrontEnd TdUI_InGame TdUI_InGame_Tutorial TdUI_Options UI_Fonts_PS3 UI_Menus \
-    TdUI_FrontEnd_TimeTrial TdUIResources_CheckpointImages TdMenuContent TdMainMenu IpDrv Fp; do cp -L menus/$n.upk $O/menus/; done
+    TdUI_FrontEnd_TimeTrial TdUIResources_CheckpointImages TdMenuContent TdMainMenu TdMainMenu_Audio{0..20} A_HUD IpDrv Fp; do cp -L menus/$n.upk $O/menus/; done
+  # the songs and the buttons of the menus (docs/engine/rule-sound-of-the-menus.md), one bank for every language: 78 MB
+  rm -rf menus-audio; $H/me_cook_audio "$C" "$S/menus-audio" --menus --plain "$S/menus" >menus-audio.log 2>&1 && mv menus-audio/INT $O/menus/audio
   # the floor of the title map, with the samples that spare the console a full read of the packages
   rm -f title.sources; ME_ALC_SEED_OUT=$S/title.sources $H/me_cook_collision title "$C" "$O/menus:$C/plain" "$O/menus" && cp title.sources $O/menus/alc3.sources
   # the city behind the main menu (docs/engine/format-backdrop-map.md), one scene of 14 MB

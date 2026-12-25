@@ -7,7 +7,10 @@
 #include <string>
 #include <vector>
 
+#include "kismet.h"
 #include "linker.h"
+#include "live_camera.h"
+#include "matinee.h"
 #include "names.h"
 #include "player.h"
 #include "props.h"
@@ -229,6 +232,9 @@ GameStartup start_game(World& world, Vm& vm, const std::string& options,
         out.player_camera = local_player->player_camera();
         out.steps.push_back("local player " + out.local_player->path() + " (Player), input " +
                             out.player_input->path() + ", camera " + out.player_camera->path());
+        // The director tracks of the map move the view of every local player (0x00e42290).
+        if (lk.profile() == GameProfile::MirrorsEdge && !director_tracks_off && world.kismet() && world.kismet()->matinee())
+            world.kismet()->matinee()->directed_player = out.player_controller;
     }
 
     world.event_parms(

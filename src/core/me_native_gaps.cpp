@@ -70,7 +70,7 @@ void me_note_physics_gap(World& w, const Object* actor, int physics) {
         {2, "PHYS_Falling", 0x00EFE430}, {5, "PHYS_Rotating", 0x00EFABB0}, {6, "PHYS_Projectile", 0x00F01C50},
         {8, "PHYS_Spider", 0x00EFABB0}, {10, "PHYS_RigidBody", 0x00EA3E60}, {11, "PHYS_SoftBody", 0x00EFABB0},
     };
-    if (physics == 10 && w.vm().me_state && w.vm().me_state->rigid_bodies.drives(w, actor)) return;
+    if (physics == 10 && w.vm().me_state && w.vm().me_state->rigid_bodies.moves(w, actor)) return;
     if (!actor || (actor->is_a(w.pawn_class()) &&
                    !(physics == 10 && actor->is_a(w.linker().find_class("Engine.Vehicle"))))) return;
     for (const auto& mode : modes)

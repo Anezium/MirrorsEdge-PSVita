@@ -35,6 +35,21 @@ TEST(frame_probe_room_ends_before_the_tail_of_the_frame) {
     CHECK_EQ(room.end(0, 1), 16667u - 1500u - 10000u);
 }
 
+TEST(frame_probe_pad_waits_only_as_long_as_the_frames_before_had_to_spare) {
+    PadRoom room;
+    CHECK_EQ(room.wait(), 0u);
+    for (int i = 0; i < 1000; ++i) room.sample(20000);
+    CHECK(room.wait() > 15900 && room.wait() <= 16000);
+    room.sample(6000);  // one heavy frame counts at once
+    CHECK_EQ(room.wait(), 2000u);
+    room.sample(20000);  // and is forgotten slowly
+    CHECK_EQ(room.wait(), 2000u + 14000u / 64);
+    room.sample(0);
+    CHECK_EQ(room.wait(), 0u);
+    for (int i = 0; i < 1000; ++i) room.sample(400000);
+    CHECK_EQ(room.wait(), PadRoom::kMostUs);
+}
+
 TEST(frame_probe_demand_measures_early_late_and_cancelled_loads) {
     LevelDemand d;
     CHECK(!d.observe(10, true, false, false));
