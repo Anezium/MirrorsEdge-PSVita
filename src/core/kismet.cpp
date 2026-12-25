@@ -4770,23 +4770,21 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
     }
     if (points.size() > 1) {
         const uint8_t selection = world_.get_byte(op, "PointSelection");
-        if (selection == 0) {  // PS_Normal
-        } else if (selection == 2) {  // PS_Reverse: reverse the property array
-            Property* p = world_.prop_of(op, "SpawnPoints");
-            Property* inner = prop_inner(p);
-            const int32_t es = prop_element_stride(inner);
-            auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
-            for (int32_t i = 0; i < arr->num / 2; ++i) {
-                Object* a = points[size_t(i)];
-                Object* b = points[size_t(arr->num - 1 - i)];
-                std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), &b, sizeof b);
-                std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(arr->num - 1 - i) * size_t(es),
-                            &a, sizeof a);
-            }
-            points = object_array(world_, op, "SpawnPoints");
-        } else {
-            log_once("factory-random", "Kismet actor factory: PS_Random point selection is not "
-                                       "implemented; points are used in order");
+        Property* p = world_.prop_of(op, "SpawnPoints");
+        const size_t stride = size_t(prop_element_stride(prop_inner(p)));
+        auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+        // Both orders stay in the array of the action.
+        const auto swap = [&](int32_t a, int32_t b) {
+            auto* data = static_cast<uint8_t*>(arr->data);
+            std::memcpy(data + size_t(a) * stride, &points[size_t(b)], sizeof(Object*));
+            std::memcpy(data + size_t(b) * stride, &points[size_t(a)], sizeof(Object*));
+            std::swap(points[size_t(a)], points[size_t(b)]);
+        };
+        if (selection == 1) {  // PS_Random, 0x0125b7d9 and 0x00e08799: shuffled before each creation, then the first
+            for (int32_t i = 0; i < arr->num; ++i) swap(i + int32_t(core_natives_crt_rand() % uint32_t(arr->num - i)), i);
+            set_int_field(world_, op, "LastSpawnIdx", -1);
+        } else if (selection == 2) {  // PS_Reverse
+            for (int32_t i = 0; i < arr->num / 2; ++i) swap(i, arr->num - 1 - i);
         }
     }
     Object* spawned = nullptr;

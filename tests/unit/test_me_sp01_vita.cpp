@@ -8649,6 +8649,58 @@ TEST(me_flight_plaza_first_wave_spawns_as_on_the_pc) {
     check_no_script_gap(w);
 }
 
+// PointSelection 1: the PC (0x0125b7d9) shuffles the places before each creation, then takes the first one.
+TEST(me_flight_factory_that_chooses_by_chance_shuffles_its_places) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(5);
+    std::set<int> used;
+    int created = 0;
+    for (const char* name : {"SeqAct_TdActorFactory_4", "SeqAct_TdActorFactory_5"}) {
+        Object* op = nullptr;
+        for (auto* o : w.kismet()->find_seq_objects_by_class(w.kismet()->game_sequence(w.world_info()),
+                 w.linker().find_class("TdGame.SeqAct_TdActorFactory"), true))
+            if (o->path() == std::string("Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.Main_Sequence.") + name) op = o;
+        if (!op) throw std::runtime_error(name);
+        const auto places = [&] {
+            std::vector<Object*> out;
+            const auto list = apt::property(op, "SpawnPoints");
+            for (int i = 0; i < list.array().num; ++i) out.push_back(list.element(i).object());
+            return out;
+        };
+        const auto authored = places();
+        CHECK_EQ(authored.size(), 3u);
+        w.set_byte(op, "PointSelection", 1);
+        std::set<Object*> known;
+        for (auto* bot : game.policemen()) known.insert(bot);
+        start_factory_once(w, op);
+        for (int tick = 0; tick < 100; ++tick) {
+            game.ticks(1);
+            for (auto* bot : game.policemen()) {
+                if (!known.insert(bot).second) continue;
+                ++created;
+                auto now = places();
+                CHECK(std::is_permutation(now.begin(), now.end(), authored.begin(), authored.end()));
+                const auto at = w.get_vec(bot, "Location"), first = w.get_vec(now[0], "Location");
+                CHECK_NEAR(at.x, first.x, .02f);
+                CHECK_NEAR(at.y, first.y, .02f);
+                const int index = int(std::find(authored.begin(), authored.end(), now[0]) - authored.begin());
+                std::printf("    %s bot %d at place %d\n", name, created, index);
+                used.insert(index);
+            }
+        }
+    }
+    CHECK_EQ(created, 6);
+    CHECK(used.size() > 1);
+}
+
 // Several factories fire in one tick. ai_arrival makes their men one per tick,
 // and each of them appears at the place and in the tick of the PC.
 namespace {
