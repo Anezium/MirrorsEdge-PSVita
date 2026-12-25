@@ -3,10 +3,12 @@
 // mixer and the WAV writer. Synthetic buffers only; no game data.
 #include <atomic>
 #include <chrono>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -511,6 +513,116 @@ TEST(audio_mixer_ima_partial_and_truncated_blocks_finish_cleanly) {
         CHECK_EQ(int(out[size_t(1024) * 2]), 0);
     }
 }
+
+TEST(audio_ima_decode_is_the_plain_algorithm) {
+    static const int kSteps[89] = {
+        7,    8,    9,    10,   11,   12,   13,   14,   16,   17,   19,   21,    23,    25,    28,    31,    34,    37,
+        41,   45,   50,   55,   60,   66,   73,   80,   88,   97,   107,  118,   130,   143,   157,   173,   190,   209,
+        230,  253,  279,  307,  337,  371,  408,  449,  494,  544,  598,  658,   724,   796,   876,   963,   1060,  1166,
+        1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660,  4026,  4428,  4871,  5358,  5894,  6484,
+        7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767};
+    std::mt19937 dice(1);
+    std::vector<int16_t> got(3000, 99);  // decode writes over what an earlier wave left
+    int wrong = 0;
+    for (int round = 0; round < 600; ++round) {
+        const int channels = 1 + round % 6;
+        const uint32_t frames = round < 60 ? 1 + round / 6 : 1 + dice() % 1600;
+        const size_t blocks = (frames + 511) / 512;
+        std::vector<uint8_t> data(blocks * 260 * size_t(channels));
+        for (auto& byte : data) byte = uint8_t(dice());
+        for (size_t at = 0; at < data.size(); at += 260) data[at + 2] = uint8_t(dice() % 89);
+        std::vector<int16_t> want(size_t(frames) * channels);
+        for (uint32_t f = 0; f < frames; ++f)
+            for (int c = 0; c < channels; ++c) {
+                static int value[6], index[6];
+                const uint8_t* block = &data[(size_t(c) * blocks + f / 512) * 260];
+                if (f % 512 == 0) {
+                    value[c] = int16_t(block[0] | block[1] << 8);
+                    index[c] = block[2];
+                } else {
+                    const int nibble = (block[4 + (f % 512 - 1) / 2] >> ((f % 512 - 1) % 2 * 4)) & 15, step = kSteps[index[c]];
+                    const int diff = step / 8 + (nibble & 1 ? step / 4 : 0) + (nibble & 2 ? step / 2 : 0) + (nibble & 4 ? step : 0);
+                    value[c] = std::clamp(value[c] + (nibble & 8 ? -diff : diff), -32768, 32767);
+                    index[c] = std::clamp(index[c] + (nibble & 4 ? 2 + (nibble & 3) * 2 : -1), 0, 88);
+                }
+                want[size_t(f) * channels + c] = int16_t(value[c]);
+            }
+        wrong += !ima_decode(data.data(), data.size(), channels, frames, &got) || got != want;
+    }
+    CHECK_EQ(wrong, 0);
+}
+
+#ifdef AMR_TEST_SWITCHES
+TEST(audio_mixer_short_loop_gives_the_same_bits) {
+    std::mt19937 dice(7);
+    const auto pick = [&](std::initializer_list<int> of) { return of.begin()[dice() % of.size()]; };
+    const auto between = [&](float low, float high) { return low + (high - low) * float(dice() % 10001) / 10000.f; };
+    uint64_t compared = 0, heard = 0, other = 0;
+    int looped = 0, ended = 0;
+    for (int round = 0; round < 3000; ++round) {
+        const int channels = pick({1, 1, 1, 2, 2, 2, 3, 4});
+        const uint32_t frames = pick({0, 0, 1}) ? 1 + dice() % 6000 : uint32_t(pick({1, 2, 3, 511, 512, 513, 514, 1023, 1024, 1025, 1536, 4097}));
+        const int rate = pick({8000, 11025, 22050, 24000, 32000, 44100, 48000, 96000});
+        std::vector<int16_t> pcm(size_t(frames) * channels);
+        int walk = 0;
+        for (auto& sample : pcm) sample = int16_t(walk = std::clamp(walk + int(dice() % 8001) - 4000, -32768, 32767));
+        std::vector<uint8_t> encoded;
+        CHECK(ima_encode(pcm.data(), frames, channels, &encoded));
+        AudioAsset asset = make_asset("P", "wave", rate, channels, frames);
+        if (dice() % 2) {
+            asset.loop_begin = dice() % frames;
+            asset.loop_length = 1 + dice() % (frames - asset.loop_begin);
+        }
+        AudioPlan plan;
+        AudioLeaf leaf = leaf_for(asset);
+        leaf.loop_count = uint32_t(pick({0, 1, 1, 2, 3, 40}));
+        leaf.pitch = pick({0, 1}) ? between(.4f, 2.f) : 1.f;
+        leaf.delay = pick({0, 0, 1}) ? between(0, .05f) : 0.;
+        leaf.radius_max = 3000;
+        plan.leaves.push_back(leaf);
+        const Vec3 place{between(-3500, 3500), between(-500, 500), 0};
+        const bool flat = dice() % 4 == 0;
+        AudioMixer mixer[2];
+        uint32_t id[2];
+        for (int k = 0; k < 2; ++k) {
+            mixer[k].add_asset(asset, encoded);
+            mixer[k].set_listener({0, 0, 0}, 0, 0);
+            id[k] = mixer[k].play(plan, "cue", "Default", flat ? nullptr : &place, 1.f, 1.f);
+        }
+        for (int tick = 0; tick < 8; ++tick) {
+            const int change = int(dice() % 12);
+            const float x = between(0, 1.5f), y = between(.4f, 2.f), dt = pick({0, 1}) ? between(.001f, .07f) : 1.f / 30;
+            const Vec3 ear{between(-3000, 3000), 0, 0};
+            for (int k = 0; k < 2; ++k) {
+                if (change == 0) mixer[k].adjust_volume(id[k], x * .05f, x);
+                if (change == 1) mixer[k].modulate(id[k], 0, x, y);
+                if (change == 2) mixer[k].modulate(id[k], 0, 1.f, y, x);
+                if (change == 3) mixer[k].fade(id[k], x * .1f, 0);
+                if (change == 4) mixer[k].set_listener(ear, x, 0);
+                mixer_slow = k == 0;
+                mixer[k].tick(dt);
+            }
+            mixer_slow = false;
+            for (const bool right : {false, true}) {
+                const auto &a = mixer[0].mixed(right), &b = mixer[1].mixed(right);
+                CHECK_EQ(a.size(), b.size());
+                for (size_t i = 0; i < a.size(); ++i) {
+                    other += std::memcmp(&a[i], &b[i], 4) != 0;
+                    heard += a[i] != 0;
+                }
+                compared += a.size();
+            }
+            other += mixer[0].block() != mixer[1].block() || mixer[0].playing(id[0]) != mixer[1].playing(id[1]);
+        }
+        looped += leaf.loop_count != 1;
+        ended += !mixer[0].playing(id[0]);
+    }
+    std::printf("  %llu samples compared, %llu not zero, %llu different; %d waves with a loop, %d ended\n",
+                (unsigned long long)compared, (unsigned long long)heard, (unsigned long long)other, looped, ended);
+    CHECK_EQ(other, 0u);
+    CHECK(heard > compared / 10);
+}
+#endif
 
 TEST(audio_mixer_ima_loop_wrap_reloads_the_earlier_block) {
     // 48 kHz source: step 1, integer cursors. The loop starts at block 1, so a

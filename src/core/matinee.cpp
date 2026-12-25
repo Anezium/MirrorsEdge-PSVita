@@ -513,6 +513,7 @@ void Matinee::set_actor_loc(Object* actor, const Vec3& v) {
     ensure_actor_fields();
     if (actor && actor->props && actor_class_ && p_location_ && actor->is_a(actor_class_)) {
         std::memcpy(actor->props + p_location_->offset, &v, sizeof v);
+        world_.stored(actor, p_location_);
         return;
     }
     world_.set_vec(actor, "Location", v);
@@ -522,6 +523,7 @@ void Matinee::set_actor_rot(Object* actor, const Rot3& r) {
     ensure_actor_fields();
     if (actor && actor->props && actor_class_ && p_rotation_ && actor->is_a(actor_class_)) {
         std::memcpy(actor->props + p_rotation_->offset, &r, sizeof r);
+        world_.stored(actor, p_rotation_);
         return;
     }
     world_.set_rot(actor, "Rotation", r);
@@ -1050,28 +1052,43 @@ void Matinee::bind_group_actors(Object* op, Object* data, Play* play) const {
     }
 }
 
+void Matinee::skeletal_targets(Object* op, std::vector<SkeletalTarget>& targets) const {
+    auto* skeletal = lk_.find_class("Engine.SkeletalMeshActor");
+    auto* data = skeletal ? resolve_data(op) : nullptr;
+    if (!data) return;
+    Play binding;
+    bind_group_actors(op, data, &binding);
+    for (const auto& group : binding.groups) {
+        if (!group.actor || !group.actor->is_a(skeletal)) continue;
+        for (auto* track : object_array(group.group, "InterpTracks")) {
+            if (!track->cls || get_bool(track, "bDisableTrack")) continue;
+            const auto cls = track->cls->path();
+            const bool move = cls == "Engine.InterpTrackMove";
+            if (move || (cls == "Engine.InterpTrackAnimControl" && array_count(track, "AnimSeqs")))
+                targets.push_back({op, group.group, group.actor, track, move});
+        }
+    }
+}
+
 std::vector<Matinee::SkeletalTarget> Matinee::skeletal_targets(const std::string& level) const {
     std::vector<SkeletalTarget> targets;
-    auto* skeletal = lk_.find_class("Engine.SkeletalMeshActor");
-    if (!interp_class_ || !skeletal) return targets;
+    if (!interp_class_) return targets;
     for (size_t i = 0; i < lk_.packages().size(); ++i) {
-        if (lk_.packages()[i]->name() != level) continue;
-        for (auto* op : lk_.package_exports(i)) {
-            if (!op || !op->props || !op->is_a(interp_class_)) continue;
-            auto* data = resolve_data(op);
-            if (!data) continue;
-            Play binding;
-            bind_group_actors(op, data, &binding);
-            for (const auto& group : binding.groups) {
-                if (!group.actor || !group.actor->is_a(skeletal)) continue;
-                for (auto* track : object_array(group.group, "InterpTracks")) {
-                    if (!track->cls || get_bool(track, "bDisableTrack")) continue;
-                    const auto cls = track->cls->path();
-                    const bool move = cls == "Engine.InterpTrackMove";
-                    if (move || (cls == "Engine.InterpTrackAnimControl" && array_count(track, "AnimSeqs")))
-                        targets.push_back({op, group.group, group.actor, track, move});
-                }
-            }
+        const auto& package = *lk_.packages()[i];
+        if (package.name() != level) continue;
+        // A large level has thousands of objects and a few of these actions. The class of each stands in the
+        // table of the package, so the others are not read from memory.
+        enum Answer : uint8_t { Unknown, No, Yes };
+        std::vector<uint8_t> imported(package.imports().size(), Unknown);
+        const auto& objects = lk_.package_exports(i);
+        for (size_t at = 0; at < objects.size(); ++at) {
+            auto* op = objects[at];
+            const int64_t cls = at < package.exports().size() ? package.exports()[at].class_index : 0;
+            uint8_t* known = cls < 0 && size_t(-cls) <= imported.size() ? &imported[size_t(-cls) - 1] : nullptr;
+            if (!op || (known && *known == No)) continue;
+            const bool action = op->is_a(interp_class_);
+            if (known && op->cls) *known = action ? Yes : No;
+            if (action && op->props) skeletal_targets(op, targets);
         }
     }
     return targets;
@@ -1974,6 +1991,7 @@ void Matinee::terminate(Play* play, bool restore) {
                         if (y) std::memcpy(a + y->offset, &ti.saved_vec.y, 4);
                         if (z) std::memcpy(a + z->offset, &ti.saved_vec.z, 4);
                     }
+                    world_.stored(ti.actor, ti.prop);
                 }
                 set_bool(ti.actor, "bHidden", ti.saved_hidden);
             }
@@ -2250,6 +2268,7 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
             if (x) std::memcpy(actor->props + ti->prop->offset + x->offset, &v.x, 4);
             if (y) std::memcpy(actor->props + ti->prop->offset + y->offset, &v.y, 4);
             if (z) std::memcpy(actor->props + ti->prop->offset + z->offset, &v.z, 4);
+            world_.stored(actor, ti->prop);
         }
         break;
     case TrackColorProp:

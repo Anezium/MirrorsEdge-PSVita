@@ -497,7 +497,7 @@ Object* map_export(World& world, int id) {
 
 // Use the retail directory and real package linker, with injectable phase
 // callbacks and no gameplay. The full Session exchange is exercised below.
-enum class BatchCase { Slice, Room, Visit, Reads, Share, Wait, Ahead, Code, CodeCold, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
+enum class BatchCase { Slice, Room, Visit, Reads, Share, Wait, Reader, ReaderLate, ReaderAtOnce, Ahead, Code, CodeCold, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
 
 void batch_case(BatchCase mode, int binding_steps = 0) try {
     const auto* data = std::getenv("ME_SP01_DATA");
@@ -705,6 +705,63 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
         CHECK_EQ(time(2, 8000), 10000u);
         CHECK_EQ(time(3, 9500), 9500u);
         CHECK_EQ(time(4, 12000), 12000u);
+        return;
+    }
+    if (mode == BatchCase::Reader || mode == BatchCase::ReaderLate || mode == BatchCase::ReaderAtOnce) {
+        // Another thread has work between the bind of a level and its start.
+        const bool at_once = mode == BatchCase::ReaderAtOnce, never = mode == BatchCase::ReaderLate;
+        constexpr int visit = 11;
+        constexpr unsigned kVisitUs = 200000;
+        // The bind takes the whole time of its visit, or leaves some for the start.
+        constexpr int kSteps = 3;  // the time of a tick ends the questions twice
+        struct Arrival { std::string name; int needs; bool room; };
+        for (const auto& [name, needs, room] : std::vector<Arrival>{{first, 3, false}, {last, visit, false},
+                 {"Escape_Off_Aud", visit + 1, false}, {"Escape_Off_Lgts", visit + 7, false}, {"Escape_Off-R1_Aud", kSteps + 1, true}}) {
+            if (never && name != first) break;
+            stream.set_stock_kismet_actions(true);
+            // No level is cut by its size, but for one that has no time limit: its bind ends a visit.
+            const bool cut = at_once && name == last;
+            stream.set_slice_units(cut ? 16 : 1u << 20);
+            stream.set_slice_time(at_once ? 0 : room ? 60 * kVisitUs : kVisitUs);
+            int frame = int(stream.stats().loaded) * 1000 + 1, bound = 0, started = 0, asks = 0;
+            const auto wall = std::chrono::steady_clock::now();
+            stream.set_arrival_hooks({
+                [&](const Levels&) { bound = frame; },
+                [&](const Levels&) { started = frame; },
+                ignore,
+                [&, room = room](const Levels&, uint64_t) {
+                    bound = frame;
+                    if (!room) std::this_thread::sleep_for(std::chrono::microseconds(kVisitUs));
+                    return true;
+                },
+                [&, name = name](const Levels& batch, uint64_t deadline) {
+                    CHECK(batch == Levels{name} && !started);
+                    CHECK_EQ(deadline == 0, at_once);
+                    ++asks;
+                    CHECK_EQ(frame, at_once ? bound : bound + asks);  // the bind has used the time of its tick
+                    return at_once || asks == kSteps;
+                },
+                [&, needs = needs](bool wait) {
+                    CHECK(!started);
+                    CHECK_EQ(asks, at_once ? 1 : kSteps);
+                    CHECK_EQ(wait, at_once);
+                    return !never && !at_once && frame >= bound + needs;
+                }
+            });
+            CHECK(stream.request(name, true));
+            while (!stream.level_visible(name) && std::chrono::steady_clock::now() - wall < std::chrono::seconds(6)) {
+                stream.tick(++frame);
+                if (never) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            CHECK(stream.level_visible(name));
+            const auto waited = std::chrono::steady_clock::now() - wall;
+            // The visit that would have started it waits, and the next ticks go on with it.
+            if (at_once) CHECK_EQ(started, bound + (cut ? visit : 0));
+            else if (never) CHECK(waited > std::chrono::seconds(2) && waited < std::chrono::seconds(4));
+            else CHECK_EQ(started, bound + (room ? needs : std::max(needs, visit)));
+            CHECK(stream.release_request(name));
+            for (int i = 0; i < 60 && stream.level_loaded(name); ++i) stream.tick(++frame);
+        }
         return;
     }
     if (mode == BatchCase::Wait) {
@@ -1867,6 +1924,9 @@ TEST(me_campaign_model_read_waits_for_the_display_reader) {
 }
 TEST(me_campaign_requested_level_stays_in_a_room_that_nearly_holds_its_time) { batch_case(BatchCase::Share); }
 TEST(me_campaign_budget_rises_while_the_game_waits) { batch_case(BatchCase::Wait); }
+TEST(me_campaign_start_waits_for_the_reader_between_visits) { batch_case(BatchCase::Reader); }
+TEST(me_campaign_start_goes_on_without_a_late_reader) { batch_case(BatchCase::ReaderLate); }
+TEST(me_campaign_start_in_one_step_waits_in_the_tick) { batch_case(BatchCase::ReaderAtOnce); }
 TEST(me_campaign_private_preparation) { batch_case(BatchCase::Ahead); }
 TEST(me_campaign_prepared_code_gets_its_final_slots) {
     batch_case(BatchCase::CodeCold);

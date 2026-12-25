@@ -419,6 +419,26 @@ TEST(me_sp01_vita_snapshot_lane_failure_and_recovery) {
     }
 }
 
+// While the draw waits for the display, the snapshot does without the render thread.
+TEST(me_sp01_vita_early_snapshot_is_not_held_by_the_display) {
+    const auto game = std::this_thread::get_id();
+    SceneFramePipeline pipeline(true, false);
+    std::atomic<bool> shown{false};
+    pipeline.submit([&] { pipeline.release(); while (!shown) std::this_thread::yield(); });
+    pipeline.wait_released();
+    CHECK(pipeline.busy());
+    CHECK(pipeline.snapshot_lane().call([] { return std::this_thread::get_id(); }) == game);
+    shown = true;
+    pipeline.wait();
+    CHECK(pipeline.snapshot_lane().call([] { return std::this_thread::get_id(); }) != game);
+    // The first draw is still held back: the wait gives it over and joins it.
+    SceneFramePipeline held(true, true);
+    bool drawn = false;
+    held.submit([&] { drawn = true; });
+    held.wait_released();
+    CHECK(drawn);
+}
+
 TEST(me_sp01_vita_live_flag_is_opt_in) {
     amrtest::TempDir root("me-sp01-flag-XXXXXX");
     CHECK(!sp01_live_flag_present(root.path));
@@ -515,6 +535,9 @@ TEST(me_sp01_vita_chapter_paths) {
     CHECK_EQ(committed_render_zone(storm, partial, 4), 4);
     CHECK(session.zone_scene_path(2) == stage + "/E2/scene/Escape_p.vsc");
     CHECK(session.zone_scene_path(-1).empty() && session.zone_scene_path(9).empty());
+    // Voices are taken from a folder that holds them, so the folder has to be there.
+    std::filesystem::create_directories(stage + "/audio/FRA");
+    std::ofstream(stage + "/audio/FRA/audio.vap") << "1";
     CHECK(session.zone_audio_dir(0) == stage + "/audio/FRA");
     CHECK(session.zone_audio_dir(0) == session.zone_audio_dir(2));
     CHECK(session.zone_texture_dir(0) == scene);
@@ -1204,6 +1227,8 @@ TEST(me_sp01_vita_zone_swap_contract_is_closed_without_story) {
     const size_t slash = options.stage.find_last_of('/');
     const std::string zone2 = options.stage.substr(0, slash + 1) + "sp01_z2";
     CHECK(session.zone_scene_path(Sp01RenderZone::Zone2) == zone2 + "/scene/Edge_Pt2.vsc");
+    std::filesystem::create_directories(zone2 + "/audio/FRA");
+    std::ofstream(zone2 + "/audio/FRA/audio.vap") << "1";
     CHECK(session.zone_audio_dir(Sp01RenderZone::Zone2) == zone2 + "/audio/FRA");
 
     SceneBindingPlan empty_plan({});

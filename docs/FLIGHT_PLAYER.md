@@ -258,6 +258,9 @@ even on failure. Timed runs leave existing pictures untouched. For a separate
 visual check, create `ux0:data/me/flight-pictures.flag` before launch to
 write one 960 by 544 RGB PPM per checkpoint, including `flight-Start.ppm`
 and `flight-Office.ppm`. Remove the flag before measuring frame gaps.
+To compare two settings, create `tick_pictures.flag` instead: every 150 ticks
+it writes `flight-tick<tick>.ppm`, so two runs of one route show the same tick.
+Leave the second after each picture out of a timing.
 Reinstall the ordinary release for normal play.
 
 ## What an automatic run does not do like a real play

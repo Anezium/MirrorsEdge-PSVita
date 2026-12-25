@@ -382,7 +382,18 @@ TEST(package_retained_native_export_survives_release_and_is_consumed) {
     CHECK_EQ(package->retained_native_export_bytes(instance), resident);
     CHECK(package->read_native_export(instance, actual, &error));
     CHECK(actual == expected);
+#ifdef AMR_TEST_SWITCHES
+    // Whoever looks at used up bytes would take the asset for an empty one.
+    bool refused = false;
+    try {
+        (void)package->peek_native_export(instance, 4, actual);
+    } catch (const std::logic_error&) {
+        refused = true;
+    }
+    CHECK(refused);
+#else
     CHECK(!package->peek_native_export(instance, 4, actual));
+#endif
     CHECK_EQ(package->retained_native_export_bytes(instance), size_t(0));
     CHECK(!package->read_native_export(instance, actual, &error));
     CHECK(!package->read_native_export(instance, actual, &error));

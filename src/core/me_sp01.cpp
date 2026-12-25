@@ -18,8 +18,10 @@
 #include "animtree.h"
 #include "audio_runtime.h"
 #include "body_blob.h"
+#include "decode_ahead.h"
 #include "exit_step.h"
 #include "kismet.h"
+#include "matinee.h"
 #include "me_placement.h"
 #include "me_training.h"
 #include "me_weapon_tick.h"
@@ -1242,6 +1244,7 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
     const auto* action = lk.find_class("Engine.SeqAct_ActorFactory");
     const auto* spawn = lk.find_class("TdGame.TdActorFactoryAI");
     const auto* group = lk.find_class("Engine.InterpGroup");
+    const auto* scene = lk.find_class("Engine.SeqAct_Interp");
     const auto* play = lk.find_class("TdGame.SeqAct_TdAIPlayAnimation");
     const auto* add = lk.find_class("TdGame.SeqAct_TdAddAdditionalAnimSets");
     auto& template_paths = work.template_paths;
@@ -1250,6 +1253,8 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
     auto& components = work.components;
     auto& roots = work.roots;
     auto& assets = work.assets;
+    auto& ahead = templates.ahead;
+    if (!work.listed) ahead = {};
     if (ai && !work.listed) {
         auto record_path = [&](const std::string& path) {
             if (path.empty()) return;
@@ -1331,9 +1336,18 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
         if (action && spawn && o->is_a(action)) {
             auto* maker = apt::property(o, "Factory").object();
             if (!maker || !maker->is_a(spawn)) return;
-            for (bool local : {true, false}) keep_mesh(weapon_mesh(lk, td_factory_template(lk, o, maker), local));
+            const auto* guard = td_factory_template(lk, o, maker);
+            for (bool local : {true, false}) keep_mesh(weapon_mesh(lk, guard, local));
+            if (!guard) return;
+            for (const char* field : {"SkeletalMesh", "AdditionalSkeletalMesh"}) {
+                const auto path = apt::property(guard->cdo, field).as<ScriptArray>(PropKind::Str);
+                if (path.data && path.num > 1) ahead.meshes.insert(lk.find(str_get(path)));
+            }
+            ahead.meshes.insert(weapon_mesh(lk, guard, false));
+            ahead.meshes.erase(nullptr);
             return;
         }
+        if (o->is_a(scene)) ahead.scenes.push_back(o);
         if (o->is_a(play) || o->is_a(add)) {
             collect(o, "AnimationSets", keep_set);
             collect(o, "AdditionalAnimSets", keep_set);
@@ -1471,6 +1485,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
         AnimationRetentionScope scope(retention);
         retain_story_animations(lk, {}, &templates_);
     }
+    templates_.ahead.scenes.clear();  // their cast is prepared below
     // Keep the root tracks before releasing package bytes, but not the
     // zipline and beam pointers that the first input tick caches from Pt1.
     if (!chapter_->input_handoff_level.empty()) pt2_input_ = std::make_unique<MeParkourInput>(input_);
@@ -1579,11 +1594,15 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
                 attached_arrivals_.clear();
                 cast_attempts_ = 0;
                 arrival_.reset();
+                templates_.ahead = {};
             },
-            [this](const Levels& batch, uint64_t deadline) { return prepare_arrivals(batch, deadline); }
+            [this](const Levels& batch, uint64_t deadline) { return prepare_arrivals(batch, deadline); },
+            [this](const Levels&, uint64_t deadline) { return ask_ahead(deadline); },
+            [this](bool wait) { return animtree_decoded_ahead(scene.world.linker(), wait); }
         });
     }
     for (const auto& pkg : lk.packages()) pkg->release_bytes();
+    ask_ahead();
     streaming->set_event_sink([this](const StreamingEvent& change) { stream_changed(change); });
     w.kismet()->set_action_observer([this](Object* op, int pin) {
         if (op->package == scene.world.world_info()->package) {
@@ -1650,6 +1669,44 @@ void Session::stream_changed(const StreamingEvent& change) {
     }
     if (scene.collision.level(name)) return;  // visibility change
     throw std::logic_error("unprepared story arrival " + name);
+}
+
+bool ask_ahead(World& world, StoryAhead& ahead, const std::function<bool()>& over) {
+    auto& lk = world.linker();
+    while (ahead.scene < ahead.scenes.size()) {
+        std::vector<Matinee::SkeletalTarget> targets;
+        world.kismet()->matinee()->skeletal_targets(ahead.scenes[ahead.scene++], targets);
+        for (const auto& target : targets)
+            if (!target.movement && target.actor->package == target.op->package)
+                ahead.cast[target.actor].push_back(target.track);
+        if (over()) return false;
+    }
+    while (!ahead.cast.empty()) {
+        const auto actor = ahead.cast.begin();
+        const auto& tracks = actor->second;
+        animtree_decode_ahead(lk, MeMatineeCast::clips(actor->first, tracks[ahead.track], tracks), true);
+        if (++ahead.track == tracks.size()) {
+            ahead.cast.erase(actor);
+            ahead.track = 0;
+        }
+        if (over()) return false;
+    }
+    while (!ahead.meshes.empty()) {
+        animtree_decode_ahead(lk, {ahead.meshes.extract(ahead.meshes.begin()).value()}, false);
+        if (over()) return false;
+    }
+    ahead = {};
+    return true;
+}
+
+bool Session::ask_ahead(uint64_t deadline) {
+    if (!sp01::ask_ahead(scene.world, templates_.ahead, [&] { return deadline && activation_clock() >= deadline; }))
+        return false;
+    if (const auto work = animtree_ahead_work(scene.world.linker()); work.asked)
+        streaming->record_publication("decode ahead f" + std::to_string(scene.world.frame()) + " asked=" +
+            std::to_string(work.asked) + " taken=" + std::to_string(work.taken) + " late=" + std::to_string(work.late) +
+            " waiting_bytes=" + std::to_string(work.waiting_bytes) + " thread_us=" + std::to_string(work.thread_us));
+    return true;
 }
 
 // The game already stands still for the collection of the levels that left.

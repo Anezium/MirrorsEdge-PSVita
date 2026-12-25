@@ -14,6 +14,9 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <mutex>
+#include <set>
+#include <stdexcept>
 
 namespace amr {
 
@@ -1182,12 +1185,34 @@ Package::Memory Package::memory() const {
     m.body_slots = bodies_.capacity() * sizeof(BodyRef) + body_blocks_.capacity() * sizeof(void*);
     m.scratch = scratch_.capacity();
     if (blob_) m.blob = blob_->resident();
-    for (const auto& entry : retained_native_exports_) m.retained_native += entry.second.bytes.capacity();
-    for (const auto& entry : held_natives_) m.retained_native += entry.second.bytes.capacity();
+    for (const auto& entry : retained_native_exports_) m.retained_native += entry.second.bytes->capacity();
+    for (const auto& entry : held_natives_) m.retained_native += entry.second.bytes->capacity();
     return m;
 }
 
+#ifdef AMR_TEST_SWITCHES
+// Kept bytes that a read has used up, for Package::peek_native_export. Packages die on several threads.
+struct UsedExports {
+    std::mutex lock;
+    std::set<std::pair<const Package*, size_t>> all;
+};
+static UsedExports& used_exports() {
+    static auto& used = *new UsedExports;
+    return used;
+}
+static void note_used_export(const Package* package, size_t index) {
+    std::lock_guard<std::mutex> guard(used_exports().lock);
+    used_exports().all.emplace(package, index);
+}
+Package::~Package() {
+    auto& used = used_exports();
+    std::lock_guard<std::mutex> guard(used.lock);
+    used.all.erase(used.all.lower_bound({this, 0}), used.all.upper_bound({this, SIZE_MAX}));
+}
+#else
+static void note_used_export(const Package*, size_t) {}
 Package::~Package() = default;
+#endif
 
 Name Package::read_name(Reader& r) const {
     int32_t idx = r.i32();
@@ -1288,8 +1313,10 @@ bool Package::retain_native_export(size_t index, std::string* error, NativeExpor
 
     // The animation/mesh decoder still receives the original cooked export.
     // Keep a smaller lossless copy when the native payload compresses.
+    const bool mesh = index_name(exports_[index].class_index) == name_table().make("SkeletalMesh");
+    const size_t start = mesh ? native_start(index, cooked) : 0;
     if (encoder) encoder->compress_if_smaller(cooked, summary_.is_me() ? 1 : 3);
-    retained_native_exports_.emplace(index, RetainedNativeExport{std::move(cooked), 0});
+    retained_native_exports_.emplace(index, RetainedNativeExport{std::move(cooked), 0}).first->second.native_start = start;
     return true;
 }
 
@@ -1310,15 +1337,23 @@ bool Package::retain_native_tail(size_t index, std::vector<uint8_t> cooked, size
 
 size_t Package::retained_native_export_bytes(size_t index) const {
     const auto it = retained_native_exports_.find(index);
-    return it == retained_native_exports_.end() ? 0 : it->second.bytes.capacity();
+    return it == retained_native_exports_.end() ? 0 : it->second.bytes->capacity();
 }
 
 bool Package::peek_native_export(size_t index, size_t size, std::vector<uint8_t>& bytes) const {
     bytes.clear();
     const auto retained = retained_native_exports_.find(index);
+#ifdef AMR_TEST_SWITCHES
+    // The caller would get nothing, and most callers of this read take that for an asset without the data they want.
+    if (retained == retained_native_exports_.end()) {
+        std::lock_guard<std::mutex> guard(used_exports().lock);
+        if (used_exports().all.count({this, index}))
+            throw std::logic_error("a second read of bytes that a closed package kept: " + path_of(int32_t(index) + 1));
+    }
+#endif
     if (retained == retained_native_exports_.end() || retained->second.omitted_prefix ||
         size > size_t(exports_[index].serial_size)) return false;
-    const auto& stored = retained->second.bytes;
+    const auto& stored = *retained->second.bytes;
     if (stored.size() == size_t(exports_[index].serial_size)) {
         bytes.assign(stored.begin(), stored.begin() + std::ptrdiff_t(size));
         return true;
@@ -1337,6 +1372,17 @@ bool Package::peek_native_export(size_t index, size_t size, std::vector<uint8_t>
     if (out.pos == size) return true;
     bytes.clear();
     return false;
+}
+
+Package::KeptExport Package::share_native_export(size_t index) const {
+    const auto it = retained_native_exports_.find(index);
+    if (it == retained_native_exports_.end()) return {};
+    const auto omitted = it->second.omitted_prefix;
+    return {it->second.bytes, size_t(exports_[index].serial_size) - omitted, omitted, it->second.native_start};
+}
+
+void Package::drop_native_export(size_t index) const {
+    if (retained_native_exports_.erase(index)) note_used_export(this, index);
 }
 
 bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
@@ -1363,10 +1409,14 @@ bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
         const auto prefix = retained->second.omitted_prefix;
         if (prefix && !omitted_prefix) return fail("only the native tail was retained");
         if (omitted_prefix) *omitted_prefix = prefix;
-        auto stored = std::move(retained->second.bytes);
+        const auto held = std::move(retained->second.bytes);
         retained_native_exports_.erase(retained);
+        note_used_export(this, index);
+        auto& stored = *held;
         if (stored.size() == size - prefix) {
-            bytes = std::move(stored);
+            // A decode on another thread may still read them.
+            if (held.use_count() == 1) bytes = std::move(stored);
+            else bytes = stored;
             return true;
         }
         bytes.resize(size - prefix);

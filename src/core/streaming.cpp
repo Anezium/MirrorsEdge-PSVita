@@ -1,4 +1,5 @@
 #include "arrival_timing.h"
+#include "decode_ahead.h"
 #include "engine_clock.h"
 #include "activation_timing.h"
 #include "step_watch.h"
@@ -967,6 +968,9 @@ struct Streaming::Slice {
     unsigned pass = 0;
     bool started = false, progress = false, synthesized = false;
     bool visible = false, rebound = false, binding = false;
+    // See ArrivalHooks::ask. ask: the other thread does not know all of it yet. held_up: the last visit stopped there.
+    bool ask = false, ready = true, held_up = false;
+    uint64_t asked = 0;  // when it knew all, on the clock of the streaming
     uint64_t revision = 0, waiting = 0;
     LevelStreamGate::Ticket gate = 0;
     size_t pending_clear = size_t(-1);
@@ -1536,8 +1540,10 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
         // On the PC one visit does the whole arrival. While a film holds the
         // player, the rest of that visit goes on in the next tick as well.
         const bool resume = slice_->binding || player_held_;
-        if (resume || visits_.eligible()) {
+        if (resume || slice_->ask || visits_.eligible()) {
             publish_slice(slice_units_, deadline);
+            // The visit is not over: it goes on as soon as the other thread is ready.
+            if (slice_ && slice_->held_up) return;
             // The final private batch may use the whole budget after the
             // interval has elapsed. Keep startup eligible for the next tick.
             if (!resume || !slice_ || slice_->phase > Slice::Startup) visits_.consume();
@@ -1641,7 +1647,34 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
     // in. All of them in one tick would stop the picture. The visit waits, not its turn.
     if (room_end_ && deadline && !held && lk_.by_path_.unsettled()) return;
     publish_slice(units, deadline);
-    visits_.consume();
+    if (!slice_ || !slice_->held_up) visits_.consume();
+}
+
+void Streaming::ask_ahead(Slice& job, const ArrivalHooks::Levels& levels, uint64_t deadline) {
+    const auto after = wall_us();
+    job.ask = !arrivals_.ask(levels, deadline);
+    job.asked = clock();
+    job.ready = false;
+    log_slice("ask", levels.front(), 0, after);
+}
+
+// The start of a level waits for the other thread between two visits, which costs nothing, and for a short time
+// after that. Then it goes on: all that is not there is done in the tick, as it was before.
+bool Streaming::startup_ready(Slice& job, const ArrivalHooks::Levels& levels, uint64_t deadline) {
+    constexpr uint64_t kPatienceUs = 2'000'000;
+    job.held_up = false;
+    if (job.ask) {
+        ask_ahead(job, levels, deadline);
+        job.held_up = true;  // the start is a visit, and this may be a tick between two of them
+        return false;
+    }
+    if (job.ready) return true;
+    // Without a deadline the arrival is one step, and the tick is the same whatever the speed of the thread.
+    const bool at_once = !deadline || (model_ && !decode_ahead_ticks);
+    job.ready = arrivals_.ready(at_once) || at_once ||
+                clock() - job.asked > kPatienceUs;
+    job.held_up = !job.ready;
+    return job.ready;
 }
 
 void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, bool patient) {
@@ -1982,9 +2015,18 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
             log_slice("collision", name, unsigned(pre.objects.size()), after);
             debit(unsigned(pre.objects.size()));
             if (deadline && !visits_.eligible() && !player_held_) remaining = 0;
+            if (arrivals_.ask && !decode_ahead_slow) {
+                // The bind has used the time of this tick, so the next ones ask. A visit with time left goes on there.
+                job.ask = deadline && !model_;
+                if (!job.ask) ask_ahead(job, levels, 0);
+                else if (remaining) {
+                    job.held_up = true;
+                    remaining = 0;
+                }
+            }
             job.next();
         }
-        if (job.phase == Slice::Startup && remaining) {
+        if (job.phase == Slice::Startup && remaining && startup_ready(job, levels, deadline)) {
             if (job.pending_clear < state_.size()) {
                 const auto& prior = state_.levels()[job.pending_clear];
                 if (prior.loaded && !prior.visible && !state_.wants_loaded(prior.name)) {

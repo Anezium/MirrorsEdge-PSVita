@@ -168,6 +168,10 @@ struct AudioSubtitlePolicy {
 
 class AudioMixer {
 public:
+#ifdef AMR_TEST_SWITCHES
+    inline static uint64_t frames_by_loop[4]{};  // short, vorbis, fading, muffled
+    const std::vector<float>& mixed(bool right) const { return right ? mix_r_ : mix_l_; }
+#endif
     struct Event {
         enum class Kind { Start, Finish, Stop } kind = Kind::Start;
         uint32_t instance = 0;

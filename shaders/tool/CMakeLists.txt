@@ -32,10 +32,31 @@ vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR s
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_char_f_post.cg shaders/tex_char_f_post.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_post_lut_f.cg shaders/grade_post_lut_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_w1_lut_f.cg shaders/grade_w1_lut_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_direct_f.cg shaders/grade_direct_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_w1_lut_fade_f.cg shaders/grade_w1_lut_fade_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_w1_lut_death_f.cg shaders/grade_w1_lut_death_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_w1_lut_death_flat_f.cg shaders/grade_w1_lut_death_flat_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../sun_haze_f.cg shaders/sun_haze_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../haze_mesh_v.cg shaders/haze_mesh_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../haze_mesh_f.cg shaders/haze_mesh_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../taps_v.cg shaders/taps_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../speed3_v.cg shaders/speed3_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_speed_direct_f.cg shaders/grade_speed_direct_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_speed3_direct_f.cg shaders/grade_speed3_direct_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../light_speed_direct_f.cg shaders/light_speed_direct_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../light_speed3_direct_f.cg shaders/light_speed3_direct_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../lens_taps_f.cg shaders/lens_taps_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../lens_blur_f.cg shaders/lens_blur_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../lens_join_f.cg shaders/lens_join_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_hit_direct_f.cg shaders/grade_hit_direct_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_hit_bare_f.cg shaders/grade_hit_bare_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../taser_field_f.cg shaders/taser_field_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_taser_direct_f.cg shaders/grade_taser_direct_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glow_f.cg shaders/glow_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glow_blur_f.cg shaders/glow_blur_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glow_root_f.cg shaders/glow_root_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glow_join_f.cg shaders/glow_join_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_light_direct_f.cg shaders/grade_light_direct_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../speed_v.cg shaders/speed_v.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_speed_f.cg shaders/grade_speed_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_light_speed_f.cg shaders/grade_light_speed_f.cg
@@ -62,6 +83,8 @@ vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR s
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_f_opaque.cg shaders/tex_lit_f_opaque.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_f_lean_opaque.cg shaders/tex_lit_f_lean_opaque.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_f_post_opaque.cg shaders/tex_lit_f_post_opaque.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_half_f.cg shaders/tex_lit_half_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_half_srgb_f.cg shaders/tex_lit_half_srgb_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_f_nograde_opaque.cg shaders/tex_lit_f_nograde_opaque.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_char_f_opaque.cg shaders/tex_char_f_opaque.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_char_f_lean_opaque.cg shaders/tex_char_f_lean_opaque.cg

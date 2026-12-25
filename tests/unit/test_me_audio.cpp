@@ -1000,6 +1000,90 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
     CHECK_EQ(audio->stats().errors, 0);
 }
 
+// Every cue of the Office, played from its bank through the short loop and the old one: the sounds near and far, some that fade,
+// the music. The third run repeats the second, to show that the run itself always gives the same samples.
+TEST(me_audio_office_short_loop_gives_the_same_bits) {
+    const char *plain = std::getenv("ME_CAMPAIGN_PLAIN"), *data = std::getenv("ME_SP01_DATA"), *flight = std::getenv("ME_FLIGHT_AUDIO_BANKS");
+    if (!plain || !data || !flight) {
+        amrtest::skip("ME_CAMPAIGN_PLAIN, ME_SP01_DATA or ME_FLIGHT_AUDIO_BANKS unset");
+        return;
+    }
+    const auto& levels = campaign::chapter_for_id("sp01b")->zones.at(2);
+    const auto play = [&](bool slow, std::vector<int16_t>& out) {
+        mixer_slow = slow;
+        MeRuntime rt;
+        std::string why;
+        for (const auto& name : campaign::chapter_packages(levels)) {
+            auto p = Package::load_file(std::string(plain) + "/" + name + ".upk", Package::Mode::kStream, &why);
+            if (!p) p = Package::load_file(std::string(data) + "/plain/" + name + ".upk", Package::Mode::kStream, &why);
+            if (!p) throw std::runtime_error(name + ": " + why);
+            rt.linker.add_package(std::move(p));
+        }
+        rt.linker.link();
+        if (!load_pc_config(std::string(data) + "/game", "INT", &rt.config, &why)) throw std::runtime_error(why);
+        instantiate_all(rt.linker, &rt.instances, [&] { rt.applied = apply_config(rt.linker, rt.config, rt.config); });
+        (void)take_native_export_errors();
+        Vm vm(rt.linker);
+        World w(rt.linker, vm);
+        if (!w.adopt_levels(levels, &why)) throw std::runtime_error(why);
+        const auto saved = audio_options();
+        AudioRuntimeOptions options;
+        options.asset_dir = std::string(flight) + "/INT";
+        options.capture = true;
+        audio_set_options(options);
+        register_audio_natives(vm, w);
+        audio_set_options(saved);
+        auto* audio = audio_instance(vm);
+        CHECK(audio && audio->ready());
+        if (!audio || !audio->ready()) return;
+        size_t next = 0;
+        auto* actor = w.next_actor_of_class(rt.linker.find_class("Engine.AmbientSound"), &next);
+        std::vector<std::pair<std::string, Object*>> cues;
+        for (auto* o : rt.linker.objects())
+            if (o && apt::is_a(o, "SoundCue")) cues.push_back({o->path(), o});
+        std::sort(cues.begin(), cues.end());
+        const auto here = w.get_vec(actor, "Location");
+        std::fill(std::begin(AudioMixer::frames_by_loop), std::end(AudioMixer::frames_by_loop), 0);
+        std::vector<Object*> started;
+        for (size_t i = 0; i < cues.size() + 120; ++i) {
+            audio->set_listener({here.x + 10.f * float(i % 64), here.y, here.z}, float(i) * .01f, 0);
+            if (i < cues.size()) {
+                AudioCueInfo info;
+                audio_capture_cue(cues[i].second, &info);
+                float reach = 1000;
+                for (const auto& n : info.nodes)
+                    if (n.attenuate) reach = n.radius_max;
+                const Vec3 at{here.x + reach * .1f * float(i % 11), here.y + 100, here.z};
+                auto* sound = audio->create_component(actor, cues[i].second, i % 4 != 0, true, &at);
+                if (sound && i % 4 == 0) audio->component_fade_in(sound, .5f, .8f);
+                started.push_back(sound);
+            }
+            if (i >= 20 && i - 20 < started.size() && i % 3 == 0 && started[i - 20]) audio->component_fade_out(started[i - 20], .4f, 0);
+            if (i >= 60 && i - 60 < started.size() && started[i - 60]) audio->component_stop(started[i - 60]);
+            audio->tick(1.f / 30);
+        }
+        audio->flush_output();
+        out = audio->mixer().captured();
+        const auto& s = audio->mixer().stats();
+        const auto* f = AudioMixer::frames_by_loop;
+        std::printf("    %s: %zu cues, %zu samples, at most %d voices, %d voices started, voice frames: usual %llu, vorbis %llu, fading %llu, "
+                    "muffled %llu; silent %llu; mixer %.0f ms; errors %d\n", slow ? "old loop" : "short loop", cues.size(), out.size(), s.max_active, s.voices_started,
+                    (unsigned long long)f[0], (unsigned long long)f[1], (unsigned long long)f[2], (unsigned long long)f[3],
+                    (unsigned long long)s.silent_frames, s.mix_cpu_ms, audio->stats().errors);
+    };
+    std::vector<int16_t> quick, old, again;
+    play(false, quick);
+    play(true, old);
+    play(true, again);
+    mixer_slow = false;
+    CHECK(quick.size() == old.size() && old == again);
+    size_t heard = 0, different = 0;
+    for (size_t i = 0; i < old.size() && i < quick.size(); ++i) heard += old[i] != 0, different += old[i] != quick[i];
+    std::printf("    %zu samples not zero, %zu different\n", heard, different);
+    CHECK(heard > old.size() / 2);
+    CHECK_EQ(different, size_t(0));
+}
+
 // 012C3E60. Every place has its background; from a room the sounds of the street go down to 15 % in 0.6 s.
 TEST(me_audio_sp01_each_place_has_its_background) {
     const char* data = std::getenv("ME_SP01_DATA");

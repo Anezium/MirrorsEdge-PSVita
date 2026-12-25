@@ -3,7 +3,7 @@ title: Filter teleport contacts in snapshot order
 kind: perf
 scope: engine-in-game-file
 status: vita-measured
-commits: [142071ed, 19f576b7, 68094aa0]
+commits: [142071ed, 19f576b7, 68094aa0, bfc1f3ed]
 files: [src/core/actor_collision.h, src/core/actor_collision.cpp, src/vita/me_main.cpp, tools/me_pad_bench.cpp, tests/unit/test_actor_collision.cpp]
 games: [Mirror's Edge]
 ---
@@ -56,6 +56,31 @@ pursuit with this filter used 21.150 million. Touch checks on the calling thread
 617k to 105k. Peak live heap was 205.23, 204.98 and 205.04 MiB respectively.
 Vita estimate at 26.8 FPS for pursuit including the filter is +0.56 ms by process instructions
 and +0.64 ms by calling thread instructions. This addition has no console measurement.
+
+### The gates read again only after a store
+
+Every scan read one word of each excluded actor, some thousands of cold cache lines, and copied the list of all
+actors for callbacks that seldom came. In Mirror's Edge each word of a gate is one of the fields whose stores are
+counted for the touch lists (bCollideActors, CollisionComponent). The index keeps the slots whose gate has changed,
+with the count. While the count stays, the answer stays. While a function holds a lent field the gates are read as
+before. An edit of the actor list drops the answer. A scan now goes through the list of the world and copies it only
+before the first script function that it calls. `destinations_slow.flag` (host ME_DESTINATIONS_SLOW) gives the old
+way back, boot.log prints `ME destinations_slow=0/1`.
+
+Same game on Flight, seeds 1 to 3, 14,613 ticks: every actor, pose and script step the same. ME_CHECK_DESTINATIONS=1
+reads all gates again. On the Avenue 2,287 scans, 2,277 of them without reading a gate, 0 differences. Office 63 and
+57. ME_CHECK_TELEPORT=1 found no missing slot. Wrong programs: one that never reads the gates again gives 28
+differences on the Avenue and fails actor_collision_destination_hears_the_stores_into_its_gates, one that forgets a
+volume with another primary component fails the same case, one that does not copy the list before a callback fails
+actor_collision_destination_callbacks_keep_snapshot_order, one that offers a slot twice stops on both stretches.
+
+| Host, million instructions a tick | before | after | slowest tenth |
+| --- | --- | --- | --- |
+| Avenue | 3.555 | 3.525 (-0.85 %) | 10.648 to 10.585 |
+| Office fight | 3.325 | 3.313 (-0.4 %) | 5.471 to 5.440 |
+| Tunnels | 2.359 | 2.371 (inside the noise) | 3.892 to 3.905 |
+
+Not measured on the Vita. The host does not show the cold cache lines that are no longer read.
 
 ## Limits and reuse
 

@@ -47,6 +47,21 @@ Object* me_matinee_clip(Object* group, Name name, const Object* mesh) {
     return nullptr;
 }
 
+// The clip that a key of `track` names, for the rig with this mesh.
+static Object* track_clip(Object* track, Name name, const Object* mesh, const std::vector<Object*>& channels) {
+    auto* clip = me_matinee_clip(track->outer, name, mesh);
+    // Scraper's follow-up references the preceding group's player clip.
+    // Never search unrelated rigs or fall through to the third-person set.
+    if (!clip && me_first_person_rig(mesh)) {
+        for (auto* other : channels) {
+            if (other == track) continue;
+            clip = me_matinee_clip(other->outer, name, mesh);
+            if (clip) break;
+        }
+    }
+    return clip;
+}
+
 MeGroupActors me_group_actors(Object* op) {
     MeGroupActors groups;
     const auto links = apt::property(op, "VariableLinks");
@@ -184,6 +199,20 @@ bool MeMatineeCast::prepare_level(World& w, const std::string& name, std::string
     return true;
 }
 
+std::vector<Object*> MeMatineeCast::clips(Object* actor, Object* track, const std::vector<Object*>& tracks) {
+    std::vector<Object*> found;
+    auto* component = apt::property(actor, "SkeletalMeshComponent").object();
+    const auto* mesh = component ? me_cast_mesh(component) : nullptr;
+    // An unseen rig is only a place to hold on to. Its clips are not read.
+    const auto materials = size_t(std::max(0, apt::property(component, "Materials").array().num));
+    if (!mesh || (me_transparent_rig(component, materials) && !me_first_person_rig(mesh))) return found;
+    const auto keys = apt::property(track, "AnimSeqs");
+    for (int i = 0; i < keys.array().num; ++i)
+        if (auto* clip = track_clip(track, keys.element(i).field("AnimSeqName").as<Name>(PropKind::Name), mesh, tracks))
+            found.push_back(clip);
+    return found;
+}
+
 void MeMatineeCast::drop(const std::string& name) {
     // Streaming sends this event after freeing the level's objects.
     cast_order_.erase(std::remove_if(cast_order_.begin(), cast_order_.end(),
@@ -289,16 +318,7 @@ bool MeMatineeActor::prepare_track(Linker& lk, Object* track, const std::vector<
     for (int i = 0; i < keys.array().num; ++i) {
         auto entry = keys.element(i);
         const auto name = entry.field("AnimSeqName").as<Name>(PropKind::Name);
-        auto* clip = me_matinee_clip(track->outer, name, mesh_asset_);
-        // Scraper's follow-up references the preceding group's player clip.
-        // Never search unrelated rigs or fall through to the third-person set.
-        if (!clip && me_first_person_rig(mesh_asset_)) {
-            for (auto* other : channels) {
-                if (other == track) continue;
-                clip = me_matinee_clip(other->outer, name, mesh_asset_);
-                if (clip) break;
-            }
-        }
+        auto* clip = track_clip(track, name, mesh_asset_, channels);
         if (!clip) {
             error = "missing sequence " + names().str(name);
             return false;
