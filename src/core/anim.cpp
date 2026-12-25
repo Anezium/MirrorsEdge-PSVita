@@ -230,7 +230,7 @@ static bool find_tail(const Package& pkg, const ExportEntry& ex, NameTable& tabl
     // every AnimSequence in this cook has its tags there, and a wrong offset
     // can parse a few values as a shorter, bogus tag list.
     const size_t offsets[] = {0, 4, 8, 12, 16};
-    size_t best_end = 0;
+    size_t best_end = 0, empty_end = 0;
     bool found = false;
     for (size_t k = 0; k < 5; ++k) {
         const size_t start = base + offsets[k];
@@ -268,9 +268,11 @@ static bool find_tail(const Package& pkg, const ExportEntry& ex, NameTable& tabl
             found = true;
             break;
         }
+        if (ended && k == 0) empty_end = r.pos();
     }
     if (!found) {
-        out->error = "tagged property list did not end";
+        out->tail = empty_end;
+        out->error = empty_end ? "no tagged property" : "tagged property list did not end";
         return false;
     }
     out->tail = best_end;

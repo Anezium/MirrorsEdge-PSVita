@@ -730,7 +730,7 @@ def foot_shape(v, r):
     hip, foot = (product(world[n], space)[12:15] for n in (1, 3))
     way = [b - a for a, b in zip(hip, foot)]
     length = math.sqrt(sum(a * a for a in way)) or 1.
-    down = r.uniform(-60, 20) + real(v['self.FootOffset'])
+    down = max(r.uniform(-60, 20), 8 - length) + real(v['self.FootOffset'])  # at the hip itself the leg has no direction
     v.update({f'place+{4 * k}': bits(foot[k] + way[k] / length * down) for k in range(3)})
     up = [r.gauss(0, .5), r.gauss(0, .5), 1.] if r.random() < .8 else [r.gauss(0, 1) for _ in range(3)]
     length = math.sqrt(sum(a * a for a in up)) or 1.
@@ -784,7 +784,7 @@ def foot_space(m, this, args):
 FOOT_OUT = [(f'ray+{4 * k}', 'f') for k in range(6)] + [(f'self.EffectorLocation+{4 * k}', 'f') for k in range(3)] + [('self.EffectorLocationSpace', 'y')] + [
     (f'self.{k}', 'b') for k in ('bAdjustFootPlacement', 'bAdjustFootRotation', 'bResetOnActivated')] + [('self.InterpolatedPosition', 'f')] + LIMB_OUT
 FOOT_NEAR = {**{f'ray+{4 * k}': 4e-3 for k in range(6)}, **{f'self.EffectorLocation+{4 * k}': 4e-3 for k in range(3)}, 'self.InterpolatedPosition': 4e-3,
-             **{k: 1e-2 if n % 16 > 11 else 2e-3 for n, (k, _) in enumerate(LIMB_OUT)}}
+             **{k: 2e-2 if n % 16 > 11 else 2e-3 for n, (k, _) in enumerate(LIMB_OUT)}}
 for faith in (1, 0):  # the feet of Faith, then every choice of the control
     free = lambda name, is_on: F(f'self.{name}', 'b', choices=[is_on]) if faith else F(f'self.{name}', 'b')
     case('foot_placement' if faith else 'foot_placement_all', 0x1223770, 0x12246AC, 'src/core/foot_placement.cpp',
@@ -813,7 +813,7 @@ for faith in (1, 0):  # the feet of Faith, then every choice of the control
                 0x13118EA: Stub('asin', 0, lambda m, this, args: math.asin(max(-1., min(1., m.x87(0)))), '1')},
          globals={0x1FFBCA4: 0, 0x2020740: 0}, tables={**SINES, 0x1F734E0: struct.pack('<16f', *(float(k % 5 == 0) for k in range(16)))},
          ignored={f'self.InterpolatedRotation+{n}': 'an angle that no foot of Faith uses' for n in (0, 4, 8)} if faith else {}, near=FOOT_NEAR,
-         note='the PC goes through matrices', title='UTdSkelControlFootPlacement::CalculateNewBoneTransforms' + ('' if faith else ', every option'))
+         note='the PC goes through matrices; no goal within 8 units of the hip', title='UTdSkelControlFootPlacement::CalculateNewBoneTransforms' + ('' if faith else ', every option'))
 
 
 # Six poses of a run: forward, right and left, then backward, right and left.

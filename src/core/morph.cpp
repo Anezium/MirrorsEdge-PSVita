@@ -17,8 +17,9 @@ namespace amr {
 bool load_morph_shape(Object* target, MorphShape* out, std::string* error) {
     *out = {};
     CookedBody body;
+    // A target sets no property: its list is empty, and the reader cannot vouch for that. The checks below can.
     if (!target || !target->package || target->export_index < 0 ||
-        !read_cooked_body_prefix(*target->package, size_t(target->export_index), SIZE_MAX, &body)) {
+        (!read_cooked_body_prefix(*target->package, size_t(target->export_index), SIZE_MAX, &body) && !body.tail)) {
         if (error) *error = body.error.empty() ? "a morph target without its bytes" : body.error;
         return false;
     }
