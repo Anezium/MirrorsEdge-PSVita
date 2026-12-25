@@ -378,7 +378,7 @@ const ChapterSpec* chapter_for_map(const std::string& persistent) {
     return lookup(persistent, &ChapterSpec::persistent);
 }
 
-void add_chapters(std::istream& table) {
+Levels add_chapters(std::istream& table) {
     std::deque<ChapterSpec> read;
     int row = 0;
     for (std::string line; std::getline(table, line);) {
@@ -467,8 +467,10 @@ void add_chapters(std::istream& table) {
     if (table.bad()) throw std::runtime_error("chapter table read failed");
     for (const auto& spec : read)
         if (spec.default_checkpoint.empty()) throw std::runtime_error(spec.id + ": no default checkpoint");
+    Levels refused;
     for (auto& spec : read) {
         auto* known = chapter_for_id(spec.id);
+        if (known && (known->persistent != spec.persistent || known->sublevels != spec.sublevels)) refused.push_back(spec.id);
         if (!known && !chapter_for_map(spec.persistent)) chapters().push_back(std::move(spec));
         else if (known && known->persistent == spec.persistent && known->sublevels == spec.sublevels &&
                  known->live_sets.empty() && known->loads.empty() && known->streaming_volumes.empty()) {
@@ -480,6 +482,7 @@ void add_chapters(std::istream& table) {
             }
         }
     }
+    return refused;
 }
 
 const Checkpoint* ChapterSpec::checkpoint(const std::string& name) const {
