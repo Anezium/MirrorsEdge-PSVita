@@ -84,11 +84,11 @@ void play_crowd_death(Vm& vm, Frame& frame, Object* agent, uint8_t*) {
     w.set_bool(agent, "bRotateToTargetRot", false);
 }
 
-// UTextureMovie::Play (0x00f3e060), Pause (0x00f3e140) and Stop (0x00f3e200). The renderer plays the film
-// (core/screen_film.h) and reads the state here, as the parameter "film" of the TextureMovie.
+// The state of a film for the renderer, which plays it (core/screen_film.h): the parameter "film" of the TextureMovie.
 void film_state(Vm& vm, Object* movie, float state) {
     if (vm.me_state) vm.me_state->material_params.set(movie->path(), "film", state);
 }
+// UTextureMovie::Play (0x00f3e060), Pause (0x00f3e140) and Stop (0x00f3e200).
 void movie_play(Vm& vm, Frame& frame, Object* movie, uint8_t*) {
     vm.finish(frame);
     vm.world->set_bool(movie, "Paused", false);
