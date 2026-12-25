@@ -32,6 +32,10 @@ Shafts through windows (`Godray_Generic_Animated`) use two moving layers of nois
   along the three axes at each vertex, and the pixel program walks the eye ray to the nearest wall of that room.
 - **Through a wall.** Half of a cone or more can be behind the wall that it lights. Rooms are measured from the side of
   the lamp, and a corner behind the wall gets a negative distance, so the light ends on the wall.
+- **The room behind.** The PC draws the whole cone, so its light goes on behind the wall. That rest is a draw of its own,
+  cut off at the wall, with distances measured in the room behind (`behind` on the line `beam rooms`). The wall hides
+  it from the room of the lamp, so it costs pixels only in the room where the PC shows it.
+  `--no-beams-behind` leaves it out.
 - **Sum.** The frame holds 8-bit encoded colour. The programs read the frame, decode, add, encode and write.
   The decode is the exact inverse of the encode: where no light falls no value changes.
 - Other additive surfaces without view terms, such as lamp glass, are baked as emission times opacity and added the
@@ -85,7 +89,7 @@ other draws, hold the frame and the room. Batching and levels of detail copy the
 must copy bytes 12 to 23 of these vertices and the material flags without a change.**
 
 ## Proof
-Eight unit tests `me_beam_`, `me_material_graph_additive_light_is_emission_times_opacity` and
+Unit tests `me_beam_` (`me_beam_goes_on_behind_a_wall` for the rest of a cone, not yet with the maps), `me_material_graph_additive_light_is_emission_times_opacity` and
 `me_path_view_beam_fades_before_a_wall_that_its_room_knows`, all with made-up data.
 
 Pictures of `me_path_view` on the pixels that additive light covers, through the grade, against the PC game at the same
@@ -124,9 +128,11 @@ the test: no light. Half of the 2,200 refused triangles do have light there.
 ## Limits and reuse
 - Doors and lifts do not shorten a beam, and a room is a box: an open door in it gives an error of up to .2 on a few
   pixels.
-- A cone that goes through a wall is not drawn in the room behind. It ends on the wall with no soft end: accepted
-  (N22 of the list of missing things). The cook prints how many beams meet a wall before their far end (`cut_by_wall`)
-  and the smallest part of a beam that is left (`least_kept`), on the line `beam rooms` of each level.
+- A cone that goes through a wall ends on it with no soft end: accepted (N22 of the list of missing things). The cook
+  prints how many beams meet a wall before their far end (`cut_by_wall`) and the smallest part of a beam that is left
+  (`least_kept`), on the line `beam rooms` of each level.
+- The rest of a cone goes on in the first room behind the wall, not in a second one. A cone that also passes beside the
+  wall (`beside` on the same line) has no rest, because its light would count twice. Shafts have none.
 - The light that a lit additive glass reflects is left out (`additive-reflected-light-dropped`).
 - The long shafts of the office are not visible from the path of the player, so their pictures are not compared.
 - The gain is not measured on a console yet. `sides_us` neither.
