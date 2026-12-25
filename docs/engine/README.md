@@ -203,7 +203,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 395)
+## Behaviour of the original engine (`rule`, 407)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -217,6 +217,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A BSP triangle may only move by whole repeats of its own texture](rule-bsp-texture-phase.md) | engine | host-proven | In the last corridor of Flight the red band at the foot of the walls was on top, and moved from wall to wall. |
 | [A clip node can take the root of its clip away](rule-root-settings-of-a-clip.md) | engine | host-proven | Some clips are made at a place of their own, away from the actor that plays them. |
 | [A clip with root motion carries her, whatever the move](rule-clip-carries-her.md) | engine | host-proven | On the PC, some clips move her: a grab at nothing, the kick on a policeman from above, the landing of an air barge, a death. |
+| [A component that a script attaches to a bone follows that bone, with its own offset, angle and scale](rule-attached-component-follows-its-bone.md) | engine | proposed | The dust of a slide and the burst of a blow start at the middle of the body, not at the foot or the head. |
 | [A crossfader mixes its two clips even when no blend runs](rule-crossfader-shares.md) | engine | host-proven | While Faith hung under a bar, her legs were in the wrong place: the left foot up to 38 units, the right foot up to 24, the hands about 1. |
 | [A cylinder that nobody carries is round for a sweep](rule-upright-cylinder-check.md) | engine | host-proven | A box or a line that passed the corner of a cylinder was stopped by the square around it. |
 | [A destroyed actor is freed at the next collection](rule-collect-destroyed-actors.md) | engine | host-proven | A story played from its start to the Avenue lift stopped with `std::bad_alloc`. |
@@ -235,6 +236,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A link between two covers has the cost of the engine](rule-links-between-covers.md) | engine | host-proven | A guard could follow a cover slip, a mantle or a wall climb of the engine, moves that no pawn of this game can do. |
 | [A loose prop of a level has a body, asleep until something asks](rule-loose-props-of-a-level.md) | engine | host-proven | A loose thing of a level moved after a blow or a barge only. |
 | [A loose prop takes its solid shape along when it moves](rule-a-moved-prop-takes-its-walls-along.md) | engine | host-proven | Three faults of [the loose props](rule-loose-props-of-a-level.md), found by a reading of the code: 1. |
+| [A mesh particle wears the material that its module names](rule-particle-mesh-wears-its-module.md) | engine | proposed | Steam shafts, bullet tracers and other mesh particles had the material of the mesh file, often a plain grey one. |
 | [A mesh without simple collision answers with its triangles](rule-mesh-without-simple-collision.md) | engine | host-proven | A floor of the storm drain let every box through, and a glass wall of the lobby let boxes and lines through. |
 | [A move touches the volumes it crosses](rule-volumes-along-a-move.md) | engine | host-proven | In Jacknife the player lands on a girder that must turn under her. |
 | [A mover pushes who stands in its way](rule-a-mover-pushes-who-stands-in-its-way.md) | engine | host-proven | A door that opened went through her, and a lift door closed on her without a word. |
@@ -253,6 +255,8 @@ Inside a kind, what any UE3 game can use comes first.
 | [A sound of a clip has the subtitle priority of a story line](rule-subtitle-of-a-clip-sound.md) | engine | host-proven | Two sounds with a subtitle can play at once. |
 | [A sound that starts out of reach never starts](rule-sound-out-of-reach.md) | engine | host-proven | Ours started every sound that a script asks for, wherever the player was. |
 | [A spawned actor belongs to the level of its owner and leaves without a script call](rule-spawn-in-level-of-owner.md) | engine | host-proven | Memory grew with each death and each Continue, until the console refused an allocation in normal play. |
+| [A sprite that changes nothing on the screen is not drawn](rule-particle-unseen-is-left-out.md) | engine | proposed | A sprite at the start or the end of its fade costs the same pixels as one that is dense, and shows nothing. |
+| [A sprite whose module names a part without a size shows one texel, so it is not drawn](rule-particle-one-texel.md) | engine | proposed | The glowing pieces of an exploding barrel, and the smoke of an exploding gas can, would show the first of sixteen parts of their picture. |
 | [A state goes on after the call that pushed another state](rule-state-return-after-push.md) | engine | host-proven | In the Office a policeman ran to his place, fired one round and turned his back. |
 | [A Stop sent to a sound action that has ended still goes on to the next action](rule-stop-of-a-finished-sound.md) | engine | host-proven | A line of a talk could stay away. |
 | [A struct that a package saves in part keeps the other members of its class](rule-inherited-struct-members.md) | engine | host-proven | Values of the class defaults were 0 after loading: particles had no random size, speed or rotation, the picture effect of the slow motion had no fades. |
@@ -271,11 +275,14 @@ Inside a kind, what any UE3 game can use comes first.
 | [An action that runs reads its linked variables again in each step](rule-linked-variables-in-each-step.md) | engine | host-proven | Two things that a player sees. |
 | [An actor is fitted in the world at its spawn point](rule-spawn-in-free-space.md) | engine | host-proven | The officers of Flight E7 had their feet in the ground until their first jump: centre at z 1348.2, 1389.0 on the PC. |
 | [An animation group keeps the clip that fires its marks, and chooses the clip it follows on each tick](rule-animation-group-leaders.md) | engine | host-proven | Clips of one group (`AnimGroups` of the tree) play in step: one of them leads the time, one may fire its marks (steps, sounds). |
+| [An effect far away takes the level of detail that its distances name](rule-particle-level-by-distance.md) | engine | proposed | Our effects always ran their first level. |
 | [An effect that a startup class names is found in the level that carries it](rule-effect-named-at-startup.md) | engine | host-proven | The muzzle flash, the tracer and the shells of a weapon had no emitter at all: the effect started, lived for no time and made nothing. |
+| [An effect that nobody can see is not simulated, and catches up when it is seen](rule-particle-out-of-sight.md) | engine | proposed | A level of Mirror's Edge has hundreds of effects that run from its start. |
 | [An object made from a template keeps every flag of the template](rule-new-with-a-template.md) | engine | host-proven | A `DecalComponent` that a script made with `new(...) class (template)` had lost `bProjectOnBSP` and `bProjectOnStaticMeshes`, so no surface took it. |
 | [Animations of the interface change opacity and colour as on the PC](rule-interface-animations.md) | engine | host-proven | The logo, the stars of a race and the picture of the pad fade and flash by small animations of the engine. |
 | [Apply PrePivot before actor scale and rotation when placing brushes](rule-brush-prepivot.md) | engine | host-proven | Flight skipped RPA_Lower. |
 | [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md) | engine | host-proven | Actors were started in an order that the original never uses, so an actor could look for another one that was not ready. |
+| [Broad smoke is drawn at half its size, one quad for the sprites that lie over each other](rule-particle-half-smoke.md) | engine | proposed | The sprites of a smoke lie over each other, and each reads and writes the frame again. |
 | [Dispatch callbacks in stable object and activation order](rule-script-order.md) | engine | host-proven | Two runs of the same host executable destroyed different crowd agents first on the same streaming tick. |
 | [Distant sounds lose their high tones](rule-distant-sounds-lose-high-tones.md) | engine | host-proven | Steps, shots, sirens and trains far away were as clear as near ones, only not as loud. |
 | [Do not trust the stored skip length when a script calls on None](rule-bytecode-none-context.md) | engine | host-proven | After `None.Something`, the interpreter continued in the middle of another instruction. |
@@ -303,6 +310,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Particle helpers stay unseen, sprites lie on their axis and turn clockwise, pieces point along their speed](rule-particle-axis-helper-direction.md) | engine | host-proven | Grey dots showed at the electric fence, the air duct, the subway map and the banged door. |
 | [Particle systems must finish at the right tick because script waits for them](rule-particle-finish-and-pool.md) | engine | host-proven | Effects look like decoration, but gameplay stops if `OnSystemFinished` never comes or comes too early. |
 | [Particles that meet the world: shells and glass bounce, stop and are heard](rule-particles-meet-the-world.md) | engine | host-proven | A shell that leaves a weapon fell through the floor and made no sound. |
+| [Particles turn about a line, and take a colour or a direction that the game gives](rule-particle-line-and-colour.md) | engine | proposed | Three things of the particles were not read: `ParticleModuleAttractorLine` (smoke that is drawn round a fan), `ParticleModuleColorByParameter` (the ghost trail of the time trials) and `DistributionVectorParticleParameter` (the steam of the vents that the helicopter blows away). |
 | [Paths join the streamed parts of a level](rule-paths-between-level-parts.md) | engine | host-proven | No policeman could walk from one streamed part of a level to another. |
 | [Pictures of the interface are fitted, stretched and faded as on the PC](rule-interface-image.md) | engine | host-proven | Panels, buttons and arrows of the real menus are pictures that a style fits to a box: kept in proportion, bound to their own size, or stretched around their corners. |
 | [Reading or writing list[i].x behind the end leaves the list as it is](rule-lists-do-not-grow-under-a-member.md) | engine | host-proven | A script that read `list[5].x` of a list with 2 elements left a list with 6. |
@@ -311,6 +319,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Scenery is left out beyond its own draw distance](rule-scenery-has-a-draw-distance.md) | engine | host-proven | The makers gave many placed meshes a distance beyond which they are not drawn. |
 | [SeqAct_ChangeCollision writes the flags of the mesh too](rule-change-collision-writes-the-mesh.md) | engine | host-proven | Resuming Jacknife at the checkpoint `construction` dropped the player through a girder, three times in a row. |
 | [Sliders, option buttons and the boxes of widgets follow the PC](rule-interface-values.md) | engine | host-proven | A widget gives a box to each of its pictures and texts, and a slider or an option button changes a value with a key. |
+| [Smoke, steam and flying paper are moved by a fluid, in steps of at most 0.02 s](rule-particle-fluid-moves-smoke.md) | engine | proposed | Ours moves the particles of `TypeDataPhysX` and `TypeDataMeshPhysX` like plain sprites. |
 | [Sparks, dust and sound of the doors that a Matinee breaks open](rule-matinee-doors-of-a-barge.md) | engine | host-proven | The doors that Faith breaks open were twice as loud as on the PC, and had no sparks and no dust. |
 | [Speed curve, size by speed, spin by life and kill box of the particles, as on the PC](rule-particle-speed-size-spin.md) | engine | host-proven | Debris, dust and smoke of a turned effect flew the wrong way, into the wall for some. |
 | [States, focus, navigation and keys of the interface follow the PC](rule-interface-input.md) | engine | host-proven | The scripts of the real menus expect the engine to say which widget has the focus, where a direction leads, and which widget hears a key. |
@@ -330,6 +339,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The first contact: BSP first, then times that are already pulled back](rule-first-contact-of-a-check.md) | engine | host-proven | Each thing alone gave the right contact, and the check of the world still chose another one. |
 | [The flares of the lens are drawn, behind a key](rule-lens-flares.md) | engine | host-proven | On the PC the sun has rays and small coloured reflections, and lamps glare. |
 | [The fog of a level is drawn, behind a key](rule-height-fog.md) | engine | host-proven | A level can hold `HeightFog` actors: air under a height that dims what lies behind it and gives its own light. |
+| [The force fields of a level push the loose bodies in them](rule-force-fields-push-loose-bodies.md) | engine | proposed | `RB_CylindricalForceActor` (a funnel of wind) and `RB_RadialForceActor` (a round push or a blast) did nothing. |
 | [The graph of a prefab is a template, only the graph of a level runs](rule-prefab-graph-is-a-template.md) | engine | host-proven | A level package also holds the prefabs it places, each with its own Kismet graph. |
 | [The haze toward the sun is drawn, behind a key](rule-added-light-haze.md) | engine | host-proven | Toward the sun the PC fills the air with light. |
 | [The hint windows of the levels open with the real menus, and the automatic player closes them](rule-hint-windows.md) | engine | host-proven | On the PC a window "GAME PAUSED / HINT" stops the game near News_Chopper. |
@@ -341,6 +351,8 @@ Inside a kind, what any UE3 game can use comes first.
 | [The menus start a game with the console commands of the PC](rule-interface-start-commands.md) | engine | host-proven | New Game and the chapter pages ran their scripts to the end, and nothing started. |
 | [The nearly flat top of a hull does not answer for its side](rule-hull-top-is-not-its-side.md) | engine | host-proven | A wall run stopped by itself after a third of a second, at the height where the player should have run on. |
 | [The number of a section, not its stored material, says what the PC draws it with](rule-section-material-number.md) | engine | host-proven | The lower walls of a large shed of chapter 1 had a dark grey band with a sharp edge. |
+| [The particle curves come from the tables of the package, and PhysX particles live in the world](rule-particle-tables-of-the-package.md) | engine | host-proven | The pictures of the particles did not have the numbers of the PC. |
+| [The particles have three steps, none, all with smoke that thins out as it grows on the screen, all](rule-particle-switch.md) | engine | proposed | The large sprites of soft smoke fill the screen several times over. |
 | [The pedestrians are drawn, everybody of one mesh in one draw, as a quality setting](rule-pedestrians-drawn.md) | engine | host-proven | With crowd.flag the people of the station, the plaza and the street of the Flight walked, and nobody saw them. |
 | [The pedestrians of the streets and the station walk](rule-pedestrians-walk.md) | engine | host-proven | The people of the station and of the plaza stood still where they were born, without an animation tree. |
 | [The red help and the smoke of a shot go with a thing that moves](rule-follow-a-moving-thing.md) | engine | host-proven | Two things stayed where a moving object was at the start: - the place from which the red help of the runner measures how near she is; - the smoke and dust of a shot on a man, a lift, a door or a car, which hung in the air behind it. |
@@ -603,7 +615,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Whether a policeman can walk to an actor is the whole question of the PC](rule-guard-can-walk-to-an-actor.md) | game | host-proven | A policeman asked for a path to somebody he could walk to, or walked straight at somebody he could not reach. |
 | [Which arms follow her view in a jump, on a ledge and on a ladder](rule-arms-in-a-jump.md) | game | host-proven | In a jump at low speed, her arms did not follow her view. |
 
-## File formats (`format`, 17)
+## File formats (`format`, 18)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -624,6 +636,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Record audio and snapshot phases in MEFP version 2](format-frame-probe-v2.md) | engine-in-game-file | host-proven | The live frame probe always reported zero audio. |
 | [Separate display cadence and ten nested costs in MEFP version 3](format-frame-probe-v3.md) | engine-in-game-file | host-proven | A long tick can be absorbed by the display queue. |
 | [Live level sets and collision variants in the chapter table](format-live-level-sets.md) | game | host-proven | Some sublevels requested during play never appear in a restore manifest, so the cooker has no directory for them. |
+| [What the console gets of a particle material, one picture and a line of numbers](format-particle-looks.md) | game | proposed | No particle of Mirror's Edge was drawn. |
 
 ## Vita constraints (`platform`, 22)
 
