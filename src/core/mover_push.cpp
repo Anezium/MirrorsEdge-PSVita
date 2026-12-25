@@ -114,6 +114,20 @@ public:
         met |= !list.empty();
         return list;
     }
+    // The end of 0x00c12f50, after the push: those that the mover covers and does not block.
+    void touch(Object* mover) {
+        Vec3 low, high;
+        if (!geometry.component_box(part, &low, &high)) return;
+        std::vector<Object*> list;
+        for (auto* pawn : world_pawns(w))
+            if (w.is_live(pawn) && boxes_meet(actor_shape(w, pawn), low, high) && w.get_bool(pawn, "bCollideActors") &&
+                !actor_is_based_on(pawn, mover) && touches(pawn, low, high)) list.push_back(pawn);
+        for (auto* pawn : list) {
+            if (!w.is_live(mover) || !w.is_live(pawn) || blocked(mover, pawn)) continue;
+            met = true;
+            mover_touches_pawn(w, mover, pawn);
+        }
+    }
     bool blocked(Object* mover, Object* pawn) override {
         if (!w.is_live(pawn) || !w.get_bool(pawn, "bCollideActors") || actor_is_based_on(pawn, mover)) return false;
         return actor_blocked_by(mover, pawn, actor_shape(w, pawn).component);
@@ -168,7 +182,15 @@ private:
     Object* part;
 };
 
-Flag blocks_actors{"bBlockActors"}, no_encroach_check{"bNoEncroachCheck"}, stops_boxes{"BlockNonZeroExtent"};
+Flag blocks_actors{"bBlockActors"}, no_encroach_check{"bNoEncroachCheck"}, stops_boxes{"BlockNonZeroExtent"},
+    collides{"bCollideActors"}, part_collides{"CollideActors"};
+
+// The component that meets the pawns, or nothing for a mover that they never feel.
+Object* felt_part(World& w, Object* mover) {
+    if (!collides.of(mover)) return nullptr;
+    auto* component = w.get_object(mover, "CollisionComponent");
+    return part_collides.of(component) && stops_boxes.of(component) ? component : nullptr;
+}
 
 // The component that the pawns run into, or nothing for a mover that stops nobody.
 Object* solid_part(World& w, Object* mover) {
@@ -226,11 +248,13 @@ bool push_reached_pawns(World& w, Object* mover, const Vec3& old_location, const
 
 bool mover_check_encroachment(World& w, Object* mover, const Vec3& old_location, const Rot3& old_rotation, bool* met) {
     if (no_encroach_check.of(mover)) return false;
-    auto* component = solid_part(w, mover);
-    auto* geometry = component ? collision_world() : nullptr;
+    auto* solid = solid_part(w, mover);
+    auto* felt = w.linker().profile() == GameProfile::MirrorsEdge ? felt_part(w, mover) : nullptr;
+    auto* geometry = solid || felt ? collision_world() : nullptr;
     if (!geometry) return false;
-    LiveSteps steps(w, *geometry, component);
-    const bool stopped = push_reached_pawns(w, mover, old_location, old_rotation, steps);
+    LiveSteps steps(w, *geometry, solid ? solid : felt);
+    const bool stopped = solid && push_reached_pawns(w, mover, old_location, old_rotation, steps);
+    if (felt && !stopped) steps.touch(mover);
     if (met) *met |= steps.met;
     return stopped;
 }
