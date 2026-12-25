@@ -15,7 +15,7 @@ namespace amr {
 namespace {
 Object* spawn(World& w, Object* factory, const Vec3& at, const Rot3& rotation) {
     auto* type = me_made_class(factory);
-    return type ? w.spawn(type, nullptr, Name{}, at, rotation, nullptr, nullptr) : nullptr;
+    return type ? w.spawn(type, nullptr, Name{}, at, rotation, nullptr, nullptr, nullptr, me_factory_level(w, factory)) : nullptr;
 }
 
 // 0x00ee1d40, a mesh that can move.
@@ -71,6 +71,15 @@ Object* rigid_body(Vm& vm, Object* factory, const Vec3& at, const Rot3& rotation
     return actor;
 }
 }  // namespace
+
+// 0x00ee1a67: a factory with bSpawnInSameLevel makes its thing in the level of its action, and the thing leaves with it.
+Object* me_factory_level(World& w, Object* factory) {
+    if (!w.get_bool(factory, "bSpawnInSameLevel")) return nullptr;
+    const auto* type = w.linker().find_class("Engine.Level");
+    Object* level = factory->outer;
+    while (level && !(type && level->is_a(type))) level = level->outer;
+    return level;
+}
 
 bool me_factory_create(Vm& vm, Object* factory, const Vec3& at, const Rot3& rotation, Object*& actor) {
     World& w = *vm.world;
