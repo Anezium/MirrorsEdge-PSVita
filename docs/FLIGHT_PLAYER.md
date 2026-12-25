@@ -343,7 +343,7 @@ A cost in this list cannot show in a trial.
 | Profile save | at each checkpoint | since `save_inline.flag` exists: at each checkpoint, in `route-save`. Before: never |
 | End of the chapter | goes on to the next one, or to the title | the program ends |
 | Chapter | any | the one that the route names, Flight (`SP01b`) without a name |
-| Fall step, push off an edge | the flags `fall_frame` and `edge_evade` can change them | always the console's values |
+| Fall step, push off an edge, a fall that a wall holds | the flags `fall_frame`, `edge_evade` and `fall_holds` can change them | always the console's values |
 | Trophies | the game has none here | none |
 
 It also does more: the route reads the state of the game on each tick, writes `flight.tsv`, and the marks of

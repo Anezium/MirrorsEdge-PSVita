@@ -2832,13 +2832,13 @@ struct TdPhysics {
         else w.set_bool(pawn,"bJustTeleported",true);
     }
 
-    Vec3 slope_slide(Vec3 d, SweepHit& h) {
+    Vec3 slope_slide(Vec3 d, SweepHit& h, bool push = true) {
         // 012C2980 -> 012BEB80 -> 00F00A10.
         slide_material(h);
         const auto n = h.normal;
         const auto projected = vmul(n,(d.y*n.y+d.z*n.z)+d.x*n.x);
         const long double x = d.x, y = d.y, z = d.z;
-        const float bias = std::abs(n.z)<.087f ? float(std::sqrt(x*x+y*y+z*z)*.01f) : 0;
+        const float bias = push && std::abs(n.z)<.087f ? float(std::sqrt(x*x+y*y+z*z)*.01f) : 0;
         auto slide = vsub(vmul(vsub(d,projected),1-h.time),vmul(me_safe_normal(projected),bias));
         if (slide.z>0) slide.z = std::min(slide.z,(1-h.time)*d.z);
         return slide;
@@ -2940,7 +2940,11 @@ struct TdPhysics {
         w.set_vec(pawn,"Acceleration",flat);
         const float cap = special ? 0 : air_control(dt,flat);
         ++info.falling_ticks;
+        if (info.on_floor) info.held_in_fall = 0;
         info.on_floor = false;
+        const auto before = loc();
+        const bool held = td_player && !fall_holds && info.held_in_fall>=.5f;
+        bool freed = false;
         for (float left=dt; left>0 && iteration<8;) {
             ++iteration;
             const float h = slide_substep(left);
@@ -3001,6 +3005,10 @@ struct TdPhysics {
                 if (td_player && hit.normal.z<=-walkable_floor_z(w,pawn) && velocity().z>0) overhead(hit);
                 const auto first = hit.normal;
                 auto slide = slope_slide(delta,hit);
+                if (held && (slide.z*delta.z+slide.y*delta.y)+slide.x*delta.x<0) {
+                    slide = slope_slide(delta,hit,false);
+                    freed = true;
+                }
                 if ((slide.z*delta.z+slide.y*delta.y)+slide.x*delta.x>=0) {
                     const auto end = vadd(loc(),slide);
                     hit = move(slide);
@@ -3038,6 +3046,10 @@ struct TdPhysics {
             }
         }
         w.set_vec(pawn,"Acceleration",saved);
+        const auto after = loc();
+        const bool still = after.x==before.x && after.y==before.y && after.z==before.z;
+        if (still) info.held_in_fall += dt;
+        else if (!freed) info.held_in_fall = 0;
     }
 
     // APawn::physFlying (0x00f00c30), with the drag of a fluid.

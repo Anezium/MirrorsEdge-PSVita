@@ -11,6 +11,7 @@
 #include "route_stage.h"
 #include "world_dump.h"
 #include "me_route_break.h"
+#include "core/movement.h"
 #include "core/natives_engine.h"
 #include "core/me_fade.h"
 #include "core/test_switch.h"
@@ -416,6 +417,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     WrongGame wrong;
     me_fall_step = 1.f/60;
     me_edge_push_stops_grab = false;
+    fall_holds = std::getenv("ME_FALL_HOLDS") != nullptr;
     Sp01VitaOptions opt;
     RouteDevice device(chapter,start);
     opt.heard = device.heard();
