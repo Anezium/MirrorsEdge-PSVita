@@ -22,15 +22,22 @@ On the PC a PhysX fluid moves them, also with PhysX off, then in software. READ 
   0x00e82e30 hands it over with the kind 5 of `NxForceMode`, an acceleration. The units of the fluid are metres, 50 world units
   each. So a push of 1 is 50 world units per second squared.
 
-## Rule of the PC, MEASURED
-Tapes of the PC with PhysX off, 30 ticks a second. h is the smaller of the tick and .02 s.
+The rule, fitted to tapes of the PC with PhysX off. They have 30 ticks a second. h is the smaller of the tick and .02 s.
 
     birth: speed = the speed that the modules gave
     each later tick: place += speed * h
                      speed = (speed + (gravity + ExternalAcceleration) * h) * (1 - Damping * h)
     age += h / life
 
-The age of every row is a whole number of steps of .02. The step of the place, compared with this rule:
+## Change
+None yet. Planned, each with its own switch: the step and the two accelerations with the damping, then the push of the funnels with
+`MeForceField::push` of me/force-fields, then the walls if a picture asks for them.
+
+## Why it is safe
+Nothing is changed yet. With each switch off the particles have to give the same bytes as before.
+
+## Proof
+MEASURED on the tapes. The age of every row is a whole number of steps of .02. The step of the place, compared with this rule:
 
 | Effect | Damping, sum of the accelerations | Rows | Median error | Largest |
 |---|---|---|---|---|
@@ -43,10 +50,6 @@ errors are three to eighteen times as large. The two orders of push and damping 
 
 `PX_Smoke_SP04_VentHeliSmoke_02` does not follow the rule: along y it stands still and along x it is held back. It has the
 same fluid values but for `MaxMotionDistance`, so these are walls or that limit. Not looked at.
-
-## Change
-None yet. Planned, each with its own switch: the step and the two accelerations with the damping, then the push of the funnels with
-`MeForceField::push` of me/force-fields, then the walls if a picture asks for them.
 
 ## Limits and reuse
 - How births, the clock of the emitter and the modules over life use the shorter step was not looked at. The module calls in the
