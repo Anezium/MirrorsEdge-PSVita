@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "detmath.h"
+#include "pc_placement.h"
 #include "ue_math.h"
 #include "config.h"
 #include "vm.h"
@@ -814,72 +815,14 @@ NATIVE(TransformVector) {
                 a.x * tm.m[0][2] + a.y * tm.m[1][2] + a.z * tm.m[2][2] + tm.m[3][2]}));
 }
 // GOG 41238: 01149bc0 / 01149d00 -> 0044a940 -> D3DXMatrixInverse.
-// RCPSS estimates differ across CPUs. Reproduce the reference Ryzen 5800X
-// in software on both host and Vita. Sweeping all 2^23 mantissas gives
-// 4096 bins. The high two nibbles select the estimate at the start of
-// each 16-bin group, the low nibble selects a shared linear correction.
-// The stored estimates use units of 1/8192 for inputs in [1,2).
-float matrix_reciprocal(float det) {
-    struct Band { uint8_t slope, bias; uint16_t base[16]; };
-    static constexpr Band bands[] = {
-        {120, 15, {8190,8158,8127,8095,8065,8034,8003,7973,7943,7913,7883,7854,7825,7796,7767,7738}},
-        {108,  3, {7708,7680,7652,7625,7597,7570,7543,7516,7489,7462,7436,7410,7384,7358,7332,7307}},
-        { 95,  3, {7280,7255,7230,7205,7181,7156,7132,7108,7084,7060,7037,7013,6990,6967,6944,6921}},
-        { 86, 11, {6897,6875,6852,6830,6808,6786,6764,6742,6721,6699,6678,6657,6636,6615,6594,6574}},
-        { 78,  7, {6552,6532,6512,6492,6472,6452,6432,6413,6393,6374,6354,6335,6316,6297,6278,6260}},
-        { 71, 49, {6241,6223,6204,6186,6168,6150,6132,6114,6096,6079,6061,6044,6026,6009,5992,5975}},
-        { 68,  3, {5957,5940,5924,5907,5890,5874,5858,5841,5825,5809,5793,5777,5761,5746,5730,5714}},
-        { 63,  5, {5698,5683,5667,5652,5637,5622,5607,5592,5577,5562,5548,5533,5519,5504,5490,5475}},
-        { 55, 25, {5461,5447,5432,5418,5405,5391,5377,5363,5350,5336,5322,5309,5296,5282,5269,5256}},
-        { 52, 15, {5242,5229,5216,5203,5191,5178,5165,5152,5140,5127,5115,5102,5090,5078,5065,5053}},
-        { 47, 37, {5041,5029,5017,5005,4993,4981,4969,4958,4946,4934,4923,4911,4900,4888,4877,4866}},
-        { 44, 23, {4854,4843,4832,4821,4810,4799,4788,4777,4766,4755,4744,4734,4723,4713,4702,4691}},
-        { 40, 15, {4680,4670,4660,4649,4639,4629,4619,4609,4598,4588,4578,4568,4559,4549,4539,4529}},
-        { 39, 18, {4519,4510,4500,4490,4481,4471,4462,4452,4443,4433,4424,4415,4406,4396,4387,4378}},
-        { 36,  3, {4368,4359,4350,4341,4332,4323,4315,4306,4297,4288,4279,4271,4262,4253,4245,4236}},
-        { 36,  7, {4228,4219,4211,4202,4194,4186,4177,4169,4161,4153,4144,4136,4128,4120,4112,4104}},
-    };
-    int exp = 0;
-    const float mantissa = std::frexp(std::fabs(det), &exp);
-    const int bin = int(mantissa * 8192.f) - 4096;
-    const Band& band = bands[bin >> 8];
-    const int estimate = band.base[(bin >> 4) & 15] - ((band.slope * (bin & 15) + band.bias) >> 6);
-    const float seed = std::copysign(std::ldexp(float(estimate), -12 - exp), det);
-    // d3dx10_35.dll SSE path, RVA 5843f. One Newton step, in this order.
-    return (seed + seed) - det * (seed * seed);
-}
-
 Vec3 inverse_transform(const Mat4& tm, Vec3 a, float w) {
-    // Keep D3DX's order of the six products in each cofactor. The other
-    // rows in each lane are its neighbours across the two shuffle bits.
-    Mat4 adjugate;
-    auto& adj = adjugate.m;
-    for (int i = 0; i < 4; ++i) {
-        const auto& b = tm.m[i ^ 1];
-        const auto& c = tm.m[i ^ 2];
-        const auto& d = tm.m[i ^ 3];
-        adj[0][i] = c[1] * (b[3] * d[2]) - c[1] * (d[3] * b[2])
-                  + c[3] * (d[1] * b[2]) - c[3] * (b[1] * d[2])
-                  + c[2] * (b[1] * d[3]) - c[2] * (d[1] * b[3]);
-        adj[1][i] = c[0] * (d[3] * b[2]) - c[0] * (b[3] * d[2])
-                  - c[2] * (d[3] * b[0]) + c[2] * (b[3] * d[0])
-                  + c[3] * (b[0] * d[2]) - c[3] * (d[0] * b[2]);
-        const float minor = c[0] * (b[1] * d[3]) - c[0] * (d[1] * b[3]);
-        adj[2][i] = c[3] * (b[1] * d[0]) - (c[3] * (d[1] * b[0]) + minor)
-                  + c[1] * (d[3] * b[0]) - c[1] * (b[3] * d[0]);
-        const float minor_z = c[0] * (d[1] * b[2]) - c[0] * (b[1] * d[2]);
-        adj[3][i] = c[2] * (d[1] * b[0]) - minor_z - c[2] * (b[1] * d[0])
-                  - c[1] * (b[0] * d[2]) + c[1] * (d[0] * b[2]);
-    }
-    const auto& m = tm.m;
-    const float det = (m[1][0] * adj[0][1] + m[3][0] * adj[0][3])
-                    + (m[0][0] * adj[0][0] + m[2][0] * adj[0][2]);
+    PcMatrix in, back;
+    static_assert(sizeof in.m == sizeof tm.m);
+    std::memcpy(in.m, tm.m, sizeof in.m);
     // D3DX leaves the output unwritten on failure. Never expose stack data.
-    if (det == 0.f || !std::isfinite(det)) return {};
-    const float scale = matrix_reciprocal(det);
+    if (!pc_inverse(in, &back)) return {};
     const auto column = [&](int j) {
-        return a.x * (adj[0][j] * scale) + a.z * (adj[2][j] * scale)
-             + a.y * (adj[1][j] * scale) + w * (adj[3][j] * scale);
+        return a.x * back.m[0][j] + a.z * back.m[2][j] + a.y * back.m[1][j] + w * back.m[3][j];
     };
     return {column(0), column(1), column(2)};
 }

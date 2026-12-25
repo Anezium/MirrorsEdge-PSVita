@@ -1,3 +1,4 @@
+#include "find_spot.h"
 #include "checkpoint_runtime.h"
 // Engine natives of the first level: actor transforms, collision flags,
 // ownership, bases, the actor iterators and the small WorldInfo/component
@@ -54,6 +55,7 @@
 #include "npc_notifies.h"
 #include "package.h"
 #include "particle_source.h"
+#include "host_checks.h"
 #include "pc_matrix.h"
 #include "player.h"
 #include "ue_math.h"
@@ -61,6 +63,11 @@
 #include "world.h"
 
 namespace amr {
+#if ME_HOST_CHECKS
+bool no_hit_materials = std::getenv("ME_NO_HIT_MATERIALS") != nullptr;
+#else
+bool no_hit_materials = false;
+#endif
 namespace {
 
 // The fixed render surface this runtime presents, and the engine camera's
@@ -813,72 +820,7 @@ bool find_destination_spot(World& world, Object* actor, Vec3 extent, Vec3& desti
     // FindSpot (0x00c14ea0) inherits bCollideComplex, but the octree
     // calls ShouldTrace with a null source (0x0102ba5f), even for a pawn.
     const auto filter = retail ? blocking_volume_trace_filter(nullptr) : CollisionActorFilter{};
-    LineTraceQuery query;
-    query.complex = complex;
-    query.filter = filter ? &filter : nullptr;
-    const auto blocked = [&](const Vec3& at, const Vec3& size) {
-        return collision->point_check(at, size, nullptr, complex, query.filter);
-    };
-    if (!blocked(destination, extent)) return true;
-    if (extent.x == 0.f && extent.y == 0.f && extent.z == 0.f) return false;
-
-    query.simple_line = query.simple_box = retail && !complex;
-    const auto trace = [&](const Vec3& from, const Vec3& to, const Vec3& size, SweepHit& hit) {
-        if (!collision->line_trace(from, to, size, &hit, nullptr, -2.f, false, SweepContact::Any, &query)) return false;
-        // Component LineCheck pulls every contact back, here as in a walk.
-        if (retail) me_trace::component_contact(hit, from, to, size);
-        return true;
-    };
-    const Vec3 slice{extent.x, extent.y, 1.f};
-    // Fit a full-width slice before attempting nearby half-width samples.
-    const auto fit_slice = [&](Vec3& at) {
-        SweepHit floor;
-        const Vec3 below{at.x, at.y, at.z - 2.f * extent.z};
-        const bool got_floor = trace(at, below, slice, floor);
-        const bool adjust_up = got_floor && floor.time <= 0.5f;
-        const Vec3 start = at;
-        at.z += got_floor ? (1.f - 2.f * floor.time) * extent.z + 1.f : -extent.z;
-        if (!blocked(at, extent)) {
-            if (!adjust_up) {
-                SweepHit ceiling;
-                if (trace(at, {at.x, at.y, at.z + extent.z}, extent, ceiling)) at = ceiling.location;
-            }
-            return true;
-        }
-        if (got_floor) {
-            at.x += floor.normal.x * extent.x;
-            at.y += floor.normal.y * extent.x;
-            if (!blocked(at, extent)) return true;
-        }
-        at = start;
-        return false;
-    };
-    if (!blocked(destination, slice)) return fit_slice(destination);
-
-    const Vec3 origin = destination;
-    const Vec3 half_slice{0.5f * extent.x, 0.5f * extent.y, 1.f};
-    Vec3 sum{};
-    int fits = 0;
-    for (const int x : {-1, 1}) {
-        for (const int y : {-1, 1}) {
-            const Vec3 offset{0.55f * extent.x * x, 0.55f * extent.y * y, 0.f};
-            if (fits == 2 || blocked({origin.x + offset.x, origin.y + offset.y, origin.z}, half_slice))
-                continue;
-            sum.x += offset.x;
-            sum.y += offset.y;
-            ++fits;
-        }
-    }
-    if (!fits) return false;
-    const float weight = fits == 1 ? 2.2f : 1.1f;
-    Vec3 candidate{origin.x + weight * sum.x, origin.y + weight * sum.y, origin.z};
-    SweepHit hit;
-    if (trace(origin, candidate, {}, hit)) return false;
-    if (blocked(candidate, extent) && (blocked(candidate, slice) || !fit_slice(candidate))) return false;
-    const Vec3 toward_center{1.2f * origin.x - 0.2f * candidate.x,
-                             1.2f * origin.y - 0.2f * candidate.y, origin.z};
-    destination = trace(candidate, toward_center, extent, hit) ? hit.location : candidate;
-    return true;
+    return find_spot(*collision, extent, complex, filter ? &filter : nullptr, retail, &destination);
 }
 
 void n_FindSpot(Vm& vm, Frame& f, Object* self, uint8_t* result) {
@@ -2038,6 +1980,57 @@ Object* trace_physical_material(World& w, const CollisionHit& hit, Object*& mate
     return nullptr;
 }
 
+// UStaticMeshComponent::GetMaterial (0x00be3ec0): the override of the component, else the element of the mesh.
+Object* element_material(World& w, Object* component, const alc3::MeshMaterials& list, uint32_t i) {
+    const auto* own = object_array(component, "Materials");
+    if (own && i < uint32_t(own->num)) if (auto* material = object_array_at(*own, int32_t(i))) return material;
+    const auto* mesh = obj_ref(w, component, "StaticMesh");
+    return mesh && mesh->package && i < list.count ? w.linker().resolve(mesh->package, list.list()[i]) : nullptr;
+}
+
+// The list of the cook belongs to the mesh that the level was saved with.
+const alc3::MeshMaterials* hit_materials(World& w, const CollisionHit& hit) {
+    if (no_hit_materials || !hit.materials || hit.source == CollisionSource::Bsp) return nullptr;
+    const auto* mesh = obj_ref(w, hit.component, "StaticMesh");
+    return mesh && mesh->export_index == hit.materials->mesh ? hit.materials : nullptr;
+}
+
+// What the check of a component leaves in the hit on the PC: the body for a hull (0x00dbb10a), the material for a line on a
+// triangle (0x00db015a) or on the BSP (0x00f0c67e).
+void me_hit_materials(World& w, CollisionHit& hit) {
+    if (no_hit_materials || hit.producer_phys_material || hit.material_interface) return;
+    if (hit.source == CollisionSource::Bsp) {
+        if (hit.materials && hit.actor && hit.section >= 0 && uint32_t(hit.section) < hit.materials->count)
+            hit.material_interface = w.linker().resolve(hit.actor->package, hit.materials->list()[hit.section]);
+        return;
+    }
+    const auto* list = hit_materials(w, hit);
+    if (!list) return;
+    if (hit.source != CollisionSource::StaticMesh)
+        hit.producer_phys_material = obj_ref(w, w.linker().resolve(obj_ref(w, hit.component, "StaticMesh")->package, list->body), "PhysMaterial");
+    else if (hit.section >= 0)
+        hit.material_interface = element_material(w, hit.component, *list, uint32_t(hit.section));
+}
+
+}  // namespace
+
+// DetermineCorrectPhysicalMaterial (0x00ef6ff0) of Actor.Trace.
+Object* me_trace_physical_material(World& w, const CollisionHit& hit) {
+    if (auto* override = obj_ref(w, hit.component, "PhysMaterialOverride")) return override;
+    if (hit.producer_phys_material) return hit.producer_phys_material;
+    if (hit.material_interface) return render_physical_material(w, hit.material_interface);
+    // 0x00ef6510: only the mesh of a StaticMeshActor, the first element that has one.
+    if (!hit.actor || !hit.actor->is_a(w.linker().find_class("Engine.StaticMeshActor"))) return nullptr;
+    const auto* list = hit_materials(w, hit);
+    auto* component = list ? obj_ref(w, hit.actor, "StaticMeshComponent") : nullptr;
+    if (!component || obj_ref(w, component, "StaticMesh") != obj_ref(w, hit.component, "StaticMesh")) return nullptr;
+    for (uint32_t i = 0; i < list->count; ++i)
+        if (auto* physical = render_physical_material(w, element_material(w, component, *list, i))) return physical;
+    return nullptr;
+}
+
+namespace {
+
 void publish_retail_trace_info(World& w, uint8_t* out, Property* property, const CollisionHit& hit) {
     const auto* type = prop_struct_type(property);
     if (!out || !type) return;
@@ -2046,8 +2039,9 @@ void publish_retail_trace_info(World& w, uint8_t* out, Property* property, const
         if (p && p->size() == sizeof(value))
             std::memcpy(out + p->offset, &value, sizeof(value));
     };
-    Object* material = nullptr;
-    Object* physical = hit.hit ? trace_physical_material(w, hit, material) : nullptr;
+    Object* material = hit.material_interface;
+    Object* physical = !hit.hit ? nullptr : w.linker().profile() == GameProfile::MirrorsEdge && !no_hit_materials ? me_trace_physical_material(w, hit)
+                                                                                           : trace_physical_material(w, hit, material);
     write("Material", concrete_trace_material(w, material));
     write("PhysMaterial", physical);
     write("Item", hit.item);
@@ -2141,7 +2135,7 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         script.flags = retail_script_trace_flags(trace_actors, hit_info_given, extra,
                                                 w.get_bool(self, "bMoveIgnoresDestruction"));
     auto query = script.geometry_query();
-    query.material = retail && hit_info_given;
+    query.material = query.bsp_material = retail && hit_info_given;
     query.retail_kdop = retail;
     const auto filter = blocking_volume_trace_filter(source, script.flags);
     query.filter = filter ? &filter : nullptr;
@@ -2165,6 +2159,7 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     }
     Object* hit_actor = nullptr;
     if (found) {
+        if (query.material && w.linker().profile() == GameProfile::MirrorsEdge) me_hit_materials(w, hit);
         // A BSP triangle is owned by a ULevel in the collision data.
         // Actor.Trace must publish a live Actor, including to TakeDamage.
         if (hit.source == CollisionSource::Bsp && w.linker().profile() == GameProfile::MirrorsEdge)
@@ -4478,10 +4473,15 @@ void colliding_actors_iterator(Vm& vm, Frame& f, Object* self, bool visible_only
     const std::vector<Object*> list =
         w.actors().empty() ? std::vector<Object*>{}
                            : overlapping_actors(w, self, base, radius, &center, visible_only && flag);
+    // Visible: the PC asks for the sight of an actor when the loop comes to it, after the loop's work on the ones before.
+    const bool sight = visible_only && self && w.linker().profile() == GameProfile::MirrorsEdge;
     size_t next = 0;
     vm.iterate(f, [&]() -> bool {
-        if (next >= list.size()) return false;
-        Object* a = list[next++];
+        Object* a = nullptr;
+        do {
+            if (next >= list.size()) return false;
+            a = list[next++];
+        } while (sight && !colliding_actor_in_sight(w, self, a, base, center, flag));
         if (out) std::memcpy(out, &a, sizeof a);
         return true;
     });
@@ -7681,6 +7681,11 @@ bool actor_animation_far_move(World& w, Object* actor, Vec3 destination) {
 // fallback rules. ALC retains the primitive/triangle and component rather
 // than pointers into the package. Decode just the producing body or section.
 Object* component_hit_physical_material(World& world, CollisionHit& hit) {
+    if (world.linker().profile() == GameProfile::MirrorsEdge) {
+        me_hit_materials(world, hit);
+        if (hit.producer_phys_material) return hit.producer_phys_material;
+        return hit.material_interface ? render_physical_material(world, hit.material_interface) : nullptr;
+    }
     if (!hit.producer_phys_material && !hit.material_interface && hit.component) {
         auto* mesh = obj_ref(world, hit.component, "StaticMesh");
         if (mesh && (hit.source == CollisionSource::Convex || hit.source == CollisionSource::Box ||
@@ -7705,11 +7710,13 @@ Object* component_hit_physical_material(World& world, CollisionHit& hit) {
 
 Object* material_without_instances(World& w, Object* material) { return concrete_trace_material(w, material); }
 
-Object* mesh_first_material(World& w, Object* component) {
+Object* mesh_first_material(World& w, Object* component, const CollisionHit& hit) {
     const auto* slots = object_array(component, "Materials");
     auto* own = slots && slots->num > 0 ? object_array_at(*slots, 0) : nullptr;
     auto* mesh = own ? nullptr : obj_ref(w, component, "StaticMesh");
-    return mesh ? static_mesh_trace_slot(w.linker(), mesh, 0) : own;
+    if (!mesh) return own;
+    if (component == hit.component) if (const auto* list = hit_materials(w, hit)) return element_material(w, component, *list, 0);
+    return static_mesh_first_material(w.linker(), mesh);
 }
 
 bool actor_checked_far_move(World& w, Object* actor, Vec3 destination) {

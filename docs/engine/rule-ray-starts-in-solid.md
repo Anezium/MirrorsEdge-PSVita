@@ -87,3 +87,6 @@ Not a performance change. Not measured.
 - A fall onto the ledge at (2322.8, 1566.3, 13587.7) is caught by us and not by the PC. No solid is
   involved. The cause is not known.
 - Not seen on the console.
+- A chapter cooked with its solids (ALC3 version 5 or later) does not use this rule any more: a line asks the hulls and the BSP tree
+  themselves ([a line meets the solids](rule-line-meets-solids.md)). That ends the first four limits above. The rule stays
+  for collision that is built without a cook.

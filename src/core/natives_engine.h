@@ -28,8 +28,10 @@ class World;
 bool update_actor_base(World& world, Object* actor, Object* base);
 struct CollisionHit;
 Object* component_hit_physical_material(World& world, CollisionHit& hit);
+extern bool no_hit_materials;  // A/B control: a trace names the first override of the mesh, as before
+Object* me_trace_physical_material(World& world, const CollisionHit& hit);  // DetermineCorrectPhysicalMaterial
 Object* material_without_instances(World& world, Object* material);  // UMaterialInterface::GetMaterial
-Object* mesh_first_material(World& world, Object* component);  // UMeshComponent::GetMaterial(0)
+Object* mesh_first_material(World& world, Object* component, const CollisionHit& hit);  // UMeshComponent::GetMaterial(0)
 bool actor_checked_far_move(World& world, Object* actor, Vec3 destination);
 // Authored TdAIPlayAnimation overrides use FarMoveActor with bNoCheck.
 bool actor_animation_far_move(World& world, Object* actor, Vec3 destination);

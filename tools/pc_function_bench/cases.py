@@ -1778,6 +1778,8 @@ case('arm_way', 0x12220C0, 0x12221F4, 'src/core/animtree.cpp:arm_aim', {'self': 
       F('self.AimingType', 'y', choices=[2, 3])], [('self.BoneRotation+0', 'i'), ('self.BoneRotation+8', 'i'), *[(f'self.BoneTranslation+{4 * k}', 'f') for k in range(3)]], title='UTdSkelControlAim1p::UpdateTransformation', args=['&pawn'], host_args=[],
      refs={'pawn.Controller': 'view', 'pawn.SwanNeck1p': 'neck'}, code=[(0xEEDC30, 0xEEDC93), (0x11B3A00, 0x11B3A57), (0x4A0D70, 0x4A0F10)], tables={SINES: our_sines},
      ignored={'self.BoneRotationSpace': 'always the space of the component, as ours', 'self.BoneTranslationSpace': 'always the space of the world, as ours'})
+import cases_sight  # what a script sees around a place
+CASES += cases_sight.CASES
 
 
 # Which actors touch. The box of the first comes from its cylinder, as in the game.

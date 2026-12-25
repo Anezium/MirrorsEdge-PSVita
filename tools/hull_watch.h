@@ -49,6 +49,7 @@ public:
         return world_.point_check(at, extent, hit, complex, filter);
     }
     // What the base class answers with "no" by itself has to be passed on, or the watched run follows other rules than the game.
+    bool component_sweeps() const override { return world_.component_sweeps(); }
     bool component_box(const Object* component, Vec3* low, Vec3* high) const override { return world_.component_box(component, low, high); }
     bool overlaps_component(const Object* component, const Vec3& at, const Vec3& extent) const override {
         return world_.overlaps_component(component, at, extent);
@@ -85,8 +86,9 @@ private:
                             same(near_[k].triangles[0], body.triangles[0]);
                 if (known) continue;
             }
-            hr::Hull hull;
-            for (const auto& t : body.triangles) hr::add_triangle(hull, {v(t[0]), v(t[1]), v(t[2])});
+            std::vector<std::array<hr::V, 3>> sides;
+            for (const auto& t : body.triangles) sides.push_back({v(t[0]), v(t[1]), v(t[2])});
+            hr::Hull hull = hr::hull_of(sides);
             if (!hr::bent(hull)) bodies[body.component].push_back(std::move(hull));
         }
         for (const auto& [component, hulls] : bodies) {

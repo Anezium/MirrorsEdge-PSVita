@@ -1,4 +1,5 @@
 // The Td* natives of the pawns, the controllers, the volumes and the path nodes that need something set up first.
+#include "core/collision_instanced.h"
 #include "core/me_ai.h"
 #include "core/me_navigation.h"
 #include "core/me_parkour.h"
@@ -136,6 +137,23 @@ const pcbench::Register rider("heli_sniper", [](Bench& b) {
 });
 const pcbench::Register no_physics("no_physics", [](Bench& b) {
     return [&b, him = b.object("self")] { actor_set_physics(b.world, him, uint8_t(b.loose("to"))); };
+});
+const pcbench::Register surface("trace_material", [](Bench& b) {
+    return [&b] {
+        struct { alc3::MeshMaterials head; int32_t none[3]; } list{{b.object("mesh")->export_index, 0, b.loose("lod+216")}, {}};
+        CollisionHit hit;
+        hit.hit = true;
+        hit.source = CollisionSource::StaticMesh;
+        hit.materials = &list.head;
+        hit.actor = b.object(b.loose("still") ? "actor" : "other");
+        if (b.loose("hit+48")) hit.component = b.object("comp");
+        if (b.loose("hit+44")) hit.producer_phys_material = b.object("touch");
+        if (b.loose("hit+40")) hit.material_interface = b.object("worn");
+        auto* found = me_trace_physical_material(b.world, hit);
+        uint32_t n = 0;
+        b.loose("info+4") = 0;
+        for (const auto& [label, object] : b.objects) if (++n; found && object == found) b.loose("info+4") = n;
+    };
 });
 const pcbench::Register runner("runner_velocity", [](Bench& b) {
     return [&b, pawn = b.object("self")] {

@@ -1,0 +1,57 @@
+// A moving box against one convex hull, as the PC game works it out (GOG 0x00dd2000, box branch).
+#pragma once
+#include "vm.h"  // Vec3
+
+#include <cstdint>
+
+namespace amr {
+
+// All in the space of the hull. A direction may come twice, in either sense.
+struct HullView {
+    const Vec3* points;
+    uint32_t point_count;
+    const Vec3* faces;  // normals of length 1
+    uint32_t face_count;
+    const Vec3* edges;  // directions of length 1
+    uint32_t edge_count;
+};
+
+struct HullAnswer {
+    enum Kind : uint8_t {
+        Miss,
+        Entry,   // the box reaches the hull at `time`
+        Close,   // it starts less than .01 away and creeps towards it: contact at once, the normal leans back
+        Inside,  // it starts inside and does not leave by the nearer side: contact at once, against the move
+    };
+    Kind kind = Miss;
+    float time = 1.f;
+    Vec3 normal{0, 0, 0};  // out of the hull. An entry over an edge gives it as the PC does, shorter than 1.
+};
+
+// box_axes: the axes of the box in the space of the hull, x y z. half: its half size along them. limit: 1 for a
+// box. The PC gives each hull its own answer and compares the times after (0x00dd40db..0x00dd4125).
+HullAnswer box_hull_check(const HullView& hull, const Vec3 (&box_axes)[3], const Vec3& start, const Vec3& end,
+                           const Vec3& half, float limit = 1.f);
+
+// Does a box that stands still reach into the hull (0x00dd3390). Its shortest way out goes into `depth` and `normal`, which
+// points out of the hull, in its space. The PC compares no two hulls: the last one that the box touches gives the answer.
+bool box_hull_point(const HullView& hull, const Vec3 (&box_axes)[3], const Vec3& at, const Vec3& half, float* depth, Vec3* normal);
+
+// A line against the hull, the branch without a size (0x00dd2060). The PC clips it by the planes of the package. We take each
+// direction of a face, on both sides, through the corner that lies furthest out.
+HullAnswer ray_hull_check(const HullView& hull, const Vec3& start, const Vec3& end);
+
+// A box element of a mesh (FKBoxElem). turn: its axes and its middle in the world. half: its half size.
+struct BoxElement {
+    Vec3 turn[4];
+    Vec3 half;
+};
+// 0x00dcfb80, box branch, in the world. The normal has length 1, but for Close, where the PC forgets to turn it out of the
+// space of the element.
+HullAnswer box_element_check(const BoxElement& element, const Vec3& start, const Vec3& end, const Vec3& half);
+// The same for a line (0x0116f870). A start inside looks up in the space of the element, whichever way the line goes.
+HullAnswer ray_element_check(const BoxElement& element, const Vec3& start, const Vec3& end);
+// 0x00dd0d20, for a box that stands still. Here `depth` only goes out.
+bool box_element_point(const BoxElement& element, const Vec3& at, const Vec3& half, float* depth, Vec3* normal);
+
+}  // namespace amr

@@ -248,6 +248,10 @@ bool volume_contains_point(World& world, Object* volume, Vec3 point);
 // ranges) and by SeqEvent_Used.
 std::vector<Object*> overlapping_actors(World& world, Object* self, Class* base, float radius,
                                         const Vec3* loc, bool ignore_hidden);
+// AActor::execVisibleCollidingActors (00EF0C50), the test of one actor that the radius gave: a line from the place to
+// the middle of the box around what collides of it meets nothing of the world and no mover, or meets that actor.
+bool colliding_actor_in_sight(World& world, Object* self, Object* actor, const Class* base, Vec3 from,
+                              bool ignore_hidden);
 
 // SeqAct_CauseDamageRadial, 0x00e2a7a0: what one centre does to the actors around it.
 struct RadialHit {

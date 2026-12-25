@@ -186,6 +186,21 @@ struct BspMesh {
     bool ok = false;
 };
 
+// The tree of a PC level model with the hulls of its solid leaves, as the package has them.
+struct BspTree {
+    struct Node {
+        Vec3 normal;
+        float w;
+        int32_t back, front, coplanar, leaf, surface;  // leaf: first of its numbers in leaf_hulls, -1 none
+        uint8_t vertices, flags;
+    };
+    std::vector<Node> nodes;
+    std::vector<int32_t> materials;   // of each surface, a reference of the level
+    std::vector<int32_t> leaf_hulls;  // per hull: nodes (bit 30 turns the plane), -1, the bits of six bounds
+    bool root_outside = false;
+};
+bool load_me_bsp_tree(Linker& lk, Object* model, BspTree* out, std::string* error);
+
 // v536 ModelComponent bindings, indexed by node in the owning level model.
 bool read_me_bsp_lightmaps(Linker& lk, Object* model, const BspMesh& bsp,
                            std::vector<MeLightMap>* maps, std::string* error);
@@ -214,6 +229,7 @@ bool read_model_component_lightmaps(Linker& lk, Object* component,
 
 // One decoded 60-byte BSP surface.
 struct BspSurfaceData {
+    int32_t reference = 0;  // the material as the package names it
     Object* material = nullptr;
     uint32_t poly_flags = 0;
     int32_t base_point = -1;

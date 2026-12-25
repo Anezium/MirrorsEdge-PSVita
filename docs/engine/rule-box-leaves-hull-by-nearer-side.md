@@ -76,3 +76,6 @@ Moves that the PC lets out of a hull, and how many of them we closed:
   and 538d3fa8 also wait there with their helpers.
 - Take it with 5af6e434. Alone, 538d3fa8 breaks the landing after the first zip line.
 - For another UE3 game: a player held by a closing door or a lift is this rule.
+- A chapter cooked with its solids asks the function of the PC, which has this branch in it
+  ([a box meets the hulls of the package](rule-box-meets-hulls-of-the-package.md)). Moving brushes still answer by their triangles and keep
+  this rule.

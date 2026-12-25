@@ -6,6 +6,7 @@
 // SeqEvent_Touch.CheckTouchActivate/CheckUnTouchActivate.
 #include "frame_timers.h"
 #include "actor_collision.h"
+#include "cylinder_check.h"
 #include "me_trace.h"
 #include "animtree.h"
 #include "particle_source.h"
@@ -45,6 +46,8 @@ namespace amr {
 bool me_skel_slow = std::getenv("ME_SKEL_SLOW") != nullptr;
 bool skel_ray_slow = std::getenv("ME_SKEL_RAY_SLOW") != nullptr;
 const bool box_touch = std::getenv("ME_BOX_TOUCH") != nullptr;  // the touches of before, to compare
+const bool square_cylinders = std::getenv("ME_SQUARE_CYLINDERS") != nullptr;  // only pawns and scripts met a round one before
+const bool square_destination = std::getenv("ME_SQUARE_DESTINATION") != nullptr;  // a teleport looked at boxes only before
 bool skel_bots_only = std::getenv("ME_SKEL_BOTS_ONLY") != nullptr;
 bool skel_bodies_slow = std::getenv("ME_SKEL_BODIES_SLOW") != nullptr;
 bool skel_ball_slow = std::getenv("ME_SKEL_BALL_SLOW") != nullptr;
@@ -850,10 +853,6 @@ void adjust_retail_trace_hit(CollisionHit& hit, Vec3 start, Vec3 end) {
     const float distance = detmath::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
     if (distance <= 0.f) return;
     hit.time = retail_trace_time(hit.time, distance, false, !simple);
-    // The triangles of a mesh and of its hull are stored with their corners in the order opposite to that of the PC, so a
-    // ray through the front of one gets a normal that points on along the ray.
-    const Vec3 n = hit.normal;
-    if (n.x * delta.x + n.y * delta.y + n.z * delta.z > 0.f) hit.normal = {-n.x, -n.y, -n.z};
     hit.location = {start.x + delta.x * hit.time, start.y + delta.y * hit.time, start.z + delta.z * hit.time};
 }
 
@@ -2703,12 +2702,12 @@ bool is_cylinder(const Object* component) {
     return component && component->cls && collision_class(component->cls).types[CylinderComp];
 }
 
-BoundingCylinder actor_bounding_cylinder(World& w, Object* actor) {
-    Vec3 low, high;
+// The box around the cylinders of the actor that collide, with the actor at `place`.
+static bool colliding_cylinders(World& w, Object* actor, Vec3 place, Vec3& low, Vec3& high) {
     bool any = false;
     const auto grow = [&](Object* part) {
         if (!is_cylinder(part) || !w.get_bool(part, "CollideActors")) return;
-        const auto at = w.get_vec(part, "Translation");
+        const auto at = vadd(place, w.get_vec(part, "Translation"));
         const float r = w.get_float(part, "CollisionRadius"), h = w.get_float(part, "CollisionHeight");
         const Vec3 a{at.x - r, at.y - r, at.z - h}, b{at.x + r, at.y + r, at.z + h};
         low = any ? Vec3{std::min(low.x, a.x), std::min(low.y, a.y), std::min(low.z, a.z)} : a;
@@ -2719,7 +2718,12 @@ BoundingCylinder actor_bounding_cylinder(World& w, Object* actor) {
         const auto& parts = *reinterpret_cast<const ScriptArray*>(actor->props + p->offset);
         for (int32_t i = 0; i < parts.num; ++i) grow(static_cast<Object**>(parts.data)[i]);
     }
-    if (!any) {
+    return any;
+}
+
+BoundingCylinder actor_bounding_cylinder(World& w, Object* actor) {
+    Vec3 low, high;
+    if (!colliding_cylinders(w, actor, {}, low, high)) {
         const auto e = actor_shape(w, actor).half_extent;
         low = {-e.x, -e.y, -e.z}, high = e;
     }
@@ -3581,14 +3585,18 @@ bool destination_pair(World& w, Object* actor, Object* other) {
            !is_level_streaming_volume(other);
 }
 
-bool overlaps_destination(const ActorShape& moved, const ActorShape& other) {
+// The answer of AActor::IsOverlapping (00B93A80), which the PC asks of each contact of a teleport: two cylinders as
+// circles, a brush by its hulls, everything else by the boxes.
+bool overlaps_destination(World& w, const ActorShape& moved, Object* actor, const ActorShape& other) {
     const bool point = moved.half_extent.x == 0.f && moved.half_extent.y == 0.f &&
                        moved.half_extent.z == 0.f;
     return other.valid() &&
            trace_flag(other.component, point ? BlockZeroExtent : BlockNonZeroExtent) &&
-           (moved.valid() ? shapes_overlap(moved, other)
+           (moved.valid() ? bodies_touch(w, moved, other)
                           : segment_box(moved.location, moved.location, other.location, other.half_extent,
-                                        nullptr, nullptr));
+                                        nullptr, nullptr)) &&
+           (other.kind != ActorShape::Kind::Bounds || !moved.valid() || square_destination ||
+            w.linker().profile() != GameProfile::MirrorsEdge || brush_hull_overlap(actor, moved, true));
 }
 
 // Stream candidates from the original slot snapshot. Each advance reads live
@@ -3599,7 +3607,7 @@ bool destination_contact(World& w, Object* actor, Object* other, const ActorShap
     auto full = [&] {
         if (!destination_pair(w, actor, other) || (encroach && in_world_geometry(other))) return false;
         candidate = actor_shape(w, other);
-        return overlaps_destination(moved, candidate);
+        return overlaps_destination(w, moved, other, candidate);
     };
     if (teleport_full) return full();
     auto possible = [&] {
@@ -3627,7 +3635,7 @@ bool destination_contact(World& w, Object* actor, Object* other, const ActorShap
     }
     if (is_based_on(other, actor) || is_level_streaming_volume(other)) return false;
     candidate = actor_shape(w, other);
-    return overlaps_destination(moved, candidate);
+    return overlaps_destination(w, moved, other, candidate);
 }
 
 // The snapshot owns actor order. After script, discard the candidate list:
@@ -3664,7 +3672,7 @@ public:
                     for (; cursor < slot; ++cursor) {
                         auto* skipped = actors[cursor];
                         if (destination_pair(w, actor, skipped) && !(encroach && in_world_geometry(skipped)) &&
-                            overlaps_destination(moved, actor_shape(w, skipped)))
+                            overlaps_destination(w, moved, skipped, actor_shape(w, skipped)))
                             throw VmError{"missing destination slot: " + skipped->path()};
                     }
                 }
@@ -4085,6 +4093,18 @@ std::vector<RadialHit> radial_hits(World& w, Object* centre, float radius, float
         hits.push_back({actor, damage, {momentum * (one * d.x), momentum * (one * d.y), momentum * (one * d.z)}});
     }
     return hits;
+}
+
+bool colliding_actor_in_sight(World& w, Object* self, Object* actor, const Class* base, Vec3 from, bool ignore_hidden) {
+    if (actor == self || !w.is_live(actor) || !bool_prop(actor, CollideActors) || (base && !actor->is_a(base)) ||
+        (ignore_hidden && bool_prop(actor, Hidden))) return false;
+    Vec3 low, high, middle;
+    if (colliding_cylinders(w, actor, w.get_vec(actor, "Location"), low, high))
+        middle = {(high.x + low.x) * .5f, (high.y + low.y) * .5f, (high.z + low.z) * .5f};
+    else
+        middle = actor_shape(w, actor).location;
+    SweepHit hit;
+    return !me_trace::world_or_mover_ray(w, self, from, middle, 0x2086, hit) || hit.actor == actor;
 }
 
 namespace {
@@ -4582,73 +4602,15 @@ void skeletal_line_check(World& w, Object* actor, Object* component, const Actor
     quick ? near(best) : every(best);
 }
 
-// UCylinderComponent::LineCheck (GOG 0x00d33630). The bounding box only
-// rejects segments wholly beyond one face. The radial intersection uses
-// Extent.X even for non-square queries. MoveActor supplies its own inflation.
+// UCylinderComponent::LineCheck (GOG 0x00d33630): the box counts as a cylinder of the radius extent.x.
 bool sweep_cylinder_component(const ActorShape& shape, const Vec3& start, const Vec3& end,
                               const Vec3& extent, CollisionHit* hit) {
-    const Vec3 offset = vsub(start, shape.location);
-    const Vec3 delta = vsub(end, start);
-    const float r = shape.half_extent.x + extent.x;
-    const float h = shape.half_extent.z + extent.z;
-    const float top = shape.location.z + h;
-    const float bottom = shape.location.z - h;
-    const auto outside = [](float a, float b, float center, float limit) {
-        return (a < center - limit && b < center - limit) || (a > center + limit && b > center + limit);
-    };
-    if (outside(start.x, end.x, shape.location.x, r) ||
-        outside(start.y, end.y, shape.location.y, shape.half_extent.x + extent.y) ||
-        outside(start.z, end.z, shape.location.z, h)) return false;
-    float enter = 0.f;
-    float exit = 1.f;
-    Vec3 normal{0.f, 0.f, 1.f};
-
-    // PC clips against a cap only when both endpoints lie strictly on
-    // opposite sides. A coplanar trace can still hit the radial wall.
-    if (start.z > top && end.z < top) enter = (top - start.z) / delta.z;
-    if (start.z < top && end.z > top) exit = (top - start.z) / delta.z;
-    if (start.z < bottom && end.z > bottom) {
-        enter = (bottom - start.z) / delta.z;
-        normal.z = -1.f;
-    }
-    if (start.z > bottom && end.z < bottom) exit = (bottom - start.z) / delta.z;
-    if (enter >= exit) return false;
-
-    const float distance_squared = offset.x * offset.x + offset.y * offset.y;
-    const float c = distance_squared - r * r;
-    const float toward = offset.x * delta.x + offset.y * delta.y;
-    const float a = delta.x * delta.x + delta.y * delta.y;
-    if (c < 1.f && start.z > bottom && start.z < top) {
-        if (toward >= -0.1f) return false;
-        normal = {};
-        if (distance_squared >= 1e-8f) {
-            const float distance = detmath::sqrt(distance_squared);
-            normal = {offset.x / distance, offset.y / distance, 0.f};
-        }
-    } else {
-        if (a < 1e-8f) {
-            if (c > 0.f) return false;
-        } else {
-            const float discriminant = toward * toward - a * c;
-            if (discriminant < 0.f) return false;
-            const float root = detmath::sqrt(discriminant);
-            // PC rounds the reciprocal before multiplying both roots.
-            // Dividing each root can turn an endpoint hit into a miss.
-            const float inv = 1.f / a;
-            exit = std::min(exit, (root - toward) * inv);
-            const float near = -(toward + root) * inv;
-            if (near > enter) {
-                enter = near;
-                normal = {(offset.x + delta.x * enter) / r, (offset.y + delta.y * enter) / r, 0.f};
-            }
-        }
-        if (enter >= exit) return false;
-    }
-
+    CylinderAnswer answer;
+    if (!cylinder_line_check({shape.location, shape.half_extent.x, shape.half_extent.z}, start, end, extent, &answer)) return false;
     hit->hit = true;
-    hit->time = std::max(0.f, enter - 0.001f);
-    hit->location = vadd(start, vmul(delta, hit->time));
-    hit->normal = normal;
+    hit->time = answer.time;
+    hit->location = answer.location;
+    hit->normal = answer.normal;
     hit->component = shape.component;
     hit->source = CollisionSource::Synthetic;
     return true;
@@ -4674,6 +4636,11 @@ ActorShape second_cylinder(const Object* actor, const Object* source, bool ray) 
     return s;
 }
 
+// Every cylinder is round for a box on the PC, whoever asks and whatever carries it.
+bool round_for(World& w, const ActorShape& shape) {
+    return shape.kind == ActorShape::Kind::Cylinder && w.linker().profile() == GameProfile::MirrorsEdge && !square_cylinders;
+}
+
 bool line_check_movement_shape(World& w, Object* actor, const ActorShape& shape, const Vec3& start,
                                const Vec3& end, const Vec3& extent, const ActorLineTrace* script,
                                CollisionHit* hit) {
@@ -4681,7 +4648,7 @@ bool line_check_movement_shape(World& w, Object* actor, const ActorShape& shape,
     // UCylinderComponent's initial-overlap lane only admits further inward
     // motion in XY. An upward extent trace can leave a trigger at its origin.
     const bool swept = extent.x != 0.f || extent.y != 0.f || extent.z != 0.f;
-    if (script && shape.kind == ActorShape::Kind::Cylinder && w.linker().profile() == GameProfile::MirrorsEdge)
+    if (round_for(w, shape) || (script && shape.kind == ActorShape::Kind::Cylinder && w.linker().profile() == GameProfile::MirrorsEdge))
         return sweep_cylinder_component(shape, start, end, extent, hit) &&
                script_shape_enabled(actor, shape.component, extent, script);
     if (script && swept && shape.kind == ActorShape::Kind::Cylinder) {
@@ -4800,7 +4767,8 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
                     !trace_flag(body.component, ComponentCollides) ||
                     !trace_flag(body.component, BlockNonZeroExtent) ||
                     is_owned_by(other, self) || is_owned_by(self, other)) return;
-            } else if (!shape_sweep(body, start, end, extent, &h) ||
+            } else if ((retail_extent && round_for(w, body) ? !sweep_cylinder_component(body, start, end, extent, &h)
+                                                           : !shape_sweep(body, start, end, extent, &h)) ||
                        (mirrors_edge && !(trace_flag(body.component, ComponentCollides) &&
                                           trace_flag(body.component, ComponentBlocksActors)))) {
                 return;

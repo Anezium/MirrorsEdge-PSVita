@@ -1,4 +1,5 @@
 #include "lift_tracks.h"
+#include "core/component_time.h"
 #include "core/test_switch.h"
 #include "core/ai_arrival.h"
 #include "core/template_copy.h"
@@ -18,7 +19,6 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <map>
 #include <stdexcept>
 #include <map>
 #include <set>
@@ -157,8 +157,16 @@ void probe_roof(MeWorld& scene, Object* pawn, Vec3 centre, int nx, int ny, int s
     LineTraceQuery query;
     query.filter = filter ? &filter : nullptr;
     query.complex = cooked_collision_flags() && w.get_bool(pawn, "bCollideComplex");
-    query.retail_move_extent = retail_extent_enabled();
-    const float floor_radius = query.retail_move_extent ? radius : radius * .70710678f;
+    // A move of the game: the size of UTdMove, and a contact stands a little before the surface, as on the PC. From the
+    // exact contact a box would begin inside the hull it met.
+    query.retail_move_extent = query.td_move_extent = query.past_end = true;
+    const auto blocked = [&](Vec3 from, Vec3 delta, float height, SweepHit* hit) {
+        const Vec3 to{from.x + delta.x, from.y + delta.y, from.z + delta.z};
+        if (!collision.sweep_cylinder(from, to, radius, height, hit, &delta, &query)) return false;
+        me_trace::component_contact(*hit, from, to, {radius, radius, height});
+        return hit->time < 1.f;
+    };
+    const float floor_radius = radius;
     constexpr Vec3 directions[] = {{12,0,0}, {8,8,0}, {0,12,0}, {-8,8,0},
                                    {-12,0,0}, {-8,-8,0}, {0,-12,0}, {8,-8,0}};
     for (float height : {90.f, 61.f}) {
@@ -166,8 +174,7 @@ void probe_roof(MeWorld& scene, Object* pawn, Vec3 centre, int nx, int ny, int s
         auto check_escape = [&](Vec3 p) {
             SweepHit hit;
             for (const auto& d : directions) {
-                if (!collision.sweep_cylinder(p, {p.x+d.x,p.y+d.y,p.z}, radius, height, &hit, &d, &query)
-                    || hit.time > 0.f) return;
+                if (!blocked(p, d, height, &hit) || hit.time > 0.f) return;
             }
             if (++trapped <= 3)
                 std::printf("    trapped (%.3f %.3f %.3f) h=%.0f triangle=%d depth=%.3f\n",
@@ -200,8 +207,7 @@ void probe_roof(MeWorld& scene, Object* pawn, Vec3 centre, int nx, int ny, int s
             // reachable contacts, unlike a grid of starts inside solid props.
             for (const auto& d : directions) {
                 SweepHit hit;
-                if (!collision.sweep_cylinder(p, {p.x+d.x,p.y+d.y,p.z}, radius, height, &hit, &d, &query))
-                    continue;
+                if (!blocked(p, d, height, &hit)) continue;
                 ++contacts;
                 check_escape(hit.location);
             }
@@ -1820,20 +1826,23 @@ TEST(me_sp01_vita_rooftop_zipline) {
     // From the second jump on they come one more tick earlier: the hard landing
     // at 273 ends in the tick in which its clip has no weight left (PC 0x00cf32f0
     // and 0x00d1dcac), one tick before the end of the clip.
+    // The last leg of the vault at 802 is 1.9 times as long since hulls answer: its box begins 16 inside the roof
+    // StaticMeshActor_1279 and goes on to the parapet, time .6647229 like the PC function 0x00dd3a30. Triangles stopped it at once.
+    // She is 16 ticks further on from there, and so are the keys after it.
     constexpr int start[] = {10, 31, 47, 60, 70, 77};
     constexpr int turn[] = {1, 1, 1, 24, 41, 55, 64, 72, 76, 128, 77, 128, 77};
     constexpr int end[] = {255, 255, 255, 200, 189, 180};
     int grabbed = -1, riding = 0, entered = -1;
     auto* climb = apt::property(pawn, "Moves").element(6).object();
     const float reach = w.get_float(climb, "WallClimbingMaxDistance2D");
-    for (int i = 0; i < 1116; ++i) {
+    for (int i = 0; i < 1100; ++i) {
         PadSample pad;
         pad.dt = 1.f / 60;
         pad.ly = 0;
         if (i < 6) pad.rx = start[i];
         if (i >= 798 && i < 811) pad.rx = turn[i - 798];
-        if (i >= 1040 && i < 1046) pad.rx = end[i - 1040];
-        for (int jump : {188, 542, 634, 798, 1022})
+        if (i >= 1024 && i < 1030) pad.rx = end[i - 1024];
+        for (int jump : {188, 542, 634, 798, 1006})
             if (i >= jump && i < jump + 18) pad.buttons = MeL1;
         const auto before = w.get_vec(pawn, "Location");
         CHECK(session.tick_pad(pad));
@@ -1867,11 +1876,11 @@ TEST(me_sp01_vita_rooftop_zipline) {
         if (move == 28) ++riding;
     }
     // The yaw at wall attachment puts the pawn inside the brush at
-    // 1029. TdMovementVolume #5773 arms it, TdPawn.Tick #6241@130
+    // 1014. TdMovementVolume #5773 arms it, TdPawn.Tick #6241@130
     // invokes #24877 on the next tick, and #13966 permits the jump.
-    CHECK_EQ(entered, 1029);
+    CHECK_EQ(entered, 1014);
     CHECK_EQ(grabbed, entered + 1);
-    CHECK_EQ(riding, 70);  // Move 28 samples through frame 1115, still riding below.
+    CHECK_EQ(riding, 69);  // Move 28 samples through frame 1099, still riding below.
     // PawnUpdate consumes ActiveMovementVolume as soon as the approach
     // starts. Riding continues on the move's cable outside the brush.
     auto* ride = apt::property(pawn, "Moves").element(28).object();
@@ -8548,6 +8557,215 @@ TEST(me_flight_lift_spawned_policeman_knows_his_volume_at_once) {
     std::printf("    %s\n", volume ? volume->path().c_str() : "-");
 }
 
+// What a line finds on things of the level, by the name of their mesh. The names on the right were read from the packages by
+// another program: the body of the mesh when the line meets a body that has one, else its first element that has one.
+struct MaterialPlace { const char *mesh, *physical; };
+// The things of the loaded levels that wear one mesh.
+std::vector<Object*> placed_meshes(World& w, const std::string& mesh) {
+    std::vector<Object*> out;
+    for (auto* actor : w.actors()) {
+        if (!w.is_live(actor) || !w.prop_of(actor, "StaticMeshComponent")) continue;
+        auto* component = w.get_object(actor, "StaticMeshComponent");
+        if (auto* asset = component ? w.get_object(component, "StaticMesh") : nullptr; asset && asset->name == names().make(mesh.c_str())) out.push_back(component);
+    }
+    return out;
+}
+
+// Where a ray of a move meets one component first: a net of 60 units, from above, then from the four sides.
+struct Meeting {
+    SweepHit hit;
+    std::string physical;
+};
+std::vector<Meeting> meetings(World& w, Object* pawn, Object* component, bool sides = true) {
+    std::vector<Meeting> out;
+    const Vec3 at = w.get_vec(component->outer, "Location");
+    for (const Vec3 way : {Vec3{0, 0, -1}, Vec3{1, 0, 0}, Vec3{-1, 0, 0}, Vec3{0, 1, 0}, Vec3{0, -1, 0}}) {
+        if (way.z == 0 && (!sides || !out.empty())) break;
+        for (int i = -10; i <= 10; ++i)
+            for (int j = -10; j <= 10; ++j) {
+                const float a = i * 60.f + 7, b = j * 60.f + 7;
+                const Vec3 on = way.z != 0 ? Vec3{at.x + a, at.y + b, at.z} : way.x != 0 ? Vec3{at.x, at.y + a, at.z + b} : Vec3{at.x + a, at.y, at.z + b};
+                for (const float far : {200.f, 900.f}) {
+                    Meeting m;
+                    if (!me_trace::movement_hit(w, pawn, {on.x - way.x * far, on.y - way.y * far, on.z - way.z * far},
+                                                {on.x + way.x * 900, on.y + way.y * 900, on.z + way.z * 900}, {}, 0x2cce, m.hit, true, true) ||
+                        m.hit.component != component) continue;
+                    component_hit_physical_material(w, m.hit);
+                    auto* physical = me_trace_physical_material(w, m.hit);
+                    m.physical = physical ? names().str(physical->name) : "None";
+                    out.push_back(m);
+                    break;
+                }
+            }
+    }
+    return out;
+}
+
+void check_material_places(World& w, Object* pawn, std::initializer_list<MaterialPlace> places) {
+    for (const auto& place : places) {
+        std::map<std::string, int> got;
+        const auto things = placed_meshes(w, place.mesh);
+        for (size_t n = 0; n < std::min(things.size(), size_t(4)); ++n)
+            for (const auto& m : meetings(w, pawn, things[n])) ++got[m.physical];
+        std::printf("    %s, %zu there:", place.mesh, things.size());
+        for (const auto& [name, count] : got) std::printf(" %s %d", name.c_str(), count);
+        std::printf("\n");
+        CHECK(got.size() == 1 && got.begin()->first == place.physical);
+    }
+}
+
+TEST(me_materials_of_named_things_as_in_the_package) {
+    const char *data = std::getenv("ME_SP01_DATA"), *flight = std::getenv("ME_FLIGHT_STAGE"), *edge = std::getenv("ME_SP01_STAGE");
+    if (!data || !flight || !edge) {
+        std::printf("SKIP: needs ME_SP01_DATA, ME_SP01_STAGE and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    {
+        const auto levels = sp01::read_levels(std::string(edge) + "/zone0.levels");
+        MeRuntime runtime;
+        sp01::boot(runtime, data, std::string(edge) + "/plain", levels, "FRA");
+        sp01::Session story(runtime);
+        story.prepare(levels, edge);
+        const auto game = story.start();
+        std::string why;
+        if (!game.pawn || !story.advance_to_playable_start(why)) throw std::runtime_error("the roofs did not start: " + why);
+        auto& w = story.scene.world;
+        check_material_places(w, w.get_object(game.player_controller, "Pawn"),
+                              {{"S_RooftopStructure_04", "PM_Metal_PropLarge"}, {"S_CatWalkSystem_05_Plateau384", "PM_Metal_PropLarge"},
+                               {"S_LoadingPallet_01a", "PM_Wood_PropLargeSolid"}});
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, flight, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    check_material_places(game.w, game.pawn(), {{"S_H112_WallOpen_L12U", "PM_Concrete"}, {"S_FlowerBed_H136_End", "PM_Concrete"},
+                                                 {"S_SP01_PlazaGlass_01", "PM_Glass"}});
+}
+
+// Three rules of the game ask the material under her. Each is tried where chapter 1 has it, with the values of the PC program:
+// 0x011f9970 and 0x011f9fc0 for the soft landing, 0x00f00a10 for the slide, 0x00ef6ff0 for what a trace of the scripts names.
+struct MaterialRule {
+    Sp01VitaSession session;
+    std::optional<FlightLift> game;
+    explicit MaterialRule(const char* point) {
+        flight_at(session, std::getenv("ME_SP01_DATA"), std::getenv("ME_FLIGHT_STAGE"), point);
+        game.emplace(FlightLift{session});
+        game->ticks(60);
+    }
+    static bool ready() {
+        if (std::getenv("ME_SP01_DATA") && std::getenv("ME_FLIGHT_STAGE")) return true;
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return false;
+    }
+    // The moves of the next ticks, each named once.
+    std::vector<int> moves(int count, const std::function<void(int)>& each = {}) {
+        std::vector<int> out;
+        for (int i = 0; i < count; ++i) {
+            game->ticks(1);
+            if (out.empty() || out.back() != game->move()) out.push_back(game->move());
+            if (each) each(i);
+        }
+        return out;
+    }
+    int health() { return apt::property(game->pawn(), "Health").as<int32_t>(PropKind::Int); }
+};
+
+// The construction tent of the first roof after the office is of soft plastic. Without that she dies here.
+TEST(me_soft_landing_on_the_tent_of_the_chase) {
+    if (!MaterialRule::ready()) return;
+    MaterialRule rule("Chase_SoftLanding");
+    auto& game = *rule.game;
+    auto& w = game.w;
+    auto* pawn = game.pawn();
+    game.put({11100, 28100, 5600}, 0);
+    float speed = 0, first = 0;
+    bool soft = false;
+    const auto moves = rule.moves(100, [&](int) {
+        if (!first && game.move() == 78) first = speed;  // the rule reads the speed at the start of the tick
+        speed = w.get_vec(game.pawn(), "Velocity").z;
+        auto* base = w.get_object(game.pawn(), "Base");
+        if (base) soft = names().str(w.get_object(w.get_object(base, "StaticMeshComponent"), "StaticMesh")->name) == "ConstructionTent_01a";
+    });
+    const float limit = w.get_float(apt::property(pawn, "Moves").element(2).object(), "SoftLandingZSpeedThreshold");
+    std::printf("    limit %.1f, left the fall at %.1f, health %d, moves", limit, first, rule.health());
+    for (int m : moves) std::printf(" %d", m);
+    std::printf("\n");
+    CHECK((moves == std::vector<int>{2, 78, 20, 1}));
+    CHECK(first < limit && first > limit - 60);  // at the first tick that is fast enough
+    CHECK(soft);
+    CHECK(game.pawn() == pawn);
+    CHECK_EQ(rule.health(), 100);
+}
+
+// No floor of chapters 0 and 1 makes her slip. The glass of the slanted office tower wears PM_Glass_BulletproofSlide, but a box
+// meets the hulls of that mesh, and their body names nothing: she stands on it. So the slide is tried on a sloped skylight of
+// the first roofs that wears the material as the override of its component, which the PC asks next. Move 38 also wants a floor
+// steeper than .9 (TdMove_RumpSlide.MinSlideFloorZ): on the flat top of the tower the flag alone does nothing.
+TEST(me_slide_wants_the_material_and_the_slope) {
+    if (!MaterialRule::ready()) return;
+    MaterialRule rule("after_intro_flight");
+    auto& game = *rule.game;
+    auto& w = game.w;
+    auto* glass = w.linker().find("TDPhysicalMaterials.Glass.Bulletproof.PM_Glass_BulletproofSlide");
+    CHECK(glass != nullptr);
+    if (!glass) return;
+    struct Case { const char* actor; Vec3 at; bool named, slips, slides; Vec3 normal; };
+    for (const Case& c : {Case{"Escape_bac.TheWorld.PersistentLevel.StaticMeshActor_19", {9100, 2600, 12150}, false, false, false, {}},
+                          Case{"Escape_bac.TheWorld.PersistentLevel.StaticMeshActor_19", {9100, 2600, 12150}, true, true, false, {-.061f, .002f, .998f}},
+                          Case{"Escape_Intro.TheWorld.PersistentLevel.StaticMeshActor_667", {16340, -3200, 12160}, false, false, false, {}},
+                          Case{"Escape_Intro.TheWorld.PersistentLevel.StaticMeshActor_667", {16340, -3200, 12160}, true, true, true, {.501f, 0, .865f}}}) {
+        auto* component = w.get_object(game.named(c.actor), "StaticMeshComponent");
+        w.set_object(component, "PhysMaterialOverride", c.named ? glass : nullptr);
+        game.put(c.at, 0);
+        bool slips = false;
+        Vec3 normal{};
+        const auto moves = rule.moves(40, [&](int) {
+            if (slips || !w.get_bool(game.pawn(), "bUncontrolledSlide")) return;
+            slips = true;
+            normal = w.get_vec(game.pawn(), "UncontrolledSlideNormal");
+        });
+        std::printf("    %s named %d: slips %d, normal %.3f %.3f %.3f, moves", c.actor, c.named, slips, normal.x, normal.y, normal.z);
+        for (int m : moves) std::printf(" %d", m);
+        std::printf("\n");
+        w.set_object(component, "PhysMaterialOverride", nullptr);
+        CHECK_EQ(slips, c.slips);
+        CHECK_EQ(std::count(moves.begin(), moves.end(), 38) > 0, c.slides);
+        CHECK_NEAR(normal.x, c.normal.x, .002f);
+        CHECK_NEAR(normal.z, c.normal.z, .002f);
+    }
+}
+
+// She kicks through a pane of the office in the air (TdMove_AirBarge.StartBargin). The clip for glass is chosen by the material
+// that Actor.Trace names, and the pane is no StaticMeshActor: only the triangle that the line meets can say it.
+TEST(me_air_barge_knows_the_glass_of_the_office) {
+    if (!MaterialRule::ready()) return;
+    MaterialRule rule("Office_AfterCS");
+    auto& game = *rule.game;
+    auto& w = game.w;
+    auto* pawn = game.pawn();
+    auto* pane = game.named("Escape_Off_Spt.TheWorld.PersistentLevel.InterpActor_136");
+    const Vec3 at = w.get_vec(pane, "Location");
+    game.put({at.x + 64, at.y + 160, at.z + 110}, -16384);
+    w.set_byte(pawn, "Physics", 2);
+    w.set_vec(pawn, "Velocity", {0, -700, 0});
+    auto* barge = apt::property(pawn, "Moves").element(85).object();
+    CHECK(barge && barge->cls->name == names().make("TdMove_AirBarge"));
+    if (!barge) return;
+    w.event_parms(pawn, "SetMove", [](Function* fn, uint8_t* args) {
+        args[fn->find_prop(names().make("NewMove"))->offset] = 85;
+        const auto* check = fn->find_prop(names().make("bCheckCanDo"));
+        bool_set(check, args + check->offset, true);
+    });
+    const auto list = apt::property(barge, "BargeActorList");
+    const int found = list.as<ScriptArray>(PropKind::Array).num;
+    auto* physical = found ? list.element(0).field("HitPhysMaterial").object() : nullptr;
+    std::printf("    move %d, %d found, %s, clip for glass %d\n", game.move(), found, physical ? physical->path().c_str() : "None",
+                w.get_bool(barge, "bUseAirBargeAnim"));
+    CHECK_EQ(game.move(), 85);
+    CHECK(found > 0 && list.element(0).field("BargeActor").object() == pane);
+    CHECK(physical && names().str(physical->name) == "PM_Glass");
+    CHECK(w.get_bool(barge, "bUseAirBargeAnim"));
+}
+
 // A policeman does not leave at full speed: a clip carries him for its first
 // second (move 43) and brings him to a stop (move 41). Ticks and places of the
 // first two policemen of the Plaza on the PC, seed 1, 30 Hz.
@@ -8598,8 +8816,10 @@ TEST(me_flight_plaza_policemen_start_and_stop_as_on_the_pc) {
         // The second one meets the third on the stairs and passes beside him
         // without losing a tick (01239730). At the contact the PC slips past one
         // tick before ours: -0.056 against a limit of -0.1 (00D33A7D), where a
-        // rounding of his place is worth 0.08. That puts him 12 units aside.
-        {1, 4, 186, 1, 6004.10f, 63559.41f, 4.f, 0, 12.f}};
+        // rounding of his place is worth 0.08. That puts him 12 units aside. A second contact of the same kind follows at
+        // the foot of the stairs: he slides along the tangent, and .04 of a unit in his place decides whether he touches
+        // the other one again and loses seven ticks. With the cylinders to the bit he does.
+        {1, 4, 186, 1, 6004.10f, 63559.41f, 4.f, 7, 12.f}};
     for (const auto& c : pc) {
         const bool there = c.bot < seen.size() && c.change < seen[c.bot].size();
         CHECK(there);
@@ -10640,6 +10860,29 @@ TEST(me_flight_voice_queue_reaches_mixer) {
     CHECK_EQ(queue.array().num, 0);
     CHECK_EQ(history.array().num, 1);
     check_no_script_gap(w);
+}
+
+// Where her body ends a climb above the ledge of Office_AfterCS, a volume that stops only policemen overlaps her.
+// The PC finds a floor under her there: normal (0, 0, 1). The volume's side would read as a steep slope and
+// leave her first braking tick 0.4 of its friction.
+TEST(me_flight_a_volume_for_policemen_is_no_base_for_faith) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office_AfterCS");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.put({4097.3f, 2077.1365f, 13246.2383f}, 16384);
+    game.ticks(4);
+    game.put({4097.3f, 2077.1365f, 13246.2383f}, 16384);
+    auto* pawn = game.pawn();
+    actor_set_physics(w, pawn, 4);  // flying, as in the climb
+    actor_set_physics(w, pawn, 1);  // walking
+    const auto floor = w.get_vec(pawn, "Floor");
+    auto* base = w.get_object(pawn, "Base");
+    std::printf("    floor %.3f %.3f %.3f on %s\n", double(floor.x), double(floor.y), double(floor.z), base ? base->path().c_str() : "nothing");
+    CHECK(floor.z > .99f);
+    CHECK(!base || !base->is_a(w.linker().find_class("TdGame.TdAIPawnBlockingVolume")));
 }
 
 // The weapon class loads at startup, where its effects are names without a package. The levels bring the templates.

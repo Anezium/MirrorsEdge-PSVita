@@ -619,7 +619,7 @@ void trace_for_blocking(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     auto* pawn = w.get_object(move, "PawnOwner");
     if (!pawn || !collision_world()) vm.fail(&f, "blocking trace requires a pawn and level collision");
     SweepHit hit{};
-    const bool blocked = me_movement_trace_for_blocking(w, move, pawn, end, start, extent, &hit, true);
+    const bool blocked = me_movement_trace_for_blocking(w, move, pawn, end, start, extent, &hit, true, extended);
     if (extended && blocked) {
         std::memcpy(out_location, &hit.location, sizeof hit.location);
         std::memcpy(out_normal, &hit.normal, sizeof hit.normal);
@@ -1633,9 +1633,26 @@ Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 v, Vec3 acc, Vec3 floor, floa
 }
 
 bool me_movement_trace_for_blocking(World& w, Object* move, Object* pawn, Vec3 end, Vec3 start,
-                                    Vec3 extent, SweepHit* out_hit, bool allow_walking_cap) {
+                                    Vec3 extent, SweepHit* out_hit, bool allow_walking_cap, bool reads_contact) {
     auto* collision = collision_world();
     if (!pawn || !collision) return false;
+    if (collision->component_sweeps() && (extent.x != 0.f || extent.y != 0.f || extent.z != 0.f)) {
+        const bool collided = w.get_bool(pawn, "bCollideWorld");
+        w.set_bool(pawn, "bCollideWorld", true);
+        // 0x011f97e0 passes 0x22ce: any contact. Only the one that also returns the contact has to find the same one.
+        SweepHit met{};
+        const bool found = me_trace::movement_hit(w, pawn, start, end, extent, reads_contact ? 0x26ce : 0x24ce, met, true, true);
+        w.set_bool(pawn, "bCollideWorld", collided);
+        if (auto* me = w.vm().me_state) me->last_movement_trace_actor = found ? met.actor : nullptr;
+        if (out_hit) {
+            if (found) *out_hit = met;
+            else {
+                out_hit->time = 1.f;
+                out_hit->actor = nullptr;
+            }
+        }
+        return found;
+    }
     // PC 0x011f3f40 forces PawnOwner.bCollideWorld true for the duration of
     // the query, writes the persistent hit record at 0x01f75ce0 (clearing
     // Actor on miss), and restores only that flag on exit.
@@ -1665,6 +1682,7 @@ bool me_movement_trace_for_blocking(World& w, Object* move, Object* pawn, Vec3 e
         end.z += extent.z - cap;
         trace_extent.z = cap;
     }
+    query.past_end = headroom;  // only yes or no is asked
     const SweepContact contact = headroom ? SweepContact::Blocking : SweepContact::Any;
     bool blocked = collision->line_trace(start, end, trace_extent, &hit, nullptr, -2.f, false,
                                          contact, &query);
