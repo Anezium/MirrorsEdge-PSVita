@@ -85,6 +85,8 @@ void me_look_ahead(World& w, Object* hud);
 // is cast here when the distance will be read after all.
 void me_settle_look(World& w, Object* hud);
 extern bool look_ahead_slow;  // the whole line every tick
+// look_lens_slow.flag: look for what is near also when no picture of the lens is drawn. ME_LOOK_LENS_SLOW on the host.
+extern bool look_lens_slow;
 // ATdDirectionalFlareEmitter::TickSpecial 0x011b3270.
 void me_tick_flare(World& w, Object* flare, Object* camera);
 MeScreenFade me_screen_fade(World& w);

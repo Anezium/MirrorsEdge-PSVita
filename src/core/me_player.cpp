@@ -1790,6 +1790,7 @@ bool of_class(World& w, Object* actor, const char* cls) { return actor && actor-
 }  // namespace
 
 bool look_ahead_slow = std::getenv("ME_LOOK_AHEAD_SLOW") != nullptr;
+bool look_lens_slow = std::getenv("ME_LOOK_LENS_SLOW") != nullptr;
 
 namespace {
 // What the game keeps of the long line from the camera.
@@ -1845,7 +1846,10 @@ Ahead whole_line(World& w, bool shows, Object* pawn, Vec3 start, Vec3 end) {
 // Who reads the distance: TdHudEffectManager, in the script tick of the HUD, one tick after the look. The lens takes it
 // up to AutofocusMaxDistance and not at all while she is faster than 300 (UpdateDOF, byte 163), from there on every
 // distance is the same to it. The picture of the slow time has the distance itself.
+// The lens feeds nothing but the pictures of me_hit_picture and the start of a hit's own blur. Without both, no distance
+// matters to it.
 float focus_reach(World& w, Object* hud) {
+    if (!hit_pictures && !near_focus && !look_lens_slow) return 0.f;
     auto* lens = w.get_object(w.get_object(hud, "EffectManager"), "DOFAndBloomPP");
     return lens && w.get_bool(lens, "bAutofocus") ? w.get_float(lens, "AutofocusMaxDistance") : 0.f;
 }

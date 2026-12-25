@@ -32,6 +32,11 @@ One yes, and the whole line is cast as before. Without one the target is null, t
 is the one of "nothing ahead". The line is kept: `me_settle_look` runs before the script tick of the HUD, and casts it
 when the distance will be read after all (she has slowed down, the slow time or a zoom has begun).
 
+The lens is drawn only with `hit_pictures.flag` or `near_focus.flag` ([the rule](rule-the-lens-focuses-on-what-is-near.md)).
+Without both, nothing reads what `UpdateDOF` works out: the pictures do not, and the blur that a hit starts from is one
+of them. Then step 3 is left out, and the line is not kept for the lens. The slow time still gets its distance.
+`look_lens_slow.flag` (host ME_LOOK_LENS_SLOW) brings the line back.
+
 `look_ahead_slow.flag` (host ME_LOOK_AHEAD_SLOW) gives the old way back, boot.log prints `ME look_ahead_slow=0/1`.
 
 ## Why it is safe
@@ -71,9 +76,14 @@ one, -3.7 %):
 | Avenue, without the ticks that load a level | 2.772 to 2.684, -3.2 % | 4.829 to 4.702 | not measured |
 | Tunnels | 2.318 to 2.219, -4.3 % | 3.874 to 3.783 | not measured |
 
+Without the line for the lens, on g15, mean of three seeds: RPA_Lower 1.147 to 1.114 (-2.8 %), Avenue 2.768 to 2.749. In the
+Office and the tunnels the change is smaller than the noise (0.02 to 0.05). All actors and poses are the same, `UpdateDOF`
+runs 13,625 to 20,293 script steps less.
+
 The look itself: 155,000 to 39,000 instructions in the Office, 126,000 to 65,000 at RPA_Lower, where she stands still
 for six seconds and the short line is cast each tick.
 
 ## Limits and reuse
+The two flags of the lens must be set at the start. A check of the lens needs ME_LOOK_LENS_SLOW=1 or one of the two flags.
 Native code that starts to read `TargetingHitDistance` or `TargetingHitLocation` must ask for the whole line. Code that
 writes `bLOIObject` or `bIsStickyWhenAimedAt` in play must drop the list of the levels.
