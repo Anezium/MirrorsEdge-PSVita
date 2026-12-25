@@ -34,7 +34,7 @@ core has held the live values since `rule-scene-component-material-tracks`; noth
 A picture where no lamp shines has the draws, the order and the programs of before. A surface without baked light (a screen, a
 sky) gets no lamp.
 
-## Cost
+### Cost
 Instructions for one pixel, from the compiler of the console:
 
 | Surface | Usual program | With a lamp |
