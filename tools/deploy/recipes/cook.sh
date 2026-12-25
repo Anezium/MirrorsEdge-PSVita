@@ -1,5 +1,6 @@
-# everything that depends on src/core or the scene atlas; audio and characters come from earlier cooks
-source $RECIPE/env.sh; L=$S/lzo; W=$PREV
+# Everything that the package holds, from the game data and the tools of this commit. Nothing is copied from an earlier
+# release: only FILMS comes ready, because the films do not depend on the commit. complete.py checks the result.
+source $RECIPE/env.sh; L=$S/lzo
 # The game data comes from a copy on the Linux disk. The Windows share needs a free block of 64 KB for each
 # read, and a read fails (then "bad VTX1 mip entry") when the memory of WSL is in small pieces.
 C=$COOK_DATA; mkdir -p $C/game/TdGame
@@ -9,8 +10,7 @@ for l in game legacy/game legacy/sp00/game; do ln -sfn $C/game/TdGame/CookedPC $
 rm -rf out lzo tutorial zone? graph/sp01b legacy/sp01_z0/{zone0,zone2,scene,alc3.sources} legacy/sp01_z2 legacy/alc00.sources; find legacy -name "*.amb" -delete
 python3 "$RECIPE/relink.py" > relink.log 2>&1
 test ! -e $O; mkdir -p $O/{plain,sp01_z0/plain,sp00,sp01_z2,sp01b}
-cp -a $W/audio $O/; cp -a $W/sp01_z0/audio $O/sp01_z0/; cp -a $W/sp01_z2/audio $O/sp01_z2/; cp -a $W/sp01b/{audio,characters} $O/sp01b/
-cp -a $W/sp00/characters $O/sp00/; mkdir -p $O/sp01_z0/scene; cp -a $W/sp01_z0/scene/characters $O/sp01_z0/scene/
+mkdir -p $O/{audio,sp01_z0/audio,sp01_z2/audio,sp01b/audio,sp00/characters,sp01_z0/scene/characters,sp01b/characters}
 for z in sp00 sp01_z0; do p=$T/$z/plain
  $H/amr_body_cook --packages "$p" --out "$p" --pack-id "$(cat "$p/me-boot.id")" >body-$z.log 2>&1
  out=$O/plain; [[ $z == sp01_z0 ]] && out=$O/sp01_z0/plain
@@ -20,18 +20,18 @@ for p in $O/plain $O/sp01_z0/plain; do u=$(ls $p/*.upk | wc -l); a=$(find $p -na
 echo bodies-ok
 room() { while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-4}" ]; do sleep 1; done; }
 pids=()
-# the languages of the card, the first one first. The converter of a player takes the one of the PC game when none is
-# asked for (me_languages.py choose); this recipe takes the two that the earlier cooks of the sounds have
-LANGUAGES=${LANGUAGES:-FRA INT}; languages() { python3 "$SRC/tools/me_languages.py" "$@" --languages "$LANGUAGES"; }
+# the languages of the card (env.sh). The converter of a player takes the one of the PC game when none is asked for
+# (me_languages.py choose)
+languages() { python3 "$SRC/tools/me_languages.py" "$@" --languages "$LANGUAGES"; }
 VOICES=$(languages voices "$C/game"); LETTERS=$(languages letters "$C/game")
 # the films of the story (docs/engine/rule-films-over-the-screen.md): 150 MB for one language. They do not depend on the commit:
-# FILMS=<folder that me_cook_films.py made>, else the ones of the last release; COOK_FILMS=<TdGame/Movies of the player> makes
-# them here, with ffmpeg and ffprobe
+# FILMS=<folder that me_cook_films.py made>; COOK_FILMS=<TdGame/Movies of the player> makes them here, with ffmpeg and ffprobe
 if [ -n "${COOK_FILMS:-}" ]; then FILMS=$S/films
  python3 "$SRC/tools/me_cook_films.py" "$COOK_FILMS" "$FILMS" $VOICES --ffmpeg "${FFMPEG:-ffmpeg}" --ffprobe "${FFPROBE:-ffprobe}" >films.log 2>&1 || { tail -2 films.log; exit 1; }; fi
-FILMS=${FILMS:-$W/films}; if [ -d "$FILMS" ]; then cp -a "$FILMS" $O/films; echo films-ok; else echo "no films: the game goes on without them"; fi
-# the bank of Flight, for a commit whose cook writes the plans of each zone (me/opt-2 and later)
-if [ -n "${COOK_AUDIO:-}" ]; then for l in $VOICES; do room; rm -rf $O/sp01b/audio/$l audio-$l
+[ -n "${FILMS:-}" ] && [ -f "$FILMS/films.tsv" ] || { echo "no films: name FILMS or COOK_FILMS"; exit 1; }
+cp -a "$FILMS" $O/films; echo films-ok
+# the bank of Flight has the plans of each zone
+for l in $VOICES; do room; rm -rf $O/sp01b/audio/$l audio-$l
  ( $H/me_cook_audio "$C" "$S/audio-$l" --plain "$S/audio-plain" --loc "$S/audio-plain" --chapter sp01b --sets all --format vap --lang $l >audio-$l.log 2>&1
    mv audio-$l/$l $O/sp01b/audio/$l; echo audio-$l-ok ) & pids+=($!); done
  # The bank of the tutorial has the plan of its one zone.
@@ -41,7 +41,7 @@ if [ -n "${COOK_AUDIO:-}" ]; then for l in $VOICES; do room; rm -rf $O/sp01b/aud
  # The two banks of the Edge have their plans from the same cook.
  for z in 0 2; do for l in $VOICES; do room; rm -rf $O/sp01_z$z/audio/$l edge-audio-$z-$l
  ( $H/me_cook_audio "$T" "$S/edge-audio-$z-$l" --levels "$T/sp01_z0/zone$z.levels" --loc "$T/loc" --format vap --lang $l >edge-audio-$z-$l.log 2>&1
-   mkdir -p $O/sp01_z$z/audio; mv edge-audio-$z-$l/$l $O/sp01_z$z/audio/$l; echo edge-audio-$z-$l-ok ) & pids+=($!); done; done; fi
+   mkdir -p $O/sp01_z$z/audio; mv edge-audio-$z-$l/$l $O/sp01_z$z/audio/$l; echo edge-audio-$z-$l-ok ) & pids+=($!); done; done
 # the pictures of the menus, from the player's packages of the interface; the scenes and their scripts are read as they are
 room; ( rm -rf menus; mkdir menus; python3 "$SRC/tools/me_unpack.py" -o "$S/menus" $(ls $C/game/TdGame/CookedPC/{UI/*,EngineFonts,EngineResources}.upk | grep -vE "_(CHS|CHT|CZE|HUN|JPN|KOR|POL|RUS)") $C/game/TdGame/CookedPC/{IpDrv,Fp,TdMenuContent}.u \
     $(for l in $LETTERS; do echo "$C/game/TdGame/CookedPC/UI/UI_Fonts_Final_$l.upk"; done)
@@ -72,7 +72,19 @@ room; ( $L/me_cook_scene "$C" "$C/sp00-vtex" "$S/tutorial" >tutorial.log 2>&1
   cp $T/alc00.sources $O/sp00/collision/alc3.sources; cp -al $S/tutorial/. $O/sp00/; echo tutorial-ok ) & pids+=($!)
 rc=0; for p in "${pids[@]}"; do wait $p || rc=1; done
 [ $rc = 0 ] || { grep -am2 -E "^(me|amr)_[a-z0-9_]+: " *.log; exit 1; }
-for d in sp01b/characters sp01_z0/scene/characters; do rm -rf $O/$d; cp -a $CAST/$d $O/$d; done
+# The characters read the zone folders of this cook. Each folder has one writer at a time, and the order counts: --cast
+# cuts two pictures of the tutorial to a quarter, and the plain call writes them whole.
+people() { $L/me_cook_characters "$@"; }; pids=()
+E[0]=$G/sp01b/E0; for n in 1 2 3 4 5 6 7 8; do E[$n]=$S/zone$n/sp01b/E$n; done
+room; ( c=$O/sp00/characters; { people --cast "$C" "$T/sp00" $c; mv $c/cast.tsv $c/cast-sp00.tsv; people "$C" $c; } >characters-tutorial.log 2>&1; echo characters-tutorial-ok ) & pids+=($!)
+room; ( c=$O/sp01_z0/scene/characters; { people --sp01 "$T" "$T/sp01_z0" $c; people --cast "$T" "$T/sp01_z0" $c; mv $c/cast.tsv $c/cast-z0.tsv
+  people --cast-list $c; } >characters-edge.log 2>&1; echo characters-edge-ok
+  people --crowd "$T" $c "$T/sp01_z0" >pedestrians-edge.log 2>&1; echo pedestrians-edge-ok ) & pids+=($!)
+room; ( c=$O/sp01b/characters; { people --sp01 "$T" "$T/sp01_z0" $c
+  for n in 0 1 2 3 4 5 6 7 8; do people --bots "$T" ${E[$n]} $c; people --cast "$T" ${E[$n]} $c; mv $c/cast.tsv $c/cast-F$n.tsv; done
+  people --cast-list $c; } >characters-flight.log 2>&1; echo characters-flight-ok
+  people --crowd "$T" $c "${E[@]}" >pedestrians-flight.log 2>&1; echo pedestrians-flight-ok ) & pids+=($!)
+rc=0; for p in "${pids[@]}"; do wait $p || rc=1; done; [ $rc = 0 ] || { tail -n 2 characters-*.log pedestrians-*.log; exit 1; }
 # the texts, the letters and the captions; the captions stand in every bank, under the English voices where a language has none
 banks=(); for d in audio sp01_z0/audio sp01_z2/audio sp01b/audio; do [ ! -d $O/$d ] || banks+=(--voices $O/$d); done
 languages card "$C/game" "$O" --fonts "$S/menus" --captions "$L/me_cook_captions" "${banks[@]}" >languages.log 2>&1

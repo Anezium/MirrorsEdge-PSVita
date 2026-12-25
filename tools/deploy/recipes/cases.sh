@@ -13,6 +13,7 @@ export ME_LEVEL_PACK=$O/sp01b/levels.vlp ME_LEVEL_CHUNKS=$S/chunks ME_CAMPAIGN_P
 export ME_SIM_PERF_REPLAY=1 ME_SIM_PERF_PACK=$T/sp00 ME_SIM_PERF_ALC=$O/sp00/collision ME_CHARACTER_DIR=$WORK/char-root ME_AUDIO_DATA_ROOT=$T/sp00 ME_AUDIO_BANKS=$O/audio
 export ME_PLAZA_PLAIN=$CAMPAIGN_PLAIN ME_MATERIAL_PLAIN=$CAMPAIGN_PLAIN ME_MATERIAL_CAMPAIGN_PLAIN=$CAMPAIGN_PLAIN ME_CAMPAIGN_DATA_ROOT=$WORK/campaign-root
 export ME_TRANSFER_DATA=$D ME_TRANSFER_EDGE=$T/sp01_z0/plain ME_TRANSFER_ESCAPE=$S/audio-plain ME_SWEEP_RECORDINGS=$D/reports/gates/sweeps/full_1
+export ME_FILMS=$O/films ME_GAME=$COOK_DATA/game ME_CROWD_CHARACTERS=$O/sp01b/characters
 # The other game of this engine: its cases guard code that both games run.
 export AMR_PACKAGE_DIR=$OTHER_GAME/packages AMR_PARTICLE_DATA_DIR=$OTHER_GAME/packages AMR_TEXTURE_DIR=$OTHER_GAME/CookedXenon AMR_NAV_PACKAGE_DIR=$OTHER_GAME/packages AMR_W1_FIGHT_PACKAGES=$OTHER_GAME/packages AMR_W1_COALESCED=$OTHER_GAME/CookedXenon/Coalesced_INT.bin
 # The combat tape was recorded on the cooked collision of each level: on the global one it meets nobody.

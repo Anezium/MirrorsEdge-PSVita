@@ -85,6 +85,12 @@ are in `tools/deploy/recipes` of the commit that is built:
 | `remove_chapters` | chapter folders to take off the console: their recognized files go, and `plan` prints each one |
 | `guard` | command that must succeed before anything is written to the console |
 
+The recipe cooks everything that the package holds and copies nothing from an earlier release. `external` names the game
+data, the test data and `FILMS`, the folder that `me_cook_films.py` made: the films do not depend on the commit, but
+`cook.inputs` lists them. `env.LANGUAGES` holds the languages of the card, the first one first. The game goes on without
+its films, menus or pedestrians, so the presence gate runs `complete.py`: whatever a cook of this commit can make and
+the package lacks is red, and so is a film or a sound bank without one of the languages.
+
 `needs.accepted` is a list of red items of the table of needs that a person took for ONE release. Each entry is
 `{commit, code, item, detail, reason, repair, by, date}`: the full hash of the commit that is released, the reason
 code, the item and its text as the gate prints them, why this release may go out with it, where it is repaired, who
