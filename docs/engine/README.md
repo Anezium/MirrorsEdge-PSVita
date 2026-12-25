@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 139)
+## Optimisations (`perf`, 140)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -79,6 +79,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Keep an object's owner, class and properties in one cache line](perf-object-cache-line.md) | engine | host-proven | On the console the Office collision costs about 9 ms per million host instructions against 4.8 for the whole tick. |
 | [Keep the actors that stay in the lists of the traces](perf-trace-lists-follow.md) | engine | host-proven | Each spawn and each destroy made the five [lists of the traces](perf-motion-candidates.md) from nothing. |
 | [Keep the animations of an arriving level in steps](perf-retain-animations-in-steps.md) | engine | host-proven | The first tick that binds a level took 23 to 54 ms on the Vita. |
+| [Keep the draw list and its order while the scene shows the same things](perf-keep-draw-order.md) | engine | host-proven | Each frame of a streamed chapter writes the whole list of scenery draws again, reads the material of each draw and sorts them by state of the GPU. |
 | [Keep the drawn movers resolved when packages come or go](perf-mover-bindings-kept.md) | engine | host-proven | On 156 of the 18,024 frames of Flight the picture searched all its moving parts by path again, about 95 at a time. |
 | [Keep the names of a package reader in one block](perf-package-names-in-one-block.md) | engine | host-proven | A reader thread prepares each level ahead of the game. |
 | [Keep the non-static tick order between actor changes](perf-static-tick-list.md) | engine | vita-measured | Thousands of static actors enter the snapshot each frame and fail the tick eligibility check. |

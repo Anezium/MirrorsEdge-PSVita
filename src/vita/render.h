@@ -43,6 +43,7 @@
 #include "vita/npc_light.h"
 #include "vita/scene_file.h"
 #include "vita/scene_materials.h"
+#include "vita/scene_order.h"
 #include "vita/scene_lod_stream.h"
 #include "vita/scene_qualification.h"
 
@@ -229,6 +230,7 @@ public:
     // Render thread, before draw_frame: what this frame leaves in the record when it is on the screen.
     void set_device_frame(const DeviceRecord::Shown& shown) { device_frame_ = shown; }
     // What the frames since the last call lacked. Call it with no frame in flight.
+    uint64_t kept_orders() const { return order_.kept; }  // frames
     SceneMaterialAudit take_material_audit() { return std::exchange(material_audit_, {}); }
     levels::Resident* resident() { return levels_.get(); }
 #endif
@@ -896,10 +898,8 @@ private:
     bool lod_selected_ = false;
     uint64_t lod_select_us_ = 0;
     DrawPhaseUs last_draw_phases_{};
-    struct SceneDrawOrder { uint64_t key; uint32_t index; };
-    std::vector<SceneDrawOrder> opaque_order_;
-    std::vector<SceneDrawOrder> masked_order_;
-    std::vector<std::pair<float, size_t>> blended_order_;
+    SceneOrder order_;
+    bool same_things_ = false;  // the draws of this frame show the same as those before (keep_order.flag)
 
     MemBlock ui_mem_;
     SceGxmTexture font_texture_{};

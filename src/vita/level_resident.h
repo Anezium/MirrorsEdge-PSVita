@@ -130,6 +130,9 @@ public:
     void assemble(SceneData& scene, std::vector<unsigned>& textures);
     void select(const Camera& camera, float pixels, float aspect, float bias);
     void upload(std::vector<SceneDraw>& draws, std::vector<float>& centers);
+    // The same list, but written only where it changed since the last call with these two vectors. True when the draws
+    // still show the same things in the same places, whatever their level of detail (vita/scene_order.h).
+    bool upload_changes(std::vector<SceneDraw>& draws, std::vector<float>& centers);
     const auto& visible() const { return visible_; }
     const auto& directory() const { return dir_; }
     const auto& pools() const { return pools_; }
@@ -165,6 +168,8 @@ private:
     std::shared_ptr<LevelStreamGate> chapter_;
     std::vector<std::unique_ptr<Chunk>> chunks_;
     std::vector<Chunk*> visible_;
+    struct Listed { size_t first, count; };
+    std::vector<Listed> listed_;  // the part of each visible chunk in the list of upload_changes(). Empty: write all
     std::vector<unsigned> refs_, fresh_;
     std::vector<int> place_;  // of each image in the scene that assemble() makes, -1
     std::vector<uint8_t> failed_;  // predictions not to read again until they are demanded or dropped

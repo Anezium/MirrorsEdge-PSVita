@@ -3,6 +3,7 @@
 #include "vita/me_level_display.h"
 #include "vita/me_scene_material.h"
 #include "vita/scene_batch.h"
+#include "vita/scene_order.h"
 #include "../../tools/packed_image.h"
 #include "../../tools/scene_weld.h"
 #include "../../tools/level_budget.h"
@@ -683,5 +684,55 @@ TEST(level_resident_short_read_never_publishes) {
     CHECK(display.gate().entries().empty());
     for (unsigned i = 0; i < PoolCount; ++i) CHECK(display.pools().used(i) == 0);
     fs::remove(file);
+}
+
+// keep_order.flag: a walk with turns through each zone. The list is the one written whole, and "the same" is true of it.
+TEST(level_resident_list_written_where_it_changed) {
+    const char* path = std::getenv("ME_LEVEL_PACK");
+    if (!path) { amrtest::skip("set ME_LEVEL_PACK to the Flight display pack"); return; }
+    const auto& spec = *amr::campaign::chapter_for_id("SP01b");
+    Host host;
+    Resident display(host);
+    std::string why;
+    if (!display.open(path, 80*MiB, false, options(), nullptr, why)) throw std::runtime_error(why);
+    std::vector<SceneDraw> draws, whole;
+    std::vector<float> centers;
+    size_t same = 0, frames = 0;
+    for (const auto& zone : spec.zones) {
+        while (!display.update(zone, {}, [] {}, why) || display.pending()) if (!why.empty()) throw std::runtime_error(why);
+        SceneData scene;
+        std::vector<unsigned> textures;
+        display.assemble(scene, textures);
+        Camera eye;
+        for (const auto* c : display.visible()) if (!c->stream.centers().empty())
+            eye.x = c->stream.centers()[0], eye.y = c->stream.centers()[1], eye.z = c->stream.centers()[2] + 200;
+        for (int frame = 0; frame < 200; ++frame) {
+            if (frame % 20 < 12) eye.x += 15, eye.yaw += .01f;
+            display.select(eye, 960, 960.f/544, 1.45f);
+            const auto before = draws;
+            const bool told = display.upload_changes(draws, centers);
+            whole.clear();
+            size_t center = 0;
+            for (const auto* c : display.visible()) {
+                for (auto d : c->stream.draws()) {
+                    d.first_vertex += c->vertices.start / sizeof(SceneVertex);
+                    d.first_index += c->indices.start / sizeof(uint16_t);
+                    c->move(d);
+                    whole.push_back(d);
+                }
+                const auto& part = c->stream.centers();
+                CHECK(center + part.size() <= centers.size() && std::equal(part.begin(), part.end(), centers.begin() + center));
+                center += part.size();
+            }
+            CHECK(center == centers.size() && draws.size() == whole.size());
+            CHECK(draws.size() == whole.size() && !std::memcmp(draws.data(), whole.data(), draws.size() * sizeof(SceneDraw)));
+            if (told) CHECK(std::equal(before.begin(), before.end(), whole.begin(), whole.end(), shows_the_same));
+            same += told;
+            ++frames;
+        }
+    }
+    std::printf("    same things in %zu of %zu frames\n", same, frames);
+    CHECK(same > 0 && same < frames);
+    display.clear([] {});
 }
 } // namespace

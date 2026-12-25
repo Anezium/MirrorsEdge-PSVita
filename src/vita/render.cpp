@@ -3988,7 +3988,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         lod_selected_ = false;
         lod_select_us_ = 0;
 #ifdef ME_VITA
-        if (levels_) levels_->upload(scene_draws_, draw_centroid_);
+        if (levels_ && keep_order) same_things_ = levels_->upload_changes(scene_draws_, draw_centroid_);
+        else if (levels_) levels_->upload(scene_draws_, draw_centroid_);
         else
 #endif
             lod_stream_.upload();
@@ -4123,53 +4124,12 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     const auto lacks_before = material_audit_.no_material + material_audit_.no_texture;
     effect_batches_ = 0;
     if (effect_meshes_ > 0) effect_meshes_ = 0;
-    opaque_order_.clear();
-    masked_order_.clear();
-    blended_order_.clear();
-    for (size_t i = 0; i < scene_draws.size(); ++i) {
-        const SceneDraw& draw = scene_draws[i];
-        if (!visible(draw)) continue;
-        const auto [material, slot, lm_slot] = tables_.picture(draw);
-        if (material_audit_.draw(material, slot, draw.material_index) && log_)
-            log_(("scene_materials LACK " + material_audit_.first).c_str());
-        const uint32_t flags = material ? material->flags : 0;
-        if (flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate)) {
-            // Straight alpha with depth writes off has no effect at zero.
-            if ((flags & kMaterialConstantOpacity) && material->opacity() == 0.f) continue;
-            const float* c = &draw_centers[((draw.flags & kSceneDecalOnGlass) ? glass_under(scene_draws, i) : i) * 3];
-            float moved[3];
-            if (!qualification_ && draw.binding_index >= 0) {
-                const float* m = movers[size_t(draw.binding_index)].delta;
-                for (int r = 0; r < 3; ++r)
-                    moved[r] = m[r] * c[0] + m[4 + r] * c[1] + m[8 + r] * c[2] + m[12 + r];
-                c = moved;
-            }
-            const float dx = c[0] - camera.x, dy = c[1] - camera.y, dz = c[2] - camera.z;
-            const bool on_wall = (draw.flags & (kSceneDecal | kSceneDecalOnGlass)) == kSceneDecal;
-            blended_order_.emplace_back(on_wall ? INFINITY : dx * dx + dy * dy + dz * dz, i);
-            continue;
-        }
-        const bool masked = (flags & kMaterialMasked) != 0;
-        const bool vertex_light = (flags & kMaterialVertexLight) != 0;
-        const bool two_sided = (flags & kMaterialTwoSided) != 0;
-        const uint64_t srgb = (!audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb) ? 1ull : 0ull;
-        const uint64_t loi = (material && material->vision_amount(runner_vision_) > 0) ? 1ull : 0ull;
-        const uint64_t key =
-            (uint64_t(masked ? 1 : 0) << 56) | (uint64_t(vertex_light ? 1 : 0) << 55) |
-            (uint64_t(two_sided ? 1 : 0) << 54) | (srgb << 53) | (loi << 52) |
-            (uint64_t(flags >> 16) << 36) |
-            (uint64_t(uint32_t(lm_slot + 1) & 0xffffu) << 20) |
-            (uint64_t(uint32_t(slot + 1) & 0xffffu) << 4);
-        if (hsr_opaque_ && masked) masked_order_.push_back({key, uint32_t(i)});
-        else opaque_order_.push_back({key, uint32_t(i)});
-    }
-    auto order_less = [](const SceneDrawOrder& a, const SceneDrawOrder& b) { return a.key < b.key; };
-    std::stable_sort(opaque_order_.begin(), opaque_order_.end(), order_less);
-    std::stable_sort(masked_order_.begin(), masked_order_.end(), order_less);
-    std::sort(blended_order_.begin(), blended_order_.end(),
-              [](const std::pair<float, size_t>& a, const std::pair<float, size_t>& b) {
-                  return a.first != b.first ? a.first > b.first : a.second < b.second;
-              });
+    const SceneOrder::Look look{runner_vision_, audit_white_diffuse, hsr_opaque_, decals, !qualification_};
+    const bool same_things = std::exchange(same_things_, false);
+    if (!same_things || !keep.empty() || !order_.keep(scene_draws, draw_centers, tables_, look, camera, material_audit_))
+        order_.build(scene_draws, draw_centers, tables_, look, camera, material_audit_, visible,
+                     [&](int slot) { return textures_[size_t(slot)].srgb; },
+                     [&](const std::string& first) { if (log_) log_(("scene_materials LACK " + first).c_str()); }, keep_order);
     const uint64_t t_after_sort = sceKernelGetProcessTimeWide();
 
     auto same4 = [](const float a[4], const float b[4]) {
@@ -4186,7 +4146,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     // samples the cooked lightmap (or the white texel for unlit BSP/light
     // beams) in the same pass.
     if (!hsr_opaque_ || material_pass < 2) {
-        const auto& bucket = (hsr_opaque_ && material_pass == 1) ? masked_order_ : opaque_order_;
+        const auto& bucket = (hsr_opaque_ && material_pass == 1) ? order_.masked : order_.opaque;
         if (!bucket.empty()) {
             sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
             sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
@@ -4203,7 +4163,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             bool cur_frag_masked = false;
             float cur_tint[4] = {}, cur_lm_tint[4] = {}, cur_dir_tint[4] = {};
 
-            for (const SceneDrawOrder& entry : bucket) {
+            for (const SceneOrder::Entry& entry : bucket) {
                 const SceneDraw& draw = scene_draws[entry.index];
                 const auto [material, slot, lm_slot] = tables_.picture(draw);
                 const uint32_t flags = material ? material->flags : 0;
@@ -4291,7 +4251,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     // Blended materials, sorted back to front. Additive order does not matter,
     // but translucent/modulate do; sorting all three by centroid distance keeps
     // the cheap path uniform.
-    if ((!hsr_opaque_ || material_pass == 2) && !blended_order_.empty()) {
+    if ((!hsr_opaque_ || material_pass == 2) && !order_.blended.empty()) {
         sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
         sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
         int cur_cull = -1;
@@ -4315,7 +4275,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         // when an airliner survived streaming, visibility and LOD selection.
         bool update_trail = airliner_slot_ >= 0;
 #endif
-        for (const auto& entry : blended_order_) {
+        for (const auto& entry : order_.blended) {
             const SceneDraw& draw = scene_draws[entry.second];
             const auto [material, slot, lm_slot] = tables_.picture(draw);
             const uint32_t flags = material ? material->flags : 0;
