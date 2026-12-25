@@ -317,6 +317,10 @@ TEST(me_controls_30fps_vita_stick_response) {
     const auto corner = me_stick(-1, 1);
     CHECK_NEAR(std::hypot(corner[0], corner[1]), 1.f, 1.e-6);
     CHECK(corner[0] < 0 && corner[1] > 0);
+    // The stick that walks leaves a pushed corner to the script, which asks for .96 on one axis before it shortens the pair.
+    const auto pushed = me_walk_stick(.9921f, .4062f);
+    CHECK(pushed[0] == .9921f && pushed[1] == .4062f);
+    for (float r : {.1f, .5f, .95f}) CHECK(me_walk_stick(.8f*r, -.6f*r) == me_stick(.8f*r, -.6f*r));
     // Standalone bindings retain their specified axial cut and Y convention.
     CHECK_EQ(float(pad_binding_axis(160, false, .3f)), 0.f);
     CHECK_EQ(float(pad_binding_axis(0, true, .3f)), 1.f);
@@ -331,18 +335,23 @@ TEST(me_controls_30fps_route_stick_as_on_pc) {
     float without = 0;
     for (int x = 0; x < 256; ++x) for (int y = 0; y < 256; ++y) {
         const float want_x = on_pc(x), want_y = on_pc(y);
-        if (std::hypot(want_x, want_y) > 1.f) continue;  // a corner: the port keeps the pair inside the unit circle
+        const bool corner = std::hypot(want_x, want_y) > 1.f;
         PadSample pad{};
         pad.lx = pad.rx = x;
         pad.ly = pad.ry = y;
-        const auto got = [](int bx, int by) { return me_stick(pad_binding_axis(bx, false, 0).raw, pad_binding_axis(by, false, 0).raw); };
+        const auto got = [](int bx, int by, bool walks = true) {
+            return (walks ? me_walk_stick : me_stick)(pad_binding_axis(bx, false, 0).raw, pad_binding_axis(by, false, 0).raw);
+        };
         const auto plain = got(pad.lx, pad.ly);
-        without = std::max(without, std::hypot(plain[0] - want_x, plain[1] - want_y));
+        if (!corner) without = std::max(without, std::hypot(plain[0] - want_x, plain[1] - want_y));
         vita::stick_as_on_pc(pad);
-        for (const auto& v : {got(pad.lx, pad.ly), got(pad.rx, pad.ry)}) {
-            CHECK_NEAR(v[0], want_x, .007f);
-            CHECK_NEAR(v[1], want_y, .007f);
-        }
+        const auto walk = got(pad.lx, pad.ly);
+        CHECK_NEAR(walk[0], want_x, .007f);
+        CHECK_NEAR(walk[1], want_y, .007f);
+        if (corner) continue;  // the stick that looks stays inside the unit circle
+        const auto look = got(pad.rx, pad.ry, false);
+        CHECK_NEAR(look[0], want_x, .007f);
+        CHECK_NEAR(look[1], want_y, .007f);
     }
     CHECK(without > .15f);  // the same bytes give another walk without it
 }

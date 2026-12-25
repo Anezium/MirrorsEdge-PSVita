@@ -7,6 +7,7 @@
 #include "core/mesh.h"
 #include "core/perf.h"
 #include "vita/scene_batch.h"
+#include "automation/me_route.h"
 #include "../../tools/me_host_display.h"
 #include "../../tools/me_mesh_bodies.h"
 #include "core/particle_life.h"
@@ -4488,6 +4489,101 @@ TEST(me_flight_wall_beams_are_not_ledges) {
         // wall one float step further (2034.29285), and the script rounds the
         // 47.9999 units to the end of the climb down to 47, where the PC has 48.
         CHECK_NEAR(stood.z, at.over_z, .1f);
+    }
+}
+
+// Chase, seed 15, tick 2785: the PC does a dodge jump, ours jumped at the wall. The choice is in the script of the game
+// (TdPlayerController.SetInputHint, TdMove_DodgeJump.CanDoMove), so both sides run it here: once with the values that the
+// bindings of the PC give, once with the bytes of the stick through ours.
+TEST(me_flight_stick_chooses_the_dodge_jump_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage_dir = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage_dir) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage_dir, "Office_AfterCS");
+    for (int i = 0; i < 60; ++i) idle_tick(session, i);
+    LedgeStage stage{session};
+    stage.let_go();
+    auto& w = stage.w;
+    auto* player = w.local_player();
+    const Vec3 roof{4097.3f, 1900.f, 12893.45f};
+    stage.put(roof, 0);
+    stage.tick(25);
+    CHECK_EQ(stage.state(), 1);
+    ScriptArray moves;
+    std::memcpy(&moves, stage.pawn->props + w.prop_of(stage.pawn, "Moves")->offset, sizeof moves);
+    CHECK(moves.num > 33);
+    auto* dodge = static_cast<Object**>(moves.data)[33];
+    struct Choice { int hint; bool most, dodges; bool operator==(const Choice&) const = default; };
+    const auto choice = [&] {
+        w.event(stage.pc, "SetInputHint");
+        bool can = false;
+        w.event_parms(dodge, "CanDoMove", [](Function*, uint8_t*) {}, [&](Function* fn, const uint8_t* parms) {
+            can = bool_get(fn->return_prop, parms + fn->return_prop->offset);
+        });
+        return Choice{w.get_byte(stage.pawn, "MoveActionHint"), w.get_bool(stage.pawn, "bMoveActionMax"), can};
+    };
+    const auto on_pc = [&](int lx, int ly) {
+        const auto cut = [](int v) {
+            const float raw = float(v - 128) / 128.f, size = std::fabs(raw);
+            return size <= .3f ? 0.f : std::copysign((size - .3f) / .7f, raw);
+        };
+        player->set_axis("aStrafe", cut(lx));
+        player->set_axis("aBaseY", -cut(ly));
+        return choice();
+    };
+    const auto here = [&](int lx, int ly) {
+        player->set_axis("aBaseY", pad_binding_axis(ly, true, .3f));
+        player->set_axis("aStrafe", pad_binding_axis(lx, false, .3f));
+        return choice();
+    };
+    // Every place of the stick, with the cut of the PC. Standing, walking, running, and with her look away from her body.
+    struct Way { float speed; int look; };
+    int places = 0, dodges = 0, other = 0, missed = 0, round_more = 0, round_less = 0;
+    for (const Way way : {Way{0, 0}, Way{26, 0}, Way{200, 0}, Way{720, 0}, Way{26, 9000}, Way{720, -14000}}) {
+        w.set_vec(stage.pawn, "Velocity", {way.speed, 0, 0});
+        w.set_rot(stage.pc, "Rotation", {0, way.look, 0});
+        for (int lx = 0; lx < 256; lx += way.speed ? 5 : 1) for (int ly = 0; ly < 256; ly += way.speed ? 5 : 1) {
+            const auto want = on_pc(lx, ly);
+            PadSample pad{};
+            pad.lx = lx;
+            pad.ly = ly;
+            vita::stick_as_on_pc(pad);
+            // One byte of the stick is .008: a place that near to a limit of the script may fall on either side.
+            const auto near_limit = [&] {
+                for (int v : {lx, ly}) {
+                    const float size = (std::fabs(float(v - 128)) / 128.f - .3f) / .7f;
+                    for (float limit : {.3f, .8f, .96f}) if (std::fabs(size - limit) < .007f) return true;
+                }
+                return false;
+            };
+            ++places;
+            dodges += want.dodges;
+            if (!(here(pad.lx, pad.ly) == want) && !near_limit()) ++other;
+            // The same push of the thumb, through our own dead zone.
+            const auto thumb = here(lx, ly);
+            missed += want.dodges && !thumb.dodges;
+            const float x = float(lx - 128) / (lx < 128 ? 128.f : 127.f), y = float(ly - 128) / (ly < 128 ? 128.f : 127.f);
+            if (x*x + y*y <= 1.f) round_more += thumb.dodges && !want.dodges, round_less += want.dodges && !thumb.dodges;
+        }
+    }
+    std::printf("    %d places of the stick, %d dodge on the PC, %d chosen otherwise with its values. Same thumb: %d missed, "
+                "in the round part %d more and %d less\n", places, dodges, other, missed, round_more, round_less);
+    CHECK(dodges > 0);
+    CHECK_EQ(other, 0);
+    CHECK_EQ(missed, 0);
+    // The whole way of the press, with the stick of the recording.
+    for (const Way way : {Way{0, 0}, Way{26, 0}, Way{400, 0}}) for (int side : {254, 2}) {
+        stage.put(roof, 0);
+        stage.tick(20);
+        w.set_vec(stage.pawn, "Velocity", {way.speed, 0, 0});
+        stage.tick(1, 0, uint8_t(side), 76);
+        int state = 1;
+        for (int i = 0; i < 3 && state == 1; ++i) stage.tick(1, MeL1, uint8_t(side), 76), state = stage.state();
+        const auto v = w.get_vec(stage.pawn, "Velocity");
+        std::printf("    speed %.0f, stick %d 76: move %d, velocity %.1f %.1f %.1f\n", double(way.speed), side, state,
+                    double(v.x), double(v.y), double(v.z));
+        CHECK_EQ(state, 33);
+        stage.tick(40);
     }
 }
 

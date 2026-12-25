@@ -484,7 +484,7 @@ void LocalPlayer::set_axis(const char* axis, PadBindingAxis binding) {
             if (std::strcmp(axis, kAxes[i])) continue;
             raw[i] = binding.raw;
             const size_t base = i & ~size_t(1);
-            const auto stick = me_stick(raw[base], raw[base + 1]);
+            const auto stick = base ? me_stick(raw[base], raw[base + 1]) : me_walk_stick(raw[0], raw[1]);
             set_float_on(input_, kAxes[base], stick[0]);
             set_float_on(input_, kAxes[base + 1], stick[1]);
             return;
