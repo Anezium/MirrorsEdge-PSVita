@@ -178,7 +178,7 @@ const pcbench::Register box("particle_kill_box", [](Bench& b) {
         m.kind = Kind::KillBox, m.value = constant(three(b, "low")), m.extra = constant(three(b, "high"));
         m.flag1 = b.world.get_bool(b.object("self"), "bKillInside"), m.flag2 = b.world.get_bool(b.object("self"), "bAbsolute");
         one.emitter.live.position.set(0, three(b, "data", 0x10));
-        simulate(one.component, one.emitter, 0);
+        simulate(one.component, one.emitter, 0, {});
         if (!one.emitter.live.count()) b.loose("killed") = 1;
     };
 });
@@ -189,7 +189,7 @@ const pcbench::Register piece("particle_piece_tick", [](Bench& b) {
         one.lod.modules[0].kind = Kind::MeshRotationRateLife, one.lod.modules[0].value = constant(three(b, "by"));
         p.mesh_rotation[0] = three(b, "data", 0x88), p.mesh_rotation_rate[0] = three(b, "data", 0x94);
         p.base_mesh_rotation_rate[0] = three(b, "data", 0xA0);
-        simulate(one.component, one.emitter, 0);
+        simulate(one.component, one.emitter, 0, {});
         put(b, "data", 0x88, p.mesh_rotation[0]), put(b, "data", 0x94, p.mesh_rotation_rate[0]);
     };
 });
