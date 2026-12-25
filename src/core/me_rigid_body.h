@@ -124,6 +124,7 @@ private:
         // What the rays found, kept while no corner moved farther than they looked ahead.
         struct Wall { Vec3 at{}, normal{}; size_t arm = 0; float skin = 0; Object *actor = nullptr, *component = nullptr; };
         std::vector<Wall> walls;
+        std::vector<Vec3> bars;  // points of its long faces that lie on a narrow thing, from its middle and in its axes
         Vec3 looked_from{};
         Quat looked_turn{};
         int looks = 0;  // how many more steps may use them
@@ -162,6 +163,7 @@ private:
     Body* keep(Object* component, Entry&& entry);
     void report(World& world, Object* component, const Touch& touch);
     void touch(Member& member);
+    void find_bars(Member& member, size_t first);
     void look(Member& member, float h);
     void look_ahead(Member& member, float h);
     void near_props(World& world, float dt);

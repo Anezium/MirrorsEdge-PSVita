@@ -1032,6 +1032,31 @@ TEST(me_body_pairs_the_pile_jumps_as_on_the_pc) {
     CHECK(action && w.kismet()->activate_input(action, 0));
     for (int i = 0; i < 3; ++i) w.kismet()->tick(kTick);
     std::printf("    %zu of 8 woke\n", game.bodies.awake());
+    for (size_t i = 0; i < 8; ++i) {
+        const auto* b = game.bodies.find(game.part(pile[i]));
+        if (!b) { std::printf("      DBG %zu no body\n", i); continue; }
+        const Vec3 m{b->position.x * 50, b->position.y * 50, b->position.z * 50};
+        SweepHit thin{}, any{};
+        const bool one = me_trace::body_ray(pile[i], game.part(pile[i]), m, {m.x, m.y, m.z - 200}, thin), two = me_trace::world_box(pile[i], m, {m.x, m.y, m.z - 200}, {2, 2, 2}, 0x86, any);
+        std::printf("      DBG %zu middle %.1f %.1f %.1f reach %.1f shapes %zu: ray %d z %.1f %s, box %d z %.1f %s\n", i, double(m.x), double(m.y), double(m.z), double(b->reach * 50), b->shapes.size(), one, double(thin.location.z), thin.actor ? thin.actor->path().c_str() : "-", two, double(any.location.z), any.actor ? any.actor->path().c_str() : "-");
+    }
+    {  // DBG
+        const auto not_loose = CollisionActorFilter([](const Object* o) { return !o || !o->cls || names().str(o->cls->name) != "KActor"; });
+        auto* part = game.part(pile[1]);
+        const auto* b = game.bodies.find(part);
+        const Vec3 m{b->position.x * 50, b->position.y * 50, b->position.z * 50};
+        for (float x : {19495.f, 19557.f, 19620.f}) for (float y = 4380; y < 5000; y += 20) {
+            SweepHit hit{}, slant{};
+            const bool met = me_trace::body_ray(pile[1], part, {x, y, 3640}, {x, y, 3400}, hit, &not_loose), too = me_trace::body_ray(pile[1], part, m, {x, y, 3576}, slant, &not_loose);
+            if (met || too) std::printf("      DBG x %.0f y %.0f: down %d z %.2f %s | from the middle %d at %.1f %.1f %.2f normal %.2f %.2f %.2f %s\n", double(x), double(y), met, double(hit.location.z), hit.actor ? hit.actor->path().c_str() + 36 : "-", too, double(slant.location.x), double(slant.location.y), double(slant.location.z), double(slant.normal.x), double(slant.normal.y), double(slant.normal.z), slant.actor ? slant.actor->path().c_str() + 36 : "-");
+        }
+        if (const auto* o = game.bodies.of(w, game.part(pile[0]), pile[0])) {
+            std::printf("      DBG pole middle %.1f %.1f %.1f reach %.1f\n", double(o->position.x * 50), double(o->position.y * 50), double(o->position.z * 50), double(o->reach * 50));
+            for (const auto& q : o->shapes) std::printf("      DBG pole shape at %.1f %.1f %.1f, half %.1f %.1f %.1f / %.1f %.1f %.1f / %.1f %.1f %.1f r %.1f\n", double(q.center.x * 50), double(q.center.y * 50), double(q.center.z * 50), double(q.x.x * 50), double(q.x.y * 50), double(q.x.z * 50), double(q.y.x * 50), double(q.y.y * 50), double(q.y.z * 50), double(q.z.x * 50), double(q.z.y * 50), double(q.z.z * 50), double(q.radius * 50));
+            for (float x = 19440; x < 19700; x += 5) { SweepHit hit{}; if (me_trace::body_ray(pile[0], game.part(pile[0]), {x, 4944.5f, 3640}, {x, 4944.5f, 3500}, hit, &not_loose)) std::printf("      DBG under the pole x %.0f z %.2f %s\n", double(x), double(hit.location.z), hit.actor ? hit.actor->path().c_str() : "-"); }
+        }
+        for (size_t i = 0; i < 8; ++i) if (const auto* o = game.bodies.find(game.part(pile[i]))) std::printf("      DBG %zu mass %.2f friction %.2f\n", i, double(o->mass), double(o->friction));
+    }
     size_t rays = 0, tests = 0, most = 0, most_tests = 0;
     int ticks = 0;
     for (; ticks < 200; ++ticks) {

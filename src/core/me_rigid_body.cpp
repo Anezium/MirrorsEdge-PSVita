@@ -34,6 +34,7 @@ constexpr float kSlowestBounce = 2.f;      // PhysX default
 constexpr float kWakeSeconds = .4f;        // PhysX default
 constexpr int kPasses = 8;
 constexpr float kAhead = 3.f * kSkin;      // how far past a corner a ray looks
+constexpr float kLongSide = .5f;           // half of it: a shorter box has points close enough together
 constexpr int kLooks = 15;                 // a quarter of a second: the level can have changed under a body that hardly moves
 constexpr float kPushApart = .2f;          // of what is too deep, in one step: fitted on the pile of the storm drain (ME_PILE_PC)
 
@@ -547,6 +548,48 @@ void MeRigidBodies::place(World& w, Object* component, const Vec3* at, const Rot
     list(component, entry);
 }
 
+// A rail under a long board lies between the points of its edges, and no ray to them meets it. So two lines along the lower
+// face are followed from both ends. Where one runs into the level, a ray from inside the board finds the top of what is there.
+void MeRigidBodies::find_bars(Member& member, size_t first) {
+    auto& entry = *member.entry;
+    const auto& body = entry.body;
+    entry.bars.clear();
+    const auto meets = [&](Vec3 from, Vec3 to, SweepHit& hit) {
+        ++rays_;
+        return me_trace::body_ray(entry.actor, member.component, mul(add(body.position, from), kUnits), mul(add(body.position, to), kUnits), hit, &member.filter);
+    };
+    for (const auto& s : body.shapes) {
+        if (s.radius > 0) continue;
+        const Vec3 axes[] = {quat_rotate(body.rotation, s.x), quat_rotate(body.rotation, s.y), quat_rotate(body.rotation, s.z)};
+        int under = 0;
+        for (int i = 1; i < 3; ++i)
+            if (std::fabs(axes[i].z) * length(axes[under]) > std::fabs(axes[under].z) * length(axes[i])) under = i;
+        int along = (under + 1) % 3, across = (under + 2) % 3;
+        if (length(axes[along]) < length(axes[across])) std::swap(along, across);
+        if (length(axes[along]) < kLongSide) continue;
+        const Vec3 center = quat_rotate(body.rotation, s.center), half = axes[along], down = axes[under].z < 0 ? axes[under] : mul(axes[under], -1.f);
+        const Vec3 out = mul(down, 1.f / length(down)), ahead = mul(half, .1f / length(half));
+        for (const float side : {-.9f, .9f}) {
+            const Vec3 line = add(center, mul(axes[across], side)), face = add(line, down), low = add(face, mul(out, kSkin));
+            for (const float way : {1.f, -1.f}) {
+                SweepHit hit{}, top{};
+                if (!meets(add(low, mul(half, -way)), add(low, mul(half, way)), hit) || !(hit.time > 0)) continue;
+                const float place = way * (2.f * hit.time - 1.f);
+                // A little farther along, so that it is over the thing and not beside it.
+                for (const float more : {.1f, .4f}) {
+                    const Vec3 beside = add(mul(half, place), mul(ahead, way * more));
+                    if (!meets(add(line, beside), add(add(face, beside), mul(out, kAhead)), top) || !(top.time > 0)) continue;
+                    if (std::fabs(dot(top.normal, out)) < .7f) continue;
+                    const bool hull = top.source == CollisionSource::Convex || top.source == CollisionSource::Box;
+                    entry.walls.push_back({mul(top.location, 1.f / kUnits), dot(top.normal, out) > 0 ? mul(top.normal, -1.f) : top.normal, first + entry.bars.size(), hull ? kSkin : 0.f, top.actor, top.component});
+                    entry.bars.push_back(quat_rotate(inverse(body.rotation), add(face, beside)));
+                    break;
+                }
+            }
+        }
+    }
+}
+
 // What the corners and the edges of a prop run into: a ray from its middle to each point. A door in its frame touches walls
 // on several sides at once, which the two rays of a small body cannot see.
 void MeRigidBodies::touch(Member& member) {
@@ -574,6 +617,7 @@ void MeRigidBodies::touch(Member& member) {
                 member.rounds.push_back({middle, s.radius});
             }
         }
+    const size_t own = arms.size();
     auto& entry = *member.entry;
     if (entry.looks > 0 && !loose_rays_slow) {
         const Quat turned = quat_mul(body.rotation, inverse(entry.looked_turn));
@@ -591,7 +635,7 @@ void MeRigidBodies::touch(Member& member) {
         entry.looked_turn = body.rotation;
         entry.walls.clear();
         const Vec3 from = mul(body.position, kUnits);
-        for (size_t i = 0; i < arms.size(); ++i) {
+        for (size_t i = 0; i < own; ++i) {
             const Vec3 arm = arms[i];
             SweepHit hit{};
             const float far = length(arm);
@@ -602,10 +646,12 @@ void MeRigidBodies::touch(Member& member) {
             const bool hull = hit.source == CollisionSource::Convex || hit.source == CollisionSource::Box;
             entry.walls.push_back({mul(hit.location, 1.f / kUnits), hit.normal, i, hull ? kSkin : 0.f, hit.actor, hit.component});
         }
+        find_bars(member, own);
     }
     --entry.looks;
+    for (const Vec3 bar : entry.bars) arms.push_back(quat_rotate(body.rotation, bar));
     for (const auto& wall : entry.walls)
-        if (wall.arm >= corners) {  // a ball touches where the surface faces it
+        if (wall.arm >= corners && wall.arm < own) {  // a ball touches where the surface faces it
             const auto& ball = member.rounds[wall.arm - corners];
             arms[wall.arm] = sub(ball.center, mul(wall.normal, ball.radius));
         }
