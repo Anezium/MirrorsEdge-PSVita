@@ -32,6 +32,10 @@ It has no colour curve either. In E6 and E7 the last pass of the PC game raises
 the contrast a lot: a surface at .35 here is near .5 on the PC, and one at .1 is
 near 0. Many exceptions of `flight_end_exceptions.tsv` come from that.
 
+Decals go through the functions of the console (`src/vita/decal.h`): its curve, its two kinds and its pull toward the
+eye. The rows of a decal judge the decal and the surface under it together: when that surface is an exception, look at it
+first.
+
 ## Proof that it catches bugs
 
 | Cook of the Flight office | Red surfaces of 73 |

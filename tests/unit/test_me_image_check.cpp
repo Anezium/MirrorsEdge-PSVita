@@ -73,3 +73,64 @@ TEST(me_image_check_applies_exposure_and_ignores_open_sky) {
     cam.yaw = 3.14159f;  // nothing on that side
     CHECK(compare(scene, shade(scene, no_texture, cam, 32, 18), cam, pc, 1).empty());
 }
+
+namespace {
+// A decal in the plane of a wall of that light. The picture holds the root of the factor (vita/decal.h).
+vita::SceneData wall_with_decal(float light, uint32_t kind) {
+    auto s = room();
+    for (size_t i = 4; i < 8; ++i) s.vertices[i].x = 100;
+    std::fill_n(s.materials[0].loi_color, 3, light);
+    s.materials[1].name = "Decal";
+    s.materials[1].flags = vita::kMaterialTwoSided | vita::kMaterialModulate;
+    s.materials[1].texture_index = 0;
+    s.draws[1].flags |= vita::kSceneDecal | kind;
+    return s;
+}
+Texels picture(float rgb, float alpha) {
+    Texels t;
+    t.w = t.h = 1;
+    t.rgba = {rgb, rgb, rgb, alpha};
+    return t;
+}
+Surface judged(const vita::SceneData& scene, const Texels& t, float pc) {
+    Camera cam;
+    cam.gamma = 2;
+    const auto frame = shade(scene, [&](int) -> const Texels& { return t; }, cam, 32, 18);
+    const auto found = compare(scene, frame, cam, std::vector<float>(32 * 18 * 3, pc), 1);
+    CHECK_EQ(found.size(), size_t(1));  // the decal owns every pixel of its wall
+    return found.empty() ? Surface{} : found[0];
+}
+constexpr float kRed = .15f, kHalf = .70710678f;  // the limit of the tool; the root of a half
+}  // namespace
+
+TEST(me_image_check_decal_darkens_its_wall) {
+    // A factor of .49 on a wall of .8.
+    const auto scene = wall_with_decal(.8f, 0);
+    const float pc = std::sqrt(.8f * .49f);
+    const auto good = judged(scene, picture(.7f, 1), pc);
+    CHECK(good.material == "Decal");
+    CHECK(good.through == "Decal > Wall");
+    CHECK(good.error < .03f);
+    CHECK(judged(scene, picture(.7f * kHalf, 1), pc).error > kRed);  // cooked with half the factor
+
+    // The picture is read as stored: the curve of its format is not for a root.
+    auto srgb = picture(std::pow((.7f + .055f) / 1.055f, 2.4f), 1);
+    srgb.srgb = true;
+    CHECK_NEAR(judged(scene, srgb, pc).error, good.error, 1.e-3f);
+}
+
+TEST(me_image_check_decal_brightens_its_wall) {
+    // White letters: a factor of 1.44 on a wall of .25. The alpha holds the part that all colours share.
+    const auto scene = wall_with_decal(.25f, vita::kSceneDecalBrightens);
+    const float pc = std::sqrt(.25f * 1.44f);
+    CHECK(judged(scene, picture(.2f, 1), pc).error < .03f);
+    CHECK(judged(scene, picture(.2f, 0), pc).error > kRed);                  // the alpha is lost
+    CHECK(judged(scene, picture(.2f * kHalf, kHalf), pc).error > kRed);  // cooked with half the factor
+
+    // What stands before the wall hides the decal too.
+    auto hidden = scene;
+    for (size_t i = 4; i < 8; ++i) hidden.vertices[i].x = 101;
+    Camera cam;
+    const auto t = picture(.2f, 1);
+    CHECK_EQ(shade(hidden, [&](int) -> const Texels& { return t; }, cam, 32, 18).layers[0].size(), size_t(1));
+}

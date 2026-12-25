@@ -17,6 +17,8 @@ States, from worst to best: open, unread, opaque / absent / part / named, answer
 again from src each time, so a state falls when the code that earned it goes.
 """
 import csv
+import datetime
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -30,6 +32,9 @@ DERIVED = ("absent", "part", "named", "answered")
 LACKING = ("open", "unread", "opaque", "absent", "part")
 REASONS = ("empty-body", "editor", "stripped")
 SOURCES = (".cpp", ".h", ".inl")
+# What this check asks each time, whatever the parent had. An accepted item of another kind must be found in the parent.
+ASKED_ANYWAY = ("needs-remote", "id-twice", "state-unknown", "note-without-row", "reason-not-verified", "proof-unknown", "not-needed-but-called",
+                "state-without-proof", "host-checks-header", "own-rule-row", "no-parent")
 CALL = re.compile(r"(?<![\w:])(note_once|stop)\(")
 
 
@@ -217,8 +222,10 @@ def parent_states(folder):
     return []
 
 
-def check(folder, data, src, parent=None, scenes=(), out=None, repo=None):
-    """folder: the private table. parent: the commit of the code that this one goes on top of, or None. repo: its git."""
+def check(folder, data, src, parent=None, scenes=(), out=None, repo=None, named=()):
+    """folder: the private table. parent: the commit of the code that this one goes on top of, or None. repo: its git.
+    named: the red items that a person accepted for the parent. What compares with the parent does not count them as
+    settled, so each is red again until it is repaired, also when nothing of it changed."""
     v, folder = Verdict(), Path(folder)
     if git(folder, "remote").stdout.strip():
         v.red("needs-remote", folder.name, "the private table must have no remote")
@@ -240,7 +247,7 @@ def check(folder, data, src, parent=None, scenes=(), out=None, repo=None):
             v.red("note-without-row", identity, place)
     for r in parent_states(folder):
         if r["id"] not in seen:
-            v.red("id-gone", r["id"], r["name"])
+            v.red("id-gone", r["id"], f"{r['name']}: {r['state']} to gone")
         elif RANK.get(rows[r["id"]][0]["state"], 0) < RANK.get(r["state"], 0):
             v.red("state-falls", r["id"], f"{r['name']}: {r['state']} to {rows[r['id']][0]['state']}")
     for r in states:
@@ -263,9 +270,30 @@ def check(folder, data, src, parent=None, scenes=(), out=None, repo=None):
         if r["state"] in ("accepted", "compared") and not proof:
             v.red("state-without-proof", r["id"], f"{r['name']}: {r['state']}")
 
+    for e in named:  # the table was committed since: its own last change no longer shows what fell before
+        if e["code"] in ("id-gone", "state-falls"):
+            falls = re.findall(rf"(?:^|; )(.*?): ({'|'.join(RANK)}) to (?:gone|{'|'.join(RANK)})\b", e["detail"])
+            if not falls:
+                v.red("parent-receipt", e["item"], f"{e['code']}: from which state did it fall? {e['detail']}")
+                continue
+            name, best = max(((n, state) for n, state in falls), key=lambda fall: RANK[fall[1]])
+            if e["item"] not in seen:
+                v.red("id-gone", e["item"], f"{name}: {best} to gone")
+            elif RANK[rows[e["item"]][0]["state"]] < RANK[best]:
+                v.red("state-falls", e["item"], f"{name}: {best} to {rows[e['item']][0]['state']}")
+        elif e["code"] not in (*ASKED_ANYWAY, *own_rules.COMPARED, own_rules.NATIVE_RED, "vita-conditionals"):
+            v.red("parent-receipt", e["item"], f"{e['code']}: this check does not know how to ask it again")
+
     counts = vita_conditionals(sources)
     old = tree(repo or src, parent) if parent else None
     before = vita_conditionals(old) if parent else {}
+    for e in named:
+        if e["code"] == "vita-conditionals":
+            count = re.match(r"(\d+) before, ", e["detail"])
+            if count and e["item"] in before:
+                before[e["item"]] = int(count[1])
+            else:
+                v.red("parent-receipt", e["item"], f"{e['code']}: no such file in the parent, or no number in {e['detail']!r}")
     if not parent:
         v.grey("no-parent", "vita-conditionals", "without the commit before this one, their number was not compared")
     for path, count in sorted(counts.items()) if parent else ():
@@ -279,7 +307,9 @@ def check(folder, data, src, parent=None, scenes=(), out=None, repo=None):
     if (folder / "own-rules.tsv").is_file():
         program = own_rules.program(folder)
         own_rules.check(v, read_table(folder / "own-rules.tsv"), sources, old, {n.split(".")[0] for n in data.natives},
-                        program and program.deviations)
+                        program and program.deviations, named)
+    elif lost := [e for e in named if e["code"] in (*own_rules.COMPARED, own_rules.NATIVE_RED)]:
+        v.red("parent-receipt", "own-rules.tsv", f"the table is not there, so {len(lost)} accepted items are not asked again")
 
     order = []
     for identity, (row, name, rate) in rows.items():
@@ -311,12 +341,80 @@ def check(folder, data, src, parent=None, scenes=(), out=None, repo=None):
     return v
 
 
-def from_config(config, game, src):
-    """The check that a release configuration asks for: "needs": {"data": MirrorsEdge-Data, "parent": REV}."""
+NAMED = ("commit", "code", "item", "detail", "reason", "repair", "by", "date")
+
+
+def accept(v, entries, commit):
+    """Takes red items that a person accepted by name out of the reds, for one commit and nothing else. An entry that is
+    not whole, that is for another commit or that meets no red item is red itself, and then its item stays red too.
+    `detail` is the text of the gate: a second fault of the same name, or another one in its place, does not match it."""
+    found, taken = {code: dict(items) for code, items in v.reds.items()}, set()
+    for n, entry in enumerate(entries, 1):
+        entry = entry if isinstance(entry, dict) else {}
+        where = f"{n} {entry.get('code', '?')} {entry.get('item', '?')}"
+        wrong = [k for k in NAMED if not isinstance(entry.get(k), str) or not entry[k].strip()] + sorted(set(entry) - set(NAMED))
+        try:
+            day = datetime.datetime.strptime(entry.get("date") or "", "%Y-%m-%d").date()
+            if day.isoformat() != entry["date"] or day > datetime.date.today():
+                raise ValueError
+        except (TypeError, ValueError):
+            wrong.append("date is not a past YYYY-MM-DD")
+        if not re.fullmatch(r"[0-9a-f]{40}", str(entry.get("commit"))):
+            wrong.append("commit is not a full hash")
+        if wrong:
+            v.red("acceptance-not-whole", where, ", ".join(dict.fromkeys(wrong)))
+        elif entry["commit"] != commit:
+            v.red("acceptance-other-commit", where, f"for {entry['commit'][:12]}, this is {(commit or 'no known commit')[:15]}")
+        elif (entry["code"], entry["item"]) in taken:
+            v.red("acceptance-twice", where)
+        elif entry["item"] not in found.get(entry["code"], {}):
+            v.red("acceptance-unused", where, "no such red item, take the entry away")
+        elif entry["detail"] != found[entry["code"]][entry["item"]]:
+            v.red("acceptance-other-detail", where, "the gate says something else about this item than what was accepted")
+        else:
+            taken.add((entry["code"], entry["item"]))
+            v.accepted.append({k: entry[k] for k in NAMED})
+            del v.reds[entry["code"]][entry["item"]]
+            if not v.reds[entry["code"]]:
+                del v.reds[entry["code"]]
+
+
+def named_in_parent(path, parent, repo):
+    """(the red items that a person accepted for the parent, None), or ((), why its receipt does not say so)."""
+    if not path:
+        return (), "no parent_receipt: nobody knows what was accepted by name in the parent"
+    full = git(repo, "rev-parse", "--verify", "--quiet", parent + "^{commit}").stdout.strip()
+    try:
+        receipt = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+        if not full or receipt["commit"] != full:
+            return (), f"{path} is of {receipt['commit'][:12]}, the parent is {full[:12] or 'unknown'}"
+        entries = receipt.get("accepted_by_name", [])
+        if any(not isinstance(e[k], str) for e in entries for k in NAMED):
+            raise TypeError("an accepted item is not whole")
+        return entries, None
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return (), f"{path}: {type(e).__name__} {e}"
+
+
+def from_config(config, game, src, commit=None):
+    """The check that a release configuration asks for: "needs": {"data": MirrorsEdge-Data, "parent": REV,
+    "parent_receipt": its receipt.json}. Its list "accepted" names red items of this check that a person took for one
+    commit; see accept(). Those of the parent do not pass on. A release (it gives its commit) must have that receipt, and
+    nobody can accept that it is missing or that it does not fit."""
     c = config["needs"]
     root, repo = Path(c["data"]).expanduser(), config.get("repo")
-    return check(root / "needs", Data(root / "reports/difference-finder", root / "reports/campaign-scan"), src, c.get("parent"),
-                 [s["name"] for s in game.get("night", {}).get("scenes", [])], root / "needs/joined.tsv", repo and Path(repo).expanduser())
+    named, why = named_in_parent(c.get("parent_receipt"), c["parent"], Path(repo).expanduser() if repo else src) if c.get("parent") else ((), None)
+    v = check(root / "needs", Data(root / "reports/difference-finder", root / "reports/campaign-scan"), src, c.get("parent"),
+              [s["name"] for s in game.get("night", {}).get("scenes", [])], root / "needs/joined.tsv", repo and Path(repo).expanduser(), named)
+    if commit and not c.get("parent"):
+        v.red("no-parent", "config", "a release names the commit that it goes on top of")
+    unfit = v.reds.pop("parent-receipt", {})
+    accept(v, c.get("accepted", []), commit)
+    for item, detail in unfit.items():
+        v.red("parent-receipt", item, detail)
+    if why:
+        (v.red if commit else v.grey)("parent-receipt", c["parent"], why)
+    return v
 
 
 GREY = ("called-and-lacking", "called-not-compared", "open", "never-called-in-our-runs")  # the last is never "not needed"
