@@ -28,7 +28,6 @@
 #include "vita/npc_cull.h"
 
 namespace amr::vita {
-inline constexpr float kSp01NpcDrawSq = 12000.f * 12000.f;
 
 struct FrameRecord;
 // The clock between the parts of Sp01VitaCharacters::capture. tools/me_auto_player counts instead.
@@ -127,9 +126,6 @@ enum class Sp01NpcMeshKind {
     Bag,
     Pigeon,
     Kate,
-    Faith,
-    Assault,
-    Gunner,
     HelicopterGunner,
     PatrolCopRiot,  // the officer with a shotgun
     Cast,  // a character known only from cast.list
@@ -507,7 +503,9 @@ extern bool zone_commit_slow;
 // audio port bridge, whose host tests use the usual audio_out stub.
 class Sp01VitaSession {
 public:
-    Sp01VitaSession() = default;
+    // The bridge of the program, whose port plays on from world to world; without one the session has its own.
+    explicit Sp01VitaSession(MeAudioBridge* shared = nullptr)
+        : own_audio_(shared ? nullptr : std::make_unique<MeAudioBridge>()), audio_(shared ? *shared : *own_audio_) {}
     ~Sp01VitaSession();
     Sp01VitaSession(const Sp01VitaSession&) = delete;
     Sp01VitaSession& operator=(const Sp01VitaSession&) = delete;
@@ -600,7 +598,8 @@ private:
     // The renderer can go away first. Streaming still releases its tickets at shutdown.
     std::shared_ptr<LevelStreamGate> display_gate_;
     std::unique_ptr<sp01::Session> story_;
-    MeAudioBridge audio_;
+    std::unique_ptr<MeAudioBridge> own_audio_;
+    MeAudioBridge& audio_;
     Sp01VitaCharacters characters_;
     MePost post_;
     std::string stage_;

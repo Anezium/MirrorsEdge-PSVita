@@ -1,6 +1,6 @@
 """Compares the layout of texts with the PC game, bit for bit, on the fonts and the texts of the player's files.
 
-    python bench.py PACKAGES [--rows N] [--seed S] [--only MWCTD]
+    python bench.py PACKAGES [--rows N] [--seed S] [--only MWCTDL]
 
 PACKAGES holds UI_Fonts_Final.upk, UI_Fonts_PS3.upk and EngineFonts.upk without compression (tools/me_unpack.py).
 UI_TEXT_HOST is the command of our side, ui_text_host.
@@ -12,6 +12,7 @@ from pc import Pc, f32, real, STRING, WRAPPED_NODE, TEXT_NODE
 LOCAL = pathlib.Path('E:/PSVita/Mirrors-Edge/MirrorsEdge-Data/game/TdGame/Localization')
 WIDTHS = [960, 1280, 640, 1920, 1024, 480, 1366]
 NAMES = {'M': 'measure 0xCAC1F0', 'W': 'wrap 0xCAC9F0', 'C': 'clip 0xCAC530', 'T': 'format 0xCAD8A0, render 0xCAFEA0', 'D': 'draw 0xC3D510',
+         'L': 'text over the film of a load 0xC3DAF0',
          'B': 'box of a widget 0xC92B00, 0xC8FB30', 'A': 'size from the text 0xC931A0', 'K': 'order of the faces 0xC92790',
          'P': 'point of a widget with a ZDepth 0xC39E20, within 0.01 pixel', 'S': 'shadow 0x0127BAC0',
          'O': 'place of a text in its widget 0xC93600'}
@@ -48,14 +49,15 @@ class Bench:
         pc.write(view + 8, '<I', pc.thunk(0, lambda a: self.width, 0))
         pc.write(view + 12, '<I', pc.thunk(0, lambda a: self.width * 9 // 16, 0))
         client = pc.alloc(0x100)
-        pc.write(client + 0x44, '<I', pc.new('<I', view))
+        target = pc.new('<I', view)
+        pc.write(client + 0x44, '<I', target)
         engine = pc.alloc(0x300)
         pc.write(engine + 0x2C8, '<I', client)
         pc.write(0x1FF8B20, '<I', engine)
         self.owner = pc.alloc(0x200)
         pc.write(self.owner + 8, '<I', 0x200)
         self.canvas = pc.alloc(0x100)
-        pc.write(self.canvas, '<f', 1.)
+        pc.write(self.canvas, '<fI', 1., target)
         self.whole_draw = bytes(pc.uc.mem_read(0xC3D510, 5))
         pc.answer(0xC3D510, 11, self.on_draw, 0)
         self.logged_draw = bytes(pc.uc.mem_read(0xC3D510, 5))
@@ -244,7 +246,7 @@ class Bench:
             return self.run_place(kind, a)
         if kind == 'S':
             return self.run_shadow(a)
-        if kind in 'MWCD':
+        if kind in 'MWCDL':
             font, width, sx, sy, gx, gy = a[:6]
             self.width = width
             height = text_height(width)
@@ -269,6 +271,12 @@ class Bench:
             s = pc.alloc(12)
             pc.call(0xCAC530, 0, p, pc.wide(text), s, 2 if end else 0, 1, 0)
             return '%08x %08x %s' % (*pc.read(p + 8, '<II'), token(pc.text(pc.read(s, '<I')) if pc.read(s + 4, '<I') else ''))
+        if kind == 'L':
+            x, y, right, text = a[6:]
+            self.log = []
+            wide, tall = pc.new('<f', right), pc.new('<f', 0.)
+            pc.call(0xC3DAF0, 0, self.canvas, 1, x, y, wide, tall, self.at[font], pc.wide(text), struct.unpack('<I', struct.pack('<f', 0.))[0], 0, 0, 0x3F800000)
+            return ' '.join([str(len(self.log))] + ['%08x %08x %s' % (p, q, token(t)) for p, q, t in self.log])
         if kind == 'D':
             x, y, whole, text = a[6:]
             pc.uc.mem_write(0xC3D510, self.whole_draw)
@@ -405,6 +413,7 @@ def cases(count, seed, only, fonts, language=None):
         elif kind == 'C':
             left = f(place(width // 2))
             c = head + (left, f(left + place(700)), r.random() < .5, text(150))
+        elif kind == 'L': c = (kind, font, width, 1., 1., 0., 0., f(place(width)), f(place(500)), f(r.choice([place(700), width * .55, 5.])), text())
         elif kind == 'D': c = head + (f(place(width)), f(place(500)), r.random() < .5, text(60))
         else:
             many = r.choice([1, 1, 1, 2, 3, 5])
@@ -420,7 +429,7 @@ def main():
     ap.add_argument('packages')
     ap.add_argument('--rows', type=int, default=6000)
     ap.add_argument('--seed', type=int, default=20261224)
-    ap.add_argument('--only', default='MWCTDBASOKP')
+    ap.add_argument('--only', default='MWCTDBASOKPL')
     ap.add_argument('--language', help='CHS CHT CZE HUN JPN KOR POL RUS: these have fonts of their own')
     a = ap.parse_args()
     bench = Bench(pathlib.Path(a.packages), a.language)

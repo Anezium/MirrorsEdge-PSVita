@@ -15,6 +15,14 @@
 #include <unordered_map>
 namespace amr {
 namespace {
+// Made in play: no package holds it, and it stands in the persistent level.
+bool made(const Object* actor) { return actor && actor->export_index < 0; }
+// What is made has no package of its own: that of its level counts.
+bool of_this_game(const Object* component) {
+    const auto* actor = component->outer;
+    const auto* package = component->package ? component->package : made(actor) && actor->outer ? actor->outer->package : nullptr;
+    return package && package->summary().is_me();
+}
 bool flag(Object* o, const char* n) {
     Property* p = o && o->cls ? o->cls->find_prop(names().make(n)) : nullptr;
     return p && o->props && p->pk == PropKind::Bool && bool_get(p, o->props + p->offset);
@@ -108,7 +116,7 @@ SceneBindingState binding_state(const SceneBinding& b, World& w, const Streaming
     SceneBindingState s;
     s.resolved = scene_binding_delta(b.baked_actor, live, s.delta);
     const auto& name = level->package->name();
-    const bool level_visible = !stream || (stream->is_loaded(name) && stream->is_visible(name));
+    const bool level_visible = !stream || (made(a) && !stream->find(name)) || (stream->is_loaded(name) && stream->is_visible(name));
     s.visible = s.resolved && level_visible && !flag(a,"bHidden") && !flag(a,"bDeleteMe") &&
                 !flag(c,"HiddenGame");
     return s;
@@ -134,7 +142,7 @@ std::vector<const Object*> add_wearers(std::vector<SceneBinding>& bs, const Worl
         if (!bs[i].body()) continue;
         const uint32_t first = uint32_t(bs.size());
         for (auto it = looks.begin(); it != looks.end();) {
-            if (it->mesh != bs[i].component || it->level != bs[i].level) { ++it; continue; }
+            if (it->mesh != bs[i].component || (it->level != bs[i].level && !made(it->swap->actor))) { ++it; continue; }
             SceneBinding b;
             b.actor = it->swap->actor->path();
             b.component = it->swap->component->path();
@@ -171,8 +179,8 @@ const char* scene_door_path() {
 }
 bool scene_binding_target(Object* c) {
     if (!c || !c->outer || !c->cls || !same_name(names().str(c->cls->name), "StaticMeshComponent")) return false;
-    if (c->package && c->package->summary().is_me())
-        return c->outer->cls && c->outer->cls->name == names().make("InterpActor");
+    if (of_this_game(c))
+        return c->outer->cls && (c->outer->cls->name == names().make("InterpActor") || made(c->outer));
     return c->outer->path() == scene_door_path();
 }
 bool capture_scene_binding(Object* c, SceneBinding* out) {
@@ -333,7 +341,7 @@ void SceneBindingPlan::Target::bind(Object* a, Object* c, const Target* like) {
     valid = false;
     level = size_t(-1);
     if (!a->outer->package || !a->outer->package->summary().is_me() ||
-        !c->package || !c->package->summary().is_me() || !scene_binding_target(c)) return;
+        !of_this_game(c) || !scene_binding_target(c)) return;
     if (like && like->actor_class == a->cls->id && like->component_class == c->cls->id) {
         location = like->location, rotation = like->rotation, scale = like->scale, scale3d = like->scale3d;
         hidden = like->hidden, deleted = like->deleted, hidden_game = like->hidden_game;
@@ -398,7 +406,7 @@ void SceneBindingPlan::Target::update(const SceneBinding& binding, Object* a, Ob
     if (level >= levels.size() || levels[level].name != name) {
         const auto* found = stream->find(name);
         if (!found) {
-            state.visible = false;
+            state.visible = made(a);
             return;
         }
         level = size_t(found - levels.data());

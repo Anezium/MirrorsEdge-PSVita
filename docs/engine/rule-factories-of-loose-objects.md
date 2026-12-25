@@ -37,4 +37,4 @@ The case of the levels was red for each fault: 0 made without the factory, 0 awa
 The objects exist, fall and push.
 
 ## Limits and reuse
-They are not drawn: the renderer has no part that draws a mesh made after the start of a level. The row is with the lane of the pictures.
+Drawn since rule-pieces-made-in-play-are-drawn, once the scenes are cooked again.

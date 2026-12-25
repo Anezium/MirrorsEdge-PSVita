@@ -109,10 +109,12 @@ namespace amr::vita {
 namespace {
 AudioRing<kAudioOutputRingFrames> ring;
 bool port_open = false, last_open = false, fail_open = false;
+int opens = 0;  // of the port itself
 }
 
 bool audio_out_open(int rate, void (*)(const char*), bool tone, bool threaded) {
     ring.reset();
+    opens += !port_open;
     port_open = !fail_open && rate == 48000 && !tone && threaded;
     last_open = port_open;
     return port_open;
@@ -138,6 +140,11 @@ AudioOutStats audio_out_stats() {
 void audio_out_close(AudioOutStats* out) {
     if (out) *out = audio_out_stats();
     port_open = false;
+}
+
+void audio_out_rest(AudioOutStats* out) {
+    if (out) *out = audio_out_stats();
+    last_open = false;
 }
 }  // namespace amr::vita
 
@@ -165,6 +172,95 @@ TEST(me_vita_glue_audio_ownership_and_cleanup) {
     CHECK(bridge.init("ux0:data/me/audio/FRA"));
     bridge.shutdown();
     CHECK(!port_open && !bridge.stats().output.opened);
+}
+
+// From the title to a level and back: the world and its bank go, the port stays, and the end closes it.
+TEST(me_vita_glue_audio_keeps_one_port_for_all_worlds) {
+    amrtest::TempDir bank("me-glue-XXXXXX");
+    std::ofstream(bank.path + "/audio-manifest.txt")
+        << "wave\tTest\tA\tima\t48000\t1\t512\t260\tunused.ima\tsfx\t0\t0\t1\t1\n";
+    const auto saved = audio_options();
+    MeAudioBridge bridge;
+    bridge.set_menus("menus of the program");
+    opens = 0;
+    for (int world_number = 0; world_number < 3; ++world_number) {
+        Linker linker;
+        Vm vm(linker);
+        World world(linker, vm);
+        CHECK(bridge.init(bank.path));
+        CHECK(audio_options().menus == "menus of the program");
+        register_audio_runtime(vm, world);
+        CHECK(bridge.bind() && bridge.start_live_output());
+        CHECK(bridge.pump(1.f / 30));
+        bridge.leave_world();
+        CHECK(port_open && !bridge.stats().output.opened);
+        CHECK_EQ(bridge.stats().samples_mixed, 3200u);  // of this world alone
+        CHECK(!bridge.pump(1.f / 30) && audio_options().asset_dir == saved.asset_dir);
+    }
+    CHECK_EQ(opens, 1);
+    bridge.shutdown();
+    CHECK(!port_open);
+}
+
+// The title gives the volumes of the player to the groups before its sound is bound: they stay.
+TEST(me_vita_glue_audio_keeps_the_volume_that_the_menus_gave) {
+    amrtest::TempDir bank("me-glue-XXXXXX");
+    std::ofstream(bank.path + "/audio-manifest.txt")
+        << "wave\tTest\tA\tima\t48000\t1\t512\t260\tunused.ima\tsfx\t0\t0\t1\t1\n";
+    for (const bool own : {false, true}) {
+        Linker linker;
+        Vm vm(linker);
+        World world(linker, vm);
+        MeAudioBridge bridge;
+        CHECK(bridge.init(bank.path));
+        register_audio_runtime(vm, world);
+        float master = -1.f;  // the last one that the mixer got
+        audio_instance()->on_group_volume = [&](const std::string& group, float gain) { if (group == "Master") master = gain; };
+        audio_instance()->set_group_volume("Master", .3f);
+        if (own) bridge.set_master_volume(.8f);
+        CHECK(bridge.bind());
+        CHECK_EQ(master, own ? .8f : .3f);
+        audio_instance()->on_group_volume = nullptr;
+    }
+}
+
+// Chapter 1 changes its bank on the way (Sp01VitaSession::restart_audio), then the player goes back to the title: 30 % stays 30 %.
+TEST(me_vita_glue_audio_a_change_of_zone_gives_no_volume_of_its_own) {
+    amrtest::TempDir bank("me-glue-XXXXXX");
+    std::ofstream(bank.path + "/audio-manifest.txt")
+        << "wave\tTest\tA\tima\t48000\t1\t512\t260\tunused.ima\tsfx\t0\t0\t1\t1\n";
+    MeAudioBridge bridge;
+    float master = -1.f;
+    const auto open = [&](Vm& vm, World& world) {
+        CHECK(bridge.init(bank.path));
+        register_audio_runtime(vm, world);
+        audio_instance()->on_group_volume = [&](const std::string& group, float gain) { if (group == "Master") master = gain; };
+    };
+    {
+        Linker linker;
+        Vm vm(linker);
+        World world(linker, vm);
+        open(vm, world);
+        audio_instance()->set_group_volume("Master", .3f);
+        CHECK(bridge.bind());
+        const auto before = audio_instance()->device_state();
+        bridge.leave_world();
+        release_world_audio(world);
+        open(vm, world);
+        CHECK(bridge.bind());
+        audio_instance()->continue_from(before);
+        CHECK_EQ(master, .3f);
+        CHECK_EQ(audio_instance()->device_state().master, before.master);
+        bridge.leave_world();
+    }
+    Linker linker;
+    Vm vm(linker);
+    World world(linker, vm);
+    open(vm, world);
+    audio_instance()->set_group_volume("Master", .3f);
+    CHECK(bridge.bind());
+    CHECK_EQ(master, .3f);
+    audio_instance()->on_group_volume = nullptr;
 }
 
 TEST(me_vita_glue_audio_threaded_frames_pause_and_ring_pressure) {

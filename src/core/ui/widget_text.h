@@ -136,6 +136,14 @@ struct TextRun {
 // UUIString::Render_String 0xCAFEA0 and the node 0xCA8BB0.
 void place(const TextRules& rules, const TextBox& box, const std::vector<TextNode>& nodes, std::vector<TextRun>& out);
 
+// 0x00c3daf0, a text without a widget: lines from `y` down, none wider than `width`. It breaks at a space, or anywhere in
+// a word that begins a line and does not fit.
+struct ParagraphLine {
+    size_t first = 0, count = 0;
+    float y = 0.f;
+};
+void paragraph(const Font& font, float height, float y, float width, std::u16string_view text, std::vector<ParagraphLine>& out);
+
 struct Glyph {
     const FontCharacter* character = nullptr;
     float x = 0.f, y = 0.f, w = 0.f, h = 0.f;

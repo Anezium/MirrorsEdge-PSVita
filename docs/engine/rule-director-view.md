@@ -3,7 +3,7 @@ title: The director track of a Matinee moves the view of the player and gives it
 kind: rule
 scope: engine
 status: host-proven
-commits: [d178e9d4, 98a9ca48, 38fcb9d5, c86a30f0]
+commits: [d178e9d4, 98a9ca48, 38fcb9d5, c86a30f0, f8f88f7d]
 files: [src/host/director_bench.cpp, src/core/matinee.cpp, src/core/matinee.h, src/core/me_title.cpp, src/core/game.cpp, src/core/live_camera.cpp, src/core/live_camera.h, src/vita/me_characters.cpp, src/vita/me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -27,6 +27,10 @@ player looks at, the first cut keeps the old target and calls the event `NotifyD
 `Matinee::end_direct_view`, after 0x00e424a0: the end of the Matinee gives the old target back and calls `NotifyDirectorControl(false)`. It asks for no
 view that the player already has. The transition is always of type 1 with the exponent 2.
 
+A scene also ends when its level leaves, at a restart or when the levels change (`Matinee::remove_level`). The view goes back then too. Before, the play was
+thrown away and her view could stay on the camera of the film. If what she looked at before leaves as well, she gets her own view. What the PC
+does in this very moment is not read: we took its rule for the end of a Matinee.
+
 `start_game` names the controller to the director tracks in every map of Mirror's Edge, as 0x00e42290 goes through all players. The view is then that of a
 `CameraActor`, and `me_owner_looks` hides her arms and the weapon in them: these meshes have `bOnlyOwnerSee` (0x00d3a460 gives the picture of
 a mesh this flag and its owners).
@@ -48,6 +52,7 @@ MEASURED on the host, the chapters:
 - `me_tutorial_opening_returns_the_input_when_the_pc_does`: the pan holds the view from tick 1 to 450 at 30 ticks a second and flies 11,483 units. The view is
   the place and the rotation of its camera in every tick. The PC gives look and buttons back in tick 452. Her arms and legs are hidden for exactly these ticks.
 - `me_scene_director_holds_the_view_to_the_end_of_the_game`: 65.0 s, 1,951 ticks, then the view goes back.
+  Then the scene runs again and leaves after 10 s: the view is hers again. Red without the repair.
 - Wrong program: with `ME_DIRECTOR_TRACKS_OFF=1` both are red.
 - `me_ladder_sp00_pipe_chain` was red with the camera on. It pressed buttons during the pan, when a player has no input. A look at a target starts from
   the view of the player (`TdMove.UpdateViewRotation`, `GetActorEyesViewPoint`), so the jump turned her the wrong way, as the scripts of the PC say too.
