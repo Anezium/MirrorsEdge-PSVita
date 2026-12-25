@@ -47,7 +47,8 @@ as the release of g18. In E7, with and without films, one material differs: the 
 
 ## Limits and reuse
 - Not seen on a console. The objects of the console compile; nothing was linked. The time of the thread and of the card is not measured.
-- On the PC the clock of Bink goes on out of sight, and it runs on real time. Here the film waits, so two visits show other places of it.
+- On the PC the clock of Bink goes on out of sight, and it runs on real time. Here the film waits, so the place in the film differs. Accepted
+  on 25 December 2026: it saves the card and the thread while nobody looks.
 - After Stop the first picture shows. What the PC shows then was not read to its end.
 - The fresnel term has its middle value, as everywhere in the cook. A reflection that depends on the eye is refused (the computer of the arena).
 - The films of chapters 3, 6, 8 and 9 take the same way but were not cooked. The four views of one film (chapter 9) make a file each.
