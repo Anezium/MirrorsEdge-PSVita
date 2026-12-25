@@ -38,7 +38,7 @@ TEST(screen_film_gives_each_picture_back_and_turns) {
     std::string why;
     CHECK(film.open(temporary(writer.finish()), why));
     CHECK_EQ(film.header().pictures, 5u);
-    CHECK_EQ(film.movie(), std::string("A.B.Film"));
+    CHECK(film.movie() == "A.B.Film");
     for (int i = 0; i < 12; ++i) {
         CHECK(film.next(why));
         std::vector<uint8_t> want;
@@ -87,8 +87,8 @@ TEST(screen_material_names_the_film_and_the_time) {
     std::string path;
     size_t slot = 0;
     CHECK(back.parse(look.name("M_LCDScreens.A.B", 7), &path, &slot));
-    CHECK_EQ(back.film, look.film);
-    CHECK_EQ(path, std::string("M_LCDScreens.A.B"));
+    CHECK(back.film == look.film);
+    CHECK(path == "M_LCDScreens.A.B");
     CHECK_EQ(slot, size_t(7));
 
     vita::SceneData scene;

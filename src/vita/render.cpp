@@ -1656,6 +1656,38 @@ void Renderer::bind_airliner_trail(size_t material) {
     tables_.add_flags(material, kMaterialConstantOpacity);
     if (log_) log_("render: airliner opacity unavailable, skipping trail");
 }
+
+bool Renderer::show_film(int film, const void* picture, unsigned width, unsigned height) {
+    auto& view = textures_[size_t(film_first_ + film)];
+    Texture next = view;
+    if (!describe_texture(&next, const_cast<void*>(picture), SCE_GXM_TEXTURE_FORMAT_UBC1, width, height, 1,
+                          width * height / 2, true, "screen film", log_)) return false;
+    view = next;
+    return true;
+}
+
+// The material before ":FILM=" shows the film. Until its first picture, and without the file, its own image stays.
+void Renderer::bind_screen_films() {
+    films_.begin();
+    film_first_ = int(textures_.size());
+    const auto& materials = tables_.materials();
+    for (size_t m = 0; screen_films && m < materials.size(); ++m) {
+        if (materials[m].name.find("FILM=") == std::string::npos) continue;
+        MeMaterialLook look;
+        std::string path;
+        size_t base = 0;
+        if (!look.parse(materials[m].name, &path, &base) || look.film.empty() || base >= m ||
+            materials[base].name != path || tables_.base(base) < 0) continue;
+        const int film = films_.use(look.film);
+        if (film_first_ + film == int(textures_.size())) textures_.push_back(Texture(textures_[size_t(tables_.base(base))]));
+        tables_.set_base(base, film_first_ + film);
+    }
+    for (int i = 0; i < films_.count(); ++i) {
+        unsigned width = 0, height = 0;
+        if (const void* picture = films_.picture(i, &width, &height)) show_film(i, picture, width, height);
+    }
+    films_.end(log_);
+}
 #endif
 
 bool Renderer::bind_scene_textures(const SceneData& scene, const std::vector<std::string>& names,
@@ -1692,6 +1724,7 @@ bool Renderer::bind_material_views() {
 #ifdef ME_VITA
     for (size_t m = 0; m < materials.size(); ++m)
         if (MeAirlinerTrail::matches(materials[m])) bind_airliner_trail(m);
+    bind_screen_films();
 #endif
     return true;
 }
@@ -1902,6 +1935,7 @@ void Renderer::mark_publication(int from, int to) {
 }
 
 bool Renderer::open_levels(const std::string& path, size_t video_limit, bool phy_lights) {
+    films_.folder = path.substr(0, path.find_last_of('/')) + "/screens";
     level_allocator_ = std::make_unique<LevelAllocator>();
     levels_ = std::make_unique<levels::Resident>(*level_allocator_);
     if (!levels_->open(path, video_limit, phy_lights, lod_options_, log_, error_)) return false;
@@ -4085,6 +4119,11 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     if (!waited_previous_frame_) wait_previous_frame();
     waited_previous_frame_ = false;
     const uint64_t t_draw0 = sceKernelGetProcessTimeWide();
+#ifdef ME_VITA
+    films_.turn(t_draw0, [&](int film, void* picture, unsigned width, unsigned height) {
+        show_film(film, picture, width, height);
+    });
+#endif
     uint64_t pre_select_us = 0;
     if (lod_options_.enabled) {
         // The previous scene has retired. Publish dirty slices before BeginScene.
@@ -4245,6 +4284,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         const auto [material, slot, lm_slot] = tables_.picture(draw);
         if (material_audit_.draw(material, slot, draw.material_index) && log_)
             log_(("scene_materials LACK " + material_audit_.first).c_str());
+#ifdef ME_VITA
+        if (slot >= film_first_ && slot < film_first_ + films_.count()) films_.seen(slot - film_first_);
+#endif
         const uint32_t flags = material ? material->flags : 0;
         int32_t mover = qualification_ ? -1 : draw.binding_index;
         int32_t last = mover;
@@ -5059,6 +5101,7 @@ void Renderer::shutdown() {
     free_block(&airliner_alpha_);
     airliner_trail_ = {};
     airliner_slot_ = -1;
+    films_.shutdown();
     // Finish and the display queue drain above precede this handover. GXM
     // context ownership ends here even if the underlying CDRAM stays live.
     if (retain_shared_ && texture_stream_ && shared_texture_mem_.mapped &&

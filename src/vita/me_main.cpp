@@ -1332,6 +1332,8 @@ int main() {
         std::fprintf(file, "ME names_slow=%d\n", amr::me_names_slow);
         amr::vita::decals = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_decals.flag", &mode_stat) != 0;
         std::fprintf(file, "ME decals=%d\n", amr::vita::decals);
+        amr::vita::screen_films = sceIoGetstat(AMR_VITA_DATA_ROOT "/screens_off.flag", &mode_stat) != 0;
+        std::fprintf(file, "ME screen_films=%d\n", amr::vita::screen_films);
         amr::vita::beam_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME beam_slow=%d\n", amr::vita::beam_slow);
         amr::vita::beam_backs = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_backs.flag", &mode_stat) == 0;

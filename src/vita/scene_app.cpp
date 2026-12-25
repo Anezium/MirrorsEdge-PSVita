@@ -959,6 +959,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 material_states.capture(state->material_params, live_world.get_float(live_world.world_info(), "TimeSeconds"), [&](size_t i, size_t look) {
                     renderer.set_material_look(i, look);
                 });
+                renderer.set_film_states(state->material_params, !paused && menu == MeHudMenu::None);
             }
             if (cost) dressed_at = now_us();
             if (const auto* profile = hud->profile()) {

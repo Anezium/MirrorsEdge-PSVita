@@ -310,7 +310,7 @@ if(AMR_VITA)
     if(ME_AUTO_PLAYER)
       target_compile_definitions(me_vita PRIVATE ME_AUTO_PLAYER=1)
     endif()
-    target_sources(me_vita PRIVATE src/vita/me_hud_gxm.cpp src/vita/me_ui_gxm.cpp src/vita/me_menu_draw.cpp src/vita/me_film_gxm.cpp src/vita/me_title_city.cpp src/vita/me_audio_bridge.cpp src/vita/audio_out.cpp)
+    target_sources(me_vita PRIVATE src/vita/me_hud_gxm.cpp src/vita/me_ui_gxm.cpp src/vita/me_menu_draw.cpp src/vita/me_film_gxm.cpp src/vita/me_screen_films.cpp src/vita/me_title_city.cpp src/vita/me_audio_bridge.cpp src/vita/audio_out.cpp)
     target_sources(me_vita PRIVATE src/vita/alice_file.cpp src/vita/me_characters.cpp)
     target_sources(me_vita PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/me_sp01_vita.cpp src/vita/texture_pack.cpp
       src/vita/scene_texture_stream.cpp src/vita/probes.cpp src/vita/lock_waits.cpp)

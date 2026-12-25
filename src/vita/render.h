@@ -35,6 +35,9 @@
 #include "vita/me_crowd_draw.h"
 #ifdef ME_VITA
 #include "vita/me_scene_material.h"
+#ifdef ME_VITA
+#include "vita/me_screen_films.h"
+#endif
 #include "vita/level_resident.h"
 #endif
 #include "automation/device_record.h"
@@ -59,6 +62,8 @@ inline bool beam_slow = false, beam_backs = false;
 
 // scene_half.flag: the pixels of the scene under a light map are computed in half (create_half_scene).
 inline bool scene_half = false;
+// The films of televisions and computers. Off: each shows the picture of its material (screens_off.flag).
+inline bool screen_films = true;
 
 // The displayed loading buffer outlives GXM during a level change. The
 // next renderer adopts it as its front buffer without a second allocation.
@@ -183,6 +188,9 @@ public:
     void set_material_look(size_t material, size_t look) {
         tables_.show(material, look);
     }
+#ifdef ME_VITA
+    void set_film_states(const MeMaterialParams& params, bool runs) { films_.state(params, runs); }
+#endif
     void set_me_post(const MePost& post) {
         me_post_enabled_ = true;
         grade_mode_ = "post";
@@ -925,6 +933,10 @@ private:
     MemBlock airliner_alpha_;
     int airliner_slot_ = -1;
     void bind_airliner_trail(size_t material);
+    MeScreenFilms films_;
+    int film_first_ = 0x7fffffff;  // the films are the last of textures_
+    bool show_film(int film, const void* picture, unsigned width, unsigned height);
+    void bind_screen_films();
     MemBlock shared_texture_mem_;
     SceneTextureStream* texture_stream_ = nullptr;
     uint64_t shared_identity_ = 0;
