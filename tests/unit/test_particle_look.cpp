@@ -225,7 +225,10 @@ TEST(particle_moving_picture_follows_the_clock) {
     if (old.batches.empty()) return;
     CHECK(old.batches[0].columns == 4 && old.batches[0].rows == 4);
     std::set<int> cells;  // four births an eighth of a second apart, of a life of two seconds
-    for (const auto& v : old.vertices) cells.insert(v.first), CHECK(v.first < 4 && v.second == v.first+1);
+    for (const auto& v : old.vertices) {
+        cells.insert(v.first);
+        CHECK(v.first < 4 && v.second == v.first+1);
+    }
     CHECK(cells.size() > 1);
     lod.visual->material.look = std::make_shared<Look>(l);
 
