@@ -6,6 +6,7 @@
 // number and not only a likely one.
 #include "core/instance.h"
 #include "core/linker.h"
+#include "core/particle_look.h"
 #include "core/particle_source.h"
 #include "core/particle_visual.h"
 #include "test.h"
@@ -526,4 +527,55 @@ TEST(particle_tape_fluid_moves_as_on_the_pc) {
         compared += n.steps;
     }
     CHECK(compared > 30);
+}
+
+// particles.flag 1. All sprites of the effects of the game get a picture here, once one that covers and once one that adds light.
+TEST(particle_switch_leaves_out_the_large_smoke) {
+    const char* folder = std::getenv("ME_PARTICLE_PACKAGES");
+    const char* effects = std::getenv("ME_PARTICLE_EFFECTS");
+    if (!folder || !effects) {
+        amrtest::skip("set ME_PARTICLE_PACKAGES and ME_PARTICLE_EFFECTS to try the switch");
+        return;
+    }
+    Linker linker;
+    std::string why;
+    for (const char* name : {"Core","Engine","GameFramework","Ts","Tp","TdGame"})
+        if (auto p = Package::load_file(std::string(folder)+'/'+name+".upk",&why)) linker.add_package(std::move(p));
+    std::vector<std::filesystem::path> files;
+    for (const auto& file : std::filesystem::directory_iterator(effects))
+        if (file.path().extension() == ".upk") files.push_back(file.path());
+    std::sort(files.begin(),files.end());
+    for (const auto& file : files)
+        if (auto p = Package::load_file(file.string(),Package::Mode::kWhole,&why)) linker.add_package(std::move(p));
+    linker.link();
+    instantiate_all(linker,nullptr);
+    const auto list = std::filesystem::temp_directory_path()/"amr_particle_switch.tsv";
+    const auto pictures = [&](bool add, bool large) {
+        std::ofstream out(list);
+        out << "looks 3\n";
+        for (const Object* m : linker.objects())
+            if (m && m->cls && (apt::type_name(m) == "Material" || apt::type_name(m) == "MaterialInstanceConstant")) {
+                Look l;
+                l.texture = "p.vtex", l.add = add;
+                out << look_line(m->path(),l) << '\n';
+            }
+        out.close();
+        CHECK(looks().load(list.string(),&why));
+        looks().large_smoke = large;
+        size_t drawn = 0;
+        for (const Object* system : linker.objects()) {
+            if (!system || !system->props || !system->cls || apt::type_name(system) != "ParticleSystem") continue;
+            const Program p = decode(system,true);
+            for (const auto& slot : p.slots) for (const auto& level : slot.lods) drawn += level.visual && level.visual->material.look;
+        }
+        return drawn;
+    };
+    const size_t all = pictures(false,true), some = pictures(false,false), light = pictures(true,false);
+    looks().clear();
+    looks().large_smoke = true;
+    std::filesystem::remove(list);
+    std::printf("    levels with a sprite: %zu, without large smoke %zu, all light %zu\n",all,some,light);
+    CHECK(all > 500u);
+    CHECK(some < all && some > all/5);
+    CHECK_EQ(light,all);
 }

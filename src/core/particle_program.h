@@ -25,7 +25,7 @@ struct Random {
 };
 
 // The parameters a distribution can read: the component's ordered
-// InstanceParameters, scalar entries only (first match by name).
+// InstanceParameters (first match by name and kind).
 struct VisualParameter {
     std::string key;
     uint8_t type = 0;
@@ -39,6 +39,8 @@ struct Parameters {
     const std::vector<VisualParameter>* visual = nullptr;
     bool scalar(Name name, float* out) const;
     bool scalar(const std::string& key, float* out) const;
+    bool vector(Name name, Vec3* out) const;
+    bool vector(const std::string& key, Vec3* out) const;
 };
 
 struct CurvePoint {
@@ -67,6 +69,9 @@ struct Distribution {
     std::string parameter_key;  // visual programs use the spelling without interning
     uint8_t parameter_mode = 0;
     float input_min = 0, input_max = 1, output_min = 0, output_max = 1;
+    // DistributionVectorParticleParameter: a range and a mode for each axis, `a` when nobody sets the parameter.
+    struct VectorRange { Vec3 input_min, input_max{1,1,1}, output_min, output_max{1,1,1}; std::array<uint8_t,3> mode{}; };
+    std::shared_ptr<const VectorRange> range;
 
     bool valid() const { return source != Source::Missing; }
     // True when an evaluation consumes the random stream.

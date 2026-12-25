@@ -5,6 +5,7 @@
 #include <cstring>
 #include <optional>
 #include <string_view>
+#include <type_traits>
 
 #include "particle_life.h"
 #include "particle_look.h"
@@ -233,6 +234,22 @@ template<class V> void source(Distribution& d, std::string_view type, const V& f
         d.output_min = number(fields, "MinOutput");
         d.output_max = number(fields, "MaxOutput", 1);
         d.a.x = number(fields, "Constant");
+    } else if (type == "DistributionVectorParticleParameter") {
+        d.source = Distribution::Source::Parameter;
+        if (visual) d.parameter_key = fields.field("ParameterName").name_key();
+        else d.parameter = fields.field("ParameterName").name();
+        d.a = vector(fields.field("Constant"));
+        auto range = std::make_shared<Distribution::VectorRange>();
+        range->input_min = vector(fields.field("MinInput"));
+        range->input_max = vector(fields.field("MaxInput"));
+        range->output_min = vector(fields.field("MinOutput"));
+        range->output_max = vector(fields.field("MaxOutput"));
+        if constexpr (std::is_same_v<V, ObjectFields>) {
+            const auto modes = apt::property(fields.object, "ParamModes");
+            for (int axis = 0; axis < 3 && modes.property && modes.data; ++axis)
+                range->mode[size_t(axis)] = modes.data[axis * modes.property->elem_size];
+        }
+        d.range = std::move(range);
     } else if (type == "DistributionFloatConstant" || type == "DistributionVectorConstant") {
         d.source = Distribution::Source::Constant;
         d.a = d.vector ? vector(fields.field("Constant")) : Vec3{number(fields, "Constant"), 0, 0};
@@ -837,6 +854,29 @@ bool Parameters::scalar(const std::string& key, float* out) const {
     return false;
 }
 
+bool Parameters::vector(Name name, Vec3* out) const {
+    if (!component || name.none()) return false;
+    const auto list = apt::property(component, "InstanceParameters");
+    for (int i = 0; i < list.array().num; ++i) {
+        const auto entry = list.element(i);
+        if (entry.field("Name").as<Name>(PropKind::Name) != name) continue;
+        if (entry.field("ParamType").as<uint8_t>(PropKind::Byte) != 2) continue;
+        *out = entry.field("Vector").as<Vec3>(PropKind::Struct);
+        return true;
+    }
+    return false;
+}
+
+bool Parameters::vector(const std::string& key, Vec3* out) const {
+    if (!visual || key.empty() || key == "none") return false;
+    for (const auto& p : *visual) {
+        if (p.type != 2 || p.key != key) continue;
+        *out = p.vector;
+        return true;
+    }
+    return false;
+}
+
 bool Distribution::draws() const {
     switch (source) {
     case Source::Uniform: case Source::UniformCurve: return true;
@@ -877,6 +917,25 @@ Vec3 Distribution::value(float time, Random& rng, const Parameters& params) cons
         return {out[0], out[1], out[2]};
     }
     case Source::Parameter: {
+        if (range) {  // PC 0x00de2460; 0x00d75d30: a single number of that name stands for all three axes
+            Vec3 input;
+            const bool text = !parameter_key.empty();
+            if (!(text ? params.vector(parameter_key, &input) : params.vector(parameter, &input))) {
+                float one = 0;
+                input = (text ? params.scalar(parameter_key, &one) : params.scalar(parameter, &one)) ? Vec3{one, one, one} : a;
+            }
+            Vec3 out;
+            for (int i = 0; i < 3; ++i) {
+                const auto of = [i](const Vec3& v) { return (&v.x)[i]; };
+                float in = of(input);
+                if (range->mode[size_t(i)] == 1) in = std::fabs(in);
+                const float low = of(range->input_min), high = of(range->input_max);
+                const float slope = high <= low ? 0.f : (of(range->output_max) - of(range->output_min)) / (high - low);
+                (&out.x)[i] = range->mode[size_t(i)] == 2 ? in
+                    : of(range->output_min) + (std::min(std::max(in, low), high) - low) * slope;
+            }
+            return out;
+        }
         float input = 0;
         const bool found = parameter_key.empty() ? params.scalar(parameter, &input)
                                                   : params.scalar(parameter_key, &input);
@@ -1093,6 +1152,28 @@ Decoder::Decoder(const Object* system, bool clock, bool visual) : system_(system
 namespace {
 struct Worn { std::shared_ptr<const Look> look; std::shared_ptr<const Shape> shape; explicit operator bool() const { return look != nullptr; } };
 // The picture that a level shows with, and for a mesh its shape. PhysX is off, so the types with it are the plain ones.
+// The broadest that a sprite of this level can get, from its size at the birth and over its life.
+float broadest(const Object* level) {
+    float birth = 1, life = 1;
+    Random rng;
+    const Parameters none{};
+    Reflected{apt::property(level, "Modules")}.each([&](const Reflected& item) {
+        const Object* module = item.object();
+        if (!module || !module->props || !flag(ObjectFields{module}, "bEnabled", true)) return;
+        const std::string_view kind = type_text(module);
+        const bool start = kind == "ParticleModuleSize" || kind == "ParticleModuleSize_Seeded";
+        if (!start && kind != "ParticleModuleSizeMultiplyLife") return;
+        const Distribution d = raw_distribution(module, start ? "StartSize" : "LifeMultiplier");
+        float most = 0;
+        for (int i = 0; d.valid() && i < 32; ++i) {
+            const Vec3 v = d.value(float(i & 7) / 7.f, rng, none);
+            most = std::max({most, std::fabs(v.x), std::fabs(v.y)});
+        }
+        (start ? birth : life) = start ? std::max(birth, most) : life * most;
+    });
+    return birth * life;
+}
+
 Worn look_of(const Object* level, const Object* type) {
     const Object* const required = apt::property(level, "RequiredModule").object();
     if (!required) return {};
@@ -1101,7 +1182,9 @@ Worn look_of(const Object* level, const Object* type) {
     if (!mesh) {
         if ((type && kind != "ParticleModuleTypeDataPhysX") || byte(ObjectFields{required}, "EmitterRenderMode")) return {};
         const Object* material = apt::property(required, "Material").object();
-        return {material ? looks().find(material->path()) : nullptr, nullptr};
+        auto look = material ? looks().find(material->path()) : nullptr;
+        if (look && !looks().large_smoke && !look->add && look->clip == 0 && broadest(level) > Looks::large) return {};
+        return {std::move(look), nullptr};
     }
     const Object* const object = apt::property(type, "Mesh").object();
     Worn w;

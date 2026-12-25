@@ -866,3 +866,57 @@ TEST(particle_visual_a_funnel_pushes_what_a_fluid_moves) {
     CHECK_NEAR(speed_after(true,false,40),0,1e-6);
     CHECK_NEAR(speed_after(false,true,40),0,1e-6);
 }
+
+// PC 0x00de2460 with 0x00d75d30: each axis has its range and its mode. Nobody sets it: the constant. A number of that name
+// stands for the three axes.
+TEST(particle_visual_a_vector_parameter_steers_each_axis) {
+    Distribution d;
+    d.vector = true;
+    d.source = Distribution::Source::Parameter;
+    d.parameter_key = "wind";
+    d.a = {1,2,3};
+    auto range = std::make_shared<Distribution::VectorRange>();
+    range->input_min = {0,0,0};
+    range->input_max = {10,10,10};
+    range->output_min = {100,0,0};
+    range->output_max = {200,50,1};
+    range->mode = {0,1,2};  // as it is, without its sign, straight
+    d.range = range;
+    Random rng;
+    std::vector<VisualParameter> set;
+    const Parameters params{nullptr,&set};
+    const auto near = [](Vec3 a, Vec3 b) { CHECK_NEAR(a.x,b.x,1e-5); CHECK_NEAR(a.y,b.y,1e-5); CHECK_NEAR(a.z,b.z,1e-5); };
+    near(d.value(0,rng,params),{110,10,3});
+    VisualParameter one;
+    one.key = "wind", one.type = 1, one.scalar = 5;
+    set.push_back(one);
+    near(d.value(0,rng,params),{150,25,5});
+    VisualParameter wind;
+    wind.key = "wind", wind.type = 2, wind.vector = {-4,-4,-4};
+    set.push_back(wind);
+    near(d.value(0,rng,params),{100,20,-4});
+    CHECK_EQ(rng.seed,0u);
+}
+
+// The PC does not draw an effect whose owner is hidden. Its clock goes on, so it is full again at once when it is shown.
+TEST(particle_visual_a_hidden_effect_comes_back_full) {
+    auto p = effect(1);
+    auto& l = p->slots[0].lods[0];
+    l.rate = scalar(20);
+    l.modules.push_back(op(Kind::Lifetime,scalar(1)));
+    VisualSimulator s;
+    s.advance({start(p)});
+    for (int i = 0; i < 8; ++i) s.advance({step()});
+    const auto full = s.stats().live;
+    CHECK(full > 10u);
+    auto show = command(VisualAction::Show);
+    show.shown = false;
+    s.advance({show,step()});
+    CHECK_EQ(s.stats().away,1u);
+    for (int i = 0; i < 40; ++i) s.advance({step()});
+    CHECK_EQ(s.stats().away,1u);
+    show.shown = true;
+    s.advance({show,step()});
+    CHECK_EQ(s.stats().away,0u);
+    CHECK(s.stats().live+8 > full && s.stats().live < full+8);
+}

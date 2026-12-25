@@ -1414,12 +1414,16 @@ int main() {
         std::fprintf(file, "ME beam_slow=%d\n", amr::vita::beam_slow);
         amr::vita::beam_backs = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_backs.flag", &mode_stat) == 0;
         std::fprintf(file, "ME beam_backs=%d\n", amr::vita::beam_backs);
-        if (sceIoGetstat(AMR_VITA_DATA_ROOT "/particles.flag", &mode_stat) == 0) {
+        // particles.flag holds 0: none, 1: all but the large soft smoke, 2 or nothing: all. Without the file: none.
+        int particles = 0;
+        if (std::ifstream flag(AMR_VITA_DATA_ROOT "/particles.flag"); flag && !(flag >> particles)) particles = 2;
+        amr::particles::looks().large_smoke = particles != 1;
+        if (particles > 0) {
             std::string why;
             if (!amr::particles::looks().load(AMR_VITA_DATA_ROOT "/particles/looks.tsv", &why))
                 std::fprintf(file, "ME particles: %s\n", why.c_str());
         }
-        std::fprintf(file, "ME particles=%u\n", unsigned(amr::particles::looks().size()));
+        std::fprintf(file, "ME particles=%d looks=%u\n", particles, unsigned(amr::particles::looks().size()));
         amr::vita::particles_blink = sceIoGetstat(AMR_VITA_DATA_ROOT "/particle_gpu.flag", &mode_stat) == 0;
         std::fprintf(file, "ME particles_blink=%d\n", amr::vita::particles_blink);
         amr::vita::sun_haze = sceIoGetstat(AMR_VITA_DATA_ROOT "/sun_haze.flag", &mode_stat) == 0;

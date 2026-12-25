@@ -140,6 +140,9 @@ public:
     bool load(const std::string& file, std::string* error);
     void clear() { all_.reset(); }
     size_t size() const;
+    // False: a sprite of soft smoke that gets broader than `large` has no picture. They fill the screen and cost the most.
+    bool large_smoke = true;
+    static constexpr float large = 100;  // units, 2 m. A choice: see rule-particle-switch.md
     std::shared_ptr<const Look> find(const std::string& material) const;  // null: it has no picture
     std::shared_ptr<const Shape> shape(const std::string& mesh) const;
 private:
