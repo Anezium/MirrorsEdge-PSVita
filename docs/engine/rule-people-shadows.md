@@ -26,8 +26,9 @@ Nothing drew one. The PC makes one shadow for each light environment (read at 0x
 Off by default. `people_shadows.flag` on the console and `ME_PEOPLE_SHADOWS` on the host switch it on. It needs the light
 of the levels too (`level_light.flag`, `ME_LEVEL_LIGHT`), for the lamps that make the shadow.
 
-`CharacterLights` keeps the second sphere beside the first. One ray a tick, over everybody, finds the floor under the
-nearest four. The vertices that are skinned already are drawn twice more, pressed onto that plane by the matrix alone,
+`CharacterLights` keeps the second sphere beside the first. A ray finds the floor under the nearest four. It
+runs at the end of the tick of the world, the level in one tick and the movers in the next, in place of the ray to a lamp.
+The third tick belongs to the lamps. The vertices that are skinned already are drawn twice more, pressed onto that plane by the matrix alone,
 with a list of at most 1,000 triangles that keeps the outline:
 
 1. The plane 4 units lower, depth greater or equal, no fragment program. It marks one bit of the stencil.
@@ -47,7 +48,10 @@ the collision, so no actor changes either way.
 the pressed vertex against a ray worked out by hand (at most .0008 pixels away), the depth tests for surfaces from 3,000
 units below to 40 above, and the outline of 26 meshes (at least .844 of it, with at most 987 triangles).
 
-Six wrong programs are red in them: the lift the other way, the plane forgotten, the rest counted twice, no end, no root, any
+`character_light_floor_takes_its_turn`: a slope under somebody, never two rays in one tick, and the lamps get their turn while
+somebody asks for the floor in every tick. Seven wrong programs are red in it.
+
+Six wrong programs are red in the five: the lift the other way, the plane forgotten, the rest counted twice, no end, no root, any
 vertex of a box.
 
 Not done: a picture beside the PC, the state of a route with the flag on and off, and the price on the console.

@@ -1566,45 +1566,27 @@ void Sp01VitaCharacters::capture_shadows(World& w) {
     }
     std::sort(near.begin(), near.begin() + count, [](const Who& a, const Who& b) { return a.depth < b.depth; });
     count = std::min(count, kMaxShadows);
-    floors_.erase(std::remove_if(floors_.begin(), floors_.end(), [&](const Floor& f) { return f.seen < now - 1 || f.seen > now; }), floors_.end());
-    Floor* ask = nullptr;
-    const Who* asked = nullptr;
+    // The oldest answer among those that no longer hold is asked again.
+    auto& lights = w.vm().me_state->character_lights;
+    const Who* ask = nullptr;
+    double oldest = 0;
     for (size_t i = 0; i < count; ++i) {
-        const auto* actor = live_npcs_[near[i].row].actor;
-        if (std::none_of(floors_.begin(), floors_.end(), [&](const Floor& f) { return f.actor == actor; })) {
-            floors_.emplace_back();
-            floors_.back().actor = actor;
-            floors_.back().when = -1e9;
-        }
-    }
-    for (size_t i = 0; i < count; ++i) {  // the oldest answer among those that no longer hold
-        auto& f = *std::find_if(floors_.begin(), floors_.end(), [&](const Floor& x) { return x.actor == live_npcs_[near[i].row].actor; });
+        const auto& f = lights.known(live_npcs_[near[i].row].actor)->floor;
         const auto& at = npc_runtime_[near[i].row].body.bounds.center;
-        f.seen = now;
         const float dx = at.x-f.at.x, dy = at.y-f.at.y, dz = at.z-f.at.z;
-        if (dx*dx + dy*dy + dz*dz < 64 && now - f.when < 1) continue;
-        if (!ask || f.when < ask->when) ask = &f, asked = &near[i];
+        if (f.when <= now && dx*dx + dy*dy + dz*dz < 64 && now - f.when < 1) continue;
+        if (!ask || f.when < oldest) ask = &near[i], oldest = f.when;
     }
     if (ask) {
-        const auto& body = npc_runtime_[asked->row].body.bounds;
-        const Vec3 from = body.center, to{from.x, from.y, from.z - 3*body.radius};
-        SweepHit hit;
-        ask->at = from;
-        ask->when = now;
-        ask->found = me_trace::world_or_mover_ray(w, live_npcs_[asked->row].actor, from, to, 0x2396, hit) && hit.normal.z > .5f;
-        if (ask->found) {
-            const Vec3 n = hit.normal, p{from.x, from.y, from.z + (to.z - from.z)*hit.time};
-            const float plane[4] = {n.x, n.y, n.z, n.x*p.x + n.y*p.y + n.z*p.z};
-            std::copy_n(plane, 4, ask->plane);
-        }
+        const auto& body = npc_runtime_[ask->row].body.bounds;
+        lights.ask_floor(live_npcs_[ask->row].actor, body.center, 3*body.radius);
     }
     for (size_t i = 0; i < count; ++i) {
         const size_t row = near[i].row;
-        const auto& f = *std::find_if(floors_.begin(), floors_.end(), [&](const Floor& x) { return x.actor == live_npcs_[row].actor; });
-        if (!f.found) continue;
         const auto& body = npc_runtime_[row].body.bounds;
-        const auto* lit = w.vm().me_state->character_lights.known(live_npcs_[row].actor);
-        shadows_[row] = body_shadow(shadow_shade(lit->cast), body, lit->light_distance, lit->shadow_distance, f.plane,
+        const auto* lit = lights.known(live_npcs_[row].actor);
+        if (!lit->floor.found || lit->floor.when > now || now - lit->floor.when > 2) continue;  // not one of another place
+        shadows_[row] = body_shadow(shadow_shade(lit->cast), body, lit->light_distance, lit->shadow_distance, lit->floor.plane,
                                     level_view_.screen*body.radius/near[i].depth);
     }
 }

@@ -405,6 +405,113 @@ struct InTheWorld {
 };
 }  // namespace
 
+// The floor under a body is one of the rays of a tick. Somebody who runs asks in every tick, and the lamps still get their turn.
+TEST(character_light_floor_takes_its_turn) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string map = "Escape_Off_Lgts";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + map + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", map.c_str());
+        return;
+    }
+    // A slope through z = 40 at x = 0, and nothing in the way of the lamps.
+    struct Slope final : CollisionWorld {
+        Vec3 n{.6f, 0, .8f};
+        const float d = 32;
+        uint64_t lamps = 0, floors = 0;
+        Vec3 from{}, to{};
+        CollisionStats none{};
+        bool ray_blocked(const Vec3&, const Vec3&, const LineTraceQuery*, const Object*, RayPurpose, const Object*) override { ++lamps; return false; }
+        bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*, const Vec3*, const LineTraceQuery*) override { return false; }
+        bool line_trace(const Vec3& a, const Vec3& b, const Vec3&, SweepHit* hit, const Object*, float, bool, SweepContact, const LineTraceQuery*) override {
+            ++floors, from = a, to = b;
+            const float ha = dot(n, a) - d, hb = dot(n, b) - d;
+            if (ha < 0 || hb > 0) return false;
+            hit->time = ha/(ha - hb), hit->normal = n;
+            return true;
+        }
+        const CollisionStats& stats() const override { return none; }
+    } slope;
+    Level level({map}, data, plain);
+    auto& w = *level.world;
+    auto& lights = level.state.character_lights;
+    Object* mesh = nullptr;
+    for (auto* o : level.rt.linker.objects())
+        if (!mesh && o && o->props && o->cls && apt::is_a(o, "MeshComponent") && !w.get_object(o, "LightEnvironment")) mesh = o;
+    CHECK(mesh != nullptr);
+    if (!mesh) return;
+    write(mesh, "LightingChannels", ~0u);
+    const auto settings = CharacterLights::settings(w, mesh);
+    (void)lights.sum(w, nullptr, {}, settings, false);
+    std::vector<const Object*> people;
+    std::vector<Vec3> places;
+    for (const auto& l : lights.lights()) {
+        if (people.size() == 4) break;
+        if (!l.shadows || l.dynamic || !(l.plain & settings.channels) || l.kind == CharacterLights::Light::Kind::Directional) continue;
+        people.push_back(l.actor);
+        const Vec3 at = w.get_vec(l.actor, "Location");
+        places.push_back({at.x + 20, at.y, at.z - 60});
+    }
+    CHECK_EQ(people.size(), size_t(4));
+    if (people.size() != 4) return;
+    InTheWorld here(&slope);
+    double t = 1;
+    const auto tick = [&](bool ask) {
+        for (size_t p = 0; p < 4; ++p) (void)lights.sample(w, people[p], mesh, places[p], t);
+        if (ask) lights.ask_floor(people[1], {10, 5, 100}, 200);
+        t += 1/60.;
+        const uint64_t lamps = slope.lamps, floors = slope.floors;
+        lights.tick(w, t);
+        return std::pair{slope.lamps - lamps, slope.floors - floors};
+    };
+    (void)tick(false);
+    CHECK_EQ(slope.floors, uint64_t(0));
+    CHECK(!lights.known(people[1])->floor.found);
+    const auto sums = lights.counts.sums;
+    uint64_t lamps = 0, floors = 0, most = 0;
+    for (int i = 0; i < 600; ++i) {
+        const auto [a, b] = tick(true);
+        lamps += a, floors += b, most = std::max(most, a + b);
+    }
+    std::printf("    %llu rays to lamps, %llu to the floor, %llu sums\n", (unsigned long long)lamps, (unsigned long long)floors,
+                (unsigned long long)(lights.counts.sums - sums));
+    CHECK_EQ(most, uint64_t(1));
+    CHECK_EQ(floors, uint64_t(200));
+    CHECK(lamps > 10 && lights.counts.sums - sums > 60);
+    // 100 above the origin and 10 to the side: the slope is at z = (32 - .6*10)/.8 = 32.5 there.
+    CHECK_NEAR(slope.to.z, -100.f, 1e-4f);
+    const auto& floor = lights.known(people[1])->floor;
+    CHECK(floor.found && floor.when > t - .06);
+    const float plane[4] = {.6f, 0, .8f, 32};
+    for (int k = 0; k < 4; ++k) CHECK_NEAR(floor.plane[k], plane[k], 1e-3f);
+    CHECK(!lights.known(people[0])->floor.found);
+    // A wish holds for one tick only. A floor out of reach, one that is a wall, and somebody who has gone: none.
+    for (int i = 0; i < 4; ++i) (void)tick(false);
+    CHECK_EQ(tick(false).second, uint64_t(0));
+    lights.ask_floor(people[1], {10, 5, 100}, 50);
+    lights.tick(w, t), lights.tick(w, t);
+    CHECK(!lights.known(people[1])->floor.found);
+    lights.tick(w, t);
+    slope.n = {.9f, 0, .43589f};
+    lights.ask_floor(people[1], {10, 5, 100}, 200);
+    const uint64_t steep = slope.floors;
+    lights.tick(w, t), lights.tick(w, t);
+    CHECK_EQ(slope.floors, steep + 1);
+    CHECK(!lights.known(people[1])->floor.found);
+    lights.tick(w, t);
+    lights.ask_floor(people[1], {10, 5, 100}, 200);
+    lights.actor_unlisted(people[1]);
+    const uint64_t before = slope.floors;
+    lights.tick(w, t);
+    CHECK_EQ(slope.floors, before);
+    // The same when he goes between the two halves.
+    lights.ask_floor(people[2], {10, 5, 100}, 200);
+    lights.tick(w, t);
+    CHECK_EQ(slope.floors, before + 1);
+    lights.actor_unlisted(people[2]);
+    lights.tick(w, t);
+    CHECK(!lights.known(people[2]));
+}
+
 // 0x00ff5b40: far from the eye the next sum comes later, up to ten times, and the light still arrives when it is due.
 TEST(character_light_far_away_waits_longer) {
     // Bounds of 100: nothing changes up to 200, then in proportion, from 2000 on ten times. A small one counts as 50.

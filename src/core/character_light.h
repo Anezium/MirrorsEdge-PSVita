@@ -96,6 +96,8 @@ public:
         LightSphere direct, cast;  // cast: of the lamps that make the shadow
         float bounce = 0, glow[3]{}, light_distance = 0, shadow_distance = 0;
         bool casts = false;
+        // The floor under the body, from the last ask_floor() that was answered.
+        struct Floor { Vec3 at{}; double when = -1e9; bool found = false; float plane[4]{}; } floor;
     };
     // Once a tick, before sample(): a ray or two for the sums that are due. World::tick calls it at its end, where a ray
     // finds the list of the movers ready. Outside of the tick each ray reads every mover again, which costs more than the ray.
@@ -105,6 +107,9 @@ public:
     const Lit& sample(World& w, const Object* key, Object* mesh, const Vec3& at, double now, bool visible = true);
     // The light that sample() gave to `key` last, null when there is none: no data is not darkness.
     const Lit* known(const Object* key) const;
+    // What is up to `down` below `from`? The next two ticks may ask it, for the last who wished it. It takes the place of
+    // the ray to a lamp in both, and after it the sums have a tick for themselves.
+    void ask_floor(const Object* key, const Vec3& from, float down) { floor_ = {key, from, down}; }
     static Settings settings(World& w, Object* mesh);
     static float bounce(World& w, Object* mesh);  // BouncedLightingIntensity alone
 
@@ -150,6 +155,9 @@ private:
                 LightSphere* cast, size_t& light, int* rays, State* state, std::vector<Part>* parts);
     std::vector<State*> due_;
     int riding_rays_ = 0;
+    struct FloorRay { const Object* key = nullptr; Vec3 from{}; float down = 0; Vec3 normal{}; float time = 1; bool found = false; };
+    FloorRay floor_, floor_half_;  // wished, and asked of the level alone
+    bool floor_last_ = false;
     uint32_t ticks_ = 0;
     double now_ = 0;
     Vec3 eye_{};

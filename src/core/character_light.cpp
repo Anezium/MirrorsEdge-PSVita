@@ -4,9 +4,11 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 #include "actor_collision.h"
 #include "animtree.h"
+#include "me_trace.h"
 #include "movement.h"
 #include "particle_source.h"
 #include "player.h"
@@ -535,6 +537,32 @@ void CharacterLights::tick(World& w, double now) {
     if (auto* player = w.local_player()) if (auto* controller = player->controller()) look_from(me_player_view(w, controller).location);
     now_ = now;
     int rays = kRays;
+    // The level in one tick and the movers in the next: both together cost more than a tick has for the light.
+    const auto wish = std::exchange(floor_, {});
+    const auto half = std::exchange(floor_half_, {});
+    const auto of = [&](const Object* key) { return key && std::any_of(states_.begin(), states_.end(), [&](const State& s) { return s.key == key; }); };
+    const bool second = of(half.key), first = !second && !floor_last_ && of(wish.key);
+    floor_last_ = second;
+    if (first || second) {
+        ++counts.rays;
+        --rays;
+        auto next = second ? half : wish;
+        auto* body = const_cast<Object*>(next.key);
+        const Vec3 &from = next.from, to{from.x, from.y, from.z - next.down};
+        SweepHit hit;
+        const auto nearer = [&] { next.normal = hit.normal, next.time = hit.time, next.found = true; };
+        if (first) {
+            if (me_trace::world_ray(body, from, to, kRay, hit)) nearer();
+            floor_half_ = next;
+        } else {
+            ActorLineTrace policy{body, ActorTraceTargets::World};
+            policy.flags = kRay;
+            if (actor_trace(w, body, from, to, {}, false, &hit, &policy) && (!next.found || hit.time <= next.time)) nearer();
+            auto& f = std::find_if(states_.begin(), states_.end(), [&](const State& s) { return s.key == next.key; })->shown.floor;
+            const Vec3 n = next.normal, p{from.x, from.y, from.z - next.down*next.time};
+            f = {from, now, next.found && n.z > .5f, {n.x, n.y, n.z, dot(n, p)}};
+        }
+    }
     std::vector<State*>& due = due_;
     due.clear();
     for (auto& s : states_) if (s.building) due.push_back(&s);

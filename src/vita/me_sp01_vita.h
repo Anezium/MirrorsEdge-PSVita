@@ -448,16 +448,7 @@ private:
     std::array<Shade, kMaxDraws> shades_;
     PlayerShade player_shade_;
     void capture_light(World& w, Object* arms);
-    // The floor under a body, asked again when he has moved. One ray in a tick, over everybody.
-    struct Floor {
-        const Object* actor = nullptr;
-        Vec3 at{};
-        double when = 0, seen = 0;
-        bool found = false;
-        float plane[4]{};
-    };
     static constexpr size_t kMaxShadows = 4;
-    std::vector<Floor> floors_;
     std::array<BodyShadow, kMaxLiveNpcs> shadows_;
     void capture_shadows(World& w);
     std::array<PropDraw, kMaxProps> prop_draws_;
