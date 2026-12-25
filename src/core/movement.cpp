@@ -2,6 +2,8 @@
 // the level collision world.
 #include "movement.h"
 #include "bound_reads.h"
+#include "host_checks.h"
+#include "me_matinee.h"
 #include "me_navigation.h"
 #include "me_parkour.h"
 #include "me_zipline.h"
@@ -22,6 +24,7 @@
 #include "linker.h"
 #include "names.h"
 #include "natives_engine.h"
+#include "particle_source.h"
 #include "props.h"
 #include "player.h"
 #include "world.h"
@@ -4145,6 +4148,36 @@ const PawnMovementInfo& pawn_movement_info(const Object* pawn) {
 
 void clear_pawn_moves(const Object* pawn) {
     if (auto it = g_pawn_info.find(pawn); it != g_pawn_info.end()) it->second.moves.clear();
+}
+
+void pawn_was_carried(World& w, Object* pawn, const Vec3& from) {
+    const Vec3 at = w.get_vec(pawn, "Location"), d{at.x - from.x, at.y - from.y, at.z - from.z};
+    if (d.x == 0 && d.y == 0 && d.z == 0) return;
+    const auto shape = pawn_shape(w, pawn);
+    if (auto& moves = g_pawn_info[pawn].moves; moves.size() < 64) moves.push_back({from, d, 1.f, shape.radius, shape.half_height});
+#if ME_HOST_CHECKS
+    // ME_CARRIED_LOG: what a pawn meets while a scene carries it.
+    static const bool log = std::getenv("ME_CARRIED_LOG") != nullptr;
+    const auto touching = [&] {
+        std::vector<Object*> out;
+        const auto list = apt::property(pawn, "Touching");
+        for (int i = 0; i < list.array().num; ++i) out.push_back(list.element(i).object());
+        return out;
+    };
+    const auto before = log ? touching() : std::vector<Object*>{};
+    tick_actor_collision(w, pawn);
+    if (!log || !w.is_live(pawn)) return;
+    const auto after = touching();
+    const auto tell = [&](const char* what, const std::vector<Object*>& in, const std::vector<Object*>& out) {
+        for (auto* other : in)
+            if (other && std::find(out.begin(), out.end(), other) == out.end())
+                std::fprintf(stderr, "carried %d %s %s %s\n", w.frame(), pawn->path().c_str(), what, w.is_live(other) ? other->path().c_str() : "gone");
+    };
+    tell("touches", after, before);
+    tell("leaves", before, after);
+#else
+    tick_actor_collision(w, pawn);
+#endif
 }
 
 std::string movement_pose_suffix(const Object* pawn) {
