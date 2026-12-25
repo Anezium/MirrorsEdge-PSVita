@@ -1,6 +1,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <string>
+#include <unistd.h>
 
 #include "core/config.h"
 #include "core/me_films.h"
@@ -12,7 +14,8 @@ using namespace amr;
 namespace {
 
 struct Folder {
-    std::filesystem::path path = std::filesystem::temp_directory_path() / "amr-films-test";
+    std::filesystem::path path = std::filesystem::temp_directory_path() /
+        ("amr-films-test-" + std::to_string(getpid()));  // two runs of the suite never share it
     Folder() {
         std::filesystem::remove_all(path);
         std::filesystem::create_directories(path);
