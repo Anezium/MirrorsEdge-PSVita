@@ -719,11 +719,37 @@ private:
     void draw_cheap_step(CheapLight::Which which, const SunHazeMesh* mesh = nullptr);
     // The added light of the frame: the small picture when it is the glare alone, the cheap way.
     bool light_is_small() const { return cheap_.ready && !light_.haze.seen; }
-    const SceGxmTexture* light_texture() const { return light_is_small() ? &cheap_.picture : &light_.picture[0]; }
+    const SceGxmTexture* light_below() const { return light_is_small() ? &cheap_.picture : &light_.picture[0]; }
+    const SceGxmTexture* light_texture() const { return fog_.terms.seen() ? &fog_.picture : light_below(); }
+    // The fog of a level over that light (render_cheap.cpp). Empty without height_fog.flag or without the cheap way.
+    struct FogPass {
+        enum Which { kOne, kTwo, kFour, kPrograms };
+        enum Constant { kSlope, kDepthTerms, kEnds, kLight, kCode, kConstants };
+        struct Step {
+            Program fragment;
+            SceGxmFragmentProgram* fs = nullptr;
+            const SceGxmProgramParameter* constant[kConstants]{};
+            unsigned depth = 0, light = 0;
+        } programs[kPrograms];
+        struct Last {
+            Program fragment;
+            SceGxmFragmentProgram* fs = nullptr;
+            unsigned unit[3]{};
+        } last;  // CheapLight::kGrade under the fog
+        MemBlock memory;
+        SceGxmColorSurface surface{};
+        SceGxmTexture picture{};
+        HeightFogTerms terms;  // of the frame; before prepare_light, of the one before
+        bool ready = false;
+    } fog_;
+    bool create_fog(LogFn log);
+    void release_fog();
+    void draw_fog();
     // The cheap way of a hit and of a fast run: render_cheap_grade.cpp.
     struct CheapGrade {
         static constexpr int kWidth = GlowTerms::width, kHeight = GlowTerms::height;
-        enum Which { kGather, kBlur, kJoin, kHit, kHitBare, kField, kTaser, kSpeed, kSpeed3, kLightSpeed, kLightSpeed3, kSpeed1, kLightSpeed1, kPrograms };
+        enum Which { kGather, kBlur, kJoin, kHit, kHitBare, kField, kTaser, kSpeed, kSpeed3, kLightSpeed, kLightSpeed3, kSpeed1, kLightSpeed1,
+                     kFogSpeed, kFogSpeed3, kFogSpeed1, kPrograms };
         struct Step {
             Program fragment;
             SceGxmFragmentProgram* fs = nullptr;

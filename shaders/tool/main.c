@@ -162,6 +162,12 @@ int main(void) {
         compile_file("glow_blur_f", SHARK_FRAGMENT_SHADER);
         compile_file("glow_root_f", SHARK_FRAGMENT_SHADER);
         compile_file("glow_join_f", SHARK_FRAGMENT_SHADER);
+        compile_file("fog_f", SHARK_FRAGMENT_SHADER);
+        compile_file("fog4_f", SHARK_FRAGMENT_SHADER);
+        compile_file("fog2_f", SHARK_FRAGMENT_SHADER);
+        compile_file("grade_light_fog_f", SHARK_FRAGMENT_SHADER);
+        compile_file("light_speed_fog_f", SHARK_FRAGMENT_SHADER);
+        compile_file("light_speed3_fog_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_light_direct_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_w1_lut_fade_f", SHARK_FRAGMENT_SHADER);
         compile_file("grade_w1_lut_death_f", SHARK_FRAGMENT_SHADER);

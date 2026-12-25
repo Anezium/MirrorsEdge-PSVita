@@ -1345,6 +1345,8 @@ int main() {
         std::fprintf(file, "ME beam_backs=%d\n", amr::vita::beam_backs);
         amr::vita::sun_haze = sceIoGetstat(AMR_VITA_DATA_ROOT "/sun_haze.flag", &mode_stat) == 0;
         std::fprintf(file, "ME sun_haze=%d\n", amr::vita::sun_haze);
+        amr::height_fog = sceIoGetstat(AMR_VITA_DATA_ROOT "/height_fog.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME height_fog=%d\n", amr::height_fog);
         amr::vita::draw_distance = sceIoGetstat(AMR_VITA_DATA_ROOT "/draw_distance_off.flag", &mode_stat) < 0;
         std::fprintf(file, "ME draw_distance=%d\n", amr::vita::draw_distance);
         amr::vita::table_shift = sceIoGetstat(AMR_VITA_DATA_ROOT "/table_shift_off.flag", &mode_stat) < 0;

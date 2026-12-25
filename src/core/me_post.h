@@ -26,6 +26,29 @@ struct MeHaze {
     // along that ray, in units.
     void light(float facing, float distance, float out[3]) const;
 };
+// height_fog.flag: draw the fog of the level. Off, the level is not even asked for it.
+inline bool height_fog = false;
+
+// The fog of a level (HeightFog): air under a height that takes light away and gives its own.
+struct MeFogLayer {
+    float height = 0, density = 0, light[3]{};
+    float reach = 0, start = 0;  // ExtinctionDistance: nothing is left of what lies behind so much fog. StartDistance.
+};
+struct MeHeightFog {
+    static constexpr int most = 4;
+    MeFogLayer layer[most];  // the highest first
+    int count = 0;
+
+    void add(const MeFogLayer& fog);
+    // One layer for the eye of the frame: its two ends as heights over the eye, and its light at full thickness.
+    struct Term {
+        float top = 0, low = 0, scale = 0, light[3]{}, reach = 0, start = 0;
+        // What is left of a point `along` deep in the view and `up` over the eye, 0x0104d540's pixel program.
+        float left(float along, float up) const;
+    };
+    // 0x0104d0e0. The furthest layer first: each one covers those before it.
+    int terms(float eye_z, Term out[most]) const;
+};
 // The blur of a fast run: TdMotionBlurPostProcess in Startup_INT.FX_PostProcess. It does not have bUseWorldSettings, so
 // the chain (0x00ce2784) hands it no settings of the map: these numbers hold in every chapter.
 struct MeSpeedBlurSettings {
@@ -141,6 +164,7 @@ public:
     void update(const MePostVolume* volumes, size_t count, float dt, float luminance = .25f);
     const MePostSettings& settings() const { return current_; }
     float exposure() const { return gain_; }
+    const MeHeightFog& fog() const { return fog_; }  // of the levels that show, by the last select_camera
 private:
     void advance(const MePostSettings& target, const void* key, float dt, float luminance);
     MePost world_;
@@ -152,6 +176,10 @@ private:
     uint32_t generation_ = 0;
     std::array<Object*, 32> actors_{}; // campaign peak 28 per chapter
     size_t count_ = 0;
+    struct Fog { Object *actor, *component; MeFogLayer layer; };
+    std::array<Fog, 8> fogs_{};  // chapter 2 has 5
+    size_t fog_count_ = 0;
+    MeHeightFog fog_;
 };
 
 bool read_me_post(Linker& linker, const std::string& level, MePost& out, std::string& error);

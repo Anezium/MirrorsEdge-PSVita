@@ -7955,6 +7955,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         vm.register_native("Engine.LightComponent.SetEnabled", n_ComponentSetEnabled);
         vm.register_native("Engine.LightComponent.SetLightProperties", n_LightSetProperties);
         vm.register_native("Engine.FogVolumeDensityComponent.SetEnabled", n_ComponentSetEnabled);
+        vm.register_native("Engine.HeightFogComponent.SetEnabled", n_ComponentSetEnabled);  // 0x00fe1b90, the same
     } else {
         register_previous_ability_camera_natives(vm);
         register_weapon_melee_natives(vm);
