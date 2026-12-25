@@ -231,7 +231,7 @@ int main(int argc, char** argv) {
                 const bool planes = !use.meshes.empty() && std::all_of(use.meshes.begin(),use.meshes.end(),
                     [&](const std::string& m) { return look::is_beam(shapes[m].shape); });
                 if (!beam.fits || use.sprites || !planes) { refuse("changes with the distance"); continue; }
-                fitted.look.line = beam.line;
+                fitted.look.close = 0, fitted.look.line = beam.line;
             }
             if (use.meshes.empty()) fitted.look.rim = 0;  // a sprite looks at us
             fitted.look.two_sided = apt::property(base,"TwoSided").flag();
