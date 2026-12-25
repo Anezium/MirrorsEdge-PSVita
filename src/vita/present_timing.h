@@ -34,6 +34,17 @@ struct FrameRoom {
     }
 };
 
+// After its tick the game thread waits for the renderer. Part of that wait can come before the pad is read, so the tick
+// uses a younger press. The shortest wait of the last frames counts, a longer one by a 64th per frame, less a reserve.
+struct PadRoom {
+    static constexpr unsigned kSpareUs = 4000, kMostUs = 25000;
+    unsigned idle_us = 0;
+
+    // The whole wait of one frame, before the pad and after the tick.
+    void sample(unsigned us) { idle_us = us <= idle_us ? us : idle_us + (us - idle_us) / 64; }
+    unsigned wait() const { return idle_us > kSpareUs ? std::min(idle_us - kSpareUs, kMostUs) : 0; }
+};
+
 // A volume or checkpoint is an observable demand, not proof of a stalled pawn.
 // Match only the first demand to the first visibility of this residency.
 struct LevelDemand {
