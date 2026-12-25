@@ -18,7 +18,7 @@ namespace {
 constexpr uint32_t up(uint32_t v, uint32_t to) { return (v + to - 1) / to * to; }
 
 #ifdef __vita__
-bool describe(const ui::Picture& p, const void* data, SceGxmTexture* out) {
+bool describe(const ui::Picture& p, const void* data, bool opacity, SceGxmTexture* out) {
     SceGxmTextureFormat format;
     switch (TextureFormat(p.format)) {
     case TextureFormat::DXT1: format = SCE_GXM_TEXTURE_FORMAT_UBC1; break;
@@ -26,7 +26,7 @@ bool describe(const ui::Picture& p, const void* data, SceGxmTexture* out) {
     case TextureFormat::DXT5: format = SCE_GXM_TEXTURE_FORMAT_UBC3; break;
     case TextureFormat::A8R8G8B8:
     case TextureFormat::B8G8R8A8: format = SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ARGB; break;
-    case TextureFormat::G8: format = SCE_GXM_TEXTURE_FORMAT_L8; break;
+    case TextureFormat::G8: format = opacity ? SCE_GXM_TEXTURE_FORMAT_U8_R111 : SCE_GXM_TEXTURE_FORMAT_L8; break;
     default: return false;
     }
     if (sceGxmTextureInitSwizzled(out, data, format, p.width, p.height, p.levels) < 0) return false;
@@ -191,7 +191,7 @@ bool MeUiGxm::load(Loaded& p, Room room) {
     ++counts_.reads, counts_.read_bytes += source.bytes;
     std::memcpy(slabs_[size_t(slab)].base + offset, read_.data(), read_.size());
 #ifdef __vita__
-    if (!describe(source, slabs_[size_t(slab)].base + offset, &p.gxm)) return p.source = -1, false;
+    if (!describe(source, slabs_[size_t(slab)].base + offset, p.opacity, &p.gxm)) return p.source = -1, false;
 #endif
     p.slab = slab, p.offset = offset;
     return true;
@@ -273,6 +273,7 @@ bool MeUiGxm::flush() {
         } else if (b.texture) {
             d.picture = picture(b.texture);
             used_[size_t(d.picture)] = 1;
+            loaded_[size_t(d.picture)].opacity |= b.opacity;
         }
         draws_.push_back(d);
     }

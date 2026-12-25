@@ -112,6 +112,7 @@ struct Quad {
     float color[4];             // linear, alpha included
     uint8_t blend = 0;          // EBlendMode
     int16_t column = -1;        // the column of a menu: `texture` is its material, its numbers are in DrawList.columns
+    bool opacity = false;       // the one channel of `texture` is the opacity of `color`
     int16_t depth = 0;          // of the widget: inside a scene the larger ones are drawn first
 };
 struct DrawList {

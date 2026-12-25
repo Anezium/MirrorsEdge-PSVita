@@ -54,6 +54,16 @@ Pixels read(Object* object, TextureCacheSet& caches) {
     return out;
 }
 
+float linear(uint8_t texel);
+// Its one channel is the opacity of a plain colour.
+Pixels as_opacity(Pixels p) {
+    for (size_t i = 0; i + 3 < p.rgba.size(); i += 4) {
+        p.rgba[i + 3] = p.plain ? p.rgba[i] : uint8_t(linear(p.rgba[i]) * 255.f + .5f);
+        p.rgba[i] = p.rgba[i + 1] = p.rgba[i + 2] = 255;
+    }
+    return p;
+}
+
 // Every picture of the interface is sRGB: no package says otherwise, and that is what a Texture is by default.
 float linear(uint8_t texel) {
     static const auto table = [] {
@@ -192,7 +202,7 @@ bool write_ui_picture(const ui::DrawList& list, float fade, int width, int heigh
         if (given) texture = given;
         else if (q.texture && q.column < 0) {
             auto [it, fresh] = textures.try_emplace(q.texture);
-            if (fresh) it->second = read(q.texture, caches);
+            if (fresh) it->second = q.opacity ? as_opacity(read(q.texture, caches)) : read(q.texture, caches);
             texture = &it->second;
             if (texture->w < 0) return;
         }
@@ -296,7 +306,7 @@ bool write_ui_picture(const ui::DrawList& list, float fade, int width, int heigh
             if (gxm.veil()) veil();
             std::vector<Pixels> pictures;
             for (const auto& p : gxm.loaded()) {
-                pictures.push_back(p.slab >= 0 ? read(gxm, p) : Pixels{});
+                pictures.push_back(p.slab < 0 ? Pixels{} : p.opacity ? as_opacity(read(gxm, p)) : read(gxm, p));
                 std::fprintf(stderr, "picture\t%s\t%d\t%u\n", p.texture->path().c_str(), p.slab, p.source >= 0 ? gxm.pack()[size_t(p.source)].bytes : 0u);
             }
             static const Pixels white{1, 1, {255, 255, 255, 255}, false, false, {}};

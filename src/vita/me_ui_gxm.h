@@ -43,6 +43,7 @@ public:
         int source = -1;  // in the pack, -1: not there
         int slab = -1;
         uint32_t offset = 0;
+        bool opacity = false;  // its one channel is an opacity
 #ifdef __vita__
         SceGxmTexture gxm{};
 #endif
