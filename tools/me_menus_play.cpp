@@ -562,7 +562,8 @@ int main(int argc, char** argv) try {
                 const auto words = cut(step);
                 const std::string point = words.size() > 3 ? words[3] : "";
                 for (auto* op : w.linker().objects())
-                    if (op && op->cls && (names().str(op->cls->name) == words.at(1) || names().str(op->name) == words.at(1)) && op->path().find("Default__") == std::string::npos) {
+                    // only what stands in a level: the class has the same name, and comes first
+                    if (op && op->cls && (names().str(op->cls->name) == words.at(1) || names().str(op->name) == words.at(1)) && op->path().find(".TheWorld.") != std::string::npos) {
                         std::cout << "op\t" << op->path() << '\n';
                         if (words.size() >= 3) {  // the runner checks both against its table
                             const_cast<campaign::ChapterSpec*>(campaign::chapter_for_map("Edge_p"))->completion = {words[2], point};

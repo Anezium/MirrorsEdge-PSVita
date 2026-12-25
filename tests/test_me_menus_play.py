@@ -55,7 +55,7 @@ WALKS = {  # the place, a save, and what the player does: buttons and numbers of
                        "start 60 up 20 cross 60 cross 60 cross 60 150 cross 90 cross 60 60"),
     "whole path": ("whole", "SP01a:Before_Balance_Walk", "150 cross 90 cross 60 60 start 60 down 20 cross 60 circle 60 circle 60 "
                    "start 60 up 20 cross 60 cross 60 cross 60 150"),
-    "words of a load": ("title", "", "150 words:LoadingFaith01:edge_p words:LoadingFaith02:tt_edge_p words:Scene_01:edge_p words:LoadingSimple:TdMainMenu"),
+    "words of a load": ("title", "", "150 words:LoadingFaith01:edge_p words:LoadingFaith02:tt_edge_p words:scene_01:tutorial_p words:LoadingSimple:TdMainMenu"),
     "whole chapter": ("whole", "SP01a:Before_Balance_Walk", "150 cross 90 down 20 cross 60 right 30 cross 60 right 30 cross 60 60"),
     "film of the title": ("title", "", "150 2700 2700 60"),
     "film of the title skipped": ("title", "", "150 2700 60 start 60 start 90"),
@@ -245,7 +245,7 @@ class Menus(unittest.TestCase):
                 rows.append([])
             if row[0] == "row":
                 rows[-1].append((int(row[1]), int(row[2])))
-        self.assertEqual([name for name, _ in loads], ["LoadingFaith01", "LoadingFaith02", "Scene_01", "LoadingSimple"])
+        self.assertEqual([name for name, _ in loads], ["LoadingFaith01", "LoadingFaith02", "scene_01", "LoadingSimple"])
         for level in rows[:2]:  # one line of the title, and a hint of several lines that starts at 0.87 of the height
             self.assertGreaterEqual(len({y for y, _ in level}), 3)
         self.assertEqual(loads[2][1] % 2, 0)
