@@ -21,6 +21,7 @@
 
 namespace amr {
 bool loose_old = std::getenv("ME_LOOSE_NEW") == nullptr;
+bool loose_rays_slow = std::getenv("ME_LOOSE_RAYS_SLOW") != nullptr;
 
 namespace {
 // Read in the PC executable 58de3df2 unless marked. PhysX default: known from the documentation of the library.
@@ -31,6 +32,8 @@ constexpr float kFastestSpin = 7.f;        // PhysX default, measured
 constexpr float kSlowestBounce = 2.f;      // PhysX default
 constexpr float kWakeSeconds = .4f;        // PhysX default
 constexpr int kPasses = 8;
+constexpr float kAhead = 3.f * kSkin;      // how far past a corner a ray looks
+constexpr int kLooks = 15;                 // a quarter of a second: the level can have changed under a body that hardly moves
 constexpr float kPushApart = .2f;          // of what is too deep, in one step: fitted on the pile of the storm drain (ME_PILE_PC)
 
 Vec3 add(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
@@ -372,6 +375,7 @@ void MeRigidBodies::remove(const Object* actor) {
 
 void MeRigidBodies::remove(const ObjectSet& unloaded) {
     moved_.clear();
+    for (auto& [component, entry] : bodies_) entry.looks = 0, entry.walls.clear();
     const auto gone = [&](Object* component) {
         const auto it = bodies_.find(component);
         return it == bodies_.end() || unloaded.count(component) || unloaded.count(it->second.actor);
@@ -558,15 +562,54 @@ void MeRigidBodies::touch(Member& member) {
                 for (int k = along ? -1 : -2; k <= (along ? 1 : 2); ++k) arms.push_back(quat_rotate(body.rotation, add(edge, mul(axes[along], .5f * float(k)))));
             }
     }
-    const Vec3 from = mul(body.position, kUnits);
-    for (const auto& arm : arms) {
-        SweepHit hit{};
-        ++rays_;
-        if (!me_trace::body_ray(member.entry->actor, member.component, from, add(from, mul(arm, kUnits * (1.f + 3.f * kSkin / length(arm)))), hit, &member.filter)) continue;
-        if (dot(hit.normal, arm) > 0) hit.normal = mul(hit.normal, -1);
-        const bool hull = hit.source == CollisionSource::Convex || hit.source == CollisionSource::Box;
-        member.planes.push_back({mul(hit.location, 1.f / kUnits), hit.normal, &arm, hull ? kSkin : 0.f, hit.actor, hit.component});
+    // A ball and the two ends of a capsule look along the axes of the world.
+    const size_t corners = arms.size();
+    member.rounds.clear();
+    for (const auto& s : body.shapes)
+        for (int end = 0; s.radius > 0 && end < (dot(s.z, s.z) > 0 ? 2 : 1); ++end) {
+            const Vec3 middle = quat_rotate(body.rotation, add(s.center, mul(s.z, end ? 1.f : -1.f)));
+            for (const Vec3 way : {Vec3{0, 0, -1}, Vec3{0, 0, 1}, Vec3{1, 0, 0}, Vec3{-1, 0, 0}, Vec3{0, 1, 0}, Vec3{0, -1, 0}}) {
+                arms.push_back(add(middle, mul(way, s.radius)));
+                member.rounds.push_back({middle, s.radius});
+            }
+        }
+    auto& entry = *member.entry;
+    if (entry.looks > 0 && !loose_rays_slow) {
+        const Quat turned = quat_mul(body.rotation, inverse(entry.looked_turn));
+        const float way = length(sub(body.position, entry.looked_from)) + 2.f * length({turned.x, turned.y, turned.z}) * body.reach;
+        const auto close = [&](const Moved& m) {
+            const Vec3 d = sub(body.position, m.middle);
+            const float far = body.reach + kAhead;
+            return std::fabs(d.x) < m.half.x + far && std::fabs(d.y) < m.half.y + far && std::fabs(d.z) < m.half.z + far;
+        };
+        if (way > .5f * kAhead || std::any_of(moved_.begin(), moved_.end(), close)) entry.looks = 0;
     }
+    if (entry.looks <= 0 || loose_rays_slow) {
+        entry.looks = kLooks;
+        entry.looked_from = body.position;
+        entry.looked_turn = body.rotation;
+        entry.walls.clear();
+        const Vec3 from = mul(body.position, kUnits);
+        for (size_t i = 0; i < arms.size(); ++i) {
+            const Vec3 arm = arms[i];
+            SweepHit hit{};
+            const float far = length(arm);
+            if (!(far > 0)) continue;
+            ++rays_;
+            if (!me_trace::body_ray(entry.actor, member.component, from, add(from, mul(arm, kUnits * (1.f + kAhead / far))), hit, &member.filter)) continue;
+            if (dot(hit.normal, arm) > 0) hit.normal = mul(hit.normal, -1);
+            const bool hull = hit.source == CollisionSource::Convex || hit.source == CollisionSource::Box;
+            entry.walls.push_back({mul(hit.location, 1.f / kUnits), hit.normal, i, hull ? kSkin : 0.f, hit.actor, hit.component});
+        }
+    }
+    --entry.looks;
+    for (const auto& wall : entry.walls)
+        if (wall.arm >= corners) {  // a ball touches where the surface faces it
+            const auto& ball = member.rounds[wall.arm - corners];
+            arms[wall.arm] = sub(ball.center, mul(wall.normal, ball.radius));
+        }
+    for (const auto& wall : entry.walls)
+        if (!wall.actor || member.filter(wall.actor)) member.planes.push_back({wall.at, wall.normal, &arms[wall.arm], wall.skin, wall.actor, wall.component});
 }
 
 // The surfaces of the level that a body can meet in this step.
@@ -670,10 +713,12 @@ void MeRigidBodies::wake_by_movers(World& w) {
     const auto* prop = w.linker().find_class("Engine.KActor");
     while (auto* actor = prop ? w.next_actor_of_class(prop, &cursor) : nullptr)
         if (w.get_byte(actor, "Physics") == 10) sleepers.push_back({actor, nullptr, w.get_vec(actor, "Location")});
-    for (const auto& m : moved_) {
+    for (auto& m : moved_) {
         const auto shape = actor_shape(w, m.actor);
         if (!shape.valid() || !shape.component || !w.get_bool(shape.component, "BlockRigidBody")) continue;
         const Vec3 half = shape.half_extent;
+        m.middle = mul(shape.location, 1.f / kUnits);
+        m.half = mul(half, 1.f / kUnits);
         for (auto& s : sleepers) {
             constexpr float kFar = 500;  // no loose prop of the game reaches farther from its place
             const Vec3 d = sub(s.at, shape.location);

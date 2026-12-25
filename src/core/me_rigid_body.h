@@ -14,6 +14,8 @@ class World;
 // A/B control: a loose prop gets a body from a blow alone, a bounce is heard above 2 m/s. On until the bodies have been
 // measured on the console: ME_LOOSE_NEW, or loose_new.flag there, gives every loose prop its body.
 extern bool loose_old;
+// Tests and comparisons on the host: every step casts all its rays again.
+extern bool loose_rays_slow;
 
 // Actors that the physics library of the PC moves (PHYS_RigidBody), one body each: a thrown grenade, a dropped weapon,
 // a dead rat that a blast throws, a loose door that she barges.
@@ -119,6 +121,12 @@ private:
         bool listed = false;
         uint32_t stepped = 0;  // the tick that moved it last
         uint32_t number = 0;  // in the order in which they were made
+        // What the rays found, kept while no corner moved farther than they looked ahead.
+        struct Wall { Vec3 at{}, normal{}; size_t arm = 0; float skin = 0; Object *actor = nullptr, *component = nullptr; };
+        std::vector<Wall> walls;
+        Vec3 looked_from{};
+        Quat looked_turn{};
+        int looks = 0;  // how many more steps may use them
         // The speeds of the last two scenes, in world units, as the actor read them (0x00ea3980). A contact asks the older one.
         Vec3 last{}, before{};
     };
@@ -136,6 +144,8 @@ private:
         bool collides = false, struck = false;
         CollisionActorFilter filter;
         std::vector<Vec3> arms;
+        struct Round { Vec3 center{}; float radius = 0; };
+        std::vector<Round> rounds;  // the ball that an arm belongs to, for the arms after those of the boxes
         std::vector<Body::Plane> planes;
         std::vector<Touch> touches;
         Body::Work work;
@@ -171,6 +181,7 @@ private:
         Quat turn{};             // before the move
         Vec3 now{};              // read at the start of the step
         Quat back{};             // from the axes of now to those of before
+        Vec3 middle{}, half{};   // the box round it, in metres
     };
     std::vector<Moved> moved_;   // in this tick
     float tick_seconds_ = 0;
