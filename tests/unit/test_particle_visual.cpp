@@ -1,3 +1,4 @@
+#include "core/me_force_field.h"
 #include "core/particle_cylinder.h"
 #include "core/particle_visual.h"
 #include "vita/skin_workers.h"
@@ -820,8 +821,8 @@ TEST(particle_visual_a_fluid_moves_in_short_steps) {
         l.fluid = Fluid{{0,0,-25},.25f};
         l.modules.push_back(op(Kind::Velocity,vector(10,0,100)));
         VisualSimulator sim;
-        sim.apply({start(p)});
-        for (int i = 0; i < ticks; ++i) sim.apply({step(dt)});
+        sim.advance({start(p)});
+        for (int i = 0; i < ticks; ++i) sim.advance({step(dt)});
         const auto s = sample(sim);
         *relative = s.relative;
         return s.position;
@@ -840,4 +841,28 @@ TEST(particle_visual_a_fluid_moves_in_short_steps) {
     at = place_after(5,1/30.f,&relative);
     fluid_clock_off = fluid_move_off = false;
     CHECK_NEAR(at.z,100*5/30.,1e-3); CHECK_NEAR(relative,5/60.,1e-6);
+}
+
+// The strength is read in the program of the PC, no tape has a funnel. A field that is not meant for particles does nothing.
+TEST(particle_visual_a_funnel_pushes_what_a_fluid_moves) {
+    const auto speed_after = [](bool fluid, bool particles, float x) {
+        auto p = effect();
+        auto& l = p->slots[0].lods[0];
+        l.local = false;
+        if (fluid) l.fluid = Fluid{{0,0,0},0};
+        MeForceField f;
+        f.particles = particles;
+        f.cylinder.base = {x,0,-100}, f.cylinder.axis = {0,0,200};
+        f.cylinder.radius = f.cylinder.top_radius = 50, f.cylinder.lift = 6;
+        f.low = {x-50,-50,-100}, f.high = {x+50,50,100};
+        VisualSimulator sim;
+        sim.pushed_by({f});
+        sim.advance({start(p)});
+        for (int i = 0; i < 3; ++i) sim.advance({step(1/30.f)});
+        return sample(sim).velocity.z;
+    };
+    CHECK_NEAR(speed_after(true,true,40),2*6*50*.02,1e-3);  // two steps, the first tick only gives birth
+    CHECK_NEAR(speed_after(true,true,200),0,1e-6);
+    CHECK_NEAR(speed_after(true,false,40),0,1e-6);
+    CHECK_NEAR(speed_after(false,true,40),0,1e-6);
 }

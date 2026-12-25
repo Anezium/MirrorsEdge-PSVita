@@ -1257,6 +1257,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (auto* life = particle_world().particle_life()) {
                     life->take_visual_commands(effect_commands);
                     if (draw_effects) effects = &life->pictures();
+                    if (const auto& me = particle_world().vm().me_state; effects && me) effects->pushed_by(me->force_fields.active());
                 }
             render_owner.submit([effects, effects_at, &effect_commands, &effect_frame, cost, last_cost, device_frame, &render_owner, &renderer, &rs, &cast, &hud_stream, &menu_draw, &skin_us, &draw_us,
                                  &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,

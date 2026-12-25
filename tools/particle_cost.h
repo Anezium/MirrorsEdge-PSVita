@@ -14,6 +14,7 @@
 #include <sstream>
 #include <string>
 
+#include "core/me_world.h"
 #include "core/particle_life.h"
 #include "core/particle_look.h"
 #include "vita/me_sp01_vita.h"
@@ -62,6 +63,7 @@ public:
         view.far = 60000;
         view.seconds = game.story().scene.world.time();
         auto& sim = life->pictures();
+        if (const auto* me = game.story().scene.world.vm().me_state) sim.pushed_by(me->force_fields.active());
         if (const size_t n = size_t(frame)/150; n < shots_.size()) {
             const auto& s = shots_[n];
             const float a = std::sin(s.yaw), b = std::cos(s.yaw), c = std::sin(s.pitch), d = std::cos(s.pitch);

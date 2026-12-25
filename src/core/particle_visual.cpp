@@ -1,3 +1,4 @@
+#include "me_force_field.h"
 #include "particle_cylinder.h"
 #include "particle_kill_box.h"
 #include "particle_look.h"
@@ -735,7 +736,20 @@ bool updates(Kind kind) {
     }
 }
 
-void simulate(Component& c, Emitter& e, size_t births) {
+// PC 0x00e84a50 asks each field once for each particle and adds the pushes, 0x00e82e30 hands the sum to the fluid as an
+// acceleration in metres. A metre is 50 units.
+Vec3 push_at(const std::vector<MeForceField>& fields, Vec3 place, Vec3 speed) {
+    Vec3 sum{};
+    for (const auto& f : fields) {
+        if (place.x < f.low.x || place.y < f.low.y || place.z < f.low.z ||
+            place.x > f.high.x || place.y > f.high.y || place.z > f.high.z) continue;
+        Vec3 push;
+        if (f.push(place,speed,&push)) sum = add(sum,push);
+    }
+    return mul(sum,50);
+}
+
+void simulate(Component& c, Emitter& e, size_t births, const std::vector<MeForceField>& fields) {
     if (!e.level || !e.level->enabled || !spawnable(*e.level) || e.paused) return;
     if (e.trail) {
         update_blade_trail(e,c);
@@ -755,7 +769,8 @@ void simulate(Component& c, Emitter& e, size_t births) {
     // The fluid went through its step before the modules see the particles. A new one waits for the next step.
     const auto flow = [&](size_t i, float seconds) {
         Vec3 place = p.position.get(i), speed = p.velocity.get(i);
-        for (float left = seconds; left > 1e-6f; left -= .02f) fluid->move(place,speed,std::min(left,.02f));
+        for (float left = seconds; left > 1e-6f; left -= .02f)
+            fluid->move(place,speed,std::min(left,.02f),fields.empty() ? Vec3{} : push_at(fields,place,speed));
         p.position.set(i,place), p.velocity.set(i,speed);
     };
     for (size_t i = 0; fluid && i < old_count; ++i) flow(i,dt);
@@ -1092,6 +1107,7 @@ struct VisualSimulator::Impl {
     std::vector<uint32_t> returning;
     bool sighted = false;
     VisualView view;
+    std::vector<MeForceField> fields;
     std::vector<Candidate> candidates;
     std::vector<size_t> lanes[2];
     VisualStats counters;
@@ -1229,7 +1245,7 @@ struct VisualSimulator::Impl {
                 auto& job = work[i];
                 auto& c = *job.component;
                 for (size_t s = 0; s < c.emitters.size(); ++s)
-                    simulate(c,c.emitters[s],c.births[s]);
+                    simulate(c,c.emitters[s],c.births[s],fields);
                 c.pending = false;
             }
         };
@@ -1354,6 +1370,13 @@ void VisualSimulator::advance(const std::vector<VisualCommand>& commands, const 
 void VisualSimulator::look_from(const VisualView& view) {
     impl_->sighted = true;
     impl_->view = view;
+}
+
+void VisualSimulator::pushed_by(const std::vector<MeForceField>& fields) {
+    impl_->fields.clear();
+    if (fluid_push_off) return;
+    for (const auto& f : fields)
+        if (f.particles) impl_->fields.push_back(f);
 }
 
 VisualStats VisualSimulator::stats() const { return impl_->counters; }

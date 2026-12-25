@@ -4,6 +4,10 @@
 #include "particle_look.h"
 #include "particle_program.h"
 
+namespace amr {
+struct MeForceField;
+}
+
 namespace amr::particles {
 
 struct VisualPose {
@@ -122,6 +126,8 @@ public:
     // From now on only the effects that this view can hold are simulated. The others keep their clock, and go through
     // the life of a particle in a few large steps when they come into sight.
     void look_from(const VisualView& view);
+    // The force fields that are on. They push what a fluid moves, until the next call.
+    void pushed_by(const std::vector<MeForceField>& fields);
     // Batch material pointers live until the next advance.
     void build(const VisualView& view, VisualFrame& frame) const;
     VisualStats stats() const;

@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: proposed
 commits: []
-files: []
+files: [src/core/particle_program.h, src/core/particle_program.cpp, src/core/particle_life.cpp, src/core/particle_visual.cpp, src/vita/scene_app.cpp, src/vita/me_main.cpp, tools/particle_cost.h, tests/unit/test_particle_visual.cpp, tests/unit/test_particle_tape.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -30,13 +30,21 @@ The rule, fitted to tapes of the PC with PhysX off. They have 30 ticks a second.
     age += h / life
 
 ## Change
-None yet. Planned, each with its own switch: the step and the two accelerations with the damping, then the push of the funnels with
-`MeForceField::push` of me/force-fields, then the walls if a picture asks for them.
+`Lod::fluid` holds the pull and the damping of the `PhysXParticleSystem`. Three parts, each with a switch (`ME_FLUID_OFF="clock move
+push"` on the host, `no_fluid_clock.flag`, `no_fluid_move.flag`, `no_fluid_push.flag` on the console):
+- clock: the emitter gets the smaller of the tick and .02 s for all: its clock, births, age and modules. `fluid_steps`, 1, is the
+  number of such steps in a tick.
+- move: `Fluid::move`, before the modules see the particles. A new particle waits for the next step.
+- push: `VisualSimulator::pushed_by` takes the list of `MeForceFields`, `push_at` asks `MeForceField::push` for each particle in the
+  box of a field and multiplies the sum by 50.
+
+An effect that comes back into sight catches up in the same steps of .02 s. Levels of other games have no `fluid`.
 
 ## Why it is safe
-Nothing is changed yet. With each switch off the particles have to give the same bytes as before.
+RESULTS
 
 ## Proof
+`particle_tape_fluid_moves_as_on_the_pc` compares the last step of each particle on the tapes, with the values of the packages.
 MEASURED on the tapes. The age of every row is a whole number of steps of .02. The step of the place, compared with this rule:
 
 | Effect | Damping, sum of the accelerations | Rows | Median error | Largest |
@@ -52,10 +60,13 @@ errors are three to eighteen times as large. The two orders of push and damping 
 same fluid values but for `MaxMotionDistance`, so these are walls or that limit. Not looked at.
 
 ## Limits and reuse
-- How births, the clock of the emitter and the modules over life use the shorter step was not looked at. The module calls in the
-  tapes get .02 too.
+- The births use the short step too, so the number of particles alive stays the rate times the life. MEASURED: `VentHeliSmoke_01` has a
+  rate of 50 and gets one particle in each tick of 1/30 s.
+- None of the 759 PhysX levels of the packages has a module that changes the speed after the birth (READ), so what the PC does with
+  one is not known.
+- Particles do not meet walls or the floor. Debris falls through. The turning of a `MeshPhysX` piece by the fluid (`PhysXRotationMethod`,
+  `FluidRotationCoefficient`) is not done either.
 - `ESM_SPH`: particles push each other. The first effect of the table uses it, with few particles, and nothing of it shows. A dense
   cloud was not measured.
 - No tape has a funnel. The strength of its push is read, not measured.
 - At 60 ticks a second the PC moves the same smoke 1.67 times as fast as at 30.
-- The three programs that made the numbers: fl.py, fl5.py and pxs.py in the work folder of the lane. They become a test with the change.

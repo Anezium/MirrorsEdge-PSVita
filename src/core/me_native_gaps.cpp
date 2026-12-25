@@ -28,8 +28,8 @@ constexpr Gap kTicks[] = {
     {"DecalManager", "TickSpecial", 0x00FC3940, "the lifetime of decals"},
     {"PortalTeleporter", "TickSpecial", 0x00F9A9D0, "sight through the portal"},
     {"RB_Thruster", "Tick", 0x00EA0DF0, "the thrust on a rigid body"},
-    {"RB_RadialForceActor", "TickSpecial", 0x00EA7360, "the force on cloth, on a dead figure and on particles"},
-    {"RB_CylindricalForceActor", "TickSpecial", 0x00EA8250, "the force on cloth, on a dead figure and on particles"},
+    {"RB_RadialForceActor", "TickSpecial", 0x00EA7360, "the force on cloth and on a dead figure"},
+    {"RB_CylindricalForceActor", "TickSpecial", 0x00EA8250, "the force on cloth and on a dead figure"},
 };
 constexpr Gap kMoves[] = {
     {"Vehicle", "moveToward", 0x01025A40, "the steering of a vehicle"},

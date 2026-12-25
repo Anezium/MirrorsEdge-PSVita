@@ -372,7 +372,7 @@ bool fluid_without(const char* part) {
 }
 }  // namespace
 int fluid_steps = 1;
-bool fluid_clock_off = fluid_without("clock"), fluid_move_off = fluid_without("move");
+bool fluid_clock_off = fluid_without("clock"), fluid_move_off = fluid_without("move"), fluid_push_off = fluid_without("push");
 }  // namespace particles
 
 ParticleLife::ParticleLife(World& world, Vm& vm, ParticleLifeConfig config)
