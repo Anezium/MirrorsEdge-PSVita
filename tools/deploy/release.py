@@ -24,7 +24,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from gates import commit as commit_gate, needs as needs_gate, plan  # noqa: E402
+from gates import commit as commit_gate, lineage, needs as needs_gate, plan  # noqa: E402
 
 RECEIPT, MANIFEST = "build.receipt", "build.manifest"
 FLIGHT_PACK = "sp01b/levels.vlp"
@@ -164,10 +164,12 @@ def check_level_pack(config, files, receipt):
     print("ok  Flight level pack matches staged scenes", flush=True)
 
 
-def refuse_outside(config, src, work):
-    """Before the build: the recipe is the one of the commit, and it reads no path that nobody declared."""
+def refuse_early(config, game, commit, src, work):
+    """Before the build: the recipe is the one of the commit and reads no path that nobody declared, no work of the card
+    is left behind, and the program reads the switches."""
     verdict = commit_gate.Verdict()
     commit_gate.check_recipe(config, src, work, verdict)
+    verdict.merge(lineage.check(config, game, Path(config["repo"]).expanduser(), commit, src))
     if verdict.reds:
         raise Refused("; ".join(f"{code} {item}: {detail}" for code, items in verdict.reds.items()
                                 for item, detail in items.items()))
@@ -189,7 +191,7 @@ def release(config, commit):
     env = dict(os.environ, SRC=str(src), WORK=str(work), OUT=str(out), COMMIT=full,
                REPO=str(Path(config["repo"]).expanduser()), RECIPE=str(src / "tools/deploy/recipes"),
                **{e["name"]: e["path"] for e in config.get("external", [])}, **config.get("env", {}))
-    refuse_outside(config, src, work)
+    refuse_early(config, game, full, src, work)
     plan.write(work / "expected.tsv", plan.make(src, game), full)
     receipt = dict(version=2, commit=full, steps=[], tools={}, cook_key="", gates=[])
     # A build system keeps an output that is newer than its sources, even one copied from another
@@ -244,11 +246,13 @@ def release(config, commit):
         verdict.merge(needs_gate.from_config(config, game, src, full))
     elif game.get("needs"):
         verdict.red("needs-absent", "config", "the configuration names no table of needs")
+    verdict.merge(lineage.check(config, game, Path(config["repo"]).expanduser(), full, src, files))
     verdict.show(lambda line: print(line, flush=True), limit=20)
     red += [f"{code}: {len(items)}" for code, items in sorted(verdict.reds.items())]
     if red:
         raise Refused("; ".join(red))
     receipt["grey"] = {code: sorted(items) for code, items in verdict.greys.items()}
+    receipt["switches"] = sorted(lineage.read_switches(src)[0])
     if verdict.accepted:
         receipt["accepted_by_name"] = verdict.accepted
     if digests(out) != files:

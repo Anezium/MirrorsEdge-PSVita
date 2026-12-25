@@ -512,6 +512,7 @@ def install(console, config, override=""):
     console.put(RECEIPT, json.dumps(receipt).encode())
     print(f"installed {receipt['id']}, {len(todo) + len(changed)} files sent and read back"
           + (f", was {old['id']}" if old else ""))
+    write_card(console, config, receipt)
 
 
 def read_back(console, out, files, config, inventory):
@@ -533,6 +534,13 @@ def read_back(console, out, files, config, inventory):
     print(f"{len(names) + len(inventory)} files read back, {total / 1e6:.0f} MB, all equal")
 
 
+def write_card(console, config, receipt):
+    """The card file of the configuration: the next package may not lack what this release holds (gates/lineage.py)."""
+    if config.get("card") and not (isinstance(console, Drive) and not console.letter):  # a folder is a rehearsal
+        text = json.dumps(dict(commit=receipt.get("commit", ""), receipt=receipt["id"], installed=time.strftime("%Y-%m-%d %H:%M")))
+        Path(config["card"]).expanduser().write_text(text + "\n", encoding="utf-8")
+
+
 def adopt(console, config):
     out, files, text, receipt, _ = load(config)
     check_zones(stale_zone_files(console, set(shipped(files, config))))
@@ -544,6 +552,7 @@ def adopt(console, config):
     console.delete(RECEIPT)
     console.put(MANIFEST, text.encode())
     console.put(RECEIPT, json.dumps(receipt).encode())
+    write_card(console, config, receipt)
     print("the console holds", receipt["id"])
 
 
@@ -576,6 +585,8 @@ def at_wsl(config, folder):
     folder = folder.rstrip("/\\")
     config["work"], config["out"] = folder + config["work"], folder + config["out"]
     config["cook"]["tools"] = [folder + p for p in config["cook"]["tools"]]
+    if drive := re.match(r"/mnt/([a-z])/", config.get("card", "")):
+        config["card"] = drive[1] + ":/" + config["card"][7:]
     config["files_at"], config["linux"] = folder + "/", ["wsl.exe", "-d", distro[1], "--exec"]
 
 
