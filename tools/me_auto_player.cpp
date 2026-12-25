@@ -288,7 +288,8 @@ static void trace_voices(World& w, int frame, int& count) {
 // ME_ROUTE_TICKS=1 writes one row per tick beside the table. The names shared
 // with the PC recorder let tools/pc_oracle/diff.py compare the two.
 class RouteTicks {
-    std::unique_ptr<FILE,decltype(&std::fclose)> out{nullptr,std::fclose}, cameras{nullptr,std::fclose};
+    std::unique_ptr<FILE,decltype(&std::fclose)> out{nullptr,std::fclose}, cameras{nullptr,std::fclose}, movers{nullptr,std::fclose};
+    std::map<const void*,Vec3> places;
 public:
     explicit RouteTicks(const std::string& table) {
         if (!std::getenv("ME_ROUTE_TICKS")) return;
@@ -296,6 +297,7 @@ public:
         if (cameras) std::fputs("# zone\tcamera\tx\ty\tz\tyaw\tpitch\tfov\texposure\tgamma\n",cameras.get());
         out.reset(std::fopen((table+".ticks.csv").c_str(),"w"));
         if (!out) throw std::runtime_error("cannot open tick trace");
+        if (std::getenv("ME_ROUTE_MOVERS")) movers.reset(std::fopen((table+".movers.tsv").c_str(),"w"));
         std::fputs("label,tick,frame,zone,loc_x,loc_y,loc_z,vel_x,vel_y,vel_z,acc_x,acc_y,acc_z,rot_yaw,input_forward,input_strafe,view_pitch,view_yaw,physics,"
                    "move_state,lx,ly,rx,ry,buttons,fov,default_fov\n",out.get());
     }
@@ -307,6 +309,21 @@ public:
         const bool live = pawn && w.is_live(pawn);
         const auto p = live ? w.get_vec(pawn,"Location") : Vec3{}, v = live ? w.get_vec(pawn,"Velocity") : Vec3{},
                    a = live ? w.get_vec(pawn,"Acceleration") : Vec3{};
+        // ME_ROUTE_MOVERS=1: the movers that changed place in this tick, up to 60 m from her.
+        if (const auto* cls = movers ? w.linker().find_class("Engine.InterpActor") : nullptr) {
+            size_t cursor = 0;
+            while (auto* m = w.next_actor_of_class(cls,&cursor)) {
+                if (!w.is_live(m)) continue;
+                const auto q = w.get_vec(m,"Location");
+                auto [it,fresh] = places.emplace(m,q);
+                const Vec3 last = it->second;
+                it->second = q;
+                if (fresh || (last.x == q.x && last.y == q.y && last.z == q.z)) continue;
+                const float dx = q.x-p.x, dy = q.y-p.y, dz = q.z-p.z;
+                if (dx*dx+dy*dy+dz*dz < 6000.f*6000.f)
+                    std::fprintf(movers.get(),"%d\t%s\t%.1f\t%.1f\t%.1f\n",frame,m->path().c_str(),double(q.x),double(q.y),double(q.z));
+            }
+        }
         auto* input = w.get_object(pc,"PlayerInput");
         const auto view = w.get_rot(pc,"Rotation");
         PlayerCameraPOV pov;

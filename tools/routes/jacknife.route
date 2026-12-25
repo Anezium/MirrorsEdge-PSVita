@@ -9,7 +9,7 @@ climb -20655 -28866 214 45 4
 wait 1.2
 edge -20672.6 -29010 214 10 8
 wait 1.4
-face -20800 -30000 2
+face -20800 -30000 4
 wait 0.3
 ahead jump 0.6
 go - 60 -20616 -30000 214 3
@@ -46,7 +46,9 @@ climb -11312 -40293 -1718 140 5
 run -11312 -40585 -1925 38 3
 run -11312 -41155 -1925 53 5
 climb -11312 -41400 -1775 60 4
-run -11312 -43110 -1925 77 10
+slide -11312 -42000 -1955 120 4
+slide -11312 -42700 -1955 120 4
+run -11312 -43110 -1925 100 4
 climb -11312 -43508 -1718 110 5
 run -11312 -43920 -1918 85 5
 run -10994 -44790 -1913 89 6
@@ -110,16 +112,12 @@ run 3650 -36498 175 80 4
 run 2735 -36400 182 38 6
 jump 1970 -36304 -330 192 5
 # The girder starts when she lands. The gunner of the helicopter sees it until it falls.
-run 1600 -36304 -330 48 4
-ride 300 10 9
-# Between two struts, on the side that will face the lower floor.
-# Always from the same side, so that she stands at the same place.
-run 1560 -36303 -330 30 3
-wait 1
-run 1480 -36303 -330 14 2
-ride 0 40 4
-run 1122 -36469 -1660 230 1.4
-jump 480 -37260 -2531 332 3
+ride 0 1900 3
+wait 0.6
+run 1234 -36330 -2330 40 3
+run 1075 -36640 -2321 40 2
+jump 560 -37260 -2531 300 3
+slide 1060 -37360 -2531 380 2
 # Crouch before the ground: she rolls.
 slide 1060 -37360 -2531 380 2
 event ground 4
@@ -431,8 +429,8 @@ face 2100 -15000 3
 climb 2100 -15060 -4510 97 4
 event hang 3
 wait 0.7
-face 2500 -15150 3
-climb 2300 -15260 -4218 60 6
+face 2300 -15330 3
+climb 2300 -15290 -4218 60 6
 run 2430 -15440 -4218 30 4
 wait 0.4
 face 2430 -15000 3
@@ -474,10 +472,10 @@ jump 3300 -8210 -7225 50 4
 run 3380 -8100 -7225 40 5
 run 3410 -7600 -7225 40 6
 run 3385 -7440 -7225 30 6
-jump 3225 -7020 -7150 50 4
+climb 3225 -7020 -7150 60 5
 event hang 3
 wait 0.5
-climb 3110 -6930 -7225 60 6
+climb 3160 -6940 -7225 45 6
 wait 0.4
 run 3095 -6985 -7225 25 4
 wait 0.4
@@ -491,6 +489,7 @@ ascend -5630 12
 wait 0.4
 face 3416 -7600 3
 jump 3416 -7560 -5640 60 4
+run 3416 -7679 -5603 40 4
 check Exit_checkpoint1 3
 run 3445 -7900 -5609 60 5
 run 3430 -7985 -5609 30 5
@@ -566,7 +565,7 @@ jump 1560 -6620 -3212 70 4
 run 1720 -6900 -3212 50 6
 run 1990 -7400 -3212 40 8
 run 2040 -7520 -3212 30 8
-wait 20.9
+wait 12.4
 run 2130 -7650 -3212 30 4
 jump 2640 -7980 -3600 330 4
 event ground 3
@@ -592,7 +591,7 @@ run 4640 -5270 -350 70 8
 climb 4100 -5240 -100 90 7
 run 3560 -5300 -100 60 4
 run 3400 -5228 -100 60 4
-run 3205 -5133 -100 25 4
+run 3160 -5113 -100 25 4
 jump 2600 -4830 -350 180 4
 run 2650 -4300 -350 90 6
 run 2300 -4180 -350 25 5
@@ -623,6 +622,8 @@ wait 5
 check Sluice_Out_RoofUp 90
 # The door opens when the roof has arrived. That takes 10 s when the levels come in slices.
 wait 12
+# A restart puts her outside the door of the lift, which stays closed.
+near 1010 -3500 4252 130 1
 run 1085 -3480 4252 30 5
 run 1085 -3240 4252 40 90
 run 1040 -2935 4252 30 6
@@ -666,7 +667,8 @@ wait .4
 face 3560 12340 2
 climb 3560 12340 3450 45 6
 wait .3
-climb 3750 12400 3560 60 6
+climb 3750 12400 3560 100 6
+wait .3
 run 3900 12600 3560 60 6
 jump 4050 13000 3480 120 6
 run 4200 13200 3480 60 6
@@ -678,7 +680,8 @@ run 8010 13200 2830 50 6
 jump 8780 13200 2710 150 6
 run 8900 13180 2710 50 6
 jump 9350 13130 2720 80 6
-climb 9620 13080 2970 60 6
+climb 9780 13050 2970 90 6
+wait .3
 run 9700 12500 2960 60 6
 climb 9700 12100 3110 90 6
 run 9760 11500 3110 80 6
@@ -693,6 +696,9 @@ run 9050 8300 3060 45 6
 run 8840 8325 3060 30 6
 run 8785 8215 3060 28 6
 run 8780 7980 3060 30 6
+run 8780 7980 3060 15 4
+wait .4
+face 8780 7700 2
 climb 8780 7770 3250 60 6
 run 9750 7580 3230 80 6
 run 9990 7190 3230 50 6
