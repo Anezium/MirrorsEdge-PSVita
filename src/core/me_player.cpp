@@ -1,4 +1,5 @@
 // GOG 41238 player natives. The reflected host layouts are not the PC offsets.
+#include "field_row.h"
 #include "me_world.h"
 #include "me_ai.h"
 #include "me_cover.h"
@@ -2024,30 +2025,85 @@ void me_settle_look(World& w, Object* hud) {
 #endif
 }
 
-void me_tick_flare(World& w, Object* flare, Object* camera) {
+namespace {
+// The place of the view target. The fields of the structs are found once for each class of camera.
+bool view_place(World& w, Object* camera, Vec3* place) {
+    static FieldRows<1> rows{{{{"ViewTarget", PropKind::Struct}}}};
+    static const Property* known = nullptr;
+    static uint64_t generation = 0;
+    static int32_t offset = -1;
     PlayerCameraPOV view;
-    if (!read_view_target(camera, &view)) return;
+    if (const auto* at = rows.of(w, camera, world_ticks_slow)) {
+        if (known != at->prop || generation != class_generation()) {
+            const auto* pov = apt::find_property(prop_struct_type(at->prop), "POV");
+            const auto* type = pov ? prop_struct_type(pov) : nullptr;
+            const auto *location = apt::find_property(type, "Location"), *rotation = apt::find_property(type, "Rotation");
+            known = at->prop;
+            generation = class_generation();
+            offset = location && rotation && location->size() == int(sizeof(Vec3)) && rotation->size() == int(sizeof(Rot3)) &&
+                     apt::find_property(type, "FOV") ? pov->offset + location->offset : -1;
+        }
+        if (offset >= 0) {
+            std::memcpy(place, camera->props + at->offset + offset, sizeof *place);
+#if ME_HOST_CHECKS
+            static const bool check = std::getenv("ME_CHECK_FIELD_ROWS") != nullptr;
+            if (check && (!read_view_target(camera, &view) || std::memcmp(place, &view.location, sizeof *place)))
+                throw std::logic_error("another place of the view target");
+#endif
+            return true;
+        }
+    }
+    if (!read_view_target(camera, &view)) return false;
+    *place = view.location;
+    return true;
+}
+}  // namespace
+
+void me_tick_flare(World& w, Object* flare, Object* camera) {
+    Vec3 view;
+    if (!view_place(w, camera, &view)) return;
+    enum { Rotation, Location, Light, Cone, MaxScale, FlareScale, Component };
+    static FieldRows<7> rows{{{{"Rotation", PropKind::Struct}, {"Location", PropKind::Struct}, {"Light", PropKind::Object},
+        {"Cone", PropKind::Float}, {"MaxScale", PropKind::Float}, {"FlareScale", PropKind::Float},
+        {"ParticleSystemComponent", PropKind::Object}}}};
+    static FieldRows<1> light_rows{{{{"Location", PropKind::Struct}}}};
+    static FieldRows<1> component_rows{{{{"Scale", PropKind::Float}}}};
+    const auto* at_flare = rows.of(w, flare, world_ticks_slow);
     const auto minus = [](Vec3 a, Vec3 b) { return Vec3{a.x - b.x, a.y - b.y, a.z - b.z}; };
-    const auto rotation = w.get_rot(flare, "Rotation");
+    const auto rotation = at_flare ? at_flare[Rotation].read<Rot3>(flare) : w.get_rot(flare, "Rotation");
     float d[3];
     rot_to_vector(rotation.pitch, rotation.yaw, d);
-    const Vec3 at = w.get_vec(flare, "Location"), eye = me_safe_normal_zyx(minus(view.location, at));
+    const Vec3 at = at_flare ? at_flare[Location].read<Vec3>(flare) : w.get_vec(flare, "Location");
+    const Vec3 eye = me_safe_normal_zyx(minus(view, at));
     float facing = (d[1]*eye.y + d[2]*eye.z) + d[0]*eye.x;
     if (!(facing >= 0.f)) facing = 0.f;
-    if (auto* light = w.get_object(flare, "Light")) {
+    if (auto* light = at_flare ? at_flare[Light].link(flare) : w.get_object(flare, "Light")) {
         // The light thrown back by the flare, as by a mirror that faces its way.
-        const Vec3 to = me_safe_normal_zyx(minus(w.get_vec(light, "Location"), at));
+        const auto* at_light = light_rows.of(w, light, world_ticks_slow);
+        const Vec3 to = me_safe_normal_zyx(minus(at_light ? at_light->read<Vec3>(light) : w.get_vec(light, "Location"), at));
         const Vec3 back = me_safe_normal_zyx({(d[0] - to.x) + d[0], (d[1] - to.y) + d[1], (d[2] - to.z) + d[2]});
         facing = (back.z*eye.z + back.y*eye.y) + back.x*eye.x;
         if (!(facing >= 0.f)) facing = 0.f;
     }
-    const int cone = int(w.get_float(flare, "Cone"));
+    const int cone = int(at_flare ? at_flare[Cone].number(flare) : w.get_float(flare, "Cone"));
     double power = 1, base = facing;
     for (unsigned n = unsigned(std::abs(cone)); n; base *= base) {
         if (n & 1) power *= base;
         n >>= 1;
     }
-    const float scale = float(cone < 0 ? 1 / power : power), size = w.get_float(flare, "MaxScale") * scale;
+    const float scale = float(cone < 0 ? 1 / power : power);
+    if (at_flare) {
+        const float size = at_flare[MaxScale].number(flare) * scale;
+        at_flare[FlareScale].set(w, flare, scale);
+        auto* component = at_flare[Component].link(flare);
+        if (const auto* held = component_rows.of(w, component, world_ticks_slow)) {
+            if (held->number(component) != size) held->set(w, component, size);
+        } else if (component && w.get_float(component, "Scale") != size) {
+            w.set_float(component, "Scale", size);
+        }
+        return;
+    }
+    const float size = w.get_float(flare, "MaxScale") * scale;
     w.set_float(flare, "FlareScale", scale);
     auto* component = w.get_object(flare, "ParticleSystemComponent");
     if (component && w.get_float(component, "Scale") != size) w.set_float(component, "Scale", size);

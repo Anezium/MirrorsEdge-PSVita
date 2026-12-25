@@ -32,6 +32,7 @@
 #include "core/card_writer.h"
 #include "core/config.h"
 #include "core/exit_step.h"
+#include "core/field_row.h"
 #include "core/me_hud.h"
 #include "core/me_post.h"
 #include "core/me_runtime.h"
@@ -1243,6 +1244,8 @@ int main() {
         std::fprintf(file, "ME look_ahead_slow=%d\n", amr::look_ahead_slow);
         amr::particle_scan_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/particle_scan_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME particle_scan_slow=%d\n", amr::particle_scan_slow);
+        amr::world_ticks_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/world_ticks_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME world_ticks_slow=%d\n", amr::world_ticks_slow);
         experiments.fall_frame = sceIoGetstat(AMR_VITA_DATA_ROOT "/fall_frame.flag", &mode_stat) == 0;
         amr::me_fall_step = experiments.fall_frame ? 0.f : 1.f / 60;
         experiments.edge_evade = sceIoGetstat(AMR_VITA_DATA_ROOT "/edge_evade.flag", &mode_stat) == 0;
