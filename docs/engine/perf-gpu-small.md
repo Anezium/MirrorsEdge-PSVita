@@ -3,7 +3,7 @@ title: Four small savings of the GPU with the same picture
 kind: perf
 scope: engine
 status: proposed
-commits: []
+commits: [e2a3bf4a]
 files: [src/vita/gpu_small.h, src/vita/render.cpp, src/vita/render.h, src/vita/render_light.cpp, src/vita/me_hud_gxm.cpp, src/vita/me_ui_gxm.cpp, src/vita/me_main.cpp, tests/unit/test_me_transfer.cpp]
 games: [Mirror's Edge]
 ---
