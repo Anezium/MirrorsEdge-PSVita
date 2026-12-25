@@ -18,7 +18,8 @@ The body of [the grenade](rule-grenade-and-dropped-weapon-body.md) knew two clas
 ## Change
 1. **Who has a body.** Any actor with physics 10 that is not a pawn, made when something first asks: `WakeRigidBody` (so also `bWakeOnLevelStart`),
    `AddImpulse`, `AddRadialImpulse`, `FireImpulse`, `SetRBLinearVelocity`, `SetRBAngularVelocity`. A new body sleeps when its actor has no speed (0x00bd9c20).
-   A prop that hangs on an `RB_ConstraintActor` gets none, because joints are not simulated and it would fall.
+   A prop that hangs on an `RB_ConstraintActor`, or on any class made from it such as `RB_BSJointActor`, gets none. Joints are not simulated, so it
+   would wake and fall. It stays as the level placed it.
 2. **What it costs.** The scene walks the list of the bodies that are awake. A body leaves the list when it rests, and an actor that leaves
    physics 10 or the world loses its body.
 3. **A push and a change of speed.** `AddRadialImpulse` without `bVelChange` is divided by the mass (mode 1 of the library), with it is not (mode 2).
@@ -82,6 +83,8 @@ the merge lane without this change does.
 ## Limits and reuse
 - A body meets the level alone: no other body, no pawn. The PC has no push by a pawn either.
 - `RB_RadialForceActor` and `RB_CylindricalForceActor` do nothing.
+- One prop hangs on a joint in all 641 packages: the crane hook `KActor` 3761 of `Cranes_Plaza_Spt`, chapter 3, on one `RB_BSJointActor`
+  (COMPUTED from the packages). It has `bWakeOnLevelStart`, so the PC wakes it with the level. Here it keeps still until the joint (0x00dc3ac0) exists.
 - The material of a contact is that of the component or of its mesh. Of the two sounds of a prop the first plays first, then they take turns.
 - The rat is one stiff box, as in the sheet of the grenade.
 - The mesh of a factory costs no memory in chapters 1 and 2: the rat was already in the cook of both. The third rat, made in `Subway_MoPu_Spt` of
