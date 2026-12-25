@@ -43,6 +43,7 @@
 #include "core/world.h"
 #include "me_ad_material.h"
 #include "me_beam_material.h"
+#include "me_waves_material.h"
 #include "me_decal_cook.h"
 #include "me_diffuse_material.h"
 #include "me_material_states.h"
@@ -790,6 +791,26 @@ struct Cook {
         return true;
     }
 
+    // Two sliding copies of one picture, multiplied. The numbers go behind the name of the material.
+    bool lower_waves(const MaterialInfo& info, const graph::Program& p, vita::SceneMaterial& mat, std::string& rule) {
+        const auto m = waves::match(p);
+        if (!m) return false;
+        const auto load = [&](Object* tex) { return source(tex, max_diffuse); };
+        auto out = graph::bake(m->picture, load, max_diffuse, nullptr, 0, 0);
+        graph::Vec factor = graph::scalar(1);
+        for (int k = 0; k < 3; ++k) factor[k] = out.peak[k];
+        if (out.valid) out = graph::bake(m->picture, load, max_diffuse, nullptr, 0, 0, factor);
+        if (!out.valid || out.image.mips.empty()) return false;
+        mat.flags = vita::SceneMaterial::kBaseTint;
+        for (int k = 0; k < 3; ++k) mat.loi_color[k] = m->light[k] * factor[k] * factor[k];  // the picture counts twice
+        mat.texture_index = store(out.image, "Graph-" + sha256_hex(texture_digest(out.image)) + ".vtex", info, false);
+        baked_uv.emplace(int(scene.materials.size()), out.uv);
+        mat.name = waves::name(mat.name, m->sheet);
+        rule += " sliding-waves";
+        ++added_light;
+        return true;
+    }
+
     // Any other additive surface that does not depend on the eye: its light is an image.
     bool lower_added(const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh,
                      unsigned first, unsigned count, vita::SceneMaterial& mat, std::string& rule) {
@@ -950,7 +971,8 @@ struct Cook {
                 auto [known, unseen] = beams.try_emplace(obj);
                 if (unseen) known->second = beam::match(p);
                 compiled = known->second ? lower_beam(*known->second,info,p,mesh,first,count,mat,rule)
-                                         : lower_added(info,p,mesh,first,count,mat,rule);
+                         : lower_waves(info,p,mat,rule) ||
+                                           lower_added(info,p,mesh,first,count,mat,rule);
             } else if (!special && info.blend != MaterialBlend::Modulate) {
                 const auto live = settable->find(obj);
                 graph::Settings pictures;

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "core/me_beam.h"
+#include "core/me_waves.h"
 #include "core/mesh.h"
 #include "core/texture.h"
 #include "vita/beam_sides.h"
@@ -245,9 +246,19 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             const auto& chain = texture(m.texture_index);
             const float u0 = uv(w, 0), v0 = uv(w, 1);
             const float du[2] = {uv(near_[0], 0) - u0, uv(near_[1], 0) - u0}, dv[2] = {uv(near_[0], 1) - v0, uv(near_[1], 1) - v0};
-            chain.sample(u0, v0, du, dv, base);
-            std::copy_n(base, 3, encoded);
-            if (chain.srgb) for (int k = 0; k < 3; ++k) base[k] = decode_srgb(base[k]);
+            if (const auto sheet = m.has_added_light() ? me::waves::read(m.name) : std::nullopt) {
+                for (const auto& side : {sheet->first, sheet->second}) {
+                    const auto now = me::waves::placed(side, view.seconds);
+                    const float su[2] = {du[0] * now[0], du[1] * now[0]}, sv[2] = {dv[0] * now[1], dv[1] * now[1]};
+                    float one[4];
+                    chain.sample(u0 * now[0] + now[2], v0 * now[1] + now[3], su, sv, one);
+                    for (int k = 0; k < 3; ++k) base[k] *= chain.srgb ? decode_srgb(one[k]) : one[k];
+                }
+            } else {
+                chain.sample(u0, v0, du, dv, base);
+                std::copy_n(base, 3, encoded);
+                if (chain.srgb) for (int k = 0; k < 3; ++k) base[k] = decode_srgb(base[k]);
+            }
         }
         if ((m.flags & kMaterialMasked) && base[3] < .5f) return false;
         if (m.flags & kMaterialVertexLight) {

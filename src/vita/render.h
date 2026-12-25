@@ -812,13 +812,13 @@ private:
     } me_ui_;
     // Additive light, added to the decoded frame: beams (core/me_beam.h) and baked surfaces.
     struct LightShaders {
-        enum Constant { kMatrix, kCamera, kLight, kFade, kScroll, kGain, kConstants };
+        enum Constant { kMatrix, kCamera, kLight, kFade, kScroll, kGain, kFirst, kSecond, kConstants };
         Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;
         SceGxmFragmentProgram* fs = nullptr;
         const SceGxmProgramParameter* in[2][kConstants]{};  // vertex program, pixel program: null where it has no use for one
         unsigned sampler = 0;
-    } added_[3];  // cone; shaft or card; baked, after the vertex program of textured draws
+    } added_[4];  // cone; shaft or card; baked, then sliding waves, after the vertex program of textured draws
     bool create_light_shaders(LogFn log);
     void draw_loi_glow(const NpcMesh& mesh, float amount, const float* wvp);
     bool bind_added_light(const SceneMaterial& material, int slot, const float* wvp, const float* delta,
