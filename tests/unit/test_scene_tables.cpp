@@ -5,6 +5,7 @@
 #include "vita/me_scene_material.h"
 #include "vita/scene_batch.h"
 #include "vita/scene_materials.h"
+#include "vita/scene_order.h"
 #include "../../tools/packed_image.h"
 #include "../../tools/scene_chunk_cook.h"
 #include "test.h"
@@ -14,6 +15,7 @@
 #include <filesystem>
 #include <map>
 #include <numeric>
+#include <random>
 #include <set>
 #include <tuple>
 
@@ -441,5 +443,83 @@ TEST(scene_tables_of_the_flight_levels_show_what_the_zones_show) {
     }
     std::printf("    %zu pairs of images compared\n", known.size());
     display.clear([] {});
+}
+
+bool same_order(const SceneOrder& a, const SceneOrder& b) {
+    const auto entry = [](const SceneOrder::Entry& x, const SceneOrder::Entry& y) { return x.key == y.key && x.index == y.index; };
+    return std::ranges::equal(a.opaque, b.opaque, entry) && std::ranges::equal(a.masked, b.masked, entry) && a.blended == b.blended;
+}
+
+// keep_order.flag: 4,000 frames in which the game changes what a draw shows, against the order made from nothing.
+TEST(scene_order_kept_is_the_order_made_again) {
+    std::mt19937 rng(7);
+    const auto below = [&](unsigned n) { return int(rng() % n); };
+    SceneData scene;
+    std::vector<std::string> names;
+    std::vector<int> slots;
+    for (int i = 0; i < 12; ++i) {
+        scene.textures.push_back("image " + std::to_string(i));
+        names.push_back(scene.textures.back());
+        slots.push_back(i == 11 ? -1 : i);
+    }
+    const uint32_t kinds[] = {0, 0, kMaterialMasked, kMaterialTwoSided, kMaterialVertexLight, kMaterialRunnerVision | (30u << 24),
+                              kMaterialTranslucent, kMaterialAdditive, kMaterialModulate, kMaterialTranslucent | kMaterialConstantOpacity};
+    for (int i = 0; i < 40; ++i) add(scene, "m", below(13) - 1, kinds[i % 10] | (uint32_t(below(3)) << 16));
+    for (int i = 0; i < 6; ++i) scene.lightmaps.emplace_back().texture_index = below(12);
+    scene.bindings.resize(8);
+    SceneTables tables;
+    tables.publish(scene, names, slots);
+    std::vector<SceneDraw> draws(300);
+    std::vector<float> centers(900);
+    for (auto& d : draws) {
+        d.material_index = below(42) - 1;  // one is missing at each end
+        d.lightmap_index = below(8) - 1;
+        d.binding_index = below(3) ? -1 : below(8);
+        d.flags = below(6) ? 0 : below(2) ? kSceneDecal : kSceneDecal | kSceneDecalOnGlass;
+    }
+    for (auto& c : centers) c = float(below(50));  // equal distances happen
+    SceneOrder order;
+    SceneMaterialAudit audit, whole_audit;
+    SceneOrder::Look look{.masked_apart = true, .decals = true};
+    Camera eye;
+    bool same = false;
+    int red = 0;
+    for (int frame = 0; frame < 4000; ++frame) {
+        const uint64_t revision = tables.revision();
+        const auto old_look = look;
+        same = frame > 0;
+        const int what = below(16);
+        if (what == 0) tables.show(size_t(below(40)), size_t(below(40)));
+        if (what == 1) tables.set_runner_strength(size_t(below(40)), below(3) * .5f);
+        if (what == 2) tables.add_flags(size_t(below(40)), kMaterialTwoSided);
+        if (what == 3) tables.set_base(size_t(below(40)), below(12) - 1);
+        if (what == 4) look.runner_vision = !look.runner_vision;
+        if (what == 5) look.white = !look.white;
+        if (what < 9 && what > 5) {
+            auto movers = tables.movers();
+            auto& m = movers[size_t(below(8))];
+            if (what == 6) m.visible = !m.visible;
+            for (int k = 0; k < 16; ++k) m.delta[k] = float(below(3));
+            tables.set_movers(movers);
+        }
+        if (what == 9) draws[size_t(below(300))].material_index = below(41), same = false;
+        if (what == 10) draws[size_t(below(300))].index_count = unsigned(below(900));  // a level of detail
+        if (what == 11) eye.x = float(below(100)), eye.z = float(below(100));
+        const auto visible = [&](const SceneDraw& d) { return d.binding_index < 0 || tables.movers()[size_t(d.binding_index)].visible; };
+        const auto srgb = [](int slot) { return slot % 3 == 0; };
+        const auto lack = [](const std::string&) {};
+        SceneOrder whole;
+        whole.build(draws, centers, tables, look, eye, whole_audit, visible, srgb, lack);
+        const SceneOrder before = order;
+        if (!same || !order.keep(draws, centers, tables, look, eye, audit))
+            order.build(draws, centers, tables, look, eye, audit, visible, srgb, lack, true);
+        CHECK(same_order(order, whole));
+        CHECK(audit.draws == whole_audit.draws && audit.no_material == whole_audit.no_material && audit.no_texture == whole_audit.no_texture);
+        const bool changed = revision != tables.revision() || !(old_look == look) || !same;
+        if (!changed) CHECK(order.kept == before.kept + 1);
+        red += changed && frame && !same_order(before, whole);
+    }
+    std::printf("    kept %llu of 4000 frames, %d would have been wrong\n", static_cast<unsigned long long>(order.kept), red);
+    CHECK(order.kept > 2000 && red > 200);
 }
 } // namespace

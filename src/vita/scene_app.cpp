@@ -1372,6 +1372,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                  live_tag, skin_us / scale, draw_sel_us / scale, previous_wait_ms / frames, draw_us / scale,
                  draw_lod_us / scale, draw_sort_us / scale, draw_submit_us / scale, draw_end_us / scale,
                  join_us / scale, rs.scene_draws, rs.scene_triangles);
+        if (keep_order) log_line(log, "%s kept order %llu of %d frames", live_tag,
+                                 static_cast<unsigned long long>(renderer.kept_orders()), frames);
         auto ms = [&](perf::RootPhase phase) { return phases.ns[phase] / (scale * 1000.); };
         log_line(log, "%s live cost %d mean ms tick %.3f world %.3f anim %.3f script %.3f "
                       "collision %.3f kismet %.3f sync %.3f%s",

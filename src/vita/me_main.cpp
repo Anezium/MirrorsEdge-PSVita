@@ -1017,6 +1017,8 @@ int main() {
         std::fprintf(file, "ME sun_haze=%d\n", amr::vita::sun_haze);
         amr::speed_blur = sceIoGetstat(AMR_VITA_DATA_ROOT "/speed_blur.flag", &mode_stat) == 0;
         std::fprintf(file, "ME speed_blur=%d\n", amr::speed_blur);
+        amr::vita::keep_order = sceIoGetstat(AMR_VITA_DATA_ROOT "/keep_order.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME keep_order=%d\n", amr::vita::keep_order);
         amr::vita::bloom = sceIoGetstat(AMR_VITA_DATA_ROOT "/bloom.flag", &mode_stat) == 0;
         std::fprintf(file, "ME bloom=%d\n", amr::vita::bloom);
         amr::hit_pictures = sceIoGetstat(AMR_VITA_DATA_ROOT "/hit_pictures.flag", &mode_stat) == 0;

@@ -1,6 +1,7 @@
 #pragma once
 // The materials of the scene on screen, and what each of them shows now.
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -62,6 +63,7 @@ public:
         light_.clear();
         for (const auto& l : scene.lightmaps) light_.push_back(slot(l.texture_index));
         bindings_ = scene.bindings;
+        ++material_revision_;
         movers_.assign(bindings_.size(), SceneBindingState{});
     }
 
@@ -75,6 +77,7 @@ public:
         for (const auto& l : scene.lightmaps) light_.push_back(slot(l.texture_index));
         materials_.reset(std::move(scene.materials));
         bindings_ = std::move(scene.bindings);
+        ++material_revision_;
         movers_.assign(bindings_.size(), SceneBindingState{});
     }
 
@@ -90,33 +93,50 @@ public:
             out.base = base_[size_t(look)];
         }
         const bool vertex_light = out.material && (out.material->flags & kMaterialVertexLight);
-        if (!vertex_light && draw.lightmap_index >= 0 && size_t(draw.lightmap_index) < light_.size())
-            out.light = light_[size_t(draw.lightmap_index)];
+        if (!vertex_light) out.light = light(draw);
         return out;
+    }
+    int light(const SceneDraw& draw) const {
+        return draw.lightmap_index >= 0 && size_t(draw.lightmap_index) < light_.size() ? light_[size_t(draw.lightmap_index)] : -1;
     }
 
 #ifdef AMR_TEST_SWITCHES
-    void lose_looks() { materials_.lose_looks(); }
+    void lose_looks() { materials_.lose_looks(); ++material_revision_; }
 #endif
     const SceneMaterials& materials() const { return materials_; }
-    void show(size_t material, size_t look) { materials_.show(material, look); }
-    void set_runner_strength(size_t material, float strength) {
-        if (material < materials_.size()) materials_[material].runner_strength = strength;
+    // Grows when a draw can get another place in the order (vita/scene_order.h), or appears, or goes.
+    uint64_t revision() const { return material_revision_ + mover_revision_; }
+    uint64_t material_revision() const { return material_revision_; }  // without the movers
+    void show(size_t material, size_t look) {
+        const int before = materials_.shown(int(material));
+        materials_.show(material, look);
+        material_revision_ += materials_.shown(int(material)) != before;
     }
-    void add_flags(size_t material, uint32_t flags) { materials_[material].flags |= flags; }
+    void set_runner_strength(size_t material, float strength) {
+        if (material >= materials_.size()) return;
+        auto& old = materials_[material].runner_strength;
+        material_revision_ += (old > 0) != (strength > 0);
+        old = strength;
+    }
+    void add_flags(size_t material, uint32_t flags) { materials_[material].flags |= flags; ++material_revision_; }
     int base(size_t material) const { return base_[material]; }
     // Another view of the image, for this material alone.
-    void set_base(size_t material, int slot) { base_[material] = slot; }
+    void set_base(size_t material, int slot) { base_[material] = slot; ++material_revision_; }
 
     const std::vector<SceneBinding>& bindings() const { return bindings_; }
     const std::vector<SceneBindingState>& movers() const { return movers_; }
-    void set_movers(std::vector<SceneBindingState> states) { movers_ = std::move(states); }
+    void set_movers(std::vector<SceneBindingState> states) {
+        mover_revision_ += !std::equal(states.begin(), states.end(), movers_.begin(), movers_.end(),
+                                 [](const auto& a, const auto& b) { return a.visible == b.visible; });
+        movers_ = std::move(states);
+    }
 
 private:
     SceneMaterials materials_;
     std::vector<int> base_, light_;  // material and lightmap -> place in memory
     std::vector<SceneBinding> bindings_;
     std::vector<SceneBindingState> movers_;
+    uint64_t material_revision_ = 1, mover_revision_ = 0;
 };
 
 // Counts the visible draws that cannot look as cooked. Both counts are zero in a right picture.
