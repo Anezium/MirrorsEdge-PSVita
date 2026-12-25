@@ -172,11 +172,12 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 314)
+## Behaviour of the original engine (`rule`, 316)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
 | [A blend of clips inside another blend makes its own pose first](rule-blend-inside-a-blend.md) | engine | host-proven | While two changes of animation play at the same time, a bone could be turned a little wrong, for as long as they last. |
+| [A body in flying physics flies once in every tick, whatever its move](rule-a-flying-body-flies-in-every-tick.md) | engine | host-proven | Three rules of ours do not exist on the PC. |
 | [A box asks the BSP tree of the level, not its faces](rule-box-asks-the-bsp-tree.md) | engine | host-proven | Near walls and floors made of BSP a box passed or stopped where the PC does the opposite. |
 | [A box meets the hulls and boxes of the package as whole solids](rule-box-meets-hulls-of-the-package.md) | engine | host-proven | We swept the box of a body against each triangle of a hull. |
 | [A BSP triangle may only move by whole repeats of its own texture](rule-bsp-texture-phase.md) | engine | host-proven | In the last corridor of Flight the red band at the foot of the walls was on top, and moved from wall to wall. |
@@ -285,6 +286,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The sine table of rotations is the one of the PC](rule-sine-table.md) | engine | host-proven | Every rotation reads a table of 16,384 sines. |
 | [The stores behind the menus answer as the PC stores do](rule-interface-stores.md) | engine | host-proven | The widgets name what they show with a text such as `<Store:list;2.field>`. |
 | [The turn of a clip turns the policeman who plays it](rule-clip-turns-policeman.md) | engine | host-proven | Two of the three guards who come out of the lift of the Office kept the heading of the lift. |
+| [The turn of a clip turns whoever owns the mesh, Faith too](rule-clip-turns-its-owner.md) | engine | host-proven | In the kick from above (move 82) Faith kept her heading. |
 | [The values of the haze toward the sun and of the blur of speed](rule-haze-and-speed-blur-values.md) | engine | host-proven | The PC adds a light haze toward the sun and blurs the picture at speed. |
 | [Two upright cylinders touch as circles, in the order of the move](rule-round-touch.md) | engine | host-proven | In the Office fight Faith died about half a second later than on the PC. |
 | [Vehicles and grenades tick after the other actors](rule-vehicles-tick-last.md) | engine | host-proven | The pursuit helicopter of Chase_SoftLanding flew another line than on the PC: 3 to 47 units away from it. |

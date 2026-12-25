@@ -27,7 +27,8 @@ rotation of the first frame. With `RMRM_RotateActor` the skeleton tick (0x00d23c
 - The pose of a policeman in that mode is planned with its root in the tick, also when his movement is ignored.
 
 ## Why it is safe
-- Only policemen take the new path. The training partner and the player keep theirs, Alice never reaches it.
+- Only policemen took the new path here. Faith followed later, with [her own entry](rule-clip-turns-its-owner.md). Alice never
+  reaches it.
 - The three axes are read as one: the scripts set them alike.
 - Chase and the lift of the chapter have the same census to the last bit before and after, three seeds each.
 

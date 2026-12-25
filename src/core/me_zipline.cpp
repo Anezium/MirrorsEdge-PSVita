@@ -15,9 +15,6 @@ Vec3 difference(Vec3 a, Vec3 b) {
 Vec3 scale(Vec3 a, float s) {
     return {a.x*s, a.y*s, a.z*s};
 }
-float dot(Vec3 a, Vec3 b) {
-    return a.x*b.x + a.y*b.y + a.z*b.z;
-}
 }  // namespace
 
 // The arithmetic of UTdMove_ZipLine::TickMove (0x01209400): gravity first, then the point of the cable
@@ -48,22 +45,6 @@ MeZiplineStep me_zipline_step(const Vec3* points, int count, float param, Vec3 h
     const auto direction = me_normal(v, (v.z*v.z + v.x*v.x) + v.y*v.y);
     const float pull = float(std::fabs(gravity * direction.z));
     return {v, scale(direction, min_accel >= pull ? min_accel : pull), direction, true};
-}
-
-Vec3 me_zipline_flight(const MeZiplineStep& step, float dt, float friction, float air_speed,
-                       float acceleration, bool precise) {
-    // PHYS_Flying applies its turning term and fluid drag separately
-    // (0x012b3abd..0x012b3c65). The returned speed is capped in 3D.
-    const float f = .5f * friction;
-    auto component = [&](float v, float a) {
-        const float turned = precise ? v : v - ((v * dt) * f) * .1f;
-        return turned * (1.f - dt * f) + a * dt;
-    };
-    const auto v = step.velocity;
-    auto a = step.acceleration;
-    if (!precise && dot(a, a) > acceleration*acceleration) a = scale(me_safe_normal(a), acceleration);  // 0x012b3925
-    const Vec3 result{component(v.x, a.x), component(v.y, a.y), component(v.z, a.z)};
-    return dot(result, result) > air_speed*air_speed ? scale(me_safe_normal(result), air_speed) : result;
 }
 
 }  // namespace amr

@@ -2852,8 +2852,13 @@ static void tick_bot_fall(World& w, Object* pawn, Object* move) {
         std::fabs(double(feet.z) - hit.location.z) * (-1. / double(speed)) < .5) w.event(move, "CloseToGround");
 }
 
-void me_tick_bot_move(World& w, Object* pawn, float dt) {
-    if (!(dt > 0) || !apt::is_a(pawn, "TdBotPawn")) return;
+// APawn::performPhysics (0x00efad60) runs once in every tick after the tick of the move, whatever the move is
+// (0x012b2d7b to 0x012b2e0a). In flying physics it flies the body, the other physics run in tick_pawn.
+static void fly_after_move(World& w, Object* pawn, float dt) {
+    if (dt > 0 && w.is_live(pawn) && w.get_byte(pawn, "Physics") == PHYS_Flying) me_fly(w, pawn, dt);
+}
+
+static void tick_bot_move(World& w, Object* pawn, float dt) {
     if (auto* move = active_move(w, pawn)) {
         if (apt::is_a(move, "TdMove_BotPursuitGetDistance")) return tick_get_distance(w, pawn, move);
         if (apt::is_a(move, "TdMove_JumpIntoGrabBot")) tick_jump_into_grab(w, pawn, move);
@@ -2863,14 +2868,18 @@ void me_tick_bot_move(World& w, Object* pawn, float dt) {
         else if (w.get_byte(pawn, "MovementState") != 41 && apt::is_a(move, "TdPhysicsMove")) physics_pre_move(w, pawn, move, dt);
         else tick_precise(w, pawn, move, dt);
         tick_pursuit_move(w, pawn, move);
-        if (w.get_byte(pawn, "Physics") == PHYS_Flying && move == active_move(w, pawn) &&
-            w.get_bool(move, "bUsePreciseLocation")) me_fly(w, pawn, dt);
         if (!w.is_live(pawn) || move != active_move(w, pawn)) return;
         if (w.get_byte(pawn, "MovementState") == 45) sp01::tick_bot_turn(w, pawn, move, dt);
         else if (apt::is_a(move, "TdMove_BotMelee")) tick_bot_melee(w, pawn, move, dt);
         else if (apt::is_a(move, "TdMove_FallingBot")) tick_bot_fall(w, pawn, move);
         else me_tick_bot_gait(w, pawn, move, dt);
     }
+}
+
+void me_tick_bot_move(World& w, Object* pawn, float dt) {
+    if (!(dt > 0) || !apt::is_a(pawn, "TdBotPawn")) return;
+    tick_bot_move(w, pawn, dt);
+    fly_after_move(w, pawn, dt);
 }
 
 namespace { void finish_balance(World& w, Object* pawn, Object* move, float dt); }
@@ -3042,18 +3051,6 @@ float me_fall_part(World& w, Object* pawn, float step) {
 Object* me_current_move(World& w, Object* pawn) { return active_move(w, pawn); }
 Rot3 me_vector_rotation(Vec3 v) { return pc_rotation(v); }
 Object* me_move_at(World& w, Object* pawn, uint8_t state) { return move_at(w, pawn, state); }
-Vec3 me_flight(World& w, Object* pawn, Object* move, const MeZiplineStep& step, float dt) {
-    auto* volume = w.get_object(pawn, "PhysicsVolume");
-    if (!volume) volume = w.get_object(w.world_info(), "DefaultPhysicsVolume");
-    const float friction = volume ? w.get_float(volume, "FluidFriction") : .3f;
-    const auto zone = volume ? w.get_vec(volume, "ZoneVelocity") : Vec3{};
-    const double scale = me_move_speed_scale(w, pawn, move);
-    const auto v = me_zipline_flight(step, dt, friction, float(w.get_float(pawn, "AirSpeed") * scale), float(w.get_float(pawn, "AccelRate") * scale),
-                                     move && w.get_bool(move, "bUsePreciseLocation"));
-    w.set_vec(pawn, "Velocity", v);
-    w.set_bool(pawn, "bJustTeleported", false);  // 0x00f00e06, before MoveActor
-    return {(v.x + zone.x) * dt, (v.y + zone.y) * dt, (v.z + zone.z) * dt};
-}
 Vec3 me_normal(Vec3 v, float square) { return pc_normal(v, square); }
 float me_inv_sqrt(float square) { return pc_inv_sqrt(square); }
 Vec3 me_safe_normal(Vec3 v, bool planar) { return planar ? pc_flat_normal(v) : pc_safe_normal(v, false); }
@@ -3231,13 +3228,10 @@ Vec3 me_vault_velocity(Vec3 d, float speed, float vertical, float gravity, float
 MeParkourInput::MeParkourInput(Linker& linker) {
     auto* type = linker.find_class("Engine.AnimSequence");
     if (!type) throw std::runtime_error("missing AnimSequence");
-    const Name retain[]{names().make("StandTurn180Right"), names().make("RunTurn180"),
-                        names().make("JumpTurnFly"), names().make("wallrunvertical180turn"),
-                        names().make("LadderEnterTop"), names().make("LadderExitTopLeftHand"),
+    const Name retain[]{names().make("LadderEnterTop"), names().make("LadderExitTopLeftHand"),
                         names().make("LadderExitTopRightHand"), names().make("PipeExitTopLeftHand"),
                         names().make("PipeExitTopRightHand"),
                         names().make("walkbalancefalloffleft"), names().make("walkbalancefalloffright"),
-                        names().make("Swing180"),
                         names().make("HangCornerOutSideLeft"), names().make("HangCornerOutSideRight"),
                         names().make("HangFreeCornerOutSideLeft"), names().make("HangFreeCornerOutSideRight"),
                         names().make("fallinglandroll"), names().make("landingroll"),
@@ -3292,24 +3286,28 @@ void MeParkourInput::take_root_motion(World& w, Object* pawn) {
     // The PC samples the clip before the mesh follows the turn of this tick: her path is one more tick behind her body.
     const int body = w.get_rot(pawn, "Rotation").yaw, behind = std::exchange(body_yaw_, body);
     const auto state = w.get_byte(pawn, "MovementState");
-    const bool turning = (state == 24 || state == 25 || state == 50 || state == 60) &&
-                         w.get_bool(pawn, "bIsUsingRootRotation");
     auto* mesh = component(w, pawn, "Mesh");
     const bool ladder = state == 21 || state == 22;
     const bool balance_fall = state == 29 && w.get_bool(active_move(w, pawn), "bHasFallen");
     const bool corner = state == 3 && w.get_byte(active_move(w, pawn), "CurrentShimmyMove") == 2;
-    if (!turning && !((state == 10 || ladder || corner || balance_fall) &&
-                      mesh && w.get_byte(mesh, "RootMotionMode") == 3)) {
+    auto* move = active_move(w, pawn);
+    // The clip turns her in the tick of her mesh. Here only the end of a turn on a bar or in the air: the pawn's callback
+    // of the root motion checks the active mesh and sequence before it reverses the grip. The event clears the flag, so
+    // the loss of weight does not call it again.
+    if ((state == 60 || state == 25) && w.get_bool(pawn, "bIsUsingRootRotation")) {
+        auto* node = w.get_object(move, "CurrentCustomAnimNode");
+        if (node && (state == 60 || w.get_name(node, "AnimSeqName") == names().make("JumpTurnFly")) &&
+            !w.get_bool(node, "bPlaying") && w.get_bool(node, "bCauseActorCeaseRelevant"))
+            w.event(node, "OnCeaseRelevant");
+    }
+    if (!((state == 10 || ladder || corner || balance_fall) && mesh && w.get_byte(mesh, "RootMotionMode") == 3)) {
         last_clip_ = nullptr;
         return;
     }
-    auto* move = active_move(w, pawn);
     auto* node = w.get_object(move, "CurrentCustomAnimNode");
     // StartShimmyAroundCorner sets root motion before its timer replaces
     // the previous strafe. Only integrate the pending corner sequence.
-    if (!node || (corner && w.get_name(node, "AnimSeqName") != w.get_name(move, "PendingShimmyCornerAnimation")) ||
-        (state == 25 && w.get_name(node, "AnimSeqName") != names().make("JumpTurnFly")) ||
-        (state == 50 && w.get_name(node, "AnimSeqName") != names().make("wallrunvertical180turn"))) {
+    if (!node || (corner && w.get_name(node, "AnimSeqName") != w.get_name(move, "PendingShimmyCornerAnimation"))) {
         last_clip_ = nullptr;
         return;
     }
@@ -3327,55 +3325,38 @@ void MeParkourInput::take_root_motion(World& w, Object* pawn) {
     last_clip_ = clip;
     last_time_ = time;
     auto root_yaw = [](Quat q) { return ue_round(detmath::atan2(-q.y, q.w) * (65536.f / 3.1415926535897932f)); };
-    if (!turning) {
-        // The shared pose graph can already consume RMM_Accel. Only supply
-        // the missing slot delta, in the PC rig's (+Z forward, -Y up) axes.
-        const auto v = w.get_vec(mesh, "RootMotionVelocity");
-        if (balance_fall && !w.get_bool(node, "bPlaying") && w.get_bool(node, "bCauseActorCeaseRelevant"))
-            w.event(node, "OnCeaseRelevant");  // TdMove_Balance schedules GoIntoFalling. The event clears the flag.
-        if (balance_fall && (v.x || v.y || v.z)) return;
-        // LadderEnterTop's translation stays in its starting frame as the
-        // root turns the pawn through 180 degrees to face the ladder.
-        auto yaw = state == 22 ? w.get_rot(w.get_object(move, "Ladder"), "Rotation").yaw + 32768 : corner ? body : behind;
-        // Corner clips translate in the original facing frame, with +X
-        // towards the left. Remove the rotation already applied to the pawn.
-        if (corner) yaw -= root_yaw(q0);
-        const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
-        // The fall clips use Faith's mesh RotOrigin (0,-16384,16384): +X is left.
-        const float forward = to.z - from.z, right = (corner || balance_fall) ? from.x - to.x : to.x - from.x;
-        Vec3 delta{x*forward - y*right, y*forward + x*right, from.y - to.y};
-        // While a script has the mesh follow the legs, the clip goes along their matrix, not along her body (0x00d23846).
-        if (const auto* legs = w.get_bool(mesh, "bUseLegRotationHack1") ? w.prop_of(mesh, "LocalToLegRotatedWorld") : nullptr) {
-            const auto r = w.get_rot(mesh, "Rotation");
-            float axes[3][3], m[4][4];
-            collision_rot_axes(r.pitch, r.yaw, r.roll, axes[0], axes[1], axes[2]);
-            std::memcpy(m, mesh->props + legs->offset, sizeof m);
-            float in[3];
-            for (int i = 0; i < 3; ++i) in[i] = forward*axes[i][0] + right*axes[i][1] + (from.y - to.y)*axes[i][2];
-            delta = {in[0]*m[0][0] + in[1]*m[1][0] + in[2]*m[2][0], in[0]*m[0][1] + in[1]*m[1][1] + in[2]*m[2][1],
-                     in[0]*m[0][2] + in[1]*m[1][2] + in[2]*m[2][2]};
-        }
-        step_ = {step_.x + delta.x, step_.y + delta.y, step_.z + delta.z};
-        step_state_ = state;
-        // The PC top exit changes to Walking through the sequence's
-        // OnCeaseRelevant -> TdPawn -> TdMove_Climb callback.
-        if (state == 21 && !w.get_bool(node, "bPlaying"))
-            w.event(node, "OnCeaseRelevant");
-        if ((!corner && state != 22) || !w.get_bool(pawn, "bIsUsingRootRotation")) return;
+    // The shared pose graph can already consume RMM_Accel. Only supply
+    // the missing slot delta, in the PC rig's (+Z forward, -Y up) axes.
+    const auto v = w.get_vec(mesh, "RootMotionVelocity");
+    if (balance_fall && !w.get_bool(node, "bPlaying") && w.get_bool(node, "bCauseActorCeaseRelevant"))
+        w.event(node, "OnCeaseRelevant");  // TdMove_Balance schedules GoIntoFalling. The event clears the flag.
+    if (balance_fall && (v.x || v.y || v.z)) return;
+    // LadderEnterTop's translation stays in its starting frame as the
+    // root turns the pawn through 180 degrees to face the ladder.
+    auto yaw = state == 22 ? w.get_rot(w.get_object(move, "Ladder"), "Rotation").yaw + 32768 : corner ? body : behind;
+    // Corner clips translate in the original facing frame, with +X
+    // towards the left. Remove the turn that the mesh gave her up to this tick.
+    if (corner) yaw -= root_yaw(q1);
+    const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
+    // The fall clips use Faith's mesh RotOrigin (0,-16384,16384): +X is left.
+    const float forward = to.z - from.z, right = (corner || balance_fall) ? from.x - to.x : to.x - from.x;
+    Vec3 delta{x*forward - y*right, y*forward + x*right, from.y - to.y};
+    // While a script has the mesh follow the legs, the clip goes along their matrix, not along her body (0x00d23846).
+    if (const auto* legs = w.get_bool(mesh, "bUseLegRotationHack1") ? w.prop_of(mesh, "LocalToLegRotatedWorld") : nullptr) {
+        const auto r = w.get_rot(mesh, "Rotation");
+        float axes[3][3], m[4][4];
+        collision_rot_axes(r.pitch, r.yaw, r.roll, axes[0], axes[1], axes[2]);
+        std::memcpy(m, mesh->props + legs->offset, sizeof m);
+        float in[3];
+        for (int i = 0; i < 3; ++i) in[i] = forward*axes[i][0] + right*axes[i][1] + (from.y - to.y)*axes[i][2];
+        delta = {in[0]*m[0][0] + in[1]*m[1][0] + in[2]*m[2][0], in[0]*m[0][1] + in[1]*m[1][1] + in[2]*m[2][1],
+                 in[0]*m[0][2] + in[1]*m[1][2] + in[2]*m[2][2]};
     }
-    // The PC turn clips use the authored root's Y axis. Integrate the
-    // sampled delta only while UseRootRotation is enabled by the script.
-    const int delta = signed_yaw(root_yaw(q1) - root_yaw(q0));
-    for (auto* actor : {pawn, w.get_object(pawn, "Controller")}) {
-        if (!actor) continue;
-        auto r = w.get_rot(actor, "Rotation");
-        r.yaw = signed_yaw(r.yaw + delta);
-        w.set_rot(actor, "Rotation", r);
-    }
-    // The slot player dispatches OnAnimEnd. The pawn's separate root-motion
-    // callback also checks the active mesh and sequence before reversing grip.
-    // The event clears the flag, so the loss of weight does not call it again.
-    if ((state == 60 || state == 25) && !w.get_bool(node, "bPlaying") && w.get_bool(node, "bCauseActorCeaseRelevant"))
+    step_ = {step_.x + delta.x, step_.y + delta.y, step_.z + delta.z};
+    step_state_ = state;
+    // The PC top exit changes to Walking through the sequence's
+    // OnCeaseRelevant -> TdPawn -> TdMove_Climb callback.
+    if (state == 21 && !w.get_bool(node, "bPlaying"))
         w.event(node, "OnCeaseRelevant");
 }
 
@@ -3623,8 +3604,6 @@ void me_tick_zipline(World& w, Object* pawn, Object* move, float dt) {
 static void advance_traversal(World& w, Object* pawn, Object* move, uint8_t state, float dt) {
     if (state == 28) {
         me_tick_zipline(w, pawn, move, dt);
-        if (!w.is_live(pawn) || w.get_byte(pawn, "MovementState") != 28) return;
-        me_fly(w, pawn, dt);
     } else if (state == 29) {
         update_balance(w, pawn, move, dt);
     } else if (state == 30) {
@@ -3635,9 +3614,6 @@ static void advance_traversal(World& w, Object* pawn, Object* move, uint8_t stat
 
 void me_tick_player_move(World& w, Object* pawn, float dt) {
     if (!w.is_live(pawn)) return;
-    const bool mounting = w.get_byte(pawn, "MovementState") == 27;
-    auto* aimed = active_move(w, pawn);
-    if (aimed && !w.get_bool(aimed, "bUsePreciseLocation")) aimed = nullptr;
     tick_move(w, pawn, dt);
     if (w.get_bool(pawn, "bIsPlayingSlideEffect")) {
         const float left = w.get_float(pawn, "SlideEffectUpdateTimer")-dt;
@@ -3647,26 +3623,13 @@ void me_tick_player_move(World& w, Object* pawn, float dt) {
             w.event(pawn, "UpdateSlideEffect");
         }
     }
-    bool clip_ended = false, sampled = false;
+    bool carried = false;
     if (auto* q = ParkourTick::current; q && q->pawn == pawn && w.is_live(pawn)) {
-        sampled = q->input.samples_clip();
-        clip_ended = q->input.move_by_clip(w, pawn, dt);
+        // A clip that take_root_motion reads itself is the flight of this tick, until it ends.
+        carried = q->input.samples_clip() && w.get_byte(w.get_object(pawn, "Mesh"), "RootMotionMode") == 3;
+        if (q->input.move_by_clip(w, pawn, dt)) carried = false;
     }
-    // tick_pawn skips PHYS_Flying. Integrate once after both move slots
-    // and the slide timer, never from UpdateShimmy or BasePre.
-    if (!(dt > 0) || !w.is_live(pawn) || w.get_byte(pawn, "Physics") != PHYS_Flying) return;
-    auto* current = active_move(w, pawn);
-    // A cable that she has just caught flies this tick too: its own tick starts at the next one (0x012b2d9b).
-    if (clip_ended || (current && w.get_bool(current, "bUsePreciseLocation")) || (mounting && w.get_byte(pawn, "MovementState") == 28) ||
-        (apt::is_a(current, "TdMove_Grab") && w.get_byte(current, "CurrentShimmyMove") != 2))
-        me_fly(w, pawn, dt);
-    // The goal of this tick was reached before the physics, which then fly on once with the speed she has.
-    else if (current && current == aimed && !w.get_bool(pawn, "bForceRMVelocity") &&
-             w.get_byte(w.get_object(pawn, "Mesh"), "RootMotionMode") == 2)
-        me_fly(w, pawn, dt);
-    // Any other clip that a script plays with root motion carries her: a missed disarm, a kick from above, a death.
-    else if (!sampled && w.get_byte(w.get_object(pawn, "Mesh"), "RootMotionMode") == 3)
-        me_fly_with_clip(w, pawn, dt);
+    if (!carried) fly_after_move(w, pawn, dt);
 }
 
 void MeParkourInput::release(uint32_t buttons, const Send& send) {

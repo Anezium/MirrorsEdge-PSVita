@@ -27,8 +27,8 @@ rules of the PC were missing.
 - `MeParkourInput::take_root_motion` and the root motion of the pose graph read the matrix of the legs while the flag is set, for her
   as for a policeman.
 - Without the flag, a clip that this class samples goes along the yaw that her body had one tick before.
-- `me_fly_by` is the flight with the speed of a step of a clip. `move_by_clip` and `me_fly_with_clip` call it. The sweep of its own
-  is gone.
+- `me_fly_by` is the flight with the speed of a step of a clip. `move_by_clip` calls it. The sweep of its own
+  is gone. Any other clip is read by the flight itself ([entry](rule-a-flying-body-flies-in-every-tick.md)).
 
 ## Why it is safe
 There is no name of a move in the new rules. The moves that go through `move_by_clip` are the pull-ups, both ends of a ladder, the

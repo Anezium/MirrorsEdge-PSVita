@@ -1834,21 +1834,21 @@ struct TdPhysics {
     }
 
     // 012B3050. Walking and both wall modes pass bFluid=bBuoyant=false.
-    Vec3 calc_velocity(float dt, float limit, float friction, bool brake) {
+    Vec3 calc_velocity(float dt, float limit, float friction, bool brake, bool fluid = false) {
         // The TdBotPawn override (01233C10) supplies its own time and
         // walking friction before delegating to the same TdPawn calculation.
         if (pawn->is_a(movement_classes(w).bot)) {
             dt = fields->this_tick(w, pawn);
             if (dt == 0) return velocity();
             if (mode()==PHYS_Walking) friction = 8.f;
-            const auto v = pawn_velocity(dt, limit, friction, brake);
+            const auto v = pawn_velocity(dt, limit, friction, brake, fluid);
             const auto ran = runner_velocity(w, pawn, v);
             if (std::memcmp(&ran, &v, sizeof v)) w.set_vec(pawn, "Velocity", ran);
             return ran;
         }
-        return pawn_velocity(dt, limit, friction, brake);
+        return pawn_velocity(dt, limit, friction, brake, fluid);
     }
-    Vec3 pawn_velocity(float dt, float limit, float friction, bool brake) {
+    Vec3 pawn_velocity(float dt, float limit, float friction, bool brake, bool fluid) {
         auto v = velocity(), a = fields->acceleration(w, pawn);
         auto* mesh = pawn_component(w,pawn,"Mesh");
         const bool force_rm = fields->b_force_rm_velocity(w, pawn);
@@ -1901,6 +1901,7 @@ struct TdPhysics {
                         const float speed = float(std::sqrt((y*y+x*x)+z*z));
                         v = vsub(v,vmul(vmul(vsub(v,vmul(dir,speed)),dt),friction));
                     }
+                    if (fluid) v = vmul(v,1.f-dt*friction);  // 00EFD54A
                     v = vadd(v,vmul(a,dt));
                 }
                 w.set_vec(pawn,"Acceleration",a);
@@ -1940,6 +1941,7 @@ struct TdPhysics {
                     v = vsub(v, drag);
                 }
             }
+            if (fluid) v = vmul(v, 1.f - dt*friction);  // 012B3C06
             v = vadd(v, vmul(a, dt));
             if (vdot(v,v) > limit*limit) v = vmul(me_safe_normal(v), limit);
             w.set_vec(pawn, "RMVelocity", v);
@@ -3035,9 +3037,13 @@ struct TdPhysics {
         w.set_vec(pawn,"Acceleration",saved);
     }
 
-    // APawn::physFlying (0x00f00c30).
+    // APawn::physFlying (0x00f00c30), with the drag of a fluid.
     void fly(float dt) {
-        fly(dt, me_flight(w, pawn, me_current_move(w, pawn), {velocity(), w.get_vec(pawn, "Acceleration")}, dt));
+        auto* volume = pawn_physics_volume(w, pawn);
+        const float drag = .5f * object_float(w, volume, "FluidFriction", .3f);
+        const auto v = calc_velocity(dt, w.get_float(pawn, "AirSpeed"), drag, false, true);
+        w.set_bool(pawn, "bJustTeleported", false);  // 0x00f00e06, before MoveActor
+        fly(dt, vmul(vadd(v, volume ? w.get_vec(volume, "ZoneVelocity") : Vec3{}), dt));
     }
     void fly(float dt, Vec3 delta) {
         auto start = loc();
@@ -3559,12 +3565,6 @@ void me_fly_by(World& w, Object* pawn, float dt, Vec3 step) {
     w.set_vec(pawn, "Acceleration", vmul(v, 1.f / dt));
     w.set_bool(pawn, "bJustTeleported", false);
     TdPhysics{w, pawn, pawn_shape(w, pawn), g_pawn_info[pawn]}.fly(dt, vmul(v, dt));
-}
-
-void me_fly_with_clip(World& w, Object* pawn, float dt) {
-    const auto root = take_root_motion(w, pawn, dt);
-    if (!root.accel_mode) return me_fly(w, pawn, dt);  // the clip has not moved yet in its first tick: she keeps her speed
-    me_fly_by(w, pawn, dt, root.translation);
 }
 
 bool me_move_pawn(World& w, Object* pawn, Vec3 delta, bool ignore_bases) {

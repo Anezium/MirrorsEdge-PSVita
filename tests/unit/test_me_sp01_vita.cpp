@@ -11819,6 +11819,8 @@ TEST(me_flight_the_kick_from_above_carries_her_down) {
         {140.31f, -0.72f, -180.63f}, {141.59f, -0.71f, -180.63f}, {143.26f, -0.71f, -180.63f}, {145.88f, -0.71f, -180.63f}, {149.73f, -0.70f, -180.63f}, {154.58f, -0.69f, -180.63f},
         {160.23f, -0.68f, -180.63f}, {165.56f, -0.54f, -179.73f}, {165.71f, 0.44f, -179.73f}, {165.89f, 1.52f, -179.73f}, {166.11f, 2.68f, -179.73f}, {166.35f, 3.87f, -179.73f},
         {166.59f, 4.94f, -179.73f}, {166.59f, 4.94f, -179.73f}, {166.59f, 4.94f, -179.73f}, {166.59f, 4.94f, -179.73f}, {166.59f, 4.94f, -179.73f}, {166.59f, 4.94f, -179.73f}};
+    // Her yaw in the same recording. The clip turns her while it carries her (0x00d23c5d), then she keeps the last one.
+    const int pc_yaw[]{-365, -364, -364, -364, -364, -364, -364, -364, -364, -364, -364, -364, -364, -364, -364, -512, -722, -804, -823, -829, -825, -815, -802, -790, -783, -781};
     game.ticks(3);
     Carried way(game);
     int played = 0;
@@ -11835,8 +11837,11 @@ TEST(me_flight_the_kick_from_above_carries_her_down) {
         if (played > 51) continue;  // the next policeman stops her
         const auto& at = pc[played - 2];
         CHECK_NEAR(way.forward, at.x, .2f);
-        CHECK_NEAR(way.right, at.y, 1.5f);
+        CHECK_NEAR(way.right, at.y, .2f);
         CHECK_NEAR(way.up, at.z, .2f);
+        const int turned = pc_yaw[std::min(size_t(played - 2), std::size(pc_yaw) - 1)];
+        CHECK_NEAR(int16_t(w.get_rot(pawn, "Rotation").yaw), turned, 1);
+        CHECK_NEAR(int16_t(w.get_rot(w.get_object(pawn, "Controller"), "Rotation").yaw), turned, 1);
     }
     std::printf("    %d ticks with the clip\n", played);
     CHECK(played >= 64 && played <= 70);
