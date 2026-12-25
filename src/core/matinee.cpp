@@ -513,6 +513,7 @@ void Matinee::set_actor_loc(Object* actor, const Vec3& v) {
     ensure_actor_fields();
     if (actor && actor->props && actor_class_ && p_location_ && actor->is_a(actor_class_)) {
         std::memcpy(actor->props + p_location_->offset, &v, sizeof v);
+        world_.stored(actor, p_location_);
         return;
     }
     world_.set_vec(actor, "Location", v);
@@ -522,6 +523,7 @@ void Matinee::set_actor_rot(Object* actor, const Rot3& r) {
     ensure_actor_fields();
     if (actor && actor->props && actor_class_ && p_rotation_ && actor->is_a(actor_class_)) {
         std::memcpy(actor->props + p_rotation_->offset, &r, sizeof r);
+        world_.stored(actor, p_rotation_);
         return;
     }
     world_.set_rot(actor, "Rotation", r);
@@ -1974,6 +1976,7 @@ void Matinee::terminate(Play* play, bool restore) {
                         if (y) std::memcpy(a + y->offset, &ti.saved_vec.y, 4);
                         if (z) std::memcpy(a + z->offset, &ti.saved_vec.z, 4);
                     }
+                    world_.stored(ti.actor, ti.prop);
                 }
                 set_bool(ti.actor, "bHidden", ti.saved_hidden);
             }
@@ -2250,6 +2253,7 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
             if (x) std::memcpy(actor->props + ti->prop->offset + x->offset, &v.x, 4);
             if (y) std::memcpy(actor->props + ti->prop->offset + y->offset, &v.y, 4);
             if (z) std::memcpy(actor->props + ti->prop->offset + z->offset, &v.z, 4);
+            world_.stored(actor, ti->prop);
         }
         break;
     case TrackColorProp:

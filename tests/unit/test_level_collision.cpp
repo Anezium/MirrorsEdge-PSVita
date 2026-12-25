@@ -1418,6 +1418,51 @@ TEST(alc3_mover_rows_see_each_live_word_and_follow_removal) {
         actors[i]->props = reinterpret_cast<uint8_t*>(&poses[i]); compare();
     }
     CHECK_EQ(differences, 0);
+    // Under a mark the last look at the movers counts until a store is told.
+    {
+        const auto top = [&] { return kept.line_trace({0,-12,60}, {0,-12,-60}); };
+        const auto tell = [&] { note_mover_store(actors[0], false); };
+        const float rest = top().location.z;
+        {
+            const MoverMarkScope tick;
+            CHECK_EQ(top().location.z, rest);
+            poses[0].location.z += 9;
+            CHECK_EQ(top().location.z, rest);  // nobody has told it
+            tell();
+            CHECK(top().location.z > rest + 8.5f);
+            poses[0].location.z -= 9;
+            note_mover_store(components[0], false);  // a part of the mover counts as well
+            CHECK_EQ(top().location.z, rest);
+            poses[0].flags = 0;
+            tell();
+            CHECK(!top().hit);
+            poses[0].flags = 4;
+            tell();
+            CHECK_EQ(top().location.z, rest);
+            note_mover_store(actors[0], true);  // lent: the holder stores without a word
+            poses[0].location.z += 9;
+            CHECK(top().location.z > rest + 8.5f);
+            tell();  // and nothing is kept until the tick ends
+            poses[0].location.z -= 9;
+            CHECK_EQ(top().location.z, rest);
+        }
+        {
+            const MoverMarkScope next;  // the first query of a tick reads all
+            CHECK_EQ(top().location.z, rest);
+        }
+        {
+            const MoverMarkScope next;
+            poses[0].location.z += 9;
+            CHECK(top().location.z > rest + 8.5f);
+            poses[0].location.z -= 9;
+        }
+        CHECK_EQ(top().location.z, rest);  // no mark outside of a tick
+        const MoverMarkScope tick;
+        CHECK(top().hit);
+        kept.remove_objects({actors[0], components[0]});
+        CHECK(!top().hit);
+        compare();
+    }
     // The rows of the movers behind a removed one move up with them.
     kept.remove_objects({actors[0], components[0]});
     CHECK(!kept.line_trace({0,-12,60}, {0,-12,-60}).hit);
