@@ -252,6 +252,92 @@ template<class V> void source(Distribution& d, std::string_view type, const V& f
     }
 }
 
+// tangents_of_key: the tangents are for one key distance, IMT_UseBrokenTangentEval of the PC (0x007b505f).
+float curve_eval(const CurvePoint* points, size_t n, float in, bool tangents_of_key = false) {
+    if (!n) return 0;
+    if (n < 2 || in <= points[0].in) return points[0].out;
+    if (in >= points[n - 1].in) return points[n - 1].out;
+    size_t i = 1;
+    while (i < n && !(in < points[i].in)) ++i;
+    const CurvePoint& p0 = points[i - 1];
+    const CurvePoint& p1 = points[i];
+    const float diff = p1.in - p0.in;
+    constexpr uint8_t kConstant = 2, kLinear = 0;
+    if (!(diff > 0) || p0.mode == kConstant) return p0.out;
+    const float alpha = (in - p0.in) / diff;
+    if (p0.mode == kLinear) return lerp(p0.out, p1.out, alpha);
+    const float a2 = alpha * alpha, a3 = a2 * alpha, length = tangents_of_key ? 1.f : diff;
+    return ((2 * a3) - (3 * a2) + 1) * p0.out + (a3 - (2 * a2) + alpha) * (p0.leave * length) +
+           (a3 - a2) * (p1.arrive * length) + ((-2 * a3) + (3 * a2)) * p1.out;
+}
+float curve_eval(const std::vector<CurvePoint>& points, float in) { return curve_eval(points.data(), points.size(), in); }
+
+Vec3 lock_axes(Vec3 v, unsigned mode) {
+    if (mode == 1 || mode == 4) v.y = v.x;
+    if (mode == 2 || mode == 4) v.z = v.x;
+    if (mode == 3) v.z = v.y;
+    return v;
+}
+bool axis_locked(unsigned mode, unsigned axis) {
+    return axis == 1 ? mode == 1 || mode == 4 : axis == 2 && mode >= 2;
+}
+
+// The table that the PC makes of a distribution object, float 0x01169b70 and vector 0x01169f70. It then asks the table alone.
+void bake(Distribution& d, const Object* object) {
+    using Source = Distribution::Source;
+    if (d.source == Source::Missing || d.source == Source::Parameter || d.source == Source::Table) return;
+    const unsigned dimension = d.vector ? 3 : 1;
+    const bool pair = d.source == Source::Uniform || d.source == Source::UniformCurve;
+    size_t keys = pair && d.source == Source::UniformCurve ? d.curve[0].size() / 2 : d.curve[0].size();
+    if (d.source == Source::Constant || d.source == Source::Uniform) keys = 0;
+    const float start = keys ? d.curve[0][0].in : 0.f;
+    const float range = keys ? d.curve[0][keys - 1].in - start : 0.f;
+    // Two entries for a straight line and for a range under .05, else 20 for each second, up to 100.
+    int entries = 2;
+    float step = range;
+    if (!(keys == 2 && d.curve[0][0].mode == 0) && !(range < .05f)) {
+        entries = std::min(int(double(range) * 20.0), 99) + 1;
+        step = entries > 1 ? float(double(range) / (entries - 1)) : 0.f;
+    }
+    Vec3 low = d.a;
+    if (d.source == Source::Uniform && d.vector) {  // 0x00de1830: the low end may be that of the high end
+        const auto mirror = apt::property(object, "MirrorFlags");
+        for (int axis = 0; axis < 3 && mirror.property && mirror.data; ++axis) {
+            const uint8_t how = mirror.data[axis * mirror.property->elem_size];
+            if (how == 0) (&low.x)[axis] = (&d.b.x)[axis];
+            else if (how == 2) (&low.x)[axis] = -(&d.b.x)[axis];
+        }
+    }
+    const uint8_t locked = pair && d.vector ? byte(ObjectFields{object}, "LockedAxes") : d.locked;
+    const bool broken = keys && byte(ObjectFields{object}.field("ConstantCurve").structure(), "InterpMethod") == 1;
+    const auto at = [&](float time, bool second) -> Vec3 {
+        if (d.source == Source::Constant) return d.a;
+        if (d.source == Source::Uniform) return second ? d.b : low;
+        Vec3 v{};
+        for (unsigned axis = 0; axis < dimension; ++axis)
+            (&v.x)[axis] = curve_eval(d.curve[axis].data() + (second ? keys : 0), keys, time, broken);
+        return v;
+    };
+    std::vector<float> table{0.f, 0.f};
+    for (int i = 0; i < entries; ++i)
+        for (int second = 0; second <= int(pair); ++second) {
+            Vec3 v = at(float(i) * step + start, second != 0);
+            if (d.vector) v = lock_axes(v, locked);
+            for (unsigned axis = 0; axis < dimension; ++axis) table.push_back((&v.x)[axis]);
+        }
+    d.op = !pair ? 1 : d.extremes ? 3 : 2;
+    d.chunk = uint8_t(dimension * (pair ? 2 : 1));
+    d.type = 0;
+    d.time_scale = step != 0.f ? 1.f / step : 0.f;
+    d.start_time = start;
+    d.lookup = std::move(table);
+    d.source = Source::Table;
+    for (auto& c : d.curve) c.clear();
+    d.a = d.b = {};
+    d.locked = 0;
+    d.extremes = false;
+}
+
 void finish_table(Distribution& d) {
     if (d.source != Distribution::Source::Missing || d.lookup.size() < 3) return;
     const uint8_t dimension = d.vector ? 3 : 1;
@@ -346,6 +432,20 @@ Distribution distribution(const Reflected& field, bool visual) {
     if (d.source == Distribution::Source::Missing)
         source(d, type_text(object), ObjectFields{object}, visual);
     finish_table(d);
+    if (visual && object && object->package && object->package->summary().is_me()) {
+        std::vector<float> stored = std::move(d.lookup);
+        const float time_scale = d.time_scale, start_time = d.start_time;
+        bake(d, object);
+        // The PC makes a table again only for an object that is dirty (0x01169eb0), and a cooked one never is.
+        // The package leaves out the operation when it is that of the class, so the object still gives it.
+        if (d.source != Distribution::Source::Table) {
+            d.lookup.clear();
+        } else if (stored.size() >= 2u + d.chunk && (stored.size() - 2) % d.chunk == 0) {
+            d.lookup = std::move(stored);
+            d.time_scale = time_scale;
+            d.start_time = start_time;
+        }
+    }
     return d;
 }
 
@@ -381,7 +481,8 @@ Distribution seen(Distribution d) {
 Distribution raw_of(const Cooked& fields, const char* name, bool visual) { return distribution(fields.field(name), visual); }
 
 Distribution raw_of(const ObjectFields& fields, const char* name, bool visual) {
-    if (fields.kept && visual)
+    const auto* package = fields.object ? fields.object->package : nullptr;
+    if (fields.kept && visual && !(package && package->summary().is_me()))
         for (auto& k : *fields.kept)
             if (k.name == name) {
                 k.name = nullptr;
@@ -663,7 +764,12 @@ template<class V> void spawn(Lod& lod, const V& fields) {
 void type_data(Lod& lod, const std::string& type) {
     lod.anim_trail = type == "ParticleModuleTypeDataAnimTrail";
     lod.mesh = type == "ParticleModuleTypeDataMesh";
-    if (lod.visual) lod.visual->sprite = type.empty();
+    if (!lod.visual) return;
+    // With PhysX off, the PC runs these two as plain sprites and plain meshes.
+    lod.visual->sprite = type.empty() || type == "ParticleModuleTypeDataPhysX";
+    lod.mesh |= type == "ParticleModuleTypeDataMeshPhysX";
+    // Their particles are always in the world, whatever bUseLocalSpace says.
+    if (lod.visual->sprite != type.empty() || lod.mesh != (type == "ParticleModuleTypeDataMesh")) lod.local = false;
 }
 
 template<class V> void template_fields(Program& p, const V& fields) {
@@ -677,36 +783,18 @@ template<class V> void template_fields(Program& p, const V& fields) {
     p.warmup_rate = number(fields, "WarmupTickRate");
 }
 
-float curve_eval(const CurvePoint* points, size_t n, float in) {
-    if (!n) return 0;
-    if (n < 2 || in <= points[0].in) return points[0].out;
-    if (in >= points[n - 1].in) return points[n - 1].out;
-    size_t i = 1;
-    while (i < n && !(in < points[i].in)) ++i;
-    const CurvePoint& p0 = points[i - 1];
-    const CurvePoint& p1 = points[i];
-    const float diff = p1.in - p0.in;
-    constexpr uint8_t kConstant = 2, kLinear = 0;
-    if (!(diff > 0) || p0.mode == kConstant) return p0.out;
-    const float alpha = (in - p0.in) / diff;
-    if (p0.mode == kLinear) return lerp(p0.out, p1.out, alpha);
-    const float a2 = alpha * alpha, a3 = a2 * alpha;
-    return ((2 * a3) - (3 * a2) + 1) * p0.out + (a3 - (2 * a2) + alpha) * (p0.leave * diff) +
-           (a3 - a2) * (p1.arrive * diff) + ((-2 * a3) + (3 * a2)) * p1.out;
-}
-float curve_eval(const std::vector<CurvePoint>& points, float in) { return curve_eval(points.data(), points.size(), in); }
-
-Vec3 lock_axes(Vec3 v, unsigned mode) {
-    if (mode == 1 || mode == 4) v.y = v.x;
-    if (mode == 2 || mode == 4) v.z = v.x;
-    if (mode == 3) v.z = v.y;
-    return v;
-}
-bool axis_locked(unsigned mode, unsigned axis) {
-    return axis == 1 ? mode == 1 || mode == 4 : axis == 2 && mode >= 2;
-}
 
 } // namespace
+
+Distribution raw_distribution(const Object* module, const char* field) { return raw_of(ObjectFields{module}, field, true); }
+Distribution baked_distribution(const Object* object, bool vector) {
+    Distribution d;
+    d.vector = vector;
+    d.visual_table = true;
+    source(d, type_text(object), ObjectFields{object}, true);
+    bake(d, object);
+    return d;
+}
 
 float Random::draw() {
     seed = seed * 196314165u + 907633515u;

@@ -1,10 +1,12 @@
 // Replays the module calls that the PC recorder wrote (tools/pc_oracle/particles.inl) through our modules.
 //   ME_PARTICLE_TAPES     the .particles.tsv files, separated by ':'
 //   ME_PARTICLE_PACKAGES  the folder of the expanded packages
+//   ME_PARTICLE_EFFECTS   the folder of the effect packages (Effects of the game)
 // Each call holds the particle before and after, and the random seed before, so the result must be the same
 // number and not only a likely one.
 #include "core/instance.h"
 #include "core/linker.h"
+#include "core/particle_source.h"
 #include "core/particle_visual.h"
 #include "test.h"
 
@@ -12,6 +14,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <set>
@@ -96,9 +99,9 @@ Tape read(const std::string& file) {
 bool ours(const std::string& cls) {
     static const std::set<std::string> known{"Lifetime","Location","LocationEmitter","LocationPrimitiveSphere",
         "LocationPrimitiveCylinder","Velocity","Acceleration","AccelerationOverLifetime","VelocityOverLifetime",
-        "AttractorPoint","KillHeight","Color","ColorOverLife","ColorScaleOverLife","Size","SizeMultiplyLife",
+        "AttractorPoint","KillHeight","KillBox","SizeMultiplyVelocity","Color","ColorOverLife","ColorScaleOverLife","Size","SizeMultiplyLife",
         "SizeScale","Rotation","RotationRate","RotationRateMultiplyLife","SubUV","Orbit","MeshRotation",
-        "MeshRotationRate"};
+        "MeshRotationRate","MeshRotationRateMultiplyLife"};
     return known.count(cls.substr(14)) != 0;
 }
 
@@ -129,6 +132,80 @@ struct Tally {
 };
 } // namespace
 
+// The package keeps the table that the editor of the PC baked, and the PC reads that one. Ours, made from the object, gives
+// its shape and its operation, so it must be the same. A few objects were changed after their table was made.
+TEST(particle_tables_equal_those_of_the_package) {
+    const char* folder = std::getenv("ME_PARTICLE_PACKAGES");
+    const char* effects = std::getenv("ME_PARTICLE_EFFECTS");
+    if (!folder || !effects) {
+        amrtest::skip("set ME_PARTICLE_PACKAGES and ME_PARTICLE_EFFECTS to compare the baked tables");
+        return;
+    }
+    Linker linker;
+    std::string why;
+    for (const char* name : {"Core","Engine","GameFramework","Ts","Tp","TdGame","TdSharedContent","TdSpContent"})
+        if (auto p = Package::load_file(std::string(folder)+'/'+name+".upk",&why)) linker.add_package(std::move(p));
+    std::vector<std::filesystem::path> files;
+    for (const auto& file : std::filesystem::directory_iterator(effects))
+        if (file.path().extension() == ".upk") files.push_back(file.path());
+    std::sort(files.begin(),files.end());
+    for (const auto& file : files)
+        if (auto p = Package::load_file(file.string(),Package::Mode::kWhole,&why)) linker.add_package(std::move(p));
+        else std::printf("  %s: %s\n",file.string().c_str(),why.c_str());
+    linker.link();
+    instantiate_all(linker,nullptr);
+    struct Count { size_t same = 0, wrong = 0, old = 0, none = 0, values = 0; double worst = 0; };
+    std::map<std::string,Count> all;
+    size_t shown = 0;
+    for (const Object* module : linker.objects()) {
+        if (!module || !module->cls || !module->props || apt::type_name(module).rfind("ParticleModule",0) != 0) continue;
+        for (const Property* q : module->cls->all_props) {
+            const auto* type = q->pk == PropKind::Struct ? prop_struct_type(q) : nullptr;
+            const std::string raw_type = type ? names().str(type->name) : std::string();
+            if (raw_type.rfind("RawDistribution",0) != 0) continue;
+            const auto raw = apt::property(module,names().str(q->name).c_str());
+            const auto table = raw.field("LookupTable");
+            const Object* object = raw.field("Distribution").object();
+            if (!object) continue;
+            auto& c = all[apt::type_name(object)];
+            if (table.array().num < 3) { ++c.none; continue; }
+            const auto ours = baked_distribution(object,raw_type == "RawDistributionVector");
+            const auto read = raw_distribution(module,names().str(q->name).c_str());
+            const float scale_pc = raw.field("LookupTableTimeScale").as<float>(PropKind::Float);
+            const float start_pc = raw.field("LookupTableStartTime").as<float>(PropKind::Float);
+            bool wrong = read.lookup.size() != size_t(table.array().num) || read.time_scale != scale_pc || read.start_time != start_pc ||
+                         read.op != ours.op || read.chunk != ours.chunk;
+            bool old = ours.lookup.size() != size_t(table.array().num) || start_pc != ours.start_time ||
+                       std::fabs(scale_pc-ours.time_scale) > 1e-5f*std::fabs(ours.time_scale);
+            for (size_t k = 2; !wrong && k < read.lookup.size(); ++k) {
+                const float pc = table.element(int(k)).as<float>(PropKind::Float);
+                wrong = read.lookup[k] != pc;
+                ++c.values;
+                if (old) continue;
+                const double off = std::fabs(double(pc)-ours.lookup[k]), scale = std::max(1.0,std::fabs(double(pc)));
+                old = off > scale*2e-5;
+                if (!old) c.worst = std::max(c.worst,off/scale);
+            }
+            wrong ? ++c.wrong : old ? ++c.old : ++c.same;
+            if ((wrong || old) && shown++ < 12) {
+                std::printf("  %s %s of %s: %zu values, the package %d\n",names().str(q->name).c_str(),apt::type_name(object).c_str(),
+                            module->path().c_str(),ours.lookup.size(),table.array().num);
+                for (size_t k = 2; k < std::min<size_t>(ours.lookup.size(),10); ++k)
+                    std::printf("    %g/%g",double(ours.lookup[k]),double(table.element(int(k)).as<float>(PropKind::Float)));
+                std::printf("\n");
+            }
+        }
+    }
+    size_t checked = 0, older = 0;
+    for (const auto& [type,c] : all) {
+        std::printf("  %-34s %5zu same, %3zu wrong, %3zu older than their object, %5zu without a table, %7zu values, worst %.1e\n",type.c_str(),c.same,c.wrong,c.old,c.none,c.values,c.worst);
+        if (type != "DistributionFloatParticleParameter") CHECK_EQ(c.wrong,size_t(0));
+        checked += c.same; older += c.old;
+    }
+    CHECK(checked > 40000);
+    CHECK(older < checked/1000);
+}
+
 TEST(particle_tape_modules_match_pc) {
     const char* files = std::getenv("ME_PARTICLE_TAPES");
     const char* folder = std::getenv("ME_PARTICLE_PACKAGES");
@@ -138,6 +215,7 @@ TEST(particle_tape_modules_match_pc) {
     }
     std::map<std::string,Tally> all;
     std::map<std::string,size_t> left;
+    std::set<std::string> told;
     std::istringstream list(files);
     for (std::string file; std::getline(list,file,':');) {
         const Tape tape = read(file);
@@ -155,7 +233,10 @@ TEST(particle_tape_modules_match_pc) {
         for (const auto& c : tape.calls) {
             const std::string cls = c.cls.substr(14)+(c.birth?" birth":" update");
             if (!ours(c.cls)) { ++left[cls+" (class not simulated)"]; continue; }
-            const auto& path = tape.effects.at(c.effect);
+            // The PC keeps its components in a pool, and the tape says nothing when one takes another template.
+            // The module belongs to its template, so its own path says which one it is.
+            std::string path = c.module.substr(0,c.module.rfind('.'));
+            if (!tape.modules.count(place(path,c.slot,c.lod))) path = tape.effects.at(c.effect);
             auto [found,fresh] = programs.emplace(path,nullptr);
             if (fresh)
                 if (const Object* system = linker.find(path,"ParticleSystem"))
@@ -164,11 +245,14 @@ TEST(particle_tape_modules_match_pc) {
             const auto& program = *found->second;
             const auto row = tape.modules.find(place(path,c.slot,c.lod));
             if (row == tape.modules.end()) { ++left["no module list"]; continue; }
-            size_t index = 0, kept = 0;
+            size_t index = 0, kept = 0, images = 0x80;
             bool here = false;
             const std::string name = c.module.substr(c.module.rfind('.')+1);
             for (const auto& m : row->second) {
                 const size_t a = m.find(':'), b = m.rfind(':');
+                // The images of a particle follow the data of all its modules, those switched off included.
+                if (m.rfind("ParticleModuleAcceleration:",0) == 0) images += 12;
+                if (m.rfind("ParticleModuleOrbit:",0) == 0) images += 0x48;
                 if (a == std::string::npos || m.substr(b+1) == "0" || !ours(m.substr(0,a))) continue;
                 if (m.substr(a+1,b-a-1) == name) { index = kept; here = true; }
                 ++kept;
@@ -176,6 +260,14 @@ TEST(particle_tape_modules_match_pc) {
             const auto& slot = program.slots.at(size_t(c.slot));
             if (!here || size_t(c.lod) >= slot.lods.size() || slot.lods[size_t(c.lod)].modules.size() != kept) {
                 ++left[cls+" (module list differs)"];
+                if (told.insert(place(path,c.slot,c.lod)).second && told.size() < 12) {
+                    std::printf("    %s slot %d LOD %d:",path.c_str(),c.slot,c.lod);
+                    for (const auto& m : row->second) std::printf(" %s",m.substr(14).c_str());
+                    std::printf("\n      ours, %zu slots:",program.slots.size());
+                    if (size_t(c.lod) < slot.lods.size())
+                        for (const auto& m : slot.lods[size_t(c.lod)].modules) std::printf(" %d",int(m.kind));
+                    std::printf("\n");
+                }
                 continue;
             }
             const auto& lod = slot.lods[size_t(c.lod)];
@@ -184,7 +276,10 @@ TEST(particle_tape_modules_match_pc) {
             const bool draws = module.value.draws() || module.extra.draws() || module.third.draws();
             // A module draws once per particle, from the last to the first. The seed of one row is known only
             // when every row was recorded.
-            if (module.kind == Kind::Sibling || module.kind == Kind::Orbit ||
+            // A script names the parameters of an effect, and the tape does not hold them.
+            const bool parameter = module.value.source == Distribution::Source::Parameter ||
+                                   module.extra.source == Distribution::Source::Parameter;
+            if (parameter || module.kind == Kind::Sibling || module.kind == Kind::Orbit ||
                 (!c.birth && draws && size_t(c.alive) != c.rows.size())) { ++tally.skipped; continue; }
             ++tally.calls;
             Random rng{c.seed};
@@ -206,14 +301,14 @@ TEST(particle_tape_modules_match_pc) {
                 s.color = vec(r.before,0x60); s.alpha = at(r.before,0x6c);
                 k.base_color = vec(r.before,0x70); k.base_alpha = at(r.before,0x7c);
                 if (module.kind == Kind::Acceleration) k.acceleration = vec(r.before,payload);
-                // The images of a particle close its data: time of the last change, column and row of the first
-                // image, blend, column and row of the second one.
-                const size_t images = r.before.size()*4-0x20;
-                const float columns = lod.visual->columns;
+                // Time of the last change, column and row of the first image, blend, column and row of the second one.
+                // A mesh keeps the place in the texture instead of the column and the row.
+                const float columns = lod.visual->columns, rows = lod.visual->rows;
+                const float col = lod.mesh ? columns : 1.f, line = lod.mesh ? rows*columns : columns;
                 if (module.kind == Kind::SubUV && !c.birth) {
-                    s.first = uint8_t(at(r.before,images+4)+at(r.before,images+8)*columns);
+                    s.first = uint8_t(at(r.before,images+4)*col+at(r.before,images+8)*line);
                     s.blend = at(r.before,images+12);
-                    s.second = uint8_t(at(r.before,images+16)+at(r.before,images+20)*columns);
+                    s.second = uint8_t(at(r.before,images+16)*col+at(r.before,images+20)*line);
                     k.image_time = at(r.before,images);
                 }
                 CHECK(replay_module(program,k));
@@ -236,10 +331,11 @@ TEST(particle_tape_modules_match_pc) {
                 if (module.kind == Kind::Acceleration)
                     tally.compare(c,r.index,"acceleration",vec(r.before,payload),k.acceleration,vec(r.after,payload));
                 if (module.kind == Kind::SubUV) {
-                    const auto cell = [&](size_t o) { return at(r.after,images+o)+at(r.after,images+o+4)*columns; };
+                    const auto cell = [&](size_t o) { return at(r.after,images+o)*col+at(r.after,images+o+4)*line; };
                     tally.compare(c,r.index,"first image",0,float(s.first),cell(4));
                     tally.compare(c,r.index,"blend",0,s.blend,at(r.after,images+12));
-                    tally.compare(c,r.index,"second image",0,float(s.second),cell(16));
+                    // The PC always writes the second image, but shows it only when it blends.
+                    if (s.blend != 0) tally.compare(c,r.index,"second image",0,float(s.second),cell(16));
                 }
             }
         }

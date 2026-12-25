@@ -73,6 +73,11 @@ struct Distribution {
     Vec3 value(float time, Random& rng, const Parameters& params) const;
 };
 
+// The lookup table that the PC makes of a distribution object. Source::Parameter and Missing have none.
+Distribution baked_distribution(const Object* object, bool vector);
+// What a module of a package reads for the picture.
+Distribution raw_distribution(const Object* module, const char* field);
+
 enum class Kind : uint8_t {
     Lifetime, Location, Sphere, Cylinder, Velocity, Acceleration,
     AccelerationOverLife, VelocityOverLife, AttractorPoint, KillHeight, KillBox, Sibling,
