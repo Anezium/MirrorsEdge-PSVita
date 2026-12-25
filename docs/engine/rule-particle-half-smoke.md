@@ -3,7 +3,7 @@ title: Broad smoke is drawn at half its size, one quad for the sprites that lie 
 kind: rule
 scope: engine
 status: proposed
-commits: [2c1b286b3, 7a1625686]
+commits: [2c1b286b3, 7a1625686, 7c8e0d99c]
 files: [src/core/particle_half.h, src/vita/particle_render.cpp, src/vita/render.cpp, shaders/particle_smoke_f.cg, shaders/particle_smoke2_f.cg, shaders/particle_join_v.cg, shaders/particle_join_f.cg, shaders/particle_clear_f.cg]
 games: [Mirror's Edge]
 ---

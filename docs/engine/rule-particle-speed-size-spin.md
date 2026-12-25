@@ -3,7 +3,7 @@ title: Speed curve, size by speed, spin by life and kill box of the particles, a
 kind: rule
 scope: engine
 status: host-proven
-commits: [e72ad7cd, 6d52a5aa, 244ee2f6, 50b2cc9f]
+commits: [e72ad7cd, 6d52a5aa, 244ee2f6, 50b2cc9f, 5d1c00a99, 8c5917f4f]
 files: [src/core/particle_visual.cpp, src/core/particle_visual.h, src/core/particle_life.cpp, src/core/particle_program.cpp, src/core/particle_program.h, src/core/particle_kill_box.h, tools/pc_function_bench/cases_particles.py, tools/pc_function_bench/host_particles.cpp]
 games: [Mirror's Edge]
 ---

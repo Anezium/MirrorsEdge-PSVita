@@ -3,7 +3,7 @@ title: What the console gets of a particle material, one picture and a line of n
 kind: format
 scope: game
 status: proposed
-commits: [ff1ea1b39, fad01c37d, 1fe1f3c7a, e07de8d46, a298df2cb, 2cc01c1c3, c91c65317]
+commits: [ff1ea1b39, fad01c37d, 1fe1f3c7a, e07de8d46, a298df2cb, 2cc01c1c3, c91c65317, c3a259ef8, 66f059db0]
 files: [src/core/particle_look.h, src/core/particle_look.cpp, tools/me_cook_particles.cpp, tools/me_particle_material.h, shaders/particle_look_f.cg, src/vita/particle_render.cpp]
 games: [Mirror's Edge]
 ---
@@ -61,7 +61,7 @@ Without `particles.flag` the list is not read, no effect has a picture side, and
 follow (12 codes of 255 in the mean, and more than .3 of what would be missing without it) is left out and named. It is never drawn wrongly without a word.
 
 ## Proof
-COUNTED with all effects of the game: 253 materials, 218 drawn, 98 meshes, 16.4 MB of pictures. MEASURED on the host against the graph, in
+COUNTED with all effects of the game, by the cook before the steps of the fade had their last limit (to count again): 253 materials, 218 drawn, 98 meshes, 16.4 MB of pictures. MEASURED on the host against the graph, in
 codes of 255: the dust of the hands .08 in the mean half way between two steps, grey cloth .12. `particle_look_steps_of_the_console_match_the_reference`
 holds the shader to one or two codes of the reference. `particle_visual` and `particle_look` check each rule of the list with numbers made
 by hand.
