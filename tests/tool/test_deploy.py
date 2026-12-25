@@ -527,8 +527,10 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertEqual(sorted((self.root / "work/asked").read_text().splitlines()), [
             f"--chapters {out}/sp02/chapter.tsv --check {out}/sp02/levels.vlp --stage SP02 {out}/sp02 --free 3 2 1 --cap 83886080",
             f"--check {out}/sp01b/levels.vlp --stage SP01b {out}/sp01b --cap 83886080"])
-        self.config["host_only"].append("chapter.tsv")
-        with self.assertRaisesRegex(release.Refused, "would omit sp02/chapter.tsv"):
+        self.assertEqual(install.shipped(dict.fromkeys(["sp02/chapter.tsv", "sp02/E0/scene/reach.tsv"], "1"),
+                                         dict(self.config, host_only=[".tsv"])), ["sp02/chapter.tsv"])
+        self.config["host_only"].append("levels.vlp")
+        with self.assertRaisesRegex(release.Refused, "would omit sp0"):
             self.install()
         self.config["pack"] += '; mkdir "$OUT/sp03"; echo a > "$OUT/sp03/levels.vlp"'
         with self.assertRaisesRegex(release.Refused, "sp03/levels.vlp: the game file describes no level pack"):

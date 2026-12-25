@@ -310,7 +310,8 @@ def shipped(files, config):
     for name in sorted(files, key=loader_order):
         if name == EBOOT or name.lower().endswith(".vpk"):
             continue
-        if name.endswith(tuple(config.get("host_only", []))):
+        # The table of a chapter goes on the card, although the reports beside it, of the same kind of file, stay here.
+        if name.endswith(tuple(config.get("host_only", []))) and not re.fullmatch(r"[^/]+/chapter\.tsv", name):
             continue
         if any(fnmatch.fnmatch(name, p) for p in config.get("once", [])):
             first = seen.setdefault((name.partition("/")[0], name.rpartition("/")[2]), name)
