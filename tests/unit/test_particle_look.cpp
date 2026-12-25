@@ -145,6 +145,7 @@ TEST(particle_moving_picture_follows_the_clock) {
     const auto draw = [&] {
         VisualSimulator s;
         auto view = looking(1);
+        view.camera.origin = {4850,0,0};  // from 5000 away a sprite of this size has no pixel and is left out
         view.seconds = 1.75;
         s.look_from(view);
         s.advance({command(VisualAction::Activate,p)});
@@ -278,13 +279,14 @@ TEST(particle_beam_gets_narrower_near_the_eye) {
     CHECK(line_of(l,125) == .5f && line_of(l,250) == 1 && line_of(l,5000) == 1 && line_of(l,-5) == 0);
     auto p = fountain(0);
     auto& lod = p->slots[0].lods[0];
+    lod.modules.pop_back();  // no speed: the corners stay 50 and 250 in front of the eye
     lod.mesh = true;
     lod.visual->mesh_triangles = {{{-25,-5,0},{},0,0},{{25,5,0},{},255,255},{{25,-5,0},{},255,0}};  // the size of a particle is 4
     const auto draw = [&] {
         lod.visual->material.look = std::make_shared<Look>(l);
         VisualSimulator s;
         auto view = looking(1);
-        view.camera.origin = {4850,0,0};
+        view.camera.origin = {4850,0,30};  // above it, else its one plane is seen from the edge
         s.look_from(view);
         s.advance({command(VisualAction::Activate,p)});
         for (int i = 0; i < 8; ++i) s.advance({command(VisualAction::Step)});
