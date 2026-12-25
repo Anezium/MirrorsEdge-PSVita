@@ -2686,14 +2686,17 @@ void bot_vault_location(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     const auto diff = minus(hand, start);
     Vec3 point = plus(start, {0, 0, actor_shape(w, pawn).half_extent.z});
     const auto from = plus(start, {0, 0, diff.z * .5f});
-    const auto to = plus(from, times(pc_flat_normal(diff), std::sqrt(dot3(diff, diff))));
+    // 011F3480 keeps the rise and the sum wide until the root is taken.
+    const double x = diff.x, y = diff.y, rise = double(hand.z) - start.z;
+    const auto to = plus(from, times(pc_flat_normal(diff), float(std::sqrt((x * x + y * y) + rise * rise))));
     SweepHit hit{};
     if (collision_world() && movement_hit(w, pawn, from, to, {}, 0x2086, hit)) {
         const auto rot = w.get_rot(pawn, "Rotation");
         float forward[3];
         rot_to_vector(rot.pitch, rot.yaw, forward);
-        const Vec3 line{forward[0] * 25.f, forward[1] * 25.f, 0};
         const auto at = w.get_vec(pawn, "Location");
+        // The PC keeps a point 25 units on, not the direction: it is rounded where he stands, and that decides a far place.
+        const auto line = minus(plus(at, times(pc_flat_normal({forward[0], forward[1], forward[2]}), 25.f)), at);
         const float divisor = dot3(line, hit.normal);
         if (std::abs(divisor) > 1.e-6f) {
             const bool low = w.get_bool(move, "bVaultOnto") && !w.get_bool(move, "bHighVault");

@@ -47,11 +47,9 @@ struct MoveWorld final : CollisionWorld {
         const double x = double(end.x) - start.x, y = double(end.y) - start.y, length = std::sqrt(x * x + y * y);
         if (kind > 2 && kind < 7 && length > 0.) n = {float(-x / length), float(-y / length), 0.f};
         if (double(n.x) * (double(end.x) - start.x) + double(n.y) * (double(end.y) - start.y) + double(n.z) * (double(end.z) - start.z) > 0.) n = {-n.x, -n.y, -n.z};
-        if (mesh) {
-            uint32_t time = word(&hit->time, PropKind::Float) | 1;
-            std::memcpy(&hit->time, &time, sizeof time);
-            pcbench::bare_contact(*hit, extent, query);
-        }
+        const uint32_t time = word(&hit->time, PropKind::Float) | mesh;  // a time that is odd by itself is one of a mesh too
+        std::memcpy(&hit->time, &time, sizeof time);
+        pcbench::bare_contact(*hit, extent, query);
         return true;
     }
     bool ask(const std::string& kind, const Vec3& start, const Vec3& end, const Vec3& extent, uint32_t flags, SweepHit* hit,

@@ -167,6 +167,36 @@ TEST(me_find_spot_uses_a_sourceless_volume_check) {
     CHECK_EQ(mock.point_calls.size(), size_t(1));
 }
 
+// Trace of a script ends in the line check of the PC (0x00ef7090 calls 0x00c14910). Each kind of thing gives a place that is
+// already stepped back from the contact: half a unit for the level BSP, one for a brush and a simple shape, four for a mesh.
+TEST(me_script_trace_steps_back_from_every_kind_of_contact) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime, session, game)) return;
+    ScriptedCollisionWorld mock;
+    ScopedCollision guard(&mock);
+    const Vec3 start{0, 0, 100}, end{0, 0, -900};
+    constexpr struct { CollisionSource source; float back; } kinds[] = {
+        {CollisionSource::Bsp, .5f}, {CollisionSource::Brush, 1}, {CollisionSource::Convex, 1}, {CollisionSource::StaticMesh, 4}};
+    for (const auto& kind : kinds) {
+        SweepHit met{};
+        met.hit = true;
+        met.time = .5f;
+        met.location = {0, 0, -400};
+        met.normal = {0, 0, 1};
+        met.actor = game.pawn;
+        met.source = kind.source;
+        mock.push_hit(met);
+        Vec3 place{};
+        call_native(*runtime.vm, game.pawn, "Trace", [&](Function* fn, uint8_t* parms) {
+            put_field(fn, parms, "TraceEnd", end);
+            put_field(fn, parms, "TraceStart", start);
+        }, [&](Function* fn, const uint8_t* parms) { place = get_field<Vec3>(fn, parms, "HitLocation"); });
+        CHECK_NEAR(place.z, -400.f + kind.back, 1e-3f);
+    }
+}
+
 // Phase 1 Batch 1A: GetLastMovementTraceInfoStatic (0x011f2d80),
 // TestCanUnCrouch (0x011fa8d0), UTdMove_Crouch::PrePerformPhysics (0x011fe160),
 // FloorDeclineTooSteep (0x011f30a0), and CheckDoubleJump (0x011f5820).

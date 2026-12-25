@@ -9,8 +9,8 @@
 // The floor under him is answered by the case.
 namespace amr::me_trace {
 template<class... Rest>
-bool given_floor(World&, Object*, Vec3 from, Vec3 to, Vec3 size, uint32_t flags, SweepHit& hit, bool simple = false,
-                 bool component = false, Rest&&...) {
+bool given_floor(World&, Object*, Vec3 from, Vec3 to, Vec3 size, uint32_t flags, SweepHit& hit, bool simple = true,
+                 bool component = true, Rest&&...) {
     if (pcbench::Ground::here()) {
         const bool found = pcbench::Ground::sweep(from, to, size, hit);
         if (found && component) component_contact(hit, from, to, size);
