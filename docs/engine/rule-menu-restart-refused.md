@@ -63,11 +63,11 @@ PC recordings of the ride at 30 steps a second. Frame 0 is the button; "held" is
 | Death at 300, once the lift is up and the level loads | - | free, but the roof has not come 1,460 frames later |
 
 ## Limits and reuse
-- A death in the second lift can still hold the player for good, as on the PC. The window lasts as long as the level
-  loads, so it is wider on the console. The home-made menu then offers its restart, which frees the player. The real
-  menus have no restart: Quit, then Continue, does it (owner, 24 Dec 2026: the pause stays as on the PC).
-- The script clears its flag one tick before the lift lets go. A restart in that tick ends in a fall and a new start at
-  the next checkpoint. The PC rule has the same tick.
+- Since the rule [a restart in a lift](rule-restart-in-a-lift.md), a death or a restart in a lift does no harm. The tables
+  above were measured before it. Without that rule, as on the PC, only Quit, then Continue, frees her in the real menus, which
+  have no restart (owner, 24 Dec 2026: the pause stays as on the PC).
+- The script clears its flag one tick before the lift lets go, so the entry of the home-made menu is there for that tick. The PC
+  rule has the same tick.
 - The script of the PC greys the entry when it is refused, but the pause of the story in the PC files
   (`TdUI_InGame.TdSPPause`) has no such button: only resume, options and quit (READ in every interface package). The entry
   of the home-made menu is an addition of the port, and the real menus do not have it.
