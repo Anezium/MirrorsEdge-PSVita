@@ -5224,6 +5224,34 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
         }
         return emitter;
     }
+    if (fcls == "Engine.ActorFactoryPhysicsAsset" && !loose_old) {
+        // 00ee2390. A thing with loose parts, thrown.
+        auto* asset = object_ref(world_, factory, "PhysicsAsset");
+        auto* mesh = object_ref(world_, factory, "SkeletalMesh");
+        if (asset && !mesh) mesh = object_ref(world_, asset, "DefaultSkelMesh");
+        auto kind = [&](const char* field) {
+            auto* v = object_ref(world_, factory, field);
+            return v && v->kind == ObjKind::Class ? static_cast<Class*>(v) : nullptr;
+        };
+        auto* type = kind("GameplayActorClass") ? kind("GameplayActorClass") : kind("NewActorClass");
+        auto* thing = asset && mesh && type ? world_.spawn(type, nullptr, Name{}, loc, rot, nullptr, nullptr) : nullptr;
+        auto* component = thing ? object_ref(world_, thing, "SkeletalMeshComponent") : nullptr;
+        if (!component) return thing;
+        world_.set_object(component, "SkeletalMesh", mesh);
+        world_.set_object(component, "PhysicsAsset", asset);
+        world_.set_object(thing, "ReplicatedMesh", mesh);
+        world_.set_object(thing, "ReplicatedPhysAsset", asset);
+        for (const char* flag : {"bNotifyRigidBodyCollision", "bUseCompartment", "bCastDynamicShadow"})
+            world_.set_bool(component, flag, world_.get_bool(factory, flag));
+        world_.set_vec(thing, "DrawScale3D", world_.get_vec(factory, "DrawScale3D"));
+        world_.set_bool(thing, "bDamageAppliesImpulse", world_.get_bool(factory, "bDamageAppliesImpulse"));
+        world_.set_vec(thing, "Velocity", world_.get_vec(factory, "InitialVelocity"));
+        if (vm_.me_state) {
+            auto& bodies = vm_.me_state->rigid_bodies;
+            if (bodies.of(world_, component, thing) && world_.get_bool(factory, "bStartAwake")) bodies.wake(component);
+        }
+        return thing;
+    }
     if (fcls != "AliceGame.AliceActorFactoryArchetypeAI" && !td_ai && !td_heli) {
         log_once("factory:" + fcls, "Kismet actor factory: CreateActor of " + fcls +
                                         " is not implemented; no actor is created");
@@ -6254,6 +6282,19 @@ int Kismet::notify_death(Object* pawn, Object* instigator) {
         if (activate_event(ev, originator, evt_instigator, nullptr, false)) ++fired;
     }
     return fired;
+}
+
+void Kismet::notify_rigid_collision(Object* actor, Object* other, float speed, Vec3 at) {
+    const auto* kind = lk_.find_class("Engine.SeqEvent_RigidBodyCollision");
+    if (checkpoint_boot_ || !actor || !kind) return;
+    for (Object* ev : object_array(world_, actor, "GeneratedEvents")) {
+        if (!ev || !ev->is_a(kind) || !(speed > world_.get_float(ev, "MinCollisionVelocity"))) continue;
+        if (!check_activate(ev, actor, other, nullptr, false)) continue;
+        for (Object* var : variables_matching(ev, nullptr, "ImpactVelocity"))
+            if (world_.prop_of(var, "FloatValue")) world_.set_float(var, "FloatValue", speed);
+        for (Object* var : variables_matching(ev, nullptr, "ImpactLocation"))
+            if (world_.prop_of(var, "VectValue")) world_.set_vec(var, "VectValue", at);
+    }
 }
 
 // AActor::Destroyed: the engine fires the actor's SeqEvent_Destroyed events.
