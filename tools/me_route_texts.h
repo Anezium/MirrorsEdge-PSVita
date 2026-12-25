@@ -1,6 +1,7 @@
 #pragma once
 // ME_ROUTE_TEXTS=<file>: every text of the training that a person sees, with the tick where it opens and the one where it
 // closes, from our HUD or from the scenes of the PC. Two runs, without and with ME_ROUTE_MENUS, go beside each other.
+// ME_ROUTE_PICTURES=<folder>: with the menus, a picture of the open scenes 12 ticks after each change, without the level.
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -9,10 +10,15 @@
 
 #include "automation/scene_eyes.h"
 #include "core/me_world.h"
+#include "core/ui/base.h"
+#include "core/ui/ui.h"
+#include "host/ui_picture.h"
 
 class RouteTexts {
     std::unique_ptr<FILE, decltype(&std::fclose)> out{nullptr, std::fclose};
     std::map<std::string, std::string> open;  // kind, text
+    const char* pictures = std::getenv("ME_ROUTE_PICTURES");
+    int due = -1;
 
 public:
     RouteTexts() {
@@ -42,6 +48,13 @@ public:
             if (const auto at = now.find(one.first); at == now.end() || at->second != one.second) row("close", one);
         for (const auto& one : now)
             if (const auto at = open.find(one.first); at == open.end() || at->second != one.second) row("open", one);
+        if (open != now) due = tick + 12;
+        if (auto* menus = game.menus(); pictures && menus && tick == due) {
+            amr::ui::DrawList list;
+            menus->runtime().draw(list);
+            write_ui_picture(list, amr::ui::menu_fade(menus->runtime()), 960, 544, "", std::string(pictures) + "/" + std::to_string(tick) + ".ppm",
+                             &menus->runtime().world.linker());
+        }
         open = std::move(now);
         std::fflush(out.get());
     }

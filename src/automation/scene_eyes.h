@@ -24,19 +24,24 @@ inline Object* find(MeMenus& menus, const char* type) {
     return found;
 }
 
-// The markup of a text with the marks that a route knows, "[L]" for <StringAliasBindings:GBA_Jump>.
+// The markup of a text with the marks that a route knows, "[L]" for <StringAliasBindings:GBA_Jump>. A text has a mark for
+// each key of a gesture, and our HUD shows the same button once: so do these.
 inline std::string marks(const std::string& text, MeHudLanguage language) {
-    std::string out;
+    std::string out, last;
     for (size_t i = 0; i < text.size();) {
         if (text.compare(i, 12, "<StringAlias") == 0) {
             const auto from = text.find(':', i), end = text.find('>', i);
             if (from < end && end != std::string::npos) {
-                out += MeHud::button(text.substr(from + 1, end - from - 1), language);
+                const auto mark = MeHud::button(text.substr(from + 1, end - from - 1), language);
+                if (mark != last) out += mark;
+                last = mark;
                 i = end + 1;
                 continue;
             }
         }
-        out += text[i++];
+        if (text[i] != ' ') last.clear();
+        if (text[i] != ' ' || out.empty() || out.back() != ' ') out += text[i];
+        ++i;
     }
     return out;
 }
