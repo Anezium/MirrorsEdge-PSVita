@@ -3,7 +3,7 @@ title: Draw every animated actor and pawn, and report the ones that cannot be dr
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [6bda9ed0, b301045a, 194bab37, 06f364f1, 20c2dc0a, 71bf7e80]
+commits: [6bda9ed0, b301045a, 194bab37, 06f364f1, 20c2dc0a, 71bf7e80, 2a0f66120]
 files: [src/core/animtree.cpp, src/vita/render.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, tools/me_cook_characters.cpp, tests/unit/test_me_sp01_vita.cpp, tools/presence_check/presence_check.py]
 games: [Mirror's Edge]
 ---
@@ -58,6 +58,8 @@ PC reference of 2026-12-22: 14 drawn poses of the officers and 10 of the gunners
 matrices the cooked meshes differ from the package meshes by 0.00006 units at most. With the bone order of the other
 patrol body, 85 vertices of the officer move, by up to 2.7 units.
 `me_story_the_people_of_a_scene_are_drawn` starts every scene of a level and asks for a file for each person in it.
+In the last level of chapter 9 it finds Kate, Faith, Jacknife, the officers and the helicopter; with the rule of before it
+is red on Kate. The cut scenes of 28 zones of chapters 3, 7, 8 and 9 cook to the end (host, 2026-12-25).
 `me_flight_factory_bots_have_a_cooked_body` reads every AI factory of Flight E3 to E8 from the packages, met on the
 route or not, and asks for a cooked mesh with the same bones.
 
