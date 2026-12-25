@@ -80,11 +80,12 @@ void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates*
 // The same work for levels that arrive, in steps. The levels stay linked
 // until the last step: the cursor holds their objects.
 struct StoryRetention {
-    size_t package = 0, cursor = 0, kept = 0, decoded = 0;
+    size_t package = 0, cursor = 0, kept = 0, decoded = 0, figured = 0;
     bool listed = false;
     std::set<std::string_view> template_paths;  // of StoryTemplates::paths
     std::set<Object*> sets, meshes, components;
     std::vector<Object*> roots, assets, people;  // people: bodies and clips of the pedestrians
+    std::vector<Object*> figures;               // meshes of the figures that stand in a level
 };
 // False when the time was `over` before the last step.
 bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates& templates, StoryRetention& work,
