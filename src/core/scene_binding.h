@@ -10,11 +10,20 @@ class Linker; class World; class StreamingState; struct Object;
 struct SceneBinding {
     std::string actor, component, level;
     float baked_actor[16] = {};
+    // A body: a mesh that Kismet can give to actors of the level (SeqAct_SetStaticMesh). It is cooked once,
+    // where one of them stands. `actor` is this mark and `component` the path of the mesh.
+    static constexpr const char* any_actor = "*";
+    bool body() const { return actor == any_actor; }
+    // Box of the cooked vertices of a body, found when the scene is read. Empty when nobody measured it.
+    float lo[3] = {}, hi[3] = {-1, -1, -1};
+    bool boxed() const { return hi[0] >= lo[0]; }
 };
 struct SceneBindingState {
     float delta[16] = {};
     bool visible = false;
     bool resolved = false;
+    // A body is never visible itself. Its wearers are `count` states from `first`, behind those of the bindings.
+    uint32_t first = 0, count = 0;
 };
 const char* scene_door_path();
 bool scene_binding_target(Object* component);
@@ -25,6 +34,7 @@ bool scene_binding_delta(const float baked[16], const float live[16], float delt
 void scene_matrix_multiply(const float a[16], const float b[16], float out[16]);
 // Call on every rendered frame, after world/streaming updates, even if no VM tick.
 // Null streaming state explicitly means an initially adopted level only.
+// The result has one state for each binding, then one for each actor that wears a body.
 std::vector<SceneBindingState> sync_scene_bindings(const std::vector<SceneBinding>& bindings,
     World& world, const StreamingState* streaming);
 
@@ -52,9 +62,11 @@ public:
 #else
     void check(World&, const StreamingState*) const {}
 #endif
+    size_t placed_actors() const;  // rows of the scene that name an actor, so without the bodies
     size_t questions() const { return questions_; }  // bindings searched by path so far
 
 private:
+    void follow_swaps(World& world);
     bool sync_impl(World& world, const StreamingState* streaming, bool bound_only);
     struct Flag {
         int32_t offset = 0;
@@ -77,10 +89,14 @@ private:
         const Object* actor = nullptr;  // for comparison only
         std::vector<Name> component_path;
         uint64_t miss_revision = ~uint64_t(0);
+        bool body = false;
     };
-    std::vector<SceneBinding> bindings_;
+    std::vector<SceneBinding> bindings_;  // Those of the scene, then the wearers of its bodies.
     std::vector<Target> targets_;
     std::vector<SceneBindingState> states_;
+    size_t placed_ = 0;
+    std::vector<const Object*> swapped_;  // Actors that do not show their cooked mesh, sorted. Never followed.
+    uint64_t swap_revision_ = 0;
     uint64_t revision_ = 0;
     uint32_t generation_ = 0;
     size_t questions_ = 0;

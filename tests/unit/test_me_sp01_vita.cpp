@@ -4,9 +4,11 @@
 #include "core/ai_arrival.h"
 #include "core/template_copy.h"
 #include "tree_text.h"
+#include "core/mesh.h"
 #include "core/perf.h"
 #include "vita/scene_batch.h"
 #include "../../tools/me_host_display.h"
+#include "../../tools/me_mesh_bodies.h"
 #include "core/particle_life.h"
 #include "core/particle_program.h"
 #include "../../src/core/work_counts.h"
@@ -1030,7 +1032,9 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
                 throw std::runtime_error(why);
             SceneBindingPlan plan(rows);
             if (!session.commit_zone_swap(zone, plan, why)) throw std::runtime_error(why);
-            CHECK_EQ(session.sync_bindings(plan).size(), count);
+            const size_t bodies = size_t(std::count_if(rows.begin(), rows.end(), [](const auto& b) { return b.body(); }));
+            CHECK_EQ(rows.size() - bodies, count);
+            CHECK(session.sync_bindings(plan).size() >= rows.size());
             CHECK(session.bindings_complete() && session.active_zone_index() == zone);
         };
         auto* pc = w.local_player()->controller();
@@ -1357,6 +1361,8 @@ TEST(mover_bindings_follow_actors_and_packages) {
     auto& lk = w.linker();
     const auto* stream = &session.story().streaming->state();
     auto rows = scene.bindings;
+    // The bodies have a case of their own, and no actor to search.
+    rows.erase(std::remove_if(rows.begin(), rows.end(), [](const auto& b) { return b.body(); }), rows.end());
     if (rows.size() < 10) throw std::runtime_error("few movers");
     SceneBindingPlan plan(rows);
     size_t asked = 0;
@@ -1464,6 +1470,198 @@ TEST(mover_bindings_follow_actors_and_packages) {
     CHECK_EQ(same("and stays away", 0, true), rows.size() - gone);
 }
 
+// The cars of the streets have no mesh, or one of five: Kismet gives each a new body on every trip
+// (SeqAct_RandomSwitch, SeqAct_SetStaticMesh). The renderer must get that body where the actor stands.
+TEST(mesh_changes_of_kismet_reach_the_picture) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) {
+        amrtest::skip("needs ME_SP01_DATA and ME_SP01_STAGE");
+        return;
+    }
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    const auto* stream = &session.story().streaming->state();
+    const auto mesh_of = [&](Object* actor) {
+        return w.get_object(w.get_object(actor, "StaticMeshComponent"), "StaticMesh");
+    };
+    // Every body that an action can give, cooked where the first actor stands, and the placed meshes.
+    std::map<std::pair<std::string, std::string>, Object*> bodies;
+    std::map<Object*, Object*> cars;  // actor, first mesh
+    std::vector<SceneBinding> rows;
+    for (auto* op : w.linker().objects()) {
+        if (!op || !op->props || !apt::is_a(op, "SeqAct_SetStaticMesh") || (op->flags & RF_ArchetypeObject)) continue;
+        auto* mesh = w.get_object(op, "NewStaticMesh");
+        for (auto* actor : amr::me::mesh_targets(op)) {
+            if (!w.is_live(actor)) continue;
+            if (cars.emplace(actor, mesh_of(actor)).second && mesh_of(actor)) {
+                SceneBinding placed;
+                CHECK(capture_scene_binding(w.get_object(actor, "StaticMeshComponent"), &placed));
+                rows.push_back(placed);
+            }
+            if (mesh) bodies.emplace(std::pair(actor->outer->path(), mesh->path()), actor);
+        }
+    }
+    const size_t placed = rows.size();
+    for (const auto& [key, actor] : bodies) {
+        SceneBinding b;
+        CHECK(capture_scene_binding(w.get_object(actor, "StaticMeshComponent"), &b));
+        b.actor = SceneBinding::any_actor;
+        b.component = key.second;
+        rows.push_back(b);
+    }
+    CHECK(cars.size() > 10 && bodies.size() > 3);
+    SceneBindingPlan plan(rows);
+    size_t changed = 0, shown = 0, bad = 0, unlike = 0, other = 0;
+    std::map<Object*, Object*> last = cars;
+    std::set<Object*> moved;
+    for (int frame = 0; frame < 900; ++frame) {
+        CHECK(session.tick_pad({}));
+        other = 0;
+        for (auto& [actor, was] : last) if (mesh_of(actor) != was) { ++changed; moved.insert(actor); was = mesh_of(actor); }
+        const auto* early = plan.sync_bound(w, stream);
+        const auto& states = early ? *early : plan.sync(w, stream);
+        const auto slow = sync_scene_bindings(rows, w, stream);
+        unlike += slow.size() != states.size();
+        for (size_t i = 0; i < std::min(slow.size(), states.size()); ++i)
+            unlike += slow[i].visible != states[i].visible || slow[i].first != states[i].first ||
+                      slow[i].count != states[i].count || std::memcmp(slow[i].delta, states[i].delta, sizeof slow[i].delta);
+        // What is drawn: mesh and place, from the states alone.
+        struct Place { std::string mesh; Vec3 at; };
+        std::vector<Place> drawn, wanted;
+        const auto put = [&](const SceneBinding& b, const SceneBindingState& s, const std::string& mesh) {
+            if (!s.visible) return;
+            float at[16];
+            scene_matrix_multiply(s.delta, b.baked_actor, at);
+            drawn.push_back({mesh, {at[12], at[13], at[14]}});
+        };
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (i < placed) put(rows[i], states[i], cars.at(w.linker().find(rows[i].actor))->path());
+            else for (uint32_t k = 0; k < states[i].count; ++k) put(rows[i], states[states[i].first + k], rows[i].component);
+        }
+        for (const auto& [actor, first] : cars) {
+            auto* c = w.get_object(actor, "StaticMeshComponent");
+            const auto& level = actor->outer->package->name();
+            if (!mesh_of(actor) || w.get_bool(actor, "bHidden") || w.get_bool(c, "HiddenGame") ||
+                !stream->is_loaded(level) || !stream->is_visible(level)) continue;
+            wanted.push_back({mesh_of(actor)->path(), w.get_vec(actor, "Location")});
+            other += mesh_of(actor) != first;
+        }
+        shown = std::max(shown, wanted.size());
+        bool same = drawn.size() == wanted.size();
+        for (const auto& p : wanted) {
+            const auto it = std::find_if(drawn.begin(), drawn.end(), [&](const Place& d) {
+                return d.mesh == p.mesh && std::hypot(d.at.x - p.at.x, d.at.y - p.at.y, d.at.z - p.at.z) < .1f;
+            });
+            if (it != drawn.end()) drawn.erase(it);
+            else if (same = false; bad < 2)
+                std::printf("    frame %d: %s not drawn at %.2f %.2f %.2f\n", frame, p.mesh.c_str(), p.at.x, p.at.y, p.at.z);
+        }
+        bad += !same;
+    }
+    std::map<std::string, std::pair<int, int>> models;  // cars placed with it, cars that wear it at the end
+    for (const auto& [actor, first] : cars) {
+        if (first) ++models[first->path()].first;
+        if (mesh_of(actor)) ++models[mesh_of(actor)->path()].second;
+    }
+    for (const auto& [mesh, n] : models) std::printf("    %s: %d placed, %d now\n", mesh.c_str(), n.first, n.second);
+    std::printf("    cars=%zu (%zu placed with a mesh) bodies=%zu changes=%zu of %zu cars, shown at once=%zu, other than "
+                "placed=%zu, wrong frames=%zu\n", cars.size(), placed, bodies.size(), changed, moved.size(), shown, other, bad);
+    CHECK(changed > 5);
+    CHECK(shown > 5);
+    CHECK_EQ(bad, 0u);
+    CHECK_EQ(unlike, 0u);
+}
+
+// The scenes of the Edge hold each of those bodies once for its level, where the actor of its row stands.
+TEST(scenes_hold_the_bodies_that_kismet_gives) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) {
+        amrtest::skip("needs ME_SP01_DATA and ME_SP01_STAGE");
+        return;
+    }
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    std::set<std::pair<std::string, std::string>> wanted;
+    for (auto* op : w.linker().objects()) {
+        if (!op || !op->props || !apt::is_a(op, "SeqAct_SetStaticMesh") || (op->flags & RF_ArchetypeObject)) continue;
+        if (auto* mesh = w.get_object(op, "NewStaticMesh"))
+            for (auto* actor : amr::me::mesh_targets(op)) wanted.emplace(actor->outer->path(), mesh->path());
+    }
+    CHECK(wanted.size() > 3);
+    size_t bodies = 0;
+    for (const auto zone : {Sp01RenderZone::Zone0, Sp01RenderZone::Zone2}) {
+        const std::string path = session.zone_scene_path(zone);
+        SceneData scene;
+        if (!load_scene_file(path, &scene, &why)) throw std::runtime_error(why);
+        for (size_t i = 0; i < scene.bindings.size(); ++i) {
+            const auto& b = scene.bindings[i];
+            if (!b.body()) continue;
+            ++bodies;
+            wanted.erase({b.level, b.component});
+            auto* asset = w.linker().find(b.component);
+            RenderMesh mesh;
+            size_t triangles = 0, authored = 0, lit = 0;
+            Vec3 light{};
+            Vec3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f}, from = lo, to = hi;
+            const auto grow = [](Vec3& a, Vec3& z, Vec3 p) {
+                a = {std::min(a.x, p.x), std::min(a.y, p.y), std::min(a.z, p.z)};
+                z = {std::max(z.x, p.x), std::max(z.y, p.y), std::max(z.z, p.z)};
+            };
+            for (const auto& d : scene.draws) {
+                if (size_t(d.binding_index) != i) continue;
+                CHECK(d.flags & kSceneInitiallyHidden);
+                triangles += d.index_count / 3;
+                for (uint32_t k = d.first_index; k < d.first_index + d.index_count; ++k) {
+                    const auto& v = scene.vertices[scene.indices[k]];
+                    grow(lo, hi, {v.x, v.y, v.z});
+                    if (!(scene.materials[size_t(d.material_index)].flags & kMaterialVertexLight)) continue;
+                    uint16_t rgba[4];
+                    std::memcpy(rgba, &v.nx, sizeof rgba);
+                    light = {light.x + half_to_float(rgba[0]), light.y + half_to_float(rgba[1]), light.z + half_to_float(rgba[2])};
+                    ++lit;
+                }
+            }
+            const float n = float(std::max<size_t>(lit, 1));
+            std::printf("    %s in %s: %zu triangles, light %.2f %.2f %.2f at %.0f %.0f %.0f\n", b.component.c_str(),
+                        b.level.c_str(), triangles, light.x / n, light.y / n, light.z / n, b.baked_actor[12],
+                        b.baked_actor[13], b.baked_actor[14]);
+            CHECK(triangles > 0);
+            CHECK(!lit || light.x + light.y + light.z > .01f * n);
+            if (!asset || !load_static_mesh(w.linker(), asset, &mesh, &why)) continue;  // its level is not in yet
+            for (const auto& s : mesh.sections) authored += s.index_count / 3;
+            const float* m = b.baked_actor;
+            for (const auto& v : mesh.vertices) {
+                const Vec3 p = v.pos;
+                grow(from, to, {p.x * m[0] + p.y * m[4] + p.z * m[8] + m[12], p.x * m[1] + p.y * m[5] + p.z * m[9] + m[13],
+                                p.x * m[2] + p.y * m[6] + p.z * m[10] + m[14]});
+            }
+            CHECK_EQ(triangles, authored);
+            CHECK(std::abs(lo.x - from.x) + std::abs(lo.y - from.y) + std::abs(lo.z - from.z) < .5f);
+            CHECK(std::abs(hi.x - to.x) + std::abs(hi.y - to.y) + std::abs(hi.z - to.z) < .5f);
+        }
+    }
+    if (!bodies) {
+        amrtest::skip("the scenes were cooked before the bodies");
+        return;
+    }
+    for (const auto& [level, mesh] : wanted) std::printf("    MISSING %s in %s\n", mesh.c_str(), level.c_str());
+    CHECK(wanted.empty());
+}
+
 TEST(me_sp01_vita_adapter_boots_edge_start_on_host) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
@@ -1492,7 +1690,10 @@ TEST(me_sp01_vita_adapter_boots_edge_start_on_host) {
     CHECK(load_scene_file(std::string(stage) + "/scene/Edge_p.vsc", &scene, &why));
     SceneBindingPlan plan(scene.bindings);
     const auto& states = session.sync_bindings(plan);
-    CHECK_EQ(states.size(), 101u);
+    // The scene also holds the bodies that Kismet gives to cars, if it was cooked with them.
+    const size_t bodies = size_t(std::count_if(scene.bindings.begin(), scene.bindings.end(), [](const auto& b) { return b.body(); }));
+    CHECK_EQ(scene.bindings.size() - bodies, 101u);
+    CHECK(states.size() >= scene.bindings.size());
     CHECK(session.bindings_complete());
     CHECK_EQ(session.telemetry().resolved_movers, states.size());
 
@@ -3379,14 +3580,14 @@ static void factory_npcs(SkinLayout layout) {
 
     SceneData pt2_scene;
     CHECK(load_scene_file(session.zone_scene_path(Sp01RenderZone::Zone2), &pt2_scene, &why));
-    CHECK_EQ(pt2_scene.bindings.size(), 80u);
     SceneBindingPlan pt2_plan(pt2_scene.bindings);
+    CHECK_EQ(pt2_plan.placed_actors(), 80u);
     CHECK(session.commit_zone_swap(Sp01RenderZone::Zone2, pt2_plan, why));
     if (!why.empty()) return;
     CHECK(session.active_zone() == Sp01RenderZone::Zone2);
     CHECK(!session.pending_zone_swap());
-    CHECK_EQ(session.telemetry().zone_mover_bindings, 80u);
-    CHECK_EQ(session.telemetry().zone_resolved_movers, 80u);
+    CHECK(session.telemetry().zone_mover_bindings >= pt2_scene.bindings.size());
+    CHECK_EQ(session.telemetry().zone_resolved_movers, session.telemetry().zone_mover_bindings);
 
     auto* audio = audio_instance(*session.runtime().vm);
     CHECK(audio != nullptr);

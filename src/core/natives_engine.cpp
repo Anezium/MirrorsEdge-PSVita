@@ -3172,6 +3172,8 @@ void n_SetPhysicsAsset(Vm& vm, Frame& f, Object* self, uint8_t*) {
 // UStaticMeshComponent::SetStaticMesh (SUB_82742F88): refuses a no-op without
 // bForce and a static owner, otherwise stores the mesh. A placed breakable
 // collision component switches to its replacement mesh on the same tick.
+// The PC (0x00be5380) asks the owner for bStatic alone: the cars of the
+// streets are InterpActors, and those have bNoDelete.
 void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* mesh = vm.get_object(f);
     bool force = vm.get_bool(f);
@@ -3186,8 +3188,9 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (mesh != current || force) {
         Object* owner = obj_ref(w, self, "Owner");
         if (!owner && self) owner = self->outer;
+        const bool pc = w.linker().profile() == GameProfile::MirrorsEdge;
         const bool owner_static =
-            owner && (w.get_bool(owner, "bStatic") || w.get_bool(owner, "bNoDelete"));
+            owner && (w.get_bool(owner, "bStatic") || (!pc && w.get_bool(owner, "bNoDelete")));
         if (!owner_static && p && p->pk == PropKind::Object && self->props) {
             store_reference(self, p->offset, mesh);
             auto* breakable = w.linker().find_class("AliceGame.GameBreakableActor");
@@ -3205,6 +3208,8 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
                     return;
                 }
                 prepare_breakable_mesh_bounds(owner);
+            } else if (pc) {
+                if (owner && self == obj_ref(w, owner, "StaticMeshComponent")) w.mesh_swapped(owner, self, current, mesh);
             } else {
                 log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
                          "the mesh is written without rebuilding world geometry");

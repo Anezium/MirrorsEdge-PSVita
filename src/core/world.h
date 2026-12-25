@@ -241,6 +241,12 @@ public:
 
     const std::vector<Object*>& actors() const { return actors_; }
     uint64_t actor_list_revision() const { return actor_list_revision_; }
+    // Actors whose StaticMeshComponent has got another mesh since their level came in (SetStaticMesh of the PC,
+    // 0x00be5380). The picture of a level is cooked with the first mesh, so the renderer needs to know.
+    struct MeshSwap { Object *actor, *component, *placed, *mesh; };
+    const std::vector<MeshSwap>& mesh_swaps() const { return mesh_swaps_; }
+    uint64_t mesh_swap_revision() const { return mesh_swap_revision_; }
+    void mesh_swapped(Object* actor, Object* component, Object* before, Object* now);
     // The controllers among actors(), in the same order.
     const std::vector<Object*>& controllers();
     // WorldInfo.ControllerList and PawnList as they stand now. Each newcomer goes in front (0x00b83040,
@@ -416,6 +422,8 @@ private:
     bool iterating_me_actors_ = false;
     std::unique_ptr<TouchBroadphase, DeleteTouchBroadphase> touch_broadphase_;
     uint64_t actor_list_revision_ = 0;
+    std::vector<MeshSwap> mesh_swaps_;
+    uint64_t mesh_swap_revision_ = 0;  // 0 until the first swap
     uint64_t fight_binding_revision_ = uint64_t(-1);
     Class* clock_bomb_class_ = nullptr;
     Class* npc_projectile_class_ = nullptr;
