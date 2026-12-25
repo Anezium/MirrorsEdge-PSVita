@@ -47,7 +47,7 @@
 #include "me_diffuse_material.h"
 #include "me_material_states.h"
 #include "me_lightmaps.h"
-#include "me_mesh_bodies.h"
+#include "core/me_mesh_bodies.h"
 #include "me_mover_light.h"
 #include "me_scene_writer.h"
 #include "me_sky.h"

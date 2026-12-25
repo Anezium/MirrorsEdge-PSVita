@@ -3220,6 +3220,10 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
                 prepare_breakable_mesh_bounds(owner);
             } else if (pc) {
                 if (owner && self == obj_ref(w, owner, "StaticMeshComponent")) w.mesh_swapped(owner, self, current, mesh);
+                // The PC takes the component out of the level and puts it back with the new mesh (0x004a2960, 0x004a0f60).
+                if (!wear_level_mesh(self) && w.get_bool(owner, "bCollideActors") && w.get_bool(self, "CollideActors"))
+                    log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
+                             "the cooked collision of the level lacks the new mesh of an actor that collides: it keeps the old one");
             } else {
                 log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
                          "the mesh is written without rebuilding world geometry");

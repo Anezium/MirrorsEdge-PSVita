@@ -32,6 +32,7 @@
 #include "collision_solids.h"
 #include "pose_blocks.h"
 #include "me_navigation.h"
+#include "object_set.h"
 #include <map>
 #include <tuple>
 #include <stdexcept>
@@ -51,6 +52,7 @@
 #include <vector>
 
 #include "linker.h"
+#include "me_mesh_bodies.h"
 #include "me_placement.h"
 #include "mesh.h"
 #include "names.h"
@@ -1424,6 +1426,8 @@ void CollisionGeometry::clear() {
     mover_rests_.clear();
     mover_batches_.clear();
     instanced_mover_mask_.clear();
+    spare_movers_.clear();
+    mesh_choices_.clear();
     instanced_.reset();
     mesh_parts_.clear();
     shared_meshes_.clear();
@@ -2591,7 +2595,10 @@ size_t CollisionGeometry::count_touching(const Vec3& lo, const Vec3& hi, size_t 
                box.lo.z <= cell.hi.z && box.hi.z >= cell.lo.z;
     };
     visit_alc3(view.tlas, [](const alc3::Box& box) { return box; }, touches, [&](uint32_t first, uint32_t n) {
-        for (uint32_t i = first; i < first + n; ++i) count += touches(view.instances[view.order[i]].box);
+        for (uint32_t i = first; i < first + n; ++i) {
+            const auto& in = view.instances[view.order[i]];
+            count += !in.spare() && touches(in.box);
+        }
         return count >= enough;
     });
     return count;
@@ -2605,6 +2612,8 @@ bool CollisionGeometry::octree_thing(const Object* component, OctreeThing* out) 
         for (const uint32_t id : in.groups) {
             if (id == alc3::kNoGroup || level_groups_[id].component != component) continue;
             const auto* mover = instanced_mover(i);
+            // One that its actor does not wear is not there. A mover with a mesh without collision is not either.
+            if (!mover && !instanced_mover_mask_.empty() && instanced_mover_mask_[i]) break;
             const alc3::Box box = mover ? live_instance(*mover).box : in.box;
             *out = {sub(box.lo, {1, 1, 1}), add(box.hi, {1, 1, 1}), i < actor_order_.size() ? actor_order_[i] : i, mover != nullptr};
             return true;
@@ -2667,6 +2676,8 @@ bool CollisionGeometry::bind_instanced_movers(uint32_t& index, uint64_t deadline
     mover_rests_.clear();
     mover_batches_.clear();
         instanced_mover_mask_.clear();
+        spare_movers_.clear();
+        mesh_choices_.clear();
     }
     if (!instanced_) return true;
     const auto start = index;
@@ -2676,31 +2687,104 @@ bool CollisionGeometry::bind_instanced_movers(uint32_t& index, uint64_t deadline
         // Identity placements can be baked world-space runs with no local
         // mesh. Local placements retain coordinates suitable for a new pose.
         if (instance.identity()) continue;
-        for (const uint32_t id : instance.groups) {
-            if (id == alc3::kNoGroup) continue;
-            const auto& group = level_groups_[id];
-            if (group.component && class_named(group.actor, "InterpActor")) {
-                if (instanced_mover_mask_.empty()) instanced_mover_mask_.resize(instanced_->instance_count);
-                instanced_mover_mask_[index] = true;
-                instanced_movers_.emplace_back(index, group.actor, group.component);
-                // Only hoist a gate common to every source of this placement.
-                // Keep the property binding, never the current bool value.
-                auto& mover = instanced_movers_.back();
-                mover.shared_collision.bind(group.actor_collision);
-                for (const uint32_t other : instance.groups) {
-                    if (other == alc3::kNoGroup) continue;
-                    const auto& g = level_groups_[other];
-                    if (g.actor != group.actor || g.actor_collision != group.actor_collision)
-                        mover.shared_collision = {};
+        if (instance.spare()) {
+            // Never solid by itself, whatever its actor is.
+            if (instanced_mover_mask_.empty()) instanced_mover_mask_.resize(instanced_->instance_count);
+            instanced_mover_mask_[index] = true;
+            for (const uint32_t id : instance.groups)
+                if (id != alc3::kNoGroup) {
+                    if (level_groups_[id].component) spare_movers_.push_back({level_groups_[id].component, instance.spare(), index});
+                    break;
                 }
-                mover_rows_.push_back({mover.actor, mover.component, nullptr, mover.shared_collision, {}, {}});
-                mover_batches_.push_back(0);
-                mover_marks_ &= group.component->outer == group.actor;
-            }
-            break;
+            continue;
         }
+        add_mover(index, instanced_movers_.size());
+    }
+    // The first placement of the movers that have others.
+    for (size_t i = 0, count = spare_movers_.size(); i < count; ++i) {
+        auto* component = spare_movers_[i].component;
+        if (i && spare_movers_[i - 1].component == component) continue;
+        for (const auto& mover : instanced_movers_)
+            if (mover.component == component) spare_movers_.push_back({component, 0, mover.index});
     }
     return true;
+}
+
+// Puts the placement at `at` in the list when its actor is a mover.
+bool CollisionGeometry::add_mover(uint32_t index, size_t at) {
+    const auto& instance = instanced_->instances[index];
+    for (const uint32_t id : instance.groups) {
+        if (id == alc3::kNoGroup) continue;
+        const auto& group = level_groups_[id];
+        if (!group.component || !class_named(group.actor, "InterpActor")) return false;
+        if (instanced_mover_mask_.empty()) instanced_mover_mask_.resize(instanced_->instance_count);
+        instanced_mover_mask_[index] = true;
+        InstancedMover mover(index, group.actor, group.component);
+        // Only hoist a gate common to every source of this placement.
+        // Keep the property binding, never the current bool value.
+        mover.shared_collision.bind(group.actor_collision);
+        for (const uint32_t other : instance.groups) {
+            if (other == alc3::kNoGroup) continue;
+            const auto& g = level_groups_[other];
+            if (g.actor != group.actor || g.actor_collision != group.actor_collision)
+                mover.shared_collision = {};
+        }
+        const auto place = ptrdiff_t(at);
+        mover_rows_.insert(mover_rows_.begin() + place, {mover.actor, mover.component, nullptr, mover.shared_collision, {}, {}});
+        mover_batches_.insert(mover_batches_.begin() + place, 0);
+        instanced_movers_.insert(instanced_movers_.begin() + place, std::move(mover));
+        mover_marks_ &= group.component->outer == group.actor;
+        return true;
+    }
+    return false;
+}
+
+void CollisionGeometry::drop_mover(size_t at) {
+    const auto place = ptrdiff_t(at);
+    instanced_movers_.erase(instanced_movers_.begin() + place);
+    mover_rows_.erase(mover_rows_.begin() + place);
+    mover_batches_.erase(mover_batches_.begin() + place);
+}
+
+// Kismet can have changed a mesh before the collision of its level came in.
+void CollisionGeometry::wear_present_meshes(Linker& lk) {
+    if (spare_movers_.empty()) return;
+    const auto* package = spare_movers_.front().component->outer->package;
+    for (size_t i = 0; i < lk.packages().size(); ++i)
+        if (lk.packages()[i].get() == package) me::add_mesh_choices(lk.package_exports(i), mesh_choices_);
+    std::vector<Object*> components;
+    for (const auto& spare : spare_movers_)
+        if (!spare.number) components.push_back(spare.component);
+    for (auto* component : components) wear_mesh(component);
+}
+
+bool CollisionGeometry::wear_mesh(Object* component) {
+    const auto known = std::find_if(spare_movers_.begin(), spare_movers_.end(), [&](const auto& s) { return s.component == component; });
+    const auto worn = std::find_if(instanced_movers_.begin(), instanced_movers_.end(), [&](const auto& m) { return m.component == component; });
+    // Without a spare placement: not a mover, one that never collides, or an image of an older cook.
+    if (known == spare_movers_.end()) return worn == instanced_movers_.end();
+    const auto* mesh = prop_object(component, "StaticMesh");
+    uint32_t number = 0;
+    if (mesh) {
+        const auto& list = mesh_choices_[component->outer];
+        const auto at = std::find(list.begin(), list.end(), mesh);
+        // The mesh of the package is no choice of Kismet, as a rule.
+        if (at == list.end()) return false;
+        number = uint32_t(at - list.begin()) + 1;
+    }
+    uint32_t next = UINT32_MAX;
+    if (mesh)
+        for (const auto& spare : spare_movers_)
+            if (spare.component == component && spare.number == number) next = spare.index;
+    if (worn != instanced_movers_.end()) {
+        if (worn->index == next) return true;
+        drop_mover(size_t(worn - instanced_movers_.begin()));
+    }
+    clear_sweep_cache();
+    if (next == UINT32_MAX) return true;
+    const auto place = std::lower_bound(instanced_movers_.begin(), instanced_movers_.end(), next,
+                                        [](const InstancedMover& mover, uint32_t key) { return mover.index < key; });
+    return add_mover(next, size_t(place - instanced_movers_.begin()));
 }
 
 // The first query after a store into a mover reads all of them.
@@ -4746,7 +4830,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
     std::map<std::vector<int32_t>, uint32_t> material_lists;
     std::unordered_set<uint32_t> unread_hulls;
     auto add_mesh = [&](Object* mesh, Object* component, const float* matrix,
-                        const Vec3& scale, bool blocks_ray, bool blocks_box) {
+                        const Vec3& scale, bool blocks_ray, bool blocks_box, uint32_t spare = 0) {
         const MeshData* data = mesh_for(mesh);
         if (!data) {
             ++stats_.missing_meshes;
@@ -4780,7 +4864,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
             else if (!data->materials.empty()) sections_.resize(before), sections_.push_back(t.section);
             ++candidate;
         }
-        if (component && !data->materials.empty() && triangles_.size() != mesh_before) materials_[component] = data->materials;
+        if (component && !spare && !data->materials.empty() && triangles_.size() != mesh_before) materials_[component] = data->materials;
         const size_t mesh_added = triangles_.size() - mesh_before;
         stats_.mesh_triangles += mesh_added;
         // UE3's convex face planes use the opposite winding from FaceTriData.
@@ -4815,6 +4899,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
             const size_t candidates = ((mask & 1) ? data->tris.size() : 0) +
                                       ((mask & 2) ? data->prims.size() : 0);
             alc3::Placement placed{uint32_t(mesh_before), uint32_t(count), UINT32_MAX, {}, scale};
+            placed.spare = spare;
             if (!data->materials.empty()) {
                 const auto entry = material_lists.emplace(data->materials, uint32_t(cook->materials.size()));
                 if (entry.second) cook->materials.push_back(data->materials);
@@ -4921,6 +5006,14 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
         }
     }
 
+    // The other meshes of the movers that Kismet dresses. Only a cooked image can hold them without being solid with all.
+    me::MeshChoices choices;
+    if (cook)
+        for (size_t i = 0; i < lk.packages().size(); ++i)
+            if (lk.packages()[i]->summary().is_me() && levels.count(lk.packages()[i]->name()))
+                me::add_mesh_choices(lk.package_exports(i), choices);
+    size_t spares = 0;
+
     for (Object* o : objects) {
         if (!o || !is_in_levels(o, levels)) continue;
         if (o->package->summary().is_me()) {
@@ -4940,8 +5033,18 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
                 for (int j = 0; j < 3; ++j) m[k*4+j] *= parent[k];
             Vec3 component_scale;
             collision_compose_collection_transform(o, m, &component_scale);
-            add_mesh(mesh, o, m, component_scale, prop_bool(o, "BlockZeroExtent", true),
-                     prop_bool(o, "BlockNonZeroExtent", true));
+            const bool ray = prop_bool(o, "BlockZeroExtent", true), box = prop_bool(o, "BlockNonZeroExtent", true);
+            add_mesh(mesh, o, m, component_scale, ray, box);
+            const auto others = choices.find(o->outer);
+            // Most of them are the cars of the streets, which collide with nothing.
+            if (others == choices.end() || o != prop_object(o->outer, "StaticMeshComponent") || !class_named(o->outer, "InterpActor") ||
+                !prop_bool(o->outer, "bCollideActors", true) || !prop_bool(o, "CollideActors", true)) continue;
+            if (others->second.size() > alc3::kMostSpares) {
+                if (error) *error = o->outer->path() + ": more meshes than a cooked placement can number";
+                return false;
+            }
+            for (size_t i = 0; i < others->second.size(); ++i, ++spares)
+                add_mesh(others->second[i], o, m, component_scale, ray, box, uint32_t(i) + 1);
             continue;
         }
         const InstanceTransform tr = actor_transform(o->outer);
@@ -4953,6 +5056,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
         add_mesh(mesh, o, tr.m, scale, ray, box);
     }
 
+    if (spares) notes_.push_back(std::to_string(spares) + " meshes that Kismet can give to movers have a spare placement");
     if (finish_bvh) finalize();
     if (stats_.missing_meshes)
         notes_.push_back(std::to_string(stats_.missing_meshes) +
@@ -5309,6 +5413,10 @@ void CollisionGeometry::remove_objects(const ObjectSet& removed) {
     replacement_meshes_.erase(std::remove_if(replacement_meshes_.begin(), replacement_meshes_.end(),
         [&](const auto& mesh) { return removed.count(mesh.first) || removed.count(mesh.first->outer); }),
         replacement_meshes_.end());
+    spare_movers_.erase(std::remove_if(spare_movers_.begin(), spare_movers_.end(),
+        [&](const auto& spare) { return removed.count(spare.component) || removed.count(spare.component->outer); }),
+        spare_movers_.end());
+    erase_keys(mesh_choices_, removed);
     moving_brushes_.erase(std::remove_if(moving_brushes_.begin(), moving_brushes_.end(),
         [&](const auto& brush) { return removed.count(brush->actor) || removed.count(brush->component); }),
         moving_brushes_.end());

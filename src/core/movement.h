@@ -172,6 +172,8 @@ void forget_movement_objects(const ObjectSet& removed);
 // Clears every per-pawn movement record (the last World is going).
 void reset_pawn_movement();
 bool replace_level_static_mesh(Linker& lk, Object* component);
+// The collision of a mover follows the mesh that its component got. False when the cooked level does not have it.
+bool wear_level_mesh(Object* component);
 
 // PHYS_Walking / PHYS_Falling values from Engine.Actor's EPhysics.
 constexpr uint8_t PHYS_None = 0;

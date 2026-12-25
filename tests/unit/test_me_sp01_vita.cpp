@@ -9,7 +9,7 @@
 #include "vita/scene_batch.h"
 #include "automation/me_route.h"
 #include "../../tools/me_host_display.h"
-#include "../../tools/me_mesh_bodies.h"
+#include "core/me_mesh_bodies.h"
 #include "core/particle_life.h"
 #include "core/particle_program.h"
 #include "../../src/core/work_counts.h"
