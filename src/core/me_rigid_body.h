@@ -104,6 +104,7 @@ public:
     void blast(World& world, Object* component, Object* whole, Vec3 origin, float radius, float strength, bool fades, bool speed);
     void remove(const Object* actor);
     void remove(const ObjectSet& unloaded);
+    bool first_sound = true;  // which of the two sounds of a hit comes next, for all props
     void place(World& world, Object* component, const Vec3* at, const Rot3* rotation);
     // The fields push the bodies that stand in them, and wake them (0x00d45fa0, 0x00d45220). A prop of the
     // level that a field reaches gets its body here.
@@ -204,6 +205,14 @@ private:
     std::vector<Object*> awake_, order_;
     std::vector<std::unique_ptr<Member>> group_;  // the first `members_`; the rest are kept for later ticks
     size_t members_ = 0;
+    // Kept from tick to tick for their memory.
+    struct Told { Object* component = nullptr; bool struck = false; std::vector<Touch> touches; };
+    std::vector<Told> told_;
+    std::vector<std::pair<Vec3, float>> about_;
+    struct Sleeper { Object *actor, *component; Vec3 at; };
+    std::vector<Sleeper> sleepers_;
+    std::vector<std::pair<uint64_t, Object*>> found_;
+    std::vector<const Object*> apart_;  // the bodies and movers of the group, no walls for each other: its filters ask here
     std::unordered_map<Object*, Entry> fixed_;       // the movers that something loose came near, by actor
     std::vector<std::unique_ptr<Member>> walls_;     // those near a body that is awake: the first `near_`
     size_t near_ = 0;

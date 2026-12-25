@@ -534,7 +534,7 @@ void MeRagdoll::advance(World& w, Object* component, const SkelMesh& mesh, float
     if (!active_ || dt <= 0 || local.size() != by_bone_.size() || local.size() != mesh.bones.size()) return;
     if (!asleep_) {
         heard_ = w.get_bool(component, "bNotifyRigidBodyCollision");
-        if (heard_) kept_ = bodies_[*std::find_if(by_bone_.begin(), by_bone_.end(), [](int body) { return body >= 0; })].velocity;
+        if (const auto first = std::find_if(by_bone_.begin(), by_bone_.end(), [](int body) { return body >= 0; }); heard_ && first != by_bone_.end()) kept_ = bodies_[*first].velocity;
         const float gravity = actor_gravity_z(w, component->outer);
         constexpr float step_time = 1.f / 60.f;
         pending_ += std::min(dt, .1f);

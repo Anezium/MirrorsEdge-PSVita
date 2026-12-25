@@ -705,6 +705,7 @@ World::~World() {
     // native still running (or a later one on this Vm) must find no world
     // rather than a dead one, since Kismet natives resolve through it.
     if (vm_.world == this) vm_.world = nullptr;
+    if (vm_.me_state) vm_.me_state->force_fields.clear();
     vm_.remove_unload_listener(unload_listener_);
     particle_life_.reset();
     begin_exit_step("kismet");
@@ -1451,7 +1452,10 @@ bool World::destroy(Object* a) {
     set_bool(a, "bDeleteMe", true);
     if (!a->id) ended_.push_back(a);
     if (particle_life_) particle_life_->actor_destroyed(a);
-    if (vm_.me_state) vm_.me_state->rigid_bodies.remove(a);
+    if (vm_.me_state) {
+        vm_.me_state->rigid_bodies.remove(a);
+        vm_.me_state->force_fields.remove(a);
+    }
     leave_routes(a);
     clear_all_timers(a, nullptr);
     // actors_ never holds an object twice, so one slot leaves both lists.
@@ -1494,6 +1498,12 @@ void World::restore_checkpoint_clock(int frame, double seconds) {
     actor_collision_note_store();
     ++skip_zero_stores_;
     set_world_time(0.f);
+    // A prop that was heard after this moment would stay silent until the clock is there again.
+    size_t cursor = 0;
+    const auto* props = lk_.profile() == GameProfile::MirrorsEdge ? lk_.find_class("Engine.KActor") : nullptr;
+    while (auto* prop = props ? next_actor_of_class(props, &cursor) : nullptr)
+        for (const char* name : {"LastImpactTime", "LastSlideTime"})
+            if (get_float(prop, name) > float(time_)) set_float(prop, name, float(time_));
 }
 
 namespace {

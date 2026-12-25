@@ -102,7 +102,7 @@ int boxes(const Box& a, const Box& b, MeShapeContact* out) {
             if (j != k) q = add(q, mul(b.axis[j], dot(b.axis[j], normal) > 0 ? b.half[j] : -b.half[j]));
         }
         const Vec3 u = a.axis[i], v = b.axis[k], r = sub(q, p);
-        const float uv = dot(u, v), ur = dot(u, r), vr = dot(v, r), under = 1.f - uv * uv;
+        const float uv = dot(u, v), ur = dot(u, r), vr = dot(v, r), under = std::max(1.f - uv * uv, 1e-7f);
         const float s = std::clamp((ur - uv * vr) / under, -a.half[i], a.half[i]), t = std::clamp((uv * ur - vr) / under, -b.half[k], b.half[k]);
         *out = {mul(add(add(p, mul(u, s)), add(q, mul(v, t))), .5f), normal, least / 1.05f};
         return 1;

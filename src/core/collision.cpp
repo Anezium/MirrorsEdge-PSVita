@@ -2915,12 +2915,19 @@ void CollisionGeometry::drop_mover(size_t at) {
 // Kismet can have changed a mesh before the collision of its level came in.
 void CollisionGeometry::wear_present_meshes(Linker& lk) {
     if (spare_movers_.empty()) return;
-    const auto* package = spare_movers_.front().component->outer->package;
+    const auto* first = spare_movers_.front().component;
+    if (!first || !first->outer) return;
+    const auto* package = first->outer->package;
     for (size_t i = 0; i < lk.packages().size(); ++i)
         if (lk.packages()[i].get() == package) me::add_mesh_choices(lk.package_exports(i), mesh_choices_);
     std::vector<Object*> components;
-    for (const auto& spare : spare_movers_)
-        if (!spare.number) components.push_back(spare.component);
+    for (auto& spare : spare_movers_) {
+        if (spare.number || !spare.component->outer) continue;
+        components.push_back(spare.component);
+        const auto* mesh = prop_object(spare.component, "StaticMesh");
+        const auto& list = mesh_choices_[spare.component->outer];
+        if (std::find(list.begin(), list.end(), mesh) == list.end()) spare.own = mesh;
+    }
     for (auto* component : components) wear_mesh(component);
 }
 
@@ -2934,9 +2941,14 @@ bool CollisionGeometry::wear_mesh(Object* component) {
     if (mesh) {
         const auto& list = mesh_choices_[component->outer];
         const auto at = std::find(list.begin(), list.end(), mesh);
-        // The mesh of the package is no choice of Kismet, as a rule.
-        if (at == list.end()) return false;
-        number = uint32_t(at - list.begin()) + 1;
+        if (at != list.end()) {
+            number = uint32_t(at - list.begin()) + 1;
+        } else {
+            // No choice of Kismet: the mesh of the package comes back, or one that the cook does not know. A mover whose own
+            // mesh was never seen here had a choice of Kismet on from the start.
+            for (const auto& spare : spare_movers_)
+                if (spare.component == component && !spare.number && spare.own && spare.own != mesh) return false;
+        }
     }
     uint32_t next = UINT32_MAX;
     if (mesh)

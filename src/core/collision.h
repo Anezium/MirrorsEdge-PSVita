@@ -439,7 +439,8 @@ private:
     std::vector<uint8_t> instanced_mover_mask_;
     // The placements of the movers that Kismet can give another mesh: 0 is the one of the package, the others are the spare
     // ones by number. `instanced_movers_` has the one that the mover wears, and the mask covers all of them.
-    struct SpareMover { Object* component; uint32_t number, index; };
+    // `own` of number 0: the mesh of the package, when the mover wore it as its collision came in.
+    struct SpareMover { Object* component; uint32_t number, index; const Object* own = nullptr; };
     std::vector<SpareMover> spare_movers_;
     std::unordered_map<const Object*, std::vector<Object*>> mesh_choices_;  // of the actors of these
     bool add_mover(uint32_t index, size_t at);

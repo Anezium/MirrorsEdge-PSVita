@@ -55,6 +55,10 @@ The rings draw their mesh again at every round, about every 240 ticks, for as lo
 
 Not run: the full suite. No chapter was played from start to end with it.
 
+A mover also takes the mesh of its package back, when no action of Kismet names that mesh: the test gives each actor its first mesh again at the end.
+
+This change came into gameplay-g21 through me/bodies-done (worn-mesh 3322af20), with the new collision of chapter 4.
+
 ## Gain
 The bars hurt, as on the PC.
 

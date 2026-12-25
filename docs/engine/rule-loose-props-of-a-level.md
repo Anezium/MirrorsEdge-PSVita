@@ -83,6 +83,8 @@ The three chapters were played again on 97ed6e134 with 19 check modes of the eng
 and the Edge, with g19 as well.
 
 ## Limits and reuse
+- The two sounds of a hit take turns for all props together, as on the PC (READ, 0x01f67254). A new session starts with the first.
+- When a checkpoint puts the clock back, the last hit and slide of each prop go back with it, else the prop stays silent until that time comes again.
 - Bodies meet each other, and movers: [their sheet](rule-loose-bodies-push-each-other.md). No pawn pushes them, on the PC neither.
 - The two force fields push a body that is there and never make one: [their sheet](rule-force-fields-push-loose-bodies.md).
 - One joint of a level exists in all 641 packages: the `RB_BSJointActor` 7654 of `Cranes_Plaza_Spt`, chapter 3, between the crane hook (`KActor` 3761)

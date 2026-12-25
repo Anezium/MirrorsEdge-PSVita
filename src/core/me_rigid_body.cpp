@@ -15,6 +15,7 @@
 #include "me_parkour.h"
 #include "me_ragdoll.h"
 #include "me_trace.h"
+#include "me_world.h"
 #include "natives_engine.h"
 #include "particle_source.h"
 #include "perf.h"
@@ -635,6 +636,7 @@ void MeRigidBodies::find_bars(Member& member, size_t first) {
         if (length(axes[along]) < length(axes[across])) std::swap(along, across);
         if (length(axes[along]) < kLongSide) continue;
         const Vec3 center = quat_rotate(body.rotation, s.center), half = axes[along], down = axes[under].z < 0 ? axes[under] : mul(axes[under], -1.f);
+        if (!(length(down) > 0)) continue;  // flat: no lower face
         const Vec3 out = mul(down, 1.f / length(down)), ahead = mul(half, .1f / length(half));
         for (const float side : {-.9f, .9f}) {
             const Vec3 line = add(center, mul(axes[across], side)), face = add(line, down), low = add(face, mul(out, kSkin));
@@ -787,7 +789,8 @@ void MeRigidBodies::know_actors(World& w) {
 
 // On the PC every loose prop has its body from the start. Ours gets it when a body that is awake comes near.
 void MeRigidBodies::near_props(World& w, float dt) {
-    std::vector<std::pair<Vec3, float>> about;
+    auto& about = about_;
+    about.clear();
     for (auto* component : awake_)
         if (const auto it = bodies_.find(component); it != bodies_.end() && !it->second.body.asleep) {
             const auto& body = it->second.body;
@@ -920,8 +923,8 @@ void MeRigidBodies::wake_by_movers(World& w) {
     };
     moved_.erase(std::remove_if(moved_.begin(), moved_.end(), still), moved_.end());
     if (moved_.empty()) return;
-    struct Sleeper { Object *actor, *component; Vec3 at; };
-    std::vector<Sleeper> sleepers;
+    auto& sleepers = sleepers_;
+    sleepers.clear();
     size_t cursor = 0;
     const auto* prop = w.linker().find_class("Engine.KActor");
     while (auto* actor = prop ? w.next_actor_of_class(prop, &cursor) : nullptr)
@@ -978,7 +981,8 @@ void MeRigidBodies::gather(World& w, Object* component, Entry& entry, float dt) 
     for (size_t i = 0; i < members_; ++i) {
         const Entry& from = *group_[i]->entry;
         if (from.body.asleep) continue;
-        std::vector<std::pair<uint64_t, Object*>> found;
+        auto& found = found_;
+        found.clear();
         for (auto& [part, other] : bodies_) {
             if (other.stepped == tick_ || !w.is_live(other.actor)) continue;
             const Vec3 d = sub(other.body.position, from.body.position);
@@ -996,11 +1000,12 @@ void MeRigidBodies::gather(World& w, Object* component, Entry& entry, float dt) 
     }
     if (members_ < 2 && !near_) return;
     // The walls of a body are not the other bodies, and not the movers: those meet it shape against shape.
-    std::vector<const Object*> loose;
+    auto& loose = apart_;
+    loose.clear();
     for (size_t i = 0; i < members_; ++i) loose.push_back(group_[i]->entry->actor);
     for (size_t i = 0; i < near_; ++i) loose.push_back(walls_[i]->entry->actor);
     for (size_t i = 0; i < members_; ++i)
-        group_[i]->filter = [loose, world = blocking_volume_trace_filter(group_[i]->entry->actor, 0x86)](const Object* o) {
+        group_[i]->filter = [&loose, world = blocking_volume_trace_filter(group_[i]->entry->actor, 0x86)](const Object* o) {
             return std::find(loose.begin(), loose.end(), o) == loose.end() && world(o);
         };
 }
@@ -1237,8 +1242,6 @@ void MeRigidBodies::step_all(World& w, float dt) {
         near_movers(w, dt);
     }
     order_ = awake_;
-    struct Told { Object* component; bool struck; std::vector<Touch> touches; };
-    std::vector<Told> told;
     for (auto* component : order_) {  // the sound of a bounce can make or end a body
         const auto it = bodies_.find(component);
         if (it == bodies_.end()) continue;
@@ -1256,17 +1259,22 @@ void MeRigidBodies::step_all(World& w, float dt) {
         gather(w, component, entry, dt);
         const auto awake = [&](const auto& m) { return !m->entry->body.asleep; };
         for (int i = 0; i < steps && std::any_of(group_.begin(), group_.begin() + std::ptrdiff_t(members_), awake); ++i) step_group(dt / steps);
-        told.clear();
+        size_t told = 0;
         for (size_t i = 0; i < members_; ++i) {
             auto& m = *group_[i];
             if (!m.entry->listed) continue;  // nothing woke it
             m.entry->moving = true;
             if (!m.entry->before_scene) write(w, m.component, *m.entry);
             if (!w.get_bool(m.component, "bNotifyRigidBodyCollision")) m.touches.clear();
-            told.push_back({m.component, m.struck, m.touches});
+            if (told == told_.size()) told_.emplace_back();
+            auto& one = told_[told++];
+            one.component = m.component;
+            one.struck = m.struck;
+            one.touches.assign(m.touches.begin(), m.touches.end());
         }
         // From here on a script that hears a touch can start or end a body.
-        for (const auto& one : told) {
+        for (size_t i = 0; i < told; ++i) {
+            const auto& one = told_[i];
             if (!loose_old) {
                 for (const auto& touch : one.touches) report(w, one.component, touch);
             } else if (const auto kept = bodies_.find(one.component); one.struck && kept != bodies_.end() && w.get_bool(one.component, "bNotifyRigidBodyCollision")) {
@@ -1275,8 +1283,8 @@ void MeRigidBodies::step_all(World& w, float dt) {
         }
         if (loose_old) continue;
         // The actor reads the speed after the contacts were told.
-        for (const auto& one : told)
-            if (const auto kept = bodies_.find(one.component); kept != bodies_.end()) {
+        for (size_t i = 0; i < told; ++i)
+            if (const auto kept = bodies_.find(told_[i].component); kept != bodies_.end()) {
                 kept->second.before = kept->second.last;
                 kept->second.last = mul(kept->second.body.velocity, kUnits);
                 if (kept->second.prop) me_prop_tick(w, kept->second.actor);
@@ -1323,12 +1331,15 @@ void me_tell_components(const Function* event, uint8_t* parms, const Object* min
 // The figure is the second side, as Dying.RigidBodyCollision of the policeman reads it: ContactVelocity[1]. How hard the two close
 // goes by the speed that the body of the first bone kept, for each part (0x00ea6840 with GetRootBodyInstance).
 void me_tell_fallen(World& w, Object* actor, Object* component, const MeRagdoll& figure) {
-    if (figure.touches().empty()) return;
-    const auto touches = figure.touches();
     const Vec3 kept = figure.kept_speed();
+    const auto hears = [&](const MeRagdoll::Touch& touch) {
+        return me_script_hears(w.get_float(component, "ScriptRigidBodyCollisionThreshold"), me_closing_speed(me_contact_speed(kept, touch.speed), {}, touch.normal));
+    };
+    if (std::none_of(figure.touches().begin(), figure.touches().end(), hears)) return;
+    const auto touches = figure.touches();  // a script can end the figure
     for (const auto& touch : touches) {
         if (!w.is_live(actor) || !w.get_bool(component, "bNotifyRigidBodyCollision")) return;
-        if (!me_script_hears(w.get_float(component, "ScriptRigidBodyCollisionThreshold"), me_closing_speed(me_contact_speed(kept, touch.speed), {}, touch.normal))) continue;
+        if (!hears(touch)) continue;
         const MeContactInfo info{touch.at, touch.normal, {{}, touch.speed}};
         w.event_parms(actor, "RigidBodyCollision", [&](Function* fn, uint8_t* parms) { me_tell_components(fn, parms, component, nullptr, &info); });
     }
@@ -1434,7 +1445,8 @@ void me_prop_heard(World& w, Object* prop, MePropContact contact, Vec3 at, Vec3 
         }
         auto *first = w.get_object(prop, "ImpactSoundComponent"), *second = w.get_object(prop, "ImpactSoundComponent2");
         if (first && second) {  // one still rings when the next hit comes
-            static bool turn = true;
+            bool alone = true;
+            bool& turn = w.vm().me_state ? w.vm().me_state->rigid_bodies.first_sound : alone;  // one for all props, as on the PC (0x01f67254)
             auto* sound = turn ? first : second;
             turn = !turn;
             tell(sound, "ImpactVel", contact.hard);

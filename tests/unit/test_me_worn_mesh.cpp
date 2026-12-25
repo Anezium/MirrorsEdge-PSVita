@@ -68,7 +68,9 @@ Tally wear_everything(const std::string& level, size_t actors_wanted) {
     std::mt19937 random(7);
     for (auto* actor : actors) {
         auto* component = w.get_object(actor, "StaticMeshComponent");
-        for (auto* mesh : choices[actor]) {
+        auto meshes = choices[actor];
+        meshes.push_back(w.get_object(component, "StaticMesh"));  // and back to the one of the package
+        for (auto* mesh : meshes) {
             w.event_parms(component, "SetStaticMesh", [&](Function* fn, uint8_t* to) {
                 for (auto* p : fn->own_props)
                     if ((p->prop_flags & CPF_Parm) && !(p->prop_flags & CPF_ReturnParm) && p->pk == PropKind::Object)

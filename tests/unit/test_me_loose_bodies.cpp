@@ -896,6 +896,44 @@ TEST(me_force_field_of_the_impulse_kind_lives_one_tick) {
     CHECK(!w.get_bool(blast, "bForceActive"));
     fields.tick(w);
     for (const auto& f : fields.active()) CHECK(f.actor != blast);
+    // Nobody asks a field whose actor is gone. The others stay until the next tick.
+    w.set_bool(blast, "bForceActive", true);
+    fields.tick(w);
+    const auto all = fields.active().size();
+    for (const char* flag : {"bNoDelete", "bStatic"}) w.set_bool(blast, flag, false);
+    CHECK(w.destroy(blast));
+    CHECK_EQ(fields.active().size(), all - 1);
+    for (const auto& f : fields.active()) CHECK(f.actor != blast);
+}
+
+TEST(me_force_field_without_a_size_gives_a_number) {
+    MeRoundField field;
+    field.origin = {1, 2, 3};
+    field.strength = 100;
+    field.linear = true;
+    Vec3 push{9, 9, 9};
+    me_field_push(field, field.origin, {}, &push);
+    CHECK_EQ(push.x, 0.f);
+    CHECK_EQ(push.y, 0.f);
+    CHECK_EQ(push.z, 0.f);
+}
+
+// A checkpoint puts the clock back, and a prop that was hit after that moment is heard again at once.
+TEST(me_loose_prop_is_heard_after_the_clock_went_back) {
+    if (!has("Escape_Off")) return;
+    Loose game("Escape_Off");
+    auto& w = game.w;
+    auto* door = game.placed("Escape_Off", "KActor_4");
+    CHECK(door != nullptr);
+    if (!door) return;
+    w.set_float(door, "LastImpactTime", 500);
+    w.restore_checkpoint_clock(0, 100);
+    CHECK_EQ(w.get_float(door, "LastImpactTime"), 100.f);
+    w.restore_checkpoint_clock(0, 110);
+    CHECK(game.bodies.first_sound);
+    me_prop_heard(w, door, {5000, 0}, w.get_vec(door, "Location"), {0, 0, 1}, true);
+    CHECK_EQ(w.get_float(door, "LastImpactTime"), float(w.time()));
+    CHECK(!game.bodies.first_sound);
 }
 
 // The script of a prop makes the parts for its sound and its dust from the material that GetKActorPhysMaterial answers. The loose
