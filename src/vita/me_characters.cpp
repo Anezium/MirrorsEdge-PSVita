@@ -221,11 +221,10 @@ Object* MeWeaponPose::capture(World& w, Object* body, bool local, const Mat4& bo
     const auto* tree = w.find_animtree_runtime(component);
     BoneXform socket;
     Vec3 socket_scale;
-    if (!parent || !parent->render_socket_transform(attachment.socket, &socket, &socket_scale) ||
-        !tree) return nullptr;
-    const auto* rig = tree->mesh();
-    if (!tree->live_render_bones(&pose)) {
-        // A mesh without a tree, such as a shield, keeps the bones of its package.
+    if (!parent || !parent->render_socket_transform(attachment.socket, &socket, &socket_scale)) return nullptr;
+    const auto* rig = tree ? tree->mesh() : nullptr;
+    if (!tree || !tree->live_render_bones(&pose)) {
+        // A mesh without a tree, such as a shield, keeps the bones of its package. It may have no runtime at all.
         if (w.get_object(component, "AnimTreeTemplate") || w.get_object(component, "Animations")) return nullptr;
         rig = animtree_cached_mesh(w.linker(), asset);
         if (!rig) return nullptr;

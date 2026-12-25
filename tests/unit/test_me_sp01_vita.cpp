@@ -7669,8 +7669,12 @@ TEST(me_story_every_man_of_the_zone_is_drawn) {
         for (int tick = 0; tick < 150 && !(body && gun && (shield || !look.shield)); ++tick) {
             idle_tick(session, 0);
             const auto& spawned = w.kismet()->spawned();
-            for (size_t i = before; i < spawned.size() && !man; ++i)
-                if (w.is_live(spawned[i].pawn)) man = spawned[i].pawn;
+            // The level can make other men, or an aircraft, in the same moment.
+            for (size_t i = before; i < spawned.size() && !man; ++i) {
+                auto* pawn = spawned[i].pawn;
+                auto* figure = w.is_live(pawn) && w.prop_of(pawn, "Mesh3p") ? w.get_object(w.get_object(pawn, "Mesh3p"), "SkeletalMesh") : nullptr;
+                if (figure && look.body && NameTable::lower(figure->path()) == NameTable::lower(look.body->path())) man = pawn;
+            }
             if (!man) continue;
             auto at = w.get_vec(w.get_object(w.local_player()->controller(), "Pawn"), "Location");
             at.x += 100;
