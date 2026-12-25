@@ -165,7 +165,7 @@ struct Reflections {
     }
     std::vector<Frame> frames;  // by vertex
     float strength = 1;
-    bool swapped = !std::getenv("ME_CUBE_PLAIN");  // the pictures of the PC fit with the binormal first
+    int axes = std::getenv("ME_CUBE_AXES") ? std::atoi(std::getenv("ME_CUBE_AXES")) : 0;  // bit 0 exchanges the first two, 1 and 2 turn their signs
     bool read(const std::filesystem::path& dir, int side) {
         std::ifstream in(dir / "reflect.tsv"), gains(dir / "reflect.gain", std::ios::binary), all(dir / "reflect.frames", std::ios::binary);
         for (std::string line; std::getline(in, line);) {
@@ -227,7 +227,8 @@ struct Reflections {
         }
         const float in = 2 * (d[0] * bend[0] + d[1] * bend[1] + d[2] * bend[2]);
         const float x = in * bend[0] - d[0], y = in * bend[1] - d[1], z = in * bend[2] - d[2];
-        return swapped ? cubes[r.cube].sample({y, x, z}) : cubes[r.cube].sample({x, y, z});
+        const float a = axes & 1 ? y : x, c = axes & 1 ? x : y;
+        return cubes[r.cube].sample({axes & 2 ? -a : a, axes & 4 ? -c : c, z});
     }
 };
 inline const Reflections* reflections = nullptr;
