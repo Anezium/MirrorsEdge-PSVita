@@ -163,7 +163,7 @@ int main(int argc, char** argv) {
 
     fs::create_directories(folders[2]+"/textures");
     std::ofstream out(folders[2]+"/looks.tsv"), left(folders[2]+"/left.tsv");
-    out << "looks 3\n";
+    out << "looks 4\n";
     size_t bytes = 0, drawn = 0;
     std::map<std::string,int> reasons;
     std::set<std::string> worn;  // the meshes of the materials that we draw
@@ -250,16 +250,42 @@ int main(int argc, char** argv) {
                     if (one) std::printf("channel %g %g %g: compared %zu\n",double(channel[0]),double(channel[1]),double(channel[2]),fitted.compared);
                     if (fitted.compared) break;
                 }
+            if (!fitted.compared) {  // nothing from the front
+                g.from_side = .6f;
+                fitted = look::fit(g,w,h,side,step,pick);
+            }
             if (!fitted.compared) { refuse(bends ? "distortion" : "nothing to see"); continue; }
-            fitted.look.jumps = book.columns > 0, fitted.look.soft = look::soft_of(g.program);
+            // The alpha of the particle does something that no Fade says: a picture for each of 16 steps of it.
+            if (fitted.mean > 12 && fitted.mean > .3f*fitted.none && !moves && !pick && !book.columns && !use.pieces && use.meshes.empty()) {
+                const int each = std::min({tile,w,h});
+                auto stepped = look::fit(g,4*each,4*each,4,0,false,true);
+                if (one) std::printf("in steps: mean %g, without it %g\n",double(stepped.mean),double(stepped.none));
+                if (stepped.compared && stepped.mean < fitted.mean) fitted = std::move(stepped), w = h = 4*each, side = 4;
+            }
             // A light of 12 codes of 255 too much or too little, in the mean, is another effect, unless that is little beside what
             // is missing without it.
             if (fitted.mean > 12) std::printf("mean %g, without it %g: %s\n",double(fitted.mean),double(fitted.none),path.c_str());
             if (fitted.mean > 12 && fitted.mean > .3f*fitted.none) { refuse("no fit"); continue; }
             // What no rule describes is drawn as from the front or from afar, when that is most of it.
-            constexpr float enough = .35f;
-            if (!look::fit_rim(g,&fitted.look)) {
-                const float share = look::share_of_view(g,true,false);
+            constexpr float enough = .45f;
+            bool fits_side = look::fit_rim(g,&fitted.look);
+            if (look::Look edged; !fits_side && !use.sprites && look::fit_edge(g,&edged)) {
+                g.from_side = 0;
+                auto made = look::fit(g,w,h,side,step,pick,fitted.look.steps);
+                if (made.look.behind == look::Rgb{0,0,0}) {
+                    fitted = std::move(made), fits_side = true;
+                    if (!fitted.look.tint_picture) fitted.look.edge_white = fitted.look.tint_picture = true;
+                    fitted.look.rim = 0, fitted.look.edge_least = edged.edge_least, fitted.look.edge_power = edged.edge_power;
+                    if (one) std::printf("made for its edges: least %g power %g, mean %g, without it %g\n",double(edged.edge_least),double(edged.edge_power),double(fitted.mean),double(fitted.none));
+                } else g.from_side = 1;
+            }
+            if (!fits_side) {
+                look::Graph other;
+                const float share = look::better_view(g,true,&other);
+                if (other.from_side != g.from_side) {
+                    g = std::move(other), fitted = look::fit(g,w,h,side,step,pick,fitted.look.steps);
+                    if (one) std::printf("made from the side %g: mean %g, without it %g\n",double(g.from_side),double(fitted.mean),double(fitted.none));
+                }
                 std::printf("side %g: %s\n",double(share),path.c_str());
                 if (share > enough) { refuse("changes with the side"); continue; }
                 fitted.look.rim = 0;
@@ -272,12 +298,20 @@ int main(int argc, char** argv) {
                 fitted.look.close = 0;
                 if (beam.fits && !use.sprites && planes) fitted.look.line = beam.line;
                 else {
-                    const float share = look::share_of_view(g,false,true);
+                    look::Graph other;
+                    const float share = look::better_view(g,false,&other);
+                    if (other.from_far != g.from_far) {
+                        const float rim = fitted.look.rim, power = fitted.look.rim_power;
+                        g = std::move(other), fitted = look::fit(g,w,h,side,step,pick,fitted.look.steps);
+                        fitted.look.rim = rim, fitted.look.rim_power = power;
+                        if (one) std::printf("made from %g: mean %g, without it %g\n",double(g.from_far),double(fitted.mean),double(fitted.none));
+                    }
                     std::printf("distance %g: %s\n",double(share),path.c_str());
                     if (share > enough) { refuse("changes with the distance"); continue; }
                 }
             }
             if (use.meshes.empty()) fitted.look.rim = 0;  // a sprite looks at us
+            fitted.look.jumps = book.columns > 0, fitted.look.soft = look::soft_of(g.program);
             fitted.look.two_sided = apt::property(base,"TwoSided").flag();
             if (one) {
                 size_t there = 0;

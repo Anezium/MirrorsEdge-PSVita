@@ -97,7 +97,7 @@ TEST(particle_look_line_keeps_every_number) {
     CHECK(!read_look(look_line("Pack.M",wrong),&material,&back));
 
     const auto file = (std::filesystem::temp_directory_path()/"amr_particle_looks.tsv").string();
-    std::ofstream(file) << "looks 3\n" << look_line("Pack.Folder.M_Smoke",l) << "\t# a remark\n";
+    std::ofstream(file) << "looks 4\n" << look_line("Pack.Folder.M_Smoke",l) << "\t# a remark\n";
     Looks all;
     std::string error;
     CHECK(all.load(file,&error));
@@ -185,6 +185,44 @@ TEST(particle_moving_picture_follows_the_clock) {
     CHECK(worn.vertices[1].first == 125 && worn.vertices[2].second == 253);
     lod.mesh = false;
     lod.modules.pop_back();
+    lod.visual->material.look = std::make_shared<Look>(l);
+
+    // Steps of the fade: the alpha of the particle chooses, not the clock.
+    Look faded;
+    faded.side = 4, faded.steps = true, faded.fade = Fade::Full;
+    CHECK(step_of(faded,0).first == 0 && step_of(faded,1).first == 15 && step_of(faded,1).second == 15 && step_of(faded,3).first == 15);
+    CHECK(step_of(faded,.25f).first == 7 && step_of(faded,.25f).second == 8);
+    CHECK_NEAR(step_of(faded,.25f).blend,.5f,1e-5);
+    std::string name;
+    Look again;
+    CHECK(read_look(look_line("a.b",faded = [&] { auto x = faded; x.texture = "p.vtex"; return x; }()),&name,&again));
+    CHECK(again.steps && !again.pick && again.side == 4);
+    lod.visual->material.look = std::make_shared<Look>(faded);
+    const auto thin = draw();
+    CHECK_EQ(thin.batches.size(),size_t(1));
+    if (thin.batches.empty()) return;
+    CHECK(thin.batches[0].columns == 4 && thin.vertices[0].first == 15 && thin.vertices[0].second == 15);  // it is all there
+    lod.visual->material.look = std::make_shared<Look>(l);
+
+    // Cloth shines at its edges: straight from the front it keeps the least light, from the very side all of it.
+    Look cloth;
+    cloth.texture = "p.vtex", cloth.edge_least = .25f, cloth.edge_power = 2, cloth.edge_white = true;
+    CHECK_NEAR(edge_of(cloth,1),.25f,1e-6);
+    CHECK_NEAR(edge_of(cloth,0),1,1e-6);
+    CHECK_NEAR(edge_of(cloth,.5f),.4375f,1e-6);
+    CHECK(edge_of(l,0) == 1);
+    CHECK(read_look(look_line("a.b",cloth),&name,&again) && again.edge_white && again.edge_least == .25f && again.edge_power == 2);
+    lod.visual->material.look = std::make_shared<Look>(cloth);
+    lod.mesh = true;
+    for (const bool side : {false,true}) {
+        const Vec3 n = side ? Vec3{0,0,1} : Vec3{-1,0,0};
+        lod.visual->mesh_triangles = {{{0,-5,0},{},0,0,n},{{0,5,0},{},255,0,n},{{0,0,5},{},128,255,n}};
+        const auto seen = draw();
+        CHECK_EQ(seen.batches.size(),size_t(1));
+        if (seen.batches.empty()) return;
+        std::printf("    cloth %d: %d\n",int(side),int(seen.vertices[0].rgba[0]));
+        CHECK(side ? seen.vertices[0].rgba[0] > 200 : seen.vertices[0].rgba[0] < 80);
+    }
     lod.visual->material.look = std::make_shared<Look>(l);
 
     lod.mesh = true;

@@ -20,6 +20,7 @@ using particles::Look;
 using Rgb = Look::Rgb;
 using Rgba = std::array<float,4>;
 
+constexpr float far_away = 8000;
 struct Graph {
     graph::Program program;
     int emission = -1, opacity = -1;
@@ -28,9 +29,9 @@ struct Graph {
     std::vector<ads::Plane> images;
     // Every emitter gives its particles this colour. The look then holds it, and takes no other from the particle.
     std::optional<Rgb> colour;
+    float from_side = 1, from_far = far_away;  // the view that the picture is made from
 };
 // Far enough that nothing of a material is thinner for being near.
-constexpr float far_away = 8000;
 
 // The light on a lit piece (paper, leaves, cloth). The PC lights each one where it is, ours all have the same. A choice, not a
 // figure of the PC.
@@ -112,8 +113,8 @@ struct Seen { Rgb light; float opacity; };
 
 class Measure {
 public:
-    explicit Measure(const Graph& g) : g_(g) {}
-    float time = 0, facing = 1, depth = far_away;
+    explicit Measure(const Graph& g) : facing(g.from_side), depth(g.from_far), g_(g) {}
+    float time = 0, facing, depth;
     std::optional<std::array<float,2>> chosen;  // the red and the green of every particle, whatever is asked
     Seen operator()(float u, float v, Rgba particle, const Rgb& behind) {
         if (g_.colour) for (int k = 0; k < 3; ++k) particle[k] = (*g_.colour)[k];
@@ -169,12 +170,18 @@ inline Worn shape_of(Linker& linker, Object* mesh, int most) {
     out.count = part.index_count;
     if (int(part.index_count) > 3*most) return out.why = "of many triangles", out;
     float low = 0, high = 1;
-    for (uint32_t i = 0; i < part.index_count; ++i) {
-        const auto& v = m.vertices[m.indices[part.first_index+i]];
-        out.shape.corners.push_back({v.pos.x,v.pos.y,v.pos.z,v.u,v.v,v.normal.x,v.normal.y,v.normal.z});
-        low = std::min({low,v.u,v.v}), high = std::max({high,v.u,v.v});
+    for (uint32_t i = 0; i+2 < part.index_count; i += 3) {
+        const auto corner = [&](uint32_t k) -> const auto& { return m.vertices[m.indices[part.first_index+i+k]]; };
+        // The picture repeats, so a triangle that lies in another copy of it is moved into the first.
+        const float u = std::floor(std::min({corner(0).u,corner(1).u,corner(2).u})+.02f), v = std::floor(std::min({corner(0).v,corner(1).v,corner(2).v})+.02f);
+        for (uint32_t k = 0; k < 3; ++k) {
+            const auto& c = corner(k);
+            out.shape.corners.push_back({c.pos.x,c.pos.y,c.pos.z,c.u-u,c.v-v,c.normal.x,c.normal.y,c.normal.z});
+            low = std::min({low,c.u-u,c.v-v}), high = std::max({high,c.u-u,c.v-v});
+        }
     }
-    if (low < -.02f || high > 1.02f) out.why = "wears its picture more than once";
+    if (low < -.1f || high > 1.1f)  // a little over the edge only smears it
+        out.why = "wears its picture more than once, from "+std::to_string(low)+" to "+std::to_string(high);
     return out;
 }
 
@@ -212,6 +219,41 @@ inline bool fit_rim(const Graph& g, Look* l) {
     return best <= .05*shown*double(std::size(sides));
 }
 
+// The light of a mesh that grows towards its edges, Look::edge. False when it does something else. Then the picture is that of the
+// very side, `from_side` 0.
+inline bool fit_edge(const Graph& g, Look* l) {
+    Measure see(g);
+    constexpr float sides[] = {1,.9f,.75f,.6f,.45f,.3f,.15f};
+    constexpr int places = 200;
+    double off_best = 1e9, whole = 0;
+    std::vector<float> full, seen;
+    for (int i = 0; i < places; ++i) {
+        const uint32_t at = uint32_t(i)*2654435761u;
+        const auto read = [&](float facing) {
+            see.facing = facing;
+            return see((at&0xffff)/65536.f,(at>>16)/65536.f,{1,1,1,1},{.5f,.5f,.5f});
+        };
+        const auto side = read(0);
+        const bool there = side.opacity > .02f;
+        full.push_back(there ? particles::brightness(side.light) : 0), whole += full.back();
+        for (const float f : sides) {
+            const auto s = read(f);
+            if (std::abs(std::min(s.opacity,1.f)-std::min(side.opacity,1.f)) > .03f) return false;
+            seen.push_back(there ? particles::brightness(s.light) : 0);
+        }
+    }
+    if (!(whole > 0)) return false;
+    Look t;
+    for (t.edge_power = .25f; t.edge_power < 6.1f; t.edge_power += .25f) for (t.edge_least = 0; t.edge_least < 1; t.edge_least += .01f) {
+        double off = 0;
+        for (size_t j = 0; j < seen.size(); ++j) off += std::abs(seen[j]-full[j/std::size(sides)]*edge_of(t,sides[j%std::size(sides)]));
+        if (off < off_best) off_best = off, l->edge_least = t.edge_least, l->edge_power = t.edge_power;
+    }
+    if (off_best <= .05*whole*double(std::size(sides))) return true;
+    l->edge_least = l->edge_power = 1;
+    return false;
+}
+
 // What a look without a rule for the side or the distance gets wrong: the mean difference of the frame between the view that the
 // picture was made from and other views, as a share of the difference that the particle makes at all.
 inline float share_of_view(const Graph& g, bool sides, bool depths) {
@@ -229,10 +271,10 @@ inline float share_of_view(const Graph& g, bool sides, bool depths) {
             return out;
         };
         const auto most = [](const Rgb& a, const Rgb& b) { return std::max({std::abs(a[0]-b[0]),std::abs(a[1]-b[1]),std::abs(a[2]-b[2])}); };
-        const Rgb made = frame(1,far_away), bare{code(behind[0]),code(behind[1]),code(behind[2])};
+        const Rgb made = frame(g.from_side,g.from_far), bare{code(behind[0]),code(behind[1]),code(behind[2])};
         for (const float side : {1.f,.8f,.6f,.4f,.2f}) for (const float depth : {150.f,400.f,1000.f,3000.f}) {
             if ((!sides && side != 1) || (!depths && depth != 400)) continue;
-            const Rgb now = frame(side,depths ? depth : far_away);
+            const Rgb now = frame(sides ? side : g.from_side,depths ? depth : g.from_far);
             changed += most(now,made), whole += most(now,bare);
         }
     }
@@ -323,6 +365,21 @@ inline bool is_beam(const particles::Shape& shape) {
     return !shape.corners.empty();
 }
 
+// A view that is nearer to most of the others than the front or the far one, for a material that changes with the view in a way
+// that no rule says. Some have no light at all in just one view.
+inline float better_view(const Graph& g, bool sides, Graph* out) {
+    float best = share_of_view(g,sides,!sides);
+    *out = g;
+    const std::array<float,3> views = sides ? std::array<float,3>{.8f,.6f,.4f} : std::array<float,3>{3000,1000,400};
+    for (const float at : views) {
+        Graph t = g;
+        (sides ? t.from_side : t.from_far) = at;
+        const float share = share_of_view(t,sides,!sides);
+        if (share < best*.8f) best = share, *out = t;
+    }
+    return best;
+}
+
 struct Picture { int w = 0, h = 0; std::vector<float> rgb, alpha; };
 struct Fitted {
     Look look;
@@ -333,16 +390,19 @@ struct Fitted {
 };
 
 // `side` x `side` pictures, one after the other `step` seconds apart, in a picture of w x h. With `pick` the four of Look::pick.
-inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bool pick = false) {
+// With `steps` they are those of Look::steps.
+inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bool pick = false, bool steps = false) {
     Measure see(g);
     Fitted out;
     Look& l = out.look;
     l.add = g.blend == MaterialBlend::Additive;
-    l.side = side, l.step = step, l.pick = pick;
+    l.side = side, l.step = step, l.pick = pick, l.steps = steps;
+    float faded = 1;  // the alpha of the step that `place` found
     std::array<float,2> off_on{0,1};
     const auto place = [&](size_t i) {
         const float x = (i%w+.5f)/w*side, y = (i/w+.5f)/h*side;
         see.time = (std::floor(y)*side+std::floor(x))*step;
+        if (steps) faded = (std::floor(y)*side+std::floor(x))/float(side*side-1);  // the root of the alpha
         if (pick) see.chosen = {off_on[size_t(x)],off_on[size_t(y)]};
         return std::pair<float,float>{x-std::floor(x),y-std::floor(y)};
     };
@@ -359,7 +419,8 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bo
     for (const float a : {.95f,.7f,.4f,.15f}) for (const Rgb c : {Rgb{1,1,1},Rgb{.8f,.5f,.3f},Rgb{.3f,.6f,.9f}}) tints.push_back({c[0],c[1],c[2],a});
     const auto cut = [](float a) { return std::min(a,1.f); };
     float best = 1e9f;
-    for (int from : {3,0,1,2}) if (from == 3 || !g.colour) for (auto fade : {Fade::Once,Fade::Full,Fade::Twice,Fade::Erode}) {
+    if (steps) l.fade = Fade::Full;
+    else for (int from : {3,0,1,2}) if (from == 3 || !g.colour) for (auto fade : {Fade::Once,Fade::Full,Fade::Twice,Fade::Erode}) {
         Rgba full = white;
         if (fade == Fade::Erode) full[from] = .02f;
         Look bare;
@@ -379,12 +440,16 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bo
     }
     Rgba full = white;
     if (l.fade == Fade::Erode) full[l.alpha_from] = .02f;
+    const auto whole = [&](float u, float v, const Rgb& behind) {
+        if (steps) full[3] = std::max(faded*faded,1e-4f);  // some take 0 to the power of 0
+        return see(u,v,full,behind);
+    };
     // Its share of the brightness behind.
     double at_dark = 0, at_grey = 0;
     for (const size_t i : some) {
         const auto [u,v] = place(i);
-        at_dark += see(u,v,full,dark).opacity;
-        at_grey += see(u,v,full,grey).opacity;
+        at_dark += whole(u,v,dark).opacity;
+        at_grey += whole(u,v,grey).opacity;
     }
     if (at_grey > 1e-4) {
         l.opacity = float(at_dark/at_grey);
@@ -398,13 +463,13 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bo
     double own_sum = 0, weight = 0;
     for (size_t i = 0; i < texels; ++i) {
         const auto [u,v] = place(i);
-        l.strength = std::max(l.strength,see(u,v,full,grey).opacity);
+        l.strength = std::max(l.strength,whole(u,v,grey).opacity);
     }
     Rgb own_most{0,0,0}, scene_mean{0,0,0};
     float scene_least = 1e9f, scene_most = 0;
     for (size_t i = 0; i < texels; ++i) {
         const auto [u,v] = place(i);
-        const auto a = see(u,v,full,dark), b = see(u,v,full,grey);
+        const auto a = whole(u,v,dark), b = whole(u,v,grey);
         out.picture.alpha[i] = b.opacity/l.strength;
         const float cover = l.add ? 1.f : cut(b.opacity);
         weight += cover;
@@ -466,9 +531,17 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bo
         nothing = 0;
         for (const size_t i : some) {
             const auto [u,v] = place(i);
-            const Rgba texel{out.picture.rgb[3*i],out.picture.rgb[3*i+1],out.picture.rgb[3*i+2],out.picture.alpha[i]};
-            if (texel[3]*l.strength < .02f) continue;
-            for (const auto& p : particles_) for (const auto& s : lights) {
+            Rgba texel{out.picture.rgb[3*i],out.picture.rgb[3*i+1],out.picture.rgb[3*i+2],out.picture.alpha[i]};
+            if (steps) {  // half way to the next step, where the console mixes both
+                const size_t cell_w = size_t(w/side), cell_h = size_t(h/side), column = i%w/cell_w, row = i/w/cell_h;
+                if (column+1 == size_t(side) && row+1 == size_t(side)) continue;
+                const size_t next = column+1 < size_t(side) ? i+cell_w : i+cell_h*w-column*cell_w;
+                for (int k = 0; k < 3; ++k) texel[k] = .5f*(texel[k]+out.picture.rgb[3*next+k]);
+                texel[3] = .5f*(texel[3]+out.picture.alpha[next]);
+            }
+            if (!steps && texel[3]*l.strength < .02f) continue;
+            for (auto p : particles_) for (const auto& s : lights) {
+                if (steps) p[3] = std::pow(faded+.5f/float(side*side-1),2.f);
                 auto want = see(u,v,p,s);
                 want.opacity = l.clip > 0 ? want.opacity >= l.clip : cut(want.opacity);
                 const auto got = shade(look,texel,g.colour ? Rgba{1,1,1,p[3]} : pick ? Rgba{p[2],p[2],p[2],p[3]} : p,s);

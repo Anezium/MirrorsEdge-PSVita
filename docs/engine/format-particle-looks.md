@@ -20,7 +20,7 @@ behind it. It chooses the simplest look that follows, then measures the rest of 
 
 | File | Holds |
 |---|---|
-| `looks.tsv` | first line `looks 3`, then one material for each line: path, picture, blend, how the alpha fades it, factors of the picture and of the light behind, pictures on a side and seconds for each, soft distance, fade towards the side and its power, two sides, flip-book, choice by colour, fade towards the eye, beam |
+| `looks.tsv` | first line `looks 4`, then one material for each line: path, picture, blend, how the alpha fades it, factors of the picture and of the light behind, pictures on a side and seconds for each, soft distance, fade towards the side and its power, two sides, flip-book, choice by colour, fade towards the eye, beam, light towards the edge (least, power, no colour of the particle) |
 | `shapes.tsv` | first line `shapes 2`, then one mesh for each line: path, its own material, corners with place, place in the picture and normal |
 | `textures/pNNN.vtex` | BC3. The colour is the square root of the light |
 | `left.tsv` | each material that is not drawn, with its reason and one effect that uses it |
@@ -33,6 +33,13 @@ behind it. It chooses the simplest look that follows, then measures the rest of 
   blue is the light. The console gets the four in one sheet and the choice for each particle.
 - Smoke that thins on its way to the eye has `close`: x clamp((distance - 10) / close). A sprite has one distance, a mesh one for
   each corner.
+- `steps` (2 in the column of the choice by colour): the alpha of the particle does what no rule says. The cook makes 4 x 4 pictures for
+  16 steps of the root of the alpha, and each sprite mixes the two that its alpha lies between. The dust of the hands at an edge
+  raises its picture to such a power.
+- Cloth that shines at its edges has `edge`: light x (least + (1 - least) x (1 - n.v)^power), in the colour of each corner.
+- The picture is made from the front and from afar. When another view (n.v of .8, .6, .4, or a distance of 3000, 1000, 400) is nearer to
+  most of the others, it is made from there.
+- A triangle of a mesh that lies in another copy of a repeated picture is moved into the first.
 - A beam of light on crossed planes (the laser of the marksman) has `line`: nearer than that it is narrower, by distance / line.
   The cook measures the light over the whole width at eleven distances. It takes this only for a mesh that lies around its axis x.
 - When every emitter gives a material one colour, and that colour changes the opacity, the cook measures with it and the look holds
@@ -44,7 +51,8 @@ behind it. It chooses the simplest look that follows, then measures the rest of 
 - A texture that lies on the screen while the particle flies over it (the glint of small glass) lies on the particle.
 - In some the colour of a particle mixes the pictures in the channels of one texture and white is an empty one (growing sparks). All
   particles then have the first channel that shows something.
-- A change with the side or the distance that no rule describes is ignored when it is at most .35 of what the particle changes at all.
+- A change with the side or the distance that no rule describes is ignored when it is at most .45 of what the particle changes at all (a choice: 1 is as
+  far from the PC as not drawing it). The red dot of the laser is the worst that passes, .42.
 - The batches go between the glass and the light beams, far to near, each by the middle of its emitter.
 - `core/particle_look.h` has the reference of the shader, `shade`.
 
@@ -53,7 +61,8 @@ Without `particles.flag` the list is not read, no effect has a picture side, and
 follow (12 codes of 255 in the mean, and more than .3 of what would be missing without it) is left out and named. It is never drawn wrongly without a word.
 
 ## Proof
-COUNTED with all effects of the game: 253 materials, 212 drawn, 16 MB of pictures. `particle_look_steps_of_the_console_match_the_reference`
+COUNTED with all effects of the game: 253 materials, 218 drawn, 98 meshes, 16.4 MB of pictures. MEASURED on the host against the graph, in
+codes of 255: the dust of the hands .08 in the mean half way between two steps, grey cloth .12. `particle_look_steps_of_the_console_match_the_reference`
 holds the shader to one or two codes of the reference. `particle_visual` and `particle_look` check each rule of the list with numbers made
 by hand.
 
@@ -64,4 +73,3 @@ by hand.
 - Beam and trail emitters have no picture yet. The laser is a mesh, not one of them.
 - The PC sets the clock of a flip-book back to zero at each change, so its picture stands for a whole number of frames. Ours stands
   for the seconds of the material.
-- `DustSpray01`, one of the five parts of the dust at the hands, raises its picture to a power that the alpha gives. Not drawn.
