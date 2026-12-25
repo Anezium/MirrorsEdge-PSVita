@@ -4367,11 +4367,12 @@ namespace {
 // ME_CHECK_KISMET_QUEUE: look again at what the queue passes over.
 struct QueueCheck {
 #if ME_HOST_CHECKS
-    unsigned long long lists = 0, waits = 0, absent = 0, passed = 0, left = 0;
+    unsigned long long lists = 0, waits = 0, absent = 0, passed = 0, left = 0, ends = 0, other = 0, changed = 0;
     bool on = std::getenv("ME_CHECK_KISMET_QUEUE") != nullptr;
     ~QueueCheck() {
-        if (on) std::fprintf(stderr, "ME_CHECK_KISMET_QUEUE lists=%llu actions=%llu absent=%llu outputs passed=%llu with an impulse=%llu\n",
-                             lists, waits, absent, passed, left);
+        if (on) std::fprintf(stderr, "ME_CHECK_KISMET_QUEUE lists=%llu actions=%llu absent=%llu outputs passed=%llu with an impulse=%llu, "
+                             "queues left=%llu other=%llu, as many but not the same=%llu\n",
+                             lists, waits, absent, passed, left, ends, other, changed);
     }
 #endif
     template <class List, class Chain>
@@ -4385,6 +4386,21 @@ struct QueueCheck {
         }
 #else
         (void)list, (void)chain;
+#endif
+    }
+    // What waits for the next tick: each kept action that still runs, the first one on top.
+    template <class List, class Chain>
+    void left_waiting(const std::vector<Object*>& kept, const List* list, const Chain& chain) {
+#if ME_HOST_CHECKS
+        if (!on || !list || chain.size() > kept.size()) return;
+        std::vector<Object*> want;
+        for (size_t i = kept.size(); i-- > 0;)
+            if (kept[i]->props && std::any_of(list->begin(), list->end(), [&](const auto& a) { return a.op == kept[i]; })) want.push_back(kept[i]);
+        ++ends;
+        changed += list->size() == kept.size() && !std::equal(kept.begin(), kept.end(), list->begin(), [](Object* o, const auto& a) { return a.op == o; });
+        other += !std::equal(want.begin(), want.end(), chain.begin(), chain.end(), [](Object* o, const auto& q) { return q.op == o; });
+#else
+        (void)kept, (void)list, (void)chain;
 #endif
     }
     void taken(Object* op, Property* links, int32_t stride, Property* impulse) {
@@ -4467,6 +4483,7 @@ void Kismet::run_chain(Object* seq, std::vector<Queued>& chain, float dt) {
         for (size_t i = kept.size(); i-- > 0;)
             if (running(seq, kept[i], list)) queue_op(seq, kept[i], -1, true);
     if (kismet_queue_slow) return;
+    queue_check.left_waiting(kept, list, chain);
     kept.clear();
     kept.swap(kept_);
 }
