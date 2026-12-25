@@ -778,7 +778,8 @@ bool updates(Kind kind) {
 }
 
 // PC 0x00e84a50 asks each field once for each particle and adds the pushes, 0x00e82e30 hands the sum to the fluid as an
-// acceleration in metres. A metre is 50 units.
+// acceleration in metres. A metre is 50 units. It gives the fields the speed in world units (a scale of 50 beside the pointer), not in
+// metres a second as for a body.
 Vec3 push_at(const std::vector<MeForceField>& fields, Vec3 place, Vec3 speed) {
     Vec3 sum{};
     for (const auto& f : fields) {

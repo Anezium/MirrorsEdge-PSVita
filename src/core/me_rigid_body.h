@@ -37,6 +37,8 @@ public:
         float friction = .7f, restitution = .3f, linear_damping = .01f, angular_damping = 0;
         float sleep_energy = .5f, quiet = 0;
         bool asleep = false, struck = false;
+        uint64_t made = 0;   // which body this is, in the order in which they were made. An address can come back
+        uint64_t still = 0;  // since it lies still and its mesh shows it: a number that no other rest has. 0 while it moves
 
         // Without a physics asset (`setup` null) the body is the box of the drawn mesh.
         bool read(Object* setup, float scale, Vec3 drawn_middle, Vec3 drawn_half);
@@ -52,6 +54,8 @@ public:
         Vec3 bone() const;
         // The change of the spin that a torque gives to a mass of one, both in the axes of the world.
         Vec3 turn(Vec3 torque) const;
+        // The box around the shapes in the world, as the PC bounds a mesh with a physics asset (0x00d1fb60, 0x00bd7de0).
+        void bounds(Vec3* middle, Vec3* half) const;
         // An impulse in world units, at a place in world units.
         void push(Vec3 impulse, Vec3 at, bool speed);
     };
@@ -81,6 +85,11 @@ public:
     // Whether something here moves this actor of physics 10.
     bool moves(World& world, const Object* actor);
     size_t size() const { return bodies_.size(); }
+    // The dropped weapons: the actor, its component, its body. In no order: sort by `made`.
+    template <class Fn> void pickups(Fn&& fn) const {
+        for (const auto& [component, entry] : bodies_)
+            if (entry.before_scene) fn(entry.actor, component, entry.body);
+    }
     size_t awake() const { return awake_.size(); }
     size_t rays() const { return rays_; }
 

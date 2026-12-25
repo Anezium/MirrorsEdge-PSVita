@@ -166,6 +166,26 @@ bool MeRigidBodies::Body::read(Object* setup, float scale, Vec3 drawn_middle, Ve
 
 Vec3 MeRigidBodies::Body::bone() const { return sub(position, quat_rotate(rotation, center)); }
 
+void MeRigidBodies::Body::bounds(Vec3* middle, Vec3* half) const {
+    Vec3 low{1.e9f, 1.e9f, 1.e9f}, high{-1.e9f, -1.e9f, -1.e9f};
+    for (const auto& s : shapes) {
+        const Vec3 at = add(position, quat_rotate(rotation, s.center));
+        float wide[3] = {s.radius, s.radius, s.radius};
+        for (const Vec3& axis : {s.x, s.y, s.z}) {
+            const float much = length(axis);
+            if (!(much > 0)) continue;
+            // The sides of a box hold the skin of the scene, the bounds do not.
+            const Vec3 way = quat_rotate(rotation, mul(axis, s.radius > 0 ? 1.f : std::max(0.f, much - kSkin) / much));
+            wide[0] += std::fabs(way.x), wide[1] += std::fabs(way.y), wide[2] += std::fabs(way.z);
+        }
+        if (s.radius > 0) for (float& side : wide) side -= kSkin;
+        low = {std::min(low.x, at.x - wide[0]), std::min(low.y, at.y - wide[1]), std::min(low.z, at.z - wide[2])};
+        high = {std::max(high.x, at.x + wide[0]), std::max(high.y, at.y + wide[1]), std::max(high.z, at.z + wide[2])};
+    }
+    *middle = mul(add(low, high), .5f * kUnits);
+    *half = mul(sub(high, low), .5f * kUnits);
+}
+
 Vec3 MeRigidBodies::Body::turn(Vec3 torque) const {
     const Vec3 local = quat_rotate(inverse(rotation), torque);
     const float* m = inertia;
@@ -293,9 +313,17 @@ Object* MeRigidBodies::part(const Object* actor) const {
 void MeRigidBodies::list(Object* component, Entry& entry) {
     if (!entry.listed) awake_.push_back(component);
     entry.listed = true;
+    entry.body.still = 0;
+}
+
+// Never the same number twice, also after a restart from a checkpoint.
+static uint64_t next_number() {
+    static uint64_t last = 0;
+    return ++last;
 }
 
 MeRigidBodies::Body* MeRigidBodies::keep(Object* component, Entry&& entry) {
+    entry.body.made = entry.body.still = next_number();
     entry.last = entry.before = mul(entry.body.velocity, kUnits);
     entry.body.asleep = length(entry.body.velocity) <= .0001f;
     entry.number = ++made_;
@@ -660,6 +688,7 @@ void MeRigidBodies::step(World& w, float dt) {
         if (it == bodies_.end()) return true;
         auto& entry = it->second;
         entry.listed = !entry.body.asleep || entry.moving || (entry.prop && w.get_bool(entry.actor, "bSlideActive"));
+        if (!entry.listed) entry.body.still = next_number();
         return !entry.listed;
     };
     awake_.erase(std::remove_if(awake_.begin(), awake_.end(), rests), awake_.end());
