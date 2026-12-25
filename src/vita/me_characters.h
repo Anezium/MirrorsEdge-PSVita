@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <map>
 #include <memory>
 #include <string>
@@ -47,6 +48,14 @@ bool load_me_weapon_mesh(World& world, Object* asset, const std::string& dir,
                          AliceMesh& mesh, std::string& error,
                          SkinLayout layout = SkinLayout::Split);
 
+// A dropped weapon in the picture. Its row stays the same while it is chosen.
+struct MeDroppedWeapon {
+    Object *actor = nullptr, *component = nullptr;
+    bool rests = false;
+    float distance_sq = 0;
+    uint64_t made = 0, still = 0;  // as in MeRigidBodies::Body
+};
+
 // A single attachment in the current camera view. The actor can switch or
 // detach its mesh even while the owner's last skinned pose is retained.
 struct MeWeaponPose {
@@ -59,12 +68,23 @@ struct MeWeaponPose {
     // `holder` is the field of the pawn with the actor that has the mesh, `mesh` the field of that actor.
     Object* capture(World& world, Object* body, bool local, const Mat4& basis, bool refresh = true,
                     const char* holder = "Weapon", const char* mesh = "Mesh");
+    // A weapon that nobody holds: the component of a TdPickup, where its body is. `moved` says if anything changed
+    // since the last capture of the same weapon. One that lies still is not read again.
+    Object* capture_dropped(World& world, const MeDroppedWeapon& weapon, bool* moved);
     void prepare(const AliceMesh& mesh);
     Object* component() const { return component_; }
 private:
     Object* component_ = nullptr;
     Object* asset_ = nullptr;
+    uint64_t made_ = 0, still_ = 0;
 };
+
+// Dropped weapons are not drawn, as before. dropped_weapons_off.flag on the console, ME_DROPPED_WEAPONS_OFF on the host.
+extern bool dropped_weapons_off;
+
+// The dropped weapons that the camera can see, the nearest first. Each one counts as seen, which is what an empty weapon
+// waits for: it goes when nobody has seen it for a tenth of a second (TdPickup.FadeOut.Tick).
+std::vector<MeDroppedWeapon> me_dropped_weapons(World& world);
 
 // Capture the completed world tick on the game thread. The render owner
 // consumes only the copied pose, never the tree or the actor pointers.
@@ -77,22 +97,31 @@ public:
     // How red the weapon of a row of `visible` is.
     float draw_red(size_t row) const { return row && row < visible.size() && visible[row] ? weapons_[row - 1].red : 0.f; }
     bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc,
-              AliceDrawVertex* held = nullptr, AliceDrawVertex* partner_held = nullptr);
+              AliceDrawVertex* held = nullptr, AliceDrawVertex* partner_held = nullptr, AliceDrawVertex* dropped = nullptr);
+    // Whether the light of the dropped weapon must be read: another one than at the last call, or it came to rest.
+    bool take_dropped_light();
     const std::string& weapon_warning() const { return weapon_warning_; }
 
     AliceMesh upper;
     std::vector<AliceMesh> parts, npcs;
-    // GXM rows are the partner and, when cooked, the local and partner
-    // weapons. Two components can share geometry but not pose or visibility.
+    // GXM rows are the partner and, when cooked, the local weapon, that of
+    // the partner and a dropped one. Two components can share geometry but not pose or visibility.
     std::vector<int> instance_meshes;
     std::vector<uint8_t> visible;
 
 private:
-    MeWeaponPose weapons_[2];
-    Object* weapon_mesh_[2]{};
+    std::array<MeWeaponPose, 3> weapons_;
+    std::array<Object*, 3> weapon_mesh_{};
     std::string weapon_warning_;
     bool load_weapons(World& world, const std::string& dir);
     void capture_weapon(World& world, size_t index, Object* body, const Mat4& placement);
+    void capture_dropped(World& world);
+    // The vertices of the dropped weapon in each slot of the ring. At rest they are made once for each.
+    struct DroppedSlot { AliceDrawVertex* dst = nullptr; uint64_t serial = 0; };
+    std::array<DroppedSlot, 2> dropped_slots_;
+    uint64_t dropped_serial_ = 0, dropped_made_ = 0, lit_made_ = 0;
+    size_t dropped_next_ = 0;
+    bool dropped_rests_ = false, lit_rests_ = false;
     size_t skinned_vertices_ = 0;
     AliceAnim stand_;
     bool first_person_visible_ = false;

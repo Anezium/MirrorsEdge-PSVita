@@ -719,4 +719,122 @@ TEST(level_resident_short_read_never_publishes) {
     for (unsigned i = 0; i < PoolCount; ++i) CHECK(display.pools().used(i) == 0);
     fs::remove(file);
 }
+
+// The same zones read twice: every light map holds the same texels, in the order that its descriptor names.
+TEST(level_resident_light_maps_in_the_order_of_the_gpu) {
+    const char* path = std::getenv("ME_LEVEL_PACK");
+    if (!path) { amrtest::skip("set ME_LEVEL_PACK to the Flight display pack"); return; }
+    const auto& spec = *amr::campaign::chapter_for_id("SP01b");
+    std::string why;
+    Host hosts[2];
+    Resident plain(hosts[0]), tiled(hosts[1]);
+    light_tiled = false;
+    if (!plain.open(path, 80*MiB, true, options(), nullptr, why)) throw std::runtime_error(why);
+    light_tiled = true;
+    const bool opened = tiled.open(path, 80*MiB, true, options(), nullptr, why);
+    light_tiled = false;
+    if (!opened) throw std::runtime_error(why);
+    size_t lights = 0;
+    for (const auto& zone : spec.zones) {
+        if (!plain.update(zone, zone, [] {}, why) || !tiled.update(zone, zone, [] {}, why)) throw std::runtime_error(why);
+        SceneData scene, other;
+        std::vector<unsigned> ids, others;
+        plain.assemble(scene, ids);
+        tiled.assemble(other, others);
+        CHECK(ids == others);
+        for (const auto id : ids) {
+            const auto& a = plain.directory().images[id];
+            const auto& b = tiled.directory().images[id];
+            CHECK(b.desc.swizzled == (a.light ? 1 : a.desc.swizzled));
+            std::vector<uint8_t> want(plain.image_data(id), plain.image_data(id) + a.span.bytes);
+            if (a.light) {
+                ++lights;
+                CHECK(!a.desc.swizzled);
+                CHECK(amr::gxm_swizzle_mip(plain.image_data(id), a.span.bytes, a.desc.width, a.desc.height, 4, &want, &why));
+            }
+            CHECK(std::memcmp(want.data(), tiled.image_data(id), want.size()) == 0);
+        }
+    }
+    CHECK(lights > 0);
+}
+
+// A compressed picture that a light map names is in the order of the GPU in the pack already. It is read as it is.
+TEST(level_resident_compressed_light_map_is_read_as_it_is) {
+    const char* path = std::getenv("ME_LEVEL_PACK");
+    if (!path) { amrtest::skip("set ME_LEVEL_PACK to the Flight display pack"); return; }
+    namespace fs = std::filesystem;
+    Directory d;
+    std::string why;
+    if (!d.open(path, why)) throw std::runtime_error(why);
+    // A level with a light map and a compressed picture, which becomes a light map in a page that the level leaves free.
+    const Level* level = nullptr;
+    unsigned changed = 0;
+    for (const auto& l : d.levels) {
+        std::set<uint32_t> pages;
+        int found = -1;
+        for (unsigned j = 0; j < l.count; ++j) {
+            const auto id = d.refs[l.first+j];
+            const auto& i = d.images[id];
+            if (i.light) pages.insert(i.span.start / page_size);
+            else if (i.desc.swizzled && i.desc.levels == 1 && i.desc.format <= 3 && i.span.bytes <= page_size) found = int(id);
+        }
+        uint32_t page = 0;
+        while (pages.count(page)) ++page;
+        if (pages.empty() || found < 0 || (page + 1) * page_size > d.header.capacity[Light]) continue;
+        level = &l;
+        changed = unsigned(found);
+        d.images[changed].light = 1;
+        d.images[changed].span.start = page * page_size;
+        break;
+    }
+    CHECK(level != nullptr);
+    if (!level) return;
+    d.header.checksum = d.checksum();
+    const auto file = fs::temp_directory_path() /
+        ("level-bc-light-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".vlp");
+    std::vector<uint8_t> stored;
+    {
+        std::ifstream in(path, std::ios::binary);
+        std::ofstream out(file, std::ios::binary);
+        const auto table = [&](const auto& a) { out.write(reinterpret_cast<const char*>(a.data()), a.size()*sizeof(a[0])); };
+        out.write(reinterpret_cast<const char*>(&d.header), sizeof d.header);
+        table(d.levels);
+        table(d.images);
+        table(d.refs);
+        const auto zones = uint32_t(d.sources.size());
+        if (zones) { out.write(reinterpret_cast<const char*>(&zones), 4); table(d.sources); }
+        const auto copy = [&](Span s) {
+            std::vector<uint8_t> data(s.bytes);
+            in.seekg(s.file);
+            in.read(reinterpret_cast<char*>(data.data()), s.bytes);
+            out.seekp(s.file);
+            out.write(reinterpret_cast<const char*>(data.data()), s.bytes);
+            return data;
+        };
+        copy(level->metadata); copy(level->vertices); copy(level->lod);
+        for (unsigned j = 0; j < level->count; ++j) {
+            const auto id = d.refs[level->first+j];
+            auto data = copy(d.images[id].span);
+            if (id == changed) stored = std::move(data);
+        }
+    }
+    fs::resize_file(file, d.header.bytes);
+    for (const bool on : {false, true}) {
+        Host host;
+        Resident display(host);
+        light_tiled = on;
+        const bool opened = display.open(file.string(), 80*MiB, true, options(), nullptr, why);
+        light_tiled = false;
+        if (!opened) throw std::runtime_error(why);
+        // The switch counts when the pack is opened, not when a level is read.
+        light_tiled = !on;
+        const bool shown = display.update({level->name}, {}, [] {}, why);
+        light_tiled = false;
+        if (!shown) throw std::runtime_error(why);
+        const auto& image = display.directory().images[changed];
+        CHECK(image.desc.swizzled == 1 && image.desc.format == d.images[changed].desc.format);
+        CHECK(std::memcmp(stored.data(), display.image_data(changed), stored.size()) == 0);
+    }
+    fs::remove(file);
+}
 } // namespace
