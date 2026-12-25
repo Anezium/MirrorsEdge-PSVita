@@ -16,6 +16,7 @@
 #include "me_post.h"
 #include "me_fade.h"
 #include "me_material_params.h"
+#include "me_force_field.h"
 #include "me_rigid_body.h"
 #include "me_runner_vision.h"
 #include "player.h"
@@ -69,6 +70,7 @@ struct MeNativeState {
     MeRunnerVision runner_vision;
     MeMaterialParams material_params;
     MeRigidBodies rigid_bodies;
+    MeForceFields force_fields;
     NavOctree navigation;
     Object* scene_client = nullptr;
     Object* tutorial_message = nullptr;

@@ -7,6 +7,7 @@
 #include <functional>
 
 #include "core/animtree.h"
+#include "core/me_force_field.h"
 #include "core/me_rigid_body.h"
 #include "core/movement.h"
 #include "core/particle_source.h"
@@ -408,4 +409,178 @@ TEST(me_loose_prop_what_a_factory_makes_is_drawn) {
     CHECK(rat != nullptr);
     CHECK(drawn > 30);
     for (const auto& line : cast.undrawn()) CHECK(line.find("SK_Rat") == std::string::npos);
+}
+
+// A funnel of the level over a box: it pushes the body that is there, asleep or not, and never makes one.
+TEST(me_force_field_pushes_a_loose_body) {
+    if (!has("Cranes_Plaza_Spt")) return;
+    Loose game("Cranes_Plaza_Spt");
+    auto& w = game.w;
+    auto& fields = game.state.force_fields;
+    size_t next = 0;
+    Object* funnel = nullptr;
+    while (auto* one = w.next_actor_of_class(w.linker().find_class("Engine.RB_CylindricalForceActor"), &next))
+        if (!w.get_bool(one, "bPhysXMutatable")) funnel = one;
+    Object *prop = nullptr, *part = nullptr;
+    size_t cursor = 0;
+    while (auto* one = w.next_actor_of_class(w.linker().find_class("Engine.KActor"), &cursor)) {
+        part = game.part(one);
+        if (w.get_byte(one, "Physics") == 10 && !w.get_bool(one, "bWakeOnLevelStart") && w.get_bool(one, "bCollideActors") && w.get_bool(part, "CollideActors")) {
+            prop = one;
+            break;
+        }
+    }
+    CHECK(funnel && prop);
+    if (!funnel || !prop) return;
+    next = 0;
+    while (auto* other = w.next_actor_of_class(w.linker().find_class("Engine.RB_CylindricalForceActor"), &next)) w.set_bool(other, "bForceActive", false);
+    next = 0;
+    while (auto* other = w.next_actor_of_class(w.linker().find_class("Engine.RB_RadialForceActor"), &next)) w.set_bool(other, "bForceActive", false);
+    w.set_vec(funnel, "Location", w.get_vec(prop, "Location"));
+    w.set_rot(funnel, "Rotation", {});
+    for (const auto* zero : {"RadialStrength", "RotationalStrength", "HeightOffset"}) w.set_float(funnel, zero, 0);
+    w.set_float(funnel, "LiftStrength", 4000);
+    w.set_float(funnel, "LiftFalloffHeight", 1);
+    for (const auto* size : {"ForceRadius", "ForceTopRadius", "ForceHeight"}) w.set_float(funnel, size, 1000);
+    w.set_bool(funnel, "bForceApplyToRigidBodies", true);
+    const auto tick = [&] {
+        fields.tick(w);
+        game.bodies.drive(w, fields.active());
+        game.bodies.step(w, kTick);
+    };
+    tick();
+    CHECK_EQ(fields.active().size(), size_t(0));
+    w.set_bool(funnel, "bForceActive", true);
+    tick();
+    CHECK_EQ(fields.active().size(), size_t(1));
+    CHECK_EQ(game.bodies.size(), size_t(0));
+
+    auto* body = game.bodies.of(w, part, prop);
+    CHECK(body != nullptr);
+    if (!body) return;
+    CHECK(body->asleep);
+    const float fall = actor_gravity_z(w, prop) / 50.f, lift = 4000.f / 50.f / body->mass;
+    tick();
+    body = game.bodies.find(part);
+    CHECK(body && !body->asleep);
+    std::printf("    lift %.3f m/s2, gravity %.3f, speed after a tick %.4f\n", lift, fall, body->velocity.z);
+    CHECK_NEAR(body->velocity.z, (lift + fall) * kTick, .01f * std::fabs(lift + fall) * kTick);
+
+    // Off again, and then on for other bodies than this one: only gravity is left.
+    w.set_bool(funnel, "bForceActive", false);
+    float before = body->velocity.z;
+    tick();
+    CHECK_NEAR(body->velocity.z - before, fall * kTick, .02f * std::fabs(fall) * kTick);
+    w.set_bool(funnel, "bForceActive", true);
+    const uint32_t none = 0;
+    std::memcpy(funnel->props + w.prop_of(funnel, "CollideWithChannels")->offset, &none, sizeof none);
+    before = body->velocity.z;
+    tick();
+    CHECK_NEAR(body->velocity.z - before, fall * kTick, .02f * std::fabs(fall) * kTick);
+}
+
+// The one blast of the boss room of chapter 2: it is there for one tick, for the particles only, and is weaker away from its middle.
+TEST(me_force_field_of_the_impulse_kind_lives_one_tick) {
+    if (!has("Stormdrain_boss_Spt")) return;
+    Loose game("Stormdrain_boss_Spt");
+    auto& w = game.w;
+    auto& fields = game.state.force_fields;
+    Object* blast = nullptr;
+    size_t next = 0;
+    while (auto* one = w.next_actor_of_class(w.linker().find_class("Engine.RB_RadialForceActor"), &next))
+        if (w.get_byte(one, "RadialForceMode") == 1) blast = one;
+    CHECK(blast != nullptr);
+    if (!blast) return;
+    w.set_bool(blast, "bForceActive", true);
+    fields.tick(w);
+    size_t found = 0;
+    for (const auto& f : fields.active()) {
+        if (f.actor != blast) continue;
+        ++found;
+        CHECK(f.round && f.particles && !f.bodies);
+        Vec3 push;
+        const Vec3 at = w.get_vec(blast, "Location");
+        const float radius = w.get_float(blast, "ForceRadius"), strength = w.get_float(blast, "ForceStrength");
+        CHECK(f.push({at.x + radius * .25f, at.y, at.z}, {}, &push));
+        CHECK_NEAR(push.x, .75f * strength, .001f * strength);
+        CHECK(!f.push({at.x + radius * 1.01f, at.y, at.z}, {}, &push));
+        CHECK_EQ(push.x, 0.f);
+    }
+    CHECK_EQ(found, size_t(1));
+    CHECK(!w.get_bool(blast, "bForceActive"));
+    fields.tick(w);
+    for (const auto& f : fields.active()) CHECK(f.actor != blast);
+}
+
+// The script of a prop makes the parts for its sound and its dust from the material that GetKActorPhysMaterial answers. The loose
+// door of the office is the one prop of the game that lives with PhysX off and has such a material.
+TEST(me_loose_prop_with_a_material_gets_its_sound_and_dust) {
+    if (!has("Escape_Off_Spt")) return;
+    Loose game("Escape_Off_Spt");
+    auto& w = game.w;
+    int with = 0, without = 0;
+    size_t next = 0;
+    while (auto* prop = w.next_actor_of_class(w.linker().find_class("Engine.KActor"), &next)) {
+        auto* material = me_prop_material(w, prop);
+        auto *sound = material ? w.get_object(material, "ImpactSound") : nullptr, *dust = material ? w.get_object(material, "ImpactEffect") : nullptr;
+        game.call(prop, "PostBeginPlay");
+        auto *plays = w.get_object(prop, "ImpactSoundComponent"), *shows = w.get_object(prop, "ImpactEffectComponent");
+        CHECK_EQ(plays != nullptr, sound != nullptr);
+        CHECK_EQ(shows != nullptr, dust != nullptr);
+        if (plays) CHECK(w.get_object(plays, "SoundCue") == sound);
+        if (shows) CHECK(w.get_object(shows, "Template") == dust);
+        if (sound) std::printf("    %s: %s, %s\n", prop->path().c_str(), sound->path().c_str(), dust ? dust->path().c_str() : "no dust");
+        ++(sound ? with : without);
+    }
+    std::printf("    %d with a sound, %d without\n", with, without);
+    CHECK(with > 0);
+}
+
+// With PhysX off the script of the game shuts the actors of the group PhysXOnly down when their level begins. It never reaches a
+// static mesh or a light, which stay as they are, also on the PC. Those of the group PhysXRemove stay too. A field that was
+// shut down while it was on pushes until the world is five seconds old, and then its tick is skipped.
+TEST(me_actors_that_need_physx_are_shut_down) {
+    const char* more = std::getenv("ME_PHYSX_LEVELS");
+    std::istringstream levels(more ? more : "Cranes_Plaza_Spt,Edge_Pt1-Pt2_Slc,Subway_Stat");
+    int shut = 0, stay = 0, still = 0, pushing = 0;
+    for (std::string level; std::getline(levels, level, ',');) {
+        if (!has(level.c_str())) return;
+        Loose game(level);
+        auto& w = game.w;
+        w.set_object(w.world_info(), "Game", w.new_subobject(w.linker().find_class("TdGame.TdSPStoryGame"), w.world_info()->outer, nullptr, {}));
+        std::vector<std::pair<Object*, bool>> marked;  // and whether it was hidden
+        for (auto* a : w.actors())
+            if (a && a->props && w.get_bool(a, "bPhysXMutatable")) marked.emplace_back(a, w.get_bool(a, "bHidden"));
+        CHECK(!marked.empty());
+        std::string first;
+        w.begin_play();
+        for (const auto& [a, hidden] : marked) {
+            const auto group = NameTable::lower(names().str(w.get_name(a, "Group")));
+            const bool fixed = w.get_bool(a, "bStatic");
+            CHECK(w.is_live(a));
+            if (group == "physxonly" && (!fixed || w.get_bool(a, "bRouteBeginPlayEvenIfStatic"))) {
+                ++shut;
+                CHECK(w.get_bool(a, "bHidden"));
+                CHECK(!w.get_bool(a, "bCollideActors"));
+                if (!fixed) CHECK(w.get_bool(a, "bStasis") && w.get_byte(a, "Physics") == 0);
+                if (!w.get_bool(a, "bHidden") || w.get_bool(a, "bCollideActors")) std::printf("    not shut down: %s\n", a->path().c_str());
+            } else {
+                ++(group == "physxonly" ? still : stay);
+                CHECK_EQ(w.get_bool(a, "bHidden"), hidden);
+                CHECK(!w.get_bool(a, "bStasis"));
+            }
+        }
+        auto& fields = game.state.force_fields;
+        const auto shut_fields = [&] {
+            fields.tick(w);
+            return std::count_if(fields.active().begin(), fields.active().end(), [&](const auto& f) { return w.get_bool(f.actor, "bStasis"); });
+        };
+        for (const auto& [a, hidden] : marked)
+            if (w.prop_of(a, "bForceActive") && w.get_bool(a, "bStasis")) w.set_bool(a, "bForceActive", true);
+        pushing += int(shut_fields());
+        while (w.time() <= 5.01) w.tick(.1f);
+        CHECK_EQ(shut_fields(), 0);
+    }
+    std::printf("    %d shut down, %d of the group that nothing reaches, %d of the other group, %d fields still on at the start\n", shut, still, stay, pushing);
+    CHECK(shut > 0 && still > 0 && stay > 0 && pushing > 0);
 }

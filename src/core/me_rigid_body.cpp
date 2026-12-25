@@ -1,4 +1,5 @@
 #include "me_rigid_body.h"
+#include "me_force_field.h"
 
 #include <algorithm>
 #include <cmath>
@@ -184,6 +185,7 @@ void MeRigidBodies::Body::push(Vec3 impulse, Vec3 at, bool speed) {
 void MeRigidBodies::Body::step(float gravity, float dt, std::vector<Plane>& planes) {
     if (const float spin = length(angular); spin > kFastestSpin) angular = mul(angular, kFastestSpin / spin);
     velocity.z += gravity * dt;
+    if (driven.x != 0 || driven.y != 0 || driven.z != 0) velocity = add(velocity, mul(driven, dt));
     velocity = mul(velocity, 1.f - linear_damping * dt);
     angular = mul(angular, 1.f - angular_damping * dt);
 
@@ -297,6 +299,7 @@ void MeRigidBodies::list(Object* component, Entry& entry) {
 MeRigidBodies::Body* MeRigidBodies::keep(Object* component, Entry&& entry) {
     entry.last = entry.before = mul(entry.body.velocity, kUnits);
     entry.body.asleep = length(entry.body.velocity) <= .0001f;
+    entry.number = ++made_;
     auto& made = bodies_.emplace(component, std::move(entry)).first->second;
     if (!made.body.asleep) list(component, made);
     return &made.body;
@@ -523,6 +526,26 @@ void MeRigidBodies::touch(Entry& entry, std::vector<Vec3>& arms) {
     }
 }
 
+void MeRigidBodies::drive(World& w, const std::vector<MeForceField>& fields) {
+    if (bodies_.empty() || loose_old) return;
+    for (auto& [component, entry] : bodies_) entry.body.driven = {};
+    std::vector<std::pair<uint32_t, Object*>> woken;
+    for (const auto& field : fields) {
+        if (!field.bodies) continue;
+        for (auto& [component, entry] : bodies_) {
+            const auto channel = w.get_byte(component, "RBChannel");
+            if (channel == 1 || !(field.channels >> channel & 1) || !w.is_live(entry.actor) || !w.get_bool(entry.actor, "bCollideActors") ||
+                !w.get_bool(component, "CollideActors")) continue;
+            Vec3 force;
+            if (!field.push(mul(entry.body.position, kUnits), mul(entry.body.velocity, kUnits), &force)) continue;
+            entry.body.driven = add(entry.body.driven, mul(force, 1.f / (kUnits * entry.body.mass)));
+            woken.emplace_back(entry.number, component);
+        }
+    }
+    std::sort(woken.begin(), woken.end());
+    for (const auto& one : woken) wake(one.second);
+}
+
 void MeRigidBodies::step(World& w, float dt) {
     rays_ = 0;
     if (awake_.empty() || !(dt > 0)) return;
@@ -664,7 +687,8 @@ MePropContact me_prop_contact(Vec3 apart, Vec3 spin, Vec3 n) {
     return out;
 }
 
-static Object* prop_material(World& w, Object* component) {
+Object* me_prop_material(World& w, Object* prop) {
+    auto* component = w.get_object(prop, "StaticMeshComponent");
     if (auto* own = w.get_object(component, "PhysMaterialOverride")) return own;
     if (auto* mesh = w.get_object(component, "StaticMesh"))
         if (auto* setup = w.linker().find_export_child(mesh, names().make("RB_BodySetup")))
@@ -673,7 +697,7 @@ static Object* prop_material(World& w, Object* component) {
 }
 
 void me_prop_heard(World& w, Object* prop, MePropContact contact, Vec3 at, Vec3 normal, bool one) {
-    auto* material = prop_material(w, w.get_object(prop, "StaticMeshComponent"));
+    auto* material = me_prop_material(w, prop);
     const float now = float(w.time());
     const auto limit = [&](const char* name) { return material ? w.get_float(material, name) : 0.f; };
     const auto tell = [&](Object* part, const char* what, float value) {

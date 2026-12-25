@@ -90,7 +90,7 @@ On the final code, all MEASURED on the host:
 
 ## Limits and reuse
 - A body meets the level alone: no other body, no pawn. The PC has no push by a pawn either.
-- `RB_RadialForceActor` and `RB_CylindricalForceActor` do nothing.
+- The two force fields push a body that is there and never make one: [their sheet](rule-force-fields-push-loose-bodies.md).
 - One joint of a level exists in all 641 packages: the `RB_BSJointActor` 7654 of `Cranes_Plaza_Spt`, chapter 3, between the crane hook (`KActor` 3761)
   and the world (READ). The other 166 joints belong to physics assets, the bodies of figures and animals. The PC wakes the hook with the level. Here it
   keeps still until the joint (0x00dc3ac0) exists. That loses little:
