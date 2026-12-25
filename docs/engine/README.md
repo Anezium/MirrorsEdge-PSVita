@@ -196,7 +196,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 353)
+## Behaviour of the original engine (`rule`, 354)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -418,6 +418,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A body that gets no model, or the model it has, keeps its animation](rule-model-that-does-not-change.md) | game | host-proven | `SetSkeletalMesh` with the model that a body already has started its animation tree again. |
 | [A bump is told by the move, and to the controller first](rule-bump-asks-the-controller.md) | game | host-proven | A policeman whom Faith touched did nothing about it. |
 | [A chain of script actions runs to its end in the tick it starts](rule-script-chains.md) | game | host-proven | Doors, lifts, films and arrivals started one to three ticks later than on the PC, one tick for each link of the script. |
+| [A chapter can end from a sublevel](rule-chapter-ends-from-a-sublevel.md) | game | host-proven | With our own menus, chapters 4, 6 and 9 never end: she reaches the last place and nothing follows. |
 | [A checkpoint of the same weight replaces the active one](rule-checkpoint-of-equal-weight.md) | game | host-proven | A start from the last checkpoint of the first chapter, `SWAT_Response2`, kept that checkpoint active. |
 | [A colleague who stands on a node holds it, and one metre is near enough](rule-policeman-taken-place.md) | game | host-proven | A policeman sent to a node where a colleague already stood pushed against him until his order timed out. |
 | [A dead policeman is pushed at the bone that was hit](rule-push-on-the-bone-that-was-hit.md) | game | host-proven | The body of a policeman who was shot fell as if every bullet had hit the middle of it. |

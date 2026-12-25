@@ -1719,14 +1719,18 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
     ask_ahead();
     streaming->set_event_sink([this](const StreamingEvent& change) { stream_changed(change); });
     w.kismet()->set_action_observer([this](Object* op, int pin) {
+        // Any level can hold the end of the chapter: in Subway, Factory and Scraper it is a sublevel.
+        if (op->cls->name == names().make("SeqAct_TdLevelCompleted") && pin == 0) {
+            const campaign::Destination named{str_get(array(op, "NextLevelName", PropKind::Str)),
+                                              str_get(array(op, "NextCheckpointName", PropKind::Str))};
+            const auto& known = chapter_->completion;
+            const bool same = named.map == known.map && named.checkpoint == known.checkpoint;
+            if (!same && !known.map.empty()) throw std::runtime_error("unexpected story completion target");
+            if (!same) end_ = named;
+            // With the menus of the PC, the scripts start the next chapter themselves.
+            if (!menus_) completion_ = same ? &known : &end_;
+        }
         if (op->package == scene.world.world_info()->package) {
-            if (op->cls->name == names().make("SeqAct_TdLevelCompleted") && pin == 0) {
-                if (str_get(array(op, "NextLevelName", PropKind::Str)) != chapter_->completion.map ||
-                    str_get(array(op, "NextCheckpointName", PropKind::Str)) != chapter_->completion.checkpoint)
-                    throw std::runtime_error("unexpected story completion target");
-                // With the menus of the PC, the scripts start the next chapter themselves.
-                if (!menus_) completion_ = &chapter_->completion;
-            }
             if (op->cls->name == names().make("SeqAct_MultiLevelStreaming") ||
                 op->cls->name == names().make("SeqAct_DisableLoadFromLastCheckpoint") ||
                 op->cls->name == names().make("SeqAct_TdCheckpoint"))

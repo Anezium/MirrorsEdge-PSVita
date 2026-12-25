@@ -752,6 +752,8 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     const bool checkpoint_replay = replay && !replay->checkpoint().empty();
     // The menus of the PC name the checkpoint; the save keeps the furthest one, which can be another.
     auto checkpoint = checkpoint_replay ? replay->checkpoint() : order ? order.checkpoint : profile.last_checkpoint_name;
+    // Its own letters: a chapter ends with "Kates_convoy" where the next map has "kates_convoy".
+    if (const auto* known = spec.checkpoint(checkpoint)) checkpoint = known->name;
 #ifdef ME_AUTO_PLAYER
     route::Window window;
     std::vector<route::Step> path;
@@ -988,7 +990,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         if (rc != 0 || !zone_swap) break;
         if (const auto* destination = session.story().level_completed()) {
             *exit_action = amr::MeHudAction::QuitToMenu;
-            if (continues && destination->map == next_spec->persistent) {
+            if (continues && amr::campaign::chapter_for_map(destination->map) == next_spec) {  // "mall_p" is Mall_p
                 profile.current_chapter = following;
                 profile.last_checkpoint_name = destination->checkpoint;
                 profile.saved_pawn_pos = {};
