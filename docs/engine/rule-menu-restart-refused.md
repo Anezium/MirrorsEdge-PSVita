@@ -45,7 +45,7 @@ A restart was forced during the wait in each place, with the loading times of th
 | Second lift, held | 6 | held for good once; five times a fall below the level, a death, then the Plaza |
 
 ## Proof
-- `me_flight_menu_offers_no_restart_while_the_lift_holds_the_player`: refused in 2,421 of 2,422 ticks, offered before and
+- `me_flight_menu_offers_no_restart_while_the_lift_holds_the_player`: refused in all of its 2,420 ticks, offered before and
   after. Red with the menu before 3a575721 (refused in none) and with the PC rule (refused in the cabin already).
 - `me_flight_menu_frees_a_player_whom_the_lift_holds_for_good`: the restart is offered while the level loads, and it frees
   the player. Red with the PC rule.
@@ -66,8 +66,12 @@ PC recordings of the ride at 30 steps a second. Frame 0 is the button; "held" is
 - Since the rule [a restart in a lift](rule-restart-in-a-lift.md), a death or a restart in a lift does no harm. The tables
   above were measured before it. Without that rule, as on the PC, only Quit, then Continue, frees her in the real menus, which
   have no restart (owner, 24 Dec 2026: the pause stays as on the PC).
-- The script clears its flag one tick before the lift lets go, so the entry of the home-made menu is there for that tick. The PC
-  rule has the same tick.
+- The script clears its flag in the tick in which the lift lets go. Until 24 December we had one free tick between the two, and
+  this sheet said that the PC has it too. That was wrong. The end of the exchange clears the flag (`Escape_p`) and calls the
+  remote event that lets the lift go (`Escape_R1-St1_Spt`). On the PC a loaded level hangs its sequence into the one of the first
+  level (0x00b84e51), and the tick of a sequence (0x00e12300) runs its own actions first, then the sequences inside it. So the
+  event is heard in the same tick (READ in the code, no recording of that tick). 4cd47ad4 brought that order;
+  `ME_OLD_KISMET=1` shows the free tick again (2,421 of 2,422, MEASURED 25 December).
 - The script of the PC greys the entry when it is refused, but the pause of the story in the PC files
   (`TdUI_InGame.TdSPPause`) has no such button: only resume, options and quit (READ in every interface package). The entry
   of the home-made menu is an addition of the port, and the real menus do not have it.

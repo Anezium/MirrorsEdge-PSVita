@@ -224,6 +224,45 @@ TEST(me_vita_glue_audio_keeps_the_volume_that_the_menus_gave) {
     }
 }
 
+// Chapter 1 changes its bank on the way (Sp01VitaSession::restart_audio), then the player goes back to the title: 30 % stays 30 %.
+TEST(me_vita_glue_audio_a_change_of_zone_gives_no_volume_of_its_own) {
+    amrtest::TempDir bank("me-glue-XXXXXX");
+    std::ofstream(bank.path + "/audio-manifest.txt")
+        << "wave\tTest\tA\tima\t48000\t1\t512\t260\tunused.ima\tsfx\t0\t0\t1\t1\n";
+    MeAudioBridge bridge;
+    float master = -1.f;
+    const auto open = [&](Vm& vm, World& world) {
+        CHECK(bridge.init(bank.path));
+        register_audio_runtime(vm, world);
+        audio_instance()->on_group_volume = [&](const std::string& group, float gain) { if (group == "Master") master = gain; };
+    };
+    {
+        Linker linker;
+        Vm vm(linker);
+        World world(linker, vm);
+        open(vm, world);
+        audio_instance()->set_group_volume("Master", .3f);
+        CHECK(bridge.bind());
+        const auto before = audio_instance()->device_state();
+        bridge.leave_world();
+        release_world_audio(world);
+        open(vm, world);
+        CHECK(bridge.bind());
+        audio_instance()->continue_from(before);
+        CHECK_EQ(master, .3f);
+        CHECK_EQ(audio_instance()->device_state().master, before.master);
+        bridge.leave_world();
+    }
+    Linker linker;
+    Vm vm(linker);
+    World world(linker, vm);
+    open(vm, world);
+    audio_instance()->set_group_volume("Master", .3f);
+    CHECK(bridge.bind());
+    CHECK_EQ(master, .3f);
+    audio_instance()->on_group_volume = nullptr;
+}
+
 TEST(me_vita_glue_audio_threaded_frames_pause_and_ring_pressure) {
     amrtest::TempDir bank("me-glue-XXXXXX");
     std::ofstream(bank.path + "/audio-manifest.txt")

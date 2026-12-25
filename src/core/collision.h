@@ -48,6 +48,7 @@ struct MoverMarkScope {
 extern bool probe_batch_slow;
 extern bool wide_window_slow;
 extern bool box_faces_old;  // a box against the triangles of a mesh as before the function of the PC
+extern bool no_moving_hull;  // A/B control: a blocking volume that moves answers a box triangle by triangle, as before
 extern bool ray_triangles;  // A/B control: lines meet triangles everywhere, as before, not the hulls and the BSP tree
 // Until 9f229c7f every cast of a batch asked the live switches of each actor in its way again.
 extern bool batch_groups_slow;

@@ -51,7 +51,9 @@
    "cop-gunner-stand.van": "optional in the table of bodies, no cook makes it",
    "cop-assault.vsk": "optional in the table of bodies, no cook makes it",
    "cop-assault-stand.van": "optional in the table of bodies, no cook makes it",
-   "faith-cinematic.vsk": "optional in the table of bodies, no cook makes it"
+   "faith-cinematic.vsk": "optional in the table of bodies, no cook makes it",
+   "cop-support.vsk": "the name of a package from before bodies.tsv; the body has the name of its template now",
+   "cop-patrol-riot.vsk": "the name of a package from before bodies.tsv; the body has the name of its template now"
   }
  },
  "not_built": {"texture_ps3_unavailable_without_host_zlib": "AMR_TEXTURE_PS3_ZLIB"},

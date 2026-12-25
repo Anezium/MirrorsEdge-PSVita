@@ -62,6 +62,7 @@ struct AudioLeaf {
     std::vector<SoundFalloff> outer;  // of the attenuation nodes above the last one
     std::vector<AudioVelocity> velocity;
     SoundLeafNodes nodes;
+    bool waits = false;          // SoundNodeAmbient: without a channel it goes on unheard, any other wave ends
     int round = -1;              // the loop that starts this part of the cue again, or none
     SoundFalloff falloff() const {
         return {attenuate, radius_min, radius_max, db_at_max, distance_model, low_pass, lpf_radius_min, lpf_radius_max};
@@ -129,6 +130,8 @@ struct AudioPlan {
     uint8_t group_index = 0;
     float group_max_distance = 0.f;
     AudioMarker marker;
+    bool always = false;   // bAlwaysPlay: before the others when channels are short
+    bool remains = false;  // bShouldRemainActiveIfDropped: does not end without a channel
     // A loop with something to draw below it. When all its waves have ended, that part starts again, with new draws
     // (00B7FE50, 00B7FD90). `above` is what the nodes over the loop gave: it stays.
     struct Round { int node; AudioLeaf above; };
@@ -178,6 +181,9 @@ bool audio_plan_round(const AudioCueInfo& cue, const AudioPlan::Round& round, co
 // SoundNode's bSpatialize=false alone only suppresses panning.
 void audio_plan_allow_spatialization(AudioPlan* plan, bool allow);
 
+// own_sounds.flag, ME_OWN_SOUNDS turn it on: each placed sound is its own, and the 32 loudest waves have the channels, as on the PC.
+// Off until its cost on the console is measured: the placed sounds of a prefab are one sound, and the 33rd stops an old one.
+extern bool own_sounds;
 // Trial switch of the console: distant sounds keep their high tones, as before.
 extern bool sound_far_tones_stay;
 // The same for the places: no echo.
@@ -206,6 +212,7 @@ public:
         float volume = 0.0f;   // base gain at the start, after cue/class volumes
         double duration = 0.0; // leaf duration, seconds
         bool spatial = true;
+        bool dropped = false;  // Finish: louder waves have all the channels, and the loop above it never turns again
     };
     struct Caption {
         uint32_t instance = 0;
@@ -227,6 +234,7 @@ public:
         int voices_finished = 0;
         int voices_stopped = 0;
         int voice_steals = 0;
+        int dropped = 0;  // waves that ended without a channel
         int max_active = 0;
         uint64_t frames = 0;
         double mix_ms = 0.0;
@@ -276,6 +284,9 @@ public:
     void set_output_rate(int rate) { rate_ = rate > 0 ? rate : 48000; }
     int output_rate() const { return rate_; }
     void set_max_voices(int n) { max_voices_ = n > 0 ? n : 32; }
+    // How many waves sound at once, the loudest first (UAudioDevice 0x00b70200). 0: all that play.
+    void set_channels(int n) { channels_ = n; }
+    int without_channel() const { return without_channel_; }
     void set_seed(uint64_t seed) { rng_ = AudioRandom(seed); }
     void set_sound_class_volume(const std::string& name, float volume);
     float sound_class_volume(const std::string& name) const;
@@ -416,6 +427,8 @@ private:
         bool vorbis_eof = false;
         uint64_t frames_played = 0;
         bool heard = false;
+        bool channel = true;   // false: it goes on, but nobody hears it
+        bool always = false, waits = false;
     };
     struct Instance {
         AudioMarker marker;
@@ -436,8 +449,11 @@ private:
     uint32_t frames_for_dt(float dt, bool paused);
     void tick_frames(uint32_t frames, bool paused);
     size_t skip_delay(Voice& v, size_t frames) const;
+    void choose_channels();
+    void set_channel(uint32_t instance, int leaf, bool on, bool end);
+    std::vector<std::pair<float, Voice*>> ranked_;
     void advance_voice(Voice& v, size_t frames);
-    void voice_event(Voice& v, Event::Kind kind);
+    void voice_event(Voice& v, Event::Kind kind, bool dropped = false);
     Voice make_voice(const AudioLeaf& leaf, const AudioPlan& plan, const Asset* asset, const Instance& inst) const;
     void prepare_output(Voice& v);
     void take_voices(uint32_t instance, std::vector<Voice>& voices);
@@ -463,6 +479,8 @@ private:
     bool timing_ = true;
     int rate_ = 48000;
     int max_voices_ = 32;
+    int channels_ = 0;
+    int without_channel_ = 0;
     float master_ = 1.0f;
     double sample_accum_ = 0.0, pause_sample_accum_ = 0.0;
     uint64_t frame_counter_ = 0;
@@ -806,12 +824,13 @@ private:
         struct Round {
             AudioPlan::Round loop;
             std::vector<int> leaves;
-            int left = 0;  // voices of this turn that still play
+            int left = 0;  // voices of this turn that still play, -1: the loop has lost its channel and is over
             AudioPlan next;
         };
         std::vector<Round> rounds;
         SoundStart start;
         bool spatial_allowed = true, has_place = false;
+        bool dropped = false;       // a wave of it has lost its channel
         bool cycles_apart = false;  // a placed actor waits its delays itself (update_cycles)
         void keep_nodes(AudioPlan& plan, const Vec3* at);
     };
@@ -835,6 +854,7 @@ private:
         bool leaving = false;  // the background of a place, on its way to silence
         float ambient_radius_sq = 0;
         std::vector<AmbientCycle> cycles;
+        std::vector<int> lost_loops;  // nodes of its cue that are over for good without a channel
         std::map<std::string, Object*> wave_parameters;
         float volume = 1.0f;
         float pitch = 1.0f;
@@ -926,7 +946,18 @@ private:
     bool scanned_ambients_ = false;
     bool level_music_checked_ = false;
     uint64_t ambient_actor_revision_ = 0;
-    std::vector<Object*> ranged_ambients_;
+    bool own_sounds_ = false;  // Mirror's Edge, with own_sounds
+    void lose_channel(uint32_t instance, int leaf);
+    void forget_placed(Object* component);
+    struct RangedAmbient {
+        Object* component;
+        ComponentState* state;
+        Vec3 at;
+        float radius_sq;
+        bool far = false;  // out of reach: only its distance is looked at
+    };
+    std::vector<RangedAmbient> ranged_ambients_;
+    bool ambient_touched_ = false;  // a script has started or stopped one of them
     double real_time_ = 0;
     EchoFade echo_;
     double echo_due_ = 0;

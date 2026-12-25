@@ -4,6 +4,7 @@
 #include <type_traits>
 #include <fstream>
 #include <set>
+#include <sstream>
 #include "temp_dir.h"
 #include <cstdint>
 #include <cstdio>
@@ -30,6 +31,10 @@
 #include "vita/scene_file.h"
 #include "read_progress.h"
 #include "test.h"
+#ifdef __APPLE__
+#include <libproc.h>
+#include <unistd.h>
+#endif
 
 using namespace amr;
 
@@ -1002,6 +1007,187 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
     audio->set_listener(position, 0, 0);
     CHECK(says({0, 0, 0}) == "with him");
     CHECK_EQ(audio->stats().errors, 0);
+}
+
+// 0x011106a0: the PC gives each loaded actor its own copy of the components of its template, so each machine of a prefab
+// is a sound of its own. The loudest 32 waves sound, and a loop that loses its channel is over for good (0x00b6b340).
+// The worst place of each zone also prints what it costs. ME_AMBIENT_SHARED=1 shows the game without the switch.
+TEST(me_audio_every_placed_sound_is_its_own) {
+    const char *plain = std::getenv("ME_CAMPAIGN_PLAIN"), *data = std::getenv("ME_SP01_DATA"), *sp00 = std::getenv("ME_AUDIO_BANKS"),
+               *edge = std::getenv("ME_SP01_STAGE"), *flight = std::getenv("ME_FLIGHT_AUDIO_BANKS");
+    if (!plain || !data) {
+        amrtest::skip("ME_CAMPAIGN_PLAIN or ME_SP01_DATA unset");
+        return;
+    }
+    const bool shared = std::getenv("ME_AMBIENT_SHARED");
+    struct Switch {
+        bool before = own_sounds;
+        ~Switch() { own_sounds = before; }
+    } keep;
+    own_sounds = !shared;
+    struct Zone { std::string chapter; size_t zone; std::string banks; };
+    std::vector<Zone> zones = {{"sp00", 0, sp00 ? sp00 : ""},
+                               {"sp01a", 0, edge ? std::string(edge) + "/audio" : ""},
+                               {"sp01a", 2, edge ? std::string(edge) + "/../sp01_z2/audio" : ""},
+                               {"sp01b", 0, flight ? flight : ""}};
+    // Zones of the later chapters: ME_OWN_SOUNDS_ZONES="sp03 0 sp05 2", with ME_STORY_TABLE and ME_STORY_STAGE. They run alone.
+    const char *wish = std::getenv("ME_OWN_SOUNDS_ZONES"), *table = std::getenv("ME_STORY_TABLE"), *story = std::getenv("ME_STORY_STAGE");
+    if (wish && table && story) {
+        std::ifstream rows(table);
+        campaign::add_chapters(rows);
+        zones.clear();
+        std::istringstream words(wish);
+        for (Zone zone; words >> zone.chapter >> zone.zone;) {
+            zone.banks = std::string(story) + "/" + zone.chapter + "/audio";
+            zones.push_back(zone);
+        }
+    }
+    for (const auto& zone : zones) {
+        const auto* chapter = campaign::chapter_for_id(zone.chapter);
+        if (zone.banks.empty()) {
+            std::printf("    %s: no bank\n", zone.chapter.c_str());
+            continue;
+        }
+        const campaign::Levels tutorial{"Tutorial_p", "Tutorial_Art", "Tutorial_LW", "Tutorial_Spt", "Tutorial_lgts", "Tutorial_Bac", "Tutorial_Aud"};
+        const auto levels = chapter ? chapter->zones.at(zone.zone) : tutorial;
+        auto packages = campaign::startup_packages();
+        packages.insert(packages.end(), levels.begin(), levels.end());
+        if (chapter) packages = campaign::chapter_packages(levels);
+        MeRuntime rt;
+        std::string why;
+        for (const auto& name : packages) {
+            auto p = Package::load_file(std::string(plain) + "/" + name + ".upk", Package::Mode::kStream, &why);
+            if (!p) p = Package::load_file(std::string(data) + "/plain/" + name + ".upk", Package::Mode::kStream, &why);
+            if (!p) throw std::runtime_error(name + ": " + why);
+            rt.linker.add_package(std::move(p));
+        }
+        rt.linker.link();
+        if (!load_pc_config(std::string(data) + "/game", "INT", &rt.config, &why)) throw std::runtime_error(why);
+        instantiate_all(rt.linker, &rt.instances, [&] { rt.applied = apply_config(rt.linker, rt.config, rt.config); });
+        (void)take_native_export_errors();
+        Vm vm(rt.linker);
+        World w(rt.linker, vm);
+        if (!shared) instance_me_meshes(w, rt.linker.objects());
+        if (!w.adopt_levels(levels, &why)) throw std::runtime_error(why);
+        const auto saved = audio_options();
+        AudioRuntimeOptions options;
+        options.asset_dir = zone.banks + (std::ifstream(zone.banks + "/INT/audio.vap") ? "/INT" : "/FRA");
+        options.threaded = std::getenv("ME_AMBIENT_COST");
+        audio_set_options(options);
+        register_audio_natives(vm, w);
+        audio_set_options(saved);
+        auto* audio = audio_instance(vm);
+        CHECK(audio && audio->ready());
+        if (!audio || !audio->ready()) return;
+
+        // What the PC plays: each actor in order counts for the limit of its cue, then its distance decides.
+        struct Emitter { Object *actor, *sound, *cue; Vec3 at; float reach, spread; bool limited, pauses; };
+        std::vector<Emitter> all;
+        std::set<Object*> sounds;
+        std::map<Object*, std::pair<CueVoices, AudioCueInfo>> cues;
+        for (size_t next = 0; auto* actor = w.next_actor_of_class(rt.linker.find_class("Engine.AmbientSound"), &next);) {
+            auto* sound = w.get_object(actor, "AudioComponent");
+            auto* cue = sound ? w.get_object(sound, "SoundCue") : nullptr;
+            if (!cue || !w.get_bool(actor, "bAutoPlay")) continue;
+            auto [it, fresh] = cues.try_emplace(cue);
+            auto& info = it->second.second;
+            if (fresh) audio_capture_cue(cue, &info);
+            float reach = 0, spread = 0;  // the PC draws the reach at each start (0x00B7DD60)
+            bool pauses = false;  // it sounds now and then
+            for (const auto& n : info.nodes) {
+                if (n.attenuate && n.radius_max > reach) reach = n.radius_max, spread = n.radius_spread[1];
+                pauses |= n.delay_max > 0;
+            }
+            all.push_back({actor, sound, cue, w.get_vec(actor, "Location"), reach, spread, false, pauses});
+            sounds.insert(sound);
+            if (const auto over = it->second.first.play(all.size(), 0, info.max_concurrent, info.time_to_live, info.never_above)) {
+                it->second.first.end(over);
+                all[over - 1].limited = true;
+            }
+        }
+        const auto near = [&](const Emitter& e, const Vec3& p, float draw = 0) {  // draw -1 to 1: the smallest and the largest reach
+            const float x = e.at.x - p.x, y = e.at.y - p.y, z = e.at.z - p.z;
+            const float reach = e.reach + draw * e.spread;
+            return !e.limited && e.reach > 0 && x * x + y * y + z * z < reach * reach;
+        };
+        std::vector<std::pair<int, size_t>> places;
+        for (size_t i = 0; i < all.size(); ++i)
+            places.push_back({int(std::count_if(all.begin(), all.end(), [&](const auto& e) { return near(e, all[i].at); })), i});
+        std::sort(places.rbegin(), places.rend());
+        int limited = 0;
+        for (const auto& e : all) limited += e.limited;
+        std::printf("    %s zone %zu: %zu placed sounds, %zu of their own, %d stopped by the limit, at most %d in reach\n", zone.chapter.c_str(),
+                    zone.zone, all.size(), sounds.size(), limited, places.empty() ? 0 : places[0].first);
+        if (all.empty()) continue;
+        if (!shared) CHECK_EQ(sounds.size(), all.size());
+        for (const size_t rank : {size_t(0), places.size() / 4, places.size() / 2}) {
+            const auto here = all[places[rank].second].at;
+            audio->set_listener(here, 0, 0);
+            for (int i = 0; i < 30; ++i) audio->tick(1.f / 30);
+            std::map<std::string, std::pair<int, int>> heard;  // on the PC, here
+            for (const auto& e : all) {
+                auto& row = heard[(e.pauses ? "(now and then) " : "") + e.cue->path()];
+                row.first += near(e, here);
+                row.second += !shared && audio->component_is_playing(e.sound);
+            }
+            const auto instructions = [] {
+#ifdef __APPLE__
+                rusage_info_v4 use{};
+                proc_pid_rusage(getpid(), RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t*>(&use));
+                return use.ri_instructions;
+#else
+                return uint64_t(0);
+#endif
+            };
+            if (options.threaded) {
+                uint64_t game = 0, mix = 0;
+                for (int round = 0; round < 10; ++round) {
+                    audio->flush_output();
+                    audio->hold_output(true);
+                    const auto a = instructions();
+                    for (int i = 0; i < 30; ++i) audio->tick(1.f / 30);
+                    const auto b = instructions();
+                    audio->flush_output();
+                    game += b - a;
+                    mix += instructions() - b;
+                }
+                std::printf("    COST %s zone %zu place %zu: game %.0f instructions a tick, mix %.0f\n", zone.chapter.c_str(), zone.zone, rank,
+                            double(game) / 300, double(mix) / 300);
+            }
+            const auto before = audio->mixer().stats();
+            const auto start = std::chrono::steady_clock::now();
+            for (int i = 0; i < 300; ++i) audio->tick(1.f / 30);
+            const auto& s = audio->mixer().stats();
+            std::printf("    %s zone %zu place %zu (%.0f %.0f %.0f): tick %.1f us, mix cpu %.1f us, voice frames %llu, most voices %d, "
+                        "without a channel %d, steals %d, waves %zu bytes, errors %d\n", zone.chapter.c_str(), zone.zone, rank, here.x, here.y, here.z,
+                        std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / 300,
+                        (s.mix_cpu_ms - before.mix_cpu_ms) * 1000 / 300, (unsigned long long)(s.voice_frames - before.voice_frames) / 300,
+                        s.max_active, audio->mixer().without_channel(), s.voice_steals, audio->mixer().encoded_bytes(), audio->stats().errors);
+            for (const auto& [cue, n] : heard)
+                if (n.first || n.second) std::printf("      %-70s PC %d here %d%s\n", cue.c_str(), n.first, n.second, n.first == n.second ? "" : "  <<");
+            if (shared) continue;
+            std::vector<Object*> lost;
+            for (const auto& e : all) {
+                if (e.pauses) continue;
+                const bool playing = audio->component_is_playing(e.sound);
+                CHECK(!playing || near(e, here, 1));
+                const bool silent = !playing && near(e, here, -1);
+                if (silent || (playing && !near(e, here, 1)))
+                    std::printf("        %s %s: reach %.0f, give or take %.0f%s\n", playing ? "plays" : "silent", e.actor->path().c_str(),
+                                e.reach, e.spread, e.limited ? ", stopped by the limit" : "");
+                if (silent) lost.push_back(e.sound);
+            }
+            std::printf("      %zu loops over without a channel, %d waves in all\n", lost.size(), s.dropped);
+            CHECK(int(lost.size()) <= s.dropped);
+            CHECK(s.voice_steals == 0);
+            for (const Vec3 at : {Vec3{here.x, here.y, here.z + 1e6f}, here}) {
+                audio->set_listener(at, 0, 0);
+                for (int i = 0; i < 5; ++i) audio->tick(1.f / 30);
+            }
+            for (auto* sound : lost) CHECK(!audio->component_is_playing(sound));
+        }
+        for (const auto& wave : audio->cold_waves()) std::printf("      cold %s\n", wave.c_str());
+    }
 }
 
 // Every cue of the Office, played from its bank through the short loop and the old one: the sounds near and far, some that fade,

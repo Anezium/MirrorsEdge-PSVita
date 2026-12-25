@@ -64,7 +64,8 @@ def wanted(package):
         if export.flags & TEMPLATE or export.name.startswith("Default__"):
             continue
         kind = package.class_name(export)
-        if "ActorFactory" in kind and not kind.startswith("SeqAct"):
+        # The class of ActorFactoryStaticMesh is static: only a level can place one, so nothing is made in play.
+        if "ActorFactory" in kind and not kind.startswith("SeqAct") and kind != "ActorFactoryStaticMesh":
             for field in ("SkeletalMesh", "StaticMesh"):
                 if mesh := object_tag(package, export, field):
                     yield "factory", number, named(package, mesh), field == "StaticMesh"
