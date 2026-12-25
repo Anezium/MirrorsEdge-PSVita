@@ -674,10 +674,7 @@ TEST(me_loose_prop_stops_at_a_volume) {
                 const Vec3 from{c.x - to.x * far, c.y - to.y * far, c.z - to.z * far}, end{from.x + to.x * 190, from.y + to.y * 190, from.z + to.z * 190};
                 SweepHit body{}, line{};
                 const bool met = me_trace::body_ray(prop, part, from, end, body);
-                if (way == AsPlaced)
-                    std::printf("      %s (%.0f %.0f %.0f, half %.0f %.0f %.0f, channel %d) side %.0f %.0f %.0f: met %d at %.2f %s\n", o->path().c_str(), double(c.x), double(c.y), double(c.z), double(h.x), double(h.y), double(h.z), int(w.get_byte(component, "RBChannel")),
-                                double(to.x), double(to.y), double(to.z), met, double(body.time), body.component ? body.component->path().c_str() : "nothing");
-                if (!met || body.component != component || body.time <= 0) continue;
+                if (!met || body.actor != o || body.time <= 0) continue;
                 if (me_trace::world_ray(prop, from, end, 0x86, line)) continue;
                 volume = o; brush = component; start = from; side = to; face = body.location;
                 break;
@@ -714,7 +711,7 @@ TEST(me_loose_prop_the_pile_wakes_and_stays_on_its_roof) {
     instance_me_meshes(w);
     std::string why;
     CHECK(w.kismet()->initialize({"Stormdrain_boss_Spt"}, &why));
-    for (const char* level : {"Stormdrain_boss_Spt", "Stormdrain_boss"}) CHECK(game.ground.geometry.build_level(w.linker(), level, &why));
+    CHECK(game.ground.geometry.build_geometry(w.linker(), {"Stormdrain_boss_Spt", "Stormdrain_boss"}, &why, true, true));
     Object* action = nullptr;
     for (auto* o : w.linker().objects())
         if (o && o->package && o->package->name() == "Stormdrain_boss_Spt" && o->export_index + 1 == 5872) action = o;
