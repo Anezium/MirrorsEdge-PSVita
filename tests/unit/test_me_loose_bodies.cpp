@@ -16,6 +16,7 @@
 #include "core/particle_source.h"
 #include "core/scene_binding.h"
 #include "core/streaming.h"
+#include "loose_new_way.h"
 #include "me_one_map.h"
 #include "test.h"
 #include "vita/me_sp01_vita.h"
@@ -35,16 +36,9 @@ std::string folder_of(const std::string& level) {
     return {};
 }
 
-// Every loose prop with its body, whatever the program starts with.
-struct NewWay {
-    bool before = loose_old;
-    NewWay() { loose_old = false; }
-    ~NewWay() { loose_old = before; }
-};
-
 // A level alone, with a wide floor where the test wants one.
 struct Loose {
-    NewWay way;
+    LooseNewWay way;
     MeNativeState state;
     Map map;
     World& w = *map.world;
@@ -160,6 +154,72 @@ TEST(me_loose_prop_asleep_costs_nothing) {
     for (int i = 0; i < 5; ++i) game.bodies.step(w, kTick);
     CHECK_EQ(w.get_vec(door, "Location").z, left.z);
     CHECK_EQ(game.bodies.awake(), size_t(0));
+}
+
+// A checkpoint calls Reset on every prop of the level. One that nobody moved gets no body from it, and one that flies stops
+// at once: scripts read the speed of the actor.
+TEST(me_loose_prop_put_back_leaves_no_body_and_no_speed) {
+    if (!has("Escape_Off")) return;
+    Loose game("Escape_Off");
+    auto& w = game.w;
+    auto* door = game.placed("Escape_Off", "KActor_4");
+    CHECK(door != nullptr);
+    if (!door) return;
+    auto* part = game.part(door);
+    const Vec3 stood = w.get_vec(door, "Location");
+    const Rot3 turn = w.get_rot(door, "Rotation");
+    w.set_vec(door, "InitialLocation", stood);
+    w.set_rot(door, "InitialRotation", turn);
+    game.call(door, "Reset");
+    CHECK_EQ(game.bodies.size(), size_t(0));
+    CHECK_EQ(w.get_vec(door, "Location").z, stood.z);
+    CHECK_EQ(w.get_rot(door, "Rotation").yaw, turn.yaw);
+    game.call(part, "AddRadialImpulse", [&](const std::string& name, uint8_t* to) {  // a blast that does not reach it
+        const Vec3 origin{stood.x - 100, stood.y, stood.z};
+        const float reach = 10, much = 500;
+        if (name == "Origin") std::memcpy(to, &origin, sizeof origin);
+        if (name == "Radius") std::memcpy(to, &reach, sizeof reach);
+        if (name == "Strength") std::memcpy(to, &much, sizeof much);
+    });
+    CHECK_EQ(game.bodies.size(), size_t(0));
+    game.call(part, "AddImpulse", [](const std::string& name, uint8_t* at) {
+        const Vec3 up{0, 0, 90000};
+        if (name == "Impulse") std::memcpy(at, &up, sizeof up);
+    });
+    for (int i = 0; i < 3; ++i) game.bodies.step(w, kTick);
+    CHECK(w.get_vec(door, "Velocity").z > 10);
+    game.call(door, "Reset");
+    const Vec3 speed = w.get_vec(door, "Velocity"), spin = w.get_vec(door, "AngularVelocity");
+    CHECK(speed.x == 0 && speed.y == 0 && speed.z == 0 && spin.x == 0 && spin.y == 0 && spin.z == 0);
+    CHECK_EQ(w.get_vec(door, "Location").z, stood.z);
+    for (int i = 0; i < 3; ++i) game.bodies.step(w, kTick);
+    CHECK_EQ(w.get_vec(door, "Location").z, stood.z);
+    CHECK_EQ(game.bodies.awake(), size_t(0));
+}
+
+// 0x00ee1a67: bSpawnInSameLevel puts the thing in the level of the action, so it leaves with that level. Without the flag it
+// belongs to the world. Six factories of the game set it: three of the boat, two of the factory roof, one of the subway.
+TEST(me_loose_prop_of_a_factory_belongs_to_the_level_that_asks) {
+    if (!has("Boat_p") || !has("Boat_Deck_Spt")) return;
+    Loose game("Boat_p,Boat_Deck_Spt");
+    auto& w = game.w;
+    const auto* level = w.linker().find_class("Engine.Level");
+    int kept = 0;
+    for (auto* factory : w.linker().objects()) {
+        if (!factory || !factory->cls || factory->cls->path() != "Engine.ActorFactoryRigidBody" || !w.get_bool(factory, "bSpawnInSameLevel")) continue;
+        Object* made = nullptr;
+        CHECK(me_factory_create(*game.map.rt.vm, factory, {0, 0, 500}, {}, made) && made);
+        if (!made) continue;
+        ++kept;
+        CHECK(made->outer && made->outer->is_a(level) && made->outer->path().rfind("Boat_Deck_Spt.", 0) == 0);
+        CHECK(made->outer != w.world_info()->outer);
+        CHECK(!w.get_object(made, "Owner"));
+        w.set_bool(factory, "bSpawnInSameLevel", false);
+        Object* other = nullptr;
+        CHECK(me_factory_create(*game.map.rt.vm, factory, {0, 0, 900}, {}, other) && other);
+        if (other) CHECK(other->outer == w.world_info()->outer);
+    }
+    CHECK_EQ(kept, 3);
 }
 
 // AddRadialImpulse (0x00d44fb0): a change of speed is the same for every body, a push is divided by its mass.
@@ -565,7 +625,7 @@ TEST(me_loose_prop_what_a_factory_makes_is_drawn) {
         amrtest::skip("needs ME_CAMPAIGN_DATA_ROOT, ME_STORY_STAGE with the characters of SP02 and ME_STORY_TABLE");
         return;
     }
-    const NewWay way;
+    const LooseNewWay way;
     std::ifstream input(table);
     campaign::add_chapters(input);
     Sp01VitaSession session;

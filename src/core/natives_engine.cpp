@@ -7089,8 +7089,19 @@ void n_AddImpulse(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 MeRigidBodies::Body* rigid_body(Vm& vm, Frame& f, Object* component) {
     return vm.me_state ? vm.me_state->rigid_bodies.of(W(vm, f), component) : nullptr;
 }
-void change_speed(Vec3& speed, Vec3 value, bool add) {
-    speed = add ? Vec3{speed.x + value.x, speed.y + value.y, speed.z + value.z} : value;
+// SetRBLinearVelocity and SetRBAngularVelocity. A prop at rest that gets no speed stays without a body: KActor.Reset asks
+// it of every prop of the level.
+bool change_speed(Vm& vm, Frame& f, Object* component, Vec3 MeRigidBodies::Body::*speed, Vec3 value, bool add) {
+    if (!vm.me_state) return false;
+    auto& bodies = vm.me_state->rigid_bodies;
+    const bool had = bodies.find(component);
+    auto* body = bodies.of(W(vm, f), component);
+    if (!body) return false;
+    if (!had && value.x == 0.f && value.y == 0.f && value.z == 0.f && bodies.leave(component)) return true;
+    auto& now = body->*speed;
+    now = add ? Vec3{now.x + value.x, now.y + value.y, now.z + value.z} : value;
+    bodies.wake(component);
+    return true;
 }
 
 // PrimitiveComponent.AddRadialImpulse (00D45C80).
@@ -7120,11 +7131,7 @@ void n_SetRBLinearVelocity(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (!vm.last_parm_given()) add = false;
     vm.finish(f);
     (void)r;
-    if (auto* body = rigid_body(vm, f, self)) {
-        change_speed(body->velocity, {vel.x * .02f, vel.y * .02f, vel.z * .02f}, add);
-        vm.me_state->rigid_bodies.wake(self);
-        return;
-    }
+    if (change_speed(vm, f, self, &MeRigidBodies::Body::velocity, {vel.x * .02f, vel.y * .02f, vel.z * .02f}, add)) return;
     log_once(vm, "Engine.PrimitiveComponent.SetRBLinearVelocity",
              "no rigid body exists; the velocity is dropped");
 }
@@ -7146,8 +7153,8 @@ void n_WakeRigidBody(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void n_PutRigidBodyToSleep(Vm& vm, Frame& f, Object* self, uint8_t*) {
     (void)vm.get_name(f);
     vm.finish(f);
-    if (rigid_body(vm, f, self)) {
-        vm.me_state->rigid_bodies.sleep(self);
+    if (vm.me_state && vm.me_state->rigid_bodies.find(self)) {
+        vm.me_state->rigid_bodies.sleep(W(vm, f), self);
         return;
     }
     log_once(vm, "Engine.PrimitiveComponent.PutRigidBodyToSleep",
@@ -7343,10 +7350,7 @@ void n_SetRBAngularVelocity(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (!vm.last_parm_given()) add = false;
     vm.finish(f);
     // Radians a second. An actor without a physics body has nothing to turn.
-    if (auto* body = rigid_body(vm, f, self)) {
-        change_speed(body->angular, velocity, add);
-        vm.me_state->rigid_bodies.wake(self);
-    }
+    change_speed(vm, f, self, &MeRigidBodies::Body::angular, velocity, add);
 }
 
 // These move the non-simulated rigid body, not the component or actor.

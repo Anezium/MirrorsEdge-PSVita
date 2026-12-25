@@ -91,7 +91,7 @@ On the final code, all MEASURED on the host:
 
 ## Limits and reuse
 - A body meets the level alone: no other body, no pawn. The PC has no push by a pawn either.
-- The two force fields push a body that is there and never make one: [their sheet](rule-force-fields-push-loose-bodies.md).
+- The two force fields push the bodies in them: [their sheet](rule-force-fields-push-loose-bodies.md).
 - One joint of a level exists in all 641 packages: the `RB_BSJointActor` 7654 of `Cranes_Plaza_Spt`, chapter 3, between the crane hook (`KActor` 3761)
   and the world (READ). The other 166 joints belong to physics assets, the bodies of figures and animals. The PC wakes the hook with the level. Here it
   keeps still until the joint (0x00dc3ac0) exists. That loses little:
@@ -100,7 +100,7 @@ On the final code, all MEASURED on the host:
   - She cannot push it, `BlockNonZeroExtent` and `BlockRigidBody` are off. No force field of chapter 3 reaches it. The impulse actor 7671 stands 82 units
     away, but nothing in the package fires it (READ).
   - A bullet can still move it on the PC, free to 15 degrees. Nobody has recorded it there.
-- The material of a contact is that of the component or of its mesh. Of the two sounds of a prop the first plays first, then they take turns.
+- The material of a contact is that of the component or of its mesh. Of the two sounds of a prop the first plays first, then they take turns. The turn is one for all props together, as on the PC (one byte, 0x01f67254).
 - The rat is one stiff box, as in the sheet of the grenade.
 - The mesh of a factory costs no memory in chapters 1 and 2: the rat was already in the cook of both. The third rat, made in `Subway_MoPu_Spt` of
   chapter 4, goes the same way and nobody has looked at it yet.
