@@ -80,13 +80,14 @@ template<class Sample>
 struct MeLivePad {
     Sample last{};
     uint32_t pressed = 0, released = 0, menu_consumed = 0;
+    static constexpr int kDepth = 64;  // all that the driver keeps: a tap in a long frame is far back
 
     MeLivePad() { neutral(); }
 
     template<class Peek>
     bool poll(Sample& pad, Peek peek) {
-        Sample history[8]{};
-        int n = peek(history, initialized ? 8 : 1);
+        Sample history[kDepth]{};
+        int n = peek(history, initialized ? kDepth : 1);
         pressed = released = 0;
         // A tied history has no identifiable newest end. Ask for the
         // current level alone instead of replaying ambiguous old edges.
