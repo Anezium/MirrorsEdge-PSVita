@@ -68,4 +68,4 @@ drops. There the game goes on and up to 847 frames lack a level.
 - Step 6 shows a hole. Only a reserve of the right size prevents it: count `stream_too_big` and `stream_reloaded` in the
   logs of the console.
 - Step 5 reads as much as a zone. Its time on the console is not measured.
-- `ME_ROUTE_KILL`, `ME_ROUTE_PUT` and `ME_BANK_CUT` of `me_auto_player` make these runs for any chapter.
+- `ME_ROUTE_KILL`, `ME_ROUTE_PUT` and `ME_BANK_CUT` of `me_auto_player` make these runs for any chapter. `ME_ROUTE_FLY` starts one in the air.
