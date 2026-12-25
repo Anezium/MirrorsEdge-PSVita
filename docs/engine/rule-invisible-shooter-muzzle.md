@@ -3,7 +3,7 @@ title: An invisible shooter fires from the muzzle of its gun
 kind: rule
 scope: game
 status: host-proven
-commits: []
+commits: [563d252e]
 files: [src/core/me_parkour.cpp, src/core/world.cpp, src/core/natives_engine.cpp, tests/unit/test_me_glass.cpp]
 games: [Mirror's Edge]
 ---

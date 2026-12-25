@@ -3,7 +3,7 @@ title: A gate for the PhysX hardware may let gunfire through
 kind: rule
 scope: game
 status: host-proven
-commits: []
+commits: [503af49d]
 files: [src/core/kismet.cpp, src/core/kismet.h, src/vita/me_main.cpp, tests/unit/test_me_glass.cpp]
 games: [Mirror's Edge]
 ---
