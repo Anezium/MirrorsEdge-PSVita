@@ -189,6 +189,20 @@ Vec3 vector(Bench& b, const std::string& key) { return {b.number(key + "+0"), b.
 const pcbench::Register turn("turn_running", [](Bench& b) {
     return [&b] { b.loose("ret") = turn_running(b.world, b.object("bot"), b.object("pawn"), vector(b, "point"), b.number("away")); };
 });
+// The end of the step: his body, his speed, and whether the next node of the route is asked for.
+const pcbench::Register goes_on("walk_on", [](Bench& b) {
+    return [&b] {
+        auto& w = b.world;
+        auto *bot = b.object("bot"), *pawn = b.object("self");
+        const auto at = w.get_vec(pawn, "Location"), point = vector(b, "point");
+        const float away = distance(at, point), yaw = float(int32_t(b.loose("aim"))) * (3.14159265358979f / 32768.f);
+        const int legs = integer(w, pawn, "LegRotation");
+        b.loose("event.first") = b.loose("event.pass") = !keeps_heading(w, bot, pawn);
+        b.loose("event.first") = b.loose("event.first") && w.get_bool(bot, "bFirstMoveTowards");
+        steer(w, bot, pawn, {(point.x - at.x) / away, (point.y - at.y) / away, 0.f}, {std::cos(yaw), std::sin(yaw), 0.f}, w.get_float(pawn, "ThisTick"));
+        set_int(w, pawn, "LegRotation", legs);  // on the PC his legs follow in TickSpecial, case bot_legs
+    };
+});
 const pcbench::Register colleague("colleague_stands", [](Bench& b) {
     return [&b] { b.loose("ret") = me_place_taken(b.world, b.object("self"), vector(b, "point")); };
 });

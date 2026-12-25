@@ -6,6 +6,7 @@
 #include "me_navigation.h"
 #include "me_trace.h"
 #include "me_parkour.h"
+#include "me_sp01.h"
 #include "me_path_fields.h"
 #include "me_bot_motion.h"
 #include "movement.h"
@@ -30,6 +31,7 @@ namespace amr {
 bool travel_slow = std::getenv("ME_TRAVEL_SLOW") != nullptr;
 bool search_slow = std::getenv("ME_SEARCH_SLOW") != nullptr;
 bool node_walk_off = std::getenv("ME_NODE_WALK_OFF") != nullptr;
+bool gaze_walk_off = std::getenv("ME_GAZE_WALK_OFF") != nullptr;  // the walk before the rule of 01238BDC
 namespace {
 
 using path::reach_spec;
@@ -973,12 +975,22 @@ bool turn_running(World& w, Object* bot, Object* pawn, Vec3 point, float away) {
     return true;
 }
 
-void steer(World& w, Object* bot, Object* pawn, Vec3 toward, float dt) {
+// 01238BDC. A start animation (42, 43) owns his heading. So does a point that he looks at (TdFocusHandler.HasFocus,
+// 01239820), and then he goes sideways or backwards.
+bool keeps_heading(World& w, Object* bot, Object* pawn) {
+    const auto state = w.get_byte(pawn, "MovementState");
+    if (state == 42 || state == 43) return true;
+    auto* focus = gaze_walk_off ? nullptr : w.get_object(bot, "PawnFocus");
+    return focus && sp01::has_focus(w, focus);
+}
+
+// 01238B64..01238D42. `way` is the flat way to the place of his order, `aim` the way to the place he steers to.
+void steer(World& w, Object* bot, Object* pawn, Vec3 way, Vec3 aim, float dt) {
     const auto state = w.get_byte(pawn, "MovementState");
     auto rotation = w.get_rot(pawn, "Rotation");
     int delta = integer(w, pawn, "DeltaRotation");
-    if (state == 42 || state == 43) {
-        // A start animation owns the heading.
+    const bool keeps = keeps_heading(w, bot, pawn);
+    if (keeps) {
         set_int(w, pawn, "CurrentRotationSpeed", 0);
     } else {
         MeBotTurn turn{
@@ -988,7 +1000,7 @@ void steer(World& w, Object* bot, Object* pawn, Vec3 toward, float dt) {
             integer(w, pawn, "CurrentRotationSpeed"), delta, w.get_float(pawn, "SavedRotationTime")
         };
         auto before = w.get_vec(pawn, "DirectionOfMovement");
-        rotation.yaw = turn.advance(MeBotTurn::yaw_of(before), MeBotTurn::yaw_of(toward), dt);
+        rotation.yaw = turn.advance(MeBotTurn::yaw_of(before), MeBotTurn::yaw_of(aim), dt);
         rotation.pitch = rotation.roll = 0;
         delta = turn.delta;
         w.set_float(pawn, "SavedRotationTime", turn.remaining);
@@ -998,10 +1010,11 @@ void steer(World& w, Object* bot, Object* pawn, Vec3 toward, float dt) {
         w.set_rot(pawn, "DesiredRotation", rotation);
         if (state == 1) set_int(w, pawn, "LegRotation", rotation.yaw);
     }
-    const auto& math = UeMath::get();
-    const Vec3 forward{math.cos_u(rotation.yaw), math.sin_u(rotation.yaw), 0.f};
+    float ahead[3];
+    rot_to_vector(rotation.pitch, rotation.yaw, ahead);
+    const Vec3 forward{ahead[0], ahead[1], ahead[2]};
     w.set_vec(pawn, "DirectionOfMovement", forward);
-    stride_along(w, bot, pawn, forward, delta, dt);
+    stride_along(w, bot, pawn, keeps && !gaze_walk_off ? way : forward, delta, dt);
 }
 
 // 011E7FD0. The first leg starts at the saved position.
@@ -1307,9 +1320,9 @@ bool walk_toward(World& w, Object* bot, Object* pawn, Vec3 point, Object* goal) 
     }
     if (!lining_up && turn_running(w, bot, pawn, point, away)) return false;
     if (!lining_up && out_of_reach(w, pawn, delta, goal)) return true;
-    // 01238C08..01238C3B ask it for each kind of move, also while he steps aside.
-    if (!lining_up && state == 1 && pass_node(w, bot, pawn, at, point, away)) return true;
-    steer(w, bot, pawn, direction(at, aim), dt);
+    // 01238C08..01238C3B ask it for each kind of move, also while he steps aside, but not while he keeps his heading.
+    if (!lining_up && state == 1 && !keeps_heading(w, bot, pawn) && pass_node(w, bot, pawn, at, point, away)) return true;
+    steer(w, bot, pawn, {delta.x / away, delta.y / away, 0.f}, direction(at, aim), dt);
     if (adjusting || !goal || !apt::is_a(goal, "Pawn")) return false;
     return away < actor_shape(w, pawn).half_extent.x + actor_shape(w, goal).half_extent.x +
                       .8f * w.get_float(pawn, "MeleeRange");

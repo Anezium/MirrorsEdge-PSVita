@@ -558,10 +558,14 @@ void td_bot_interpolate_slope(Vm& vm, Frame& f, Object* self, uint8_t*) {
 
 // TdFocusHandler (012397D0, 01239820, 01239A40). CurrentFocus=3
 // requests the direction of movement and has no point in the world.
+}  // namespace
+
 bool has_focus(World& w, Object* handler) {
     const auto kind = w.get_byte(handler, "CurrentFocus");
     return kind == 1 || kind == 2 || kind == 4;
 }
+
+namespace {
 
 Vec3 focus_location(World& w, Object* handler) {
     switch (w.get_byte(handler, "CurrentFocus")) {
