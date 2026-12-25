@@ -73,7 +73,8 @@ wait 1
 climb 4097 2300 13184 250 5
 wait .5
 run 4170 2160 13245 33 3
-run 4170 2000 13245 23 3
+face 4170 1400 1.2  # turned to the shaft before she runs to it: a jump with the stick to the side is a dodge
+run 4170 2000 13245 60 3
 jump 4170 1400 13216 225 5
 event hang 2
 wait 1
