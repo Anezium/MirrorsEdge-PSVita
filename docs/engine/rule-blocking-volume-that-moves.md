@@ -3,7 +3,7 @@ title: A blocking volume that moves stops bullets and people
 kind: rule
 scope: engine
 status: host-proven
-commits: []
+commits: [1dfbb921]
 files: [src/core/collision.cpp, src/core/collision.h, src/core/me_sp01.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
 games: [Mirror's Edge]
 ---
