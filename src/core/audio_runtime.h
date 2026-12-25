@@ -335,7 +335,8 @@ public:
     void hold_output(bool on);
     void flush_output();
     void shutdown_output();
-    using OutputReserve = std::function<uint32_t(uint32_t)>;
+    // Extra frames to mix with a tick of `frames`, while later ticks of `waiting` frames are already there.
+    using OutputReserve = std::function<uint32_t(uint32_t frames, uint32_t waiting)>;
     void set_output_sink(OutputSink sink, OutputReserve reserve = {});
     void set_capture(bool on);
     const std::vector<int16_t>& captured() const;

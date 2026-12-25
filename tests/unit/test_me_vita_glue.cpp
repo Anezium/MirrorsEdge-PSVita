@@ -8,6 +8,7 @@
 #include "core/audio_ring.h"
 #include "core/me_runtime.h"
 #include "core/world.h"
+#include "flight_sound_ticks.h"
 #include "temp_dir.h"
 #include "test.h"
 #include "vita/me_audio_bridge.h"
@@ -308,7 +309,7 @@ TEST(me_vita_glue_audio_live_reserve_survives_periodic_long_frames) {
     enum class Timing { Steady, Playtest, Stress };
     auto run = [](int hz, Timing timing, bool compensate) {
         ring.reset();
-        std::atomic<uint64_t> extra{0};
+        std::atomic<int64_t> extra{0};
         MeLiveAudioSink live(&extra);
         int16_t pcm[2 * 2400] = {}, grain[2 * kAudioOutputGrainFrames];
         const double period = 1000.8 / hz;
@@ -349,6 +350,134 @@ TEST(me_vita_glue_audio_live_reserve_survives_periodic_long_frames) {
         CHECK_EQ(run(hz, Timing::Playtest, true), 0u);
         CHECK_EQ(run(hz, Timing::Stress, true), 0u);
     }
+}
+
+namespace {
+// The mixer thread, the port and the game of the console on one clock, in
+// microseconds. The real reserve rule, the real sink and the real queue run.
+struct LateMixer {
+    uint64_t dropped = 0, underruns = 0;
+    size_t lowest = SIZE_MAX, highest_end = 0, end = 0;
+    int64_t extra = 0;
+};
+template <class Cost> LateMixer play_late_mixer(size_t queued, bool count_waiting, Cost cost) {
+    constexpr uint32_t tick = 1600;
+    constexpr double grain_us = kAudioOutputGrainFrames / .048;
+    constexpr size_t ticks = std::size(kFlightSoundTicks) + 1;
+    ring.reset();
+    std::atomic<int64_t> extra{0};
+    MeLiveAudioSink live(&extra);
+    std::vector<int16_t> pcm(2 * 4800);
+    int16_t grain[2 * kAudioOutputGrainFrames];
+    audio_out_push(pcm.data(), kAudioOutputGrainFrames);
+    ring.pop(grain, kAudioOutputGrainFrames);
+    for (size_t left = queued; left; left -= std::min<size_t>(left, 4800)) ring.push(pcm.data(), std::min<size_t>(left, 4800));
+    std::vector<double> given(ticks);
+    for (size_t i = 1; i < ticks; ++i) given[i] = given[i-1] + kFlightSoundTicks[i-1];
+    double pop = grain_us, free = 0;
+    LateMixer out;
+    auto play_until = [&](double now) {
+        for (; pop <= now; pop += grain_us) ring.pop(grain, kAudioOutputGrainFrames);
+    };
+    for (size_t i = 0; i < ticks; ++i) {
+        // Without a tick the mixer wakes every 10 ms and only looks at the queue.
+        while (given[i] - free > 10000) {
+            free += 10000;
+            play_until(free);
+            if (const uint32_t more = audio_reserve_frames(ring.queued_frames(), 0)) {
+                extra += more;
+                free += cost(i) * more / tick;
+                play_until(free);
+                live(pcm.data(), more);
+            }
+        }
+        free = std::max(free, given[i]);
+        play_until(free);
+        uint32_t waiting = 0;
+        for (size_t j = i + 1; count_waiting && j < ticks && given[j] <= free; ++j) waiting += tick;
+        const size_t before = ring.queued_frames();
+        out.lowest = std::min(out.lowest, before);
+        const uint32_t more = audio_reserve_frames(before, tick, waiting);
+        extra += more;
+        free += cost(i) * (tick + more) / tick;
+        play_until(free);
+        live(pcm.data(), tick + more, waiting);
+        if (i + 60 >= ticks) out.highest_end = std::max(out.highest_end, ring.queued_frames());
+    }
+    const auto s = ring.stats();
+    CHECK_EQ(int64_t(s.submitted_frames), int64_t(kAudioOutputGrainFrames + queued + ticks * tick) + extra.load());
+    out.dropped = s.dropped_frames;
+    out.underruns = s.underrun_grains;
+    out.extra = extra;
+    out.end = s.queued_frames;
+    return out;
+}
+}  // namespace
+
+// Flight, before RPA_Lower: 14,881 and 11,545 frames refused in two plays of the
+// console, no underrun, 3,083 and 3,082 frames left at the lowest, 13,568 and
+// 13,696 queued at the end of that part. MEASURED: the times of the ticks, 5,122
+// frames at the start and 28.5 s of the mixer thread for these 1,264 ticks.
+// GUESS, fitted to the lowest queue: that 50 of them, one after the other,
+// cost 35 ms each, a little more than the 33.3 ms of a tick.
+TEST(me_vita_glue_audio_late_mixer_does_not_fill_the_queue) {
+    constexpr size_t first = 850, dear = 50, part = 1264;
+    constexpr double peak = 35000, usual = (28500000 - dear * peak) / (part - dear);
+    auto cost = [](size_t i) { return i >= first && i < first + dear ? peak : usual; };
+    // Without the ticks that wait, every late tick gets more to mix.
+    const auto before = play_late_mixer(5122, false, cost);
+    CHECK(before.dropped > 5000);
+    CHECK_EQ(before.underruns, 0u);
+    CHECK_EQ(before.lowest, 3083u);  // as on the console
+    const auto after = play_late_mixer(5122, true, cost);
+    CHECK_EQ(after.dropped, 0u);
+    CHECK_EQ(after.underruns, 0u);
+    CHECK(after.extra < before.extra);
+    CHECK(after.highest_end <= kAudioThreadPrerollFrames + 1600);
+}
+
+TEST(me_vita_glue_audio_surplus_leaves_the_queue_slowly) {
+    // As full as the console was left. 1,747 ticks are 58 s.
+    const auto played = play_late_mixer(13568, true, [](size_t) { return 20000.; });
+    CHECK_EQ(played.dropped, 0u);
+    CHECK_EQ(played.underruns, 0u);
+    CHECK(played.extra < 0);
+    CHECK(played.end <= kAudioThreadPrerollFrames);
+    CHECK(played.end >= kAudioThreadPrerollFrames / 2);
+
+    // A block loses one frame in 192 at most, and keeps its ends and its order.
+    ring.reset();
+    std::atomic<int64_t> extra{0};
+    MeLiveAudioSink live(&extra);
+    std::vector<int16_t> pcm(2 * kAudioOutputRingFrames), out(pcm.size());
+    live(pcm.data(), kAudioOutputGrainFrames);
+    ring.pop(out.data(), kAudioOutputGrainFrames);
+    ring.push(pcm.data(), 12000);
+    constexpr int n = 1600;
+    for (int i = 0; i < n; ++i) {
+        pcm[2*i] = int16_t(i * 65535 / (n - 1) - 32768);
+        pcm[2*i+1] = int16_t(-1 - pcm[2*i]);
+    }
+    bool shorter = false;
+    for (int block = 0; block < 12; ++block) {
+        ring.pop(out.data(), ring.queued_frames() - 12000);
+        live(pcm.data(), n);
+        const int sent = int(ring.queued_frames()) - 12000;
+        CHECK(sent <= n && sent >= n - (n + 191) / 192);
+        shorter |= sent < n;
+        ring.pop(out.data(), 12000);
+        CHECK_EQ(ring.pop(out.data(), sent), size_t(sent));
+        CHECK_EQ(out[0], -32768);
+        CHECK_EQ(out[2*sent - 2], 32767);
+        for (int i = 1; i < sent; ++i) {
+            CHECK(out[2*i] >= out[2*i - 2]);
+            CHECK(std::abs(out[2*i] + out[2*i+1] + 1) <= 1);
+        }
+        std::vector<int16_t> quiet(2 * 12000);
+        ring.push(quiet.data(), 12000);
+    }
+    CHECK(shorter);
+    CHECK(extra < 0);
 }
 
 TEST(me_vita_glue_audio_localized_sp00) {
