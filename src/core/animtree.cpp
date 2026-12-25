@@ -58,6 +58,7 @@ int old_poses = std::getenv("ME_OLD_POSES") ? std::atoi(std::getenv("ME_OLD_POSE
 bool bot_heads_off = std::getenv("ME_BOT_HEADS_OFF") != nullptr;
 bool idle_nodes_slow = std::getenv("ME_IDLE_NODES_SLOW") != nullptr;
 bool mesh_frame_slow = std::getenv("ME_MESH_FRAME_SLOW") != nullptr;
+bool full_skel_mesh = std::getenv("ME_FULL_SKEL_MESH") != nullptr;
 enum class SelectorKind : uint8_t;
 namespace {
 
@@ -311,8 +312,9 @@ struct SeqEntry {
 
 struct MeshEntry {
     Object* source = nullptr;
-    SkelMesh mesh;
+    SkelMesh mesh;  // the skeleton; the triangles come with ensure_geometry
     bool attempted = false;
+    bool whole = false;  // the triangles were asked for
     bool ok = false;
     std::map<std::string, int> bone_by_name;
     std::string error;
@@ -693,15 +695,23 @@ bool take_decoded(AnimCache& c, Object& object, Asset DecodeOutput::*part, Asset
     return true;
 }
 
+// A pose needs the skeleton, which stands at the start of the mesh. The other games build what they draw from the
+// triangles of this mesh.
+bool tree_reads_whole_mesh(const AnimCache& c) {
+    return full_skel_mesh || c.lk->profile() != GameProfile::MirrorsEdge;
+}
+
 bool ensure_mesh(AnimCache& c, Object* mesh_object, MeshEntry** out) {
     auto& e = c.meshes[mesh_object];
     if (!e.attempted && mesh_object) {
         e.source = mesh_object;
         e.attempted = true;
+        e.whole = tree_reads_whole_mesh(c);
         const auto load = [&](SkelMesh* mesh, std::string* error) {
-            return load_skeletal_mesh(*c.lk, mesh_object, mesh, error);
+            return e.whole ? load_skeletal_mesh(*c.lk, mesh_object, mesh, error)
+                           : load_skeletal_bind_pose(*c.lk, mesh_object, mesh, error);
         };
-        e.ok = take_decoded(c, *mesh_object, &DecodeOutput::mesh, e.mesh, load) ||
+        e.ok = (e.whole && take_decoded(c, *mesh_object, &DecodeOutput::mesh, e.mesh, load)) ||
                decode_native_asset(c, *mesh_object, e.error, c.largest_deferred_mesh,
                                    [&] { return load(&e.mesh, &e.error); });
         for (size_t i = 0; i < e.mesh.bones.size(); ++i)
@@ -709,6 +719,21 @@ bool ensure_mesh(AnimCache& c, Object* mesh_object, MeshEntry** out) {
     }
     *out = &e;
     return e.ok;
+}
+
+// Reads the triangles of a mesh whose skeleton is there. The skeleton stays where it is: poses point to it.
+bool ensure_geometry(AnimCache& c, MeshEntry& e) {
+    if (e.whole || !e.ok) return e.ok && !e.mesh.vertices.empty();
+    e.whole = true;
+    SkelMesh whole;
+    std::string error;
+    if (!decode_native_asset(c, *e.source, error, c.largest_deferred_mesh,
+                             [&] { return load_skeletal_mesh(*c.lk, e.source, &whole, &error); })) return false;
+    std::swap(whole.bones, e.mesh.bones);
+    std::swap(whole.materials, e.mesh.materials);
+    std::swap(whole.bone_triangles, e.mesh.bone_triangles);
+    e.mesh = std::move(whole);
+    return true;
 }
 
 bool ensure_set_bones(AnimCache& c, Object* set, std::vector<std::string>** out) {
@@ -5793,6 +5818,7 @@ void update_owner_state(AnimTreeRuntime::Impl* im) {
 
 bool skin_pose(AnimTreeRuntime::Impl* im, std::vector<SkelVertex>* out, Vec3* bmin, Vec3* bmax,
                bool in_place = false) {
+    ensure_geometry(*im->anim_cache, *im->mesh_entry);
     const SkelMesh& mesh = im->mesh_entry->mesh;
     std::vector<BoneXform> world(mesh.bones.size());
     for (size_t i = 0; i < mesh.bones.size(); ++i) {
@@ -7893,7 +7919,9 @@ const SocketSkeleton* particle_socket_skeleton(Linker& lk, Object* mesh) {
 
 void animtree_decode_ahead(Linker& lk, const std::vector<Object*>& assets, bool soon) {
     auto& c = cache(lk);
+    const bool meshes = tree_reads_whole_mesh(c);  // a skeleton is there at once
     for (auto* asset : assets) {
+        if (!meshes && apt::is_a(asset, "SkeletalMesh")) continue;
         const auto clip = c.sequences.find(asset);
         const auto mesh = c.meshes.find(asset);
         if ((clip != c.sequences.end() && clip->second.attempted) || (mesh != c.meshes.end() && mesh->second.attempted))

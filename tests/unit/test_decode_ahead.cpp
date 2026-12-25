@@ -95,6 +95,7 @@ void every_asset(const char* map) {
         return;
     }
     Set check(decode_ahead_check, true);
+    Set whole(full_skel_mesh, true);  // else no tree waits for a mesh
     Set slow(decode_ahead_slow, false);
     std::set<std::string> seen;
     size_t clips = 0, meshes = 0;
@@ -126,6 +127,7 @@ TEST(decode_ahead_keeps_the_triangles_of_the_riot_shield) {
     }
     for (const bool at_once : {true, false}) {
         Set check(decode_ahead_check, true);
+        Set whole(full_skel_mesh, true);
         Set slow(decode_ahead_slow, at_once);
         Linker lk;
         std::string error;
@@ -159,6 +161,7 @@ TEST(decode_ahead_every_asset_of_the_tutorial) {
         return;
     }
     Set check(decode_ahead_check, true);
+    Set whole(full_skel_mesh, true);  // else no tree waits for a mesh
     Set slow(decode_ahead_slow, false);
     MeRuntime rt;
     if (!rt.boot(root, "INT", [](const std::string&) {}, MeRuntime::Use::OfflineCook)) {
