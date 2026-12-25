@@ -15,10 +15,11 @@ These calls looked for one stiff body. A figure has sixteen, in its ragdoll.
 
 ## Change
 READ in the PC executable 58de3df2, each one walks the bodies of the physics asset of the figure:
-- 0x00d4a100 `AddRadialImpulse`: each part takes the push from its own middle, with or without its mass.
+- 0x00d48ab0 `AddRadialImpulse` (called by `FireImpulse` of the blast of a level, 0x00d4a100): each part takes the push from its own middle, with or without its mass.
 - 0x00d4b930 a force field: each free part takes the force, if the field takes the channel of the figure.
-- 0x00d46860 and 0x00d46750: a speed is set on every part, or added to it.
-- 0x00d46de0, 0x00d46fc0: wake and sleep are for the whole figure.
+- 0x00d46af0 `SetRBLinearVelocity`: a speed is set on every part, or added to it.
+- 0x00d46750 `WakeRigidBody` and 0x00d46a80 `PutRigidBodyToSleep` are for the whole figure.
+- 0x00d46860 `RigidBodyIsAwake`: yes as soon as one part is awake.
 
 The scripts of the game ask the first four of grenades and dropped weapons, and `WakeRigidBody` and `PutRigidBodyToSleep` in `EnableRagdoll` and
 `RemoveRagDoll` (READ in the list of the callers).
@@ -37,5 +38,5 @@ channel does nothing.
 A dead policeman flies in a blast of the level and drifts in its wind, each limb by its own weight.
 
 ## Limits and reuse
-- Cloth and the loose hair of Faith have no bodies here, so no field moves them.
+- The loose hair of Faith has no bodies here, so no field moves it. Every placed cloth of the game is in the group `PhysXOnly`, which is off: no gap.
 - No recording of the PC shows a fallen policeman in a blast.

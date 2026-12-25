@@ -223,6 +223,7 @@ private:
     struct Cost { uint32_t ticks = 0; uint64_t awake = 0, most_awake = 0, rays = 0, tests = 0, ns = 0, most_ns = 0; } cost_;
     void step_all(World& world, float dt);
     bool figures_driven_ = false;
+    std::vector<std::pair<uint64_t, Object*>> woken_;  // by the fields of this tick, kept for its memory
     bool driven_ = false;  // a field pushed something in the last tick
 };
 
@@ -232,8 +233,12 @@ Vec3 me_contact_speed(Vec3 kept, Vec3 point);
 float me_closing_speed(Vec3 one, Vec3 other, Vec3 normal);
 // Whether the script of the actor hears it: a component with a threshold of 0 never tells.
 inline bool me_script_hears(float threshold, float closing) { return threshold > 0 && closing >= threshold; }
-// The two components of a contact, as the event of the script gets them.
-void me_tell_components(const Function* event, uint8_t* parms, const Object* mine, const Object* other);
+// A place where two bodies touch, for a script that asks how hard it was.
+struct MeContactInfo { Vec3 at{}, normal{}, speeds[2]{}; };
+// The two components of a contact, as the event of the script gets them, and the place when there is one.
+void me_tell_components(const Function* event, uint8_t* parms, const Object* mine, const Object* other, const MeContactInfo* info = nullptr);
+// What touched the parts of a figure that fell, told to its actor. The last thing to do with the figure: a script answers.
+void me_tell_fallen(World& world, Object* actor, Object* component, const class MeRagdoll& figure);
 
 // What a KActor makes of a contact, 0x00ea8a10: how hard it is (the speed along the normal, or the spin when that says more) and how
 // fast it slides, both in world units a second. `apart` and `spin` are the difference of the two speeds and of the two spins.

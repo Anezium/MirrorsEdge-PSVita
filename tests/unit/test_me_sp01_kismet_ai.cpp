@@ -2456,6 +2456,76 @@ TEST(me_sp01_bot_dead_body_is_blown_part_by_part) {
     });
 }
 
+// A policeman who falls dead is heard: Dying.RigidBodyCollision plays one of three sounds by the speed of the part that lands, for a
+// contact with a floor. READ in the script: over 200, 300 and 500 units a second. No recording of the PC tells what it sounds like.
+struct FallSound { std::string cue; Vec3 at; };
+std::vector<FallSound> fall_sounds;
+void hear_fall(Vm& vm, Frame& f, Object*, uint8_t*) {
+    auto* cue = vm.get_object(f);
+    for (int i = 0; i < 3; ++i) (void)vm.get_bool(f);
+    Vec3 at{};
+    vm.get_struct(f, &at, sizeof at);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    fall_sounds.push_back({cue ? names().str(cue->name) : "none", at});
+}
+
+TEST(me_sp01_bot_dead_body_is_heard_when_it_lands) {
+    patrol_case([](World& w, sp01::Session& s, Object*) {
+        stream_factory_floor(s);
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        if (!pawn) throw std::runtime_error("missing patrol bot");
+        auto* mesh = w.get_object(pawn, "Mesh3p");
+        CHECK(mesh == w.get_object(pawn, "Mesh"));
+        auto* tree = animtree_runtime(w, mesh);
+        auto& vm = const_cast<Vm&>(w.vm());
+        CHECK(vm.register_native("Engine.Actor.PlaySound", hear_fall));
+        const int32_t none = 0;
+        std::memcpy(pawn->props + w.prop_of(pawn, "Health")->offset, &none, sizeof none);
+        CHECK(!w.get_bool(mesh, "bNotifyRigidBodyCollision"));
+        vm.goto_state(pawn, names().make("Dying"), Name{}, false, false);
+        CHECK(w.get_bool(mesh, "bNotifyRigidBodyCollision"));
+        CHECK_EQ(w.get_float(mesh, "ScriptRigidBodyCollisionThreshold"), 150.f);
+        const std::string hard = names().str(w.get_object(pawn, "BodyFallHard")->name), medium = names().str(w.get_object(pawn, "BodyFallMedium")->name),
+                          soft = names().str(w.get_object(pawn, "BodyFallSoft")->name);
+        const auto falls = [&](float speed, bool whole) {
+            w.set_float(mesh, "PhysicsWeight", 0.f);
+            patrol_ticks(s, 1);
+            CHECK(!tree->ragdoll());
+            w.set_float(mesh, "PhysicsWeight", 1.f);
+            patrol_ticks(s, 1);
+            fall_sounds.clear();
+            auto* parts = tree->ragdoll();
+            CHECK(parts && parts->body_count() == 16);
+            if (!parts) return;
+            if (whole) parts->set_velocity({0, 0, speed}, false);
+            size_t late = 0;
+            for (int i = 0; i < 240; ++i) {
+                patrol_ticks(s, 1);
+                if (i == 119) late = fall_sounds.size();
+            }
+            size_t counts[3]{};
+            for (const auto& one : fall_sounds) {
+                CHECK(one.cue == hard || one.cue == medium || one.cue == soft);
+                counts[0] += one.cue == soft;
+                counts[1] += one.cue == medium;
+                counts[2] += one.cue == hard;
+                const Vec3 at = w.get_vec(pawn, "Location");
+                CHECK(std::hypot(one.at.x - at.x, one.at.y - at.y) < 300.f && std::abs(one.at.z - at.z) < 300.f);
+            }
+            std::printf("    %s %.0f: %zu soft, %zu medium, %zu hard, %zu after two seconds\n", whole ? "thrown down at" : "falls from", speed, counts[0], counts[1], counts[2],
+                        fall_sounds.size() - late);
+            CHECK(!fall_sounds.empty());
+            CHECK_EQ(fall_sounds.size(), late);  // a body that lies is silent
+            CHECK_EQ(counts[2] > 0, whole);
+        };
+        falls(0, false);
+        falls(-700, true);
+    });
+}
+
 // ATdBotPawn::TdSetRotation (01232EE0) sets the way he walks and stops his
 // turn before the body turns: the end of a turn on the spot relies on both.
 TEST(me_sp01_bot_heading_follows_a_set_rotation) {

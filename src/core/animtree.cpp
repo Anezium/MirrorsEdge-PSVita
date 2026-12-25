@@ -8856,7 +8856,10 @@ void animtree_world_tick(World& world, float dt, Object* only) {
             if (!comp || !world.get_object(comp, "AnimTreeTemplate")) return;
             if (std::find(seen.begin(), seen.end(), comp) != seen.end()) return;
             seen.push_back(comp);
-            if (auto* rt = animtree_runtime(world, comp)) rt->tick(dt);
+            auto* rt = animtree_runtime(world, comp);
+            if (!rt) return;
+            rt->tick(dt);
+            if (const auto* figure = rt->ragdoll()) me_tell_fallen(world, a, comp, *figure);
         };
         auto* body = world.get_object(a, "Mesh");
         tick_component(body);

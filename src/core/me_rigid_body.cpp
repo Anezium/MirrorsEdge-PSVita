@@ -1172,7 +1172,7 @@ void MeRigidBodies::drive(World& w, const std::vector<MeForceField>& fields) {
         };
         if (std::any_of(fields.begin(), fields.end(), near)) of(w, component, actor);
     }
-    std::vector<std::pair<uint64_t, Object*>> woken;
+    woken_.clear();
     for (const auto& field : fields) {
         if (!field.bodies) continue;
         for (auto& [component, entry] : bodies_) {
@@ -1186,11 +1186,11 @@ void MeRigidBodies::drive(World& w, const std::vector<MeForceField>& fields) {
             body.driven = add(body.driven, mul(force, 1.f / body.mass));
             if (field.torque != 0) body.turned = add(body.turned, mul(body.turn({0, 0, field.torque}), 1.f / body.mass));
             driven_ = true;
-            woken.emplace_back(entry.body.made, component);
+            woken_.emplace_back(entry.body.made, component);
         }
     }
-    std::sort(woken.begin(), woken.end());
-    for (const auto& one : woken) wake(one.second);
+    std::sort(woken_.begin(), woken_.end());
+    for (const auto& one : woken_) wake(one.second);
 }
 
 void (*MeRigidBodies::log)(const char* line) = nullptr;
@@ -1296,11 +1296,42 @@ void MeRigidBodies::step_all(World& w, float dt) {
 
 // 0x00ea6840, called for each contact after the scene (0x00ac1b00). The level does not move, so its speed is zero.
 // HitComponent, then OtherComponent (0x00ea6840).
-void me_tell_components(const Function* event, uint8_t* parms, const Object* mine, const Object* other) {
+void me_tell_components(const Function* event, uint8_t* parms, const Object* mine, const Object* other, const MeContactInfo* info) {
     const Object* parts[] = {mine, other};
     size_t next = 0;
     for (auto* p : event->own_props)
         if ((p->prop_flags & CPF_Parm) && (p->pk == PropKind::Component || p->pk == PropKind::Object) && next < 2) std::memcpy(parms + p->offset, &parts[next++], sizeof(Object*));
+    if (!info) return;
+    // RigidCollisionData.ContactInfos, one element (0x00f8d5c0).
+    for (auto* p : event->own_props) {
+        const auto* list = (p->prop_flags & CPF_Parm) && p->pk == PropKind::Struct ? apt::find_property(prop_struct_type(p), "ContactInfos") : nullptr;
+        const auto* one = list && list->pk == PropKind::Array ? prop_inner(list) : nullptr;
+        if (!one || one->pk != PropKind::Struct) continue;
+        auto& array = *reinterpret_cast<ScriptArray*>(parms + p->offset + list->offset);
+        array_resize(array, 1, prop_element_stride(one));
+        const auto put = [&](const char* name, const void* value, size_t size) {
+            const auto* field = apt::find_property(prop_struct_type(one), name);
+            if (field && size_t(field->size()) == size) std::memcpy(static_cast<uint8_t*>(array.data) + field->offset, value, size);
+        };
+        put("ContactPosition", &info->at, sizeof info->at);
+        put("ContactNormal", &info->normal, sizeof info->normal);
+        put("ContactVelocity", info->speeds, sizeof info->speeds);
+        return;
+    }
+}
+
+// The figure is the second side, as Dying.RigidBodyCollision of the policeman reads it: ContactVelocity[1]. How hard the two close
+// goes by the speed that the body of the first bone kept, for each part (0x00ea6840 with GetRootBodyInstance).
+void me_tell_fallen(World& w, Object* actor, Object* component, const MeRagdoll& figure) {
+    if (figure.touches().empty()) return;
+    const auto touches = figure.touches();
+    const Vec3 kept = figure.kept_speed();
+    for (const auto& touch : touches) {
+        if (!w.is_live(actor) || !w.get_bool(component, "bNotifyRigidBodyCollision")) return;
+        if (!me_script_hears(w.get_float(component, "ScriptRigidBodyCollisionThreshold"), me_closing_speed(me_contact_speed(kept, touch.speed), {}, touch.normal))) continue;
+        const MeContactInfo info{touch.at, touch.normal, {{}, touch.speed}};
+        w.event_parms(actor, "RigidBodyCollision", [&](Function* fn, uint8_t* parms) { me_tell_components(fn, parms, component, nullptr, &info); });
+    }
 }
 
 void MeRigidBodies::report(World& w, Object* component, const Touch& touch) {

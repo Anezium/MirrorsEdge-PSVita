@@ -36,6 +36,12 @@ public:
     Vec3 body_spin(size_t body) const { return bodies_[body].angular; }
     float body_mass(size_t body) const;
     bool asleep() const { return asleep_; }
+    // The parts that a floor or a wall held in the last tick, one for each step. `speed` is that of the point just before.
+    // Empty unless the component asked for it (bNotifyRigidBodyCollision).
+    struct Touch { Vec3 at, normal, speed; };
+    const std::vector<Touch>& touches() const { return touches_; }
+    // The speed that the first bone with a body had before this tick.
+    Vec3 kept_speed() const { return kept_; }
     // How far the worst joint is from its two anchors, and past its limits in degrees. For the tests.
     void joint_errors(float& gap, float& degrees) const;
 
@@ -63,10 +69,11 @@ private:
         bool loose = false;     // it passes what stands beside it, see kTorn
         bool met = false;       // the first question was asked
         bool touching = false, leaning = false, leant = false;  // this step, and the step before
+        Vec3 floor_arm{}, side_arm{};                           // from the middle of the part to what touches
         bool read(Object* setup);
         void support(Object* pawn, Vec3 origin);
         void beside(Object* pawn, Vec3 origin, float dt);
-        bool contact(Vec3 normal, Vec3 at, float patch);
+        bool contact(Vec3 normal, Vec3 at, float patch, Vec3& arm);
         float reach(Vec3 way) const;
         void rotate(Vec3 vector);
     };
@@ -85,6 +92,9 @@ private:
     std::vector<Joint> joints_;
     std::vector<int> by_bone_;
     std::vector<BoneXform> composed_;
+    std::vector<Touch> touches_;
+    Vec3 kept_{};
+    bool heard_ = false;
     Vec3 origin_{};
     float pending_ = 0;
     float quiet_time_ = 0;

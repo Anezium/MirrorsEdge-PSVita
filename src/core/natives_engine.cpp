@@ -1038,11 +1038,16 @@ void n_PrimitiveSetActorCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
 
 // UPrimitiveComponent::RigidBodyIsAwake queries the physics body's sim state.
 // TdPickup.CheckForRigidBodySleepState asks it every second. An actor without
-// a body here is at rest.
+// a body here is at rest. A figure that fell answers for all its parts (0x00d46860).
+MeRagdoll* fallen(Vm& vm, Object* component);
 void n_RigidBodyIsAwake(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name bone = vm.get_name(f);
     vm.finish(f);
     (void)bone;
+    if (const auto* parts = fallen(vm, self)) {
+        if (r) put_bool(r, !parts->asleep());
+        return;
+    }
     const auto* body = vm.me_state ? vm.me_state->rigid_bodies.find(self) : nullptr;
     if (r) put_bool(r, body && !body->asleep);
 }
