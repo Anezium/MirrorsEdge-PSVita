@@ -3,7 +3,7 @@ title: Time every GPU scene of a frame without the wait for the screen
 kind: perf
 scope: engine
 status: host-proven
-commits: []
+commits: [7135d44c]
 files: [src/vita/gpu_scenes.h, src/vita/gpu_scenes.cpp, src/vita/render.cpp, src/vita/scene_app.cpp, tools/gpu_scenes.py]
 games: [Mirror's Edge]
 ---
