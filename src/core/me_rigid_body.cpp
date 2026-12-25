@@ -787,8 +787,8 @@ void MeRigidBodies::know_actors(World& w) {
     all("Engine.InterpActor", movers_);
 }
 
-// How far a loose prop reaches from its place. Of the 101 KActors in the 641 packages the farthest is 1,210 units, BoxMesh in
-// Edge_Pt2_Spt, then 936, a pole of Stormdrain_boss_Spt.
+// How far a loose prop reaches from its place. Of the KActors of the game a pole of Stormdrain_boss_Spt reaches farthest, 936 units.
+// A BoxMesh of Edge_Pt2_Spt reaches 1,210, but its level gives it no physics and no BlockRigidBody.
 constexpr float kPropReach = 1250;
 
 // On the PC every loose prop has its body from the start. Ours gets it when a body that is awake comes near.

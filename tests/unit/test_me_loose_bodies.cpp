@@ -1189,6 +1189,85 @@ TEST(me_loose_prop_a_mover_pushes_it) {
     CHECK_EQ(untold, 0.f);
 }
 
+// The swing pole of the boss level is loose from the start, and its place is one of its ends: the other is 936 units away. A mover
+// that passes there wakes it, and so does a thing that falls on it.
+TEST(me_loose_prop_is_woken_at_its_far_end) {
+    const char* level = "Stormdrain_boss_Spt";
+    if (!has(level)) return;
+    for (const char* by : {"a mover", "a mover above it", "a block"}) {
+        const std::string what = by;
+        Loose game(level);
+        auto& w = game.w;
+        instance_me_meshes(w);
+        Object* pole = nullptr;
+        for (int i = 0; i < 8; ++i)
+            if (auto* o = game.placed(level, ("KActor_" + std::to_string(i)).c_str()); o && w.get_byte(o, "Physics") == 10) {
+                CHECK(!pole);
+                pole = o;
+            }
+        CHECK(pole != nullptr);
+        if (!pole) return;
+        auto* part = game.part(pole);
+        const auto middle_of = [&](Object* actor) {
+            const auto* body = game.bodies.of(w, game.part(actor));
+            CHECK(body != nullptr);
+            const Vec3 at = body ? body->position : Vec3{};
+            game.bodies.remove(actor);
+            return Vec3{at.x * 50, at.y * 50, at.z * 50};
+        };
+        const Vec3 place = w.get_vec(pole, "Location"), middle = middle_of(pole);
+        const Vec3 half{middle.x - place.x, middle.y - place.y, middle.z - place.z};
+        const float length = std::sqrt(half.x * half.x + half.y * half.y + half.z * half.z);
+        CHECK(length > 400 && length < 500);
+        if (!(length > 400)) return;
+        const Vec3 out{half.x / length, half.y / length, half.z / length}, side{out.y, -out.x, 0};
+        const auto beyond = [&](float along, float across, float up) {  // from the far end
+            const float far = 2 * length + along;
+            return Vec3{place.x + out.x * far + side.x * across, place.y + out.y * far + side.y * across, place.z + out.z * far + up};
+        };
+        size_t most = 0;
+        const auto step = [&] {
+            game.bodies.step(w, kTick);
+            most = std::max(most, game.bodies.awake());
+        };
+        if (what == "a block") {
+            auto* block = game.placed(level, "KActor_6");
+            CHECK(block && block != pole);
+            if (!block || block == pole) return;
+            w.set_byte(block, "Physics", 10);
+            const Vec3 stood = w.get_vec(block, "Location"), its = middle_of(block), to = beyond(-20, 0, 20);
+            w.set_vec(block, "Location", {stood.x + to.x - its.x, stood.y + to.y - its.y, stood.z + to.z - its.z});
+            game.call(game.part(block), "WakeRigidBody");
+            CHECK_EQ(game.bodies.size(), size_t(1));
+            step();
+            CHECK_EQ(game.bodies.size(), size_t(2));  // the pole has its body before the block is there
+            CHECK_EQ(most, size_t(1));
+            for (int i = 0; i < 15; ++i) step();
+            CHECK_EQ(most, size_t(2));
+        } else {
+            // Another pole, 922 long, in line with this one. The two overlap by some 60 units, and it goes across.
+            auto* mover = game.placed(level, "InterpActor_0");
+            CHECK(mover != nullptr);
+            if (!mover) return;
+            const Rot3 turn = w.get_rot(pole, "Rotation");
+            w.set_rot(mover, "Rotation", turn);
+            const float up = what == "a mover" ? 0.f : 200.f;
+            Vec3 now = beyond(400, -60, up);
+            w.set_vec(mover, "Location", now);
+            for (int i = 1; i <= 20; ++i) {
+                const Vec3 was = now;
+                now = beyond(400, -60 + 6.f * float(i), up);
+                w.set_vec(mover, "Location", now);
+                game.bodies.moved(mover, was, turn);
+                step();
+            }
+            CHECK_EQ(most, size_t(up == 0));
+            CHECK_EQ(game.bodies.find(part) != nullptr, up == 0);
+        }
+        std::printf("    %s by %s: %zu awake at most, the end is %.0f from its place\n", pole->path().c_str(), by, most, double(2 * length));
+    }
+}
+
 // 0x00d4dd80. A volume that lets every line through stops a loose thing when it has BlockRigidBody, and the channels of the two agree.
 TEST(me_loose_prop_stops_at_a_volume) {
     int found = 0, clear = 0, fast = 0;
