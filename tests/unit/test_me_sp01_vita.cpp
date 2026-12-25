@@ -8514,21 +8514,22 @@ TEST(me_story_every_man_of_the_zone_fights) {
 // the PC destroys a man who would stand in another and the factory takes its next point.
 TEST(me_story_nobody_is_born_inside_another) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
-    const char* wish = std::getenv("ME_STORY_GUARDS");
-    if (!data || !stage || !table || !wish || std::string_view(wish).substr(0, 5) != "SP08 ") {
-        amrtest::skip("needs ME_SP01_DATA, ME_STORY_TABLE, ME_STORY_STAGE of SP08 and ME_STORY_GUARDS=SP08 CP_Vent or Atrium_soft_cp");
+    const std::string stage_of = std::string(stage ? stage : "") + "/sp08";
+    if (!data || !stage || !table || !std::filesystem::exists(stage_of)) {
+        amrtest::skip("needs ME_SP01_DATA, ME_STORY_TABLE and ME_STORY_STAGE with SP08");
         return;
     }
     std::ifstream rows(table);
     campaign::add_chapters(rows);
     int born = 0, inside = 0;
-    for (uint32_t seed = 1; seed <= 6; ++seed) {
+    for (uint32_t run = 0; run < 12; ++run) {
+        const uint32_t seed = run % 6 + 1;
+        const std::string point = run < 6 ? "CP_Vent" : "Atrium_soft_cp";
         Sp01VitaOptions opt;
         opt.chapter = "SP08";
         opt.language = "INT";
         opt.root = data;
-        opt.stage = stage;
-        const std::string point = std::string(wish).substr(5);
+        opt.stage = stage_of;
         std::string why;
         Sp01VitaSession session;
         if (!session.boot(opt, why) || !session.start(why) || !session.resume_checkpoint(point, why)) throw std::runtime_error(point + ": " + why);
@@ -8564,13 +8565,13 @@ TEST(me_story_nobody_is_born_inside_another) {
                     const auto [other_r, other_h] = size(other);
                     if (std::hypot(to.x - at.x, to.y - at.y) >= r + other_r - 1 || std::abs(to.z - at.z) >= h + other_h - 1) continue;
                     ++inside;
-                    std::printf("    seed %u tick %d: %s inside %s\n", seed, tick, names().str(man->name).c_str(), names().str(other->name).c_str());
+                    std::printf("    %s seed %u tick %d: %s inside %s\n", point.c_str(), seed, tick, names().str(man->name).c_str(), names().str(other->name).c_str());
                 }
             }
         }
     }
     std::printf("    %d men born, %d inside another\n", born, inside);
-    CHECK(born >= 12);
+    CHECK(born >= 24);
     CHECK_EQ(inside, 0);
 }
 
