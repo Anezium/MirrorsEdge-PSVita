@@ -145,8 +145,8 @@ TEST(particle_moving_picture_follows_the_clock) {
     const auto draw = [&] {
         VisualSimulator s;
         auto view = looking(1);
-        view.camera.origin = {4850,0,0};  // from 5000 away a sprite of this size has no pixel and is left out
         view.seconds = 1.75;
+        view.camera.origin = {4850,0,0};  // from 5000 away a sprite of this size has no pixel and is left out
         s.look_from(view);
         s.advance({command(VisualAction::Activate,p)});
         for (int i = 0; i < 8; ++i) s.advance({command(VisualAction::Step)});
