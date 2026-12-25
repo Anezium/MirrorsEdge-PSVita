@@ -44,7 +44,7 @@ WALKS = {  # the place, a save, and what the player does: buttons and numbers of
     "end of the game": ("story", "", f"10 playable 300 300 {LAST} 60 credits seen:3000 credits seen:9100"),
     "end of the game skipped": ("story", "", f"10 playable 300 300 {LAST} 60 circle 60"),
     "logo of the end": ("title", "", "150 scene:TdUI_InGame.TdEndLogo 75 drawn:TdMenu_Logo 1"),
-    "sign of the disk": ("title", "", "150 cross 90 disk:1 5 drawn:LoadingCircle 6 drawn:LoadingCircle disk:7 5 disk:4 5"),
+    "sign of the disk": ("title", "", "150 cross 90 disk:1 5 drawn:LoadingCircle 6 drawn:LoadingCircle disk:7 5 drawn:SavingArrow 6 drawn:SavingArrow drawn:SavingRing disk:4 5"),
     "stay in training": ("training", "", f"60 kismet {END} 90 kismet circle 60 60 kismet start 30 circle 30"),
     "leave training": ("training", "", f"60 {END} 90 cross 60 60"),
     "city": ("title", "", "150 camera cross 60 camera 300 camera"),
@@ -269,7 +269,7 @@ class Menus(unittest.TestCase):
 
     def test_the_circle_of_the_sign_turns_over_its_shadow(self):
         """-5 radians a second on the coordinates of the material, so the picture goes the way of a clock."""
-        drawn = [[float(v) for v in r[1:]] for r in self.rows("sign of the disk") if r[0] == "drawn"]
+        drawn = [[float(v) for v in r[1:]] for r in self.rows("sign of the disk") if r[0] == "drawn"][:4]
         self.assertEqual([r[:2] for r in drawn], [[1, .51], [1, 1]] * 2)
         ways = []
         for one in drawn:
@@ -278,6 +278,24 @@ class Menus(unittest.TestCase):
             self.assertAlmostEqual(math.hypot(x[1] - x[0], y[1] - y[0]), 50.6 / 1.05, delta=.1)
         self.assertAlmostEqual((ways[3] - ways[1]) % (2 * math.pi), 6 * 5 / 30, delta=.01)
         self.assertAlmostEqual(drawn[0][2] - drawn[1][2], .04 / 1.05 * 50.6, delta=.01)
+
+    def test_the_arrow_of_a_save_slides_inside_its_ring(self):
+        """tests/unit/test_save_sign.cpp compares the picture; here the sign of the game holds it, over its shadow."""
+        drawn = [[float(v) for v in r[1:]] for r in self.rows("sign of the disk") if r[0] == "drawn"][4:]
+        rings, arrows = drawn[-2:], drawn[:-2]
+        self.assertEqual([r[:2] for r in rings], [[1, .51], [1, 1]])
+        self.assertIn(len(arrows), (2, 4))
+        self.assertEqual([r[:2] for r in arrows], [[1, .51], [1, 1]] * (len(arrows) // 2))
+        self.assertAlmostEqual(rings[0][2] - rings[1][2], .04 / 1.05 * 50.6, delta=.01)
+        x, y = rings[1][2::2], rings[1][3::2]
+        self.assertAlmostEqual(x[1] - x[0], 50.6 / 1.05, delta=.1)
+        for one in arrows[1::2]:
+            self.assertGreater(min(one[2::2]), x[0])
+            self.assertLess(max(one[2::2]), x[1])
+            self.assertGreater(min(one[3::2]), y[0])
+            self.assertLess(max(one[3::2]), y[2])
+        if len(arrows) == 4:
+            self.assertNotEqual(arrows[1], arrows[3])
 
     def test_the_sign_of_the_disk_has_the_text_of_its_kind(self):
         """The scripts give no text to a short access, and the one of the player's language to a save."""

@@ -90,7 +90,7 @@ text where nobody read it, so it always said LOADING), test `test_the_sign_of_th
 ## Limits and reuse
 The picture of that sign while it loads, `AnimationLoading`, is drawn as two turned rectangles, the white circle over its shadow. READ in
 the expressions of the material; the rows of the turn in 0x00bf1a40. The mix of the two at a soft edge is COMPUTED, and no picture of the
-PC exists to compare. Not seen on the console. While it saves, `AnimationSaving` is not drawn: KNOWN_DIVERGENCES.
+PC exists to compare. Not seen on the console. While it saves: rule-save-sign-arrow.md.
 `widget_race`: the bar of a time trial (0x01278E30, 0x0127A450, 0x01279360), four corners that lie on their side in `Quad`. No race runs
 in the host: `ME_RACE=1` gives it four stretches for a picture. The tabs of the game send their key to the plain button (0x012687E0).
 READ, not run against the PC: which style a component takes (0x00C8FC90, 0x00C8F6B0, 0x012790B0) and the subscriptions of a widget
