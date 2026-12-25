@@ -16,7 +16,11 @@ public:
     FramePipeline& operator=(const FramePipeline&) = delete;
     void submit(std::function<void()> work);
     void wait(); // propagates worker exceptions on the game thread
-    bool busy() const; // game-thread telemetry only
+    bool busy() const; // game thread: the work given last still runs
+    // Called by the running work: from here on it touches nothing that the game thread prepares for the next frame.
+    void release();
+    // Until release(), or the end of work that never calls it. wait() still comes before the next submit().
+    void wait_released();
     template<class F> auto call(F&& work) -> decltype(work()) {
         if (!impl_) return work(); // disabled path makes no function/queue allocation
         using R = decltype(work());
