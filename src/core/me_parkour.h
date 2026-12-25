@@ -136,6 +136,7 @@ private:
     Vec3 step_{};             // of the clip in the last tick
     uint8_t step_state_ = 0;  // MovementState of that tick
     bool carried_ = false;    // the clip moved her in the last tick
+    int body_yaw_ = 0;        // of the pawn at the end of the last tick
     uint32_t down_ = 0;  // buttons of the last sample
     uint32_t held_ = 0;  // those whose press was sent and whose release was not
     bool shoulders_swapped_ = false, sticks_swapped_ = false;
