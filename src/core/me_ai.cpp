@@ -2,6 +2,7 @@
 
 #include "actor_collision.h"
 #include "bound_reads.h"
+#include "host_checks.h"
 #include "field_row.h"
 #include "audio_runtime.h"
 #include "linker.h"

@@ -5,6 +5,7 @@
 #include <string>
 
 #include "field_row.h"
+#include "host_checks.h"
 #include "me_fade.h"
 #include "names.h"
 #include "props.h"

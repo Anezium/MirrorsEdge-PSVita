@@ -32,7 +32,7 @@ bool travel_slow = std::getenv("ME_TRAVEL_SLOW") != nullptr;
 bool search_slow = std::getenv("ME_SEARCH_SLOW") != nullptr;
 bool sight_points_slow = std::getenv("ME_SIGHT_POINTS_SLOW") != nullptr;
 bool node_walk_off = std::getenv("ME_NODE_WALK_OFF") != nullptr;
-bool gaze_walk_off = std::getenv("ME_GAZE_WALK_OFF") != nullptr;  // the walk before the rule of 01238BDC
+bool gaze_walk_off = std::getenv("ME_GAZE_WALK_OFF") != nullptr;  // the walk before he could keep his heading
 
 bool me_world_between(Object* source, Vec3 from, Vec3 to, uint32_t flags) {
     if (!sight_points_slow) return me_trace::world_blocks(source, from, to, flags, RayPurpose::Visibility);

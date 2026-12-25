@@ -26,7 +26,7 @@ own case in the bench. The turn had none.
 
 ## Why it is safe
 - There is one condition, and the scripts of the game choose it: `UpdatePawnFocus` gives kind 3 to a man who runs, and
-  the classes with their own version (the heavy gunner, the riot shield, the helicopter) run it as it is.
+  the classes with their own version (the heavy gunner, the helicopter, the riot shield in its melee state) run it as it is.
 - Nothing is tuned. The speeds, the turn and the damping are the ones he had.
 
 ## Proof

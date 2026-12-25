@@ -4,6 +4,7 @@
 //   each frame: USequence::Update moves output-link impulses to the linked
 //   ops' inputs, then updates the active latent ops.
 #include "frame_timers.h"
+#include "host_checks.h"
 #include "kismet.h"
 
 #include <utility>
