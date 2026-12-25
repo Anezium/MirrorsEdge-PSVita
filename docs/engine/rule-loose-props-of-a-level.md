@@ -78,7 +78,15 @@ Whole chapters played by the host with the switch off and on, one program, one s
 Both Jacknife runs play every step of the route. They end red for one death that the route does not plan, a jump of the route itself, as the run of
 the merge lane without this change does.
 
-@@PROOF@@
+On the final code, all MEASURED on the host:
+
+- Full suite not run. It was stopped at 892 of 2,413 cases by the load rule of the Mac: 773 pass, 95 skip, 24 are not in this program, none fails.
+  Two had no result, because the stop cut them.
+- Touched cases, 79: 74 pass and 5 skip. Those 5 only write input files for the PC bench and need its folders.
+- Vita: touched objects compile with the timed player off and on, not linked.
+- `amr_w1_health_tests`, `amr_audio_level_tests` and `amr_particle_cook_tests` need the data of the other game: not checked.
+- The three chapters above were played before the last two commits. The same routes with every `ME_CHECK_` mode on the final code: not run yet.
+- Not run on the console.
 
 ## Limits and reuse
 - A body meets the level alone: no other body, no pawn. The PC has no push by a pawn either.
