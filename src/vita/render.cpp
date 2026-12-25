@@ -4380,8 +4380,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             (uint64_t(flags >> 16) << 36) |
             (uint64_t(uint32_t(lm_slot + 1) & 0xffffu) << 20) |
             (uint64_t(uint32_t(slot + 1) & 0xffffu) << 4);
-        // Seven bits at the top: the lamp of the draw, after all the draws that have none.
-        const int lamp = lamps_on && !masked && !scene_draw_moves(draw) ? lamp_for(i) : -1;
+        // Seven bits at the top: the lamp of the draw, after all the draws that have none. A surface without baked light
+        // (a screen, a sky) takes no light at all.
+        const int lamp = lamps_on && !masked && !scene_draw_moves(draw) && (vertex_light || lm_slot >= 0) ? lamp_for(i) : -1;
         const uint64_t lit_key = key | uint64_t(lamp >= 0 && lamp < 127 ? lamp + 1 : 0) << 57;
         for (; mover <= last; ++mover) {
             if (!shown(mover)) continue;
