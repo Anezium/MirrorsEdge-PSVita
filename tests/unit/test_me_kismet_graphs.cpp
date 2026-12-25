@@ -31,6 +31,9 @@
 #include "core/particle_life.h"
 #include "core/me_campaign.h"
 #include "core/me_fade.h"
+#include "core/me_hud.h"
+#include "core/me_popup.h"
+#include "core/me_ui_pack.h"
 #include "core/me_matinee.h"
 #include "core/me_parkour.h"
 #include "core/me_runtime.h"
@@ -870,6 +873,204 @@ TEST(me_hurt_pictures_over_time) {
     run(hits[5], 2);
     CHECK(look("near again", 60, 0) > .99f);
     CHECK(look("running", 60, 400) <= 0.f);
+}
+
+// The small messages: the scripts of the game call them up and draw them on a canvas that notes each call; ours must put the
+// same pictures and letters at the same places. Text and places come from the game, nothing is typed here but a bag's count.
+TEST(me_pop_ups_are_drawn_where_the_scripts_draw_them) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN"), *ui = std::getenv("ME_UI_PACK");
+    const std::string name = "Edge_Pt1_Bac3";
+    if (!data || !plain || !ui || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA, ME_CAMPAIGN_PLAIN with %s and ME_UI_PACK", name.c_str());
+        return;
+    }
+    MeUiPack pack;
+    std::string why;
+    CHECK(pack.load(ui, &why));
+    const auto &letters = *pack.font(MeUiFontRole::SmallBold), &buttons = *pack.font(MeUiFontRole::Buttons);
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    auto& vm = *map.rt.vm;
+    MeNativeState session;
+    vm.me_state = &session;
+    const auto make = [&](const char* type, const char* as, Object* outer = nullptr) {
+        auto* cls = map.rt.linker.find_class(type);
+        if (!cls) throw std::runtime_error(std::string("no class ") + type);
+        return vm.new_object(cls, outer ? outer : w.world_info()->outer, names().make(as));
+    };
+    const auto whole = [&](Object* o, const char* key, int32_t v) { std::memcpy(o->props + w.prop_of(o, key)->offset, &v, sizeof v); };
+    auto *hud = make("TdGame.TdSPHUD", "Pop_Hud"), *controller = make("TdGame.TdPlayerController", "Pop_Controller");
+    auto *pawn = make("TdGame.TdPlayerPawn", "Pop_Pawn"), *player = make("Engine.LocalPlayer", "Pop_Player");
+    auto *canvas = make("Engine.Canvas", "Pop_Canvas"), *service = make("Tp.TpSystem", "Pop_Service");
+    auto* pads = make("Tp.TpUoSystem", "Pop_Pads", service);
+    Object *text_font = make("Engine.MultiFont", "Pop_Text"), *key_font = make("Engine.MultiFont", "Pop_Keys");
+    Object *bag = make("Engine.Texture2D", "Pop_Bag"), *check = make("Engine.Texture2D", "Pop_Check");
+    for (auto* icon : {bag, check}) whole(icon, "SizeX", 32), whole(icon, "SizeY", 32);
+    whole(pawn, "Health", 100);
+    whole(pads, "LastInputDeviceConnectedMask", 1);
+    CHECK(w.event_parms(service, "SetSystemInterface", [&](Function* fn, uint8_t* args) { std::memcpy(args + fn->own_props[0]->offset, &pads, sizeof pads); }));
+    w.set_object(controller, "OnlineSub", service);
+    w.set_object(controller, "Player", player);
+    w.set_object(controller, "Pawn", pawn);
+    w.set_object(controller, "myHUD", hud);
+    w.set_object(controller, "WorldInfo", w.world_info());
+    w.set_object(hud, "PlayerOwner", controller);
+    w.set_object(hud, "WorldInfo", w.world_info());
+    w.set_object(hud, "Canvas", canvas);
+    w.set_object(hud, "TinyFont", text_font), w.set_object(hud, "ButtonFontPS3", key_font), w.set_object(hud, "ButtonFontXBOX", key_font);
+    w.set_object(hud, "BagIcon", bag), w.set_object(hud, "CheckIcon", check);
+    w.set_float(canvas, "ClipX", 960), w.set_float(canvas, "ClipY", 544);
+    whole(canvas, "SizeX", 960), whole(canvas, "SizeY", 544);
+
+    // The canvas of the PC. Sizes as in 0x00c3e640: the letters of 720 lines, whole pixels, no space of the font before a blank.
+    struct Quad { float x, y, w, h; uint32_t color; };
+    static std::vector<Quad> drawn;
+    static const MeUiPack* on;
+    static const MeUiFont *text_rows, *key_rows;
+    static Object* keys;
+    constexpr float scale = float(double(960.f) * double(.56249994f)) / 720;
+    on = &pack, text_rows = &letters, key_rows = &buttons, keys = key_font;
+    static const auto run = [](const std::string& text, bool key, const std::function<void(const MeUiGlyph&, float)>& each) {
+        const auto& font = key ? *key_rows : *text_rows;
+        const auto codes = me_ui_decode_utf8(text);
+        float pen = 0;
+        for (size_t i = 0; i < codes.size(); ++i) {
+            const auto* glyph = on->glyph(font, codes[i]);
+            if (!glyph) throw std::runtime_error("no letter for " + text);
+            if (each) each(*glyph, pen);
+            pen += (glyph->w + (i + 1 < codes.size() && codes[i + 1] != ' ' ? font.kerning : 0)) * scale;
+        }
+        return pen;
+    };
+    vm.register_native("Engine.Canvas.SetPos", [](Vm& m, Frame& f, Object* self, uint8_t*) {
+        const float x = m.get_float(f), y = m.get_float(f);
+        m.finish(f);
+        m.world->set_float(self, "CurX", x), m.world->set_float(self, "CurY", y);
+    });
+    vm.register_native("Engine.Canvas.StrLen", [](Vm& m, Frame& f, Object* self, uint8_t*) {
+        const auto text = m.get_str(f);
+        float spare[2]{};
+        auto* wide = m.get_ref(f, reinterpret_cast<uint8_t*>(&spare[0]));
+        auto* tall = m.get_ref(f, reinterpret_cast<uint8_t*>(&spare[1]));
+        m.finish(f);
+        const bool key = m.world->get_object(self, "Font") == keys;
+        const float size[2] = {std::trunc(run(text, key, {})), std::trunc((key ? 35 : 25) * scale)};
+        std::memcpy(wide, &size[0], 4), std::memcpy(tall, &size[1], 4);
+    });
+    vm.register_native("Engine.Canvas.DrawText", [](Vm& m, Frame& f, Object* self, uint8_t*) {
+        const auto text = m.get_str(f);
+        m.get_bool(f), m.get_float(f), m.get_float(f);
+        m.finish(f);
+        const float x = m.world->get_float(self, "CurX"), y = m.world->get_float(self, "CurY");
+        uint8_t c[4];  // B G R A
+        std::memcpy(c, self->props + m.world->prop_of(self, "DrawColor")->offset, 4);
+        run(text, m.world->get_object(self, "Font") == keys, [&](const MeUiGlyph& g, float pen) {
+            drawn.push_back({x + pen, y + g.vertical_offset * scale, g.w * scale, g.h * scale,
+                             uint32_t(c[2]) << 24 | uint32_t(c[1]) << 16 | uint32_t(c[0]) << 8 | c[3]});
+        });
+    });
+    vm.register_native("Engine.Canvas.DrawColorizedTile", [](Vm& m, Frame& f, Object* self, uint8_t*) {
+        m.get_object(f);
+        const float wide = m.get_float(f), tall = m.get_float(f);
+        for (int i = 0; i < 4; ++i) m.get_float(f);
+        float c[4];
+        m.get_struct(f, c, sizeof c);
+        m.finish(f);
+        drawn.push_back({m.world->get_float(self, "CurX"), m.world->get_float(self, "CurY"), wide, tall, 0xffffff00u | uint8_t(c[3] * 255)});
+    });
+    vm.register_native("Engine.Font.GetMaxCharHeight", [](Vm& m, Frame& f, Object*, uint8_t* result) {
+        m.finish(f);
+        const float tallest = 38;
+        if (result) std::memcpy(result, &tallest, 4);
+    });
+    vm.register_native("Engine.Font.GetScalingFactor", [](Vm& m, Frame& f, Object*, uint8_t* result) {
+        const float factor = m.get_float(f) / 720;
+        m.finish(f);
+        if (result) std::memcpy(result, &factor, 4);
+    });
+    vm.register_native("Engine.UIRoot.IsConsole", [](Vm& m, Frame& f, Object*, uint8_t* result) {
+        m.get_byte(f);
+        m.finish(f);
+        const uint32_t yes = 1;
+        if (result) std::memcpy(result, &yes, 4);
+    });
+
+    MeHud ours(map.rt.config, MeHudLanguage::INT);
+    ours.set_reticle(MeHudState::Reticle::Off);
+    std::vector<MeHudSprite> quads;
+    CHECK(ours.draw_textured(pack, quads));
+    CHECK(quads.empty());
+    float worst = 0;
+    int compared = 0;
+    const char* keys_of[] = {nullptr, "PopUp1", "PopUp2", "PopUp3", nullptr, "PopUp4"};
+    for (int kind = 1; kind <= 5; ++kind) for (const float fade : {1.f, .5f}) for (const float age : {.25f, 1.f, 3.f, 7.5f, 8.1f}) {
+        w.set_float(w.world_info(), "TimeSeconds", 100);
+        w.set_float(hud, "FadeAmount", fade);
+        w.set_bool(controller, "bCinematicMode", kind == 5);
+        CHECK(w.event_parms(controller, "CallPopUp", [&](Function* fn, uint8_t* args) {
+            const float last = 8;
+            for (Property* p : fn->own_props) {
+                if (p->pk == PropKind::Byte && !std::strcmp(names().str(p->name).c_str(), "Type")) args[p->offset] = uint8_t(kind);
+                if (p->pk == PropKind::Float) std::memcpy(args + p->offset, &last, 4);
+            }
+        }));
+        auto& message = *reinterpret_cast<ScriptArray*>(hud->props + w.prop_of(hud, "PopUpMessage")->offset);
+        if (kind == 4) str_set(message, "1/3  (4/30)");
+        const auto said = str_get(message);
+        if (keys_of[kind]) {
+            const auto* section = map.rt.config.section("TdGameUI", "TdPopUps");
+            const auto* line = section ? section->find(keys_of[kind]) : nullptr;
+            CHECK(line && line->value.find(said) != std::string::npos && !said.empty());
+        }
+        w.set_float(w.world_info(), "TimeSeconds", 100 + age);
+        // Ours first: it takes an old message away, as the script does, and must see it before.
+        const uint8_t before = w.get_byte(hud, "PopUpType");
+        CHECK_EQ(int(before), kind);
+        const auto seen = me_pop_up(w, controller);
+        const uint8_t after = w.get_byte(hud, "PopUpType");
+        w.set_byte(hud, "PopUpType", before);
+        drawn.clear();
+        CHECK(w.event_parms(hud, "DrawPopUp", [](Function*, uint8_t*) {}));
+        CHECK_EQ(int(after), int(w.get_byte(hud, "PopUpType")));
+        CHECK_EQ(seen.shown(), !drawn.empty());
+        ours.set_pop_up(seen);
+        CHECK(ours.draw_textured(pack, quads));
+        if (kind == 1) {  // the arrow has no picture: its name stands before the text, from the place of the message
+            CHECK(quads.empty() == !seen.shown());
+            if (!quads.empty()) CHECK_NEAR(quads.back().y, drawn.back().y, .01f);
+            continue;
+        }
+        CHECK_EQ(quads.size(), drawn.size());
+        for (size_t i = 0; i < std::min(quads.size(), drawn.size()); ++i) {
+            const auto &a = quads[i];
+            const auto &b = drawn[i];
+            for (const float gap : {a.x - b.x, a.y - b.y, a.w - b.w, a.h - b.h}) worst = std::max(worst, std::fabs(gap));
+            CHECK_EQ(a.rgba, b.color);
+            ++compared;
+        }
+    }
+    for (const auto& [what, times] : w.event_errors()) { std::printf("  script error: %s (%d)\n", what.c_str(), times); CHECK(false); }
+    std::printf("  %d pictures and letters, worst %.5f of a pixel\n", compared, worst);
+    CHECK(compared > 200);
+    CHECK(worst < .01f);
+    // Nothing over a pause, a death, or without the display.
+    CHECK(w.event_parms(controller, "CallPopUp", [&](Function* fn, uint8_t* args) {
+        const float last = 8;
+        for (Property* p : fn->own_props) {
+            if (p->pk == PropKind::Byte) args[p->offset] = 3;
+            if (p->pk == PropKind::Float) std::memcpy(args + p->offset, &last, 4);
+        }
+    }));
+    w.set_float(w.world_info(), "TimeSeconds", w.get_float(w.world_info(), "TimeSeconds") + 2);
+    CHECK(me_pop_up(w, controller).shown());
+    whole(pawn, "Health", 0);
+    CHECK(!me_pop_up(w, controller).shown());
+    whole(pawn, "Health", 100);
+    w.set_bool(hud, "bShowHUD", false);
+    CHECK(!me_pop_up(w, controller).shown());
+    w.set_bool(hud, "bShowHUD", true);
+    w.set_byte(controller, "bIgnoreButtonInput", 1);
+    CHECK(!me_pop_up(w, controller).shown());
 }
 
 TEST(me_kismet_graphs_for_the_pc_bench) {
