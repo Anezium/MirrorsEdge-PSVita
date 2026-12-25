@@ -101,7 +101,7 @@ TEST(me_material_graph_image_over_one_keeps_its_light_in_the_gain) {
     for (const float x : {.004f,.02f,.1f,.6f,1.f}) {
         CHECK_NEAR(under_gain(x,1.5f,Headroom::Linear)*1.5f,x,1e-6f);
         const float code = vita::xbox_linear_to_gamma_fast(under_gain(x,vertex,Headroom::Encoded));
-        CHECK_NEAR(code*vertex,vita::xbox_linear_to_gamma_fast(x),.002f);  // the dark tones too
+        CHECK_NEAR(code*vertex,vita::xbox_linear_to_gamma_fast(x),1.f/255);  // the dark tones too, to one step of an image
     }
     Expression bright("MaterialExpressionConstant"), base("Material");
     bright.field("R",PropKind::Float,1.5f);

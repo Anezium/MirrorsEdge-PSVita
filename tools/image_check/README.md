@@ -14,6 +14,9 @@ range, or 0.03 worse than its exception. Exit code 2 is an input error.
 * `flight_office.tsv` holds the cameras. The exposure and the exponent of the
   last two columns were read from the tone mapping pass of the PC game while it
   drew the capture. The captures are game images and stay out of the repository.
+  The field of view is 90 degrees. It was 85.424, that of the player, until 25 December 2026: the edges of the
+  captures fit ours at a scale of 1.05 to 1.10 then, and at 1.00 on average now. Thin surfaces were compared with their
+  neighbours. With this and the gain of the bake the exceptions went from 89 to 50, ten of them new. A shift of 1 to 20 lines remains.
 * `flight_office_exceptions.tsv` is **debt, not approval**: the surfaces that
   were still wrong when the check was added. The list should only shrink.
   `--freeze <file>` writes a new one and keeps the known reasons.

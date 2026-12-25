@@ -953,6 +953,9 @@ TEST(me_scene_stair_diffuse_matches_across_prologue_zones) {
         // A surface without a light map has its own slot. The vertex-light shader multiplies the
         // encoded texture, so the cook bakes the tint into the image and leaves the slot untinted.
         int red_ceiling = -1;
+        const auto baked = [&](const SceneMaterial& m) {
+            return m.texture_index >= 0 && scene.textures.at(size_t(m.texture_index)).rfind("Graph-", 0) == 0;
+        };
         for (const auto& m : scene.materials)
             if (m.name == "i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01_Red" && !(m.flags & kMaterialVertexLight))
                 red_ceiling = m.texture_index;
@@ -960,8 +963,9 @@ TEST(me_scene_stair_diffuse_matches_across_prologue_zones) {
             if ((m.flags & kMaterialVertexLight) && m.name.rfind("i_Maintenance.BSPMaterials.", 0) == 0) {
                 CHECK(m.texture_index >= 0);
                 for (int k = 0; k < 3; ++k) CHECK_EQ(m.base_color(k, true), 1.f);
+                // Its gain multiplies encoded colours, so it may need an image of its own.
                 if (m.name == "i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01_Red")
-                    CHECK_EQ(m.texture_index, red_ceiling);
+                    CHECK(m.texture_index == red_ceiling || (red_ceiling >= 0 && baked(m)));
                 continue;
             }
             if (m.name == "i_Maintenance.MaintenanceStair_01.M_MaintenanceStair_01") {
@@ -973,10 +977,10 @@ TEST(me_scene_stair_diffuse_matches_across_prologue_zones) {
                 for (int k = 0; k < 3; ++k) CHECK_NEAR(m.base_color(k, false), .9f, .00001f);
                 brick = true;
             } else if (m.name == "i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01_Red") {
-                CHECK(m.texture_index >= 0);
-                CHECK_EQ(m.base_color(0, true), 1.f);
-                CHECK_EQ(m.base_color(1, true), 0.f);
-                CHECK_EQ(m.base_color(2, true), 0.f);
+                // The PC adds a grey highlight to the red (SpecularColor, power 5): a red tint would take its green and
+                // blue away, so the image holds both and the slot is white.
+                CHECK(baked(m));
+                for (int k = 0; k < 3; ++k) CHECK_EQ(m.base_color(k, true), 1.f);
                 concrete = true;
             }
         }
