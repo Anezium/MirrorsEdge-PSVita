@@ -22,7 +22,7 @@ shopt -s nocaseglob nullglob
 for l in $(languages voices "$C/game"); do for f in $C/game/TdGame/CookedPC/Maps/$ID/*_LOC_$l.upk; do
  [ -e $S/audio-plain/${f##*/} ] || python3 "$SRC/tools/me_unpack.py" -o $S/audio-plain "$f"; done; done >voices.log 2>&1
 shopt -u nocaseglob nullglob
-for f in $G/plain/*.upk; do [ -e $S/audio-plain/${f##*/} ] || ln -s $f $S/audio-plain/; done
+for f in $G/plain/*.upk; do [ -e $S/audio-plain/${f##*/} ] || ln -sf $f $S/audio-plain/; done  # -f: a second cook finds the links of the first, to a folder that went
 # the data root of the cooks: the game, the packages of the chapter, and those that all chapters share
 ln -s $C/game $X/game; for f in $G/plain/*.upk $S/audio-plain/*.upk; do [ -e $X/plain/${f##*/} ] || ln -s $f $X/plain/; done
 screen_films $X/plain/*.upk
