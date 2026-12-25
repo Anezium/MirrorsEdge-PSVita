@@ -6,6 +6,7 @@
 #include <cstdint>
 #ifdef __vita__
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 #else
 #include <chrono>
 #endif
@@ -16,6 +17,14 @@ inline uint64_t engine_clock_us() {
 #else
     return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
+#endif
+}
+// The counter that starts the random numbers, other at each start: the clock above always begins at zero. Never a moment.
+inline uint32_t start_counter() {
+#ifdef __vita__
+    return uint32_t(sceKernelGetSystemTimeWide());
+#else
+    return uint32_t(engine_clock_us());
 #endif
 }
 }

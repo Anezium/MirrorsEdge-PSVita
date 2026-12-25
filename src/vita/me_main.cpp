@@ -68,6 +68,7 @@
 #include "vita/me_hud_gxm.h"
 #include "vita/me_menu_draw.h"
 #include "vita/me_pad_replay.h"
+#include "core/engine_clock.h"
 #include "vita/probes.h"
 #ifdef ME_AUTO_PLAYER
 #include "automation/vita_route.h"
@@ -564,7 +565,6 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
     if (!amr::vita::set_scene_sampling_mode(render_log)) return leave("sampling");
     if (!plain()) return leave(renderer->error());
     renderer->show_loading(loading, word);
-    std::string why;
     // The loading frame took a picture of that renderer: it cannot go on. The next one adopts the frame and ends its film.
     const auto begin_plain = [&] {
         show.detach();
@@ -572,6 +572,7 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
         if (!plain()) throw std::runtime_error(renderer->error());
         show.attach(*renderer);
     };
+    std::string why;
     bool with_city = false;
     try {
         const auto begin = sceKernelGetProcessTimeWide();
@@ -604,8 +605,8 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
             if (!city->read(title_city, title, reason)) {
                 city.reset();
                 city_memory(("off (" + reason + ")").c_str());
-            } else {
                 begin_plain();
+            } else {
                 show.detach();
                 renderer = std::make_unique<amr::vita::Renderer>();
                 if (city->open(*renderer, loading, render_log, reason)) show.attach(*renderer), city_memory("open");
@@ -886,8 +887,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         return false;
     }
     if (auto* hud = session.hud()) {
-        // A route saves like the real game, in a folder of its own.
-        hud->bind_profile(&profile, route_boot ? route_save_dir : replay ? "" : profile_dir);
+        hud->bind_profile(&profile, profile_dir);
         show_save_error(*hud);
         hud->set_chapter_id(prologue ? "SP01" : spec.id);
         hud->set_resume_only(false);
@@ -1236,7 +1236,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
         }
         options.me_audio = &audio;
         options.me_hud = &session->enable_hud(profile.language);
-        options.me_hud->bind_profile(&profile, route_boot ? route_save_dir : replay ? "" : profile_dir);
+        options.me_hud->bind_profile(&profile, profile_dir);
         show_save_error(*options.me_hud);
         options.me_hud->set_chapter_id("SP00");
         options.me_hud->set_resume_only(false);
@@ -1782,8 +1782,9 @@ int main() {
             log("ME replay seed=" + std::to_string(tape.seed()) + " frames=" + std::to_string(tape.size()));
         }
     }
+    profile_dir = amr::me_save_folder(route_boot, replay, profile_dir, route_save_dir);
     if (!replay && !route_boot) {
-        const auto counter = uint32_t(sceKernelGetSystemTimeWide());
+        const auto counter = amr::start_counter();
         amr::core_start_random(counter);
         log("random numbers from " + std::to_string(counter));
     }
@@ -1948,8 +1949,8 @@ int main() {
         ok = false;
         log(std::string("exception: ") + error.what());
     }
-    sound.shutdown();
     loading.still();
+    sound.shutdown();
     amr::keep_last_lines(nullptr);
     std::fclose(file);
 #ifdef ME_AUTO_PLAYER

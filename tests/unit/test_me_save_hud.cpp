@@ -515,6 +515,25 @@ TEST(me_save_checkpoint_leaves_the_card_to_another_thread) {
     CHECK(loaded.last_checkpoint_name == "Office" && loaded.audio_volume == 60);
 }
 
+// A flight route and a replay of the pad run with the menus of the game too: their script saves, but never over the player.
+TEST(me_save_an_automatic_run_never_reaches_the_save_of_the_player) {
+    const std::string player = "player", routes = "routes";
+    CHECK(me_save_folder(false, false, player.c_str(), routes.c_str()) == player);
+    CHECK(me_save_folder(true, false, player.c_str(), routes.c_str()) == routes);
+    CHECK(me_save_folder(true, true, player.c_str(), routes.c_str()) == routes);
+    const std::string none = me_save_folder(false, true, player.c_str(), routes.c_str());
+    CHECK(none.empty());
+    card::Watch watch(false);
+    save_me_profile_later(none, card::at("Office", 60));
+    save_me_settings_later(none, {1, 2, 3});
+    CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+    CHECK_EQ(int(card::steps), 0);
+    CHECK(card::receipts().empty());
+    std::vector<uint8_t> content;
+    std::string error;
+    CHECK(load_me_settings(none, content, error) == MeSettingsFile::None);
+}
+
 // The card holds a save for longer than a reader waits: the reader gets that save, not the file of before.
 TEST(me_save_a_reader_gets_what_a_slow_card_does_not_have_yet) {
     if (me_save_inline) return;
