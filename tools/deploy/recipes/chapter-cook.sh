@@ -15,14 +15,14 @@ python3 "$SRC/tools/me_sp01_graph.py" $C $G --chapter $CHAPTER > graph.log 2>&1
 ln -s $C/game $X/game; for f in $G/plain/*.upk $S/audio-plain/*.upk; do [ -e $X/plain/${f##*/} ] || ln -s $f $X/plain/; done
 echo inputs-ok zones $zones live $live
 VOICES=$(languages voices "$C/game")
-ZONE_OPTIONS="--chapters $T" BANK_OPTIONS="--chapters $T" CAST_OPTIONS="--chapters $T"
+ZONE_OPTIONS="--chapters $T" BANK_OPTIONS="--chapters $T"
 for l in $VOICES; do room; ( streamed_bank $ID "$X" $F/audio $l ) & job audio-$l.log; done
 streamed_zones $ID "$X" "$G" $ALL
 gather
-E=($(for z in $ALL; do d=$(zone_dir $z); [ $z = E0 ] && d=$G; echo $d/$CHAPTER/$z; done))
-# The bodies that every chapter shares, such as Faith and the enemies, are those of the release below, of the same commit.
-mkdir -p $F/characters; rsync -a --exclude 'cast*' --exclude 'crowd-*' $BASE/stage/out/sp01b/characters/ $F/characters/
-streamed_cast "$X" $F/characters Z "${E[@]}" >characters.log 2>&1; echo characters-ok
+# Everybody in a live set also stands in a zone, so the zones give the whole cast.
+E=($G/$CHAPTER/E0 $(for ((n=1;n<zones;n++)); do echo $S/zone$n/$CHAPTER/E$n; done))
+mkdir -p $F/characters; B=$BASE/stage/legacy  # Faith, the enemies and the weapons come from the first maps of the game, for every chapter
+{ people --sp01 "$B" "$B/sp01_z0" $F/characters; streamed_cast "$X" $F/characters Z "${E[@]}"; } >characters.log 2>&1; echo characters-ok
 people --crowd "$X" $F/characters "${E[@]}" >pedestrians.log 2>&1; echo pedestrians-ok
 languages card "$C/game" $S/card --captions "$L/me_cook_captions" --voices $F/audio >languages.log 2>&1
 python3 "$RECIPE/signed.py" note "$H" "$S" cook.started

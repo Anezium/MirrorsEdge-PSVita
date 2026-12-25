@@ -34,6 +34,6 @@ streamed_bank() { local made=$S/audio-$4; rm -rf $3/$4 $made
 people() { $L/me_cook_characters "$@"; }
 # streamed_cast DATA OUT TAG FOLDER...: the enemies and the people of the cut scenes of each zone folder. The report of zone n is cast-TAGn.tsv.
 streamed_cast() { local data=$1 out=$2 tag=$3 n=0 z; shift 3
- for z in "$@"; do people --bots "$data" $z $out; people --cast "$data" $z $out $CAST_OPTIONS; mv $out/cast.tsv $out/cast-$tag$n.tsv; n=$((n+1)); done
+ for z in "$@"; do people --bots "$data" $z $out; people --cast "$data" $z $out; mv $out/cast.tsv $out/cast-$tag$n.tsv; n=$((n+1)); done
  people --cast-list $out; }
-ZONE_OPTIONS= BANK_OPTIONS= CAST_OPTIONS=
+ZONE_OPTIONS= BANK_OPTIONS=
