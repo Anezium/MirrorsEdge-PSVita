@@ -7739,8 +7739,10 @@ TEST(me_flight_helicopter_is_drawn_where_it_flies) {
         for (size_t slot = 0; slot < cast.live_npc_count(); ++slot) {
             const auto& row = cast.live_npc(slot);
             const bool vehicle = row.kind == Sp01NpcMeshKind::Helicopter;
-            if (!row.visible || row.matinee || (!vehicle && row.kind != Sp01NpcMeshKind::HelicopterGunner)) continue;
             auto* asset = w.get_object(row.component, "SkeletalMesh");
+            // The gunners by the body they wear: which file has it is for the pack to say.
+            const bool gunner = asset && NameTable::lower(asset->path()) == "ch_tky_cop_support.sk_tky_cop_support_lowpoly";
+            if (!row.visible || row.matinee || (!vehicle && !gunner)) continue;
             const auto* tree = vehicle ? nullptr : animtree_runtime(w, row.component);
             const auto* mesh = tree ? tree->mesh() : nullptr;
             // Origin and RotOrigin of SK_SWAT_Blackhawk_01 in its package: it was modelled on its side.
@@ -8029,11 +8031,11 @@ TEST(me_story_the_people_of_a_scene_are_drawn) {
 }
 
 // Every kind of man that the zone of a checkpoint makes: his body, his weapon and his shield are in the picture, and he
-// stands in his own pose. ME_STORY_GUARDS names the chapter and the checkpoint, ME_STORY_STAGE the package of the chapter.
+// stands in his own pose. ME_STORY_GUARDS names the chapter and the checkpoint, ME_GUARDS_STAGE the package of that chapter.
 TEST(me_story_every_man_of_the_zone_is_drawn) {
-    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_GUARDS_STAGE"), *table = std::getenv("ME_STORY_TABLE");
     const char* wish = std::getenv("ME_STORY_GUARDS");
-    if (!data || !stage || !table || !wish) { amrtest::skip("needs ME_SP01_DATA, ME_STORY_STAGE, ME_STORY_TABLE and ME_STORY_GUARDS"); return; }
+    if (!data || !stage || !table || !wish) { amrtest::skip("needs ME_SP01_DATA, ME_GUARDS_STAGE, ME_STORY_TABLE and ME_STORY_GUARDS"); return; }
     std::ifstream rows(table);
     campaign::add_chapters(rows);
     std::istringstream words(wish);
@@ -8116,9 +8118,9 @@ TEST(me_story_every_man_of_the_zone_is_drawn) {
 // A man of each template of the chapter fights her for 40 s, one after the other: what he does, and no script stops.
 // She stands in his sight, looks past him, and moves to one side for the second half. Same variables as above.
 TEST(me_story_every_man_of_the_zone_fights) {
-    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_GUARDS_STAGE"), *table = std::getenv("ME_STORY_TABLE");
     const char* wish = std::getenv("ME_STORY_GUARDS");
-    if (!data || !stage || !table || !wish) { amrtest::skip("needs ME_SP01_DATA, ME_STORY_STAGE, ME_STORY_TABLE and ME_STORY_GUARDS"); return; }
+    if (!data || !stage || !table || !wish) { amrtest::skip("needs ME_SP01_DATA, ME_GUARDS_STAGE, ME_STORY_TABLE and ME_STORY_GUARDS"); return; }
     std::ifstream rows(table);
     campaign::add_chapters(rows);
     std::istringstream words(wish);
