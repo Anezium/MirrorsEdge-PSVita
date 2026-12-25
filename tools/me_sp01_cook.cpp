@@ -1789,11 +1789,22 @@ struct Cook {
 
     void bind_late_levels() {
         for (const auto& name : late) {
+            const auto& packages = lk.packages();
+            const auto package = std::find_if(packages.begin(), packages.end(), [&](const auto& p) { return p->name() == name; });
+            // The runtime asks for the level by this name. Another spelling would never show it.
+            if (package == packages.end()) throw std::runtime_error("late level " + name + " is no package of this scene");
+            size_t placed = 0;
+            for (auto* o : lk.package_exports(size_t(package - packages.begin())))
+                placed += o && o->cls && names().str(o->cls->name) == "StaticMeshActor" && !(o->flags & RF_ArchetypeObject);
             const auto index = int32_t(scene.bindings.size());
             size_t draws = 0;
             for (size_t i = 0; i < scene.draws.size(); ++i)
-                if (draw_levels[i] == name && scene.draws[i].binding_index < 0) scene.draws[i].binding_index = index, ++draws;
-            std::cout << "late level " << name << " draws=" << draws << '\n';
+                if (draw_levels[i] == name && scene.draws[i].binding_index < 0) {
+                    scene.draws[i].binding_index = index;
+                    scene.draws[i].flags |= vita::kSceneStandsStill;
+                    ++draws;
+                }
+            std::cout << "late level " << name << " draws=" << draws << " placed=" << placed << '\n';
             SceneBinding binding;
             binding.actor = SceneBinding::whole_level;
             binding.component = binding.level = name;
@@ -2422,6 +2433,7 @@ int main(int argc, char** argv) try {
     bool shared = false, backdrop = false, late_too = true;
     int light_side = 0;
     std::set<std::string> tasks;
+    std::set<std::string> refused;  // chapters that a table describes otherwise than this program
     for (int i = 3; i < argc; ++i) {
         const std::string key = argv[i];
         if (key == "--shared-textures") { shared = true; continue; }
@@ -2441,7 +2453,8 @@ int main(int argc, char** argv) try {
         else if (key == "--chapters") {
             std::ifstream table(value);
             require(bool(table), "cannot read " + value);
-            campaign::add_chapters(table);
+            const auto more = campaign::add_chapters(table);
+            refused.insert(more.begin(), more.end());
         }
         else if (key == "--survey") {
             me::story_cook::survey.file.open(value);
@@ -2463,6 +2476,8 @@ int main(int argc, char** argv) try {
     if (!chapter.empty()) {
         const auto* spec = campaign::chapter_for_id(chapter);
         require(spec && zone.empty(), "expected a valid --chapter without --zone");
+        // Without its loads the scenes would lack every late level, and nothing would say so.
+        require(!refused.count(spec->id), "the table of " + spec->id + " names other levels than this program: write it again");
         require(!tasks.count("audio"), "chapter audio is a separate cook");
         const auto root = input / NameTable::lower(spec->id);
         StagedPackages staged;

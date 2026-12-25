@@ -49,6 +49,10 @@ constexpr uint32_t kSceneDecal = 1u << 3;
 constexpr uint32_t kSceneDecalOnGlass = 1u << 4;
 // The decal can brighten: the frame is multiplied by colour plus alpha, from 0 to 2, and not by the colour.
 constexpr uint32_t kSceneDecalBrightens = 1u << 5;
+// The binding of the draw only says when it shows (SceneBinding::late). The cook sets this: it has levels of detail and a
+// fixed place, like a draw without a binding.
+constexpr uint32_t kSceneStandsStill = 1u << 6;
+inline bool scene_draw_moves(const SceneDraw& d) { return d.binding_index >= 0 && !(d.flags & kSceneStandsStill); }
 
 // Material flags in the scene file.
 enum : uint32_t {

@@ -171,7 +171,7 @@ bool SceneLodStream::reset_view(LodView lods, const std::vector<SceneDraw>& sour
         if (display_apart) group.own.push_back(i);
         else group.members.first[group.members.count++] = i;
         group.capacity += c.count[0];
-        if (source[c.draw].binding_index < 0) spatial_.push_back(i);
+        if (!scene_draw_moves(source[c.draw])) spatial_.push_back(i);
         for (int l = 0; l < 3; ++l) {
             auto& r = ranges_[i][l];
             for (uint32_t j = 0; j < c.count[l]; j += 3) {

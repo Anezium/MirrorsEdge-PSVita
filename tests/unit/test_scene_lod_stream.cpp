@@ -505,6 +505,61 @@ TEST(lod_stream_real_scene_camera_turns) {
     }
 }
 
+// A late level is shown and hidden by its binding and never moves. Its draws are culled and get a level of detail as those
+// without a binding. The bounds of a mover say nothing, so it stays whole.
+TEST(lod_stream_culls_the_draws_of_a_level_that_stands_still) {
+    SceneLods lods;
+    std::vector<SceneDraw> source(3);
+    source[1].binding_index = source[2].binding_index = 0;
+    source[2].flags = kSceneStandsStill;
+    for (uint32_t d = 0; d < 3; ++d) {
+        source[d].material_index = int(d);
+        lods.groups.push_back(d);
+        lods.exact_groups.push_back(d == 1);
+        auto& c = lods.clusters.emplace_back();
+        c.draw = c.group = d;
+        c.bounds = {{1000, -50, -50}, {1020, 50, 50}};
+        for (int l = 0; l < 3; ++l) {
+            c.first[l] = uint32_t(lods.indices.size());
+            c.count[l] = 9 - 3 * l;
+            c.error[l] = float(l);
+            for (uint32_t i = 0; i < c.count[l]; ++i) lods.indices.push_back(i);
+        }
+    }
+    SceneLodOptions opt;
+    std::vector<uint32_t> gpu(27);
+    SceneLodStream stream;
+    CHECK(stream.reset(lods, source, nullptr, opt, gpu.data(), gpu.size() * 4));
+    Camera cam;
+    cam.zfar = 1e6f;
+    const auto look = [&](float x, float yaw, int still, uint32_t shown) {
+        cam.x = x;
+        cam.yaw = yaw;
+        std::vector<int> levels;
+        std::vector<SceneDraw> draws;
+        std::vector<uint32_t> indices;
+        std::vector<float> centers;
+        scene_lod_plan(lods, source, cam, 960, 960.f / 544.f, 0, &levels, &draws, &indices, &centers);
+        stream.select(cam, 960, 960.f / 544.f, 0);
+        stream.upload();
+        for (const auto& got : {levels, std::vector<int>(stream.applied().begin(), stream.applied().end())}) {
+            CHECK_EQ(got[0], still);
+            CHECK_EQ(got[1], 0);
+            CHECK_EQ(got[2], still);
+        }
+        for (const auto& list : {draws, stream.draws()}) {
+            uint32_t count = 0, bound = 0;
+            for (const auto& d : list) if (d.index_count) ++count, bound += d.binding_index == 0;
+            CHECK_EQ(count, shown);
+            CHECK_EQ(bound, still < 0 ? 1u : 2u);  // the still level keeps its binding, which hides it
+        }
+    };
+    look(900, 0, 0, 3);
+    look(-100000, 0, 2, 3);
+    look(900, 3.14159265f, -1, 1);
+    look(900, 0, 0, 3);
+}
+
 TEST(lod_stream_keeps_tower_shaft_but_culls_isolated_prop) {
     // All share a material. A whole BVH subtree of tiny panels can fit
     // below the micro threshold even though the tower fills the view.

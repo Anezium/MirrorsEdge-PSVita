@@ -192,7 +192,7 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
             if(vi>=scene.vertices.size()||vi<dr.first_vertex||vi>=uint64_t(dr.first_vertex)+dr.vertex_count)return fail(error,"LOD crosses vertex/chart ownership");
             if (!full_verify) continue;
             const auto&v=scene.vertices[vi];float p[]={v.x,v.y,v.z};for(int k=0;k<3;++k)if(!std::isfinite(p[k])||p[k]<c.bounds.lo[k]||p[k]>c.bounds.hi[k])return fail(error,"nonconservative cluster bounds");}
-        if(dr.binding_index>=0 || (m&&(m->flags&(kMaterialTranslucent|kMaterialAdditive|kMaterialModulate)))) {
+        if(scene_draw_moves(dr) || (m&&(m->flags&(kMaterialTranslucent|kMaterialAdditive|kMaterialModulate)))) {
             if(s.groups[c.group]!=d)return fail(error,"bound/blended merge changed ownership");
             auto same = [&](const auto& words, int l) {
                 return std::equal(words.begin()+c.first[0], words.begin()+c.first[0]+c.count[0],
@@ -215,7 +215,7 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
         std::sort(a.begin(),a.end());std::sort(btris.begin(),btris.end());if(a!=btris)return fail(error,"LOD0 triangles changed");}
     for(auto g:s.groups){const auto& d=scene.draws[g];
         const uint32_t flags=d.material_index<0?0:scene.materials[size_t(d.material_index)].flags;
-        s.exact_groups.push_back(d.binding_index>=0 || (flags&(kMaterialTranslucent|kMaterialAdditive|kMaterialModulate)));
+        s.exact_groups.push_back(scene_draw_moves(d) || (flags&(kMaterialTranslucent|kMaterialAdditive|kMaterialModulate)));
     }
     *out=std::move(s);return true;
 } catch(const std::bad_alloc&) {
@@ -250,7 +250,7 @@ bool scene_lod_plan(const SceneLods& s,const std::vector<SceneDraw>& source,cons
     bool changed=force_rebuild;
     if(selected->size()!=s.clusters.size()){selected->assign(s.clusters.size(),-2);changed=true;}
     for(size_t i=0;i<s.clusters.size();++i){const auto&c=s.clusters[i];const auto&d=source[c.draw];int prev=(*selected)[i];
-        int l=d.binding_index>=0?0:!visible(c.bounds)?-1:choose_projected(c,cam,focal*focal,limit*limit,prev);
+        int l=scene_draw_moves(d)?0:!visible(c.bounds)?-1:choose_projected(c,cam,focal*focal,limit*limit,prev);
         if(l!=prev){changed=true;(*selected)[i]=l;}}
     if(!changed)return false;
     auto triangle = [&](const SceneLodCluster& c, uint32_t at) {
