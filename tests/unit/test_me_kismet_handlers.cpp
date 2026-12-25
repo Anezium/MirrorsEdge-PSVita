@@ -201,6 +201,24 @@ TEST(me_kismet_actions_on_the_player_run_their_handler) {
         CHECK_EQ(buttons, s.buttons);
         CHECK_EQ(move, s.move);
     }
+    // A checkpoint that is reached by a dead player does not count (TdCheckpoint.ShouldDoCheckpoint).
+    Object* reach = nullptr;
+    for (auto* o : w.linker().objects()) {
+        if (!o || !o->cls || !o->props || o->cls->path() != "TdGame.SeqAct_TdCheckpoint" || o->package != w.world_info()->package) continue;
+        for (auto* start : kismet.linked_object_values(o, "Checkpoint"))
+            if (start && str_get(*reinterpret_cast<const ScriptArray*>(apt::property(start, "CheckpointName").data)) == "Avenue") reach = o;
+    }
+    CHECK(reach);
+    const auto before = session.story().active_checkpoint();
+    const auto health = [&](int32_t n) { std::memcpy(pawn->props + w.prop_of(pawn, "Health")->offset, &n, sizeof n); };
+    health(0);
+    CHECK(kismet.activate_input(reach, 0));
+    std::printf("    checkpoint before %s, dead %s", before.c_str(), session.story().active_checkpoint().c_str());
+    CHECK(session.story().active_checkpoint() == before);
+    health(100);
+    CHECK(kismet.activate_input(reach, 0));
+    std::printf(", alive %s\n", session.story().active_checkpoint().c_str());
+    CHECK(session.story().active_checkpoint() == "Avenue");
     for (const auto& e : w.event_errors()) std::printf("    error %s\n", e.first.c_str());
     CHECK(w.event_errors().empty());
 }
