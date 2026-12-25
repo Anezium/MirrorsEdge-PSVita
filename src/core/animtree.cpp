@@ -1921,6 +1921,12 @@ bool init_graph(AnimTreeRuntime::Impl* im) {
     if (im->tree_root) return true;
     perf::SpawnPart cost(perf::SpawnTime::Build);
     im->tree_root = get_object(im->component, "AnimTreeTemplate");
+    if (im->tree_root && im->tree_root->synthesized) {
+        // As for the mesh: a startup default can name a tree that only the levels carry, and the PC reads it at the
+        // import. Only this instance changes, the default stays ready for the next level.
+        im->tree_root = im->world->linker().loaded_copy(im->tree_root, "AnimTree");
+        im->world->set_object(im->component, "AnimTreeTemplate", im->tree_root);
+    }
     if (!im->tree_root) {
         im->world->note_once("animtree: component has no AnimTreeTemplate");
         return false;

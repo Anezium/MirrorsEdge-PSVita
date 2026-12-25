@@ -148,6 +148,17 @@ def zones(folder):
             yield f"zones: {name} is not there"
 
 
+def weapons(out):
+    """How many guards hold each weapon. Without this list every weapon row of the renderer takes the largest one."""
+    rows = out / "sp01b/characters/weapons.list"
+    if not filled(rows):
+        yield "weapons: sp01b/characters/weapons.list is not there"
+        return
+    for row in rows.read_text(encoding="utf-8").splitlines():
+        if not filled(rows.parent / row.split("\t")[0]):
+            yield f"weapons: {row.split(chr(9))[0]} is not there"
+
+
 def check(src, out, game, languages):
     missing = list(voices(out, languages))
     if (src / "tools/me_cook_films.py").is_file():
@@ -158,6 +169,8 @@ def check(src, out, game, languages):
         missing += reach(out)
     if '"--crowd"' in (src / "tools/me_cook_characters.cpp").read_text(encoding="utf-8"):
         missing += crowd(out)
+    if '"--check-weapons"' in (src / "tools/me_cook_characters.cpp").read_text(encoding="utf-8"):
+        missing += weapons(out)
     return missing
 
 

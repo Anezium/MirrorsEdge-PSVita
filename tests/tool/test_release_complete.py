@@ -34,7 +34,7 @@ class Complete(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.src, self.out, self.game = (Path(folder.name) / n for n in ("src", "out", "game"))
         self.put(self.game / "TdGame/Config/DefaultEngine.ini", SETTINGS)
-        for name, text in (("me_cook_films.py", "x"), ("me_cook_menus.cpp", "x"), ("me_cook_characters.cpp", 'if (a == "--crowd")')):
+        for name, text in (("me_cook_films.py", "x"), ("me_cook_menus.cpp", "x"), ("me_cook_characters.cpp", 'if (a == "--crowd" || a == "--check-weapons")')):
             self.put(self.src / "tools" / name, text)
         for bank in complete.BANKS:
             for language in ("FRA", "INT"):
@@ -54,6 +54,8 @@ class Complete(unittest.TestCase):
         for folder in complete.CROWDS:
             self.put(self.out / folder / "crowd.list", "mesh\tPeds.Man\tcrowd-man.vsk\nclothes\tPeds.A\t0\t0\n")
             self.put(self.out / folder / "crowd-man.vsk", "x")
+        self.put(self.out / "sp01b/characters/weapons.list", "weapon-A-1.vsk\t2\n")
+        self.put(self.out / "sp01b/characters/weapon-A-1.vsk", "x")
 
     def put(self, path, text):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -72,6 +74,7 @@ class Complete(unittest.TestCase):
     def test_each_thing_that_goes_is_named(self):
         for path in ("films", "films/films.tsv", "films/scene_02_INT.mp4", "films/startupmovie_-.mp4", "menus.meup", "languages.txt", "menus",
                      "menus/city", "game", "game/Engine/Config/BaseEngine.ini", "game/TdGame/Config", "game/TdGame/Localization/FRA", "sp01_z0/audio/FRA", "sp01_z2/audio/INT/audio.vst", "audio/FRA/audio.vap", "sp01b/characters/crowd.list",
+                     "sp01b/characters/weapons.list", "sp01b/characters/weapon-A-1.vsk",
                      "sp01_z0/scene/characters/crowd.list", "sp01_z0/scene/characters/crowd-man.vsk"):
             with self.subTest(path):
                 kept, gone = self.out / path, self.out.parent / "gone"
