@@ -131,6 +131,7 @@ struct AudioPlan {
     float group_max_distance = 0.f;
     AudioMarker marker;
     bool always = false;   // bAlwaysPlay: before the others when channels are short
+    bool endless = false;  // bUberAlwaysPlay: never ends without a channel, and has its place in the ranking also in silence
     bool remains = false;  // bShouldRemainActiveIfDropped: does not end without a channel
     // A loop with something to draw below it. When all its waves have ended, that part starts again, with new draws
     // (00B7FE50, 00B7FD90). `above` is what the nodes over the loop gave: it stays.
@@ -428,7 +429,7 @@ private:
         uint64_t frames_played = 0;
         bool heard = false;
         bool channel = true;   // false: it goes on, but nobody hears it
-        bool always = false, waits = false;
+        bool always = false, waits = false, endless = false;
     };
     struct Instance {
         AudioMarker marker;
@@ -869,6 +870,7 @@ private:
     enum class Use : uint8_t { Sound, Turn, NextTurn };
     bool load_encoded(const AudioAsset& asset, Use use = Use::Sound);
     AudioAsset planned(const AudioAsset& asset) const;
+    void channel_rules(AudioPlan& plan, Object* component, uint8_t group) const;
     uint32_t start_cue(Object* cue, Object* owner, Object* component, Object* op,
                        const Vec3* location, float volume, float pitch, bool spatial, bool ambient,
                        const char* label, Object* origin = nullptr, bool ui = false,

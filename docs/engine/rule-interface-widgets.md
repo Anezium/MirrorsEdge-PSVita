@@ -68,7 +68,8 @@ width they share, new screen, key, start of a page and five script functions, 22
 MEASURED, the rest: `tools/ui_tree_bench/rest.py`, seeds 1 to 4, 400 rounds each: start, styles and docks of an upright scroll bar
 (0x00c846d0, 0x00c82330, 0x00c789a0), styles of the tab buttons (0x00e9aec0), docks of a list (0x00c867e0), AddedChild (0x00c55e50),
 Registered and Unregistered of a store (0x00cb11f0, 0x00cb1230), its empty list (0x00c46be0) and the name Images (0x00cb93c0): 9,391
-values, 0 different. Seven faults put in on purpose were found. READ: 0x00c56f10 and 0x00c6d8a0 only serve the mouse, 0x00c1e950 the editor.
+values, 0 different. Seven faults put in on purpose were found. READ: 0x00c56f10 and 0x00c6d8a0 only serve the mouse, 0x00c1e950 an
+effect that the game never draws (rule-no-blur-when-a-menu-opens.md).
 MEASURED, bar of a time trial: `tools/ui_tree_bench/race.py`, seeds 1 to 3, 1,000 bars each, lying or upright: texts, pictures, each
 tile, text and shadow of 0x0127A450 and 0x01279360, and the four edges of the safe region 0x00E996B0: 88,166 values, 0 different.
 Found by it: the yard is 1.0936133, the upright bar has a shadow without width, four constants of the safe region were rounded.
@@ -90,7 +91,7 @@ text where nobody read it, so it always said LOADING), test `test_the_sign_of_th
 ## Limits and reuse
 The picture of that sign while it loads, `AnimationLoading`, is drawn as two turned rectangles, the white circle over its shadow. READ in
 the expressions of the material; the rows of the turn in 0x00bf1a40. The mix of the two at a soft edge is COMPUTED, and no picture of the
-PC exists to compare. Not seen on the console. While it saves, `AnimationSaving` is not drawn: KNOWN_DIVERGENCES.
+PC exists to compare. Not seen on the console. While it saves: rule-save-sign-arrow.md.
 `widget_race`: the bar of a time trial (0x01278E30, 0x0127A450, 0x01279360), four corners that lie on their side in `Quad`. No race runs
 in the host: `ME_RACE=1` gives it four stretches for a picture. The tabs of the game send their key to the plain button (0x012687E0).
 READ, not run against the PC: which style a component takes (0x00C8FC90, 0x00C8F6B0, 0x012790B0) and the subscriptions of a widget

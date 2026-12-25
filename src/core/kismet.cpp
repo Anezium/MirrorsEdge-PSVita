@@ -1218,6 +1218,32 @@ void Kismet::level_start() {
     }
 }
 
+// AWorldInfo::NotifyMatchStarted (0x00c108f0) asks the sequences of every level of the world.
+void Kismet::match_started(bool startup, bool beginning, const std::vector<std::string>* only) {
+    if (!initialized_) return;
+    Class* first = startup ? lk_.find_class("Engine.SeqEvent_LevelStartup") : nullptr;
+    Class* second = beginning ? lk_.find_class("Engine.SeqEvent_LevelBeginning") : nullptr;
+    if (!first && !second) return;
+    match_sequences_ = 0;
+    const auto roots = roots_;
+    for (Object* root : roots) {
+        if (!world_.level_associated(graph_owner(root))) continue;
+        if (only && std::find(only->begin(), only->end(), root->package->name()) == only->end()) continue;
+        fire_match_started(root, first, second);
+    }
+}
+
+// 0x00e37ae0: the nested sequences first, then the events of this one, each from the world and without an instigator.
+void Kismet::fire_match_started(Object* seq, Class* startup, Class* beginning) {
+    ++match_sequences_;
+    const auto& objects = sequence_objects(seq);
+    for (Object* nested : objects)
+        if (has_class(nested, seq_class_)) fire_match_started(nested, startup, beginning);
+    for (Object* event : objects)
+        for (Class* wanted : {startup, beginning})
+            if (wanted && has_class(event, wanted)) check_activate(event, world_.world_info(), nullptr, nullptr, false);
+}
+
 void Kismet::fire_chapter_loaded(Object* seq, Object* wi, Object* game) {
     const int chapter = world_.chapter_arrival();
     if (chapter < 0) return;
