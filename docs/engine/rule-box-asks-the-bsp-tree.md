@@ -19,7 +19,7 @@ faces of the BSP, so a box in a wall was held by a face, and the inner planes of
 - The cook keeps the nodes and the leaf hulls of each level (ALC3 version 5, now [version 6](format-collision-materials.md)).
 - `alc3::bsp_box` walks them, `box_bsp_check` is the clip, `box_bsp_time` the pull-back at the end (0x00f0c8e4).
 - Nodes with the flags 0x21 do not divide solid from open, as on the PC.
-- Off switch: `ME_BSP_TRIANGLES=1`, `bsp_triangles.flag`.
+- It had the off switch `ME_BSP_TRIANGLES`, which is gone: [a level needs its solids](rule-level-needs-its-solids.md).
 
 ## Why it is safe
 The section is checked when it is loaded: children, leaves and planes out of range, or two ways from the root to one node,

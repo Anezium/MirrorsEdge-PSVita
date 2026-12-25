@@ -673,6 +673,27 @@ struct HullLevel {
     }
 };
 
+// A level of Mirror's Edge that brings triangles only is refused by its name, and never built from the package instead.
+TEST(collision_of_a_level_needs_its_solids) {
+    std::array<Vec3, 8> box;
+    for (int k = 0; k < 8; ++k) box[k] = {k & 1 ? 50.f : -50.f, k & 2 ? 50.f : -50.f, k & 4 ? 50.f : -50.f};
+    const HullLevel with(std::vector<std::array<Vec3, 8>>{box}), without(with.shapes);
+    std::string error;
+    CHECK(with.level.require_solids("Hull", &error));
+    CHECK(error.empty());
+    CHECK(!without.level.require_solids("Hull", &error));
+    CHECK(error.find("level Hull") != std::string::npos && error.find("solids") != std::string::npos);
+    HullLevel bare(with.shapes);
+    for (const unsigned format : {1u, 3u}) {
+        LevelCollisionWorld world;
+        world.format = format;
+        error.clear();
+        CHECK(!world.add(bare.linker, "Hull", &error));
+        CHECK(error.find("level Hull") != std::string::npos);
+        CHECK_EQ(world.size(), 0u);
+    }
+}
+
 TEST(collision_hull_sweep_matches_the_pc_line_check) {
     namespace hr = hull_reference;
     std::mt19937 rng(7);

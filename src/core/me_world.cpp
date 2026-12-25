@@ -515,6 +515,7 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
             auto image = std::make_unique<CollisionGeometry>();
             const std::string file = directory + "/" + name + suffix;
             if (!image->load_level_cooked(file, lk, id.key, id.sources, &error, 3) ||
+                (&target == &collision && !image->require_solids(name, &error)) ||
                 !target.adopt(name, std::move(image))) {
                 error = file + ": cannot adopt ALC3: " + error;
                 return false;

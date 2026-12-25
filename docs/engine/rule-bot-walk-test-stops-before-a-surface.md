@@ -18,7 +18,7 @@ feet, and the next step met it at time 0.
 
 ## Change
 `probe_step` asks for the time of the component and for the simple shapes, like the other checks of the PC functions.
-It has no switch of its own: with `ME_HULL_TRIANGLES=1` the old checks come back and the answer is the same.
+It has no switch of its own. With the old checks (`ME_HULL_TRIANGLES=1`, a switch that is gone) the answer was the same.
 
 ## Why it is safe
 Only the test of a policeman's way uses it. The body of nobody moves there.

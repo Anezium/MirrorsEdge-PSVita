@@ -35,9 +35,6 @@ extern bool mover_rows_slow;
 // no script between them: ledges, hands against a wall, a walk to a point.
 extern bool probe_batch_slow;
 extern bool wide_window_slow;
-// A/B control: the box of a pawn meets the triangles of a hull again, one by one.
-extern bool hull_triangles;
-extern bool bsp_triangles;  // A/B control: boxes meet the faces of the level BSP, as before, not its solids
 extern bool ray_triangles;  // A/B control: lines meet triangles everywhere, as before, not the hulls and the BSP tree
 
 class Linker;
@@ -249,6 +246,9 @@ public:
     void read_actor_order(const Linker& lk);
     // Can a check inside this box reach the level BSP at all.
     bool near_tree(const Vec3& lo, const Vec3& hi) const;
+    // Every check of Mirror's Edge asks the hulls and the BSP tree. Triangles alone answer in another way, so a level that
+    // brings nothing else must not start. The error names it.
+    bool require_solids(const std::string& level, std::string* error) const;
     bool has_solids() const;  // the cook carries the level BSP and the hulls as the PC asks them
     bool has_terrain_section() const;
     static size_t native_group_size();
