@@ -3,7 +3,7 @@ title: A loose body stops at a volume by the rules of bodies, not of lines
 kind: rule
 scope: engine
 status: host-proven
-commits: [PENDING]
+commits: [c8bbba25, 96dcfa1b]
 files: [src/core/collision.cpp, src/core/collision.h, src/core/me_trace.h, src/core/me_rigid_body.cpp, src/core/me_rigid_body.h, tests/unit/test_me_loose_bodies.cpp]
 games: [Mirror's Edge]
 ---
@@ -32,13 +32,21 @@ would push it out, nothing here does.
 - A body asleep sends no ray.
 
 ## Proof
-MEASURED on the host. `me_loose_prop_stops_at_a_volume` throws a prop of `Subway_Ren` at 1,500 units a second at a volume of that level that lets
-lines through:
+MEASURED on the host. `me_loose_prop_stops_at_a_volume` throws the smallest loose thing of a level at 1,500 units a second from 150 units away, at a
+volume that lets lines through. How far its middle comes in six ticks, 0 being the face of the volume:
 
-NUMBERS
+| Volume | With its body | Without |
+|---|---|---|
+| `Cranes_Plaza_Spt`, `BlockingVolume_0` | -6 | 143 |
+| `Edge_Pt2_Spt`, `BlockingVolume_0` | -2 | 104 |
+| `Edge_Pt2_Spt`, the same at 3,600 units a second | -32 | not run |
+| `Escape_Off`, `BlockingVolume_0` | -31 | -38: the level itself stops the door there |
+
+With `BlockRigidBody` off, or with channel 15, the ray does not see the volume. With the rule that both sides have to agree the case is red.
 
 ## Gain
-RESULT
+A loose thing, a grenade and a dropped weapon stay on the side of the wall where they stay on the PC. This part does not wait for `loose_new`: grenades and
+dropped weapons have it always.
 
 ## Limits and reuse
 - How many volumes this concerns, COMPUTED from five levels. "Near" is a loose thing of the level within 500 units, or a place where a policeman starts:

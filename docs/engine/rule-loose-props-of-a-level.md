@@ -41,8 +41,6 @@ Switch: the behaviour before is the default until the console has given a figure
 
 ## Why it is safe
 - A level where nothing asks has no body, and the scene returns at its first test.
-- The pile of the storm drain stays as it was: `SetPhysics` wakes no body here, it does on the PC. That needs body against body. The numbers are in
-  [the list of differences](../KNOWN_DIVERGENCES.md).
 - The actors of the group `PhysXOnly` stay shut down by their script.
 
 ## Proof
@@ -84,7 +82,7 @@ The three chapters were played again on 97ed6e134 with 19 check modes of the eng
 and the Edge, with g19 as well.
 
 ## Limits and reuse
-- A body meets the level alone: no other body, no pawn. The PC has no push by a pawn either.
+- Bodies meet each other, and movers: [their sheet](rule-loose-bodies-push-each-other.md). No pawn pushes them, on the PC neither.
 - The two force fields push a body that is there and never make one: [their sheet](rule-force-fields-push-loose-bodies.md).
 - One joint of a level exists in all 641 packages: the `RB_BSJointActor` 7654 of `Cranes_Plaza_Spt`, chapter 3, between the crane hook (`KActor` 3761)
   and the world (READ). The other 166 joints belong to physics assets, the bodies of figures and animals. The PC wakes the hook with the level. Here it
