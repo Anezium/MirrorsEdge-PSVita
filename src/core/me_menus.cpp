@@ -72,7 +72,8 @@ MeMenuOrder me_menu_order(const std::string& command) {
     if (map == "tdmainmenu") return order.go = Go::MainMenu, order;
     if (map == kTutorialMap) return order.go = Go::Play, order;
     const auto* chapter = campaign::chapter_for_map(map);
-    if (chapter && me_chapter_for_id(chapter->id, order.chapter)) order.go = Go::Play;
+    const bool ours = chapter && me_chapter_for_id(chapter->id, order.chapter);
+    if (!map.empty()) order.go = ours ? Go::Play : Go::Absent;
     return order;
 }
 
@@ -232,7 +233,7 @@ void MeMenus::give_back() {
 
 MeMenuOrder MeMenus::take_order() {
     using Go = MeMenuOrder::Go;
-    if (order_.go == Go::Play || order_.go == Go::MainMenu) ui::leave_level(*runtime_);
+    if (order_.go == Go::Play || order_.go == Go::MainMenu || order_.go == Go::Absent) ui::leave_level(*runtime_);
     return std::exchange(order_, {});
 }
 

@@ -22,6 +22,7 @@ TEST(me_menu_order_reads_the_commands_of_the_scripts) {
 TEST(me_menu_order_refuses_what_it_does_not_know) {
     CHECK(!me_menu_order(""));
     CHECK(me_menu_order("start").go == Go::Unknown);
-    CHECK(me_menu_order("start no_such_map?LoadCheckpoint=x").go == Go::Unknown);
+    const auto absent = me_menu_order("start No_Such_Map?LoadCheckpoint=x");
+    CHECK(absent.go == Go::Absent && absent.map == "no_such_map");
     CHECK(me_menu_order("say hello").go == Go::Unknown);
 }
