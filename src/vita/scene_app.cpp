@@ -313,7 +313,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     int fixed_frames = 0;
     unsigned stationary = 0;
     std::string previous_prompt, previous_subtitle, prev_sp01_checkpoint;
-    uint64_t logged_underruns = audio_out_stats().underruns;
+    uint64_t logged_underruns = audio_out_stats().underruns, logged_dropped = audio_out_stats().frames_dropped;
     unsigned long long next_gap_log = 0;
     std::vector<uint8_t> sp00_visible;
     bool first_person_visible = true;
@@ -1092,11 +1092,13 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 else hud->notify_save_failed(4000, saved.error);
                 snapshot_log("%s", describe(saved).c_str());
             }
-            // Each checkpoint, and where a sound gap happens, at most every five seconds.
+            // Each checkpoint, and where sound is missing or refused, at most every five seconds.
             const auto sound = audio_out_stats();
-            if (log_audio || (sound.underruns != logged_underruns && joined >= next_gap_log)) {
+            if (log_audio || ((sound.underruns != logged_underruns || sound.frames_dropped != logged_dropped) &&
+                              joined >= next_gap_log)) {
                 next_gap_log = joined + 5000000ULL;
                 logged_underruns = sound.underruns;
+                logged_dropped = sound.frames_dropped;
                 snapshot_log("%s audio reserve frame=%d underruns=%llu shortage=%llu reprime=%llu dropped=%llu "
                              "queued=%llu lowest=%d", live_tag, frames + 1, (unsigned long long)sound.underruns,
                              (unsigned long long)sound.shortage_grains, (unsigned long long)sound.reprime_grains,
@@ -1435,7 +1437,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         const auto audio = options.me_audio->stats();
         const auto* mix = audio_instance();
         log_line(log, "%s audio voices=%d nonzero_grains=%llu underruns=%llu errors=%d "
-                      "queued=%llu shortage=%llu reprime=%llu steals=%d assets_failed=%d extra=%llu "
+                      "queued=%llu shortage=%llu reprime=%llu steals=%d assets_failed=%d extra=%lld "
                       "lowest=%d low_mixes=%llu low_error=%d",
                  live_tag, audio.active_voices, (unsigned long long)audio.output.nonzero_grains,
                  (unsigned long long)audio.output.underruns, audio.output.output_errors,
@@ -1443,7 +1445,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                  (unsigned long long)audio.output.shortage_grains,
                  (unsigned long long)audio.output.reprime_grains,
                  mix ? mix->mixer().stats().voice_steals : 0, mix ? mix->stats().errors : 0,
-                 (unsigned long long)audio.extra_frames, options.me_audio->take_lowest_queue(),
+                 (long long)audio.extra_frames, options.me_audio->take_lowest_queue(),
                  (unsigned long long)audio.low_mixes, audio.mix_low_error);
         report_threads([&](const char* line) { log_line(log, "%s", line); });
     }

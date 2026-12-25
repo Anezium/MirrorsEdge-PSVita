@@ -1133,7 +1133,7 @@ TEST(audio_runtime_held_output_keeps_its_ticks_and_loses_none) {
         AudioMixer mixer;
         CHECK(mixer.configure_output(true, {}));
         mixer.set_output_sink([&](const int16_t*, size_t frames) { heard += uint32_t(frames); },
-                              [&](uint32_t frames) { return frames ? 0u : (++asked, 0u); });
+                              [&](uint32_t frames, uint32_t) { return frames ? 0u : (++asked, 0u); });
         mixer.hold_output(true);
         mixer.tick(1.f/30);
         mixer.tick(1.f/30);
@@ -1155,6 +1155,22 @@ TEST(audio_runtime_held_output_keeps_its_ticks_and_loses_none) {
     }
 }
 
+TEST(audio_runtime_reserve_is_told_of_the_ticks_that_wait) {
+    AudioMixer mixer;
+    std::vector<uint32_t> waiting;  // mixer thread, read after the flush
+    CHECK(mixer.configure_output(true, {}));
+    mixer.set_output_sink([](const int16_t*, size_t) {}, [&](uint32_t frames, uint32_t later) {
+        if (frames) waiting.push_back(later);
+        return 0u;
+    });
+    mixer.hold_output(true);
+    for (int i = 0; i < 5; ++i) mixer.tick(1.f/30);
+    mixer.flush_output();
+    const std::vector<uint32_t> all{6400, 4800, 3200, 1600, 0};
+    CHECK(waiting == all);
+    mixer.shutdown_output();
+}
+
 TEST(audio_runtime_live_reserve_repeated_50ms_frames) {
     // Replay advances at 30 Hz even if every other presentation takes 50 ms.
     for (bool compensate : {false, true}) {
@@ -1163,7 +1179,7 @@ TEST(audio_runtime_live_reserve_repeated_50ms_frames) {
         CHECK(mixer.configure_output(true, {}));
         mixer.set_output_sink([&](const int16_t* data, size_t frames) {
             ring.push(data, frames);
-        }, [&](uint32_t frames) {
+        }, [&](uint32_t frames, uint32_t) {
             return compensate && ring.stats().consumed_frames
                 ? audio_reserve_frames(ring.queued_frames(), frames) : 0u;
         });
@@ -1196,7 +1212,7 @@ TEST(audio_runtime_idle_refill_advances_only_renderer_and_flush_quiesces) {
     mixer.set_output_sink([&](const int16_t* block, size_t frames) {
         if (block[0]) ++nonzero;
         emitted += frames;
-    }, [&](uint32_t frames) {
+    }, [&](uint32_t frames, uint32_t) {
         return frames ? 0u : audio_reserve_frames(emitted.load(), 0);
     });
     auto asset = make_asset("Test", "Loop", 48000, 1, 512);

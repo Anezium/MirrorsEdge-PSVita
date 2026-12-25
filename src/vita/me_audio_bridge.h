@@ -12,7 +12,7 @@ namespace amr::vita {
 struct MeAudioStats {
     AudioOutStats output;
     uint64_t samples_mixed = 0;  // interleaved s16 samples, including ring drops
-    uint64_t extra_frames = 0;   // stereo frames added at output, included in submitted frames
+    int64_t extra_frames = 0;    // stereo frames added at output less those taken out, included in submitted frames
     int active_voices = 0;       // game-side estimate, not the mixer high-water mark
     int mix_low_error = 0;       // first refusal of the lower priority, else 0
     uint64_t low_mixes = 0;      // blocks mixed below the skin
@@ -20,14 +20,16 @@ struct MeAudioStats {
 };
 
 // Owned by the mix worker. Only the PCM reaching the hardware clock can be
-// stretched. Cue selection, fades, completion callbacks and HUD keep game time.
+// stretched or, after a surplus, shortened. Cue selection, fades, completion callbacks and HUD keep game time.
 struct MeLiveAudioSink {
-    explicit MeLiveAudioSink(std::atomic<uint64_t>* extra = nullptr) : extra_(extra) {}
-    void operator()(const int16_t* stereo, size_t frames);
+    explicit MeLiveAudioSink(std::atomic<int64_t>* extra = nullptr) : extra_(extra) {}
+    // `waiting`: frames of later ticks that the mixer already has.
+    void operator()(const int16_t* stereo, size_t frames, size_t waiting = 0);
 private:
-    std::atomic<uint64_t>* extra_;
-    uint32_t filtered_ = 0;
-    uint32_t fraction_ = 0;
+    std::atomic<int64_t>* extra_;
+    int32_t filtered_ = 0;
+    int32_t fraction_ = 0;
+    bool draining_ = false;
 };
 
 // Game-thread owner of the title's one output port. The mixer worker is the
@@ -80,7 +82,9 @@ private:
     static constexpr uint32_t kFullQueue = UINT32_MAX;
     void lower_mix();
     void restore_mix();
-    std::atomic<uint64_t> extra_frames_{0}, low_mixes_{0};
+    std::atomic<int64_t> extra_frames_{0};
+    std::atomic<uint64_t> low_mixes_{0};
+    uint32_t waiting_ = 0;  // mixer thread only, from the question to the block it is about
     std::atomic<uint32_t> lowest_queue_{kFullQueue};
     std::atomic<int> mix_low_error_{0};
     bool mix_below_skin_ = false;

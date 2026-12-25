@@ -794,6 +794,7 @@ struct AudioMixer::Output {
         }
         sync.lock();
         while (count == slots.size()) sync.wait_releasing(true);
+        waiting += frame.frames;
         slots[(head + count) % slots.size()] = std::move(frame);
         ++count;
         allow_idle = bool(reserve);
@@ -861,7 +862,7 @@ struct AudioMixer::Output {
         threaded = false;
     }
 
-    void render(Frame& frame) {
+    void render(Frame& frame, uint32_t later = 0) {
         assert(renderer.frame_counter_ == frame.tick);
         renderer.set_output_rate(frame.rate);
         for (auto& command : frame.commands) {
@@ -891,7 +892,7 @@ struct AudioMixer::Output {
         // A replay or a capped game tick can run slower than the device
         // clock. Only the live renderer can advance further; cue callbacks,
         // voice limits, RNG and simulation time stay on the original tick.
-        const uint32_t extra = reserve && frame.frames ? reserve(frame.frames) : 0;
+        const uint32_t extra = reserve && frame.frames ? reserve(frame.frames, later) : 0;
         const uint32_t rendered = frame.frames + extra;
         renderer.tick_frames(rendered, frame.paused);
         // Decoder failure can end a render voice early. Only the game clock
@@ -915,21 +916,23 @@ struct AudioMixer::Output {
             Frame frame;
             if (!idle) {
                 frame = std::move(slots[head]);
+                waiting -= frame.frames;
                 head = (head + 1) % slots.size();
                 if (count-- == slots.size()) sync.signal(true);
             }
             busy = true;
+            const uint32_t later = waiting;
             sync.unlock();
 
             try {
                 if (!failed && !idle) {
                     last_paused = frame.paused;
-                    render(frame);
+                    render(frame, later);
                 } else if (!failed) {
                     // Wall-clock wakeup during e.g. a long file read on the
                     // game thread. Render existing voices with the last
                     // listener/paused state, without consuming a game tick.
-                    if (const auto extra = reserve(0)) {
+                    if (const auto extra = reserve(0, 0)) {
                         renderer.tick_frames(extra, last_paused);
                         --renderer.frame_counter_;
                         sink(renderer.block_.data(), extra);
@@ -969,6 +972,7 @@ struct AudioMixer::Output {
     size_t head = 0;
     size_t count = 0;
     size_t high_water = 0;
+    uint32_t waiting = 0;       // frames of the ticks in the slots, protected by sync
     uint64_t run_clocks = 0;
     bool allow_idle = false;    // protected by sync
     bool held = false;          // protected by sync
