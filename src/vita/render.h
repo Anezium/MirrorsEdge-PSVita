@@ -55,6 +55,9 @@ using LogFn = void (*)(const char*);
 // of every beam. beam_backs.flag: only the second, so also backs that are known to be dark (vita/beam_sides.h).
 inline bool beam_slow = false, beam_backs = false;
 
+// scene_half.flag: the pixels of the scene under a light map are computed in half (create_half_scene).
+inline bool scene_half = false;
+
 // The displayed loading buffer outlives GXM during a level change. The
 // next renderer adopts it as its front buffer without a second allocation.
 class LoadingFrame {
@@ -574,6 +577,12 @@ private:
             *direction = nullptr, *transfer = nullptr;
     };
     HsrFragment hsr_[3];
+    // scene_half: family 1 in half, without and with the curve of an sRGB image. Same picture, cheaper pixels.
+    HsrFragment half_[2];
+    bool half_ready_ = false;
+    const HsrFragment* lit_ = &hsr_[1];  // what family 1 uses for this draw
+    void create_half_scene(const SceGxmBlendInfo* const* blends, LogFn log);
+    void choose_lit(bool srgb, bool audit) { lit_ = half_ready_ && !audit ? &half_[srgb] : &hsr_[1]; }
     SceGxmFragmentProgram* material_fragment_program(int family, bool masked, int blend = 0) const;
     void bind_material_fragment(int family, bool masked, int blend = 0);
     Program prog_tex_v_;

@@ -2,6 +2,7 @@
 #include <limits>
 #include "test.h"
 #include "core/me_sp01.h"
+#include "core/mesh.h"
 #include "vita/added_light.h"
 #include "vita/hit_picture.h"
 #include "vita/camera.h"
@@ -476,6 +477,35 @@ TEST(me_transfer_added_light_matches_the_formula_of_the_haze) {
     CHECK(!SunHazeTerms(haze, camera, aspect, gain).seen);
     haze.on = false;
     CHECK(!SunHazeTerms(haze, camera, aspect, gain).seen);
+}
+
+// tex_lit_half_f and tex_lit_half_srgb_f against tex_lit_f_post_opaque: every sum rounded to half, then the 8 bits.
+TEST(me_transfer_scene_in_half_gives_the_same_picture) {
+    const auto half = [](float x) { return half_to_float(float_to_half(x)); };
+    const auto exact = [](float x) { return x; };
+    const auto pixel = [](auto r, bool srgb, float x, float tint, float light, float emitted) {
+        const auto line = [&](float v, float gain, float add) { return r(r(v * r(gain)) + r(add)); };
+        x = r(x);
+        if (srgb) x = std::max({line(x, 255 / 1023.f, 0), line(x, 510 / 1023.f, -64 / 1023.f),
+                                line(x, 387 * 255.f / (96 * 1023), -259 / 1023.f),
+                                line(x, 508 * 255.f / (63 * 1023), 1 - 508 * 255.f / (63 * 1023))});
+        x = r(r(x * r(tint)) * r(r(light) + r(emitted)));
+        x = std::min({line(x, 1023 / 255.f, 0), line(x, 511.5f / 255, 32 / 255.f), line(x, 255.75f / 255, 64 / 255.f),
+                      line(x, 127.875f / 255, 128 / 255.f)});
+        return int(std::lround(std::clamp(x, 0.f, 1.f) * 255));
+    };
+    int worst = 0, moved = 0, count = 0;
+    for (int srgb = 0; srgb < 2; ++srgb) for (int level = 0; level < 256; ++level)
+        for (float tint = 1 / 16.f; tint <= 16; tint *= 1.37f) for (float light = 1 / 512.f; light <= 32; light *= 1.13f)
+            for (float emitted : {0.f, .3f, 4.f}) {
+                const int a = pixel(exact, srgb, level / 255.f, tint, light, emitted);
+                const int b = pixel(half, srgb, level / 255.f, tint, light, emitted);
+                worst = std::max(worst, std::abs(a - b));
+                moved += a != b;
+                ++count;
+            }
+    std::printf("scene in half: worst %d of 255, %.2f %% of %d one step apart\n", worst, 100. * moved / count, count);
+    CHECK(worst <= 1);
 }
 
 TEST(me_transfer_added_light_table_and_exposure) {

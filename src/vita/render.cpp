@@ -1027,6 +1027,8 @@ bool Renderer::create_pipelines(LogFn log) {
                 if (rc < 0) { error_ = "opaque fragment patch failed"; return false; }
             }
         }
+        const SceGxmBlendInfo* blends[4] = {nullptr, &blend, &additive, &modulate};
+        if (scene_half && std::string(suffix) == "_post") create_half_scene(blends, log);
     }
 
     SceGxmBlendInfo brightens = modulate;
@@ -2962,13 +2964,35 @@ void Renderer::set_vertex_matrix(const float m[16], bool lit, bool vertex_light,
         sceGxmSetUniformDataF(buffer, vc_emission_param_, 0, 1, &emission);
 }
 
+void Renderer::create_half_scene(const SceGxmBlendInfo* const* blends, LogFn log) {
+    half_ready_ = [&] {
+        for (int srgb = 0; srgb < 2; ++srgb) {
+            auto& h = half_[srgb];
+            if (!load_program(srgb ? "tex_lit_half_srgb_f" : "tex_lit_half_f", "app0:shaders", false, &h.program, log)) return false;
+            const auto find = [&](const char* name) { return sceGxmProgramFindParameterByName(h.program.gxm, name); };
+            const auto *image = find("tex"), *light = find("texLm");
+            h.tint = find("uTint");
+            h.direction = find("uDirTint");
+            if (!h.tint || !h.direction || !image || !light || sceGxmProgramIsDiscardUsed(h.program.gxm) ||
+                sceGxmProgramParameterGetResourceIndex(image) != texture_unit_ ||
+                sceGxmProgramParameterGetResourceIndex(light) != lm_texture_unit_) return false;
+            for (int b = 0; b < 4; ++b)
+                if (sceGxmShaderPatcherCreateFragmentProgram(patcher_, h.program.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+                        SCE_GXM_MULTISAMPLE_NONE, blends[b], prog_tex_lit_v_.gxm, &h.patched[b]) < 0) return false;
+        }
+        return true;
+    }();
+    if (!half_ready_) error_.clear();
+    if (log) log(half_ready_ ? "render: scene pixels in half" : "render: scene pixels in half refused, the usual program stays");
+}
+
 SceGxmFragmentProgram* Renderer::material_fragment_program(int family, bool masked, int blend) const {
     const bool hsr = hsr_opaque_ && !masked;
     SceGxmFragmentProgram* legacy[3][4] = {
         {fragment_opaque_, fragment_blend_, fragment_additive_, fragment_modulate_},
         {fragment_lit_opaque_, fragment_lit_blend_, fragment_lit_additive_, fragment_lit_modulate_},
         {fragment_char_opaque_, fragment_char_blend_, fragment_char_blend_, fragment_char_blend_}};
-    return hsr ? hsr_[family].patched[blend] : legacy[family][blend];
+    return hsr ? (family == 1 ? *lit_ : hsr_[family]).patched[blend] : legacy[family][blend];
 }
 
 void Renderer::bind_material_fragment(int family, bool masked, int blend) {
@@ -3065,9 +3089,9 @@ void Renderer::update_npc_light(size_t instance) {
 void Renderer::set_fragment_tints(const float c[4], const float lm[4], const float direction[4], bool masked) {
     void* buffer = nullptr;
     if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
-    sceGxmSetUniformDataF(buffer, active_hsr_ ? hsr_[1].tint : lit_tint_param_, 0, 4, c);
-    sceGxmSetUniformDataF(buffer, active_hsr_ ? hsr_[1].lm : lm_tint_param_, 0, 4, lm);
-    sceGxmSetUniformDataF(buffer, active_hsr_ ? hsr_[1].direction : dir_tint_param_, 0, 4, direction);
+    sceGxmSetUniformDataF(buffer, active_hsr_ ? lit_->tint : lit_tint_param_, 0, 4, c);
+    if (const auto* flags = active_hsr_ ? lit_->lm : lm_tint_param_) sceGxmSetUniformDataF(buffer, flags, 0, 4, lm);
+    sceGxmSetUniformDataF(buffer, active_hsr_ ? lit_->direction : dir_tint_param_, 0, 4, direction);
     const float cutoff = masked ? 0.5f : -1.0f;
     if (!active_hsr_) sceGxmSetUniformDataF(buffer, lit_alpha_param_, 0, 1, &cutoff);
 }
@@ -4197,6 +4221,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     cur_vp = vp;
                     cur_wvp_static = false;
                 }
+                choose_lit(!audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb, audit_no_lightmap);
                 const SceGxmFragmentProgram* fp = material_fragment_program(vertex_light ? 0 : 1, masked, 0);
                 active_hsr_ = hsr_opaque_ && !masked;
                 if (fp != cur_fp) {
@@ -4354,6 +4379,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             const int blend_mode = (flags & kMaterialAdditive) ? 2 : (flags & kMaterialModulate) ? 3 : 1;
             const bool brightens = draw.flags & kSceneDecalBrightens;
             const SceGxmFragmentProgram* on_light = material && multiplies_frame(*material, draw) ? decal_light_[brightens].fs : nullptr;
+            choose_lit(!audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb, audit_no_lightmap);
             const SceGxmFragmentProgram* fp = on_light ? on_light : brightens ? fragment_decal_ :
                 material_fragment_program(vertex_light ? 0 : 1, masked, blend_mode);
             active_hsr_ = hsr_opaque_ && !masked;
@@ -4705,9 +4731,9 @@ void Renderer::shutdown() {
             std::free(d.program.data);
             d = {};
         }
-        for (auto& h : hsr_) {
-            for (auto* p : h.patched) if (p) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, p);
-            if (h.program.id) sceGxmShaderPatcherUnregisterProgram(patcher_, h.program.id);
+        for (auto* h : {&hsr_[0], &hsr_[1], &hsr_[2], &half_[0], &half_[1]}) {
+            for (auto* p : h->patched) if (p) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, p);
+            if (h->program.id) sceGxmShaderPatcherUnregisterProgram(patcher_, h->program.id);
         }
         if (fragment_post_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_post_);
         if (fragment_opaque_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_opaque_);
@@ -4781,7 +4807,9 @@ void Renderer::shutdown() {
         sceGxmShaderPatcherDestroy(patcher_);
         patcher_ = nullptr;
     }
-    for (auto& h : hsr_) { std::free(h.program.data); h = HsrFragment{}; }
+    for (auto* h : {&hsr_[0], &hsr_[1], &hsr_[2], &half_[0], &half_[1]}) { std::free(h->program.data); *h = HsrFragment{}; }
+    half_ready_ = false;
+    lit_ = &hsr_[1];
     active_hsr_ = false;
     std::free(prog_tex_v_.data);
     std::free(prog_tex_vc_v_.data);
