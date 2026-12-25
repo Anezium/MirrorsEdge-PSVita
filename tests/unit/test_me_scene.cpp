@@ -551,18 +551,22 @@ TEST(me_scene_campaign_retail_billboards_and_domes) {
         const int center = (w*h/2 + w/2)*4;
         CHECK_NEAR(rgba.at(center), r, 1);
         CHECK_NEAR(rgba.at(center+1), g, 1);
-        CHECK_EQ(rgba.at(center+2), 0);
         CHECK_EQ(rgba.at(center+3), 255);
         if (mall) {
-            CHECK_EQ(rgba.at(w*2), 255);  // unframed orange at the top edge
-            CHECK_NEAR(rgba.at(w*2+1), 153, 1);
-            CHECK_NEAR(rgba.at(w*2+2), 16, 1);
-        } else CHECK(rgba.at(w*2) < 200);  // metal border
+            // The colours that the material asks for, before BC1: 255 150 4, and at the unframed top edge 255 153 19.
+            CHECK_NEAR(rgba.at(center+2), 4, 2);
+            CHECK_EQ(rgba.at(w*2), 255);
+            CHECK_NEAR(rgba.at(w*2+1), 153, 2);
+            CHECK_NEAR(rgba.at(w*2+2), 19, 2);
+        } else {
+            CHECK_EQ(rgba.at(center+2), 0);
+            CHECK(rgba.at(w*2) < 200);  // metal border
+        }
     };
     billboard("M_Advertisement.21.MI_Ad_21_2-1_ColA_invert", "T_Ad_21_2-1", 256, 128, 255, 117);
     billboard("P_SP02.ADS.MI_Ad_21_4-1_ColA_INST", "T_Ad_21_4-1", 256, 64, 252, 115);
     billboard("P_SP02.ADS.MI_Ad_BD_01_4-1_ColA", "T_NewstreamEnergy3_1-1", 256, 256, 252, 115);
-    billboard("P_SP05.SP05_Advertisements.MI_Ad_03_1-2_ColB_Orange", "T_Ad_03_1-2", 128, 256, 255, 149, true);
+    billboard("P_SP05.SP05_Advertisements.MI_Ad_03_1-2_ColB_Orange", "T_Ad_03_1-2", 128, 256, 255, 150, true);
 
     auto dome = [&](const char* path, const char* asset, const char* texture) {
         auto* mat = lk.find(path);
