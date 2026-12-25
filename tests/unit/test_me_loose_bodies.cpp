@@ -711,7 +711,7 @@ TEST(me_loose_prop_the_pile_wakes_and_stays_on_its_roof) {
     instance_me_meshes(w);
     std::string why;
     CHECK(w.kismet()->initialize({"Stormdrain_boss_Spt"}, &why));
-    CHECK(game.ground.geometry.build_geometry(w.linker(), {"Stormdrain_boss_Spt", "Stormdrain_boss"}, &why, true, true));
+    CHECK(game.ground.geometry.build(w.linker(), {"Stormdrain_boss_Spt", "Stormdrain_boss"}, &why));
     Object* action = nullptr;
     for (auto* o : w.linker().objects())
         if (o && o->package && o->package->name() == "Stormdrain_boss_Spt" && o->export_index + 1 == 5872) action = o;
