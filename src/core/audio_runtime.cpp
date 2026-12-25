@@ -3901,7 +3901,8 @@ bool audio_anim_notify(World& world, Object* owner, Object* component, Object* n
         // 0xd083ae / 0x1212785 copy LocalToWorld.W (+a0..a8).
         // v536 serializes Origin and RotOrigin in the native mesh tail,
         // outside the reflected property block. Use the same rig as rendering.
-        const auto* mesh = animtree_cached_mesh(world.linker(), obj_object(component, "SkeletalMesh"));
+        // The mesh of a level prop leaves with its package. The sound then has the place of the component.
+        const auto* mesh = animtree_kept_mesh(world.linker(), obj_object(component, "SkeletalMesh"));
         Mat4 matrix;
         if (mesh && animtree_mesh_matrix(world, component, mesh->mesh_origin,
                 {mesh->rot_origin[0], mesh->rot_origin[1], mesh->rot_origin[2]}, matrix))
