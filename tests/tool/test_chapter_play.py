@@ -31,6 +31,11 @@ class ChapterPlay(unittest.TestCase):
         for changed in (dict(checkpoint="Gate1"), dict(line="40")):
             self.assertRegex(self.faults(**changed)[0], "the play stopped at")
 
+    def test_the_order_to_open_the_next_chapter_is_an_end(self):
+        log = "order\t290\tgo 5 map cranes_p checkpoint SP03_Start\n" + POOLS + "\n"
+        self.assertEqual(self.faults(log, line="839"), [])
+        self.assertRegex(self.faults(log, line="839", checkpoint="Gate1")[0], "the play stopped at")
+
     def test_every_count_of_faults_must_be_zero(self):
         for name in chapter_play.CLEAN:
             self.assertEqual(self.faults(**{name: "2"}), [f"{name} = 2"])

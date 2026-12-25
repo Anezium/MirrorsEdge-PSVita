@@ -52,7 +52,9 @@ def faults(out, end, unmeasured=("missing_draws",)):
     if not rows:
         return ["the play wrote no table: " + (text.strip().splitlines() or ["no log"])[-1][:200]]
     last, found = rows[-1], []
-    if last.get("checkpoint") != end or last.get("line") != "0":
+    # With the real menus the menus take the order to open the next chapter, and the last step of the route never hears it.
+    ordered = re.search(r"^order\t\d+\tgo \d+ map ", text, re.M)
+    if last.get("checkpoint") != end or (last.get("line") != "0" and not ordered):
         found.append(f"the play stopped at {last.get('checkpoint')}, line {last.get('line')} of the route, not at {end} with every step done")
     # -1: this play does not count it. A play without a picture has no missing draws.
     found += [f"{name} = {last.get(name)}" for name in CLEAN if last.get(name) not in (("0", "-1") if name in unmeasured else ("0",))]
