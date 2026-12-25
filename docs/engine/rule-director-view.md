@@ -49,6 +49,10 @@ MEASURED on the host, the chapters:
   the place and the rotation of its camera in every tick. The PC gives look and buttons back in tick 452. Her arms and legs are hidden for exactly these ticks.
 - `me_scene_director_holds_the_view_to_the_end_of_the_game`: 65.0 s, 1,951 ticks, then the view goes back.
 - Wrong program: with `ME_DIRECTOR_TRACKS_OFF=1` both are red.
+- `me_ladder_sp00_pipe_chain` was red with the camera on. It pressed buttons during the pan, when a player has no input. A look at a target starts from
+  the view of the player (`TdMove.UpdateViewRotation`, `GetActorEyesViewPoint`), so the jump turned her the wrong way, as the scripts of the PC say too.
+  `me_keep_tutorial_input`, the start of the cases that skip the opening, now skips its camera as well as its input lock.
+- Looked at, not compared with the PC: six pictures of `me_path_view` from the cameras of the pan. It flies over the roofs of the course and ends in her eyes.
 
 The commit 38fcb9d5, which brought the rules of the first cut, of the end and of the transition, says that its bench had not run yet.
 It ran in 98a9ca48, with the result above.
@@ -58,5 +62,6 @@ It ran in 98a9ca48, with the result above.
   that. The event is empty in the scripts of Mirror's Edge, so nobody can see it. What the controller answers for its view (0x00fa6680) was given to the bench, not compared.
 - A cut with a transition time stops the script: `SetViewTarget` has no timed blend yet. The menu has none.
 - The PC draws the body that others see of her (`Mesh3p`) while a camera looks at the place where she stands. Ours has no such picture of her.
+- The frame time of the console during the pan is not measured. The camera looks down on the whole course, which she never does.
 - The PC has no record of the camera in the opening yet. Its end is the tick in which the PC gives the input back.
 - Any UE3 game: set `directed_player` once the controller exists.
