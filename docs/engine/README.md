@@ -196,7 +196,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 349)
+## Behaviour of the original engine (`rule`, 350)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -457,6 +457,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A sequence action calls the handler of each of its targets](rule-action-handler-of-each-target.md) | game | host-proven | The switches of the levels did almost nothing. |
 | [A sign keeps its translation when the subtitles are off](rule-signs-keep-their-translation.md) | game | host-proven | In a French game with the option for subtitles off, the text that translates a sign on a wall never came. |
 | [A sniper aims with a point that searches, comes back and calibrates](rule-aim-point-of-a-sniper.md) | game | host-proven | The aim of a sniper did nothing. |
+| [A spawner whose factory is a pickup lays a weapon down](rule-factory-lays-a-weapon-down.md) | game | host-proven | Two spawners of the campaign make a weapon on the ground, not a man: the Barrett M95 in `Convoy_Chase_Spt` and a Colt 1911 in `Cranes_Off_Spt`. |
 | [A stand-in takes its clip with the weight of the track](rule-stand-in-weight.md) | game | host-proven | In two scenes between the roof and the loading bay of the factory chapter, Faith's body and her eyes were up to 18.8 units off during the first .3 seconds. |
 | [A wall jump checks headroom on the free side of the wall](rule-wall-jump-clearance.md) | game | host-proven | A jump off a wall run can lose all upward speed beside a thin wall in Flight. |
 | [After the wall kick she can jump in the air for one tick, the kick glitch of the speedrunners](rule-wall-kick-jump-in-the-air.md) | game | host-proven | Speedrunners kick off a wall run and then jump in the air, with nothing under her. |

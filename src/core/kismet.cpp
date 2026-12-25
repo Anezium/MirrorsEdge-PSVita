@@ -4760,7 +4760,9 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
         world_.set_float(op, "RemainingDelay", remaining - dt);
         return int_field(world_, op, "SpawnedCount") >= int_field(world_, op, "SpawnCount");
     }
-    if (policemen && ai_arrival != AiArrival::Together && !has_man_to_recycle(op)) {
+    // Only a man comes in stages. A weapon that is laid down has no pawn to build.
+    if (policemen && ai_arrival != AiArrival::Together && !has_class(factory, lk_.find_class("TdGame.TdActorFactoryPickup")) &&
+        !has_man_to_recycle(op)) {
         if (ai_arrival == AiArrival::Stages) {
             const bool busy = arrival_tick(op, factory);
             me_keep_guard_places(world_, arrivals_.to_come());
@@ -5204,6 +5206,13 @@ bool Kismet::td_defer_step(Object* op, Object* factory) {
     return false;
 }
 
+static Class* class_value(World& w, Object* o, const char* field) {
+    auto* p = w.prop_of(o, field);
+    Object* v = nullptr;
+    if (p && p->pk == PropKind::Class) std::memcpy(&v, o->props + p->offset, sizeof v);
+    return v && v->kind == ObjKind::Class ? static_cast<Class*>(v) : nullptr;
+}
+
 Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op,
                                      bool& recycled, Arrival* man) {
     perf::FrameTimer timer(&perf::FrameTimers::factory);
@@ -5223,6 +5232,36 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 world_.call_with_object(component, names().make("SetTemplate"), asset, "Emitter.SetTemplate");
         }
         return emitter;
+    }
+    if (fcls == "TdGame.TdActorFactoryPickup") {
+        // 011bd460: the weapon first, then the pickup that holds it.
+        auto* type = class_value(world_, factory, "InventoryClass");
+        auto* inside = type ? world_.spawn(type, nullptr, Name{}, loc, rot, nullptr, nullptr) : nullptr;
+        if (!inside) return nullptr;
+        auto* shape = class_value(world_, inside, "DroppedPickupClass");
+        if (!shape) shape = class_value(world_, factory, "NewActorClass");
+        auto* pickup = shape ? world_.spawn(shape, nullptr, Name{}, loc, rot, nullptr, nullptr) : nullptr;
+        if (!pickup || !has_class(pickup, lk_.find_class("TdGame.TdPickup"))) {
+            world_.destroy(inside);
+            return nullptr;
+        }
+        world_.set_object(pickup, "Inventory", inside);
+        if (auto* p = world_.prop_of(pickup, "InventoryClass")) std::memcpy(pickup->props + p->offset, &type, sizeof type);
+        world_.call_with_object(pickup, names().make("SetPickupMesh"), world_.get_object(inside, "DroppedPickupMesh"),
+                                "TdPickup.SetPickupMesh");
+        world_.set_float(pickup, "LifeSpan", world_.get_bool(factory, "bLiveForever")
+                                                 ? 0.f : world_.get_float(factory, "LifeSpanInSeconds"));
+        if (has_class(op, lk_.find_class("TdGame.SeqAct_TdActorFactory")))
+            world_.event_parms(pickup, "SetAmmoCountByDifficulty", [&](Function* fn, uint8_t* parms) {
+                const char* const fields[] = {"MainWeaponAmmoDrop_Easy", "MainWeaponAmmoDrop_Medium", "MainWeaponAmmoDrop_Hard"};
+                size_t i = 0;
+                for (Property* p : fn->own_props) {
+                    if (!(p->prop_flags & CPF_Parm) || p->pk != PropKind::Int || i == 3) continue;
+                    const int32_t count = int_field(world_, op, fields[i++]);
+                    std::memcpy(parms + p->offset, &count, sizeof count);
+                }
+            });
+        return pickup;
     }
     if (fcls != "AliceGame.AliceActorFactoryArchetypeAI" && !td_ai && !td_heli) {
         log_once("factory:" + fcls, "Kismet actor factory: CreateActor of " + fcls +

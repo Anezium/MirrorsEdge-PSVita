@@ -4709,6 +4709,54 @@ TEST(me_flight_level_reset_leaves_shut_lift_doors_shut) {
     });
 }
 
+// 011bd460: a spawner whose factory is a TdActorFactoryPickup lays a weapon down. The convoy gets its sniper rifle this way.
+TEST(me_flight_spawner_lays_a_weapon_down) {
+    flight_world(2, [](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        auto* base = w.linker().find_class("TdGame.SeqAct_TdActorFactory");
+        auto* pickup_class = w.linker().find_class("TdGame.TdPickup");
+        auto* weapon = w.linker().find_class("TdSharedContent.TdWeapon_AssaultRifle_FNSCARL");
+        Object* op = nullptr;
+        for (auto* seq : k.sequences())
+            for (auto* node : k.sequence_objects(seq))
+                if (!op && node && node->is_a(base) && node->cls == base) op = node;
+        CHECK(op && weapon && pickup_class);
+        if (!op || !weapon || !pickup_class) return;
+        auto* factory = const_cast<Vm&>(w.vm()).new_object(w.linker().find_class("TdGame.TdActorFactoryPickup"), op, names().make("LayDown"));
+        CHECK(factory);
+        if (!factory) return;
+        const auto class_at = [&](Object* o, const char* field) { return reinterpret_cast<Object**>(o->props + w.prop_of(o, field)->offset); };
+        *class_at(factory, "InventoryClass") = weapon;
+        w.set_bool(factory, "bLiveForever", true);
+        w.set_object(op, "Factory", factory);
+        flight_int(op, "SpawnCount", 1);
+        for (const char* field : {"MainWeaponAmmoDrop_Easy", "MainWeaponAmmoDrop_Medium", "MainWeaponAmmoDrop_Hard"})
+            flight_int(op, field, 3);
+        const auto how = ai_arrival;
+        ai_arrival = AiArrival::Stages;  // the way of the console for policemen, a weapon does not take it
+        const auto find = [&] {
+            Object* found = nullptr;
+            for (auto* actor : w.actors())
+                if (w.is_live(actor) && actor->is_a(pickup_class)) found = actor;
+            return found;
+        };
+        CHECK(!find());
+        CHECK(k.activate_input(op, 0));
+        for (int i = 0; i < 120 && !find(); ++i) k.tick(1.f / 30);
+        ai_arrival = how;
+        auto* pickup = find();
+        CHECK(pickup);
+        if (!pickup) return;
+        auto* inside = w.get_object(pickup, "Inventory");
+        CHECK(inside && inside->cls == weapon);
+        CHECK(*class_at(pickup, "InventoryClass") == weapon);
+        CHECK(w.get_object(pickup, "PickMesh"));
+        CHECK_EQ(w.get_float(pickup, "LifeSpan"), 0.f);
+        CHECK_EQ(apt::property(pickup, "AmmoCount").as<int32_t>(PropKind::Int), 3);
+    });
+}
+
 // GOG 0125ae02..0125ae81 updates each associated spawner and consumes
 // one MSVCR80 rand result per non-null entry in SpawnedList order.
 TEST(me_sp01_kismet_ai_flight_street_damping) {
