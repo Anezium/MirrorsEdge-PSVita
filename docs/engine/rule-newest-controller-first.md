@@ -30,5 +30,8 @@ player is the first controller of a game, so loops that look for the player end 
 The chain and the loops are read in the PC program. `me_the_newest_controller_comes_first`: of three guards near enough
 the last to arrive answers, then the one before when he is too far or gone. Not played.
 
+`world_actor_iterators_real_packages` wanted the last actor in the variable after the loop. It wants None now, by the same PC
+function. The case needs the data of the other game and was not run after the change.
+
 ## Limits and reuse
 Every UE3 game of that time has these chains. `AllNavigationPoints` still walks the actors.
