@@ -1120,6 +1120,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             renderer.set_speed_blur(telemetry.speed_blur);
             renderer.set_display_gamma(telemetry.display_gamma);  // refuses the 0 of "not said"
             hud->set_enemy_targeted(telemetry.enemy_targeted);
+            hud->set_pop_up(telemetry.popup);
+            hud->set_reticle_mark(telemetry.reticle_mark);
             if (telemetry.reticle >= 0)
                 hud->set_reticle(telemetry.reticle ? MeHudState::Reticle::Dot : MeHudState::Reticle::Off);
             bool log_audio = false;

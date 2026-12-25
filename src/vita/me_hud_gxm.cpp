@@ -177,7 +177,7 @@ void MeHudGxm::stage(const MeHud& hud) {
         s.death_fade == d.death_fade && s.dying == d.dying &&
         s.disarm_window == d.disarm_window && s.fade == d.fade && s.covered == d.covered &&
         s.reaction_ratio == d.reaction_ratio && s.enemy_targeted == d.enemy_targeted &&
-        spin_same && s.chapter_id == d.chapter_id) return;
+        spin_same && s.chapter_id == d.chapter_id && s.popup == d.popup && s.mark == d.mark) return;
 
     pending_textured_ = false;
     if (ui_pack_loaded_ && hud.draw_textured(ui_pack_, sprites_)) {

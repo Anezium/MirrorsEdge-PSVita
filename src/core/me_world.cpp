@@ -829,7 +829,9 @@ MeHudLiveTelemetry MeWorld::hud_telemetry() {
     const float target_range = object_float(controller, "CloseCombatMaxRange", 300.f);
     out.enemy_targeted = me_melee_target(world, controller, target_range) != nullptr;
 
+    out.popup = me_pop_up(world, controller);
     if (me_real_menus) out.reticle = shows_reticle(world, controller, pawn);
+    out.reticle_mark = me_reticle_mark(world, controller);
     Object* weapon = world.get_object(pawn, "Weapon");
     if (!weapon) weapon = world.get_object(pawn, "MyWeapon");
     if (weapon) {
