@@ -1041,6 +1041,9 @@ VisualPriority visual_priority(const std::string& path, const std::string& emitt
     if (contains("bubble_death") || contains("bodyspraydeath")) return VisualPriority::Death;
     if (contains("impact") || contains("imapct") || contains("dmg_") ||
         contains("bloodspsh") || contains("blockdeflect")) return VisualPriority::Contact;
+    // Mirror's Edge: what stands in a level all the time gives its place to weapons, glass and blasts.
+    if (contains("smokeeffects.")) return VisualPriority::Smoke;
+    if (contains("leveleffects") || contains("slidetrasheffects.") || contains("lighteffects.")) return VisualPriority::Ambient;
     if (contains("idlefx") || contains("falling") || contains("waterfall") || contains("_idle"))
         return VisualPriority::Ambient;
     return VisualPriority::Effect;
@@ -1111,7 +1114,7 @@ struct VisualSimulator::Impl {
     struct DrawOrder {
         const Component* component;
         const Emitter* emitter;
-        float depth;
+        float depth, distance;
     };
     mutable std::vector<DrawOrder> draw_order;
     std::vector<Work> work;
@@ -1525,11 +1528,12 @@ void append_batch(const VisualMaterial& material, size_t first, uint16_t columns
             prev.material->blend == material.blend && prev.two_tap == two_tap &&
             prev.columns == columns && prev.rows == rows && prev.peak == peak && prev.mesh == mesh) {
             prev.count += count;
+            prev.distance = frame.distance;
             prev.priority = std::max(prev.priority,priority);
             return;
         }
     }
-    frame.batches.push_back({&material,uint32_t(first),uint32_t(count),columns,rows,two_tap,priority,peak,mesh,flip});
+    frame.batches.push_back({&material,uint32_t(first),uint32_t(count),columns,rows,two_tap,priority,peak,mesh,flip,frame.distance});
 }
 
 void draw_ribbon(const std::deque<TrailPoint>& points, const SwingLayer* layer, const Lod& lod,
@@ -1744,7 +1748,8 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
             center = add(center,orbit);
             const float depth = dot(sub(center,v.camera.origin),forward);
             if (std::isfinite(depth)) {
-                order.push_back({&c,&e,depth});
+                const Vec3 way = sub(center,v.camera.origin);
+                order.push_back({&c,&e,depth,dot(way,way)});
                 if (e.level->mesh && !e.mesh_fallback)
                     mesh_quads += e.live.count()*(e.level->visual->mesh_triangles.size()/3);
             }
@@ -1758,6 +1763,7 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
         const auto& l = *e.level;
         const auto& info = *l.visual;
         const auto& p = e.live;
+        frame.distance = entry.distance;
         if (l.mesh) {
             const size_t first = frame.vertices.size()/4;
             const Look* const look = info.material.look.get();
@@ -1765,7 +1771,7 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
             if (!e.mesh_fallback)
                 for (size_t i = 0; i < p.count(); ++i)
                     if (look ? shows(*look,fading(*look,p,i)) : p.alpha[i] > 0) draw_mesh(c,e,i,v,frame,peak);
-            if (e.mesh_cue && first == frame.vertices.size()/4)
+            if (e.mesh_cue && !look && first == frame.vertices.size()/4)  // the picture of a mesh is no sprite
                 draw_mesh_contact(c,e,v,frame);
             else if (look) {
                 const int side = look->pick ? 1 : look->side;  // a corner that chose is in the whole sheet
@@ -1831,6 +1837,7 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
                          info.subuv == 2 || info.subuv == 4,e.priority,frame,peak);
     }
     size_t segments = trail_budget;
+    frame.distance = 0;
     // Every layer sees the same ring and keeps the cooked slot order.
     // Blade segments get their own reserve before ambient/ink trails.
     for (const auto& entry : impl_->swings)

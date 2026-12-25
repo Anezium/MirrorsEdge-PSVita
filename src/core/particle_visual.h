@@ -82,6 +82,7 @@ struct VisualBatch {
     float peak = 1;  // with a look: what an alpha byte of 255 stands for, a power of two
     bool mesh = false;  // with a look: `first` and `second` of a vertex are its place in the picture, `flip` says which picture
     Flip flip;
+    float distance = 0;  // to the eye, squared, of the middle of the nearest emitter in it
 };
 
 struct VisualView {
@@ -97,6 +98,7 @@ struct VisualFrame {
     std::vector<ParticleVertex> vertices;
     std::vector<VisualBatch> batches;
     double pixels = 0;
+    float distance = 0;  // of the emitter that build() draws, for its batch
 };
 
 // Equivalent to L * V * WP * inverse(PP) * inverse(V) for finite FOVs.

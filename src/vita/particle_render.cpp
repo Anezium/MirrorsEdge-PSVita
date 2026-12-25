@@ -173,24 +173,35 @@ bool Renderer::init_particle_looks(const std::string& texture_dir, const std::ve
     return true;
 }
 
-void Renderer::draw_particle_looks(const particles::VisualFrame& frame, const float wvp[16]) {
-    const auto& s = look_shaders_;
+// Puts the corners of the frame where the GPU reads them. Then draw_particle_looks can go through the batches in parts.
+bool Renderer::stage_particle_looks(const particles::VisualFrame& frame) {
+    particle_batch_ = frame.batches.size();
     const unsigned slot = frame_index_ & 1u;
     // What the page does not hold is left out, the far batches first: they come first.
     const size_t held = particle_page_/(4*sizeof(ParticleVertex)), all = frame.vertices.size()/4;
-    const size_t skipped = all > held ? all-held : 0;
+    const size_t skipped = particle_quads_skipped_ = all > held ? all-held : 0;
     if (skipped && !particle_skip_logged_ && log_) particle_skip_logged_ = true, log_("render: more particles than the page holds");
-    if (particle_slot_serial_[slot] > finished_frames_) return;
+    if (!all || particle_slot_serial_[slot] > finished_frames_) return false;
     auto* base = static_cast<uint8_t*>(particle_ring_.base)+slot*particle_page_;
     std::memcpy(base,frame.vertices.data()+4*skipped,(all-skipped)*4*sizeof(ParticleVertex));
     particle_slot_serial_[slot] = frame_index_+1;
+    particle_batch_ = 0;
+    return true;
+}
+
+// Draws the batches that are farther than `distance` (squared) and not drawn yet. True when it drew, so the caller sets its state again.
+bool Renderer::draw_particle_looks(const particles::VisualFrame& frame, const float wvp[16], float distance) {
+    if (particle_batch_ >= frame.batches.size() || frame.batches[particle_batch_].distance < distance) return false;
+    const auto& s = look_shaders_;
+    const size_t skipped = particle_quads_skipped_;
     int bound = -1;
     sceGxmSetCullMode(context_,SCE_GXM_CULL_NONE);
     sceGxmSetTwoSidedEnable(context_,SCE_GXM_TWO_SIDED_DISABLED);
     sceGxmSetFrontDepthFunc(context_,SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
     sceGxmSetFrontDepthWriteEnable(context_,SCE_GXM_DEPTH_WRITE_DISABLED);
-    sceGxmSetVertexStream(context_,0,base);
-    for (const auto& batch : frame.batches) {
+    sceGxmSetVertexStream(context_,0,static_cast<uint8_t*>(particle_ring_.base)+(frame_index_&1u)*particle_page_);
+    for (; particle_batch_ < frame.batches.size() && frame.batches[particle_batch_].distance >= distance; ++particle_batch_) {
+        const auto& batch = frame.batches[particle_batch_];
         const auto* look = batch.material->look.get();
         const auto it = particle_textures_.find(batch.material->texture);
         if (!look || !batch.count || it == particle_textures_.end() || !it->second.texture.width) continue;
@@ -222,6 +233,7 @@ void Renderer::draw_particle_looks(const particles::VisualFrame& frame, const fl
         ++draw_calls_;
         ++effect_batches_;
     }
+    return true;
 }
 #endif
 
@@ -405,7 +417,10 @@ void Renderer::admit_particle_texture(const std::string& relative_path) {
 
 void Renderer::draw_particles(const particles::VisualFrame& frame, const float wvp[16], bool probe) {
 #ifdef ME_VITA
-    if (look_shaders_.ready) return draw_particle_looks(frame,wvp);
+    if (look_shaders_.ready) {
+        draw_particle_looks(frame,wvp,0);  // what is nearer than all glass and beams
+        return;
+    }
 #endif
     const unsigned slot = frame_index_ & 1u;
     const size_t bytes = frame.vertices.size()*sizeof(ParticleVertex);

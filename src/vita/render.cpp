@@ -4304,6 +4304,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     prepare_ui(ui, language);
 
     if (particle_frame) prepare_particle_textures(*particle_frame);
+#ifdef ME_VITA
+    const bool looks = particle_frame && look_shaders_.ready && stage_particle_looks(*particle_frame);
+#endif
     if (particle_probe && particle_frame) {
         for (const auto& batch : particle_frame->batches) {
             const auto it = particle_textures_.find(batch.material->texture);
@@ -4665,6 +4668,16 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         bool update_trail = airliner_slot_ >= 0;
 #endif
         for (const auto& entry : blended_order_) {
+#ifdef ME_VITA
+            // What is behind this glass or this beam comes first. The people are in the opaque class, already drawn.
+            if (looks && hsr_opaque_ && draw_particle_looks(*particle_frame, wvp, entry.distance)) {
+                cur_cull = -1;
+                cur_vp = nullptr; cur_fp = nullptr; cur_vstream = nullptr;
+                cur_tex0 = cur_tex1 = nullptr;
+                sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+                sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+            }
+#endif
             const SceneDraw& draw = scene_draws[entry.index];
             const auto [material, slot, lm_slot] = tables_.picture(draw);
             const uint32_t flags = material ? material->flags : 0;

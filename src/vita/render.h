@@ -518,7 +518,8 @@ private:
     bool create_particle_buffers(size_t quads, LogFn log);
     bool create_particle_vertices(const Program& program, SceGxmVertexProgram** out);
 #ifdef ME_VITA
-    void draw_particle_looks(const particles::VisualFrame& frame, const float wvp[16]);
+    bool stage_particle_looks(const particles::VisualFrame& frame);
+    bool draw_particle_looks(const particles::VisualFrame& frame, const float wvp[16], float distance);
 #endif
     void draw_contacts(const ContactFrame& contacts, const float wvp[16]);
     bool build_textures(const SceneData& scene, const std::string& texture_dir, LogFn log);
@@ -1111,6 +1112,7 @@ private:
     double particle_probe_pixels_ = 0;
     bool particle_probe_pending_ = false;
     bool particle_skip_logged_ = false;
+    size_t particle_batch_ = 0, particle_quads_skipped_ = 0;
 
     MemBlock texture_mem_;
 #ifdef ME_VITA
