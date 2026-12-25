@@ -28,7 +28,7 @@ Nothing is kept unless all of this is unchanged:
 - The tick, the pawn, his place, his size, his movement state and whether he lives.
 - The [mark of the movers](perf-mover-mark.md). No door, lift or train has moved.
 - The list of the other actors in the way with their places and sizes. It is read again for each walk, so no one has to report a step.
-- `world_touches`. It counts each time C++ enters a script, each native that is not on a short list, and each store of a script into a flag that decides what a sweep meets.
+- `world_touches`. It counts each time C++ enters a script, each native that is not on a short list, and each store of a script into a flag that decides what a sweep meets. The decoder keeps the counted store for these flags. `watched_fields_hear_every_store` and its twin for the game check that, and they are red when the decoder gives such a flag the short store.
 
 The list of natives (`still_native` in vm.cpp) holds the 13 that the script calls between the two questions. Each one was read. It answers, or it writes fields of the guard, his controller or his manager that no sweep reads. A new native is not on the list, so it ends the memory by itself.
 

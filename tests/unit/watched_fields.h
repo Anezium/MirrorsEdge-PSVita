@@ -161,6 +161,30 @@ struct StoreForms {
         t(EX_Let).instance(number_field).number(2.f).run("plain field", number_field, Op::LetInstance4, 0);
         t(EX_LetBool).t(EX_BoolVariable).instance(flag).t(EX_False).run("plain flag", flag, Op::LetBoolInstance, 0);
     }
+
+    // A flag that decides what a sweep meets is not watched, but each store counts in world_touches:
+    // the walk test of a guard keeps its sweeps by that count. The short store would not count it.
+    void stops_sweeps(const amr::Property* stopper, const amr::Property* plain) {
+        using namespace amr;
+        CHECK(!stopper->watched && !plain->watched);
+        t(EX_LetBool).t(EX_BoolVariable).instance(stopper).t(EX_False).run("flag of a sweep", stopper, EX_LetBool, 0);
+        for (const auto mode : {VmCode::Original, VmCode::Decoded}) {
+            uint64_t touches[2]{};
+            for (const bool stops : {false, true}) {
+                t(EX_LetBool).t(EX_BoolVariable).instance(stops ? stopper : plain).t(EX_False);
+                auto fn = function();
+                vm.configure_code(mode);
+                const uint64_t before = world_touches;
+                for (int i = 0; i < 20; ++i) {
+                    uint8_t parms[64]{};
+                    vm.call(actor, fn.get(), parms);
+                }
+                touches[stops] = world_touches - before;
+            }
+            CHECK_EQ(touches[1] - touches[0], 20u);
+        }
+        vm.configure_code(VmCode::Original);
+    }
 };
 
 // Only a scalar that a class declares can be watched. Then no store reaches

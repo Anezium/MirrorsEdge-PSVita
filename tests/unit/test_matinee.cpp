@@ -1173,7 +1173,8 @@ TEST(watched_fields_of_the_game_hear_every_store) {
     forms.bools(at("bBlockActors"));
     forms.bools(at("bProjTarget"));
     forms.objects(at("CollisionComponent"));
-    forms.unwatched(at("NetPriority"), at("bCollideWorld"));
+    forms.unwatched(at("NetPriority"), at("bRouteBeginPlayEvenIfStatic"));
+    forms.stops_sweeps(at("bCollideWorld"), at("bRouteBeginPlayEvenIfStatic"));
 }
 
 // The touch check looks at the flags of the actors again only after a store into
