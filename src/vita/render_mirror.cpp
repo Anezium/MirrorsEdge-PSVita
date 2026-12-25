@@ -39,8 +39,7 @@ bool Renderer::create_mirrors(const std::string& path, const std::vector<Sha256D
 
         why = "a program is refused";
         if (!load_program("tex_mirror_v", "app0:shaders", true, &m.vertex, log) ||
-            !load_program("tex_mirror_f", "app0:shaders", false, &m.fragment[0], log) ||
-            !load_program("tex_mirror_glass_f", "app0:shaders", false, &m.fragment[1], log)) return false;
+            !load_program("tex_mirror_f", "app0:shaders", false, &m.fragment, log)) return false;
         const auto vertex = [&](const char* name) { return sceGxmProgramFindParameterByName(m.vertex.gxm, name); };
         const struct { const char* name; uint8_t stream, offset, format, count; } inputs[5] = {
             {"aPosition", 0, 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3}, {"aTexcoord", 0, 12, SCE_GXM_ATTRIBUTE_FORMAT_F16, 2},
@@ -64,14 +63,12 @@ bool Renderer::create_mirrors(const std::string& path, const std::vector<Sha256D
         m.eye = vertex("uEye");
         const char* const names[6] = {"uTint", "uLmTint", "uDirTint", "uMirrorAt", "uMirrorBy", "uSkyMean"};
         const char* const samplers[3] = {"tex", "texLm", "texSky"};
-        for (int f = 0; f < 2; ++f) {
-            const auto fragment = [&](const char* name) { return sceGxmProgramFindParameterByName(m.fragment[f].gxm, name); };
-            for (int i = 0; i < 6; ++i) if (!(m.values[f][i] = fragment(names[i]))) return false;
-            for (int i = 0; i < 3; ++i) {
-                const auto* p = fragment(samplers[i]);
-                if (!p) return false;
-                m.unit[f][i] = sceGxmProgramParameterGetResourceIndex(p);
-            }
+        const auto fragment = [&](const char* name) { return sceGxmProgramFindParameterByName(m.fragment.gxm, name); };
+        for (int i = 0; i < 6; ++i) if (!(m.values[i] = fragment(names[i]))) return false;
+        for (int i = 0; i < 3; ++i) {
+            const auto* p = fragment(samplers[i]);
+            if (!p) return false;
+            m.unit[i] = sceGxmProgramParameterGetResourceIndex(p);
         }
         SceGxmBlendInfo glass{};  // as the other glass
         glass.colorFunc = glass.alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
@@ -81,7 +78,7 @@ bool Renderer::create_mirrors(const std::string& path, const std::vector<Sha256D
         const SceGxmBlendInfo* const blends[2] = {nullptr, &glass};
         if (!m.wvp || !m.eye || sceGxmShaderPatcherCreateVertexProgram(patcher_, m.vertex.id, a, 5, streams, 2, &m.vs) < 0) return false;
         for (int i = 0; i < 2; ++i)
-            if (sceGxmShaderPatcherCreateFragmentProgram(patcher_, m.fragment[i].id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+            if (sceGxmShaderPatcherCreateFragmentProgram(patcher_, m.fragment.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
                                                          SCE_GXM_MULTISAMPLE_NONE, blends[i], m.vertex.gxm, &m.fs[i]) < 0) return false;
         return true;
     }();
@@ -99,7 +96,7 @@ void Renderer::release_mirrors() {
     auto& m = mirrors_;
     if (m.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, m.vs);
     for (auto* fs : m.fs) if (fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fs);
-    for (auto* program : {&m.vertex, &m.fragment[0], &m.fragment[1]}) {
+    for (auto* program : {&m.vertex, &m.fragment}) {
         if (program->id) sceGxmShaderPatcherUnregisterProgram(patcher_, program->id);
         std::free(program->data);
     }
@@ -140,10 +137,10 @@ bool Renderer::bind_mirror(const Mirrors::Place& place, const SceneDraw& draw, b
     sceGxmSetUniformDataF(vertex, m.wvp, 0, 16, wvp);
     sceGxmSetUniformDataF(vertex, m.eye, 0, 3, eye);
     const float* const values[6] = {tint, light, transfer, at, look.by, look.mean};
-    for (int i = 0; i < 6; ++i) sceGxmSetUniformDataF(fragment, m.values[glass][i], 0, i < 3 ? 4 : 3, values[i]);
-    sceGxmSetFragmentTexture(context_, m.unit[glass][0], picture);
-    sceGxmSetFragmentTexture(context_, m.unit[glass][1], light_map);
-    sceGxmSetFragmentTexture(context_, m.unit[glass][2], &m.skies[look.sky]);
+    for (int i = 0; i < 6; ++i) sceGxmSetUniformDataF(fragment, m.values[i], 0, i < 3 ? 4 : 3, values[i]);
+    sceGxmSetFragmentTexture(context_, m.unit[0], picture);
+    sceGxmSetFragmentTexture(context_, m.unit[1], light_map);
+    sceGxmSetFragmentTexture(context_, m.unit[2], &m.skies[look.sky]);
     sceGxmSetVertexStream(context_, 0, static_cast<uint8_t*>(vertex_base_) + size_t(draw.first_vertex) * sizeof(SceneVertex));
     sceGxmSetVertexStream(context_, 1, static_cast<uint8_t*>(m.frames.base) + (int32_t(draw.first_vertex) + place.frames) * int32_t(sizeof(MirrorFrame)));
     return true;

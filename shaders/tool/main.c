@@ -222,7 +222,6 @@ int main(void) {
         compile_file("tex_decal_bright_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_mirror_v", SHARK_VERTEX_SHADER);
         compile_file("tex_mirror_f", SHARK_FRAGMENT_SHADER);
-        compile_file("tex_mirror_glass_f", SHARK_FRAGMENT_SHADER);
 
     }
     log_line("done");

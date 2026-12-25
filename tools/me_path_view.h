@@ -341,7 +341,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
 
     struct Hit { int draw = -1; uint32_t corner[3]{}; };
     // 'o' opaque, 'a' alpha, '*' multiply, 'm' darken and 'b' brighten by a decal, '+' linear light, 'd' the old additive at a fixed dim strength.
-    struct Layer { float depth, rgb[3], alpha; char blend; };
+    struct Layer { float depth, rgb[3], alpha; char blend; int material; };
     std::vector<Hit> hits(pixels);
     std::vector<std::vector<Layer>> layers(pixels);
 
@@ -561,7 +561,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
                 char blend;
                 if (blended) {
                     if (!shade(d, m, v, p, x, y, w, depth, rgb, light, &alpha, &blend, facing > 0)) continue;
-                    layers[i].push_back({tested, {rgb[0], rgb[1], rgb[2]}, alpha, blend});
+                    layers[i].push_back({tested, {rgb[0], rgb[1], rgb[2]}, alpha, blend, d.material_index});
                     ++out.pixels[int(di)][1];
                 } else {
                     if ((m.flags & kMaterialMasked) && !shade(d, m, v, p, x, y, w, depth, rgb, light, &alpha, &blend)) continue;
@@ -571,6 +571,25 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             }
         }
     }
+    // ME_PANES: how far each way to mix a pane is from the PC's, which mixes the light. By material: pixels and the squares
+    // of what is left in the 8-bit frame, for the opacity as it is, its root form, and the best one for the colour of the pane
+    // over any background. The pane before it is mixed in the PC way for all three.
+    static const bool panes = std::getenv("ME_PANES");
+    std::map<int, std::array<double, 5>> table;
+    const auto measure = [&](const Layer& s, float frame) {
+        using me::beam::encode;
+        using me::beam::decode;
+        const float light = s.rgb[1] * view.exposure, c = encode(light), exact = encode(light * s.alpha + decode(frame) * (1 - s.alpha));
+        double up = 0, down = 0;
+        for (int j = 0; j < 32; ++j) {
+            const float d = (j + .5f) / 32;
+            up += (encode(light * s.alpha + decode(d) * (1 - s.alpha)) - d) * (c - d), down += (c - d) * (c - d);
+        }
+        auto& t = table[s.material];
+        const double ways[3] = {s.alpha, 1 - std::sqrt(1 - std::clamp(s.alpha, 0.f, 1.f)), up / down};
+        ++t[0], t[4] += c;
+        for (int j = 0; j < 3; ++j) { const double off = (c * ways[j] + frame * (1 - ways[j]) - exact) * 255; t[1 + j] += off * off; }
+    };
     static const bool linear_glass = std::getenv("ME_LINEAR_GLASS"), root_glass = std::getenv("ME_ROOT_GLASS");
     for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) {
         const size_t i = size_t(y) * width + x;
@@ -601,6 +620,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
                     s.blend == 'm' ? darken_frame(frame, s.rgb[k]) : brighten_frame(frame, s.rgb[k]);
                 break;
             default:
+                if (panes && k == 1) measure(s, frame);
                 if (linear_glass) frame = encode(s.rgb[k] * view.exposure * s.alpha + me::beam::decode(frame) * (1 - s.alpha));  // the PC way
                 else if (root_glass) {  // what a changed opacity in the picture can do: right for a black layer and for one as bright as what is behind
                     const float c = encode(s.rgb[k] * view.exposure), a = 1 - std::pow(1 - s.alpha, 1 / 2.2f);
@@ -613,6 +633,9 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
         out.covered[i] = !l.empty();
         for (const auto& s : l) out.added[i] |= s.blend == '+' || s.blend == 'd';
     }
+    for (const auto& [material, t] : table)
+        std::printf("pane\t%s\t%.0f\t%.2f\t%.2f\t%.2f\t%.2f\t%s\n", view.name.c_str(), t[0], t[4] / t[0], std::sqrt(t[1] / t[0]), std::sqrt(t[2] / t[0]),
+                    std::sqrt(t[3] / t[0]), scene.materials[size_t(material)].name.c_str());
     return out;
 }
 

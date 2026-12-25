@@ -37,6 +37,8 @@ Not finished: unit tests `me_mirror_` written and not run, no picture of this fo
 ## Limits and reuse
 - The normal map does not bend the reflection.
 - A pane keeps its opacity from every angle.
+- The opacity of a pane is the one of the picture. The PC mixes light, the console the encoded frame; that is another change, with a switch
+  of its own (`ME_PANES` in the host view measures it).
 - A material with two cubes gets the light of the first in both.
 - Movers, decals, cut-out, vertex-lit and lamp-lit surfaces keep the mean.
 - Any engine whose materials add a cube picture can use it: the cook only needs to run the material for a given light and angle.
