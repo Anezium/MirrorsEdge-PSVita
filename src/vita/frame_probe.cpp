@@ -13,7 +13,7 @@ bool FrameProbe::write(const std::string& path, const std::string& scene, const 
         char magic[4];
         uint32_t version, record_bytes, records, lost;
         char scene[64], checkpoint[44];
-    } header{{'M', 'E', 'F', 'P'}, 4, sizeof(FrameRecord), uint32_t(end - first), uint32_t(first - written_), {}, {}};
+    } header{{'M', 'E', 'F', 'P'}, 5, sizeof(FrameRecord), uint32_t(end - first), uint32_t(first - written_), {}, {}};
     static_assert(sizeof header == 128, "tools/frame_probe.py reads this layout");
     const auto name = scene.substr(scene.find_last_of("/\\") + 1);
     std::strncpy(header.scene, name.c_str(), sizeof header.scene - 1);

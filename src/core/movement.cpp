@@ -4256,4 +4256,26 @@ bool anim_notify_slide_to_target(World& w, Object* pawn, Object* notify, Vec3 sa
     return true;
 }
 
+// The middle of AActor::vf_21C (PC 0x00f04201..0x00f04476): a pawn whose clip gives the speed goes along the way of the
+// track, but no further than the clip went. The clip has then spent its step. PreviousRMM as in CalcVelocity.
+Vec3 me_track_step_of_a_clip(World& w, Object* pawn, const Vec3& from, const Vec3& to) {
+    Object* mesh = w.get_object(pawn, "Mesh");
+    if (!mesh || !mesh->props || w.get_byte(mesh, "RootMotionMode") != 1 || w.get_byte(mesh, "PreviousRMM") == 2) return to;
+    const Vec3 way{to.x - from.x, to.y - from.y, to.z - from.z};
+    const float length = std::sqrt(way.x * way.x + way.y * way.y + way.z * way.z);
+    if (!(length > 1e-4f) || !(length < 200.f)) return to;
+    const Property* atom = w.prop_of(mesh, "RootMotionDelta");
+    const Struct* type = atom ? prop_struct_type(const_cast<Property*>(atom)) : nullptr;
+    const Property* translation = type ? type->find_prop(translation_name()) : nullptr;
+    if (!translation) return to;
+    Vec3 step;
+    uint8_t* at = mesh->props + atom->offset + translation->offset;
+    std::memcpy(&step, at, sizeof step);
+    std::memset(at, 0, sizeof step);
+    const float reach = std::sqrt(step.x * step.x + step.y * step.y + step.z * step.z);
+    if (reach >= length) return to;
+    const float part = reach / length;
+    return {from.x + way.x * part, from.y + way.y * part, from.z + way.z * part};
+}
+
 }  // namespace amr

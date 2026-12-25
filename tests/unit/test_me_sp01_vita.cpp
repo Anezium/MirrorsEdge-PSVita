@@ -54,6 +54,7 @@
 #include "core/me_navigation.h"
 #include "core/particle_source.h"
 #include "core/me_parkour.h"
+#include "core/me_rigid_body.h"
 #include "core/me_save.h"
 #include "core/movement.h"
 #include "core/natives_engine.h"
@@ -8514,21 +8515,22 @@ TEST(me_story_every_man_of_the_zone_fights) {
 // the PC destroys a man who would stand in another and the factory takes its next point.
 TEST(me_story_nobody_is_born_inside_another) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
-    const char* wish = std::getenv("ME_STORY_GUARDS");
-    if (!data || !stage || !table || !wish || std::string_view(wish).substr(0, 5) != "SP08 ") {
-        amrtest::skip("needs ME_SP01_DATA, ME_STORY_TABLE, ME_STORY_STAGE of SP08 and ME_STORY_GUARDS=SP08 CP_Vent or Atrium_soft_cp");
+    const std::string stage_of = std::string(stage ? stage : "") + "/sp08";
+    if (!data || !stage || !table || !std::filesystem::exists(stage_of)) {
+        amrtest::skip("needs ME_SP01_DATA, ME_STORY_TABLE and ME_STORY_STAGE with SP08");
         return;
     }
     std::ifstream rows(table);
     campaign::add_chapters(rows);
     int born = 0, inside = 0;
-    for (uint32_t seed = 1; seed <= 6; ++seed) {
+    for (uint32_t run = 0; run < 12; ++run) {
+        const uint32_t seed = run % 6 + 1;
+        const std::string point = run < 6 ? "CP_Vent" : "Atrium_soft_cp";
         Sp01VitaOptions opt;
         opt.chapter = "SP08";
         opt.language = "INT";
         opt.root = data;
-        opt.stage = stage;
-        const std::string point = std::string(wish).substr(5);
+        opt.stage = stage_of;
         std::string why;
         Sp01VitaSession session;
         if (!session.boot(opt, why) || !session.start(why) || !session.resume_checkpoint(point, why)) throw std::runtime_error(point + ": " + why);
@@ -8564,13 +8566,13 @@ TEST(me_story_nobody_is_born_inside_another) {
                     const auto [other_r, other_h] = size(other);
                     if (std::hypot(to.x - at.x, to.y - at.y) >= r + other_r - 1 || std::abs(to.z - at.z) >= h + other_h - 1) continue;
                     ++inside;
-                    std::printf("    seed %u tick %d: %s inside %s\n", seed, tick, names().str(man->name).c_str(), names().str(other->name).c_str());
+                    std::printf("    %s seed %u tick %d: %s inside %s\n", point.c_str(), seed, tick, names().str(man->name).c_str(), names().str(other->name).c_str());
                 }
             }
         }
     }
     std::printf("    %d men born, %d inside another\n", born, inside);
-    CHECK(born >= 12);
+    CHECK(born >= 24);
     CHECK_EQ(inside, 0);
 }
 
@@ -14258,6 +14260,7 @@ TEST(me_flight_the_loose_door_of_the_office_stays_under_a_blow_and_bullets) {
 // Her barge on the same door, against the PC (25 Dec 2026, loose-door-pc, dtouch and dblow): run and press, then a press
 // from a stand against it. The first movement is that of the PC, the foot slides farther before it rests.
 TEST(me_flight_a_barge_moves_the_loose_door_of_the_office) {
+    const LooseNewWay way;
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
     for (const bool runs : {true, false}) {
@@ -14276,8 +14279,16 @@ TEST(me_flight_a_barge_moves_the_loose_door_of_the_office) {
             game.ticks(60, 0, true);
             game.ticks(20);
         }
-        int moved = 0, rests = 0;
+        int moved = 0, rests = 0, knocks = 0;
+        auto* audio = audio_instance(*session.runtime().vm);
+        auto* knock = w.get_object(me_prop_material(w, door), "ImpactSound");
+        CHECK(audio && knock);
         for (int i = 1; i <= 120; ++i) {
+            for (const auto* part : {"ImpactSoundComponent", "ImpactSoundComponent2"}) {
+                auto* sound = w.get_object(door, part);
+                CHECK(sound && w.get_object(sound, "SoundCue") == knock);
+                knocks += audio && sound && audio->component_is_playing(sound);
+            }
             game.ticks(1, i <= 3 ? MeSquare : 0, runs && i <= 30);
             const Vec3 at = w.get_vec(door, "Location"), speed = w.get_vec(door, "Velocity"), spin = w.get_vec(door, "AngularVelocity");
             if (!moved && (at.x != stood.x || at.y != stood.y)) {
@@ -14305,6 +14316,9 @@ TEST(me_flight_a_barge_moves_the_loose_door_of_the_office) {
         CHECK(std::abs(turn.roll + 1333) < 1200);    // it leans and does not fall
         CHECK(!w.get_bool(door, "bHidden"));
         if (runs) CHECK(her.x > 5800.f);
+        CHECK(knocks > 0);
+        CHECK(w.get_float(door, "LastImpactTime") > 0);
+        CHECK(w.get_object(door, "ImpactEffectComponent") != nullptr);
         game.ticks(60);
         std::printf("    three seconds later: live %d hidden %d\n", w.is_live(door), w.is_live(door) && w.get_bool(door, "bHidden"));
         check_no_script_gap(w);

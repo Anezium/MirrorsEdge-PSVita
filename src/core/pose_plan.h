@@ -312,6 +312,10 @@ struct LimbPull {
     bool keeps_roll = false;   // the upper arm keeps its roll
     bool takes_turn = false;   // the hand turns like `from`
     bool before_springs = false;
+    bool along_y = false;      // the bones are along Y and bend around X, as a leg, not along X around Y
+    // Of a foot: the bones may stay where they are, and the foot may turn to the ground.
+    bool bends = true, turns = false;
+    Quat turn;
     void apply(const SkelMesh& mesh, BoneXform* local) const;
 };
 
@@ -413,6 +417,7 @@ struct PosePlan {
     std::vector<FaceMove> face;
     std::vector<BoneShift> shifts;
     std::vector<LimbPull> limbs;  // in the order of the tree
+    std::vector<LimbPull> feet;   // on the ground, found from the pose without them
     std::vector<BoneTurn> turns;
     std::vector<BoneAim> arms;
     HeadLook look;            // last: the chest and its springs come before

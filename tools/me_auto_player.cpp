@@ -23,6 +23,7 @@
 #include "me_route_aircraft.h"
 #include "me_route_limit.h"
 #include "me_route_menus.h"
+#include "particle_cost.h"
 #include "me_route_cost.h"
 #include "me_route_work.h"
 #include "me_console_stream.h"
@@ -446,6 +447,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     // The voice manager draws the take of every line once, while its level loads.
     if (const char* seed = std::getenv("ME_ROUTE_BOOT_SEED")) core_natives_seed(uint32_t(std::strtoul(seed,nullptr,0)));
     RouteMenus menus;
+    me::ParticleCost particle_cost;
     Sp01VitaSession game;
     std::string why;
     if (!game.boot(opt,why)) throw std::runtime_error(why);
@@ -627,6 +629,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         record(report,game,v,player,timed);
         if (zones.empty() || zones.back() != report.zone) zones.push_back(report.zone);
         ticks.row(game,frame,player.line(),pad);
+        particle_cost.tick(game,frame);
         if (std::getenv("ME_ROUTE_AI_TRACE")) trace_hit(report,game,health);
         if (frame%15 == 0 || player.line()!=line || move!=v.move || player.done()) {
             line = player.line();
@@ -660,6 +663,12 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
                     w.event(pawn,"Suicide");
                 }
             }
+        }
+        // ME_ROUTE_DIE=FRAME: she dies there once, to see what a restart puts back.
+        if (static const char* die = std::getenv("ME_ROUTE_DIE"); die && frame == std::atoi(die)) {
+            const auto* player = w.local_player();
+            auto* pawn = player && player->controller() ? w.get_object(player->controller(),"Pawn") : nullptr;
+            if (pawn && w.is_live(pawn)) w.event(pawn,"Suicide");
         }
         breaks.before(w,game.story(),frame);
         // ME_ROUTE_PUT="FRAME X Y Z;...": the player stands there from that frame on, to see what a detour brings.
@@ -759,6 +768,11 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     if (const auto line = report.left_out_line(); !line.empty()) std::fprintf(stderr,"%s\n",line.c_str());
     if (!player.failure.empty()) std::fprintf(stderr,"%s\n",player.failure.c_str());
     for (const auto& name : report.moved) std::fprintf(stderr,"moved %s\n",name.c_str());
+    if (snapshot) {
+        const auto& shapes = game.characters().arm_shapes().counts();
+        std::fprintf(stderr,"arm shapes: %llu changes, %zu vertices, highest weight %.3f\n",
+            static_cast<unsigned long long>(shapes.applied),shapes.vertices,shapes.most);
+    }
     if (snapshot) std::fprintf(stderr,"mover bindings: full syncs %llu, searched by path %llu, path entries forced %llu\n",
         static_cast<unsigned long long>(full_syncs),static_cast<unsigned long long>(plan.questions()),static_cast<unsigned long long>(forced_paths));
     streams.join();

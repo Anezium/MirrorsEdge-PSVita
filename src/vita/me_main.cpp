@@ -57,6 +57,7 @@
 #include "core/me_sp01.h"
 #include "core/me_ragdoll.h"
 #include "core/particle_life.h"
+#include "core/particle_look.h"
 #include "core/template_copy.h"
 #include "core/me_world.h"
 #include "core/scene_binding.h"
@@ -1415,6 +1416,20 @@ int main() {
         std::fprintf(file, "ME beam_slow=%d\n", amr::vita::beam_slow);
         amr::vita::beam_backs = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_backs.flag", &mode_stat) == 0;
         std::fprintf(file, "ME beam_backs=%d\n", amr::vita::beam_backs);
+        // particles.flag holds 0: none, 1: smoke thins out as it grows on the screen, 2 or nothing: all, 3: all, but
+        // no smoke at half its size, to compare the cost. Without the file: none.
+        int particles = 0;
+        if (std::ifstream flag(AMR_VITA_DATA_ROOT "/particles.flag"); flag && !(flag >> particles)) particles = 2;
+        amr::particles::cover_limit = particles == 1 ? amr::particles::small_cover : 0;
+        amr::vita::particle_half_smoke = particles != 3;
+        if (particles > 0) {
+            std::string why;
+            if (!amr::particles::looks().load(AMR_VITA_DATA_ROOT "/particles/looks.tsv", &why))
+                std::fprintf(file, "ME particles: %s\n", why.c_str());
+        }
+        std::fprintf(file, "ME particles=%d looks=%u cover_limit=%.3f\n", particles, unsigned(amr::particles::looks().size()), double(amr::particles::cover_limit));
+        amr::vita::particles_blink = sceIoGetstat(AMR_VITA_DATA_ROOT "/particle_gpu.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME particles_blink=%d\n", amr::vita::particles_blink);
         amr::vita::sun_haze = sceIoGetstat(AMR_VITA_DATA_ROOT "/sun_haze.flag", &mode_stat) == 0;
         std::fprintf(file, "ME sun_haze=%d\n", amr::vita::sun_haze);
         amr::height_fog = sceIoGetstat(AMR_VITA_DATA_ROOT "/height_fog.flag", &mode_stat) == 0;
@@ -1528,6 +1543,8 @@ int main() {
         std::fprintf(file, "ME mover_tree_slow=%d\n", amr::mover_tree_slow);
         amr::pose_chain_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_chain_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME pose_chain_slow=%d\n", amr::pose_chain_slow);
+        amr::feet_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/feet_off.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME feet_off=%d\n", amr::feet_off);
         amr::own_meshes = sceIoGetstat(AMR_VITA_DATA_ROOT "/own_meshes.flag", &mode_stat) == 0;
         std::fprintf(file, "ME own_meshes=%d\n", amr::own_meshes);
         amr::anim_whole_keys = sceIoGetstat(AMR_VITA_DATA_ROOT "/whole_keys.flag", &mode_stat) == 0;
@@ -1540,6 +1557,13 @@ int main() {
         std::fprintf(file, "ME particle_order_slow=%d\n", amr::particle_order_slow);
         amr::particle_hits_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_particle_hits.flag", &mode_stat) == 0;
         std::fprintf(file, "ME no_particle_hits=%d\n", amr::particle_hits_off);
+        amr::particles::fluid_clock_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_fluid_clock.flag", &mode_stat) == 0;
+        amr::particles::fluid_move_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_fluid_move.flag", &mode_stat) == 0;
+        amr::particles::fluid_push_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_fluid_push.flag", &mode_stat) == 0;
+        amr::particles::draw_unseen = sceIoGetstat(AMR_VITA_DATA_ROOT "/draw_unseen_particles.flag", &mode_stat) == 0;
+        amr::particles::fluid_limit_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_fluid_limit.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME no_fluid_clock=%d no_fluid_move=%d no_fluid_push=%d no_fluid_limit=%d\n", amr::particles::fluid_clock_off,
+                     amr::particles::fluid_move_off, amr::particles::fluid_push_off, amr::particles::fluid_limit_off);
         amr::crowd_on = sceIoGetstat(AMR_VITA_DATA_ROOT "/crowd.flag", &mode_stat) == 0;
         amr::crowd_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/crowd_slow.flag", &mode_stat) == 0;
         amr::crowd_walk_only = sceIoGetstat(AMR_VITA_DATA_ROOT "/crowd_walk_only.flag", &mode_stat) == 0;
@@ -1608,6 +1632,8 @@ int main() {
         std::fprintf(file, "ME idle_nodes_slow=%d\n", amr::idle_nodes_slow);
         amr::vita::prop_clips_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/prop_clips_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME prop_clips_slow=%d\n", amr::vita::prop_clips_slow);
+        amr::vita::arm_shapes_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/arm_shapes_off.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME arm_shapes_off=%d\n", amr::vita::arm_shapes_off);
         amr::vita::npc_scan_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/npc_scan_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME npc_scan_slow=%d\n", amr::vita::npc_scan_slow);
         amr::full_skel_mesh = sceIoGetstat(AMR_VITA_DATA_ROOT "/full_skel_mesh.flag", &mode_stat) == 0;

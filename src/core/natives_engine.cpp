@@ -1845,9 +1845,15 @@ void n_IsHumanControlled(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, controller && pc && controller->is_a(pc));
 }
 
-// USkeletalMeshComponent::AttachComponent (SUB_82712E00): attaches Component to
-// a bone of this skeletal mesh, keeping the attachments array and the
-// component's AttachedToSkelComponent. No skeletal mesh asset exists here.
+// USkeletalMeshComponent::AttachComponent (SUB_82712E00, PC 0x00d25080 and 0x00d24e40): the component enters the list of
+// the mesh with its bone, offset, angle and scale, and follows the bone. With a bone that the mesh has not it stays in the
+// list and is nowhere to be seen.
+bool remove_skeletal_attachment(Object* mesh, Object* component,
+                                std::vector<Object*>* pending = nullptr);
+
+void attachments_add(Object* skel, Object* component, Name bone, const Vec3* loc = nullptr, const Rot3* rot = nullptr,
+                     const Vec3* scale = nullptr);
+
 void n_AttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* component = vm.get_object(f);
     Name bone = vm.get_name(f);
@@ -1857,26 +1863,24 @@ void n_AttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.get_struct(f, &rot, sizeof rot);
     Vec3 scale{};
     vm.get_struct(f, &scale, sizeof scale);
+    if (!vm.last_parm_given()) scale = {1, 1, 1};
     vm.finish(f);
     (void)r;
-    (void)bone;
-    (void)loc;
-    (void)rot;
-    (void)scale;
-    W(vm, f).set_skeletal_attachment(component, self);
-    if (component && component->props)
-        if (ParticleLife* life = W(vm, f).particle_life())
-            life->attached(component, W(vm, f).get_object(self, "Owner"));
-    log_once(vm, "Engine.SkeletalMeshComponent.AttachComponent",
-             "skeletal meshes are decoded and animated (animtree.cpp), but bone attachment is "
-             "not simulated; AttachedToSkelComponent is written and the attachment transform is "
-             "dropped");
+    if (!component || !component->props || !self || !self->props) return;
+    World& world = W(vm, f);
+    const auto previous = world.skeletal_attachment(component);
+    if (previous.parent && previous.parent != self) remove_skeletal_attachment(previous.parent, component);
+    attachments_add(self, component, bone, &loc, &rot, &scale);
+    world.set_skeletal_attachment(component, self);
+    ParticleLife* life = world.particle_life();
+    if (!life) return;
+    if (obj_ref(world, self, "SkeletalMesh") && !animtree_has_bone(world, self, bone)) return life->detached(component);
+    particles::VisualPose offset;
+    offset.origin = loc;
+    collision_rot_axes(rot.pitch, rot.yaw, rot.roll, &offset.axes[0].x, &offset.axes[1].x, &offset.axes[2].x);
+    offset.scale = scale;
+    life->attached(component, world.get_object(self, "Owner"), self, bone, offset);
 }
-
-bool remove_skeletal_attachment(Object* mesh, Object* component,
-                                std::vector<Object*>* pending = nullptr);
-
-void attachments_add(Object* skel, Object* component, Name bone);
 
 // USkeletalMeshComponent::IsComponentAttached: whether the given component is
 // attached to this skeletal mesh component. The runtime tracks the skeletal
@@ -3397,8 +3401,14 @@ void n_SetDecalMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
 // AKActor::GetKActorPhysMaterial (SUB_824F0430): the physical material the
 // rigid body's contact would use; there is no body or physics material here.
-void n_GetKActorPhysMaterial(Vm& vm, Frame& f, Object*, uint8_t* r) {
+// Mirror's Edge has bodies: its script makes the sound and the dust of the prop from the answer (0x00af8fe0).
+void n_GetKActorPhysMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
+    World& w = W(vm, f);
+    if (w.linker().profile() == GameProfile::MirrorsEdge && !loose_old) {
+        if (r) put_object(r, me_prop_material(w, self));
+        return;
+    }
     log_once(vm, "Engine.KActor.GetKActorPhysMaterial",
              "physics bodies are not simulated; no physical material is resolved");
     if (r) put_object(r, nullptr);
@@ -6231,7 +6241,7 @@ Vec3 based_position_world(World& w, Object* o, const char* name) {
 // USkeletalMeshComponent's Attachments array (Attachment structs with a
 // Component and a BoneName), the list AttachComponentToSocket appends to and
 // DetachComponent removes from.
-void attachments_add(Object* skel, Object* component, Name bone) {
+void attachments_add(Object* skel, Object* component, Name bone, const Vec3* loc, const Rot3* rot, const Vec3* scale) {
     Property* ap = class_prop(skel, "Attachments");
     if (!ap || ap->pk != PropKind::Array || !skel || !skel->props) return;
     auto* arr = reinterpret_cast<ScriptArray*>(skel->props + ap->offset);
@@ -6242,12 +6252,20 @@ void attachments_add(Object* skel, Object* component, Name bone) {
     Property* bp = s->find_prop(names().make("BoneName"));
     if (!cp) return;
     const int32_t es = inner->elem_size;
+    const auto place = [&](uint8_t* e) {
+        const std::pair<const char*, const void*> fields[] = {{"RelativeLocation", loc}, {"RelativeRotation", rot}, {"RelativeScale", scale}};
+        for (const auto& [name, value] : fields) {
+            const Property* p = value ? s->find_prop(names().make(name)) : nullptr;
+            if (p && p->pk == PropKind::Struct) std::memcpy(e + p->offset, value, 12);
+        }
+    };
     for (int32_t i = 0; i < arr->num; ++i) {
         uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
         Object* cur = nullptr;
         std::memcpy(&cur, e + cp->offset, sizeof cur);
         if (cur == component) {
             if (bp && bp->pk == PropKind::Name) std::memcpy(e + bp->offset, &bone, sizeof bone);
+            place(e);
             return;
         }
     }
@@ -6257,6 +6275,7 @@ void attachments_add(Object* skel, Object* component, Name bone) {
     std::memcpy(e + cp->offset, &component, sizeof component);
     note_reference(skel, component);
     if (bp && bp->pk == PropKind::Name) std::memcpy(e + bp->offset, &bone, sizeof bone);
+    place(e);
 }
 
 // UParticleSystemComponent::SetVectorParameter/SetColorParameter store into the
@@ -6627,6 +6646,8 @@ void n_ReattachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (Property* p = class_prop(component, "bAttached"))
             if (p->pk == PropKind::Bool) bool_set(p, component->props + p->offset, false);
     }
+    ParticleLife* const life = W(vm, f).particle_life();
+    if (life) life->detached(component);
     array_add(self, "Components", component);
     if (component->props) {
         if (Property* p = class_prop(component, "Owner"))
@@ -6634,6 +6655,7 @@ void n_ReattachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (Property* p = class_prop(component, "bAttached"))
             if (p->pk == PropKind::Bool) bool_set(p, component->props + p->offset, true);
     }
+    if (life) life->attached(component, self);
     log_once(vm, "Engine.Actor.ReattachComponent",
              "the component is detached and re-added to Components with Owner/bAttached set; the "
              "component scene and bWillReattach are not simulated");

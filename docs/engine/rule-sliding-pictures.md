@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: proposed
 commits: [c958eeccb, 7cd1574ca, cede2fd55]
-files: [tools/me_sp01_cook.cpp, tools/me_diffuse_material.h]
+files: [tools/me_sp01_cook.cpp, tools/me_diffuse_material.h, tools/cook_check/known.tsv]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -46,6 +46,11 @@ format of the files is the same.
 - Chapter 2: the grey walls of the shaft are gone, and so is a white blob that was a light shaft.
 - The water is weaker than in the PC game: it adds 55 to 65 % of the PC's green and blue, 80 % of the red. The ribbons are
   wider and softer, without glints.
+- `tools/cook_check/known.tsv`: 41 rows said "unsupported Panner" or "unsupported Rotator". They are replaced one
+  for one, with the same number of draws, so no new surface is allowed. 35 now say `still-picture`: these are the surfaces this
+  rule repairs. The other 6 are `M_ACRooftop_14_Fan` and say `cutout-by-texture-only`: its graph is complete now, but it is a
+  cutout material with no mask connected, and the older rule for those keeps the plain texture. It is drawn as before: same
+  flags, same texture, and that texture has no transparent texel (0 of 16384), so nothing is cut that the PC draws.
 
 ## Limits and reuse
 - NOT FINISHED: the water stands still in g20, and the belts and fans too. The movement is planned for g21. The waterfall

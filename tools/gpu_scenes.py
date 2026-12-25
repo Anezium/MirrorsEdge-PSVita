@@ -13,10 +13,11 @@ import statistics
 import struct
 
 HEADER = struct.Struct("<4s5I64s40s512s")
-MOST = 13
-FRAME = struct.Struct(f"<Q2I{3 * MOST}II{MOST}BB2x")
+MOST = 14
+FRAME = struct.Struct(f"<Q2I{3 * MOST}II{MOST}BB5x")
+BEFORE = struct.Struct("<Q2I39II13BB2x")  # 25 December: before the picture of the smoke
 OLDER = struct.Struct("<Q2I33II11BB4x")  # up to 25 December: 11 scenes, and the fog was counted in the scene after it
-LAYOUTS = {FRAME.size: (FRAME, MOST), OLDER.size: (OLDER, 11)}
+LAYOUTS = {FRAME.size: (FRAME, MOST), BEFORE.size: (BEFORE, 13), OLDER.size: (OLDER, 11)}
 NEAR = 30  # microseconds: two ends seen together, so the first of them was seen too late
 
 

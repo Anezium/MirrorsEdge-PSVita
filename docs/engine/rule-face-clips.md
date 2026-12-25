@@ -49,7 +49,7 @@ with the other things that a level keeps, and leave with their level.
 - `me_face_clock_starts_with_the_first_tick_and_ends_with_the_last_key`.
 - `me_face_tracks_of_the_game_move_and_let_go`: the 13 tracks of eight levels. Nine have their clip, and each plays to its last
   key, between 145 and 3,473 frames of 1/30 s. All 33 bones of the face are in the mesh and rest in the same pose. After the
-  clip the body has the bytes of a pose without a face. A jump starts nothing, the end of the scene ends the face, and a
+  clip the body has the bytes of a pose without a face. A jump starts nothing, the end of the scene or of its level ends the face, and a
   second start of the scene plays the clip again. A clip on a figure that no scene has posed yet leaves nothing behind.
 - `me_face_lies_over_the_pose_of_a_tree`: the handler of the action starts a clip on a body with an animation tree. Each bone
   of the face stands where the pose without it and the face alone put it, no other bone changes, in the plan and in the whole
@@ -57,8 +57,8 @@ with the other things that a level keeps, and leave with their level.
 - `me_face_switched_off_reads_nothing`: with the switch a level keeps no asset and no set.
 - `me_face_comes_before_the_controls`: a control that moves a bone in its own space follows the axes that the face has turned.
 
-Ten wrong programs, one for each rule of the arithmetic, the clock and the reader, were red. So were eight wrong
-engines: a jump that starts a clip, a scene that ends without its face, a body that keeps the face, the clock of the files, no
+Ten wrong programs, one for each rule of the arithmetic, the clock and the reader, were red. So were nine wrong
+engines: a jump that starts a clip, a scene or a level that ends without its face, a body that keeps the face, the clock of the files, no
 face in the plan, none in the whole pose, the face after the controls, and a second start without the clip.
 
 ## Limits and reuse

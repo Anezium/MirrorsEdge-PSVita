@@ -582,6 +582,11 @@ void n_SetSkelControlActive(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     if (AnimTreeRuntime* rt = runtime(vm, self)) rt->set_control_active(self, active);
 }
+// PC 0x012209a0: the next tick starts from where the clip has the foot.
+void n_OnFootControlActive(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    if (Property* p = prop(self, "bResetOnActivated")) bool_set(p, self->props + p->offset, true);
+}
 void n_SetSkelControlStrength(Vm& vm, Frame& f, Object* self, uint8_t*) {
     float strength = vm.get_float(f);
     float blend = vm.get_float(f);
@@ -764,6 +769,7 @@ void register_anim_natives(Vm& vm, World& world) {
         {"Engine.MorphNodeWeight.SetNodeWeight", n_SetNodeWeight},
         {"Engine.SkelControlBase.SetSkelControlActive", n_SetSkelControlActive},
         {"Engine.SkelControlBase.SetSkelControlStrength", n_SetSkelControlStrength},
+        {"TdGame.TdSkelControlFootPlacement.OnSkelControlActive", n_OnFootControlActive},
         {"Engine.SkelControlLookAt.SetLookAtAlpha", n_SetLookAtAlpha},
         {"Engine.SkelControlLookAt.SetTargetLocation", n_SetTargetLocation},
         {"Engine.SkelControlLookAt.InterpolateTargetLocation", n_InterpolateTargetLocation},

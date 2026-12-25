@@ -293,6 +293,11 @@ TEST(me_face_tracks_of_the_game_move_and_let_go) {
             CHECK(faces.playing(component));
             stop();
             CHECK(!faces.playing(component));  // the end of the scene ends the face
+            m->activate(op, 0);
+            m->set_position(op, start + .01f, false);
+            CHECK(faces.playing(component));
+            m->clean_up(op);
+            CHECK(!faces.playing(component));  // so does the end of its level
         }
     }
     std::printf("    COUNT tracks %d, with a clip %d; cues that are silent %d, with a voice %d\n", tracks, played, silent, loud);

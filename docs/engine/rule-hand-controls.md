@@ -87,9 +87,7 @@ movers near her now: +0.012 million a tick in the Office (+0.010..+0.014, collis
 ## Limits and reuse
 - When this was written no recording of the PC showed a pistol, a ledge, a vault or a look down in a run. Those were read from
   the machine code and tested against its formulas. `rule-arms-and-camera-follow.md` has the recordings.
-- The feet (`TdSkelControlFootPlacement`, PC 0x01223770) have no control, by decision. The PC turns it on for about 0.4 s
-  when she crouches from a walk or stands up again (a timer of 0.2 s, then a blend of 0.2 s), and it moves the legs only
-  on a slope or a step. In 18 PC recordings its strength leaves 0 in two, for 11 ticks each. See `KNOWN_DIVERGENCES.md`.
+- The feet (`TdSkelControlFootPlacement`, PC 0x01223770) have [their own entry](rule-feet-on-the-ground.md).
 - The eyes, the heads and the eyelids of the policemen are in `src/core/me_training.cpp`.
 - `SkelControlLimb` belongs to the engine. A tree with other axes than `X` and `Y`, or with `bMaintainEffectorRelRot`, is
   left alone with a note in the log.
