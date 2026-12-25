@@ -2688,7 +2688,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         for (auto* variable : named_variables(op, "IntResult")) set_var_int(variable, result);
         if (auto* p = world_.prop_of(op, "IntResult")) int_put(p, op->props, result);
         world_.set_float(op, "FloatResult", float(result));
-    } else if (retail_extent_enabled() && cls == "Engine.SeqAct_SubtractFloat") {
+    } else if (retail_extent_enabled() && (cls == "Engine.SeqAct_AddFloat" || cls == "Engine.SeqAct_SubtractFloat")) {
+        // 0x00e17ea0 and 0x00e18b50
         const auto value = [&](const char* connector, const char* field) {
             float sum = 0.f;
             bool found = false;
@@ -2701,8 +2702,11 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             }
             return found ? sum : world_.get_float(op, field);
         };
-        const float result = value("A", "ValueA") - value("B", "ValueB");
+        const float a = value("A", "ValueA"), b = value("B", "ValueB"), result = cls == "Engine.SeqAct_AddFloat" ? a + b : a - b;
         world_.set_float(op, "FloatResult", result);
+        const auto whole = int32_t(std::lrint(result));  // to the nearest, a half to the even one
+        if (auto* p = world_.prop_of(op, "IntResult")) int_put(p, op->props, whole);
+        for (auto* variable : named_variables(op, "IntResult")) set_var_int(variable, whole);
         for (auto* variable : named_variables(op, "FloatResult")) {
             if (auto* named = resolve_named(variable)) variable = named;
             if (variable && variable->props) float_put(kprop(variable, KFloatValue), variable->props, result);
