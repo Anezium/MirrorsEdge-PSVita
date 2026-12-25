@@ -3,7 +3,7 @@ title: Draw a second view of the scene into a picture of its own
 kind: rule
 scope: engine
 status: host-proven
-commits: [07973939]
+commits: [07973939, 4d8aa8536]
 files: [src/vita/second_view.h, src/vita/render_second.cpp, src/vita/scene_lod_stream.cpp, src/vita/level_resident.cpp, src/vita/render.cpp, src/vita/gpu_scenes.h, tools/gpu_scenes.py]
 games: [Mirror's Edge]
 ---

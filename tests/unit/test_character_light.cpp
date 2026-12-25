@@ -345,6 +345,15 @@ TEST(character_light_spreads_its_rays_over_the_ticks) {
         lights.tick(w, t);
         for (size_t p = 0; p < people.size(); ++p) (void)lights.sample(w, people[p], mesh, places[p ? p : 1], t, p != 0);
     }
+    // Just after a sum that nobody saw: later the wait is over, and any fade would end at once.
+    // The others are not asked any more; after 30 ticks the sums that they had begun are done.
+    auto unseen = lights.counts.sums;
+    for (int i = 0; i < 600 && (i <= 30 || lights.counts.sums == unseen); ++i, t += 1/60.) {
+        if (i == 30) unseen = lights.counts.sums;
+        lights.tick(w, t);
+        (void)lights.sample(w, people[0], mesh, places[1], t, false);
+    }
+    CHECK(lights.counts.sums > unseen);
     lights.tick(w, t);
     auto there = lights.sum(w, people[0], places[1], settings, false);
     there.add(lights.sum(w, people[0], places[1], settings, true));

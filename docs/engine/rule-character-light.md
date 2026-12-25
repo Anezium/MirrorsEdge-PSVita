@@ -3,7 +3,7 @@ title: Light people with the lamps of the levels around them
 kind: rule
 scope: engine
 status: proposed
-commits: [65028481, 5c9aa2b7, 0bbae5d6, c17fbdd3, a5d07aff, 31bd026f5, 07b6e29ae, 56722e642, 951a31773, 01cacd64d, 29a23bc1f]
+commits: [65028481, 5c9aa2b7, 0bbae5d6, c17fbdd3, a5d07aff, 31bd026f5, 07b6e29ae, 56722e642, 951a31773, 01cacd64d, 29a23bc1f, 4d8aa8536]
 files: [src/core/character_light.h, src/core/character_light.cpp, src/core/level_collision.cpp, src/vita/npc_light.cpp, src/vita/alice_file.h, src/core/material.cpp, tools/me_cook_characters.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_characters.cpp, src/vita/render.cpp, shaders/tex_char_v.cg, src/vita/picture_below.h, src/vita/scene_app.cpp, tests/unit/test_character_light.cpp, tests/unit/test_second_view.cpp]
 games: [Mirror's Edge]
 ---
@@ -96,7 +96,11 @@ Without the light no picture is asked, and its target does not exist. The light 
 - `character_light_spreads_its_rays_over_the_ticks`: at most one ray in a tick, and the same light in the end as the sum
   at once.
 
-The places of all actors are equal with and without the light on all 17,429 ticks of the Flight route.
+The state of all actors and the skinned vertices are equal with and without the light on every tick of the Flight route, seeds 1 to 3.
+
+COMPUTED for the Vita from the instructions of the host on that route, 17,387 ticks: the lamps cost .047 ms in the mean, .301
+at the 99th percentile, .915 at most, and 183 ticks are over .3 ms. The longer wait far away took only 7 % of the sums
+off (4,705 to 4,372): the people of this route are near, and a dear tick is one whole sum with its ray, not many sums.
 
 ## Limits and reuse
 - The picture below the player is cut at white, 1 over the exposure. People and particles are not in it, and it has run on no
