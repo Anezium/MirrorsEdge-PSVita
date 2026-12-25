@@ -35,7 +35,8 @@ class HostDisplay {
             munmap(b.base,b.reserved());
         }
     } memory_;
-    FlightDisplay request_;
+    LevelDisplay request_;
+    const campaign::ChapterSpec* chapter_ = nullptr;
     std::vector<unsigned> textures_;
     std::vector<SceneDraw> draws_;
     std::vector<float> centers_;
@@ -54,7 +55,9 @@ public:
 
     void open(const std::string& chapter, const std::string& stage) {
         const auto* path = std::getenv("ME_LEVEL_PACK");
-        if (chapter != "SP01b" || !path) return;
+        if (!path) return;
+        chapter_ = campaign::chapter_for_id(chapter);
+        if (!chapter_) throw std::runtime_error("no chapter " + chapter);
         auto& o = options;
         o.enabled = o.index16 = o.index_cdram = true;
         o.cull_pixels = 14;
@@ -64,15 +67,13 @@ public:
         o.bias = 1.45f;
         std::string why;
         if (!resident.open(path, 80*levels::MiB, true, o, nullptr, why)) throw std::runtime_error(why);
-        const auto& spec = *campaign::chapter_for_id(chapter);
-        if (!resident.directory().matches(stage, spec.persistent, spec.zones.size(), why))
+        if (!resident.directory().matches(stage, chapter_->persistent, chapter_->zones.size(), why))
             throw std::runtime_error(why);
         enabled = true;
     }
 
     bool frame(Sp01VitaSession& session, bool commit = true) {
         if (!enabled) return false;
-        const auto& spec = *campaign::chapter_for_id("SP01b");
         const int zone = session.target_zone_index();
         const size_t before = resident.generation();
         std::string why;
@@ -82,7 +83,7 @@ public:
         while (resident.pending() && !resident.completed()) std::this_thread::sleep_for(std::chrono::microseconds(20));
         if (left_) --left_;
         resident.held = reads();
-        if (request_.sample(spec, session, resident) || resident.completed()) {
+        if (request_.sample(*chapter_, session, resident) || resident.completed()) {
             if (!resident.update(request_.visible, request_.ahead, [] {}, why, request_.requests)) throw std::runtime_error(why);
             if (before != resident.generation()) resident.assemble(scene, textures_);
             if (commit && zone != session.active_zone_index() &&

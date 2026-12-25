@@ -787,12 +787,13 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     const auto* restore = (checkpoint_replay || resume) ? spec.checkpoint(checkpoint) : nullptr;
     const int predicted = restore && (!prologue || restore->zone == 2) ? int(restore->zone) : 0;
     SceIoStat marker{};
-    const std::string pack = boot.root + "/sp01b/levels.vlp";
+    // Any chapter with a pack beside its zones keeps its picture from one zone to the next. Without: one scene per zone.
+    const std::string pack = session.stage() + "/levels.vlp";
     bool streamed = false;
-    if (spec.id == "SP01b" && sceIoGetstat(pack.c_str(), &marker) == 0 &&
+    if (sceIoGetstat(pack.c_str(), &marker) == 0 &&
         sceIoGetstat(AMR_VITA_DATA_ROOT "/zones.flag", &marker) < 0) {
         std::string reason;
-        streamed = amr::vita::levels::use_level_pack(pack, boot.root + "/sp01b", spec.persistent,
+        streamed = amr::vita::levels::use_level_pack(pack, session.stage(), spec.persistent,
                                                      spec.zones.size(), reason);
         if (!streamed) report(file, "stream open failed: " + reason + ", using zones");
     }

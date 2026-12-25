@@ -90,6 +90,7 @@ ChapterSpec flight() {
     s.completion = {"Stormdrain_p", "Canals"};
     s.assets = {"FX_TextureGeneric"};
     s.volume_levels = {"Escape_Intro", "Escape_Plaza", "Escape_Plaza_Spt"};
+    s.reads_after = {2, 6, 3, 4, 6, 6, 7, 8};  // E1 is a flight past the chase, and all of E5 is in E4
     populate(s, 9, {
         {"Escape_bac", {0, 1, 2, 3, 4, 5, 6, 7, 8}},
         {"Escape_Ext_Lgts", {0, 1, 2, 3, 4, 5, 6, 7, 8}},
@@ -524,6 +525,17 @@ Levels read_chapter_levels(const std::string& file) {
 
 Levels startup_packages() {
     return {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame", "TdSharedContent", "TdSpContent"};
+}
+
+int zone_to_read(const ChapterSpec& spec, int zone) {
+    if (zone < 0) return -1;
+    if (!spec.reads_after.empty()) return size_t(zone) < spec.reads_after.size() ? int(spec.reads_after[size_t(zone)]) : -1;
+    bool here = false;
+    for (const auto& cp : spec.checkpoints) {
+        if (int(cp.zone) == zone) here = true;
+        else if (here) return int(cp.zone);
+    }
+    return -1;
 }
 
 Levels late_levels(const ChapterSpec& spec, const Levels& zone) {

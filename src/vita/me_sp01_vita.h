@@ -567,6 +567,7 @@ public:
     const sp01::Levels& levels() const { return levels_; }
     std::string character_directory() const { return stage_ + (edge() ? "/scene/characters" : "/characters"); }
     const std::string& stage() const { return stage_; }
+    const campaign::ChapterSpec& chapter() const { return *chapter_; }
 
 private:
     MeRuntime runtime_;

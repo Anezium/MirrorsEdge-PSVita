@@ -512,7 +512,7 @@ TEST(flight_display_predicts_without_showing_hidden_levels) {
     amr::StreamingState state;
     auto roof = state.add_level("Escape_R1", "Escape_R1", true);
     auto street = state.add_level("Escape_ST1", "Escape_St1");
-    FlightDisplay display;
+    LevelDisplay display;
     CHECK(display.sample(spec, state, 6));
     CHECK(display.visible == (Resident::Names{"Escape_p", "Escape_R1"}));
     CHECK(display.ahead == spec.zones[7]);
@@ -529,6 +529,38 @@ TEST(flight_display_predicts_without_showing_hidden_levels) {
     CHECK(display.ahead == spec.zones[8]);
     CHECK(display.sample(spec, state, 8));
     CHECK(display.ahead.empty());
+}
+
+// The zones of a table have no order of their own: the story says which one comes next.
+TEST(level_display_reads_ahead_in_the_order_of_the_story) {
+    std::istringstream table("chapter\tT9\tStory\tOrder_p\t4\n"
+                             "level\tOrder_A\t0\nlevel\tOrder_B\t1\nlevel\tOrder_C\t2\nlevel\tOrder_D\t0\t3\n"
+                             "checkpoint\ta\t0\t0\ncheckpoint\ta2\t0\t5\ncheckpoint\tb\t1\t10\ncheckpoint\td\t3\t15\n"
+                             "default\ta\n");
+    CHECK(amr::campaign::add_chapters(table).empty());
+    const auto& spec = *amr::campaign::chapter_for_id("T9");
+    amr::StreamingState state;
+    state.add_level("Order_A", "Order_A", true);
+    LevelDisplay display;
+    CHECK(display.sample(spec, state, 0));
+    CHECK(display.ahead == spec.zones[1]);
+    CHECK(display.sample(spec, state, 1));
+    CHECK(display.ahead == spec.zones[3]);
+    CHECK(display.sample(spec, state, 3));
+    CHECK(display.ahead.empty());
+    CHECK(display.sample(spec, state, 2));  // no checkpoint of the story is there
+    CHECK(display.ahead.empty());
+}
+
+// Flight says it in its own description: E1 is a flight past the chase, and E5 is a part of E4.
+TEST(level_display_keeps_the_order_of_flight) {
+    const auto& spec = *amr::campaign::chapter_for_id("SP01b");
+    const int next[] = {2, 6, 3, 4, 6, 6, 7, 8, -1};
+    LevelDisplay display;
+    for (int zone = 0; zone < 9; ++zone) {
+        CHECK(display.sample(spec, amr::StreamingState(), zone));
+        CHECK(display.ahead == (next[zone] < 0 ? Resident::Names{} : spec.zones[size_t(next[zone])]));
+    }
 }
 
 // test_scene_chunks.py compares these source chunks against every zone.
