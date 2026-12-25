@@ -68,9 +68,9 @@ static_assert([] {
     return len2 > .999f && len2 < 1.001f && d[2] > 0 && l.strength > 0;
 }());
 constexpr int kMaxUiQuads = 512;
-constexpr size_t kPatcherBufferBytes = 64 * 1024;
+constexpr size_t kPatcherBufferBytes = 128 * 1024;  // 118 programs and more: the particles come last
 constexpr size_t kPatcherVertexUsseBytes = 64 * 1024;
-constexpr size_t kPatcherFragmentUsseBytes = 64 * 1024;
+constexpr size_t kPatcherFragmentUsseBytes = 128 * 1024;
 constexpr float kSkyR = 0.12f, kSkyG = 0.14f, kSkyB = 0.10f;
 constexpr float kPi = 3.14159265358979323846f;
 
@@ -3417,6 +3417,7 @@ void Renderer::set_fragment_tint(const float c[4], bool masked) {
 }
 
 void Renderer::set_character_uniforms(const float m[16], const CharacterLight& sampled, const CharacterShade* shade, uint32_t second) {
+    char_scale_ = 1;  // so that no way out of here keeps that of somebody else
     if (!char_light_) { set_vertex_matrix(m, false); return; }
     void* buffer = nullptr;
     if (sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
@@ -4561,6 +4562,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     prepare_ui(ui, language);
 
     if (particle_frame) prepare_particle_textures(*particle_frame);
+#ifdef ME_VITA
+    const bool looks = particle_frame && look_shaders_.ready && stage_particle_looks(*particle_frame, camera);
+#endif
     if (particle_probe && particle_frame) {
         for (const auto& batch : particle_frame->batches) {
             const auto it = particle_textures_.find(batch.material->texture);
@@ -4583,6 +4587,11 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         small_.asked = false;
     }
     prepare_mirror(scene_draws, camera, double(t_draw0) / 1e6);
+    if (looks) {
+        float whole[16];
+        camera_view_projection(camera, float(width_) / float(height_), whole);
+        draw_smoke_picture(*particle_frame, whole);
+    }
 #endif
     const int current = back_;
     // render_scale below 1.0 sends the 3D scene to the smaller target; the
@@ -4937,6 +4946,16 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         bool update_trail = airliner_slot_ >= 0;
 #endif
         for (const auto& entry : blended_order_) {
+#ifdef ME_VITA
+            // What is behind this glass or this beam comes first. The people are in the opaque class, already drawn.
+            if (looks && hsr_opaque_ && draw_particle_looks(*particle_frame, wvp, entry.distance)) {
+                cur_cull = -1;
+                cur_vp = nullptr; cur_fp = nullptr; cur_vstream = nullptr;
+                cur_tex0 = cur_tex1 = nullptr;
+                sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+                sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+            }
+#endif
             const SceneDraw& draw = scene_draws[entry.index];
             const auto [material, slot, lm_slot] = tables_.picture(draw);
             const uint32_t flags = material ? material->flags : 0;
@@ -5281,8 +5300,8 @@ bool Renderer::create_empty_scene(LogFn log) {
 // The two notes are those of GpuTiming, for the usual run.
 void Renderer::end_scene(GpuScene::Id id, bool last, const SceGxmNotification* vertex, const SceGxmNotification* fragment) {
     if (!gpu_scenes_.on()) return void(sceGxmEndScene(context_, vertex, fragment));
-    const auto& notes = gpu_scenes_.next();
-    sceGxmEndScene(context_, &notes.vertex, &notes.fragment);
+    const auto* notes = gpu_scenes_.next();
+    sceGxmEndScene(context_, notes ? &notes->vertex : nullptr, notes ? &notes->fragment : nullptr);
     gpu_scenes_.ended(id, last);
 }
 
@@ -5404,6 +5423,20 @@ void Renderer::shutdown() {
                 if (fragment) sceGxmShaderPatcherReleaseFragmentProgram(patcher_,fragment);
         if (particle_vertex_program_)
             sceGxmShaderPatcherReleaseVertexProgram(patcher_,particle_vertex_program_);
+#ifdef ME_VITA
+        for (auto& kind : look_shaders_.fs) for (auto& pair : kind) for (auto* fs : pair)
+            if (fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_,fs);
+        for (auto& vertex : look_shaders_.vertex) {
+            if (vertex.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_,vertex.vs);
+            if (vertex.program.id) sceGxmShaderPatcherUnregisterProgram(patcher_,vertex.program.id);
+        }
+        for (auto& pair : look_shaders_.fragment) for (auto& program : pair)
+            if (program.id) sceGxmShaderPatcherUnregisterProgram(patcher_,program.id);
+        for (auto* fs : {half_smoke_.join,half_smoke_.clear}) if (fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_,fs);
+        if (half_smoke_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_,half_smoke_.vs);
+        for (auto* program : {&half_smoke_.vertex,&half_smoke_.pixels[0],&half_smoke_.pixels[1]})
+            if (program->id) sceGxmShaderPatcherUnregisterProgram(patcher_,program->id);
+#endif
         for (auto& program : particle_programs_)
             if (program.id) sceGxmShaderPatcherUnregisterProgram(patcher_,program.id);
         sceGxmShaderPatcherDestroy(patcher_);
@@ -5492,6 +5525,13 @@ void Renderer::shutdown() {
     reset_crowd();
     reset_marks();
     for (auto& program : particle_programs_) std::free(program.data);
+#ifdef ME_VITA
+    for (auto& vertex : look_shaders_.vertex) std::free(vertex.program.data);
+    for (auto& pair : look_shaders_.fragment) for (auto& program : pair) std::free(program.data);
+    for (auto* program : {&half_smoke_.vertex,&half_smoke_.pixels[0],&half_smoke_.pixels[1]}) std::free(program->data);
+    if (half_smoke_.target) sceGxmDestroyRenderTarget(half_smoke_.target);
+    free_block(&half_smoke_.memory);
+#endif
     free_block(&particle_ring_);
     free_block(&particle_indices_);
     free_block(&particle_texture_mem_);

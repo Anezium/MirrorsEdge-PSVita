@@ -31,7 +31,7 @@ picture where it stands on the screen. Its near side is the plane of the mirror,
 `Renderer::ask_small_picture` asks for one picture of 32 by 32 that the processor reads when the GPU has finished. It
 needs `small_pictures` before `Renderer::init`.
 
-A record of `gpu_measure.flag` holds 15 scenes now (216 bytes), with `small` and `mirror`. The reader takes all three sizes.
+A record of `gpu_measure.flag` has room for `small` and `mirror` ([the measure](perf-gpu-scenes.md)).
 
 A view straight down can ask only for what four lines from its eye meet (`SecondView::lines`), when only four pixels are
 read. The picture below the player is made so (rule-character-light.md).

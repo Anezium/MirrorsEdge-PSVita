@@ -7,7 +7,7 @@ namespace amr { namespace vita {
 const char* GpuScene::name(int id) {
     static const char* const names[Count] = {"world", "haze", "glare", "glare_across", "glare_down", "cheap_haze", "cheap_glow",
         "cheap_blur", "cheap_join", "lens", "lens_across", "lens_down", "cheap_lens", "cheap_lens_blur", "cheap_lens_join",
-        "taser_field", "last", "empty", "fog", "flash", "small", "mirror"};
+        "taser_field", "last", "empty", "fog", "flash", "small", "mirror", "smoke"};
     return id >= 0 && id < Count ? names[id] : "?";
 }
 

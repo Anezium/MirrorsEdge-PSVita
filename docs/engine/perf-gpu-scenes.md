@@ -24,13 +24,19 @@ reads them. With the word `empty` in the flag, each frame has one more scene of 
 time is the error of the method. The two GPU fields of the frame probe stay 0 in such a run.
 
 The fog of a level and the flash of the slow time are scenes of their own too (`fog`, `flash`). Before, no pair was given to them and their
-time was counted in the scene drawn after them. A record has grown from 168 to 192 bytes; the reader takes both.
+time was counted in the scene drawn after them.
+
+The second views (`small`, `mirror`) and the picture of the smoke (`smoke`) are scenes before the world. A frame can now
+hold 16 scenes, and a record is 232 bytes. The reader takes the older records too, with 15, 14, 13 or 11 scenes. A scene
+beyond the sixteenth ends without notifications. The frame then stops the watcher at the sixteenth, and only the bit in `made`
+tells of the rest. The reader counts such frames ("without all scenes"). Before, nothing checked the bound.
 
 ## Why it is safe
 Without the file there is no thread, no memory and no notification more, and the calls to GXM are the same as before.
 
 ## Proof
-Unit tests `gpu_scenes_pace_holds_thirty_and_catches_nothing_up`, `gpu_scenes_file_holds_each_frame_once_and_counts_the_lost`
+Unit tests `gpu_scenes_pace_holds_thirty_and_catches_nothing_up`, `gpu_scenes_file_holds_each_frame_once_and_counts_the_lost`,
+`gpu_scenes_a_frame_with_too_many_scenes_keeps_the_first_sixteen` (five wrong programs are red in it)
 and `tests/test_gpu_scenes.py`. All files compile for the Vita. No console run yet.
 
 ## Gain

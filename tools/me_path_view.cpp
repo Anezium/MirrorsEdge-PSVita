@@ -35,6 +35,7 @@
 #include "vita/added_light.h"
 #include "vita/hit_picture.h"
 #include "vita/post_lut.h"
+#include "particle_picture.h"
 
 namespace fs = std::filesystem;
 using namespace amr;
@@ -771,6 +772,11 @@ int run(int argc, char** argv) {
         std::mutex order;
         size_t next = first;
         std::map<size_t, std::string> lines;
+        const auto with_particles = [&](Picture p, const View& view) {
+            const auto file = fs::path(arg.count("--particles") ? arg["--particles"] : "") / (view.name + ".particles");
+            if (arg.count("--particles") && fs::exists(file)) me::ParticlePicture(file.string(), arg["--particle-textures"]).over(view, p);
+            return p;
+        };
         const auto work = [&] {
             for (;;) {
                 Job job;
@@ -783,7 +789,7 @@ int run(int argc, char** argv) {
                 }
                 const auto& v = views[job.view];
                 const auto made = [&](const Geometry& geometry, const View& view) {
-                    auto p = paint(geometry, view);
+                    auto p = with_particles(paint(geometry, view), view);
                     if (hazy && !grade.empty()) add_haze(grade[job.view - first].haze, view, p);
                     lens.add(view, p, kWidth, kHeight, 1, false);
                     return p;
@@ -995,7 +1001,7 @@ int run(int argc, char** argv) {
                 if ((hazy || glows) && !grade.empty() && arg.count("--cheap")) {
                     // Off, full and cheap, on the same picture.
                     const auto one = [&](bool h, bool g, bool cheap) { return console_picture(grade[job.view - first], v,
-                        [&](const View& view) { return paint(job.geometry, view); }, h, g, cheap); };
+                        [&](const View& view) { return with_particles(paint(job.geometry, view), view); }, h, g, cheap); };
                     const auto off = one(false, false, false), full = one(hazy, glows, false), light = one(hazy, glows, true);
                     double effect[3], cost[3], left[3]{}, right[3]{};
                     picture_gap(off, full, effect), picture_gap(full, light, cost);
@@ -1012,7 +1018,7 @@ int run(int argc, char** argv) {
                 std::vector<float> air;
                 if (surfaces.is_open() && has_pc && !grade.empty()) {
                     if (hazy || glows) air = console_picture(grade[job.view - first], v,
-                        [&](const View& view) { auto p = paint(job.geometry, view); lens.add(view, p, kWidth, kHeight, 1, false); return p; }, hazy, glows);
+                        [&](const View& view) { auto p = with_particles(paint(job.geometry, view), view); lens.add(view, p, kWidth, kHeight, 1, false); return p; }, hazy, glows);
                     struct Row { size_t n = 0, pc_white = 0, white = 0; double pc[3]{}, ours[3]{}, air[3]{}, plain[3]{}, linear[3]{}, light[3]{}; };
                     std::map<int, Row> rows;
                     for (int y = 1; y + 1 < kHeight; ++y) for (int x = 1; x + 1 < kWidth; ++x) {
@@ -1055,7 +1061,7 @@ int run(int argc, char** argv) {
                 }
                 if (!pictures.empty() && (hazy || glows) && !grade.empty()) {
                     const auto shown = console_picture(grade[job.view - first], v,
-                        [&](const View& view) { auto p = paint(job.geometry, view); lens.add(view, p, kWidth, kHeight, 1, true); return p; }, hazy, glows);
+                        [&](const View& view) { auto p = with_particles(paint(job.geometry, view), view); lens.add(view, p, kWidth, kHeight, 1, true); return p; }, hazy, glows);
                     write_ppm(pictures / (v.name + ".console.ppm"), [&](size_t i, int k) { return shown[i * 3 + k]; });
                 }
                 if (!pictures.empty()) {

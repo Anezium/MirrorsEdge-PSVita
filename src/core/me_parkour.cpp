@@ -2,6 +2,7 @@
 #include "host_checks.h"
 #include "perf.h"
 #include "me_sp01.h"
+#include "particle_look.h"
 
 #include <algorithm>
 #include <cmath>
@@ -3780,7 +3781,11 @@ void register_me_parkour_natives(World& world, Vm& vm) {
     register_me_swing_natives(vm);
     // Landing spawns a pooled dust emitter. The HUD also writes streak
     // parameters while running. Use the existing engine lifecycle for both.
-    if (!world.particle_life()) world.enable_particle_life({});
+    if (!world.particle_life()) {
+        ParticleLifeConfig config;
+        config.visual = config.level_by_distance = particles::looks().size() != 0;  // the console has pictures for them
+        world.enable_particle_life(config);
+    }
     register_particle_natives(vm, world);
     register_me_ladder_natives(vm);
     const struct { const char* path; NativeFn fn; } entries[] = {

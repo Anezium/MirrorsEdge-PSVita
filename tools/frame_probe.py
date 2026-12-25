@@ -20,7 +20,8 @@ HEADER = struct.Struct("<4sIIII64s44s")
 V1 = struct.Struct("<Q16I3fI2HI")
 V2 = struct.Struct("<Q16I3fI2HI8I")
 V3 = struct.Struct("<Q16I3fI2HI18I")
-RECORD, VERSION = struct.Struct("<Q16I3fI2HI18I24H"), 4
+V4 = struct.Struct("<Q16I3fI2HI18I24H")
+RECORD, VERSION = struct.Struct("<Q16I3fI2HI18I24HI2H"), 5
 TIMERS = "path walk destination factory mesh music view bound full lane_wait".split()
 SNAPSHOT = "bindings player guards props weapons hud logging".split()
 FIELDS = ("start interval tick join snapshot world anim script collision kismet audio skin prepare wait draw "
@@ -28,9 +29,9 @@ FIELDS = ("start interval tick join snapshot world anim script collision kismet 
 # perf::RootPhase, each without the phases inside it. own_world: actors that are no pawns.
 OWN = ["own_" + name for name in ("world script audio anim collision kismet particle ui fight streaming pawn move "
                                   "special sight focus aim state player manager pose").split()]
-FIELDS += OWN
+FIELDS += OWN + [f"unused_{i}" for i in range(24 - len(OWN))] + "particles sprites covered".split()  # covered: hundredths of a screen
 OWN_CAP = 2 * 0xffff  # a phase at this value lasted at least that long
-PAUSED, REPLAY, BOUND_MISS = 1, 2, 4
+PAUSED, REPLAY, BOUND_MISS, NO_PARTICLES = 1, 2, 4, 8
 BODY_SHIFT = 8
 STAGES = "tick world anim script collision kismet audio join snapshot skin prepare wait draw gpu_vertex gpu_fragment".split()
 BUDGET_US = 1e6 / 30
@@ -47,7 +48,7 @@ def read(path):
         if len(data) - at < HEADER.size:
             raise ValueError(f"{path}: truncated header at {at}")
         magic, version, size, count, lost, scene, checkpoint = HEADER.unpack_from(data, at)
-        layout = {1: V1, 2: V2, 3: V3, 4: RECORD}.get(version)
+        layout = {1: V1, 2: V2, 3: V3, 4: V4, 5: RECORD}.get(version)
         if magic != b"MEFP" or not layout or size != layout.size:
             raise ValueError(f"{path}: unsupported frame record v{version} size {size} at {at}")
         at += HEADER.size
@@ -145,6 +146,26 @@ def windows(run):
     return out
 
 
+def particle_cost(rows):
+    """What the particles cost. The GPU part needs particle_gpu.flag, which draws one frame of 32 without them."""
+    drawn = [r for r in rows if r.get("sprites")]
+    if not drawn:
+        return None
+    out = dict(frames=len(drawn), cpu_ms=statistics.fmean(r["particles"] for r in rows) / 1000,
+               cpu_worst_ms=max(r["particles"] for r in rows) / 1000,
+               screens=statistics.fmean(r["covered"] for r in drawn) / 100, screens_worst=max(r["covered"] for r in drawn) / 100)
+    pairs = []
+    for before, without, after in zip(rows, rows[1:], rows[2:]):
+        if (without["flags"] & NO_PARTICLES and without["sprites"] and before["frame"] + 2 == after["frame"]
+                and all(r["gpu_fragment"] for r in (before, without, after))):
+            pairs.append(((before["gpu_fragment"] + after["gpu_fragment"]) / 2 - without["gpu_fragment"], without["covered"] / 100))
+    if pairs:
+        screens = sum(c for _, c in pairs)
+        out.update(gpu_samples=len(pairs), gpu_ms=statistics.fmean(g for g, _ in pairs) / 1000,
+                   gpu_ms_per_screen=sum(g for g, _ in pairs) / 1000 / screens if screens else None)
+    return out
+
+
 def summary(rows):
     intervals = [r["interval"] for r in rows]
     out = dict(frames=len(rows), fps=1e6 * len(rows) / sum(intervals),
@@ -196,6 +217,9 @@ def main():
             probes = [r for r in rows if "bound" in r]
             if probes:
                 print(f"   sync_bound misses {sum(bool(r['flags'] & BOUND_MISS) for r in probes)}")
+            cost = particle_cost(rows)
+            if cost:
+                print("   particles " + " ".join(f"{k}={v:.2f}" if isinstance(v, float) else f"{k}={v}" for k, v in cost.items()))
             counts = [r["skinned_vertices"] for r in rows if "skinned_vertices" in r]
             if counts:
                 print(f"   skinned vertices mean {statistics.fmean(counts):.0f} peak {max(counts)}")

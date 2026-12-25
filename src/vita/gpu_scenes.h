@@ -8,16 +8,17 @@
 namespace amr { namespace vita {
 
 // A scene keeps its number for ever: a new one goes to the end. They are drawn in this order, but for Empty,
-// Last, Fog and Flash, which follow the light, and Small and Mirror, which come before the world.
+// Last, Fog and Flash, which follow the light, and Small, Mirror and Smoke, which come before the world.
 struct GpuScene {
     enum Id : uint8_t { World, Haze, Glare, GlareAcross, GlareDown, CheapHaze, CheapGlow, CheapBlur, CheapJoin,
-                        Lens, LensAcross, LensDown, CheapLens, CheapLensBlur, CheapLensJoin, TaserField, Last, Empty, Fog, Flash, Small, Mirror, Count };
+                        Lens, LensAcross, LensDown, CheapLens, CheapLensBlur, CheapLensJoin, TaserField, Last, Empty, Fog, Flash, Small, Mirror, Smoke, Count };
     static const char* name(int id);
 };
 
 // Times in microseconds since `begin`, in the order of `scene`.
 struct GpuFrame {
-    static constexpr int kMost = 15;  // the most scenes in a frame: small, mirror, world, haze, 3 glare, fog, flash, 4 lens, empty, last
+    // The most scenes in a frame: small, mirror, smoke, world, haze, 3 glare, fog, flash, 4 lens, empty, last. More need a wider `waited`.
+    static constexpr int kMost = 16;
     uint64_t begin;                   // process time
     uint32_t frame;                   // number of the FrameRecord
     uint32_t made;                    // bit i: scene i was drawn
@@ -25,13 +26,24 @@ struct GpuFrame {
     uint32_t waited;                  // bit k, and bit 16 + k: the vertex, the fragment end of the k-th scene was not there yet
                                       // when the watcher came for it. Without the bit the time is only an upper limit.
     uint8_t scene[kMost], scenes;
+
+    bool full() const { return scenes >= kMost; }
+    // True: the watcher has no more scenes to wait for, as this was the last one of the frame or the last with room.
+    // A scene after that leaves only its bit in `made`.
+    bool add(GpuScene::Id id, uint32_t at, bool last) {
+        made |= 1u << id;
+        if (full()) return true;
+        submit[scenes] = at;
+        scene[scenes++] = id;
+        return last || full();
+    }
 };
-static_assert(sizeof(GpuFrame) == 216, "tools/gpu_scenes.py reads this layout");
+static_assert(sizeof(GpuFrame) == 232, "tools/gpu_scenes.py reads this layout");
 
 // Reserved at boot. One thread adds, another may write the file meanwhile.
 class GpuFrames {
 public:
-    static constexpr size_t kFrames = 14400;  // 8 minutes at 30 FPS, 2.6 MiB
+    static constexpr size_t kFrames = 14400;  // 8 minutes at 30 FPS, 3.2 MiB
     void reserve(size_t frames) { records_.assign(frames, GpuFrame{}); }
     bool on() const { return !records_.empty(); }
     void add(const GpuFrame& f) {

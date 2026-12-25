@@ -199,7 +199,10 @@ using Streams = std::array<UV, 4>;
 enum class Op {
     Constant, Coord, Sample, Mask, Append, Add, Subtract, Multiply, Divide, Lerp,
     Invert, Clamp, Power, Dot, Desaturate, Min, Max, Abs, Frac, Fresnel, Cube, Vertex, View, Greater, Equal,
-    Reflect, Fade, Pan  // only in additive materials, see Look
+    Reflect, Fade, Pan,  // only in additive materials and particles, see Look
+    Scene,               // the light behind, only in particles
+    Turn,                // a coordinate that turns with the time, only in particles
+    Page                 // a coordinate in one picture of a flip-book, another as the time goes on, only in particles
 };
 
 constexpr unsigned vertex_input = 1u << 4;
@@ -210,6 +213,7 @@ struct Look {
     Vec reflection{0,0,1,0};  // of the eye, in the frame of the surface
     float gap = 0;            // depth from the pixel to the surface behind it
     float time = 0;           // seconds
+    Vec behind{};             // linear light of the scene at the pixel
 };
 
 struct Node {
@@ -266,9 +270,9 @@ struct Program {
         switch (n.op) {
         case Op::Vertex: n.width = 4; n.streams = vertex_input; break;
         case Op::View: n.width = 4; n.streams = view_input; break;
-        case Op::Reflect: n.width = 3; n.streams = view_input; break;
+        case Op::Reflect: case Op::Scene: n.width = 3; n.streams = view_input; break;
         case Op::Fade: n.width = 1; n.streams = pin(n.a).streams | pin(n.b).streams | view_input; break;
-        case Op::Pan: n.width = 2; n.streams = pin(n.a).streams | view_input; break;
+        case Op::Pan: case Op::Turn: case Op::Page: n.width = 2; n.streams = pin(n.a).streams | view_input; break;
         case Op::Fresnel: n.streams = n.b ? view_input : 0; break;
         case Op::Constant: case Op::Cube: break;
         case Op::Coord: n.width = 2; n.streams = 1u << n.a; break;
@@ -325,10 +329,23 @@ struct Program {
                 continue;
             }
             const auto& a = reg[n.a];
-            if (n.op == Op::Reflect || n.op == Op::Fade || n.op == Op::Pan) {
+            if (n.op == Op::Reflect || n.op == Op::Fade || n.op == Op::Pan || n.op == Op::Scene || n.op == Op::Turn ||
+                n.op == Op::Page) {
                 if (!look) throw std::logic_error("view-dependent graph evaluated offline");
                 if (n.op == Op::Reflect) out = look->reflection;
+                else if (n.op == Op::Scene) out = look->behind;
                 else if (n.op == Op::Fade) out = scalar(a[0]*std::clamp(look->gap/(reg[n.b][0]*n.value[0]),0.f,1.f));
+                else if (n.op == Op::Page) {
+                    // Columns, rows and the time of one picture: left to right, then the next row.
+                    const int columns = int(n.value[0]), rows = int(n.value[1]);
+                    const int at = int(std::floor(look->time/n.value[2]+1e-3f))%(columns*rows);
+                    out = {(a[0]+at%columns)/columns,(a[1]+at/columns)/rows,0,0};
+                }
+                else if (n.op == Op::Turn) {
+                    const float s = std::sin(n.value[2]*look->time), c = std::cos(n.value[2]*look->time);
+                    const float x = a[0]-n.value[0], y = a[1]-n.value[1];
+                    out = {x*c-y*s+n.value[0],x*s+y*c+n.value[1],0,0};
+                }
                 else out = {a[0]+n.value[0]*look->time,a[1]+n.value[1]*look->time,0,0};
                 continue;
             }
@@ -413,6 +430,7 @@ struct Settings {
     float clock = 0;                      // or at this time, in seconds
     float away = 1000;                    // and from this distance, see fullest()
     bool keep_dark = false;               // keep a glow that is black in this look
+    bool scene = false;                   // SceneTexture is the light behind the pixel, see Look
     std::optional<float> depth;           // the distance to the eye, for a graph that reads it
     std::optional<Vec> mirror;            // the light that stands for a picture drawn while the game runs (a mirror)
     std::function<TextureData(Object*)> load;  // with it, reflections and highlights take the values of their pictures
@@ -535,8 +553,8 @@ struct Compiler {
     }
     static std::vector<int> inputs_of(const Node& n) {
         switch (n.op) {
-        case Op::Constant: case Op::Coord: case Op::Cube: case Op::Fresnel: case Op::Vertex: case Op::View: case Op::Reflect: return {};
-        case Op::Sample: case Op::Mask: case Op::Invert: case Op::Abs: case Op::Frac: case Op::Pan: return {n.a};
+        case Op::Constant: case Op::Coord: case Op::Cube: case Op::Fresnel: case Op::Vertex: case Op::View: case Op::Reflect: case Op::Scene: return {};
+        case Op::Sample: case Op::Mask: case Op::Invert: case Op::Abs: case Op::Frac: case Op::Pan: case Op::Turn: case Op::Page: return {n.a};
         case Op::Lerp: case Op::Clamp: return {n.a,n.b,n.c};
         default: return {n.a,n.b};
         }
@@ -619,6 +637,8 @@ struct Compiler {
         // constant alpha. They must never be reduced to white by a baker.
         if (live && type == "DepthBiasedAlpha")
             return p.emit({Op::Fade,pin(e,"Alpha",1),pin(e,"Bias",number(e,"Bias")),0,{number(e,"BiasScale",1)}});
+        // Close before a surface it goes over into the light behind. A particle in the open has the colour alone, see Look::soft.
+        if (settings.scene && type == "DepthBiasedBlend") return pin(e,"RGB",0);
         // A soft edge where the surface meets another one. Away from there it has its own opacity.
         if (settings.still && type == "DepthBiasedAlpha") return pin(e,"Alpha",1);
         if (settings.still && type == "ScreenPosition" && !property(e,"ScreenAlign").flag()) {
@@ -651,6 +671,10 @@ struct Compiler {
         if (live && type == "Panner")
             return p.emit({Op::Pan,inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}}),
                            0,0,{number(e,"SpeedX"),number(e,"SpeedY")}});
+        if (settings.scene && type == "SceneTexture") return p.emit({Op::Scene});
+        if (settings.scene && type == "Rotator")
+            return p.emit({Op::Turn,inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}}),
+                           0,0,{number(e,"CenterX",.5f),number(e,"CenterY",.5f),number(e,"Speed",.25f)}});
         if (type == "SceneTexture" || type == "DepthBiasedAlpha" ||
             type == "ScreenPosition" || type == "SceneDepth")
             return p.emit({Op::View,0,type == "ScreenPosition" && !property(e,"ScreenAlign").flag()});
@@ -703,9 +727,16 @@ struct Compiler {
             if (film) {
                 if (p.film && p.film != t) throw std::runtime_error("two films");
                 p.film = t;
-            } else if (!is_level_texture(t)) throw std::runtime_error("non-2D texture");
+            } else if (!is_level_texture(t)) throw std::runtime_error("non-2D texture"+(settings.scene ? " "+t->path() : std::string()));
             int uv = inputs.pin(e,"Coordinates") ? pin(e,"Coordinates") :
                 p.emit({Op::Coord,0,0,0,{1,1}});
+            if (settings.scene && type == "FlipBookSample") {
+                const Vec book{float(property(t,"HorizontalImages").as<int>(PropKind::Int,1)),
+                               float(property(t,"VerticalImages").as<int>(PropKind::Int,1)),number(t,"FrameTime",.25f)};
+                if (!(book[0] >= 1) || !(book[1] >= 1) || !(book[2] > 0) ||
+                    property(t,"FBMovementMethod").as<uint8_t>(PropKind::Byte)) throw std::runtime_error("another order of the pictures");
+                uv = p.emit({Op::Page,uv,0,0,book});
+            }
             auto it = std::find(p.textures.begin(),p.textures.end(),t);
             int i = int(it-p.textures.begin());
             if (it == p.textures.end()) p.textures.push_back(t);
@@ -742,6 +773,8 @@ struct Compiler {
             return p.emit({Op::Constant,0,0,0,value,4});
         }
         if (type == "Constant") return p.constant(number(e,"R"));
+        // The distance to the eye, the same number as the third part of ScreenPosition.
+        if (settings.scene && type == "PixelDepth") return p.emit({Op::Mask,p.emit({Op::View,0,1}),4});
         if (settings.depth && type == "PixelDepth") {
             p.fades = true;
             return p.constant(*settings.depth);
@@ -756,12 +789,13 @@ struct Compiler {
             if (a == b) return a;
             return p.emit({Op::Lerp,a,b,pin(e,"Alpha",.5f)});
         }
-        if (type == "Time" && !live && is_screen()) {
+        // In a particle a number that only the time changes, the pulse of a lamp, stands still.
+        if (type == "Time" && (settings.scene || (!live && is_screen()))) {
             trace << '=' << settings.time;
             p.timed = true;
             return p.constant(settings.time);
         }
-        if ((type == "Sine" || type == "Cosine") && !live && is_screen()) {
+        if ((type == "Sine" || type == "Cosine") && (settings.scene || (!live && is_screen()))) {
             // Nothing else than the time may move it: a wave over the surface is not one picture.
             if (const auto x = number_of(pin(e,"Input"))) {
                 const float period = number(e,"Period",1), angle = period > 0 ? *x * 6.28318531f / period : *x;

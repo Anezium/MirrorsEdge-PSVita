@@ -204,7 +204,7 @@ endif()
 configure_file(src/core/collision_revision.h.in generated/collision_revision.h @ONLY)
 
 list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp src/core/particle_image.cpp
-  src/core/particle_program.cpp src/core/particle_life.cpp src/core/particle_visual.cpp src/core/me_decal_marks.cpp
+  src/core/particle_program.cpp src/core/particle_life.cpp src/core/particle_visual.cpp src/core/particle_look.cpp src/core/me_decal_marks.cpp
   src/core/particle_collision.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_level_loader.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_package_loader.cpp src/core/native_retention.cpp)
@@ -219,7 +219,7 @@ list(APPEND AMR_CORE_SOURCES
 add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
 target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp src/core/me_player.cpp
   src/core/me_training.cpp src/core/me_matinee.cpp src/core/me_runner_vision.cpp src/core/me_scene_lamps.cpp src/core/character_light.cpp src/core/me_navigation.cpp src/core/me_nav_octree.cpp
-  src/core/me_path.cpp src/core/me_ai.cpp src/core/me_cover.cpp src/core/me_ragdoll.cpp src/core/me_rigid_body.cpp src/core/me_factories.cpp src/core/me_helicopter.cpp
+  src/core/me_path.cpp src/core/me_ai.cpp src/core/me_cover.cpp src/core/me_ragdoll.cpp src/core/me_rigid_body.cpp src/core/me_force_field.cpp src/core/me_factories.cpp src/core/me_helicopter.cpp
   src/core/me_helicopter_route.cpp
   src/core/me_fade.cpp src/core/me_weapon_tick.cpp src/core/me_hud_effects.cpp src/core/me_hud_sparks.cpp src/core/me_screen_light.cpp src/core/me_flare.cpp src/core/me_hud.cpp src/core/me_popup.cpp src/core/me_ui_pack.cpp src/core/me_menus.cpp src/core/me_films.cpp src/core/screen_film.cpp src/core/me_title.cpp src/core/me_save.cpp src/core/me_language.cpp src/core/me_texts.cpp src/core/card_writer.cpp src/core/me_parkour.cpp src/core/screen_ink.cpp
   src/core/me_campaign.cpp src/core/me_sp01.cpp)
@@ -409,7 +409,7 @@ if(AMR_VITA)
   endif()
   if(ME_VITA)
     foreach(shader tex_air_v tex_air_f tex_glass_f tex_eye_shadow_f tex_haze_v tex_haze_f
-            tex_beam_v tex_beam_f tex_beam_noise_v tex_beam_noise_f tex_beam_slow_f tex_beam_noise_slow_f tex_add_f tex_decal_f tex_decal_bright_f grade_direct_f haze_mesh_v haze_mesh_f taps_v glow_f glow_blur_f speed3_v grade_speed_direct_f grade_speed3_direct_f light_speed_direct_f light_speed3_direct_f lens_taps_f lens_blur_f lens_join_f grade_hit_direct_f grade_hit_bare_f taser_field_f grade_taser_direct_f glow_root_f glow_join_f grade_light_direct_f fog_f fog4_f fog2_f grade_light_fog_f light_speed_fog_f light_speed3_fog_f charged_f over_fall_v over_fall_f over_fall_light_f over_scope_f grade_w1_lut_fade_f tex_waves_f tex_mirror_f
+            tex_beam_v tex_beam_f tex_beam_noise_v tex_beam_noise_f tex_beam_slow_f tex_beam_noise_slow_f tex_add_f particle_look_v particle_look_mesh_v particle_look_f particle_look2_f particle_look_behind_f particle_look2_behind_f particle_smoke_f particle_smoke2_f particle_join_v particle_join_f particle_clear_f tex_decal_f tex_decal_bright_f grade_direct_f haze_mesh_v haze_mesh_f taps_v glow_f glow_blur_f speed3_v grade_speed_direct_f grade_speed3_direct_f light_speed_direct_f light_speed3_direct_f lens_taps_f lens_blur_f lens_join_f grade_hit_direct_f grade_hit_bare_f taser_field_f grade_taser_direct_f glow_root_f glow_join_f grade_light_direct_f fog_f fog4_f fog2_f grade_light_fog_f light_speed_fog_f light_speed3_fog_f charged_f over_fall_v over_fall_f over_fall_light_f over_scope_f grade_w1_lut_fade_f tex_waves_f tex_mirror_f
             grade_w1_lut_death_f grade_w1_lut_death_flat_f
             glare_gather_f glare_across_f glare_down_f speed_v grade_speed_f grade_light_speed_f
             sun_haze_f grade_light_f grade_light_fade_f grade_light_death_f
@@ -485,6 +485,8 @@ else()
   target_link_libraries(me_cook_loading_film PRIVATE amr_core)
   add_executable(me_cook_ui tools/me_cook_ui.cpp)
   target_link_libraries(me_cook_ui PRIVATE amr_core)
+  add_executable(me_cook_particles tools/me_cook_particles.cpp)
+  target_link_libraries(me_cook_particles PRIVATE amr_core)
   add_executable(me_cook_menus tools/me_cook_menus.cpp)
   target_link_libraries(me_cook_menus PRIVATE amr_core)
   add_executable(me_cook_characters tools/me_cook_characters.cpp src/host/vsk_write.cpp src/vita/me_characters.cpp
@@ -654,7 +656,7 @@ else()
     tests/unit/test_tv0002_particle_setactive.cpp
     tests/unit/test_particle_life.cpp
     tests/unit/test_unload_keys.cpp
-    tests/unit/test_particle_visual.cpp
+    tests/unit/test_particle_visual.cpp tests/unit/test_particle_tape.cpp tests/unit/test_particle_look.cpp
     tests/unit/test_npc_manifest.cpp tests/unit/test_npc_skin.cpp
     tests/unit/test_vita_printf.cpp
     src/vita/npc_file.cpp src/vita/npc_cull.cpp src/vita/combat_visual.cpp

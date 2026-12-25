@@ -11,7 +11,7 @@ public:
     bool on() const { return thread_ >= 0; }
     void begin(uint32_t frame);  // waits for its turn
     struct Notes { SceGxmNotification vertex, fragment; };
-    const Notes& next();         // for sceGxmEndScene
+    const Notes* next();         // for sceGxmEndScene, null when the frame has no room for the scene
     void ended(GpuScene::Id id, bool last);
     void collect();              // the watcher has seen the whole frame
     void shutdown();
