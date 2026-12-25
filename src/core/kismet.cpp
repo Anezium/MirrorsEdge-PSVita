@@ -4964,8 +4964,9 @@ bool Kismet::actor_factory_publish(Object* op, Object* factory, Object* spawned,
     set_int_field(world_, op, "LastSpawnIdx", index);
     bool fired;
     if (lk_.profile() == GameProfile::MirrorsEdge) {
-        // 0125b970: the first output only with the last man. 00e26f30, every other factory: with each actor.
-        write_spawned(numbered);
+        // 0125b970: the first output only with the last man. 00e26f30 and 00e26e70: with each actor. Only the last one, the
+        // plain factory, has a variable without a number.
+        write_spawned(has_class(op, lk_.find_class("Engine.SeqAct_ActorFactoryEx")) ? numbered : "Spawned");
         const bool all = !has_class(op, lk_.find_class("TdGame.SeqAct_TdActorFactory")) || done;
         fired = all && fire_output(op, 0);
         fired |= activate_named_output_link(op, numbered);
