@@ -91,7 +91,87 @@ struct Clip {
     }
 };
 
+struct FaceClip {
+    const Vec3 (&corner)[3];
+    const Vec3 (&box)[3];
+    const Vec3 &start, &end, &half;
+    float enter = -3.4e38f, leave = 3.4e38f;
+    Vec3 enter_normal{0, 0, 0}, exit_normal{0, 0, 0}, close_normal{0, 0, 0};
+    bool close = false;
+
+    // 0x0102eb70 and 0x0102e8b0, along b x a. The first axis that is close stays the close one.
+    bool axis(const Vec3& a, const Vec3& b) {
+        const Vec3 n{b.y * a.z - b.z * a.y, a.x * b.z - b.x * a.z, b.x * a.y - a.x * b.y};
+        const auto along = [&](const Vec3& p) { return (Extended(p.z) * n.z + Extended(p.y) * n.y) + Extended(p.x) * n.x; };
+        if (1.e-8 > along(n)) return true;
+        const float reach = float((std::fabs(along(box[1])) * half.y + std::fabs(along(box[2])) * half.z) + std::fabs(along(box[0])) * half.x);
+        const float from = float(along(start)), to = float(along(end)), speed = to - from;
+        const auto place = [&](const Vec3& p) { return (p.y * n.y + p.z * n.z) + p.x * n.x; };
+        const float p0 = place(corner[0]), p1 = place(corner[1]), p2 = place(corner[2]);
+        const float low = std::min(std::min(p1, p2), p0) - reach, high = std::max(std::max(p1, p2), p0) + reach;
+        if (std::fabs(speed) < 1.e-4f) {
+            if (!close) {
+                if (low > from && from > low - 1.e-4f) {
+                    close = true;
+                    close_normal = minus(n);
+                }
+                if (from > high && high + 1.e-4f > from) {
+                    close = true;
+                    close_normal = n;
+                }
+            }
+            if (1.e-8 > std::fabs(speed)) return !(low > from) && !(from > high);
+        }
+        const float by = 1.f / speed;
+        float in = (low - from) * by, out = (high - from) * by;
+        Vec3 side = minus(n);
+        if (!(speed > 0.f)) {
+            std::swap(in, out);
+            side = n;
+        }
+        if (in > enter) {
+            enter = in;
+            enter_normal = side;
+        }
+        if (leave > out) {
+            leave = out;
+            exit_normal = minus(side);
+        }
+        return !(enter > leave) && !(0.f > leave);
+    }
+
+    bool all() {
+        const auto side = [&](int i, int j) {
+            return unit({corner[j].x - corner[i].x, corner[j].y - corner[i].y, corner[j].z - corner[i].z});
+        };
+        const Vec3 edge[3] = {side(0, 1), side(1, 2), side(2, 0)};
+        if (!axis(box[0], box[1]) || !axis(box[1], box[2]) || !axis(box[2], box[0]) || !axis(edge[1], edge[0])) return false;
+        for (const Vec3& a : box)
+            for (const Vec3& e : edge)
+                if (!axis(e, a)) return false;
+        return true;
+    }
+};
+
 }  // namespace
+
+HullAnswer box_triangle_check(const Vec3 (&corner)[3], const Vec3 (&box_axes)[3], const Vec3& start, const Vec3& end, const Vec3& half) {
+    FaceClip clip{corner, box_axes, start, end, half};
+    if (!clip.all()) return {};
+    const Vec3 move{end.x - start.x, end.y - start.y, end.z - start.z};
+    // 0x0102f4b2..0x0102f76c
+    if (clip.close && (!(clip.enter > 1.f) || same(clip.close_normal, clip.enter_normal) ||
+                       same(clip.close_normal, minus(clip.enter_normal)))) {
+        const Vec3 way = unit(move), &n = clip.close_normal;
+        return {HullAnswer::Close, 0.f, unit({n.x - way.x * .05f, n.y - way.y * .05f, n.z - way.z * .05f})};
+    }
+    if (clip.enter > 1.f) return {};
+    if (clip.enter >= 0.f) return {HullAnswer::Entry, clip.enter, clip.enter_normal};
+    // 0x0102f7b4..0x0102f93e
+    const Vec3 way = unit(move), &out = clip.exit_normal;
+    if (-clip.enter > clip.leave && (way.x * out.x + way.z * out.z) + way.y * out.y > 0.f) return {};
+    return {HullAnswer::Inside, 0.f, minus(way)};
+}
 
 HullAnswer box_hull_check(const HullView& hull, const Vec3 (&box_axes)[3], const Vec3& start, const Vec3& end,
                            const Vec3& half, float limit) {

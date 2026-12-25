@@ -34,8 +34,6 @@ marked, `--only "mesh by its triangles"`. The PC has 1,883 contacts of boxes and
 | lines with another place | 0 | 109 |
 
 ## Limits and reuse
-- A BOX AGAINST THE TRIANGLES OF A MESH IS NOT EQUAL TO THE PC. Of its 1,883 contacts, 711 have another normal here and 606 are
-  missed. 422 of those start inside the mesh, where the PC gives time 0 and we give nothing. The PC function is not taken over
-  yet. It must be before chapter 2 is judged.
+- The numbers for boxes above are of the first version. A box is equal to the PC since [the function of the PC](rule-box-meets-a-triangle.md).
 - [Meshes that are cooked with their flags for another game](../LEVEL_COLLISION.md) keep their own bits.
 - It needs collision of [version 6](format-collision-materials.md).

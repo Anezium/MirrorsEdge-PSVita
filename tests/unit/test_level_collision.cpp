@@ -2455,7 +2455,7 @@ TEST(alc3_contact_names_its_material) {
     }
     CHECK_EQ(seen, 63u);
     const auto box = ask({at.x, 0, 90}, at, {10, 10, 10});
-    CHECK(box.hit && box.source == CollisionSource::StaticMesh && box.section == -1);
+    CHECK(box.hit && box.source == CollisionSource::StaticMesh && box.section == (box.triangle - 24) / 2);  // 0x00dba97f
     for (const Vec3 size : {Vec3{}, Vec3{10, 10, 10}}) {
         const auto crate = ask({600, 0, 90}, {600, 0, 0}, size);
         CHECK(crate.hit && crate.source == CollisionSource::Convex && crate.materials && crate.materials->body == 40 && crate.section == -1);

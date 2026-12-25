@@ -49,6 +49,7 @@ extern bool probe_batch_slow;
 extern bool wide_window_slow;
 // A/B control: the box of a pawn meets the triangles of a hull again, one by one.
 extern bool hull_triangles;
+extern bool box_faces_old;  // a box against the triangles of a mesh as before the function of the PC
 extern bool bsp_triangles;  // A/B control: boxes meet the faces of the level BSP, as before, not its solids
 extern bool ray_triangles;  // A/B control: lines meet triangles everywhere, as before, not the hulls and the BSP tree
 // Until 9f229c7f every cast of a batch asked the live switches of each actor in its way again.
