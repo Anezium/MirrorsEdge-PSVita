@@ -7098,6 +7098,7 @@ void n_SetRBCollidesWithChannel(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             ++idx;
         }
     }
+    if (!loose_old && vm.me_state) return;  // the scene reads the live mask before contact
     log_once(vm, "Engine.PrimitiveComponent.SetRBCollidesWithChannel",
              "no physics body exists; the RBCollideWithChannels bit is written and no body is updated");
 }

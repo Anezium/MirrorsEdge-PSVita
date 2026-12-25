@@ -2391,6 +2391,60 @@ TEST(me_sp01_bot_dead_body_is_pushed_at_the_bone_that_was_hit) {
     });
 }
 
+TEST(me_sp01_bot_full_ragdoll_takes_loose_channel) {
+    patrol_case([](World& w, sp01::Session& s, Object*) {
+        LooseNewWay way;
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        if (!pawn) throw std::runtime_error("missing patrol bot");
+        auto* mesh = w.get_object(pawn, "Mesh3p");
+        auto* tree = animtree_runtime(w, mesh);
+        const int32_t dead = 0;
+        std::memcpy(pawn->props + w.prop_of(pawn, "Health")->offset, &dead, sizeof dead);
+        CHECK(w.event_parms(pawn, "FullBodyRagdoll", {}, {}, true));
+        w.set_float(mesh, "PhysicsWeight", 1.f);
+        patrol_ticks(s, 1);
+        auto* parts = tree->ragdoll();
+        if (!parts) throw std::runtime_error("no fallen body");
+        CHECK(apt::property(mesh, "RBCollideWithChannels").as<uint32_t>(PropKind::Struct) & (1u << 5));
+        const auto at = w.get_vec(pawn, "Location");
+        std::string why;
+        auto* box = w.spawn(w.linker().find_class("TdGame.TdPickup"), nullptr, {}, at, {}, nullptr, &why);
+        if (!box) throw std::runtime_error(why);
+        auto* part = w.new_subobject(mesh->cls, box);
+        w.set_byte(box, "Physics", 10);
+        w.set_object(part, "PhysicsAsset", w.get_object(mesh, "PhysicsAsset"));
+        w.set_bool(part, "BlockRigidBody", true);
+        w.set_byte(part, "RBChannel", 5);
+        std::memset(part->props + w.prop_of(part, "RBCollideWithChannels")->offset, 0, 4);
+        MeRigidBodies scene;
+        auto* body = scene.of(w, part, box);
+        if (!body) throw std::runtime_error("no loose box");
+        *body = {};
+        CHECK(body->read(nullptr, 1, {}, {32, 32, 40}));
+        for (bool on : {false, true}) {
+            CHECK(w.event_parms(mesh, "SetRBCollidesWithChannel", [&](Function* fn, uint8_t* args) {
+                for (auto* p : fn->own_props) {
+                    if (p->pk == PropKind::Byte) args[p->offset] = 5;
+                    if (p->pk == PropKind::Bool) bool_set(p, args + p->offset, on);
+                }
+            }));
+            parts->sleep();
+            body->position = {at.x/50, at.y/50, at.z/50};
+            body->velocity = {3, 0, 0};
+            scene.wake(part);
+            scene.step(w, .01f);
+            CHECK_EQ(!parts->asleep(), on);
+            CHECK_EQ(scene.pair_tests() > 0, on);
+            float fastest = 0;
+            for (size_t i = 0; i < parts->body_count(); ++i)
+                fastest = std::max(fastest, std::abs(parts->body_velocity(i).x));
+            CHECK_EQ(fastest > 0, on);
+        }
+    });
+}
+
 // A blast and a field take a figure that fell part by part (0x00d48ab0, 0x00d4b930), and one that stands not at all.
 TEST(me_sp01_bot_dead_body_is_blown_part_by_part) {
     patrol_case([](World& w, sp01::Session& s, Object*) {

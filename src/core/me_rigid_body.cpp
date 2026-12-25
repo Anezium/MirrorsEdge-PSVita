@@ -794,7 +794,6 @@ constexpr float kPropReach = 1250;
 // On the PC every loose prop has its body from the start. Ours gets it when a body that is awake comes near.
 void MeRigidBodies::near_props(World& w, float dt) {
     auto& about = about_;
-    about.clear();
     for (auto* component : awake_)
         if (const auto it = bodies_.find(component); it != bodies_.end() && !it->second.body.asleep) {
             const auto& body = it->second.body;
@@ -1072,6 +1071,76 @@ void MeRigidBodies::pass(Pair& p) {
     p.rubbed = rubbed;
 }
 
+// SetRBCollidesWithChannel (0x00d46630) applies the new mask to every shape (0x00d46560).
+// Read it here, after the scripts, so FullBodyRagdoll and later changes take effect together.
+// The joints step with the pose. Exchange impulses with the loose scene once before it steps.
+void MeRigidBodies::meet_figures(World& w, float dt) {
+    about_.clear();
+    std::vector<std::pair<Object*, MeRagdoll*>> figures;
+    size_t cursor = 0;
+    while (auto* pawn = w.next_actor_of_class(w.pawn_class(), &cursor)) {
+        auto* mesh = w.is_live(pawn) ? w.get_object(pawn, w.prop_of(pawn, "Mesh3p") ? "Mesh3p" : "Mesh") : nullptr;
+        auto* figure = mesh && w.find_animtree_runtime(mesh) ? animtree_runtime(w, mesh)->ragdoll() : nullptr;
+        if (!figure || !w.get_bool(mesh, "BlockRigidBody")) continue;
+        figures.emplace_back(mesh, figure);
+        if (!figure->asleep())
+            for (const auto& b : figure->bodies_) about_.push_back({add(figure->origin_, b.position), kPropReach + 50.f});
+    }
+    if (about_.empty() && awake_.empty()) return;
+    know_actors(w);
+    near_props(w, dt);
+    if (figures.empty()) return;
+    found_.clear();
+    for (const auto& [part, e] : bodies_)
+        if (w.is_live(e.actor) && w.get_byte(e.actor, "Physics") == 10 && w.get_bool(part, "BlockRigidBody"))
+            found_.emplace_back(e.body.made, part);
+    std::sort(found_.begin(), found_.end());
+    while (group_.size() < 2) group_.push_back(std::make_unique<Member>());
+    auto& one = *group_[0];
+    auto& other = *group_[1];
+    Entry proxy;
+    other.entry = &proxy;
+    other.work.pushed = other.work.twisted = {};
+    auto& shape = proxy.body;
+    const auto metres = [](Vec3 v) { return mul(v, 1.f / kUnits); };
+    for (auto [mesh, figure] : figures) for (const auto& candidate : found_) {
+        auto* part = candidate.second;
+        auto& e = bodies_.at(part);
+        if ((e.body.asleep && figure->asleep()) || !channels_agree(w, mesh, part)) continue;
+        one.entry = &e;
+        one.work.pushed = e.body.pushed;
+        one.work.twisted = e.body.twisted;
+        for (size_t index = 0; index < figure->body_count(); ++index) {
+            auto& b = figure->bodies_[index];
+            shape.position = metres(add(figure->origin_, b.position));
+            shape.rotation = b.rotation;
+            shape.velocity = metres(b.velocity);
+            shape.angular = b.angular;
+            shape.mass = figure->body_mass(index);
+            shape.friction = b.friction;
+            shape.restitution = b.restitution;
+            shape.inertia[0] = shape.inertia[4] = shape.inertia[8] = kUnits * kUnits * b.inverse_inertia / b.inverse_mass;
+            shape.shapes.clear();
+            shape.reach = 0;
+            for (const auto& s : b.shapes) {
+                shape.shapes.push_back({metres(s.center), metres(s.x), metres(s.y), metres(s.z), s.radius / kUnits});
+                shape.reach = std::max(shape.reach, (length(s.center) + s.radius + length(add(add(s.x, s.y), s.z))) / kUnits);
+            }
+            pairs_.clear();
+            meet(one, other, std::min(dt, kStep));
+            if (pairs_.empty()) continue;
+            for (int i = 0; i < kPasses; ++i) for (auto& p : pairs_) pass(p);
+            if (std::none_of(pairs_.begin(), pairs_.end(), [](const Pair& p) { return p.pushed > 0; })) continue;
+            if (e.body.asleep) wake(part);
+            figure->wake();
+            b.velocity = mul(shape.velocity, kUnits);
+            b.angular = shape.angular;
+        }
+    }
+    other.entry = nullptr;
+    pairs_.clear();
+}
+
 // One step of the scene for the bodies of the group. A body alone takes the same path with no pair.
 void MeRigidBodies::step_group(float h) {
     pairs_.clear();
@@ -1230,6 +1299,7 @@ void MeRigidBodies::step_all(World& w, float dt) {
     if (!(dt > 0)) return;
     tick_seconds_ = dt;
     if (!moved_.empty()) wake_by_movers(w);
+    if (!loose_old) meet_figures(w, dt);
     if (awake_.empty()) {
         known_ = 0;
         return moved_.clear();
@@ -1238,11 +1308,7 @@ void MeRigidBodies::step_all(World& w, float dt) {
     const int steps = std::clamp(int(std::ceil(dt / kStep)), 1, 5);
     ++tick_;
     near_ = 0;
-    if (!loose_old) {
-        know_actors(w);
-        near_props(w, dt);
-        near_movers(w, dt);
-    }
+    if (!loose_old) near_movers(w, dt);
     order_ = awake_;
     for (auto* component : order_) {  // the sound of a bounce can make or end a body
         const auto it = bodies_.find(component);

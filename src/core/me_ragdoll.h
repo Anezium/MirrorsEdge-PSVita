@@ -46,6 +46,7 @@ public:
     void joint_errors(float& gap, float& degrees) const;
 
 private:
+    friend class MeRigidBodies;  // exchange impulses at the actual shapes, in metres
     struct Shape {
         Vec3 center{}, x{}, y{}, z{};  // box half axes or capsule half segment Z
         float radius = 0;

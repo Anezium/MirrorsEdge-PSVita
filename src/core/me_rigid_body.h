@@ -189,6 +189,7 @@ private:
     void find_bars(Member& member, size_t first);
     void look(Member& member, float h);
     void look_ahead(Member& member, float h);
+    void meet_figures(World& world, float dt);
     void near_props(World& world, float dt);
     void wake_by_movers(World& world);
     Entry* mover(World& world, Object* actor);

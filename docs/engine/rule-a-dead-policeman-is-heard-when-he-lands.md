@@ -48,4 +48,4 @@ The player hears a policeman fall.
   `ContactVelocity.Z` and the last argument, which side is his.
 - `OtherComponent` is empty and the level is not told of the contact (`SeqEvent_RigidBodyCollision`): the script reads neither, and a policeman
   born in play has no such event.
-- A figure does not touch boxes, grenades and dropped weapons (0x00d46630, 0x00d46560).
+- With loose_new.flag the live channel mask applies to each part against loose bodies (0x00d46630, 0x00d46560). The two solvers exchange impulses once per tick. Contact sounds here still cover the level alone.
