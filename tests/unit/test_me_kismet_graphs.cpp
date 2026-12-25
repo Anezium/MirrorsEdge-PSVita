@@ -1095,7 +1095,10 @@ TEST(me_scene_lamps_follow_their_scenes) {
                 const Vec3 at = w.get_vec(a, "Location");
                 wrong += l.origin.x != at.x || l.origin.y != at.y || l.origin.z != at.z || l.radius != radius ||
                          l.falloff != w.get_float(c, "FalloffExponent");
-                for (int i = 0; i < 3; ++i) wrong += me_colour_byte(l.color[size_t(i)] / brightness) != rgb[i];
+                for (int i = 0; i < 3; ++i) {
+                    const float want = std::pow(rgb[i] / 255.f, 2.2f) * brightness;
+                    wrong += std::abs(l.color[size_t(i)] - want) > 1e-5f * want;
+                }
                 const bool spot = a->is_a(lk.find_class("Engine.SpotLightMovable"));
                 wrong += spot != (l.kind == me::PlacedLight::Kind::Spot) || !l.channels;
                 if (spot) wrong += std::abs(l.outer - std::cos(std::min(w.get_float(c, "OuterConeAngle"), 89.f) * 3.14159265f / 180)) > 1e-6f;
