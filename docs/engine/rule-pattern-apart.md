@@ -36,7 +36,8 @@ every 235 units, and a mask that says once for the whole bridge which tile is ye
       me_sp01_cook ... --patterns LIST          the chosen surfaces
 
 Without `--patterns` nothing changes. The release recipe reads the lists from `patterns/flight.tsv` and `patterns/edge.tsv` of the private data
-folder, and says so when one is missing. `--no-budget` cooks a scene to compare with, for no console.
+folder. A list that is missing or names no surface stops the cook before any work, because the package of g19 was cooked without them and
+the floor of its footbridge is blurred. `ME_NO_PATTERNS=1` cooks without the lists. `--no-budget` cooks a scene to compare with, for no console.
 
 ## Why it is safe
 Same meshes, draws and shaders. The shader already multiplies the picture by the light, so the GPU does the same work for a pixel. The light that a surface

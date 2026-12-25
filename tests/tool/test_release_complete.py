@@ -232,6 +232,32 @@ echo went on"""
                 if said:
                     self.assertEqual(done.stdout.split(), said)
 
+    def test_a_missing_list_of_patterns_stops_the_cook_at_once(self):
+        # g19 was cooked without its two lists, with a warning only: the floor of a footbridge came out blurred.
+        cook = (RECIPE / "cook.sh").read_text(encoding="utf-8")
+        part = cook[cook.index("# The surfaces whose pattern"):cook.index("# the cook walks these folders too")]
+        for later in ("relink.py", "streamed_zones ", "$(pattern edge)", "$(pattern flight)"):
+            self.assertLess(cook.index("# The surfaces whose pattern"), cook.index(later), later)
+        run = 'set -euo pipefail\nD=$PWD/data S=$PWD/stage; cd stage\n' + part + 'echo "[$(pattern edge)][$(pattern flight)]"'
+        row = "# surface\tsize\nM|Mesh|3\t256\n"
+        for edge, flight, none, code in ((row, row, "", 0), (row, None, "", 1), (None, row, "", 1), (row, "", "", 1), ("# surface\tsize\n", row, "", 1),
+                                         (None, None, "1", 0), (row, row, "1", 0)):
+            with self.subTest(edge=edge, flight=flight, none=none), tempfile.TemporaryDirectory() as folder:
+                for made in ("data/patterns", "stage"):
+                    (Path(folder) / made).mkdir(parents=True)
+                for name, text in (("edge", edge), ("flight", flight)):
+                    if text is not None:
+                        (Path(folder) / f"data/patterns/{name}.tsv").write_text(text)
+                done = subprocess.run(["bash", "-c", run], cwd=folder, capture_output=True, text=True, env={**os.environ, "ME_NO_PATTERNS": none})
+                self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+                if code:
+                    self.assertIn("no patterns/", done.stdout)
+                    self.assertIn("ME_NO_PATTERNS=1", done.stdout)
+                elif none:
+                    self.assertIn("[][]", done.stdout)
+                else:
+                    self.assertRegex(done.stdout, r"^\[--patterns \S+/stage/patterns/edge\.tsv\]\[--patterns \S+/stage/patterns/flight\.tsv\]$")
+
 
 class Chapter(unittest.TestCase):
     """A package of one chapter: each zone and live set of its table came with its levels, sounds and draw distances."""
