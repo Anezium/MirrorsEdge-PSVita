@@ -68,5 +68,5 @@ Ported on g16 for chapter 2 (25 Dec 2026). On the full route of Jacknife the g16
 rooms of the others were missing from the picture. Now 0, 1, 3, 5, 6, 7, 8 and 9. Zones 2 and 4 are parts of 1 and 3, which stay
 in memory. Chapter 1: `flight`, `flight-skip` and `flight-office-deaths` give the same tick tables, 24,567 ticks, byte for byte.
 
-`ME_ROUTE_LEVELS=1` on the automatic player names the levels in memory that the drawn zone leaves out. On Jacknife the live
-backdrops remain: Stormdrain_StdP_Bac from Gate1 to Waterfall, Stormdrain_boss_Bac in the fight with Jacknife.
+`ME_ROUTE_LEVELS=1` on the automatic player names the levels in memory that the drawn zone leaves out. Those that the scene holds as
+[late levels](rule-late-levels.md) have the mark `late:`.
