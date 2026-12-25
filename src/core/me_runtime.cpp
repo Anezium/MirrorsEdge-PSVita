@@ -64,6 +64,20 @@ bool read_settings(apt::Value data, apt::Value modifier, MePostSettings& out) {
     };
     return coefficients("Ms", out.slope) && coefficients("Bs", out.intercept) && out.valid();
 }
+
+// 0x0101d970. The height is the place of the actor, 0x00fe1dd0.
+bool read_fog(World& w, Object* actor, Object* component, MeFogLayer& out) {
+    const auto* color = component ? w.prop_of(component, "LightColor") : nullptr;
+    if (!color || color->elem_size != 4) return false;
+    const uint8_t* bytes = component->props + color->offset;  // B, G, R, A
+    const float bright = w.get_float(component, "LightBrightness");
+    for (int k = 0; k < 3; ++k) out.light[k] = std::pow(float(bytes[2 - k]) / 255.f, 2.2f) * bright;
+    out.height = w.get_vec(actor, "Location").z;
+    out.density = w.get_float(component, "Density");
+    out.reach = w.get_float(component, "ExtinctionDistance");
+    out.start = w.get_float(component, "StartDistance");
+    return out.density >= 0.f && out.density < 1.f && std::isfinite(out.height);
+}
 } // namespace
 
 bool MePostSettings::valid() const {
@@ -128,7 +142,10 @@ void MePostVolumeEvaluator::select_camera(float x, float y, float z) {
             generation_ = w->generation();
             revision_ = w->actor_list_revision();
             count_ = 0;
+            fog_count_ = 0;
             for (auto* a : w->actors()) {
+                if (height_fog && fog_count_ < fogs_.size() && apt::is_a(a, "HeightFog"))
+                    if (Fog fog{a, w->get_object(a, "Component"), {}}; read_fog(*w, a, fog.component, fog.layer)) fogs_[fog_count_++] = fog;
                 if (apt::is_a(a, "PostProcessVolume") && count_ < actors_.size())
                     actors_[count_++] = a;
             }
@@ -148,6 +165,9 @@ void MePostVolumeEvaluator::select_camera(float x, float y, float z) {
             target = candidate;
         }
     }
+    fog_.count = 0;
+    if (w) for (size_t i = 0; i < fog_count_; ++i)
+        if (w->actor_render_visible(fogs_[i].actor) && w->get_bool(fogs_[i].component, "bEnabled")) fog_.add(fogs_[i].layer);
     target_ = best ? target : static_cast<const MePostSettings&>(world_);
     target_key_ = best;
 }

@@ -793,7 +793,9 @@ bool Renderer::create_pipelines(LogFn log) {
 #ifdef ME_VITA
         if (independent && table && (!create_fade_shader(log) || !create_death_shader(log))) return false;
         if (independent && table && speed_blur && scene_target_) create_speed_blur(log);
-        if (independent && table && (sun_haze || bloom) && create_light_pass(log) && effects_cheap) create_cheap_light(log);
+        if (independent && table && (sun_haze || bloom || height_fog) && create_light_pass(log) && effects_cheap &&
+            create_cheap_light(log) && height_fog) create_fog(log);
+        if (height_fog && !fog_.ready && log) log("render: no fog, it needs effects_cheap.flag and the cheap way of the added light");
         if (independent && table && (hit_pictures || near_focus)) create_hit_pass(log);
         if (effects_cheap && (hit_.target || speed_.fs)) create_cheap_grade(log);
 #endif
@@ -4050,6 +4052,11 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             before.light = small ? sceGxmTextureGetData(&cheap_.picture) : light_.memory.base;
             before.light_width = small ? GlowTerms::width : kLightWidth, before.light_height = small ? GlowTerms::height : kLightHeight;
             before.light_moved = cheap_.direct;
+            if (fog_.terms.seen()) {
+                before.light = fog_.memory.base;
+                before.light_width = kLightWidth, before.light_height = kLightHeight;
+                before.fogged = true;
+            }
         }
 #endif
         const bool new_colours = post_lut_.me_curves ? post_lut_.adapt_me(sceKernelGetProcessTimeWide(), display_gamma_,
@@ -4914,6 +4921,7 @@ void Renderer::shutdown() {
         if (death_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, death_.fs);
         if (death_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, death_.fragment.id);
         release_cheap_grade();
+        release_fog();
         release_cheap_light();
         for (auto* fs : {me_ui_.pictures, me_ui_.column_fs, me_ui_.veil_fs})
             if (fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fs);

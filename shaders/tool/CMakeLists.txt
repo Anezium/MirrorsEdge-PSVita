@@ -56,6 +56,12 @@ vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR s
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glow_blur_f.cg shaders/glow_blur_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glow_root_f.cg shaders/glow_root_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../glow_join_f.cg shaders/glow_join_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../fog_f.cg shaders/fog_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../fog4_f.cg shaders/fog4_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../fog2_f.cg shaders/fog2_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_light_fog_f.cg shaders/grade_light_fog_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../light_speed_fog_f.cg shaders/light_speed_fog_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../light_speed3_fog_f.cg shaders/light_speed3_fog_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_light_direct_f.cg shaders/grade_light_direct_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../speed_v.cg shaders/speed_v.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_speed_f.cg shaders/grade_speed_f.cg
