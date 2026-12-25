@@ -96,7 +96,7 @@ private:
     void list(Object* component, Entry& entry);
     Body* keep(Object* component, Entry&& entry);
     void report(World& world, Object* component, const Touch& touch);
-    void touch(Entry& entry, std::vector<Vec3>& arms);
+    void touch(const Object* component, Entry& entry, std::vector<Vec3>& arms);
     std::unordered_map<Object*, Entry> bodies_;
     std::vector<Body::Plane> planes_;
     std::vector<Object*> awake_, order_;

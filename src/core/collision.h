@@ -160,6 +160,9 @@ struct LineTraceQuery {
     // Names the rules of `accept` and `filter`, nonzero when they depend only on this number and on what stays
     // the same for the whole batch. trace_group_enabled then answers once per actor and batch.
     uint32_t rules = 0;
+    // The body that asks, for a line that stands for it. A volume then stops it by BlockRigidBody and the channels of the two
+    // (0x00d4dd80), whatever it does to lines. Only a volume.
+    const Object* body = nullptr;
     static constexpr uint32_t kMoveRules = 1u << 31, kPawnRules = 1u << 30;  // with trace flags below
     bool accepts(Object* actor, Object* component, CollisionSource source) const {
         return (!filter || (*filter)(actor)) && (!accept || accept(context, actor, component, source));

@@ -640,6 +640,93 @@ TEST(me_loose_prop_what_a_factory_makes_is_drawn) {
     for (const auto& line : cast.undrawn()) CHECK(line.find("SK_Rat") == std::string::npos);
 }
 
+// 0x00d4dd80. A volume that lets every line through stops a loose thing when it has BlockRigidBody, and the channels of the two agree.
+TEST(me_loose_prop_stops_at_a_volume) {
+    if (!has("Escape_Off")) return;
+    enum Way { AsPlaced, NoBody, NoChannel, Ways };
+    for (int way = 0; way < Ways; ++way) {
+        Loose game("Escape_Off");
+        auto& w = game.w;
+        std::string why;
+        CHECK(game.ground.geometry.build_me_volumes(w.linker(), "Escape_Off", &why));
+        game.ground.geometry.finalize();
+        auto* door = game.placed("Escape_Off", "KActor_4");
+        const auto* kind = w.linker().find_class("Engine.BlockingVolume");
+        Object *volume = nullptr, *brush = nullptr;
+        Vec3 low{}, high{};
+        size_t cursor = 0;
+        while (auto* o = w.next_actor_of_class(kind, &cursor)) {
+            auto* component = w.get_object(o, "BrushComponent");
+            Vec3 a{}, b{};
+            if (o->cls != kind || !component || !game.ground.component_box(component, &a, &b) || !w.get_bool(component, "BlockRigidBody")) continue;
+            if (volume && (b.y - a.y) * (b.z - a.z) <= (high.y - low.y) * (high.z - low.z)) continue;
+            volume = o; brush = component; low = a; high = b;
+        }
+        CHECK(door && volume);
+        if (!door || !volume) return;
+        w.set_bool(brush, "BlockZeroExtent", false);
+        auto* part = game.part(door);
+        if (way == NoBody) w.set_bool(brush, "BlockRigidBody", false);
+        if (way == NoChannel) w.set_byte(brush, "RBChannel", 15);
+        const Vec3 start{low.x - 200, .5f * (low.y + high.y), .5f * (low.z + high.z)};
+        w.set_vec(door, "Location", start);
+        w.set_vec(door, "Velocity", {1500, 0, 0});
+        game.call(part, "WakeRigidBody");
+        CHECK_EQ(game.bodies.awake(), size_t(1));
+        float farthest = start.x;
+        for (int i = 0; i < 12; ++i) {
+            game.bodies.step(w, kTick);
+            farthest = std::max(farthest, w.get_vec(door, "Location").x);
+        }
+        std::printf("    way %d, %s from %.0f to %.0f: the door starts at %.0f and comes to %.0f\n", way, volume->path().c_str(), double(low.x), double(high.x), double(start.x), double(farthest));
+        CHECK_EQ(farthest < low.x + 5, way == AsPlaced);
+    }
+}
+
+// MEASURE: the volumes that stop bodies but not lines, and the loose things and the armed people near them.
+TEST(me_debug_body_volumes) {
+    for (const char* level : {"Edge_Pt2_Spt", "Escape_Off", "Subway_Ren", "Subway_Tunnel_Spt", "Cranes_Plaza_Spt"}) {
+        if (!has(level)) return;
+        Loose game(level);
+        auto& w = game.w;
+        std::string why;
+        game.ground.geometry.build_me_volumes(w.linker(), level, &why);
+        game.ground.geometry.finalize();
+        const auto* kind = w.linker().find_class("Engine.BlockingVolume");
+        const auto* loose = w.linker().find_class("Engine.KActor");
+        std::vector<std::pair<std::string, Vec3>> things;
+        for (auto* o : w.linker().objects()) {
+            if (!o || !o->package || o->package->name() != level || !o->cls || !o->is_a(w.actor_class()) || (o->flags & RF_ArchetypeObject)) continue;
+            const std::string cls = o->cls->path();
+            if (o->is_a(loose) || cls.find("KAsset") != std::string::npos || cls.find("Pickup") != std::string::npos || cls.find("SpawnMarker") != std::string::npos ||
+                cls.find("SpawnPoint") != std::string::npos || cls.find("BotPawn") != std::string::npos) things.push_back({cls + " " + names().str(o->name), w.get_vec(o, "Location")});
+        }
+        int all = 0, body = 0, body_only = 0, near = 0;
+        size_t cursor = 0;
+        while (auto* o = w.next_actor_of_class(kind, &cursor)) {
+            auto* component = w.get_object(o, "BrushComponent");
+            if (!component) continue;
+            ++all;
+            Vec3 a{}, b{};
+            const bool there = game.ground.component_box(component, &a, &b), stops = w.get_bool(component, "BlockRigidBody"), lines = w.get_bool(component, "BlockZeroExtent");
+            if (all == 1) std::printf("    %s first volume channel %d\n", level, int(w.get_byte(component, "RBChannel")));
+            body += stops;
+            body_only += stops && !lines;
+            if (!stops || lines || !there) continue;
+            bool any = false;
+            for (const auto& [name, at] : things) {
+                const auto away = [](float v, float lo, float hi) { return std::max({lo - v, v - hi, 0.f}); };
+                const float x = away(at.x, a.x, b.x), y = away(at.y, a.y, b.y), z = away(at.z, a.z, b.z), far = std::sqrt(x * x + y * y + z * z);
+                if (far > 500) continue;
+                any = true;
+                std::printf("      %s %.0f from %s at %.0f %.0f %.0f\n", names().str(o->name).c_str(), double(far), name.c_str(), double(at.x), double(at.y), double(at.z));
+            }
+            near += any;
+        }
+        std::printf("    %s: %d volumes, %d stop bodies, %d of them no lines, %zu loose things or places of people, %d volumes within 500\n", level, all, body, body_only, things.size(), near);
+    }
+}
+
 // MEASURE: what the pile and the glass do when they are awake, on the ground of their own level.
 TEST(me_debug_awake_groups) {
     struct Group { const char* level; int node; std::vector<int> who; };

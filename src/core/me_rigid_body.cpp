@@ -499,7 +499,7 @@ void MeRigidBodies::place(World& w, Object* component, const Vec3* at, const Rot
 
 // What the corners and the edges of a prop run into: a ray from its middle to each point. A door in its frame touches walls
 // on several sides at once, which the two rays of a small body cannot see.
-void MeRigidBodies::touch(Entry& entry, std::vector<Vec3>& arms) {
+void MeRigidBodies::touch(const Object* component, Entry& entry, std::vector<Vec3>& arms) {
     const auto& body = entry.body;
     arms.clear();
     for (const auto& s : body.shapes) {
@@ -516,7 +516,7 @@ void MeRigidBodies::touch(Entry& entry, std::vector<Vec3>& arms) {
     for (const auto& arm : arms) {
         SweepHit hit{};
         ++rays_;
-        if (!me_trace::world_ray(entry.actor, from, add(from, mul(arm, kUnits * (1.f + 3.f * kSkin / length(arm)))), 0x86, hit)) continue;
+        if (!me_trace::body_ray(entry.actor, component, from, add(from, mul(arm, kUnits * (1.f + 3.f * kSkin / length(arm)))), hit)) continue;
         if (dot(hit.normal, arm) > 0) hit.normal = mul(hit.normal, -1);
         const bool hull = hit.source == CollisionSource::Convex || hit.source == CollisionSource::Box;
         planes_.push_back({mul(hit.location, 1.f / kUnits), hit.normal, &arm, hull ? kSkin : 0.f, hit.actor, hit.component});
@@ -551,14 +551,14 @@ void MeRigidBodies::step(World& w, float dt) {
         for (int i = 0; i < steps && !body.asleep; ++i) {
             planes_.clear();
             if (collides && entry.prop) {
-                touch(entry, arms);
+                touch(component, entry, arms);
             } else if (collides) {
                 const Vec3 from = mul(body.position, kUnits);
                 const float speed = length(body.velocity);
                 const auto look = [&](Vec3 way, float far) {
                     SweepHit hit{};
                     ++rays_;
-                    if (!me_trace::world_ray(entry.actor, from, add(from, mul(way, far * kUnits)), 0x86, hit)) return;
+                    if (!me_trace::body_ray(entry.actor, component, from, add(from, mul(way, far * kUnits)), hit)) return;
                     if (dot(hit.normal, way) > 0) hit.normal = mul(hit.normal, -1);
                     for (const auto& p : planes_)
                         if (dot(p.normal, hit.normal) > .99f) return;

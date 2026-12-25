@@ -1586,11 +1586,35 @@ bool CollisionGeometry::Group::unused_shape(bool ray) const {
     }
 }
 
+// Two bodies meet when each has the channel of the other in its mask (0x00f8c6b0). The flags of RBCollideWithChannels are
+// the channels in their order.
+static bool bodies_meet(const Object* one, const Object* other) {
+    const auto wants = [](const Object* o, uint8_t channel) {
+        const auto* p = find_prop(const_cast<Object*>(o), "RBCollideWithChannels");
+        if (!p || p->pk != PropKind::Struct || !p->ref || !o->props) return true;
+        for (const Property* q : static_cast<Struct*>(p->ref)->all_props) {
+            if (q->pk != PropKind::Bool || channel--) continue;
+            uint32_t bits = 0;
+            std::memcpy(&bits, o->props + p->offset + q->offset, sizeof bits);
+            return (bits & q->bool_mask) != 0;
+        }
+        return false;
+    };
+    const auto channel = [](const Object* o) {
+        const auto* p = find_prop(const_cast<Object*>(o), "RBChannel");
+        return p && o->props ? o->props[p->offset] : uint8_t(0);
+    };
+    return wants(one, channel(other)) && wants(other, channel(one));
+}
+
 bool CollisionGeometry::trace_group_enabled(const Group& g, uint8_t extent_mask,
                                             const Object* only, const LineTraceQuery* query) const {
     const auto source = CollisionSource(g.source);
     if (query && query->part != LineTraceQuery::Part::All &&
         (source == CollisionSource::Bsp) != (query->part == LineTraceQuery::Part::Bsp)) return false;
+    if (query && query->body && source == CollisionSource::Brush && g.component)
+        return !g.replaced_brush && !prop_bool(g.actor, g.actor_deleted, false) && prop_bool(g.component, "BlockRigidBody", false) &&
+               bodies_meet(query->body, g.component);
     if (g.blocks & Group::MeshPolicy) {
         if (!g.admits(extent_mask == 1, query && query->complex)) return false;
     } else if (query && query->complex && source == CollisionSource::StaticMesh) {
