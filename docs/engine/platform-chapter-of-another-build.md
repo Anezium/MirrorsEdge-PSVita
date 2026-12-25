@@ -34,8 +34,9 @@ Not made yet. The check only refuses a package that was never tested with this p
 Host, MEASURED on 25 December 2026: the player of dbd2f62f with the chapter 2 package of ed738631.
 - Without the switch: `the stage is not complete: stale .../sp02/E0/alc3.sources`, no play.
 - With `ME_ROUTE_PART_STAGE=1`: the chapter runs. 41 levels hash their packages while the game streams, 386.3 MB in all and
-  78.0 MB for the largest one. The play then dies three times at `Exit_checkpoint2` and ends there. Whether the old
-  package or the new rules cause these deaths is not known: the new package was not cooked yet.
+  78.0 MB for the largest one. With the
+  route of that package she dies three times at `Exit_checkpoint2`: the route does not turn off the water, which is a wall in
+  dbd2f62f. With the route of 092da0e9 the same program and the same old package reach the end: 30,153 frames, no death.
 
 ## Gain
 None measured. On the Vita the cost of the extra reads was not measured.
