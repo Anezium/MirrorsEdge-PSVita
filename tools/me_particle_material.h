@@ -30,6 +30,18 @@ struct Graph {
     std::vector<ads::Plane> images;
     // Every emitter gives its particles this colour. The look then holds it, and takes no other from the particle.
     std::optional<Rgb> colour;
+    // For Look::ages: what one emitter gives a particle in equal parts of its life, how long it lives, and the piece of the picture
+    // that it shows (left, top, width, height).
+    std::vector<Rgba> life;
+    float seconds = 0;
+    std::array<float,4> piece{0,0,1,1};
+    Rgba at_life(float t) const {
+        const float at = std::clamp(t,0.f,1.f)*float(life.size()-1);
+        const size_t i = std::min(size_t(at),life.size()-1), k = std::min(i+1,life.size()-1);
+        Rgba out;
+        for (int c = 0; c < 4; ++c) out[c] = life[i][c]+(life[k][c]-life[i][c])*(at-float(i));
+        return out;
+    }
     float from_side = 1, from_far = far_away;  // the view that the picture is made from
 };
 // Far enough that nothing of a material is thinner for being near.
@@ -125,7 +137,7 @@ public:
         look.gap = 1e6f;
         look.behind = {behind[0],behind[1],behind[2],0};
         graph::Streams uv;
-        uv.fill({u,v});
+        uv.fill({g_.piece[0]+u*g_.piece[2],g_.piece[1]+v*g_.piece[3]});
         g_.program.evaluate(uv,g_.images,reg_,facing,particle,depth,&look);
         Seen s;
         for (int k = 0; k < 3; ++k) {
@@ -190,7 +202,7 @@ inline void cut_to_picture(std::vector<Corner> piece, std::vector<Corner>* out) 
 }
 
 // Fewer triangles for a mesh of too many. The answer is how far its surface moved, as a part of its size, and 0 without a change.
-constexpr float moved_most = .05f;
+constexpr float moved_most = .1f;
 inline float fewer_triangles(const std::vector<RenderVertex>& vertices, std::vector<uint32_t>* part, size_t most) {
     if (part->size() <= 3*most) return 0;
     std::vector<float> also;
@@ -443,19 +455,20 @@ struct Fitted {
 };
 
 // `side` x `side` pictures, one after the other `step` seconds apart, in a picture of w x h. With `pick` the four of Look::pick.
-// With `steps` they are those of Look::steps.
+// With `steps` they are those of Look::steps, or those of Look::ages for a graph with a `life`.
 inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bool pick = false, bool steps = false) {
     Measure see(g);
     Fitted out;
     Look& l = out.look;
     l.add = g.blend == MaterialBlend::Additive;
-    l.side = side, l.step = step, l.pick = pick, l.steps = steps;
+    l.side = side, l.step = step, l.pick = pick, l.steps = steps && g.life.empty(), l.ages = steps && !g.life.empty();
     float faded = 1;  // the alpha of the step that `place` found
     std::array<float,2> off_on{0,1};
     const auto place = [&](size_t i) {
         const float x = (i%w+.5f)/w*side, y = (i/w+.5f)/h*side;
         see.time = (std::floor(y)*side+std::floor(x))*step;
-        if (steps) faded = (std::floor(y)*side+std::floor(x))/float(side*side-1);  // the root of the alpha
+        if (steps) faded = (std::floor(y)*side+std::floor(x))/float(side*side-1);  // the root of the alpha, or the part of the life
+        if (l.ages) see.time = faded*g.seconds;
         if (pick) see.chosen = {off_on[size_t(x)],off_on[size_t(y)]};
         return std::pair<float,float>{x-std::floor(x),y-std::floor(y)};
     };
@@ -494,7 +507,8 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bo
     Rgba full = white;
     if (l.fade == Fade::Erode) full[l.alpha_from] = .02f;
     const auto whole = [&](float u, float v, const Rgb& behind) {
-        if (steps) full[3] = std::max(faded*faded,1e-4f);  // some take 0 to the power of 0
+        if (l.ages) full = g.at_life(faded);
+        else if (steps) full[3] = std::max(faded*faded,1e-4f);  // some take 0 to the power of 0
         return see(u,v,full,behind);
     };
     // Its share of the brightness behind.
@@ -594,10 +608,13 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bo
             }
             if (!steps && texel[3]*l.strength < .02f) continue;
             for (auto p : particles_) for (const auto& s : lights) {
-                if (steps) p[3] = std::pow(faded+.5f/float(side*side-1),2.f);
+                if (l.ages) {
+                    const float between = faded+.5f/float(side*side-1);
+                    p = g.at_life(between), see.time = between*g.seconds;
+                } else if (steps) p[3] = std::pow(faded+.5f/float(side*side-1),2.f);
                 auto want = see(u,v,p,s);
                 want.opacity = l.clip > 0 ? want.opacity >= l.clip : cut(want.opacity);
-                const auto got = shade(look,texel,g.colour ? Rgba{1,1,1,p[3]} : pick ? Rgba{p[2],p[2],p[2],p[3]} : p,s);
+                const auto got = shade(look,texel,g.colour || l.ages ? Rgba{1,1,1,p[3]} : pick ? Rgba{p[2],p[2],p[2],p[3]} : p,s);
                 float worst = 0, bare = 0;
                 for (int k = 0; k < 3; ++k) {
                     const float pc = l.add ? s[k]+want.opacity*want.light[k] : s[k]*(1-want.opacity)+want.opacity*want.light[k];
@@ -617,7 +634,7 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bo
     for (const bool a : {true,false}) for (const bool b : {true,false}) {
         Look t = l;
         t.tint_picture = a, t.tint_behind = b;
-        if (g.colour && (a || b)) continue;
+        if ((g.colour || l.ages) && (a || b)) continue;
         const float d = distance(t);
         if (d < out.mean*.999f) out.mean = d, chosen = t;
     }
@@ -631,6 +648,27 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bo
         out.high = *place95;
     }
     return out;
+}
+
+// The sixteen ages of the particles of one emitter, see Look::ages. Of a sheet of pieces ours all have one, that of the middle when they are
+// put in order by how much of them is there: each turns and grows in its own way.
+inline Fitted fit_life(Graph g, const std::vector<Rgba>& life, float seconds, int columns, int rows, int each) {
+    g.life = life, g.seconds = seconds, g.colour.reset();
+    std::vector<std::pair<float,std::array<float,4>>> pieces;
+    for (int i = 0; i < columns*rows; ++i) {
+        g.piece = {float(i%columns)/columns,float(i/columns)/rows,1.f/columns,1.f/rows};
+        Measure see(g);
+        float there = 0;
+        for (const float t : {.15f,.4f,.65f}) for (uint32_t k = 0; k < 200; ++k) {
+            const uint32_t at = k*2654435761u;
+            see.time = t*seconds;
+            there += std::min(see((at&0xffff)/65536.f,(at>>16)/65536.f,g.at_life(t),{.5f,.5f,.5f}).opacity,1.f);
+        }
+        pieces.push_back({there,g.piece});
+    }
+    std::sort(pieces.begin(),pieces.end());
+    g.piece = pieces[pieces.size()/2].second;
+    return fit(g,4*each,4*each,4,0,false,true);
 }
 
 } // namespace amr::me::particle

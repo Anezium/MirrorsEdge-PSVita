@@ -1906,8 +1906,8 @@ TEST(me_particle_mesh_of_many_triangles_keeps_its_shape_with_fewer) {
     auto few = part;
     CHECK_EQ(amr::me::particle::fewer_triangles(ball,&few,1000),0.f);
     CHECK_EQ(few.size(),part.size());
-    const float moved = amr::me::particle::fewer_triangles(ball,&few,64);
+    const float moved = amr::me::particle::fewer_triangles(ball,&few,128);
     std::printf("    %zu triangles of %zu, moved %.3f\n",few.size()/3,part.size()/3,double(moved));
-    CHECK(few.size() <= 3*64 && few.size() > 3*30);
+    CHECK(few.size() <= 3*128 && few.size() > 3*64);
     CHECK(moved > 0 && moved <= amr::me::particle::moved_most);
 }

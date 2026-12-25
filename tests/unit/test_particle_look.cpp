@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <set>
 
 using namespace amr;
 using namespace amr::particles;
@@ -97,15 +98,20 @@ TEST(particle_look_line_keeps_every_number) {
     CHECK(!read_look(look_line("Pack.M",wrong),&material,&back));
 
     const auto file = (std::filesystem::temp_directory_path()/"amr_particle_looks.tsv").string();
-    std::ofstream(file) << "looks 4\n" << look_line("Pack.Folder.M_Smoke",l) << "\t# a remark\n";
+    auto own = l;
+    own.texture = "a000.vtex", own.ages = true, own.pick = false;
+    std::ofstream(file) << "looks 5\n" << look_line("Pack.Folder.M_Smoke",l) << "\t# a remark\n" << look_line("Pack.Folder.M_Smoke@Pack.PS_One.Level_0",own) << '\n';
     Looks all;
     std::string error;
     CHECK(all.load(file,&error));
-    CHECK_EQ(all.size(),size_t(1));
+    CHECK_EQ(all.size(),size_t(2));
     CHECK(all.find("pack.folder.m_smoke") != nullptr && !all.find("Pack.Folder.M_Other"));
+    const auto level = all.find("Pack.Folder.M_Smoke","Pack.PS_One.LEVEL_0"), other = all.find("Pack.Folder.M_Smoke","Pack.PS_One.Level_1");
+    CHECK(level && level->ages && level->texture == "a000.vtex");
+    CHECK(other && !other->ages);  // without one of its own it has the one of the material
     std::ofstream(file) << "looks 1\n";
     CHECK(!all.load(file,&error));
-    CHECK_EQ(all.size(),size_t(1));  // a refused list leaves the one before
+    CHECK_EQ(all.size(),size_t(2));  // a refused list leaves the one before
     std::remove(file.c_str());
 }
 
@@ -203,6 +209,24 @@ TEST(particle_moving_picture_follows_the_clock) {
     CHECK_EQ(thin.batches.size(),size_t(1));
     if (thin.batches.empty()) return;
     CHECK(thin.batches[0].columns == 4 && thin.vertices[0].first == 15 && thin.vertices[0].second == 15);  // it is all there
+    lod.visual->material.look = std::make_shared<Look>(l);
+
+    // The ages of the particle, with its own colour and alpha in the pictures: the clock and the fade choose nothing.
+    Look aged;
+    aged.side = 4, aged.ages = true, aged.fade = Fade::Full, aged.tint_picture = aged.tint_behind = false;
+    CHECK(age_of(aged,0).first == 0 && age_of(aged,1).first == 15 && age_of(aged,1).second == 15);
+    CHECK(age_of(aged,.5f).first == 7 && age_of(aged,.5f).second == 8);
+    CHECK_NEAR(age_of(aged,.5f).blend,.5f,1e-4);
+    CHECK(read_look(look_line("a.b",[&] { auto x = aged; x.texture = "p.vtex"; return x; }()),&name,&again));
+    CHECK(again.ages && !again.steps && !again.pick && again.side == 4);
+    lod.visual->material.look = std::make_shared<Look>(aged);
+    const auto old = draw();
+    CHECK_EQ(old.batches.size(),size_t(1));
+    if (old.batches.empty()) return;
+    CHECK(old.batches[0].columns == 4 && old.batches[0].rows == 4);
+    std::set<int> cells;  // four births an eighth of a second apart, of a life of two seconds
+    for (const auto& v : old.vertices) cells.insert(v.first), CHECK(v.first < 4 && v.second == v.first+1);
+    CHECK(cells.size() > 1);
     lod.visual->material.look = std::make_shared<Look>(l);
 
     // Cloth shines at its edges: straight from the front it keeps the least light, from the very side all of it.

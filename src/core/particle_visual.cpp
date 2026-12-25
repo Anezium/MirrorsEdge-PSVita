@@ -1847,7 +1847,7 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
         const auto fades = [&](size_t i) { return fading(*look,p,i); };
         const float peak = look ? peak_of(*look,p) : 1;
         const bool moves = look && look->side > 1;
-        const Flip clock = moves && !look->steps ? flip(*look,v.seconds) : Flip{};
+        const Flip clock = moves && !look->steps && !look->ages ? flip(*look,v.seconds) : Flip{};
         for (size_t i = 0; i < p.count(); ++i) {
             if (look ? !shows(*look,fades(i)) : !(p.alpha[i] > 0)) continue;
             const Vec3 at = p.position.get(i);
@@ -1872,7 +1872,7 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
             Quad q{center,mul(r,x),mul(u,y),{},p.first[i],p.second[i],byte(p.blend[i])};
             if (warp != 1) { q.right = fov_vector(q.right); q.up = fov_vector(q.up); }
             if (moves) {
-                const Flip at = look->steps ? step_of(*look,fades(i)) : clock;
+                const Flip at = look->ages ? age_of(*look,p.relative[i]) : look->steps ? step_of(*look,fades(i)) : clock;
                 q.first = at.first, q.second = at.second, q.blend = byte(at.blend);
             }
             const float pixels = locked ? geometry_pixels(4,[&](size_t k) { return corner(q,unsigned(k)); },v) : covered_pixels(q,v,depth);
