@@ -498,6 +498,7 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
     size_t potential_bots = 0, potential_helicopters = 0;
     auto* bot_class = w.linker().find_class("TdGame.TdBotPawn");
     auto* skeletal_class = w.linker().find_class("Engine.SkeletalMeshActor");
+    auto* loose_class = w.linker().find_class("Engine.KAsset");
     auto* helicopter_class = w.linker().find_class("TdGame.TdVehicle_Helicopter");
     // Most actors have none of the fields read by npc_mesh_component.
     // Check their classes in the contiguous index before reading thousands
@@ -528,9 +529,12 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         const auto* any_mesh = component_mesh(w, any_component);
         const auto& path = scan_.path(any_mesh);
         const CastActor* listed = nullptr;
-        if (any_mesh && skeletal_class && actor->is_a(skeletal_class) && !cast_.empty()) {
-            const auto found = cast_.find({actor->package->name(), actor->export_index + 1});
+        if (any_mesh && !cast_.empty() && ((skeletal_class && actor->is_a(skeletal_class)) || (loose_class && actor->is_a(loose_class)))) {
+            // One that a factory made has no place in a package: its mesh names it.
+            const auto made = actor->export_index < 0 ? made_.find(path) : made_.end();
+            const auto found = actor->export_index < 0 ? cast_.end() : cast_.find({actor->package->name(), actor->export_index + 1});
             if (found != cast_.end()) listed = &found->second;
+            else if (made != made_.end()) listed = &made->second;
             else if (!binding && !me_transparent_rig(any_component, 1) && !hidden_npc(w, actor, any_component))
                 note_undrawn(actor, any_mesh, "not in cast.list");
         }
@@ -756,6 +760,7 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     props_.clear();
     prop_draws_.fill({});
     cast_.clear();
+    made_.clear();
     cast_clips_.clear();
     undrawn_.clear();
     live_npcs_.clear();
@@ -931,7 +936,7 @@ int Sp01VitaCharacters::base_mesh(int mesh) const {
 }
 
 // cast.list names the cooked mesh of every cinematic actor of the chapter:
-// level, export number, file, source mesh, matinee or placed, clip, rate,
+// level, export number, file, source mesh, matinee, placed or factory, clip, rate,
 // import origin and rotation, separated by tabs. Older packs
 // have no list. A listed file that is absent is an error, never a skipped actor.
 bool Sp01VitaCharacters::load_cast(const std::string& dir, std::string& error) {
@@ -952,7 +957,8 @@ bool Sp01VitaCharacters::load_cast(const std::string& dir, std::string& error) {
             error = "malformed cast.list: " + line;
             return false;
         }
-        entry_actor.placed = type == "placed";
+        const bool made = type == "factory";
+        entry_actor.placed = type == "placed" || made;
         Sp01NpcMeshKind known;
         if (!entry_actor.placed && cinematic_kind(NameTable::lower(mesh), &known)) {
             cast_[{level, std::atoi(id.c_str())}] = entry_actor;
@@ -981,7 +987,8 @@ bool Sp01VitaCharacters::load_cast(const std::string& dir, std::string& error) {
             entry_actor.reach = npc_clip_sphere(npcs[size_t(entry_actor.rig)], cast_clips_[size_t(entry_actor.clip)],
                                                 npc_rigs_[size_t(entry_actor.rig)].bounds);
         }
-        cast_[{level, std::atoi(id.c_str())}] = entry_actor;
+        if (made) made_[NameTable::lower(mesh)] = entry_actor;
+        else cast_[{level, std::atoi(id.c_str())}] = entry_actor;
     }
     return true;
 }

@@ -149,6 +149,8 @@ public:
     // SeqEvent_Used: bPlayerOnly, the proximity class arrays, InteractDistance
     // and the bAimToInteract facing test, then the "Used" output (0).
     bool used_check(Object* event, Object* originator, Object* instigator, bool test = false);
+    // A contact of a rigid body, 0x00ea4670: the events of the actor that ask for a slower one than `speed`.
+    void notify_rigid_collision(Object* actor, Object* other, float speed, Vec3 at);
     // The engine's touch notification: every registered SeqEvent_Touch whose
     // Originator is `originator` is checked against `instigator`.
     void notify_touch(Object* originator, Object* instigator, bool begin);
