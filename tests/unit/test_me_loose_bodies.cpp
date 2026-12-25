@@ -1032,6 +1032,7 @@ TEST(me_body_pairs_the_pile_jumps_as_on_the_pc) {
     CHECK(action && w.kismet()->activate_input(action, 0));
     for (int i = 0; i < 3; ++i) w.kismet()->tick(kTick);
     CHECK_EQ(game.bodies.awake(), size_t(7));  // the long pole is not in the action: what touches it wakes it
+    MeRigidBodies::log = [](const char* line) { std::printf("      %s\n", line); };
     size_t rays = 0, tests = 0, most = 0, most_tests = 0;
     int ticks = 0;
     for (; ticks < 200; ++ticks) {
@@ -1061,6 +1062,7 @@ TEST(me_body_pairs_the_pile_jumps_as_on_the_pc) {
         std::printf("      %zu: ours top %.0f end %.0f %.0f %.0f | PC top %.0f end %.0f %.0f %.0f\n", i, double(top[i]), double(now.x), double(now.y), double(now.z), double(pc_top[i]), double(then.x), double(then.y), double(then.z));
     }
     std::printf("    %d ticks, awake %zu, rays %zu (most %zu), tests of shapes %zu (most %zu), off the roof %d, PC %d\n", ticks, game.bodies.awake(), rays, most, tests, most_tests, off, pc_off);
+    MeRigidBodies::log = nullptr;
     // The three that lie on the pole of the track jump, the other three and the two long ones do not, and nobody falls off.
     for (size_t i = 0; i < 8; ++i) {
         const bool jumps = i == 4 || i == 5 || i == 7;
@@ -1076,7 +1078,7 @@ TEST(me_body_pairs_the_pile_jumps_as_on_the_pc) {
 // of the storm drain is laid beside a sleeping block and goes 90 units towards it, or away.
 TEST(me_loose_prop_a_mover_pushes_it) {
     if (!has("Stormdrain_boss_Spt")) return;
-    const auto played = [](float way, bool told, size_t* most) {
+    const auto played = [](float way, bool told, size_t* most, float* speed) {
         Loose game("Stormdrain_boss_Spt");
         auto& w = game.w;
         instance_me_meshes(w);
@@ -1107,11 +1109,14 @@ TEST(me_loose_prop_a_mover_pushes_it) {
             *most = std::max(*most, game.bodies.awake());
         }
         const float went = body->position.x * 50 - middle.x;
+        *speed = body->velocity.x * 50;
         std::printf("    the pole goes %.0f a tick%s: the block goes %.1f, %zu awake, ends at a speed of %.1f\n", double(way), told ? "" : ", untold", double(went), *most, double(game.speed(game.part(block)) * 50));
         return went;
     };
     size_t awake[3]{};
-    const float pushed = played(3, true, &awake[0]), left = played(-3, true, &awake[1]), untold = played(3, false, &awake[2]);
+    float speed[3]{};
+    const float pushed = played(3, true, &awake[0], &speed[0]), left = played(-3, true, &awake[1], &speed[1]), untold = played(3, false, &awake[2], &speed[2]);
+    CHECK_NEAR(speed[0], 3 / kTick, 2.f);  // as fast as the pole, not thrown and not left behind
     CHECK(pushed > 70 && pushed < 90);
     CHECK_EQ(awake[0], size_t(1));
     CHECK_EQ(left, 0.f);
@@ -1121,7 +1126,7 @@ TEST(me_loose_prop_a_mover_pushes_it) {
 
 // 0x00d4dd80. A volume that lets every line through stops a loose thing when it has BlockRigidBody, and the channels of the two agree.
 TEST(me_loose_prop_stops_at_a_volume) {
-    int found = 0, clear = 0;
+    int found = 0, clear = 0, fast = 0;
     for (const char* level : {"Escape_Off", "Subway_Ren", "Cranes_Plaza_Spt", "Edge_Pt2_Spt"}) {
         if (!has(level)) return;
         Loose game(level);
@@ -1180,9 +1185,9 @@ TEST(me_loose_prop_stops_at_a_volume) {
         CHECK(me_trace::body_ray(prop, part, start, end, hit));
 
         const auto along = [&](Vec3 v) { return (v.x - face.x) * side.x + (v.y - face.y) * side.y + (v.z - face.z) * side.z; };
-        const auto thrown = [&] {
+        const auto thrown = [&](float speed) {
             w.set_vec(prop, "Location", start);
-            w.set_vec(prop, "Velocity", {side.x * 1500, side.y * 1500, side.z * 1500});
+            w.set_vec(prop, "Velocity", {side.x * speed, side.y * speed, side.z * speed});
             game.call(part, "WakeRigidBody");
             float farthest = -1e9f;
             for (int i = 0; i < 12 && game.bodies.find(part); ++i) {
@@ -1193,9 +1198,14 @@ TEST(me_loose_prop_stops_at_a_volume) {
             game.bodies.remove(prop);
             return farthest;
         };
-        const float stopped = thrown();
+        const float stopped = thrown(1500);
+        // A small one goes 60 units in a step, more than its points look ahead.
+        if (small * 50 < 25) {
+            ++fast;
+            CHECK(thrown(3600) < 5);
+        }
         w.set_bool(brush, "BlockRigidBody", false);
-        const float passed = thrown();
+        const float passed = thrown(1500);
         std::printf("    %s side %.0f %.0f %.0f: thrown from 150 units the middle of the prop comes to %.0f, without the body of the volume to %.0f\n", volume->path().c_str(), double(side.x), double(side.y),
                     double(side.z), double(stopped), double(passed));
         CHECK(stopped < 5);
@@ -1204,6 +1214,7 @@ TEST(me_loose_prop_stops_at_a_volume) {
     }
     CHECK(found > 0);
     CHECK(clear > 0);
+    CHECK(fast > 0);
 }
 
 // The gate for the PC with PhysX does not open here, so the pieces of the glass sculpture stay hidden and asleep, as on a PC without it.

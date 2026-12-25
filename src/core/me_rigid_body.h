@@ -164,6 +164,7 @@ private:
         bool collides = false, struck = false;
         MeBodyChannels channels;
         CollisionActorFilter filter;
+        uint64_t batch = 0;  // of the rays that look around it in one step
         std::vector<Vec3> arms;
         struct Round { Vec3 center{}; float radius = 0; };
         std::vector<Round> rounds;  // the ball that an arm belongs to, for the arms after those of the boxes

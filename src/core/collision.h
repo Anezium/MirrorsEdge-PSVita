@@ -165,7 +165,7 @@ struct LineTraceQuery {
     // The body that asks, for a line that stands for it. A volume then stops it by BlockRigidBody and the channels of the two
     // (0x00d4dd80), whatever it does to lines. Only a volume.
     const Object* body = nullptr;
-    static constexpr uint32_t kMoveRules = 1u << 31, kPawnRules = 1u << 30;  // with trace flags below
+    static constexpr uint32_t kMoveRules = 1u << 31, kPawnRules = 1u << 30, kBodyRules = 1u << 29;  // with trace flags below
     bool accepts(Object* actor, Object* component, CollisionSource source) const {
         return (!filter || (*filter)(actor)) && (!accept || accept(context, actor, component, source));
     }

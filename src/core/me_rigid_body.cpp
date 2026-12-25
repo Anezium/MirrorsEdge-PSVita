@@ -619,7 +619,7 @@ void MeRigidBodies::find_bars(Member& member, size_t first) {
     entry.bars.clear();
     const auto meets = [&](Vec3 from, Vec3 to, SweepHit& hit) {
         ++rays_;
-        return me_trace::body_ray(entry.actor, member.component, mul(add(body.position, from), kUnits), mul(add(body.position, to), kUnits), hit, &member.filter);
+        return me_trace::body_ray(entry.actor, member.component, mul(add(body.position, from), kUnits), mul(add(body.position, to), kUnits), hit, &member.filter, member.batch);
     };
     for (const auto& s : body.shapes) {
         if (s.radius > 0) continue;
@@ -704,7 +704,7 @@ void MeRigidBodies::touch(Member& member, float h) {
             const float far = length(arm);
             if (!(far > 0)) continue;
             ++rays_;
-            if (!me_trace::body_ray(entry.actor, member.component, from, add(from, mul(arm, kUnits * (1.f + kAhead / far))), hit, &member.filter)) continue;
+            if (!me_trace::body_ray(entry.actor, member.component, from, add(from, mul(arm, kUnits * (1.f + kAhead / far))), hit, &member.filter, member.batch)) continue;
             if (dot(hit.normal, arm) > 0) hit.normal = mul(hit.normal, -1);
             const bool hull = hit.source == CollisionSource::Convex || hit.source == CollisionSource::Box;
             entry.walls.push_back({mul(hit.location, 1.f / kUnits), hit.normal, i, hull ? kSkin : 0.f, hit.actor, hit.component});
@@ -726,7 +726,7 @@ void MeRigidBodies::touch(Member& member, float h) {
     SweepHit hit{};
     ++rays_;
     const Vec3 from = mul(body.position, kUnits), way = mul(body.velocity, 1.5f * h);
-    if (!me_trace::body_ray(entry.actor, member.component, from, add(from, mul(way, kUnits)), hit, &member.filter)) return;
+    if (!me_trace::body_ray(entry.actor, member.component, from, add(from, mul(way, kUnits)), hit, &member.filter, member.batch)) return;
     static const Vec3 middle{};
     member.planes.push_back({mul(hit.location, 1.f / kUnits), dot(hit.normal, way) > 0 ? mul(hit.normal, -1) : hit.normal, &middle, kSkin, hit.actor, hit.component});
 }
@@ -735,6 +735,8 @@ void MeRigidBodies::touch(Member& member, float h) {
 void MeRigidBodies::look(Member& member, float h) {
     member.planes.clear();
     if (!member.collides) return;
+    auto* geometry = collision_world();
+    member.batch = geometry && !loose_rays_slow ? geometry->next_sweep_batch() : 0;
     if (member.entry->prop) touch(member, h);
     else look_ahead(member, h);
     // The surface of a mover pushes with the way that its place in this tick took.
@@ -753,7 +755,7 @@ void MeRigidBodies::look_ahead(Member& member, float h) {
     const auto ray = [&](Vec3 way, float far) {
         SweepHit hit{};
         ++rays_;
-        if (!me_trace::body_ray(member.entry->actor, member.component, from, add(from, mul(way, far * kUnits)), hit, &member.filter)) return;
+        if (!me_trace::body_ray(member.entry->actor, member.component, from, add(from, mul(way, far * kUnits)), hit, &member.filter, member.batch)) return;
         if (dot(hit.normal, way) > 0) hit.normal = mul(hit.normal, -1);
         for (const auto& p : member.planes)
             if (dot(p.normal, hit.normal) > .99f) return;
