@@ -9,6 +9,7 @@
 #include "../../tools/me_diffuse_material.h"
 #include "../../tools/me_material_states.h"
 #include "../../tools/me_ad_material.h"
+#include "../../tools/me_decal_cook.h"
 #include "../../tools/me_lightmaps.h"
 #include "vita/scene_file.h"
 
@@ -1317,31 +1318,68 @@ TEST(me_material_graph_flight_readback_and_budget) {
     }
 }
 
+// The painted lines of the stations (MID_StraightLine_01): one colour, no texture. The bake has no picture for it, a decal needs one.
+TEST(me_material_graph_decal_of_one_colour_has_a_picture) {
+    const auto load = [](Object*) { return TextureData{}; };
+    for (const Vec colour : {Vec{.25f, .64f, 1.f, 0}, Vec{2.25f, 1.44f, 1.f, 0}}) {
+        Program p;
+        p.color = p.emit({Op::Constant, 0, 0, 0, colour, 3});
+        CHECK(bake(p, load, 128).image.mips.empty());
+        std::string rule;
+        const auto decal = bake_decal_factor(p, load, 128, nullptr, 0, 0, rule);
+        CHECK(decal.valid);
+        if (!decal.valid) continue;
+        CHECK_EQ(decal.brightens, colour[0] > 1);
+        CHECK(decal.image.width == 4 && decal.image.height == 4 && decal.image.srgb);
+        std::vector<uint8_t> bytes;
+        std::string why;
+        CHECK_EQ(decal.image.mips.size(), 1u);
+        CHECK(decode_texture_mip(decal.image.mips.at(0), decal.image.format, &bytes, &why));
+        // The root of the factor: alpha holds what the colours share when it goes above one.
+        for (int k = 0; k < 3; ++k)
+            CHECK_NEAR(bytes.at(size_t(k)) / 255.f + (decal.brightens ? bytes.at(3) / 255.f : 0.f), std::sqrt(colour[size_t(k)]), .02f);
+    }
+}
+
 // The foam of the storm drain slides over the water. A decal is one stored picture, so it stands where it begins.
+// The shadow of the fan in the subway turns: it stands at the angle it begins with.
 TEST(me_material_graph_a_decal_that_slides_has_a_still_picture) {
     auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
     if (!dir) return;
-    Linker lk;
-    std::vector<std::string> maps;
-    for (auto& f : fs::directory_iterator(dir)) {
-        auto stem=f.path().stem().string();
-        if (f.path().extension()==".upk" && stem.find("Stormdrain_StdP")==0) maps.push_back(stem);
+    struct Moving { const char* maps; const char* path; const char* name; const char* node; };
+    for (const Moving& c : {Moving{"Stormdrain_StdP","StormDrainWater_01.MD_WaterFoam_01","MD_WaterFoam_01","Panner"},
+                            Moving{"Subway_FanP","FX_LevelEffects.Materials.MI_FX_LevelFX_Decal_FanDecal_01","MI_FX_LevelFX_Decal_FanDecal_01","Rotator"}}) {
+        Linker lk;
+        std::vector<std::string> maps;
+        for (auto& f : fs::directory_iterator(dir)) {
+            auto stem=f.path().stem().string();
+            if (f.path().extension()==".upk" && stem.find(c.maps)==0) maps.push_back(stem);
+        }
+        std::sort(maps.begin(),maps.end());
+        load(lk,dir,maps);
+        Object* material=nullptr;
+        for (auto* o : lk.objects())
+            if (o && o->package && o->path().find(c.path)!=std::string::npos && is_material_object(o) &&
+                names().str(o->name)==c.name) material=o;
+        CHECK(material!=nullptr);
+        if (!material) continue;
+        const auto blend=resolve_material(lk,material).blend;
+        CHECK(blend==MaterialBlend::Modulate);
+        const auto moving=Compiler(material).compile(blend);
+        CHECK(!moving.complete() && moving.error.find(c.node)!=std::string::npos);
+        Settings settings;
+        settings.still=true;
+        const auto still=Compiler(material,settings).compile(blend);
+        std::printf("    %s: %s\n",c.name,still.error.empty() ? "still" : still.error.c_str());
+        CHECK(still.complete());
+        // The shadow of the fan has a clock of its own that stands: -0.0544 times 3.14, 9.8 degrees.
+        if (std::string(c.node)=="Rotator") {
+            float turn=0;
+            for (const auto& n : still.code)
+                if (n.op==Op::Constant && n.width==2 && n.value[1]!=n.value[0] && n.value[0]>.9f) turn=std::atan2(-n.value[1],n.value[0]);
+            CHECK_NEAR(turn*57.29578f,-9.79f,.05f);
+        }
     }
-    std::sort(maps.begin(),maps.end());
-    load(lk,dir,maps);
-    Object* foam=nullptr;
-    for (auto* o : lk.objects())
-        if (o && o->package && o->path().find("StormDrainWater_01.MD_WaterFoam_01")!=std::string::npos && is_material_object(o) &&
-            names().str(o->name)=="MD_WaterFoam_01") foam=o;
-    CHECK(foam!=nullptr);
-    if (!foam) return;
-    const auto blend=resolve_material(lk,foam).blend;
-    CHECK(blend==MaterialBlend::Modulate);
-    const auto moving=Compiler(foam).compile(blend);
-    CHECK(!moving.complete() && moving.error.find("Panner")!=std::string::npos);
-    Settings settings;
-    settings.still=true;
-    CHECK(Compiler(foam,settings).compile(blend).complete());
 }
 
 TEST(me_material_graph_campaign_opacity_and_ads) {

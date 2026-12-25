@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "audio_data.h"
+#include "audio_echo.h"
 #include "audio_limit.h"
 #include "audio_prefetch.h"
 #include "audio_stream.h"
@@ -184,6 +185,8 @@ void audio_plan_allow_spatialization(AudioPlan* plan, bool allow);
 extern bool own_sounds_off;
 // Trial switch of the console: distant sounds keep their high tones, as before.
 extern bool sound_far_tones_stay;
+// The same for the places: no echo.
+extern bool sound_no_echo;
 
 // The mixer consumes AudioPlan leaves and produces stereo s16 at 48 kHz.
 struct AudioSubtitlePolicy {
@@ -337,6 +340,9 @@ public:
         underruns_ = underruns;
     }
     void clear_listener();
+    // The echo of the place where the listener is, and a bit for every group of sounds that never echoes.
+    void set_place(const EchoValues& values, uint32_t dry_groups) { place_ = values, dry_groups_ = dry_groups; }
+    const EchoValues& place() const { return place_; }
 
     // Renders the next dt worth of frames into `block()` (stereo interleaved).
     void tick(float dt, bool paused = false);
@@ -450,7 +456,8 @@ private:
     void prepare_output(Voice& v);
     void take_voices(uint32_t instance, std::vector<Voice>& voices);
     static bool goes_on(const Instance& inst);
-    void render_voice(Voice& v, float* out_l, float* out_r, size_t frames);
+    // `echo`: what the place gets of the voice, null for nothing.
+    void render_voice(Voice& v, float* out_l, float* out_r, float* echo, size_t frames);
     Encoded encoded_block(Voice& v, uint32_t block, uint32_t current, const uint8_t** data, size_t* stride);
     Encoded try_block(Voice& v, uint32_t frame);
     Encoded ensure_block(Voice& v, uint32_t frame);
@@ -514,6 +521,10 @@ private:
     float listener_roll_ = 0;
     Vec3 listener_right_{0, 1, 0};
     AudioGroups::Gains group_gains_{}, group_high_{};
+    EchoValues place_;             // where the listener is
+    uint32_t dry_groups_ = 0;      // the groups that never echo
+    std::unique_ptr<Echo> echo_;   // made for the first place that has one
+    std::vector<float> to_echo_;
     bool have_listener_ = false;
 };
 
@@ -703,6 +714,7 @@ public:
     void log_summary(const std::function<void(const char*)>& log) const;
     const AudioMixer& mixer() const { return mixer_; }
     const AudioGroups& groups() const { return groups_; }
+    int echo_type() const { return echo_.type(); }  // ReverbVolume.EReverbPreset
     Linker& linker() const { return lk_; }
     const World& world() const { return world_; }
     const Vm& vm() const { return vm_; }
@@ -921,6 +933,9 @@ private:
     std::vector<RangedAmbient> ranged_ambients_;
     bool ambient_touched_ = false;  // a script has started or stopped one of them
     double real_time_ = 0;
+    EchoFade echo_;
+    double echo_due_ = 0;
+    void tick_echo();
     int frame_ = 0;
     AudioMixer::OutputSink sink_;
     CaptionObserver caption_observer_;

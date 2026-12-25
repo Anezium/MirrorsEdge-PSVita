@@ -35,7 +35,7 @@ bool Renderer::create_light_pass(LogFn log) {
         SceGxmRenderTargetParams size{};
         size.width = kLightWidth;
         size.height = kLightHeight;
-        size.scenesPerFrame = 4;
+        size.scenesPerFrame = 5;
         size.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
         size.driverMemBlock = -1;
         bool good = sceGxmCreateRenderTarget(&size, &light_.target) >= 0;
@@ -104,8 +104,7 @@ bool Renderer::create_light_pass(LogFn log) {
         return true;
     }();
     if (!ready) release_light_pass();
-    else if (log) log(!bloom ? "render: added light on: haze" : sun_haze ? "render: added light on: haze, glare" :
-                      "render: added light on: glare");
+    else if (log) log((std::string("render: added light on:") + (sun_haze ? " haze" : "") + (bloom ? " glare" : "")).c_str());
     return ready;
 }
 
@@ -128,12 +127,15 @@ void Renderer::prepare_light(const Camera& camera, bool new_colours) {
     const auto& haze = post_lut_.camera.settings().haze;
     light_.haze = sun_haze ? SunHazeTerms(haze, camera, float(width_) / height_, exposure_) : SunHazeTerms();
     light_.glare = GlareTerms(exposure_, camera.znear, camera.zfar, scene_width_, scene_height_);
-    light_.seen = bloom || light_.haze.seen;
+    if (fog_.ready) fog_.terms = HeightFogTerms(post_lut_.camera.fog(), camera, float(width_) / height_, exposure_);
+    if (charged_.ready) charged_.terms = ChargedTerms(post_lut_.fade.charged, exposure_);
+    const bool late = fog_.terms.seen() || charged_.terms.seen();
+    light_.seen = bloom || light_.haze.seen || late;
     if (!light_.seen) return;
     // The cheap last pass has a table of its own. A fade, a death and a hit keep their programs.
     const bool other = (fade_.fs && screen_fade_.amount > 0.f) || death_.shows(screen_fade_) || (speed_.shows() && !cheap_grade_.ready) ||
                        (hit_.target && hit_.now.shown());
-    const bool direct = cheap_.direct = cheap_.ready && !other && (bloom || SunHazeMesh(light_.haze).fits);
+    const bool direct = cheap_.direct = cheap_.ready && !other && (bloom || late || SunHazeMesh(light_.haze).fits);
     if (!(direct ? cheap_.stale : light_.stale)) return;
     // The frame before may still read the table.
     if (was_seen) sceGxmFinish(context_);
@@ -144,7 +146,12 @@ void Renderer::prepare_light(const Camera& camera, bool new_colours) {
 
 // The haze first, as on the PC: what it lifts above white glows too. The scenes of one context run in order.
 void Renderer::draw_light_picture() {
-    if (cheap_.ready) return draw_cheap_light();
+    if (cheap_.ready) {
+        draw_cheap_light();
+        if (fog_.terms.seen()) draw_fog();
+        if (charged_.terms.seen()) draw_charged();
+        return;
+    }
     if (light_.haze.seen) draw_light_step(LightPass::kHaze);
     if (!bloom) return;
     for (auto step : {LightPass::kGather, LightPass::kAcross, LightPass::kDown}) draw_light_step(step);
@@ -184,17 +191,20 @@ void Renderer::draw_light_step(LightPass::Which which) {
     sceGxmSetVertexStream(context_, 0, upscale_vertices_);
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, ui_indices_, 6);
     ++draw_calls_;
-    sceGxmEndScene(context_, nullptr, nullptr);
+    static constexpr GpuScene::Id ids[] = {GpuScene::Haze, GpuScene::Glare, GpuScene::GlareAcross, GpuScene::GlareDown};
+    end_scene(ids[which == LightPass::kHaze ? 0 : which == LightPass::kGather ? 1 : across ? 2 : 3]);
 }
 
 void Renderer::bind_light_grade(bool fades) {
     const bool dies = !fades && death_.shows(screen_fade_);
     if (cheap_.direct) {
+        const bool fogged = fog_.terms.seen();
         const auto& cheap = cheap_.programs[CheapLight::kGrade];
-        sceGxmSetFragmentProgram(context_, cheap.fs);
-        sceGxmSetFragmentTexture(context_, cheap.unit[0], &scene_texture_);
-        sceGxmSetFragmentTexture(context_, cheap.unit[1], &cheap_.table_texture);
-        sceGxmSetFragmentTexture(context_, cheap.unit[2], light_texture());
+        const unsigned* unit = fogged ? fog_.last.unit : cheap.unit;
+        sceGxmSetFragmentProgram(context_, fogged ? fog_.last.fs : cheap.fs);
+        sceGxmSetFragmentTexture(context_, unit[0], &scene_texture_);
+        sceGxmSetFragmentTexture(context_, unit[1], &cheap_.table_texture);
+        sceGxmSetFragmentTexture(context_, unit[2], light_texture());
         return;
     }
     const auto& p = light_.programs[fades ? LightPass::kGradeFade : dies ? LightPass::kGradeDeath : LightPass::kGrade];
