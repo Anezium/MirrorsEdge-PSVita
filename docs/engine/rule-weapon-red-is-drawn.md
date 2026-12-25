@@ -54,6 +54,20 @@ compute the position with the same five instructions in the same order (read in 
 - The half size map against the full one, on a weapon 600 pixels wide: the mean red differs by less than 1 of 255, a pixel by
   7 to 8 on average.
 
+- Against a settled set of the PC (Edge_p, a policeman with the Colt, everything still for 15 seconds, `LOI_Strength` held at 0, .5 and 1,
+  25 December). MEASURED: only the red channel moves. In linear light the red at 1 is 2.02 times that at .5, the median of the 21,936 gun
+  pixels that are not near white. The graph says 2.
+- The strength is close, not proven equal. The PC does not show its exposure. With the lowest one that the volume allows (.8 squared),
+  the median red of the slide is:
+
+  | `LOI_Strength` | PC | Ours |
+  | --- | --- | --- |
+  | .5 | 145 | 157 |
+  | 1 | 206 | 222 |
+
+  Our light would have to be 15 % weaker to meet both. The two pictures show the slide from other angles, so the map is read at other
+  places. An earlier set, with the exposure still moving, gave 123 and 203 on the PC against 122 and 205.
+
 ## Gain
 | Case | Host | Vita |
 | --- | --- | --- |
@@ -64,7 +78,6 @@ compute the position with the same five instructions in the same order (read in 
 
 ## Limits and reuse
 - The weapons must be cooked again. No game was played with this change, and no Vita build was made.
-- The red is not compared with a picture of the PC. The graph, the gains and the times are read.
 - `LOILastUpdateEffectAmount` stands for the material instances. If the script makes them one day (`GetNumElements`,
   `0x00d196f0`), the number stays the same.
 - The other red objects are the ones of Runner Vision in the levels. They were drawn already, from `ActualLOILevel`, with the
