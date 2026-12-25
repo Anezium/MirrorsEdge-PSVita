@@ -685,7 +685,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         static_cast<unsigned long long>(sounds->stats().late_voices),sounds->stats().late_frames/48.,sounds->stats().late_worst/48.);
     if (std::getenv("AMR_TRACE_ARRIVALS"))
         for (const auto& line : game.story().streaming->activation_report())
-            if (!line.compare(0, 7, "stream ") || !line.compare(0, 7, "unload "))
+            if (!line.compare(0, 7, "stream ") || !line.compare(0, 7, "unload ") || !line.compare(0, 13, "decode ahead "))
                 std::fprintf(stderr, "%s\n", line.c_str());
     if (script_trace && w.kismet())
         if (std::FILE* f = std::fopen(script_trace, "w")) {

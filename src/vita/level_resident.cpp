@@ -3,6 +3,7 @@
 #include "vita/beam_sides.h"
 #include "core/cache_hash.h"
 #include "core/engine_clock.h"
+#include "core/host_checks.h"
 
 #include <algorithm>
 #include <chrono>
