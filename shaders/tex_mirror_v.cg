@@ -1,0 +1,20 @@
+// tex_lit_v with the eye in the frame of the surface. Stream 1 holds normal and tangent; aTangent.w is the side.
+void main(float3 aPosition : POSITION,
+          float2 aTexcoord : TEXCOORD0,
+          float2 aLightmap : TEXCOORD1,
+          float4 aNormal : TEXCOORD2,
+          float4 aTangent : TEXCOORD3,
+          uniform float4x4 wvp,
+          uniform float3 uEye,
+          float4 out vPosition : POSITION,
+          float2 out vTexcoord : TEXCOORD0,
+          float2 out vLightmap : TEXCOORD1,
+          float3 out vMirror : TEXCOORD2)
+{
+    vPosition = mul(float4(aPosition, 1.0f), wvp);
+    vTexcoord = aTexcoord;
+    vLightmap = aLightmap;
+    float3 to = uEye - aPosition;
+    // The eye mirrored at a flat normal: along the surface it turns round.
+    vMirror = float3(-dot(to, aTangent.xyz), -dot(to, cross(aNormal.xyz, aTangent.xyz)) * aTangent.w, dot(to, aNormal.xyz));
+}
