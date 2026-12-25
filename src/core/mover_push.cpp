@@ -1,12 +1,29 @@
 #include "mover_push.h"
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include "actor_collision.h"
 #include "collision.h"
+#include "host_checks.h"
 #include "movement.h"
 #include "pc_matrix.h"
 
 namespace amr {
+
+bool mover_moves_slow = std::getenv("ME_MOVER_MOVES_SLOW") != nullptr;
+
 namespace {
+
+#if ME_HOST_CHECKS
+// ME_CHECK_MOVER_MOVES: ask each pawn both ways.
+struct ReachCheck {
+    unsigned long long asked = 0, pawns = 0, met = 0, other = 0;
+    bool on = std::getenv("ME_CHECK_MOVER_MOVES") != nullptr;
+    ~ReachCheck() {
+        if (on) std::fprintf(stderr, "ME_CHECK_MOVER_MOVES movers=%llu pawns=%llu reached=%llu other=%llu\n", asked, pawns, met, other);
+    }
+} reach_check;
+#endif
 
 struct Flag {
     const char* name;
@@ -75,8 +92,23 @@ public:
         std::vector<Object*> list;
         Vec3 low, high;
         if (!geometry.component_box(part, &low, &high)) return list;
-        for (auto* pawn : world_pawns(w))
+        // Nearly every pawn is far away, so the boxes come first. None of the questions changes anything.
+        for (auto* pawn : world_pawns(w)) {
+            if (!mover_moves_slow && (!w.is_live(pawn) || !boxes_meet(actor_shape(w, pawn), low, high))) continue;
             if (blocked(mover, pawn) && touches(pawn, low, high)) list.push_back(pawn);
+        }
+#if ME_HOST_CHECKS
+        if (reach_check.on) {
+            std::vector<Object*> again;
+            for (auto* pawn : world_pawns(w))
+                if (blocked(mover, pawn) && touches(pawn, low, high)) again.push_back(pawn);
+            ++reach_check.asked;
+            reach_check.pawns += world_pawns(w).size();
+            reach_check.met += again.size();
+            reach_check.other += again != list;
+        }
+#endif
+        met |= !list.empty();
         return list;
     }
     bool blocked(Object* mover, Object* pawn) override {
@@ -108,6 +140,7 @@ public:
     }
     void ran_into(Object* mover, Object* pawn) override { tell(mover, "RanInto", pawn); }
     void encroached_by(Object* pawn, Object* mover) override { tell(pawn, "EncroachedBy", mover); }
+    bool met = false;
 
 private:
     static bool only_part(const void* wanted, Object*, Object* component, CollisionSource) { return component == wanted; }
@@ -118,12 +151,14 @@ private:
         if (!w.is_live(who)) return;
         w.event_parms(who, event, [&](Function* fn, uint8_t* parms) { fill(fn, parms, other); });
     }
-    bool touches(Object* pawn, const Vec3& low, const Vec3& high) const {
-        const auto shape = actor_shape(w, pawn);
+    static bool boxes_meet(const ActorShape& shape, const Vec3& low, const Vec3& high) {
         const auto &at = shape.location, &half = shape.half_extent;
         return shape.valid() && at.x + half.x >= low.x && at.x - half.x <= high.x && at.y + half.y >= low.y &&
-               at.y - half.y <= high.y && at.z + half.z >= low.z && at.z - half.z <= high.z &&
-               geometry.overlaps_component(part, at, half);
+               at.y - half.y <= high.y && at.z + half.z >= low.z && at.z - half.z <= high.z;
+    }
+    bool touches(Object* pawn, const Vec3& low, const Vec3& high) const {
+        const auto shape = actor_shape(w, pawn);
+        return boxes_meet(shape, low, high) && geometry.overlaps_component(part, shape.location, shape.half_extent);
     }
     World& w;
     CollisionWorld& geometry;
@@ -186,13 +221,15 @@ bool push_reached_pawns(World& w, Object* mover, const Vec3& old_location, const
     return false;
 }
 
-bool mover_check_encroachment(World& w, Object* mover, const Vec3& old_location, const Rot3& old_rotation) {
+bool mover_check_encroachment(World& w, Object* mover, const Vec3& old_location, const Rot3& old_rotation, bool* met) {
     if (no_encroach_check.of(mover)) return false;
     auto* component = solid_part(w, mover);
     auto* geometry = component ? collision_world() : nullptr;
     if (!geometry) return false;
     LiveSteps steps(w, *geometry, component);
-    return push_reached_pawns(w, mover, old_location, old_rotation, steps);
+    const bool stopped = push_reached_pawns(w, mover, old_location, old_rotation, steps);
+    if (met) *met |= steps.met;
+    return stopped;
 }
 
 bool mover_caught_child(World& w, Object* mover, Object* child) {

@@ -4554,7 +4554,7 @@ void Kismet::run_queued(Object* seq, const Queued& next, float dt, std::vector<A
             break;
         }
     }
-    if (!running(seq, op)) return_variables(op);  // 0x00e11e0c
+    if (!running(seq, op, running_list)) return_variables(op);  // 0x00e11e0c
     Property* links = kprop(op, KOutputLinks);
     int32_t stride = links && links->pk == PropKind::Array ? stride_of(links) : 0;
     if (running_list && !running_list->empty() && running_list->back().op == op) {
@@ -6679,7 +6679,8 @@ void Kismet::populate_variables(Object* op) {
     auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
     const int32_t es = stride_of(p);
     const bool joins = joins_variables(op, lk_.profile());
-    const Name targets_name = names().make("Targets");
+    static const Name kept_name = names().make("Targets");
+    const Name targets_name = kismet_queue_slow ? names().make("Targets") : kept_name;
     for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
         uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
         if (bool_at(n_.vl_write, e)) continue;  // output links are published, not read

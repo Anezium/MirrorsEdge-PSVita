@@ -577,19 +577,35 @@ Vec3 Matinee::adjust_rail_move(Object* actor, Vec3 base, Rot3 rotation, float dt
 
 // Matinee commits the track pose directly. Move its children from the old
 // transform once, even when both Base and Attached describe the same link.
-bool Matinee::move_based_actors(Object* base, Vec3 old_location, Rot3 old_rotation, bool push) {
+bool Matinee::move_based_actors(Object* base, Vec3 old_location, Rot3 old_rotation, bool push, bool* alone) {
     ensure_base_cache();
+    bool asked = false;
+    if (!mover_moves_slow) {
+        // Most movers meet nobody and carry nobody.
+        bool met = false;
+        actor_refresh_collision_components(base);
+        if (push && mover_check_encroachment(world_, base, old_location, old_rotation, &met)) {
+            place(base, old_location, old_rotation);
+            return false;
+        }
+        if (!met && p_attached_ && p_attached_stride_ > 0 && actor_class_ && base->is_a(actor_class_) &&
+            reinterpret_cast<const ScriptArray*>(base->props + p_attached_->offset)->num <= 0 && !base_children_.count(base)) {
+            if (alone) *alone = true;
+            return true;
+        }
+        asked = true;
+    }
     std::vector<Object*> visited{base};
     std::vector<MovedChild> moved;
-    return move_children(base, old_location, old_rotation, push, visited, moved);
+    return move_children(base, old_location, old_rotation, push, visited, moved, asked);
 }
 
 // The part of UWorld::MoveActor (PC 0x00c12050) after the mover has its new pose. A child takes its own children
 // along before the next one moves. False if the mover may not move: then all of them stand where they stood.
 bool Matinee::move_children(Object* parent, Vec3 old_location, Rot3 old_rotation, bool push,
-                            std::vector<Object*>& visited, std::vector<MovedChild>& moved) {
-    actor_refresh_collision_components(parent);
-    if (push && mover_check_encroachment(world_, parent, old_location, old_rotation)) {
+                            std::vector<Object*>& visited, std::vector<MovedChild>& moved, bool asked) {
+    if (!asked) actor_refresh_collision_components(parent);
+    if (!asked && push && mover_check_encroachment(world_, parent, old_location, old_rotation)) {
         place(parent, old_location, old_rotation);
         return false;
     }
@@ -761,6 +777,26 @@ void Matinee::follow_base(const TrackInst& ti, Vec3& location, Rot3& rotation) {
     if (!same_rotation(turn, ti.saved_base_rot)) rotation = turned(rotation, from, to);
 }
 
+// ME_CHECK_MOVER_MOVES: store the speed of a mover that is alone once more, and compare.
+void Matinee::check_speed(Object* target, const Vec3& old, float dt) {
+#if ME_HOST_CHECKS
+    static struct Check {
+        unsigned long long asked = 0, other = 0;
+        bool on = std::getenv("ME_CHECK_MOVER_MOVES") != nullptr;
+        ~Check() { if (on) std::fprintf(stderr, "ME_CHECK_MOVER_MOVES speeds=%llu other=%llu\n", asked, other); }
+    } check;
+    if (!check.on || lk_.profile() != GameProfile::MirrorsEdge || !p_velocity_ || !target || !target->props || !world_.is_live(target) || !target->is_a(actor_class_)) return;
+    Vec3 kept, again;
+    std::memcpy(&kept, target->props + p_velocity_->offset, sizeof kept);
+    set_mover_velocity(target, old, actor_loc(target), dt);
+    std::memcpy(&again, target->props + p_velocity_->offset, sizeof again);
+    ++check.asked;
+    check.other += std::memcmp(&kept, &again, sizeof kept) != 0;
+#else
+    (void)target, (void)old, (void)dt;
+#endif
+}
+
 void Matinee::set_move_pose(Object* target, const Vec3* loc, const Rot3* rot, bool push, float dt) {
     const bool edge = lk_.profile() == GameProfile::MirrorsEdge;
     // Keep the legacy kinematic playback used by compatibility replays of
@@ -776,10 +812,13 @@ void Matinee::set_move_pose(Object* target, const Vec3* loc, const Rot3* rot, bo
     if (edge) set_mover_velocity(target, old, loc ? *loc : old, dt);
     if (loc) set_actor_loc(target, *loc);
     if (rot) set_actor_rot(target, *rot);
+    // Alone: no script ran and nothing else moved, so the speed is the one stored above.
+    bool alone = !mover_moves_slow;
     if ((loc && (loc->x != old.x || loc->y != old.y || loc->z != old.z)) ||
         (rot && !same_rotation(*rot, old_rot)))
-        move_based_actors(target, old, old_rot, push && edge);
-    if (edge && world_.is_live(target)) set_mover_velocity(target, old, actor_loc(target), dt);
+        alone = false, move_based_actors(target, old, old_rot, push && edge, &alone);
+    if (alone) check_speed(target, old, dt);
+    else if (edge && world_.is_live(target)) set_mover_velocity(target, old, actor_loc(target), dt);
 }
 
 // AActor::physInterpolating (PC 0x00ef9870 with 0x00f04130). The scripts that jump off a mover add its Velocity.

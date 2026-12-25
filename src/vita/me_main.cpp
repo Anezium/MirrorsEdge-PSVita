@@ -28,6 +28,7 @@
 #include "core/crowd.h"
 #include "core/me_navigation.h"
 #include "core/movement.h"
+#include "core/mover_push.h"
 #include "core/natives_engine.h"
 #include "core/me_parkour.h"
 #include "core/animtree.h"
@@ -1443,6 +1444,8 @@ int main() {
         std::fprintf(file, "ME mover_rows_slow=%d\n", amr::mover_rows_slow);
         amr::matinee_keys_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/matinee_keys_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME matinee_keys_slow=%d\n", amr::matinee_keys_slow);
+        amr::mover_moves_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_moves_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME mover_moves_slow=%d\n", amr::mover_moves_slow);
         amr::kismet_queue_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/kismet_queue_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME kismet_queue_slow=%d\n", amr::kismet_queue_slow);
         amr::mover_mark_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_mark_slow.flag", &mode_stat) == 0;
