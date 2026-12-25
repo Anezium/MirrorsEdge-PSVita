@@ -37,4 +37,7 @@ When a run is compared with a PC recording, give our player the stick **after** 
 file gives another line otherwise; this once made policemen seem to aim better than on the PC
 ([the aim of the policemen](rule-policeman-aim.md)).
 
+With this rule a stick 18 to 30 degrees off is no longer "forward" for the moves. `forward_hint.flag` repairs that alone
+([register](rule-forward-hint-of-the-stick.md)).
+
 Another game: read the dead zone of its bindings first, then decide whether the short sticks of the Vita need the same rule.

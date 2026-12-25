@@ -3725,6 +3725,54 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& pad) {
     return gameplay;
 }
 
+// TdPlayerInput.PreProcessInput, a script of the game: SetInputHint, then the look. SetInputHint says which way the stick
+// is held: forward above .8, but the side wins above .3. The PC gives it axes with 30% cut off each, so up to 30.7 degrees
+// off are still forward. With the round dead zone of the port it is 17.5. Where the script says neither forward nor back it
+// is asked again with the axes of the PC, and only a forward or a back of that second time counts. So nothing that the
+// stick does today is lost: a half push to the side, a dodge jump, the stick let go before a ledge takes "up".
+void input_with_forward_hint(Vm& vm, Frame& f, Object* input, uint8_t*) {
+    const float dt = vm.get_float(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* pc = input->outer;
+    w.event(pc, "SetInputHint");
+    auto* pawn = w.get_object(pc, "myPawn");
+    const auto sideways = [](uint8_t hint) { return hint != 3 && hint != 4; };
+    const auto& raw = vm.me_state->stick_axes;
+    if (pawn && (raw[0] != 0.f || raw[1] != 0.f) && sideways(w.get_byte(pawn, "MoveActionHint"))) {
+        const auto hint = w.get_byte(pawn, "MoveActionHint");
+        const bool most = w.get_bool(pawn, "bMoveActionMax");
+        const float forward = w.get_float(input, "aBaseY"), side = w.get_float(input, "aStrafe");
+        const bool passed = w.get_bool(pc, "bLeftThumbStickPassedDeadZone");
+        w.set_float(input, "aBaseY", float(PadBindingAxis{raw[0], .3f, 1.f}));
+        w.set_float(input, "aStrafe", float(PadBindingAxis{raw[1], .3f, 1.f}));
+        w.event(pc, "SetInputHint");
+        w.set_float(input, "aBaseY", forward);
+        w.set_float(input, "aStrafe", side);
+        w.set_bool(pc, "bLeftThumbStickPassedDeadZone", passed);
+        if (sideways(w.get_byte(pawn, "MoveActionHint"))) {
+            w.set_byte(pawn, "MoveActionHint", hint);
+            w.set_bool(pawn, "bMoveActionMax", most);
+        }
+    }
+    if (w.get_bool(input, "bViewAccelEnabled") && w.get_float(input, "aTurn") != 0.f)
+        w.event_parms(input, "ViewAcceleration", [&](Function* fn, uint8_t* args) {
+            auto* p = fn->find_prop(names().make("DeltaTime"));
+            if (!p || p->pk != PropKind::Float) throw VmError{"unexpected ViewAcceleration signature"};
+            std::memcpy(args + p->offset, &dt, sizeof dt);
+        });
+    const float sensitivity = w.get_float(input, "SensitivityMultiplier");
+    for (const char* axis : {"aTurn", "aLookUp"}) w.set_float(input, axis, w.get_float(input, axis) * sensitivity);
+}
+
+void register_forward_hint(Vm& vm) {
+    constexpr const char* path = "TdGame.TdPlayerInput.PreProcessInput";
+    auto* fn = static_cast<Function*>(vm.linker().find(path, "Function"));
+    if (!fn) throw std::runtime_error(std::string("missing ME declaration: ") + path);
+    fn->func_flags |= FUNC_Native;  // it replaces a script, which the table of natives refuses
+    vm.register_native(path, input_with_forward_hint);
+}
+
 void register_me_parkour_natives(World& world, Vm& vm) {
     if (vm.world != &world) throw std::logic_error("ME parkour needs the prepared world");
     register_me_swing_natives(vm);
@@ -3782,5 +3830,6 @@ void register_me_parkour_natives(World& world, Vm& vm) {
     for (const auto& e : entries)
         if (!vm.register_native(e.path, e.fn))
             throw std::runtime_error(std::string("missing ME declaration: ") + e.path);
+    if (me_forward_hint) register_forward_hint(vm);
 }
 }  // namespace amr
