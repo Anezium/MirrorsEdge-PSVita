@@ -895,7 +895,8 @@ bool start_moving(World& w, Object* bot, Object* pawn, Vec3 delta, float away) {
     if (w.get_byte(pawn, "MovementState") != 1 || away <= 10.f) return false;
     const bool idle = !w.get_byte(pawn, "CurrentWalkingState");
     if (w.get_bool(pawn, "bIsWalking")) {
-        if (w.get_bool(pawn, "bIsCrouched") || !idle || !can_do_move(w, pawn, 42)) return false;
+        // His crouch is a state of his animation (0x01232F80), on its way too. The flag bIsCrouched is the player's.
+        if (me_bot_crouches(w, pawn) || !idle || !can_do_move(w, pawn, 42)) return false;
         set_move(w, pawn, 42);
         return true;
     }
@@ -917,7 +918,7 @@ bool start_moving(World& w, Object* bot, Object* pawn, Vec3 delta, float away) {
         return true;
     }
     if (!facing && standing) {
-        aim_move(w, pawn, 45, "SetFocusPoint", {at.x + delta.x, at.y + delta.y, at.z + delta.z});
+        aim_move(w, pawn, 45, "SetFocusPoint", {at.x + dir.x, at.y + dir.y, at.z + dir.z});
         if (w.get_byte(pawn, "MovementState") == 1 && can_do_move(w, pawn, 45)) {
             set_move(w, pawn, 45);
             return true;
@@ -1076,7 +1077,7 @@ bool pass_node(World& w, Object* bot, Object* pawn, Vec3 at, Vec3 point, float a
         const Vec3 leg{point.x - from.x, point.y - from.y, point.z - from.z};
         auto* target = w.get_object(bot, "MoveTarget");
         if (w.get_byte(pawn, "CurrentWalkingState") == 4 && away < 100.f &&
-            target != w.get_object(bot, "OldMoveTarget") && target != next) {
+            target != w.get_object(bot, "OldMoveTarget") && (!next || target != next)) {
             const Vec3 a = direction(point, next ? w.get_vec(next, "Location") : w.get_vec(bot, "MovePoint"));
             const Vec3 b = direction({}, leg);
             if (a.x * b.x + a.y * b.y + a.z * b.z < .9f) {

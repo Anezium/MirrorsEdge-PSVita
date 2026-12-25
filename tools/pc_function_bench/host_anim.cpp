@@ -270,6 +270,10 @@ const pcbench::Register clip_time("clip_time", [](Bench& b) {
     auto tree = one_sequence(b);
     return [&b, tree] { b.number("ret") = me_playback_length(&tree->im, 0); };
 });
+const pcbench::Register clip_part("clip_part", [](Bench& b) {
+    auto tree = one_sequence(b);
+    return [&b, tree] { b.number("ret") = me_normalized_position(&tree->im, 0); };
+});
 
 // One tick of a node that keeps the clips of a group in step: three clips, all with weight.
 const pcbench::Register synch("tick_synch", [](Bench& b) {
@@ -317,6 +321,82 @@ const pcbench::Register synch("tick_synch", [](Bench& b) {
         }
         me_tick_synch_node(&im, 0, b.number("dt"), b.number("weight"));
         array_resize(members, 0, int32_t(sizeof(Object*)));
+    };
+});
+
+// The movement of a clip on the mesh, its turn on the pawn and on his controller.
+auto carried_by(bool guard) {
+    return [guard](Bench& b) -> std::function<void()> {
+    auto im = std::make_shared<AnimTreeRuntime::Impl>();
+    im->world = &b.world;
+    im->component = b.object("mesh");
+    im->owner = b.object("pawn");
+    im->td_bot = guard;
+    im->mesh_to_comp = {0, 0, 0, 1};
+    im->root_motion_delta = prop(im->component, "RootMotionDelta");
+    im->root_motion_translation = prop_struct_type(im->root_motion_delta)->find_prop(names().make("Translation"));
+    return [&b, im] {
+        im->has_root_motion = b.loose("moves") != 0;
+        im->root_motion = {b.number("motion+0"), b.number("motion+4"), b.number("motion+8")};
+        im->playback_yaw = im->has_root_motion ? int32_t(b.loose("turn")) : 0;
+        process_root_motion(im.get(), b.number("dt"));
+        if (im->td_bot) turn_with_clip(im.get(), b.number("dt"));  // the condition of AnimTreeRuntime::tick
+    };
+    };
+}
+const pcbench::Register carries("clip_carries", carried_by(true));
+const pcbench::Register carries_her("clip_carries_her", carried_by(false));
+
+const pcbench::Register groups("group_tick", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    auto& im = tree->im;
+    auto* node = b.object("self");
+    auto* mesh = b.object("mesh");
+    im.component = mesh;
+    im.component_owner = prop(mesh, "Owner");
+    im.global_scale = prop(mesh, "GlobalAnimRateScale");
+    im.use_raw = prop(mesh, "bUseRawData");
+    im.force_refpose = prop(mesh, "ForceRefposeCount");
+    im.owner_mesh = prop(im.owner, "Mesh");
+    im.kinds = {Kind::Other, Kind::Sequence, Kind::Sequence, Kind::Sequence};
+    im.child_indices.resize(4);
+    im.node_props.resize(4);
+    im.node_sequences.resize(4);
+    im.node_sequence_name.resize(4);
+    im.sequence_entries.resize(4);
+    for (int n = 0; n < 3; ++n) {
+        auto* seq = b.object("seq" + std::to_string(n));
+        auto& at = im.node_props[size_t(n) + 1];
+        im.nodes.push_back(seq);
+        at.tick = new AnimTreeRuntime::Impl::TickProps(seq);
+        at.clip = new AnimTreeRuntime::Impl::ClipProps(b.object("clip" + std::to_string(n)));
+        at.anim_seq_name = prop(seq, "AnimSeqName");
+        im.node_indices[seq] = n + 1;
+        im.node_sequences[size_t(n) + 1] = b.object("clip" + std::to_string(n));
+        im.node_sequence_name[size_t(n) + 1] = read_name(seq, at.anim_seq_name);
+    }
+    im.has_sequence = {0, 1, 1, 1};
+    im.seq_states.resize(4);
+    im.node_relevant = {1, 1, 1, 1};
+    im.node_issuing_notifies = {0, 0, 0, 0};
+    im.weight_acc = im.tick_weights = {0.f, 0.f, 0.f, 0.f};
+    im.tree_root = node;
+    im.anim_groups = prop(node, "AnimGroups");
+    const auto* row = prop_inner(im.anim_groups);
+    const auto* type = prop_struct_type(row);
+    im.group_name = type->find_prop(names().make("GroupName"));
+    im.group_rate = type->find_prop(names().make("RateScale"));
+    im.group_synch = type->find_prop(names().make("SynchMaster"));
+    im.group_notify = type->find_prop(names().make("NotifyMaster"));
+    im.group_stride = prop_element_stride(row);
+    im.tick_sequences = {1, 2, 3};
+    return [&b, tree] {
+        auto& im = tree->im;
+        for (size_t n = 1; n < 4; ++n) {
+            im.tick_weights[n] = read_float(im.nodes[n], im.node_props[n].tick->weight);
+            im.node_relevant[n] = b.world.get_bool(im.nodes[n], "bRelevant");
+        }
+        me_tick_anim_groups(&im, b.number("dt"));
     };
 });
 
@@ -1191,11 +1271,114 @@ const pcbench::Register scene_slot("scene_slot", [](Bench& b) {
         runtime->scene_clip(b.object("self"), int(b.loose("channel")), loose_name(b, "name"), b.number("place"), b.loose("loops") != 0);
     };
 });
+const pcbench::Register play_in_slot("play_in_slot", [](Bench& b) {
+    auto* runtime = tree_of_clip(b, true);
+    auto& im = *runtime->impl();
+    auto *slot = b.object("self"), *next = b.object("next"), *mesh = b.object("mesh");
+    im.nodes.push_back(next);
+    im.node_indices[next] = 2;
+    im.kinds.push_back(Kind::Sequence);
+    im.children.push_back({});
+    im.children[0].push_back(next);
+    im.child_indices = {{-1, 1, 2}, {}, {}};
+    im.node_props.resize(3);
+    im.node_props[2].tick = new AnimTreeRuntime::Impl::TickProps(next);
+    im.node_props[2].anim_seq_name = prop(next, "AnimSeqName");
+    im.node_props[0].tick = new AnimTreeRuntime::Impl::TickProps(slot);
+    for (size_t n = 1; n < 3; ++n) im.node_props[n].clip = new AnimTreeRuntime::Impl::ClipProps(b.object("clip0"));
+    im.global_scale = prop(mesh, "GlobalAnimRateScale");
+    im.seq_states.resize(3);
+    im.has_sequence = {0, 1, 1};
+    im.tick_weights.assign(3, 0.f);
+    im.node_issuing_notifies.assign(3, 0);
+    im.node_sequences.assign(3, nullptr);
+    im.node_sequence_name.assign(3, {});
+    im.sequence_entries.assign(3, nullptr);
+    im.slot_sequence.assign(3, nullptr);
+    im.has_blend = {1, 0, 0};
+    im.blends.resize(3);
+    return [&b, runtime, slot] {
+        auto& im = *runtime->impl();
+        const auto& f = *im.node_props[0].tick;
+        // The next row gives the clips other names.
+        im.sequence_lookup = {};
+        im.node_sequences.assign(3, nullptr);
+        im.node_sequence_name.assign(3, {});
+        auto& blend = im.blends[0];
+        blend.reset(3, 0);
+        blend.target = read_int(slot, f.target_child);
+        blend.blend_left = blend.blend_time = read_float(slot, f.blend_left);
+        const auto* children = read_array(slot, f.children);
+        const int stride = prop_element_stride(prop_inner(f.children));
+        for (int c = 0; c < 3; ++c)
+            std::memcpy(&blend.weight[size_t(c)], static_cast<uint8_t*>(children->data) + c * stride + f.child_weight->offset, 4);
+        const float length = runtime->play_custom_anim(slot, loose_name(b, "name"), b.number("rate"), b.number("in"), b.number("out"), b.loose("loop") != 0, b.loose("over") != 0, 0.f);
+        b.number("ret") = length;
+        // Ours keeps the clip beside the node.
+        for (int n = 1; n < 3; ++n) write_object(im.nodes[size_t(n)], prop(im.nodes[size_t(n)], "AnimSeq"), im.node_sequences[size_t(n)]);
+    };
+});
 const pcbench::Register notify_sound("notify_sound", [](Bench& b) {
     auto* sound = b.object("sound");
     return [&b, sound] {
         write_bool(sound, prop(sound, "bUseOwnerLocation"), me_notify_follows(b.world, b.object("self")));
         b.world.set_float(sound, "SubtitlePriority", me_notify_subtitle_priority);
+    };
+});
+// Another model for a body, asked by a script. "&new" or no object at all.
+const pcbench::Register set_model("set_model", [](Bench& b) {
+    auto* self = b.object("self");
+    Function* fn = b.world.linker().find_function(self->cls, names().make("SetSkeletalMesh"));
+    return [&b, self, fn] {
+        animtree_runtime(b.world, self);
+        std::vector<uint8_t> parms(size_t(std::max(1, fn->props_size)), 0);
+        Object* model = b.loose("asked") ? b.object("new") : nullptr;
+        for (Property* p : fn->own_props)
+            if (p->pk == PropKind::Object && (p->prop_flags & CPF_Parm)) std::memcpy(parms.data() + p->offset, &model, sizeof model);
+        b.vm.call(self, fn, parms.data(), true);
+        b.loose("event.restart") = b.world.find_animtree_runtime(self) == nullptr;
+    };
+});
+// The bones that the active profile of an aim node turns: 6 bones with the names of the case.
+const pcbench::Register aim_bones("aim_bones", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    return [&b, tree] {
+        auto& im = tree->im;
+        static MeshEntry body;
+        body.mesh.bones.assign(6, {});
+        body.bone_by_name.clear();
+        for (size_t n = 0; n < 6; ++n) {
+            const std::string at = "bones+" + std::to_string(72 * n);
+            body.mesh.bones[n].parent = n ? int(b.loose("bones+" + std::to_string(72 * n + 56))) : -1;
+            Name name;
+            std::memcpy(&name, &b.loose(at), 4);
+            std::memcpy(reinterpret_cast<uint8_t*>(&name) + 4, &b.loose("bones+" + std::to_string(72 * n + 4)), 4);
+            body.bone_by_name[names().str(name)] = int(n);
+        }
+        im.nodes = {b.object("self")};
+        im.mesh_entry = &body;
+        AnimTreeRuntime::Impl::AimNode aim{};
+        const int index = get_int(b.object("self"), "CurrentProfileIndex");
+        for (int p = 0; p < 4; ++p) {  // the model has the same two, the other way round
+            const auto profiles = apt::property(b.object(p < 2 ? "self" : "model"), "Profiles");
+            const auto list = profiles.element(p & 1).field("AimComponents");
+            array_resize(*reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(list.data)), 4, prop_element_stride(prop_inner(list.property)));
+            for (int n = 0; n < 4; ++n) {
+                auto* name = const_cast<uint8_t*>(list.element(n).field("BoneName").data);
+                const std::string at = "parts" + std::to_string(p < 2 ? p : 3 - p) + "+";
+                std::memcpy(name, &b.loose(at + std::to_string(260 * n)), 4);
+                std::memcpy(name + 4, &b.loose(at + std::to_string(260 * n + 4)), 4);
+            }
+        }
+        bind_aim(&im, aim, index);
+        Object* model = get_object(b.object("self"), "TemplateNode");
+        const auto parts = apt::property(model ? model : b.object("self"), "Profiles").element(index).field("AimComponents");
+        b.loose("event.bones") = b.loose("event.parts") = 0;
+        for (const auto& bone : *aim.bones) {
+            b.loose("event.bones") |= 1u << bone.bone;
+            for (int n = 0; bone.poses && n < 4; ++n)
+                if (parts.element(n).data == bone.poses) b.loose("event.parts") |= uint32_t(n + 1) << (4 * bone.bone);
+        }
     };
 });
 }  // namespace

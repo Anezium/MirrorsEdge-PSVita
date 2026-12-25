@@ -488,9 +488,43 @@ void notify_kismet(World& w, Object* originator, Object* instigator, bool begin)
     if (Kismet* k = w.kismet()) k->notify_touch(originator, instigator, begin);
 }
 
+bool touching_has(Object* a, Object* b) {
+    const auto* p = own_prop(a, Touching);
+    if (!p || p->pk != PropKind::Array) return false;
+    const auto& list = *reinterpret_cast<const ScriptArray*>(a->props + p->offset);
+    const auto* items = static_cast<Object* const*>(list.data);
+    return items && std::find(items, items + list.num, b) != items + list.num;
+}
+
+// PC 00B967E0: the one who moves touches the other, then the other touches him, unless the first script ended the
+// pair. 00B966C0: the event of the level comes before the script, which may kill the visitor.
+void begin_pair(World& w, Object* mover, Object* other, const Vec3& normal) {
+    const auto begin = [&](Object* self, Object* who) {
+        if (touching_has(self, who)) return true;
+        notify_kismet(w, self, who, true);
+        touching_add(self, who);
+        send_touch(w, self, who, normal, "Touch");
+        return w.is_live(self) && w.is_live(who) && touching_has(self, who);
+    };
+    if (begin(mover, other)) begin(other, mover);
+}
+
+// PC 00B93F10: the script of the mover, the events of the level of both, then the script of the other. Here both
+// lists lose the pair first, so that a script that ends it again finds nothing.
+void end_pair(World& w, Object* mover, Object* other) {
+    const bool mine = touching_remove(mover, other), his = touching_remove(other, mover);
+    if (mine) send_touch(w, mover, other, {}, "UnTouch");
+    notify_kismet(w, mover, other, false);
+    notify_kismet(w, other, mover, false);
+    if (his) send_touch(w, other, mover, {}, "UnTouch");
+}
+
+bool mirrors_edge(World& w) { return w.linker().profile() == GameProfile::MirrorsEdge; }
+
 void touch_begin(World& w, Object* pawn, Object* other, const ActorShape& ps,
                  const ActorShape& os) {
     tracked_touching(w, pawn).insert(other);
+    if (mirrors_edge(w)) return begin_pair(w, pawn, other, vmul(contact_normal(ps, os), -1.f));
     touching_add(pawn, other);
     touching_add(other, pawn);
     const Vec3 n = contact_normal(ps, os);
@@ -506,6 +540,7 @@ void touch_end(World& w, Object* pawn, Object* other, const ActorShape& ps,
                const ActorShape& os) {
     if (auto it = g_touching.find({w.generation(), pawn}); it != g_touching.end())
         it->second.erase(other);
+    if (mirrors_edge(w)) return end_pair(w, pawn, other);
     touching_remove(pawn, other);
     touching_remove(other, pawn);
     const Vec3 n = contact_normal(ps, os);
@@ -526,6 +561,7 @@ void volume_begin(World& w, Object* pawn, Object* vol, Vec3 normal) {
     bool& paired = inside[vol];
     if (paired) return;
     paired = true; // Publish before Touch can cause a nested refresh.
+    if (mirrors_edge(w)) return begin_pair(w, pawn, vol, normal);
     touching_add(pawn, vol);
     touching_add(vol, pawn);
     send_touch(w, vol, pawn, normal, "Touch");
@@ -550,6 +586,10 @@ void volume_end(World& w, Object* pawn, Object* vol, bool leave = true, bool for
     // Checkpoint scripts can write Touching directly. A destination snapshot
     // may also be stale after a nested UnTouch, so check both live arrays.
     if (!paired && !force) return;
+    if (mirrors_edge(w)) {
+        if (paired || touching_has(pawn, vol) || touching_has(vol, pawn)) end_pair(w, pawn, vol);
+        return;
+    }
     const bool removed_pawn = touching_remove(pawn, vol);
     const bool removed_volume = touching_remove(vol, pawn);
     if (!paired && !removed_pawn && !removed_volume) return;
@@ -3885,23 +3925,36 @@ void set_body_volume(World& world, Object* actor, bool pawn, Object* body_volume
 // MoveActor finishes touch notifications before APawn::SetZone. Select
 // one body volume in actor order. Equal priority retains the first match.
 // bLatent controls subsequent PawnUpdate calls, not physical membership.
-void resolve_pawn_zone(World& w, Object* pawn, const std::vector<Object*>& candidates) {
-    auto* volume = w.get_object(w.world_info(), "DefaultPhysicsVolume");
+template<class Inside>
+Object* pick_pawn_volume(World& w, Object* pawn, Object* fallback, const std::vector<Object*>& candidates, Inside inside_volume) {
+    // PC 00C11CB0: who hangs on a bone, or collides with nothing, is where his base is.
+    auto* base = w.get_object(pawn, "Base");
+    if ((base && w.get_object(pawn, "BaseSkelComponent")) ||
+        !(w.get_bool(pawn, "bCollideWorld") || bool_prop(pawn, CollideActors))) {
+        auto* his = base ? w.get_object(base, "PhysicsVolume") : nullptr;
+        return his ? his : fallback;
+    }
+    auto* volume = fallback;
     int32_t priority = -1000000;
     for (auto* candidate : candidates) {
         if (!has_class(candidate, g_physics_volume_class) || !w.is_live(candidate) ||
             !bool_prop(candidate, CollideActors)) continue;
         const int32_t next = volume_priority(w, candidate);
         if (next <= priority) continue;
-        const bool inside = w.get_bool(candidate, "bPhysicsOnContact")
-            ? brush_hull_overlap(candidate, actor_shape(w, pawn), true)
-            : volume_contains_point(w, candidate, w.get_vec(pawn, "Location"));
-        if (inside) {
+        if (inside_volume(candidate, w.get_bool(candidate, "bPhysicsOnContact"))) {
             priority = next;
             volume = candidate;
         }
     }
-    set_body_volume(w, pawn, true, volume);
+    return volume;
+}
+
+void resolve_pawn_zone(World& w, Object* pawn, const std::vector<Object*>& candidates) {
+    auto* fallback = w.get_object(w.world_info(), "DefaultPhysicsVolume");
+    set_body_volume(w, pawn, true, pick_pawn_volume(w, pawn, fallback, candidates, [&](Object* volume, bool contact) {
+        return contact ? brush_hull_overlap(volume, actor_shape(w, pawn), true)
+                       : volume_contains_point(w, volume, w.get_vec(pawn, "Location"));
+    }));
 }
 
 }  // namespace

@@ -438,18 +438,31 @@ def upward(values, r):
     values['trace1.normal+8'] &= 0x7FFFFFFF
 
 
+def falling(values, r):
+    """The same at the end of a fall: the line meets the side of the floor that looks at it, so it goes down."""
+    upward(values, r)
+    get = lambda key: real(values[key])
+    pull = get('volume.GravityZ') * get('pawn.GravityModifier')
+    way = [2 * get(f'pawn.Velocity+{4 * k}') + 2 * (get(f'pawn.Acceleration+{4 * k}') if k < 2 else pull) for k in range(3)]
+    if sum(a * get(f'trace1.normal+{4 * k}') for k, a in enumerate(way)) > 0:
+        values['trace1.normal+0'] = values['trace1.normal+4'] = bits(0.)
+        if way[2] > 0:
+            values['trace1.hit'] = 0
+
+
+SOFT = also(BODY, dict(objects={'material': 'MaterialInstanceConstant', 'material2': 'Material', 'touch': 'PhysicalMaterial', 'actor': 'StaticMeshActor', 'actor2': 'KActor', 'mesh': 'StaticMeshComponent', 'own': 'StaticMeshComponent',
+                     'kind': 'TdPhysicalMaterialProperty', 'first': 'MaterialInstanceConstant', 'second': 'MaterialInstanceConstant'},
+            refs={'actor.StaticMeshComponent': 'own'}, arrays={'own.Materials': 1, 'mesh.Materials': 1}, code=[LOCAL_TRACE, (0xB93830, 0xB93870)],
+            stubs={0xC10F70: Stub('MultiLineCheck', 7, on_surface), 0xB92990: Stub('cast', 0, on_stack), 0x11F9620: Stub('cast', 0, as_a('kind')), 0x525700: Stub('cast', 0, as_a('material', 'first', 'second')), 0x42DAE0: Stub('cast', 0, as_a('actor')),
+                   0x5682F0: Stub('cast', 0, as_a('mesh', 'own')), 0x51E2C0: Stub('cast', 0, as_a('material', 'first', 'second')), 'MaterialInstanceConstant+0x134': Stub('GetMaterial', 1, lambda m, this, args: m.objects['material2']), 'Material+0x134': Stub('GetMaterial', 1, lambda m, this, args: this),
+                   'Material+0x140': Stub('GetPhysicalMaterial', 0, held('touch', 'PhysMaterial')),
+                   'StaticMeshComponent+0x210': Stub('GetMaterial', 1, lambda m, this, args: m.objects['first' if this == m.objects['own'] else 'second'] if m.log['values']['own.Materials[0]' if this == m.objects['own'] else 'mesh.Materials[0]'] else 0)}))
+UNDER = [F('surface.material', 'i', choices=[0, 1, 1, 2]), F('surface.touch', 'i', choices=[0, 1]), F('surface.actor', 'i', choices=[0, 1, 1, 2]), F('surface.mesh', 'i', choices=[0, 1, 1]), F('material.PhysMaterial', 'r:touch'), F('material2.PhysMaterial', 'r:touch'), F('touch.PhysicalMaterialProperty', 'r:kind', choices=[0, 1, 1, 1]), F('kind.bEnableSoftLanding', 'b', choices=[0, 1, 1]),
+          F('own.Materials[0]', 'r:first'), F('mesh.Materials[0]', 'r:second'), F('material.Parent', 'r:material2', choices=[1]), *off('material.ReentrantFlag')]
 move('soft_landing', 0x11F9FC0, 0x11FA1B2, 'src/core/me_parkour.cpp:650', 'TdMove_Landing',
-     [*PLACE, F('pawn.bCollideWorld', 'b'), *AIR, *hits(1), F('surface.material', 'i', choices=[0, 1, 1, 2]), F('surface.touch', 'i', choices=[0, 1]), F('surface.actor', 'i', choices=[0, 1, 1, 2]), F('surface.mesh', 'i', choices=[0, 1, 1]),
-      F('material.PhysMaterial', 'r:touch'), F('material2.PhysMaterial', 'r:touch'), F('touch.PhysicalMaterialProperty', 'r:kind', choices=[0, 1, 1, 1]), F('kind.bEnableSoftLanding', 'b', choices=[0, 1, 1]), F('self.bLastLandingWasOnSoftObject', 'b'),
-      F('own.Materials[0]', 'r:first'), F('mesh.Materials[0]', 'r:second'), F('material.Parent', 'r:material2', choices=[1]), *off('material.ReentrantFlag')],
+     [*PLACE, F('pawn.bCollideWorld', 'b'), *AIR, *hits(1), *UNDER, F('self.bLastLandingWasOnSoftObject', 'b')],
      [('ret', 'b'), ('self.bLastLandingWasOnSoftObject', 'b'), ('self.SoftLandingMaterialInstance', 'r'), ('pawn.bCollideWorld', 'b'), *asked(1)], 'UTdMove_Landing::IsLandingOnSoftObject', args=(), ret='b', shape=upward, host='soft_landing', world=True,
-     **also(BODY, dict(objects={'material': 'MaterialInstanceConstant', 'material2': 'Material', 'touch': 'PhysicalMaterial', 'actor': 'StaticMeshActor', 'actor2': 'KActor', 'mesh': 'StaticMeshComponent', 'own': 'StaticMeshComponent',
-                                'kind': 'TdPhysicalMaterialProperty', 'first': 'MaterialInstanceConstant', 'second': 'MaterialInstanceConstant'},
-                       refs={'actor.StaticMeshComponent': 'own'}, arrays={'own.Materials': 1, 'mesh.Materials': 1}, code=[LOCAL_TRACE, (0xB93830, 0xB93870)],
-                       stubs={0xC10F70: Stub('MultiLineCheck', 7, on_surface), 0xB92990: Stub('cast', 0, on_stack), 0x11F9620: Stub('cast', 0, as_a('kind')), 0x525700: Stub('cast', 0, as_a('material', 'first', 'second')), 0x42DAE0: Stub('cast', 0, as_a('actor')),
-                              0x5682F0: Stub('cast', 0, as_a('mesh', 'own')), 0x51E2C0: Stub('cast', 0, as_a('material', 'first', 'second')), 'MaterialInstanceConstant+0x134': Stub('GetMaterial', 1, lambda m, this, args: m.objects['material2']), 'Material+0x134': Stub('GetMaterial', 1, lambda m, this, args: this),
-                              'Material+0x140': Stub('GetPhysicalMaterial', 0, held('touch', 'PhysMaterial')),
-                              'StaticMeshComponent+0x210': Stub('GetMaterial', 1, lambda m, this, args: m.objects['first' if this == m.objects['own'] else 'second'] if m.log['values']['own.Materials[0]' if this == m.objects['own'] else 'mesh.Materials[0]'] else 0)})))
+     **SOFT)
 
 # From a grip to a ladder or a pipe: up to three of them on the way.
 def pipes(m, this, args):
@@ -874,3 +887,37 @@ move('zip_line_tick', 0x1209400, 0x120A274, 'src/core/me_parkour.cpp:3115', 'TdM
      'UTdMove_ZipLine::TickMove', events=['SetMove', 'PrepareForForwardImpact', 'PlayForwardImpact'], host='zip_line_tick', world=True, note='the world is answered. No speed that is not a number: the PC then reads before the first sample',
      **also(BODY, dict(arrays=ALONG['arrays'], elements=ALONG['elements'], shape=on_the_curve, objects={'volume': 'TdZiplineVolume', 'air': 'GravityVolume'}, refs={'self.ZipLine': 'volume', 'pawn.PhysicsVolume': 'air'},
                        stubs={0xEF90F0: Stub('AActor::GetGravityZ', 0, lambda m, this, args: real(m.log['values']['air.GravityZ']), 'f'), 0xB92990: Stub('cast', 0, on_stack)}, code=[*PULL['code'], (0x12A9740, 0x12A9F0B), BLOCKING_TRACE, LOCAL_TRACE, (0xB93830, 0xB93870)])))
+
+
+# A policeman who vaults: where his body goes, and which way it looks.
+def vault_way(values, r):
+    """He runs at a thing in front of him; the wall that he meets looks back at him, more or less."""
+    yaw = r.randrange(-32768, 32768, 4)
+    values['pawn.Rotation+4'], a = yaw & 0xFFFFFFFF, yaw * math.pi / 32768
+    far = r.uniform(60, 400)
+    for k, d in enumerate((math.cos(a) * far + r.uniform(-40, 40), math.sin(a) * far + r.uniform(-40, 40), r.uniform(20, 200))):
+        start = real(values[f'pawn.Location+{4 * k}']) + (r.uniform(-20, 20) if k < 2 else r.uniform(-100, -80))
+        values[f'self.StartLocation+{4 * k}'], values[f'self.HandLocation+{4 * k}'] = bits(start), bits(start + d)
+        values[f'trace1.location+{4 * k}'] = bits(start + d * .8)
+    a += math.pi + r.uniform(-1, 1)
+    way = [real(values[f'self.HandLocation+{4 * k}']) - real(values[f'self.StartLocation+{4 * k}']) for k in range(2)]
+    if way[0] * math.cos(a) + way[1] * math.sin(a) > 0:  # never the back of a wall
+        a += math.pi
+    for k, v in enumerate((math.cos(a), math.sin(a), 0.)):
+        values[f'trace1.normal+{4 * k}'] = bits(v)
+
+
+VAULT = [F('self.bVaultOnto', 'b'), F('self.bHighVault', 'b'), *axes('self.StartLocation', -5000, 5000), *axes('self.HandLocation', -5000, 5000)]
+RET = [(f'ret+{4 * k}', 'f') for k in range(3)]
+move('bot_vault_place', 0x11F91B0, 0x11F95AC, 'src/core/me_parkour.cpp:bot_vault_location', 'TdMove_VaultBot',
+     [*VAULT, *PLACE, *AIR, F('pawn.Rotation+0', 'i', choices=[0]), F('pawn.Rotation+4', 'i', -32768, 32767), F('pawn.Rotation+8', 'i', choices=[0]), F('pawn.bCollideWorld', 'b', choices=[1]), *hits(1)], [*RET, *asked(1)],
+     'UTdMove_VaultBot::GetPreciseLocation', world=True, args=['&ret'], blocks={'ret': 12}, host='native_in_world:GetPreciseLocation', pawn='TdBotPawn', shape=vault_way, tables=SINES,
+     code=[LOCAL_TRACE, (0x1172060, 0x117208E), (0x4250E0, 0x42519E), UNIT_AXES, (0x11F3480, 0x11F358F)], near={**{f'ret+{4 * k}': .2 for k in range(3)}, 'trace1.end+0': 1e-3, 'trace1.end+4': 1e-3}, note='a step of 25 is lost and found again in a place of 5000 on the PC, and of a million', **BODY)
+move('bot_vault_yaw', 0x11F3590, 0x11F361F, 'src/core/me_parkour.cpp:bot_vault_rotation', 'TdMove_VaultBot', [*axes('self.StartLocation', -5000, 5000), *axes('self.EndLocation', -5000, 5000), *angles('pawn.Rotation')],
+     [(f'ret+{4 * k}', 'i') for k in range(3)], 'UTdMove_VaultBot::GetPreciseRotation', args=['&ret'], blocks={'ret': 12}, host='native:GetPreciseRotation', pawn='TdBotPawn', code=[ROTATION], near={'ret+4': 1})
+
+
+# A fall of two seconds that ends on something soft.
+move('soft_fall', 0x11F9970, 0x11F9B92, 'src/core/me_parkour.cpp:soft_landing_trace', 'TdMove_Falling', [*PLACE, *SPEED, *axes('pawn.Acceleration', -900, 900), *AIR, *GRAVITY, F('pawn.bCollideWorld', 'b'), *hits(1), *UNDER],
+     [('ret', 'b'), *[(f'place+{4 * k}', 'f') for k in range(3)], ('pawn.bCollideWorld', 'b'), *asked(1)], 'UTdPhysicsMove::CheckForSoftLandingTrace', world=True, args=['&place'], blocks={'place': 12}, ret='b', shape=falling,
+     **also(SOFT, PULL))

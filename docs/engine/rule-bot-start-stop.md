@@ -3,7 +3,7 @@ title: A policeman is carried by a clip when he starts and stops, and turns befo
 kind: rule
 scope: game
 status: host-proven
-commits: [4980f123, d257cce5, 334c604d]
+commits: [4980f123, d257cce5, 334c604d, c1d14521, 7b4dfda1]
 files: [src/core/me_path.cpp, src/core/me_bot_motion.h, src/core/me_navigation.h, src/core/me_parkour.cpp, src/core/me_sp01.cpp, src/core/animtree.cpp, src/core/animtree.h, src/core/world.cpp, tests/unit/test_me_sp01_vita.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
 games: [Mirror's Edge]
 ---
@@ -27,6 +27,9 @@ Five rules of the PC were missing. The first two make the circles.
   a node that is not skippable. `path_aim` (0x012349e0) steers to the same distance ahead.
 - `start_moving` (0x01237600): move 42 for a walk, 43 for a run, 45 to turn on the spot when there is no room.
   `EnoughSpaceForStartMove` measures the route (0x011e9710), with the constants of the PC as they are.
+  A policeman in a crouch does not play the start of a walk: the PC asks the state of his animation (0x01232f80), and
+  `bIsCrouched`, which ours read, is the flag of the player. The point he looks at for move 45 is one unit away, on his way.
+- On the last leg he runs up to the node before a sharp turn, marked with `bRunPastNode` even when he has no `MoveTarget` (0x012348d3).
 - `stop_moving` (0x01237ba0): move 41 one stopping distance ahead of the last point.
 - `me_tick_bot_gait` (0x0120b3b0, 0x011fdfd0): the turn of the body and of the legs during these moves.
 - `TdSetRotation` (0x01232ee0): the direction of movement follows, the turn in progress stops.
@@ -47,6 +50,9 @@ Five rules of the PC were missing. The first two make the circles.
   The first stop ends within 1 unit of the PC along his way, 17 units too far without the rule of the undrawn body.
 - `me_flight_lift_policemen_run_as_on_the_pc_first_play` and the two next ones: the three policemen of the lift against
   three recordings, tick by tick. Limits and numbers in rule-guard-controller.md.
+- Bench, 4,000 inputs each. `start_moving`: 354 differ before, then none by more than 0.00013 unit. `next_node_first`: 2 before,
+  none after. `next_node` and `stop_moving`: none. The bench marks no input of `start_moving` as inside the range of the
+  game, so it does not say how often the difference is met in play.
 - `me_sp01_bot_heading_follows_a_set_rotation`: 11 checks fail without the change.
 - Circles, by one program on the rows of the PC and ours: at least 330 degrees without going anywhere, a return trip, or
   a spin, in windows of 5 and 10 s. Policemen concerned per 100 s of life:

@@ -69,7 +69,9 @@ const uint32_t* Bench::given(const std::string& key) const {
 
 void Bench::event(const std::string& name) {
     auto it = loose_.find("event." + name);
-    if (it == loose_.end()) fired.insert(name);
+    if (it == loose_.end()) {
+        if (std::find(counted.begin(), counted.end(), name) == counted.end()) fired.insert(name);
+    }
     else ++it->second;
     if (on_event) on_event(name);
 }
@@ -97,6 +99,7 @@ struct Place {
     const Property* prop = nullptr;
     char kind = 0;
     Object* target = nullptr;
+    std::vector<Object*> more;  // the second object and the next ones
     bool same = false;  // is it this object?
     uint32_t* word = nullptr;
 
@@ -104,7 +107,7 @@ struct Place {
         if (word) *word = v;
         else if (kind == 'b') bool_set(prop, at, v & 1);
         else if (kind == 'y') *at = uint8_t(v);
-        else if (kind == 'r') { Object* o = v ? target : nullptr; std::memcpy(at, &o, sizeof o); }
+        else if (kind == 'r') { Object* o = v >= 2 && v - 2 < more.size() ? more[v - 2] : v ? target : nullptr; std::memcpy(at, &o, sizeof o); }
         else std::memcpy(at, &v, 4);
     }
     uint32_t get() const {
@@ -175,6 +178,16 @@ bool inner_field(Bench& b, const std::string& path, int plus, Place& p) {
     return true;
 }
 
+// "r:a" is the object a or nothing, "r:a,b,c" is one of a, b and c or nothing.
+void aim(Bench& b, const std::string& kind, Place& p) {
+    if (p.kind != 'r' || kind.size() < 3) return;
+    std::stringstream names(kind.substr(2));
+    std::string name;
+    std::getline(names, name, ',');
+    p.target = b.object(name);
+    while (std::getline(names, name, ',')) p.more.push_back(b.object(name));
+}
+
 Place place(Bench& b, const std::string& key, const std::string& kind) {
     if (const auto is = key.find('='); is != std::string::npos && key.compare(0, 4, "ret=")) {
         Place p = place(b, key.substr(0, is), "r");
@@ -193,7 +206,7 @@ Place place(Bench& b, const std::string& key, const std::string& kind) {
     if (inner_field(b, key.substr(0, plus), plus == std::string::npos ? 0 : std::stoi(key.substr(plus + 1)), p)) {
         if ((p.kind == 'b') != (p.prop->pk == PropKind::Bool) || (p.kind == 'y') != (p.prop->pk == PropKind::Byte))
             throw std::runtime_error("another kind of field: " + key);
-        if (p.kind == 'r' && kind.size() > 2) p.target = b.object(kind.substr(2));
+        aim(b, kind, p);
         return p;
     }
     auto* object = b.object(label);
@@ -219,7 +232,7 @@ Place place(Bench& b, const std::string& key, const std::string& kind) {
     }
     if ((p.kind == 'b') != (pk == PropKind::Bool) || (p.kind == 'y') != (pk == PropKind::Byte))
         throw std::runtime_error("another kind of field: " + key);
-    if (p.kind == 'r' && kind.size() > 2) p.target = b.object(kind.substr(2));
+    aim(b, kind, p);
     return p;
 }
 

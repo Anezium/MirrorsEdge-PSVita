@@ -44,6 +44,15 @@ turns those in the space of the parent: seen from the bone, the side is the othe
   the side of the parent it has 10 too.
 - The rifle of the policemen recorded on the PC stays at 0.0 to 0.1 degree. This recording cannot prove more: the
   pose of that rifle is the shared one, so its offset is zero. It was also green with the turn on the wrong side.
+- **The tables of the game itself.** The packages hold the table that the editor of the PC made with 0x0121BBF0, and the PC
+  plays that table. A script made the 34 tables again from the clips with the formula of `build_weapon_pose` and compared
+  them, MEASURED on the PC data: 33 have the same bones, every turn within 0.04 degree and every place within 0.005. The
+  tables turn bones by up to 98 degrees, so the shotguns and machine guns are in this proof. The script holds the
+  formula a second time, it does not run our C++.
+- The one that differs is the taser in the hand of Faith seen from outside: the game lists 22 bones, the names give 27
+  (shoulder and arm). Not repaired.
+- The PC finds the bones by number, ours by name. Bodies with 79, 80, 81 or 102 bones have other numbers, but no policeman of
+  `DefaultAITemplates.ini` has such a body and a weapon with a table.
 - The 67 cases of the movement pass, and the cases of the policemen give the same results as before.
 
 ## Limits and reuse

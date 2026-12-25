@@ -654,10 +654,12 @@ void n_SetAnimTreeTemplate(Vm& vm, Frame& f, Object* self, uint8_t*) {
 }
 void n_SetSkeletalMeshAnim(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* mesh = vm.get_object(f);
+    const bool me = vm.linker().profile() == GameProfile::MirrorsEdge;
     vm.get_bool(f);
-    vm.get_bool(f);
+    if (!me) vm.get_bool(f);
     vm.finish(f);
-    if (self) {
+    // 0x00d23ff0: no model, or the one that it has, changes nothing.
+    if (self && !(me && (!mesh || mesh == get_object(self, "SkeletalMesh")))) {
         set_object(self, "SkeletalMesh", mesh);
         if (vm.world) animtree_reset_component(*vm.world, self);
     }

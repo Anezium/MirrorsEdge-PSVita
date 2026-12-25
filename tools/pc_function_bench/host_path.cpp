@@ -163,6 +163,12 @@ const pcbench::Register skip("skip_node", [](Bench& b) {
 const pcbench::Register drop("drop_node", [](Bench& b) {
     return on_route(b, [](Bench&, World& w, Object* bot, Object* self) { drop_node(w, bot, self); });
 });
+const pcbench::Register next_node("next_node", [](Bench& b) {
+    return on_route(b, [](Bench& b, World& w, Object* bot, Object* self) {
+        const Vec3 point{b.number("point+0"), b.number("point+4"), b.number("point+8")};
+        b.loose("ret") = pass_node(w, bot, self, w.get_vec(self, "Location"), point, b.number("away"));
+    });
+});
 const pcbench::Register landed("landed_nodes", [](Bench& b) {
     return on_route(b, [](Bench&, World& w, Object* bot, Object* self) { drop_landed_nodes(w, bot, self); });
 });
@@ -202,6 +208,34 @@ const pcbench::Register goes_on("walk_on", [](Bench& b) {
         steer(w, bot, pawn, {(point.x - at.x) / away, (point.y - at.y) / away, 0.f}, {std::cos(yaw), std::sin(yaw), 0.f}, w.get_float(pawn, "ThisTick"));
         set_int(w, pawn, "LegRotation", legs);  // on the PC his legs follow in TickSpecial, case bot_legs
     };
+});
+// What the scripts answer him before he starts or stops, move by move, and the point they are given.
+void carried(Bench& b) {
+    b.answer = [&b](Object* self, const char* name, const auto& in, const auto& out) {
+        const std::string script = name;
+        auto* fn = b.world.linker().find_function(self->cls, names().make(name));
+        if (!fn) throw std::runtime_error("no script function " + script);
+        std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+        if (in) in(fn, parms.data());
+        const uint8_t* first = parms.data() + fn->own_props.front()->offset;
+        if (script == "SetFocusPoint" || script == "SetMoveDestination")
+            for (int k = 0; k < 12; k += 4) std::memcpy(&b.loose("to." + script + "+" + std::to_string(k)), first + k, 4);
+        if (!fn->return_prop || !out) return;
+        const uint32_t said = b.loose(script == "CanDoMove" ? "may." + std::to_string(*first) : "may.stop");
+        bool_set(fn->return_prop, parms.data() + fn->return_prop->offset, said != 0);
+        out(fn, parms.data());
+    };
+}
+const pcbench::Register starts("start_moving", [](Bench& b) {
+    carried(b);
+    return [&b] {
+        b.world.set_float(b.world.world_info(), "TimeSeconds", b.world.get_float(b.object("level"), "TimeSeconds"));
+        b.loose("ret") = start_moving(b.world, b.object("bot"), b.object("pawn"), vector(b, "delta"), b.number("away"));
+    };
+});
+const pcbench::Register stops("stop_moving", [](Bench& b) {
+    carried(b);
+    return [&b] { b.loose("ret") = stop_moving(b.world, b.object("bot"), b.object("pawn"), vector(b, "delta"), b.number("away")); };
 });
 const pcbench::Register colleague("colleague_stands", [](Bench& b) {
     return [&b] { b.loose("ret") = me_place_taken(b.world, b.object("self"), vector(b, "point")); };

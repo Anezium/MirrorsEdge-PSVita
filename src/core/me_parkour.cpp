@@ -222,7 +222,7 @@ void activate_charged(Vm& vm, Frame& f, Object* effect, uint8_t*) {
     w.set_float(effect, "PPFadeOutTimerCharged", duration("FadeOutDuration"));
     w.set_float(effect, "PPTargetStrengthCharged", 1.f);
     w.set_float(effect, "PPCurrentStrengthCharged", 0.f);
-    if (auto* pp = w.get_object(effect, "Effect")) w.set_bool(pp, "bShowInGame", true);
+    if (auto* pp = w.get_object(effect, "Effect")) w.set_bool(pp, "bShowInGame", false);  // his tick shows it
     w.set_bool(effect, "bIsActive", true);
 }
 

@@ -266,3 +266,15 @@ CASES.append(Case('mesh_contact', 0xDBAEF0, 0xDBB678, 'src/core/me_trace.h:compo
     code=[(0x446CD0, 0x446D05)], same_estimate=True, ignored={**{f'hit+{k}': 'its normal' for k in (20, 24, 28)}, **{f'hit+{k}': 'who it is' for k in (4, 44, 48)}},
     stubs={0xD31F80: Stub('its matrix and its size', 2, lambda *a: 0), 0xDD3A30: Stub('look among the simple shapes', 8, simple_surface), 0xDB0B00: triangles(True), 0xDBA010: triangles(False),
            0xDB1B30: Stub('found', 1, triangle_found), 0xDBAB60: Stub('found', 1, triangle_found), 0xDAF6A0: Stub('the matrix', 1, no_turn)}))
+# What a bullet, a look or a test of the ground may meet: every kind of actor, with the flags that the scripts and our own rays give.
+# 0x20 the targets of a shot, 0x40 what blocks the source, neither the world; 2 the movers; 0x8000 the volumes of physics; 0x80000 the eyes of a policeman.
+RAY_FLAGS = [0x20BF, 0x20BF, 0x220BF, 0x228BF, 0x20BD, 0x228BD, 0xA0BF, 0x20FF, 0x20DF, 0x220DF, 0x1220DF, 0x2086, 0x2886, 0x22086, 0x82086, 0xA2086, 0x82084]
+BLOCKED_BY = [(0xB91DB0, 0xB91E6B), *CASES[0].code]
+for kind, cls, at, end in (('plain', 'SkeletalMeshActor', 0xB92180, 0xB921FA), ('trigger', 'TdTrigger', 0xB92180, 0xB921FA), ('still', 'StaticMeshActor', 0xB92180, 0xB921FA), ('moving', 'DynamicSMActor', 0xB92180, 0xB921FA),
+                           ('mover', 'InterpActor', 0xB92200, 0xB9225F), ('kactor', 'KActor', 0xEA0CB0, 0xEA0D0F), ('kasset', 'KAsset', 0xBD5030, 0xBD508F), ('volume', 'TriggerVolume', 0xB92260, 0xB922D2),
+                           ('physics', 'PhysicsVolume', 0xB92340, 0xB92379)):
+    CASES.append(Case(f'ray_meets_{kind}', at, end, 'src/core/actor_collision.cpp:ActorLineTrace::accepts', {'self': cls, 'pawn': 'TdPlayerPawn', 'mesh': 'StaticMeshComponent'},
+                      [F('flags', 'i', choices=RAY_FLAGS), F('mesh.bIsTransparentToPlayerAndAI', 'b', choices=[0, 0, 1]), F('mesh.BlockActors', 'b', choices=[1, 1, 0]), F('self.bWorldGeometry', 'b', choices=[1, 1, 0] if kind == 'still' else [0, 0, 0, 1]),
+                       F('self.bIgnoreForAITraces', 'b', choices=[0, 0, 1]), *[F(f'self.{k}', 'b', choices=[1, 1, 0]) for k in ('bProjTarget', 'bBlockActors', 'bCollideActors', 'bCollideWorld')], F('self.Physics', 'y', choices=[0, 7, 10]),
+                       F('pawn.bCollideWorld', 'b', choices=[1]), F('pawn.bBlockActors', 'b', choices=[1, 1, 0]), F('pawn.Physics', 'y', choices=[1]), *[F(f'{a}.{k}', 'b', choices=[0]) for a in ('self', 'pawn') for k in ('bIgnoreEncroachers', 'bIgnoreRigidBodyPawns')], *[F(f'pawn.{k}', 'b', choices=[c]) for k, c in (('bWorldGeometry', 0), ('bCollideActors', 1))]],
+                      [('ret', 'b')], title=f'ShouldTrace of {cls}', args=['&mesh', '&pawn', 'flags'], host_args=[], ret='b', host='ray_meets', classes={'self': 0, 'pawn': 0}, code=BLOCKED_BY if at != 0xB92340 else [*BLOCKED_BY, (0xB92260, 0xB922D2)]))

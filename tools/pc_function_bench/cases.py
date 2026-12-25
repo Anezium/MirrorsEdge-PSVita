@@ -236,6 +236,29 @@ case('box_hull', 0xDD2000, 0xDD2F50, 'src/core/hull_check.cpp:box_hull_check', {
      near={**{f'hit+{k}': 1e-6 for k in (20, 24, 28)}, 'hit+32': 0.},
      note='the branch of a box; an extent of zero is another check. A unit normal has other last bits: the PC starts it from rsqrtss')
 
+
+
+def stands_in(v, r):
+    """A box somewhere along the sweep of the other check: beside a hull, across its skin or inside."""
+    hulls.sweep(v, r)
+    t = r.choice([0., .25, .5, .5, .75, 1.])
+    for k in range(3):
+        a, b = real(v[f'start+{4 * k}']), real(v[f'end+{4 * k}'])
+        v[f'start+{4 * k}'] = bits(a + t * (b - a))
+
+
+case('box_in_hull', 0xDD3390, 0xDD3840, 'src/core/actor_collision.cpp:hull_box_overlap', {'part': 'BrushComponent'},
+     [F(k, 'i', choices=[0]) for k in ('hull+4', 'hull+16', 'hull+52', 'hull+40')] + [F(k, 'i', choices=[1]) for k in ('hull+28', 'hull+64')] +
+     [F(k, t, choices=[0]) for k, t in SHAPES + [(f'{n}+{4 * k}', 'f') for n in ('start', 'end', 'extent') for k in range(3)] +
+      [(f'axes+{16 * a + 4 * k}', 'f') for a in range(3) for k in range(3)] + [('hit+32', 'f')]],
+     [('ret', 'b'), *[(f'hit+{k}', 'f') for k in (20, 24, 28)], ('deep+0', 'f')],
+     missing='' if HULLS.exists() else 'our check of one hull, src/core/hull_check.h, is on a branch of the speed lanes', title='FKConvexElem::PointCheck', this='hull', args=['&hit', '&deep', '&axes', '&start', '&extent'], ret='b', shape=stands_in,
+     blocks={'hull': 0x64, 'points': 12 * hulls.MOST[0], 'faces': 12 * hulls.MOST[1], 'edges': 12 * hulls.MOST[2], 'planes': 12 * hulls.MOST[0], 'hit': 0x4C, 'axes': 0x40,
+             'start': 12, 'end': 12, 'extent': 12, 'deep': 4},
+     refs={'hull+0': 'points', 'hull+12': 'planes', 'hull+48': 'faces', 'hull+36': 'edges'}, readable=['axes', 'hull'],
+     code=[(0xDD3270, 0xDD3384), (0xDD2F50, 0xDD3270)], near={**{f'hit+{k}': 1e-6 for k in (20, 24, 28)}, 'deep+0': 1e-4},
+     note='which volumes she stands in, and which places are free. A unit normal has other last bits: the PC starts it from rsqrtss')
+
 # The functions that call nothing, or nearly.
 case('walking_state', 0x12B1660, 0x12B1729, 'src/core/me_player.cpp:842', {'self': 'TdPlayerPawn', 'weapon': 'TdWeapon'},
      [F('self.OverrideWalkingState', 'y', 0, 6, choices=[0, 1, 2, 3, 4, 5, 6, 6, 6, 6, 6]), *axes('self.Velocity', -600, 600),
@@ -1736,8 +1759,12 @@ import cases_pawn  # noqa: E402  the functions of the pawn
 CASES += cases_pawn.CASES
 import cases_walk  # noqa: E402  how the pawns move
 CASES += cases_walk.CASES
+import cases_masks  # noqa: E402  masks of bones, rotations in a clip
+CASES += cases_masks.CASES
 import cases_movers  # noqa: E402  movers that push a pawn
 CASES += cases_movers.CASES
+import cases_touches  # noqa: E402  the pairs of actors that touch
+CASES += cases_touches.CASES
 import cases_anim  # noqa: E402  the nodes of the animation trees
 CASES += list(cases_anim.CASES)
 import cases_nodes  # noqa: E402  nodes, bone controls, sequence actions, sounds and HUD effects

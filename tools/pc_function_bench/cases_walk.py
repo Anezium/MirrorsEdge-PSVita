@@ -105,6 +105,7 @@ def fresh(m, at, answer, way):
         normal = [real(given[f'world.wall{answer["wall"]}+{4 * k}']) for k in range(3)]
         words[5:8] = [bits(-v if sum(a * b for a, b in zip(normal, way)) > 0. else v) for v in normal]
         words[8] = answer['time']
+        words[17] = given.get('inside', 0)
     m.uc.mem_write(at, struct.pack('<19I', *words))
 
 
