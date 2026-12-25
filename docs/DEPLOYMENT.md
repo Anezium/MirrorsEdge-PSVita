@@ -101,6 +101,8 @@ are in `tools/deploy/recipes` of the commit that is built:
 | `env` | variables for the steps, which also get `SRC`, `WORK`, `OUT`, `COMMIT`, `REPO` and `RECIPE` |
 | `external` | list of `{name, path}`: every path outside the work folder that a step reads, given to it as a variable |
 | `needs` | `data`, the folder of the private data, and `parent`, the commit that this release goes on top of, and `parent_receipt`, the `receipt.json` of that release; `accepted` is optional, see below |
+| `card` | file that says which release is on the card; `install.py` writes it after an install, and the lineage gate reads it |
+| `switches` | the `.flag` files that go on the card with this release, `{"name.flag": "word inside, or empty"}` |
 | `build`, `gates` | lists of `{name, run}`; `run` is a bash command |
 | `cook` | `run`, `tools` (files whose hash decides whether to cook) and `inputs` |
 | `makes` | files that the build must make, such as `eboot.bin`; removed before it starts |
@@ -141,6 +143,16 @@ without `parent` is red too (`no-parent`); for the first release of a game a per
 
 Two limits: an accepted function that loses the address in its comment is no longer asked, as any function without an
 address; and the falls of the table that nobody accepted are seen for its last change only.
+
+Two gates compare the package with the card (`tools/gates/lineage.py`). They run before the build, so a mistake costs
+seconds, and again on the packed files. `python tools/gates/lineage.py CONFIG.json COMMIT` runs them alone.
+
+- Lineage: each commit of the release on the card that the new commit does not hold, neither itself nor as an equal
+  patch, is red (`lineage`). A commit that may stay behind, for example one that another repair replaced, gets a line in
+  `tools/gates/accepted-lineage.tsv`: its full hash, a tab, the reason. A patch that a conflict changed on the way is not
+  an equal patch, so it needs such a line too. An install over another way than `install.py` must correct the card file.
+- Switches: each `.flag` of `switches`, of the pack step and of the packed files must be a name that a source under
+  `src/` reads, else it is red (`switch-unknown`). The receipt lists all names that this program reads.
 
 ### Short Flight trials
 
