@@ -1,3 +1,4 @@
+#include <set>
 #include "core/collision_solids.h"
 #include "core/pose_blocks.h"
 
@@ -2561,7 +2562,8 @@ TEST(alc3_levels_share_a_mesh_until_the_last_one_leaves) {
     CHECK_EQ(known.alive(), 1u);
     CHECK(first->shared_meshes()[0] == second->shared_meshes()[0]);
     CHECK(first->shared_meshes()[0]->size > 64 * 1024);  // more than one window of the comparison
-    CHECK(second->stats().bytes + first->shared_meshes()[0]->size < first->stats().bytes + 4096);
+    CHECK(second->stats().bytes < first->stats().bytes + 4096);  // both without the mesh; the list counts it
+    CHECK_EQ(size_t(*known.held()), first->shared_meshes()[0]->size);
     // The level that brought it leaves first.
     first.reset();
     CHECK_EQ(known.alive(), 1u);
@@ -2573,6 +2575,7 @@ TEST(alc3_levels_share_a_mesh_until_the_last_one_leaves) {
     // After the last one nothing is left, and the next load reads the file again.
     third.reset();
     CHECK_EQ(known.alive(), 0u);
+    CHECK_EQ(size_t(*known.held()), 0u);
     auto again = a.load(&known);
     CHECK(again && a.flat.same_triangles(*again, &a.error));
     CHECK_EQ(known.alive(), 1u);
@@ -2602,6 +2605,61 @@ TEST(alc3_two_chapters_share_no_mesh) {
     chapter.reset();
     CHECK(late && b.flat.same_triangles(*late, &b.error));
     CHECK(second && b.flat.same_triangles(*second, &b.error));
+}
+
+// The memory that the world reports is what its levels and their meshes hold, whoever brought the mesh and whoever left.
+TEST(alc3_the_world_counts_a_shared_mesh_while_it_stays) {
+    for (const bool apart : {false, true}) {
+        OwnMeshes share(apart);
+        FieldLevel a(1), b(3);
+        LevelCollisionWorld world;
+        const auto expect = [&] {
+            std::set<const alc3::SharedMesh*> meshes;
+            size_t bytes = 0;
+            for (const char* name : {"A", "B"}) if (const auto* level = world.level(name)) {
+                bytes += level->stats().bytes;
+                for (const auto& mesh : level->shared_meshes()) if (meshes.insert(mesh.get()).second) bytes += mesh->size;
+            }
+            CHECK_EQ(world.stats().bytes, bytes);
+            return meshes.size();
+        };
+        CHECK(world.adopt("A", a.load(world.meshes.get())));
+        CHECK_EQ(expect(), 1u);
+        const size_t one = world.stats().bytes;
+        CHECK(world.adopt("B", b.load(world.meshes.get())));
+        CHECK_EQ(expect(), apart ? 2u : 1u);
+        world.drop("A");
+        CHECK_EQ(expect(), 1u);
+        CHECK(world.stats().bytes > one / 2);
+        CHECK(world.adopt("A", a.load(world.meshes.get())));
+        CHECK_EQ(expect(), apart ? 2u : 1u);
+        world.drop("B");
+        world.drop("A");
+        CHECK_EQ(expect(), 0u);
+        CHECK_EQ(world.stats().bytes, 0u);
+    }
+}
+
+// A bundle hands over the image in memory and says how long it is. That must be the length in the header.
+TEST(alc3_an_image_of_another_length_is_refused) {
+    FieldLevel a(1);
+    const auto whole = a.file.read();
+    const auto load = [&](size_t bytes) {
+        CollisionMeshList known;
+        std::unique_ptr<uint8_t[]> image(new uint8_t[whole.size() + 64]());
+        std::memcpy(image.get(), whole.data(), whole.size());
+        CollisionGeometry out;
+        Linker linker;
+        const bool good = out.prepare_level_cooked(a.file.path, solids_key(), &a.error, nullptr, std::move(image), bytes, whole.size() + 64, 3, &known) &&
+                          out.bind_level_cooked(linker, {}, &a.error);
+        CHECK_EQ(known.alive(), size_t(good));
+        return good && a.flat.same_triangles(out, &a.error);
+    };
+    CHECK(load(whole.size()));
+    for (const size_t bytes : {size_t(alc3::kHeader), size_t(4096), whole.size() - 1, whole.size() + 1}) {
+        CHECK(!load(bytes));
+        CHECK(a.error == "ALC3: image capacity");
+    }
 }
 
 TEST(alc3_a_mesh_of_the_same_name_with_other_bytes_stays_apart) {

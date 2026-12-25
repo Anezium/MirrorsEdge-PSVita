@@ -708,7 +708,9 @@ bool PrivateCollision::prepare(const std::string& file, size_t& budget) {
         auto image = std::make_unique<CollisionGeometry>();
         std::string error;
         if (!image->prepare_level_cooked(file, key, &error, nullptr, {}, 0, 0, 3, known.get(), &key)) return false;
-        budget -= size_t(image->stats().bytes) + keys + 65536;
+        size_t brought = size_t(image->stats().bytes);
+        for (const auto& mesh : image->shared_meshes()) if (mesh.use_count() == 1) brought += mesh->size;
+        budget -= std::min(budget, brought + keys + 65536);
         geometry = std::move(image);
         return true;
     }
@@ -783,6 +785,7 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
         return fail("length/counts");
     if(!image && !in_parts && (std::fseek(f.get(),0,SEEK_END) || std::ftell(f.get())!=long(total) ||
        std::fseek(f.get(),header_size,SEEK_SET)))return fail("file size");
+    if (image && in_parts && image_bytes != total) return fail("image capacity");
     size_t taken = header_size;
     const auto read = [&](void* to, size_t n) {
         if (n > size_t(total) - taken) return false;
@@ -896,12 +899,11 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
 #define READ(n) stats_.n=u32(b+at);at+=4;
     COUNTERS(READ)
 #undef READ
-    const size_t shared_bytes=stats_.bytes;
     stats_.levels=1;stats_.vertices=nv;stats_.triangles=nt+stats_.terrain_triangles;stats_.groups=ng;stats_.bvh_nodes=nn;
     if(format==1)stats_.bvh_leaves=leaves;
     stats_.vertex_bytes=size_t(nv)*12;stats_.triangle_bytes=format==3 ? size_t(u32(h+140))*sizeof(alc3::Triangle) : size_t(nt)*16;
     stats_.order_bytes=size_t(nt)*(format==3 ? 3 : 4);
-    stats_.bvh_bytes=size_t(nn)*(format==3 ? sizeof(alc3::Node) : 32);stats_.group_bytes=size_t(ng)*(20+sizeof(Group));stats_.bytes=native+size_t(ng)*sizeof(Group)+(format==3 ? sizeof(alc3::View) : 0)+shared_bytes;
+    stats_.bvh_bytes=size_t(nn)*(format==3 ? sizeof(alc3::Node) : 32);stats_.group_bytes=size_t(ng)*(20+sizeof(Group));stats_.bytes=native+size_t(ng)*sizeof(Group)+(format==3 ? sizeof(alc3::View) : 0);
     if(cost)cost->validate_us=clock()-integrity_done;
     if(error)error->clear();return true;
 }
@@ -1252,6 +1254,7 @@ void LevelCollisionWorld::update_stats() {
     COUNTERS(SUM) STORAGE(SUM)
 #undef SUM
     }stats_.levels=levels_.size();
+    stats_.bytes+=*meshes->held();
 }
 const LevelCollisionWorld::TraceWindow* LevelCollisionWorld::nearby(
     const Vec3& start, const Vec3& delta, const Vec3& extent) const {
