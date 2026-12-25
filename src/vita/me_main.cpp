@@ -535,7 +535,7 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
     std::unique_ptr<amr::vita::TitleCity> city;
     amr::vita::MenuDraw draw(menu_pack, amr::me_language_code(profile.language));
     const auto leave = [&](const std::string& why) {
-        if (!why.empty()) report(file, "Real title: " + why);
+        if (!why.empty()) report(file, "Real title failed, our old menus from now on: " + why);
         scene_log = nullptr;
         return why.empty();
     };
@@ -628,7 +628,7 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
             last = now;
             order = title.frame(pad);
             title.menus().give_back();
-            title.menus().take_notes();
+            for (const auto& note : title.menus().take_notes()) std::fprintf(file, "title menu %s heap_used=%u\n", note.c_str(), unsigned(mallinfo().uordblks));
             // A film covers the menus and the city: the menus give their memory back while it plays.
             const bool film = show.films.playing();
             draw.stage(order || film ? nullptr : &title.menus().runtime(), float(now / 1000 % 3600000) / 1000.f);
