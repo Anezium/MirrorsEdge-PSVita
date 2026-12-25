@@ -258,7 +258,6 @@ struct ParticleLife::Programs {
     struct Reading {
         const Object* system = nullptr;
         std::unique_ptr<Decoder> decoder;
-        std::shared_ptr<Program> program;
     } reading;
     std::unordered_map<const Object*, uint32_t> records;  // component -> serial
 };
@@ -456,9 +455,7 @@ std::shared_ptr<const Program> ParticleLife::program(Object* system) {
             }
     }
     if (!result) {
-        Program decoded = decode(system);
-        if (config_.visual) decoded.visual = std::make_shared<const Program>(decode(system, true));
-        result = std::make_shared<const Program>(std::move(decoded));
+        result = std::make_shared<const Program>(config_.visual ? decode_with_visual(system) : decode(system));
     }
     programs_->by_system[system] = result;
     return result;
@@ -1127,16 +1124,9 @@ bool ParticleLife::read_step(Object* system) {
         return true;
     }
     auto& r = programs_->reading;
-    if (r.system != system) r = {system, std::make_unique<Decoder>(system, false), nullptr};
+    if (r.system != system) r = {system, std::make_unique<Decoder>(system, true, config_.visual)};
     if (!r.decoder->step()) return false;
-    if (!r.program) {
-        r.program = std::make_shared<Program>(r.decoder->take());
-        if (config_.visual) {
-            r.decoder = std::make_unique<Decoder>(system, true);
-            return false;
-        }
-    } else r.program->visual = std::make_shared<const Program>(r.decoder->take());
-    programs_->by_system[system] = std::move(r.program);
+    programs_->by_system[system] = std::make_shared<const Program>(r.decoder->take());
     r = {};
     return true;
 }

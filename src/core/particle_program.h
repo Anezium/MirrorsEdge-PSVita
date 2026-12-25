@@ -190,21 +190,30 @@ struct Program {
 Program decode(const apt::Image& image, uint32_t template_id, bool visual = false);
 Program decode(const Object* system, bool visual = false);
 
+// Both programs from one reading of the objects, the picture side in `visual`.
+Program decode_with_visual(const Object* system);
+
 // The same from the objects of a template, one emitter at a time: a template takes longer than a tick has left.
 class Decoder {
 public:
-    Decoder(const Object* system, bool visual);
+    Decoder(const Object* system, bool clock, bool visual);
     bool step();  // true once the last emitter is read
-    Program take() { return std::move(program_); }
+    Program take();
 
 private:
+    struct Side {
+        bool visual = false;
+        Program program;
+        bool full = false, unknown = false;
+        std::string why;
+    };
     void emitter(const Object* emitter);
+    static void level(Side& s, Lod& lod, const Object* level);
+    static void finish(Side& s, Lod& lod);
 
     const Object* system_;
-    bool visual_, full_ = false, unknown_ = false;
     int next_ = 0;
-    Program program_;
-    std::string why_;
+    std::vector<Side> sides_;  // the clock first
 };
 
 } // namespace amr::particles

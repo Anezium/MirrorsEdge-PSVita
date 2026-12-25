@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <string_view>
 
 #include "particle_life.h"
 #include "particle_source.h"
@@ -103,6 +104,7 @@ struct Cooked {
         if (r.u8()) r.skip(20);
         return {image, {}, 0, r, true};
     }
+    size_t count() const { return 0; }  // not worth a second look at the bytes
     template<class F> void each(F visit) const {
         Reader r = value;
         if (!r.remaining() || PropKind(r.u8()) != PropKind::Array) return;
@@ -114,6 +116,13 @@ struct Cooked {
     }
 };
 
+// The class name of a module or a distribution, without a copy. No class that this file knows has a number in its name.
+std::string_view type_text(const Object* object) {
+    if (!object || !object->cls) return {};
+    const Name name = object->cls->name;
+    return name.number || name.index >= names().size() ? std::string_view() : names().view(name.index);
+}
+
 struct Reflected : apt::Value {
     Reflected(apt::Value value = {}) : apt::Value(value) {}
     Reflected field(const char* key) const { return apt::Value::field(key); }
@@ -121,13 +130,21 @@ struct Reflected : apt::Value {
     std::string name_key() const { return NameTable::lower(names().str(name())); }
     std::string object_path() const { return object() ? object()->path() : std::string(); }
     Reflected structure() const { return *this; }
+    size_t count() const { return size_t(std::max(array().num, 0)); }
     template<class F> void each(F visit) const {
         for (int i = 0; i < array().num; ++i) visit(Reflected{element(i)});
     }
 };
 
+// What the clock side has just read of a module, for the picture side of the same module.
+struct KeptRaw {
+    const char* name;
+    Distribution value;
+};
+
 struct ObjectFields {
     const Object* object = nullptr;
+    std::vector<KeptRaw>* kept = nullptr;
     Reflected field(const char* key) const { return apt::property(object, key); }
 };
 
@@ -149,23 +166,26 @@ template<class V> Vec3 vector(const V& data) {
 }
 
 template<class V> void curve(std::vector<CurvePoint>* out, const V& interp, bool is_vector) {
-    interp.structure().field("Points").each([&](const auto& entry) {
+    const int axes = is_vector ? 3 : 1;
+    const auto points = interp.structure().field("Points");
+    for (int axis = 0; axis < axes; ++axis) out[axis].reserve(points.count());
+    points.each([&](const auto& entry) {
         const auto p = entry.structure();
-        for (int axis = 0; axis < (is_vector ? 3 : 1); ++axis) {
-            CurvePoint point;
-            point.in = number(p, "InVal");
-            point.mode = byte(p, "InterpMode");
-            if (is_vector) {
-                const Vec3 o = vector(p.field("OutVal"));
-                const Vec3 a = vector(p.field("ArriveTangent"));
-                const Vec3 l = vector(p.field("LeaveTangent"));
-                const float* oo = &o.x; const float* aa = &a.x; const float* ll = &l.x;
-                point.out = oo[axis]; point.arrive = aa[axis]; point.leave = ll[axis];
-            } else {
-                point.out = number(p, "OutVal");
-                point.arrive = number(p, "ArriveTangent");
-                point.leave = number(p, "LeaveTangent");
-            }
+        CurvePoint point;
+        point.in = number(p, "InVal");
+        point.mode = byte(p, "InterpMode");
+        Vec3 o, a, l;
+        if (is_vector) {
+            o = vector(p.field("OutVal"));
+            a = vector(p.field("ArriveTangent"));
+            l = vector(p.field("LeaveTangent"));
+        } else {
+            o.x = number(p, "OutVal");
+            a.x = number(p, "ArriveTangent");
+            l.x = number(p, "LeaveTangent");
+        }
+        for (int axis = 0; axis < axes; ++axis) {
+            point.out = (&o.x)[axis], point.arrive = (&a.x)[axis], point.leave = (&l.x)[axis];
             out[axis].push_back(point);
         }
     });
@@ -173,7 +193,7 @@ template<class V> void curve(std::vector<CurvePoint>* out, const V& interp, bool
 
 // The distribution object that survived the cook. Unknown classes leave the
 // source Missing, which the completion classifier reports.
-template<class V> void source(Distribution& d, const std::string& type, const V& fields, bool visual) {
+template<class V> void source(Distribution& d, std::string_view type, const V& fields, bool visual) {
     if (type.empty()) return;
     if (type == "DistributionFloatParticleParameter") {
         d.source = Distribution::Source::Parameter;
@@ -241,36 +261,110 @@ Distribution distribution(const Cooked& field, bool visual) {
     return d;
 }
 
+// The places of the fields of FRawDistributionFloat and Vector. Found again for each emitter, so no freed struct can be met.
+struct RawPlaces {
+    static constexpr const char* names[] = {"LookupTable", "Type", "Op", "LookupTableChunkSize", "LookupTableTimeScale",
+                                            "LookupTableStartTime", "Distribution"};
+    const Struct* type = nullptr;
+    bool vector = false;
+    const Property* at[7]{};
+    static RawPlaces kept[2];
+    static const RawPlaces& of(const Struct* type) {
+        for (auto& p : kept) if (p.type == type) return p;
+        auto& p = kept[kept[0].type ? 1 : 0];
+        p.type = type;
+        Name vector;
+        p.vector = apt::existing_name("RawDistributionVector", &vector) && type->name == vector;
+        for (size_t i = 0; i < 7; ++i) p.at[i] = apt::find_property(type, names[i]);
+        return p;
+    }
+};
+RawPlaces RawPlaces::kept[2];
+
 Distribution distribution(const Reflected& field, bool visual) {
     Distribution d;
     const auto* structure = field.property ? prop_struct_type(field.property) : nullptr;
     if (!structure) return d;
-    d.vector = same_name(names().str(structure->name), "RawDistributionVector");
-    field.field("LookupTable").each([&](const Reflected& v) {
-        d.lookup.push_back(v.as<float>(PropKind::Float));
-    });
-    d.type = byte(field, "Type");
-    d.op = byte(field, "Op");
-    d.chunk = byte(field, "LookupTableChunkSize");
-    d.time_scale = number(field, "LookupTableTimeScale");
-    d.start_time = number(field, "LookupTableStartTime");
-    const auto* object = field.field("Distribution").object();
+    const auto& places = RawPlaces::of(structure);
+    const auto part = [&](size_t i) {
+        const auto* p = places.at[i];
+        return Reflected{apt::Value{p, p && field.data ? field.data + p->offset : nullptr}};
+    };
+    d.vector = places.vector;
+    const Reflected table = part(0);
+    const ScriptArray list = table.array();
+    const auto* number = list.data && list.num > 0 ? prop_inner(table.property) : nullptr;
+    if (number && number->pk == PropKind::Float && prop_element_stride(number) == int(sizeof(float))) {
+        d.lookup.resize(size_t(list.num));
+        std::memcpy(d.lookup.data(), list.data, d.lookup.size() * sizeof(float));
+    } else table.each([&](const Reflected& v) { d.lookup.push_back(v.as<float>(PropKind::Float)); });
+    d.type = part(1).as<uint8_t>(PropKind::Byte);
+    d.op = part(2).as<uint8_t>(PropKind::Byte);
+    d.chunk = part(3).as<uint8_t>(PropKind::Byte);
+    d.time_scale = part(4).as<float>(PropKind::Float);
+    d.start_time = part(5).as<float>(PropKind::Float);
+    const auto* object = part(6).object();
     if (visual) {
         d.visual_table = true;
         finish_table(d);
     }
     if (d.source == Distribution::Source::Missing)
-        source(d, apt::type_name(object), ObjectFields{object}, visual);
+        source(d, type_text(object), ObjectFields{object}, visual);
     finish_table(d);
     return d;
 }
 
-bool is(const std::string& type, const char* base) {
-    return type == base || type == std::string(base) + "_Seeded";
+// The picture side of a distribution that the clock side has read: a valid table comes first there, and the name of a
+// parameter is kept as text.
+Distribution seen(Distribution d) {
+    d.visual_table = true;
+    const auto object = d.source;
+    if (object == Distribution::Source::Missing || object == Distribution::Source::Table) return d;
+    d.source = Distribution::Source::Missing;
+    finish_table(d);
+    if (d.source == Distribution::Source::Missing) {
+        d.source = object;
+        if (object == Distribution::Source::Parameter) {
+            d.parameter_key = NameTable::lower(names().str(d.parameter));
+            d.parameter = {};
+        }
+        return d;
+    }
+    Distribution table;
+    table.source = d.source;
+    table.vector = d.vector;
+    table.lookup = std::move(d.lookup);
+    table.op = d.op;
+    table.chunk = d.chunk;
+    table.type = d.type;
+    table.time_scale = d.time_scale;
+    table.start_time = d.start_time;
+    table.visual_table = true;
+    return table;
 }
 
-template<class V> bool appearance(Module& m, const std::string& type, const V& f) {
-    auto raw = [&](const char* key) { return distribution(f.field(key), true); };
+Distribution raw_of(const Cooked& fields, const char* name, bool visual) { return distribution(fields.field(name), visual); }
+
+Distribution raw_of(const ObjectFields& fields, const char* name, bool visual) {
+    if (fields.kept && visual)
+        for (auto& k : *fields.kept)
+            if (k.name == name) {
+                k.name = nullptr;
+                return seen(std::move(k.value));
+            }
+    Distribution d = distribution(fields.field(name), visual);
+    if (fields.kept && !visual) fields.kept->push_back({name, d});
+    return d;
+}
+
+bool is(std::string_view type, std::string_view base) {
+    constexpr std::string_view seeded = "_Seeded";
+    return type.substr(0, base.size()) == base &&
+           (type.size() == base.size() || type.substr(base.size()) == seeded);
+}
+
+template<class V> bool appearance(Module& m, std::string_view type, const V& f) {
+    auto raw = [&](const char* key) { return raw_of(f, key, true); };
     if (is(type, "ParticleModuleColor")) {
         m.kind = Kind::Color;
         m.value = raw("StartColor");
@@ -352,17 +446,17 @@ template<class V> bool appearance(Module& m, const std::string& type, const V& f
     return true;
 }
 
-template<class V> void module(Lod& lod, const std::string& type, const V& fields, bool visual) {
+template<class V> void module(Lod& lod, std::string_view type, const V& fields, bool visual) {
     if (!flag(fields, "bEnabled", true)) return;
     if (type == "ParticleModuleOrientationAxisLock") {
         if (visual) lod.visual->lock_axis = byte(fields, "LockAxisFlags");
         return;
     }
-    Module m;
-    auto raw = [&](const char* name) { return distribution(fields.field(name), visual); };
+    Module& m = lod.modules.emplace_back();
+    auto raw = [&](const char* name) { return raw_of(fields, name, visual); };
     // The clock side follows the particles that meet the world. The length of their ray is their size.
     if (!visual && (type == "ParticleModuleCollision" || type == "TdParticleModuleCollision")) {
-        if (particle_hits_off) return;
+        if (particle_hits_off) return lod.modules.pop_back();
         m.kind = Kind::Collision;
         m.collision = std::make_shared<CollisionModule>();
         auto& c = *m.collision;
@@ -443,7 +537,7 @@ template<class V> void module(Lod& lod, const std::string& type, const V& fields
         }
     } else if (is(type, "ParticleModuleLocationPrimitiveSphere") ||
                is(type, "ParticleModuleLocationPrimitiveCylinder")) {
-        const bool sphere = type.find("Sphere") != std::string::npos;
+        const bool sphere = type.find("Sphere") != std::string_view::npos;
         m.kind = sphere ? Kind::Sphere : Kind::Cylinder;
         m.value = raw("StartLocation");
         m.extra = raw("StartRadius");
@@ -460,7 +554,7 @@ template<class V> void module(Lod& lod, const std::string& type, const V& fields
             m.visual->cylinder_velocity = raw("VelocityScale");
         }
     } else if (!visual || !appearance(m, type, fields)) {
-        return;
+        return lod.modules.pop_back();
     }
     if (m.kind == Kind::Velocity || m.kind == Kind::Acceleration ||
         m.kind == Kind::AccelerationOverLife || m.kind == Kind::VelocityOverLife) {
@@ -486,7 +580,6 @@ template<class V> void module(Lod& lod, const std::string& type, const V& fields
             m.seeds.push_back(value.template as<int32_t>(PropKind::Int));
         });
     }
-    lod.modules.push_back(std::move(m));
 }
 
 // Only a ray asks for the size. Elsewhere it would draw random numbers for nothing.
@@ -524,8 +617,8 @@ template<class V> void required(Lod& lod, const V& r) {
 
 template<class V> void spawn(Lod& lod, const V& fields) {
     lod.has_spawn = true;
-    lod.rate = distribution(fields.field("Rate"), lod.visual != nullptr);
-    lod.rate_scale = distribution(fields.field("RateScale"), lod.visual != nullptr);
+    lod.rate = raw_of(fields, "Rate", lod.visual != nullptr);
+    lod.rate_scale = raw_of(fields, "RateScale", lod.visual != nullptr);
     fields.field("BurstList").each([&](const auto& entry) {
         const auto b = entry.structure();
         lod.bursts.push_back({number(b, "Time"), integer(b, "Count"), integer(b, "CountLow", -1)});
@@ -825,13 +918,16 @@ Program decode(const apt::Image& image, uint32_t template_id, bool visual) {
     return p;
 }
 
-Decoder::Decoder(const Object* system, bool visual) : system_(system), visual_(visual) {
-    program_.path = system ? system->path() : std::string();
-    template_fields(program_, ObjectFields{system});
-    program_.warmup = number(ObjectFields{system}, "WarmupTime");
+Decoder::Decoder(const Object* system, bool clock, bool visual) : system_(system) {
+    Program start;
+    start.path = system ? system->path() : std::string();
+    template_fields(start, ObjectFields{system});
+    start.warmup = number(ObjectFields{system}, "WarmupTime");
     Reflected{apt::property(system, "LODDistances")}.each([&](const Reflected& entry) {
-        program_.distances.push_back(entry.as<float>(PropKind::Float));
+        start.distances.push_back(entry.as<float>(PropKind::Float));
     });
+    if (clock) sides_.push_back({false, start});
+    if (visual) sides_.push_back({true, std::move(start)});
 }
 
 bool Decoder::step() {
@@ -840,70 +936,112 @@ bool Decoder::step() {
     if (next_ < emitters.array().num) return false;
     // Without the cook, the object graph gives only the two distinctions the
     // interpreter acts on: spatial dependencies and an unresolved rate.
-    program_.completion = full_ ? apt::Completion::FullScalar :
-        unknown_ ? apt::Completion::Unclassified : apt::Completion::LifetimeScalar;
-    program_.diagnostic = why_;
+    for (Side& s : sides_) {
+        s.program.completion = s.full ? apt::Completion::FullScalar :
+            s.unknown ? apt::Completion::Unclassified : apt::Completion::LifetimeScalar;
+        s.program.diagnostic = s.why;
+    }
     return true;
 }
 
+Program Decoder::take() {
+    Program program = std::move(sides_.front().program);
+    if (sides_.size() > 1) program.visual = std::make_shared<const Program>(std::move(sides_.back().program));
+    return program;
+}
+
 void Decoder::emitter(const Object* emitter) {
-    auto& slot = program_.slots.emplace_back();
+    for (auto& places : RawPlaces::kept) places = {};
+    for (Side& s : sides_) s.program.slots.emplace_back();
     if (!emitter || !emitter->props || flag(ObjectFields{emitter}, "bCookedOut")) return;
-    slot.present = true;
     const Name name = apt::property(emitter, "EmitterName").as<Name>(PropKind::Name);
-    if (visual_) slot.visual_name = NameTable::lower(names().str(name));
-    else slot.name = name;
-    Reflected{apt::property(emitter, "LODLevels")}.each([&](const Reflected& item) {
+    for (Side& s : sides_) {
+        auto& slot = s.program.slots.back();
+        slot.present = true;
+        if (s.visual) slot.visual_name = NameTable::lower(names().str(name));
+        else slot.name = name;
+    }
+    std::vector<KeptRaw> kept;
+    auto* const share = sides_.size() > 1 ? &kept : nullptr;
+    const Reflected levels{apt::property(emitter, "LODLevels")};
+    for (Side& s : sides_) s.program.slots.back().lods.reserve(levels.count());
+    levels.each([&](const Reflected& item) {
         const auto* level = item.object();
-        auto& lod = slot.lods.emplace_back();
+        for (Side& s : sides_) s.program.slots.back().lods.emplace_back();
         if (!level || !level->props) return;
-        lod.enabled = flag(ObjectFields{level}, "bEnabled", true);
-        if (visual_) lod.visual = std::make_shared<VisualLod>();
-        required(lod, ObjectFields{apt::property(level, "RequiredModule").object()});
-        if (const Object* s = apt::property(level, "SpawnModule").object()) spawn(lod, ObjectFields{s});
-        const Object* type = apt::property(level, "TypeDataModule").object();
-        type_data(lod, apt::type_name(type));
-        if (apt::is_a(type, "ParticleModuleTypeDataTrail2")) {
-            ObjectFields t{type};
-            lod.trail.render_as_blade = flag(t, "RenderAsTrailOfBlade");
-            lod.trail.use_min_particle_distance = flag(t, "bUseMinParticleDistanceForTessellation");
-            lod.trail.loop_spawn = flag(t, visual_ ? "bUseLoopSpawn" : "bLoopSpawn");
-            if (visual_) {
-                auto point = apt::property(type, "LocalBasePoints");
-                if (point.data && point.property->array_dim == 2) {
-                    for (auto& edge : lod.trail.local_base_points) {
-                        edge = {point.field("X").as<float>(PropKind::Float),
-                                point.field("Y").as<float>(PropKind::Float),
-                                point.field("Z").as<float>(PropKind::Float)};
-                        point.data += prop_element_stride(point.property);
-                    }
-                }
-            }
-            lod.trail.min_particle_distance = number(t, "MinParticleDistance");
-            lod.trail.min_tessellation_distance = number(t, "MinTessellationDistance");
-            lod.trail.max_trails = uint32_t(integer(t, "MaxTrailCount", 1));
-            lod.trail.max_particles_per_trail = uint32_t(integer(t, "MaxParticleInTrailCount", 100));
-            full_ = true;
+        const Reflected modules{apt::property(level, "Modules")};
+        kept.clear();
+        for (Side& s : sides_) {
+            auto& lod = s.program.slots.back().lods.back();
+            this->level(s, lod, level);
+            if (const Object* spawner = apt::property(level, "SpawnModule").object()) spawn(lod, ObjectFields{spawner, share});
+            lod.modules.reserve(modules.count());
         }
-        Reflected{apt::property(level, "Modules")}.each([&](const Reflected& m) {
+        modules.each([&](const Reflected& m) {
             const auto* object = m.object();
-            if (!visual_ || lod.visual->sprite || lod.mesh || lod.anim_trail || lod.trail.render_as_blade)
-                module(lod, apt::type_name(object), ObjectFields{object}, visual_);
+            const std::string_view type = type_text(object);
+            kept.clear();
+            for (Side& s : sides_) {
+                auto& lod = s.program.slots.back().lods.back();
+                if (!s.visual || lod.visual->sprite || lod.mesh || lod.anim_trail || lod.trail.render_as_blade)
+                    module(lod, type, ObjectFields{object, share}, s.visual);
+            }
         });
-        finish_modules(lod, visual_);
-        lod.modules.shrink_to_fit();  // a template stays for the whole chapter part, and a module is 700 bytes on a PC
-        lod.bursts.shrink_to_fit();
-        if (lod.spatial()) full_ = true;
-        if (lod.enabled && lod.has_spawn && !lod.anim_trail && !lod.rate.valid()) {
-            unknown_ = true;
-            if (why_.empty()) why_ = "slot " + std::to_string(program_.slots.size() - 1) + " LOD " +
-                std::to_string(slot.lods.size() - 1) + ": ParticleModuleSpawn.Rate";
-        }
+        for (Side& s : sides_) finish(s, s.program.slots.back().lods.back());
     });
 }
 
+// What a level says outside its modules.
+void Decoder::level(Side& s, Lod& lod, const Object* level) {
+    lod.enabled = flag(ObjectFields{level}, "bEnabled", true);
+    if (s.visual) lod.visual = std::make_shared<VisualLod>();
+    required(lod, ObjectFields{apt::property(level, "RequiredModule").object()});
+    const Object* type = apt::property(level, "TypeDataModule").object();
+    type_data(lod, apt::type_name(type));
+    if (apt::is_a(type, "ParticleModuleTypeDataTrail2")) {
+        ObjectFields t{type};
+        lod.trail.render_as_blade = flag(t, "RenderAsTrailOfBlade");
+        lod.trail.use_min_particle_distance = flag(t, "bUseMinParticleDistanceForTessellation");
+        lod.trail.loop_spawn = flag(t, s.visual ? "bUseLoopSpawn" : "bLoopSpawn");
+        if (s.visual) {
+            auto point = apt::property(type, "LocalBasePoints");
+            if (point.data && point.property->array_dim == 2) {
+                for (auto& edge : lod.trail.local_base_points) {
+                    edge = {point.field("X").as<float>(PropKind::Float),
+                            point.field("Y").as<float>(PropKind::Float),
+                            point.field("Z").as<float>(PropKind::Float)};
+                    point.data += prop_element_stride(point.property);
+                }
+            }
+        }
+        lod.trail.min_particle_distance = number(t, "MinParticleDistance");
+        lod.trail.min_tessellation_distance = number(t, "MinTessellationDistance");
+        lod.trail.max_trails = uint32_t(integer(t, "MaxTrailCount", 1));
+        lod.trail.max_particles_per_trail = uint32_t(integer(t, "MaxParticleInTrailCount", 100));
+        s.full = true;
+    }
+}
+
+void Decoder::finish(Side& s, Lod& lod) {
+    finish_modules(lod, s.visual);
+    lod.modules.shrink_to_fit();  // a template stays for the whole chapter part, and a module is 700 bytes on a PC
+    lod.bursts.shrink_to_fit();
+    if (lod.spatial()) s.full = true;
+    if (lod.enabled && lod.has_spawn && !lod.anim_trail && !lod.rate.valid()) {
+        s.unknown = true;
+        if (s.why.empty()) s.why = "slot " + std::to_string(s.program.slots.size() - 1) + " LOD " +
+            std::to_string(s.program.slots.back().lods.size() - 1) + ": ParticleModuleSpawn.Rate";
+    }
+}
+
 Program decode(const Object* system, bool visual) {
-    Decoder decoder(system, visual);
+    Decoder decoder(system, !visual, visual);
+    while (!decoder.step()) {}
+    return decoder.take();
+}
+
+Program decode_with_visual(const Object* system) {
+    Decoder decoder(system, true, true);
     while (!decoder.step()) {}
     return decoder.take();
 }
