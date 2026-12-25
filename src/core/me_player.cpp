@@ -34,10 +34,13 @@ void me_set_control_strength(World& w, Object* control, float strength, float bl
     // USkelControlBase::SetSkelControlStrength (PC 0x00d10650). A repeated request may only shorten a blend.
     strength = std::max(0.f, std::min(1.f, strength));
     blend = std::max(0.f, blend);
-    if (strength == w.get_float(control, "StrengthTarget") && blend >= w.get_float(control, "BlendTimeToGo")) return;
-    w.set_float(control, "StrengthTarget", strength);
-    w.set_float(control, "BlendTimeToGo", blend);
-    if (!blend) w.set_float(control, "ControlStrength", strength);
+    enum { Target, Left, Now };
+    static FieldRows<3> rows{{{{"StrengthTarget", PropKind::Float}, {"BlendTimeToGo", PropKind::Float}, {"ControlStrength", PropKind::Float}}}};
+    const FieldView held(rows, w, control, head_focus_bind_slow);
+    if (strength == held.number(Target) && blend >= held.number(Left)) return;
+    held.set(Target, strength);
+    held.set(Left, blend);
+    if (!blend) held.set(Now, strength);
 }
 namespace {
 Property* field(Struct* type, const char* name, PropKind kind) {

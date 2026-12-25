@@ -1246,6 +1246,8 @@ int main() {
         std::fprintf(file, "ME particle_scan_slow=%d\n", amr::particle_scan_slow);
         amr::world_ticks_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/world_ticks_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME world_ticks_slow=%d\n", amr::world_ticks_slow);
+        amr::head_focus_bind_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/head_focus_bind_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME head_focus_bind_slow=%d\n", amr::head_focus_bind_slow);
         experiments.fall_frame = sceIoGetstat(AMR_VITA_DATA_ROOT "/fall_frame.flag", &mode_stat) == 0;
         amr::me_fall_step = experiments.fall_frame ? 0.f : 1.f / 60;
         experiments.edge_evade = sceIoGetstat(AMR_VITA_DATA_ROOT "/edge_evade.flag", &mode_stat) == 0;

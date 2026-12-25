@@ -17,6 +17,9 @@ namespace amr {
 // Find by name again each field that the ticks of the HUD effects, the voices, the weapons and the flares read:
 // ME_WORLD_TICKS_SLOW=1, world_ticks_slow.flag.
 inline bool world_ticks_slow = std::getenv("ME_WORLD_TICKS_SLOW") != nullptr;
+// The same for the heads of the policemen and the strength of a bone control, and compare the names of the bones each time:
+// ME_HEAD_FOCUS_SLOW=1, head_focus_bind_slow.flag.
+inline bool head_focus_bind_slow = std::getenv("ME_HEAD_FOCUS_SLOW") != nullptr;
 
 struct FieldWant {
     const char* name;
@@ -39,7 +42,8 @@ struct FieldAt {
     float number(const Object* o) const { return read<float>(o); }
     Object* link(const Object* o) const { return read<Object*>(o); }
     bool flag(const Object* o) const { return (read<uint32_t>(o) & mask) != 0; }
-    void set(World& w, Object* o, float value) const {
+    template<class T>
+    void set(World& w, Object* o, const T& value) const {
         std::memcpy(o->props + offset, &value, sizeof value);
         if (watched) w.stored(o, prop);
     }
@@ -77,6 +81,8 @@ public:
 #endif
         return last_->whole ? last_->fields.data() : nullptr;
     }
+
+    const char* name(size_t i) const { return wants_[i].name; }
 
 private:
     struct Kept {
@@ -123,6 +129,32 @@ private:
     std::vector<std::unique_ptr<Kept>> kept_;
     const Kept* last_ = nullptr;
     uint64_t generation_ = 0;
+};
+
+// One object and the places of its fields, or its names when there is no row.
+template<size_t N>
+struct FieldView {
+    World& w;
+    Object* o;
+    const FieldRows<N>& rows;
+    const FieldAt* at;
+
+    FieldView(FieldRows<N>& all, World& world, Object* object, bool slow)
+        : w(world), o(object), rows(all), at(all.of(world, object, slow)) {}
+    explicit operator bool() const { return o != nullptr; }
+    float number(int i) const { return at ? at[i].number(o) : w.get_float(o, rows.name(size_t(i))); }
+    bool flag(int i) const { return at ? at[i].flag(o) : w.get_bool(o, rows.name(size_t(i))); }
+    uint8_t byte(int i) const { return at ? at[i].template read<uint8_t>(o) : w.get_byte(o, rows.name(size_t(i))); }
+    int32_t whole(int i) const {
+        return at ? at[i].template read<int32_t>(o) : apt::property(o, rows.name(size_t(i))).template as<int32_t>(PropKind::Int);
+    }
+    Object* link(int i) const { return at ? at[i].link(o) : w.get_object(o, rows.name(size_t(i))); }
+    Vec3 place(int i) const { return at ? at[i].template read<Vec3>(o) : w.get_vec(o, rows.name(size_t(i))); }
+    Rot3 turn(int i) const { return at ? at[i].template read<Rot3>(o) : w.get_rot(o, rows.name(size_t(i))); }
+    void set(int i, float v) const { at ? at[i].set(w, o, v) : w.set_float(o, rows.name(size_t(i)), v); }
+    void set(int i, bool v) const { at ? at[i].set_flag(w, o, v) : w.set_bool(o, rows.name(size_t(i)), v); }
+    void set(int i, const Vec3& v) const { at ? at[i].set(w, o, v) : w.set_vec(o, rows.name(size_t(i)), v); }
+    void set(int i, const Rot3& v) const { at ? at[i].set(w, o, v) : w.set_rot(o, rows.name(size_t(i)), v); }
 };
 
 }  // namespace amr

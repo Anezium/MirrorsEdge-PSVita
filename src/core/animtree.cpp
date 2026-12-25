@@ -35,6 +35,7 @@
 
 #include "anim.h"
 #include "anim_sampling.h"
+#include "field_row.h"
 #include "detmath.h"
 #include "linker.h"
 #include "mesh.h"
@@ -1164,6 +1165,8 @@ struct AnimTreeRuntime::Impl {
     std::vector<BoneXform> query_pose;
     Object* tree_root = nullptr;
     MeshEntry* mesh_entry = nullptr;
+    // The bones that find_bone_index() looked for in this mesh, -1 for one that it does not have.
+    mutable std::vector<std::pair<Name, int>> asked_bones;
     MeshEntry* alternate_reference = nullptr;
     Quat mesh_to_comp{0, 0, 0, 1};
     Quat comp_to_mesh{0, 0, 0, 1};
@@ -2310,6 +2313,7 @@ bool bind_skeleton(AnimTreeRuntime::Impl* im, Object* mesh) {
     im->bind_reach = im->sampled_reach = -1.f;
     im->ball_bodies = 0;
     im->mesh_entry = nullptr;
+    im->asked_bones.clear();
     im->alternate_reference = nullptr;
     if (!im->mesh_object) return false;
     if (!ensure_mesh(*im->anim_cache, im->mesh_object, &im->mesh_entry)) {
@@ -7443,8 +7447,24 @@ bool AnimTreeRuntime::find_bone_index(Name bone_name, int* index) const {
     if (!init_runtime(impl_)) {
         if (!impl_->mesh_entry || !impl_->mesh_entry->ok || impl_->tree_root) return false;
     }
-    return impl_->mesh_entry && impl_->mesh_entry->ok &&
-           find_bone(impl_->mesh_entry->mesh, bone_name, index);
+    if (!impl_->mesh_entry || !impl_->mesh_entry->ok) return false;
+    if (head_focus_bind_slow) return find_bone(impl_->mesh_entry->mesh, bone_name, index);
+    auto& asked = impl_->asked_bones;
+    auto known = std::find_if(asked.begin(), asked.end(), [&](const auto& bone) { return bone.first == bone_name; });
+    if (known == asked.end()) {
+        int found = -1;
+        if (!find_bone(impl_->mesh_entry->mesh, bone_name, &found)) found = -1;
+        known = asked.insert(asked.end(), {bone_name, found});
+    }
+#if ME_HOST_CHECKS
+    static const bool check = std::getenv("ME_CHECK_FIELD_ROWS") != nullptr;
+    int again = -1;
+    if (check && (find_bone(impl_->mesh_entry->mesh, bone_name, &again) ? again : -1) != known->second)
+        throw std::logic_error("another bone for " + names().str(bone_name));
+#endif
+    if (known->second < 0) return false;
+    *index = known->second;
+    return true;
 }
 
 // USkeletalMeshComponent::GetBoneMatrix (PC 0x00d19c70): supports ParentAnimComponent
