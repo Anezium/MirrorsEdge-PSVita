@@ -266,10 +266,22 @@ TEST(character_light_spreads_its_rays_over_the_ticks) {
         CHECK(away(want, {}) > 0);
     }
     std::printf("    %zu people, at most %llu rays in a tick\n", people.size(), (unsigned long long)most);
+    // Out of the picture he goes to the place of another. When he comes back he has the light of there, without a fade.
+    for (int i = 0; i < 600; ++i, t += 1/60.) {
+        lights.tick(w, t);
+        for (size_t p = 0; p < people.size(); ++p) (void)lights.sample(w, people[p], mesh, places[p ? p : 1], t, p != 0);
+    }
+    lights.tick(w, t);
+    auto there = lights.sum(w, people[0], places[1], settings, false);
+    there.add(lights.sum(w, people[0], places[1], settings, true));
+    CHECK(away(there, lights.sum(w, people[0], places[0], settings, false)) > 1e-3f);  // another light than before
+    CHECK(away(lights.sample(w, people[0], mesh, places[1], t).direct, there) < 1e-5f);
     // Somebody new in the picture has his whole light at once; who has gone is forgotten.
     const Object* stranger = mesh;
     const auto first = lights.sample(w, stranger, mesh, places[0], t).direct;
-    CHECK(away(first, lights.sample(w, people[0], mesh, places[0], t).direct) < 1e-5f);
+    auto whole = lights.sum(w, stranger, places[0], settings, false);
+    whole.add(lights.sum(w, stranger, places[0], settings, true));
+    CHECK(away(first, whole) < 1e-5f);
     lights.actor_unlisted(stranger);
     // A lamp that goes takes its light along.
     const auto* lamp = people[0];

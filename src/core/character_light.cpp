@@ -401,7 +401,7 @@ void CharacterLights::finish(State& s, double now) {
     const float spread = .8f + .4f*float(s.draws >> 8)/float(1 << 24);
     s.next_time = now + spread*(s.visible ? s.settings.interval : s.settings.hidden);
     s.next = s.built;
-    if (!s.ready) s.current = s.next;
+    if (!s.ready || !s.visible) s.current = s.next;  // nobody sees the step
     s.ready = true;
     s.answers.erase(std::remove_if(s.answers.begin(), s.answers.end(), [&](const Answer& a) { return now - a.when > 2*kStanding; }),
                     s.answers.end());
