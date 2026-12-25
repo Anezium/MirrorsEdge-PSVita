@@ -222,6 +222,7 @@ struct AudioGroups {
     void set_places(float indoor, float outdoor, double now, float seconds, const Gains& gains);
     void update(const Object* device, double now, Gains& gains);
     Gains volume{}, max_distance{};
+    uint32_t dry = 0;  // bNoReverb: a bit for every group that no place echoes
     Gains high{};  // what is left of the high tones now: the LowPassAdjuster of the sound mode
 private:
     std::array<Name, 32> groups{};

@@ -759,6 +759,8 @@ struct AudioMixer::Output {
         int steals = 0;
         float roll = 0;
         AudioGroups::Gains group_gains{}, group_high{};
+        EchoValues place;
+        uint32_t dry_groups = 0;
     };
 
     explicit Output(OutputSink sink, bool levels)
@@ -890,6 +892,7 @@ struct AudioMixer::Output {
         renderer.stats_.voice_steals = frame.steals;
         renderer.group_gains_ = frame.group_gains;
         renderer.group_high_ = frame.group_high;
+        renderer.set_place(frame.place, frame.dry_groups);
         renderer.set_master_volume(frame.master);
         if (frame.have_listener) renderer.set_listener(frame.listener, frame.yaw, frame.pitch, frame.roll);
         else renderer.clear_listener();
@@ -1286,6 +1289,7 @@ float AudioMixer::distance_gain(const Voice& v) const {
 }
 
 bool sound_far_tones_stay = false;
+bool sound_no_echo = false;
 
 float AudioMixer::distance_high(const Voice& v) const {
     if ((!v.falloff.low_pass && v.outer.empty()) || sound_far_tones_stay || !v.has_source || !have_listener_) return 1.f;
@@ -1496,24 +1500,17 @@ void AudioMixer::close_vorbis(Voice& v) {
     if (stats_.vorbis_streams > 0) --stats_.vorbis_streams;
 }
 
-// A filter of one pole, y += step * (x - y), that leaves `high` of a tone of 5 kHz.
-static float low_pass_step(float high, float rate) {
-    const float m = (1.f - std::cos(2.f * float(kPi) * 5000.f / rate)) * high * high;
-    const float rest = 1.f - high * high;
-    if (!(rest > 1e-4f)) return 1.f;
-    return std::min(1.f, (std::sqrt(m * m + 2.f * m * rest) - m) / rest);
-}
-
 // `n` frames of a voice that stay inside one decoded block. The same arithmetic in the same order as the loop of
 // render_voice, so the same bits.
-template <int kChannels>
-static double mix_block(const int16_t* pcm, uint32_t first, double cursor, double step, float gl, float gr, float env,
-                        float* __restrict out_l, float* __restrict out_r, size_t n) {
+template <int kChannels, bool kEcho>
+static double mix_block(const int16_t* pcm, uint32_t first, double cursor, double step, float gl, float gr, float ge,
+                        float env, float* __restrict out_l, float* __restrict out_r, float* __restrict echo, size_t n) {
     constexpr size_t kBatch = 32;
     int16_t pair[kBatch * 2 * kChannels];  // the frame at the cursor and the next one
     float part[kBatch];
 #ifdef __ARM_NEON
     const float32x4_t left = vdupq_n_f32(gl), right = vdupq_n_f32(gr), envelope = vdupq_n_f32(env);
+    const float32x4_t place = vdupq_n_f32(ge * env);
     const auto wide = [](int16x4_t x) { return vcvtq_n_f32_s32(vmovl_s16(x), 15); };  // / 32768, exact
 #endif
     while (n) {
@@ -1541,6 +1538,7 @@ static double mix_block(const int16_t* pcm, uint32_t first, double cursor, doubl
             }
             vst1q_f32(out_l + i, vaddq_f32(vld1q_f32(out_l + i), vmulq_f32(vmulq_f32(l, left), envelope)));
             vst1q_f32(out_r + i, vaddq_f32(vld1q_f32(out_r + i), vmulq_f32(vmulq_f32(r, right), envelope)));
+            if constexpr (kEcho) vst1q_f32(echo + i, vaddq_f32(vld1q_f32(echo + i), vmulq_f32(vaddq_f32(l, r), place)));
         }
 #endif
         for (; i < count; ++i) {
@@ -1554,15 +1552,17 @@ static double mix_block(const int16_t* pcm, uint32_t first, double cursor, doubl
             }
             out_l[i] += l * gl * env;
             out_r[i] += r * gr * env;
+            if constexpr (kEcho) echo[i] += (l + r) * (ge * env);
         }
         out_l += count;
         out_r += count;
+        if constexpr (kEcho) echo += count;
         n -= count;
     }
     return cursor;
 }
 
-void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frames) {
+void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, float* echo, size_t frames) {
     if (v.finished) return;
     if (!v.asset) {
         v.finished = true;
@@ -1590,6 +1590,10 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
     const float left = stereo ? 1.f : std::cos((pan + 1.0f) * float(kPi) * 0.25f);
     const float right = stereo ? 1.f : std::sin((pan + 1.0f) * float(kPi) * 0.25f);
     const float gl = gain * left, gr = gain * right;
+    // 010D7273: a sound with a place, or of one channel, goes to the echo with .707 of its level from any side,
+    // and the echo takes the mean of its two inputs. A group can refuse it, 00B77B28.
+    if (!v.pc_audio || !(v.spatial || v.channels == 1) || (dry_groups_ >> v.group_index & 1)) echo = nullptr;
+    const float ge = gain * .70710678f * .5f;
     const size_t start = skip_delay(v, frames);
     if (start == frames) return;
     const uint32_t frames_total = a.frames;
@@ -1668,8 +1672,10 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
                 if (silent)
                     for (size_t k = 0; k < n; ++k) v.cursor += v.step;
                 else
-                    v.cursor = (a.channels == 1 ? mix_block<1> : mix_block<2>)(
-                        v.block.data(), first, v.cursor, v.step, gl, gr, level, out_l + i, out_r + i, n);
+                    v.cursor = (a.channels == 1 ? echo ? mix_block<1, true> : mix_block<1, false>
+                                                : echo ? mix_block<2, true> : mix_block<2, false>)(
+                        v.block.data(), first, v.cursor, v.step, gl, gr, ge, level, out_l + i, out_r + i,
+                        echo ? echo + i : nullptr, n);
                 v.frames_played += n;
                 i += n;
                 if (i == frames) break;
@@ -1817,6 +1823,7 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
         if (!silent) {
             out_l[i] += l * gl * env;
             out_r[i] += r * gr * env;
+            if (echo) echo[i] += (l + r) * (ge * env);
         }
         v.cursor += v.step;
         ++v.frames_played;
@@ -2272,14 +2279,19 @@ void AudioMixer::tick_frames(uint32_t frames, bool paused) {
         block_frames_ = frames;
         mix_l_.assign(frames, 0.0f);
         mix_r_.assign(frames, 0.0f);
+        if (place_.level > 0.f) {
+            if (!echo_) echo_ = std::make_unique<Echo>(rate_);
+            to_echo_.assign(frames, 0.0f);
+        }
     }
+    float* const to_echo = !output_ && place_.level > 0.f ? to_echo_.data() : nullptr;
     done_.clear();
     for (auto& kv : instances_) {
         if (paused && !kv.second.ui) continue;
         for (Voice& v : kv.second.voices) {
             if (v.finished) continue;
             if (output_) advance_voice(v, frames);
-            else render_voice(v, mix_l_.data(), mix_r_.data(), frames);
+            else render_voice(v, mix_l_.data(), mix_r_.data(), to_echo, frames);
         }
     }
     for (auto& kv : instances_) {
@@ -2311,12 +2323,17 @@ void AudioMixer::tick_frames(uint32_t frames, bool paused) {
     if (output_) {
         Output::Frame frame{frame_counter_, frames, rate_, master_, listener_,
                             listener_yaw_, listener_pitch_, have_listener_, paused,
-                            std::move(output_->commands), {}, stats_.voice_steals, listener_roll_, group_gains_, group_high_};
+                            std::move(output_->commands), {}, stats_.voice_steals, listener_roll_, group_gains_, group_high_,
+                            place_, dry_groups_};
         frame.finished.swap(done_);
         output_->submit(std::move(frame));
         // Level diagnostics print in the original order, before tick events.
         if (level_sink_) flush_output();
     } else {
+        if (echo_) {
+            echo_->set(place_);
+            echo_->render(to_echo, mix_l_.data(), mix_r_.data(), frames);
+        }
         for (size_t i = 0; i < frames; ++i) {
             float l = clampf(mix_l_[i] * master_, -1.0f, 1.0f);
             float r = clampf(mix_r_[i] * master_, -1.0f, 1.0f);
@@ -3503,6 +3520,7 @@ void AudioRuntime::tick(float dt, bool paused) {
     if (lk_.profile() == GameProfile::MirrorsEdge) {
         groups_.update(device_object_, world_.time(), mixer_.group_gains_);
         mixer_.group_high_ = groups_.high;
+        tick_echo();
     }
     if (!level_music_checked_ && lk_.profile() == GameProfile::MirrorsEdge && world_.world_info()) {
         level_music_checked_ = true;
@@ -4217,6 +4235,20 @@ void AudioRuntime::component_adjust(Object* component, float duration, float tar
     auto it = components_.find(component);
     if (it == components_.end() || it->second.instance == 0) return;
     mixer_.adjust_volume(it->second.instance, duration, target);
+}
+
+// 00B42E24 asks for the place of the view in every frame, 00C10960 answers with its settings or those of the level.
+// We ask ten times in a second: the change takes two.
+void AudioRuntime::tick_echo() {
+    if (sound_no_echo) return;
+    if (have_listener_ && !(real_time_ < echo_due_)) {
+        echo_due_ = real_time_ + .1;
+        auto* zone = zone_at({listener_.x, listener_.y, listener_.z});
+        const auto settings = zone ? apt::property(zone, "Settings") : apt::property(world_.world_info(), "DefaultReverbSettings");
+        echo_.go(settings.field("ReverbType").as<uint8_t>(PropKind::Byte), settings.field("Volume").as<float>(PropKind::Float),
+                 settings.field("FadeTime").as<float>(PropKind::Float), real_time_);
+    }
+    mixer_.set_place(echo_.at(real_time_), groups_.dry);
 }
 
 // 00C0F170. The list of the PC goes down in priority, and of two equal ones the first that came stays first (00FE10C0).

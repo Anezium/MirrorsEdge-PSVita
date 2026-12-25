@@ -15,7 +15,7 @@
 
 namespace amr { namespace vita {
 // sun_haze.flag: draw the haze toward the sun. bloom.flag: draw the glare around what is brighter than white. With both
-// off, nothing of this file runs and no memory is taken.
+// off, and height_fog too, nothing of this file runs and no memory is taken.
 inline bool sun_haze = false, bloom = false;
 // keep_depth.flag, to measure only: store the depth of the scene each frame, as both need, and draw nothing with it.
 inline bool keep_depth = false;
@@ -70,6 +70,96 @@ struct SunHazeTerms {
             const float light = std::min(std::max(thick * color[k], limits[0]), high) * color[3];
             out[k] = std::sqrt(std::clamp(light, 0.f, 1.f));
         }
+    }
+};
+
+// The fog of a level (MeHeightFog, height_fog.flag), the last step over the small picture of light: shaders/fog_f, fog2_f
+// and fog4_f, by the number of layers. It adds the light of the fog, and in the alpha it puts what the fog leaves of the
+// scene, as a root: the last pass takes the stored scene times it. The curve of the scene is near a root: the mean
+// difference is 2 steps of 255 where the fog leaves more than .7, and 5 over all.
+struct HeightFogTerms {
+    float slope[3]{}, depth[3]{};  // slope: how much the ray of a pixel rises for one unit along the view
+    float ends[MeHeightFog::most][4]{}, light[MeHeightFog::most][4]{};  // top, low, half of the scale, start in the units of 1 / depth; light, reach
+    int count = 0;
+    static constexpr float dark = 2.1f;
+
+    HeightFogTerms() = default;
+    // `gain`: from linear light to the stored scene. A layer too thin to change a step of the picture is left out.
+    HeightFogTerms(const MeHeightFog& fog, const Camera& camera, float aspect, float gain) {
+        if (!fog.count) return;
+        const float ty = std::tan(camera.fov_y * .5f), tx = ty * aspect;
+        const auto axes = camera_axes(camera);
+        slope[0] = 2 * tx * axes.right.z, slope[1] = -2 * ty * axes.up.z;
+        slope[2] = axes.forward.z - tx * axes.right.z + ty * axes.up.z;
+        depth[0] = camera.zfar / (camera.zfar - camera.znear);
+        depth[1] = depth[0] * camera.znear;
+        depth[2] = depth[1] / 65535;  // no fog goes further
+        const float least = slope[2] + std::min(0.f, slope[0]) + std::min(0.f, slope[1]);
+        const float most = slope[2] + std::max(0.f, slope[0]) + std::max(0.f, slope[1]);
+        for (auto& l : light) l[3] = 1;  // fog4_f takes all four: one that is not there must let everything through
+        MeHeightFog::Term terms[MeHeightFog::most];
+        const int made = fog.terms(camera.z, terms);
+        for (int i = 0; i < made; ++i) {
+            const auto& t = terms[i];
+            // The longest way through a layer goes to the furthest depth: level, or just to the other side of the layer.
+            constexpr float far = 65535;
+            float left = 1;
+            for (float s : {least, most, 0.f, t.top / far, t.low / far}) left = std::min(left, t.left(far, std::clamp(s, least, most) * far));
+            const float bright = std::max({t.light[0], t.light[1], t.light[2]}) * gain;
+            if (1 - left < 1.f / 255 && bright * (1 - left) < 1.f / 2046) continue;
+            const float end[4] = {t.top, t.low, t.scale / 2, t.start / depth[1]};
+            std::copy_n(end, 4, ends[count]);
+            for (int k = 0; k < 3; ++k) light[count][k] = t.light[k] * gain;
+            light[count++][3] = t.reach;
+        }
+    }
+    bool seen() const { return count > 0; }
+
+    // What a view takes: the shaders have one, two or four layers.
+    int layers() const { return count > 2 ? MeHeightFog::most : count; }
+
+    // The shaders, for the host. `along`: how deep the surface lies. `before`: what the small picture holds, as roots of light. out[3]: the share.
+    void pixel(float u, float v, float along, const float before[3], float out[4]) const {
+        const float near = std::max(depth[1] / along, depth[2]);
+        along = depth[1] / near;
+        const float over = 1 / (u * slope[0] + v * slope[1] + slope[2]);  // a level ray: without end, and clamped
+        float root = 1, sum[3]{};
+        for (int i = 0; i < layers(); ++i) {
+            const auto& e = ends[i];
+            const float way = std::fabs(std::clamp(e[0] * over, 0.f, along) - std::clamp(e[1] * over, 0.f, along)) * std::max(0.f, 1 - near * e[3]);
+            const float one = way < light[i][3] ? std::exp2(way * e[2]) : 0.f, left = one * one;
+            root *= one;
+            for (int k = 0; k < 3; ++k) sum[k] = sum[k] * left + light[i][k] * (1 - left);
+        }
+        for (int k = 0; k < 3; ++k) out[k] = std::min(1.f, std::sqrt(sum[k] + before[k] * before[k]));
+        // The scene is stored near a root of its light, but its darkest part is a straight line: a wall of which a tenth is
+        // left has less than a root of its number. 2.1 is right for a middle grey, and changes nothing above .23.
+        out[3] = std::max(1.f / 255, std::min(root, dark * root * root));  // never 0: a picture without fog may be all 0
+    }
+};
+
+// The flash when the slow time of the player is full again (screen_effects.flag), after the fog: shaders/charged_f. A spot in
+// the middle and a glow toward the edges, blue, and much stronger over what is bright: M_FX_FullScreenFX_Reactiontime_01 with
+// FXFScreen_ReactionTimeCharged. The scene comes as the square of its stored value.
+struct ChargedTerms {
+    static constexpr float dim[3] = {.1f, .25f, .5f}, more[3] = {.9f, 2.75f, 14.5f}, grey[3] = {.3f, .59f, .11f};
+    float ring[4]{}, low[3]{};
+
+    ChargedTerms() = default;
+    ChargedTerms(float charged, float gain) {
+        ring[0] = charged, ring[1] = 15000 * charged, ring[2] = .25f * charged, ring[3] = 1.777f;
+        for (int k = 0; k < 3; ++k) low[k] = dim[k] * gain;
+    }
+    bool seen() const { return ring[0] > 0; }
+
+    // `scene`: the stored colour. `before`: the small picture, and in its alpha what a fog leaves of the scene.
+    void pixel(float u, float v, const float scene[3], const float before[4], float out[4]) const {
+        const float x = (u - .5f) * ring[3], y = v - .5f, off = x * x + y * y;
+        const float much = std::clamp(ring[0] - off * ring[1], 0.f, 1.f) * ring[0] + std::min(off, 1.f) * ring[2];
+        float light = 0;
+        for (int k = 0; k < 3; ++k) light += grey[k] * scene[k] * scene[k] * before[3] * before[3];
+        for (int k = 0; k < 3; ++k) out[k] = std::min(1.f, std::sqrt((low[k] + more[k] * light) * much + before[k] * before[k]));
+        out[3] = before[3];
     }
 };
 

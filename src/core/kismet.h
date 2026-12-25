@@ -23,6 +23,9 @@ namespace amr {
 // The queue of the running actions is built again at each tick, as before. kismet_queue_slow.flag on the console,
 // ME_KISMET_QUEUE_SLOW on the host.
 extern bool kismet_queue_slow;
+// physx_gate_shots.flag on the console, ME_PHYSX_GATE_SHOTS on the host: a gate for the PhysX hardware also lets its
+// input through when everything behind it is gunfire of invisible shooters. Off, every such gate stays shut.
+extern bool physx_gate_shots;
 
 class World;
 class Matinee;
@@ -191,6 +194,7 @@ public:
     std::vector<Object*> variables_matching(Object* op, Class* want, const std::string& desc);
     std::vector<Object*> linked_object_values(Object* op, const std::string& desc);
     std::vector<Object*> linked_ops(Object* op, Class* want, bool recurse);
+    bool only_shots_behind(Object* gate);
     void populate_variables(Object* op);
     void delay_switch_activated(Object* op);
     void radial_damage(Object* op);

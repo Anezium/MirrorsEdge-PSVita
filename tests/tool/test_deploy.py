@@ -170,14 +170,25 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertEqual(receipt["accepted_by_name"], [entry])
         self.assertEqual(json.loads((self.root / "work/receipt.json").read_text())["accepted_by_name"], receipt["accepted_by_name"])
         self.assertNotIn("Menu.Sound", json.dumps(receipt["grey"]))
-        refused("^native-without-rule: 1$", "Menu.Sound", "Menu.Focus")
-        refused("^acceptance-unused: 1$")
+        (self.root / "work/tool").unlink()
+        refused("^before the build: native-without-rule: 1$", "Menu.Sound", "Menu.Focus")
+        refused("^before the build: acceptance-unused: 1$")
+        self.assertFalse((self.root / "work/tool").exists())
         (self.root / "repo/game.json").write_text('{"programs": {}, "images": [], "gates": ["gate", "other"]}')
         self.commit()
-        refused("acceptance-other-commit: 1; gate-absent: 1; native-without-rule: 1", "Menu.Sound")
+        refused("acceptance-other-commit: 1; native-without-rule: 1", "Menu.Sound")
         entry.update(code="gate-absent", item="other", commit=subprocess.run(
             ["git", "-C", self.config["repo"], "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip())
-        refused("acceptance-unused: 1; gate-absent: 1")
+        refused("acceptance-unused: 1")
+
+    def test_a_gate_that_needs_no_build_is_judged_before_it(self):
+        self.config["gates"] += [dict(name="register", run="echo no entry; exit 1", early=True), dict(name="names", run="exit 1", early=True)]
+        with self.assertRaisesRegex(release.Refused, "^before the build: step register .*; step names "):
+            self.release()
+        self.assertFalse((self.root / "work/tool").exists())
+        for gate in self.config["gates"][1:]:
+            gate["run"] = "true"
+        self.assertEqual([g["name"] for g in self.release()["gates"]], ["register", "names", "gate"])
 
     def test_a_release_needs_its_game_and_declared_paths_before_it_builds(self):
         self.config["gates"][0]["run"] += "; cat /home/someone/old/list"
@@ -229,11 +240,11 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertEqual(len(checks.read_text(encoding="utf-8").splitlines()), 4)
         self.ftp.writes.clear()
         (self.root / "out/sp01b/E0/scene/Escape_p.vsc").write_bytes(b"stale")
-        with self.assertRaisesRegex(release.Refused, "level pack check failed"):
+        with self.assertRaisesRegex(release.Refused, "level pack check of sp01b failed"):
             self.install(override="without a receipt")
         self.assertEqual(self.ftp.writes, [])
         self.config["pack"] += '; echo stale > "$OUT/sp01b/levels.vlp"'
-        with self.assertRaisesRegex(release.Refused, "level pack check failed"):
+        with self.assertRaisesRegex(release.Refused, "level pack check of sp01b failed"):
             self.release()
         self.assertFalse((self.root / "work/receipt.json").exists())
 
@@ -513,6 +524,78 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             self.install(override="try without tool")
         self.assertEqual(self.ftp.writes, [])
 
+    def test_the_pack_of_any_chapter_is_checked_with_its_own_table_and_room(self):
+        self.flight()
+        checker = self.root / "repo/checker"
+        checker.write_text('#!/bin/bash\necho "$*" >> "$(dirname "$0")/asked"\n', encoding="utf-8")
+        (self.root / "repo/game.json").write_text(json.dumps({"programs": {}, "images": [], "gates": ["gate"], "packs": {
+            "sp01b": {"id": "SP01b"}, "sp02": {"id": "SP02", "free": [3, 2, 1]}}}))
+        self.config["pack"] += '; mkdir -p "$OUT/sp02/E0/scene"; echo a | tee "$OUT/sp02/levels.vlp" > "$OUT/sp02/chapter.tsv"'
+        self.config["chapters"].append("sp02")
+        self.commit()
+        self.release()
+        out = self.config["out"]
+        self.assertEqual(sorted((self.root / "work/asked").read_text().splitlines()), [
+            f"--chapters {out}/sp02/chapter.tsv --check {out}/sp02/levels.vlp --stage SP02 {out}/sp02 --free 3 2 1 --cap 83886080",
+            f"--check {out}/sp01b/levels.vlp --stage SP01b {out}/sp01b --cap 83886080"])
+        self.assertEqual(install.shipped(dict.fromkeys(["sp02/chapter.tsv", "sp02/E0/scene/reach.tsv"], "1"),
+                                         dict(self.config, host_only=[".tsv"])), ["sp02/chapter.tsv"])
+        self.config["host_only"].append("levels.vlp")
+        with self.assertRaisesRegex(release.Refused, "would omit sp0"):
+            self.install()
+        self.config["pack"] += '; mkdir "$OUT/sp03"; echo a > "$OUT/sp03/levels.vlp"'
+        with self.assertRaisesRegex(release.Refused, "sp03/levels.vlp: the game file describes no level pack"):
+            self.release()
+
+    def test_a_package_of_one_chapter_goes_on_top_of_its_release_and_has_its_own_receipt(self):
+        (self.root / "repo/chapter.json").write_text('{"on_top": true, "programs": {}, "images": [], "gates": ["gate"]}')
+        self.commit()
+        self.release()
+        base = self.config
+        self.config = dict(base, work=(self.root / "work2").as_posix(), out=(self.root / "out2").as_posix(), package="sp02",
+                           game="chapter.json", base=base["work"], chapters=["sp02"], gates=[dict(name="gate", run="true")],
+                           cook=dict(tools=[(self.root / "work2/tool").as_posix()],
+                                     run='rm -rf "$OUT"; mkdir -p "$OUT/sp02/E0"; cp "$WORK/tool" "$OUT/sp02/E0/a.upk"'), pack="true")
+        chapter = self.config
+        first = self.release()
+        self.assertEqual(first["base"], json.loads((self.root / "work/receipt.json").read_text())["id"])
+        with self.assertRaisesRegex(release.Refused, "goes on top of"):  # the release is not on the console yet
+            self.install()
+        self.assertEqual(self.ftp.writes, [])
+        self.config = base
+        self.install()
+        there = dict(self.ftp.files)
+        self.config = chapter
+        self.install()
+        added = {k for k in self.ftp.files if self.ftp.files[k] != there.get(k)}
+        self.assertEqual(added, {"ux0:/data/me/" + n for n in ("sp02/E0/a.upk", "sp02.receipt", "sp02.manifest")})
+        self.assertEqual({k: self.ftp.files[k] for k in there}, there)
+        # The release changes: the chapter of the old one is named, and its package no longer fits.
+        self.commit("two")
+        self.config = base
+        self.release()
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown):
+            install.install(self.console(), self.config)
+        self.assertIn("LEFT OF ANOTHER RELEASE: sp02", shown.getvalue())
+        self.assertIn("ux0:/data/me/sp02/E0/a.upk", self.ftp.files)
+        self.config = chapter
+        with self.assertRaisesRegex(release.Refused, "goes on top of"):
+            self.install()
+        (self.root / "repo/tools").mkdir(exist_ok=True)  # a new tool leaves the program as it is
+        (self.root / "repo/tools/new.py").write_text("1")
+        self.commit("two")
+        self.assertEqual(self.release()["base"], json.loads((self.root / "work/receipt.json").read_text())["id"])
+        (self.root / "repo/src").mkdir(exist_ok=True)
+        (self.root / "repo/src/new.cpp").write_text("1")
+        self.commit("two")
+        with self.assertRaisesRegex(release.Refused, "no green receipt of"):
+            with contextlib.redirect_stdout(io.StringIO()):
+                release.release(self.config, "HEAD")
+        del self.config["base"]
+        with self.assertRaisesRegex(release.Refused, "has \"package\" and \"base\""):
+            self.release()
+
     def test_rollback_removes_unlisted_zone_files_even_with_a_matching_receipt(self):
         self.config["pack"] += ('; mkdir -p "$OUT/sp01b/E0"; echo live > "$OUT/sp01b/E0/zone.levels"; '
                                 'echo index > "$OUT/sp01b/E0/alc3.sources"')
@@ -609,7 +692,8 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
                  "sp02/E10/alc3.receipt", "sp02/E10/plain/me-boot.id", "sp02/E10/plain/Core.amb",
                  "sp01b/E0/scene/scene.meta", "sp01b/E0/scene/textures.vtp", "sp01b/E0/scene/textures.vtp.gen",
                  "sp01b/textures/textures.gen", "sp01b/characters/cast.list", "sp01b/characters/weapon-Pkg-1.vsk",
-                 "sp01b/characters/cop-swat.vsk", "sp01b/audio/INT/audio.vap", "sp01b/audio/FRA/audio-manifest.txt"]
+                 "sp01b/characters/cop-swat.vsk", "sp01b/characters/bodies.list", "sp01b/characters/body-ch_a-sk_b.vsk",
+                 "sp01b/audio/INT/audio.vap", "sp01b/audio/FRA/audio-manifest.txt"]
         for name in ("sp01b/characters/player.vsk", "sp01b/characters/weapon-Pkg-1.l1.vsk",
                      "sp01b/characters/weapon-Pkg-0.vsk", "sp01b/audio/player/audio.vap",
                      "sp01b/E1/plain/notes.txt", "sp01b/E1/scene/other.txt", "sp01b/textures/a.vtex"):
@@ -824,13 +908,15 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             install.shipped(files, self.config)
 
     def test_a_shared_package_is_sent_where_the_loader_reads_it(self):
-        self.config["once"] = ["sp0*/E*.upk"]
+        self.config["once"] = ["sp0*/[EL]*.upk"]
         shipped = lambda *names: set(install.shipped(dict.fromkeys(names, "1"), self.config))
         # E9 comes before E10 for the loader, and after it as text.
         self.assertEqual(shipped("sp02/E10/plain/a.upk", "sp02/E9/plain/a.upk"), {"sp02/E9/plain/a.upk"})
         # Flight reads its other route, E1, last.
         self.assertEqual(shipped("sp01b/E1/plain/a.upk", "sp01b/E2/plain/a.upk", "sp01b/E8/plain/a.upk"), {"sp01b/E2/plain/a.upk"})
         self.assertEqual(shipped("sp01b/E0/plain/a.upk", "sp01b/E1/plain/a.upk"), {"sp01b/E0/plain/a.upk"})
+        # The live sets come after all zones.
+        self.assertEqual(shipped("sp02/L0/plain/a.upk", "sp02/E10/plain/a.upk"), {"sp02/E10/plain/a.upk"})
         # A chapter never reads the folders of another one.
         self.assertEqual(shipped("sp01b/E2/plain/a.upk", "sp02/E1/plain/a.upk"), {"sp01b/E2/plain/a.upk", "sp02/E1/plain/a.upk"})
 
@@ -961,6 +1047,24 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         with contextlib.redirect_stdout(io.StringIO()):
             install.verify(self.console(), self.config, full=True)
 
+    def test_a_file_that_no_manifest_names_is_read_and_not_sent_again(self):
+        root = self.mounted()
+        self.drive()
+        self.config["pack"] += '; mkdir -p "$OUT/films"; printf same > "$OUT/films/a"; printf good > "$OUT/films/b"'
+        self.commit("two")
+        self.release()
+        (root / "data/me/films").mkdir()
+        (root / "data/me/films/a").write_bytes(b"same")  # left by an install of another release that was taken back
+        (root / "data/me/films/b").write_bytes(b"evil")
+        sent, write = [], card.write
+        with unittest.mock.patch.object(card, "write", lambda path, data: (sent.append(path.name), write(path, data))):
+            said = self.drive()
+        self.assertIn("1 files, 0 MB: already on the console and equal", said)
+        self.assertIn("b", sent)
+        self.assertNotIn("a", sent)
+        self.drive(install.verify, full=True)
+        self.assertEqual((root / "data/me/films/b").read_bytes(), b"good")
+
     def test_the_route_on_the_card_is_never_accepted(self):
         root = self.mounted()
         self.drive()
@@ -1022,6 +1126,16 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         letter = os.environ["SystemDrive"][0]
         self.assertIsNotNone(card.disk_number(card.kernel(), f"\\\\.\\{letter}:"))
         self.assertIsNone(card.usb_device(card.kernel(), letter))
+
+    def test_a_drive_in_use_for_a_moment_is_asked_again(self):
+        for refusals, said in ((3, "USB device of the drive was not found"), (99, "a program still uses the drive")):
+            k = unittest.mock.Mock()
+            k.DeviceIoControl.side_effect = [0] * refusals + [1]
+            with unittest.mock.patch.multiple(card, kernel=lambda: k, opened=lambda *a: 1, usb_device=lambda *a: None), \
+                    unittest.mock.patch.object(card.time, "sleep"):
+                self.assertIn(said, card.eject("X"))
+            self.assertEqual(k.DeviceIoControl.call_count, min(refusals + 1, 30))
+            k.CloseHandle.assert_called_once()
 
     def play(self, folder, build, **fps):
         logs = self.root / folder
@@ -1095,12 +1209,28 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             self.accept(logs, "first")
 
     def test_a_known_gap_is_accepted(self):
+        # The list of the game can be empty, so the test brings its own line.
+        gap, other = "SP01 cast not drawn: Office_Paper", "SP01 cast not drawn: Office_Paper_2"
         self.config["accepted"] = (self.root / "accepted").as_posix()
-        logs = self.play("one", self.release()["id"], roof=30)
-        with open(logs / "roof.log", "a") as f:
-            f.write(next(iter(accept.perf_check.KNOWN)) + "\n")
-        done = self.accept(logs, "first")
-        self.assertEqual(done["routes"]["roof"]["known"], list(accept.perf_check.KNOWN))
+        one = self.release()["id"]
+
+        def played(name, *lines):
+            logs = self.play(name, one, roof=30)
+            with open(logs / "roof.log", "a") as f:
+                f.writelines(line + "\n" for line in lines)
+            return logs
+
+        with unittest.mock.patch.object(accept.perf_check, "KNOWN", {}), self.assertRaisesRegex(release.Refused, gap):
+            self.accept(played("no list", gap), "first")
+        printed = io.StringIO()
+        with unittest.mock.patch.object(accept.perf_check, "KNOWN", {gap: "it waits for its picture"}):
+            for name, lines in (("other", [other]), ("both", [gap, other])):
+                with self.subTest(name), self.assertRaisesRegex(release.Refused, other):
+                    self.accept(played(name, *lines), "first")
+            with contextlib.redirect_stdout(printed):
+                done = accept.accept(self.config, played("known", gap), "first")
+        self.assertEqual(done["routes"]["roof"]["known"], [gap])
+        self.assertIn(f"KNOWN roof: {gap} (it waits for its picture)", printed.getvalue())
 
     def routed(self):
         """A release that ships the route file, and is accepted as the first one."""
