@@ -3,7 +3,7 @@ title: Let a box out of a hull by the nearer side
 kind: rule
 scope: engine
 status: host-proven
-commits: [763b3345, 538d3fa8, c6c6e30d, 2564c7b9]
+commits: [763b3345, 538d3fa8, c6c6e30d, 2564c7b9, ee58a09d]
 files: [src/core/collision.cpp, src/core/test_switch.h, tools/hull_watch.h, tools/me_auto_player.cpp, tools/refuse_test_switches.cmake, tests/unit/hull_reference.h, tests/unit/test_collision.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
 games: [Mirror's Edge]
 ---
@@ -66,6 +66,11 @@ Moves that the PC lets out of a hull, and how many of them we closed:
 - Canals not proven at this head: `me_campaign_walks_out_of_the_unit_beside_the_pipes` is skipped without a cook of chapter 2.
 
 ## Limits and reuse
+- The watch leaves out the body of a mesh that turns `UseSimpleBoxCollision` off: the triangles of that mesh answer
+  (0x00dbaf6d). It sends a small box through the middle of the body and looks at which shape was met. Before, the slide line of chapter 2
+  counted 124 sinks into the closed box of a wall with an opening (`Stormdrain_StdP_Art`, `StaticMeshActor_615`). The game
+  itself was right. The watch says nothing about a mesh that answers by its triangles.
+  `me_campaign_the_watch_knows_which_shape_of_a_mesh_answers` holds this.
 - A sweep that leaves her in a wall now shows. The first one found was [the zip line](rule-zip-line-sweeps-the-full-box.md).
 - A start inside that does not leave by the nearer side stops at once on the PC. Ours lets her out through the nearest
   plane too.
