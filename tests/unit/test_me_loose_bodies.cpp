@@ -34,8 +34,16 @@ std::string folder_of(const std::string& level) {
     return {};
 }
 
+// Every loose prop with its body, whatever the program starts with.
+struct NewWay {
+    bool before = loose_old;
+    NewWay() { loose_old = false; }
+    ~NewWay() { loose_old = before; }
+};
+
 // A level alone, with a wide floor where the test wants one.
 struct Loose {
+    NewWay way;
     MeNativeState state;
     Map map;
     World& w = *map.world;
@@ -81,6 +89,22 @@ bool has(const char* level) {
 }
 
 }  // namespace
+
+// The way before is the one a player gets: a call that wakes the door gives it no body, and the same call does with the switch.
+TEST(me_loose_prop_waits_for_its_switch) {
+    CHECK_EQ(loose_old, std::getenv("ME_LOOSE_NEW") == nullptr);
+    if (!has("Escape_Off")) return;
+    Loose game("Escape_Off");
+    auto* door = game.placed("Escape_Off", "KActor_4");
+    CHECK(door != nullptr);
+    if (!door) return;
+    loose_old = true;
+    game.call(game.part(door), "WakeRigidBody");
+    CHECK_EQ(game.bodies.size(), size_t(0));
+    loose_old = false;
+    game.call(game.part(door), "WakeRigidBody");
+    CHECK_EQ(game.bodies.awake(), size_t(1));
+}
 
 // The loose door of the office. It has no body until something asks. Awake it falls and comes to rest, and then the scene
 // has nothing left to walk and sends no ray.
@@ -540,6 +564,7 @@ TEST(me_loose_prop_what_a_factory_makes_is_drawn) {
         amrtest::skip("needs ME_CAMPAIGN_DATA_ROOT, ME_STORY_STAGE with the characters of SP02 and ME_STORY_TABLE");
         return;
     }
+    const NewWay way;
     std::ifstream input(table);
     campaign::add_chapters(input);
     Sp01VitaSession session;
