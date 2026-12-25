@@ -115,6 +115,7 @@ are in `tools/deploy/recipes` of the commit that is built:
 | `accepted` | folder of the accepted releases and their logs |
 | `log_only` | routes that may be a single `<route>.log`, without places, scenery and film |
 | `host_only`, `once` | endings that stay on the host; patterns sent once when zones of a chapter share a file, from the zone whose copy the loader reads |
+| `package`, `base` | name of a package that holds chapters only, and the work folder of the full release that it goes on top of |
 | `chapters` | the chapter folders that this release holds, such as `["sp01b", "sp02"]`; only these are cleaned |
 | `remove_chapters` | chapter folders to take off the console: their recognized files go, and `plan` prints each one |
 | `guard` | command that must succeed before anything is written to the console |
@@ -156,6 +157,33 @@ seconds, and again on the packed files. `python tools/gates/lineage.py CONFIG.js
   an equal patch, so it needs such a line too. An install over another way than `install.py` must correct the card file.
 - Switches: each `.flag` of `switches`, of the pack step and of the packed files must be a name that a source under
   `src/` reads, else it is red (`switch-unknown`). The receipt lists all names that this program reads.
+
+### A package of one chapter
+
+A chapter can go out as a small package of its own, on top of a release that is already built. The release of the first
+chapter then never changes because of the second.
+
+- Its game file (`games/mirrors-edge-sp02.json`) says `on_top`, and under `packs` how its level pack is made: the pairs of
+  zones that are in memory together, the rows, and the order of play. `tools/deploy/level_pack.py GAME CHAPTER HOST STAGE CHUNKS`
+  makes the pack and `--check` reads it again. The Flight uses the same program with the `packs` of its own game file.
+- Its configuration has `package` and `base`. `release.py` refuses a base without a green receipt, and one whose commit
+  has another program (`src` without `src/host`, `shaders`, `third_party`, `CMakeLists.txt`). A later commit that only changed tools is good.
+- `chapter-setup.sh`, `chapter-cook.sh` and `chapter-pack.sh` make it. The zones, voices, sounds and people come from
+  `streamed.sh`, which `cook.sh` uses for the Flight too, so there is one way for both.
+- A live set (`L0`, `L1`, ...) holds the packages and the collision of zones that play together. It has no scene: the
+  picture comes from the pack.
+- `chapter.tsv` goes on the card: it is the table of the chapter, and the game and the tools read the same one.
+
+Its gates:
+
+| Gate | Red when |
+| --- | --- |
+| `chapter-presence.sh` | a file that this commit can cook for the chapter is missing |
+| `chapter-play.sh` | the automatic player does not reach the last checkpoint, at the speed of the console, without a fault and without a wait for a level |
+| `chapter-memory.sh` | the heap of a place, with the real menus open, is over the line that Flight gave on the console |
+
+`install.py` writes `sp02.receipt` and `sp02.manifest` beside the ones of the base. It refuses the package when the card
+does not hold the base, and says so when a new base leaves an old chapter package behind.
 
 ### Short Flight trials
 

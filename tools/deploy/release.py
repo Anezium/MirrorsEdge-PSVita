@@ -182,16 +182,30 @@ def refuse_early(config, game, commit, src, work):
                                 for item, detail in items.items()))
 
 
+# What the program of the console is made of. src/host is for the tools of the PC.
+PROGRAM = ("src", "shaders", "third_party", "CMakeLists.txt", ":(exclude)src/host")
+
+
+def same_program(repo, a, b):
+    """No file of the program differs between two commits. A commit that the repository does not know has another one."""
+    return a == b or subprocess.run(["git", "-C", repo, "diff", "--quiet", a, b, "--", *PROGRAM],
+                                    stderr=subprocess.DEVNULL).returncode == 0
+
+
 def read_base(config, game, commit):
-    """{"base": id} for a package that goes on top of a release of the same commit, such as one more chapter."""
+    """{"base": id} for a package that goes on top of a release with the same program, such as one more chapter.
+
+    The commit can be a later one that changed only the tools: the release of the base does not have to be made again.
+    """
     if len({"base" in config, "package" in config, bool(game.get("on_top"))}) != 1:
         raise Refused("a package that goes on top of a release has \"package\" and \"base\", and \"on_top\" in its game file")
     if "base" not in config:
         return {}
     path = Path(config["base"]).expanduser() / "receipt.json"
     receipt = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    if not receipt or receipt["id"] != identity(receipt) or "override" in receipt or receipt["commit"] != commit:
-        raise Refused(f"{path} is no green receipt of {commit[:12]}")
+    if not receipt or receipt["id"] != identity(receipt) or "override" in receipt or not same_program(
+            str(Path(config["repo"]).expanduser()), receipt["commit"], commit):
+        raise Refused(f"{path} is no green receipt of the program of {commit[:12]}")
     return {"base": receipt["id"]}
 
 

@@ -571,9 +571,16 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.config = chapter
         with self.assertRaisesRegex(release.Refused, "goes on top of"):
             self.install()
+        (self.root / "repo/tools").mkdir(exist_ok=True)  # a new tool leaves the program as it is
+        (self.root / "repo/tools/new.py").write_text("1")
+        self.commit("two")
+        self.assertEqual(self.release()["base"], json.loads((self.root / "work/receipt.json").read_text())["id"])
+        (self.root / "repo/src").mkdir(exist_ok=True)
+        (self.root / "repo/src/new.cpp").write_text("1")
+        self.commit("two")
         with self.assertRaisesRegex(release.Refused, "no green receipt of"):
             with contextlib.redirect_stdout(io.StringIO()):
-                release.release(self.config, "HEAD~1")
+                release.release(self.config, "HEAD")
         del self.config["base"]
         with self.assertRaisesRegex(release.Refused, "has \"package\" and \"base\""):
             self.release()
