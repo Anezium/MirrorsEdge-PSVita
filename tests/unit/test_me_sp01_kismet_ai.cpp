@@ -6341,11 +6341,13 @@ TEST(me_convoy_stops_at_the_second_hit) {
     wait(115);  // the rifle is in her hands
     PlayerCameraPOV open;
     game.player_view(open, why);
+    CHECK(!game.hud_telemetry().over.scope);
     wait(3, MeUp);  // the scope: a shot from the hip scatters
     wait(27);
     PlayerCameraPOV scope;
     game.player_view(scope, why);
     CHECK(scope.fov < open.fov * .5f);
+    CHECK(game.hud_telemetry().over.scope);
     for (int shot = 0; shot < 3; ++shot)
         for (int i = 0; i < 60; ++i) {
             PlayerCameraPOV eye;

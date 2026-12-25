@@ -163,7 +163,14 @@ TEST(me_hud_bitmap_reticle_accents_and_wrapping) {
     hud.draw(spans);
     CHECK(!spans.empty() && spans.back().x * 2 + spans.back().w == 960);
     CHECK(!spans.empty() && spans.back().y * 2 + spans.back().h == 544);
+    hud.set_scope(true, true);
+    hud.draw(spans);
+    CHECK(spans.empty());
     hud.set_reticle(MeHudState::Reticle::Off);
+    hud.set_scope(true, false);  // the rifle asked for a sight, but the texture or shader was unavailable
+    hud.draw(spans);
+    CHECK(!spans.empty());
+    hud.set_scope(false, false);
     hud.draw(spans);
     CHECK(spans.empty());
     hud.set_progress("E", {});

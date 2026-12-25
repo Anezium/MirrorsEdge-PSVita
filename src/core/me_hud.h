@@ -28,6 +28,9 @@ enum class MeHudAction {
 struct MeHudState {
     enum class Reticle { Off, Dot };
     Reticle reticle = Reticle::Dot;
+    // Keep the profile choice intact during zoom. If the sight could not be loaded, give it a centre mark.
+    bool scope = false, scope_drawn = false;
+    bool show_reticle() const { return !dying && (scope ? !scope_drawn : reticle == Reticle::Dot); }
     MeHudLanguage language = MeHudLanguage::INT;
     MeHudMenu menu = MeHudMenu::None;
     int selection = 0;
@@ -118,6 +121,7 @@ public:
     void set_disarm_window(bool open) { state_.disarm_window = open; }
     void set_reaction_ratio(float value);
     void set_pop_up(MePopUp message) { state_.popup = std::move(message); }
+    void set_scope(bool requested, bool drawn) { state_.scope = requested; state_.scope_drawn = drawn; }
     void set_reticle_mark(MeReticleMark mark) { state_.mark = mark; }
     void set_enemy_targeted(bool value) { state_.enemy_targeted = value; }
     void set_save_spin_deg(float value) { state_.save_spin_deg = value; }
