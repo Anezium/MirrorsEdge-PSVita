@@ -119,7 +119,7 @@ MeMenus::MeMenus(World& world, Vm& vm, LocalPlayer& player) : world_(world), vm_
 
 MeMenus::~MeMenus() {
     if (auto* kismet = world_.kismet()) kismet->interface_action = nullptr;
-    if (runtime_) ui::forget_save(*runtime_);
+    if (runtime_) ui::stop_data(*runtime_);  // the save, the styles of this skin and the runtime of the natives
     if (me_films) me_films->stop();
 }
 
