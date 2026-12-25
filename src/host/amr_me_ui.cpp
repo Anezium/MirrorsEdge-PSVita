@@ -46,6 +46,7 @@
 #include "core/ui/data.h"
 #include "core/vm.h"
 #include "core/world.h"
+#include "host/film_line_bench.h"
 #include "host/ui_action_bench.h"
 #include "host/ui_widget_bench.h"
 #include "host/ui_picture.h"
@@ -1578,7 +1579,7 @@ int wires(Linker& linker, const std::vector<std::string>& types) {
 int main(int argc, char** argv) {
     const std::string command = argc > 3 ? argv[2] : "";
     if (command != "reach" && command != "wires" && command != "fields" && !((command == "places" || command == "open" || command == "press") && argc > 5) &&
-        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack" || command == "actions" || command == "widgets" || command == "tabs" || command == "lists" || command == "providers" || command == "race" || command == "paths" || command == "texts" || command == "rows" || command == "draw" || command == "game" || command == "director" || command == "chapter") &&
+        !(command == "drive" && argc > 5) && !((command == "anim" || command == "sequences" || command == "stack" || command == "actions" || command == "widgets" || command == "tabs" || command == "lists" || command == "providers" || command == "race" || command == "paths" || command == "texts" || command == "rows" || command == "draw" || command == "game" || command == "director" || command == "films" || command == "chapter") &&
           argc > 4)) {
         std::fprintf(stderr, "usage: %s <dir> reach <Package.Scene>...\n"
                              "       %s <dir> places|open <width> <height> <Package.Scene>...\n"
@@ -1650,6 +1651,7 @@ int main(int argc, char** argv) {
         return ui_race_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "draw") return ui_draw_bench(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "game") return ui_game_bench(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
+    if (command == "films") return film_line_bench(uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "director") return director_bench(linker, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
     if (command == "lists")
         return ui_list_bench(linker, config, uint32_t(std::strtoul(argv[3], nullptr, 10)), std::atoi(argv[4]));
