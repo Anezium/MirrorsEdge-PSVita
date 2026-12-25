@@ -46,8 +46,13 @@ one comparison for each of the four controls.
   feet. In 22 the foot goes where the rule says to 0.04 unit, in 29 to 0.25. The other three, up to 1.5 units, are the two
   ticks where she lands, when the height of the floor under her is not known from the record. In two of the 32 the check is
   weak, because no foot is stretched as far as it may.
+- In play (host, Flight): a crouch on landing switches the four controls on for 11 ticks with the same way out as on the PC
+  (1, then .833, .667, .5, .333, .167). The rays meet the floor 92.2 to 92.3 under her place.
+- Flight from its start to the end of the office, 8,547 ticks: with this control and the end of scenes
+  ([rule](rule-actions-clean-up-their-level.md)) taken out, every property of every object (each 60th tick) is as before.
 
 ## Limits and reuse
+- The cost of the four rays on the console is not measured. They run only while the control is on.
 - When the ray meets nothing, the PC reads a normal that nobody has written: what happens then depends on what was in memory.
   Here the leg stretches by `MaxDownAdjustment`, 4 or 5 units. This is a choice.
 - The controls of `AT_Cop` have the turn of the foot. The two functions that switch feet on and off belong to

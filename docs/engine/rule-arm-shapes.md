@@ -48,8 +48,13 @@ than the target names is refused.
 - `mesh_shapes_follow_the_turn_of_a_forearm`: known turns, the arm in any direction.
 - `mesh_shapes_of_the_player_fit_her_cooked_arms`: the four targets of the package on the cooked mesh. Each moved vertex
   hangs on a bone of that arm. The weights of her own tree put on one shape each, and a weight of .0099 none.
+- Seven wrong programs are red: the other side, no angle, a refused empty list, a weak node that counts, the normal left out,
+  a shape that never goes off, the last shape wins.
+- Flight from its start to the end of the office, 8,547 ticks, with and without `ME_ARM_SHAPES_OFF`: the state of the game is
+  the same, the skin differs in 8,422.
 
 ## Limits and reuse
+- The cost of the four shapes on the console is not measured.
 - The place in the executable that adds a shape to the vertices was not found. That the change of the normal is added and
   the sum made one long again comes from the format, where 128 means no change.
 - No recording of the PC has the four weights yet.
