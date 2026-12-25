@@ -573,10 +573,24 @@ struct HullLevel {
     std::vector<alc3::LocalHull> lists;
     Meshes shapes;
     std::vector<Object*> actors;
+    // How hull i stands, taken in turn, and as which kind of shape of a mesh the package holds it.
+    std::vector<std::array<Vec3, 3>> stands{{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}}};
+    CollisionSource kind = CollisionSource::Brush;
+    bool marked = false;  // cooked with the choice of the mesh written in, as the title is
 
     static hull_reference::V v(const Vec3& p) { return {p.x, p.y, p.z}; }
 
     explicit HullLevel(const std::vector<std::array<Vec3, 8>>& corners) {
+        take(corners);
+        cook(1024.f);
+    }
+    // The hulls of placed meshes.
+    HullLevel(const std::vector<std::array<Vec3, 8>>& corners, std::vector<std::array<Vec3, 3>> how, bool policy)
+        : stands(std::move(how)), kind(CollisionSource::Convex), marked(policy) {
+        take(corners);
+        cook(1024.f);
+    }
+    void take(const std::vector<std::array<Vec3, 8>>& corners) {
         namespace hr = hull_reference;
         for (const auto& p : corners) {
             constexpr int quads[6][4] = {{0,2,3,1}, {4,5,7,6}, {0,1,5,4}, {2,6,7,3}, {0,4,6,2}, {1,3,7,5}};
@@ -598,9 +612,12 @@ struct HullLevel {
                 hull.box.hi = {std::max(hull.box.hi.x, c.x), std::max(hull.box.hi.y, c.y), std::max(hull.box.hi.z, c.z)};
             }
             for (uint32_t t = 0; t < 12; ++t) hull.triangles.push_back(t);
-            hull.source = CollisionSource::Brush;
+            hull.source = kind;
         }
-        cook(1024.f);
+    }
+    static Vec3 turned(const std::array<Vec3, 3>& m, const Vec3& p) {
+        return {p.x * m[0].x + p.y * m[1].x + p.z * m[2].x, p.x * m[0].y + p.y * m[1].y + p.z * m[2].y,
+                p.x * m[0].z + p.y * m[1].z + p.z * m[2].z};
     }
     // Shapes that keep their place in the world, each with its own actor.
     explicit HullLevel(const Meshes& meshes) : shapes(meshes) { cook(0.f); }
@@ -640,14 +657,21 @@ struct HullLevel {
             auto* actor = actors.emplace_back(linker.resolve(package, int(2 * i + 1)));
             auto* component = linker.resolve(package, int(2 * i + 2));
             std::vector<alc3::LocalTriangle> mesh;
-            for (const auto& t : shapes[i]) {
+            const auto& m = stands[i % stands.size()];
+            const Vec3 up{m[0].y * m[1].z - m[0].z * m[1].y, m[0].z * m[1].x - m[0].x * m[1].z, m[0].x * m[1].y - m[0].y * m[1].x};
+            const bool mirrored = up.x * m[2].x + up.y * m[2].y + up.z * m[2].z < 0.f;
+            for (auto t : shapes[i]) {
+                // The package winds the sides of a mesh hull inward. A marked cook turns them, but not where a mirror does it.
+                if (kind == CollisionSource::Convex && !(marked && !mirrored)) std::swap(t[1], t[2]);
                 const size_t before = flat.triangle_count();
-                flat.add_triangle({t[0].x + at, t[0].y, t[0].z}, {t[1].x + at, t[1].y, t[1].z},
-                                  {t[2].x + at, t[2].y, t[2].z}, actor, component, CollisionSource::Brush);
-                if (flat.triangle_count() != before) mesh.push_back({{t[0], t[1], t[2]}, CollisionSource::Brush});
+                Vec3 w[3];
+                for (int k = 0; k < 3; ++k) w[k] = turned(m, t[k]), w[k].x += at;
+                flat.add_triangle(w[0], w[1], w[2], actor, component, kind, true, true, marked ? 16 : 0);  // Group::MeshPolicy
+                if (flat.triangle_count() != before) mesh.push_back({{t[0], t[1], t[2]}, kind});
             }
             if (mesh.empty()) continue;
-            cook.placements.push_back({first, uint32_t(mesh.size()), uint32_t(cook.meshes.size()), {1,0,0, 0,1,0, 0,0,1, at,0,0}, {1,1,1}});
+            cook.placements.push_back({first, uint32_t(mesh.size()), uint32_t(cook.meshes.size()),
+                                       {m[0].x, m[0].y, m[0].z, m[1].x, m[1].y, m[1].z, m[2].x, m[2].y, m[2].z, at, 0, 0}, {1,1,1}});
             first += uint32_t(mesh.size());
             cook.meshes.push_back(std::move(mesh));
             if (!lists.empty()) cook.hulls.push_back({lists[i]});
@@ -959,6 +983,72 @@ TEST(collision_recorded_sweeps_neither_sink_nor_hold) {
         CHECK(rows > 900);
         CHECK_EQ(sunk, 0);
         CHECK_EQ(held, 0);
+    }
+}
+
+// The hulls of placed meshes: as they are, turned, and mirrored, in a chapter and in a file cooked like the title. A pawn's
+// move meets each of them where the model of the PC does (tests/unit/hull_reference.h), with the hull stood in the world.
+TEST(collision_placed_mesh_hulls_meet_a_box_like_the_pc) {
+    namespace hr = hull_reference;
+    std::mt19937 dice(7);
+    const auto roll = [&](float a, float b) { return std::uniform_real_distribution<float>(a, b)(dice); };
+    std::vector<std::array<Vec3, 8>> shapes(60);
+    for (auto& shape : shapes) {
+        const Vec3 size{roll(40, 150), roll(40, 150), roll(40, 150)};
+        const float lean = roll(-.4f, .4f);
+        for (int k = 0; k < 8; ++k) {
+            const float x = k & 1 ? size.x : -size.x;
+            shape[k] = {x, k & 2 ? size.y : -size.y, k & 4 ? size.z + lean * x : -size.z};
+        }
+    }
+    // Yaw 37 and pitch 12 degrees, then the same with its first axis turned round.
+    const float c = std::cos(.6458f), s = std::sin(.6458f), d = std::cos(.2094f), e = std::sin(.2094f);
+    const std::array<Vec3, 3> plain{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}}, rotated{{{c * d, s * d, e}, {-s, c, 0}, {-c * e, -s * e, d}}},
+        mirrored{{{-c * d, -s * d, -e}, {-s, c, 0}, {-c * e, -s * e, d}}};
+    const Vec3 half{30, 30, 90};
+    for (const bool marked : {false, true}) {
+        const HullLevel scene(shapes, {plain, rotated, mirrored}, marked);
+        std::vector<hr::Hull> stood;
+        for (size_t i = 0; i < shapes.size(); ++i) {
+            std::vector<std::array<hr::V, 3>> sides;
+            for (const auto& t : scene.shapes[i])
+                sides.push_back({scene.v(HullLevel::turned(scene.stands[i % 3], t[0])), scene.v(HullLevel::turned(scene.stands[i % 3], t[1])),
+                                 scene.v(HullLevel::turned(scene.stands[i % 3], t[2]))});
+            stood.push_back(hr::hull_of(sides));
+        }
+        int met[3]{}, passed[3]{}, wrong[3]{}, sides = 0;
+        float farthest = 0;
+        for (int n = 0; n < 30000; ++n) {
+            const size_t i = n % shapes.size();
+            const Vec3 from{roll(-350, 350), roll(-350, 350), roll(-350, 350)};
+            const Vec3 to{roll(-120, 120), roll(-120, 120), roll(-120, 120)};
+            const Vec3 move{to.x - from.x, to.y - from.y, to.z - from.z};
+            const auto pc = hr::line_check(stood[i], scene.v(from), scene.v(to), scene.v(half));
+            // Starts that touch or lie inside have a case of their own, below.
+            if (pc.kind == hr::Hit::Close || pc.kind == hr::Hit::Inside || pc.enter < .001f || pc.time > .999f) {
+                if (pc.kind != hr::Hit::Miss) continue;
+            }
+            const auto hit = scene.sweep(i, from, move, half);
+            const bool hits = pc.kind == hr::Hit::Entry;
+            ++(hits ? met : passed)[i % 3];
+            // A graze: the way through is shorter than the rounding of a place 60,000 units out.
+            if (hits != hit.hit && std::fabs(pc.leave - pc.enter) < 1e-3f) continue;
+            // How far apart the two places are, along the side that the PC meets.
+            const float apart = hits && hit.hit ? std::fabs((hit.time - pc.time) * (move.x * pc.normal.x + move.y * pc.normal.y + move.z * pc.normal.z)) : 0.f;
+            farthest = std::max(farthest, apart);
+            const float along = hit.normal.x * pc.normal.x + hit.normal.y * pc.normal.y + hit.normal.z * pc.normal.z;
+            // A marked file asks its hulls triangle by triangle: it meets the same hulls, at an edge up to 3 units late and
+            // with another side. No file of the game has such a hull (the title is made of mesh triangles).
+            wrong[i % 3] += hits != hit.hit || apart > (marked ? 3.f : .01f) || (hits && !marked && along < .9999f);
+            sides += hits && hit.hit && along < .9999f;
+        }
+        std::printf("  %s: %d %d %d contacts, %d %d %d free ways; other answer plain %d, rotated %d, mirrored %d; at most %g apart, %d of another side\n",
+                    marked ? "like the title" : "like a chapter", met[0], met[1], met[2], passed[0], passed[1], passed[2], wrong[0], wrong[1], wrong[2],
+                    farthest, sides);
+        for (int k = 0; k < 3; ++k) {
+            CHECK(met[k] > 3000 && passed[k] > 100);
+            CHECK_EQ(wrong[k], 0);
+        }
     }
 }
 
