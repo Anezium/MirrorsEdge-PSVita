@@ -3,7 +3,7 @@ title: Ask the switches of an actor once per batch of casts
 kind: perf
 scope: engine
 status: host-proven
-commits: []
+commits: [99f17c67]
 files: [src/core/collision.h, src/core/collision.cpp, src/core/movement.cpp, src/core/me_trace.h, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---
@@ -33,6 +33,7 @@ ME_CHECK_BATCH_GROUPS asks again for each kept answer: Office fight, Avenue and 
 0 differences, 39,779 of them "no". Every actor, pose and script step is the same on all 14,613 ticks with the switch on
 and off. Three wrong programs were red in the check: a slot without its batch (12 differences on the Avenue, another
 game from tick 2233), without its rules (418, another game from tick 1650), without ray or box (410 in the Office).
+Unit cases named collision, mover, walking and navigation: 124 pass, 0 fail, 41 skip because they want game data.
 
 ## Gain
 Host, whole tick, millions of instructions, mean of seeds 1 to 3, both sides in one program. Avenue 3.637 to 3.593
