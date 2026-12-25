@@ -1398,6 +1398,8 @@ int main() {
         std::fprintf(file, "ME template_list_slow=%d\n", amr::template_list_slow);
         amr::nodes_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/nodes_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME nodes_slow=%d\n", amr::nodes_slow);
+        amr::node_rows_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/node_rows_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME node_rows_slow=%d\n", amr::node_rows_slow);
         amr::old_poses = sceIoGetstat(AMR_VITA_DATA_ROOT "/faith_pose_old.flag", &mode_stat) == 0 ? 7 : 0;
         std::fprintf(file, "ME old_poses=%d faith_pose_old=%d\n", amr::old_poses, amr::old_poses != 0);
         amr::bot_heads_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/bot_heads_off.flag", &mode_stat) == 0;

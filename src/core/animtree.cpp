@@ -50,6 +50,7 @@
 namespace amr {
 bool pose_chain_slow = std::getenv("ME_POSE_CHAIN_SLOW") != nullptr;
 bool nodes_slow = std::getenv("ME_NODES_SLOW") != nullptr;
+bool node_rows_slow = std::getenv("ME_NODE_ROWS_SLOW") != nullptr;
 bool reach_walk_slow = std::getenv("ME_REACH_WALK_SLOW") != nullptr;
 int old_poses = std::getenv("ME_OLD_POSES") ? std::atoi(std::getenv("ME_OLD_POSES")) : 0;
 bool bot_heads_off = std::getenv("ME_BOT_HEADS_OFF") != nullptr;
@@ -524,10 +525,13 @@ void collect_nodes_by_name(AnimCache& c, Object* root, std::vector<Object*>* out
 
 // The row of the class of `o`, made at its first node.
 NodeClass& node_class(AnimCache& c, Object* o) {
-    if (c.node_generation != linker_generation() || c.node_revision != c.lk->binding_revision()) {
+    // A row holds facts of one class. A level that arrives or leaves changes none of them, unless classes leave with it.
+    const uint64_t generation = node_rows_slow ? linker_generation() : class_generation();
+    const uint64_t revision = node_rows_slow ? c.lk->binding_revision() : 0;
+    if (c.node_generation != generation || c.node_revision != revision) {
         c.node_classes.clear();
-        c.node_generation = linker_generation();
-        c.node_revision = c.lk->binding_revision();
+        c.node_generation = generation;
+        c.node_revision = revision;
     }
     const auto [it, fresh] = c.node_classes.try_emplace(o->cls);
     NodeClass& row = it->second;

@@ -17,19 +17,23 @@ walked every property to find the links to other nodes, compared the class name 
 texts to find the kind, and looked up five fields by name.
 
 ## Change
-`NodeClass` holds the links, the kind and the five fields of a class. The first node of a class
-makes the row. `nodes_slow.flag` on the console, or `ME_NODES_SLOW=1`, selects the former build.
+- `NodeClass` holds the links, the kind and the five fields of a class. The first node of a class
+  makes the row. `nodes_slow.flag` on the console, or `ME_NODES_SLOW=1`, selects the former build.
+- The rows stayed only until the next level came or left, so the next guard paid for them again: 2.7 million host
+  instructions in one case of ten. They now go when a class goes (`class_generation`). Most levels own none.
+  `node_rows_slow.flag`, or `ME_NODE_ROWS_SLOW=1`, drops them with each level as before.
 
 ## Why it is safe
-The walk pushes the same objects in the same order. The rows are dropped when a linker or a
-binding changes, like the field cache of the world. Each half of a row is made at the step that
+The walk pushes the same objects in the same order. A row holds facts of one class, and a level that arrives or
+leaves changes no class that stays. Each half of a row is made at the step that
 looked the names up before, so an absent name enters the name table at the same moment.
 
 ## Proof
 - `tools/vm_compare.py` ran the build with and without the switch. Every script call was the same on
   Flight from Start to Plaza (seeds 1, 2 and 3), on the Office fight (seeds 1, 2 and 3), and on the
   starts of chapters 2 to 9.
-- `ME_CHECK_NODES=1` makes both walks and compares the lists: 37 trees, no difference.
+- `ME_CHECK_NODES=1` makes both walks and compares the lists: 37 trees, no difference. With the rows that stay, whole
+  Flight seed 1: 229 trees, no difference.
 
 ## Gain
 ### Host measurements

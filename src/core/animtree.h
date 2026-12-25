@@ -50,6 +50,8 @@ struct PosePlan;
 struct HeadAim;
 // The build of a tree resolves names for each node instead of each class. nodes_slow.flag
 extern bool nodes_slow;
+// The rows of the node classes are made again after each level that arrives or leaves, as before. node_rows_slow.flag
+extern bool node_rows_slow;
 // A/B control: bound a waiting pose along every path of its graph.
 extern bool reach_walk_slow;
 // Mirror's Edge, to compare: the bodies that keep the poses of before docs/engine/rule-faith-pose-nodes.md. 1 the arms
