@@ -1,10 +1,12 @@
 // The light of people: the numbers of its sphere, the light of today through the new program, and the lamps of a real
 // level that are switched, faded, coloured, widened and moved. docs/engine/rule-character-light.md
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <random>
 #include <string>
@@ -479,4 +481,72 @@ TEST(character_light_finds_what_is_in_the_way) {
     const auto got = lights.sample(w, who, mesh, there, t).direct;
     CHECK_EQ(lights.counts.late, late + 1);
     CHECK(away(got, lights.sum(w, who, there, settings, false)) < 1e-5f);
+}
+
+namespace {
+// What tex_char_v.cg makes of a corner, times the scale of the fragment program.
+void shown(const VertexShade& v, const Vec3& n, float out[3]) {
+    const float x = std::max(dot(n, {v.direction[0], v.direction[1], v.direction[2]}), v.direction[3]);
+    const float h = dot(n, {v.up[0], v.up[1], v.up[2]});
+    for (int k = 0; k < 3; ++k) {
+        const float c = v.ambient[k] + v.lamp[k]*x + v.ground[k]*std::clamp(v.up[3]-h, 0.f, 1.f) + v.sky[k]*std::clamp(v.up[3]+h, 0.f, 1.f);
+        CHECK(c >= -1e-6f && c <= 1 + 1e-6f);
+        out[k] = c*v.scale;
+    }
+}
+}  // namespace
+
+TEST(character_light_adds_the_second_light_of_a_surface) {
+    std::mt19937 random(11);
+    std::uniform_real_distribution<float> any(-1, 1), some(0, 1);
+    const MeSecondLight kinds[] = {{.4f, 3, -.3f, .85f}, {.4f, 3, -.5f, .85f}, {.4f, 2.25f, -1, .35f}, {.15f, 3, 0, .5f}, {}, {.7f, 1, 0, 0}};
+    for (int i = 0; i < 6000; ++i) {
+        const auto& kind = kinds[i % 6];
+        const auto back = vita::second_light(vita::second_light_flags(kind) | vita::kAliceTwoSided);
+        CHECK_NEAR(back.edge, kind.share ? kind.edge : 0, 1e-6f);
+        CHECK_NEAR(back.share, kind.share, 1e-6f);
+        CHECK_NEAR(back.down, kind.share ? kind.down : 0, 1e-6f);
+        CHECK_NEAR(back.up, kind.share ? kind.up : 0, 1e-6f);
+        CharacterShade s;
+        s.direction = unit(any(random), any(random), any(random) + 1.01f);
+        s.up = i % 2 ? Vec3{0, 0, 1} : unit(any(random), any(random), any(random) + 1.01f);
+        for (int k = 0; k < 3; ++k) s.ambient[k] = some(random), s.lamp[k] = 2*some(random), s.second[k] = some(random);
+        const Vec3 n = unit(any(random), any(random), any(random) + .001f);
+        float with[3], without[3];
+        shown(vertex_shade(s, back), n, with);
+        shown(vertex_shade(s), n, without);
+        const float grey = .3f*s.second[0] + .59f*s.second[1] + .11f*s.second[2], z = dot(n, s.up);
+        for (int k = 0; k < 3; ++k) {
+            const auto desat = [&](float part) { return std::max(0.f, s.second[k] + part*(grey - s.second[k])); };
+            const float want = kind.share ? std::clamp(kind.edge-z, 0.f, 1.f)*desat(kind.down) + kind.share*std::clamp(kind.edge+z, 0.f, 1.f)*desat(kind.up) : 0;
+            CHECK_NEAR(with[k] - without[k], want, 2e-5f);
+        }
+    }
+    CHECK_EQ(vita::second_light_flags({.41f, 3, 0, 0}), 0u);  // does not fit in the row
+    CHECK_EQ(vita::second_light(vita::kMeLoiGlow | vita::second_light_flags(kinds[0])).share, 0.f);
+}
+
+TEST(character_light_reads_the_second_light_of_the_materials) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/TdGame.upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with TdGame");
+        return;
+    }
+    Level level({"Subway_Train_Spt"}, data, plain);
+    // The numbers of the graphs, read node by node in the packages.
+    const std::map<std::string, std::array<float, 4>> want = {
+        {"CH_TKY_Cop_Patrol.MI_TKY_Cop_Patrol_PK", {.4f, 3, -.3f, .85f}}, {"CH_TKY_Cop_SWAT.MI_TKY_Cop_SWAT_SH", {.4f, 3, -.3f, .85f}},
+        {"CH_TKY_Crim_Fixer_1P.MI_Female_Arm_Skinn", {.4f, 3, -.5f, .85f}}, {"CH_TKY_Crim_Fixer_1P.MI_SHtest", {.4f, 2.25f, -1, .35f}},
+        {"CH_TKY_Cop_Patrol.MI_TKY_Cop_Patrol_Eyes", {.15f, 3, 0, .5f}}, {"CH_Materials.M_Generic_Diff_Spec_Norm", {}}, {"CH_Materials.M_Eyes", {}}};
+    size_t found = 0;
+    for (auto* o : level.rt.linker.objects()) {
+        const auto row = o && o->cls ? want.find(o->path()) : want.end();
+        if (row == want.end()) continue;
+        ++found;
+        const auto l = me_second_light(o);
+        const float got[4] = {l.edge, l.share, l.down, l.up};
+        for (int k = 0; k < 4; ++k) CHECK_NEAR(got[k], row->second[k], 2e-4f);
+        CHECK((vita::second_light_flags(l) != 0) == (row->second[1] > 0));
+    }
+    CHECK_EQ(found, want.size());
 }

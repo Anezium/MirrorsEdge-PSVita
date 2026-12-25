@@ -180,7 +180,10 @@ CharacterShade character_shade(const LightSphere& light) {
 CharacterShade character_shade(LightSphere light, float bounce, const float glow[3]) {
     light.bounce(bounce);
     light.glow(glow);  // 0x00ff52fb: after the bounce
-    return character_shade(light);
+    auto out = character_shade(light);
+    // The package gives its materials a grey picture, CH_Dummy_GREY. Only a pawn of a player gets another one (0x012bb280).
+    for (float& c : out.second) c = .215861f;
+    return out;
 }
 
 // Where a class of light components keeps what the game can change.

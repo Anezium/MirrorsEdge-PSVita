@@ -37,6 +37,9 @@ struct CharacterShade {
     float ambient[3]{1, 1, 1}, lamp[3]{};
     Vec3 direction{0, 0, 1};
     float floor = 0;  // -1: the lamp goes on around the body, in a straight line
+    // The colour of the second light, for the surfaces that have one (MeSecondLight of core/material.h), and the way up.
+    float second[3]{};
+    Vec3 up{0, 0, 1};
 };
 // The lamp of the PC, and the rest of the light without its direction.
 CharacterShade character_shade(const LightSphere& light);

@@ -536,7 +536,8 @@ private:
                            float emission = 0.f);
     // Character draws: one vertex uniform block (WVP plus the instance's probe
     // light) and one fragment block (tint, transfer flag, alpha cutoff).
-    void set_character_uniforms(const float m[16], const CharacterLight& light, const CharacterShade* shade = nullptr);
+    void set_character_uniforms(const float m[16], const CharacterLight& light, const CharacterShade* shade = nullptr,
+                                uint32_t material = 0);
     void set_character_fragment(float tint, bool srgb, bool masked);
     // Centre and extent of a skinned stream without touching every vertex.
     bool character_bounds(const AliceDrawVertex* vertices, size_t count, float center[3],
@@ -874,7 +875,7 @@ private:
     const SceGxmProgramParameter* char_wvp_param_ = nullptr;
     const SceGxmProgramParameter* char_ambient_param_ = nullptr;
     const SceGxmProgramParameter* char_dir_param_ = nullptr;
-    const SceGxmProgramParameter* char_lamp_param_ = nullptr;
+    const SceGxmProgramParameter *char_lamp_param_ = nullptr, *char_ground_param_ = nullptr, *char_sky_param_ = nullptr, *char_up_param_ = nullptr;
     const SceGxmProgramParameter* char_tint_param_ = nullptr;
     const SceGxmProgramParameter* char_transfer_param_ = nullptr;
     const SceGxmProgramParameter* char_alpha_param_ = nullptr;

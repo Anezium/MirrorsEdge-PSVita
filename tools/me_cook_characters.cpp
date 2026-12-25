@@ -438,8 +438,14 @@ struct Cook {
                     throw std::runtime_error("mip mismatch: " + path);
             texture_bytes += fs::file_size(path);
         }
+        const auto light = me_second_light(obj);
+        const uint32_t second = light.share > 0 ? vita::second_light_flags(light) : 0;
+        if (light.share > 0) {
+            if (!second) throw std::runtime_error(obj->path() + ": the second light does not fit in its row");
+            report << "    second light: edge " << light.edge << " share " << light.share << " down " << light.down << " up " << light.up << '\n';
+        }
         return {obj->path(), id, info.two_sided, info.blend == MaterialBlend::Masked,
-                info.blend == MaterialBlend::Translucent, pan ? vita::kMeRotorPan : spin ? vita::kMeRotorSpin : 0u};
+                info.blend == MaterialBlend::Translucent, second | (pan ? vita::kMeRotorPan : spin ? vita::kMeRotorSpin : 0u)};
     }
 
     // The row with the light that LOI_Strength adds to a material, for the materials that have it.

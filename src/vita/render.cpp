@@ -906,13 +906,16 @@ bool Renderer::create_pipelines(LogFn log) {
     char_ambient_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "uAmbient");
     char_dir_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "uCharDir");
     char_lamp_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "uCharLamp");
+    char_ground_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "uGround");
+    char_sky_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "uSky");
+    char_up_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "uUp");
     char_tint_param_ = sceGxmProgramFindParameterByName(prog_tex_char_f_.gxm, "uTint");
     char_transfer_param_ = sceGxmProgramFindParameterByName(prog_tex_char_f_.gxm, "uTransfer");
     char_alpha_param_ = sceGxmProgramFindParameterByName(prog_tex_char_f_.gxm, "uAlphaCutoff");
     const SceGxmProgramParameter* char_tex =
         sceGxmProgramFindParameterByName(prog_tex_char_f_.gxm, "tex");
     if (!char_pos || !char_uv || !char_nrm || !char_wvp_param_ || !char_ambient_param_ ||
-        !char_dir_param_ || !char_lamp_param_ || !char_tint_param_ || !char_transfer_param_ || !char_alpha_param_ ||
+        !char_dir_param_ || !char_lamp_param_ || !char_ground_param_ || !char_sky_param_ || !char_up_param_ || !char_tint_param_ || !char_transfer_param_ || !char_alpha_param_ ||
         !char_tex) {
         error_ = "character shader parameter missing (rebuild tex_char_v/tex_char_f.gxp)";
         if (log) log(error_.c_str());
@@ -3117,17 +3120,20 @@ void Renderer::set_fragment_tint(const float c[4], bool masked) {
     if (!active_hsr_) sceGxmSetUniformDataF(buffer, alpha_param_, 0, 1, &cutoff);
 }
 
-void Renderer::set_character_uniforms(const float m[16], const CharacterLight& sampled, const CharacterShade* shade) {
+void Renderer::set_character_uniforms(const float m[16], const CharacterLight& sampled, const CharacterShade* shade, uint32_t material) {
     if (!char_light_) { set_vertex_matrix(m, false); return; }
     void* buffer = nullptr;
     if (sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
     const VertexShade light = vertex_shade(shade ? *shade
-        : character_shade(me_post_enabled_ && probes_.empty() ? kRooftopLight : sampled));
+        : character_shade(me_post_enabled_ && probes_.empty() ? kRooftopLight : sampled), second_light(material));
     char_scale_ = light.scale;
     sceGxmSetUniformDataF(buffer, char_wvp_param_, 0, 16, m);
     sceGxmSetUniformDataF(buffer, char_ambient_param_, 0, 4, light.ambient);
     sceGxmSetUniformDataF(buffer, char_dir_param_, 0, 4, light.direction);
     sceGxmSetUniformDataF(buffer, char_lamp_param_, 0, 4, light.lamp);
+    sceGxmSetUniformDataF(buffer, char_ground_param_, 0, 4, light.ground);
+    sceGxmSetUniformDataF(buffer, char_sky_param_, 0, 4, light.sky);
+    sceGxmSetUniformDataF(buffer, char_up_param_, 0, 4, light.up);
 }
 
 void Renderer::set_character_fragment(float tint, bool srgb, bool masked) {
@@ -4644,7 +4650,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 const float tint = slot >= 0 ? 1.0f : 0.55f;
                 sceGxmSetCullMode(context_, character_cull(flags));
                 bind_material_fragment(char_light_ ? 2 : 0, (flags & kAliceMasked) != 0, translucent ? 1 : 0);
-                set_character_uniforms(wvp, character_light_, arms_shade_.first ? &arms_shade_.second : nullptr);
+                set_character_uniforms(wvp, character_light_, arms_shade_.first ? &arms_shade_.second : nullptr, flags);
                 set_character_fragment(tint, slot >= 0 && character_textures_[size_t(slot)].srgb,
                                        (flags & kAliceMasked) != 0);
                 sceGxmSetFrontDepthWriteEnable(
@@ -4680,7 +4686,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     const float tint = slot >= 0 ? 1.0f : 0.55f;
                     sceGxmSetCullMode(context_, character_cull(flags));
                     bind_material_fragment(char_light_ ? 2 : 0, (flags & kAliceMasked) != 0, translucent ? 1 : 0);
-                    set_character_uniforms(wvp, character_light_, legs_shade_.first ? &legs_shade_.second : nullptr);
+                    set_character_uniforms(wvp, character_light_, legs_shade_.first ? &legs_shade_.second : nullptr, flags);
                     set_character_fragment(tint, slot >= 0 && character_textures_[size_t(slot)].srgb,
                                            (flags & kAliceMasked) != 0);
                     sceGxmSetFrontDepthWriteEnable(
@@ -4736,9 +4742,11 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 eye.x = c[0] * d[0] + c[1] * d[1] + c[2] * d[2];
                 eye.y = c[4] * d[0] + c[5] * d[1] + c[6] * d[2];
                 eye.z = c[8] * d[0] + c[9] * d[1] + c[10] * d[2];
-                const Vec3 l = shade.direction;
-                shade.direction = {c[0] * l.x + c[1] * l.y + c[2] * l.z, c[4] * l.x + c[5] * l.y + c[6] * l.z,
-                                   c[8] * l.x + c[9] * l.y + c[10] * l.z};
+                for (Vec3* way : {&shade.direction, &shade.up}) {
+                    const Vec3 l = *way;
+                    *way = {c[0] * l.x + c[1] * l.y + c[2] * l.z, c[4] * l.x + c[5] * l.y + c[6] * l.z,
+                            c[8] * l.x + c[9] * l.y + c[10] * l.z};
+                }
             }
             for (int pass = 0; pass < 2; ++pass) {
                 for (const AliceSection& section : nm.sections) {
@@ -4765,7 +4773,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                         continue;
                     }
 #endif
-                    set_character_uniforms(view, light, npc_shades_[instance].first ? &shade : nullptr);
+                    set_character_uniforms(view, light, npc_shades_[instance].first ? &shade : nullptr, flags);
                     unsigned sampler = char_light_ ? char_texture_unit_ : texture_unit_;
 #ifdef ME_VITA
                     const bool shadow = translucent && section.material == nm.eye_shadow;

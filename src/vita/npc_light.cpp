@@ -399,19 +399,32 @@ CharacterShade character_shade(const CharacterLight& light) {
     return out;
 }
 
-VertexShade vertex_shade(const CharacterShade& s) {
+VertexShade vertex_shade(const CharacterShade& s, const MeSecondLight& surface) {
     VertexShade out{};
     out.scale = 1;
-    for (int k = 0; k < 3; ++k) out.scale = std::max(out.scale, s.ambient[k] + s.lamp[k]);
+    const float grey = .3f*s.second[0] + .59f*s.second[1] + .11f*s.second[2];
+    for (int k = 0; k < 3 && surface.share > 0; ++k) {
+        out.ground[k] = std::max(0.f, s.second[k] + surface.down*(grey - s.second[k]));
+        out.sky[k] = surface.share*std::max(0.f, s.second[k] + surface.up*(grey - s.second[k]));
+    }
+    for (int k = 0; k < 3; ++k)  // with an edge of half or less, no height has more than the brighter one of the two
+        out.scale = std::max(out.scale, s.ambient[k] + s.lamp[k] +
+            (surface.edge <= .5f ? std::max(out.ground[k], out.sky[k]) : out.ground[k] + out.sky[k]));
     for (int k = 0; k < 3; ++k) {
         out.ambient[k] = s.ambient[k] / out.scale;
         out.lamp[k] = s.lamp[k] / out.scale;
+        out.ground[k] /= out.scale;
+        out.sky[k] /= out.scale;
     }
     out.ambient[3] = 1;
     out.direction[0] = s.direction.x;
     out.direction[1] = s.direction.y;
     out.direction[2] = s.direction.z;
     out.direction[3] = s.floor;
+    out.up[0] = s.up.x;
+    out.up[1] = s.up.y;
+    out.up[2] = s.up.z;
+    out.up[3] = surface.edge;
     return out;
 }
 

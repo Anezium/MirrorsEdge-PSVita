@@ -67,10 +67,10 @@ inline void add_people(const std::vector<Person>& people, PeopleLight way, const
                         chain->sample(u, v, a, b, texel);
                     }
                     if ((s.flags & vita::kAliceMasked) && texel[3] < .5f) continue;
-                    if (way == PeopleLight::Exact) shade(n, light);
+                    if (way == PeopleLight::Exact) shade(n, light, s.flags);
                     else for (int k = 0; k < 3; ++k) {  // the console lights the corners
                         float one[3];
-                        shade(c[k]->n, one);
+                        shade(c[k]->n, one, s.flags);
                         for (int j = 0; j < 3; ++j) light[j] += w[k]*one[j];
                     }
                     for (int k = 0; k < 3; ++k)

@@ -83,6 +83,8 @@ PlayerShade player_shade(World& w, Object* arms) {
     out.lit = true;
     out.arms = character_shade(light.direct, light.bounce, light.glow);
     out.legs = character_shade(light.direct, CharacterLights::bounce(w, w.get_object(pawn, "Mesh1pLowerBody")), light.glow);
+    // Hers are the colours of the place below her, which nobody reads yet.
+    for (auto* shade : {&out.arms, &out.legs}) for (float& c : shade->second) c = 0;
     return out;
 }
 
