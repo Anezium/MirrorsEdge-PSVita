@@ -3,7 +3,7 @@ title: The lessons of the training and its page of objectives show with the real
 kind: rule
 scope: engine
 status: host-proven
-commits: [549c0e3b, fbc084c8, PENDING]
+commits: [549c0e3b, fbc084c8, caa44dd6]
 files: [src/core/kismet.cpp, src/core/vm.cpp, src/core/me_world.cpp, src/core/me_sp01.cpp, src/automation/scene_eyes.h, src/automation/me_tutorial_route.h, src/automation/me_route.h, src/automation/vita_route.h, src/vita/scene_app.cpp, tools/me_route_texts.h, tools/me_tutorial_run.cpp]
 games: [Mirror's Edge]
 ---

@@ -172,7 +172,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 317)
+## Behaviour of the original engine (`rule`, 318)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -276,6 +276,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The haze toward the sun is drawn, behind a key](rule-added-light-haze.md) | engine | host-proven | Toward the sun the PC fills the air with light. |
 | [The hint windows of the levels open with the real menus, and the automatic player closes them](rule-hint-windows.md) | engine | host-proven | On the PC a window "GAME PAUSED / HINT" stops the game near News_Chopper. |
 | [The invisible volumes answer who passes them as on the PC](rule-volumes-that-let-pass.md) | engine | host-proven | Nobody had compared the rule that says which actor stops which. |
+| [The lessons of the training and its page of objectives show with the real menus](rule-training-messages.md) | engine | host-proven | The training with the real menus: the automatic player waits for the button of the first lesson for ever. |
 | [The lists of the menus fill, move and draw as the PC lists do](rule-interface-lists.md) | engine | host-proven | A UIList takes its rows from a store, keeps a choice, answers the keys, sorts itself and draws only the rows that fit. |
 | [The menus read and write settings, choose chapters and start a game with the operations of the PC](rule-interface-data-actions.md) | engine | host-proven | Eight operations of the menus had no code: the chapter page could not say which chapter it starts, and the sliders of the options could not publish their value. |
 | [The menus start a game with the console commands of the PC](rule-interface-start-commands.md) | engine | host-proven | New Game and the chapter pages ran their scripts to the end, and nothing started. |
