@@ -37,6 +37,7 @@
 #include "core/particle_source.h"
 #include "core/script.h"
 #include "core/skelmesh.h"
+#include "core/natives_engine.h"
 #include "core/test_switch.h"
 #include "me_opening_locks.h"
 #include "test.h"
@@ -5919,6 +5920,93 @@ TEST(me_campaign_bot_walk_and_landing) {
         w.set_vec(pawn, "VelocityDir2D", {-1, 0, 0});
         CHECK_NEAR(stretch(), 1.f, .001f);
     });
+}
+
+// The rifle of the convoy lies on the ground, she takes it, and two shots stop the van. The second shot has to harm a blocking
+// volume that hangs on a bone of the van and lets everything but a bullet pass.
+TEST(me_convoy_stops_at_the_second_hit) {
+    const auto *data = std::getenv("ME_CAMPAIGN_DATA_ROOT"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    if (!data || !stage || !table) {
+        std::printf("SKIP: needs campaign data, ME_STORY_STAGE and ME_STORY_TABLE\n");
+        return;
+    }
+    const std::filesystem::path root(stage);
+    std::ifstream input(table);
+    campaign::add_chapters(input);
+    auto* spec = campaign::chapter_for_id("SP08");
+    auto* cp = spec ? spec->checkpoint("Sniper") : nullptr;
+    if (!cp) throw std::runtime_error("missing checkpoint Sniper");
+    const auto& levels = spec->zones.at(cp->zone);
+    sp01::Levels providers;
+    for (size_t i = 0; i < spec->provider_count(); ++i) {
+        const auto dir = root / "sp08" / spec->provider_dir(i);
+        providers.push_back(std::filesystem::exists(dir / "collision") ? dir.string() : "");
+    }
+    MeRuntime rt;
+    sp01::boot(rt, data, (root / "plain").string(), levels, "INT");
+    sp01::Session game(rt);
+    game.prepare(levels, root.string(), providers);
+    auto& w = game.scene.world;
+    std::string why;
+    const auto start = game.start();
+    if (!start.error.empty() || !game.resume_checkpoint("Sniper", why)) throw std::runtime_error(start.error + why);
+    w.kismet()->set_trace(true);
+    auto* controller = w.local_player()->controller();
+    const auto her = [&] { return w.get_object(controller, "Pawn"); };
+    PadSample pad{};
+    pad.dt = 1.f / 30;
+    const auto wait = [&](int ticks, uint32_t buttons = 0) {
+        pad.buttons = buttons;
+        for (int i = 0; i < ticks; ++i) if (!game.tick(pad)) throw std::runtime_error("the play stopped");
+    };
+    wait(60);
+    Object *rifle = nullptr, *target = nullptr;
+    for (auto* o : w.actors()) {
+        if (!o || !w.is_live(o)) continue;
+        if (apt::is_a(o, "TdPickup")) rifle = o;
+        if (apt::is_a(o, "DynamicBlockingVolume") && o->package && o->package->name() == "Convoy_Chase_Spt") target = o;
+    }
+    CHECK(rifle && target);
+    if (!rifle || !target) return;
+    auto at = w.get_vec(rifle, "Location");
+    CHECK(actor_checked_far_move(w, her(), {at.x - 60, at.y, at.z + 60}));
+    wait(20);
+    wait(3, MeTriangle);
+    wait(17);
+    auto* held = w.get_object(her(), "Weapon");
+    CHECK(held && apt::is_a(held, "TdWeapon_Sniper_BarretM95"));
+    if (!held) return;
+    wait(115);  // the rifle is in her hands
+    PlayerCameraPOV open;
+    game.player_view(open, why);
+    wait(3, MeUp);  // the scope: a shot from the hip scatters
+    wait(27);
+    PlayerCameraPOV scope;
+    game.player_view(scope, why);
+    CHECK(scope.fov < open.fov * .5f);
+    for (int shot = 0; shot < 3; ++shot)
+        for (int i = 0; i < 60; ++i) {
+            PlayerCameraPOV eye;
+            game.player_view(eye, why);
+            const auto place = actor_shape(w, target).location;
+            const double x = place.x - eye.location.x, y = place.y - eye.location.y, z = place.z - eye.location.z;
+            Rot3 aim{};
+            aim.yaw = int(std::atan2(y, x) * 32768 / 3.14159265358979);
+            aim.pitch = int(std::atan2(z, std::hypot(x, y)) * 32768 / 3.14159265358979);
+            w.set_rot(controller, "Rotation", aim);
+            wait(1, i >= 55 && i < 58 ? MeSquare : 0);
+        }
+    wait(400);
+    int hits = 0, crashed = 0, again = 0;
+    for (const auto& [tick, line] : w.kismet()->trace_lines()) {
+        hits += line.find("event Engine.SeqEvent_TakeDamage") != line.npos;
+        crashed += line.find("matinee event \"VO_CRASH\"") != line.npos;
+        again += tick > 1 && line.find("event TdGame.SeqEvt_TdCheckpointLoaded") != line.npos;
+    }
+    std::printf("    hits %d, crash %d, starts again %d\n", hits, crashed, again);
+    CHECK(hits >= 1);
+    CHECK_EQ(crashed, 1);
+    CHECK_EQ(again, 0);
 }
 
 namespace {
