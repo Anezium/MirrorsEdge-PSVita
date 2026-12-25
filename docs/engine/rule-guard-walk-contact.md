@@ -3,7 +3,7 @@ title: A guard who tests a walk stands a little before what he meets
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [2bdbe35d, 04d106de]
+commits: [2bdbe35d, 04d106de, bdb4ab1b]
 files: [src/core/me_navigation.cpp, src/core/me_navigation.h, src/vita/me_main.cpp, tools/pc_function_bench/cases.py, tools/pc_function_bench/cases_contact.py, tools/pc_function_bench/host_nav.cpp, tools/pc_function_bench/host_contact.inc, tools/pc_function_bench/terrain.h]
 games: [Mirror's Edge]
 ---
@@ -39,7 +39,7 @@ Beside the PC program, on a made ground of eight strips with floors, steps up to
 | `point_reachable`: answer | 3000 | the same bits | |
 | `mesh_contact`: the step back of a static mesh | 4000 | the same bits | |
 
-With the old rule `reach_walk` differs on 252 inputs: 84 have another answer, the others another number of sweeps. `rsqrtss` gives both sides our own rounded root. The made ground has no ceiling and no wall at the side, so a tight place is not in the bench.
+With the old rule `reach_walk` differs on 252 inputs: 84 have another answer, the others another number of sweeps. `rsqrtss` gives both sides our own rounded root. `reach_walk_tight` adds a ceiling over each strip and a wall at both sides: 4020 inputs, the same bits with the rule, 63 other answers without it.
 
 109 walks of the Office fight, each asked both ways at the same place: 86 yes both times, no answer differs, 4,222 sweeps before and 1,854 after.
 
@@ -62,6 +62,6 @@ Host, MEASURED, instructions per tick, Office fight, seed 1. The script phase fa
 
 ## Limits and reuse
 
-The walk still asks the same start and goal again within one tick when two scripts ask. No answer is kept.
+The script asks most walks to a new goal twice: see [a walk asked twice](perf-walk-asked-twice.md).
 
 Other callers of the static mesh line check take the bare contact too. They were listed and not changed: `me_helicopter.cpp` 181, `me_path.cpp` 355 and 358, `movement.cpp` 3066, the ray under a goal that falls in `me_navigation.cpp`, and six in `me_parkour.cpp`.
