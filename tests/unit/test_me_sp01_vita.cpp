@@ -11503,5 +11503,10 @@ TEST(me_flight_two_blasts_throw_the_dead_rat) {
     CHECK(still == 60);          // the body comes to rest
     CHECK(top > lay.z + 5.f);
     CHECK(std::fabs(at.z - lay.z) < 200.f);
+    // The packages are closed. A mesh that nobody kept, asked for by the blast, stopped the game at the next change of zone.
+    for (const auto& why : take_native_export_errors()) {
+        std::printf("    %s\n", why.c_str());
+        CHECK(false);
+    }
     check_no_script_gap(w);
 }
