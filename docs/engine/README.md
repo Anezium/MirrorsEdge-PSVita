@@ -170,7 +170,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 291)
+## Behaviour of the original engine (`rule`, 292)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -415,6 +415,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The aim of a policeman closes in on the player he sees](rule-policeman-aim.md) | game | host-proven | No bullet of an ordinary policeman could hurt the player, in any chapter. |
 | [The arms stay behind a turn of the view, and sway](rule-arm-springs.md) | game | host-proven | Faith's arms and her weapon were glued to the view. |
 | [The birth of the men answers as on the PC](rule-team-made-when-read.md) | game | host-proven | Three small answers of the factory actions differed from the PC: - An action that read the variable of a team before the first policeman of that team was born got nothing. |
+| [The body of a policeman keeps its place until its own tick is over](rule-body-keeps-its-place-for-a-tick.md) | game | host-proven | The second policeman of the Plaza ran beside his way on the PC: up to 100 units off at 30 steps a second, 88 at 60, and he stopped seven ticks late. |
 | [The bone masks of an animation tree are made for the body that uses it](rule-bone-masks-of-each-body.md) | game | host-proven | Changes the game, not played yet. |
 | [The breath of a clip goes in and out by its own flag](rule-breath-in-out.md) | game | host-proven | A clip with breaths takes one cue of a pair, in or out. |
 | [The breath of the player follows the speed](rule-breath-follows-speed.md) | game | host-proven | Faith did not breathe, at rest or in a run. |
