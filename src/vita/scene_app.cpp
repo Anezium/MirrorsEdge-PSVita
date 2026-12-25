@@ -1,6 +1,7 @@
 #include "vita/scene_app.h"
 #include "core/engine_clock.h"
 #ifdef ME_AUTO_PLAYER
+#include "automation/menu_hint.h"
 #include "automation/vita_route.h"
 #endif
 
@@ -323,6 +324,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     std::vector<uint8_t> sp01_npc_vis;
     size_t sp01_prev_visible_npcs = 0;
     double hud_ms = 0;
+#ifdef ME_AUTO_PLAYER
+    HintReader hint_reader;
+#endif
     size_t sp01_last_resolved = SIZE_MAX;
     FlightDisplay display;
     const auto* flight = streamed ? campaign::chapter_for_id("SP01b") : nullptr;
@@ -771,6 +775,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     pad.lx = (int(input.last.lx) - 128) / 128.f;
                     pad.ly = (128 - int(input.last.ly)) / 128.f;
                     pad.dt = dt;
+#ifdef ME_AUTO_PLAYER
+                    if (options.route) pad.buttons |= hint_reader.button(*menus);
+#endif
                     menus->keys(pad);
                     live_pad.input.menu_consumed |= menus->taken();
                     if (menus->take_plain_pause()) menu_key(MeHudKey::Start);
@@ -790,7 +797,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             const auto* me = (options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world).vm().me_state;
             const auto sample =
 #ifdef ME_AUTO_PLAYER
-                options.route ? options.route->next(*options.me_sp01) :
+                options.route && !(menus && menus->paused()) ? options.route->next(*options.me_sp01) :
 #endif
                 live_pad.gameplay(dt, paused, was_paused, hud->profile(), me && me->input && me->input->sticks_swapped());
             perf::TickTimers timers(cost ? &cost->timers : nullptr);

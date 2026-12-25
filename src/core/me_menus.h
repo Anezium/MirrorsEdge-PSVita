@@ -79,6 +79,8 @@ public:
     uint32_t taken() const { return taken_; }
     bool paused() const;
     bool scene_open() const;
+    // A window of the level (SeqAct_TdTriggerSplashHint) is on top: the game stands still until its button.
+    bool hint_open() const;
     bool open(const std::string& scene, std::string& error);  // "TdUI_FrontEnd.TdStartScreen"
     // The last command, once.
     MeMenuOrder take_order();
