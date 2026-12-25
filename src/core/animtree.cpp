@@ -6314,9 +6314,9 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
         // A clip keeps its movement in the axes of the mesh, forward on +Z: RotOrigin turns it to those of the component.
         const auto motion = im->td_bot || im->td_player ? quat_rotate(im->mesh_to_comp, im->root_motion) : im->root_motion;
         Vec3 delta = scaled(motion, cached_vec(im, mesh, "Scale3D"), cached_float(im, mesh, "Scale", 1.0f));
-        // A policeman who starts to run turns while the clip carries him: his
-        // path follows the legs' matrix, not the yaw of his body.
-        const Property* legs = im->td_bot && world->get_bool(mesh, "bUseLegRotationHack1")
+        // A policeman who starts to run turns while the clip carries him, and she looks away while she pulls herself up:
+        // the path follows the legs' matrix, not the yaw of the body.
+        const Property* legs = (im->td_bot || im->td_player) && world->get_bool(mesh, "bUseLegRotationHack1")
                                    ? world->prop_of(mesh, "LocalToLegRotatedWorld") : nullptr;
         if (!legs) delta = rotate(world->get_rot(mesh, "Rotation"), delta);
         if (owner)

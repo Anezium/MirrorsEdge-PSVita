@@ -170,7 +170,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 290)
+## Behaviour of the original engine (`rule`, 291)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -377,6 +377,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A policeman who walks into a wall tells his controller](rule-policeman-wall.md) | game | host-proven | A policeman who backed away from her and met a wall kept pushing against it until his order timed out. |
 | [A policeman without a way to the goal gets no route](rule-policeman-path-search.md) | game | host-proven | When no path led to the goal, a policeman walked to the node nearest to it. |
 | [A policeman's route starts where he stands](rule-policeman-route-start.md) | game | host-proven | Policemen went back to a node behind them before they left, and took other nodes than on the PC. |
+| [A pull-up follows her legs, and comes out of the ledge where the PC puts her](rule-pull-up-against-the-pc.md) | game | host-proven | At C12 of the training she pulls herself up onto a roof while the player looks to the left. |
 | [A pursuit helicopter can change its target between air nodes](rule-pursuit-helicopter.md) | game | host-proven | The pursuit helicopter could stay between the roofs for the rest of the chase after the pilot changed targets. |
 | [A runner whom she does not see stands at his next node at once](rule-runner-out-of-sight.md) | game | host-proven | The policemen who chase Faith over the roofs fell behind and never came back, where on the PC they keep up with her. |
 | [A running policeman leans into the curve](rule-policeman-leans-into-the-curve.md) | game | host-proven | A policeman who turned while he ran leaned to the outside of the curve. |
