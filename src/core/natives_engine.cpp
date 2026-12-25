@@ -650,7 +650,11 @@ bool me_place_on_bone(World& world, Object* child, const Object* component) {
     return true;
 }
 
+#if ME_HOST_CHECKS
 static const bool carried_old = std::getenv("ME_CARRIED_OLD") != nullptr;  // A/B control: no touches on the way
+#else
+static constexpr bool carried_old = false;
+#endif
 
 void me_place_attached(World& world, const ScriptArray& attached, const Object* component, int depth) {
     if (depth > 8) return;
