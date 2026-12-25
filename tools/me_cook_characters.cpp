@@ -29,6 +29,7 @@
 #include "host/vsk_write.h"
 #include "me_mark_cook.h"
 #include "vita/alice_file.h"
+#include "vita/me_characters.h"
 #include "vita/skin_neon.h"
 
 // Compiled in this tool, not named in CMakeLists.txt: a package on top of a release keeps the build files of its program.
@@ -718,18 +719,15 @@ struct Cook {
         }
     }
 
-    void weapon(const std::string& name, std::set<Object*>& seen) {
-        auto* bot = lk.find_class(name);
-        const auto path = string_property(bot ? bot->cdo : nullptr, "MainWeaponClass");
-        auto* type = path.empty() ? nullptr : lk.find_class(path);
-        for (auto* key : {"Mesh1p", "Mesh3p"}) {
-            auto* component = object_property(type ? type->cdo : nullptr, key);
-            auto* asset = object_property(component, "SkeletalMesh");
-            if (!exported_asset(asset))
-                throw std::runtime_error("missing weapon on " + name + ": " + path + "." + key);
-            // Both views and several templates can use a single export.
+    static std::string weapon_file(Object* asset) { return "weapon-" + asset_id(asset) + ".vsk"; }
+
+    // The mesh of both views. Several weapons can use a single export.
+    void weapon(const sp01::GivenWeapon& gun, std::set<Object*>& seen) {
+        for (const bool local : {true, false}) {
+            auto* asset = sp01::weapon_class_mesh(lk, gun.weapon, local);
+            if (!asset) throw std::runtime_error("no weapon mesh: " + (gun.from ? gun.from->path() + ": " : "") + gun.name);
             if (!seen.insert(asset).second) continue;
-            Part part{"weapon-" + asset_id(asset) + ".vsk", asset};
+            Part part{weapon_file(asset), asset};
             loi_light = true;
             mesh(part);
             loi_light = false;
@@ -739,7 +737,12 @@ struct Cook {
     template<size_t N>
     void weapons(const char* const (&templates)[N]) {
         std::set<Object*> seen;
-        for (const auto* name : templates) weapon(name, seen);
+        for (const auto* name : templates) {
+            std::vector<sp01::GivenWeapon> guns;
+            sp01::template_weapons(lk, lk.find_class(name), guns);
+            if (guns.empty()) throw std::runtime_error(std::string("missing weapon on ") + name);
+            for (const auto& gun : guns) weapon(gun, seen);
+        }
     }
 
     void verify_pose(const Actor& actor, const AnimSequence& seq, const std::vector<size_t>& tracks,
@@ -1129,22 +1132,83 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
     std::puts(cook.report.str().c_str());
 }
 
-// The bodies that the factories of one zone can create and that the --sp01
-// cook, which only sees the packages of Edge, does not write. Both are drawn as
-// one mesh: the PC game leaves out the head that the shotgun template names.
-// A template here says its body file (none when --sp01 writes it) and whether its
-// weapon is cooked with it: such a weapon can be in the package of that zone alone.
-// The FN Minimi of the gunner is left out: it is the largest weapon, and sizes every
-// weapon row of the game.
+// The meshes of the weapons that the levels of one zone give, and how many
+// policemen can hold each one at the same time: those of all the actions together.
+struct ZoneWeapons {
+    std::vector<sp01::GivenWeapon> given;
+    std::map<Object*, int> bots;
+
+    explicit ZoneWeapons(Linker& lk) {
+        for (size_t i = 0; i < lk.packages().size(); ++i)
+            for (auto& gun : sp01::given_weapons(lk, i)) given.push_back(std::move(gun));
+        for (const auto& gun : given) {
+            std::set<Object*> meshes;
+            for (const bool local : {true, false}) {
+                auto* mesh = sp01::weapon_class_mesh(lk, gun.weapon, local);
+                if (!mesh) throw std::runtime_error("no weapon mesh: " + gun.from->path() + ": " + gun.name);
+                meshes.insert(mesh);
+            }
+            for (auto* mesh : meshes) bots[mesh] += gun.bots;
+        }
+    }
+};
+
+// weapons.list of a characters directory: how many policemen of one zone can hold a weapon, the most of all the zones.
+void note_weapon_holders(const fs::path& dir, const std::map<std::string, int>& bots) {
+    auto most = vita::me_weapon_holders(dir.string());
+    for (const auto& [file, count] : bots) {
+        auto& known = most[file];
+        known = std::max(known, count);
+    }
+    std::ofstream out(dir / vita::kMeWeaponList, std::ios::binary);
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    for (const auto& [file, count] : most) out << file << '\t' << count << '\n';
+}
+
+// Every weapon that a level of the zone gives must be in the characters directory. One line each.
+int check_weapons(const fs::path& data, const fs::path& zone, const fs::path& dir) {
+    MeRuntime runtime;
+    boot_cast(runtime, data, zone);
+    const ZoneWeapons weapons(runtime.linker);
+    const auto holders = vita::me_weapon_holders(dir.string());
+    std::map<std::string, std::string> from;
+    for (const auto& gun : weapons.given)
+        for (const bool local : {true, false})
+            from.emplace(Cook::weapon_file(sp01::weapon_class_mesh(runtime.linker, gun.weapon, local)),
+                         gun.name + " " + gun.from->package->name() + "." + gun.from->path());
+    int missing = 0;
+    for (const auto& [mesh, bots] : weapons.bots) {
+        const auto file = Cook::weapon_file(mesh);
+        const bool present = fs::is_regular_file(dir / file);
+        const auto known = holders.find(file);
+        const bool room = known == holders.end() || known->second >= bots;  // a weapon without a line has every row
+        missing += !present || !room;
+        SkelMesh shape;
+        std::string why, vertices;
+        for (uint32_t level = 0; !level || level < shape.levels; ++level) {
+            if (!load_skeletal_mesh(runtime.linker, mesh, &shape, &why, SkelPlatform::Xenon, level)) throw std::runtime_error(mesh->path() + ": " + why);
+            vertices += (level ? "," : "") + std::to_string(shape.vertices.size());
+        }
+        std::printf("%s %s mesh=%s vertices=%s bots=%d from=%s\n", !present ? "MISSING" : !room ? "NO-ROOM" : "ok", file.c_str(),
+                    mesh->path().c_str(), vertices.c_str(), bots, from.at(file).c_str());
+    }
+    std::printf("%s: weapons=%zu missing=%d\n", zone.string().c_str(), weapons.bots.size(), missing);
+    return missing ? 1 : 0;
+}
+
+// What the factories of one zone can create and that the --sp01 cook, which only
+// sees the packages of Edge, does not write: bodies, aircraft and every weapon that
+// the zone gives. A body is drawn as one mesh: the PC game leaves out the head that
+// the shotgun template names. A weapon can be in the package of that zone alone.
+// A template here says its body file: none when --sp01 writes it. ZoneWeapons gives the weapons.
 void cook_bots(const fs::path& data, const fs::path& zone, const fs::path& output) {
-    struct Bot { std::string file; bool weapon = false; };
-    const std::map<std::string, Bot> bots = {
-        {"TdGame.AITemplate_PatrolCop", {}}, {"TdGame.AITemplate_PatrolCop2", {}},
-        {"TdGame.AITemplate_PatrolCop3", {}}, {"TdGame.AITemplate_Assault", {}},
-        {"TdGame.AITemplate_Assault_MP5K", {"", true}},
-        {"TdGame.AITemplate_Gunner", {"cop-support.vsk"}},
-        {"TdGame.AITemplate_PatrolCop_Remington", {"cop-patrol-riot.vsk", true}},
-        {"TdGame.AITemplate_SniperCop", {"cop-gunner.vsk", true}},
+    const std::map<std::string, std::string> files = {
+        {"TdGame.AITemplate_PatrolCop", ""}, {"TdGame.AITemplate_PatrolCop2", ""},
+        {"TdGame.AITemplate_PatrolCop3", ""}, {"TdGame.AITemplate_Assault", ""},
+        {"TdGame.AITemplate_Assault_MP5K", ""},
+        {"TdGame.AITemplate_Gunner", "cop-support.vsk"},
+        {"TdGame.AITemplate_PatrolCop_Remington", "cop-patrol-riot.vsk"},
+        {"TdGame.AITemplate_SniperCop", "cop-gunner.vsk"},
     };
     const std::map<std::string, std::string> aircraft = {
         {"VH_Helicopter_01.SK_VH_Helicopter_01", ""},  // the --sp01 cook writes it
@@ -1156,7 +1220,7 @@ void cook_bots(const fs::path& data, const fs::path& zone, const fs::path& outpu
     Cook cook(lk, data / "game/TdGame/CookedPC", output, 256, "Flight bots " + zone.string(), false);
     cook.lighter_levels = true;
     std::set<Class*> seen;
-    std::set<Object*> flown, weapons;
+    std::set<Object*> flown;
     for (Object* op : lk.objects()) {
         if (!exported_asset(op) || (op->flags & RF_ClassDefaultObject) || !apt::is_a(op, "SeqAct_ActorFactory")) continue;
         Object* factory = object_property(op, "Factory");
@@ -1173,23 +1237,31 @@ void cook_bots(const fs::path& data, const fs::path& zone, const fs::path& outpu
         }
         if (!factory || !apt::is_a(factory, "TdActorFactoryAI")) continue;
         Class* type = td_factory_template(lk, op, factory);
-        const auto entry = bots.find(type ? type->path() : "");
-        if (entry == bots.end()) throw std::runtime_error(op->path() + ": no body for " + (type ? type->path() : "null"));
-        const Bot& bot = entry->second;
-        if ((bot.file.empty() && !bot.weapon) || !seen.insert(type).second) continue;
-        Object* mesh = template_asset(lk, type, "SkeletalMesh");
+        const auto entry = files.find(type ? type->path() : "");
+        if (entry == files.end()) throw std::runtime_error(op->path() + ": no body for " + (type ? type->path() : "null"));
+        if (entry->second.empty() || !seen.insert(type).second) continue;
+        Part body{entry->second, template_asset(lk, type, "SkeletalMesh")};
         cook.report << '\n' << type->path() << '\n';
-        if (bot.file.empty()) {
-            cook.report << "body of --sp01: " << mesh->path() << '\n';
-        } else {
-            Part body{bot.file, mesh};
-            cook.mesh(body);
-        }
-        if (!bot.weapon) continue;
-        cook.active_texture_cap = 512;  // as the other weapons
-        cook.weapon(type->path(), weapons);
-        cook.active_texture_cap = 256;
+        cook.mesh(body);
     }
+    // The weapons of --sp01 stay as it wrote them, and any guard can hold them.
+    std::set<Object*> written;
+    for (const auto* name : sp01::kArmedTemplates)
+        for (const bool local : {true, false}) {
+            auto* mesh = sp01::weapon_mesh(lk, lk.find_class(name), local);
+            if (mesh && fs::is_regular_file(output / Cook::weapon_file(mesh))) written.insert(mesh);
+        }
+    const ZoneWeapons weapons(lk);
+    std::map<std::string, int> holders;
+    for (const auto& [mesh, bots] : weapons.bots)
+        if (!written.count(mesh)) holders[Cook::weapon_file(mesh)] = bots;
+    cook.active_texture_cap = 512;  // as the other weapons
+    const size_t weapon_mesh = cook.mesh_bytes, weapon_texture = cook.texture_bytes;
+    cook.report << "\nweapons\n";
+    for (const auto& gun : weapons.given) cook.weapon(gun, written);
+    for (const auto& [file, bots] : holders) cook.report << file << " bots=" << bots << '\n';
+    cook.report << "weapons VSK1=" << cook.mesh_bytes - weapon_mesh << " VTX1=" << cook.texture_bytes - weapon_texture << '\n';
+    note_weapon_holders(output, holders);
     cook.report << "\nmeshes=" << cook.meshes << " textures=" << cook.textures.size() << " VSK1=" << cook.mesh_bytes
                 << " VTX1=" << cook.texture_bytes << '\n';
     std::ofstream report(output / "bots-report.txt");
@@ -1468,6 +1540,7 @@ int main(int argc, char** argv) try {
         cook_bots(argv[2], argv[3], argv[4]);
         return 0;
     }
+    if (argc == 5 && std::string(argv[1]) == "--check-weapons") return check_weapons(argv[2], argv[3], argv[4]);
     if (argc >= 5 && std::string(argv[1]) == "--crowd") {
         cook_crowd(argv[2], argv[3], {argv + 4, argv + argc});
         return 0;
@@ -1556,6 +1629,7 @@ int main(int argc, char** argv) try {
                              "       me_cook_characters --sp00-weapons <data root> <output directory>\n"
                              "       me_cook_characters --cast <data root> <zone with plain/> <characters directory>\n"
                              "       me_cook_characters --bots <data root> <zone with plain/> <characters directory>\n"
+                             "       me_cook_characters --check-weapons <data root> <zone with plain/> <characters directory>\n"
                              "       me_cook_characters --cast-list <characters directory with cast-*.tsv>\n"
                              "       me_cook_characters --marks <data root> <characters directory> <zones with plain/>\n"
                              "       me_cook_characters --sp01 <data root> <sp01 stage> <output directory>\n");

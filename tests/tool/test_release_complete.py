@@ -34,7 +34,7 @@ class Complete(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.src, self.out, self.game = (Path(folder.name) / n for n in ("src", "out", "game"))
         self.put(self.game / "TdGame/Config/DefaultEngine.ini", SETTINGS)
-        for name, text in (("me_cook_films.py", "x"), ("me_cook_menus.cpp", "x"), ("me_cook_characters.cpp", 'if (a == "--crowd") if (a == "--marks")')):
+        for name, text in (("me_cook_films.py", "x"), ("me_cook_menus.cpp", "x"), ("me_cook_characters.cpp", 'if (a == "--crowd") if (a == "--marks") if (a == "--check-weapons")')):
             self.put(self.src / "tools" / name, text)
         for bank in complete.BANKS:
             for language in ("FRA", "INT"):
@@ -58,6 +58,8 @@ class Complete(unittest.TestCase):
             self.put(self.out / folder / "marks.tsv", "sheet\t8\t1\nshines\t2\t.6\nFx.Metal\t0\nFx.Glass\t0\t.5\nFx.None\t-1\n")
             self.put(self.out / folder / "marks.vtex", "x")
             self.put(self.out / folder / "shines.vtex", "x")
+        self.put(self.out / "sp01b/characters/weapons.list", "weapon-A-1.vsk\t2\n")
+        self.put(self.out / "sp01b/characters/weapon-A-1.vsk", "x")
 
     def put(self, path, text):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -76,6 +78,7 @@ class Complete(unittest.TestCase):
     def test_each_thing_that_goes_is_named(self):
         for path in ("films", "films/films.tsv", "films/scene_02_INT.mp4", "films/startupmovie_-.mp4", "menus.meup", "languages.txt", "menus",
                      "menus/city", "game", "game/Engine/Config/BaseEngine.ini", "game/TdGame/Config", "game/TdGame/Localization/FRA", "sp01_z0/audio/FRA", "sp01_z2/audio/INT/audio.vst", "audio/FRA/audio.vap", "sp01b/characters/crowd.list",
+                     "sp01b/characters/weapons.list", "sp01b/characters/weapon-A-1.vsk",
                      "sp01_z0/scene/characters/crowd.list", "sp01_z0/scene/characters/crowd-man.vsk", "sp00/characters/marks.tsv",
                      "sp01b/characters/marks.vtex", "sp01_z0/scene/characters/shines.vtex"):
             with self.subTest(path):
