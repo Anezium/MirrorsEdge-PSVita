@@ -23,6 +23,7 @@
 #include "core/me_campaign.h"
 #include "core/ui/base.h"
 #include "core/ui/data.h"
+#include "core/ui/loading_words.h"
 #include "core/ui/widget_objects.h"
 #include "host/ui_picture.h"
 #include "vita/me_ui_gxm.h"
@@ -106,6 +107,12 @@ void list(World& w, const std::string& word) {
             if (!value.data) continue;
             if (value.property->pk == PropKind::Object && value.object()) std::cout << '\t' << name << '=' << value.object()->path();
             if (value.property->pk == PropKind::Bool && value.flag()) std::cout << '\t' << name;
+            if (value.property->pk == PropKind::Int) std::cout << '\t' << name << '=' << value.as<int32_t>(PropKind::Int);
+            if (value.property->pk == PropKind::Array && prop_inner(value.property)->pk == PropKind::Int) {
+                std::cout << '\t' << name << "=[";
+                for (int32_t i = 0; i < value.array().num; ++i) std::cout << (i ? " " : "") << value.element(i).as<int32_t>(PropKind::Int);
+                std::cout << ']';
+            }
             if (value.property->pk == PropKind::Str) std::cout << "\t" << name << "=\"" << str_get(value.array()) << "\"";
             if (value.property->pk == PropKind::Name) std::cout << '\t' << name << '=' << names().str(value.as<Name>(PropKind::Name));
         }
@@ -125,6 +132,25 @@ const char* go_name(MeMenuOrder::Go go) {
     return text[int(go)];
 }
 }  // namespace
+
+// The words of a load over a page of one grey (ME_GROUND, 0..1), as the console draws them from the pack ME_PICTURES.
+void picture_of(const LoadingWords& over, const std::string& file) {
+    const char *from = std::getenv("ME_PICTURES"), *language = std::getenv("ME_LANGUAGE"), *shade = std::getenv("ME_GROUND");
+    ui::PicturePack pack;
+    ScreenInk ink;
+    std::string why = "no ME_PICTURES";
+    if (language) pack.set_language(language);
+    if (!from || !pack.open(from, &why) || !ink.make(over, pack, 960, 544, &why)) return void(std::cout << "ink\t" << why << '\n');
+    const uint32_t ground = shade ? uint32_t(std::atof(shade) * 255.) : 255u;
+    std::vector<uint32_t> screen(960 * 544, 0xff000000u | ground * 0x010101u);
+    ink.draw(screen.data(), 960);
+    std::cout << "ink\t" << ink.memory() << " bytes\n";
+    std::FILE* out = std::fopen(file.c_str(), "wb");
+    if (!out) return;
+    std::fprintf(out, "P6\n960 544\n255\n");
+    for (const uint32_t p : screen) std::fwrite(&p, 1, 3, out);
+    std::fclose(out);
+}
 
 // What the open scenes hold in video memory on the console, with the pack ME_PICTURES of me_cook_menus.
 void memory(MeMenus& menus) {
@@ -251,7 +277,9 @@ void voices(MeTitle& title, const std::string& root, MeHudLanguage language) {
 }
 
 // Steps: a button, a number of frames to wait, memory, camera, heap, made, bags, room:<bytes>, picture:<file.ppm>, list:<word of a class
-// name>, event:<game, pawn, player>:<name>, to:<widget>, which goes down until that one has the focus, playable, which goes to
+// name>, last, which gives this level the place of the last chapter, looks:<parameter>, credits,
+// seen:<frames>, scene:<path>, event:<game, pawn, player>:<name>, to:<widget>, which goes down until that one has the focus, playable, which goes to
+// words:<film>:<map>[:<picture>], the texts of a load over white,
 // where the pad rules, effects, which reads what the options have done to a chapter, or save, which reads where profile.sav goes on.
 int main(int argc, char** argv) try {
     if (argc < 5) {
@@ -307,6 +335,12 @@ int main(int argc, char** argv) try {
     const auto play = [&](MeMenus& menus, World& w, const std::function<MeMenuOrder()>& next_frame) {
         menus.runtime().resize(1280.f, 720.f);
         say(menus, w, "start");
+        if (auto* audio = std::getenv("ME_SOUND") ? audio_instance() : nullptr)
+            audio->set_voice_observer([](const AudioMixer::Event& e) {
+                using Kind = AudioMixer::Event::Kind;
+                if (e.leaf < 0 || e.kind == Kind::Start)
+                    std::cout << "sound\t" << (e.kind == Kind::Start ? "starts" : e.kind == Kind::Finish ? "ends" : "stops") << '\t' << e.instance << '\t' << e.cue << '\n';
+            });
         if (auto* audio = audio_instance())
             audio->on_group_volume = [](const std::string& group, float gain) { std::cout << "volume\t" << group << '\t' << gain << '\n'; };
         const auto frame = [&] {
@@ -317,6 +351,18 @@ int main(int argc, char** argv) try {
         size_t told = 0;
         while (next < argc) {
             const std::string step = argv[next++];
+            if (step.rfind("wav:", 0) == 0) {  // wav:<file>: all that was heard since the start of this place
+                auto* audio = audio_instance();
+                if (!audio || !audio->write_wav(step.substr(4))) throw std::runtime_error("no sound for " + step);
+                continue;
+            }
+            if (step == "sound") {
+                const auto* audio = audio_instance();
+                if (!audio) throw std::runtime_error("no sound");
+                const auto& s = audio->stats();
+                std::cout << "mixer\t" << (audio->ready() ? "ready" : "not ready: " + audio->error()) << "\theld " << s.encoded_bytes << "\terrors " << s.errors << '\n';
+                continue;
+            }
             if (step == "memory") {
                 memory(menus);
                 continue;
@@ -393,6 +439,54 @@ int main(int argc, char** argv) try {
                 std::cout << "log lines\t" << menus.runtime().vm.log().size() << '\n';
                 continue;
             }
+            if (step == "last") {  // this level takes the place of the last chapter in the list of the game's maps
+                Object *here = nullptr, *there = nullptr;
+                menus.runtime().vm.for_each_created([&](Object& row) {
+                    if (!row.cls || names().str(row.cls->name) != "UIDataProvider_TdMaps") return;
+                    const auto file = NameTable::lower(ui::get_text(&row, "Filename"));
+                    if (file == "edge_p") here = &row;
+                    if (file == "scraper_p") there = &row;
+                });
+                if (!here || !there) throw std::runtime_error("no list of the maps");
+                ui::set_text(here, "Filename", "Scraper_p");
+                ui::set_text(there, "Filename", "Edge_p");
+                continue;
+            }
+            if (step == "credits") {  // how far the names have gone: the first block that is shown, of how many, seconds, colour
+                for (const auto scenes = apt::property(menus.runtime().client, "ActiveScenes").array(); auto* scene : {scenes.num ? static_cast<Object**>(scenes.data)[scenes.num - 1] : nullptr})
+                    if (scene && apt::is_a(scene, "TdUIScene_TdCredits")) {
+                        const auto* color = reinterpret_cast<const float*>(apt::property(scene, "CurrentCreditsTextColor").data);
+                        std::cout << "credits\t" << apt::property(scene, "BlockWindowOffset").as<int32_t>(PropKind::Int) << '\t'
+                                  << apt::property(scene, "NumBlocks").as<int32_t>(PropKind::Int) << '\t' << w.get_float(scene, "ScrollSpeed") << '\t' << color[0]
+                                  << ' ' << color[1] << ' ' << color[2] << ' ' << color[3] << '\t' << pad.dt << '\n';
+                    }
+                continue;
+            }
+            if (step.rfind("scene:", 0) == 0) {  // scene:<path>: as the operation of a level opens it
+                auto* source = w.linker().find(step.substr(6));
+                Object* scene = nullptr;
+                if (!source || !menus.runtime().open(source, 0, &scene) || !scene) throw std::runtime_error("not open: " + step.substr(6));
+                say(menus, w, step);
+                continue;
+            }
+            if (step.rfind("words:", 0) == 0) {  // words:<film>:<map>[:<picture>]: what the script writes over that film, drawn from ME_PICTURES
+                const auto words = cut(step);
+                const auto over = ui::loading_words(menus.runtime(), words.at(1), words.size() > 2 ? words[2] : "");
+                std::map<std::pair<int, std::string>, int> rows;
+                for (const auto& c : over.letters) ++rows[{int(c.y), over.pages[c.page]}];
+                std::cout << step << '\t' << over.letters.size() << " letters\n";
+                for (const auto& row : rows) std::cout << "row\t" << row.first.first << '\t' << row.second << '\t' << row.first.second << '\n';
+                if (words.size() > 3) picture_of(over, words[3]);
+                continue;
+            }
+            if (step.rfind("looks:", 0) == 0) {  // looks:<parameter>: what the scripts gave to the materials of the map that have it
+                for (auto* o : w.linker().objects()) {
+                    if (!o || !o->cls || names().str(o->cls->name) != "MaterialInstanceConstant") continue;
+                    const float value = w.vm().me_state->material_params.get(MeMaterialParams::key(o->path(), step.substr(6)), -1.f);
+                    if (value >= 0.f) std::cout << "look\t" << o->path() << '\t' << value << '\n';
+                }
+                continue;
+            }
             if (step == "heap") {
                 heap();
                 continue;
@@ -462,17 +556,18 @@ int main(int argc, char** argv) try {
                 if (!found) throw std::runtime_error("no operation for " + step);
                 continue;
             }
-            // op:SeqAct_TdTutorialCompleted: the first operation of this class gets its impulse.
-            // op:SeqAct_TdLevelCompleted:<map>:<checkpoint>: with another chapter to go to.
+            // op:SeqAct_TdTutorialCompleted: the first operation of this class, or with this name, gets its impulse.
+            // op:SeqAct_TdLevelCompleted:<map>:<checkpoint>: with another chapter to go to; without a checkpoint for the title.
             if (step.rfind("op:", 0) == 0) {
                 const auto words = cut(step);
+                const std::string point = words.size() > 3 ? words[3] : "";
                 for (auto* op : w.linker().objects())
-                    if (op && op->cls && names().str(op->cls->name) == words.at(1) && op->path().find("Default__") == std::string::npos) {
+                    if (op && op->cls && (names().str(op->cls->name) == words.at(1) || names().str(op->name) == words.at(1)) && op->path().find("Default__") == std::string::npos) {
                         std::cout << "op\t" << op->path() << '\n';
-                        if (words.size() == 4) {  // the runner checks both against its table
-                            const_cast<campaign::ChapterSpec*>(campaign::chapter_for_map("Edge_p"))->completion = {words[2], words[3]};
+                        if (words.size() >= 3) {  // the runner checks both against its table
+                            const_cast<campaign::ChapterSpec*>(campaign::chapter_for_map("Edge_p"))->completion = {words[2], point};
                             ui::set_text(op, "NextLevelName", words[2]);
-                            ui::set_text(op, "NextCheckpointName", words[3]);
+                            ui::set_text(op, "NextCheckpointName", point);
                         }
                         w.kismet()->activate_input(op, 0);
                         break;
@@ -483,7 +578,8 @@ int main(int argc, char** argv) try {
                 events(menus.runtime(), uint32_t(std::atoi(step.c_str() + 7)), std::atoi(step.substr(step.rfind(':') + 1).c_str()));
                 continue;
             }
-            int frames = std::atoi(step.c_str());
+            const bool seen = step.rfind("seen:", 0) == 0;  // seen:<frames>: drawn too, for what moves only when it is on the screen
+            int frames = std::atoi(step.c_str() + (seen ? 5 : 0));
             MeMenuOrder order;
             for (const auto& button : kButtons)
                 if (step == button.name) {
@@ -492,7 +588,10 @@ int main(int argc, char** argv) try {
                     pad.buttons = 0;
                     frames = 2;
                 }
-            while (frames-- > 0 && !order) order = frame(), film_news("ends");
+            while (frames-- > 0 && !order) {
+                order = frame(), film_news("ends");
+                if (ui::DrawList all; seen && !order) menus.runtime().draw(all);
+            }
             say(menus, w, step);
             if (order) {
                 goes_on();
@@ -518,6 +617,15 @@ int main(int argc, char** argv) try {
     };
     const char* asked = std::getenv("ME_LANGUAGE");
     const std::string language = asked ? asked : "FRA";
+    // ME_SOUND=<folder with the bank of the menus>, ME_VOICES=<folder with the bank of the level>: what plays, and wav:<file>.
+    if (const char* menus = std::getenv("ME_SOUND")) {
+        const char* voices = std::getenv("ME_VOICES");
+        AudioRuntimeOptions options;
+        options.asset_dir = voices ? voices : menus;
+        options.menus = menus;
+        options.capture = true;
+        audio_set_options(options);
+    }
     int faults = 0;
     // The three places of the program, each with its own machine, as on the console.
     const auto title = [&](const std::string& root, const std::string& folders) {
@@ -546,6 +654,7 @@ int main(int argc, char** argv) try {
             PadSample sample;
             sample.dt = pad.dt;
             if (!menus.paused()) session.tick_pad(sample);
+            else audio_tick(pad.dt, true);
             menus.step(pad.dt);
             return menus.take_order();
         });
@@ -585,6 +694,7 @@ int main(int argc, char** argv) try {
             PadSample sample;
             sample.dt = pad.dt;
             if (!menus.paused()) session.tick(sample);
+            else audio_tick(pad.dt, true);
             menus.step(pad.dt);
             return menus.take_order();
         });

@@ -405,6 +405,7 @@ struct Settings {
     bool still = false;                   // a picture that slides over its mesh stands where it is at time 0
     bool keep_dark = false;               // keep a glow that is black in this look
     std::optional<float> depth;           // the distance to the eye, for a graph that reads it
+    std::optional<Vec> mirror;            // the light that stands for a picture drawn while the game runs (a mirror)
     std::function<TextureData(Object*)> load;  // with it, reflections and highlights take the values of their pictures
     Object* sky = nullptr;                     // CubeMapOverride of the map that is cooked
     std::function<bool(Object*)> film;  // true for a TextureMovie whose pictures the cook has
@@ -647,6 +648,10 @@ struct Compiler {
                 // reflection weights, tint, exponent and desaturation.
                 p.reflection = true;
                 return p.emit({Op::Cube,0,0,0,settings.load ? mean_reflection(shown_cube(t,settings.sky),settings.load) : reflected_light(t->path()),4});
+            }
+            if (settings.mirror && apt::is_a(t,"TextureRenderTarget2D")) {
+                p.reflection = true;
+                return p.emit({Op::Cube,0,0,0,*settings.mirror,4});
             }
             const bool film = settings.film && settings.film(t);
             if (film) {

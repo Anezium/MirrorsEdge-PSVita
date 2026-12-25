@@ -43,6 +43,7 @@
 #include "core/world.h"
 #include "me_ad_material.h"
 #include "me_beam_material.h"
+#include "me_waves_material.h"
 #include "me_decal_cook.h"
 #include "me_diffuse_material.h"
 #include "me_material_states.h"
@@ -413,6 +414,8 @@ struct Cook {
     };
     std::map<std::string, std::vector<Panel>> panels;  // by level
     LevelDecals<Cook, Transform> decals{*this};  // me_decal_cook.h
+    bool mirrors = false;  // the map behind the menu: its water shows a picture that the PC draws from below
+    std::optional<graph::Vec> sky_light;  // the mean light of its sky, which stands for that picture
     bool joining = false;  // the next draw becomes a part of the last one
     std::vector<std::string> draw_levels;  // the level of each draw
     // How far each placed mesh is drawn: vita/draw_reach.h. Only of those that have a distance and stand still.
@@ -932,6 +935,26 @@ struct Cook {
         return true;
     }
 
+    // Two sliding copies of one picture, multiplied. The numbers go behind the name of the material.
+    bool lower_waves(const MaterialInfo& info, const graph::Program& p, vita::SceneMaterial& mat, std::string& rule) {
+        const auto m = waves::match(p);
+        if (!m) return false;
+        const auto load = [&](Object* tex) { return source(tex, max_diffuse); };
+        auto out = graph::bake(m->picture, load, max_diffuse, nullptr, 0, 0);
+        graph::Vec factor = graph::scalar(1);
+        for (int k = 0; k < 3; ++k) factor[k] = out.peak[k];
+        if (out.valid) out = graph::bake(m->picture, load, max_diffuse, nullptr, 0, 0, factor);
+        if (!out.valid || out.image.mips.empty()) return false;
+        mat.flags = vita::SceneMaterial::kBaseTint;
+        for (int k = 0; k < 3; ++k) mat.loi_color[k] = m->light[k] * factor[k] * factor[k];  // the picture counts twice
+        mat.texture_index = store(out.image, "Graph-" + sha256_hex(texture_digest(out.image)) + ".vtex", info, false);
+        baked_uv.emplace(int(scene.materials.size()), out.uv);
+        mat.name = waves::name(mat.name, m->sheet);
+        rule += " sliding-waves";
+        ++added_light;
+        return true;
+    }
+
     // Any other additive surface that does not depend on the eye: its light is an image.
     bool lower_added(const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh,
                      unsigned first, unsigned count, vita::SceneMaterial& mat, std::string& rule) {
@@ -971,6 +994,17 @@ struct Cook {
         return true;
     }
 
+    // The mean of the light that an unlit surface gives.
+    std::optional<graph::Vec> mean_light(const graph::Program& p, const RenderMesh* mesh, unsigned first, unsigned count) {
+        const auto out = graph::bake(p, [&](Object* tex) { return source(tex, max_diffuse); }, max_diffuse, mesh, first, count);
+        if (!out.valid || out.image.mips.empty()) return std::nullopt;
+        const ads::Plane plane(out.image);
+        graph::Vec sum{0,0,0,1};
+        for (int y = 0; y < plane.h; ++y) for (int x = 0; x < plane.w; ++x)
+            for (int k = 0; k < 3; ++k) sum[k] += plane.at(x,y,k) / float(plane.w * plane.h);
+        return sum;
+    }
+
     const MaterialInfo& look_of(Object* obj) {
         auto [entry, added] = materials.try_emplace(obj);
         if (added) entry->second = resolve(obj);
@@ -1000,6 +1034,7 @@ struct Cook {
              info.blend == MaterialBlend::Additive)) {
             graph::Settings settings;
             settings.keep_dark = settable->count(obj) != 0;  // Kismet may light it
+            settings.mirror = sky_light;
             settings.sky = sky;
             settings.film = [](Object* t) { return screens.find(t) != nullptr; };
             if (highlights) settings.load = [this](Object* tex) { return source(tex,64); };
@@ -1083,7 +1118,8 @@ struct Cook {
                 auto [known, unseen] = beams.try_emplace(obj);
                 if (unseen) known->second = beam::match(p);
                 compiled = known->second ? lower_beam(*known->second,info,p,mesh,first,count,mat,rule)
-                                         : lower_added(info,p,mesh,first,count,mat,rule);
+                         : lower_waves(info,p,mat,rule) ||
+                                           lower_added(info,p,mesh,first,count,mat,rule);
             } else if (!special && info.blend != MaterialBlend::Modulate) {
                 const auto live = settable->find(obj);
                 graph::Settings pictures;
@@ -1120,11 +1156,14 @@ struct Cook {
                     }
                     mat.texture_index = texture(info, mat.name, ad);
                 }
-            } else for (auto* t : p.rgb_inputs) {
-                const char* why = diffuse::not_a_colour(t);
-                if (!why || std::strcmp(why, "normal-map")) continue;  // a graph may tint with a mask
-                rule += " diagnostic=not-a-colour normal-map " + t->path();
-                ++diagnostics;
+            } else {
+                if (mirrors && !sky_light && mat.texture_index >= 0 && glows_only(obj)) sky_light = mean_light(p,mesh,first,count);
+                for (auto* t : p.rgb_inputs) {
+                    const char* why = diffuse::not_a_colour(t);
+                    if (!why || std::strcmp(why, "normal-map")) continue;  // a graph may tint with a mask
+                    rule += " diagnostic=not-a-colour normal-map " + t->path();
+                    ++diagnostics;
+                }
             }
             if (ad.mask) info.rule = "UV1 billboard colour, dirt, metal and emissive";
         }
@@ -2436,6 +2475,7 @@ void cook_scene(MeRuntime& rt, World& w, const fs::path& data, const fs::path& i
     me::story_cook::Cook cook(lk, input / "light-planes", scene, data / "game/TdGame/CookedPC",
                           limit, start, stem, story, catalog);
     cook.chapter = lights;
+    cook.mirrors = backdrop;
     cook.sky = apt::property(w.world_info(), "CubeMapOverride").object();
     std::cout << "sky cube " << (cook.sky ? cook.sky->path() : "none") << '\n';
     cook.pages.limit(light_side);

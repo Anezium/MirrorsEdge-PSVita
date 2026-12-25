@@ -18,6 +18,7 @@ import unittest
 PROGRAM, PACKAGES, FRONT, STAGE = (os.environ.get("ME_MENUS_" + n) for n in ("PROGRAM", "PACKAGES", "FRONT", "STAGE"))
 STORY = "?AllowCPSaving=TRUE?AllowLevelAchievements=TRUE"
 END = "op:SeqAct_TdTutorialCompleted"
+LAST = "last op:SeqAct_TdLevelCompleted:tdmainmenu"
 VISIT = "start 20 down 15 cross 40 cross 40 circle 30 circle 30 circle 30 heap "  # the pause, the options, a page of them, back
 SOFTER = "60 start 30 down 20 cross 60 down 20 down 20 cross 60 down 20 left 20"  # the music, one step down
 WALKS = {  # the place, a save, and what the player does: buttons and numbers of frames
@@ -39,6 +40,10 @@ WALKS = {  # the place, a save, and what the player does: buttons and numbers of
     "last checkpoint": ("story", "", "60 event:game:RestartFromLastCheckpoint 60 120 120 start 30"),
     "end of chapter": ("story", "", "60 op:SeqAct_TdLevelCompleted 120 60"),
     "no next chapter": ("story", "", "10 playable 30 op:SeqAct_TdLevelCompleted:Cranes_p:SP03_Start 120 60 save"),
+    # The last chapter: its logo, the names, alone to their end or left with a button, then the title.
+    "end of the game": ("story", "", f"10 playable 300 300 {LAST} 60 credits seen:3000 credits seen:9100"),
+    "end of the game skipped": ("story", "", f"10 playable 300 300 {LAST} 60 circle 60"),
+    "logo of the end": ("title", "", "150 scene:TdUI_InGame.TdEndLogo 75 drawn:TdMenu_Logo 1"),
     "sign of the disk": ("title", "", "150 cross 90 disk:1 5 drawn:LoadingCircle 6 drawn:LoadingCircle disk:7 5 disk:4 5"),
     "stay in training": ("training", "", f"60 kismet {END} 90 kismet circle 60 60 kismet start 30 circle 30"),
     "leave training": ("training", "", f"60 {END} 90 cross 60 60"),
@@ -50,6 +55,7 @@ WALKS = {  # the place, a save, and what the player does: buttons and numbers of
                        "start 60 up 20 cross 60 cross 60 cross 60 150 cross 90 cross 60 60"),
     "whole path": ("whole", "SP01a:Before_Balance_Walk", "150 cross 90 cross 60 60 start 60 down 20 cross 60 circle 60 circle 60 "
                    "start 60 up 20 cross 60 cross 60 cross 60 150"),
+    "words of a load": ("title", "", "150 words:LoadingFaith01:edge_p words:LoadingFaith02:tt_edge_p words:Scene_01:edge_p words:LoadingSimple:TdMainMenu"),
     "whole chapter": ("whole", "SP01a:Before_Balance_Walk", "150 cross 90 down 20 cross 60 right 30 cross 60 right 30 cross 60 60"),
     "film of the title": ("title", "", "150 2700 2700 60"),
     "film of the title skipped": ("title", "", "150 2700 60 start 60 start 90"),
@@ -230,6 +236,22 @@ class Menus(unittest.TestCase):
         self.assertEqual(self.order("no next chapter")[0], "absent")
         self.assertIn(["save", "SP01a", "After_Intro"], self.rows("no next chapter"))
 
+    # TdGameEngine.OnLoadLevel: LOADING and a hint, LOADING CHAPTER over its shadow, LOADING MAIN MENU. Empty without the natives.
+    def test_the_script_writes_over_the_film_of_a_load(self):
+        loads, rows = [], []
+        for row in self.rows("words of a load"):
+            if row[0].startswith("words:"):
+                loads.append((row[0].split(":")[1], int(row[1].split()[0])))
+                rows.append([])
+            if row[0] == "row":
+                rows[-1].append((int(row[1]), int(row[2])))
+        self.assertEqual([name for name, _ in loads], ["LoadingFaith01", "LoadingFaith02", "Scene_01", "LoadingSimple"])
+        for level in rows[:2]:  # one line of the title, and a hint of several lines that starts at 0.87 of the height
+            self.assertGreaterEqual(len({y for y, _ in level}), 3)
+        self.assertEqual(loads[2][1] % 2, 0)
+        self.assertGreater(loads[2][1], 0)
+        self.assertGreater(loads[3][1], 0)
+
     def test_the_circle_of_the_sign_turns_over_its_shadow(self):
         """-5 radians a second on the coordinates of the material, so the picture goes the way of a clock."""
         drawn = [[float(v) for v in r[1:]] for r in self.rows("sign of the disk") if r[0] == "drawn"]
@@ -311,6 +333,15 @@ class Menus(unittest.TestCase):
         self.assertIn("tdstart>TdMainMenu>TdLoadLevel>TdLoadCheckpoint", [scene for scene, _, _ in self.scenes("whole chapter")])
         self.assertEqual(self.orders("whole chapter"), [["play", "SP01a", "After_Intro"]])
         self.assertEqual(self.scenes("whole chapter")[-1], ("", "-", "runs"))
+
+    def test_the_last_chapter_ends_with_the_names_and_the_title(self):
+        for name in ("end of the game", "end of the game skipped"):
+            self.assertIn(("TdCredits", "ScreenRegionPanel", "runs"), self.scenes(name))
+            self.assertEqual(self.order(name)[:2], ["main menu", "SP00"])
+        names = [(int(r[1]), int(r[2]), r[4]) for r in self.rows("end of the game") if r[0] == "credits"]
+        self.assertEqual(names[0], (0, 29, "0 0 0 1"))  # black, on the white that the last chapter leaves
+        self.assertGreater(names[1][0], 0)
+        self.assertEqual(self.scenes("logo of the end")[-1][0], "tdstart>TdEndLogo")
 
     def test_only_the_given_folder_holds_a_save(self):
         self.assertEqual({name: run[2] for name, run in runs.items() if run[2]}, {})

@@ -146,6 +146,11 @@ void AudioRuntime::music_level_leaves(const ObjectSet& removed) {
     }
 }
 
+// The track of an action that stays. Its cue can leave: the component holds it, and 0x00b85110 stops no sound.
+bool AudioRuntime::music_plays_on(uint32_t instance) const {
+    return std::any_of(music_.begin(), music_.end(), [&](const MusicTrack& track) { return track.op && track.instance == instance; });
+}
+
 void audio_collect_music(const World& world) {
     auto* audio = audio_instance();
     if (audio && audio->owns_world(world)) audio->collect_music();

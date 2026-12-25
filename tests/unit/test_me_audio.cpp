@@ -1742,6 +1742,54 @@ TEST(me_audio_cook_native_rates_and_forced_exports) {
     }
 }
 
+// The bank of the menus beside the one of a level: what the level has stays its own, what it lacks comes from the other
+// file, by every way of reading, and two waves at the same place of the two files are not taken for one.
+TEST(me_audio_bank_of_the_menus_beside_a_level) {
+    amrtest::TempDir level_dir("me-bank-XXXXXX"), menus_dir("me-bank-XXXXXX");
+    constexpr uint32_t blocks = 200, size = 260 * blocks;
+    const auto write = [&](const std::string& dir, const char* own, uint8_t fill) {
+        const AudioAsset shared{"A_HUD", "Shared", "ima", {}, "sfx", 24000, 1, 512 * blocks, size};
+        AudioAsset mine = shared;
+        mine.object = own;
+        AudioCueInfo cue;
+        cue.package = "A_HUD", cue.path = std::string("Cue") + own, cue.waves = {0};
+        CHECK(audio_write_bank(dir + "/audio.vap", {mine, shared}, {cue}, std::vector<uint8_t>(size, fill)));
+    };
+    write(level_dir.path, "Level", 1);
+    write(menus_dir.path, "Menus", 2);
+    std::string error;
+    auto level = AudioBank::open(level_dir.path + "/audio.vap", error), menus = AudioBank::open(menus_dir.path + "/audio.vap", error);
+    CHECK(level && menus);
+    if (!level || !menus) return;
+    AudioAsset own, other, shared;
+    CHECK(!level->find("A_HUD|Menus"));
+    level->follow(menus);
+    CHECK(level->find("A_HUD|Level", &own) && level->find("A_HUD|Menus", &other) && level->find("A_HUD|Shared", &shared));
+    CHECK(!level->find("A_HUD|Nobody") && !menus->find("A_HUD|Level"));
+    CHECK_EQ(own.offset, other.offset);
+    CHECK(own.payload() != other.payload());
+    CHECK_EQ(own.payload(), shared.payload());
+    std::vector<std::string> keys;
+    CHECK(level->cue("A_HUD.CueMenus", keys) && keys == std::vector<std::string>{"A_HUD|Menus"});
+    const auto all = [&](const AudioAsset& a, uint8_t value) {
+        std::vector<uint8_t> data;
+        CHECK(level->read(a, data) && data == std::vector<uint8_t>(size, value));
+        std::vector<uint8_t> more;
+        uint32_t crc = 0, at = 0;
+        while (more.size() < a.bytes) CHECK(level->read_more(a, more, crc));
+        CHECK(more == data);
+        std::vector<uint8_t> chunk(260 * AudioBank::kChunkBlocks);
+        CHECK(level->read_chunk(a, 1, chunk.data()) && chunk == std::vector<uint8_t>(chunk.size(), value));
+        auto cut = a;
+        cut.head = 260 * AudioBank::kChunkBlocks;
+        std::vector<uint8_t> rest;
+        crc = 0;
+        while (at < a.bytes) CHECK(level->read_rest(cut, rest, at, crc));
+        CHECK(rest == std::vector<uint8_t>(size - cut.head, value));
+    };
+    all(own, 1), all(shared, 1), all(other, 2);
+}
+
 TEST(me_audio_vap_chunk_cancellation_and_prefetch_accounting) {
     amrtest::TempDir dir("me-warm-XXXXXX");
     const auto path = dir.path + "/audio.vap";
