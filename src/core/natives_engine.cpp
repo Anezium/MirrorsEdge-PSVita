@@ -1912,6 +1912,9 @@ void n_AttachComponentToSocket(Vm& vm, Frame& f, Object* self, uint8_t*) {
     world.set_skeletal_attachment(component, self, attachment_socket);
     if (ParticleLife* life = world.particle_life())
         life->attached(component, world.get_object(self, "Owner"), self, socket);
+    // An invisible shooter fires as soon as it has its gun, before its first tick.
+    if (Object* gun = world.get_object(self, "Owner"); gun && vm.me_state && apt::is_a(gun, "TdWeapon") &&
+        apt::is_a(world.get_object(gun, "Instigator"), "TdDummyPawn")) me_place_flash(world, gun);
 }
 
 void n_DetachSkeletalComponent(Vm& vm, Frame& f, Object* self, uint8_t*) {

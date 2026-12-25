@@ -331,3 +331,35 @@ TEST(me_glass_zone_5) { break_all(5); }
 TEST(me_glass_zone_6) { break_all(6); }
 TEST(me_glass_zone_7) { break_all(7); }
 TEST(me_glass_zone_8) { break_all(8); }
+
+// TdDummyPawn.GetPawnViewLocation is the place of the gun's muzzle flash. The gun stands at the marker of its shooter.
+TEST(me_glass_dummy_gun_fires_from_its_muzzle) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Flight game(data, stage, "Elev_R1-St1");
+    auto& w = game.w();
+    std::vector<Object*> shooters;
+    for (auto* op : w.linker().objects())
+        if (op && op->props && op->path().find("Escape_St1_Spt.") == 0 && apt::type_name(op) == "SeqAct_TdDummyWeaponFire") shooters.push_back(op);
+    CHECK_EQ(shooters.size(), size_t(11));
+    auto muzzle = [&](Object* op, bool aimed) {
+        auto* shooter = w.get_object(op, "DummyPawn");
+        CHECK(w.is_live(shooter));
+        auto* gun = w.get_object(shooter, "Weapon");
+        auto* flash = w.get_object(gun, "MuzzleFlashPSC");
+        CHECK(flash);
+        float m[4][4];
+        std::memcpy(m, flash->props + w.prop_of(flash, "LocalToWorld")->offset, sizeof m);
+        const Vec3 marker = w.get_vec(w.get_object(op, "Origin"), "Location"), target = w.get_vec(w.get_object(op, "Target"), "Location");
+        const Vec3 d{m[3][0] - marker.x, m[3][1] - marker.y, m[3][2] - marker.z}, aim{target.x - marker.x, target.y - marker.y, target.z - marker.z};
+        const float away = std::sqrt(d.x*d.x + d.y*d.y + d.z*d.z), length = std::sqrt(aim.x*aim.x + aim.y*aim.y + aim.z*aim.z);
+        CHECK(away > 1.f && away < 150.f);  // the barrel of a rifle
+        if (aimed) CHECK((d.x*aim.x + d.y*aim.y + d.z*aim.z) / (away * length) > .9f);  // and it points at the target
+    };
+    for (auto* op : shooters) {
+        CHECK(w.kismet()->activate_input(op, 0));
+        muzzle(op, false);
+        game.tick();
+        muzzle(op, true);
+    }
+}
