@@ -3,7 +3,7 @@ title: Keep the drawn movers resolved when packages come or go
 kind: perf
 scope: engine
 status: host-proven
-commits: [10e1a08c]
+commits: [10e1a08c, 880df990]
 files: [src/core/scene_binding.cpp, src/core/scene_binding.h, src/vita/scene_app.cpp, src/vita/me_main.cpp, src/vita/me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---

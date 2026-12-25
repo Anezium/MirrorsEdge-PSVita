@@ -3,7 +3,7 @@ title: A pawn on a bone, or without collision, is in the volume of its base
 kind: rule
 scope: engine
 status: host-proven
-commits: [14e8ae1d]
+commits: [14e8ae1d, 43e5c274]
 files: [src/core/actor_collision.cpp, tools/pc_function_bench/cases_touches.py, tools/pc_function_bench/host_collision.cpp]
 games: [Mirror's Edge]
 ---
