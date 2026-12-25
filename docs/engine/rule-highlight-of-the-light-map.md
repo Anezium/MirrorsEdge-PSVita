@@ -41,8 +41,10 @@ E2 40,766,752 to 40,666,656, E6 40,596,352 to 40,567,424, E7 37,195,696 to 37,08
 Two other values of k were tried on the same views and were worse: the median (.0494) and the mean of the square root (.0481).
 
 ## Limits and reuse
-- Five views of 82 get worse by more than .005: `j15` (.054, a pane of frosted glass seen from the front fills it), `st1_b3` (.026, a wall
-  seen from the front), `i06`, `i15`, `i18` (.007 to .011). A baked colour cannot follow the view.
+- Five views of 82 get worse by more than .005. Two of them say nothing about this rule. `j15` (+.054): the glass door is open on the PC
+  and shut in the cooked scene. `st1_b3` (+.026): the wall and the door, two materials, were both too light by the same factor of 1.23
+  before the change, so the exposure noted for that capture is probably wrong. The wall has no blue in its DiffuseColor, yet the PC shows
+  .27 of it; the highlight gives .10. `i06`, `i15` and `i18` lose .007 to .011: a baked colour cannot follow the view.
 - The floor of the lobby, railings and brushed metal stay too dark: their highlight points at the windows.
 - SP00 has its own cook (`me_cook_scene`) and does not change.
 - Not seen on a console yet.
