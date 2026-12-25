@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 170)
+## Optimisations (`perf`, 171)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -154,6 +154,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The encoded sounds of a zone leave with it](perf-release-zone-sounds.md) | engine | host-proven | On the console the encoded sounds took 22.3 MB in the second zone of Flight and 40.4 MB in the sixth, of a heap of 250 MB. |
 | [The first tree of a mesh reads its skeleton and leaves the triangles](perf-skeleton-before-triangles.md) | engine | host-proven | The picture stood still when a guard or a weapon came for the first time: 60 to 104 ms in the `mesh` timer of r13 in Flight. |
 | [The next snapshot does not wait for the display](perf-early-snapshot.md) | engine | host-proven | After its tick the game thread waits for the whole draw job of the frame before, then makes the snapshot of the new frame. |
+| [The placement of a component comes from an index](perf-component-index.md) | engine | host-proven | A check that takes any contact asks which of the things it met [comes first in the octree](rule-first-contact-of-a-check.md). |
 | [The walk of the pedestrians, the same answers for a third of the cost](perf-pedestrians-walk.md) | engine | host-proven | The 32 people of the station cost 0.62 M instructions per tick on the Mac host: 2.9 ms of the game thread on the Vita, COMPUTED. |
 | [Time every GPU scene of a frame without the wait for the screen](perf-gpu-scenes.md) | engine | host-proven | The GPU times of the frame probe start before the CPU records anything and end with the last scene, which waits for the screen. |
 | [Unlink the navigation of a leaving level by class, not by name](perf-unload-navigation.md) | engine | host-proven | A departure spends about a tenth of its time in the navigation: 3.5 of 31.9 ms on the host, over 41 departures of a Flight run. |

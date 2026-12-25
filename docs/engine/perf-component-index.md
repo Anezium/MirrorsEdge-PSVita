@@ -3,7 +3,7 @@ title: The placement of a component comes from an index
 kind: perf
 scope: engine
 status: host-proven
-commits: []
+commits: [619cb15b]
 files: [src/core/collision.cpp, src/core/collision.h, src/core/level_collision.cpp, src/core/level_collision.h, src/vita/me_main.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -40,7 +40,7 @@ MEASURED on the host, Linux, 25 December:
 - The three touched objects compile for the Vita in the normal and in the trial program.
 
 ## Gain
-Not measured. Frame 8602 is a frame of the console, and the host has no tick with the same loads, so it is not proven that the
+Host: not measured. Vita: not measured. Frame 8602 is a frame of the console, and the host has no tick with the same loads, so it is not proven that the
 walk is what that tick paid for. By the code, a contact costs a binary search per level in place of a walk of up to 1028 placements.
 
 ## Limits and reuse
