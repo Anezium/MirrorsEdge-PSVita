@@ -100,6 +100,20 @@ def settings(out, game, languages):
             yield f"settings: no texts in {language}"
 
 
+def reach(out):
+    """The draw distances of the level pack. The game draws everything without them, or with those of other scenes, and only the log says so."""
+    path = out / "sp01b/levels.reach"
+    data = path.read_bytes() if path.is_file() else b""
+    if data[:4] != b"VDR1" or len(data) < 12:
+        yield "draw distances: sp01b/levels.reach is not there"
+        return
+    count = int.from_bytes(data[4:8], "little")
+    named = {data[12 + 32 * i:44 + 32 * i] for i in range(count)}
+    scenes = {hashlib.sha256(p.read_bytes()).digest() for p in out.glob("sp01b/E*/scene/*.vsc")}
+    if not named or named != scenes:
+        yield "draw distances: sp01b/levels.reach is of other scenes"
+
+
 def crowd(out):
     for folder in CROWDS:
         rows = out / folder / "crowd.list"
@@ -117,6 +131,8 @@ def check(src, out, game, languages):
         missing += films(out, game, languages)
     if (src / "tools/me_cook_menus.cpp").is_file():
         missing += [*menus(out), *settings(out, game, languages)]
+    if (src / "src/vita/draw_reach.h").is_file():
+        missing += reach(out)
     if '"--crowd"' in (src / "tools/me_cook_characters.cpp").read_text(encoding="utf-8"):
         missing += crowd(out)
     return missing

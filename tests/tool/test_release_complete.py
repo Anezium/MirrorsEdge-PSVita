@@ -1,5 +1,6 @@
 """A package without something that its program can show is red, and the cook makes each language and each character itself."""
 import contextlib
+import hashlib
 import io
 import re
 import shutil
@@ -83,6 +84,18 @@ class Complete(unittest.TestCase):
         self.assertEqual(self.missing(), ["settings: game/Engine/Config/BaseEngine.ini is not the one of the PC game"])
         (self.game / "Engine/Config/BaseEngine.ini").unlink()
         self.assertEqual(self.missing(), ["settings: the PC game has none in Engine/Config"])
+
+    def test_the_draw_distances_are_those_of_the_scenes(self):
+        self.put(self.src / "src/vita/draw_reach.h", "x")
+        self.assertEqual(self.missing(), ["draw distances: sp01b/levels.reach is not there"])
+        digests = []
+        for zone in ("E0", "E1"):
+            self.put(self.out / f"sp01b/{zone}/scene/Escape_p.vsc", zone)
+            digests.append(hashlib.sha256(zone.encode()).digest())
+        (self.out / "sp01b/levels.reach").write_bytes(b"VDR1" + bytes([2, 0, 0, 0, 0, 0, 0, 0]) + b"".join(digests))
+        self.assertEqual(self.missing(), [])
+        self.put(self.out / "sp01b/E1/scene/Escape_p.vsc", "cooked again")
+        self.assertEqual(self.missing(), ["draw distances: sp01b/levels.reach is of other scenes"])
 
     def test_an_empty_file_is_a_missing_one(self):
         self.put(self.out / "films/scene_01_FRA.mp4", "")
