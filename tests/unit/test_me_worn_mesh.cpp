@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <set>
 
 #include "core/actor_collision.h"
 #include "core/animtree.h"
@@ -111,8 +112,9 @@ TEST(me_worn_mesh_gives_its_collision) {
     CHECK_EQ(train.other + roof.other, 0);
 }
 
-// The ride on the roof of the train, chapter 4. The rings of the tunnel run past her, and Kismet gives each one a bar or none at
-// every round. She stands still: a bar that comes by must touch her, and the level takes 20 for it (SeqEvent_Touch, SeqAct_CauseDamage).
+// The ride on the roof of the train, chapter 4. The rings of the tunnel run past her, and Kismet gives some of them a bar or none
+// at every round. She stands still on the roof: a bar that comes by must touch her, and the level takes 20 for it (SeqEvent_Touch,
+// SeqAct_CauseDamage). A bar blocks nobody, so only the mover can tell that it covers her.
 TEST(me_campaign_bars_of_the_tunnel_hurt_her) {
     const char *data = std::getenv("ME_CAMPAIGN_DATA_ROOT"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
     if (!data || !stage || !table) {
@@ -140,24 +142,46 @@ TEST(me_campaign_bars_of_the_tunnel_hurt_her) {
     std::string why = start.error;
     if (!why.empty() || !game.resume_checkpoint("Train_Ride", why)) throw std::runtime_error(why);
     auto* her = w.get_object(w.local_player()->controller(), "Pawn");
+    // The trigger that sends the trains off, and the car whose roof she rides (export numbers of the package, from 1).
+    Object *leave = nullptr, *car = nullptr;
+    for (auto* o : w.linker().objects()) {
+        if (!o || !o->package || o->package->name() != "Subway_Train_Spt") continue;
+        if (o->export_index + 1 == 7486) leave = o;
+        if (o->export_index + 1 == 2547) car = o;
+    }
+    CHECK(leave && car);
+    if (!leave || !car) return;
     PadSample pad{};
     pad.dt = 1.f / 30;
-    int hits = 0, others = 0, worn = 0;
-    size_t swaps = 0;
-    for (int frame = 0; frame < 900 && w.is_live(her); ++frame) {
+    const float at_x = w.get_vec(car, "Location").x, at_y = 21920;
+    int hits = 0, others = 0, worn = 0, riding = 0;
+    std::set<Object*> rings;
+    bool on_roof = false;
+    for (int frame = 0; frame < 1700 && w.is_live(her); ++frame) {
+        if (frame == 5) w.set_vec(her, "Location", w.get_vec(leave, "Location"));
+        Vec3 lo{}, hi{};
+        if (!on_roof && frame > 5 && collision_world()->component_box(w.get_object(car, "StaticMeshComponent"), &lo, &hi) &&
+            lo.y < at_y - 1000 && hi.y > at_y + 350) {
+            on_roof = true;
+            w.set_vec(her, "Location", {at_x, at_y, hi.z + 100});
+            w.set_vec(her, "Velocity", {});
+        }
         const int before = apt::property(her, "Health").as<int32_t>(PropKind::Int);
         if (!game.tick(pad)) throw std::runtime_error("the ride stopped");
         const int lost = before - apt::property(her, "Health").as<int32_t>(PropKind::Int);
         hits += lost == 20;
         others += lost > 0 && lost != 20;
-        swaps = std::max(swaps, w.mesh_swaps().size());
+        riding += on_roof && w.get_object(her, "Base") == car;
         for (const auto& swap : w.mesh_swaps()) {
-            Vec3 lo, hi;
+            if (swap.actor->package->name() != "Subway_Train_Spt") continue;
+            rings.insert(swap.actor);
             worn += w.get_bool(swap.actor, "bCollideActors") && collision_world()->component_box(swap.component, &lo, &hi);
         }
     }
-    std::printf("    %zu rings changed, solid in %d ticks, %d blows of 20, %d others\n", swaps, worn, hits, others);
-    CHECK(swaps == 4);
+    std::printf("    %d ticks on the train, %zu rings changed, solid in %d, %d blows of 20, %d others\n", riding, rings.size(), worn, hits, others);
+    CHECK(riding > 1000);
+    CHECK(!rings.empty());
     CHECK(worn > 0);
     CHECK(hits > 0);
+    CHECK_EQ(others, 0);
 }
