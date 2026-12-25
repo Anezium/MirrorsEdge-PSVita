@@ -67,6 +67,8 @@
 #include "vita/me_film_gxm.h"
 #include "vita/me_hud_gxm.h"
 #include "vita/me_menu_draw.h"
+#include "vita/menu_pictures.h"
+#include "vita/screen_picture.h"
 #include "vita/me_pad_replay.h"
 #include "core/engine_clock.h"
 #include "vita/probes.h"
@@ -535,7 +537,7 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
     std::unique_ptr<amr::vita::TitleCity> city;
     amr::vita::MenuDraw draw(menu_pack, amr::me_language_code(profile.language));
     const auto leave = [&](const std::string& why) {
-        if (!why.empty()) report(file, "Real title: " + why);
+        if (!why.empty()) report(file, "Real title failed, our old menus from now on: " + why);
         scene_log = nullptr;
         return why.empty();
     };
@@ -628,11 +630,20 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
             last = now;
             order = title.frame(pad);
             title.menus().give_back();
-            title.menus().take_notes();
+            for (const auto& note : title.menus().take_notes()) {
+                std::fprintf(file, "title menu %s heap_used=%u\n", note.c_str(), unsigned(mallinfo().uordblks));
+                if (amr::vita::menu_pictures) amr::vita::menu_pictures->hear(note, now);
+            }
             // A film covers the menus and the city: the menus give their memory back while it plays.
             const bool film = show.films.playing();
             draw.stage(order || film ? nullptr : &title.menus().runtime(), float(now / 1000 % 3600000) / 1000.f);
             renderer->wait_previous_frame();
+            if (amr::vita::menu_pictures) {
+                if (const auto name = amr::vita::menu_pictures->take(now); !name.empty()) {
+                    const char* failed = amr::vita::write_screen_picture((std::string(root) + "/" + name).c_str());
+                    std::fprintf(file, "menu picture %s: %s\n", name.c_str(), failed ? failed : "written");
+                }
+            }
             show.frame();
             if (!draw.flush(*renderer)) {
                 if (!city) throw std::runtime_error(draw.error());
@@ -1488,8 +1499,9 @@ int main() {
         amr::check_parts_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/check_parts_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME ray_triangles=%d check_parts_slow=%d\n", amr::ray_triangles, amr::check_parts_slow);
         amr::me_no_hull_push = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_hull_push.flag", &mode_stat) == 0;
+        amr::no_moving_hull = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_moving_hull.flag", &mode_stat) == 0;
         amr::no_hit_materials = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_hit_materials.flag", &mode_stat) == 0;
-        std::fprintf(file, "ME no_hull_push=%d no_hit_materials=%d\n", amr::me_no_hull_push, amr::no_hit_materials);
+        std::fprintf(file, "ME no_hull_push=%d no_moving_hull=%d no_hit_materials=%d\n", amr::me_no_hull_push, amr::no_moving_hull, amr::no_hit_materials);
         amr::travel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/travel_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME travel_slow=%d\n", amr::travel_slow);
         amr::copy_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/copy_slow.flag", &mode_stat) == 0;
@@ -1534,6 +1546,8 @@ int main() {
         std::fprintf(file, "ME bot_heads_off=%d\n", amr::bot_heads_off);
         amr::walk_contact_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/walk_contact_off.flag", &mode_stat) == 0;
         std::fprintf(file, "ME walk_contact_off=%d\n", amr::walk_contact_off);
+        amr::own_sounds = sceIoGetstat(AMR_VITA_DATA_ROOT "/own_sounds.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME own_sounds=%d\n", amr::own_sounds);
         amr::walk_twice_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/walk_twice_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME walk_twice_slow=%d\n", amr::walk_twice_slow);
         amr::reach_walk_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/reach_walk_slow.flag", &mode_stat) == 0;
@@ -1673,6 +1687,8 @@ int main() {
         std::fprintf(file, "ME head_focus_bind_slow=%d\n", amr::head_focus_bind_slow);
         amr::guard_ticks_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/guard_ticks_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME guard_ticks_slow=%d\n", amr::guard_ticks_slow);
+        amr::move_test_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/move_test_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME move_test_slow=%d\n", amr::move_test_slow);
         amr::scene_slots_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/scene_slots_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME scene_slots_slow=%d\n", amr::scene_slots_slow);
         experiments.fall_frame = sceIoGetstat(AMR_VITA_DATA_ROOT "/fall_frame.flag", &mode_stat) == 0;
@@ -1737,6 +1753,10 @@ int main() {
     };
     amr::me_real_menus = sceIoGetstat(AMR_VITA_DATA_ROOT "/real_menus.flag", &st) == 0;
     log(std::string("real menus: ") + (amr::me_real_menus ? "on" : "off"));
+    if (static amr::vita::MenuPictures pictures; sceIoGetstat(AMR_VITA_DATA_ROOT "/menu_pictures.flag", &st) == 0) {
+        amr::vita::menu_pictures = &pictures;
+        log("menu pictures: on");
+    }
     // The last chapter with a live.flag starts at once.
     auto chapter = amr::MeChapter::SP00;
     for (const auto installed : chapters)

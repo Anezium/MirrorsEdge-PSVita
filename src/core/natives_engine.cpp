@@ -842,6 +842,7 @@ bool far_move_actor(World& world, Object* actor, Vec3 destination, bool no_check
         (world.get_bool(actor, "bStatic") || !world.get_bool(actor, "bMovable")))
         return false;
     const Vec3 before = world.get_vec(actor, "Location");
+    const bool me = world.linker().profile() == GameProfile::MirrorsEdge;
     bool placed = true;
     if (!no_check) {
         const bool fit_world = world.get_bool(actor, "bCollideWorld") ||
@@ -853,7 +854,7 @@ bool far_move_actor(World& world, Object* actor, Vec3 destination, bool no_check
         const auto now = world.get_vec(actor, "Location");
         const uint8_t physics = world.get_byte(actor, "Physics");
         const bool encroacher = world.get_bool(actor, "bCollideActors") &&
-            (physics == 7 || physics == 10 || world.get_bool(actor, "bCollideAsEncroacher"));
+            (physics == 7 || physics == 10 || (!me && world.get_bool(actor, "bCollideAsEncroacher")));
         if (!encroacher && (now.x != before.x || now.y != before.y || now.z != before.z)) return placed;
     }
     if (placed) {
@@ -872,6 +873,13 @@ bool far_move_actor(World& world, Object* actor, Vec3 destination, bool no_check
                 // Its flight step puts the crew in place after the turn (me_helicopter.cpp).
                 if (helicopter && world.get_bool(child, "bHardAttach")) continue;
                 const Vec3 origin = world.get_vec(child, "Location");
+                // 0x00c154d0, with this order of the sums. The base is still at its old place.
+                if (me) {
+                    const Vec3 now = world.get_vec(actor, "Location");
+                    far_move_actor(world, child, {origin.x + destination.x - now.x, origin.y + destination.y - now.y,
+                                                  origin.z + destination.z - now.z}, no_check, true);
+                    continue;
+                }
                 far_move_actor(world, child, {origin.x + (destination.x - before.x),
                                                origin.y + (destination.y - before.y),
                                                origin.z + (destination.z - before.z)}, no_check, true);
@@ -880,7 +888,8 @@ bool far_move_actor(World& world, Object* actor, Vec3 destination, bool no_check
         world.set_vec(actor, "Location", destination);
     }
     actor_refresh_collision_components(actor);
-    if (attached_move && !world.get_bool(actor, "bHardAttach") &&
+    // The PC (0x00c15290) leaves the relative place alone: here it would be measured from the old place of the base.
+    if (!me && attached_move && !world.get_bool(actor, "bHardAttach") &&
         world.get_byte(actor, "Physics") != 7 && !obj_ref(world, actor, "BaseSkelComponent")) {
         if (auto* base = world.get_object(actor, "Base")) {
             const auto origin = world.get_vec(base, "Location");

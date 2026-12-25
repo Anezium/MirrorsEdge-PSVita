@@ -246,8 +246,28 @@ void MeMenus::keys(const MeMenuPad& pad) {
 void MeMenus::step(float dt) {
     if (me_films) me_films->step(dt);
     runtime_->tick(dt);
+    note_pages();
     if (const auto loan = std::exchange(ui::last_loan, {}); loan.objects)
         notes_.push_back("scenes read: " + std::to_string(loan.objects) + " objects us=" + std::to_string(loan.us) + " for " + loan.scene);
+}
+
+// For the log: a line when a page opens and one when it closes. The messages of the training come while she runs and are no page.
+void MeMenus::note_pages() {
+    const auto scenes = apt::property(runtime_->client, "ActiveScenes").array();
+    auto* const* list = static_cast<Object**>(scenes.data);
+    if (!scenes.num && pages_.empty()) return;
+    for (size_t i = pages_.size(); i-- > 0;) {
+        if (std::find(list, list + scenes.num, pages_[i].first) != list + scenes.num) continue;
+        notes_.push_back("real menu page closed: " + pages_[i].second);
+        pages_.erase(pages_.begin() + i);
+    }
+    for (int32_t i = 0; i < scenes.num; ++i) {
+        auto* scene = list[i];
+        if (!scene || std::any_of(pages_.begin(), pages_.end(), [&](const auto& page) { return page.first == scene; })) continue;
+        if (apt::is_a(scene, "TdUIScene_TutorialHUDMessage")) continue;
+        pages_.emplace_back(scene, names().str(scene->name));
+        notes_.push_back("real menu page open: " + pages_.back().second);
+    }
 }
 
 void MeMenus::give_back() {

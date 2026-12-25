@@ -1087,13 +1087,39 @@ struct Cook {
             prog->second = graph::Compiler(obj,settings).compile(info.blend);
         }
         const bool multiplies = decals.drawing && info.blend == MaterialBlend::Modulate;
-        const bool still = multiplies && !prog->second.complete();
-        if (still && !still_programs.count(obj)) {
-            // A decal is one stored picture, so one that slides over its wall (foam on water) stands where it begins.
+        bool still = !special && obj && !prog->second.complete();
+        // An additive graph keeps its Panner for the waves. One that is no wave falls back to the still picture too.
+        const bool slides = info.blend == MaterialBlend::Additive && std::any_of(prog->second.code.begin(),prog->second.code.end(),
+                                                                                [](const auto& n) { return n.op == graph::Op::Pan; });
+        // A blended surface with a soft edge against what stands behind it: the program is whole, but no picture holds the edge.
+        const bool soft = !special && obj && info.blend == MaterialBlend::Translucent && prog->second.complete() &&
+                          (graph::streams(prog->second,4) & graph::view_input);
+        if ((still || slides || soft) && !still_programs.count(obj)) {
+            // A surface is one stored picture, so one that slides or turns over its mesh (water, foam, a fan) stands where it
+            // begins. Without this a waterfall is a grey wall.
             graph::Settings settings;
             settings.still = true;
             settings.sky = sky;
-            still_programs.emplace(obj, graph::Compiler(obj, settings).compile(info.blend));
+            if (!multiplies) {
+                settings.keep_dark = settable->count(obj) != 0;
+                settings.mirror = sky_light;
+                settings.film = [](Object* t) { return screens.find(t) != nullptr; };
+                if (highlights) settings.load = [this](Object* tex) { return source(tex,64); };
+            }
+            const auto it = still_programs.emplace(obj, graph::fullest([&](float away) {
+                settings.away = away;
+                return graph::Compiler(obj, settings).compile(info.blend);
+            })).first;
+            if (info.blend == MaterialBlend::Translucent)
+                graph::add_moments(it->second, [&](float clock) {
+                    settings.clock = clock;
+                    return graph::Compiler(obj, settings).compile(info.blend);
+                });
+        }
+        still = still && (multiplies || still_programs.at(obj).complete());
+        if (soft) {
+            const auto& q = still_programs.at(obj);
+            still = q.complete() && !(graph::streams(q,4) & graph::view_input);
         }
         const auto& p = still ? still_programs.at(obj) : prog->second;
         const unsigned used = graph::streams(p,mesh ? mesh->num_tex_coords : 2);
@@ -1164,14 +1190,18 @@ struct Cook {
             const bool additive = info.blend == MaterialBlend::Additive;
             if (additive && !special && obj) {
                 auto [known, unseen] = beams.try_emplace(obj);
-                if (unseen) known->second = beam::match(p);
+                if (unseen) known->second = beam::match(prog->second);
                 compiled = known->second ? lower_beam(*known->second,info,p,mesh,first,count,mat,rule)
-                         : lower_waves(info,p,mat,rule) ||
-                                           lower_added(info,p,mesh,first,count,mat,rule);
+                                         : lower_waves(info,prog->second,mat,rule);
+                if (!compiled && !known->second) {
+                    still |= slides;
+                    compiled = lower_added(info,still ? still_programs.at(obj) : p,mesh,first,count,mat,rule);
+                }
             } else if (!special && info.blend != MaterialBlend::Modulate) {
                 const auto live = settable->find(obj);
                 graph::Settings pictures;
                 pictures.sky = sky;
+                pictures.still = still;
                 if (highlights) pictures.load = [this](Object* tex) { return source(tex,64); };
                 tint = moved == colours->end() || loi || lit || shaded ? std::nullopt : moving_tint(obj,info,p,moved->second,mesh,first,count,pictures);
                 states = material_states(obj,info.blend,p,live == settable->end() ? nullptr : &live->second,loi,8,pictures,
@@ -1208,6 +1238,7 @@ struct Cook {
                     mat.flags |= vita::SceneMaterial::kBaseTint;
                 }
             }
+            if (still && compiled) rule += " diagnostic=still-picture";
             if (!compiled) {
                 if (!special && !additive && p.control_only(info.texture) && !info.opacity_texture) {
                     rule += " diagnostic=excluded-control-texture";

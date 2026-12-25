@@ -38,6 +38,8 @@
 #include "vita/me_hud_gxm.h"
 #include "core/me_texts.h"
 #include "vita/me_menu_draw.h"
+#include "vita/menu_pictures.h"
+#include "vita/screen_picture.h"
 #include "vita/me_pad_replay.h"
 #include "vita/me_scene_material.h"
 #include "vita/me_sp01_vita.h"
@@ -701,6 +703,13 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             }
         }
         float replay_dt = 0.f;
+        if (menu_pictures) {
+            if (const auto name = menu_pictures->take(now_us()); !name.empty()) {
+                render_owner.wait();
+                const char* failed = write_screen_picture((std::string(AMR_VITA_DATA_ROOT "/") + name).c_str());
+                log_line(log, "menu picture %s: %s", name.c_str(), failed ? failed : "written");
+            }
+        }
         if (live_me) {
 #ifdef ME_AUTO_PLAYER
             if (options.route) {
@@ -1169,7 +1178,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             if (menus) {
                 // The thread that draws has joined, or let go (early_snapshot): it reads the list of `stage`, no scene.
                 menus->give_back();
-                for (const auto& note : menus->take_notes()) log_line(log, "%s menu %s", live_tag, note.c_str());
+                for (const auto& note : menus->take_notes()) {
+                    log_line(log, "%s menu %s", live_tag, note.c_str());
+                    if (menu_pictures) menu_pictures->hear(note, now_us());
+                }
             }
             if (menus) menu_draw.stage(menus->scene_open() ? &menus->runtime() : nullptr, float(simulated / 1000 % 3600000) / 1000.f);
             tick_us += simulated - tick;
