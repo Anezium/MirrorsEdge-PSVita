@@ -27,6 +27,7 @@
 #include "core/spawn_cost.h"
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
+#include "vita/heap_log.h"
 #include "vita/probes.h"
 #include "vita/lock_waits.h"
 #include "vita/me_audio_bridge.h"
@@ -460,7 +461,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             stream_memory("published");
             const auto& pools = resident.pools();
             log_line(log, "stream_usage frame=%u heap=%u vertex=%u index=%u texture=%u light=%u lod=%u",
-                     frame, unsigned(mallinfo().uordblks), unsigned(pools.used(levels::Vertex)),
+                     frame, logged_heap().used, unsigned(pools.used(levels::Vertex)),
                      unsigned(pools.used(levels::Index)), unsigned(pools.used(levels::Texture)),
                      unsigned(pools.used(levels::Light)), unsigned(pools.used(levels::Lod)));
         }
@@ -713,11 +714,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 
 #ifdef ME_VITA
         // Tells a slow leak from data that is loaded once.
-        if (live_me && tick >= next_heap_log) {
+        if (heap_log && live_me && tick >= next_heap_log) {
             next_heap_log = tick + heap_log_us;
-            const auto heap = mallinfo();
-            log_line(log, "play_heap frame=%d uordblks=%u arena=%u", frames + 1,
-                     unsigned(heap.uordblks), unsigned(heap.arena));
+            const auto heap = logged_heap();
+            log_line(log, "play_heap frame=%d uordblks=%u arena=%u", frames + 1, heap.used, heap.arena);
         }
         FrameRecord* const last_cost = frames ? probe.at(probe.count() - 1) : nullptr;
         FrameRecord* const cost = live_me ? probe.begin() : nullptr;

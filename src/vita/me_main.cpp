@@ -59,6 +59,7 @@
 #include "vita/scene_prefetch.h"
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
+#include "vita/heap_log.h"
 #include "automation/device_record.h"
 #include "vita/scene_app.h"
 #include "core/test_switch.h"
@@ -1136,6 +1137,8 @@ int main() {
         std::fprintf(file, "ME prop_clips_slow=%d\n", amr::vita::prop_clips_slow);
         amr::vita::npc_scan_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/npc_scan_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME npc_scan_slow=%d\n", amr::vita::npc_scan_slow);
+        amr::full_skel_mesh = sceIoGetstat(AMR_VITA_DATA_ROOT "/full_skel_mesh.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME full_skel_mesh=%d\n", amr::full_skel_mesh);
         amr::mesh_frame_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mesh_frame_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME mesh_frame_slow=%d\n", amr::mesh_frame_slow);
         amr::mover_bind_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_bind_slow.flag", &mode_stat) == 0;
@@ -1185,6 +1188,8 @@ int main() {
         std::fprintf(file, "ME sources_slow=%d\n", amr::sources_slow);
         amr::templates_together = sceIoGetstat(AMR_VITA_DATA_ROOT "/templates_together.flag", &mode_stat) == 0;
         std::fprintf(file, "ME templates_together=%d\n", amr::templates_together);
+        amr::vita::heap_log = sceIoGetstat(AMR_VITA_DATA_ROOT "/heap_log.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME heap_log=%d\n", amr::vita::heap_log);
         experiments.stream_fixed = sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_elastic.flag", &mode_stat) != 0;
         std::fprintf(file, "ME stream_fixed_budget=%d stream_elastic=%d\n", experiments.stream_fixed, !experiments.stream_fixed);
         experiments.stream_wait_flat = sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_wait_flat.flag", &mode_stat) == 0;
