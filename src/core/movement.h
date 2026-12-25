@@ -48,7 +48,11 @@ class CollisionWorld {
 public:
     virtual ~CollisionWorld() = default;
     // End the group before running script, reporting contacts or writing poses.
-    uint64_t next_sweep_batch() { return ++sweep_batch_; }
+    // One count for all collision worlds: what is kept for a batch of the one before never fits a batch of this one.
+    uint64_t next_sweep_batch() {
+        static uint64_t batch = 0;
+        return ++batch;
+    }
     // A group for one native probe, or 0 for casts that stand alone.
     uint64_t next_probe_batch() { return probe_batch_slow ? 0 : next_sweep_batch(); }
     // A cylinder of Radius/HalfHeight, approximated by the box extent
@@ -104,7 +108,6 @@ public:
     }
 
 private:
-    uint64_t sweep_batch_ = 0;
 };
 
 // A CollisionWorld over a CollisionGeometry. The level build and the unit

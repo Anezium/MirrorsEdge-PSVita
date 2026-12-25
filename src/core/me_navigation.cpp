@@ -5,6 +5,7 @@
 #include "actor_collision.h"
 #include "crowd.h"
 #include "departures.h"
+#include "host_checks.h"
 #include "linker.h"
 #include "movement.h"
 #include "me_trace.h"

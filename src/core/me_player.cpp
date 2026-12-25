@@ -21,6 +21,7 @@
 #include "actor_collision.h"
 #include "animtree.h"
 #include "audio_runtime.h"
+#include "host_checks.h"
 #include "kismet.h"
 #include "linker.h"
 #include "matinee.h"
