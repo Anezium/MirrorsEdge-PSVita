@@ -17,6 +17,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_set>
@@ -517,7 +518,14 @@ private:
 struct AudioRuntimeOptions {
     std::string asset_dir;    // directory holding audio-manifest.txt
     std::string captions;     // the audio.vst of another language than the voices; else the one of asset_dir
-    uint32_t seed = 0x51ED2701u;
+    uint32_t seed = next_seed();
+    // On the PC rand() runs on from level to level (0x00b101ad). Here every level has its own mixer, so once a
+    // program has given a seed each mixer takes the next one. Without a seed each starts the same, for the tests.
+    inline static std::optional<uint32_t> start_seed;
+    static uint32_t next_seed() {
+        if (!start_seed) return 0x51ED2701u;
+        return *start_seed = *start_seed * 1664525u + 1013904223u;
+    }
     int max_voices = 32;
     bool trace = false;
     bool level_trace = false;
@@ -708,6 +716,7 @@ public:
     // Capture (host WAV): the mixed blocks of the run.
     void set_capture(bool on);
     bool write_wav(const std::string& path);
+    void play_on(float dt);
     void hold_output(bool on);
     void flush_output();
     void shutdown_output();
@@ -943,6 +952,7 @@ AudioRuntime* audio_instance(const Vm& vm);
 void release_world_audio(const World& world);
 void audio_clear_kismet_poll();
 void audio_tick(float dt, bool paused);
+void audio_play_on(float dt);  // the world waits for its levels, the sounds do not
 void audio_shutdown_output();
 void audio_set_options(const AudioRuntimeOptions& options);
 const AudioRuntimeOptions& audio_options();

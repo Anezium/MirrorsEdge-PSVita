@@ -1697,6 +1697,11 @@ int main() {
             log("ME replay seed=" + std::to_string(tape.seed()) + " frames=" + std::to_string(tape.size()));
         }
     }
+    if (!replay && !route_boot) {
+        const auto counter = uint32_t(sceKernelGetSystemTimeWide());
+        amr::core_start_random(counter);
+        log("random numbers from " + std::to_string(counter));
+    }
     bool resume_story = false;
     amr::MeMenuOrder order;
     amr::vita::LoadingFrame loading;

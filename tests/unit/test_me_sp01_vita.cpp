@@ -11070,6 +11070,13 @@ TEST(me_flight_block_while_loading_holds_the_world_in_slices) {
         CHECK_EQ(p.buttons_locked(), p.locks + 1);
         int held = 0;
         size_t worst = 0, last = p.missing();
+        CHECK(audio_instance() && audio_instance()->ready());
+        const auto heard = [] {
+            audio_instance()->flush_output();
+            return audio_instance()->stats().voice_frames;
+        };
+        const auto sound = heard();
+        CHECK(sound > 0u);
         while (p.missing() && held < 3000) {
             p.lift.ticks(1, 0, true);
             ++held;
@@ -11085,6 +11092,8 @@ TEST(me_flight_block_while_loading_holds_the_world_in_slices) {
                     place.what, before, held, worst);
         CHECK_EQ(p.missing(), 0u);
         CHECK_EQ(worst, 1u);
+        // The sounds of the place play on, at least one of them in each held tick.
+        CHECK(heard() - sound >= uint64_t(held - 1) * 48000 / 60);
         p.lift.ticks(1);
         CHECK_EQ(p.w.frame(), frame + 1);
         CHECK_EQ(p.buttons_locked(), p.locks);
