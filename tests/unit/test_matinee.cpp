@@ -629,6 +629,58 @@ TEST(matinee_move_track_follows_unlisted_bases_and_skips_dead_or_skeletal_childr
     CHECK(near(w.get_vec(skel, "Location").x, 0.f));
 }
 
+// A panel shakes on a lift that goes up.
+TEST(matinee_me_relative_move_follows_a_translating_hard_base) {
+    Fixture f;
+    if (!load_retail(f)) return;
+    RetailMovement retail;
+    auto b = f.builder();
+    auto& w = *f.world;
+    auto* base = b.make("Engine.InterpActor", nullptr, "Lift");
+    auto* child = b.make("Engine.InterpActor", nullptr, "Panel");
+    CHECK(base && child);
+    if (!base || !child) return;
+    w.adopt_streamed_level(nullptr, {base, child});
+    w.set_vec(base, "Location", {100, 0, 10});
+    w.set_vec(child, "Location", {118, 0, 60});
+    w.set_vec(child, "RelativeLocation", {18, 0, 50});
+    w.set_object(child, "Base", base);
+    Builder::add_object(base, "Attached", child);
+    w.set_bool(child, "bHardAttach", true);
+    w.set_bool(child, "bBlockActors", true);
+    w.set_bool(child, "bIgnoreBaseRotation", true);
+    w.set_byte(child, "Physics", 0);
+    auto lift = make_rig(f, "Actor");
+    auto shake = make_rig(f, "Actor", true);
+    bind_actor(f, lift, base);
+    bind_actor(f, shake, child);
+    Builder::vector_curve(lift.track, "PosTrack", {{0.f,{100,0,10}}, {1.f,{100,0,410}}});
+    Builder::set_byte(shake.track, "MoveFrame", 1);
+    Builder::vector_curve(shake.track, "PosTrack", {{0.f,{0,0,0}}, {1.f,{0,4,0}}});
+    std::string err;
+    CHECK(f.kismet->adopt_sequence(lift.seq, &err));
+    CHECK(f.kismet->adopt_sequence(shake.seq, &err));
+    CHECK(f.kismet->activate_input(lift.interp, 0));
+    CHECK(f.kismet->activate_input(shake.interp, 0));
+    f.kismet->tick(.25f);
+    f.kismet->tick(.25f);
+    const auto mid = w.get_vec(child, "Location");
+    CHECK(near(w.get_vec(base, "Location").z, 210.f));
+    CHECK(near(mid.y, 2.f));
+    CHECK(near(mid.z, 260.f));
+    // A Stop leaves the panel where it is on the lift (0x00e5232a), and the lift takes it along.
+    CHECK(f.kismet->activate_input(shake.interp, 2));
+    f.kismet->tick(.25f);
+    CHECK(near(w.get_vec(base, "Location").z, 310.f));
+    const auto stopped = w.get_vec(child, "Location");
+    CHECK(near(stopped.y, 2.f));
+    CHECK(near(stopped.z, 360.f));
+    f.kismet->tick(.5f);
+    const auto end = w.get_vec(child, "Location");
+    CHECK(near(end.y, 2.f));
+    CHECK(near(end.z, 460.f));
+}
+
 TEST(matinee_me_carries_walking_pawns_with_a_rotating_and_descending_base) {
     Fixture f;
     std::string err;

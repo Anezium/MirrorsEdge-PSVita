@@ -44,3 +44,5 @@ and the collision.
 ## Limits and reuse
 In `test_me_sp01_kismet_ai.cpp` the expected count `swat_ends` went from 4 to 5, because a stopped animation now gives two
 outputs. That test has not run since the change. For `SeqAct_TdTutorialCompleted` see the entry of the story nodes that wait.
+
+A guard animation counted as "not simulated" in the list of gaps although `activate_input` plays it. It is off that list now. `me_campaign_animation_without_a_guard_ends` holds this and the end without a guard.
