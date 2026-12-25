@@ -18,7 +18,7 @@ the hull with the inverse of the matrix of the component. That inverse is an est
 
 ## Change
 - `box_hull_check` and `box_element_check` are those two functions, `PcHullSpace` is the way in and out of the space of the hull.
-- The cook keeps points, faces, edges and bounds of each hull with the bits of the package (ALC3 version 5).
+- The cook keeps points, faces, edges and bounds of each hull with the bits of the package (ALC3 version 5, now [version 6](format-collision-materials.md)).
 - A hull is left out when the box misses its bounds by more than .1 (0x00dd4071).
 - Box elements count only when the scale is the same along the three axes (0x00dd450a).
 - Off switch: `ME_HULL_TRIANGLES=1` on the host, `hull_triangles.flag` on the console.

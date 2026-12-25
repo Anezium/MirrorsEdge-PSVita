@@ -16,7 +16,7 @@ Near walls and floors made of BSP a box passed or stopped where the PC does the 
 faces of the BSP, so a box in a wall was held by a face, and the inner planes of a hull were missing.
 
 ## Change
-- The cook keeps the nodes and the leaf hulls of each level (ALC3 version 5).
+- The cook keeps the nodes and the leaf hulls of each level (ALC3 version 5, now [version 6](format-collision-materials.md)).
 - `alc3::bsp_box` walks them, `box_bsp_check` is the clip, `box_bsp_time` the pull-back at the end (0x00f0c8e4).
 - Nodes with the flags 0x21 do not divide solid from open, as on the PC.
 - Off switch: `ME_BSP_TRIANGLES=1`, `bsp_triangles.flag`.
