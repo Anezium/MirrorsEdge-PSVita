@@ -593,6 +593,8 @@ struct Compiler {
         // constant alpha. They must never be reduced to white by a baker.
         if (live && type == "DepthBiasedAlpha")
             return p.emit({Op::Fade,pin(e,"Alpha",1),pin(e,"Bias",number(e,"Bias")),0,{number(e,"BiasScale",1)}});
+        // Close before a surface it goes over into the light behind. A particle in the open has the colour alone, see Look::soft.
+        if (settings.scene && type == "DepthBiasedBlend") return pin(e,"RGB",0);
         if (settings.still && type == "Panner")
             return inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}});
         if (live && type == "Panner")

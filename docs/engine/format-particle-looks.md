@@ -2,14 +2,14 @@
 title: What the console gets of a particle material, one picture and a line of numbers
 kind: format
 scope: game
-status: host-proven
+status: proposed
 commits: [SHA]
 files: [src/core/particle_look.h, src/core/particle_look.cpp, tools/me_cook_particles.cpp, tools/me_particle_material.h, shaders/particle_look_f.cg, src/vita/particle_render.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
-No particle of Mirror's Edge was drawn. A material of the PC is a graph of up to 100 operations, too much for a pixel that several
-sprites cover.
+No particle of Mirror's Edge was drawn. A material of the PC is a graph of dozens of operations, too much for a pixel that
+several sprites cover.
 
 ## Cause
 The old cook knew only the materials of Alice.
@@ -20,7 +20,7 @@ behind it. It chooses the simplest look that follows, then measures the rest of 
 
 | File | Holds |
 |---|---|
-| `looks.tsv` | first line `looks 3`, then one material for each line: path, picture, blend, how the alpha fades it, factors of the picture and of the light behind, moments, soft distance, fade towards the side, two sides |
+| `looks.tsv` | first line `looks 3`, then one material for each line: path, picture, blend, how the alpha fades it, factors of the picture and of the light behind, pictures on a side and seconds for each, soft distance, fade towards the side and its power, two sides, flip-book, choice by colour, fade towards the eye, beam |
 | `shapes.tsv` | first line `shapes 2`, then one mesh for each line: path, its own material, corners with place, place in the picture and normal |
 | `textures/pNNN.vtex` | BC3. The colour is the square root of the light |
 | `left.tsv` | each material that is not drawn, with its reason and one effect that uses it |
@@ -28,6 +28,15 @@ behind it. It chooses the simplest look that follows, then measures the rest of 
 - A picture that moves is cooked as 4 x 4 moments. The console mixes two of them.
 - A mesh that the PC thins towards its side has `rim`: opacity x (1 - rim x (1 - n.v)^power), for each corner.
 - A triangle that faces away is left out unless the material is `TwoSided`.
+- A flip-book (birds and bats far away) is cooked as its own pictures. One takes the place of the other at once.
+- The flame of every gun has four pictures. The red of a particle chooses the column and its green the row, from a half on, and its
+  blue is the light. The console gets the four in one sheet and the choice for each particle.
+- Smoke that thins on its way to the eye has `close`: x clamp((distance - 10) / close). A sprite has one distance, a mesh one for
+  each corner.
+- A beam of light on crossed planes (the laser of the marksman) has `line`: nearer than that it is narrower, by distance / line.
+  The cook measures the light over the whole width at eleven distances. It takes this only for a mesh that lies around its axis x.
+- When every emitter gives a material one colour, and that colour changes the opacity, the cook measures with it and the look holds
+  it (the laser has a red of 15).
 - `core/particle_look.h` has the reference of the shader, `shade`.
 
 ## Why it is safe
@@ -40,4 +49,7 @@ RESULTS
 ## Limits and reuse
 - `soft`, the fade in front of a surface, is in the file and not drawn: a sprite cuts a wall with a hard edge.
 - Not drawn: materials that are lit, bend the light, show a reflection or depend on the place on the screen. `left.tsv` names them.
-- Beams and strips have no picture yet.
+- Beam and trail emitters have no picture yet. The laser is a mesh, not one of them.
+- The PC sets the clock of a flip-book back to zero at each change, so its picture stands for a whole number of frames. Ours stands
+  for the seconds of the material.
+- `DustSpray01`, one of the five parts of the dust at the hands, raises its picture to a power that the alpha gives. Not drawn.

@@ -2,7 +2,7 @@
 title: A component that a script attaches to a bone follows that bone, with its own offset, angle and scale
 kind: rule
 scope: engine
-status: host-proven
+status: proposed
 commits: [SHA]
 files: [src/core/natives_engine.cpp, src/core/particle_life.cpp, src/core/particle_visual.cpp, src/core/animtree.cpp]
 games: [Alice, Mirror's Edge]
