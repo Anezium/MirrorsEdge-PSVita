@@ -10,6 +10,7 @@
 #include "host/world_state_hash.h"
 #include "route_stage.h"
 #include "world_dump.h"
+#include "me_route_break.h"
 #include "core/natives_engine.h"
 #include "core/me_fade.h"
 #include "core/test_switch.h"
@@ -492,6 +493,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         return captured;
     };
     SkipButton skip;
+    RouteBreak breaks(table_path);
     if (streams.wanted() || limit.enabled()) streams.open(game.characters());
     ConsoleStream console(std::getenv("ME_STREAM_CONSOLE"));
     display.read_ticks = console.display();
@@ -628,6 +630,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
                 }
             }
         }
+        breaks.before(w,game.story(),frame);
         // ME_ROUTE_PUT="FRAME X Y Z;...": the player stands there from that frame on, to see what a detour brings.
         if (static const char* put = std::getenv("ME_ROUTE_PUT"); put) {
             int at = 0, read = 0;
@@ -656,6 +659,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         if (ticked) wrong.after(w,frame);
         if (ticked) states.row(w,frame);
         if (ticked) WorldDump::after(w,table_path,frame);
+        if (ticked) breaks.after(w,game.story(),frame);
         if (sounds && audio_instance() != sounds) {  // the Edge opens its second bank with a new runtime
             sounds = audio_instance(*game.runtime().vm);
             cold = 0;
