@@ -29,5 +29,5 @@ No script reaches either of the two differences, so nothing changes on the scree
 `cases_pawn.py`. Each repair was red there before the change.
 
 ## Limits and reuse
-`leg_matrix` differs by up to 0.0003, one step of the sine table. `UTdMove_BotStart::TickMove` also keeps the pitch and
+`leg_matrix` is the same to the last bit but one since [the body keeps its place for a tick](rule-body-keeps-its-place-for-a-tick.md). `UTdMove_BotStart::TickMove` also keeps the pitch and
 the roll of the way on the PC. Ours keeps the yaw alone, which is all that is read.

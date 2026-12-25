@@ -945,32 +945,55 @@ void get_aim_mode(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     if (result) *result = mode;
 }
 
+}  // namespace
+
+void me_place_body(World& w, Object* pawn, Object* mesh) {
+    auto* place = w.prop_of(mesh, "LocalToWorld");
+    float m[4][4];
+    if (!place || place->size() != sizeof m) return;
+    const auto own = w.get_rot(mesh, "Rotation"), turned = w.get_rot(pawn, "Rotation");
+    float a[3][3], b[3][3];
+    collision_rot_axes(own.pitch, own.yaw, own.roll, a[0], a[1], a[2]);
+    collision_rot_axes(turned.pitch, turned.yaw, turned.roll, b[0], b[1], b[2]);
+    const auto offset = w.get_vec(mesh, "Translation"), at = w.get_vec(pawn, "Location");
+    for (int k = 0; k < 3; ++k) {
+        for (int i = 0; i < 3; ++i) m[i][k] = a[i][0]*b[0][k] + a[i][1]*b[1][k] + a[i][2]*b[2][k];
+        m[3][k] = offset.x*b[0][k] + offset.y*b[1][k] + offset.z*b[2][k] + (k == 0 ? at.x : k == 1 ? at.y : at.z);
+        m[k][3] = 0.f;
+    }
+    m[3][3] = 1.f;
+    std::memcpy(mesh->props + place->offset, m, sizeof m);
+}
+
+void me_body_place(World& w, Object* pawn, Object* mesh, float (&out)[4][4]) {
+    auto* place = w.prop_of(mesh, "LocalToWorld");
+    if (!place || place->size() != sizeof out) throw VmError{"missing LocalToWorld of a body"};
+    std::memcpy(out, mesh->props + place->offset, sizeof out);
+    if (out[3][3] == 1.f) return;
+    me_place_body(w, pawn, mesh);  // it has not ticked yet
+    std::memcpy(out, mesh->props + place->offset, sizeof out);
+}
+
+namespace {
+
 void update_leg_matrix(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     const int yaw = vm.get_int(f);
     vm.finish(f);
     auto& w = *vm.world;
     auto* mesh = component(w, pawn, "Mesh");
     auto* legs = w.prop_of(mesh, "LocalToLegRotatedWorld");
-    float matrix[4][4];
+    float body[4][4], matrix[4][4];
     if (!mesh || !legs || legs->size() != sizeof matrix) vm.fail(&f, "missing PC leg matrix");
-    // 0x012ba830 turns LocalToWorld by the yaw the legs have beyond the
-    // actor's. Nothing here keeps LocalToWorld up to date, so the same place
-    // is composed from the component and the yaw itself.
-    const auto r = w.get_rot(mesh, "Rotation");
-    float axes[3][3];
-    collision_rot_axes(r.pitch, r.yaw, r.roll, axes[0], axes[1], axes[2]);
-    const float c = UeMath::get().cos_u(yaw), s = UeMath::get().sin_u(yaw);
-    for (int i = 0; i < 3; ++i) {
-        matrix[i][0] = c*axes[i][0] - s*axes[i][1];
-        matrix[i][1] = s*axes[i][0] + c*axes[i][1];
-        matrix[i][2] = axes[i][2];
-        matrix[i][3] = 0.f;
+    // 0x012ba830 turns LocalToWorld by the yaw that the legs have beyond the actor's. LocalToWorld is the place of the last
+    // tick of the body: when the actor has turned since, the legs lag behind by that turn.
+    me_body_place(w, pawn, mesh, body);
+    const int beyond = signed_yaw(wrap_sub(yaw, w.get_rot(pawn, "Rotation").yaw));
+    const float c = UeMath::get().cos_u(beyond), s = UeMath::get().sin_u(beyond);
+    std::memcpy(matrix, body, sizeof matrix);
+    for (int k = 0; k < 3; ++k) {
+        matrix[0][k] = c*body[0][k] + s*body[1][k];
+        matrix[1][k] = c*body[1][k] - s*body[0][k];
     }
-    const auto at = w.get_vec(pawn, "Location"), offset = w.get_vec(mesh, "Translation");
-    matrix[3][0] = at.x + c*offset.x - s*offset.y;
-    matrix[3][1] = at.y + s*offset.x + c*offset.y;
-    matrix[3][2] = at.z + offset.z;
-    matrix[3][3] = 1.f;
     std::memcpy(mesh->props + legs->offset, matrix, sizeof matrix);
 }
 

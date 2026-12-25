@@ -8,6 +8,7 @@
 #include "audio_runtime.h"
 #include "me_body.h"
 #include "me_matinee.h"
+#include "me_parkour.h"
 #include "me_training.h"
 #include "me_ragdoll.h"
 #include "me_world.h"
@@ -6318,12 +6319,15 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
         // the path follows the legs' matrix, not the yaw of the body.
         const Property* legs = (im->td_bot || im->td_player) && world->get_bool(mesh, "bUseLegRotationHack1")
                                    ? world->prop_of(mesh, "LocalToLegRotatedWorld") : nullptr;
-        if (!legs) delta = rotate(world->get_rot(mesh, "Rotation"), delta);
+        // Without it 00D23916 takes LocalToWorld, the place that the body had after its last tick (me_place_body).
+        const bool kept = im->td_bot && owner && world->get_object(owner, "Mesh") == mesh;
+        if (!legs && !kept) delta = rotate(world->get_rot(mesh, "Rotation"), delta);
         if (owner)
             delta = scaled(delta, cached_vec(im, owner, "DrawScale3D"), cached_float(im, owner, "DrawScale", 1.0f));
-        if (legs) {
+        if (legs || kept) {
             float m[4][4];
-            std::memcpy(m, mesh->props + legs->offset, sizeof m);
+            if (legs) std::memcpy(m, mesh->props + legs->offset, sizeof m);
+            else me_body_place(*world, owner, mesh, m);
             delta = Vec3{delta.x * m[0][0] + delta.y * m[1][0] + delta.z * m[2][0],
                          delta.x * m[0][1] + delta.y * m[1][1] + delta.z * m[2][1],
                          delta.x * m[0][2] + delta.y * m[1][2] + delta.z * m[2][2]};
@@ -8748,7 +8752,10 @@ void animtree_world_tick(World& world, float dt, Object* only) {
             seen.push_back(comp);
             if (auto* rt = animtree_runtime(world, comp)) rt->tick(dt);
         };
-        tick_component(world.get_object(a, "Mesh"));
+        auto* body = world.get_object(a, "Mesh");
+        tick_component(body);
+        // The transform of a component is renewed after its tick, with the turn that its clip gave him.
+        if (only && body && world.is_live(a)) me_place_body(world, a, body);
         if (world.linker().profile() == GameProfile::MirrorsEdge) {
             tick_component(world.get_object(a, "Mesh1p"));
             tick_component(world.get_object(a, "Mesh3p"));

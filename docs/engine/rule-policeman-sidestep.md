@@ -35,8 +35,8 @@ recording. It was tick 200.
 | Plaza | 7 / 121, 6 % | 18 / 139, 13 % | 17 / 148, 12 % |
 
 ## Limits and reuse
-- The same policeman stops 12 units beside his place on the PC. At the contact on the stairs he slips past one tick later
-  than there. The test of the PC (0x00d33a7d) compares about -0.06 with -0.1, and the rounding of a place so far from the
-  origin is worth 0.08, so the last hundredths of his start decide. The test of the port allows these 12 units.
+- The test of a contact (0x00d33a7d) compares about -0.06 with -0.1, so hundredths of a unit in his place decide whether he
+  steps aside. The policeman of the Plaza stopped 12 units off for that reason, until
+  [the clip carried him from the right place](rule-body-keeps-its-place-for-a-tick.md).
 - It does not explain the third life of the Office. [The glass](rule-policeman-sees-through-glass.md) does.
 - For another game: a crowd that shares one route needs a way past each other, or it queues.
