@@ -3,7 +3,7 @@ title: The menus keep their values in the file while they are closed
 kind: perf
 scope: engine-in-game-file
 status: host-proven
-commits: []
+commits: [14aa455b]
 files: [src/core/ui/shelf.cpp, src/core/ui/shelf.h, src/core/ui/runtime.cpp, src/core/instance.cpp, src/core/package.cpp, src/core/me_menus.cpp, src/core/me_sp01.cpp, src/core/me_world.cpp, src/host/world_state_hash.h, tools/me_route_menus.h]
 games: [Mirror's Edge]
 ---
@@ -12,7 +12,7 @@ In play, with every menu closed, the program held 7,259 widgets of the scenes th
 also without the real menus, and 3,095 objects of the skins, the fonts and the pictures of the menu packages. Nothing reads
 their values until a scene opens. The packages of the menus kept their files open too, with the tables of their bodies.
 
-## What the menus hold in play, before
+## Cause
 MEASURED on the host, Flight, tick 60: the first three lines by taking each away, the others from the pieces of the heap by the
 stack that asked for them, with the menus minus without.
 
@@ -61,7 +61,7 @@ MEASURED on the host, on the source of the g16 rehearsal (264d7daa) with this ch
 At the five other stops the two runs were caught at different moments of a level that loads. About 3.7 MB of the gain are also won
 without the real menus.
 
-## Cost
+### Cost
 Opening the first scene reads 3,321 objects: 5.5 to 8 ms on the host, 57 ms once, with three runs side by side. COMPUTED for the console
 from the loading there (62,417 objects in 5.4 s, files included): about 0.29 s, the game standing still. A page of the
 options reads 262 to 555 objects more: 0.02 to 0.05 s. Closing the last scene costs 0.3 to 0.7 ms more on the host.
