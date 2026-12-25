@@ -2,9 +2,10 @@
 //
 // The PC reads a cube picture in the frame of the surface (its ReflectionVector is not turned to the world). So a flat
 // surface only ever sees the half of the cube in front of it, and that half fits one square picture (an octahedron cut
-// in two and turned by 45 degrees). Its alpha is the Fresnel term, which depends on the same direction.
+// in two and turned by 45 degrees). The angle to the eye follows from the same direction. So each material has a picture
+// of its own: not the light of the cube, but what the material makes of it, with its powers, its tint, its Fresnel term.
 // The picture of the surface already holds the mean of the cube. A look says how to put the real light in its place:
-//     colour + (at + by * colour) * (light * (front + angle * fresnel) - mean)
+//     colour + (at + by * colour) * (light - mean)
 #pragma once
 
 #include "core/cache_hash.h"
@@ -24,15 +25,13 @@ namespace amr { namespace vita {
 inline bool reflections = false;
 
 struct MirrorLook {
-    float at[3]{}, front = 1;
-    float by[3]{}, angle = 0;
-    float mean[3]{};
+    float at[3]{}, by[3]{}, mean[3]{};
     uint32_t sky = 0;
 };
 struct MirrorRow { uint32_t material = 0, look = 0; };                     // material of its level
 struct MirrorFrame { int8_t normal[4]{}, tangent[4]{}; };                  // tangent[3]: the side of the third axis
-struct MirrorSky { uint32_t side = 0, levels = 0, at = 0, bytes = 0; };    // BC3, down to 4 by 4
-static_assert(sizeof(MirrorLook) == 48 && sizeof(MirrorRow) == 8 && sizeof(MirrorFrame) == 8 && sizeof(MirrorSky) == 16, "VMR1");
+struct MirrorSky { uint32_t side = 0, levels = 0, at = 0, bytes = 0; };    // BC1, down to 4 by 4
+static_assert(sizeof(MirrorLook) == 40 && sizeof(MirrorRow) == 8 && sizeof(MirrorFrame) == 8 && sizeof(MirrorSky) == 16, "VMR2");
 
 // The place of a direction in front of a surface, 0 to 1 on both axes, and back. The pixel program does the first.
 inline void mirror_place(const float d[3], float uv[2]) {
@@ -65,7 +64,7 @@ public:
         const uint32_t counts[6] = {uint32_t(sources.size()), uint32_t(skies.size()), uint32_t(looks.size()),
                                     uint32_t(levels.size()), sky_bytes, frames};
         if (!f || pictures.size() != sky_bytes || all.size() != frames || !valid()) return false;
-        bool ok = put(f, "VMR1", 4) && put(f, counts, sizeof counts) && put(f, sources.data(), sources.size() * sizeof sources[0]) &&
+        bool ok = put(f, "VMR2", 4) && put(f, counts, sizeof counts) && put(f, sources.data(), sources.size() * sizeof sources[0]) &&
                   put(f, skies.data(), skies.size() * sizeof skies[0]) && put(f, looks.data(), looks.size() * sizeof looks[0]);
         for (const auto& [name, level] : levels) {
             Head head;
@@ -85,8 +84,8 @@ public:
         file_.reset(std::fopen(path.c_str(), "rb"));
         char magic[4];
         uint32_t counts[6];
-        if (!file_ || !get(file_, magic, 4) || std::memcmp(magic, "VMR1", 4) || !get(file_, counts, sizeof counts) ||
-            counts[0] > 256 || counts[1] > 256 || counts[2] > 1u << 16 || counts[3] > 4096 || counts[4] > 1u << 24 ||
+        if (!file_ || !get(file_, magic, 4) || std::memcmp(magic, "VMR2", 4) || !get(file_, counts, sizeof counts) ||
+            counts[0] > 256 || counts[1] > 4096 || counts[2] > 1u << 16 || counts[3] > 4096 || counts[4] > 1u << 24 ||
             counts[5] > 1u << 21) return false;
         sources.resize(counts[0]);
         skies.resize(counts[1]);
@@ -121,7 +120,7 @@ private:
     static bool get(File& f, void* p, size_t n) { return !n || std::fread(p, 1, n, f.get()) == n; }
     static uint32_t chain_bytes(uint32_t side, uint32_t levels) {
         uint32_t bytes = 0;
-        for (; levels; --levels, side /= 2) bytes += side * side;
+        for (; levels; --levels, side /= 2) bytes += side * side / 2;
         return bytes;
     }
     // Nothing in the file may lead the GPU out of its two blocks.

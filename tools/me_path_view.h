@@ -24,6 +24,7 @@
 #include "host/me_aircraft.h"
 #include "vita/beam_sides.h"
 #include "vita/decal.h"
+#include "vita/mirror_file.h"
 #include "vita/scene_batch.h"
 #include "vita/scene_file.h"
 #include "vita/scene_lod_stream.h"
@@ -147,8 +148,7 @@ struct Picture {
 
 // What a drawn reflection needs, from the sidecar of the cook.
 struct Reflections {
-    struct Row { int cube = -1; float mean[3]{}; bool edge = false; Chain gain, square; int bump = -1; float tile[2]{}; float zero[3]{}, slope[3]{};
-                 float exponent = 0, alpha[2]{-1, -1}, share[2]{1, 0}; Chain side[4]; };  // Fresnel: the reflected part and the change of the rest, from the front and along the surface
+    struct Row { int cube = -1; float mean[3]{}; bool edge = false; Chain gain, square; int bump = -1; float tile[2]{}; float exponent = 0, alpha[2]{-1, -1}; Chain side[4]; };  // Fresnel: the reflected part and the change of the rest, from the front and along the surface
     struct Frame { float normal[3], tangent[3], side; };
     std::map<int, Row> rows;  // by material
     std::vector<MeCubeImage> cubes;
@@ -168,10 +168,56 @@ struct Reflections {
     }
     std::vector<Frame> frames;  // by vertex
     float strength = 1, least = 0;
-    bool line = false, flat = false;  // what the console would draw: the reflected part from the picture, no normal map
+    // --reflect-short: what the console draws, from the rows and pictures of the cook (vita/mirror_file.h).
+    struct Look { vita::MirrorLook look; float amount = 0; int side = 0; std::vector<uint8_t> rgba; };
+    std::map<std::string, Look> looks;  // by name and picture of the material
+    std::vector<const Look*> shown;     // by material
+    bool read_short(const std::filesystem::path& dir, const vita::SceneData& scene, int side) {
+        std::ifstream in(dir / "mirrors.tsv");
+        std::string line;
+        std::getline(in, line);
+        while (std::getline(in, line)) {
+            std::istringstream s(line);
+            std::string name, texture, cube, sky;
+            for (auto* v : {&name, &texture, &cube, &sky}) std::getline(s, *v, '\t');
+            Look l;
+            float moves, left;
+            s >> l.amount >> moves >> left;
+            for (auto* v : {l.look.at, l.look.by, l.look.mean}) s >> v[0] >> v[1] >> v[2];
+            std::ifstream file(dir / sky, std::ios::binary);
+            vita::MirrorSky head;
+            if (!s || !file.read(reinterpret_cast<char*>(&head), sizeof head)) return false;
+            for (; int(head.side) > side; head.side /= 2) file.seekg(std::streamoff(head.side) * head.side / 2, std::ios::cur);
+            TextureMip mip;
+            mip.width = mip.height = l.side = int(head.side);
+            mip.data.resize(size_t(l.side) * l.side / 2);
+            std::string why;
+            if (!file.read(reinterpret_cast<char*>(mip.data.data()), std::streamsize(mip.data.size())) ||
+                !decode_texture_mip(mip, TextureFormat::DXT1, &l.rgba, &why)) return false;
+            looks[name + '\t' + texture] = std::move(l);
+        }
+        for (const auto& m : scene.materials) {
+            const auto found = looks.find(m.name + '\t' + (m.texture_index < 0 ? "-" : scene.textures[size_t(m.texture_index)]));
+            shown.push_back(found == looks.end() || found->second.amount <= least ? nullptr : &found->second);
+        }
+        return !looks.empty();
+    }
+    static void short_light(const Look& l, const float d[3], float to[3]) {
+        float uv[2];
+        vita::mirror_place(d, uv);
+        const float x = uv[0] * l.side - .5f, y = uv[1] * l.side - .5f, fx = x - std::floor(x), fy = y - std::floor(y);
+        const auto at = [&](float px, float py, int k) {
+            const int i = std::clamp(int(std::floor(px)), 0, l.side - 1), j = std::clamp(int(std::floor(py)), 0, l.side - 1);
+            return l.rgba[(size_t(j) * l.side + i) * 4 + k] / 255.f;
+        };
+        for (int k = 0; k < 3; ++k) {
+            const float r = (at(x, y, k) * (1 - fx) + at(x + 1, y, k) * fx) * (1 - fy) + (at(x, y + 1, k) * (1 - fx) + at(x + 1, y + 1, k) * fx) * fy;
+            to[k] = r * r - l.look.mean[k];
+        }
+    }
     int axes = std::getenv("ME_CUBE_AXES") ? std::atoi(std::getenv("ME_CUBE_AXES")) : 0;  // bit 0 exchanges the first two, 1 and 2 turn their signs
     bool read(const std::filesystem::path& dir, int side) {
-        std::ifstream in(dir / "reflect.tsv"), gains(dir / "reflect.gain", std::ios::binary), all(dir / "reflect.frames", std::ios::binary), edges(dir / "reflect.edge", std::ios::binary);
+        std::ifstream in(dir / "reflect.tsv"), gains(dir / "reflect.gain", std::ios::binary), edges(dir / "reflect.edge", std::ios::binary);
         for (std::string line; std::getline(in, line);) {
             std::istringstream s(line);
             int slot, count, w, h; std::string path, path_of_bump;
@@ -192,15 +238,6 @@ struct Reflections {
             }
             r.gain = smaller(l);
             r.square = smaller(l2);
-            if (r.exponent > 0) {
-                double sum[3]{};
-                const auto &a = r.gain.levels.front(), &b = r.square.levels.front();
-                for (size_t i = 0; i < a.rgba.size(); ++i) if (i % 4 < 3) {
-                    sum[0] += a.rgba[i] + 2 * r.mean[i % 4] * b.rgba[i];
-                    for (int j = 0; j < 2; ++j) sum[1 + j] += r.side[j].levels.front().rgba[i];
-                }
-                if (sum[0] > 0) r.share[0] = float(sum[1] / sum[0]), r.share[1] = float((sum[2] - sum[1]) / sum[0]);
-            }
             if (r.bump >= 0 && !bumps.count(r.bump)) {
                 std::ifstream file(dir / ("reflect-n" + std::to_string(r.bump) + ".f32"), std::ios::binary);
                 int32_t size[2]{};
@@ -230,11 +267,15 @@ struct Reflections {
             }
             rows[slot] = std::move(r);
         }
+        return !rows.empty() && read_frames(dir);
+    }
+    bool read_frames(const std::filesystem::path& dir) {
+        std::ifstream all(dir / "reflect.frames", std::ios::binary);
         all.seekg(0, std::ios::end);
+        if (!all) return false;
         frames.resize(size_t(all.tellg()) / sizeof(Frame));
         all.seekg(0);
-        all.read(reinterpret_cast<char*>(frames.data()), std::streamsize(frames.size() * sizeof(Frame)));
-        return !rows.empty() && all;
+        return bool(all.read(reinterpret_cast<char*>(frames.data()), std::streamsize(frames.size() * sizeof(Frame))));
     }
     // Light that the surface adds for a cube of one more than its mean, over the whole picture.
     static float amount(const Row& r) {
@@ -249,6 +290,11 @@ struct Reflections {
     }
     // Eye seen from the surface, in its frame, mirrored at its normal.
     std::array<float, 3> seen(const Row& r, const vita::SceneData& scene, const uint32_t v[3], const float w[3], const float eye[3], const float bend[3], float* facing) const {
+        const auto d = mirrored(scene, v, w, eye, bend, facing);
+        const float a = axes & 1 ? d[1] : d[0], c = axes & 1 ? d[0] : d[1];
+        return cubes[r.cube].sample({axes & 2 ? -a : a, axes & 4 ? -c : c, d[2]});
+    }
+    std::array<float, 3> mirrored(const vita::SceneData& scene, const uint32_t v[3], const float w[3], const float eye[3], const float bend[3], float* facing) const {
         float d[3]{};
         for (int j = 0; j < 3; ++j) {
             const auto& p = scene.vertices[v[j]];
@@ -259,9 +305,7 @@ struct Reflections {
         }
         const float in = 2 * (d[0] * bend[0] + d[1] * bend[1] + d[2] * bend[2]);
         *facing = in / 2 / std::max(1e-3f, std::hypot(d[0], d[1], d[2]));
-        const float x = in * bend[0] - d[0], y = in * bend[1] - d[1], z = in * bend[2] - d[2];
-        const float a = axes & 1 ? y : x, c = axes & 1 ? x : y;
-        return cubes[r.cube].sample({axes & 2 ? -a : a, axes & 4 ? -c : c, z});
+        return {in * bend[0] - d[0], in * bend[1] - d[1], in * bend[2] - d[2]};
     }
 };
 inline const Reflections* reflections = nullptr;
@@ -404,7 +448,18 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
         // The vertex-lit shader multiplies encoded colours, by the gain too.
         const float gain = m.flags & kMaterialVertexLight ? std::pow(m.diffuse_gain(), 2.2f) : m.diffuse_gain();
         for (int k = 0; k < 3; ++k) rgb[k] = base[k] * m.base_color(k, textured) * gain * light[k];
-        if (reflections) if (const auto row = reflections->rows.find(d.material_index); row != reflections->rows.end() && (reflections->least <= 0 || reflections->amount(row->second) > reflections->least)) {
+        if (reflections && !reflections->shown.empty()) {
+            const auto* l = d.material_index < 0 ? nullptr : reflections->shown[size_t(d.material_index)];
+            if (l && !(m.flags & kMaterialVertexLight)) {
+                const float flat[3] = {0, 0, 1};
+                float facing, more[3];
+                auto to = reflections->mirrored(scene, v, w, view.eye, flat, &facing);
+                to[2] = std::max(to[2], 0.f);
+                Reflections::short_light(*l, to.data(), more);
+                for (int k = 0; k < 3; ++k)
+                    rgb[k] = std::max(0.f, rgb[k] + (l->look.at[k] + l->look.by[k] * base[k] * m.base_color(k, textured) * gain) * more[k] * light[k]);
+            }
+        } else if (reflections) if (const auto row = reflections->rows.find(d.material_index); row != reflections->rows.end() && (reflections->least <= 0 || reflections->amount(row->second) > reflections->least)) {
             const auto uv = [&](const float q[3], int k) {
                 float s = 0;
                 for (int j = 0; j < 3; ++j) s += q[j] * half_to_float(k ? scene.vertices[v[j]].v : scene.vertices[v[j]].u);
@@ -416,8 +471,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             const auto& r = row->second;
             r.gain.sample(u0, v0, du, dv, much);
             r.square.sample(u0, v0, du, dv, twice);
-            if (reflections->line) for (int k = 0; k < 3; ++k) much[k] = std::max(0.f, r.zero[k] + r.slope[k] * base[k] * m.base_color(k, textured) * gain), twice[k] = 0;
-            if (r.bump >= 0 && !reflections->flat) {
+            if (r.bump >= 0) {
                 const float su[2] = {du[0] * r.tile[0], du[1] * r.tile[0]}, sv[2] = {dv[0] * r.tile[1], dv[1] * r.tile[1]};
                 reflections->bumps.at(r.bump).sample(u0 * r.tile[0], v0 * r.tile[1], su, sv, bend);
                 float l = 0;
@@ -426,16 +480,14 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             }
             float facing;
             const auto c = reflections->seen(r, scene, v, w, view.eye, bend, &facing);
-            if (r.exponent > 0 && !reflections->line) {
+            if (r.exponent > 0) {
                 const float edge = std::pow(1 - std::clamp(facing, 0.f, 1.f), r.exponent);
                 float at[4][4];
                 for (int j = 0; j < 4; ++j) r.side[j].sample(u0, v0, du, dv, at[j]);
                 for (int k = 0; k < 3; ++k) rgb[k] = std::max(0.f, rgb[k] + (at[2][k] + (at[3][k] - at[2][k]) * edge + (at[0][k] + (at[1][k] - at[0][k]) * edge) * (c[k] - r.mean[k])) * light[k]);
                 if (r.alpha[0] >= 0 && r.alpha[1] >= 0) base[3] = r.alpha[0] + (r.alpha[1] - r.alpha[0]) * edge, seen_alpha = base[3];
             } else {
-            // The short form keeps one share for the whole surface: from the front, and what the angle adds.
-            const float seen = reflections->line && r.exponent > 0 ? r.share[0] + r.share[1] * std::pow(std::max(0.f, 1 - facing), r.exponent) : 1;
-            for (int k = 0; k < 3; ++k) rgb[k] = std::max(0.f, rgb[k] + (much[k] * (c[k] * seen - r.mean[k]) + twice[k] * (c[k] * c[k] - r.mean[k] * r.mean[k])) * light[k] * reflections->strength);
+            for (int k = 0; k < 3; ++k) rgb[k] = std::max(0.f, rgb[k] + (much[k] * (c[k] - r.mean[k]) + twice[k] * (c[k] * c[k] - r.mean[k] * r.mean[k])) * light[k] * reflections->strength);
             }
         }
         if (m.has_added_light()) {

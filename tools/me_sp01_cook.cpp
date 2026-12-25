@@ -584,20 +584,42 @@ struct Cook {
     inline static bool mirror_rows = false, mirror_files = false;
     std::map<Object*, int> cubes, bumps;
     std::ofstream mirror_table;
-    void mirror_row(int slot, Object* cube, const std::vector<float>& colour, const std::vector<float>& amount,
-                    const std::vector<float>& front, const std::vector<float>& edge, const graph::Vec& mean) {
+    std::map<Object*, mirror::Half> halves;
+    // One picture and one look for a material that shows at least `amount` more for a light of one more.
+    void mirror_row(int slot, Object* cube, float amount, const graph::Probe& probe) {
         const auto& mat = scene.materials.at(slot);
-        if (mat.texture_index < 0 && !mat.has_base_tint()) return;
-        const float light[3] = {mean[0], mean[1], mean[2]};
-        const auto s = mirror::shorten(colour, amount, front, edge, light);
+        if (amount < .1f || probe.places.empty() || (mat.texture_index < 0 && !mat.has_base_tint())) return;
+        auto half = halves.find(cube);
+        if (half == halves.end()) half = halves.emplace(cube, mirror::half_of(cube_image(cube), 256)).first;
+        auto p = probe.program;
+        std::vector<graph::Vec> reg;
+        const auto ask = [&](float facing, std::vector<float>& to) {
+            to.resize(probe.places.size() * 3);
+            for (size_t i = 0; i < probe.places.size(); ++i) {
+                p.evaluate(probe.places[i], probe.images, reg, facing, probe.vertex[i]);
+                for (int k = 0; k < 3; ++k) to[i * 3 + k] = std::max(0.f, reg[p.color][k]);
+            }
+        };
+        std::vector<float> baked;
+        ask(-1, baked);  // the mean of the cube, the middle of the Fresnel term
+        const auto seen = mirror::see(half->second, [&](const std::array<float, 4>& light, std::vector<float>& to) {
+            for (auto& n : p.code) if (n.op == graph::Op::Cube) for (int k = 0; k < 3; ++k) n.value[k] = light[k];
+            ask(light[3], to);
+        }, baked);
+        Sha256 hash;
+        hash.update(seen.bytes.data(), seen.bytes.size());
+        const auto name = "mirror-" + sha256_hex(hash.digest()) + ".sky";
+        std::ofstream file(dst / name, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(&seen.sky), sizeof seen.sky);
+        file.write(reinterpret_cast<const char*>(seen.bytes.data()), std::streamsize(seen.bytes.size()));
         if (!mirror_table.is_open()) {
             mirror_table.open(dst / "mirrors.tsv");
-            mirror_table << "material\ttexture\tcube\tamount\tleft\tat\tby\tfront\tangle\tmean\n";
+            mirror_table << "material\ttexture\tcube\tsky\tamount\tmoves\tleft\tat\tby\tmean\n";
         }
         mirror_table << mat.name << '\t' << (mat.texture_index < 0 ? "-" : scene.textures.at(mat.texture_index)) << '\t' << cube->path()
-                     << '\t' << s.amount << '\t' << s.left;
-        for (const auto* v : {s.look.at, s.look.by}) mirror_table << '\t' << v[0] << ' ' << v[1] << ' ' << v[2];
-        mirror_table << '\t' << s.look.front << '\t' << s.look.angle << '\t' << light[0] << ' ' << light[1] << ' ' << light[2] << '\n';
+                     << '\t' << name << '\t' << amount << '\t' << seen.moves << '\t' << seen.left;
+        for (const auto* v : {seen.look.at, seen.look.by, seen.look.mean}) mirror_table << '\t' << v[0] << ' ' << v[1] << ' ' << v[2];
+        mirror_table << '\n';
     }
     MeCubeImage cube_image(Object* cube) {
         const char* sides[] = {"FacePosX","FaceNegX","FacePosY","FaceNegY","FacePosZ","FaceNegZ"};
@@ -620,6 +642,7 @@ struct Cook {
         graph::Vec mean{};
         std::vector<float> part[3];
         graph::Result made;
+        graph::Probe probe;
         for (int on = 0; on < 3; ++on) {
             auto q = p;
             q.glow = -1;
@@ -627,21 +650,15 @@ struct Cook {
                 mean = n.value;
                 for (int k = 0; k < 3; ++k) n.value[k] *= float(on);
             }
-            made = graph::bake(q,[&](Object* tex) { return source(tex,cap); },cap,mesh,first,count,graph::scalar(1),false,true,0,.5f,&part[on]);
+            made = graph::bake(q,[&](Object* tex) { return source(tex,cap); },cap,mesh,first,count,graph::scalar(1),false,true,0,.5f,&part[on],graph::Headroom::None,false,on == 1 ? &probe : nullptr);
             if (!made.valid || made.uv.channel != uv->second.channel || made.uv.u != uv->second.u || made.uv.v != uv->second.v) return;
         }
         if (part[0].size() != part[1].size() || part[0].size() != part[2].size()) return;
         if (mirror_files && !mirrors.is_open()) { mirrors.open(dst / "reflect.tsv"); mirror_gains.open(dst / "reflect.gain", std::ios::binary); mirror_edges.open(dst / "reflect.edge", std::ios::binary); }
         auto [it, fresh] = cubes.emplace(p.cubes.front(),int(cubes.size()));
-        if (fresh) {
+        if (fresh && mirror_files) {
             const auto image = cube_image(it->first);
-            vita::MirrorSky sky;
-            const auto bytes = mirror::picture(image,256,sky);
-            std::ofstream half(dst / ("mirror-" + it->first->path() + ".sky"), std::ios::binary);
-            half.write(reinterpret_cast<const char*>(&sky),sizeof sky);
-            half.write(reinterpret_cast<const char*>(bytes.data()),std::streamsize(bytes.size()));
-            std::ofstream out;
-            if (mirror_files) out.open(dst / ("reflect-" + std::to_string(it->second) + ".f32"), std::ios::binary);
+            std::ofstream out(dst / ("reflect-" + std::to_string(it->second) + ".f32"), std::ios::binary);
             for (const auto& face : image.faces) {
                 const int32_t n = face.side;
                 out.write(reinterpret_cast<const char*>(&n),4);
@@ -649,13 +666,13 @@ struct Cook {
             }
         }
         const int w = made.image.mips.empty() ? 1 : made.image.mips[0].width, h = made.image.mips.empty() ? 1 : made.image.mips[0].height;
-        std::vector<float> amount(part[1].size()), front, edge;
+        double amount[3]{};
         for (int i = 0; i < w*h; ++i) for (int k = 0; k < 3; ++k) {
             // The colour is a + b c + d c c of the reflected colour c.
             const float a = part[0][i*3+k], m = part[1][i*3+k]-a, t = part[2][i*3+k]-a, u = mean[k];
             const float g[2] = {u > 0 ? (4*m-t)/(2*u) : 0.f, u > 0 ? (t-2*m)/(2*u*u) : 0.f};
             mirror_gains.write(reinterpret_cast<const char*>(g),8);
-            amount[i*3+k] = g[0]+2*u*g[1];
+            amount[k] += (g[0]+2*u*g[1])/(w*h);
         }
         mirrors << slot << '\t' << it->second << '\t' << it->first->path() << '\t' << p.cubes.size() << '\t' << p.fresnel << '\t' << w << '\t' << h;
         for (int k = 0; k < 3; ++k) mirrors << '\t' << mean[k];
@@ -693,12 +710,9 @@ struct Cook {
             const float u = mean[i%3];
             const float g[4] = {u > 0 ? (side[1][i]-side[0][i])/u : 0.f, u > 0 ? (side[3][i]-side[2][i])/u : 0.f, side[1][i]-part[1][i], side[3][i]-part[1][i]};
             mirror_edges.write(reinterpret_cast<const char*>(g),16);
-            front.push_back(g[0]), edge.push_back(g[1]);
         }
         mirrors << '\t' << exponent << '\t' << alpha[0] << '\t' << alpha[1] << '\n';
-        // The picture of the half cube holds one power of the Fresnel term.
-        if (exponent != mirror::kPower) front.clear(), edge.clear();
-        mirror_row(slot,it->first,part[1],amount,front,edge,mean);
+        mirror_row(slot,it->first,float(std::max({amount[0],amount[1],amount[2]})),probe);
     }
 
     // The largest emission that a picture of the film needs. All its pictures and the light map share one.

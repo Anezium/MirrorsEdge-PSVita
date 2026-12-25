@@ -30,7 +30,7 @@ bool Renderer::create_mirrors(const std::string& path, const std::vector<Sha256D
         why = "a picture is refused";
         for (const auto& s : m.file.skies) {
             Texture texture;
-            if (!describe_texture(&texture, static_cast<uint8_t*>(m.pictures.base) + s.at, SCE_GXM_TEXTURE_FORMAT_UBC3, s.side, s.side,
+            if (!describe_texture(&texture, static_cast<uint8_t*>(m.pictures.base) + s.at, SCE_GXM_TEXTURE_FORMAT_UBC1, s.side, s.side,
                                   s.levels, s.bytes, true, "mirror", log)) return false;
             sceGxmTextureSetUAddrMode(&texture.gxm, SCE_GXM_TEXTURE_ADDR_CLAMP);
             sceGxmTextureSetVAddrMode(&texture.gxm, SCE_GXM_TEXTURE_ADDR_CLAMP);
@@ -136,12 +136,11 @@ bool Renderer::bind_mirror(const Mirrors::Place& place, const SceneDraw& draw, b
     if (sceGxmReserveVertexDefaultUniformBuffer(context_, &vertex) < 0 || !vertex ||
         sceGxmReserveFragmentDefaultUniformBuffer(context_, &fragment) < 0 || !fragment) return false;
     const float eye[3] = {camera.x, camera.y, camera.z}, transfer[4] = {emission, 0, 0, 1};
-    const float at[4] = {look.at[0] * exposure_, look.at[1] * exposure_, look.at[2] * exposure_, look.front};
-    const float by[4] = {look.by[0], look.by[1], look.by[2], look.angle};
+    const float at[3] = {look.at[0] * exposure_, look.at[1] * exposure_, look.at[2] * exposure_};
     sceGxmSetUniformDataF(vertex, m.wvp, 0, 16, wvp);
     sceGxmSetUniformDataF(vertex, m.eye, 0, 3, eye);
-    const float* const values[6] = {tint, light, transfer, at, by, look.mean};
-    for (int i = 0; i < 6; ++i) sceGxmSetUniformDataF(fragment, m.values[glass][i], 0, i < 5 ? 4 : 3, values[i]);
+    const float* const values[6] = {tint, light, transfer, at, look.by, look.mean};
+    for (int i = 0; i < 6; ++i) sceGxmSetUniformDataF(fragment, m.values[glass][i], 0, i < 3 ? 4 : 3, values[i]);
     sceGxmSetFragmentTexture(context_, m.unit[glass][0], picture);
     sceGxmSetFragmentTexture(context_, m.unit[glass][1], light_map);
     sceGxmSetFragmentTexture(context_, m.unit[glass][2], &m.skies[look.sky]);

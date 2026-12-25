@@ -1333,11 +1333,20 @@ inline float headroom_gain(const std::vector<float>& rgb, Headroom to) {
     return std::ceil(std::min(gain,2.55f)*100.f-.01f)/100.f;
 }
 
+// Some places of a baked picture with the program that made it, to ask what they show under another light or angle.
+struct Probe {
+    static constexpr int side = 8;
+    Program program;
+    std::vector<ads::Plane> images;
+    std::vector<Streams> places;
+    std::vector<Vec> vertex;
+};
+
 template<class Load>
 Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh = nullptr,
             unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false,
             bool shaded = true, float least_emission = 0, float light = .5f, std::vector<float>* linear = nullptr,
-            Headroom headroom = Headroom::None, bool exact_emission = false) {
+            Headroom headroom = Headroom::None, bool exact_emission = false, Probe* probe = nullptr) {
     Result out;
     Program p = source;
     if (!p.complete() || (p.color < 0 && p.alpha < 0)) return out;
@@ -1460,6 +1469,17 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     std::vector<float> rgb(w*h*3), alpha(pack ? w*h : 0), glow(p.glow >= 0 ? w*h*3 : 0);
     if (p.glow >= 0) headroom=Headroom::None;
     const float over = headroom == Headroom::None ? 1.f : headroom_scale(2.55f,headroom);  // the most that the gain of a material holds
+    if (probe) {
+        *probe = {p,sources,{},{}};
+        for (int j=0;j<Probe::side*Probe::side;++j) {
+            const int x=(2*(j%Probe::side)+1)*w/(2*Probe::side), y=(2*(j/Probe::side)+1)*h/(2*Probe::side);
+            Streams uv;
+            if (mixed) uv=table[y*w+x];
+            else uv.fill({(x+.5f)/w/out.uv.u,(y+.5f)/h/out.uv.v});
+            probe->places.push_back(uv);
+            probe->vertex.push_back(vertex ? colors[y*w+x] : scalar(1));
+        }
+    }
     if (linear) linear->resize(rgb.size());  // the colour before the factor, the limit at one and BC1
     for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
         int i=y*w+x;

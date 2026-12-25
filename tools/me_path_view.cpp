@@ -720,10 +720,10 @@ int run(int argc, char** argv) {
         Reflections mirrors;
         reflections = nullptr;
         if (arg.count("--reflect") && arg["--reflect"] != "0") {
-            if (!mirrors.read(dir, std::stoi(arg["--reflect"])) || mirrors.frames.size() != scene.vertices.size()) fail("no reflections of " + views[first].zone);
-            reflections = &mirrors;
-            mirrors.line = arg.count("--reflect-line"), mirrors.flat = arg.count("--reflect-flat");
             if (arg.count("--reflect-least")) mirrors.least = std::stof(arg["--reflect-least"]);
+            const int side = std::stoi(arg["--reflect"]);
+            if (!(arg.count("--reflect-short") ? mirrors.read_frames(dir) && mirrors.read_short(dir, scene, side) : mirrors.read(dir, side)) || mirrors.frames.size() != scene.vertices.size()) fail("no reflections of " + views[first].zone);
+            reflections = &mirrors;
         }
         std::vector<Chain> chains(scene.textures.size());
         {
@@ -745,32 +745,6 @@ int run(int argc, char** argv) {
             });
             for (auto& t : pool) t.join();
             if (!bad.empty()) fail(bad);
-        }
-        if (reflections) {  // is the reflected part of a surface a line of its picture?
-            const bool told = arg.count("--reflect-fit");
-            for (auto& [slot, r] : mirrors.rows) {
-                const auto& m = scene.materials[slot];
-                const auto& top = r.gain.levels.front();
-                const auto* chain = m.texture_index >= 0 ? &chains[m.texture_index] : nullptr;
-                double left = 0, all = 0, line[3][2]{};
-                for (int k = 0; k < 3; ++k) {
-                    double n = 0, x = 0, y = 0, xx = 0, xy = 0, yy = 0;
-                    for (int j = 0; j < top.h; ++j) for (int i = 0; i < top.w; ++i) {
-                        float c[4] = {1, 1, 1, 1};
-                        if (chain) chain->bilinear(chain->levels.front(), (i + .5f) / top.w, (j + .5f) / top.h, c);
-                        const double b = (chain && chain->srgb ? decode_srgb(c[k]) : c[k]) * m.base_color(k, chain != nullptr) * m.diffuse_gain();
-                        const size_t at = (size_t(j) * top.w + i) * 4 + k;
-                        const double g = top.rgba[at] + 2 * r.mean[k] * r.square.levels.front().rgba[at];
-                        ++n, x += b, y += g, xx += b * b, xy += b * g, yy += g * g;
-                    }
-                    const double spread = n * xx - x * x, slope = spread > 1e-9 * n * n ? (n * xy - x * y) / spread : 0, zero = (y - slope * x) / n;
-                    line[k][0] = r.zero[k] = float(zero), line[k][1] = r.slope[k] = float(slope);
-                    left += std::max(0., yy - zero * y - slope * xy), all += yy;
-                }
-                if (told) std::printf("fit\t%d\t%.4f\t%.3f\t%d\t%s\t%s\t%.3f %.3f\t%.3f %.3f\t%.3f %.3f\n", slot, Reflections::amount(r), all > 0 ? std::sqrt(left / all) : 0., r.edge,
-                            mirrors.names[r.cube].c_str(), m.name.c_str(), line[0][0], line[0][1], line[1][0], line[1][1], line[2][0], line[2][1]);
-            }
-            if (told) return 0;
         }
         std::vector<Grade> grade;
         if (arg.count("--data")) grade = grades(arg["--data"], arg.count("--plain") ? arg["--plain"] : root.string(),

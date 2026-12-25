@@ -22,10 +22,10 @@ MeCubeImage sides() {
 MirrorFile whole() {
     MirrorFile f;
     f.sources.resize(2);
-    f.skies = {{8, 2, 0, 80}};
+    f.skies = {{8, 2, 0, 40}};
     f.looks.resize(1);
     f.levels["Town"] = {3, 10, 4, 5, 0, {{1, 0}}};
-    f.sky_bytes = 80;
+    f.sky_bytes = 40;
     f.frames = 5;
     return f;
 }
@@ -51,56 +51,47 @@ TEST(me_mirror_each_direction_in_front_has_one_place) {
     CHECK_NEAR(at[1], 1, 1e-6f);
 }
 
-TEST(me_mirror_picture_holds_the_half_in_front) {
-    MirrorSky sky;
-    const auto bytes = me::mirror::picture(sides(), 64, sky);
-    CHECK_EQ(int(sky.levels), 5);
-    CHECK_EQ(int(bytes.size()), 64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4);
-    CHECK_EQ(int(sky.bytes), int(bytes.size()));
+// What the pixel program makes of the picture for one direction.
+float shown(const me::mirror::Seen& s, const float d[3], float colour, int k) {
     TextureMip mip;
-    mip.width = mip.height = 64;
-    mip.data.assign(bytes.begin(), bytes.begin() + 64 * 64);
+    mip.width = mip.height = int(s.sky.side);
+    mip.data.assign(s.bytes.begin(), s.bytes.begin() + s.sky.side * s.sky.side / 2);
     std::vector<uint8_t> rgba;
     std::string why;
-    CHECK(decode_texture_mip(mip, TextureFormat::DXT5, &rgba, &why));
-    if (!(decode_texture_mip(mip, TextureFormat::DXT5, &rgba, &why))) return;
-    const auto at = [&](float x, float y, float z) {
-        const float d[3] = {x, y, z};
-        float uv[2];
-        mirror_place(d, uv);
-        return &rgba[(size_t(std::min(uv[1] * 64, 63.f)) * 64 + size_t(std::min(uv[0] * 64, 63.f))) * 4];
-    };
-    // The root of the light, and the Fresnel term beside it.
-    CHECK_NEAR(at(0, 0, 1)[0], 128, 8);
-    CHECK_NEAR(at(0, 0, 1)[3], 0, 1);
-    CHECK(at(1, 0, .02f)[0] > 245 && at(1, 0, .02f)[1] < 10 && at(1, 0, .02f)[3] > 200);  // +X
-    CHECK(at(-1, 0, .02f)[1] > 245 && at(-1, 0, .02f)[0] < 10);
-    CHECK(at(0, 1, .02f)[2] > 245 && at(0, 1, .02f)[0] < 10);
-    CHECK(at(0, -1, .02f)[0] > 245 && at(0, -1, .02f)[1] > 245 && at(0, -1, .02f)[2] < 10);
+    if (!decode_texture_mip(mip, TextureFormat::DXT1, &rgba, &why)) return -1;
+    float uv[2];
+    mirror_place(d, uv);
+    const auto at = [&](float x) { return size_t(std::min(x * s.sky.side, s.sky.side - 1.f)); };
+    const float root = rgba[(at(uv[1]) * s.sky.side + at(uv[0])) * 4 + k] / 255.f;
+    return colour + (s.look.at[k] + s.look.by[k] * colour) * (root * root - s.look.mean[k]);
 }
 
-TEST(me_mirror_short_form_gives_back_a_surface_that_is_a_line) {
-    std::vector<float> colour, amount, front, edge;
-    for (int i = 0; i < 32; ++i) for (int k = 0; k < 3; ++k) {
-        colour.push_back(i / 32.f * (k + 1));
-        amount.push_back(.1f + .5f * colour.back());
-        front.push_back(amount.back() * .02f);
-        edge.push_back(amount.back() * 1.98f);
+TEST(me_mirror_picture_shows_what_the_material_makes_of_the_light) {
+    // As the golden tower: the square of the light, partly grey, in a tint, times a mask; and a Fresnel term of power 2.
+    const float tint[3] = {1, .875f, .54f}, mean[3] = {.3f, .3f, .4f};
+    const auto material = [&](const float c[3], float bend, float mask, int k) {
+        const float two[3] = {2 * c[0] * c[0], 2 * c[1] * c[1], 2 * c[2] * c[2]};
+        const float grey = .3f * two[0] + .59f * two[1] + .11f * two[2];
+        return .05f + mask * tint[k] * (two[k] + (grey - two[k]) * .6f) * (.2f + bend);
+    };
+    const float masks[4] = {.1f, .3f, .6f, 1};
+    std::vector<float> baked;
+    for (float m : masks) for (int k = 0; k < 3; ++k) baked.push_back(material(mean, .5f, m, k));
+    const auto s = me::mirror::see(me::mirror::half_of(sides(), 64), [&](const std::array<float, 4>& light, std::vector<float>& to) {
+        to.clear();
+        for (float m : masks) for (int k = 0; k < 3; ++k) to.push_back(material(light.data(), (1 - light[3]) * (1 - light[3]), m, k));
+    }, baked);
+    CHECK_EQ(int(s.sky.levels), 5);
+    CHECK_EQ(int(s.bytes.size()), (64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4) / 2);
+    CHECK_EQ(int(s.sky.bytes), int(s.bytes.size()));
+    CHECK_NEAR(s.left, 0, 1e-2f);  // here every place is the same line of its colour
+    const MeCubeImage cube = sides();
+    for (const auto& way : {std::array<float, 3>{0, 0, 1}, {.95f, .05f, .3f}, {-.95f, .05f, .3f}, {.05f, .95f, .3f}, {.05f, -.95f, .3f}}) {
+        const float size = std::sqrt(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]), d[3] = {way[0] / size, way[1] / size, way[2] / size};
+        const auto c = cube.sample({d[0], d[1], d[2]});
+        for (int i = 0; i < 4; ++i) for (int k = 0; k < 3; ++k)
+            CHECK_NEAR(shown(s, d, baked[size_t(i) * 3 + k], k), material(c.data(), (1 - d[2]) * (1 - d[2]), masks[i], k), .06f);
     }
-    const float mean[3] = {.3f, .3f, .4f};
-    const auto s = me::mirror::shorten(colour, amount, front, edge, mean);
-    CHECK_NEAR(s.look.at[1], .1f, 1e-4f);
-    CHECK_NEAR(s.look.by[1], .5f, 1e-4f);
-    CHECK_NEAR(s.left, 0, 1e-3f);
-    CHECK_NEAR(s.look.front, .02f, 1e-4f);
-    CHECK_NEAR(s.look.angle, 1.96f, 1e-4f);
-    CHECK_NEAR(s.look.mean[2], .4f, 1e-6f);
-    // Half way between the two the picture was baked: there nothing changes for the mean light.
-    CHECK_NEAR(s.look.front + s.look.angle * .5f, 1, 1e-4f);
-    // Without an angle the whole amount counts from everywhere.
-    const auto plain = me::mirror::shorten(colour, amount, {}, {}, mean);
-    CHECK_NEAR(plain.look.front, 1, 0);
-    CHECK_NEAR(plain.look.angle, 0, 0);
 }
 
 TEST(me_mirror_frame_follows_the_picture_of_the_surface) {
@@ -131,7 +122,7 @@ TEST(me_mirror_frame_follows_the_picture_of_the_surface) {
 
 TEST(me_mirror_file_comes_back_and_a_bad_one_is_refused) {
     const auto path = mirror_path("me_mirror_test.mirror");
-    std::vector<uint8_t> pictures(80, 7);
+    std::vector<uint8_t> pictures(40, 7);
     std::vector<MirrorFrame> frames(5);
     frames[4].tangent[3] = -127;
     CHECK(whole().write(path, pictures, frames));
@@ -140,7 +131,7 @@ TEST(me_mirror_file_comes_back_and_a_bad_one_is_refused) {
     if (!(f.open(path))) return;
     CHECK_EQ(int(f.levels.at("Town").begin), 4);
     CHECK_EQ(int(f.levels.at("Town").rows.at(0).material), 1);
-    std::vector<uint8_t> p(80);
+    std::vector<uint8_t> p(40);
     std::vector<MirrorFrame> back(5);
     CHECK(f.load(p.data(), back.data()));
     CHECK(p == pictures);
@@ -155,7 +146,7 @@ TEST(me_mirror_file_comes_back_and_a_bad_one_is_refused) {
     CHECK(refused([](MirrorFile& b) { b.levels["Town"].first = 1; }));       // past the frames
     CHECK(refused([](MirrorFile& b) { b.levels["Town"].rows[0].look = 1; }));
     CHECK(refused([](MirrorFile& b) { b.levels["Town"].rows[0].material = 3; }));
-    CHECK(refused([](MirrorFile& b) { b.skies[0].bytes = 64; }));
+    CHECK(refused([](MirrorFile& b) { b.skies[0].bytes = 32; }));
     CHECK(refused([](MirrorFile& b) { b.looks[0].sky = 1; }));
     // A file that ends too early.
     CHECK(whole().write(path, pictures, frames));

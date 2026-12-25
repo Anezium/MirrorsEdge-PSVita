@@ -1,89 +1,101 @@
 #pragma once
 
-// The parts of levels.mirror (vita/mirror_file.h) that the cook makes: the picture of the half cube, the short form of
-// a material, and the frame of each vertex.
+// The parts of levels.mirror (vita/mirror_file.h) that the cook makes: the picture and the look of a material, and the
+// frame of each vertex.
 #include "core/mesh.h"
+#include "host/bc1_encode.h"
 #include "host/me_aircraft.h"
 #include "vita/mirror_file.h"
 #include "vita/scene_file.h"
 
 #include <array>
+#include <functional>
 #include <vector>
 
 namespace amr::me::mirror {
 
-constexpr float kPower = 5;  // of the Fresnel term in the alpha of the picture
-
-// The half of the cube in front of a surface, with its smaller levels.
-inline std::vector<uint8_t> picture(const MeCubeImage& cube, int side, vita::MirrorSky& sky) {
-    std::vector<float> level(size_t(side) * side * 4);
+// The half of the cube in front of a surface: the light from each direction, and how much the surface faces the eye.
+struct Half { int side = 0; std::vector<std::array<float, 4>> pixels; };
+inline Half half_of(const MeCubeImage& cube, int side) {
+    Half h{side, std::vector<std::array<float, 4>>(size_t(side) * side)};
     constexpr int grid = 4;
     for (int y = 0; y < side; ++y) for (int x = 0; x < side; ++x) {
-        float* to = &level[(size_t(y) * side + x) * 4];
+        auto& to = h.pixels[size_t(y) * side + x];
         for (int j = 0; j < grid * grid; ++j) {
             float d[3];
             vita::mirror_direction((x + (j % grid + .5f) / grid) / side, (y + (j / grid + .5f) / grid) / side, d);
             const auto c = cube.sample({d[0], d[1], d[2]});
             for (int k = 0; k < 3; ++k) to[k] += c[k] / (grid * grid);
-            to[3] += std::pow(1 - d[2], kPower) / (grid * grid);
+            to[3] += d[2] / (grid * grid);
         }
     }
-    std::vector<uint8_t> out;
-    sky.side = uint32_t(side);
-    sky.levels = 0;
-    for (; side >= 4; side /= 2) {
-        ++sky.levels;
-        std::vector<uint8_t> rgba(level.size());
-        for (size_t i = 0; i < level.size(); ++i) {
-            const float v = std::clamp(level[i], 0.f, 1.f);
-            rgba[i] = uint8_t(std::lround((i % 4 < 3 ? std::sqrt(v) : v) * 255));
-        }
-        for (int b = 0; b < side * side / 16; ++b) {
-            uint8_t alpha[16], colour[16][3];
-            for (int i = 0; i < 16; ++i) {
-                const size_t from = (size_t(b / (side / 4) * 4 + i / 4) * side + b % (side / 4) * 4 + i % 4) * 4;
-                std::memcpy(colour[i], &rgba[from], 3);
-                alpha[i] = rgba[from + 3];
-            }
-            out.resize(out.size() + 16);
-            encode_bc3_alpha(alpha, &out[out.size() - 16]);
-            encode_bc1_block(colour, &out[out.size() - 8]);
-        }
-        std::vector<float> half(level.size() / 4);
-        for (int y = 0; y < side / 2; ++y) for (int x = 0; x < side / 2; ++x) for (int k = 0; k < 4; ++k)
-            for (int n = 0; n < 4; ++n) half[(size_t(y) * (side / 2) + x) * 4 + k] += level[(size_t(y * 2 + n / 2) * side + x * 2 + n % 2) * 4 + k] / 4;
-        level = std::move(half);
-    }
-    sky.bytes = uint32_t(out.size());
-    return out;
+    return h;
 }
 
-// How a surface shows the light that it mirrors, for each texel and channel: `colour` is its picture, `amount` what it
-// adds for a light of one more. `front` and `edge` are that amount seen straight on and along the surface, empty when
-// the angle does not count. One line per channel stands for all texels.
-struct Short { vita::MirrorLook look; float amount = 0, left = 0; };  // left: what the line misses, as a part of the amount
-inline Short shorten(const std::vector<float>& colour, const std::vector<float>& amount, const std::vector<float>& front,
-                     const std::vector<float>& edge, const float mean[3]) {
-    Short s;
-    double off = 0, all = 0, sums[3]{};
-    const size_t n = amount.size() / 3;
+// What some places of a surface show, one after the other, when it mirrors this light and faces the eye by this cosine.
+using Answer = std::function<void(const std::array<float, 4>&, std::vector<float>&)>;
+
+// The picture of what a material shows for each direction, so that any power, tint or Fresnel term of its own is in it.
+struct Seen {
+    vita::MirrorLook look;
+    vita::MirrorSky sky;
+    std::vector<uint8_t> bytes;
+    float moves = 0;  // how far the surface goes from its mean, over all directions
+    float left = 0;   // what one line for all places misses, as a part of that
+};
+// `baked`: the same places as the picture of the surface has them.
+inline Seen see(const Half& half, const Answer& answer, const std::vector<float>& baked) {
+    Seen s;
+    const size_t places = baked.size() / 3, pixels = half.pixels.size();
+    std::vector<float> level(pixels * 3), now;
+    std::vector<double> with(baked.size()), sum(baked.size());
+    double shown[3]{}, square[3]{};
+    size_t some = 0;
+    for (size_t i = 0; i < pixels; ++i) {
+        answer(half.pixels[i], now);
+        for (size_t j = 0; j < now.size(); ++j) level[i * 3 + j % 3] += now[j] / places;
+        // One pixel of 16 says how each place follows the mean of them all.
+        if (i % size_t(half.side) % 4 || i / size_t(half.side) % 4) continue;
+        ++some;
+        for (int k = 0; k < 3; ++k) shown[k] += level[i * 3 + k], square[k] += double(level[i * 3 + k]) * level[i * 3 + k];
+        for (size_t j = 0; j < now.size(); ++j) sum[j] += now[j], with[j] += double(now[j]) * level[i * 3 + j % 3];
+    }
+    double off = 0, all = 0;
     for (size_t k = 0; k < 3; ++k) {
+        float low = INFINITY, high = 0, mean = 0;
+        for (size_t i = 0; i < pixels; ++i) low = std::min(low, level[i * 3 + k]), high = std::max(high, level[i * 3 + k]);
+        const float scale = std::max(high - low, 1e-6f);
+        for (size_t i = 0; i < pixels; ++i) level[i * 3 + k] = (level[i * 3 + k] - low) / scale;
+        const double spread = square[k] / some - shown[k] / some * shown[k] / some;
+        s.moves = std::max(s.moves, float(std::sqrt(std::max(0., spread))));
         double x = 0, y = 0, xx = 0, xy = 0, yy = 0;
-        for (size_t i = 0; i < n; ++i) {
-            const double a = colour[i * 3 + k], b = amount[i * 3 + k];
+        for (size_t i = 0; i < places; ++i) {
+            const double a = baked[i * 3 + k], b = spread > 1e-12 ? (with[i * 3 + k] / some - sum[i * 3 + k] / some * shown[k] / some) / spread : 1;
             x += a, y += b, xx += a * a, xy += a * b, yy += b * b;
         }
-        const double spread = n * xx - x * x, slope = spread > 1e-9 * n * n ? (n * xy - x * y) / spread : 0, zero = (y - slope * x) / n;
-        s.look.at[k] = float(zero), s.look.by[k] = float(slope), s.look.mean[k] = mean[k];
-        off += std::max(0., yy - zero * y - slope * xy), all += yy, sums[0] += y;
-        s.amount = std::max(s.amount, float(y / n));
+        const double n = double(places), wide = n * xx - x * x, slope = wide > 1e-9 * n * n ? (n * xy - x * y) / wide : 0, zero = (y - slope * x) / n;
+        mean = float(x / n);
+        off += std::max(0., yy - zero * y - slope * xy) * spread, all += yy * spread;
+        s.look.at[k] = float(zero) * scale, s.look.by[k] = float(slope) * scale, s.look.mean[k] = (mean - low) / scale;
     }
     s.left = all > 0 ? float(std::sqrt(off / all)) : 0;
-    if (!front.empty() && sums[0] > 0) {
-        for (float v : front) sums[1] += v;
-        for (float v : edge) sums[2] += v;
-        s.look.front = float(sums[1] / sums[0]), s.look.angle = float((sums[2] - sums[1]) / sums[0]);
+    int side = half.side;
+    s.sky.side = uint32_t(side);
+    for (; side >= 4; side /= 2) {
+        ++s.sky.levels;
+        for (int b = 0; b < side * side / 16; ++b) {
+            uint8_t colour[16][3];
+            for (int i = 0; i < 16; ++i) for (int k = 0; k < 3; ++k)
+                colour[i][k] = uint8_t(std::lround(std::sqrt(std::clamp(level[(size_t(b / (side / 4) * 4 + i / 4) * side + b % (side / 4) * 4 + i % 4) * 3 + k], 0.f, 1.f)) * 255));
+            s.bytes.resize(s.bytes.size() + 8);
+            encode_bc1_block(colour, &s.bytes[s.bytes.size() - 8]);
+        }
+        std::vector<float> next(level.size() / 4);
+        for (int y = 0; y < side / 2; ++y) for (int x = 0; x < side / 2; ++x) for (int k = 0; k < 3; ++k)
+            for (int n = 0; n < 4; ++n) next[(size_t(y) * (side / 2) + x) * 3 + k] += level[(size_t(y * 2 + n / 2) * side + x * 2 + n % 2) * 3 + k] / 4;
+        level = std::move(next);
     }
+    s.sky.bytes = uint32_t(s.bytes.size());
     return s;
 }
 

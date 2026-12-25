@@ -16,8 +16,8 @@ float3 encodeXbox(float3 x) {
     return saturate(min(min(x*(1023.0/255.0), x*(511.5/255.0)+32.0/255.0),
                         min(x*(255.75/255.0)+64.0/255.0, x*(127.875/255.0)+128.0/255.0)));
 }
-// The reflected light: texSky holds the half of the cube in front of a flat surface, rgb the root of its light less than
-// one, a the Fresnel term. uMirrorAt + uMirrorBy * colour of the surface is how much of it the surface shows.
+// The reflected light: texSky holds the root of what the material shows for each direction in front of a flat surface.
+// uMirrorAt + uMirrorBy * colour of the surface is how much of it this place shows.
 float4 main(float2 vTexcoord : TEXCOORD0,
             float2 vLightmap : TEXCOORD1,
             float3 vMirror : TEXCOORD2,
@@ -27,17 +27,16 @@ float4 main(float2 vTexcoord : TEXCOORD0,
             uniform float4 uTint,
             uniform float4 uLmTint,
             uniform float4 uDirTint,
-            uniform float4 uMirrorAt,   // w: share without the Fresnel term
-            uniform float4 uMirrorBy,   // w: share with it
+            uniform float3 uMirrorAt,
+            uniform float3 uMirrorBy,
             uniform float3 uSkyMean)
 {
     float4 c = tex2D(tex, vTexcoord);
     c.rgb = lerp(c.rgb, decodeXbox(c.rgb), uLmTint.w);
     c *= uTint;
     float2 p = vMirror.xy / (abs(vMirror.x) + abs(vMirror.y) + vMirror.z);
-    float4 sky = tex2D(texSky, float2(p.x + p.y, p.x - p.y) * 0.5 + 0.5);
-    float3 light = sky.rgb * sky.rgb * (uMirrorAt.w + uMirrorBy.w * sky.a) - uSkyMean;
-    c.rgb += (uMirrorAt.rgb + c.rgb * uMirrorBy.rgb) * light;
+    float3 sky = tex2D(texSky, float2(p.x + p.y, p.x - p.y) * 0.5 + 0.5).rgb;
+    c.rgb += (uMirrorAt + c.rgb * uMirrorBy) * (sky * sky - uSkyMean);
     c.rgb = encodeXbox(c.rgb * (tex2D(texLm, vLightmap).rgb + uDirTint.x));
     // The PC mixes a pane with the light behind it, and we mix the encoded picture: the same share of the light
     // is a smaller share of its root.
