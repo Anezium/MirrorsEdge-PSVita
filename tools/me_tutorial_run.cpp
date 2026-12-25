@@ -40,6 +40,7 @@ int run_tutorial(const char* pack, const char* stage, const std::vector<route::S
         options.asset_dir = std::string(banks) + "/FRA";
         audio_set_options(options);
     }
+    const bool every_tick = std::getenv("ME_ROUTE_TICKS") != nullptr;
     runtime.vm->set_strict(false);
     MeProfile profile = default_me_profile();
     MeWorld game(runtime);
@@ -87,7 +88,7 @@ int run_tutorial(const char* pack, const char* stage, const std::vector<route::S
             }
             if (const auto* at = w.get_object(w.get_object(w.world_info(),"Game"),"LastCheckPoint"); at != reached)
                 if ((reached = at)) std::fprintf(stderr,"%d reached %s order %d\n",frame,names().str(at->name).c_str(),int(v.move));
-            if (frame%15 == 0 || player->line() != line || move != v.move || player->done()) {
+            if (every_tick || frame%15 == 0 || player->line() != line || move != v.move || player->done()) {
                 line = player->line();
                 move = v.move;
                 const auto speed = w.get_vec(w.get_object(w.local_player()->controller(),"Pawn"),"Velocity");
