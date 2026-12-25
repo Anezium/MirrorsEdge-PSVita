@@ -39,6 +39,8 @@ MEASURED, tests/unit/test_me_films.cpp: length, loop, lines, buttons, failures, 
 MEASURED, tests/test_me_menus_play.py: the film of the title starts after 90 s, lasts 91 s and the title is there
 again; the one before the training lasts 76 s, or ends with a button; then the level runs.
 MEASURED: 16 films with French sound are 146.7 MiB, and each lasts as long as its source within 0.1 s.
+The sound of a film has its own thread, `ThreadRole::FilmSound` of thread_layout.h: core 2 when the game is alone on
+core 0, beside the port of the mixer. The unit test of the thread table refuses a thread made anywhere else.
 Not proven: anything on the console, not the picture, the sound, or the memory. The headers of the system give no figure for
 the memory. COMPUTED: one picture is 765 KiB, and three are asked.
 

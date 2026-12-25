@@ -37,6 +37,7 @@ PARTS = ((0x129D680, 1, 0), (0x129F5A0, 1, 0), (0xC5A580, 1, 0), (0xC82950, 1, 0
 ENABLE_BELOW, PADDING, TIE, CLOSE = 0x138, 0x220, 0xC74CA0, 0x114  # slots, but for the third; the last one is of the client
 PRESS, AXIS, UPDATE_INPUT = 0x11C, 0x120, 0xC2DDC0  # two slots of the interaction, and a function of the client
 KEY_DOWN, BUILD_AXES, SECONDS_PER_TICK = (0xB71E40, 0xB71DF0, 0xB71E90), 0xC368E0, 0x2020738
+OPERATIONS, EX_NOTHING, QUESTIONS = 0x20504E0, 0x0B, {'IsEnabled': 0xC63650, 'IsFocused': 0xC63770}
 MODIFIERS, SOUND, BUILD_ALIASES = (0xC55770, 0xC557B0, 0xC557F0), 0xC553D0, 0xC369F0
 # Their own key functions belong to another part of the port: here they get the one of UIObject.
 OTHERS = ('UUISlider', 'UUITdOptionButton', 'UUIList', 'UUIEditBox', 'UUICheckbox', 'UUIScrollbar', 'UUIScrollFrame',
@@ -53,6 +54,7 @@ class Tree(Pc):
         super().__init__()
         data = json.loads(pathlib.Path(TABLE).read_text(encoding='utf-8'))
         self.native, self.types, self.kinds, self.at, self.models = data['classes'], {}, {}, {}, {}
+        self.nothing = 0
         self.names, self.calls, self.answers, self.ids, self.numbers = {}, [], 0, {}, {}
         for address, name in data['globals'].items():
             if name.startswith('FName_'):
@@ -441,6 +443,14 @@ class Tree(Pc):
             return self.call(slot(KILL_FOCUS), at, 0, 0)
         if row[0] == 'enable':
             return self.call(slot(ENABLE), at, int(row[2]), 0)
+        if row[0] == 'ask':  # the functions of the script, with a call that leaves out both arguments
+            if not self.nothing:
+                self.nothing = self.new('<3B', 0xC2, 8, 0)  # ret 8
+                self.write(OPERATIONS + 4 * EX_NOTHING, '<I', self.nothing)
+            code = self.new('<3B', EX_NOTHING, EX_NOTHING, 0x16)
+            result = self.new('<I', 0)
+            self.call(QUESTIONS[row[2]], at, self.new('<4I', 0, 0, at, code), result)
+            return self.read(result, '<I')
         return self.call(slot(REBUILD), at)
 
     def whole(self, scene):
