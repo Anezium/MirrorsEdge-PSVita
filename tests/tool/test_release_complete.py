@@ -44,6 +44,11 @@ class Complete(unittest.TestCase):
             self.put(self.out / "films" / r[4], "film")
         for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/city/TdMainMenu.vsc"):
             self.put(self.out / name, "x")
+        self.put(self.game / "Engine/Config/BaseEngine.ini", "[a]")
+        self.put(self.out / "game/Engine/Config/BaseEngine.ini", "[a]")
+        self.put(self.out / "game/TdGame/Config/DefaultEngine.ini", SETTINGS)
+        for language in ("FRA", "INT", "DEU"):
+            self.put(self.out / f"game/TdGame/Localization/{language}/a.{language.lower()}", "text")
         for folder in complete.CROWDS:
             self.put(self.out / folder / "crowd.list", "mesh\tPeds.Man\tcrowd-man.vsk\nclothes\tPeds.A\t0\t0\n")
             self.put(self.out / folder / "crowd-man.vsk", "x")
@@ -64,7 +69,7 @@ class Complete(unittest.TestCase):
 
     def test_each_thing_that_goes_is_named(self):
         for path in ("films", "films/films.tsv", "films/scene_02_INT.mp4", "films/startupmovie_-.mp4", "menus.meup", "languages.txt", "menus",
-                     "menus/city", "sp01_z0/audio/FRA", "sp01_z2/audio/INT/audio.vst", "audio/FRA/audio.vap", "sp01b/characters/crowd.list",
+                     "menus/city", "game", "game/Engine/Config/BaseEngine.ini", "game/TdGame/Config", "game/TdGame/Localization/FRA", "sp01_z0/audio/FRA", "sp01_z2/audio/INT/audio.vst", "audio/FRA/audio.vap", "sp01b/characters/crowd.list",
                      "sp01_z0/scene/characters/crowd.list", "sp01_z0/scene/characters/crowd-man.vsk"):
             with self.subTest(path):
                 kept, gone = self.out / path, self.out.parent / "gone"
@@ -72,6 +77,12 @@ class Complete(unittest.TestCase):
                 self.assertNotEqual(self.missing(), [])
                 shutil.move(gone, kept)
         self.assertEqual(self.missing(), [])
+
+    def test_the_settings_are_those_of_the_pc_game(self):
+        self.put(self.out / "game/Engine/Config/BaseEngine.ini", "[b]")
+        self.assertEqual(self.missing(), ["settings: game/Engine/Config/BaseEngine.ini is not the one of the PC game"])
+        (self.game / "Engine/Config/BaseEngine.ini").unlink()
+        self.assertEqual(self.missing(), ["settings: the PC game has none in Engine/Config"])
 
     def test_an_empty_file_is_a_missing_one(self):
         self.put(self.out / "films/scene_01_FRA.mp4", "")

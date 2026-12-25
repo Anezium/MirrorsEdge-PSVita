@@ -85,6 +85,21 @@ def menus(out):
             yield f"menus: {name} is not there"
 
 
+def settings(out, game, languages):
+    """No chapter and no menu starts without the settings of the PC game, and the texts stand beside them."""
+    for part, start in (("Engine", "base"), ("TdGame", "default")):
+        names = [p for p in (game / part / "Config").glob("*") if p.name.lower().startswith(start) and p.suffix.lower() == ".ini"]
+        if not names:
+            yield f"settings: the PC game has none in {part}/Config"
+        for name in sorted(names):
+            copy = out / "game" / part / "Config" / name.name
+            if not copy.is_file() or copy.read_bytes() != name.read_bytes():
+                yield f"settings: game/{part}/Config/{name.name} is not the one of the PC game"
+    for language in dict.fromkeys(["INT", *languages]):
+        if not any((out / "game/TdGame/Localization" / language).glob("*.*")):
+            yield f"settings: no texts in {language}"
+
+
 def crowd(out):
     for folder in CROWDS:
         rows = out / folder / "crowd.list"
@@ -101,7 +116,7 @@ def check(src, out, game, languages):
     if (src / "tools/me_cook_films.py").is_file():
         missing += films(out, game, languages)
     if (src / "tools/me_cook_menus.cpp").is_file():
-        missing += menus(out)
+        missing += [*menus(out), *settings(out, game, languages)]
     if '"--crowd"' in (src / "tools/me_cook_characters.cpp").read_text(encoding="utf-8"):
         missing += crowd(out)
     return missing
