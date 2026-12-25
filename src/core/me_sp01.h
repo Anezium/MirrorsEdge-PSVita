@@ -45,9 +45,17 @@ void boot(MeRuntime& rt, const std::string& data, const std::string& plain,
           const Levels& levels, const std::string& language);
 // After instancing and before the owner packages release their native bodies.
 // An empty package list selects the initial linked world.
+// What the levels of the last scan will decode when they start or when they make a guard, see ask_ahead.
+struct StoryAhead {
+    std::vector<Object*> scenes;  // Matinee actions
+    std::set<Object*> meshes;     // of the guards and of what they hold
+    std::map<Object*, std::vector<Object*>> cast;  // actor and tracks, from the scenes
+    size_t scene = 0, track = 0;  // the next ones
+};
 struct StoryTemplates {
     std::map<std::string, std::vector<size_t>> exports;
     std::map<std::string, std::string> paths;
+    StoryAhead ahead;
 };
 void retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates* cache = nullptr);
 // The same work for levels that arrive, in steps. The levels stay linked
@@ -62,6 +70,9 @@ struct StoryRetention {
 // False when the time was `over` before the last step.
 bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates& templates, StoryRetention& work,
                              const std::function<bool(const char*)>& over);
+// Tells the reader thread about the clips and meshes that the scan has found. A step, one scene, track or mesh, ends
+// at a look at the clock. False when the time was `over` before the last one.
+bool ask_ahead(World& world, StoryAhead& ahead, const std::function<bool()>& over);
 extern bool retain_whole;  // trial switch: all of an arrival in one step
 Object* checkpoint(World& world, const std::string& name);
 bool is_pt2_checkpoint(const std::string& name);
@@ -166,6 +177,7 @@ private:
     struct ArrivalWork;
     std::shared_ptr<ArrivalWork> arrival_;
     bool prepare_arrivals(const Levels& levels, uint64_t deadline = 0);
+    bool ask_ahead(uint64_t deadline = 0);
     void select_checkpoint(Object* start);
 };
 }  // namespace amr::sp01

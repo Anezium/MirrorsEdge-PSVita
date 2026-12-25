@@ -28,13 +28,16 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 #include "anim.h"
 #include "anim_sampling.h"
+#include "decode_ahead.h"
 #include "field_row.h"
 #include "detmath.h"
 #include "linker.h"
@@ -57,6 +60,7 @@ int old_poses = std::getenv("ME_OLD_POSES") ? std::atoi(std::getenv("ME_OLD_POSE
 bool bot_heads_off = std::getenv("ME_BOT_HEADS_OFF") != nullptr;
 bool idle_nodes_slow = std::getenv("ME_IDLE_NODES_SLOW") != nullptr;
 bool mesh_frame_slow = std::getenv("ME_MESH_FRAME_SLOW") != nullptr;
+bool full_skel_mesh = std::getenv("ME_FULL_SKEL_MESH") != nullptr;
 enum class SelectorKind : uint8_t;
 namespace {
 
@@ -310,8 +314,9 @@ struct SeqEntry {
 
 struct MeshEntry {
     Object* source = nullptr;
-    SkelMesh mesh;
+    SkelMesh mesh;  // the skeleton; the triangles come with ensure_geometry
     bool attempted = false;
+    bool whole = false;  // the triangles were asked for
     bool ok = false;
     std::map<std::string, int> bone_by_name;
     std::string error;
@@ -384,6 +389,7 @@ struct AnimCache : LinkerExtension {
     std::map<Object*, SocketSkeleton> socket_skeletons;
     std::map<Object*, MeshBox> mesh_boxes;
     std::map<Object*, SeqEntry> sequences;
+    DecodeReader ahead;  // clips and meshes on their way into the two maps
     std::map<Object*, std::vector<std::string>> set_bones;
     SequenceSets seq_set;
     bool measure_deferred_decodes = false;
@@ -675,19 +681,70 @@ bool decode_native_asset(const AnimCache& c, Object& object, std::string& error,
     return ok;
 }
 
+// What the reader decoded, if all that it was told is still true. The result is that of `load`, bit for bit.
+// Else nothing, and the kept bytes are there for `load`.
+template<class Asset, class Load>
+bool take_decoded(AnimCache& c, Object& object, Asset DecodeOutput::*part, Asset& asset, Load load) {
+    auto decoded = c.ahead.take(&object);
+    if (!decoded || !decoded->ok) return false;
+    auto& result = (*decoded).*part;
+    if constexpr (std::is_same_v<Asset, AnimSequence>) {
+        AnimSequenceSource now;
+        if (!describe_anim_sequence(&object, &now, nullptr) || !same_anim_description(now, decoded->clip_source))
+            return false;
+    } else if (!name_skeletal_mesh(*c.lk, &object, &result)) return false;
+    if (decode_ahead_check) {
+        std::string error;
+        if (!load(&asset, &error) || !same_decode(asset, result))
+            throw std::logic_error("not the decode of the game thread: " + object.path());
+    }
+    asset = std::move(result);
+    object.package->drop_native_export(size_t(object.export_index));
+    return true;
+}
+
+// A pose needs the skeleton, which stands at the start of the mesh. The other games build what they draw from the
+// triangles of this mesh.
+bool tree_reads_whole_mesh(const AnimCache& c) {
+    return full_skel_mesh || c.lk->profile() != GameProfile::MirrorsEdge;
+}
+
 bool ensure_mesh(AnimCache& c, Object* mesh_object, MeshEntry** out) {
     auto& e = c.meshes[mesh_object];
     if (!e.attempted && mesh_object) {
         e.source = mesh_object;
         e.attempted = true;
-        e.ok = decode_native_asset(c, *mesh_object, e.error, c.largest_deferred_mesh, [&] {
-            return load_skeletal_mesh(*c.lk, mesh_object, &e.mesh, &e.error);
-        });
+        e.whole = tree_reads_whole_mesh(c);
+        const auto load = [&](SkelMesh* mesh, std::string* error) {
+            return e.whole ? load_skeletal_mesh(*c.lk, mesh_object, mesh, error)
+                           : load_skeletal_bind_pose(*c.lk, mesh_object, mesh, error);
+        };
+        e.ok = (e.whole && take_decoded(c, *mesh_object, &DecodeOutput::mesh, e.mesh, load)) ||
+               decode_native_asset(c, *mesh_object, e.error, c.largest_deferred_mesh,
+                                   [&] { return load(&e.mesh, &e.error); });
+        // The kept bytes have the triangles of all levels of detail, more than the decoded mesh. Play has read
+        // all that it wants of them.
+        if (e.ok && !e.whole) mesh_object->package->drop_native_export(size_t(mesh_object->export_index));
         for (size_t i = 0; i < e.mesh.bones.size(); ++i)
             e.bone_by_name.emplace(e.mesh.bones[i].name, int(i));
     }
     *out = &e;
     return e.ok;
+}
+
+// Reads the triangles of a mesh whose skeleton is there. The skeleton stays where it is: poses point to it.
+bool ensure_geometry(AnimCache& c, MeshEntry& e) {
+    if (e.whole || !e.ok) return e.ok && !e.mesh.vertices.empty();
+    e.whole = true;
+    SkelMesh whole;
+    std::string error;
+    if (!decode_native_asset(c, *e.source, error, c.largest_deferred_mesh,
+                             [&] { return load_skeletal_mesh(*c.lk, e.source, &whole, &error); })) return false;
+    std::swap(whole.bones, e.mesh.bones);
+    std::swap(whole.materials, e.mesh.materials);
+    std::swap(whole.bone_triangles, e.mesh.bone_triangles);
+    e.mesh = std::move(whole);
+    return true;
 }
 
 bool ensure_set_bones(AnimCache& c, Object* set, std::vector<std::string>** out) {
@@ -728,9 +785,10 @@ SeqEntry& decode_sequence(AnimCache& c, Object* object) {
     SeqEntry& entry = it->second;
     if (!entry.attempted && object) {
         entry.attempted = true;
-        entry.ok = decode_native_asset(c, *object, entry.error, c.largest_deferred_sequence, [&] {
-            return load_anim_sequence(object, &entry.seq, &entry.error);
-        });
+        const auto load = [&](AnimSequence* clip, std::string* error) { return load_anim_sequence(object, clip, error); };
+        entry.ok = take_decoded(c, *object, &DecodeOutput::clip, entry.seq, load) ||
+                   decode_native_asset(c, *object, entry.error, c.largest_deferred_sequence,
+                                       [&] { return load(&entry.seq, &entry.error); });
     }
     return entry;
 }
@@ -5896,6 +5954,7 @@ void update_owner_state(AnimTreeRuntime::Impl* im) {
 
 bool skin_pose(AnimTreeRuntime::Impl* im, std::vector<SkelVertex>* out, Vec3* bmin, Vec3* bmax,
                bool in_place = false) {
+    ensure_geometry(*im->anim_cache, *im->mesh_entry);
     const SkelMesh& mesh = im->mesh_entry->mesh;
     std::vector<BoneXform> world(mesh.bones.size());
     for (size_t i = 0; i < mesh.bones.size(); ++i) {
@@ -8000,6 +8059,26 @@ const SocketSkeleton* particle_socket_skeleton(Linker& lk, Object* mesh) {
 }
 } // namespace
 
+void animtree_decode_ahead(Linker& lk, const std::vector<Object*>& assets, bool soon) {
+    auto& c = cache(lk);
+    const bool meshes = tree_reads_whole_mesh(c);  // a skeleton is there at once
+    for (auto* asset : assets) {
+        if (!meshes && apt::is_a(asset, "SkeletalMesh")) continue;
+        const auto clip = c.sequences.find(asset);
+        const auto mesh = c.meshes.find(asset);
+        if ((clip != c.sequences.end() && clip->second.attempted) || (mesh != c.meshes.end() && mesh->second.attempted))
+            continue;
+        c.ahead.ask(asset, soon);
+    }
+}
+
+bool animtree_decoded_ahead(Linker& lk, bool wait) { return cache(lk).ahead.settled(wait); }
+
+AheadWork animtree_ahead_work(const Linker& lk) {
+    const auto* c = find_cache(lk);
+    return c ? c->ahead.work() : AheadWork{};
+}
+
 const AnimSequence* animtree_cached_sequence(Linker& lk, Object* clip, std::string& error) {
     auto& entry = decode_sequence(cache(lk), clip);
     if (entry.ok) return &entry.seq;
@@ -8031,7 +8110,8 @@ void animtree_keep_mesh_box(Linker& lk, Object* mesh) {
     auto& boxes = cache(lk).mesh_boxes;
     if (!apt::is_a(mesh, "SkeletalMesh") || boxes.count(mesh)) return;
     SkelMesh skeleton;
-    if (load_skeletal_bind_pose(lk, mesh, &skeleton, nullptr)) boxes[mesh] = {skeleton.bounds_origin, skeleton.bounds_extent};
+    // A tree has used up the kept bytes of its mesh, so the box then comes from the mesh of the tree.
+    if (animtree_bind_pose(lk, mesh, &skeleton, nullptr)) boxes[mesh] = {skeleton.bounds_origin, skeleton.bounds_extent};
 }
 
 const MeshBox* animtree_mesh_box(const Linker& lk, Object* mesh) {
@@ -8840,6 +8920,7 @@ void animtree_remove_level(World& world, const ObjectSet& removed) {
     }
     for (World* other : live_worlds())
         if (other != &world && &other->linker() == &world.linker()) animtree_release_world(*other);
+    c.ahead.drop(removed);
     erase_keys(c.meshes, removed);
     erase_keys(c.socket_skeletons, removed);
     erase_keys(c.mesh_boxes, removed);

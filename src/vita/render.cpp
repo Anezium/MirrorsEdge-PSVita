@@ -751,7 +751,11 @@ bool Renderer::create_pipelines(LogFn log) {
         // The separable LUT shader only reads our table; it has no level constants.
         const bool independent = post_lut_.me_curves || post_volume_ == PostVolume::W1Combat;
         const bool table = post_impl_ == "lut";
-        const char* program = independent ? (table ? "grade_w1_lut_f" : "grade_w1_f")
+#ifdef ME_VITA
+        post_direct_ = table_shift && post_lut_.me_curves && table && scene_width_ == width_ && scene_height_ == height_;
+        if (log) log(post_direct_ ? "render: last pass reads a table of 256 levels" : "render: last pass scales the colour");
+#endif
+        const char* program = post_direct_ ? "grade_direct_f" : independent ? (table ? "grade_w1_lut_f" : "grade_w1_f")
                                  : (table ? "grade_post_lut_f" : "grade_post_f");
         if (!load_program(program, "app0:shaders", false, &prog_grade_post_, log)) return false;
         const auto* tex = sceGxmProgramFindParameterByName(prog_grade_post_.gxm, "tex");
@@ -764,16 +768,22 @@ bool Renderer::create_pipelines(LogFn log) {
             const auto* lut=sceGxmProgramFindParameterByName(prog_grade_post_.gxm,"postLut");
             if (!lut) { error_="post LUT sampler missing"; return false; }
             post_lut_unit_=sceGxmProgramParameterGetResourceIndex(lut);
-            if (!alloc_block(&post_lut_mem_, sizeof(post_lut_.data), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+            constexpr size_t rows = PostLut::size + PostLut::direct_size;
+            if (!alloc_block(&post_lut_mem_, rows * sizeof(PostLut::Row), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                              SCE_GXM_MEMORY_ATTRIB_READ, "postLut", log)) return false;
             if (!post_lut_.me_curves) post_lut_.rebuild(display_gamma_, post_volume_);
-            std::memcpy(post_lut_mem_.base,post_lut_.data.data(),sizeof(post_lut_.data));
-            if (sceGxmTextureInitLinear(&post_lut_texture_,post_lut_mem_.base,
-                SCE_GXM_TEXTURE_FORMAT_F16F16F16F16_ABGR,PostLut::size,1,1)<0) return false;
-            sceGxmTextureSetMinFilter(&post_lut_texture_,SCE_GXM_TEXTURE_FILTER_LINEAR);
-            sceGxmTextureSetMagFilter(&post_lut_texture_,SCE_GXM_TEXTURE_FILTER_LINEAR);
-            sceGxmTextureSetUAddrMode(&post_lut_texture_,SCE_GXM_TEXTURE_ADDR_CLAMP);
-            sceGxmTextureSetVAddrMode(&post_lut_texture_,SCE_GXM_TEXTURE_ADDR_CLAMP);
+            upload_post_lut();
+            const auto table_texture = [](SceGxmTexture& out, const void* pixels, unsigned width) {
+                if (sceGxmTextureInitLinear(&out, pixels, SCE_GXM_TEXTURE_FORMAT_F16F16F16F16_ABGR, width, 1, 1) < 0) return false;
+                sceGxmTextureSetMinFilter(&out, SCE_GXM_TEXTURE_FILTER_LINEAR);
+                sceGxmTextureSetMagFilter(&out, SCE_GXM_TEXTURE_FILTER_LINEAR);
+                sceGxmTextureSetUAddrMode(&out, SCE_GXM_TEXTURE_ADDR_CLAMP);
+                sceGxmTextureSetVAddrMode(&out, SCE_GXM_TEXTURE_ADDR_CLAMP);
+                return true;
+            };
+            if (!table_texture(post_lut_texture_, post_lut_mem_.base, PostLut::size) ||
+                !table_texture(post_direct_texture_, static_cast<PostLut::Row*>(post_lut_mem_.base) + PostLut::size,
+                               PostLut::direct_size)) return false;
         }
         if (log) { char line[96]; std::snprintf(line,sizeof line,"render: post_impl %s display_gamma %.6f",post_impl_.c_str(),double(display_gamma_)); log(line); }
         const int rc = sceGxmShaderPatcherCreateFragmentProgram(patcher_, prog_grade_post_.id,
@@ -783,8 +793,9 @@ bool Renderer::create_pipelines(LogFn log) {
 #ifdef ME_VITA
         if (independent && table && (!create_fade_shader(log) || !create_death_shader(log))) return false;
         if (independent && table && speed_blur && scene_target_) create_speed_blur(log);
-        if (independent && table && (sun_haze || bloom)) create_light_pass(log);
+        if (independent && table && (sun_haze || bloom) && create_light_pass(log) && effects_cheap) create_cheap_light(log);
         if (independent && table && (hit_pictures || near_focus)) create_hit_pass(log);
+        if (effects_cheap && (hit_.target || speed_.fs)) create_cheap_grade(log);
 #endif
     }
     const SceGxmProgramParameter* lit_pos =
@@ -1031,6 +1042,8 @@ bool Renderer::create_pipelines(LogFn log) {
                 if (rc < 0) { error_ = "opaque fragment patch failed"; return false; }
             }
         }
+        const SceGxmBlendInfo* blends[4] = {nullptr, &blend, &additive, &modulate};
+        if (scene_half && std::string(suffix) == "_post") create_half_scene(blends, log);
     }
 
     SceGxmBlendInfo brightens = modulate;
@@ -3046,13 +3059,35 @@ void Renderer::set_vertex_matrix(const float m[16], bool lit, bool vertex_light,
         sceGxmSetUniformDataF(buffer, vc_emission_param_, 0, 1, &emission);
 }
 
+void Renderer::create_half_scene(const SceGxmBlendInfo* const* blends, LogFn log) {
+    half_ready_ = [&] {
+        for (int srgb = 0; srgb < 2; ++srgb) {
+            auto& h = half_[srgb];
+            if (!load_program(srgb ? "tex_lit_half_srgb_f" : "tex_lit_half_f", "app0:shaders", false, &h.program, log)) return false;
+            const auto find = [&](const char* name) { return sceGxmProgramFindParameterByName(h.program.gxm, name); };
+            const auto *image = find("tex"), *light = find("texLm");
+            h.tint = find("uTint");
+            h.direction = find("uDirTint");
+            if (!h.tint || !h.direction || !image || !light || sceGxmProgramIsDiscardUsed(h.program.gxm) ||
+                sceGxmProgramParameterGetResourceIndex(image) != texture_unit_ ||
+                sceGxmProgramParameterGetResourceIndex(light) != lm_texture_unit_) return false;
+            for (int b = 0; b < 4; ++b)
+                if (sceGxmShaderPatcherCreateFragmentProgram(patcher_, h.program.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+                        SCE_GXM_MULTISAMPLE_NONE, blends[b], prog_tex_lit_v_.gxm, &h.patched[b]) < 0) return false;
+        }
+        return true;
+    }();
+    if (!half_ready_) error_.clear();
+    if (log) log(half_ready_ ? "render: scene pixels in half" : "render: scene pixels in half refused, the usual program stays");
+}
+
 SceGxmFragmentProgram* Renderer::material_fragment_program(int family, bool masked, int blend) const {
     const bool hsr = hsr_opaque_ && !masked;
     SceGxmFragmentProgram* legacy[3][4] = {
         {fragment_opaque_, fragment_blend_, fragment_additive_, fragment_modulate_},
         {fragment_lit_opaque_, fragment_lit_blend_, fragment_lit_additive_, fragment_lit_modulate_},
         {fragment_char_opaque_, fragment_char_blend_, fragment_char_blend_, fragment_char_blend_}};
-    return hsr ? hsr_[family].patched[blend] : legacy[family][blend];
+    return hsr ? (family == 1 ? *lit_ : hsr_[family]).patched[blend] : legacy[family][blend];
 }
 
 void Renderer::bind_material_fragment(int family, bool masked, int blend) {
@@ -3149,9 +3184,9 @@ void Renderer::update_npc_light(size_t instance) {
 void Renderer::set_fragment_tints(const float c[4], const float lm[4], const float direction[4], bool masked) {
     void* buffer = nullptr;
     if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
-    sceGxmSetUniformDataF(buffer, active_hsr_ ? hsr_[1].tint : lit_tint_param_, 0, 4, c);
-    sceGxmSetUniformDataF(buffer, active_hsr_ ? hsr_[1].lm : lm_tint_param_, 0, 4, lm);
-    sceGxmSetUniformDataF(buffer, active_hsr_ ? hsr_[1].direction : dir_tint_param_, 0, 4, direction);
+    sceGxmSetUniformDataF(buffer, active_hsr_ ? lit_->tint : lit_tint_param_, 0, 4, c);
+    if (const auto* flags = active_hsr_ ? lit_->lm : lm_tint_param_) sceGxmSetUniformDataF(buffer, flags, 0, 4, lm);
+    sceGxmSetUniformDataF(buffer, active_hsr_ ? lit_->direction : dir_tint_param_, 0, 4, direction);
     const float cutoff = masked ? 0.5f : -1.0f;
     if (!active_hsr_) sceGxmSetUniformDataF(buffer, lit_alpha_param_, 0, 1, &cutoff);
 }
@@ -3710,6 +3745,12 @@ void Renderer::draw_native_ui() {
     ui_frame_ ^= 1;
 }
 
+void Renderer::upload_post_lut() {
+    auto* rows = static_cast<PostLut::Row*>(post_lut_mem_.base);
+    std::memcpy(rows, post_lut_.data.data(), sizeof(post_lut_.data));
+    if (post_direct_) post_lut_.direct(rows + PostLut::size);
+}
+
 void Renderer::draw_upscale_quad() {
     if (!upscale_vertices_) return;
     sceGxmSetVertexProgram(context_, vertex_program_);
@@ -3730,13 +3771,15 @@ void Renderer::draw_upscale_quad() {
         sceGxmSetUniformDataF(uniforms, post_gamma_param_, 0, 1, &inverse_gamma);
     }
     unsigned scene_unit = fragment_post_ ? post_texture_unit_ : texture_unit_, table_unit = post_lut_unit_;
+    bool direct = post_direct_;
 #ifdef ME_VITA
     bool fades = fade_.fs && screen_fade_.amount > 0.f;
 #ifdef AMR_TEST_SWITCHES
     fades = fades && !test_switch::fade_not_drawn;
 #endif
     if (hit_.seen) {
-        draw_hit_grade(fades);
+        if (hit_is_cheap()) draw_cheap_hit();
+        else draw_hit_grade(fades);
         return;
     }
     if (speed_.shows() && !fades && !death_.shows(screen_fade_)) {
@@ -3751,6 +3794,7 @@ void Renderer::draw_upscale_quad() {
         return;
     }
     if (fades) {
+        direct = false;
         scene_unit = fade_.scene;
         table_unit = fade_.table;
         sceGxmSetFragmentProgram(context_, fade_.fs);
@@ -3761,6 +3805,7 @@ void Renderer::draw_upscale_quad() {
         sceGxmSetUniformDataF(uniforms, fade_.color, 0, 4, color);
         sceGxmSetUniformDataF(uniforms, fade_.gain, 0, 1, &gain);
     } else if (death_.shows(screen_fade_)) {
+        direct = false;
         scene_unit = death_.scene;
         table_unit = death_.table;
         sceGxmSetFragmentProgram(context_, death_.fs);
@@ -3776,7 +3821,7 @@ void Renderer::draw_upscale_quad() {
     }
 #endif
     if (fragment_post_ && post_impl_ == "lut") {
-        sceGxmSetFragmentTexture(context_, table_unit, &post_lut_texture_);
+        sceGxmSetFragmentTexture(context_, table_unit, direct ? &post_direct_texture_ : &post_lut_texture_);
     }
     sceGxmSetFragmentTexture(context_, scene_unit, &scene_texture_);
     sceGxmSetVertexStream(context_, 0, upscale_vertices_);
@@ -4000,7 +4045,12 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         PostLut::SceneSample before{finished_frames_ == frame_index_ ? scene_color_mem_.base : nullptr, scene_width_,
                                     scene_height_};
 #ifdef ME_VITA
-        if (light_.seen) before.light = light_.memory.base, before.light_width = kLightWidth, before.light_height = kLightHeight;
+        if (light_.seen) {
+            const bool small = light_is_small();
+            before.light = small ? sceGxmTextureGetData(&cheap_.picture) : light_.memory.base;
+            before.light_width = small ? GlowTerms::width : kLightWidth, before.light_height = small ? GlowTerms::height : kLightHeight;
+            before.light_moved = cheap_.direct;
+        }
 #endif
         const bool new_colours = post_lut_.me_curves ? post_lut_.adapt_me(sceKernelGetProcessTimeWide(), display_gamma_,
             exposure_, vertex_exposure_, before) : post_lut_.rebuild(display_gamma_, post_volume_);
@@ -4008,7 +4058,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             // set_display_gamma is called between frames. Drain all reads before
             // replacing a table still referenced by asynchronous GPU work.
             sceGxmFinish(context_);
-            std::memcpy(post_lut_mem_.base,post_lut_.data.data(),sizeof(post_lut_.data));
+            upload_post_lut();
         }
 #ifdef ME_VITA
         prepare_light(camera, new_colours);
@@ -4313,6 +4363,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     cur_vp = vp;
                     cur_wvp_static = false;
                 }
+                choose_lit(!audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb, audit_no_lightmap);
                 const SceGxmFragmentProgram* fp = material_fragment_program(vertex_light ? 0 : 1, masked, 0);
                 active_hsr_ = hsr_opaque_ && !masked;
                 if (fp != cur_fp) {
@@ -4470,6 +4521,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             const int blend_mode = (flags & kMaterialAdditive) ? 2 : (flags & kMaterialModulate) ? 3 : 1;
             const bool brightens = draw.flags & kSceneDecalBrightens;
             const SceGxmFragmentProgram* on_light = material && multiplies_frame(*material, draw) ? decal_light_[brightens].fs : nullptr;
+            choose_lit(!audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb, audit_no_lightmap);
             const SceGxmFragmentProgram* fp = on_light ? on_light : brightens ? fragment_decal_ :
                 material_fragment_program(vertex_light ? 0 : 1, masked, blend_mode);
             active_hsr_ = hsr_opaque_ && !masked;
@@ -4795,17 +4847,21 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     data.device.lacks = uint32_t(material_audit_.no_material + material_audit_.no_texture - lacks_before);
     data.device.sprites = effect_batches_;
     data.device.meshes = effect_meshes_;
-    sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
+    auto *shown = display_sync_[front_], *drawn = display_sync_[back_];
+    front_ = back_;
+    back_ = (back_ + 1) % display_buffers_;
+    stats_.draws = draw_calls_;
+    ++frame_index_;
+#ifdef ME_VITA
+    if (const auto next = std::exchange(drawn_, {})) next();
+#endif
+    sceGxmDisplayQueueAddEntry(shown, drawn, &data);
     const uint64_t t_after_end = sceKernelGetProcessTimeWide();
     last_draw_phases_ = {pre_select_us,
                          t_after_lod - t_draw0,
                          t_after_sort > t_after_lod ? t_after_sort - t_after_lod : 0,
                          t_before_end > t_after_sort ? t_before_end - t_after_sort : 0,
                          t_after_end > t_before_end ? t_after_end - t_before_end : 0};
-    front_ = back_;
-    back_ = (back_ + 1) % display_buffers_;
-    stats_.draws = draw_calls_;
-    ++frame_index_;
 }
 
 void Renderer::shutdown() {
@@ -4830,9 +4886,9 @@ void Renderer::shutdown() {
             std::free(d.program.data);
             d = {};
         }
-        for (auto& h : hsr_) {
-            for (auto* p : h.patched) if (p) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, p);
-            if (h.program.id) sceGxmShaderPatcherUnregisterProgram(patcher_, h.program.id);
+        for (auto* h : {&hsr_[0], &hsr_[1], &hsr_[2], &half_[0], &half_[1]}) {
+            for (auto* p : h->patched) if (p) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, p);
+            if (h->program.id) sceGxmShaderPatcherUnregisterProgram(patcher_, h->program.id);
         }
         if (fragment_post_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_post_);
         if (fragment_opaque_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_opaque_);
@@ -4857,6 +4913,8 @@ void Renderer::shutdown() {
         if (fade_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, fade_.fragment.id);
         if (death_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, death_.fs);
         if (death_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, death_.fragment.id);
+        release_cheap_grade();
+        release_cheap_light();
         for (auto* fs : {me_ui_.pictures, me_ui_.column_fs, me_ui_.veil_fs})
             if (fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fs);
         if (me_ui_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, me_ui_.vs);
@@ -4911,7 +4969,9 @@ void Renderer::shutdown() {
         sceGxmShaderPatcherDestroy(patcher_);
         patcher_ = nullptr;
     }
-    for (auto& h : hsr_) { std::free(h.program.data); h = HsrFragment{}; }
+    for (auto* h : {&hsr_[0], &hsr_[1], &hsr_[2], &half_[0], &half_[1]}) { std::free(h->program.data); *h = HsrFragment{}; }
+    half_ready_ = false;
+    lit_ = &hsr_[1];
     active_hsr_ = false;
     std::free(prog_tex_v_.data);
     std::free(prog_tex_vc_v_.data);

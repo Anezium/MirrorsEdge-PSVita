@@ -92,6 +92,8 @@ public:
     size_t size() const { return words_.size() / step_; }
     bool empty() const { return words_.empty(); }
     size_t memory() const { return words_.capacity() * sizeof(uint16_t); }
+    // The same stored bytes in the same form.
+    bool same_words(const QuatKeys& other) const { return step_ == other.step_ && words_ == other.words_; }
     const Quat operator[](size_t i) const {  // const: an assignment to it does not compile
         const uint16_t* w = words_.data() + i * step_;
         if (step_ == 3) return decode_quat_fixed48no(w[0], w[1], w[2]);
@@ -180,6 +182,10 @@ struct AnimSequenceSource {
     size_t tail = 0;
     int32_t package_version = 0;
 };
+// The part that comes from the properties of the clip: all but `cooked` and `tail`.
+bool describe_anim_sequence(Object* sequence, AnimSequenceSource* source, std::string* error);
+bool same_anim_description(const AnimSequence& a, const AnimSequence& b);
+bool same_anim_description(const AnimSequenceSource& a, const AnimSequenceSource& b);
 // Gather and consume package data on the owner thread. The key decoder only
 // uses the owned snapshot and never dereferences metadata.object.
 bool prepare_anim_sequence(Object* sequence, AnimSequenceSource* source, std::string* error);

@@ -10,6 +10,9 @@
 #include <cstdint>
 #include <cstring>
 namespace amr { namespace vita {
+// table_shift_off.flag: the last pass scales the colour to the big table in each pixel, as before.
+inline bool table_shift = true;
+
 class PostLut {
 public:
     static constexpr unsigned size = 4096;
@@ -38,6 +41,7 @@ public:
         // The light that the last pass added to it, as square roots of linear light (added_light.h). Null without it.
         const void* light;
         int light_width, light_height;
+        bool light_moved;  // it holds places in the table, LightTable::code
 
         float luminance(float gain) const {
             if (!pixels || width <= 0 || height <= 0 || !(gain > 0)) return .25f;
@@ -56,7 +60,8 @@ public:
                     const size_t place = (y*light_height/height)*light_width + x*light_width/width;
                     std::memcpy(&word, static_cast<const uint8_t*>(light) + place*4, sizeof word);
                     for (int k = 0; k < 3; ++k) {
-                        const float root = ((word >> (8*k)) & 255) / 255.f;
+                        float root = ((word >> (8*k)) & 255) / 255.f;
+                        if (light_moved) root = std::max(0.f, (root * 64 - .5f) / 63);
                         sum[k] += root * root;
                     }
                 }
@@ -210,6 +215,30 @@ public:
             data[i][3]=half(1.f);
         }
         volume=next; gamma=g; return true;
+    }
+    // The table for a scene of 8 bits that is read pixel by pixel: columns 2k-1 and 2k hold what the big table gives for
+    // level k. A bilinear read at k / 255 falls in the middle between the two, so the program need not scale the colour.
+    static constexpr unsigned direct_size = 510;
+    void direct(Row* out) const {
+        for (unsigned j = 0; j < direct_size; ++j) {
+            const float x = float((j + 1) / 2) / 255 * (size - 1);
+            const unsigned a = unsigned(x), b = std::min(a + 1, size - 1);
+            Row row = data[a];
+            if (x > a) for (int k = 0; k < 4; ++k) row[k] = half(unhalf(data[a][k]) * (1 - (x - a)) + unhalf(data[b][k]) * (x - a));
+            out[j] = row;
+        }
+    }
+    // One bilinear read as the GPU makes it, with 8 bits between two columns: for the host.
+    static float read(const Row* row, unsigned width, float u, int channel) {
+        const float x = std::clamp(u * width - .5f, 0.f, width - 1.f);
+        const unsigned a = unsigned(x), b = std::min(a + 1, width - 1);
+        const float f = std::round((x - a) * 256) / 256;
+        return unhalf(row[a][channel]) * (1 - f) + unhalf(row[b][channel]) * f;
+    }
+    // The last pass without effects, for one level of the scene: the table with the sum in the program, or without it.
+    float last_pass(const Row* direct_rows, float stored, int channel) const {
+        return direct_rows ? read(direct_rows, direct_size, stored, channel)
+                           : read(data.data(), size, stored * (4095.f / 4096) + .5f / 4096, channel);
     }
     void apply(const float in[3],float out[3]) const {
         float q[3];

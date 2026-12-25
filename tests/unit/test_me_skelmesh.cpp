@@ -3,12 +3,15 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <utility>
 #include <vector>
 
 #include "core/anim.h"
 #include "core/animtree.h"
+#include "core/me_campaign.h"
 #include "core/me_matinee.h"
 #include "core/me_runtime.h"
+#include "core/me_sp01.h"
 #include "core/props.h"
 #include "core/world.h"
 #include "test.h"
@@ -481,7 +484,9 @@ TEST(me_matinee_finds_the_bones_after_a_tree) {
     }
     for (const auto& p : placed) if (!p.mesh->package->released()) const_cast<Package*>(p.mesh->package)->release_bytes();
     for (const auto& p : placed) {
+        const bool before = std::exchange(full_skel_mesh, true);
         const auto* whole = animtree_cached_mesh(lk, p.mesh);  // as a tree does
+        full_skel_mesh = before;
         CHECK(whole && !whole->vertices.empty());
         CHECK_EQ(p.mesh->package->retained_native_export_bytes(size_t(p.mesh->export_index)), 0u);
         MeMatineeActor after;
@@ -502,4 +507,116 @@ TEST(me_matinee_finds_the_bones_after_a_tree) {
         CHECK(same);
     }
     std::printf("    placed skeletons asked for after the tree: %zu\n", placed.size());
+}
+
+namespace {
+bool same_bone_triangles(const SkelMesh& a, const SkelMesh& b) {
+    bool same = a.bone_triangles.size() == b.bone_triangles.size();
+    const auto equal = [](const auto& x, const auto& y) {
+        return x.size() == y.size() && (x.empty() || !std::memcmp(x.data(), y.data(), x.size() * sizeof x[0]));
+    };
+    for (size_t i = 0; same && i < a.bone_triangles.size(); ++i)
+        same = equal(a.bone_triangles[i].points, b.bone_triangles[i].points) &&
+               equal(a.bone_triangles[i].triangles, b.bone_triangles[i].triangles) &&
+               a.bone_triangles[i].nodes.size() == b.bone_triangles[i].nodes.size();
+    return same;
+}
+
+// All that play reads of a mesh.
+bool same_skeleton(const SkelMesh& a, const SkelMesh& b) {
+    bool same = a.name == b.name && a.bones.size() == b.bones.size() && a.materials == b.materials &&
+                a.root_motion_bone == b.root_motion_bone && a.skeletal_depth == b.skeletal_depth &&
+                !std::memcmp(&a.mesh_origin, &b.mesh_origin, sizeof a.mesh_origin) &&
+                !std::memcmp(&a.bounds_origin, &b.bounds_origin, sizeof a.bounds_origin) &&
+                !std::memcmp(&a.bounds_extent, &b.bounds_extent, sizeof a.bounds_extent) &&
+                a.bounds_radius == b.bounds_radius && std::equal(a.rot_origin, a.rot_origin + 3, b.rot_origin) &&
+                same_bone_triangles(a, b);
+    for (size_t i = 0; same && i < a.bones.size(); ++i)
+        same = a.bones[i].name == b.bones[i].name && a.bones[i].parent == b.bones[i].parent &&
+               !std::memcmp(&a.bones[i].ref, &b.bones[i].ref, sizeof a.bones[i].ref);
+    return same;
+}
+
+// Every mesh in the memory of `lk`, from closed packages: what a tree gets against the whole mesh.
+size_t trees_read_bones_alone(Linker& lk) {
+    std::string error;
+    struct Kept { Object* object; SkelMesh whole; };
+    std::vector<Kept> kept;
+    std::vector<Object*> objects;
+    for (auto* object : lk.objects()) {
+        if (!object || !object->cls || object->cls->name != names().make("SkeletalMesh") || !object->package ||
+            object->export_index < 0 || !object->props || (object->flags & RF_ClassDefaultObject)) continue;
+        Kept k{object, {}};
+        if (!load_skeletal_mesh(lk, object, &k.whole, &error)) continue;
+        kept.push_back(std::move(k));
+        objects.push_back(object);
+    }
+    animtree_retain_native_assets(lk, objects, "test", true);
+    for (const auto& package : lk.packages()) package->release_bytes();
+    for (const auto& k : kept) {
+        const auto index = size_t(k.object->export_index);
+        const auto* tree = animtree_cached_mesh(lk, k.object);
+        CHECK(tree != nullptr);
+        if (!tree) continue;
+        CHECK(tree->vertices.empty() && tree->indices.empty());
+        CHECK_EQ(k.object->package->retained_native_export_bytes(index), 0u);  // more than the decoded mesh
+        const bool same = same_skeleton(*tree, k.whole);
+        if (!same) std::printf("    another skeleton: %s\n", k.object->path().c_str());
+        CHECK(same);
+        // The pedestrians ask for the box alone, and a tree has used up the bytes that it is read from.
+        animtree_keep_mesh_box(lk, k.object);
+        const auto* box = animtree_mesh_box(lk, k.object);
+        CHECK(box && !std::memcmp(&box->origin, &k.whole.bounds_origin, sizeof box->origin) &&
+              !std::memcmp(&box->extent, &k.whole.bounds_extent, sizeof box->extent));
+    }
+    CHECK(take_native_export_errors().empty());
+    return kept.size();
+}
+}  // namespace
+
+// The Vita draws its own files, so the triangles of a mesh were decoded for nobody, in the tick that needed the bones.
+TEST(me_trees_read_only_the_bones_of_a_mesh) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain || !std::filesystem::exists(std::filesystem::path(plain) / "Escape_p.upk")) {
+        amrtest::skip("set ME_SP01_DATA to the staged data and ME_CAMPAIGN_PLAIN to the packages of Flight");
+        return;
+    }
+    size_t meshes = 0;
+    for (const auto& zone : campaign::chapter_for_map("Escape_p")->zones) {
+        MeRuntime rt;
+        sp01::boot(rt, data, plain, zone, "INT");
+        World world(rt.linker, *rt.vm);
+        meshes += trees_read_bones_alone(rt.linker);
+    }
+    CHECK(meshes > 0);
+    std::printf("    %zu meshes in the zones of Flight\n", meshes);
+}
+
+TEST(me_trees_read_the_triangles_of_the_riot_shield) {
+    const char* folder = std::getenv("ME_RIOT_PACKAGES");
+    if (!folder) {
+        amrtest::skip("ME_RIOT_PACKAGES unset");
+        return;
+    }
+    Linker lk;
+    std::string error;
+    for (const char* name : {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame", "WP_RiotShield"}) {
+        auto package = Package::load_file(std::string(folder) + "/" + name + ".upk", Package::Mode::kStream, &error);
+        if (!package) throw std::runtime_error(name + (": " + error));
+        lk.add_package(std::move(package));
+    }
+    InstanceStats instances;
+    lk.link();
+    instantiate_all(lk, &instances);
+    Vm vm(lk);
+    World world(lk, vm);
+    CHECK(trees_read_bones_alone(lk) > 0);
+    size_t plates = 0;
+    for (auto* object : lk.objects())
+        if (object && object->cls && object->cls->name == names().make("SkeletalMesh") && object->props &&
+            !(object->flags & RF_ClassDefaultObject) && object->export_index >= 0)
+            if (const auto* mesh = animtree_cached_mesh(lk, object))
+                for (const auto& bone : mesh->bone_triangles) plates += bone.triangles.size() == 1086;
+    CHECK_EQ(plates, 2u);
 }

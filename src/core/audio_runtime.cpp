@@ -1650,9 +1650,9 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
     bool fresh = muffled && !v.muffled;
     v.muffled = muffled;
     // Nearly every voice: from sample to sample only the place in the wave changes.
-    bool plain = is_ima && !fading && !muffled && !sink && v.step > 0.0 && (a.channels == 1 || a.channels == 2);
+    bool plain = is_ima && !fading && !muffled && !sink && v.step > 0.0 && (a.channels == 1 || a.channels == 2) && !mixer_slow;
 #ifdef AMR_TEST_SWITCHES
-    plain &= !every_sample;
+    frames_by_loop[!is_ima ? 1 : fading ? 2 : muffled ? 3 : 0] += frames - start;
 #endif
     const float level = v.pc_audio ? clampf(v.fade_to, 0.f, max_envelope) : v.fade_to;
     for (size_t i = start; i < frames; ++i) {
