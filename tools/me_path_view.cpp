@@ -25,6 +25,7 @@
 #include "core/me_runtime.h"
 #include "core/me_sp01.h"
 #include "core/world.h"
+#include "me_flare_view.h"
 #include "me_path_view.h"
 #include "vita/speed_mesh.h"
 #include "vita/added_light.h"
@@ -594,6 +595,7 @@ int run(int argc, char** argv) {
     decals_exact = arg.count("--decals-exact") && arg["--decals-exact"] != "0";
     const int threads = arg.count("--threads") ? std::stoi(arg["--threads"]) : 6;
     const float screen_gamma = arg.count("--gamma") ? std::stof(arg["--gamma"]) : kMeDisplayGamma;
+    const FlareScene lens(arg.count("--flares") ? arg["--flares"] : "");  // FILE SECONDS NAME X Y Z ...
     const bool hazy = arg.count("--haze") && arg["--haze"] != "0", glows = arg.count("--bloom") && arg["--bloom"] != "0";
     const fs::path root = arg["--scenes"], pictures = arg["--pictures"], captures = arg["--captures"];
     if (!pictures.empty()) fs::create_directories(pictures);
@@ -671,6 +673,7 @@ int run(int argc, char** argv) {
                 const auto made = [&](const Geometry& geometry, const View& view) {
                     auto p = draw(scene, geometry, texture, view, kWidth, kHeight);
                     if (hazy && !grade.empty()) add_haze(grade[job.view - first].haze, view, p);
+                    lens.add(view, p, kWidth, kHeight, 1, false);
                     return p;
                 };
                 const auto ours = made(job.geometry, v);
@@ -849,7 +852,7 @@ int run(int argc, char** argv) {
                 std::vector<float> air;
                 if (surfaces.is_open() && has_pc && !grade.empty()) {
                     if (hazy || glows) air = console_picture(grade[job.view - first], v,
-                        [&](const View& view) { return draw(scene, job.geometry, texture, view, kWidth, kHeight); }, hazy, glows);
+                        [&](const View& view) { auto p = draw(scene, job.geometry, texture, view, kWidth, kHeight); lens.add(view, p, kWidth, kHeight, 1, false); return p; }, hazy, glows);
                     struct Row { size_t n = 0, pc_white = 0, white = 0; double pc[3]{}, ours[3]{}, air[3]{}, plain[3]{}, linear[3]{}, light[3]{}; };
                     std::map<int, Row> rows;
                     for (int y = 1; y + 1 < kHeight; ++y) for (int x = 1; x + 1 < kWidth; ++x) {
@@ -892,7 +895,7 @@ int run(int argc, char** argv) {
                 }
                 if (!pictures.empty() && (hazy || glows) && !grade.empty()) {
                     const auto shown = console_picture(grade[job.view - first], v,
-                        [&](const View& view) { return draw(scene, job.geometry, texture, view, kWidth, kHeight); }, hazy, glows);
+                        [&](const View& view) { auto p = draw(scene, job.geometry, texture, view, kWidth, kHeight); lens.add(view, p, kWidth, kHeight, 1, true); return p; }, hazy, glows);
                     write_ppm(pictures / (v.name + ".console.ppm"), [&](size_t i, int k) { return shown[i * 3 + k]; });
                 }
                 if (!pictures.empty()) {

@@ -645,7 +645,7 @@ bool cook_flares(const fs::path& plain, const fs::path& cooked, TextureCacheSet&
     });
     const Package* light = lk.packages().back().get();
     for (size_t i = 0; light && i < light->exports().size(); ++i)
-        if (auto* o = lk.resolve(*light, int32_t(i) + 1); o && apt::type_name(o) == "LensFlare") cook.add(o);
+        if (auto* o = lk.resolve(light, int32_t(i) + 1); o && apt::type_name(o) == "LensFlare") cook.add(o);
     cook.finish();
     for (const auto& why : cook.refused) std::printf("me_cook_ui: flare left out: %s\n", why.c_str());
     const auto file = cook.file.write();
