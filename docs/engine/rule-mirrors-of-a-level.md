@@ -3,7 +3,7 @@ title: Show the scene in the mirrors of a level
 kind: rule
 scope: engine
 status: host-proven
-commits: [11602bf9, 6281baf6]
+commits: [11602bf9, 6281baf6, 41d5d014]
 files: [src/core/me_mirror.h, tools/me_mirror_material.h, tools/me_diffuse_material.h, tools/me_sp01_cook.cpp, src/vita/render_mirror.cpp, src/vita/render_second.cpp, src/vita/second_view.h, src/vita/npc_cull.h, src/vita/me_scene_material.h, shaders/tex_mirror_f.cg, tools/me_mirror_view.cpp]
 games: [Mirror's Edge]
 ---
@@ -28,7 +28,7 @@ numbers of the actor.
 
 **The renderer.** `mirror.flag` turns it on: 480 by 272, or 640 by 368 when the file says `368`. The nearest mirror that
 passes the rules of the PC gets the picture. The surface is drawn once more over the frame, at equal depth, and adds
-light x factor x picture. The characters, the props, the crowd and the vehicles of the level are in the picture, with the
+light x factor x picture. A blended surface shows no picture, so none is drawn for it, and it keeps its old look. The characters, the props, the crowd and the vehicles of the level are in the picture, with the
 vertices, light and materials of the scene. For that, `Frustum::mirror` keeps the pose of who is seen only in the mirror.
 
 ## Why it is safe
