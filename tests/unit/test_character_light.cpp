@@ -396,6 +396,94 @@ struct InTheWorld {
 };
 }  // namespace
 
+// 0x00ff5b40: far from the eye the next sum comes later, up to ten times, and the light still arrives when it is due.
+TEST(character_light_far_away_waits_longer) {
+    // Bounds of 100: nothing changes up to 200, then in proportion, from 2000 on ten times. A small one counts as 50.
+    for (const auto& [distance, radius, want] : {std::array<float, 3>{0, 100, 1}, {200, 100, 1}, {500, 100, 2.5f}, {2000, 100, 10}, {9000, 100, 10},
+                                                 {500, 20, 5}, {9000, 0, 1}})
+        CHECK_NEAR(CharacterLights::slower(distance, radius), want, 1e-5f);
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string map = "Escape_Off_Lgts";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + map + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", map.c_str());
+        return;
+    }
+    Level level({map}, data, plain);
+    auto& w = *level.world;
+    auto& lights = level.state.character_lights;
+    Object* mesh = nullptr;
+    for (auto* o : level.rt.linker.objects())
+        if (!mesh && o && o->props && o->cls && apt::is_a(o, "MeshComponent") && !w.get_object(o, "LightEnvironment")) mesh = o;
+    CHECK(mesh != nullptr);
+    if (!mesh) return;
+    write(mesh, "LightingChannels", ~0u);
+    auto settings = CharacterLights::settings(w, mesh);
+    CHECK_EQ(settings.radius, 0.f);
+    (void)lights.sum(w, mesh, {}, settings, false);
+    Object* lamp = nullptr;
+    Vec3 at{};
+    for (const auto& l : lights.lights())
+        if (!lamp && l.kind == CharacterLights::Light::Kind::Point && !l.dynamic && !l.shadows && (l.plain & settings.channels) &&
+            w.get_float(l.component, "Brightness") > 0 && w.get_bool(l.component, "bEnabled")) lamp = l.component, at = {l.at.x + 30, l.at.y, l.at.z};
+    CHECK(lamp != nullptr);
+    if (!lamp) return;
+    const auto* bounds = apt::find_property(mesh->cls, "Bounds");
+    const auto* radius = prop_struct_type(bounds)->find_prop(names().make("SphereRadius"));
+    const float hundred = 100;
+    std::memcpy(mesh->props + bounds->offset + radius->offset, &hundred, 4);
+    settings = CharacterLights::settings(w, mesh);
+    CHECK_EQ(settings.radius, 100.f);
+    // Sums in a minute, and the light on its way: at 60 pictures a second, from a place 5 m and from one 25 m away.
+    double t = 1;
+    const auto sums = [&](float distance, bool visible) {
+        const Object* who = lamp;
+        const auto before = lights.counts.sums;
+        for (int i = 0; i < 3600; ++i, t += 1/60.) {
+            lights.look_from({at.x + distance, at.y, at.z});
+            lights.tick(w, t);
+            lights.look_from({at.x + distance, at.y, at.z});
+            (void)lights.sample(w, who, mesh, at, t, visible);
+        }
+        return double(lights.counts.sums - before);
+    };
+    const double near = sums(100, true), middle = sums(500, true), far = sums(5000, true), out = sums(100, false), far_out = sums(5000, false);
+    std::printf("    sums in a minute: %.0f near, %.0f at 5 m, %.0f far, %.0f and %.0f out of the picture\n", near, middle, far, out, far_out);
+    CHECK(near > 180 && near < 215);
+    CHECK(middle > 74 && middle < 86);
+    CHECK(far > 18 && far < 23);
+    CHECK(out > 13 && out < 18);
+    CHECK(far_out >= 1 && far_out <= 3);
+    // He walks up to the eye: the long wait ends at once.
+    (void)sums(5000, true);
+    const auto before = lights.counts.sums;
+    for (int i = 0; i < 30; ++i, t += 1/60.) {
+        lights.tick(w, t);
+        lights.look_from({at.x + 100, at.y, at.z});
+        (void)lights.sample(w, lamp, mesh, at, t, true);
+    }
+    CHECK(lights.counts.sums > before);
+    // The lamp goes out: the light falls in a straight line, and is down before the sum after that one.
+    write(lamp, "Brightness", 0.f);
+    const auto goal = lights.sum(w, lamp, at, settings, false);
+    std::vector<float> left;
+    uint64_t seen = lights.counts.sums;
+    int step = -1;
+    for (int i = 0; i < 600; ++i, t += 1/60.) {
+        lights.tick(w, t);
+        lights.look_from({at.x + 500, at.y, at.z});
+        const auto got = lights.sample(w, lamp, mesh, at, t, true).direct;
+        if (step < 0 && lights.counts.sums != seen) step = 0, seen = lights.counts.sums;
+        if (step >= 0 && lights.counts.sums == seen) left.push_back(away(got, goal));
+        if (step >= 0 && lights.counts.sums != seen) break;
+    }
+    CHECK(left.size() > 30);
+    if (left.size() <= 30) return;
+    // The share of a tick is dt/(what is left after it): even steps, a shorter last one, and there a tick before it is due.
+    const float down = 1e-4f*left.front();
+    CHECK(left.front() > .01f && left.back() < down && left[left.size()-2] < down);
+    for (size_t i = 0; left[i+1] > down; ++i) CHECK_NEAR(left[i]-left[i+1], left[1]-left[2], .02f*(left[1]-left[2]));
+}
+
 // Measured on the PC on the roofs of the Edge: the sum that a DynamicLightEnvironment keeps at +0x1fc, for a guard and
 // for the arms of the player, each at the point of its own sum. The sun, the sky, one lamp of the level and the bounce.
 TEST(character_light_on_the_roof_is_that_of_the_pc) {
@@ -595,9 +683,16 @@ TEST(character_light_reads_the_second_light_of_the_materials) {
         {"CH_TKY_Cop_Patrol.MI_TKY_Cop_Patrol_PK", {.4f, 3, -.3f, .85f}}, {"CH_TKY_Cop_SWAT.MI_TKY_Cop_SWAT_SH", {.4f, 3, -.3f, .85f}},
         {"CH_TKY_Crim_Fixer_1P.MI_Female_Arm_Skinn", {.4f, 3, -.5f, .85f}}, {"CH_TKY_Crim_Fixer_1P.MI_SHtest", {.4f, 2.25f, -1, .35f}},
         {"CH_TKY_Cop_Patrol.MI_TKY_Cop_Patrol_Eyes", {.15f, 3, 0, .5f}}, {"CH_Materials.M_Generic_Diff_Spec_Norm", {}}, {"CH_Materials.M_Eyes", {}}};
-    size_t found = 0;
+    size_t found = 0, all = 0, lit = 0;
     for (auto* o : level.rt.linker.objects()) {
-        const auto row = o && o->cls ? want.find(o->path()) : want.end();
+        if (!o || !o->cls || !o->props || !apt::is_a(o, "MaterialInterface")) continue;
+        // A material without this light, one with a black emission too, gives four plain zeros.
+        const auto any = me_second_light(o);
+        const bool has = any.share > 0;
+        ++all, lit += has;
+        for (const float x : {any.edge, any.share, any.down, any.up}) CHECK(has ? std::isfinite(x) : x == 0);
+        if (has) CHECK(vita::second_light_flags(any) != 0);
+        const auto row = want.find(o->path());
         if (row == want.end()) continue;
         ++found;
         const auto l = me_second_light(o);
@@ -605,5 +700,7 @@ TEST(character_light_reads_the_second_light_of_the_materials) {
         for (int k = 0; k < 4; ++k) CHECK_NEAR(got[k], row->second[k], 2e-4f);
         CHECK((vita::second_light_flags(l) != 0) == (row->second[1] > 0));
     }
+    std::printf("    %zu materials, %zu with a second light\n", all, lit);
     CHECK_EQ(found, want.size());
+    CHECK(lit >= 11 && all > 100);
 }

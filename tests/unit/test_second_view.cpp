@@ -2,8 +2,10 @@
 #include "test.h"
 #include "vita/scene_lod_stream.h"
 #include "vita/second_view.h"
+#include "vita/picture_below.h"
 
 #include <algorithm>
+#include <array>
 #include <random>
 #include <set>
 
@@ -205,4 +207,151 @@ TEST(second_view_pace) {
     CHECK(!pace.due(5.5, c));
     CHECK(!pace.due(6.5, b));
     CHECK(pace.due(6.5, c));
+}
+
+// Points along the four lines, close together, say which boxes they go through. What one only grazes may go either way.
+TEST(second_view_of_four_lines_has_what_they_meet) {
+    Town town;
+    SceneLodOptions options;
+    options.enabled = options.index16 = true;
+    options.cull_pixels = 0;
+    std::vector<uint16_t> main(town.indices), own(town.indices);
+    SceneLodStream stream;
+    CHECK(stream.reset(town.lods, town.source, &town.centers, options, main.data(), main.size()*2));
+    std::mt19937 dice(11);
+    std::uniform_real_distribution<float> part(.02f, .98f);
+    // Every fourth draw is drawn for two objects, up to 500 and up to 1500 from the middle of the town; draw 5 for one.
+    DrawReaches::Level far;
+    far.draws = 40;
+    for (unsigned d = 0; d < 40; ++d) {
+        if (d % 4 == 0) for (const float reach : {d % 8 ? 500.f : 1500.f, d % 8 ? 1500.f : 500.f}) far.rows.push_back({d, {0, 0, 0}, reach});
+        if (d == 5) far.rows.push_back({d, {900, 0, 0}, 400});
+    }
+    CHECK(stream.set_reaches(far));
+    const auto gone = [&](unsigned draw, const float* p) {
+        const double here = std::hypot(std::hypot(p[0], p[1]), p[2]), other = std::hypot(std::hypot(p[0]-900, p[1]), p[2]);
+        return draw % 4 == 0 ? here > 1500 : draw == 5 && other > 400;
+    };
+    size_t met = 0, wrong = 0, left_out = 0;
+    for (unsigned turn = 0; turn < 100; ++turn) {
+        // An eye from which one of the lines goes through the middle of a box.
+        const auto& aim = town.lods.clusters[turn*4 + turn%4];
+        const float slope = 2.835641f, line[4][3] = {{-slope, -slope, -1}, {slope, -slope, -1}, {-slope, slope, -1}, {slope, slope, -1}};
+        const float t = part(dice)*1000;
+        float at[3];
+        for (int k = 0; k < 3; ++k) at[k] = (aim.bounds.lo[k] + aim.bounds.hi[k])/2 - line[turn/4%4][k]*t;
+        {
+            const auto view = PictureBelow::view(at);
+            SecondList list;
+            list.begin(own.data(), own.size());
+            stream.look(view, 0, list);
+            std::set<unsigned> got;  // a cluster is ten to a draw, 18 vertices each
+            for (const auto& t : triangles(list.draws, own.data())) got.insert(t[1]/200*10 + t[1]%200/18);
+            for (unsigned i = 0; i < 400; ++i) {
+                const auto& b = town.lods.clusters[i].bounds;
+                bool inside = false, close = false;
+                for (int j = 0; j < 4*4000 && !inside; ++j) {
+                    const float down = float(j/4)/4;
+                    bool in = true, by = true;
+                    for (int k = 0; k < 3; ++k) {
+                        const float p = at[k] + line[j%4][k]*down;
+                        in = in && p > b.lo[k] && p < b.hi[k];
+                        by = by && p > b.lo[k]-1 && p < b.hi[k]+1;
+                    }
+                    inside = in, close = close || by;
+                }
+                const bool hidden = gone(i/10, at);
+                met += inside, left_out += inside && hidden;
+                wrong += (inside && !hidden && !got.count(i)) || ((!close || hidden) && got.count(i));
+            }
+        }
+    }
+    CHECK_EQ(wrong, size_t(0));
+    CHECK(met >= 100 && left_out > 10);
+}
+
+TEST(second_view_box_that_moves) {
+    const SceneBounds box{{-1, -2, -3}, {4, 5, 6}};
+    // A quarter turn about z, then away: x to y, y to -x.
+    const float turn[16] = {0, 1, 0, 0,  -1, 0, 0, 0,  0, 0, 1, 0,  100, 200, 300, 1};
+    const auto out = moved_box(box, turn);
+    const float lo[3] = {95, 199, 297}, hi[3] = {102, 204, 306};
+    for (int k = 0; k < 3; ++k) { CHECK_NEAR(out.lo[k], lo[k], 1e-4f); CHECK_NEAR(out.hi[k], hi[k], 1e-4f); }
+}
+
+// The four lines of the PC, tan(80)/2 to each side for one down, go through the middle of the pixels that are read.
+TEST(second_view_below_the_player_reads_four_lines) {
+    const float eye[3] = {120, -340, 560};
+    const auto v = PictureBelow::view(eye);
+    CHECK_NEAR(v.lines, 2.835641f, 1e-4f);
+    CHECK_NEAR(v.deep, 1000.f, 1e-3f);
+    CHECK(v.movers && !v.blended);
+    std::set<std::pair<int, int>> pixels;
+    for (int i = 0; i < 4; ++i) {
+        for (const float down : {50.f, 400.f, 990.f}) {
+            const float side = v.lines*down;
+            const float p[3] = {eye[0] + (i & 1 ? side : -side), eye[1] + (i & 2 ? side : -side), eye[2] - down};
+            const auto seen = through(v.matrix, p);
+            const double x = (seen.x+1)*16, y = (1-seen.y)*16;
+            CHECK(std::fabs(x - std::floor(x) - .5) < 2e-3 && std::fabs(y - std::floor(y) - .5) < 2e-3);
+            CHECK(seen.z > -1 && seen.z < 1);
+            pixels.insert({int(x), int(y)});
+        }
+    }
+    CHECK(pixels == (std::set<std::pair<int, int>>{{7, 7}, {7, 24}, {24, 7}, {24, 24}}));
+
+    std::vector<uint8_t> image(32*32*4, 255);
+    const auto put = [&](int x, int y, uint8_t r, uint8_t g, uint8_t b) {
+        auto* p = &image[size_t(y*32 + x)*4];
+        p[0] = r, p[1] = g, p[2] = b;
+    };
+    put(7, 7, 0, 20, 60), put(24, 7, 40, 20, 60), put(7, 24, 0, 20, 60), put(24, 24, 40, 20, 60);
+    SmallPicture picture;
+    picture.width = picture.height = 32, picture.exposure = 2;
+    PictureBelow below;
+    uint64_t asked = 0;
+    bool busy = true;
+    const auto ask = [&](const SecondView& from, uint64_t id) {
+        CHECK(from.lines > 0);
+        if (!busy) asked = id;
+        return !busy;
+    };
+    float c[3];
+    below.tick(10, eye, picture, ask);
+    CHECK(!below.waits && !asked);
+    busy = false;
+    below.tick(10.1, eye, picture, ask);
+    CHECK_EQ(asked, uint64_t(1));
+    below.colour(10.1, c);
+    for (float x : c) CHECK_NEAR(x, .215861f, 1e-6f);
+    // Not the picture that it asked for, then the right one: the first is there at once.
+    picture.pixels = image.data(), picture.id = 7;
+    below.tick(10.2, eye, picture, ask);
+    CHECK(below.waits);
+    picture.id = 1;
+    below.tick(10.3, eye, picture, ask);
+    below.colour(10.3, c);
+    // Up to 64 of 255 the curve of the picture is a straight line, 255/1023.
+    CHECK_NEAR(c[0], 20/1023.f/2, 1e-6f);
+    CHECK_NEAR(c[1], 20/1023.f/2, 1e-6f);
+    CHECK_NEAR(c[2], 60/1023.f/2, 1e-6f);
+    // She stands: nothing new. She has gone 245 units: a new one, but not in the same second.
+    const float there[3] = {eye[0] + 245, eye[1], eye[2]};
+    below.tick(11, there, picture, ask);
+    CHECK_EQ(asked, uint64_t(1));
+    below.tick(12, eye, picture, ask);
+    CHECK_EQ(asked, uint64_t(1));
+    below.tick(12, there, picture, ask);
+    CHECK_EQ(asked, uint64_t(2));
+    for (int y : {7, 24}) for (int x : {7, 24}) put(x, y, 60, 60, 60);
+    picture.id = 2;
+    below.tick(12.2, there, picture, ask);
+    for (const auto& [now, share] : {std::pair<double, float>{12.2, 0.f}, {12.45, .5f}, {12.7, 1.f}, {20, 1.f}}) {
+        below.colour(now, c);
+        CHECK_NEAR(c[0], (20 + 40*share)/1023.f/2, 1e-6f);
+        CHECK_NEAR(c[2], 60/1023.f/2, 1e-6f);
+    }
+    // The clock goes back with a game that is loaded.
+    below.tick(3, there, picture, ask);
+    CHECK_EQ(asked, uint64_t(3));
 }

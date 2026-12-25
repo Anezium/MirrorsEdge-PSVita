@@ -33,6 +33,9 @@ needs `small_pictures` before `Renderer::init`.
 
 A record of `gpu_measure.flag` holds 15 scenes now (216 bytes), with `small` and `mirror`. The reader takes all three sizes.
 
+A view straight down can ask only for what four lines from its eye meet (`SecondView::lines`), when only four pixels are
+read. The picture below the player is made so (rule-character-light.md).
+
 ## Why it is safe
 Nothing asks for a second view without its switch: no memory, no scene, no draw. `look` is const.
 

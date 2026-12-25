@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: proposed
 commits: [65028481, 5c9aa2b7, 0bbae5d6, c17fbdd3, a5d07aff, 31bd026f5, 07b6e29ae, 56722e642, 951a31773, 01cacd64d, 29a23bc1f]
-files: [src/core/character_light.h, src/core/character_light.cpp, src/core/level_collision.cpp, src/vita/npc_light.cpp, src/vita/alice_file.h, src/core/material.cpp, tools/me_cook_characters.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_characters.cpp, src/vita/render.cpp, shaders/tex_char_v.cg, tests/unit/test_character_light.cpp]
+files: [src/core/character_light.h, src/core/character_light.cpp, src/core/level_collision.cpp, src/vita/npc_light.cpp, src/vita/alice_file.h, src/core/material.cpp, tools/me_cook_characters.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_characters.cpp, src/vita/render.cpp, shaders/tex_char_v.cg, src/vita/picture_below.h, src/vita/scene_app.cpp, tests/unit/test_character_light.cpp, tests/unit/test_second_view.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -20,7 +20,9 @@ point into second order spherical harmonics, one set per colour.
 - Its strength is `(1 - d²/r²)^falloff`, times the square of the cone for a spot, times the colour (`(byte/255)^2.2`, 0x0115e240, not the sRGB curve) and the brightness.
 - A lamp that casts shadows asks one ray (0x00ff11e0). The sky asks none.
 - Lamps that stand are summed every 0.3 s, give or take a fifth, for somebody in the picture, and every 4 s for the
-  others. The light goes to the new sum in a straight line. Lamps that ride are summed in every tick (0x00ff58e0).
+  others. Far from the eye of the player this wait is longer: by the distance over twice the radius of the bounds, between 1
+  and 10 times (0x00ff5b40), asked again in every tick. The light goes to the new sum in a straight line and is there in
+  the last tick before the next one (0x00ff29d0). Lamps that ride are summed in every tick (0x00ff58e0).
 - The bounce adds a share of the light from the opposite side (0x00ff4b60): .2 for a pawn, .1 for the arms of the player.
 - After the bounce comes `AmbientGlow`, the same from every side (0x00ff52fb). It is 0 by default. The maps set it on
   210 actors: 138 `InterpActor`, 64 `SkeletalMeshActor` and 8 `KActor`, up to a full 1.0 in the Mall.
@@ -55,12 +57,21 @@ a row of the material that no section draws, and `vertex_shade` hands them to th
 
 Every pawn takes that picture of its surroundings (SceneCaptureCharacterComponent), but only the start of the player's
 pawn gives it to her materials (0x012b0920 calls 0x012bb280). A guard keeps the grey of the package, 128 of 255, which is
-.216. The picture of the player is not made yet, so her share is 0.
+.216.
+
+The picture of the player (`PictureBelow`) is straight down, 160 degrees wide, from 20 to 1000 below her, with 2 by 2
+pixels. Four pixels are four lines, 2.836 to each side for one down. So we draw only the clusters and the moving things that a line meets, into
+32 by 32 pixels of which four are read, and take their mean. A new one is made after a second and 245 units (0x00f96e70),
+and the old colour goes over to it in half a second (0x00f9f092). Until the first one she has the grey of the guards.
+
+COMPUTED for the Vita over the 366 pictures of the Flight route, the walk and the draws in one tick: .39 ms, at most .97.
+Moving things and the GPU are not in these numbers. The log of the console gives the measured one (`player_picture us=`).
+`player_grey.flag` gives her the grey for good.
 
 It is OFF. `level_light.flag` on the console and `ME_LEVEL_LIGHT` on the host switch it on.
 
 ## Why it is safe
-The light reads the game and writes nothing into it. It has no part in the random numbers of the game.
+Without the light no picture is asked, and its target does not exist. The light reads the game and writes nothing into it. It has no part in the random numbers of the game.
 
 ## Proof
 - `character_light_sphere_has_the_numbers_of_the_pc`: the sphere against its closed form.
@@ -69,12 +80,17 @@ The light reads the game and writes nothing into it. It has no part in the rando
   memory of the PC game (the sum at +0x1fc of the light environment). Sun, sky, one lamp and the bounce: all 27 numbers
   within .0003 of a light of about 1. This case found that our colours used the sRGB curve: .6 %
   too little blue in the sun, and more for a darker colour.
+- `second_view_below_the_player_reads_four_lines`, `second_view_of_four_lines_has_what_they_meet`: the four lines go
+  through the middle of the pixels that are read, and every cluster that points along them are in is drawn. The pace, the
+  fade and the mean of the pixels.
 - `character_light_adds_the_second_light_of_a_surface`, `character_light_reads_the_second_light_of_the_materials`: the second
   light against its formula, and the numbers of the eleven materials in the package.
 - `character_light_follows_the_lamps_of_a_level`: each lamp of three real levels is switched, faded, coloured, widened and
   moved, and the sum follows.
 - `character_light_finds_what_is_in_the_way`: something in the way of the sun at eleven distances is found, with one ray
   in a tick from the body to the far end.
+- `character_light_far_away_waits_longer`: the sums in a minute near, at 5 m and far away, the wait that ends when somebody
+  comes near, and the straight line of the light.
 - `character_light_leaves_out_no_near_lamp`: 2,084 places in three real levels, the same lamps in the same order as a test of
   every lamp, also after a lamp grew and after another one went away.
 - `character_light_spreads_its_rays_over_the_ticks`: at most one ray in a tick, and the same light in the end as the sum
@@ -83,12 +99,16 @@ The light reads the game and writes nothing into it. It has no part in the rando
 The places of all actors are equal with and without the light on all 17,429 ticks of the Flight route.
 
 ## Limits and reuse
+- The picture below the player is cut at white, 1 over the exposure. People and particles are not in it, and it has run on no
+  console yet. No pixel of the PC has been compared with it.
 - One place of the PC has been compared, on a roof in the sun. Two more were recorded in the Stormdrain and wait for a level
   on the disk. No picture has been compared since the second light.
 - An older picture (guard in the last room of chapter 1) seemed to show guards too dark. It was not a fair test: he had
   walked since his light was made, and his place was fitted by eye.
 - The volumes of a light (`bUseVolumes`, 0x00ed9170) are not asked. About 8 lights of the campaign have some.
 - The ray passes through people. On the PC a guard can stand in the light of another.
+- On the PC a thing whose bounds have not moved at all keeps its sum (0x00ff5b40). Ours is summed again, from kept rays. The
+  radius is that of the mesh where the game keeps no bounds; without one the wait is the short one.
 - The point is the place of the actor. On the PC it is the centre of the joined bounds of his components that use this light
   environment, and the channels are those of all of them together (0x00ff2810). At the measured place this moves a number by
   .015 at most.

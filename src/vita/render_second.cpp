@@ -85,6 +85,7 @@ void Renderer::draw_second(SecondPicture& p, const SecondView& view, GpuScene::I
     }
 
     const auto& movers = tables_.movers();
+    const FourLines lines(view);
     opaque_order_.clear();
     masked_order_.clear();
     blended_order_.clear();
@@ -114,7 +115,7 @@ void Renderer::draw_second(SecondPicture& p, const SecondView& view, GpuScene::I
                 SceneBounds box;
                 std::copy_n(body->lo, 3, box.lo);
                 std::copy_n(body->hi, 3, box.hi);
-                if (!scene_bounds_visible(box, m)) continue;
+                if (!scene_bounds_visible(box, m) || (view.lines > 0 && lines.miss(moved_box(box, delta)))) continue;
             }
             if (blended) {
                 float away = 0;
@@ -246,7 +247,7 @@ SmallPicture Renderer::small_picture() const {
     const auto& p = small_.picture;
     // finished_frames_ counts the frames that have left the GPU, and is one behind while the last one is on its way.
     if (!p.made || p.frame >= finished_frames_) return {};
-    return {small_.drawn, static_cast<const uint8_t*>(p.colour.base), p.width, p.height, p.exposure};
+    return {small_.drawn, static_cast<const uint8_t*>(p.colour.base), p.width, p.height, p.exposure, small_.us};
 }
 
 }}  // namespace amr::vita

@@ -4341,7 +4341,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     gpu_timing_.begin();
 #ifdef ME_VITA
     if (small_.asked) {
+        const auto start = sceKernelGetProcessTimeWide();
         draw_second(small_.picture, small_.view, GpuScene::Small, double(t_draw0) / 1e6);
+        small_.us = unsigned(sceKernelGetProcessTimeWide() - start);
         small_.drawn = small_.id;
         small_.asked = false;
     }

@@ -35,6 +35,7 @@
 #include "vita/lock_waits.h"
 #include "vita/me_audio_bridge.h"
 #include "vita/me_characters.h"
+#include "vita/picture_below.h"
 #include "vita/me_hud_gxm.h"
 #include "core/me_texts.h"
 #include "vita/me_menu_draw.h"
@@ -256,6 +257,28 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         return 1;
     }
     log_line(log, "renderer_init_ms=%.3f", (now_us() - init_start) / 1000.);
+#ifdef ME_VITA
+    // Her light, with the colour of the place below her when small_pictures is on.
+    PictureBelow below;
+    const auto light_player = [&](const PlayerShade& light) {
+        auto shade = light;
+        if (shade.lit && small_pictures) {
+            const auto picture = renderer.small_picture();
+            const bool waited = below.waits;
+            const float eye[3] = {shade.at.x, shade.at.y, shade.at.z};
+            below.tick(shade.time, eye, picture, [&](const SecondView& view, uint64_t id) {
+                return renderer.ask_small_picture(view, id);
+            });
+            if (waited && !below.waits)
+                log_line(log, "player_picture us=%u colour=%.3f,%.3f,%.3f", picture.us,
+                         double(below.to[0]), double(below.to[1]), double(below.to[2]));
+            float colour[3];
+            below.colour(shade.time, colour);
+            shade.below(colour);
+        }
+        renderer.set_player_shade(shade.lit ? &shade.arms : nullptr, shade.lit ? &shade.legs : nullptr);
+    };
+#endif
     const auto lod_start = now_us();
 #ifdef ME_VITA
     if (streamed) {
@@ -1054,7 +1077,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 auto& sp01_cast = options.me_sp01->characters();
                 renderer.set_aircraft_surface(sp01_cast.aircraft());
                 const auto& player_light = sp01_cast.player_light();
-                renderer.set_player_shade(player_light.lit ? &player_light.arms : nullptr, player_light.lit ? &player_light.legs : nullptr);
+                light_player(player_light);
                 for (; sp01_undrawn < sp01_cast.undrawn().size(); ++sp01_undrawn)
                     snapshot_log("SP01 cast not drawn: %s", sp01_cast.undrawn()[sp01_undrawn].c_str());
                 if (auto* mix = audio_instance())
@@ -1092,7 +1115,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     return 1;
                 }
                 const auto& player_light = cast.player_light();
-                renderer.set_player_shade(player_light.lit ? &player_light.arms : nullptr, player_light.lit ? &player_light.legs : nullptr);
+                light_player(player_light);
                 for (size_t i = 0; i < cast.visible.size(); ++i) {
                     if (i) renderer.set_npc_red(i, cast.draw_red(i));
                     renderer.set_npc_shade(i, cast.draw_shade(i));

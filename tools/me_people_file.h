@@ -89,7 +89,7 @@ struct PeopleShading {
             const float x = std::max(shade.floor, n.x*d.x + n.y*d.y + n.z*d.z);
             for (int k = 0; k < 3; ++k) out[k] = shade.ambient[k] + shade.lamp[k]*x;
         }
-        const auto second = vertex_shade(shade, vita::second_light(second_row));
+        const auto second = vita::vertex_shade(shade, vita::second_light(second_row));
         for (int k = 0; k < 3; ++k)
             out[k] += second.scale*(second.ground[k]*std::clamp(second.up[3]-n.z, 0.f, 1.f) + second.sky[k]*std::clamp(second.up[3]+n.z, 0.f, 1.f));
     }

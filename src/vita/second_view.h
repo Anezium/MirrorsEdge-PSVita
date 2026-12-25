@@ -7,6 +7,7 @@
 #include "vita/camera.h"
 #include "vita/scene_qualification.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -30,7 +31,41 @@ struct SecondView {
     bool turned = false;     // the triangles turn the other way
     bool movers = true;      // false: only what never moves
     bool blended = true;     // false: only what covers what is behind it
+    float lines = 0;         // not 0: only what four lines from the eye meet, that go down by 1 and this far to each side
+    float deep = 0;          //        in x and in y, and end this deep below it. For a view straight down
 };
+
+// The four lines of a view, asked about many boxes.
+struct FourLines {
+    float eye[3], slope, deep;
+    explicit FourLines(const SecondView& v) : eye{v.eye[0], v.eye[1], v.eye[2]}, slope(v.lines), deep(v.deep) {}
+    bool miss(const SceneBounds& b) const {
+        const float first = std::max(0.f, eye[2] - b.hi[2]), last = std::min(deep, eye[2] - b.lo[2]);
+        if (first > last) return true;
+        // How far to one side a line is while it is as high as the box: the part in the box, for each direction of an axis.
+        struct Side { float from, to; };
+        const float a = first*slope, z = last*slope;
+        const auto side = [&](float lo, float hi) { return Side{std::max(a, lo), std::min(z, hi)}; };
+        const float x0 = b.lo[0]-eye[0], x1 = b.hi[0]-eye[0], y0 = b.lo[1]-eye[1], y1 = b.hi[1]-eye[1];
+        const Side x[2] = {side(x0, x1), side(-x1, -x0)}, y[2] = {side(y0, y1), side(-y1, -y0)};
+        for (const auto& i : x) if (i.from <= i.to)
+            for (const auto& j : y) if (std::max(i.from, j.from) <= std::min(i.to, j.to)) return false;
+        return true;
+    }
+};
+
+// The box around a box that `delta` (for row vectors) has moved.
+inline SceneBounds moved_box(const SceneBounds& b, const float delta[16]) {
+    SceneBounds out;
+    for (int k = 0; k < 3; ++k) {
+        out.lo[k] = out.hi[k] = delta[12+k];
+        for (int j = 0; j < 3; ++j) {
+            const float lo = b.lo[j]*delta[j*4+k], hi = b.hi[j]*delta[j*4+k];
+            out.lo[k] += std::min(lo, hi), out.hi[k] += std::max(lo, hi);
+        }
+    }
+    return out;
+}
 
 inline bool invert(const float m[16], double out[16]) {
     double a[4][8]{};
@@ -125,6 +160,7 @@ struct SmallPicture {
     const uint8_t* pixels = nullptr;  // null: none yet
     unsigned width = 0, height = 0;
     float exposure = 1;
+    unsigned us = 0;  // of the processor, to choose what is in it and to draw it
 };
 // Small pictures of 32 by 32 can be asked for. Before Renderer::init.
 inline bool small_pictures = false;

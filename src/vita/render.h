@@ -963,7 +963,7 @@ private:
         float bias = 0, exposure = 1;
         bool made = false;
     };
-    struct { SecondPicture picture; SecondView view; uint64_t id = 0, drawn = 0; bool asked = false; } small_;
+    struct { SecondPicture picture; SecondView view; uint64_t id = 0, drawn = 0; unsigned us = 0; bool asked = false; } small_;
     bool create_second(SecondPicture& p, unsigned width, unsigned height, size_t indices, LogFn log);
     void release_second(SecondPicture& p);
     void draw_second(SecondPicture& p, const SecondView& view, GpuScene::Id id, double seconds);

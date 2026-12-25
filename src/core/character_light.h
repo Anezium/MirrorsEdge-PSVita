@@ -64,6 +64,7 @@ public:
         uint32_t channels = 0;
         bool environment = false;  // a mesh without one meets the lamps by their own channels
         float interval = .3f, hidden = 4.f, bounce = 0, glow[3]{};
+        float radius = 0;  // of the bounds of the mesh, 0: not known
     };
     // One light of the last sum, for reports of the host.
     struct Part { const Light* light; Vec3 towards; float color[3], lower[3]; };
@@ -92,6 +93,10 @@ public:
 
     const std::vector<Light>& lights() const { return lights_; }
     size_t riding() const { return riding_.size(); }
+    // 0x00ff5b40: how much longer somebody far from the eye waits for his next sum.
+    static float slower(float distance, float radius);
+    // Where the player looks from. tick() asks the world; without a player nobody waits longer.
+    void look_from(const Vec3& eye) { eye_ = eye, looks_ = true; }
     struct Counts { uint64_t sums = 0, rays = 0, near = 0, late = 0; } counts;
 
 private:
@@ -103,7 +108,9 @@ private:
         Lit shown;
         LightSphere current, next, built;  // built: the sum that is being made, up to `light`
         size_t light = 0;
-        double next_time = 0, before = 0;
+        double last = 0, before = 0;  // of the last sum, and of the last sample()
+        float wait[2]{}, slower = 1;  // in the picture and out of it, near the eye
+        double due() const { return last + double(wait[visible ? 0 : 1])*slower; }
         uint32_t draws = 0;
         bool building = false, ready = false, visible = false;
         std::vector<Answer> answers;
@@ -123,6 +130,8 @@ private:
     int riding_rays_ = 0;
     uint32_t ticks_ = 0;
     double now_ = 0;
+    Vec3 eye_{};
+    bool looks_ = false;
     bool ready_ = false;
     std::vector<Light> lights_;
     std::vector<uint32_t> standing_, riding_;  // places in lights_: most of the hundreds stand, and only the others are asked in every tick

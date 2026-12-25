@@ -1600,6 +1600,10 @@ int main() {
         std::fprintf(file, "ME prop_clips_slow=%d\n", amr::vita::prop_clips_slow);
         amr::vita::rooftop_light = sceIoGetstat(AMR_VITA_DATA_ROOT "/level_light.flag", &mode_stat) != 0;
         std::fprintf(file, "ME level_light=%d\n", !amr::vita::rooftop_light);
+        // With the light of the levels, a small picture of the place below her colours her arms and legs. Without: a grey.
+        amr::vita::small_pictures = !amr::vita::rooftop_light &&
+                                    sceIoGetstat(AMR_VITA_DATA_ROOT "/player_grey.flag", &mode_stat) != 0;
+        std::fprintf(file, "ME player_picture=%d\n", amr::vita::small_pictures);
         amr::vita::npc_scan_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/npc_scan_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME npc_scan_slow=%d\n", amr::vita::npc_scan_slow);
         amr::full_skel_mesh = sceIoGetstat(AMR_VITA_DATA_ROOT "/full_skel_mesh.flag", &mode_stat) == 0;

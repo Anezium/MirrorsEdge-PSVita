@@ -81,12 +81,12 @@ PlayerShade player_shade(World& w, Object* arms) {
     PlayerShade out;
     Object* pawn = arms ? arms->outer : nullptr;
     if (rooftop_light || !w.vm().me_state || !pawn) return out;
-    const auto& light = w.vm().me_state->character_lights.sample(w, pawn, arms, w.get_vec(pawn, "Location"), w.time());
+    out.at = w.get_vec(pawn, "Location");
+    out.time = w.time();
+    const auto& light = w.vm().me_state->character_lights.sample(w, pawn, arms, out.at, out.time);
     out.lit = true;
     out.arms = character_shade(light.direct, light.bounce, light.glow);
     out.legs = character_shade(light.direct, CharacterLights::bounce(w, w.get_object(pawn, "Mesh1pLowerBody")), light.glow);
-    // Hers are the colours of the place below her, which nobody reads yet.
-    for (auto* shade : {&out.arms, &out.legs}) for (float& c : shade->second) c = 0;
     return out;
 }
 

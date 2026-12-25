@@ -15,10 +15,19 @@ class World;
 namespace vita {
 
 // Everybody has the light of a sunny roof, as before. level_light.flag on the console and ME_LEVEL_LIGHT on the host give the
-// light of the levels: off until the second light of the materials is there too, because guards are too dark without it.
+// light of the levels: off until a picture with it has been compared with the PC.
 extern bool rooftop_light;
 // The light of her arms and of her legs. The PC has a light environment for each, which differ in the bounce only.
-struct PlayerShade { bool lit = false; CharacterShade arms, legs; };
+struct PlayerShade {
+    bool lit = false;
+    CharacterShade arms, legs;
+    Vec3 at{};        // the pawn, and the time of the game: for the picture of the place below her (picture_below.h)
+    double time = 0;
+    // The material of the arms holds this colour between .001 and .95, the one of the legs does not.
+    void below(const float c[3]) {
+        for (int k = 0; k < 3; ++k) arms.second[k] = c[k] < .001f ? .001f : c[k] > .95f ? .95f : c[k], legs.second[k] = c[k];
+    }
+};
 PlayerShade player_shade(World& world, Object* arms);
 
 Object* me_weapon_mesh(World& world, const Class* bot_template, bool local);

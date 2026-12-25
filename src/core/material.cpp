@@ -817,7 +817,7 @@ MeSecondLight me_second_light(Object* material) {
     const std::array<float, 3> sky{.2f, .1f, .05f};
     const auto luminance = [](const std::array<float, 3>& c) { return kLuminance[0]*c[0] + kLuminance[1]*c[1] + kLuminance[2]*c[2]; };
     const auto up = read(1, sky), down = read(-1, sky), side = read(0, sky);
-    if (!up || !down || !side || !(luminance(*up) > 1e-3f) || !(luminance(*down) > 1e-3f)) return {};
+    if (!up || !down || !side) return {};
     MeSecondLight l;
     l.share = luminance(*up)/luminance(sky);
     l.up = 1 - ((*up)[0]-(*up)[2])/((sky[0]-sky[2])*l.share);
@@ -831,7 +831,8 @@ MeSecondLight me_second_light(Object* material) {
             const float grey = luminance(c), low = std::clamp(l.edge - z, 0.f, 1.f), high = l.share*std::clamp(l.edge + z, 0.f, 1.f);
             for (int k = 0; k < 3; ++k) {
                 const float want = low*(c[k] + l.down*(grey-c[k])) + high*(c[k] + l.up*(grey-c[k]));
-                if (std::fabs(std::clamp(want, 0.f, .95f) - std::clamp((*got)[k], 0.f, .95f)) > 1e-4f) return {};
+                // Not a number, from an emission that is black, is no light either.
+                if (!(std::fabs(std::clamp(want, 0.f, .95f) - std::clamp((*got)[k], 0.f, .95f)) <= 1e-4f)) return {};
             }
         }
     return l;

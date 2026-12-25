@@ -494,14 +494,27 @@ void SceneLodStream::look(const SecondView& second, float bias, SecondList& out)
     view.near2 = 1.f;
     std::copy_n(second.eye, 3, view.position);
     const float reach2 = second.reach > 0.f ? second.reach * second.reach : INFINITY;
-    std::vector<uint8_t> gone(gone_.size());
-    for (size_t i = 0; i < reaches_.size();) {
+    const bool few = second.lines > 0;
+    const FourLines lines(second);
+    // The rows of a draw are together, in the order of the draws. Four lines meet few clusters: they ask when they do.
+    const auto all_gone = [&](size_t& i) {
         const uint32_t draw = reaches_[i].draw;
         bool all = true;
         for (; i < reaches_.size() && reaches_[i].draw == draw; ++i)
             all = all && reaches_[i].gone(view.position, second.zoom);
-        gone[draw] = all;
+        return all;
+    };
+    std::vector<uint8_t> gone(few ? 0 : gone_.size());
+    if (!few) for (size_t i = 0; i < reaches_.size();) {
+        const uint32_t draw = reaches_[i].draw;
+        gone[draw] = all_gone(i);
     }
+    const auto too_far = [&](uint32_t draw) {
+        if (!few) return !gone.empty() && gone[draw];
+        size_t i = size_t(std::lower_bound(reaches_.begin(), reaches_.end(), draw,
+                                           [](const auto& row, uint32_t d) { return row.draw < d; }) - reaches_.begin());
+        return i < reaches_.size() && reaches_[i].draw == draw && all_gone(i);
+    };
 
     struct Seen { uint32_t group, cluster; int level; };
     std::vector<Seen> seen;
@@ -512,7 +525,7 @@ void SceneLodStream::look(const SecondView& second, float bias, SecondList& out)
         steps.pop_back();
         const auto& node = nodes_[step.node];
         unsigned remaining = 0;
-        if (view.outside(node.bounds, step.planes, &remaining) || view.distance2(node.bounds) > reach2 ||
+        if ((few ? lines.miss(node.bounds) : view.outside(node.bounds, step.planes, &remaining) || view.distance2(node.bounds) > reach2) ||
             (!node.tower_mask && view.node_too_small(node.bounds, node.diam2))) continue;
         if (node.left) {
             steps.push_back({node.right, remaining});
@@ -522,8 +535,8 @@ void SceneLodStream::look(const SecondView& second, float bias, SecondList& out)
         for (uint32_t j = node.begin; j < node.end; ++j) {
             const auto& leaf = leaves_[j];
             const auto& c = lods_.clusters[leaf.cluster];
-            if (view.outside(leaf.bounds, remaining) || view.distance2(leaf.bounds) > reach2 ||
-                (!gone.empty() && gone[c.draw])) continue;
+            if ((few ? lines.miss(leaf.bounds) : view.outside(leaf.bounds, remaining) || view.distance2(leaf.bounds) > reach2) ||
+                too_far(c.draw)) continue;
             int level = view.choose_leaf(leaf, -2);
             if (node.tower_mask & (1u << (j - node.begin))) {
                 const auto& tower = towers_[tower_by_draw_[c.draw]];

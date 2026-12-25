@@ -5,9 +5,12 @@
 #include <cstring>
 
 #include "actor_collision.h"
+#include "animtree.h"
 #include "movement.h"
 #include "particle_source.h"
+#include "player.h"
 #include "props.h"
+#include "skelmesh.h"
 #include "world.h"
 
 namespace amr {
@@ -341,6 +344,13 @@ CharacterLights::Settings CharacterLights::settings(World& w, Object* mesh) {
     s.channels = Channels(mesh).mesh();
     Object* e = mesh ? w.get_object(mesh, "LightEnvironment") : nullptr;
     s.environment = e && w.get_bool(e, "bEnabled");
+    // The bounds of the component where the game keeps them, else those of its body. The light makes no tree.
+    const auto* bounds = mesh ? apt::find_property(mesh->cls, "Bounds") : nullptr;
+    const auto* type = bounds ? prop_struct_type(bounds) : nullptr;
+    if (const auto* radius = type ? type->find_prop(names().make("SphereRadius")) : nullptr)
+        std::memcpy(&s.radius, mesh->props + bounds->offset + radius->offset, 4);
+    if (const auto* tree = s.radius > 0 ? nullptr : w.find_animtree_runtime(mesh))
+        if (const auto* body = tree->mesh()) s.radius = body->bounds_radius;
     if (!s.environment) return s;
     s.interval = w.get_float(e, "MinTimeBetweenFullUpdates");
     s.hidden = w.get_float(e, "InvisibleUpdateTime");
@@ -440,6 +450,11 @@ LightSphere CharacterLights::sum(World& w, const Object* source, const Vec3& at,
     return out;
 }
 
+float CharacterLights::slower(float distance, float radius) {
+    if (radius <= 0) return 1;
+    return std::clamp(distance/(2*std::max(radius, 50.f)), 1.f, 10.f);  // 0x00ff2810 starts with a ball of 50
+}
+
 void CharacterLights::start(World& w, State& s, Object* mesh, const Vec3& at) {
     s.settings = settings(w, mesh);
     s.built = {};
@@ -454,9 +469,11 @@ void CharacterLights::finish(State& s, double now) {
     s.shown.bounce = s.settings.bounce;
     std::copy_n(s.settings.glow, 3, s.shown.glow);
     // 0x00ff5b40: the time to the next sum is spread by a fifth to either side, so that people do not ask together.
-    s.draws = s.draws*1664525u + 1013904223u;
-    const float spread = .8f + .4f*float(s.draws >> 8)/float(1 << 24);
-    s.next_time = now + spread*(s.visible ? s.settings.interval : s.settings.hidden);
+    s.last = now;
+    for (int i = 0; i < 2; ++i) {
+        s.draws = s.draws*1664525u + 1013904223u;
+        s.wait[i] = (.8f + .4f*float(s.draws >> 8)/float(1 << 24))*(i ? s.settings.hidden : s.settings.interval);
+    }
     s.next = s.built;
     if (!s.ready || !s.visible) s.current = s.next;  // nobody sees the step
     s.ready = true;
@@ -475,12 +492,14 @@ void CharacterLights::tick(World& w, double now) {
                   states_.end());
     // One budget for everybody: a sum may take some ticks, and who waits longest goes first.
     ++ticks_;
+    looks_ = false;
+    if (auto* player = w.local_player()) if (auto* controller = player->controller()) look_from(me_player_view(w, controller).location);
     now_ = now;
     int rays = kRays;
     std::vector<State*>& due = due_;
     due.clear();
     for (auto& s : states_) if (s.building) due.push_back(&s);
-    std::sort(due.begin(), due.end(), [](const State* a, const State* b) { return a->next_time < b->next_time; });
+    std::sort(due.begin(), due.end(), [](const State* a, const State* b) { return a->due() < b->due(); });
     for (State* s : due) {
         if (!gather(w, s->key, s->from, s->settings, false, s->built, s->light, &rays, s, nullptr)) break;
         finish(*s, now);
@@ -500,18 +519,19 @@ const CharacterLights::Lit& CharacterLights::sample(World& w, const Object* key,
         it = states_.end() - 1;
         it->key = key;
         it->draws = uint32_t(states_.size())*7919u;
-        it->next_time = it->before = now;
+        it->last = it->before = now;
     }
     auto& s = *it;
     if (now - s.before > kGone) {
         s.visible = false;
         const Vec3 d{at.x-s.from.x, at.y-s.from.y, at.z-s.from.z};
-        if (dot(d, d) > kMoved*kMoved) s.ready = s.building = false, s.next_time = now;
+        if (dot(d, d) > kMoved*kMoved) s.ready = s.building = false;
     }
-    // Somebody who comes into the picture waits no longer than people in it.
-    if (visible && !s.visible && s.ready) s.next_time = std::min(s.next_time, now + s.settings.interval);
     s.visible = visible;
-    if (!s.building && now >= s.next_time) start(w, s, mesh, at);
+    // Asked anew in every tick: who comes near, or into the picture, waits no longer than the people there.
+    const Vec3 far{at.x-eye_.x, at.y-eye_.y, at.z-eye_.z};
+    s.slower = looks_ ? slower(std::sqrt(dot(far, far)), s.settings.radius) : 1;
+    if (!s.building && (!s.ready || now >= s.due())) start(w, s, mesh, at);
     if (!visible) { s.before = now; return s.shown; }
     if (!s.ready) {
         // In the picture before the first sum is done: now, whatever it costs.
@@ -520,7 +540,7 @@ const CharacterLights::Lit& CharacterLights::sample(World& w, const Object* key,
         finish(s, now);
     } else {
         // 0x00ff29d0: in a straight line, so that it arrives when the next sum is due.
-        const double left = std::max(s.next_time - s.before, 1e-5);
+        const double left = std::max(s.due() - now, 1e-5);
         s.current.towards(s.next, float(std::clamp((now - s.before)/left, 0., 1.)));
     }
     s.before = now;
