@@ -47,11 +47,6 @@
    "Coalesced_INT.bin": "the settings of the other game",
    "PawnMovement.ini": "a section name of the settings, not a file of the card",
    "chapter.tsv": "in the package of each later chapter",
-   "cop-gunner.vsk": "in the package of each later chapter; chapter 1 has no such guard",
-   "cop-gunner-stand.van": "optional in the table of bodies, no cook makes it",
-   "cop-assault.vsk": "optional in the table of bodies, no cook makes it",
-   "cop-assault-stand.van": "optional in the table of bodies, no cook makes it",
-   "faith-cinematic.vsk": "optional in the table of bodies, no cook makes it",
    "cop-support.vsk": "the name of a package from before bodies.tsv; the body has the name of its template now",
    "cop-patrol-riot.vsk": "the name of a package from before bodies.tsv; the body has the name of its template now"
   }
