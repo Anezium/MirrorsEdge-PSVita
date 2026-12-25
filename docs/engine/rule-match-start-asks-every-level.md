@@ -2,8 +2,8 @@
 title: The start of the match reaches every level that is in
 kind: rule
 scope: engine
-status: proposed
-commits: []
+status: host-proven
+commits: [ecb676715]
 files: [src/core/kismet.cpp, src/core/kismet.h, src/core/natives_engine.cpp, tests/unit/test_me_kismet_handlers.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
@@ -36,7 +36,9 @@ MEASURED on the host:
   the chapter has run once.
 - `me_kismet_start_of_the_match_turns_the_steam_of_the_chase_off`: 0 of the 8 emitters of `Boat_Chase_Spt` are switched before the
   start, 8 after it.
-- Red with a native that does nothing again: REDLINE.
+- With a native that does nothing again the first test is red, 5 checks: 0 graphs asked at each of the four points, and the startup
+  event of the office has not run. The parameter of the light of the office is then never written; with the rule it is 0.
+  The second test calls `match_started` itself, so it does not see that fault.
 Not seen on the console.
 
 ## Limits and reuse
