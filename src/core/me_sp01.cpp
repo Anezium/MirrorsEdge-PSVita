@@ -1196,7 +1196,7 @@ bool read_collision(const campaign::ChapterSpec& chapter, MeWorld& scene,
             (deadline && step_watch.mark("identity") >= deadline)) return false;
     }
     auto bind = [&](const char* suffix, PrivateCollision* prepared,
-                    std::unique_ptr<CollisionGeometry>& destination) {
+                    std::unique_ptr<CollisionGeometry>& destination, CollisionMeshList* known) {
         if (prepared && prepared->geometry && prepared->key == id.key &&
             prepared->geometry->bind_level_cooked(lk, id.sources, nullptr, &load.cursor, deadline)) {
             if (!load.cursor.done) return false;
@@ -1218,13 +1218,13 @@ bool read_collision(const campaign::ChapterSpec& chapter, MeWorld& scene,
             }
             if (file.empty()) throw std::runtime_error("unstaged collision " + level + suffix);
         }
-        if (!image->load_level_cooked(file, lk, id.key, id.sources, &why, 3))
+        if (!image->load_level_cooked(file, lk, id.key, id.sources, &why, 3, known))
             throw std::runtime_error(file + ": " + why);
         destination = std::move(image);
         return true;
     };
     if (!result.collision) {
-        if (!bind(".alc", ahead.get(), result.collision)) return false;
+        if (!bind(".alc", ahead.get(), result.collision, scene.collision.meshes.get())) return false;
         result.level = level;
         result.cost = id.cost;
         if (contains(chapter.volume_levels, level)) {
@@ -1233,7 +1233,7 @@ bool read_collision(const campaign::ChapterSpec& chapter, MeWorld& scene,
         }
     }
     return !contains(chapter.volume_levels, level) ||
-        bind(".volumes.alc", ahead ? ahead->volumes.get() : nullptr, result.volumes);
+        bind(".volumes.alc", ahead ? ahead->volumes.get() : nullptr, result.volumes, scene.volumes.meshes.get());
 }
 
 LevelCollisionIdentity::Cost adopt_collision(const campaign::ChapterSpec& chapter,
@@ -1617,7 +1617,8 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
             for (const auto& level : chapter_->providers(i)) {
                 const auto base = zone_roots_[i] + "/collision/" + level;
                 streaming->add_collision_files(level, {base + ".alc",
-                    contains(chapter_->volume_levels, level) ? base + ".volumes.alc" : std::string{}});
+                    contains(chapter_->volume_levels, level) ? base + ".volumes.alc" : std::string{},
+                    scene.collision.meshes, scene.volumes.meshes});
             }
         }
         streaming->set_arrival_hooks({

@@ -337,7 +337,7 @@ struct AsyncLevelLoader::Impl {
         uint8_t h[160];
         if(image.data){if(image.size<160)throw std::runtime_error("bundle collision size");std::memcpy(h,image.data.get(),160);}
         if((!image.data && (!f || !f.exact(h, sizeof h))) || std::memcmp(h,format==3 ? "ALC3" : "ALC1",4) || 
-           (!alc3::valid_version(format, word(h+4)) && !(format==3 && word(h+4)==5)) || word(h+8)!=expected)
+           (!alc3::valid_version(format, word(h+4)) && !(format==3 && alc3::old_solids(word(h+4)))) || word(h+8)!=expected)
             throw std::runtime_error("async collision header/size");
         uint32_t nk=word(h+12),ng=word(h+24);
         const uint64_t resident=(uint64_t(expected)+alignof(void*)-1)/alignof(void*)*alignof(void*)+uint64_t(ng)*CollisionGeometry::native_group_size();
@@ -360,7 +360,7 @@ struct AsyncLevelLoader::Impl {
         const bool known = format != 3 ? algorithm == "level-collision-1" :
             version == alc3::kSolidsVersion ? algorithm == alc3::kSolidsAlgorithm || algorithm == alc3::kSolidsTerrainAlgorithm :
             algorithm == (version == alc3::kTerrainVersion ? alc3::kTerrainAlgorithm : "level-collision-3");
-        if(format == 3 && version == 5)throw std::runtime_error("async collision of " + level + " was cooked as version 5, this program needs version " + std::to_string(alc3::kSolidsVersion) + ": cook the chapter again");
+        if(format == 3 && alc3::old_solids(version))throw std::runtime_error("async collision of " + level + " was cooked as version " + std::to_string(version) + ", this program needs version " + std::to_string(alc3::kSolidsVersion) + ": cook the chapter again");
         if(!known || text()!=level)throw std::runtime_error("async key algorithm/level");
         uint64_t config_bytes=source_size();
         if(coalesced.empty() ? config_bytes!=0 : !file_size(coalesced,config_bytes))

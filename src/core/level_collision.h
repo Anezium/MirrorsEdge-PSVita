@@ -65,6 +65,7 @@ struct PrivateCollision {
     std::unique_ptr<CollisionGeometry> geometry;
     std::unique_ptr<PrivateCollision> volumes;
     std::string path, sample;
+    std::shared_ptr<CollisionMeshList> known;  // of the world that will take it
     FileVersion version{};
     void sample_source(const Package& package);
     bool bound = false;
@@ -101,6 +102,8 @@ bool level_collision_identity(Linker& lk, const std::string& level,
 class LevelCollisionWorld final : public CollisionWorld {
 public:
     std::string cache_dir, cook_dir, coalesced;
+    // The meshes of its levels. A loader takes a reference to the list with its request.
+    const std::shared_ptr<CollisionMeshList> meshes = std::make_shared<CollisionMeshList>();
     bool cache_disabled = false;
     bool verify_corners = false;
     bool require_async = false;

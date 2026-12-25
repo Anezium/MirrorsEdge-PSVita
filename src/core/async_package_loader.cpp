@@ -171,9 +171,11 @@ struct AsyncPackageLoader::Impl {
             const auto start = now();
             auto budget = kBudget - size_t(result.resident);
             auto collision = std::make_shared<PrivateCollision>();
+            collision->known = collision_files.meshes;
             if (collision->prepare(collision_files.main, budget)) {
                 if (!collision_files.volumes.empty()) {
                     auto volumes = std::make_unique<PrivateCollision>();
+                    volumes->known = collision_files.volume_meshes;
                     if (volumes->prepare(collision_files.volumes, budget))
                         collision->volumes = std::move(volumes);
                 }

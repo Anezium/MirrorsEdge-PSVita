@@ -3,12 +3,16 @@
 
 namespace amr {
 struct PrivateCollision;
+class CollisionMeshList;
 // One private package arena in flight. This worker has no World/VM/Linker or
 // game NameTable handle. The owner relocates local names after acquiring it.
 class AsyncPackageLoader {
 public:
     static constexpr size_t kBudget = 32u * 1024u * 1024u;
-    struct CollisionFiles { std::string main, volumes; };
+    struct CollisionFiles {
+        std::string main, volumes;
+        std::shared_ptr<CollisionMeshList> meshes, volume_meshes;  // of the worlds that will take them
+    };
     // One finished piece of work of the reader, on the engine clock.
     struct ReadMark {
         std::string level;

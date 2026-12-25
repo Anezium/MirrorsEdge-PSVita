@@ -649,7 +649,7 @@ bool CollisionGeometry::save_level_cooked(const std::string& path,Linker& lk,
 }
 
 bool CollisionGeometry::write_level_image(std::vector<uint8_t>& b,const std::string& path,Linker& lk,
-        const std::vector<std::string>& sources,std::string* error) const {
+        const std::vector<std::string>& sources,std::string* error,const std::vector<uint8_t>* shared) const {
     auto fail=[&](const char* why){if(error)*error=std::string(reinterpret_cast<const char*>(b.data()),4)+": "+why;return false;};
     auto reference=[&](Object* o) {
         if (!o) {put(b,UINT32_MAX);put(b,0);return true;}
@@ -666,10 +666,14 @@ bool CollisionGeometry::write_level_image(std::vector<uint8_t>& b,const std::str
         put(b,uint32_t(g.source)|(uint32_t(g.blocks)<<8));
     }
     const size_t max_bytes = b[3] == '3' ? 256u * 1024u * 1024u : size_t(INT32_MAX);
-    if(b.size()>max_bytes) return fail("file too large");
-    word(b,8,uint32_t(b.size()));uint64_t h=checksum(b.data(),b.size());std::memcpy(b.data()+128,&h,8);
+    const size_t front=b.size(), total=front+(shared ? shared->size() : 0);
+    if(total>max_bytes) return fail("file too large");
+    if(shared) word(b,header_size+u32(b.data()+12),uint32_t(front));
+    word(b,8,uint32_t(total));uint64_t h=checksum(b.data(),b.size());std::memcpy(b.data()+128,&h,8);
     auto* f=std::fopen(path.c_str(),"wb");if(!f)return fail("cannot create file");
-    bool ok=std::fwrite(b.data(),1,b.size(),f)==b.size();if(std::fclose(f))ok=false;
+    bool ok=std::fwrite(b.data(),1,b.size(),f)==b.size();
+    if(ok && shared && !shared->empty()) ok=std::fwrite(shared->data(),1,shared->size(),f)==shared->size();
+    if(std::fclose(f))ok=false;
     if(!ok)return fail("write failed");if(error)error->clear();return true;
 }
 
@@ -699,6 +703,15 @@ bool PrivateCollision::prepare(const std::string& file, size_t& budget) {
     const auto scratch = uint64_t(u32(h + 136))*4 + (uint64_t(u32(h + 20))+7)/8 + 8192;
     if (!keys || keys > 2*1024*1024 || sizeof h + keys > bytes ||
         resident + scratch + 2*keys + 65536 > budget) return false;
+    if (u32(h + 4) == alc3::kSolidsVersion) {
+        f.reset();
+        auto image = std::make_unique<CollisionGeometry>();
+        std::string error;
+        if (!image->prepare_level_cooked(file, key, &error, nullptr, {}, 0, 0, 3, known.get(), &key)) return false;
+        budget -= size_t(image->stats().bytes) + keys + 65536;
+        geometry = std::move(image);
+        return true;
+    }
     const size_t capacity = size_t(resident) + alignof(std::max_align_t);
     auto data = std::make_unique<uint8_t[]>(capacity);
     std::memcpy(data.get(), h, sizeof h);
@@ -726,13 +739,15 @@ std::unique_ptr<CollisionGeometry> PrivateCollision::bind(Linker& lk, const Leve
 }
 
 bool CollisionGeometry::load_level_cooked(const std::string& path,Linker& lk,
-        const std::vector<uint8_t>& key,const std::vector<std::string>& sources,std::string* error,unsigned format) {
-    return prepare_level_cooked(path,key,error,nullptr,{},0,0,format) && bind_level_cooked(lk,sources,error);
+        const std::vector<uint8_t>& key,const std::vector<std::string>& sources,std::string* error,unsigned format,
+        CollisionMeshList* known) {
+    return prepare_level_cooked(path,key,error,nullptr,{},0,0,format,known) && bind_level_cooked(lk,sources,error);
 }
 
 bool CollisionGeometry::prepare_level_cooked(const std::string& path,
         const std::vector<uint8_t>& key,std::string* error,LevelPrepareCost* cost,
-        std::unique_ptr<uint8_t[]> image,size_t image_bytes,size_t image_capacity,unsigned format) {
+        std::unique_ptr<uint8_t[]> image,size_t image_bytes,size_t image_capacity,unsigned format,CollisionMeshList* known,
+        std::vector<uint8_t>* found_key) {
     const auto clock=engine_clock_us;
     const uint64_t begin=cost ? clock() : 0;
     if(cost)*cost={};
@@ -742,10 +757,12 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
     std::unique_ptr<std::FILE,decltype(&std::fclose)> f(image ? nullptr : std::fopen(path.c_str(),"rb"),std::fclose);
     uint8_t h[header_size];
     if(!f && !image)return fail("file absent");
+    // Many meshes are small: read the card in pieces of 64 kB all the same.
+    if (f && format == 3) std::setvbuf(f.get(), nullptr, _IOFBF, 64 * 1024);
     if(image){if(image_bytes<header_size)return fail("image header");std::memcpy(h,image.get(),header_size);}
     if(!native_little() || (!image && collision_read(h,1,header_size,f.get())!=header_size) || std::memcmp(h,format==3 ? "ALC3" : "ALC1",4) ||
-       (!alc3::valid_version(format, u32(h+4)) && !(format == 3 && u32(h+4) == 5))) return fail("header/version");
-    if (format == 3 && (u32(h+4) == 5 || alc3::key_wants_solids(key) != (u32(h+4) == alc3::kSolidsVersion))) {
+       (!alc3::valid_version(format, u32(h+4)) && !(format == 3 && alc3::old_solids(u32(h+4))))) return fail("header/version");
+    if (format == 3 && (alc3::old_solids(u32(h+4)) || !found_key && alc3::key_wants_solids(key) != (u32(h+4) == alc3::kSolidsVersion))) {
         clear();
         if (error) *error = "ALC3: this collision was cooked as version " + std::to_string(u32(h+4)) +
             ", this program needs version " + (alc3::key_wants_solids(key) ? std::to_string(alc3::kSolidsVersion) : "3") +
@@ -753,38 +770,72 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
         return false;
     }
     const bool terrain = u32(h+4) >= alc3::kTerrainVersion;  // or the solids, which say whether there is terrain
+    const bool in_parts = format == 3 && u32(h+4) == alc3::kSolidsVersion;
     const uint32_t total=u32(h+8),nk=u32(h+12),nv=u32(h+16),nt=u32(h+20),ng=u32(h+24),nn=u32(h+28);
     const uint64_t expected=uint64_t(header_size)+nk+uint64_t(nv)*12+uint64_t(ng)*20+
         (format==3 ? uint64_t(u32(h+136))*sizeof(alc3::Mesh)+uint64_t(u32(h+140))*sizeof(alc3::Triangle)+
                      uint64_t(u32(h+148))*(sizeof(alc3::Instance)+4)+uint64_t(nn)*sizeof(alc3::Node)+uint64_t(nt)*3
                    : uint64_t(nt)*20+uint64_t(nn)*32);
-    if(nk!=key.size() || !nk || nk%8 || total>256*1024*1024 ||
+    if (found_key && in_parts && nk <= 2 * 1024 * 1024) found_key->resize(nk);
+    if((found_key ? found_key->size() : key.size())!=nk || !nk || nk%8 || total>256*1024*1024 ||
        (terrain ? total < expected + 4 : total != expected) ||
        (nt && (!nv || !ng || !nn)) || (!nt && (nv || nn || (!terrain && ng))))
         return fail("length/counts");
-    if(!image && (std::fseek(f.get(),0,SEEK_END) || std::ftell(f.get())!=long(total) ||
+    if(!image && !in_parts && (std::fseek(f.get(),0,SEEK_END) || std::ftell(f.get())!=long(total) ||
        std::fseek(f.get(),header_size,SEEK_SET)))return fail("file size");
+    size_t taken = header_size;
+    const auto read = [&](void* to, size_t n) {
+        if (n > size_t(total) - taken) return false;
+        if (image) std::memcpy(to, image.get() + taken, n);
+        else for (size_t at = 0; at < n;) {
+            const size_t count = std::min(n - at, size_t(64 * 1024));
+            if (collision_read(static_cast<uint8_t*>(to) + at, 1, count, f.get()) != count) return false;
+            at += count;
+        }
+        taken += n;
+        return true;
+    };
+    // Version 7: the key is compared and not kept, and the block holds the front of the file only.
+    alc3::Front lead{};
+    CacheHash front_hash;
+    bool same_key = true;
+    if (in_parts) {
+        front_hash.update(h, 128);
+        front_hash.update(h + 136, header_size - 136);
+        std::vector<uint8_t> scratch;
+        auto& bytes = found_key ? *found_key : scratch;
+        bytes.resize(nk);
+        if (!read(bytes.data(), nk)) return fail("truncated payload");
+        front_hash.update(bytes.data(), nk);
+        same_key = found_key ? alc3::key_wants_solids(bytes) : bytes == key;
+        if (!read(&lead, sizeof lead)) return fail("truncated payload");
+        if (lead.bytes > total || lead.bytes < uint64_t(header_size) + nk + sizeof lead + uint64_t(ng) * 20) return fail("length/counts");
+    }
     // One allocation includes immutable disk arrays AND platform-sized fixed-up groups.
-    const size_t native=(size_t(total)+alignof(Group)-1)&~(alignof(Group)-1);
-    if(image && (image_bytes!=total || image_capacity<native+size_t(ng)*sizeof(Group)))return fail("image capacity");
+    const size_t held = in_parts ? lead.bytes - nk : total;
+    const size_t native=(held+alignof(Group)-1)&~(alignof(Group)-1);
+    if(image && !in_parts && (image_bytes!=total || image_capacity<native+size_t(ng)*sizeof(Group)))return fail("image capacity");
     uint8_t* b = nullptr;
     uint64_t integrity_done = 0;
     try {
-        if(image)level_block_=std::move(image);else level_block_.reset(new uint8_t[native+size_t(ng)*sizeof(Group)]);
+        if(image && !in_parts)level_block_=std::move(image);else level_block_.reset(new uint8_t[native+size_t(ng)*sizeof(Group)]);
         b=level_block_.get();std::memcpy(b,h,header_size);
-        for(size_t at=image_bytes ? total : header_size;at<total;) {
-            size_t count=std::min(size_t(total)-at,size_t(64*1024));
-            if(collision_read(b+at,1,count,f.get())!=count)return fail("truncated payload");at+=count;
-        }
+        if (in_parts) {
+            for (int i = 0; i < 4; ++i) b[12 + i] = 0;
+            std::memcpy(b + header_size, &lead, sizeof lead);
+            const size_t at = header_size + sizeof lead;
+            if (!read(b + at, held - at)) return fail("truncated payload");
+            front_hash.update(b + header_size, held - header_size);
+        } else if (!image_bytes && !read(b + header_size, total - header_size)) return fail("truncated payload");
         const uint64_t read_done=cost ? clock() : 0;
         if(cost)cost->read_allocate_us=read_done-begin;
         uint64_t saved;std::memcpy(&saved,b+128,8);
-        if(checksum(b,total)!=saved)return fail("payload hash");
-        if(std::memcmp(b+header_size,key.data(),nk))return fail("source/config/placed-input identity");
+        if((in_parts ? front_hash.digest() : checksum(b,total))!=saved)return fail("payload hash");
+        if(in_parts ? !same_key : std::memcmp(b+header_size,key.data(),nk)!=0)return fail("source/config/placed-input identity");
         integrity_done=cost ? clock() : 0;
         if(cost)cost->integrity_us=integrity_done-read_done;
         level_groups_=reinterpret_cast<Group*>(b+native);
-        level_relocations_=size_t(total)-size_t(ng)*20;
+        level_relocations_=held-size_t(ng)*20;
         for(size_t i=0;i<ng;++i) {
             const uint32_t flags=u32(b+level_relocations_+i*20+16);
             if (flags >> 16 || (flags & 255) > uint8_t(terrain ? CollisionSource::Terrain : CollisionSource::Synthetic) ||
@@ -794,10 +845,11 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
                 stats_.terrain_bytes += 20 + sizeof(Group);
             new (level_groups_+i) Group{};
         }
-        if(format==3 && !prepare_instanced_arrays(error)) {
+        if(format==3 && !prepare_instanced_arrays(error, read, total - (in_parts ? lead.bytes : total), known)) {
             clear();
             return false;
         }
+        if (in_parts && (taken != total || (f && std::fgetc(f.get()) != EOF))) return fail("file size");
     } catch (const std::bad_alloc&) {
         return fail("allocation failed");
     }
@@ -844,11 +896,12 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
 #define READ(n) stats_.n=u32(b+at);at+=4;
     COUNTERS(READ)
 #undef READ
+    const size_t shared_bytes=stats_.bytes;
     stats_.levels=1;stats_.vertices=nv;stats_.triangles=nt+stats_.terrain_triangles;stats_.groups=ng;stats_.bvh_nodes=nn;
     if(format==1)stats_.bvh_leaves=leaves;
     stats_.vertex_bytes=size_t(nv)*12;stats_.triangle_bytes=format==3 ? size_t(u32(h+140))*sizeof(alc3::Triangle) : size_t(nt)*16;
     stats_.order_bytes=size_t(nt)*(format==3 ? 3 : 4);
-    stats_.bvh_bytes=size_t(nn)*(format==3 ? sizeof(alc3::Node) : 32);stats_.group_bytes=size_t(ng)*(20+sizeof(Group));stats_.bytes=native+size_t(ng)*sizeof(Group)+(format==3 ? sizeof(alc3::View) : 0);
+    stats_.bvh_bytes=size_t(nn)*(format==3 ? sizeof(alc3::Node) : 32);stats_.group_bytes=size_t(ng)*(20+sizeof(Group));stats_.bytes=native+size_t(ng)*sizeof(Group)+(format==3 ? sizeof(alc3::View) : 0)+shared_bytes;
     if(cost)cost->validate_us=clock()-integrity_done;
     if(error)error->clear();return true;
 }
@@ -916,14 +969,15 @@ bool CollisionGeometry::same_triangles(const CollisionGeometry& other,std::strin
         for (uint32_t j = 0; j < view.instance_count; ++j) {
             const auto& in = view.instances[j];
             const auto& mesh = view.meshes[in.mesh()];
+            const auto& part = view.parts[in.mesh()];
             for (uint32_t i = 0; i < mesh.triangles; ++i) {
-                const auto& tri = view.triangles[mesh.triangle + i];
+                const auto& tri = part.triangles[i];
                 const uint32_t id = in.first_id + tri.ordinal;
                 const Group& a = packed.group_data()[in.groups[tri.source]];
                 const Group& b = flat.group_data()[flat.triangle_data()[id].group];
                 Vec3 corners[3], want[3];
                 for (int c = 0; c < 3; ++c) {
-                    corners[c] = in.world(view.vertices[mesh.vertex + tri.vertex[c]]);
+                    corners[c] = in.world(part.vertices[tri.vertex[c]]);
                     if (!alc3::encloses(in.box, {corners[c], corners[c]})) {
                         if (error) *error = "ALC3: instance box does not contain triangle corner";
                         return false;
