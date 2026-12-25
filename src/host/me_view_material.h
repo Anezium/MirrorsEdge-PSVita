@@ -15,6 +15,7 @@
 #include "core/instance.h"
 #include "core/particle_source.h"
 #include "core/texture.h"
+#include "core/ue_math.h"
 #include "host/me_aircraft.h"
 
 namespace amr {
@@ -91,18 +92,27 @@ public:
         return out;
     }
 
-    // Every direction once: x and y on the surface, z towards its normal.
-    static std::vector<Vec3> directions(int count) {
-        std::vector<Vec3> out;
+    // Every direction once: x and y on the surface, z towards its normal. The thing itself can stand in any way in the
+    // world, so each direction comes with another turn of it.
+    struct View {
+        Vec3 at;
+        Quat turn;
+    };
+    static std::vector<View> directions(int count) {
+        std::vector<View> out;
         for (int i = 0; i < count; ++i) {
             const float square = (i + .5f) / count, turn = 2.39996323f * i, r = std::sqrt(square);
-            out.push_back({r * std::cos(turn), r * std::sin(turn), std::sqrt(1.f - square)});
+            const auto part = [&](double step) { return float(std::fmod((i + 1) * step, 1.)); };
+            const float a = part(.8191725134), b = part(.6710436067) * 6.2831853f, c = part(.5497004779) * 6.2831853f;
+            const float low = std::sqrt(1.f - a), high = std::sqrt(a);
+            out.push_back({{r * std::cos(turn), r * std::sin(turn), std::sqrt(1.f - square)},
+                           {low * std::sin(b), low * std::cos(b), high * std::sin(c), high * std::cos(c)}});
         }
         return out;
     }
 
 private:
-    enum class Op { Constant, Add, Multiply, OneMinus, Clamp, Fresnel, Lerp, Range, Power, Flat, Cube };
+    enum class Op { Constant, Add, Multiply, OneMinus, Clamp, Fresnel, Eye, Turn, Lerp, Range, Power, Flat, Cube };
     struct Input {
         int node = -1;
         std::array<bool, 4> mask{};
@@ -177,6 +187,11 @@ private:
             if (normal && normal != normal_) unknown(o, "with another normal than its surface");
             n.op = Op::Fresnel;
             n.number[0] = number("Exponent", 3.f);
+        } else if (type("ReflectionVector")) {
+            n.op = Op::Eye;
+        } else if (type("Transform")) {  // from the surface to the world, the camera or the thing
+            n.op = Op::Turn;
+            n.a = input(o, "Input");
         } else if (type("LinearInterpolate")) {
             n.op = Op::Lerp;
             n.a = input(o, "A"), n.b = input(o, "B"), n.c = input(o, "Alpha");
@@ -187,8 +202,9 @@ private:
             auto* texture = apt::property(o, "Texture").object();
             auto* at = apt::property(o, "Coordinates").field("Expression").object();
             if (texture && apt::is_a(texture, "TextureCube")) {
-                if (!at || names().str(at->cls->name) != "MaterialExpressionReflectionVector") unknown(o, "a cube without the reflection");
+                if (!at) unknown(o, "a cube without a direction");
                 n.op = Op::Cube;
+                n.a = input(o, "Coordinates");
                 n.cube = cube(texture);
             } else {
                 if (at && (names().str(at->cls->name) != "MaterialExpressionTextureCoordinate" ||
@@ -211,7 +227,7 @@ private:
     }
 
     // One number stands for all the channels.
-    Four value(const Input& in, const Vec3& eye, const float uv[2]) const {
+    Four value(const Input& in, const View& eye, const float uv[2]) const {
         if (in.node < 0) return {};
         const auto all = value(nodes_[size_t(in.node)], eye, uv);
         if (!in.masked) return all;
@@ -223,7 +239,7 @@ private:
         return out;
     }
 
-    Four value(const Node& n, const Vec3& eye, const float uv[2]) const {
+    Four value(const Node& n, const View& eye, const float uv[2]) const {
         const auto each = [](const auto& what) {
             Four out;
             for (size_t i = 0; i < 4; ++i) out[i] = what(i);
@@ -237,12 +253,17 @@ private:
             case Op::OneMinus: return each([&](size_t i) { return 1.f - a[i]; });
             case Op::Clamp: return each([&](size_t i) { return std::min(std::max(a[i], n.number[0]), n.number[1]); });
             case Op::Range: return each([&](size_t i) { return std::min(std::max(a[i], b[i]), c[i]); });
-            case Op::Fresnel: return each([&](size_t) { return std::pow(std::max(1.f - std::max(eye.z, 0.f), .0001f), n.number[0]); });
+            case Op::Fresnel: return each([&](size_t) { return std::pow(std::max(1.f - std::max(eye.at.z, 0.f), .0001f), n.number[0]); });
+            case Op::Eye: return {eye.at.x, eye.at.y, eye.at.z, 0.f};
+            case Op::Turn: {
+                const auto v = quat_rotate(eye.turn, {a[0], a[1], a[2]});
+                return {v.x, v.y, v.z, 0.f};
+            }
             case Op::Lerp: return each([&](size_t i) { return a[i] + (b[i] - a[i]) * c[i]; });
             case Op::Power: return each([&](size_t i) { return std::pow(std::max(a[i], 0.f), b[0]); });
             case Op::Flat: return n.flat->sample(uv[0], uv[1]);
             case Op::Cube: {
-                const auto rgb = n.cube->sample(eye);
+                const auto rgb = n.cube->sample({a[0], a[1], a[2]});
                 return {rgb[0], rgb[1], rgb[2], 1.f};
             }
         }
