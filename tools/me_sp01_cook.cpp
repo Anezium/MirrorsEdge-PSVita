@@ -1494,8 +1494,10 @@ struct Cook {
                     };
                 }
                 if (mobile && s.index_count) moving_draws.insert(scene.draws.size());
+                drawn_mesh = asset;
                 emit(obj->package->name(), src.vertices, src.indices, s.first_index, s.index_count,
                      mat, &pose, used, channel, &src, loi_actor ? obj->outer : nullptr);
+                drawn_mesh = nullptr;
                 if (s.index_count) reach({obj});
                 if (emitted_normals) movers.push_back(std::move(mover));
                 emitted_normals = nullptr;
@@ -1512,15 +1514,6 @@ struct Cook {
                 other_draws.push_back(scene.draws.size() - 1);
                 ++worn_draws;
             }
-            if (mobile && s.index_count) moving_draws.insert(scene.draws.size());
-            drawn_mesh = asset;
-            emit(obj->package->name(), src.vertices, src.indices, s.first_index, s.index_count,
-                 mat, &pose, used, channel, &src, loi_actor ? obj->outer : nullptr);
-            drawn_mesh = nullptr;
-            if (s.index_count) reach({obj});
-            if (emitted_normals) movers.push_back(std::move(mover));
-            emitted_normals = nullptr;
-            moving_light = nullptr;
             wearing = {};
         }
         if (gathering) return;
