@@ -229,6 +229,8 @@ public:
     bool wants_update(Object* op) const;
     // Kismet removed the op from its latent list (FinishSequence, abort).
     void detach(Object* op);
+    // The level of the action leaves while it may play.
+    void clean_up(Object* op);
     void abort_for(Object* actor);
     void remove_actor(Object* actor);
     void remove_level(const ObjectSet& removed);
@@ -461,6 +463,7 @@ private:
     // Playback.
     void stop_play(Play* play, bool restore);
     void terminate(Play* play, bool restore);
+    void give_body_back(const GroupInst& group);
     void fire_output(Play* play, int index);
     // Mirror's Edge.
     MatineeClock::Rules rules(const Play& play) const;

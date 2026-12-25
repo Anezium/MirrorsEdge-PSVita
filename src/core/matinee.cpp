@@ -797,8 +797,9 @@ void Matinee::check_speed(Object* target, const Vec3& old, float dt) {
 #endif
 }
 
-void Matinee::set_move_pose(Object* target, const Vec3* loc, const Rot3* rot, bool push, float dt) {
+void Matinee::set_move_pose(Object* target, const Vec3* asked, const Rot3* rot, bool push, float dt) {
     const bool edge = lk_.profile() == GameProfile::MirrorsEdge;
+    const Vec3* loc = asked;
     // Keep the legacy kinematic playback used by compatibility replays of
     // Alice. The start of a single level does not switch the retail profile on.
     if (!edge && !retail_extent_enabled()) {
@@ -808,6 +809,9 @@ void Matinee::set_move_pose(Object* target, const Vec3* loc, const Rot3* rot, bo
     }
     const Vec3 old = actor_loc(target);
     const Rot3 old_rot = actor_rot(target);
+    Vec3 step;
+    if (edge && loc && dt > 0.f && world_.pawn_class() && target->is_a(world_.pawn_class()))
+        step = me_track_step_of_a_clip(world_, target, old, *loc), loc = &step;
     // The scripts of a push read the speed that the track asks for (0x00f044a4).
     if (edge) set_mover_velocity(target, old, loc ? *loc : old, dt);
     if (loc) set_actor_loc(target, *loc);
@@ -2283,12 +2287,42 @@ void Matinee::terminate(Play* play, bool restore) {
             }
             if (finished.insert(ti.actor).second) call_actor_event(ti.actor, "InterpolationFinished");
         }
-        // 0x00e3fe00: a group with a track of animation gives the body back here, with the scene. The delay on the
-        // action that gives the input back (one second after the bag handoff) holds the input only.
-        if (!gi.anim_control || !gi.actor || !vm_.me_state || !vm_.me_state->matinee_cast) continue;
-        if (auto* pawn = vm_.me_state->matinee_cast->player_of(gi.actor); pawn && world_.is_live(pawn))
-            world_.event(pawn, "FinishAnimControl");
+        give_body_back(gi);
     }
+}
+
+// 0x00e3fe00: a group with a track of animation gives the body back with the scene. The delay on the action that gives the
+// input back (one second after the bag handoff) holds the input only.
+void Matinee::give_body_back(const GroupInst& gi) {
+    if (!gi.anim_control || !gi.actor || !vm_.me_state || !vm_.me_state->matinee_cast) return;
+    if (auto* pawn = vm_.me_state->matinee_cast->player_of(gi.actor); pawn && world_.is_live(pawn))
+        world_.event(pawn, "FinishAnimControl");
+}
+
+// USeqAct_Interp::CleanUp (0x00e44e90): each track and group ends (0x00e3fb20), nothing goes back to where it was, no output
+// fires and no actor hears InterpolationFinished. The sequence of the level does not tick again.
+void Matinee::clean_up(Object* op) {
+    auto it = plays_.find(op);
+    if (it == plays_.end()) return;
+    Play& play = it->second;
+    if (!(play.active || play.playing || play.paused) || play.no_scene) {
+        directors_.erase(std::remove(directors_.begin(), directors_.end(), &play), directors_.end());
+        plays_.erase(it);
+        return;
+    }
+    stop_sounds(&play, true);
+    end_fades(play);
+    end_direct_view(play);
+    for (GroupInst& gi : play.groups) {
+        for (TrackInst& ti : gi.tracks)
+            if (ti.kind == TrackFocus && ti.saved) animate_focus(&ti, false);
+        give_body_back(gi);
+    }
+    // Those scripts may start another scene: the list can have moved.
+    it = plays_.find(op);
+    if (it == plays_.end()) return;
+    directors_.erase(std::remove(directors_.begin(), directors_.end(), &it->second), directors_.end());
+    plays_.erase(it);
 }
 
 void Matinee::detach(Object* op) {
