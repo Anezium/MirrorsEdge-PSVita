@@ -2,7 +2,7 @@
 title: A surface shows a real reflection, from a picture that its own material makes
 kind: rule
 scope: engine
-status: draft
+status: proposed
 commits: [4494c76b6]
 files: [tools/me_mirror_cook.h, tools/me_mirror_pack.cpp, tools/me_sp01_cook.cpp, tools/me_mirror_rows.h, tools/me_stream_pack.cpp, src/vita/mirror_file.h, src/vita/scene_batch.cpp, src/vita/render_mirror.cpp, shaders/tex_mirror_f.cg]
 games: [Mirror's Edge]
