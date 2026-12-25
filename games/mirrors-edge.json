@@ -37,6 +37,8 @@
    "/render-audit": "a switch of a trial",
    "/test_switch.txt": "names of faults for a trial program",
    "test_switch.txt": "names of faults for a trial program",
+   "/bullet_marks.txt": "a number for a trial (docs/engine/rule-bullet-marks.md)",
+   "bullet_marks.txt": "a number for a trial (docs/engine/rule-bullet-marks.md)",
    "stream-held-us.txt": "a number for a trial (docs/engine/platform-held-player-streaming.md)",
    "/shaders": "the shaders are in app0:, this is the second place for a trial",
    "/Chapter1_L1.vsc": "a default of the other game",

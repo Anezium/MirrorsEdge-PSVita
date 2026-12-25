@@ -13,6 +13,7 @@
 #include "vita/contact_shadow.h"
 #ifdef ME_VITA
 #include "vita/added_light.h"
+#include "vita/fall_picture.h"
 #include "vita/flare_picture.h"
 #include "vita/hit_picture.h"
 #endif
@@ -45,7 +46,7 @@
 #endif
 #include "automation/device_record.h"
 #include "vita/camera.h"
-#include "vita/gpu_scenes.h"
+#include "vita/gpu_scenes_gxm.h"
 #include "vita/gpu_timing.h"
 #include "vita/present_timing.h"
 #include "vita/presentation_options.h"
@@ -225,6 +226,7 @@ public:
     void set_speed_blur(float amount) { speed_.amount = amount; }
     // True when the console draws them (render_hit.cpp).
     bool set_hit_picture(const MeHitPicture& hit);
+    void set_over_picture(const MeOverPicture& over) { over_.now = over; }
     void set_flares(const std::vector<MeFlare>& flares);  // the flares of the lens of this frame, nothing without their key
 #endif
     void set_lightmap_format(const std::string& format) { lightmap_format_ = format; }
@@ -766,7 +768,8 @@ private:
     // The added light of the frame: the small picture when it is the glare alone, the cheap way.
     bool light_is_small() const { return cheap_.ready && !light_.haze.seen; }
     const SceGxmTexture* light_below() const { return light_is_small() ? &cheap_.picture : &light_.picture[0]; }
-    const SceGxmTexture* light_texture() const { return fog_.terms.seen() ? &fog_.picture : light_below(); }
+    const SceGxmTexture* light_unflashed() const { return fog_.terms.seen() ? &fog_.picture : light_below(); }
+    const SceGxmTexture* light_texture() const { return charged_.terms.seen() ? &charged_.picture : light_unflashed(); }
     // The fog of a level over that light (render_cheap.cpp). Empty without height_fog.flag or without the cheap way.
     struct FogPass {
         enum Which { kOne, kTwo, kFour, kPrograms };
@@ -789,8 +792,51 @@ private:
         bool ready = false;
     } fog_;
     bool create_fog(LogFn log);
+    // One more picture as large as the light, and a scene over the whole of it.
+    bool make_late_light(MemBlock& memory, SceGxmTexture& picture, SceGxmColorSurface& surface, const char* name, LogFn log);
+    void* begin_late_light(const SceGxmColorSurface& surface, SceGxmFragmentProgram* fs);
+    void end_late_light();
+    // The flash of a full slow time, over all of that light. Empty without screen_effects.flag or without the cheap way.
+    struct ChargedPass {
+        Program fragment;
+        SceGxmFragmentProgram* fs = nullptr;
+        const SceGxmProgramParameter* constant[3]{};  // uRing, uDim, uCode
+        unsigned scene = 0, light = 0;
+        MemBlock memory;
+        SceGxmColorSurface surface{};
+        SceGxmTexture picture{};
+        ChargedTerms terms;  // of the frame; before prepare_light, of the one before
+        bool ready = false;
+    } charged_;
+    bool create_charged(LogFn log);
+    void release_charged();
+    void draw_charged();
     void release_fog();
     void draw_fog();
+    // A long fall and the scope of a rifle, over the finished picture: render_over.cpp. Empty without screen_effects.flag.
+    struct OverPass {
+        struct Step {
+            Program fragment;
+            SceGxmFragmentProgram* fs = nullptr;
+            const SceGxmProgramParameter* much = nullptr;
+            int unit[3] = {-1, -1, -1};  // tex, table, light
+        } fall, lit_fall, scope;
+        Program vertex;
+        SceGxmVertexProgram* vs = nullptr;
+        MemBlock mesh, memory;
+        FallGrid::Vertex* vertices[2]{};
+        uint16_t* indices = nullptr;
+        SceGxmTexture glass{};
+        TaserPicture clouds;
+        MeOverPicture now;
+        int frame = 0;
+        unsigned grids = 0, grid_us = 0, grid_most = 0;  // of the fall that shows
+        bool falls = false, scopes = false;
+    } over_;
+    bool create_over(LogFn log);
+    void release_over();
+    bool load_over(const char* name, SceGxmProgram const* vertex, bool darkens, OverPass::Step& step, LogFn log);
+    void draw_over();
     // The cheap way of a hit and of a fast run: render_cheap_grade.cpp.
     struct CheapGrade {
         static constexpr int kWidth = GlowTerms::width, kHeight = GlowTerms::height;

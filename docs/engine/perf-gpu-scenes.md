@@ -4,7 +4,7 @@ kind: perf
 scope: engine
 status: host-proven
 commits: [7135d44c]
-files: [src/vita/gpu_scenes.h, src/vita/gpu_scenes.cpp, src/vita/render.cpp, src/vita/scene_app.cpp, tools/gpu_scenes.py]
+files: [src/vita/gpu_scenes.h, src/vita/gpu_scenes.cpp, src/vita/gpu_scenes_gxm.h, src/vita/gpu_scenes_gxm.cpp, src/vita/render.cpp, src/vita/scene_app.cpp, tools/gpu_scenes.py]
 games: [Mirror's Edge]
 ---
 ## Problem

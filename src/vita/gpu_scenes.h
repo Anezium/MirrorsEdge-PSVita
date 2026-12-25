@@ -5,10 +5,6 @@
 #include <cstdint>
 #include <string>
 #include <vector>
-#ifdef __vita__
-#include <psp2/gxm.h>
-#include <psp2/kernel/threadmgr.h>
-#endif
 namespace amr { namespace vita {
 
 // A scene keeps its number for ever: a new one goes to the end. They are drawn in this order, but for Empty and Last.
@@ -65,27 +61,4 @@ struct GpuPace {
         return early ? due - now : 0;
     }
 };
-
-#ifdef __vita__
-class GpuScenes {
-public:
-    bool init(GpuFrames* frames);
-    bool on() const { return thread_ >= 0; }
-    void begin(uint32_t frame);  // waits for its turn
-    struct Notes { SceGxmNotification vertex, fragment; };
-    const Notes& next();         // for sceGxmEndScene
-    void ended(GpuScene::Id id, bool last);
-    void collect();              // the watcher has seen the whole frame
-    void shutdown();
-private:
-    static int entry(unsigned int, void*);
-    GpuFrames* frames_ = nullptr;
-    GpuFrame now_{};
-    GpuPace pace_;
-    Notes notes_[GpuFrame::kMost]{};
-    SceUID thread_ = -1, wake_ = -1, done_ = -1;
-    uint32_t serial_ = 0;
-    bool pending_ = false, stop_ = false, last_[GpuFrame::kMost]{};
-};
-#endif
 } }
