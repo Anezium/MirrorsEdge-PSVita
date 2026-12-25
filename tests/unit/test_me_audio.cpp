@@ -1080,7 +1080,7 @@ TEST(me_audio_every_placed_sound_is_its_own) {
         if (!audio || !audio->ready()) return;
 
         // What the PC plays: each actor in order counts for the limit of its cue, then its distance decides.
-        struct Emitter { Object *actor, *sound, *cue; Vec3 at; float reach; bool limited, pauses; };
+        struct Emitter { Object *actor, *sound, *cue; Vec3 at; float reach, spread; bool limited, pauses; };
         std::vector<Emitter> all;
         std::set<Object*> sounds;
         std::map<Object*, std::pair<CueVoices, AudioCueInfo>> cues;
@@ -1091,22 +1091,23 @@ TEST(me_audio_every_placed_sound_is_its_own) {
             auto [it, fresh] = cues.try_emplace(cue);
             auto& info = it->second.second;
             if (fresh) audio_capture_cue(cue, &info);
-            float reach = 0;
+            float reach = 0, spread = 0;  // the PC draws the reach at each start (0x00B7DD60)
             bool pauses = false;  // it sounds now and then
             for (const auto& n : info.nodes) {
-                if (n.attenuate) reach = std::max(reach, n.radius_max);
+                if (n.attenuate && n.radius_max > reach) reach = n.radius_max, spread = n.radius_spread[1];
                 pauses |= n.delay_max > 0;
             }
-            all.push_back({actor, sound, cue, w.get_vec(actor, "Location"), reach, false, pauses});
+            all.push_back({actor, sound, cue, w.get_vec(actor, "Location"), reach, spread, false, pauses});
             sounds.insert(sound);
             if (const auto over = it->second.first.play(all.size(), 0, info.max_concurrent, info.time_to_live, info.never_above)) {
                 it->second.first.end(over);
                 all[over - 1].limited = true;
             }
         }
-        const auto near = [&](const Emitter& e, const Vec3& p) {
+        const auto near = [&](const Emitter& e, const Vec3& p, float draw = 0) {  // draw -1 to 1: the smallest and the largest reach
             const float x = e.at.x - p.x, y = e.at.y - p.y, z = e.at.z - p.z;
-            return !e.limited && e.reach > 0 && x * x + y * y + z * z < e.reach * e.reach;
+            const float reach = e.reach + draw * e.spread;
+            return !e.limited && e.reach > 0 && x * x + y * y + z * z < reach * reach;
         };
         std::vector<std::pair<int, size_t>> places;
         for (size_t i = 0; i < all.size(); ++i)
@@ -1168,8 +1169,12 @@ TEST(me_audio_every_placed_sound_is_its_own) {
             for (const auto& e : all) {
                 if (e.pauses) continue;
                 const bool playing = audio->component_is_playing(e.sound);
-                CHECK(!playing || near(e, here));
-                if (!playing && near(e, here)) lost.push_back(e.sound);
+                CHECK(!playing || near(e, here, 1));
+                const bool silent = !playing && near(e, here, -1);
+                if (silent || (playing && !near(e, here, 1)))
+                    std::printf("        %s %s: reach %.0f, give or take %.0f%s\n", playing ? "plays" : "silent", e.actor->path().c_str(),
+                                e.reach, e.spread, e.limited ? ", stopped by the limit" : "");
+                if (silent) lost.push_back(e.sound);
             }
             std::printf("      %zu loops over without a channel, %d waves in all\n", lost.size(), s.dropped);
             CHECK(int(lost.size()) <= s.dropped);
