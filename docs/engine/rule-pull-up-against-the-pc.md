@@ -52,6 +52,6 @@ MEASURED at 30 Hz against recordings of the PC game, place by place.
 ## Limits and reuse
 - On her feet after the pull-up of C12, the PC does not take the stick for three ticks. Ours does at once, as before. After
   `fall-q2` the PC takes it at once, so the rule is not known.
-- The two ticks behind her body hold for the clips that `take_root_motion` samples. The root motion of the pose graph still uses the
-  yaw of the tick.
+- The pose graph moves her in a pull up now, along the matrix of her body's last tick
+  ([its entry](rule-native-clears-the-empty-argument.md)). `take_root_motion` only samples the ladders and the fall from a beam.
 - The time was not measured on the console. A tick without a contact costs one sweep, as before.

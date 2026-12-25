@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "me_fade.h"
+#include "me_popup.h"
 #include "config.h"
 #include "me_save.h"
 #include "me_texts.h"
@@ -42,11 +43,13 @@ struct MeHudState {
     bool disarm_window = false;
     float reaction_ratio = 0.0f;
     bool enemy_targeted = false;
+    MeReticleMark mark;
     float save_spin_deg = 0.0f;
     bool loading = false;  // TdUIScene_LoadIndicator with LoadingLevelMessage
     float fade = 0.0f;     // of the game, over the effects of the picture that this HUD draws
     bool covered = false;  // by the white picture of a reload
     std::string chapter_id;
+    MePopUp popup;
 };
 
 // Solid spans in a 960x544 top-left canvas, straight 0xRRGGBBAA in painter's
@@ -114,6 +117,8 @@ public:
     void set_screen_fade(const MeScreenFade& fade);
     void set_disarm_window(bool open) { state_.disarm_window = open; }
     void set_reaction_ratio(float value);
+    void set_pop_up(MePopUp message) { state_.popup = std::move(message); }
+    void set_reticle_mark(MeReticleMark mark) { state_.mark = mark; }
     void set_enemy_targeted(bool value) { state_.enemy_targeted = value; }
     void set_save_spin_deg(float value) { state_.save_spin_deg = value; }
     // The world stands still for the levels: only the ring of the panel moves.

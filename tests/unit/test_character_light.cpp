@@ -502,7 +502,7 @@ TEST(character_light_adds_the_second_light_of_a_surface) {
     const MeSecondLight kinds[] = {{.4f, 3, -.3f, .85f}, {.4f, 3, -.5f, .85f}, {.4f, 2.25f, -1, .35f}, {.15f, 3, 0, .5f}, {}, {.7f, 1, 0, 0}};
     for (int i = 0; i < 6000; ++i) {
         const auto& kind = kinds[i % 6];
-        const auto back = vita::second_light(vita::second_light_flags(kind) | vita::kAliceTwoSided);
+        const auto back = vita::second_light(vita::second_light_flags(kind));
         CHECK_NEAR(back.edge, kind.share ? kind.edge : 0, 1e-6f);
         CHECK_NEAR(back.share, kind.share, 1e-6f);
         CHECK_NEAR(back.down, kind.share ? kind.down : 0, 1e-6f);
@@ -523,7 +523,15 @@ TEST(character_light_adds_the_second_light_of_a_surface) {
         }
     }
     CHECK_EQ(vita::second_light_flags({.41f, 3, 0, 0}), 0u);  // does not fit in the row
-    CHECK_EQ(vita::second_light(vita::kMeLoiGlow | vita::second_light_flags(kinds[0])).share, 0.f);
+    for (uint32_t other : {vita::kMeLoiGlow, vita::kMeLoiTint, vita::kAliceTwoSided}) CHECK_EQ(vita::second_light(other | 0xffffff00u).share, 0.f);
+    // The row finds its material by the name, and the red of a weapon keeps away from it.
+    const uint32_t row = vita::second_light_flags(kinds[0]), red = vita::kMeLoiTint | 255u << 8;
+    std::vector<vita::AliceMaterial> rows = {{0, red, "cloth"}, {1, 0, "eyes"}, {-1, row, "cloth"}, {2, vita::kMeLoiGlow, "eyes"}};
+    vita::join_second_lights(rows);
+    CHECK_EQ(rows[0].second, row);
+    CHECK_EQ(rows[1].second, 0u);
+    CHECK_EQ(vita::loi_glow_row(rows, 0), -1);
+    CHECK_EQ(vita::loi_glow_row(rows, 1), 3);
 }
 
 TEST(character_light_reads_the_second_light_of_the_materials) {

@@ -38,9 +38,16 @@ enum : uint32_t {
     // Not a surface: the light that LOI_Strength adds to the material with the same name. No section
     // draws this row. Its texture times the colour in the upper 24 bits, 8 bits a channel in eighths.
     kMeLoiGlow = 64,
-    // A surface with a second light, MeSecondLight of core/material.h, in the upper 24 bits.
-    kMeSecondLight = 128,
+    // Runner Vision multiplies the paint by the colour in the upper 24 bits, 8 bits a channel.
+    kMeLoiTint = 128,
+    // Not a surface either: the second light (MeSecondLight of core/material.h) of the material with the same name, in the upper
+    // 24 bits.
+    kMeSecondLight = kMeLoiGlow | kMeLoiTint,
 };
+inline float loi_tint_channel(uint32_t material_flags, int channel, float strength) {
+    if (!(material_flags & kMeLoiTint)) return 1.f;
+    return 1.f + strength * (float(material_flags >> (8 + 8 * channel) & 0xff) / 255.f - 1.f);
+}
 inline float loi_glow_channel(uint32_t material_flags, int channel) {
     return float(material_flags >> (8 + 8 * channel) & 0xff) / 8.f;
 }
@@ -57,7 +64,7 @@ inline uint32_t second_light_flags(const MeSecondLight& l) {
     return l.share > 0 ? out : 0;
 }
 inline MeSecondLight second_light(uint32_t material_flags) {
-    if (!(material_flags & kMeSecondLight) || material_flags & kMeLoiGlow) return {};
+    if ((material_flags & kMeSecondLight) != kMeSecondLight) return {};
     const auto step = [&](int k) { return float(material_flags >> (8 + 6*k) & 63); };
     return {step(0)/20, step(1)/4, step(2)/20 - 1, step(3)/20 - 1};
 }
@@ -93,7 +100,9 @@ struct AliceMaterial {
     int32_t texture = -1;      // into AliceMesh::textures, -1 none
     uint32_t flags = 0;
     std::string name;
+    uint32_t second = 0;       // the flags of its kMeSecondLight row, 0 without one: filled by the reader
 };
+void join_second_lights(std::vector<AliceMaterial>& materials);
 // The row with the LOI light of one material, or -1.
 int loi_glow_row(const std::vector<AliceMaterial>& materials, int material);
 

@@ -20,6 +20,7 @@
 
 #ifdef ME_VITA
 #include <psp2/kernel/sysmem.h>
+#include <psp2/power.h>
 #include "vita/me_level_display.h"
 #include "core/kismet.h"
 #include "core/thread_layout.h"
@@ -28,6 +29,7 @@
 #include "core/spawn_cost.h"
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
+#include "vita/gpu_scenes.h"
 #include "vita/heap_log.h"
 #include "vita/probes.h"
 #include "vita/lock_waits.h"
@@ -36,6 +38,8 @@
 #include "vita/me_hud_gxm.h"
 #include "core/me_texts.h"
 #include "vita/me_menu_draw.h"
+#include "vita/menu_pictures.h"
+#include "vita/screen_picture.h"
 #include "vita/me_pad_replay.h"
 #include "vita/me_scene_material.h"
 #include "vita/me_sp01_vita.h"
@@ -218,6 +222,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     SceneBindingPlan plan(scene.bindings);
     MeRunnerMaterials runner_materials(scene);
     MeMaterialStates material_states(scene);
+    MeWornMaterials worn_materials(scene);
 #endif
     const auto init_start = now_us();
     log_line(log, "scene_setup_ms=%.3f", (init_start - load_start) / 1000. - load_ms);
@@ -233,7 +238,14 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     renderer.set_display_gamma(options.display_gamma);
     renderer.set_post_impl(options.post_impl, options.scene_path);
     if (options.me_post) renderer.set_me_post(*options.me_post);
-    renderer.set_presentation(options.vsync, options.display_buffers, options.vsync_interval);
+    bool vsync = options.vsync;
+#ifdef ME_VITA
+    if (options.gpu_frames && options.gpu_frames->on()) {
+        renderer.measure_scenes(options.gpu_frames, options.gpu_empty_scene);
+        vsync = false;
+    }
+#endif
+    renderer.set_presentation(vsync, options.display_buffers, options.vsync_interval);
     size_t cadence_frames = Renderer::kCadenceFrames;
 #ifdef ME_VITA
     if (const auto* replay = options.me_replay) cadence_frames = replay->size() - replay->cursor();
@@ -343,6 +355,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     ArrivalBudget budget;
     FrameRoom frame_room;
     uint64_t stream_end = 0, joined_for = 0;
+    PadRoom pad_room;
+    bool pad_waits = false;  // the frame before was plain play
+    uint64_t pad_frames = 0, pad_us = 0;
     struct StreamWork { unsigned frame, world, tick, stream, target, units; };
     std::vector<StreamWork> stream_work;
     std::vector<unsigned> first_rooms;
@@ -426,6 +441,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             planned = now_us();
             runner_materials = MeRunnerMaterials(current);
             material_states = MeMaterialStates(current);
+            worn_materials = MeWornMaterials(current);
             dressed = now_us();
             if (!renderer.bind_levels(std::move(current), textures)) {
                 log_line(log, "stream bind failed: %s", renderer.error());
@@ -514,6 +530,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             }
             if (const auto* street = sp01_cast.people(); street && !renderer.upload_crowd(*street, dir, log))
                 log_line(log, "SP01 people in the street are not drawn: %s", renderer.error());
+            if (const auto* marks = sp01_cast.marks(); marks && !renderer.upload_marks(dir, *marks, log))
+                log_line(log, "SP01 marks of shots are not drawn");
             renderer.set_character_visible(true);
             sp01_rows.assign(dynamic_caps.size(), {});
             sp01_npc_vis.assign(dynamic_caps.size(), 0);
@@ -606,6 +624,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         const auto checkpoint = options.me_sp01 ? options.me_sp01->story().active_checkpoint() : std::string();
         if (!probe.write(options.frame_probe_path, options.scene_path, checkpoint, end))
             log_line(log, "frame probe: cannot write %s", options.frame_probe_path.c_str());
+        if (auto* gpu = live_me ? options.gpu_frames : nullptr; gpu && gpu->on()) {
+            const bool written = gpu->write(options.gpu_frames_path, options.scene_path, checkpoint);
+            log_line(log, "gpu_measure %s: noted %llu lost %llu, clocks now arm %d bus %d gpu %d xbar %d", written ? "written" : "NOT WRITTEN",
+                     (unsigned long long)gpu->count(), (unsigned long long)gpu->lost(), scePowerGetArmClockFrequency(),
+                     scePowerGetBusClockFrequency(), scePowerGetGpuClockFrequency(), scePowerGetGpuXbarClockFrequency());
+        }
         if (log) record.write([&](const std::string& line) { log(line.c_str()); });
         perf::spawn_lines([&](const char* line) { log_line(log, "%s", line); });
     };
@@ -667,7 +691,25 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         }
         SceCtrlData pad{};
 #ifdef ME_VITA
+        // The game would wait for the renderer after its tick. It waits here first, then the pad is as young as it can be.
+        uint64_t pad_wait = 0;
+        if (std::exchange(pad_waits, false)) {
+            if (const auto wait = pad_room.wait()) {
+                const auto from = now_us();
+                sceKernelDelayThread(wait);
+                pad_wait = now_us() - from;
+                ++pad_frames;
+                pad_us += pad_wait;
+            }
+        }
         float replay_dt = 0.f;
+        if (menu_pictures) {
+            if (const auto name = menu_pictures->take(now_us()); !name.empty()) {
+                render_owner.wait();
+                const char* failed = write_screen_picture((std::string(AMR_VITA_DATA_ROOT "/") + name).c_str());
+                log_line(log, "menu picture %s: %s", name.c_str(), failed ? failed : "written");
+            }
+        }
         if (live_me) {
 #ifdef ME_AUTO_PLAYER
             if (options.route) {
@@ -719,11 +761,16 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         if (!live_me) renderer.set_runner_vision((pad.buttons & SCE_CTRL_SQUARE) != 0);
 #endif
         const unsigned long long tick = now_us();
-        const double wall_ms = double(tick - last) / 1000.0;
+#ifdef ME_VITA
+        const unsigned long long begun = tick - pad_wait;  // the time step does not shake with the wait
+#else
+        const unsigned long long begun = tick;
+#endif
+        const double wall_ms = double(begun - last) / 1000.0;
         float dt = float(wall_ms / 1000.0);
         if (dt > 0.1f) dt = 0.1f;
         if (dt < 0.0005f) dt = 0.0005f;
-        last = tick;
+        last = begun;
 
 #ifdef ME_VITA
         // Tells a slow leak from data that is loaded once.
@@ -823,7 +870,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (options.me_sp01) {
                     if (perf::root_border) pmu().begin_tick(uint32_t(frames));
                     if (auto& stream = options.me_sp01->story().streaming; streamed && !options.stream_fixed && stream->sliced())
-                        stream->set_tick_end(frame_room.end(tick, present_interval), budget.target_us);
+                        stream->set_tick_end(frame_room.end(begun, present_interval), budget.target_us);
                     perf::RootTickScope scope(&phases);
                     if (!options.me_sp01->tick_pad(sample)) return 1;
                     if (perf::root_border) pmu().end_tick();
@@ -956,9 +1003,16 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 runner_materials.capture(state->runner_vision, [&](size_t i, float strength) {
                     if (!material_states.runner(i, strength)) renderer.set_runner_strength(i, strength);
                 });
-                material_states.capture(state->material_params, [&](size_t i, size_t look) {
+                material_states.capture(state->material_params, live_world.get_float(live_world.world_info(), "TimeSeconds"), [&](size_t i, size_t look) {
                     renderer.set_material_look(i, look);
-                });
+                }, [&](size_t i, const float* rgb) { renderer.set_material_colour(i, rgb); });
+                renderer.set_film_states(state->material_params, !paused && menu == MeHudMenu::None);
+                worn_materials.capture(state->material_params, [&](size_t i, bool on) { renderer.turn_material(i, on); });
+                if (scene_lamps) {
+                    auto& lamps = live_world.vm().me_state->scene_lamps;
+                    lamps.update(live_world);
+                    renderer.set_scene_lamps(lamps.live(), lamps.surface());
+                }
             }
             if (cost) dressed_at = now_us();
             if (const auto* profile = hud->profile()) {
@@ -1066,15 +1120,19 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                                                    : options.me_world->hud_telemetry();
             // With the pictures of the PC, the red border that stood for them goes.
             const bool pictures = renderer.set_hit_picture(telemetry.hit);
+            renderer.set_flares(telemetry.flares);
             hud->set_health_ratio(pictures ? 1.f : telemetry.health_ratio);
             hud->set_hit_flash(pictures ? 0.f : telemetry.hit_flash);
             hud->set_reaction_ratio(telemetry.reaction_active ? telemetry.reaction_ratio : 0.f);
             hud->set_screen_fade(telemetry.fade);
             renderer.set_screen_fade(telemetry.fade);
             renderer.set_camera_fade(telemetry.camera_fade);
+            renderer.set_over_picture(telemetry.over);
             renderer.set_speed_blur(telemetry.speed_blur);
             renderer.set_display_gamma(telemetry.display_gamma);  // refuses the 0 of "not said"
             hud->set_enemy_targeted(telemetry.enemy_targeted);
+            hud->set_pop_up(telemetry.popup);
+            hud->set_reticle_mark(telemetry.reticle_mark);
             if (telemetry.reticle >= 0)
                 hud->set_reticle(telemetry.reticle ? MeHudState::Reticle::Dot : MeHudState::Reticle::Off);
             bool log_audio = false;
@@ -1130,7 +1188,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             if (menus) {
                 // The thread that draws has joined, or let go (early_snapshot): it reads the list of `stage`, no scene.
                 menus->give_back();
-                for (const auto& note : menus->take_notes()) log_line(log, "%s menu %s", live_tag, note.c_str());
+                for (const auto& note : menus->take_notes()) {
+                    log_line(log, "%s menu %s", live_tag, note.c_str());
+                    if (menu_pictures) menu_pictures->hear(note, now_us());
+                }
             }
             if (menus) menu_draw.stage(menus->scene_open() ? &menus->runtime() : nullptr, float(simulated / 1000 % 3600000) / 1000.f);
             tick_us += simulated - tick;
@@ -1236,6 +1297,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             // The wait for the renderer is not work of this thread.
             if (stream_end) frame_room.sample(unsigned(staged - stream_end - joined_for));
             stream_end = 0;
+            const auto* arrivals = options.pad_late && streamed ? options.me_sp01->story().streaming.get() : nullptr;
+            const bool plain_play = arrivals && !done && !sound_held && !(menus && menus->paused()) && hud->state().menu == MeHudMenu::None;
             if (render_owner.busy()) {
                 // The picture before still waits for the display. That wait counts as join, as it does without the flag.
                 render_owner.wait();
@@ -1243,7 +1306,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 ++early_frames;
                 early_us += waited;
                 join_us += waited;
+                joined_for += waited;
                 if (cost) cost->join += uint32_t(waited);
+            }
+            if (plain_play) {
+                pad_room.sample(unsigned(pad_wait + joined_for));
+                pad_waits = arrivals->arrivals_idle();  // a level that arrives needs the time itself
             }
             render_owner.submit([cost, last_cost, device_frame, &render_owner, &renderer, &rs, &cast, &hud_stream, &menu_draw, &skin_us, &draw_us,
                                  &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
@@ -1275,6 +1343,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                         street->begin_skin(renderer.crowd_vertices(slot));
                         renderer.set_crowd(slot, street->groups());
                     }
+                    if (auto* marks = sp01->characters().marks()) marks->write(slot, renderer.mark_vertices(slot)), renderer.set_marks(slot, *marks);
                     skinned = sp01->characters().skin_multi(
                         renderer.character_vertices(), renderer.character_part_vertices(0),
                         npc_out, npc_slots, copy ? &copy_rows[slot] : &sp01_skin_rows,
@@ -1315,6 +1384,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     }
                     render_owner.release();
                 });
+                renderer.set_measured_frame(cost ? cost->frame : 0);
                 renderer.draw_frame(camera, nullptr);
                 const auto submitted_at = now_us();
                 draw_us += submitted_at - draw_start;
@@ -1465,6 +1535,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         if (options.early_snapshot)
             log_line(log, "%s early_snapshot frames=%llu of %d waited_after_ms=%.3f", live_tag, (unsigned long long)early_frames,
                      frames, early_us / 1000. / std::max<uint64_t>(early_frames, 1));
+        if (options.pad_late)
+            log_line(log, "%s pad_late frames=%llu of %d waited_before_ms=%.3f", live_tag, (unsigned long long)pad_frames,
+                     frames, pad_us / 1000. / std::max<uint64_t>(pad_frames, 1));
         auto ms = [&](perf::RootPhase phase) { return phases.ns[phase] / (scale * 1000.); };
         log_line(log, "%s live cost %d mean ms tick %.3f world %.3f anim %.3f script %.3f "
                       "collision %.3f kismet %.3f sync %.3f%s",

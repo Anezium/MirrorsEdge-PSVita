@@ -40,5 +40,6 @@ bit: `factory_update` (81 of 183 branches: one update, the five steps of a setup
 ## Limits and reuse
 Bench only: no whole level, no console. The points are empty in the bench: the making of the pawn itself is not run.
 The setup takes the same number of ticks on both sides, so these functions do not explain why our men are born 4 ticks
-earlier than on the PC. A random choice of the point (`PointSelection` 1) is not written; no action read so far uses it.
+earlier than on the PC. The random choice of the point (`PointSelection` 1) is in
+[the setup of a factory](rule-factory-bot-setup.md).
 Cost: none that can be measured.

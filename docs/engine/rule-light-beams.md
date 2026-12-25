@@ -3,7 +3,7 @@ title: Compute beams of light per pixel and add them to the decoded frame
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [85b834f5, 7c4a4a93, bccd8e2c, c1eaef49, 7845c880, 6c2c9825]
+commits: [85b834f5, 7c4a4a93, bccd8e2c, c1eaef49, 7845c880, 6c2c9825, d5880fcb]
 files: [src/core/me_beam.h, tools/me_beam_material.h, tools/me_diffuse_material.h, tools/me_sp01_cook.cpp, src/vita/render.cpp, src/vita/beam_sides.h, src/vita/level_resident.cpp, shaders/tex_beam_f.cg, shaders/tex_beam_noise_v.cg, shaders/tex_beam_noise_f.cg, shaders/tex_add_f.cg, tools/me_beam_half.h, tools/me_beam_cost.cpp]
 games: [Mirror's Edge]
 ---
@@ -32,6 +32,10 @@ Shafts through windows (`Godray_Generic_Animated`) use two moving layers of nois
   along the three axes at each vertex, and the pixel program walks the eye ray to the nearest wall of that room.
 - **Through a wall.** Half of a cone or more can be behind the wall that it lights. Rooms are measured from the side of
   the lamp, and a corner behind the wall gets a negative distance, so the light ends on the wall.
+- **The room behind.** The PC draws the whole cone, so its light goes on behind the wall. That rest is a draw of its own,
+  cut off at the wall, with distances measured in the room behind (`behind` on the line `beam rooms`). The wall hides
+  it from the room of the lamp, so it costs pixels only in the room where the PC shows it.
+  `--no-beams-behind` leaves it out.
 - **Sum.** The frame holds 8-bit encoded colour. The programs read the frame, decode, add, encode and write.
   The decode is the exact inverse of the encode: where no light falls no value changes.
 - Other additive surfaces without view terms, such as lamp glass, are baked as emission times opacity and added the
@@ -85,7 +89,7 @@ other draws, hold the frame and the room. Batching and levels of detail copy the
 must copy bytes 12 to 23 of these vertices and the material flags without a change.**
 
 ## Proof
-Eight unit tests `me_beam_`, `me_material_graph_additive_light_is_emission_times_opacity` and
+Unit tests `me_beam_` (`me_beam_goes_on_behind_a_wall` for the rest of a cone), `me_material_graph_additive_light_is_emission_times_opacity` and
 `me_path_view_beam_fades_before_a_wall_that_its_room_knows`, all with made-up data.
 
 Pictures of `me_path_view` on the pixels that additive light covers, through the grade, against the PC game at the same
@@ -121,10 +125,22 @@ of the Office. The rounding of the GPU is not documented, so the host model has 
 `me_beam_is_called_dark_behind_only_when_no_eye_there_sees_light` tries 1,500 eyes behind each of 800 triangles that pass
 the test: no light. Half of the 2,200 refused triangles do have light there.
 
+The light behind a wall, with the maps (MEASURED on the host, the same cook with and without `--no-beams-behind`):
+- Flight E0 has 3 such rests, 435 triangles; Flight E3 has none, chapter 6 E3 has 3.
+- 20 cameras with a PC picture in Flight E0: `i16` changes in 2,668 of 230,400 pixels, by 10 of 255 at most. The distance of these pixels to
+  the PC goes from .242 to .237. `i14` changes in 13 pixels, by 2. The other 18 stay the same.
+- Cost, COMPUTED by `me_beam_cost`: 153 cameras of the path in E0 cover .04946 screens of beams on average instead of .04944, the
+  most stays 1.204. The 117 cameras in E3 stay the same.
+- Wrong program: a cut at the middle of each edge instead of at the wall turns `me_beam_goes_on_behind_a_wall` red.
+
 ## Limits and reuse
 - Doors and lifts do not shorten a beam, and a room is a box: an open door in it gives an error of up to .2 on a few
   pixels.
-- A cone that goes through a wall is not drawn in the room behind.
+- A cone that goes through a wall ends on it with no soft end: accepted (N22 of the list of missing things). The cook
+  prints how many beams meet a wall before their far end (`cut_by_wall`) and the smallest part of a beam that is left
+  (`least_kept`), on the line `beam rooms` of each level.
+- The rest of a cone goes on in the first room behind the wall, not in a second one. A cone that also passes beside the
+  wall (`beside` on the same line) has no rest, because its light would count twice. Shafts have none.
 - The light that a lit additive glass reflects is left out (`additive-reflected-light-dropped`).
 - The long shafts of the office are not visible from the path of the player, so their pictures are not compared.
 - The gain is not measured on a console yet. `sides_us` neither.

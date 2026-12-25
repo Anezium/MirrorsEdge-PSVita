@@ -182,7 +182,7 @@ public:
             for (const auto& s : m.sections) {
                 const auto* material = s.material >= 0 && size_t(s.material) < m.materials.size() ? &m.materials[size_t(s.material)] : nullptr;
                 p.sections.push_back({material && material->texture >= 0 ? m.textures.at(size_t(material->texture)) : "",
-                                      material ? material->flags : 0, s.first_index, s.index_count});
+                                      material ? material->flags : 0, s.first_index, s.index_count, material ? material->second : 0});
             }
             people.push_back(std::move(p));
             actors.push_back(npc.actor);

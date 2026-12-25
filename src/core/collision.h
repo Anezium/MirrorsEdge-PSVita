@@ -48,9 +48,11 @@ struct MoverMarkScope {
 extern bool probe_batch_slow;
 extern bool wide_window_slow;
 extern bool box_faces_old;  // a box against the triangles of a mesh as before the function of the PC
+extern bool no_moving_hull;  // A/B control: a blocking volume that moves answers a box triangle by triangle, as before
 extern bool ray_triangles;  // A/B control: lines meet triangles everywhere, as before, not the hulls and the BSP tree
 // Until 9f229c7f every cast of a batch asked the live switches of each actor in its way again.
 extern bool batch_groups_slow;
+extern bool component_index_slow;
 
 class Linker;
 struct PcHullSpace;
@@ -263,6 +265,10 @@ public:
     // For the order of the octree (octree_order.h): how many placements touch a cell, and what the octree knows of one.
     size_t count_touching(const Vec3& lo, const Vec3& hi, size_t enough) const;
     bool octree_thing(const Object* component, OctreeThing* out) const;
+    // Every component, and one that the level does not know, by the index and by a scan of all placements: how many
+    // were asked, 0 when one differs. `also`: more to ask, such as those that left. Tests only.
+    size_t check_components(const std::vector<const Object*>& also = {}) const;
+    std::vector<const Object*> components() const;
     void read_actor_order(const Linker& lk);
     // Can a check inside this box reach the level BSP at all.
     bool near_tree(const Vec3& lo, const Vec3& hi) const;
@@ -274,6 +280,8 @@ public:
     static size_t native_group_size();
     void bind_moving_brushes(Linker& lk, const std::string& level);
     void bind_moving_brushes(Linker& lk, const std::vector<std::string>& levels);
+    // The volumes of one level that move, already found. Their polygons are read here, so before the package lets its bytes go.
+    bool bind_moving_brushes(Linker& lk, std::vector<Object*> actors, std::string* error = nullptr);
     bool instanced_corner_hash(uint64_t& stored, uint64_t& computed,
                                bool& contains_corners, std::string* error) const;
 
@@ -365,6 +373,12 @@ public:
     void each_hull(const Vec3& lo, const Vec3& hi, const LineTraceQuery* query,
                    const std::function<void(const WorldHull&)>& visit) const;
 
+    // The faces that a decal can lie on, in world space, with the normal that points out of the surface: the triangles of one
+    // mesh that meet a box, or the polygon of the level BSP that a short line meets. False: nothing of the kind here.
+    using FaceVisit = std::function<void(const Vec3 (&corner)[3], const Vec3& normal)>;
+    bool mesh_faces(const Object* component, const Vec3& lo, const Vec3& hi, const FaceVisit& visit) const;
+    bool bsp_faces(const Vec3& from, const Vec3& to, const FaceVisit& visit) const;
+
     // Synthetic geometry for tests and tools. finalize() must be called after
     // the last add_* and before a query; build() calls it itself.
     void clear();
@@ -418,6 +432,15 @@ private:
     void capture_mover(const InstancedMover& mover) const;
     std::vector<uint8_t> instanced_mover_mask_;
     std::vector<uint16_t> actor_order_;  // of each placement: the place of its actor in ULevel::Actors
+    struct ComponentPlace {
+        const Object* component;
+        uint32_t instance;
+    };
+    std::vector<ComponentPlace> component_places_;  // by address
+    void index_components();
+    void forget_components(const ObjectSet& removed);
+    uint32_t component_instance(const Object* component) const;  // UINT32_MAX: none
+    uint32_t scan_component(const Object* component, uint32_t from = 0) const;
     struct NearMover;
     struct MoverWindow {
         uint64_t batch = 0;

@@ -1,4 +1,4 @@
-// The haze toward the sun and the blur of speed: their values, picture by picture.
+// The haze toward the sun, the fog of a level and the blur of speed: their values, picture by picture.
 #include <algorithm>
 #include <cmath>
 
@@ -24,6 +24,42 @@ void MeHaze::light(float facing, float distance, float out[3]) const {
     const float angle = std::pow(std::clamp((facing + angle_start) / (1 + angle_start), 0.f, angle_high), angle_curve);
     const float high = distance > far_distance ? far_high : close_high;
     for (int k = 0; k < 3; ++k) out[k] = multiplier * std::min(std::max(angle * color[k] * depth, low), high);
+}
+
+// The scene of the PC keeps them sorted (0x00bc3900) and draws the four highest.
+void MeHeightFog::add(const MeFogLayer& fog) {
+    int at = count;
+    while (at > 0 && layer[at - 1].height < fog.height) --at;
+    if (at >= most) return;
+    count = std::min(count + 1, most);
+    for (int i = count - 1; i > at; --i) layer[i] = layer[i - 1];
+    layer[at] = fog;
+}
+
+int MeHeightFog::terms(float eye_z, Term out[most]) const {
+    int made = 0;
+    const auto take = [&](int i) {
+        const auto& from = layer[i];
+        auto& to = out[made++];
+        to.top = from.height - eye_z;
+        to.low = (i + 1 < count ? layer[i + 1].height : -262144.f) - eye_z;
+        to.scale = std::log2(1.f - from.density);
+        for (int k = 0; k < 3; ++k) to.light[k] = from.light[k] * float(1 / std::log(2.));
+        to.reach = from.reach;
+        to.start = std::max(0.f, from.start);
+    };
+    int i = count - 1;
+    for (; i >= 0 && layer[i].height <= eye_z; --i) take(i);
+    for (int k = 0; k <= i; ++k) take(k);
+    return made;
+}
+
+float MeHeightFog::Term::left(float along, float up) const {
+    along = std::clamp(along, 1.f, 65535.f);
+    if (std::fabs(up) < .001f) up = .001f;
+    const float inside = std::fabs(std::clamp(top / up, 0.f, 1.f) - std::clamp(low / up, 0.f, 1.f));
+    const float way = std::max(0.f, along - start) * inside;
+    return way < reach ? std::exp2(way * scale) : 0.f;
 }
 
 void MeSpeedBlur::step(const MeSpeedBlurSettings& s, const float eye[3], const float ahead[3], float seconds) {

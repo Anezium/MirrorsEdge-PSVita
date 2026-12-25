@@ -2,7 +2,7 @@
 title: A guard who tests a walk stands a little before what he meets
 kind: rule
 scope: engine-in-game-file
-status: host-proven
+status: vita-measured
 commits: [2bdbe35d, 04d106de, bdb4ab1b]
 files: [src/core/me_navigation.cpp, src/core/me_navigation.h, src/vita/me_main.cpp, tools/pc_function_bench/cases.py, tools/pc_function_bench/cases_contact.py, tools/pc_function_bench/host_nav.cpp, tools/pc_function_bench/host_contact.inc, tools/pc_function_bench/terrain.h]
 games: [Mirror's Edge]
@@ -58,7 +58,9 @@ The guards may go other ways, because a few answers change. That is the rule of 
 
 ## Gain
 
-Host, MEASURED, instructions per tick, Office fight, seed 1. The script phase falls from 1.442 M to 1.392 M and the whole tick from 3.066 M to 3.011 M. It is a gain at the peaks: the tick with the longest walks falls from 18.6 M to 12.1 M, another from 11.4 M to 8.4 M. Over a whole Flight the mean does not move beyond the noise of the count. Vita: not measured yet.
+Host, MEASURED, instructions per tick, Office fight, seed 1. The script phase falls from 1.442 M to 1.392 M and the whole tick from 3.066 M to 3.011 M. It is a gain at the peaks: the tick with the longest walks falls from 18.6 M to 12.1 M, another from 11.4 M to 8.4 M. Over a whole Flight the mean does not move beyond the noise of the count.
+
+Vita, MEASURED on ad858fdd, 90 s from Office_AfterCS on the same ticks, one run with the bare contact against two: a tick takes 20.93 ms with the bare contact and 20.81 with this rule, the slowest tenth 30.87 and 30.73. That is at the limit of the noise (0.06 and 0.18), so the rule costs nothing.
 
 ## Limits and reuse
 

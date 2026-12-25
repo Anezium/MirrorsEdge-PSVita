@@ -6,6 +6,7 @@
 #include "automation/me_tutorial_route.h"
 #include "core/audio_runtime.h"
 #include "core/me_runtime.h"
+#include "core/movement.h"
 #include "core/natives_engine.h"
 #include "me_route_jitter.h"
 #include "me_route_menus.h"
@@ -34,6 +35,7 @@ int run_tutorial(const char* pack, const char* stage, const std::vector<route::S
     if (!table) throw std::runtime_error("cannot open table");
     me_fall_step = 1.f/60;  // as on the console
     me_edge_push_stops_grab = false;
+    fall_holds = false;
     if (const char* seed = std::getenv("ME_ROUTE_BOOT_SEED")) core_natives_seed(uint32_t(std::strtoul(seed,nullptr,0)));
     RouteMenus menus;  // before the packages: with ME_ROUTE_MENUS those of the interface come too
     MeRuntime runtime;

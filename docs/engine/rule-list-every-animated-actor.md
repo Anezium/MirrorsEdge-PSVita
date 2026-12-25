@@ -3,7 +3,7 @@ title: Draw every animated actor and pawn, and report the ones that cannot be dr
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [6bda9ed0, b301045a, 194bab37, 06f364f1, 20c2dc0a, 71bf7e80]
+commits: [6bda9ed0, b301045a, 194bab37, 06f364f1, 20c2dc0a, 71bf7e80, 2a0f66120]
 files: [src/core/animtree.cpp, src/vita/render.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, tools/me_cook_characters.cpp, tests/unit/test_me_sp01_vita.cpp, tools/presence_check/presence_check.py]
 games: [Mirror's Edge]
 ---
@@ -25,6 +25,19 @@ The cook had a fixed list of cinematic meshes. An actor out of this list was ski
 - `tools/presence_check` compares the list of meshes drawn by the PC game in a scene with our cooked files.
 - Four flags name a clip that is in none of their sets. On PC they keep the bind pose, and so here.
 
+- A person of a scene can have a rig of his own in some packs, like Kate in the Office. The code sent every Kate to that
+  rig, also in a pack without it, and she was left out although `cast.list` named her file. A pack without the rig now
+  takes the file of the list.
+- Three file names that no cook makes are gone from the program: `faith-cinematic.vsk`, `cop-assault.vsk`,
+  `cop-gunner.vsk`. No package holds a mesh of the first two names. Faith seen from outside is
+  `CH_TKY_Crim_Fixer.SK_TKY_Crim_Fixer`, in chapters 7 and 9, and comes from the list.
+- An actor that stands in the level and is too large for a prop row gets a light form of its own; a scene that moves
+  the same body keeps the full one. A body that cannot be made light enough is left out while it is hidden, and the
+  cook report names it (a helicopter in chapter 3, a car and two police cars in chapter 8). It stopped the cook of two
+  chapters. A visible one still stops it.
+- Two zones can name one mesh after different actors: the list takes the first name. An actor without a mesh has a
+  whole row in the table. Both stopped `--cast-list` in chapters 7 and 3.
+
 The [pursuit helicopter](rule-pursuit-helicopter.md) also comes from a factory. Cook the E4 aircraft and E7
 crew with `me_cook_characters --bots`. Choose the aircraft by the mesh on the component. Flight needs
 `helicopter-swat.vsk` and the prologue uses `helicopter.vsk`. Read the import origin and rotation even
@@ -44,6 +57,9 @@ List of drawn meshes from the running PC game: with the old cook, the paper and 
 PC reference of 2026-12-22: 14 drawn poses of the officers and 10 of the gunners, 88 matrices each. With these
 matrices the cooked meshes differ from the package meshes by 0.00006 units at most. With the bone order of the other
 patrol body, 85 vertices of the officer move, by up to 2.7 units.
+`me_story_the_people_of_a_scene_are_drawn` starts every scene of a level and asks for a file for each person in it.
+In the last level of chapter 9 it finds Kate, Faith, Jacknife, the officers and the helicopter; with the rule of before it
+is red on Kate. The cut scenes of 28 zones of chapters 3, 7, 8 and 9 cook to the end (host, 2026-12-25).
 `me_flight_factory_bots_have_a_cooked_body` reads every AI factory of Flight E3 to E8 from the packages, met on the
 route or not, and asks for a cooked mesh with the same bones.
 
@@ -61,12 +77,11 @@ tolerance and radius check apply in both cases.
 ## Limits and reuse
 The rule is for every port: never filter by a list of names without a log. Limits of the present code: 40 props of
 1,200 vertices. The check compares names, not positions or counts.
-Two bodies exist only in Flight. `me_cook_characters --bots <data> <zone> <characters>` reads the AI factories of one
-zone and writes them, and fails on a template it does not know. The zone E7 holds both:
-- the helicopter gunner (`SK_TKY_Cop_Support_LowPoly`, eleven actions in E4 to E8) as `cop-support.vsk`;
-- the officer with a shotgun (`SK_TKY_Cop_Patrol_PK`, one action in E7) as `cop-patrol-riot.vsk`. He has the 88 bones
-  of the other patrol body, six of them in another order, so one mesh cannot stand for the other.
+The bodies of the enemies are not named in the code any more: see
+[the bodies of the enemies](rule-enemy-bodies-from-templates.md). A pack of before keeps its `cop-support.vsk` and
+`cop-patrol-riot.vsk`, which are still read. The officer with a shotgun (`SK_TKY_Cop_Patrol_PK`, one action in E7) has
+the 88 bones of the other patrol body, six of them in another order, so one mesh cannot stand for the other.
 
 His template also names a separate head. The PC game does not draw it: the recorded component list of the two officers
 holds the body and the shotgun only. Do not add an asset because a template names it; look at what the PC draws.
-The shotgun is cooked with them, the FN Minimi is not: see [the weapon of one zone](rule-weapon-of-one-zone.md).
+The weapons are cooked with them: see [the weapon of one zone](rule-weapon-of-one-zone.md).

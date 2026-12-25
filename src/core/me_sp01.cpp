@@ -1,5 +1,6 @@
 #include "arrival_timing.h"
 #include "me_sp01.h"
+#include "field_row.h"
 #include "crowd.h"
 
 #include <algorithm>
@@ -23,6 +24,7 @@
 #include "exit_step.h"
 #include "kismet.h"
 #include "matinee.h"
+#include "me_level_factories.h"
 #include "me_placement.h"
 #include "ui/ui.h"
 #include "me_training.h"
@@ -207,8 +209,12 @@ Property* struct_field(Struct* type, const char* name, PropKind kind) {
 // PC 0x00cf3270 reads the active child of an AnimNodeSlot and dynamic-casts
 // it to AnimNodeSequence. The first child is the default pose, hence the
 // strict `index > 0` test in retail.
+FieldRows<2> slot_rows{{{{"Children", PropKind::Array}, {"CustomChildIndex", PropKind::Int}}}};
 Object* active_slot_sequence(World& w, Object* slot) {
     if (!slot) return nullptr;
+    // Most slots play nothing, and their list does not matter then.
+    const auto* at = slot_rows.of(w, slot, move_test_slow);
+    if (at && at[1].read<int32_t>(slot) <= 0) return nullptr;
     auto* children_prop = w.prop_of(slot, "Children");
     if (!children_prop || children_prop->pk != PropKind::Array) return nullptr;
     auto* inner = prop_inner(children_prop);
@@ -229,19 +235,24 @@ Object* active_slot_sequence(World& w, Object* slot) {
 }
 
 // PC 0x0120d170 and 0x0120d1d0: the custom clip of a slot is playing and is one of two transitions. That is not the
-// state of the pawn itself. `slot` names the nodes without their view.
-uint32_t busy_with(World& w, Object* pawn, const char* slot, const char* one, const char* two) {
+// state of the pawn itself. The slot is the one of his full or of his upper body.
+enum { WearMesh, WearMesh1p, FullBody1p, FullBody3p, UpperBody1p, UpperBody3p, WearCount };
+FieldRows<WearCount> wear_rows{{{{"Mesh", PropKind::Object}, {"Mesh1p", PropKind::Object}, {"CustomFullBodyNode1p", PropKind::Object},
+    {"CustomFullBodyNode3p", PropKind::Object}, {"CustomUpperBodyNode1p", PropKind::Object}, {"CustomUpperBodyNode3p", PropKind::Object}}}};
+FieldRows<2> clip_rows{{{{"bPlaying", PropKind::Bool}, {"AnimSeqName", PropKind::Name}}}};
+uint32_t busy_with(World& w, Object* pawn, bool full, const char* one, const char* two) {
     if (!pawn) return 0;
-    Object* mesh = w.get_object(pawn, "Mesh");
-    const bool first_person = mesh == w.get_object(pawn, "Mesh1p");
-    Object* sequence = active_slot_sequence(w, w.get_object(pawn, (std::string(slot) + (first_person ? "1p" : "3p")).c_str()));
-    if (!sequence || !w.get_bool(sequence, "bPlaying")) return 0;
-    const Name animation = w.get_name(sequence, "AnimSeqName");
+    const FieldView wear(wear_rows, w, pawn, move_test_slow);
+    const bool first_person = wear.link(WearMesh) == wear.link(WearMesh1p);
+    Object* sequence = active_slot_sequence(w, wear.link((full ? FullBody1p : UpperBody1p) + !first_person));
+    const FieldView clip(clip_rows, w, sequence, move_test_slow);
+    if (!sequence || !clip.flag(0)) return 0;
+    const Name animation = clip.at ? clip.at[1].read<Name>(sequence) : w.get_name(sequence, "AnimSeqName");
     return animation == names().make(one) || animation == names().make(two);
 }
 
 uint32_t busy_crouching(World& w, Object* pawn) {
-    return busy_with(w, pawn, "CustomFullBodyNode", "CrouchIntoStand", "StandIntoCrouch");
+    return busy_with(w, pawn, true, "CrouchIntoStand", "StandIntoCrouch");
 }
 
 void td_bot_is_busy_crouching(Vm& vm, Frame& f, Object* self, uint8_t* result) {
@@ -262,7 +273,7 @@ void td_ai_anim_is_busy_crouching(Vm& vm, Frame& f, Object* self, uint8_t* resul
 void td_ai_anim_is_busy_melee(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
     auto& w = *vm.world;
-    if (result) put_bool(result, busy_with(w, w.get_object(self, "AiPawn"), "CustomUpperBodyNode", "StandToMeleeStand", "StandMeleeToStand"));
+    if (result) put_bool(result, busy_with(w, w.get_object(self, "AiPawn"), false, "StandToMeleeStand", "StandMeleeToStand"));
 }
 
 // 0x0120cfa0
@@ -1155,6 +1166,22 @@ Session::~Session() {
 }
 
 namespace {
+// What TdCheckpoint.OnTdCheckpoint asks before it takes the checkpoint: input 0 has the impulse, and the player is not dead.
+// Before the login there is nobody to ask.
+bool takes_checkpoint(World& w, Object* op, Object* target) {
+    if (!w.get_bool(op, "bCallHandler")) return false;
+    if (!w.local_player()) return true;
+    auto* pc = w.local_player()->controller();
+    bool takes = false;
+    w.event_parms(target, "ShouldDoCheckpoint", [&](Function* fn, uint8_t* parms) {
+        if (auto* p = fn->find_prop(names().make("PC"))) std::memcpy(parms + p->offset, &pc, sizeof pc);
+    }, [&](Function* fn, const uint8_t* parms) {
+        for (auto* p : fn->own_props)
+            if ((p->prop_flags & CPF_ReturnParm) && p->pk == PropKind::Bool) takes = bool_get(p, parms + p->offset);
+    });
+    return takes;
+}
+
 bool contains(const Levels& levels, const std::string& level) {
     return std::find(levels.begin(), levels.end(), level) != levels.end();
 }
@@ -1164,9 +1191,17 @@ struct PreparedCollision {
     std::unique_ptr<CollisionGeometry> collision, volumes;
     LevelCollisionIdentity::Cost cost;
 
-    void attach(MeWorld& scene) {
+    // The cooked file holds what stands still. A blocking volume that moves (the one on the van of the convoy) is read from its level.
+    void attach(MeWorld& scene, const std::vector<Object*>& level_volumes) {
         std::string error;
         if (!collision->require_solids(level, &error)) throw std::runtime_error(error);
+        auto& lk = scene.world.linker();
+        const auto* blocking = lk.find_class("Engine.BlockingVolume");
+        std::vector<Object*> moving;
+        for (auto* volume : level_volumes)
+            if (volume->package && volume->package->name() == level && volume->is_a(blocking) &&
+                !scene.world.get_bool(volume, "bStatic")) moving.push_back(volume);
+        if (!moving.empty() && !collision->bind_moving_brushes(lk, std::move(moving), &error)) throw std::runtime_error(error);
         if (!scene.collision.adopt(level, std::move(collision)) ||
             (volumes && !scene.volumes.adopt(level, std::move(volumes))))
             throw std::runtime_error("cannot attach collision: " + level);
@@ -1246,17 +1281,112 @@ LevelCollisionIdentity::Cost adopt_collision(const campaign::ChapterSpec& chapte
                                             const Levels& zones) {
     CollisionLoad load;
     read_collision(chapter, scene, hashes, level, directory, zones, load);
-    load.result.attach(scene);
+    std::vector<Object*> volumes;
+    auto& lk = scene.world.linker();
+    const auto* volume = lk.find_class("Engine.Volume");
+    for (size_t i = 0; i < lk.packages().size(); ++i) {
+        if (lk.packages()[i]->name() != level) continue;
+        for (auto* object : lk.package_exports(i))
+            if (object && !(object->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) && object->is_a(volume)) volumes.push_back(object);
+    }
+    load.result.attach(scene, volumes);
     return load.result.cost;
 }
 }  // namespace
 
 Object* weapon_mesh(Linker& lk, const Class* bot, bool local) {
     const auto path = apt::property(bot ? bot->cdo : nullptr, "MainWeaponClass").as<ScriptArray>(PropKind::Str);
-    auto* type = path.data ? lk.find_class(str_get(path)) : nullptr;
+    return weapon_class_mesh(lk, path.data ? lk.find_class(str_get(path)) : nullptr, local);
+}
+
+Object* weapon_class_mesh(Linker& lk, const Class* type, bool local) {
     auto* component = apt::property(type ? type->cdo : nullptr, local ? "Mesh1p" : "Mesh3p").object();
     auto* mesh = animtree_loaded_mesh(lk, apt::property(component, "SkeletalMesh").object());
     return mesh && mesh->package && mesh->export_index >= 0 ? mesh : nullptr;
+}
+
+void template_weapons(Linker& lk, const Class* bot, std::vector<GivenWeapon>& out) {
+    const auto give = [&](apt::Value value) {
+        const auto text = value.as<ScriptArray>(PropKind::Str);
+        if (!text.data || text.num < 2) return;
+        const auto path = str_get(text);
+        out.push_back({nullptr, lk.find_class(path), path, 1});
+    };
+    if (!bot || !bot->cdo) return;
+    give(apt::property(bot->cdo, "MainWeaponClass"));
+    const auto others = apt::property(bot->cdo, "OtherWeaponClasses");
+    for (int i = 0; i < others.array().num; ++i) give(others.element(i));
+}
+
+// AITemplate.ShieldClass is the inventory whose Activate puts its mesh on the ShieldSocket of the man.
+static Object* template_shield(Linker& lk, const Object* cdo) {
+    const auto value = apt::property(cdo, "ShieldClass");
+    const auto text = value.as<ScriptArray>(PropKind::Str);
+    const auto* type = value.object() ? lk.find_class(value.object()->path()) : text.data && text.num > 1 ? lk.find_class(str_get(text)) : nullptr;
+    return type ? weapon_class_mesh(lk, type, false) : nullptr;
+}
+
+// PC script TdBotPawn.SetupTemplate: only an officer of the patrol with one of two profiles gets the separate head that
+// his template names.
+BotLook template_look(Linker& lk, const Class* bot) {
+    BotLook look;
+    auto* cdo = bot ? bot->cdo : nullptr;
+    const auto text = [&](const char* field) {
+        const auto value = apt::property(cdo, field).as<ScriptArray>(PropKind::Str);
+        if (value.data && value.num > 1) return str_get(value);
+        const auto name = apt::property(cdo, field).as<Name>(PropKind::Name);
+        return name.none() ? std::string() : names().str(name);
+    };
+    const auto mesh = [&](const char* field) -> Object* {
+        const auto path = text(field);
+        if (path.empty()) return nullptr;
+        auto* found = lk.find(path, "SkeletalMesh");
+        if (found && found->package && found->export_index >= 0) return found;
+        // Names have no case, and a template writes some otherwise than the package of its mesh.
+        const auto wanted = NameTable::lower(path);
+        for (auto* o : lk.objects())
+            if (o && o->package && o->export_index >= 0 && apt::is_a(o, "SkeletalMesh") && NameTable::lower(o->path()) == wanted) return o;
+        look.complete = false;
+        return nullptr;
+    };
+    look.body = mesh("SkeletalMesh");
+    const auto* pawn = lk.find_class(text("PawnClass"));
+    const auto* patrol = lk.find_class("TdSpContent.TdBotPawn_PatrolCop");
+    const auto profile = NameTable::lower(text("ProfileName"));
+    if (pawn && patrol && pawn->cdo && pawn->cdo->is_a(patrol) &&
+        (profile == "patrolcoponehanded" || profile == "patrolcoponehanded-glock")) look.head = mesh("AdditionalSkeletalMesh");
+    look.shield = template_shield(lk, cdo);
+    if (!look.shield && (apt::property(cdo, "ShieldClass").object() || !text("ShieldClass").empty())) look.complete = false;
+    return look;
+}
+
+std::vector<GivenWeapon> given_weapons(Linker& lk, size_t package) {
+    std::vector<GivenWeapon> out;
+    const auto* weapon = lk.find_class("TdGame.TdWeapon");
+    const auto give = [&](Object* from, Object* type, int bots) {
+        if (!weapon || !type || type->kind != ObjKind::Class) return;
+        auto* cls = static_cast<Class*>(type);
+        if (cls->cdo && cls->cdo->is_a(weapon)) out.push_back({from, cls, cls->path(), bots});
+    };
+    const auto give_all = [&](Object* from, const char* field, Object* owner, int bots) {
+        const auto list = apt::property(owner, field);
+        for (int i = 0; i < list.array().num; ++i) give(from, list.element(i).object(), bots);
+    };
+    for (const auto& row : me_level_factories(lk, package)) {
+        const bool bot = apt::is_a(row.factory, "TdActorFactoryAI");
+        const int count = bot ? std::max(1, apt::property(row.action, "SpawnCount").as<int32_t>(PropKind::Int, 1)) : 0;
+        const size_t first = out.size();
+        if (bot) template_weapons(lk, td_factory_template(lk, row.action, row.factory), out);
+        for (size_t i = first; i < out.size(); ++i) out[i].from = row.action, out[i].bots = count;
+        give_all(row.action, "InventoryList", row.factory, count);
+        give(row.action, apt::property(row.factory, "InventoryClass").object(), 0);
+    }
+    for (auto* o : lk.package_exports(package)) {
+        if (!o || !o->props || (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
+        if (apt::is_a(o, "SeqAct_GiveInventory")) give_all(o, "InventoryList", o, 0);
+        else if (apt::is_a(o, "PickupFactory")) give(o, apt::property(o, "InventoryType").object(), 0);
+    }
+    return out;
 }
 
 bool retain_whole = std::getenv("ME_RETAIN_WHOLE") != nullptr;
@@ -1284,6 +1414,8 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
     const auto* scene = lk.find_class("Engine.SeqAct_Interp");
     const auto* play = lk.find_class("TdGame.SeqAct_TdAIPlayAnimation");
     const auto* add = lk.find_class("TdGame.SeqAct_TdAddAdditionalAnimSets");
+    const auto* skin = lk.find_class("Engine.SkeletalMeshComponent");
+    const auto* change = lk.find_class("Engine.SeqAct_SetSkeletalMesh");
     auto& template_paths = work.template_paths;
     auto& sets = work.sets;
     auto& meshes = work.meshes;
@@ -1353,6 +1485,12 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
     auto keep_mesh = [&](Object* mesh) {
         if (mesh && meshes.insert(mesh).second) assets.push_back(mesh);
     };
+    // The shield is in TdGame, which gives its bytes back at startup. The man who holds it comes with a later level.
+    if (ai && packages.empty() && !work.listed)
+        for (const auto& [name, rows] : templates.exports)
+            for (size_t i = 0; i < lk.packages().size(); ++i)
+                if (lk.packages()[i]->name() == name)
+                    for (const size_t row : rows) keep_mesh(template_shield(lk, lk.package_exports(i).at(row)));
     auto component = [&](Object* part) {
         for (; part && components.insert(part).second; part = part->archetype) {
             keep_mesh(apt::property(part, "SkeletalMesh").object());
@@ -1363,8 +1501,30 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
     // Its component inherits clips from TdGame, released at startup.
     if (const auto* valve = lk.find_class("TdGame.TdValveSkeletalMeshActor"); !work.listed && valve && valve->cdo)
         component(apt::property(valve->cdo, "SkeletalMeshComponent").object());
+    // A figure binds its skeleton when a scene shows it, or again after a death, long after its package was closed. A valve
+    // plays its clip when she turns it.
+    auto figure = [&](Object* mesh) {
+        if ((mesh = animtree_loaded_mesh(lk, mesh))) work.figures.push_back(mesh);
+    };
+    const auto in_level = [](const Object* actor) {
+        return actor && actor->outer && actor->outer->cls && same_name(names().str(actor->outer->cls->name), "Level");
+    };
     auto scan = [&](Object* o) {
         if (!o || !o->props || !o->cls || o->kind != ObjKind::Object) return;
+        if (skin && o->is_a(skin) && in_level(o->outer)) {
+            figure(apt::property(o, "SkeletalMesh").object());
+            collect(o, "AnimSets", keep_set);
+        }
+        if (change && o->is_a(change)) figure(apt::property(o, "NewSkeletalMesh").object());
+        // A guard's template names the classes of what he carries. The shield of a riot policeman is no weapon and no part
+        // of his body.
+        if (ai && o->is_a(ai)) for (const auto* field : o->cls->all_props) {
+            if (field->pk != PropKind::Str || field->array_dim != 1) continue;
+            const auto path = apt::property(o, names().str(field->name).c_str()).as<ScriptArray>(PropKind::Str);
+            const auto* carried = path.data && path.num > 1 ? lk.find_class(str_get(path)) : nullptr;
+            if (!carried || !carried->cdo || class_is_a(carried, weapon) || class_is_a(carried, bot)) continue;
+            for (const char* part : {"Mesh1p", "Mesh3p"}) component(apt::property(carried->cdo, part).object());
+        }
         // Script selects these by name, even in maps with no local bot class.
         if (o->is_a(anim_set) && same_name(names().str(o->name).substr(0, 5), "AS_AI")) keep_set(o);
         if (o->is_a(group)) collect(o, "GroupAnimSets", keep_set);
@@ -1372,10 +1532,17 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
         // export of the level whose bots hold it.
         if (action && spawn && o->is_a(action)) {
             auto* maker = apt::property(o, "Factory").object();
+            // A weapon that lies in the level. She can take it up, so both views.
+            if (auto* lying = apt::property(maker, "InventoryClass").object(); lying && lying->kind == ObjKind::Class)
+                for (bool local : {true, false}) keep_mesh(weapon_class_mesh(lk, static_cast<const Class*>(lying), local));
             if (!maker || !maker->is_a(spawn)) return;
             const auto* guard = td_factory_template(lk, o, maker);
-            for (bool local : {true, false}) keep_mesh(weapon_mesh(lk, guard, local));
+            std::vector<GivenWeapon> guns;
+            template_weapons(lk, guard, guns);
+            for (const auto& gun : guns)
+                for (bool local : {true, false}) keep_mesh(weapon_class_mesh(lk, gun.weapon, local));
             if (!guard) return;
+            keep_mesh(template_shield(lk, guard->cdo));
             for (const char* field : {"SkeletalMesh", "AdditionalSkeletalMesh"}) {
                 const auto path = apt::property(guard->cdo, field).as<ScriptArray>(PropKind::Str);
                 if (path.data && path.num > 1) ahead.meshes.insert(lk.find(str_get(path)));
@@ -1438,6 +1605,14 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
     }
     if (!work.kept) step_watch.mark("story objects");
     const auto by = packages.empty() ? std::string("story startup") : packages.front();
+    // Play wants only the skeleton of a figure. It is small and read now, so the triangles are not kept. The body of a guard or
+    // a weapon that is also a figure stays whole for the renderer.
+    while (work.figured < work.figures.size()) {
+        auto* mesh = work.figures[work.figured++];
+        if (meshes.count(mesh)) continue;
+        animtree_kept_mesh(lk, mesh);
+        if (expired("figures")) return false;
+    }
     // The animation cache owns decoded entries through respawn. Unload drops
     // them with their exports, so a detached package must run this pass again.
     while (work.kept < assets.size()) {
@@ -1670,14 +1845,18 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
     ask_ahead();
     streaming->set_event_sink([this](const StreamingEvent& change) { stream_changed(change); });
     w.kismet()->set_action_observer([this](Object* op, int pin) {
+        // Any level can hold the end of the chapter: in Subway, Factory and Scraper it is a sublevel.
+        if (op->cls->name == names().make("SeqAct_TdLevelCompleted") && pin == 0) {
+            const campaign::Destination named{str_get(array(op, "NextLevelName", PropKind::Str)),
+                                              str_get(array(op, "NextCheckpointName", PropKind::Str))};
+            const auto& known = chapter_->completion;
+            const bool same = named.map == known.map && named.checkpoint == known.checkpoint;
+            if (!same && !known.map.empty()) throw std::runtime_error("unexpected story completion target");
+            if (!same) end_ = named;
+            // With the menus of the PC, the scripts start the next chapter themselves.
+            if (!menus_) completion_ = same ? &known : &end_;
+        }
         if (op->package == scene.world.world_info()->package) {
-            if (op->cls->name == names().make("SeqAct_TdLevelCompleted") && pin == 0) {
-                if (str_get(array(op, "NextLevelName", PropKind::Str)) != chapter_->completion.map ||
-                    str_get(array(op, "NextCheckpointName", PropKind::Str)) != chapter_->completion.checkpoint)
-                    throw std::runtime_error("unexpected story completion target");
-                // With the menus of the PC, the scripts start the next chapter themselves.
-                if (!menus_) completion_ = &chapter_->completion;
-            }
             if (op->cls->name == names().make("SeqAct_MultiLevelStreaming") ||
                 op->cls->name == names().make("SeqAct_DisableLoadFromLastCheckpoint") ||
                 op->cls->name == names().make("SeqAct_TdCheckpoint"))
@@ -1686,13 +1865,13 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
                 blocking_action_ = op->path();
                 streaming->record_publication("stream needed f" + std::to_string(scene.world.frame()) + " " + blocking_action_);
             }
-            if (op->cls->name == names().make("SeqAct_TdCheckpoint")) {
+            if (op->cls->name == names().make("SeqAct_TdCheckpoint") && pin == 0) {
                 auto targets = scene.world.kismet()->linked_object_values(op, "Checkpoint");
                 if (targets.size() != 1 || !targets.front()) throw std::runtime_error("invalid checkpoint link");
                 auto* target = targets.front();
                 const auto* next = chapter_->checkpoint(str_get(array(target, "CheckpointName", PropKind::Str)));
                 const auto* current = chapter_->checkpoint(active_checkpoint());
-                if (next && next->can_follow(current)) {
+                if (next && next->can_follow(current) && takes_checkpoint(scene.world, op, target)) {
                     select_checkpoint(target);
                     if (active_checkpoint() == going_to_) going_to_.clear();
                 }
@@ -1702,6 +1881,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
                 if (!going_to_.empty()) scene.world.kismet()->leave_handler_out();
             }
         }
+        if (op->cls->name == names().make("SeqAct_TdInElevator")) lift_holds_ = pin == 0;
         tutorial_action(op, pin);
         if (action_observer_) action_observer_(op, pin);
     });
@@ -1912,7 +2092,7 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
         // Both destinations were empty at preflight. Record ownership before
         // attach so a failed volume insertion also undoes its collision row.
         attached_arrivals_.push_back(image.level);
-        image.attach(scene);
+        image.attach(scene, volumes);
     }
     arrival_.reset();
     step_watch.mark("attach");
@@ -1952,7 +2132,7 @@ void Session::select_checkpoint(Object* start) {
 void Session::tutorial_action(Object* op, int input) {
     if ((!hud_ && !menus_) || !op || !op->cls || !op->props) return;
     // With the real menus the script of the action opens its own scene.
-    if (me_player_input_action(scene.world, op) || menus_ || op->cls != tutorial_messages_) return;
+    if (menus_ || op->cls != tutorial_messages_) return;
     me_tutorial_message_action(scene.world, *hud_, op, input);
 }
 
@@ -2199,6 +2379,8 @@ bool Session::reload_script_levels(std::string& error) {
     return true;
 }
 
+bool lift_restart_off = std::getenv("ME_LIFT_RESTART_OFF") != nullptr;
+
 Levels Session::missing_checkpoint_levels() {
     Levels missing;
     auto& w = scene.world;
@@ -2208,6 +2390,39 @@ Levels Session::missing_checkpoint_levels() {
         if (level != chapter_->persistent && streaming->state().wants_visible(level) && !streaming->level_visible(level))
             missing.push_back(level);
     return missing;
+}
+
+// Not the PC rule, on purpose. A lift holds the player while the persistent
+// level exchanges the levels around her. The restart resets the script levels,
+// and the checkpoint starts the ride as if its levels were there, but that
+// exchange goes on: it holds her again after the ride, with nothing left to let
+// go, or takes the floor away. So it ends here. If it has not asked for all levels
+// of the checkpoint yet, the world gets the set of Continue. A restart outside a
+// lift keeps the exchange: nothing would start it again.
+bool Session::end_lift_script(std::string& error) {
+    auto& w = scene.world;
+    auto* start = checkpoint(w, active_checkpoint());
+    if (!start) return true;
+    w.kismet()->end_persistent_work();
+    const auto expected = restore_levels(w, start);
+    if (std::all_of(expected.begin(), expected.end(), [&](const auto& level) {
+            return level == chapter_->persistent || streaming->state().wants_visible(level);
+        })) return true;
+    Levels outgoing;
+    for (const auto& level : chapter_->sublevels) {
+        const bool loaded = streaming->level_loaded(level);
+        if (!contains(expected, level) && (loaded ? level_can_unload(level) : streaming->state().wants_loaded(level)))
+            outgoing.push_back(level);
+    }
+    boot_log(runtime_.data_root, "lift restart checkpoint=" + active_checkpoint() + " outgoing=" + std::to_string(outgoing.size()));
+    if (!streaming->sliced()) return drop_levels(outgoing, error) && load_levels(expected, error);
+    for (const auto& level : outgoing) streaming->release_request(level);
+    for (const auto& level : expected)
+        if (level != chapter_->persistent) streaming->request(level, true);
+    respawn_levels_ = missing_checkpoint_levels();
+    for (const auto& level : outgoing)  // one that was only on its way is gone with its request
+        if (streaming->level_loaded(level)) respawn_levels_.push_back(level);
+    return true;
 }
 
 bool Session::finish_checkpoint_reload(bool wait) {
@@ -2221,11 +2436,15 @@ bool Session::finish_checkpoint_reload(bool wait) {
         if (!white_fades_off) hud_->clear_death();
         else if (hud_->state().dying) hud_->checkpoint_blackout();
     }
+    std::string error;
+    if (std::exchange(lift_holds_, false) && !lift_restart_off && !script_levels_fresh_ && !end_lift_script(error)) {
+        boot_log(runtime_.data_root, "lift script: " + error);
+        return false;
+    }
     // 0x011c6360 first finishes every pending level. The player only needs the
     // levels of the checkpoint: the world waits for those, still flagged.
-    std::string error;
     if (!script_levels_fresh_ && streaming->sliced()) {
-        respawn_levels_ = missing_checkpoint_levels();
+        if (respawn_levels_.empty()) respawn_levels_ = missing_checkpoint_levels();
         if (!respawn_levels_.empty()) {
             if (wait) return true;
             const auto late = std::exchange(respawn_levels_, {});
@@ -2369,15 +2588,16 @@ bool Session::awaits_levels() const {
     if (streaming->flush_pending() && !streaming->settled()) return true;
     if (!streaming->waits_for_room().empty() || streaming->reload_for_room()) return true;
     return std::any_of(respawn_levels_.begin(), respawn_levels_.end(), [&](const auto& level) {
-        return streaming->state().wants_visible(level) && !streaming->level_visible(level);
+        const auto& state = streaming->state();
+        return state.wants_loaded(level) ? state.wants_visible(level) && !state.is_visible(level) : state.is_loaded(level);
     });
 }
 
 // UGameEngine::Tick 0x00ecde90 flushes the levels that script waits for between
 // two world ticks. The PC blocks there, so no game time passes: neither script
 // nor the player can tell how long it took. The console needs seconds. It gives
-// each frame one slice and leaves the world as it is. The menu and the sound
-// wait too, as they do on a pause.
+// each frame one slice and leaves the world as it is. The menu waits too. The
+// sounds play on, as on the PC.
 bool Session::hold_for_levels(float dt) {
     constexpr int limit = 60 * 30;  // about a minute, then play goes on without the levels
     auto& w = scene.world;
@@ -2425,7 +2645,8 @@ bool Session::hold_for_levels(float dt) {
         streaming->flush_step();
     }
     perf::RootZone<perf::RootAudio> audio;
-    audio_tick(dt, true);
+    if (respawn_levels_.empty() && !reload) audio_play_on(dt);
+    else audio_tick(dt, true);  // a restart keeps them still
     return true;
 }
 
@@ -2446,7 +2667,8 @@ bool Session::tick(const PadSample& pad) {
         if (changes.size() > first_change) streaming->record_arrival(changes.back().frame, tick.finish());
         return true;
     }
-    if (respawns && !finish_checkpoint_reload(false)) return false;
+    // Also when nothing was left to wait for: no tick of play between a death and the new start.
+    if ((respawns || (!white_fades_off && reloads_scripts())) && !finish_checkpoint_reload(false)) return false;
     if (!menus_) me_tick_load_indicator(scene.world);
     if (pt2_input_ && !scene.collision.level(chapter_->input_handoff_level)) {
         pt2_input_->take_keys(input_);
@@ -2486,6 +2708,9 @@ bool amr::me_bot_busy_crouching(World& w, Object* pawn) { return sp01::busy_crou
 // 01232F80: the state script keeps in the animation controller, or either
 // direction of the crouch transition.
 bool amr::me_bot_crouches(World& w, Object* pawn) {
+    return me_bot_crouch_state(w, pawn) || sp01::busy_crouching(w, pawn);
+}
+bool amr::me_bot_crouch_state(World& w, Object* pawn) {
     auto* animation = w.get_object(pawn, "myAnimationController");
-    return (animation && w.get_byte(animation, "AnimationState") == 1) || sp01::busy_crouching(w, pawn);
+    return animation && w.get_byte(animation, "AnimationState") == 1;
 }

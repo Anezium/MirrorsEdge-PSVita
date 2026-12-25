@@ -66,7 +66,10 @@ def planned_cases(src, game):
     """{(program, case): body with the helpers that it calls}, and the cases that no program of the list builds.
 
     `not_built` of the game file names the cases that a macro removes, with the macro. The entry only counts
-    when the case would be there without it."""
+    when the case would be there without it. A package with `on_top` adds files to a release of the same commit: the
+    cases are those of that release (release.py asks for its receipt)."""
+    if game.get("on_top"):
+        return {}, set()
     src, plan, everything, removed = Path(src), {}, set(), set()
     texts = {p.name: read(p) for p in sorted((src / TESTS).glob("*.cpp"))}
     cmake = read(src / "CMakeLists.txt") if game["programs"] else ""

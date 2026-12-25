@@ -51,6 +51,8 @@ struct AudioAsset {
     float pitch = 1.0f;
 
     uint32_t offset = 0, crc = 0; // VAP1 only
+    const class AudioBank* bank = nullptr;  // the bank that holds it
+    bool followed = false;                  // which is not the first one
     // Bytes of the first chunk when the rest is only read once it plays, or 0.
     uint32_t head = 0;
     uint32_t resident() const { return head ? head : bytes; }
@@ -58,7 +60,7 @@ struct AudioAsset {
     std::string key() const { return package + "|" + object; }
     // VAP1 only: the same for every key of one payload. Each package that
     // embeds a sound has a key of its own for it.
-    uint64_t payload() const { return uint64_t(offset) << 32 | bytes; }
+    uint64_t payload() const { return uint64_t(followed) << 63 | uint64_t(offset) << 32 | bytes; }  // the offset has 31 bits
 };
 
 class Linker;
@@ -222,6 +224,8 @@ struct AudioGroups {
     void set_places(float indoor, float outdoor, double now, float seconds, const Gains& gains);
     void update(const Object* device, double now, Gains& gains);
     Gains volume{}, max_distance{};
+    uint32_t dry = 0;  // bNoReverb: a bit for every group that no place echoes
+    uint32_t ui = 0;   // bIsUISound: the groups that play on while the game stands still (0x00b6fc7f, 0x00b70329)
     Gains high{};  // what is left of the high tones now: the LowPassAdjuster of the sound mode
 private:
     std::array<Name, 32> groups{};
@@ -446,6 +450,8 @@ public:
     AudioBank(AudioBank&&) = delete;
     AudioBank& operator=(AudioBank&&) = delete;
     static std::shared_ptr<AudioBank> open(const std::string& path, std::string& error);
+    // Another bank answers for what this one does not hold. Before anybody reads, and never a ring.
+    void follow(std::shared_ptr<AudioBank> next) { next_ = std::move(next), next_->followed_ = true; }
     size_t size() const { return waves_.size(); }
     size_t cue_count() const { return cues_.size(); }
     std::string_view wave_key(size_t i) const { return waves_.at(i).key; }
@@ -474,6 +480,8 @@ private:
     friend class AudioCaptions;
     struct Stream;
     std::shared_ptr<Stream> stream_;
+    std::shared_ptr<AudioBank> next_;
+    bool followed_ = false;
 };
 
 #ifndef __vita__

@@ -1,3 +1,5 @@
+#include <fstream>
+#include <iterator>
 #include <cstdlib>
 #include <limits>
 #include <random>
@@ -5,6 +7,7 @@
 #include "core/me_sp01.h"
 #include "core/mesh.h"
 #include "vita/added_light.h"
+#include "vita/fall_picture.h"
 #include "vita/hit_picture.h"
 #include "vita/camera.h"
 #include "vita/decal.h"
@@ -385,6 +388,135 @@ TEST(me_transfer_display_gamma_is_the_setting_of_the_pc) {
     }
 }
 
+// The slow time changes the light of the scene colour by colour, before the levels and before the measure of the exposure.
+TEST(me_transfer_slow_time_is_in_the_colour_table) {
+    PostLut plain, lut;
+    auto p = edge();
+    p.shadows[0] = .02f;
+    p.highlights[1] = 1.3f;
+    plain.build_me(p, 2.f);
+    lut.build_me(p, 2.f);
+    const MePostCurve curve(p);
+    float worst = 0;
+    for (float slow : {.1f, .5f, .8f}) {
+        lut.fade.scene[1] = 1 + .2f * slow, lut.fade.scene[2] = 1 + .75f * slow;
+        CHECK(lut.rebuild_me(p, 2.f));
+        CHECK(!lut.rebuild_me(p, 2.f));
+        for (int i = 0; i <= 2000; ++i) {
+            const float light = lut.peak * i / 2000 * (i / 2000.f), e = xbox_linear_to_gamma_fast(light / lut.peak);
+            const float in[3] = {e, e, e};
+            float out[3];
+            lut.apply(in, out);
+            for (int k = 0; k < 3; ++k)
+                worst = std::max(worst, std::fabs(out[k] - curve.evaluate(std::pow(std::max(.0001f, me_level(p, light * lut.fade.scene[k], k)), 1 / 2.f), k)));
+        }
+    }
+    std::printf("slow time: worst %.3f of 255\n", worst * 255);
+    CHECK(worst < 1.f / 255);
+    lut.fade = {};
+    CHECK(lut.rebuild_me(p, 2.f));
+    CHECK(lut.data == plain.data);
+    std::vector<uint32_t> scene(32 * 18, 0xffffffffu);
+    PostLut::SceneSample sample{scene.data(), 32, 18};
+    const float tint[3] = {1, 1.2f, 1.75f};
+    sample.tint = tint;
+    CHECK_NEAR(sample.luminance(1), .3f + .59f * 1.2f + .11f * 1.75f, 1e-4f);
+}
+
+// The flash of a full slow time against the graph of M_FX_FullScreenFX_Reactiontime_01, one pixel after the other.
+TEST(me_transfer_flash_of_a_full_slow_time) {
+    CHECK(!ChargedTerms().seen() && !ChargedTerms(0, 1).seen());
+    const auto unit = [](double x) { return std::clamp(x, 0., 1.); };
+    double worst = 0, most = 0;
+    for (float c : {.001f, .3f, 1.f}) for (float gain : {.3f, .9f}) {
+        const ChargedTerms terms(c, gain);
+        CHECK(terms.seen());
+        for (int y = 0; y < kLightHeight; ++y) for (int x = 0; x < kLightWidth; ++x) {
+            const float u = (x + .5f) / kLightWidth, v = (y + .5f) / kLightHeight;
+            const float scene[3] = {u, .5f, 1 - v}, before[4] = {.1f, 0, .2f, .8f};
+            float got[4];
+            terms.pixel(u, v, scene, before, got);
+            const double off = std::pow((u - .5) * 1.777, 2) + std::pow(v - .5, 2);
+            const double base = (1 - unit(1 + (15000 * off - 1) * c)) * c + unit(off) * .25 * c;
+            double light[3], grey = 0;  // before the exposure, as the PC has it
+            for (int k = 0; k < 3; ++k) light[k] = std::pow(scene[k] * .8, 2) / gain, grey += light[k] * (k == 0 ? .3 : k == 1 ? .59 : .11);
+            const double low[3] = {.1, .25, .5}, high[3] = {1, 3, 15};
+            for (int k = 0; k < 3; ++k) {
+                const double add = (low[k] + (high[k] - low[k]) * grey) * base;
+                worst = std::max(worst, std::fabs(got[k] - std::sqrt(unit(add * gain + before[k] * before[k]))));
+                most = std::max(most, add);
+            }
+            CHECK_EQ(got[3], .8f);
+        }
+    }
+    std::printf("flash: worst %.4f of 255, most light %.2f\n", worst * 255, most);
+    CHECK(worst < .1 / 255);
+}
+
+// The picture of a long fall against the graph of M_FX_FullScreenFX_FalltoyourDeath_01, and the grid between its corners.
+TEST(me_transfer_long_fall_pulls_the_picture) {
+    TaserPicture picture;
+    std::mt19937 random(3);
+    float rough[TaserPicture::side + 1][TaserPicture::side + 1];
+    for (auto& row : rough) for (float& v : row) v = float(random() >> 8) / float(1 << 24);
+    for (int y = 0; y < TaserPicture::side; ++y) for (int x = 0; x < TaserPicture::side; ++x)
+        picture.noise.push_back(uint8_t(rough[y / 8 * 8][x / 8 * 8] * 200));  // clouds, not grains
+    for (auto& v : picture.ramp) v = uint8_t(random() >> 24);
+    // The clouds of the game are softer than these: how good the grid is can only be told with them.
+    bool real = false;
+    if (const char* file = std::getenv("ME_TASER_FX")) {
+        std::ifstream in(file, std::ios::binary);
+        real = picture.read(std::vector<uint8_t>(std::istreambuf_iterator<char>(in), {}));
+        CHECK(real);
+    }
+    double worst = 0, between = 0, most = 0;
+    for (float fast : {.05f, .5f, .99f}) for (double time : {.3, 17.77, 5000.1}) {
+        const FallTerms terms(fast, time, picture);
+        const auto wave = [&](double period) { return std::sin(2 * 3.14159265358979 * time / period); };
+        const double jump = std::min(1., picture.beat(float(std::fmod(fast * time, 1.))) + std::clamp(wave(1) * wave(.78) * wave(1.2), .1, .25));
+        const double beat = std::clamp(.5 + std::clamp(wave(.35) * wave(.25) * wave(.45), 0., .1), 0., 1.);
+        const auto exact = [&](double u, double v, double out[2]) {
+            const auto cloud = [&](double a, double b) { return picture.cloud(float(a - std::floor(a)), float(b - std::floor(b))); };
+            out[0] = u * (1 - jump * cloud(u * .15 + .06 * time, v * .1 + .1 * time) * fast * beat);
+            out[1] = v * (1 - jump * cloud(u * .24 - .2 * time, v * .18 + .02 * time) * fast * beat);
+        };
+        std::vector<FallGrid::Vertex> grid(FallGrid::points);
+        FallGrid::fill(terms, picture, grid.data());
+        for (int y = 0; y <= 100; ++y) for (int x = 0; x <= 100; ++x) {
+            const float u = x / 100.f, v = y / 100.f;
+            float got[2];
+            double want[2];
+            terms.place(picture, u, v, got);
+            exact(u, v, want);
+            for (int k = 0; k < 2; ++k) worst = std::max(worst, std::fabs(got[k] - want[k]));
+            most = std::max(most, u - want[0]);
+            // The two triangles of a cell, cut from the upper left to the lower right.
+            const float a = std::min(u * FallGrid::columns, FallGrid::columns - .001f), b = std::min(v * FallGrid::rows, FallGrid::rows - .001f);
+            const auto* at = &grid[size_t(int(b)) * (FallGrid::columns + 1) + size_t(int(a))];
+            const auto &p00 = at[0], &p10 = at[1], &p01 = at[FallGrid::columns + 1], &p11 = at[FallGrid::columns + 2];
+            const float fx = a - int(a), fy = b - int(b);
+            const float cell = fx > fy ? p00.u + (p10.u - p00.u) * fx + (p11.u - p10.u) * fy : p00.u + (p01.u - p00.u) * fy + (p11.u - p01.u) * fx;
+            between = std::max(between, std::fabs(cell - want[0]) * 960);
+        }
+    }
+    std::printf("long fall: worst %.5f of the screen, the grid %.2f pixels, pulled by %.2f at most\n", worst, between, most);
+    CHECK(worst < 1e-3);  // the speeds are floats, as on the PC
+    if (real) CHECK(between < 4);
+    CHECK(most > .1);
+    CHECK_EQ(FallTerms(0, 3, picture).pull, 0.f);
+    // The scope: clear in the middle, black at its round border and outside.
+    CHECK_EQ(ScopePicture::glass(.5f, .5f), 1.f);
+    CHECK_EQ(ScopePicture::glass(0, .5f), 0.f);
+    CHECK_EQ(ScopePicture::glass(.5f, 0), 0.f);
+    CHECK(ScopePicture::glass(.5f, .15f) > .9f);
+    ScopePicture scope, back;
+    scope.width = 16, scope.height = 4, scope.part.assign(64, 7);
+    auto file = scope.write();
+    CHECK(back.read(file) && back.part == scope.part && back.width == 16 && back.height == 4);
+    file.pop_back();
+    CHECK(!ScopePicture().read(file));
+}
+
 TEST(me_transfer_retired_frame_meter_and_desaturation) {
     PostLut lut;
     float gain = 0, vertex = 0;
@@ -550,6 +682,134 @@ TEST(me_transfer_added_light_matches_the_formula_of_the_haze) {
     CHECK(!SunHazeTerms(haze, camera, aspect, gain).seen);
     haze.on = false;
     CHECK(!SunHazeTerms(haze, camera, aspect, gain).seen);
+}
+
+// The fog of a level, against the formula of the PC written in the other way: the length of a ray inside each layer.
+TEST(me_transfer_fog_of_a_level_matches_its_formula) {
+    const MeFogLayer sky{11000, 5.e-6f, {.33f, .42f, .57f}, 1.e6f, 10000};
+    const MeFogLayer shaft{-8083, .001f, {0, 0, 0}, 9423.5f, 2000}, haze{-1200, 7.5e-5f, {.5f, .4f, .3f}, 1.e5f, 100};
+    const MeFogLayer low{-9000, .002f, {.1f, .1f, .1f}, 5000, 0}, lost{-20000, .01f, {1, 1, 1}, 5000, 0};
+    MeHeightFog fog;
+    for (const auto& layer : {shaft, lost, sky, low, haze}) fog.add(layer);
+    CHECK_EQ(fog.count, 4);  // the lowest of five is lost, as on the PC
+    for (int i = 1; i < 4; ++i) CHECK(fog.layer[i - 1].height > fog.layer[i].height);
+    const float aspect = 960.f / 544, gain = .7f;
+    int checked = 0, black = 0;
+    for (float eye : {20000.f, 3000.f, -5000.f, -8500.f, -15000.f}) for (float pitch : {-1.4f, -.3f, 0.f, .6f}) {
+        MeHeightFog::Term terms[MeHeightFog::most];
+        CHECK_EQ(fog.terms(eye, terms), 4);
+        // Far to near: those under the eye from the lowest up, then those over it from the highest down.
+        for (int i = 1; i < 4; ++i) CHECK(terms[i - 1].top > 0 ? terms[i].top > 0 && terms[i].top < terms[i - 1].top : terms[i].top > terms[i - 1].top);
+        Camera camera{100, -200, eye, .4f, pitch};
+        camera.fov_y = 1;
+        camera.zfar = 1000000;
+        const HeightFogTerms view(fog, camera, aspect, gain);
+        const auto axes = camera_axes(camera);
+        for (float u : {.02f, .5f, .9f}) for (float v : {.1f, .6f, .97f}) for (float along : {50.f, 4000.f, 30000.f, 1000000.f}) {
+            const float x = (2 * u - 1) * std::tan(.5f) * aspect, y = (1 - 2 * v) * std::tan(.5f), deep = std::min(along, 65535.f);
+            const double end = eye + double(deep) * (axes.forward.z + axes.right.z * x + axes.up.z * y);
+            double left = 1, light[3]{};
+            for (const auto& t : terms) {
+                const double top = t.top + eye, bottom = t.low + eye, rise = end - eye;
+                const double inside = std::max(0., std::min(std::max<double>(eye, end), top) - std::max(std::min<double>(eye, end), bottom)) / std::fabs(rise);
+                const double way = std::max(0.f, deep - t.start) * inside, one = way < t.reach ? std::exp2(way * t.scale) : 0;
+                left *= one;
+                for (int k = 0; k < 3; ++k) light[k] = light[k] * one + t.light[k] * gain * (1 - one);
+            }
+            const float before[3] = {.1f, 0, .2f};
+            float got[4];
+            view.pixel(u, v, along, before, got);
+            for (int k = 0; k < 3; ++k) CHECK_NEAR(got[k] * got[k], float(std::min(1., light[k] + before[k] * before[k])), .004f);
+            CHECK_NEAR(got[3], float(std::max(1. / 255, std::min(std::sqrt(left), HeightFogTerms::dark * left))), .006f);
+            ++checked;
+            black += left == 0;
+        }
+    }
+    CHECK(checked > 200 && black > 10);
+}
+
+TEST(me_transfer_fog_costs_nothing_where_it_is_not_seen) {
+    MeHeightFog fog;
+    Camera camera{0, 0, 0, 0, 1.2f};
+    camera.fov_y = .8f;
+    camera.zfar = 100000;
+    CHECK(!HeightFogTerms(fog, camera, 1.76f, 1).seen());
+    fog.add({-8000, .001f, {0, 0, 0}, 9423.5f, 2000});
+    CHECK(!HeightFogTerms(fog, camera, 1.76f, 1).seen());  // it lies below, the camera looks up
+    camera.pitch = -1.2f;
+    CHECK(HeightFogTerms(fog, camera, 1.76f, 1).seen());
+    // No layer that was left out can change a picture by a step.
+    fog.add({500, 1.e-9f, {1, 1, 1}, 1.e8f, 0});
+    CHECK_EQ(HeightFogTerms(fog, camera, 1.76f, 1).count, 1);
+    // Three layers use the program of four: the one that is not there lets everything through.
+    MeHeightFog three;
+    for (float height : {-500.f, -2000.f, -4000.f}) three.add({height, 1.e-4f, {.2f, .2f, .2f}, 1.e8f, 0});
+    const HeightFogTerms view(three, camera, 1.76f, 1);
+    CHECK_EQ(view.count, 3);
+    CHECK_EQ(view.layers(), 4);
+    const float none[3]{};
+    float got[4];
+    view.pixel(.5f, .5f, 1000, none, got);
+    CHECK(got[3] > .9f && got[3] < 1);
+}
+
+// Down the shaft of chapter 2, with the values of its three levels: what the last pass shows against the exact colour.
+TEST(me_transfer_fog_hides_the_bottom_of_the_shaft) {
+    MeHeightFog fog;
+    const float grey = std::pow(.5f, 2.2f);
+    fog.add({-8083.42f, .001f, {0, 0, 0}, 9423.5f, 2000});
+    fog.add({-8044.58f, .0015f, {0, 0, 0}, 9423.5f, 2000});
+    fog.add({-6431, 1.5e-5f, {.15f * std::pow(137 / 255.f, 2.2f), .15f * std::pow(141 / 255.f, 2.2f), .15f * std::pow(109 / 255.f, 2.2f)}, 12912, 2000});
+    float worst = 0;
+    for (float eye : {-6000.f, -7200.f}) {
+        Camera camera{0, 0, eye, 0, -1.55f};
+        camera.fov_y = .9f;
+        camera.zfar = 100000;
+        const HeightFogTerms view(fog, camera, 960.f / 544, 1);
+        MeHeightFog::Term terms[MeHeightFog::most];
+        const int count = fog.terms(eye, terms);
+        float before = 1;
+        for (float down : {1000.f, 2000.f, 2500.f, 3000.f, 4000.f, 6000.f, 9000.f, 14000.f}) {
+            const float rise = .5f * (view.slope[0] + view.slope[1]) + view.slope[2], none[3]{};
+            float exact[3] = {grey, grey, grey}, got[4];
+            for (int i = 0; i < count; ++i) {
+                const float left = terms[i].left(down, down * rise);
+                for (int k = 0; k < 3; ++k) exact[k] = exact[k] * left + terms[i].light[k] * (1 - left);
+            }
+            view.pixel(.5f, .5f, down, none, got);
+            const float want = xbox_linear_to_gamma_fast(exact[1]) * 255;
+            const float stored = xbox_linear_to_gamma_fast(grey) * got[3];
+            const float ours = xbox_linear_to_gamma_fast(xbox_gamma_to_linear_fast(stored) + got[1] * got[1]) * 255;
+            std::printf("shaft, eye %.0f, %.0f down: exact %.1f, ours %.1f, without fog %.1f of 255\n", eye, down, want, ours, xbox_linear_to_gamma_fast(grey) * 255);
+            worst = std::max(worst, std::fabs(want - ours));
+            CHECK(want <= before * 255 + .01f);
+            before = want / 255;
+        }
+        CHECK(before < .1f);  // the bottom is gone
+    }
+    CHECK(worst < 7);
+}
+
+TEST(me_transfer_fog_dims_the_stored_scene) {
+    // One product for a curve of four lines: how far from the exact picture.
+    float worst = 0, sum = 0, thin = 0;
+    int thins = 0;
+    for (int e = 0; e <= 200; ++e) for (int c = 0; c < 256; ++c) {
+        const float left = e / 200.f, stored = c / 255.f;
+        const float want = xbox_linear_to_gamma_fast(xbox_gamma_to_linear_fast(stored) * left);
+        const float gap = 255 * std::fabs(stored * std::min(std::sqrt(left), HeightFogTerms::dark * left) - want);
+        worst = std::max(worst, gap);
+        sum += gap;
+        if (left > .7f) thin += gap, ++thins;
+    }
+    std::printf("share of the fog: worst %.1f of 255, mean %.2f, %.2f where more than .7 is left\n", worst, sum / (201 * 256), thin / thins);
+    CHECK(worst < 31 && sum / (201 * 256) < 4.6f && thin / thins < 2.1f);
+    // The exposure measures the scene under the fog.
+    std::vector<uint32_t> scene(32 * 18, 0xffffffffu), light(8 * 4, 0x01000000u);
+    PostLut::SceneSample sample{scene.data(), 32, 18, light.data(), 8, 4};
+    CHECK_NEAR(sample.luminance(1), 1.f, .001f);
+    sample.fogged = true;
+    CHECK(sample.luminance(1) < .001f);
 }
 
 // tex_lit_half_f and tex_lit_half_srgb_f against tex_lit_f_post_opaque: every sum rounded to half, then the 8 bits.

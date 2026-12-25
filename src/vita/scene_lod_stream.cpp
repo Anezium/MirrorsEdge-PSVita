@@ -50,6 +50,19 @@ struct SceneLodStream::View {
     static constexpr unsigned all_planes = (1u << 6) - 1;
     float planes[6][4], position[3], focal2, limit2, near2, cull_px2, cull_dist2;
 
+    void sides(const float m[16]) {
+        for (int k = 0; k < 3; ++k) for (int side = 0; side < 2; ++side)
+            for (int j = 0; j < 4; ++j)
+                planes[k * 2 + side][j] = m[j * 4 + 3] + (side ? -1.f : 1.f) * m[j * 4 + k];
+    }
+    void sizes(float focal, float bias, const SceneLodOptions& options) {
+        const float limit = std::exp2(bias);
+        focal2 = focal*focal;
+        limit2 = limit*limit;
+        cull_px2 = options.cull_pixels > 0.f ? options.cull_pixels * options.cull_pixels : 0.f;
+        cull_dist2 = options.cull_min_distance > 0.f ? options.cull_min_distance * options.cull_min_distance : 0.f;
+    }
+
     // Each node encloses all its leaves. Only planes crossing this box
     // can still reject descendants. Keep the corner dot products in the
     // original order so a box touching a plane stays visible.
@@ -435,21 +448,13 @@ void SceneLodStream::select(const Camera& cam, float width, float aspect, float 
         cull_cam.fov_y += 4.f * std::max(0.f, angular_epsilon(cam, options_));
         float m[16];
         camera_view_projection(cull_cam, aspect, m);
-        for (int k = 0; k < 3; ++k) for (int side = 0; side < 2; ++side) {
-            float* p = view.planes[k * 2 + side];
-            for (int j = 0; j < 4; ++j)
-                p[j] = m[j * 4 + 3] + (side ? -1.f : 1.f) * m[j * 4 + k];
-            if (options_.camera_pos_epsilon > 0.f) {
-                const float len = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
-                if (len > 1e-8f) p[3] += options_.camera_pos_epsilon * len;
-            }
+        view.sides(m);
+        if (options_.camera_pos_epsilon > 0.f) for (auto& p : view.planes) {
+            const float len = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+            if (len > 1e-8f) p[3] += options_.camera_pos_epsilon * len;
         }
-        const float focal = width/(2*std::tan(cam.fov_y*.5f)*aspect), limit = std::exp2(bias);
-        view.focal2 = focal*focal;
-        view.limit2 = limit*limit;
+        view.sizes(width/(2*std::tan(cam.fov_y*.5f)*aspect), bias, options_);
         view.near2 = cam.znear*cam.znear;
-        view.cull_px2 = options_.cull_pixels > 0.f ? options_.cull_pixels * options_.cull_pixels : 0.f;
-        view.cull_dist2 = options_.cull_min_distance > 0.f ? options_.cull_min_distance * options_.cull_min_distance : 0.f;
         view.position[0] = cam.x;
         view.position[1] = cam.y;
         view.position[2] = cam.z;
@@ -478,6 +483,94 @@ void SceneLodStream::select(const Camera& cam, float width, float aspect, float 
     if (force_rebuild) for (auto& g : groups_) {
         if (!g.force && !g.differences) ++pending_;
         g.force = true;
+    }
+}
+
+void SceneLodStream::look(const SecondView& second, float bias, SecondList& out) const {
+    if (!options_.index16 || nodes_.empty()) return;
+    View view{};
+    view.sides(second.matrix);
+    view.sizes(second.focal, bias, options_);
+    view.near2 = 1.f;
+    std::copy_n(second.eye, 3, view.position);
+    const float reach2 = second.reach > 0.f ? second.reach * second.reach : INFINITY;
+    std::vector<uint8_t> gone(gone_.size());
+    for (size_t i = 0; i < reaches_.size();) {
+        const uint32_t draw = reaches_[i].draw;
+        bool all = true;
+        for (; i < reaches_.size() && reaches_[i].draw == draw; ++i)
+            all = all && reaches_[i].gone(view.position, second.zoom);
+        gone[draw] = all;
+    }
+
+    struct Seen { uint32_t group, cluster; int level; };
+    std::vector<Seen> seen;
+    struct Step { uint32_t node; unsigned planes; };
+    std::vector<Step> steps{{0, View::all_planes}};
+    while (!steps.empty()) {
+        const auto step = steps.back();
+        steps.pop_back();
+        const auto& node = nodes_[step.node];
+        unsigned remaining = 0;
+        if (view.outside(node.bounds, step.planes, &remaining) || view.distance2(node.bounds) > reach2 ||
+            (!node.tower_mask && view.node_too_small(node.bounds, node.diam2))) continue;
+        if (node.left) {
+            steps.push_back({node.right, remaining});
+            steps.push_back({node.left, remaining});
+            continue;
+        }
+        for (uint32_t j = node.begin; j < node.end; ++j) {
+            const auto& leaf = leaves_[j];
+            const auto& c = lods_.clusters[leaf.cluster];
+            if (view.outside(leaf.bounds, remaining) || view.distance2(leaf.bounds) > reach2 ||
+                (!gone.empty() && gone[c.draw])) continue;
+            int level = view.choose_leaf(leaf, -2);
+            if (node.tower_mask & (1u << (j - node.begin))) {
+                const auto& tower = towers_[tower_by_draw_[c.draw]];
+                if (level < 0 && tower.height2 * view.focal2 >= view.distance2(tower.bounds) * 4.f * view.cull_px2) level = 2;
+                while (level > 0 && !c.count[level]) --level;
+            }
+            if (level >= 0 && c.count[level])
+                seen.push_back({bucket_.empty() ? c.group : bucket_[leaf.cluster], leaf.cluster, level});
+        }
+    }
+    std::sort(seen.begin(), seen.end(), [](const Seen& a, const Seen& b) {
+        return a.group != b.group ? a.group < b.group : a.cluster < b.cluster;
+    });
+
+    uint32_t group = UINT32_MAX, base = 0;
+    for (const auto& s : seen) {
+        const auto& c = lods_.clusters[s.cluster];
+        const auto& g = groups_[s.group];
+        const uint32_t n = c.count[s.level];
+        out.wanted += n;
+        if (n > out.room - out.used) continue;
+        // One draw for a group whose clusters all fit one window of 65536 vertices. Any other has one for each source draw.
+        const uint32_t from = g.fixed_base != UINT32_MAX ? g.fixed_base :
+                              lods_.relative.size() ? bases_[c.draw] : physical_base(ranges_[s.cluster][s.level].lo);
+        if (s.group != group || from != base) {
+            auto d = g.draw;
+            d.first_index = uint32_t(out.used);
+            d.index_count = 0;
+            d.first_vertex = from;
+            out.draws.push_back(d);
+            for (int k = 0; k < 3; ++k)
+                out.centers.push_back(has_centers_ ? g.center[k] : (c.bounds.lo[k] + c.bounds.hi[k]) * .5f);
+            group = s.group;
+            base = from;
+        }
+        auto* to = out.indices + out.used;
+        if (lods_.relative.size()) {
+            const auto* words = lods_.relative.data() + c.first[s.level];
+            const uint32_t offset = bases_[c.draw] - base;
+            if (!offset) std::memcpy(to, words, n*sizeof(uint16_t));
+            else for (uint32_t j = 0; j < n; ++j) to[j] = uint16_t(offset + words[j]);
+        } else {
+            const auto* words = lods_.indices.data() + c.first[s.level];
+            for (uint32_t j = 0; j < n; ++j) to[j] = uint16_t(words[j] - base);
+        }
+        out.used += n;
+        out.draws.back().index_count += n;
     }
 }
 
@@ -766,7 +859,9 @@ size_t SceneLodStream::rebuild(Group& g) {
 void SceneLodStream::flatten() {
     draws_.clear();
     centers_.clear();
+    draw_groups_.clear();
     for (const auto& g : groups_) {
+        draw_groups_.insert(draw_groups_.end(), g.draws.size() + g.single, uint32_t(&g - groups_.data()));
         if (g.single) {
             draws_.push_back(g.only);
             centers_.insert(centers_.end(), g.only_center.begin(), g.only_center.end());
@@ -774,6 +869,15 @@ void SceneLodStream::flatten() {
         draws_.insert(draws_.end(), g.draws.begin(), g.draws.end());
         centers_.insert(centers_.end(), g.centers.begin(), g.centers.end());
     }
+}
+
+const SceneBounds& SceneLodStream::group_box(size_t draw) {
+    if (group_boxes_.empty()) {
+        group_boxes_.assign(groups_.size(), {{INFINITY, INFINITY, INFINITY}, {-INFINITY, -INFINITY, -INFINITY}});
+        for (size_t g = 0; g < groups_.size(); ++g)
+            for (const auto i : groups_[g].members) grow(group_boxes_[g], lods_.clusters[i].bounds);
+    }
+    return group_boxes_[draw_groups_[draw]];
 }
 
 SceneLodStream::Update SceneLodStream::upload(size_t byte_budget) {

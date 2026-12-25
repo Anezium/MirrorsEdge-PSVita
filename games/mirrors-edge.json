@@ -15,6 +15,47 @@
  "needs": true,
  "card": true,
  "work_counts": true,
+ "opens": {
+  "root": ["AMR_VITA_DATA_ROOT", "std::string\\(root\\)"],
+  "sources": ["src/vita", "src/core", "src/automation"],
+  "kinds": ["pak", "fx", "list", "vsk", "van", "vsc", "vsl", "vtex", "vlp", "reach", "tsv", "txt", "meup", "sources", "levels", "vap", "vst", "upk", "alc", "bin", "id", "gen", "mp4", "ini"],
+  "other_sources": ["src/vita/main.cpp", "src/vita/game_app.cpp", "src/vita/game_app.h", "src/vita/alice_assets.cpp", "src/vita/w1_meeting.cpp",
+   "src/vita/game_camera_probe.cpp", "src/vita/particle_render.cpp", "src/vita/pc_post_math.h", "src/core/audio_prefetch.cpp",
+   "src/core/checkpoint_store.cpp", "src/core/game.cpp"],
+  "not_packed": {
+   "/boot.log": "a log",
+   "/frames": "a record that the program writes",
+   "/flight.tsv": "the record of a played route",
+   "flight.tsv": "the record of a played route",
+   "/flight.done": "the mark that a route has ended",
+   "/flight-": "pictures of a played route",
+   "/flight-tick": "pictures of a played route",
+   "/route-save": "the saves of a played route",
+   "/build.receipt": "install.py writes it last",
+   "/frames.off": "a switch of a trial",
+   "/device.off": "a switch of a trial",
+   "/render-audit": "a switch of a trial",
+   "/test_switch.txt": "names of faults for a trial program",
+   "test_switch.txt": "names of faults for a trial program",
+   "/bullet_marks.txt": "a number for a trial (docs/engine/rule-bullet-marks.md)",
+   "bullet_marks.txt": "a number for a trial (docs/engine/rule-bullet-marks.md)",
+   "stream-held-us.txt": "a number for a trial (docs/engine/platform-held-player-streaming.md)",
+   "/shaders": "the shaders are in app0:, this is the second place for a trial",
+   "/Chapter1_L1.vsc": "a default of the other game",
+   "/vita-textures": "a default of the other game",
+   "Chapter1_L1.vsc": "a default of the other game",
+   "Coalesced_INT.bin": "the settings of the other game",
+   "PawnMovement.ini": "a section name of the settings, not a file of the card",
+   "chapter.tsv": "in the package of each later chapter",
+   "cop-gunner.vsk": "in the package of each later chapter; chapter 1 has no such guard",
+   "cop-gunner-stand.van": "optional in the table of bodies, no cook makes it",
+   "cop-assault.vsk": "optional in the table of bodies, no cook makes it",
+   "cop-assault-stand.van": "optional in the table of bodies, no cook makes it",
+   "faith-cinematic.vsk": "optional in the table of bodies, no cook makes it",
+   "cop-support.vsk": "the name of a package from before bodies.tsv; the body has the name of its template now",
+   "cop-patrol-riot.vsk": "the name of a package from before bodies.tsv; the body has the name of its template now"
+  }
+ },
  "not_built": {"texture_ps3_unavailable_without_host_zlib": "AMR_TEXTURE_PS3_ZLIB"},
  "other_game_prefix": "AMR_",
  "other_game": {
@@ -36,6 +77,15 @@
    {"needs": "AMR_PACKAGE_DIR", "why": "plays the cooked sounds of Alice (vita-audio beside its packages), no copy here"},
   "audio_route_refreshes_listener_and_respects_cooked_ranges_required_data":
    {"needs": "AMR_PACKAGE_DIR", "why": "plays the cooked sounds of Alice (vita-audio beside its packages), no copy here"}
+ },
+ "packs": {
+  "sp01b": {
+   "id": "SP01b",
+   "cook": ["4+6", "0+2", "2+3", "3+4", "4+5", "5+6", "6+7", "7+8", "1+6", "1+7", "0+2+3", "2+3+4", "3+4+5", "4+5+6", "5+6+7", "6+7+8", "1+8", "6+7+4"],
+   "rows": ["8+Escape_Off-R1_Slc+Escape_Off-R1_Slc_Lgts+Escape_Off+Escape_Off_Art+Escape_Off_Lgts+Escape_Off_Spt+Escape_Intro-Off_Spt",
+            "4+6", "0+2", "2+3", "3+4", "4+5", "5+6", "6+7+Escape_Off-R1_Spt", "7+8+Escape_Off-R1_Spt", "1+6"],
+   "ahead": "tools/routes/flight.stream-ahead.txt"
+  }
  },
  "images": [
   {"name": "flight_office", "chapter": "SP01b", "cameras": "tools/image_check/flight_office.tsv"},

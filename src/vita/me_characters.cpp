@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <dirent.h>
+#include <fstream>
 #include <string_view>
 
 #include "core/animtree.h"
@@ -16,6 +17,7 @@
 #include "core/me_weapon_tick.h"
 #include "core/me_world.h"
 #include "core/particle_source.h"
+#include "core/live_camera.h"
 #include "core/player.h"
 #include "core/texture.h"
 #include "core/world.h"
@@ -127,6 +129,28 @@ std::vector<MeWeaponExport> me_cooked_weapons(const std::string& dir) {
     return found;
 }
 
+std::map<std::string, int> me_weapon_holders(const std::string& dir) {
+    std::map<std::string, int> out;
+    std::ifstream in(dir + "/" + kMeWeaponList);
+    std::string file;
+    for (int count = 0; in >> file >> count;) out[file] = count;
+    return out;
+}
+
+std::vector<MeCookedBody> me_cooked_bodies(const std::string& dir) {
+    std::vector<MeCookedBody> out;
+    std::ifstream in(dir + "/" + kMeBodyList);
+    for (MeCookedBody row; in >> row.body >> row.head >> row.file >> row.men >> row.shield;) out.push_back(row);
+    return out;
+}
+
+void write_me_cooked_bodies(const std::string& dir, const std::vector<MeCookedBody>& bodies) {
+    std::ofstream out(dir + "/" + kMeBodyList, std::ios::binary);
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    for (const auto& row : bodies)
+        out << row.body << '\t' << row.head << '\t' << row.file << '\t' << row.men << '\t' << row.shield << '\n';
+}
+
 bool load_me_weapon_file(const std::string& dir, const std::string& file, AliceMesh& mesh, std::string& error,
                          SkinLayout layout) {
     if (!load_alice_mesh(dir + "/" + file, &mesh, &error, BindNormals::Authored, layout)) return false;
@@ -184,23 +208,26 @@ void MeCharacters::capture_weapon(World& w, size_t index, Object* body, const Ma
         visible[index + 1] = 1;
 }
 
-Object* MeWeaponPose::capture(World& w, Object* body, bool local, const Mat4& body_placement, bool refresh) {
+Object* MeWeaponPose::capture(World& w, Object* body, bool local, const Mat4& body_placement, bool refresh,
+                               const char* holder, const char* mesh) {
     const auto* saved_component = component_;
     component_ = nullptr;
-    auto* actor = w.get_object(body->outer, "Weapon");
+    auto* actor = w.get_object(body->outer, holder);
     if (!w.is_live(actor) || !w.actor_render_visible(actor)) return nullptr;
+    // A shield stays a hidden item of the inventory. Its mesh belongs to the man it is attached to, who is visible.
+    const bool weapon = std::string_view(holder) == "Weapon";
     // The local pawn also has a Mesh3p attachment. Only the active weapon
     // mesh attached to the body being drawn belongs to this view.
-    auto* component = apt::property(actor, "Mesh").object();
+    auto* component = apt::property(actor, mesh).object();
     const auto attachment = w.skeletal_attachment(component);
     if (attachment.parent != body || attachment.socket.none() || w.get_bool(component, "HiddenGame") ||
-        (w.get_bool(actor, "bHidden") && !w.get_bool(component, "bIgnoreOwnerHidden")) ||
+        (weapon && w.get_bool(actor, "bHidden") && !w.get_bool(component, "bIgnoreOwnerHidden")) ||
         (local && w.get_bool(component, "bOwnerNoSee")) ||
         (!local && (w.get_bool(component, "bOnlyOwnerSee") || w.get_bool(actor, "bOnlyOwnerSee"))))
         return nullptr;
     auto* asset = w.get_object(component, "SkeletalMesh");
     if (!asset) return nullptr;
-    red = me_weapon_red(w, actor);
+    red = weapon ? me_weapon_red(w, actor) : 0.f;
     if (!refresh) {
         if (saved_component != component || asset_ != asset) return nullptr;
         component_ = component;
@@ -210,9 +237,19 @@ Object* MeWeaponPose::capture(World& w, Object* body, bool local, const Mat4& bo
     const auto* tree = w.find_animtree_runtime(component);
     BoneXform socket;
     Vec3 socket_scale;
-    if (!parent || !parent->render_socket_transform(attachment.socket, &socket, &socket_scale) ||
-        !tree || !tree->live_render_bones(&pose)) return nullptr;
-    const auto* rig = tree->mesh();
+    if (!parent || !parent->render_socket_transform(attachment.socket, &socket, &socket_scale)) return nullptr;
+    const auto* rig = tree ? tree->mesh() : nullptr;
+    if (!tree || !tree->live_render_bones(&pose)) {
+        // A mesh without a tree, such as a shield, keeps the bones of its package. It may have no runtime at all.
+        if (w.get_object(component, "AnimTreeTemplate") || w.get_object(component, "Animations")) return nullptr;
+        rig = animtree_cached_mesh(w.linker(), asset);
+        if (!rig) return nullptr;
+        pose.resize(rig->bones.size());
+        for (size_t i = 0; i < pose.size(); ++i) {
+            const auto& bone = rig->bones[i];
+            pose[i] = bone.parent >= 0 && size_t(bone.parent) < i ? xform_mul(pose[size_t(bone.parent)], bone.ref) : bone.ref;
+        }
+    }
     if (!rig || pose.size() != rig->bones.size()) return nullptr;
 
     // The socket lives in the parent's rendered mesh space. Apply the
@@ -321,7 +358,7 @@ bool MeCharacters::capture(World& w) {
         if (animtree_mesh_matrix(w, component, mesh->mesh_origin, {r[0],r[1],r[2]}, placement)) {
             placement_ = placement;
             pose_.swap(next_pose_);
-            first_person_visible_ = true;
+            first_person_visible_ = me_owner_looks(w, component);
         }
     }
     if (pose_.empty()) return false;

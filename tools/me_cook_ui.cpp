@@ -25,7 +25,9 @@
 #include "core/package.h"
 #include "core/stream.h"
 #include "core/texture.h"
+#include "vita/fall_picture.h"
 #include "vita/taser_picture.h"
+#include "me_flare_cook.h"
 
 namespace fs = std::filesystem;
 
@@ -84,6 +86,13 @@ const SpriteSpec kObjectiveSprites[] = {
 
 const SpriteSpec kTdGameSprites[] = {
     {"T_FX_PlayerHit_Blood02", MeUiSpriteId::PlayerHitBlood, true},
+};
+
+// The marks of TdSPHUD in the middle of the screen.
+const SpriteSpec kInGameSprites[] = {
+    {"CrossHair_Unarmed", MeUiSpriteId::CrossHairUnarmed, true},
+    {"CrossHair_Reaction", MeUiSpriteId::CrossHairReaction, true},
+    {"CrossHair_Weapon", MeUiSpriteId::CrossHairWeapon, true},
 };
 
 struct RawGlyph {
@@ -624,11 +633,73 @@ bool cook_taser(Package& pkg, TextureCacheSet& caches, const fs::path& path, std
     return to ? true : (*error = "cannot write " + path.string(), false);
 }
 
+// scope.fx: the black border and the lines of the scope, one byte for each place (src/vita/fall_picture.h).
+bool cook_scope(Package& pkg, TextureCacheSet& caches, const fs::path& path, std::string* error) {
+    size_t export_index = 0;
+    TextureData tex;
+    if (!find_export(pkg, "T_FX_Scope_SniperScope_03_D", &export_index, "Texture2D")) return *error = "missing texture", false;
+    if (!load_texture_pc_direct(pkg, export_index, caches, 0, &tex, error)) return false;
+    if (tex.mips.empty()) return *error = "no picture", false;
+    vita::ScopePicture out;
+    out.width = tex.mips[0].width, out.height = tex.mips[0].height;
+    std::vector<float> values;
+    if (!linear_green(tex, out.width, out.height, &values, error)) return false;
+    for (int y = 0; y < out.height; ++y) for (int x = 0; x < out.width; ++x) {
+        const float glass = vita::ScopePicture::glass((float(x) + .5f) / float(out.width), (float(y) + .5f) / float(out.height));
+        out.part.push_back(uint8_t(std::lround(std::min(1.f, values[size_t(y) * size_t(out.width) + size_t(x)] * glass) * 255.f)));
+    }
+    const auto file = out.write();
+    if (!vita::ScopePicture().read(file)) return *error = "a size that the game does not take", false;
+    std::ofstream to(path, std::ios::binary);
+    to.write(reinterpret_cast<const char*>(file.data()), std::streamsize(file.size()));
+    to.close();
+    return to ? true : (*error = "cannot write " + path.string(), false);
+}
+
+// flares.fx: all the flares of the lens that a level can place (tools/me_flare_cook.h).
+bool cook_flares(const fs::path& plain, const fs::path& cooked, TextureCacheSet& caches, const fs::path& path, std::string* error) {
+    Linker lk;
+    for (const auto& file : {plain / "Core.upk", plain / "Engine.upk", cooked / "Effects/FX_TextureGeneric.upk", cooked / "Effects/FX_LightEffects.upk"}) {
+        auto pkg = Package::load_file(file.string(), Package::Mode::kStream, error);
+        if (!pkg) return *error = file.string() + ": " + *error, false;
+        lk.add_package(std::move(pkg));
+    }
+    if (!lk.link()) return *error = "the flares do not link", false;
+    InstanceStats made;
+    instantiate_all(lk, &made);
+    me::FlareCook cook([&](Object* texture) {
+        TextureData data;
+        std::string why;
+        if (!texture || !texture->package || !load_texture_pc_direct(*texture->package, texture->export_index, caches, 0, &data, &why))
+            throw std::runtime_error("no picture " + (texture ? names().str(texture->name) : std::string("None")) + " " + why);
+        // A texture that does not say so is sRGB.
+        const auto coded = apt::property(texture, "SRGB");
+        data.srgb = !coded.property || coded.flag();
+        return data;
+    });
+    const Package* light = lk.packages().back().get();
+    for (size_t i = 0; light && i < light->exports().size(); ++i)
+        if (auto* o = lk.resolve(light, int32_t(i) + 1); o && apt::type_name(o) == "LensFlare") cook.add(o);
+    cook.finish();
+    for (const auto& why : cook.refused) std::printf("me_cook_ui: flare left out: %s\n", why.c_str());
+    const auto file = cook.file.write();
+    vita::FlareFile again;
+    if (cook.file.looks.empty() || !again.read(file)) return *error = "no flares, or a file that does not read back", false;
+    size_t bytes = 0;
+    for (const auto& i : cook.file.images) bytes += i.blocks.size();
+    std::printf("me_cook_ui: flares=%zu materials=%zu pictures=%zu picture_bytes=%zu file=%zu\n", cook.file.looks.size(),
+                cook.file.materials.size(), cook.file.images.size(), bytes, file.size());
+    std::ofstream to(path, std::ios::binary);
+    to.write(reinterpret_cast<const char*>(file.data()), std::streamsize(file.size()));
+    to.close();
+    return to ? true : (*error = "cannot write " + path.string(), false);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 3) {
-        std::fprintf(stderr, "usage: me_cook_ui <data root> <output ui directory>\n");
+    if (argc != 3 && !(argc == 4 && std::string(argv[3]) == "--effects")) {
+        std::fprintf(stderr, "usage: me_cook_ui <data root> <output ui directory> [--effects]\n");
         return 2;
     }
     const fs::path root = argv[1];
@@ -664,13 +735,15 @@ int main(int argc, char** argv) {
     auto ps3_pkg = load_package(ui_dir / "UI_Fonts_PS3.upk");
     auto resources_pkg = load_package(ui_dir / "TdUIResources.upk");
     auto objectives_pkg = load_package(ui_dir / "TdUIResources_ObjectiveImages.upk");
+    auto in_game_pkg = load_package(ui_dir / "TdUIResources_InGame.upk");
     auto tdgame_pkg = load_package(plain / "TdGame.upk");
-    if (!fonts_pkg || !ps3_pkg || !resources_pkg || !objectives_pkg || !tdgame_pkg) return 1;
+    if (!fonts_pkg || !ps3_pkg || !resources_pkg || !objectives_pkg || !in_game_pkg || !tdgame_pkg) return 1;
     caches.add_pc_owner(tdgame_pkg->name(), tdgame_pkg->source_path());
     caches.add_pc_owner(fonts_pkg->name(), fonts_pkg->source_path());
     caches.add_pc_owner(ps3_pkg->name(), ps3_pkg->source_path());
     caches.add_pc_owner(resources_pkg->name(), resources_pkg->source_path());
     caches.add_pc_owner(objectives_pkg->name(), objectives_pkg->source_path());
+    caches.add_pc_owner(in_game_pkg->name(), in_game_pkg->source_path());
 
     auto effects_pkg = load_package(cooked / "Effects/FX_TextureGeneric.upk");
     if (!effects_pkg) return 1;
@@ -678,6 +751,15 @@ int main(int argc, char** argv) {
         fail("taser: " + error);
         return 1;
     }
+    if (!cook_scope(*effects_pkg, caches, out_dir / "scope.fx", &error)) {
+        fail("scope: " + error);
+        return 1;
+    }
+    if (!cook_flares(plain, cooked, caches, out_dir / "flares.fx", &error)) {
+        fail("flares: " + error);
+        return 1;
+    }
+    if (argc == 4) return 0;
 
     std::vector<ParsedFont> parsed_fonts;
     std::vector<TextureJob> jobs;
@@ -743,6 +825,8 @@ int main(int argc, char** argv) {
         if (!collect_sprite(spec, *resources_pkg, 512)) return 1;
     for (const auto& spec : kObjectiveSprites)
         if (!collect_sprite(spec, *objectives_pkg, 512)) return 1;
+    for (const auto& spec : kInGameSprites)
+        if (!collect_sprite(spec, *in_game_pkg, 512)) return 1;
     for (const auto& spec : kTdGameSprites)
         if (!collect_sprite(spec, *tdgame_pkg, 512)) return 1;
 

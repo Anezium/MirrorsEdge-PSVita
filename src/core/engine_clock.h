@@ -6,16 +6,20 @@
 #include <cstdint>
 #ifdef __vita__
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 #else
 #include <chrono>
 #endif
 namespace amr {
-inline uint64_t engine_clock_us() {
+// start_counter() starts the random numbers, other at each start: the clock itself always begins at zero. Never a moment.
 #ifdef __vita__
-    return sceKernelGetProcessTimeWide();
+inline uint64_t engine_clock_us() { return sceKernelGetProcessTimeWide(); }
+inline uint32_t start_counter() { return uint32_t(sceKernelGetSystemTimeWide()); }
 #else
+inline uint64_t engine_clock_us() {
     return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
-#endif
 }
+inline uint32_t start_counter() { return uint32_t(engine_clock_us()); }
+#endif
 }

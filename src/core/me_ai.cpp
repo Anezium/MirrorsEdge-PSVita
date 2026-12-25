@@ -271,6 +271,35 @@ void td_firing_position(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     if (result) put_object(result, firing_position(*vm.world, self, network, required));
 }
 
+// 0x011ec350. The nearest free post for a gunner who holds and suppresses, on the network of the node where he stands.
+void td_suppression_spot(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    if (!result) return;
+    put_object(result, nullptr);
+    auto& w = *vm.world;
+    auto* pawn = w.get_object(self, "Pawn");
+    if (!pawn) return;
+    if (!w.get_object(pawn, "Anchor")) w.event(self, "SetBestAnchor");
+    auto* anchor = w.get_object(pawn, "Anchor");
+    if (!anchor) return;
+    const int mask = int_field(self, "PathNetworkMask"), network = int_field(anchor, "NetworkID") & mask;
+    auto* limits = w.get_object(self, "PathLimits");
+    const auto* kind = w.linker().find_class("TdGame.TdSuppressionSpot");
+    const auto from = w.get_vec(pawn, "Location");
+    Object* best = nullptr;
+    float nearest = 0.f;
+    for (auto* p = w.get_object(w.world_info(), "NavigationPointList"); p; p = w.get_object(p, "nextNavigationPoint")) {
+        if (!kind || !p->is_a(kind) || (int_field(p, "NetworkID") & mask) != network || w.get_bool(p, "Occupied")) continue;
+        const auto at = w.get_vec(p, "Location");
+        if (limits && !me_inside_path_limits(w, limits, at)) continue;
+        const float d2 = distance_sq(at, from);
+        if (best && !(d2 < nearest)) continue;
+        best = p;
+        nearest = d2;
+    }
+    put_object(result, best);
+}
+
 Object* advance_point(World& w, Object* self, int network, float far, float near,
                       Class* required, bool visible) {
     auto* pawn = w.get_object(self, "Pawn");
@@ -1506,6 +1535,7 @@ void register_me_ai_natives(Vm& vm) {
         {"TdGame.TdAIController.ThrowGrenade", td_throw_grenade},
         {"TdGame.TdAIController.OkToLaySuppressionFire", td_suppression},
         {"TdGame.TdAIController.FindGoodFiringPosition", td_firing_position},
+        {"TdGame.TdAIController.FindSuppressionSpot", td_suppression_spot},
         {"TdGame.TdAIController.GetNavpointClosestToPoint", td_closest_navpoint},
         {"TdGame.TdAIController.SelectAdvancePoint", td_select_advance_point},
         {"TdGame.TdWeapon.GetMinKeepFiringTime", td_keep_firing_time<false>},

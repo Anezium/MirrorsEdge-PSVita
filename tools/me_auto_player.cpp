@@ -10,6 +10,8 @@
 #include "host/world_state_hash.h"
 #include "route_stage.h"
 #include "world_dump.h"
+#include "me_route_break.h"
+#include "core/movement.h"
 #include "core/natives_engine.h"
 #include "core/me_fade.h"
 #include "core/test_switch.h"
@@ -383,6 +385,16 @@ public:
 };
 
 // Keep independent sessions in one process for Continue, as the title screen does.
+static void heal(World& w) {
+    auto* pawn = w.get_object(w.local_player()->controller(),"Pawn");
+    if (!pawn || !w.is_live(pawn)) return;
+    const int full = apt::property(pawn,"MaxHealth").as<int>(PropKind::Int);
+    auto* at = const_cast<uint8_t*>(static_cast<const uint8_t*>(apt::property(pawn,"Health").data));
+    int now = 0;
+    std::memcpy(&now,at,sizeof now);
+    if (now > 0) std::memcpy(at,&full,sizeof full);
+}
+
 static int run(const std::string& chapter, const char* root, const char* stage, const std::vector<route::Step>& steps,
                const std::string& table_path, const std::string& start, bool resume, int frames = 0) {
     // ME_ROUTE_PART_STAGE=1 plays such a stage all the same.
@@ -406,6 +418,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     WrongGame wrong;
     me_fall_step = 1.f/60;
     me_edge_push_stops_grab = false;
+    fall_holds = std::getenv("ME_FALL_HOLDS") != nullptr;
     Sp01VitaOptions opt;
     RouteDevice device(chapter,start);
     opt.heard = device.heard();
@@ -418,8 +431,10 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     // begins during every other N ticks. 0: the card always answers.
     const char* late_sounds = std::getenv("ME_ROUTE_LATE_SOUNDS");
     const bool pc_stick = std::getenv("ME_ROUTE_PC_STICK") != nullptr;
+    if (pc_stick) fall_holds = true;  // a run that is compared with the PC has its rule
     const char* hint = std::getenv("ME_FORWARD_HINT");
     me_forward_hint = hint && !pc_stick;  // the stick of the PC has its cut already
+    me_auto_kick_glitch = std::getenv("ME_AUTO_KICK_GLITCH") != nullptr;
     me_forward_hint_keep_ours = hint && std::string_view(hint) == "keep_ours";
     const int card_ticks = late_sounds ? std::atoi(late_sounds) : 0;
     AudioRuntimeOptions::host_waits = !late_sounds;
@@ -494,7 +509,11 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         }, frame, game.story().active_checkpoint());
         return captured;
     };
+    // ME_ROUTE_UNHURT=1: full health in every tick, to find a way without the shots. Such a run proves nothing, so it never passes.
+    const bool unhurt = std::getenv("ME_ROUTE_UNHURT") != nullptr;
+    const bool fights = std::any_of(steps.begin(),steps.end(),[](const auto& s) { return s.op == "disarm"; });
     SkipButton skip;
+    RouteBreak breaks(table_path);
     if (streams.wanted() || limit.enabled()) streams.open(game.characters());
     ConsoleStream console(std::getenv("ME_STREAM_CONSOLE"));
     display.read_ticks = console.display();
@@ -517,6 +536,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     bool skipping = false;
     const bool level_report = std::getenv("ME_ROUTE_LEVELS");
     std::string left_undrawn, held;
+    size_t undrawn_said = 0;
     std::vector<std::string> late;  // levels that the drawn scene holds and shows once they are loaded
     for (int frame = 0; ; ++frame) {
         if (script_trace && w.kismet()) w.kismet()->set_trace(true);
@@ -563,6 +583,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             people.sample(game,frame);
             light.sample(game,frame);
             streams.skin(game.characters(),frame);
+            // What the chapter places and the character cook does not hold. Each is named once.
+            for (const auto& list = game.characters().undrawn(); undrawn_said < list.size(); ++undrawn_said)
+                std::fprintf(stderr,"not drawn frame=%d E%d: %s\n",frame,game.active_zone_index(),list[undrawn_said].c_str());
         }
         console.frame(game.story(), frame, display.reads());
         if (game.story().awaits_levels()) {  // no game time passes, so the route does not move on
@@ -583,8 +606,12 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         points.sample(w,frame);
         points.heights(game.story().scene.collision,frame);
         if (menus.visit(game,frame)) return 0;
-        auto v = observe(game,player.needs_film());
+        if (fights) see_enemies(game);
+        auto v = observe(game,player.needs_film(),player.needs_foe());
+        if (v.foe && frame%15 == 0 && std::getenv("ME_ROUTE_AI_TRACE"))
+            std::fprintf(stderr,"foe %d %.1f %.1f %.1f\n",frame,v.foe_x,v.foe_y,v.foe_z);
         v.complete |= menus.chapter_over();
+        if (unhurt) heal(w);
         const auto input = watch.drive(game, player, v);
         const bool skip_key = input.key == route::Key::Skip;
         events.before(w,frame,events.enabled() && film_to_skip(w,w.local_player()->controller()),skipping && !skip_key);  // the game answers to the release, see SkipButton
@@ -632,6 +659,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
                 }
             }
         }
+        breaks.before(w,game.story(),frame);
         // ME_ROUTE_PUT="FRAME X Y Z;...": the player stands there from that frame on, to see what a detour brings.
         if (static const char* put = std::getenv("ME_ROUTE_PUT"); put) {
             int at = 0, read = 0;
@@ -660,6 +688,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         if (ticked) wrong.after(w,frame);
         if (ticked) states.row(w,frame);
         if (ticked) WorldDump::after(w,table_path,frame);
+        if (ticked) breaks.after(w,game.story(),frame);
         if (sounds && audio_instance() != sounds) {  // the Edge opens its second bank with a new runtime
             sounds = audio_instance(*game.runtime().vm);
             cold = 0;
@@ -669,6 +698,9 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             for (const auto& waves = sounds->cold_waves(); cold < waves.size(); ++cold)
                 std::fprintf(stderr,"sound_cold frame=%d zone=%d held=%zu bytes=%zu wave=%s\n",frame,
                     game.active_zone_index(),sounds->mixer().stats().encoded_bytes,sounds->mixer().encoded_bytes(),waves[cold].c_str());
+            if (late_sounds)
+                for (const auto& late : sounds->take_late())  // the words of the console log
+                    std::fprintf(stderr,"sound_late frame=%d ms=%.1f start=%d wave=%s\n",frame,late.frames/48.,int(late.start),late.wave.c_str());
         }
         if (!ticked) {
             PlayerCameraPOV pov;
@@ -718,7 +750,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         exit_step = [](const char* name) { std::fprintf(stderr, "exit_step %s\n", name); };
     const auto gap = spec && !timed ? zone_gap(*spec,steps,start,zones) : std::string();
     if (!gap.empty()) std::fprintf(stderr,"%s\n",gap.c_str());
-    return !player.failure.empty() ? 2 : report.failed(player,timed) || !gap.empty() ? 1 : 0;
+    return !player.failure.empty() ? 2 : unhurt ? 3 : report.failed(player,timed) || !gap.empty() ? 1 : 0;
 }
 
 // What a finished session left open in this process.

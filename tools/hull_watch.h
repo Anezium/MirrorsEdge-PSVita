@@ -4,6 +4,7 @@
 //   held   a box that began inside a hull is stopped by it, and the PC lets it out
 // `held` is the one that catches a player who is stuck in a thing: a hull that never opens lets nobody sink.
 #pragma once
+#include <algorithm>
 #include <cstdio>
 #include <map>
 #include <string>
@@ -89,7 +90,7 @@ private:
             std::vector<std::array<hr::V, 3>> sides;
             for (const auto& t : body.triangles) sides.push_back({v(t[0]), v(t[1]), v(t[2])});
             hr::Hull hull = hr::hull_of(sides);
-            if (!hr::bent(hull)) bodies[body.component].push_back(std::move(hull));
+            if (!hr::bent(hull) && answers(body)) bodies[body.component].push_back(std::move(hull));
         }
         for (const auto& [component, hulls] : bodies) {
             const auto verdict = hr::judge(hulls, v(from), v(move), v(extent), time, hit.hit && hit.component == component);
@@ -103,6 +104,25 @@ private:
                           double(time));
             faults_.push_back((verdict.sinks ? "sinks " : "held ") + component->path() + text);
         }
+    }
+    // A mesh that turns UseSimpleBoxCollision off answers with its triangles, and each_hull gives its body all the same.
+    // A small box that goes down through the middle of a body tells which of the two it met.
+    bool answers(const CollisionGeometry::WorldHull& body) const {
+        Vec3 middle{0, 0, 0};
+        float low = body.triangles[0][0].z, high = low;
+        for (const auto& t : body.triangles)
+            for (const Vec3& p : t) {
+                middle = {middle.x + p.x, middle.y + p.y, middle.z + p.z};
+                low = std::min(low, p.z);
+                high = std::max(high, p.z);
+            }
+        const float share = 1.f / float(3 * body.triangles.size());
+        std::vector<CollisionHit> met;
+        LineTraceQuery all;
+        all.hits = &met;
+        world_.trace({middle.x * share, middle.y * share, high + 2}, {middle.x * share, middle.y * share, low - 2}, {.5f, .5f, .5f},
+                     body.component, -2.f, false, SweepContact::Any, nullptr, &all);
+        return std::any_of(met.begin(), met.end(), [](const CollisionHit& hit) { return hit.source != CollisionSource::StaticMesh; });
     }
     static bool same(const std::array<Vec3, 3>& a, const std::array<Vec3, 3>& b) {
         for (int k = 0; k < 3; ++k)

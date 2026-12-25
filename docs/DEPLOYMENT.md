@@ -3,12 +3,17 @@
 `tools/deploy/release.py CONFIG COMMIT` builds a console release:
 
 1. `git archive` of the commit; a working copy is never used.
+   Then comes what needs no build, in seconds: the recipe and its paths, lineage, switches, the table of needs, and each gate that
+   the recipe marks with `"early": true` (the engine register). All of them run, and one red stops the release before the compilers.
 2. The build steps, the cook, the pack. The first failure stops the run. The cook is skipped when
    its tools, recipe and inputs are the same and its files are untouched.
    The pack links the test programs again in every run, also when the cook is skipped, and `tests.json` names their
    commit and hashes. The case step runs no other program, and the receipt keeps the file as `tests`.
-3. The gates, on the host: every planned test case, cook check, register, presence check, image check. What must
+3. The gates, on the host: every planned test case, cook check, presence check, image check. What must
    run is written before the build, and `tools/gate.py` refuses the receipt when something did not (docs/GATES.md).
+   `tools/gates/opened.py` reads from the sources which files the program opens on the card. Each one is in the package, or has
+   a line with its reason under `opens` in the game file. The game goes on without such a file, so nothing else would tell:
+   the folder `ui/` was on the card of the owner since 19 December and in no package.
 4. When every gate passes, the receipt records the commit, cook tool hashes, results, manifest
    hash and the size and SHA-256 of each app file in `app_files`.
 
@@ -61,7 +66,9 @@ Measured on the console on 25 December 2026 (firmware 3.60, VitaShell 2.02, two 
 * The vitastream plugin (screen capture) holds the USB port. Its versions up to 2.5 fail to hand it to VitaShell on this console
   (0x80028005); the two mounts used a repaired build. A console without the plugin does not have this question.
 
-Not known: an install of a whole release this way. VitaShell must mount the memory card, not the card of the games: the check of the
+Two whole releases went this way the same day: 1,965 MB in 10 min 43 s and 1,531 MB in 10 min 13 s, each file read back.
+`verify --full` of 3,791 MB took 9 minutes. After the second install Windows refused the eject once, a file was still in use, and accepted
+it 20 s later: the tool now asks for 30 s. VitaShell must mount the memory card, not the card of the games: the check of the
 app folder refuses the other one.
 
 `verify --full` reads every file back and compares its hash; it takes about 20 minutes for 3 GB. `adopt`
@@ -115,13 +122,16 @@ are in `tools/deploy/recipes` of the commit that is built:
 | `accepted` | folder of the accepted releases and their logs |
 | `log_only` | routes that may be a single `<route>.log`, without places, scenery and film |
 | `host_only`, `once` | endings that stay on the host; patterns sent once when zones of a chapter share a file, from the zone whose copy the loader reads |
+| `package`, `base` | name of a package that holds chapters only, and the work folder of the full release that it goes on top of |
 | `chapters` | the chapter folders that this release holds, such as `["sp01b", "sp02"]`; only these are cleaned |
 | `remove_chapters` | chapter folders to take off the console: their recognized files go, and `plan` prints each one |
 | `guard` | command that must succeed before anything is written to the console |
 
 The recipe cooks everything that the package holds and copies nothing from an earlier release. `external` names the game
 data, the test data and `FILMS`, the folder that `me_cook_films.py` made: the films do not depend on the commit, but
-`cook.inputs` lists them. `env.LANGUAGES` holds the languages of the card, the first one first. The game goes on without
+`cook.inputs` lists them. `SCREENS` is the same for the films of televisions and computers (`me_screen_frames.py`): the
+recipes of the Flight and of a chapter take the ones that it or `DATA_ROOT/screens` holds and make the others with ffmpeg, before
+the first zone. `env.LANGUAGES` holds the languages of the card, the first one first. The game goes on without
 its films, menus or pedestrians, so the presence gate runs `complete.py`: whatever a cook of this commit can make and
 the package lacks is red, and so is a film or a sound bank without one of the languages.
 
@@ -156,6 +166,35 @@ seconds, and again on the packed files. `python tools/gates/lineage.py CONFIG.js
   an equal patch, so it needs such a line too. An install over another way than `install.py` must correct the card file.
 - Switches: each `.flag` of `switches`, of the pack step and of the packed files must be a name that a source under
   `src/` reads, else it is red (`switch-unknown`). The receipt lists all names that this program reads.
+
+### A package of one chapter
+
+A chapter can go out as a small package of its own, on top of a release that is already built. The release of the first
+chapter then never changes because of the second.
+
+- Its game file (`games/mirrors-edge-sp02.json`) says `on_top`, and under `packs` how its level pack is made: the pairs of
+  zones that are in memory together, the rows, and the order of play. `tools/deploy/level_pack.py GAME CHAPTER HOST STAGE CHUNKS`
+  makes the pack and `--check` reads it again. The Flight uses the same program with the `packs` of its own game file.
+- Its configuration has `package` and `base`. `release.py` refuses a base without a green receipt, and one whose commit
+  has another program (`src` without `src/host`, `shaders`, `third_party`, `CMakeLists.txt`). A later commit that only changed tools is good.
+- `chapter-setup.sh`, `chapter-cook.sh` and `chapter-pack.sh` make it. The zones, voices, sounds and people come from
+  `streamed.sh`, which `cook.sh` uses for the Flight too, so there is one way for both.
+- A live set (`L0`, `L1`, ...) holds the packages and the collision of zones that play together. It has no scene: the
+  picture comes from the pack.
+- `chapter.tsv` goes on the card: it is the table of the chapter, and the game and the tools read the same one. The maps give its
+  levels and checkpoints. `me_campaign_survey.py --tasks collision` adds a row `asset` for each package that the levels need besides
+  the startup ones and a row `volumes` for each level with movement volumes. Without them the game opens no `*.volumes.alc`: no ladder.
+
+Its gates:
+
+| Gate | Red when |
+| --- | --- |
+| `chapter-presence.sh` | a file that this commit can cook for the chapter is missing: levels, sounds, draw distances, films of screens, rows of `chapter.tsv` for movement volumes and loose packages, marks of shots, weapons, pedestrians |
+| `chapter-play.sh` | the automatic player does not reach the last checkpoint, at the speed of the console, without a fault and without a wait for a level |
+| `chapter-memory.sh` | the heap of a place, with the real menus open, is over the line that Flight gave on the console |
+
+`install.py` writes `sp02.receipt` and `sp02.manifest` beside the ones of the base. It refuses the package when the card
+does not hold the base, and says so when a new base leaves an old chapter package behind.
 
 ### Short Flight trials
 
@@ -224,7 +263,7 @@ input and start with fresh output. Preserve the existing audio and character ste
 
 After assembling the stage, finish the pack command with
 
-    bash "$SRC/tools/deploy/pack_flight.sh" "$WORK/host" "$OUT/sp01b"
+    python3 "$SRC/tools/deploy/level_pack.py" "$SRC/games/mirrors-edge.json" sp01b "$WORK/host" "$OUT/sp01b" "$WORK/stage/chunks"
 
 This runs the [sublevel cook and overlap recipe](engine/platform-level-residency.md)
 in temporary storage and checks the resulting pack before replacing levels.vlp.

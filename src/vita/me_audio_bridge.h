@@ -47,6 +47,8 @@ public:
               AudioContactRing* contacts = nullptr);
     // Before init: the language of the captions, beside the folder of the voices.
     void set_captions(const std::string& code) { captions_ = code; }
+    // Before init: the folder with the bank of the menus, for every world of this bridge.
+    void set_menus(const std::string& dir) { menus_ = dir; }
     // Before init: where the mixer says which voices can be heard. It must outlive the audio runtime.
     void set_heard(AudioHeardRing* ring) { heard_ = ring; }
     enum class Output { Immediate, Deferred };
@@ -69,11 +71,15 @@ public:
     // Only for frames WITHOUT MeWorld::tick_pad (e.g. a paused menu).
     bool pump(float dt);
     MeAudioStats stats() const;
-    void shutdown();
+    // The world goes: its mixer, bank and voices are let go. The port stays for the next init, silent.
+    void leave_world() { finish(true); }
+    void shutdown() { finish(false); }
 
 private:
     AudioHeardRing* heard_ = nullptr;
-    std::string captions_;
+    std::string captions_, menus_;
+    void finish(bool keep_port);
+    bool rests_ = false;  // the port is ours without a world
     void install_live_sink(AudioRuntime& audio);
     bool bound() const { return runtime_ && runtime_ == audio_instance(); }
     AudioRuntimeOptions previous_;
@@ -90,6 +96,7 @@ private:
     bool mix_below_skin_ = false;
     std::atomic<bool> mix_low_{false};  // written by the mixer thread
     float gain_ = 1.f;
+    bool gain_given_ = false;
     bool paused_ = false;
     bool live_output_ = false;
 };

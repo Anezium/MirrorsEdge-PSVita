@@ -105,6 +105,14 @@ struct MeLoiGlow {
 };
 MeLoiGlow me_loi_glow(const MaterialInfo& info);
 
+// What Runner Vision does to the paint of a body: at full strength its colour is multiplied by `colour`,
+// that is, diffuse = lerp(paint, paint * LOI_Color, LOI_Strength). Nothing when a static switch of the
+// instance takes the strength out.
+struct MeLoiTint {
+    bool on = false;
+    float colour[3] = {1, 1, 1};
+};
+MeLoiTint me_loi_tint(const MaterialInfo& info);
 // The light of their own that the guards and the arms and legs of the player have ("Southern hemisphere"). With S the colour of
 // that texture, z the height of the normal, D the paint and grey(c, p) = c + p*(luminance(c) - c):
 //   D * (clamp(edge - z)*grey(S, down) + share*clamp(edge + z)*grey(S, up))

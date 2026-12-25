@@ -26,6 +26,18 @@ names every cinematic or animated actor, and every pawn in play, that has no mes
 logs it as `SP01 cast not drawn: ...`, and two unit tests with game data fail on
 it. Any such line in a device log is a red result.
 
+## What a level can make
+
+A recording holds only what was on the screen. `loose_meshes.py` reads the level packages of a chapter instead. It lists every mesh that an actor
+factory names and every placed `KAsset`, and is red when `cast.list` or the scenes lack one.
+
+    python loose_meshes.py <plain packages> <chapter table> SP01b <chapter>/characters [<chapter>/E3/scene ...]
+
+| Characters of | Before the factories were cooked | Now |
+|---|---|---|
+| Flight | the dead rat of `Escape_Intro_Spt` | none |
+| Chapter 2 | the dead rat of `Stormdrain_StdP_Spt` | none |
+
 ## What it does not prove
 
 * Fixed meshes are compared by asset, not by placement: one missing copy among

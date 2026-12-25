@@ -1,12 +1,10 @@
 """Guards who should be in the picture and are not, from tables of ME_ROUTE_PEOPLE (tools/me_route_people.h).
 
-A guard is lost when he is not hidden, the middle of his body is inside the picture and within the drawing
-distance, no wall stands before him, and he is not drawn. One line per run of ticks."""
+A guard is lost when he is not hidden, the middle of his body is inside the picture, no wall stands before him, and he is not drawn. One line per run of ticks."""
 import csv
 import sys
 from collections import defaultdict
 
-FAR = 12000  # kSp01NpcDrawSq
 
 
 def read(path):
@@ -19,7 +17,7 @@ def read(path):
 
 
 def in_view(row):
-    return bool(not row['hidden'] and row['view'] == 2 and row['clear'] and row['distance'] <= FAR)
+    return bool(not row['hidden'] and row['view'] == 2 and row['clear'])
 
 
 def lost(ticks):
