@@ -202,18 +202,20 @@ int move_cost(World& w, Object* spec, Object* prev, Object* from, Object* to) {
 
 // The links of the engine between two covers have a cost of their own: ForcedReachSpec 0x00f9fdc0, SwatTurn 0x00f9fec0,
 // CoverSlip 0x00f9fef0, Mantle 0x00f9fe60, FloorToCeiling 0x00f9ff70, WallTrans 0x00f9ff30. Most ask for a move the pawn
-// must know. The limits, the turns and the other bots do not count there.
+// must know. The limits, the turns and the other bots do not count there. A cover slip and a node with bSpecialForced ask
+// the script of the node, SpecialCost (0x00f9f8b0), in place of its own cost: no script of the game answers more than 0.
 int forced_cost(World& w, Object* spec, Object* pawn, Object* from, Object* to, int distance, int node) {
     const auto taken = [&](Object* at) {
         auto* by = at ? w.get_object(at, "AnchoredPawn") : nullptr;
         return by && by != pawn;
     };
-    if (apt::is_a(spec, "CoverSlipReachSpec")) return w.get_bool(pawn, "bCanCoverSlip") ? distance + node : kBlocked;
+    if (apt::is_a(spec, "CoverSlipReachSpec")) return w.get_bool(pawn, "bCanCoverSlip") ? distance : kBlocked;
     if (apt::is_a(spec, "MantleReachSpec"))
         return w.get_bool(pawn, "bCanMantle") && !taken(from) && !taken(to) ? distance + node : kBlocked;
     if (apt::is_a(spec, "FloorToCeilingReachSpec"))
         return w.get_bool(pawn, "bCanClimbCeilings") && !taken(to) ? node + 100 : kBlocked;
     if (apt::is_a(spec, "WallTransReachSpec")) return w.get_bool(pawn, "bCanClimbCeilings") ? distance : kBlocked;
+    if (!apt::is_a(spec, "SwatTurnReachSpec") && w.get_bool(to, "bSpecialForced")) return distance;
     return distance + node;
 }
 
