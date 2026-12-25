@@ -11,6 +11,9 @@
    commit and hashes. The case step runs no other program, and the receipt keeps the file as `tests`.
 3. The gates, on the host: every planned test case, cook check, presence check, image check. What must
    run is written before the build, and `tools/gate.py` refuses the receipt when something did not (docs/GATES.md).
+   `tools/gates/opened.py` reads from the sources which files the program opens on the card. Each one is in the package, or has
+   a line with its reason under `opens` in the game file. The game goes on without such a file, so nothing else would tell:
+   the folder `ui/` was on the card of the owner since 19 December and in no package.
 4. When every gate passes, the receipt records the commit, cook tool hashes, results, manifest
    hash and the size and SHA-256 of each app file in `app_files`.
 
