@@ -200,6 +200,25 @@ int move_cost(World& w, Object* spec, Object* prev, Object* from, Object* to) {
     return total;
 }
 
+// The links of the engine between two covers have a cost of their own: ForcedReachSpec 0x00f9fdc0, SwatTurn 0x00f9fec0,
+// CoverSlip 0x00f9fef0, Mantle 0x00f9fe60, FloorToCeiling 0x00f9ff70, WallTrans 0x00f9ff30. Most ask for a move the pawn
+// must know. The limits, the turns and the other bots do not count there. A cover slip and a node with bSpecialForced ask
+// the script of the node, SpecialCost (0x00f9f8b0), in place of its own cost: no script of the game answers more than 0.
+int forced_cost(World& w, Object* spec, Object* pawn, Object* from, Object* to, int distance, int node) {
+    const auto taken = [&](Object* at) {
+        auto* by = at ? w.get_object(at, "AnchoredPawn") : nullptr;
+        return by && by != pawn;
+    };
+    if (apt::is_a(spec, "CoverSlipReachSpec")) return w.get_bool(pawn, "bCanCoverSlip") ? distance : kBlocked;
+    if (apt::is_a(spec, "MantleReachSpec"))
+        return w.get_bool(pawn, "bCanMantle") && !taken(from) && !taken(to) ? distance + node : kBlocked;
+    if (apt::is_a(spec, "FloorToCeilingReachSpec"))
+        return w.get_bool(pawn, "bCanClimbCeilings") && !taken(to) ? node + 100 : kBlocked;
+    if (apt::is_a(spec, "WallTransReachSpec")) return w.get_bool(pawn, "bCanClimbCeilings") ? distance : kBlocked;
+    if (!apt::is_a(spec, "SwatTurnReachSpec") && w.get_bool(to, "bSpecialForced")) return distance;
+    return distance + node;
+}
+
 // TdReachSpec::CostFor (0123CFF0) and GetDefaultCostFor (01242770). The radius, flags and current limits
 // apply to the querying pawn. Extra and transient costs belong to the node.
 struct Travel {
@@ -253,11 +272,14 @@ struct Travel {
             (edge.type ? edge.proscribed : apt::is_a(spec, "ProscribedReachSpec")) ||
             edge.radius.number<direct>(w, spec) < int(size.x) || edge.height.number<direct>(w, spec) < int(size.z) ||
             edge.landing.number<direct>(w, spec) > fall_speed ||
-            target.blocked.flag<direct>(w, to) ||
-            (to != goal && (target.type ? target.cover : apt::is_a(to, "CoverSlotMarker"))))
+            target.blocked.flag<direct>(w, to))
             return kBlocked;
         const int flags = edge.flags.number<direct>(w, spec);
         if (flags & ~capabilities) return kBlocked;
+        if (edge.type ? edge.forced : apt::is_a(spec, "ForcedReachSpec"))
+            return std::clamp(forced_cost(w, spec, pawn, leaving.from, to, edge.distance.number<direct>(w, spec),
+                                          target.cost.number<direct>(w, to)), 1, kBlocked);
+        if (to != goal && (target.type ? target.cover : apt::is_a(to, "CoverSlotMarker"))) return kBlocked;
         const auto end = target.position.location<direct>(w, to);
         if (limits && !me_inside_path_limits(w, limits, end)) return kBlocked;
         if (inputs) {
