@@ -1153,8 +1153,10 @@ struct Cook {
             return;
         }
         if (!bodies.try_emplace({place->outer, body}).second) return;
-        component(shape, body, Piece{factory, place, piece_pose(place, value<Vec3>(factory, "DrawScale3D", PropKind::Struct))});
-        std::cout << "piece " << body->path() << " of " << action->path() << '\n';
+        const Piece piece{factory, place, piece_pose(place, value<Vec3>(factory, "DrawScale3D", PropKind::Struct))};
+        component(shape, body, piece);
+        std::cout << "piece " << body->path() << " of " << action->path() << " at " << piece.pose.m[12] << ' ' << piece.pose.m[13] << ' '
+                  << piece.pose.m[14] << '\n';
     }
     struct Piece {
         Object *factory, *place;
