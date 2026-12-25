@@ -2,7 +2,7 @@
 title: The small messages of the display, bags found, scene to skip, zoom, lesson page
 kind: rule
 scope: game
-status: written
+status: proposed
 commits: [e3a80a7e, 8afd9b12]
 files: [src/core/me_popup.cpp, src/core/me_popup.h, src/core/me_hud.cpp, src/core/me_hud.h, src/core/me_world.cpp, src/vita/scene_app.cpp, src/vita/me_hud_gxm.cpp, tests/unit/test_me_kismet_graphs.cpp, tests/unit/test_me_fade.cpp]
 games: [Mirror's Edge]
