@@ -411,14 +411,43 @@ const std::vector<SceneBindingState>& SceneBindingPlan::sync(World& w, const Str
     return states_;
 }
 
-size_t SceneBindingPlan::absent(const StreamingState& stream, const std::vector<std::string>& zone) const {
+namespace {
+// The package places an actor with this path, alive or not.
+bool placed_by_package(const Linker& lk, const std::string& path) {
+    const auto dot = path.find('.');
+    if (dot == std::string::npos) return false;
+    for (const auto& package : lk.packages()) {
+        if (package->name() != path.substr(0, dot)) continue;
+        const auto& exports = package->exports();
+        const auto last = path.substr(path.rfind('.') + 1);
+        for (const auto& e : exports) {
+            if (names().str(e.name) != last) continue;
+            std::string full = last;
+            int32_t outer = e.outer;
+            for (int depth = 0; outer > 0 && size_t(outer) <= exports.size() && depth < 16; ++depth) {
+                full = names().str(exports[size_t(outer) - 1].name) + "." + full;
+                outer = exports[size_t(outer) - 1].outer;
+            }
+            if (!outer && package->name() + "." + full == path) return true;
+        }
+    }
+    return false;
+}
+}
+size_t SceneBindingPlan::absent(World& w, const StreamingState& stream, const std::vector<std::string>& zone) const {
     size_t count = 0;
     for (size_t i = 0; i < bindings_.size(); ++i) {
         if (states_[i].resolved) continue;
         const auto name = bindings_[i].level.substr(0, bindings_[i].level.find('.'));
         const auto* level = stream.find(name);
-        const bool late = std::any_of(bindings_.begin(), bindings_.end(), [&](const auto& b) { return b.late() && b.component == name; });
-        count += level && !level->loaded && (late || std::find(zone.begin(), zone.end(), name) != zone.end());
+        if (level && !level->loaded) {
+            const bool late = std::any_of(bindings_.begin(), bindings_.end(), [&](const auto& b) { return b.late() && b.component == name; });
+            if (!late && std::find(zone.begin(), zone.end(), name) == zone.end()) continue;
+        } else {  // in memory; the persistent level has no streaming row
+            auto* actor = resolve_actor(bindings_[i], w);
+            if ((actor && w.is_live(actor)) || !placed_by_package(w.linker(), bindings_[i].actor)) continue;
+        }
+        ++count;
     }
     return count;
 }

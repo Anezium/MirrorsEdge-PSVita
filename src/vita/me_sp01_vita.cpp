@@ -2336,7 +2336,7 @@ bool Sp01VitaSession::commit_zone_swap(int zone, SceneBindingPlan& plan, std::st
     const auto& states = movers.sync(story_->scene.world, &story_->streaming->state());
     const size_t resolved = size_t(std::count_if(states.begin(), states.end(), [](const auto& b) { return b.resolved; }));
     // The movers of a level of this zone that is not in memory are found if it arrives.
-    const size_t absent = edge() ? 0 : movers.absent(story_->streaming->state(), chapter_->zones[size_t(zone)]);
+    const size_t absent = edge() ? 0 : movers.absent(story_->scene.world, story_->streaming->state(), chapter_->zones[size_t(zone)]);
     const bool incomplete = edge() ? movers.placed_actors() != 80 || !resolved
                                    : states.empty() || resolved + absent != states.size();
     if (incomplete) {

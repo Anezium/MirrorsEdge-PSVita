@@ -55,8 +55,9 @@ public:
     // Another draw list for the same world. A binding that was there stays resolved.
     void replace(const std::vector<SceneBinding>& bindings);
     const std::vector<SceneBindingState>& sync(World& world, const StreamingState* streaming);
-    // After sync: the bindings without an actor because their level, one of `zone` or a late one, is not loaded.
-    size_t absent(const StreamingState& streaming, const std::vector<std::string>& zone) const;
+    // After sync: the bindings without an actor for a good reason. Their level, one of `zone` or a late one, is not loaded,
+    // or it is and the game destroyed the actor that its package holds.
+    size_t absent(World& world, const StreamingState& streaming, const std::vector<std::string>& zone) const;
 
     // While character capture owns the property caches, only use bound
     // fields. On a miss the caller must join and run sync on the game thread.

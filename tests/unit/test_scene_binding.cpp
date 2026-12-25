@@ -171,14 +171,14 @@ TEST(scene_binding_late_level_shows_while_it_is_loaded) {
     };
     shows(false);
     // Its movers wait for it, although no checkpoint of the zone names the level. Without its binding they are an error.
-    CHECK_EQ(plan.absent(stream, {"Near"}), size_t(1));
+    CHECK_EQ(plan.absent(world, stream, {"Near"}), size_t(1));
     SceneBindingPlan alone({mover});
     alone.sync(world, &stream);
-    CHECK_EQ(alone.absent(stream, {"Near"}), size_t(0));
+    CHECK_EQ(alone.absent(world, stream, {"Near"}), size_t(0));
     CHECK_EQ(plan.placed_actors(), size_t(1));
     stream.loaded(far, true);
     shows(true);
-    CHECK_EQ(plan.absent(stream, {"Near"}), size_t(0));
+    CHECK_EQ(plan.absent(world, stream, {"Near"}), size_t(0));
     stream.loaded(far, false);  // in memory, not shown
     shows(false);
     stream.loaded(far, true);
