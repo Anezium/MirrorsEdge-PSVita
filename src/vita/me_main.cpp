@@ -303,7 +303,7 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std
     }
     amr::vita::Renderer renderer;
     renderer.set_presentation(true, 3, 1u);
-    if (!renderer.init(960, 544, render_log)) {
+    if (!renderer.init(960, 544, render_log, &loading)) {  // the frame of a load that does not come ends here, with its film
         report(file, "Title renderer init failed: " + std::string(renderer.error()));
         scene_log = nullptr;
         return amr::MeHudAction::None;
@@ -565,6 +565,13 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
     if (!plain()) return leave(renderer->error());
     renderer->show_loading(loading, word);
     std::string why;
+    // The loading frame took a picture of that renderer: it cannot go on. The next one adopts the frame and ends its film.
+    const auto begin_plain = [&] {
+        show.detach();
+        renderer.reset();
+        if (!plain()) throw std::runtime_error(renderer->error());
+        show.attach(*renderer);
+    };
     bool with_city = false;
     try {
         const auto begin = sceKernelGetProcessTimeWide();
@@ -587,7 +594,7 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
         const auto heap = mallinfo();
         report(file, "Real title heap=" + std::to_string(heap.uordblks));
         SceIoStat st{};
-        if (sceIoGetstat(AMR_VITA_DATA_ROOT "/no_city.flag", &st) == 0) report(file, "title city: switched off");
+        if (sceIoGetstat(AMR_VITA_DATA_ROOT "/no_city.flag", &st) == 0) report(file, "title city: switched off"), begin_plain();
         else {
             const auto city_begin = sceKernelGetProcessTimeWide();
             city_memory("before");
@@ -598,6 +605,7 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
                 city.reset();
                 city_memory(("off (" + reason + ")").c_str());
             } else {
+                begin_plain();
                 show.detach();
                 renderer = std::make_unique<amr::vita::Renderer>();
                 if (city->open(*renderer, loading, render_log, reason)) show.attach(*renderer), city_memory("open");
@@ -1941,6 +1949,7 @@ int main() {
         log(std::string("exception: ") + error.what());
     }
     sound.shutdown();
+    loading.still();
     amr::keep_last_lines(nullptr);
     std::fclose(file);
 #ifdef ME_AUTO_PLAYER

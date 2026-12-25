@@ -93,6 +93,12 @@ public:
     LoadingFrame& operator=(const LoadingFrame&) = delete;
     ~LoadingFrame() { reset(); }
     bool ready() const { return uid_ >= 0; }
+    // The picture stays, its film ends: the program is over.
+    void still() {
+#ifdef ME_VITA
+        playing_.reset();
+#endif
+    }
     // A failed load leaves the frame without a renderer to adopt it.
     void reset() {
 #ifdef ME_VITA
