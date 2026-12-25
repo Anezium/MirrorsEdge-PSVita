@@ -33,7 +33,7 @@ something else than the action still stops the game with a message.
 ## Proof
 READ in the packages: ten actions in the campaign, one for each chapter. The table gains three rows, mall_p LevelStart,
 Boat_p Start and tdmainmenu. Unit tests `me_campaign_table_adds_chapters`, `me_campaign_every_chapter_leads_to_the_next` and `me_campaign_jacknife_canals_30`, where the
-action passes for one of a sublevel: UNITRESULT
+action passes for one of a sublevel: passed. With the old table `me_campaign_every_chapter_leads_to_the_next` fails.
 
 ## Gain
 A correction. It lets chapters 3, 4, 5, 6 and 9 go on to what follows.
