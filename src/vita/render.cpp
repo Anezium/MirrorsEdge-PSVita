@@ -347,6 +347,9 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame) {
             }
             display_mem_[i] = {frame->uid_, frame->base_, frame->size_, true};
             frame->uid_ = -1;
+#ifdef ME_VITA
+            loading_film_ = std::move(frame->playing_);
+#endif
         } else if (!alloc_block(&display_mem_[i], size_t(width) * height * 4,
                          SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                          SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
@@ -3873,12 +3876,34 @@ void Renderer::draw_upscale_quad() {
     ++draw_calls_;
 }
 
+#ifdef ME_VITA
+void Renderer::end_loading_film() {
+    if (!loading_film_) return;
+    loading_film_->stop();
+    char line[240];
+    std::snprintf(line, sizeof line, "loading film: %d pictures%s%s", loading_film_->shown(),
+                  loading_film_->why().empty() ? "" : ", ", loading_film_->why().c_str());
+    if (log_) log_(line);
+    loading_film_.reset();
+}
+#endif
+
 void Renderer::show_loading(LoadingFrame& frame, const char* word) {
     if (frame.ready()) return;
     frame.start_us = sceKernelGetProcessTimeWide();
     const int previous = front_;
+#ifdef ME_VITA
+    // A film that this renderer has not covered yet goes on, there is nothing to draw.
+    const bool goes_on = loading_film_ && loading_film_->runs();
+    const std::string file = goes_on || !frame.film ? std::string() : frame.film();
+    if (!goes_on) {
+        present_loading_banner(file.empty() ? word : "");
+        if (front_ == previous) return;
+    }
+#else
     present_loading_banner(word);
     if (front_ == previous) return;
+#endif
     sceGxmFinish(context_);
     sceGxmDisplayQueueFinish();
     auto& block = display_mem_[front_];
@@ -3887,6 +3912,12 @@ void Renderer::show_loading(LoadingFrame& frame, const char* word) {
     frame.base_ = block.base;
     frame.size_ = block.size;
     block = MemBlock{};
+#ifdef ME_VITA
+    frame.playing_ = std::move(loading_film_);
+    if (file.empty()) return;
+    frame.playing_ = std::make_unique<MeLoadingFilm>();
+    if (!frame.playing_->start(file, static_cast<uint32_t*>(frame.base_), width_, height_)) frame.playing_.reset();
+#endif
 }
 
 void Renderer::draw_loading_banner(const char* text) {
@@ -3966,6 +3997,7 @@ void Renderer::present_loading_banner(const char* text) {
         submit_failed(rc, "loading banner sceGxmEndScene");
         return;  // not queued: the same back buffer is reused next frame
     }
+    end_loading_film();
     DisplayData data{display_buffer_[back_], vsync_, 0, unsigned(back_), nullptr, false, 1u};
     rc = sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
     if (rc < 0) {
@@ -4020,6 +4052,7 @@ void Renderer::present_me_hud_frame() {
         log_gxm(rc, "me_hud sceGxmEndScene", log_);
         return;
     }
+    end_loading_film();
     DisplayData data{display_buffer_[back_], vsync_, 0, unsigned(back_), nullptr, false, vsync_interval_};
     rc = sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
     if (rc < 0) {
@@ -4916,6 +4949,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 #ifdef ME_VITA
     if (const auto next = std::exchange(drawn_, {})) next();
 #endif
+    end_loading_film();
     sceGxmDisplayQueueAddEntry(shown, drawn, &data);
     const uint64_t t_after_end = sceKernelGetProcessTimeWide();
     last_draw_phases_ = {pre_select_us,
@@ -4928,6 +4962,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 void Renderer::shutdown() {
     if (shutdown_done_) return;
     shutdown_done_ = true;
+    end_loading_film();
     gpu_timing_.shutdown();
     if (context_) {
         sceGxmFinish(context_);

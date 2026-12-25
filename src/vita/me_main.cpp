@@ -1735,6 +1735,7 @@ int main() {
     amr::MeMenuOrder order;
     sound.set_menus(menus_audio);
     amr::vita::LoadingFrame loading;
+    std::string loading_map;
     // What the menus of the PC ask for: a chapter at a checkpoint, the main menu, or nothing more.
     const auto obey = [&](Target& target) {
         using Go = amr::MeMenuOrder::Go;
@@ -1747,6 +1748,7 @@ int main() {
             target = Target::Title;
         };
         target = order.go == Go::MainMenu ? Target::Title : Target::Exit;
+        loading_map = order.go == Go::MainMenu ? "TdMainMenu" : order.map;
         if (order.go == Go::Absent) return absent();
         if (order.go != Go::Play) return;
         chapter = order.chapter;
@@ -1758,6 +1760,16 @@ int main() {
     };
     FilmShow show(profile.language);
     amr::me_films = &show.films;
+    // 0x011c5ac0 starts the program with the film for no map; from then on the map gives it (0x011c6a70).
+    if (SceIoStat off; sceIoGetstat(AMR_VITA_DATA_ROOT "/loading_films_off.flag", &off) < 0)
+        loading.film = [&] {
+            const auto dice = [](int sides) { return 1 + int(sceKernelGetProcessTimeLow() % unsigned(std::max(sides, 1))); };
+            const bool known = !show.films.texts().files.empty();
+            const auto name = known ? show.films.loading_film(loading_map, dice) : std::string("LoadingSimple");
+            const auto path = std::string(film_folder) + "/" + amr::NameTable::lower(name) + ".film";
+            SceIoStat there;
+            return sceIoGetstat(path.c_str(), &there) < 0 ? std::string() : path;
+        };
     Target target = direct_story ? Target::Story
                   : direct_sp00 ? Target::SP00Live
                   : direct_qual ? Target::SP00Qual

@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include "core/particle_visual.h"
@@ -38,6 +39,7 @@
 #include "vita/me_scene_material.h"
 #ifdef ME_VITA
 #include "vita/me_screen_films.h"
+#include "vita/me_loading_film.h"
 #endif
 #include "vita/level_resident.h"
 #endif
@@ -73,15 +75,24 @@ class LoadingFrame {
     SceUID uid_ = -1;
     void* base_ = nullptr;
     size_t size_ = 0;
+#ifdef ME_VITA
+    std::unique_ptr<MeLoadingFilm> playing_;  // draws into this picture, also after a renderer has adopted it
+#endif
 public:
     uint64_t start_us = 0;
+#ifdef ME_VITA
+    std::function<std::string()> film;  // the file of the film for the load that begins, empty: the word stays
+#endif
     LoadingFrame() = default;
     LoadingFrame(const LoadingFrame&) = delete;
     LoadingFrame& operator=(const LoadingFrame&) = delete;
-    ~LoadingFrame() { if (uid_ >= 0) sceKernelFreeMemBlock(uid_); }
+    ~LoadingFrame() { reset(); }
     bool ready() const { return uid_ >= 0; }
     // A failed load leaves the frame without a renderer to adopt it.
     void reset() {
+#ifdef ME_VITA
+        playing_.reset();
+#endif
         if (uid_ >= 0) sceKernelFreeMemBlock(uid_);
         uid_ = -1;
     }
@@ -1094,6 +1105,12 @@ private:
     int draw_calls_ = 0;
     bool gxm_initialized_ = false;
     bool shutdown_done_ = false;
+#ifdef ME_VITA
+    std::unique_ptr<MeLoadingFilm> loading_film_;  // goes on until the first picture of this renderer
+    void end_loading_film();
+#else
+    void end_loading_film() {}
+#endif
 
 };
 

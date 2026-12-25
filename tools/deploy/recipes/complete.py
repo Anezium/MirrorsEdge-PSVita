@@ -62,6 +62,9 @@ def films(out, game, languages):
             for language in languages:
                 if language not in spoken[name]:
                     yield f"films: {name} has no voices in {language}"
+    for name in sorted(spoken):
+        if name.startswith("loading") and not filled(out / "films" / f"{name}.film"):
+            yield f"films: {name}.film, which shows while a level loads, is not there"
 
 
 def voices(out, languages, banks=BANKS):

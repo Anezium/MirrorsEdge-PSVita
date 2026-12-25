@@ -21,6 +21,10 @@ if [ -n "${COOK_FILMS:-}" ]; then FILMS=$S/films
  python3 "$SRC/tools/me_cook_films.py" "$COOK_FILMS" "$FILMS" $VOICES --ffmpeg "${FFMPEG:-ffmpeg}" --ffprobe "${FFPROBE:-ffprobe}" >films.log 2>&1 || { tail -2 films.log; exit 1; }; fi
 [ -n "${FILMS:-}" ] && [ -f "$FILMS/films.tsv" ] || { echo "no films: name FILMS or COOK_FILMS"; exit 1; }
 cp -a "$FILMS" $O/films; echo films-ok
+# the small films of the loads once more, for a thread that draws them without the GPU (docs/engine/rule-films-while-loading.md)
+for f in $O/films/loading*.mp4; do n=$(basename "$f" .mp4)
+ "${FFMPEG:-ffmpeg}" -v error -i "$f" -f rawvideo -pix_fmt rgb24 - | $H/me_cook_loading_film 960 544 30 $n $O/films/$n.film >>loading-films.log 2>&1 ||
+  { tail -2 loading-films.log; exit 1; }; done; echo loading-films-ok
 # the pictures of the films that televisions and computers show (docs/engine/rule-films-on-surfaces.md). They come from the player's
 # packages and do not depend on the commit either: SCREENS=<folder that me_screen_frames.py made>, or ffmpeg makes them here
 SCREENS=${SCREENS:-$D/screens}

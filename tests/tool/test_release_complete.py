@@ -44,6 +44,7 @@ class Complete(unittest.TestCase):
         self.put(self.out / "films/films.tsv", "\n".join("\t".join(r) for r in [("name", "seconds", "sound", "language", "file"), *rows]) + "\n")
         for r in rows:
             self.put(self.out / "films" / r[4], "film")
+        self.put(self.out / "films/loadingsimple.film", "film")
         for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/A_HUD.upk", "menus/TdMainMenu_Audio0.upk", "menus/audio/audio.vap", "menus/city/TdMainMenu.vsc"):
             self.put(self.out / name, "x")
         self.put(self.game / "Engine/Config/BaseEngine.ini", "[a]")
@@ -76,7 +77,7 @@ class Complete(unittest.TestCase):
         self.assertIn("RED     films: scene_01 has no voices in DEU", said.getvalue())
 
     def test_each_thing_that_goes_is_named(self):
-        for path in ("films", "films/films.tsv", "films/scene_02_INT.mp4", "films/startupmovie_-.mp4", "menus.meup", "languages.txt", "menus",
+        for path in ("films", "films/films.tsv", "films/scene_02_INT.mp4", "films/startupmovie_-.mp4", "films/loadingsimple.film", "menus.meup", "languages.txt", "menus",
                      "menus/city", "game", "game/Engine/Config/BaseEngine.ini", "game/TdGame/Config", "game/TdGame/Localization/FRA", "sp01_z0/audio/FRA", "sp01_z2/audio/INT/audio.vst", "audio/FRA/audio.vap", "sp01b/characters/crowd.list",
                      "sp01b/characters/weapons.list", "sp01b/characters/weapon-A-1.vsk",
                      "sp01_z0/scene/characters/crowd.list", "sp01_z0/scene/characters/crowd-man.vsk", "sp00/characters/marks.tsv",

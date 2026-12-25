@@ -63,6 +63,40 @@ TEST(screen_film_refuses_a_damaged_file) {
     }
 }
 
+// A film of a load: the size of the screen, blocks in rows, drawn by the processor. What stays on the screen from the pictures
+// before is right, also once the film has turned.
+TEST(screen_film_in_rows_draws_over_the_screen) {
+    constexpr int width = 60, height = 20, stride = 64;
+    ScreenFilmWriter writer(width, height, 30.f, kScreenFilmLoops | kScreenFilmRows, "loadingfaith01");
+    for (int i = 0; i < 4; ++i) CHECK(writer.add(rows(width, height, i), 0.f));
+    ScreenFilm film;
+    std::string why;
+    CHECK(film.open(temporary(writer.finish()), why));
+    CHECK(film.picture().empty());
+    std::vector<uint32_t> screen(stride * height, 7u);
+    for (int turn = 0; turn < 9; ++turn) {
+        CHECK(film.next(why));
+        film.draw(screen.data(), stride);
+        const auto want = rows(width, height, turn % 4);
+        size_t wrong = 0;
+        for (int y = 0; y < height; ++y) for (int x = 0; x < stride; ++x) {
+            const uint32_t is = screen[size_t(y) * stride + size_t(x)];
+            if (x >= width) { wrong += is != 7u; continue; }
+            const uint8_t* block = &want[size_t(y / 4 * (width / 4) + x / 4) * 8];
+            uint16_t c[2];
+            uint32_t bits;
+            std::memcpy(c, block, 4);
+            std::memcpy(&bits, block + 4, 4);
+            const unsigned pick = bits >> (2 * (y % 4 * 4 + x % 4)) & 3;
+            const auto red = [&](uint16_t v) { return unsigned(v >> 11) * 33 / 4; };
+            const unsigned a = red(c[0]), b = red(c[1]);  // c[0] > c[1] in all of these blocks
+            const unsigned r = pick == 0 ? a : pick == 1 ? b : pick == 2 ? (2 * a + b) / 3 : (a + 2 * b) / 3;
+            wrong += (is & 255) != r || is >> 24 != 255;
+        }
+        CHECK_EQ(wrong, size_t(0));
+    }
+}
+
 TEST(screen_film_keeps_the_blocks_that_do_not_change) {
     ScreenFilmWriter still(64, 32, 15.f, 0, "A"), moving(64, 32, 15.f, 0, "A");
     for (int i = 0; i < 9; ++i) CHECK(still.add(rows(64, 32, 0)) && moving.add(rows(64, 32, i % 7)));
