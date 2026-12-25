@@ -37,7 +37,7 @@ public:
         bool asleep = false, struck = false;
 
         // Without a physics asset (`setup` null) the body is the box of the drawn mesh.
-        bool read(Object* setup, float scale, Vec3 drawn_middle, Vec3 drawn_half);
+        bool read(Object* setup, float scale, Vec3 drawn_middle, Vec3 drawn_half, Vec3 stretch = {1, 1, 1});
         // A surface that the body may meet: a point on it and its normal, towards the body.
         struct Plane {
             Vec3 at{}, normal{};
