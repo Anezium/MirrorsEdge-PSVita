@@ -1058,7 +1058,9 @@ void Kismet::register_event(Object* ev) {
             // with its player-only/proximity rules); the event is not put in the
             // actor's GeneratedEvents so the script Trigger.Touch path cannot
             // fire it a second time.
-            touch_events_[originator].push_back(ev);
+            auto& contacts = touch_events_[originator];
+            if (contacts.empty() && apt::is_a(originator, "InterpActor")) touch_movers_.push_back(originator);
+            contacts.push_back(ev);
         } else {
             // Every other event is found by the actor's own TriggerEventClass
             // -> FindEventsOfClass -> ActivateEventClass path, which iterates
@@ -8222,6 +8224,10 @@ void Kismet::remove_level(const ObjectSet& removed) {
         if (removed.count(it->first)) it = touch_events_.erase(it);
         else { prune(it->second); ++it; }
     }
+    touch_movers_.erase(std::remove_if(touch_movers_.begin(), touch_movers_.end(), [&](Object* actor) {
+        const auto it = touch_events_.find(actor);
+        return it == touch_events_.end() || it->second.empty();
+    }), touch_movers_.end());
 }
 
 }  // namespace amr

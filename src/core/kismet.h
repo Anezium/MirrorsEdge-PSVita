@@ -161,6 +161,8 @@ public:
     // The engine's touch notification: every registered SeqEvent_Touch whose
     // Originator is `originator` is checked against `instigator`.
     void notify_touch(Object* originator, Object* instigator, bool begin);
+    // The pawn can enter one of these before the mover itself ever moves.
+    const std::vector<Object*>& touch_movers() const { return touch_movers_; }
     // APawn::Died / AController death notification: fires every registered
     // SeqEvent_Death whose Originator is the pawn or its controller.
     // Returns the number of events fired.
@@ -582,6 +584,7 @@ private:
     std::map<Object*, bool> initialized_seq_;
     std::map<std::string, std::vector<Object*>> remote_events_;
     std::map<Object*, std::vector<Object*>> touch_events_;
+    std::vector<Object*> touch_movers_;
     // A one-shot movie can unload and reload while the pawn is still inside
     // its trigger. Retain the event path only for the life of this world.
     std::unordered_set<std::string> spent_movie_touches_;
