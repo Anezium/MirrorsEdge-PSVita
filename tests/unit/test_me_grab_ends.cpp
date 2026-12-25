@@ -78,39 +78,6 @@ struct Corner {
 
 }  // namespace
 
-TEST(me_grab_zz_scan) {
-    Corner game;
-    if (!game.start()) return;
-    auto& w = *game.w;
-    int tried = 0, bad = 0;
-    for (int yaw : {0, -2500, -5000})
-        for (float vx : {480.f, 495.f, 510.f})
-            for (float vy : {-6.f, 0.f, 6.f})
-                for (float dx : {-16.5f, -8.f, 0.f, 3.f})
-                    for (float up = 5; up < 130; up += 5) {
-                        const float fall = dx / vx;
-                        game.fly({1890.231f + dx, 8854.207f, 3107.864f + up * fall + 800 * fall * fall}, {vx, vy, up}, yaw);
-                        int longest = 0, run = 0;
-                        std::string path;
-                        int last = -1;
-                        Vec3 at{}, v{};
-                        for (int i = 0; i < 24; ++i) {
-                            game.tick(1, 0);
-                            const int m = game.move();
-                            run = m == 14 ? run + 1 : 0;
-                            if (run > longest) longest = run, at = w.get_vec(game.pawn, "Location"), v = w.get_vec(game.pawn, "Velocity");
-                            if (m != last) path += " " + std::to_string(m) + "@" + std::to_string(i), last = m;
-                            if (m == 1 || m == 3) break;
-                        }
-                        ++tried;
-                        if (longest < 14) continue;
-                        if (++bad < 40)
-                            std::printf("    yaw %d vx %.0f vy %.0f dx %.1f up %.1f: grab %d at %.3f %.3f %.3f v %.3f %.3f %.4f ph %d |%s\n", yaw, double(vx), double(vy), double(dx),
-                                        double(up), longest, double(at.x), double(at.y), double(at.z), double(v.x), double(v.y), double(v.z), w.get_byte(game.pawn, "Physics"), path.c_str());
-                    }
-    std::printf("    %d of %d do not end in 14 ticks\n", bad, tried);
-}
-
 // The console stopped in this corner in the first play of chapter 2. Her hands go to a place inside the roof piece beside
 // her: each tick is 13 units into that piece and 1 down, and the slide is refused because its 1% push off the wall counts
 // more than the fall. So her speed is zero again on every tick. The rule of the PC holds her for ever.
