@@ -293,6 +293,9 @@ case('clip_time', 0xD023D0, 0xD02407, 'src/core/animtree.cpp:me_playback_length'
      [F('clip.SequenceLength', 'f', .1, 3, far=False), F('clip.RateScale', 'f', .5, 2, edges=[1.]), F('self.Rate', 'f', -2, 2, edges=[0., 1.]), F('mesh.GlobalAnimRateScale', 'f', .5, 2, edges=[1.]),
       F('self.SynchGroupName+0', 'i', choices=[0]), F('self.SynchGroupName+4', 'i', choices=[0])],
      [('ret', 'f')], ret='f', refs=ONE_CLIP, host_args=[], code=[(0xD045D0, 0xD04676)], title='UAnimNodeSequence::GetAnimPlaybackLength with GetGlobalPlayRate, in no group')
+case('clip_part', 0xD02C90, 0xD02CE1, 'src/core/animtree.cpp:me_normalized_position', CLIP,
+     [F('clip.SequenceLength', 'f', 0, 3, edges=[0.]), F('self.CurrentTime', 'f', -.5, 4, edges=[0.])],
+     [('ret', 'f')], ret='f', refs=ONE_CLIP, host_args=[], title='UAnimNodeSequence::GetNormalizedPosition')
 
 GROUP = 'self.Groups[0]'
 STEP = [f'seq{n}' for n in range(3)]

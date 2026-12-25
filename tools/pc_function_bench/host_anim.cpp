@@ -270,6 +270,10 @@ const pcbench::Register clip_time("clip_time", [](Bench& b) {
     auto tree = one_sequence(b);
     return [&b, tree] { b.number("ret") = me_playback_length(&tree->im, 0); };
 });
+const pcbench::Register clip_part("clip_part", [](Bench& b) {
+    auto tree = one_sequence(b);
+    return [&b, tree] { b.number("ret") = me_normalized_position(&tree->im, 0); };
+});
 
 // One tick of a node that keeps the clips of a group in step: three clips, all with weight.
 const pcbench::Register synch("tick_synch", [](Bench& b) {
