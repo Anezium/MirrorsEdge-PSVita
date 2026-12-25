@@ -1,5 +1,6 @@
 #include <cstdlib>
 #include <limits>
+#include <random>
 #include "test.h"
 #include "core/me_sp01.h"
 #include "core/mesh.h"
@@ -221,6 +222,31 @@ TEST(me_transfer_grade_order_primary_ramps_headroom_and_cache) {
     CHECK(!lut.rebuild_me(p,2.4f));
 }
 
+// The channels do not mix, so 256 levels in three channels are the whole cube of colours.
+TEST(me_transfer_table_of_256_levels_gives_the_same_picture) {
+    PostLut lut;
+    std::vector<PostLut::Row> direct(PostLut::direct_size);
+    std::mt19937 random(7);
+    const auto any = [&](float a, float b) { return a + (b - a) * float(random() >> 8) / float(1 << 24); };
+    double sum = 0, exact = 0;
+    int moved = 0, most = 0, count = 0;
+    for (int n = 0; n < 200; ++n) {
+        auto p = edge();
+        for (int k = 0; k < 3; ++k) p.highlights[k] = any(.6f, 2), p.midtones[k] = any(.5f, 2), p.shadows[k] = any(-.05f, .1f);
+        lut.rebuild_me(p, any(1.25f, 2.75f));
+        lut.direct(direct.data());
+        for (int i = 0; i < 256; ++i) for (int k = 0; k < 3; ++k, ++count) {
+            const float a = lut.last_pass(nullptr, i / 255.f, k) * 255, b = lut.last_pass(direct.data(), i / 255.f, k) * 255;
+            const int step = std::abs(int(a + .5f) - int(b + .5f));
+            moved += step > 0, most = std::max(most, step);
+            sum += std::fabs(a - b), exact = std::max(exact, double(std::fabs(a - b)));
+        }
+    }
+    std::printf("table of 256 levels: %d colours, largest gap %.4f of 255, mean %.5f; %d stored one step apart, most %d\n",
+                count, exact, sum / count, moved, most);
+    CHECK(exact < .25);
+    CHECK(most <= 1);
+}
 TEST(me_transfer_directional_planes_vertex_atlas_and_emission) {
     MeLightMap lm;
     lm.directional.resize(1);

@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 140)
+## Optimisations (`perf`, 141)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -72,6 +72,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Give casts of up to 224 units wider windows of their own](perf-wide-trace-windows.md) | engine | host-proven | Hands, ledge probes and tests of a point are longer than a walking step. |
 | [Give hot property names two ways per set](perf-property-cache-ways.md) | engine | host-proven | Competing spellings evicted names before the next property lookup. |
 | [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md) | engine | vita-measured | The GPU shaded walls that are hidden behind other walls. |
+| [Glare, sun haze, hits, taser and speed blur have a cheap way](perf-cheap-screen-effects.md) | engine | host-proven | These effects follow the PC, but each one costs too much of the frame to stay on, so they are off. |
 | [Hold the encoded animations of a level across its reload](perf-respawn-held-animations.md) | engine | host-proven | A respawn [loads the script levels again](rule-script-level-reload.md) behind a white screen. |
 | [Index actors by their Base for Matinee moves](perf-matinee-base-lookup.md) | engine | host-proven | When Matinee moves an actor, everything standing on it must follow. |
 | [Index the actor list by class for foreach iterators](perf-actor-class-index.md) | engine | host-proven | `foreach AllActors` and `DynamicActors` read every actor of the level to return none or two. |
@@ -169,7 +170,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 256)
+## Behaviour of the original engine (`rule`, 257)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -241,6 +242,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The graph of a prefab is a template, only the graph of a level runs](rule-prefab-graph-is-a-template.md) | engine | host-proven | A level package also holds the prefabs it places, each with its own Kismet graph. |
 | [The haze toward the sun is drawn, behind a key](rule-added-light-haze.md) | engine | host-proven | Toward the sun the PC fills the air with light. |
 | [The invisible volumes answer who passes them as on the PC](rule-volumes-that-let-pass.md) | engine | host-proven | Nobody had compared the rule that says which actor stops which. |
+| [The last pass reads a table of 256 levels and scales nothing](rule-last-pass-reads-256-levels.md) | engine | host-proven | The last pass runs on every pixel of every frame, effects or not. |
 | [The menus read and write settings, choose chapters and start a game with the operations of the PC](rule-interface-data-actions.md) | engine | host-proven | Eight operations of the menus had no code: the chapter page could not say which chapter it starts, and the sliders of the options could not publish their value. |
 | [The menus start a game with the console commands of the PC](rule-interface-start-commands.md) | engine | host-proven | New Game and the chapter pages ran their scripts to the end, and nothing started. |
 | [The nearly flat top of a hull does not answer for its side](rule-hull-top-is-not-its-side.md) | engine | host-proven | A wall run stopped by itself after a third of a second, at the height where the player should have run on. |

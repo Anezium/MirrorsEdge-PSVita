@@ -747,7 +747,11 @@ bool Renderer::create_pipelines(LogFn log) {
         // The separable LUT shader only reads our table; it has no level constants.
         const bool independent = post_lut_.me_curves || post_volume_ == PostVolume::W1Combat;
         const bool table = post_impl_ == "lut";
-        const char* program = independent ? (table ? "grade_w1_lut_f" : "grade_w1_f")
+#ifdef ME_VITA
+        post_direct_ = table_shift && post_lut_.me_curves && table && scene_width_ == width_ && scene_height_ == height_;
+        if (log) log(post_direct_ ? "render: last pass reads a table of 256 levels" : "render: last pass scales the colour");
+#endif
+        const char* program = post_direct_ ? "grade_direct_f" : independent ? (table ? "grade_w1_lut_f" : "grade_w1_f")
                                  : (table ? "grade_post_lut_f" : "grade_post_f");
         if (!load_program(program, "app0:shaders", false, &prog_grade_post_, log)) return false;
         const auto* tex = sceGxmProgramFindParameterByName(prog_grade_post_.gxm, "tex");
@@ -760,16 +764,22 @@ bool Renderer::create_pipelines(LogFn log) {
             const auto* lut=sceGxmProgramFindParameterByName(prog_grade_post_.gxm,"postLut");
             if (!lut) { error_="post LUT sampler missing"; return false; }
             post_lut_unit_=sceGxmProgramParameterGetResourceIndex(lut);
-            if (!alloc_block(&post_lut_mem_, sizeof(post_lut_.data), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+            constexpr size_t rows = PostLut::size + PostLut::direct_size;
+            if (!alloc_block(&post_lut_mem_, rows * sizeof(PostLut::Row), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                              SCE_GXM_MEMORY_ATTRIB_READ, "postLut", log)) return false;
             if (!post_lut_.me_curves) post_lut_.rebuild(display_gamma_, post_volume_);
-            std::memcpy(post_lut_mem_.base,post_lut_.data.data(),sizeof(post_lut_.data));
-            if (sceGxmTextureInitLinear(&post_lut_texture_,post_lut_mem_.base,
-                SCE_GXM_TEXTURE_FORMAT_F16F16F16F16_ABGR,PostLut::size,1,1)<0) return false;
-            sceGxmTextureSetMinFilter(&post_lut_texture_,SCE_GXM_TEXTURE_FILTER_LINEAR);
-            sceGxmTextureSetMagFilter(&post_lut_texture_,SCE_GXM_TEXTURE_FILTER_LINEAR);
-            sceGxmTextureSetUAddrMode(&post_lut_texture_,SCE_GXM_TEXTURE_ADDR_CLAMP);
-            sceGxmTextureSetVAddrMode(&post_lut_texture_,SCE_GXM_TEXTURE_ADDR_CLAMP);
+            upload_post_lut();
+            const auto table_texture = [](SceGxmTexture& out, const void* pixels, unsigned width) {
+                if (sceGxmTextureInitLinear(&out, pixels, SCE_GXM_TEXTURE_FORMAT_F16F16F16F16_ABGR, width, 1, 1) < 0) return false;
+                sceGxmTextureSetMinFilter(&out, SCE_GXM_TEXTURE_FILTER_LINEAR);
+                sceGxmTextureSetMagFilter(&out, SCE_GXM_TEXTURE_FILTER_LINEAR);
+                sceGxmTextureSetUAddrMode(&out, SCE_GXM_TEXTURE_ADDR_CLAMP);
+                sceGxmTextureSetVAddrMode(&out, SCE_GXM_TEXTURE_ADDR_CLAMP);
+                return true;
+            };
+            if (!table_texture(post_lut_texture_, post_lut_mem_.base, PostLut::size) ||
+                !table_texture(post_direct_texture_, static_cast<PostLut::Row*>(post_lut_mem_.base) + PostLut::size,
+                               PostLut::direct_size)) return false;
         }
         if (log) { char line[96]; std::snprintf(line,sizeof line,"render: post_impl %s display_gamma %.6f",post_impl_.c_str(),double(display_gamma_)); log(line); }
         const int rc = sceGxmShaderPatcherCreateFragmentProgram(patcher_, prog_grade_post_.id,
@@ -779,8 +789,9 @@ bool Renderer::create_pipelines(LogFn log) {
 #ifdef ME_VITA
         if (independent && table && (!create_fade_shader(log) || !create_death_shader(log))) return false;
         if (independent && table && speed_blur && scene_target_) create_speed_blur(log);
-        if (independent && table && (sun_haze || bloom)) create_light_pass(log);
+        if (independent && table && (sun_haze || bloom) && create_light_pass(log) && effects_cheap) create_cheap_light(log);
         if (independent && table && hit_pictures) create_hit_pass(log);
+        if (effects_cheap && (hit_.target || speed_.fs)) create_cheap_grade(log);
 #endif
     }
     const SceGxmProgramParameter* lit_pos =
@@ -3649,6 +3660,12 @@ void Renderer::draw_native_ui() {
     ui_frame_ ^= 1;
 }
 
+void Renderer::upload_post_lut() {
+    auto* rows = static_cast<PostLut::Row*>(post_lut_mem_.base);
+    std::memcpy(rows, post_lut_.data.data(), sizeof(post_lut_.data));
+    if (post_direct_) post_lut_.direct(rows + PostLut::size);
+}
+
 void Renderer::draw_upscale_quad() {
     if (!upscale_vertices_) return;
     sceGxmSetVertexProgram(context_, vertex_program_);
@@ -3669,13 +3686,15 @@ void Renderer::draw_upscale_quad() {
         sceGxmSetUniformDataF(uniforms, post_gamma_param_, 0, 1, &inverse_gamma);
     }
     unsigned scene_unit = fragment_post_ ? post_texture_unit_ : texture_unit_, table_unit = post_lut_unit_;
+    bool direct = post_direct_;
 #ifdef ME_VITA
     bool fades = fade_.fs && screen_fade_.amount > 0.f;
 #ifdef AMR_TEST_SWITCHES
     fades = fades && !test_switch::fade_not_drawn;
 #endif
     if (hit_.seen) {
-        draw_hit_grade(fades);
+        if (hit_is_cheap()) draw_cheap_hit();
+        else draw_hit_grade(fades);
         return;
     }
     if (speed_.shows() && !fades && !death_.shows(screen_fade_)) {
@@ -3690,6 +3709,7 @@ void Renderer::draw_upscale_quad() {
         return;
     }
     if (fades) {
+        direct = false;
         scene_unit = fade_.scene;
         table_unit = fade_.table;
         sceGxmSetFragmentProgram(context_, fade_.fs);
@@ -3700,6 +3720,7 @@ void Renderer::draw_upscale_quad() {
         sceGxmSetUniformDataF(uniforms, fade_.color, 0, 4, color);
         sceGxmSetUniformDataF(uniforms, fade_.gain, 0, 1, &gain);
     } else if (death_.shows(screen_fade_)) {
+        direct = false;
         scene_unit = death_.scene;
         table_unit = death_.table;
         sceGxmSetFragmentProgram(context_, death_.fs);
@@ -3715,7 +3736,7 @@ void Renderer::draw_upscale_quad() {
     }
 #endif
     if (fragment_post_ && post_impl_ == "lut") {
-        sceGxmSetFragmentTexture(context_, table_unit, &post_lut_texture_);
+        sceGxmSetFragmentTexture(context_, table_unit, direct ? &post_direct_texture_ : &post_lut_texture_);
     }
     sceGxmSetFragmentTexture(context_, scene_unit, &scene_texture_);
     sceGxmSetVertexStream(context_, 0, upscale_vertices_);
@@ -3937,7 +3958,12 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         PostLut::SceneSample before{finished_frames_ == frame_index_ ? scene_color_mem_.base : nullptr, scene_width_,
                                     scene_height_};
 #ifdef ME_VITA
-        if (light_.seen) before.light = light_.memory.base, before.light_width = kLightWidth, before.light_height = kLightHeight;
+        if (light_.seen) {
+            const bool small = light_is_small();
+            before.light = small ? sceGxmTextureGetData(&cheap_.picture) : light_.memory.base;
+            before.light_width = small ? GlowTerms::width : kLightWidth, before.light_height = small ? GlowTerms::height : kLightHeight;
+            before.light_moved = cheap_.direct;
+        }
 #endif
         const bool new_colours = post_lut_.me_curves ? post_lut_.adapt_me(sceKernelGetProcessTimeWide(), display_gamma_,
             exposure_, vertex_exposure_, before) : post_lut_.rebuild(display_gamma_, post_volume_);
@@ -3945,7 +3971,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             // set_display_gamma is called between frames. Drain all reads before
             // replacing a table still referenced by asynchronous GPU work.
             sceGxmFinish(context_);
-            std::memcpy(post_lut_mem_.base,post_lut_.data.data(),sizeof(post_lut_.data));
+            upload_post_lut();
         }
 #ifdef ME_VITA
         prepare_light(camera, new_colours);
@@ -4718,6 +4744,8 @@ void Renderer::shutdown() {
         if (fade_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, fade_.fragment.id);
         if (death_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, death_.fs);
         if (death_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, death_.fragment.id);
+        release_cheap_grade();
+        release_cheap_light();
         release_light_pass();
         release_hit_pass();
         release_speed_blur();
