@@ -659,11 +659,8 @@ static constexpr bool carried_old = false;
 
 void me_place_attached(World& world, const ScriptArray& attached, const Object* component, int depth) {
     if (depth > 8) return;
-    // A touch on the way runs a script, and that one can change the list.
-    std::vector<Object*> children;
-    children.reserve(size_t(std::max(attached.num, 0)));
-    for (int32_t i = 0; i < attached.num; ++i) children.push_back(object_array_at(attached, i));
-    for (auto* child : children) {
+    for (int32_t i = 0; i < attached.num; ++i) {
+        auto* child = object_array_at(attached, i);
         if (!world.is_live(child)) continue;
         const Vec3 from = world.get_vec(child, "Location");
         if (!me_place_on_bone(world, child, component)) continue;
