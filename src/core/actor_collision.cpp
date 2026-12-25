@@ -3286,17 +3286,19 @@ void touch_pairs(World& w, Object* pawn, const ActorShape& ps, std::set<Object*>
     // The actor scan leaves meshes to the level. A pawn can enter a non-blocking mesh while the mover
     // stands still, so CheckEncroachment on the mover cannot start this pair. Only check registered
     // touch sources. The box orders contacts, the cooked body decides whether they really touch.
-    if (by_time && w.kismet() && collision_world() && bool_prop(pawn, CollideActors)) {
-        for (auto* other : w.kismet()->touch_movers()) {
+    auto* events = w.kismet();
+    auto* geometry = collision_world();
+    if (by_time && events && geometry && bool_prop(pawn, CollideActors)) {
+        for (auto* other : events->touch_movers()) {
             if (!w.is_live(other) || !bool_prop(other, CollideActors) || touching.count(other) ||
                 is_based_on(pawn, other) || is_based_on(other, pawn)) continue;
             auto* component = object_prop(other, CollisionComponent);
             if (!component || !class_contains(component, StaticMesh) || !trace_flag(component, ComponentCollides) ||
                 !trace_flag(component, BlockNonZeroExtent) || blocks_source(pawn, other, component)) continue;
             Vec3 lo, hi;
-            if (!collision_world()->component_box(component, &lo, &hi)) continue;
+            if (!geometry->component_box(component, &lo, &hi)) continue;
             ActorShape box{ActorShape::Kind::Box, vmul(vadd(lo, hi), .5f), vmul(vsub(hi, lo), .5f), component};
-            if (shapes_overlap(ps, box) && collision_world()->overlaps_component(component, ps.location, ps.half_extent)) {
+            if (shapes_overlap(ps, box) && geometry->overlaps_component(component, ps.location, ps.half_extent)) {
                 seen.push_back(other);
                 fresh.push_back({touch_time(ps, pawn_movement_info(pawn).moves, box), other});
             }
