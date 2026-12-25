@@ -449,6 +449,8 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
         const auto& d = geometry.draws[di];
         if ((d.flags & kSceneInitiallyHidden) || d.material_index < 0 || ((d.flags & kSceneDecal) && !decals)) continue;
         const auto& m = scene.materials[d.material_index];
+        static const char* hidden = std::getenv("ME_HIDE_MATERIAL");  // a part of the names, for a pane that is broken on the PC
+        if (hidden && m.name.find(hidden) != std::string::npos) continue;
         const bool blended = m.flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate);
         if (blended != (pass == 1)) continue;
         for (uint32_t t = 0; t + 2 < d.index_count; t += 3) {
@@ -505,6 +507,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             }
         }
     }
+    static const bool linear_glass = std::getenv("ME_LINEAR_GLASS"), root_glass = std::getenv("ME_ROOT_GLASS");
     for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) {
         const size_t i = size_t(y) * width + x;
         float* rgb = &out.rgb[i * 3];
@@ -533,7 +536,13 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
                 frame = decals_exact ? std::min(1.f, encode(me::beam::decode(frame) * s.rgb[k] * s.rgb[k])) :
                     s.blend == 'm' ? darken_frame(frame, s.rgb[k]) : brighten_frame(frame, s.rgb[k]);
                 break;
-            default: frame = encode(s.rgb[k] * view.exposure) * s.alpha + frame * (1 - s.alpha);
+            default:
+                if (linear_glass) frame = encode(s.rgb[k] * view.exposure * s.alpha + me::beam::decode(frame) * (1 - s.alpha));  // the PC way
+                else if (root_glass) {  // what a changed opacity in the picture can do: right for a black layer and for one as bright as what is behind
+                    const float c = encode(s.rgb[k] * view.exposure), a = 1 - std::pow(1 - s.alpha, 1 / 2.2f);
+                    frame = c * a + frame * (1 - a);
+                }
+                else frame = encode(s.rgb[k] * view.exposure) * s.alpha + frame * (1 - s.alpha);
             }
             rgb[k] = me::beam::decode(frame) / view.exposure;
         }
