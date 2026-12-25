@@ -45,7 +45,11 @@ The same with 800 moves each in Stormdrain_Std, Std_Art, StdP_Art and StdE_Art: 
 the others are within .001. Of 19,500 further rows (seeds 22 and 31 to 36) 4 differ, each at the last bit of a limit. The element was missing in 249 of the box traces and wrong or missing in none now.
 Unit cases: `hull_check_a_box_meets_one_triangle_like_the_pc` with nine answers of the PC function, `alc3_contact_names_its_material`.
 
-## Which meshes of the other chapters it touches
+## Limits and reuse
+- Two triangles that are met at the same time: the PC keeps the first of its walk through the tree, which begins with the nearer
+  child. We take the first triangle of the package. In 1,500 traces against all things 3 normals differed.
+- A box that stands still still uses `triangle_box_overlap`.
+- It needs a collision cook with solids, and the revision of the core changes, so every collision file is cooked again.
 
 Beyond chapter 2, 16 actors have an element that a body now meets by its triangles. A build with this change plays these places:
 
@@ -69,9 +73,3 @@ Beyond chapter 2, 16 actors have an element that a body now meets by its triangl
 | Scraper_Mill | StaticMeshActor_470, SupportPillarDoorFrame_01 | -3186 6182 72584 |
 
 Escape, Convoy, Cranes, Mall and Subway have none.
-
-## Limits and reuse
-- Two triangles that are met at the same time: the PC keeps the first of its walk through the tree, which begins with the nearer
-  child. We take the first triangle of the package. In 1,500 traces against all things 3 normals differed.
-- A box that stands still still uses `triangle_box_overlap`.
-- It needs a collision cook with solids, and the revision of the core changes, so every collision file is cooked again.
