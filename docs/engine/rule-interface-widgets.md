@@ -68,7 +68,8 @@ width they share, new screen, key, start of a page and five script functions, 22
 MEASURED, the rest: `tools/ui_tree_bench/rest.py`, seeds 1 to 4, 400 rounds each: start, styles and docks of an upright scroll bar
 (0x00c846d0, 0x00c82330, 0x00c789a0), styles of the tab buttons (0x00e9aec0), docks of a list (0x00c867e0), AddedChild (0x00c55e50),
 Registered and Unregistered of a store (0x00cb11f0, 0x00cb1230), its empty list (0x00c46be0) and the name Images (0x00cb93c0): 9,391
-values, 0 different. Seven faults put in on purpose were found. READ: 0x00c56f10 and 0x00c6d8a0 only serve the mouse, 0x00c1e950 the editor.
+values, 0 different. Seven faults put in on purpose were found. READ: 0x00c56f10 and 0x00c6d8a0 only serve the mouse, 0x00c1e950 an
+effect that the game never draws (rule-no-blur-when-a-menu-opens.md).
 MEASURED, bar of a time trial: `tools/ui_tree_bench/race.py`, seeds 1 to 3, 1,000 bars each, lying or upright: texts, pictures, each
 tile, text and shadow of 0x0127A450 and 0x01279360, and the four edges of the safe region 0x00E996B0: 88,166 values, 0 different.
 Found by it: the yard is 1.0936133, the upright bar has a shadow without width, four constants of the safe region were rounded.

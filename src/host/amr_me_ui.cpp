@@ -338,7 +338,7 @@ int open(Linker& linker, const ConfigDb& config, float width, float height, cons
         const char* frames = std::getenv("ME_FRAMES");
         for (int i = frames ? std::atoi(frames) : 0; i > 0; --i) {
             runtime.tick(1.f / 30.f);
-            if (std::getenv("ME_LAYER")) std::printf("layer\t%d\t%.4g\t%zu texts\n", ui::background_pale(runtime), double(ui::menu_fade(runtime)), ui::drawn(runtime).strings.size());
+            if (std::getenv("ME_LAYER")) std::printf("layer\t%d\t%zu texts\n", ui::background_pale(runtime), ui::drawn(runtime).strings.size());
         }
     };
     wait();
@@ -369,9 +369,8 @@ int open(Linker& linker, const ConfigDb& config, float width, float height, cons
             std::printf("quad\t%s\t%g %g %g %g\t%g %g %g %g\t%g %g %g %g\n", q.texture ? q.texture->path().c_str() : "",
                         q.x[0], q.y[0], q.x[2], q.y[2], q.u0, q.v0, q.u1, q.v1, q.color[0], q.color[1], q.color[2], q.color[3]);
         const char* game = std::getenv("ME_GAME");
-        const float fade = ui::menu_fade(runtime);
-        std::fprintf(stderr, "layer\tpale %d, fade %g\n", ui::background_pale(runtime), double(fade));
-        if (!write_ui_picture(list, fade, int(width), int(height), game ? game : "", file)) std::fprintf(stderr, "no picture\n");
+        std::fprintf(stderr, "layer\tpale %d\n", ui::background_pale(runtime));
+        if (!write_ui_picture(list, 1.f, int(width), int(height), game ? game : "", file)) std::fprintf(stderr, "no picture\n");
     }
     for (const auto& line : vm.log()) std::fprintf(stderr, "log\t%s\n", line.c_str());
     for (const auto& name : vm.missing_natives()) std::printf("missing\t%s\n", name.c_str());

@@ -35,7 +35,7 @@ fonts that change with the scene, the moving columns, and the pale game behind t
 - The order of widgets with a `ZDepth`: a child whose rounded up depth is larger is drawn first, so behind (sort 0x00c3bb90, flushed
   after each scene, 0x011e6eb0). Before, the focused child came last and the panel of the message box covered its own text. The depth
   also moves the rectangle away from the eye, a plane seen under 90 degrees (0x00c39e20); depths add up through the parents.
-- `menu_fade`: the opacity of the whole interface while a scene comes or goes (TdUIBlurEffect, 0x012ce1d0). `forget_drawn` frees the
+- A scene that comes or goes has no effect of its own (rule-no-blur-when-a-menu-opens.md). `forget_drawn` frees the
   texts of a scene that closes, and the fonts with the last one: 11, 24, 37, 24, 11 texts while pages open and close.
 
 ## Why it is safe
@@ -75,5 +75,4 @@ is 36.4 MB, 51.9 MB before the 62 pictures were made smaller; one full screen pi
 ## Limits and reuse
 Any game of the engine: the pack is keyed by the path of the texture, the list of packages is the only part of this game.
 - Nothing was seen on the console. To watch there: the time of the first page (10 reads, 0.5 MB) and the cost of the two programs.
-- The PC also blurs the menu during the first eighth of a second of that fade. That is left out: it needs a copy of the picture.
 - The game does not open the scenes yet.
