@@ -1169,9 +1169,9 @@ Object* World::game_engine() {
 }
 
 Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const Rot3& rot,
-                     Object* tmpl, std::string* why, Object* instigator) {
+                     Object* tmpl, std::string* why, Object* instigator, bool anywhere) {
     Object* a = make_actor(cls, owner, tag, tmpl, why);
-    return a ? enter_actor(a, owner, loc, rot, why, instigator) : nullptr;
+    return a ? enter_actor(a, owner, loc, rot, why, instigator, anywhere) : nullptr;
 }
 
 Object* World::make_actor(Class* cls, Object* owner, Name tag, Object* tmpl, std::string* why) {
@@ -1228,7 +1228,7 @@ void World::discard_actor(Object* a) {
 }
 
 Object* World::enter_actor(Object* a, Object* owner, const Vec3& loc, const Rot3& rot, std::string* why,
-                           Object* instigator) {
+                           Object* instigator, bool anywhere) {
     auto refuse = [&](const char* m) -> Object* {
         if (why) *why = m;
         return nullptr;
@@ -1271,6 +1271,12 @@ Object* World::enter_actor(Object* a, Object* owner, const Vec3& loc, const Rot3
         pre_begin(a);
         if (!is_live(a)) return refuse("destroyed in PreBeginPlay");
         actor_spawn_zone(*this, a);
+        // PC 0x00c1596b..0x00c159c5: CheckEncroachment at the place where he already is, then DestroyActor.
+        if (!anywhere && lk_.profile() == GameProfile::MirrorsEdge && actor_destination_encroached(*this, a, get_vec(a, "Location"))) {
+            if (host_trace) std::fprintf(stderr, "DW_NATIVE\tRefused\t%s\t%s\n", a->path().c_str(), a->cls->path().c_str());
+            destroy(a);
+            return refuse("it would stand in another actor");
+        }
         native_begin(a);
         if (!is_live(a)) return refuse("destroyed in BeginPlay");
     } else if (begun_play_) {
@@ -2325,7 +2331,7 @@ void n_Spawn(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (!room) why = "no room";
     }
     Object* a = (room && cls && cls->kind == ObjKind::Class)
-                    ? w.spawn(static_cast<Class*>(cls), owner, tag, loc, rot, tmpl, &why, w.get_object(self, "Instigator"))
+                    ? w.spawn(static_cast<Class*>(cls), owner, tag, loc, rot, tmpl, &why, w.get_object(self, "Instigator"), anywhere)
                     : nullptr;
     if (!a) vm.log().push_back("Spawn " + (cls ? cls->path() : std::string("None")) + " failed: " + why);
     if (r) put_object(r, a);
