@@ -13731,6 +13731,7 @@ TEST(me_flight_the_loose_door_of_the_office_stays_under_a_blow_and_bullets) {
 // Her barge on the same door, against the PC (25 Dec 2026, loose-door-pc, dtouch and dblow): run and press, then a press
 // from a stand against it. The first movement is that of the PC, the foot slides farther before it rests.
 TEST(me_flight_a_barge_moves_the_loose_door_of_the_office) {
+    const LooseNewWay way;
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
     for (const bool runs : {true, false}) {
