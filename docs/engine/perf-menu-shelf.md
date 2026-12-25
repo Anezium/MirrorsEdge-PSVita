@@ -50,11 +50,19 @@ MEASURED on the host, on the source of the g16 rehearsal (264d7daa) with this ch
   every property of every object, without what is on the shelf (`AMR_STATE_HASH_SKIP_SCENES=1`), are the same.
 - What a page draws, rectangle by rectangle (`drawn` of `me_route_menus.h`): 21 pages and empty screens and one window, the
   same as before. With skins that stay away, 19 of 22 differ.
-- `tests/test_me_menus_play.py`: 31 of 32. The other one, the floor of the title, fails without this change too.
+- `tests/test_me_menus_play.py`: 31 of 32. The other one, the floor of the title, failed
+  without this change too; it passes on g16.
 - With the address checker: the 32 menu tests and Flight up to tick 15,900 with the pause and its pages at 60, 900, 4,000 and
   15,900: no use of freed memory. A read put in after the release was found.
 - Unit tests ui, menu, package, instance, linker, streaming, config, vm, world: 0 failed. The program of the console links.
 - Fifty visits: the same number of pieces left behind, 143 KB before and 146 KB after for 38 visits.
+
+MEASURED on the host, on g16 (2f61f0b7) with this change, all on one stage cooked by the g16 rehearsal:
+- OFF, against the program of g16 without the change: Flight to its end, 16,892 ticks, the same render time of all actors after
+  each tick and the same hash of every property of every object each 100 ticks, nothing left out; the same 23 drawn screens;
+  the training, 8,218 frames, the same table but for the memory of the process.
+- ON against off: the same, without what is on the shelf. `ME_SCENES_CHECK=1`: 7,259 and 3,095 objects, 0 differ.
+- `tests/test_me_menus_play.py`: 32 of 32, off and on. The unit tests named above: 0 failed. The program of the console links.
 
 ## Gain
 | | Host, MEASURED | Vita, COMPUTED (0.844) |
