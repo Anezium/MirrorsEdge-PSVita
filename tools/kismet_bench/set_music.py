@@ -22,7 +22,7 @@ def main(path):
     op, _ = pc.make('SeqAct_SetMusicTrack')
     cases, bad, values, added, ways = 0, 0, 0, 0, [0, 0, 0]
     for line, row in enumerate(pathlib.Path(path).read_text().splitlines(), 1):
-        way, before, new, after = row.split('\t')
+        way, before, new, after = row.split('\t')[:4]
         rows = [int(x) for x in before.split(',') if x]
         bank, count = pc.alloc(0x100), len(rows) // ROW
         pc.write(bank + 0x9C, '<III', pc.new(f'<{len(rows)}I', *rows) if rows else 0, count, count)

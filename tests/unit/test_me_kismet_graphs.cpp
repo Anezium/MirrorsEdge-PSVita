@@ -179,6 +179,7 @@ struct Graphs {
         if (op.type == "SeqAct_Switch") say("Indices");
         if (op.type == "SeqAct_RandomSwitch") say("AutoDisabledIndices");
         if (op.type == "SeqCond_Increment") say("ValueA");
+        if (op.type == "SeqAct_SetInt" || op.type == "SeqAct_SetFloat") say("Value"), say("Target");
         return s;
     }
     std::string impulses(Object* o) {
@@ -221,7 +222,8 @@ struct Graphs {
             }
         for (int i = 1 + int(dice(2)); i-- > 0;) add("Engine.SeqVar_Bool", seq);
         if (linked)
-            for (const char* type : {"Engine.SeqVar_RandomFloat", "Engine.SeqVar_Float", "Engine.SeqVar_RandomFloat", "Engine.SeqVar_Int", "Engine.SeqVar_Int"}) add(type, seq);
+            for (const char* type : {"Engine.SeqVar_RandomFloat", "Engine.SeqVar_Float", "Engine.SeqVar_RandomFloat", "Engine.SeqVar_Int", "Engine.SeqVar_Int",
+                                     "Engine.SeqAct_SetInt", "Engine.SeqAct_SetInt", "Engine.SeqAct_SetFloat"}) add(type, seq);
         if (nested && depth < 2)
             for (int i = depth ? int(dice(4) == 0) : int(dice(3)); i-- > 0;) {
                 const int child = add("Engine.Sequence", seq);
@@ -298,6 +300,8 @@ struct Graphs {
         if (op.type == "SeqAct_Delay") put(at(o, "Duration"), float(dice(8)) / 16.f);
         if (op.type == "SeqAct_Gate") flag(at(o, "bOpen"), dice(2)), put(at(o, "AutoCloseCount"), int32_t(dice(4)));
         if (op.type == "SeqCond_Increment") put(at(o, "ValueB"), int32_t(1 + dice(9))), put(at(o, "IncrementAmount"), int32_t(1));
+        if (op.type == "SeqAct_SetInt") put(at(o, "Value"), int32_t(dice(9)));
+        if (op.type == "SeqAct_SetFloat") put(at(o, "Value"), float(dice(5)) / 32.f);
         if (op.type == "SeqAct_Switch") {
             flag(at(o, "bLooping"), dice(2));
             flag(at(o, "bAutoDisableLinks"), dice(5) == 0);
@@ -333,6 +337,8 @@ struct Graphs {
                 name_link(o, field, to);
             };
             if (op.type == "SeqAct_Interp") some("PlayRate", {"SeqVar_Float", "SeqVar_RandomFloat"}), some("bIsSkippable", {"SeqVar_Bool"});
+            if (op.type == "SeqAct_SetInt") some("Value", {"SeqVar_Int"}), some("Target", {"SeqVar_Int"});
+            if (op.type == "SeqAct_SetFloat") some("Value", {"SeqVar_Float", "SeqVar_RandomFloat"}), some("Target", {"SeqVar_Float"});
             if (op.type == "SeqAct_Delay") some("Duration", {"SeqVar_Float", "SeqVar_RandomFloat"});
             if (op.type == "SeqEvent_RemoteEvent") some("MaxTriggerCount", {"SeqVar_Int"});
         }

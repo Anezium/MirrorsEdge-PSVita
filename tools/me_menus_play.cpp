@@ -106,6 +106,12 @@ void list(World& w, const std::string& word) {
             if (!value.data) continue;
             if (value.property->pk == PropKind::Object && value.object()) std::cout << '\t' << name << '=' << value.object()->path();
             if (value.property->pk == PropKind::Bool && value.flag()) std::cout << '\t' << name;
+            if (value.property->pk == PropKind::Int) std::cout << '\t' << name << '=' << value.as<int32_t>(PropKind::Int);
+            if (value.property->pk == PropKind::Array && prop_inner(value.property)->pk == PropKind::Int) {
+                std::cout << '\t' << name << "=[";
+                for (int32_t i = 0; i < value.array().num; ++i) std::cout << (i ? " " : "") << value.element(i).as<int32_t>(PropKind::Int);
+                std::cout << ']';
+            }
             if (value.property->pk == PropKind::Str) std::cout << "\t" << name << "=\"" << str_get(value.array()) << "\"";
             if (value.property->pk == PropKind::Name) std::cout << '\t' << name << '=' << names().str(value.as<Name>(PropKind::Name));
         }

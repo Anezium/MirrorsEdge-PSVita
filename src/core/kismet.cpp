@@ -2752,6 +2752,20 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             if (auto* named = resolve_named(variable)) variable = named;
             if (variable && variable->props) float_put(kprop(variable, KFloatValue), variable->props, result);
         }
+    } else if (lk_.profile() == GameProfile::MirrorsEdge && (cls == "Engine.SeqAct_SetInt" || cls == "Engine.SeqAct_SetFloat")) {
+        // 0x00e18890 and 0x00e187d0: the field Value, which the linked variables have filled, goes into the field Target.
+        Property *from = world_.prop_of(op, "Value"), *to = world_.prop_of(op, "Target");
+        if (from && to && op->props && from->pk == to->pk) {
+            std::memcpy(op->props + to->offset, op->props + from->offset, 4);
+            for (auto* variable : named_variables(op, "Target")) {
+                if (from->pk == PropKind::Int) {
+                    set_var_int(variable, int_at(from, op->props));
+                    continue;
+                }
+                if (auto* named = resolve_named(variable)) variable = named;
+                if (variable && variable->props) float_put(kprop(variable, KFloatValue), variable->props, world_.get_float(op, "Value"));
+            }
+        }
     } else if (retail_extent_enabled() && cls == "Engine.SeqAct_SetFloat") {
         float result = 0.f;
         bool found = false;
@@ -2767,8 +2781,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             if (auto* named = resolve_named(variable)) variable = named;
             if (variable && variable->props) float_put(kprop(variable, KFloatValue), variable->props, result);
         }
-    } else if (cls == "Engine.SeqAct_SetInt" &&
-               (retail_extent_enabled() || lk_.profile() == GameProfile::MirrorsEdge)) {
+    } else if (cls == "Engine.SeqAct_SetInt" && retail_extent_enabled()) {
         int32_t result = 0;
         const auto values = named_variables(op, "Value");
         if (!values.empty()) {
@@ -2786,7 +2799,9 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         for (auto* target : named_variables(op, "Target")) set_var_int(target, result);
     } else if (retail_extent_enabled() && cls == "Engine.SeqAct_SetObject") {
         const auto values = named_variables(op, "Value");
-        auto* value = values.empty() ? world_.get_object(op, "DefaultValue") : var_object(values.front());
+        auto* value = values.empty() ? nullptr : var_object(values.front());
+        // 0x00e089d0: an empty variable gives the default too.
+        if (values.empty() || (!value && lk_.profile() == GameProfile::MirrorsEdge)) value = world_.get_object(op, "DefaultValue");
         for (auto* target : named_variables(op, "Target")) {
             if (!kprop(target, KObjValue)) target = resolve_named(target);
             if (target) kset_object(target, KObjValue, value);
