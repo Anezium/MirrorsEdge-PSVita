@@ -3,7 +3,7 @@ title: The title has its song and the menus have their clicks, on one output tha
 kind: rule
 scope: game
 status: host-proven
-commits: [5e599cff, df7ab3db, 2e59aa6d, cea6d642, ed86c342]
+commits: [5e599cff, df7ab3db, 2e59aa6d, cea6d642, ed86c342, 6a61ed1e]
 files: [src/core/kismet.cpp, src/core/kismet.h, src/core/music_tracks.cpp, src/core/audio_runtime.cpp, src/core/audio_data.cpp, src/core/audio_data.h, src/core/streaming.cpp, src/core/me_title.cpp, src/core/me_menus.cpp, src/core/ui/base_scene.cpp, src/vita/audio_out.cpp, src/vita/me_audio_bridge.cpp, src/vita/me_main.cpp, tools/me_cook_audio.cpp, tools/kismet_bench/set_music.py, tools/kismet_bench/graphs.py]
 games: [Mirror's Edge]
 ---
@@ -37,7 +37,9 @@ Each of these alone was enough:
 ## Proof
 - `set_music.py`: 3 x 4,000 random banks, 272,727 values, none differs from the PC. It stopped at the first case before.
 - `graphs.py` with the two actions: 540 graphs, 1,086,321 values, none differs. SetInt ran 2,119 times in the last 300 of them.
-- `me_set_int_and_float_fill_their_targets`: the number of the action, then that of a linked variable. NOT RUN YET.
+- `me_set_int_and_float_fill_their_targets`: the number of the action, then that of a linked variable. Green on the merged tree of g20 (26510c15).
+- `me_vita_glue_audio_a_change_of_zone_gives_no_volume_of_its_own`: 30 % before the change of the bank, after it, and in the next title.
+- MEASURED on the host: title, chapter 1, its pause, title again. The clicks of the pause are heard, the song of the title starts once each time.
 - `me_vita_glue_audio_keeps_one_port_for_all_worlds`, `me_audio_bank_of_the_menus_beside_a_level`.
 - `me_menus_play title` with sound: `A_M_Menu` starts by itself, fades in for 2 s and plays through the menus; another song
   crosses over with it; the first one comes back.

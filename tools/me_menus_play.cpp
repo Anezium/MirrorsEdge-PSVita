@@ -471,6 +471,7 @@ int main(int argc, char** argv) try {
             }
             if (step.rfind("words:", 0) == 0) {  // words:<film>:<map>[:<picture>]: what the script writes over that film, drawn from ME_PICTURES
                 const auto words = cut(step);
+                if (words.size() > 3) menus.runtime().resize(960.f, 544.f);  // the screen of the picture
                 const auto over = ui::loading_words(menus.runtime(), words.at(1), words.size() > 2 ? words[2] : "");
                 std::map<std::pair<int, std::string>, int> rows;
                 for (const auto& c : over.letters) ++rows[{int(c.y), over.pages[c.page]}];

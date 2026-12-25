@@ -2,7 +2,7 @@
 title: The city behind the menu shows the chosen chapter in red, and its water has light and waves
 kind: rule
 scope: engine
-status: proposed
+status: host-proven
 commits: [cb2ae73e, d15310f4, 593e1566, 5a108e57, af27909e]
 files: [tools/me_material_states.h, tools/me_diffuse_material.h, tools/me_waves_material.h, tools/me_sp01_cook.cpp, src/core/me_waves.h, src/vita/me_title_city.cpp, src/vita/render.cpp, shaders/tex_waves_f.cg, tests/unit/test_me_waves.cpp]
 games: [Mirror's Edge]
@@ -34,7 +34,8 @@ In the city behind the menu the building of the chosen chapter stayed white, the
 ## Proof
 - `me_waves_match_and_survive_the_name`, `me_waves_refuse_another_graph`, `me_waves_keep_their_place_after_hours`.
 - MEASURED on the host: 45 draws as before, 107 materials with the looks, 1 additive one, 13.2 MB for the city.
-- The walk that chooses a chapter and sees its building go to 1: NOT RUN YET.
+- MEASURED on the host, a walk through the chapters of the title with a save (26510c15): the parameter `Selected` is 1 for
+  `MI_SP00_01` alone when the page opens, and for `MI_SP01a_01` alone after one step to the right. The picture was not looked at.
 
 ## Gain
 A look costs video memory only. The waves are one more read of a texture on the water. Nothing was measured on the console.

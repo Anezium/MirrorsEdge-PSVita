@@ -28,14 +28,15 @@ def package(*rows):
 
 FACTORY = package(("SkeletalMesh", "SK_Rat", 0, 4, b""), ("ActorFactoryPhysicsAsset", "Factory", 0, 4, tag("SkeletalMesh", 1)),
                   ("ActorFactoryPhysicsAsset", "Default__Factory", 0x200, 4, tag("SkeletalMesh", 1)),
-                  ("ActorFactoryRigidBody", "Vent", 0, 4, tag("StaticMesh", 1)), ("ActorFactoryEmitter", "Smoke", 0, 4, b""))
+                  ("ActorFactoryRigidBody", "Vent", 0, 4, tag("StaticMesh", 1)), ("ActorFactoryEmitter", "Smoke", 0, 4, b""),
+                  ("ActorFactoryStaticMesh", "Still", 0, 4, tag("StaticMesh", 1)))
 
 
 class LooseMeshes(unittest.TestCase):
     def red(self, cast, files=("rat.vsk",), static=("sk_rat",)):
         return list(loose_meshes.missing("Std", loose_meshes.wanted(FACTORY), cast, set(files), set(static)))
 
-    def test_a_factory_needs_its_mesh_and_a_template_none(self):
+    def test_a_factory_needs_its_mesh_and_a_template_or_a_still_one_none(self):
         self.assertEqual(list(loose_meshes.wanted(FACTORY)), [("factory", 2, "SK_Rat", False), ("factory", 4, "SK_Rat", True)])
         good = {("std", 2): ("rat.vsk", "CH_Rat.SK_Rat", "factory")}
         self.assertEqual(self.red(good), [])

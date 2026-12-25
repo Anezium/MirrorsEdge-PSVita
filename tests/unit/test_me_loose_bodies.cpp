@@ -1,4 +1,5 @@
 // Loose props of the levels: who gets a body, what wakes it, what it says when it touches, and what it costs asleep.
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -8,9 +9,12 @@
 
 #include "core/animtree.h"
 #include "core/me_factories.h"
+#include "core/me_level_factories.h"
 #include "core/me_rigid_body.h"
 #include "core/movement.h"
 #include "core/particle_source.h"
+#include "core/scene_binding.h"
+#include "core/streaming.h"
 #include "me_one_map.h"
 #include "test.h"
 #include "vita/me_sp01_vita.h"
@@ -39,7 +43,7 @@ struct Loose {
     GeometryCollisionWorld ground;
     CollisionWorld* before = collision_world();
 
-    explicit Loose(const std::string& name) : map(name, std::getenv("ME_SP01_DATA"), folder_of(name)) {
+    explicit Loose(const std::string& name) : map(name, std::getenv("ME_SP01_DATA"), folder_of(name.substr(0, name.find(',')))) {
         map.rt.vm->me_state = &state;
         set_collision_world(&ground);
     }
@@ -397,6 +401,71 @@ TEST(me_loose_prop_the_level_drops_weights_and_wreck) {
     };
     CHECK(run("Factory_Roof-Lbay_Spt", {1671, 1672}, 1) == std::make_pair(size_t(2), size_t(2)));
     CHECK(run("Boat_Deck_Spt", {6676, 6677, 6678}, 6) == std::make_pair(size_t(3), size_t(0)));
+}
+
+// What a factory makes stands in the persistent level and no package holds it. The picture has its mesh once, as for the cars of
+// the traffic: every piece is drawn where it lies, and nothing is left when the level takes it away.
+TEST(me_loose_prop_is_drawn_where_it_lies) {
+    if (!has("Boat_p") || !has("Boat_Deck_Spt")) return;
+    Loose game("Boat_p,Boat_Deck_Spt");
+    auto& w = game.w;
+    std::string why;
+    CHECK(w.kismet()->initialize({"Boat_Deck_Spt"}, &why));
+    std::vector<Object*> actions;
+    std::vector<SceneBinding> rows;  // as the cook writes them
+    for (auto* o : w.linker().objects()) {
+        if (!o || !o->package || o->package->name() != "Boat_Deck_Spt" || o->export_index < 6675 || o->export_index > 6677) continue;
+        actions.push_back(o);
+        auto *factory = w.get_object(o, "Factory"), *place = me_factory_place(o);
+        CHECK(factory && place && me_made_class(factory));
+        if (!factory || !place) return;
+        SceneBinding b;
+        b.actor = SceneBinding::any_actor;
+        b.component = w.get_object(factory, "StaticMesh")->path();
+        b.level = place->outer->path();
+        for (int k = 0; k < 4; ++k) b.baked_actor[5 * k] = 1.f;
+        b.baked_actor[12] = 100.f;
+        if (std::none_of(rows.begin(), rows.end(), [&](const SceneBinding& r) { return r.component == b.component; })) rows.push_back(b);
+    }
+    CHECK_EQ(actions.size(), size_t(3));
+    StreamingState stream;  // the persistent level has no row there
+    stream.loaded(stream.add_level("Boat_Deck_Spt", ""), true);
+    SceneBindingPlan plan(rows);
+    const auto* kind = w.linker().find_class("Engine.KActorSpawnable");
+    int shown = 0, wrong = 0, ticks = 0;
+    const auto look = [&](const std::vector<SceneBindingState>& states) {
+        std::vector<Vec3> drawn;
+        for (size_t i = 0; i < rows.size(); ++i)
+            for (uint32_t k = 0; k < states[i].count; ++k) {
+                const auto& s = states[states[i].first + k];
+                float at[16];
+                scene_matrix_multiply(s.delta, rows[i].baked_actor, at);
+                if (s.visible) drawn.push_back({at[12], at[13], at[14]});
+            }
+        size_t cursor = 0;
+        int lost = 0;
+        while (auto* a = w.next_actor_of_class(kind, &cursor)) {
+            if (!w.is_live(a) || w.get_bool(a, "bHidden")) continue;
+            const Vec3 p = w.get_vec(a, "Location");
+            const auto it = std::find_if(drawn.begin(), drawn.end(), [&](const Vec3& d) { return std::hypot(d.x - p.x, d.y - p.y, d.z - p.z) < .1f; });
+            if (it == drawn.end()) ++lost;
+            else drawn.erase(it), ++shown;
+        }
+        wrong += lost || !drawn.empty();
+    };
+    for (auto* action : actions) CHECK(w.kismet()->activate_input(action, 0));
+    for (; ticks < 6 * 30 + 15; ++ticks) {
+        w.kismet()->tick(kTick);
+        game.bodies.step(w, kTick);
+        look(plan.sync(w, &stream));
+        look(sync_scene_bindings(rows, w, &stream));
+    }
+    size_t left = 0;
+    for (const auto& s : plan.sync(w, &stream)) left += s.visible && !s.count;
+    std::printf("    %zu meshes, drawn %d times in %d ticks, %d wrong, %zu left\n", rows.size(), shown, ticks, wrong, left);
+    CHECK(shown > 600);  // three pieces for five seconds, looked at twice
+    CHECK_EQ(wrong, 0);
+    CHECK_EQ(left, size_t(0));
 }
 
 // 0x00ee1a00: a StaticMeshActor is bStatic, so the one action of the levels that asks for it in play (chapter 4) gets nothing on the PC either.
