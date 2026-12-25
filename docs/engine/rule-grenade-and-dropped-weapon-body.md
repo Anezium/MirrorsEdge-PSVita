@@ -3,7 +3,7 @@ title: A thrown grenade and a dropped weapon are moved by one rigid body
 kind: rule
 scope: engine
 status: host-proven
-commits: [3c6cb2e3, 7ceece6c, 4b395524, b9589a8a, 8dd1ddc8, d5c47809, 42a52a32, 423731ed, 9d0c57e8, b803766e, 213fbf4b, 811c0d23, e7dd5005, 5c3835f1, 512cc01f]
+commits: [3c6cb2e3, 7ceece6c, 4b395524, b9589a8a, 8dd1ddc8, d5c47809, 42a52a32, 423731ed, 9d0c57e8, b803766e, 213fbf4b, 811c0d23, e7dd5005, 5c3835f1, 512cc01f, 9fc7a957]
 files: [src/core/me_rigid_body.cpp, src/core/me_rigid_body.h, src/core/natives_engine.cpp, src/core/world.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
