@@ -196,7 +196,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 338)
+## Behaviour of the original engine (`rule`, 339)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -452,6 +452,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A stand-in takes its clip with the weight of the track](rule-stand-in-weight.md) | game | host-proven | In two scenes between the roof and the loading bay of the factory chapter, Faith's body and her eyes were up to 18.8 units off during the first .3 seconds. |
 | [A wall jump checks headroom on the free side of the wall](rule-wall-jump-clearance.md) | game | host-proven | A jump off a wall run can lose all upward speed beside a thin wall in Flight. |
 | [After the wall kick she can jump in the air for one tick, the kick glitch of the speedrunners](rule-wall-kick-jump-in-the-air.md) | game | host-proven | Speedrunners kick off a wall run and then jump in the air, with nothing under her. |
+| [An assist that presses the jump of the kick glitch for a player who holds the button](rule-auto-kick-glitch.md) | game | host-proven | The jump after a wall kick must be pressed in one tick ([the rule](rule-wall-kick-jump-in-the-air.md)). |
 | [Before he walks, a policeman stands up and lets go the nodes he has passed](rule-guard-orders-before-the-walk.md) | game | host-proven | A crouched policeman with a move order slid along in his crouch. |
 | [Brightness and contrast of the options](rule-interface-brightness-and-contrast.md) | game | host-proven | The two lines of the video page did nothing, and were disabled. |
 | [Continue and the chapters of the menus read the furthest checkpoint of the save](rule-interface-place-in-the-story.md) | game | host-proven | With a save in chapter 1 the main menu offered no Continue. |
