@@ -11,6 +11,9 @@ games: [Mirror's Edge]
 The large sprites of soft smoke fill the screen several times over. COUNTED on the host in chapter 1: 5.15 covered screens at the
 95th percent of the pictures in Chase. All the other particles are small.
 
+## Cause
+The cost follows the pixels, and a cloud near the eye has many sprites that each fill the screen.
+
 ## Change
 `particles.flag` on the card holds a number:
 

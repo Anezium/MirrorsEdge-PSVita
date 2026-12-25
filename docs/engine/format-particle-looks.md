@@ -3,7 +3,7 @@ title: What the console gets of a particle material, one picture and a line of n
 kind: format
 scope: game
 status: proposed
-commits: [ff1ea1b39, fad01c37d, 1fe1f3c7a, e07de8d46]
+commits: [ff1ea1b39, fad01c37d, 1fe1f3c7a, e07de8d46, a298df2cb, 2cc01c1c3, c91c65317]
 files: [src/core/particle_look.h, src/core/particle_look.cpp, tools/me_cook_particles.cpp, tools/me_particle_material.h, shaders/particle_look_f.cg, src/vita/particle_render.cpp]
 games: [Mirror's Edge]
 ---

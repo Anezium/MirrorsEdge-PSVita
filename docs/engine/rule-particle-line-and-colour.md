@@ -12,6 +12,9 @@ Three things of the particles were not read: `ParticleModuleAttractorLine` (smok
 `ParticleModuleColorByParameter` (the ghost trail of the time trials) and `DistributionVectorParticleParameter` (the steam of the
 vents that the helicopter blows away).
 
+## Cause
+The cook of the effects did not know these three modules and left them out.
+
 ## Change
 - The line, PC 0x00d70400: the speed gets the way from the line times the line, times the strength at (range - distance) / range,
   for one tick. The PC forgets to add the first end when it looks for the nearest point of the line. Ours does the same.

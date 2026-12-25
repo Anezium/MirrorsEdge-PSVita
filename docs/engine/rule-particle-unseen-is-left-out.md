@@ -10,6 +10,9 @@ games: [Mirror's Edge]
 ## Problem
 A sprite at the start or the end of its fade costs the same pixels as one that is dense, and shows nothing.
 
+## Cause
+The size and the colour of a sprite were not looked at before it was sent.
+
 ## Change
 `most_of` gives the most that a sprite can change a colour of the screen: its largest opacity times the brighter of what it takes
 away and what it adds. Under 2 of 255, or under half a pixel, it is not sent.
