@@ -21,6 +21,9 @@ class Languages(unittest.TestCase):
         (self.game / "Engine/Config").mkdir()
         self.base = self.game / "Engine/Config/BaseEngine.ini"
         self.base.write_text("[Engine.Engine]\nLanguage=int\n")
+        (self.game / "TdGame/Config").mkdir()
+        (self.game / "TdGame/Config/DefaultGame.ini").write_text("[a]\n")
+        (self.game / "TdGame/Config/notes.txt").write_text("not settings")
 
     def test_the_language_of_the_pc_game_comes_without_asking(self):
         self.assertEqual(tool.choose(self.game, ""), ["INT"])
@@ -49,10 +52,15 @@ class Languages(unittest.TestCase):
         self.assertEqual((out / "languages.txt").read_text(), "POL\nPOR\n")
         self.assertEqual((out / "menus/POL/UI_Fonts_Final.upk").read_bytes(), b"letters")
         self.assertFalse((out / "menus/POR").exists())
+        settings = sorted(p.relative_to(out).as_posix() for p in (out / "game").glob("*/Config/*"))
+        self.assertEqual(settings, ["game/Engine/Config/BaseEngine.ini", "game/TdGame/Config/DefaultGame.ini"])
         texts = sorted(p.relative_to(out).as_posix() for p in (out / "game").rglob("a.*"))
         self.assertEqual(texts, ["game/Engine/Localization/INT/a.int", "game/Engine/Localization/POL/a.pol",
                                  "game/TdGame/Localization/INT/a.int", "game/TdGame/Localization/POL/a.pol",
                                  "game/TdGame/Localization/POR/a.por"])
+        self.base.unlink()
+        with self.assertRaises(SystemExit):
+            tool.card(self.game, out, ["POL"], fonts, None, [])
 
 
 if __name__ == "__main__":
