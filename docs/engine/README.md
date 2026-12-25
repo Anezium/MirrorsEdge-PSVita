@@ -196,7 +196,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 336)
+## Behaviour of the original engine (`rule`, 337)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -226,6 +226,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A point check tests one shape of a static mesh](rule-point-check-one-shape.md) | engine | host-proven | In the canals of Jacknife the player grabbed a ledge and hung 90 units too low. |
 | [A policeman's controller hears of a wall before he does](rule-controller-hears-of-walls.md) | engine | host-proven | - A policeman who walked into a wall (backing away from Faith, for example) kept pushing against it. |
 | [A ray that starts inside a volume or in solid BSP touches it at once](rule-ray-starts-in-solid.md) | engine | host-proven | In the vent of Flight, a jump at two walls left Faith hanging in the middle of the wall: z 12980.2 at x 3505.8 and 12995.7 at x 4097.3. |
+| [A reflection of the outdoors shows the sky cube of its own map](rule-sky-cube-of-the-map.md) | engine | host-proven | Glass, metal and far facades add the mean of a cube picture to their colour. |
 | [A running MoveToward answers to its number](rule-latent-action-numbers.md) | engine | host-proven | `Controller.InLatentExecution(503)` said false while the generic `MoveToward` moved the pawn, and `InLatentExecution(0)` said true, as if nothing ran. |
 | [A scene moves lights, fogs, materials and particles, as on the PC](rule-scene-component-material-tracks.md) | engine | host-proven | 151 tracks of the campaign did nothing. |
 | [A shot meets the triangles of a mesh that names PerPolyCollisionBones](rule-shot-meets-bone-triangles.md) | engine | host-proven | The shield of a riot policeman stopped no shot. |
