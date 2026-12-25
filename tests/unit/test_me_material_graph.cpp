@@ -116,6 +116,28 @@ TEST(me_material_graph_image_over_one_keeps_its_light_in_the_gain) {
     CHECK_EQ(bake(p,none,4,nullptr,0,0,scalar(1.5f),false,true,0,.5f,nullptr,Headroom::Linear).gain,1.f);  // the tint has it already
 }
 
+// BC1 has steps of 8 codes in red and blue and of 4 in green. A plain grey lies between two steps and stays grey.
+TEST(me_bc1_plain_grey_keeps_its_hue) {
+    double worst=0, sum=0;
+    for (int grey=0;grey<256;++grey) {
+        uint8_t px[16][3];
+        std::memset(px,grey,sizeof px);
+        TextureMip mip;
+        mip.width=mip.height=4;
+        mip.data.resize(8);
+        encode_bc1_block(px,mip.data.data());
+        std::vector<uint8_t> rgba;
+        std::string err;
+        CHECK(decode_texture_mip(mip,TextureFormat::DXT1,&rgba,&err));
+        for (int k=0;k<3;++k) {
+            worst=std::max(worst,std::abs(double(rgba[k])-grey));
+            sum+=std::abs(double(rgba[k])-grey)/768;
+        }
+    }
+    std::printf("plain grey: worst %.0f, mean %.2f\n",worst,sum);
+    CHECK(worst<=2 && sum<1);
+}
+
 // A screen shows its pictures in turn, by the sign of a wave of the time. The cook takes the one of the time 0.
 TEST(me_material_graph_screen_is_baked_at_the_time_zero) {
     Expression time("MaterialExpressionTime"), speed("MaterialExpressionScalarParameter"), clock("MaterialExpressionMultiply");
@@ -1150,6 +1172,69 @@ TEST(me_material_graph_retail_selected_permutations) {
     }
 }
 
+// The far facades are grey paint under a reflection of the sky: (red + green) / 2 of their picture, plus blue x the sky. So
+// all their colour is the hue of the sky, times the strength of the material. `tint` is how far the mean code of blue
+// and of green is above red in the image, before BC1.
+struct Facade { const char* name; double strength, tint[2]; };
+constexpr Facade facades[]={
+    {"B_BD_Commercial.BD_Commercial_02.M_BD_16_03",1,{.12,.03}},
+    {"B_BD_Commercial.BD_Commercial_02.M_BD_16_04",1,{1.72,.38}},
+    {"B_BD_Residential.BD_Residential_01.M_BDR01_01",0,{0,0}},     // its switch turns the reflection off
+    {"B_BD_Residential.BD_Residential_01.M_BDR01_03",.8,{1.49,.32}},
+};
+
+TEST(me_material_graph_facades_are_grey_paint_under_the_sky) {
+    const auto *dir=std::getenv("ME_MATERIAL_PLAIN"), *data=std::getenv("ME_SP01_DATA");
+    if (!dir || !data) { amrtest::skip("needs ME_MATERIAL_PLAIN and ME_SP01_DATA"); return; }
+    Linker lk;
+    load(lk,dir,{"Escape_Intro_Bac"});
+    TextureCacheSet owners("",TexturePlatform::GogPC);
+    for (auto& file : fs::recursive_directory_iterator(fs::path(data)/"game/TdGame/CookedPC"))
+        if (NameTable::lower(file.path().extension().string())==".upk") owners.add_pc_owner(file.path().stem().string(),file.path().string());
+    const auto picture=[&](Object* obj) {
+        TextureData t;
+        std::string err;
+        if (!load_texture(obj,owners,128,&t,&err)) throw std::runtime_error(obj->path()+": "+err);
+        return t;
+    };
+    unsigned seen=0;
+    for (auto* o : lk.objects()) {
+        if (!o || !o->package || o->package->name()!="Escape_Intro_Bac" || !is_material_object(o)) continue;
+        const auto* f=std::find_if(std::begin(facades),std::end(facades),[&](const Facade& x) { return o->path()==x.name; });
+        if (f==std::end(facades)) continue;
+        ++seen;
+        Settings settings;
+        settings.load=picture;
+        const auto p=Compiler(o,settings).compile(resolve_material(lk,o).blend);
+        std::vector<float> light;
+        const auto out=bake(p,picture,128,nullptr,0,0,scalar(1),false,true,0,.5f,&light,Headroom::Linear);
+        CHECK(out.valid);
+        // The picture itself, without the graph.
+        const auto drawn=std::find_if(p.textures.begin(),p.textures.end(),[](Object* t) { return t->path().find("_D")!=std::string::npos; });
+        if (drawn==p.textures.end()) { CHECK(false); continue; }
+        const ads::Plane paint(picture(*drawn));
+        Object* cube=nullptr;
+        for (auto* t : lk.objects()) if (t && t->path()=="M_GenericCubemaps.Outdoors.CM_GenericOutdoors") cube=t;
+        if (!cube) { CHECK(false); continue; }
+        const auto sky=mean_reflection(cube,settings.load);
+        CHECK(sky[2]>sky[1] && sky[1]>sky[0]);
+        double blue=0, over[2]{}, code[2]{};
+        const size_t n=light.size()/3, side=128;
+        for (size_t i=0;i<side*side;++i) blue+=paint.sample((i%side+.5f)/side,(i/side+.5f)/side,2)/(side*side);
+        for (size_t i=0;i<n;++i) for (int k=0;k<2;++k) {
+            const auto shown=[&](int c) { return 255*vita::xbox_linear_to_gamma_fast(under_gain(light[i*3+c],out.gain,Headroom::Linear)); };
+            over[k]+=(light[i*3+2-k]-light[i*3])/n;
+            code[k]+=(shown(2-k)-shown(0))/n;
+        }
+        std::printf("%s blue of the picture %.4f, light over red %.5f %.5f, codes %.2f %.2f\n",f->name,blue,over[0],over[1],code[0],code[1]);
+        for (int k=0;k<2;++k) {
+            CHECK_NEAR(over[k],f->strength*blue*(sky[2-k]-sky[0]),2e-4);
+            CHECK_NEAR(code[k],f->tint[k],.1);
+        }
+    }
+    CHECK_EQ(seen,std::size(facades));
+}
+
 TEST(me_material_graph_flight_readback_and_budget) {
     auto root=std::getenv("ME_MATERIAL_FLIGHT");
     if (!root) return;
@@ -1218,11 +1303,11 @@ TEST(me_material_graph_flight_readback_and_budget) {
                 auto rgba=pixels(TextureFormat::DXT1);
                 double mean[3]{};
                 for (size_t i=0;i<rgba.size();++i) if (i%4<3) mean[i%4]+=rgba[i]*4./rgba.size();
-                // The paint is grey. Two facades reflect enough of the sky to turn blue, the others do not.
-                const double blue=mean[2]-mean[0];
-                if (m.name=="B_C_06.M_C_06_02" || m.name=="B_BD_Residential.BD_Residential_01.M_BDR01_02")
-                    CHECK(blue>8 && blue<16 && mean[1]>mean[0] && mean[1]<mean[2]);
-                else CHECK(std::abs(blue)<1 && std::abs(mean[1]-mean[0])<1);
+                // The paint is grey. Two facades reflect enough of the sky to turn blue, the others hardly do.
+                const double blue=mean[2]-mean[0], green=mean[1]-mean[0];
+                const auto* f=std::find_if(std::begin(facades),std::end(facades),[&](const Facade& x) { return m.name==x.name; });
+                if (f==std::end(facades)) CHECK(blue>8 && blue<16 && green>0 && green<blue);
+                else CHECK(std::abs(blue-f->tint[0])<1 && std::abs(green-f->tint[1])<1);
                 seen.insert("facade");
             }
         }

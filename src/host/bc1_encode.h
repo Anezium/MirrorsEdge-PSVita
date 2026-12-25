@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "core/texture.h"
@@ -15,6 +17,9 @@ namespace amr {
 // Opaque BC1 block: endpoints on the principal axis of the block's colours,
 // refined once by least squares, four-colour mode. On a nearly plain block the
 // refined endpoints can be far off, so the better of the two passes is kept.
+// A last try takes two neighbouring steps of each channel whose third is the
+// mean: a plain block, grey above all, is then 1 or 2 codes from its colour
+// where one step alone is up to 4 and gives grey a tint.
 inline void encode_bc1_block(const uint8_t px[16][3], uint8_t out[8]) {
     float mean[3] = {0, 0, 0};
     for (int i = 0; i < 16; ++i)
@@ -62,8 +67,27 @@ inline void encode_bc1_block(const uint8_t px[16][3], uint8_t out[8]) {
     uint16_t c0 = 0, c1 = 0;
     uint32_t bits = 0;
     int least = 1 << 30;
-    for (int pass = 0; pass < 2; ++pass) {
+    auto between = [&]() {
+        uint16_t a = 0, b = 0;
+        for (int k = 0; k < 3; ++k) {
+            const int size = k == 1 ? 6 : 5, top = (1 << size) - 1, shift = k == 0 ? 11 : k == 1 ? 5 : 0;
+            auto code = [&](int c) { return size == 6 ? (c << 2) | (c >> 4) : (c << 3) | (c >> 2); };
+            const int near_ = std::clamp(int(mean[k] * float(top) / 255.f), 0, top);
+            int x = near_, y = near_;
+            float off = 1e30f;
+            for (int i = std::max(0, near_ - 1); i <= std::min(top, near_ + 1); ++i)
+                for (int j = std::max(0, i - 1); j <= std::min(top, i + 1); ++j)
+                    if (const float d = std::fabs(float((2 * code(i) + code(j)) / 3) - mean[k]); d < off) off = d, x = i, y = j;
+            a = uint16_t(a | x << shift);
+            b = uint16_t(b | y << shift);
+        }
+        return std::pair{a, b};
+    };
+    bool refined = false;
+    for (int pass = 0; pass < 3; ++pass) {
+        if (pass == 1 && !refined) continue;
         uint16_t q0 = quantize(e0), q1 = quantize(e1);
+        if (pass == 2) std::tie(q0, q1) = between();
         if (q0 < q1) std::swap(q0, q1);
         int p[4][3];
         expand(q0, p[0]);
@@ -88,13 +112,13 @@ inline void encode_bc1_block(const uint8_t px[16][3], uint8_t out[8]) {
             picks |= uint32_t(best) << (2 * i);
             error += best_d;
         }
-        if (error <= least) {
+        if (pass == 2 ? error < least : error <= least) {
             least = error;
             c0 = q0;
             c1 = q1;
             bits = picks;
         }
-        if (pass == 1 || q0 == q1) break;
+        if (pass > 0 || q0 == q1) continue;
         // Least-squares endpoints for the chosen palette weights.
         const float weight[4] = {1.f, 0.f, 2.f / 3.f, 1.f / 3.f};
         float aa = 0, bb = 0, ab = 0, ax[3] = {0, 0, 0}, bx[3] = {0, 0, 0};
@@ -107,7 +131,8 @@ inline void encode_bc1_block(const uint8_t px[16][3], uint8_t out[8]) {
             }
         }
         const float det = aa * bb - ab * ab;
-        if (std::fabs(det) < 1e-6f) break;
+        if (std::fabs(det) < 1e-6f) continue;
+        refined = true;
         for (int k = 0; k < 3; ++k) {
             e0[k] = (ax[k] * bb - bx[k] * ab) / det;
             e1[k] = (bx[k] * aa - ax[k] * ab) / det;

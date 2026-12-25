@@ -27,7 +27,9 @@ only the city behind the windows moves. Cooked before and after: 143 of 637 mate
 Test `me_material_graph_only_the_outdoor_reflection_is_blue`.
 The cases `me_material_graph_retail_selected_permutations` and `me_material_graph_flight_readback_and_budget` expected the old grey.
 They now compute each colour from the graphs in the packages of the PC game (`Escape_Intro` #3599, `Edge_Pt1` #2898, `Escape_Off_Bac` #715
-and #716, `Escape_Intro_Bac` #4681) with the colour of the sky, to 0.00001. In the cooked scenes two facades turn blue, the others stay grey.
+and #716, `Escape_Intro_Bac` #4681) with the colour of the sky, to 0.00001. In the cooked scenes two facades turn blue, the others stay nearly grey.
+`me_material_graph_facades_are_grey_paint_under_the_sky` computes how blue from the pictures of the PC: `M_BD_16_04` 1.7 codes and
+`M_BDR01_03` 1.5, `M_BDR01_01` none, because its switch turns the reflection off.
 
 ## Limits and reuse
 Since [the highlight of the light map](rule-highlight-of-the-light-map.md) every cube gives its own mean. The two colours above stay for tools that
