@@ -43,5 +43,5 @@ change with speed.
 | Line tests, for each sound that asks | 1 per interval (0.2 s or more) | not measured |
 
 ## Limits and reuse
-- `LowPassMultiplier` is not read.
+- `LowPassMultiplier` is not read. Its default is 1 and no level sets it (names of all 641 packages).
 - Lines chained on `Finished` come earlier than before, and so does what they start.

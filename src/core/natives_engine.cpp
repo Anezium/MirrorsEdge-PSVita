@@ -1034,7 +1034,7 @@ void n_SetBlockRigidBody(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)r;
     if (self && self->props) set_bool_on(self, "BlockRigidBody", block);
     log_once(vm, "Engine.PrimitiveComponent.SetBlockRigidBody",
-             "physics bodies are not simulated; BlockRigidBody is written");
+             "BlockRigidBody is written; only a loose prop has a body that reads it");
 }
 
 void n_ComponentSetActorCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -2726,7 +2726,7 @@ void n_SetNotifyRigidBodyCollision(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             if (p->pk == PropKind::Bool) bool_set(p, self->props + p->offset, notify);
     }
     log_once(vm, "Engine.PrimitiveComponent.SetNotifyRigidBodyCollision",
-             "physics bodies are not simulated; bNotifyRigidBodyCollision is written and no rigid "
+             "bNotifyRigidBodyCollision is written; only a loose prop has a body, others send no rigid "
              "body collision notifies");
 }
 
@@ -3191,8 +3191,9 @@ void n_SetPhysicsAsset(Vm& vm, Frame& f, Object* self, uint8_t*) {
 // streets are InterpActors, and those have bNoDelete.
 void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* mesh = vm.get_object(f);
-    bool force = vm.get_bool(f);
-    if (!vm.last_parm_given()) force = false;
+    const bool pc = vm.linker().profile() == GameProfile::MirrorsEdge;  // its function has the mesh alone
+    bool force = !pc && vm.get_bool(f);
+    if (!pc && !vm.last_parm_given()) force = false;
     vm.finish(f);
     World& w = W(vm, f);
     Object* current = nullptr;
@@ -3203,7 +3204,6 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (mesh != current || force) {
         Object* owner = obj_ref(w, self, "Owner");
         if (!owner && self) owner = self->outer;
-        const bool pc = w.linker().profile() == GameProfile::MirrorsEdge;
         const bool owner_static =
             owner && (w.get_bool(owner, "bStatic") || (!pc && w.get_bool(owner, "bNoDelete")));
         if (!owner_static && p && p->pk == PropKind::Object && self->props) {
@@ -7054,12 +7054,12 @@ void n_AddImpulse(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     }
     if (vm.me_state) {
         auto& w = W(vm, f);
-        // A component of a level does not have its Owner set.
-        const auto* prop = w.linker().find_class("Engine.KActor");
+        const auto* prop = loose_old ? w.linker().find_class("Engine.KActor") : nullptr;
         auto* body = vm.me_state->rigid_bodies.of(w, self, prop && self->outer && self->outer->is_a(prop) ? self->outer : nullptr);
         if (body) {
             const bool middle = pos.x == 0.f && pos.y == 0.f && pos.z == 0.f;
             body->push(impulse, middle ? Vec3{body->position.x * 50.f, body->position.y * 50.f, body->position.z * 50.f} : pos, vel_change);
+            vm.me_state->rigid_bodies.wake(self);
             return;
         }
     }
@@ -7082,15 +7082,7 @@ void n_AddRadialImpulse(Vm& vm, Frame& f, Object* self, uint8_t*) {
     bool speed = vm.get_bool(f);
     if (!vm.last_parm_given()) speed = false;
     vm.finish(f);
-    auto* body = rigid_body(vm, f, self);
-    if (!body || W(vm, f).get_bool(self, "bIgnoreRadialImpulse")) return;
-    if (!speed) {
-        log_once(vm, "Engine.PrimitiveComponent.AddRadialImpulse", "a body has no mass here, so only a change of speed moves it");
-        return;
-    }
-    change_speed(body->velocity, me_radial_impulse(origin, radius, strength, falloff == 1, body->position), true);
-    body->asleep = false;
-    body->quiet = 0;
+    if (vm.me_state && (speed || !loose_old)) vm.me_state->rigid_bodies.blast(W(vm, f), self, nullptr, origin, radius, strength, falloff == 1, speed);
 }
 
 // StaticMeshComponent.DisableRBCollisionWithSMC (00D437E0) tells the scene that two bodies pass through each other.
@@ -7110,7 +7102,7 @@ void n_SetRBLinearVelocity(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)r;
     if (auto* body = rigid_body(vm, f, self)) {
         change_speed(body->velocity, {vel.x * .02f, vel.y * .02f, vel.z * .02f}, add);
-        body->asleep = false;
+        vm.me_state->rigid_bodies.wake(self);
         return;
     }
     log_once(vm, "Engine.PrimitiveComponent.SetRBLinearVelocity",
@@ -7122,9 +7114,8 @@ void n_WakeRigidBody(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)vm.get_name(f);
     vm.finish(f);
     (void)r;
-    if (auto* body = rigid_body(vm, f, self)) {
-        body->asleep = false;
-        body->quiet = 0;
+    if (rigid_body(vm, f, self)) {
+        vm.me_state->rigid_bodies.wake(self);
         return;
     }
     log_once(vm, "Engine.PrimitiveComponent.WakeRigidBody",
@@ -7135,43 +7126,39 @@ void n_WakeRigidBody(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void n_PutRigidBodyToSleep(Vm& vm, Frame& f, Object* self, uint8_t*) {
     (void)vm.get_name(f);
     vm.finish(f);
-    if (auto* body = rigid_body(vm, f, self)) {
-        body->asleep = true;
+    if (rigid_body(vm, f, self)) {
+        vm.me_state->rigid_bodies.sleep(self);
         return;
     }
     log_once(vm, "Engine.PrimitiveComponent.PutRigidBodyToSleep",
              "no rigid body exists (the engine's GetNxActor is null)");
 }
 
-// RB_RadialImpulseComponent.FireImpulse (PC 0x00d4a100): AddRadialImpulse for every component in the radius. Only a
-// KAsset has a body here, one for all its parts. UE3 also forwards the optional fracture event.
+// RB_RadialImpulseComponent.FireImpulse (PC 0x00d4a100): AddRadialImpulse for every component of the collision tree in
+// the radius (0x0102d620). A thrown grenade and a dropped weapon have a body already. A KAsset has one body for all its
+// parts. UE3 also forwards the optional fracture event.
 void n_FireRadialImpulse(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Vec3 origin{};
     vm.get_struct(f, &origin, sizeof origin);
     vm.finish(f);
     auto& w = W(vm, f);
     Object* owner = obj_ref(w, self, "Owner");
-    auto* kind = vm.me_state ? w.linker().find_class("Engine.KAsset") : nullptr;
-    size_t cursor = 0;
-    while (auto* actor = kind ? w.next_actor_of_class(kind, &cursor) : nullptr) {
-        auto* component = w.get_object(actor, "SkeletalMeshComponent");
-        if (!component || w.get_bool(component, "bIgnoreRadialImpulse") || !w.get_bool(self, "bVelChange")) continue;
-        auto& bodies = vm.me_state->rigid_bodies;
-        const float radius = w.get_float(self, "ImpulseRadius"), reach = 2.f * radius;
-        const Vec3 at = w.get_vec(actor, "Location"), d{at.x - origin.x, at.y - origin.y, at.z - origin.z};
-        if (!(d.x * d.x + d.y * d.y + d.z * d.z < reach * reach)) continue;
-        const bool lies = !bodies.find(component);
-        if (auto* body = bodies.of(w, component, actor)) {
-            const Vec3 push = me_radial_impulse(origin, radius, w.get_float(self, "ImpulseStrength"), w.get_byte(self, "ImpulseFalloff") == 1, body->position);
-            if (push.x == 0.f && push.y == 0.f && push.z == 0.f) {
-                body->asleep |= lies;
-                continue;
-            }
-            change_speed(body->velocity, push, true);
-            body->asleep = false;
-            body->quiet = 0;
+    const bool speed = w.get_bool(self, "bVelChange"), fades = w.get_byte(self, "ImpulseFalloff") == 1;
+    const float wide = w.get_float(self, "ImpulseRadius"), much = w.get_float(self, "ImpulseStrength"), reach = 2.f * wide;
+    const auto blow = [&](const char* name, const char* part) {
+        const auto* kind = vm.me_state && (speed || !loose_old) ? w.linker().find_class(name) : nullptr;
+        size_t cursor = 0;
+        while (auto* actor = kind ? w.next_actor_of_class(kind, &cursor) : nullptr) {
+            const Vec3 at = w.get_vec(actor, "Location"), d{at.x - origin.x, at.y - origin.y, at.z - origin.z};
+            auto* component = part ? w.get_object(actor, part) : vm.me_state->rigid_bodies.part(actor);
+            if (!loose_old && component && !(w.get_bool(actor, "bCollideActors") && w.get_bool(component, "CollideActors"))) continue;
+            if (component && d.x * d.x + d.y * d.y + d.z * d.z < reach * reach) vm.me_state->rigid_bodies.blast(w, component, part ? actor : nullptr, origin, wide, much, fades, speed);
         }
-    }
+    };
+    blow("Engine.KAsset", "SkeletalMeshComponent");
+    if (!loose_old)
+        for (const auto& [name, part] : {std::pair<const char*, const char*>{"Engine.KActor", "StaticMeshComponent"}, {"TdGame.TdPickup", nullptr}, {"TdGame.TdProj_Grenade", nullptr}})
+            blow(name, part);
     if (!owner || !w.get_bool(self, "bCauseFracture")) return;
     auto* fractured = w.linker().find_class("Engine.FracturedStaticMeshActor");
     if (!fractured) return;
@@ -7338,7 +7325,7 @@ void n_SetRBAngularVelocity(Vm& vm, Frame& f, Object* self, uint8_t*) {
     // Radians a second. An actor without a physics body has nothing to turn.
     if (auto* body = rigid_body(vm, f, self)) {
         change_speed(body->angular, velocity, add);
-        body->asleep = false;
+        vm.me_state->rigid_bodies.wake(self);
     }
 }
 
@@ -7791,8 +7778,10 @@ bool actor_set_physics(World& w, Object* actor, uint8_t physics, Object* floor_a
         }
         w.set_byte(actor, "AnimLockRefCount", 0);
     }
-    if (get_byte(w, actor, "Physics", 0) == physics) return false;
+    const uint8_t left = get_byte(w, actor, "Physics", 0);
+    if (left == physics) return false;
     set_byte(w, actor, "Physics", physics);
+    if (left == 10 && w.vm().me_state && !loose_old) w.vm().me_state->rigid_bodies.remove(actor);
     if (w.vm().me_state) me_note_physics_gap(w, actor, physics);
     if (w.linker().profile() == GameProfile::MirrorsEdge && actor->is_a(w.pawn_class()) &&
         !w.get_bool(actor, "bLockBase")) {
