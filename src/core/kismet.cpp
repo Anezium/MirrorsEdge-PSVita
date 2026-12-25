@@ -5248,7 +5248,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
             return nullptr;
         }
         world_.set_object(pickup, "Inventory", inside);
-        if (auto* p = world_.prop_of(pickup, "InventoryClass")) std::memcpy(pickup->props + p->offset, &type, sizeof type);
+        if (auto* p = world_.prop_of(pickup, "InventoryClass")) store_reference(pickup, p->offset, type);  // its level can leave
         world_.call_with_object(pickup, names().make("SetPickupMesh"), world_.get_object(inside, "DroppedPickupMesh"),
                                 "TdPickup.SetPickupMesh");
         world_.set_float(pickup, "LifeSpan", world_.get_bool(factory, "bLiveForever")
