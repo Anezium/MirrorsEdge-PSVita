@@ -5549,6 +5549,107 @@ TEST(me_flight_the_door_of_the_mall_puts_her_out_as_on_the_pc) {
     });
 }
 
+// She is put against the wall under the roof with the cranes (Escape_St1), as the recorder did it in the real game.
+struct FenceFall {
+    FlightLift& game;
+    World& w = game.w;
+    FenceFall(FlightLift& lift, Vec3 from, Vec3 speed, bool on_the_wall) : game(lift) {
+        game.ticks(420);  // the lift opens, before that the game refuses the moves of her hands
+        game.put({11110, 48900, 3700}, -16384);
+        game.ticks(60);
+        game.put(from, -16384);
+        actor_set_physics(w, game.pawn(), 2);
+        set_move(2);
+        if (on_the_wall) {
+            set_move(5);
+            actor_set_physics(w, game.pawn(), 12);
+        }
+        w.set_vec(game.pawn(), "Location", from);
+        w.set_vec(game.pawn(), "Velocity", speed);
+    }
+    void set_move(uint8_t move) {
+        w.event_parms(game.pawn(), "SetMove", [&](Function* fn, uint8_t* args) { args[fn->find_prop(names().make("NewMove"))->offset] = move; });
+    }
+    Vec3 tick(int view, float forward, float strafe, bool jump) {
+        w.set_rot(game.pc, "Rotation", {0, view, 0});
+        take_zone_swap(game.session, "fence");
+        PadSample pad{};
+        pad.dt = 1.f / 30;
+        pad.buttons = jump ? MeL1 : 0;
+        pad.ly = uint8_t(128 - std::lround(forward * 128));
+        pad.lx = uint8_t(128 + std::lround(strafe * 127));
+        CHECK(game.session.tick_pad(pad));
+        return w.get_vec(game.pawn(), "Location");
+    }
+};
+
+// Three falls in front of the fence on the roof with the cranes, recorded in the real game (30 Hz, jump at tick 15). The
+// top of the fence is an edge for her hands, at 3604.2. The roof behind it has a lower one, at 3508.2, which the PC never
+// gives: the line that looks for it starts inside the fence.
+TEST(me_flight_she_never_hangs_behind_the_fence_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) return amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE");
+    struct Tick { int view; float forward, strafe; };
+    struct Fall { const char* name; Vec3 from, speed; Tick first[6]; float heights[6]; int catches, climbs; };
+    const Fall falls[] = {
+        {"past it, beside the wall", {11038.2666f, 47604.707f, 3615.62109f}, {0, -282.539032f, -496.36554f},
+         {{47138, .9141f, .622f}, {48082, .9375f, .5591f}, {49026, .9609f, .5039f}, {-15568, .9766f, .4488f}, {-14684, .9844f, .3937f}, {-13920, .9844f, .4016f}},
+         {3598.187f, 3578.975f, 3557.985f, 3535.218f, 3510.673f, 3484.351f}, -1, -1},
+        {"the same away from the wall", {11095, 47604.707f, 3615.62109f}, {0, -282.539032f, -496.36554f},
+         {{47138, .9141f, .622f}, {48082, .9375f, .5591f}, {49026, .9609f, .5039f}, {-15568, .9766f, .4488f}, {-14684, .9844f, .3937f}, {-13920, .9844f, .4016f}},
+         {3604.2f, 3604.2f, 3604.2f, 3604.2f, 3604.2f, 3604.2f}, 1, 15},
+        {"higher, beside the wall", {11038.2559f, 47603.8008f, 3639.93848f}, {0, -656.166565f, -433.821564f},
+         {{48143, .9375f, .5591f}, {-16449, .9609f, .5039f}, {-15525, .9766f, .4488f}, {-14662, .9688f, .4803f}, {-15153, .9609f, .5118f}, {-15645, .9453f, .5433f}},
+         {3624.589f, 3608.350f, 3604.2f, 3604.2f, 3604.2f, 3604.2f}, 3, 15}};
+    for (const auto& fall : falls) {
+        Sp01VitaSession session;
+        flight_at(session, data, stage, "Elev_R1-St1");
+        FlightLift game{session};
+        FenceFall her(game, fall.from, fall.speed, false);
+        int caught = -1, climbs = -1;
+        for (int i = 0; i < 40; ++i) {
+            const auto& t = fall.first[std::min(i, 5)];
+            const Vec3 at = her.tick(i < 6 ? t.view : -16384, t.forward, t.strafe, i >= 15 && i < 28);
+            if (i < 6) std::printf("    %s: tick %d at %.3f %.3f %.3f move %d, on the PC z %.3f\n", fall.name, i, double(at.x), double(at.y), double(at.z), game.move(), double(fall.heights[i]));
+            if (i < 6) CHECK_NEAR(at.z, fall.heights[i], .1f);
+            if (game.move() == 3 && caught < 0) caught = i;
+            if (game.move() == 10 && climbs < 0) climbs = i;
+        }
+        CHECK_EQ(caught, fall.catches);
+        std::printf("    %s: hangs at tick %d, climbs at tick %d\n", fall.name, caught, climbs);
+        CHECK_EQ(climbs, fall.climbs);
+    }
+}
+
+// The jump key goes down in the tick in which she meets the wall. The wall jump still takes. On her way down her hands find
+// the fence, she slips off it five ticks later and falls. The same recording, 30 Hz.
+TEST(me_flight_a_wall_jump_on_the_last_tick_of_the_wall_run_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) return amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE");
+    struct Tick { int view; float forward, strafe; int jump; float z; int move; };
+    const Tick pc[] = {
+        {46194, 0.8828f, 0.6772f, 1, 3664.01f, 12}, {47138, 0.9141f, 0.622f, 1, 3680.20f, 12}, {48082, 0.9375f, 0.5591f, 1, 3694.61f, 12},
+        {49026, 0.9609f, 0.5039f, 1, 3707.25f, 12}, {-15568, 0.9766f, 0.4488f, 1, 3718.10f, 12}, {-14684, 0.9844f, 0.3937f, 1, 3727.18f, 12},
+        {-13920, 0.9844f, 0.4016f, 1, 3734.48f, 12}, {-14007, 0.9766f, 0.4488f, 1, 3740.01f, 12}, {-14686, 0.9609f, 0.4882f, 1, 3743.75f, 12},
+        {-15365, 0.9453f, 0.5354f, 1, 3745.72f, 12}, {-16044, 0.9375f, 0.5512f, 1, 3745.91f, 12}, {-16384, 0.9375f, 0.5512f, 1, 3744.32f, 12},
+        {-16384, 0.9375f, 0.5512f, 1, 3740.95f, 12}, {-16384, 0.9375f, 0.5512f, 1, 3735.81f, 12}, {-16384, 0.9375f, 0.5512f, 1, 3728.89f, 12},
+        {-16384, 0.9375f, 0.5512f, 0, 3720.19f, 12}, {-16384, 0.9375f, 0.5512f, 1, 3709.71f, 12}, {-16384, 0.9375f, 0.5512f, 1, 3697.46f, 12},
+        {-16384, 0.9375f, 0.5512f, 1, 3690.99f, 12}, {-16384, 0.9375f, 0.5512f, 1, 3676.07f, 2}, {-16384, 0.9375f, 0.5512f, 1, 3660.26f, 14},
+        {-16384, 0.9375f, 0.5512f, 1, 3643.56f, 14}, {-16384, 0.9375f, 0.5512f, 1, 3625.97f, 14}, {-16384, 0.9375f, 0.5512f, 1, 3607.50f, 14},
+        {-16384, 0.9375f, 0.5512f, 1, 3604.20f, 14}, {-16384, 0.9375f, 0.5512f, 1, 3599.13f, 2}, {-16384, 0.9453f, 0.5512f, 1, 3592.27f, 2}};
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Elev_R1-St1");
+    FlightLift game{session};
+    FenceFall her(game, {11038.2666f, 47635.8906f, 3646.0459f}, {0, -654.023376f, -426.37204f}, true);
+    int tick = 0;
+    for (const auto& t : pc) {
+        const Vec3 at = her.tick(t.view, t.forward, t.strafe, t.jump);
+        std::printf("    tick %d at %.3f %.3f %.3f move %d, on the PC z %.2f move %d\n", tick++, double(at.x), double(at.y), double(at.z), game.move(), double(t.z), t.move);
+        CHECK_NEAR(at.z, t.z, .1f);
+        CHECK_EQ(game.move(), t.move);
+    }
+}
+
 // A policeman follows the player into the lift and ends the game there, just
 // after the lift has given its checkpoint.
 TEST(me_flight_lift_carries_the_player_after_a_death_at_its_checkpoint) { lift_starts_again(26, true); }

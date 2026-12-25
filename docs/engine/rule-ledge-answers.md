@@ -49,6 +49,12 @@ Test changed because the game was right: `me_parkour_sp00_falling_ledge` expecte
 normal of that wall is 0.99999994, and 0x011F3C40 (`1 - m*m` in 32 bits, 0x011F3F05) makes her 0.0086 wider. The test now uses that
 formula, with the same tolerances.
 
+The roof with the cranes in Flight, recorded in the real game (30 Hz): she falls in front of a fence with a lower roof edge behind
+it. The line that looks for the edge starts inside the fence. While lines met triangles it ran through to the lower edge, and she
+hung there without room to climb. With [the hulls](rule-line-meets-solids.md) it is a contact at time 0, as on the PC, and she
+falls. `me_flight_she_never_hangs_behind_the_fence_as_on_the_pc` plays three of the recorded falls: the heights of the first six
+ticks to .1, the tick in which she hangs and the one in which she climbs. Red with `ME_HULL_TRIANGLES=1` (she hangs at 3508.2).
+
 ## Limits and reuse
 Not reached by these inputs: a ledge inside a `TdMovementExclusionVolume` (the search for the volume is answered "none"). It is the
 function that the search with the hands already uses.
