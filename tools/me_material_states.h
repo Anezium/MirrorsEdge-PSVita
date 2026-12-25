@@ -2,10 +2,14 @@
 // Looks that a baked material can take in the game: a scalar parameter that Kismet sets, and the
 // Runner Vision paint. One image holds one look, so the cook bakes the others next to it.
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <map>
 #include <set>
 
 #include "me_diffuse_material.h"
+#include "../src/core/me_matinee.h"
 #include "../src/vita/me_scene_material.h"
 
 namespace amr::me {
@@ -61,6 +65,64 @@ inline SettableScalars settable_scalars(Linker& lk) {
     return out;
 }
 
+// Colours that the scenes and the Kismet of the loaded maps give to each instance. A ramp stands for values a quarter of its
+// largest one apart.
+using SettableColours = std::map<Object*, std::map<std::string, std::set<std::array<float, 3>>>>;
+inline SettableColours settable_colours(Linker& lk) {
+    SettableColours out;
+    const auto name_of = [](Object* o) { return NameTable::lower(names().str(apt::property(o, "ParamName").as<Name>(PropKind::Name))); };
+    for (auto* op : lk.objects()) {
+        if (!op || !op->cls || !op->props || (op->flags & RF_ArchetypeObject)) continue;
+        if (apt::is_a(op, "SeqAct_SetMatInstVectorParam")) {
+            const auto v = apt::property(op, "VectorValue").as<std::array<float, 4>>(PropKind::Struct);
+            if (auto* instance = apt::property(op, "MatInst").object()) out[instance][name_of(op)].insert({v[0], v[1], v[2]});
+        }
+        if (!apt::is_a(op, "SeqAct_Interp")) continue;
+        const auto links = apt::property(op, "VariableLinks");
+        const auto actors = me_group_actors(op);
+        for (int i = 0; i < links.array().num; ++i) {
+            const auto variables = links.element(i).field("LinkedVariables");
+            for (int j = 0; j < variables.array().num; ++j) {
+                auto* data = variables.element(j).object();
+                if (!data || !data->props || !apt::is_a(data, "InterpData")) continue;
+                const auto groups = apt::property(data, "InterpGroups");
+                for (int g = 0; g < groups.array().num; ++g) {
+                    auto* group = groups.element(g).object();
+                    if (!group || !group->props) continue;
+                    const auto bound = actors.find(NameTable::lower(names().str(apt::property(group, "GroupName").as<Name>(PropKind::Name))));
+                    const auto tracks = apt::property(group, "InterpTracks");
+                    for (int t = 0; bound != actors.end() && t < tracks.array().num; ++t) {
+                        auto* track = tracks.element(t).object();
+                        if (!track || !track->props || !apt::is_a(track, "InterpTrackVectorMaterialParam")) continue;
+                        std::set<std::array<float, 3>> values;
+                        std::array<float, 3> last{};
+                        const auto points = apt::property(track, "VectorTrack").field("Points");
+                        for (int k = 0; k < points.array().num; ++k) {
+                            const auto now = points.element(k).field("OutVal").as<std::array<float, 3>>(PropKind::Struct);
+                            float way = 0, most = 0;
+                            for (int c = 0; k && c < 3; ++c) {
+                                way = std::max(way, std::abs(now[c] - last[c]));
+                                most = std::max({most, std::abs(now[c]), std::abs(last[c])});
+                            }
+                            const int steps = most > 0 ? std::max(1, int(std::ceil(4 * way / most - .01f))) : 1;
+                            for (int s = 1; s <= steps; ++s) {
+                                std::array<float, 3> v;
+                                for (int c = 0; c < 3; ++c) v[c] = k ? last[c] + (now[c] - last[c]) * float(s) / float(steps) : now[c];
+                                values.insert(v);
+                            }
+                            last = now;
+                        }
+                        for (auto* actor : bound->second)
+                            if (auto* instance = actor && apt::is_a(actor, "MaterialInstanceActor") ? apt::property(actor, "MatInst").object() : nullptr)
+                                out[instance][name_of(track)].insert(values.begin(), values.end());
+                    }
+                }
+            }
+        }
+    }
+    return out;
+}
+
 struct MaterialState {
     vita::MeMaterialLook look;
     graph::Program program;
@@ -69,7 +131,8 @@ struct MaterialState {
 // Every other look of a compiled material. `base` is its authored look without the paint. Empty
 // when there is none, or when there are more than `most`.
 inline std::vector<MaterialState> material_states(Object* obj, MaterialBlend blend, const graph::Program& base,
-        const std::map<std::string, Settable>* settable, bool runner, size_t most = 8, const graph::Settings& from = {}) {
+        const std::map<std::string, Settable>* settable, bool runner, size_t most = 8, const graph::Settings& from = {},
+        const std::map<std::string, std::set<std::array<float, 3>>>* colours = nullptr) {
     std::vector<vita::MeMaterialLook> looks;
     const bool paint = runner && base.runner && (base.glow >= 0 || base.emission >= 0);
     const auto combine = [&](bool steps) {
@@ -94,6 +157,21 @@ inline std::vector<MaterialState> material_states(Object* obj, MaterialBlend ble
             }
             looks = std::move(next);
         }
+        for (const auto& [name, authored] : base.colours) {
+            const auto it = colours ? colours->find(name) : decltype(colours->end()){};
+            if (!colours || it == colours->end()) continue;
+            std::vector<vita::MeMaterialLook> next;
+            for (auto look : looks) {
+                for (int k = 0; k < 3; ++k) look.scalars.push_back({name + '.' + "rgb"[k], authored[k], authored[k]});
+                next.push_back(look);
+                for (const auto& v : it->second) {
+                    if (std::equal(v.begin(), v.end(), authored.begin())) continue;
+                    for (int k = 0; k < 3; ++k) look.scalars[look.scalars.size() - 3 + k].value = v[k];
+                    next.push_back(look);
+                }
+            }
+            looks = std::move(next);
+        }
     };
     combine(true);
     if (looks.size() * (paint ? 2 : 1) > most + 1) combine(false);
@@ -107,7 +185,12 @@ inline std::vector<MaterialState> material_states(Object* obj, MaterialBlend ble
     if (looks.size() > most + 1) return out;
     for (size_t i = 1; i < looks.size(); ++i) {
         graph::Settings settings = from;
-        for (const auto& s : looks[i].scalars) settings.scalars[s.name] = s.value;
+        for (const auto& s : looks[i].scalars) {
+            const auto dot = s.name.rfind('.');
+            if (dot == std::string::npos || !base.colours.count(s.name.substr(0, dot))) { settings.scalars[s.name] = s.value; continue; }
+            auto& colour = settings.colours.try_emplace(s.name.substr(0, dot), base.colours.at(s.name.substr(0, dot))).first->second;
+            colour[std::string("rgb").find(s.name[dot + 1])] = s.value;
+        }
         settings.runner = looks[i].runner ? 1.f : 0.f;
         settings.keep_dark = true;
         auto p = graph::Compiler(obj, settings).compile(blend);

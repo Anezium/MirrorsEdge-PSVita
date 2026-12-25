@@ -91,7 +91,9 @@ struct MeHudLiveTelemetry {
     bool reaction_active = false;
     bool enemy_targeted = false;
     int32_t weapon_ammo = -1;
+    MePopUp popup;
     int8_t reticle = -1;  // 0 hidden, 1 shown, -1 while the menus of the PC are not in use: profile.sav decides
+    MeReticleMark reticle_mark;
     MeScreenFade fade;
     MeCameraFade camera_fade;
     MeHitPicture hit;

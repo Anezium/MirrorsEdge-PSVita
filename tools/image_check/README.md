@@ -92,6 +92,8 @@ The report has one row for each surface whose hue differs by more than .06 on 40
 material, light map, levels with their pixels, both colours, both lights and the worst place. The row `added` tells how
 far the pixels under additive light are from the PC, and how far measured rooms are from the depth.
 
+`--wear ElevatorAd` (a part of the path of a material) shows each surface that Kismet can change with that material on.
+
 `--surfaces table.tsv` writes one row for each view and material: the mean colour of the PC, ours with the grade, with the light of
 the air, without the grade, and by how much its light would have to grow to reach the PC. Use it to judge brightness.
 

@@ -1586,6 +1586,8 @@ int main() {
         std::fprintf(file, "ME wide_window_slow=%d\n", amr::wide_window_slow);
         amr::batch_groups_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/batch_groups_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME batch_groups_slow=%d\n", amr::batch_groups_slow);
+        amr::component_index_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/component_index_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME component_index_slow=%d\n", amr::component_index_slow);
         amr::awake_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/awake_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME awake_slow=%d\n", amr::awake_slow);
         amr::base_list_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/base_list_slow.flag", &mode_stat) == 0;
@@ -1695,6 +1697,8 @@ int main() {
         amr::me_fall_step = experiments.fall_frame ? 0.f : 1.f / 60;
         experiments.edge_evade = sceIoGetstat(AMR_VITA_DATA_ROOT "/edge_evade.flag", &mode_stat) == 0;
         amr::me_edge_push_stops_grab = experiments.edge_evade;
+        amr::fall_holds = sceIoGetstat(AMR_VITA_DATA_ROOT "/fall_holds.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME fall_holds=%d\n", amr::fall_holds);
         experiments.scene_blocks = sceIoGetstat(AMR_VITA_DATA_ROOT "/scene_blocks.flag", &mode_stat) == 0;
         if (experiments.scene_blocks) amr::vita::SceneStorage::refuse_heap();
         // Level drops: walk every survivor as before the holder list, or walk
@@ -1873,6 +1877,7 @@ int main() {
         if (route_boot) {
             amr::me_fall_step = 1.f/60;
             amr::me_edge_push_stops_grab = false;
+            amr::fall_holds = false;
             profile.perf_mode = amr::MePerfMode::Quality30;
             log("Flight route active");
             std::remove(route_done_path);

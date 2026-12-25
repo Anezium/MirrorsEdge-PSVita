@@ -10,6 +10,7 @@
 #include "automation/me_route.h"
 #include "../../tools/me_host_display.h"
 #include "../../tools/me_mesh_bodies.h"
+#include "../../tools/me_worn_materials.h"
 #include "core/particle_life.h"
 #include "core/particle_program.h"
 #include "../../src/core/work_counts.h"
@@ -43,6 +44,7 @@
 #include "core/engine_events.h"
 #include "core/kismet.h"
 #include "core/level_collision.h"
+#include "core/octree_order.h"
 #include "core/me_weapon_tick.h"
 #include "core/me_ai.h"
 #include "core/me_cover.h"
@@ -5208,6 +5210,65 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
     }
 }
 
+// Which placement carries a component: the index of each level against a scan of all its placements. Also after a level
+// left and came back, and after objects left.
+TEST(me_flight_component_index_answers_as_the_scan) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage || !data) { amrtest::skip("requires the Flight stage and data"); return; }
+    auto points = campaign::chapter_for_id("SP01b")->checkpoints;
+    CHECK(!points.empty());
+    points.push_back(points.front());
+    Sp01VitaSession session;
+    std::set<std::string> seen, before, left;
+    size_t compared = 0, back = 0, forgotten = 0;
+    for (size_t p = 0; p < points.size(); ++p) {
+        if (!p) flight_at(session, data, stage, points[p].name);
+        else {
+            std::string why;
+            if (!session.resume_checkpoint(points[p].name, why)) throw std::runtime_error(points[p].name + ": " + why);
+            take_zone_swap(session, points[p].name);
+        }
+        for (int i = 0; i < 60; ++i) idle_tick(session, session.story().scene.world.frame());
+        auto* world = &session.story().scene.collision;
+        CHECK(world->size() > 0);
+        std::set<std::string> here;
+        world->each_level([&](const std::string& name, const CollisionGeometry& level) {
+            const size_t count = level.check_components();
+            CHECK(count > 0);
+            here.insert(name);
+            back += left.erase(name);
+            if (seen.insert(name).second) compared += count;
+        });
+        for (const auto& name : before) if (!here.count(name)) left.insert(name);
+        before = here;
+    }
+    // Every third component leaves. It must not be found again, and the others stay where they were.
+    auto* world = &session.story().scene.collision;
+    std::map<std::string, std::vector<const Object*>> gone;
+    ObjectSet removed;
+    world->each_level([&](const std::string& name, const CollisionGeometry& level) {
+        const auto all = level.components();
+        for (size_t i = 0; i < all.size(); i += 3) {
+            gone[name].push_back(all[i]);
+            removed.insert(const_cast<Object*>(all[i]));
+        }
+    });
+    world->forget_objects(removed);
+    world->each_level([&](const std::string& name, const CollisionGeometry& level) {
+        CHECK(level.check_components(gone[name]) > 0);
+        for (const auto* component : gone[name]) {
+            OctreeThing thing{};
+            CHECK(!level.octree_thing(component, &thing));
+            ++forgotten;
+        }
+    });
+    std::printf("    %zu levels, %zu components, %zu levels came back, %zu components left\n", seen.size(), compared, back, forgotten);
+    CHECK(seen.size() > 1);
+    CHECK(back > 0);
+    CHECK(forgotten > 0);
+}
+
 // Chase restores E5 directly. Playing from the office can also show E5
 // after the connector's twelve-second unload, before the next trigger.
 TEST(me_flight_chase_swaps_once_per_completed_exchange) {
@@ -5316,6 +5377,36 @@ TEST(me_flight_skip_ends_the_voices_and_subtitles) {
     for (int i = 0; i < 17; ++i) idle_tick(session, now);
     CHECK(!voices.has("SP01_2_1_1_Faith") && !voices.has("SP01_2_1_2_Merc"));
     CHECK(text.empty());
+}
+
+// The screen of the first lift goes from the news to an advertisement. The cook and the game must call the surface and its
+// material by the same names, or the picture stays.
+TEST(material_changes_of_kismet_reach_the_picture) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    auto& w = session.story().scene.world;
+    const auto& params = w.vm().me_state->material_params;
+    int changed = 0;
+    for (const auto& [surface, materials] : amr::me::worn_materials(w.linker())) {
+        const auto [mesh, section] = surface;
+        if (!w.is_live(mesh->outer)) continue;
+        const auto where = mesh->package->name() + '|' + mesh->path() + '|' + std::to_string(section);
+        CHECK(!params.worn(where));
+        for (auto* op : w.linker().objects()) {
+            const auto targets = amr::me::kismet_targets(op, "SeqAct_SetMaterial");
+            if (std::find(targets.begin(), targets.end(), mesh->outer) == targets.end() || amr::apt::property(op, "MaterialIndex").as<int32_t>(amr::PropKind::Int) != section) continue;
+            CHECK(w.kismet()->activate_input(op, 0));
+            for (int i = 0; i < 3; ++i) CHECK(session.tick_pad({}));
+            auto* asked = w.get_object(op, "NewMaterial");
+            const auto* now = params.worn(where);
+            std::printf("    %s wears %s\n", where.c_str(), now ? now->c_str() : "nothing new");
+            CHECK(now && *now == (asked ? asked->path() : "None"));
+            ++changed;
+        }
+    }
+    CHECK(changed > 0);
 }
 
 // The buttons of the first lift: Kismet sets a parameter of their material, and the renderer reads it.

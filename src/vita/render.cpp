@@ -4431,7 +4431,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     const bool lamps_on = lamp_.ready && lod_options_.enabled && hsr_opaque_ && !audit_no_lightmap && !scene_lamps_.empty();
     for (size_t i = 0; i < scene_draws.size(); ++i) {
         const SceneDraw& draw = scene_draws[i];
-        if (!visible(draw)) continue;
+        if (!visible(draw) || tables_.off(draw)) continue;
         const auto [material, slot, lm_slot] = tables_.picture(draw);
         if (material_audit_.draw(material, slot, draw.material_index) && log_)
             log_(("scene_materials LACK " + material_audit_.first).c_str());

@@ -222,6 +222,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     SceneBindingPlan plan(scene.bindings);
     MeRunnerMaterials runner_materials(scene);
     MeMaterialStates material_states(scene);
+    MeWornMaterials worn_materials(scene);
 #endif
     const auto init_start = now_us();
     log_line(log, "scene_setup_ms=%.3f", (init_start - load_start) / 1000. - load_ms);
@@ -440,6 +441,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             planned = now_us();
             runner_materials = MeRunnerMaterials(current);
             material_states = MeMaterialStates(current);
+            worn_materials = MeWornMaterials(current);
             dressed = now_us();
             if (!renderer.bind_levels(std::move(current), textures)) {
                 log_line(log, "stream bind failed: %s", renderer.error());
@@ -1003,8 +1005,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 });
                 material_states.capture(state->material_params, live_world.get_float(live_world.world_info(), "TimeSeconds"), [&](size_t i, size_t look) {
                     renderer.set_material_look(i, look);
-                });
+                }, [&](size_t i, const float* rgb) { renderer.set_material_colour(i, rgb); });
                 renderer.set_film_states(state->material_params, !paused && menu == MeHudMenu::None);
+                worn_materials.capture(state->material_params, [&](size_t i, bool on) { renderer.turn_material(i, on); });
                 if (scene_lamps) {
                     auto& lamps = live_world.vm().me_state->scene_lamps;
                     lamps.update(live_world);
@@ -1120,6 +1123,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             renderer.set_speed_blur(telemetry.speed_blur);
             renderer.set_display_gamma(telemetry.display_gamma);  // refuses the 0 of "not said"
             hud->set_enemy_targeted(telemetry.enemy_targeted);
+            hud->set_pop_up(telemetry.popup);
+            hud->set_reticle_mark(telemetry.reticle_mark);
             if (telemetry.reticle >= 0)
                 hud->set_reticle(telemetry.reticle ? MeHudState::Reticle::Dot : MeHudState::Reticle::Off);
             bool log_audio = false;
