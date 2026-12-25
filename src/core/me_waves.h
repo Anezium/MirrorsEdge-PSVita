@@ -14,7 +14,7 @@ namespace amr::me::waves {
 using Side = std::array<float, 4>;  // tiles in u and v, pictures per second in u and v
 struct Sheet {
     Side first{}, second{};
-    bool operator==(const Sheet&) const = default;
+    bool operator==(const Sheet& o) const { return first == o.first && second == o.second; }
 };
 
 inline std::string name(const std::string& path, const Sheet& s) {
