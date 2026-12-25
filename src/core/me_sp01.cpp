@@ -1276,8 +1276,16 @@ void template_weapons(Linker& lk, const Class* bot, std::vector<GivenWeapon>& ou
     for (int i = 0; i < others.array().num; ++i) give(others.element(i));
 }
 
+// AITemplate.ShieldClass is the inventory whose Activate puts its mesh on the ShieldSocket of the man.
+static Object* template_shield(Linker& lk, const Object* cdo) {
+    const auto value = apt::property(cdo, "ShieldClass");
+    const auto text = value.as<ScriptArray>(PropKind::Str);
+    const auto* type = value.object() ? lk.find_class(value.object()->path()) : text.data && text.num > 1 ? lk.find_class(str_get(text)) : nullptr;
+    return type ? weapon_class_mesh(lk, type, false) : nullptr;
+}
+
 // PC script TdBotPawn.SetupTemplate: only an officer of the patrol with one of two profiles gets the separate head that
-// his template names. AITemplate.ShieldClass is the inventory whose Activate puts its mesh on the ShieldSocket.
+// his template names.
 BotLook template_look(Linker& lk, const Class* bot) {
     BotLook look;
     auto* cdo = bot ? bot->cdo : nullptr;
@@ -1305,12 +1313,8 @@ BotLook template_look(Linker& lk, const Class* bot) {
     const auto profile = NameTable::lower(text("ProfileName"));
     if (pawn && patrol && pawn->cdo && pawn->cdo->is_a(patrol) &&
         (profile == "patrolcoponehanded" || profile == "patrolcoponehanded-glock")) look.head = mesh("AdditionalSkeletalMesh");
-    auto* shield = apt::property(cdo, "ShieldClass").object();
-    const auto name = shield ? shield->path() : text("ShieldClass");
-    if (!name.empty()) {
-        look.shield = weapon_class_mesh(lk, lk.find_class(name), false);
-        if (!look.shield) look.complete = false;
-    }
+    look.shield = template_shield(lk, cdo);
+    if (!look.shield && (apt::property(cdo, "ShieldClass").object() || !text("ShieldClass").empty())) look.complete = false;
     return look;
 }
 
@@ -1437,6 +1441,12 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
     auto keep_mesh = [&](Object* mesh) {
         if (mesh && meshes.insert(mesh).second) assets.push_back(mesh);
     };
+    // The shield is in TdGame, which gives its bytes back at startup. The man who holds it comes with a later level.
+    if (ai && packages.empty() && !work.listed)
+        for (const auto& [name, rows] : templates.exports)
+            for (size_t i = 0; i < lk.packages().size(); ++i)
+                if (lk.packages()[i]->name() == name)
+                    for (const size_t row : rows) keep_mesh(template_shield(lk, lk.package_exports(i).at(row)));
     auto component = [&](Object* part) {
         for (; part && components.insert(part).second; part = part->archetype) {
             keep_mesh(apt::property(part, "SkeletalMesh").object());
@@ -1463,7 +1473,7 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
             for (const auto& gun : guns)
                 for (bool local : {true, false}) keep_mesh(weapon_class_mesh(lk, gun.weapon, local));
             if (!guard) return;
-            keep_mesh(template_look(lk, guard).shield);
+            keep_mesh(template_shield(lk, guard->cdo));
             for (const char* field : {"SkeletalMesh", "AdditionalSkeletalMesh"}) {
                 const auto path = apt::property(guard->cdo, field).as<ScriptArray>(PropKind::Str);
                 if (path.data && path.num > 1) ahead.meshes.insert(lk.find(str_get(path)));

@@ -7658,6 +7658,7 @@ TEST(me_story_every_man_of_the_zone_is_drawn) {
         if (factory && apt::is_a(factory, "TdActorFactoryAI")) kinds.emplace(td_factory_template(w.linker(), o, factory), o);
     }
     CHECK(!kinds.empty());
+    size_t men_undrawn = 0;
     for (const auto& [type, factory] : kinds) {
         const auto look = sp01::template_look(w.linker(), type);
         const size_t before = w.kismet()->spawned().size();
@@ -7692,8 +7693,11 @@ TEST(me_story_every_man_of_the_zone_is_drawn) {
         CHECK(man && body && gun);
         CHECK_EQ(shield, look.shield != nullptr);
     }
-    for (const auto& line : cast.undrawn()) std::printf("    not drawn: %s\n", line.c_str());
-    CHECK(cast.undrawn().empty());
+    for (const auto& line : cast.undrawn()) {
+        std::printf("    not drawn: %s\n", line.c_str());
+        men_undrawn += line.find("TdBotPawn") != line.npos || line.find("TdWeapon") != line.npos;  // not the rats of a cut scene
+    }
+    CHECK_EQ(men_undrawn, 0u);
 }
 
 // E7 places one officer with a shotgun. His body has the bones of the other

@@ -198,18 +198,20 @@ Object* MeWeaponPose::capture(World& w, Object* body, bool local, const Mat4& bo
     component_ = nullptr;
     auto* actor = w.get_object(body->outer, holder);
     if (!w.is_live(actor) || !w.actor_render_visible(actor)) return nullptr;
+    // A shield stays a hidden item of the inventory. Its mesh belongs to the man it is attached to, who is visible.
+    const bool weapon = std::string_view(holder) == "Weapon";
     // The local pawn also has a Mesh3p attachment. Only the active weapon
     // mesh attached to the body being drawn belongs to this view.
     auto* component = apt::property(actor, mesh).object();
     const auto attachment = w.skeletal_attachment(component);
     if (attachment.parent != body || attachment.socket.none() || w.get_bool(component, "HiddenGame") ||
-        (w.get_bool(actor, "bHidden") && !w.get_bool(component, "bIgnoreOwnerHidden")) ||
+        (weapon && w.get_bool(actor, "bHidden") && !w.get_bool(component, "bIgnoreOwnerHidden")) ||
         (local && w.get_bool(component, "bOwnerNoSee")) ||
         (!local && (w.get_bool(component, "bOnlyOwnerSee") || w.get_bool(actor, "bOnlyOwnerSee"))))
         return nullptr;
     auto* asset = w.get_object(component, "SkeletalMesh");
     if (!asset) return nullptr;
-    red = me_weapon_red(w, actor);
+    red = weapon ? me_weapon_red(w, actor) : 0.f;
     if (!refresh) {
         if (saved_component != component || asset_ != asset) return nullptr;
         component_ = component;
@@ -220,8 +222,19 @@ Object* MeWeaponPose::capture(World& w, Object* body, bool local, const Mat4& bo
     BoneXform socket;
     Vec3 socket_scale;
     if (!parent || !parent->render_socket_transform(attachment.socket, &socket, &socket_scale) ||
-        !tree || !tree->live_render_bones(&pose)) return nullptr;
+        !tree) return nullptr;
     const auto* rig = tree->mesh();
+    if (!tree->live_render_bones(&pose)) {
+        // A mesh without a tree, such as a shield, keeps the bones of its package.
+        if (w.get_object(component, "AnimTreeTemplate") || w.get_object(component, "Animations")) return nullptr;
+        rig = animtree_cached_mesh(w.linker(), asset);
+        if (!rig) return nullptr;
+        pose.resize(rig->bones.size());
+        for (size_t i = 0; i < pose.size(); ++i) {
+            const auto& bone = rig->bones[i];
+            pose[i] = bone.parent >= 0 && size_t(bone.parent) < i ? xform_mul(pose[size_t(bone.parent)], bone.ref) : bone.ref;
+        }
+    }
     if (!rig || pose.size() != rig->bones.size()) return nullptr;
 
     // The socket lives in the parent's rendered mesh space. Apply the
