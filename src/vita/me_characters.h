@@ -15,6 +15,9 @@ namespace vita {
 
 // Give everybody the light of a sunny roof, as before. rooftop_light.flag on the console, ME_ROOFTOP_LIGHT on the host.
 extern bool rooftop_light;
+// The light of her arms and of her legs. The PC has a light environment for each, which differ in the bounce only.
+struct PlayerShade { bool lit = false; CharacterShade arms, legs; };
+PlayerShade player_shade(World& world, Object* arms);
 
 Object* me_weapon_mesh(World& world, const Class* bot_template, bool local);
 Object* me_weapon_mesh(World& world, const char* bot_template, bool local);
@@ -64,7 +67,8 @@ public:
     // How red the weapon of a row of `visible` is.
     float draw_red(size_t row) const { return row && row < visible.size() && visible[row] ? weapons_[row - 1].red : 0.f; }
     // The light of the levels on the partner and on the weapon that the partner holds; null for the constant.
-    const CharacterShade* draw_shade(size_t row) const { return lit_ && row != 1 && row < 3 ? &shade_ : nullptr; }
+    const PlayerShade& player_light() const { return player_shade_; }
+    const CharacterShade* draw_shade(size_t row) const { return row == 1 ? (player_shade_.lit ? &player_shade_.arms : nullptr) : lit_ && row < 3 ? &shade_ : nullptr; }
     bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc,
               AliceDrawVertex* held = nullptr, AliceDrawVertex* partner_held = nullptr);
     const std::string& weapon_warning() const { return weapon_warning_; }
@@ -85,6 +89,7 @@ private:
     size_t skinned_vertices_ = 0;
     bool lit_ = false;
     CharacterShade shade_;
+    PlayerShade player_shade_;
     AliceAnim stand_;
     bool first_person_visible_ = false;
     bool npc_component_pose_ = false;

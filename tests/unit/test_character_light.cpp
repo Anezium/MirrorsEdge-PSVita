@@ -1,0 +1,286 @@
+// The light of people: the numbers of its sphere, the light of today through the new program, and the lamps of a real
+// level that are switched, faded, coloured, widened and moved. docs/engine/rule-character-light.md
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <memory>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "core/character_light.h"
+#include "core/instance.h"
+#include "core/me_campaign.h"
+#include "core/me_runtime.h"
+#include "core/me_world.h"
+#include "core/package.h"
+#include "core/particle_source.h"
+#include "core/vm.h"
+#include "core/world.h"
+#include "test.h"
+#include "vita/npc_light.h"
+
+using namespace amr;
+using namespace amr::vita;
+
+namespace {
+Vec3 unit(float x, float y, float z) {
+    const float l = std::sqrt(x*x + y*y + z*z);
+    return {x/l, y/l, z/l};
+}
+float dot(const Vec3& a, const Vec3& b) { return a.x*b.x + a.y*b.y + a.z*b.z; }
+
+// The smooth form of a cosine, by hand: I/4 + I/2 c + 5/32 I (3 c^2 - 1).
+float soft(float c) { return .25f + .5f*c + 5.f/32*(3*c*c - 1); }
+
+const Vec3 kSides[] = {{0, 0, 1}, {0, 0, -1}, {1, 0, 0}, {0, -1, 0}, unit(1, 1, 1), unit(-1, 2, .5f), unit(.2f, -.7f, -1)};
+
+float sr_linear(uint8_t code) {
+    const double u = code / 255.;
+    return float(u <= .04045 ? u/12.92 : std::pow((u + .055)/1.055, 2.4));
+}
+
+struct Level {
+    MeRuntime rt;
+    std::unique_ptr<World> world;
+    MeNativeState state;
+    Level(const std::vector<std::string>& maps, const std::string& data, const std::string& plain) {
+        std::string why;
+        auto wanted = campaign::chapter_packages(campaign::chapter_for_map("Escape_p")->zones.front());
+        wanted.resize(8);  // the scripts and the start-up package
+        wanted.insert(wanted.end(), maps.begin(), maps.end());
+        for (const auto& name : wanted) {
+            auto p = Package::load_file(plain + "/" + name + ".upk", Package::Mode::kStream, &why);
+            if (!p) p = Package::load_file(data + "/plain/" + name + ".upk", Package::Mode::kStream, &why);
+            if (!p) throw std::runtime_error(name + ": " + why);
+            rt.linker.add_package(std::move(p));
+        }
+        rt.linker.link();
+        if (!load_pc_config(data + "/game", "INT", &rt.config, &why)) throw std::runtime_error(why);
+        instantiate_all(rt.linker, &rt.instances, [&] { rt.applied = apply_config(rt.linker, rt.config, rt.config); });
+        (void)take_native_export_errors();  // a map alone misses the meshes and sounds of its neighbours
+        rt.vm = std::make_unique<Vm>(rt.linker);
+        rt.vm->register_core_natives();
+        world = std::make_unique<World>(rt.linker, *rt.vm);
+        rt.vm->world = world.get();
+        rt.vm->me_state = &state;
+        if (!world->adopt_levels(maps, &why)) throw std::runtime_error(why);
+    }
+};
+
+template <class T> void write(Object* o, const char* name, const T& value) {
+    const auto* p = apt::find_property(o->cls, name);
+    CHECK(p != nullptr);
+    std::memcpy(o->props + p->offset, &value, sizeof value);
+}
+
+float away(const LightSphere& a, const LightSphere& b) {
+    float most = 0;
+    for (int k = 0; k < 3; ++k) for (int i = 0; i < 9; ++i) most = std::max(most, std::abs(a.c[k][i] - b.c[k][i]));
+    return most;
+}
+}  // namespace
+
+TEST(character_light_sphere_has_the_numbers_of_the_pc) {
+    const Vec3 from = unit(.3f, -.5f, .8f);
+    const float color[3] = {2, 1, .5f};
+    LightSphere s;
+    s.lamp(from, color);
+    for (const auto& n : kSides) {
+        float out[3];
+        s.value(n, out);
+        for (int k = 0; k < 3; ++k) CHECK_NEAR(out[k], color[k]*soft(dot(n, from)), 1e-5f);
+    }
+    // Apart and together again: one lamp leaves nothing.
+    LightSphere rest;
+    const auto lamp = s.main_lamp(&rest);
+    CHECK_NEAR(dot(lamp.towards, from), 1.f, 1e-5f);
+    for (int k = 0; k < 3; ++k) CHECK_NEAR(lamp.color[k], color[k], 1e-4f);
+    CHECK(away(rest, {}) < 1e-4f);
+    const auto shade = character_shade(s);
+    for (int k = 0; k < 3; ++k) {
+        CHECK_NEAR(shade.lamp[k], color[k], 1e-4f);
+        CHECK_NEAR(shade.ambient[k], 0.f, 1e-4f);
+    }
+    // The sky: its colour from above, the lower one from below, half of each from the side.
+    const float up[3] = {.8f, .9f, 1}, down[3] = {.1f, .2f, .3f};
+    LightSphere sky;
+    sky.sky(up, down);
+    float out[3];
+    sky.value({0, 0, 1}, out);
+    for (int k = 0; k < 3; ++k) CHECK_NEAR(out[k], up[k], 1e-5f);
+    sky.value({0, 0, -1}, out);
+    for (int k = 0; k < 3; ++k) CHECK_NEAR(out[k], down[k], 1e-5f);
+    sky.value({1, 0, 0}, out);
+    for (int k = 0; k < 3; ++k) CHECK_NEAR(out[k], (up[k] + down[k])/2, 1e-5f);
+    // The bounce of a grey lamp: a fifth of it from the other side.
+    const float grey[3] = {1, 1, 1};
+    LightSphere b;
+    b.lamp({0, 0, 1}, grey);
+    b.bounce(.2f);
+    b.value({0, 0, -1}, out);
+    const float wanted = soft(-1) + .2f*(.25f + .5f - 5.f/32*2);
+    for (int k = 0; k < 3; ++k) CHECK_NEAR(out[k], wanted, 1e-5f);
+}
+
+// The switch: the program of the characters shows the constant light as it did, for every side of a body.
+TEST(character_light_of_today_is_the_same_in_the_new_program) {
+    std::mt19937 random(7);
+    std::uniform_real_distribution<float> any(-1, 1), some(0, 1);
+    for (int i = 0; i < 2000; ++i) {
+        CharacterLight light;
+        const Vec3 d = unit(any(random), any(random), any(random) + 1.01f);
+        light.direction[0] = d.x, light.direction[1] = d.y, light.direction[2] = d.z;
+        light.strength = some(random);
+        for (float& c : light.ambient) c = 1.5f*some(random);
+        const Vec3 n = unit(any(random), any(random), any(random) + 1.01f);
+        const auto v = vertex_shade(character_shade(light));
+        CHECK(v.scale >= 1);
+        // As tex_char_v.cg did: half-Lambert, one gain for the three colours.
+        const float ndl = std::clamp(dot(n, d)*.5f + .5f, 0.f, 1.f), k = 1 + light.strength*(ndl*2 - 1);
+        const float x = std::max(dot(n, {v.direction[0], v.direction[1], v.direction[2]}), v.direction[3]);
+        for (int c = 0; c < 3; ++c) {
+            const float now = v.ambient[c] + v.lamp[c]*x;
+            CHECK(now >= -1e-6f && now <= 1 + 1e-6f);  // a varying of the program ends there
+            CHECK_NEAR(now*v.scale, light.ambient[c]*k, 2e-6f);
+        }
+    }
+}
+
+TEST(character_light_follows_the_lamps_of_a_level) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::vector<std::string> maps{"Subway_Train_Spt", "Boat_Deck_Spt", "Escape_Off_Lgts"};
+    for (const auto& name : maps) if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Level level(maps, data, plain);
+    auto& w = *level.world;
+    auto& lights = level.state.character_lights;
+    CharacterLights::Settings all;
+    all.channels = ~0u;
+    all.environment = true;
+    (void)lights.sum(w, nullptr, {}, all, false);  // makes the list
+    CHECK(!lights.lights().empty());
+    const auto now = [&](const Vec3& at) {
+        auto s = lights.sum(w, nullptr, at, all, false);
+        s.add(lights.sum(w, nullptr, at, all, true));
+        return s;
+    };
+    for (const auto& l : lights.lights()) w.set_bool(l.component, "bEnabled", false);
+    int moved = 0, faded = 0;
+    using Kind = CharacterLights::Light::Kind;
+    const auto rows = lights.lights();
+    for (const auto& l : rows) {
+        if (!l.channels || !l.changes || (l.kind != Kind::Point && l.kind != Kind::Spot)) continue;
+        const auto expect = [&](Vec3 lamp, float brightness, const uint8_t rgb[3], float radius) {
+            const Vec3 way = l.kind == Kind::Spot ? l.direction : Vec3{0, 0, -1};
+            const Vec3 at{lamp.x + way.x*radius/2, lamp.y + way.y*radius/2, lamp.z + way.z*radius/2};
+            LightSphere want;
+            const float falloff = w.get_float(l.component, "FalloffExponent");
+            const float color[3] = {sr_linear(rgb[0])*brightness, sr_linear(rgb[1])*brightness, sr_linear(rgb[2])*brightness};
+            want.lamp({-way.x, -way.y, -way.z}, color, std::pow(.75f, falloff));
+            const float most = std::max({color[0], color[1], color[2]});
+            const float wrong = away(now(at), want);
+            if (wrong > 2e-3f*most) std::printf("    %s: %f of %f\n", l.actor->path().c_str(), double(wrong), double(most));
+            CHECK(wrong <= 2e-3f*most);
+        };
+        Vec3 at = w.get_vec(l.actor, "Location");
+        uint8_t rgb[3] = {200, 100, 50};
+        const auto color = [&] { const uint8_t bgra[4] = {rgb[2], rgb[1], rgb[0], 255}; write(l.component, "LightColor", bgra); };
+        color();
+        write(l.component, "Brightness", 2.f);
+        write(l.component, "Radius", 1000.f);
+        CHECK(away(now(at), {}) == 0);  // still switched off
+        w.set_bool(l.component, "bEnabled", true);
+        expect(at, 2, rgb, 1000);
+        write(l.component, "Brightness", .5f);
+        expect(at, .5f, rgb, 1000);
+        rgb[0] = 20, rgb[2] = 250;
+        color();
+        expect(at, .5f, rgb, 1000);
+        write(l.component, "Radius", 300.f);
+        expect(at, .5f, rgb, 300);
+        ++faded;
+        if (l.dynamic) {
+            at = {at.x + 700, at.y - 300, at.z + 50};
+            w.set_vec(l.actor, "Location", at);
+            expect(at, .5f, rgb, 300);
+            ++moved;
+        }
+        w.set_bool(l.component, "bEnabled", false);
+    }
+    std::printf("    %zu lamps, %d faded, %d moved\n", rows.size(), faded, moved);
+    CHECK(faded > 0);
+    CHECK(moved > 0);
+}
+
+// Twelve people at once: no tick asks for more rays than its share, and in the end each has the light of the whole sum.
+TEST(character_light_spreads_its_rays_over_the_ticks) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string map = "Escape_Off_Lgts";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + map + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", map.c_str());
+        return;
+    }
+    Level level({map}, data, plain);
+    auto& w = *level.world;
+    auto& lights = level.state.character_lights;
+    Object* mesh = nullptr;
+    for (auto* o : level.rt.linker.objects())
+        if (!mesh && o && o->props && o->cls && apt::is_a(o, "MeshComponent") && !w.get_object(o, "LightEnvironment")) mesh = o;
+    CHECK(mesh != nullptr);
+    write(mesh, "LightingChannels", ~0u);
+    const auto settings = CharacterLights::settings(w, mesh);
+    CharacterLights::Settings shadowed = settings;
+    (void)lights.sum(w, nullptr, {}, shadowed, false);
+    std::vector<const Object*> people;
+    std::vector<Vec3> places;
+    for (const auto& l : lights.lights()) {
+        if (people.size() == 12) break;
+        if (!l.shadows || !(l.plain & settings.channels) || l.kind == CharacterLights::Light::Kind::Directional) continue;
+        people.push_back(l.actor);
+        const Vec3 at = w.get_vec(l.actor, "Location");
+        places.push_back({at.x + 20, at.y, at.z - 60});
+    }
+    CHECK(people.size() >= 4);
+    uint64_t most = 0, before = lights.counts.rays;
+    double t = 1;
+    for (int i = 0; i < 120; ++i, t += 1/60.) {
+        lights.tick(w, t);
+        for (size_t p = 0; p < people.size(); ++p) (void)lights.sample(w, people[p], mesh, places[p], t, false);
+        most = std::max(most, lights.counts.rays - before);
+        before = lights.counts.rays;
+    }
+    CHECK(most > 0);
+    CHECK(most <= 4);
+    // They come into the picture: the light is ready.
+    lights.tick(w, t);
+    for (size_t p = 0; p < people.size(); ++p) {
+        const auto got = lights.sample(w, people[p], mesh, places[p], t).direct;
+        auto want = lights.sum(w, people[p], places[p], settings, false);
+        want.add(lights.sum(w, people[p], places[p], settings, true));
+        CHECK(away(got, want) < 1e-5f);
+        CHECK(away(want, {}) > 0);
+    }
+    std::printf("    %zu people, at most %llu rays in a tick\n", people.size(), (unsigned long long)most);
+    // Somebody new in the picture has his whole light at once; who has gone is forgotten.
+    const Object* stranger = mesh;
+    const auto first = lights.sample(w, stranger, mesh, places[0], t).direct;
+    CHECK(away(first, lights.sample(w, people[0], mesh, places[0], t).direct) < 1e-5f);
+    lights.actor_unlisted(stranger);
+    // A lamp that goes takes its light along.
+    const auto* lamp = people[0];
+    const size_t count = lights.lights().size();
+    lights.actor_unlisted(lamp);
+    CHECK(lights.lights().size() == count - 1);
+    for (int i = 0; i < 60; ++i, t += 1/60.) {
+        lights.tick(w, t);
+        (void)lights.sample(w, people[1], mesh, places[0], t);
+    }
+    auto want = lights.sum(w, people[1], places[0], settings, false);
+    want.add(lights.sum(w, people[1], places[0], settings, true));
+    CHECK(away(lights.sample(w, people[1], mesh, places[0], t).direct, want) < 1e-5f);
+}

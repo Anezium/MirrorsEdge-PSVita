@@ -16,6 +16,9 @@ constexpr float kPi = 3.14159265358979f;
 // too, but here a guard beside another would switch his lamp off by the size of a whole box.
 constexpr uint32_t kRay = 0x2396;
 constexpr float kFarLight = 100000.f;  // TraceDistance
+// In one tick, over everybody: rays for the lamps that stand, and as many for those that ride.
+constexpr int kRays = 4;
+constexpr double kAnswer = .1, kOldAnswer = .5;
 
 float linear(uint8_t code) {
     static const auto table = [] {
@@ -39,25 +42,31 @@ Basis basis(const Vec3& d) {
 }
 constexpr float kWall[9] = {kPi, 2*kPi/3, 2*kPi/3, 2*kPi/3, kPi/4, kPi/4, kPi/4, kPi/4, kPi/4};
 
-uint32_t channels(const Object* component, bool light) {
-    const auto* p = component && component->cls && component->props ? apt::find_property(component->cls, "LightingChannels")
-                                                                    : nullptr;
-    if (!p || p->pk != PropKind::Struct || !p->ref) return 0;
-    const auto* type = static_cast<const Struct*>(p->ref);
-    const auto bit = [&](const char* name) {
-        const auto* b = apt::find_property(type, name);
-        return b && b->pk == PropKind::Bool ? uint32_t(b->bool_mask) : 0u;
-    };
-    uint32_t bits = 0;
-    std::memcpy(&bits, component->props + p->offset, std::min<size_t>(4, size_t(p->elem_size)));
-    const uint32_t dynamic = bit("Dynamic"), composite = bit("CompositeDynamic");
+// The masks of LightingChannelContainer, read once: the struct is the same in every class of components.
+struct Channels {
+    uint32_t bits = 0, dynamic = 0, composite = 0, initialized = 0;
+    explicit Channels(const Object* component) {
+        const auto* p = component && component->cls && component->props
+            ? apt::find_property(component->cls, "LightingChannels") : nullptr;
+        if (!p || p->pk != PropKind::Struct || !p->ref) return;
+        const auto* type = static_cast<const Struct*>(p->ref);
+        const auto bit = [&](const char* name) {
+            const auto* b = apt::find_property(type, name);
+            return b && b->pk == PropKind::Bool ? uint32_t(b->bool_mask) : 0u;
+        };
+        std::memcpy(&bits, component->props + p->offset, std::min<size_t>(4, size_t(p->elem_size)));
+        dynamic = bit("Dynamic");
+        composite = bit("CompositeDynamic");
+        initialized = bit("bInitialized");
+    }
     // 0x00d321a0: a mesh that names no channel gets one when it is attached, and people move.
-    if (!light && !(bits & bit("bInitialized"))) return (bits & ~composite) | dynamic;
-    bits &= ~bit("bInitialized");
+    uint32_t mesh() const { return ((bits & initialized ? bits : bits | dynamic) & ~(composite | initialized)); }
     // 0x00ff1490: a lamp meets an environment by CompositeDynamic, never by Dynamic.
-    if (light) return (bits & ~(dynamic | composite)) | (bits & composite ? dynamic : 0);
-    return bits & ~composite;
-}
+    uint32_t environment() const {
+        return (bits & ~(dynamic | composite | initialized)) | (bits & composite ? dynamic : 0);
+    }
+    uint32_t plain() const { return bits & ~(composite | initialized); }
+};
 
 float dot(const Vec3& a, const Vec3& b) { return a.x*b.x + a.y*b.y + a.z*b.z; }
 }  // namespace
@@ -142,6 +151,11 @@ CharacterShade character_shade(const LightSphere& light) {
     return out;
 }
 
+CharacterShade character_shade(LightSphere light, float bounce) {
+    light.bounce(bounce);
+    return character_shade(light);
+}
+
 // Where a class of light components keeps what the game can change.
 struct CharacterLights::Fields {
     const Class* cls;
@@ -160,8 +174,7 @@ struct CharacterLights::Fields {
 CharacterLights::CharacterLights() = default;
 CharacterLights::~CharacterLights() = default;
 
-const CharacterLights::Fields& CharacterLights::fields(World& w, const Class* cls) {
-    (void)w;
+const CharacterLights::Fields& CharacterLights::fields(const Class* cls) {
     for (const auto& f : fields_) if (f.cls == cls) return f;
     const auto find = [&](const char* name) { return apt::find_property(cls, name); };
     fields_.push_back({cls, find("bEnabled"), find("Brightness"), find("LightColor"), find("LowerBrightness"), find("LowerColor"),
@@ -177,8 +190,8 @@ void CharacterLights::place(World& w, Light& l) {
     l.direction = {axis[0], axis[1], axis[2]};
 }
 
-void CharacterLights::reach(World& w, Light& l) {
-    const auto& f = fields(w, l.component->cls);
+void CharacterLights::reach(Light& l) {
+    const auto& f = fields(l.component->cls);
     if (f.radius) std::memcpy(&l.radius, l.component->props + f.radius->offset, 4);
     if (f.falloff) std::memcpy(&l.falloff, l.component->props + f.falloff->offset, 4);
 }
@@ -195,15 +208,17 @@ void CharacterLights::actor_listed(World& w, Object* actor) {
     else if (!apt::is_a(c, "PointLightComponent")) return;
     l.actor = actor;
     l.component = c;
-    l.channels = channels(c, true);
-    if (!l.channels) return;
+    const Channels names(c);
+    l.channels = names.environment();
+    l.plain = names.plain();
+    if (!l.channels && !l.plain) return;
     // 0x00ed9210: a lamp that stands is in the list that is read about three times a second.
     const bool fixed = w.get_bool(actor, "bStatic") || (w.get_bool(actor, "bNoDelete") && !w.get_bool(actor, "bMovable"));
     l.dynamic = !fixed && l.kind != Kind::Sky;
     if (l.kind == Kind::Sky && !w.get_bool(actor, "bStatic")) l.dynamic = true;
     l.shadows = l.kind != Kind::Sky && w.get_bool(c, "CastShadows") && w.get_bool(c, "CastStaticShadows");
-    l.changes = !w.get_bool(actor, "bStatic");
-    reach(w, l);
+    l.changes = l.dynamic || !w.get_bool(actor, "bStatic");
+    reach(l);
     const float outer = std::clamp(w.get_float(c, "OuterConeAngle"), 0.f, 89.f);
     const float inner = std::clamp(w.get_float(c, "InnerConeAngle"), 0.f, outer);
     l.outer = std::cos(outer*kPi/180);
@@ -213,9 +228,18 @@ void CharacterLights::actor_listed(World& w, Object* actor) {
 }
 
 void CharacterLights::actor_unlisted(const Object* actor) {
+    states_.erase(std::remove_if(states_.begin(), states_.end(), [&](const State& s) { return s.key == actor; }), states_.end());
     if (!apt::is_a(actor, "Light")) return;
     lights_.erase(std::remove_if(lights_.begin(), lights_.end(), [&](const Light& l) { return l.actor == actor; }),
                   lights_.end());
+    again();
+}
+
+void CharacterLights::again() {
+    for (auto& s : states_) {  // the places in the list have changed
+        s.building = false;
+        s.answers.clear();
+    }
 }
 
 void CharacterLights::remove(const ObjectSet& removed) {
@@ -225,6 +249,7 @@ void CharacterLights::remove(const ObjectSet& removed) {
     states_.erase(std::remove_if(states_.begin(), states_.end(),
                                  [&](const State& s) { return removed.count(const_cast<Object*>(s.key)); }), states_.end());
     fields_.clear();
+    again();
 }
 
 void CharacterLights::reset() {
@@ -242,22 +267,32 @@ void CharacterLights::scan(World& w) {
 
 CharacterLights::Settings CharacterLights::settings(World& w, Object* mesh) {
     Settings s;
-    s.channels = channels(mesh, false);
-    if (Object* e = mesh ? w.get_object(mesh, "LightEnvironment") : nullptr) {
-        s.interval = w.get_float(e, "MinTimeBetweenFullUpdates");
-        s.bounce = w.get_float(e, "BouncedLightingIntensity");
-    }
+    s.channels = Channels(mesh).mesh();
+    Object* e = mesh ? w.get_object(mesh, "LightEnvironment") : nullptr;
+    s.environment = e && w.get_bool(e, "bEnabled");
+    if (!s.environment) return s;
+    s.interval = w.get_float(e, "MinTimeBetweenFullUpdates");
+    s.hidden = w.get_float(e, "InvisibleUpdateTime");
+    s.bounce = w.get_float(e, "BouncedLightingIntensity");
     return s;
 }
 
-LightSphere CharacterLights::sum(World& w, const Object* source, const Vec3& at, const Settings& s, bool dynamic,
-                                 std::vector<Part>* parts) {
-    LightSphere out;
-    ++counts.sums;
-    for (auto& l : lights_) {
-        if (l.dynamic != dynamic || !(l.channels & s.channels)) continue;
-        if (l.dynamic) place(w, l);
-        if (l.changes) reach(w, l);
+float CharacterLights::bounce(World& w, Object* mesh) {
+    Object* e = mesh ? w.get_object(mesh, "LightEnvironment") : nullptr;
+    return e && w.get_bool(e, "bEnabled") ? w.get_float(e, "BouncedLightingIntensity") : 0;
+}
+
+bool CharacterLights::gather(World& w, const Object* source, const Vec3& at, const Settings& s, bool dynamic,
+                             LightSphere& out, size_t& from_light, int* rays, State* state, std::vector<Part>* parts) {
+    for (; from_light < lights_.size(); ++from_light) {
+        auto& l = lights_[from_light];
+        if (l.dynamic != dynamic || !((s.environment ? l.channels : l.plain) & s.channels)) continue;
+        // Once a tick for everybody; a sum out of turn asks again.
+        if (l.changes && (!rays || l.read != ticks_)) {
+            l.read = ticks_;
+            if (l.dynamic) place(w, l);
+            reach(l);
+        }
         float gain = 1;
         Vec3 from{0, 0, 1}, end;
         if (l.kind == Light::Kind::Directional) {
@@ -277,64 +312,134 @@ LightSphere CharacterLights::sum(World& w, const Object* source, const Vec3& at,
             gain *= std::pow(1-square/(l.radius*l.radius), l.falloff);
             end = l.at;
         }
-        ++counts.near;
-        const auto& f = fields(w, l.component->cls);
+        const auto& f = fields(l.component->cls);
         const uint8_t* props = l.component->props;
         if (!f.enabled || !bool_get(f.enabled, props + f.enabled->offset)) continue;
         float color[3], lower[3]{};
         Fields::read(f.color, f.brightness, props, color);
         if (l.kind == Light::Kind::Sky) {
+            ++counts.near;
             Fields::read(f.lower_color, f.lower_brightness, props, lower);
             out.sky(color, lower);
         } else {
             if ((color[0]+color[1]+color[2])*gain <= 0) continue;
             if (l.shadows) {
-                ++counts.rays;
-                if (me_trace::world_blocks(const_cast<Object*>(source), at, end, kRay, RayPurpose::Light)) continue;
+                const auto blocked = [&] {
+                    ++counts.rays;
+                    if (rays) --*rays;
+                    return me_trace::world_blocks(const_cast<Object*>(source), at, end, kRay, RayPurpose::Light);
+                };
+                bool dark;
+                if (!state) {
+                    if (rays && *rays <= 0) return false;  // goes on here in the next tick
+                    dark = blocked();
+                } else {
+                    // A lamp that rides is summed in every tick, its ray is asked again after a tenth of a second.
+                    auto a = std::find_if(state->answers.begin(), state->answers.end(),
+                                          [&](const Answer& x) { return x.lamp == l.component; });
+                    const bool fresh = a == state->answers.end();
+                    if (fresh) a = state->answers.insert(a, {l.component, 0, false});
+                    const double age = state->before - a->when;
+                    if (fresh || age >= kOldAnswer || (age >= kAnswer && *rays > 0)) {
+                        a->dark = blocked();
+                        a->when = state->before;
+                    }
+                    dark = a->dark;
+                }
+                if (dark) { ++counts.near; continue; }
             }
+            ++counts.near;
             for (float& x : color) x *= gain;
             out.lamp(from, color);
         }
         if (parts) parts->push_back({&l, from, {color[0], color[1], color[2]}, {lower[0], lower[1], lower[2]}});
     }
+    return true;
+}
+
+LightSphere CharacterLights::sum(World& w, const Object* source, const Vec3& at, const Settings& s, bool dynamic,
+                                 std::vector<Part>* parts) {
+    if (!ready_) scan(w);
+    LightSphere out;
+    size_t light = 0;
+    gather(w, source, at, s, dynamic, out, light, nullptr, nullptr, parts);
     out.bounce(s.bounce);
     return out;
 }
 
-const LightSphere& CharacterLights::sample(World& w, const Object* key, const Vec3& at, const Settings& s, double now) {
-    if (!ready_) scan(w);
-    auto it = std::find_if(states_.begin(), states_.end(), [&](const State& x) { return x.key == key; });
-    const bool first = it == states_.end();
-    if (first) {
-        states_.push_back({});
-        it = states_.end() - 1;
-        it->key = key;
-    }
-    auto& state = *it;
-    if (first || now - state.last > state.interval) {
-        // 0x00ff5b40: the time to the next sum is spread by a fifth to either side, so that people do not ask together.
-        state.draws = state.draws*1664525u + 1013904223u + (first ? uint32_t(states_.size())*7919u : 0u);
-        state.interval = s.interval*(.8f + .4f*float(state.draws >> 8)/float(1 << 24));
-        state.last = now;
-        state.next = sum(w, key, at, s, false);
-        if (first) state.current = state.next;
-    }
-    if (!first) {
-        // 0x00ff29d0: in a straight line, so that it arrives when the next sum is due.
-        const double left = std::max(state.last + state.interval - now, 1e-5);
-        state.current.towards(state.next, float(std::clamp((now - state.before)/left, 0., 1.)));
-    }
-    state.before = now;
-    state.shown = state.current;
-    bool rides = false;
-    for (const auto& l : lights_) rides |= l.dynamic;
-    if (rides) state.shown.add(sum(w, key, at, s, true));
-    return state.shown;
+void CharacterLights::start(World& w, State& s, Object* mesh, const Vec3& at) {
+    s.settings = settings(w, mesh);
+    s.built = {};
+    s.light = 0;
+    s.building = true;
+    s.from = at;
 }
 
-void CharacterLights::forget(double since) {
-    states_.erase(std::remove_if(states_.begin(), states_.end(), [&](const State& s) { return s.before < since; }),
+void CharacterLights::finish(State& s, double now) {
+    ++counts.sums;
+    s.building = false;
+    s.shown.bounce = s.settings.bounce;
+    // 0x00ff5b40: the time to the next sum is spread by a fifth to either side, so that people do not ask together.
+    s.draws = s.draws*1664525u + 1013904223u;
+    const float spread = .8f + .4f*float(s.draws >> 8)/float(1 << 24);
+    s.next_time = now + spread*(s.visible ? s.settings.interval : s.settings.hidden);
+    s.next = s.built;
+    if (!s.ready) s.current = s.next;
+    s.ready = true;
+}
+
+void CharacterLights::tick(World& w, double now) {
+    if (!ready_) scan(w);
+    // Who has not been asked for in a second starts again without a blend.
+    states_.erase(std::remove_if(states_.begin(), states_.end(), [&](const State& s) { return s.before < now - 1 || s.before > now; }),
                   states_.end());
+    // One budget for everybody: a sum may take some ticks, and who waits longest goes first.
+    ++ticks_;
+    int rays = kRays;
+    std::vector<State*>& due = due_;
+    due.clear();
+    for (auto& s : states_) if (s.building) due.push_back(&s);
+    std::sort(due.begin(), due.end(), [](const State* a, const State* b) { return a->next_time < b->next_time; });
+    for (State* s : due) {
+        if (!gather(w, s->key, s->from, s->settings, false, s->built, s->light, &rays, nullptr, nullptr)) break;
+        finish(*s, now);
+    }
+    riding_rays_ = kRays;
+    rides_ = std::any_of(lights_.begin(), lights_.end(), [](const Light& l) { return l.dynamic; });
+}
+
+const CharacterLights::Lit& CharacterLights::sample(World& w, const Object* key, Object* mesh, const Vec3& at, double now, bool visible) {
+    if (!ready_) scan(w);
+    auto it = std::find_if(states_.begin(), states_.end(), [&](const State& x) { return x.key == key; });
+    if (it == states_.end()) {
+        states_.emplace_back();
+        it = states_.end() - 1;
+        it->key = key;
+        it->draws = uint32_t(states_.size())*7919u;
+        it->next_time = it->before = now;
+    }
+    auto& s = *it;
+    // Somebody who comes into the picture waits no longer than people in it.
+    if (visible && !s.visible && s.ready) s.next_time = std::min(s.next_time, now + s.settings.interval);
+    s.visible = visible;
+    if (!s.building && now >= s.next_time) start(w, s, mesh, at);
+    if (!visible) { s.before = now; return s.shown; }
+    if (!s.ready) {
+        // In the picture before the first sum is done: now, whatever it costs.
+        gather(w, key, s.from, s.settings, false, s.built, s.light, nullptr, nullptr, nullptr);
+        finish(s, now);
+    } else {
+        // 0x00ff29d0: in a straight line, so that it arrives when the next sum is due.
+        const double left = std::max(s.next_time - s.before, 1e-5);
+        s.current.towards(s.next, float(std::clamp((now - s.before)/left, 0., 1.)));
+    }
+    s.before = now;
+    s.shown.direct = s.current;
+    if (rides_) {
+        size_t light = 0;
+        gather(w, key, at, s.settings, true, s.shown.direct, light, &riding_rays_, &s, nullptr);
+    }
+    return s.shown;
 }
 
 }  // namespace amr

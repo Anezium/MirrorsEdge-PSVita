@@ -300,6 +300,8 @@ public:
     void set_npc_red(size_t instance, float amount);
     // Null: the constant light of before.
     void set_npc_shade(size_t instance, const CharacterShade* shade);
+    // Her arms and her legs. Null: the constant light.
+    void set_player_shade(const CharacterShade* arms, const CharacterShade* legs);
     // The people in the street, crowd_render.cpp. Nothing is taken before upload_crowd().
     // When it fails they are not drawn, and the game goes on.
     bool upload_crowd(const MeCrowdDraw& street, const std::string& texture_dir, LogFn log);
@@ -1003,6 +1005,7 @@ private:
     std::vector<std::pair<bool, Mat4>> npc_carry_;
     std::vector<float> npc_red_;
     std::vector<std::pair<bool, CharacterShade>> npc_shades_;
+    std::pair<bool, CharacterShade> arms_shade_, legs_shade_;
     float char_scale_ = 1;  // of the light that the vertex program was given last
     size_t npc_vertex_bytes_ = 0;
     // Character lighting: the baked-irradiance probe grid, one light per NPC

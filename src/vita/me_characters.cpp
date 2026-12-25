@@ -75,6 +75,17 @@ void MeCharacters::bind_celeste(World& w) {
 
 bool rooftop_light = std::getenv("ME_ROOFTOP_LIGHT") != nullptr;
 
+PlayerShade player_shade(World& w, Object* arms) {
+    PlayerShade out;
+    Object* pawn = arms ? arms->outer : nullptr;
+    if (rooftop_light || !w.vm().me_state || !pawn) return out;
+    const auto& light = w.vm().me_state->character_lights.sample(w, pawn, arms, w.get_vec(pawn, "Location"), w.time());
+    out.lit = true;
+    out.arms = character_shade(light.direct, light.bounce);
+    out.legs = character_shade(light.direct, CharacterLights::bounce(w, w.get_object(pawn, "Mesh1pLowerBody")));
+    return out;
+}
+
 Object* me_weapon_mesh(World& w, const char* bot_template, bool local) {
     return me_weapon_mesh(w, w.linker().find_class(bot_template), local);
 }
@@ -295,11 +306,13 @@ bool MeCharacters::capture(World& w) {
     // pair available for the skin workers while the draw is hidden.
     first_person_visible_ = false;
     lit_ = false;
+    if (w.vm().me_state) w.vm().me_state->character_lights.tick(w, w.time());
+    player_shade_ = player_shade(w, component);
     const auto light = [&](Object* actor, Object* body, const Vec3& at) {
         if (rooftop_light) return;
         lit_ = true;
-        shade_ = character_shade(w.vm().me_state->character_lights.sample(
-            w, actor, at, CharacterLights::settings(w, body), w.time()));
+        const auto& lit = w.vm().me_state->character_lights.sample(w, actor, body, at, w.time());
+        shade_ = character_shade(lit.direct, lit.bounce);
     };
     if (mesh && tree->live_render_bones(&next_pose_) && next_pose_.size() == upper.bones.size()) {
         const auto* r = mesh->rot_origin;

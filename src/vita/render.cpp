@@ -2913,6 +2913,13 @@ void Renderer::set_npc_shade(size_t instance, const CharacterShade* shade) {
     if (shade) npc_shades_[instance].second = *shade;
 }
 
+void Renderer::set_player_shade(const CharacterShade* arms, const CharacterShade* legs) {
+    arms_shade_.first = arms != nullptr;
+    legs_shade_.first = legs != nullptr;
+    if (arms) arms_shade_.second = *arms;
+    if (legs) legs_shade_.second = *legs;
+}
+
 void Renderer::collect_presents() {
     PresentSample sample;
     while (present_timing_.take(sample)) {
@@ -4637,7 +4644,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 const float tint = slot >= 0 ? 1.0f : 0.55f;
                 sceGxmSetCullMode(context_, character_cull(flags));
                 bind_material_fragment(char_light_ ? 2 : 0, (flags & kAliceMasked) != 0, translucent ? 1 : 0);
-                set_character_uniforms(wvp, character_light_);
+                set_character_uniforms(wvp, character_light_, arms_shade_.first ? &arms_shade_.second : nullptr);
                 set_character_fragment(tint, slot >= 0 && character_textures_[size_t(slot)].srgb,
                                        (flags & kAliceMasked) != 0);
                 sceGxmSetFrontDepthWriteEnable(
@@ -4673,7 +4680,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     const float tint = slot >= 0 ? 1.0f : 0.55f;
                     sceGxmSetCullMode(context_, character_cull(flags));
                     bind_material_fragment(char_light_ ? 2 : 0, (flags & kAliceMasked) != 0, translucent ? 1 : 0);
-                    set_character_uniforms(wvp, character_light_);
+                    set_character_uniforms(wvp, character_light_, legs_shade_.first ? &legs_shade_.second : nullptr);
                     set_character_fragment(tint, slot >= 0 && character_textures_[size_t(slot)].srgb,
                                            (flags & kAliceMasked) != 0);
                     sceGxmSetFrontDepthWriteEnable(
@@ -4719,6 +4726,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             float moved[16];
             const float* view = wvp;
             Camera eye = camera;
+            CharacterShade shade = npc_shades_[instance].second;
             if (npc_carry_[instance].first) {
                 // The vertices are where the skin was made: bring the picture and the eye there.
                 const float* c = npc_carry_[instance].second.m;
@@ -4728,6 +4736,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 eye.x = c[0] * d[0] + c[1] * d[1] + c[2] * d[2];
                 eye.y = c[4] * d[0] + c[5] * d[1] + c[6] * d[2];
                 eye.z = c[8] * d[0] + c[9] * d[1] + c[10] * d[2];
+                const Vec3 l = shade.direction;
+                shade.direction = {c[0] * l.x + c[1] * l.y + c[2] * l.z, c[4] * l.x + c[5] * l.y + c[6] * l.z,
+                                   c[8] * l.x + c[9] * l.y + c[10] * l.z};
             }
             for (int pass = 0; pass < 2; ++pass) {
                 for (const AliceSection& section : nm.sections) {
@@ -4754,7 +4765,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                         continue;
                     }
 #endif
-                    set_character_uniforms(view, light, npc_shades_[instance].first ? &npc_shades_[instance].second : nullptr);
+                    set_character_uniforms(view, light, npc_shades_[instance].first ? &shade : nullptr);
                     unsigned sampler = char_light_ ? char_texture_unit_ : texture_unit_;
 #ifdef ME_VITA
                     const bool shadow = translucent && section.material == nm.eye_shadow;

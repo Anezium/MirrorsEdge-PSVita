@@ -75,7 +75,6 @@ public:
         auto& lights = w.vm().me_state->character_lights;
         const auto set = CharacterLights::settings(w, mesh);
         const Vec3 at = w.get_vec(actor, "Location");
-        if (lights.lights().empty()) lights.sample(w, actor, at, set, w.time());
         auto light = lights.sum(w, actor, at, set, false, parts);
         light.add(lights.sum(w, actor, at, set, true, parts));
         return light;

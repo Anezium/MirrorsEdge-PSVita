@@ -39,6 +39,7 @@ struct CharacterShade {
 };
 // The lamp of the PC, and the rest of the light without its direction.
 CharacterShade character_shade(const LightSphere& light);
+CharacterShade character_shade(LightSphere light, float bounce);
 
 class CharacterLights {
 public:
@@ -49,14 +50,16 @@ public:
         bool shadows = false;
         Object* actor = nullptr;
         Object* component = nullptr;
-        uint32_t channels = 0;
+        uint32_t read = 0;  // the tick that read its place and radius
+        uint32_t channels = 0, plain = 0;  // for a light environment, for a mesh without one
         Vec3 at{}, direction{};  // the way the light travels
         float radius = 0, falloff = 2, inner = 1, outer = 0;  // cosines
     };
     // The light environment of one actor.
     struct Settings {
         uint32_t channels = 0;
-        float interval = .3f, bounce = 0;
+        bool environment = false;  // a mesh without one meets the lamps by their own channels
+        float interval = .3f, hidden = 4.f, bounce = 0;
     };
     // One light of the last sum, for reports of the host.
     struct Part { const Light* light; Vec3 towards; float color[3], lower[3]; };
@@ -66,11 +69,15 @@ public:
     void remove(const ObjectSet& removed);
     void reset();
 
-    // The light at `at` of the actor `key` now. Call it once a tick for everybody in the picture.
-    const LightSphere& sample(World& w, const Object* key, const Vec3& at, const Settings& settings, double now);
+    // What sample() gives: the light before the bounce, which is a setting of each mesh of the actor.
+    struct Lit { LightSphere direct; float bounce = 0; };
+    // Once a tick, before sample(): a few rays for the sums that are due.
+    void tick(World& w, double now);
+    // The light at `at` of the actor `key` now. Once a tick for everybody in the picture. Somebody outside of it who is
+    // asked for with visible = false has his light ready when he comes in; what he gets back means nothing.
+    const Lit& sample(World& w, const Object* key, Object* mesh, const Vec3& at, double now, bool visible = true);
     static Settings settings(World& w, Object* mesh);
-    // Everybody not asked for since `since` is forgotten: he starts without a blend.
-    void forget(double since);
+    static float bounce(World& w, Object* mesh);  // BouncedLightingIntensity alone
 
     // The sum at one point, with nothing kept.
     LightSphere sum(World& w, const Object* source, const Vec3& at, const Settings& settings, bool dynamic,
@@ -80,18 +87,34 @@ public:
     struct Counts { uint64_t sums = 0, rays = 0, near = 0; } counts;
 
 private:
+    struct Answer { const Object* lamp; double when; bool dark; };
     struct State {
-        const Object* key;
-        LightSphere current, next, shown;
-        double last = 0, before = 0;
-        float interval = 0;
+        const Object* key = nullptr;
+        Settings settings;
+        Vec3 from{};
+        Lit shown;
+        LightSphere current, next, built;  // built: the sum that is being made, up to `light`
+        size_t light = 0;
+        double next_time = 0, before = 0;
         uint32_t draws = 0;
+        bool building = false, ready = false, visible = false;
+        std::vector<Answer> answers;  // of the lamps that ride
     };
     struct Fields;  // of one class of light components
-    const Fields& fields(World& w, const Class* cls);
+    const Fields& fields(const Class* cls);
     void place(World& w, Light& light);
-    void reach(World& w, Light& light);
+    void reach(Light& light);
     void scan(World& w);
+    void again();
+    void start(World& w, State& state, Object* mesh, const Vec3& at);
+    void finish(State& state, double now);
+    // From `light` on. False when the rays are used up: go on in the next tick.
+    bool gather(World& w, const Object* source, const Vec3& at, const Settings& settings, bool dynamic, LightSphere& out,
+                size_t& light, int* rays, State* state, std::vector<Part>* parts);
+    std::vector<State*> due_;
+    int riding_rays_ = 0;
+    uint32_t ticks_ = 0;
+    bool rides_ = false;
     bool ready_ = false;
     std::vector<Light> lights_;
     std::vector<State> states_;

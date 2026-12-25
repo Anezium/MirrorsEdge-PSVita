@@ -257,6 +257,7 @@ public:
     float draw_red(size_t slot) const;
     // The light of the levels on the body, the weapon or the prop of a slot; null for the constant of before.
     const CharacterShade* draw_shade(size_t slot) const;
+    const PlayerShade& player_light() const { return player_shade_; }
     // Bots and cinematic actors with a mesh that this pack cannot draw, one line each.
     // Anything here is missing from the picture.
     const std::vector<std::string>& undrawn() const { return undrawn_; }
@@ -422,7 +423,8 @@ private:
     // By slot. The light follows the body in every tick, also in one that keeps the vertices.
     struct Shade { bool lit = false; CharacterShade shade; };
     std::array<Shade, kMaxDraws> shades_;
-    void capture_light(World& w);
+    PlayerShade player_shade_;
+    void capture_light(World& w, Object* arms);
     std::array<PropDraw, kMaxProps> prop_draws_;
     std::vector<Mat4> prop_palette_;
     // Level and export number of a cinematic actor, to its rig.

@@ -1152,6 +1152,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
     if (cost) cost->player = lap();
     if (!npc_available()) {
         capture_weapons(w, component);
+        capture_light(w, component);
         if (cost) cost->weapons = lap();
         return true;
     }
@@ -1381,7 +1382,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
     capture_props(w, camera ? &frustum : nullptr, anchor);
     if (cost) cost->props = lap();
     capture_weapons(w, component);
-    capture_light(w);
+    capture_light(w, component);
     if (cost) cost->weapons = lap();
     return true;
 }
@@ -1447,23 +1448,29 @@ const CharacterShade* Sp01VitaCharacters::draw_shade(size_t slot) const {
 }
 
 // A weapon has the light environment of the pawn that holds it. The one in her own hands stays with her arms.
-void Sp01VitaCharacters::capture_light(World& w) {
+void Sp01VitaCharacters::capture_light(World& w, Object* arms) {
+    player_shade_ = {};
     for (auto& s : shades_) s.lit = false;
     if (rooftop_light || !w.vm().me_state) return;
     auto& lights = w.vm().me_state->character_lights;
     const double now = w.time();
-    const auto light = [&](size_t slot, Object* actor, Object* component, const Vec3& at) {
-        shades_[slot] = {true, character_shade(lights.sample(w, actor, at, CharacterLights::settings(w, component), now))};
+    lights.tick(w, now);
+    const auto light = [&](size_t slot, Object* actor, Object* component, const Vec3& at, bool visible = true) {
+        const auto& lit = lights.sample(w, actor, component, at, now, visible);
+        if (visible) shades_[slot] = {true, character_shade(lit.direct, lit.bounce)};
     };
     for (size_t i = 0; i < live_npcs_.size(); ++i) {
         const auto& row = live_npcs_[i];
-        if (!row.visible) continue;
+        if (!row.actor || !row.component) continue;
         // On a stage the root track can move the body far from its actor.
-        const Vec3 at = row.matinee ? Vec3{row.placement.m[12], row.placement.m[13], row.placement.m[14]}
-                                    : w.get_vec(row.actor, "Location");
-        light(i, row.actor, row.component, at);
+        const bool stage = row.visible && row.matinee;
+        const Vec3 at = stage ? Vec3{row.placement.m[12], row.placement.m[13], row.placement.m[14]}
+                              : w.get_vec(row.actor, "Location");
+        light(i, row.actor, row.component, at, row.visible);
     }
-    for (size_t i = 0; i < weapons_.size(); ++i)
+    if (first_person_visible_) player_shade_ = player_shade(w, arms);
+    if (weapons_[0].pose) shades_[kPlayerWeapon] = {player_shade_.lit, player_shade_.arms};
+    for (size_t i = 1; i < weapons_.size(); ++i)
         if (weapons_[i].pose && weapons_[i].row < live_npcs_.size()) shades_[kPlayerWeapon + i] = shades_[weapons_[i].row];
     for (size_t i = 0; i < prop_draws_.size(); ++i) {
         const auto& draw = prop_draws_[i];
@@ -1471,7 +1478,6 @@ void Sp01VitaCharacters::capture_light(World& w) {
         const auto prop = std::find_if(props_.begin(), props_.end(), [&](const PropActor& p) { return p.component == draw.component; });
         if (prop != props_.end()) light(kFirstProp + i, prop->actor, prop->component, w.get_vec(prop->actor, "Location"));
     }
-    lights.forget(now - 1);
 }
 
 int Sp01VitaCharacters::draw_mesh(size_t slot) const {

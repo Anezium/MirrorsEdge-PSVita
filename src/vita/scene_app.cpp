@@ -999,6 +999,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             if (options.me_sp01) {
                 auto& sp01_cast = options.me_sp01->characters();
                 renderer.set_aircraft_surface(sp01_cast.aircraft());
+                const auto& player_light = sp01_cast.player_light();
+                renderer.set_player_shade(player_light.lit ? &player_light.arms : nullptr, player_light.lit ? &player_light.legs : nullptr);
                 for (; sp01_undrawn < sp01_cast.undrawn().size(); ++sp01_undrawn)
                     snapshot_log("SP01 cast not drawn: %s", sp01_cast.undrawn()[sp01_undrawn].c_str());
                 if (auto* mix = audio_instance())
@@ -1035,6 +1037,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     snapshot_log("SP00 live pose capture failed");
                     return 1;
                 }
+                const auto& player_light = cast.player_light();
+                renderer.set_player_shade(player_light.lit ? &player_light.arms : nullptr, player_light.lit ? &player_light.legs : nullptr);
                 for (size_t i = 0; i < cast.visible.size(); ++i) {
                     if (i) renderer.set_npc_red(i, cast.draw_red(i));
                     renderer.set_npc_shade(i, cast.draw_shade(i));
