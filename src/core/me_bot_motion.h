@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include "ue_math.h"
 #include "vm.h"
@@ -23,7 +24,18 @@ struct MeBotTurn {
     float remaining;
 
     // 01234FE0, 012351E0. CVTSS2SI uses round-to-nearest-even.
-    static int nearest(float f) { return static_cast<int>(std::nearbyint(f)); }
+    static int nearest(float f) {
+#if defined(__arm__) && defined(__VFP_FP__)
+        // The same rounding in one instruction. The library's nearbyint is a call, fifty times for one turn.
+        float whole;
+        __asm__("vcvtr.s32.f32 %0, %1" : "=t"(whole) : "t"(f));
+        int n;
+        std::memcpy(&n, &whole, sizeof n);
+        return n;
+#else
+        return static_cast<int>(std::nearbyint(f));
+#endif
+    }
     static int yaw_of(Vec3 v) {
         return nearest(detmath::atan2(v.y, v.x) * (65535.f / (2.f * 3.1415926535897932f)));
     }

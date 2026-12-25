@@ -1488,8 +1488,9 @@ int main() {
         amr::check_parts_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/check_parts_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME ray_triangles=%d check_parts_slow=%d\n", amr::ray_triangles, amr::check_parts_slow);
         amr::me_no_hull_push = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_hull_push.flag", &mode_stat) == 0;
+        amr::no_moving_hull = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_moving_hull.flag", &mode_stat) == 0;
         amr::no_hit_materials = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_hit_materials.flag", &mode_stat) == 0;
-        std::fprintf(file, "ME no_hull_push=%d no_hit_materials=%d\n", amr::me_no_hull_push, amr::no_hit_materials);
+        std::fprintf(file, "ME no_hull_push=%d no_moving_hull=%d no_hit_materials=%d\n", amr::me_no_hull_push, amr::no_moving_hull, amr::no_hit_materials);
         amr::travel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/travel_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME travel_slow=%d\n", amr::travel_slow);
         amr::copy_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/copy_slow.flag", &mode_stat) == 0;
@@ -1534,6 +1535,8 @@ int main() {
         std::fprintf(file, "ME bot_heads_off=%d\n", amr::bot_heads_off);
         amr::walk_contact_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/walk_contact_off.flag", &mode_stat) == 0;
         std::fprintf(file, "ME walk_contact_off=%d\n", amr::walk_contact_off);
+        amr::own_sounds = sceIoGetstat(AMR_VITA_DATA_ROOT "/own_sounds.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME own_sounds=%d\n", amr::own_sounds);
         amr::walk_twice_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/walk_twice_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME walk_twice_slow=%d\n", amr::walk_twice_slow);
         amr::reach_walk_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/reach_walk_slow.flag", &mode_stat) == 0;
@@ -1673,6 +1676,8 @@ int main() {
         std::fprintf(file, "ME head_focus_bind_slow=%d\n", amr::head_focus_bind_slow);
         amr::guard_ticks_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/guard_ticks_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME guard_ticks_slow=%d\n", amr::guard_ticks_slow);
+        amr::move_test_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/move_test_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME move_test_slow=%d\n", amr::move_test_slow);
         amr::scene_slots_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/scene_slots_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME scene_slots_slow=%d\n", amr::scene_slots_slow);
         experiments.fall_frame = sceIoGetstat(AMR_VITA_DATA_ROOT "/fall_frame.flag", &mode_stat) == 0;

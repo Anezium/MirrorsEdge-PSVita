@@ -182,3 +182,50 @@ TEST(me_kismet_actions_on_the_player_run_their_handler) {
     for (const auto& e : w.event_errors()) std::printf("    error %s\n", e.first.c_str());
     CHECK(w.event_errors().empty());
 }
+
+// A restart in a lift ends what waits in the persistent level. The input of an action that waited goes with it, or the
+// next activation of the action finds two. The Stop that the Reset of a Matinee has set stays: it ends the Matinee.
+TEST(me_kismet_ended_work_leaves_no_input_behind) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        amrtest::skip("requires ME_SP01_DATA and ME_FLIGHT_STAGE");
+        return;
+    }
+    vita::Sp01VitaSession session;
+    vita::Sp01VitaOptions opt;
+    opt.chapter = "SP01b";
+    opt.language = "FRA";
+    opt.root = data;
+    opt.stage = stage;
+    std::string why;
+    if (!session.boot(opt, why) || !session.start(why) || !session.advance_to_playable_start(why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    auto& kismet = *w.kismet();
+    const auto waits = [](Object* op, int pin) { return apt::property(op, "InputLinks").element(pin).field("bHasImpulse").flag(); };
+    auto* persistent = w.world_info()->package;
+    const auto first = [&](const char* type, bool here) {
+        for (auto* o : w.linker().objects())
+            if (o && o->props && o->cls == w.linker().find_class(type) && o->outer && o->outer->cls == w.linker().find_class("Engine.Sequence") &&
+                (o->package == persistent) == here)
+                return o;
+        return static_cast<Object*>(nullptr);
+    };
+    auto *hide = first("Engine.SeqAct_ToggleHidden", true), *film = first("Engine.SeqAct_Interp", false);
+    CHECK(hide && film);
+    if (!hide || !film) return;
+    // This chapter has no Matinee in its persistent level: one of another level counts as if it were there.
+    auto* sequence = film->outer;
+    auto* home = std::exchange(sequence->package, persistent);
+    kismet.force_input(hide, 1);
+    kismet.force_input(film, 0);
+    CHECK(waits(hide, 1) && waits(film, 0) && !waits(film, 2));
+    w.set_bool(film, "bActive", true);
+    CHECK(w.event(film, "Reset"));
+    CHECK(waits(film, 2));
+    kismet.force_input(film, 2);  // it waits in the list as well
+    kismet.end_persistent_work();
+    sequence->package = home;
+    CHECK(!waits(hide, 1));
+    CHECK(!waits(film, 0));
+    CHECK(waits(film, 2));
+}
