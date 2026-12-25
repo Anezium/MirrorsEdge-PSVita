@@ -715,9 +715,9 @@ const pcbench::Register rest_bones("rest_bones", [](Bench& b) {
         for (int n = 0; n < 6; ++n) {
             auto& track = sequence->tracks[size_t(n)];
             auto& ref = mesh->mesh.bones[size_t(n)].ref;
-            place("pose", 32 * n, track.rot[0], track.pos[0]);
-            auto& q = track.rot[0];  // a clip keeps the opposite turn, sample_track gives it back
-            q = {-q.x, -q.y, -q.z, q.w};
+            Quat q = track.rot[0];
+            place("pose", 32 * n, q, track.pos[0]);
+            track.rot.set(0, {-q.x, -q.y, -q.z, q.w});  // a clip keeps the opposite turn, sample_track gives it back
             place("bones", 0x48 * n + 0xC, ref.rot, ref.pos);
         }
         im.ignored.clear();
@@ -798,7 +798,7 @@ const pcbench::Register blend_pose("blend_pose", [](Bench& b) {
                 auto& track = parts->sequences[size_t(c)].tracks[size_t(n)];
                 const int key = 128 * c + 32 * n;
                 // A clip keeps the opposite turn, sample_track gives it back.
-                track.rot[0] = {-at("pose", key), -at("pose", key + 4), -at("pose", key + 8), at("pose", key + 12)};
+                track.rot.set(0, {-at("pose", key), -at("pose", key + 4), -at("pose", key + 8), at("pose", key + 12)});
                 if (n) track.pos[0] = {at("pose", key + 16), at("pose", key + 20), at("pose", key + 24)};
                 else track.pos[0] = {}, track.pos[1] = {at("way", 12 * c), at("way", 12 * c + 4), at("way", 12 * c + 8)};
             }
@@ -887,7 +887,7 @@ const pcbench::Register masked_clips("mask_pose", [](Bench& b) {
                 auto& track = parts->sequences[size_t(c)].tracks[size_t(n)];
                 const int key = 128 * c + 32 * n;
                 // A clip keeps the opposite turn, sample_track gives it back.
-                track.rot[0] = {-at("pose", key), -at("pose", key + 4), -at("pose", key + 8), at("pose", key + 12)};
+                track.rot.set(0, {-at("pose", key), -at("pose", key + 4), -at("pose", key + 8), at("pose", key + 12)});
                 if (n) track.pos[0] = {at("pose", key + 16), at("pose", key + 20), at("pose", key + 24)};
                 else track.pos[0] = {}, track.pos[1] = {at("way", 12 * c), at("way", 12 * c + 4), at("way", 12 * c + 8)};
             }
@@ -945,8 +945,12 @@ const pcbench::Register clip_root("clip_root", [](Bench& b) {
         };
         const char* keys[2][2] = {{"first", "now"}, {"bone", "bone"}};
         for (int n = 0; n < 2; ++n)
-            for (int k = 0; k < 2; ++k)
-                place(keys[n][k], 0, sequence->tracks[size_t(n)].rot[size_t(k)], sequence->tracks[size_t(n)].pos[size_t(k)]);
+            for (int k = 0; k < 2; ++k) {
+                auto& track = sequence->tracks[size_t(n)];
+                Quat q = track.rot[size_t(k)];
+                place(keys[n][k], 0, q, track.pos[size_t(k)]);
+                track.rot.set(size_t(k), q);
+            }
         place("rest", 0xC, mesh->mesh.bones[0].ref.rot, mesh->mesh.bones[0].ref.pos);
         clip->bone_track_offsets[0] = b.loose("tracks+0") ? 1 : 0;
         auto& state = im.seq_states[0];

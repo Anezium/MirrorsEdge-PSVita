@@ -1123,7 +1123,8 @@ bool convert_cin121b(Linker& lk, const Options& opt) {
             const Quat basis = right ? Quat{-1, 0, 0, 0} : Quat{0, 1, 0, 0};
             for (AnimSequence& seq : set.sequences) {
                 if (i >= seq.tracks.size()) continue;
-                for (Quat& rot : seq.tracks[i].rot) rot = quat_mul(basis, rot);
+                for (size_t k = 0; k < seq.tracks[i].rot.size(); ++k)
+                    seq.tracks[i].rot.set(k, quat_mul(basis, seq.tracks[i].rot[k]));
             }
         }
         // write_vita_anim skips unmatched tracks. Even the eye bones with

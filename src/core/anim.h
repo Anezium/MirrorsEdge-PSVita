@@ -25,6 +25,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -78,9 +80,62 @@ Quat decode_quat_interval_fixed32no(uint32_t bits, const Vec3& mins, const Vec3&
 Quat decode_quat_float32no(uint32_t bits);
 
 // --- decoded animation ------------------------------------------------------
+// Keeps every turn as four floats, as before the packed keys. ME_WHOLE_KEYS=1 on the host. For new clips.
+extern bool anim_whole_keys;
+
+// The turns of a track. Those of a PC package stay in the 4 or 6 bytes that the package gives each, and one becomes a
+// quaternion when it is read, with the same decoder: the same bits as a decoded array of 16 bytes a turn.
+class QuatKeys {
+public:
+    QuatKeys() = default;
+    QuatKeys(std::initializer_list<Quat> keys) { for (const auto& q : keys) push_back(q); }
+    size_t size() const { return words_.size() / step_; }
+    bool empty() const { return words_.empty(); }
+    size_t memory() const { return words_.capacity() * sizeof(uint16_t); }
+    const Quat operator[](size_t i) const {  // const: an assignment to it does not compile
+        const uint16_t* w = words_.data() + i * step_;
+        if (step_ == 3) return decode_quat_fixed48no(w[0], w[1], w[2]);
+        if (step_ == 2) return decode_quat_fixed32no(uint32_t(w[0]) | uint32_t(w[1]) << 16);
+        Quat q;
+        std::memcpy(&q, w, sizeof q);
+        return q;
+    }
+    void push_back(const Quat& q) {
+        whole();
+        words_.resize(words_.size() + kWhole);
+        std::memcpy(words_.data() + words_.size() - kWhole, &q, sizeof q);
+    }
+    void set(size_t i, const Quat& q) {
+        whole();
+        std::memcpy(words_.data() + i * kWhole, &q, sizeof q);
+    }
+    void resize(size_t n) { whole(); words_.resize(n * kWhole); }
+    // `count` turns of `words` 16-bit words each, 3 for Fixed48NoW or 2 for Fixed32NoW.
+    void pack(const uint16_t* data, size_t count, uint8_t words) {
+        words_.assign(data, data + count * words);
+        step_ = words;
+        if (anim_whole_keys) whole();
+    }
+
+private:
+    static constexpr uint8_t kWhole = sizeof(Quat) / sizeof(uint16_t);
+    void whole() {
+        if (step_ == kWhole) return;
+        std::vector<uint16_t> all(size() * kWhole);
+        for (size_t i = 0; i < size(); ++i) {
+            const Quat q = (*this)[i];
+            std::memcpy(all.data() + i * kWhole, &q, sizeof q);
+        }
+        words_ = std::move(all);
+        step_ = kWhole;
+    }
+    std::vector<uint16_t> words_;
+    uint8_t step_ = kWhole;
+};
+
 struct AnimTrack {
     std::vector<Vec3> pos;
-    std::vector<Quat> rot;
+    QuatKeys rot;
 };
 
 enum class AnimBasis : uint8_t { Legacy, PcRoot, PcChild };

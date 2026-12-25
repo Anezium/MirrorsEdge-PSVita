@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <optional>
@@ -332,6 +333,8 @@ bool read_cooked_body(const Package& pkg, size_t export_index, CookedBody* out) 
     return read_body(pkg, export_index, out, names());
 }
 
+bool anim_whole_keys = std::getenv("ME_WHOLE_KEYS") != nullptr;
+
 // --- key decoders -----------------------------------------------------------
 Vec3 decode_vec_float96(const uint8_t* p) { return bevec(p); }
 
@@ -471,6 +474,7 @@ static bool read_pc_tracks(const AnimSequenceSource& source, AnimSequence* out, 
         return fail("unsupported v536 animation format: keys " + std::to_string(out->key_format) + ", translation " +
                     std::to_string(out->trans_format) + ", rotation " + std::to_string(out->rot_format));
     out->pc_keys = true;
+    std::vector<uint16_t> words;
     Reader body(source.cooked.data(), source.cooked.size(), false);
     body.seek(source.tail);
     const uint32_t bytes = body.u32();
@@ -498,18 +502,16 @@ static bool read_pc_tracks(const AnimSequenceSource& source, AnimSequence* out, 
         const int32_t format = nq > 1 ? out->rot_format : kAcfFloat96NoW;
         const size_t stride = size_t(key_size(format, true));
         if (!r.ok() || size_t(nq) > r.remaining() / stride) return fail("bad v536 rotation span");
-        track.rot.reserve(size_t(nq));
-        for (int32_t k = 0; k < nq; ++k) {
-            if (format == kAcfFixed32NoW) {
-                track.rot.push_back(decode_quat_fixed32no(r.u32()));
-            } else if (format == kAcfFixed48NoW) {
-                const uint16_t x = r.u16(), y = r.u16(), z = r.u16();
-                track.rot.push_back(decode_quat_fixed48no(x, y, z));
-            } else {
+        if (format == kAcfFloat96NoW) {
+            for (int32_t k = 0; k < nq; ++k) {
                 const float x = r.f32(), y = r.f32(), z = r.f32();
                 if (!(x*x + y*y + z*z <= 1.001f)) return fail("bad v536 Float96NoW key");
                 track.rot.push_back(decode_quat_float96no(x, y, z));
             }
+        } else {
+            words.resize(size_t(nq) * stride / 2);
+            for (auto& w : words) w = r.u16();  // the low half of a Fixed32NoW turn first
+            track.rot.pack(words.data(), size_t(nq), uint8_t(stride / 2));
         }
         r.seek(align4(r.pos()));
         out->key_bytes += size_t(np) * 12 + size_t(nq) * stride;
@@ -599,7 +601,6 @@ bool read_anim_sequence(AnimSequenceSource source, AnimSequence* out, std::strin
             if (size < 0) return fail("rotation format " + std::to_string(format));
             if (!in_range(p, size_t(size) * size_t(rot_keys), stream_len))
                 return fail("truncated rotation keys");
-            t.rot.reserve(size_t(rot_keys));
             for (int32_t k = 0; k < rot_keys; ++k) {
                 Quat q;
                 if (!read_stream_quat(stream, stream_len, p, format, mins, ranges, &q))
@@ -702,8 +703,8 @@ QuantisedTrack quantise_track(const AnimTrack& track) {
         }
     }
     q.rot.reserve(track.rot.size() * 4);
-    for (const Quat& r : track.rot) {
-        const Quat n = quat_normalize(r);
+    for (size_t i = 0; i < track.rot.size(); ++i) {
+        const Quat n = quat_normalize(track.rot[i]);
         q.rot.push_back(int16_t(std::lround(n.x * 32767.0f)));
         q.rot.push_back(int16_t(std::lround(n.y * 32767.0f)));
         q.rot.push_back(int16_t(std::lround(n.z * 32767.0f)));
