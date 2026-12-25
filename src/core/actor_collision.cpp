@@ -3979,6 +3979,28 @@ void resolve_pawn_zone(World& w, Object* pawn, const std::vector<Object*>& candi
 
 }  // namespace
 
+bool actor_birth_refused(World& world, Object* cdo, const Vec3& place) {
+    if (!bool_prop(cdo, CollideActors)) return false;
+    auto shape = actor_shape(world, cdo);
+    shape.location = shape.valid() ? vadd(shape.location, vsub(place, world.get_vec(cdo, "Location"))) : place;
+    DestinationScan scan(world, shape, true);
+    Object* other;
+    ActorShape candidate;
+    while (scan.next(cdo, other, candidate)) {
+        if (!blocks_source(cdo, other, candidate.component)) continue;
+        bool veto = false;
+        scan.before_event();
+        world.event_parms(cdo, "EncroachingOn", [&](Function* fn, uint8_t* parms) {
+            fill_object(fn, parms, "Other", other);
+        }, [&](Function* fn, const uint8_t* parms) {
+            if (const auto* ret = fn->return_prop) veto = bool_get(ret, parms + ret->offset);
+        });
+        if (veto) return true;
+        scan.after_event();
+    }
+    return false;
+}
+
 bool actor_destination_encroached(World& world, Object* actor, const Vec3& destination) {
     perf::FrameTimer timer(&perf::FrameTimers::destination);
     if (!bool_prop(actor, CollideActors)) return false;

@@ -93,7 +93,6 @@ With streaming, the shotgun is in memory in every zone: 148 KB of vertices with 
    drawn less than one second ago (USkeletalMeshComponent::Tick, 0x00d24b60) or with `bUpdateSkelWhenNotRendered`. A
    gunner whom she never saw shoots from the pose of his birth. Ours goes on to aim, so his rounds start up to 31
    units from there. Not changed here: the rule holds for each guard, and it needs a test with guards who come into view.
-2. **Dropped weapons.** A dropped weapon is a `TdPickup`. The PC draws it. The renderer has no row for any pickup,
-   whatever the weapon, and no line says so.
+2. **Dropped weapons.** Done: `rule-dropped-weapon-is-drawn.md`.
 3. **Effects of the shotgun.** The muzzle flash, the ejected shell and the tracer of the class defaults of the shotgun
    are empty imports too, like those of the FN SCAR-L. They are not bound.

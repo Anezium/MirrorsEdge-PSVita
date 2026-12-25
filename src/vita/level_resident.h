@@ -101,6 +101,8 @@ struct LevelTables {
 // Its texts are in `texts`, or in `level` itself.
 LevelTables join_level(SceneData& scene, const SceneData& level, const std::function<int(int)>& image,
                        const LevelTexts* texts = nullptr);
+// light_tiled.flag, read before open(): the light maps are stored in the swizzled order of the GPU while they are read.
+extern bool light_tiled;
 extern bool bind_slow;  // name the images of the scene and copy its texts at each change, as before
 
 struct Chunk : LevelTables {
@@ -190,12 +192,13 @@ private:
     std::vector<int> place_;  // of each image in the scene that assemble() makes, -1
     std::vector<uint8_t> named_;  // levels that do not fit beside the others, once in the log until they come or go
     std::vector<uint8_t> failed_;  // predictions not to read again until they are demanded or dropped
+    std::vector<bool> tiled_;  // With light_tiled: the images that load() rearranges. Else empty.
     std::vector<Span> image_spans_;  // One claim per shared image until its last owner leaves.
     std::map<std::string, unsigned> by_name_;
     size_t generation_ = 0, reads_ = 0;
     Shortages shortages_;
     int show_wait_ = 0;  // frames
-    struct ReadMark { uint64_t begin = 0, read = 0, decoded = 0, end = 0; ThreadMark start, finish; };
+    struct ReadMark { uint64_t begin = 0, read = 0, decoded = 0, end = 0, tiled = 0; ThreadMark start, finish; };
     ReadMark mark_;  // of the reader until done_
     Chunk* job_ = nullptr;
     std::atomic<bool> cancel_{false}, done_{false};

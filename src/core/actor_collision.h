@@ -168,6 +168,8 @@ void tick_actor_collision(World& world, Object* pawn);
 void mover_touches_pawn(World& w, Object* mover, Object* pawn);
 // FarMoveActor uses destination queries and does not generate swept move hits.
 bool actor_destination_encroached(World& world, Object* actor, const Vec3& destination);
+// The same answer for an actor of this class that does not exist yet. Tells nobody.
+bool actor_birth_refused(World& world, Object* cdo, const Vec3& place);
 bool actor_is_based_on(Object* actor, const Object* base);
 // AActor::IsBlockedBy (PC 0x00b91db0): `actor` with this component stops `source`.
 bool actor_blocked_by(Object* source, Object* actor, Object* component);

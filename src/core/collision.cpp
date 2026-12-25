@@ -2710,7 +2710,7 @@ void CollisionGeometry::index_components() {
     if (!report) return;
     const size_t compared = check_components();
     if (!compared) std::abort();
-    std::fprintf(stderr, "component index: %zu components as the scan, %u placements, %zu entries\n", compared, view.instance_count, all.size());
+    std::fprintf(stderr, "component index: %u components as the scan, %u placements, %u entries\n", unsigned(compared), view.instance_count, unsigned(all.size()));
 #endif
 }
 
