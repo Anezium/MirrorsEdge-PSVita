@@ -93,9 +93,11 @@ class SkipButton {
 public:
     template<class Session>
     void update(Session& game, route::Key key) {
+        if (released(key)) game.press_hud(MeHudKey::Select);
+    }
+    bool released(route::Key key) {
         const bool down = key == route::Key::Skip;
-        if (held && !down) game.press_hud(MeHudKey::Select);
-        held = down;
+        return std::exchange(held,down) && !down;
     }
 };
 // Session invokes this observer after its own checkpoint and HUD handlers.
