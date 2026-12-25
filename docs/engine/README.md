@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 168)
+## Optimisations (`perf`, 170)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -106,6 +106,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Merge packed boolean writes and trivial struct copies during instantiation](perf-stream-default-operations.md) | engine | host-proven | Building instances spends a large fraction of a synchronous tick copying class defaults. |
 | [Mix the sound below the threads that draw](perf-audio-mix-below-skin.md) | engine | proposed | The second skinning lane often starts late. |
 | [No environment read, no idle timer and no list search in the tick](perf-tick-bookkeeping.md) | engine | host-proven | Three small costs that give nothing to the game: every native event read an environment variable, the phase timers ran even when nobody recorded them, and each arriving actor was searched for in the list of all actors. |
+| [One picture less in the display queue would win 32 ms from the pad to the picture](perf-one-picture-less.md) | engine | proposed | A finished picture waits 25 ms in the display queue before its refresh, so every press shows later. |
 | [One table for all threads, and the game alone on its core](perf-thread-layout.md) | engine | vita-measured | The slow frames wait for the game tick. |
 | [One walk of the class graph for all levels that leave together](perf-detach-shared-walk.md) | engine | host-proven | The script levels that leave after a death stopped the console for 15.4 and 10.2 s. |
 | [Overlap bound mover checks with character capture](perf-snapshot-bindings.md) | engine | vita-measured | After the render join, character capture waited for all mover checks to finish. |
@@ -158,6 +159,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Unlink the navigation of a leaving level by class, not by name](perf-unload-navigation.md) | engine | host-proven | A departure spends about a tenth of its time in the navigation: 3.5 of 31.9 ms on the host, over 41 departures of a Flight run. |
 | [Unload a group of levels with one garbage collection](perf-level-unload-batch.md) | engine | host-proven | Leaving a zone freezes the game: at build Q12 the unload actions of Mirror's Edge took 2,707.248 ms, of which 1,835.829 ms were garbage collection (`q12-2a9307c/hardware-report.md`). |
 | [Visit each node of a guard's graph once to bound his waiting pose](perf-pose-reach-walk.md) | engine | host-proven | A footstep ray asks 6.7 guards how far their bodies can reach. |
+| [Wait for the renderer before the pad is read, not after the tick](perf-pad-late.md) | engine | host-proven | At 30 pictures a second about 115 ms pass from the reading of the pad to the picture that shows it. |
 | [Write the log on another thread](perf-log-thread.md) | engine | vita-measured | Frame 1687 of the Office route spent 6.2 to 7.7 ms in its log lines (trial 8, runs A1 to A3, field `logging`). |
 | [Write the text of a spawn trace only for a reader](perf-factory-trace-text.md) | engine | host-proven | The tick in which a factory creates a policeman of the Office fight ran 15.2 M host instructions. |
 | [A walk asked twice in one condition is swept once](perf-walk-asked-twice.md) | engine-in-game-file | host-proven | The slowest ticks of a fight are those where several guards choose a new goal. |
@@ -197,7 +199,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 371)
+## Behaviour of the original engine (`rule`, 372)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -569,6 +571,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [What a link costs a policeman who looks for a way](rule-link-cost-guards.md) | game | host-proven | A policeman could choose another way than on the PC when floors, cover or colleagues count. |
 | [What a pawn does at an obstacle in her walk](rule-step-over-an-obstacle.md) | game | host-proven | A pawn who walks against something tries to step on it, to pass beside it, or to slide along it. |
 | [What an actor stands on hears it](rule-base-tells-its-script.md) | game | host-proven | A scaffold that falls when she steps on it stayed where it was. |
+| [What the pad did between two ticks reaches the first of them that can use it](rule-pad-between-two-ticks.md) | game | host-proven | A short tap in a long frame did nothing. |
 | [Where Faith stops at the edge of a roof](rule-stop-at-the-edge-of-a-roof.md) | game | host-proven | When Faith walks slowly to an edge, three probes look for the floor in front of her and on both sides. |
 | [Whether a policeman can walk to an actor is the whole question of the PC](rule-guard-can-walk-to-an-actor.md) | game | host-proven | A policeman asked for a path to somebody he could walk to, or walked straight at somebody he could not reach. |
 | [Which arms follow her view in a jump, on a ledge and on a ladder](rule-arms-in-a-jump.md) | game | host-proven | In a jump at low speed, her arms did not follow her view. |
@@ -621,7 +624,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The menus of the packages are drawn by the console with few draws and a pack of pictures](platform-interface-drawing.md) | engine | host-proven | The scenes gave a list of rectangles, but nothing on the console could draw it: no pictures, no programs, no memory plan. |
 | [A native that is missing does not end the game of a player](platform-a-missing-native-does-not-end-the-game.md) | engine-in-game-file | host-proven | One call of a native that we do not have closed the program. |
 
-## Tried or studied, not kept (`rejected`, 14)
+## Tried or studied, not kept (`rejected`, 15)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -638,4 +641,5 @@ Inside a kind, what any UE3 game can use comes first.
 | [Skip the Kismet scan with simple write counters](rejected-kismet-scan-counters-v1.md) | engine | reverted | The scan of Kismet outputs runs on each tick, mostly for nothing. |
 | [Store the baked light maps in DXT formats](rejected-compressed-light-maps.md) | engine | rejected | Light maps in `RGB9E5` use 4 bytes per texel, 22,020,096 bytes for Alice L1 with its mips. |
 | [Reusing a placed prop bound across clip samples](rejected-prop-loop-bounds.md) | engine-in-game-file | rejected | Even a stationary prop can have a moving skeleton. |
+| [The PC gives no jump after she has left an edge](rejected-jump-after-the-edge.md) | game | rejected | A jump key that comes a tick after the edge does nothing, and she falls. |
 | [Warming all loaded cues exceeds the Flight budget](rejected-flight-all-cues.md) | game | rejected | Paper still has 18 bank fallbacks in the first 900 frames after warm-up. |
