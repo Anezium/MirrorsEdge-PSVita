@@ -878,6 +878,62 @@ TEST(actor_collision_destination_brush_reads_live_pose_and_both_links) {
     check(1);
 }
 
+// Mirror's Edge reads the gates again only after a counted store.
+TEST(actor_collision_destination_hears_the_stores_into_its_gates) {
+    for (const bool slow : {true, false}) {
+        destinations_slow = slow;
+        Fixture f(false, true);
+        CHECK(f.ok);
+        if (!f.ok) break;
+        auto& summary = const_cast<PackageSummary&>(f.lk.packages().front()->summary());
+        summary.version = 536;
+        summary.licensee = 43;
+        auto& w = *f.world;
+        w.configure_touch_broadphase(TouchBroadphaseMode::Check);
+        Object *pawn = f.by_name("ThePawn"), *trigger = f.by_name("Trigger_0");
+        Object *brush = f.by_name("TriggerVolume_0");
+        auto* shell = f.vm.new_object(f.lk.find_class("Engine.BrushComponent"), brush, names().make("Gate"));
+        auto* cylinder = f.component(brush, 30.f, 30.f);
+        w.set_object(shell, "Brush", f.lk.find("Chapter1_L1_P.TestBrush"));
+        w.set_float(brush, "DrawScale", 1.f);
+        w.set_vec(brush, "DrawScale3D", {1.f, 1.f, 1.f});
+        w.set_object(brush, "CollisionComponent", shell);
+        for (Object* actor : {pawn, brush}) {
+            w.set_bool(actor, "bCollideActors", true);
+            w.set_bool(actor, "bBlockActors", true);
+        }
+        w.set_bool(brush, "bWorldGeometry", false);
+        f.component(pawn, 20.f, 20.f);
+        f.component(trigger, 20.f, 20.f);
+        w.set_bool(trigger, "bBlockActors", false);
+        w.set_bool(trigger, "bCollideActors", false);
+        w.capture_volume_model_bounds(f.lk.objects());
+        const auto touches = [&] {
+            put_vec(trigger, "Location", get_vec(pawn, "Location"));
+            actor_refresh_destination_touches(w, pawn);
+            return array_count(trigger, "Touching");
+        };
+        CHECK_EQ(touches(), 0);
+        w.set_bool(trigger, "bCollideActors", true);
+        CHECK_EQ(touches(), 1);
+        w.set_bool(trigger, "bCollideActors", false);
+        CHECK_EQ(touches(), 0);
+        // A brush never stops a teleport. The same volume with a cylinder can.
+        const Vec3 at = get_vec(brush, "Location");
+        reset_counters();
+        actor_destination_encroached(w, pawn, at);
+        CHECK(g_last_other != brush);
+        w.set_object(brush, "CollisionComponent", cylinder);
+        actor_destination_encroached(w, pawn, at);
+        CHECK(g_last_other == brush);
+        w.set_object(brush, "CollisionComponent", shell);
+        reset_counters();
+        actor_destination_encroached(w, pawn, at);
+        CHECK(g_last_other != brush);
+    }
+    destinations_slow = false;
+}
+
 TEST(actor_collision_destination_contact_resamples_live_cylinder) {
     Fixture f;
     CHECK(f.ok);
