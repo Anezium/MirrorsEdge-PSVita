@@ -641,6 +641,9 @@ bool cook_flares(const fs::path& plain, const fs::path& cooked, TextureCacheSet&
         std::string why;
         if (!texture || !texture->package || !load_texture_pc_direct(*texture->package, texture->export_index, caches, 0, &data, &why))
             throw std::runtime_error("no picture " + (texture ? names().str(texture->name) : std::string("None")) + " " + why);
+        // A texture that does not say so is sRGB.
+        const auto coded = apt::property(texture, "SRGB");
+        data.srgb = !coded.property || coded.flag();
         return data;
     });
     const Package* light = lk.packages().back().get();

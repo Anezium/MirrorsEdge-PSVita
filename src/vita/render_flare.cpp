@@ -157,13 +157,13 @@ void Renderer::prepare_flares(const Camera& camera, double seconds) {
     auto* corners = reinterpret_cast<FlarePicture::Vertex*>(base) + FlarePicture::most_vertices;
     auto* sides = reinterpret_cast<uint16_t*>(base + align(vertex_bytes)) + FlarePicture::most_indices;
     slot.owners.clear();
-    const auto far = [&](const MeFlare& a) {
+    // The largest to the eye first: they are the ones that stay when there are too many.
+    const auto large = [&](const MeFlare& a) {
+        const auto* look = f.file.find(a.look);
         const float x = a.at.x - view.eye.x, y = a.at.y - view.eye.y, z = a.at.z - view.eye.z;
-        return x * x + y * y + z * z;
+        return look ? look->box * look->box / std::max(x * x + y * y + z * z, 1.f) : 0.f;
     };
-    if (f.now.size() > size_t(FlarePicture::most_flares))
-        std::partial_sort(f.now.begin(), f.now.begin() + FlarePicture::most_flares, f.now.end(),
-                          [&](const MeFlare& a, const MeFlare& b) { return far(a) < far(b); });
+    std::sort(f.now.begin(), f.now.end(), [&](const MeFlare& a, const MeFlare& b) { return large(a) > large(b); });
     for (const auto& flare : f.now) {
         const auto* look = f.file.find(flare.look);
         if (!look || slot.owners.size() == size_t(FlarePicture::most_flares)) continue;

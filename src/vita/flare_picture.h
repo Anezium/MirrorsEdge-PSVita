@@ -263,11 +263,15 @@ struct FlarePicture {
     struct Vertex { float x, y, z, uv[2][2], light[4]; };  // light: colour, and the most it may become
     struct Batch { int image[2]; uint32_t first, count; };
     static constexpr int most_flares = 32, most_vertices = 1024, most_indices = 3072;
+    // The pixels cost, not the corners: a sun in the middle of the screen draws 1.55 screens, one lamp of a train 1.2.
+    // What would go over this is left out, so the largest lights have to come first.
+    static constexpr float most_screens = 1.6f;
+    float screens = 0;
     std::vector<Vertex> vertices;
     std::vector<uint16_t> indices;
     std::vector<Batch> batches;
 
-    void clear() { vertices.clear(), indices.clear(), batches.clear(); }
+    void clear() { vertices.clear(), indices.clear(), batches.clear(), screens = 0; }
 
     // `seen`: the share of the screen that its box fills, in front of the scene. `gain`: from linear light to the stored scene.
     void add(const FlareFile& file, const FlareLook& look, const MeFlare& flare, const FlareView& view, float seen, double seconds, float gain) {
@@ -310,7 +314,7 @@ struct FlarePicture {
 private:
     void square(const FlareFile& file, const FlareMaterial& m, Vertex v, float x, float y, const float half[2], float turn, const FlareView& view,
                 double seconds) {
-        constexpr float least = 1.f / 2046;  // half of a step of the darkest colours
+        constexpr float least = 1.f / 1023;  // a step of the darkest colours
         const float most = std::min(std::max({v.light[0], v.light[1], v.light[2]}), v.light[3]);
         if (!(most > least) || !(std::abs(half[0]) > 0) || !(std::abs(half[1]) > 0)) return;
         // Only as far from the middle as a ring of the pictures still shows.
@@ -349,6 +353,15 @@ private:
             }
             vertices.push_back(v);
         }
+        float area = 0;  // of the part on the screen, a little too large
+        const auto edge = [](float a) { return std::min(std::max(a, -1.f), 1.f); };
+        for (int i = 0; i < corners; ++i) {
+            const auto &a = vertices[size_t(first + i)], &b = vertices[size_t(first + (i + 1) % corners)];
+            area += edge(a.x) * edge(b.y) - edge(b.x) * edge(a.y);
+        }
+        area = std::abs(area) / 8;
+        if (screens + area > most_screens) return vertices.resize(first);
+        screens += area;
         if (batches.empty() || batches.back().image[0] != m.image[0] || batches.back().image[1] != m.image[1])
             batches.push_back({{m.image[0], m.image[1]}, uint32_t(indices.size()), 0});
         for (int i = 2; i < corners; ++i)

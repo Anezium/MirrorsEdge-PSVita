@@ -3,6 +3,7 @@
 #pragma once
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <sstream>
 
 #include "me_path_view.h"
@@ -12,7 +13,7 @@ namespace amr::me::path_view {
 struct FlareScene {
     vita::FlareFile file;
     std::vector<MeFlare> flares;
-    std::vector<std::vector<float>> roots;  // the first level of each picture, 0 to 1
+    std::vector<std::vector<std::array<float, 3>>> roots;  // the first level of each picture, 0 to 1
     double seconds = 0;
 
     // "FILE SECONDS NAME X Y Z [NAME X Y Z ...]", white and without a cone.
@@ -26,29 +27,32 @@ struct FlareScene {
             if (!file.find(f.look)) throw std::runtime_error("no flare " + f.look);
             flares.push_back(f);
         }
-        for (const auto& image : file.images) roots.push_back(green(image));
+        for (const auto& image : file.images) roots.push_back(decode(image));
     }
 
-    static std::vector<float> green(const vita::FlareImage& image) {
-        std::vector<float> out(size_t(image.side) * image.side);
+    static std::vector<std::array<float, 3>> decode(const vita::FlareImage& image) {
+        std::vector<std::array<float, 3>> out(size_t(image.side) * image.side);
         for (int by = 0; by < image.side / 4; ++by) for (int bx = 0; bx < image.side / 4; ++bx) {
             const uint8_t* b = &image.blocks[size_t(by * (image.side / 4) + bx) * 8];
             const int a = b[0] | b[1] << 8, c = b[2] | b[3] << 8;
-            const float p = (a >> 5 & 63) / 63.f, q = (c >> 5 & 63) / 63.f;
-            const float four[4] = {p, q, a > c ? (2 * p + q) / 3 : (p + q) / 2, a > c ? (p + 2 * q) / 3 : 0};
+            const auto colour = [](int v) { return std::array<float, 3>{(v >> 11) / 31.f, (v >> 5 & 63) / 63.f, (v & 31) / 31.f}; };
+            const auto p = colour(a), q = colour(c);
+            std::array<float, 3> four[4] = {p, q};
+            for (size_t k = 0; k < 3; ++k)
+                four[2][k] = a > c ? (2 * p[k] + q[k]) / 3 : (p[k] + q[k]) / 2, four[3][k] = a > c ? (p[k] + 2 * q[k]) / 3 : 0;
             const uint32_t bits = b[4] | b[5] << 8 | b[6] << 16 | uint32_t(b[7]) << 24;
             for (int i = 0; i < 16; ++i) out[size_t(by * 4 + i / 4) * image.side + size_t(bx * 4 + i % 4)] = four[bits >> (2 * i) & 3];
         }
         return out;
     }
 
-    float root(int image, float u, float v) const {
+    float root(int image, float u, float v, size_t channel) const {
         const auto& r = roots[size_t(image)];
         const int side = file.images[size_t(image)].side;
         const float x = std::clamp(u * side - .5f, 0.f, side - 1.f), y = std::clamp(v * side - .5f, 0.f, side - 1.f);
         const int a = std::min(int(x), side - 2), b = std::min(int(y), side - 2);
         const float s = x - a, t = y - b;
-        const auto at = [&](int i, int k) { return r[size_t(k) * side + size_t(i)]; };
+        const auto at = [&](int i, int k) { return r[size_t(k) * side + size_t(i)][channel]; };
         return (at(a, b) * (1 - s) + at(a + 1, b) * s) * (1 - t) + (at(a, b + 1) * (1 - s) + at(a + 1, b + 1) * s) * t;
     }
 
@@ -95,6 +99,7 @@ struct FlareScene {
             picture.add(file, *look, flare, view, share, seconds, gain);
         }
         size_t drawn = 0;
+        std::map<const vita::FlarePicture::Vertex*, size_t> pixels;  // of each square, by its first corner
         for (const auto& batch : picture.batches) for (uint32_t i = batch.first; i < batch.first + batch.count; i += 3) {
             const vita::FlarePicture::Vertex* c[3];
             float x[3], y[3];
@@ -111,16 +116,22 @@ struct FlareScene {
                 const float w1 = ((a - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (b - y[0])) / area;
                 const float w2 = ((x[1] - x[0]) * (b - y[0]) - (a - x[0]) * (y[1] - y[0])) / area, w0 = 1 - w1 - w2;
                 if (w0 < 0 || w1 < 0 || w2 < 0) continue;
-                ++drawn;
-                float light = 1;
+                ++drawn, ++pixels[c[0]];
+                std::array<float, 3> light{1, 1, 1};
                 for (int k = 0; k < 2; ++k) if (batch.image[k] >= 0) {
                     const auto mix = [&](int uv) { return w0 * c[0]->uv[k][uv] + w1 * c[1]->uv[k][uv] + w2 * c[2]->uv[k][uv]; };
-                    const float g = root(batch.image[k], mix(0), mix(1));
-                    light *= g * g;
+                    // Two pictures: the green of one times the green of the other.
+                    for (size_t j = 0; j < 3; ++j) {
+                        const float r = root(batch.image[k], mix(0), mix(1), batch.image[1] >= 0 ? 1 : j);
+                        light[j] *= r * r;
+                    }
                 }
-                for (int k = 0; k < 3; ++k) p.rgb[(size_t(py) * width + size_t(px)) * 3 + size_t(k)] += std::min(c[0]->light[k] * light, c[0]->light[3]);
+                for (int k = 0; k < 3; ++k) p.rgb[(size_t(py) * width + size_t(px)) * 3 + size_t(k)] += std::min(c[0]->light[k] * light[size_t(k)], c[0]->light[3]);
             }
         }
+        if (tell) for (const auto& [c, n] : pixels)
+            std::printf("flare %s: square %.4f of the screen, light %.4f %.4f %.4f under %.3g\n", v.name.c_str(), double(n) / width / height,
+                        c->light[0], c->light[1], c->light[2], c->light[3]);
         if (tell) std::printf("flare %s: %zu vertices, %zu pictures, %.4f screens of pixels\n", v.name.c_str(), picture.vertices.size(),
                               picture.batches.size(), double(drawn) / width / height);
     }

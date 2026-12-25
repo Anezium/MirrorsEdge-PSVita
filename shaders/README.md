@@ -19,6 +19,8 @@ Two Cg program pairs draw the level:
 | `tex_beam_noise_f.cg` | fragment | the same, after `tex_beam_noise_v`: moving noise in `tex`, `uLight` (colour times exposure) |
 | `tex_beam_slow_f.cg`, `tex_beam_noise_slow_f.cg` | fragment | the first programs of cones and shafts, both after `tex_beam_v`; only `beam_slow.flag` loads them |
 | `tex_add_f.cg` | fragment | additive surface with a baked colour, and the red of a weapon, after `tex_v`: `tex`, `uLight` |
+| `tex_flare_v.cg` | vertex | flares of the lens: `aPosition` (F32x3), `aTexcoord` (two places), `aLight`, `wvp` |
+| `tex_flare_f.cg`, `tex_flare_two_f.cg` | fragment | one picture, or two that are multiplied: `tex`, `other`; read the frame, created as `tex_add_f` |
 | `ui_column_f.cg` | fragment | the columns of the menus, after `tex_vc_v`: three masks, `uEdges`, `uField`, `uSelect`, `uStick` |
 | `ui_veil_f.cg` | fragment | the pale game behind the pause, after `tex_v`: reads the frame (`FRAGCOLOR`), created as `tex_add_f` |
 

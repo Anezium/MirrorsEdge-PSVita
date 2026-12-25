@@ -3,6 +3,7 @@
 // What does not come apart that way is reported and left out; no material name is looked at.
 #pragma once
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -110,6 +111,11 @@ private:
             for (const char* k : {"MaskA", "MaskB", "MaskG", "MaskR"}) out.mask = out.mask * 2 + (v.field(k).as<int>(PropKind::Int) != 0);
         return out;
     }
+    static std::string tree(Edge edge) {
+        auto out = kind(edge.node) + (edge.mask ? ":" + std::to_string(edge.mask) : "") + "(";
+        for (const char* p : pins(edge.node)) if (const auto to = pin(edge.node, p); to.node) out += std::string(p) + "=" + tree(to) + " ";
+        return out + ")";
+    }
     static float number(Object* e, const char* name, float other = 0) { return apt::property(e, name).as<float>(PropKind::Float, other); }
 
     static const std::vector<const char*>& pins(Object* e) {
@@ -193,6 +199,13 @@ private:
         if (!at) at = std::make_unique<ads::Plane>(load_(texture));
         return *at;
     }
+    static bool grey(const ads::Plane& p) {
+        for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x) {
+            const float u = (x + .5f) / 64, v = (y + .5f) / 64, g = p.sample(u, v, 1);
+            if (std::abs(p.sample(u, v, 0) - g) > .05f || std::abs(p.sample(u, v, 2) - g) > .05f) return false;
+        }
+        return true;
+    }
     static Vec select(const Vec& v, int mask) {
         if (!mask) return v;
         Vec out{};
@@ -227,6 +240,12 @@ private:
         else if (type == "Divide") out = both([](float a, float b) { return b ? a / b : 0; });
         else if (type == "OneMinus") out = map([](float a) { return 1 - a; });
         else if (type == "Abs") out = map([](float a) { return std::abs(a); });
+        else if (type == "Rotator") {
+            const auto uv = pin(e, "Coordinate").node ? value(pin(e, "Coordinate"), 0, in) : Vec{in.u, in.v, 0, 0};
+            const float turn = value(pin(e, "Time"), 0, in)[0] * number(e, "Speed", .25f), c = std::cos(turn), s = std::sin(turn);
+            const float x = number(e, "CenterX", .5f), y = number(e, "CenterY", .5f), p = uv[0] - x, q = uv[1] - y;
+            out = {c * p - s * q + x, s * p + c * q + y, 0, 0};
+        }
         else if (type == "ComponentMask") {
             int mask = 0;
             for (const char* k : {"A", "B", "G", "R"}) mask = mask * 2 + apt::property(e, k).flag();
@@ -309,14 +328,15 @@ private:
             } else if (need == Place) {
                 if (outside) throw std::runtime_error("a picture after the limit");
                 pictures.push_back(edge);
-            } else if (need == (Place | Clock) && kind(f.node) == "TextureSample" && f.mask == 2 && !outside) {
+            } else if (need == (Place | Clock) && kind(f.node) == "TextureSample" && !outside &&
+                       (f.mask == 2 || grey(plane(apt::property(f.node, "Texture").object())))) {
                 auto* turn = pin(f.node, "Coordinates").node;
-                if (!turn || kind(turn) != "Rotator" || !pin(turn, "Time").node || kind(pin(turn, "Time").node) != "Time" ||
+                if (!turn || kind(turn) != "Rotator" || (pin(turn, "Time").node && kind(pin(turn, "Time").node) != "Time") ||
                     number(turn, "CenterX", .5f) != .5f || number(turn, "CenterY", .5f) != .5f) throw std::runtime_error("a moving picture");
                 if (auto* uv = pin(turn, "Coordinate").node; uv && (kind(uv) != "TextureCoordinate" || number(uv, "UTiling", 1) != 1 || number(uv, "VTiling", 1) != 1))
                     throw std::runtime_error("a moving picture that repeats");
                 spinning.push_back({apt::property(f.node, "Texture").object(), number(turn, "Speed", .25f)});
-            } else throw std::runtime_error("a part that does not come apart: " + kind(f.node));
+            } else throw std::runtime_error("a part that does not come apart: " + tree(edge));
         }
         for (int i = 0; i < 2; ++i) if (first[i]) (i ? out.outside : out.inside).push_back({vita::FlareStep::Constant, 1});
         if (spinning.size() + (pictures.empty() ? 0 : 1) > 2) throw std::runtime_error("more than two pictures");

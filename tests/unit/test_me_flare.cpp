@@ -101,6 +101,8 @@ TEST(me_flare_elements_lie_on_the_line_through_the_middle) {
     CHECK(p.vertices.empty());
     for (int i = 0; i < 200; ++i) p.add(file, file.looks[0], flare, view, 1, 0, 1);
     CHECK(p.vertices.size() <= size_t(FlarePicture::most_vertices) && p.indices.size() <= size_t(FlarePicture::most_indices));
+    CHECK(p.screens <= FlarePicture::most_screens && p.screens > FlarePicture::most_screens / 2);
+    CHECK(p.indices.size() == p.batches[0].count && p.vertices.size() == p.indices.size() / 30 * 12);
 }
 
 TEST(me_flare_cone_and_reach) {
