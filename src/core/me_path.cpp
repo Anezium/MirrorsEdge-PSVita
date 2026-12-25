@@ -250,7 +250,7 @@ struct Travel {
     inline int cost(Object* spec, const SpecFields& edge, Leaving& leaving,
                     Object* to, const NodeFields& target) const {
         if (!spec || !to || !w.is_live(to) ||
-            (edge.type ? edge.proscribed : apt::is_a(spec, "ProscribedReachSpec")) ||
+            (edge.type ? edge.proscribed : path::closed(spec)) ||
             edge.radius.number<direct>(w, spec) < int(size.x) || edge.height.number<direct>(w, spec) < int(size.z) ||
             edge.landing.number<direct>(w, spec) > fall_speed ||
             target.blocked.flag<direct>(w, to) ||

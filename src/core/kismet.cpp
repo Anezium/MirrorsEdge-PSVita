@@ -763,6 +763,7 @@ void Kismet::bind() {
     seq_var_class_ = lk_.find_class("Engine.SequenceVariable");
     seq_var_object_class_ = lk_.find_class("Engine.SeqVar_Object");
     seq_var_external_class_ = lk_.find_class("Engine.SeqVar_External");
+    if (lk_.profile() == GameProfile::MirrorsEdge) seq_var_list_class_ = lk_.find_class("Engine.SeqVar_ObjectList");
     seq_action_class_ = lk_.find_class("Engine.SequenceAction");
     ui_action_class_ = lk_.find_class("Engine.UIAction");
     latent_class_ = lk_.find_class("Engine.SeqAct_Latent");
@@ -1737,9 +1738,12 @@ std::vector<Object*> Kismet::target_objs(Object* op) {
         }
     }
     for (const char* desc : {"Target", "Targets"})
-        for (Object* v : named_variables(op, desc))
-            if (Object* o = var_object(v))
+        for (Object* v : named_variables(op, desc)) {
+            std::vector<Object*> objects;
+            append_objects(v, objects);
+            for (Object* o : objects)
                 if (std::find(out.begin(), out.end(), o) == out.end()) out.push_back(o);
+        }
     return out;
 }
 
@@ -6552,6 +6556,19 @@ std::vector<Object*> Kismet::link_objects(Object* op, int link_index, int* desc_
     return out;
 }
 
+// USequenceOp::GetObjectVars, 0x00e25e30: a list gives every object it holds (0x00e08570), any other variable its one object.
+void Kismet::append_objects(Object* var, std::vector<Object*>& out, bool retain_null) {
+    Object* list = seq_var_list_class_ && var && var->cls != seq_var_object_class_ ? resolve_named(var) : nullptr;
+    if (!list) list = var;
+    if (list && list->props && list->cls && seq_var_list_class_ && list->is_a(seq_var_list_class_)) {
+        for (Object* object : object_array(world_, list, "ObjList"))
+            if (object || retain_null) out.push_back(object);
+        return;
+    }
+    Object* object = var_object(var);
+    if (object || retain_null) out.push_back(object);
+}
+
 std::vector<Object*> Kismet::var_objects(Object* op, const char* desc, bool retain_null) {
     std::vector<Object*> out;
     auto collect = [&](auto&& recurse, Object* source, const char* label, unsigned depth) -> void {
@@ -6570,8 +6587,7 @@ std::vector<Object*> Kismet::var_objects(Object* op, const char* desc, bool reta
                     recurse(recurse, sequence_of(v), external.c_str(), depth + 1);
                     if (retain_null && before == out.size()) out.push_back(nullptr);
                 } else {
-                    Object* object = var_object(v);
-                    if (object || retain_null) out.push_back(object);
+                    append_objects(v, out, retain_null);
                 }
             }
         }
@@ -6781,10 +6797,10 @@ void Kismet::populate_variables(Object* op) {
                         const int index = int_at(world_.prop_of(v, "PlayerIdx"), v->props);
                         if (index >= 0 && index < list.num) objs.push_back(first[index]);
                     }
-                } else if (Object* o = var_object(v)) objs.push_back(o);
+                } else append_objects(v, objs);
             } else if (dst->pk == PropKind::Object || dst->pk == PropKind::Class ||
                        dst->pk == PropKind::Component) {
-                if (Object* o = var_object(v)) objs.push_back(o);
+                append_objects(v, objs);
             } else if (dst->pk == PropKind::Bool) {
                 bool ok = false;
                 bool b = var_bool(v, &ok);
