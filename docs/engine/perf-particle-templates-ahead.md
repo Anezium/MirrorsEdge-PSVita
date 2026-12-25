@@ -35,4 +35,4 @@ components attach in the same tick and in the same order as before.
 
 ## Limits and reuse
 `begin_slow.flag` on the Vita and `ME_BEGIN_SLOW` on the host bring back the old start. A component that a script
-creates later still decodes its template at that moment.
+creates later still decodes its template at that moment, at [a quarter of the cost](perf-particle-read-once.md).
