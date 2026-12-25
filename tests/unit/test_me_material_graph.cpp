@@ -337,6 +337,19 @@ TEST(me_material_graph_additive_light_is_emission_times_opacity) {
     Expression moving("Material");
     moving.pin("DiffuseColor",&slide);
     CHECK(!Compiler(&moving).compile(MaterialBlend::Opaque).complete());
+    // The still picture of a blended surface with a soft edge has the opacity that the surface has away from the edge.
+    Expression soft("Material");
+    soft.pin("EmissiveColor",&glow);
+    soft.pin("Opacity",&near_);
+    auto edge=Compiler(&soft).compile(MaterialBlend::Translucent);
+    CHECK(edge.complete() && (edge.code[edge.alpha].streams & view_input));
+    Settings still;
+    still.still=true;
+    auto away=Compiler(&soft,still).compile(MaterialBlend::Translucent);
+    CHECK(away.complete() && !(streams(away,4) & view_input));
+    const auto baked=bake(away,[](Object*) { return TextureData{}; },4);
+    CHECK(baked.valid && baked.opacity.has_value());
+    CHECK_NEAR(baked.opacity.value_or(0),.5f,1e-6f);
 }
 
 TEST(me_material_graph_glow_is_added_to_the_light) {
