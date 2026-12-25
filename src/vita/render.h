@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include "core/particle_visual.h"
@@ -225,6 +226,9 @@ public:
     const BindTimes& bind_times() const { return bind_times_; }  // of the last bind_levels
     // Render thread, before draw_frame: what this frame leaves in the record when it is on the screen.
     void set_device_frame(const DeviceRecord::Shown& shown) { device_frame_ = shown; }
+    // Runs once, on the render thread, when the next draw_frame has given all its work to the GPU and only the
+    // display queue is left, which may wait for the screen. After it draw_frame changes nothing but its own times.
+    void on_drawn(std::function<void()> next) { drawn_ = std::move(next); }
     // What the frames since the last call lacked. Call it with no frame in flight.
     SceneMaterialAudit take_material_audit() { return std::exchange(material_audit_, {}); }
     levels::Resident* resident() { return levels_.get(); }
@@ -832,6 +836,7 @@ private:
     SceneTables tables_;
     SceneMaterialAudit material_audit_;
     DeviceRecord::Shown device_frame_;
+    std::function<void()> drawn_;  // on_drawn
     // Effects drawn in this frame. The code that draws effects as meshes of the scene counts them here, from 0 on.
     int effect_batches_ = 0, effect_meshes_ = -1;
     // The shaders that only some materials ask for.

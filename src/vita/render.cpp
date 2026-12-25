@@ -4670,17 +4670,21 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     data.device.lacks = uint32_t(material_audit_.no_material + material_audit_.no_texture - lacks_before);
     data.device.sprites = effect_batches_;
     data.device.meshes = effect_meshes_;
-    sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
+    auto *shown = display_sync_[front_], *drawn = display_sync_[back_];
+    front_ = back_;
+    back_ = (back_ + 1) % display_buffers_;
+    stats_.draws = draw_calls_;
+    ++frame_index_;
+#ifdef ME_VITA
+    if (const auto next = std::exchange(drawn_, {})) next();
+#endif
+    sceGxmDisplayQueueAddEntry(shown, drawn, &data);
     const uint64_t t_after_end = sceKernelGetProcessTimeWide();
     last_draw_phases_ = {pre_select_us,
                          t_after_lod - t_draw0,
                          t_after_sort > t_after_lod ? t_after_sort - t_after_lod : 0,
                          t_before_end > t_after_sort ? t_before_end - t_after_sort : 0,
                          t_after_end > t_before_end ? t_after_end - t_before_end : 0};
-    front_ = back_;
-    back_ = (back_ + 1) % display_buffers_;
-    stats_.draws = draw_calls_;
-    ++frame_index_;
 }
 
 void Renderer::shutdown() {
