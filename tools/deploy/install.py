@@ -488,8 +488,16 @@ def difference(console, out, files, config, inventory):
     names = shipped(files, config)
     stale = stale_zone_files(console, set(names))
     there, receipt = console_state(console)
-    todo = [k for k in names if
-            there.get(k) != files[k] or console.size(k) != (out / k).stat().st_size]
+    todo, equal = [], []
+    for k in names:
+        same = console.size(k) == (out / k).stat().st_size
+        if same and k not in there and console.sha256(k) == files[k]:
+            equal.append(k)  # left by an install that stopped or was taken back: no manifest names it, so its bytes were read
+        elif not same or there.get(k) != files[k]:
+            todo.append(k)
+    if equal:
+        print(f"{len(equal)} files, {sum((out / k).stat().st_size for k in equal) / 1e6:.0f} MB: already on the console and equal, read back and not sent",
+              flush=True)
     return sorted(todo, key=order), app_changes(console, inventory), stale, receipt
 
 
@@ -508,7 +516,6 @@ def install(console, config, override=""):
     check_base(console, receipt)
     todo, changed, stale, old = difference(console, out, files, config, receipt["app_files"])
     before = protected(console, config)
-    there, _ = console_state(console)
     if isinstance(console, Drive):
         console.before_writing(sum((out / k).stat().st_size for k in todo) + sum(len(app[k]) for k in changed))
     receipt_name, manifest_name = on_card(config)
@@ -516,7 +523,7 @@ def install(console, config, override=""):
     console.delete(DONE)
     console.remove_stale(stale)
     # The manifest only names files that are whole on the console, so a stopped install resumes.
-    whole = {k: h for k, h in there.items() if k in files and k not in todo}
+    whole = {k: files[k] for k in shipped(files, config) if k not in todo}
     console.put(manifest_name, manifest_text(whole).encode())
     for i, name in enumerate(todo, 1):
         data = (out / name).read_bytes()

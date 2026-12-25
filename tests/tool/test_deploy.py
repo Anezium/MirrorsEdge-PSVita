@@ -1035,6 +1035,24 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         with contextlib.redirect_stdout(io.StringIO()):
             install.verify(self.console(), self.config, full=True)
 
+    def test_a_file_that_no_manifest_names_is_read_and_not_sent_again(self):
+        root = self.mounted()
+        self.drive()
+        self.config["pack"] += '; mkdir -p "$OUT/films"; printf same > "$OUT/films/a"; printf good > "$OUT/films/b"'
+        self.commit("two")
+        self.release()
+        (root / "data/me/films").mkdir()
+        (root / "data/me/films/a").write_bytes(b"same")  # left by an install of another release that was taken back
+        (root / "data/me/films/b").write_bytes(b"evil")
+        sent, write = [], card.write
+        with unittest.mock.patch.object(card, "write", lambda path, data: (sent.append(path.name), write(path, data))):
+            said = self.drive()
+        self.assertIn("1 files, 0 MB: already on the console and equal", said)
+        self.assertIn("b", sent)
+        self.assertNotIn("a", sent)
+        self.drive(install.verify, full=True)
+        self.assertEqual((root / "data/me/films/b").read_bytes(), b"good")
+
     def test_the_route_on_the_card_is_never_accepted(self):
         root = self.mounted()
         self.drive()
