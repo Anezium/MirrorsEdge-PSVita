@@ -13,6 +13,7 @@
 #include <utility>
 #include <malloc.h>
 
+#include "core/thread_layout.h"
 #include "core/ui/draw_batches.h"
 #include "vita/render.h"
 
@@ -126,7 +127,7 @@ bool MeFilmGxm::open(const MeFilm& film, bool loop) {
         if (port_ < 0) return fail("the port of the sound", std::exchange(port_, -1));
     }
     leave_ = false;
-    thread_ = sceKernelCreateThread("me_film_sound", sound, 0x40, 16 * 1024, 0, 0, nullptr);
+    thread_ = create_thread(ThreadRole::FilmSound, sound, 16 * 1024);
     auto* self = this;
     if (thread_ < 0 || (rc = sceKernelStartThread(thread_, sizeof self, &self)) < 0) return fail("the thread of the sound", thread_ < 0 ? thread_ : rc);
     const auto begin = sceKernelGetProcessTimeWide();
