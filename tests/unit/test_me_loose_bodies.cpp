@@ -739,3 +739,47 @@ TEST(me_loose_prop_the_pile_does_not_fall_through_the_roof) {
     CHECK(ticks < 90);
     CHECK(farthest < 20);
 }
+
+// The glass sculpture of the mall: a hit hides the whole pane, drops four pieces, and a piece that lands hard is destroyed by the level.
+// None of them may stay awake: each one costs rays in every step.
+TEST(me_loose_prop_the_glass_of_the_mall_comes_to_an_end) {
+    if (!has("Mall_Mall_Lw")) return;
+    Loose game("Mall_Mall_Lw");
+    auto& w = game.w;
+    instance_me_meshes(w);
+    std::string why;
+    CHECK(w.kismet()->initialize({"Mall_Mall_Lw"}, &why));
+    CHECK(game.ground.geometry.build_level(w.linker(), "Mall_Mall_Lw", &why));
+    const auto export_of = [&](int number) -> Object* {
+        for (auto* o : w.linker().objects())
+            if (o && o->package && o->package->name() == "Mall_Mall_Lw" && o->export_index + 1 == number) return o;
+        return nullptr;
+    };
+    // What the hit starts: no collision for the pane, hidden, and the gate that shows the pieces and gives them their physics.
+    for (int node : {4169, 4477, 4478, 4350}) {
+        auto* action = export_of(node);
+        CHECK(action != nullptr && w.kismet()->activate_input(action, 0));
+    }
+    std::vector<std::pair<Object*, Vec3>> pieces;
+    for (int number : {1997, 1998, 1999, 2000})
+        if (auto* o = export_of(number)) pieces.push_back({o, w.get_vec(o, "Location")});
+    CHECK_EQ(pieces.size(), size_t(4));
+    size_t woke = 0;
+    int ticks = 0;
+    for (; ticks < 300 && (ticks < 5 || game.bodies.awake()); ++ticks) {
+        w.kismet()->tick(kTick);
+        game.bodies.step(w, kTick);
+        woke = std::max(woke, game.bodies.awake());
+        for (const auto& [o, was] : pieces)
+            if (w.is_live(o) && (ticks % 10 == 0 || ticks > 290)) {
+                const auto* body = game.bodies.find(game.part(o));
+                std::printf("      shard %d, tick %d: fell %.1f, speed %.2f, quiet %.2f\n", o->export_index + 1, ticks, double(was.z - w.get_vec(o, "Location").z),
+                            body ? double(body->velocity.z) : 0., body ? double(body->quiet) : -1.);
+            }
+    }
+    int left = 0;
+    for (const auto& [o, was] : pieces) left += w.is_live(o);
+    std::printf("    shards: %zu woke, %d left, %zu awake after %d ticks\n", woke, left, game.bodies.awake(), ticks);
+    CHECK_EQ(woke, size_t(4));
+    CHECK_EQ(game.bodies.awake(), size_t(0));
+}
