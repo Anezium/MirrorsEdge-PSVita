@@ -253,6 +253,7 @@ struct Program {
     bool fades = false;                   // reads the distance to the eye, taken from the settings
     bool timed = false;                   // reads the time, taken from the settings
     Object* film = nullptr;               // the TextureMovie that it shows
+    bool distant = false;                 // a still picture that reads the distance to the eye, Settings::away
     std::map<int,std::array<float,2>> pans;  // the nodes that a Panner has moved to Settings::clock, and its speed
     std::vector<Program> moments;         // the same graph at other times, when its coverage is a mean over them
     std::string trace, error;
@@ -406,6 +407,7 @@ struct Settings {
     float runner = 0;                     // strength of Runner Vision
     bool still = false;                   // a picture that slides over its mesh stands where it is at time 0
     float clock = 0;                      // or at this time, in seconds
+    float away = 1000;                    // and from this distance, see fullest()
     bool keep_dark = false;               // keep a glow that is black in this look
     std::optional<float> depth;           // the distance to the eye, for a graph that reads it
     std::optional<Vec> mirror;            // the light that stands for a picture drawn while the game runs (a mirror)
@@ -598,9 +600,10 @@ struct Compiler {
             return p.emit({Op::Fade,pin(e,"Alpha",1),pin(e,"Bias",number(e,"Bias")),0,{number(e,"BiasScale",1)}});
         // A soft edge where the surface meets another one. Away from there it has its own opacity.
         if (settings.still && type == "DepthBiasedAlpha") return pin(e,"Alpha",1);
-        // The distance to the eye: a surface fades where the eye is about to touch it. It is seen from across a room.
-        if (settings.still && type == "ScreenPosition" && !property(e,"ScreenAlign").flag())
-            return p.emit({Op::Constant,0,0,0,{0,0,990,1000},4});
+        if (settings.still && type == "ScreenPosition" && !property(e,"ScreenAlign").flag()) {
+            p.distant = true;
+            return p.emit({Op::Constant,0,0,0,{0,0,settings.away-10,settings.away},4});
+        }
         if (settings.still && type == "Panner") {
             const int at = inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}});
             const float x = number(e,"SpeedX"), y = number(e,"SpeedY");
@@ -1358,6 +1361,30 @@ inline float headroom_gain(const std::vector<float>& rgb, Headroom to) {
     if (top <= 1.02f) return 1.f;
     const float gain = to == Headroom::Encoded ? std::pow(top,1/2.2f) : top;
     return std::ceil(std::min(gain,2.55f)*100.f-.01f)/100.f;
+}
+
+// One surface fades where the eye is about to touch it, another one far away. The picture of both is the one that covers
+// most, close by or from across a room. `compile` takes the distance.
+template<class Compile>
+Program fullest(Compile compile) {
+    auto far_ = compile(1000.f);
+    if (!far_.distant || !far_.complete() || far_.alpha < 0) return far_;
+    auto near_ = compile(10.f);
+    TextureData grey;
+    grey.format = TextureFormat::A8R8G8B8;
+    grey.width = grey.height = 4;
+    grey.mips.resize(1);
+    grey.mips[0].width = grey.mips[0].height = 4;
+    grey.mips[0].data.assign(4*4*4,128);
+    const std::vector<ads::Plane> images(far_.textures.size(),ads::Plane(grey));
+    const auto cover = [&](const Program& p) {
+        std::vector<Vec> reg;
+        Streams uv;
+        uv.fill({.5f,.5f});
+        if (streams(p,4) & view_input || !p.evaluate(uv,images,reg)) return 0.f;
+        return std::clamp(reg[p.alpha][0],0.f,1.f);
+    };
+    return cover(near_) > cover(far_) ? near_ : far_;
 }
 
 // The parts of a section that share no vertex, each as a mesh of its own.

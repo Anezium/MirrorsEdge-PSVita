@@ -44,6 +44,7 @@ struct Expression : Object {
         prop.pk=pk;
         prop.offset=props_size;
         prop.elem_size=sizeof(T);
+        if (pk==PropKind::Bool) prop.bool_mask=1;
         props_size+=prop.elem_size;
         if (size_t(props_size)>storage.size()) throw std::logic_error("oversized fixture");
         std::memcpy(props+prop.offset,&value,sizeof(T));
@@ -350,6 +351,28 @@ TEST(me_material_graph_additive_light_is_emission_times_opacity) {
     const auto baked=bake(away,[](Object*) { return TextureData{}; },4);
     CHECK(baked.valid && baked.opacity.has_value());
     CHECK_NEAR(baked.opacity.value_or(0),.5f,1e-6f);
+    // Opacity = distance / 2000, or one minus that: each has the picture of the distance where it covers most.
+    Expression place("MaterialExpressionScreenPosition"), w("MaterialExpressionComponentMask"), part("MaterialExpressionMultiply");
+    Expression small_("MaterialExpressionConstant"), rest("MaterialExpressionOneMinus");
+    w.pin("Input",&place);
+    w.field("A",PropKind::Bool,uint32_t(1));
+    small_.field("R",PropKind::Float,1/2000.f);
+    part.pin("A",&small_);
+    part.pin("B",&w);
+    rest.pin("Input",&part);
+    for (auto* e : {&part,&rest}) {
+        Expression surface("Material");
+        surface.pin("EmissiveColor",&glow);
+        surface.pin("Opacity",e);
+        const auto p=fullest([&](float away) {
+            still.away=away;
+            return Compiler(&surface,still).compile(MaterialBlend::Translucent);
+        });
+        CHECK(p.complete() && p.distant);
+        const auto picture=bake(p,[](Object*) { return TextureData{}; },4);
+        CHECK(picture.valid);
+        CHECK_NEAR(picture.opacity.value_or(0),e == &part ? .5f : .995f,1e-4f);
+    }
 }
 
 TEST(me_material_graph_glow_is_added_to_the_light) {

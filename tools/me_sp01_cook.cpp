@@ -1060,7 +1060,10 @@ struct Cook {
                 settings.film = [](Object* t) { return screens.find(t) != nullptr; };
                 if (highlights) settings.load = [this](Object* tex) { return source(tex,64); };
             }
-            const auto it = still_programs.emplace(obj, graph::Compiler(obj, settings).compile(info.blend)).first;
+            const auto it = still_programs.emplace(obj, graph::fullest([&](float away) {
+                settings.away = away;
+                return graph::Compiler(obj, settings).compile(info.blend);
+            })).first;
             if (info.blend == MaterialBlend::Translucent)
                 graph::add_moments(it->second, [&](float clock) {
                     settings.clock = clock;
