@@ -20,6 +20,7 @@
 
 #ifdef ME_VITA
 #include <psp2/kernel/sysmem.h>
+#include <psp2/power.h>
 #include "vita/me_level_display.h"
 #include "core/kismet.h"
 #include "core/thread_layout.h"
@@ -28,6 +29,7 @@
 #include "core/spawn_cost.h"
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
+#include "vita/gpu_scenes.h"
 #include "vita/heap_log.h"
 #include "vita/probes.h"
 #include "vita/lock_waits.h"
@@ -233,7 +235,14 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     renderer.set_display_gamma(options.display_gamma);
     renderer.set_post_impl(options.post_impl, options.scene_path);
     if (options.me_post) renderer.set_me_post(*options.me_post);
-    renderer.set_presentation(options.vsync, options.display_buffers, options.vsync_interval);
+    bool vsync = options.vsync;
+#ifdef ME_VITA
+    if (options.gpu_frames && options.gpu_frames->on()) {
+        renderer.measure_scenes(options.gpu_frames, options.gpu_empty_scene);
+        vsync = false;
+    }
+#endif
+    renderer.set_presentation(vsync, options.display_buffers, options.vsync_interval);
     size_t cadence_frames = Renderer::kCadenceFrames;
 #ifdef ME_VITA
     if (const auto* replay = options.me_replay) cadence_frames = replay->size() - replay->cursor();
@@ -514,6 +523,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             }
             if (const auto* street = sp01_cast.people(); street && !renderer.upload_crowd(*street, dir, log))
                 log_line(log, "SP01 people in the street are not drawn: %s", renderer.error());
+            if (const auto* marks = sp01_cast.marks(); marks && !renderer.upload_marks(dir, *marks, log))
+                log_line(log, "SP01 marks of shots are not drawn");
             renderer.set_character_visible(true);
             sp01_rows.assign(dynamic_caps.size(), {});
             sp01_npc_vis.assign(dynamic_caps.size(), 0);
@@ -606,6 +617,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         const auto checkpoint = options.me_sp01 ? options.me_sp01->story().active_checkpoint() : std::string();
         if (!probe.write(options.frame_probe_path, options.scene_path, checkpoint, end))
             log_line(log, "frame probe: cannot write %s", options.frame_probe_path.c_str());
+        if (auto* gpu = live_me ? options.gpu_frames : nullptr; gpu && gpu->on()) {
+            const bool written = gpu->write(options.gpu_frames_path, options.scene_path, checkpoint);
+            log_line(log, "gpu_measure %s: noted %llu lost %llu, clocks now arm %d bus %d gpu %d xbar %d", written ? "written" : "NOT WRITTEN",
+                     (unsigned long long)gpu->count(), (unsigned long long)gpu->lost(), scePowerGetArmClockFrequency(),
+                     scePowerGetBusClockFrequency(), scePowerGetGpuClockFrequency(), scePowerGetGpuXbarClockFrequency());
+        }
         if (log) record.write([&](const std::string& line) { log(line.c_str()); });
         perf::spawn_lines([&](const char* line) { log_line(log, "%s", line); });
     };
@@ -956,9 +973,15 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 runner_materials.capture(state->runner_vision, [&](size_t i, float strength) {
                     if (!material_states.runner(i, strength)) renderer.set_runner_strength(i, strength);
                 });
-                material_states.capture(state->material_params, [&](size_t i, size_t look) {
+                material_states.capture(state->material_params, live_world.get_float(live_world.world_info(), "TimeSeconds"), [&](size_t i, size_t look) {
                     renderer.set_material_look(i, look);
                 });
+                renderer.set_film_states(state->material_params, !paused && menu == MeHudMenu::None);
+                if (scene_lamps) {
+                    auto& lamps = live_world.vm().me_state->scene_lamps;
+                    lamps.update(live_world);
+                    renderer.set_scene_lamps(lamps.live(), lamps.surface());
+                }
             }
             if (cost) dressed_at = now_us();
             if (const auto* profile = hud->profile()) {
@@ -1058,6 +1081,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                                                    : options.me_world->hud_telemetry();
             // With the pictures of the PC, the red border that stood for them goes.
             const bool pictures = renderer.set_hit_picture(telemetry.hit);
+            renderer.set_flares(telemetry.flares);
             hud->set_health_ratio(pictures ? 1.f : telemetry.health_ratio);
             hud->set_hit_flash(pictures ? 0.f : telemetry.hit_flash);
             hud->set_reaction_ratio(telemetry.reaction_active ? telemetry.reaction_ratio : 0.f);
@@ -1268,6 +1292,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                         street->begin_skin(renderer.crowd_vertices(slot));
                         renderer.set_crowd(slot, street->groups());
                     }
+                    if (auto* marks = sp01->characters().marks()) marks->write(slot, renderer.mark_vertices(slot)), renderer.set_marks(slot, *marks);
                     skinned = sp01->characters().skin_multi(
                         renderer.character_vertices(), renderer.character_part_vertices(0),
                         npc_out, npc_slots, copy ? &copy_rows[slot] : &sp01_skin_rows,
@@ -1308,6 +1333,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     }
                     render_owner.release();
                 });
+                renderer.set_measured_frame(cost ? cost->frame : 0);
                 renderer.draw_frame(camera, nullptr);
                 const auto submitted_at = now_us();
                 draw_us += submitted_at - draw_start;

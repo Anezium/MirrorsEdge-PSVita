@@ -203,7 +203,7 @@ void Renderer::draw_cheap_step(CheapLight::Which which, const SunHazeMesh* mesh)
     sceGxmSetVertexStream(context_, 0, haze ? cheap_.mesh.base : upscale_vertices_);
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, haze ? cheap_.indices : ui_indices_, haze ? SunHazeMesh::corners : 6);
     ++draw_calls_;
-    sceGxmEndScene(context_, nullptr, nullptr);
+    end_scene(haze ? GpuScene::CheapHaze : glow ? GpuScene::CheapGlow : small ? GpuScene::CheapBlur : GpuScene::CheapJoin);
 }
 
 bool Renderer::make_late_light(MemBlock& memory, SceGxmTexture& picture, SceGxmColorSurface& surface, const char* name, LogFn log) {

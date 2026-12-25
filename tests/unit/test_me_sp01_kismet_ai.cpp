@@ -42,6 +42,7 @@
 #include "test.h"
 #include "vita/me_sp01_vita.h"
 #include "suite_fixture.h"
+#include "../../tools/hull_watch.h"
 
 using namespace amr;
 
@@ -4708,6 +4709,54 @@ TEST(me_flight_level_reset_leaves_shut_lift_doors_shut) {
     });
 }
 
+// 011bd460: a spawner whose factory is a TdActorFactoryPickup lays a weapon down. The convoy gets its sniper rifle this way.
+TEST(me_flight_spawner_lays_a_weapon_down) {
+    flight_world(2, [](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        auto* base = w.linker().find_class("TdGame.SeqAct_TdActorFactory");
+        auto* pickup_class = w.linker().find_class("TdGame.TdPickup");
+        auto* weapon = w.linker().find_class("TdSharedContent.TdWeapon_AssaultRifle_FNSCARL");
+        Object* op = nullptr;
+        for (auto* seq : k.sequences())
+            for (auto* node : k.sequence_objects(seq))
+                if (!op && node && node->is_a(base) && node->cls == base) op = node;
+        CHECK(op && weapon && pickup_class);
+        if (!op || !weapon || !pickup_class) return;
+        auto* factory = const_cast<Vm&>(w.vm()).new_object(w.linker().find_class("TdGame.TdActorFactoryPickup"), op, names().make("LayDown"));
+        CHECK(factory);
+        if (!factory) return;
+        const auto class_at = [&](Object* o, const char* field) { return reinterpret_cast<Object**>(o->props + w.prop_of(o, field)->offset); };
+        *class_at(factory, "InventoryClass") = weapon;
+        w.set_bool(factory, "bLiveForever", true);
+        w.set_object(op, "Factory", factory);
+        flight_int(op, "SpawnCount", 1);
+        for (const char* field : {"MainWeaponAmmoDrop_Easy", "MainWeaponAmmoDrop_Medium", "MainWeaponAmmoDrop_Hard"})
+            flight_int(op, field, 3);
+        const auto how = ai_arrival;
+        ai_arrival = AiArrival::Stages;  // the way of the console for policemen, a weapon does not take it
+        const auto find = [&] {
+            Object* found = nullptr;
+            for (auto* actor : w.actors())
+                if (w.is_live(actor) && actor->is_a(pickup_class)) found = actor;
+            return found;
+        };
+        CHECK(!find());
+        CHECK(k.activate_input(op, 0));
+        for (int i = 0; i < 120 && !find(); ++i) k.tick(1.f / 30);
+        ai_arrival = how;
+        auto* pickup = find();
+        CHECK(pickup);
+        if (!pickup) return;
+        auto* inside = w.get_object(pickup, "Inventory");
+        CHECK(inside && inside->cls == weapon);
+        CHECK(*class_at(pickup, "InventoryClass") == weapon);
+        CHECK(w.get_object(pickup, "PickMesh"));
+        CHECK_EQ(w.get_float(pickup, "LifeSpan"), 0.f);
+        CHECK_EQ(apt::property(pickup, "AmmoCount").as<int32_t>(PropKind::Int), 3);
+    });
+}
+
 // GOG 0125ae02..0125ae81 updates each associated spawner and consumes
 // one MSVCR80 rand result per non-null entry in SpawnedList order.
 TEST(me_sp01_kismet_ai_flight_street_damping) {
@@ -5467,6 +5516,97 @@ TEST(me_sp01_bot_rejects_proscribed_reach_spec) {
     });
 }
 
+// A mantle over a cover needs bCanMantle (0x00f9fe60). No guard has it, so the link is as good as closed, even to the goal.
+TEST(me_sp01_bot_takes_no_mantle_link) {
+    patrol_case([](World& w, sp01::Session& s, Object*) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        auto* bot = w.get_object(pawn, "Controller");
+        auto* mantle = w.linker().find_class("Engine.MantleReachSpec");
+        if (!pawn || !bot || !mantle) throw std::runtime_error("missing patrol bot");
+        w.set_vec(pawn, "Velocity", {});
+        w.set_object(bot, "PathLimits", nullptr);
+        int tried = 0, taken = 0;
+        for (auto* from = w.get_object(w.world_info(), "NavigationPointList"); from && tried < 20;
+             from = w.get_object(from, "nextNavigationPoint")) {
+            const auto links = apt::property(from, "PathList");
+            for (int i = 0; i < links.array().num && tried < 20; ++i) {
+                auto* spec = links.element(i).object();
+                auto* to = spec ? apt::property(spec, "End").field("Nav").object() : nullptr;
+                if (!to || to == from) continue;
+                w.set_vec(pawn, "Location", w.get_vec(from, "Location"));
+                me_set_bot_anchor(w, pawn, from);
+                w.set_object(bot, "MoveGoal", to);
+                const auto direct = [&] {
+                    bot_query<Object*>(w, bot, "FindPathToward", to);
+                    const auto route = apt::property(bot, "RouteCache");
+                    return route.array().num == 1 && route.element(0).object() == to;
+                };
+                if (!direct()) continue;
+                ++tried;
+                auto* kind = spec->cls;
+                spec->cls = mantle;
+                taken += direct();
+                spec->cls = kind;
+                CHECK(direct());
+            }
+        }
+        std::printf("    links %d taken as a mantle %d\n", tried, taken);
+        CHECK(tried > 0);
+        CHECK_EQ(taken, 0);
+    });
+}
+
+// 0x011ec350: a support gunner takes the nearest post that is free, on his network and inside his limits.
+TEST(me_sp01_support_gunner_finds_his_post) {
+    patrol_path_case([](World& w, Object* pawn, Object* bot, Object*) {
+        auto* anchor = pt2(w, 7800);
+        auto* kind = w.linker().find_class("TdGame.TdSuppressionSpot");
+        CHECK(anchor && kind);
+        if (!anchor || !kind) return;
+        const auto put = [](World& world, Object* o, const char* name, int32_t v) {
+            auto* p = world.prop_of(o, name);
+            if (!p || p->pk != PropKind::Int) throw std::runtime_error(name);
+            std::memcpy(o->props + p->offset, &v, sizeof v);
+        };
+        put(w, bot, "PathNetworkMask", -1);
+        put(w, anchor, "NetworkID", 7);
+        const Vec3 at = w.get_vec(anchor, "Location");
+        w.set_vec(pawn, "Location", at);
+        me_set_bot_anchor(w, pawn, anchor);
+        w.set_object(bot, "PathLimits", nullptr);
+        const auto find = [&] {
+            Object* found = nullptr;
+            CHECK(w.event_parms(bot, "FindSuppressionSpot", {}, [&](Function* fn, const uint8_t* args) {
+                std::memcpy(&found, args + fn->return_prop->offset, sizeof found);
+            }, true));
+            return found;
+        };
+        CHECK(!find());
+        std::vector<Object*> posts;
+        const auto post = [&](float away, int32_t network) {
+            auto* o = w.new_subobject(kind, anchor->outer);
+            w.set_vec(o, "Location", {at.x + away, at.y, at.z});
+            put(w, o, "NetworkID", network);
+            w.set_object(o, "nextNavigationPoint", w.get_object(w.world_info(), "NavigationPointList"));
+            w.set_object(w.world_info(), "NavigationPointList", o);
+            posts.push_back(o);
+        };
+        post(900.f, 7);
+        post(300.f, 7);
+        post(50.f, 8);
+        CHECK(find() == posts[1]);
+        w.set_bool(posts[1], "Occupied", true);
+        CHECK(find() == posts[0]);
+        w.set_bool(posts[0], "Occupied", true);
+        CHECK(!find());
+        w.set_bool(posts[1], "Occupied", false);
+        CHECK(find() == posts[1]);
+        w.set_object(w.world_info(), "NavigationPointList", w.get_object(posts[0], "nextNavigationPoint"));
+    });
+}
+
 TEST(me_sp01_bot_randomized_routes_and_moving_doors) {
     patrol_case([](World& w, sp01::Session& s, Object*) {
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
@@ -5901,6 +6041,62 @@ TEST(me_campaign_pursuit_jumps) {
 }
 TEST(me_campaign_pursuit_wallruns) {
     pursuit_obstacles("SP08", "combat_2", false, 2);
+}
+
+// The slide line of the storm drain goes through a wall whose body is one closed box. The mesh turns UseSimpleBoxCollision
+// off, so its triangles answer and she passes. The watch of the automatic player counted 124 moves into that box.
+TEST(me_campaign_the_watch_knows_which_shape_of_a_mesh_answers) {
+    const auto* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    const auto* stage = std::getenv("ME_STORY_STAGE");
+    const auto* table = std::getenv("ME_STORY_TABLE");
+    if (!data || !stage || !table) {
+        amrtest::skip("needs campaign data, ME_STORY_STAGE and ME_STORY_TABLE");
+        return;
+    }
+    const std::filesystem::path root(stage);
+    std::ifstream input(table);
+    campaign::add_chapters(input);
+    const auto* spec = campaign::chapter_for_id("SP02");
+    const auto* cp = spec ? spec->checkpoint("Gate1_cp4") : nullptr;
+    if (!cp) throw std::runtime_error("missing checkpoint Gate1_cp4");
+    sp01::Levels providers;
+    for (size_t i = 0; i < spec->zones.size(); ++i) {
+        const auto dir = root / "sp02" / ("E" + std::to_string(i));
+        providers.push_back(std::filesystem::exists(dir / "collision") ? dir.string() : "");
+    }
+    MeRuntime rt;
+    sp01::boot(rt, data, (root / "plain").string(), spec->zones.at(cp->zone), "INT");
+    sp01::Session game(rt);
+    game.prepare(spec->zones.at(cp->zone), root.string(), providers);
+    auto* level = dynamic_cast<LevelCollisionWorld*>(collision_world());
+    CHECK(level);
+    if (!level) return;
+    LineTraceQuery query;
+    HullWatch watch(*level);
+    Vec3 at{2476, -16217.91f, -4504.98f};
+    for (watch.frame = 0; watch.frame < 14; ++watch.frame) {
+        const Vec3 move{0, 32.f, -7.2f}, to{at.x, at.y + move.y, at.z + move.z};
+        SweepHit hit;
+        CHECK(!watch.sweep_cylinder(at, to, 30, 90, &hit, &move, &query));
+        at = to;
+    }
+    CHECK_EQ(watch.count().sweeps, 14L);
+    CHECK_EQ(watch.count().sinks + watch.count().held, 0L);
+    // It is not blind there: the body of another mesh of that place, one that counts, still tells of a box inside it.
+    long told = 0;
+    level->each_hull({2000, -18500, -5200}, {3000, -15000, -3200}, &query, [&](const CollisionGeometry::WorldHull& hull) {
+        Vec3 middle{0, 0, 0};
+        for (const auto& t : hull.triangles)
+            for (const Vec3& p : t) middle = {middle.x + p.x, middle.y + p.y, middle.z + p.z};
+        const float share = 1.f / float(3 * hull.triangles.size());
+        const Vec3 from{middle.x * share, middle.y * share, middle.z * share}, move{3, 0, 0}, to{from.x + 3, from.y, from.z};
+        const long before = watch.count().inside + watch.count().sinks + watch.count().held;
+        SweepHit hit;
+        watch.sweep_cylinder(from, to, 5, 5, &hit, &move, &query);
+        told += watch.count().inside + watch.count().sinks + watch.count().held > before;
+    });
+    std::printf("  told of %ld bodies\n", told);
+    CHECK(told > 10);
 }
 
 TEST(me_campaign_walks_out_of_the_unit_beside_the_pipes) {

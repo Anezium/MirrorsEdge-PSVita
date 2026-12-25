@@ -73,6 +73,8 @@ struct RenderSection {
     int32_t source_index = 0;    // section's Index field
 };
 
+void me_section_materials(std::vector<RenderSection>& sections);  // as the PC program finds them
+
 struct RenderMesh {
     std::string name;
     std::vector<RenderVertex> vertices;

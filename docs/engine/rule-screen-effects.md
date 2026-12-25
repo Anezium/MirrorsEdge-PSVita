@@ -60,3 +60,5 @@ flash, 58 KB for the grid, 256 KB for the scope.
 - The slow time also blurs near and far with the lens: that is `hit_pictures.flag`.
 - In a fade or in the picture of a death the long fall is left out: both cover it.
 - While a hit shows, the copy of a long fall has no haze and no fog.
+- The grid of the long fall is filled by the processor in each frame of the fall. At the end of a fall boot.log says
+  `render: long fall, N frames, grid X us each, Y at most`. No console figure yet.

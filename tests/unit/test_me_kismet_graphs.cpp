@@ -1179,6 +1179,92 @@ TEST(me_scenes_move_components_materials_and_particles) {
     }
 }
 
+// What the renderer gets of the lamps that a scene switches, moves or fades, against the actors read by name.
+TEST(me_scene_lamps_follow_their_scenes) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const struct { const char* map; bool fades, moves; } maps[] = {
+        {"Subway_Train_Spt", true, true}, {"Subway_FanP_Spt", true, false}, {"Stormdrain_boss_Slc_spt", false, false},
+        {"Boat_Deck_Spt", true, false}, {"Scraper_Heli_Spt", true, false}};  // the flash of a barrel, the helicopter on the roof
+    for (const auto& want : maps) {
+        const std::string name = want.map;
+        if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+            amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+            return;
+        }
+        Map map(name, data, plain);
+        auto& w = *map.world;
+        auto& k = *w.kismet();
+        auto& lk = map.rt.linker;
+        MeNativeState state;
+        map.rt.vm->me_state = &state;
+        std::string why;
+        CHECK(k.initialize({name}, &why));
+        std::vector<Object*> actors, scenes;
+        for (auto* a : w.actors())
+            if (a->is_a(lk.find_class("Engine.PointLightMovable")) || a->is_a(lk.find_class("Engine.SpotLightMovable"))) actors.push_back(a);
+        for (auto* o : lk.objects())
+            if (o && o->props && o->package && o->package->name() == name && o->is_a(lk.find_class("Engine.SeqAct_Interp"))) scenes.push_back(o);
+        CHECK(!actors.empty());
+        int wrong = 0;
+        size_t most = 0;
+        std::map<Object*, std::set<float>> strengths, places;
+        const auto look = [&] {
+            state.scene_lamps.update(w);
+            const auto& live = state.scene_lamps.live();
+            size_t next = 0;
+            for (auto* a : actors) {
+                auto* c = w.get_object(a, "LightComponent");
+                const float brightness = w.get_float(c, "Brightness"), radius = w.get_float(c, "Radius");
+                const auto colour = apt::property(c, "LightColor");
+                const uint8_t rgb[] = {colour.field("R").as<uint8_t>(PropKind::Byte), colour.field("G").as<uint8_t>(PropKind::Byte),
+                                       colour.field("B").as<uint8_t>(PropKind::Byte)};
+                if (!w.get_bool(c, "bEnabled") || brightness <= 0 || radius <= 0 || !(rgb[0] | rgb[1] | rgb[2])) continue;
+                if (next == live.size()) { ++wrong; continue; }
+                const auto& l = live[next++];
+                const Vec3 at = w.get_vec(a, "Location");
+                wrong += l.origin.x != at.x || l.origin.y != at.y || l.origin.z != at.z || l.radius != radius ||
+                         l.falloff != w.get_float(c, "FalloffExponent");
+                for (int i = 0; i < 3; ++i) {
+                    const float want = std::pow(rgb[i] / 255.f, 2.2f) * brightness;
+                    wrong += std::abs(l.color[size_t(i)] - want) > 1e-5f * want;
+                }
+                const bool spot = a->is_a(lk.find_class("Engine.SpotLightMovable"));
+                wrong += spot != (l.kind == me::PlacedLight::Kind::Spot) || !l.channels;
+                if (spot) wrong += std::abs(l.outer - std::cos(std::min(w.get_float(c, "OuterConeAngle"), 89.f) * 3.14159265f / 180)) > 1e-6f;
+                strengths[a].insert(brightness);
+                places[a].insert(at.x + at.y + at.z);
+            }
+            wrong += next != live.size();
+            most = std::max(most, live.size());
+        };
+        look();
+        // An explosion is switched on by its script, then its scene makes it grow.
+        for (auto* o : lk.objects())
+            if (o && o->props && o->package && o->package->name() == name && o->is_a(lk.find_class("Engine.SeqAct_Toggle"))) k.activate_input(o, 0);
+        k.tick(1.f / 30);
+        look();
+        for (auto* scene : scenes) {
+            w.set_bool(scene, "bLooping", false);
+            CHECK(k.activate_input(scene, 0));
+            for (int step = 0; step < 60; ++step) {
+                k.tick(1.f / 30);
+                look();
+            }
+        }
+        const auto changed = [](const auto& seen) {
+            return std::count_if(seen.begin(), seen.end(), [](const auto& s) { return s.second.size() > 1; });
+        };
+        std::printf("    %s: %zu placed, %zu on at once, %td change strength, %td move, %d wrong\n", name.c_str(), actors.size(),
+                    most, changed(strengths), changed(places), wrong);
+        CHECK_EQ(wrong, 0);
+        CHECK_EQ(state.scene_lamps.placed(), actors.size());
+        CHECK(most > 0);
+        CHECK(!want.fades || changed(strengths) > 0);
+        CHECK(!want.moves || changed(places) > 0);
+        map.rt.vm->me_state = nullptr;
+    }
+}
+
 // 0x00e4f380 gives a place in the scene to each actor of a group, not to the first alone.
 TEST(me_scene_moves_every_actor_of_a_group) {
     const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");

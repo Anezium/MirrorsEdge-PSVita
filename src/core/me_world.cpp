@@ -793,6 +793,7 @@ MeHudLiveTelemetry MeWorld::hud_telemetry() {
     out.camera_fade = me_camera_fade(world);
     if (hit_pictures || near_focus) out.hit = me_hit_picture(world);
     if (screen_effects) out.over = me_over_picture(world, lp->controller());
+    if (lens_flares) me_flares(world, out.flares);
     PlayerCameraPOV eye;
     if (speed_blur && lp->camera_pov(&eye)) {
         auto* info = world.world_info();

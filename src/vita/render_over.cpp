@@ -2,7 +2,9 @@
 // the pixel that is there. So they go over every last pass alike, and cost nothing while they do not show.
 #ifdef ME_VITA
 #include <psp2/gxm.h>
+#include <psp2/kernel/processmgr.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -115,7 +117,10 @@ void Renderer::draw_over() {
     if (o.falls && o.now.fall > 0 && !(fade_.fs && screen_fade_.amount > 0.f) && !death_.shows(screen_fade_)) {
         // Two copies: the frame before may still read its own.
         auto* vertices = o.vertices[o.frame ^= 1];
+        const auto from = sceKernelGetProcessTimeWide();
         FallGrid::fill(FallTerms(o.now.fall, o.now.time, o.clouds), o.clouds, vertices);
+        const auto spent = unsigned(sceKernelGetProcessTimeWide() - from);
+        ++o.grids, o.grid_us += spent, o.grid_most = std::max(o.grid_most, spent);
         const bool lit = light_.seen && cheap_.direct;
         const auto& p = lit ? o.lit_fall : o.fall;
         sceGxmSetVertexProgram(context_, o.vs);
@@ -129,6 +134,12 @@ void Renderer::draw_over() {
         sceGxmSetVertexStream(context_, 0, vertices);
         sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, o.indices, FallGrid::corners);
         ++draw_calls_;
+    }
+    if (o.grids && !(o.now.fall > 0)) {  // the fall is over: what its grid took the processor
+        char line[96];
+        std::snprintf(line, sizeof line, "render: long fall, %u frames, grid %u us each, %u at most", o.grids, o.grid_us / o.grids, o.grid_most);
+        if (log_) log_(line);
+        o.grids = o.grid_us = o.grid_most = 0;
     }
     if (o.scopes && o.now.scope) {
         sceGxmSetVertexProgram(context_, vertex_program_);
