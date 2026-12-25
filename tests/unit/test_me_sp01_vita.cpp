@@ -7630,6 +7630,72 @@ TEST(me_flight_bot_without_a_cooked_mesh_is_reported) {
     });
 }
 
+// Every kind of man that the zone of a checkpoint makes: his body, his weapon and his shield are in the picture, and he
+// stands in his own pose. ME_STORY_GUARDS names the chapter and the checkpoint, ME_STORY_STAGE the package of the chapter.
+TEST(me_story_every_man_of_the_zone_is_drawn) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    const char* wish = std::getenv("ME_STORY_GUARDS");
+    if (!data || !stage || !table || !wish) { amrtest::skip("needs ME_SP01_DATA, ME_STORY_STAGE, ME_STORY_TABLE and ME_STORY_GUARDS"); return; }
+    std::ifstream rows(table);
+    campaign::add_chapters(rows);
+    std::istringstream words(wish);
+    std::string point, why;
+    Sp01VitaOptions opt;
+    words >> opt.chapter >> point;
+    opt.language = "INT";
+    opt.root = data;
+    opt.stage = stage;
+    Sp01VitaSession session;
+    if (!session.boot(opt, why) || !session.start(why) || !session.resume_checkpoint(point, why)) throw std::runtime_error(point + ": " + why);
+    take_zone_swap(session, point);
+    if (!session.load_characters(why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    auto& cast = session.characters();
+    std::map<const Class*, Object*> kinds;
+    for (auto* o : w.linker().objects()) {
+        if (!o || o->export_index < 0 || !apt::is_a(o, "SeqAct_ActorFactory") || o->flags & RF_ClassDefaultObject) continue;
+        auto* factory = apt::property(o, "Factory").object();
+        if (factory && apt::is_a(factory, "TdActorFactoryAI")) kinds.emplace(td_factory_template(w.linker(), o, factory), o);
+    }
+    CHECK(!kinds.empty());
+    for (const auto& [type, factory] : kinds) {
+        const auto look = sp01::template_look(w.linker(), type);
+        const size_t before = w.kismet()->spawned().size();
+        CHECK(w.kismet()->activate_input(factory, 0));
+        Object* man = nullptr;
+        size_t row = 0;
+        bool body = false, gun = false, shield = false;
+        for (int tick = 0; tick < 150 && !(body && gun && (shield || !look.shield)); ++tick) {
+            idle_tick(session, 0);
+            const auto& spawned = w.kismet()->spawned();
+            for (size_t i = before; i < spawned.size() && !man; ++i)
+                if (w.is_live(spawned[i].pawn)) man = spawned[i].pawn;
+            if (!man) continue;
+            auto at = w.get_vec(w.get_object(w.local_player()->controller(), "Pawn"), "Location");
+            at.x += 100;
+            w.set_vec(man, "Location", at);
+            if (!session.capture_characters(why)) throw std::runtime_error(why);
+            for (row = 0; row < cast.live_npc_count() && cast.live_npc(row).actor != man;) ++row;
+            if (row == cast.live_npc_count() || cast.draw_mesh(row) < 0) continue;
+            body = cast.live_npc(row).live_pose;
+            const auto shown = [&](const char* holder, const char* mesh) {
+                auto* component = apt::property(w.get_object(man, holder), mesh).object();
+                for (size_t slot = Sp01VitaCharacters::kPlayerWeapon + 1; component && slot < Sp01VitaCharacters::kFirstProp; ++slot)
+                    if (cast.draw_component(slot) == component && cast.draw_mesh(slot) >= 0) return true;
+                return false;
+            };
+            gun = shown("Weapon", "Mesh");
+            shield = shown("myShield", "Mesh3p");
+        }
+        std::printf("    %s: man=%d body=%s live=%d weapon=%d shield=%d of %d\n", type->path().c_str(), man != nullptr,
+                    row < cast.live_npc_count() ? cast.npc_mesh_name(size_t(cast.live_npc(row).mesh)).c_str() : "none", body, gun, shield, look.shield != nullptr);
+        CHECK(man && body && gun);
+        CHECK_EQ(shield, look.shield != nullptr);
+    }
+    for (const auto& line : cast.undrawn()) std::printf("    not drawn: %s\n", line.c_str());
+    CHECK(cast.undrawn().empty());
+}
+
 // E7 places one officer with a shotgun. His body has the bones of the other
 // patrol body in another order, so it needs a mesh of its own: the renderer
 // refuses one skeleton for the other. That refusal must leave a line too.

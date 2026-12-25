@@ -339,6 +339,7 @@ struct Cook {
     bool allow_missing_diffuse = false;
     bool lighter_levels = false;  // only the story characters choose a level
     bool loi_light = false;       // only a weapon turns red
+    bool graph_glass = false;     // the men and shields of --bots
     std::string title;
     float max_delta = 0, max_quantization = 0, max_vertex_error = 0;
 
@@ -452,6 +453,9 @@ struct Cook {
             }
             return {obj->path(), id, false, false, true, vita::kMeAircraftGlass};
         }
+        // The only picture of a glass can be a part of its light, not its colour.
+        if (graph_glass && info.blend == MaterialBlend::Translucent && apt::is_a(obj, "Material") &&
+            !apt::property(obj, "DiffuseColor").field("Expression").object()) return seen_material(obj, info.two_sided);
         auto* tex = info.texture;
         if (!tex || !tex->package || tex->export_index < 0) {
             if (!allow_missing_diffuse) return seen_material(obj, info.two_sided);
@@ -1308,6 +1312,7 @@ void cook_bots(const fs::path& data, const fs::path& zone, const fs::path& outpu
             cook.mesh(body);
         }
     }
+    cook.graph_glass = true;
     auto bodies = vita::me_cooked_bodies(output.string());
     for (const auto& [key, man] : ZoneBodies(lk).men) {
         cook.report << '\n' << man.type->path() << " x" << man.men << '\n';
@@ -1328,6 +1333,7 @@ void cook_bots(const fs::path& data, const fs::path& zone, const fs::path& outpu
         cook.mesh(shield);
     }
     vita::write_me_cooked_bodies(output.string(), bodies);
+    cook.graph_glass = false;
     // The weapons of --sp01 stay as it wrote them, and any guard can hold them.
     std::set<Object*> written;
     for (const auto* name : sp01::kArmedTemplates)

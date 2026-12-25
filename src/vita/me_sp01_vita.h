@@ -248,6 +248,8 @@ public:
     int draw_mesh(size_t slot) const;
     // The detailed mesh that `mesh`, as given by draw_mesh, is a level of.
     int base_mesh(int mesh) const;
+    // The live mesh component in a row, or null.
+    const Object* draw_component(size_t slot) const;
     // Owner of a prop row. Its light must be sampled again when this changes.
     const Object* prop_component(size_t slot) const;
     // What the renderer last took from a row. The light of a row is sampled once, for the man, the
@@ -484,7 +486,6 @@ private:
                                       size_t rows) const;
     RowClaim claim_row(World& w, Sp01LiveNpc& guard, bool holds) const;
     void share_guard_rows(World& w);
-    const Object* draw_component(size_t slot) const;
     int npc_rescan_frames_ = 0;
     void bind_npcs(World& world, bool force = false);
 };

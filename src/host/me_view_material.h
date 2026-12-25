@@ -51,6 +51,7 @@ public:
         const int blend = apt::property(material, "BlendMode").as<uint8_t>(PropKind::Byte);
         if (blend > 2) throw std::runtime_error(name_ + ": blend mode " + std::to_string(blend));
         translucent_ = blend == 2;
+        normal_ = apt::property(material, "Normal").field("Expression").object();
         emissive_ = input(material, "EmissiveColor", true);
         diffuse_ = input(material, "DiffuseColor", true);
         opacity_ = input(material, "Opacity", true);
@@ -101,7 +102,7 @@ public:
     }
 
 private:
-    enum class Op { Constant, Add, Multiply, OneMinus, Clamp, Fresnel, Lerp, Power, Flat, Cube };
+    enum class Op { Constant, Add, Multiply, OneMinus, Clamp, Fresnel, Lerp, Range, Power, Flat, Cube };
     struct Input {
         int node = -1;
         std::array<bool, 4> mask{};
@@ -116,6 +117,7 @@ private:
     };
 
     std::string name_;
+    Object* normal_ = nullptr;
     std::vector<Node> nodes_;
     std::map<Object*, int> known_;
     Input emissive_, diffuse_, opacity_;
@@ -166,8 +168,13 @@ private:
             n.op = Op::Clamp;
             n.a = input(o, "Input");
             n.number = {number("Min"), number("Max", 1.f)};
+        } else if (type("Clamp")) {
+            n.op = Op::Range;
+            n.a = input(o, "Input"), n.b = input(o, "Min"), n.c = input(o, "Max");
         } else if (type("Fresnel")) {
-            if (apt::property(o, "Normal").field("Expression").object()) unknown(o, "with a normal");
+            // The directions are counted from the normal that the material gives its surface.
+            auto* normal = apt::property(o, "Normal").field("Expression").object();
+            if (normal && normal != normal_) unknown(o, "with another normal than its surface");
             n.op = Op::Fresnel;
             n.number[0] = number("Exponent", 3.f);
         } else if (type("LinearInterpolate")) {
@@ -229,6 +236,7 @@ private:
             case Op::Multiply: return each([&](size_t i) { return a[i] * b[i]; });
             case Op::OneMinus: return each([&](size_t i) { return 1.f - a[i]; });
             case Op::Clamp: return each([&](size_t i) { return std::min(std::max(a[i], n.number[0]), n.number[1]); });
+            case Op::Range: return each([&](size_t i) { return std::min(std::max(a[i], b[i]), c[i]); });
             case Op::Fresnel: return each([&](size_t) { return std::pow(std::max(1.f - std::max(eye.z, 0.f), .0001f), n.number[0]); });
             case Op::Lerp: return each([&](size_t i) { return a[i] + (b[i] - a[i]) * c[i]; });
             case Op::Power: return each([&](size_t i) { return std::pow(std::max(a[i], 0.f), b[0]); });
