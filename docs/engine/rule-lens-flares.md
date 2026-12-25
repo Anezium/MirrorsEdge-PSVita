@@ -3,7 +3,7 @@ title: The flares of the lens are drawn, behind a key
 kind: rule
 scope: engine
 status: host-proven
-commits: []
+commits: [3a2d88f0]
 files: [src/core/me_flare.cpp, src/vita/flare_picture.h, src/vita/render_flare.cpp, tools/me_flare_cook.h, shaders/tex_flare_f.cg, shaders/tex_flare_two_f.cg]
 games: [Mirror's Edge]
 ---
