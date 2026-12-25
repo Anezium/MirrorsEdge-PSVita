@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 167)
+## Optimisations (`perf`, 168)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -167,10 +167,11 @@ Inside a kind, what any UE3 game can use comes first.
 | [Do not pose a looping prop whose whole clip is out of view](perf-prop-clip-bounds.md) | engine-in-game-file | host-proven | A placed object that plays a looping clip (a flag, a fan) was posed on every frame, wherever it was. |
 | [Do not skin characters that are out of view or did not move](perf-skin-only-what-changed.md) | engine-in-game-file | host-proven | Cinematics place many skeletal actors, and most of them are behind the camera or stand still. |
 | [Evaluate the poses of the drawn characters in the render job](perf-drawn-pose-in-render-job.md) | engine-in-game-file | host-proven | With the pose plans ([Keep each pose as a plan](perf-pose-bone-chain.md)) a tick no longer builds a whole pose. |
-| [Evaluate the steps of a pose without the work that nobody reads](perf-pose-steps.md) | engine-in-game-file | host-proven | In the Office fight the script phase grew by 2.4 ms on the console between two builds. |
+| [Evaluate the steps of a pose without the work that nobody reads](perf-pose-steps.md) | engine-in-game-file | vita-measured | In the Office fight the script phase grew by 2.4 ms on the console between two builds. |
 | [Filter teleport contacts in snapshot order](perf-destination-candidates.md) | engine-in-game-file | vita-measured | Teleporting bots pay for two passes over the level, including thousands of actors without usable collision bounds. |
 | [Find the fields of the small special ticks once for each class](perf-tick-field-rows.md) | engine-in-game-file | host-proven | The HUD effects, the voices of the policemen, the weapons and the lens flares run a native tick each frame. |
 | [Find the fields of the spread of the shots and of the combat distances once for each class](perf-guard-tick-rows.md) | engine-in-game-file | host-proven | On the console the native part of a policeman's tick (`PreSuperTick`) takes 1.65 ms a tick in the Office fight and 0.78 ms on the Avenue (MEASURED). |
+| [Find the fields of the test of a running move once for each class](perf-move-test-rows.md) | engine-in-game-file | host-proven | A policeman on his way asks the engine at each tick whether he has arrived. |
 | [Give the rays of particles the short list of what they can hit](perf-particle-target-list.md) | engine-in-game-file | host-proven | Each emitter whose particles collide looked at all actors with collision, to find those near its rays. |
 | [Keep each pose as a plan and evaluate only the bones asked for](perf-pose-bone-chain.md) | engine-in-game-file | vita-measured | In the fights of Flight the bones of the characters take 57 to 65 % of the animation time. |
 | [Keep the turns of a clip in the short form of the package](perf-packed-clip-keys.md) | engine-in-game-file | host-proven | Chapter 2 keeps 16 MB more in the heap than chapter 1 at its fullest place. |
@@ -189,7 +190,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The menus use the scenes that the maps hold, and give them back when they close](perf-menu-memory.md) | engine-in-game-file | host-proven | The real menus took 8.4 MB (COMPUTED for the console) more than no menus in the prologue, while the console has about 23 MB of heap left in Flight (`docs/FLIGHT_HEAP.md`). |
 | [Tick only the actors that have work, wake the others from the store](perf-awake-actors.md) | engine-in-game-file | vita-measured | About 540 actors of a level are not static. |
 | [Tick only the animation nodes that have weight](perf-idle-anim-nodes.md) | engine-in-game-file | host-proven | A tick of an AnimTree went through every node, in the order of the PC. |
-| [Cast the long line of the camera only when its answer can matter](perf-look-ahead.md) | game | host-proven | Since [the game knows what is under the crosshair](rule-what-the-crosshair-sees.md), each tick casts a line of 10,000 units from the camera through every level. |
+| [Cast the long line of the camera only when its answer can matter](perf-look-ahead.md) | game | vita-measured | Since [the game knows what is under the crosshair](rule-what-the-crosshair-sees.md), each tick casts a line of 10,000 units from the camera through every level. |
 | [Cook ordered audio warm plans for chapter zones](perf-zone-audio.md) | game | host-proven | The short E3 replay had no cold audio reads. |
 | [The sounds of the Edge are read before they play, from the plan of the cook](perf-edge-sound-plan.md) | game | host-proven | In the Edge the background of the places, the machines, the radio, a line of a policeman and some of her steps were read from the memory card while they had to sound. |
 | [The sounds of the tutorial are read before they play, from the plan of the cook](perf-tutorial-sound-plan.md) | game | host-proven | While she falls at the first gap of the tutorial, the game read her steps, clothes and breath from the memory card. |
@@ -333,7 +334,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A clip starts again when its node becomes relevant](rule-clip-restart-on-relevance.md) | engine-in-game-file | host-proven | A clip that came back into the tree went on from where it had been left. |
 | [A component switched off leaves its actor on, and a weapon on the ground touches with its cylinder](rule-weapon-on-the-ground-touches.md) | engine-in-game-file | host-proven | Faith could not pick up a weapon that lies on the ground, neither the one she threw away nor that of a dead policeman. |
 | [A factory of policemen stays active until its men have died](rule-factory-active-until-its-men-die.md) | engine-in-game-file | host-proven | In After_Office both squads came twice at the same places: 14 policemen, 7 on the PC. |
-| [A guard who tests a walk stands a little before what he meets](rule-guard-walk-contact.md) | engine-in-game-file | host-proven | This is a change of rule, not only of speed. |
+| [A guard who tests a walk stands a little before what he meets](rule-guard-walk-contact.md) | engine-in-game-file | vita-measured | This is a change of rule, not only of speed. |
 | [A hit turns Faith's view](rule-hit-turns-view.md) | engine-in-game-file | host-proven | - When a bullet, a blow or a taser hit Faith, only the screen changed. |
 | [A jump between ledges searches with both hands, from a ledge as from a ladder](rule-ledge-transfer-search.md) | engine-in-game-file | host-proven | In the vent of Flight, a jump to the left from one ledge to the next (3505.8, 2065.3, 13091.7) brought Faith 46.7 units too low: z 12997.0, 13043.7 on the PC. |
 | [A level without its hulls and its BSP tree does not start](rule-level-needs-its-solids.md) | engine-in-game-file | host-proven | Two traces of a move had a second way for a level that has triangles only: `movement_trace` pushed the start of the box away from a wall, and `me_movement_trace_for_blocking` asked a box of .70710678 of her radius on the way up. |
