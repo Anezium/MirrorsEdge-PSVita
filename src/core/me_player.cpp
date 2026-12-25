@@ -530,11 +530,12 @@ void update_arms(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
         if (tree->find_bone_index(names().make(arm.arm), &index)) upper = tree->bone_matrix(index);
         float turn = 0.f;  // a missing bone has no axis
         if (tree->find_bone_index(roll, &index)) turn = forearm_turn(upper, tree->bone_matrix(index));
+        const auto weights = forearm_weights(turn);
         for (int side = 0; side < 2; ++side) {
             Object* node;
             std::memcpy(&node, nodes.at(arm.node + side), sizeof node);
             if (!node) continue;
-            const float weight = std::max(0.f, side ? -turn : turn);
+            const float weight = side ? weights.other : weights.one;
             std::memcpy(node->props + field(node->cls, "NodeWeight", PropKind::Float)->offset, &weight, sizeof weight);
         }
     }

@@ -41,4 +41,9 @@ void active_morphs(Object* component, std::vector<ActiveMorph>* out);
 // How far the roll bone of a forearm is turned against the bone above it, -1 to 1 for a quarter turn each way
 // (0x012b48c0: the Z axis of the roll bone in the frame of the other, its Y, as an angle).
 float forearm_turn(const Mat4& forearm, const Mat4& roll);
+// The two shapes of an arm: one for a turn each way.
+struct ForearmWeights {
+    float one, other;
+};
+inline ForearmWeights forearm_weights(float turn) { return {turn > 0.f ? turn : 0.f, turn < 0.f ? -turn : 0.f}; }
 }  // namespace amr
