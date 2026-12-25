@@ -45,6 +45,8 @@ struct PcTick {
     int physics = 0, move_state = 0;
     int yaw = 0;  // only in the trace of a turn
     bool has_yaw = false;
+    int view = 0;  // only in the trace of a look
+    bool has_view = false;
 };
 using PcTrace = std::map<std::pair<std::string, int>, PcTick>;
 
@@ -62,6 +64,7 @@ PcTrace read_pc_trace(const std::string& path) {
         PcTick t;
         if (text >> label >> tick >> t.loc.x >> t.loc.y >> t.loc.z >> t.vel.x >> t.vel.y >> t.vel.z >> t.physics >> t.move_state) {
             t.has_yaw = bool(text >> t.yaw);
+            t.has_view = bool(text >> t.view);
             trace[{label, tick}] = t;
         }
     }
@@ -103,7 +106,9 @@ void compare_with_pc(const std::string& tape, const std::set<std::string>& pushi
         const int physics = session.world.get_byte(replay.game.pawn, "Physics");
         const int state = session.world.get_byte(replay.game.pawn, "MovementState");
         const int yaw = session.world.get_rot(replay.game.pawn, "Rotation").yaw;
-        const int turned = found != pc.end() && found->second.has_yaw ? std::abs(int(int16_t(yaw - found->second.yaw))) : 0;
+        int turned = found != pc.end() && found->second.has_yaw ? std::abs(int(int16_t(yaw - found->second.yaw))) : 0;
+        if (found != pc.end() && found->second.has_view)
+            turned = std::max(turned, std::abs(int(int16_t(session.world.get_rot(replay.game.player_controller, "Rotation").yaw - found->second.view))));
         float allowed = pushing.count(label) ? kPushSpeed : kSpeed, reach = kDistance;
         for (const auto& w : wider) if (w.label == label && index >= w.from && index <= w.to) { reach = w.distance; allowed = w.speed; }
         const bool same = found != pc.end() && gap(loc, found->second.loc) <= reach && gap(vel, found->second.vel) <= allowed &&
@@ -148,3 +153,4 @@ TEST(me_pc_oracle_sp00_rail_flat) {
 }
 TEST(me_pc_oracle_sp00_box_natural) { compare_with_pc("sp00_box_natural", {"step42_rest", "low25_rest"}); }
 TEST(me_pc_oracle_sp00_bar_turn) { compare_with_pc("sp00_bar_turn"); }
+TEST(me_pc_oracle_sp00_air_turn_look) { compare_with_pc("sp00_air_turn_look"); }
