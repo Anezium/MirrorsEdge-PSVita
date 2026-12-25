@@ -1,5 +1,5 @@
 ---
-title: The menus keep their values in the file while they are closed
+title: The menus can keep their values in the file while they are closed (off without its file)
 kind: perf
 scope: engine-in-game-file
 status: host-proven
@@ -26,6 +26,7 @@ stack that asked for them, with the menus minus without.
 | Splash pictures, films, texts of other languages | 0 | not loaded. READ: the pictures and the vertices of a menu go with `MenuDraw::close` |
 
 ## Change
+Only with the shelf on; without it nothing below runs.
 - `shelve_scenes` gives the values of all widgets below a scene back, once the level is built. `copy_scene` borrows them
   (`SceneLoan`): it reads them from the package, copies the scene, and gives them back. The scene object itself keeps its
   values, because the scripts ask a closed scene for its tag. A widget that another object starts from keeps its values.
@@ -45,7 +46,7 @@ of Flight nothing else opened a scene.
 MEASURED on the host, on the source of the g16 rehearsal (264d7daa) with this change:
 - `ME_SCENES_CHECK=1` builds everything again at once and compares each property: 7,259 and 3,095 objects, 0 differ. With a
   `build_again` that forgets the archetype: 1,623 and 1,222 differ.
-- Flight, 16,917 ticks, old (`ME_SCENES_KEPT=1`) against new: the render time of all actors after each tick and 170 hashes of
+- Flight, 16,917 ticks, without against with: the render time of all actors after each tick and 170 hashes of
   every property of every object, without what is on the shelf (`AMR_STATE_HASH_SKIP_SCENES=1`), are the same.
 - What a page draws, rectangle by rectangle (`drawn` of `me_route_menus.h`): 21 pages and empty screens and one window, the
   same as before. With skins that stay away, 19 of 22 differ.
@@ -74,5 +75,5 @@ options reads 262 to 555 objects more: 0.02 to 0.05 s. Closing the last scene co
 ## Limits and reuse
 No run on the console yet: the time of the first pause is the number to look at there (`menu scenes read` in the log).
 A script that reads a widget of a closed scene finds nothing, where the PC finds the value of the package; none did in Flight.
-The old way: an empty file `menu_scenes_kept.flag` in the data folder of the console, read when the program starts; on the
-host `ME_SCENES_KEPT=1`. No new build is needed to go back.
+OFF by default. An empty file `menu_shelf.flag` in the data folder of the console turns it on, read when the program starts; on
+the host `ME_MENU_SHELF=1`. It is the reserve for a chapter that needs the memory more than it minds the first pause.

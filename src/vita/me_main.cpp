@@ -1332,8 +1332,8 @@ int main() {
         std::fprintf(file, "ME forward_hint=%d slide_ours=%d\n", amr::me_forward_hint, amr::me_forward_hint_slide_ours);
         amr::vita::keep_depth = sceIoGetstat(AMR_VITA_DATA_ROOT "/keep_depth.flag", &mode_stat) == 0;
         std::fprintf(file, "ME keep_depth=%d\n", amr::vita::keep_depth);
-        amr::ui::scenes_kept = sceIoGetstat(AMR_VITA_DATA_ROOT "/menu_scenes_kept.flag", &mode_stat) == 0;
-        std::fprintf(file, "ME menu_scenes_kept=%d\n", amr::ui::scenes_kept);
+        amr::ui::menu_shelf = sceIoGetstat(AMR_VITA_DATA_ROOT "/menu_shelf.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME menu_shelf=%d\n", amr::ui::menu_shelf);
         amr::white_fades_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/white_fades_off.flag", &mode_stat) == 0;
         std::fprintf(file, "ME white_fades_off=%d\n", amr::white_fades_off);
         amr::death_flat = sceIoGetstat(AMR_VITA_DATA_ROOT "/death_flat.flag", &mode_stat) == 0;

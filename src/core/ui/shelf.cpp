@@ -15,10 +15,10 @@
 namespace amr::ui {
 
 #ifdef __vita__
-bool scenes_kept = false;
+bool menu_shelf = false;
 bool scenes_checked = false;
 #else
-bool scenes_kept = std::getenv("ME_SCENES_KEPT") != nullptr;
+bool menu_shelf = std::getenv("ME_MENU_SHELF") != nullptr;
 bool scenes_checked = std::getenv("ME_SCENES_CHECK") != nullptr;
 #endif
 
@@ -84,7 +84,7 @@ void check(Linker& linker, const std::vector<Object*>& shelved, const std::vecto
 ShelfCount shelve_scenes(Linker& linker) {
     ShelfCount count;
     const auto* scene_type = linker.find_class("Engine.UIScene");
-    if (scenes_kept || !scene_type) return count;
+    if (!menu_shelf || !scene_type) return count;
     std::unordered_map<const Package*, bool> stays;
     std::unordered_map<Object*, std::vector<Object*>> scenes;
     std::unordered_set<const Object*> models;  // what other objects start from
@@ -129,7 +129,7 @@ ShelfCount shelve_scenes(Linker& linker) {
 }
 
 void SkinShelf::put_away(Linker& linker, bool (*ours)(const std::string&)) {
-    if (away_ || scenes_kept) return;
+    if (away_ || !menu_shelf) return;
     if (!known_) {
         std::unordered_set<const Package*> packages;
         for (const auto& package : linker.packages())

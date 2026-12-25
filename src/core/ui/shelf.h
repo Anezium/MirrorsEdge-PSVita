@@ -16,7 +16,7 @@ struct ShelfCount {
 };
 // For the packages that stay as long as the linker. Twice does no harm.
 ShelfCount shelve_scenes(Linker& linker);
-extern bool scenes_kept;     // trial switch: all stays in memory, as before. menu_scenes_kept.flag, host ME_SCENES_KEPT
+extern bool menu_shelf;      // off: all stays in memory, as before the shelf. On: menu_shelf.flag, host ME_MENU_SHELF
 extern bool scenes_checked;  // each scene is built again at once and compared with what left. Host: ME_SCENES_CHECK
 
 // The last loan: its objects, and the time to read them. MeMenus writes it down.

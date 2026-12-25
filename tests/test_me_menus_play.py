@@ -11,6 +11,7 @@ import math
 import concurrent.futures
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -153,6 +154,7 @@ class Menus(unittest.TestCase):
         self.assertIn(("", "-", "runs"), seen[4:])
         self.assertEqual(seen[-1][::2], ("TdSPPause", "paused"))
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the program reads its heap with glibc (mallinfo2)")
     def test_fifty_visits_give_everything_back(self):
         held = [int(r[1]) for r in self.rows("fifty visits") if r[0] == "heap"]
         self.assertEqual(len(held), 50)

@@ -16,6 +16,7 @@
 
 #include "automation/menu_hint.h"
 #include "core/cache_hash.h"
+#include "core/me_campaign.h"
 #include "core/me_menus.h"
 #include "core/me_save.h"
 #include "core/me_world.h"
@@ -26,6 +27,7 @@
 class RouteMenus {
     amr::MeProfile profile = amr::default_me_profile();
     std::vector<int> stops;
+    bool over = false;
 
     static void drawn(amr::MeMenus& menus, const std::string& when, int frame) {
         amr::ui::DrawList list;
@@ -83,10 +85,17 @@ public:
             menus->give_back();
         }
     }
+    // The scripts of the PC have asked for the next chapter: our HUD, which says that a chapter is over, is not there with them.
+    bool chapter_over() const { return over; }
     // True when the run is over.
     bool visit(amr::vita::Sp01VitaSession& game, int frame) {
         auto* menus = game.story().menus();
         close_windows(menus, frame);
+        if (const auto order = menus ? menus->take_order() : amr::MeMenuOrder{}) {
+            std::printf("order\t%d\tgo %d map %s checkpoint %s\n", frame, int(order.go), order.map.c_str(), order.checkpoint.c_str());
+            const auto* chapter = amr::campaign::chapter_for_map(game.story().scene.world.world_info()->package->name());
+            over |= chapter && order.map == amr::NameTable::lower(chapter->completion.map);
+        }
         if (std::find(stops.begin(), stops.end(), frame) == stops.end()) return false;
         heap("play", frame);
         if (menus) {

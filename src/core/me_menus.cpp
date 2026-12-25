@@ -111,7 +111,7 @@ void add_me_menu_packages(Linker& linker, const std::string& data) {
 void release_me_packages(Linker& linker, SceneUse use) {
     for (const auto& package : linker.packages())
         if (!me_menu_package(package->name())) package->release_bytes();
-        else if (!ui::scenes_kept) package->rest();
+        else if (ui::menu_shelf) package->rest();
     if (use == SceneUse::Seldom) ui::shelve_scenes(linker);
 }
 
@@ -259,7 +259,7 @@ void MeMenus::give_back() {
     linker.purge_departed();
     linker.reclaim(UINT64_MAX);
     for (const auto& package : linker.packages())
-        if (!ui::scenes_kept && me_menu_package(package->name())) package->rest();
+        if (ui::menu_shelf && me_menu_package(package->name())) package->rest();
     put_skins_away();
     notes_.push_back("scenes given back: " + std::to_string(removed.size()) + " objects us=" + std::to_string(activation_clock() - begin));
 }
