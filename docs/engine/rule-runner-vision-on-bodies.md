@@ -3,7 +3,7 @@ title: Runner Vision colours skinned bodies too
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: []
+commits: [b8fbe627]
 files: [src/core/material.cpp, src/core/me_runner_vision.cpp, src/vita/alice_file.h, src/vita/me_sp01_vita.cpp, src/vita/render.cpp, tools/me_cook_characters.cpp]
 games: [Mirror's Edge]
 ---
