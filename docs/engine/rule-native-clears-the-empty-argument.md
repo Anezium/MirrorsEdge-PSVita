@@ -3,7 +3,7 @@ title: A native never makes the call around it take its default
 kind: rule
 scope: engine
 status: host-proven
-commits: []
+commits: [1577a198]
 files: [src/core/vm.cpp, src/core/vm_decoded.cpp, src/core/me_parkour.cpp, src/core/animtree.cpp, tests/unit/test_vm.cpp, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
