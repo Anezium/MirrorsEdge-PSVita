@@ -1966,6 +1966,7 @@ AudioMixer::Voice AudioMixer::make_voice(const AudioLeaf& leaf, const AudioPlan&
     v.loop_end = a.loop_length > 0 ? std::min(a.frames, a.loop_begin + a.loop_length) : a.frames;
     v.loops_left = leaf.loop_count;
     v.always = plan.always;
+    v.endless = plan.endless;
     v.waits = plan.remains || leaf.waits;
     v.step = (double(a.sample_rate) / double(rate_)) * double(source_pitch(plan.pc_audio, leaf.pitch * inst.pitch));
     return v;
@@ -2250,6 +2251,7 @@ void AudioMixer::set_channel(uint32_t instance, int leaf, bool on, bool end) {
 // UAudioDevice::Update 0x00b70200. Each update sorts the waves that can be heard by their level (0x00b68590), and the
 // loudest get the channels. The wave of a SoundNodeAmbient without a channel waits for one (mode 2, 0x00b7e9a8), any other
 // ends (0x00b6b340), also a loop, and the node above it is not told: that loop never turns again (0x00b77a63).
+// A wave with bUberAlwaysPlay is never ended, and it is ranked in silence too (0x00b77b78).
 void AudioMixer::choose_channels() {
     int playing = 0;
     for (const auto& [id, inst] : instances_)
@@ -2263,7 +2265,7 @@ void AudioMixer::choose_channels() {
             const float near = v.velocity_gain * distance_gain(v);
             const float fade = v.fade_time > 0 ? v.fade_from + (v.fade_to - v.fade_from) * clampf(v.fade_t / v.fade_time, 0, 1) : v.fade_to;
             // The volumes of the component and of the group say if it is heard, not how it ranks (0x00b77a78).
-            if (v.base_gain * near * fade * group_gains_[v.group_index] <= 1e-4f) {
+            if (v.base_gain * near * fade * group_gains_[v.group_index] <= 1e-4f && !v.endless) {
                 without_channel_ += !v.channel;
                 continue;
             }
@@ -2277,7 +2279,7 @@ void AudioMixer::choose_channels() {
         });
     for (size_t i = 0; i < ranked_.size(); ++i) {
         auto& v = *ranked_[i].second;
-        const bool on = i < kept, end = !on && !v.waits;
+        const bool on = i < kept, end = !on && !v.waits && !v.endless;
         without_channel_ += !on && !end;
         if (v.channel == on) continue;
         if (output_) output_->commands.emplace_back(Output::Channel{v.instance, v.leaf, on, end});
@@ -3111,6 +3113,13 @@ static AudioSubtitlePolicy subtitle_policy(Object* component, Object* origin, fl
             obj_bool(component, "bSuppressSubtitles", false) || obj_bool(origin, "bSuppressSubtitles", false)};
 }
 
+// The row of the group replaces both bits of the component (0x00b6fc54, 0x00b6fc66).
+void AudioRuntime::channel_rules(AudioPlan& plan, Object* component, uint8_t group) const {
+    plan.always = group ? groups_.always >> group & 1 : obj_bool(component, "bAlwaysPlay", false);
+    plan.endless = group ? groups_.endless >> group & 1 : obj_bool(component, "bUberAlwaysPlay", false);
+    plan.remains = obj_bool(component, "bShouldRemainActiveIfDropped", false);
+}
+
 uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, Object* op,
                                  const Vec3* location, float volume, float pitch, bool spatial,
                                  bool ambient, const char* label, Object* origin, bool ui, float default_priority) {
@@ -3162,8 +3171,7 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
             if (auto* zone = zone_at(*location)) start.side = world_.get_byte(zone, "vType");
     }
     audio_plan_build(entry->info, lookup, &rng_, &entry->random_used, &plan, &why, start);
-    plan.always = obj_bool(component, "bAlwaysPlay", false);
-    plan.remains = obj_bool(component, "bShouldRemainActiveIfDropped", false);
+    channel_rules(plan, component, entry->info.group_index);
     for (const auto& duck : plan.ducks) mix_groups_.duck(duck);
     if (plan.leaves.empty()) {
         if (!why.empty()) {
@@ -3476,8 +3484,7 @@ void AudioRuntime::update_cycles(Object* component, ComponentState& state, float
         }, &rng_, &entry.random_used, &plan, nullptr);
         plan.leaves.erase(std::remove_if(plan.leaves.begin(), plan.leaves.end(),
             [&](const AudioLeaf& leaf) { return leaf.ambient_cycle != cycle.node; }), plan.leaves.end());
-        plan.always = obj_bool(component, "bAlwaysPlay", false);
-        plan.remains = obj_bool(component, "bShouldRemainActiveIfDropped", false);
+        channel_rules(plan, component, entry.info.group_index);
         plan.rounds.clear();
         if (plan.leaves.empty()) continue;
         bool loaded = true;

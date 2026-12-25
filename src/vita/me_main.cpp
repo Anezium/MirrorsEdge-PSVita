@@ -64,6 +64,7 @@
 #include "core/vita_paths.h"
 #include "vita/decal.h"
 #include "vita/me_audio_bridge.h"
+#include "vita/me_chapter_build.h"
 #include "vita/me_chapter_table.h"
 #include "vita/me_film_gxm.h"
 #include "vita/me_hud_gxm.h"
@@ -87,6 +88,7 @@
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
 #include "vita/gpu_scenes.h"
+#include "vita/gpu_small.h"
 #include "vita/heap_log.h"
 #include "automation/device_record.h"
 #include "vita/scene_app.h"
@@ -277,19 +279,35 @@ std::vector<amr::MeChapter> installed_chapters() {
 
 // The levels that only Kismet or a streaming volume brings (docs/engine/format-live-level-sets.md). A chapter that has such
 // levels stops at the first one without its table, <chapter>/chapter.tsv. A chapter without the file needs none.
-void read_chapter_tables(FILE* file, std::vector<amr::MeChapter>& chapters) {
+// Then whether the chapter belongs to this program (docs/engine/platform-chapter-of-another-build.md). The prologue comes with the
+// program, and its cook does not renew its index. Returns the folders that the player has to install again.
+std::vector<std::string> read_chapters(FILE* file, std::vector<amr::MeChapter>& chapters) {
+    std::vector<std::string> refused;
+    SceIoStat st{};
+    const bool any_build = sceIoGetstat(AMR_VITA_DATA_ROOT "/any_build.flag", &st) == 0;
     chapters.erase(std::remove_if(chapters.begin(), chapters.end(), [&](amr::MeChapter chapter) {
-        const std::string id = amr::me_chapter_id(chapter);
+        const std::string id = amr::me_chapter_id(chapter), name = amr::NameTable::lower(id), folder = std::string(root) + "/" + name;
+        const auto* spec = amr::campaign::chapter_for_id(id);
+        std::string why;
         try {
-            if (amr::read_chapter_table(std::string(root) + "/" + amr::NameTable::lower(id) + "/chapter.tsv", id))
-                report(file, "chapter table: " + id + " level sets=" +
-                       std::to_string(amr::campaign::chapter_for_id(id)->provider_count()));
-            return false;
+            if (amr::read_chapter_table(folder + "/chapter.tsv", id))
+                report(file, "chapter table: " + id + " level sets=" + std::to_string(spec->provider_count()));
+            if (chapter == amr::MeChapter::SP01) return false;
+            const auto start = sceKernelGetProcessTimeWide();
+            why = amr::chapter_build_problem(*spec, folder);
+            if (why.empty() || any_build) {
+                report(file, "chapter build: " + id + (why.empty() ? " ok" : " played all the same, any_build.flag: " + why) + " us=" +
+                                 std::to_string(sceKernelGetProcessTimeWide() - start));
+                return false;
+            }
         } catch (const std::exception& e) {
-            report(file, "chapter table refused, " + id + " is not offered: " + e.what());
-            return true;
+            why = std::string("chapter table: ") + e.what();
         }
+        report(file, "chapter refused, " + id + " is not offered: " + why);
+        refused.push_back(name);
+        return true;
     }), chapters.end());
+    return refused;
 }
 
 bool has_chapter(const std::vector<amr::MeChapter>& chapters, amr::MeChapter chapter) {
@@ -1467,6 +1485,12 @@ int main() {
         std::fprintf(file, "ME effects_cheap=%d\n", amr::vita::effects_cheap);
         amr::vita::keep_depth = sceIoGetstat(AMR_VITA_DATA_ROOT "/keep_depth.flag", &mode_stat) == 0;
         std::fprintf(file, "ME keep_depth=%d\n", amr::vita::keep_depth);
+        amr::vita::mid_flush_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/mid_flush_off.flag", &mode_stat) == 0;
+        amr::vita::last_table = sceIoGetstat(AMR_VITA_DATA_ROOT "/last_table.flag", &mode_stat) == 0;
+        amr::vita::open_ui = sceIoGetstat(AMR_VITA_DATA_ROOT "/open_ui.flag", &mode_stat) == 0;
+        amr::vita::depth_when_read = sceIoGetstat(AMR_VITA_DATA_ROOT "/depth_when_read.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME mid_flush_off=%d last_table=%d open_ui=%d depth_when_read=%d\n", amr::vita::mid_flush_off,
+                     amr::vita::last_table, amr::vita::open_ui, amr::vita::depth_when_read);
         amr::ui::menu_shelf = sceIoGetstat(AMR_VITA_DATA_ROOT "/menu_shelf.flag", &mode_stat) == 0;
         std::fprintf(file, "ME menu_shelf=%d\n", amr::ui::menu_shelf);
         amr::director_tracks_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/director_tracks_off.flag", &mode_stat) == 0;
@@ -1659,6 +1683,8 @@ int main() {
         std::fprintf(file, "ME loose_new=%d\n", !amr::loose_old);
         amr::vita::levels::bind_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/bind_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME bind_slow=%d\n", amr::vita::levels::bind_slow);
+        amr::vita::levels::light_tiled = sceIoGetstat(AMR_VITA_DATA_ROOT "/light_tiled.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME light_tiled=%d\n", amr::vita::levels::light_tiled);
         amr::vita::lock_retry = sceIoGetstat(AMR_VITA_DATA_ROOT "/lock_retry.flag", &mode_stat) == 0;
         std::fprintf(file, "ME lock_retry=%d\n", amr::vita::lock_retry);
         amr::vita::display_apart = sceIoGetstat(AMR_VITA_DATA_ROOT "/display_apart.flag", &mode_stat) == 0;
@@ -1773,7 +1799,7 @@ int main() {
         }
     }
     auto chapters = installed_chapters();
-    read_chapter_tables(file, chapters);
+    const auto refused = read_chapters(file, chapters);
     SceIoStat st{};
     amr::me_menu_room = [] {
         const auto used = size_t(mallinfo().uordblks);
@@ -1796,6 +1822,8 @@ int main() {
         try {
             route::read(input, &window);
             if (!amr::me_chapter_for_id(window.chapter, chapter)) throw std::runtime_error("unknown route chapter");
+            if (const auto name = amr::NameTable::lower(window.chapter); std::find(refused.begin(), refused.end(), name) != refused.end())
+                throw std::runtime_error(name + " is cut or of another build");
         } catch (const std::exception& e) {
             log(std::string("Flight route refused: ") + e.what());
             std::fclose(file);
@@ -1841,25 +1869,31 @@ int main() {
     sound.set_menus(menus_audio);
     amr::vita::LoadingFrame loading;
     std::string loading_map;
+    // `missing` is the folder or the map that the player reads. A folder that this program refused has its own text.
+    const auto tell_absent = [&](const std::string& missing) {
+        const bool other = std::find(refused.begin(), refused.end(), missing) != refused.end();
+        run_title_screen(file, profile, chapters, chapter, loading, missing,
+                         other ? amr::MeText::OtherChapter : amr::MeText::NoChapter);
+        loading.reset();
+    };
     // What the menus of the PC ask for: a chapter at a checkpoint, the main menu, or nothing more.
     const auto obey = [&](Target& target) {
         using Go = amr::MeMenuOrder::Go;
         // The player reads what is missing and is back at the main menu; the save stays as it is.
-        const auto absent = [&] {
-            report(file, "menu: the chapter is not installed: " + order.map);
-            run_title_screen(file, profile, chapters, chapter, loading, order.map, amr::MeText::NoChapter);
-            loading.reset();
+        const auto absent = [&](const std::string& missing) {
+            report(file, "menu: the chapter is not installed: " + missing);
+            tell_absent(missing);
             order = {};
             target = Target::Title;
         };
         target = order.go == Go::MainMenu ? Target::Title : Target::Exit;
         loading_map = order.go == Go::MainMenu ? "TdMainMenu" : order.map;
-        if (order.go == Go::Absent) return absent();
+        if (order.go == Go::Absent) return absent(order.map);
         if (order.go != Go::Play) return;
         chapter = order.chapter;
         target = chapter == amr::MeChapter::SP00 ? Target::SP00Live : Target::Story;
         if (target == Target::Story && !has_chapter(chapters, chapter)) {
-            absent();
+            absent(amr::NameTable::lower(amr::me_chapter_id(chapter)));
         }
         resume_story = target == Target::Story && !order.checkpoint.empty();
     };
@@ -1907,7 +1941,14 @@ int main() {
             std::remove(route_done_path);
         }
 #endif
+        bool told = refused.empty();
         while (ok && target != Target::Exit) {
+            if (target == Target::Title && !std::exchange(told, true)) {
+                std::string names;
+                for (const auto& name : refused) names += (names.empty() ? "" : " ") + name;
+                run_title_screen(file, profile, chapters, chapter, loading, names, amr::MeText::OtherChapter);
+                loading.reset();
+            }
             if (target == Target::Title && amr::me_real_menus) {
                 order = {};
                 if (run_real_title(file, profile, loading, order, show)) obey(target);
@@ -1929,6 +1970,7 @@ int main() {
                     if (resume_story && !has_chapter(chapters, chapter)) {
                         resume_story = false;
                         report(file, "Story Continue unavailable: stage missing");
+                        tell_absent(amr::NameTable::lower(amr::me_chapter_id(chapter)));
                         continue;
                     }
                     target = resume_story ? Target::Story : Target::SP00Live;

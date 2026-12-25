@@ -47,6 +47,10 @@ lift is a tint, so no picture is added.
 - With the maps: `material_changes_of_kismet_reach_the_picture` (chapter 1: the screen of the lift wears the advertisement),
   `me_material_states_retail_moving_colours` (8 colours of the box scanner, 5 of the lamp of the lift) and
   `me_flight_lift_buttons_light_up`.
+- `me_scene_campaign_flight_shared_textures_and_live_bindings`: in zone E2, 96 meshes are hidden with all their draws, and one draw more
+  is hidden over a draw that shows, the advertisement on the lift `InterpActor_1` of `Escape_Intro-Off_Spt`. The case reads in the
+  Kismet of the maps that a `SeqAct_SetMaterial` puts that material on that section. MEASURED: green on
+  the new cook of Flight, and red on a cook of 22 December, where that draw is missing.
 - The cook of Flight E0 and E3, chapter 6 E3 and chapter 9 E4 ends without an error.
 - Pictures of `me_path_view` in the lift of Flight (`--wear ElevatorAd`): the news before, the advertisement after. The PC picture at that
   camera is from before the change, so the advertisement has no PC picture beside it.

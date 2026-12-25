@@ -90,6 +90,10 @@ public:
     // "Loaded and Visible" (and "Beginning of Level") outputs.
     void level_start();
     void start_level(Object* level, bool beginning);
+    // WorldInfo.NotifyMatchStarted: the "Level Startup" and "Level Beginning" events of the levels that are in now, or of
+    // the packages `only` of them.
+    void match_started(bool startup, bool beginning, const std::vector<std::string>* only = nullptr);
+    size_t match_sequences() const { return match_sequences_; }  // how many graphs the last call asked
     // Finish pending publications outside the current sequence walk.
     void flush_level_streaming();
     // One frame: output-link impulses, then the active latent ops.
@@ -392,6 +396,7 @@ private:
     // What holds the outermost sequence of a graph: a level, or a prefab.
     Object* graph_owner(const Object* seq) const;
     Object* sequence_of(Object* obj) const;
+    void fire_match_started(Object* seq, Class* startup, Class* beginning);
     void fire_level_loaded(Object* seq, Object* wi, Object* game, bool beginning);
     void fire_chapter_loaded(Object* seq, Object* wi, Object* game);
 
@@ -607,6 +612,7 @@ private:
     uint64_t inner_ops_us_ = 0;  // spent in the ops that the running one started
     bool trace_on_ = false;
     bool level_started_ = false;
+    size_t match_sequences_ = 0;
     int frame_ = 0;
     int activations_ = 0;
     int event_activations_ = 0;

@@ -1218,6 +1218,32 @@ void Kismet::level_start() {
     }
 }
 
+// AWorldInfo::NotifyMatchStarted (0x00c108f0) asks the sequences of every level of the world.
+void Kismet::match_started(bool startup, bool beginning, const std::vector<std::string>* only) {
+    if (!initialized_) return;
+    Class* first = startup ? lk_.find_class("Engine.SeqEvent_LevelStartup") : nullptr;
+    Class* second = beginning ? lk_.find_class("Engine.SeqEvent_LevelBeginning") : nullptr;
+    if (!first && !second) return;
+    match_sequences_ = 0;
+    const auto roots = roots_;
+    for (Object* root : roots) {
+        if (!world_.level_associated(graph_owner(root))) continue;
+        if (only && std::find(only->begin(), only->end(), root->package->name()) == only->end()) continue;
+        fire_match_started(root, first, second);
+    }
+}
+
+// 0x00e37ae0: the nested sequences first, then the events of this one, each from the world and without an instigator.
+void Kismet::fire_match_started(Object* seq, Class* startup, Class* beginning) {
+    ++match_sequences_;
+    const auto& objects = sequence_objects(seq);
+    for (Object* nested : objects)
+        if (has_class(nested, seq_class_)) fire_match_started(nested, startup, beginning);
+    for (Object* event : objects)
+        for (Class* wanted : {startup, beginning})
+            if (wanted && has_class(event, wanted)) check_activate(event, world_.world_info(), nullptr, nullptr, false);
+}
+
 void Kismet::fire_chapter_loaded(Object* seq, Object* wi, Object* game) {
     const int chapter = world_.chapter_arrival();
     if (chapter < 0) return;
@@ -5508,12 +5534,16 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
             Vec3 at = loc;
             const bool entered = man && man->part == Arrival::Control;
             if (entered) pawn = man->pawn;
-            else if (!td_ai || actor_test_spot(world_, actor_cls->cdo, at)) {
+            else if (td_ai && !actor_test_spot(world_, actor_cls->cdo, at)) {
+                why = "no room at the spawn point";
+            } else if (td_ai && actor_birth_refused(world_, actor_cls->cdo, at)) {
+                // SpawnActor makes him, asks and destroys him, each tick until the place is free. To make him is most of the cost.
+                why = "it would stand in another actor";
+                if (host_trace) std::fprintf(stderr, "DW_NATIVE\tRefused\t%s\t%s\n", op->path().c_str(), actor_cls->path().c_str());
+            } else {
                 if (man && man->pawn) man->listed = true;
                 pawn = man && man->pawn ? world_.enter_actor(man->pawn, nullptr, at, rot, &why)
                                         : world_.spawn(actor_cls, nullptr, Name{}, at, rot, nullptr, &why);
-            } else {
-                why = "no room at the spawn point";
             }
             if (!pawn) {
                 stop(op, "Td actor spawn refused: " + why);

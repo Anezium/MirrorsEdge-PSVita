@@ -650,12 +650,23 @@ bool me_place_on_bone(World& world, Object* child, const Object* component) {
     return true;
 }
 
+#if ME_HOST_CHECKS
+static const bool carried_old = std::getenv("ME_CARRIED_OLD") != nullptr;  // A/B control: no touches on the way
+#else
+static constexpr bool carried_old = false;
+#endif
+
 void me_place_attached(World& world, const ScriptArray& attached, const Object* component, int depth) {
     if (depth > 8) return;
     for (int32_t i = 0; i < attached.num; ++i) {
         auto* child = object_array_at(attached, i);
-        if (!world.is_live(child) || !me_place_on_bone(world, child, component)) continue;
+        if (!world.is_live(child)) continue;
+        const Vec3 from = world.get_vec(child, "Location");
+        if (!me_place_on_bone(world, child, component)) continue;
         if (const auto* more = object_array(child, "Attached"); more && more->num) me_place_attached(world, *more, nullptr, depth + 1);
+        // 0x00d1dad7 moves it with MoveActor: touches begin (0x00c12edb), then others end (0x00c12ee8). Every touch of ours
+        // is one of a pawn. One that a scene carries has no physics that would look for them.
+        if (!carried_old && world.is_live(child) && child->is_a(world.pawn_class())) pawn_was_carried(world, child, from);
     }
 }
 
@@ -1637,8 +1648,8 @@ void n_IsLoadingWonderlandDressPackage(Vm& vm, Frame& f, Object* pawn, uint8_t* 
                        w.get_byte(pawn, "PendingWonderlandDress") == dress);
 }
 
-// UWorldInfo::NotifyMatchStarted (SUB_82585628): Kismet fires the initial
-// LevelLoaded outputs through the world and streaming lifecycle hooks.
+// AWorldInfo::NotifyMatchStarted (0x00c108f0). GameInfo.StartMatch asks for the startup and the beginning of the levels
+// that are in. No script asks for `loaded`: the world sends LevelLoaded itself when a level comes in.
 void n_NotifyMatchStarted(Vm& vm, Frame& f, Object*, uint8_t* r) {
     bool startup = vm.get_bool(f);
     if (!vm.last_parm_given()) startup = true;
@@ -1648,12 +1659,11 @@ void n_NotifyMatchStarted(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (!vm.last_parm_given()) loaded = false;
     vm.finish(f);
     (void)r;
-    (void)startup;
-    (void)beginning;
-    (void)loaded;
-    log_once(vm, "Engine.WorldInfo.NotifyMatchStarted",
-             "initial LevelLoaded outputs run through the world lifecycle; "
-             "script-requested startup, beginning and loaded flags are ignored");
+    if (vm.linker().profile() == GameProfile::MirrorsEdge)
+        if (auto* kismet = W(vm, f).kismet()) kismet->match_started(startup, beginning);
+    if (loaded)
+        log_once(vm, "Engine.WorldInfo.NotifyMatchStarted",
+                 "a script asks for LevelLoaded again; the world sends it only when a level comes in");
 }
 
 // UWorldInfo::IsInSeamlessTravel (SUB_82585B68): a process global that is only

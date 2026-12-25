@@ -489,7 +489,8 @@ else()
   target_link_libraries(me_cook_particles PRIVATE amr_core)
   add_executable(me_cook_menus tools/me_cook_menus.cpp)
   target_link_libraries(me_cook_menus PRIVATE amr_core)
-  add_executable(me_cook_characters tools/me_cook_characters.cpp src/host/vsk_write.cpp src/vita/me_characters.cpp)
+  add_executable(me_cook_characters tools/me_cook_characters.cpp src/host/vsk_write.cpp src/vita/me_characters.cpp
+    src/vita/camera.cpp src/vita/npc_cull.cpp)
   target_link_libraries(me_cook_characters PRIVATE amr_skin)
   add_executable(me_cook_scene tools/me_cook_scene.cpp src/vita/scene_file.cpp src/vita/scene_batch.cpp)
   target_link_libraries(me_cook_scene PRIVATE amr_core)
@@ -503,7 +504,8 @@ else()
   target_link_libraries(me_menus_play PRIVATE amr_core)
   add_executable(me_sp01_play tools/me_sp01_play.cpp src/vita/scene_file.cpp)
   target_link_libraries(me_sp01_play PRIVATE amr_core)
-  add_executable(me_world tools/me_world.cpp src/vita/scene_file.cpp src/vita/me_characters.cpp)
+  add_executable(me_world tools/me_world.cpp src/vita/scene_file.cpp src/vita/me_characters.cpp
+    src/vita/camera.cpp src/vita/npc_cull.cpp)
   target_link_libraries(me_world PRIVATE amr_core amr_skin)
   add_executable(me_gaps tools/me_gaps.cpp)
   target_link_libraries(me_gaps PRIVATE amr_core amr_skin)
@@ -624,7 +626,7 @@ else()
   add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_name_block.cpp tests/unit/test_bsp_check.cpp tests/unit/test_hull_check.cpp tests/unit/test_cylinder_check.cpp tests/unit/test_find_spot.cpp tests/unit/test_particle_read.cpp tests/unit/test_octree_order.cpp tests/unit/test_lock_retry.cpp tests/unit/test_package.cpp
     tests/unit/test_props.cpp tests/unit/test_vm.cpp tests/unit/test_natives_core.cpp
     tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_ui_data.cpp tests/unit/test_me_language.cpp
-    tests/unit/test_ui_draw_batches.cpp tests/unit/test_game.cpp
+    tests/unit/test_ui_draw_batches.cpp tests/unit/test_save_sign.cpp tests/unit/test_game.cpp
     tests/unit/test_player.cpp tests/unit/test_kismet.cpp tests/unit/test_scenario.cpp
     tests/unit/test_checkpoint.cpp
     tests/unit/test_detmath.cpp
@@ -1094,7 +1096,7 @@ else()
   target_link_libraries(me_beam_cost PRIVATE amr_core)
   target_sources(amr_unit_tests PRIVATE src/vita/texture_pack.cpp tests/unit/test_me_texture_pack.cpp)
   target_sources(amr_unit_tests PRIVATE src/vita/level_pack.cpp src/vita/level_resident.cpp tests/unit/test_level_resident.cpp tests/unit/test_level_resident_faults.cpp tests/unit/test_scene_chunk_cook.cpp tests/unit/test_scene_tables.cpp tests/unit/test_device_record.cpp tests/unit/test_heap_log.cpp tests/unit/test_scene_lod.cpp tests/unit/test_scene_lod_stream.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_helicopter.cpp tests/unit/test_me_image_check.cpp tests/unit/test_me_path_view.cpp tests/unit/test_me_strip_door.cpp tests/unit/test_me_wire_mesh.cpp tests/unit/test_me_beam.cpp tests/unit/test_me_lamp_light.cpp third_party/meshoptimizer/simplifier.cpp third_party/meshoptimizer/allocator.cpp tests/unit/test_me_menus.cpp tests/unit/test_me_films.cpp tests/unit/test_screen_film.cpp tests/unit/test_me_material_graph.cpp tests/unit/test_me_spread_layer.cpp tests/unit/test_me_scene.cpp tests/unit/test_me_hud.cpp tests/unit/test_me_riot_shield.cpp tests/unit/test_me_waves.cpp
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_helicopter.cpp tests/unit/test_me_image_check.cpp tests/unit/test_me_path_view.cpp tests/unit/test_me_strip_door.cpp tests/unit/test_me_wire_mesh.cpp tests/unit/test_me_beam.cpp tests/unit/test_me_lamp_light.cpp third_party/meshoptimizer/simplifier.cpp third_party/meshoptimizer/allocator.cpp tests/unit/test_me_menus.cpp tests/unit/test_me_chapter_build.cpp tests/unit/test_me_films.cpp tests/unit/test_screen_film.cpp tests/unit/test_me_material_graph.cpp tests/unit/test_me_spread_layer.cpp tests/unit/test_me_scene.cpp tests/unit/test_me_hud.cpp tests/unit/test_me_riot_shield.cpp tests/unit/test_me_waves.cpp
     tests/unit/test_me_save_hud.cpp tests/unit/test_me_ui_pack.cpp src/vita/scene_batch.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_vita_glue.cpp
     src/vita/me_hud_gxm.cpp src/vita/me_ui_gxm.cpp src/vita/me_audio_bridge.cpp tests/unit/test_me_ui_gxm.cpp)

@@ -2,6 +2,7 @@
 #include "core/me_trace.h"
 #include "core/particle_source.h"
 #include "core/player.h"
+#include "me_skin_rows.h"
 #include "vita/me_sp01_vita.h"
 #include <cstdio>
 
@@ -11,8 +12,7 @@ namespace amr::vita {
 class RoutePeople {
     std::FILE* out_ = nullptr;
     std::vector<AliceDrawVertex> arms_, legs_;
-    std::vector<std::vector<AliceDrawVertex>> buffers_;
-    std::vector<AliceDrawVertex*> outputs_;
+    SkinRows buffers_;
 public:
     explicit RoutePeople(const char* path) {
         if (path && !(out_ = std::fopen(path, "w"))) throw std::runtime_error("cannot write the table of people");
@@ -25,14 +25,13 @@ public:
         if (!out_) return;
         arms_.resize(cast.upper.vertices.size());
         legs_.resize(cast.parts.at(0).vertices.size());
-        for (auto size : cast.draw_capacities()) buffers_.emplace_back(size);
-        for (auto& row : buffers_) outputs_.push_back(row.data());
     }
     void sample(Sp01VitaSession& game, int frame) {
         if (!out_) return;
         auto& w = game.story().scene.world;
         auto& cast = game.characters();
-        if (!cast.skin_multi(arms_.data(), legs_.data(), outputs_.data(), outputs_.size()))
+        buffers_.fit(cast);
+        if (!cast.skin_multi(arms_.data(), legs_.data(), buffers_.outputs(), buffers_.size()))
             throw std::runtime_error("cannot skin the cast");
         PlayerCameraPOV pov;
         std::string why;

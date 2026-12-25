@@ -223,21 +223,8 @@ bool background_pale(const Runtime& r) {
     }
     return on;
 }
-// TdUIScene.UpdateSceneAnimVis gives the effect 1 - SceneAnimStepPos / SceneAnimDuration, a quarter of a second from 1 to 0. The
-// compiled pixel program behind 0x012ce1d0 mixes a blurred menu over the sharp one, (1 - b)^2 of it sharp, and above one
-// half takes from its opacity. The opacity is here; the blur of the other eighth of a second is left out.
-float menu_fade(const Runtime& r) {
-    const auto& scenes = list_of(r.client, "ActiveScenes");
-    float blur = 0.f;
-    for (int32_t i = 0; i < scenes.num; ++i) {
-        auto* scene = static_cast<Object**>(scenes.data)[i];
-        const auto length = apt::property(scene, "SceneAnimDuration").as<float>(PropKind::Float);
-        if (!(length > 0.f) || (!apt::property(scene, "bShowingScene").flag() && !apt::property(scene, "bHidingScene").flag())) continue;
-        blur = 1.f - apt::property(scene, "SceneAnimStepPos").as<float>(PropKind::Float) / length;
-    }
-    const float past = 2.f * blur - 1.f;
-    return blur > .5f ? std::clamp(1.f - past * past, 0.f, 1.f) : 1.f;
-}
+// A scene that comes or goes sets the amount of TdUIBlurEffect (TdUIScene.UpdateSceneAnimVis), but the PC never draws that effect:
+// docs/engine/rule-no-blur-when-a-menu-opens.md.
 namespace {
 void set_saturation(Runtime& r) { event_call(r, r.client, "ActivateBGSaturation", {background_pale(r), true}); }
 

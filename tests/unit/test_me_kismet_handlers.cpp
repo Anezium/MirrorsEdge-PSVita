@@ -60,8 +60,14 @@ size_t runs(const Kismet& k, size_t from, const std::string& handler, const Obje
 
 struct Count { int actions = 0, linked = 0, ran = 0; std::map<std::string, int> types; };
 
-void one_map(const std::string& map, const std::string& data, const std::string& plain, std::map<std::string, Count>& counts) {
+// The world of one map alone, with its Kismet.
+struct OneMap {
     MeRuntime rt;
+    std::unique_ptr<World> world;
+    OneMap(const std::string& map, const std::string& data, const std::string& plain);
+};
+
+OneMap::OneMap(const std::string& map, const std::string& data, const std::string& plain) {
     std::string why;
     auto wanted = campaign::chapter_packages(campaign::chapter_for_map("Escape_p")->zones.front());
     wanted.resize(8);  // the scripts and the start-up package
@@ -78,19 +84,25 @@ void one_map(const std::string& map, const std::string& data, const std::string&
     (void)take_native_export_errors();  // a map alone misses the meshes and sounds of its neighbours
     rt.vm = std::make_unique<Vm>(rt.linker);
     rt.vm->register_core_natives();
-    World world(rt.linker, *rt.vm);
-    rt.vm->world = &world;
-    if (!world.adopt_levels({map}, &why)) throw std::runtime_error(map + ": " + why);
-    register_kismet_natives(*rt.vm, world);
-    world.register_natives();
-    register_engine_actor_natives(*rt.vm, world);
-    register_anim_natives(*rt.vm, world);
+    world = std::make_unique<World>(rt.linker, *rt.vm);
+    rt.vm->world = world.get();
+    if (!world->adopt_levels({map}, &why)) throw std::runtime_error(map + ": " + why);
+    register_kismet_natives(*rt.vm, *world);
+    world->register_natives();
+    register_engine_actor_natives(*rt.vm, *world);
+    register_anim_natives(*rt.vm, *world);
     register_me_pc_startup_natives(*rt.vm);
     register_me_gameplay_natives(*rt.vm);
     register_me_player_natives(*rt.vm);
-    register_me_parkour_natives(world, *rt.vm);
+    register_me_parkour_natives(*world, *rt.vm);
+    world->kismet()->set_trace(true);
+}
+
+void one_map(const std::string& map, const std::string& data, const std::string& plain, std::map<std::string, Count>& counts) {
+    OneMap game(map, data, plain);
+    auto& rt = game.rt;
+    auto& world = *game.world;
     auto& kismet = *world.kismet();
-    kismet.set_trace(true);
     for (const auto& type : kActions) {
         auto* cls = rt.linker.find_class(type.c_str());
         CHECK(cls);
@@ -138,6 +150,30 @@ TEST(me_kismet_each_linked_target_runs_its_handler) {
         std::printf("\n");
         CHECK_EQ(c.ran, c.linked);
     }
+}
+
+// GameInfo.StartMatch calls WorldInfo.NotifyMatchStarted. The chase of chapter 7 then turns its seven steams off, by a remote
+// event; a valve that breaks later turns them on.
+TEST(me_kismet_start_of_the_match_turns_the_steam_of_the_chase_off) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain) { amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN"); return; }
+    OneMap game("Boat_Chase_Spt", data, plain);
+    auto& w = *game.world;
+    w.begin_play();
+    std::vector<Object*> steams;
+    for (Object* o : game.rt.linker.objects())
+        if (o && o->package && o->package->name() == "Boat_Chase_Spt" && o->export_index >= 1511 && o->export_index <= 1518) steams.push_back(o);
+    const auto toggled = [&] {
+        size_t n = 0;
+        for (Object* o : steams) n += runs(*w.kismet(), 0, "OnToggle", o);
+        return n;
+    };
+    for (int i = 0; i < 5; ++i) w.kismet()->tick(1.f / 30);
+    CHECK_EQ(toggled(), size_t(0));
+    w.kismet()->match_started(true, true);
+    for (int i = 0; i < 5; ++i) w.kismet()->tick(1.f / 30);
+    std::printf("    %zu of %zu emitters toggled, %zu graphs asked\n", toggled(), steams.size(), w.kismet()->match_sequences());
+    CHECK_EQ(toggled(), size_t(8));
 }
 
 // These actions reach the player, whom no map holds: the same check with the live pawn of the flight.

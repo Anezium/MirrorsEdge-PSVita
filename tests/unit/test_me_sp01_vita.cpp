@@ -7594,6 +7594,30 @@ TEST(me_flight_prefab_graphs_stay_templates) {
     CHECK(templates && events && roots && copies && fired);
 }
 
+// 0x00c108f0 asks every graph of every level that is in when the match starts. Counted on the PC with its calls of
+// 0x00e378f0, one for each graph, while each point loads: 43 graphs at the start, 126 in the office, 75 on the plaza, 84 on the roofs.
+TEST(me_flight_match_starts_with_the_levels_of_the_checkpoint) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    for (const auto& [point, graphs] : std::vector<std::pair<const char*, size_t>>{{"after_intro_flight", 43}, {"Office", 126}, {"Plaza", 75}, {"Chase", 84}}) {
+        Sp01VitaSession session;
+        flight_at(session, data, stage, point);
+        auto& w = session.story().scene.world;
+        for (int i = 0; i < 5; ++i) idle_tick(session, i);  // the first one starts the match
+        size_t startups = 0;
+        for (Object* event : w.kismet()->events()) {
+            if (event->cls->path() != "Engine.SeqEvent_LevelStartup") continue;
+            ++startups;
+            CHECK_EQ(apt::property(event, "TriggerCount").as<int32_t>(PropKind::Int), 1);
+        }
+        const float light = w.vm().me_state->material_params.get("P_SP01.SP01_Bonger_01.MI_SP01_BongerLight_01:bonger", -1);
+        std::printf("    %s: %zu graphs, the last start asked %zu, %zu startup events, progress light %g\n", point,
+                    w.kismet()->sequences().size(), w.kismet()->match_sequences(), startups, light);
+        CHECK_EQ(w.kismet()->match_sequences(), graphs);  // more can stream in just after
+        CHECK_EQ(startups, size_t(std::string(point) == "Office"));
+    }
+}
+
 // A destroyed actor goes at the next collection of a level: its references
 // are None in a property, an array and a delegate. A part that something
 // alive still uses keeps it.
@@ -8509,6 +8533,71 @@ TEST(me_story_every_man_of_the_zone_fights) {
         game.ticks(5);
     }
     check_no_script_gap(w);
+}
+
+// Convoy_Mall_Spt Trigger_0: the factory shuffles its points before each man and can draw one point twice. SpawnActor of
+// the PC destroys a man who would stand in another and the factory takes its next point.
+TEST(me_story_nobody_is_born_inside_another) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    const std::string stage_of = std::string(stage ? stage : "") + "/sp08";
+    if (!data || !stage || !table || !std::filesystem::exists(stage_of)) {
+        amrtest::skip("needs ME_SP01_DATA, ME_STORY_TABLE and ME_STORY_STAGE with SP08");
+        return;
+    }
+    std::ifstream rows(table);
+    campaign::add_chapters(rows);
+    int born = 0, inside = 0;
+    for (uint32_t run = 0; run < 12; ++run) {
+        const uint32_t seed = run % 6 + 1;
+        const std::string point = run < 6 ? "CP_Vent" : "Atrium_soft_cp";
+        Sp01VitaOptions opt;
+        opt.chapter = "SP08";
+        opt.language = "INT";
+        opt.root = data;
+        opt.stage = stage_of;
+        std::string why;
+        Sp01VitaSession session;
+        if (!session.boot(opt, why) || !session.start(why) || !session.resume_checkpoint(point, why)) throw std::runtime_error(point + ": " + why);
+        take_zone_swap(session, point);
+        FlightLift game{session};
+        auto& w = game.w;
+        core_natives_seed(seed);
+        const auto* bots = w.linker().find_class("TdGame.TdBotPawn");
+        std::set<Object*> known;
+        const auto men = [&] {
+            std::vector<Object*> out;
+            for (auto* a : w.actors())
+                if (a && w.is_live(a) && a->is_a(bots)) out.push_back(a);
+            return out;
+        };
+        for (auto* man : men()) known.insert(man);
+        game.put(w.get_vec(game.named("Convoy_Mall_Spt.TheWorld.PersistentLevel.Trigger_0"), "Location"), 0);
+        const auto size = [&](Object* man) {
+            auto* cylinder = w.get_object(man, "CylinderComponent");
+            return std::pair{w.get_float(cylinder, "CollisionRadius"), w.get_float(cylinder, "CollisionHeight")};
+        };
+        for (int tick = 0; tick < 240; ++tick) {
+            game.ticks(1);
+            const auto now = men();
+            for (auto* man : now) {
+                if (!known.insert(man).second) continue;
+                ++born;
+                const Vec3 at = w.get_vec(man, "Location");
+                for (auto* other : now) {
+                    if (other == man) continue;
+                    const Vec3 to = w.get_vec(other, "Location");
+                    const auto [r, h] = size(man);
+                    const auto [other_r, other_h] = size(other);
+                    if (std::hypot(to.x - at.x, to.y - at.y) >= r + other_r - 1 || std::abs(to.z - at.z) >= h + other_h - 1) continue;
+                    ++inside;
+                    std::printf("    %s seed %u tick %d: %s inside %s\n", point.c_str(), seed, tick, names().str(man->name).c_str(), names().str(other->name).c_str());
+                }
+            }
+        }
+    }
+    std::printf("    %d men born, %d inside another\n", born, inside);
+    CHECK(born >= 24);
+    CHECK_EQ(inside, 0);
 }
 
 // The sniper on the roof before her at the start of chapter 6 is 158 m away. The PC draws a person at any distance.
@@ -10179,7 +10268,8 @@ TEST(me_flight_plaza_first_wave_spawns_as_on_the_pc) {
     check_no_script_gap(w);
 }
 
-// PointSelection 1: the PC (0x0125b7d9) shuffles the places before each creation, then takes the first one.
+// PointSelection 1: the PC (0x0125b7d9) shuffles the places before each creation, then takes the first one. When SpawnActor
+// refuses it, the loop of 0x01258690 (0x012587c8, 0x012588c6) goes on to the next place of the same order in the same tick.
 TEST(me_flight_factory_that_chooses_by_chance_shuffles_its_places) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) {
@@ -10191,7 +10281,7 @@ TEST(me_flight_factory_that_chooses_by_chance_shuffles_its_places) {
     FlightLift game{session};
     auto& w = game.w;
     game.ticks(5);
-    int created = 0, chosen = 0;
+    int created = 0, chosen = 0, passed_over = 0;
     for (const char* name : {"SeqAct_TdActorFactory_4", "SeqAct_TdActorFactory_5"}) {
         Object* op = nullptr;
         for (auto* o : w.kismet()->find_seq_objects_by_class(w.kismet()->game_sequence(w.world_info()),
@@ -10224,11 +10314,33 @@ TEST(me_flight_factory_that_chooses_by_chance_shuffles_its_places) {
                 CHECK(all == linked);
                 orders += now != before;
                 before = now;
-                const auto at = w.get_vec(bot, "Location"), first = w.get_vec(now[0], "Location");
-                CHECK_NEAR(at.x, first.x, .02f);
-                CHECK_NEAR(at.y, first.y, .02f);
-                std::printf("    %s bot %d at %s\n", name, created, names().str(now[0]->name).c_str());
-                used.insert(now[0]);
+                const auto at = w.get_vec(bot, "Location");
+                size_t place = 0;
+                const auto apart = [&](Object* a, Object* b) {
+                    const auto from = w.get_vec(a, "Location"), to = w.get_vec(b, "Location");
+                    return std::hypot(to.x - from.x, to.y - from.y);
+                };
+                while (place < now.size() && apart(bot, now[place]) > .02f) ++place;
+                CHECK(place < now.size());
+                if (place == now.size()) continue;
+                // Each place before his in the order is taken: a man there would stand in another.
+                const auto size = [&](Object* man) {
+                    auto* cylinder = w.get_object(man, "CylinderComponent");
+                    return std::pair{w.get_float(cylinder, "CollisionRadius"), w.get_float(cylinder, "CollisionHeight")};
+                };
+                for (size_t earlier = 0; earlier < place; ++earlier) {
+                    bool taken = false;
+                    for (auto* other : game.policemen()) {
+                        if (other == bot) continue;
+                        const auto [r, h] = size(bot);
+                        const auto [other_r, other_h] = size(other);
+                        taken |= apart(other, now[earlier]) < r + other_r && std::abs(w.get_vec(other, "Location").z - at.z) < h + other_h;
+                    }
+                    CHECK(taken);
+                    ++passed_over;
+                }
+                std::printf("    %s bot %d at %s, number %zu of the order\n", name, created, names().str(now[place]->name).c_str(), place + 1);
+                used.insert(now[place]);
             }
         }
         CHECK(orders > 1);
@@ -10237,6 +10349,7 @@ TEST(me_flight_factory_that_chooses_by_chance_shuffles_its_places) {
     }
     CHECK_EQ(created, 6);
     CHECK(chosen > 2);  // more than one place for one of the two actions
+    std::printf("    %d taken places passed over\n", passed_over);
 }
 
 // Several factories fire in one tick. ai_arrival makes their men one per tick,
@@ -11185,7 +11298,7 @@ TEST(me_flight_lift_spawned_policeman_knows_his_volume_at_once) {
     auto* volume = w.get_object(bot, "PhysicsVolume");
     CHECK(volume != nullptr);
     std::string why;
-    auto* fresh = w.spawn(bot->cls, nullptr, Name{}, w.get_vec(bot, "Location"), Rot3{}, nullptr, &why);
+    auto* fresh = w.spawn(bot->cls, nullptr, Name{}, w.get_vec(bot, "Location"), Rot3{}, nullptr, &why, nullptr, nullptr, true);  // inside the bot
     if (!fresh) throw std::runtime_error("no pawn: " + why);
     CHECK(w.get_object(fresh, "PhysicsVolume") == volume);
     std::printf("    %s\n", volume ? volume->path().c_str() : "-");
@@ -14037,6 +14150,54 @@ TEST(me_flight_the_loose_door_of_the_office_stops_a_walk) {
     walk({5590, 1550, 12815}, 29674, {5554.18f, 1561.73f, 0});
     const auto after = w.get_vec(door, "Location");
     CHECK(after.x == place.x && after.y == place.y && after.z == place.z && w.get_rot(door, "Rotation").yaw == turn.yaw);
+}
+
+// The opening film carries her past a trigger, and pigeons fly off there. The PC moves her with MoveActor (0x00d1dad7), which
+// begins and ends her touches (0x00c12edb, 0x00c12ee8). Without it they sat still, and the end of chapter 6 never came.
+// PC, every 6th frame of the film at 30 Hz: her place and the way of the pigeons, who are hidden at its end.
+TEST(me_edge_the_opening_film_scares_the_pigeons_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) return amrtest::skip("needs ME_SP01_DATA and ME_SP01_STAGE");
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why)) throw std::runtime_error(why);
+    FlightLift game{session};
+    auto& w = game.w;
+    Object *birds = nullptr, *trigger = nullptr;
+    for (auto* o : w.actors()) {
+        if (!o) continue;
+        if (o->path() == "Edge_Pt1_Spt.TheWorld.PersistentLevel.SkeletalMeshActor_7") birds = o;
+        if (o->path() == "Edge_Pt1_Spt.TheWorld.PersistentLevel.Trigger_12") trigger = o;
+    }
+    if (!birds || !trigger) throw std::runtime_error("no pigeons");
+    struct { int frame; float her_y, x, y; bool hidden; } const pc[] = {
+        {1084, -6483.5f, 26308.f, -5672.f, false},   {1090, -6348.6f, 26307.f, -5670.6f, false},  {1096, -6212.3f, 26291.9f, -5650.6f, false},
+        {1102, -6074.8f, 26260.3f, -5608.4f, false}, {1132, 0, 25908.2f, -5138.9f, false},  {1180, 0, 25061.f, -4009.4f, false},
+        {1228, 0, 24580.2f, -3368.3f, false},        {1234, 0, 24580.f, -3368.f, true},
+    };
+    int began = -1, ended = -1;
+    for (const auto& at : pc) {
+        while (game.now < at.frame + 1) {  // the recording counts from 0
+            game.ticks(1);
+            const auto list = apt::property(game.pawn(), "Touching");
+            bool touches = false;
+            for (int k = 0; k < list.array().num; ++k) touches |= list.element(k).object() == trigger;
+            if (touches && began < 0) began = game.now;
+            if (!touches && began >= 0 && ended < 0) ended = game.now;
+        }
+        const auto her = w.get_vec(game.pawn(), "Location"), place = w.get_vec(birds, "Location");
+        std::printf("    frame %d: she %.1f, the pigeons %.1f %.1f%s\n", at.frame, double(her.y), double(place.x), double(place.y), w.get_bool(birds, "bHidden") ? ", hidden" : "");
+        if (at.her_y != 0) CHECK_NEAR(her.y, at.her_y, .2f);
+        CHECK_NEAR(place.x, at.x, .2f);
+        CHECK_NEAR(place.y, at.y, .2f);
+        CHECK_EQ(w.get_bool(birds, "bHidden"), at.hidden);
+    }
+    std::printf("    touched at %d, left at %d\n", began, ended);
+    CHECK(began > 0 && ended > began);
 }
 
 // The door takes its collision along. Its body falls beside its place, and she walks through the place where it stood and
