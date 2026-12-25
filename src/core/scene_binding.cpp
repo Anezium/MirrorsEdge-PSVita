@@ -299,8 +299,8 @@ void SceneBindingPlan::check(World& w, const StreamingState* stream) const {
     const auto expected = sync_scene_bindings(scene, w, stream);
     ++binding_check.syncs;
     if (expected.size() != states_.size()) {
-        if (!binding_check.wrong++) std::fprintf(stderr, "ME_CHECK_MOVER_BIND differs: %zu states, not %zu\n",
-                                                 states_.size(), expected.size());
+        if (!binding_check.wrong++) std::fprintf(stderr, "ME_CHECK_MOVER_BIND differs: %u states, not %u\n",
+                                                 unsigned(states_.size()), unsigned(expected.size()));
         return;
     }
     for (size_t i = 0; i < states_.size(); ++i) {
