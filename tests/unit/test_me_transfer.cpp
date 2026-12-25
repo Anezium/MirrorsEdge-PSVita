@@ -11,6 +11,7 @@
 #include "vita/hit_picture.h"
 #include "vita/camera.h"
 #include "vita/decal.h"
+#include "vita/gpu_small.h"
 #include "vita/post_lut.h"
 #include "vita/speed_mesh.h"
 #include "../../tools/me_lightmaps.h"
@@ -297,6 +298,34 @@ TEST(me_transfer_table_of_256_levels_gives_the_same_picture) {
     CHECK(exact < .25);
     CHECK(most <= 1);
 }
+
+// The display stores 8 bits, so a table of 8 bits loses nothing where a level is read as it is.
+TEST(me_transfer_last_table_in_8_bits_is_what_the_display_stores) {
+    PostLut lut;
+    std::vector<PostLut::Row> direct(PostLut::direct_size);
+    std::vector<uint32_t> small(vita::SmallTable::size);
+    std::mt19937 random(11);
+    const auto any = [&](float a, float b) { return a + (b - a) * float(random() >> 8) / float(1 << 24); };
+    int wrong = 0, uneven = 0;
+    for (int n = 0; n < 200; ++n) {
+        auto p = edge();
+        for (int k = 0; k < 3; ++k) p.highlights[k] = any(.6f, 2), p.midtones[k] = any(.5f, 2), p.shadows[k] = any(-.05f, .1f);
+        lut.rebuild_me(p, any(1.25f, 2.75f));
+        lut.direct(direct.data());
+        vita::SmallTable::build(direct.data(), small.data());
+        for (int i = 0; i < 256; ++i) {
+            const float x = std::clamp(i / 255.f * vita::SmallTable::size - .5f, 0.f, vita::SmallTable::size - 1.f);
+            const unsigned a = unsigned(x), b = std::min(a + 1, vita::SmallTable::size - 1);
+            uneven += small[a] != small[b] && std::fabs(x - std::round(x)) > .01f;
+            for (int k = 0; k < 3; ++k)
+                wrong += int((small[unsigned(std::lround(x))] >> (8 * k)) & 255) != int(lut.last_pass(direct.data(), i / 255.f, k) * 255 + .5f);
+        }
+        CHECK_EQ(small[0] >> 24, 255u);
+    }
+    CHECK_EQ(uneven, 0);
+    CHECK_EQ(wrong, 0);
+}
+
 TEST(me_transfer_directional_planes_vertex_atlas_and_emission) {
     MeLightMap lm;
     lm.directional.resize(1);
