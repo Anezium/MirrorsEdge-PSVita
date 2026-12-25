@@ -80,14 +80,14 @@ TEST(me_a_chapter_of_another_build_is_not_offered) {
     const std::string f = folder.string();
 
     fresh();
-    CHECK_EQ(problem(), "");
+    CHECK(problem() == "");
 
     // Of another build: each zone and each live set, with the revision that cooked it.
     const std::string other(64, 'a');
     for (const char* zone : {"/E0", "/E1", "/L0"}) {
         fresh();
         write(f + zone + "/alc3.sources", "@" + other + "\n" + read(f + zone + "/alc3.sources"));
-        CHECK_EQ(problem(), "stale or cut " + f + zone + "/alc3.sources, cooked by " + other);
+        CHECK(problem() == "stale or cut " + f + zone + "/alc3.sources, cooked by " + other);
     }
     // The scenes of one cook and the pack of another.
     fresh();
@@ -100,14 +100,14 @@ TEST(me_a_chapter_of_another_build_is_not_offered) {
     for (const char* zone : {"/E0", "/E1", "/L0"}) {
         fresh();
         fs::remove(f + zone + "/alc3.sources");
-        CHECK_EQ(problem(), "no " + f + zone + "/alc3.sources");
+        CHECK(problem() == "no " + f + zone + "/alc3.sources");
     }
     fresh();
     fs::remove(folder / "levels.vlp");
     CHECK(starts("invalid level pack"));
     fresh();
     fs::remove_all(folder / "E1");
-    CHECK_EQ(problem(), "");
+    CHECK(problem() == "");
     fs::remove_all(folder);
     CHECK(!problem().empty());
 
@@ -125,11 +125,11 @@ TEST(me_a_chapter_of_another_build_is_not_offered) {
         CHECK(starts("invalid level pack"));
     }
     write(folder / "levels.vlp", pack);
-    CHECK_EQ(problem(), "");
+    CHECK(problem() == "");
 
     // The installer: no receipt while it writes.
     write(f + ".manifest", "hash  sp85/levels.vlp\n");
-    CHECK_EQ(problem(), "its install was cut");
+    CHECK(problem() == "its install was cut");
     write(f + ".receipt", "{}");
-    CHECK_EQ(problem(), "");
+    CHECK(problem() == "");
 }
