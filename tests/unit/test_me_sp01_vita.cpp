@@ -8888,6 +8888,58 @@ TEST(me_flight_policemen_read_the_aim_poses_of_their_template) {
     check_no_script_gap(w);
 }
 
+// AT_Helicopter lies in the package of a level, AT_Cop does not. A helicopter can outlive the level of its tree, so its
+// copy holds its own poses and names no template, and a tree made again from that copy has them too. A copy that reads
+// a template reads one that no level can take along.
+TEST(me_flight_tree_of_a_level_keeps_its_own_aim_poses) {
+    at_flight_lift([&](FlightLift& lift) {
+        auto& w = lift.w;
+        auto* aim = w.linker().find_class("Engine.AnimNodeAimOffset");
+        const auto profiles = [](Object* node) { return apt::property(node, "Profiles"); };
+        const auto text = [&](Object* node) {
+            test_support::TreeText t;
+            t.open.push_back(node);
+            const auto list = profiles(node);
+            t.value(list.property, list.data);
+            return t.out;
+        };
+        const auto copy = [&](Object* model) {
+            auto* made = w.new_subobject(model->cls, lift.pawn(), model);
+            w.instance_template_children(made, model);
+            return made;
+        };
+        const auto nodes = [&](Object* tree) {
+            std::vector<Object*> out;
+            w.vm().visit_created([&](const Object& o) {
+                if (o.outer == tree && o.is_a(aim) && o.archetype) out.push_back(const_cast<Object*>(&o));
+            });
+            return out;
+        };
+        size_t own = 0, shared = 0;
+        const auto check = [&](Object* node, Object* model) {  // `model` lies in the package
+            if (profiles(model).array().num == 0) return;
+            auto* source = w.get_object(node, "TemplateNode");
+            if (model->lifetime & kMayLeave) {
+                ++own;
+                CHECK(!source && text(node) == text(model));
+            } else {
+                ++shared;
+                CHECK(source == model && profiles(node).array().num == 0);
+                CHECK(source->package && !(source->lifetime & (kMayLeave | kMayDie)));
+            }
+        };
+        const std::vector<Object*> loaded(w.linker().objects().begin(), w.linker().objects().end());
+        for (auto* model : loaded) {
+            if (!model || !model->props || !model->cls || model->cls->name != names().make("AnimTree") || !model->package) continue;
+            auto* made = copy(model);
+            for (auto* node : nodes(made)) check(node, node->archetype);
+            for (auto* node : nodes(copy(made))) check(node, node->archetype->archetype);  // made again
+        }
+        std::printf("    %zu nodes with their own poses, %zu that read the template\n", own, shared);
+        CHECK(own > 0 && shared > 0);
+    });
+}
+
 // A policeman of the Plaza keeps the distance of his weapon, as in the PC
 // recording: 3000 units, 400 more while he advances.
 TEST(me_flight_plaza_policemen_keep_the_distance_of_their_weapon) {

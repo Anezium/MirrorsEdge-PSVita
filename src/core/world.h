@@ -398,7 +398,7 @@ private:
     mutable AimPoses aim_poses_;
     mutable bool aim_poses_known_ = false;
     Object* new_tree_part(Object* model, Object* owner);
-    void name_aim_source(Object* node, Object* model, const AimPoses& poses);
+    Object* aim_source(Object* model, const AimPoses* poses) const;
     void forget_unloaded_objects(const ObjectSet& removed);
     void prune_level_objects(const ObjectSet& removed);
     size_t released_ = 0;  // objects of the release_level that the collection has yet to follow

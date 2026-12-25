@@ -857,42 +857,49 @@ struct AimPoseCheck {
     }
     ~AimPoseCheck() { if (on) report(); }
     void report() const {
-        std::fprintf(stderr, "ME_CHECK_AIM_POSES templates=%zu most=%zu compared=%llu written=%llu\n", rows.size(), most,
-            (unsigned long long)compared, (unsigned long long)written);
+        std::fprintf(stderr, "ME_CHECK_AIM_POSES templates=%llu most=%llu compared=%llu written=%llu\n",
+            (unsigned long long)rows.size(), (unsigned long long)most, (unsigned long long)compared, (unsigned long long)written);
     }
 } aim_pose_check;
 }  // namespace
 #endif
 
-void World::name_aim_source(Object* node, Object* model, const AimPoses& poses) {
+// The node whose poses a copy of `model` reads, or null when the copy needs its own. On the PC a node keeps its template
+// alive. Here a level takes its objects along, so a tree that lies in one is copied whole.
+Object* World::aim_source(Object* model, const AimPoses* poses) const {
+    if (!poses) return nullptr;
     Object* source;
-    std::memcpy(&source, model->props + poses.source->offset, sizeof source);
+    std::memcpy(&source, model->props + poses->source->offset, sizeof source);
+    if (!source) source = model;
+    if (!source->package || (source->lifetime & (kMayLeave | kMayDie))) return nullptr;
 #if ME_HOST_CHECKS
-    aim_pose_check.add(generation_, source ? source : model, poses.profiles);
+    aim_pose_check.add(generation_, source, poses->profiles);
 #endif
-    store_reference(node, poses.source->offset, source ? source : model);
+    return source;
 }
 
 // A child of `model`'s tree, with the values of `model`.
 Object* World::new_tree_part(Object* model, Object* owner) {
     const auto* poses = aim_poses(model->cls);
-    if (!poses) return new_subobject(model->cls, owner, model);
+    Object* source = aim_source(model, poses);
+    if (!source) return new_subobject(model->cls, owner, model);
     Object* object = vm_.new_object(model->cls, owner, model->name, model, poses->profiles);
     object->archetype = model;
     vm_.note_lifetime(object);
     set_object(object, "Outer", owner);
     set_object(object, "Owner", owner);
-    name_aim_source(object, model, *poses);
+    store_reference(object, poses->source->offset, source);
     return object;
 }
 
 // The same for a model whose class properties are known by offset.
 Object* World::new_subobject_at(Object* model, Object* owner, int32_t outer_at, int32_t owner_at) {
     const auto* poses = aim_poses(model->cls);
-    Object* object = vm_.new_object(model->cls, owner, model->name, model, poses ? poses->profiles : nullptr);
+    Object* source = aim_source(model, poses);
+    Object* object = vm_.new_object(model->cls, owner, model->name, model, source ? poses->profiles : nullptr);
     object->archetype = model;
     vm_.note_lifetime(object);
-    if (poses) name_aim_source(object, model, *poses);
+    if (source) store_reference(object, poses->source->offset, source);
     if (outer_at >= 0) store_reference(object, outer_at, owner);
     if (owner_at >= 0) store_reference(object, owner_at, owner);
     return object;
