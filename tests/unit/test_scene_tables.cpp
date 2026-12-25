@@ -447,7 +447,8 @@ TEST(scene_tables_of_the_flight_levels_show_what_the_zones_show) {
 
 bool same_order(const SceneOrder& a, const SceneOrder& b) {
     const auto entry = [](const SceneOrder::Entry& x, const SceneOrder::Entry& y) { return x.key == y.key && x.index == y.index; };
-    return std::ranges::equal(a.opaque, b.opaque, entry) && std::ranges::equal(a.masked, b.masked, entry) && a.blended == b.blended;
+    const auto list = [&](const auto& x, const auto& y) { return std::equal(x.begin(), x.end(), y.begin(), y.end(), entry); };
+    return list(a.opaque, b.opaque) && list(a.masked, b.masked) && a.blended == b.blended;
 }
 
 // keep_order.flag: 4,000 frames in which the game changes what a draw shows, against the order made from nothing.
@@ -480,7 +481,8 @@ TEST(scene_order_kept_is_the_order_made_again) {
     for (auto& c : centers) c = float(below(50));  // equal distances happen
     SceneOrder order;
     SceneMaterialAudit audit, whole_audit;
-    SceneOrder::Look look{.masked_apart = true, .decals = true};
+    SceneOrder::Look look;
+    look.masked_apart = look.decals = true;
     Camera eye;
     bool same = false;
     int red = 0;
@@ -515,7 +517,7 @@ TEST(scene_order_kept_is_the_order_made_again) {
             order.build(draws, centers, tables, look, eye, audit, visible, srgb, lack, true);
         CHECK(same_order(order, whole));
         CHECK(audit.draws == whole_audit.draws && audit.no_material == whole_audit.no_material && audit.no_texture == whole_audit.no_texture);
-        const bool changed = revision != tables.revision() || !(old_look == look) || !same;
+        const bool changed = revision != tables.revision() || old_look != look || !same;
         if (!changed) CHECK(order.kept == before.kept + 1);
         red += changed && frame && !same_order(before, whole);
     }
