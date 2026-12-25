@@ -3,7 +3,7 @@ title: Cast the long line of the camera only when its answer can matter
 kind: perf
 scope: game
 status: host-proven
-commits: [28eed248]
+commits: [28eed248, 3ca19f72]
 files: [src/core/me_player.cpp, src/core/me_fade.h, src/core/world.cpp, src/core/actor_collision.h, src/core/actor_collision.cpp, src/core/collision.h, src/core/collision.cpp, src/core/level_collision.h, src/core/level_collision.cpp, src/core/movement.h, src/vita/me_main.cpp, tools/pc_function_bench/host_view.cpp, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
 ---
