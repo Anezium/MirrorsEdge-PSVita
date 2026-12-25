@@ -128,7 +128,9 @@ action('ropeburn', 0x125B010, 0x125B108, 'SeqAct_TdDisarmRopeburn', 'USeqAct_TdD
        [F('pawn.Controller', 'r:pc', choices=[1, 1, 1, 0]), F('pc.bRopeburnDisarmSucceeded', 'b'), F('self.bAutoActivateOutputLinks', 'b', choices=[1])], outs=2, pins=1, code=[(0xE053B0, 0xE053D3)])
 for name, pc, cls in (('float_add', 0xE17EA0, 'SeqAct_AddFloat'), ('float_subtract', 0xE18B50, 'SeqAct_SubtractFloat')):
     action(name, pc, pc + 0x3D, cls, f'U{cls}::Activated', {}, [],
-           [F(f'self.Value{x}', 'f', -50, 50, edges=[0, .5, 1, 1.5, 2.5]) for x in 'AB'], [('self.FloatResult', 'f'), ('self.IntResult', 'i')], pins=1)
+           [*[F(f'self.Value{x}', 'f', -50, 50, edges=[0, .5, 1, 1.5, 2.5]) for x in 'AB'], F('self.OutputLinks[0].bHasImpulse', 'b', choices=[0])],
+           [('self.FloatResult', 'f'), ('self.IntResult', 'i')], pins=1, arrays={'self.OutputLinks': 1},
+           ignored={'self.OutputLinks[0].bHasImpulse': 'the common end of an action gives it in the port'})
 
 # The guards.
 ALIVE = F('bot.Health', 'i', choices=[100])
