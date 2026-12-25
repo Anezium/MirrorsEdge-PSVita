@@ -3739,7 +3739,11 @@ void input_with_forward_hint(Vm& vm, Frame& f, Object* input, uint8_t*) {
     auto* pawn = w.get_object(pc, "myPawn");
     const auto sideways = [](uint8_t hint) { return hint != 3 && hint != 4; };
     const auto& raw = vm.me_state->stick_axes;
-    if (pawn && (raw[0] != 0.f || raw[1] != 0.f) && sideways(w.get_byte(pawn, "MoveActionHint"))) {
+    const auto keeps_ours = [&] {
+        auto* move = me_forward_hint_slide_ours ? active_move(w, pawn) : nullptr;
+        return move && (apt::is_a(move, "TdMove_Slide") || apt::is_a(move, "TdMove_RumpSlide"));
+    };
+    if (pawn && (raw[0] != 0.f || raw[1] != 0.f) && sideways(w.get_byte(pawn, "MoveActionHint")) && !keeps_ours()) {
         const auto hint = w.get_byte(pawn, "MoveActionHint");
         const bool most = w.get_bool(pawn, "bMoveActionMax");
         const float forward = w.get_float(input, "aBaseY"), side = w.get_float(input, "aStrafe");
