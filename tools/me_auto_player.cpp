@@ -399,6 +399,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     // begins during every other N ticks. 0: the card always answers.
     const char* late_sounds = std::getenv("ME_ROUTE_LATE_SOUNDS");
     const bool pc_stick = std::getenv("ME_ROUTE_PC_STICK") != nullptr;
+    me_forward_hint = std::getenv("ME_FORWARD_HINT") && !pc_stick;  // the stick of the PC has its cut already
     const int card_ticks = late_sounds ? std::atoi(late_sounds) : 0;
     AudioRuntimeOptions::host_waits = !late_sounds;
     // The voice manager draws the take of every line once, while its level loads.

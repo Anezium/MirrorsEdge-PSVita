@@ -4587,6 +4587,160 @@ TEST(me_flight_stick_chooses_the_dodge_jump_as_on_the_pc) {
     }
 }
 
+struct ForwardHint {
+    explicit ForwardHint(bool on) { me_forward_hint = on; }
+    ~ForwardHint() { me_forward_hint = false; }
+};
+
+// Edge, the wall before Rooftop_Action: the thumb 21 degrees off forward, the PC goes over it, ours hung on it. The scripts of
+// the moves ask for the hint "forward", and SetInputHint gives it by the axes. Every place of the stick, three times: with the
+// axes that the bindings of the PC give, through ours, and through ours with forward_hint.flag.
+TEST(me_flight_forward_hint_as_on_the_pc) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage_dir = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage_dir) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    struct Answer {
+        int hint;
+        bool most, let_go;
+        float axes[4];
+        bool operator==(const Answer&) const = default;
+    };
+    enum { Pc, Today, Flag };
+    std::vector<Answer> answers[3];
+    for (const bool flag : {false, true}) {
+        const ForwardHint switched{flag};
+        Sp01VitaSession session;
+        flight_at(session, data, stage_dir, "Office_AfterCS");
+        for (int i = 0; i < 60; ++i) idle_tick(session, i);
+        LedgeStage stage{session};
+        auto& w = stage.w;
+        auto* player = w.local_player();
+        auto* input = player->player_input();
+        const auto ask = [&](std::vector<Answer>& out) {
+            // With the wait for the stick to be let go, and without.
+            for (const bool passed : {false, true}) {
+                w.set_bool(stage.pc, "bLeftThumbStickPassedDeadZone", passed);
+                player->set_axis("aTurn", pad_binding_axis(200, false, .3f));
+                player->set_axis("aLookUp", pad_binding_axis(90, false, .3f));
+                w.event_parms(input, "PreProcessInput", [](Function* fn, uint8_t* args) {
+                    const float dt = 1.f / 30;
+                    std::memcpy(args + fn->find_prop(names().make("DeltaTime"))->offset, &dt, sizeof dt);
+                });
+                Answer got{w.get_byte(stage.pawn, "MoveActionHint"), w.get_bool(stage.pawn, "bMoveActionMax"),
+                           w.get_bool(stage.pc, "bLeftThumbStickPassedDeadZone"), {}};
+                for (int i = 0; i < 4; ++i) got.axes[i] = w.get_float(input, std::array{"aBaseY", "aStrafe", "aTurn", "aLookUp"}[i]);
+                out.push_back(got);
+            }
+        };
+        for (int lx = 0; lx < 256; ++lx) for (int ly = 0; ly < 256; ++ly) {
+            if (!flag) {
+                player->begin_frame();
+                player->set_axis("aStrafe", float(PadBindingAxis{pad_binding_axis(lx, false, 0).raw, .3f, 1.f}));
+                player->set_axis("aBaseY", float(PadBindingAxis{pad_binding_axis(ly, true, 0).raw, .3f, 1.f}));
+                ask(answers[Pc]);
+            }
+            player->begin_frame();
+            player->set_axis("aBaseY", pad_binding_axis(ly, true, .3f));
+            player->set_axis("aStrafe", pad_binding_axis(lx, false, .3f));
+            ask(answers[flag ? Flag : Today]);
+        }
+    }
+    const auto along = [](int hint) { return hint == 3 || hint == 4; };
+    int forward = 0, missed_today = 0, missed = 0, changed = 0, other = 0, axes = 0;
+    for (size_t i = 0; i < answers[Pc].size(); ++i) {
+        const auto &pc = answers[Pc][i], &today = answers[Today][i], &flag = answers[Flag][i];
+        forward += along(pc.hint);
+        missed_today += along(pc.hint) && today.hint != pc.hint;
+        missed += along(pc.hint) && flag.hint != pc.hint;
+        axes += !std::equal(flag.axes, flag.axes + 4, today.axes) || flag.let_go != today.let_go;
+        if (flag == today) continue;
+        ++changed;
+        other += !along(pc.hint) || along(today.hint) || flag.hint != pc.hint || flag.most != pc.most;
+    }
+    std::printf("    %zu places of the stick, %d forward or back on the PC: ours misses %d of them, with the flag %d. "
+                "The flag changes %d places, %d of them otherwise, and the axes of %d\n",
+                answers[Pc].size(), forward, missed_today, missed, changed, other, axes);
+    CHECK(missed_today > 0);
+    CHECK_EQ(missed, 0);
+    CHECK_EQ(changed, missed_today);
+    CHECK_EQ(other, 0);
+    CHECK_EQ(axes, 0);
+}
+
+// The same in the moves: a run up a wall and the reach from a ledge to the one above it, with the thumb off forward.
+TEST(me_flight_forward_hint_climbs_and_reaches_up) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage_dir = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage_dir) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    const auto* up = std::find_if(std::begin(ledges), std::end(ledges), [](const LedgeCase& at) {
+        return at.push == LedgePush::Up && at.moves && std::string_view(at.checkpoint) == "After_Office";
+    });
+    CHECK(up != std::end(ledges));
+    enum { Today, Flag, Pc };
+    struct Move { int climbs; Vec3 to; };
+    std::vector<Move> seen[3];
+    constexpr int thumb[] = {0, 14, 20, 28, 35, -14, -20, -28, -35};
+    for (const int way : {Today, Flag, Pc}) {
+        const ForwardHint switched{way == Flag};
+        Sp01VitaSession session;
+        flight_at(session, data, stage_dir, "After_Office");
+        for (int i = 0; i < 60; ++i) idle_tick(session, i);
+        LedgeStage stage{session};
+        // A shot makes her stumble in the jump. The policemen of the checkpoint are no part of this.
+        auto* police = stage.w.linker().find_class("TdGame.TdBotPawn");
+        const auto alone = [&] {
+            for (auto* actor : std::vector<Object*>(stage.w.actors().begin(), stage.w.actors().end()))
+                if (actor && stage.w.is_live(actor) && actor->is_a(police)) stage.w.event(actor, "Suicide");
+        };
+        for (const int degrees : thumb) {
+            alone();
+            PadSample pad{};
+            pad.lx = 128 + int(std::lround(127 * std::sin(degrees * 3.14159265 / 180)));
+            pad.ly = 128 - int(std::lround(128 * std::cos(degrees * 3.14159265 / 180)));
+            if (way == Pc) vita::stick_as_on_pc(pad);
+            stage.let_go();
+            int climbs = 0;
+            for (const float start : {1910.f, 1920.f, 1930.f}) {
+                for (int i = 0; i < 3; ++i) stage.let_go(), stage.tick(5);
+                stage.put({3505.8f, start, 12813.15f}, 16384);
+                stage.tick(25);
+                bool climbed = false;
+                for (int i = 0; i < 30 && !climbed; ++i) {
+                    // The same run in each case, the thumb goes aside with the jump.
+                    if (i < 4) stage.tick(1, 0, 128, 0);
+                    else stage.tick(1, i < 16 ? MeL1 : 0, uint8_t(pad.lx), uint8_t(pad.ly));
+                    climbed = stage.state() == 6;
+                }
+                climbs += climbed;
+            }
+            for (int i = 0; i < 3; ++i) stage.let_go(), stage.tick(20);
+            stage.put({up->hang.x, up->hang.y, up->hang.z + 20}, up->yaw);
+            stage.tick(45);
+            const bool hung = stage.state() == 3;
+            bool moved = false;
+            Vec3 to{};
+            for (int i = 0; i < 40 && !to.z; ++i) {
+                stage.tick(1, i < 3 ? MeL1 : 0, uint8_t(pad.lx), uint8_t(pad.ly));
+                if (moved && stage.state() != 31) to = stage.place();
+                moved |= stage.state() == 31;
+            }
+            std::printf("    %s, %3d degrees off: climbs %d of 3, %s %.1f %.1f %.1f\n", way == Today ? "ours" : way == Flag ? "flag" : "PC", degrees,
+                        climbs, !hung ? "no hang" : moved ? "goes to" : "stays", double(to.x), double(to.y), double(to.z));
+            CHECK(hung);
+            seen[way].push_back({climbs, to});
+        }
+    }
+    const auto up_there = [&](Vec3 at) { return std::fabs(at.x - up->to.x) < .3f && std::fabs(at.z - up->to.z) < .3f; };
+    for (size_t i = 0; i < std::size(thumb); ++i) {
+        const int off = std::abs(thumb[i]);
+        const auto &today = seen[Today][i], &flag = seen[Flag][i], &pc = seen[Pc][i];
+        CHECK_EQ(pc.climbs, off < 30 ? 3 : 0);
+        CHECK_EQ(up_there(pc.to), off < 30);
+        CHECK_EQ(flag.climbs, pc.climbs);
+        CHECK_EQ(up_there(flag.to), up_there(pc.to));
+        CHECK_EQ(today.climbs, off < 17 ? 3 : 0);
+        CHECK_EQ(up_there(today.to), off < 17);
+    }
+}
+
 TEST(me_flight_ledge_transfers) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
