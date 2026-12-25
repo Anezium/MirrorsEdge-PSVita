@@ -231,6 +231,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A line meets the hulls and the BSP tree, and triangles keep their own normal](rule-line-meets-solids.md) | engine | host-proven | Lines carry sight, shots and the search for floors and ledges. |
 | [A link between two covers has the cost of the engine](rule-links-between-covers.md) | engine | host-proven | A guard could follow a cover slip, a mantle or a wall climb of the engine, moves that no pawn of this game can do. |
 | [A loose prop of a level has a body, asleep until something asks](rule-loose-props-of-a-level.md) | engine | host-proven | A loose thing of a level moved after a blow or a barge only. |
+| [A loose prop takes its solid shape along when it moves](rule-a-moved-prop-takes-its-walls-along.md) | engine | host-proven | Three faults of [the loose props](rule-loose-props-of-a-level.md), found by a reading of the code: 1. |
 | [A mesh without simple collision answers with its triangles](rule-mesh-without-simple-collision.md) | engine | host-proven | A floor of the storm drain let every box through, and a glass wall of the lobby let boxes and lines through. |
 | [A move touches the volumes it crosses](rule-volumes-along-a-move.md) | engine | host-proven | In Jacknife the player lands on a girder that must turn under her. |
 | [A mover pushes who stands in its way](rule-a-mover-pushes-who-stands-in-its-way.md) | engine | host-proven | A door that opened went through her, and a lift door closed on her without a word. |

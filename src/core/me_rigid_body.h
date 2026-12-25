@@ -65,7 +65,9 @@ public:
     Object* part(const Object* actor) const;
     // Every change of the speed of a body wakes it.
     void wake(Object* component);
-    void sleep(Object* component);
+    void sleep(World& world, Object* component);
+    // Drops the new body of a prop that still sleeps where the level put it.
+    bool leave(Object* component);
     // AddRadialImpulse on one component, 0x00d44fb0. `speed`: a change of speed, else the mass divides it.
     void blast(World& world, Object* component, Object* whole, Vec3 origin, float radius, float strength, bool fades, bool speed);
     void remove(const Object* actor);

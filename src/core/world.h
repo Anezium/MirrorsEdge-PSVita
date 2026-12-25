@@ -156,10 +156,10 @@ public:
     // UWorld::SpawnActor (no collision checks yet). Returns nullptr and sets
     // *why on refusal.
     Object* spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const Rot3& rot,
-                  Object* actor_template, std::string* why, Object* instigator = nullptr);
+                  Object* actor_template, std::string* why, Object* instigator = nullptr, Object* level = nullptr);
     // The two halves of spawn(). Nothing lists the actor in between: no tick,
     // no search and no script finds him. His maker enters or discards him.
-    Object* make_actor(Class* cls, Object* owner, Name tag, Object* actor_template, std::string* why);
+    Object* make_actor(Class* cls, Object* owner, Name tag, Object* actor_template, std::string* why, Object* level = nullptr);
     Object* enter_actor(Object* actor, Object* owner, const Vec3& loc, const Rot3& rot, std::string* why,
                         Object* instigator = nullptr);
     void discard_actor(Object* actor);

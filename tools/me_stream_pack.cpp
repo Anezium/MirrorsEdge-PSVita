@@ -253,7 +253,7 @@ struct Pack {
             Level l{};
             if (key.size() >= sizeof l.name || !expected.count(key)) throw std::runtime_error("bad level " + key);
             std::strcpy(l.name, key.c_str());
-            masks.push_back(members.at(key));
+            masks.push_back(rows_of(members, key, expected.at(key) != 0));
             if (expected.at(key)) {
                 SceneData scene;
                 std::string why;

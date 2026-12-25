@@ -121,6 +121,74 @@ TEST(me_grab_in_a_corner_ends) {
     fall_holds = true;
 }
 
+// The same corner from starts that were played on the PC (62 of them, 33.3 ms, a wall run jump, the stick released or forward).
+// With the view near the wall she grabs, a little off she falls, far off she can stop in the air on the PC too.
+TEST(me_grab_in_a_corner_goes_as_on_the_pc) {
+    Corner game;
+    if (!game.start()) return;
+    auto& w = *game.w;
+    struct Start { Vec3 at, speed; int yaw; float forward; const char* pc; };
+    const Vec3 far{1768.607f, 8854.838f, 3044.861f}, back{1765.607f, 8854.838f, 3044.861f}, fast{550, -5, 480}, near{1890.2f, 8854.2f, 3107.9f}, slow{495, -6, 80};
+    const Start starts[] = {{far, fast, 0, 0, "grab"}, {far, fast, 3000, 0, "grab"}, {far, fast, 8000, 0, "grab"}, {far, fast, -3000, 0, "fall"},
+                            {far, fast, -1000, 0, "fall"},
+                            {far, fast, -5000, 0, "fall"}, {far, fast, -8000, 0, "fall"},
+                            {back, fast, 0, 0, "grab"}, {back, fast, 3000, 0, "grab"}, {back, fast, 8000, 0, "grab"}, {back, fast, -1000, 0, "fall"},
+                            {back, fast, -4000, 0, "fall"}, {back, fast, -16384, 0, "grab"},
+                            {back, fast, -5000, 0, "freeze"}, {back, fast, -8000, 0, "freeze"}, {back, fast, -10000, 0, "freeze"}, {near, slow, 0, 0, "grab"}, {near, slow, 3000, 0, "grab"},
+                            {near, slow, -3000, 0, "fall"}, {far, fast, 0, 1, "vault"}};
+    // Tick by tick against the PC, yaw -5000: with the stick at rest she slides down and falls, with it forward she hangs for good.
+    struct Tick { int tick; Vec3 at; float down; int move; };
+    const auto compare = [&](const char* name, float forward, Vec3 from, Vec3 speed, const std::vector<Tick>& pc) {
+        fall_holds = true;
+        game.fly(from, speed, -5000);
+        for (int i = 0; i <= pc.back().tick; ++i) {
+            game.tick(forward, 0);
+            const auto at = w.get_vec(game.pawn, "Location"), v = w.get_vec(game.pawn, "Velocity");
+            for (const auto& row : pc) {
+                if (row.tick != i) continue;
+                std::printf("    %s tick %d: %.4f %.4f %.4f, down %.3f, move %d; the PC %.4f %.4f %.4f, %.3f, %d\n", name, i, double(at.x), double(at.y),
+                            double(at.z), double(v.z), game.move(), double(row.at.x), double(row.at.y), double(row.at.z), double(row.down), row.move);
+                CHECK(std::fabs(at.x - row.at.x) < .02f && std::fabs(at.y - row.at.y) < .02f && std::fabs(at.z - row.at.z) < .02f);
+                CHECK_NEAR(v.z, row.down, .5f);
+                CHECK_EQ(game.move(), row.move);
+            }
+        }
+    };
+    compare("slides", 0, {1882.2310f, 8854.2070f, 3107.3457f}, {495, -6, 45},
+            {{0, {1895.00073f, 8854.05176f, 3107.8186f}, -16.626f, 12}, {1, {1895.09265f, 8854.18066f, 3106.37549f}, -69.9609f, 14},
+             {2, {1895.1095f, 8854.3125f, 3103.15454f}, -123.296f, 14}});
+    compare("the same, forward", 1, {1882.2310f, 8854.2070f, 3107.3457f}, {495, -6, 45},
+            {{0, {1895.47339f, 8854.18262f, 3107.95679f}, -8.335f, 12}, {1, {1895.47339f, 8854.18262f, 3107.95679f}, 0, 14},
+             {59, {1895.47339f, 8854.18262f, 3107.95679f}, 0, 14}});
+    compare("hangs", 0, {1895.4734f, 8854.1826f, 3107.9568f}, {397.2729f, -.7324f, -8.3350f},
+            {{0, {1895.47339f, 8854.18262f, 3107.95679f}, 0, 14}, {59, {1895.47339f, 8854.18262f, 3107.95679f}, 0, 14}});
+    for (const bool pc_rule : {true, false})
+        for (const auto& start : starts) {
+            fall_holds = pc_rule;
+            game.fly(start.at, start.speed, start.yaw);
+            int into = 0, still = 0, longest = 0;
+            std::string how;
+            Vec3 last = start.at;
+            for (int i = 0; i < 61 && how.empty(); ++i) {
+                game.tick(start.forward, 0);
+                const auto at = w.get_vec(game.pawn, "Location");
+                still = at.x == last.x && at.y == last.y && at.z == last.z ? still + 1 : 0;
+                longest = std::max(longest, still);
+                last = at;
+                into += game.move() == 14;
+                if (game.move() == 3) how = "grab";
+                else if (game.move() == 9) how = "vault";
+                else if (w.get_byte(game.pawn, "Physics") == 1) how = "fall";
+            }
+            if (how.empty()) how = longest > 30 ? "freeze" : "open";
+            std::printf("    %s x %.0f yaw %6d stick %.0f: %s, %d in IntoGrab, still %d, at %.2f %.2f %.2f; the PC: %s\n", pc_rule ? "PC rule" : "help   ",
+                        double(start.at.x), start.yaw, double(start.forward), how.c_str(), into, longest, double(last.x), double(last.y), double(last.z), start.pc);
+            if (pc_rule) CHECK(std::string(start.pc).find(how) != std::string::npos);
+            else CHECK(how != "freeze");
+        }
+    fall_holds = true;
+}
+
 // A fall that moves is the same with and without the rule, to the last bit.
 TEST(me_grab_a_fall_that_moves_is_the_one_of_the_pc) {
     Corner game;

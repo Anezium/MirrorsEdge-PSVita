@@ -3,11 +3,22 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <map>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "vita/level_resident.h"
 
 namespace amr::vita::levels {
+
+// The rows of a pack that hold a level. One without a picture needs no place, so no row has to name it.
+inline uint64_t rows_of(const std::map<std::string, uint64_t>& members, const std::string& level, bool drawn) {
+    const auto found = members.find(level);
+    if (found != members.end()) return found->second;
+    if (drawn) throw std::runtime_error(level + " has a picture and is in no row of levels");
+    return 0;
+}
 
 // Each list describes usable holes after persistent allocations. Preserve
 // their order and never coalesce across a hole. All three are kernel banks,
