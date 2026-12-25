@@ -62,7 +62,8 @@ void TitleCity::draw(Renderer& renderer, MeTitle& title) {
     }
     if (!seen_) return renderer.present_me_hud_frame();
     if (const auto* state = title.world().vm().me_state)
-        looks_->capture(state->material_params, [&](size_t material, size_t look) { renderer.set_material_look(material, look); });
+        looks_->capture(state->material_params, title.world().get_float(title.world().world_info(), "TimeSeconds"),
+                        [&](size_t material, size_t look) { renderer.set_material_look(material, look); });
     renderer.select_me_post(camera_);
     renderer.apply_scene_snapshot(movers_->sync(title.world(), nullptr));
     renderer.draw_frame(camera_, nullptr);
