@@ -53,7 +53,6 @@ live_camera.cpp | 1 | lent | if (out) std::memcpy(out, &actor, sizeof actor);
 live_camera.cpp | 1 | lent | std::memcpy(info + p->offset, &hit.actor, sizeof hit.actor);
 live_camera.cpp | 1 | lent | std::memcpy(info + p->offset, &hit.component, sizeof hit.component);
 live_camera.cpp | 1 | lent | std::memcpy(vt + target->offset, &actor, sizeof actor);
-matinee.cpp | 1 | call | if (auto* to = fn->find_prop(names().make("NewViewTarget"))) std::memcpy(args + to->offset, &target, sizeof target);
 matinee.cpp | 1 | call | std::memcpy(out.data, sets.data(), sets.size() * sizeof(Object*));
 me_ai.cpp | 1 | call | if (auto* p = fn->find_prop(names().make("TargetArea"))) std::memcpy(parms + p->offset, &area, sizeof area);
 me_cover.cpp | 1 | lent | if (link) std::memcpy(link, &best, sizeof best);
@@ -116,7 +115,7 @@ natives_engine.cpp | 1 | lent | std::memcpy(info + p->offset, &hit.actor, sizeof
 natives_engine.cpp | 1 | lent | std::memcpy(info + p->offset, &hit.component, sizeof(Object*));
 natives_engine.cpp | 1 | lent | std::memcpy(material_out, &material, sizeof material);
 natives_engine.cpp | 1 | lent | std::memcpy(out + p->offset, &value, sizeof(value));
-natives_engine.cpp | 3 | lent | std::memcpy(out, &a, sizeof a);
+natives_engine.cpp | 2 | lent | std::memcpy(out, &a, sizeof a);
 natives_engine.cpp | 1 | call | std::memcpy(parms + p->offset, &pawn, sizeof pawn);
 natives_engine.cpp | 1 | call | std::memcpy(parms + p->offset, arg, sizeof(Object*));
 natives_engine.cpp | 1 | local | std::memcpy(record.data() + p->offset, &asset, sizeof asset);
