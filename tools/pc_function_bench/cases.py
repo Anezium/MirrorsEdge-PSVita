@@ -1260,12 +1260,12 @@ def on_the_ground_or_under(m, this, args):
     a, b = (list(vector(m, at)) for at in (args[3], args[2]))
     if args[4] != 0x2086 or a[:2] != b[:2] or any(vector(m, args[5])):
         return on_the_ground(m, this, args)
-    a, b = [real(x) for x in a], [real(x) for x in b]  # what is under a goal that falls: the exact height
+    a, b = [real(x) for x in a], [real(x) for x in b]  # what is under a goal that falls: as a ray meets it
     hit = Ground(m.log['values']).sweep(a, b, 0.)
     t, at, slope = hit or (1., b, 0.)
+    if hit:
+        t, at = pulled_back(t, a, b)
     m.uc.mem_write(args[0] + 4, struct.pack('<I7f', m.objects['wall'] if hit else 0, *at, 0., 0., slope, t))
-    if hit:  # a mesh, always
-        m.uc.mem_write(args[0] + 8, struct.pack('<3I', *contacts.reported(bits(t) | 1, vector(m, args[3]), vector(m, args[2]), args[4])[1]))
     return int(not hit)
 
 
