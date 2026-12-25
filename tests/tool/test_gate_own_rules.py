@@ -116,6 +116,23 @@ class OwnRules(unittest.TestCase):
         reason = dict(id="native/Game.Flyer.Rest", hash="", state="harmless", read="part", reason="the PC body is empty")
         self.assertEqual(self.judge(now, now, [self.row(now, "land"), reason], named=named).reds, {})
 
+    def test_a_stock_fault_of_the_same_name_does_not_clear_an_accepted_one(self):
+        other = LAND.replace("World& w", "World& w, int") % "2 * 7"
+        now = CLIMB + other + LAND % 7
+        named = self.accepted(now, CLIMB + other)
+        self.assertEqual(len(named), 1)
+        rows = [dict(id=f.id, hash=f.hash, state="fault", read="whole", reason="seen") for f in own_rules.functions(FILE, now) if f.name == "land"]
+        self.assertEqual(self.judge(now, now, rows).reds, {})
+        self.assertEqual(set(self.judge(now, now, rows, named=named).reds), {"own-rule-new-fault"})
+
+    def test_an_accepted_item_that_is_not_in_the_parent_is_red(self):
+        now = CLIMB + LAND % 7
+        named = self.accepted(now)
+        for change in (dict(detail="another text"), dict(detail="line 5, hash 0123456789ab: other"), dict(item="fly.cpp:climb"),
+                       dict(code="native-without-rule", item="Game.Flyer.Rest")):
+            with self.subTest(change):
+                self.assertIn("parent-receipt", self.judge(now, now, named=[named[0] | change]).reds)
+
     def test_a_row_needs_a_known_state_and_a_reason(self):
         for change in (dict(state="fine"), dict(read="most"), dict(reason=" ")):
             with self.subTest(change):

@@ -282,6 +282,62 @@ class Needs(unittest.TestCase):
         (table / "states.tsv").write_text(good + "pc/000000a2\tFlyer.vf_008\tnamed\t\t\t\t\n" + "".join(f"case/{n}\tcase\topen\t\t\t\t\n" for n in (1, 2)))
         self.assertEqual(self.release(**self.receipt(*named)).reds, {})
 
+    def asked_again(self, state, engine=ENGINE, **entry):
+        """The red items of a release on a parent with one accepted fall, when the row of the function has `state` now, or is gone."""
+        table = self.table = self.dir / "data/needs"
+        self.engine(engine)
+        if state:
+            self.rows["pc/000000a1"] = dict(id="pc/000000a1", name="Flyer.TickSpecial", state=state, touches="Speed Thrust")
+        else:
+            self.rows.pop("pc/000000a1", None)
+        for n in ("1", "2"):  # two changes of the table, so that its own last one shows no fall
+            self.rows["case/0"] = dict(id="case/0", name="n", state="open", note=n)
+            self.save()
+            git(table, "commit", "-aqm", "x", "--allow-empty")
+        return self.release(**self.receipt(self.named("pc/000000a1", **entry))).reds
+
+    def test_a_fall_is_repaired_at_the_state_that_it_fell_from(self):
+        self.configured(faults=())
+        one, gone = "Flyer.TickSpecial: named to part", "Flyer.TickSpecial: named to gone"
+        two = one + "; Flyer.TickSpecial: part to absent, src no longer names Speed"
+        less = ENGINE.replace("Thrust += Speed; ", "Thrust += 1; ")
+        for detail in (one, two):
+            fall = dict(code="state-falls", detail=detail)
+            self.assertEqual(self.asked_again("part", less, **fall), {"state-falls": {"pc/000000a1": one}})
+            self.assertEqual(self.asked_again("named", **fall), {})
+        self.assertEqual(self.asked_again(None, code="state-falls", detail=one), {"id-gone": {"pc/000000a1": gone}})
+        self.assertEqual(self.asked_again(None, code="id-gone", detail=gone), {"id-gone": {"pc/000000a1": gone}})
+        self.assertEqual(set(self.asked_again("open", code="id-gone", detail=gone)), {"state-falls"}, "back, but not as it was")
+        self.assertEqual(self.asked_again("named", code="id-gone", detail=gone), {})
+
+    def test_a_fall_over_two_packages_keeps_the_first_state(self):
+        self.configured(faults=())
+        absent = ENGINE.replace("Thrust += Speed; ", "")
+        second = self.asked_again("part", absent, code="state-falls", detail="Flyer.TickSpecial: named to part")
+        self.assertIn("part to absent", second["state-falls"]["pc/000000a1"])
+        third = self.asked_again("part", ENGINE.replace("Thrust += Speed; ", "Thrust += 1; "), code="state-falls", detail=second["state-falls"]["pc/000000a1"])
+        self.assertEqual(third, {"state-falls": {"pc/000000a1": "Flyer.TickSpecial: named to part"}})
+
+    def test_an_accepted_item_that_cannot_be_asked_again_is_red_and_nobody_can_accept_that(self):
+        self.configured(faults=())
+        for code, item, detail in (("state-falls", "pc/000000a1", "it fell"), ("id-gone", "pc/000000a1", "Flyer.TickSpecial"),
+                                   ("vita-conditionals", "src/core/none.cpp", "0 before, 1 now. text"), ("own-rule", "a.cpp:build", "line 2, hash 0a: text"),
+                                   ("native-without-rule", "Game.Flyer.Rest", "text"), ("a-later-code", "x", "text")):
+            with self.subTest(code):
+                where = self.receipt(self.named(item, code=code, detail=detail))
+                v = self.release(**where)
+                self.assertEqual(set(v.reds), {"parent-receipt"})
+                taken = [self.named(i, code="parent-receipt", detail=d) for i, d in v.reds["parent-receipt"].items()]
+                self.assertEqual(set(self.release(accepted=taken, **where).reds), {"acceptance-unused", "parent-receipt"})
+
+    def test_a_release_names_its_parent_or_a_person_says_that_it_has_none(self):
+        self.configured(faults=())
+        v = self.release()
+        self.assertEqual(set(v.reds), {"no-parent"})
+        first = self.named("config", code="no-parent", detail=v.reds["no-parent"]["config"], reason="the first release of a game")
+        self.assertEqual(self.release(accepted=[first]).reds, {})
+        self.assertEqual(self.release(commit=None).reds, {})
+
     def test_a_release_needs_the_receipt_of_its_parent(self):
         self.configured(faults=())
         whole = self.receipt()

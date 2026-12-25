@@ -32,6 +32,9 @@ DERIVED = ("absent", "part", "named", "answered")
 LACKING = ("open", "unread", "opaque", "absent", "part")
 REASONS = ("empty-body", "editor", "stripped")
 SOURCES = (".cpp", ".h", ".inl")
+# What this check asks each time, whatever the parent had. An accepted item of another kind must be found in the parent.
+ASKED_ANYWAY = ("needs-remote", "id-twice", "state-unknown", "note-without-row", "reason-not-verified", "proof-unknown", "not-needed-but-called",
+                "state-without-proof", "host-checks-header", "own-rule-row", "no-parent")
 CALL = re.compile(r"(?<![\w:])(note_once|stop)\(")
 
 
@@ -244,7 +247,7 @@ def check(folder, data, src, parent=None, scenes=(), out=None, repo=None, named=
             v.red("note-without-row", identity, place)
     for r in parent_states(folder):
         if r["id"] not in seen:
-            v.red("id-gone", r["id"], r["name"])
+            v.red("id-gone", r["id"], f"{r['name']}: {r['state']} to gone")
         elif RANK.get(rows[r["id"]][0]["state"], 0) < RANK.get(r["state"], 0):
             v.red("state-falls", r["id"], f"{r['name']}: {r['state']} to {rows[r['id']][0]['state']}")
     for r in states:
@@ -267,19 +270,30 @@ def check(folder, data, src, parent=None, scenes=(), out=None, repo=None, named=
         if r["state"] in ("accepted", "compared") and not proof:
             v.red("state-without-proof", r["id"], f"{r['name']}: {r['state']}")
 
-    for e in named:  # the table was committed since: its own last change no longer shows these
-        fell = re.search(r": ([\w-]+) to [\w-]+(?:,.*)?$", e["detail"])
-        if e["code"] == "id-gone" and e["item"] not in seen:
-            v.red("id-gone", e["item"], e["detail"])
-        elif e["code"] == "state-falls" and fell and e["item"] not in v.reds.get("state-falls", {}):
-            state = rows[e["item"]][0]["state"] if e["item"] in seen else "open"
-            if RANK[state] < RANK[fell[1]]:
-                v.red("state-falls", e["item"], f"{e['detail'][:fell.start()]}: {fell[1]} to {state}")
+    for e in named:  # the table was committed since: its own last change no longer shows what fell before
+        if e["code"] in ("id-gone", "state-falls"):
+            falls = re.findall(rf"(?:^|; )(.*?): ({'|'.join(RANK)}) to (?:gone|{'|'.join(RANK)})\b", e["detail"])
+            if not falls:
+                v.red("parent-receipt", e["item"], f"{e['code']}: from which state did it fall? {e['detail']}")
+                continue
+            name, best = max(((n, state) for n, state in falls), key=lambda fall: RANK[fall[1]])
+            if e["item"] not in seen:
+                v.red("id-gone", e["item"], f"{name}: {best} to gone")
+            elif RANK[rows[e["item"]][0]["state"]] < RANK[best]:
+                v.red("state-falls", e["item"], f"{name}: {best} to {rows[e['item']][0]['state']}")
+        elif e["code"] not in (*ASKED_ANYWAY, *own_rules.COMPARED, own_rules.NATIVE_RED, "vita-conditionals"):
+            v.red("parent-receipt", e["item"], f"{e['code']}: this check does not know how to ask it again")
 
     counts = vita_conditionals(sources)
     old = tree(repo or src, parent) if parent else None
     before = vita_conditionals(old) if parent else {}
-    before |= {e["item"]: int(e["detail"].split()[0]) for e in named if e["code"] == "vita-conditionals"}
+    for e in named:
+        if e["code"] == "vita-conditionals":
+            count = re.match(r"(\d+) before, ", e["detail"])
+            if count and e["item"] in before:
+                before[e["item"]] = int(count[1])
+            else:
+                v.red("parent-receipt", e["item"], f"{e['code']}: no such file in the parent, or no number in {e['detail']!r}")
     if not parent:
         v.grey("no-parent", "vita-conditionals", "without the commit before this one, their number was not compared")
     for path, count in sorted(counts.items()) if parent else ():
@@ -294,6 +308,8 @@ def check(folder, data, src, parent=None, scenes=(), out=None, repo=None, named=
         program = own_rules.program(folder)
         own_rules.check(v, read_table(folder / "own-rules.tsv"), sources, old, {n.split(".")[0] for n in data.natives},
                         program and program.deviations, named)
+    elif lost := [e for e in named if e["code"] in (*own_rules.COMPARED, own_rules.NATIVE_RED)]:
+        v.red("parent-receipt", "own-rules.tsv", f"the table is not there, so {len(lost)} accepted items are not asked again")
 
     order = []
     for identity, (row, name, rate) in rows.items():
@@ -383,15 +399,21 @@ def named_in_parent(path, parent, repo):
 def from_config(config, game, src, commit=None):
     """The check that a release configuration asks for: "needs": {"data": MirrorsEdge-Data, "parent": REV,
     "parent_receipt": its receipt.json}. Its list "accepted" names red items of this check that a person took for one
-    commit; see accept(). Those of the parent do not pass on. A release (it gives its commit) must have that receipt."""
+    commit; see accept(). Those of the parent do not pass on. A release (it gives its commit) must have that receipt, and
+    nobody can accept that it is missing or that it does not fit."""
     c = config["needs"]
     root, repo = Path(c["data"]).expanduser(), config.get("repo")
     named, why = named_in_parent(c.get("parent_receipt"), c["parent"], Path(repo).expanduser() if repo else src) if c.get("parent") else ((), None)
     v = check(root / "needs", Data(root / "reports/difference-finder", root / "reports/campaign-scan"), src, c.get("parent"),
               [s["name"] for s in game.get("night", {}).get("scenes", [])], root / "needs/joined.tsv", repo and Path(repo).expanduser(), named)
+    if commit and not c.get("parent"):
+        v.red("no-parent", "config", "a release names the commit that it goes on top of")
+    unfit = v.reds.pop("parent-receipt", {})
+    accept(v, c.get("accepted", []), commit)
+    for item, detail in unfit.items():
+        v.red("parent-receipt", item, detail)
     if why:
         (v.red if commit else v.grey)("parent-receipt", c["parent"], why)
-    accept(v, c.get("accepted", []), commit)
     return v
 
 

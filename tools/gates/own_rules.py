@@ -26,6 +26,7 @@ from pathlib import Path
 COLUMNS = "id hash state read reason".split()
 STATES = ("ok", "harmless", "fault")
 FOLDER = "src/core/"
+COMPARED, NATIVE_RED = ("own-rule", "own-rule-unchecked", "own-rule-new-fault"), "native-without-rule"  # red against the parent only
 
 ADDRESS = re.compile(r"\b(?:0x)?(0[01][0-9A-Fa-f]{6})\b")
 HEAD = re.compile(r"^( {0,4})(?!(?:namespace|struct|class|enum|if|for|while|switch|else|do|try|return|case)\b|#|//|\}|\{)(\S.*\(.*)$")
@@ -87,7 +88,8 @@ def program(folder):
 
 def check(v, rows, sources, before, packages, deviations, named=()):
     """before: the sources of the parent, or None. packages: those of this game's natives. deviations: see program().
-    named: the red items that a person accepted in the parent. They are no stock, so each is asked again."""
+    named: the red items that a person accepted in the parent. They are no stock, so each is asked again. One that meets
+    nothing in the parent would be asked by nobody, so it is red (parent-receipt)."""
     judged = {}
     for r in rows:
         if r["state"] not in STATES or r["read"] not in ("whole", "part"):
@@ -111,7 +113,16 @@ def check(v, rows, sources, before, packages, deviations, named=()):
     if before is None:
         return
 
-    parent = [f for f in of(before) if not any(e["item"] == f.id and f"hash {f.hash}:" in e["detail"] for e in named)]
+    parent, there, accepted = of(before), natives(before), set()
+    for e in named:
+        found = {(e["item"], mark) for mark in re.findall(r"\bhash (\w+):", e["detail"])} if e["code"] in COMPARED else ()
+        if e["code"] in COMPARED and (not found or found - {(f.id, f.hash) for f in parent}):
+            v.red("parent-receipt", e["item"], f"{e['code']}: no such function in the parent, {e['detail']}")
+        elif e["code"] == NATIVE_RED and e["item"] not in there:
+            v.red("parent-receipt", e["item"], f"{e['code']}: no such native in the parent")
+        accepted |= set(found)
+    parent = [f for f in parent if (f.id, f.hash) not in accepted]
+    wrong_before = {i for i, _ in accepted}  # another function of the same name in the file does not make its fault an old one
     old, same = {f.hash for f in parent}, collections.defaultdict(list)
     for f in parent:
         same[f.id].append(f)
@@ -131,7 +142,7 @@ def check(v, rows, sources, before, packages, deviations, named=()):
             if not row or row["state"] == "ok":
                 v.red("own-rule", f.id, what)
                 continue
-            if row["state"] == "fault" and not any(any(deviations(g.code, g.addresses)) for g in same[f.id] if g.addresses):
+            if row["state"] == "fault" and (f.id in wrong_before or not any(any(deviations(g.code, g.addresses)) for g in same[f.id] if g.addresses)):
                 v.red("own-rule-new-fault", f.id, what)
                 continue
         if row and row["read"] == "whole":
@@ -139,7 +150,7 @@ def check(v, rows, sources, before, packages, deviations, named=()):
         else:
             v.grey("pc-not-read-whole", f.id, place)
 
-    by_name, known = collections.defaultdict(list), natives(before).keys() - {e["item"] for e in named if e["code"] == "native-without-rule"}
+    by_name, known = collections.defaultdict(list), there.keys() - {e["item"] for e in named if e["code"] == NATIVE_RED}
     for f in now:
         by_name[f.name].append(f)
     reasons = {r["id"] for r in judged.values() if r["state"] == "harmless"}
@@ -149,4 +160,4 @@ def check(v, rows, sources, before, packages, deviations, named=()):
         if any(f.addresses for f in by_name[name]) or "native/" + path in reasons:
             v.green("native")
         else:
-            v.red("native-without-rule", path, f"{name or 'its function'} names no PC address, and no row gives a reason")
+            v.red(NATIVE_RED, path, f"{name or 'its function'} names no PC address, and no row gives a reason")
