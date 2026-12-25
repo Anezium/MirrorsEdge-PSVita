@@ -323,11 +323,32 @@ TEST(me_scene_campaign_flight_shared_textures_and_live_bindings) {
             CHECK(states.at(i).resolved);
         }
         if (zone != 2) continue;
-        std::set<int> hidden;
+        std::set<int> hidden, shown;
         for (const auto& draw : scene.draws)
-            if (draw.flags & kSceneInitiallyHidden) hidden.insert(draw.binding_index);
-        CHECK_EQ(hidden.size(), 96u);
+            (draw.flags & kSceneInitiallyHidden ? hidden : shown).insert(draw.binding_index);
         CHECK(!hidden.count(-1));
+        // A mesh is hidden with all its draws. The one other hidden draw is the advertisement on the screen of the lift, over the
+        // news that show: a SeqAct_SetMaterial of the maps puts it on later.
+        CHECK_EQ(std::count_if(hidden.begin(), hidden.end(), [&](int i) { return !shown.count(i); }), 96);
+        const auto worn_materials = amr::me::worn_materials(rt.linker);
+        std::vector<std::string> waiting;
+        for (const auto& draw : scene.draws) {
+            if (!(draw.flags & kSceneInitiallyHidden) || !shown.count(draw.binding_index)) continue;
+            WornMaterial worn;
+            CHECK(worn.parse(scene.materials.at(draw.material_index).name));
+            const auto& b = scene.bindings.at(draw.binding_index);
+            bool asked = false;
+            for (const auto& [surface, materials] : worn_materials) {
+                const auto [mesh, section] = surface;
+                if (mesh->path() != b.component || worn.where != mesh->package->name() + '|' + b.component + '|' + std::to_string(section)) continue;
+                asked = std::any_of(materials.begin(), materials.end(), [&](const auto* m) { return m && m->path() == worn.asked; });
+            }
+            CHECK(asked);
+            waiting.push_back(b.actor + " " + worn.asked);
+        }
+        CHECK(waiting == std::vector<std::string>{"Escape_Intro-Off_Spt.TheWorld.PersistentLevel.InterpActor_1 "
+                                                  "M_LCDScreens.ElevatorAds.MI_SP01b_ElevatorAd_01"});
+        for (const auto& one : waiting) std::printf("    waits for Kismet: %s\n", one.c_str());
         std::ifstream components(dir / "components.tsv");
         unsigned door_draws = 0;
         while (std::getline(components, line)) {
