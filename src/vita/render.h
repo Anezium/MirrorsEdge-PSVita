@@ -1088,7 +1088,7 @@ private:
             const SceGxmProgramParameter *wvp = nullptr, *tile = nullptr, *flip = nullptr, *picture = nullptr, *behind = nullptr, *cover = nullptr;
         } vertex[2];                     // sprites, meshes
         Program fragment[2][2];          // [two pictures][light behind]
-        SceGxmFragmentProgram* fs[2][2]{};
+        SceGxmFragmentProgram* fs[2][2][2]{};  // the same behind [mesh]: a fragment program is made for one vertex program
         const SceGxmProgramParameter* mix[2][2]{};
         unsigned sampler[2][2]{};
         bool ready = false;

@@ -22,7 +22,7 @@ __nativecolor __regformat unsigned char4 main(
     half3 light = texel.rgb * texel.rgb;  // the cook stores the square root
     half3 there = decodeFrame(half3(frame.rgb));
     half cover = saturate(texel.a * picture.a + behind.a);
-    cover *= uMix.y;
+    cover = saturate(cover * uMix.y);
     light *= picture.rgb;
     half3 sum = encodeXbox(there * (1.0 - cover * uMix.x) + cover * light);
     return unsigned char4(unsigned char3(sum * 255.0 + 0.5), frame.a);
