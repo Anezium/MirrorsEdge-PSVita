@@ -3186,8 +3186,9 @@ void n_SetPhysicsAsset(Vm& vm, Frame& f, Object* self, uint8_t*) {
 // streets are InterpActors, and those have bNoDelete.
 void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* mesh = vm.get_object(f);
-    bool force = vm.get_bool(f);
-    if (!vm.last_parm_given()) force = false;
+    const bool pc = vm.linker().profile() == GameProfile::MirrorsEdge;  // its function has the mesh alone
+    bool force = !pc && vm.get_bool(f);
+    if (!pc && !vm.last_parm_given()) force = false;
     vm.finish(f);
     World& w = W(vm, f);
     Object* current = nullptr;
@@ -3198,7 +3199,6 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (mesh != current || force) {
         Object* owner = obj_ref(w, self, "Owner");
         if (!owner && self) owner = self->outer;
-        const bool pc = w.linker().profile() == GameProfile::MirrorsEdge;
         const bool owner_static =
             owner && (w.get_bool(owner, "bStatic") || (!pc && w.get_bool(owner, "bNoDelete")));
         if (!owner_static && p && p->pk == PropKind::Object && self->props) {

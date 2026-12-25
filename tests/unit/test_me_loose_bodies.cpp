@@ -313,7 +313,7 @@ TEST(me_loose_prop_a_broken_plate_falls) {
             if (o && o->package && o->package->name() == "Subway_Train_Spt" && o->export_index + 1 == number) return o;
         return static_cast<Object*>(nullptr);
     };
-    Object *take_away = node(6335), *hangs = node(2490), *place = node(2702), *factory = node(2);
+    Object *take_away = node(6337), *hangs = node(2554), *place = node(2706), *factory = node(3);
     CHECK(take_away && hangs && place && factory);
     if (!take_away || !hangs || !place || !factory) return;
     const auto* kind = w.linker().find_class("Engine.KActorSpawnable");
@@ -325,9 +325,9 @@ TEST(me_loose_prop_a_broken_plate_falls) {
     game.floor({at.x, at.y, at.z - 300});
     CHECK(!plate() && w.is_live(hangs));
     CHECK(w.kismet()->activate_input(take_away, 0));
-    for (int i = 0; i < 8; ++i) w.kismet()->tick(kTick);
+    for (int i = 0; i < 20; ++i) w.kismet()->tick(kTick);  // SpawnDelay is half a second
     auto* made = plate();
-    CHECK(made && !w.is_live(hangs));
+    CHECK(made && w.get_bool(hangs, "bHidden") && !w.get_bool(hangs, "bCollideActors"));  // bNoDelete: OnDestroy shuts it down
     if (!made) return;
     CHECK(w.get_object(game.part(made), "StaticMesh") == w.get_object(factory, "StaticMesh") && w.get_object(factory, "StaticMesh"));
     CHECK_NEAR(w.get_vec(made, "DrawScale3D").z, 1.4f, 1e-6f);
@@ -368,6 +368,35 @@ TEST(me_loose_prop_a_factory_gives_speed_and_spin) {
     CHECK_NEAR(speed.y, -40.f, .01f);
     CHECK_NEAR(speed.z, 5.f, .01f);
     CHECK_NEAR(scale.x, .9f, 1e-6f);
+}
+
+// The level itself asks: the weights of the lift in chapter 6, and the wreck of a vent in chapter 7, which it takes away after 5 seconds.
+TEST(me_loose_prop_the_level_drops_weights_and_wreck) {
+    if (!has("Factory_Roof-Lbay_Spt") || !has("Boat_Deck_Spt")) return;
+    const auto run = [](const char* map, std::vector<int> actions, int seconds) {
+        Loose game(map);
+        auto& w = game.w;
+        std::string why;
+        CHECK(w.kismet()->initialize({map}, &why));
+        const auto* kind = w.linker().find_class("Engine.KActorSpawnable");
+        const auto made = [&] {
+            size_t cursor = 0, n = 0;
+            while (auto* a = w.next_actor_of_class(kind, &cursor)) n += w.is_live(a);
+            return n;
+        };
+        CHECK_EQ(made(), size_t(0));
+        for (int number : actions)
+            for (auto* o : w.linker().objects())
+                if (o && o->package && o->package->name() == map && o->export_index + 1 == number) CHECK(w.kismet()->activate_input(o, 0));
+        for (int i = 0; i < 15; ++i) w.kismet()->tick(kTick);
+        const size_t first = made();
+        CHECK_EQ(game.bodies.awake(), first);
+        for (int i = 0; i < seconds * 30; ++i) w.kismet()->tick(kTick);
+        std::printf("    %s: %zu made, %zu left after %d s\n", map, first, made(), seconds);
+        return std::make_pair(first, made());
+    };
+    CHECK(run("Factory_Roof-Lbay_Spt", {1671, 1672}, 1) == std::make_pair(size_t(2), size_t(2)));
+    CHECK(run("Boat_Deck_Spt", {6676, 6677, 6678}, 6) == std::make_pair(size_t(3), size_t(0)));
 }
 
 // A blast of the level (0x00d4a100) asks the collision tree, not a list of classes: a thrown grenade flies away as well.
