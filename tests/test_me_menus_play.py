@@ -29,6 +29,9 @@ WALKS = {  # the place, a save, and what the player does: buttons and numbers of
     "no room": ("story", "", "60 room:1000000 start 30 room:6000000 60 start 30"),
     "volume thrown away": ("story", "", f"{SOFTER} circle 60 cross 60 circle 40"),
     "bag": ("story", "", "10 playable 30 bags op:SeqAct_TdRegisterStat 30 bags", "10 bags"),
+    "hint": ("story", "", "10 playable 30 op:SeqAct_TdTriggerSplashHint 60 cross 60 " + f"{SOFTER} cross 60 circle 40",
+             "10 playable 30 op:SeqAct_TdTriggerSplashHint 60"),  # seen: kept by the next save of the profile, here the one of the options
+    "hint in the training": ("training", "", "60 op:SeqAct_TdTriggerSplashHint 60 cross 60"),
     "volume kept": ("story", "", f"{SOFTER} cross 60 circle 40", f"{SOFTER} circle 60 cross 60"),  # then a second program
     "quit": ("story", "", "60 start 30 up 20 cross 40 cross 40 cross 40"),
     "death": ("story", "", "60 event:pawn:Suicide 60 120 120 120 start 30 circle 30"),
@@ -104,6 +107,17 @@ class Menus(unittest.TestCase):
 
     def scenes(self, name):
         return [(r[1], r[2], r[3]) for r in self.rows(name) if len(r) > 3 and r[0] not in ("op", "order", "volume", "kismet")]
+
+    def test_a_level_opens_its_hint_once(self):
+        for name in ("hint", "hint in the training"):
+            run, rows, _ = runs[name]
+            self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+        shown = self.scenes("hint in the training")
+        self.assertIn(("TdSplashHint", "ButtonBar", "paused"), shown)
+        self.assertEqual(shown[-1][0], "")
+        self.assertEqual(shown[-1][2], "runs")
+        self.assertIn("op", [r[0] for r in self.rows("hint")])
+        self.assertFalse([s for s in self.scenes("hint") if "TdSplashHint" in s[0]])
 
     def test_new_game_starts_the_training(self):
         self.assertIn(("tdstart>TdMainMenu", "NewGameButton", "runs"), self.scenes("new game"))

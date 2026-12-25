@@ -1,7 +1,8 @@
 #pragma once
 // ME_ROUTE_PAUSE=N[,N...]: at these ticks the route stops for the memory: what the program holds in play, with the pause open,
 // with its options, with each page of them, and in play again. The last one ends the run. ME_ROUTE_MENUS=<folder:folder...>
-// are the packages of the real menus; without it only the first number is there, to compare.
+// are the packages of the real menus; without it only the first number is there, to compare. With them, with or without
+// stops, the route closes the windows that the level opens, and says where.
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -13,6 +14,7 @@
 #include <malloc.h>
 #endif
 
+#include "automation/menu_hint.h"
 #include "core/me_menus.h"
 #include "core/me_save.h"
 #include "core/particle_source.h"
@@ -33,8 +35,7 @@ class RouteMenus {
 public:
     RouteMenus() {
         const char* at = std::getenv("ME_ROUTE_PAUSE");
-        if (!at) return;
-        std::istringstream ticks(at);
+        std::istringstream ticks(at ? at : "");
         for (std::string one; std::getline(ticks, one, ',');) stops.push_back(std::atoi(one.c_str()));
         const char* folders = std::getenv("ME_ROUTE_MENUS");
         if (!folders) return;
@@ -49,6 +50,16 @@ public:
     bool visit(amr::vita::Sp01VitaSession& game, int frame) {
         auto* menus = game.story().menus();
         if (menus) menus->step(1.f / 30), menus->give_back(), menus->take_notes();
+        amr::HintReader reader;
+        for (int i = 0; menus && menus->hint_open(); ++i) {  // the game stands still: no tick of the route
+            if (!i) std::printf("hint\t%d\tpaused %d\n", frame, int(menus->paused()));
+            if (i == 10 * reader.kFrames) throw std::runtime_error("the window of the level does not close");
+            amr::MeMenuPad pad;
+            pad.buttons = reader.button(*menus);
+            menus->keys(pad);
+            menus->step(pad.dt);
+            menus->give_back();
+        }
         if (std::find(stops.begin(), stops.end(), frame) == stops.end()) return false;
         heap("play", frame);
         if (menus) {

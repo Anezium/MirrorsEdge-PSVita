@@ -161,6 +161,12 @@ bool MeMenus::open(const std::string& scene, std::string& error) {
 
 bool MeMenus::scene_open() const { return apt::property(runtime_->client, "ActiveScenes").array().num > 0; }
 
+bool MeMenus::hint_open() const {
+    const auto scenes = apt::property(runtime_->client, "ActiveScenes").array();
+    auto* top = scenes.num ? static_cast<Object**>(scenes.data)[scenes.num - 1] : nullptr;
+    return top && apt::is_a(top, "TdUIScene_SplashHint");
+}
+
 // WorldInfo.Pauser: the scripts ask GameInfo.SetPause for it when a scene wants the game to stand still.
 bool MeMenus::paused() const {
     auto* info = world_.world_info();
