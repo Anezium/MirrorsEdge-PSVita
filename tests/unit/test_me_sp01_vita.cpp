@@ -7592,8 +7592,8 @@ TEST(me_flight_prefab_graphs_stay_templates) {
     CHECK(templates && events && roots && copies && fired);
 }
 
-// 0x00c108f0 asks every graph of every level that is in when the match starts. Counted on the PC with its calls while each
-// point loads: 43 graphs at the start, 126 in the office, 75 on the plaza, 84 on the roofs.
+// 0x00c108f0 asks every graph of every level that is in when the match starts. Counted on the PC with its calls of
+// 0x00e378f0, one for each graph, while each point loads: 43 graphs at the start, 126 in the office, 75 on the plaza, 84 on the roofs.
 TEST(me_flight_match_starts_with_the_levels_of_the_checkpoint) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }

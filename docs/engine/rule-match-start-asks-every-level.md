@@ -31,9 +31,9 @@ One walk over the graphs at the start of a match, nothing in a frame.
 
 ## Proof
 MEASURED on the host:
-- `me_flight_match_starts_with_the_levels_of_the_checkpoint`: the start asks as many graphs as the PC game, counted there with its
-  calls of 0x00e37ae0: 43 at the start of chapter 1, 126 in the office, 75 on the plaza, 84 on the roofs. The one startup event of
-  the chapter has run once.
+- `me_flight_match_starts_with_the_levels_of_the_checkpoint`: the start asks as many graphs as the PC game has, counted there with
+  its calls of 0x00e378f0, one for each graph: 43 at the start of chapter 1, 126 in the office, 75 on the plaza, 84 on the roofs.
+  The one startup event of the chapter has run once. The PC calls 0x00e37ae0 itself 85, 251, 149 and 167 times, see the limits.
 - `me_kismet_start_of_the_match_turns_the_steam_of_the_chase_off`: 0 of the 8 emitters of `Boat_Chase_Spt` are switched before the
   start, 8 after it.
 - With a native that does nothing again the first test is red, 5 checks: 0 graphs asked at each of the four points, and the startup
@@ -43,3 +43,6 @@ Not seen on the console.
 
 ## Limits and reuse
 Expected in every UE3 game that has these two events.
+The PC also hangs the graph of a level that comes in under the main graph (0x00b84e8b), so its start asks every graph but the main one
+twice: 2N - 1 calls for N graphs. Ours asks each once. In Mirror's Edge that is the same, all five events have a `MaxTriggerCount` of
+1. In another game an event without that limit (0) would run twice on the PC and once here.
