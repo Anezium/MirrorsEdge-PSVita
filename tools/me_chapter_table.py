@@ -28,6 +28,13 @@ def persistent_maps(root):
     return [p for d in sorted(root.glob("SP0*")) for p in sorted(d.glob("*_p.me1")) if not p.name.startswith("TT_")]
 
 
+def ends_of(graph):
+    """Where SeqAct_TdLevelCompleted leads. The last chapter names a map and no checkpoint."""
+    nodes = [graph.nodes[i] for i in graph.of_type("SeqAct_TdLevelCompleted")]
+    return sorted({(text(n["NextLevelName"]), text(n["NextCheckpointName"]) if "NextCheckpointName" in n else "")
+                   for n in nodes if "NextLevelName" in n})
+
+
 def describe(path):
     graph = Graph(path, strict=False)
     disk = {p.stem.lower(): p.stem for p in path.parent.glob("*.me1")}
@@ -78,14 +85,14 @@ def describe(path):
         group = frozenset(request["levels"])
         if group and group not in live and not any(group <= z for z in zones + other):
             live.append(group)
-    ends = [(text(graph.nodes[i]["NextLevelName"]), text(graph.nodes[i]["NextCheckpointName"]))
-            for i in graph.of_type("SeqAct_TdLevelCompleted") if "NextLevelName" in graph.nodes[i]
-            and "NextCheckpointName" in graph.nodes[i]]
+    # Subway_p, Factory_p and Scraper_p leave their end to a sublevel.
+    ends = ends_of(graph) or sorted({e for name in levels.values() if name.endswith("_Spt")
+                                     for e in ends_of(Graph(path.with_name(name + ".me1"), strict=False))})
     # SP01 holds two chapters: SP01a and SP01b.
     same = [p.stem for p in persistent_maps(path.parents[1]) if p.parent == path.parent]
     chapter = path.parent.name + ("abcdef"[same.index(path.stem)] if len(same) > 1 else "")
     return dict(id=chapter, persistent=path.stem, problems=problems, folder=path.parent.name, sublevels=list(levels.values()),
-                default_checkpoint=default, completion=sorted(set(ends)), checkpoints=checkpoints,
+                default_checkpoint=default, completion=ends, checkpoints=checkpoints,
                 zones=[ordered(z) for z in zones], other_zones=[ordered(z) for z in other],
                 unload=unload, load=load, volume=volumes, live=[ordered(z) for z in live],
                 unrequested=ordered(set(levels.values()) - set().union(*zones, *other, *live)),

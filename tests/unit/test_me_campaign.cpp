@@ -362,6 +362,8 @@ TEST(me_campaign_table_adds_chapters) {
     CHECK(spec->zones == std::vector<Levels>({{"Loft_p", "Loft_A", "Loft_B"}, {"Loft_p", "Loft_B"}}));
     CHECK(spec->checkpoint("roof top")->zone == 1 && spec->default_checkpoint == "Roof Top");
     CHECK(spec->completion.map == "Next_p" && spec->unload_groups == std::vector<Levels>{{"Loft_A"}});
+    CHECK(add("chapter\tSP78\tEnd\tEnd_p\t1\ncheckpoint\tA\t0\t0\ndefault\tA\ncompletion\ttdmainmenu\t\n"));
+    CHECK(chapter_for_map("End_p")->completion.map == "tdmainmenu" && chapter_for_map("End_p")->completion.checkpoint.empty());
     CHECK(spec->assets == Levels{"FX"} && spec->volume_levels == Levels{"Loft_B"});
     // A written chapter keeps its description, and older pointers stay valid.
     CHECK(add("chapter\tSP02\tOther\tOther_p\t1\ncheckpoint\tA\t0\t0\ndefault\tA\n"));

@@ -127,6 +127,7 @@ private:
     MeRuntime& runtime_;
     const campaign::ChapterSpec* chapter_ = nullptr;
     const campaign::Destination* completion_ = nullptr;
+    campaign::Destination end_;  // of a chapter whose table names none
     std::string initial_checkpoint_;
     std::string root_;
     Levels zone_roots_;
