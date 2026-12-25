@@ -7739,8 +7739,10 @@ TEST(me_flight_helicopter_is_drawn_where_it_flies) {
         for (size_t slot = 0; slot < cast.live_npc_count(); ++slot) {
             const auto& row = cast.live_npc(slot);
             const bool vehicle = row.kind == Sp01NpcMeshKind::Helicopter;
-            if (!row.visible || row.matinee || (!vehicle && row.kind != Sp01NpcMeshKind::HelicopterGunner)) continue;
             auto* asset = w.get_object(row.component, "SkeletalMesh");
+            // The gunners by the body they wear: which file has it is for the pack to say.
+            const bool gunner = asset && NameTable::lower(asset->path()) == "ch_tky_cop_support.sk_tky_cop_support_lowpoly";
+            if (!row.visible || row.matinee || (!vehicle && !gunner)) continue;
             const auto* tree = vehicle ? nullptr : animtree_runtime(w, row.component);
             const auto* mesh = tree ? tree->mesh() : nullptr;
             // Origin and RotOrigin of SK_SWAT_Blackhawk_01 in its package: it was modelled on its side.
