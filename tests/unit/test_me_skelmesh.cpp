@@ -555,12 +555,11 @@ size_t trees_read_bones_alone(Linker& lk) {
     for (const auto& package : lk.packages()) package->release_bytes();
     for (const auto& k : kept) {
         const auto index = size_t(k.object->export_index);
-        const auto bytes = k.object->package->retained_native_export_bytes(index);
         const auto* tree = animtree_cached_mesh(lk, k.object);
         CHECK(tree != nullptr);
         if (!tree) continue;
         CHECK(tree->vertices.empty() && tree->indices.empty());
-        CHECK_EQ(k.object->package->retained_native_export_bytes(index), bytes);
+        CHECK_EQ(k.object->package->retained_native_export_bytes(index), 0u);  // more than the decoded mesh
         const bool same = same_skeleton(*tree, k.whole);
         if (!same) std::printf("    another skeleton: %s\n", k.object->path().c_str());
         CHECK(same);

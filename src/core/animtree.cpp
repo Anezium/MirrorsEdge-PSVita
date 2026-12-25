@@ -714,6 +714,9 @@ bool ensure_mesh(AnimCache& c, Object* mesh_object, MeshEntry** out) {
         e.ok = (e.whole && take_decoded(c, *mesh_object, &DecodeOutput::mesh, e.mesh, load)) ||
                decode_native_asset(c, *mesh_object, e.error, c.largest_deferred_mesh,
                                    [&] { return load(&e.mesh, &e.error); });
+        // The kept bytes have the triangles of all levels of detail, more than the decoded mesh. Play has read
+        // all that it wants of them.
+        if (e.ok && !e.whole) mesh_object->package->drop_native_export(size_t(mesh_object->export_index));
         for (size_t i = 0; i < e.mesh.bones.size(); ++i)
             e.bone_by_name.emplace(e.mesh.bones[i].name, int(i));
     }

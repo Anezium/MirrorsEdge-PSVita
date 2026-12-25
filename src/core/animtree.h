@@ -254,7 +254,7 @@ AheadWork animtree_ahead_work(const Linker& lk);
 // Decode once, sharing the tree cache even if no live component exists yet.
 // The pointer expires when its level or the linker's cache is released.
 // In Mirror's Edge it has the skeleton, frame, bounds, materials and bone triangles. The vertices are there after
-// skinned_vertices() of a tree, or with full_skel_mesh.
+// skinned_vertices() of a tree while the package is open, or with full_skel_mesh.
 const SkelMesh* animtree_cached_mesh(Linker& lk, Object* mesh);
 // The skeleton, frame and materials of a mesh, without its geometry. From the mesh that a tree has decoded, if
 // any: it can have used up the bytes that a closed package kept. Else as load_skeletal_bind_pose.
