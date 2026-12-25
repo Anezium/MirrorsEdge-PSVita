@@ -105,6 +105,8 @@ public:
     // Of the last tick: rays against the level, and tests of two shapes of bodies.
     size_t rays() const { return rays_; }
     size_t pair_tests() const { return pair_tests_; }
+    // Where one line about the bodies goes: after 60 ticks with one awake, and when the last one sleeps. The console sets it.
+    static void (*log)(const char* line);
 
 private:
     struct Entry {
@@ -175,6 +177,8 @@ private:
     std::vector<Pair> pairs_;
     size_t rays_ = 0, pair_tests_ = 0;
     uint32_t tick_ = 0;
+    struct Cost { uint32_t ticks = 0; uint64_t awake = 0, most_awake = 0, rays = 0, tests = 0, ns = 0, most_ns = 0; } cost_;
+    void step_all(World& world, float dt);
     uint32_t made_ = 0;
     bool driven_ = false;  // a field pushed something in the last tick
 };

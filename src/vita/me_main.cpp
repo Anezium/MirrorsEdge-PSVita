@@ -1635,6 +1635,7 @@ int main() {
         std::fprintf(file, "ME leave_slow=%d\n", amr::leave_slow);
         amr::loose_old = sceIoGetstat(AMR_VITA_DATA_ROOT "/loose_new.flag", &mode_stat) != 0;
         std::fprintf(file, "ME loose_new=%d\n", !amr::loose_old);
+        amr::MeRigidBodies::log = [](const char* line) { if (scene_log) render_log(line); };
         amr::vita::levels::bind_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/bind_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME bind_slow=%d\n", amr::vita::levels::bind_slow);
         amr::vita::lock_retry = sceIoGetstat(AMR_VITA_DATA_ROOT "/lock_retry.flag", &mode_stat) == 0;

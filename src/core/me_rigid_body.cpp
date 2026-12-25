@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -15,6 +16,7 @@
 #include "me_trace.h"
 #include "natives_engine.h"
 #include "particle_source.h"
+#include "perf.h"
 #include "world.h"
 
 namespace amr {
@@ -907,7 +909,32 @@ void MeRigidBodies::drive(World& w, const std::vector<MeForceField>& fields) {
     for (const auto& one : woken) wake(one.second);
 }
 
+void (*MeRigidBodies::log)(const char* line) = nullptr;
+
 void MeRigidBodies::step(World& w, float dt) {
+    if (!log || (awake_.empty() && moved_.empty())) return step_all(w, dt);
+    const uint64_t start = perf::bench_now();
+    step_all(w, dt);
+    const uint64_t ns = perf::bench_now() - start;
+    auto& c = cost_;
+    const bool nobody = awake_.empty();
+    if (nobody && !c.ticks) return;  // movers alone woke nobody
+    ++c.ticks;
+    c.awake += awake_.size();
+    c.most_awake = std::max<uint64_t>(c.most_awake, awake_.size());
+    c.rays += rays_;
+    c.tests += pair_tests_;
+    c.ns += ns;
+    c.most_ns = std::max(c.most_ns, ns);
+    if (c.ticks < 60 && !nobody) return;
+    char line[160];
+    std::snprintf(line, sizeof line, "loose bodies: ticks=%u awake=%.1f most=%u rays=%.0f shape_tests=%.0f us=%.0f most_us=%.0f", c.ticks, double(c.awake) / c.ticks,
+                  unsigned(c.most_awake), double(c.rays) / c.ticks, double(c.tests) / c.ticks, double(c.ns) / c.ticks / 1000, double(c.most_ns) / 1000);
+    log(line);
+    c = {};
+}
+
+void MeRigidBodies::step_all(World& w, float dt) {
     rays_ = pair_tests_ = 0;
     if (!(dt > 0)) return;
     tick_seconds_ = dt;
