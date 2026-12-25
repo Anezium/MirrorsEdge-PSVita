@@ -97,6 +97,7 @@ movement.cpp | 1 | call | if (p && p->pk==PropKind::Class) std::memcpy(args+p->o
 movement.cpp | 1 | call | std::memcpy(parms + p->offset, &pawn, sizeof pawn);
 movement.cpp | 1 | call | std::memcpy(parms + p->offset, &target, sizeof target);
 movement.cpp | 1 | call | std::memcpy(parms + p->offset, &value, sizeof value);
+mover_push.cpp | 1 | call | if (const auto* p = fn->find_prop(names().make("Other"))) std::memcpy(parms + p->offset, &other, sizeof other);
 natives_anim.cpp | 1 | lent | if (out) std::memcpy(out, &node, sizeof node);
 natives_engine.cpp | 1 | plain | else prop_copy(dest, output, input);
 natives_engine.cpp | 1 | plain | if (from && from == to) prop_copy(from, replacement->props + to->offset, old->props + from->offset);
