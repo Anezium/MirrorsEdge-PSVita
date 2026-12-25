@@ -7980,11 +7980,11 @@ TEST(me_flight_bot_without_a_cooked_mesh_is_reported) {
 }
 
 // Every kind of man that the zone of a checkpoint makes: his body, his weapon and his shield are in the picture, and he
-// stands in his own pose. ME_STORY_GUARDS names the chapter and the checkpoint, ME_STORY_STAGE the package of the chapter.
+// stands in his own pose. ME_STORY_GUARDS names the chapter and the checkpoint, ME_GUARDS_STAGE the package of that chapter.
 TEST(me_story_every_man_of_the_zone_is_drawn) {
-    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_GUARDS_STAGE"), *table = std::getenv("ME_STORY_TABLE");
     const char* wish = std::getenv("ME_STORY_GUARDS");
-    if (!data || !stage || !table || !wish) { amrtest::skip("needs ME_SP01_DATA, ME_STORY_STAGE, ME_STORY_TABLE and ME_STORY_GUARDS"); return; }
+    if (!data || !stage || !table || !wish) { amrtest::skip("needs ME_SP01_DATA, ME_GUARDS_STAGE, ME_STORY_TABLE and ME_STORY_GUARDS"); return; }
     std::ifstream rows(table);
     campaign::add_chapters(rows);
     std::istringstream words(wish);
@@ -8067,9 +8067,9 @@ TEST(me_story_every_man_of_the_zone_is_drawn) {
 // A man of each template of the chapter fights her for 40 s, one after the other: what he does, and no script stops.
 // She stands in his sight, looks past him, and moves to one side for the second half. Same variables as above.
 TEST(me_story_every_man_of_the_zone_fights) {
-    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_GUARDS_STAGE"), *table = std::getenv("ME_STORY_TABLE");
     const char* wish = std::getenv("ME_STORY_GUARDS");
-    if (!data || !stage || !table || !wish) { amrtest::skip("needs ME_SP01_DATA, ME_STORY_STAGE, ME_STORY_TABLE and ME_STORY_GUARDS"); return; }
+    if (!data || !stage || !table || !wish) { amrtest::skip("needs ME_SP01_DATA, ME_GUARDS_STAGE, ME_STORY_TABLE and ME_STORY_GUARDS"); return; }
     std::ifstream rows(table);
     campaign::add_chapters(rows);
     std::istringstream words(wish);
@@ -8123,25 +8123,41 @@ TEST(me_story_every_man_of_the_zone_fights) {
             if (d < 600 || std::abs(p.z - at.z) > 150 || std::abs(d - 1100) >= best || me_trace::world_ray(man, {at.x, at.y, at.z + 40}, p, 0xa2286, hit)) continue;
             best = std::abs(d - 1100), place = o;
         }
-        if (place) game.put(w.get_vec(place, "Location"), 0);
+        Vec3 spot = place ? w.get_vec(place, "Location") : at;
+        // No node: the free way of eight, half as far. The floor there is a guess, so he can also be out of reach.
+        for (int k = 0; k < 8 && !place && spot.x == at.x && spot.y == at.y; ++k) {
+            const float a = float(k) * .785398f;
+            const Vec3 p{at.x + 500 * std::cos(a), at.y + 500 * std::sin(a), at.z};
+            SweepHit hit;
+            if (!me_trace::world_ray(man, at, p, 0xa2286, hit) && me_trace::world_ray(man, p, {p.x, p.y, p.z - 200}, 0xa2286, hit)) spot = p;
+        }
+        const bool beside = spot.x != at.x || spot.y != at.y;
+        if (beside) game.put(spot, 0);
         const size_t gap = gaps();
         std::map<std::string, int> states;
         std::set<int> moves;
-        int shots = 0, hurt = 0, blows = 0, wall = 0, ammo = -1;
+        int shots = 0, hurt = 0, blows = 0, wall = 0, ammo = -1, held = 0;
         const Vec3 start = w.get_vec(man, "Location");
         float walked = 0;
         int t = 0;
         for (; t < 1200 && w.is_live(man) && w.is_live(game.pawn()); ++t) {
             const Vec3 h = w.get_vec(man, "Location"), me = w.get_vec(game.pawn(), "Location");
             w.set_rot(game.pc, "Rotation", {0, int(std::atan2(h.y - me.y, h.x - me.x) / 3.14159265358979 * 32768) + (t % 400 < 300 ? 12000 : 0), 0});
-            *reinterpret_cast<int32_t*>(game.pawn()->props + apt::find_property(game.pawn()->cls, "Health")->offset) = 100;
+            *reinterpret_cast<int32_t*>(game.pawn()->props + apt::find_property(game.pawn()->cls, "Health")->offset) = 1000;
             game.ticks(1, 0, t >= 600 && t % 60 < 20);
             if (!w.is_live(man) || !w.is_live(game.pawn())) break;
             const int health = apt::property(game.pawn(), "Health").as<int32_t>(PropKind::Int);
-            if (health < 100) ++hurt, blows += health == 75 || health == 60;
+            if (health < 1000) ++hurt, blows += health == 975 || health == 960;
             auto* bot = w.get_object(man, "Controller");
             const auto* frame = bot ? w.script_state(bot) : nullptr;
-            ++states[frame && frame->state ? names().str(frame->state->name) : "-"];
+            const std::string state = frame && frame->state ? names().str(frame->state->name) : "-";
+            ++states[state];
+            // The level holds him until its own scripts let him go. Here nothing of the level plays, so he is let go.
+            if ((state == "WaitingForKismetCommand" || state == "AnimationPlayback") && ++held == 60) {
+                w.set_bool(bot, "scriptingActivated", false);
+                session.runtime().vm->goto_state(bot, names().make("WhatToDo"), Name{}, false, false);
+                held = 0;
+            }
             moves.insert(w.get_byte(man, "MovementState"));
             const int now = apt::property(w.get_object(man, "Weapon"), "AmmoCount").as<int32_t>(PropKind::Int);
             if (ammo > now) ++shots;
@@ -8150,7 +8166,13 @@ TEST(me_story_every_man_of_the_zone_fights) {
             const Vec3 to = w.get_vec(man, "Location");
             walked = std::max(walked, std::hypot(to.x - start.x, to.y - start.y));
         }
-        std::printf("    %s: %d ticks, place %s, went %.0f, shots %d, hurt %d, blows %d, in a shield wall %d, moves", type->path().c_str(), t, place ? "seen" : "none", double(walked), shots, hurt, blows, wall);
+        if (states.count("WhatToDo") && states["WhatToDo"] > 100) {
+            auto* bot = w.is_live(man) ? w.get_object(man, "Controller") : nullptr;
+            auto* manager = bot ? w.get_object(bot, "AIManager") : nullptr;
+            std::printf("    he waits: seen %d, team %d, she is invisible to them %d, enemy %d\n", bot && w.get_bool(bot, "bPlayerSeenForReal"),
+                        bot && w.get_object(bot, "Team"), manager && w.get_bool(manager, "bPlayerInvisibleToAI"), bot && w.get_object(bot, "Enemy"));
+        }
+        std::printf("    %s: %d ticks, place %s, went %.0f, shots %d, hurt %d, blows %d, in a shield wall %d, moves", type->path().c_str(), t, place ? "node" : beside ? "beside" : "none", double(walked), shots, hurt, blows, wall);
         for (int m : moves) std::printf(" %d", m);
         std::printf(", states");
         for (const auto& [name, n] : states) std::printf(" %s:%d", name.c_str(), n);
