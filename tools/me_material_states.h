@@ -53,7 +53,7 @@ inline SettableColours settable_colours(Linker& lk) {
                 for (int g = 0; g < groups.array().num; ++g) {
                     auto* group = groups.element(g).object();
                     if (!group || !group->props) continue;
-                    const auto bound = actors.find(names().str(apt::property(group, "GroupName").as<Name>(PropKind::Name)));
+                    const auto bound = actors.find(NameTable::lower(names().str(apt::property(group, "GroupName").as<Name>(PropKind::Name))));
                     const auto tracks = apt::property(group, "InterpTracks");
                     for (int t = 0; bound != actors.end() && t < tracks.array().num; ++t) {
                         auto* track = tracks.element(t).object();

@@ -1714,7 +1714,7 @@ TEST(material_changes_of_kismet_reach_the_picture) {
         CHECK(!params.worn(where));
         for (auto* op : w.linker().objects()) {
             const auto targets = amr::me::kismet_targets(op, "SeqAct_SetMaterial");
-            if (std::find(targets.begin(), targets.end(), mesh->outer) == targets.end() || w.get_int(op, "MaterialIndex") != section) continue;
+            if (std::find(targets.begin(), targets.end(), mesh->outer) == targets.end() || amr::apt::property(op, "MaterialIndex").as<int32_t>(amr::PropKind::Int) != section) continue;
             CHECK(w.kismet()->activate_input(op, 0));
             for (int i = 0; i < 3; ++i) CHECK(session.tick_pad({}));
             auto* asked = w.get_object(op, "NewMaterial");
