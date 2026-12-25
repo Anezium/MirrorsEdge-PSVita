@@ -1191,17 +1191,9 @@ void write_ledge(Vm& vm, Frame& f, Struct* type, uint8_t* out, const Lip& lip) {
     }
 }
 
+// The move of the wall that was found, 4 right or 5 left, and 0 for none.
 template<bool Side>
-void find_wall(Vm& vm, Frame& f, Object* move, uint8_t* result) {
-    uint8_t side = Side ? vm.get_byte(f) : 0;
-    auto& w = *vm.world;
-    auto* pawn = w.get_object(move, "PawnOwner");
-    auto* type = static_cast<Struct*>(vm.linker().find("TdGame.TdPawn.LedgeHitInfo", "ScriptStruct"));
-    uint8_t tmp[128]{};
-    if (!type || type->props_size > int(sizeof tmp)) vm.fail(&f, "unexpected LedgeHitInfo");
-    auto* out = vm.get_ref(f, tmp);
-    vm.finish(f);
-    if (result) std::memset(result, 0, Side ? sizeof(uint32_t) : 1);
+uint8_t wall_beside_or_ahead(World& w, Object* pawn, Object* move, uint8_t side, Lip& lip) {
     const auto pos = w.get_vec(pawn, "Location");
     const auto facing = axis(w.get_rot(pawn, "Rotation"));
     const auto body = actor_shape(w,pawn).half_extent;
@@ -1227,31 +1219,31 @@ void find_wall(Vm& vm, Frame& f, Object* move, uint8_t* result) {
                      (w.get_float(pawn,"GroundSpeed")-base);
     }
     SweepHit hit{};
-    if (!pc_local_trace(w,pawn,hit,plus(start,times(dir,reach)),start,box,0x24ce)) return;
+    if (!pc_local_trace(w,pawn,hit,plus(start,times(dir,reach)),start,box,0x24ce)) return 0;
     const auto first = hit.location, wall = hit.normal;
     const auto illegal = [&] { return dot_zyx(w.get_vec(pawn,"IllegalLedgeNormal"),wall); };
     if constexpr (Side) {
         const auto angle = Extended(w.get_float(move,"WallRunningStrafeStartAngle"))*kRadians;
-        if (std::cos(angle) > std::fabs(wide_dot(dir,wall))) return;
-        if (w.get_float(pawn,"bIllegalLedgeTimer")>0 && illegal()<-.98f) return;
-        if (dot_zyx(v,times(across(wall),sign))<0) return;
+        if (std::cos(angle) > std::fabs(wide_dot(dir,wall))) return 0;
+        if (w.get_float(pawn,"bIllegalLedgeTimer")>0 && illegal()<-.98f) return 0;
+        if (dot_zyx(v,times(across(wall),sign))<0) return 0;
         start.z = (step+pos.z)+2.f-body.z;
     } else {
         const float approach = (-wall.x*dir.x-wall.z*dir.z)-wall.y*dir.y;
         auto angle = [&](const char* key) { return std::cos((90.L-w.get_float(move,key))*kRadians); };
         if (angle("WallRunningForwardMinStartAngle")>approach ||
-            approach>angle("WallRunningForwardMaxStartAngle")) return;
-        if (w.get_float(pawn,"bIllegalLedgeTimer")>0 && illegal()>.98f) return;
+            approach>angle("WallRunningForwardMaxStartAngle")) return 0;
+        if (w.get_float(pawn,"bIllegalLedgeTimer")>0 && illegal()>.98f) return 0;
         start.z = ((height-2.f)-(1.f-approach)*50.f)+pos.z-body.z;
     }
-    if (!pc_local_trace(w,pawn,hit,plus(start,times(dir,reach)),start,box,0x24ce)) return;
+    if (!pc_local_trace(w,pawn,hit,plus(start,times(dir,reach)),start,box,0x24ce)) return 0;
     const auto n = hit.normal, second = hit.location;
     if constexpr (Side) {
         const auto vertical = minus(first,second);
-        if (pc_normal(vertical,(vertical.x*vertical.x+vertical.z*vertical.z)+vertical.y*vertical.y).z<.96f) return;
+        if (pc_normal(vertical,(vertical.x*vertical.x+vertical.z*vertical.z)+vertical.y*vertical.y).z<.96f) return 0;
     } else {
         const auto t = across(n);
-        if (dot_zyx(v,times(t,dot3(t,facing)<0 ? -1.f : 1.f))<0) return;
+        if (dot_zyx(v,times(t,dot3(t,facing)<0 ? -1.f : 1.f))<0) return 0;
     }
     const Vec3 offset{second.x-start.x,second.y-start.y,0};
     auto tangent = minus(offset,times(n,-float(std::abs(wide_dot(offset,n)))));
@@ -1278,20 +1270,45 @@ void find_wall(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     const auto end = plus(start,times(times(aim,distance),inv));
     auto extent = body;
     extent.z -= step*.5f;
-    if (!pc_local_trace(w,pawn,hit,end,start,extent,0x24df)) return;
+    if (!pc_local_trace(w,pawn,hit,end,start,extent,0x24df)) return 0;
     const auto separation = pc_flat_normal(Side ? minus(hit.location,first) : minus(second,hit.location));
     const auto alignment = std::abs(wide_dot(separation,hit.normal));
-    if (Side ? alignment >= .1f : alignment > .05) return;
+    if (Side ? alignment >= .1f : alignment > .05) return 0;
     const auto flat = pc_flat_normal(hit.normal);
     float radius = float(support_radius(flat,body.x,true));
     const auto unit = pc_flat_normal(aim);
     const auto projection = std::abs(wide_dot(flat,unit));
     if (projection>0) radius /= float(projection);
-    Lip lip{plus(hit.location,times(unit,radius)),hit.normal,hit.normal};
+    lip = {plus(hit.location,times(unit,radius)),hit.normal,hit.normal};
     lip.set_contact(w,hit);
-    if (!Side) side = dot_zyx(across(facing),hit.normal)>0 ? 4 : 5;
+    return Side ? side : dot_zyx(across(facing),hit.normal)>0 ? 4 : 5;
+}
+
+template<bool Side>
+void find_wall(Vm& vm, Frame& f, Object* move, uint8_t* result) {
+    uint8_t side = Side ? vm.get_byte(f) : 0;
+    auto& w = *vm.world;
+    auto* pawn = w.get_object(move, "PawnOwner");
+    auto* type = static_cast<Struct*>(vm.linker().find("TdGame.TdPawn.LedgeHitInfo", "ScriptStruct"));
+    uint8_t tmp[128]{};
+    if (!type || type->props_size > int(sizeof tmp)) vm.fail(&f, "unexpected LedgeHitInfo");
+    auto* out = vm.get_ref(f, tmp);
+    vm.finish(f);
+    if (result) std::memset(result, 0, Side ? sizeof(uint32_t) : 1);
+    Lip lip;
+    uint8_t found = 0;
+    // TdMove_WallRun.CanDoMove looks beside her first if the hint is a side and her jump began less than 30 units ago. With
+    // keep_ours it does so too when the flag made that side "forward".
+    if (const uint8_t hint = vm.me_state->side_hint; !Side && me_forward_hint_keep_ours && hint) {
+        const auto jumped = minus(w.get_vec(pawn, "Location"), w.get_vec(pawn, "LastJumpLocation"));
+        auto* pc = w.get_object(pawn, "Controller");
+        if (pc && w.local_player() && pc == w.local_player()->controller() && dot3(jumped, jumped) < 30.f * 30.f)
+            found = wall_beside_or_ahead<true>(w, pawn, move, hint == 2 ? 4 : 5, lip);
+    }
+    if (!found) found = wall_beside_or_ahead<Side>(w, pawn, move, side, lip);
+    if (!found) return;
     write_ledge(vm, f, type, out, lip);
-    if (result) *result = Side ? 1 : side;
+    if (result) *result = Side ? 1 : found;
 }
 
 void set_ledge_result(World& w, Object* pawn, int32_t value) {
@@ -3739,11 +3756,12 @@ void input_with_forward_hint(Vm& vm, Frame& f, Object* input, uint8_t*) {
     auto* pawn = w.get_object(pc, "myPawn");
     const auto sideways = [](uint8_t hint) { return hint != 3 && hint != 4; };
     const auto& raw = vm.me_state->stick_axes;
-    const auto keeps_ours = [&] {
-        auto* move = me_forward_hint_slide_ours ? active_move(w, pawn) : nullptr;
+    vm.me_state->side_hint = 0;
+    const auto slides = [&] {
+        auto* move = me_forward_hint_keep_ours ? active_move(w, pawn) : nullptr;
         return move && (apt::is_a(move, "TdMove_Slide") || apt::is_a(move, "TdMove_RumpSlide"));
     };
-    if (pawn && (raw[0] != 0.f || raw[1] != 0.f) && sideways(w.get_byte(pawn, "MoveActionHint")) && !keeps_ours()) {
+    if (pawn && (raw[0] != 0.f || raw[1] != 0.f) && sideways(w.get_byte(pawn, "MoveActionHint")) && !slides()) {
         const auto hint = w.get_byte(pawn, "MoveActionHint");
         const bool most = w.get_bool(pawn, "bMoveActionMax");
         const float forward = w.get_float(input, "aBaseY"), side = w.get_float(input, "aStrafe");
@@ -3757,6 +3775,8 @@ void input_with_forward_hint(Vm& vm, Frame& f, Object* input, uint8_t*) {
         if (sideways(w.get_byte(pawn, "MoveActionHint"))) {
             w.set_byte(pawn, "MoveActionHint", hint);
             w.set_bool(pawn, "bMoveActionMax", most);
+        } else {
+            vm.me_state->side_hint = hint;
         }
     }
     if (w.get_bool(input, "bViewAccelEnabled") && w.get_float(input, "aTurn") != 0.f)

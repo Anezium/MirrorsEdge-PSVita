@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1223,84 +1224,90 @@ TEST(me_parkour_sp00_traversal) {
 
 // The run along a wall asks for the hint in the first 30 units after a jump: with a side TdMove_WallRun looks for a wall beside
 // her, else ahead of her. She has just jumped, the long wall of the training on her left, and moves where the stick points. The
-// script is asked for each place of the stick on its edge, 0 to 45 degrees to the wall, with the hint of the port and with the
-// one of the PC, which forward_hint.flag gives: docs/engine/rule-forward-hint-of-the-stick.md.
+// script is asked for each place of the stick on its edge, 0 to 45 degrees to the wall: with the hint of the port, with the one
+// of the PC, which forward_hint.flag gives, and with the word keep_ours in that file. docs/engine/rule-forward-hint-of-the-stick.md.
 TEST(me_parkour_sp00_forward_hint_and_a_wall_beside_her) {
     const char* data = std::getenv("ME_SP00_DATA");
     const char* alc = std::getenv("ME_SP00_ALC");
     if (!data || !alc) return amrtest::skip("needs ME_SP00_DATA and ME_SP00_ALC");
-    MeRuntime runtime;
-    if (!runtime.boot(data, "INT", [](const auto&) {}, MeRuntime::Use::PrepareWorld)) throw std::runtime_error("SP00 boot failed");
-    MeWorld session(runtime);
-    std::string why;
-    if (!session.prepare(alc, why)) throw std::runtime_error(why);
-    const auto game = session.start();
-    me_keep_tutorial_input(session.world);
-    auto& w = session.world;
-    auto* pawn = game.pawn;
-    CHECK(pawn != nullptr);
-    if (!pawn) return;
-    for (int i = 0; i < 30; ++i) CHECK(session.tick_pad(PadSample{}));
-    auto* player = w.local_player();
-    auto* run = apt::property(pawn, "Moves").element(5).object();
-    constexpr float degree = 3.14159265f / 180;
-    const auto hint_of = [&](int off, bool pc) {
-        const int lx = 128 - int(std::lround(128 * std::sin(off * degree))), ly = 128 - int(std::lround(128 * std::cos(off * degree)));
-        w.set_bool(game.player_controller, "bLeftThumbStickPassedDeadZone", true);  // the stick was let go before
-        player->begin_frame();
-        for (const auto& [key, place, inverted] : {std::tuple{"aBaseY", ly, true}, std::tuple{"aStrafe", lx, false}}) {
-            const auto ours = pad_binding_axis(uint8_t(place), inverted, .3f);
-            if (pc) player->set_axis(key, float(PadBindingAxis{ours.raw, .3f, 1.f}));  // cut on its own, as the bindings do
-            else player->set_axis(key, ours);
-        }
-        w.event_parms(player->player_input(), "PreProcessInput", [](Function* fn, uint8_t* args) {
-            const float dt = 1.f / 30;
-            std::memcpy(args + fn->find_prop(names().make("DeltaTime"))->offset, &dt, sizeof dt);
-        });
-        return w.get_byte(pawn, "MoveActionHint");
-    };
-    // facing: her angle to the wall. off: the one of the stick, and of her way, to where she faces.
-    const auto runs_on_wall = [&](float gap, int facing, int off, uint8_t hint) {
-        const float way = (185 - facing - off) * degree, x = -600;
-        const Vec3 at{x, -6110.23f + (x + 477.66f) * .0873f - gap, 4469.618f - 60};
-        for (auto* actor : {pawn, game.player_controller}) w.set_rot(actor, "Rotation", {0, (185 - facing) * 65536 / 360, 0});
-        w.set_byte(pawn, "Physics", 2);
-        w.set_vec(pawn, "Location", at);
-        w.set_vec(pawn, "Velocity", {600 * std::cos(way), 600 * std::sin(way), 300});
-        w.set_vec(pawn, "LastJumpLocation", {at.x, at.y, at.z - 20});
-        w.set_byte(pawn, "MoveActionHint", hint);
-        uint32_t can = 0;
-        w.event_parms(run, "CanDoMove", [](Function*, uint8_t*) {}, [&](Function* fn, const uint8_t* parms) {
-            std::memcpy(&can, parms + fn->find_prop(names().make("ReturnValue"))->offset, sizeof can);
-        });
-        return can != 0;
-    };
-    int asked = 0, both = 0, lost = 0, won = 0, other = 0;
-    int sides = 0;
-    for (int off = 0; off <= 45; ++off) sides += hint_of(off, false) == 1 && hint_of(off, true) == 3;
-    std::printf("    %d of 46 places of the stick are the side with our hint and forward with the one of the PC\n", sides);
-    CHECK(sides > 10);
-    for (int facing = 0; facing <= 60; facing += 10) {
-        int row[2]{};
-        for (int off = 0; off <= 45; ++off) {
-            const uint8_t ours = hint_of(off, false), pc = hint_of(off, true);
-            for (float gap = 0; gap <= 50; gap += 10) {
-                const bool today = runs_on_wall(gap, facing, off, ours), there = runs_on_wall(gap, facing, off, pc);
-                ++asked;
-                both += today && there;
-                lost += today && !there;
-                won += there && !today;
-                other += today != there && !(ours == 1 && pc == 3);
-                row[0] += today;
-                row[1] += there;
+    struct Switches {
+        ~Switches() { me_forward_hint = me_forward_hint_keep_ours = false; }
+    } off_again;
+    enum { Ours, Pc, Keep };
+    struct Answer { int facing, off, hint; bool runs; };
+    std::vector<Answer> answers[3];
+    for (const int rule : {Ours, Pc, Keep}) {
+        me_forward_hint = me_forward_hint_keep_ours = rule == Keep;
+        MeRuntime runtime;
+        if (!runtime.boot(data, "INT", [](const auto&) {}, MeRuntime::Use::PrepareWorld)) throw std::runtime_error("SP00 boot failed");
+        MeWorld session(runtime);
+        std::string why;
+        if (!session.prepare(alc, why)) throw std::runtime_error(why);
+        const auto game = session.start();
+        me_keep_tutorial_input(session.world);
+        auto& w = session.world;
+        auto* pawn = game.pawn;
+        CHECK(pawn != nullptr);
+        if (!pawn) return;
+        for (int i = 0; i < 30; ++i) CHECK(session.tick_pad(PadSample{}));
+        auto* player = w.local_player();
+        auto* run = apt::property(pawn, "Moves").element(5).object();
+        constexpr float degree = 3.14159265f / 180;
+        const auto push = [&](int off) {
+            const int lx = 128 - int(std::lround(128 * std::sin(off * degree))), ly = 128 - int(std::lround(128 * std::cos(off * degree)));
+            w.set_bool(game.player_controller, "bLeftThumbStickPassedDeadZone", true);  // the stick was let go before
+            player->begin_frame();
+            for (const auto& [key, place, inverted] : {std::tuple{"aBaseY", ly, true}, std::tuple{"aStrafe", lx, false}}) {
+                const auto axis = pad_binding_axis(uint8_t(place), inverted, .3f);
+                if (rule == Pc) player->set_axis(key, float(PadBindingAxis{axis.raw, .3f, 1.f}));  // cut on its own, as the bindings do
+                else player->set_axis(key, axis);
             }
-        }
-        std::printf("    facing %2d degrees to the wall: runs on it %3d times with our hint, %3d with the one of the PC\n", facing, row[0], row[1]);
+            w.event_parms(player->player_input(), "PreProcessInput", [](Function* fn, uint8_t* args) {
+                const float dt = 1.f / 30;
+                std::memcpy(args + fn->find_prop(names().make("DeltaTime"))->offset, &dt, sizeof dt);
+            });
+            return int(w.get_byte(pawn, "MoveActionHint"));
+        };
+        // facing: her angle to the wall. off: the one of the stick, and of her way, to where she faces.
+        const auto runs_on_wall = [&](float gap, int facing, int off) {
+            const float way = (185 - facing - off) * degree, x = -600;
+            const Vec3 at{x, -6110.23f + (x + 477.66f) * .0873f - gap, 4469.618f - 60};
+            for (auto* actor : {pawn, game.player_controller}) w.set_rot(actor, "Rotation", {0, (185 - facing) * 65536 / 360, 0});
+            w.set_byte(pawn, "Physics", 2);
+            w.set_vec(pawn, "Location", at);
+            w.set_vec(pawn, "Velocity", {600 * std::cos(way), 600 * std::sin(way), 300});
+            w.set_vec(pawn, "LastJumpLocation", {at.x, at.y, at.z - 20});
+            uint32_t can = 0;
+            w.event_parms(run, "CanDoMove", [](Function*, uint8_t*) {}, [&](Function* fn, const uint8_t* parms) {
+                std::memcpy(&can, parms + fn->find_prop(names().make("ReturnValue"))->offset, sizeof can);
+            });
+            return can != 0;
+        };
+        for (int facing = 0; facing <= 60; facing += 10)
+            for (int off = 0; off <= 45; ++off) {
+                const int hint = push(off);
+                for (float gap = 0; gap <= 50; gap += 10) answers[rule].push_back({facing, off, hint, runs_on_wall(gap, facing, off)});
+            }
     }
-    std::printf("    %d asked: both %d, only ours %d, only the PC %d\n", asked, both, lost, won);
-    CHECK(both > 0);
+    int runs[3]{}, lost = 0, won = 0, other = 0, kept = 0, forward = 0;
+    std::map<int, std::array<int, 3>> rows;
+    for (size_t i = 0; i < answers[Ours].size(); ++i) {
+        const auto &ours = answers[Ours][i], &pc = answers[Pc][i], &keep = answers[Keep][i];
+        for (const int rule : {Ours, Pc, Keep}) runs[rule] += answers[rule][i].runs, rows[ours.facing][rule] += answers[rule][i].runs;
+        lost += ours.runs && !pc.runs;
+        won += pc.runs && !ours.runs;
+        other += ours.runs != pc.runs && !(ours.hint == 1 && pc.hint == 3);
+        kept += keep.runs == ours.runs;
+        forward += keep.hint == pc.hint;
+    }
+    for (const auto& [facing, n] : rows)
+        std::printf("    facing %2d degrees to the wall: runs on it %3d times with our hint, %3d with the one of the PC, %3d with keep_ours\n", facing, n[Ours], n[Pc], n[Keep]);
+    std::printf("    %zu asked: ours %d, the PC %d, keep_ours %d. The PC loses %d and wins %d\n", answers[Ours].size(), runs[Ours], runs[Pc], runs[Keep], lost, won);
+    CHECK(lost > 0);
     CHECK_EQ(other, 0);
     CHECK_EQ(won, 0);
+    CHECK_EQ(kept, int(answers[Ours].size()));
+    CHECK_EQ(forward, int(answers[Ours].size()));  // and her other moves still get "forward"
 }
 
 static void check_sp00_curb(const char* data, const char* alc, int hz) {
