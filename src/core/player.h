@@ -62,6 +62,7 @@ struct PadSample {
     bool context_down = false;
     bool left_click = false;
     uint32_t buttons = 0;  // LivePadButton mask; 0 keeps the legacy context/L3 path
+    uint32_t again = 0;    // of those, let go and pressed again since the last sample
 };
 bool parse_pad_script(const std::string& text, std::vector<PadSample>* out, std::string* why);
 // Keep the signed, normalized sample until the receiver chooses between
@@ -80,13 +81,15 @@ template<class Sample>
 struct MeLivePad {
     Sample last{};
     uint32_t pressed = 0, released = 0, menu_consumed = 0;
+    uint32_t again = 0;  // held at the last tick, let go and pressed again since: this tick gets both, as on the PC
+    static constexpr int kDepth = 64;  // all that the driver keeps: a tap in a long frame is far back
 
     MeLivePad() { neutral(); }
 
     template<class Peek>
     bool poll(Sample& pad, Peek peek) {
-        Sample history[8]{};
-        int n = peek(history, initialized ? 8 : 1);
+        Sample history[kDepth]{};
+        int n = peek(history, initialized ? kDepth : 1);
         pressed = released = 0;
         // A tied history has no identifiable newest end. Ask for the
         // current level alone instead of replaying ambiguous old edges.
@@ -124,14 +127,15 @@ struct MeLivePad {
             // No simulation tick during the menu. A release must survive
             // even if the same key is held again before resuming.
             released_in_menu |= delivered & (~last.buttons | pressed);
-            deferred = 0;
+            deferred = again = 0;
             return 0;
         }
         // Ignore completed menu taps. Resume with physical holds, except
         // for the menu key itself, which stays consumed until released.
         const uint32_t taps = was_paused ? 0 : pressed;
         const uint32_t active = (last.buttons | taps | deferred) & ~menu_consumed;
-        deferred = delivered & (pressed | released_in_menu) & active;
+        again = delivered & taps & active & ~released_in_menu;
+        deferred = delivered & (pressed | released_in_menu) & active & ~again;
         released_in_menu = 0;
         delivered = active & ~deferred;
         return delivered;

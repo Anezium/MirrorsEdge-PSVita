@@ -4,6 +4,7 @@
 #include <string>
 
 #include "core/kismet.h"
+#include "core/matinee.h"
 #include "core/world.h"
 
 namespace amr {
@@ -22,6 +23,9 @@ inline void me_keep_input_in_opening(World& w, const std::string& sequence, std:
 inline void me_keep_tutorial_input(World& w) {
     me_keep_input_in_opening(w, "Tutorial_p.TheWorld.PersistentLevel.Main_Sequence",
                              {"SeqAct_TdDisablePlayerInput_5", "SeqAct_TdEnablePlayerInput_1"});
+    // The camera of the pan would hold her view for the same 450 ticks. A look at a target starts from the view
+    // (TdMove.UpdateViewRotation), so a jump in that time, which no player can make, would turn her another way.
+    if (w.kismet() && w.kismet()->matinee()) w.kismet()->matinee()->directed_player = nullptr;
 }
 
 // Edge_Start is a cutscene. The input comes back with After_Intro, elsewhere.

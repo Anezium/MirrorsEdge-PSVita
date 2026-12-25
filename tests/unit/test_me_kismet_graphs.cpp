@@ -27,6 +27,7 @@
 #include "core/audio_runtime.h"
 #include "core/instance.h"
 #include "core/kismet.h"
+#include "core/live_camera.h"
 #include "core/matinee.h"
 #include "core/particle_life.h"
 #include "core/me_campaign.h"
@@ -44,6 +45,7 @@
 #include "core/particle_source.h"
 #include "core/vm.h"
 #include "core/world.h"
+#include "me_one_map.h"
 #include "temp_dir.h"
 #include "test.h"
 
@@ -686,44 +688,6 @@ struct Graphs {
     }
 };
 
-// One map alone, with the scripts of the game.
-struct Map {
-    MeRuntime rt;
-    std::unique_ptr<World> world;
-    Map(const std::string& map, const std::string& data, const std::string& plain) {
-        std::string why;
-        auto wanted = campaign::chapter_packages(campaign::chapter_for_map("Escape_p")->zones.front());
-        wanted.resize(8);  // the scripts and the start-up package
-        std::vector<std::string> maps;  // one, or some with commas
-        std::istringstream list(map);
-        for (std::string name; std::getline(list, name, ',');) maps.push_back(name);
-        wanted.insert(wanted.end(), maps.begin(), maps.end());
-        for (const auto& name : wanted) {
-            auto p = Package::load_file(plain + "/" + name + ".upk", Package::Mode::kStream, &why);
-            if (!p) p = Package::load_file(data + "/plain/" + name + ".upk", Package::Mode::kStream, &why);
-            if (!p) throw std::runtime_error(name + ": " + why);
-            rt.linker.add_package(std::move(p));
-        }
-        rt.linker.link();
-        if (!load_pc_config(data + "/game", "INT", &rt.config, &why)) throw std::runtime_error(why);
-        instantiate_all(rt.linker, &rt.instances, [&] { rt.applied = apply_config(rt.linker, rt.config, rt.config); });
-        (void)take_native_export_errors();  // a map alone misses the meshes and sounds of its neighbours
-        rt.vm = std::make_unique<Vm>(rt.linker);
-        rt.vm->register_core_natives();
-        world = std::make_unique<World>(rt.linker, *rt.vm);
-        rt.vm->world = world.get();
-        if (!world->adopt_levels(maps, &why)) throw std::runtime_error(map + ": " + why);
-        register_kismet_natives(*rt.vm, *world);
-        world->register_natives();
-        register_engine_actor_natives(*rt.vm, *world);
-        register_anim_natives(*rt.vm, *world);
-        register_me_pc_startup_natives(*rt.vm);
-        register_me_gameplay_natives(*rt.vm);
-        register_me_player_natives(*rt.vm);
-        register_me_parkour_natives(*world, *rt.vm);
-    }
-};
-
 }  // namespace
 
 // The blur of a hit, tick by tick, with the values of the PC. A struct that a class of the game states in part keeps the
@@ -1076,6 +1040,68 @@ TEST(me_scene_fades_the_camera_of_the_player) {
     CHECK(!w.get_bool(camera, "bEnableFading"));
 }
 
+// The last scene of the game: its director track gives the view to the camera of the scene for 65 seconds, then back (0x00e42290,
+// 0x00e424a0). No other scene of the level takes the view.
+TEST(me_scene_director_holds_the_view_to_the_end_of_the_game) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    const std::string name = "Scraper_Heli_Spt";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_MATERIAL_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    auto& k = *w.kismet();
+    auto& lk = map.rt.linker;
+    auto* pc = map.rt.vm->new_object(lk.find_class("TdGame.TdPlayerController"), w.world_info()->outer, names().make("Scene_PC"));
+    auto* camera = map.rt.vm->new_object(lk.find_class("Engine.Camera"), w.world_info()->outer, names().make("Scene_Camera"));
+    CHECK(pc && camera);
+    if (!pc || !camera) return;
+    LocalPlayer player(w, *map.rt.vm);
+    std::string why;
+    (void)player.create(pc, &why);  // no game: only the link to the controller counts here
+    w.set_object(pc, "PlayerCamera", camera);
+    w.set_object(camera, "PCOwner", pc);
+    w.set_local_player(&player);
+    CHECK(k.initialize({name}, &why));
+    const auto looks_at = [&] { return apt::property(camera, "ViewTarget").field("Target").object(); };
+    CHECK(w.event_parms(pc, "SetViewTarget", [&](Function* fn, uint8_t* args) {
+        std::memcpy(args + fn->find_prop(names().make("NewViewTarget"))->offset, &pc, sizeof pc);
+    }));
+    CHECK(looks_at() == pc);
+    if (!director_tracks_off) k.matinee()->directed_player = pc;
+    int scenes = 0;
+    for (auto* o : lk.objects()) {
+        if (!o || !o->props || !o->package || o->package->name() != name || !o->is_a(lk.find_class("Engine.SeqAct_Interp"))) continue;
+        Object* clock = nullptr;
+        const auto links = apt::property(o, "VariableLinks");
+        for (int i = 0; i < links.array().num; ++i)
+            for (int j = 0; j < links.element(i).field("LinkedVariables").array().num; ++j)
+                if (auto* v = links.element(i).field("LinkedVariables").element(j).object(); v && v->is_a(lk.find_class("Engine.InterpData"))) clock = v;
+        bool cut = false;
+        const auto groups = apt::property(clock, "InterpGroups");
+        for (int i = 0; clock && i < groups.array().num; ++i)
+            for (int j = 0; j < apt::property(groups.element(i).object(), "InterpTracks").array().num; ++j)
+                cut |= apt::property(apt::property(groups.element(i).object(), "InterpTracks").element(j).object(), "CutTrack").array().num > 0;
+        if (!cut) continue;
+        ++scenes;
+        const float length = w.get_float(clock, "InterpLength");
+        CHECK(k.activate_input(o, 0));
+        int held = 0, tick = 0;
+        for (; tick < 70 * 30; ++tick) {
+            k.tick(1.f / 30);
+            if (looks_at() != pc) ++held;
+            else if (held) break;
+            if (held == 1) CHECK(apt::is_a(looks_at(), "CameraActor"));
+        }
+        std::printf("    %s: %.1f s, the camera has the view for %d ticks, from tick %d\n", names().str(o->name).c_str(), double(length), held, tick - held);
+        CHECK_NEAR(length, 65.f, 1.f);
+        CHECK(std::abs(held - int(length * 30)) <= 2);
+        CHECK(looks_at() == pc);
+    }
+    CHECK_EQ(scenes, 1);
+}
+
 // Lights, fogs, materials and particles that a scene moves. Each scene of these maps with such a track runs alone, and at three
 // moments each actor of the group must hold the value of the curve.
 TEST(me_scenes_move_components_materials_and_particles) {
@@ -1348,6 +1374,37 @@ TEST(me_scene_switches_every_emitter_of_a_group) {
         ++groups;
     }
     CHECK(groups > 0);
+}
+
+// 0x00e26e70: the plain factory action puts what it made in `Spawned`. The two trains of chapter 6 play their sound from that emitter.
+TEST(me_kismet_a_plain_factory_names_what_it_made) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const std::string name = "Factory_Pursu_Spt";
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/" + name + ".upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with %s", name.c_str());
+        return;
+    }
+    Map map(name, data, plain);
+    auto& w = *map.world;
+    auto& lk = map.rt.linker;
+    w.enable_particle_life({});
+    MeNativeState state;
+    map.rt.vm->me_state = &state;
+    std::string why;
+    CHECK(w.kismet()->initialize({name}, &why));
+    std::vector<Object*> actions;
+    for (auto* o : lk.objects())
+        if (o && o->props && o->cls == lk.find_class("Engine.SeqAct_ActorFactory") && o->path().rfind(name, 0) == 0 &&
+            !w.kismet()->variables_matching(o, nullptr, "Spawned").empty()) actions.push_back(o);
+    CHECK_EQ(actions.size(), size_t(2));
+    for (auto* action : actions) CHECK(w.kismet()->activate_input(action, 0));
+    for (int i = 0; i < 20; ++i) w.kismet()->tick(1.f / 30);  // SpawnDelay is half a second
+    const auto* emitter = lk.find_class("Engine.Emitter");
+    for (auto* action : actions) {
+        auto* made = w.get_object(w.kismet()->variables_matching(action, nullptr, "Spawned").front(), "ObjValue");
+        std::printf("    %s made %s\n", action->path().c_str(), made ? made->path().c_str() : "nothing");
+        CHECK(made && w.is_live(made) && made->is_a(emitter));
+    }
 }
 
 // WorldInfo.ControllerList and PawnList of the PC take each newcomer in front (0x00b83040, 0x00b85420) and its loops walk

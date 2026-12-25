@@ -3,8 +3,8 @@ title: Script that waits for the levels ahead stops the world, in slices
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [74debb77]
-files: [src/core/me_sp01.cpp, src/core/me_world.cpp, src/core/streaming.cpp, src/core/streaming.h, src/core/kismet.cpp, src/core/natives_engine.cpp, src/core/me_hud.cpp]
+commits: [74debb77, 552ef834]
+files: [src/core/me_sp01.cpp, src/core/audio_runtime.cpp, src/core/me_world.cpp, src/core/streaming.cpp, src/core/streaming.h, src/core/kismet.cpp, src/core/natives_engine.cpp, src/core/me_hud.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -39,7 +39,8 @@ What we do:
 - With slices, `Kismet::flush_level_streaming` only marks the request (`Streaming::request_flush`).
 - `Session::hold_for_levels` answers it before the next world tick. While a level is still to load,
   show or hide, the frame gives one slice to the levels, without the stride, and the world does not
-  tick. The menu, the sound and the timers of the HUD wait too. The picture stays, with the PC text
+  tick. The menu and the timers of the HUD wait too. The sounds and their subtitles play on
+  (`AudioRuntime::play_on`), and what script hears of their end comes with the next world tick. The picture stays, with the PC text
   `LoadingLevelMessage` and the turning ring in the corner.
 - `me_tick_load_indicator` is the native tick above. It runs before the world tick.
 - After 1,800 held frames play goes on without the levels. The controls stay locked until they are in,
@@ -66,6 +67,8 @@ do not depend on the wait.
   the whole flush between two world ticks, as the PC does it, same random seed. Every live actor (place,
   speed, rotation, physics, state), every event count, the clock and the locks are compared for the 150
   ticks after. 4,315,784 lines, no difference.
+- The first case also counts the samples that the voices play: at least one voice in each held tick. With the sounds held, as
+  before, it is red.
 - `me_save_hud_level_loading_panel_turns_without_game_time`.
 
 ## Gain
@@ -74,7 +77,8 @@ world for 694, 204, 1,318 and 714 frames. The console raises the slice to its fr
 wait, because the world costs nothing then. Its duration is not measured.
 
 ## Limits and reuse
-The PC keeps its sounds running while it blocks. Ours stop, so that they stay in step with the game.
+The sounds stay still while the scripts are read again after a death. On the PC the wait is short. How a stream of the PC
+behaves in a long one is not checked.
 A key pressed and released during the wait is lost; the PC would replay it from the message queue.
 The panel is ours: the widgets of the PC scene are not built, and script writes to nothing there.
 `SeqAct_WaitForLevelsVisible` sets the same PC flag. It keeps its own wait here, as before.
