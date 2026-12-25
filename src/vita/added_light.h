@@ -138,6 +138,31 @@ struct HeightFogTerms {
     }
 };
 
+// The flash when the slow time of the player is full again (screen_effects.flag), after the fog: shaders/charged_f. A spot in
+// the middle and a glow toward the edges, blue, and much stronger over what is bright: M_FX_FullScreenFX_Reactiontime_01 with
+// FXFScreen_ReactionTimeCharged. The scene comes as the square of its stored value.
+struct ChargedTerms {
+    static constexpr float dim[3] = {.1f, .25f, .5f}, more[3] = {.9f, 2.75f, 14.5f}, grey[3] = {.3f, .59f, .11f};
+    float ring[4]{}, low[3]{};
+
+    ChargedTerms() = default;
+    ChargedTerms(float charged, float gain) {
+        ring[0] = charged, ring[1] = 15000 * charged, ring[2] = .25f * charged, ring[3] = 1.777f;
+        for (int k = 0; k < 3; ++k) low[k] = dim[k] * gain;
+    }
+    bool seen() const { return ring[0] > 0; }
+
+    // `scene`: the stored colour. `before`: the small picture, and in its alpha what a fog leaves of the scene.
+    void pixel(float u, float v, const float scene[3], const float before[4], float out[4]) const {
+        const float x = (u - .5f) * ring[3], y = v - .5f, off = x * x + y * y;
+        const float much = std::clamp(ring[0] - off * ring[1], 0.f, 1.f) * ring[0] + std::min(off, 1.f) * ring[2];
+        float light = 0;
+        for (int k = 0; k < 3; ++k) light += grey[k] * scene[k] * scene[k] * before[3] * before[3];
+        for (int k = 0; k < 3; ++k) out[k] = std::min(1.f, std::sqrt((low[k] + more[k] * light) * much + before[k] * before[k]));
+        out[3] = before[3];
+    }
+};
+
 // The cheap way of the haze, shaders/haze_mesh_v and haze_mesh_f: what changes slowly over the screen is made at the
 // corners of a mesh, and the powers are halved, so that the pixel has no root to take.
 struct SunHazeMesh {

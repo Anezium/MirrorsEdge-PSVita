@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import io
+import os
 import re
 import shutil
 import subprocess
@@ -203,6 +204,29 @@ echo went on"""
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertEqual(done.stdout.splitlines(), ["failed: b.log", "me_cook_audio: graph_missing=393", "failed: unwritten.log"])
 
+    def test_the_films_of_the_screens_are_all_there_before_the_first_zone(self):
+        shared = (RECIPE / "streamed.sh").read_text(encoding="utf-8")
+        for name, zones in (("cook.sh", "streamed_zones "), ("chapter-cook.sh", "streamed_zones ")):
+            cook = self.read(name)
+            self.assertLess(cook.index("screen_films "), cook.index(zones), name)
+        part = shared[shared.index("screen_films() {"):shared.index("zone_dir() {")]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for made in ("src/tools", "data/screens", "stage"):
+                (root / made).mkdir(parents=True)
+            (root / "data/screens/old.frames").write_text("x")
+            # The tool makes the film that is not there with the program that it gets, and stops when that fails.
+            (root / "src/tools/me_screen_frames.py").write_text(
+                "import pathlib, subprocess, sys\nout = pathlib.Path(sys.argv[1])\n"
+                "for p in sys.argv[2:sys.argv.index('--ffmpeg')]:\n"
+                "    if not (out / (p + '.frames')).is_file():\n        subprocess.run([sys.argv[-1]], check=True)\n        (out / (p + '.frames')).write_text(p)\n")
+            run = 'set -euo pipefail\nSRC=$PWD/src D=$PWD/data S=$PWD/stage; cd stage\n' + part + 'screen_films old $FILM; ls $SCREENS'
+            for film, tool, code, said in (("", "false", 0, ["screens-ok", "old.frames"]), ("new", "true", 0, ["screens-ok", "new.frames", "old.frames"]), ("new", "false", 1, None)):
+                done = subprocess.run(["bash", "-c", run], cwd=folder, capture_output=True, text=True, env={**os.environ, "FILM": film, "FFMPEG": tool})
+                self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+                if said:
+                    self.assertEqual(done.stdout.split(), said)
+
 
 class Chapter(unittest.TestCase):
     """A package of one chapter: each zone and live set of its table came with its levels, sounds and draw distances."""
@@ -219,8 +243,11 @@ class Chapter(unittest.TestCase):
         named = b"".join(hashlib.sha256(p.read_bytes()).digest() for p in scenes)
         (self.out / "sp02/levels.reach").write_bytes(b"VDR1" + (2).to_bytes(4, "little") + bytes(4) + named)
         for name in ("levels.vlp", "E0/stream-ahead.txt", "E0/stream-units.txt", "characters/cast.list", "characters/celeste.vsk", "characters/body-a.vsk",
-                     "audio/FRA/audio.vap", "audio/FRA/audio.vst"):
+                     "audio/FRA/audio.vap", "audio/FRA/audio.vst", "characters/marks.vtex", "characters/weapon-A-1.vsk"):
             self.put(name, name)
+        self.put("characters/marks.tsv", "sheet\t8\t1\nFx.Metal\t0\n")
+        self.put("characters/weapons.list", "weapon-A-1.vsk\t2\n")
+        self.put("characters/crowd.list", "")
         self.put("characters/bodies.list", "ch.sk\t-\tbody-a.vsk\t2\t-\n")
 
     def put(self, name, text):
@@ -268,6 +295,23 @@ class Chapter(unittest.TestCase):
             path.unlink()
             self.assertEqual(self.missing(), [said])
             path.write_bytes(kept)
+
+    def test_the_marks_the_weapons_the_pedestrians_and_the_screens_are_asked_for(self):
+        for name, said in (("characters/marks.tsv", "marks: sp02/characters/marks.tsv names no picture"),
+                           ("characters/marks.vtex", "marks: sp02/characters/marks.vtex is not there"),
+                           ("characters/weapons.list", "weapons: sp02/characters/weapons.list is not there"),
+                           ("characters/weapon-A-1.vsk", "weapons: weapon-A-1.vsk is not there"),
+                           ("characters/crowd.list", "crowd: sp02/characters/crowd.list names no body")):
+            path = self.out / "sp02" / name
+            kept = path.read_bytes()
+            path.unlink()
+            self.assertEqual(self.missing(), [said])
+            path.write_bytes(kept)
+        self.put("characters/crowd.list", "mesh\tPeds.Man\tcrowd-man.vsk\n")
+        self.assertEqual(self.missing(), ["crowd: sp02/characters/crowd-man.vsk is not there"])
+        self.put("characters/crowd.list", "")
+        self.put("E1/scene/materials.tsv", "Tv\t0\ta.vtex\tgraph BC1 film=12ab\n")
+        self.assertEqual(self.missing(), ["screens: sp02/E1 Tv: 12ab.film is not there"])
 
 
 if __name__ == "__main__":

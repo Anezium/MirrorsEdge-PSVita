@@ -801,10 +801,14 @@ bool Renderer::create_pipelines(LogFn log) {
 #ifdef ME_VITA
         if (independent && table && (!create_fade_shader(log) || !create_death_shader(log))) return false;
         if (independent && table && speed_blur && scene_target_) create_speed_blur(log);
-        if (independent && table && (sun_haze || bloom || height_fog) && create_light_pass(log) && effects_cheap &&
-            create_cheap_light(log) && height_fog) create_fog(log);
+        if (independent && table && (sun_haze || bloom || height_fog || screen_effects) && create_light_pass(log) && effects_cheap &&
+            create_cheap_light(log)) {
+            if (height_fog) create_fog(log);
+            if (screen_effects) create_charged(log);
+        }
         if (height_fog && !fog_.ready && log) log("render: no fog, it needs effects_cheap.flag and the cheap way of the added light");
         if (independent && table && (hit_pictures || near_focus)) create_hit_pass(log);
+        if (independent && table && screen_effects && scene_target_) create_over(log);
         if (lens_flares) create_flares(log);
         if (effects_cheap && (hit_.target || speed_.fs)) create_cheap_grade(log);
 #endif
@@ -4172,15 +4176,16 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         PostLut::SceneSample before{finished_frames_ == frame_index_ ? scene_color_mem_.base : nullptr, scene_width_,
                                     scene_height_};
 #ifdef ME_VITA
+        if (post_lut_.faded.tints()) before.tint = post_lut_.faded.scene;
         if (light_.seen) {
             const bool small = light_is_small();
             before.light = small ? sceGxmTextureGetData(&cheap_.picture) : light_.memory.base;
             before.light_width = small ? GlowTerms::width : kLightWidth, before.light_height = small ? GlowTerms::height : kLightHeight;
             before.light_moved = cheap_.direct;
-            if (fog_.terms.seen()) {
-                before.light = fog_.memory.base;
+            if (fog_.terms.seen() || charged_.terms.seen()) {
+                before.light = charged_.terms.seen() ? charged_.memory.base : fog_.memory.base;
                 before.light_width = kLightWidth, before.light_height = kLightHeight;
-                before.fogged = true;
+                before.fogged = fog_.terms.seen();
             }
         }
 #endif
@@ -4979,6 +4984,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                          &color_surface_[current], nullptr);
         sceGxmSetDefaultRegionClipAndViewport(context_, unsigned(width_), unsigned(height_));
         draw_upscale_quad();
+#ifdef ME_VITA
+        draw_over();
+#endif
     }
 
     draw_native_ui();
@@ -5114,6 +5122,8 @@ void Renderer::shutdown() {
         if (death_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, death_.fragment.id);
         release_cheap_grade();
         release_fog();
+        release_charged();
+        release_over();
         release_cheap_light();
         for (auto* fs : {me_ui_.pictures, me_ui_.column_fs, me_ui_.veil_fs})
             if (fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fs);

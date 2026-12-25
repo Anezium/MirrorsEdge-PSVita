@@ -1165,9 +1165,17 @@ struct PreparedCollision {
     std::unique_ptr<CollisionGeometry> collision, volumes;
     LevelCollisionIdentity::Cost cost;
 
-    void attach(MeWorld& scene) {
+    // The cooked file holds what stands still. A blocking volume that moves (the one on the van of the convoy) is read from its level.
+    void attach(MeWorld& scene, const std::vector<Object*>& level_volumes) {
         std::string error;
         if (!collision->require_solids(level, &error)) throw std::runtime_error(error);
+        auto& lk = scene.world.linker();
+        const auto* blocking = lk.find_class("Engine.BlockingVolume");
+        std::vector<Object*> moving;
+        for (auto* volume : level_volumes)
+            if (volume->package && volume->package->name() == level && volume->is_a(blocking) &&
+                !scene.world.get_bool(volume, "bStatic")) moving.push_back(volume);
+        if (!moving.empty() && !collision->bind_moving_brushes(lk, std::move(moving), &error)) throw std::runtime_error(error);
         if (!scene.collision.adopt(level, std::move(collision)) ||
             (volumes && !scene.volumes.adopt(level, std::move(volumes))))
             throw std::runtime_error("cannot attach collision: " + level);
@@ -1247,7 +1255,15 @@ LevelCollisionIdentity::Cost adopt_collision(const campaign::ChapterSpec& chapte
                                             const Levels& zones) {
     CollisionLoad load;
     read_collision(chapter, scene, hashes, level, directory, zones, load);
-    load.result.attach(scene);
+    std::vector<Object*> volumes;
+    auto& lk = scene.world.linker();
+    const auto* volume = lk.find_class("Engine.Volume");
+    for (size_t i = 0; i < lk.packages().size(); ++i) {
+        if (lk.packages()[i]->name() != level) continue;
+        for (auto* object : lk.package_exports(i))
+            if (object && !(object->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) && object->is_a(volume)) volumes.push_back(object);
+    }
+    load.result.attach(scene, volumes);
     return load.result.cost;
 }
 }  // namespace
@@ -1372,6 +1388,8 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
     const auto* scene = lk.find_class("Engine.SeqAct_Interp");
     const auto* play = lk.find_class("TdGame.SeqAct_TdAIPlayAnimation");
     const auto* add = lk.find_class("TdGame.SeqAct_TdAddAdditionalAnimSets");
+    const auto* skin = lk.find_class("Engine.SkeletalMeshComponent");
+    const auto* change = lk.find_class("Engine.SeqAct_SetSkeletalMesh");
     auto& template_paths = work.template_paths;
     auto& sets = work.sets;
     auto& meshes = work.meshes;
@@ -1457,8 +1475,30 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
     // Its component inherits clips from TdGame, released at startup.
     if (const auto* valve = lk.find_class("TdGame.TdValveSkeletalMeshActor"); !work.listed && valve && valve->cdo)
         component(apt::property(valve->cdo, "SkeletalMeshComponent").object());
+    // A figure binds its skeleton when a scene shows it, or again after a death, long after its package was closed. A valve
+    // plays its clip when she turns it.
+    auto figure = [&](Object* mesh) {
+        if ((mesh = animtree_loaded_mesh(lk, mesh))) work.figures.push_back(mesh);
+    };
+    const auto in_level = [](const Object* actor) {
+        return actor && actor->outer && actor->outer->cls && same_name(names().str(actor->outer->cls->name), "Level");
+    };
     auto scan = [&](Object* o) {
         if (!o || !o->props || !o->cls || o->kind != ObjKind::Object) return;
+        if (skin && o->is_a(skin) && in_level(o->outer)) {
+            figure(apt::property(o, "SkeletalMesh").object());
+            collect(o, "AnimSets", keep_set);
+        }
+        if (change && o->is_a(change)) figure(apt::property(o, "NewSkeletalMesh").object());
+        // A guard's template names the classes of what he carries. The shield of a riot policeman is no weapon and no part
+        // of his body.
+        if (ai && o->is_a(ai)) for (const auto* field : o->cls->all_props) {
+            if (field->pk != PropKind::Str || field->array_dim != 1) continue;
+            const auto path = apt::property(o, names().str(field->name).c_str()).as<ScriptArray>(PropKind::Str);
+            const auto* carried = path.data && path.num > 1 ? lk.find_class(str_get(path)) : nullptr;
+            if (!carried || !carried->cdo || class_is_a(carried, weapon) || class_is_a(carried, bot)) continue;
+            for (const char* part : {"Mesh1p", "Mesh3p"}) component(apt::property(carried->cdo, part).object());
+        }
         // Script selects these by name, even in maps with no local bot class.
         if (o->is_a(anim_set) && same_name(names().str(o->name).substr(0, 5), "AS_AI")) keep_set(o);
         if (o->is_a(group)) collect(o, "GroupAnimSets", keep_set);
@@ -1466,6 +1506,9 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
         // export of the level whose bots hold it.
         if (action && spawn && o->is_a(action)) {
             auto* maker = apt::property(o, "Factory").object();
+            // A weapon that lies in the level. She can take it up, so both views.
+            if (auto* lying = apt::property(maker, "InventoryClass").object(); lying && lying->kind == ObjKind::Class)
+                for (bool local : {true, false}) keep_mesh(weapon_class_mesh(lk, static_cast<const Class*>(lying), local));
             if (!maker || !maker->is_a(spawn)) return;
             const auto* guard = td_factory_template(lk, o, maker);
             std::vector<GivenWeapon> guns;
@@ -1536,6 +1579,14 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
     }
     if (!work.kept) step_watch.mark("story objects");
     const auto by = packages.empty() ? std::string("story startup") : packages.front();
+    // Play wants only the skeleton of a figure. It is small and read now, so the triangles are not kept. The body of a guard or
+    // a weapon that is also a figure stays whole for the renderer.
+    while (work.figured < work.figures.size()) {
+        auto* mesh = work.figures[work.figured++];
+        if (meshes.count(mesh)) continue;
+        animtree_kept_mesh(lk, mesh);
+        if (expired("figures")) return false;
+    }
     // The animation cache owns decoded entries through respawn. Unload drops
     // them with their exports, so a detached package must run this pass again.
     while (work.kept < assets.size()) {
@@ -2014,7 +2065,7 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
         // Both destinations were empty at preflight. Record ownership before
         // attach so a failed volume insertion also undoes its collision row.
         attached_arrivals_.push_back(image.level);
-        image.attach(scene);
+        image.attach(scene, volumes);
     }
     arrival_.reset();
     step_watch.mark("attach");

@@ -48,6 +48,7 @@
 #include "me_material_states.h"
 #include "me_screens.h"
 #include "me_lightmaps.h"
+#include "me_spread_layer.h"
 #include "me_mesh_bodies.h"
 #include "me_mover_light.h"
 #include "me_scene_writer.h"
@@ -345,6 +346,18 @@ struct Cook {
     std::map<Object*, std::optional<beam::Match>> beams;  // what the additive materials are
     std::map<std::tuple<Object*, bool, bool, Object*, unsigned, const RenderMesh*, unsigned>, int> slots;
     std::map<int, MaterialCoordinates> baked_uv;
+    std::map<int, Stain> stains;  // by material: what its light charts are multiplied by
+    // --pattern-size, --patterns: keep a pattern that repeats apart from what is spread over the surface, for all surfaces
+    // where it works or for those of a list, with the size of each. See docs/engine/rule-pattern-apart.md.
+    inline static int pattern_size = 0;
+    inline static bool no_budget = false;  // a scene to compare with, for no console
+    inline static std::map<std::string, int> chosen;
+    std::map<int, std::string> pattern_keys;  // by material, of those that are apart
+    static std::string pattern_key(Object* material, Object* mesh, unsigned first) {
+        return material->path() + '|' + mesh->path() + '|' + std::to_string(first);
+    }
+    bool has_looks = false;  // the material that is cooked now: its looks share the vertices and the light chart, so it stays whole
+    Object* drawn_mesh = nullptr;  // the asset of the component that is cooked now
     std::ofstream provenance;
     int beam_materials = 0, added_light = 0;
     int baked = 0, glowing = 0, coverage = 0, scalar_alpha = 0, diagnostics = 0;
@@ -577,6 +590,22 @@ struct Cook {
         return out;
     }
 
+    // What each pattern that stands apart costs: me_texture_need --against ranks them.
+    void write_patterns() {
+        std::map<int, std::map<std::string, size_t>> light;  // bytes of the light charts, by material and level
+        for (size_t i = 0; i < scene.draws.size(); ++i) {
+            const auto& d = scene.draws[i];
+            if (!pattern_keys.count(d.material_index)) continue;
+            light[d.material_index][draw_levels.at(i)] += d.lightmap_index < 0 ? 0 : pages.stained_bytes(size_t(d.lightmap_index));
+        }
+        const auto image = [&](int m) { return scene.textures.at(scene.materials[m].texture_index); };
+        std::ofstream out(dst / "patterns.tsv");
+        for (const auto& [m, levels] : light) for (const auto& [level, bytes] : levels)
+            out << m << '\t' << pattern_keys.at(m) << '\t' << level << '\t' << bytes << '\t'
+                << image(m) << '\t' << fs::file_size(dst / image(m)) << '\n';
+        if (!out.flush()) throw std::runtime_error("cannot write patterns.tsv");
+    }
+
     // The largest emission that a picture of the film needs. All its pictures and the light map share one.
     float film_emission(const MaterialInfo& info, const graph::Program& p, const std::string& name, const RenderMesh* mesh,
                         unsigned first, unsigned count, bool encoded, bool shaded) {
@@ -750,8 +779,47 @@ struct Cook {
         // The mips of a program that fades are images of their own: they cannot share a gain.
         const bool room = highlights && !p.fades &&
                           (info.blend == MaterialBlend::Opaque || info.blend == MaterialBlend::Masked);
+        std::optional<graph::Spread> apart;
+        // The light chart of an atlas takes the rest.
+        int size = pattern_size;
+        const auto key = mesh && drawn_mesh && info.material ? pattern_key(info.material,drawn_mesh,first) : std::string();
+        if (!chosen.empty()) {
+            const auto it = chosen.find(key);
+            size = it == chosen.end() ? 0 : it->second;
+        }
+        if (size && !key.empty() && !has_looks && shaded && !vertex_lit && !runner && info.blend == MaterialBlend::Opaque) {
+            apart = graph::spread(p,[&](Object* tex) { return source(tex,1024); },*mesh,first,count);
+            if (apart) {
+                char text[64];
+                std::snprintf(text,sizeof text," spread-error=%.3f density=%.0f,%.0f",apart->error,apart->stain.density[0],apart->stain.density[1]);
+                rule += text;
+                if (apart->error > .1f) apart.reset();
+            }
+            // Never a worse picture than the usual one: both beside the material itself.
+            if (apart) {
+                const auto full = [&](Object* tex) { return source(tex,1024); };
+                const int cap = is_backdrop_texture(info.material->package->name(),mat.name) ? max_backdrop : max_diffuse;
+                std::vector<float> linear;
+                const auto usual = graph::bake(p,[&](Object* tex) { return source(tex,cap); },cap,mesh,first,count,graph::scalar(1),false,shaded,0,.5f,&linear);
+                const float before = graph::distance(p,full,*mesh,first,count,usual,linear);
+                const auto pattern = graph::bake(apart->pattern,[&](Object* tex) { return source(tex,size); },size,mesh,first,count,graph::scalar(1),false,shaded,0,.5f,&linear);
+                const float after = graph::distance(p,full,*mesh,first,count,pattern,linear,&apart->stain);
+                char text[64];
+                std::snprintf(text,sizeof text," gap=%.4f,%.4f",before,after);
+                rule += text;
+                if (!(after < before)) apart.reset();
+            }
+        }
         const auto headroom = !room ? graph::Headroom::None : vertex_lit ? graph::Headroom::Encoded : graph::Headroom::Linear;
-        auto out = bake(info,p,mat.name,mesh,first,count,factor,vertex_lit || runner,shaded,headroom);
+        auto out = apart ? graph::bake(apart->pattern,[&](Object* tex) { return source(tex,size); },size,mesh,
+                                       first,count,factor,false,shaded,0,.5f,nullptr,headroom)
+                         : bake(info,p,mat.name,mesh,first,count,factor,vertex_lit || runner,shaded,headroom);
+        if (apart) {
+            if (!out.valid) throw std::runtime_error(mat.name+": a pattern without an image");
+            if (apart->stain.paint) stains.emplace(int(scene.materials.size()),apart->stain);
+            pattern_keys.emplace(int(scene.materials.size()),key);
+            rule += " pattern-apart";
+        }
         if (p.glow >= 0 && (!out.valid || (shaded && out.emission == 0))) {
             // Nothing to add, or the base colour alone may still fit the
             // UVs of this mesh.
@@ -948,7 +1016,7 @@ struct Cook {
         const bool mixed = (used & graph::vertex_input) || (used & (used-1)) != 0;
         // The renderer shows a surface without light at full brightness.
         const bool lightless = !lit && !shaded && !special && takes_light(obj);
-        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,used | (multiplies ? 1u << 31 : 0u),mixed ? mesh : nullptr,mixed ? first : 0);
+        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,used | (multiplies ? 1u << 31 : 0u) | (pattern_size && mixed && shaded && !lit ? 1u << 30 : 0u),mixed ? mesh : nullptr,mixed ? first : 0);
         auto [it, fresh] = slots.emplace(key,int(scene.materials.size()));
         if (!fresh) return it->second;
         if (ad.mask) ads.insert(obj);
@@ -1034,6 +1102,7 @@ struct Cook {
                         most = std::max(most,bake(info,s.program,mat.name,mesh,first,count,graph::scalar(1),encoded,shaded).emission);
                     least_emission = most;
                 }
+                has_looks = !states.empty();
                 compiled = lower(info,p,mesh,first,count,shaded,loi,mat,rule);
             }
             if (!compiled) {
@@ -1095,6 +1164,7 @@ struct Cook {
         }
         film_file.clear();
         least_emission = 0;
+        has_looks = false;
         surface_light = .5f;
         return it->second;
     }
@@ -1341,8 +1411,10 @@ struct Cook {
                 };
             }
             if (mobile && s.index_count) moving_draws.insert(scene.draws.size());
+            drawn_mesh = asset;
             emit(obj->package->name(), src.vertices, src.indices, s.first_index, s.index_count,
                  mat, &pose, used, channel, &src, loi_actor ? obj->outer : nullptr);
+            drawn_mesh = nullptr;
             if (s.index_count) reach({obj});
             if (emitted_normals) movers.push_back(std::move(mover));
             emitted_normals = nullptr;
@@ -1372,7 +1444,7 @@ struct Cook {
             !std::all_of(scene.draws.begin() + first_draw, scene.draws.end(), glows)) {
             prepare_planes(*light);
             pages.bind_mesh(scene, *light, asset->path() + " UV" + std::to_string(channel) + " " + obj->path(),
-                            first_vertex, first_draw, emission);
+                            first_vertex, first_draw, emission, stains);
             for (size_t j = first_draw; j < scene.draws.size(); ++j)
                 if (glows(scene.draws[j])) scene.draws[j].lightmap_index = -1;
             ++atlas_lit;
@@ -1948,6 +2020,7 @@ struct Cook {
         }
         light_movers();
         fill_beam_rooms();
+        if (pattern_size) write_patterns();
         pages.bake(scene, dst);
         const auto& texture_dir = catalog.empty() ? dst : catalog;
         if (!catalog.empty()) intern_textures(dst, scene.textures, catalog);
@@ -2013,9 +2086,11 @@ struct Cook {
                   << " tex_ib_CDRAM=" << gpu_user_vb
                   << " max_diffuse=" << max_diffuse << " max_backdrop=" << max_backdrop
                   << " dedup=" << texture_dedups << '\n';
-        if (max_diffuse == 128 && gpu > 85u * 1024 * 1024)
+        // With every pattern apart the scene is only measured: no console gets it.
+        const bool measured = (pattern_size && chosen.empty()) || no_budget;
+        if (!measured && max_diffuse == 128 && gpu > 85u * 1024 * 1024)
             throw std::runtime_error("static scene exceeds 85 MiB CDRAM budget: " + std::to_string(gpu >> 20) + " MiB");
-        if (max_diffuse > 128 && gpu_user_vb > 85u * 1024 * 1024)
+        if (!measured && max_diffuse > 128 && gpu_user_vb > 85u * 1024 * 1024)
             throw std::runtime_error("HD texture+index CDRAM exceeds 85 MiB budget");
         std::printf("VSC1 vertices=%zu triangles=%zu draws=%zu textured=%zu batches=%zu materials=%zu "
                     "masked=%zu translucent=%zu additive=%zu two_sided=%zu VTX1=%zu arena=%zu\n",
@@ -2501,7 +2576,7 @@ void audio(const fs::path& data, const fs::path& input, const fs::path& boot_sta
 
 int main(int argc, char** argv) try {
     if (argc < 3) {
-        std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] "
+        std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] [--no-budget] [--pattern-size 128|256|512] "
                      "[--only boot,link,collision,scene[,audio]] [--chapters table] [--survey file] [--zone z0|pt2|all | "
                      "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] | --backdrop map [--light 512]] [--no-highlights] [--no-late-levels] [--screens <me_screen_frames.py>] [--no-screen-times]\n";
         return 2;
@@ -2519,11 +2594,26 @@ int main(int argc, char** argv) try {
         const std::string key = argv[i];
         if (key == "--shared-textures") { shared = true; continue; }
         if (key == "--no-late-levels") { late_too = false; continue; }  // the zones as before docs/engine/rule-late-levels.md
+        if (key == "--no-budget") { me::story_cook::Cook::no_budget = true; continue; }
         if (key == "--no-screen-times") { me::story_cook::Cook::screen_times = false; continue; }
         if (key == "--no-highlights") { me::story_cook::Cook::highlights = false; continue; }
         require(++i < argc && *argv[i], "missing value: " + key);
         const std::string value = argv[i];
         if (key == "--max-diffuse" && (value == "128" || value == "256" || value == "512")) limit = std::stoi(value);
+        else if (key == "--pattern-size" && (value == "128" || value == "256" || value == "512")) me::story_cook::Cook::pattern_size = std::stoi(value);
+        else if (key == "--patterns") {
+            std::ifstream list(value);
+            require(bool(list), "cannot read " + value);
+            me::story_cook::Cook::pattern_size = 256;
+            me::story_cook::Cook::chosen.emplace("", 0);  // an empty list chooses nothing
+            for (std::string line; std::getline(list, line);) {
+                const auto tab = line.find('\t');
+                if (line.empty() || line[0] == '#') continue;
+                const int size = tab == std::string::npos ? 0 : std::stoi(line.substr(tab + 1));
+                require(size == 128 || size == 256 || size == 512, "invalid pattern: " + line);
+                me::story_cook::Cook::chosen[line.substr(0, tab)] = size;
+            }
+        }
         else if (key == "--only") {
             for (const auto& task : split_list(value)) {
                 require(task == "boot" || task == "link" || task == "collision" || task == "scene" || task == "audio",
