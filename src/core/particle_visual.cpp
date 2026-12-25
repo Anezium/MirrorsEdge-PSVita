@@ -1583,8 +1583,13 @@ bool draw_mesh(const Component& c, const Emitter& e, size_t i, const VisualView&
     const auto& triangles = e.level->visual->mesh_triangles;
     // The second triangle of each stream quad is degenerate.
     const bool rim = look && look->rim > 0, one_sided = look && !look->two_sided;
+    const auto place = [&](Vec3 local) {
+        if (!look || !(look->line > 0)) return transform(local);
+        const float width = line_of(*look,dot(sub(transform({local.x,0,0}),view.camera.origin),view.camera.axes[0]));
+        return transform({local.x,local.y*width,local.z*width});
+    };
     for (size_t t = 0; t < triangles.size(); t += 3) {
-        const Vec3 at[3] = {transform(triangles[t].position),transform(triangles[t+1].position),transform(triangles[t+2].position)};
+        const Vec3 at[3] = {place(triangles[t].position),place(triangles[t+1].position),place(triangles[t+2].position)};
         float facing[3] = {1,1,1};
         if (rim || one_sided) {
             Vec3 sum{};
@@ -1659,6 +1664,7 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
             const auto& m = e.level->visual->material;
             if (m.distortion || m.texture.empty()) continue;
             if (e.level->visual->render_mode && !e.level->mesh) continue;  // PC 0x00d9b820
+            if (e.level->visual->one_texel() && !e.level->mesh) continue;  // one texel at the edge of its picture: nothing to see
             Vec3 center{};
             Vec3 orbit{};
             for (size_t i = 0; i < e.live.count(); ++i) {

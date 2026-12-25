@@ -1523,3 +1523,47 @@ TEST(me_particle_flame_is_chosen_by_red_and_green) {
     for (int i = 0; i < 4; ++i)
         CHECK_NEAR(fitted.picture.alpha[size_t(4+8*(i%2))+16*size_t(4+8*(i/2))]*fitted.look.strength,60*(1+i)/255.f,.002f);
 }
+
+// The laser of a marksman: its picture widens with 1/distance, so from far it fills the plane and near the eye it is a line.
+// Its red, 8 in every emitter, also makes it cover more.
+TEST(me_particle_beam_is_measured_at_every_distance) {
+    TextureData t;
+    t.format = TextureFormat::A8R8G8B8;
+    t.srgb = false;
+    TextureMip m;
+    m.width = m.height = 16;
+    for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) {
+        const uint8_t v = y >= 4 && y < 12 ? 255 : 0;
+        m.data.insert(m.data.end(),{v,v,v,255});
+    }
+    t.mips.push_back(m);
+    particle::Graph g;
+    auto& p = g.program;
+    const int depth = p.select(p.emit({Op::View,0,1}),4), half = p.constant(.5f);
+    const int across = p.emit({Op::Subtract,p.emit({Op::Coord,0,0,0,{1,1}}),half});
+    const int near = p.emit({Op::Multiply,p.emit({Op::Divide,p.constant(250),depth}),across});
+    Node sample{Op::Sample,p.emit({Op::Add,near,half}),0};
+    sample.clamp_u = sample.clamp_v = true;
+    const int red = p.emit({Op::Multiply,p.select(p.emit({Op::Vertex}),1),p.constant(.1f)});
+    g.opacity = p.emit({Op::Multiply,p.select(p.emit(sample),1),red});
+    g.emission = p.constant(1);
+    g.blend = MaterialBlend::Additive;
+    g.images.emplace_back(t);
+    CHECK(particle::left_out(p).empty());
+    CHECK(particle::covers_by_colour(g,{8,1,1}) && !particle::covers_by_colour(g,{1,8,8}));
+    g.colour = particle::Rgb{8,1,1};
+    auto fitted = particle::fit(g,16,16);
+    CHECK(fitted.mean < 2 && fitted.compared > 0);
+    CHECK_NEAR(fitted.look.strength*fitted.picture.alpha[8*16+8],.8f,.01f);
+    CHECK(!fitted.look.tint_picture && !fitted.look.tint_behind);
+    CHECK(!particle::fit_close(g,&fitted.look));
+    const auto beam = particle::fit_line(g);
+    CHECK(beam.fits);
+    CHECK_NEAR(beam.line,500,40);
+
+    particles::Shape plane;
+    plane.corners = {{0,-1,0,0,0,0,0,1},{0,1,0,0,1,0,0,1},{-6,1,0,1,1,0,0,1},{0,-1,0,0,0,0,0,1},{-6,1,0,1,1,0,0,1},{-6,-1,0,1,0,0,0,1}};
+    CHECK(particle::is_beam(plane));
+    for (auto& c : plane.corners) c.y += 3;
+    CHECK(!particle::is_beam(plane));
+}

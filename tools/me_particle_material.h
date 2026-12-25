@@ -25,7 +25,11 @@ struct Graph {
     int emission = -1, opacity = -1;
     MaterialBlend blend = MaterialBlend::Opaque;
     std::vector<ads::Plane> images;
+    // Every emitter gives its particles this colour. The look then holds it, and takes no other from the particle.
+    std::optional<Rgb> colour;
 };
+// Far enough that nothing of a material is thinner for being near.
+constexpr float far_away = 8000;
 
 // What our look leaves out. Empty when the graph has none of it.
 inline std::string left_out(const graph::Program& p) {
@@ -82,9 +86,10 @@ struct Seen { Rgb light; float opacity; };
 class Measure {
 public:
     explicit Measure(const Graph& g) : g_(g) {}
-    float time = 0, facing = 1, depth = 1000;
+    float time = 0, facing = 1, depth = far_away;
     std::optional<std::array<float,2>> chosen;  // the red and the green of every particle, whatever is asked
     Seen operator()(float u, float v, Rgba particle, const Rgb& behind) {
+        if (g_.colour) for (int k = 0; k < 3; ++k) particle[k] = (*g_.colour)[k];
         if (chosen) particle[0] = (*chosen)[0], particle[1] = (*chosen)[1];
         graph::Look look;
         look.time = time;
@@ -103,6 +108,20 @@ private:
     const Graph& g_;
     std::vector<graph::Vec> reg_;
 };
+
+// True when this colour gives another opacity than white does. A look has no place for that, see Graph::colour.
+inline bool covers_by_colour(const Graph& g, const Rgb& colour) {
+    Measure see(g);
+    double white = 0, off = 0;
+    for (uint32_t i = 0; i < 300; ++i) {
+        const uint32_t at = i*2654435761u;
+        const float u = (at&0xffff)/65536.f, v = (at>>16)/65536.f;
+        const float a = std::min(see(u,v,{1,1,1,1},{.5f,.5f,.5f}).opacity,1.f);
+        const float b = std::min(see(u,v,{colour[0],colour[1],colour[2],1},{.5f,.5f,.5f}).opacity,1.f);
+        white += a, off += std::abs(a-b);
+    }
+    return off > .05*white;
+}
 
 // The first part of a mesh, as the particles wear it.
 struct Worn { bool tried = false; Object* own = nullptr; particles::Shape shape; std::string why; };
@@ -167,7 +186,7 @@ inline bool fit_close(const Graph& g, Look* l) {
     if (!any) return true;
     if (l->fade == Fade::Erode || l->clip > 0) return false;
     Measure see(g);
-    constexpr float depths[] = {15,25,40,70,110,160,210,300,500,2000,8000};
+    constexpr float depths[] = {15,25,40,70,110,160,210,300,500,1000,2000,4000,far_away};
     constexpr int places = 200, count = int(std::size(depths));
     std::array<double,std::size(depths)> sums{};
     double whole = 0;
@@ -177,7 +196,7 @@ inline bool fit_close(const Graph& g, Look* l) {
             see.depth = depth;
             return see((at&0xffff)/65536.f,(at>>16)/65536.f,{1,1,1,1},{.5f,.5f,.5f});
         };
-        const auto far = read(1000);
+        const auto far = read(far_away);
         whole += std::min(far.opacity,1.f);
         for (int d = 0; d < count; ++d) {
             const auto s = read(depths[d]);
@@ -188,12 +207,54 @@ inline bool fit_close(const Graph& g, Look* l) {
     if (!(whole > 0)) return false;
     double best = 1e9;
     Look t;
-    for (t.close = 0; t.close <= 1000; t.close += 5) {
+    for (t.close = 0; t.close <= far_away; t.close += t.close < 1000 ? 5 : 50) {
         double off = 0;
         for (int d = 0; d < count; ++d) off += std::abs(sums[d]/whole-close_of(t,depths[d]));
         if (off < best) best = off, l->close = t.close;
     }
     return best <= .03*count;
+}
+
+// The light of a beam, over its whole width, as it comes nearer. False when it does not get narrower as Look::line says.
+struct Beam { bool fits = false; float line = 0, off = 0; };
+inline Beam fit_line(const Graph& g) {
+    Measure see(g);
+    constexpr float depths[] = {60,90,125,180,250,350,500,700,1000,2000,4000};
+    constexpr int places = 600, count = int(std::size(depths));
+    const auto light = [&](float depth) {
+        see.depth = depth;
+        double sum = 0;
+        for (int i = 0; i < places; ++i) {
+            const uint32_t at = uint32_t(i)*2654435761u;
+            const auto s = see((at&0xffff)/65536.f,(at>>16)/65536.f,{1,1,1,1},{.5f,.5f,.5f});
+            sum += std::min(s.opacity,1.f)*particles::brightness(s.light);
+        }
+        return sum;
+    };
+    const double whole = light(far_away);
+    Beam best;
+    if (!(whole > 0)) return best;
+    std::array<double,std::size(depths)> share{};
+    for (int d = 0; d < count; ++d) share[d] = light(depths[d])/whole;
+    best.off = 1e9f;
+    Look t;
+    for (t.line = 0; t.line <= 1000; t.line += 10) {
+        double off = 0;
+        for (int d = 0; d < count; ++d) off += std::abs(share[d]-line_of(t,depths[d]));
+        if (off/count < best.off) best.off = float(off/count), best.line = t.line;
+    }
+    best.fits = best.off <= .08f;
+    return best;
+}
+// Such a beam needs a mesh whose picture lies across it: opposite corners, the axis x in the middle of the picture.
+inline bool is_beam(const particles::Shape& shape) {
+    for (const auto& a : shape.corners) {
+        bool other = false;
+        for (const auto& b : shape.corners)
+            other |= std::abs(a.x-b.x) < .01f && std::abs(a.y+b.y) < .01f && std::abs(a.z+b.z) < .01f && std::abs(a.v+b.v-1) < .02f;
+        if (!other) return false;
+    }
+    return !shape.corners.empty();
 }
 
 struct Picture { int w = 0, h = 0; std::vector<float> rgb, alpha; };
@@ -231,7 +292,7 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bo
     for (const float a : {.95f,.7f,.4f,.15f}) for (const Rgb c : {Rgb{1,1,1},Rgb{.8f,.5f,.3f},Rgb{.3f,.6f,.9f}}) tints.push_back({c[0],c[1],c[2],a});
     const auto cut = [](float a) { return std::min(a,1.f); };
     float best = 1e9f;
-    for (int from : {3,0,1,2}) for (auto fade : {Fade::Once,Fade::Full,Fade::Twice,Fade::Erode}) {
+    for (int from : {3,0,1,2}) if (from == 3 || !g.colour) for (auto fade : {Fade::Once,Fade::Full,Fade::Twice,Fade::Erode}) {
         Rgba full = white;
         if (fade == Fade::Erode) full[from] = .02f;
         Look bare;
@@ -341,7 +402,7 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bo
             for (const auto& p : particles_) for (const auto& s : lights) {
                 auto want = see(u,v,p,s);
                 want.opacity = l.clip > 0 ? want.opacity >= l.clip : cut(want.opacity);
-                const auto got = shade(look,texel,pick ? Rgba{p[2],p[2],p[2],p[3]} : p,s);
+                const auto got = shade(look,texel,g.colour ? Rgba{1,1,1,p[3]} : pick ? Rgba{p[2],p[2],p[2],p[3]} : p,s);
                 float worst = 0;
                 for (int k = 0; k < 3; ++k) {
                     const float pc = l.add ? s[k]+want.opacity*want.light[k] : s[k]*(1-want.opacity)+want.opacity*want.light[k];
@@ -359,6 +420,7 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bo
     for (const bool a : {true,false}) for (const bool b : {true,false}) {
         Look t = l;
         t.tint_picture = a, t.tint_behind = b;
+        if (g.colour && (a || b)) continue;
         const float d = distance(t);
         if (d < out.mean*.999f) out.mean = d, chosen = t;
     }

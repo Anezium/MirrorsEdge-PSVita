@@ -30,6 +30,7 @@ Look sample_look() {
     l.soft = 32;
     l.jumps = true;
     l.close = 200;
+    l.line = 250;
     return l;
 }
 
@@ -88,7 +89,7 @@ TEST(particle_look_line_keeps_every_number) {
     CHECK(look_line(material,back) == look_line(material,l));
     CHECK(back.fade == Fade::Erode && back.alpha_from == 1 && back.tint_picture && !back.tint_behind && !back.add);
     CHECK_NEAR(back.opacity_behind,.5f,1e-6);
-    CHECK(back.side == 4 && back.step == .125f && back.soft == 32 && back.jumps && back.close == 200);
+    CHECK(back.side == 4 && back.step == .125f && back.soft == 32 && back.jumps && back.close == 200 && back.line == 250);
     CHECK(!read_look("Pack.M\tp.vtex\t0\t1\t3",&material,&back));      // cut short
     auto wrong = l;
     wrong.alpha_from = 4;
@@ -228,6 +229,40 @@ TEST(particle_smoke_thins_on_its_way_to_the_eye) {
     if (mesh.vertices.size() < 3) return;
     for (int k = 0; k < 2; ++k) CHECK_NEAR(mesh.vertices[k].rgba[3],of(mesh.vertices[k]),1);
     CHECK(mesh.vertices[1].rgba[3] > mesh.vertices[0].rgba[3]+80);
+}
+
+// A laser: the PC makes it narrower near the eye, never shorter. Each end has its own distance.
+TEST(particle_beam_gets_narrower_near_the_eye) {
+    Look l;
+    CHECK(line_of(l,1) == 1);
+    l.line = 250;
+    CHECK(line_of(l,125) == .5f && line_of(l,250) == 1 && line_of(l,5000) == 1 && line_of(l,-5) == 0);
+    auto p = fountain(0);
+    auto& lod = p->slots[0].lods[0];
+    lod.mesh = true;
+    lod.visual->mesh_triangles = {{{-25,-5,0},{},0,0},{{25,5,0},{},255,255},{{25,-5,0},{},255,0}};  // the size of a particle is 4
+    const auto draw = [&] {
+        lod.visual->material.look = std::make_shared<Look>(l);
+        VisualSimulator s;
+        auto view = looking(1);
+        view.camera.origin = {4850,0,0};
+        s.look_from(view);
+        s.advance({command(VisualAction::Activate,p)});
+        for (int i = 0; i < 8; ++i) s.advance({command(VisualAction::Step)});
+        VisualFrame frame;
+        s.build(view,frame);
+        return frame.vertices;
+    };
+    const auto beam = draw();
+    l.line = 0;
+    const auto plain = draw();
+    CHECK(beam.size() > 2 && beam.size() == plain.size());
+    if (beam.size() < 3 || beam.size() != plain.size()) return;
+    for (int k = 0; k < 3; ++k) {
+        CHECK_NEAR(beam[k].position.x,plain[k].position.x,1e-3);
+        CHECK_NEAR(plain[k].position.y,k == 1 ? 20 : -20,1e-3);
+        CHECK_NEAR(beam[k].position.y,plain[k].position.y*(k ? 1.f : 50/250.f),.02f);
+    }
 }
 
 // A sheet of steam on a mesh: the PC shows less of it from the side, and nothing of a triangle that faces away.

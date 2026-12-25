@@ -38,6 +38,9 @@ struct Look {
     float rim = 0, rim_power = 1;
     bool two_sided = true;
     float close = 0; // it thins on its way to the eye, from this distance on, and is gone at the near plane. 0: it does not
+    // A beam of light on crossed planes along x: from this distance on to the eye it gets narrower with the way that is left, so
+    // it is never a broad band on the screen. 0: it does not.
+    float line = 0;
     float soft = 0;  // the PC fades it over this distance in front of a surface. Not drawn yet
 
     bool reads_light() const { return picture_behind != 0 || opacity_behind != 0 || behind != Rgb{0,0,0}; }
@@ -75,6 +78,11 @@ inline float rim_of(const Look& l, float facing) {
 // `depth`: along the view. The PC divides the third part of the place on the screen, which starts at the near plane (10).
 inline float close_of(const Look& l, float depth) {
     return l.close > 0 ? std::fmin(std::fmax((depth-10)/l.close,0.f),1.f) : 1.f;
+}
+
+// How much of its width a beam keeps at this distance.
+inline float line_of(const Look& l, float depth) {
+    return l.line > 0 ? std::fmin(std::fmax(depth/l.line,0.f),1.f) : 1.f;
 }
 
 // uCover of shaders/particle_look_v.cg, which makes scale and offset of `cover` from `presence`: strength, 1 for a picture

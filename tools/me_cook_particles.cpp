@@ -9,8 +9,10 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <set>
 
+#include "core/particle_program.h"
 #include "core/particle_source.h"
 #include "core/instance.h"
 #include "core/linker.h"
@@ -20,6 +22,31 @@
 using namespace amr;
 namespace fs = std::filesystem;
 namespace look = amr::me::particle;
+
+// The colour that an emitter gives all its particles for all their life. Nothing when it changes.
+static std::optional<look::Rgb> one_colour(const Object* level) {
+    look::Rgb out{1,1,1};
+    const auto modules = apt::property(level,"Modules");
+    for (int i = 0; i < modules.array().num; ++i) {
+        const Object* module = modules.element(i).object();
+        if (!module || !module->props || !apt::property(module,"bEnabled").flag()) continue;
+        const std::string type = apt::type_name(module);
+        if (type.rfind("ParticleModuleColor",0) != 0) continue;
+        const bool birth = type == "ParticleModuleColor";
+        if (!birth && type != "ParticleModuleColorOverLife") return {};
+        const auto value = particles::raw_distribution(module,birth ? "StartColor" : "ColorOverLife");
+        if (!value.valid() || value.draws() || value.source == particles::Distribution::Source::Parameter) return {};
+        particles::Random random;
+        const particles::Parameters none{};
+        const auto first = value.value(0,random,none);
+        for (const float t : {.25f,.5f,.75f,1.f}) {
+            const auto other = value.value(t,random,none);
+            if (std::abs(other.x-first.x)+std::abs(other.y-first.y)+std::abs(other.z-first.z) > 1e-3f) return {};
+        }
+        out = {first.x,first.y,first.z};
+    }
+    return out;
+}
 
 int main(int argc, char** argv) {
     int size = 256, tile = 64, most = 64;
@@ -62,7 +89,8 @@ int main(int argc, char** argv) {
     if (!instantiate_all(linker,&instances)) return std::fprintf(stderr,"the objects cannot be read\n"),1;
 
     // The materials that particles wear, sprites and meshes, with an effect that uses each.
-    struct Use { Object* material; std::string by; bool pieces = false, sprites = false; std::set<std::string> meshes, all; };  // pieces: a picture of several
+    struct Use { Object* material; std::string by; bool pieces = false, sprites = false; std::set<std::string> meshes, all;  // pieces: a picture of several
+                 std::optional<look::Rgb> colour; bool colours = false; };  // the one colour of its emitters, or they have others
     std::map<std::string,Use> wanted;
     std::map<std::string,look::Worn> shapes;
     for (const Object* system : linker.objects()) {
@@ -77,6 +105,11 @@ int main(int argc, char** argv) {
                 if (!level || !level->props || !apt::property(level,"bEnabled").flag()) continue;
                 const Object* type = apt::property(level,"TypeDataModule").object();
                 const Object* required = apt::property(level,"RequiredModule").object();
+                const auto colours = [level](Use& use) {
+                    const auto c = one_colour(level);
+                    if (!c || (use.colour && *use.colour != *c)) use.colours = true;
+                    use.colour = c;
+                };
                 const std::string kind = type ? apt::type_name(type) : "";
                 if (kind == "ParticleModuleTypeDataMesh" || kind == "ParticleModuleTypeDataMeshPhysX") {
                     Object* mesh = apt::property(type,"Mesh").object();
@@ -88,6 +121,7 @@ int main(int argc, char** argv) {
                     auto& use = wanted.try_emplace(material->path(),Use{material,system->path()}).first->second;
                     use.all.insert(system->path());
                     use.meshes.insert(mesh->path());
+                    colours(use);
                     continue;
                 }
                 if (!kind.empty() && kind != "ParticleModuleTypeDataPhysX") continue;
@@ -96,6 +130,7 @@ int main(int argc, char** argv) {
                 auto& use = wanted.try_emplace(material->path(),Use{material,system->path()}).first->second;
                 use.all.insert(system->path());
                 use.sprites = true;
+                colours(use);
                 const int pieces = apt::property(required,"SubImages_Horizontal").as<int>(PropKind::Int,1)*
                                    apt::property(required,"SubImages_Vertical").as<int>(PropKind::Int,1);
                 use.pieces |= pieces > 1 && apt::property(required,"InterpolationMethod").as<uint8_t>(PropKind::Byte) != 0;
@@ -141,6 +176,13 @@ int main(int argc, char** argv) {
             if (one) {
                 for (const auto& by : use.all) std::printf("used by %s\n",by.c_str());
                 std::printf("sprites %d pieces %d meshes %zu\n",use.sprites,use.pieces,use.meshes.size());
+                for (const auto& m : use.meshes) {
+                    std::printf("mesh %s %s\n",m.c_str(),shapes[m].why.c_str());
+                    for (size_t i = 0; i < std::min<size_t>(12,shapes[m].shape.corners.size()); ++i) {
+                        const auto& c = shapes[m].shape.corners[i];
+                        std::printf("  %g %g %g at %g %g\n",double(c.x),double(c.y),double(c.z),double(c.u),double(c.v));
+                    }
+                }
                 std::printf("%s: emission r%d opacity r%d\n",path.c_str(),g.emission,g.opacity);
                 for (size_t i = 0; i < g.program.code.size(); ++i) {
                     const auto& n = g.program.code[i];
@@ -175,13 +217,22 @@ int main(int argc, char** argv) {
                 if (moves || side*side != book.columns*book.rows) { refuse("a flip-book of another size"); continue; }
                 w = h = side*std::min(tile,std::max(w/book.columns,h/book.rows));
             } else if (moves) w = h = side*std::min({tile,w,h});
+            if (use.colour && !use.colours && !pick && look::covers_by_colour(g,*use.colour)) g.colour = use.colour;
+            if (one && g.colour) std::printf("always of the colour %g %g %g\n",double((*g.colour)[0]),double((*g.colour)[1]),double((*g.colour)[2]));
             auto fitted = look::fit(g,w,h,side,step,pick);
             fitted.look.jumps = book.columns > 0, fitted.look.soft = look::soft_of(g.program);
             // A light of 12 codes of 255 too much or too little, in the mean, is another effect.
             if (one && fitted.mean > 12) std::printf("mean %g\n",double(fitted.mean));
             if (fitted.mean > 12) { refuse("no fit"); continue; }
             if (!look::fit_rim(g,&fitted.look)) { refuse("changes with the side"); continue; }
-            if (!look::fit_close(g,&fitted.look)) { refuse("changes with the distance"); continue; }
+            if (!look::fit_close(g,&fitted.look)) {
+                const auto beam = look::fit_line(g);
+                if (one) std::printf("beam %g off %g\n",double(beam.line),double(beam.off));
+                const bool planes = !use.meshes.empty() && std::all_of(use.meshes.begin(),use.meshes.end(),
+                    [&](const std::string& m) { return look::is_beam(shapes[m].shape); });
+                if (!beam.fits || use.sprites || !planes) { refuse("changes with the distance"); continue; }
+                fitted.look.line = beam.line;
+            }
             if (use.meshes.empty()) fitted.look.rim = 0;  // a sprite looks at us
             fitted.look.two_sided = apt::property(base,"TwoSided").flag();
             if (one) {
@@ -189,7 +240,6 @@ int main(int argc, char** argv) {
                 for (const float a : fitted.picture.alpha) there += a*fitted.look.strength > .02f;
                 std::printf("fit mean %g p95 %g strength %g there %zu of %zu, compared %zu: %s\n",double(fitted.mean),double(fitted.high),
                             double(fitted.look.strength),there,fitted.picture.alpha.size(),fitted.compared,particles::look_line(path,fitted.look).c_str());
-                for (const auto& m : use.meshes) std::printf("on mesh %s %s\n",m.c_str(),shapes[m].why.c_str());
             }
             size_t can = 0;
             for (const auto& m : use.meshes) if (shapes[m].why.empty()) worn.insert(m), ++can;

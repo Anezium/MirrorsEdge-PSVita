@@ -590,6 +590,14 @@ template<class V> void module(Lod& lod, std::string_view type, const V& fields, 
         if (visual) lod.visual->lock_axis = byte(fields, "LockAxisFlags");
         return;
     }
+    if (type == "ParticleModuleSubUVDirect") {  // PC 0x00d77040, 0x00d8b8bb
+        const Distribution size = raw_of(fields, "SubUVSize", visual);
+        const bool table = size.source == Distribution::Source::Table && !size.lookup.empty();
+        const bool fixed = size.source == Distribution::Source::Constant;
+        if (visual) lod.visual->no_part = table ? std::all_of(size.lookup.begin(),size.lookup.end(),[](float x) { return x == 0; })
+                                                : fixed && size.a.x == 0 && size.a.y == 0;
+        return;
+    }
     Module& m = lod.modules.emplace_back();
     auto raw = [&](const char* name) { return raw_of(fields, name, visual); };
     // The clock side follows the particles that meet the world. The length of their ray is their size.
@@ -745,6 +753,7 @@ template<class V> void required(Lod& lod, const V& r) {
     if (lod.visual) {
         auto& v = *lod.visual;
         v.subuv = byte(r, "InterpolationMethod");
+        v.direct = flag(r, "bDirectUV");
         v.alignment = byte(r, "ScreenAlignment");
         v.render_mode = byte(r, "EmitterRenderMode");
         v.columns = uint16_t(std::clamp(integer(r, "SubImages_Horizontal", 1), 1, 256));
