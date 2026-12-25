@@ -13,6 +13,7 @@
 #include "vita/contact_shadow.h"
 #ifdef ME_VITA
 #include "vita/added_light.h"
+#include "vita/flare_picture.h"
 #include "vita/hit_picture.h"
 #endif
 
@@ -204,6 +205,7 @@ public:
     void set_speed_blur(float amount) { speed_.amount = amount; }
     // True when the console draws them (render_hit.cpp).
     bool set_hit_picture(const MeHitPicture& hit);
+    void set_flares(const std::vector<MeFlare>& flares);  // the flares of the lens of this frame, nothing without their key
 #endif
     void set_lightmap_format(const std::string& format) { lightmap_format_ = format; }
     void set_post_impl(const std::string& impl, const std::string& scene_path) {
@@ -795,6 +797,29 @@ private:
     void draw_hit_step(HitPass::Which which);
     void draw_hit_grade(bool fades);
     void set_taser_vertices();
+    // The flares of the lens (render_flare.cpp). Empty when their key is off.
+    struct Flares {
+        struct Slot {
+            std::vector<const void*> owners;  // whose box each number counts
+            unsigned serial = 0;              // the frame that wrote it, plus 1; 0 once read
+        } slots[2];
+        FlareFile file;
+        FlarePicture picture;
+        std::vector<MeFlare> now;
+        std::vector<std::pair<const void*, float>> seen;
+        std::vector<SceGxmTexture> textures;
+        MemBlock pictures, ring;
+        Program vertex, fragment[2];
+        SceGxmVertexProgram* vs = nullptr;
+        SceGxmFragmentProgram* fs[2]{};
+        const SceGxmProgramParameter* wvp = nullptr;
+        unsigned unit[2][2]{};
+        Slot* used = nullptr;
+    } flares_;
+    bool create_flares(LogFn log);
+    void release_flares();
+    void prepare_flares(const Camera& camera, double seconds);
+    void draw_flares(const float wvp[16]);
     struct HazeShader {
         Program vertex, fragment;
         SceGxmVertexProgram* vs = nullptr;

@@ -220,7 +220,7 @@ target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp sr
   src/core/me_training.cpp src/core/me_matinee.cpp src/core/me_runner_vision.cpp src/core/me_navigation.cpp src/core/me_nav_octree.cpp
   src/core/me_path.cpp src/core/me_ai.cpp src/core/me_cover.cpp src/core/me_ragdoll.cpp src/core/me_rigid_body.cpp src/core/me_helicopter.cpp
   src/core/me_helicopter_route.cpp
-  src/core/me_fade.cpp src/core/me_weapon_tick.cpp src/core/me_hud_effects.cpp src/core/me_screen_light.cpp src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_menus.cpp src/core/me_films.cpp src/core/me_title.cpp src/core/me_save.cpp src/core/me_language.cpp src/core/me_texts.cpp src/core/card_writer.cpp src/core/me_parkour.cpp
+  src/core/me_fade.cpp src/core/me_weapon_tick.cpp src/core/me_hud_effects.cpp src/core/me_screen_light.cpp src/core/me_flare.cpp src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_menus.cpp src/core/me_films.cpp src/core/me_title.cpp src/core/me_save.cpp src/core/me_language.cpp src/core/me_texts.cpp src/core/card_writer.cpp src/core/me_parkour.cpp
   src/core/me_campaign.cpp src/core/me_sp01.cpp)
 # The interface of the PC game: base_*, data_* and widget_* files.
 file(GLOB AMR_UI_SOURCES CONFIGURE_DEPENDS "src/core/ui/*.cpp")
@@ -303,7 +303,7 @@ if(AMR_VITA)
   endif()
   set(vita_scene_sources src/vita/scene_app.cpp src/vita/render.cpp src/vita/particle_render.cpp
     src/vita/scene_file.cpp src/vita/camera.cpp src/vita/npc_light.cpp src/vita/npc_cull.cpp
-    src/vita/skin_ring.cpp src/vita/crowd_render.cpp src/vita/gpu_timing.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_cheap.cpp src/vita/render_cheap_grade.cpp src/vita/render_hit.cpp)
+    src/vita/skin_ring.cpp src/vita/crowd_render.cpp src/vita/gpu_timing.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_cheap.cpp src/vita/render_cheap_grade.cpp src/vita/render_hit.cpp src/vita/render_flare.cpp)
   if(ME_VITA)
     set(vita_app me_vita)
     add_executable(me_vita src/vita/me_main.cpp ${vita_scene_sources})
@@ -412,7 +412,7 @@ if(AMR_VITA)
             grade_w1_lut_death_f grade_w1_lut_death_flat_f
             glare_gather_f glare_across_f glare_down_f speed_v grade_speed_f grade_light_speed_f
             sun_haze_f grade_light_f grade_light_fade_f grade_light_death_f
-            hit_v grade_hit_f grade_hit_fade_f grade_hit_death_f hit_taser_v grade_hit_taser_f lens_gather_f lens_across_f lens_down_f
+            tex_flare_v tex_flare_f tex_flare_two_f hit_v grade_hit_f grade_hit_fade_f grade_hit_death_f hit_taser_v grade_hit_taser_f lens_gather_f lens_across_f lens_down_f
             tex_lit_half_f tex_lit_half_srgb_f)
       list(APPEND ME_SURFACE_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.gxp shaders/${shader}.gxp)
     endforeach()
@@ -930,6 +930,8 @@ else()
   add_test(NAME me_captions COMMAND test_me_captions)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_transfer.cpp)
   add_test(NAME test_me_transfer COMMAND amr_unit_tests me_transfer_)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_flare.cpp)
+  add_test(NAME test_me_flare COMMAND amr_unit_tests me_flare_)
   add_executable(me_auto_player tools/me_auto_player.cpp tools/me_tutorial_run.cpp src/host/ui_picture.cpp src/vita/me_ui_gxm.cpp tools/me_route_limit.cpp tools/me_route_cost.cpp tools/me_cache_model.cpp tools/me_route_work.cpp src/vita/me_audio_bridge.cpp
     src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/scene_lod_stream.cpp
     src/vita/me_sp01_vita.cpp src/vita/me_characters.cpp src/vita/scene_file.cpp

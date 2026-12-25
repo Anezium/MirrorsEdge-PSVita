@@ -795,6 +795,7 @@ bool Renderer::create_pipelines(LogFn log) {
         if (independent && table && speed_blur && scene_target_) create_speed_blur(log);
         if (independent && table && (sun_haze || bloom) && create_light_pass(log) && effects_cheap) create_cheap_light(log);
         if (independent && table && (hit_pictures || near_focus)) create_hit_pass(log);
+        if (lens_flares) create_flares(log);
         if (effects_cheap && (hit_.target || speed_.fs)) create_cheap_grade(log);
 #endif
     }
@@ -4085,6 +4086,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     if (!waited_previous_frame_) wait_previous_frame();
     waited_previous_frame_ = false;
     const uint64_t t_draw0 = sceKernelGetProcessTimeWide();
+#ifdef ME_VITA
+    prepare_flares(camera, double(t_draw0) / 1e6);
+#endif
     uint64_t pre_select_us = 0;
     if (lod_options_.enabled) {
         // The previous scene has retired. Publish dirty slices before BeginScene.
@@ -4792,6 +4796,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 
     if (particle_frame && !particle_frame->vertices.empty())
         draw_particles(*particle_frame,wvp,particle_probe);
+#ifdef ME_VITA
+    draw_flares(wvp);
+#endif
 
     // Render scale: one linear-filtered quad takes the scene target to the
     // display in a second scene (the overlay stays at the display resolution and
@@ -4922,6 +4929,7 @@ void Renderer::shutdown() {
             if (program->id) sceGxmShaderPatcherUnregisterProgram(patcher_, program->id);
         release_light_pass();
         release_hit_pass();
+        release_flares();
         release_speed_blur();
         if (haze_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, haze_.fs);
         if (haze_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, haze_.vs);

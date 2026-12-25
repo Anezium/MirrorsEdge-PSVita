@@ -1058,6 +1058,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                                                    : options.me_world->hud_telemetry();
             // With the pictures of the PC, the red border that stood for them goes.
             const bool pictures = renderer.set_hit_picture(telemetry.hit);
+            renderer.set_flares(telemetry.flares);
             hud->set_health_ratio(pictures ? 1.f : telemetry.health_ratio);
             hud->set_hit_flash(pictures ? 0.f : telemetry.hit_flash);
             hud->set_reaction_ratio(telemetry.reaction_active ? telemetry.reaction_ratio : 0.f);
