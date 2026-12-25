@@ -18,6 +18,7 @@
 #include "core/me_weapon_tick.h"
 #include "core/me_world.h"
 #include "core/particle_source.h"
+#include "core/live_camera.h"
 #include "core/player.h"
 #include "core/texture.h"
 #include "core/world.h"
@@ -402,7 +403,7 @@ bool MeCharacters::capture(World& w) {
         if (animtree_mesh_matrix(w, component, mesh->mesh_origin, {r[0],r[1],r[2]}, placement)) {
             placement_ = placement;
             pose_.swap(next_pose_);
-            first_person_visible_ = true;
+            first_person_visible_ = me_owner_looks(w, component);
         }
     }
     if (pose_.empty()) return false;

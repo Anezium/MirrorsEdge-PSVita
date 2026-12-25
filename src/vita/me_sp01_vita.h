@@ -461,6 +461,8 @@ private:
     std::vector<Mat4> prop_palette_;
     // Level and export number of a cinematic actor, to its rig.
     std::map<std::pair<std::string, int>, CastActor> cast_;
+    // What the factories of the levels make, by its mesh.
+    std::map<std::string, CastActor> made_;
     std::vector<AliceAnim> cast_clips_;
     std::vector<BoneXform> prop_pose_;
     std::vector<std::string> undrawn_;
@@ -645,7 +647,7 @@ private:
     bool zone_has_no_movers_ = false;
     SwapTiming swap_timing_;
     TickLaps laps_;
-    bool restart_audio(const std::string& dir, std::string& error);
+    bool restart_audio(const std::string& dir, const SoundDeviceState* before, std::string& error);
     void install_caption_observer();
 };
 

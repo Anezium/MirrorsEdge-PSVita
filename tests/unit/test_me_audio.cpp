@@ -24,6 +24,7 @@
 #include "core/particle_source.h"
 #include "core/props.h"
 #include "core/world.h"
+#include "core/zone_ambience.h"
 #include "vita/me_audio_bridge.h"
 #include "vita/me_sp01_vita.h"
 #include "vita/scene_file.h"
@@ -1136,6 +1137,31 @@ TEST(me_audio_sp01_each_place_has_its_background) {
     if (!street) return;
     CHECK(sound(street) && sound(street)->outer == street && audio->component_is_playing(sound(street)));
     CHECK(sound(street) != w.get_object(street->cls->cdo, "AmbientSoundComponent"));
+    // The next part of the chapter has a bank of its own: a new mixer in the same world. The PC has one sound device, so
+    // the volumes of the player, the level of the rooms and the background of the place are what they were.
+    {
+        for (const auto& [group, gain] : {std::pair("Master", .3f), std::pair("Music", .6f), std::pair("VO", .8f)}) audio->set_group_volume(group, gain);
+        for (int i = 0; i < 60; ++i) CHECK(story.tick(pad));  // the fade of the start is over
+        const auto state = audio->device_state();
+        const auto gain = [&](const SoundDeviceState& of, const char* group) { return of.gains[of.groups.index(names().make(group))]; };
+        CHECK_NEAR(gain(state, "Master"), .3f, 1e-6);
+        CHECK_NEAR(gain(state, "IndoorAmbient") / gain(state, "OutdoorAmbient"), .15f, 1e-6);  // she is outside
+        release_world_audio(w);
+        audio_set_options(options);
+        register_audio_runtime(*runtime.vm, w);
+        audio_set_options(saved);
+        audio = audio_instance(*runtime.vm);
+        CHECK(audio && audio->ready());
+        if (!audio || !audio->ready()) return;
+        audio->continue_from(state);
+        me_zone_in_new_mixer(w, pawn, *audio);
+        for (int i = 0; i < 60; ++i) CHECK(story.tick(pad));
+        const auto now = audio->device_state();
+        int other = 0;
+        for (size_t i = 0; i < now.gains.size(); ++i) other += std::fabs(now.gains[i] - state.gains[i]) > 1e-6f;
+        CHECK_EQ(other, 0);
+        CHECK(current() == street && audio->component_is_playing(sound(street)));
+    }
     const auto errors = audio->stats().errors;
     // From here the player does not move by herself: her place is set and the rule runs alone.
     std::vector<Object*> rooms;

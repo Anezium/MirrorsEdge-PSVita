@@ -152,6 +152,8 @@ public:
     // SeqEvent_Used: bPlayerOnly, the proximity class arrays, InteractDistance
     // and the bAimToInteract facing test, then the "Used" output (0).
     bool used_check(Object* event, Object* originator, Object* instigator, bool test = false);
+    // A contact of a rigid body, 0x00ea4670: the events of the actor that ask for a slower one than `speed`.
+    void notify_rigid_collision(Object* actor, Object* other, float speed, Vec3 at);
     // The engine's touch notification: every registered SeqEvent_Touch whose
     // Originator is `originator` is checked against `instigator`.
     void notify_touch(Object* originator, Object* instigator, bool begin);
@@ -223,6 +225,9 @@ public:
     // nothing. While `out` is set, script finds no streamed level that has not
     // ticked since it arrived, so ResetLevel leaves it as authored.
     void leave_new_levels_out(bool out);
+    // Ends the timers and level exchanges of the persistent level and takes
+    // back the impulses that wait in it. Sequence.Reset does not.
+    void end_persistent_work();
     Matinee* matinee() const { return matinee_.get(); }
     // One trace line (Matinee and the Kismet hooks share the --kismet-trace
     // buffer; the frame prefix is added by trace()).

@@ -19,6 +19,7 @@
 #include "core/kismet.h"
 #include "core/material.h"
 #include "core/matinee.h"
+#include "core/me_level_factories.h"
 #include "core/me_matinee.h"
 #include "core/particle_source.h"
 #include "host/me_aircraft.h"
@@ -1045,14 +1046,16 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
             return empty;
         }
         // Validate each actor's channels once, even when actors share a VSK.
+        // What a factory makes has its mesh as it is: no component, no channel.
         MeMatineeActor binding;
+        SkelMesh made;
         std::string why;
-        if (!binding.prepare(world, actor, component, tracks, why))
+        if (component ? !binding.prepare(world, actor, component, tracks, why) : !load_skeletal_bind_pose(lk, mesh, &made, &why))
             throw std::runtime_error(actor->path() + ": " + why);
         ++prepared;
-        const auto& bind = binding.mesh();
-        const auto overrides = apt::property(component, "Materials");
-        const auto slots = std::min<size_t>(overrides.array().num, bind.materials.size());
+        const auto& bind = component ? binding.mesh() : made;
+        const auto overrides = component ? apt::property(component, "Materials") : apt::Value{};
+        const auto slots = component ? std::min<size_t>(overrides.array().num, bind.materials.size()) : 0;
         std::string key = asset_id(mesh);
         for (size_t i = 0; i < slots; ++i) {
             auto* mat = overrides.element(int(i)).object();
@@ -1069,7 +1072,7 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
                   << '\t' << bind.rot_origin[0] << ' ' << bind.rot_origin[1] << ' ' << bind.rot_origin[2];
             rig.basis = basis.str();
             if (me_first_person_rig(mesh)) rig.role = "1p-driver";
-            else if (!binding.component()) rig.role = "transparent";
+            else if (component && !binding.component()) rig.role = "transparent";
             else {
                 rig.role = "mesh";
                 auto* skin = slots > 3 ? overrides.element(3).object() : nullptr;
@@ -1142,9 +1145,9 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
             channels.try_emplace(child);
             targets.push_back({nullptr, nullptr, child, nullptr, false});
         }
-        // And those no Matinee moves, like the flags on a distant roof.
+        // And those no Matinee moves, like the flags on a distant roof, and the loose ones of the physics, like a dead rat.
         for (auto* actor : lk.package_exports(i)) {
-            if (!apt::is_a(actor, "SkeletalMeshActor") || (actor->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) ||
+            if (!(apt::is_a(actor, "SkeletalMeshActor") || apt::is_a(actor, "KAsset")) || (actor->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) ||
                 channels.count(actor) || !me_cast_mesh(object_property(actor, "SkeletalMeshComponent"))) continue;
             channels.try_emplace(actor);
             placed.insert(actor);
@@ -1170,6 +1173,15 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
                  << component->export_index+1 << '\t' << apt::property(actor, "bHidden").flag() << '\t'
                  << rig.role << '\t' << (mesh ? mesh->path() : "") << '\t' << rig.file << '\t' << rig.signature << '\t'
                  << (placed.count(actor) && rig.role == "mesh" ? idle_clip(actor) : "\t1") << '\t' << rig.basis << '\n';
+        }
+        // What the factories of the level can make. The game knows such an actor by its mesh: it has no place in the package.
+        std::set<Object*> made;
+        for (const auto& [action, factory, mesh] : me_level_factories(lk, i)) {
+            if (!apt::property(factory, "SkeletalMesh").object() || !made.insert(factory).second) continue;
+            if (!exported_asset(mesh)) throw std::runtime_error(factory->path() + ": unresolved mesh");
+            const auto& rig = prepare_rig(factory, nullptr, mesh, {});
+            rows << package->name() << "\t0\t0\t0\tfactory\t" << factory->export_index + 1 << "\t0\t0\t" << rig.role << '\t' << mesh->path()
+                 << '\t' << rig.file << '\t' << rig.signature << "\t\t1\t" << rig.basis << '\n';
         }
     }
     rows.close();
@@ -1601,7 +1613,7 @@ void write_cast_list(const fs::path& dir) {
             const auto owner = cell[0] + '\t' + cell[5];
             if (!cell[12].empty() && !fs::is_regular_file(dir / cell[12]))
                 throw std::runtime_error(name + ": no clip file " + cell[12]);
-            const auto value = cell[10] + '\t' + cell[9] + '\t' + (cell[4] == "placed" ? "placed" : "matinee") + '\t' +
+            const auto value = cell[10] + '\t' + cell[9] + '\t' + (cell[4] == "placed" || cell[4] == "factory" ? cell[4] : "matinee") + '\t' +
                                cell[12] + '\t' + cell[13] + '\t' + cell[14] + '\t' + cell[15];
             if (owners.emplace(owner, value).first->second != value)
                 throw std::runtime_error("two meshes for actor " + owner);

@@ -20,6 +20,9 @@
 namespace amr::sp01 {
 using Levels = std::vector<std::string>;
 
+// ME_LIFT_RESTART_OFF: a death or a restart while a lift holds the player leaves the level exchange running, as on the PC.
+extern bool lift_restart_off;
+
 // Resolve the equipped meshes through the same templates at cook and load.
 // The pawn receiving a disarmed weapon is not necessarily a patrol bot.
 inline constexpr const char* kArmedTemplates[] = {
@@ -172,6 +175,10 @@ private:
     bool finish_checkpoint_reload(bool wait = true);
     // The levels of the active checkpoint that are wanted and not there yet.
     Levels missing_checkpoint_levels();
+    // The last word of the lift scripts (SeqAct_TdInElevator): it holds the
+    // player, also when she is dead and no pawn hears it.
+    bool lift_holds_ = false;
+    bool end_lift_script(std::string& error);
     std::vector<Levels> unload_groups() const;
     bool drop_levels(const Levels& levels, std::string& error, bool checked = false);
     bool load_levels(const Levels& levels, std::string& error);

@@ -169,6 +169,7 @@ time limits are in simulated seconds. The first operation must be `check`, the l
 | `ride R DROP LIMIT` | On a moving platform: run between two points R from its middle, which turn with it, until it has gone down by DROP. R 0 stands still. |
 | `near X Y Z R N` | The next N steps are only for a player who is within R of the point. Others go on after them. |
 | `crouch SECONDS` | Hold the crouch button. |
+| `disarm LIMIT [R]` | Go up to the nearest armed enemy, stand within 110 units, press the weapon button when the game opens the disarm window, then drop the weapon. Goes to one side for half a second when an obstacle holds her. Fails after the limit. With R, she lets the enemies be when none with a weapon is within R of her at the start of the step. |
 | `event completed LIMIT` | Wait for the scripts of the chapter to reach its end. A route may end with it. |
 | `die`, `fatal_jump` with the same five arguments | Run or jump towards a hazard. Only observed death completes the step. Waiting within the radius for the hazard does not count as a stall. The deadline still applies. |
 
@@ -176,6 +177,18 @@ The game performs respawns. A planned fatal leg is consumed once. Two retries
 are allowed after unexpected deaths, which still count against a pass. A
 checkpoint event and a target's capture radius are independent. The usual roof
 line activates RPA_Lower and does not enter the alternate ChaseFlyby start.
+
+A melee target comes from the enemies that the controller has seen, and the console marks those as it draws them.
+The host draws nothing, so in a route with a `disarm` the player marks the enemies inside the view, and those within
+300 units. It does not test for walls. Other routes do not mark anybody.
+
+`ME_ROUTE_UNHURT=1` gives her full health in every tick, to find a way. Such a run proves nothing and ends with code 3.
+
+## Heat, the whole chapter
+
+`tools/routes/heat.route` plays SP03 from its start to its end over 14 checkpoints: `--chapters TABLE --chapter SP03`.
+It was written on 23 December against the engine of the branch me/sp03 and is NOT played yet on a later one.
+`heat.console-stream.txt` and `heat.stream-ahead.txt` are of the same day: compute them again after a new cook.
 
 ## The training
 
@@ -223,7 +236,8 @@ comes 0 to 2 ticks late, all drawn from N, so two builds get the same disturbanc
 compare between two builds. It is not a red by itself.
 
 Set `ME_ROUTE_LATE_SOUNDS=N` to let the sounds be late, as on the console: the mix does not wait for their data, and no
-read begins during every other N ticks (0: the card always answers). The run prints how many were late, and has to give
+read begins during every other N ticks (0: the card always answers). The run prints each late sound (`sound_late`, as in the
+log of the console) and how many were late, and has to give
 the same `ME_ROUTE_COST` table as without it. A run with `late=0` proves nothing.
 
 Set `ME_ROUTE_PC_STICK=1` before any comparison with a recording of the PC. It cuts the stick as the PC does. Without it

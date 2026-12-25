@@ -540,6 +540,9 @@ uint32_t core_natives_crt_rand();  // shared retail MSVC rand stream
 uint32_t core_natives_crt_state();
 uint32_t core_natives_projectile_rand();
 uint32_t core_natives_noise_rand();
+// A start of the game that is not a replay: UEngine::Init seeds rand() and the stream of the engine from the
+// performance counter (0x00b1019b), and the sounds draw from rand() too.
+void core_start_random(uint32_t counter);
 void core_natives_seed(uint32_t seed);  // deterministic Rand/FRand for tests
 
 // Helpers for natives.

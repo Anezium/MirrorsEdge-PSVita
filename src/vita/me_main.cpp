@@ -28,6 +28,7 @@
 #include "core/crowd.h"
 #include "core/me_decal_marks.h"
 #include "core/me_hud_sparks.h"
+#include "core/live_camera.h"
 #include "core/me_navigation.h"
 #include "core/movement.h"
 #include "core/mover_push.h"
@@ -120,7 +121,7 @@ struct Experiments {
     bool edge_evade;
     bool scene_blocks;
     bool gc_full, gc_check;
-    bool tick_all, skin_copy, prop_full, serial_lanes, hold_first_slow, snapshot_serial, early_snapshot, split_skin, serial_list, stream_fixed, stream_wait_flat, audio_low, full_meshes, cores;
+    bool tick_all, skin_copy, prop_full, serial_lanes, hold_first_slow, snapshot_serial, early_snapshot, pad_late, split_skin, serial_list, stream_fixed, stream_wait_flat, audio_low, full_meshes, cores;
     bool arm_333;
     int pmu;
 } experiments{};
@@ -897,6 +898,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     options.hold_first = !experiments.hold_first_slow;
     options.snapshot_serial = experiments.snapshot_serial;
     options.early_snapshot = experiments.early_snapshot;
+    options.pad_late = experiments.pad_late;
     options.skin_copy = experiments.skin_copy;
     options.serial_list = experiments.serial_list;
     options.stream_fixed = experiments.stream_fixed;
@@ -1124,6 +1126,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     options.hold_first = !experiments.hold_first_slow;
     options.snapshot_serial = experiments.snapshot_serial;
     options.early_snapshot = experiments.early_snapshot;
+    options.pad_late = experiments.pad_late;
     options.skin_copy = experiments.skin_copy;
     options.serial_list = experiments.serial_list;
     options.stream_fixed = experiments.stream_fixed;
@@ -1404,6 +1407,8 @@ int main() {
         std::fprintf(file, "ME keep_depth=%d\n", amr::vita::keep_depth);
         amr::ui::menu_shelf = sceIoGetstat(AMR_VITA_DATA_ROOT "/menu_shelf.flag", &mode_stat) == 0;
         std::fprintf(file, "ME menu_shelf=%d\n", amr::ui::menu_shelf);
+        amr::director_tracks_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/director_tracks_off.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME director_tracks_off=%d\n", amr::director_tracks_off);
         amr::white_fades_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/white_fades_off.flag", &mode_stat) == 0;
         std::fprintf(file, "ME white_fades_off=%d\n", amr::white_fades_off);
         amr::death_flat = sceIoGetstat(AMR_VITA_DATA_ROOT "/death_flat.flag", &mode_stat) == 0;
@@ -1576,6 +1581,8 @@ int main() {
         std::fprintf(file, "ME events_slow=%d\n", amr::events_slow);
         amr::leave_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/leave_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME leave_slow=%d\n", amr::leave_slow);
+        amr::loose_old = sceIoGetstat(AMR_VITA_DATA_ROOT "/loose_old.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME loose_old=%d\n", amr::loose_old);
         amr::vita::levels::bind_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/bind_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME bind_slow=%d\n", amr::vita::levels::bind_slow);
         amr::vita::lock_retry = sceIoGetstat(AMR_VITA_DATA_ROOT "/lock_retry.flag", &mode_stat) == 0;
@@ -1655,6 +1662,8 @@ int main() {
         experiments.snapshot_serial = sceIoGetstat(AMR_VITA_DATA_ROOT "/snapshot_serial.flag", &mode_stat) == 0;
         experiments.early_snapshot = sceIoGetstat(AMR_VITA_DATA_ROOT "/early_snapshot.flag", &mode_stat) == 0;
         std::fprintf(file, "ME early_snapshot=%d\n", experiments.early_snapshot);
+        experiments.pad_late = sceIoGetstat(AMR_VITA_DATA_ROOT "/pad_late.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME pad_late=%d\n", experiments.pad_late);
         experiments.split_skin = sceIoGetstat(AMR_VITA_DATA_ROOT "/split_skin.flag", &mode_stat) == 0;
         experiments.serial_list = sceIoGetstat(AMR_VITA_DATA_ROOT "/serial_list.flag", &mode_stat) == 0;
         experiments.audio_low = sceIoGetstat(AMR_VITA_DATA_ROOT "/audio_low.flag", &mode_stat) == 0;
@@ -1738,6 +1747,11 @@ int main() {
             start_language(file, profile);
             log("ME replay seed=" + std::to_string(tape.seed()) + " frames=" + std::to_string(tape.size()));
         }
+    }
+    if (!replay && !route_boot) {
+        const auto counter = uint32_t(sceKernelGetSystemTimeWide());
+        amr::core_start_random(counter);
+        log("random numbers from " + std::to_string(counter));
     }
     bool resume_story = false;
     amr::MeMenuOrder order;

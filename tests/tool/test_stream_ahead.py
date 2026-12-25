@@ -1,4 +1,4 @@
-"""The program that computes the stream-ahead list of a chapter, and the list of Jacknife at the console's speed."""
+"""The program that computes the stream-ahead list of a chapter, and the lists of the chapters at the console's speed."""
 import argparse
 import contextlib
 import csv
@@ -26,6 +26,7 @@ checkpoint\tstart\t0
 checkpoint\tmiddle\t1
 checkpoint\tlate\t1
 checkpoint\ttop\t2
+checkpoint\tend\t2
 default\tstart
 """
 FIGURES = "record instantiate 100\nreader Hall 100 0\nreader Song 10 0\nreader Roof 200 0\nmark start 0\nfree 0 1000 0\n"
@@ -55,7 +56,7 @@ class PlanTest(unittest.TestCase):
                 paths.append(root / ("log%d" % n))
                 paths[-1].write_text(log)
             args = argparse.Namespace(table=root / "table", chapter="T", figures=root / "figures", logs=paths,
-                                      **{"spare": 1.0, "reserve": 0, **options})
+                                      **{"spare": 1.0, "reserve": 0, "door": [], **options})
             out = io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                 stream_ahead.plan(args)
@@ -72,6 +73,12 @@ class PlanTest(unittest.TestCase):
         # A respawn at a checkpoint after Song brings neither Song nor Roof back.
         plan = self.plan(LOG.format(late="3000 E1 late L2 0 0 0\n"))
         self.assertEqual(plan["Roof"], "Hall")
+
+    def test_levels_behind_a_shut_door_are_needed_at_once(self):
+        # The checkpoint in the lift comes before the request for the levels behind its door.
+        lift = LOG.format(late="3990 E2 top L3 0 0 0\n") + "5500 E2 end L4 0 0 0\n"
+        self.assertEqual(self.plan(lift, spare=7.0)["Roof"], "Song")
+        self.assertEqual(self.plan(lift, spare=7.0, door=["top"])["Roof"], "Hall")
 
     def test_trigger_holds_on_every_route(self):
         plan = self.plan(LOG.format(late=""), LOG.format(late="stream owner f3000 Song departure reads=0\n"))
@@ -90,7 +97,14 @@ class PlanTest(unittest.TestCase):
             skipping_films("check A 5\n")
 
 
-class JacknifeTest(unittest.TestCase):
+class ConsoleSpeed:
+    """The committed route and list of a chapter: chapter, routes, first and last checkpoint.
+
+    held: the checkpoints at which the story is known to wait for a level, for each speed.
+    twice: the levels known to be read twice, and in time, with the reason."""
+    held = {"console": [], "slower": []}
+    twice = set()
+
     def test_no_level_wait_at_the_console_speed(self):
         """Watching and skipping the films, at the computed speed of the console and 30 % below it."""
         need = ("ME_PLAYER_EXE", "ME_CAMPAIGN_DATA_ROOT", "ME_STORY_STAGE", "ME_STORY_TABLE")
@@ -98,8 +112,8 @@ class JacknifeTest(unittest.TestCase):
             self.skipTest("needs " + ", ".join(need))
         player, data, story, table = (os.environ[key] for key in need)
         routes = ROOT / "tools/routes"
-        figures = (routes / "jacknife.console-stream.txt").read_text(encoding="utf-8")
-        route = (routes / "jacknife.route").read_text(encoding="utf-8")
+        figures = (routes / (self.routes + ".console-stream.txt")).read_text(encoding="utf-8")
+        route = (routes / (self.routes + ".route")).read_text(encoding="utf-8")
 
         def slower(line):
             kind, *cells = line.split()
@@ -111,7 +125,7 @@ class JacknifeTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
-            stage, original = root / "story/sp02", Path(story).resolve() / "sp02"
+            stage, original = root / "story" / self.chapter.lower(), Path(story).resolve() / self.chapter.lower()
             (stage / "E0").mkdir(parents=True)
             (root / "story/plain").symlink_to(original.parent / "plain", target_is_directory=True)
             for source, target in ((original, stage), (original / "E0", stage / "E0")):
@@ -119,7 +133,7 @@ class JacknifeTest(unittest.TestCase):
                     if path.name not in ("E0", "stream-ahead.txt"):
                         (target / path.name).symlink_to(path.resolve(), target_is_directory=path.is_dir())
             (stage / "E0/stream-ahead.txt").write_text(
-                (routes / "jacknife.stream-ahead.txt").read_text(encoding="utf-8"), encoding="utf-8")
+                (routes / (self.routes + ".stream-ahead.txt")).read_text(encoding="utf-8"), encoding="utf-8")
             (root / "console.txt").write_text(figures, encoding="utf-8")
             (root / "slower.txt").write_text("\n".join(map(slower, figures.splitlines())), encoding="utf-8")
             (root / "watch.route").write_text(patient(route), encoding="utf-8")
@@ -131,8 +145,8 @@ class JacknifeTest(unittest.TestCase):
                     env = dict(os.environ, AMR_STREAM_UNITS="8192", AMR_TRACE_ARRIVALS="1", ME_ROUTE_SEED="2",
                                ME_STREAM_CONSOLE=str(root / (speed + ".txt")))
                     with (root / (way + ".log")).open("w", encoding="utf-8") as log:
-                        runs[way] = subprocess.Popen([player, "--chapters", table, "--chapter", "SP02", data, stage,
-                                                      root / (way + ".route"), root / (way + ".tsv"), "Canals"],
+                        runs[way] = subprocess.Popen([player, "--chapters", table, "--chapter", self.chapter, data, stage,
+                                                      root / (way + ".route"), root / (way + ".tsv"), self.first],
                                                      env=env, stdout=log, stderr=log)
                 for way, run in runs.items():
                     run.wait(timeout=600)
@@ -141,14 +155,22 @@ class JacknifeTest(unittest.TestCase):
                         with (root / (way + ".tsv")).open(encoding="utf-8") as file:
                             last = list(csv.DictReader(file, delimiter="\t"))[-1]
                         # Line 0: every step is done.
-                        self.assertEqual((last["checkpoint"], last["line"]), ("jk_lastjump", "0"), log[-500:])
+                        self.assertEqual((last["checkpoint"], last["line"]), (self.last, "0"), log[-500:])
                         self.assertIn("stream ahead ", log)
-                        self.assertEqual(re.findall(r"level wait begins .* frame=(\d+) missing=(.*)", log), [])
-                        # Frame 0 is a restart from a checkpoint. After it two levels are read twice, and in time.
+                        self.assertEqual(re.findall(r"level wait begins .* checkpoint=(\S+)", log), self.held[speed])
+                        # Frame 0 is a restart from a checkpoint.
                         again = re.findall(r"^stream ahead f([1-9]\d*) (\S+) discard=(.*)", log, re.M)
-                        self.assertLessEqual({(level, why) for _, level, why in again}, {
-                            ("Stormdrain_StdE_Lgts", "left trigger"),
-                            ("Stormdrain_boss_Slc_spt", "changed provider")})
+                        self.assertLessEqual({(level, why) for _, level, why in again}, self.twice)
+
+
+class JacknifeTest(ConsoleSpeed, unittest.TestCase):
+    chapter, routes, first, last = "SP02", "jacknife", "Canals", "jk_lastjump"
+    twice = {("Stormdrain_StdE_Lgts", "left trigger"), ("Stormdrain_boss_Slc_spt", "changed provider")}
+
+
+class HeatTest(ConsoleSpeed, unittest.TestCase):
+    chapter, routes, first, last = "SP03", "heat", "SP03_Start", "SP03_Plaza_04"
+    held = {"console": [], "slower": ["First_sluice"]}  # 26 ticks
 
 
 if __name__ == "__main__":

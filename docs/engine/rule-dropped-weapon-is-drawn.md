@@ -52,11 +52,15 @@ MEASURED on the host, the first two against records of the PC (the shotgun throw
   the script sets differ from the template, and `bAttached`.
 - `me_flight_a_dropped_weapon_is_drawn`, the shotgun thrown away at Elev_R1-St1: drawn on every tick from her hand to the ground,
   still after 65 ticks, lowest point 2.05 units under the floor line of her cylinder. At rest it is not skinned again, and its light was read twice. Behind her
-  it has no row; when she looks again nothing is skinned. Empty, it stays 60 ticks while she looks at it, and goes within five
+  it has no row; when she looks again nothing is skinned. A blast of the level (`FireImpulse`, 150) under it does nothing at rest: the script has
+  taken it out of the collision tree. Made loose again, it flies 5 units up and lies still after 18 ticks, with the same one body and the picture on it. Empty, it stays 60 ticks while she looks at it, and goes within five
   when nothing draws it.
 - `me_weapon_visual_sp00_disarm_and_fire`, the pistol of the course: drawn for 80 ticks, lowest point 1.67 units over the floor.
 - Wrong program: with `ME_DROPPED_WEAPONS_OFF=1` both are red (6 checks and 1 check).
-- 40 cases of weapons, disarms, grenades, officers and the course pass, none skipped.
+- Wrong programs for the blast: a pickup taken for a loose prop of the level, and a blast that does not ask the collision tree. The case is red with each.
+- On g20 61581175, 86 of 89 cases of weapons, disarms, grenades, blasts, loose props and factories pass. The other three have other causes:
+  `me_kismet_a_plain_factory_names_what_it_made` is skipped without a plain package of `Factory_Pursu_Spt`; `me_loose_prop_what_a_factory_makes_is_drawn` and
+  `me_flight_two_blasts_throw_the_dead_rat` are red on that g20 without this branch too, because the shared cook of the characters has no `CH_Rat`.
 
 Cost, instructions MEASURED on the host, time COMPUTED for the console with 6.9 ms for a million:
 - 9,700 for each weapon in the picture on the game thread, 0.07 ms. Four: 0.27 ms.

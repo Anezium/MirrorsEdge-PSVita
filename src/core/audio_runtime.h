@@ -17,6 +17,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_set>
@@ -279,6 +280,7 @@ public:
     void set_sound_class_volume(const std::string& name, float volume);
     float sound_class_volume(const std::string& name) const;
     void set_master_volume(float volume) { master_ = volume; }
+    float master_volume() const { return master_; }
     void set_level_sink(std::function<void(const std::string&)> sink) { level_sink_ = std::move(sink); }
 
     // Adds an asset; `encoded` must stay with the mixer (it moves it).
@@ -517,7 +519,14 @@ private:
 struct AudioRuntimeOptions {
     std::string asset_dir;    // directory holding audio-manifest.txt
     std::string captions;     // the audio.vst of another language than the voices; else the one of asset_dir
-    uint32_t seed = 0x51ED2701u;
+    uint32_t seed = next_seed();
+    // On the PC rand() runs on from level to level (0x00b101ad). Here every level has its own mixer, so once a
+    // program has given a seed each mixer takes the next one. Without a seed each starts the same, for the tests.
+    inline static std::optional<uint32_t> start_seed;
+    static uint32_t next_seed() {
+        if (!start_seed) return 0x51ED2701u;
+        return *start_seed = *start_seed * 1664525u + 1013904223u;
+    }
     int max_voices = 32;
     bool trace = false;
     bool level_trace = false;
@@ -601,6 +610,17 @@ constexpr float me_notify_subtitle_priority = 10000.f;
 // Who speaks for SeqAct_TdPlaySoundOnRandomAI (01259a60): the first guard that stands between the two distances of the
 // action from the player. `controllers` is WorldInfo.ControllerList: the newest first.
 Object* me_sound_speaker(World& world, Object* op, const std::vector<Object*>& controllers);
+
+// What the game has set on the sound device: the volumes of the player, the sound mode, how loud the street is from a
+// room. The PC has one device from start to end (0x00fa2e7b writes in it), we make a runtime for every bank. The one that
+// takes the place of another in the same world goes on from the state of the old one.
+struct SoundDeviceState {
+    Object* object = nullptr;
+    AudioGroups groups;
+    AudioGroups::Gains gains{}, high{};
+    SoundMixGroups mix;
+    float master = 1.f;
+};
 
 class AudioRuntime final : public ZoneSounds {
 public:
@@ -708,6 +728,7 @@ public:
     // Capture (host WAV): the mixed blocks of the run.
     void set_capture(bool on);
     bool write_wav(const std::string& path);
+    void play_on(float dt);
     void hold_output(bool on);
     void flush_output();
     void shutdown_output();
@@ -739,6 +760,9 @@ public:
     // released when its world is destroyed.
     Object* device_object() const { return device_object_; }
     void set_device_object(Object* o) { device_object_ = o; }
+
+    SoundDeviceState device_state() const;
+    void continue_from(const SoundDeviceState& state);
 
 private:
     friend bool audio_anim_notify(World&, Object*, Object*, Object*, Object*, int);
@@ -943,6 +967,7 @@ AudioRuntime* audio_instance(const Vm& vm);
 void release_world_audio(const World& world);
 void audio_clear_kismet_poll();
 void audio_tick(float dt, bool paused);
+void audio_play_on(float dt);  // the world waits for its levels, the sounds do not
 void audio_shutdown_output();
 void audio_set_options(const AudioRuntimeOptions& options);
 const AudioRuntimeOptions& audio_options();

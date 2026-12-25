@@ -2969,6 +2969,7 @@ void Matinee::remove_level(const ObjectSet& removed) {
             plays_.erase(it);
         }
         else {
+            if (removed.count(p.view_before)) p.view_before = nullptr;
             for (auto& gi : p.groups) {
                 if (removed.count(gi.actor)) gi.actor = nullptr;
                 for (auto& ti : gi.tracks) if (removed.count(ti.actor)) ti.actor = nullptr;

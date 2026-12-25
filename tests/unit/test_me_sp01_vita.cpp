@@ -6740,7 +6740,7 @@ static bool menu_offers_restart(sp01::Session& story) {
 }
 
 // The lift holds the player from its button until the next level is there. A restart
-// before that can leave the player held for good, so the menu does not offer it.
+// before that can leave the player held for good on the PC, see lift_lets_go. The menu does not offer it.
 TEST(me_flight_menu_offers_no_restart_while_the_lift_holds_the_player) {
     at_flight_lift([](FlightLift& lift) {
         auto& story = lift.session.story();
@@ -6767,9 +6767,16 @@ TEST(me_flight_menu_offers_no_restart_while_the_lift_holds_the_player) {
     });
 }
 
+// The PC, and ME_LIFT_RESTART_OFF here: a death leaves the level exchange of the lift running.
+struct LiftRestartOff {
+    bool before = std::exchange(sp01::lift_restart_off, true);
+    ~LiftRestartOff() { sp01::lift_restart_off = before; }
+};
+
 // A death at the start of the ride, and a level that needs longer than the ride: the level
 // script holds the player for good, on the PC too. The restart is then the way out.
 TEST(me_flight_menu_frees_a_player_whom_the_lift_holds_for_good) {
+    const LiftRestartOff as_on_the_pc;
     at_flight_lift([](FlightLift& lift) {
         auto& story = lift.session.story();
         const auto held = [&] { return !lift.w.get_bool(lift.pawn(), "bAllowMoveChange"); };
@@ -6804,8 +6811,125 @@ TEST(me_flight_menu_frees_a_player_whom_the_lift_holds_for_good) {
     });
 }
 
+// A death or a restart while a lift holds the player and the next levels are still on their way, with
+// the loading time of a console. She starts at her checkpoint with its levels, as after Continue.
+enum class LiftMoment { FirstTick, Loading, LastTick };
+static void lift_lets_go(FlightLift& lift, LiftMoment moment, bool death, const char* expected) {
+    auto& story = lift.session.story();
+    auto& w = lift.w;
+    const auto held = [&] { return lift.pawn() && !w.get_bool(lift.pawn(), "bAllowMoveChange"); };
+    story.streaming->set_slice_units(512);
+    for (int i = 0; i < 300 && !held(); ++i) lift.ticks(1);
+    CHECK(held());
+    int ride = 0;
+    if (moment == LiftMoment::Loading)
+        for (; ride < 9000 && (story.active_checkpoint() != expected || !me_loading_level(w)); ++ride) lift.ticks(1);
+    if (moment == LiftMoment::LastTick)  // the script allows a restart again one tick before the lift lets go
+        for (; ride < 9000 && w.get_bool(lift.pc, "bDisableLoadFromLastCheckpoint"); ++ride) lift.ticks(1);
+    CHECK(held());
+    CHECK(story.active_checkpoint() == expected);
+
+    auto* victim = lift.pawn();
+    if (death) CHECK(w.event(victim, "Suicide"));
+    else CHECK(story.reload_last_checkpoint());
+    int wait = 0;
+    for (; wait < 3000 && (!lift.pawn() || lift.pawn() == victim); ++wait) lift.ticks(1);
+    std::printf("    %s: %d ticks held, %d until the new start\n", expected, ride, wait);
+    CHECK(wait < 3000);
+    CHECK(story.active_checkpoint() == expected);
+    const auto levels = sp01::restore_levels(w, sp01::checkpoint(w, expected));
+    for (const std::string level : campaign::chapter_for_id("SP01b")->sublevels)
+        if (std::find(levels.begin(), levels.end(), level) != levels.end()) CHECK(story.streaming->level_visible(level));
+        else if (moment != LiftMoment::FirstTick && !std::strcmp(expected, "Elev_R1-St1")) CHECK(!story.streaming->level_loaded(level));
+}
+// She rides again, the lift lets go once, and nothing holds her or takes the floor afterwards.
+static void rides_up(FlightLift& lift, float top) {
+    const auto held = [&] { return !lift.w.get_bool(lift.pawn(), "bAllowMoveChange"); };
+    lift.ticks(3);
+    CHECK(held());
+    int ride = 0;
+    for (; ride < 400 && held(); ++ride) lift.ticks(1);
+    std::printf("    free after %d ticks\n", ride);
+    CHECK(ride < 400);
+    for (int i = 0; i < 600; ++i) {
+        lift.ticks(1);
+        CHECK(!held());
+    }
+    CHECK(lift.w.get_vec(lift.pawn(), "Location").z > top);
+}
+// The checkpoint is still the one before the lift, and so is the world: the lift has forgotten her.
+static void stays_below(FlightLift& lift, const char* expected) {
+    auto& story = lift.session.story();
+    const auto levels = sp01::restore_levels(lift.w, sp01::checkpoint(lift.w, expected));
+    for (int i = 0; i < 300; ++i) {
+        lift.ticks(1);
+        CHECK(story.active_checkpoint() == expected);
+        CHECK(lift.w.get_bool(lift.pawn(), "bAllowMoveChange"));
+        for (size_t k = 1; k < levels.size(); ++k) CHECK(story.streaming->level_visible(levels[k]));
+    }
+}
+static void second_lift_lets_go(LiftMoment moment, bool death) {
+    at_flight_lift([&](FlightLift& lift) {
+        lift.corridor();
+        lift.enter();
+        lift.ticks(3, MeCross);
+        const bool before = moment == LiftMoment::FirstTick;
+        lift_lets_go(lift, moment, death, before ? "Chase_SolarPanels" : "Elev_R1-St1");
+        if (!before) return rides_up(lift, 4200.f);
+        stays_below(lift, "Chase_SolarPanels");
+        lift.corridor();  // she can take it again
+        lift.enter();
+        lift.ticks(3, MeCross);
+        for (int i = 0; i < 9000 && lift.session.story().active_checkpoint() != "Avenue"; ++i) lift.ticks(1);
+        lift.ticks(30);
+        CHECK(lift.session.story().active_checkpoint() == "Avenue");
+        CHECK(lift.w.get_bool(lift.pawn(), "bAllowMoveChange"));
+        CHECK(lift.w.get_vec(lift.pawn(), "Location").z > 4200.f);
+    });
+}
+TEST(me_flight_lift_lets_go_after_a_restart_on_its_first_tick) { second_lift_lets_go(LiftMoment::FirstTick, false); }
+TEST(me_flight_lift_lets_go_after_a_death_while_it_loads) { second_lift_lets_go(LiftMoment::Loading, true); }
+TEST(me_flight_lift_lets_go_after_a_restart_while_it_loads) { second_lift_lets_go(LiftMoment::Loading, false); }
+TEST(me_flight_lift_lets_go_after_a_restart_on_its_last_tick) { second_lift_lets_go(LiftMoment::LastTick, false); }
+
+static void first_lift_lets_go(LiftMoment moment, bool death) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "RPA_Lower");
+    FlightLift lift{session};
+    const auto take = [&] {
+        lift.ticks(60);
+        lift.put({5782, 5610, 10720}, 0);
+        lift.ticks(5);
+        lift.ticks(3, MeCross);
+        lift.ticks(100);
+        lift.put({6058, 5592, 10720}, -16384);
+        lift.ticks(5);
+        lift.ticks(3, MeCross);
+    };
+    take();
+    if (moment == LiftMoment::FirstTick) {
+        lift_lets_go(lift, moment, death, "RPA_Lower");
+        stays_below(lift, "RPA_Lower");
+        take();
+    } else {
+        lift_lets_go(lift, moment, death, "Office");
+        return rides_up(lift, 12300.f);
+    }
+    for (int i = 0; i < 300 && lift.w.get_bool(lift.pawn(), "bAllowMoveChange"); ++i) lift.ticks(1);
+    for (int i = 0; i < 9000 && !lift.w.get_bool(lift.pawn(), "bAllowMoveChange"); ++i) lift.ticks(1);
+    lift.ticks(30);
+    CHECK(session.story().active_checkpoint() == "Office");
+    CHECK(lift.w.get_bool(lift.pawn(), "bAllowMoveChange"));
+    CHECK(lift.w.get_vec(lift.pawn(), "Location").z > 12300.f);
+}
+TEST(me_flight_first_lift_lets_go_after_a_restart_on_its_first_tick) { first_lift_lets_go(LiftMoment::FirstTick, false); }
+TEST(me_flight_first_lift_lets_go_after_a_death_while_it_loads) { first_lift_lets_go(LiftMoment::Loading, true); }
+
 // The pause of the PC has no restart: a player whom the lift holds for good leaves for the menu and continues.
 TEST(me_flight_quit_and_continue_free_a_player_whom_the_lift_holds_for_good) {
+    const LiftRestartOff as_on_the_pc;
     std::string saved;
     at_flight_lift([&](FlightLift& lift) {
         auto& story = lift.session.story();
@@ -8764,6 +8888,51 @@ TEST(me_flight_a_dropped_weapon_is_drawn) {
     CHECK(rests > 0 && fell > 10 && missed < 5);
     CHECK(std::fabs(drawn.low - floor) < 6.f);
     CHECK_EQ(drawn.lit, 2u);  // when it leaves her hand and where it lies
+
+    // A blast of the level. At rest the script took it out of the collision tree (TdPickup.CheckForRigidBodySleepState), so
+    // the blast does not reach it. One that is still loose flies: the same body, and the picture goes with it.
+    auto& bodies = w.vm().me_state->rigid_bodies;
+    const auto count = [&] {
+        int mine = 0;
+        bodies.pickups([&](const Object* actor, const Object* part, const auto&) { mine += actor == lying && part == component; });
+        return mine;
+    };
+    const size_t all = bodies.size();
+    CHECK_EQ(count(), 1);
+    const Vec3 rest = w.get_vec(lying, "Location"), under{rest.x, rest.y, rest.z - 40};
+    auto* charge = const_cast<Vm&>(w.vm()).new_object(w.linker().find_class("Engine.RB_RadialImpulseComponent"), w.world_info(), Name{});
+    CHECK(charge != nullptr);
+    if (!charge) return;
+    w.set_float(charge, "ImpulseRadius", 400);
+    w.set_float(charge, "ImpulseStrength", 150);
+    w.set_bool(charge, "bVelChange", true);
+    for (const bool loose : {false, true}) {
+        for (const char* flag : {"CollideActors", "BlockRigidBody"}) {
+            CHECK(!w.get_bool(component, flag));
+            if (loose) w.set_bool(component, flag, true);
+        }
+        w.event_parms(charge, "FireImpulse", [&](Function* fn, uint8_t* parms) {
+            std::memcpy(parms + fn->find_prop(names().make("Origin"))->offset, &under, sizeof under);
+        });
+        int thrown = 0;
+        float highest = rest.z;
+        for (int i = 0; i < 150; ++i) {
+            look(0);
+            game.tick();
+            if (!drawn.find(component)) { CHECK(false); break; }
+            const auto at = w.get_vec(lying, "Location");
+            CHECK(std::hypot(drawn.middle.x - at.x, drawn.middle.y - at.y, drawn.middle.z - at.z) < 60.f);
+            thrown += !bodies.find(component)->asleep;
+            highest = std::max(highest, at.z);
+        }
+        serial = drawn.bank.rows[drawn.slot].serial;
+        const auto at = w.get_vec(lying, "Location");
+        std::printf("    a blast under it, %s: awake for %d ticks, %.1f up, ends %.1f higher\n", loose ? "loose" : "at rest", thrown, double(highest - rest.z), double(at.z - rest.z));
+        CHECK(bodies.find(component)->asleep);
+        CHECK(loose ? thrown > 10 && highest > rest.z + 2 && std::fabs(at.z - rest.z) < 8 : !thrown && at.x == rest.x && at.y == rest.y && at.z == rest.z);
+        CHECK_EQ(count(), 1);
+        CHECK_EQ(bodies.size(), all);
+    }
 
     // Away from it there is no row, and nothing to skin when it comes back.
     look(32768);
@@ -12133,6 +12302,13 @@ TEST(me_flight_block_while_loading_holds_the_world_in_slices) {
         CHECK_EQ(p.buttons_locked(), p.locks + 1);
         int held = 0;
         size_t worst = 0, last = p.missing();
+        CHECK(audio_instance() && audio_instance()->ready());
+        const auto heard = [] {
+            audio_instance()->flush_output();
+            return audio_instance()->stats().voice_frames;
+        };
+        const auto sound = heard();
+        CHECK(sound > 0u);
         while (p.missing() && held < 3000) {
             p.lift.ticks(1, 0, true);
             ++held;
@@ -12148,6 +12324,8 @@ TEST(me_flight_block_while_loading_holds_the_world_in_slices) {
                     place.what, before, held, worst);
         CHECK_EQ(p.missing(), 0u);
         CHECK_EQ(worst, 1u);
+        // The sounds of the place play on, at least one of them in each held tick.
+        CHECK(heard() - sound >= uint64_t(held - 1) * 48000 / 60);
         p.lift.ticks(1);
         CHECK_EQ(p.w.frame(), frame + 1);
         CHECK_EQ(p.buttons_locked(), p.locks);
@@ -13609,10 +13787,16 @@ TEST(me_flight_two_blasts_throw_the_dead_rat) {
     const Vec3 lay = w.get_vec(rat, "Location");
     game.put({14739, -2865, 11476}, 16384);
     float top = lay.z;
-    int thrown = 0, still = 0;
+    int thrown = 0, still = 0, drawn = 0;
     Vec3 at = lay;
+    auto& cast = session.characters();
+    std::string why;
+    CHECK(session.load_characters(why));
     for (int i = 1; i <= 600 && still < 60; ++i) {
         game.ticks(1);
+        CHECK(session.capture_characters(why));
+        for (size_t row = Sp01VitaCharacters::kFirstProp; row < Sp01VitaCharacters::kMaxDraws; ++row)
+            drawn += cast.prop_component(row) == w.get_object(rat, "SkeletalMeshComponent");
         const Vec3 now = w.get_vec(rat, "Location");
         const bool moves = now.x != at.x || now.y != at.y || now.z != at.z;
         if (moves && !thrown) {
@@ -13629,6 +13813,9 @@ TEST(me_flight_two_blasts_throw_the_dead_rat) {
     std::printf("    lay at %.1f %.1f %.1f, thrown in tick %d, top +%.1f, rests at %.1f %.1f %.1f\n", double(lay.x), double(lay.y), double(lay.z), thrown,
                 double(top - lay.z), double(at.x), double(at.y), double(at.z));
     CHECK(thrown > 0);
+    std::printf("    drawn on %d ticks\n", drawn);
+    CHECK(drawn > 60);
+    for (const auto& line : cast.undrawn()) CHECK(line.find("SK_Rat") == std::string::npos);
     CHECK(still == 60);          // the body comes to rest
     CHECK(top > lay.z + 5.f);
     CHECK(std::fabs(at.z - lay.z) < 200.f);

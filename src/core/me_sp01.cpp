@@ -1855,6 +1855,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
                 if (!going_to_.empty()) scene.world.kismet()->leave_handler_out();
             }
         }
+        if (op->cls->name == names().make("SeqAct_TdInElevator")) lift_holds_ = pin == 0;
         tutorial_action(op, pin);
         if (action_observer_) action_observer_(op, pin);
     });
@@ -2352,6 +2353,8 @@ bool Session::reload_script_levels(std::string& error) {
     return true;
 }
 
+bool lift_restart_off = std::getenv("ME_LIFT_RESTART_OFF") != nullptr;
+
 Levels Session::missing_checkpoint_levels() {
     Levels missing;
     auto& w = scene.world;
@@ -2361,6 +2364,38 @@ Levels Session::missing_checkpoint_levels() {
         if (level != chapter_->persistent && streaming->state().wants_visible(level) && !streaming->level_visible(level))
             missing.push_back(level);
     return missing;
+}
+
+// Not the PC rule, on purpose. A lift holds the player while the persistent
+// level exchanges the levels around her. The restart resets the script levels,
+// and the checkpoint starts the ride as if its levels were there, but that
+// exchange goes on: it holds her again after the ride, with nothing left to let
+// go, or takes the floor away. So it ends here. If it has not asked for all levels
+// of the checkpoint yet, the world gets the set of Continue. A restart outside a
+// lift keeps the exchange: nothing would start it again.
+bool Session::end_lift_script(std::string& error) {
+    auto& w = scene.world;
+    auto* start = checkpoint(w, active_checkpoint());
+    if (!start) return true;
+    w.kismet()->end_persistent_work();
+    const auto expected = restore_levels(w, start);
+    if (std::all_of(expected.begin(), expected.end(), [&](const auto& level) {
+            return level == chapter_->persistent || streaming->state().wants_visible(level);
+        })) return true;
+    Levels outgoing;
+    for (const auto& level : chapter_->sublevels) {
+        const bool loaded = streaming->level_loaded(level);
+        if (!contains(expected, level) && (loaded ? level_can_unload(level) : streaming->state().wants_loaded(level)))
+            outgoing.push_back(level);
+    }
+    boot_log(runtime_.data_root, "lift restart checkpoint=" + active_checkpoint() + " outgoing=" + std::to_string(outgoing.size()));
+    if (!streaming->sliced()) return drop_levels(outgoing, error) && load_levels(expected, error);
+    for (const auto& level : outgoing) streaming->release_request(level);
+    for (const auto& level : expected)
+        if (level != chapter_->persistent) streaming->request(level, true);
+    respawn_levels_ = missing_checkpoint_levels();
+    respawn_levels_.insert(respawn_levels_.end(), outgoing.begin(), outgoing.end());
+    return true;
 }
 
 bool Session::finish_checkpoint_reload(bool wait) {
@@ -2374,11 +2409,15 @@ bool Session::finish_checkpoint_reload(bool wait) {
         if (!white_fades_off) hud_->clear_death();
         else if (hud_->state().dying) hud_->checkpoint_blackout();
     }
+    std::string error;
+    if (std::exchange(lift_holds_, false) && !lift_restart_off && !script_levels_fresh_ && !end_lift_script(error)) {
+        boot_log(runtime_.data_root, "lift script: " + error);
+        return false;
+    }
     // 0x011c6360 first finishes every pending level. The player only needs the
     // levels of the checkpoint: the world waits for those, still flagged.
-    std::string error;
     if (!script_levels_fresh_ && streaming->sliced()) {
-        respawn_levels_ = missing_checkpoint_levels();
+        if (respawn_levels_.empty()) respawn_levels_ = missing_checkpoint_levels();
         if (!respawn_levels_.empty()) {
             if (wait) return true;
             const auto late = std::exchange(respawn_levels_, {});
@@ -2522,15 +2561,16 @@ bool Session::awaits_levels() const {
     if (streaming->flush_pending() && !streaming->settled()) return true;
     if (!streaming->waits_for_room().empty() || streaming->reload_for_room()) return true;
     return std::any_of(respawn_levels_.begin(), respawn_levels_.end(), [&](const auto& level) {
-        return streaming->state().wants_visible(level) && !streaming->level_visible(level);
+        const auto& state = streaming->state();
+        return state.wants_loaded(level) ? state.wants_visible(level) && !state.is_visible(level) : state.is_loaded(level);
     });
 }
 
 // UGameEngine::Tick 0x00ecde90 flushes the levels that script waits for between
 // two world ticks. The PC blocks there, so no game time passes: neither script
 // nor the player can tell how long it took. The console needs seconds. It gives
-// each frame one slice and leaves the world as it is. The menu and the sound
-// wait too, as they do on a pause.
+// each frame one slice and leaves the world as it is. The menu waits too. The
+// sounds play on, as on the PC.
 bool Session::hold_for_levels(float dt) {
     constexpr int limit = 60 * 30;  // about a minute, then play goes on without the levels
     auto& w = scene.world;
@@ -2578,7 +2618,8 @@ bool Session::hold_for_levels(float dt) {
         streaming->flush_step();
     }
     perf::RootZone<perf::RootAudio> audio;
-    audio_tick(dt, true);
+    if (respawn_levels_.empty() && !reload) audio_play_on(dt);
+    else audio_tick(dt, true);  // a restart keeps them still
     return true;
 }
 

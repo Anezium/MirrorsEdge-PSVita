@@ -797,7 +797,7 @@ private:
     // One more picture as large as the light, and a scene over the whole of it.
     bool make_late_light(MemBlock& memory, SceGxmTexture& picture, SceGxmColorSurface& surface, const char* name, LogFn log);
     void* begin_late_light(const SceGxmColorSurface& surface, SceGxmFragmentProgram* fs);
-    void end_late_light();
+    void end_late_light(GpuScene::Id id);
     // The flash of a full slow time, over all of that light. Empty without screen_effects.flag or without the cheap way.
     struct ChargedPass {
         Program fragment;

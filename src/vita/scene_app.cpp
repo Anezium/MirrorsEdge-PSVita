@@ -352,6 +352,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     ArrivalBudget budget;
     FrameRoom frame_room;
     uint64_t stream_end = 0, joined_for = 0;
+    PadRoom pad_room;
+    bool pad_waits = false;  // the frame before was plain play
+    uint64_t pad_frames = 0, pad_us = 0;
     struct StreamWork { unsigned frame, world, tick, stream, target, units; };
     std::vector<StreamWork> stream_work;
     std::vector<unsigned> first_rooms;
@@ -684,6 +687,17 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         }
         SceCtrlData pad{};
 #ifdef ME_VITA
+        // The game would wait for the renderer after its tick. It waits here first, then the pad is as young as it can be.
+        uint64_t pad_wait = 0;
+        if (std::exchange(pad_waits, false)) {
+            if (const auto wait = pad_room.wait()) {
+                const auto from = now_us();
+                sceKernelDelayThread(wait);
+                pad_wait = now_us() - from;
+                ++pad_frames;
+                pad_us += pad_wait;
+            }
+        }
         float replay_dt = 0.f;
         if (live_me) {
 #ifdef ME_AUTO_PLAYER
@@ -736,11 +750,16 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         if (!live_me) renderer.set_runner_vision((pad.buttons & SCE_CTRL_SQUARE) != 0);
 #endif
         const unsigned long long tick = now_us();
-        const double wall_ms = double(tick - last) / 1000.0;
+#ifdef ME_VITA
+        const unsigned long long begun = tick - pad_wait;  // the time step does not shake with the wait
+#else
+        const unsigned long long begun = tick;
+#endif
+        const double wall_ms = double(begun - last) / 1000.0;
         float dt = float(wall_ms / 1000.0);
         if (dt > 0.1f) dt = 0.1f;
         if (dt < 0.0005f) dt = 0.0005f;
-        last = tick;
+        last = begun;
 
 #ifdef ME_VITA
         // Tells a slow leak from data that is loaded once.
@@ -840,7 +859,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (options.me_sp01) {
                     if (perf::root_border) pmu().begin_tick(uint32_t(frames));
                     if (auto& stream = options.me_sp01->story().streaming; streamed && !options.stream_fixed && stream->sliced())
-                        stream->set_tick_end(frame_room.end(tick, present_interval), budget.target_us);
+                        stream->set_tick_end(frame_room.end(begun, present_interval), budget.target_us);
                     perf::RootTickScope scope(&phases);
                     if (!options.me_sp01->tick_pad(sample)) return 1;
                     if (perf::root_border) pmu().end_tick();
@@ -1257,6 +1276,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             // The wait for the renderer is not work of this thread.
             if (stream_end) frame_room.sample(unsigned(staged - stream_end - joined_for));
             stream_end = 0;
+            const auto* arrivals = options.pad_late && streamed ? options.me_sp01->story().streaming.get() : nullptr;
+            const bool plain_play = arrivals && !done && !sound_held && !(menus && menus->paused()) && hud->state().menu == MeHudMenu::None;
             if (render_owner.busy()) {
                 // The picture before still waits for the display. That wait counts as join, as it does without the flag.
                 render_owner.wait();
@@ -1264,7 +1285,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 ++early_frames;
                 early_us += waited;
                 join_us += waited;
+                joined_for += waited;
                 if (cost) cost->join += uint32_t(waited);
+            }
+            if (plain_play) {
+                pad_room.sample(unsigned(pad_wait + joined_for));
+                pad_waits = arrivals->arrivals_idle();  // a level that arrives needs the time itself
             }
             render_owner.submit([cost, last_cost, device_frame, &render_owner, &renderer, &rs, &cast, &hud_stream, &menu_draw, &skin_us, &draw_us,
                                  &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
@@ -1489,6 +1515,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         if (options.early_snapshot)
             log_line(log, "%s early_snapshot frames=%llu of %d waited_after_ms=%.3f", live_tag, (unsigned long long)early_frames,
                      frames, early_us / 1000. / std::max<uint64_t>(early_frames, 1));
+        if (options.pad_late)
+            log_line(log, "%s pad_late frames=%llu of %d waited_before_ms=%.3f", live_tag, (unsigned long long)pad_frames,
+                     frames, pad_us / 1000. / std::max<uint64_t>(pad_frames, 1));
         auto ms = [&](perf::RootPhase phase) { return phases.ns[phase] / (scale * 1000.); };
         log_line(log, "%s live cost %d mean ms tick %.3f world %.3f anim %.3f script %.3f "
                       "collision %.3f kismet %.3f sync %.3f%s",

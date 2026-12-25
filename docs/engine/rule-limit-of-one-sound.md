@@ -54,6 +54,7 @@ same line over itself stops it.
   ambient sound (0x00B6A4D0) runs only when the components of its actor are updated: once while its level is added
   (0x00E8FA30, called by 0x00B848A0 and by the start of the world 0x00B820D0), and again when the actor moves
   (0x00C12050, 0x00C12F50) or its scale or hidden flag is set (0x00C18A90). No distance is looked at. A placed wind that
-  stands still never gets a second call. An emitter that moves would come back on the PC and stays silent here.
+  stands still never gets a second call. An emitter that moves would come back on the PC and stays silent here. The game has none: of the 8,666
+  ambient sounds in 413 packages none has a `Base` or a physics, and none of the 9,534 object variables of the scripts names one.
 - A sound that the PC starts without a wave to play counts there until its next update, and never here.
 - The limit applies to Mirror's Edge only.
