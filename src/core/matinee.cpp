@@ -2964,6 +2964,11 @@ void Matinee::remove_level(const ObjectSet& removed) {
         if (discard) {
             stop_sounds(&p, false);
             end_fades(p);
+            // Her view does not stay on the camera of a scene that is gone.
+            if (p.view_before && !removed.count(directed_player)) {
+                if (removed.count(p.view_before)) p.view_before = directed_player;
+                end_direct_view(p);
+            }
             if (p.director)
                 directors_.erase(std::remove(directors_.begin(), directors_.end(), &p), directors_.end());
             plays_.erase(it);

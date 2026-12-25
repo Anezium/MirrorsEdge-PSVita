@@ -1104,6 +1104,15 @@ TEST(me_scene_director_holds_the_view_to_the_end_of_the_game) {
         CHECK_NEAR(length, 65.f, 1.f);
         CHECK(std::abs(held - int(length * 30)) <= 2);
         CHECK(looks_at() == pc);
+        // The same scene again from its start, and its level leaves in the middle of it.
+        w.set_bool(o, "bRewindOnPlay", true);
+        CHECK(k.activate_input(o, 0));
+        for (int i = 0; i < 300; ++i) k.tick(1.f / 30);
+        CHECK(apt::is_a(looks_at(), "CameraActor"));
+        ObjectSet leaves;
+        leaves.insert(o);
+        k.matinee()->remove_level(leaves);
+        CHECK(looks_at() == pc);
     }
     CHECK_EQ(scenes, 1);
 }
