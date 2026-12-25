@@ -611,8 +611,10 @@ struct Compiler {
             return p.emit({Op::Constant,0,0,0,{0,0,1,0},3});
         }
         if (type == "Fresnel") {
+            const float exponent = number(e,"Exponent",3);
+            if (exponent == 0) return p.emit({Op::Constant,0,0,0,scalar(1)});  // the same from everywhere
             p.fresnel = true;
-            return p.emit({Op::Fresnel,0,live,0,{number(e,"Exponent",3)}});
+            return p.emit({Op::Fresnel,0,live,0,{exponent}});
         }
         if (apt::is_a(e,"MaterialExpressionTextureSample")) {
             auto* t = inputs.value(e,"TextureParameterValues","Texture").object();

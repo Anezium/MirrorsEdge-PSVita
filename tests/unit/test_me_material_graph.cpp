@@ -1212,6 +1212,23 @@ TEST(me_material_graph_outdoor_cube_is_the_one_of_the_map) {
     CHECK_NEAR(shown(&room,&first),60/255.f,1e-4f);
 }
 
+// A power of zero is one from everywhere, not the middle between the front and the edge.
+TEST(me_material_graph_fresnel_of_power_zero_is_one) {
+    const auto shown=[](float exponent) {
+        Expression edge("MaterialExpressionFresnel"), material("Material");
+        edge.field("Exponent",PropKind::Float,exponent);
+        material.pin("DiffuseColor",&edge);
+        const auto p=Compiler(&material,Settings{}).compile(MaterialBlend::Opaque);
+        CHECK(p.complete());
+        CHECK_EQ(p.fresnel,exponent!=0);
+        std::vector<Vec> reg;
+        CHECK(p.evaluate({},{},reg));
+        return reg.at(p.color)[0];
+    };
+    CHECK_NEAR(shown(0),1.f,1e-6f);
+    CHECK_NEAR(shown(3),.5f,1e-6f);
+}
+
 // The far facades are grey paint under a reflection of the sky: (red + green) / 2 of their picture, plus blue x the sky. So
 // all their colour is the hue of the sky, times the strength of the material. `tint` is how far the mean code of blue
 // and of green is above red in the image, before BC1.
