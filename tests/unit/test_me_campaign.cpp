@@ -327,6 +327,31 @@ TEST(me_campaign_story_chain_and_explicit_start) {
     CHECK(!chapter_for_map("Cranes_p") && !chapter_for_id("SP03"));
 }
 
+// Every chapter names the next one and a checkpoint that it has. The actions write mall_p for Mall_p.
+TEST(me_campaign_every_chapter_leads_to_the_next) {
+    const char* table = std::getenv("ME_STORY_TABLE");
+    if (!table) {
+        amrtest::skip("needs ME_STORY_TABLE, the table of all the chapters");
+        return;
+    }
+    std::ifstream rows(table);
+    add_chapters(rows);
+    const auto* chapter = chapter_for_map("Edge_p");
+    int count = 0;
+    for (; chapter && count < 10; ++count) {
+        const auto& end = chapter->completion;
+        const auto* next = chapter_for_map(end.map);
+        if (count == 9) {
+            CHECK(chapter->persistent == "Scraper_p" && end.map == "tdmainmenu" && !next);
+            continue;
+        }
+        if (!next || !next->checkpoint(end.checkpoint)) std::printf("    %s: %s %s\n", chapter->persistent.c_str(), end.map.c_str(), end.checkpoint.c_str());
+        CHECK(next && next->checkpoint(end.checkpoint));
+        chapter = next;
+    }
+    CHECK_EQ(count, 10);
+}
+
 TEST(me_campaign_table_adds_chapters) {
     auto add = [](const std::string& text) {
         std::istringstream table(text);

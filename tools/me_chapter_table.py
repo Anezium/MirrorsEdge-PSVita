@@ -4,7 +4,7 @@
     python tools/me_chapter_table.py MAPS_DIR            print a summary per chapter
     python tools/me_chapter_table.py MAPS_DIR --json F   write the descriptions
     python tools/me_chapter_table.py MAPS_DIR --table F  write them for campaign::add_chapters
-    python tools/me_chapter_table.py MAPS_DIR --check    compare with the hand-written chapters
+    python tools/me_chapter_table.py MAPS_DIR --check    compare with the hand-written chapters, and follow the story
 
 MAPS_DIR is TdGame/CookedPC/Maps of the installed game.
 """
@@ -168,6 +168,25 @@ def compare(made, hand):
     return red
 
 
+def chain(made):
+    """What is wrong with the way from one chapter to the next. The actions do not keep the letters of the maps."""
+    red, maps = [], {name.lower(): c for name, c in made.items()}
+    story = [name for name, c in made.items() if c["folder"] != "SP00"]  # the training has no end of its own
+    for name, following in zip(story, story[1:] + ["tdmainmenu"]):
+        ends = made[name]["completion"]
+        if len(ends) != 1:
+            red.append(f"{name}: {len(ends)} ends in the chapter, expected one")
+            continue
+        (target, point), = ends
+        if target.lower() != following.lower():
+            red.append(f"{name}: leads to {target}, expected {following}")
+        elif following in made and point.lower() not in {p["name"].lower() for p in maps[target.lower()]["checkpoints"]}:
+            red.append(f"{name}: {target} has no checkpoint {point}")
+    if len(story) != 10:
+        red.append(f"{len(story)} chapters after the training, expected 10")
+    return red
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("maps", type=Path)
@@ -197,7 +216,9 @@ def main():
             bad += len(red)
             print(name, "same" if not red else "")
             print("".join(f"  {r}\n" for r in red), end="")
-        return bool(bad)
+        red = chain(made)
+        print("the story goes from chapter to chapter" if not red else "\n".join(red))
+        return bool(bad or red)
 
 
 if __name__ == "__main__":
