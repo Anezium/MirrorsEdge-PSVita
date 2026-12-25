@@ -273,7 +273,7 @@ endif()
 # Render-only workers are also linked by the real-data host proof/benchmark.
 set(AMR_SKIN_WORKERS 3 CACHE STRING "Skin participants including main (1..3)")
 add_library(amr_skin STATIC src/vita/skin_workers.cpp)
-target_sources(amr_skin PRIVATE src/vita/frame_pipeline.cpp src/vita/frame_probe.cpp src/vita/skin_kernel.cpp
+target_sources(amr_skin PRIVATE src/vita/frame_pipeline.cpp src/vita/frame_probe.cpp src/vita/gpu_scenes.cpp src/vita/skin_kernel.cpp
                src/vita/me_mesh_level.cpp src/vita/me_crowd_draw.cpp)
 target_link_libraries(amr_skin PUBLIC amr_core)
 target_compile_definitions(amr_skin PUBLIC AMR_SKIN_WORKERS=${AMR_SKIN_WORKERS})
@@ -681,7 +681,7 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_material.cpp)
   add_test(NAME scene_material_classification COMMAND amr_unit_tests scene_material_opacity_only_rgb)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_tick_pmu.cpp tests/unit/test_phase_pmu.cpp)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_frame_pipeline.cpp tests/unit/test_frame_probe.cpp tests/unit/test_skin_ring_layout.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_frame_pipeline.cpp tests/unit/test_frame_probe.cpp tests/unit/test_gpu_scenes.cpp tests/unit/test_skin_ring_layout.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_live_pad.cpp tests/unit/test_route.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_reference_stores.cpp)
   set_source_files_properties(tests/unit/test_reference_stores.cpp PROPERTIES

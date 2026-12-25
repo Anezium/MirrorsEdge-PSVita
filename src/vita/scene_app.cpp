@@ -20,6 +20,7 @@
 
 #ifdef ME_VITA
 #include <psp2/kernel/sysmem.h>
+#include <psp2/power.h>
 #include "vita/me_level_display.h"
 #include "core/kismet.h"
 #include "core/thread_layout.h"
@@ -28,6 +29,7 @@
 #include "core/spawn_cost.h"
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
+#include "vita/gpu_scenes.h"
 #include "vita/heap_log.h"
 #include "vita/probes.h"
 #include "vita/lock_waits.h"
@@ -233,7 +235,14 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     renderer.set_display_gamma(options.display_gamma);
     renderer.set_post_impl(options.post_impl, options.scene_path);
     if (options.me_post) renderer.set_me_post(*options.me_post);
-    renderer.set_presentation(options.vsync, options.display_buffers, options.vsync_interval);
+    bool vsync = options.vsync;
+#ifdef ME_VITA
+    if (options.gpu_frames && options.gpu_frames->on()) {
+        renderer.measure_scenes(options.gpu_frames, options.gpu_empty_scene);
+        vsync = false;
+    }
+#endif
+    renderer.set_presentation(vsync, options.display_buffers, options.vsync_interval);
     size_t cadence_frames = Renderer::kCadenceFrames;
 #ifdef ME_VITA
     if (const auto* replay = options.me_replay) cadence_frames = replay->size() - replay->cursor();
@@ -606,6 +615,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         const auto checkpoint = options.me_sp01 ? options.me_sp01->story().active_checkpoint() : std::string();
         if (!probe.write(options.frame_probe_path, options.scene_path, checkpoint, end))
             log_line(log, "frame probe: cannot write %s", options.frame_probe_path.c_str());
+        if (auto* gpu = live_me ? options.gpu_frames : nullptr; gpu && gpu->on()) {
+            const bool written = gpu->write(options.gpu_frames_path, options.scene_path, checkpoint);
+            log_line(log, "gpu_measure %s: noted %llu lost %llu, clocks now arm %d bus %d gpu %d xbar %d", written ? "written" : "NOT WRITTEN",
+                     (unsigned long long)gpu->count(), (unsigned long long)gpu->lost(), scePowerGetArmClockFrequency(),
+                     scePowerGetBusClockFrequency(), scePowerGetGpuClockFrequency(), scePowerGetGpuXbarClockFrequency());
+        }
         if (log) record.write([&](const std::string& line) { log(line.c_str()); });
         perf::spawn_lines([&](const char* line) { log_line(log, "%s", line); });
     };
@@ -1307,6 +1322,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     }
                     render_owner.release();
                 });
+                renderer.set_measured_frame(cost ? cost->frame : 0);
                 renderer.draw_frame(camera, nullptr);
                 const auto submitted_at = now_us();
                 draw_us += submitted_at - draw_start;

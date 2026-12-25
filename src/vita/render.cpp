@@ -578,7 +578,15 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame) {
     std::snprintf(line, sizeof line, "render: present_sync %s present_log %s (final-scene fragment sync retained)",
                   present_options_.sync_name(), present_options_.log_name());
     if (log) log(line);
-    const bool timing_ready = gpu_timing_.init();
+    if (gpu_frames_) {
+        const bool ready = gpu_scenes_.init(gpu_frames_) && (!empty_.wanted || create_empty_scene(log));
+        std::string names;
+        for (int i = 0; i < GpuScene::Count; ++i) names += (i ? "," : "") + std::string(GpuScene::name(i));
+        std::snprintf(line, sizeof line, "render: gpu_measure %s, scene target %dx%d, screen %dx%d, vsync %d", ready ? "on" : "REFUSED",
+                      scene_target_ ? scene_width_ : width_, scene_target_ ? scene_height_ : height_, width_, height_, int(vsync_));
+        if (log) log(line), log(("ME gpu_measure=1 scenes=" + names).c_str());
+    }
+    const bool timing_ready = !gpu_frames_ && gpu_timing_.init();
     if (log) log(timing_ready ?
         "render: GPU notification observer enabled; submit-start to vertex/fragment completion (CPU observed, scheduling upper bound; not GPU execution duration)" :
         "render: GPU notification observer unavailable");
@@ -3031,6 +3039,7 @@ void Renderer::wait_previous_frame() {
         double(display_done - start) / 1000.0 : 0;
     finish_wait_ms_ = double(finish_done - display_done) / 1000.0;
     gpu_timing_.collect();
+    gpu_scenes_.collect();
     if (particle_probe_pending_ && log_ && (frame_index_ <= 2 || frame_index_ % 30 == 0)) {
         char line[256];
         std::snprintf(line, sizeof line, "particle probe f%u pixels %.0f ring_bytes %u copy_us %u "
@@ -4127,6 +4136,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     particle_probe_pixels_ = 0;
     particle_probe_bytes_ = 0;
     particle_copy_us_ = 0;
+    gpu_scenes_.begin(measured_frame_);
     gpu_timing_.begin();
     const int current = back_;
     // render_scale below 1.0 sends the 3D scene to the smaller target; the
@@ -4800,8 +4810,12 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     const uint64_t t_before_end = sceKernelGetProcessTimeWide();
     if (scaled) {
         sceGxmMidSceneFlush(context_, SCE_GXM_MEMORY_ATTRIB_READ, nullptr, nullptr);
-        sceGxmEndScene(context_, particle_probe ? gpu_timing_.vertex() : nullptr,
-                       particle_probe ? gpu_timing_.fragment() : nullptr);
+        end_scene(GpuScene::World, false, particle_probe ? gpu_timing_.vertex() : nullptr,
+                  particle_probe ? gpu_timing_.fragment() : nullptr);
+        if (empty_.target) {
+            sceGxmBeginScene(context_, 0, empty_.target, nullptr, nullptr, nullptr, &empty_.surface, nullptr);
+            end_scene(GpuScene::Empty);
+        }
 #ifdef ME_VITA
         if (light_.seen) draw_light_picture();
         if (hit_.seen) draw_hit_lens();
@@ -4835,8 +4849,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     }
 
     const bool notify_final = !particle_probe || !scaled;
-    sceGxmEndScene(context_, notify_final ? gpu_timing_.vertex() : nullptr,
-                   notify_final ? gpu_timing_.fragment() : nullptr);
+    end_scene(scaled ? GpuScene::Last : GpuScene::World, true, notify_final ? gpu_timing_.vertex() : nullptr,
+              notify_final ? gpu_timing_.fragment() : nullptr);
     gpu_timing_.submitted();
     bool timestamp = present_options_.log == PresentationOptions::Log::Cadence;
 #ifdef ME_VITA
@@ -4864,10 +4878,32 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                          t_after_end > t_before_end ? t_after_end - t_before_end : 0};
 }
 
+bool Renderer::create_empty_scene(LogFn log) {
+    SceGxmRenderTargetParams params{};
+    params.width = params.height = 16;
+    params.scenesPerFrame = 1;
+    params.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+    params.driverMemBlock = -1;
+    return alloc_block(&empty_.memory, 4096, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                       SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, "empty_scene", log) &&
+           sceGxmColorSurfaceInit(&empty_.surface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
+                                  SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, 16, 16, 32, empty_.memory.base) >= 0 &&
+           sceGxmCreateRenderTarget(&params, &empty_.target) >= 0;
+}
+
+// The two notes are those of GpuTiming, for the usual run.
+void Renderer::end_scene(GpuScene::Id id, bool last, const SceGxmNotification* vertex, const SceGxmNotification* fragment) {
+    if (!gpu_scenes_.on()) return void(sceGxmEndScene(context_, vertex, fragment));
+    const auto& notes = gpu_scenes_.next();
+    sceGxmEndScene(context_, &notes.vertex, &notes.fragment);
+    gpu_scenes_.ended(id, last);
+}
+
 void Renderer::shutdown() {
     if (shutdown_done_) return;
     shutdown_done_ = true;
     gpu_timing_.shutdown();
+    gpu_scenes_.shutdown();
     if (context_) {
         sceGxmFinish(context_);
         sceGxmDisplayQueueFinish();
@@ -4922,6 +4958,8 @@ void Renderer::shutdown() {
             if (program->id) sceGxmShaderPatcherUnregisterProgram(patcher_, program->id);
         release_light_pass();
         release_hit_pass();
+        if (empty_.target) sceGxmDestroyRenderTarget(empty_.target);
+        free_block(&empty_.memory);
         release_speed_blur();
         if (haze_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, haze_.fs);
         if (haze_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, haze_.vs);
