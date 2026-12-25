@@ -225,6 +225,7 @@ public:
     // Small animated objects of a cinematic (a sheet of paper, flags) have
     // rows of their own, so that they never displace a character.
     static constexpr size_t kFirstProp = kPlayerWeapon + 1 + kMaxLiveBots;
+    static constexpr size_t kLargeWeaponRows = 1;
     static constexpr size_t kMaxProps = 40;
     static constexpr size_t kPropVertices = 1200;
     static constexpr size_t kMaxDraws = kFirstProp + kMaxProps;
@@ -259,6 +260,8 @@ public:
     // Anything here is missing from the picture.
     const std::vector<std::string>& undrawn() const { return undrawn_; }
     std::vector<size_t> draw_capacities() const;
+    // Without weapons.list every weapon row takes the largest weapon.
+    void size_weapon_rows(const std::string& dir);
 
     // `zone` lists the levels of the zone to draw, or is null for all in memory.
     bool load(World& world, const std::string& dir, std::string& error, const campaign::Levels* zone = nullptr);
@@ -347,6 +350,7 @@ private:
         bool component_pose = false;
         Level body, gun;
         uint64_t gun_serial = 0;
+        int gun_level = 0;  // what its row had room for: gun.drawn or lighter
         bool relevel = false;  // the same bones move another level
         Vec3 skin_at{};
         Rot3 skin_rot{};
@@ -365,6 +369,7 @@ private:
     std::array<WeaponCache, kMaxLiveBots> weapon_cache_;
     MeWeaponPose player_weapon_;
     std::vector<MeWeaponExport> weapon_exports_;
+    std::vector<size_t> weapon_rows_;  // vertices that fit in each weapon row, the player's first
     bool keep_weapons_ = false;
     std::vector<const Object*> undrawn_weapons_;  // already in undrawn_
     std::array<WeaponDraw, 1 + kMaxLiveBots> weapons_{};

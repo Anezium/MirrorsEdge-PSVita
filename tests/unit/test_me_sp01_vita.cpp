@@ -8218,7 +8218,7 @@ TEST(me_flight_shotgun_is_in_memory_only_in_its_zone) {
         return false;
     };
     const struct { const char* point; int zone; size_t weapons; } visits[] = {
-        {nullptr, 6, 2}, {"Elev_R1-St1", 7, 3}, {"Plaza", 8, 2}, {"Avenue", 7, 3}, {"After_Office", 4, 2}};
+        {nullptr, 6, 3}, {"Elev_R1-St1", 7, 4}, {"Plaza", 8, 3}, {"Avenue", 7, 4}, {"After_Office", 4, 3}};
     for (const auto& visit : visits) {
         if (visit.point) {
             if (!session.resume_checkpoint(visit.point, why)) throw std::runtime_error(why);
@@ -8249,7 +8249,7 @@ TEST(me_flight_weapons_keep_their_rows_for_one_renderer) {
     };
     const auto sent = rows();
     const auto capacities = cast.draw_capacities();
-    CHECK_EQ(cast.weapon_mesh_count(), 3u);
+    CHECK_EQ(cast.weapon_mesh_count(), 4u);
     ShotgunOfficers::lighter_weapons(cast);
     const struct { const char* point; int zone; } visits[] = {{"Elev_R1-St1", 7}, {"Plaza", 8}, {"Avenue", 7}, {"After_Office", 4}};
     for (const auto& visit : visits) {
@@ -8274,21 +8274,141 @@ TEST(me_flight_weapons_keep_their_rows_for_one_renderer) {
     }
 }
 
-// The FN Minimi of the helicopter gunner is not in the pack. The gunner is drawn
-// with empty hands, and the log must say so once.
-TEST(me_flight_weapon_without_a_cooked_mesh_is_reported) {
+// Every weapon that a level of Flight gives has its mesh in the pack, and there are enough rows for those who hold it.
+TEST(me_flight_every_weapon_of_a_pawn_is_in_the_pack) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    const auto dir = std::string(stage) + "/characters";
+    const auto cooked = me_cooked_weapons(dir);
+    const auto holders = me_weapon_holders(dir);
+    size_t given = 0;
+    for (int zone = 0; zone < 9; ++zone) {
+        const auto from = std::string(stage) + "/E" + std::to_string(zone);
+        MeRuntime runtime;
+        sp01::boot(runtime, data, from + "/plain", campaign::read_chapter_levels(from + "/zone.levels"), "INT");
+        auto& lk = runtime.linker;
+        std::map<std::string, int> bots;
+        for (size_t i = 0; i < lk.packages().size(); ++i) {
+            for (const auto& gun : sp01::given_weapons(lk, i)) {
+                ++given;
+                std::set<std::string> files;
+                for (const bool local : {true, false}) {
+                    auto* mesh = sp01::weapon_class_mesh(lk, gun.weapon, local);
+                    const auto found = std::find_if(cooked.begin(), cooked.end(), [&](const auto& e) { return e.is(mesh); });
+                    if (!mesh || found == cooked.end())
+                        std::printf("    E%d %s: %s is not in the pack\n", zone, gun.from->path().c_str(), gun.name.c_str());
+                    CHECK(mesh && found != cooked.end());
+                    if (found != cooked.end()) files.insert(found->file());
+                }
+                for (const auto& file : files) bots[file] += gun.bots;
+            }
+        }
+        for (const auto& [file, count] : bots) {
+            const auto known = holders.find(file);
+            std::printf("    E%d %s: %d holders, %d in the list\n", zone, file.c_str(), count, known == holders.end() ? -1 : known->second);
+            CHECK(known == holders.end() || known->second >= count);
+        }
+    }
+    CHECK(given > 0);
+}
+
+// The gunner of the helicopter holds the largest weapon of the chapter. It has a row of its size, and the
+// rows of the other guards keep the size of the rifle.
+TEST(me_flight_gunner_holds_the_machine_gun) {
     const char *data, *stage;
     if (!flight_data(data, stage)) return;
     ShotgunOfficers game(data, stage, "Elev_R1-St1", "Escape_St1_Spt", 14256);
     const auto& cast = game.session.characters();
+    int drawn = 0;
     for (int i = 0; i < 60; ++i) {
         game.tick();
         if (auto* bot = game.bot()) game.near_player(bot);
+        const auto capacities = cast.draw_capacities();
+        for (size_t slot = Sp01VitaCharacters::kPlayerWeapon + 1; slot < Sp01VitaCharacters::kFirstProp; ++slot) {
+            const auto* gun = game.row(slot);
+            if (!gun || cast.npcs[size_t(cast.base_mesh(cast.draw_mesh(slot)))].vertices.size() != 10748) continue;
+            ++drawn;
+            CHECK(capacities[slot] >= gun->vertices.size());
+        }
     }
     for (const auto& line : cast.undrawn()) std::printf("    not drawn: %s\n", line.c_str());
-    CHECK_EQ(cast.undrawn().size(), 1u);
-    if (!cast.undrawn().empty())
-        CHECK(cast.undrawn().front() == "WP_FNMinimi.SK_FNMinimi TdSharedContent.TdWeapon_Machinegun_FNMinimi: no cooked weapon");
+    const auto capacities = cast.draw_capacities();
+    size_t total = 0;
+    std::printf("    drawn on %d of 60 ticks, rows", drawn);
+    for (size_t slot = Sp01VitaCharacters::kPlayerWeapon; slot < Sp01VitaCharacters::kFirstProp && slot < capacities.size(); ++slot) {
+        std::printf(" %zu", capacities[slot]);
+        total += capacities[slot];
+    }
+    std::printf(", %zu bytes in two streams\n", total * 48);
+    CHECK(drawn > 45);  // from the tick he is there
+    CHECK(cast.undrawn().empty());
+    if (capacities.size() > Sp01VitaCharacters::kPlayerWeapon + 1) CHECK_EQ(capacities[Sp01VitaCharacters::kPlayerWeapon + 1], 6425u);
+}
+
+// The places of Faith are those of a PC recording of the same helicopter (footbridge, 25 Dec 2026, 103 rounds).
+TEST(me_flight_gunner_shoots_from_the_place_of_the_pc) {
+    const char *data, *stage;
+    if (!flight_data(data, stage)) return;
+    ShotgunOfficers game(data, stage, "Elev_R1-St1", "", 0);
+    auto& w = *game.w;
+    for (int i = 0; i < 60; ++i) game.tick();
+    game.put({14484, 47025, 3295}, 16384);
+    for (int i = 0; i < 10; ++i) game.tick();
+    game.put({14939.6f, 48763, 2441}, 16384);
+    for (int i = 0; i < 88; ++i) game.tick();
+    game.put({14930, 51300, 1392}, 16384);
+    for (const auto& pair : w.kismet()->spawned())
+        if (w.is_live(pair.pawn)) std::printf("    before: %s\n", pair.pawn->path().c_str());
+    std::map<Object*, int> ammo;
+    int rounds = 0, flashes = 0, held = 0, seen = 0;
+    for (int i = 0; i < 260; ++i) {
+        w.set_float(game.player(), "Health", 100.f);
+        game.tick();
+        for (const auto& pair : w.kismet()->spawned()) {
+            auto* bot = pair.pawn;
+            auto* gun = w.is_live(bot) ? w.get_object(bot, "Weapon") : nullptr;
+            if (!w.is_live(gun) || gun->cls->path() != "TdSharedContent.TdWeapon_Machinegun_FNMinimi") continue;
+            const int now = apt::property(gun, "AmmoCount").as<int>(PropKind::Int);
+            const auto known = ammo.emplace(bot, now).first;
+            const bool shot = now < known->second;
+            known->second = now;
+            const auto at = w.get_vec(bot, "Location");
+            const auto turn = w.get_rot(bot, "Rotation");
+            Vec3 from{};
+            w.event_parms(bot, "GetWeaponStartTraceLocation", {}, [&](Function* fn, const uint8_t* args) {
+                std::memcpy(&from, args + fn->return_prop->offset, sizeof from);
+            });
+            auto* flash = w.get_object(gun, "MuzzleFlashPSC");
+            if (!shot) continue;
+            ++rounds;
+            const float yaw = float(turn.yaw) * 3.14159265f / 32768.f, x = from.x - at.x, y = from.y - at.y;
+            auto* aim = w.get_object(w.get_object(bot, "Controller"), "AimBot");
+            const auto goal = aim ? w.get_vec(aim, "CurrentAimPoint") : Vec3{};
+            const float dx = goal.x - from.x, dy = goal.y - from.y;
+            std::printf("    SHOT %d %.2f %.2f %.2f yaw %.2f pitch %.2f | %s flash %s\n", i, double(x * std::cos(yaw) + y * std::sin(yaw)),
+                        double(y * std::cos(yaw) - x * std::sin(yaw)), double(from.z - at.z),
+                        std::remainder((std::atan2(dy, dx) - yaw) * 57.29578, 360.), std::atan2(goal.z - from.z, std::hypot(dx, dy)) * 57.29578,
+                        gun->cls->path().c_str(), flash && w.get_object(flash, "Template") ? w.get_object(flash, "Template")->path().c_str() : "none");
+            flashes += flash && w.get_object(flash, "Template");
+        }
+        for (size_t slot = Sp01VitaCharacters::kPlayerWeapon + 1; slot < Sp01VitaCharacters::kFirstProp; ++slot) {
+            const int mesh = game.session.characters().draw_mesh(slot);
+            held += mesh >= 0 && game.session.characters().npcs[size_t(game.session.characters().base_mesh(mesh))].vertices.size() == 10748;
+        }
+        seen += !ammo.empty();
+        if (i % 40 == 0) {
+            const auto me = w.get_vec(game.player(), "Location");
+            std::printf("    she %.0f %.0f %.0f\n", double(me.x), double(me.y), double(me.z));
+            for (const auto& pair : w.kismet()->spawned()) {
+                if (!w.is_live(pair.pawn)) continue;
+                const auto at = w.get_vec(pair.pawn, "Location");
+                std::printf("    %d %s %.0f %.0f %.0f\n", i, pair.pawn->path().c_str(), double(at.x), double(at.y), double(at.z));
+            }
+        }
+    }
+    std::printf("    %d rounds, %d with a flash, machine gun drawn on %d of %d ticks\n", rounds, flashes, held, seen);
+    CHECK(rounds > 5);
+    CHECK_EQ(flashes, rounds);
 }
 
 namespace {

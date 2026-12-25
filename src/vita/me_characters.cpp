@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <dirent.h>
+#include <fstream>
 #include <string_view>
 
 #include "core/animtree.h"
@@ -110,6 +111,14 @@ std::vector<MeWeaponExport> me_cooked_weapons(const std::string& dir) {
     closedir(files);
     std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.file() < b.file(); });
     return found;
+}
+
+std::map<std::string, int> me_weapon_holders(const std::string& dir) {
+    std::map<std::string, int> out;
+    std::ifstream in(dir + "/" + kMeWeaponList);
+    std::string file;
+    for (int count = 0; in >> file >> count;) out[file] = count;
+    return out;
 }
 
 bool load_me_weapon_file(const std::string& dir, const std::string& file, AliceMesh& mesh, std::string& error,
