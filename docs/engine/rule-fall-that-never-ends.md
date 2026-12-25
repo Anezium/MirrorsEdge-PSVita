@@ -31,6 +31,7 @@ moves her by itself or when she stood on the ground.
 
 `fall_holds` is true, the rule of the PC, in the engine and in every comparison. The console application and the two route
 players clear it. `ux0:data/me/fall_holds.flag`, or `ME_FALL_HOLDS=1` for `me_auto_player`, brings the PC rule back.
+A route that is compared with the PC (`ME_ROUTE_PC_STICK=1`) always has the PC rule.
 Boot log: `ME fall_holds=0`.
 
 ## Why it is safe
@@ -51,7 +52,7 @@ out, the case fails 4 checks (also on g20 61581175, where 91 cases of falls, gra
 with and without the rule: the same places to the last bit. Of 2,700 starts, 3 hung before.
 
 ## Limits and reuse
-A choice against the original game, see `docs/ME_ORIGINAL_BUGS.md`, bug 4. The PC program was read; a recording of the corner
+Owner's choice against the original, 25 Dec 2026, see `docs/ME_ORIGINAL_BUGS.md`, bug 4. The PC program was read; a recording of the corner
 on the PC is asked for. Not played yet. She still hangs for half a second. A place where both the slide and the way
 down are blocked holds her as before. Other corners where she stops in the air in another move (`SP03_Plaza_04`) can have
 the same cause and were not tried.

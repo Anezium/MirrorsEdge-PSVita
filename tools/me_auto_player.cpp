@@ -430,6 +430,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     // begins during every other N ticks. 0: the card always answers.
     const char* late_sounds = std::getenv("ME_ROUTE_LATE_SOUNDS");
     const bool pc_stick = std::getenv("ME_ROUTE_PC_STICK") != nullptr;
+    if (pc_stick) fall_holds = true;  // a run that is compared with the PC has its rule
     const char* hint = std::getenv("ME_FORWARD_HINT");
     me_forward_hint = hint && !pc_stick;  // the stick of the PC has its cut already
     me_auto_kick_glitch = std::getenv("ME_AUTO_KICK_GLITCH") != nullptr;

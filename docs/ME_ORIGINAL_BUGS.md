@@ -10,7 +10,7 @@ belong here: it is our bug.
 | 1 | Slide stops on the spot after a springboard | Kept, as on the PC | Owner, 2026-12-22 |
 | 2 | No grab for 0.2 s after the feet clip a ledge (big jump of Flight) | Partly fixed on the Vita, PC behaviour behind a switch | Owner, 2026-12-22 |
 | 3 | A vault over a rail with a drop behind it loses all its speed, by chance of the frame | Fixed on the Vita, PC behaviour behind a switch | Pilot, 2026-12-24 |
-| 4 | She hangs in the air in a corner, for ever | Fixed on the Vita, PC behaviour behind a switch. PC by reading, its recording is asked for | Not decided yet |
+| 4 | She hangs in the air in a corner, for ever | Fixed on the Vita, PC behaviour behind a switch. PC by reading, its recording is asked for | Owner's choice against the original, 25 Dec 2026 |
 
 ## 1. Slide stops on the spot after a springboard
 
@@ -116,7 +116,8 @@ new speed are the same in both programs. With our program she hangs at each rate
 as after letting go. Shorter stops stay as on the PC.
 
 **Switch.** `fall_holds` (`src/core/movement.h`) is true, the PC behaviour, in the engine and in every comparison with the PC.
-The console application clears it, unless `ux0:data/me/fall_holds.flag` exists.
+The console application clears it, unless `ux0:data/me/fall_holds.flag` exists. This is the owner's choice against the original, 25 Dec 2026.
+The two route players clear it too. A route that is compared with the PC (`ME_ROUTE_PC_STICK=1`) keeps the rule of the PC.
 
 **Tests.** `me_grab_in_a_corner_ends`, `me_grab_a_fall_that_moves_is_the_one_of_the_pc`. Register:
 `docs/engine/rule-fall-that-never-ends.md`.

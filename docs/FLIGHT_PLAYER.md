@@ -240,7 +240,8 @@ read begins during every other N ticks (0: the card always answers). The run pri
 log of the console) and how many were late, and has to give
 the same `ME_ROUTE_COST` table as without it. A run with `late=0` proves nothing.
 
-Set `ME_ROUTE_PC_STICK=1` before any comparison with a recording of the PC. It cuts the stick as the PC does. Without it
+Set `ME_ROUTE_PC_STICK=1` before any comparison with a recording of the PC. It cuts the stick as the PC does, and a wall can hold her in
+a fall as on the PC (`ME_ORIGINAL_BUGS.md`, bug 4). Without it
 the same route walks another line and the guards get another target, so times, hits and deaths cannot be compared.
 She also has to start to run at the tick of the recording: change the first `wait`. `tools/pc_oracle/hit_share.py`
 checks both, then compares the hits of the policemen.
