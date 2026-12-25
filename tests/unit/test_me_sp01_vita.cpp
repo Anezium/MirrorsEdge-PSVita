@@ -7979,6 +7979,55 @@ TEST(me_flight_bot_without_a_cooked_mesh_is_reported) {
     });
 }
 
+// The people that a scene of the zone moves have a cooked body, whoever they are. ME_STORY_GUARDS names the chapter,
+// the checkpoint and the level of the scenes.
+TEST(me_story_the_people_of_a_scene_are_drawn) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    const char* wish = std::getenv("ME_STORY_GUARDS");
+    std::istringstream words(wish ? wish : "");
+    std::string point, level, why;
+    Sp01VitaOptions opt;
+    words >> opt.chapter >> point >> level;
+    if (!data || !stage || !table || level.empty()) {
+        amrtest::skip("needs ME_SP01_DATA, ME_STORY_STAGE, ME_STORY_TABLE and ME_STORY_GUARDS with a level");
+        return;
+    }
+    std::ifstream rows(table);
+    campaign::add_chapters(rows);
+    opt.language = "INT";
+    opt.root = data;
+    opt.stage = stage;
+    Sp01VitaSession session;
+    if (!session.boot(opt, why) || !session.start(why) || !session.resume_checkpoint(point, why)) throw std::runtime_error(point + ": " + why);
+    take_zone_swap(session, point);
+    if (!session.load_characters(why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    auto& cast = session.characters();
+    std::map<Object*, std::set<Object*>> scenes;
+    for (const auto& target : w.kismet()->matinee()->skeletal_targets(level))
+        if (target.op && target.actor) scenes[target.op].insert(target.actor);
+    CHECK(!scenes.empty());
+    std::map<std::string, std::string> files;
+    for (const auto& [op, actors] : scenes) {
+        CHECK(w.kismet()->activate_input(op, 0));
+        for (int tick = 0; tick < 3; ++tick) {
+            idle_tick(session, 0);
+            for (auto* actor : actors) w.set_bool(actor, "bHidden", false);
+            if (!session.capture_characters(why)) throw std::runtime_error(why);
+            for (size_t i = 0; i < cast.live_npc_count(); ++i) {
+                const auto& row = cast.live_npc(i);
+                if (!row.matinee || !actors.count(row.actor)) continue;
+                const auto* mesh = apt::property(row.component, "SkeletalMesh").object();
+                if (mesh) files[mesh->path()] = cast.npc_mesh_name(size_t(row.mesh));
+            }
+        }
+    }
+    for (const auto& [mesh, file] : files) std::printf("    %s: %s\n", mesh.c_str(), file.c_str());
+    for (const auto& line : cast.undrawn()) std::printf("    not drawn: %s\n", line.c_str());
+    CHECK(!files.empty());
+    for (const auto& line : cast.undrawn()) CHECK(line.find("no cooked mesh") == std::string::npos);
+}
+
 // Every kind of man that the zone of a checkpoint makes: his body, his weapon and his shield are in the picture, and he
 // stands in his own pose. ME_STORY_GUARDS names the chapter and the checkpoint, ME_STORY_STAGE the package of the chapter.
 TEST(me_story_every_man_of_the_zone_is_drawn) {

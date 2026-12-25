@@ -48,7 +48,8 @@ man, a weapon or a shield that was missing.
 Nobody has seen these bodies on the console yet.
 
 1. The glass shows the mean of its reflection. On the PC the reflection moves with the eye.
-2. A shield that falls to the ground is not drawn, like the dropped weapons.
+2. No shield lies on the ground, on the PC either: `TdInv_Shield` has `bDropOnDeath` false and no
+   `DroppedPickupMesh`, so `InventoryManager.DiscardInventory` destroys it when the man dies or is disarmed.
 3. One weapon that several levels export is cooked once for each level: up to 466 KB too much in chapter 9 (computed).
 4. Row sizes, in vertices, with 48 bytes each (two streams): 8,689 for each of ten bodies in most chapters, set by
    Celeste of the cut scenes and not by an enemy. The sniper takes one row of 11,045 in chapters 6 and 9, and Jacknife

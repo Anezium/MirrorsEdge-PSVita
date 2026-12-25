@@ -126,9 +126,6 @@ enum class Sp01NpcMeshKind {
     Bag,
     Pigeon,
     Kate,
-    Faith,
-    Assault,
-    Gunner,
     HelicopterGunner,
     PatrolCopRiot,  // the officer with a shotgun
     Cast,  // a character known only from cast.list
