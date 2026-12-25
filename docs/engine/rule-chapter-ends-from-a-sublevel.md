@@ -21,6 +21,10 @@ that map alone, so those chapters had no `completion` row and the game knew no n
   names a map and no checkpoint, and the parser takes it.
 - The next chapter is found by the lookup of the chapters: the actions write `mall_p` and `factory_p`, the maps are
   `Mall_p` and `Factory_p`. A comparison letter by letter sent chapters 3 and 5 back to the menu.
+- The first checkpoint takes the letters of its own map: the ends write `Start_point_subway`, `start_point` and
+  `Kates_convoy` for `Start_Point_subway`, `Start_point` and `kates_convoy`.
+- `me_chapter_table.py --check` follows the story over the ten chapters. It is red when an end, the next map or its
+  checkpoint is missing.
 
 ## Why it is safe
 The rows of the ten other maps are the same, and `--check` finds the three written chapters the same. A row that says

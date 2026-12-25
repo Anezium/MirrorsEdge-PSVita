@@ -750,6 +750,8 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     const bool checkpoint_replay = replay && !replay->checkpoint().empty();
     // The menus of the PC name the checkpoint; the save keeps the furthest one, which can be another.
     auto checkpoint = checkpoint_replay ? replay->checkpoint() : order ? order.checkpoint : profile.last_checkpoint_name;
+    // Its own letters: a chapter ends with "Kates_convoy" where the next map has "kates_convoy".
+    if (const auto* known = spec.checkpoint(checkpoint)) checkpoint = known->name;
 #ifdef ME_AUTO_PLAYER
     route::Window window;
     std::vector<route::Step> path;
