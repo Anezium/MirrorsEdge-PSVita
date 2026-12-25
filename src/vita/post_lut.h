@@ -42,6 +42,7 @@ public:
         const void* light;
         int light_width, light_height;
         bool light_moved;  // it holds places in the table, LightTable::code
+        bool fogged;  // its alpha is what the fog leaves of the scene, HeightFogTerms
 
         float luminance(float gain) const {
             if (!pixels || width <= 0 || height <= 0 || !(gain > 0)) return .25f;
@@ -54,13 +55,14 @@ public:
                     // One 32-bit read: the target is uncached video memory.
                     uint32_t word;
                     std::memcpy(&word, rgba + (y*width + x)*4, sizeof word);
+                    uint32_t over = 0;
+                    if (light) std::memcpy(&over, static_cast<const uint8_t*>(light) + ((y*light_height/height)*light_width + x*light_width/width)*4, sizeof over);
+                    const float left = fogged ? float(over >> 24) / 255 : 1;
                     for (int k = 0; k < 3; ++k)
-                        sum[k] += xbox_gamma_to_linear_fast(((word >> (8*k)) & 255) / 255.f);
+                        sum[k] += xbox_gamma_to_linear_fast(((word >> (8*k)) & 255) / 255.f * left);
                     if (!light) continue;
-                    const size_t place = (y*light_height/height)*light_width + x*light_width/width;
-                    std::memcpy(&word, static_cast<const uint8_t*>(light) + place*4, sizeof word);
                     for (int k = 0; k < 3; ++k) {
-                        float root = ((word >> (8*k)) & 255) / 255.f;
+                        float root = ((over >> (8*k)) & 255) / 255.f;
                         if (light_moved) root = std::max(0.f, (root * 64 - .5f) / 63);
                         sum[k] += root * root;
                     }

@@ -16,6 +16,7 @@
 #include "me_post.h"
 #include "me_fade.h"
 #include "me_material_params.h"
+#include "me_scene_lamps.h"
 #include "me_rigid_body.h"
 #include "me_runner_vision.h"
 #include "player.h"
@@ -68,6 +69,7 @@ struct MeNativeState {
     MeMatineeCast* matinee_cast = nullptr;
     MeRunnerVision runner_vision;
     MeMaterialParams material_params;
+    MeSceneLamps scene_lamps;
     MeRigidBodies rigid_bodies;
     NavOctree navigation;
     Object* scene_client = nullptr;

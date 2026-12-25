@@ -3988,6 +3988,80 @@ void CollisionGeometry::each_hull(const Vec3& lo, const Vec3& hi, const LineTrac
         if (mover.valid && mover.shared_collision.read(mover.actor, true)) instance(mover.placed);
 }
 
+bool CollisionGeometry::mesh_faces(const Object* component, const Vec3& lo, const Vec3& hi, const FaceVisit& visit) const {
+    if (!component) return false;
+    const auto meets = [&](const alc3::Box& b) {
+        return b.lo.x <= hi.x && b.hi.x >= lo.x && b.lo.y <= hi.y && b.hi.y >= lo.y && b.lo.z <= hi.z && b.hi.z >= lo.z;
+    };
+    const auto show = [&](const Vec3& a, const Vec3& b, const Vec3& c, bool inward) {
+        const Vec3 corner[3] = {a, b, c};
+        if (!meets({lowest(lowest(a, b), c), highest(highest(a, b), c)})) return;
+        const Vec3 normal = normalize(cross(sub(b, a), sub(c, a)));
+        visit(corner, inward ? mul(normal, -1.f) : normal);
+    };
+    // The meshes of the PC wind their triangles the other way round, see query_instanced.
+    const bool pc = component->package && component->package->summary().is_me();
+    for (const auto& other : replacement_meshes_)
+        if (other.first == component) return other.second->mesh_faces(component, lo, hi, visit);
+    if (!instanced_) {
+        bool here = false;
+        for (size_t i = 0; i < triangle_count(); ++i) {
+            const auto& t = triangle_data()[i];
+            const auto& group = group_data()[t.group];
+            const auto source = CollisionSource(group.source);
+            if (group.component != component || (source != CollisionSource::StaticMesh && source != CollisionSource::Synthetic)) continue;
+            here = true;
+            show(vertex_data()[t.v[0]], vertex_data()[t.v[1]], vertex_data()[t.v[2]], pc);
+        }
+        return here;
+    }
+    const auto& view = *instanced_;
+    const auto instance = [&](const alc3::Instance& in) {
+        const auto& part = view.parts[in.mesh()];
+        const auto* m = in.matrix;
+        const bool inward = pc && (in.identity() || dot(v3(m[0], m[1], m[2]), cross(v3(m[3], m[4], m[5]), v3(m[6], m[7], m[8]))) *
+                                                        in.scale.x * in.scale.y * in.scale.z > 0.f);
+        if (view.meshes[in.mesh()].nodes)
+            visit_alc3(part.nodes, [&](const alc3::Box& box) { return in.project(box); }, meets, [&](uint32_t first, uint32_t count) {
+                for (uint32_t i = first; i < first + count; ++i) {
+                    const auto& t = part.triangles[i];
+                    if (CollisionSource(t.source) != CollisionSource::StaticMesh) continue;
+                    show(in.world(part.vertices[t.vertex[0]]), in.world(part.vertices[t.vertex[1]]), in.world(part.vertices[t.vertex[2]]), inward);
+                }
+                return false;
+            });
+    };
+    const auto of = [&](const alc3::Instance& in) {
+        const auto id = in.groups[uint8_t(CollisionSource::StaticMesh)];
+        return id != alc3::kNoGroup && level_groups_[id].component == component;
+    };
+    for (const auto& mover : instanced_movers_)
+        if (mover.component == component) return instance(live_instance(mover)), true;
+    bool here = false;
+    if (view.instance_count)
+        visit_alc3(view.tlas, [](const alc3::Box& box) { return box; }, meets, [&](uint32_t first, uint32_t count) {
+            for (uint32_t i = first; i < first + count && !here; ++i)
+                if (const auto& in = view.instances[view.order[i]]; of(in)) instance(in), here = true;
+            return here;
+        });
+    return here;
+}
+
+bool CollisionGeometry::bsp_faces(const Vec3& from, const Vec3& to, const FaceVisit& visit) const {
+    if (!instanced_ || !instanced_->solids || instanced_->bsp_group == alc3::kNoGroup) return false;
+    const auto& view = *instanced_;
+    const auto met = alc3::bsp_ray(view, from, to);
+    if (!met.hit) return false;
+    int32_t face = -1;
+    node_triangle(met.node, add(from, mul(sub(to, from), met.time)), &face);
+    if (face < 0) return false;
+    const auto& node = view.bsp_nodes[face];
+    Vec3 corner[3];
+    for (uint32_t i = 0; i < node.triangles >> 24; ++i)
+        if (bsp_triangle((node.triangles & 0xffffff) + i, corner)) visit(corner, met.normal);
+    return true;
+}
+
 bool CollisionGeometry::bsp_triangle(uint32_t id, Vec3 out[3]) const {
     const auto& view = *instanced_;
     const auto* instances = view.instances;

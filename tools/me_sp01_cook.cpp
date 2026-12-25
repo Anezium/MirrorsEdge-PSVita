@@ -46,6 +46,7 @@
 #include "me_decal_cook.h"
 #include "me_diffuse_material.h"
 #include "me_material_states.h"
+#include "me_screens.h"
 #include "me_lightmaps.h"
 #include "me_spread_layer.h"
 #include "me_mesh_bodies.h"
@@ -334,6 +335,12 @@ struct Cook {
     std::optional<SettableScalars> settable;
     float least_emission = 0;  // what the other looks of the surface need
     float surface_light = .5f;  // the light that the image is exact at
+    static inline ScreenFrames screens;  // --screens
+    static inline fs::path screens_out;  // the films of the console
+    static inline bool screen_times = true;  // --no-screen-times: a screen keeps its first picture
+    bool filming = false;                // the pictures of a film are baked: full size, and one emission
+    std::map<Object*, TextureData> film_layers;
+    std::string film_file;               // of the material that `lower` made last
     std::function<float()> moving_light;  // the light of the moving section that is cooked now
     int looks = 0;
     std::map<Object*, std::optional<beam::Match>> beams;  // what the additive materials are
@@ -366,6 +373,7 @@ struct Cook {
     int placed = 0, hidden = 0, absent = 0, overrides = 0, vertex_lit = 0, atlas_lit = 0;
     int models = 0, bsp_faces = 0, num_views = 0, override_lists = 0;
     int override_slots = 0, non_null_slots = 0, loi_actors = 0, loi_draws = 0;
+    size_t own_channels = 0, unset_channels = 0;  // draws with other lighting channels than a wall, meshes without any
     // Moving meshes without a light map: lit in finish(), when every light and wall is known.
     struct Mover {
         LitActor actor;
@@ -467,6 +475,14 @@ struct Cook {
 
     TextureData source(Object* obj, int limit = -1) {
         if (!obj) throw std::runtime_error("missing texture source");
+        if (screens.find(obj)) return screens.picture(obj, filming ? 0 : limit < 0 ? max_diffuse : limit);
+        if (filming) {
+            if (auto it = film_layers.find(obj); it != film_layers.end()) return it->second;
+            filming = false;
+            auto layer = source(obj, limit);
+            filming = true;
+            return film_layers.emplace(obj, std::move(layer)).first->second;
+        }
         TextureData t;
         std::string error;
         if (campaign && obj->package && obj->package->name() == "FX_TextureGeneric") {
@@ -566,7 +582,7 @@ struct Cook {
                         is_backdrop_texture(info.material->package->name(),name) ? max_backdrop : max_diffuse;
         const auto run = [&](const graph::Program& program) {
             return graph::bake(program,[&](Object* tex) { return source(tex,cap); },
-                               cap,mesh,first,count,factor,encoded,shaded,least_emission,surface_light,nullptr,headroom);
+                               cap,mesh,first,count,factor,encoded,shaded,least_emission,surface_light,nullptr,headroom,p.film != nullptr);
         };
         auto out = run(p);
         if (p.fades && mesh && out.valid)
@@ -588,6 +604,63 @@ struct Cook {
             out << m << '\t' << pattern_keys.at(m) << '\t' << level << '\t' << bytes << '\t'
                 << image(m) << '\t' << fs::file_size(dst / image(m)) << '\n';
         if (!out.flush()) throw std::runtime_error("cannot write patterns.tsv");
+    }
+
+    // The largest emission that a picture of the film needs. All its pictures and the light map share one.
+    float film_emission(const MaterialInfo& info, const graph::Program& p, const std::string& name, const RenderMesh* mesh,
+                        unsigned first, unsigned count, bool encoded, bool shaded) {
+        auto free = p;
+        free.film = nullptr;  // the bake looks for it
+        float most = 0;
+        const uint32_t pictures = screens.find(p.film)->pictures, step = std::max(1u, pictures / 24);
+        for (screens.at = 0; screens.at < pictures; screens.at += step)
+            most = std::max(most, bake(info,free,name,mesh,first,count,graph::scalar(1),encoded,shaded).emission);
+        screens.at = 0;
+        return most;
+    }
+
+    // The film of the surface whose first picture is `still`. False: only that picture stays.
+    bool make_film(const MaterialInfo& info, const graph::Program& p, const std::string& name, const RenderMesh* mesh, unsigned first,
+                   unsigned count, graph::Vec factor, bool encoded, bool shaded, graph::Headroom headroom,
+                   const graph::Result& still, std::string& rule) {
+        const auto& source = *screens.find(p.film);
+        std::unique_ptr<ScreenFilmWriter> film;
+        const auto drop = [&](const char* why) {
+            ++diagnostics;
+            rule += std::string(" diagnostic=film-") + why;
+            screens.at = 0;
+            filming = false;
+            film_layers.clear();
+            return false;
+        };
+        filming = true;
+        for (screens.at = 0; screens.at < source.pictures; ++screens.at) {
+            const auto out = bake(info,p,name,mesh,first,count,factor,encoded,shaded,headroom);
+            if (!out.valid || out.image.mips.empty() || out.image.format != TextureFormat::DXT1) return drop("not-baked");
+            if (out.emission != still.emission || out.gain != still.gain || out.uv.channel != still.uv.channel ||
+                out.uv.u != still.uv.u || out.uv.v != still.uv.v) return drop("changes-its-light");
+            const auto& mip = out.image.mips.front();
+            if (!film) film = std::make_unique<ScreenFilmWriter>(mip.width, mip.height, source.rate,
+                (source.loops ? kScreenFilmLoops : 0) | (source.starts ? kScreenFilmStarts : 0), p.film->path());
+            if (!film->add(mip.data)) return drop("size");
+        }
+        screens.at = 0;
+        filming = false;
+        film_layers.clear();
+        const auto bytes = film->finish();
+        Sha256 hash;
+        hash.update(bytes.data(), bytes.size());
+        film_file = sha256_hex(hash.digest()).substr(0, 16);
+        fs::create_directories(screens_out);
+        const auto part = screens_out / (film_file + ".part");
+        std::ofstream file(part, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+        file.close();
+        if (!file) throw std::runtime_error("cannot write " + part.string());
+        fs::rename(part, screens_out / (film_file + ".film"));
+        rule += " film=" + film_file;
+        std::cout << "film " << name << ' ' << film_file << ' ' << bytes.size() << " bytes, " << source.pictures << " pictures\n";
+        return true;
     }
 
     // The other looks of the material in `slot` follow it. No draw uses them: the game swaps them in.
@@ -795,6 +868,8 @@ struct Cook {
             auto name = "Graph-" + sha256_hex(texture_digest(out.image)) + ".vtex";
             mat.texture_index = store(out.image,name,info,false);
             ++baked;
+            if (p.film && !screens_out.empty())
+                make_film(info,p,mat.name,mesh,first,count,factor,vertex_lit || runner,shaded,headroom,out,rule);
             if (bc3 && !p.masked) ++coverage;
         }
         if (out.opacity) {
@@ -924,6 +999,7 @@ struct Cook {
              info.blend == MaterialBlend::Additive)) {
             graph::Settings settings;
             settings.keep_dark = settable->count(obj) != 0;  // Kismet may light it
+            settings.film = [](Object* t) { return screens.find(t) != nullptr; };
             if (highlights) settings.load = [this](Object* tex) { return source(tex,64); };
             prog->second = graph::Compiler(obj,settings).compile(info.blend);
         }
@@ -1011,6 +1087,13 @@ struct Cook {
                 if (highlights) pictures.load = [this](Object* tex) { return source(tex,64); };
                 states = material_states(obj,info.blend,p,live == settable->end() ? nullptr : &live->second,loi,8,pictures);
                 least_emission = 0;
+                if (p.timed && states.empty() && screen_times)
+                    states = timed_states(obj,info.blend,p,pictures,[this](Object* tex) { return source(tex,64); });
+                film_file.clear();
+                if (p.film && p.glow >= 0) {
+                    if (lit && moving_light) surface_light = moving_light();
+                    least_emission = film_emission(info,p,mat.name,mesh,first,count,lit || loi,shaded);
+                }
                 if (!states.empty() && p.glow >= 0) {
                     if (lit && moving_light) surface_light = moving_light();
                     const bool encoded = lit || loi;
@@ -1068,6 +1151,18 @@ struct Cook {
             survey.add(obj && obj->package ? obj->package->name() : "-", "material", mat.name, rule.substr(at));
         scene.materials.push_back(std::move(mat));
         if (compiled) add_looks(states,info,mesh,first,count,shaded,loi);
+        if (compiled && !film_file.empty()) {
+            // No draw uses it: it says which film the surface shows.
+            const size_t slot = size_t(it->second);
+            auto shows = scene.materials.at(slot);
+            vita::MeMaterialLook look;
+            look.film = film_file;
+            shows.name = look.name(shows.name, slot);
+            emission.push_back(emission.at(slot));
+            rules.push_back("film-of=" + std::to_string(slot));
+            scene.materials.push_back(std::move(shows));
+        }
+        film_file.clear();
         least_emission = 0;
         has_looks = false;
         surface_light = .5f;
@@ -1327,6 +1422,16 @@ struct Cook {
         }
         if (gathering) return;
         if (scene.draws.size() == first_draw && !waiting) throw std::runtime_error(obj->path() + ": empty mesh");
+        // The lamps of a scene ask for the channels while the game runs. Most meshes have the ones of a common wall, and the
+        // PC gives those to a mesh whose channels nobody set.
+        const uint32_t channels = lighting_channels(obj), common = channel_bits(obj, {"BSP", "Static"});
+        if (!apt::property(obj, "LightingChannels").field("bInitialized").flag()) {
+            ++unset_channels;
+        } else if (!channels || channels & ~common) {
+            if (channels >> 24) throw std::runtime_error(obj->path() + ": lighting channels past the flags of a draw");
+            for (size_t j = first_draw; j < scene.draws.size(); ++j) scene.draws[j].flags |= vita::scene_channel_flags(channels);
+            own_channels += scene.draws.size() - first_draw;
+        }
         if (bound) {
             for (size_t j = first_draw; j < scene.draws.size(); ++j) {
                 scene.draws[j].binding_index = int32_t(scene.bindings.size());
@@ -1728,6 +1833,9 @@ struct Cook {
                     rooms.add(corner(0), corner(1), corner(2), flags & vita::kMaterialTwoSided);
                 }
             }
+            // A beam has no soft end at a wall: say how many meet one before their far end, and the most that is lost.
+            size_t cut = 0;
+            float kept = 1;
             for (const auto i : draws) {
                 const auto& d = scene.draws[i];
                 const auto packed_end = [&](size_t v) { return reinterpret_cast<uint8_t*>(&scene.vertices[d.first_vertex + v]) + 12; };
@@ -1747,6 +1855,9 @@ struct Cook {
                 // lights is around its middle.
                 const bool lamp = beam::unpack(scene.materials.at(d.material_index).flags).kind == beam::Kind::Cone;
                 const auto inside = lamp ? rooms.entry(ends[0], ends[1]) : middle;
+                const float part = rooms.free_part(inside, ends[1]);
+                cut += part < .98f;
+                kept = std::min(kept, part);
                 for (uint32_t v = 0; v < d.vertex_count; ++v) {
                     const size_t id = d.first_vertex + v;
                     auto* bytes = packed_end(v);
@@ -1758,7 +1869,8 @@ struct Cook {
                     std::copy_n(packed.begin() + 8, 4, bytes + 8);
                 }
             }
-            std::cout << "beam rooms: level=" << level << " binding=" << binding << " draws=" << draws.size() << " walls=" << rooms.walls() << '\n';
+            std::cout << "beam rooms: level=" << level << " binding=" << binding << " draws=" << draws.size() << " walls=" << rooms.walls()
+                      << " cut_by_wall=" << cut << " least_kept=" << kept << '\n';
         }
     }
 
@@ -1882,7 +1994,7 @@ struct Cook {
         }
         std::printf("placements=%d absent=%d hidden=%d overrides=%d atlas=%d vertex=%d BSP=%d/%d views=%d\n",
                     placed, absent, hidden, overrides, atlas_lit, vertex_lit, models, bsp_faces, num_views);
-        std::printf("strip_doors=%d\n", strip_doors);
+        std::printf("strip_doors=%d own_lighting_channels=%zu unset=%zu\n", strip_doors, own_channels, unset_channels);
         const char* label = campaign ? stem.c_str() : "Edge";
         std::printf("%s bindings=%zu material_lists=%d\n", label, scene.bindings.size(), override_lists);
         std::printf("%s slots=%d non_null=%d LOI actors=%d draws=%d\n",
@@ -2466,7 +2578,7 @@ int main(int argc, char** argv) try {
     if (argc < 3) {
         std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] [--no-budget] [--pattern-size 128|256|512] "
                      "[--only boot,link,collision,scene[,audio]] [--chapters table] [--survey file] [--zone z0|pt2|all | "
-                     "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] | --backdrop map [--light 512]] [--no-highlights] [--no-late-levels]\n";
+                     "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] | --backdrop map [--light 512]] [--no-highlights] [--no-late-levels] [--screens <me_screen_frames.py>] [--no-screen-times]\n";
         return 2;
     }
     std::cout << std::unitbuf;
@@ -2483,6 +2595,7 @@ int main(int argc, char** argv) try {
         if (key == "--shared-textures") { shared = true; continue; }
         if (key == "--no-late-levels") { late_too = false; continue; }  // the zones as before docs/engine/rule-late-levels.md
         if (key == "--no-budget") { me::story_cook::Cook::no_budget = true; continue; }
+        if (key == "--no-screen-times") { me::story_cook::Cook::screen_times = false; continue; }
         if (key == "--no-highlights") { me::story_cook::Cook::highlights = false; continue; }
         require(++i < argc && *argv[i], "missing value: " + key);
         const std::string value = argv[i];
@@ -2519,6 +2632,10 @@ int main(int argc, char** argv) try {
             me::story_cook::survey.file.open(value);
             require(bool(me::story_cook::survey), "cannot write " + value);
         }
+        else if (key == "--screens") {
+            require(fs::is_directory(value), "no folder " + value);
+            me::story_cook::Cook::screens.folder = value;
+        }
         else if (key == "--set") sets = value;
         else if (key == "--backdrop") {
             // One map, one zone, no checkpoint in the map: the city behind the menus.
@@ -2539,6 +2656,7 @@ int main(int argc, char** argv) try {
         require(!refused.count(spec->id), "the table of " + spec->id + " names other levels than this program: write it again");
         require(!tasks.count("audio"), "chapter audio is a separate cook");
         const auto root = input / NameTable::lower(spec->id);
+        if (!me::story_cook::Cook::screens.folder.empty()) me::story_cook::Cook::screens_out = root / "screens";
         StagedPackages staged;
         const auto selection = selected_sets(*spec, sets);
         me::story_cook::ChapterLights lights;

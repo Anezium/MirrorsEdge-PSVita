@@ -38,7 +38,7 @@ inline Program hold(const Program& p, const std::vector<Vec>& reg, const std::ve
 template<class Load>
 std::optional<Spread> spread(Program p, Load load, const RenderMesh& mesh, unsigned first, unsigned count) {
     const int channels = mesh.num_tex_coords, lit = mesh.lightmap_channel;
-    if (!p.complete() || p.color < 0 || p.alpha >= 0 || p.glow >= 0 || p.fades || lit < 0 || lit >= std::min(channels,4)) return {};
+    if (!p.complete() || p.color < 0 || p.alpha >= 0 || p.glow >= 0 || p.fades || p.film || lit < 0 || lit >= std::min(channels,4)) return {};
     const unsigned used = streams(p,channels);
     const bool vertex = used & vertex_input;
     if ((used & view_input) || !(used & (used-1)) || (vertex && mesh.vertex_colors.size() != mesh.vertices.size())) return {};

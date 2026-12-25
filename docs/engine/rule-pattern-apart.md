@@ -39,9 +39,8 @@ Without `--patterns` nothing changes. The release recipe reads the lists from `p
 folder, and says so when one is missing. `--no-budget` cooks a scene to compare with, for no console.
 
 ## Why it is safe
-Same meshes, draws and shaders. The shader already multiplies the picture by the light, so the GPU does the same work for a pixel. The run-time light
-of a level surface is only `uDirTint.x`, the light that a surface emits, and those surfaces are left whole. A light added over the chart at
-run time would not see the stain: see [known divergences](../KNOWN_DIVERGENCES.md).
+Same meshes, draws and shaders. The shader already multiplies the picture by the light, so the GPU does the same work for a pixel. The light that a surface
+emits (`uDirTint.x`) is added to the chart: those surfaces are left whole, and so are Runner Vision and the pictures of a film.
 
 ## Proof
 - MEASURED on the host, Flight zone E7, 74 views along the route, against a cook with images of 512 (`me_texture_need --reference`). The 58 surfaces that
@@ -56,6 +55,9 @@ run time would not see the stain: see [known divergences](../KNOWN_DIVERGENCES.m
 - Not measured: the console.
 
 ## Limits and reuse
+- The lamp of a scene ([walls take its light](rule-scene-lamps-on-walls.md), off without `scene_lamps.flag`) is added to the chart too. On a surface of this rule
+  its light shows the pattern without the stain: under a lamp, a yellow tile of the bridge gets white light, not yellow. Before that flag goes on for everybody, leave the
+  surfaces in reach of a lamp whole, or give the lamp the stain.
 - For any UE3 game with one picture and one light map in its shader. The numbers 4, .1 and 1024 texels are not those of a map.
 - BSP surfaces (245 materials of zone E7 with a second UV) and the tutorial, which has its own cook `me_cook_scene`, keep their melted images.
 - A layer that repeats on a second UV more than 1024 texels of the chart can hold still needs a second picture in the shader.
