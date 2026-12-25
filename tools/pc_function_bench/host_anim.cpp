@@ -1322,4 +1322,60 @@ const pcbench::Register notify_sound("notify_sound", [](Bench& b) {
     auto* sound = b.object("sound");
     return [&b, sound] { write_bool(sound, prop(sound, "bUseOwnerLocation"), me_notify_follows(b.world, b.object("self"))); };
 });
+// Another model for a body, asked by a script. "&new" or no object at all.
+const pcbench::Register set_model("set_model", [](Bench& b) {
+    auto* self = b.object("self");
+    Function* fn = b.world.linker().find_function(self->cls, names().make("SetSkeletalMesh"));
+    return [&b, self, fn] {
+        animtree_runtime(b.world, self);
+        std::vector<uint8_t> parms(size_t(std::max(1, fn->props_size)), 0);
+        Object* model = b.loose("asked") ? b.object("new") : nullptr;
+        for (Property* p : fn->own_props)
+            if (p->pk == PropKind::Object && (p->prop_flags & CPF_Parm)) std::memcpy(parms.data() + p->offset, &model, sizeof model);
+        b.vm.call(self, fn, parms.data(), true);
+        b.loose("event.restart") = b.world.find_animtree_runtime(self) == nullptr;
+    };
+});
+// The bones that the active profile of an aim node turns: 6 bones with the names of the case.
+const pcbench::Register aim_bones("aim_bones", [](Bench& b) {
+    auto tree = std::make_shared<OneNode>(b);
+    return [&b, tree] {
+        auto& im = tree->im;
+        static MeshEntry body;
+        body.mesh.bones.assign(6, {});
+        body.bone_by_name.clear();
+        for (size_t n = 0; n < 6; ++n) {
+            const std::string at = "bones+" + std::to_string(72 * n);
+            body.mesh.bones[n].parent = n ? int(b.loose("bones+" + std::to_string(72 * n + 56))) : -1;
+            Name name;
+            std::memcpy(&name, &b.loose(at), 4);
+            std::memcpy(reinterpret_cast<uint8_t*>(&name) + 4, &b.loose("bones+" + std::to_string(72 * n + 4)), 4);
+            body.bone_by_name[names().str(name)] = int(n);
+        }
+        im.nodes = {b.object("self")};
+        im.mesh_entry = &body;
+        AnimTreeRuntime::Impl::AimNode aim{};
+        const int index = get_int(b.object("self"), "CurrentProfileIndex");
+        for (int p = 0; p < 4; ++p) {  // the model has the same two, the other way round
+            const auto profiles = apt::property(b.object(p < 2 ? "self" : "model"), "Profiles");
+            const auto list = profiles.element(p & 1).field("AimComponents");
+            array_resize(*reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(list.data)), 4, prop_element_stride(prop_inner(list.property)));
+            for (int n = 0; n < 4; ++n) {
+                auto* name = const_cast<uint8_t*>(list.element(n).field("BoneName").data);
+                const std::string at = "parts" + std::to_string(p < 2 ? p : 3 - p) + "+";
+                std::memcpy(name, &b.loose(at + std::to_string(260 * n)), 4);
+                std::memcpy(name + 4, &b.loose(at + std::to_string(260 * n + 4)), 4);
+            }
+        }
+        bind_aim(&im, aim, index);
+        Object* model = get_object(b.object("self"), "TemplateNode");
+        const auto parts = apt::property(model ? model : b.object("self"), "Profiles").element(index).field("AimComponents");
+        b.loose("event.bones") = b.loose("event.parts") = 0;
+        for (const auto& bone : *aim.bones) {
+            b.loose("event.bones") |= 1u << bone.bone;
+            for (int n = 0; bone.poses && n < 4; ++n)
+                if (parts.element(n).data == bone.poses) b.loose("event.parts") |= uint32_t(n + 1) << (4 * bone.bone);
+        }
+    };
+});
 }  // namespace
