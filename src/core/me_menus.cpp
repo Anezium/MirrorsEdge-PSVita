@@ -271,6 +271,7 @@ void MeMenus::give_back() {
 // The film of the load and what the game's script writes over it, 0x011c6040 and OnLoadLevel. The PC loads behind the film of
 // the story; here the load comes after it and has a film of its own.
 void MeMenus::choose_loading() {
+    using Go = MeMenuOrder::Go;
     if (!me_films) return;
     if (me_films->texts().files.empty() && world_.game_config()) me_films->settings(*world_.game_config());
     // The numbers of the game go on as if nobody had asked.
