@@ -2,7 +2,7 @@
 // What the particles of a route cost, without a console: ME_PARTICLES=<folder of tools/me_cook_particles> and
 // ME_PARTICLE_COST=<out.tsv>. One line for each tick: tick, zone, commands, effects held, effects out of sight, particles alive,
 // particles refused, batches, sprites, screens covered, kilo-instructions of the step and of the sprites, bytes of
-// the pictures in view.
+// the pictures in view, screens of the smoke that can be drawn at half size, what they cost then, its parts.
 // ME_PARTICLE_SHOTS=<cameras of tools/me_path_view> with ME_PARTICLE_SHOTS_OUT=<folder>: the effects are looked at from each of
 // these cameras in turn, 150 ticks each, and <folder>/<name>.particles holds the last tick (tools/particle_picture.h).
 #include <cstdio>
@@ -15,6 +15,7 @@
 #include <string>
 
 #include "core/me_world.h"
+#include "core/particle_half.h"
 #include "core/particle_life.h"
 #include "core/particle_look.h"
 #include "vita/me_sp01_vita.h"
@@ -93,9 +94,12 @@ public:
         std::set<std::string> seen;
         for (const auto& batch : drawn_.batches)
             if (seen.insert(batch.material->texture).second) bytes += size_of(batch.material->texture);
-        std::fprintf(out_,"%d\t%d\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%.4f\t%.1f\t%.1f\t%zu\n",frame,game.active_zone_index(),commands_.size(),
+        const double screen = double(view.width)*view.height;
+        half_.make(drawn_,view);
+        std::fprintf(out_,"%d\t%d\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%.4f\t%.1f\t%.1f\t%zu\t%.4f\t%.4f\t%zu\n",frame,game.active_zone_index(),commands_.size(),
                      s.effects,s.away,s.live,s.shed,drawn_.batches.size(),drawn_.vertices.size()/4,
-                     drawn_.pixels/(double(view.width)*view.height),double(b-a)/1000,double(c-b)/1000,bytes);
+                     drawn_.pixels/screen,double(b-a)/1000,double(c-b)/1000,bytes,
+                     half_.before/screen,(half_.small+half_.quads)/screen,half_.parts.size());
     }
 
 private:
@@ -119,6 +123,7 @@ private:
     std::FILE* out_ = nullptr;
     std::vector<particles::VisualCommand> commands_;
     particles::VisualFrame drawn_;
+    particles::HalfPlan half_;
     std::map<std::string,size_t> sizes_;
 };
 }

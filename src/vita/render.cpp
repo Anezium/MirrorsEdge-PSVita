@@ -4305,7 +4305,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 
     if (particle_frame) prepare_particle_textures(*particle_frame);
 #ifdef ME_VITA
-    const bool looks = particle_frame && look_shaders_.ready && stage_particle_looks(*particle_frame);
+    const bool looks = particle_frame && look_shaders_.ready && stage_particle_looks(*particle_frame, camera);
 #endif
     if (particle_probe && particle_frame) {
         for (const auto& batch : particle_frame->batches) {
@@ -4320,6 +4320,13 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     particle_copy_us_ = 0;
     gpu_scenes_.begin(measured_frame_);
     gpu_timing_.begin();
+#ifdef ME_VITA
+    if (looks) {
+        float whole[16];
+        camera_view_projection(camera, float(width_) / float(height_), whole);
+        draw_smoke_picture(*particle_frame, whole);
+    }
+#endif
     const int current = back_;
     // render_scale below 1.0 sends the 3D scene to the smaller target; the
     // upscale quad and the overlay then draw on the display target.
@@ -5244,6 +5251,10 @@ void Renderer::shutdown() {
         }
         for (auto& pair : look_shaders_.fragment) for (auto& program : pair)
             if (program.id) sceGxmShaderPatcherUnregisterProgram(patcher_,program.id);
+        for (auto* fs : {half_smoke_.join,half_smoke_.clear}) if (fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_,fs);
+        if (half_smoke_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_,half_smoke_.vs);
+        for (auto* program : {&half_smoke_.vertex,&half_smoke_.pixels[0],&half_smoke_.pixels[1]})
+            if (program->id) sceGxmShaderPatcherUnregisterProgram(patcher_,program->id);
 #endif
         for (auto& program : particle_programs_)
             if (program.id) sceGxmShaderPatcherUnregisterProgram(patcher_,program.id);
@@ -5336,6 +5347,9 @@ void Renderer::shutdown() {
 #ifdef ME_VITA
     for (auto& vertex : look_shaders_.vertex) std::free(vertex.program.data);
     for (auto& pair : look_shaders_.fragment) for (auto& program : pair) std::free(program.data);
+    for (auto* program : {&half_smoke_.vertex,&half_smoke_.pixels[0],&half_smoke_.pixels[1]}) std::free(program->data);
+    if (half_smoke_.target) sceGxmDestroyRenderTarget(half_smoke_.target);
+    free_block(&half_smoke_.memory);
 #endif
     free_block(&particle_ring_);
     free_block(&particle_indices_);

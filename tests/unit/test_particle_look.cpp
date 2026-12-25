@@ -1,4 +1,5 @@
 // The pictures of the particles (core/particle_look.h) and the rule that an effect out of sight costs nothing.
+#include "core/particle_half.h"
 #include "core/particle_look.h"
 #include "core/particle_visual.h"
 #include "test.h"
@@ -551,4 +552,73 @@ TEST(particle_look_steps_of_the_console_match_the_reference) {
     }
     std::printf("particle looks in half: worst %d of 255, more than one step in %d of %d\n",worst,far,count*3);
     CHECK(worst <= 2 && far < count/10000);
+}
+
+// Smoke of 2 emitters: 40 broad sprites close together, and the same spread along the view.
+TEST(particle_half_size_smoke_covers_its_sprites) {
+    auto look = std::make_shared<Look>();
+    look->texture = "smoke.vtex";
+    look->picture = {1,1,1};
+    look->fade = Fade::Once;
+    VisualMaterial smoke{"smoke","smoke.vtex"};
+    smoke.look = look;
+    VisualView v;
+    v.camera.axes[0] = {1,0,0}; v.camera.axes[1] = {0,1,0}; v.camera.axes[2] = {0,0,1};
+    v.tan_half_vertical = .5f; v.aspect = 960.f/544;
+    v.near = 10; v.far = 20000;
+    const auto fill = [&](float apart, float size) {
+        VisualFrame f;
+        for (int i = 0; i < 40; ++i) {
+            const Vec3 at{500+apart*float((i*7)%40),float(i%5)*4-8,float(i%3)*5};
+            for (uint8_t k = 0; k < 4; ++k)
+                f.vertices.push_back({{at.x,at.y+(k&1?size:-size),at.z+(k&2?-size:size)},{255,255,255,uint8_t(i)},0,0,k,0});
+        }
+        f.batches.push_back({&smoke,0,40});
+        return f;
+    };
+    HalfPlan plan;
+    auto close = fill(1,120);
+    plan.make(close,v);
+    CHECK_EQ(plan.parts.size(),size_t(1));
+    CHECK(plan.small+plan.quads < .4*plan.before);
+    const auto& p = plan.parts.at(0);
+    CHECK(p.w%HalfPlan::kTile == 0 && p.h%HalfPlan::kTile == 0 && p.at_x+p.w <= HalfPlan::kSide && p.at_y+p.h <= HalfPlan::kSide);
+    float before = 1e9f;
+    std::vector<bool> seen(40);
+    for (size_t q = 0; q < 40; ++q) {
+        const auto& corner = plan.sorted[q*4];
+        CHECK(corner.position.x <= before);  // from far to near
+        before = corner.position.x;
+        seen[corner.rgba[3]] = true;
+        for (size_t k = 0; k < 4; ++k) {
+            const Vec3 at = plan.sorted[q*4+k].position;
+            CHECK_EQ(int(plan.sorted[q*4+k].corner),int(k));
+            const float x = std::clamp((at.y/(at.x*.5f*v.aspect)+1)*240,0.f,480.f), y = std::clamp((1-at.z/(at.x*.5f))*136,0.f,272.f);
+            CHECK(x >= p.x+1 && x <= p.x+p.w-1 && y >= p.y+1 && y <= p.y+p.h-1);
+        }
+    }
+    CHECK(std::all_of(seen.begin(),seen.end(),[](bool s) { return s; }));
+
+    ParticleVertex join[4];
+    join_corners(p,v,join);
+    CHECK_NEAR((join[3].position.y/(join[3].position.x*.5f*v.aspect)+1)*240,float(p.x+p.w),.01f);
+    CHECK_NEAR((1-join[3].position.z/(join[3].position.x*.5f))*136,float(p.y+p.h),.01f);
+    CHECK_EQ(int(join[3].first)-int(join[0].first),p.w/HalfPlan::kTile);
+
+    auto spread = fill(20,300);
+    plan.make(spread,v);
+    CHECK(plan.parts.size() != 1);  // one depth for 800 units would put smoke before a wall that stands in it
+    for (size_t i = 0; i < plan.parts.size(); ++i) {
+        const auto& a = plan.parts[i];
+        for (size_t k = 0; k < i; ++k) {
+            const auto& b = plan.parts[k];
+            CHECK(a.at_x >= b.at_x+b.w || b.at_x >= a.at_x+a.w || a.at_y >= b.at_y+b.h || b.at_y >= a.at_y+a.h);
+        }
+    }
+    auto little = fill(1,5);
+    plan.make(little,v);
+    CHECK(plan.parts.empty());
+    look->opacity_behind = .5f;  // follows the light behind: it stays in the frame
+    plan.make(close,v);
+    CHECK(plan.parts.empty());
 }

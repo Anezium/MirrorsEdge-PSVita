@@ -19,6 +19,7 @@ The large sprites of soft smoke fill the screen several times over. COUNTED on t
 | no file, or 0 | nothing, no picture is loaded and no step is made |
 | 1 | everything but the sprites that cover what is behind them without a hard edge and that can get broader than 100 units (2 m) |
 | 2, or an empty file | everything |
+| 3 | everything, and no smoke at half its size: only to compare the cost (rule-particle-half-smoke.md) |
 
 The breadth is read once, when the effect is: the largest size at the birth times the largest factor over the life. So a
 sprite does not come and go with the distance, and one that is left out costs no step.

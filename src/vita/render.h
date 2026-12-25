@@ -24,6 +24,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include "core/particle_half.h"
 #include "core/particle_visual.h"
 #include <utility>
 #include <vector>
@@ -69,6 +70,7 @@ inline bool beam_slow = false, beam_backs = false;
 // particle_gpu.flag: one frame of 32 is drawn without its particles. GXM times a whole picture and not a part of it, so the
 // difference from the frames beside it is what they cost. The picture blinks: only for a trial.
 inline bool particles_blink = false;
+inline bool particle_half_smoke = true;  // broad smoke goes through a small picture (core/particle_half.h)
 
 // scene_half.flag: the pixels of the scene under a light map are computed in half (create_half_scene).
 inline bool scene_half = false;
@@ -518,7 +520,11 @@ private:
     bool create_particle_buffers(size_t quads, LogFn log);
     bool create_particle_vertices(const Program& program, SceGxmVertexProgram** out);
 #ifdef ME_VITA
-    bool stage_particle_looks(const particles::VisualFrame& frame);
+    bool stage_particle_looks(const particles::VisualFrame& frame, const Camera& camera);
+    bool bind_particle_look(const particles::VisualBatch& batch, const Texture& texture, const float wvp[16], int kind);
+    bool init_half_smoke(LogFn log);
+    void draw_half_smoke(const SceGxmFragmentProgram* fs, size_t quad, size_t count, const float wvp[16]);
+    void draw_smoke_picture(const particles::VisualFrame& frame, const float wvp[16]);
     bool draw_particle_looks(const particles::VisualFrame& frame, const float wvp[16], float distance);
 #endif
     void draw_contacts(const ContactFrame& contacts, const float wvp[16]);
@@ -1088,12 +1094,26 @@ private:
             SceGxmVertexProgram* vs = nullptr;
             const SceGxmProgramParameter *wvp = nullptr, *tile = nullptr, *flip = nullptr, *picture = nullptr, *behind = nullptr, *cover = nullptr;
         } vertex[2];                     // sprites, meshes
-        Program fragment[2][2];          // [two pictures][light behind]
-        SceGxmFragmentProgram* fs[2][2][2]{};  // the same behind [mesh]: a fragment program is made for one vertex program
-        const SceGxmProgramParameter* mix[2][2]{};
-        unsigned sampler[2][2]{};
+        Program fragment[2][3];          // [two pictures][its own light, the light behind too, into the small picture]
+        SceGxmFragmentProgram* fs[2][2][3]{};  // the same behind [mesh]: a fragment program is made for one vertex program
+        const SceGxmProgramParameter* mix[2][3]{};
+        unsigned sampler[2][3]{};
         bool ready = false;
     } look_shaders_;
+    struct HalfSmoke {
+        particles::HalfPlan plan;
+        Program vertex, pixels[2];
+        SceGxmVertexProgram* vs = nullptr;
+        SceGxmFragmentProgram *join = nullptr, *clear = nullptr;
+        const SceGxmProgramParameter* wvp = nullptr;
+        unsigned unit = 0;
+        MemBlock memory;
+        SceGxmTexture picture{};
+        SceGxmColorSurface surface{};
+        SceGxmRenderTarget* target = nullptr;
+        size_t next = 0;  // the first part that is not in the frame yet
+        bool ready = false;
+    } half_smoke_;
 #endif
     unsigned particle_slot_serial_[2]{};
     struct ParticleTexture {
