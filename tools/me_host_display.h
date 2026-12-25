@@ -1,7 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <stdexcept>
 #include <sys/mman.h>
@@ -42,6 +45,8 @@ class HostDisplay {
     std::vector<float> centers_;
     size_t reads_ = 0;
     unsigned left_ = 0;
+    std::string missing_;
+    unsigned frame_ = 0, lacking_ = 0, held_ = 0;  // frames that drew less than the game showed, in play and behind the loading picture
 
 public:
     levels::Resident resident{memory_};
@@ -66,7 +71,15 @@ public:
         o.camera_ang_epsilon = .01f;
         o.bias = 1.45f;
         std::string why;
-        if (!resident.open(path, 80*levels::MiB, true, o, nullptr, why)) throw std::runtime_error(why);
+        // ME_BANK_CUT="0:12 2:4": pools with so many MiB less than the pack asks for.
+        if (const char* cut = std::getenv("ME_BANK_CUT")) {
+            unsigned pool, mib;
+            for (int n = 0; std::sscanf(cut, "%u:%u%n", &pool, &mib, &n) == 2 && pool < levels::PoolCount; cut += n)
+                resident.cut[pool] = uint32_t(mib*levels::MiB);
+        }
+        if (!resident.open(path, 80*levels::MiB, true, o, [](const char* line) {
+                if (!std::strncmp(line, "stream_", 7) && !std::strstr(line, "stream_reader") && !std::strstr(line, "stream_chunk")) std::fprintf(stderr, "%s\n", line);
+            }, why)) throw std::runtime_error(why);
         if (!resident.directory().matches(stage, chapter_->persistent, chapter_->zones.size(), why))
             throw std::runtime_error(why);
         enabled = true;
@@ -94,6 +107,18 @@ public:
             reads_ = resident.reads();
             left_ = read_ticks && resident.pending() ? read_ticks(resident.reading()) : 0;
         }
+        std::string missing;
+        for (const auto& name : request_.visible) {
+            const auto& all = resident.directory().levels;
+            const auto level = std::find_if(all.begin(), all.end(), [&](const auto& l) { return name == l.name; });
+            const auto& shown = resident.visible();
+            if (level != all.end() && level->vertices.bytes && std::none_of(shown.begin(), shown.end(),
+                    [&](const auto* c) { return c->level == unsigned(level-all.begin()); })) missing += " " + name;
+        }
+        if (!missing.empty()) ++(session.story().world_held() ? held_ : lacking_);
+        if (missing != missing_) std::fprintf(stderr, "display frame=%u E%d lacks%s\n", frame_, zone, missing.empty() ? " nothing" : missing.c_str());
+        ++frame_;
+        missing_ = missing;
         PlayerCameraPOV view;
         if (!session.player_view(view, why)) throw std::runtime_error(why);
         camera.znear = session.near_clip();
@@ -102,6 +127,14 @@ public:
         resident.select(camera, 960, 960.f/544, 1.45f);
         resident.upload(draws_, centers_);
         return resident.generation() != before;
+    }
+
+    // How often the pools were too small, on this run.
+    void report() const {
+        if (!enabled) return;
+        const auto& s = resident.shortages();
+        std::fprintf(stderr, "display pools: elsewhere=%u hidden=%u repacked=%u waited=%u frames that lack a level=%u, held=%u\n",
+                    s.elsewhere, s.hidden, s.repacked, s.waited, lacking_, held_);
     }
 };
 

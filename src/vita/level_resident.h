@@ -149,6 +149,7 @@ public:
     const char* reading() const { return job_ ? dir_.levels[job_->level].name : ""; }  // the level of the pending read
 #if ME_HOST_CHECKS
     bool held = false;  // the read goes on for the game although its bytes are there: a slow card
+    uint32_t cut[PoolCount]{};  // bytes that each pool has less than the pack asks for
 #endif
     // Once per frame. True when the wait after a show (reads_after_show) ends: update has guesses to read.
     bool wait_ended() { return show_wait_ && !--show_wait_; }

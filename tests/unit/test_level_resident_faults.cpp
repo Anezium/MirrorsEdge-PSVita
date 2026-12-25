@@ -260,6 +260,22 @@ TEST(level_resident_full_bank_waits_for_a_departure) {
     CHECK(gate->entries().at(old).published && gate->entries().at(id).published);
 }
 
+// The vertices of the new level find a place and its indices do not. What it gives back is its own.
+TEST(level_resident_a_claim_that_fails_half_way_leaves_the_others_their_memory) {
+    // Six times `small` for the vertices, three places for the indices.
+    Pack pack({{"One", 0, small}, {"Two", 1, small}, {"Three", 2, 2*small}, {"Four", 0, small}});
+    Display d(pack);
+    const Names shown{"One", "Two", "Three"};
+    CHECK(d.settle(shown, {}));
+    const auto& pools = d.resident.pools();
+    size_t used[PoolCount];
+    for (unsigned pool = 0; pool < PoolCount; ++pool) used[pool] = pools.used(pool);
+    CHECK(d.settle({"One", "Two", "Three", "Four"}, {}));
+    CHECK(d.drawn() == shown);
+    CHECK(d.resident.no_room() == "Four");
+    for (unsigned pool = 0; pool < PoolCount; ++pool) CHECK_EQ(pools.used(pool), used[pool]);
+}
+
 // The free memory is enough, but in two pieces. The levels on screen move together.
 TEST(level_resident_full_bank_in_pieces_is_packed_again) {
     Pack pack({{"One", 0, small}, {"Two", 1, small}, {"Three", 2, small}, {"Wide", 2, 2*small}}, 1);

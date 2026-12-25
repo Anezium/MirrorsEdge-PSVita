@@ -32,6 +32,7 @@ public:
         bool game_ready = false;
         bool display_ready = false;
         bool published = false;
+        bool no_room = false;  // its picture waits for the memory of another
     };
 
     Ticket request(const std::string& level) {
@@ -44,6 +45,10 @@ public:
 
     bool game_ready(Ticket ticket) { return mark(ticket, &Entry::game_ready); }
     bool display_ready(Ticket ticket) { return mark(ticket, &Entry::display_ready); }
+
+    void no_room_for(Ticket ticket, bool waits) {
+        if (auto it = entries_.find(ticket); it != entries_.end()) it->second.no_room = waits;
+    }
 
     bool ready(Ticket ticket) const {
         auto it = entries_.find(ticket);

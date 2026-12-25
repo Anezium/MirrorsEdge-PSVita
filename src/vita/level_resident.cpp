@@ -283,7 +283,11 @@ bool Resident::open(const std::string& path, size_t video_limit, bool phy_lights
     if (log) log(("draw distance: " + std::string(reach ? "on" : "off") + ", levels " +
                   std::to_string(reaches_.levels.size())).c_str());
     options_ = options;
-    if (!pools_.init(dir_.header, video_limit, phy_lights, log)) {
+    auto sizes = dir_.header;
+#if ME_HOST_CHECKS
+    for (unsigned pool = 0; pool < PoolCount; ++pool) sizes.capacity[pool] -= std::min(sizes.capacity[pool], cut[pool]);
+#endif
+    if (!pools_.init(sizes, video_limit, phy_lights, log)) {
         why = "stream pool allocation failed";
         return false;
     }
@@ -352,11 +356,10 @@ int Resident::entry(unsigned, void* arg) {
 #endif
 
 void Resident::give_back(unsigned i, const Chunk& chunk, unsigned images) {
-    if (chunk.vertices.bytes) {
-        pools_.release(Vertex, chunk.vertices);
-        pools_.release(Index, chunk.indices);
-        pools_.release(Lod, chunk.lod);
-    }
+    // A claim that failed half way holds only some of them.
+    if (chunk.vertices.bytes) pools_.release(Vertex, chunk.vertices);
+    if (chunk.indices.bytes) pools_.release(Index, chunk.indices);
+    if (chunk.lod.bytes) pools_.release(Lod, chunk.lod);
     const auto& l = dir_.levels[i];
     for (unsigned j = 0; j < images; ++j) {
         const unsigned id = dir_.refs[l.first+j];
@@ -673,6 +676,7 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
     };
     const auto shortage = [&](unsigned i) { return why.rfind("full display pool", 0) == 0 && dir_.levels[i].vertices.bytes; };
     std::string full;
+    std::vector<bool> waiting(chapter_ ? wanted.size() : 0);
     // What to do when the guesses have left and it is not enough: the hidden levels give their place, then those on the
     // screen move together, then the level waits for one of them to leave. Only a read that fails is an error, or a
     // level that is too big for the empty pools.
@@ -704,6 +708,7 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
             return Room::Failed;
         }
         if (full.empty()) full = dir_.levels[i].name;
+        if (chapter_) waiting[i] = true;
         return Room::Waits;
     };
     // The levels that the game shows, once their bytes are there.
@@ -747,6 +752,7 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
         }
         if (changing && !show()) return false;  // those on the screen have moved
     }
+    for (unsigned i = 0; i < waiting.size(); ++i) if (ticket(i)) chapter_->no_room_for(ticket(i), waiting[i]);
     if (full != no_room_) {
         if (!full.empty()) ++shortages_.waited;
         if (log_) log_((full.empty() ? "stream_room_found level=" + no_room_ : "stream_no_room level=" + full).c_str());

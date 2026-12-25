@@ -664,6 +664,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     streams.join();
     if (std::ferror(table.get())) throw std::runtime_error("cannot write table");
     draws.finish();
+    display.report();
     if (std::getenv("ME_ROUTE_EXIT_STEPS"))
         exit_step = [](const char* name) { std::fprintf(stderr, "exit_step %s\n", name); };
     const auto gap = spec && !timed ? zone_gap(*spec,steps,start,zones) : std::string();

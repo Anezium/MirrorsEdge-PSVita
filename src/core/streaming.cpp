@@ -1635,6 +1635,14 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
     if (job.phase != Slice::Ready) return;
     gate_->game_ready(job.gate);
     if (!visits_.eligible()) return;
+    if (gate_->entries().at(job.gate).no_room && waits_for_room().empty()) {
+        // No level leaves, so none makes room. The script may wait for this one, and its ground must be there. It comes
+        // without its picture, which follows as soon as there is room.
+        const auto line = format("stream without picture f%d %s", frame_, name.c_str());
+        package_diagnostics_.push_back(line);
+        std::printf("%s\n", line.c_str());
+        gate_->display_ready(job.gate);
+    }
     if (!gate_->ready(job.gate)) {
         if (!job.waiting) job.waiting = wall_us();
         return;
