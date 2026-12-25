@@ -923,6 +923,37 @@ TEST(matinee_me_a_mover_pushes_the_same_from_each_side) {
     CHECK_EQ(pushed, 24);
 }
 
+// The flags of a mover are kept for its class. A later game can get the memory of that class for its own one, with other
+// properties. The rooms are opened, and nothing moves in them, until that happens.
+TEST(matinee_me_a_mover_of_a_later_game_pushes_with_a_class_at_an_old_address) {
+    const auto pushes = [](PushRoom& r) {
+        r.play({320, 0, 0});
+        r.tick(24);
+        return r.at(r.pawn).x > 70.f;
+    };
+    const auto open = [](PushRoom& r) { return r.open({0, 0, 0}, {20, 100, 100}, {2000, 0, 0}, {10, 100, 100}, {43, 0, 0}); };
+    int met = 0;
+    for (int games = 0; games < 5; ++games) {
+        const Class* old = nullptr;
+        {
+            PushRoom first;
+            if (!open(first)) return;
+            CHECK(pushes(first));
+            old = first.mover->cls;
+        }
+        for (int i = 0; i < 40; ++i) {
+            PushRoom next;
+            if (!open(next)) return;
+            if (next.mover->cls != old) continue;
+            ++met;
+            CHECK(pushes(next));
+            break;
+        }
+    }
+    std::printf("    a class at the address of the last one: %d times\n", met);
+    if (!met) amrtest::skip("no class came back to an old address");
+}
+
 // A lamp of a lift that is only in its Attached list, without a Base, goes along both ways.
 TEST(matinee_me_a_mover_carries_who_is_only_in_its_attached_list) {
     struct Switch { ~Switch() { mover_moves_slow = false; } } back;
