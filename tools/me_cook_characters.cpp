@@ -438,8 +438,15 @@ struct Cook {
                     throw std::runtime_error("mip mismatch: " + path);
             texture_bytes += fs::file_size(path);
         }
+        uint32_t flags = pan ? vita::kMeRotorPan : spin ? vita::kMeRotorSpin : 0u;
+        const auto tint = me_loi_tint(info);
+        if (tint.on && !flags) {
+            flags = vita::kMeLoiTint;
+            for (int k = 0; k < 3; ++k) flags |= uint32_t(std::clamp(tint.colour[k], 0.f, 1.f) * 255.f + .5f) << (8 + 8 * k);
+            report << "    LOI tint " << tint.colour[0] << ',' << tint.colour[1] << ',' << tint.colour[2] << '\n';
+        }
         return {obj->path(), id, info.two_sided, info.blend == MaterialBlend::Masked,
-                info.blend == MaterialBlend::Translucent, pan ? vita::kMeRotorPan : spin ? vita::kMeRotorSpin : 0u};
+                info.blend == MaterialBlend::Translucent, flags};
     }
 
     // The row with the light that LOI_Strength adds to a material, for the materials that have it.

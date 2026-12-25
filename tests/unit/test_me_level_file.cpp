@@ -23,6 +23,16 @@ TEST(me_loi_glow_row_belongs_to_the_material_of_its_name) {
     CHECK_EQ(loi_glow_channel(red, 2), 0.f);
 }
 
+// Runner Vision takes a body from its paint to its paint times the colour. Without the flag nothing moves.
+TEST(me_loi_tint_goes_from_the_paint_to_the_colour) {
+    const uint32_t red = kMeLoiTint | 255u << 8;
+    CHECK_EQ(loi_tint_channel(red, 0, 1.f), 1.f);
+    CHECK_EQ(loi_tint_channel(red, 1, 0.f), 1.f);
+    CHECK_NEAR(loi_tint_channel(red, 1, .25f), .75f, 1e-6f);
+    CHECK_EQ(loi_tint_channel(red, 2, 1.f), 0.f);
+    CHECK_EQ(loi_tint_channel(kAliceMasked, 2, 1.f), 1.f);
+}
+
 TEST(me_level_file_header_round_trip) {
     SkelMesh source;
     source.bones.resize(1);

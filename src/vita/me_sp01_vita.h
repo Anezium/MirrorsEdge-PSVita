@@ -153,6 +153,7 @@ struct Sp01LiveNpc {
     // by `carry`, from the place of that skin to the place of now.
     bool carried = false;
     Mat4 carry;
+    float red = 0;  // Runner Vision on this body, 0 to 1
 };
 
 // Who gets one of `rows` rows of the renderer, as indices in ascending order. First those who reach
