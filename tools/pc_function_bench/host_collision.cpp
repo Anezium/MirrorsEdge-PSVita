@@ -16,7 +16,10 @@ LevelOfTheCase* level_of_the_case();
 #define world_or_mover_ray ray_of_the_case
 #define Kismet LevelOfTheCase
 #define kismet() generation() ? level_of_the_case() : nullptr
+// The script behind an event does not run.
+#define call_with_object(object, name, argument, text) event_parms(object, text, std::function<void(Function*, uint8_t*)>{})
 #include "core/actor_collision.cpp"
+#undef call_with_object
 #undef world_or_mover_ray
 #undef Kismet
 #undef kismet
@@ -74,6 +77,28 @@ pcbench::Maker touches(bool begin) {
         };
     };
 }
+// The volume a pawn is in, and who hears that it is another one.
+const pcbench::Register pawn_zone("pawn_zone", [](Bench& b) {
+    actor_collision_bind(b.world.linker());
+    std::vector<Object*> all;
+    for (const char* name : {"one", "two", "three"}) all.push_back(b.object(name));
+    const auto number = [&b, all](Object* o) -> uint32_t {
+        for (uint32_t n = 0; n < 3; ++n) if (o == all[n]) return n + 1;
+        return o == b.object("plain") ? 4 : o ? 5 : 0;
+    };
+    b.heard = [&b, number](const std::string& name, Object* actor, const Bench::Write&) {
+        const uint32_t what = name == "PawnLeavingVolume" ? 1 : name == "PhysicsVolumeChange" ? 2 : name == "NotifyPhysicsVolumeChange" ? 3 : name == "PawnEnteredVolume" ? 4 : 0;
+        if (what) b.loose("event.trail") = b.loose("event.trail") * 32 + what * 6 + number(actor);
+    };
+    return [&b, all, self = b.object("self")] {
+        b.loose("event.trail") = 0;
+        std::vector<Object*> touched;
+        for (int n = 0; n < 3; ++n) if (b.loose("touches" + std::to_string(n))) touched.push_back(all[n]);
+        set_body_volume(b.world, self, true, pick_pawn_volume(b.world, self, b.object("plain"), touched, [&](Object* volume, bool contact) {
+            return contact || b.loose("inside" + std::to_string(std::find(all.begin(), all.end(), volume) - all.begin()));
+        }));
+    };
+});
 const pcbench::Register touch_pair("touch_pair", touches(true));
 const pcbench::Register touch_left("touch_left", touches(false));
 const pcbench::Register seen("should_trace", [](Bench& b) {

@@ -1,6 +1,7 @@
 """Two actors that begin or cease to touch: who hears of it, and in which order. Addresses and field names only."""
 import struct
 from bench import Case, F
+from bot_pawn import on_stack
 from pcfn import Stub
 
 CASES = []
@@ -70,3 +71,45 @@ for _name, _pc, _end, _what, _args in (('touch_pair', 0xB967E0, 0xB96821, 'AActo
              stubs={0x40ADC0: Stub('one entry more', 3, one_more), 0x5AEBA0: Stub('entries less', 2, one_less), 0x10DE6C0: Stub('entries less', 4, one_less), 0xB8F5A0: Stub('Touch', 8, script(1)), 0xB8F550: Stub('UnTouch', 1, script(1)),
                     0x11090D0: Stub('find a script', 3, lambda m, this, args: 0), _other + '+0xf4': Stub('UnTouch', 3, script(1)), 'SeqEvent_Touch+0x190': Stub('the event of the level begins', 3, level(2)), 'SeqEvent_Touch+0x194': Stub('the event of the level ends', 3, level(2))},
              note='the mover is self. The place and the normal of the contact are other cases. Ours takes the partner off both lists before the first script'))
+
+
+# The volume a pawn is in. Its touches say which volumes ask. The head has a volume too: nothing in this game asks for it.
+VOLUMES = ('one', 'two', 'three')
+
+
+def touched(m):
+    given, at = m.log['values'], m.spans_by_label
+    inside = [m.objects[name] for n, name in enumerate(VOLUMES) if given[f'touches{n}']]
+    m.uc.mem_write(at['touched'], struct.pack('<4I', *(inside + [0] * 4)[:4]))
+    m.uc.mem_write(m.objects['self'] + 0xC4, struct.pack('<Iii', at['touched'], len(inside), 4))
+
+
+def holds(m, this, args):
+    return m.log['values'][f'inside{[m.objects[name] for name in VOLUMES].index(this)}']
+
+
+def heard(what):
+    def told(m, this, args):
+        order = [m.objects[name] for name in VOLUMES + ('plain',)]
+        m.log['event.trail'] = (m.log.get('event.trail', 0) * 32 + what * 6 + (order.index(this) + 1 if this in order else 5)) & 0xFFFFFFFF
+        return 0
+    return told
+
+
+def solid(values, r):
+    if not values['self.bCollideActors']:
+        values['self.bCollideWorld'] = 0
+
+
+for _name, _who in (('pawn_zone', 'TdPlayerPawn'), ('pawn_zone_guard', 'TdBotPawn')):
+    CASES.append(Case(_name, 0xC13C20, 0xC13D4C, 'src/core/actor_collision.cpp:resolve_pawn_zone', {'self': _who, 'one': 'PhysicsVolume', 'two': 'PhysicsVolume', 'three': 'PhysicsVolume', 'plain': 'DefaultPhysicsVolume', 'part': 'SkeletalMeshComponent', 'ride': 'InterpActor', 'mind': 'TdPlayerController'},
+         [F('self.bDeleteMe', 'b', choices=[0]), F('self.bCollideActors', 'b', choices=[1, 1, 1, 0]), F('self.bCollideWorld', 'b', choices=[1, 1, 0]), F('self.Base', 'r:ride', choices=[0, 1]), F('self.BaseSkelComponent', 'r:part', choices=[0, 0, 0, 1]), F('ride.PhysicsVolume', 'r:one,plain', choices=[0, 1, 2]),
+          F('self.PhysicsVolume', 'r:one,two,three,plain', choices=[0, 1, 2, 3, 4, 4]), F('self.HeadVolume', 'r:plain', choices=[1]), F('self.Controller', 'r:mind', choices=[0, 1]), *[F(f'self.Location+{4 * k}', 'f', -900, 900) for k in range(3)], F('self.BaseEyeHeight', 'f', choices=[0]),
+          *[F(f'{n}.Priority', 'i', choices=[0, 0, 1, 5, 0xFFFFFFFF]) for n in VOLUMES], F('plain.Priority', 'i', choices=[-1000000 & 0xFFFFFFFF]), *[F(f'{n}.bPhysicsOnContact', 'b', choices=[0, 0, 1]) for n in VOLUMES], *[F(f'{n}.bCollideActors', 'b', choices=[1]) for n in VOLUMES],
+          *[F(f'touches{n}', 'i', choices=[0, 1, 1]) for n in range(3)], *[F(f'inside{n}', 'i', choices=[0, 1, 1]) for n in range(3)]],
+         [('self.PhysicsVolume', 'r'), ('event.trail', 'i')], title='APawn::SetZone', host='pawn_zone', args=[0, 0], blocks={'level': 0x180, 'touched': 16}, readable=['level', 'touched'], lists={'self.Touching': ('touched', 1)}, setup=touched, shape=solid, globals={0x1FFBCA4: 'level', 0x2027FD8: 1},
+         ignored={'self.HeadVolume': 'the volume of the head: no script of this game asks for it'}, code=[(0xC11CB0, 0xC11E4B)],
+         stubs={0xB822C0: Stub('the world info', 0, lambda m, this, args: 0), 0xB831D0: Stub('the plain volume', 0, lambda m, this, args: m.objects['plain']), 0xC10CB0: Stub('is it a volume with physics', 0, lambda m, this, args: on_stack(m, 0)), 0xF03FE0: Stub('Encompasses', 3, holds),
+                0xC0F6C0: Stub('PawnLeavingVolume', 1, heard(1)), 0xC0F590: Stub('PhysicsVolumeChange', 1, heard(2)), 0xC10290: Stub('NotifyPhysicsVolumeChange', 1, heard(3)), 0xC0F710: Stub('PawnEnteredVolume', 1, heard(4)),
+                0xC10220: Stub('NotifyHeadVolumeChange', 1, lambda m, this, args: 1), 0xC10350: Stub('HeadVolumeChange', 1, lambda m, this, args: 0)},
+         note='the touches of the pawn are given, and which volume holds its place'))

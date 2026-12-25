@@ -3725,23 +3725,29 @@ void set_body_volume(World& world, Object* actor, bool pawn, Object* body_volume
 // MoveActor finishes touch notifications before APawn::SetZone. Select
 // one body volume in actor order. Equal priority retains the first match.
 // bLatent controls subsequent PawnUpdate calls, not physical membership.
-void resolve_pawn_zone(World& w, Object* pawn, const std::vector<Object*>& candidates) {
-    auto* volume = w.get_object(w.world_info(), "DefaultPhysicsVolume");
+template<class Inside>
+Object* pick_pawn_volume(World& w, Object* pawn, Object* fallback, const std::vector<Object*>& candidates, Inside inside_volume) {
+    auto* volume = fallback;
     int32_t priority = -1000000;
     for (auto* candidate : candidates) {
         if (!has_class(candidate, g_physics_volume_class) || !w.is_live(candidate) ||
             !bool_prop(candidate, CollideActors)) continue;
         const int32_t next = volume_priority(w, candidate);
         if (next <= priority) continue;
-        const bool inside = w.get_bool(candidate, "bPhysicsOnContact")
-            ? brush_hull_overlap(candidate, actor_shape(w, pawn), true)
-            : volume_contains_point(w, candidate, w.get_vec(pawn, "Location"));
-        if (inside) {
+        if (inside_volume(candidate, w.get_bool(candidate, "bPhysicsOnContact"))) {
             priority = next;
             volume = candidate;
         }
     }
-    set_body_volume(w, pawn, true, volume);
+    return volume;
+}
+
+void resolve_pawn_zone(World& w, Object* pawn, const std::vector<Object*>& candidates) {
+    auto* fallback = w.get_object(w.world_info(), "DefaultPhysicsVolume");
+    set_body_volume(w, pawn, true, pick_pawn_volume(w, pawn, fallback, candidates, [&](Object* volume, bool contact) {
+        return contact ? brush_hull_overlap(volume, actor_shape(w, pawn), true)
+                       : volume_contains_point(w, volume, w.get_vec(pawn, "Location"));
+    }));
 }
 
 }  // namespace
