@@ -1080,6 +1080,104 @@ TEST(me_sp01_bot_aim_closes_in_on_a_player_he_sees) {
     });
 }
 
+// The spread of the shots and the distances of a fight, from random values in every field that they read. The rule is written
+// here with the name of each field, so a field that the code takes for another one shows at once.
+TEST(me_sp01_guard_ticks_read_the_named_fields) {
+    two_policemen([](World& w, Object* player, Object* pawn, Object*) {
+        auto* bot = w.get_object(pawn, "Controller");
+        auto* aim = w.get_object(bot, "RealAimBot");
+        auto* weapon = w.get_object(pawn, "Weapon");
+        auto* move = apt::property(player, "Moves").element(1).object();
+        if (!aim || !weapon || !move) throw std::runtime_error("no aim, weapon or move");
+        w.set_object(bot, "AimBot", aim);
+        w.set_object(bot, "myPawn", pawn);
+        w.set_object(bot, "Pawn", pawn);
+        w.set_object(bot, "myEnemy", player);
+        w.set_object(pawn, "MyWeapon", weapon);
+        w.set_object(weapon, "Owner", pawn);
+        w.set_byte(player, "MovementState", 1);
+        const auto widths = apt::property(w.get_object(bot, "myTemplate"), "HorizontalOffset_Max");
+        uint32_t seed = 1;
+        const auto pick = [&](uint32_t n) {
+            seed = seed * 1664525u + 1013904223u;
+            return (seed >> 16) % n;
+        };
+        const auto amount = [&](float least, float most) { return least + (most - least) * float(pick(4096)) / 4096.f; };
+        const auto fill = [&](Object* o, std::initializer_list<const char*> names, float least, float most) {
+            for (const char* name : names) w.set_float(o, name, amount(least, most));
+        };
+        const auto flip = [&](Object* o, const char* name) { const bool on = pick(2); w.set_bool(o, name, on); return on; };
+        const auto near_enough = [](float a, float b) { return std::fabs(a - b) <= 1.e-3f * std::max(1.f, std::fabs(b)); };
+        int wrong_spread = 0, wrong_range = 0;
+        for (int round = 0; round < 3000; ++round) {
+            fill(aim, {"BaseDispersion", "BaseOffset", "BaseYOffset"}, 0, 400);
+            fill(aim, {"MinDispersion", "MinOffset", "MinYOffset"}, 0, 100);
+            fill(aim, {"MaxDispersion", "MaxYOffset"}, 200, 300);
+            fill(aim, {"ImprovementRate_Far", "ImprovementRate_Near", "ImprovementRate_Medium", "MoveTowardMultiplier",
+                       "MoveSidewaysMultiplier", "MoveAwayMultiplier"}, .5f, 90);
+            w.set_float(aim, "OverriddenImprovementRate", pick(4) ? 0.f : amount(1, 90));
+            fill(move, {"AiAimPenalty", "AiAimOneShotPenalty"}, .1f, 60);
+            w.set_float(bot, "Suppression", amount(-1, 3));
+            const bool enemy = pick(8), sees = flip(bot, "EnemyVisible"), began = pick(2);
+            w.set_object(bot, "Enemy", enemy ? player : nullptr);
+            w.set_byte(player, "AIAimOldMovementState", began ? 2 : 1);
+            const uint8_t reach = uint8_t(pick(3));
+            w.set_byte(pawn, "FiringRange", reach);
+            w.set_vec(player, "Velocity", {amount(-500, 500), amount(-500, 500), 0});
+
+            const float dt = 1.f / 30.f;
+            float dispersion = w.get_float(aim, "BaseDispersion"), offset = w.get_float(aim, "BaseOffset"),
+                  height = w.get_float(aim, "BaseYOffset"), change = 0;
+            if (enemy) {
+                if (began) change = w.get_float(move, "AiAimOneShotPenalty");
+                if (sees && !(w.get_float(bot, "Suppression") < 0)) {
+                    float rate = w.get_float(aim, "OverriddenImprovementRate");
+                    if (rate == 0) {
+                        const Vec3 v = w.get_vec(player, "Velocity"), from = w.get_vec(player, "Location"), to = w.get_vec(pawn, "Location");
+                        const float speed = std::hypot(v.x, v.y), x = to.x - from.x, y = to.y - from.y;
+                        const float dot = (x*v.x + y*v.y) / (std::hypot(x, y) * std::max(speed, 1.f));
+                        rate = w.get_float(aim, reach == 0 ? "ImprovementRate_Near" : reach == 1 ? "ImprovementRate_Medium" : "ImprovementRate_Far");
+                        rate *= w.get_float(aim, speed <= 200 || dot >= .7f ? "MoveTowardMultiplier"
+                                                 : dot > -.7f ? "MoveSidewaysMultiplier" : "MoveAwayMultiplier");
+                        rate *= w.get_float(move, "AiAimPenalty");
+                    }
+                    change -= rate * dt;
+                }
+            }
+            const auto within = [](float v, float least, float most) { return std::min(std::max(v, least), most); };
+            dispersion = within(dispersion + change, w.get_float(aim, "MinDispersion"), w.get_float(aim, "MaxDispersion"));
+            offset = within(offset + change, w.get_float(aim, "MinOffset"),
+                            widths.field(reach == 0 ? "Near" : reach == 1 ? "Medium" : "Far").as<float>(PropKind::Float));
+            height = within(height + change, w.get_float(aim, "MinYOffset"), w.get_float(aim, "MaxYOffset"));
+            me_tick_bot_aim(w, bot, dt);
+            wrong_spread += !near_enough(w.get_float(aim, "BaseDispersion"), dispersion) || !near_enough(w.get_float(aim, "BaseOffset"), offset) ||
+                            !near_enough(w.get_float(aim, "BaseYOffset"), height);
+
+            fill(weapon, {"CombatRange_Max", "CombatRange_Max_CHASE", "CombatRange_Preferred", "CombatRange_Preferred_CHASE"}, 100, 5000);
+            fill(pawn, {"TemporaryCombatRange", "ForcedCombatRange_Max", "ForcedCombatRange_Preferred"}, 100, 5000);
+            const bool brief = flip(pawn, "bUseTemporaryCombatRange"), force_most = flip(pawn, "bForceCombatRange_Max"),
+                       force_wish = flip(pawn, "bForceCombatRange_Preferred"), walks = flip(pawn, "bIsWalking"), chase = flip(pawn, "bChaseAI");
+            const uint8_t action = uint8_t(pick(3)), anger = uint8_t(pick(3));
+            w.set_byte(bot, "CurrentAdvanceAction", action);
+            w.set_byte(bot, "AggressionLevel", anger);
+            float most = 999999, wish = 999999;
+            if (anger < 2) {
+                most = brief ? w.get_float(pawn, "TemporaryCombatRange") : force_most ? w.get_float(pawn, "ForcedCombatRange_Max")
+                                         : w.get_float(weapon, chase ? "CombatRange_Max_CHASE" : "CombatRange_Max");
+                wish = brief ? w.get_float(pawn, "TemporaryCombatRange") : force_wish ? w.get_float(pawn, "ForcedCombatRange_Preferred")
+                                         : w.get_float(weapon, chase ? "CombatRange_Preferred_CHASE" : "CombatRange_Preferred");
+                most += (anger ? 600.f : 0.f) + (walks ? 400.f : 0.f);
+                wish += anger || action ? 400.f : 0.f;
+            }
+            w.event(bot, "UpdateCombatDistances");
+            wrong_range += w.get_float(bot, "fMinCombatDistance") != (action == 2 ? 400.f : 250.f) ||
+                           !near_enough(w.get_float(bot, "fMaxCombatDistance"), most) || !near_enough(w.get_float(bot, "fPreferredCombatDistance"), wish);
+        }
+        CHECK_EQ(wrong_spread, 0);
+        CHECK_EQ(wrong_range, 0);
+    });
+}
+
 // PC 011EA200. Losing the line of fire makes the next burst start wide again,
 // and the direction of a suppression burst is flat: a player far below or above
 // is still in front of him.

@@ -1257,6 +1257,8 @@ int main() {
         std::fprintf(file, "ME world_ticks_slow=%d\n", amr::world_ticks_slow);
         amr::head_focus_bind_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/head_focus_bind_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME head_focus_bind_slow=%d\n", amr::head_focus_bind_slow);
+        amr::guard_ticks_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/guard_ticks_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME guard_ticks_slow=%d\n", amr::guard_ticks_slow);
         amr::scene_slots_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/scene_slots_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME scene_slots_slow=%d\n", amr::scene_slots_slow);
         experiments.fall_frame = sceIoGetstat(AMR_VITA_DATA_ROOT "/fall_frame.flag", &mode_stat) == 0;
