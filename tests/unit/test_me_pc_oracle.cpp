@@ -17,6 +17,7 @@
 
 #include "../../tools/pc_oracle/tape_replay.h"
 #include "core/me_runtime.h"
+#include "core/vm.h"
 #include "test.h"
 
 using namespace amr;
@@ -33,12 +34,29 @@ constexpr float kPushSpeed = 7.f;
 // degrees, and exact again when the clip has left.
 constexpr int kYaw = 40;
 
-// Ticks where the place itself makes a gap larger. "to" is included.
-struct WiderGap {
+float gap(const Vec3& a, const Vec3& b) {
+    return std::max({std::fabs(a.x - b.x), std::fabs(a.y - b.y), std::fabs(a.z - b.z)});
+}
+
+// The engine pushes her at random in one tick: these two numbers of 32767 are the draws of the PC, for x and for y.
+struct RandomPush {
     std::string label;
-    int from, to;
-    float distance, speed;
+    int tick = -1;
+    int draw[2] = {};
 };
+Vec3 pushed(Vec3 speed, int x, int y, float most, float sign = 1.f) {
+    return {speed.x + sign * (float(x) / 32767.f - .5f) * most, speed.y + sign * (float(y) / 32767.f - .5f) * most, speed.z};
+}
+// Is this speed the one before the push plus two draws in a row of our stream, from the state `from` to where it is now?
+bool pushed_by_our_draws(Vec3 speed, Vec3 before, float most, uint32_t from) {
+    const auto next = [](uint32_t& state) { return int(((state = state * 214013u + 2531011u) >> 16) & 32767u); };
+    for (int i = 0, x = next(from); i < 100000 && from != core_natives_crt_state(); ++i) {
+        const int y = next(from);
+        if (gap(speed, pushed(before, x, y, most)) < .01f) return true;
+        x = y;
+    }
+    return false;
+}
 
 struct PcTick {
     Vec3 loc, vel;
@@ -71,12 +89,8 @@ PcTrace read_pc_trace(const std::string& path) {
     return trace;
 }
 
-float gap(const Vec3& a, const Vec3& b) {
-    return std::max({std::fabs(a.x - b.x), std::fabs(a.y - b.y), std::fabs(a.z - b.z)});
-}
-
 void compare_with_pc(const std::string& tape, const std::set<std::string>& pushing = {},
-                     const std::vector<WiderGap>& wider = {}) {
+                     const RandomPush& push = {}) {
     const char *data = std::getenv("ME_SP00_DATA"), *alc = std::getenv("ME_SP00_ALC");
     if (!data || !alc) {
         std::printf("SKIP: needs ME_SP00_DATA and ME_SP00_ALC\n");
@@ -99,19 +113,28 @@ void compare_with_pc(const std::string& tape, const std::set<std::string>& pushi
     float distance = 0, speed = 0;
     int angle = 0;
     std::map<std::string, bool> diverged;
+    uint32_t draws = core_natives_crt_state();
     replay.sample = [&](const char* label, int index, float, float, Vec3) {
         const auto found = pc.find({label, index});
         if (diverged[label]) return;
-        const Vec3 loc = replay.vec("Location"), vel = replay.vec("Velocity");
+        const Vec3 loc = replay.vec("Location");
+        Vec3 vel = replay.vec("Velocity");
+        if (push.label == label && index == push.tick && found != pc.end()) {
+            const float most = session.world.get_float(replay.game.pawn, "GroundSpeed") * .2f;
+            const Vec3 theirs = found->second.vel;
+            // Ours is a push by the same rule with other draws. Then she goes on with the push of the PC.
+            if (pushed_by_our_draws(vel, pushed(theirs, push.draw[0], push.draw[1], most, -1.f), most, draws))
+                session.world.set_vec(replay.game.pawn, "Velocity", vel = theirs);
+        }
+        draws = core_natives_crt_state();
         const int physics = session.world.get_byte(replay.game.pawn, "Physics");
         const int state = session.world.get_byte(replay.game.pawn, "MovementState");
         const int yaw = session.world.get_rot(replay.game.pawn, "Rotation").yaw;
         int turned = found != pc.end() && found->second.has_yaw ? std::abs(int(int16_t(yaw - found->second.yaw))) : 0;
         if (found != pc.end() && found->second.has_view)
             turned = std::max(turned, std::abs(int(int16_t(session.world.get_rot(replay.game.player_controller, "Rotation").yaw - found->second.view))));
-        float allowed = pushing.count(label) ? kPushSpeed : kSpeed, reach = kDistance;
-        for (const auto& w : wider) if (w.label == label && index >= w.from && index <= w.to) { reach = w.distance; allowed = w.speed; }
-        const bool same = found != pc.end() && gap(loc, found->second.loc) <= reach && gap(vel, found->second.vel) <= allowed &&
+        const float allowed = pushing.count(label) ? kPushSpeed : kSpeed;
+        const bool same = found != pc.end() && gap(loc, found->second.loc) <= kDistance && gap(vel, found->second.vel) <= allowed &&
             physics == found->second.physics && state == found->second.move_state &&
             turned <= kYaw;
         CHECK(same);
@@ -145,11 +168,10 @@ TEST(me_pc_oracle_sp00_natural) { compare_with_pc("sp00_natural"); }
 TEST(me_pc_oracle_sp00_buttons) { compare_with_pc("sp00_buttons"); }
 // At 30 Hz the PC loses the speed of this vault: 463 forward becomes .09. Without the step of the console, so do we.
 TEST(me_pc_oracle_sp00_rail_flat) {
-    // Three places where a small gap grows. On tick 20 she rests on the end of the planks, a face that drops 10.9 units
-    // per unit of way, so .07 become .79 in height and the vault starts from there. On tick 13 the jump reaches a fixed
-    // height from a start .017 higher, half a unit per second. On tick 31 she lands on the edge of a box.
-    compare_with_pc("sp00_rail_flat", {}, {{"flat_vault", 20, 29, .8f, 4.5f}, {"jump_vault", 13, 13, kDistance, .52f},
-                                           {"jump_vault", 31, 33, 1.1f, 33.f}});
+    // On tick 31 of the jump she lands on the edge of a box where she cannot stand. processLanded (0x00eff5a0) moves her to a
+    // free spot and pushes her at random, GroundSpeed * .2 * (draw - .5) in x and in y. The PC drew 24546 and 3145 of 32767,
+    // 35.8715 and -58.1788: the draws 4131 and 4132 after srand(1), which the recorder forces.
+    compare_with_pc("sp00_rail_flat", {}, {"jump_vault", 31, {24546, 3145}});
 }
 TEST(me_pc_oracle_sp00_box_natural) { compare_with_pc("sp00_box_natural", {"step42_rest", "low25_rest"}); }
 TEST(me_pc_oracle_sp00_bar_turn) { compare_with_pc("sp00_bar_turn"); }

@@ -52,6 +52,11 @@ The order of the actions changes in 9 of the 58 maps of the order check, all wit
 Escape_Off_Spt, Escape_Off-R1_Spt, Escape_Plaza_Spt, Escape_R1_Spt, Escape_R1-St1_Spt, Escape_St1, Escape_St1_Spt,
 Escape_St1-Plaza_Spt. The levels of the Edge with random speeds are not in that check, their orders move as well. A tape that shares the random numbers of such a level moves too.
 
+`me_pc_oracle_sp00_rail_flat` was red after this change and the game was right. At tick 31 she lands on an edge and
+processLanded (0x00eff5a0) pushes her by two random draws, which now are others. The recording of the PC has the draws 24546
+and 3145, numbers 4131 and 4132 after `srand(1)`. The case checks that our push is two draws in a row of our own stream by the
+same rule, goes on with the push of the PC, and needs no wider limits any more: 210 of 210 ticks, gap 0.
+
 ## Limits and reuse
 Cost on the host with every event of the map fired at once, least of several runs on a busy computer: Edge_Pt1_Peds, with
 170 linked speeds, 66 to 77 us for each tick, Escape_R1_Spt 21 to 27, Escape_St1_Spt 13 to 17. A link whose field already
