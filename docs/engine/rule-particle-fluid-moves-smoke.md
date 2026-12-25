@@ -31,13 +31,15 @@ The rule, fitted to tapes of the PC with PhysX off. They have 30 ticks a second.
     age += h / life
 
 ## Change
-`Lod::fluid` holds the pull and the damping of the `PhysXParticleSystem`. Three parts, each with a switch (`ME_FLUID_OFF="clock move
-push"` on the host, `no_fluid_clock.flag`, `no_fluid_move.flag`, `no_fluid_push.flag` on the console):
+`Lod::fluid` holds the pull, the damping and the limit of the `PhysXParticleSystem`. Four parts, each with a switch (`ME_FLUID_OFF="clock
+move push limit"` on the host, `no_fluid_clock.flag`, `no_fluid_move.flag`, `no_fluid_push.flag`, `no_fluid_limit.flag` on the console):
 - clock: the emitter gets the smaller of the tick and .02 s for all: its clock, births, age and modules. `fluid_steps`, 1, is the
   number of such steps in a tick.
 - move: `Fluid::move`, before the modules see the particles. A new particle waits for the next step.
 - push: `VisualSimulator::pushed_by` takes the list of `MeForceFields`, `push_at` asks `MeForceField::push` for each particle in the
   box of a field and multiplies the sum by 50.
+- limit: `MaxMotionDistance`, 64 in the class. READ in the packages: 2 for ground fog, 4 for steam and thin smoke, 5 for water and
+  heavy debris, 16 for sparks and glass. So steam never rises faster than 200 units a second.
 
 An effect that comes back into sight catches up in steps of .1 s. Levels of other games have no `fluid`.
 
@@ -57,16 +59,18 @@ MEASURED on the tapes. The age of every row is a whole number of steps of .02. T
 A place of the tape is a float of about 40,000, so .004 is its last digit there. With the acceleration one step earlier the
 errors are three to eighteen times as large. The two orders of push and damping differ by less than the tape can show.
 
-`PX_Smoke_SP04_VentHeliSmoke_02` has a `MaxMotionDistance` of 4. MEASURED: from its second step on, every step of the tape is 4.000
-long; the first is 7.155, its speed at the birth times .02. It also slides along the walls of its duct, which ours does not know, so
-for this effect the length of a step is compared and not its direction.
+`PX_Smoke_SP04_VentHeliSmoke_02` showed the limit. Its value is 4 and it starts at 323 to 374 units a second, 6.5 to 7.5 a step.
+MEASURED: the first step after the birth is that long, each of the 25 later ones is 4.00. So the PC cuts the speed at the end
+of a step. The test compares only the length of the steps here, because a wall turns them: the smoke rises inside the box of an
+`S_ACRooftop_01`, and its places stop at y 38921 and 39214, 151 and 142 from the middle of that box. No other effect
+of the tapes reaches its limit.
 
 ## Limits and reuse
 - The births use the short step too, so the number of particles alive stays the rate times the life. MEASURED: `VentHeliSmoke_01` has a
   rate of 50 and gets one particle in each tick of 1/30 s.
 - None of the 759 PhysX levels of the packages has a module that changes the speed after the birth (READ), so what the PC does with
   one is not known.
-- Particles do not meet walls or the floor. Debris falls through. The turning of a `MeshPhysX` piece by the fluid (`PhysXRotationMethod`,
+- Particles do not meet walls or the floor. Debris falls through, and the smoke above spreads through the sides of its box. The turning of a `MeshPhysX` piece by the fluid (`PhysXRotationMethod`,
   `FluidRotationCoefficient`) is not done either.
 - `ESM_SPH`: particles push each other. The first effect of the table uses it, with few particles, and nothing of it shows. A dense
   cloud was not measured.

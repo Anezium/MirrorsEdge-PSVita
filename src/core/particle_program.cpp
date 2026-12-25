@@ -1166,28 +1166,6 @@ Decoder::Decoder(const Object* system, bool clock, bool visual) : system_(system
 namespace {
 struct Worn { std::shared_ptr<const Look> look; std::shared_ptr<const Shape> shape; explicit operator bool() const { return look != nullptr; } };
 // The picture that a level shows with, and for a mesh its shape. PhysX is off, so the types with it are the plain ones.
-// The broadest that a sprite of this level can get, from its size at the birth and over its life.
-float broadest(const Object* level) {
-    float birth = 1, life = 1;
-    Random rng;
-    const Parameters none{};
-    Reflected{apt::property(level, "Modules")}.each([&](const Reflected& item) {
-        const Object* module = item.object();
-        if (!module || !module->props || !flag(ObjectFields{module}, "bEnabled", true)) return;
-        const std::string_view kind = type_text(module);
-        const bool start = kind == "ParticleModuleSize" || kind == "ParticleModuleSize_Seeded";
-        if (!start && kind != "ParticleModuleSizeMultiplyLife") return;
-        const Distribution d = raw_distribution(module, start ? "StartSize" : "LifeMultiplier");
-        float most = 0;
-        for (int i = 0; d.valid() && i < 32; ++i) {
-            const Vec3 v = d.value(float(i & 7) / 7.f, rng, none);
-            most = std::max({most, std::fabs(v.x), std::fabs(v.y)});
-        }
-        (start ? birth : life) = start ? std::max(birth, most) : life * most;
-    });
-    return birth * life;
-}
-
 Worn look_of(const Object* level, const Object* type) {
     const Object* const required = apt::property(level, "RequiredModule").object();
     if (!required) return {};
@@ -1197,7 +1175,6 @@ Worn look_of(const Object* level, const Object* type) {
         if ((type && kind != "ParticleModuleTypeDataPhysX") || byte(ObjectFields{required}, "EmitterRenderMode")) return {};
         const Object* material = apt::property(required, "Material").object();
         auto look = material ? looks().find(material->path()) : nullptr;
-        if (look && !looks().large_smoke && !look->add && look->clip == 0 && broadest(level) > Looks::large) return {};
         return {std::move(look), nullptr};
     }
     const Object* const object = apt::property(type, "Mesh").object();
@@ -1342,7 +1319,7 @@ void Decoder::level(Side& s, Lod& lod, const Object* level) {
             const Vec3 more = vector(f.field("ExternalAcceleration"));
             fluid.pull = {fluid.pull.x+more.x,fluid.pull.y+more.y,fluid.pull.z+more.z};
             fluid.damping = number(f, "Damping");
-            fluid.farthest = number(f, "MaxMotionDistance");
+            if (!fluid_limit_off) fluid.limit = number(f, "MaxMotionDistance");
         }
         lod.fluid = fluid;
     }

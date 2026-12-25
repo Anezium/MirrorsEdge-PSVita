@@ -177,23 +177,24 @@ struct VisualLod {
 struct Fluid {
     Vec3 pull{0,0,-800};  // gravity and ExternalAcceleration of the PhysXParticleSystem
     float damping = 0;
-    float farthest = 0;   // MaxMotionDistance: what a particle may go in one step, whatever its length. 0: no limit
+    float limit = 0;      // MaxMotionDistance: the longest way of one step, 0 = none
     // `push` is the sum of the force fields at this place, in units a second and second.
     void move(Vec3& place, Vec3& speed, float dt, Vec3 push = {}) const {
         place = {place.x+speed.x*dt,place.y+speed.y*dt,place.z+speed.z*dt};
         const float keep = 1-damping*dt > 0 ? 1-damping*dt : 0;
         speed = {(speed.x+(pull.x+push.x)*dt)*keep,(speed.y+(pull.y+push.y)*dt)*keep,(speed.z+(pull.z+push.z)*dt)*keep};
-        // After the forces, so the first step of a particle has the whole speed of its birth.
+        // The PC cuts the speed at the end of a step (0x00e86690), so the first step after the birth is never cut. Steps of the catch-up
+        // are longer than .02 s: there the speed counts.
         const float way = std::sqrt(speed.x*speed.x+speed.y*speed.y+speed.z*speed.z)*(dt < .02f ? dt : .02f);
-        if (farthest > 0 && way > farthest) { const float s = farthest/way; speed = {speed.x*s,speed.y*s,speed.z*s}; }
+        if (limit > 0 && way > limit) speed = {speed.x*limit/way,speed.y*limit/way,speed.z*limit/way};
     }
 };
 // WorldInfo.PhysicsTimings.CompartmentTimingFluid: one step of at most .02 s in a tick. At 30 ticks a second this smoke
 // has 60 % of the speed that it has at 60. fluid_steps is the number to change if that is ever too slow.
 extern int fluid_steps;
-// Each off: ME_FLUID_OFF="clock move push" on the host, no_fluid_clock.flag, no_fluid_move.flag and no_fluid_push.flag on
-// the console. Without its motion a particle takes no push.
-extern bool fluid_clock_off, fluid_move_off, fluid_push_off;
+// Each off: ME_FLUID_OFF="clock move push limit" on the host, no_fluid_clock.flag, no_fluid_move.flag, no_fluid_push.flag
+// and no_fluid_limit.flag on the console, read when a program is decoded. Without its motion a particle takes no push.
+extern bool fluid_clock_off, fluid_move_off, fluid_push_off, fluid_limit_off;
 inline float fluid_time(float dt) { return fluid_clock_off ? dt : std::min(dt,.02f*float(fluid_steps)); }
 
 struct Lod {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <functional>
 #include "particle_look.h"
 #include "particle_program.h"
@@ -83,6 +84,7 @@ struct VisualBatch {
     bool mesh = false;  // with a look: `first` and `second` of a vertex are its place in the picture, `flip` says which picture
     Flip flip;
     float distance = 0;  // to the eye, squared, of the middle of the nearest emitter in it
+    double pixels = 0;  // of the screen, every sprite counted
 };
 
 struct VisualView {
@@ -99,7 +101,24 @@ struct VisualFrame {
     std::vector<VisualBatch> batches;
     double pixels = 0;
     float distance = 0;  // of the emitter that build() draws, for its batch
+    double batch_pixels = 0;   // the part of `pixels` that is in a batch already
+    size_t unseen = 0;         // sprites left out because nobody can see them, and the pixels that they would have covered
+    double unseen_pixels = 0;
+    size_t too_large = 0;      // the same for the sprites over cover_limit
+    double too_large_pixels = 0;
 };
+// A sprite that changes no colour by more than this, or covers less than this many pixels, is not drawn.
+// Off: ME_PARTICLE_UNSEEN=1 on the host, draw_unseen_particles.flag on the console.
+constexpr float unseen_change = 2.f/255, unseen_pixels = .5f;
+extern bool draw_unseen;
+// What is drawn when smoke at full size costs too much: a sprite that covers what is behind it thins out as it grows on the screen and
+// is gone at this share of the height of the picture. Added light (sparks, flashes) and meshes (glass) are not touched. 0: all is drawn.
+// ME_PARTICLE_COVER_LIMIT on the host, a 1 inside particles.flag on the console.
+extern float cover_limit;
+inline constexpr float small_cover = .25f;
+inline float thinned(float share) {
+    return cover_limit > 0 ? std::fmin(std::fmax(2-2*share/cover_limit,0.f),1.f) : 1.f;
+}
 
 // Equivalent to L * V * WP * inverse(PP) * inverse(V) for finite FOVs.
 VisualPose mesh_fov_pose(const VisualPose& pose, const VisualView& view, float component_fov);

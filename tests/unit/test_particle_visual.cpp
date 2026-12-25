@@ -81,6 +81,68 @@ VisualSimulator::Sample sample(VisualSimulator& sim, unsigned id = 1, size_t slo
 }
 } // namespace
 
+// A sprite that nobody can see costs the console the same as any other. MEASURED prices: rule-particle-unseen-is-left-out.md.
+TEST(particle_visual_what_nobody_can_see_is_not_drawn) {
+    const auto drawn = [](float alpha, float light, bool add, float size, bool all) {
+        auto p = effect();
+        auto& l = p->slots[0].lods[0];
+        l.modules = {op(Kind::Lifetime,scalar(2)),op(Kind::Color,vector(light,light,light),scalar(alpha)),
+                     op(Kind::Size,vector(size,size,size))};
+        auto look = std::make_shared<Look>();
+        look->add = add;
+        look->picture = {1,1,1};
+        l.visual->material.look = std::move(look);
+        VisualSimulator s;
+        s.advance({start(p),step()});
+        VisualView view;
+        view.camera.origin = {-500,0,0};
+        VisualFrame frame;
+        draw_unseen = all;
+        s.build(view,frame);
+        draw_unseen = false;
+        CHECK_EQ(frame.unseen,frame.vertices.empty() ? 1u : 0u);
+        CHECK((frame.pixels > 0) == !frame.vertices.empty());
+        return !frame.vertices.empty();
+    };
+    CHECK(drawn(.02f,1,false,40,false));
+    CHECK(!drawn(.005f,1,false,40,false));  // changes a colour by 1.3 of 255
+    CHECK(drawn(.005f,1,false,40,true));
+    CHECK(drawn(.005f,20,false,40,false));  // so bright that it shows
+    CHECK(!drawn(1,1,false,.2f,false));     // smaller than half a pixel
+    CHECK(drawn(1,1,false,4,false));
+    CHECK(!drawn(1,0,true,40,false));       // light of nothing, added
+    CHECK(drawn(1,0,false,40,false));       // black smoke
+}
+
+// Value 1 of particles.flag: smoke that fills the picture costs the console too much at full size, sparks and flashes do not.
+TEST(particle_visual_large_smoke_thins_out_and_light_stays) {
+    const auto alpha = [](float size, bool add, float limit) {
+        auto p = effect();
+        auto& l = p->slots[0].lods[0];
+        l.modules = {op(Kind::Lifetime,scalar(2)),op(Kind::Color,vector(1,1,1),scalar(1)),op(Kind::Size,vector(size,size,size))};
+        auto look = std::make_shared<Look>();
+        look->add = add;
+        look->picture = {1,1,1};
+        l.visual->material.look = std::move(look);
+        VisualSimulator s;
+        s.advance({start(p),step()});
+        VisualView view;  // the picture is 1,080 units high at the distance of the sprite
+        view.camera.origin = {-500,0,0};
+        VisualFrame frame;
+        cover_limit = limit;
+        s.build(view,frame);
+        cover_limit = 0;
+        CHECK_EQ(frame.too_large,frame.vertices.empty() ? 1u : 0u);
+        return frame.vertices.empty() ? 0 : int(frame.vertices[0].rgba[3]);
+    };
+    CHECK_EQ(alpha(800,false,0),255);     // 2: all is drawn
+    CHECK_EQ(alpha(800,false,.25f),0);
+    CHECK_EQ(alpha(100,false,.25f),255);  // under half the limit nothing changes
+    CHECK_EQ(alpha(270,false,.25f),0);
+    CHECK_NEAR(alpha(202.5f,false,.25f),128,1);
+    CHECK_EQ(alpha(800,true,.25f),255);   // added light
+}
+
 // Independent fixtures for Required and Spawn. Two-loop delay, fractional
 // rates, a burst CountLow endpoint, local-space transform and disabled LOD.
 TEST(particle_visual_required_spawn_lifetime) {
