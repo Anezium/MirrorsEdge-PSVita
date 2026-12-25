@@ -76,6 +76,21 @@ class MenuMemory(unittest.TestCase):
         self.assertIn("GREEN: lowest 49.69 MB free, Canals", text)
         self.assertEqual(self.chapter(305_000_000)[0], 1)
 
+    def test_the_pages_of_a_chapter_come_from_plays_of_their_own(self):
+        with tempfile.TemporaryDirectory() as d:
+            run = Path(d)
+            head = "frame\tcheckpoint\tresult\n0\tCanals\trunning\n"
+            (run / "play.tsv").write_text(head + "300\tEnd\tfail\n")
+            (run / "play.log").write_text("")
+            (run / "play.tsv.live.tsv").write_text("last_frame\tcheckpoint\tsamples\tleast_bytes\tmost_bytes\n299\tCanals\t299\t1\t200000000\n300\tEnd\t1\t1\t100000000\n")
+            for n, tick, page, place in ((0, 50, 1, "Canals"), (1, 200, 2, "End")):
+                (run / f"pages{n}").mkdir()
+                (run / f"pages{n}/play.tsv").write_text(head + f"{tick}\t{place}\tfail\n")  # it stopped early
+                (run / f"pages{n}/play.log").write_text(f"pause\t{tick}\tplay\t9000000\npause\t{tick}\tTdSPPause\t{9000000 + page * 1000000}\npause\t{tick}\tno scene\t9000000\n")
+            held, pages, refused, opened, red = menu_table.measure(run, [50, 200, 250])
+        self.assertEqual((pages, refused, opened, red), ({"Canals": 1000000, "End": 2000000}, [], 2, []))
+        self.assertEqual(held["Canals"], (299, 200000000))
+
     def test_red_without_a_figure(self):
         head = "last_frame\tcheckpoint\tsamples\tleast_bytes\tmost_bytes\n"
         for name, change, why in (

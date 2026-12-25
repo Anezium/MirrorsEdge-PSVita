@@ -12,8 +12,11 @@ import chapter_play  # noqa: E402
 HEAD = ["frame", "checkpoint", "line", "result", "deaths", *chapter_play.CLEAN]
 
 
+POOLS = "display pools: elsewhere=0 hidden=0 reloaded=0 waited=0 too_big=0 frames that lack a level=0, held=0"
+
+
 class ChapterPlay(unittest.TestCase):
-    def faults(self, log=chapter_play.POOLS + "\n", **changed):
+    def faults(self, log=POOLS + "\n", **changed):
         last = {**dict.fromkeys(HEAD, "0"), "frame": "300", "checkpoint": "jk_lastjump", "result": "fail", "deaths": "1", **changed}
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder)
@@ -32,9 +35,15 @@ class ChapterPlay(unittest.TestCase):
         for name in chapter_play.CLEAN:
             self.assertEqual(self.faults(**{name: "2"}), [f"{name} = 2"])
 
+    def test_a_play_without_a_picture_counts_no_missing_draw(self):
+        self.assertEqual(self.faults(missing_draws="-1"), [])
+        self.assertEqual(self.faults(hull_sinks="-1"), ["hull_sinks = -1"])
+
     def test_a_wait_for_a_level_and_a_frame_without_one_are_red(self):
-        self.assertEqual(self.faults("level wait begins\n" + chapter_play.POOLS + "\n"), ["the game waited 1 times for a level"])
-        self.assertEqual(self.faults(chapter_play.POOLS.replace("waited=0", "waited=3") + "\n"), [chapter_play.POOLS.replace("waited=0", "waited=3")])
+        self.assertEqual(self.faults("level wait begins\n" + POOLS + "\n"), ["the game waited 1 times for a level"])
+        self.assertEqual(self.faults(POOLS.replace("waited=0", "waited=3") + "\n"), [POOLS.replace("waited=0", "waited=3")])
+        for name in chapter_play.POOLS:
+            self.assertEqual(len(self.faults(POOLS.replace(f"{name}=0", f"{name}=10") + "\n")), 1, name)
         self.assertEqual(self.faults(""), ["no line of the display pools"])
 
     def test_no_table_gives_the_last_line_of_the_log(self):
