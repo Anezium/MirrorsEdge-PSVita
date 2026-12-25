@@ -68,11 +68,7 @@ run -7230 -5735 4317 50 5
 run -7540 -5590 4317 30 5
 wait 0.3
 face -7900 -5590 2
-ahead jump 0.4                  # up the wall from where she stands
-go - 3 -7900 -5590 4700 3       # she hangs; the game now wants the stick let go once before "up" counts
-until free 5
-wait 0.3
-ahead jump 0.3                  # to the higher ledge
+ahead jump 0.4                  # up the wall from where she stands, and on top in one go, as on the PC
 climb -7900 -5605 4668 240 8 straight
 run -7750 -5530 4668 50 4
 run -7820 -5200 4800 60 5
