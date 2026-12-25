@@ -1,4 +1,7 @@
+#include "../../tools/chapter_argument.h"
+#include "../../tools/level_budget.h"
 #include "../../tools/scene_chunk_cook.h"
+#include "temp_dir.h"
 #include "test.h"
 
 using namespace amr::vita;
@@ -103,4 +106,99 @@ TEST(scene_chunk_keeps_the_looks_of_a_material) {
     CHECK_EQ(scene.draws[0].material_index, 0);
     CHECK_EQ(scene.draws[1].material_index, 2);
     CHECK_EQ(scene.draws[2].material_index, 2);
+}
+
+// Cranes_Bake holds black cards for the light builder. The world lists it, and nothing in the game loads it.
+TEST(scene_chunk_leaves_out_only_a_level_that_nothing_loads) {
+    amr::campaign::ChapterSpec spec;
+    spec.sublevels = {"Hall", "Arena", "Yard", "Cellar", "Cards"};
+    spec.zones = {{"Start_p", "Hall"}};
+    CHECK(may_load(spec, "Cards"));  // nothing is known about its actions
+    spec.loads = {{7, {"Hall", "Arena"}}};
+    spec.streaming_volumes = {{3, {"Yard"}}};
+    spec.live_sets = {{"Start_p", "Cellar"}};
+    for (const char* level : {"Hall", "Arena", "Yard", "Cellar"}) CHECK(may_load(spec, level));
+    CHECK(!may_load(spec, "Cards"));
+}
+
+// The stage of chapter 3 has the packages of its zones, and Cranes_Bake is in none of them.
+TEST(scene_chunk_asks_no_package_of_a_level_that_nothing_loads) {
+    amr::campaign::ChapterSpec spec;
+    spec.sublevels = {"Hall", "Song", "Arena", "Cards"};
+    spec.zones = {{"Start_p", "Hall"}};
+    spec.loads = {{7, {"Song", "Arena"}}};
+    std::string asked, why;
+    const auto drawn = [&](const std::string& level) {
+        asked += level + " ";
+        return std::string(level == "Song" ? "" : "StaticMeshComponent");
+    };
+    CHECK(left_out(spec, "Cards", drawn));
+    CHECK(asked.empty());
+    CHECK(!left_out(spec, "Song", drawn));
+    try {
+        left_out(spec, "Arena", drawn);
+    } catch (const std::runtime_error& e) {
+        why = e.what();
+    }
+    CHECK(why == "Arena has a StaticMeshComponent and is in no scene");
+    CHECK(asked == "Song Arena ");
+}
+
+// Mall_p has the same one draw in a zone with runner materials and in a zone without any.
+TEST(scene_chunk_of_a_level_is_the_same_from_every_zone) {
+    SceneData src;
+    src.vertices.resize(6);
+    src.indices = {0, 1, 2, 0, 1, 2};
+    src.materials.resize(2);
+    src.materials[1].flags = kMaterialRunnerVision;
+    src.materials[1].runner_actor = "Pipe";
+    src.flags = kSceneZUp | kSceneRunnerActors;
+    SceneDraw d;
+    d.vertex_count = d.index_count = 3;
+    d.material_index = 0;
+    Extract plain, runner;
+    plain.append(src, d);
+    CHECK_EQ(plain.chunk.scene.flags, uint32_t(kSceneZUp));
+    d.material_index = 1;
+    runner.append(src, d);
+    d.material_index = 0;
+    runner.append(src, d);  // the bit stays when a plain material follows
+    CHECK_EQ(runner.chunk.scene.flags, uint32_t(kSceneZUp | kSceneRunnerActors));
+}
+
+TEST(scene_chunk_needs_a_row_only_for_a_level_with_a_picture) {
+    const std::map<std::string, uint64_t> members{{"Hall", 5}};
+    CHECK_EQ(levels::rows_of(members, "Hall", true), uint64_t(5));
+    CHECK_EQ(levels::rows_of(members, "Song", false), uint64_t(0));
+    std::string why;
+    try {
+        levels::rows_of(members, "Roof", true);
+    } catch (const std::runtime_error& e) {
+        why = e.what();
+    }
+    CHECK(why.find("Roof") == 0);
+}
+
+// Mall_Roof comes with the last action of its chapter, seven levels to one of the zone it is played in.
+TEST(scene_chunk_finds_the_live_set_of_a_level_without_a_scene) {
+    amr::campaign::ChapterSpec spec;
+    spec.sublevels = {"Hall", "City", "Song", "Roof", "Roof_Art", "Sky"};
+    spec.zones = {{"Start_p", "Hall"}, {"Start_p", "Sky"}};
+    spec.loads = {{7, {"Hall", "City"}}, {8, {"Song"}}, {9, {"Roof", "Roof_Art", "Sky"}}};
+    // City is a late level of the first zone. The last set holds nothing that the one before does not.
+    spec.live_sets = {{"Start_p", "Hall", "City"}, {"Start_p", "Roof", "Roof_Art", "Sky"}, {"Start_p", "Roof"}};
+    spec.live_sets.push_back({"Start_p", "Song"});
+    const auto drawn = [](const std::string& level) { return level != "Song"; };
+    CHECK((live_sets_with_new_pictures(spec, drawn) == std::vector<size_t>{1}));
+    CHECK((live_sets_with_new_pictures(spec, [](const std::string&) { return true; }) == std::vector<size_t>{1, 3}));
+}
+
+TEST(scene_chunk_reads_the_list_of_a_live_set) {
+    amrtest::TempDir dir("levels-XXXXXX");
+    const auto file = dir.path + "/zone.levels";
+    std::ofstream(file) << "Start_p\nRoof_Art\nRoof\n";
+    CHECK(amr::campaign::holds_levels(file, {"Start_p", "Roof", "Roof_Art"}));
+    CHECK(!amr::campaign::holds_levels(file, {"Start_p", "Roof"}));
+    CHECK(!amr::campaign::holds_levels(file, {"Start_p", "Roof", "Sky"}));
+    CHECK(!amr::campaign::holds_levels(file + ".no", {"Start_p"}));
 }

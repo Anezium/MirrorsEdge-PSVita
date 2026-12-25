@@ -1,6 +1,7 @@
 // Host replay of the Vita game, snapshot and two retained skin slots.
 // Compare CSV state columns across builds. Optional prefix writes raw draw rows
 // and the runtime trace for byte comparison, outside the timed regions.
+#include "me_skin_rows.h"
 #include "core/animtree.h"
 #include "core/me_navigation.h"
 #include "core/me_parkour.h"
@@ -125,10 +126,11 @@ int main(int argc, char** argv) {
     auto& ch = session.characters();
     Slot slots[2];
     Sp01VitaCharacters::NpcSkinSlot retained, copy_rows[2];
+    const auto capacities = ch.draw_capacities();
     for (auto& slot : slots) {
         slot.arms.resize(ch.upper.vertices.size());
         slot.legs.resize(ch.parts.at(0).vertices.size());
-        for (size_t size : ch.draw_capacities()) slot.rows.emplace_back(size);
+        for (size_t size : capacities) slot.rows.emplace_back(size);
         for (auto& row : slot.rows) slot.outputs.push_back(row.data());
     }
     // Model the preceding submission until the next skin has finished,
@@ -235,6 +237,7 @@ int main(int argc, char** argv) {
             }
         }
         const double skin = us();
+        SkinRows::check(ch, capacities);
         if (!ch.skin_multi(slot.arms.data(), slot.legs.data(), copy ? slot.outputs.data() : slots[0].outputs.data(),
                            slot.outputs.size(), copy ? &copy_rows[frame & 1] : &retained,
                            copy ? nullptr : slots[1].outputs.data())) return fail("skin");

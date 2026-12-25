@@ -86,14 +86,15 @@ TEST(me_voice_manager_does_what_the_pc_function_does) {
     CHECK(m && ai && audio);
     if (!m || !ai || !audio) return;
     w.set_bool(m, "bMuted", false);
-    const auto spawn = [&](const char* cls) {
-        auto* o = w.spawn(w.linker().find_class(cls), nullptr, Name{}, {}, {}, nullptr, &why);
+    const auto spawn = [&](const char* cls, Vec3 at = {}) {
+        auto* o = w.spawn(w.linker().find_class(cls), nullptr, Name{}, at, {}, nullptr, &why);
         if (!o) throw std::runtime_error(std::string(cls) + ": " + why);
         return o;
     };
     Object *pawns[4], *police[4], *others[4];
     for (int i = 0; i < 4; ++i) {
-        pawns[i] = spawn("TdSpContent.TdBotPawn_Assault");
+        // SpawnActor refuses a man inside another. Each queue below gives them their places before the function runs.
+        pawns[i] = spawn("TdSpContent.TdBotPawn_Assault", {0, 0, 1000.f * i});
         police[i] = spawn("TdGame.TdAI_Assault");
         others[i] = spawn("Engine.AIController");
     }

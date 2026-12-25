@@ -179,9 +179,9 @@ TEST(me_weapon_visual_sp00_disarm_and_fire) {
         CHECK(cast.weapon_warning().find("/weapon-") != std::string::npos);
         CHECK(cast.instance_meshes == std::vector<int>{0});
         CHECK(cast.npcs.size() == 1 && cast.visible.size() == 1);
-    } else if (cast.instance_meshes != std::vector<int>{0, 1, 1} ||
-               cast.npcs.size() != 2 || cast.visible.size() != 3) {
-        throw std::runtime_error("SP00 must share one weapon mesh across the two instances");
+    } else if (cast.instance_meshes != std::vector<int>{0, 1, 1, 1} ||
+               cast.npcs.size() != 2 || cast.visible.size() != 4) {
+        throw std::runtime_error("SP00 must share one weapon mesh across the three instances");
     }
     std::vector<vita::AliceDrawVertex> arms(cast.upper.vertices.size());
     std::vector<vita::AliceDrawVertex> legs(cast.parts[0].vertices.size());
@@ -341,9 +341,44 @@ TEST(me_weapon_visual_sp00_disarm_and_fire) {
     marks_end(w);
     sparks_of_a_hit(w, w.get_object(w.get_object(w.get_object(game.pawn, "Controller"), "myHUD"), "EffectManager"), game.pawn);
     step(26);
+    CHECK(!cast.visible[3]);
     step(3, MeTriangle);
-    step(90);
+    std::vector<vita::AliceDrawVertex> dropped(mesh.vertices.size());
+    int drawn = 0, lit = 0;
+    const auto* pickup = w.linker().find_class("TdGame.TdPickup");
+    const auto look_at = [&](Object* o) {
+        const Vec3 at = w.get_vec(o, "Location"), to{at.x - view.location.x, at.y - view.location.y, at.z - view.location.z};
+        w.set_rot(game.player_controller, "Rotation", {int(std::atan2(to.z, std::hypot(to.x, to.y)) * 10430.378f),
+                                                       int(std::atan2(to.y, to.x) * 10430.378f), 0});
+    };
+    for (int i = 0; i < 90; ++i) {
+        for (auto* o : w.actors())  // it is empty, and goes once nobody sees it
+            if (w.is_live(o) && o->is_a(pickup)) look_at(o);
+        step(1);
+        if (!cast.visible[3]) continue;
+        ++drawn;
+        lit += cast.take_dropped_light();
+        const auto last = dropped;
+        if (i == 89) for (auto& v : dropped) v.z = -1.e9f;
+        CHECK(cast.skin(arms.data(), legs.data(), body.data(), local.data(), other.data(), dropped.data()));
+        if (i < 89) continue;
+        // It lies still: this slot of the ring has its vertices already.
+        CHECK(std::all_of(dropped.begin(), dropped.end(), [](const auto& v) { return v.z == -1.e9f; }));
+        dropped = last;
+    }
     CHECK(!w.get_object(game.pawn, "Weapon") && !cast.visible[1] && cast.visible[2]);
+    look_at(partner);  // the lesson goes on with him
+    // The one that she threw away lies on the floor before her.
+    const Vec3 her = w.get_vec(game.pawn, "Location");
+    float low = 1.e9f, far = 0;
+    for (const auto& v : dropped) {
+        low = std::min(low, v.z);
+        far = std::max(far, std::hypot(v.x - her.x, v.y - her.y));
+    }
+    const float floor = her.z - w.get_float(w.get_object(game.pawn, "CylinderComponent"), "CollisionHeight");
+    std::printf("dropped weapon drawn for %d ticks, lowest point %.2f over her floor, %.0f units from her\n", drawn, low - floor, far);
+    CHECK_EQ(lit, 2);  // in the air and where it lies
+    CHECK(drawn > 40 && cast.visible[3] && std::fabs(low - floor) < 6 && far < 400);
 
     // The front disarm plays the same sequence on two skeletons. Simulate
     // removing its level, then just the weapon mesh, during playback.

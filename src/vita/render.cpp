@@ -5,6 +5,7 @@
 #include "core/vita_paths.h"
 #include "vita/scene_batch.h"
 #include "vita/decal.h"
+#include "vita/gpu_small.h"
 #include "core/me_beam.h"
 #include "core/me_waves.h"
 #ifdef ME_VITA
@@ -787,6 +788,7 @@ bool Renderer::create_pipelines(LogFn log) {
             if (!alloc_block(&post_lut_mem_, rows * sizeof(PostLut::Row), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                              SCE_GXM_MEMORY_ATTRIB_READ, "postLut", log)) return false;
             if (!post_lut_.me_curves) post_lut_.rebuild(display_gamma_, post_volume_);
+            place_small_table();
             upload_post_lut();
             const auto table_texture = [](SceGxmTexture& out, const void* pixels, unsigned width) {
                 if (sceGxmTextureInitLinear(&out, pixels, SCE_GXM_TEXTURE_FORMAT_F16F16F16F16_ABGR, width, 1, 1) < 0) return false;
@@ -797,8 +799,17 @@ bool Renderer::create_pipelines(LogFn log) {
                 return true;
             };
             if (!table_texture(post_lut_texture_, post_lut_mem_.base, PostLut::size) ||
-                !table_texture(post_direct_texture_, static_cast<PostLut::Row*>(post_lut_mem_.base) + PostLut::size,
-                               PostLut::direct_size)) return false;
+                !table_texture(post_direct_texture_, post_direct_rows(), PostLut::direct_size)) return false;
+            post_small_texture_ = post_direct_texture_;
+            if (post_small_) {
+                if (sceGxmTextureInitLinear(&post_small_texture_, post_small_, SCE_GXM_TEXTURE_FORMAT_A8B8G8R8, SmallTable::size, 1, 1) < 0)
+                    return false;
+                sceGxmTextureSetMinFilter(&post_small_texture_, SCE_GXM_TEXTURE_FILTER_LINEAR);
+                sceGxmTextureSetMagFilter(&post_small_texture_, SCE_GXM_TEXTURE_FILTER_LINEAR);
+                sceGxmTextureSetUAddrMode(&post_small_texture_, SCE_GXM_TEXTURE_ADDR_CLAMP);
+                sceGxmTextureSetVAddrMode(&post_small_texture_, SCE_GXM_TEXTURE_ADDR_CLAMP);
+            }
+            if (log && last_table) log(post_small_ ? "render: last table in video memory" : "render: last table stays, no room behind the scene");
         }
         if (log) { char line[96]; std::snprintf(line,sizeof line,"render: post_impl %s display_gamma %.6f",post_impl_.c_str(),double(display_gamma_)); log(line); }
         const int rc = sceGxmShaderPatcherCreateFragmentProgram(patcher_, prog_grade_post_.id,
@@ -2516,7 +2527,14 @@ bool Renderer::create_me_ui_programs() {
         log_gxm(rc, "CreateFragmentProgram(ui_veil)", log_);
         if (rc < 0) ui.veil_fs = nullptr;
     }
-    rc = sceGxmShaderPatcherCreateFragmentProgram(patcher_, prog_tex_f_.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+    ui.tint = tint_param_, ui.cutoff = alpha_param_;
+    const Program* pictures = &prog_tex_f_;
+    if (open_ui && (ui.open.id || (there("tex_f_opaque") && load_program("tex_f_opaque", "app0:shaders", false, &ui.open, log_)))) {
+        const auto *tint = find(ui.open, "uTint"), *tex = find(ui.open, "tex");
+        if (tint && tex && sceGxmProgramParameterGetResourceIndex(tex) == texture_unit_)
+            pictures = &ui.open, ui.tint = tint, ui.cutoff = nullptr;
+    }
+    rc = sceGxmShaderPatcherCreateFragmentProgram(patcher_, pictures->id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
         SCE_GXM_MULTISAMPLE_NONE, &blend, ui.vertex.gxm, &ui.pictures);
     log_gxm(rc, "CreateFragmentProgram(interface)", log_);
     if (rc < 0) ui.pictures = nullptr;
@@ -2525,7 +2543,7 @@ bool Renderer::create_me_ui_programs() {
 
 Renderer::MeUiResources Renderer::me_ui_resources() const {
     const auto& ui = me_ui_;
-    return {context_, ui.vs, ui.pictures, ui.column_fs, ui.wvp, ui.emission, tint_param_, alpha_param_,
+    return {context_, ui.vs, ui.pictures, ui.column_fs, ui.wvp, ui.emission, ui.tint, ui.cutoff,
             {ui.values[0], ui.values[1], ui.values[2], ui.values[3]}, &white_texture_, ui_indices_, texture_unit_,
             {ui.units[0], ui.units[1], ui.units[2]}, finished_frames_ == frame_index_};
 }
@@ -4002,7 +4020,7 @@ void Renderer::draw_native_ui() {
     }
     sceGxmSetVertexProgram(context_, vertex_program_);
     set_ui_wvp();
-    bind_material_fragment(0, true, 1);
+    bind_material_fragment(0, !(open_ui && hsr_[0].patched[1]), 1);
     sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
     sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
     sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
@@ -4047,7 +4065,27 @@ void Renderer::draw_native_ui() {
 void Renderer::upload_post_lut() {
     auto* rows = static_cast<PostLut::Row*>(post_lut_mem_.base);
     std::memcpy(rows, post_lut_.data.data(), sizeof(post_lut_.data));
-    if (post_direct_) post_lut_.direct(rows + PostLut::size);
+    if (!post_direct_) return;
+    if (!post_small_) return post_lut_.direct(rows + PostLut::size);
+    // Made in cached memory first: the 8 bits are read back from the rows.
+    std::vector<PostLut::Row> direct(PostLut::direct_size);
+    post_lut_.direct(direct.data());
+    std::memcpy(post_direct_rows(), direct.data(), direct.size() * sizeof(PostLut::Row));
+    SmallTable::build(direct.data(), post_small_);
+}
+
+// The scene ends before its block of video memory does: both tables fit there, and nothing is allocated.
+void Renderer::place_small_table() {
+    constexpr size_t rows = PostLut::direct_size * sizeof(PostLut::Row);
+    const size_t at = (size_t(scene_width_) * scene_height_ * 4 + 255) & ~size_t(255);
+    post_small_ = nullptr;
+    if (last_table && post_direct_ && scene_color_mem_.base && at + rows + SmallTable::bytes <= scene_color_mem_.size)
+        post_small_ = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(scene_color_mem_.base) + at + rows);
+}
+
+PostLut::Row* Renderer::post_direct_rows() const {
+    return post_small_ ? reinterpret_cast<PostLut::Row*>(post_small_) - PostLut::direct_size
+                       : static_cast<PostLut::Row*>(post_lut_mem_.base) + PostLut::size;
 }
 
 void Renderer::draw_upscale_quad() {
@@ -4120,7 +4158,7 @@ void Renderer::draw_upscale_quad() {
     }
 #endif
     if (fragment_post_ && post_impl_ == "lut") {
-        sceGxmSetFragmentTexture(context_, table_unit, direct ? &post_direct_texture_ : &post_lut_texture_);
+        sceGxmSetFragmentTexture(context_, table_unit, direct ? &post_small_texture_ : &post_lut_texture_);
     }
     sceGxmSetFragmentTexture(context_, scene_unit, &scene_texture_);
     sceGxmSetVertexStream(context_, 0, upscale_vertices_);
@@ -4552,7 +4590,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     const bool scaled = scene_target_ != nullptr;
 #ifdef ME_VITA
     // The depth leaves the tiles only for the picture of a death and the light of the air, which read it.
-    const bool keeps_depth = keep_depth || light_.seen || (hit_.seen && hit_.now.lens()) || (death_.depth_terms && death_.shows(screen_fade_));
+    const bool keeps_depth = keep_depth || light_reads_depth() || (hit_.seen && hit_.now.lens()) || (death_.depth_terms && death_.shows(screen_fade_));
     if (scaled) sceGxmDepthStencilSurfaceSetForceStoreMode(
         &scene_depth_, keeps_depth ? SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED
                                    : SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
@@ -5154,7 +5192,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     // scene target is flushed and the texture cache invalidated first.
     const uint64_t t_before_end = sceKernelGetProcessTimeWide();
     if (scaled) {
-        sceGxmMidSceneFlush(context_, SCE_GXM_MEMORY_ATTRIB_READ, nullptr, nullptr);
+        if (!mid_flush_off) sceGxmMidSceneFlush(context_, SCE_GXM_MEMORY_ATTRIB_READ, nullptr, nullptr);
         end_scene(GpuScene::World, false, particle_probe ? gpu_timing_.vertex() : nullptr,
                   particle_probe ? gpu_timing_.fragment() : nullptr);
         if (empty_.target) {
@@ -5315,7 +5353,7 @@ void Renderer::shutdown() {
         for (auto* fs : {me_ui_.pictures, me_ui_.column_fs, me_ui_.veil_fs})
             if (fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fs);
         if (me_ui_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, me_ui_.vs);
-        for (auto* program : {&me_ui_.vertex, &me_ui_.column, &me_ui_.veil})
+        for (auto* program : {&me_ui_.vertex, &me_ui_.column, &me_ui_.veil, &me_ui_.open})
             if (program->id) sceGxmShaderPatcherUnregisterProgram(patcher_, program->id);
         release_light_pass();
         release_hit_pass();
@@ -5394,7 +5432,7 @@ void Renderer::shutdown() {
     std::free(haze_.vertex.data);
     std::free(haze_.fragment.data);
     haze_ = {};
-    for (auto* program : {&me_ui_.vertex, &me_ui_.column, &me_ui_.veil}) std::free(program->data);
+    for (auto* program : {&me_ui_.vertex, &me_ui_.column, &me_ui_.veil, &me_ui_.open}) std::free(program->data);
     me_ui_ = {};
     for (auto& kind : added_) {
         std::free(kind.vertex.data);

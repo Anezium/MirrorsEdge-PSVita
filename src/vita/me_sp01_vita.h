@@ -257,8 +257,18 @@ public:
     struct TakenRow {
         int mesh = -1;
         const Object* component = nullptr;
+        uint64_t made = 0;   // which dropped weapon: the address of one that went can come back
+        bool rests = false;  // a dropped weapon: where it lies has another light than the hand it left
     };
     bool take_row(size_t slot, TakenRow& taken, bool* keep_light) const;
+    static constexpr size_t kMaxDropped = 4;
+    size_t dropped_rows = kMaxDropped;  // a test lowers it, as armed guards in the picture do
+    // Where the picture has a dropped weapon.
+    Vec3 dropped_place(const Object* component) const {
+        for (const auto& own : dropped_)
+            if (own.drawn && own.pose.component() == component) return {own.pose.placement.m[12], own.pose.placement.m[13], own.pose.placement.m[14]};
+        return {};
+    }
     // Null when the vertices of this row are already in their place.
     const Mat4* draw_carry(size_t slot) const;
     // How red a weapon is, 0 to 1: the sign that she can take it. 0 for every other row.
@@ -377,7 +387,24 @@ private:
         int mesh = -1;
         uint64_t serial = 0;
         size_t row = kMaxLiveNpcs;
+        bool rests = false;
+        uint64_t made = 0;
     };
+    // Dropped weapons take the last free rows of the weapons. The policemen come first and fill theirs from the first.
+    struct Dropped {
+        uint64_t made = 0;  // which weapon, 0 for none
+        Object* actor = nullptr;  // of the last capture: only while `drawn`
+        MeWeaponPose pose;
+        Level level;
+        uint64_t serial = 0;
+        size_t row = 0;  // of weapons_
+        int shown = 0;   // the level that its row had room for
+        bool drawn = false;
+    };
+    std::array<Dropped, kMaxDropped> dropped_;
+    void capture_dropped(World& w, size_t guns);
+    void weapon_not_drawn(const Object* weapon, const Object* asset, const char* why);
+    int weapon_mesh_of(const Object* asset, size_t bones, const Object* weapon);
     struct WeaponCache {
         std::vector<AliceDrawVertex> vertices;
         uint64_t serial = 0;

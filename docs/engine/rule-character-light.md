@@ -50,6 +50,9 @@ Vita, computed from instructions), because outside of `World::tick` each query r
 - the collision world remembers what was in the way last for each lamp of each person, in a table of its own
 - people outside of the picture are summed too, so that their light is ready when they come in
 
+A weapon in a hand has the light of the pawn that holds it. A dropped one is an actor of its own, a `TdPickup`, and has the
+light of the place where it lies, by the environment and the channels of its own mesh.
+
 The materials of the guards and of the arms and legs of the player have a second light, the custom lighting "Southern
 hemisphere" of the package. It adds `D * (clamp(edge-z)*desaturate(S, down) + share*clamp(edge+z)*desaturate(S, up))`, z
 being the height of the normal. S is a picture of 2 by 2 pixels. The cooker writes edge, share and the two desaturations in

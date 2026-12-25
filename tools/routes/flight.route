@@ -217,7 +217,8 @@ run 8430 44817 3325 60 5
 run 8395 45055 3325 40 4
 run 8198 45222 3325 45 4
 run 7990 45325 3325 60 4
-mount 7760 45660 3515 80 5
+# The fence: she pulls herself up on it, or vaults it in one go. Both are right, so a pass through the air counts.
+climb 7760 45660 3515 80 5
 run 7700 45850 3325 60 4
 run 7490 46500 3325 80 4
 run 7590 47270 3325 70 4

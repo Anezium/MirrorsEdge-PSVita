@@ -2,6 +2,7 @@
 // the parallel NPC pose/skin dispatch (vita/skin_workers.h). Host-only, no
 // game data: the mesh, clips and cameras are synthetic.
 #include "test.h"
+#include "../../tools/me_skin_rows.h"
 
 #include <cmath>
 #include <cstring>
@@ -474,4 +475,32 @@ TEST(npc_pose_bounds_preserve_tangent_and_invalid_bones) {
             CHECK(!visible || !group.outside(f));
         }
     }
+}
+
+namespace {
+struct TwoWeapons {
+    struct Mesh { std::vector<int> vertices; };
+    std::vector<Mesh> npcs{{std::vector<int>(4)}, {std::vector<int>(9)}};
+    std::vector<size_t> rows{4, 4};
+    int held = 0;
+    std::vector<size_t> draw_capacities() const { return rows; }
+    int draw_mesh(size_t slot) const { return slot ? held : -1; }
+};
+}
+
+// The zone after the lobby of chapter 9 has a larger weapon, and the tools wrote it into the row of the zone before.
+TEST(skin_rows_of_a_tool_follow_the_weapons_of_the_next_zone) {
+    TwoWeapons cast;
+    amr::vita::SkinRows rows;
+    CHECK(rows.fit(cast));
+    CHECK(!rows.fit(cast));
+    cast.held = 1;
+    bool refused = false;
+    try { rows.fit(cast); } catch (const std::runtime_error&) { refused = true; }
+    CHECK(refused);  // the row did not grow with the weapon
+    cast.rows = {4, 9, 9};
+    CHECK(rows.fit(cast));
+    CHECK_EQ(rows.size(), 3u);
+    CHECK_EQ(rows[1].size(), 9u);
+    CHECK(rows.outputs()[1] == rows[1].data());
 }

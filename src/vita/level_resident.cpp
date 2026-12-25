@@ -3,6 +3,7 @@
 #include "vita/beam_sides.h"
 #include "core/cache_hash.h"
 #include "core/engine_clock.h"
+#include "core/gxm_swizzle.h"
 #include "core/host_checks.h"
 
 #include <algorithm>
@@ -22,6 +23,12 @@ namespace {
 uint32_t rounded(uint32_t n, uint32_t a) { return (n + a-1) & ~(a-1); }
 const char* bank(Memory m) {
     return m == Memory::Video ? "cdram" : m == Memory::Contiguous ? "phycont" : "user";
+}
+// A light map of one level whose sides the swizzled layout accepts. Its texels hold four bytes.
+bool tiles(const Image& i) {
+    const auto& t = i.desc;
+    return i.light && !t.swizzled && t.levels == 1 && t.format == uint8_t(TextureFormat::RGB9E5) && gxm_pot_size(t.width) &&
+           gxm_pot_size(t.height) && i.span.bytes == uint32_t(t.width) * t.height * 4;
 }
 struct Reader {
     const uint8_t* p;
@@ -292,6 +299,14 @@ bool Resident::open(const std::string& path, size_t video_limit, bool phy_lights
         why = "stream pool allocation failed";
         return false;
     }
+    tiled_.clear();
+    if (light_tiled) {
+        tiled_.resize(dir_.images.size());
+        for (size_t i = 0; i < tiled_.size(); ++i) {
+            tiled_[i] = tiles(dir_.images[i]);
+            if (tiled_[i]) dir_.images[i].desc.swizzled = 1;  // The descriptor of the renderer follows this.
+        }
+    }
     chunks_.resize(dir_.levels.size());
     failed_.resize(dir_.levels.size());
     named_.resize(dir_.levels.size());
@@ -331,8 +346,27 @@ bool Resident::load(Chunk& chunk) {
                                              reach == reaches_.levels.end() ? nullptr : &reach->second))
         return false;
     mark_.decoded = engine_clock_us();
-    for (auto i : fresh_)
-        if (!read(dir_.images[i].span, image_data(i))) return false;
+    std::vector<uint32_t> rows;
+    // Whole bands of rows, near the 128 KiB of the other reads. The place of the picture is only written, never read.
+    auto read_tiled = [&](const Image& image, uint8_t* p) {
+        const uint32_t w = image.desc.width, h = image.desc.height, band = gxm_band_rows(w, h), size = w * band * 4;
+        if (!p || std::fseek(file.get(), image.span.file, SEEK_SET)) return false;
+        const uint32_t bands = std::max(1u, std::min(128u * 1024 / size, h / band));
+        rows.resize(size_t(w) * band * bands);
+        for (uint32_t y = 0; y < h; y += band * bands) {
+            if (cancel_.load() || std::fread(rows.data(), 4, rows.size(), file.get()) != rows.size()) return false;
+            const auto from = engine_clock_us();
+            for (uint32_t b = 0; b < bands; ++b)
+                gxm_swizzle_band(rows.data() + size_t(w) * band * b, w, h, y + band * b, reinterpret_cast<uint32_t*>(p));
+            mark_.tiled += engine_clock_us() - from;
+        }
+        return true;
+    };
+    for (auto i : fresh_) {
+        const auto& image = dir_.images[i];
+        // Only what open() has changed: a compressed light map is in this order in the pack already.
+        if (!(!tiled_.empty() && tiled_[i] ? read_tiled(image, image_data(i)) : read(image.span, image_data(i)))) return false;
+    }
     return true;
 }
 
@@ -547,13 +581,14 @@ bool Resident::join(bool cancel, std::string& why) {
     const auto& l = dir_.levels[chunk->level];
     if (log_) {
         const auto& m = mark_;
-        char line[256];
+        char line[320];
         std::snprintf(line, sizeof line, "stream_reader level=%s thread=level_display begin_us=%llu read_us=%llu "
-                      "decode_us=%llu end_us=%llu run_us=%llu core=%d priority=%d preempted=%u moved=%u", l.name,
+                      "decode_us=%llu end_us=%llu run_us=%llu core=%d priority=%d preempted=%u moved=%u tile_us=%llu", l.name,
                       (unsigned long long)m.begin, (unsigned long long)(m.read ? m.read - m.begin : 0),
                       (unsigned long long)(m.decoded ? m.decoded - m.read : 0), (unsigned long long)m.end,
                       m.finish.run_us - m.start.run_us, m.finish.core, m.finish.priority,
-                      m.finish.preempted - m.start.preempted, m.finish.moved - m.start.moved);
+                      m.finish.preempted - m.start.preempted, m.finish.moved - m.start.moved,
+                      (unsigned long long)m.tiled);
         log_(line);
     }
     if (cancel || !read_error_.empty()) {
@@ -840,6 +875,7 @@ bool Resident::update(const Names& visible, const Names& ahead, const Retire& re
 }
 
 bool bind_slow = std::getenv("ME_BIND_SLOW") != nullptr;
+bool light_tiled = false;
 
 LevelTables join_level(SceneData& scene, const SceneData& level, const std::function<int(int)>& image,
                        const LevelTexts* texts) {
