@@ -5227,10 +5227,10 @@ ClipInputs clip_inputs(AnimTreeRuntime::Impl* im, int ni, const SeqBinding& entr
     // 0x00d03200, 0x00d03f27: the options of the rotation. The scripts set the
     // three axes alike, so they are read as one.
     if (const Property* p = im->node_props[size_t(ni)].root_rotation_option;
-        (im->td_bot || (im->td_player && im->new_poses)) && p && node->props) {
+        (im->td_bot || im->td_player) && p && node->props) {
         const uint8_t* turn = node->props + p->offset;
-        in.turn = im->td_bot && (turn[0] == 2 || turn[1] == 2 || turn[2] == 2);
-        pose.still = turn[0] && turn[1] && turn[2];  // discarded or given away
+        in.turn = turn[0] == 2 || turn[1] == 2 || turn[2] == 2;
+        pose.still = (im->td_bot || im->new_poses) && turn[0] && turn[1] && turn[2];  // discarded or given away
     }
     pose.still |= in.turn;
     const auto& root = im->node_props[size_t(ni)].root;
@@ -6320,7 +6320,9 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
 }
 
 // 0x00d23c5d: with RMRM_RotateActor the turn of the clip goes to the owner of
-// the mesh, to what he wants to face and to his controller.
+// the mesh, to what he wants to face and to his controller. Policemen and Faith
+// alike: the PC does not ask whose mesh it is.
+bool clips_turn(const AnimTreeRuntime::Impl* im) { return im->td_bot || im->td_player; }
 void turn_with_clip(AnimTreeRuntime::Impl* im, float dt) {
     const int yaw = std::exchange(im->playback_yaw, 0);
     auto& w = *im->world;
@@ -6515,7 +6517,7 @@ void AnimTreeRuntime::tick(float dt) {
         const bool changes = wanted != cached_byte(impl_, mesh, "OldPendingRMM", kRmmIgnore);
         const uint8_t mode = cached_byte(impl_, mesh, "RootMotionMode");
         impl_->planned = false;
-        const bool turns = impl_->td_bot && cached_byte(impl_, mesh, "RootMotionRotationMode") == 1;
+        const bool turns = clips_turn(impl_) && cached_byte(impl_, mesh, "RootMotionRotationMode") == 1;
         if (impl_->td_bot && !frame_observer() && mode == kRmmIgnore && !changes && !turns) {
             // With ignored root motion, defer only per-bone sampling until
             // a script, effect or draw needs it. Pending mode changes and
@@ -6531,7 +6533,7 @@ void AnimTreeRuntime::tick(float dt) {
     }
     impl_->pushes.clear();
     process_root_motion(impl_, dt);
-    if (impl_->td_bot) turn_with_clip(impl_, dt);
+    if (clips_turn(impl_)) turn_with_clip(impl_, dt);
     place_attached();
     if (frame_observer()) {
         const int every = trace_every();

@@ -3205,13 +3205,10 @@ Vec3 me_vault_velocity(Vec3 d, float speed, float vertical, float gravity, float
 MeParkourInput::MeParkourInput(Linker& linker) {
     auto* type = linker.find_class("Engine.AnimSequence");
     if (!type) throw std::runtime_error("missing AnimSequence");
-    const Name retain[]{names().make("StandTurn180Right"), names().make("RunTurn180"),
-                        names().make("JumpTurnFly"), names().make("wallrunvertical180turn"),
-                        names().make("LadderEnterTop"), names().make("LadderExitTopLeftHand"),
+    const Name retain[]{names().make("LadderEnterTop"), names().make("LadderExitTopLeftHand"),
                         names().make("LadderExitTopRightHand"), names().make("PipeExitTopLeftHand"),
                         names().make("PipeExitTopRightHand"),
                         names().make("walkbalancefalloffleft"), names().make("walkbalancefalloffright"),
-                        names().make("Swing180"),
                         names().make("HangCornerOutSideLeft"), names().make("HangCornerOutSideRight"),
                         names().make("HangFreeCornerOutSideLeft"), names().make("HangFreeCornerOutSideRight"),
                         names().make("fallinglandroll"), names().make("landingroll"),
@@ -3266,24 +3263,28 @@ void MeParkourInput::take_root_motion(World& w, Object* pawn) {
     // The PC samples the clip before the mesh follows the turn of this tick: her path is one more tick behind her body.
     const int body = w.get_rot(pawn, "Rotation").yaw, behind = std::exchange(body_yaw_, body);
     const auto state = w.get_byte(pawn, "MovementState");
-    const bool turning = (state == 24 || state == 25 || state == 50 || state == 60) &&
-                         w.get_bool(pawn, "bIsUsingRootRotation");
     auto* mesh = component(w, pawn, "Mesh");
     const bool ladder = state == 21 || state == 22;
     const bool balance_fall = state == 29 && w.get_bool(active_move(w, pawn), "bHasFallen");
     const bool corner = state == 3 && w.get_byte(active_move(w, pawn), "CurrentShimmyMove") == 2;
-    if (!turning && !((state == 10 || ladder || corner || balance_fall) &&
-                      mesh && w.get_byte(mesh, "RootMotionMode") == 3)) {
+    auto* move = active_move(w, pawn);
+    // The clip turns her in the tick of her mesh. Here only the end of a turn on a bar or in the air: the pawn's callback
+    // of the root motion checks the active mesh and sequence before it reverses the grip. The event clears the flag, so
+    // the loss of weight does not call it again.
+    if ((state == 60 || state == 25) && w.get_bool(pawn, "bIsUsingRootRotation")) {
+        auto* node = w.get_object(move, "CurrentCustomAnimNode");
+        if (node && (state == 60 || w.get_name(node, "AnimSeqName") == names().make("JumpTurnFly")) &&
+            !w.get_bool(node, "bPlaying") && w.get_bool(node, "bCauseActorCeaseRelevant"))
+            w.event(node, "OnCeaseRelevant");
+    }
+    if (!((state == 10 || ladder || corner || balance_fall) && mesh && w.get_byte(mesh, "RootMotionMode") == 3)) {
         last_clip_ = nullptr;
         return;
     }
-    auto* move = active_move(w, pawn);
     auto* node = w.get_object(move, "CurrentCustomAnimNode");
     // StartShimmyAroundCorner sets root motion before its timer replaces
     // the previous strafe. Only integrate the pending corner sequence.
-    if (!node || (corner && w.get_name(node, "AnimSeqName") != w.get_name(move, "PendingShimmyCornerAnimation")) ||
-        (state == 25 && w.get_name(node, "AnimSeqName") != names().make("JumpTurnFly")) ||
-        (state == 50 && w.get_name(node, "AnimSeqName") != names().make("wallrunvertical180turn"))) {
+    if (!node || (corner && w.get_name(node, "AnimSeqName") != w.get_name(move, "PendingShimmyCornerAnimation"))) {
         last_clip_ = nullptr;
         return;
     }
@@ -3301,55 +3302,38 @@ void MeParkourInput::take_root_motion(World& w, Object* pawn) {
     last_clip_ = clip;
     last_time_ = time;
     auto root_yaw = [](Quat q) { return ue_round(detmath::atan2(-q.y, q.w) * (65536.f / 3.1415926535897932f)); };
-    if (!turning) {
-        // The shared pose graph can already consume RMM_Accel. Only supply
-        // the missing slot delta, in the PC rig's (+Z forward, -Y up) axes.
-        const auto v = w.get_vec(mesh, "RootMotionVelocity");
-        if (balance_fall && !w.get_bool(node, "bPlaying") && w.get_bool(node, "bCauseActorCeaseRelevant"))
-            w.event(node, "OnCeaseRelevant");  // TdMove_Balance schedules GoIntoFalling. The event clears the flag.
-        if (balance_fall && (v.x || v.y || v.z)) return;
-        // LadderEnterTop's translation stays in its starting frame as the
-        // root turns the pawn through 180 degrees to face the ladder.
-        auto yaw = state == 22 ? w.get_rot(w.get_object(move, "Ladder"), "Rotation").yaw + 32768 : corner ? body : behind;
-        // Corner clips translate in the original facing frame, with +X
-        // towards the left. Remove the rotation already applied to the pawn.
-        if (corner) yaw -= root_yaw(q0);
-        const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
-        // The fall clips use Faith's mesh RotOrigin (0,-16384,16384): +X is left.
-        const float forward = to.z - from.z, right = (corner || balance_fall) ? from.x - to.x : to.x - from.x;
-        Vec3 delta{x*forward - y*right, y*forward + x*right, from.y - to.y};
-        // While a script has the mesh follow the legs, the clip goes along their matrix, not along her body (0x00d23846).
-        if (const auto* legs = w.get_bool(mesh, "bUseLegRotationHack1") ? w.prop_of(mesh, "LocalToLegRotatedWorld") : nullptr) {
-            const auto r = w.get_rot(mesh, "Rotation");
-            float axes[3][3], m[4][4];
-            collision_rot_axes(r.pitch, r.yaw, r.roll, axes[0], axes[1], axes[2]);
-            std::memcpy(m, mesh->props + legs->offset, sizeof m);
-            float in[3];
-            for (int i = 0; i < 3; ++i) in[i] = forward*axes[i][0] + right*axes[i][1] + (from.y - to.y)*axes[i][2];
-            delta = {in[0]*m[0][0] + in[1]*m[1][0] + in[2]*m[2][0], in[0]*m[0][1] + in[1]*m[1][1] + in[2]*m[2][1],
-                     in[0]*m[0][2] + in[1]*m[1][2] + in[2]*m[2][2]};
-        }
-        step_ = {step_.x + delta.x, step_.y + delta.y, step_.z + delta.z};
-        step_state_ = state;
-        // The PC top exit changes to Walking through the sequence's
-        // OnCeaseRelevant -> TdPawn -> TdMove_Climb callback.
-        if (state == 21 && !w.get_bool(node, "bPlaying"))
-            w.event(node, "OnCeaseRelevant");
-        if ((!corner && state != 22) || !w.get_bool(pawn, "bIsUsingRootRotation")) return;
+    // The shared pose graph can already consume RMM_Accel. Only supply
+    // the missing slot delta, in the PC rig's (+Z forward, -Y up) axes.
+    const auto v = w.get_vec(mesh, "RootMotionVelocity");
+    if (balance_fall && !w.get_bool(node, "bPlaying") && w.get_bool(node, "bCauseActorCeaseRelevant"))
+        w.event(node, "OnCeaseRelevant");  // TdMove_Balance schedules GoIntoFalling. The event clears the flag.
+    if (balance_fall && (v.x || v.y || v.z)) return;
+    // LadderEnterTop's translation stays in its starting frame as the
+    // root turns the pawn through 180 degrees to face the ladder.
+    auto yaw = state == 22 ? w.get_rot(w.get_object(move, "Ladder"), "Rotation").yaw + 32768 : corner ? body : behind;
+    // Corner clips translate in the original facing frame, with +X
+    // towards the left. Remove the turn that the mesh gave her up to this tick.
+    if (corner) yaw -= root_yaw(q1);
+    const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
+    // The fall clips use Faith's mesh RotOrigin (0,-16384,16384): +X is left.
+    const float forward = to.z - from.z, right = (corner || balance_fall) ? from.x - to.x : to.x - from.x;
+    Vec3 delta{x*forward - y*right, y*forward + x*right, from.y - to.y};
+    // While a script has the mesh follow the legs, the clip goes along their matrix, not along her body (0x00d23846).
+    if (const auto* legs = w.get_bool(mesh, "bUseLegRotationHack1") ? w.prop_of(mesh, "LocalToLegRotatedWorld") : nullptr) {
+        const auto r = w.get_rot(mesh, "Rotation");
+        float axes[3][3], m[4][4];
+        collision_rot_axes(r.pitch, r.yaw, r.roll, axes[0], axes[1], axes[2]);
+        std::memcpy(m, mesh->props + legs->offset, sizeof m);
+        float in[3];
+        for (int i = 0; i < 3; ++i) in[i] = forward*axes[i][0] + right*axes[i][1] + (from.y - to.y)*axes[i][2];
+        delta = {in[0]*m[0][0] + in[1]*m[1][0] + in[2]*m[2][0], in[0]*m[0][1] + in[1]*m[1][1] + in[2]*m[2][1],
+                 in[0]*m[0][2] + in[1]*m[1][2] + in[2]*m[2][2]};
     }
-    // The PC turn clips use the authored root's Y axis. Integrate the
-    // sampled delta only while UseRootRotation is enabled by the script.
-    const int delta = signed_yaw(root_yaw(q1) - root_yaw(q0));
-    for (auto* actor : {pawn, w.get_object(pawn, "Controller")}) {
-        if (!actor) continue;
-        auto r = w.get_rot(actor, "Rotation");
-        r.yaw = signed_yaw(r.yaw + delta);
-        w.set_rot(actor, "Rotation", r);
-    }
-    // The slot player dispatches OnAnimEnd. The pawn's separate root-motion
-    // callback also checks the active mesh and sequence before reversing grip.
-    // The event clears the flag, so the loss of weight does not call it again.
-    if ((state == 60 || state == 25) && !w.get_bool(node, "bPlaying") && w.get_bool(node, "bCauseActorCeaseRelevant"))
+    step_ = {step_.x + delta.x, step_.y + delta.y, step_.z + delta.z};
+    step_state_ = state;
+    // The PC top exit changes to Walking through the sequence's
+    // OnCeaseRelevant -> TdPawn -> TdMove_Climb callback.
+    if (state == 21 && !w.get_bool(node, "bPlaying"))
         w.event(node, "OnCeaseRelevant");
 }
 
