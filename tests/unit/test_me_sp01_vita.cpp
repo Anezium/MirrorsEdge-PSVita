@@ -515,6 +515,9 @@ TEST(me_sp01_vita_chapter_paths) {
     CHECK_EQ(committed_render_zone(storm, partial, 4), 4);
     CHECK(session.zone_scene_path(2) == stage + "/E2/scene/Escape_p.vsc");
     CHECK(session.zone_scene_path(-1).empty() && session.zone_scene_path(9).empty());
+    // Voices are taken from a folder that holds them, so the folder has to be there.
+    std::filesystem::create_directories(stage + "/audio/FRA");
+    std::ofstream(stage + "/audio/FRA/audio.vap") << "1";
     CHECK(session.zone_audio_dir(0) == stage + "/audio/FRA");
     CHECK(session.zone_audio_dir(0) == session.zone_audio_dir(2));
     CHECK(session.zone_texture_dir(0) == scene);
@@ -1204,6 +1207,8 @@ TEST(me_sp01_vita_zone_swap_contract_is_closed_without_story) {
     const size_t slash = options.stage.find_last_of('/');
     const std::string zone2 = options.stage.substr(0, slash + 1) + "sp01_z2";
     CHECK(session.zone_scene_path(Sp01RenderZone::Zone2) == zone2 + "/scene/Edge_Pt2.vsc");
+    std::filesystem::create_directories(zone2 + "/audio/FRA");
+    std::ofstream(zone2 + "/audio/FRA/audio.vap") << "1";
     CHECK(session.zone_audio_dir(Sp01RenderZone::Zone2) == zone2 + "/audio/FRA");
 
     SceneBindingPlan empty_plan({});
