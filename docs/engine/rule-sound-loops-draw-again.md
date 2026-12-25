@@ -3,8 +3,8 @@ title: Each turn of a sound loop draws its wave and its wait again
 kind: rule
 scope: engine
 status: host-proven
-commits: [d903879c]
-files: [src/core/sound_nodes.cpp, src/core/sound_nodes.h, src/core/audio_data.cpp, src/core/audio_data.h, src/core/audio_runtime.cpp, src/core/audio_runtime.h, tests/unit/test_me_sound_loops.cpp, tests/unit/test_audio_runtime.cpp, tests/unit/test_me_audio.cpp, tests/unit/test_me_ladder.cpp, tools/pc_function_bench/cases_nodes.py, tools/pc_function_bench/host_sound.cpp, CMakeLists.txt]
+commits: [d903879c, aca008d4]
+files: [src/core/sound_nodes.cpp, src/core/sound_nodes.h, src/core/audio_data.cpp, src/core/audio_data.h, src/core/audio_runtime.cpp, src/core/audio_runtime.h, tests/unit/test_me_sound_loops.cpp, tests/unit/test_audio_runtime.cpp, tests/unit/test_me_audio.cpp, tests/unit/test_me_ladder.cpp, tests/unit/test_me_captions.cpp, tools/pc_function_bench/cases_nodes.py, tools/pc_function_bench/host_sound.cpp, CMakeLists.txt]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -21,6 +21,7 @@ have ended, every node there starts afresh (`0x00b7fe50`, `0x00b7fd90`). Only pl
 - A loop with a count plays it once more than the number drawn, and draws the number (`0x00b7e130`).
 - The random choice is that of the PC (`0x00b7ef20`): a child waits until all the others have played, the last one stays
   marked, and an empty slot is picked like another one and is silent (`0x00b7f0ef`).
+  The cook counts it as an empty slot. For a day it counted it as a missing sound and refused every bank (`aca008d4`).
 - `SoundNodeOscillator` (`0x00b7e2e0`) makes the level or the pitch swing: the helicopter, the transformers.
 - A fade goes on while a wave waits for its delay.
 
@@ -36,6 +37,9 @@ have ended, every node there starts afresh (`0x00b7fe50`, `0x00b7fd90`). Only pl
   turns, all 6 waves, waits from 3 to 6 s, never the same wave twice in a row.
 - `me_sound_loop_sirens_change_their_tone`: 1 tone before, 3 now, with lengths of 8 kinds.
 - `audio_mixer_next_turn_of_a_loop_is_heard`: ten turns are heard in full, also when the mixer thread is 20 ticks behind.
+- `me_captions_component_action_arbitration_stop_skip_and_corrupt_fallback` holds the count of the cook: red before `aca008d4`.
+  `me_cook_audio` on the game data, FRA: Flight 393 "missing" sounds before and none now, and the banks of the tutorial and
+  of the Edge are made too.
 - `me_ladder_flight_12037_contact_mix` has new frozen levels for the ladder and the cistern, because the game was right: the
   sounds before them take other numbers from the one random stream. PC proof: function bench, cases `sound_random`,
   `sound_oscillator` and `sound_attenuation`. With the new draws and the distance filter switched off in a trial build all six
