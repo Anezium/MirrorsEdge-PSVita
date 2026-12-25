@@ -45,7 +45,7 @@
 #endif
 #include "automation/device_record.h"
 #include "vita/camera.h"
-#include "vita/gpu_scenes.h"
+#include "vita/gpu_scenes_gxm.h"
 #include "vita/gpu_timing.h"
 #include "vita/present_timing.h"
 #include "vita/presentation_options.h"
