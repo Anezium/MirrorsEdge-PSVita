@@ -3132,14 +3132,14 @@ void Renderer::create_lamp_programs(LogFn log) {
     if (log) log(lamp_.ready ? "render: scene lamps on walls" : "render: scene lamps on walls refused, the walls keep their baked light");
 }
 
-int Renderer::lamp_for(size_t draw) {
+int Renderer::lamp_for(size_t draw, uint32_t channels) {
 #ifdef ME_VITA
     if (levels_) {
         const auto [stream, own] = levels_->source(draw);
-        return LampChoice(scene_lamps_, *stream, own, lamp_surface_).lamp;
+        return LampChoice(scene_lamps_, *stream, own, channels).lamp;
     }
 #endif
-    return LampChoice(scene_lamps_, lod_stream_, draw, lamp_surface_).lamp;
+    return LampChoice(scene_lamps_, lod_stream_, draw, channels).lamp;
 }
 
 void Renderer::set_lamp(const me::PlacedLight& lamp, bool vertex_light, bool srgb, const float wvp[16], float emission,
@@ -4382,7 +4382,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             (uint64_t(uint32_t(slot + 1) & 0xffffu) << 4);
         // Seven bits at the top: the lamp of the draw, after all the draws that have none. A surface without baked light
         // (a screen, a sky) takes no light at all.
-        const int lamp = lamps_on && !masked && !scene_draw_moves(draw) && (vertex_light || lm_slot >= 0) ? lamp_for(i) : -1;
+        const int lamp = lamps_on && !masked && !scene_draw_moves(draw) && (vertex_light || lm_slot >= 0)
+                             ? lamp_for(i, scene_draw_channels(draw, lamp_surface_)) : -1;
         const uint64_t lit_key = key | uint64_t(lamp >= 0 && lamp < 127 ? lamp + 1 : 0) << 57;
         for (; mover <= last; ++mover) {
             if (!shown(mover)) continue;

@@ -1,8 +1,10 @@
+#include "temp_dir.h"
 #include "test.h"
 
 #include <cstdio>
 #include <random>
 
+#include "../../tools/scene_lod_cook.h"
 #include "vita/lamp_light.h"
 
 namespace {
@@ -92,4 +94,61 @@ TEST(me_lamp_of_a_draw_is_the_strongest_that_reaches_it) {
     std::printf("    %d draws with a lamp, %d without, %d points wrong\n", some, none, wrong);
     CHECK(none > 100 && some > 100);
     CHECK_EQ(wrong, 0);
+}
+
+// Meshes of one material share a group, but not those that other lamps light.
+TEST(me_lighting_channels_of_a_mesh_reach_its_group) {
+    SceneData scene;
+    scene.materials.resize(1);
+    const uint32_t window = 1u << 10, wall = 6;
+    for (int i = 0; i < 4; ++i) {
+        SceneDraw d;
+        d.first_vertex = uint32_t(scene.vertices.size());
+        d.first_index = uint32_t(scene.indices.size());
+        d.vertex_count = d.index_count = 3;
+        d.material_index = 0;
+        if (i == 1) d.flags |= scene_channel_flags(4 | window);
+        if (i == 2) d.flags |= scene_channel_flags(0);
+        for (int k = 0; k < 3; ++k) {
+            SceneVertex v{};
+            v.x = float(10 * i + (k == 1));
+            v.y = float(k == 2);
+            scene.vertices.push_back(v);
+            scene.indices.push_back(uint32_t(k));
+        }
+        scene.draws.push_back(d);
+    }
+    CHECK_EQ(scene_draw_channels(scene.draws[0], wall), wall);
+    CHECK_EQ(scene_draw_channels(scene.draws[1], wall), 4 | window);
+    CHECK_EQ(scene_draw_channels(scene.draws[2], wall), 0u);
+
+    SceneLods lods;
+    lods.levels = {"Level"};
+    cook_scene_lods(scene, std::vector<uint32_t>(4, 0), 1000, lods);
+    CHECK_EQ(lods.groups.size(), 3u);
+    for (const auto& c : lods.clusters)
+        CHECK_EQ(scene_draw_channels(scene.draws[c.draw], wall), scene_draw_channels(scene.draws[lods.groups[c.group]], wall));
+
+    amrtest::TempDir dir("amr-lamp-XXXXXX");
+    const std::string source = dir.path + "/source", side = source + ".vsl";
+    std::FILE* f = std::fopen(source.c_str(), "wb");
+    CHECK(f);
+    if (!f) return;
+    std::fputs("scene", f);
+    std::fclose(f);
+    std::string error;
+    SceneLods loaded;
+    CHECK(write_scene_lods(side, source, lods, &error));
+    CHECK(load_scene_lods(side, source, scene, &loaded, &error));
+    scene.draws[3].flags |= scene_channel_flags(window);  // one group, two lights
+    CHECK(!load_scene_lods(side, source, scene, &loaded, &error));
+
+    me::PlacedLight lamp;
+    lamp.radius = 100;
+    lamp.falloff = 2;
+    lamp.color[0] = lamp.color[1] = lamp.color[2] = 1;
+    lamp.channels = window;
+    const auto box = scene_draw_bounds(scene, scene.draws[1]);
+    CHECK_EQ(lamp_of({lamp}, box, scene_draw_channels(scene.draws[1], wall)), 0);
+    CHECK_EQ(lamp_of({lamp}, box, scene_draw_channels(scene.draws[0], wall)), -1);
 }

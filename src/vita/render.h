@@ -633,7 +633,7 @@ private:
     std::vector<me::PlacedLight> scene_lamps_;
     uint32_t lamp_surface_ = 0;
     void create_lamp_programs(LogFn log);
-    int lamp_for(size_t draw);
+    int lamp_for(size_t draw, uint32_t channels);
     void set_lamp(const me::PlacedLight& lamp, bool vertex_light, bool srgb, const float wvp[16], float emission,
                   const float tint[4]);
     const HsrFragment* lit_ = &hsr_[1];  // what family 1 uses for this draw
