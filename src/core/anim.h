@@ -45,7 +45,7 @@ struct CookedBody {
     std::vector<uint8_t> owned;
     const uint8_t* data = nullptr;
     size_t size = 0;
-    size_t tail = 0;
+    size_t tail = 0;  // also set, with ok false, when the list of properties seems to be empty
     bool ok = false;
     std::string error;
 };

@@ -464,6 +464,22 @@ void LimbPull::apply(const SkelMesh& mesh, BoneXform* local) const {
     constexpr float least = 1e-4f;
     const auto above = in_component(mesh, local, mesh.bones[arm].parent);
     const auto high = xform_mul(above, local[arm]), low = xform_mul(high, local[forearm]), wrist = xform_mul(low, local[hand]);
+    const size_t index[] = {arm, forearm, hand};
+    const auto blend = [&](const BoneXform (&bones)[3]) {
+        for (int i = 0; i < 3; ++i) {
+            const auto& parent = i ? bones[i - 1] : above;
+            const auto undo = inverse(parent.rot);
+            BoneXform now{quat_mul(undo, bones[i].rot), quat_rotate(undo, sub(bones[i].pos, parent.pos))};
+            auto& was = local[index[i]];
+            if (strength < .99999f)
+                now = {anim_rotation(was.rot, now.rot, strength, true), along(was.pos, sub(now.pos, was.pos), strength)};
+            was = now;
+        }
+    };
+    if (!bends) {
+        const BoneXform bones[] = {high, low, {turns ? turn : wrist.rot, wrist.pos}};
+        return blend(bones);
+    }
     const auto space = from < 0 ? BoneXform{} : size_t(from) == hand ? wrist : in_component(mesh, local, from);
     const auto end = sub(along(space.pos, quat_rotate(space.rot, place), 1.f), high.pos);
     const auto target = sub(elbow_on_arm ? along(low.pos, quat_rotate(low.rot, elbow), 1.f) : elbow, high.pos);
@@ -501,34 +517,32 @@ void LimbPull::apply(const SkelMesh& mesh, BoneXform* local) const {
         }
     }
     const float sign = from_hand ? -1.f : 1.f;
-    BoneXform bones[] = {{quat_from_axes(along({}, joint, sign), normal), high.pos},
-                         {quat_from_axes(along({}, sub(tip, joint), sign), normal), along(high.pos, joint, 1.f)},
-                         {takes_turn && from >= 0 ? space.rot : wrist.rot, along(high.pos, tip, 1.f)}};
+    const auto turned_to = [&](Vec3 way_of_bone) {
+        const auto bone = along({}, way_of_bone, sign);
+        if (!along_y) return quat_from_axes(bone, normal);
+        return quat_from_axes(normal, bone);
+    };
+    BoneXform bones[] = {{turned_to(joint), high.pos},
+                         {turned_to(sub(tip, joint)), along(high.pos, joint, 1.f)},
+                         {turns ? turn : takes_turn && from >= 0 ? space.rot : wrist.rot, along(high.pos, tip, 1.f)}};
     if (keeps_roll) {
         // The direction of the solution with the roll of before, in the three angles of the engine.
         auto turned = rot_from_quat(bones[0].rot);
         turned.roll = rot_from_quat(high.rot).roll;
         bones[0].rot = quat_from_rot(turned);
     }
-    const size_t index[] = {arm, forearm, hand};
-    for (int i = 0; i < 3; ++i) {
-        const auto& parent = i ? bones[i - 1] : above;
-        const auto undo = inverse(parent.rot);
-        BoneXform now{quat_mul(undo, bones[i].rot), quat_rotate(undo, sub(bones[i].pos, parent.pos))};
-        auto& was = local[index[i]];
-        if (strength < .99999f)
-            now = {anim_rotation(was.rot, now.rot, strength, true), along(was.pos, sub(now.pos, was.pos), strength)};
-        was = now;
-    }
+    blend(bones);
 }
 
-void apply_controls(const std::vector<BoneShift>& shifts, const std::vector<LimbPull>& limbs, const std::vector<BoneTurn>& turns,
+void apply_controls(const std::vector<FaceMove>& face, const std::vector<BoneShift>& shifts, const std::vector<LimbPull>& limbs, const std::vector<BoneTurn>& turns,
                     const std::vector<BoneAim>& arms,
                     const HeadLook& look, const SkelMesh& mesh, const BoneSet* bones, BoneXform* local) {
     const auto wanted = [&](size_t bone) { return !bones || bones->has(bone); };
     const auto of_hand = [&](size_t bone) {
         return std::any_of(limbs.begin(), limbs.end(), [&](const auto& limb) { return limb.hand == bone; });
     };
+    for (const auto& move : face)
+        if (wanted(move.bone)) move.apply(local[move.bone]);
     for (const auto& shift : shifts)
         if (wanted(shift.bone)) shift.apply(mesh, local);
     for (const auto& turn : turns)
@@ -592,7 +606,9 @@ void PosePlan::clear() {
     arms.clear();
     shifts.clear();
     limbs.clear();
+    feet.clear();
     look.clear();
+    face.clear();
     poses = 0;
     discard_root = swings = false;
 }
@@ -876,7 +892,9 @@ void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, B
         out[b] = plan.discard_root && b == root ? reference[b].ref : result.bone(b, reference[b].ref);
         if (!b && plan.swings) plan.swing.apply(out[b], plan.comp_to_mesh);
     });
-    apply_controls(plan.shifts, plan.limbs, plan.turns, plan.arms, plan.look, *plan.mesh, &bones, out);
+    apply_controls(plan.face, plan.shifts, plan.limbs, plan.turns, plan.arms, plan.look, *plan.mesh, &bones, out);
+    for (const auto& foot : plan.feet)
+        if (bones.has(foot.hand)) foot.apply(*plan.mesh, out);
 }
 
 void compose_pose(const SkelMesh& mesh, const std::vector<BoneXform>& local, std::vector<BoneXform>& out) {

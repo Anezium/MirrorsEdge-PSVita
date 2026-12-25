@@ -1543,6 +1543,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
     // SeqAct_Interp: the Play/Reverse/Stop/Pause/ChangeDir inputs act on the
     // running Matinee immediately; they are not queued like other latent ops.
     if (interp_class_ && op->is_a(interp_class_)) {
+        if (level_left(op)) return false;
         Object* seq = sequence_of(op);
         // 0x00e11d1c: an action that runs takes the input without a new activation.
         const bool me = lk_.profile() == GameProfile::MirrorsEdge;
@@ -3994,7 +3995,7 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
         break;
     }
     case KindInterp: {
-        if (!matinee_) {
+        if (!matinee_ || level_left(op)) {
             *finished = true;
             break;
         }
@@ -8037,7 +8038,8 @@ void Kismet::clean_up_level(Object* level) {
         for (auto* op : sequence_objects(seq)) {
             if (!op) continue;
             if (op->is_a(seq_class_)) visit(op);
-            else if (op->is_a(factory) || op->is_a(team) || op->is_a(helicopter)) ops.push_back(op);
+            else if (op->is_a(factory) || op->is_a(team) || op->is_a(helicopter) || (matinee_ && interp_class_ && op->is_a(interp_class_)))
+                ops.push_back(op);
         }
     };
     for (auto* root : roots_) if (root->outer == level) visit(root);
@@ -8046,6 +8048,11 @@ void Kismet::clean_up_level(Object* level) {
     left_levels_.push_back(level);
     const auto destroy = [&](Object* actor) { if (world_.is_live(actor)) world_.destroy(actor); };
     for (auto* op : ops) {
+        if (matinee_ && interp_class_ && op->is_a(interp_class_)) {  // 0x00e44e90
+            matinee_->clean_up(op);
+            for (auto* actor : object_array_values(op, "LatentActors")) object_array_remove(actor, "LatentActions", op);
+            continue;
+        }
         if (op->is_a(helicopter)) {  // 0x01259170
             const auto made = object_array(world_, op, "SpawnedChoppers");
             if (auto* list = object_array_field(op, "SpawnedChoppers")) list->num = 0;

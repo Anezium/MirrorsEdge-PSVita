@@ -1190,6 +1190,57 @@ const pcbench::Register limb("limb", [](Bench& b) {
     };
 });
 
+// The ground under a foot. The hip and the bones below it are 1, 2, 3 of `local`; the world of the bones is `world`.
+const pcbench::Register foot_placement("foot_placement", [](Bench& b) {
+    return [&b] {
+        const auto number = [&](const char* name, int n) -> float& { return b.number(name + std::string("+") + std::to_string(4 * n)); };
+        const auto point = [&](const char* name, int n) { return Vec3{number(name, n), number(name, n + 1), number(name, n + 2)}; };
+        auto* c = b.object("self");
+        auto* pawn = b.object("pawn");
+        SkelMesh mesh;
+        std::vector<BoneXform> local(4);
+        for (int n = 0; n < 4; ++n) {
+            SkelBone bone;
+            bone.parent = n - 1;
+            mesh.bones.push_back(bone);
+            auto& x = local[size_t(n)];
+            float* parts[] = {&x.rot.x, &x.rot.y, &x.rot.z, &x.rot.w, &x.pos.x, &x.pos.y, &x.pos.z};
+            for (int k = 0; k < 7; ++k) *parts[k] = number("local", 8 * n + k);
+        }
+        const BoneSpace space{point("world", 12), {point("world", 0), point("world", 4), point("world", 8)}};
+        LimbPull pull;
+        pull.arm = 1, pull.forearm = 2, pull.hand = 3, pull.along_y = true;
+        pull.from_hand = get_bool(c, "bInvertBoneAxis");
+        pull.joint_flipped = get_bool(c, "bInvertJointAxis");
+        pull.elbow = get_vec(c, "JointTargetLocation");
+        WhoStands who;
+        who.td_pawn = b.loose("td_pawn");
+        who.slope = who.td_pawn && b.world.get_vec(pawn, "Floor").z != 1.f;
+        who.settled = who.td_pawn && b.world.get_float(pawn, "SmoothOffset") == 0.f;
+        who.dt = b.world.get_float(b.object("info"), "DeltaSeconds");
+        std::vector<LimbPull> feet;
+        place_foot(b.world, c, mesh, pull, space, local.data(), who, [&](const FootRay& ray) {
+            const Vec3 ends[] = {ray.hip, ray.end};
+            for (int n = 0; n < 2; ++n)
+                number("ray", 3 * n) = ends[n].x, number("ray", 3 * n + 1) = ends[n].y, number("ray", 3 * n + 2) = ends[n].z;
+            Ground ground;
+            ground.hit = b.loose("met");
+            ground.place = point("place", 0), ground.normal = point("normal", 0);
+            return ground;
+        }, &feet);
+        for (auto& foot : feet) foot.strength = 1.f, foot.apply(mesh, local.data());
+        BoneXform now = local[0];
+        for (int n = 0; n < 3; ++n) {
+            now = xform_mul(now, local[size_t(n) + 1]);
+            const Vec3 rows[] = {quat_rotate(now.rot, {1, 0, 0}), quat_rotate(now.rot, {0, 1, 0}), quat_rotate(now.rot, {0, 0, 1}), now.pos};
+            for (int r = 0; r < 4; ++r) {
+                const float v[] = {rows[r].x, rows[r].y, rows[r].z, r == 3 ? 1.f : 0.f};
+                for (int k = 0; k < 4; ++k) number("out", 16 * n + 4 * r + k) = v[k];
+            }
+        }
+    };
+});
+
 // The arms of Faith in first person: which one follows the view, how much, and where to.
 struct Arms {
     AnimTreeRuntime::Impl im;

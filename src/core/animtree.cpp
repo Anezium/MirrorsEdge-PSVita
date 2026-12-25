@@ -6,12 +6,14 @@
 #include "animtree.h"
 #include "activation_timing.h"
 #include "audio_runtime.h"
+#include "face_anim.h"
 #include "me_body.h"
 #include "me_matinee.h"
 #include "me_parkour.h"
 #include "me_ragdoll.h"
 #include "me_rigid_body.h"
 #include "me_world.h"
+#include "morph.h"
 #include "npc_notifies.h"
 #include "pose_plan.h"
 #include "kismet.h"
@@ -48,12 +50,15 @@
 #include "spawn_cost.h"
 #include "world.h"
 #include "collision.h"
+#include "foot_placement.h"
 #include "host_checks.h"
+#include "me_trace.h"
 #include "movement.h"
 #include "script.h"
 
 namespace amr {
 bool pose_chain_slow = std::getenv("ME_POSE_CHAIN_SLOW") != nullptr;
+bool feet_off = std::getenv("ME_FEET_OFF") != nullptr;
 bool nodes_slow = std::getenv("ME_NODES_SLOW") != nullptr;
 bool node_rows_slow = std::getenv("ME_NODE_ROWS_SLOW") != nullptr;
 bool reach_walk_slow = std::getenv("ME_REACH_WALK_SLOW") != nullptr;
@@ -397,6 +402,7 @@ struct AnimCache : LinkerExtension {
     AnimAssetDecodeSample largest_deferred_sequence;
     AnimAssetDecodeSample largest_deferred_mesh;
     PoseWork pose_work;
+    MeFaces faces;
     struct {
         std::vector<int> masks;
         struct Sum { Vec3 delta{}; float yaw = 0.f, weight = 0.f; };
@@ -1699,6 +1705,13 @@ struct AnimTreeRuntime::Impl {
         Vec3 low{}, high{}, offset{};
     };
     std::vector<LimbControl> limb_controls;  // right hand first: the left one holds what the right one carries
+    struct FootOfTree {
+        Object* object;
+        LimbPull pull;
+        std::vector<int> strength_nodes;
+        bool eased;
+    };
+    std::vector<FootOfTree> foot_controls;
     int grip_node = -1;                      // the UTdAnimNodeIKEffectorController
     TickBool grip_off;
     std::vector<float> scale_rate_base;    // sequence -> BaseSpeed
@@ -2030,6 +2043,30 @@ bool bind_limb(AnimTreeRuntime::Impl* im, Object* control, size_t hand) {
     return true;
 }
 
+// A control that puts a foot on the ground.
+bool bind_foot(AnimTreeRuntime::Impl* im, Object* control, size_t foot) {
+    if (!class_is(control, "TdSkelControlFootPlacement")) return false;
+    const auto& bones = im->mesh_entry->mesh.bones;
+    const int leg = bones[foot].parent, thigh = leg > 0 ? bones[size_t(leg)].parent : 0;
+    if (get_byte(control, "BoneAxis") != 2 || get_byte(control, "JointAxis") != 1 || thigh <= 0 ||
+        get_byte(control, "JointTargetLocationSpace") != 3 || get_bool(control, "bMaintainEffectorRelRot") ||
+        get_bool(control, "bTakeRotationFromEffectorSpace")) {
+        im->world->note_once("animtree: the bones of " + control->path() + " are left alone");
+        return true;
+    }
+    LimbPull pull;
+    pull.arm = size_t(thigh), pull.forearm = size_t(leg), pull.hand = foot;
+    pull.along_y = true;
+    pull.from_hand = get_bool(control, "bInvertBoneAxis");
+    pull.joint_flipped = get_bool(control, "bInvertJointAxis");
+    pull.elbow = get_vec(control, "JointTargetLocation");
+    im->foot_controls.push_back({control, pull, nodes_of_strength(im, control), get_bool(control, "bEnableEaseInOut")});
+    im->control_fields.strength = prop(control, "ControlStrength");
+    im->control_fields.target = prop(control, "StrengthTarget");
+    im->control_fields.left = prop(control, "BlendTimeToGo");
+    return true;
+}
+
 // The hips and the right shoulder of Faith. SwingPose has the two controls of the root.
 bool bind_shift(AnimTreeRuntime::Impl* im, Object* control, size_t bone) {
     if (!im->td_player || !bone || control->cls->name != names().make("SkelControlSingleBone") ||
@@ -2128,6 +2165,7 @@ void bind_control_fields(AnimTreeRuntime::Impl* im, Object* n, bool springs) {
 void bind_turn_controls(AnimTreeRuntime::Impl* im) {
     im->turn_controls.clear();
     im->limb_controls.clear();
+    im->foot_controls.clear();
     im->shift_controls.clear();
     im->arm_controls.clear();
     im->eye_controls.clear();
@@ -2155,6 +2193,7 @@ void bind_turn_controls(AnimTreeRuntime::Impl* im) {
         if (!im->new_poses && (!im->td_player || name != names().make("EyeJoint"))) continue;
         for (int length = 0; control && length < 8; ++length, control = get_object(control, "NextControl")) {
             if (im->new_poses && (bind_limb(im, control, size_t(found->second)) ||
+                                  bind_foot(im, control, size_t(found->second)) ||
                                   bind_shift(im, control, size_t(found->second)) ||
                                   bind_arm(im, control, size_t(found->second)) ||
                                   bind_look(im, control, size_t(found->second)))) continue;
@@ -5850,6 +5889,125 @@ void limb_pulls(AnimTreeRuntime::Impl* im, std::vector<LimbPull>& out) {
     }
 }
 
+// The world of the bones: a point p of them is at origin + axis * p.
+BoneSpace bone_space(AnimTreeRuntime::Impl* im) {
+    const auto& mesh = im->mesh_entry->mesh;
+    const Quat basis = quat_from_rot({mesh.rot_origin[0], mesh.rot_origin[1], mesh.rot_origin[2]});
+    const auto world_of = [&](Vec3 v, bool direction) {
+        v = quat_rotate(basis, v);
+        return animtree_component_to_world(*im->world, im->component, im->owner, &v, direction) ? v : Vec3{};
+    };
+    return {world_of(mesh.mesh_origin, false), {world_of({1, 0, 0}, true), world_of({0, 1, 0}, true), world_of({0, 0, 1}, true)}};
+}
+
+FootControl read_foot(Object* o) {
+    FootControl c;
+    c.offset = get_float(o, "FootOffset");
+    c.most_up = get_float(o, "MaxUpAdjustment"), c.most_down = get_float(o, "MaxDownAdjustment");
+    c.most_turn = get_float(o, "MaxFootOrientAdjust");
+    c.place_speed = get_float(o, "PositionInterpolationSpeed"), c.turn_speed = get_float(o, "RotationInterpolationSpeed");
+    c.bone_axis = get_byte(o, "BoneAxis"), c.up_axis = get_byte(o, "FootUpAxis");
+    c.bone_flipped = get_bool(o, "bInvertBoneAxis"), c.up_flipped = get_bool(o, "bInvertFootUpAxis");
+    c.aligns = get_bool(o, "bAlignFootPlacement"), c.turns = get_bool(o, "bOrientFootToGround");
+    c.only_up = get_bool(o, "bOnlyEnableForUpAdjustment");
+    c.eases_place = get_bool(o, "bInterpolatePosition"), c.eases_turn = get_bool(o, "bInterpolateRotation");
+    c.up_turn = TickOffset<PropKind::Struct>(prop(o, "FootRotOffset")).read(o, Rot3{});
+    c.fresh = get_bool(o, "bResetOnActivated");
+    c.height = get_float(o, "InterpolatedPosition");
+    c.rotation = TickOffset<PropKind::Struct>(prop(o, "InterpolatedRotation")).read(o, Rot3{});
+    return c;
+}
+
+struct WhoStands {
+    bool td_pawn = false, slope = false, settled = false;
+    float dt = 0.f;
+};
+
+// One foot, from the pose without it (PC 0x01223770). Adds nothing when the leg and the foot stay as they are.
+// `ask` gives what the ray meets.
+template<class Ask>
+void place_foot(World& w, Object* control, const SkelMesh& mesh, LimbPull pull, const BoneSpace& space, const BoneXform* local,
+                const WhoStands& who, Ask ask, std::vector<LimbPull>* out) {
+    const auto in_component = [&](const BoneXform* pose, size_t bone) {
+        BoneXform x;
+        for (int b = int(bone); b >= 0; b = b ? mesh.bones[size_t(b)].parent : -1) x = xform_mul(pose[b], x);
+        return x;
+    };
+    auto rules = read_foot(control);
+    const auto hip = in_component(local, pull.arm), foot = in_component(local, pull.hand);
+    const auto ray = foot_ray(rules, space, hip, foot, who.td_pawn);
+    Ground ground = ask(ray);
+    const auto goal = foot_goal(rules, ray, ground, who.slope, who.settled, who.dt);
+    pull.bends = rules.placed;
+    pull.place = space.in(goal);
+    auto moved = foot;
+    if (pull.bends) {
+        thread_local std::vector<BoneXform> leg;
+        leg.assign(local, local + mesh.bones.size());
+        pull.strength = 1.f;
+        pull.apply(mesh, leg.data());
+        moved = in_component(leg.data(), pull.hand);
+    }
+    pull.turns = foot_turn(rules, space, moved, goal, ground, who.slope, who.dt, &pull.turn);
+    w.set_vec(control, "EffectorLocation", goal);
+    w.set_byte(control, "EffectorLocationSpace", 0);
+    w.set_bool(control, "bAdjustFootPlacement", rules.placed);
+    w.set_bool(control, "bAdjustFootRotation", rules.turned);
+    w.set_bool(control, "bResetOnActivated", rules.fresh);
+    w.set_float(control, "InterpolatedPosition", rules.height);
+    TickOffset<PropKind::Struct>(prop(control, "InterpolatedRotation")).write(control, rules.rotation);
+    if (pull.bends || pull.turns) out->push_back(pull);
+}
+
+bool feet_due(AnimTreeRuntime::Impl* im) {
+    return !feet_off && std::any_of(im->foot_controls.begin(), im->foot_controls.end(), [&](const auto& c) {
+        return read_float(c.object, im->control_fields.strength) > 1.e-5f;
+    });
+}
+
+// `pose` gives the local bones of a set, the ones above each foot.
+template<class Pose>
+void place_feet(AnimTreeRuntime::Impl* im, std::vector<LimbPull>& out, Pose pose) {
+    out.clear();
+    if (!feet_due(im)) return;
+    const auto space = bone_space(im);
+    auto& w = *im->world;
+    WhoStands who;
+    who.td_pawn = im->owner && im->owner->is_a(w.linker().find_class("TdGame.TdPawn"));
+    who.slope = who.td_pawn && w.get_vec(im->owner, "Floor").z != 1.f;
+    who.settled = who.td_pawn && w.get_float(im->owner, "SmoothOffset") == 0.f;
+    who.dt = w.get_float(w.world_info(), "DeltaSeconds");
+    static const bool trace = std::getenv("ME_FEET_TRACE") != nullptr;
+    // 0x012c6a90. When the ray meets nothing the PC reads a normal that nobody has written; here the leg then stretches.
+    const auto ask = [&](const FootRay& ray) {
+        SweepHit met;
+        Ground ground;
+        ground.hit = me_trace::movement_hit(w, im->owner, ray.hip, ray.end, {}, 0x2086, met);
+        ground.place = met.location, ground.normal = ground.hit ? met.normal : Vec3{0, 0, 1};
+        if (trace) {
+            const auto at = w.get_vec(im->owner, "Location");
+            std::fprintf(stderr, "foot_ray hip %.3f %.3f %.3f foot %.3f %.3f %.3f end %.3f %.3f %.3f hit %d at %.3f %.3f %.3f floor %.4f level %d settled %d", ray.hip.x - at.x,
+                         ray.hip.y - at.y, ray.hip.z - at.z, ray.foot.x - at.x, ray.foot.y - at.y, ray.foot.z - at.z, ray.end.x - at.x, ray.end.y - at.y,
+                         ray.end.z - at.z, ground.hit, ground.place.x - at.x, ground.place.y - at.y, ground.place.z - at.z, ground.normal.z, !who.slope, who.settled);
+        }
+        return ground;
+    };
+    for (const auto& control : im->foot_controls) {
+        float strength = read_float(control.object, im->control_fields.strength);
+        if (control.eased) strength = strength * strength * (3.f - 2.f * strength);
+        if (strength <= 1.e-5f) continue;
+        BoneSet chain;
+        for (int b = int(control.pull.hand); b >= 0; b = b ? im->mesh_entry->mesh.bones[size_t(b)].parent : -1) chain.set(size_t(b));
+        const size_t before = out.size();
+        place_foot(w, control.object, im->mesh_entry->mesh, control.pull, space, pose(chain), who, ask, &out);
+        if (out.size() > before) out.back().strength = strength;
+        if (trace) {
+            const auto at = w.get_vec(im->owner, "Location"), to = w.get_vec(control.object, "EffectorLocation");
+            std::fprintf(stderr, " goal %.3f %.3f %.3f moves %d strength %.3f bone %u\n", to.x - at.x, to.y - at.y, to.z - at.z, out.size() > before, strength, unsigned(control.pull.hand));
+        }
+    }
+}
+
 // Both attached weapon components request this. Their shared clip
 // contains the full path of the hand, already applied by its socket.
 // Keep the relative motion of the slide, trigger and other child bones.
@@ -5857,7 +6015,12 @@ bool discards_root(AnimTreeRuntime::Impl* im) {
     return im->is_me() && cached_bool(im, im->component, "bForceDiscardRootMotion");
 }
 
-void build_pose_now(AnimTreeRuntime::Impl* im) {
+const std::vector<FaceMove>* face_moves(AnimTreeRuntime::Impl* im) {
+    return im->is_me() ? im->anim_cache->faces.moves(*im->world, im->component, im->mesh_entry->mesh) : nullptr;
+}
+
+// `planned_feet`: the feet of the plan are this moment's, their rays are not asked again.
+void build_pose_now(AnimTreeRuntime::Impl* im, bool planned_feet = false) {
     AMR_COUNT_WORK((++n->poses[work::asking_phase()], n->bones += im->mesh_entry->mesh.bones.size()));
     perf::RootZone<perf::RootPose> zone;
     im->sampled_reach = -1.f;
@@ -5879,12 +6042,17 @@ void build_pose_now(AnimTreeRuntime::Impl* im) {
     const size_t root = size_t(mesh.root_motion_bone);
     if (discard && root < im->local_pose.size()) im->local_pose[root] = im->reference(root);
     if (im->swing && !im->local_pose.empty()) swing_of(im).apply(im->local_pose.front(), im->comp_to_mesh);
+    const auto* face = face_moves(im);
+    im->plan.face.clear();
+    if (face) im->plan.face = *face;
     bone_shifts(im, im->plan.shifts);
     limb_pulls(im, im->plan.limbs);
     bone_turns(im, im->plan.turns);
     arm_aims(im, im->plan.arms);
     head_look(im, im->plan.look);
-    apply_controls(im->plan.shifts, im->plan.limbs, im->plan.turns, im->plan.arms, im->plan.look, mesh, nullptr, im->local_pose.data());
+    apply_controls(im->plan.face, im->plan.shifts, im->plan.limbs, im->plan.turns, im->plan.arms, im->plan.look, mesh, nullptr, im->local_pose.data());
+    if (!planned_feet) place_feet(im, im->plan.feet, [&](const BoneSet&) { return im->local_pose.data(); });
+    for (const auto& foot : im->plan.feet) foot.apply(mesh, im->local_pose.data());
     im->has_root_motion = !discard && acc.root_weight > 0.0f;
     im->root_motion = im->has_root_motion
         ? Vec3{acc.root_delta.x / acc.root_weight, acc.root_delta.y / acc.root_weight, acc.root_delta.z / acc.root_weight}
@@ -6182,7 +6350,7 @@ void check_plan(AnimTreeRuntime::Impl* im, bool root) {
     const auto motion = im->root_motion;
     const bool moves = im->has_root_motion;
     const int yaw = im->playback_yaw;
-    build_pose_now(im);
+    build_pose_now(im, true);
     ++pose_chain_check.plans;
     if (root) pose_chain_check.roots += moves != im->has_root_motion || yaw != im->playback_yaw ||
                                         std::memcmp(&motion, &im->root_motion, sizeof motion) != 0;
@@ -6212,6 +6380,7 @@ bool plan_pose(AnimTreeRuntime::Impl* im, bool root) {
     plan.discard_root = discards_root(im);
     plan.swings = im->swing != nullptr;
     if (plan.swings) plan.swing = swing_of(im);
+    if (const auto* face = face_moves(im)) plan.face = *face;
     bone_shifts(im, plan.shifts);
     limb_pulls(im, plan.limbs);
     bone_turns(im, plan.turns);
@@ -6228,6 +6397,12 @@ bool plan_pose(AnimTreeRuntime::Impl* im, bool root) {
     im->root_motion = im->has_root_motion
         ? Vec3{sum.delta.x / sum.weight, sum.delta.y / sum.weight, sum.delta.z / sum.weight} : Vec3{0, 0, 0};
     if (im->has_root_motion) im->playback_yaw = ue_round(sum.yaw / sum.weight);
+    place_feet(im, plan.feet, [&](const BoneSet& chain) {
+        static std::vector<BoneXform> pose;
+        pose.resize(mesh.bones.size());
+        evaluate_pose(plan, chain, im->anim_cache->pose_work, pose.data());
+        return static_cast<const BoneXform*>(pose.data());
+    });
 #if ME_HOST_CHECKS
     if (pose_chain_check.on) check_plan(im, root);
 #endif
@@ -6247,13 +6422,15 @@ const BoneXform* local_bones(AnimTreeRuntime::Impl* im, const BoneSet& bones) {
     if (!im->planned) return nullptr;
     auto missing = bones.without(im->part_known);
     // A hand that is pulled needs its arm, all above it, and the bone it goes to.
-    for (auto limb = im->plan.limbs.rbegin(); limb != im->plan.limbs.rend(); ++limb) {
-        if (!missing.has(limb->arm) && !missing.has(limb->forearm) && !missing.has(limb->hand)) continue;
-        missing.set(limb->arm), missing.set(limb->forearm), missing.set(limb->hand);
-        for (int bone : {limb->from, int(limb->arm)})
+    const auto whole = [&](const LimbPull& limb) {
+        if (!missing.has(limb.arm) && !missing.has(limb.forearm) && !missing.has(limb.hand)) return;
+        missing.set(limb.arm), missing.set(limb.forearm), missing.set(limb.hand);
+        for (int bone : {limb.from, int(limb.arm)})
             for (int b = bone; b >= 0; b = b ? im->mesh_entry->mesh.bones[size_t(b)].parent : -1)
                 if (!im->part_known.has(size_t(b))) missing.set(size_t(b));
-    }
+    };
+    for (const auto& foot : im->plan.feet) whole(foot);
+    for (auto limb = im->plan.limbs.rbegin(); limb != im->plan.limbs.rend(); ++limb) whole(*limb);
     // An eye is turned from the head, and the head from the chest.
     const auto from_root = [&](int bone) {
         for (int b = bone; b >= 0; b = b ? im->mesh_entry->mesh.bones[size_t(b)].parent : -1)
@@ -6523,6 +6700,14 @@ void me_tick_controls(AnimTreeRuntime::Impl* im, float dt) {
         tick_control(control.object, fields.strength, fields.target, fields.left);
         if (control.kind == Kind::Recoil) tick_recoil(control, dt);
         if (control.kind == Kind::Wall) tick_wall_hand(im, control, dt);
+    }
+    for (const auto& control : im->foot_controls) {
+        if (!control.strength_nodes.empty()) {
+            const float weight = weight_of(control.strength_nodes);
+            write_float(control.object, fields.strength, weight);
+            write_float(control.object, fields.target, weight);
+        }
+        tick_control(control.object, fields.strength, fields.target, fields.left);
     }
     for (const auto& control : im->shift_controls)
         tick_control(control.object, fields.strength, fields.target, fields.left);
@@ -7421,7 +7606,9 @@ bool moves_bones(AnimTreeRuntime::Impl* im, Object* control) {
     const auto& shifts = im->shift_controls;
     const auto& eyes = im->eye_controls;
     const auto& lids = im->lid_controls;
+    const auto& feet = im->foot_controls;
     if (control && (control == im->head_pitch || control == im->head_yaw)) return true;
+    if (std::any_of(feet.begin(), feet.end(), [&](const auto& c) { return c.object == control; })) return true;
     return std::any_of(all.begin(), all.end(), [&](const auto& c) { return c.object == control; }) ||
            std::any_of(eyes.begin(), eyes.end(), [&](const auto& c) { return c.object == control; }) ||
            std::any_of(lids.begin(), lids.end(), [&](const auto& c) { return c.object == control; }) ||
@@ -8396,6 +8583,7 @@ void animtree_preload(Linker& lk, bool defer_optional_clips, bool blade_probe, b
             auto* mesh = get_object(component, "SkeletalMesh");
             if (!mesh) throw VmError{std::string("missing PC player mesh: ") + name};
             add(mesh);
+            for (auto* target : morph_targets(component)) add(target);
             auto* sets = get_array(component, "AnimSets");
             for (int i = 0; sets && i < sets->num; ++i) {
                 auto* clips = get_array(array_object(sets, i), "Sequences");
@@ -8945,6 +9133,7 @@ void animtree_remove_level(World& world, const ObjectSet& removed) {
     erase_keys(c.sequences, removed);
     erase_keys(c.set_bones, removed);
     c.seq_set.remove(removed);
+    c.faces.remove(removed);
     if (!clips.empty()) for (auto& entry : c.sequences) erase_keys(entry.second.bindings, removed);
 }
 
@@ -8957,6 +9146,8 @@ void drop_cache(Linker& lk) {
     lk.animation_cache().reset();
 }
 }  // namespace
+
+MeFaces& animtree_faces(Linker& linker) { return cache(linker).faces; }
 
 void animtree_teardown() {
     for (World* world : live_worlds()) drop_cache(world->linker());

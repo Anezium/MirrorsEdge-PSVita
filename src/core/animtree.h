@@ -40,6 +40,8 @@ class World;
 
 // Mirror's Edge: build each pose whole, not as a plan that gives the bones asked for.
 extern bool pose_chain_slow;
+// The feet keep the pose of the clip on a slope, as before. feet_off.flag, ME_FEET_OFF.
+extern bool feet_off;
 // The tick of a tree visits each node, also those that have no weight and do nothing. idle_nodes_slow.flag
 extern bool idle_nodes_slow;
 // The first question about a socket or the import frame of a mesh decodes the whole mesh once its package
