@@ -2,8 +2,8 @@
 title: Cook every material that Kismet puts on a mesh, and follow the colours that a scene moves
 kind: rule
 scope: engine-in-game-file
-status: proposed
-commits: [af8acf9a, 4130d983]
+status: host-proven
+commits: [af8acf9a, 4130d983, c3bb64ab]
 files: [src/core/me_material_params.h, src/core/natives_engine.cpp, src/core/world.cpp, src/vita/me_scene_material.h, src/vita/scene_worn.h, src/vita/scene_materials.h, src/vita/scene_app.cpp, src/vita/render.cpp, tools/me_worn_materials.h, tools/me_material_states.h, tools/me_diffuse_material.h, tools/me_sp01_cook.cpp]
 games: [Mirror's Edge]
 ---
@@ -36,16 +36,26 @@ PC does.
 
 ### Cost
 COMPUTED: one test of a byte for each visible draw, and at most one more draw record in a level for each surface.
-Two draws of one surface never show together. The memory of the added pictures is not measured yet.
+Two draws of one surface never show together. MEASURED in the cook of Flight (zones E0 and E3): one draw more in each
+zone and 12 pictures, 66,816 bytes, for the advertisement of the lift, which moves. Chapter 9 (E4): the lamp of the
+lift is a tint, so no picture is added.
 
 ## Proof
 - `me_worn_materials_follow_kismet`: the first material before the first frame, a change, no material, an unknown one, the
   level that leaves, and a parameter of the worn material.
 - `me_material_states_tint_with_the_colour_of_a_scene`: the tint, and no work while the colour stays.
-- With the maps: `material_changes_of_kismet_reach_the_picture` (chapter 1) and
-  `me_material_states_retail_moving_colours`. NOT RUN yet.
+- With the maps: `material_changes_of_kismet_reach_the_picture` (chapter 1: the screen of the lift wears the advertisement),
+  `me_material_states_retail_moving_colours` (8 colours of the box scanner, 5 of the lamp of the lift) and
+  `me_flight_lift_buttons_light_up`.
+- The cook of Flight E0 and E3, chapter 6 E3 and chapter 9 E4 ends without an error.
+- Pictures of `me_path_view` in the lift of Flight (`--wear ElevatorAd`): the news before, the advertisement after. The PC picture at that
+  camera is from before the change, so the advertisement has no PC picture beside it.
+- Wrong programs: the change of `SetMaterial` cut off, all draws of a section shown together, and a tint of twice the colour. Each turns its case
+  red.
 
 ## Limits and reuse
 Needs a new cook. Only the static meshes of `DynamicSMActor`: a person of the crowd is dressed in another place. A target
 that is not linked to the op by hand in the map (a variable that is filled in the game) is not found. The blink of
 the scanner has steps of a quarter instead of a ramp.
+
+Seen in the same pictures and not repaired here: the text of the news on that screen is white, and green on the PC.
