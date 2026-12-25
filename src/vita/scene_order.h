@@ -27,7 +27,10 @@ public:
 
     struct Look {
         bool runner_vision = false, white = false, masked_apart = false, decals = false, movers = true;
-        bool operator==(const Look&) const = default;
+        bool operator!=(const Look& o) const {
+            return runner_vision != o.runner_vision || white != o.white || masked_apart != o.masked_apart ||
+                   decals != o.decals || movers != o.movers;
+        }
     };
 
     // visible(draw), srgb(slot), and lack(name) for the first draw that cannot look as cooked.
