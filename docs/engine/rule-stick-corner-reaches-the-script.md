@@ -57,4 +57,5 @@ The angle still comes in through our dead zone. With the thumb at the round edge
 | "Forward" and not "sideways", less than .3 to the side | within 30.7 degrees of forward | within 17.5 degrees |
 
 The second row is open. A wall climb, a speed vault and a step up need "forward", so a thumb 18 to 30 degrees off gets them on the PC and not
-here. It follows from the dead zone that the owner chose, so it is the owner's decision.
+here. It follows from the dead zone that the owner chose, so it is the owner's decision. `forward_hint.flag` gives them:
+[register](rule-forward-hint-of-the-stick.md).
