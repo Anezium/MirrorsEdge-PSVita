@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 172)
+## Optimisations (`perf`, 174)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -73,6 +73,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Find touching actors with a grid that watches memory words](perf-touch-broadphase.md) | engine | host-proven | The touch pass tests each pawn against every actor of the level on every move. |
 | [Flip each skinned row only when its pose changes](perf-row-skin-streams.md) | engine | vita-measured | Guard weapon caching saved skin work but left the two frame banks receiving the same vertices. |
 | [Follow single arrivals and departures in the order of the particle tick](perf-particle-order.md) | engine | host-proven | In the Office fight of Flight, 343 of 1,687 ticks spent about 1.1 million ARM instructions to find in which order the particle components tick. |
+| [Four small savings of the GPU with the same picture](perf-gpu-small.md) | engine | proposed | Each frame pays for work whose result nobody uses. |
 | [Give a requested level more time the longer the game waits for it](perf-stream-wait-budget.md) | engine | host-proven | On the host model with a console 1.3 times slower, six levels of the plaza were shown only at tick 3,084, 683 ticks after their request. |
 | [Give back the spare room of a decoded particle template](perf-particle-template-room.md) | engine | host-proven | Decoded particle templates held 6.6 MB on the host before the Avenue of Flight, the part with the least free memory. |
 | [Give casts of up to 224 units wider windows of their own](perf-wide-trace-windows.md) | engine | host-proven | Hands, ledge probes and tests of a point are longer than a walking step. |
@@ -95,6 +96,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Keep the touch index when the private linker of an arrived level goes](perf-touch-index-arrival.md) | engine | vita-measured | In the frame after each of the seven levels that arrive after the Office, collision took 21 to 28 ms more than in the frames around it (trial 8, three runs). |
 | [Leave early in the actor tick loop](perf-actor-tick-loop.md) | engine | host-proven | The world tick called script `Tick`, state code and timers on every actor. |
 | [Leave the poses and the clips of others alone when a level leaves](perf-unload-animation.md) | engine | host-proven | A departure spends 4.8 of 31.9 ms in the animation trees (host, 41 departures of a Flight run), although the trees of the level itself are few. |
+| [Light maps can be stored in the order that the cache of the GPU likes](perf-light-maps-tiled.md) | engine | proposed | Almost every pixel of the scenery reads its light map, and light maps are the largest pictures: 1024 by 1024 at 4 bytes a texel. |
 | [Light-mapped pixels computed in half, one program per kind of image](perf-scene-pixels-in-half.md) | engine | host-proven | Most of the screen is drawn by one program, `tex_lit_f_post_opaque`. |
 | [List at cook time the native assets that must outlive their package](perf-native-retention.md) | engine | host-proven | Package bytes are freed after loading to save memory, but some assets are decoded later, when gameplay first uses them: animations of enemies to spawn, breakable meshes, terrain. |
 | [Look at the place of an actor's cylinder before its filters](perf-actor-scan-place.md) | engine | host-proven | A trace against the actors looks at 8 to 170 candidates. |

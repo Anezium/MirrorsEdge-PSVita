@@ -378,7 +378,7 @@ int MeUiGxm::draw_frame(const Renderer& renderer) const {
             program = int(column), bound = nullptr;
             sceGxmSetFragmentProgram(ctx, column ? r.column : r.pictures);
             if (!column && (sceGxmReserveFragmentDefaultUniformBuffer(ctx, &to) < 0 || !to ||
-                            sceGxmSetUniformDataF(to, r.tint, 0, 4, white) < 0 || sceGxmSetUniformDataF(to, r.cutoff, 0, 1, &never) < 0)) break;
+                            sceGxmSetUniformDataF(to, r.tint, 0, 4, white) < 0 || (r.cutoff && sceGxmSetUniformDataF(to, r.cutoff, 0, 1, &never) < 0))) break;
         }
         if (column) {
             const auto& c = columns_[size_t(d.column)];

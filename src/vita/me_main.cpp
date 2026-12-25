@@ -86,6 +86,7 @@
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
 #include "vita/gpu_scenes.h"
+#include "vita/gpu_small.h"
 #include "vita/heap_log.h"
 #include "automation/device_record.h"
 #include "vita/scene_app.h"
@@ -1452,6 +1453,12 @@ int main() {
         std::fprintf(file, "ME effects_cheap=%d\n", amr::vita::effects_cheap);
         amr::vita::keep_depth = sceIoGetstat(AMR_VITA_DATA_ROOT "/keep_depth.flag", &mode_stat) == 0;
         std::fprintf(file, "ME keep_depth=%d\n", amr::vita::keep_depth);
+        amr::vita::mid_flush_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/mid_flush_off.flag", &mode_stat) == 0;
+        amr::vita::last_table = sceIoGetstat(AMR_VITA_DATA_ROOT "/last_table.flag", &mode_stat) == 0;
+        amr::vita::open_ui = sceIoGetstat(AMR_VITA_DATA_ROOT "/open_ui.flag", &mode_stat) == 0;
+        amr::vita::depth_when_read = sceIoGetstat(AMR_VITA_DATA_ROOT "/depth_when_read.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME mid_flush_off=%d last_table=%d open_ui=%d depth_when_read=%d\n", amr::vita::mid_flush_off,
+                     amr::vita::last_table, amr::vita::open_ui, amr::vita::depth_when_read);
         amr::ui::menu_shelf = sceIoGetstat(AMR_VITA_DATA_ROOT "/menu_shelf.flag", &mode_stat) == 0;
         std::fprintf(file, "ME menu_shelf=%d\n", amr::ui::menu_shelf);
         amr::director_tracks_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/director_tracks_off.flag", &mode_stat) == 0;
@@ -1637,6 +1644,8 @@ int main() {
         std::fprintf(file, "ME loose_new=%d\n", !amr::loose_old);
         amr::vita::levels::bind_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/bind_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME bind_slow=%d\n", amr::vita::levels::bind_slow);
+        amr::vita::levels::light_tiled = sceIoGetstat(AMR_VITA_DATA_ROOT "/light_tiled.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME light_tiled=%d\n", amr::vita::levels::light_tiled);
         amr::vita::lock_retry = sceIoGetstat(AMR_VITA_DATA_ROOT "/lock_retry.flag", &mode_stat) == 0;
         std::fprintf(file, "ME lock_retry=%d\n", amr::vita::lock_retry);
         amr::vita::display_apart = sceIoGetstat(AMR_VITA_DATA_ROOT "/display_apart.flag", &mode_stat) == 0;
