@@ -3,7 +3,7 @@ title: A clip with root motion carries her, whatever the move
 kind: rule
 scope: engine
 status: host-proven
-commits: [05d6d5ee, 575bbc4d, 0284e234, 78319f78, 4ba13a97]
+commits: [05d6d5ee, 575bbc4d, 0284e234, 78319f78, 4ba13a97, 3546ab16]
 files: [src/core/animtree.cpp, src/core/movement.cpp, src/core/me_parkour.cpp, tests/unit/test_me_sp01_vita.cpp, tools/pc_function_bench/cases_anim.py]
 games: [Mirror's Edge]
 ---
@@ -33,7 +33,7 @@ Three rules of the PC were missing.
   root motion). She stood still for that tick, and the kick was 3.5 too high.
 - `clip_root_motion` reads `bIgnoreRootOffset`.
 - `SetRootBoneAxisOption` is a native now (commit 575bbc4d): without it, a death on her feet drifted on after its clip.
-- Removed: `recover_slot_root` and its list of moves (roll, stumbles, kicks), and the special case of the missed disarm.
+- Removed: `recover_slot_root` and its list of moves (roll, stumbles, kicks), and the special case of the missed disarm (3546ab16).
 
 ## Why it is safe
 There is no name of a move or of a clip any more. A clip moves an actor only while its script asks for it (`RootMotionMode`).
