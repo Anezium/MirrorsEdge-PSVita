@@ -45,8 +45,8 @@ Three separate faults hid the Remington 870:
   both arms out. `init_graph` puts the loaded copy (`Linker::loaded_copy`) in the component on its first use.
 - Asset names are compared without case. The sniper template says `SK_TKY_Cop_Swat_Sniper`, the package
   `SK_TKY_Cop_SWAT_Sniper`: with an exact comparison the body was missing.
-- The lens of the M95 has no picture, only a reflection times 0.1. `me_scope_lens_map` writes one dark colour for it, the
-  mean of that formula over the directions it can reflect.
+- The lens of the M95 has no picture. Its colour comes from its graph, like every material without a picture: see
+  [the bodies of the enemies](rule-enemy-bodies-from-templates.md).
 
 ## Why it is safe
 An import that was resolved at boot takes the same path as before. A level kept in memory from the zone before is not
