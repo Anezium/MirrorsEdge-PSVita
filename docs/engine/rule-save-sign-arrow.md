@@ -3,7 +3,7 @@ title: The arrow of the save sign
 kind: rule
 scope: game
 status: host-proven
-commits: [68b4134c, WILLBE]
+commits: [68b4134c, e4a295d4]
 files: [src/core/ui/save_sign.h, src/core/ui/widget_objects.cpp, tests/unit/test_save_sign.cpp, tests/test_me_menus_play.py]
 games: [Mirror's Edge]
 ---
