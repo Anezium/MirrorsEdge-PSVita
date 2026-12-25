@@ -23,6 +23,7 @@
 #include "vita/me_aircraft.h"
 #include "vita/me_characters.h"
 #include "vita/me_crowd_draw.h"
+#include "vita/me_mark_draw.h"
 #include "vita/me_mesh_level.h"
 #include "vita/npc_cull.h"
 
@@ -307,6 +308,8 @@ public:
 
     // The people in the street, null without crowd.flag. Give them their vertices before skin_multi().
     MeCrowdDraw* people() const { return people_.get(); }
+    // The marks of shots, null without marks.tsv.
+    MeMarkDraw* marks() const { return marks_.get(); }
 
     AliceMesh upper;
     std::vector<AliceMesh> parts, npcs;
@@ -445,6 +448,7 @@ private:
     std::vector<BoneXform> next_pose_;
     std::vector<BoneXform> pose_;
     std::unique_ptr<MeCrowdDraw> people_;
+    std::unique_ptr<MeMarkDraw> marks_;
     DrawnPoses drawn_;  // writes to pose_, to the poses of npc_runtime_ and to those of people_
     Mat4 placement_;
     std::vector<Mat4> palette_;

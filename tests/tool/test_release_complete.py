@@ -34,7 +34,7 @@ class Complete(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.src, self.out, self.game = (Path(folder.name) / n for n in ("src", "out", "game"))
         self.put(self.game / "TdGame/Config/DefaultEngine.ini", SETTINGS)
-        for name, text in (("me_cook_films.py", "x"), ("me_cook_menus.cpp", "x"), ("me_cook_characters.cpp", 'if (a == "--crowd")')):
+        for name, text in (("me_cook_films.py", "x"), ("me_cook_menus.cpp", "x"), ("me_cook_characters.cpp", 'if (a == "--crowd") if (a == "--marks")')):
             self.put(self.src / "tools" / name, text)
         for bank in complete.BANKS:
             for language in ("FRA", "INT"):
@@ -54,6 +54,9 @@ class Complete(unittest.TestCase):
         for folder in complete.CROWDS:
             self.put(self.out / folder / "crowd.list", "mesh\tPeds.Man\tcrowd-man.vsk\nclothes\tPeds.A\t0\t0\n")
             self.put(self.out / folder / "crowd-man.vsk", "x")
+        for folder in complete.MARKS:
+            self.put(self.out / folder / "marks.tsv", "sheet\t8\t1\nFx.Metal\t0\nFx.None\t-1\n")
+            self.put(self.out / folder / "marks.vtex", "x")
 
     def put(self, path, text):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -72,7 +75,8 @@ class Complete(unittest.TestCase):
     def test_each_thing_that_goes_is_named(self):
         for path in ("films", "films/films.tsv", "films/scene_02_INT.mp4", "films/startupmovie_-.mp4", "menus.meup", "languages.txt", "menus",
                      "menus/city", "game", "game/Engine/Config/BaseEngine.ini", "game/TdGame/Config", "game/TdGame/Localization/FRA", "sp01_z0/audio/FRA", "sp01_z2/audio/INT/audio.vst", "audio/FRA/audio.vap", "sp01b/characters/crowd.list",
-                     "sp01_z0/scene/characters/crowd.list", "sp01_z0/scene/characters/crowd-man.vsk"):
+                     "sp01_z0/scene/characters/crowd.list", "sp01_z0/scene/characters/crowd-man.vsk", "sp00/characters/marks.tsv",
+                     "sp01b/characters/marks.vtex"):
             with self.subTest(path):
                 kept, gone = self.out / path, self.out.parent / "gone"
                 shutil.move(kept, gone)
@@ -98,6 +102,10 @@ class Complete(unittest.TestCase):
         self.put(self.out / "sp01b/E1/scene/Escape_p.vsc", "cooked again")
         self.assertEqual(self.missing(), ["draw distances: sp01b/levels.reach is of other scenes"])
 
+    def test_a_sheet_of_marks_without_a_cell_is_red(self):
+        self.put(self.out / "sp00/characters/marks.tsv", "sheet\t1\t0\nFx.None\t-1\n")
+        self.assertEqual(self.missing(), ["marks: sp00/characters/marks.tsv names no picture"])
+
     def test_an_empty_file_is_a_missing_one(self):
         self.put(self.out / "films/scene_01_FRA.mp4", "")
         self.assertEqual(self.missing(), ["films: scene_01_FRA.mp4 is not there", "films: scene_01 has no voices in FRA"])
@@ -118,6 +126,7 @@ class Complete(unittest.TestCase):
         for name in ("films", "menus"):
             shutil.rmtree(self.out / name)
         (self.out / complete.CROWDS[0] / "crowd.list").unlink()
+        (self.out / complete.MARKS[0] / "marks.tsv").unlink()
         self.assertEqual(self.missing(), [])
 
 
@@ -136,6 +145,7 @@ class Recipe(unittest.TestCase):
 
     def test_the_characters_and_the_pedestrians_come_from_this_cook(self):
         self.assertEqual(re.findall(r'people --crowd "\$T" \$c (.*?) >', self.cook), ['"$T/sp01_z0"', '"${E[@]}"'])
+        self.assertEqual(re.findall(r'people --marks (.*?); }', self.cook), ['"$C" $c "$T/sp00"', '"$T" $c "$T/sp01_z0"', '"$T" $c "${E[@]}"'])
         self.assertLess(self.cook.index('people --cast "$C"'), self.cook.index('people "$C" $c'), "--cast shrinks two pictures of the tutorial")
         for name in ("cook.sh", "env.sh"):
             self.assertNotRegex((RECIPE / name).read_text(encoding="utf-8"), "PREVIOUS_OUT|CAST_ROOT")

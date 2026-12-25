@@ -13,6 +13,7 @@ from pathlib import Path
 
 BANKS = ("audio", "sp01_z0/audio", "sp01_z2/audio", "sp01b/audio")
 CROWDS = ("sp01b/characters", "sp01_z0/scene/characters")
+MARKS = ("sp00/characters", *CROWDS)
 
 
 def filled(path):
@@ -125,6 +126,17 @@ def crowd(out):
                 yield f"crowd: {folder}/{row[2] if len(row) > 2 else '?'} is not there"
 
 
+def marks(out):
+    """The pictures of the bullet marks: a sheet for each chapter, and a table that gives at least one cell."""
+    for folder in MARKS:
+        table = out / folder / "marks.tsv"
+        rows = [r.split("\t") for r in table.read_text(encoding="utf-8").splitlines()] if filled(table) else []
+        if not any(len(r) == 2 and r[1].isdigit() for r in rows):
+            yield f"marks: {folder}/marks.tsv names no picture"
+        if not filled(out / folder / "marks.vtex"):
+            yield f"marks: {folder}/marks.vtex is not there"
+
+
 def check(src, out, game, languages):
     missing = list(voices(out, languages))
     if (src / "tools/me_cook_films.py").is_file():
@@ -135,6 +147,8 @@ def check(src, out, game, languages):
         missing += reach(out)
     if '"--crowd"' in (src / "tools/me_cook_characters.cpp").read_text(encoding="utf-8"):
         missing += crowd(out)
+    if '"--marks"' in (src / "tools/me_cook_characters.cpp").read_text(encoding="utf-8"):
+        missing += marks(out)
     return missing
 
 

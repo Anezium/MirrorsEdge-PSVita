@@ -81,13 +81,13 @@ gather
 # cuts two pictures of the tutorial to a quarter, and the plain call writes them whole.
 people() { $L/me_cook_characters "$@"; }
 E[0]=$G/sp01b/E0; for n in 1 2 3 4 5 6 7 8; do E[$n]=$S/zone$n/sp01b/E$n; done
-room; ( c=$O/sp00/characters; { people --cast "$C" "$T/sp00" $c; mv $c/cast.tsv $c/cast-sp00.tsv; people "$C" $c; } >characters-tutorial.log 2>&1; echo characters-tutorial-ok ) & job characters-tutorial.log
+room; ( c=$O/sp00/characters; { people --cast "$C" "$T/sp00" $c; mv $c/cast.tsv $c/cast-sp00.tsv; people "$C" $c; people --marks "$C" $c "$T/sp00"; } >characters-tutorial.log 2>&1; echo characters-tutorial-ok ) & job characters-tutorial.log
 room; ( c=$O/sp01_z0/scene/characters; { people --sp01 "$T" "$T/sp01_z0" $c; people --cast "$T" "$T/sp01_z0" $c; mv $c/cast.tsv $c/cast-z0.tsv
-  people --cast-list $c; } >characters-edge.log 2>&1; echo characters-edge-ok
+  people --cast-list $c; people --marks "$T" $c "$T/sp01_z0"; } >characters-edge.log 2>&1; echo characters-edge-ok
   people --crowd "$T" $c "$T/sp01_z0" >pedestrians-edge.log 2>&1; echo pedestrians-edge-ok ) & job characters-edge.log pedestrians-edge.log
 room; ( c=$O/sp01b/characters; { people --sp01 "$T" "$T/sp01_z0" $c
   for n in 0 1 2 3 4 5 6 7 8; do people --bots "$T" ${E[$n]} $c; people --cast "$T" ${E[$n]} $c; mv $c/cast.tsv $c/cast-F$n.tsv; done
-  people --cast-list $c; } >characters-flight.log 2>&1; echo characters-flight-ok
+  people --cast-list $c; people --marks "$T" $c "${E[@]}"; } >characters-flight.log 2>&1; echo characters-flight-ok
   people --crowd "$T" $c "${E[@]}" >pedestrians-flight.log 2>&1; echo pedestrians-flight-ok ) & job characters-flight.log pedestrians-flight.log
 gather
 # the texts, the letters and the captions; the captions stand in every bank, under the English voices where a language has none

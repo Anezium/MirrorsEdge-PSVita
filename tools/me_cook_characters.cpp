@@ -26,6 +26,7 @@
 #include "core/texture.h"
 #include "host/bc3_alpha.h"
 #include "host/vsk_write.h"
+#include "me_mark_cook.h"
 #include "vita/alice_file.h"
 #include "vita/skin_neon.h"
 
@@ -1298,7 +1299,57 @@ void configure_enemy_clips(Actor& actor) {
 
 }  // namespace
 
+// The sheet of the marks of a chapter: marks.vtex, and marks.tsv with the cell of each material.
+void cook_marks(const fs::path& data, const fs::path& output, const std::vector<fs::path>& zones) {
+    fs::create_directories(output);
+    std::map<std::string, me::MarkPicture> found;
+    std::map<std::string, std::string> left;
+    for (const auto& zone : zones) {
+        MeRuntime runtime;
+        boot_cast(runtime, data, zone);
+        auto& lk = runtime.linker;
+        Cook cook(lk, data / "game/TdGame/CookedPC", output, 512, "Marks " + zone.string(), false);
+        const auto load = [&](Object* tex) {
+            TextureData image;
+            std::string why;
+            if (!tex || !load_texture(tex, cook.owners, 256, &image, &why)) throw std::runtime_error((tex ? tex->path() : "no picture") + ": " + why);
+            return image;
+        };
+        for (size_t i = 0; i < lk.packages().size(); ++i)
+            for (auto* o : lk.package_exports(i)) {
+                if (!me::script_decal(o)) continue;
+                auto* material = apt::property(o, "DecalMaterial").object();
+                if (!material || found.count(material->path()) || left.count(material->path())) continue;
+                me::MarkPicture picture;
+                std::string why;
+                if (me::mark_picture(lk, material, load, picture, why)) found.emplace(material->path(), std::move(picture));
+                else left.emplace(material->path(), why);
+            }
+    }
+    std::vector<me::MarkPicture> all;
+    std::ostringstream list;
+    for (auto& [path, picture] : found) {
+        std::printf("mark %s factor %.3f to %.3f\n", path.c_str(), picture.least, picture.most);
+        // One that leaves the wall as it is has no cell.
+        list << path << '\t' << (picture.least > .998f && picture.most < 1.002f ? -1 : int(all.size())) << '\n';
+        if (!(picture.least > .998f && picture.most < 1.002f)) all.push_back(std::move(picture));
+    }
+    for (const auto& [path, why] : left) std::printf("left %s: %s\n", path.c_str(), why.c_str());
+    int across = 1;
+    while (size_t(across) * across < all.size()) across *= 2;
+    bool brightens = false;
+    std::string why;
+    const auto sheet = me::mark_sheet(all, across, &brightens);
+    if (!write_vita_texture(sheet, (output / "marks.vtex").string(), &why)) throw std::runtime_error("marks.vtex: " + why);
+    std::ofstream(output / "marks.tsv", std::ios::binary) << "sheet\t" << across << '\t' << brightens << '\n' << list.str();
+    std::printf("marks %zu on a sheet of %d cells a row, %d a side, %s\n", all.size(), across, across * me::kMarkCell, brightens ? "brightens" : "darkens");
+}
+
 int main(int argc, char** argv) try {
+    if (argc >= 5 && std::string(argv[1]) == "--marks") {
+        cook_marks(argv[2], argv[3], {argv + 4, argv + argc});
+        return 0;
+    }
     if (argc == 5 && std::string(argv[1]) == "--cast") {
         cook_cast(argv[2], argv[3], argv[4]);
         return 0;
@@ -1396,6 +1447,7 @@ int main(int argc, char** argv) try {
                              "       me_cook_characters --cast <data root> <zone with plain/> <characters directory>\n"
                              "       me_cook_characters --bots <data root> <zone with plain/> <characters directory>\n"
                              "       me_cook_characters --cast-list <characters directory with cast-*.tsv>\n"
+                             "       me_cook_characters --marks <data root> <characters directory> <zones with plain/>\n"
                              "       me_cook_characters --sp01 <data root> <sp01 stage> <output directory>\n");
         return 2;
     }

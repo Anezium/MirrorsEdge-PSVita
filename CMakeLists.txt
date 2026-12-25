@@ -203,7 +203,7 @@ endif()
 configure_file(src/core/collision_revision.h.in generated/collision_revision.h @ONLY)
 
 list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp src/core/particle_image.cpp
-  src/core/particle_program.cpp src/core/particle_life.cpp src/core/particle_visual.cpp
+  src/core/particle_program.cpp src/core/particle_life.cpp src/core/particle_visual.cpp src/core/me_decal_marks.cpp
   src/core/particle_collision.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_level_loader.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_package_loader.cpp src/core/native_retention.cpp)
@@ -274,7 +274,7 @@ endif()
 set(AMR_SKIN_WORKERS 3 CACHE STRING "Skin participants including main (1..3)")
 add_library(amr_skin STATIC src/vita/skin_workers.cpp)
 target_sources(amr_skin PRIVATE src/vita/frame_pipeline.cpp src/vita/frame_probe.cpp src/vita/skin_kernel.cpp
-               src/vita/me_mesh_level.cpp src/vita/me_crowd_draw.cpp)
+               src/vita/me_mesh_level.cpp src/vita/me_crowd_draw.cpp src/vita/me_mark_draw.cpp)
 target_link_libraries(amr_skin PUBLIC amr_core)
 target_compile_definitions(amr_skin PUBLIC AMR_SKIN_WORKERS=${AMR_SKIN_WORKERS})
 if(AMR_VITA)
@@ -303,7 +303,7 @@ if(AMR_VITA)
   endif()
   set(vita_scene_sources src/vita/scene_app.cpp src/vita/render.cpp src/vita/particle_render.cpp
     src/vita/scene_file.cpp src/vita/camera.cpp src/vita/npc_light.cpp src/vita/npc_cull.cpp
-    src/vita/skin_ring.cpp src/vita/crowd_render.cpp src/vita/gpu_timing.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_cheap.cpp src/vita/render_cheap_grade.cpp src/vita/render_hit.cpp)
+    src/vita/skin_ring.cpp src/vita/crowd_render.cpp src/vita/mark_render.cpp src/vita/gpu_timing.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_cheap.cpp src/vita/render_cheap_grade.cpp src/vita/render_hit.cpp)
   if(ME_VITA)
     set(vita_app me_vita)
     add_executable(me_vita src/vita/me_main.cpp ${vita_scene_sources})
@@ -1087,7 +1087,7 @@ else()
     tests/unit/test_me_kismet_handlers.cpp tests/unit/test_me_kismet_graphs.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_respawn_reload.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_training.cpp)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_weapon_visual.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_weapon_visual.cpp tests/unit/test_me_decal_marks.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_stuck_playtest2.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_slide_pose.cpp src/vita/me_characters.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_walking_collision.cpp)

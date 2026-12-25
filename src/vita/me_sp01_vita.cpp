@@ -777,6 +777,11 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
             people_.reset();
         }
     }
+    marks_ = std::make_unique<MeMarkDraw>();
+    if (std::string why; !marks_->load(w, dir, why)) {
+        undrawn_.push_back("the marks of shots: " + why);
+        marks_.reset();
+    }
 
     struct Spec {
         Sp01NpcMeshKind kind;
@@ -1148,6 +1153,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         }
     }
     if (people_) people_->hide();
+    if (marks_) marks_->capture(w);
     if (pose_.empty()) return false;
     if (cost) cost->player = lap();
     if (!npc_available()) {

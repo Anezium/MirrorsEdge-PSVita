@@ -4,11 +4,13 @@
 #include <cstring>
 #include <random>
 #include <stdexcept>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "core/animtree.h"
 #include "core/audio_runtime.h"
+#include "core/me_decal_marks.h"
 #include "core/me_runtime.h"
 #include "core/me_world.h"
 #include "core/particle_source.h"
@@ -36,6 +38,52 @@ struct WeaponTestOptions {
     }
 };
 
+}  // namespace
+
+namespace {
+void give(Function* fn, uint8_t* args, const char* name, const void* data, size_t size) {
+    auto* p = fn->find_prop(names().make(name));
+    if (!p) throw std::runtime_error(name);
+    std::memcpy(args + p->offset, data, size);
+}
+
+// The scripts keep 100 marks, the oldest goes first. Each lives 30 seconds (0x00fc3940).
+void marks_end(World& w) {
+    auto& marks = *w.decal_marks();
+    if (marks.marks().empty()) return;
+    const auto manager = std::find_if(w.actors().begin(), w.actors().end(), [](Object* o) { return apt::is_a(o, "DecalManager"); });
+    CHECK(manager != w.actors().end());
+    if (manager == w.actors().end()) return;
+    auto* first = marks.marks()[0].component;
+    auto* material = w.get_object(first, "DecalMaterial");
+    auto* on = w.get_object(first, "HitComponent");
+    const Vec3 at = w.get_vec(first, "Location");
+    const Rot3 way = w.get_rot(first, "Orientation");
+    const float side = 12, thick = 10, life = 30;
+    const auto shoot = [&] {
+        w.event_parms(*manager, "SpawnDecal", [&](Function* fn, uint8_t* args) {
+            give(fn, args, "DecalMaterial", &material, sizeof material);
+            give(fn, args, "DecalLocation", &at, sizeof at);
+            give(fn, args, "DecalOrientation", &way, sizeof way);
+            for (const char* k : {"Width", "Height"}) give(fn, args, k, &side, sizeof side);
+            give(fn, args, "Thickness", &thick, sizeof thick);
+            give(fn, args, "HitComponent", &on, sizeof on);
+            give(fn, args, "InDecalLifeSpan", &life, sizeof life);
+        });
+    };
+    for (int i = 0; i < 120; ++i) shoot();
+    CHECK_EQ(marks.marks().size(), size_t(100));
+    std::set<Object*> each;
+    for (const auto& mark : marks.marks()) each.insert(mark.component);
+    CHECK_EQ(each.size(), size_t(100));
+    marks.tick(*manager, 29.9f);
+    CHECK_EQ(marks.marks().size(), size_t(100));
+    marks.tick(*manager, .2f);
+    CHECK_EQ(marks.marks().size(), size_t(0));
+    shoot();  // from the pool
+    CHECK_EQ(marks.marks().size(), size_t(1));
+    marks.tick(*manager, 31);
+}
 }  // namespace
 
 TEST(me_weapon_visual_sp00_disarm_and_fire) {
@@ -76,13 +124,14 @@ TEST(me_weapon_visual_sp00_disarm_and_fire) {
     PlayerCameraPOV view;
     int frame = 0;
     auto step = [&](int count, uint32_t buttons = 0, uint8_t ly = 128,
-                    uint8_t lx = 128, uint8_t rx = 128) {
+                    uint8_t lx = 128, uint8_t rx = 128, uint8_t ry = 128) {
         PadSample pad{};
         pad.dt = 1.f / 30.f;
         pad.buttons = buttons;
         pad.ly = ly;
         pad.lx = lx;
         pad.rx = rx;
+        pad.ry = ry;
         for (int i = 0; i < count; ++i) {
             hud.tick((frame + 1) * 1000 / 30 - frame * 1000 / 30);
             ++frame;
@@ -204,6 +253,26 @@ TEST(me_weapon_visual_sp00_disarm_and_fire) {
           gun_tree->find_sequence(fire) == arms_tree->find_sequence(fire));
     step(8);
     CHECK_NEAR(slide(), rest, .01f);
+    // That bullet went into the sky. The next one meets the roof and leaves its mark there (0x00fc73f0).
+    auto* eyes = w.get_object(game.pawn, "Controller");
+    const auto ahead = w.get_rot(eyes, "Rotation");
+    step(12, 0, 128, 128, 128, 255);
+    std::printf("she looks from %d to %d\n", ahead.pitch, w.get_rot(eyes, "Rotation").pitch);
+    step(3, MeSquare);
+    step(8);
+    const auto& marks = w.decal_marks()->marks();
+    std::printf("marks %zu faces %zu material %s\n", marks.size(), marks.empty() ? 0 : marks[0].corners.size() / 3,
+                marks.empty() ? "-" : w.get_object(marks[0].component, "DecalMaterial")->path().c_str());
+    CHECK(!marks.empty());
+    for (const auto& mark : marks) {
+        const Vec3 at = w.get_vec(mark.component, "Location"), n = w.get_vec(mark.component, "HitNormal");
+        CHECK(!mark.corners.empty() && mark.shown);
+        // `new` with a template: the flags of its word come along, not only the last one of the class.
+        CHECK(w.get_bool(mark.component, "bProjectOnBSP") && w.get_bool(mark.component, "bProjectOnStaticMeshes"));
+        for (const auto& c : mark.corners)
+            CHECK(std::abs((c.at.x - at.x) * n.x + (c.at.y - at.y) * n.y + (c.at.z - at.z) * n.z) < 8.f);
+    }
+    marks_end(w);
     step(26);
     step(3, MeTriangle);
     step(90);
