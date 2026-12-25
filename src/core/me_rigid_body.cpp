@@ -266,7 +266,7 @@ void MeRigidBodies::Body::step(float gravity, float dt, const std::vector<Plane>
 bool MeRigidBodies::drives(World& w, const Object* actor) {
     if (!actor || w.get_byte(const_cast<Object*>(actor), "Physics") != 10) return false;
     const auto& lk = w.linker();
-    // A KActor needs its shapes from the static mesh (RB_BodySetup of StaticMesh.BodySetup) and a wake by a touch.
+    // A KActor gets its body from its first impulse, see of(): the touch of a pawn does not wake it yet.
     const auto *grenade = lk.find_class("TdGame.TdProj_Grenade"), *pickup = lk.find_class("TdGame.TdPickup");
     return (grenade && actor->is_a(grenade)) || (pickup && actor->is_a(pickup));
 }
