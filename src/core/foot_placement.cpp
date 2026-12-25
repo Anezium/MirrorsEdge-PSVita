@@ -48,7 +48,10 @@ FootRay foot_ray(const FootControl& c, const BoneSpace& space, const BoneXform& 
     FootRay ray{space.out(hip.pos), space.out(foot.pos), {}, {}};
     ray.way = unit(sum(ray.foot, ray.hip, -1.f));
     ray.end = ray.foot;
-    if (td_pawn) ray.end = space.out(sum(foot.pos, quat_rotate(foot.rot, axis_of(c.bone_axis, c.bone_flipped)), 10.f));
+    if (td_pawn) {  // along the floor only: the PC leaves the height of this lean out
+        const auto lean = space.out_way(quat_rotate(foot.rot, axis_of(c.bone_axis, c.bone_flipped)));
+        ray.end.x += 10.f * lean.x, ray.end.y += 10.f * lean.y;
+    }
     ray.end = sum(ray.end, ray.way, c.offset + c.most_down + 10.f);
     return ray;
 }

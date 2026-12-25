@@ -135,7 +135,7 @@ case('forearms', 0x12B48C0, 0x12B4F0A, 'src/core/morph.cpp', {'self': 'TdPlayerP
      [F(f'names+{8 * n + k}', 'i', choices=[0 if k else 100 + n]) for n in range(12) for k in (0, 4)] + [F(f'creases+{4 * k}', 'i', choices=[0]) for k in range(20)] + [F(f'node{n}.NodeWeight', 'f', 0, 1, far=False) for n in range(4)],
      [(f'node{n}.NodeWeight', 'f') for n in range(4)], args=[0], host_args=[], refs={'self.Mesh': 'mesh', **{f'self.MorphNodeWeight1p[{n}]': f'node{n}' for n in range(4)}}, arrays={'self.MorphNodeWeight1p': 4},
      blocks={**{n: 64 for n in ARM_BONES.values()}, 'names': 96, 'creases': 80}, lists={'self.BoneNames1p': ('names', 12), 'self.HandNormalMapNames1p': ('creases', 10)}, shape=arm_shape,
-     code=[(0xD0D430, 0xD0D43D)], globals={0x2056794: 201, 0x2056798: 0, 0x205679C: 202, 0x20567A0: 0},
+     code=[(0xD0D430, 0xD0D43E)], globals={0x2056794: 201, 0x2056798: 0, 0x205679C: 202, 0x20567A0: 0},
      stubs={'TdSkeletalMeshComponent+0x210': Stub('the first material', 1, lambda m, this, args: m.objects['skin']), 0x51E2C0: Stub('is it a constant instance', 0, lambda m, this, args: m.objects['skin'] if m.log['values']['constant'] else 0),
             'MaterialInstanceConstant+0x16c': Stub('a number of the material', 3, lambda *a: 0), 0xD1AA60: Stub('an axis of a bone', 4, bone_axis), 0xD19D90: Stub('the bone of a name', 2, lambda m, this, args: args[0]),
             0xD19C70: Stub('the matrix of a bone', 2, bone_matrix), 0x44A940: Stub('inverse of a matrix', 1, matrix_inverse), 0x13118EA: Stub('asin', 0, lambda m, this, args: math.asin(max(-1., min(1., m.x87(0)))), '1')},

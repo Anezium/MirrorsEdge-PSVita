@@ -40,7 +40,8 @@ struct Ground {
     Vec3 place, normal;
 };
 
-// `foot` is the bone in the space of the bones. A pawn of the game also gets ten units along the axis of his foot.
+// `foot` is the bone in the space of the bones. A pawn of the game also gets ten units along the axis of his foot,
+// its height left out.
 FootRay foot_ray(const FootControl& control, const BoneSpace& space, const BoneXform& hip, const BoneXform& foot, bool td_pawn);
 
 // Where the foot goes, in the world. Says in `placed` whether the leg moves. `slope`: the floor of the pawn is not level;

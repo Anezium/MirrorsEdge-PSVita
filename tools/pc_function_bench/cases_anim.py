@@ -741,6 +741,7 @@ def foot_shape(v, r):
 
 def foot_memory(m):
     m.allow(m.objects['mesh'] + 0x70, 64)
+    m.compare(m.objects['self'] + 0xE8, 12)
 
 
 def foot_world(m):

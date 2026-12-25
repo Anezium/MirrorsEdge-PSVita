@@ -17,8 +17,8 @@ PC puts it on the floor.
 
 Read in the executable:
 
-1. A ray goes from the hip through the foot, and `FootOffset + MaxDownAdjustment + 10` units further. It also leans 10 units
-   along the axis of the foot. It asks what blocks a move, with flags 0x2086 and no thickness (0x012c6a90).
+1. A ray goes from the hip through the foot, and `FootOffset + MaxDownAdjustment + 10` units further. Its end also leans 10 units
+   along the axis of the foot, in X and Y only. It asks what blocks a move, with flags 0x2086 and no thickness (0x012c6a90).
 2. The foot goes along that line until its sole is on the ground, from `MaxUpAdjustment` up to `MaxDownAdjustment` down.
    A ground steeper than 60 degrees does not count.
 3. On a level floor (`Pawn.Floor.Z` is 1) and with no step under her (`SmoothOffset` is 0) the leg keeps its clip.
