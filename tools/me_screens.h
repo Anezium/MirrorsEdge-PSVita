@@ -78,8 +78,8 @@ private:
 template<class Load>
 std::vector<MaterialState> timed_states(Object* obj, MaterialBlend blend, const graph::Program& at_zero,
                                         const graph::Settings& from, Load load, size_t most = 8) {
-    std::vector<ads::Plane> images;
-    for (auto* t : at_zero.textures) images.emplace_back(load(t));
+    // At each moment the graph reads only the picture that it chooses.
+    std::map<Object*, ads::Plane> known;
     const auto compile = [&](float time) {
         auto settings = from;
         settings.time = time;
@@ -90,7 +90,13 @@ std::vector<MaterialState> timed_states(Object* obj, MaterialBlend blend, const 
     const auto look = [&](const graph::Program& p) {
         Seen out;
         std::vector<graph::Vec> reg;
-        if (!p.complete() || p.textures != at_zero.textures) return out;
+        if (!p.complete()) return out;
+        std::vector<ads::Plane> images;
+        for (auto* t : p.textures) {
+            auto it = known.find(t);
+            if (it == known.end()) it = known.emplace(t, ads::Plane(load(t))).first;
+            images.push_back(it->second);
+        }
         for (int i = 0; i < 64; ++i) {
             graph::Streams uv;
             uv.fill({(i % 8 + .37f) / 8, (i / 8 + .61f) / 8});
