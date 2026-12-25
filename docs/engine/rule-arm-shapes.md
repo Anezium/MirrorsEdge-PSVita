@@ -3,7 +3,7 @@ title: Give a forearm its other shape when the hand turns
 kind: rule
 scope: engine
 status: host-proven
-commits: [d8cbf4aa, b1b8fb91]
+commits: [d8cbf4aa, b41580ab, b1b8fb91]
 files: [src/core/morph.h, src/core/morph.cpp, src/core/me_player.cpp, src/core/animtree.cpp, src/core/anim.cpp, src/vita/mesh_shapes.h, src/vita/mesh_shapes.cpp, src/vita/me_sp01_vita.cpp, tests/unit/test_mesh_shapes.cpp, tools/pc_function_bench/cases_player.py, tools/pc_function_bench/host_player.cpp]
 games: [Mirror's Edge]
 ---

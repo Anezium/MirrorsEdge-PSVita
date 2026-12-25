@@ -3,7 +3,7 @@ title: The feet of Faith stand on a slope after a crouch
 kind: rule
 scope: engine
 status: host-proven
-commits: [c8c96c30, 661819a0, 3c407672]
+commits: [c8c96c30, bae6be80, 661819a0, 3c407672]
 files: [src/core/foot_placement.h, src/core/foot_placement.cpp, src/core/pose_plan.h, src/core/pose_plan.cpp, src/core/animtree.cpp, src/core/natives_anim.cpp, tools/pc_function_bench/cases_anim.py, tools/pc_function_bench/host_anim.cpp, tools/pc_oracle/feet_on_ground.py]
 games: [Mirror's Edge]
 ---
