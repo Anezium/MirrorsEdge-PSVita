@@ -1490,7 +1490,7 @@ enum TickRole : uint32_t {
     TickTdAIManager = 1u << 12, TickTdHud = 1u << 13, TickHeliSniper = 1u << 14, TickTdWeapon = 1u << 15,
     TickTdVoice = 1u << 16, TickFlare = 1u << 17, TickLate = 1u << 18, TickCrowd = 1u << 19,
     TickDecals = 1u << 20,
-    TickDummyPawn = 1u << 20,
+    TickDummyPawn = 1u << 21,
 };
 }
 
