@@ -83,6 +83,9 @@ The three chapters were played again on 97ed6e134 with 19 check modes of the eng
 and the Edge, with g19 as well.
 
 ## Limits and reuse
+- A prop is looked for within 1,250 units of its place, the middle of one within 500. MEASURED in the files: 101 `KActor` in 641 packages, the bounds of
+  the mesh reach 1,210 units at most and their middle lies 468 away at most. Before, 500 stood for both, so a mover or a body at the far end of
+  a long prop did not wake it.
 - The two sounds of a hit take turns for all props together, as on the PC (READ, 0x01f67254). A new session starts with the first.
 - When a checkpoint puts the clock back, the last hit and slide of each prop go back with it, else the prop stays silent until that time comes again.
 - Bodies meet each other, and movers: [their sheet](rule-loose-bodies-push-each-other.md). No pawn pushes them, on the PC neither.

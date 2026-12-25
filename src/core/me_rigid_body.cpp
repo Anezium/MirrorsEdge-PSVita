@@ -787,6 +787,10 @@ void MeRigidBodies::know_actors(World& w) {
     all("Engine.InterpActor", movers_);
 }
 
+// How far a loose prop reaches from its place. Of the 101 KActors in the 641 packages the farthest is 1,210 units, BoxMesh in
+// Edge_Pt2_Spt, then 936, a pole of Stormdrain_boss_Spt.
+constexpr float kPropReach = 1250;
+
 // On the PC every loose prop has its body from the start. Ours gets it when a body that is awake comes near.
 void MeRigidBodies::near_props(World& w, float dt) {
     auto& about = about_;
@@ -794,8 +798,7 @@ void MeRigidBodies::near_props(World& w, float dt) {
     for (auto* component : awake_)
         if (const auto it = bodies_.find(component); it != bodies_.end() && !it->second.body.asleep) {
             const auto& body = it->second.body;
-            constexpr float kFar = 500;  // the reach of the other one is not known yet
-            about.push_back({mul(body.position, kUnits), (body.reach + length(body.velocity) * dt) * kUnits + kFar});
+            about.push_back({mul(body.position, kUnits), (body.reach + length(body.velocity) * dt) * kUnits + kPropReach});
         }
     if (about.empty()) return;
     for (auto* actor : props_) {
@@ -938,9 +941,8 @@ void MeRigidBodies::wake_by_movers(World& w) {
         m.middle = solid->body.position;
         m.half = {reach, reach, reach};
         for (auto& s : sleepers) {
-            constexpr float kFar = 500;  // no loose prop of the game reaches farther from its place
             const Vec3 d = sub(s.at, middle);
-            if (std::fabs(d.x) > half.x + kFar || std::fabs(d.y) > half.y + kFar || std::fabs(d.z) > half.z + kFar) continue;
+            if (std::fabs(d.x) > half.x + kPropReach || std::fabs(d.y) > half.y + kPropReach || std::fabs(d.z) > half.z + kPropReach) continue;
             if (!s.component) s.component = w.get_object(s.actor, "StaticMeshComponent");
             if (!s.component || !w.get_bool(s.component, "BlockRigidBody") || !channels_agree(w, s.component, component)) continue;
             const bool had = find(s.component);
@@ -1171,7 +1173,7 @@ void MeRigidBodies::drive(World& w, const std::vector<MeForceField>& fields) {
         if (!component || find(component) || w.get_byte(actor, "Physics") != 10) continue;
         const Vec3 at = w.get_vec(actor, "Location");
         const auto near = [&](const MeForceField& f) {
-            // The centre of mass can be away from the place of the actor, never by more than this.
+            // The middle can be away from the place of the actor, never by more than this: 468 units at most in the 641 packages.
             constexpr float kFar = 500;
             return f.bodies && at.x > f.low.x - kFar && at.y > f.low.y - kFar && at.z > f.low.z - kFar && at.x < f.high.x + kFar && at.y < f.high.y + kFar && at.z < f.high.z + kFar;
         };
