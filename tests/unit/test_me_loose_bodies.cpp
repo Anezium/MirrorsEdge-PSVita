@@ -1050,6 +1050,17 @@ TEST(me_body_pairs_the_pile_jumps_as_on_the_pc) {
             const bool met = me_trace::body_ray(pile[1], part, {x, y, 3640}, {x, y, 3400}, hit, &not_loose), too = me_trace::body_ray(pile[1], part, m, {x, y, 3576}, slant, &not_loose);
             if (met || too) std::printf("      DBG x %.0f y %.0f: down %d z %.2f %s | from the middle %d at %.1f %.1f %.2f normal %.2f %.2f %.2f %s\n", double(x), double(y), met, double(hit.location.z), hit.actor ? hit.actor->path().c_str() + 36 : "-", too, double(slant.location.x), double(slant.location.y), double(slant.location.z), double(slant.normal.x), double(slant.normal.y), double(slant.normal.z), slant.actor ? slant.actor->path().c_str() + 36 : "-");
         }
+        for (const char* name : {"InterpActor_0", "InterpActor_1", "InterpActor_2"})
+            if (auto* o = game.placed("Stormdrain_boss_Spt", name)) {
+                const auto q = actor_shape(w, o);
+                auto* c = w.get_object(o, "StaticMeshComponent");
+                auto* mesh = c ? w.get_object(c, "StaticMesh") : nullptr;
+                const Vec3 at = w.get_vec(o, "Location");
+                std::printf("      DBG mover %s mesh %s at %.0f %.0f %.1f box %.0f %.0f %.1f half %.0f %.0f %.1f rigid %d hidden %d collide %d %d channel %d agrees\n", name, mesh ? mesh->path().c_str() : "-", double(at.x), double(at.y), double(at.z), double(q.location.x), double(q.location.y), double(q.location.z),
+                            double(q.half_extent.x), double(q.half_extent.y), double(q.half_extent.z), c && w.get_bool(c, "BlockRigidBody"), w.get_bool(o, "bHidden"), w.get_bool(o, "bCollideActors"), w.get_bool(o, "bBlockActors"), c ? int(w.get_byte(c, "RBChannel")) : -1);
+            }
+        for (size_t i = 2; i < 8; ++i) if (const auto* o = game.bodies.find(game.part(pile[i]))) for (const auto& q : o->shapes)
+            std::printf("      DBG block %zu at %.1f %.1f %.1f half %.1f %.1f %.1f\n", i, double(o->position.x * 50), double(o->position.y * 50), double(o->position.z * 50), double(q.x.x * 50 + q.y.x * 50 + q.z.x * 50), double(q.x.y * 50 + q.y.y * 50 + q.z.y * 50), double(q.x.z * 50 + q.y.z * 50 + q.z.z * 50));
         if (const auto* o = game.bodies.of(w, game.part(pile[0]), pile[0])) {
             std::printf("      DBG pole middle %.1f %.1f %.1f reach %.1f\n", double(o->position.x * 50), double(o->position.y * 50), double(o->position.z * 50), double(o->reach * 50));
             for (const auto& q : o->shapes) std::printf("      DBG pole shape at %.1f %.1f %.1f, half %.1f %.1f %.1f / %.1f %.1f %.1f / %.1f %.1f %.1f r %.1f\n", double(q.center.x * 50), double(q.center.y * 50), double(q.center.z * 50), double(q.x.x * 50), double(q.x.y * 50), double(q.x.z * 50), double(q.y.x * 50), double(q.y.y * 50), double(q.y.z * 50), double(q.z.x * 50), double(q.z.y * 50), double(q.z.z * 50), double(q.radius * 50));
