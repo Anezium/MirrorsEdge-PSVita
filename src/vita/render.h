@@ -343,6 +343,8 @@ public:
     void set_npc_carry(size_t instance, const Mat4* carry);
     // How strong Runner Vision is on a row, 0 to 1: the light of a weapon and the colour of a body.
     void set_npc_red(size_t instance, float amount);
+    // Read the light of a row again at its next draw.
+    void relight_npc(size_t instance) { if (instance < npc_lights_ready_.size()) npc_lights_ready_[instance] = 0; }
     // The people in the street, crowd_render.cpp. Nothing is taken before upload_crowd().
     // When it fails they are not drawn, and the game goes on.
     bool upload_crowd(const MeCrowdDraw& street, const std::string& texture_dir, LogFn log);
