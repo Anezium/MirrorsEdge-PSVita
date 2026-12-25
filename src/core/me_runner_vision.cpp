@@ -1,4 +1,5 @@
 #include "me_runner_vision.h"
+#include "me_menus.h"
 
 #include <algorithm>
 #include <cmath>
@@ -60,7 +61,8 @@ void MeRunnerVision::start(World& w, Object* controller) {
     if (!controller) return;
     // The profile/difficulty check and per-class InitLOI are script.
     // Training forces its own vision level even without a saved profile.
-    w.event(controller, "UpdateFaithOVisionFlag");
+    // With the options of the player the profile has set it, for the difficulty that it names.
+    if (!me_real_menus) w.event(controller, "UpdateFaithOVisionFlag");
     refresh(w);
 }
 

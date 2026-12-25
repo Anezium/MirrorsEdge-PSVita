@@ -759,6 +759,7 @@ void Kismet::bind() {
     seq_var_object_class_ = lk_.find_class("Engine.SeqVar_Object");
     seq_var_external_class_ = lk_.find_class("Engine.SeqVar_External");
     seq_action_class_ = lk_.find_class("Engine.SequenceAction");
+    ui_action_class_ = lk_.find_class("Engine.UIAction");
     latent_class_ = lk_.find_class("Engine.SeqAct_Latent");
     interp_class_ = lk_.find_class("Engine.SeqAct_Interp");
     if (lk_.profile() == GameProfile::MirrorsEdge) {
@@ -1624,6 +1625,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
     ++activations_;
     ++op_class_counts_[op->cls ? op->cls->path() : "?"];
     if (trace_on_) trace("f" + std::to_string(frame_) + " activate " + op_label(op));
+    handler_out_ = false;
     if (action_observer_) action_observer_(op, input_index);
     // USequenceOp: the activated input carries bHasImpulse while the op runs
     // its Activated step (scripts such as SeqAct_Checkpoint.Activated branch
@@ -2358,6 +2360,12 @@ static void td_set_crowd_damping(World& w, Object* op, const std::vector<Object*
 
 void Kismet::run_native_activated(Object* op, int input_index) {
     if (!op || !op->cls) return;
+    if (interface_action && ui_action_class_ && op->is_a(ui_action_class_)) {
+        const uint32_t outputs = interface_action(op);
+        for (int i = 0; i < 32; ++i)
+            if (outputs >> i & 1) fire_output(op, i);
+        return;
+    }
     const std::string cls = op->cls->path();
     const bool vot05 = op->package && op->package->name() == "Chapter1_W1_VoT_05_S";
     const bool vot06 = op->package && op->package->name() == "Chapter1_W1_VoT_06_S";
@@ -3690,7 +3698,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         // Whatever else the PC does for this class, a target with a handler gets it (00e12820).
         if (lk_.profile() == GameProfile::MirrorsEdge) {
             world_.note_native_gap(cls, "action without native code of ours", op->path());
-            dispatch_action_handlers(op);
+            if (!handler_out_) dispatch_action_handlers(op);
         }
         stop(op, "action " + cls + " is not simulated");
     }
@@ -4006,7 +4014,7 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
         if (op->cls->name == names().make("SeqAct_TdTutorialCompleted")) {
             // 0125eb50: it waits for OnStayInTutorial. 00e07f60 then sends the output that shows the level again.
             *finished = world_.get_bool(op, "bFinished");
-            if (*finished) *produced_output = fire_output(op, 0);
+            if (*finished && world_.get_bool(op, "bAutoActivateOutputLinks")) *produced_output = fire_output(op, 0);
             break;
         }
         if (latent(op)) {

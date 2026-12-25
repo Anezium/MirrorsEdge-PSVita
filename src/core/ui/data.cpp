@@ -48,9 +48,10 @@ Binding binding(Object* widget, const char* name) {
 // The options that change nothing on this console take the disabled state of the game, as the scene of the video
 // options does on the PC with those that the machine cannot do (TdUIScene_VideoSettingsPC.DisableVideoSettings).
 bool without_effect(const std::string& markup) {
-    for (const char* name : {"OnlinePlayerData:ProfileData.Brightness", "OnlinePlayerData:ProfileData.Contrast",
-                             "OnlinePlayerData:ProfileData.ControllerVibration",
-                             "OnlinePlayerData:ProfileData.ControllerTilt", "TdStringList:Antialiasing",
+    for (const char* name : {"OnlinePlayerData:ProfileData.ControllerVibration",
+                             "OnlinePlayerData:ProfileData.ControllerTilt",
+                             "OnlinePlayerData:ProfileData.MeasurementUnits",  // the races, which do not start here
+                             "TdStringList:Antialiasing",
                              "TdStringList:AudioDevices", "TdStringList:GraphicsQuality", "TdStringList:PhysXSupport",
                              "TdStringList:ScreenResolution", "TdStringList:TextureDetail", "TdStringList:VSync"})
         if (same_text(markup, "<" + std::string(name) + ">")) return true;
@@ -71,9 +72,8 @@ void disable_options(Runtime& rt, Object* widget) {
 
 // ---- natives of the client ----
 
-#define CLIENT(name) void name(Vm& vm, Frame& f, Object* self, uint8_t* r)
 
-CLIENT(FindDataStore) {
+void FindDataStore(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name tag = vm.get_name(f);
     vm.get_object(f);  // the player: there is one
     vm.finish(f);
@@ -83,26 +83,26 @@ Runtime*& owner() {
     static Runtime* runtime = nullptr;
     return runtime;
 }
-CLIENT(CreateDataStore) {
+void CreateDataStore(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     auto* type = static_cast<Class*>(vm.get_object(f));
     vm.finish(f);
     auto* store = owner() ? create_store(*owner(), self, type) : nullptr;
     if (r) put_object(r, store);
 }
-CLIENT(RegisterDataStore) {
+void RegisterDataStore(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     auto* store = vm.get_object(f);
     auto* player = vm.get_object(f);
     vm.finish(f);
     const bool done = owner() && add_store(*owner(), self, store, player);
     if (r) put_bool(r, done);
 }
-CLIENT(UnregisterDataStore) {
+void UnregisterDataStore(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     auto* store = vm.get_object(f);
     vm.finish(f);
     const bool done = owner() && remove_store(*owner(), self, store);
     if (r) put_bool(r, done);
 }
-CLIENT(FindPlayerDataStoreIndex) {
+void FindPlayerDataStoreIndex(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     auto* player = vm.get_object(f);
     vm.finish(f);
     const auto groups = apt::property(self, "PlayerDataStores");
@@ -112,7 +112,6 @@ CLIENT(FindPlayerDataStoreIndex) {
     if (r) put_int(r, found);
 }
 
-#undef CLIENT
 
 // ---- the table that the other parts see ----
 
@@ -205,6 +204,7 @@ void stop_data(Runtime& rt) {
 void add_data(Runtime& rt) {
     add_stores(rt);
     add_resources(rt);
+    add_fields(rt);
     add_profile(rt);
     add_online(rt);
     add_styles(rt);

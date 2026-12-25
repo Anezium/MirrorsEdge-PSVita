@@ -2,6 +2,7 @@
 // rules of widget_text, widget_image and widget_style. Only widget_*.cpp includes this.
 #pragma once
 
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -17,6 +18,25 @@ namespace amr::ui {
 struct LoadedFont {
     Font font;
     std::vector<Object*> pages;  // Textures, Texture2D
+};
+
+// UUIStringNodeModifier: what <Styles:>, <Fonts:> and <Color:> change for the rest of a text.
+struct TextLook {
+    struct Group {
+        StyleValue style;
+        std::vector<Object*> fonts;
+    };
+    std::vector<Group> groups;
+    StyleValue now;
+    explicit TextLook(const StyleValue& base) : groups{{base, {}}}, now(base) {}
+    bool open_style(const StyleValue& style);
+    void close_style();
+    void open_font(Object* font);
+    void close_font();
+    bool color(const std::string& field);
+    // A markup of a store, with the search of a style or of a font by its name.
+    bool style_markup(const std::string& field, const std::function<bool(const std::string&, StyleValue&)>& find);
+    bool font_markup(const std::string& field, const std::function<Object*(const std::string&)>& find);
 };
 
 // What the PC keeps in the UIString of a component.
@@ -37,14 +57,19 @@ struct StringState {
 struct Drawn {
     std::unordered_map<const Object*, StringState> strings;
     std::unordered_map<const Object*, LoadedFont> fonts;
+    std::unordered_map<const Object*, const Object*> own_fonts;  // the one that stands for a copy in another package
 };
 Drawn& drawn(Runtime& r);
+void forget_drawn(Runtime& r, Object* widget);  // the texts of a scene that left; its fonts too when no scene is left
 
 // For a bench: true when it takes the call that a widget makes to its component.
 bool told(Runtime& r, Object* component, const std::string& what);
 bool told(Runtime& r, Object* component, const char* what, int number);
 
 const LoadedFont* load_font(Runtime& r, const Object* font);
+// The cooked level packages hold copies of fonts and pictures, and a level closes its files once it is loaded. Then the
+// same object of a menu package, whose file is open.
+const Object* readable(const Linker& linker, const Object* object);
 
 // ---- UIComp_DrawString ----
 void set_text(Runtime& r, Object* component, const std::string& value);     // 0x00c99b90
@@ -73,12 +98,19 @@ bool text_docking(Runtime& r, Object* component, std::vector<DockingNode>& stack
 // `reference` is the UIStyleReference that `style` comes from. A picture stands in place of the text.
 void set_free_text(StringState& state, const std::string& value);
 std::string free_text(const StringState& state);
+bool list_asks_layout(Runtime& r, Object* list);        // since the last question, for the bench
+std::string list_looks(Runtime& r, Object* list);  // the state and the texts of each element, for the bench
 void read_free_text(Runtime& r, Object* widget, const uint8_t* reference, const StyleValue& style, Object* picture,
                     StringState& state);
 float line_of(Runtime& r, const StringState& state, float height);  // 0x00cad4d0, once it is read
 void lay_out_free_text(Runtime& r, Object* widget, const TextBox& box, StringState& state);  // 0x00cad8a0
 void draw_free_text(Runtime& r, Object* widget, const StringState& state, const TextBox& place, bool whole, float alpha,
                     DrawList& out);  // 0x00cafea0
+
+// ---- a line that a widget writes itself: no markup, no box ----
+Extent line_size(Runtime& r, const Object* font, const std::string& text);  // 0x00c37f80
+void draw_line(Runtime& r, const Object* font, const std::string& text, float x, float y, bool whole, const float* color,
+               float alpha, DrawList& out);  // 0x00c3d510
 
 // ---- UIComp_DrawImage ----
 void set_image(Runtime& r, Object* component, Object* picture);             // 0x00c8f5d0
@@ -101,5 +133,7 @@ void add_lists(Runtime& r);    // widget_lists.cpp
 void add_scrollbars(Runtime& r);  // widget_scrollbar.cpp
 void add_choices(Runtime& r);  // widget_choice.cpp: the option button and the slider
 void add_tabs(Runtime& r);     // widget_tabs.cpp
+void add_race(Runtime& r);     // widget_race.cpp: the bar of a time trial
+void add_credits(Runtime& r);  // widget_credits.cpp
 
 }  // namespace amr::ui

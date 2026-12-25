@@ -576,7 +576,7 @@ private:
     Sp01VitaCharacters characters_;
     MePost post_;
     std::string stage_;
-    std::string language_ = "FRA";
+    MeHudLanguage language_ = MeHudLanguage::FRA;
     const campaign::ChapterSpec* chapter_ = nullptr;
     bool edge() const { return !chapter_ || chapter_->id == "SP01a"; }
     int active_zone_ = 0;

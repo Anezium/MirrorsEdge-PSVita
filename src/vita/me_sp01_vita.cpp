@@ -1711,8 +1711,9 @@ bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
         error = "SP01 adapter boot requires a fresh session";
         return false;
     }
-    if (options.root.empty() || (options.language != "FRA" && options.language != "INT")) {
-        error = "SP01 adapter requires a data root and FRA/INT";
+    MeHudLanguage language;
+    if (options.root.empty() || !me_language_for_code(options.language, language)) {
+        error = "SP01 adapter requires a data root and a language of the game";
         return false;
     }
     chapter_ = campaign::chapter_for_id(options.chapter);
@@ -1722,7 +1723,7 @@ bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
     }
     stage_ = options.stage.empty() ? options.root + "/" + (edge() ? "sp01_z0" : NameTable::lower(chapter_->id))
                                    : options.stage;
-    language_ = options.language;
+    language_ = language;
     continue_to_next_ = options.continue_to_next;
     active_zone_ = 0;
     zone_mover_bindings_ = zone_resolved_movers_ = 0;
@@ -1737,6 +1738,7 @@ bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
         if (!read_me_post(runtime_.linker, chapter_->persistent, post_, error)) return false;
         story_ = std::make_unique<sp01::Session>(runtime_);
         audio_.set_heard(options.heard);
+        audio_.set_captions(options.language);
         if (!audio_.init(zone_audio_dir(0))) {
             error = "SP01 audio open failed: " + std::to_string(audio_.stats().output.open_error);
             return false;
@@ -1752,7 +1754,7 @@ bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
         if ((bank.empty() || bank == zone_audio_dir(0)) && !mix->preload_zone(audio_zone_))
             warm_legacy_bank(*mix, *chapter_);
         if (options.hud)
-            story_->enable_hud(options.language == "FRA" ? MeHudLanguage::FRA : MeHudLanguage::INT);
+            story_->enable_hud(language);
         // Offscreen intro and checkpoint ticks run before scene upload. They
         // advance voices, but must not start the physical port's preroll.
         if (!audio_.bind(MeAudioBridge::Output::Deferred)) {
@@ -2165,7 +2167,7 @@ std::string Sp01VitaSession::zone_texture_dir(int zone) const {
 std::string Sp01VitaSession::zone_audio_dir(int zone) const {
     const auto dir = zone_root(zone);
     if (dir.empty()) return {};
-    return (edge() ? dir : stage_) + "/audio/" + language_;
+    return me_voice_dir((edge() ? dir : stage_) + "/audio", language_);
 }
 
 std::string Sp01VitaSession::zone_scene_path(Sp01RenderZone zone) const {

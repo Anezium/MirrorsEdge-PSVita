@@ -23,6 +23,7 @@
 #include "core/ui/widget_column.h"
 
 namespace amr {
+class BinkMovieBackend;
 class Vm;
 class World;
 }
@@ -100,6 +101,7 @@ struct StyleValue {
     float text_padding[2] = {}, image_padding[2] = {};  // StylePadding of each
     // UIImageAdjustmentData of the image, across then down. Its ProtectedRegion is zero in every package of the game.
     uint8_t image_adjust[2] = {}, image_align[2] = {};  // EMaterialAdjustmentType, EUIAlignment
+    const Object* data = nullptr;  // the UIStyle_Data that all this comes from
 };
 
 // One textured rectangle, in pixels of the viewport. Drawn in the order of the list.
@@ -110,11 +112,14 @@ struct Quad {
     float color[4];             // linear, alpha included
     uint8_t blend = 0;          // EBlendMode
     int16_t column = -1;        // the column of a menu: `texture` is its material, its numbers are in DrawList.columns
+    bool opacity = false;       // the one channel of `texture` is the opacity of `color`
+    int16_t depth = 0;          // of the widget: inside a scene the larger ones are drawn first
 };
 struct DrawList {
     std::vector<Quad> quads;
     std::vector<Column> columns;
     float alpha = 1.f;  // of the widget that draws now, with the ones of its owners
+    float away = 0.f;   // its ZDepth, with the ones of its owners
     void clear() { quads.clear(), columns.clear(); }
 };
 
@@ -125,6 +130,9 @@ struct WidgetOps {
     bool (*deactivate_state)(Runtime&, Object* self, Object* state, int32_t player) = nullptr;           // 134
     bool (*can_accept_focus)(Runtime&, Object* self, int32_t player) = nullptr;                          // 15C
     bool (*set_focus)(Runtime&, Object* self, Object* sender, int32_t player) = nullptr;                 // 160
+    bool (*focus_first)(Runtime&, Object* self, Object* sender, int32_t player, bool first) = nullptr;   // 148, 14C
+    bool (*next_control)(Runtime&, Object* self, Object* sender, int32_t player, bool next) = nullptr;   // 150, 154
+    bool (*navigate)(Runtime&, Object* self, Object* sender, Face face, int32_t player) = nullptr;       // 158
     bool (*set_focus_to_child)(Runtime&, Object* self, Object* child, int32_t player) = nullptr;         // 164
     bool (*kill_focus)(Runtime&, Object* self, Object* sender, int32_t player) = nullptr;                // 168
     void (*skin_changed)(Runtime&, Object* self) = nullptr;                                              // 1AC
@@ -145,8 +153,6 @@ struct WidgetOps {
     void (*render)(Runtime&, Object* self, DrawList& out) = nullptr;                                     // 260
     void (*style_subscribers)(Runtime&, Object* self) = nullptr;                                         // 26C
     void (*before_docking)(Runtime&, Object* self) = nullptr;                                            // 288, before its faces
-    bool (*focus_end)(Runtime&, Object* self, int32_t player, bool first) = nullptr;                     // 148, 14C
-    Object* (*focus_sender)(Runtime&, Object* self, Object* sender) = nullptr;  // 150, 154, 158: from where the focus leaves
     void (*style_resolved)(Runtime&, Object* self, Object* style, bool changed) = nullptr;               // 270
     bool (*add_docking_node)(Runtime&, Object* self, std::vector<DockingNode>& stack, Face face) = nullptr;  // 28C
     void (*resolve_face)(Runtime&, Object* self, Face face) = nullptr;                                   // 290
@@ -201,6 +207,8 @@ public:
     // What the menus ask of the engine, as the game must run it: "start edge_p?LoadCheckpoint=After_Intro?Game=...",
     // "open takedown_p?LoadSaveGame=1?quiet", "disconnect", "quit".
     std::function<void(const std::string&)> command;
+    // The full-screen player of films, the one of the game; without it no film of the menus starts.
+    BinkMovieBackend* films = nullptr;
 
     // The merged table of a class. The address stays good until the class leaves.
     const WidgetOps& ops(const Object* widget);
@@ -218,7 +226,7 @@ public:
     Name alias(Object* widget, Name key);
     // Fires the UI events of this class in the sequence of the widget (UIEvent_OnClick and so on).
     bool fire(Object* widget, const char* event_class, int32_t player, Object* activator = nullptr);
-    void sound(Name cue, int32_t player);
+    bool sound(Name cue, int32_t player);  // true: the skin has this name
     // Calls a delegate such as "OnClicked". `result` receives a bool result. False when nobody listens.
     bool delegate(Object* object, const char* name, const std::vector<uint8_t>& parameters, bool* result = nullptr);
     const float* viewport() const { return viewport_; }  // width, height

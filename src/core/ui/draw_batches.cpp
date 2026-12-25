@@ -29,7 +29,7 @@ void UiBatches::build(const DrawList& list, float width, float height) {
         size_t at = batches.size();
         for (size_t b = batches.size(), end = b > kBack ? b - kBack : 0; q.column < 0 && b-- > end;) {
             const auto& batch = batches[b];
-            if (batch.texture == q.texture && batch.column < 0 && batch.blend == q.blend) {
+            if (batch.texture == q.texture && batch.column < 0 && batch.blend == q.blend && batch.opacity == q.opacity) {
                 at = b;
                 break;
             }
@@ -38,7 +38,7 @@ void UiBatches::build(const DrawList& list, float width, float height) {
                 })) break;
         }
         if (at == batches.size()) {
-            batches.push_back({q.texture, q.column, q.blend, 0, 0});
+            batches.push_back({q.texture, q.column, q.blend, q.opacity, 0, 0});
             around_.push_back(box);
         }
         auto& all = around_[at];

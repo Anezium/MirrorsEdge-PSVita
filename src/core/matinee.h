@@ -247,6 +247,8 @@ public:
     };
     DirectorView director_view(Vec3& location, Object** target = nullptr,
                                DirectorSample* sample = nullptr) const;
+    // The controller whose view the director tracks move, as the PC does for every player. Null: they leave the view alone.
+    Object* directed_player = nullptr;
 
     // Curve evaluation over the real InterpCurve structs. Public for the unit
     // tests (docs/MATINEE.md describes the point modes).
@@ -375,6 +377,7 @@ private:
         // no per-track state to serialize in a checkpoint.
         Object* director = nullptr;
         int director_finished = -1;
+        Object* view_before = nullptr;  // what the player looked at before this director
         float length = 0.f;
         float prev_position = 0.f;
         bool looping = false;
@@ -402,6 +405,9 @@ private:
     void bind_group_actors(Object* op, Object* data, Play* play) const;
     void init_play(Object* op, Play* play);
     void start_director(Play& play);
+    void direct_view(Play& play, float time);
+    void end_direct_view(Play& play);
+    void look_at(Object* target, float blend, bool directed, bool turn);
     float compute_length(Object* data) const;
     void save_actor(GroupInst* gi, TrackInst* ti);
     Object* player_display() const;

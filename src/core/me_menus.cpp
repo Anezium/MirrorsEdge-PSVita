@@ -1,0 +1,246 @@
+#include "core/me_menus.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <stdexcept>
+
+#include "core/activation_timing.h"
+#include "core/kismet.h"
+#include "core/me_campaign.h"
+#include "core/me_films.h"
+#include "core/me_world.h"
+#include "core/player.h"
+#include "core/ui/base.h"
+#include "core/ui/data.h"
+#include "core/world.h"
+
+namespace amr {
+
+bool me_real_menus = false;
+size_t (*me_menu_room)() = nullptr;
+std::vector<std::string> me_menu_folders;
+MeFilms* me_films = nullptr;
+
+namespace {
+
+constexpr const char* kTutorialMap = "tutorial_p";
+// The pause with a page of its options takes 1.2 MB on the host; the rest is for the game (docs/engine/perf-menu-memory.md).
+constexpr size_t kPauseRoom = 3u << 20;
+
+const struct { uint32_t bit; const char* key; } kKeys[] = {
+    {MeMenuPad::Cross, "XboxTypeS_A"},      {MeMenuPad::Circle, "XboxTypeS_B"},
+    {MeMenuPad::Square, "XboxTypeS_X"},     {MeMenuPad::Triangle, "XboxTypeS_Y"},
+    {MeMenuPad::Up, "XboxTypeS_DPad_Up"},   {MeMenuPad::Down, "XboxTypeS_DPad_Down"},
+    {MeMenuPad::Left, "XboxTypeS_DPad_Left"}, {MeMenuPad::Right, "XboxTypeS_DPad_Right"},
+    {MeMenuPad::L, "XboxTypeS_LeftShoulder"}, {MeMenuPad::R, "XboxTypeS_RightShoulder"},
+    {MeMenuPad::Start, "XboxTypeS_Start"},  {MeMenuPad::Select, "XboxTypeS_Back"}};
+
+// Without the films of the converter a film is over as soon as it starts.
+struct FilmsAreOver final : BinkMovieBackend {
+    bool start(const std::string&) override { return true; }
+    bool playing() override { return false; }
+    void stop() override {}
+} films_are_over;
+
+}  // namespace
+
+// UEngine::Exec: START and OPEN take an address, a map and its options cut by '?'.
+MeMenuOrder me_menu_order(const std::string& command) {
+    MeMenuOrder order;
+    const auto space = command.find(' ');
+    const auto word = NameTable::lower(command.substr(0, space));
+    if (word.empty()) return order;
+    using Go = MeMenuOrder::Go;
+    if (word == "quit" || word == "exit") return order.go = Go::Quit, order;
+    if (word == "disconnect") return order.go = Go::MainMenu, order;
+    order.go = Go::Unknown;
+    if ((word != "start" && word != "open") || space == std::string::npos) return order;
+    const auto address = command.substr(space + 1);
+    const auto first = address.find('?');
+    const auto map = NameTable::lower(address.substr(0, first));
+    if (first != std::string::npos) order.options = address.substr(first);
+    for (size_t at = first; at != std::string::npos;) {
+        const auto end = address.find('?', at + 1);
+        const auto option = address.substr(at + 1, end == std::string::npos ? end : end - at - 1);
+        const auto equal = option.find('=');
+        const auto name = NameTable::lower(option.substr(0, equal));
+        if (name == "loadcheckpoint" && equal != std::string::npos) order.checkpoint = option.substr(equal + 1);
+        if (name == "playcutscenemovie") order.opening_film = true;
+        at = end;
+    }
+    order.map = map;
+    if (map == "tdmainmenu") return order.go = Go::MainMenu, order;
+    if (map == kTutorialMap) return order.go = Go::Play, order;
+    const auto* chapter = campaign::chapter_for_map(map);
+    const bool ours = chapter && me_chapter_for_id(chapter->id, order.chapter);
+    if (!map.empty()) order.go = ours ? Go::Play : Go::Absent;
+    return order;
+}
+
+std::vector<std::string> me_menu_packages(bool title) {
+    std::vector<std::string> names = {"EngineFonts", "DefaultUISkin", "UI_Fonts_Final", "UI_Skins", "TdUIResources"};
+    // Every map of the story holds a copy of its pause, and TdGame one of all the options, as the PC program loads them.
+    if (title) names.insert(names.end(), {"TdUI", "TdUI_FrontEnd", "TdUI_InGame", "TdUI_InGame_Tutorial", "TdUI_Options"});
+    names.insert(names.end(), {"UI_Fonts_PS3", "UI_Menus"});
+    if (title) names.insert(names.end(), {"TdUI_FrontEnd_TimeTrial", "TdUIResources_CheckpointImages", "TdMenuContent"});
+    return names;
+}
+
+bool me_menu_package(const std::string& name) {
+    if (!me_real_menus) return false;
+    const auto names = me_menu_packages(false);
+    return std::find(names.begin(), names.end(), name) != names.end();
+}
+
+void add_me_menu_packages(Linker& linker, const std::string& data) {
+    auto folders = me_menu_folders;
+    folders.push_back(data + "/plain");
+    for (const auto& name : me_menu_packages(false)) {
+        const auto& there = linker.packages();
+        if (std::any_of(there.begin(), there.end(), [&](const auto& p) { return p->name() == name; })) continue;
+        std::unique_ptr<Package> package;
+        std::string why;
+        for (const auto& folder : folders)
+            if ((package = Package::load_file(folder + "/" + name + ".upk", Package::Mode::kStream, &why))) break;
+        if (!package || !package->summary().is_me()) throw std::runtime_error("menus: " + name + ": expected v536/43 " + why);
+        linker.add_package(std::move(package));
+    }
+}
+
+MeMenus::MeMenus(World& world, Vm& vm, LocalPlayer& player) : world_(world), vm_(vm), player_(player) {}
+
+MeMenus::~MeMenus() {
+    if (auto* kismet = world_.kismet()) kismet->interface_action = nullptr;
+    if (runtime_) ui::forget_save(*runtime_);
+    if (me_films) me_films->stop();
+}
+
+bool MeMenus::start(MeProfile* profile, const std::string& save_dir, std::string& error) {
+    auto* object = player_.make_object(&error);
+    if (!object) return false;
+    runtime_ = std::make_unique<ui::Runtime>(world_, vm_);
+    auto& r = *runtime_;
+    r.impl().player = object;
+    r.films = me_films ? static_cast<BinkMovieBackend*>(me_films) : &films_are_over;
+    r.impl().player_logs_in = true;
+    ui::set_save(r, profile, save_dir);
+    if (!r.start(&error)) return false;
+    r.command = [this](const std::string& text) {
+        const auto order = me_menu_order(text);
+        if (order.go == MeMenuOrder::Go::Unknown) vm_.log().push_back("interface: nothing to start for " + text);
+        else order_ = order;
+    };
+    r.impl().pressed = [this](std::vector<Name>& keys) {
+        for (const auto& key : kKeys)
+            if (down_ & key.bit) keys.push_back(names().make(key.key));
+    };
+    // A level opens scenes too: the map of the menus has the one of the title in its own sequence.
+    if (auto* kismet = world_.kismet()) kismet->interface_action = [this](Object* op) { return ui::level_action(*runtime_, op); };
+    // The client of the PC repeats a button that stays down (BaseEngine.ini, WinDrv.WindowsClient).
+    const auto number = [&](const char* name, float& to) {
+        if (const auto* line = ui::engine_setting(r, "WinDrv.WindowsClient", name)) to = float(std::atof(line->value.c_str()));
+    };
+    number("InitialButtonRepeatDelay", first_repeat_);
+    number("ButtonRepeatDelay", next_repeat_);
+    return true;
+}
+
+void MeMenus::login() {
+    if (auto* controller = player_.controller()) world_.set_object(controller, "OnlinePlayerData", store("OnlinePlayerData"));
+}
+
+Object* MeMenus::store(const char* name) const { return ui::find_store(runtime_->stores, name); }
+
+bool MeMenus::open(const std::string& scene, std::string& error) {
+    auto* source = vm_.linker().find(scene);
+    Object* opened = nullptr;
+    if (source && runtime_->open(source, 0, &opened) && opened) return true;
+    error = source ? scene + " did not open" : "no scene " + scene;
+    return false;
+}
+
+bool MeMenus::scene_open() const { return apt::property(runtime_->client, "ActiveScenes").array().num > 0; }
+
+bool MeMenus::hint_open() const {
+    const auto scenes = apt::property(runtime_->client, "ActiveScenes").array();
+    auto* top = scenes.num ? static_cast<Object**>(scenes.data)[scenes.num - 1] : nullptr;
+    return top && apt::is_a(top, "TdUIScene_SplashHint");
+}
+
+// WorldInfo.Pauser: the scripts ask GameInfo.SetPause for it when a scene wants the game to stand still.
+bool MeMenus::paused() const {
+    auto* info = world_.world_info();
+    return info && world_.get_object(info, "Pauser");
+}
+
+// What the bindings of the game give to these two keys: OnRelease PauseGame, and OnRelease SkipCutscene |
+// OnRelease OpenIngameMenu.
+void MeMenus::game_button(uint32_t bit) {
+    auto* controller = player_.controller();
+    if (!controller) return;
+    if (const size_t room = me_menu_room ? me_menu_room() : SIZE_MAX; room < kPauseRoom && !scene_open()) {
+        plain_pause_ = bit == MeMenuPad::Start;
+        notes_.push_back("no room for the pause: " + std::to_string(room) + " bytes free, needs " + std::to_string(kPauseRoom));
+        return;
+    }
+    if (bit == MeMenuPad::Start) world_.event(controller, "PauseGame");
+    if (bit == MeMenuPad::Select) {
+        world_.event(controller, "SkipCutscene");
+        world_.event(controller, "OpenIngameMenu");
+    }
+}
+
+void MeMenus::button(uint32_t bit, bool down) {
+    const auto* key = std::find_if(std::begin(kKeys), std::end(kKeys), [&](const auto& k) { return k.bit == bit; });
+    if (!down && me_films) me_films->released(bit);  // the scene hears it too: it still thinks that its film plays
+    const bool used = runtime_->key(names().make(key->key), down ? ui::KeyEvent::Pressed : ui::KeyEvent::Released, 1.f, 0.f);
+    if (down && used) taken_ |= bit;
+    if (!down && !used && !(taken_ & bit)) game_button(bit);
+    if (!down) taken_ &= ~bit;
+}
+
+void MeMenus::keys(const MeMenuPad& pad) {
+    size_t slot = 0;
+    for (const auto& key : kKeys) {
+        auto& left = held_[slot++];
+        const bool now = pad.buttons & key.bit, before = down_ & key.bit;
+        if (now != before) {
+            down_ ^= key.bit;
+            left = first_repeat_;
+            button(key.bit, now);
+        } else if (now && (left -= pad.dt) <= 0.f) {
+            left = next_repeat_;
+            runtime_->key(names().make(key.key), ui::KeyEvent::Repeat, 1.f, 0.f);
+        }
+    }
+    runtime_->key(names().make("XboxTypeS_LeftX"), ui::KeyEvent::Axis, pad.lx, pad.dt);
+    runtime_->key(names().make("XboxTypeS_LeftY"), ui::KeyEvent::Axis, pad.ly, pad.dt);
+}
+
+void MeMenus::step(float dt) {
+    if (me_films) me_films->step(dt);
+    runtime_->tick(dt);
+}
+
+void MeMenus::give_back() {
+    auto& closed = runtime_->impl().closed;
+    if (closed.empty() || !vm_.at_unload_safe_point()) return;
+    const auto begin = activation_clock();
+    ObjectSet leaving(closed.begin(), closed.end());
+    for (auto* scene : closed) runtime_->impl().docking.erase(scene);
+    closed.clear();
+    auto& linker = vm_.linker();
+    const auto removed = world_.detach_level_objects(leaving);
+    linker.clear_departed({}, removed);
+    linker.purge_departed();
+    linker.reclaim(UINT64_MAX);
+    notes_.push_back("scenes given back: " + std::to_string(removed.size()) + " objects us=" + std::to_string(activation_clock() - begin));
+}
+
+MeMenuOrder MeMenus::take_order() {
+    using Go = MeMenuOrder::Go;
+    if (order_.go == Go::Play || order_.go == Go::MainMenu || order_.go == Go::Absent) ui::leave_level(*runtime_);
+    return std::exchange(order_, {});
+}
+
+}  // namespace amr

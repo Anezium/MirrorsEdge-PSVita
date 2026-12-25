@@ -31,7 +31,7 @@ def check(bench, t):
     """What differs, step by step, and how many characters were compared."""
     number = {v['Name'].split('.')[-1]: i for i, v in enumerate(bench.fonts)}
     clip, clip_align, scale, auto, resolved, whole = t['rules']
-    least, clamp, minimum = t['least']
+    *least, clamp, minimum = t['least']
     font, view, edges = number[t['font']], tuple(t['view']), t['edges']
     out = []
 
@@ -40,7 +40,7 @@ def check(bench, t):
             out.append(f'{step}: PC {pc} ours {ours}')
 
     place = (font, view, edges, t['docked'], resolved, auto, least, clamp, tuple(t['padding']))
-    *box, height = bench.run(('B', *place, 0.)).split()
+    *box, height = bench.run(('B', *place, (0., 0.))).split()
     same('box', box, h(*t['box']).split())
     if any(n['picture'] for n in t['nodes']):
         return out + ['a picture in the text: not compared'], 0
@@ -49,13 +49,14 @@ def check(bench, t):
     size = bench.run(layout).split()[:2]
     same('size', size, h(*t['size']).split())
     wide, tall = floats(size)
-    if auto and not (t['docked'][0] and t['docked'][2]):
-        got = bench.run(('A', *place, wide)).split()[0]
-        # Only the right side is docked: the PC writes the left one. Else it writes the width.
-        ours = edges[0] if t['docked'][2] else edges[2] - edges[0]
-        if abs(real(int(got, 16)) - ours) > 1e-4:
-            out.append(f'width of the widget: PC {real(int(got, 16))} ours {ours}')
-    origin = bench.run(('O', *place, wide, tuple(t['align']), tall)).split()
+    # The height, then the width. When only the far side is docked the PC writes the near one, else it writes the size.
+    faces = [i for i in (1, 0) if auto >> i & 1 and not (t['docked'][i] and t['docked'][i + 2])]
+    if faces:
+        for i, got in zip(faces, bench.run(('A', *place, (wide, tall))).split()):
+            ours = edges[i] if t['docked'][i + 2] else edges[i + 2] - edges[i]
+            if abs(real(int(got, 16)) - ours) > 1e-4:
+                out.append(f'{"height" if i else "width"} of the widget: PC {real(int(got, 16))} ours {ours}')
+    origin = bench.run(('O', *place, (wide, tall), tuple(t['align']))).split()
     same('origin', origin, h(*t['origin']).split())
     bench.drawn_at = floats(origin)
     try:

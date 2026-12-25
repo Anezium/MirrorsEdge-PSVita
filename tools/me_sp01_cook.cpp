@@ -2100,10 +2100,15 @@ void cook_scene(MeRuntime& rt, World& w, const fs::path& data, const fs::path& i
                 const fs::path& scene, const Levels& levels, int limit,
                 const std::string& checkpoint_name, const std::string& stem,
                 bool story = false, const fs::path& catalog = {},
-                const me::story_cook::ChapterLights* lights = nullptr) {
+                const me::story_cook::ChapterLights* lights = nullptr, bool backdrop = false, int light_side = 0) {
     auto& lk = rt.linker;
     auto* start = sp01::checkpoint(w, checkpoint_name);
-    if (story && checkpoint_name.empty()) {
+    if (backdrop) {
+        // The map behind a menu has no player and no checkpoint: its first camera is the view.
+        for (auto* actor : w.actors())
+            if (!start && actor && apt::is_a(actor, "CameraActor")) start = actor;
+        require(start, "a map behind a menu needs a camera");
+    } else if (story && checkpoint_name.empty()) {
         // A zone-only restore (Stormdrain #1157) has a StreamingLevels
         // array but no spawn. Verify the operation and use a nearby authored
         // checkpoint solely as the representative view for the LOD writer.
@@ -2133,6 +2138,7 @@ void cook_scene(MeRuntime& rt, World& w, const fs::path& data, const fs::path& i
     me::story_cook::Cook cook(lk, input / "light-planes", scene, data / "game/TdGame/CookedPC",
                           limit, start, stem, story, catalog);
     cook.chapter = lights;
+    cook.pages.limit(light_side);
     for (size_t n = 0; n < lk.packages().size(); ++n) {
         if (std::find(levels.begin(), levels.end(), lk.packages()[n]->name()) == levels.end()) continue;
         for (auto* obj : lk.package_exports(n))
@@ -2276,7 +2282,7 @@ int main(int argc, char** argv) try {
     if (argc < 3) {
         std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] "
                      "[--only boot,link,collision,scene[,audio]] [--chapters table] [--survey file] [--zone z0|pt2|all | "
-                     "--chapter id [--set E0,E2|checkpoint] [--shared-textures]]\n";
+                     "--chapter id [--set E0,E2|checkpoint] [--shared-textures] | --backdrop map [--light 512]]\n";
         return 2;
     }
     std::cout << std::unitbuf;
@@ -2284,7 +2290,8 @@ int main(int argc, char** argv) try {
     const auto plain = (stage / "plain").string();
     int limit = 128;
     std::string zone, chapter, sets;
-    bool shared = false;
+    bool shared = false, backdrop = false;
+    int light_side = 0;
     std::set<std::string> tasks;
     for (int i = 3; i < argc; ++i) {
         const std::string key = argv[i];
@@ -2310,6 +2317,14 @@ int main(int argc, char** argv) try {
             require(bool(me::story_cook::survey), "cannot write " + value);
         }
         else if (key == "--set") sets = value;
+        else if (key == "--backdrop") {
+            // One map, one zone, no checkpoint in the map: the city behind the menus.
+            std::istringstream table("chapter\t" + value + "\t" + value + "\t" + value + "\t1\ncheckpoint\tbackdrop\t0\t0\ndefault\tbackdrop\n");
+            campaign::add_chapters(table);
+            chapter = value;
+            backdrop = true;
+        }
+        else if (key == "--light" && (value == "256" || value == "512" || value == "1024")) light_side = std::stoi(value);
         else if (key == "--zone" && (value == "z0" || value == "pt2" || value == "all")) zone = value;
         else throw std::runtime_error("invalid option: " + key + " " + value);
     }
@@ -2358,7 +2373,7 @@ int main(int argc, char** argv) try {
             if (run("scene")) survey.run(levels.front(), "scene", set.checkpoint, [&] {
                 cook_scene(rt, world, data, input, dir / "scene", levels, limit, set.checkpoint,
                            spec->persistent, true, shared ? root / "textures" : fs::path{},
-                           lights.maps.empty() ? nullptr : &lights);
+                           lights.maps.empty() ? nullptr : &lights, backdrop, light_side);
                 lod(fs::absolute(argv[0]).parent_path(), dir / "scene", spec->persistent);
             });
         }

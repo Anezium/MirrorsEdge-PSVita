@@ -9,7 +9,7 @@ Scripts do not run on either side: both get the same answers, one in eleven of t
 
     python bench.py <file written by drive> [...]
 """
-import json, pathlib, struct, sys
+import json, math, pathlib, struct, sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / 'ui_text_bench'))
 from pc import Pc, f32  # noqa: E402
@@ -25,14 +25,28 @@ ACTIVATED = 0x15C  # a slot of an operation
 IS_GAME, ENGINE, IDENTITY = 0x2027FD8, 0x1FF8B20, 0x1F734E0
 ONES = [float(i % 5 == 0) for i in range(16)]  # the matrix that turns nothing
 ANSWER_AT = {'IsStateAllowed': 12, 'ActivateState': 8, 'DeactivateState': 8}
-DELEGATE_ANSWER_AT = {'OnRawInputKey': 32, 'OnProcessInputKey': 40, 'OnClicked': 8}
+DELEGATE_ANSWER_AT = {'OnRawInputKey': 32, 'OnProcessInputKey': 40, 'OnClicked': 8, 'IsActivationAllowed': 8}
 SCENE_KEY, HANDLE_KEY, HANDLE_AXIS = 0x23C, 0x200, 0x204  # slots
+RESIZED = 0x1E0  # a slot
+RESOLVE = 0x290  # a slot
+OWNER = 0x28  # where a component keeps its widget
+EXTENT, ALIGN = 0xC54F40, (0xC95D10, 0xC95F30)
+INITIALIZE, STYLES, EVENT_INITIALIZED = 0x120, 0x26C, 0x1FFC978  # two slots, and where the program keeps the class
+# Script variables for widgets, twice; the store and the menu of a scene; the turn of a widget; its events; its tool tip.
+PARTS = ((0x129D680, 1, 0), (0x129F5A0, 1, 0), (0xC5A580, 1, 0), (0xC82950, 1, 0), (0xC5ABC0, 1, 0), (0xC9F3F0, 1, 4), (0xC54E10, 1, 4))
+ENABLE_BELOW, PADDING, TIE, CLOSE = 0x138, 0x220, 0xC74CA0, 0x114  # slots, but for the third; the last one is of the client
 PRESS, AXIS, UPDATE_INPUT = 0x11C, 0x120, 0xC2DDC0  # two slots of the interaction, and a function of the client
 KEY_DOWN, BUILD_AXES, SECONDS_PER_TICK = (0xB71E40, 0xB71DF0, 0xB71E90), 0xC368E0, 0x2020738
+OPERATIONS, EX_NOTHING, QUESTIONS = 0x20504E0, 0x0B, {'IsEnabled': 0xC63650, 'IsFocused': 0xC63770}
 MODIFIERS, SOUND, BUILD_ALIASES = (0xC55770, 0xC557B0, 0xC557F0), 0xC553D0, 0xC369F0
 # Their own key functions belong to another part of the port: here they get the one of UIObject.
 OTHERS = ('UUISlider', 'UUITdOptionButton', 'UUIList', 'UUIEditBox', 'UUICheckbox', 'UUIScrollbar', 'UUIScrollFrame',
-          'UUIOptionListBase', 'UTdUITabButton', 'UUIComboBox')
+          'UUIOptionListBase', 'UUIComboBox')
+TAB = {'first': 0x148, 'last': 0x14C, 'next': 0x150, 'previous': 0x154, 'way': 0x158, 'from': 0x160}  # slots
+# What scripts ask of tabs. IsTargeted is only there as the program's own entry for scripts.
+ASK = {'GetPageCount': 0xE987D0, 'GetPageAtIndex': 0xE99D80, 'FindTargetedTab': 0xE99DA0, 'GetOwnerTabControl': 0xE9DD20,
+       'CanActivateButton': 0xE98990, 'IsTargeted': 0xE98A40}
+OPCODES, REFERENCE, SCRIPT_ARGUMENTS = 0x20504E0, 0x2018724, {'ActivatePage': '<IiI', 'ActivateNextPage': '<iII', 'ActivatePreviousPage': '<iII'}
 
 
 class Tree(Pc):
@@ -40,6 +54,7 @@ class Tree(Pc):
         super().__init__()
         data = json.loads(pathlib.Path(TABLE).read_text(encoding='utf-8'))
         self.native, self.types, self.kinds, self.at, self.models = data['classes'], {}, {}, {}, {}
+        self.nothing = 0
         self.names, self.calls, self.answers, self.ids, self.numbers = {}, [], 0, {}, {}
         for address, name in data['globals'].items():
             if name.startswith('FName_'):
@@ -155,6 +170,11 @@ class Tree(Pc):
             self.write(a[1] + ANSWER_AT[name], '<I', self.yes())
         if name == 'PlayInputKeyNotification':
             name += self.event_text(a[1], 0)
+        if name in SCRIPT_ARGUMENTS:
+            given = list(self.read(a[1], SCRIPT_ARGUMENTS[name]))
+            if name == 'ActivatePage':
+                given[0] = self.id(given[0])
+            name += ''.join(' %d' % v for v in given)
         if name != 'CanShowToolTips':  # tool tips are left out of ours: the question changes nothing
             self.tell(name)
         return 0
@@ -331,6 +351,32 @@ class Tree(Pc):
         self.call(self.read(self.read(op, '<I') + ACTIVATED, '<I'), op)
         return self.read(links + 0x2C + 0x18, '<I') & 1
 
+    def tabs(self, control, previews, shown, *pairs):
+        node = lambda i: self.nodes[int(i)] if int(i) >= 0 else 0
+        at = node(control)
+        self.put(at, 'UUITabControl', 'bAllowPagePreviews', '<I', int(previews))
+        self.put(at, 'UUITabControl', 'ActivePage', '<I', node(shown))
+        self.array(at, 'UUITabControl', 'Pages', [node(p) for p in pairs[::2]])
+        for page, button in zip(pairs[::2], pairs[1::2]):
+            self.put(node(page), 'UUITabPage', 'TabButton', '<I', node(button))
+            self.put(node(button), 'UUITabButton', 'TabPage', '<I', node(page))
+
+    def ask(self, at, name, given):
+        """The answer to a script, or the number of the widget that is the answer."""
+        if name == 'IsTargeted':  # a script of two arguments, a number and a place for a state, and its end
+            spare, out, code = self.new('<I', 0), self.new('<I', 0), self.new('<4B', 1, 2, 0x16, 0x16)
+            if not hasattr(self, 'opcodes'):
+                self.opcodes = True
+                self.write(OPCODES + 4, '<2I', self.thunk(2, lambda a: self.write(a[1], '<i', 0) or 0, 8),
+                           self.thunk(2, lambda a: self.write(REFERENCE, '<I', self.spare) or 0, 8))
+            self.spare = spare
+            frame = self.new('<8I', 0, 0, at, code, 0, 0, 0, 0)
+            self.call(ASK[name], at, frame, out)
+            self.found = self.read(spare, '<I')
+            return self.read(out, '<I')
+        answer = self.call(ASK[name], at, *([] if name in ('GetPageCount', 'GetOwnerTabControl') else [given]))
+        return int(answer != 0) if name == 'CanActivateButton' else answer if name == 'GetPageCount' else self.id(answer)
+
     def order(self, row):
         at = self.nodes[int(row[1])]
         slot = lambda n: self.read(self.read(at, '<I') + n, '<I')
@@ -349,8 +395,42 @@ class Tree(Pc):
         if row[0] == 'key':
             self.modifiers = int(row[5])
             return self.call(slot(SCENE_KEY), at, 0, self.name(row[2]), 0, int(row[3]), 0, 0)
+        if row[0] == 'below':
+            return self.call(slot(ENABLE_BELOW), at, 0, int(row[2]))
+        if row[0] == 'meaning':
+            key, meaning = self.name('XboxTypeS_A'), self.name(row[2])
+            return self.call(slot(HANDLE_KEY), at, self.new('<IIIIIffIII', 0, 0, key, 0, int(row[3]), 0.0, 0.0, 0, meaning, 0))
+        if row[0] == 'tie':
+            face, to, target_face, padding, scale, change = int(row[2]), int(row[3]), int(row[4]), float(row[5]), int(row[6]), int(row[7])
+            flags = self.nodes[0] + self.offset('UUIScene', 'bUpdateDockingStack')
+            self.write(flags, '<I', self.read(flags, '<I') & ~3)
+            return self.call(TIE, at, face, self.nodes[to] if to >= 0 else 0, target_face) and \
+                self.call(slot(PADDING), at, face, f32(padding), scale, change)
+        if row[0] == 'size':
+            before, now = self.new('<ff', *map(float, row[2:4])), self.new('<ff', *map(float, row[4:6]))
+            self.put(self.nodes[0], 'UUIScene', 'CurrentViewportSize', '<ff', *map(float, row[4:6]))
+            return self.call(slot(RESIZED), at, before, now)
+        if row[0] == 'extent':
+            self.call(EXTENT, at, int(row[2]), int(row[3]), int(row[4]))
+            mantissa, exponent = self.uc.reg_read(ux.UC_X86_REG_FP0 + (self.uc.reg_read(ux.UC_X86_REG_FPSW) >> 11 & 7))
+            value = math.ldexp(mantissa, (exponent & 0x7FFF) - 16383 - 63) if exponent & 0x7FFF != 0x7FFF else math.inf if mantissa == 1 << 63 else math.nan
+            self.found = f32(-value if exponent >> 15 else value)
+            return 0
+        if row[0] == 'resolve':
+            return self.call(slot(RESOLVE), at, int(row[2]))
+        if row[0] == 'align':
+            return self.call(ALIGN[int(row[2])], 0, at, int(row[3]))
         if row[0] == 'act':
             return self.act(*row[2:])
+        if row[0] == 'tab':
+            sender = self.nodes[int(row[3])] if int(row[3]) >= 0 else 0
+            return self.call(slot(TAB[row[2]]), at, sender, *([int(row[4])] if row[2] == 'way' else []), 0)
+        if row[0] == 'ask':
+            self.found = 0
+            return self.ask(at, row[2], int(row[3]))
+        if row[0] == 'whole':
+            self.mode = int(row[2])
+            return self.whole(at)
         if row[0] == 'first':
             return self.call(FIRST_STATE, at, 0)
         if row[0] == 'make':
@@ -363,7 +443,88 @@ class Tree(Pc):
             return self.call(slot(KILL_FOCUS), at, 0, 0)
         if row[0] == 'enable':
             return self.call(slot(ENABLE), at, int(row[2]), 0)
+        if row[0] == 'ask':  # the functions of the script, with a call that leaves out both arguments
+            if not self.nothing:
+                self.nothing = self.new('<3B', 0xC2, 8, 0)  # ret 8
+                self.write(OPERATIONS + 4 * EX_NOTHING, '<I', self.nothing)
+            code = self.new('<3B', EX_NOTHING, EX_NOTHING, 0x16)
+            result = self.new('<I', 0)
+            self.call(QUESTIONS[row[2]], at, self.new('<4I', 0, 0, at, code), result)
+            return self.read(result, '<I')
         return self.call(slot(REBUILD), at)
+
+    def whole(self, scene):
+        """The first opening of a scene, but for the variables of the scripts, the styles, the data store and the tool tips."""
+        for function, words, cleaned in PARTS:
+            self.answer(function, words, lambda a: 1, cleaned)
+        nothing = self.thunk(1, lambda a: 0, 0)
+        self.learn(['UIEvent_Initialized', 'UIEvent'])
+        self.write(EVENT_INITIALIZED, '<II', self.type('UUIEvent_Initialized'), 1)  # found already
+        store = self.alloc(0x200)
+        self.write(store, '<I', self.new('<100I', *[nothing] * 100))
+        self.put(scene, 'UUIScene', 'SceneData', '<I', store)
+        for at in self.nodes[1:]:
+            table = self.read(at, '<I')
+            self.write(table + INITIALIZE, '<I', self.read(self.native['UUIObject']['vtable'] + INITIALIZE, '<I'))
+            self.write(table + STYLES, '<I', nothing)
+        for at in self.nodes:
+            flags = at + self.offset('UUIScreenObject', 'bHidden')
+            self.write(flags, '<I', self.read(flags, '<I') & ~2)
+        return self.call(self.read(self.read(scene, '<I') + INITIALIZE, '<I'), scene, 0, 0)
+
+    def ready(self, width, height):
+        """For the last part: the size of the screen, a closing that is only heard, and widgets that are not made yet."""
+        scene, client = self.nodes[0], self.read(self.interaction + self.offset('UUIInteraction', 'SceneClient'), '<I')
+        self.put(scene, 'UUIScene', 'CurrentViewportSize', '<ff', width, height)
+        self.put(scene, 'UUIScene', 'Position', '<4f4B4B', 0, 0, width, height, 1, 1, 1, 1, 0, 0, 0, 0)
+        self.closed = 0
+        self.answer(self.read(self.read(client, '<I') + CLOSE, '<I'), 2, self.close, 4)
+        for i, at in enumerate(self.nodes):
+            flags = at + self.offset('UUIScreenObject', 'bHidden')
+            self.write(flags, '<I', self.read(flags, '<I') & ~2 | 2 * (i % 5 != 1))
+
+    def close(self, a):
+        self.closed += a[0] == self.nodes[0]
+        return 1
+
+    def ties(self, number, *faces):
+        """The ties of a widget: written with the ones of ours, or read."""
+        own = self.nodes[number]
+        at = own + self.offset('UUIObject', 'DockTargets')
+        if faces:
+            to, face, padding, scale = zip(*(v.split() for v in faces))
+            self.write(at + 4, '<4I', *(own if v == '0' else self.nodes[int(v)] if int(v) > 0 else 0 for v in to))
+            self.write(at + 0x14, '<4f4B', *map(float, padding), *map(int, scale))
+            self.write(at + 0x2C, '<4B', *map(int, face))
+        to, padding, scale, face = (self.read(at + n, form) for n, form in ((4, '<4I'), (0x14, '<4f'), (0x24, '<4B'), (0x2C, '<4B')))
+        return ['%s %d %.9g %d' % ('0' if t == own else self.id(t), f, p, s) for t, f, p, s in zip(to, face, padding, scale)]
+
+    def place(self, number, *faces):
+        """The place of a widget as it was written: written with the one of ours, or read."""
+        at = self.nodes[number] + self.offset('UUIScreenObject', 'Position')
+        if faces:
+            value, scale, invalid = zip(*(map(int, v.split()) for v in faces[:4]))
+            self.write(at, '<4I4B4BB', *value, *scale, *invalid, int(faces[4]))
+            if number:
+                self.write(self.nodes[number] + self.offset('UUIObject', 'DockTargets') + 0x28, '<I', int(faces[5]))
+        v = self.read(at, '<4I4B4BB')
+        locks = self.read(self.nodes[number] + self.offset('UUIObject', 'DockTargets') + 0x28, '<I') & 3 if number else 0
+        return ['%d %d %d' % (v[i], v[4 + i], v[8 + i] != 0) for i in range(4)] + [str(v[12]), str(locks)]
+
+    def solve(self, number, *faces):
+        """Which faces of a widget are done, and where they are: written with the ones of ours, or read."""
+        at = self.nodes[number]
+        done, bounds = at + self.offset('UUIObject', 'DockTargets') + 0x30, at + self.offset('UUIObject', 'RenderBounds')
+        if faces:
+            self.write(done, '<4B', *(int(v.split()[0]) for v in faces))
+            self.write(bounds, '<4I', *(int(v.split()[1]) for v in faces))
+        return ['%d %d' % (d != 0, b) for d, b in zip(self.read(done, '<4B'), self.read(bounds, '<4I'))]
+
+    def aligned(self, number, *sides):
+        panel, align = self.nodes[number], self.object('UUIComp_AutoAlignment')
+        self.put(panel, 'UUIContainer', 'AutoAlignment', '<I', align)
+        self.write(align + OWNER, '<I', panel)
+        self.put(align, 'UUIComp_AutoAlignment', 'HorzAlignment', '<BB', *map(int, sides))
 
 
 def compare(path):
@@ -380,6 +541,11 @@ def compare(path):
     for row in rows:
         if row[0] == 'default':
             pc.defaults(int(row[1]), *row[2:])
+        elif row[0] == 'off':
+            provider = pc.read(pc.nodes[int(row[1])] + pc.offset('UUIScreenObject', 'EventProvider'), '<I')
+            pc.array(provider, 'UUIComp_Event', 'DisabledEventAliases', [v for name in row[2:] for v in (pc.name(name), 0)], 8)
+        elif row[0] == 'tabs':
+            pc.tabs(*row[1:])
         elif row[0] == 'forced':
             at = pc.nodes[int(row[1])] + pc.offset('UUIObject', 'NavigationTargets')
             pc.write(at + 16, '<4I4B', *(pc.nodes[int(v)] if int(v) >= 0 else 0 for v in row[2::2]), *map(int, row[3::2]))
@@ -392,6 +558,16 @@ def compare(path):
     checked, wrong, order = {}, 0, None
     for row in rows:
         kind = row[0]
+        if kind == 'viewport':
+            pc.ready(float(row[1]), float(row[2]))
+        elif kind == 'place':
+            pc.place(int(row[1]), *row[2:])
+        elif kind == 'tied':
+            pc.ties(int(row[1]), *row[2:])
+        elif kind == 'solve':
+            pc.solve(int(row[1]), *row[2:])
+        elif kind == 'aligned':
+            pc.aligned(int(row[1]), *row[2:])
         if kind == 'do':
             if pc.calls:
                 wrong += 1
@@ -404,10 +580,23 @@ def compare(path):
             mine = ['call', *(pc.calls.pop(0) if pc.calls else ('-', 'nothing'))]
         elif kind == 'answer':
             mine = ['answer', str(int(answer != 0))]
+        elif kind == 'ties':
+            mine = [kind, row[1], *pc.ties(int(row[1]))]
+        elif kind == 'placed':
+            mine = [kind, row[1], *pc.place(int(row[1]))]
+        elif kind == 'solved':
+            mine = [kind, row[1], *pc.solve(int(row[1]))]
+        elif kind == 'asked':
+            flags = pc.read(pc.nodes[0] + pc.offset('UUIScene', 'bUpdateDockingStack'), '<I')
+            mine = [kind, str(flags & 1), str(flags >> 1 & 1)]
+        elif kind == 'closed':
+            mine = [kind, str(pc.closed)]
+        elif kind == 'told':
+            mine = ['told', str(answer), str(pc.found)]
         elif kind == 'heard':
             mine = [kind, row[1], *heard.pop(row[1].lower(), ['nobody'])]
         elif kind == 'quiet':  # and no other key has a widget behind it
-            mine = [kind, *heard]
+            mine = [kind, *('%s %s' % h for h in heard.items())]
         elif kind == 'made':
             mine = [kind, row[1], *(pc.kinds[pc.read(at + 0x34, '<I')][1:] for at in pc.items(pc.nodes[int(row[1])], 'InactiveStates'))]
         elif kind in ('is', 'links'):

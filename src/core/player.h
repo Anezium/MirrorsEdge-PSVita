@@ -218,6 +218,8 @@ public:
     // NewPlayer.PlayerCamera.InitializeFor(ResultPawn). Returns false with *why
     // when Engine.LocalPlayer or the controller is unusable.
     bool create(Object* controller, std::string* why);
+    // The Engine.LocalPlayer alone, before a controller exists: the PC has it before the first map.
+    Object* make_object(std::string* why);
 
     Object* object() const { return object_; }
     Object* controller() const { return controller_; }

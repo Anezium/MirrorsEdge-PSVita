@@ -267,6 +267,7 @@ CHARACTERS = (r"cast\.list|weapon-[\w.-]+-[1-9][0-9]*\.vsk|"
               r"(?:cop-patrol-(?:head[45]|riot)|cop-support|helicopter|bag|pigeon|kate|faith-cinematic)\.vsk")
 
 
+LANGUAGES = ("FRA", "INT", "DEU", "ESN", "ITA", "POL", "RUS", "CZE", "HUN", "POR")  # tools/me_languages.py
 CHAPTER = re.compile(r"sp00|sp01_z0|sp01_z2|sp01b|sp0[2-9]")
 
 
@@ -341,8 +342,8 @@ def stale_zone_files(console, owned):
             audio = chapter + "/audio"
             languages = console.folder(data + "/" + audio, required=True)
             for lang, size in languages.items():
-                if size is None and lang in ("FRA", "INT"):
-                    scan(audio + "/" + lang, r"audio\.vap|audio-manifest\.txt")
+                if size is None and lang in LANGUAGES:
+                    scan(audio + "/" + lang, r"audio\.vap|audio\.vst|audio-manifest\.txt")
     return sorted(stale)
 
 

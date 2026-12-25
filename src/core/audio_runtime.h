@@ -500,6 +500,7 @@ private:
 
 struct AudioRuntimeOptions {
     std::string asset_dir;    // directory holding audio-manifest.txt
+    std::string captions;     // the audio.vst of another language than the voices; else the one of asset_dir
     uint32_t seed = 0x51ED2701u;
     int max_voices = 32;
     bool trace = false;
@@ -625,6 +626,7 @@ public:
     void set_wave_parameter(Object* component, Name name, Object* wave);
     void set_sound_mode(const std::string& mode);
     void set_group_volume(const std::string& group, float gain);
+    std::function<void(const std::string&, float)> on_group_volume;  // a test listens here
     float cue_duration(Object* cue);
 
     // Kismet audio actions: the SeqAct_* classes are engine C++ in the game, so
@@ -675,6 +677,7 @@ public:
     // Trace followed by the console parser's mixer counters.
     void log_summary(const std::function<void(const char*)>& log) const;
     const AudioMixer& mixer() const { return mixer_; }
+    const AudioGroups& groups() const { return groups_; }
     Linker& linker() const { return lk_; }
     const World& world() const { return world_; }
     const Vm& vm() const { return vm_; }

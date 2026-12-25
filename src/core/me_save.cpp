@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <utility>
 #include <vector>
 
@@ -107,7 +108,7 @@ bool malformed(std::string& error, const char* detail) {
 
 bool validate_profile(const MeProfile& p, std::string& error) {
     if ((p.perf_mode != MePerfMode::Performance60 && p.perf_mode != MePerfMode::Quality30) ||
-        (p.language != MeHudLanguage::FRA && p.language != MeHudLanguage::INT) ||
+        int(p.language) >= kMeLanguages ||
         (p.reticle != MeReticle::Off && p.reticle != MeReticle::Dot) ||
         uint8_t(p.current_chapter) > uint8_t(MeChapter::SP09))
         return malformed(error, "bad enum value");
@@ -135,7 +136,7 @@ std::vector<uint8_t> encode_profile(const MeProfile& p) {
     put32(out, 8, uint32_t(out.size()));
     auto* payload = out.data() + header_bytes;
     payload[0] = uint8_t(p.perf_mode);
-    payload[1] = uint8_t(p.language);
+    payload[1] = uint8_t(p.language == MeHudLanguage::FRA ? MeHudLanguage::FRA : MeHudLanguage::INT);
     payload[2] = uint8_t(std::lround(p.look_sensitivity * 10.0f));
     payload[3] = uint8_t((p.invert_y ? flag_invert_y : 0) |
                          (p.subtitles_enabled ? flag_subtitles : 0) |
@@ -525,6 +526,7 @@ struct LateSaves {
         std::string dir, checkpoint;
         std::vector<uint8_t> bytes;
         unsigned replaced = 0;
+        uint64_t number = 0;  // of UnwrittenFiles
     };
     WorkerSync sync;
     std::deque<Request> waiting;
@@ -536,24 +538,68 @@ LateSaves& late_saves() {
     return saves;
 }
 
+// The console does not fall asleep during a save.
+struct CardAwake {
+#ifdef __vita__
+    CardAwake() { sceKernelPowerLock(SCE_KERNEL_POWER_TICK_DEFAULT); }
+    ~CardAwake() { sceKernelPowerUnlock(SCE_KERNEL_POWER_TICK_DEFAULT); }
+#else
+    CardAwake() {}
+#endif
+};
+
+// What the game saved last and the card does not have yet, by the path of the file. A reader takes it when the card is
+// too slow to wait for: the older file would send the player back, and the next save would keep that place.
+struct UnwrittenFiles {
+    struct File {
+        std::vector<uint8_t> bytes;
+        uint64_t number = 0;
+    };
+    WorkerSync sync;
+    std::map<std::string, File> files;
+    uint64_t last = 0;
+
+    uint64_t keep(const std::string& path, const std::vector<uint8_t>& bytes) {
+        sync.lock();
+        const uint64_t number = ++last;
+        files[path] = {bytes, number};
+        sync.unlock();
+        return number;
+    }
+    // The card has it, or refused it.
+    void written(const std::string& path, uint64_t number) {
+        sync.lock();
+        const auto it = files.find(path);
+        if (it != files.end() && it->second.number == number) files.erase(it);
+        sync.unlock();
+    }
+    std::vector<uint8_t> newest(const std::string& path) {
+        std::vector<uint8_t> bytes;
+        sync.lock();
+        if (const auto it = files.find(path); it != files.end()) bytes = it->second.bytes;
+        sync.unlock();
+        return bytes;
+    }
+};
+UnwrittenFiles& unwritten() {
+    static auto& files = *new UnwrittenFiles;  // as late_saves
+    return files;
+}
+
 MeProfileReceipt write_request(const LateSaves::Request& request) {
     MeProfileReceipt receipt;
     receipt.checkpoint = request.checkpoint;
     receipt.replaced = request.replaced;
     const auto begin = engine_clock_us();
-#ifdef __vita__
-    sceKernelPowerLock(SCE_KERNEL_POWER_TICK_DEFAULT);
-#endif
+    const CardAwake awake;
     // A console that slept in the middle can refuse the open file: ask once more.
     for (receipt.tries = 1; ; ++receipt.tries) {
         receipt.error.clear();
         receipt.ok = replace_profile(request.dir, request.bytes, receipt.error);
         if (receipt.ok || receipt.tries == 2) break;
     }
-#ifdef __vita__
-    sceKernelPowerUnlock(SCE_KERNEL_POWER_TICK_DEFAULT);
-#endif
     receipt.card_us = unsigned(engine_clock_us() - begin);
+    if (request.number) unwritten().written(me_profile_path(request.dir), request.number);
     return receipt;
 }
 
@@ -581,6 +627,7 @@ void save_me_profile_later(const std::string& dir, const MeProfile& profile) {
     if (!validate_profile(profile, refused.error)) return report_save(std::move(refused));
     LateSaves::Request request{dir, profile.last_checkpoint_name, encode_profile(profile), 0};
     if (me_save_inline) return report_save(write_request(request));
+    request.number = unwritten().keep(me_profile_path(dir), request.bytes);
     auto& saves = late_saves();
     saves.sync.lock();
     // One save is with the card and at most one waits: a newer one takes its place.
@@ -623,12 +670,11 @@ void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& 
     put32(bytes, 8, uint32_t(content.size()));
     put32(bytes, 12, crc32(content.data(), content.size()));
     bytes.insert(bytes.end(), content.begin(), content.end());
-    auto write = [dir, bytes = std::move(bytes)] {
+    const uint64_t number = me_save_inline ? 0 : unwritten().keep(settings_path(dir), bytes);
+    auto write = [dir, number, bytes = std::move(bytes)] {
         MeProfileReceipt receipt;
         receipt.checkpoint = kMeSettingsFilename;
-#ifdef __vita__
-        sceKernelPowerLock(SCE_KERNEL_POWER_TICK_DEFAULT);
-#endif
+        const CardAwake awake;
         for (receipt.tries = 1; receipt.tries <= 2 && !receipt.ok; ++receipt.tries) {
             receipt.error.clear();
             receipt.ok = replace_file(dir, settings_path(dir), bytes, [](const std::string& path) {
@@ -637,9 +683,7 @@ void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& 
                 return read_settings(path, previous, ignored);
             }, receipt.error);
         }
-#ifdef __vita__
-        sceKernelPowerUnlock(SCE_KERNEL_POWER_TICK_DEFAULT);
-#endif
+        if (number) unwritten().written(settings_path(dir), number);
         if (!receipt.ok) report_save(std::move(receipt));
     };
     if (me_save_inline) return write();
@@ -649,7 +693,13 @@ void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& 
 MeSettingsFile load_me_settings(const std::string& dir, std::vector<uint8_t>& content, std::string& error) {
     error.clear();
     content.clear();
-    finish_me_profile_saves(kMeSaveLimitMs);
+    if (!finish_me_profile_saves(kMeSaveLimitMs)) {
+        const auto bytes = unwritten().newest(settings_path(dir));
+        if (bytes.size() > kSettingsHeader) {
+            content.assign(bytes.begin() + ptrdiff_t(kSettingsHeader), bytes.end());
+            return MeSettingsFile::Good;
+        }
+    }
     std::string second;
     bool found = false;
     if (read_settings(settings_path(dir), content, error, &found) ||
@@ -659,6 +709,20 @@ MeSettingsFile load_me_settings(const std::string& dir, std::vector<uint8_t>& co
     }
     if (!found) error.clear();
     return found ? MeSettingsFile::Bad : MeSettingsFile::None;
+}
+
+std::string load_me_language(const std::string& dir) {
+    std::vector<uint8_t> content;
+    std::string error;
+    return load_me_settings(dir, content, error) == MeSettingsFile::Good ? settings_language(content) : std::string();
+}
+
+void save_me_language(const std::string& dir, const std::string& code) {
+    std::vector<uint8_t> content;
+    std::string error;
+    if (load_me_settings(dir, content, error) != MeSettingsFile::Good) content.clear();
+    set_settings_language(content, code);
+    if (!content.empty()) save_me_settings_later(dir, content);
 }
 
 bool finish_me_profile_saves(unsigned limit_ms) { return CardWriter::shared().wait(limit_ms); }
@@ -673,10 +737,17 @@ bool save_me_profile(const std::string& dir, const MeProfile& profile, std::stri
 
 bool load_me_profile(const std::string& dir, MeProfile& out, std::string& error) {
     error.clear();
-    finish_me_profile_saves(kMeSaveLimitMs);
     const std::string path = me_profile_path(dir);
     MeProfile loaded;
     std::string primary_error;
+    if (!finish_me_profile_saves(kMeSaveLimitMs)) {
+        const auto bytes = unwritten().newest(path);
+        if (!bytes.empty() && decode_profile(bytes.data(), bytes.size(), loaded, primary_error)) {
+            out = loaded;
+            return true;
+        }
+        primary_error.clear();
+    }
     if (decode_file(path, loaded, primary_error)) {
         out = loaded;
         return true;

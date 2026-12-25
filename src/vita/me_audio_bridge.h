@@ -43,6 +43,8 @@ public:
     // Optional diagnostic storage must outlive the audio runtime.
     bool init(const std::string& bank_dir, void (*log)(const char*) = nullptr,
               AudioContactRing* contacts = nullptr);
+    // Before init: the language of the captions, beside the folder of the voices.
+    void set_captions(const std::string& code) { captions_ = code; }
     // Before init: where the mixer says which voices can be heard. It must outlive the audio runtime.
     void set_heard(AudioHeardRing* ring) { heard_ = ring; }
     enum class Output { Immediate, Deferred };
@@ -69,6 +71,7 @@ public:
 
 private:
     AudioHeardRing* heard_ = nullptr;
+    std::string captions_;
     void install_live_sink(AudioRuntime& audio);
     bool bound() const { return runtime_ && runtime_ == audio_instance(); }
     AudioRuntimeOptions previous_;

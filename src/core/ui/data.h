@@ -85,6 +85,8 @@ void pad_page_shown(Runtime& rt, Object* scene);
 bool same_text(const std::string& a, const std::string& b);  // letters of any case
 Object* make(Runtime&, const char* type, Object* outer, const char* name = nullptr);
 
+std::string race_time(float seconds);  // 012d9ae0
+
 // The maps and the checkpoints that the store TdGameData knows. An empty text or 0 past the end.
 std::string map_text(const Object* store, int32_t map, const char* name);
 std::string checkpoint_text(const Object* store, int32_t index, const char* name);  // of CurrentMapForCheckpoints
@@ -100,6 +102,8 @@ void start_stores(Runtime&, Object* client, Object* player);
 // Runtime::start calls this once its interaction exists: the client, then the stores of the configuration.
 bool start_data(Runtime&, Object* player, std::string* error);
 void stop_data(Runtime&);
+// Into the parameter of this native that is a UIProviderScriptFieldValue.
+void give_value(Vm&, const char* native, uint8_t* out, Name tag, const FieldValue& value);
 Runtime* data_runtime();  // the one between start_data and stop_data: script natives get none
 
 // Every setting at the value a new player has (011b9780).
@@ -107,9 +111,13 @@ void profile_defaults(World& world, Object* profile);
 
 // The settings of a profile, by the number of the PC. False when the profile has no such setting.
 bool setting_number(const Object* profile, int32_t id, float& out);
+bool setting_whole(const Object* profile, int32_t id, int32_t& out);  // a set of bits, which a float cannot hold
+bool setting_choice(const Object* profile, int32_t id, int32_t& out);  // 01018350: one with named values
 bool setting_default(const Object* profile, int32_t id, float& out);
 bool setting_limits(const Object* profile, int32_t id, float& low, float& high);
 bool set_setting_number(Object* profile, int32_t id, float value);
+bool setting_text(const Object* profile, int32_t id, std::string& out);
+bool set_setting_text(Object* profile, int32_t id, const std::string& value);
 void copy_settings(const Object* from, Object* to);  // 011999f0
 void append_settings_version(Object* profile);
 // Settings of a part that this console does not have, a motor and a motion sensor, are off in this profile.
@@ -133,6 +141,7 @@ bool style_in_state(Runtime&, const uint8_t* reference, const Object* state, Sty
 // Each file adds its classes.
 void add_stores(Runtime&);
 void add_resources(Runtime&);
+void add_fields(Runtime&);
 void add_profile(Runtime&);
 void add_online(Runtime&);
 void add_styles(Runtime&);

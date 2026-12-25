@@ -24,6 +24,9 @@ not measured. The frame record counts it in `hud`.
   "SAVE FAILED" for four seconds. A failed checkpoint save was silent before.
 - Leaving the story or the tutorial waits up to five seconds for the card, and the next screen shows a failure.
   `save_me_profile` (options, end of a chapter) and `load_me_profile` wait too, so an older save never lands on a newer one.
+- When those five seconds are not enough, a reader (`load_me_profile`, `load_me_settings`) takes the save that still
+  waits for the card, not the older file. MEASURED: with a card slowed by 7 s (`AMR_CARD_DELAY_MS`, host only), a new
+  chapter read back the place of before, and Continue would have gone there; the right place reached the card later.
 - An automatic run saves too, in `route-save` under the data folder, never in the folder of the player.
 
 ## Why it is safe
@@ -40,6 +43,7 @@ that the player asks for. The save goes on when the console wakes, and one that 
   the game thread, the last one wins, the backup is the one before, and a later change of the live profile is not in it.
   Red with `ME_SAVE_INLINE=1`.
 - `me_save_menu_save_comes_after_the_one_of_the_checkpoint`.
+- `me_save_a_reader_gets_what_a_slow_card_does_not_have_yet`.
 - `me_save_full_card_keeps_a_profile_and_tells_the_player`: the card refuses at each step.
 - `me_save_profile_loads_after_the_program_ends_at_any_step`: the process ends at each step, and the old profile loads.
 
@@ -85,5 +89,10 @@ the PC runs them. "Ran" means trial 12: 30 launches and the whole Flight twice, 
 The two steps on the card that a test can stop (`me_save_step`) are under `ME_HOST_CHECKS`: the console has no trace of them.
 
 ## Limits and reuse
+**Closing the game with a save still waiting** (READ in `me_main.cpp`, not tried on the console). After a normal exit the
+program does not end: the thread that writes goes on and the save reaches the card. The end after an error and the end of a
+recorded route wait up to 5 s for the saves, then up to 10 s for the log. Closing the game from the LiveArea stops the
+program and this code gets no notice: a save that still waits is lost, and the one before stays whole (on the host, with
+the program killed during a write).
 `save_inline.flag` brings back the save in the frame. The panel comes later than before by the time the card takes.
 On the Vita the pause menu still saves on the game thread, where nothing moves.

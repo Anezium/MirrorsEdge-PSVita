@@ -1,6 +1,9 @@
 #include "core/ui/widget_column.h"
 
 #include <algorithm>
+#include <cmath>
+
+#include "core/particle_source.h"
 
 namespace amr::ui {
 namespace {
@@ -42,6 +45,30 @@ void column_pixel(const ColumnFrame& f, float v, float left, float right, float 
         out[i] = dark[i] + right * (face - dark[i]);
     }
     out[3] = left * clamp01(right + shadow);
+}
+
+ColumnMasks column_textures(const Object* material) {
+    ColumnMasks out;
+    while (material && apt::type_name(material) != "Material") material = apt::property(material, "Parent").object();
+    const auto nodes = apt::property(material, "Expressions");
+    for (int32_t i = 0, n = nodes.array().num; i < n; ++i) {
+        const auto* texture = apt::property(nodes.element(i).object(), "Texture").object();
+        if (!texture) continue;
+        const std::string name = names().str(texture->name);
+        if (name == "T_StickMovementTimeline_01") out.timeline = texture;
+        if (name == "T_StickMaskLeft_01") out.left = texture;
+        if (name == "T_StickMaskRight_01") out.right = texture;
+        if (name == "T_StickMaskRightShadow_01") out.shadow = texture;
+    }
+    return out;
+}
+
+ColumnUniforms column_uniforms(const ColumnFrame& f, float move) {
+    // The masks repeat down: whole turns are left out, or the GPU would lose the fine steps after some minutes.
+    const auto turn = [](float v) { return v - std::floor(v); };
+    ColumnUniforms u{{f.left_edge + move, f.right_edge + move, turn(f.left_down), turn(f.right_down)}, {f.top, f.bottom, f.rest, 1.f}, {}, {}};
+    std::copy_n(f.select, 3, u.select), std::copy_n(f.stick, 3, u.stick);
+    return u;
 }
 
 }  // namespace amr::ui

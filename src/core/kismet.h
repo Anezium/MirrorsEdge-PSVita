@@ -44,6 +44,8 @@ class BinkMovieBackend {
 public:
     virtual ~BinkMovieBackend() = default;
     virtual bool start(const std::string& movie_name) = 0;
+    // The same for a film that the player may stop with a button.
+    virtual bool start_skippable(const std::string& movie_name) { return start(movie_name); }
     virtual bool playing() = 0;
     virtual void stop() = 0;
 };
@@ -113,6 +115,8 @@ public:
 
     void set_bink_backend(BinkMovieBackend* backend);
     void set_action_observer(std::function<void(Object*, int)> fn) { action_observer_ = std::move(fn); }
+    // For the observer: the handler of the action that starts now is not called. The menus use it on the way to a checkpoint.
+    void leave_handler_out() { handler_out_ = true; }
     void request_bink_skip() { bink_skip_requested_ = true; }
 
     void set_tutorial_standin(bool enabled) { tutorial_standin_ = enabled; }
@@ -152,6 +156,9 @@ public:
     // Originator is the actor. Returns the number of events fired.
     int notify_destroyed(Object* actor);
     bool activate_input(Object* op, int input_index);
+    // An operation of the interface in the sequence of a level (UIAction). The one who holds the scenes runs it and gives
+    // the outputs that it raised, one bit for each.
+    std::function<uint32_t(Object* op)> interface_action;
     void force_input(Object* op, int input_index);  // ForceActivateInput of the scripts
     bool ui_command(Object* movie, const std::string& command, const std::string& argument);
     // Restore a serialized DelayedActivatedOps entry without replaying its
@@ -489,6 +496,7 @@ private:
     Class* seq_var_object_class_ = nullptr;
     Class* seq_var_external_class_ = nullptr;
     Class* seq_action_class_ = nullptr;
+    Class* ui_action_class_ = nullptr;
     Class* latent_class_ = nullptr;
     bool deliver_event(Object* event, Object* originator, Object* instigator,
                        const std::vector<int>* output_indices, bool again = false);
@@ -584,6 +592,7 @@ private:
     std::map<std::string, int> op_class_counts_;
     std::vector<std::pair<int, std::string>> trace_lines_;
     std::function<void(Object*, int)> action_observer_;
+    bool handler_out_ = false;
     std::vector<Spawned> spawned_;
     std::vector<std::string> log_;
 };

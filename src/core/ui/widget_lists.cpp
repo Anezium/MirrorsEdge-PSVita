@@ -2,6 +2,7 @@
 // Which row stands where, which one is chosen and in what order they are is in widget_list; this file gives those rules
 // the objects of the scripts, the data store and the texts.
 #include <algorithm>
+#include <utility>
 
 #include "core/ui/data.h"
 #include "core/ui/widget_list.h"
@@ -67,6 +68,7 @@ ListLayout& pull(Runtime& r, Object* o, ListState& state) {
     auto& list = state.list;
     list.index = number(o, "Index");
     list.top = number(o, "TopIndex");
+    list.visible = number(o, "MaxVisibleItems");
     list.wrap = ListWrap(r.world.get_byte(o, "WrapType"));
     list.any = r.world.get_bool(o, "bAllowDisabledItemSelection");
     if (!list.allowed) {
@@ -74,9 +76,9 @@ ListLayout& pull(Runtime& r, Object* o, ListState& state) {
             bool on = true;
             return !event_call(r, o, "IsSetIndexEnabled", {}, &on) || on;
         };
-        list.enabled = [&r, o, &list](int32_t i) {
+        list.enabled = [&r, o, &list](int32_t i) {  // 0x00c87d60
             const auto s = source_of(r, o);
-            if (!s.store || i < 0 || i >= list.count()) return false;
+            if (!s.store || i < 0 || i >= list.count()) return true;
             const auto& ops = r.store_ops(s.store);
             return !ops.enabled || ops.enabled(r, s.store, s.field, list.rows[size_t(i)].source);
         };
@@ -104,50 +106,75 @@ void again(Runtime& r, Object* o) {
     state_of(r, o).reapply = true;
     r.request(o, Runtime::Positions);
 }
-void formatting(Runtime& r, Object* o) {  // 0x00c869f0
+// 0x00c90680: a row that gets another state has another style. The layout is asked again only then.
+std::vector<CellState> states_of(const ListLayout& list) {
+    std::vector<CellState> out;
+    for (const auto& row : list.rows) out.push_back(row.state);
+    return out;
+}
+// 0x00c869f0
+void formatting(Runtime& r, Object* o) {
     r.world.set_bool(o, "bInitializeScrollbars", true);
     again(r, o);
 }
-void top_moved(Runtime& r, Object* o, const ListLayout& list) {  // the end of 0x00c89750
+// the end of 0x00c89750
+void top_moved(Runtime& r, Object* o, const ListLayout& list) {
     formatting(r, o);
     if (auto* bar = bar_of(r, o)) scrollbar_marker(r, bar, list.count(), list.visible, list.top);
 }
 
 // 0x00c89b80
-void changed(Runtime& r, Object* o) {
+void changed(Runtime& r, Object* o, int32_t before) {
     const int32_t player = best_player(r, o);
+    if (const auto* type = r.vm.linker().find_class("Engine.UIEvent_ListIndexChanged"))
+        for (auto* event : events_of(r, o, type)) {
+            set_number(event, "PreviousIndex", before);
+            set_number(event, "CurrentIndex", number(o, "Index"));
+        }
     if (const auto& ops = r.ops(o); ops.value_changed) ops.value_changed(r, o, player, 0);
     r.fire(o, "Engine.UIEvent_ListIndexChanged", player, o);
 }
-bool set_index(Runtime& r, Object* o, int32_t wanted, bool clamp, bool quiet) {  // 0x00c8b620
+// 0x00c8b620
+bool set_index(Runtime& r, Object* o, int32_t wanted, bool clamp, bool quiet) {
     auto& state = state_of(r, o);
     auto& list = pull(r, o, state);
-    const int32_t top = list.top;
+    const int32_t top = list.top, before = list.index;
+    const auto states = states_of(list);
     const bool moved = list.set_index(wanted, clamp);
     push(o, list);
     if (list.top != top) top_moved(r, o, list);
-    else again(r, o);  // another state has another style
+    else if (states_of(list) != states) again(r, o);
     bool tell = true;
-    if (moved && !quiet && (!event_call(r, o, "IsValueChangeNotificationEnabled", {}, &tell) || tell)) changed(r, o);
+    if (moved && !quiet && (!event_call(r, o, "IsValueChangeNotificationEnabled", {}, &tell) || tell)) changed(r, o, before);
     return moved;
 }
 void select(Runtime& r, Object* o, int32_t i, bool on) {
     auto& state = state_of(r, o);
     auto& list = pull(r, o, state);
+    const auto states = states_of(list);
     list.select(i, on);
     push(o, list);
-    again(r, o);
+    if (states_of(list) != states) again(r, o);
 }
 
 // ---- the texts ----
 // The style of a cell comes from the state of its element; an element that the store refuses has the disabled one.
+// 0x00c87cc0, 0x00c90240: a refused row looks as the list does when it is disabled, if the list has that state.
+const Object* look_of(Runtime& r, Object* o, const ListLayout& list, int32_t i) {
+    if (!list.enabled(i)) {
+        const auto states = apt::property(o, "InactiveStates");
+        for (int32_t k = 0; k < states.array().num; ++k)
+            if (const auto* state = states.element(k).object(); state && state->is_a(r.impl().types.disabled)) return state;
+    }
+    return current_state(o);
+}
 void prepare(Runtime& r, Object* o, ListState& state, int32_t i) {
     auto& list = state.list;
     const auto normal = apt::property(o, "GlobalCellStyle");
     if (!normal.data || i < 0 || i >= list.count()) return;
     auto& row = list.rows[size_t(i)];
     const auto* reference = normal.data + size_t(row.state) * size_t(normal.property->elem_size);
-    const Object* look = list.enabled(i) ? current_state(o) : r.impl().types.disabled->cdo;
+    const Object* look = look_of(r, o, list, i);
     StyleValue style;
     if (!style_in_state(r, reference, look, style)) return;
     for (size_t c = 0; c < row.cells.size(); ++c) {
@@ -223,7 +250,8 @@ void measure(Runtime& r, Object* o, ListState& state) {
     prepare_headers(r, o, state);
     for (int32_t i = 0; i < list.count(); ++i) prepare(r, o, state, i);
 }
-void lay_out(Runtime& r, Object* o) {  // 0x00c98530
+// 0x00c98530
+void lay_out(Runtime& r, Object* o) {
     auto& state = state_of(r, o);
     state.reapply = false;
     measure(r, o, state);
@@ -252,7 +280,8 @@ void lay_out(Runtime& r, Object* o) {  // 0x00c98530
     const auto cells = schema(r, o);
     for (size_t c = 0; c < list.columns.size(); ++c) put(cells.element(int32_t(c)).field("CellPosition"), list.columns[c].place);
 }
-void resolve(Runtime& r, Object* o, Face face) {  // 0x00c86800, 0x00c906d0
+// 0x00c86800, 0x00c906d0
+void resolve(Runtime& r, Object* o, Face face) {
     if (const auto up = above(r, &WidgetOps::resolve_face)) up(r, o, face);
     const auto* resolved = dock_of(r, o).resolved;
     if (resolved[Left] && resolved[Top] && resolved[Right] && resolved[Bottom] && state_of(r, o).reapply) lay_out(r, o);
@@ -261,12 +290,14 @@ void moved(Runtime& r, Object* o) {
     if (const auto up = above(r, &WidgetOps::position_changed)) up(r, o);
     formatting(r, o);
 }
-void styled(Runtime& r, Object* o, Object* style, bool other) {  // 0x00c8a350
+// 0x00c8a350
+void styled(Runtime& r, Object* o, Object* style, bool other) {
     if (const auto up = above(r, &WidgetOps::style_resolved)) up(r, o, style, other);
     again(r, o);
 }
 
-void render(Runtime& r, Object* o, DrawList& out) {  // 0x00c86830, 0x00c98790
+// 0x00c86830, 0x00c98790
+void render(Runtime& r, Object* o, DrawList& out) {
     auto& state = state_of(r, o);
     auto* presenter = presenter_of(r, o);
     const auto overlay = apt::property(o, "ItemOverlayStyle");
@@ -291,8 +322,10 @@ void render(Runtime& r, Object* o, DrawList& out) {  // 0x00c86830, 0x00c98790
 }
 
 // ---- the elements ----
-void add_row(Runtime& r, Object* o, ListState& state, const Source& from, int32_t source) {  // 0x00c893d0
+// 0x00c943a0
+bool add_row(Runtime& r, Object* o, ListState& state, const Source& from, int32_t source) {
     const auto& ops = r.store_ops(from.store);
+    if (!ops.cell) return false;
     const auto cells = schema(r, o);
     ListRow row;
     row.source = source;
@@ -301,23 +334,33 @@ void add_row(Runtime& r, Object* o, ListState& state, const Source& from, int32_
     for (size_t c = 0; c < texts.size(); ++c) {
         FieldValue value;
         const Name tag = cells.element(int32_t(c)).field("CellDataField").as<Name>(PropKind::Name);
-        if (!ops.cell || !ops.cell(r, from.store, from.field, source, tag, value)) continue;
+        if (!ops.cell(r, from.store, from.field, source, tag, value)) continue;
         set_free_text(texts[c], value.text);
         if (value.image) texts[c].pictures = {value.image};
     }
     state.list.rows.push_back(std::move(row));
     state.cells.push_back(std::move(texts));
+    return true;
 }
 std::string cell_text(Runtime& r, Object* o, ListState& state, int32_t i, int32_t c) {
     if (i < 0 || i >= state.list.count() || c < 0 || size_t(c) >= state.cells[size_t(i)].size()) return {};
     if (!state.cells[size_t(i)][size_t(c)].parsed) prepare(r, o, state, i);
+    if (auto& text = state.cells[size_t(i)][size_t(c)]; !text.parsed)  // no style yet, and still a text
+        read_free_text(r, o, nullptr, StyleValue{}, text.pictures.empty() ? nullptr : text.pictures[0], text);
     return free_text(state.cells[size_t(i)][size_t(c)]);
+}
+std::u16string wide_text(Runtime& r, Object* o, ListState& state, int32_t i, int32_t c) {
+    cell_text(r, o, state, i, c);  // reads the markup
+    std::u16string out;
+    for (const auto& node : state.cells[size_t(i)][size_t(c)].source) out += node.text;
+    return out;
 }
 bool scene_shown(Runtime& r, Object* o) {
     auto* scene = scene_of(r, o);
     return scene && scene_flag(scene, r.impl().fields.pre_rendered);
 }
-void sort_rows(Runtime& r, Object* o, ListState& state, const Source& from) {  // ResortItems 0x00c9d7c0
+// ResortItems 0x00c9d7c0
+void sort_rows(Runtime& r, Object* o, ListState& state, const Source& from) {
     auto* sorter = r.world.get_object(o, "SortComponent");
     auto& list = pull(r, o, state);
     if (!sorter || list.rows.empty()) return;
@@ -329,8 +372,12 @@ void sort_rows(Runtime& r, Object* o, ListState& state, const Source& from) {  /
     if (order.secondary >= columns) order.secondary = -1;
     order.reverse[0] = r.world.get_bool(sorter, "bReversePrimarySorting");
     order.reverse[1] = r.world.get_bool(sorter, "bReverseSecondarySorting");
+    // The texts as they show, with what their markup stands for.
+    std::vector<std::vector<std::u16string>> texts(list.rows.size());
+    for (int32_t i = 0; i < list.count(); ++i)
+        for (int32_t c = 0; c < columns; ++c) texts[size_t(i)].push_back(wide_text(r, o, state, i, c));
     const auto text = [&](int32_t i, int32_t c) {
-        return c < 0 ? std::u16string() : state.cells[size_t(i)][size_t(c)].value;
+        return c < 0 ? std::u16string() : texts[size_t(i)][size_t(c)];
     };
     const int32_t column[] = {order.primary, order.secondary};
     for (int i = 0; i < 2; ++i) order.kind[i] = list_kind(text(0, column[i]));
@@ -344,6 +391,7 @@ void sort_rows(Runtime& r, Object* o, ListState& state, const Source& from) {  /
     list_sort(list.count(), compare, [&](int32_t a, int32_t b) {
         std::swap(list.rows[size_t(a)], list.rows[size_t(b)]);
         std::swap(state.cells[size_t(a)], state.cells[size_t(b)]);
+        std::swap(texts[size_t(a)], texts[size_t(b)]);
     });
     const int32_t top = list.top;
     list.sorted(chosen, scene_shown(r, o));
@@ -352,22 +400,45 @@ void sort_rows(Runtime& r, Object* o, ListState& state, const Source& from) {  /
     formatting(r, o);
     delegate_call(r, o, "OnListElementsSorted", {o});
 }
-bool populate(Runtime& r, Object* o) {  // 0x00c87e00, 0x00c8a040
-    r.bind(o, "DataSource");
+// The program asks for the index again after each element, while no script lets it change: here once, at the end.
+// 0x00c8b590, 0x00c89530
+void clear_rows(Runtime& r, Object* o) {
     auto& state = state_of(r, o);
     auto& list = pull(r, o, state);
+    if (list.rows.empty()) return;
+    event_call(r, o, "DisableSetIndex", {});
+    auto& kept = list.selected;
+    kept.erase(std::remove_if(kept.begin(), kept.end(), [&](int32_t one) { return list.find(one) >= 0; }), kept.end());
     list.rows.clear();
-    list.selected.clear();
     state.cells.clear();
-    const auto from = source_of(r, o);
-    std::vector<int32_t> rows;
-    if (from.store)
-        if (const auto& ops = r.store_ops(from.store); ops.rows) ops.rows(r, from.store, from.field, rows);
-    for (const int32_t row : rows) add_row(r, o, state, from, row);
     push(o, list);
     formatting(r, o);
-    if (from.store) sort_rows(r, o, state, from);
-    return from.store != nullptr;
+    event_call(r, o, "EnableSetIndex", {});
+    set_index(r, o, number(o, "Index"), true, false);
+}
+// 0x00c87a50
+void add_rows(Runtime& r, Object* o, const Source& from, const std::vector<int32_t>& rows) {
+    auto& state = state_of(r, o);
+    event_call(r, o, "DisableSetIndex", {});
+    bool any = false;
+    for (const int32_t row : rows) any |= add_row(r, o, state, from, row);
+    push(o, state.list);
+    event_call(r, o, "EnableSetIndex", {});
+    if (!any) return;
+    formatting(r, o);
+    set_index(r, o, number(o, "Index"), true, false);
+    sort_rows(r, o, state, from);
+}
+// 0x00c87e00, 0x00c8a040
+bool populate(Runtime& r, Object* o) {
+    r.bind(o, "DataSource");
+    clear_rows(r, o);
+    const auto from = source_of(r, o);
+    if (!from.store) return false;
+    std::vector<int32_t> rows;
+    if (const auto& ops = r.store_ops(from.store); ops.rows) ops.rows(r, from.store, from.field, rows);
+    add_rows(r, o, from, rows);
+    return true;
 }
 // The elements that the store holds as chosen.
 std::vector<int32_t> stored(Runtime& r, Object* o) {
@@ -375,18 +446,20 @@ std::vector<int32_t> stored(Runtime& r, Object* o) {
     const auto markup = text_at(apt::property(o, "DataSource").field("MarkupString"));
     return r.read(markup, scene_of(r, o), value) ? value.rows : std::vector<int32_t>();
 }
-bool refresh(Runtime& r, Object* o, int32_t binding) {  // 0x00c8bf40
+// 0x00c8bf40
+bool refresh(Runtime& r, Object* o, int32_t binding) {
     bool handled = false;
     if (delegate_call(r, o, "OnRefreshSubscriberValue", {o, binding}, &handled) && handled) return true;
     if (binding > 99) return false;
+    const bool had = apt::property(o, "DataSource").field("ResolvedDataStore").object() || state_of(r, o).list.count() > 0;
     event_call(r, o, "IncrementAllMutexes", {});
     const bool found = populate(r, o);
     const auto chosen = found ? stored(r, o) : std::vector<int32_t>();
-    event_call(r, o, "DecrementAllMutexes", {false});
+    event_call(r, o, "DecrementAllMutexes", {!found && had});
     if (!found) return false;
     if (chosen.empty()) {
         set_index(r, o, number(o, "Index"), true, false);
-        return true;
+        return false;  // as the program says
     }
     set_index(r, o, state_of(r, o).list.find(chosen[0]), true, false);
     for (int32_t i = 0; i < state_of(r, o).list.count(); ++i) {
@@ -395,14 +468,16 @@ bool refresh(Runtime& r, Object* o, int32_t binding) {  // 0x00c8bf40
     }
     return true;
 }
-bool save(Runtime& r, Object* o, int32_t) {  // 0x00c8b9d0
+// 0x00c8b9d0
+bool save(Runtime& r, Object* o, int32_t) {
     FieldValue value;
     value.type = FieldType::Collection;
     value.rows = state_of(r, o).list.selected;
     value.set = true;
     return r.write(text_at(apt::property(o, "DataSource").field("MarkupString")), scene_of(r, o), value);
 }
-void clear(Runtime& r, Object* o) {  // 0x00c8ccd0
+// 0x00c8ccd0
+void clear(Runtime& r, Object* o) {
     r.unbind(o, "DataSource");
     if (r.impl().lists) r.impl().lists->open.erase(o);
 }
@@ -423,10 +498,13 @@ void told(Runtime& r, Object* o, Object* store, bool whole, Name field) {
     auto& list = pull(r, o, state);
     std::vector<int32_t> rows;
     if (const auto& ops = r.store_ops(from.store); ops.rows && ops.rows(r, from.store, from.field, rows)) {
-        if (rows.empty()) list.rows.clear(), list.selected.clear(), state.cells.clear();
-        for (size_t i = list.rows.size(); i < rows.size(); ++i) add_row(r, o, state, from, rows[i]);
+        if (rows.empty()) clear_rows(r, o);
+        const size_t before = list.rows.size();
+        bool last = false;
+        for (size_t i = before; i < rows.size(); ++i) last = add_row(r, o, state, from, rows[i]);
         push(o, list);
-        formatting(r, o);
+        if (list.rows.size() != before) formatting(r, o);
+        if (last) sort_rows(r, o, state, from);  // 0x00c893d0
     }
     event_call(r, o, "EnableSetIndex", {});
     if (list.rows.empty() && list.index != -1) {
@@ -439,11 +517,15 @@ void told(Runtime& r, Object* o, Object* store, bool whole, Name field) {
 }
 
 // ---- the keys ----
-void submit(Runtime& r, Object* o, int32_t player) {  // 0x00c89ca0
+// 0x00c89ca0
+void submit(Runtime& r, Object* o, int32_t player) {
     auto& list = pull(r, o, state_of(r, o));
     if (list.visible < 1 || list.index < 0 || list.index >= list.count()) return;
     delegate_call(r, o, "OnSubmitSelection", {o, player});
-    if (!list.enabled(list.index)) return r.sound(cue(o, "SubmitDataFailedCue"), player);
+    if (!list.enabled(list.index)) {
+        r.sound(cue(o, "SubmitDataFailedCue"), player);
+        return;
+    }
     r.sound(cue(o, "SubmitDataSuccessCue"), player);
     const auto* type = r.vm.linker().find_class("Engine.UIEvent_SubmitListData");
     if (type)
@@ -464,10 +546,12 @@ const char* const kNames[] = {"Clicked", "SubmitListSelection", "MoveSelectionUp
                               "PageDown", "ResizeColumn"};
 enum Key { Clicked, Submit, Up, Down, ToLeft, ToRight, First, Last, All, PageUp, PageDown, Other };
 
-void action_names(Runtime&, Object*, std::vector<Name>& out) {  // 0x00c8a590
+// 0x00c8a590
+void action_names(Runtime&, Object*, std::vector<Name>& out) {
     for (const char* name : kNames) out.push_back(names().make(name));
 }
-bool input(Runtime& r, Object* o, const InputEvent& in) {  // 0x00c8a8c0
+// 0x00c8a8c0
+bool input(Runtime& r, Object* o, const InputEvent& in) {
     int key = 0;
     while (key < Other && names().make(kNames[key]) != in.alias) ++key;
     const auto up = above(r, &WidgetOps::input_key);
@@ -524,38 +608,46 @@ bool input(Runtime& r, Object* o, const InputEvent& in) {  // 0x00c8a8c0
 }
 
 // ---- the life of the list ----
-void initialize(Runtime& r, Object* o, Object* scene, Object* owner) {  // 0x00c88070
+// 0x00c88070
+void initialize(Runtime& r, Object* o, Object* scene, Object* owner) {
     if (const auto up = above(r, &WidgetOps::initialize)) up(r, o, scene, owner);
     auto* sorter = r.world.get_object(o, "SortComponent");
     if (!sorter) return;
     const int32_t columns = schema(r, o).array().num, first = number(sorter, "InitialSortColumn");
-    set_number(sorter, "PrimarySortColumn", first >= 0 && first < columns ? first : -1);
-    set_number(sorter, "SecondarySortColumn", number(sorter, "InitialSecondarySortColumn"));
+    const int32_t second = number(sorter, "InitialSecondarySortColumn");
+    const auto good = [&](int32_t column) { return column >= 0 && column < columns ? column : -1; };
+    for (const char* name : {"InitialSortColumn", "PrimarySortColumn"}) set_number(sorter, name, good(first));
+    for (const char* name : {"InitialSecondarySortColumn", "SecondarySortColumn"}) set_number(sorter, name, good(second));
     r.world.set_bool(sorter, "bReversePrimarySorting", false);
     r.world.set_bool(sorter, "bReverseSecondarySorting", false);
 }
-bool deactivate(Runtime& r, Object* o, Object* state, int32_t player) {  // 0x00c8a780
+// 0x00c8a780
+bool deactivate(Runtime& r, Object* o, Object* state, int32_t player) {
     const auto up = above(r, &WidgetOps::deactivate_state);
     const bool done = up && up(r, o, state, player);
     if (!done || !state || !state->is_a(r.impl().types.active)) return done;
     auto& list = pull(r, o, state_of(r, o));
+    const auto states = states_of(list);
     for (int32_t i = std::max(list.top, 0); i < std::min(list.top + list.visible, list.count()); ++i) {
         auto& row = list.rows[size_t(i)];
         row.state = list.chosen(row.source) ? CellState::Selected : CellState::Normal;
     }
-    again(r, o);
+    if (states_of(list) != states) again(r, o);
     return done;
 }
 
 // ---- the functions of the scripts ----
+// 0x00c86330
 void GetItemCount(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_int(out, state_of(*running, self).list.count());
 }
-void GetCurrentItem(Vm& vm, Frame& f, Object* self, uint8_t* out) {  // 0x00c87a30
+// 0x00c87a30
+void GetCurrentItem(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_int(out, pull(*running, self, state_of(*running, self)).current());
 }
+// 0x00c89300
 void GetElementValue(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const int32_t i = vm.get_int(f);
     int32_t c = vm.get_int(f);
@@ -563,6 +655,7 @@ void GetElementValue(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_str(out, cell_text(*running, self, state_of(*running, self), i, std::max(c, 0)));
 }
+// 0x00ae4710
 void SetIndex(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const int32_t wanted = vm.get_int(f);
     bool clamp = vm.get_bool(f);
@@ -573,6 +666,7 @@ void SetIndex(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const bool done = set_index(*running, self, wanted, clamp, quiet);
     if (out) put_bool(out, done);
 }
+// 0x00ae4800
 void SetTopIndex(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     const int32_t wanted = vm.get_int(f);
     bool clamp = vm.get_bool(f);
@@ -593,10 +687,12 @@ void NotifyDataStoreValueUpdated(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     told(*running, self, store, whole, field);
 }
+// 0x00c90140
 void ShouldRenderColumnHeaders(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     if (out) put_bool(out, running->world.get_bool(self, "bDisplayColumnHeaders"));
 }
+// 0x00c8e130
 void EnableColumnHeaderRendering(Vm& vm, Frame& f, Object* self, uint8_t*) {
     bool on = vm.get_bool(f);
     if (!vm.last_parm_given()) on = true;
@@ -604,34 +700,25 @@ void EnableColumnHeaderRendering(Vm& vm, Frame& f, Object* self, uint8_t*) {
     running->world.set_bool(self, "bDisplayColumnHeaders", on);
 }
 
-// 0x00c65340: every widget below takes the state of this one.
-void below(Runtime& r, Object* o, std::vector<Object*>& out) {
-    for (int32_t i = 0; i < children_of(r, o).num; ++i)
-        if (auto* child = child_of(r, o, i)) out.push_back(child), below(r, child, out);
-}
-void ConditionalPropagateEnabledState(Vm& vm, Frame& f, Object* self, uint8_t* out) {
-    const int32_t player = vm.get_int(f);
-    bool force = vm.get_bool(f);
-    if (!vm.last_parm_given()) force = false;
-    vm.finish(f);
-    auto& r = *running;
-    bool any = false;
-    if (force || (is_widget(r, self) && (number(self, "PrivateFlags") & 0x400))) {
-        std::vector<Object*> widgets;
-        below(r, self, widgets);
-        any = widgets.empty();
-        const bool on = active_state(self, r.impl().types.enabled, player) != nullptr;
-        for (auto* widget : widgets)
-            if (r.world.get_bool(widget, "bInitialized") && r.ops(widget).set_enabled(r, widget, on, player)) any = true;
-    }
-    if (out) put_bool(out, any);
-}
-void SetActiveCursorUpdate(Vm& vm, Frame& f, Object*, uint8_t*) {  // the element under the mouse: there is none
+// 0x00adfd10. The element under the mouse: there is none.
+void SetActiveCursorUpdate(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.get_bool(f);
     vm.finish(f);
 }
 
 }  // namespace
+
+bool list_asks_layout(Runtime& r, Object* o) { return std::exchange(state_of(r, o).reapply, false); }
+std::string list_looks(Runtime& r, Object* o) {
+    std::string out;
+    auto& state = state_of(r, o);
+    for (int32_t i = 0; i < state.list.count(); ++i) {
+        out += char('0' + int(state.list.rows[size_t(i)].state));
+        out += look_of(r, o, state.list, i) == current_state(o) ? '+' : '-';
+        for (int32_t c = 0; c < int32_t(state.cells[size_t(i)].size()); ++c) out += "'" + cell_text(r, o, state, i, c);
+    }
+    return out;
+}
 
 void add_lists(Runtime& r) {
     running = &r;
@@ -650,7 +737,6 @@ void add_lists(Runtime& r) {
     list.clear_stores = clear;
     widget_class(r, "Engine.UIList", list);
     const struct { const char* path; void (*run)(Vm&, Frame&, Object*, uint8_t*); } natives[] = {
-        {"Engine.UIScreenObject.ConditionalPropagateEnabledState", ConditionalPropagateEnabledState},
         {"Engine.UIObject.SetActiveCursorUpdate", SetActiveCursorUpdate},
         {"Engine.UIList.GetItemCount", GetItemCount},
         {"Engine.UIList.GetCurrentItem", GetCurrentItem},

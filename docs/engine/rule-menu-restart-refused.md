@@ -50,6 +50,8 @@ A restart was forced during the wait in each place, with the loading times of th
 - `me_flight_menu_frees_a_player_whom_the_lift_holds_for_good`: the restart is offered while the level loads, and it frees
   the player. Red with the PC rule.
 - `me_flight_menu_offers_the_restart_at_every_checkpoint`.
+- `me_flight_quit_and_continue_free_a_player_whom_the_lift_holds_for_good`: held for good, the save is at Avenue. A new
+  session there puts her in the cabin, the lift goes up again, and she walks out and jumps, also with a slow load.
 
 PC recordings of the ride at 30 steps a second. Frame 0 is the button; "held" is `bAllowMoveChange` 0.
 
@@ -62,8 +64,11 @@ PC recordings of the ride at 30 steps a second. Frame 0 is the button; "held" is
 
 ## Limits and reuse
 - A death in the second lift can still hold the player for good, as on the PC. The window lasts as long as the level
-  loads, so it is wider on the console. The restart of the menu is then offered and frees the player.
+  loads, so it is wider on the console. The home-made menu then offers its restart, which frees the player. The real
+  menus have no restart: Quit, then Continue, does it (owner, 24 Dec 2026: the pause stays as on the PC).
 - The script clears its flag one tick before the lift lets go. A restart in that tick ends in a fall and a new start at
   the next checkpoint. The PC rule has the same tick.
-- The PC shows the refused entry in grey. The port leaves it out.
+- The script of the PC greys the entry when it is refused, but the pause of the story in the PC files
+  (`TdUI_InGame.TdSPPause`) has no such button: only resume, options and quit (READ in every interface package). The entry
+  of the home-made menu is an addition of the port, and the real menus do not have it.
 - The training has another pause menu and is unchanged.

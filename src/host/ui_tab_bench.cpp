@@ -31,6 +31,10 @@ struct Above {
     }
     static void resolve(ui::Runtime&, Object* o, ui::Face face) { say(o, "above resolve " + std::to_string(face)); }
     static void resolution(ui::Runtime&, Object* o, const float*, const float*) { say(o, "above resolution"); }
+    static void names(ui::Runtime&, Object* o, std::vector<Name>& out) {
+        say(o, "above names"), out.push_back(names_of_above());
+    }
+    static Name names_of_above() { return amr::names().make("FromAbove"); }
     static bool key(ui::Runtime&, Object* o, const ui::InputEvent&) { return say(o, "above key"), true; }
 };
 
@@ -51,6 +55,7 @@ int ui_tab_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
     above.add_docking_node = Above::docking;
     above.resolve_face = Above::resolve;
     above.resolution_changed = Above::resolution;
+    above.action_names = Above::names;
     for (const char* path : {"Engine.UIObject", "Engine.UILabelButton"}) ui::widget_class(runtime, path, above);
     ui::WidgetOps key;
     key.input_key = Above::key;
@@ -149,6 +154,15 @@ int ui_tab_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
             run("links"), ops.before_docking(runtime, control);
             quiet = true;
             std::printf("flag\t%d\n", int(world.get_bool(control, "bUpdateLayout")));
+        } else if (what == 3 && dice(2)) {
+            for (const auto* flag : {"bUpdateDockingStack", "bUpdateScenePositions", "bUpdateNavigationLinks", "bRefreshWidgetStyles", "bRefreshStringFormatting"})
+                world.set_bool(scene, flag, false);
+            run("ask"), vm.call(control, linker.find_function(control->cls, names().make("RequestLayoutUpdate")), nullptr);
+            quiet = true;
+            std::printf("flag\t%d\n", int(world.get_bool(control, "bUpdateLayout")));
+            std::printf("scene\t%d\t%d\t%d\t%d\t%d\n", int(world.get_bool(scene, "bUpdateDockingStack")), int(world.get_bool(scene, "bUpdateScenePositions")),
+                        int(world.get_bool(scene, "bUpdateNavigationLinks")), int(world.get_bool(scene, "bRefreshWidgetStyles")),
+                        int(world.get_bool(scene, "bRefreshStringFormatting")));
         } else if (what == 3) {
             const float before[2] = {1280, 720}, now[2] = {960, 544};
             run("resolution"), ops.resolution_changed(runtime, control, before, now);
@@ -170,27 +184,29 @@ int ui_tab_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
                     const float* at = ui::bounds_of(runtime, o);
                     std::printf("bounds\t%s\t%u\t%u\t%u\t%u\n", name[o].c_str(), bits(at[0]), bits(at[1]), bits(at[2]), bits(at[3]));
                 }
-        } else if (what == 7) {
-            auto* active = pages && dice(3) ? page[dice(pages)] : nullptr;
-            world.set_object(control, "ActivePage", active);
-            const bool first = dice(2);
-            run("focus", first, 0, id(active)), ops.focus_end(runtime, control, 0, first);
-        } else if (what == 8) {
-            auto* stranger = made("TdGame.TdUITabButton", "Stranger");
-            own(stranger, scene);
-            Object* from[] = {nullptr, control, stranger, pages ? button[0] : nullptr, pages ? page[0] : nullptr};
-            auto* sender = from[dice(5)];
-            run("sender", int(dice(3)), 0, id(sender));
-            quiet = true;
-            std::printf("from\t%s\n", id(ops.focus_sender(runtime, control, sender)).c_str());
+        } else if (what == 7 || what == 8) {
+            // The way of the focus is in the bench of the tree, amr_me_ui drive.
+            if (what == 7) {
+                run("start"), ops.initialize(runtime, control, scene, dice(2) ? scene : nullptr);
+            } else {
+                std::vector<Name> held;
+                std::string first;
+                for (uint32_t i = dice(3); i--;) held.push_back(names().make("Held" + std::to_string(i))), first += names().str(held.back()) + std::string(" ");
+                run("names", int(held.size()), 0, first), ops.action_names(runtime, control, held);
+                quiet = true;
+                std::printf("names");
+                for (const auto& one : held) std::printf("\t%s", names().str(one).c_str());
+                std::printf("\n");
+            }
         } else if (what == 9) {
-            auto* one = made("TdGame.TdUITabButton", "One");
+            const bool own_kind = dice(2) != 0;
+            auto* one = made(own_kind ? "TdGame.TdUITabButton" : "Engine.UITabButton", "One");
             const uint32_t owner = dice(3), key = dice(3);
             own(one, owner ? control : made("Engine.UIPanel", "Panel"));
             static const char* const kKeys[] = {"Clicked", "NextControl", "clicked"};
             ui::InputEvent input;
             input.alias = names().make(kKeys[key]);
-            run("key", int(owner != 0), 0, kKeys[key]);
+            run("key", int(owner != 0), int(own_kind), kKeys[key]);
             const bool used = runtime.ops(one).input_key(runtime, one, input);
             quiet = true;
             std::printf("answer\t%d\n", int(used));
@@ -285,7 +301,9 @@ int ui_tab_bench(Linker& linker, const ConfigDb& config, uint32_t seed, int coun
             world.set_object(key_one, "TabPage", holds ? one : nullptr);
             list(scene, "StateStack", {state(scene, true)});
             run("may", on | owner_on << 1 | holds << 2 | targeted << 3);
-            ui::event_call(runtime, key_one, "CanActivateButton", {0}, &result);
+            world.event_parms(key_one, "CanActivateButton", [](Function*, uint8_t*) {}, [&](Function* fn, const uint8_t* parms) {
+                result = bool_get(fn->return_prop, parms + fn->return_prop->offset);
+            });
             quiet = true;
             std::printf("answer\t%d\n", int(result));
             world.set_object(one, "TabButton", key_one);

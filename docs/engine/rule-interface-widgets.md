@@ -3,8 +3,8 @@ title: Labels, buttons and images of the menus make what to draw
 kind: rule
 scope: engine
 status: host-proven
-commits: [b300ee0b, 7ba16eba, b0414e89, 0470237d, 5a0de269, 9093390f, faa4d22b, b6c2017e, 3f72ce68]
-files: [src/core/ui/widget_column.cpp, src/core/ui/widget_choice.cpp, src/core/instance.cpp, src/core/ui/widget_objects.h, src/core/ui/widget_objects.cpp, src/core/ui/widget_controls.cpp, src/host/ui_picture.cpp, src/core/texture.cpp, src/core/ui/base_scene.cpp, src/core/ui/widget_values.cpp, src/core/ui/runtime.cpp, tools/ui_text_bench/scene.py, src/core/ui/widget_style.cpp, src/core/ui/draw_batches.h, src/core/ui/draw_batches.cpp, src/host/ui_widget_bench.cpp, tools/ui_tree_bench/widgets.py, tools/ui_text_bench/image.py]
+commits: [0373d411, b300ee0b, 7ba16eba, b0414e89, 0470237d, 5a0de269, 9093390f, faa4d22b, b6c2017e, 3f72ce68, 6c0b06d7, 7a3c4864, 0caf66a3, 46d3e7a3, 0502dd1d, 6cf72fef]
+files: [src/host/ui_rest_bench.cpp, tools/ui_tree_bench/rest.py, src/core/ui/widget_race.cpp, src/core/ui/widget_race.h, src/host/ui_race_bench.cpp, tools/ui_tree_bench/race.py, src/core/ui/base_position.cpp, tools/ui_tree_bench/tabs.py, tools/ui_text_bench/capture.py, src/core/ui/widget_tabs.cpp, src/core/ui/data_online.cpp, src/host/ui_tab_bench.cpp, src/core/ui/widget_column.cpp, src/core/ui/widget_choice.cpp, src/core/instance.cpp, src/core/ui/widget_objects.h, src/core/ui/widget_objects.cpp, src/core/ui/widget_controls.cpp, src/host/ui_picture.cpp, src/core/texture.cpp, src/core/ui/base_scene.cpp, src/core/ui/widget_values.cpp, src/core/ui/runtime.cpp, tools/ui_text_bench/scene.py, src/core/ui/widget_style.cpp, src/core/ui/draw_batches.h, src/core/ui/draw_batches.cpp, src/host/ui_widget_bench.cpp, tools/ui_tree_bench/widgets.py, tools/ui_text_bench/image.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -63,13 +63,38 @@ MEASURED, option button and slider: `image.py`, 6,000 random cases, the same bit
 MEASURED, widgets as a whole: `tools/ui_tree_bench/widgets.py` runs the functions of seven classes on both sides with random parts,
 stores and values and compares each call to a part or the store, the answers and the state left: 52 pairs of call and class,
 seeds 1 to 6, about 1,150 calls each, 0 different. The super classes and the components answer nothing there, their own benches prove them.
+MEASURED, tabs: `tools/ui_tree_bench/tabs.py`, seeds 1 to 3, 1,500 rounds each: docking of the buttons, order of their sides, the
+width they share, new screen, key, start of a page and five script functions, 22,639 values, 0 different.
+MEASURED, the rest: `tools/ui_tree_bench/rest.py`, seeds 1 to 4, 400 rounds each: start, styles and docks of an upright scroll bar
+(0x00c846d0, 0x00c82330, 0x00c789a0), styles of the tab buttons (0x00e9aec0), docks of a list (0x00c867e0), AddedChild (0x00c55e50),
+Registered and Unregistered of a store (0x00cb11f0, 0x00cb1230), its empty list (0x00c46be0) and the name Images (0x00cb93c0): 9,391
+values, 0 different. Seven faults put in on purpose were found. READ: 0x00c56f10 and 0x00c6d8a0 only serve the mouse, 0x00c1e950 the editor.
+MEASURED, bar of a time trial: `tools/ui_tree_bench/race.py`, seeds 1 to 3, 1,000 bars each, lying or upright: texts, pictures, each
+tile, text and shadow of 0x0127A450 and 0x01279360, and the four edges of the safe region 0x00E996B0: 88,166 values, 0 different.
+Found by it: the yard is 1.0936133, the upright bar has a shadow without width, four constants of the safe region were rounded.
 MEASURED, by script: colour, opacity and alignment, 375 cases, the same bit for bit (`image.py`).
 Texts of the pages pause, video, audio and game: 6, 10, 12 and 16, the same bit for bit.
 Texts of the Options column, the Difficulty page and the Controls page: 25, 32 and 21, the same bit for bit (`scene.py`).
+MEASURED, against 7 pictures of the PC at 640x360: `tools/ui_text_bench/capture.py` lays each text, bar and column of ours over
+the picture and looks for the shift with the smallest difference. Pause, its options (two rows), Audio, Options column, main
+menu, Settings and Difficulty: every text and bar on the same pixel, the titles of Audio apart, white and red the same
+within 1 to 5 of 255 where the ground is flat. The bands of the closed columns slide with the time on both.
+Two answers of the services were wrong and are fixed by it: a pad is there (`LastInputDeviceConnectedMask`, 0x011CECD0:
+no red band behind the keys, CHOISIR in the pause) and the local profile is signed in (0x011CDB10: REGLAGES SAUV.).
+
+MEASURED: the sign that the disk is at work takes the text of its kind (`UILabel.SetValue`, 0x00c5fe40, was still a stub that kept the
+text where nobody read it, so it always said LOADING), test `test_the_sign_of_the_disk_has_the_text_of_its_kind`.
+
+`0502dd1d` (an include that the console compiler asks for) and `6cf72fef` (the address in a comment, 0x00c568a0) change no result.
 
 ## Limits and reuse
+The picture of that sign while it loads, `AnimationLoading`, is drawn as two turned rectangles, the white circle over its shadow. READ in
+the expressions of the material; the rows of the turn in 0x00bf1a40. The mix of the two at a soft edge is COMPUTED, and no picture of the
+PC exists to compare. Not seen on the console. While it saves, `AnimationSaving` is not drawn: KNOWN_DIVERGENCES.
+`widget_race`: the bar of a time trial (0x01278E30, 0x0127A450, 0x01279360), four corners that lie on their side in `Quad`. No race runs
+in the host: `ME_RACE=1` gives it four stretches for a picture. The tabs of the game send their key to the plain button (0x012687E0).
 READ, not run against the PC: which style a component takes (0x00C8FC90, 0x00C8F6B0, 0x012790B0) and the subscriptions of a widget
 to its store (0x0126E1F0, 0x01276730, 0x00C68840, 0x00C800F0). An option button without arrows only runs its `Initialize`: the PC stops there.
 The empty race time of the chapter page is not compared, the bench cannot run it. The slider does not follow a mouse.
-The colours were never compared with a picture of the PC: none exists.
+The titles of the Audio page are one pixel left of the PC's (640x360), the only place that differs; not explained.
 The lists do not draw yet. Nothing was tried on the console.

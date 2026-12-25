@@ -473,7 +473,8 @@ bool World::event_parms(Object* o, const char* name,
                         const std::function<void(Function*, uint8_t*)>& fill,
                         const std::function<void(Function*, const uint8_t*)>& read, bool native_buffer) {
     if (!o) return false;
-    Function* fn = vm_.find_function(o, names().make(name));
+    // The memo of names keeps every address for good: only one of the program itself goes there.
+    Function* fn = vm_.find_function(o, is_literal(name) ? names().make(name) : names().make(std::string(name)));
     if (!fn) return false;
     ParmBuf parms(fn->props_size);
     if (fill) fill(fn, parms.data);

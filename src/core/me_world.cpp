@@ -15,6 +15,7 @@
 #include "kismet.h"
 #include "me_matinee.h"
 #include "me_placement.h"
+#include "ui/ui.h"
 #include "me_runtime.h"
 #include "me_training.h"
 #include "movement.h"
@@ -467,6 +468,7 @@ MeWorld::~MeWorld() {
             audio->set_caption_observer({});
         }
     }
+    menus_.reset();
     player_.reset();
     if (runtime_.vm->me_state == &state_) runtime_.vm->me_state = nullptr;
     if (collision_world() == &collision) {
@@ -565,7 +567,8 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
         error = failures.front();
         return false;
     }
-    for (const auto& package : lk.packages()) package->release_bytes();
+    for (const auto& package : lk.packages())
+        if (!me_menu_package(package->name())) package->release_bytes();
 
     actor_collision_reset();
     actor_collision_bind(lk);
@@ -611,7 +614,9 @@ bool me_cutscene_menu(World& world, MeHudKey key, MeHudMenu menu) {
 
 void me_tick_load_indicator(World& world) {
     const auto* state = world.vm().me_state;
-    auto* scene = state && state->scene_client ? world.get_object(state->scene_client, "DiskAccessScene") : nullptr;
+    me_tick_load_indicator(world, state && state->scene_client ? world.get_object(state->scene_client, "DiskAccessScene") : nullptr);
+}
+void me_tick_load_indicator(World& world, Object* scene) {
     if (!scene || !world.get_bool(scene, "bIsLoadingLevel")) return;
     auto* pc = world.get_object(scene, "PlayerController");
     if (!pc || me_loading_level(world)) return;
@@ -645,21 +650,23 @@ void me_tutorial_message_action(World& world, MeHud& hud, Object* op, int input)
 MeHud& MeWorld::enable_hud(MeHudLanguage language) {
     auto* audio = audio_instance(*runtime_.vm);
     auto* messages = runtime_.linker.find_class("TdGame.SeqAct_TdTutorialMessage");
-    if (!audio || !messages || !world.kismet() || hud_ || player_)
+    if (!audio || !messages || !world.kismet() || hud_ || (player_ && !menus_))
         throw std::logic_error("HUD requires a prepared tutorial before login");
     hud_ = std::make_unique<MeHud>(runtime_.config, language);
     auto* client = runtime_.linker.find_class("TdGame.TdGameUISceneClient");
     auto* message = runtime_.linker.find_class("TdGame.TdUIScene_TutorialHUDMessage");
     if (!client || !message) throw std::runtime_error("missing tutorial HUD classes");
-    state_.scene_client = runtime_.vm->new_object(client, world.game_engine(), names().make("SceneClient"));
-    state_.tutorial_message = runtime_.vm->new_object(message, state_.scene_client, names().make("TutorialMessage"));
-    world.set_object(state_.tutorial_message, "SceneClient", state_.scene_client);
+    if (!menus_) {
+        state_.scene_client = runtime_.vm->new_object(client, world.game_engine(), names().make("SceneClient"));
+        state_.tutorial_message = runtime_.vm->new_object(message, state_.scene_client, names().make("TutorialMessage"));
+        world.set_object(state_.tutorial_message, "SceneClient", state_.scene_client);
+    }
     state_.hud = hud_.get();
     hud_->enter_game();
     hud_->set_resume_only(true);
     world.kismet()->set_action_observer([this, messages](Object* op, int input) {
         if (!op || !op->cls || !op->props || me_player_input_action(world, op)) return;
-        if (op->cls == messages) me_tutorial_message_action(world, *hud_, op, input);
+        if (op->cls == messages && !menus_) me_tutorial_message_action(world, *hud_, op, input);
     });
     hud_->observe_captions(*audio);
     return *hud_;
@@ -708,11 +715,22 @@ MeHudAction MeWorld::press_hud(MeHudKey key) {
     return action;
 }
 
-GameStartup MeWorld::start() {
-    if (collision_world() != &collision || player_ || world.kismet()->initialized())
-        throw std::logic_error("expected a prepared world before Kismet startup");
+void MeWorld::enable_menus(MeProfile* profile, const std::string& save_dir, const std::string& options) {
+    if (player_ || menus_) throw std::logic_error("menus require a prepared world before login");
     player_ = std::make_unique<LocalPlayer>(world, *runtime_.vm);
-    auto game = start_game(world, *runtime_.vm, "?Name=Player", player_.get());
+    menus_ = std::make_unique<MeMenus>(world, *runtime_.vm, *player_);
+    std::string error;
+    if (!menus_->start(profile, save_dir, error)) throw std::runtime_error("menus: " + error);
+    state_.scene_client = menus_->runtime().client;
+    menu_options_ = options;
+}
+
+GameStartup MeWorld::start() {
+    if (collision_world() != &collision || (player_ && !menus_) || world.kismet()->initialized())
+        throw std::logic_error("expected a prepared world before Kismet startup");
+    if (!player_) player_ = std::make_unique<LocalPlayer>(world, *runtime_.vm);
+    auto game = start_game(world, *runtime_.vm, "?Name=Player" + menu_options_, player_.get());
+    if (menus_) menus_->login();
     if (game.error.empty()) state_.runner_vision.start(world, game.player_controller);
     return game;
 }
@@ -744,6 +762,18 @@ bool MeWorld::player_view(PlayerCameraPOV& view, std::string& error) {
         else return true;
     }
     return false;
+}
+
+// TdSPHUD.DrawLivingHUD: when the centre of the screen has its mark. SetDrawCrosshairFlag brings the option.
+static bool shows_reticle(World& world, Object* controller, Object* pawn) {
+    auto* hud = world.get_object(controller, "myHUD");
+    if (!hud || object_int(pawn, "Health", 0) <= 0) return false;
+    const int option = world.get_byte(hud, "DrawReticuleFlag");
+    if (option == 0 || world.get_bool(controller, "bCinematicMode") || world.get_byte(controller, "bIgnoreButtonInput") > 0 ||
+        world.get_bool(hud, "bIsInZoomState") || world.get_bool(hud, "bDisableDrawCrossHair")) return false;
+    auto* weapon = world.get_object(pawn, "Weapon");
+    if (weapon && apt::is_a(weapon, "TdWeapon_Sniper_BarretM95")) return false;
+    return option == 2 || (option == 1 && weapon);
 }
 
 MeHudLiveTelemetry MeWorld::hud_telemetry() {
@@ -787,6 +817,7 @@ MeHudLiveTelemetry MeWorld::hud_telemetry() {
     const float target_range = object_float(controller, "CloseCombatMaxRange", 300.f);
     out.enemy_targeted = me_melee_target(world, controller, target_range) != nullptr;
 
+    if (me_real_menus) out.reticle = shows_reticle(world, controller, pawn);
     Object* weapon = world.get_object(pawn, "Weapon");
     if (!weapon) weapon = world.get_object(pawn, "MyWeapon");
     if (weapon) {

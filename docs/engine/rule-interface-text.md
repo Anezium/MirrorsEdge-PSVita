@@ -18,8 +18,8 @@ We had only the premade menus, with positions computed by the converter for a fe
 `widget_text` does what these functions of the PC do: default size 0xCAC030, measure 0xCAC1F0, next word
 0x01049140, wrap 0xCAC9F0, clip 0xCAC530, format 0xCAD8A0 with its automatic scale 0xCA87E0 and 0xC59730,
 place 0xCAFEA0 and 0xCA8BB0, and glyph rectangles 0xC3D510.
-Then what the component of a widget does around them: the box of its text 0xC92B00 and 0xC8FB30, the width that the
-widget takes from its text 0xC931A0, and the origin of the drop shadow of Mirror's Edge 0x0127BAC0.
+Then what the component of a widget does around them: the box of its text 0xC92B00 and 0xC8FB30, the height and
+the width that the widget takes from its text 0xC931A0, the order in which the faces are laid out for that 0xC92790, and the origin of the drop shadow of Mirror's Edge 0x0127BAC0.
 `widget_markup` cuts a text into plain pieces and `<Store:Field>` markups: 0xCAAF90, 0xCAAEE0, 0xCA92B0, 0xCA94D0, 0xCA93E0,
 0xCA9560, 0xC87350. A backslash hides the next character, and a markup without its end drops the rest of the text.
 Facts that a guess would have missed: the text height is the viewport width x 0.56249994, words
@@ -40,11 +40,14 @@ other languages. Results are compared bit for bit: 11,538 of 11,538 answers are 
 languages, 5,578 in the others). 62 other texts end the PC program itself (a column narrower than one character, then
 two line breaks); ours goes on with the next word there.
 Box, width and shadow: 600 random cases each, 1,800 of 1,800 the same bit for bit. The styles, the scene and the faces of
-the widget are answered by the bench there; the applied width is not proven yet, only its value.
+the widget are answered by the bench there; the applied size is checked on whole scenes by `scene.py`.
+The first version said that no scene sets a height from its text. That was wrong: the message boxes do, and "Quit" in the pause
+lost its second line. The four cases with the height, 5,000 random ones each (box, size, place, order of the faces): 20,000 of
+20,000 the same. The message box itself, on its real widgets: 11 of 11 texts the same.
 Markups: 800 of 800 texts are cut the same (`tools/ui_text_bench/image.py`), 373 of them from the player's own files.
 Check of the check: without the pairs on our side, 43 of 300 texts differ.
 
 ## Limits and reuse
 The values behind the markups (names of keys, settings) are not here: they come with the widgets.
-The component options that no scene of the game sets (height from the text, widest size, own padding) are not written.
+The component options that no scene of the game sets (widest and tallest size, own padding) are not written.
 The table of punctuation above 0xFF holds only characters that a font of this game has.

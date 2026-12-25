@@ -3,6 +3,10 @@
 // numbers of a frame, `column_pixel` is that program, written down for the host and for the bench.
 #pragma once
 
+namespace amr {
+struct Object;
+}
+
 namespace amr::ui {
 
 struct Column {  // the parameters of the material
@@ -27,5 +31,13 @@ float column_move(const ColumnFrame& frame, float timeline);
 // Where the masks are read. The one of the shadow is read half a picture to the left of the right one.
 void column_masks(const ColumnFrame& frame, float move, float u, float v, float* left, float* right);
 void column_pixel(const ColumnFrame& frame, float v, float left, float right, float shadow, float* rgba);
+
+// The four textures of the material, by the names of the package; null when one is not there.
+struct ColumnMasks { const Object *timeline = nullptr, *left = nullptr, *right = nullptr, *shadow = nullptr; };
+ColumnMasks column_textures(const Object* material);
+// What shaders/ui_column_f.cg takes, as it is laid out there: the edges of the two masks with the movement in them and how far
+// they went down, the selected field and the opacity of the whole menu, its colour and the one of the column.
+struct ColumnUniforms { float edges[4], field[4], select[4], stick[4]; };
+ColumnUniforms column_uniforms(const ColumnFrame& frame, float move);
 
 }  // namespace amr::ui

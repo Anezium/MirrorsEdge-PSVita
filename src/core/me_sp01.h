@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "me_campaign.h"
+#include "me_menus.h"
 #include "me_runtime.h"
 #include "me_world.h"
 #include "streaming.h"
@@ -97,6 +98,10 @@ public:
     MeHud& enable_hud(MeHudLanguage language);
     MeHudAction press_hud(MeHudKey key);
     MeHud* hud() { return hud_.get(); }
+    // The menus of the player's packages, which must be linked. After prepare, before start.
+    // `options` are the ones of the command that starts this chapter, "?AllowCPSaving=TRUE".
+    void enable_menus(MeProfile* profile, const std::string& save_dir, const std::string& options);
+    MeMenus* menus() { return menus_.get(); }
 
     MeWorld scene;
     std::unique_ptr<Streaming> streaming;
@@ -122,6 +127,9 @@ private:
     MeParkourInput input_;
     std::unique_ptr<MeParkourInput> pt2_input_;
     std::unique_ptr<LocalPlayer> player_;
+    std::unique_ptr<MeMenus> menus_;
+    std::string menu_options_;
+    std::string going_to_;  // the checkpoint that the menus asked for, until the story is there
     std::unique_ptr<MeHud> hud_;
     Class* tutorial_messages_ = nullptr;
     CheckpointObserver checkpoint_observer_;

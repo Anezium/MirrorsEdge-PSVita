@@ -99,7 +99,7 @@ public:
     Renderer& operator=(const Renderer&) = delete;
 
     bool init(int width, int height, LogFn log, LoadingFrame* frame = nullptr);
-    void show_loading(LoadingFrame& frame, bool french);
+    void show_loading(LoadingFrame& frame, const char* word);  // of me_loading_banner
     // render.cfg `render_scale`: below 1.0 the 3D scene is drawn into a smaller
     // colour+depth target and upscaled once to the display; the overlay text
     // stays at the display resolution. Must be called before init(); 1.0 keeps
@@ -128,12 +128,26 @@ public:
     // Optional, borrowed display-pass stream. No ownership of HUD resources.
     const class MeHudGxm* me_hud = nullptr;
     struct MeHudGxmResources me_hud_resources() const;
+    // The interface of the player's packages, over the HUD (me_ui_gxm.h). Its programs are made when it asks for them.
+    const class MeUiGxm* me_ui = nullptr;
+    const class MeFilmGxm* me_film = nullptr;  // a film, under the two (me_film_gxm.h)
+    struct MeUiResources {
+        SceGxmContext* context;
+        const SceGxmVertexProgram* vertex;
+        const SceGxmFragmentProgram *pictures, *column;  // column: null without shaders/ui_column_f.gxp
+        const SceGxmProgramParameter *wvp, *emission, *tint, *cutoff, *column_values[4];
+        const SceGxmTexture* white;
+        const uint16_t* indices;
+        unsigned unit, column_units[3];
+        bool retired;
+    };
+    MeUiResources me_ui_resources() const;
+    bool create_me_ui_programs();
+    bool draw_me_ui_veil() const;  // false without shaders/ui_veil_f.gxp
     // Presents a standalone 960x544 Mirror's Edge HUD/title frame without an
     // uploaded 3D scene. Caller retires GPU work and flushes me_hud first.
     void present_me_hud_frame();
-    void set_zone_loading(bool visible, bool french) {
-        zone_loading_ = visible ? (french ? "CHARGEMENT..." : "LOADING...") : nullptr;
-    }
+    void set_zone_loading(const char* word) { zone_loading_ = word; }  // null: no picture
 #endif
     const GpuTiming& gpu_timing() const { return gpu_timing_; }
     double display_wait_ms() const { return display_wait_ms_; }
@@ -194,6 +208,11 @@ public:
     }
     void set_grade_mode(const std::string& mode) { grade_mode_ = mode; }
     void set_display_gamma(float gamma) { if (gamma >= 1.f && gamma <= 4.f) display_gamma_ = gamma; }
+    // Brightness and contrast of the options, 0 while no script has set them. With the previous frame joined.
+    void set_display(float gamma, float contrast) {
+        if (gamma > 0.f) set_display_gamma(gamma);
+        if (contrast > 0.f) post_lut_.contrast = contrast;
+    }
     // run.cfg `scene_mips`: upload every stored scene level and filter across
     // mips (the default), or keep the base levels and disable the mip filter.
     void set_scene_mips(bool on) { scene_mips_ = on; }
@@ -709,6 +728,13 @@ private:
         const SceGxmProgramParameter* gain = nullptr;
     } haze_;
     bool create_haze_shader(LogFn log);
+    struct MeUiShaders {
+        Program vertex, column, veil;
+        SceGxmVertexProgram* vs = nullptr;
+        SceGxmFragmentProgram *pictures = nullptr, *column_fs = nullptr, *veil_fs = nullptr;
+        const SceGxmProgramParameter *wvp = nullptr, *emission = nullptr, *values[4]{};
+        unsigned units[3]{};
+    } me_ui_;
     // Additive light, added to the decoded frame: beams (core/me_beam.h) and baked surfaces.
     struct LightShaders {
         enum Constant { kMatrix, kCamera, kLight, kFade, kScroll, kGain, kConstants };

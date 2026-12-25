@@ -1,6 +1,7 @@
 #include "vita/scene_app.h"
 #include "core/engine_clock.h"
 #ifdef ME_AUTO_PLAYER
+#include "automation/menu_hint.h"
 #include "automation/vita_route.h"
 #endif
 
@@ -32,6 +33,8 @@
 #include "vita/me_audio_bridge.h"
 #include "vita/me_characters.h"
 #include "vita/me_hud_gxm.h"
+#include "core/me_texts.h"
+#include "vita/me_menu_draw.h"
 #include "vita/me_pad_replay.h"
 #include "vita/me_scene_material.h"
 #include "vita/me_sp01_vita.h"
@@ -138,6 +141,8 @@ bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Render
         camera.znear = session.near_clip();
     }
     camera_set_view(camera, view.location, view.rotation, view.fov, 960.f / 544.f);
+    if (const auto* me = (options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world).vm().me_state)
+        renderer.set_display(me->display_gamma, me->display_contrast);  // the video page of the options
     renderer.select_me_post(camera);
     return true;
 }
@@ -288,6 +293,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     MeHudGxm hud_stream;
     MeCharacters cast;
     auto* hud = options.me_hud;
+    auto* menus = options.me_sp01 ? options.me_sp01->story().menus() : options.me_world ? options.me_world->menus() : nullptr;
+    MenuDraw menu_draw(options.me_menu_pack, hud ? me_language_code(hud->state().language) : "");
     static_assert(me_key::l == SCE_CTRL_LTRIGGER && me_key::r == SCE_CTRL_RTRIGGER &&
                   me_key::start == SCE_CTRL_START && me_key::select == SCE_CTRL_SELECT &&
                   me_key::all == (SCE_CTRL_START | SCE_CTRL_SELECT | SCE_CTRL_UP | SCE_CTRL_RIGHT |
@@ -317,6 +324,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     std::vector<uint8_t> sp01_npc_vis;
     size_t sp01_prev_visible_npcs = 0;
     double hud_ms = 0;
+#ifdef ME_AUTO_PLAYER
+    HintReader hint_reader;
+#endif
     size_t sp01_last_resolved = SIZE_MAX;
     FlightDisplay display;
     const auto* flight = streamed ? campaign::chapter_for_id("SP01b") : nullptr;
@@ -475,7 +485,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         renderer.me_hud = &hud_stream;
         log_line(log, "hud_init_ms=%.3f", (now_us() - hud_start) / 1000.);
         log_line(log, "%s live HUD %s textured=%d batches=%u%s%s", live_tag,
-                 hud->state().language == MeHudLanguage::FRA ? "FRA" : "INT",
+                 me_language_code(hud->state().language),
                  int(hud_stream.textured_ui()), unsigned(hud_stream.batch_count()),
                  hud_stream.ui_error().empty() ? "" : " err=", hud_stream.ui_error().c_str());
         const auto character_start = now_us();
@@ -739,7 +749,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 clipped_ms += wall_ms - 50.;
             }
             const auto previous_menu = hud->state().menu;
-            const bool was_paused = previous_menu != MeHudMenu::None;
+            // Our own pause stands in when the page of the game had no room.
+            const bool plain = menus && previous_menu != MeHudMenu::None;
+            const bool was_paused = (menus && menus->paused()) || previous_menu != MeHudMenu::None;
             auto menu_key = [&](MeHudKey key) {
                 const auto action = options.me_sp01 ? options.me_sp01->press_hud(key)
                                                     : options.me_world->press_hud(key);
@@ -751,12 +763,35 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     done = true;
                 }
             };
-            live_pad.menu(was_paused, menu_key);
+            if (menus && !plain) {
+                // An order of the last frame: every scene is closed, the world goes away.
+                if (const auto order = menus->take_order()) {
+                    log_line(log, "%s menu order go=%d chapter=%s checkpoint=%s", live_tag, int(order.go),
+                             me_chapter_id(order.chapter), order.checkpoint.c_str());
+                    if (options.me_order) *options.me_order = order;
+                    done = true;
+                } else {
+                    MeMenuPad pad;
+                    const auto& input = live_pad.input;
+                    pad.buttons = input.last.buttons | input.pressed;  // a short press counts too
+                    pad.lx = (int(input.last.lx) - 128) / 128.f;
+                    pad.ly = (128 - int(input.last.ly)) / 128.f;
+                    pad.dt = dt;
+#ifdef ME_AUTO_PLAYER
+                    if (options.route) pad.buttons |= hint_reader.button(*menus);
+#endif
+                    menus->keys(pad);
+                    live_pad.input.menu_consumed |= menus->taken();
+                    if (menus->take_plain_pause()) menu_key(MeHudKey::Start);
+                }
+            } else {
+                live_pad.menu(was_paused, menu_key);
+            }
             if (done) {
                 options.me_audio->set_paused(true);
                 break;
             }
-            const bool paused = hud->state().menu != MeHudMenu::None;
+            const bool paused = (menus && menus->paused()) || hud->state().menu != MeHudMenu::None;
             if (paused != was_paused) {
                 options.me_audio->set_paused(paused);
                 log_line(log, "%s live pause=%d", live_tag, int(paused));
@@ -764,7 +799,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             const auto* me = (options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world).vm().me_state;
             const auto sample =
 #ifdef ME_AUTO_PLAYER
-                options.route ? (options.me_sp01 ? options.route->next(*options.me_sp01) : options.route->next(*options.me_world)) :
+                options.route && !(menus && menus->paused()) ? (options.me_sp01 ? options.route->next(*options.me_sp01) : options.route->next(*options.me_world)) :
 #endif
                 live_pad.gameplay(dt, paused, was_paused, hud->profile(), me && me->input && me->input->sticks_swapped());
             perf::TickTimers timers(cost ? &cost->timers : nullptr);
@@ -802,11 +837,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     options.me_world->tick_pad(sample);
                 }
             }
+            if (menus) menus->step(sample.dt);
             // A sequence may open the completion or objectives panel
             // during the world tick, after the pad menu has been processed.
             const auto menu = hud->state().menu;
-            if (options.me_audio->paused() != (menu != MeHudMenu::None))
-                options.me_audio->set_paused(menu != MeHudMenu::None);
+            const bool still = (menus && menus->paused()) || menu != MeHudMenu::None;
+            if (options.me_audio->paused() != still) options.me_audio->set_paused(still);
             if (menu != previous_menu)
                 log_line(log, "%s live menu frame=%d sample=%u from=%d to=%d complete=%d",
                          live_tag, frames + 1, options.me_replay ? options.me_replay->cursor() : 0,
@@ -897,7 +933,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 }
                 if (requested != showing_zone_load) {
                     showing_zone_load = requested;
-                    renderer.set_zone_loading(requested, hud->state().language == MeHudLanguage::FRA);
+                    renderer.set_zone_loading(requested ? me_loading_banner(hud->state().language) : nullptr);
                     snapshot_log("SP01 zone loading=%d frame=%d", int(requested), frames + 1);
                 }
             }
@@ -1018,6 +1054,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             renderer.set_speed_blur(telemetry.speed_blur);
             renderer.set_display_gamma(telemetry.display_gamma);  // refuses the 0 of "not said"
             hud->set_enemy_targeted(telemetry.enemy_targeted);
+            if (telemetry.reticle >= 0)
+                hud->set_reticle(telemetry.reticle ? MeHudState::Reticle::Dot : MeHudState::Reticle::Off);
             bool log_audio = false;
             if (options.me_sp01 && !telemetry.active_checkpoint.empty() &&
                 telemetry.active_checkpoint != prev_sp01_checkpoint) {
@@ -1028,7 +1066,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     options.me_prefetch_geometry();
                 snapshot_log("SP01 live checkpoint frame=%d name=%s",
                          frames + 1, prev_sp01_checkpoint.c_str());
-                if (auto* prof = hud->profile(); prof && !hud->save_dir().empty() &&
+                if (auto* prof = hud->profile(); !menus && prof && !hud->save_dir().empty() &&
                     prof->last_checkpoint_name != prev_sp01_checkpoint) {
                     prof->last_checkpoint_name = prev_sp01_checkpoint;
                     save_me_profile_later(hud->save_dir(), *prof);
@@ -1066,6 +1104,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (log_audio) report_threads([&](const char* line) { snapshot_log("%s", line); });
             }
             hud_stream.stage(*hud);
+            if (menus) {
+                // The thread that draws has joined.
+                menus->give_back();
+                for (const auto& note : menus->take_notes()) log_line(log, "%s menu %s", live_tag, note.c_str());
+            }
+            if (menus) menu_draw.stage(menus->scene_open() ? &menus->runtime() : nullptr, float(simulated / 1000 % 3600000) / 1000.f);
             tick_us += simulated - tick;
             const auto staged = now_us();
             sync_us += staged - joined;
@@ -1169,7 +1213,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             // The wait for the renderer is not work of this thread.
             if (stream_end) frame_room.sample(unsigned(staged - stream_end - joined_for));
             stream_end = 0;
-            render_owner.submit([cost, last_cost, device_frame, &renderer, &rs, &cast, &hud_stream, &skin_us, &draw_us,
+            render_owner.submit([cost, last_cost, device_frame, &renderer, &rs, &cast, &hud_stream, &menu_draw, &skin_us, &draw_us,
                                  &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
                                  sp01 = options.me_sp01, &sp01_skin_rows, &copy_rows,
                                  copy = options.skin_copy, serial_list = options.serial_list, camera, frames] {
@@ -1220,6 +1264,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 previous_wait_ms += renderer.finish_wait_ms() + renderer.display_wait_ms();
                 if (last_cost) gpu_cost(renderer, *last_cost);
                 if (!hud_stream.flush()) throw std::runtime_error("ME HUD update failed");
+                if (!menu_draw.flush(renderer)) throw std::runtime_error("menu: " + menu_draw.error());
                 const auto draw_start = now_us();
                 renderer.set_device_frame(device_frame);
                 renderer.draw_frame(camera, nullptr);
@@ -1295,7 +1340,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         log_materials(options.me_sp01 ? options.me_sp01->active_zone_index() : 0);
         if (options.loading_frame && ((options.me_sp01_zone_swap && *options.me_sp01_zone_swap) ||
             (options.me_exit_action && *options.me_exit_action == MeHudAction::Restart)))
-            renderer.show_loading(*options.loading_frame, hud->state().language == MeHudLanguage::FRA);
+            renderer.show_loading(*options.loading_frame, me_loading_banner(hud->state().language));
         banner_end = now_us();
         if (auto* cost = frames ? probe.at(probe_first + uint64_t(frames) - 1) : nullptr) gpu_cost(renderer, *cost);
         if (frames) record_interval(double(banner_end - last) / 1000.);
@@ -1417,6 +1462,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     const auto reports_end = now_us();
     renderer.me_hud = nullptr;
     hud_stream.shutdown();
+    menu_draw.close(renderer);
     const auto hud_end = now_us();
     if (options.me_textures && !options.me_next_textures.empty()) {
         const auto filled = options.me_textures->stop();
