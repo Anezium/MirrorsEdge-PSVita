@@ -229,6 +229,49 @@ TEST(pose_plan_gives_a_bone_alone_the_same_bytes_in_the_space_of_the_body) {
     }
 }
 
+// pose_steps_slow.flag: the steps with their old code. Each set of bones in the memory that the set before has used.
+TEST(pose_steps_give_the_bytes_of_the_old_steps) {
+    Rig rig;
+    const bool before = pose_steps_slow;
+    PoseWork old_work, work;
+    size_t moved = 0;
+    const auto compare = [&] {
+        for (int round = 0; round < 40; ++round) {
+            BoneSet some;
+            for (size_t b = 0; b < kBones; ++b)
+                if (round == 0 || (b * 7 + size_t(round) * 13 + b * size_t(round)) % 5 < 2) some.set(b);
+            std::vector<BoneXform> old(kBones), now(kBones);
+            pose_steps_slow = true;
+            evaluate_pose(rig.plan, some, old_work, old.data());
+            pose_steps_slow = false;
+            evaluate_pose(rig.plan, some, work, now.data());
+            CHECK(!std::memcmp(old.data(), now.data(), kBones * sizeof(BoneXform)));
+            for (size_t b = 0; b < kBones; ++b) {
+                const auto& rest = rig.plan.reference->bones[b].ref;
+                moved += some.has(b) && std::memcmp(&now[b], &rest, sizeof rest) != 0;
+            }
+        }
+    };
+    compare();
+    CHECK(rig.mask.set_body({0, 1, 2, 4, 9}, rig.mesh));
+    for (const float child2 : {1.f, .7f, 1e-6f, 0.f}) {
+        for (auto& step : rig.plan.steps)
+            if (step.what == PosePlan::Do::Mask) step.child2 = child2;
+        compare();
+    }
+    for (auto& aim : rig.plan.aims) {
+        const float at[] = {aim.at[0], aim.at[1]};
+        for (const float x : {-1.f, 0.f, .3f})
+            for (const float y : {-.6f, 0.f, .999f}) {
+                aim.at[0] = x, aim.at[1] = y;
+                compare();
+            }
+        aim.at[0] = at[0], aim.at[1] = at[1];
+    }
+    pose_steps_slow = before;
+    CHECK(moved > 1000);
+}
+
 TEST(pose_plan_hides_only_the_branch_behind_the_node) {
     Rig rig;
     PoseWork work;

@@ -17,6 +17,9 @@ class WalkBlockers {
     bool ready_ = false;
 
 public:
+    // The list for this pawn. trace() makes it when nobody has.
+    void read(World& world, Object* pawn, const ActorLineTrace& policy);
+    bool same(const WalkBlockers& other) const;
     bool trace(World& world, Object* pawn, Vec3 start, Vec3 end, Vec3 extent,
                const ActorLineTrace& policy, CollisionHit* hit);
 };
@@ -77,14 +80,19 @@ inline bool world_blocks(Object* source, Vec3 from, Vec3 to, uint32_t flags, Ray
     return geometry->ray_blocked(from, to, &query, source, purpose);
 }
 
-inline bool movement_hit(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent,
-                         uint32_t flags, SweepHit& hit, bool simple_box = false, bool component_time = false,
-                         SweepContact contact = SweepContact::Any, uint64_t batch = 0,
-                         WalkBlockers* blockers = nullptr, bool nearby_movers = false) {
+inline ActorLineTrace movement_policy(Object* pawn, uint32_t flags) {
     ActorLineTrace policy{pawn, ActorTraceTargets::Blocking};
     policy.flags = flags;
     policy.skip_pawns = !(flags & kTracePawns);
     policy.complex = (flags & 0x20000u) != 0;
+    return policy;
+}
+
+inline bool movement_hit(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent,
+                         uint32_t flags, SweepHit& hit, bool simple_box = false, bool component_time = false,
+                         SweepContact contact = SweepContact::Any, uint64_t batch = 0,
+                         WalkBlockers* blockers = nullptr, bool nearby_movers = false) {
+    const auto policy = movement_policy(pawn, flags);
     auto query = policy.geometry_query();
     query.sweep_batch = batch;
     query.nearby_movers = nearby_movers;

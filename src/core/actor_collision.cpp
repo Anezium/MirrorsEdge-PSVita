@@ -4896,27 +4896,38 @@ std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& s
     return out;
 }
 
+void me_trace::WalkBlockers::read(World& w, Object* pawn, const ActorLineTrace& policy) {
+    auto append = [&](Object* actor) {
+        if (!trace_actor_candidate(w, actor, pawn, true, &policy)) return;
+        const auto shape = actor_shape(w, actor);
+        if (shape.valid()) actors_.push_back({actor, shape});
+        // The walk only sweeps: a ray asks actor_trace.
+        const auto second = second_cylinder(actor, policy.source, false);
+        if (second.valid()) actors_.push_back({actor, second});
+    };
+    if (const auto* gates = TouchBroadphase::blockers(w, false)) {
+        for (const auto& gate : *gates)
+            if (gate.enabled()) append(gate.actor);
+    } else {
+        for (auto* actor : w.motion_candidates()) append(actor);
+    }
+    ready_ = true;
+}
+
+bool me_trace::WalkBlockers::same(const WalkBlockers& other) const {
+    return std::equal(actors_.begin(), actors_.end(), other.actors_.begin(), other.actors_.end(), [](const auto& a, const auto& b) {
+        const ActorShape &x = a.shape, &y = b.shape;
+        return a.actor == b.actor && x.kind == y.kind && x.component == y.component && x.blocks == y.blocks &&
+               !std::memcmp(&x.location, &y.location, sizeof x.location) &&
+               !std::memcmp(&x.half_extent, &y.half_extent, sizeof x.half_extent);
+    });
+}
+
 bool me_trace::WalkBlockers::trace(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent,
                                    const ActorLineTrace& policy, CollisionHit* hit) {
     perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kActorTrace);
-    if (!ready_) {
-        auto append = [&](Object* actor) {
-            if (!trace_actor_candidate(w, actor, pawn, true, &policy)) return;
-            const auto shape = actor_shape(w, actor);
-            if (shape.valid()) actors_.push_back({actor, shape});
-            // The walk only sweeps: a ray asks actor_trace.
-            const auto second = second_cylinder(actor, policy.source, false);
-            if (second.valid()) actors_.push_back({actor, second});
-        };
-        if (const auto* gates = TouchBroadphase::blockers(w, false)) {
-            for (const auto& gate : *gates)
-                if (gate.enabled()) append(gate.actor);
-        } else {
-            for (auto* actor : w.motion_candidates()) append(actor);
-        }
-        ready_ = true;
-    }
+    if (!ready_) read(w, pawn, policy);
 
     bool found = false;
     for (const auto& candidate : actors_) {

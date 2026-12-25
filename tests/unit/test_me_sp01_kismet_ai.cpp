@@ -28,6 +28,7 @@
 #include "core/me_bot_motion.h"
 #include "core/me_campaign.h"
 #include "core/me_navigation.h"
+#include "core/me_trace.h"
 #include "core/me_path_fields.h"
 #include "core/me_placement.h"
 #include "core/me_ragdoll.h"
@@ -5219,6 +5220,81 @@ TEST(me_sp01_bot_walk_refreshes_actor_blockers) {
         CHECK(!me_bot_point_reachable(w, bot, goal));
         w.set_vec(player, "Location", home);
         CHECK(me_bot_point_reachable(w, bot, goal));
+    });
+}
+
+// A second question about the same walk takes the sweeps of the first, until something that stops a sweep changes.
+TEST(me_sp01_bot_walk_asked_twice) {
+    patrol_path_case([](World& w, Object* pawn, Object* bot, Object* player) {
+        auto* start = w.linker().find("Edge_Pt2_Spt.TheWorld.PersistentLevel.PathNode_232");
+        if (!start) throw std::runtime_error("missing patrol walk start");
+        const auto from = w.get_vec(start, "Location");
+        const Vec3 goal{from.x + 200.f, from.y, from.z}, middle{from.x + 100.f, from.y, from.z};
+        w.set_vec(pawn, "Velocity", {});
+        w.set_vec(pawn, "Location", from);
+        w.set_bool(bot, "bAdjusting", true);
+        const auto home = w.get_vec(player, "Location");
+        std::string why;
+        auto* crate = w.spawn(w.linker().find_class("TdGame.TdPickup"), nullptr, {}, home, {}, nullptr, &why);
+        if (!crate) throw std::runtime_error("no plain blocker: " + why);
+        auto* component = w.get_object(crate, "CollisionComponent");
+        for (const char* flag : {"bCollideActors", "bBlockActors"}) w.set_bool(crate, flag, true);
+        for (const char* flag : {"CollideActors", "BlockActors", "BlockNonZeroExtent"}) w.set_bool(component, flag, true);
+        SweepHit floor;
+        CHECK(me_trace::movement_hit(w, pawn, from, {from.x, from.y, from.z - 200.f}, {}, 0x2086, floor) && floor.component);
+        Object* door = nullptr;
+        for (auto* a : w.actors())
+            if (!door && a && a->is_a(w.linker().find_class("Engine.InterpActor")) && w.get_bool(a, "bCollideActors") &&
+                w.get_bool(a, "bBlockActors")) door = a;
+        if (!door || !floor.component) throw std::runtime_error("no door or no floor");
+
+        const MoverMarkScope tick;
+        // The answer is always the one of a program that keeps nothing.
+        const auto kept = [&] {
+            walk_twice_slow = true;
+            const bool want = me_bot_point_reachable(w, bot, goal);
+            walk_twice_slow = false;
+            const auto before = walk_sweeps_kept;
+            CHECK_EQ(me_bot_point_reachable(w, bot, goal), want);
+            return walk_sweeps_kept - before;
+        };
+        CHECK_EQ(kept(), 0u);
+        const auto all = kept();
+        CHECK(all > 3);
+        CHECK_EQ(kept(), all);
+
+        w.set_vec(crate, "Location", middle);  // no report: it is no mover
+        CHECK_EQ(kept(), 0u);
+        CHECK(kept() > 0);
+        w.set_vec(crate, "Location", home);
+        CHECK_EQ(kept(), 0u);
+        CHECK_EQ(kept(), all);
+
+        const auto shut = w.get_vec(door, "Location");
+        w.set_vec(door, "Location", middle);
+        CHECK_EQ(kept(), 0u);
+        w.set_vec(door, "Location", shut);
+        CHECK_EQ(kept(), 0u);
+        CHECK_EQ(kept(), all);
+
+        // Some volumes let him pass while he falls.
+        const auto state = w.get_byte(pawn, "MovementState");
+        w.set_byte(pawn, "MovementState", 77);
+        CHECK_EQ(kept(), 0u);
+        w.set_byte(pawn, "MovementState", state);
+        CHECK_EQ(kept(), 0u);
+        CHECK_EQ(kept(), all);
+
+        // A native that is not a still one ran. Here it switches off a mesh that he does not meet, then his floor.
+        Object* far_off = nullptr;
+        for (auto* a : w.actors())
+            if (!far_off && a && a->is_a(w.linker().find_class("Engine.StaticMeshActor")) &&
+                w.get_object(a, "CollisionComponent") != floor.component) far_off = w.get_object(a, "CollisionComponent");
+        CHECK(far_off && w.event(far_off, "SetActorCollision"));
+        CHECK_EQ(kept(), 0u);
+        CHECK_EQ(kept(), all);
+        CHECK(w.event(floor.component, "SetActorCollision"));
+        CHECK_EQ(kept(), 0u);
     });
 }
 

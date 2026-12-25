@@ -94,6 +94,11 @@ struct PoseAcc {
         root_yaw = 0.0f;
         root_weight = 0.0f;
     }
+    // The same for a pose that only gives and takes these bones. The others keep what they had, and nobody reads them.
+    void reset(size_t bones, const BoneSet& used) {
+        if (weight.size() < bones) pos.resize(bones), rot.resize(bones), weight.resize(bones);
+        used.each([&](size_t b) { weight[b] = 0.f; });
+    }
     void add_root(const Vec3& delta, float yaw, float w) {
         if (w <= 0.0f) return;
         root_delta.x += delta.x * w;
@@ -405,12 +410,21 @@ struct PosePlan {
 };
 
 // Working memory of one thread that evaluates plans.
+// The rotations that a mask needs in the space of the component, by their place in `BoneMask::body`.
+struct BodyRows {
+    uint32_t any = 0, a = 0, b = 0;
+};
 struct PoseWork {
     std::vector<std::unique_ptr<PoseAcc>> poses;
     std::vector<BoneSet> wanted;   // of each accumulator
     std::vector<BoneSet> steps;    // of each step
+    std::vector<BoneSet> read;     // of each accumulator: every bone that a step reads or writes there
+    std::vector<BodyRows> rows;    // of each step
     std::vector<BoneXform> aim;
+    std::vector<Quat> turns;       // of `aim`, each of length one
 };
+// A/B control: the steps as before docs/engine/perf-pose-steps.md. pose_steps_slow.flag, ME_POSE_STEPS_SLOW
+extern bool pose_steps_slow;
 
 // The controls of a pose, in the order of the tree. Null `bones` for all of them.
 void apply_controls(const std::vector<BoneShift>& shifts, const std::vector<LimbPull>& limbs, const std::vector<BoneTurn>& turns,

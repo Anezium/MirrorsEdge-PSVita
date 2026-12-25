@@ -1114,6 +1114,8 @@ int main() {
         std::fprintf(file, "ME mover_tree_slow=%d\n", amr::mover_tree_slow);
         amr::pose_chain_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_chain_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME pose_chain_slow=%d\n", amr::pose_chain_slow);
+        amr::pose_steps_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_steps_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME pose_steps_slow=%d\n", amr::pose_steps_slow);
         amr::particle_order_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/particle_order_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME particle_order_slow=%d\n", amr::particle_order_slow);
         amr::particle_hits_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_particle_hits.flag", &mode_stat) == 0;
@@ -1130,6 +1132,10 @@ int main() {
         std::fprintf(file, "ME old_poses=%d faith_pose_old=%d\n", amr::old_poses, amr::old_poses != 0);
         amr::bot_heads_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/bot_heads_off.flag", &mode_stat) == 0;
         std::fprintf(file, "ME bot_heads_off=%d\n", amr::bot_heads_off);
+        amr::walk_contact_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/walk_contact_off.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME walk_contact_off=%d\n", amr::walk_contact_off);
+        amr::walk_twice_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/walk_twice_slow.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME walk_twice_slow=%d\n", amr::walk_twice_slow);
         amr::reach_walk_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/reach_walk_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME reach_walk_slow=%d\n", amr::reach_walk_slow);
         amr::ledge_order_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/ledge_order_slow.flag", &mode_stat) == 0;

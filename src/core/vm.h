@@ -147,6 +147,10 @@ extern bool context_slow;
 
 struct VmTrace;
 
+// How often something may have moved or switched what a sweep meets: C++ entered a script, a script called a native that is
+// not one of the still ones (FUNC_Still), or it stored into a collision flag. The walk test of a guard keeps its sweeps by it.
+extern uint64_t world_touches;
+
 class Vm {
 public:
     explicit Vm(Linker& lk);
