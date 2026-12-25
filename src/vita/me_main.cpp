@@ -1339,6 +1339,8 @@ int main() {
         amr::no_hit_sparks = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_hit_sparks.flag", &mode_stat) == 0;
         std::fprintf(file, "ME hit_sparks=%d\n", !amr::no_hit_sparks);
         std::fprintf(file, "ME bullet_marks=%d limit=%d\n", !amr::no_bullet_marks, amr::bullet_mark_limit);
+        amr::vita::screen_films = sceIoGetstat(AMR_VITA_DATA_ROOT "/screens_off.flag", &mode_stat) != 0;
+        std::fprintf(file, "ME screen_films=%d\n", amr::vita::screen_films);
         amr::vita::beam_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME beam_slow=%d\n", amr::vita::beam_slow);
         amr::vita::beam_backs = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_backs.flag", &mode_stat) == 0;

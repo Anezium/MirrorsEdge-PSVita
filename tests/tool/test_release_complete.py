@@ -107,6 +107,15 @@ class Complete(unittest.TestCase):
         self.put(self.out / "sp00/characters/marks.tsv", "sheet\t1\t0\nFx.None\t-1\n")
         self.assertEqual(self.missing(), ["marks: sp00/characters/marks.tsv names no picture"])
 
+    def test_a_screen_has_its_film(self):
+        self.put(self.src / "tools/me_screens.h", "x")
+        self.put(self.out / "sp01b/E7/scene/materials.tsv", "material\tflags\ttexture\trule\nTv\t0\ta.vtex\tgraph BC1 film=12ab\n")
+        self.assertEqual(self.missing(), ["screens: sp01b/E7 Tv: 12ab.film is not there"])
+        self.put(self.out / "sp01b/screens/12ab.film", "x")
+        self.assertEqual(self.missing(), [])
+        self.put(self.out / "sp01b/E7/scene/materials.tsv", "Tv\t0\t-\tno texture expression diagnostic=EmissiveColor=non-2D texture \n")
+        self.assertEqual(self.missing(), ["screens: sp01b/E7 Tv has a film that the cook did not get"])
+
     def test_an_empty_file_is_a_missing_one(self):
         self.put(self.out / "films/scene_01_FRA.mp4", "")
         self.assertEqual(self.missing(), ["films: scene_01_FRA.mp4 is not there", "films: scene_01 has no voices in FRA"])
