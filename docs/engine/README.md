@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 138)
+## Optimisations (`perf`, 139)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -86,6 +86,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Keep the touch index when the private linker of an arrived level goes](perf-touch-index-arrival.md) | engine | vita-measured | In the frame after each of the seven levels that arrive after the Office, collision took 21 to 28 ms more than in the frames around it (trial 8, three runs). |
 | [Leave early in the actor tick loop](perf-actor-tick-loop.md) | engine | host-proven | The world tick called script `Tick`, state code and timers on every actor. |
 | [Leave the poses and the clips of others alone when a level leaves](perf-unload-animation.md) | engine | host-proven | A departure spends 4.8 of 31.9 ms in the animation trees (host, 41 departures of a Flight run), although the trees of the level itself are few. |
+| [Light-mapped pixels computed in half, one program per kind of image](perf-scene-pixels-in-half.md) | engine | host-proven | Most of the screen is drawn by one program, `tex_lit_f_post_opaque`. |
 | [List at cook time the native assets that must outlive their package](perf-native-retention.md) | engine | host-proven | Package bytes are freed after loading to save memory, but some assets are decoded later, when gameplay first uses them: animations of enemies to spawn, breakable meshes, terrain. |
 | [Look at the place of an actor's cylinder before its filters](perf-actor-scan-place.md) | engine | host-proven | A trace against the actors looks at 8 to 170 candidates. |
 | [Look at the touch gates again only after a store into one of them](perf-touch-gates-counted.md) | engine | host-proven | The first touch check of each tick read one flag of about 4,000 actors that nothing can touch. |
