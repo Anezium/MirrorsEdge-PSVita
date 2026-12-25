@@ -3,7 +3,7 @@ title: Slow time, a long fall and the scope change the picture, behind a key
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [01a1d61d]
+commits: [01a1d61d, 18231ba9]
 files: [src/core/me_fade.cpp, src/core/me_fade.h, src/core/me_world.cpp, src/vita/post_lut.h, src/vita/added_light.h, src/vita/fall_picture.h, src/vita/render_cheap.cpp, src/vita/render_light.cpp, src/vita/render_over.cpp, shaders/charged_f.cg, shaders/over_fall_f.cg, shaders/over_fall_light_f.cg, shaders/over_scope_f.cg, tools/me_cook_ui.cpp]
 games: [Mirror's Edge]
 ---
@@ -62,3 +62,4 @@ flash, 58 KB for the grid, 256 KB for the scope.
 - While a hit shows, the copy of a long fall has no haze and no fog.
 - The grid of the long fall is filled by the processor in each frame of the fall. At the end of a fall boot.log says
   `render: long fall, N frames, grid X us each, Y at most`. No console figure yet.
+  `tools/routes/edge-long-fall.route` makes three such falls, 60 frames each over 2000 units in a second on the host.
