@@ -43,15 +43,16 @@ climb -11300 -35363 -1718 110 5
 run -11300 -37100 -1925 98 6
 run -11138 -37900 -1898 65 4
 run -11138 -38500 -1898 80 4
-run -11312 -39880 -1925 63 5
-climb -11312 -40293 -1718 140 5
-run -11312 -40585 -1925 38 3
-run -11312 -41155 -1925 53 5
-climb -11312 -41400 -1775 60 4
-slide -11312 -42000 -1955 120 4
-slide -11312 -42700 -1955 120 4
+# Stay on the east side past the first rail, then cut back under the patrol.
+run -11138 -39860 -1925 53 5
+climb -11138 -40293 -1718 165 5
+run -11138 -40585 -1925 110 4
+run -11138 -41150 -1925 70 4
+climb -11138 -41400 -1775 80 4
+slide -11200 -42000 -1955 120 4
+slide -11312 -42600 -1955 120 7
 run -11312 -43110 -1925 100 4
-climb -11312 -43508 -1718 110 5
+climb -11312 -43400 -1718 92 5
 run -11312 -43920 -1918 85 5
 run -10994 -44790 -1913 89 6
 climb -10668 -45090 -1718 110 5
@@ -62,6 +63,8 @@ run -6700 -45360 -1925 60 7
 climb -6400 -45360 -1718 110 5
 run -4485 -45360 -1925 65 11
 climb -4200 -45360 -1718 100 5
+# Break across the sight line of the marksman before the low gate.
+run -2740 -45180 -1925 88 8
 run -1410 -45360 -1925 59 12
 slide -860 -45360 -1955 95 5
 run -720 -45360 -1925 92 8
@@ -338,7 +341,9 @@ face 5500 -19595 2
 wait 0.2
 run 5085 -19592 -4880 26 3
 climb 5560 -19640 -4870 90 5
-# Wide of the marksman at the corner.
+# Disarming the marksman here earns Gate_4 and keeps him off the bars and pillars.
+disarm 12 700
+check Gate_4 3
 run 5840 -19750 -4890 60 3
 run 5860 -20250 -4890 60 3
 run 5800 -20830 -4890 45 5
@@ -346,8 +351,7 @@ jump 5800 -21820 -4780 80 5
 run 5800 -22380 -4780 50 4
 climb 5790 -23010 -4770 90 5
 run 5620 -23352 -4770 60 5
-check Gate_6 3
-wait 0.6
+wait 0.25
 run 5700 -23260 -4770 40 4
 run 5780 -23240 -4770 25 4
 face 5780 -24600 3
@@ -359,9 +363,7 @@ run 5720 -26640 -4490 40 5
 run 5778 -26680 -4490 30 4
 check Gate_7 3 resumed
 # The low box throws her over the pipe, onto the pillars.
-# The marksman below sees her only in places: her health comes back in the others.
 run 5860 -26700 -4490 40 4
-crouch 7
 wait .5
 face 5000 -26700 3
 run 5650 -26697 -4490 40 4
@@ -374,7 +376,6 @@ run 5000 -24200 -4227 40 6
 jump 5000 -23560 -4227 90 4
 wait .3
 run 5000 -23500 -4227 40 4
-crouch 7
 wait .5
 run 5000 -22540 -4227 30 6
 jump 5000 -21920 -4227 90 4
@@ -388,9 +389,9 @@ wait 0.5
 near 5000 -18500 -4227 900 7
 run 5000 -17700 -4227 50 5
 run 4940 -17540 -4227 40 4
-run 4510 -17530 -4227 30 5
+run 4470 -17552 -4227 20 5
 climb 3870 -17530 -4227 70 6
-run 3370 -17530 -4227 30 5
+run 3320 -17530 -4227 20 5
 climb 2730 -17530 -4227 70 6
 run 2600 -17520 -4227 40 4
 run 2476 -17510 -4227 20 3
@@ -591,8 +592,8 @@ run 5440 -6380 -350 130 6
 run 5150 -5800 -350 90 6
 run 4640 -5270 -350 70 8
 climb 4100 -5240 -100 90 7
-run 3560 -5300 -100 60 4
-run 3400 -5228 -100 60 4
+run 3550 -5195 -100 65 4
+run 3370 -5180 -100 60 4
 run 3160 -5113 -100 25 4
 jump 2600 -4830 -350 180 4
 run 2650 -4300 -350 90 6
@@ -625,7 +626,8 @@ check Sluice_Out_RoofUp 90
 # A restart puts her outside the door of the lift, which stays closed.
 near 1010 -3500 4252 130 1
 run 1085 -3480 4252 30 5
-run 1085 -3240 4252 40 90
+# Cross as soon as the lift door opens on the roof.
+enter 1085 -3240 4252 40 90
 run 1040 -2935 4252 30 6
 run 890 -2925 4252 30 6
 run 868 -2820 4252 50 6
