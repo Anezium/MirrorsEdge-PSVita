@@ -1204,6 +1204,40 @@ TEST(me_material_graph_world_motion_from_the_level) {
     }
 }
 
+// Read the shipping texture data too. A synthetic, nonzero sample cannot catch a missing
+// mip, a wrong normal unpack range or an empty field in a real draw.
+TEST(me_material_graph_distortion_from_retail_textures) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN"), game=std::getenv("ME_GAME");
+    if (!dir || !game) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN and ME_GAME"); return; }
+    TextureCacheSet owners("",TexturePlatform::GogPC);
+    for (auto& f : fs::recursive_directory_iterator(fs::path(game)/"TdGame"/"CookedPC"))
+        if (f.path().extension()==".upk") owners.add_pc_owner(f.path().stem().string(),f.path().string());
+    const auto read=[&](Object* tex) {
+        TextureData image;
+        std::string error;
+        if (!load_texture(tex,owners,128,&image,&error)) throw std::runtime_error(error);
+        return image;
+    };
+    Linker lk;
+    load(lk,dir,{"Escape_St1","Stormdrain_StdE"});
+    for (auto path : {"P_SP01.WaterSculpture_01.M_WaterSculpture_02",
+                      "P_SP02.StormDrainWater_01.M_StormDrainWater_01",
+                      "WP_RiotShield.M_RiotShield_Glass"}) {
+        Object* material=nullptr;
+        for (auto* o : lk.objects()) if (o && o->package && is_material_object(o) && o->path()==path) material=o;
+        if (!material) throw std::runtime_error(path);
+        vita::SurfaceEffect effect;
+        bake_distortion(material,{0,1,1},read,effect);
+        CHECK(effect.bends());
+        if (!effect.bends()) continue;
+        const auto bounds=std::minmax_element(effect.field.begin(),effect.field.end());
+        std::printf("    %s signed range %g to %g\n",path,
+                    (int(*bounds.first)-128)*effect.scale,(int(*bounds.second)-128)*effect.scale);
+        CHECK(*bounds.first<*bounds.second);
+        CHECK(*bounds.second>128);
+    }
+}
+
 // The buttons of the lifts. Kismet lights them with a parameter, and Runner Vision paints the one that
 // calls the lift.
 TEST(me_material_states_retail_lift_buttons) {

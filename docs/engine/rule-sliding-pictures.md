@@ -3,8 +3,8 @@ title: A surface whose picture slides or turns is drawn as it stands still
 kind: rule
 scope: engine
 status: proposed
-commits: [c958eeccb, 7cd1574ca, cede2fd55]
-files: [tools/me_sp01_cook.cpp, tools/me_diffuse_material.h, tools/cook_check/known.tsv]
+commits: [c958eeccb, 7cd1574ca, cede2fd55, ce2b1bbf8, bb6636f9f]
+files: [tools/me_sp01_cook.cpp, tools/me_diffuse_material.h, tools/cook_check/known.tsv, tools/me_surface_effect.h, src/vita/surface_effect.h, src/vita/render_surfaces.cpp, src/vita/render.cpp, src/vita/scene_app.cpp, src/vita/scene_file.cpp, src/vita/level_resident.cpp, tools/me_scene_writer.h, tools/me_stream_pack.cpp, shaders/tex_move_lit_v.cg, shaders/tex_move_vc_v.cg, shaders/distort_add_f.cg, shaders/distort_apply_f.cg]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -30,11 +30,54 @@ is not complete, the fallback is the one of before.
   disappears far away stays full, and a light shaft that disappears near the eye keeps its strength.
 - An additive beam or wave is still recognised from the graph with its clock, since the runtime can move those.
 
+### Moving the baked picture (R11)
+
+The still picture is the default. With `moving_surfaces.flag` the level vertex program transforms only
+the diffuse UV. The cooker follows the selected expression inputs, preferring coverage over colour,
+and accounts for the repeats of both the source coordinate and the baked image. A Panner adds speed
+times world seconds, wrapped into one tile even for negative speeds. A Rotator turns about its own centre
+in the source coordinate system. The two rows go to the original draw, including its actor transform.
+A fixed clock or an animated scalar stays under its own control. The original two-layer additive wave
+shader keeps its own inputs.
+
+### Bending the opaque picture (N34)
+
+With `distortion.flag`, a visible translucent mesh with a nonzero field can trigger two extra scenes.
+The cooker evaluates the material's `Distortion` pin when its master sets `bUsesDistortion`. It stores
+a 32 by 32 signed XY field, with 128 for zero and a scale to recover material units. A single tiled
+sample retains its repeats. The pass depth-tests the mesh against the opaque world, writes positive XY
+and negative XY to separate channels with additive blending, then samples the opaque scene at the
+offset before drawing ordinary translucency. The material can bend the view at zero colour opacity.
+Opaque and Distortion have separate entries in the GPU timing file. World includes the resolve.
+
 ## Why it is safe
-Only materials that were refused, or that are blended and read the eye, can change. No level and no material is named. The
-format of the files is the same.
+Both flags default off. VSC and streamed level packs carry an optional `@uv1:` suffix in the material
+string. Both readers restore the name before look and binding resolution. Older scenes keep their
+original programs. With the flags off the Vita skips decoding the field and retains no effect object.
+The renderer allocates the refraction targets on first visible use. The original scene runs when there
+is no eligible draw, no intermediate colour target, or fewer than two scenes free within the 16-scene limit.
 
 ## Proof
+- In the PC SM3 reference shader cache the distortion mesh program at byte 834395 multiplies the vector
+  by four, discards squared length below 0.1, clamps to signed 255 and packs the two signs at 1/255.
+  The screen shader at 111217684 adds (RG minus BA) times (0.25, -0.25) to the screen UV.
+- `me_material_graph_moves_the_baked_tile_only_on_the_world_clock` checks speed, a fixed input,
+  an off-centre rotation and unequal tiling. `me_material_graph_world_motion_from_the_level` uses real
+  chapter 1 and 2 graphs with `ME_MATERIAL_CAMPAIGN_PLAIN`. Its displacement inputs are known test texels.
+- `me_material_graph_distortion_is_signed_and_opt_in` checks the field and both switches independently.
+  `scene_tables_surface_data_survives_reload_and_off_restores_every_byte` exercises both loading paths.
+  `gpu_scenes_only_visible_distortion_with_two_free_scenes_runs` checks the pass decision.
+- `me_material_graph_distortion_from_retail_textures` also needs `ME_GAME`. Reading the shipping
+  textures gives signed XY ranges of -1.247 to 1.169 for the water sculpture, 0 to 5.397 for
+  the storm drain and 0 to 0.803 for the riot shield, in material units before accumulation.
+- Compared the same two zones cooked at `127e41f68` and with these changes. Chapter 1 E0 gained
+  118 bytes of metadata for 3 moving material slots on 46 draws. Chapter 2 E7 gained 16,832 bytes
+  for 10 moving slots on 18 draws, including 4 distortion fields on 6 draws. The old cook carried
+  none of these transforms or fields. Removing only the suffixes and rebasing the string offsets
+  restored both VSC files byte for byte. Both material manifests and the SHA-256 digests of all
+  1,034 textures and light maps matched. This checks inputs to the renderer.
+- The four Cg programs compiled with the shader tool in Vita3K. Recompiling the unchanged lit vertex
+  shader in the same run reproduced its checked-in GXP byte for byte.
 - `me_material_graph_a_surface_that_slides_has_a_still_picture`, `me_material_graph_sheets_on_each_other_keep_their_outline`
   (both need `ME_MATERIAL_CAMPAIGN_PLAIN`), and the soft edge and the two fades in
   `me_material_graph_additive_light_is_emission_times_opacity`.
@@ -53,9 +96,14 @@ format of the files is the same.
   flags, same texture, and that texture has no transparent texel (0 of 16384), so nothing is cut that the PC draws.
 
 ## Limits and reuse
-- NOT FINISHED: the water stands still in g20, and the belts and fans too. The movement is planned for g21. The waterfall
-  of chapter 2 mixes six layers with six speeds, so one offset for each material is not enough. About 3 of the 73 have a
-  single speed.
+- One baked picture can follow only one transform. The six independently sliding layers of the chapter 2
+  waterfall share a speed. The displacement bake uses a front-facing view with depth behind the surface
+  and a shared UV for all channels. It omits per-pixel view and depth corrections at refracted edges.
+- This pass covers scene meshes. Particle sprites and separately rendered characters have their own
+  pipelines. It holds up to 64 fields per frame. The two colour targets use eight bytes per scene pixel
+  together, plus 128 KiB for the fields and GXM overhead. They remain allocated for reuse.
+- Measure both flags on the device before enabling either by default. A host comparison cannot establish
+  frame time, visible edge quality or pixel parity with PC.
 - 1000 units is a choice. A surface that is only ever seen from farther and grows with the distance is too weak: the water
   at the bottom of the shaft is.
 - Cost: the sheets were blended before, with the same program, so the repair adds nothing there. Computed with rays in the
