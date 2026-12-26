@@ -22,10 +22,6 @@ foreach(source IN LISTS uber_sources)
 endforeach()
 vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR shader tool"
   ${uber_files}
-  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_air_v.cg shaders/tex_air_v.cg
-  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_air_f.cg shaders/tex_air_f.cg
-  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_glass_f.cg shaders/tex_glass_f.cg
-  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_eye_shadow_f.cg shaders/tex_eye_shadow_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_v.cg shaders/particle_v.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_f.cg shaders/particle_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_subuv_f.cg shaders/particle_subuv_f.cg
