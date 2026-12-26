@@ -77,6 +77,87 @@ struct Events {
 };
 }  // namespace
 
+// The song at the end of Mirror's Edge: 440 s in stereo, 19.7 MB.
+TEST(audio_stream_plays_a_song_longer_than_the_room_for_sounds) {
+    amrtest::TempDir dir("audio-song-XXXXXX");
+    constexpr uint32_t frames = 19441928, blocks = (frames + 511) / 512;
+    std::vector<Wave> waves{make_wave("Song", 512 * 700, 2)};
+    auto& song = waves[0];
+    // A block stands alone, so the song repeats those of a short wave, channel by channel.
+    const auto part = std::move(song.bytes);
+    song.bytes.clear();
+    for (uint32_t c = 0; c < 2; ++c)
+        for (uint32_t i = 0; i < blocks; ++i) {
+            const auto from = part.begin() + (c * 700 + i % 700) * 260;
+            song.bytes.insert(song.bytes.end(), from, from + 260);
+        }
+    song.asset.sample_rate = 44100;
+    song.asset.frames = frames;
+    song.asset.bytes = uint32_t(song.bytes.size());
+    CHECK_EQ(song.asset.bytes, 19745960u);
+    CHECK(song.asset.bytes > AudioFeed::kMaxBytes);
+    const auto path = dir.path + "/audio.vap";
+    auto bank = make_bank(path, waves);
+    if (!bank) return;
+    std::vector<int16_t> sound[2];
+    for (int streamed = 0; streamed < 2; ++streamed) {
+        AudioMixer mixer;
+        mixer.set_bank(bank);
+        CHECK(mixer.configure_output(true, {}));
+        mixer.set_capture(true);
+        if (streamed) {
+            CHECK(mixer.start_feed(true));
+            AudioAsset asset;
+            CHECK(bank->find(song.asset.key(), &asset));
+            asset.head = AudioStream::head_bytes(asset);
+            CHECK(AudioStream::streams(asset));
+            bool warm = true;
+            const auto wave = mixer.feed()->take(asset, warm);
+            mixer.add_asset(asset, wave, asset.resident());
+            CHECK(mixer.play(plan_of(song, 1, 1.f), "Cue", "Music", nullptr) != 0);
+            for (int i = 0; i < 600; ++i) mixer.tick(1.f / 30);
+            mixer.flush_output();
+            // 20 s later: one chunk with the wave, and nothing of the rest.
+            CHECK_EQ(mixer.encoded_bytes(), 2u * 64 * 260);
+            CHECK(wave->bytes.size() == 2 * 64 * 260 && wave->whole.empty());
+            CHECK_EQ(mixer.feed()->failures(), 0u);
+        } else {
+            mixer.add_asset(song.asset, song.bytes);
+            CHECK(mixer.play(plan_of(song, 1, 1.f), "Cue", "Music", nullptr) != 0);
+            for (int i = 0; i < 600; ++i) mixer.tick(1.f / 30);
+            mixer.flush_output();
+        }
+        sound[streamed] = mixer.captured();
+        mixer.shutdown_output();
+    }
+    CHECK_EQ(sound[0].size(), size_t(600) * 1600 * 2);
+    CHECK(sound[0] == sound[1]);
+    CHECK(std::any_of(sound[0].end() - 3200, sound[0].end(), [](int16_t s) { return s != 0; }));
+    // The end of the song comes from its place in the file, channel by channel.
+    AudioAsset asset;
+    CHECK(bank->find(song.asset.key(), &asset));
+    const uint32_t last = (blocks - 1) / 64, first = last * 64, count = blocks - first;
+    std::vector<uint8_t> chunk(2 * 64 * 260);
+    CHECK(bank->read_chunk(asset, last, chunk.data()));
+    for (uint32_t c = 0; c < 2; ++c)
+        CHECK(std::equal(chunk.begin() + c * 64 * 260, chunk.begin() + (c * 64 + count) * 260,
+                         song.bytes.begin() + (size_t(c) * blocks + first) * 260));
+    // With a loop too short for the ring it would sit whole in memory: refused.
+    std::string error;
+    auto row = song.asset;
+    row.loop_length = 512 * 70;
+    CHECK(audio_write_bank(path, {row}, {}, song.bytes));
+    CHECK(!AudioBank::open(path, error) && !error.empty());
+    // So is a wave over 32 MiB.
+    row.loop_length = 0;
+    row.channels = 1;
+    row.bytes = (32 << 20) / 260 * 260 + 260;
+    row.frames = row.bytes / 260 * 512;
+    song.bytes.resize(row.bytes);
+    CHECK(audio_write_bank(path, {row}, {}, song.bytes));
+    CHECK(!AudioBank::open(path, error) && !error.empty());
+}
+
 TEST(audio_stream_plays_the_samples_of_a_wave_in_memory) {
     amrtest::TempDir dir("audio-stream-XXXXXX");
     std::vector<Wave> waves{make_wave("Once", 512 * 700 + 77, 1), make_wave("Loop", 512 * 900 + 300, 2, 512 * 70 + 5, 512 * 64 * 10),

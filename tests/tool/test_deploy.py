@@ -524,6 +524,20 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             self.install(override="try without tool")
         self.assertEqual(self.ftp.writes, [])
 
+    def test_a_checker_that_answers_in_another_encoding_is_refused_with_its_words(self):
+        self.flight()
+        self.release()
+        words = "Il n\u2019y a pas assez de m\u00e9moire".encode("utf-16-le")
+        done = subprocess.run
+        def run(command, **options):
+            if "--check" not in command:
+                return done(command, **options)
+            return done([sys.executable, "-c", f"import sys; sys.stdout.buffer.write({words!r} + b'\\xe9'); sys.exit(3)"], **options)
+        with unittest.mock.patch.object(release.subprocess, "run", run):
+            with self.assertRaisesRegex(release.Refused, "level pack check of sp01b failed, code 3: Il n.*y a pas assez de m"):
+                self.install()
+        self.assertEqual(self.ftp.writes, [])
+
     def test_the_pack_of_any_chapter_is_checked_with_its_own_table_and_room(self):
         self.flight()
         checker = self.root / "repo/checker"
