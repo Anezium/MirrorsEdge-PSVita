@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a console release from one commit and write its receipt.
 
-    python release.py CONFIG.json COMMIT
+    python release.py CONFIG.json COMMIT [--mepak]
 
 CONFIG.json holds the recipe and the paths of this machine; docs/DEPLOYMENT.md describes it.
 The tree comes from `git archive COMMIT`, never from a working copy. The steps run in order and
@@ -12,6 +12,7 @@ other gates, gate.py compares it with what ran: a skipped or missing case refuse
 The receipt is written last, in <work>/receipt.json, and only when every gate is green.
 install.py refuses files without it.
 """
+import argparse
 import concurrent.futures
 import hashlib
 import io
@@ -26,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import level_pack  # noqa: E402
+import mepak  # noqa: E402
 from gates import commit as commit_gate, lineage, needs as needs_gate, opened, plan  # noqa: E402
 
 RECEIPT, MANIFEST = "build.receipt", "build.manifest"
@@ -46,7 +48,7 @@ def digests(root, skip=()):
     """sha256 of every file under root, by relative path."""
     root = Path(root)
     paths = sorted(p for p in root.rglob("*") if p.is_file() and p.relative_to(root).as_posix() not in skip)
-    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+    with concurrent.futures.ThreadPoolExecutor(min(8, int(os.environ.get("JOBS", "8")))) as pool:
         return dict(zip((p.relative_to(root).as_posix() for p in paths), pool.map(digest, paths)))
 
 
@@ -232,7 +234,7 @@ def read_base(config, game, commit):
     return {"base": receipt["id"]}
 
 
-def release(config, commit):
+def release(config, commit, *, packed=False):
     work = Path(config["work"]).expanduser()
     out, logs, receipt_path = Path(config["out"]).expanduser(), work / "logs", work / "receipt.json"
     logs.mkdir(parents=True, exist_ok=True)
@@ -248,6 +250,9 @@ def release(config, commit):
     env = dict(os.environ, SRC=str(src), WORK=str(work), OUT=str(out), COMMIT=full,
                REPO=str(Path(config["repo"]).expanduser()), RECIPE=str(src / "tools/deploy/recipes"),
                **{e["name"]: e["path"] for e in config.get("external", [])}, **config.get("env", {}))
+    if packed:
+        # Legacy per-step exports must not race the final, post-gate pass.
+        env.pop("ME_MEPAK_OUT", None)
     refuse_early(config, game, full, src, work)
     base = read_base(config, game, full)
     plan.write(work / "expected.tsv", plan.make(src, game), full)
@@ -264,10 +269,16 @@ def release(config, commit):
     # build. Remove the cook tools, so that the ones that run are always linked from this commit.
     # The same for the executable: a step that hides a failed compiler would leave the previous one.
     products = [Path(p).expanduser() for p in config["cook"]["tools"] + config.get("makes", [])]
+    if packed:
+        pack_tools = [work / "host" / name for name in mepak.TOOLS]
+        products.extend(pack_tools)
     for path in products:
         path.unlink(missing_ok=True)
     for step in config["build"]:
         receipt["steps"].append(run(step["name"], step["run"], env, logs))
+    if packed and not all(p.is_file() for p in pack_tools):
+        receipt["steps"].append(run("mepak-tools", 'cmake --build "$WORK/host" --parallel 2 --target '
+                                    + " ".join(mepak.TOOLS), env, logs))
     missing = [str(p) for p in products if not p.is_file()]
     if missing:
         raise Refused("the build does not make " + " ".join(missing))
@@ -314,6 +325,20 @@ def release(config, commit):
         receipt["accepted_by_name"] = verdict.accepted
     if digests(out) != files:
         raise Refused("a gate changed the files it checked")
+    if packed:
+        # All existing presence, signature and scene gates see the loose cook.
+        # Only the files below work/mepak enter the installation manifest.
+        receipt["tools"].update({p.name: digest(p) for p in pack_tools})
+        settings = {k: config[k] for k in ("chapters", "package", "protect", "once", "host_only") if k in config}
+        env["ME_PACK_CONFIG"] = json.dumps(settings)
+        receipt["steps"].append(run("mepak", 'python3 "$SRC/tools/deploy/mepak.py"', env, logs))
+        receipt["mepak"] = dict(format=mepak.FORMAT, source_sha256=hashlib.sha256(manifest_text(files).encode()).hexdigest())
+        if digests(out) != files:
+            raise Refused("the loose inputs changed during packaging")
+        files = digests(work / "mepak", skip=(MANIFEST,))
+        if app_inventory(app_payload(config, work / "mepak", files)) != receipt["app_files"]:
+            raise Refused("packing changed the app files")
+        (work / "mepak" / MANIFEST).write_bytes(manifest_text(files).encode())
     text = manifest_text(files)
     receipt.update(files=len(files), manifest_sha256=hashlib.sha256(text.encode()).hexdigest())
     receipt["id"] = identity(receipt)
@@ -326,9 +351,14 @@ def release(config, commit):
 
 
 def main():
-    config = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", type=Path)
+    parser.add_argument("commit")
+    parser.add_argument("--mepak", action="store_true", help="publish verified MPK1 archives after loose validation")
+    args = parser.parse_args()
+    config = json.loads(args.config.read_text(encoding="utf-8"))
     try:
-        release(config, sys.argv[2])
+        release(config, args.commit, packed=args.mepak)
     except Refused as e:
         print("no receipt:", e, file=sys.stderr)
         return 1
