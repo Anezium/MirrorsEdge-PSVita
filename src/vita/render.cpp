@@ -523,10 +523,10 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame) {
     log_gxm(rc, "sceGxmCreateContext", log);
     if (rc < 0) return false;
 
-    // Only the opt-in renderer patches up to 26 additional fragment programs.
-    // Leave room for the mirror, reflection and particle programs loaded later.
+    // The optional post pass adds up to 26 fragment programs. The six reflection
+    // variants add ten patches over the original opaque and blended pair.
 #ifdef ME_VITA
-    const size_t extra = uber_post ? 64 * 1024 : 0;
+    const size_t extra = (uber_post ? 64 * 1024 : 0) + (reflections ? 16 * 1024 : 0);
 #else
     constexpr size_t extra = 0;
 #endif
@@ -4890,15 +4890,29 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     if (consider) begin_world(refract);
     // A reflection substitutes the base shader in the existing pass. Never apply
     // a response fitted to the original surface to a different material state.
-    const auto reflect_draw = [&](const MirrorLook& look, const SceneDraw& draw, const SceneMaterial* material,
-                                  int slot, int lm_slot, bool glass, bool vertex_light) {
+    const auto reflect_draw = [&](MirrorState& state, const MirrorLook& look, const SceneDraw& draw,
+                                  const SceneMaterial* material, int slot, int lm_slot, bool glass, bool vertex_light) {
         if (!material || tables_.materials().shown(draw.material_index) != draw.material_index) return false;
-        float tint[4];
-        material_tint(material,slot,tint);
-        const float light[4] = {1,1,1,slot >= 0 && textures_[size_t(slot)].srgb ? 1.f : 0.f};
-        if (!bind_mirror(look,draw,glass,vertex_light,wvp,camera,tint,light,material->emitted_light(runner_vision_),
-                         slot >= 0 ? &textures_[size_t(slot)].gxm : &white_texture_,
-                         lm_slot >= 0 ? &textures_[size_t(lm_slot)].gxm : &white_texture_)) return false;
+        if (state.material != draw.material_index) {
+            float tint[4];
+            material_tint(material,slot,tint);
+            const bool srgb = slot >= 0 && textures_[size_t(slot)].srgb;
+            if (!bind_mirror(state,look,glass,vertex_light,wvp,camera,tint,srgb,
+                             slot >= 0 ? &textures_[size_t(slot)].gxm : &white_texture_)) return false;
+            state.material = draw.material_index;
+        }
+        if (!vertex_light) {
+            const auto* light = lm_slot >= 0 ? &textures_[size_t(lm_slot)].gxm : &white_texture_;
+            if (state.light != light) {
+                sceGxmSetFragmentTexture(context_, state.light_unit, light);
+                state.light = light;
+            }
+        }
+        if (state.first != draw.first_vertex) {
+            sceGxmSetVertexStream(context_, 1, static_cast<MirrorFrame*>(mirrors_.frames.base) + draw.first_vertex);
+            sceGxmSetVertexStream(context_, 0, static_cast<uint8_t*>(vertex_base_) + size_t(draw.first_vertex) * sizeof(SceneVertex));
+            state.first = draw.first_vertex;
+        }
         // Only a streamed level can have a reflection table. It uses 16-bit indices.
         sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, idx_fmt, index_base_ + draw.first_index, draw.index_count);
         ++stats_.scene_draws;
@@ -4931,6 +4945,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             bool cur_frag_masked = false;
             float cur_tint[4] = {}, cur_lm_tint[4] = {}, cur_dir_tint[4] = {};
 
+#ifdef ME_VITA
+            MirrorState mirror_state;
+#endif
             for (const SceneDrawOrder& entry : bucket) {
                 const SceneDraw& draw = scene_draws[entry.index];
 #ifdef ME_VITA
@@ -4951,9 +4968,14 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 #ifdef ME_VITA
                 if (const auto* mirror = lamp || masked || audit_white_diffuse || audit_no_lightmap
                                     ? nullptr : reflection_for(reflections, mirrors_.materials, draw, entry.mover)) {
+                    if (cur_vp != mirror_state.vp || cur_fp != mirror_state.fp) mirror_state = {};
                     cur_vp = nullptr; cur_fp = nullptr; cur_vstream = nullptr;
                     cur_tex0 = cur_tex1 = nullptr;
-                    if (reflect_draw(*mirror,draw,material,slot,lm_slot,false,vertex_light)) continue;
+                    if (reflect_draw(mirror_state,*mirror,draw,material,slot,lm_slot,false,vertex_light)) {
+                        cur_vp = mirror_state.vp;
+                        cur_fp = mirror_state.fp;
+                        continue;
+                    }
                 }
 #endif
                 const SceGxmVertexProgram* vp = lamp ? lamp_.vertex[vertex_light].vs : vertex_light ? vertex_program_vc_ : vertex_program_lit_;
@@ -5078,6 +5100,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         // wait_previous_frame() retired all reads. Only refresh the mask
         // when an airliner survived streaming, visibility and LOD selection.
         bool update_trail = airliner_slot_ >= 0;
+        MirrorState mirror_state;
 #endif
         for (const auto& entry : blended_order_) {
 #ifdef ME_VITA
@@ -5149,24 +5172,27 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             const bool moving=moving_surfaces && material && material->surface && material->surface->motion.active();
             if (moving) vp=motion_[vertex_light].vs;
 #endif
-            if (vp != cur_vp) {
-                sceGxmSetVertexProgram(context_, vp);
-                cur_vp = vp;
-                cur_wvp_static = false;
-            }
             const int blend_mode = (flags & kMaterialAdditive) ? 2 : (flags & kMaterialModulate) ? 3 : 1;
             const bool brightens = draw.flags & kSceneDecalBrightens;
             const SceGxmFragmentProgram* on_light = material && multiplies_frame(*material, draw) ? decal_light_[brightens].fs : nullptr;
 #ifdef ME_VITA
             if (const auto* mirror = on_light || brightens || blend_mode != 1 || masked || audit_white_diffuse || audit_no_lightmap
                                 ? nullptr : reflection_for(reflections, mirrors_.materials, draw, entry.mover)) {
+                if (cur_vp != mirror_state.vp || cur_fp != mirror_state.fp) mirror_state = {};
                 cur_vp = nullptr; cur_fp = nullptr; cur_vstream = nullptr;
                 cur_tex0 = cur_tex1 = nullptr;
-                if (reflect_draw(*mirror,draw,material,slot,lm_slot,true,vertex_light)) continue;
-                sceGxmSetVertexProgram(context_,vp);
-                cur_vp = vp; cur_wvp_static = false;
+                if (reflect_draw(mirror_state,*mirror,draw,material,slot,lm_slot,true,vertex_light)) {
+                    cur_vp = mirror_state.vp;
+                    cur_fp = mirror_state.fp;
+                    continue;
+                }
             }
 #endif
+            if (vp != cur_vp) {
+                sceGxmSetVertexProgram(context_, vp);
+                cur_vp = vp;
+                cur_wvp_static = false;
+            }
             choose_lit(!audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb, audit_no_lightmap);
             const SceGxmFragmentProgram* fp = on_light ? on_light : brightens ? fragment_decal_ :
                 material_fragment_program(vertex_light ? 0 : 1, masked, blend_mode);

@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: host-proven
 commits: [bf7cc2eb3, 4494c76b6, 5dd4d6739, 3b950742d, 6e29fd741]
-files: [tools/me_diffuse_material.h, tools/me_mirror_cook.h, tools/me_mirror_pack.cpp, tools/me_sp01_cook.cpp, tools/me_mirror_rows.h, tools/me_stream_cook.cpp, src/vita/mirror_file.h, src/vita/level_resident.cpp, src/vita/render_reflections.cpp, shaders/tex_reflection_v.cg, shaders/tex_reflection_f.cg, tests/unit/test_me_reflections.cpp]
+files: [tools/me_diffuse_material.h, tools/me_mirror_cook.h, tools/me_mirror_pack.cpp, tools/me_sp01_cook.cpp, tools/me_mirror_rows.h, tools/me_stream_cook.cpp, src/vita/mirror_file.h, src/vita/level_resident.cpp, src/vita/render_reflections.cpp, src/vita/render.h, src/vita/render.cpp, src/vita/me_main.cpp, shaders/tool/main.c, shaders/tex_reflection_v.cg, shaders/tex_reflection_f.cg, tests/unit/test_me_reflections.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -35,6 +35,29 @@ when it finds a reflection table. It repeats the pack's vertex weld and writes t
 The VMR4 file holds the source digests, material tables, swizzled images and a frame stream per participating
 level. A level read fills the corresponding span of a second vertex stream.
 
+### Cost of the world pass
+The offline compiler specializes three lighting paths (linear atlas, sRGB atlas and vertex light)
+for sampled or Fresnel alpha. Only a positive opacity power needs the facing calculation. Runner
+Vision is excluded by the packer and the runtime, so the variable emission is zero in every variant.
+The vertex program computes the mirrored eye direction. The division that projects it into the
+image stays per pixel to preserve the direction across large triangles. Keep the sky and subtraction
+of its mean in float. Both paths use half for the final light product. The atlas also uses half
+for its display transfer. The vertex program applies the constant exposure before interpolation
+of the vertex light, with a factor of one for atlas coordinates.
+
+Within a run of reflections, reuse programs, textures, uniforms and vertex streams until their
+inputs change. A different fragment program invalidates its texture units. The opaque and glass
+passes have separate state. An intervening ordinary draw or particle ends a run.
+Glass keeps its depth order. The extra patcher storage is 16 KiB each for the buffer and fragment
+instructions when reflections are enabled.
+
+With both `reflections.flag` and `reflections_strong.flag`, filter once when placing materials.
+Keep translucent surfaces, angle-dependent opacity and materials where at least one colour channel
+varies by 0.2 or more across the normalized sky range at black or 18% grey. This estimates the
+strength of the fitted response. It does not measure screen coverage or the specular exponent.
+Weak materials retain their baked mean, including the two lobby floor highlights in this mode.
+The same rule applies in every chapter.
+
 ## Why it is safe
 The feature is off by default. Only `reflections.flag` enables the optional file beside the streamed pack.
 The planar mirror switch remains independent. Missing resources, a different cook identity, invalid ranges
@@ -42,14 +65,44 @@ or a failed frame read leave the original shader in use. The optional shader rep
 or alpha draw. It creates no extra scene or draw. Both vertex and atlas lighting keep their original data.
 
 ## Proof
-A zero-filled vertex frame selects the identity quaternion before normalization.
-`me_mirror_zero_turn_has_the_identity_frame` checks the resulting direction.
-The Vita shader compiler produced a 656-byte vertex program with this guard.
+The guarded inverse length leaves a zero-filled turn at zero. Both cross products vanish, giving
+the identity frame. `me_mirror_zero_turn_has_the_identity_frame` checks the resulting direction.
+Against d963ad136 the primary vertex instruction count drops from 35 to 32. The combined 120-word
+fragment program becomes the following variants. Counts are 64-bit instruction words in each GXP.
+
+| Lighting | Sampled alpha | Fresnel alpha | Office E2 draws, sampled / Fresnel |
+| --- | ---: | ---: | ---: |
+| Linear atlas | 33 | 45 | 2 / 0 |
+| sRGB atlas | 42 | 53 | 2,396 / 0 |
+| Vertex light | 40 | 51 | 2,143 / 13 |
+
+The host transfer check sweeps 196,608 inputs from −1 through nearly 2. The largest difference from
+the float transfer is one 8-bit step. The lighting test checks the final half products and
+interpolated exposure within one step. On an Office sweep of 417,144 combinations of material
+coefficients, base intensities and sky samples, rounding the whole response to half instead
+gave errors up to 11 steps. Using half for the octahedral projection added one or two words.
+The shader tool reproduces all 183 GXP files byte for byte.
 
 The Office E2 cook with shared textures reproduced all 528 g21 files byte for byte with and without
 `--mirrors`. The one-zone packing fixture reproduced the 76,292,660-byte VLP3. Its 3,905,704-byte sidecar
 covers 4,554 source draws, 369 material and texture pairs and 209 images in nine levels.
 The 571,816 image bytes include alignment. The runtime frame pool needs four bytes per vertex of capacity.
+
+Replay the one-zone Office pack in opaque sort order without lamps, replacement materials,
+visibility, LOD or batching. The 256 glass draws are included in the total reflection count and
+excluded from the state counts because camera distance determines their order.
+
+| Cook and switch | Reflections | Opaque | Vertex binds | Fragment binds | Material uploads |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Office, d963ad136 | 4,554 | 4,298 | 4,298 | 4,298 | 4,298 |
+| Office, all | 4,554 | 4,298 | 83 | 83 | 641 |
+| Office, strong | 2,772 | 2,516 | 148 | 148 | 365 |
+| Flight patterns, all | 4,538 | 4,282 | 88 | 88 | 629 |
+| Flight patterns, strong | 2,769 | 2,513 | 146 | 146 | 362 |
+
+Each pair of cooks with and without `--mirrors` yields identical VLP bytes. Filtering changes
+shader selection and leaves the total number of scene draws unchanged. More ordinary draws can
+interrupt a run, so the filtered pass can bind the reflection programs more often.
 
 `me_mirror_` tests check the graph, BC1 reconstruction, scalar glass opacity, frame axes, bad files and
 the disabled selector. Set `ME_REFLECTION_SCENE` to an Office E2 scene with the optional tables. For the

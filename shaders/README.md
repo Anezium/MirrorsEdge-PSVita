@@ -24,7 +24,7 @@ Two Cg program pairs draw the level:
 | `tex_mirror_f.cg` | fragment | what a mirror adds to its surface, after `tex_lit_v`: `tex` (the factor), `texLm`, `mirror` (the picture), `uLight`, `uPixel`; reads the frame, created as `tex_add_f` |
 | `tex_flare_f.cg`, `tex_flare_two_f.cg` | fragment | one picture, or two that are multiplied: `tex`, `other`; read the frame, created as `tex_add_f` |
 | `tex_reflection_v.cg` | vertex | `tex_lit_v` with the eye mirrored in the frame of the surface: `aTurn` (S8N, stream 1), `uEye` |
-| `tex_reflection_f.cg` | fragment | `tex_lit_f_nograde` with the light of a cube: `texSky`, `uMirrorAt`, `uMirrorBy`, `uSkyMean`, `uOpacity` (`src/vita/mirror_file.h`). Supports atlas and vertex lighting and alpha blending |
+| `tex_reflection_f.cg` | fragment | `tex_lit_f_nograde` with the light of a cube: `texSky`, `uMirrorAt`, `uMirrorBy`, `uSkyMean`, `uOpacity` (`src/vita/mirror_file.h`). The tool specializes linear atlas, sRGB atlas and vertex lighting for sampled or Fresnel alpha |
 | `ui_column_f.cg` | fragment | the columns of the menus, after `tex_vc_v`: three masks, `uEdges`, `uField`, `uSelect`, `uStick` |
 | `ui_veil_f.cg` | fragment | the pale game behind the pause, after `tex_v`: reads the frame (`FRAGCOLOR`), created as `tex_add_f` |
 
@@ -69,7 +69,11 @@ Vita3K, with `tex_add_f` compiled in the same runs as a control: the same bytes.
 reproduces the same bytes (checked twice; the compile is deterministic). No
 third-party shader binary is included.
 
-The two `tex_reflection` programs were compiled with the same tool in Vita3K on 2026-12-26.
+The `tex_reflection` vertex program and six fragment programs were compiled with the same tool in
+Vita3K on 2026-12-26. `compile_reflections` prepends the `VERTEX_LIGHT`, `SRGB` and `FRESNEL`
+defines to the same fragment source. The program names use `_srgb` or `_vc` for the lighting
+and `_fresnel` for angle-dependent alpha. The plain `tex_reflection_f` uses a linear atlas and
+sampled alpha.
 
 ## Regenerating
 

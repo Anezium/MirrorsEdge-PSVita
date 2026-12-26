@@ -1077,17 +1077,30 @@ private:
         MemBlock pictures, frames;
         std::vector<SceGxmTexture> skies;
         std::vector<const MirrorLook*> materials;  // of the scene on the screen
-        Program vertex, fragment;
+        Program vertex;
         SceGxmVertexProgram* vs[2]{};  // 1: vertex light
-        SceGxmFragmentProgram* fs[2]{};  // 1: glass
-        const SceGxmProgramParameter *wvp = nullptr, *eye = nullptr, *values[7]{};
-        unsigned unit[3]{};
+        const SceGxmProgramParameter *wvp = nullptr, *eye = nullptr;
+        struct Fragment {
+            Program program;
+            SceGxmFragmentProgram* fs[2]{};  // 1: glass
+            const SceGxmProgramParameter *tint = nullptr, *at = nullptr, *by = nullptr, *mean = nullptr;
+            const SceGxmProgramParameter* opacity = nullptr;
+            unsigned picture = 0, light = 0, sky = 0;
+        } fragment[3][2];  // linear atlas, sRGB atlas, vertex light; sampled or Fresnel alpha
     } mirrors_;
     bool create_mirrors(const std::string& path, const std::vector<Sha256Digest>& sources, LogFn log);
     void release_mirrors();
     void place_mirrors();
-    bool bind_mirror(const MirrorLook& look, const SceneDraw& draw, bool glass, bool vertex_light, const float wvp[16], const Camera& camera,
-                     const float tint[4], const float light[4], float emission, const SceGxmTexture* picture, const SceGxmTexture* light_map);
+    struct MirrorState {
+        const SceGxmVertexProgram* vp = nullptr;
+        const SceGxmFragmentProgram* fp = nullptr;
+        const SceGxmTexture *picture = nullptr, *sky = nullptr, *light = nullptr;
+        unsigned light_unit = 0;
+        int material = -1;
+        uint32_t first = UINT32_MAX;
+    };
+    bool bind_mirror(MirrorState& state, const MirrorLook& look, bool glass, bool vertex_light, const float wvp[16],
+                     const Camera& camera, const float tint[4], bool srgb, const SceGxmTexture* picture);
     struct EmptyScene {  // 16 by 16 without a triangle: what the timing itself costs
         bool wanted = false;
         SceGxmRenderTarget* target = nullptr;
