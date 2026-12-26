@@ -321,6 +321,33 @@ struct ChapterLights {
     std::map<std::string, std::set<std::string>> neighbours;
 };
 
+// The vertex-light shader interpolates an already encoded value. Use
+// the two UV pairs of the lit shader instead. The hardware filters (R,G,1)
+// here and (1,1,B) in the light atlas, both in linear space.
+inline TextureData red_green_ramp() {
+    TextureData t;
+    t.name = "VertexRG";
+    t.format = TextureFormat::RGBA16F;
+    auto& m = t.mips.emplace_back();
+    m.width = t.width = 8;  // linear GXM row alignment
+    m.height = t.height = 2;
+    for (int y = 0; y < m.height; ++y) for (int x = 0; x < m.width; ++x) {
+        const uint16_t rgba[] = {float_to_half(x ? 1.f : 0.f),float_to_half(float(y)),
+                                 float_to_half(1.f),float_to_half(1.f)};
+        const auto* bytes = reinterpret_cast<const uint8_t*>(rgba);
+        m.data.insert(m.data.end(),bytes,bytes+sizeof rgba);
+    }
+    return t;
+}
+
+inline void vertex_colour_uv(vita::SceneVertex& v, uint32_t packed) {
+    const auto channel = [&](int shift) { return float((packed >> shift) & 255) / 255; };
+    v.u = vita::positive_half((channel(16)+.5f)/8);
+    v.v = vita::positive_half((channel(8)+.5f)/2);
+    v.u2 = vita::positive_half(channel(0));
+    v.v2 = 0;
+}
+
 struct Cook {
     Linker& lk;
     fs::path assets, dst;
@@ -363,7 +390,7 @@ struct Cook {
     std::map<Object*, std::optional<beam::Match>> beams;  // what the additive materials are
     std::map<std::tuple<Object*, bool, bool, Object*, unsigned, const RenderMesh*, unsigned, std::string>, int> slots;
     std::map<int, MaterialCoordinates> baked_uv;
-    std::map<int, graph::Vec> vertex_emission;
+    std::set<int> vertex_emission;
     std::map<int, Stain> stains;  // by material: what its light charts are multiplied by
     // --pattern-size, --patterns: keep a pattern that repeats apart from what is spread over the surface, for all surfaces
     // where it works or for those of a list, with the size of each. See docs/engine/rule-pattern-apart.md.
@@ -1299,9 +1326,12 @@ struct Cook {
                    mesh->vertex_colors.size() == mesh->vertices.size() && glows_only(obj) &&
                    !settable->count(obj) && moved == colours->end()) {
             compiled = true;
-            mat.flags = vita::SceneMaterial::kBaseTint | vita::kMaterialVertexLight;
-            std::fill_n(mat.loi_color,3,1.f);  // the default for an empty texture slot is grey
-            vertex_emission.emplace(it->second,*scale);
+            // tex_lit multiplies the two linear samples before the Xbox
+            // transfer. Store the RGB multiplier in its ordinary base tint.
+            mat.flags = vita::SceneMaterial::kBaseTint;
+            std::copy_n(scale->begin(),3,mat.loi_color);
+            mat.texture_index = store(red_green_ramp(),"VertexRG.vtex",info,false);
+            vertex_emission.insert(it->second);
             rule += " vertex-emission";
         } else if (multiplies) {
             compiled = lower_decal(info,p,mesh,first,count,mat,rule);
@@ -1512,7 +1542,7 @@ struct Cook {
             current_sheet = nullptr;
         } else draw.material_index = material(mat,vertex,shaded,loi_actor,mesh,first,count);
         const bool is_beam = scene.materials.at(draw.material_index).is_beam();
-        const auto gradient = vertex_emission.find(draw.material_index);
+        const bool gradient = vertex_emission.count(draw.material_index) != 0;
         if (is_beam) beam_draws.push_back(scene.draws.size());
         if (glows_only(mat) || is_beam) glowing_slots.insert(draw.material_index);
         const auto& info = materials.at(mat);
@@ -1572,15 +1602,8 @@ struct Cook {
                     const auto t = pose ? pose->direction(src.tangent) : src.tangent;
                     const auto packed = beam::pack(beam::Corner{src.u, src.v, {n.x, n.y, n.z}, {t.x, t.y, t.z}, {}});
                     std::memcpy(reinterpret_cast<uint8_t*>(&v) + 12, packed.data(), packed.size());
-                } else if (gradient != vertex_emission.end()) {
-                    // Same half-float encoding as vertex_light(), without irradiance.
-                    const auto packed = mesh->vertex_colors.at(id);
-                    uint16_t rgba[4] = {0,0,0,float_to_half(1.f)};
-                    for (int k = 0; k < 3; ++k) {
-                        const float value = float((packed >> (16-8*k)) & 255) / 255.f;
-                        rgba[k] = vita::positive_half(std::pow(value * gradient->second[k],1.f/2.2f));
-                    }
-                    std::memcpy(reinterpret_cast<uint8_t*>(&v)+16,rgba,sizeof rgba);
+                } else if (gradient) {
+                    vertex_colour_uv(v,mesh->vertex_colors.at(id));
                 } else if (vertex) vertex_light(v, *light, id, emission.at(draw.material_index));
                 else if (light && light->type == MeLightMap::Type::Atlas) {
                     v.u2 = float_to_half(pair(channel)[0]);
@@ -2536,6 +2559,13 @@ struct Cook {
         for (size_t i = 0; i < draw_levels.size(); ++i)
             levels << scene.draws[i].first_index << ',' << scene.draws[i].index_count << ',' << draw_levels[i] << '\n';
         levels.close(); reach_rows.close();
+        // Attach after mesh bindings so an adjacent lit section cannot
+        // overwrite the ramp. All the gradients in the scene share it.
+        int ramp = -1;
+        if (!vertex_emission.empty()) for (auto& draw : scene.draws) if (vertex_emission.count(draw.material_index)) {
+            if (ramp < 0) ramp = pages.append_blue_ramp(scene);
+            draw.lightmap_index = ramp;
+        }
         pages.bake(scene, dst);
         const auto& texture_dir = catalog.empty() ? dst : catalog;
         if (!catalog.empty()) intern_textures(dst, scene.textures, catalog);

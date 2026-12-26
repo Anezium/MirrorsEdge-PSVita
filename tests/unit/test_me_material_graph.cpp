@@ -1970,46 +1970,97 @@ TEST(me_material_graph_vertex_emission_requires_linear_rgb) {
     CHECK(!vertex_emission(p));
 }
 
+// Compare the interpolated attributes of the cooked triangles with the
+// retail mesh. The post pass reads the Xbox transfer, not a power of 2.2.
+void check_dome(Linker& lk, const fs::path& stage, const char* file, const char* asset,
+                const char* material, Vec scale, size_t triangles, unsigned instances) {
+    const std::string path="L_Skydome.Skydomes.";
+    RenderMesh mesh;
+    std::string err;
+    auto* obj=lk.find(path+asset,"StaticMesh");
+    if (!obj || !load_static_mesh(lk,obj,&mesh,&err)) throw std::runtime_error(path+asset+": "+err);
+    CHECK_EQ(mesh.indices.size(),3*triangles);
+    vita::SceneData scene;
+    if (!vita::load_scene_file((stage/file).string(),&scene,&err)) throw std::runtime_error(err);
+    auto plane=[&](int slot) {
+        TextureData image;
+        const auto name=stage/"textures"/scene.textures.at(slot);
+        if (!read_vita_texture(name.string(),&image,&err)) throw std::runtime_error(err);
+        CHECK(!image.srgb && image.mips.size()==1);
+        return ads::Plane(image);
+    };
+    float worst[3]{}, encoded=0, linear=0;
+    unsigned draws=0;
+    for (const auto& d : scene.draws) {
+        if (d.material_index<0) continue;
+        const auto& m=scene.materials.at(d.material_index);
+        if (m.name!=path+material) continue;
+        ++draws;
+        CHECK_EQ(d.index_count,mesh.indices.size());
+        CHECK(!(m.flags & vita::kMaterialVertexLight) && m.texture_index>=0 && d.lightmap_index>=0);
+        if (d.index_count!=mesh.indices.size() || m.texture_index<0 || d.lightmap_index<0) continue;
+        const auto& lm=scene.lightmaps.at(d.lightmap_index);
+        CHECK((lm.flags & 2) && m.has_base_tint());
+        const auto rg=plane(m.texture_index), blue=plane(lm.texture_index);
+        // emit assigns local indices on first use, then reverses winding
+        // for mirrored instances. The first triangle tells us which.
+        const bool flip=scene.indices.at(d.first_index+1)==2;
+        for (size_t t=0;t<mesh.indices.size();t+=3) {
+            Vec uv[3],rgb[3];
+            for (int j=0;j<3;++j) {
+                const auto i=scene.indices.at(d.first_index+t+(flip && j ? 3-j : j));
+                const auto& v=scene.vertices.at(d.first_vertex+i);
+                uv[j]={half_to_float(v.u),half_to_float(v.v),
+                       half_to_float(v.u2)*lm.uv_scale[0]+lm.uv_bias[0],
+                       half_to_float(v.v2)*lm.uv_scale[1]+lm.uv_bias[1]};
+                const auto packed=mesh.vertex_colors.at(mesh.indices[t+j]);
+                for (int k=0;k<3;++k) rgb[j][k]=scale[k]*float((packed>>(16-8*k))&255)/255;
+            }
+            // All corners, all edge midpoints and the centroid.
+            for (int n=1;n<=3;++n) for (int a=0;a<(n==3 ? 1 : 3);++a) {
+                Vec at{},ref{};
+                for (int j=0;j<n;++j) for (int k=0;k<4;++k) {
+                    at[k]+=uv[(a+j)%3][k]/n;
+                    if (k<3) ref[k]+=rgb[(a+j)%3][k]/n;
+                }
+                for (int k=0;k<3;++k) {
+                    const float light=rg.sample(at[0],at[1],k)*m.base_color(k,true)*m.diffuse_gain()*
+                                      blue.sample(at[2],at[3],k);
+                    const float code=vita::xbox_linear_to_gamma_fast(light);
+                    const float error=std::abs(vita::xbox_gamma_to_linear_fast(code)-std::min(1.f,ref[k]));
+                    linear=std::max(linear,std::abs(light-ref[k]));
+                    worst[n-1]=std::max(worst[n-1],error);
+                    encoded=std::max(encoded,std::abs(code-vita::xbox_linear_to_gamma_fast(ref[k])));
+                }
+            }
+        }
+    }
+    CHECK_EQ(draws,instances);
+    std::printf("%s draws=%u triangles=%zu linear=%.8f Xbox corners=%.8f edges=%.8f centres=%.8f code255=%.5f\n",
+                material,draws,triangles,linear,worst[0],worst[1],worst[2],255*encoded);
+    // At most half a half-float step at the largest UV, scaled by the
+    // ramp and Sunset's 1.3 multiplier. The transfer itself is lossy.
+    CHECK(linear<=1.3f/2048);
+    CHECK(*std::max_element(worst,worst+3)<=2.f/255);
+    CHECK(encoded<=.25f/255);
+}
+
 TEST(me_material_graph_shard_vertex_emission) {
     auto root=std::getenv("ME_SHARD_STAGE"), plain=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
     if (!root || !plain) { amrtest::skip("requires ME_SHARD_STAGE and ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
     Linker lk;
     load(lk,plain,{"Scraper_Ext_Lgts","Scraper_Heli_Bac"});
-    vita::SceneData scene;
-    std::string err;
-    if (!vita::load_scene_file((fs::path(root)/"E5/scene/Scraper_p.vsc").string(),&scene,&err))
-        throw std::runtime_error(err);
-    const std::string path="L_Skydome.Skydomes.";
-    auto check=[&](const char* material, const char* asset, Vec scale) {
-        RenderMesh mesh;
-        auto* obj=lk.find(path+asset,"StaticMesh");
-        if (!obj || !load_static_mesh(lk,obj,&mesh,&err)) throw std::runtime_error(path+asset+": "+err);
-        unsigned draws=0;
-        for (const auto& d : scene.draws) {
-            if (d.material_index<0) continue;
-            const auto& m=scene.materials.at(d.material_index);
-            if (m.name!=path+material) continue;
-            ++draws;
-            CHECK(m.texture_index<0 && d.lightmap_index<0);
-            CHECK(m.flags & vita::kMaterialVertexLight);
-            CHECK_EQ(d.index_count,mesh.indices.size());
-            if (!(m.flags & vita::kMaterialVertexLight) || d.index_count!=mesh.indices.size()) continue;
-            // A mirrored placement swaps the second and third corners of every triangle.
-            for (size_t j=0;j<mesh.indices.size();j+=3) {
-                const auto& v=scene.vertices.at(d.first_vertex+scene.indices.at(d.first_index+j));
-                uint16_t rgba[4];
-                std::memcpy(rgba,reinterpret_cast<const uint8_t*>(&v)+16,sizeof rgba);
-                const auto packed=mesh.vertex_colors.at(mesh.indices[j]);
-                for (int c=0;c<3;++c) {
-                    const float linear=std::pow(half_to_float(rgba[c])*m.base_color(c,false),2.2f);
-                    CHECK_NEAR(linear,scale[c]*float((packed>>(16-8*c))&255)/255,.001f);
-                }
-            }
-        }
-        CHECK_EQ(draws,1u);
-    };
-    check("M_Skydome_SP09","Skydome_SP09",{.2f,.3f,.6f});
-    check("M_Skydome_Night","S_Skydome_Night",scalar(.8f));
+    const char* file="E5/scene/Scraper_p.vsc";
+    check_dome(lk,root,file,"Skydome_SP09","M_Skydome_SP09",{.2f,.3f,.6f},3640,1);
+    check_dome(lk,root,file,"S_Skydome_Night","M_Skydome_Night",scalar(.8f),3640,1);
+}
+
+TEST(me_material_graph_sunset_vertex_emission) {
+    auto root=std::getenv("ME_SUBWAY_STAGE"), plain=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!root || !plain) { amrtest::skip("requires ME_SUBWAY_STAGE and ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+    Linker lk;
+    load(lk,plain,{"Subway_NxtPlat"});
+    check_dome(lk,root,"E11/scene/Subway_p.vsc","S_Skydome_Sunset_SP04","M_Skydome_Sunset_SP04",{1.3f,1,1},8280,2);
 }
 
 TEST(me_material_graph_shard_lit_additive_mask) {

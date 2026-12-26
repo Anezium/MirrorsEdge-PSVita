@@ -20,11 +20,31 @@ remove the verified entries in the same commit as the fix.
 
 The eight scenes of Shard went from 218 entries to 207. The six
 `M_Skydome_SP09` and three `M_Skydome_Night` entries use the mesh colours
-multiplied by a constant. The cooker writes that product into the existing
-vertex light field. Neither sky needs a UV chart or a texture. To compare
-the cooked colours with the source mesh, set `ME_MATERIAL_CAMPAIGN_PLAIN`
-to the plain packages and `ME_SHARD_STAGE` to the cooked `sp09` directory,
-then run `amr_unit_tests me_material_graph_shard`.
+multiplied by a constant. Interpolating gamma-encoded vertex light
+darkened the middle of some triangles. The cooker now puts the linear RGB
+values into the two UV pairs. Bilinear filtering gives (R,G,1) from a shared
+8 by 2 texture and (1,1,B) from a 4 by 4 chart in the light atlas. The lit
+shader multiplies these samples and the material tint before the Xbox
+transfer. The dedicated chart of a streamed level can share the texture
+pool. Shard's texture pool grew by 5,504 bytes within the same allocation.
+
+Run `amr_unit_tests vertex_emission` with `ME_MATERIAL_CAMPAIGN_PLAIN`
+pointing to the plain packages and `ME_SHARD_STAGE` and `ME_SUBWAY_STAGE`
+to the cooked `sp09` and `sp04` directories. The tests read E5 and E11.
+They sample every corner, edge midpoint and centroid at unit exposure.
+The table gives maximum absolute linear error against the mesh, including
+the continuous Xbox transfer and its decode, before framebuffer rounding.
+
+| Dome | Triangles | Midpoints before | Midpoints after | Centroids before | Centroids after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SP09 | 3,640 | 0.033552 | 0.003722 | 0.033005 | 0.003741 |
+| Night | 3,640 | 0.042283 | 0.005310 | 0.038750 | 0.005334 |
+| Sunset SP04 | 8,280 | 0.034828 | 0.007405 | 0.034174 | 0.007174 |
+
+Before transfer the largest error is 0.000633, including the red factor
+of 1.3 on Sunset. In encoded space the largest difference is 0.245 of
+one 8-bit step. Run `amr_unit_tests level_resident_shard_emission_ramp`
+after packing Shard to check both sublevels through the resident reader.
 
 The other two entries cover three draws of `M_Sprites_01`. The lit additive
 cards keep their vertex light and use a BC1 image of diffuse colour times

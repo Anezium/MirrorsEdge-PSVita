@@ -19,6 +19,8 @@
 
 namespace amr::me {
 
+inline constexpr char kVertexEmissionRamp[] = "Vertex emission";
+
 inline std::string asset_name(const Object* obj) {
     if (!obj || !obj->package || obj->export_index < 0) throw std::runtime_error("missing local export");
     return obj->package->name() + "-" + std::to_string(obj->export_index + 1) + ".vtex";
@@ -130,12 +132,13 @@ class LightPages {
         std::vector<std::array<float, 3>> colours;
     };
     struct Chart {
-        const Image* planes[3];
+        const Image* planes[3] = {};
         float scales[3][3];
         std::vector<ChartAxis> axes;
         int w, h;
         size_t binding;
         float emission = 0.f;
+        bool blue_ramp = false;
         std::vector<Part> parts;  // of a chart with a stain
     };
     int side = 1024;
@@ -381,6 +384,22 @@ public:
         }
     }
 
+    // The diffuse ramp supplies (R,G,1). Its partner here supplies (1,1,B)
+    // from two adjacent texel centres, with a one-texel gutter on each side.
+    int append_blue_ramp(vita::SceneData& scene) {
+        Chart chart{};
+        chart.blue_ramp = true;
+        chart.w = chart.h = 4;
+        chart.binding = scene.lightmaps.size();
+        charts_.push_back(chart);
+        auto& lm = scene.lightmaps.emplace_back();
+        lm.flags = 2;
+        lm.name = kVertexEmissionRamp;
+        lm.uv_scale[0] = lm.uv_scale[1] = 1.f / side;
+        lm.uv_bias[0] = lm.uv_bias[1] = 1.5f / side;
+        return int(chart.binding);
+    }
+
     // Of a chart with a stain, which stands beside the usual chart of the mesh. 0 for any other.
     size_t stained_bytes(size_t binding) const {
         for (const auto& c : charts_) if (c.binding == binding && !c.parts.empty()) return size_t(c.w) * c.h * 4;
@@ -405,6 +424,12 @@ public:
             bind.texture_index = base + int(i);
             bind.uv_bias[0] += float(left) / side;
             bind.uv_bias[1] += float(top) / side;
+            if (chart.blue_ramp) {
+                for (int y = 0; y < chart.h; ++y)
+                    for (int x = 0; x < chart.w; ++x)
+                        page.pixels[(top+y)*side+left+x] = encode_rgb9e5(1,1,x >= 2 ? 1.f : 0.f);
+                continue;
+            }
             const auto& src = *chart.planes[0];
             const auto light = [&](int sx, int sy, float rgb[3]) {
                 for (int k = 0; k < 3; ++k) {
