@@ -116,6 +116,10 @@ run -5450 4700 348 60 4
 disarm 8 600 keep
 run -5190 5010 348 50 4
 run -4940 4990 348 50 4
+# On the longer stride, turn farther left before firing. After the turn we are past the second mark.
+near -4940 4990 349 43.5 1
+face -5455 5670 4
+near -4980 4980 349 25 1
 face -5050 5670 4
 gun 1000 6 0.1
 press turn 0.1
@@ -318,6 +322,10 @@ run 1820 820 10172 50 5
 run 1480 740 10188 40 4
 wait 0.4
 run 1460 737 10188 12 3
+# From the farther start on the beam, take one more step before jumping for the ledge.
+near 1453 735 10189 6 1
+cross 65 737 10163 40 25
+near 1463 734 10189 50 1
 cross 100 737 10163 40 25
 climb -110 640 10316 60 5
 event ground 3
@@ -487,7 +495,8 @@ run -8420 1600 74044 40 4
 climb -8420 1960 74044 90 6
 run -8400 2550 74044 60 4
 run -8060 2820 74044 50 4
-wait 1
+# Give the helipad time to load before reaching the top of the stairs.
+wait 3
 run -7640 2820 74236 50 5
 run -7500 3100 74336 50 4
 run -7510 3780 74656 50 5
