@@ -471,6 +471,7 @@ struct BspLighting {
         std::map<float, int> bindings;  // by emission of the material
     };
     std::vector<MeLightMap> lights;
+    std::vector<Object*> receivers;
     std::vector<Group> groups;
     std::vector<int> group_of;
     std::string name;
@@ -479,7 +480,7 @@ struct BspLighting {
     BspLighting(Linker& lk, Object* model, const BspMesh& bsp, Prepare prepare)
         : group_of(bsp.nodes, -1), name(model->path()) {
         std::string why;
-        if (!read_me_bsp_lightmaps(lk, model, bsp, &lights, &why))
+        if (!read_me_bsp_lightmaps(lk, model, bsp, &lights, &why, &receivers))
             throw std::runtime_error(model->path() + ": " + why);
         for (const auto& draw : bsp.draws) {
             const auto node = size_t(draw.node);

@@ -3,8 +3,8 @@ title: A sequence action calls the handler of each of its targets
 kind: rule
 scope: game
 status: host-proven
-commits: [c3956917, e137ad89, 5aca4a58, a7ed5f1a]
-files: [src/core/kismet.cpp, src/core/kismet.h, src/core/natives_engine.cpp]
+commits: [c3956917, e137ad89, 5aca4a58, a7ed5f1a, 3d475ef91]
+files: [src/core/kismet.cpp, src/core/kismet.h, src/core/natives_engine.cpp, tests/unit/test_me_sp01_kismet_ai.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -41,6 +41,14 @@ for handlers, one parameter, and a parameter of the class of the action.
 This changes the game, not only the picture: volumes, blocking actors, wind, failure and reaction time now obey the level.
 
 ## Proof
+- `me_campaign_player_fail_returns_to_the_live_checkpoint` activates input zero on all 19 placed
+  `SeqAct_TdPlayerFail` actions in 12 packages across chapters 2 and 4 through 9. Each keeps its own target links.
+  The PC controller script requests a 0.1 s black fade and a one-shot 0.2 s timer. At 30 Hz on the host each
+  action called its handler once, killed the pawn on tick 7 and restored a live pawn at the same checkpoint on
+  tick 11, still alive ten ticks later. This exercises the action through reload. It does not drive each upstream hazard.
+- `me_campaign_disarm_retry_from_save` drives the chapter 4 fight by pad. On `127e41f68` one missed window
+  and one death led to a successful retry on tick 1742. The next checkpoint arrived on tick 3554 and the
+  player walked 111 units under pad control.
 - `tools/kismet_bench/graphs.py` runs random level sequences in the original program and in ours: `Toggle` and the common part
   ran more than 100,000 times with real actors of the maps as targets, and all agree.
 - `me_kismet_each_linked_target_runs_its_handler`: on every map of all chapters each linked target runs its handler. Before the

@@ -1128,6 +1128,8 @@ struct Cook {
             prog->second = graph::Compiler(obj,settings).compile(info.blend);
         }
         const bool multiplies = decals.drawing && info.blend == MaterialBlend::Modulate;
+        // The blended pass pulls decals towards the eye and preserves the receiver's depth.
+        const bool decal_pass = multiplies || (decals.drawing && (info.blend == MaterialBlend::Masked || info.blend == MaterialBlend::Opaque));
         bool still = !special && obj && !prog->second.complete();
         // An additive graph keeps its Panner for the waves. One that is no wave falls back to the still picture too.
         const bool slides = info.blend == MaterialBlend::Additive && std::any_of(prog->second.code.begin(),prog->second.code.end(),
@@ -1168,7 +1170,7 @@ struct Cook {
         const bool mixed = (used & graph::vertex_input) || (used & (used-1)) != 0;
         // The renderer shows a surface without light at full brightness.
         const bool lightless = !lit && !shaded && !special && takes_light(obj);
-        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,used | (multiplies ? 1u << 31 : 0u) | (pattern_size && mixed && shaded && !lit ? 1u << 30 : 0u),mixed ? mesh : nullptr,mixed ? first : 0,
+        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,used | (decal_pass ? 1u << 31 : 0u) | (pattern_size && mixed && shaded && !lit ? 1u << 30 : 0u),mixed ? mesh : nullptr,mixed ? first : 0,
                                    wearing.where.empty() ? std::string() : wearing.where + '|' + wearing.asked);
         auto [it, fresh] = slots.emplace(key,int(scene.materials.size()));
         if (!fresh) return it->second;
@@ -1303,6 +1305,7 @@ struct Cook {
             }
             if (ad.mask) info.rule = "UV1 billboard colour, dirt, metal and emissive";
         }
+        if (decal_pass && !multiplies) mat.flags |= vita::kMaterialTranslucent;
         if (info.two_sided) mat.flags |= vita::kMaterialTwoSided;
         if (loi) {
             scene.flags |= vita::kSceneRunnerActors;
@@ -1716,6 +1719,7 @@ struct Cook {
                 if (glows(scene.draws[j])) scene.draws[j].lightmap_index = -1;
             ++atlas_lit;
         }
+        if (!body && !piece) decals.project(obj, mesh.vertices, mesh.indices, 0, mesh.indices.size(), &pose);
         if (!body) decals.follow(obj, first_draw, bound ? int32_t(scene.bindings.size()) - 1 : -1);
         for (const auto j : other_draws) scene.draws[j].flags |= vita::kSceneInitiallyHidden;
         ++placed;
@@ -2247,8 +2251,10 @@ struct Cook {
                 emit(obj->package->name(), bsp.vertices, bsp.indices, d.first_index, d.index_count,
                      d.material, nullptr, light, 1);
                 auto& draw = scene.draws.back();
-                if (light->type != MeLightMap::Type::Atlas || glowing_slots.count(draw.material_index)) continue;
-                draw.lightmap_index = lighting.binding(pages, scene, d.node, emission.at(draw.material_index));
+                if (light->type == MeLightMap::Type::Atlas && !glowing_slots.count(draw.material_index))
+                    draw.lightmap_index = lighting.binding(pages, scene, d.node, emission.at(draw.material_index));
+                decals.project(lighting.receivers.at(d.node), bsp.vertices, bsp.indices, d.first_index, d.index_count,
+                               nullptr, draw.lightmap_index);
             }
             ++models;
             bsp_faces += int(bsp.triangles);

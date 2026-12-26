@@ -134,9 +134,16 @@ struct Inputs {
     }
 };
 
+// The engine's surface replacement can be an import without a Material export. Keep the
+// full package identity here so a missing user material still produces a diagnostic.
+inline bool remove_surface(const Object* material) {
+    return material && !material->cls && material->path() == "EngineMaterials.RemoveSurfaceMaterial";
+}
+
 // A material that has a glow and no colour. The PC draws the glow, and light changes nothing.
 inline bool only_emits(Object* material) {
     const Inputs in(material);
+    if (remove_surface(in.base)) return true;
     return Inputs::pin(in.base, "EmissiveColor") && !Inputs::pin(in.base, "DiffuseColor") &&
            !apt::property(in.base, "DiffuseColor").field("UseConstant").flag();
 }
@@ -959,6 +966,11 @@ struct Compiler {
 
     Program compile(MaterialBlend blend) {
         auto* base = inputs.base;
+        if (diffuse::remove_surface(base)) {
+            p.emission = p.color = p.constant(0.f);
+            p.trace = " unlit black surface replacement";
+            return std::move(p);
+        }
         if (!apt::is_a(base,"Material")) { p.color_error = true; p.error = "missing master"; return p; }
         // A pin is transactional. Only its trace survives a failed walk or
         // a separate, runtime emissive branch.
