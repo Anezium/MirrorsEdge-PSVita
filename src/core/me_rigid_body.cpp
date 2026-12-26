@@ -1162,6 +1162,13 @@ void MeRigidBodies::meet_figures(World& w, float dt, std::vector<FigureContact>&
                 const Vec3 a = e.body.speed_at(p.arm), v = shape.speed_at(p.other_arm);
                 const float closing = dot(sub(v, a), p.normal);
                 impact |= closing > 0 && .5f * closing * closing > e.body.sleep_energy;
+                // The normal points to the loose body. When it lies underneath, the
+                // joint solver must hold the part, not force the box through the floor.
+                // The contact is halfway between surfaces. Leave the two skins overlapped.
+                if (-p.normal.z > b.prop.normal.z) {
+                    const Vec3 at = sub(mul(p.at, kUnits), figure->origin_);
+                    b.prop = {mul(p.normal, -1), add(at, mul(p.normal, 2 * kSkin * kUnits)), mul(a, kUnits)};
+                }
                 contacts.push_back({part, e.body.made, {p.at, p.normal, nullptr, kSkin, mesh->outer, mesh, 0, v}, p.arm,
                                     {mul(p.at, kUnits), p.normal, {mul(a, kUnits), mul(v, kUnits)}}, p.target, figure->asleep()});
             }
@@ -1205,7 +1212,7 @@ void MeRigidBodies::step_group(float h, std::vector<FigureContact>& contacts) {
         // Keep the part as a moving support through the gravity steps. Body::end
         // accumulates its normal impulse on the plane, just as for the level.
         for (auto& c : contacts) {
-            if (c.component != m.component || c.made != body.made) continue;
+            if (c.component != m.component || c.made != body.made || c.plane.normal.z < 0) continue;
             if (m.work.count == Body::Work::kContacts) break;
             auto& p = c.plane;
             if (dot(sub(add(body.position, c.arm), p.at), p.normal) >= p.skin) continue;

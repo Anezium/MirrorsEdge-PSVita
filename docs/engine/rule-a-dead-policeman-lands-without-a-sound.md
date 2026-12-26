@@ -35,6 +35,10 @@ next tick, restarting the two seconds before the figure settles. Now the contact
 after gravity. Only a closing speed above the loose body's sleep energy and a push above the contact threshold wake the
 figure. The pickup waits for its support to settle. These thresholds are choices of our solver.
 
+When the box lies underneath, the figure needs that support instead. Each part keeps the most upward contact plane and
+its speed for the next pose tick. The joint solver projects the part against that plane and applies friction relative to
+the surface. This contact counts towards sleep without sending a second landing event or pushing the box through the floor.
+
 The pickup gets `RigidBodyCollision` after the step, with its own component first, the fallen mesh second and both point
 speeds from before the push. Its script plays `CollisionSnd`.
 
@@ -54,6 +58,9 @@ speeds from before the push. Its script plays `CollisionSnd`.
 - `me_sp01_bot_full_ragdoll_sleeps_with_a_dropped_weapon` drops a flat pickup across the hips at 30 Hz. Before the fix,
   both bodies were awake at eight seconds, with ten shape tests in that tick. After the fix the weapon plays its cue,
   both sleep by five seconds and stay asleep through eight seconds, with no more sounds or shape tests.
+- `me_sp01_bot_full_ragdoll_sleeps_on_a_loose_box` and its `_already_asleep` case drop the figure on a wide loose box,
+  initially awake or asleep. With support only for the pickup both tests failed as the box went through the floor.
+  Both now check the height of the top and the hips, and three seconds of uninterrupted sleep and silence after five seconds.
 - Not run on the console.
 
 ## Gain
