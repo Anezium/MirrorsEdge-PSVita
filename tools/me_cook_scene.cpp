@@ -357,9 +357,11 @@ struct Cook {
     int material(Object* obj, bool lit, Object* loi_actor, const RenderMesh* mesh) {
         auto& info = look_of(obj);
         const bool multiplies = decals.drawing && info.blend == MaterialBlend::Modulate;
+        // The blended pass pulls decals towards the eye and preserves the receiver's depth.
+        const bool decal_pass = multiplies || (decals.drawing && (info.blend == MaterialBlend::Masked || info.blend == MaterialBlend::Opaque));
         const bool loi = loi_actor && info.has_loi_strength && info.has_loi_color;
         if (loi) ++loi_draws;
-        auto [it, fresh] = slots.emplace(std::make_tuple(obj, lit, loi ? loi_actor : nullptr, multiplies), int(scene.materials.size()));
+        auto [it, fresh] = slots.emplace(std::make_tuple(obj, lit, loi ? loi_actor : nullptr, decal_pass), int(scene.materials.size()));
         if (!fresh) return it->second;
         const auto ad = ad_material(info);
         emission.push_back(ad.emission);
@@ -399,6 +401,7 @@ struct Cook {
             mat.texture_index = texture(info, mat.name, ad);
             if (ad.mask) info.rule = "UV1 billboard colour, dirt, metal and emissive";
         }
+        if (decal_pass && !multiplies) mat.flags |= vita::kMaterialTranslucent;
         if (info.two_sided) mat.flags |= vita::kMaterialTwoSided;
         if (lit) mat.flags |= vita::kMaterialVertexLight;
         if (loi) {
@@ -561,6 +564,7 @@ struct Cook {
                             first_vertex, first_draw, emission);
             ++atlas_lit;
         }
+        decals.project(obj, mesh.vertices, mesh.indices, 0, mesh.indices.size(), &pose);
         decals.follow(obj, first_draw, mobile ? int32_t(scene.bindings.size()) - 1 : -1);
         ++placed;
     }
@@ -581,6 +585,8 @@ struct Cook {
                 emit(obj->package->name(), bsp.vertices, bsp.indices, d.first_index, d.index_count,
                      d.material, nullptr, &lighting.lights.at(d.node), 1);
                 scene.draws.back().lightmap_index = lighting.binding(pages, scene, d.node);
+                decals.project(lighting.receivers.at(d.node), bsp.vertices, bsp.indices, d.first_index, d.index_count,
+                               nullptr, scene.draws.back().lightmap_index);
             }
             ++models;
             bsp_faces += int(bsp.triangles);

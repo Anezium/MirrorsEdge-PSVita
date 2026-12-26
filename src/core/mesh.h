@@ -204,9 +204,11 @@ struct BspTree {
 };
 bool load_me_bsp_tree(Linker& lk, Object* model, BspTree* out, std::string* error);
 
-// v536 ModelComponent bindings, indexed by node in the owning level model.
+// v536 ModelComponent bindings, indexed by node in the owning level model. The scene
+// cook can also request the owning components to test their decal flags.
 bool read_me_bsp_lightmaps(Linker& lk, Object* model, const BspMesh& bsp,
-                           std::vector<MeLightMap>* maps, std::string* error);
+                           std::vector<MeLightMap>* maps, std::string* error,
+                           std::vector<Object*>* receivers = nullptr);
 
 // One ModelComponent element's cooked FLightMap2D, keyed by the BSP node whose
 // vertices it lights. `uv_scale`/`uv_bias` are the cooked CoordinateScale/Bias

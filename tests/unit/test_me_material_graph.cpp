@@ -1238,6 +1238,149 @@ TEST(me_material_graph_distortion_from_retail_textures) {
     }
 }
 
+// The PC attaches a static decal with no cached receivers by looking for geometry at its frame.
+TEST(me_material_graph_decal_without_cached_receivers_waits_for_geometry) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+    struct Fixture {
+        Linker lk;
+        MaterialInfo look_of(Object* o) { return resolve_material(lk,o); }
+    } cook;
+    load(cook.lk,dir,{"Cranes_Off-Roof_Slc"});
+    struct Identity { bool mirrored=false; Vec3 point(Vec3 p) const { return p; } };
+    LevelDecals<Fixture,Identity> decals(cook);
+    Object* model=nullptr;
+    for (auto* o : cook.lk.objects()) {
+        if (!o || !o->cls || !o->package || o->package->name()!="Cranes_Off-Roof_Slc") continue;
+        if (o->cls->name==names().make("Model") && apt::is_a(o->outer,"Level")) model=o;
+        decals.find(o);
+    }
+    CHECK_EQ(decals.pending.size(),size_t(1));
+    CHECK_EQ(decals.left,1); // Export 117 has a cached receiver with zero indices.
+    if (!model || decals.pending.empty()) throw std::runtime_error("missing BSP or projectors");
+    const auto& pending=decals.pending.at(model->package);
+    CHECK_EQ(pending.size(),size_t(39));
+    BspMesh bsp;
+    std::vector<MeLightMap> lights;
+    std::vector<Object*> receivers;
+    std::string why;
+    if (!load_bsp(cook.lk,model,&bsp,&why) || !read_me_bsp_lightmaps(cook.lk,model,bsp,&lights,&why,&receivers))
+        throw std::runtime_error(why);
+    for (const auto& draw : bsp.draws) {
+        const int chart=lights.at(draw.node).type==MeLightMap::Type::Atlas ? int(draw.node) : -1;
+        decals.project(receivers.at(draw.node),bsp.vertices,bsp.indices,draw.first_index,draw.index_count,nullptr,chart);
+    }
+    int drains=0;
+    for (const auto& d : pending) if (d.lit) {
+        CHECK(d.placed);
+        ++drains;
+    }
+    CHECK_EQ(drains,14);
+}
+
+// Inward PC winding, one face larger than the decal, mirrored and unmirrored.
+TEST(me_material_graph_decal_projects_on_accepting_faces_only) {
+    struct Pose {
+        bool mirrored;
+        Vec3 point(Vec3 p) const { return {mirrored ? -p.x : p.x,p.y,p.z}; }
+    };
+    struct Fixture {} cook;
+    LevelDecals<Fixture,Pose> decals(cook);
+    Expression receiver("StaticMeshComponent"), source("DecalComponent"), mat("DecalMaterial");
+    receiver.field("bAcceptsDecals",PropKind::Bool,uint32_t(1));
+    receiver.field("bAcceptsDecalsDuringGameplay",PropKind::Bool,uint32_t(1));
+    const DecalFrame frame{{0,0,1},{0,0,1},{1,0,0},{0,1,0},2,2,0,2};
+    decals.pending[nullptr].push_back({&source,&mat,frame,{1,1,2},0,2,1,.25f,0,true,true,false,false});
+    std::vector<RenderVertex> vertices(3);
+    vertices[0].pos={-4,-4,0};
+    vertices[1].pos={0,4,0};
+    vertices[2].pos={4,-4,0};
+    const Pose pose{false};
+    const std::vector<uint32_t> face{0,1,2};
+    decals.project(&receiver,vertices,{2,1,0},0,3,&pose);
+    CHECK(decals.on.empty());
+    auto& projection=decals.pending.at(nullptr).front();
+    projection.target=&source;
+    decals.project(&receiver,vertices,face,0,3,&pose);
+    CHECK(decals.on.empty());
+    projection.target=&receiver;
+    for (auto& field : receiver.fields) {
+        bool_set(&field,receiver.props+field.offset,false);
+        decals.project(&receiver,vertices,face,0,3,&pose);
+        CHECK(decals.on.empty());
+        bool_set(&field,receiver.props+field.offset,true);
+    }
+    for (auto& v : vertices) v.pos.z=-2;
+    decals.project(&receiver,vertices,face,0,3,&pose);
+    CHECK(decals.on.empty());
+    for (auto& v : vertices) v.pos.z=0;
+    for (const Pose transform : {Pose{false},Pose{true}}) {
+        decals.on.clear();
+        decals.project(&receiver,vertices,face,0,3,&transform);
+        const auto& piece=decals.on.at(&receiver).at(0).piece;
+        CHECK_EQ(piece.indices.size(),size_t(6));
+        for (size_t i=0;i<piece.points.size();++i) {
+            const auto v=piece.points[i];
+            CHECK_NEAR(std::abs(v.x),1.f,1e-5f);
+            CHECK_NEAR(std::abs(v.y),1.f,1e-5f);
+            CHECK_NEAR(piece.uvs.at(i)[0],.75f-v.x,1e-5f);
+            CHECK_NEAR(piece.uvs.at(i)[1],.5f-v.y*.5f,1e-5f);
+        }
+    }
+    // A solid decal samples the receiver's chart at the clipped corners. Adjacent charts stay separate.
+    decals.on.clear();
+    projection.lit=true;
+    for (auto& v : vertices) {
+        v.u2=.5f+v.pos.x/8;
+        v.v2=.5f+v.pos.y/8;
+    }
+    for (int chart : {3,7}) decals.project(&receiver,vertices,face,0,3,nullptr,chart);
+    const auto& layers=decals.on.at(&receiver);
+    CHECK_EQ(layers.size(),size_t(2));
+    CHECK_EQ(layers.at(0).lightmap,3);
+    CHECK_EQ(layers.at(1).lightmap,7);
+    for (const auto& layer : layers) {
+        CHECK_EQ(layer.light_uv.size(),size_t(6));
+        for (size_t i=0;i<layer.light_uv.size();++i) {
+            CHECK_NEAR(layer.light_uv[i][0],.5f+layer.piece.points.at(i).x/8,1e-5f);
+            CHECK_NEAR(layer.light_uv[i][1],.5f+layer.piece.points.at(i).y/8,1e-5f);
+        }
+    }
+}
+
+TEST(me_material_graph_remove_surface_is_unlit_black) {
+    Object package, remove;
+    package.name=names().make("EngineMaterials");
+    remove.outer=&package;
+    remove.name=names().make("RemoveSurfaceMaterial");
+    const auto p=Compiler(&remove).compile(MaterialBlend::Opaque);
+    CHECK(p.complete() && p.error.empty() && p.emission>=0 && p.color==p.emission);
+    CHECK(diffuse::only_emits(&remove));
+    const auto out=bake(p,[](Object*) { return TextureData{}; },4);
+    CHECK(out.valid && out.image.mips.empty());
+    for (int k=0;k<3;++k) CHECK_EQ(out.solid[k],0.f);
+    package.name=names().make("Other");
+    CHECK(!diffuse::only_emits(&remove));
+    CHECK(Compiler(&remove).compile(MaterialBlend::Opaque).error=="missing master");
+}
+
+TEST(me_material_graph_remove_surface_imports) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+    for (auto file : {"Escape_Off","Boat_Bac","Boat_Deck"}) {
+        Linker lk;
+        load(lk,dir,{file});
+        Object* material=nullptr;
+        for (auto* o : lk.objects())
+            if (o && o->name==names().make("RemoveSurfaceMaterial") && o->path()=="EngineMaterials.RemoveSurfaceMaterial") material=o;
+        CHECK(material);
+        if (!material) continue;
+        const auto p=Compiler(material).compile(resolve_material(lk,material).blend);
+        CHECK(p.complete() && p.color>=0 && p.color==p.emission);
+        CHECK(diffuse::only_emits(material));
+    }
+}
+
 // The buttons of the lifts. Kismet lights them with a parameter, and Runner Vision paints the one that
 // calls the lift.
 TEST(me_material_states_retail_lift_buttons) {
