@@ -5,6 +5,7 @@
 #include "temp_dir.h"
 #include "test.h"
 #include "vita/gpu_scenes.h"
+#include "vita/surface_effect.h"
 using namespace amr::vita;
 
 TEST(gpu_scenes_pace_holds_thirty_and_catches_nothing_up) {
@@ -45,7 +46,8 @@ TEST(gpu_scenes_a_frame_with_too_many_scenes_keeps_the_first_sixteen) {
     CHECK_EQ(GpuFrame::kMost, 16);
     CHECK_EQ(sizeof(GpuFrame), size_t(232));
     CHECK(std::string(GpuScene::name(GpuScene::Small)) == "small" && std::string(GpuScene::name(GpuScene::Mirror)) == "mirror" &&
-          std::string(GpuScene::name(GpuScene::Smoke)) == "smoke" && GpuScene::Smoke + 1 == GpuScene::Count);
+          std::string(GpuScene::name(GpuScene::Smoke)) == "smoke" && std::string(GpuScene::name(GpuScene::Opaque)) == "opaque" &&
+          std::string(GpuScene::name(GpuScene::Distortion)) == "distortion" && GpuScene::Distortion + 1 == GpuScene::Count);
     GpuFrame both[2]{};  // the second one is what a write past the first would hit
     auto& f = both[0];
     int ends = 0;
@@ -61,4 +63,13 @@ TEST(gpu_scenes_a_frame_with_too_many_scenes_keeps_the_first_sixteen) {
     CHECK_EQ(both[1].begin, uint64_t(0));
     GpuFrame usual{};
     CHECK(!usual.add(GpuScene::World, 1, false) && usual.add(GpuScene::Last, 2, true) && usual.scenes == 2);
+}
+
+TEST(gpu_scenes_only_visible_distortion_with_two_free_scenes_runs) {
+    CHECK(!moving_surfaces && !distortion);
+    CHECK(!SurfaceEffect::pass(false,true,true,0));
+    CHECK(!SurfaceEffect::pass(true,false,true,0));
+    CHECK(!SurfaceEffect::pass(true,true,false,0));
+    CHECK(!SurfaceEffect::pass(true,true,true,GpuFrame::kMost-1));
+    CHECK(SurfaceEffect::pass(true,true,true,GpuFrame::kMost-2));
 }

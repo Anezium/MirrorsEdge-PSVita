@@ -11,7 +11,7 @@ namespace amr { namespace vita {
 // Last, Fog and Flash, which follow the light, and Small, Mirror and Smoke, which come before the world.
 struct GpuScene {
     enum Id : uint8_t { World, Haze, Glare, GlareAcross, GlareDown, CheapHaze, CheapGlow, CheapBlur, CheapJoin,
-                        Lens, LensAcross, LensDown, CheapLens, CheapLensBlur, CheapLensJoin, TaserField, Last, Empty, Fog, Flash, Small, Mirror, Smoke, Count };
+                        Lens, LensAcross, LensDown, CheapLens, CheapLensBlur, CheapLensJoin, TaserField, Last, Empty, Fog, Flash, Small, Mirror, Smoke, Opaque, Distortion, Count };
     static const char* name(int id);
 };
 
