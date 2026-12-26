@@ -1,4 +1,5 @@
 // ME_LIGHT_TABLE=file: the light of everybody of the route, every ME_LIGHT_EVERY ticks (10), with the lamps in it.
+// Mesh1p is the cached player light before the secondary texture. No fresh query, so no lamp or ray counts.
 // ME_LIGHT_STAND="8000 9000": the last drawn policeman, put where she stands, to see the light of any place of the route.
 // ME_LIGHT_MODEL=file: take him from there.
 // ME_LIGHT_AT=file: rows of NAME WHO TICK X Y Z YAW EYE_X EYE_Y EYE_Z EYE_YAW EYE_PITCH FOV, angles in degrees. From TICK on,
@@ -136,6 +137,17 @@ public:
             camera_set_view(eye, pov.location, pov.rotation, pov.fov, 960.f / 544.f);
             const auto frustum = frustum_from_camera(eye, 960.f / 544.f);
             auto* player = w.get_object(w.local_player()->controller(), "Pawn");
+            // The pawn row below asks again for Mesh3p. Its bounce differs from the one in her hands.
+            const auto& first = game.characters().player_light();
+            if (first.lit) {
+                const auto& s = first.arms;
+                std::fprintf(table_, "%d\t%d\tMesh1p\t%.9g\t%.9g\t%.9g\t\t\t\t\t%.9g\t%.9g\t%.9g\t"
+                             "%.9g\t%.9g\t%.9g\t%.9g\t%.9g\t%.9g\t\n",
+                             frame, game.active_zone_index(), double(first.at.x), double(first.at.y), double(first.at.z),
+                             double(s.ambient[0]), double(s.ambient[1]), double(s.ambient[2]),
+                             double(s.lamp[0]), double(s.lamp[1]), double(s.lamp[2]),
+                             double(s.direction.x), double(s.direction.y), double(s.direction.z));
+            }
             auto* pawns = w.linker().find_class("TdGame.TdPawn");
             for (auto* a : w.actors()) {
                 if (!a || !pawns || !a->is_a(pawns) || !w.is_live(a)) continue;

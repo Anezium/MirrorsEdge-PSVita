@@ -278,6 +278,18 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             below.colour(shade.time, colour);
             shade.below(colour);
         }
+#ifdef ME_AUTO_PLAYER
+        if (options.route && options.route->pending() && shade.lit) {
+            const auto& s = shade.arms;
+            log_line(log, "arm_light picture=%s time=%.6f at=%.3f,%.3f,%.3f ambient=%.6f,%.6f,%.6f "
+                     "lamp=%.6f,%.6f,%.6f dir=%.6f,%.6f,%.6f second=%.6f,%.6f,%.6f",
+                     options.route->picture_path(), double(shade.time), double(shade.at.x), double(shade.at.y), double(shade.at.z),
+                     double(s.ambient[0]), double(s.ambient[1]), double(s.ambient[2]),
+                     double(s.lamp[0]), double(s.lamp[1]), double(s.lamp[2]),
+                     double(s.direction.x), double(s.direction.y), double(s.direction.z),
+                     double(s.second[0]), double(s.second[1]), double(s.second[2]));
+        }
+#endif
         renderer.set_player_shade(shade.lit ? &shade.arms : nullptr, shade.lit ? &shade.legs : nullptr);
     };
 #endif

@@ -84,6 +84,28 @@ float away(const LightSphere& a, const LightSphere& b) {
 }
 }  // namespace
 
+// GOG 0x00ff3eb6 checks the squared length of the first band before taking a lamp out of the sum.
+TEST(character_light_even_sky_has_no_main_lamp_or_shadow) {
+    const float grey[3] = {.5f, .5f, .5f};
+    LightSphere sky;
+    sky.sky(grey, grey);
+    LightSphere rest;
+    const auto lamp = sky.main_lamp(&rest);
+    for (float c : lamp.color) CHECK_EQ(c, 0.f);
+    CHECK_EQ(away(rest, sky), 0.f);
+    CHECK(!shadow_shade(sky).any);
+    const auto shade = character_shade(sky);
+    for (int k = 0; k < 3; ++k) {
+        CHECK_NEAR(shade.ambient[k], grey[k], 1e-6f);
+        CHECK_EQ(shade.lamp[k], 0.f);
+    }
+    for (auto& channel : sky.c) channel[3] = .003f;
+    CHECK(!shadow_shade(sky).any);
+    for (float c : character_shade(sky).lamp) CHECK_EQ(c, 0.f);
+    for (auto& channel : sky.c) channel[3] = .0032f;
+    CHECK(shadow_shade(sky).any);
+}
+
 TEST(character_light_sphere_has_the_numbers_of_the_pc) {
     const Vec3 from = unit(.3f, -.5f, .8f);
     const float color[3] = {2, 1, .5f};

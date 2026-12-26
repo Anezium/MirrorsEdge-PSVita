@@ -26,6 +26,8 @@ The optional line to the ground repeats the loop of the PC, which reads only its
 Off by default, because people who are not drawn would stop shots and cost time: crowd.flag on the console or
 ME_CROWD=1 on the host switches them on. The unit tests set it. While it is off, the crowd draws no random
 numbers, so the order of the draws is not the one of the PC.
+The street spawner and landing recovery both use MSVCR80 rand. For a comparison of visual switches,
+keep the crowd setting the same in both runs.
 A route of the automatic player does not fail for the spawners while the switch is off. It prints "left out: crowd off" with
 their count, on the host and in the log of the console. With the switch on they count as any action without code.
 

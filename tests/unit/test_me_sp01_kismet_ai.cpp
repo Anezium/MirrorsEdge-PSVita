@@ -5312,7 +5312,14 @@ TEST(me_sp01_kismet_ai_flight_street_damping) {
         auto& w = session.scene.world;
         auto& k = *w.kismet();
         auto lw = [&](int id) { return flight_export(w, "Escape_St1_LW", id); };
-        for (int id : {4612, 4613, 4614}) CHECK(k.activate_input(lw(id), 0));
+        // GOG 0x00fbea3c takes the initial remainder from the same rand() as landing recovery.
+        for (int id : {4612, 4613, 4614}) {
+            auto* op = lw(id);
+            const auto next = 214013u * core_natives_crt_state() + 2531011u;
+            CHECK(k.activate_input(op, 0));
+            CHECK_EQ(core_natives_crt_state(), next);
+            CHECK_EQ(w.get_float(op, "Remainder"), float((next >> 16) & 32767) / 32767.f);
+        }
         for (int i = 0; i < 90; ++i) k.tick(1.f / 30);
         for (int id : {4674, 4673}) {
             auto* op = lw(id);
