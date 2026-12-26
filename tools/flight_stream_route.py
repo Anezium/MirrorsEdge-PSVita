@@ -28,8 +28,8 @@ def skipping_films(route):
 
 def patient(route):
     """Double the time limit of every step. With the console's delays the doors open later."""
-    return re.sub(r"^((?:run|climb|jump|slide|enter|check|until) .*?)(\d+)( resumed)?$",
-                  lambda step: step[1] + str(2 * int(step[2])) + (step[3] or ""), route, flags=re.M)
+    return re.sub(r"^((?:run|climb|jump|slide|enter|check|until) .*? )(\d+(?:\.\d+)?)( resumed| straight)?$",
+                  lambda step: step[1] + format(2 * float(step[2]), "g") + (step[3] or ""), route, flags=re.M)
 
 
 def skipping(route):

@@ -248,6 +248,53 @@ checkpoint with `ME_ROUTE_SEED=1` unless specified. The observations below conce
   `event complete 150` in the input probe finished at 5001. For a real-menu run, draw the credits to the end
   or dismiss them and wait for the menu order. See [the ending](engine/rule-end-of-the-game.md).
 
+## Chapters 5 to 7
+
+The individual chapter recipes read `games/mirrors-edge-sp05.json`, `games/mirrors-edge-sp06.json` and
+`games/mirrors-edge-sp07.json`. Run the same play as the packager with a staged chapter. Use separate output folders
+for the two stick settings. The command takes its seed, route and console reading times from the recipe.
+
+~~~sh
+python3 tools/chapter_play.py games/mirrors-edge-sp07.json sp07 build/me_auto_player "$DATA" "$STAGE/sp07" "$OUT/default"
+python3 tools/chapter_play.py games/mirrors-edge-sp07.json sp07 build/me_auto_player "$DATA" "$STAGE/sp07" "$OUT/keep" --forward-hint keep_ours
+~~~
+
+`boat.route` runs from Start through the two car decks, ventilation shafts, both fights and the completion event.
+On 3fa74e13f with seed 1 and the level pack, the default stick took 19,873 ticks and `keep_ours` took 19,496.
+Both had three deaths with automatic retries, no level waits and no frames lacking a level. The host did not measure
+individual missing draws. The chapter gate checks the final state and the display pools even when the player returns
+1 after a death.
+
+`mall-start.route` and `factory-start.route` are opening stretches. Their timing lists cover only the loads on these
+paths. Keep the final checkpoints LastCP and Pursuit_chase_end in the recipes so neither opening can pass as a
+complete chapter. Recompute the read plans with `tools/stream_ahead.py plan` when extending the paths.
+
+The packed openings ran to the last line with no level waits or frames lacking a level.
+The ticks below include automatic retries. Both full chapter gates remain red.
+
+| Opening | Seed | Last checkpoint reached | Default ticks | `keep_ours` ticks | Deaths per run |
+| --- | --- | --- | ---: | ---: | ---: |
+| Mall | 1 | R1_FinalCombat_Checkpoint | 7,880 | 7,754 | 1 |
+| Factory | 2 | factory_roof | 2,114 | 1,897 | 0 |
+
+For Mall, plan with `--door CombatRooftops` to read the next roof during the lift ride.
+From R1_FinalCombat_Checkpoint with seed 1 and damage enabled, the direct run to the first disarm left her
+in sight of two other armed officers. With `ME_ROUTE_AI_TRACE=1` the first officer was near (1908, 16460, 869)
+and the shots during the disarm came from the high walk at (2758, 17680, 1285). The west approach also drew
+fire from the officer near (1172, 16912, 869).
+
+For Factory the route ends on top of the duct beyond the two fences. In `Factory_p`, touch event 1843 on
+trigger 2634 at (16930, −5542, 3568) fires checkpoint action 1810. The `factory_sniper` restore point
+(19201, −3695, 3370) is on a different part of the roof. From the duct, running east between the fans and
+the wire stops near (18010, −4278, 2917). Hanging from the north edge and moving west stops near
+(15512, −3425, 2756). Dropping onto the duct just before that corner works, but the jump around the
+corner fell short of the ledge. Neither approach fired the touch event.
+
+`factory-end.route` covers the last three stretches separately. Start it at Pursuit_chase with seed 2.
+Barge the doors and keep running until the middle checkpoint fires on the roof. On the default stick she catches
+the ledge, while with `keep_ours` she vaults it. The two host runs with the level pack reached the completion
+event in 2,035 and 1,972 ticks respectively. Both had zero deaths, zero level waits and no frames lacking a level.
+
 ## The training
 
 `tools/routes/tutorial.route` plays the whole training, from the opening to the question at its end. A checkpoint is the

@@ -40,6 +40,16 @@ Play wants only the skeleton of a placed figure. So it is read at once, and the 
 Nothing that was kept before is dropped. The work has the same steps, with a look at the clock after each figure.
 
 ## Proof
+The first fight with Celeste loads two exports of the same pistol mesh. The weapon class first resolves
+to Boat_Deck_Spt 7024. That package leaves on the way to the chase. The other copy in Boat_Deck-Chase_Spt
+3071 was already closed, so loading Boat_Chase failed. Match the first and third person meshes named by
+a guard's weapon classes by object path on arrival, as for the guard's own mesh. This keeps the native
+bytes of each provider until that provider leaves.
+
+`me_boat_weapon_survives_the_departure_of_the_deck` checks both meshes at Boat_Sniper_Interior once both
+packages have closed. The second mesh alone failed before the change. The additional bytes depend on the
+weapon meshes in the overlapping levels and have not been measured on the console.
+
 MEASURED on the host, 25 Dec 2026, with the session of the console and the pad alone. All four cases are red on g18 (ed738631).
 
 - `me_campaign_disarm_retry_from_save`: she misses the disarm, dies, starts again, presses the button in the window and wins. The next

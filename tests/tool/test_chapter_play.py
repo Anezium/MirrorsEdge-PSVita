@@ -67,6 +67,13 @@ class ChapterPlay(unittest.TestCase):
             (Path(folder) / "play.log").write_text("a\nstopped here\n")
             self.assertEqual(chapter_play.faults(Path(folder), "x"), ["the play wrote no table: stopped here"])
 
+    def test_console_limits_include_the_whole_number_and_keep_the_stick_setting(self):
+        source = ("jump -6300 27112 1480 60 1.5\nclimb 1330 5490 122 60 8 straight\n"
+                  "check Avenue 35 resumed\nwait 1.5\n")
+        self.assertEqual(chapter_play.patient(source),
+                         "jump -6300 27112 1480 60 3\nclimb 1330 5490 122 60 16 straight\n"
+                         "check Avenue 70 resumed\nwait 1.5\n")
+
     def test_the_command_takes_the_table_of_the_package_and_twice_the_time(self):
         info = json.loads((ROOT / "games/mirrors-edge-sp02.json").read_text(encoding="utf-8"))["packs"]["sp02"]
         with tempfile.TemporaryDirectory() as folder:

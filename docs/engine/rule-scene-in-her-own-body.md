@@ -38,6 +38,16 @@ This changes the game.
 Outside of a scene the slots have the weights that they had. Skipping a scene uses the same end, so no half pose stays.
 
 ## Proof
+The opening of Boat links both the player's pawn and a full skeletal actor to a single animation group.
+The PC initializes an instance for each linked actor (0x00e4f688 to 0x00e4f793). Checking the name of the
+other actor's mesh dropped the player's BeginAnimControl. After the attachment to the root, walking physics
+then changed to falling in tick 0 and cleared the base. The rig reached the far side of the door alone.
+
+`me_boat_opening_carries_the_player_through_the_door` checks the attachment at ticks 30, 150 and 390 and the
+return of control at Truck. Before the change the pawn stayed at (7868, 23561). With the change the pawn
+reaches (7517, 22212) at tick 150 and (6988, 22233) at tick 390. These are host observations. No PC recording
+of this opening was used.
+
 `me_scene_fades_into_her_body_and_out_of_it` plays the bag scene of the first chapter at 30 and 60 Hz, and once with a skip in
 the first fade. With `ME_SCENE_BAG` it compares 95 ticks with a recording of the memory of the PC game:
 

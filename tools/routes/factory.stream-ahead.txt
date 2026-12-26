@@ -1,0 +1,5 @@
+# Computed by tools/stream_ahead.py for SP06.
+Factory_Roof Factory_Roof-Lbay_Slc paced
+Factory_Roof Factory_Roof-Lbay_Spt paced
+Factory_Roof Factory_Roof-Lbay_Aud paced
+Factory_Roof Factory_Roof-Lbay_Slc_Lgts paced
