@@ -625,10 +625,7 @@ TEST(me_trees_read_the_triangles_of_the_riot_shield) {
 
 // At Waterfall one mesh has almost 16 KiB of properties before its bones.
 // Neither binding it nor reading the roof's single face should seek on the game thread.
-TEST(me_streamed_figures_and_faces_use_the_worker_reads) {
-    const char* plain = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
-    if (!plain || !std::filesystem::exists(std::filesystem::path(plain) / "Stormdrain_StdE_Spt.upk"))
-        return amrtest::skip("requires the chapter 2 packages in ME_MATERIAL_CAMPAIGN_PLAIN");
+static void check_figure_reads(const char* plain, const char* stage) {
     Linker lk;
     std::string error;
     for (const char* name : {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame"}) {
@@ -638,12 +635,20 @@ TEST(me_streamed_figures_and_faces_use_the_worker_reads) {
     }
     const size_t first = lk.packages().size();
     AsyncPackageLoader worker(plain, "");
-    for (auto* name : {"Stormdrain_StdE_Spt", "Stormdrain_Roof_spt"}) {
+    for (auto [zone, name] : {std::pair{"E5", "Stormdrain_StdE_Spt"}, std::pair{"E8", "Stormdrain_Roof_spt"}}) {
         AsyncPackageLoader::Result result;
+        AsyncPackageLoader::CollisionFiles collision;
+        std::string directory = plain;
+        if (stage) {
+            const auto root = std::string(stage) + "/" + zone;
+            directory = root + "/plain";
+            collision.main = root + "/collision/" + name + ".alc";
+        }
         unsigned units = UINT32_MAX;
-        if (!worker.start_bodies(name, std::string(plain) + "/" + name + ".upk") ||
+        if (!worker.start_bodies(name, directory + "/" + name + ".upk", collision) ||
             !worker.poll_bodies(name, units, result)) throw std::runtime_error("could not transfer level");
         if (!result.package) throw std::runtime_error(result.error);
+        if (stage) CHECK(result.collision != nullptr);
         CHECK(result.resident <= AsyncPackageLoader::kBudget);
         lk.add_package(std::move(result.package));
     }
@@ -672,4 +677,12 @@ TEST(me_streamed_figures_and_faces_use_the_worker_reads) {
     }
     CHECK(tested >= 12);
     CHECK_EQ(faces.kept(), 2u);
+}
+
+TEST(me_streamed_figures_and_faces_use_the_worker_reads) {
+    const char* plain = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!plain || !std::filesystem::exists(std::filesystem::path(plain) / "Stormdrain_StdE_Spt.upk"))
+        return amrtest::skip("requires the chapter 2 packages in ME_MATERIAL_CAMPAIGN_PLAIN");
+    check_figure_reads(plain, nullptr);
+    if (const char* stage = std::getenv("ME_SP02_STAGE")) check_figure_reads(plain, stage);
 }
