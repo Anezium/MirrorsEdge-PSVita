@@ -9,9 +9,10 @@
 namespace amr::vita::me_skin {
 
 // Shared by both levels for the player's two meshes and visible actors.
-inline void normal_palette(const std::vector<Mat4>& palette, std::vector<float>& normals) {
+inline void normal_palette(const std::vector<Mat4>& palette, std::vector<float>& normals,
+                           const std::vector<uint8_t>* used = nullptr) {
     normals.reserve(palette.size() * 9 + 1);
-    alice_normal_palette(palette, &normals);
+    alice_normal_palette(palette, &normals, used);
     normals.push_back(0.f);  // Last vector load also reads one padding lane.
 }
 
