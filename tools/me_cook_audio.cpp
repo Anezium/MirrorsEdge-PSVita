@@ -13,6 +13,7 @@
 #include <tuple>
 #include <vector>
 
+#include "me_audio_channels.h"
 #include "core/props.h"
 
 #include "core/audio_data.h"
@@ -62,13 +63,14 @@ void write_bytes(const fs::path& path, const void* data, size_t size) {
     require(bool(file), "write " + path.string());
 }
 
-std::vector<int16_t> decode(const Package& pkg, const AudioWaveInfo& wave) {
+std::vector<int16_t> decode(const Package& pkg, AudioWaveInfo& wave) {
     const std::string label = wave.package + "." + wave.path;
-    require(wave.payload_bytes && wave.payload_bytes <= INT32_MAX && wave.channels > 0 &&
-            wave.channels <= 2 && wave.sample_rate > 0, label + ": invalid format");
+    require(wave.payload_bytes && wave.payload_bytes <= INT32_MAX && me_cook::supported_layout(wave) &&
+            wave.sample_rate > 0, label + ": invalid format");
     std::vector<uint8_t> bytes(wave.payload_bytes);
     require(pkg.read_range(wave.payload_offset, bytes.data(), bytes.size()), label + ": short payload");
     std::vector<int16_t> pcm;
+    std::vector<float> surround;
     if (wave.codec == AudioCodec::Pcm16) {
         pcm.resize(bytes.size() / 2);
         for (size_t i = 0; i < pcm.size(); ++i)
@@ -85,13 +87,19 @@ std::vector<int16_t> decode(const Package& pkg, const AudioWaveInfo& wave) {
                 frames && frames <= unsigned(INT32_MAX / wave.channels) &&
                 (!wave.raw_pcm_bytes || uint64_t(frames) * wave.channels * 2 == unsigned(wave.raw_pcm_bytes)),
                 label + ": Vorbis/tag mismatch");
-        pcm.resize(size_t(frames) * wave.channels);
-        const int got = stb_vorbis_get_samples_short_interleaved(stream.get(), wave.channels,
-                                                                  pcm.data(), int(pcm.size()));
+        const int samples = int(frames) * wave.channels;
+        int got;
+        if (wave.channels <= 2) {
+            pcm.resize(samples);
+            got = stb_vorbis_get_samples_short_interleaved(stream.get(), wave.channels, pcm.data(), samples);
+        } else {
+            surround.resize(samples);
+            got = stb_vorbis_get_samples_float_interleaved(stream.get(), wave.channels, surround.data(), samples);
+        }
         require(got == int(frames) && !stb_vorbis_get_error(stream.get()),
                 label + ": decoded " + std::to_string(got) + "/" + std::to_string(frames));
     }
-    require(!pcm.empty() && pcm.size() % wave.channels == 0, label + ": no complete frames");
+    require(me_cook::prepare_channels(wave, pcm, surround), label + ": no complete frames");
     return pcm;
 }
 
@@ -276,8 +284,6 @@ Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv, const
     Totals total;
     for (auto& w : inv.waves) {
         auto pcm = decode(*sources.at(w.package), w);
-        w.pcm_frames = uint32_t(pcm.size() / w.channels);
-        audio_cook_channels(w, pcm);
         if (!options.native_rate) resample_mono(w, pcm);
         require(w.subtitles.size() == size_t(w.subtitle_count), w.path + ": missing subtitle data");
         std::vector<uint8_t> encoded;

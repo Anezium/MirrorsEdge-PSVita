@@ -65,6 +65,25 @@ Vorbis in FRA and INT; the language comparison uses Celeste's Hint 5.
   filesystem allocation rounding. `max_cached_ima_bytes` counts every key
   once, not graph/allocator overhead. The mixer loads IMA on demand.
 
+## Campaign surround waves
+
+The host cooker accepts three to eight channels in [Vorbis I order, section 4.3.9](https://xiph.org/vorbis/doc/Vorbis_I_spec.html).
+It validates the original sample count and rate before folding to stereo.
+Each left or right speaker feeds its own side. Centre, rear centre and LFE
+each feed both outputs at 1/√2, preserving the power of an isolated input.
+These gains are a cook choice. The PC low-pass probe only measures mono filtering.
+
+Mix in float and reduce both outputs by the same factor if the wave peak
+exceeds unity. Quantize once and retain the original rate and frame count.
+This keeps the stereo field even for an effect. Mono and stereo sources keep
+the existing PCM16 decode and voice/effect policy. PCM16 RIFF remains limited
+to two channels because the supported header has no speaker mask.
+
+Run `amr_unit_tests me_audio_cook_` for speaker routing and peak tests.
+For retail coverage, cook SP04 set E11 and check that the bank entry for
+`TrainRide` has 882001 stereo frames at 44100 Hz. Set E0 covers unchanged
+mono and stereo assets and can be compared byte for byte with the prior cook.
+
 ## Runtime handoff
 
 Place `$O/FRA` under `ux0:data/me/audio/FRA` (or use `INT` in both
