@@ -23,6 +23,7 @@
 #include "core/world.h"
 #include "me_ad_material.h"
 #include "me_decal_cook.h"
+#include "me_surface_effect.h"
 #include "me_diffuse_material.h"
 #include "me_lightmaps.h"
 #include "me_scene_writer.h"
@@ -421,6 +422,9 @@ struct Cook {
             vita::apply_me_runner_lighting(mat, info);
             if (!ad.mask) me::apply_diffuse_tint(mat, info);
         }
+        const auto coordinates=baked_uv.find(it->second);
+        const auto uv=coordinates==baked_uv.end() ? info.coordinates_for_mesh(mesh ? mesh->num_tex_coords : 0) : coordinates->second;
+        graph::surface_effect(mat,obj,uv,true,[this](Object* texture){ return source(texture,128); },info.rule);
         manifest << mat.name << '\t' << mat.flags << '\t'
                  << (mat.texture_index < 0 ? "-" : scene.textures[mat.texture_index]) << '\t' << info.rule << '\n';
         scene.materials.push_back(std::move(mat));

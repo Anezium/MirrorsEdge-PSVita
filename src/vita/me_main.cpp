@@ -1436,6 +1436,9 @@ int main() {
             std::fclose(flag);
         }
         std::fprintf(file, "ME mirror=%u\n", amr::vita::mirror_lines);
+        amr::vita::moving_surfaces = sceIoGetstat(AMR_VITA_DATA_ROOT "/moving_surfaces.flag", &mode_stat) == 0;
+        amr::vita::distortion = sceIoGetstat(AMR_VITA_DATA_ROOT "/distortion.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME moving_surfaces=%d distortion=%d\n", amr::vita::moving_surfaces, amr::vita::distortion);
         amr::vita::beam_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME beam_slow=%d\n", amr::vita::beam_slow);
         amr::vita::beam_backs = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_backs.flag", &mode_stat) == 0;

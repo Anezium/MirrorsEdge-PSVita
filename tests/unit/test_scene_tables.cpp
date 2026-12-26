@@ -8,6 +8,8 @@
 #include "../../tools/packed_image.h"
 #include "../../tools/scene_chunk_cook.h"
 #include "test.h"
+#include "temp_dir.h"
+#include "../../tools/me_scene_writer.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -61,6 +63,58 @@ SceneMaterial& add(SceneData& scene, const std::string& name, int image, uint32_
     m.texture_index = image;
     m.flags = flags;
     return m;
+}
+
+TEST(scene_tables_surface_data_survives_reload_and_off_restores_every_byte) {
+    amrtest::TempDir tmp("surface-XXXXXX");
+    const auto file=tmp.path+"/scene.vsc";
+    auto bytes=[&] {
+        std::ifstream in(file,std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in),{});
+    };
+    SceneData zone;
+    zone.flags=kScene16BitLocalIndices | kSceneBakedIrradiance | kSceneDistinctMaterials;
+    zone.vertices.resize(3);
+    zone.vertices[1].u=0x3c00;
+    zone.vertices[2].v=0x3c00;
+    zone.indices={0,1,2};
+    zone.draws={{-1,0,3,0,3,0}};
+    zone.textures={"Water.vtex"};
+    auto& mat=add(zone,"Water",0,kMaterialTranslucent);
+    amr::me::write_scene(file,zone);
+    const auto still=bytes();
+    auto effect=std::make_shared<SurfaceEffect>();
+    effect->motion={.1f,-.5f};
+    effect->field.assign(SurfaceEffect::bytes,192);
+    effect->scale=.125f;
+    mat.surface=effect;
+    amr::me::write_scene(file,zone);
+    const auto packed=bytes();
+    CHECK(packed!=still);
+    SceneData loaded;
+    std::string why;
+    if (!load_scene_file(file,&loaded,&why)) throw std::runtime_error(why);
+    auto& m=loaded.materials.at(0);
+    CHECK(m.name=="Water" && m.surface && m.surface->field==effect->field);
+    const auto tag=surface_name(m.name,m.surface);
+    CHECK(tag==surface_name(mat.name,mat.surface));
+    levels::LevelTexts texts;
+    texts.add(reinterpret_cast<const uint8_t*>(tag.data()),tag.size());
+    texts.add(reinterpret_cast<const uint8_t*>(tag.data()),0);
+    SceneData level;
+    add(level,"",0,kMaterialTranslucent);
+    for (int reload=0;reload<2;++reload) {
+        SceneData streamed;
+        levels::join_level(streamed,level,[](int slot){ return slot+1; },&texts);
+        auto& copy=streamed.materials.at(0);
+        CHECK_EQ(copy.texture_index,1);
+        CHECK(copy.name=="Water" && surface_name(copy.name,copy.surface)==tag);
+    }
+    m.name=tag;
+    m.surface.reset();
+    CHECK(read_surface(m.name,m.surface,false,false));
+    amr::me::write_scene(file,loaded);
+    CHECK(bytes()==still);
 }
 
 TEST(scene_tables_show_the_same_for_a_zone_and_for_its_levels) {

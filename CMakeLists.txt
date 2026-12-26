@@ -305,7 +305,7 @@ if(AMR_VITA)
   endif()
   set(vita_scene_sources src/vita/scene_app.cpp src/vita/render.cpp src/vita/particle_render.cpp
     src/vita/scene_file.cpp src/vita/camera.cpp src/vita/npc_light.cpp src/vita/npc_cull.cpp
-    src/vita/skin_ring.cpp src/vita/crowd_render.cpp src/vita/mark_render.cpp src/vita/gpu_timing.cpp src/vita/gpu_scenes_gxm.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_uber.cpp src/vita/render_cheap.cpp src/vita/render_cheap_grade.cpp src/vita/render_hit.cpp src/vita/render_second.cpp src/vita/render_mirror.cpp src/vita/render_reflections.cpp src/vita/render_flare.cpp src/vita/render_over.cpp)
+    src/vita/skin_ring.cpp src/vita/crowd_render.cpp src/vita/mark_render.cpp src/vita/gpu_timing.cpp src/vita/gpu_scenes_gxm.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_uber.cpp src/vita/render_cheap.cpp src/vita/render_cheap_grade.cpp src/vita/render_hit.cpp src/vita/render_second.cpp src/vita/render_surfaces.cpp src/vita/render_mirror.cpp src/vita/render_reflections.cpp src/vita/render_flare.cpp src/vita/render_over.cpp)
   if(ME_VITA)
     set(vita_app me_vita)
     add_executable(me_vita src/vita/me_main.cpp ${vita_scene_sources})
@@ -416,6 +416,7 @@ if(AMR_VITA)
     endforeach()
     foreach(shader tex_air_v tex_air_f tex_glass_f tex_eye_shadow_f tex_haze_v tex_haze_f
             tex_beam_v tex_beam_f tex_beam_noise_v tex_beam_noise_f tex_beam_slow_f tex_beam_noise_slow_f tex_add_f particle_look_v particle_look_mesh_v particle_look_f particle_look2_f particle_look_behind_f particle_look2_behind_f particle_smoke_f particle_smoke2_f particle_join_v particle_join_f particle_clear_f tex_decal_f tex_decal_bright_f grade_direct_f haze_mesh_v haze_mesh_f taps_v glow_f glow_blur_f speed3_v grade_speed_direct_f grade_speed3_direct_f light_speed_direct_f light_speed3_direct_f lens_taps_f lens_blur_f lens_join_f grade_hit_direct_f grade_hit_bare_f taser_field_f grade_taser_direct_f glow_root_f glow_join_f grade_light_direct_f fog_f fog4_f fog2_f grade_light_fog_f light_speed_fog_f light_speed3_fog_f charged_f over_fall_v over_fall_f over_fall_light_f over_scope_f grade_w1_lut_fade_f tex_waves_f tex_mirror_f
+            tex_move_lit_v tex_move_vc_v distort_add_f distort_apply_f
             grade_w1_lut_death_f grade_w1_lut_death_flat_f
             glare_gather_f glare_across_f glare_down_f speed_v grade_speed_f grade_light_speed_f
             sun_haze_f grade_light_f grade_light_fade_f grade_light_death_f

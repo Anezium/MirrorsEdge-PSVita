@@ -1,0 +1,11 @@
+// Accumulate the two signs separately with ONE + ONE. Each unit is one code in the target.
+float4 main(float2 vTexcoord : TEXCOORD0,
+            uniform sampler2D field,
+            uniform float4 uField, uniform float uScale)
+{
+    float2 d = (tex2D(field, vTexcoord * uField.xy + uField.zw).rg * 255.0f - 128.0f);
+    // The accumulation shader scales by four before the length test and UNORM clamp.
+    d *= 4.0f * uScale;
+    if (dot(d,d) < 0.1f) discard;
+    return saturate(float4(d, -d) / 255.0f);
+}

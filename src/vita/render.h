@@ -444,6 +444,7 @@ public:
     // Render-owner only: drain any pending startup banner and zero frame-wait
     // accounting so gameplay/autopilot benchmarks start clean.
     void reset_frame_metrics();
+    void set_surface_time(double time) { surface_time_=time; }
     void draw_frame(const Camera& camera, const char* overlay_text,
                     const particles::VisualFrame* particles = nullptr, bool particle_probe = false,
                     const std::vector<UiView>* ui = nullptr, const std::string* language = nullptr,
@@ -1375,6 +1376,34 @@ private:
     std::vector<SceneDrawOrder> opaque_order_;
     std::vector<SceneDrawOrder> masked_order_;
     std::vector<SceneBlendOrder> blended_order_;
+    double surface_time_ = 0;
+#ifdef ME_VITA
+    struct MotionShader {
+        Program program;
+        SceGxmVertexProgram* vs = nullptr;
+        const SceGxmProgramParameter *matrix=nullptr, *emission=nullptr, *u=nullptr, *v=nullptr;
+    } motion_[2];
+    bool create_motion(LogFn log);
+    void move_surface(const SurfaceMotion& motion, bool vertex, float emission, const float* wvp, int mover);
+    struct DistortionPass {
+        Program add, apply;
+        SceGxmFragmentProgram *accumulate=nullptr, *resolve=nullptr;
+        const SceGxmProgramParameter *uv=nullptr, *scale=nullptr;
+        unsigned field=0, scene=0, offsets=0;
+        struct Target {
+            MemBlock block;
+            SceGxmColorSurface color{};
+            SceGxmTexture texture{};
+        } opaque, sum;
+        MemBlock fields;
+        SceGxmRenderTarget* target=nullptr;
+        std::vector<SceneBlendOrder> draws;
+        bool attempted=false;
+    } bend_;
+    bool create_distortion();
+    void draw_distortion(const std::vector<SceneDraw>& draws, const float* wvp, SceGxmCullMode front, bool wide);
+    void release_surfaces();
+#endif
 
     MemBlock ui_mem_;
     SceGxmTexture font_texture_{};

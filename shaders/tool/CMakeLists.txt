@@ -135,6 +135,10 @@ vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR s
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_look2_behind_f.cg shaders/particle_look2_behind_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_waves_f.cg shaders/tex_waves_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_mirror_f.cg shaders/tex_mirror_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_move_lit_v.cg shaders/tex_move_lit_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_move_vc_v.cg shaders/tex_move_vc_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../distort_add_f.cg shaders/distort_add_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../distort_apply_f.cg shaders/distort_apply_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_flare_v.cg shaders/tex_flare_v.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_flare_f.cg shaders/tex_flare_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_flare_two_f.cg shaders/tex_flare_two_f.cg

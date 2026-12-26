@@ -460,6 +460,7 @@ struct Settings {
     float clock = 0;                      // or at this time, in seconds
     float away = 1000;                    // and from this distance, see fullest()
     bool keep_dark = false;               // keep a glow that is black in this look
+    bool distortion_field = false;         // Bake the displacement where the opaque depth is behind the sheet
     bool scene = false;                   // SceneTexture is the light behind the pixel, see Look
     std::optional<float> depth;           // the distance to the eye, for a graph that reads it
     std::optional<Vec> mirror;            // the light that stands for a picture drawn while the game runs (a mirror)
@@ -709,6 +710,11 @@ struct Compiler {
         if (live && type == "Panner")
             return p.emit({Op::Pan,inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}}),
                            0,0,{number(e,"SpeedX"),number(e,"SpeedY")}});
+        if (settings.distortion_field) {
+            if (type == "SceneDepth") return p.constant(100000.f);
+            if (type == "PixelDepth") return p.constant(1000.f);
+            if (type == "CameraVector") return p.emit({Op::Constant,0,0,0,{0,0,1,0},3});
+        }
         if (settings.scene && type == "SceneTexture") return p.emit({Op::Scene});
         if (settings.scene && type == "Rotator")
             return p.emit({Op::Turn,inputs.pin(e,"Coordinate") ? pin(e,"Coordinate") : p.emit({Op::Coord,0,0,0,{1,1}}),

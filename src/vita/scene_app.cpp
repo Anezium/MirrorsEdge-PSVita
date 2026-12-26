@@ -1353,7 +1353,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             }
             // The effects belong to the job from here to its end. Without a renderer for them the commands go nowhere.
             particles::VisualSimulator* effects = nullptr;
-            const double effects_at = particles::looks().size() ? particle_world().time() : 0;
+            const double effects_at = (particles::looks().size() || moving_surfaces || distortion) ? particle_world().time() : 0;
             if (particles::looks().size())
                 if (auto* life = particle_world().particle_life()) {
                     life->take_visual_commands(effect_commands);
@@ -1437,6 +1437,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (!menu_draw.flush(renderer)) throw std::runtime_error("menu: " + menu_draw.error());
                 const auto draw_start = now_us();
                 renderer.set_device_frame(device_frame);
+                renderer.set_surface_time(effects_at);
                 // What the next snapshot may change is read before the display queue, which can wait for the screen.
                 renderer.on_drawn([&, cost, sp01] {
                     if (cost) {

@@ -1116,6 +1116,7 @@ bool Renderer::create_pipelines(LogFn log) {
     log_gxm(rc, "CreateFragmentProgram(decal)", log);
     if (rc < 0) return false;
 #ifdef ME_VITA
+    if (moving_surfaces && !create_motion(log)) return false;
     if (decals) for (int i = 0; i < 2; ++i) {
         auto& d = decal_light_[i];
         if (!load_program(i ? "tex_decal_bright_f" : "tex_decal_f", "app0:shaders", false, &d.program, log)) break;
@@ -2068,7 +2069,11 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
     audit_frame_ = 0;
     scene_draws_ = scene.draws;
     scene_bounds_.clear();
-    if(qualification_) for(const auto& d:scene.draws) scene_bounds_.push_back(scene_draw_bounds(scene,d));
+    if(qualification_
+#ifdef ME_VITA
+       || (distortion && !lod_options_.enabled)
+#endif
+    ) for(const auto& d:scene.draws) scene_bounds_.push_back(scene_draw_bounds(scene,d));
     const auto pipeline_start = sceKernelGetProcessTimeWide();
     if (!create_pipelines(log) || !make_material_shaders(scene, log)) return false;
 #ifdef ME_VITA
@@ -2686,7 +2691,8 @@ bool Renderer::bind_added_light(const SceneMaterial& material, int slot, const f
     float moved[16];
     if (delta) scene_matrix_multiply(wvp, delta, moved);
     void* buffer[2] = {};
-    sceGxmSetVertexProgram(context_, beam ? kind.vs : vertex_program_);
+    const bool moving=moving_surfaces && !beam && !sheet && material.surface && material.surface->motion.active();
+    sceGxmSetVertexProgram(context_, beam ? kind.vs : moving ? motion_[0].vs : vertex_program_);
     sceGxmSetFragmentProgram(context_, kind.fs);
     if (sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer[0]) < 0 || !buffer[0] ||
         sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer[1]) < 0 || !buffer[1]) return false;
@@ -2695,7 +2701,12 @@ bool Renderer::bind_added_light(const SceneMaterial& material, int slot, const f
             if (kind.in[stage][constant]) sceGxmSetUniformDataF(buffer[stage], kind.in[stage][constant], 0, count, value);
     };
     if (beam) set(LightShaders::kMatrix, 16, delta ? moved : wvp);
-    else sceGxmSetUniformDataF(buffer[0], wvp_param_, 0, 16, delta ? moved : wvp);
+    else if (moving) {
+        const auto rows=material.surface->motion.rows(surface_time_);
+        sceGxmSetUniformDataF(buffer[0],motion_[0].matrix,0,16,delta ? moved : wvp);
+        sceGxmSetUniformDataF(buffer[0],motion_[0].u,0,4,rows.data());
+        sceGxmSetUniformDataF(buffer[0],motion_[0].v,0,4,rows.data()+4);
+    } else sceGxmSetUniformDataF(buffer[0], wvp_param_, 0, 16, delta ? moved : wvp);
     float tint[4] = {0, 0, 0, light.strength};
     for (int k = 0; k < 3; ++k) tint[k] = material.loi_color[k] * exposure_;
     set(LightShaders::kLight, 4, tint);
@@ -4613,6 +4624,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     gpu_scenes_.begin(measured_frame_);
     gpu_timing_.begin();
 #ifdef ME_VITA
+    const bool small_scene=small_.asked;
     if (small_.asked) {
         const auto start = sceKernelGetProcessTimeWide();
         draw_second(small_.picture, small_.view, GpuScene::Small, double(t_draw0) / 1e6);
@@ -4631,49 +4643,66 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     // render_scale below 1.0 sends the 3D scene to the smaller target; the
     // upscale quad and the overlay then draw on the display target.
     const bool scaled = scene_target_ != nullptr;
-#ifdef ME_VITA
-    // The depth leaves the tiles only for the picture of a death and the light of the air, which read it.
-    const bool keeps_depth = keep_depth || light_reads_depth() || (hit_.seen && hit_.now.lens()) || (death_.depth_terms && death_.shows(screen_fade_));
-    // When a later pass needs depth anyway, use it for the glow too and save the two mask draws.
-    uber_.sky_mask = scaled && uber_.key && bloom && !keeps_depth;
-    if (scaled) sceGxmDepthStencilSurfaceSetForceStoreMode(
-        &scene_depth_, keeps_depth ? SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED
-                                   : SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
-    if (keeps_depth) {
-        // camera_view_projection and the viewport give a buffer value of far / (far - near) (1 - near / depth).
-        const float span = camera.zfar / (camera.zfar - camera.znear);
-        death_.depth_values[0] = span;
-        death_.depth_values[1] = span * camera.znear * screen_fade_.death / MeScreenFade::death_reach;
-    }
-#endif
-    sceGxmBeginScene(context_, 0, scaled ? scene_target_ : render_target_, nullptr, nullptr,
-                     scaled ? nullptr : display_sync_[current], scaled ? &scene_color_ : &color_surface_[current],
-                     scaled ? &scene_depth_ : &depth_surface_);
-    sceGxmSetDefaultRegionClipAndViewport(context_, unsigned(scaled ? scene_width_ : width_),
-                                          unsigned(scaled ? scene_height_ : height_));
-    // Clear pass: a full-screen textured quad at NDC z=1 writes both the sky
-    // colour and depth 1.0, which is the depth test's background value.
-    sceGxmSetVertexProgram(context_, vertex_program_);
-    bind_material_fragment(0, false);
-    set_identity_wvp();
-    sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
-    sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
-    sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
-    sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
-    const float sky[4] = {kSkyR, kSkyG, kSkyB, 1.0f};
-    set_fragment_tint(sky);
-    sceGxmSetFragmentTexture(context_, texture_unit_, &white_texture_);
-    sceGxmSetVertexStream(context_, 0, clear_vertices_);
-    sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
-               clear_indices_, 6);
-    ++draw_calls_;
-
-    // Scene pass.
     float wvp[16];
     camera_view_projection(camera, float(width_) / float(height_), wvp);
-    sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
-    sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
+    const auto begin_world=[&](bool refract) {
+#ifdef ME_VITA
+        const bool post_depth = keep_depth || light_reads_depth() || (hit_.seen && hit_.now.lens()) ||
+                                (death_.depth_terms && death_.shows(screen_fade_));
+        const auto depth = WorldDepth::choose(scaled, uber_.key != 0, bloom, post_depth, refract);
+        uber_.sky_mask = depth.sky_mask;
+        if (scaled) sceGxmDepthStencilSurfaceSetForceStoreMode(
+            &scene_depth_, depth.store ? SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED
+                                       : SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
+        if (depth.store) {
+            // camera_view_projection and the viewport give a buffer value of far / (far - near) (1 - near / depth).
+            const float span = camera.zfar / (camera.zfar - camera.znear);
+            death_.depth_values[0] = span;
+            death_.depth_values[1] = span * camera.znear * screen_fade_.death / MeScreenFade::death_reach;
+        }
+#endif
+        auto* target=scaled ? scene_target_ : render_target_;
+        auto* color=scaled ? &scene_color_ : &color_surface_[current];
+#ifdef ME_VITA
+        if (refract) { target=bend_.target; color=&bend_.opaque.color; }
+#endif
+        sceGxmBeginScene(context_, 0, target, nullptr, nullptr,
+                         scaled ? nullptr : display_sync_[current], color,
+                         scaled ? &scene_depth_ : &depth_surface_);
+        sceGxmSetDefaultRegionClipAndViewport(context_, unsigned(scaled ? scene_width_ : width_),
+                                              unsigned(scaled ? scene_height_ : height_));
+        // Clear pass: a full-screen textured quad at NDC z=1 writes both the sky
+        // colour and depth 1.0, which is the depth test's background value.
+        sceGxmSetVertexProgram(context_, vertex_program_);
+        bind_material_fragment(0, false);
+        set_identity_wvp();
+        sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+        sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+        sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
+        sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
+        const float sky[4] = {kSkyR, kSkyG, kSkyB, 1.0f};
+        set_fragment_tint(sky);
+        sceGxmSetFragmentTexture(context_, texture_unit_, &white_texture_);
+        sceGxmSetVertexStream(context_, 0, clear_vertices_);
+        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                   clear_indices_, 6);
+        ++draw_calls_;
 
+        // Scene pass.
+        sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
+        sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
+
+    };
+#ifdef ME_VITA
+    static_assert(GpuFrame::kMost == 16, "review the refraction scene budget");
+    const int reserved = GpuFrame::world_budget(small_scene, mirror_.shown >= 0, looks,
+                                                empty_.target != nullptr, uber_.key != 0);
+    const bool consider=SurfaceEffect::pass(distortion,true,scaled,reserved);
+    if (consider) bend_.draws.clear();
+#else
+    constexpr bool consider=false;
+#endif
+    if (!consider) begin_world(false);
     stats_.scene_draws = stats_.scene_triangles = stats_.lamp_draws = 0;
     std::vector<unsigned char> keep;
     if(qualification_ && !lod_options_.enabled) {
@@ -4774,6 +4803,22 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             return scene_bounds_visible(box, m);
         };
         if (flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate)) {
+#ifdef ME_VITA
+            // Clear glass can refract even when its own colour is invisible.
+            if (consider && draw.index_count && material->surface && material->surface->bends()) {
+                for (int state=mover;state<=last;++state) {
+                    if (!shown(state)) continue;
+                    // The streams have already culled their draws. A loose scene may still contain
+                    // every pane in the zone, even when the camera faces an empty wall.
+                    if (!levels_ && !zone_lod && i<scene_bounds_.size()) {
+                        float placed[16];
+                        if (state>=0) scene_matrix_multiply(wvp,movers[size_t(state)].delta,placed);
+                        if (!scene_bounds_visible(scene_bounds_[i],state>=0 ? placed : wvp)) continue;
+                    }
+                    bend_.draws.push_back({0,uint32_t(i),state});
+                }
+            }
+#endif
             // Straight alpha with depth writes off has no effect at zero.
             if ((flags & kMaterialConstantOpacity) && material->opacity() == 0.f) continue;
             for (; mover <= last; ++mover) {
@@ -4833,6 +4878,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                                       scene_cull_flip_ ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_CW;
 
 #ifdef ME_VITA
+    const bool refract=consider && !bend_.draws.empty() && create_distortion();
+    if (consider) begin_world(refract);
     // A reflection substitutes the base shader in the existing pass. Never apply
     // a response fitted to the original surface to a different material state.
     const auto reflect_draw = [&](const MirrorLook& look, const SceneDraw& draw, const SceneMaterial* material,
@@ -4899,6 +4946,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 }
 #endif
                 const SceGxmVertexProgram* vp = lamp ? lamp_.vertex[vertex_light].vs : vertex_light ? vertex_program_vc_ : vertex_program_lit_;
+#ifdef ME_VITA
+                const bool moving=moving_surfaces && !lamp && material && material->surface && material->surface->motion.active();
+                if (moving) vp=motion_[vertex_light].vs;
+#endif
                 if (vp != cur_vp) {
                     sceGxmSetVertexProgram(context_, vp);
                     cur_vp = vp;
@@ -4915,6 +4966,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 }
 
                 const float emission = material && !audit_no_lightmap ? material->emitted_light(runner_vision_) : 0.f;
+#ifdef ME_VITA
+                if (moving) move_surface(material->surface->motion,vertex_light,emission,wvp,entry.mover);
+                else
+#endif
                 if (!lamp) draw_matrix(entry.mover, vertex_light, emission, cur_wvp_static, cur_emission, wvp);
 
                 float tint[4];
@@ -4983,6 +5038,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     if (!hsr_opaque_ || material_pass == 2) draw_marks(wvp, camera.znear);
     if (people_shadows && npc_draw_ && (!hsr_opaque_ || material_pass == 2)) draw_body_shadows(wvp, camera);
 
+#ifdef ME_VITA
+    if (refract && (!hsr_opaque_ || material_pass==2)) draw_distortion(scene_draws,wvp,front_cull,use_u32_idx);
+#endif
     // Blended materials, sorted back to front. Additive order does not matter,
     // but translucent/modulate do; sorting all three by centroid distance keeps
     // the cheap path uniform.
@@ -5076,6 +5134,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             const bool vertex_light = (flags & kMaterialVertexLight) != 0;
             const bool masked = (flags & kMaterialMasked) != 0;
             const SceGxmVertexProgram* vp = vertex_light ? vertex_program_vc_ : vertex_program_lit_;
+#ifdef ME_VITA
+            const bool moving=moving_surfaces && material && material->surface && material->surface->motion.active();
+            if (moving) vp=motion_[vertex_light].vs;
+#endif
             if (vp != cur_vp) {
                 sceGxmSetVertexProgram(context_, vp);
                 cur_vp = vp;
@@ -5108,6 +5170,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             const bool is_decal = (draw.flags & kSceneDecal) != 0;
             if (is_decal != cur_decal) cur_wvp_static = false;
             cur_decal = is_decal;
+#ifdef ME_VITA
+            if (moving) move_surface(material->surface->motion,vertex_light,emission,is_decal ? decal_wvp : wvp,entry.mover);
+            else
+#endif
             draw_matrix(entry.mover, vertex_light, emission, cur_wvp_static, cur_emission, is_decal ? decal_wvp : wvp);
 
             float tint[4];
@@ -5398,6 +5464,9 @@ void Renderer::shutdown() {
     level_allocator_.reset();
 #endif
     if (patcher_) {
+#ifdef ME_VITA
+        release_surfaces();
+#endif
         if (fragment_decal_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_decal_);
         for (auto& d : decal_light_) {
             if (d.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, d.fs);

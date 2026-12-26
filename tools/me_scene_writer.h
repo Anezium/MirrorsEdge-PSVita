@@ -61,7 +61,7 @@ inline void write_scene(const std::filesystem::path& path, const vita::SceneData
     }
     header[17] = offset();
     for (const auto& m : s.materials) {
-        const uint32_t row[] = {uint32_t(m.texture_index), m.flags, text(m.name)};
+        const uint32_t row[] = {uint32_t(m.texture_index), m.flags, text(vita::surface_name(m.name,m.surface))};
         write(row, sizeof row);
         write(m.loi_color, sizeof m.loi_color);
         if ((s.flags & vita::kSceneRunnerActors) && (m.flags & vita::kMaterialRunnerVision)) {

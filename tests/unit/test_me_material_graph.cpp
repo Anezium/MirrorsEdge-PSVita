@@ -10,6 +10,7 @@
 #include "../../tools/me_material_states.h"
 #include "../../tools/me_ad_material.h"
 #include "../../tools/me_decal_cook.h"
+#include "../../tools/me_surface_effect.h"
 #include "../../tools/me_lightmaps.h"
 #include "../../tools/me_particle_material.h"
 #include "vita/scene_file.h"
@@ -1090,6 +1091,177 @@ void load(Linker& lk, const fs::path& dir, const std::vector<std::string>& maps)
     for (auto& name : maps) add(name);
     InstanceStats st;
     if (!lk.link() || !instantiate_all(lk,&st)) throw std::runtime_error("material fixtures failed to link");
+}
+
+
+TEST(me_material_graph_moves_the_baked_tile_only_on_the_world_clock) {
+    Expression time("MaterialExpressionScalarParameter"), pan("MaterialExpressionPanner"),
+               uv("MaterialExpressionTextureCoordinate"), material("Material");
+    uv.field("UTiling",PropKind::Float,2.f);
+    uv.field("VTiling",PropKind::Float,4.f);
+    pan.pin("Coordinate",&uv);
+    pan.field("SpeedX",PropKind::Float,.5f);
+    pan.field("SpeedY",PropKind::Float,-.5f);
+    material.pin("DiffuseColor",&pan);
+    auto m=surface_motion(&material,{0,1,1});
+    CHECK_EQ(m.u,.25f);
+    CHECK_EQ(m.v,-.125f);
+    auto rows=m.rows(1000002);
+    CHECK_EQ(rows[2],.5f);
+    CHECK_EQ(rows[6],.75f);
+    pan.pin("Time",&time);
+    CHECK(!surface_motion(&material,{0,1,1}).active());
+
+    Expression rot("MaterialExpressionRotator"), fan("Material");
+    rot.pin("Coordinate",&uv);
+    rot.field("Speed",PropKind::Float,1.f);
+    rot.field("CenterX",PropKind::Float,.75f);
+    rot.field("CenterY",PropKind::Float,.25f);
+    fan.pin("OpacityMask",&rot);
+    m=surface_motion(&fan,{0,1,1});
+    CHECK_EQ(m.cx,.375f);
+    CHECK_EQ(m.cy,.0625f);
+    rows=m.rows(std::acos(-1.)/2);
+    CHECK_NEAR(rows[0],0,1e-6);
+    CHECK_NEAR(rows[1],-2,1e-6);
+    CHECK_NEAR(rows[2],.5,1e-6);
+    CHECK_NEAR(rows[4],.5,1e-6);
+    CHECK_NEAR(rows[6],-.125,1e-6);
+}
+
+TEST(me_material_graph_distortion_is_signed_and_opt_in) {
+    Expression vector("MaterialExpressionConstant2Vector"), glass("Material");
+    vector.field("R",PropKind::Float,-2.f);
+    vector.field("G",PropKind::Float,1.f);
+    glass.pin("Distortion",&vector);
+    auto e=std::make_shared<vita::SurfaceEffect>();
+    auto unused=[](Object*){ return TextureData{}; };
+    bake_distortion(&glass,{0,1,1},unused,*e);
+    CHECK(!e->bends());
+    glass.field("bUsesDistortion",PropKind::Bool,1u);
+    bake_distortion(&glass,{0,1,1},unused,*e);
+    CHECK(e->bends());
+    if (!e->bends()) return;
+    CHECK_EQ(int(e->field[0]),1);
+    CHECK_NEAR((int(e->field[1])-128)*e->scale,1.f,.008f);
+    e->motion={.25f,-.5f};
+    const std::string path="Material.Water";
+    const auto tag=vita::surface_name(path,e);
+    for (bool move : {false,true}) for (bool bend : {false,true}) {
+        auto name=tag;
+        std::shared_ptr<const vita::SurfaceEffect> d;
+        CHECK(vita::read_surface(name,d,move,bend));
+        CHECK(name==path);
+        CHECK(bool(d)==(move || bend));
+        if (d) {
+            CHECK(d->motion.active()==move);
+            CHECK(d->bends()==bend);
+            if (bend) CHECK(d->field==e->field);
+            if (bend && move) CHECK(vita::surface_name(name,d)==tag);
+        } else CHECK(vita::surface_name(name,d)==path);
+    }
+    std::shared_ptr<const vita::SurfaceEffect> d;
+    auto bad=tag.substr(0,tag.size()-1);
+    CHECK(!vita::read_surface(bad,d,true,true));
+    bad=tag;
+    bad.back()='?';
+    CHECK(!vita::read_surface(bad,d,true,true));
+    CHECK(!d);
+}
+
+TEST(me_material_graph_world_motion_from_the_level) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+    // The first fan occupies a corner of an atlas. Preserve the pivot stored on that Rotator.
+    struct Case { const char *level, *path; float turn, cx, cy, du, dv; };
+    for (const auto& test : {
+            Case{"Escape_Intro","P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan",10,457.f/512,969.f/1024,0,0},
+            Case{"Escape_Intro","P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord",7,.5f,.5f,0,0},
+            Case{"Escape_St1","P_SP01.WaterSculpture_01.M_WaterSculpture_02",0,0,0,.02f,0},
+            Case{"Escape_bac","B_Vista.Water.M_VistaWater_SP01B",0,0,0,.02f/9,0},
+            Case{"Stormdrain_StdE","P_SP02.StormDrainWater_01.M_StormDrainWater_01",0,0,0,.05f,0},
+            Case{"Stormdrain_StdP-StdE_slc","P_SP02.StormDrainWater_01.MD_WaterFoam_01",0,0,0,-.02f,-.5f}}) {
+        Linker lk;
+        load(lk,dir,{test.level});
+        Object* mat=nullptr;
+        for (auto* o : lk.objects()) if (o && o->package && is_material_object(o) && o->path()==test.path) mat=o;
+        if (!mat) throw std::runtime_error(test.path);
+        const auto move=surface_motion(mat,{0,1,1});
+        std::printf("    %s pan %g %g turn %g centre %g %g\n",test.path,move.u,move.v,move.speed,move.cx,move.cy);
+        CHECK(move.active());
+        CHECK_EQ(move.speed,test.turn);
+        CHECK_NEAR(move.u,test.du,1e-7);
+        CHECK_NEAR(move.v,test.dv,1e-7);
+        CHECK_NEAR(move.cx,test.cx,1e-6);
+        CHECK_NEAR(move.cy,test.cy,1e-6);
+        if (test.turn) {
+            const auto expressions=apt::property(mat,"Expressions");
+            bool checked=false;
+            for (int i=0;i<expressions.array().num;++i) {
+                auto* node=expressions.element(i).object();
+                if (!apt::is_a(node,"MaterialExpressionRotator")) continue;
+                CHECK_NEAR(Compiler::number(node,"CenterX",.5f),test.cx,1e-6);
+                CHECK_NEAR(Compiler::number(node,"CenterY",.5f),test.cy,1e-6);
+                CHECK_EQ(Compiler::number(node,"Speed",.25f),test.turn);
+                checked=true;
+            }
+            CHECK(checked);
+        }
+        if (std::string(test.level)=="Escape_St1" || std::string(test.level)=="Stormdrain_StdE") {
+            // The real graph reads a known nonzero RG sample on every lookup.
+            vita::SurfaceEffect field;
+            bake_distortion(mat,{0,1,1},[](Object*) {
+                TextureData texture;
+                texture.format=TextureFormat::A8R8G8B8;
+                texture.srgb=false;
+                auto& mip=texture.mips.emplace_back();
+                mip.width=mip.height=4;
+                for (int i=0;i<16;++i) mip.data.insert(mip.data.end(),{192,48,224,255});
+                return texture;
+            },field);
+            CHECK(field.bends());
+            if (std::string(test.level)=="Escape_St1") {
+                CHECK_EQ(field.tiles_u,2.f);
+                CHECK_EQ(field.tiles_v,2.f);
+                CHECK_NEAR(field.pan_u,.01f,1e-6);
+                CHECK_NEAR(field.sample(25)[2],.25f,1e-6);
+            } else CHECK_NEAR(field.pan_v,-.55f,1e-6);
+        }
+    }
+}
+
+// Read the shipping texture data too. A synthetic, nonzero sample cannot catch a missing
+// mip, a wrong normal unpack range or an empty field in a real draw.
+TEST(me_material_graph_distortion_from_retail_textures) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN"), game=std::getenv("ME_GAME");
+    if (!dir || !game) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN and ME_GAME"); return; }
+    TextureCacheSet owners("",TexturePlatform::GogPC);
+    for (auto& f : fs::recursive_directory_iterator(fs::path(game)/"TdGame"/"CookedPC"))
+        if (f.path().extension()==".upk") owners.add_pc_owner(f.path().stem().string(),f.path().string());
+    const auto read=[&](Object* tex) {
+        TextureData image;
+        std::string error;
+        if (!load_texture(tex,owners,128,&image,&error)) throw std::runtime_error(error);
+        return image;
+    };
+    Linker lk;
+    load(lk,dir,{"Escape_St1","Stormdrain_StdE"});
+    for (auto path : {"P_SP01.WaterSculpture_01.M_WaterSculpture_02",
+                      "P_SP02.StormDrainWater_01.M_StormDrainWater_01",
+                      "WP_RiotShield.M_RiotShield_Glass"}) {
+        Object* material=nullptr;
+        for (auto* o : lk.objects()) if (o && o->package && is_material_object(o) && o->path()==path) material=o;
+        if (!material) throw std::runtime_error(path);
+        vita::SurfaceEffect effect;
+        bake_distortion(material,{0,1,1},read,effect);
+        CHECK(effect.bends());
+        if (!effect.bends()) continue;
+        const auto bounds=std::minmax_element(effect.field.begin(),effect.field.end());
+        std::printf("    %s signed range %g to %g\n",path,
+                    (int(*bounds.first)-128)*effect.scale,(int(*bounds.second)-128)*effect.scale);
+        CHECK(*bounds.first<*bounds.second);
+        CHECK(*bounds.second>128);
+    }
 }
 
 // The PC attaches a static decal with no cached receivers by looking for geometry at its frame.
