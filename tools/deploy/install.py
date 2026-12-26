@@ -6,6 +6,9 @@
     python install.py CONFIG.json verify [--full]
     python install.py CONFIG.json adopt
 
+A packed receipt selects WORK/mepak automatically. Add --mepak to require one.
+An interrupted drive transfer retains a .part file. Its matching prefix is reused.
+
 Only files with a green receipt are sent (release.py). The console keeps the manifest and the
 receipt of what it holds, so an install sends the difference. The receipt goes away first and
 comes back last: a console without one holds an unfinished install, and running install again
@@ -39,6 +42,7 @@ import time
 from pathlib import Path
 
 import card
+import mepak
 from release import (EBOOT, LEVEL_PACK, MANIFEST, RECEIPT, Refused, app_inventory, app_payload,
                      check_level_pack, digests, identity, manifest_text, parse_manifest)
 
@@ -131,6 +135,16 @@ class Console:
             if size != len(data):
                 raise Refused(f"{name}: {size} bytes on the console, {len(data)} sent")
 
+    def put_pack(self, name, source, expected):
+        # FTP restarts an interrupted file. Keep memory bounded for large archives.
+        path = self.path(name)
+        with source.open("rb") as stream:
+            self.ftp.storbinary("STOR " + path, stream, blocksize=262144)
+        parent, _, last = path.rpartition("/")
+        self.folder(parent)[last] = self.ftp.size(path)
+        if self.size(name) != source.stat().st_size or self.sha256(name) != expected:
+            raise Refused("read-back differs: " + name)
+
     def delete(self, name):
         if self.size(name) is not None:
             self.ftp.delete(self.path(name))
@@ -199,6 +213,13 @@ class Drive(Console):
         card.write(self.real(self.path(name)), data)
         self.folder(parent)[last] = len(data)
 
+    def put_pack(self, name, source, expected):
+        path = self.real(self.path(name))
+        card.copy_pack(source, path, expected)
+        parent, _, last = self.path(name).rpartition("/")
+        self.folder(parent).pop(last + ".part", None)
+        self.folder(parent)[last] = path.stat().st_size
+
     def delete(self, name):
         if self.size(name) is not None:
             try:
@@ -258,16 +279,24 @@ def wait_done(connect, limit, clock=time.time, sleep=time.sleep):
 def load(config, override=""):
     """The files to send and their receipt. Refuses anything that the receipt does not describe."""
     out, work = Path(config["out"]).expanduser(), Path(config["work"]).expanduser()
+    path = work / "receipt.json"
+    green = json.loads(path.read_text(encoding="utf-8")) if path.is_file() and not override else {}
+    packed = green.get("mepak")
+    if config.get("require_mepak") and not packed:
+        raise Refused("--mepak requires a packed release receipt")
+    if packed:
+        if not isinstance(packed, dict) or packed.get("format") != mepak.FORMAT:
+            raise Refused("unknown packed release format")
+        out = work / "mepak"
     files = digests(out, skip=(RECEIPT, MANIFEST))
     text = manifest_text(files)
     sha = hashlib.sha256(text.encode()).hexdigest()
-    path = work / "receipt.json"
     if override:
         receipt = dict(version=2, override=override, files=len(files), manifest_sha256=sha)
     elif not path.is_file():
         raise Refused("no receipt: run release.py")
     else:
-        receipt = json.loads(path.read_text(encoding="utf-8"))
+        receipt = green
         if receipt["id"] != identity(receipt):
             raise Refused("the receipt was edited")
         if "app_files" not in receipt:
@@ -281,13 +310,35 @@ def load(config, override=""):
         receipt["id"] = identity(receipt)
     elif receipt["app_files"] != inventory:
         raise Refused("the app files differ from the receipt")
-    check_level_pack(config, files, receipt)
     sent = set(shipped(files, config))
-    for chapter in {name.partition("/")[0] for name in files if name.count("/") == 1 and name.endswith(LEVEL_PACK)}:
-        for name in files:
-            if name not in sent and re.fullmatch(chapter + r"/(?:levels\.(?:vlp|reach)|chapter\.tsv|[EL]\d+/.*\.vsc(?:\.vsl)?)", name):
-                raise Refused("install would omit " + name)
+    archives = {p for p in files if p.endswith(".mepak")}
+    if archives:
+        if not packed or not archives <= sent:
+            raise Refused("packed files require a complete packed release receipt")
+        try:
+            virtual = mepak.view(work, archives)
+        except ValueError as e:
+            raise Refused(str(e)) from e
+        if any(f"{n[:-6]}/levels.vlp" not in virtual for n in archives if n != "base.mepak"):
+            raise Refused("missing packed level directory")
+        # me_stream_pack still checks the original VLP3 cook. The receipt binds
+        # the resulting archive separately, including every scene and sidecar.
+        check_level_pack(config, virtual, receipt)
+    else:
+        if packed:
+            raise Refused("packed release has no archives")
+        check_level_pack(config, files, receipt)
+    check_level_files(files, sent)
     return out, files, text, receipt, app
+
+
+def check_level_files(files, sent, *, packing=False):
+    """Preserve level inputs when host-only filters are applied to the loose stage."""
+    for chapter in {name.partition("/")[0] for name in files if name.count("/") == 1 and name.endswith(LEVEL_PACK)}:
+        required = re.compile(re.escape(chapter) + r"/(?:levels\.(?:vlp|reach)|chapter\.tsv|[EL]\d+/.*\.vsc(?:\.vsl)?)")
+        for name in files:
+            if name not in sent and (required.fullmatch(name) or (packing and name == chapter + "/levels.mirror")):
+                raise Refused("install would omit " + name)
 
 
 # Which zone folder gives a package that several of them hold: Sp01VitaSession::prepare_chapter_content decides on
@@ -381,7 +432,18 @@ CHAPTER = re.compile(r"sp00|sp01_z0|sp01_z2|sp01b|sp0[2-9]")
 
 
 def chapters_in(names):
-    return {n.partition("/")[0] for n in names if "/" in n and CHAPTER.fullmatch(n.partition("/")[0])}
+    return {n.partition("/")[0] for n in names if "/" in n and CHAPTER.fullmatch(n.partition("/")[0])} | {
+        n[:-6] for n in names if n.endswith(".mepak") and mepak.STORY.fullmatch(n[:-6])}
+
+
+def packed_paths(config, owned):
+    packs = [n for n in owned if n.endswith(".mepak")]
+    if not packs:
+        return set()
+    try:
+        return mepak.view(Path(config["work"]).expanduser(), packs)
+    except ValueError as e:
+        raise Refused(str(e)) from e
 
 
 def cleaned_chapters(config, owned):
@@ -389,7 +451,8 @@ def cleaned_chapters(config, owned):
     recipe lost or gained by mistake is refused, and another chapter on the console is never touched unasked."""
     if config.get("chapters") is None:
         raise Refused("the configuration names no chapters: list the ones of this release under \"chapters\"")
-    held, named, removed = chapters_in(owned), set(config["chapters"]), set(config.get("remove_chapters", []))
+    held = chapters_in(set(owned) | packed_paths(config, owned))
+    named, removed = set(config["chapters"]), set(config.get("remove_chapters", []))
     for name in sorted(named | removed):
         if not CHAPTER.fullmatch(name):
             raise Refused("unknown chapter " + name)
@@ -407,6 +470,24 @@ def stale_zone_files(console, owned):
     data, cleaned = console.config["data"], cleaned_chapters(console.config, owned)
     protected = tuple(p.rstrip("/").casefold() + "/" for p in console.config.get("protect", []))
     stale = []
+    virtual = packed_paths(console.config, owned)
+    if virtual:
+        # Loose overrides are intentional. Never erase an untracked or edited
+        # file. A bypass flag keeps the entire existing loose installation.
+        if console.size("loose_files.flag") is not None:
+            print("loose_files.flag present: archives disabled, keeping loose files")
+        else:
+            old, _ = console_state(console)
+            for name in sorted(virtual.intersection(old) - owned):
+                if console.size(name) is None:
+                    continue
+                if name.casefold().startswith(protected):
+                    raise Refused("packed file in protected folder: " + name)
+                if console.sha256(name) == old[name]:
+                    stale.append(name)
+                else:
+                    print("keeping edited loose override", name)
+        owned = owned | virtual
 
     def scan(folder, pattern):
         rows = console.folder(data + "/" + folder, required=True)
@@ -429,6 +510,13 @@ def stale_zone_files(console, owned):
         return dirs
 
     for chapter, size in console.folder(data, required=True).items():
+        if size is not None and chapter.endswith(".mepak") and chapter not in owned:
+            stem = chapter[:-6]
+            if stem in cleaned or (stem == "base" and "package" not in console.config):
+                previous, _ = console_state(console)
+                if chapter not in previous and stem not in console.config.get("remove_chapters", []):
+                    raise Refused("unmanaged archive would shadow loose data: " + chapter)
+                stale.append(chapter)
         if size is not None or chapter not in cleaned:
             continue
         if chapter == "sp00":
@@ -486,13 +574,26 @@ def check_app(changes):
         raise Refused(", ".join(f"{APP}{name}: {reason}" for name, reason in changes.items()))
 
 
-def difference(console, out, files, config, inventory):
+def difference(console, out, files, config, inventory, *, repair=False):
     names = shipped(files, config)
-    stale = stale_zone_files(console, set(names))
+    if repair and any(name.endswith(".mepak") for name in names):
+        # Validate ownership before any writes. Delay hashing loose overrides
+        # until after the transfer, just before deciding which may be deleted.
+        cleaned_chapters(config, set(names))
+        stale = None
+    else:
+        stale = stale_zone_files(console, set(names))
     there, receipt = console_state(console)
     todo, equal = [], []
     for k in names:
         same = console.size(k) == (out / k).stat().st_size
+        if same and k.endswith(".mepak") and (repair or not receipt):
+            # A full read-back failure must be repairable by rerunning install.
+            if console.sha256(k) == files[k]:
+                equal.append(k)
+            else:
+                todo.append(k)
+            continue
         if same and k not in there and console.sha256(k) == files[k]:
             equal.append(k)  # left by an install that stopped or was taken back: no manifest names it, so its bytes were read
         elif not same or there.get(k) != files[k]:
@@ -516,18 +617,33 @@ def protected(console, config):
 def install(console, config, override=""):
     out, files, text, receipt, app = load(config, override)
     check_base(console, receipt)
-    todo, changed, stale, old = difference(console, out, files, config, receipt["app_files"])
+    todo, changed, stale, old = difference(console, out, files, config, receipt["app_files"], repair=True)
     before = protected(console, config)
     if isinstance(console, Drive):
-        console.before_writing(sum((out / k).stat().st_size for k in todo) + sum(len(app[k]) for k in changed))
+        room = sum((out / k).stat().st_size for k in todo) + sum(len(app[k]) for k in changed)
+        for k in todo:
+            if k.endswith(".mepak"):
+                room -= min(console.size(k + ".part") or 0, (out / k).stat().st_size)
+        console.before_writing(room)
     receipt_name, manifest_name = on_card(config)
     console.delete(receipt_name)
     console.delete(DONE)
+    # The old manifest is the only durable ownership record for loose files.
+    # Keep it and the loose data through every archive's complete read-back.
+    # An interruption during cleanup still leaves the remaining names there.
+    pending = []
+    for name in todo:
+        if name.endswith(".mepak"):
+            console.put_pack(name, out / name, files[name])
+        else:
+            pending.append(name)
+    if stale is None:
+        console.listed.clear()
+        stale = stale_zone_files(console, set(shipped(files, config)))
     console.remove_stale(stale)
-    # The manifest only names files that are whole on the console, so a stopped install resumes.
-    whole = {k: files[k] for k in shipped(files, config) if k not in todo}
+    whole = {k: files[k] for k in shipped(files, config) if k not in pending}
     console.put(manifest_name, manifest_text(whole).encode())
-    for i, name in enumerate(todo, 1):
+    for i, name in enumerate(pending, 1):
         data = (out / name).read_bytes()
         if hashlib.sha256(data).hexdigest() != files[name]:
             raise Refused(f"{name} changed during the install")
@@ -535,8 +651,8 @@ def install(console, config, override=""):
         whole[name] = files[name]
         if i % 25 == 0:
             console.put(manifest_name, manifest_text(whole).encode())
-            print(f"{i}/{len(todo)} {name}", flush=True)
-    wrong = [k for k in todo if hashlib.sha256(console.get(k)).hexdigest() != files[k]]
+            print(f"{i}/{len(pending)} {name}", flush=True)
+    wrong = [k for k in pending if hashlib.sha256(console.get(k)).hexdigest() != files[k]]
     if wrong:
         raise Refused("read-back differs: " + ", ".join(wrong[:5]))
     for name in sorted(changed, key=lambda n: (n == EBOOT, n)):
@@ -552,9 +668,34 @@ def install(console, config, override=""):
     say_left_behind(console, receipt)
 
 
+def check_shadows(console, config, names):
+    """Inspect only directories that can contain an archive member, including unlisted files."""
+    virtual = packed_paths(config, names)
+    if not virtual or console.size("loose_files.flag") is not None:
+        return
+    tree = {}
+    for member in virtual:
+        node = tree
+        for part in member.casefold().split("/"):
+            node = node.setdefault(part, {})
+    pending = [("", tree)]
+    while pending:
+        prefix, node = pending.pop()
+        for name, size in console.folder(config["data"] + prefix, required=True).items():
+            child = node.get(name.casefold())
+            if child is None:
+                continue
+            path = prefix + "/" + name
+            if size is None and child:
+                pending.append((path, child))
+            elif size is not None and not child:
+                raise Refused("loose file shadows a packed member: " + path[1:])
+
+
 def read_back(console, out, files, config, inventory):
     """Finish the full read-back after checking the app files."""
     names = shipped(files, config)
+    check_shadows(console, config, names)
     wrong = [k for k in names if console.size(k) != (out / k).stat().st_size]
     if wrong:
         raise Refused(f"{len(wrong)} files have another size: " + ", ".join(wrong[:5]))
@@ -640,12 +781,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("config")
     parser.add_argument("action", choices=("plan", "install", "verify", "adopt"))
+    parser.add_argument("--mepak", action="store_true", help="require a packed receipt (otherwise detected automatically)")
     parser.add_argument("--full", action="store_true", help="verify: read every file back")
     parser.add_argument("--override", default="", metavar="REASON")
     parser.add_argument("--drive", metavar="X:", help="the memory card as a drive of this PC, in place of Wi-Fi")
     parser.add_argument("--files-at", default="", metavar="FOLDER", help="with --drive: where the paths of the configuration begin")
     a = parser.parse_args()
     config = json.loads(Path(a.config).read_text(encoding="utf-8"))
+    if a.mepak:
+        config["require_mepak"] = True
     shell = ["bash", "-c"]
     if a.files_at:
         at_wsl(config, a.files_at)
@@ -662,6 +806,7 @@ def main():
             for name in [*stale, *(console.player_files() if a.drive else [])]:
                 print("would remove", name)
             there_too = {n for n, s in console.folder(config["data"], required=True).items() if s is None and CHAPTER.fullmatch(n)}
+            there_too |= chapters_in(console.folder(config["data"]))
             if there_too - cleaned_chapters(config, shipped(files, config)):
                 print("left alone:", ", ".join(sorted(there_too - cleaned_chapters(config, shipped(files, config)))))
             say_left_behind(console, receipt)

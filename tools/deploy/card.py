@@ -190,3 +190,30 @@ def eject(letter):
             return None
         time.sleep(.1)
     return f"{letter}: is still shown: eject it by hand"
+
+
+def copy_pack(source, path, expected):
+    """Continue a verified prefix, flush, and read back before publishing a pack."""
+    partial = path.with_name(path.name + ".part")
+    if partial.is_symlink() or path.is_symlink():
+        raise Refused("archive path is a link: " + str(path))
+    with source.open("rb") as src:
+        copied = 0
+        if partial.is_file():
+            for chunk in pieces(partial):
+                if src.read(len(chunk)) != chunk:
+                    break
+                copied += len(chunk)
+            src.seek(copied)
+        if copied:
+            print(f"resuming {path.name} at byte {copied}", flush=True)
+        with partial.open("r+b" if partial.exists() else "xb") as dst:
+            dst.truncate(copied)
+            dst.seek(copied)
+            while chunk := src.read(BLOCK):
+                dst.write(chunk)
+            dst.flush()
+            os.fsync(dst.fileno())
+    if sha256(partial) != expected:
+        raise Refused(f"read-back differs: {path.name}")
+    partial.replace(path)
