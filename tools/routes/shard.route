@@ -99,7 +99,7 @@ wait 0.4
 wait 6
 check scraper_before_lobby 3
 
-run -9850 2990 125 35 14
+enter -9850 2990 125 35 14
 run -9320 2980 124 60 5
 run -7980 3020 124 60 6
 run -7600 2900 124 40 4
@@ -110,26 +110,18 @@ wait 0.5
 check Lobby 70
 
 run -5060 2700 540 60 4
-run -5400 3880 518 60 6
-jump -5400 4260 362 120 3
-run -5450 4700 348 60 4
-disarm 8 600 keep
-run -5190 5010 348 50 4
-run -4940 4990 348 50 4
-# On the longer stride, turn farther left before firing. After the turn we are past the second mark.
-near -4940 4990 349 43.5 1
-face -5455 5670 4
-near -4980 4980 349 25 1
-face -5050 5670 4
-gun 1000 6 0.1
-press turn 0.1
-wait 0.4
-gun 900 5 0.1
+# Take the first weapon above the stairs. Clear the opposite landing, then cover the right flank.
+run -4770 3250 540 60 4
+disarm 8 1200 keep
+run -4640 3610 540 60 4
+run -4640 4430 349 60 5
+face -5360 5110 2
+gun 1500 5 0.15
+run -4650 4760 349 60 4
+face -4570 5200 2
+gun 1300 5 0.3
 press weapon 0.1
-disarm 10 700
-wait 5
-run -4800 6300 348 50 5
-run -4680 6330 348 40 4
+run -4680 6330 348 50 6
 run -4640 6640 510 60 5
 run -4620 6860 540 60 5
 disarm 12 1600
@@ -156,7 +148,7 @@ face -5420 8200 2
 hold jump -5420 8550 13261 1
 climb -5420 8480 13545 60 4
 run -5300 8640 13545 40 4
-run -5262 8672 13545 14 3
+run -5258 8670 13545 14 3
 wait 2
 check Elevator_shaft 3
 
@@ -164,7 +156,11 @@ ahead - 0.9
 hold jump -4584 8880 11900 0.1
 ahead - 1
 wait 1
-run -4622 8800 12068 14 3
+# The swing can leave her at either end of the sill. Step off towards the rail.
+near -4574 8779 12070 10 1
+run -4622 8792 12068 14 3
+near -4574 8806 12070 15 1
+run -4622 8809 12068 14 3
 wait 0.3
 hold - -4622 8900 12068 0.2
 wait 0.5
@@ -303,8 +299,10 @@ run 3160 8180 9604 50 5
 run 3440 7880 9604 40 4
 jump 3640 7480 9604 90 3
 run 4100 7380 9604 50 4
-run 4240 6000 9604 50 5
-run 4260 3900 9604 50 7
+# Keep the plant between the runner and the far rifle until the turn for the ramp.
+run 4210 5990 9604 60 5
+run 4040 5450 9604 50 4
+run 4250 3900 9604 50 6
 run 4000 3480 9604 50 4
 run 3900 2920 9604 50 4
 run 3700 2830 9604 30 4
@@ -333,9 +331,10 @@ run -560 180 10316 40 4
 run -640 40 10316 40 4
 run -800 40 10316 30 4
 run -805 760 10700 40 5
-run -560 1100 10700 50 4
-run -300 1240 10700 50 4
-run -1025 1222 10700 14 4
+# Turn back for the jump before reaching the far end of the ramp.
+run -710 1090 10700 50 4
+run -478 1210 10700 45 4
+run -1030 1220 10700 18 4
 hold jump -1840 1215 10500 0.5
 hold - -1840 1215 10460 0.6
 event hang 3
@@ -365,8 +364,8 @@ wait 41
 run -7240 -2250 72668 50 4
 check Server_room 3
 
-wait 14
-run -7080 150 72668 50 4
+# The scripted walk ends when the door opens.
+enter -7080 150 72668 50 18
 run -6900 280 72668 40 3
 run -6800 580 72668 50 3
 run -6400 1500 72672 60 6
@@ -421,15 +420,17 @@ run -6240 4840 72476 40 4
 mount -6190 5050 72668 150 4
 run -6060 5130 72668 60 4
 run -5660 5300 72668 50 4
-run -5520 5600 72668 50 4
-barge -5330 5620 72690 75 4
-barge -5200 5650 72685 60 4
-wait 0.1
-face -5024 5650 2
+# Go through the glass first. Stand against the rack for both blows.
+run -5530 5590 72668 45 4
+run -5405 5610 72690 42 4
+barge -5070 5620 72690 42 5
+event ground 3
+face -4800 5592 2
+wait 0.15
 attack 0.1
-wait 0.6
+wait 1.3
 attack 0.1
-wait 0.6
+wait 0.55
 run -5085 5430 72690 40 4
 run -5030 5350 72690 30 3
 barge -5020 5120 72680 60 4
