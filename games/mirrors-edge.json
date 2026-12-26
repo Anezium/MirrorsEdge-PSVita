@@ -32,6 +32,7 @@
    "/flight-tick": "pictures of a played route",
    "/route-save": "the saves of a played route",
    "/build.receipt": "install.py writes it last",
+   "/base.mepak": "an archive of the common files that an install may choose instead of loose files (docs/ME_MEPak.md)",
    "/frames.off": "a switch of a trial",
    "/device.off": "a switch of a trial",
    "/render-audit": "a switch of a trial",

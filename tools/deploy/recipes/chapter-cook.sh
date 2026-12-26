@@ -31,7 +31,7 @@ ln -s $C/game $X/game; for f in $G/plain/*.upk $S/audio-plain/*.upk; do [ -e $X/
 screen_films $X/plain/*.upk
 echo inputs-ok zones $zones live $live
 VOICES=$(languages voices "$C/game")
-ZONE_OPTIONS="--chapters $T" BANK_OPTIONS="--chapters $T"
+ZONE_OPTIONS="--chapters $T --mirrors" BANK_OPTIONS="--chapters $T"
 for l in $VOICES; do room; ( streamed_bank $ID "$X" $F/audio $l ) & job audio-$l.log; done
 streamed_zones $ID "$X" "$G" $ALL
 gather

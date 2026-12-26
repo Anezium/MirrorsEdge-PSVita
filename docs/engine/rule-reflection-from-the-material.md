@@ -31,6 +31,7 @@ encoded in four signed bytes. The sign of the quaternion's last component record
 After `me_stream_cook` and `me_stream_pack`, run
 `me_mirror_pack levels.vlp chunks chapter-directory levels.mirror`. The deployment packer does this
 when it finds a reflection table. It repeats the pack's vertex weld and writes the frames in that order.
+`cook.sh` and `chapter-cook.sh` cook with `--mirrors`, so each streamed chapter of a release has the file.
 The VMR4 file holds the source digests, material tables, swizzled images and a frame stream per participating
 level. A level read fills the corresponding span of a second vertex stream.
 
