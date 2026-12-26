@@ -242,6 +242,8 @@ int main(void) {
         compile_file("ui_veil_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_decal_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_decal_bright_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_reflection_v", SHARK_VERTEX_SHADER);
+        compile_file("tex_reflection_f", SHARK_FRAGMENT_SHADER);
 
     }
     log_line("done");

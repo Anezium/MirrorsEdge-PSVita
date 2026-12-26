@@ -16,6 +16,7 @@
 #include "core/level_stream_gate.h"
 #include "core/thread_layout.h"
 #include "vita/level_pack.h"
+#include "vita/mirror_file.h"
 #include "vita/scene_lod_stream.h"
 
 namespace amr::vita::levels {
@@ -110,6 +111,7 @@ struct Chunk : LevelTables {
     LevelTexts texts;
     SceneLodStream stream;
     uint32_t level = 0;
+    bool has_frames = false;
     Span vertices, indices, lod;  // Actual claims. The on-disk directory keeps the preferred ranges.
     LevelStreamGate::Ticket ticket = 0;
     bool complete = false, published = false, visible = false;
@@ -163,6 +165,9 @@ public:
 #endif
     // Once per frame. True when the wait after a show (reads_after_show) ends: update has guesses to read.
     bool wait_ended() { return show_wait_ && !--show_wait_; }
+    // Set before the first request. The reader writes only into its own vertex claim.
+    const MirrorFile* reflections_file = nullptr;
+    MirrorFrame* reflection_frames = nullptr;
     void (*before_read)() = nullptr;  // on the reader thread, for a test that plays a slow card
     // The level that the game wants and that has no place yet. It comes when another leaves. The game never stops for it.
     const std::string& no_room() const { return no_room_; }

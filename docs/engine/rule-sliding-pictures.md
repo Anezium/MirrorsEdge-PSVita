@@ -87,7 +87,10 @@ is no eligible draw, no intermediate colour target, or fewer than two scenes fre
 - Chapter 1: 3 materials change. Four of five views are the same to .02 % of the pixels. The fifth looks over far water and
   changes in 1.04 % of the pixels; that water had its first texture before.
 - Chapter 2: the grey walls of the shaft are gone, and so is a white blob that was a light shaft.
-- The water is weaker than in the PC game: it adds 55 to 65 % of the PC's green and blue, 80 % of the red. The ribbons are
+- Far water beside PC pictures from the same two places, mean colour of one box: chapter 1 PC 103 90 135, now 99 90 151,
+  before 238 239 245; chapter 2 PC 140 221 255, now 117 205 255, before 41 42 41. The PC water also has waves and
+  reflects the sky and the sun; ours is flat.
+- The water of the shaft is weaker than in the PC game: it adds 55 to 65 % of the PC's green and blue, 80 % of the red. The ribbons are
   wider and softer, without glints.
 - `tools/cook_check/known.tsv`: 41 rows said "unsupported Panner" or "unsupported Rotator". They are replaced one
   for one, with the same number of draws, so no new surface is allowed. 35 now say `still-picture`: these are the surfaces this

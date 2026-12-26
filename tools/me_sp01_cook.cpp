@@ -28,6 +28,7 @@
 #include <unistd.h>
 #endif
 
+#include "chapter_argument.h"
 #include "core/animtree.h"
 #include "core/audio_data.h"
 #include "core/audio_runtime.h"
@@ -50,6 +51,7 @@
 #include "me_diffuse_material.h"
 #include "me_material_states.h"
 #include "me_mirror_material.h"
+#include "me_mirror_cook.h"
 #include "me_screens.h"
 #include "me_worn_materials.h"
 #include "me_lightmaps.h"
@@ -362,6 +364,7 @@ struct Cook {
     // --pattern-size, --patterns: keep a pattern that repeats apart from what is spread over the surface, for all surfaces
     // where it works or for those of a list, with the size of each. See docs/engine/rule-pattern-apart.md.
     inline static int pattern_size = 0;
+    inline static bool streamed = false;  // intermediate scene for me_stream_pack
     inline static bool no_budget = false;  // a scene to compare with, for no console
     inline static std::map<std::string, int> chosen;
     std::map<int, std::string> pattern_keys;  // by material, of those that are apart
@@ -611,6 +614,59 @@ struct Cook {
         return out;
     }
 
+    // The optional response to the eye. The VSC and all its vertex colours stay untouched.
+    inline static bool mirror_rows = false;
+    std::vector<vita::MirrorFrame> frames;
+    std::map<int,std::string> reflection_rows;
+    std::map<Object*, mirror::Half> halves;
+    std::set<std::string> mirrored_materials;
+    void reflect(int slot, const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh, unsigned first, unsigned count) {
+        const auto& mat = scene.materials.at(slot);
+        const auto uv = baked_uv.find(slot);
+        if (!mirror_rows || (p.cubes.empty() && p.highlight_node < 0) || !p.complete() || p.color < 0 || p.mirror || uv == baked_uv.end() ||
+            (mat.flags & (vita::kMaterialMasked | vita::kMaterialAdditive | vita::kMaterialModulate | vita::kMaterialRunnerVision))) return;
+        const auto texture = mat.texture_index < 0 ? "-" : scene.textures.at(mat.texture_index);
+        const auto key = mat.name + '\t' + texture;
+        if (mirrored_materials.count(key)) return;
+        graph::Probe probe;
+        const int cap = is_backdrop_texture(info.material->package->name(),mat.name) ? max_backdrop : max_diffuse;
+        const auto made = graph::bake(p,[&](Object* tex) { return source(tex,cap); },cap,mesh,first,count,
+                                      graph::scalar(1),false,true,0,.5f,nullptr,graph::Headroom::None,false,&probe);
+        if (!made.valid || probe.places.empty() || made.uv.channel != uv->second.channel ||
+            made.uv.u != uv->second.u || made.uv.v != uv->second.v) return;
+        std::vector<const mirror::Half*> pictures;
+        for (auto* cube : p.cubes) {
+            auto half = halves.find(cube);
+            if (half == halves.end()) half = halves.emplace(cube, mirror::half_of(cube_image(cube), 64)).first;
+            pictures.push_back(&half->second);
+        }
+        const auto seen = mirror::response(probe, pictures);
+        if (seen.moves < .0001f && !seen.look.opacity[2]) return;
+        mirrored_materials.insert(key);
+        Sha256 hash;
+        hash.update(seen.bytes.data(), seen.bytes.size());
+        const auto name = "mirror-" + sha256_hex(hash.digest()) + ".sky";
+        std::ofstream file(dst / name, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(&seen.sky), sizeof seen.sky);
+        file.write(reinterpret_cast<const char*>(seen.bytes.data()), std::streamsize(seen.bytes.size()));
+        if (!file) throw std::runtime_error("cannot write " + name);
+        std::ostringstream row;
+        row << std::setprecision(9) << (p.cubes.empty() ? "-" : p.cubes.front()->path())
+            << '\t' << name << '\t' << seen.moves << '\t' << seen.left;
+        for (const auto* v : {seen.look.at, seen.look.by, seen.look.mean, seen.look.opacity})
+            row << '\t' << v[0] << ' ' << v[1] << ' ' << v[2];
+        reflection_rows.emplace(slot,row.str());
+    }
+    MeCubeImage cube_image(Object* cube) {
+        const char* sides[] = {"FacePosX","FaceNegX","FacePosY","FaceNegY","FacePosZ","FaceNegZ"};
+        MeCubeImage image;
+        for (int f = 0; f < 6; ++f) {
+            const ads::Plane plane(source(apt::property(cube,sides[f]).object(),256));
+            image.faces[f].side = plane.w;
+            for (int y = 0; y < plane.h; ++y) for (int x = 0; x < plane.w; ++x) image.faces[f].pixels.push_back({plane.at(x,y,0),plane.at(x,y,1),plane.at(x,y,2)});
+        }
+        return image;
+    }
     // What each pattern that stands apart costs: me_texture_need --against ranks them.
     void write_patterns() {
         std::map<int, std::map<std::string, size_t>> light;  // bytes of the light charts, by material and level
@@ -729,7 +785,7 @@ struct Cook {
         vita::SceneMaterial mat;
         std::string rule = " mirror-of=" + std::to_string(slot);
         const auto base = baked_uv.find(int(slot));
-        if (part && why.empty() && (base == baked_uv.end() || !lower_added(info,part->factor,mesh,first,count,mat,rule))) why = "mirror-not-baked";
+        if (part && why.empty() && (base == baked_uv.end() || !lower_added(info,part->factor,mesh,first,count,mat,rule,&base->second))) why = "mirror-not-baked";
         if (const auto uv = baked_uv.find(at); why.empty() && mat.texture_index >= 0 &&
             (uv == baked_uv.end() || uv->second.channel != base->second.channel || uv->second.u != base->second.u ||
              uv->second.v != base->second.v)) why = "mirror-repeats-otherwise";  // they share the vertices
@@ -1040,7 +1096,8 @@ struct Cook {
 
     // Any other additive surface that does not depend on the eye: its light is an image.
     bool lower_added(const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh,
-                     unsigned first, unsigned count, vita::SceneMaterial& mat, std::string& rule) {
+                     unsigned first, unsigned count, vita::SceneMaterial& mat, std::string& rule,
+                     const MaterialCoordinates* shared_uv = nullptr) {
         const bool live = graph::streams(p,4) & graph::view_input;
         if (!p.complete() || p.color < 0 || p.emitter || live) {
             ++diagnostics;
@@ -1049,11 +1106,22 @@ struct Cook {
             return false;
         }
         auto load = [&](Object* tex) { return source(tex, max_diffuse); };
-        auto out = graph::bake(p, load, max_diffuse, mesh, first, count);
+        int chart_channel = -1;
+        const auto bake_factor = [&](graph::Vec scale) {
+            return graph::bake(p, load, max_diffuse, mesh, first, count, scale, false, true, 0, .5f,
+                               nullptr, graph::Headroom::None, false, nullptr, chart_channel);
+        };
+        auto out = bake_factor(graph::scalar(1));
+        if (shared_uv && mesh && out.valid && !out.image.mips.empty() &&
+            shared_uv->u == 1 && shared_uv->v == 1 &&
+            (out.uv.channel != shared_uv->channel || out.uv.u != 1 || out.uv.v != 1)) {
+            chart_channel = shared_uv->channel;
+            out = bake_factor(graph::scalar(1));
+        }
         graph::Vec factor = graph::scalar(1);
         for (int k = 0; k < 3; ++k) factor[k] = out.peak[k];
         // Light may be brighter than one, or very dim. Give each channel the full range of the image.
-        if (out.valid && !out.image.mips.empty()) out = graph::bake(p, load, max_diffuse, mesh, first, count, factor);
+        if (out.valid && !out.image.mips.empty()) out = bake_factor(factor);
         if (!out.valid) {
             ++diagnostics;
             rule += " diagnostic=unrepresentable-UV-or-value";
@@ -1340,23 +1408,32 @@ struct Cook {
             mat.name = name.name();
         }
         scene.materials.push_back(std::move(mat));
+        if (compiled) reflect(int(scene.materials.size())-1,info,p,mesh,first,count);
         if (compiled) add_looks(states,info,mesh,first,count,shaded,loi);
-        if (compiled && p.mirror) {
+        // The base of a material has a sky for the picture of its mirror when the map stands behind a menu, or black. The two looks
+        // of the mirror need the picture itself.
+        graph::Settings plain;
+        plain.sky = sky;
+        plain.film = [](Object* t) { return screens.find(t) != nullptr; };
+        plain.reflects = reflects;
+        plain.still = still;
+        if (highlights) plain.load = [this](Object* tex) { return source(tex,64); };
+        std::optional<graph::Program> behind_menu;
+        if (compiled && sky_light && !special && obj) {
+            plain.keep_dark = settable->count(obj) != 0;
+            behind_menu = graph::Compiler(obj,plain).compile(info.blend);
+        }
+        const auto& glass = behind_menu ? *behind_menu : p;
+        if (compiled && glass.mirror) {
             // Under the picture the surface has its own colour only: the highlights of the sun would stand over the picture as a
             // grey veil. The surface keeps them for a console that draws no mirrors.
-            graph::Settings plain;
-            plain.sky = sky;
-            plain.film = [](Object* t) { return screens.find(t) != nullptr; };
-            plain.reflects = reflects;
-            plain.still = still;
             plain.keep_dark = settable->count(obj) != 0;
-            if (highlights) plain.load = [this](Object* tex) { return source(tex,64); };
             plain.highlight = false;
             MaterialState under;
             under.program = graph::Compiler(obj,plain).compile(info.blend);
             under.look.mirror = "UNDER";
             if (states.empty() && !under.program.same(p)) add_looks({under},info,mesh,first,count,shaded,loi);
-            add_mirror(info,p,mesh,first,count,!glows_only(obj),size_t(it->second));
+            add_mirror(info,glass,mesh,first,count,!glows_only(obj),size_t(it->second));
         }
         if (compiled && !film_file.empty()) {
             // No draw uses it: it says which film the surface shows.
@@ -1459,6 +1536,27 @@ struct Cook {
                 else if (light && light->type == MeLightMap::Type::Atlas) {
                     v.u2 = float_to_half(pair(channel)[0]);
                     v.v2 = float_to_half(pair(channel)[1]);
+                }
+                if (mirror_rows && !is_beam) {
+                    struct { Vec3 normal, tangent; float side; } frame;
+                    frame.normal = pose ? pose->normal(src.normal) : src.normal;
+                    frame.tangent = pose ? pose->direction(src.tangent) : src.tangent;
+                    {   // The binormal points along V of the first channel.
+                        const auto* t = &indices[j - (j - first) % 3];
+                        const auto at = [&](int c) { const auto q = verts[t[c]].pos; return pose ? pose->point(q) : q; };
+                        const auto a = at(0), b = at(1), c = at(2);
+                        const float e[3] = {b.x-a.x,b.y-a.y,b.z-a.z}, f[3] = {c.x-a.x,c.y-a.y,c.z-a.z};
+                        const auto &p = verts[t[0]], &q = verts[t[1]], &r = verts[t[2]];
+                        const float s1 = q.u-p.u, t1 = q.v-p.v, s2 = r.u-p.u, t2 = r.v-p.v, area = s1*t2-s2*t1;
+                        const auto &n = frame.normal, &x = frame.tangent;
+                        const float y[3] = {n.y*x.z-n.z*x.y,n.z*x.x-n.x*x.z,n.x*x.y-n.y*x.x};
+                        float dot = 0;
+                        for (int k = 0; k < 3; ++k) dot += (f[k]*s1-e[k]*s2)*(area < 0 ? -1.f : 1.f)*y[k];
+                        frame.side = dot < 0 ? -1.f : 1.f;
+                    }
+                    const double n[3] = {frame.normal.x, frame.normal.y, frame.normal.z}, t[3] = {frame.tangent.x, frame.tangent.y, frame.tangent.z};
+                    frames.resize(scene.vertices.size()+1);
+                    frames.back() = me::mirror::turn(n, t, frame.side);
                 }
                 scene.vertices.push_back(v);
                 if (emitted_normals) emitted_normals->push_back(pose ? pose->normal(src.normal) : src.normal);
@@ -2410,6 +2508,23 @@ struct Cook {
                 a.first_vertex != b.first_vertex || a.vertex_count != b.vertex_count)
                 throw std::runtime_error("changed draw: " + std::to_string(i));
         }
+        // The shared catalog has now replaced local image names by the names in the VSC.
+        // An ordinary recook in a reused stage must not opt in via a stale table.
+        fs::remove(dst / "mirrors.tsv");
+        fs::remove(dst / "mirror.frames");
+        if (mirror_rows && !reflection_rows.empty()) {
+            std::ofstream table(dst / "mirrors.tsv");
+            table << "material\ttexture\tcube\tsky\tmoves\tleft\tat\tby\tmean\topacity\n";
+            for (const auto& [slot,row] : reflection_rows) {
+                const auto& m = scene.materials.at(slot);
+                table << m.name << '\t' << (m.texture_index < 0 ? "-" : scene.textures.at(m.texture_index)) << '\t' << row << '\n';
+            }
+            if (!table) throw std::runtime_error("cannot write mirrors.tsv");
+            frames.resize(scene.vertices.size());
+            std::ofstream out(dst / "mirror.frames", std::ios::binary);
+            if (!out.write(reinterpret_cast<const char*>(frames.data()), std::streamsize(frames.size()*sizeof(frames[0]))))
+                throw std::runtime_error("cannot write reflection frames");
+        }
         size_t arena = 0, bytes = 0;
         for (const auto& name : reread.textures)
             bytes += vita_check((texture_dir / name).string(), arena);
@@ -2424,7 +2539,12 @@ struct Cook {
                   << " dedup=" << texture_dedups << '\n';
         // With every pattern apart the scene is only measured: no console gets it.
         const bool measured = (pattern_size && chosen.empty()) || no_budget;
-        if (!measured && max_diffuse == 128 && gpu > 85u * 1024 * 1024)
+        // The level pack puts vertices in user memory. Its final bank check includes
+        // all the levels that can be resident together, with their lights and LODs.
+        if (streamed) {
+            if (!measured && gpu_user_vb > 80u * 1024 * 1024)
+                throw std::runtime_error("streamed zone texture+index CDRAM exceeds 80 MiB");
+        } else if (!measured && max_diffuse == 128 && gpu > 85u * 1024 * 1024)
             throw std::runtime_error("static scene exceeds 85 MiB CDRAM budget: " + std::to_string(gpu >> 20) + " MiB");
         if (!measured && max_diffuse > 128 && gpu_user_vb > 85u * 1024 * 1024)
             throw std::runtime_error("HD texture+index CDRAM exceeds 85 MiB budget");
@@ -2692,15 +2812,26 @@ void lod(const fs::path& bin, const fs::path& scene, const std::string& stem) {
 #endif
 }
 
+// The live sets that need a scene of their own.
+std::vector<size_t> live_scenes(const campaign::ChapterSpec& spec, const fs::path& plain) {
+    return campaign::live_sets_with_new_pictures(spec, [&](const std::string& level) {
+        return !campaign::drawn_class((plain / (level + ".upk")).string()).empty();
+    });
+}
+
 // Even a single --set invocation must see the same lights and the same walls. Keep
 // this linker separate from the zone used for collision, materials and checkpoints.
 me::story_cook::ChapterLights chapter_lights(const campaign::ChapterSpec& spec, const fs::path& data,
-                                            const fs::path& input, bool late) {
+                                            const fs::path& input, bool late,
+                                            const std::vector<size_t>& live) {
     me::story_cook::ChapterLights result;
     // Visit each source map once, in its first authored restore. A union of two
     // restores is not itself a valid world and may contain incompatible scripts.
     std::vector<Levels> sets;
     for (const auto& zone : spec.zones) sets.push_back(late ? campaign::scene_levels(spec, zone) : zone);
+    // Keep the neighbours of existing scenes unchanged when a live set adds a new light source.
+    const auto scenes = sets;
+    for (size_t i : live) sets.push_back(spec.live_sets.at(i));
     for (const auto& levels : sets) {
         if (std::all_of(levels.begin(), levels.end(), [&](const auto& name) { return result.maps.count(name); }))
             continue;
@@ -2715,9 +2846,10 @@ me::story_cook::ChapterLights chapter_lights(const campaign::ChapterSpec& spec, 
             const auto& name = rt.linker.packages()[n]->name();
             if (std::find(levels.begin(), levels.end(), name) == levels.end() || result.maps.count(name)) continue;
             // The movers of a checkpoint's levels keep the lights of those; a late level sees all that is there with it.
-            const bool listed = std::any_of(spec.zones.begin(), spec.zones.end(),
-                [&](const auto& zone) { return std::find(zone.begin(), zone.end(), name) != zone.end(); });
-            result.neighbours[name] = me::mover_levels(listed ? spec.zones : sets, name);
+            auto& neighbours = result.neighbours[name];
+            neighbours = me::mover_levels(spec.zones, name);
+            if (neighbours.empty()) neighbours = me::mover_levels(scenes, name);
+            if (neighbours.empty()) neighbours = me::mover_levels(sets, name);
             cook.gathering = &result.maps[name];
             for (auto* obj : rt.linker.package_exports(n)) cook.collect(obj);
         }
@@ -2917,7 +3049,7 @@ int main(int argc, char** argv) try {
     if (argc < 3) {
         std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] [--no-budget] [--pattern-size 128|256|512] "
                      "[--only boot,link,collision,scene[,audio]] [--chapters table] [--survey file] [--zone z0|pt2|all | "
-                     "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] | --backdrop map [--light 512]] [--no-highlights] [--no-beams-behind] [--no-late-levels] [--screens <me_screen_frames.py>] [--no-screen-times]\n";
+                     "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] [--streamed] | --backdrop map [--light 512]] [--no-highlights] [--mirrors] [--no-beams-behind] [--no-late-levels] [--screens <me_screen_frames.py>] [--no-screen-times]\n";
         return 2;
     }
     std::cout << std::unitbuf;
@@ -2933,9 +3065,11 @@ int main(int argc, char** argv) try {
         const std::string key = argv[i];
         if (key == "--shared-textures") { shared = true; continue; }
         if (key == "--no-late-levels") { late_too = false; continue; }  // the zones as before docs/engine/rule-late-levels.md
+        if (key == "--streamed") { me::story_cook::Cook::streamed = true; continue; }
         if (key == "--no-budget") { me::story_cook::Cook::no_budget = true; continue; }
         if (key == "--no-screen-times") { me::story_cook::Cook::screen_times = false; continue; }
         if (key == "--no-beams-behind") { me::story_cook::Cook::beams_behind = false; continue; }
+        if (key == "--mirrors") { me::story_cook::Cook::mirror_rows = true; continue; }
         if (key == "--no-highlights") { me::story_cook::Cook::highlights = false; continue; }
         require(++i < argc && *argv[i], "missing value: " + key);
         const std::string value = argv[i];
@@ -2988,6 +3122,8 @@ int main(int argc, char** argv) try {
         else if (key == "--zone" && (value == "z0" || value == "pt2" || value == "all")) zone = value;
         else throw std::runtime_error("invalid option: " + key + " " + value);
     }
+    require(!me::story_cook::Cook::streamed || (shared && !chapter.empty() && !backdrop),
+            "--streamed requires --chapter and --shared-textures");
     const auto run = [&](const char* task) { return tasks.empty() || tasks.count(task); };
     if (!chapter.empty()) {
         const auto* spec = campaign::chapter_for_id(chapter);
@@ -3000,9 +3136,15 @@ int main(int argc, char** argv) try {
         StagedPackages staged;
         const auto selection = selected_sets(*spec, sets);
         me::story_cook::ChapterLights lights;
-        if (run("scene") && spec->zones.size() > 1) {
+        const auto live = run("scene") ? live_scenes(*spec, input / "plain") : std::vector<size_t>{};
+        const auto needs_scene = [&](const CookSet& set) {
+            return set.zone < spec->zones.size() ||
+                   std::find(live.begin(), live.end(), set.zone - spec->zones.size()) != live.end();
+        };
+        if (run("scene") && spec->zones.size() + live.size() > 1 &&
+            std::any_of(selection.begin(), selection.end(), needs_scene)) {
             survey.zone = spec->id;
-            survey.run(spec->persistent, "lighting", "", [&] { lights = chapter_lights(*spec, data, input, late_too); });
+            survey.run(spec->persistent, "lighting", "", [&] { lights = chapter_lights(*spec, data, input, late_too, live); });
         }
         for (const auto& set : selection) {
             const auto& levels = spec->providers(set.zone);
@@ -3034,7 +3176,12 @@ int main(int argc, char** argv) try {
                 campaign::prepare_collision_cook(world);
                 collisions(rt.linker, levels, dir / "collision", true);
             }
-            const auto late = late_too ? campaign::late_levels(*spec, levels) : Levels{};
+            if (run("scene") && !needs_scene(set)) {
+                std::cout << label << " needs no scene: all pictures already covered\n";
+                continue;
+            }
+            // Live sets already describe the whole load action. Only a restore can gain late levels.
+            const auto late = late_too && set.zone < spec->zones.size() ? campaign::late_levels(*spec, levels) : Levels{};
             if (run("scene")) survey.run(levels.front(), "scene", set.checkpoint, [&] {
                 const auto cook = [&](MeRuntime& runtime, World& w) {
                     cook_scene(runtime, w, data, input, dir / "scene", levels, limit, set.checkpoint,

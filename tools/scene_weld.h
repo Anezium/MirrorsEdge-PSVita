@@ -56,7 +56,7 @@ inline bool same_order(const SceneLods& lod, const std::vector<const SceneLodClu
 // Run after simplification and UV mapping. Only the LOD lists are submitted.
 // The source draws and vertices remain available for the original centroids.
 inline void weld(const SceneData& scene, SceneLods& lod, std::vector<SceneDraw>& draws,
-                 std::vector<SceneVertex>& vertices) {
+                 std::vector<SceneVertex>& vertices, std::vector<uint32_t>* mapping = nullptr) {
     draws = scene.draws;
     const auto keep = window_endpoints(draws, lod);
     std::vector<std::vector<const SceneLodCluster*>> clusters(draws.size());
@@ -93,6 +93,7 @@ inline void weld(const SceneData& scene, SceneLods& lod, std::vector<SceneDraw>&
     }
     if (next != remap.size()) throw std::runtime_error("unowned weld vertices");
     for (auto& index : lod.indices) index = remap.at(index);
+    if (mapping) *mapping = std::move(remap);
 }
 
 } // namespace amr::vita::packing

@@ -345,6 +345,9 @@ bool Resident::load(Chunk& chunk) {
                                              pools_.address(Index, chunk.indices), options_, chunk,
                                              reach == reaches_.levels.end() ? nullptr : &reach->second))
         return false;
+    chunk.has_frames = reflections_file && reflection_frames &&
+        reflections_file->read_frames(l.name, reflection_frames + chunk.vertices.start / sizeof(SceneVertex),
+                                      chunk.vertices.bytes / sizeof(SceneVertex));
     mark_.decoded = engine_clock_us();
     std::vector<uint32_t> rows;
     // Whole bands of rows, near the 128 KiB of the other reads. The place of the picture is only written, never read.

@@ -239,9 +239,23 @@ struct Node {
 
 inline Vec scalar(float v) { return {v,v,v,v}; }
 
+// The three directions of a light map, in the frame of the surface (x, y, z of each).
+inline constexpr float kLightDirections[3][3] = {{0,.81649658f,.57735027f}, {-.70710678f,-.40824829f,.57735027f},
+                                                 {.70710678f,-.40824829f,.57735027f}};
+
+inline float highlight_in_direction(const Vec& r, float power) {
+    float sum = 0;
+    for (const auto& d : kLightDirections)
+        sum += std::pow(std::max(0.f,r[0]*d[0]+r[1]*d[1]+r[2]*d[2]),power+1);
+    return sum;
+}
+
 struct Program {
     std::vector<Node> code;
     std::vector<Object*> textures;
+    std::vector<Object*> cubes;  // what the reflections of the graph read
+    int highlight_node = -1;  // the mean multiplier of SpecularColor, replaced only for a known view
+    float highlight_power = 15;
     // Channel provenance is transactional with its pin; never treat a texture
     // as control-only if DiffuseColor/EmissiveColor failed and rolled back.
     std::set<Object*> controls, rgb_inputs;
@@ -325,7 +339,10 @@ struct Program {
                 continue;
             }
             if (n.op == Op::Vertex) { out = vertex; continue; }
-            if (n.op == Op::Constant || n.op == Op::Cube) { out = n.value; continue; }
+            if (n.op == Op::Constant || n.op == Op::Cube) {
+                out = look && int(j) == highlight_node ? scalar(highlight_in_direction(look->reflection, highlight_power)) : n.value;
+                continue;
+            }
             if (n.op == Op::Fresnel) {
                 // Midpoint of the authored facing/grazing range when the
                 // camera is unknown. Tests can supply the actual N.V.
@@ -467,10 +484,6 @@ inline Vec reflected_light(const std::string& cube) {
     if (cube == "M_GenericCubemaps.Outdoors.CM_GenericOutdoors") return {.293f,.357f,.583f,1};
     return {.18f,.18f,.18f,1};
 }
-
-// The three directions of a light map, in the frame of the surface (x, y, z of each).
-inline constexpr float kLightDirections[3][3] = {{0,.81649658f,.57735027f}, {-.70710678f,-.40824829f,.57735027f},
-                                                 {.70710678f,-.40824829f,.57735027f}};
 
 // Calls `use` with directions that reflect the view, as often as the pixels of a flat surface show them from anywhere.
 template<class Use>
@@ -740,7 +753,10 @@ struct Compiler {
                 // Neutral incident radiance proxy. Keep the actual graph's
                 // reflection weights, tint, exponent and desaturation.
                 p.reflection = true;
-                return p.emit({Op::Cube,0,0,0,settings.load ? mean_reflection(shown_cube(t,settings.sky),settings.load) : reflected_light(t->path()),4});
+                auto* cube = shown_cube(t,settings.sky);
+                if (std::find(p.cubes.begin(),p.cubes.end(),cube) == p.cubes.end()) p.cubes.push_back(cube);
+                const int face = int(std::find(p.cubes.begin(),p.cubes.end(),cube)-p.cubes.begin());
+                return p.emit({Op::Cube,face,0,0,settings.load ? mean_reflection(cube,settings.load) : reflected_light(t->path()),4});
             }
             if (settings.mirror && apt::is_a(t,"TextureRenderTarget2D")) {
                 p.reflection = true;
@@ -948,7 +964,10 @@ struct Compiler {
                 }
                 return copies[id] = p.emit(n);
             };
-            const int light = p.emit({Op::Multiply,copy(colour),p.constant(highlight(power))});
+            const int pattern = copy(colour);
+            p.highlight_power = power;
+            p.highlight_node = p.constant(highlight(power));
+            const int light = p.emit({Op::Multiply,pattern,p.highlight_node});
             p.color = p.emit({Op::Add,diffuse,light});
             // What was only read for its mean must not ask for its texels.
             for (size_t i = saved.code.size(); i < p.code.size(); ++i)
@@ -1467,6 +1486,15 @@ inline float headroom_gain(const std::vector<float>& rgb, Headroom to) {
     return std::ceil(std::min(gain,2.55f)*100.f-.01f)/100.f;
 }
 
+// Some places of a baked picture with the program that made it, to ask what they show under another light or angle.
+struct Probe {
+    static constexpr int side = 8;
+    Program program;
+    std::vector<ads::Plane> images;
+    std::vector<Streams> places;
+    std::vector<Vec> vertex;
+};
+
 // One surface fades where the eye is about to touch it, another one far away. The picture of both is the one that covers
 // most, close by or from across a room. `compile` takes the distance.
 template<class Compile>
@@ -1544,7 +1572,8 @@ template<class Load>
 Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh = nullptr,
             unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false,
             bool shaded = true, float least_emission = 0, float light = .5f, std::vector<float>* linear = nullptr,
-            Headroom headroom = Headroom::None, bool exact_emission = false) {
+            Headroom headroom = Headroom::None, bool exact_emission = false, Probe* probe = nullptr,
+            int chart_channel = -1) {
     Result out;
     Program p = source;
     if (!p.complete() || (p.color < 0 && p.alpha < 0)) return out;
@@ -1562,7 +1591,15 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     std::vector<Streams> table;
     int side = limit;  // of a picture in a chart
     std::vector<std::vector<Streams>> sheets;  // the chart of each sheet of a mesh whose sheets lie on each other
-    if (mixed && mesh && mesh->lightmap_channel >= 0 && mesh->lightmap_channel < 4 &&
+    // A second pass on the same vertices can require the chart of the first pass,
+    // even if its own graph only reads one of the source UV channels.
+    if (chart_channel >= 0) {
+        if (!mesh || chart_channel >= channels || chart_channel >= 4) return out;
+        table = chart(*mesh,first,count,chart_channel,limit,limit,vertex ? &colors : nullptr);
+        if (table.empty()) return out;
+        out.uv.channel = chart_channel;
+        mixed = true;
+    } else if (mixed && mesh && mesh->lightmap_channel >= 0 && mesh->lightmap_channel < 4 &&
         unsigned(mesh->lightmap_channel) < mesh->num_tex_coords && limit >= 4 && !(limit&(limit-1))) {
         out.uv.channel = mesh->lightmap_channel;
         table = chart(*mesh,first,count,out.uv.channel,limit,limit,vertex ? &colors : nullptr);
@@ -1686,6 +1723,17 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     std::vector<float> rgb(w*h*3), alpha(pack ? w*h : 0), glow(p.glow >= 0 ? w*h*3 : 0);
     if (p.glow >= 0) headroom=Headroom::None;
     const float over = headroom == Headroom::None ? 1.f : headroom_scale(2.55f,headroom);  // the most that the gain of a material holds
+    if (probe) {
+        *probe = {p,sources,{},{}};
+        for (int j=0;j<Probe::side*Probe::side;++j) {
+            const int x=(2*(j%Probe::side)+1)*w/(2*Probe::side), y=(2*(j/Probe::side)+1)*h/(2*Probe::side);
+            Streams uv;
+            if (mixed) uv=table[y*w+x];
+            else uv.fill({(x+.5f)/w/out.uv.u,(y+.5f)/h/out.uv.v});
+            probe->places.push_back(uv);
+            probe->vertex.push_back(vertex ? colors[y*w+x] : scalar(1));
+        }
+    }
     if (linear) linear->resize(rgb.size());  // the colour before the factor, the limit at one and BC1
     for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
         int i=y*w+x;

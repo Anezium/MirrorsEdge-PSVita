@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "vita/me_scene_material.h"
+#include "vita/mirror_upload.h"
 #include "vita/render.h"
 
 namespace amr { namespace vita {
@@ -31,7 +32,7 @@ bool Renderer::create_mirror(LogFn log) {
                                                             SCE_GXM_MULTISAMPLE_NONE, nullptr, prog_tex_lit_v_.gxm, &m.fs);
     log_gxm(rc, "CreateFragmentProgram(tex_mirror)", log);
     if (rc < 0) return false;
-    return create_second(m.picture, mirror_lines > 272 ? 640 : 480, mirror_lines, kMirrorIndices, log);
+    return create_second(m.picture, mirror_lines > 272 ? 640 : 480, mirror_lines, mirror_index_capacity(scene_draws_), log);
 }
 
 void Renderer::release_mirror() {
