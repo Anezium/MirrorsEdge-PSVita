@@ -1,0 +1,45 @@
+---
+title: Stripped PC packages and seekable MPK1 chapter archives
+kind: format
+scope: game
+status: host-proven
+commits: [735b39518, df1ac8185]
+files: [tools/me_strip_upk.cpp, tools/upk_stripper.h, tools/me_pack_container.cpp, src/core/mesh.cpp, src/core/collision.cpp, src/core/level_collision.cpp, src/core/vfs.cpp, src/vita/me_main.cpp, tests/unit/test_upk_stripper.cpp, tests/unit/test_mepak_vfs.cpp, tests/tool/check_mepak_flight.py]
+games: [Mirror's Edge]
+---
+## Problem
+A staged chapter repeats packages, collision and object bodies in several zones. PC render and sound data
+also survive their conversion to the console formats. The game still seeks into the packages during play.
+
+## Cause
+The linker needs stable table indices, tagged properties and some native bodies. Collision identities
+include the source size and digest. A test for a change to console kDOP decoding also used export size as
+a shortcut, so removing a PC render buffer could change a key even with unchanged geometry.
+
+## Change
+After all loose cooks, copy the v536/43 tables through the end of the export map. Rewrite only serial sizes
+and offsets. Keep fields and required native bodies whole, and keep the bounds after the static mesh prefix.
+Regenerate AMB1 bodies with a chapter stamp and update the validated ALC3 source keys and samples.
+MPK1 stores one payload per SHA-256 digest and indexes the paths by hash and spelling. Independent 64 KiB
+LZ4 blocks have a CRC each. Already compressed AMB, VTP and VAP assets use direct reads.
+
+## Why it is safe
+The wide-index flag versions a correction to the big-endian console reader. For every Mirror's Edge package
+the collision cook takes the separate little-endian `parse_pc_collision` path. It requires eight bytes per
+triangle and has always read three vertex indices and a section as unsigned 16-bit values with range checks.
+An index above 32767 therefore needs no change of decoder or key. The console trace metadata reader skips
+these packages, so its missing-data fallback could only add a spurious `kdop-u16-1` suffix. Returning false
+for this profile leaves the other game's fallback intact. It says nothing about the maximum PC vertex number.
+
+## Proof
+Compared all exports in 239 Flight package paths (67 unique packages) before and after stripping. The host
+read back all 2,238 packed paths by SHA-256. Seeds 1, 2 and 3 reached Plaza with no deaths in loose,
+stripped and packed runs. Player, camera and state traces matched byte for byte per seed. The three
+final world hashes were `4ab73412cb0345d4`, `f8a8a0f87f2d8488` and `d410ffdfca95ad2f`.
+The g20 Flight stage went from 3,932,322,876 to 719,587,152 bytes with all nine zone scenes retained.
+
+## Limits and reuse
+Cook collision, sound and scenes before stripping. Keep original packages for future cooks. A new profile
+needs its own native-body audit. Each MPK1 archive must fit in a signed 32-bit file length. Two shared
+reader slots use 192 KiB of scratch each. Loose files win, and a loose_files.flag at the data root disables
+mounting. Host tests do not establish console memory headroom or boot time.
