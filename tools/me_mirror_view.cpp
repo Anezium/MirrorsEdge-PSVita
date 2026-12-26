@@ -21,6 +21,7 @@
 #include "core/world.h"
 #include "me_path_view.h"
 #include "vita/me_scene_material.h"
+#include "vita/mirror_upload.h"
 #include "vita/post_lut.h"
 
 namespace fs = std::filesystem;
@@ -100,9 +101,7 @@ int run(std::map<std::string, std::string>& arg) {
         vita::SceneLods lods;
         if (!vita::load_scene_file(file.string(), &scene, &why) ||
             !vita::load_scene_lods(file.string() + ".vsl", file.string(), scene, &lods, &why, false)) fail(file.string() + ": " + why);
-        size_t whole = 0;
-        for (const auto& draw : scene.draws) whole += draw.index_count;
-        room = arg.count("--room") ? std::stoul(arg["--room"]) : vita::mirror_index_capacity(whole);
+        room = arg.count("--room") ? std::stoul(arg["--room"]) : vita::mirror_index_capacity(scene.draws);
         if (!zone.open(std::move(scene), std::move(lods), &why)) fail(file.string() + ": " + why);
     }
     auto& scene = zone.scene;

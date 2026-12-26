@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: host-proven
 commits: [cb2ae73e, d15310f4, 593e1566, 5a108e57, af27909e, 99ffaf31]
-files: [tools/me_material_states.h, tools/me_diffuse_material.h, tools/me_waves_material.h, tools/me_sp01_cook.cpp, src/core/me_waves.h, src/vita/me_title_city.cpp, src/vita/render.cpp, shaders/tex_waves_f.cg, tests/unit/test_me_waves.cpp, tests/unit/test_me_mirror.cpp, tools/me_mirror_view.cpp, src/vita/render_mirror.cpp, src/vita/second_view.h, src/vita/render.h]
+files: [tools/me_material_states.h, tools/me_diffuse_material.h, tools/me_waves_material.h, tools/me_sp01_cook.cpp, src/core/me_waves.h, src/vita/me_title_city.cpp, src/vita/render.cpp, shaders/tex_waves_f.cg, tests/unit/test_me_waves.cpp, tests/unit/test_me_mirror.cpp, tools/me_mirror_view.cpp, src/vita/render_mirror.cpp, src/vita/mirror_upload.h, src/vita/second_view.h, src/vita/render.h]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -35,6 +35,9 @@ In the city behind the menu the building of the chosen chapter stayed white, the
 - The place of a copy stays under one picture, so it keeps its precision after hours.
 
 ## Proof
+- Fixed scenes allocate the mirror during upload after the draw list is populated. Streaming allocates
+  it when the level display opens. The host and Vita sum the same draw counts.
+  `me_mirror_upload_counts_the_draws_before_allocating` checks the empty, fixed and oversized cases.
 - `me_waves_match_and_survive_the_name`, `me_waves_refuse_another_graph`, `me_waves_keep_their_place_after_hours`.
 - `me_mirror_factor_uses_the_surface_chart` and `me_mirror_small_scene_holds_the_whole_reflected_view`.
 - On g21, `--backdrop TdMainMenu --light 512 --max-diffuse 256` gave 45 draws and 107 materials. The new

@@ -3,6 +3,7 @@
 #include "../../tools/me_mirror_material.h"
 #include "test.h"
 #include "vita/me_scene_material.h"
+#include "vita/mirror_upload.h"
 #include "vita/second_view.h"
 
 using namespace amr;
@@ -126,6 +127,18 @@ TEST(me_mirror_small_scene_holds_the_whole_reflected_view) {
     CHECK_EQ(vita::mirror_index_capacity(93152 * 3), 93152u * 3);
     CHECK_EQ(vita::mirror_index_capacity(0), 192u * 1024);
     CHECK_EQ(vita::mirror_index_capacity(1000000), 192u * 1024);
+}
+
+TEST(me_mirror_upload_counts_the_draws_before_allocating) {
+    std::vector<vita::SceneDraw> draws;
+    CHECK_EQ(vita::mirror_index_capacity(draws), 192u * 1024);
+    draws.resize(3);
+    draws[0].index_count = 120000;
+    draws[1].index_count = 90000;
+    draws[2].index_count = 69456;
+    CHECK_EQ(vita::mirror_index_capacity(draws), 279456u);
+    draws[2].index_count = 120000;
+    CHECK_EQ(vita::mirror_index_capacity(draws), 192u * 1024);
 }
 
 TEST(me_mirror_factor_uses_the_surface_chart) {

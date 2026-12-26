@@ -829,7 +829,6 @@ bool Renderer::create_pipelines(LogFn log) {
         if (independent && table && screen_effects && scene_target_) create_over(log);
         if (lens_flares) create_flares(log);
         if (small_pictures) create_second(small_.picture, 32, 32, 48 * 1024, log);
-        if (mirror_lines && !create_mirror(log)) release_mirror();
         if (effects_cheap && (hit_.target || speed_.fs)) create_cheap_grade(log);
 #endif
     }
@@ -1963,6 +1962,8 @@ bool Renderer::begin_levels(const SceneLodOptions& options, const std::string& t
     log_ = log;
     lod_options_ = options;
     if (!create_pipelines(log) || !build_ui(log)) return false;
+    // Streaming has no fixed draw list. Reserve the standard mirror budget.
+    if (mirror_lines && grade_mode_ == "post" && !create_mirror(log)) release_mirror();
     // Any level can bring these materials. Made here, their shaders never stop a frame of the game.
     if (!create_haze_shader(log) || !create_light_shaders(log)) return false;
     std::string ignored;
@@ -2049,6 +2050,10 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
     if(qualification_) for(const auto& d:scene.draws) scene_bounds_.push_back(scene_draw_bounds(scene,d));
     const auto pipeline_start = sceKernelGetProcessTimeWide();
     if (!create_pipelines(log) || !make_material_shaders(scene, log)) return false;
+#ifdef ME_VITA
+    // Size the second view from the uploaded draws before binding the materials.
+    if (mirror_lines && grade_mode_ == "post" && !create_mirror(log)) release_mirror();
+#endif
     const auto buffers_start = sceKernelGetProcessTimeWide();
     stats_.vertex_bytes = scene.vertices.size() * sizeof(SceneVertex);
     stats_.index_bytes = scene.indices.size() * (lod_options_.enabled && !lod_options_.index16?sizeof(uint32_t):sizeof(uint16_t));
