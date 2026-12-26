@@ -297,18 +297,23 @@ pool faults.
 | Chapter | Seed | Last checkpoint | Default ticks | Deaths | `keep_ours` ticks | Deaths |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | Mall | 1 | LastCP | 26,090 | 1 | 25,894 | 1 |
+| Factory | 2 | Pursuit_chase_end | 19,801 | 0 | 19,313 | 0 |
 
 In `mall.route`, approach the first disarm from the roof, keeping the weapon to clear the high walk.
 Prepare the second half of the atrium while crossing the loading bay. Pause at the corner before the shutter
 to give the last background level time to appear. After the fan, take the swing and stay on the suspended
 platform to reach the last vent above the optional fight at CP_afterSWAT.
 
-For Factory the route ends on top of the duct beyond the two fences. In `Factory_p`, touch event 1843 on
+In `factory.route`, go north of the fans and drop to the outside shelf. The ladder on the far side of the
+wire leads back to the duct. Jump from there onto the billboard roof. In `Factory_p`, touch event 1843 on
 trigger 2634 at (16930, −5542, 3568) fires checkpoint action 1810. The `factory_sniper` restore point
-(19201, −3695, 3370) is on a different part of the roof. From the duct, running east between the fans and
-the wire stops near (18010, −4278, 2917). Hanging from the north edge and moving west stops near
-(15512, −3425, 2756). Dropping onto the duct just before that corner works, but the jump around the
-corner fell short of the ledge. Neither approach fired the touch event.
+(19201, −3695, 3370) lies on another part of the roof.
+
+Give the conveyor hall time to load in the steam room and the training arena time to load in the corridor.
+In the arena, the vault onto the narrow platform and the landing on the upper beam leave different run-ups
+with the two stick settings. Choose the next jump from the landing position. Two lighting levels from
+the loading bay stay resident when the last lift reaches the pursuit roof. Include them in the display
+pool layout for the roof to avoid a reload at the lift doors.
 
 `factory-end.route` covers the last three stretches separately. Start it at Pursuit_chase with seed 2.
 Barge the doors and keep running until the middle checkpoint fires on the roof. On the default stick she catches
