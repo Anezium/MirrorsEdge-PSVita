@@ -203,6 +203,34 @@ ticks shorter too. The estimate of the heap has the same peak, 259 MB in the ave
 Without delays the game is the same with and without it, tick by tick. The display pack does not change: the levels of the
 sixth and of the seventh zone already have their places side by side. The console has not played it.
 
+### Checks without timed stops
+
+Host player, 8,192 units per slice, level pack, console read times and indexed collection.
+Counts are ticks of a level wait on the faster route, before and after the hint change.
+The last two columns give total ticks including automatic retries. Both stick settings reached
+the end of each final chapter route with zero display pool faults. Missing draws were not measured.
+
+| Chapter | Timed stop tested | Wait ticks | Default | `keep_ours` |
+|---|---|---:|---:|---:|
+| Flight | Kept the joined route and its door checks | 0 → 0 | 17,376 | 17,158 |
+| Stormdrain | Removed 15 s after Gate1 and 12 s at Sluice_Out_RoofUp | 0 → 0 | 29,759 | 30,443 |
+| Heat | Removed 4.5 s on the approach to the last disarm | 0 → 0 | 24,628 | 24,716 |
+| Ropeburn | Kept 10 s at Subway_Tunnels for the first train | 0 → 0 | 23,318 | 22,737 |
+| Mall | Removed 0.5 s at Mall and 0.3 s at the corner | 1 → 0 | 26,043 | 25,839 |
+| Boat | Kept 5 s after the fight at Approaching_Sniper | 0 → 0 | 19,605 | 19,328 |
+| Kate | Kept 4 s before entering the lift, removed 5 s in the atrium | 0 → 0 | 16,852 | 15,439 |
+
+A separate Flight trial omitted 8.2 seconds after Office_AfterCS, Chase and Chase_SoftLanding
+and on the solar panels. Both runs reached Plaza without a level wait or pool fault. Dropping
+the stop before the office vent as well broke the approach to the vent. The recorded Flight route
+stays unchanged for comparison. Its default tick and camera files and state hashes matched the base.
+Training also kept its tick log and final world hash through C33 (8,219 ticks).
+
+Without the retained stops both runs failed in the train tunnel and after the fight on the boat.
+The default stick also failed to approach the lift button in Kate. None waited for a level before
+failing. In Mall the two backgrounds were requested together at tick 18,588 with `keep_ours`.
+The first finished at 18,590, the second at 18,601. The shutter asks at 18,605.
+
 ## Limits and reuse
 A row can end with `trial`. It is followed only with `ahead_trial.flag` (`ME_AHEAD_TRIAL`). `Escape_St1` before the second lift is
 such a row: it stays off until the Vita has shown its gain and the memory that is free while the level waits. The host cannot

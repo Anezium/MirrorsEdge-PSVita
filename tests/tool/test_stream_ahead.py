@@ -135,11 +135,22 @@ class SprintTest(unittest.TestCase):
             with self.subTest(level=level):
                 self.assertEqual(hints[level][0], "Scraper_SB02_Mus")
 
+    def test_stormdrain_leaves_the_gate_and_roof_lift_without_a_timer(self):
+        route = ROOT / "tools/routes/jacknife.route"
+        steps = [line.split() for line in route.read_text(encoding="utf-8").splitlines()
+                 if line and not line.startswith("#")]
+        for checkpoint, action in (("Gate1", "run"), ("Sluice_Out_RoofUp", "near")):
+            with self.subTest(checkpoint=checkpoint):
+                at = next(i for i, step in enumerate(steps) if step[:2] == ["check", checkpoint])
+                self.assertEqual(steps[at + 1][0], action)
+
     def test_mall_keeps_the_visit_open_for_the_first_background(self):
         self.assertIn("resume", self.hints("mall")["Mall_Mall_Bac"][1])
 
     def test_the_route_keeps_running_across_the_load(self):
         for chapter, start, end in (("mall", "-46250 10350", "-47100 10300"),
+                                    ("heat", "37660 -2370", "37750 -2300"),
+                                    ("kate", "-1100 21450", "-700 21610"),
                                     ("factory", "3290 -2220", "2750 -2210"),
                                     ("factory", "-570 5830", "-1010 5830"),
                                     ("shard", "-8060 2820", "-7640 2820")):
