@@ -18,9 +18,13 @@ remove the verified entries in the same commit as the fix.
 
 ## Chapter 9 against `bad13cbf1`
 
-The eight scenes of Shard went from 218 entries to 207. The six
-`M_Skydome_SP09` and three `M_Skydome_Night` entries use the mesh colours
-multiplied by a constant. Interpolating gamma-encoded vertex light
+The eight scenes of Shard went from 218 entries to 194. Pass the frames
+from `me_screen_frames.py` to the cooker with `--screens`. The CCTV films
+clear 13 diagnostics in E4–E7 and shift the server rack material indices
+by eight in E5 and E6.
+
+The six `M_Skydome_SP09` and three `M_Skydome_Night` entries use the mesh
+colours multiplied by a constant. Interpolating gamma-encoded vertex light
 darkened the middle of some triangles. The cooker now puts the linear RGB
 values into the two UV pairs. Bilinear filtering gives (R,G,1) from a shared
 8 by 2 texture and (1,1,B) from a 4 by 4 chart in the light atlas. The lit
