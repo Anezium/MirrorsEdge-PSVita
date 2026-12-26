@@ -1,4 +1,4 @@
-// What a long fall and the scope of a rifle do to the finished picture (screen_effects.flag): one more draw, blended with
+// What a long fall and the scope of a rifle do to the finished picture: one more draw, blended with
 // the pixel that is there. So they go over every last pass alike, and cost nothing while they do not show.
 #ifdef ME_VITA
 #include <psp2/gxm.h>
@@ -60,8 +60,13 @@ bool Renderer::fall_vertex(const char* name, Program& vertex, SceGxmVertexProgra
     return sceGxmShaderPatcherCreateVertexProgram(patcher_, vertex.id, inputs, 2, &stream, 1, vs) >= 0;
 }
 
-bool Renderer::create_over(LogFn log) {
+void Renderer::create_over(LogFn log) {
     auto& o = over_;
+    // With effects off, leave the memory free until a weapon actually asks for its scope.
+    if (!screen_effects) {
+        o.scope_pending = true;
+        return;
+    }
     if (!o.clouds.read(small_file(AMR_VITA_DATA_ROOT "/ui/taser.fx", TaserPicture::bytes))) {
         if (log) log("render: no taser.fx, a long fall does not change the picture");
     } else {
@@ -80,10 +85,22 @@ bool Renderer::create_over(LogFn log) {
         }();
         if (log) log(o.falls ? "render: picture of a long fall on" : "render: no picture of a long fall, a program was refused");
     }
+    create_scope(log);
+}
+
+bool Renderer::set_over_picture(const MeOverPicture& over) {
+    over_.now = over;
+    if (over.scope && over_.scope_pending) create_scope(log_);
+    return over.scope && over_.scopes;
+}
+
+void Renderer::create_scope(LogFn log) {
+    auto& o = over_;
+    o.scope_pending = false;
     ScopePicture scope;
     if (!scope.read(small_file(AMR_VITA_DATA_ROOT "/ui/scope.fx", size_t(ScopePicture::most) * ScopePicture::most + 12))) {
         if (log) log("render: no scope.fx, the scope does not change the picture");
-        return o.falls;
+        return;
     }
     o.scopes = [&] {
         if (!load_over("over_scope_f", prog_tex_v_.gxm, true, o.scope, log) ||
@@ -97,7 +114,6 @@ bool Renderer::create_over(LogFn log) {
         return true;
     }();
     if (log) log(o.scopes ? "render: picture of the scope on" : "render: no picture of the scope, it was refused");
-    return o.falls || o.scopes;
 }
 
 void Renderer::release_over() {

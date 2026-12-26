@@ -1,10 +1,10 @@
 ---
-title: Slow time, a long fall and the scope change the picture, behind a key
+title: The rifle controls its own scope independently of optional screen effects
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [01a1d61d, 18231ba9]
-files: [src/core/me_fade.cpp, src/core/me_fade.h, src/core/me_world.cpp, src/vita/post_lut.h, src/vita/added_light.h, src/vita/fall_picture.h, src/vita/render_cheap.cpp, src/vita/render_light.cpp, src/vita/render_over.cpp, shaders/charged_f.cg, shaders/over_fall_f.cg, shaders/over_fall_light_f.cg, shaders/over_scope_f.cg, tools/me_cook_ui.cpp]
+commits: [01a1d61d, 18231ba9, d0014b31f]
+files: [src/core/me_hud.cpp, src/core/me_hud.h, src/vita/render.cpp, src/vita/render.h, src/vita/scene_app.cpp, src/core/me_fade.cpp, src/core/me_fade.h, src/core/me_world.cpp, src/vita/post_lut.h, src/vita/added_light.h, src/vita/fall_picture.h, src/vita/render_cheap.cpp, src/vita/render_light.cpp, src/vita/render_over.cpp, shaders/charged_f.cg, shaders/over_fall_f.cg, shaders/over_fall_light_f.cg, shaders/over_scope_f.cg, tools/me_cook_ui.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -16,8 +16,8 @@ The scripts of the display look their effects up by name in the chain of the pla
 rifle in `InitiateScopeEffect`). Our chain did not have these names, so the scripts drove nothing, and nothing drew them.
 
 ## Change
-`screen_effects.flag` turns all of it on; it is off by default. The chain then has the missing names, and the scripts of the
-game drive them. What is drawn, READ in the materials:
+The weapon looks up `ScopeEffect` in the player's chain with either setting of `screen_effects.flag`. The flag still controls
+slow time, the flash, the long fall and the blur of a scene. The scripts drive the effects as follows.
 - **Slow time**: the scene times (1, 1.2, 1.75), as strongly as the time is slow, before the colour curves. It goes into the
   colour table. The exposure is measured after it, as on the PC, which measures inside its tone mapping (0x012d64e0 calls 0x012d37e0).
 - **Flash of a full slow time**, 1.5 s: a spot in the middle and a blue glow toward the edges, stronger over what is bright. One
@@ -34,8 +34,9 @@ Nothing to draw: the material of the explosion copies the picture, and no script
 flash. The pale picture behind a menu is in `ui_veil_f`.
 
 ## Why it is safe
-Off, the chain, the table and the programs are the ones of before, and no memory is taken. On, an effect that does not show
-costs no draw. Without `taser.fx`, `scope.fx` or a program, the game goes on without that effect and boot.log says so.
+With optional effects off the renderer waits for the first scope request before loading its picture and program. A visible
+scope suppresses the ordinary reticle. If the picture or shader is unavailable the HUD supplies a centre mark only while
+the weapon requests the sight. This leaves the profile setting alone. The fallback is a port accommodation.
 
 ## Proof
 - `me_transfer_slow_time_is_in_the_colour_table`: 0.905 of 255 from the curve; without the effect the table is the same bit for bit.
@@ -45,12 +46,15 @@ costs no draw. Without `taser.fx`, `scope.fx` or a program, the game goes on wit
 - `me_slow_time_and_its_flash_reach_the_picture`, with the scripts of the game: the flash is whole for 0.51 s and shows for 1.51 s (0.5 and
   1.5 in the settings), the slow time gives its three factors at two speeds, a scene holds and lets go the blur, a long fall
   gives 0.483 after a second and 0.990 after three, and the M95 finds its scope.
+- `me_convoy_stops_at_the_second_hit` picks up the rifle and checks the scope in live telemetry before and after the zoom.
+  The original default narrowed the field of view and scored two hits but showed no scope. The script case checks the
+  zoom transition with both settings. `me_hud_bitmap_reticle_accents_and_wrapping` checks the missing-picture fallback.
 - No picture of the PC with these effects was compared.
 
 ## Gain
 A picture nearer to the PC. Cost on the graphics chip while it shows, COMPUTED at 0.13 ms for an instruction on the full
 screen: slow time 0, flash 0.2 ms, long fall 1.4 ms (1.7 ms with added light), scope 0.13 ms. Memory with the key on: 128 KB for the
-flash, 58 KB for the grid, 256 KB for the scope.
+flash, 58 KB for the grid, 256 KB for the scope. With the key off the scope still uses its memory after first use.
 
 ## Limits and reuse
 - Not run on a console. The time of the processor for the 1372 corners of the grid is not measured.

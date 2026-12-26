@@ -839,7 +839,7 @@ bool Renderer::create_pipelines(LogFn log) {
         }
         if (height_fog && !fog_.ready && log) log("render: no fog, it needs effects_cheap.flag and the cheap way of the added light");
         if (independent && table && (hit_pictures || near_focus)) create_hit_pass(log);
-        if (independent && table && screen_effects && scene_target_) create_over(log);
+        if (independent && table && scene_target_) create_over(log);
         if (lens_flares) create_flares(log);
         if (uber_post && cheap_.ready && !create_uber(log)) return false;
         if (small_pictures) create_second(small_.picture, 32, 32, 48 * 1024, log);
