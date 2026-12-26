@@ -11,17 +11,62 @@ names the scene, the material and the reason. Exit code 2 is an input error.
 
 ## The list
 
-`known.tsv` holds the cases of the cook of 2026-12-22: 323
-entries in 10 scenes. It is debt, not approval: some entries may be visible bugs, and the image check still applies
-to them. The list should only shrink. When the check prints `better`, write the
-list again with `--freeze` in the same commit as the fix, so that the case
-cannot come back.
+Each entry counts one scene, material and reason. A single entry can cover
+many draws. The image check still applies to every case on the list. When
+`cook_check` prints `better`, check the change against the packages and
+remove the verified entries in the same commit as the fix.
 
-`known-sp02.tsv` is the same for the package of chapter 2: 276 entries in 11 scenes, the first cook of 2026-12-25. Reasons that
-chapter 1 does not have: the water of the storm drain and its foam stand still (`MaterialExpressionPanner`), fog, light
-shafts and splashes (`runtime-view`), and lights that are drawn as a flat colour (`no-light emission=0 solid`).
+## Campaign material check against `ea05b6691`
 
-`known-sp07.tsv` now has 147 entries across seven scenes, down from 154 on `d963ad136`.
+| Chapter | Scenes | Previous list | Base cook | Current cook | Empty slots | Second UV | Painting | Lamp |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 (`known.tsv`) | 11 | 338 | 334 | 247 | 9 | 76 | 0 | 2 |
+| 2 | 11 | 287 | 287 | 268 | 11 | 8 | 0 | 0 |
+| 3 | 6 | 178 | 172 | 134 | 5 | 32 | 1 | 0 |
+| 7 | 7 | 147 | 147 | 140 | 7 | 0 | 0 | 0 |
+| 8 | 7 | 163 | 163 | 120 | 6 | 34 | 3 | 0 |
+
+Ten entries were already clear on the base cook. The last four columns
+account for the remaining 194. The two lamp entries changed their reason
+from Sine to Time on the base. The cook now evaluates a zero pulse amplitude
+without evaluating the clock. A live pulse still needs animation.
+
+* Empty mesh and BSP slots use `EngineMaterials.DefaultMaterial` after
+  component overrides. BSP light bindings still use the original slots.
+* A solid layer has the same RGBA at every decoded texel. On opaque surfaces
+  without a usable chart, it can contribute its colour without competing
+  for the one UV channel. This restores the UV1 pattern on 12 floor tile
+  draws in chapter 3 E1. When the old cook already kept the pattern, only
+  the diagnostic changes. Two varying layers can still lose detail on
+  roads, pavements and fences.
+* The painting uses an sRGB diffuse texture. The final letter in `_D_n`
+  is a variant. The false alarm affected both chapters 3 and 8. Normal
+  compression and linear sampling still take precedence over the suffix.
+
+All 42 scenes kept the same draw and triangle counts, aligned texture and
+index CDRAM, and static CDRAM. The raw texture arena changed by +10,928
+bytes in Flight E2 and E3, −10,928 in E1, E4, E5 and E8, −16,384 in E7,
+and −5,456 in chapter 8 E0 and E3. All other deltas were zero.
+
+The host replayed the resident sets in each game profile with an 80 MiB
+video cap. Flight uses the post-HUD and cast estimate from
+`flight_estimate()`. The others use the free spans in their profiles.
+The two standalone Edge scenes are included only in the scene figures.
+These checks cover memory admission and LOD locks. They do not measure
+a console run or compare rendered frames with the PC.
+
+| Chapter | Peak scene textures and indices (KiB) | Stream pack CDRAM (KiB) |
+|---|---:|---:|
+| 1 | 50432 | 79872 |
+| 2 | 46336 | 70400 |
+| 3 | 49664 | 59904 |
+| 7 | 46848 | 50944 |
+| 8 | 42752 | 55552 |
+
+## Earlier harbour and scaffolding pass
+
+On `ea05b6691`, chapter 7 went from 154 to 147 entries across seven scenes
+against `d963ad136`.
 `Ceil` restores the scaffolding tint in E5 and E6. In E0 and E3 through E6, the harbour
 front now uses both the slow mask on UV0 and the tile pattern on UV1. Each scene still
 has 124 draws for the material. The cook groups the 60 light-mapped faces and 64
@@ -29,8 +74,8 @@ vertex-lit faces into two BC1 atlases. Each cell has 56 × 56 texels plus four t
 padding per side. The original lighting coordinates stay on the draw. The two textures
 together occupy 349,536 bytes including aligned mips, up from 87,392 bytes.
 
-`known-sp08.tsv` now has 163 entries across seven scenes, down from 180 on the same
-base. Ten entries covered the scaffolding and its blue, orange, green and yellow
+Chapter 8 went from 180 to 163 entries across seven scenes on the same base.
+Ten entries covered the scaffolding and its blue, orange, green and yellow
 instances. Seven covered the sun flare. Its two period-2 sines use the centre of the
 screen at bake time. The size of the halo stays fixed as the light moves off axis.
 

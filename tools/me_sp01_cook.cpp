@@ -1747,6 +1747,7 @@ struct Cook {
                 auto* replacement = static_cast<Object**>(array.data)[s.source_index];
                 if (replacement) { mat = replacement; ++overrides; }
             }
+            mat = diffuse::surface_material(lk,mat);
             if (gathering) {
                 caster(mat, mesh.vertices, mesh.indices, s.first_index, s.index_count, &pose);
                 continue;
@@ -1798,7 +1799,7 @@ struct Cook {
             if (asked) wearing = {{}, obj->package->name() + '|' + obj->path() + '|' + std::to_string(s.source_index), {}};
             draw_section(mat);
             if (asked) for (auto* other : *asked) {
-                Object* worn_material = other ? other : s.material;
+                Object* worn_material = other ? other : diffuse::surface_material(lk,s.material);
                 if (worn_material == mat) continue;
                 wearing.asked = other ? other->path() : "None";
                 draw_section(worn_material);
@@ -2356,10 +2357,12 @@ struct Cook {
             if (!load_bsp(lk, obj, &bsp, &why)) throw std::runtime_error(obj->path() + ": " + why);
             if (gathering) {
                 for (const auto& d : bsp.draws)
-                    caster(d.material, bsp.vertices, bsp.indices, d.first_index, d.index_count, nullptr);
+                    caster(diffuse::surface_material(lk,d.material), bsp.vertices, bsp.indices, d.first_index, d.index_count, nullptr);
                 return;
             }
             BspLighting lighting(lk, obj, bsp, [&](const MeLightMap& light) { prepare_planes(light); });
+            // BSP bindings are verified against the package's original slots, including null ones.
+            for (auto& d : bsp.draws) d.material = diffuse::surface_material(lk,d.material);
             // No light reached these faces when the level was built. The PC draws them black.
             const auto dark = black_light(bsp.vertices.size());
             const auto face_light = [&](const BspDraw& d) {

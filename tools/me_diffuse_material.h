@@ -26,6 +26,12 @@ namespace amr::me {
 
 namespace diffuse {
 
+// The engine material is drawn in an empty slot after component overrides.
+// Use the loaded export, including the authored default diffuse texture.
+inline Object* surface_material(Linker& lk, Object* mat) {
+    return mat ? mat : lk.find("EngineMaterials.DefaultMaterial","Material");
+}
+
 // Resolve the selected path of an instance, closest override first. Native
 // permutation tables are needed only if a switch is actually encountered.
 // Why a texture cannot be a colour, or null. The PC says it: a normal map has its own compression,
@@ -39,8 +45,10 @@ inline const char* not_a_colour(const Object* texture) {
     std::transform(name.begin(),name.end(),name.begin(),[](unsigned char c) { return char(std::tolower(c)); });
     const auto at = name.rfind('_');
     const auto suffix = at == std::string::npos ? std::string() : name.substr(at+1);
-    if (suffix == "n") return "normal-map";
-    if (name.find("_d_") != std::string::npos) return nullptr;  // a size or a colour of a diffuse map
+    // A letter after _D_ can be the variant of a painting, including n.
+    // The compression and colour space above still take precedence.
+    if (suffix == "n") return name.size()>=4 && name.compare(name.size()-4,4,"_d_n")==0 ? nullptr : "normal-map";
+    if (name.find("_d_") != std::string::npos) return nullptr;
     for (const char* s : {"s","spec","m","mask","ao","o"}) if (suffix == s) return "mask";
     return nullptr;
 }
@@ -894,6 +902,17 @@ struct Compiler {
         if (auto it = binary.find(type); it != binary.end()) {
             if (it->second == Op::Multiply &&
                 (unlit(inputs.pin(e,"A")) || unlit(inputs.pin(e,"B")))) return p.constant(0);
+            // A lamp with zero pulse amplitude is steady. Read the parameter through
+            // pin so a different material look still sees its own amplitude.
+            if (it->second == Op::Multiply) {
+                auto* amplitude = inputs.pin(e,"A");
+                auto* wave = inputs.pin(e,"B");
+                if (amplitude && wave && apt::is_a(amplitude,"MaterialExpressionScalarParameter") &&
+                    apt::is_a(wave,"MaterialExpressionSine") && apt::is_a(inputs.pin(wave,"Input"),"MaterialExpressionTime")) {
+                    const int value = pin(e,"A");
+                    if (number_of(value) == 0.f) return value;
+                }
+            }
             return p.emit({it->second,pin(e,"A"),pin(e,"B")});
         }
         throw std::runtime_error("unsupported "+cls);
@@ -1395,6 +1414,23 @@ inline int detail_channel(const Program& p, const RenderMesh* mesh, unsigned fir
     return covered & (covered-1) ? -1 : best;
 }
 
+// A solid texture contributes colour but has no frequency. Remove its coordinate
+// dependency before choosing which pattern to keep. Compare every decoded channel,
+// including alpha. Even a single different texel keeps the sample live.
+inline Program fold_solid_samples(const Program& p, const std::vector<ads::Plane>& images) {
+    Program q = p;
+    q.code.clear();
+    for (auto n : p.code) {
+        if (n.op == Op::Sample) {
+            const auto& t = images.at(n.b);
+            if (std::equal(t.pixels.begin()+4,t.pixels.end(),t.pixels.begin()))
+                n = {Op::Constant,0,0,0,{t.at(0,0,0),t.at(0,0,1),t.at(0,0,2),t.at(0,0,3)},4};
+        }
+        q.emit(n);
+    }
+    return q;
+}
+
 // Replace some layers by their mean colour. Loses their pattern, keeps their
 // tint: the renderer has one colour texture and one UV for it.
 template<class Drop>
@@ -1632,6 +1668,16 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         sources.emplace_back(load(tex));
         w=std::max(w,sources.back().w);
         h=std::max(h,sources.back().h);
+    }
+    if (mixed && table.empty() && p.alpha < 0 && p.glow < 0) {
+        auto simple = fold_solid_samples(p,sources);
+        const auto remaining = streams(simple,channels);
+        if (remaining && !(remaining & (remaining-1))) {
+            p = std::move(simple);
+            used = remaining;
+            mixed = false;
+            for (int i=0;i<4;++i) if (used & (1u<<i)) out.uv.channel = i;
+        }
     }
     if (mixed && table.empty()) {
         const int keep = detail_channel(p,mesh,first,count,channels);

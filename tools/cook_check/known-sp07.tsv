@@ -1,7 +1,6 @@
 # scene	material	reason	draws
 sp07/E0/scene	B_Vista.SP07.M_VistaWater_SP07	still-picture	1
 sp07/E0/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_CheapGodray_01	runtime-view	4
-sp07/E0/scene	None	blend-not-compiled	1
 sp07/E0/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	4
 sp07/E0/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	1
 sp07/E0/scene	P_SP07.BoatCrane_01.M_BoatCrane_01	averaged-second-UV	2
@@ -25,7 +24,6 @@ sp07/E0/scene	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	averaged-slow-lay
 sp07/E0/scene	i_Maintenance.BSPMaterials.MI_ConcreteFloor_01	averaged-slow-layer	1
 sp07/E0/scene	i_SubWay.SubWayTunneLargeBlocker_01.M_SubWayTunnelLargeBlocker_01	still-picture	1
 sp07/E1/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_CheapGodray_01	runtime-view	1
-sp07/E1/scene	None	blend-not-compiled	1
 sp07/E1/scene	P_Lights.LightCeiling_03.MI_LightCeiling_03_glass_blue	additive-reflected-light-dropped	2
 sp07/E1/scene	P_Lights.LightCeiling_03.M_LightCeiling_03_glass	additive-reflected-light-dropped	2
 sp07/E1/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	4
@@ -39,7 +37,6 @@ sp07/E1/scene	i_Boat.BSPMaterials.MI_BoatThreadPlate_01	averaged-slow-layer	2
 sp07/E1/scene	i_Boat.BSPMaterials.M_BoatTreadPlate_01	averaged-slow-layer	1
 sp07/E1/scene	i_Boat.BoatPillarLarge_01.M_BoatPillarLarge_02	averaged-second-UV	3
 sp07/E2/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_CheapGodray_01	runtime-view	1
-sp07/E2/scene	None	blend-not-compiled	1
 sp07/E2/scene	P_Lights.LightCeiling_03.MI_LightCeiling_03_glass_blue	additive-reflected-light-dropped	2
 sp07/E2/scene	P_Lights.LightCeiling_03.M_LightCeiling_03_glass	additive-reflected-light-dropped	2
 sp07/E2/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	4
@@ -54,7 +51,6 @@ sp07/E2/scene	i_Boat.BSPMaterials.M_BoatTreadPlate_01	averaged-slow-layer	1
 sp07/E2/scene	i_Boat.BoatPillarLarge_01.M_BoatPillarLarge_02	averaged-second-UV	3
 sp07/E3/scene	B_Vista.SP07.M_VistaWater_SP07	still-picture	1
 sp07/E3/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_CheapGodray_01	runtime-view	3
-sp07/E3/scene	None	blend-not-compiled	1
 sp07/E3/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	2
 sp07/E3/scene	P_Lights.LightCeiling_03.MI_LightCeiling_03_glass_blue	additive-reflected-light-dropped	2
 sp07/E3/scene	P_Lights.LightCeiling_03.M_LightCeiling_03_glass	additive-reflected-light-dropped	2
@@ -79,7 +75,6 @@ sp07/E3/scene	i_Boat.BoatPillarLarge_01.M_BoatPillarLarge_02	averaged-second-UV	
 sp07/E3/scene	i_Boat.Generic.M_Scaffolding_02	cutout-by-texture-only	1
 sp07/E4/scene	B_Vista.SP07.M_VistaWater_SP07	still-picture	1
 sp07/E4/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_CheapGodray_01	runtime-view	3
-sp07/E4/scene	None	blend-not-compiled	1
 sp07/E4/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	2
 sp07/E4/scene	P_SP07.BoatCrane_01.M_BoatCrane_01	averaged-second-UV	2
 sp07/E4/scene	P_SP07.BoatGround_02.M_SP07_SidewalkEdge_02	cutout-by-texture-only	1
@@ -100,7 +95,6 @@ sp07/E4/scene	i_Boat.BoatPillarLarge_01.M_BoatPillarLarge_02	averaged-second-UV	
 sp07/E4/scene	i_Boat.Generic.M_Scaffolding_02	cutout-by-texture-only	1
 sp07/E5/scene	B_Vista.SP07.M_VistaWater_SP07	still-picture	1
 sp07/E5/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_CheapGodray_01	runtime-view	4
-sp07/E5/scene	None	blend-not-compiled	2
 sp07/E5/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	3
 sp07/E5/scene	P_SP07.BoatCrane_01.M_BoatCrane_01	averaged-second-UV	2
 sp07/E5/scene	P_SP07.BoatGround_02.M_SP07_SidewalkEdge_02	cutout-by-texture-only	1
@@ -124,7 +118,6 @@ sp07/E5/scene	i_Boat.BoatPillarLarge_01.M_BoatPillarLarge_02	averaged-second-UV	
 sp07/E5/scene	i_Boat.BoatPillarLarge_01.M_BoatPillarLarge_04	averaged-second-UV	1
 sp07/E6/scene	B_Vista.SP07.M_VistaWater_SP07	still-picture	1
 sp07/E6/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_CheapGodray_01	runtime-view	4
-sp07/E6/scene	None	blend-not-compiled	2
 sp07/E6/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	3
 sp07/E6/scene	P_SP07.BoatCrane_01.M_BoatCrane_01	averaged-second-UV	2
 sp07/E6/scene	P_SP07.BoatGround_02.M_SP07_SidewalkEdge_02	cutout-by-texture-only	1

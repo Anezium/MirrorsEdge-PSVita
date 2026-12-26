@@ -780,6 +780,18 @@ TEST(me_material_graph_second_uv_is_averaged_without_a_chart) {
     CHECK_NEAR(plane.at(0,0,1),.25,.05);  // BC1 fit of a block that is half black
     CHECK_NEAR(plane.at(3,0,2),.5,.03);
     CHECK_NEAR(plane.at(0,3,2),0,.02);
+    // A uniform mask can have a higher UV rate than the picture. Its frequency
+    // must not cause the baker to discard the actual pattern.
+    auto high=p;
+    high.code[high.code[b].a].value={4,4};
+    const auto exact=bake(high,[&](Object* t) {
+        auto image=load(t);
+        if (t==&stain) image.mips.front().data.assign(64,255);
+        return image;
+    },4);
+    CHECK(exact.valid && !exact.averaged && exact.uv.channel==0);
+    CHECK_NEAR(ads::Plane(exact.image).at(0,0,2),1,.03);
+    CHECK_NEAR(ads::Plane(exact.image).at(0,3,2),0,.03);
     // A cutout that needs both cannot lose one of them.
     p.masked=true;
     p.alpha=p.emit({Op::Multiply,p.select(a,1),p.select(b,1)});
@@ -927,6 +939,10 @@ TEST(me_material_graph_names_a_texture_that_is_not_a_colour) {
     CHECK(why("T_Wall_01_D",0,true)=="colour");
     CHECK(why("T_CardboardBoxes_02_D_White",0,true)=="colour");
     CHECK(why("T_Painting_02_D_s",0,true)=="colour");
+    CHECK(why("T_Painting_02_D_n",0,true)=="colour");
+    CHECK(why("T_Wall_D_White_N",0,true)=="normal-map");
+    CHECK(why("T_Painting_02_D_n",1,true)=="normal-map");
+    CHECK(why("T_Painting_02_D_n",0,false)=="linear-data");
     CHECK(why("T_Wall_01_D",1,true)=="normal-map");
     CHECK(why("T_BarbedWire_01_N",0,true)=="normal-map");
     CHECK(why("T_Data",0,false)=="linear-data");
@@ -1141,6 +1157,75 @@ TEST(me_material_graph_bsp_rejects_folded_and_fast_layers) {
     CHECK(BspChart::supports(p));
     p.code[a].value[0]=1;
     CHECK(!BspChart::supports(p));
+}
+
+TEST(me_material_graph_default_and_floor_patterns) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN"), game=std::getenv("ME_GAME");
+    if (!dir || !game) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN and ME_GAME"); return; }
+    Linker lk;
+    load(lk,dir,{"Cranes_Off"});
+    auto* fallback=diffuse::surface_material(lk,nullptr);
+    if (!fallback) throw std::runtime_error("missing default material");
+    CHECK(fallback->path()=="EngineMaterials.DefaultMaterial");
+    const auto plain=Compiler(fallback).compile(MaterialBlend::Opaque);
+    CHECK(plain.complete() && plain.rgb_inputs.size()==1);
+    if (!plain.rgb_inputs.empty()) CHECK(names().str((*plain.rgb_inputs.begin())->name)=="DefaultDiffuse");
+    TextureCacheSet owners("",TexturePlatform::GogPC);
+    for (auto& f : fs::recursive_directory_iterator(fs::path(game)/"TdGame"/"CookedPC"))
+        if (f.path().extension()==".upk") owners.add_pc_owner(f.path().stem().string(),f.path().string());
+    const auto read=[&](Object* tex) {
+        TextureData image;
+        std::string error;
+        if (!load_texture(tex,owners,128,&image,&error)) throw std::runtime_error(error);
+        return image;
+    };
+    for (auto path : {"P_SP03.BSPMaterials.M_FloorTiles_01","P_SP03.BSPMaterials.M_FloorTiles_02"}) {
+        auto* mat=lk.find(path,"Material");
+        if (!mat) throw std::runtime_error(path);
+        CHECK(diffuse::surface_material(lk,mat)==mat);
+        Settings settings;
+        settings.load=read;
+        const auto p=Compiler(mat,settings).compile(MaterialBlend::Opaque);
+        CHECK(p.complete() && streams(p,2)==3);
+        const auto out=bake(p,read,128,nullptr,0,0,scalar(1),false,true,0,.5f,nullptr,Headroom::Linear);
+        CHECK(out.valid && out.uv.channel==1 && !out.averaged);
+        CHECK(!out.image.mips.empty());
+        if (!out.valid || out.image.mips.empty()) continue;
+        const ads::Plane tiles(out.image);
+        float lo=1, hi=0;
+        for (int y=0;y<tiles.h;++y) for (int x=0;x<tiles.w;++x) {
+            lo=std::min(lo,tiles.at(x,y,0));
+            hi=std::max(hi,tiles.at(x,y,0));
+        }
+        // A flat tint cannot reproduce the dark and light ends of either tile.
+        const bool dark=std::string(path)=="P_SP03.BSPMaterials.M_FloorTiles_01";
+        CHECK_NEAR(lo,dark ? .037f : .673f,.005f);
+        CHECK_NEAR(hi,dark ? .0824f : .924f,.005f);
+    }
+}
+
+TEST(me_material_graph_campaign_paint_and_lamp) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+    for (const char* level : {"Cranes_Off_Art","Convoy_Chase-Mall_Slc","Escape_Off_Spt"}) {
+        Linker lk;
+        load(lk,dir,{level});
+        const bool lamp=std::string(level)=="Escape_Off_Spt";
+        auto* mat=lk.find(lamp ? "P_SP01.SP01_Bonger_01.M_SP01_BongerLight_01" : "P_Office.Painting_02.MI_Painting_02_n");
+        if (!mat) throw std::runtime_error(level);
+        const auto p=Compiler(mat).compile(MaterialBlend::Opaque);
+        CHECK(p.complete());
+        if (!lamp) {
+            auto* picture=lk.find("P_Office.Painting_02.T_Painting_02_D_n","Texture2D");
+            CHECK(picture && p.rgb_inputs.count(picture));
+            CHECK(!diffuse::not_a_colour(picture));
+        } else {
+            CHECK(p.scalars.count("bonger") && p.scalars.at("bonger")==0);
+            Settings active;
+            active.scalars["bonger"]=1;
+            CHECK(!Compiler(mat,active).compile(MaterialBlend::Opaque).complete());
+        }
+    }
 }
 
 TEST(me_material_graph_harbour_bsp_keeps_both_coordinates) {
