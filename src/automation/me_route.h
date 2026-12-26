@@ -19,6 +19,7 @@
 #include "core/me_campaign.h"
 #include "core/me_menus.h"
 #include "core/me_parkour.h"
+#include "core/me_trace.h"
 #include "core/player.h"
 #include "core/me_world.h"
 #include "vita/heap_log.h"
@@ -64,6 +65,8 @@ inline route::View observe(Sp01VitaSession& game, bool film = false, bool foe = 
         v.base_z = at.z;
         v.base_yaw = w.get_rot(base,"Rotation").yaw;
     }
+    if (move == 60)
+        if (auto* bar = me_move_at(w,pawn,uint8_t(move))) v.swing = w.get_float(bar,"SwingAngle");
     v.completed = game.story().level_completed() != nullptr;
     if (foe && live) {
         v.armed = w.get_object(pawn,"Weapon");
@@ -80,6 +83,22 @@ inline route::View observe(Sp01VitaSession& game, bool film = false, bool foe = 
             v.foe_x = at.x;
             v.foe_y = at.y;
             v.foe_z = at.z;
+            v.foe_move = w.get_byte(a,"MovementState");
+        }
+        // A jump aside takes her 180 to 290 units.
+        const float far = std::hypot(v.foe_x-p.x,v.foe_y-p.y);
+        if (v.foe && move == 1 && v.foe_move == 17 && far > 1 && far < 300) {
+            const Vec3 right{-(v.foe_y-p.y)/far,(v.foe_x-p.x)/far,0};
+            const auto floor = [&](float side) {
+                for (const float reach : {150.f, 280.f}) {
+                    const float x = p.x+right.x*side*reach, y = p.y+right.y*side*reach;
+                    SweepHit hit;
+                    if (!me_trace::movement_hit(w,pawn,{x,y,p.z+30},{x,y,p.z-120},{34,34,86},0x20df,hit,true,true)) return false;
+                }
+                return true;
+            };
+            v.left = floor(-1);
+            v.right = floor(1);
         }
     }
     return v;

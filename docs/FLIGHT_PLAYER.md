@@ -169,7 +169,9 @@ time limits are in simulated seconds. The first operation must be `check`, the l
 | `ride R DROP LIMIT` | On a moving platform: run between two points R from its middle, which turn with it, until it has gone down by DROP. R 0 stands still. |
 | `near X Y Z R N` | The next N steps are only for a player who is within R of the point. Others go on after them. |
 | `crouch SECONDS` | Hold the crouch button. |
-| `disarm LIMIT [R]` | Go up to the nearest armed enemy, stand within 110 units, press the weapon button when the game opens the disarm window, then drop the weapon. Goes to one side for half a second when an obstacle holds her. Fails after the limit. With R, she lets the enemies be when none with a weapon is within R of her at the start of the step. |
+| `ambush R LIMIT` | Stand still and face the nearest armed enemy, seen or not, until he is within R or the time is over. Put it behind a corner, before a `disarm`. |
+| `fight BLOWS LIMIT R` | Go up to the nearest armed enemy, strike as he begins to strike (or to provoke him, when he waits) and count his stumbles. After BLOWS of them press the weapon button 0.4 s into a stumble. BLOWS 0 never does: she strikes until he is down. Over when she takes it, or when no armed enemy is within R. Celeste needs 8 (5 on Easy). With BLOWS she jumps aside from his other strikes, to a side that has floor, if both have towards the place where the step began. Without floor on either side she walks back there. Fails after the limit. |
+| `disarm LIMIT [R]` | Go up to the nearest armed enemy, stand within 110 units, press the weapon button when the game opens the disarm window or a third of a second into his strike, then drop the weapon. Goes to one side for half a second when an obstacle holds her. Fails after the limit. With R, she lets the enemies be when none with a weapon is within R of her at the start of the step. |
 | `event completed LIMIT` | Wait for the scripts of the chapter to reach its end. A route may end with it. |
 | `die`, `fatal_jump` with the same five arguments | Run or jump towards a hazard. Only observed death completes the step. Waiting within the radius for the hazard does not count as a stall. The deadline still applies. |
 
@@ -179,10 +181,17 @@ checkpoint event and a target's capture radius are independent. The usual roof
 line activates RPA_Lower and does not enter the alternate ChaseFlyby start.
 
 A melee target comes from the enemies that the controller has seen, and the console marks those as it draws them.
-The host draws nothing, so in a route with a `disarm` the player marks the enemies inside the view, and those within
+The host draws nothing, so in a route with a `disarm` or a `fight` the player marks the enemies inside the view, and those within
 300 units. It does not test for walls. Other routes do not mark anybody.
 
 `ME_ROUTE_UNHURT=1` gives her full health in every tick, to find a way. Such a run proves nothing and ends with code 3.
+
+To find a way, on the host (`tools/me_route_eyes.h`):
+
+- `ME_ROUTE_FLOORS="FRAME X0 Y0 X1 Y1 TOP BOTTOM STEP [RADIUS HEIGHT]"` prints every floor under a grid at that frame, as
+  `floor X Y Z HEADROOM ACTOR`. With 34 and 86 at the end, only floors where her body fits.
+- `ME_ROUTE_PICTURE="FRAME FILE.ppm X Y Z YAW PITCH;..."` draws what a body can touch, seen from that point.
+- A route that stops on a time limit prints `blocked towards X Y at D by ACTOR MESH` for what stands within 100 units.
 
 ## Heat, the whole chapter
 
@@ -212,6 +221,7 @@ Every wait of the route asks the game, because the player at the console may loa
 | `objectives` | the objectives are open |
 | `disarm` | the weapon of the partner can be taken now |
 | `charged` | the reaction time is full |
+| `clear:X,Y,Z,R,S` | no train or car faster than 300 units per second is within R of the point, or will be in the next S seconds |
 
 While the game holds the controls to show something, the clock of a step stands still, for 90 s at the most.
 

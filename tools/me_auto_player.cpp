@@ -519,7 +519,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     };
     // ME_ROUTE_UNHURT=1: full health in every tick, to find a way without the shots. Such a run proves nothing, so it never passes.
     const bool unhurt = std::getenv("ME_ROUTE_UNHURT") != nullptr;
-    const bool fights = std::any_of(steps.begin(),steps.end(),[](const auto& s) { return s.op == "disarm"; });
+    const bool fights = std::any_of(steps.begin(),steps.end(),[](const auto& s) { return s.op == "disarm" || s.op == "fight" || s.op == "ambush"; });
     SkipButton skip;
     RouteBreak breaks(table_path);
     if (streams.wanted() || limit.enabled()) streams.open(game.characters());
