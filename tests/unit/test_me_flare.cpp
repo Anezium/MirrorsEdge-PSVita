@@ -105,6 +105,23 @@ TEST(me_flare_elements_lie_on_the_line_through_the_middle) {
     CHECK(p.indices.size() == p.batches[0].count && p.vertices.size() == p.indices.size() / 30 * 12);
 }
 
+TEST(me_flare_uber_separates_same_texture_veils) {
+    auto file = sun();
+    auto& look = file.looks[0];
+    look.elements[0].size[0] = look.elements[0].size[1] = 8.f;
+    look.elements[1].size[0] = look.elements[1].size[1] = .1f;
+    const auto c = eye();
+    const FlareView view(c, 16.f / 9);
+    FlarePicture plain, split;
+    split.split_veils = true;
+    for (auto* p : {&plain, &split}) p->add(file, look, ahead(c, 0), view, 1, 0, 1);
+    CHECK(plain.indices == split.indices);
+    CHECK_EQ(plain.batches.size(), size_t(1));
+    CHECK_EQ(split.batches.size(), size_t(2));
+    CHECK(split.batches[0].veil && !split.batches[1].veil);
+    CHECK_EQ(split.batches[0].count, split.batches[1].first);
+}
+
 TEST(me_flare_cone_and_reach) {
     MeFlare f;
     f.at = {0, 0, 0};

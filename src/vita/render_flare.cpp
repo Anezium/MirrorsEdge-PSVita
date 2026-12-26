@@ -133,6 +133,7 @@ void Renderer::set_flares(const std::vector<MeFlare>& flares) {
 void Renderer::prepare_flares(const Camera& camera, double seconds) {
     auto& f = flares_;
     f.picture.clear();
+    f.picture.split_veils = uber_.key != 0;
     f.used = nullptr;
     if (!f.vs) return;
     for (int k = 0; k < 2; ++k) {
@@ -193,9 +194,11 @@ void Renderer::prepare_flares(const Camera& camera, double seconds) {
 }
 
 // The last thing of the scene. The boxes go against the depth and leave nothing but a number; the flares are over all.
-void Renderer::draw_flares(const float wvp[16]) {
+void Renderer::draw_flares(const float wvp[16], bool veils) {
     auto& f = flares_;
     if (!f.used) return;
+    if (veils && std::none_of(f.picture.batches.begin(), f.picture.batches.end(),
+                               [](const auto& batch) { return batch.veil; })) return;
     const auto* base = static_cast<const uint8_t*>(f.ring.base) + slot_bytes * size_t(f.used - f.slots);
     const auto* indices = reinterpret_cast<const uint16_t*>(base + align(vertex_bytes));
     const auto matrix = [&](const float* m) {
@@ -211,24 +214,36 @@ void Renderer::draw_flares(const float wvp[16]) {
     sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
     sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
     sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
-    sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
-    sceGxmSetFrontFragmentProgramEnable(context_, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
-    sceGxmSetFrontVisibilityTestOp(context_, SCE_GXM_VISIBILITY_TEST_OP_INCREMENT);
-    sceGxmSetFrontVisibilityTestEnable(context_, SCE_GXM_VISIBILITY_TEST_ENABLED);
-    if (matrix(wvp)) for (size_t i = 0; i < f.used->owners.size(); ++i) {
-        sceGxmSetFrontVisibilityTestIndex(context_, unsigned(i));
-        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, indices + FlarePicture::most_indices + i * 36, 36);
-        ++draw_calls_;
+    if (!veils) {
+        sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
+        sceGxmSetFrontFragmentProgramEnable(context_, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
+        sceGxmSetFrontVisibilityTestOp(context_, SCE_GXM_VISIBILITY_TEST_OP_INCREMENT);
+        sceGxmSetFrontVisibilityTestEnable(context_, SCE_GXM_VISIBILITY_TEST_ENABLED);
+        if (matrix(wvp)) for (size_t i = 0; i < f.used->owners.size(); ++i) {
+            sceGxmSetFrontVisibilityTestIndex(context_, unsigned(i));
+            sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, indices + FlarePicture::most_indices + i * 36, 36);
+            ++draw_calls_;
+        }
+        sceGxmSetFrontVisibilityTestEnable(context_, SCE_GXM_VISIBILITY_TEST_DISABLED);
+        sceGxmSetFrontFragmentProgramEnable(context_, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
     }
-    sceGxmSetFrontVisibilityTestEnable(context_, SCE_GXM_VISIBILITY_TEST_DISABLED);
-    sceGxmSetFrontFragmentProgramEnable(context_, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
     sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
     static constexpr float same[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     if (!f.picture.batches.empty() && matrix(same)) for (const auto& batch : f.picture.batches) {
         const bool two = batch.image[1] >= 0;
-        if (batch.image[0] < 0) continue;
-        sceGxmSetFragmentProgram(context_, f.fs[two]);
-        for (int k = 0; k <= int(two); ++k) sceGxmSetFragmentTexture(context_, f.unit[two][k], &f.textures[size_t(batch.image[k])]);
+        if (batch.veil != veils || batch.image[0] < 0) continue;
+        const auto& step = uber_.veil[two];
+        sceGxmSetFragmentProgram(context_, veils ? step.fs : f.fs[two]);
+        if (veils) {
+            static constexpr float plain[2] = {1, 0};
+            void* buffer = nullptr;
+            sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer);
+            sceGxmSetUniformDataF(buffer, step.constants[0], 0, 2, cheap_.direct ? LightTable::code : plain);
+        }
+        for (int k = 0; k <= int(two); ++k) {
+            const unsigned unit = veils ? unsigned(step.units[k]) : f.unit[two][k];
+            sceGxmSetFragmentTexture(context_, unit, &f.textures[size_t(batch.image[k])]);
+        }
         sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, indices + batch.first, batch.count);
         ++draw_calls_;
     }
