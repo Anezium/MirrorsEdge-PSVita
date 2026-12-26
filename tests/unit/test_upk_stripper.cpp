@@ -1,4 +1,5 @@
 #include "test.h"
+#include "core/package_load_context.h"
 #include "../../tools/upk_stripper.h"
 #include <filesystem>
 #include <fstream>
@@ -75,12 +76,16 @@ TEST(upk_stripper_pc536_mixed_exports) {
 }
 
 static void compare_retail_exports(const char* from, const char* to) {
+    // UE3 preserves the first spelling of a name. Retail names must not
+    // change the casing seen by unrelated fixtures later in the process.
+    NameTable local_names(false);
+    PackageLoadContext context(local_names,false);
     size_t files = 0;
     for (const auto& file : fs::recursive_directory_iterator(from)) {
         if (file.path().extension() != ".upk") continue;
         ++files;
         std::string why;
-        auto load = [&](fs::path p) { return Package::load_file(p,Package::Mode::kStream,&why); };
+        auto load = [&](fs::path p) { return Package::load_stream(p,&why,context); };
         auto a = load(file.path()), b = load(fs::path(to)/file.path().lexically_relative(from));
         CHECK(a && b && b->has_body_blob());
         if (!a || !b) return;
