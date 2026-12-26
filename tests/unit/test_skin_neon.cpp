@@ -168,4 +168,22 @@ TEST(me_skin_used_bones_exact_sparse_palette) {
     skin_lines_range(mesh, full, a.data(), 0, a.size());
     skin_lines_range(mesh, sparse, b.data(), 0, b.size());
     CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) == 0);
+
+    std::vector<Mat4> palette;
+    for (size_t i = 0; i < mesh.bones.size(); ++i) palette.push_back(matrix(i));
+    std::vector<float> normals, compact(9 * palette.size() + 1, -999.f);
+    me_skin::normal_palette(palette, normals);
+    me_skin::normal_palette(palette, compact, &mesh.used_bones);
+    CHECK_EQ(compact.size(), normals.size());
+    CHECK_EQ(compact.back(), 0.f);
+    CHECK_EQ(compact[9], -999.f);  // bone 1 was never read or written
+    for (const auto i : mesh.used_bones)
+        CHECK(!std::memcmp(&normals[9 * i], &compact[9 * i], 9 * sizeof(float)));
+    alice_prepare_skin_stream(&mesh);
+    alice_skin_vertices_range(mesh, palette, normals, a.data(), 0, a.size());
+    alice_skin_vertices_range(mesh, palette, compact, b.data(), 0, b.size());
+    CHECK(!std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])));
+    mesh.vertices[0].weight[2] = 1;
+    mesh.collect_used_bones();
+    CHECK(mesh.used_bones == std::vector<uint8_t>({0, 7, 106}));
 }

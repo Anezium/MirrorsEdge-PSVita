@@ -290,7 +290,8 @@ inline constexpr AliceWeightTables kWeights = make_weight_tables();
 // 0..255 units. One uniform actor scale is removed, since the bind normal is
 // unit and the vertex program normalizes the result. 9 floats per bone
 // (X, Y, Z basis), 36 B, so a mesh's whole palette stays in L1.
-void alice_normal_palette(const std::vector<Mat4>& palette, std::vector<float>* rot);
+void alice_normal_palette(const std::vector<Mat4>& palette, std::vector<float>* rot,
+                          const std::vector<uint8_t>* used = nullptr);
 
 // The body's weighted world position: src/core/skelmesh.cpp's
 // skin_vertex_position, step for step, with the per-vertex `255/total` divide
