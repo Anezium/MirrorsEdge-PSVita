@@ -4,7 +4,6 @@ sp07/E0/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_CheapGodray_01	runtim
 sp07/E0/scene	None	blend-not-compiled	1
 sp07/E0/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	4
 sp07/E0/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	1
-sp07/E0/scene	P_SP07.BSPMaterials.M_HarbourFront_BSP_01	averaged-second-UV	124
 sp07/E0/scene	P_SP07.BoatCrane_01.M_BoatCrane_01	averaged-second-UV	2
 sp07/E0/scene	P_SP07.BoatGround_02.M_SP07_SidewalkEdge_02	cutout-by-texture-only	1
 sp07/E0/scene	P_SP07.Clusters.M_BoatSkirt_01	cutout-by-texture-only	1
@@ -61,7 +60,6 @@ sp07/E3/scene	P_Lights.LightCeiling_03.MI_LightCeiling_03_glass_blue	additive-re
 sp07/E3/scene	P_Lights.LightCeiling_03.M_LightCeiling_03_glass	additive-reflected-light-dropped	2
 sp07/E3/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	2
 sp07/E3/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	4
-sp07/E3/scene	P_SP07.BSPMaterials.M_HarbourFront_BSP_01	averaged-second-UV	124
 sp07/E3/scene	P_SP07.BoatCrane_01.M_BoatCrane_01	averaged-second-UV	2
 sp07/E3/scene	P_SP07.BoatGround_02.M_SP07_SidewalkEdge_02	cutout-by-texture-only	1
 sp07/E3/scene	P_SP07.Clusters.M_BoatSkirt_01	cutout-by-texture-only	1
@@ -83,7 +81,6 @@ sp07/E4/scene	B_Vista.SP07.M_VistaWater_SP07	still-picture	1
 sp07/E4/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_CheapGodray_01	runtime-view	3
 sp07/E4/scene	None	blend-not-compiled	1
 sp07/E4/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	2
-sp07/E4/scene	P_SP07.BSPMaterials.M_HarbourFront_BSP_01	averaged-second-UV	124
 sp07/E4/scene	P_SP07.BoatCrane_01.M_BoatCrane_01	averaged-second-UV	2
 sp07/E4/scene	P_SP07.BoatGround_02.M_SP07_SidewalkEdge_02	cutout-by-texture-only	1
 sp07/E4/scene	P_SP07.Clusters.M_BoatSkirt_01	cutout-by-texture-only	1
@@ -105,8 +102,6 @@ sp07/E5/scene	B_Vista.SP07.M_VistaWater_SP07	still-picture	1
 sp07/E5/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_CheapGodray_01	runtime-view	4
 sp07/E5/scene	None	blend-not-compiled	2
 sp07/E5/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	3
-sp07/E5/scene	P_Renovation.Scaffolding_01.M_Scaffolding_01	DiffuseColor=unsupported MaterialExpressionCeil	1
-sp07/E5/scene	P_SP07.BSPMaterials.M_HarbourFront_BSP_01	averaged-second-UV	124
 sp07/E5/scene	P_SP07.BoatCrane_01.M_BoatCrane_01	averaged-second-UV	2
 sp07/E5/scene	P_SP07.BoatGround_02.M_SP07_SidewalkEdge_02	cutout-by-texture-only	1
 sp07/E5/scene	P_SP07.SP07_BoatExterior_01.M_BoatExterior_03	averaged-second-UV	1
@@ -131,8 +126,6 @@ sp07/E6/scene	B_Vista.SP07.M_VistaWater_SP07	still-picture	1
 sp07/E6/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_CheapGodray_01	runtime-view	4
 sp07/E6/scene	None	blend-not-compiled	2
 sp07/E6/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	3
-sp07/E6/scene	P_Renovation.Scaffolding_01.M_Scaffolding_01	DiffuseColor=unsupported MaterialExpressionCeil	1
-sp07/E6/scene	P_SP07.BSPMaterials.M_HarbourFront_BSP_01	averaged-second-UV	124
 sp07/E6/scene	P_SP07.BoatCrane_01.M_BoatCrane_01	averaged-second-UV	2
 sp07/E6/scene	P_SP07.BoatGround_02.M_SP07_SidewalkEdge_02	cutout-by-texture-only	1
 sp07/E6/scene	P_SP07.SP07_BoatExterior_01.M_BoatExterior_03	averaged-second-UV	1

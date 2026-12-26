@@ -49,6 +49,7 @@
 #include "me_decal_cook.h"
 #include "me_surface_effect.h"
 #include "me_diffuse_material.h"
+#include "me_bsp_chart.h"
 #include "me_material_states.h"
 #include "me_mirror_material.h"
 #include "me_mirror_cook.h"
@@ -329,6 +330,8 @@ struct Cook {
     vita::SceneData scene;
     std::ofstream levels, views, manifest;
     std::map<Object*, RenderMesh> meshes;
+    const graph::BspChart* current_sheet = nullptr;
+    std::list<graph::BspChart> bsp_charts;  // slots use mesh addresses as keys
     std::map<Object*, MaterialInfo> materials;
     std::set<Object*> ads;
     std::vector<std::string> rules;
@@ -606,7 +609,9 @@ struct Cook {
                         graph::rolling_text(info.material,info.blend,p) ? 4 * max_diffuse : max_diffuse;
         const auto run = [&](const graph::Program& program) {
             return graph::bake(program,[&](Object* tex) { return source(tex,cap); },
-                               cap,mesh,first,count,factor,encoded,shaded,least_emission,surface_light,nullptr,headroom,p.film != nullptr);
+                               current_sheet ? current_sheet->side : cap,mesh,first,count,factor,encoded,shaded,
+                               least_emission,surface_light,nullptr,headroom,p.film != nullptr,nullptr,-1,
+                               current_sheet ? graph::BspChart::world_tolerance : 1e-4f);
         };
         auto out = run(p);
         if (p.fades && mesh && out.valid)
@@ -630,8 +635,10 @@ struct Cook {
         if (mirrored_materials.count(key)) return;
         graph::Probe probe;
         const int cap = is_backdrop_texture(info.material->package->name(),mat.name) ? max_backdrop : max_diffuse;
-        const auto made = graph::bake(p,[&](Object* tex) { return source(tex,cap); },cap,mesh,first,count,
-                                      graph::scalar(1),false,true,0,.5f,nullptr,graph::Headroom::None,false,&probe);
+        const auto made = graph::bake(p,[&](Object* tex) { return source(tex,cap); },
+                                      current_sheet ? current_sheet->side : cap,mesh,first,count,
+                                      graph::scalar(1),false,true,0,.5f,nullptr,graph::Headroom::None,false,&probe,-1,
+                                      current_sheet ? graph::BspChart::world_tolerance : 1e-4f);
         if (!made.valid || probe.places.empty() || made.uv.channel != uv->second.channel ||
             made.uv.u != uv->second.u || made.uv.v != uv->second.v) return;
         std::vector<const mirror::Half*> pictures;
@@ -1465,7 +1472,8 @@ struct Cook {
     void emit(const std::string& level, const std::vector<RenderVertex>& verts,
               const std::vector<uint32_t>& indices, uint32_t first, uint32_t count, Object* mat,
               const Transform* pose, const MeLightMap* light = nullptr, int channel = 0,
-              const RenderMesh* mesh = nullptr, Object* loi_actor = nullptr) {
+              const RenderMesh* mesh = nullptr, Object* loi_actor = nullptr,
+              const graph::BspChart* sheet = nullptr) {
         if (!count) return;
         if (glows_only(mat)) light = nullptr;
         const bool vertex = light && light->type == MeLightMap::Type::Vertex;
@@ -1474,8 +1482,12 @@ struct Cook {
         draw.first_vertex = uint32_t(scene.vertices.size());
         draw.first_index = uint32_t(scene.indices.size());
         draw.index_count = count;
-        draw.material_index = material(mat, vertex, light && light->type != MeLightMap::Type::None,
-                                       loi_actor, mesh, first, count);
+        const bool shaded = light && light->type != MeLightMap::Type::None;
+        if (sheet) {
+            current_sheet = sheet;
+            draw.material_index = material(mat,vertex,shaded,loi_actor,&sheet->mesh,0,unsigned(sheet->mesh.indices.size()));
+            current_sheet = nullptr;
+        } else draw.material_index = material(mat,vertex,shaded,loi_actor,mesh,first,count);
         const bool is_beam = scene.materials.at(draw.material_index).is_beam();
         if (is_beam) beam_draws.push_back(scene.draws.size());
         if (glows_only(mat) || is_beam) glowing_slots.insert(draw.material_index);
@@ -1486,14 +1498,17 @@ struct Cook {
         const auto baked_it = baked_uv.find(draw.material_index);
         const auto coord = baked_it == baked_uv.end() ? info.coordinates_for_mesh(channels) : baked_it->second;
         const auto& p = programs.at(mat);
+        const auto& effect = scene.materials.at(draw.material_index).surface;
         provenance << scene.draws.size() - joining << '\t' << level << '\t'
                    << (mat && mat->package ? mat->package->name() : "-") << '\t'
                    << (mat ? mat->export_index+1 : 0) << '\t' << draw.material_index << '\t'
                    << coord.channel << '\t' << coord.u << '\t' << coord.v << '\t'
                    << (info.blend == MaterialBlend::Translucent) << '\t' << p.fresnel << '\t'
-                   << p.reflection << '\t' << rules.at(draw.material_index) << p.trace << '\n';
+                   << p.reflection << '\t'
+                   << rules.at(draw.material_index) << p.trace
+                   << (effect && effect->motion.active() ? " moving_surfaces" : "") << '\n';
         int uv = coord.channel;
-        if (uv && unsigned(uv) >= channels) {
+        if (uv && unsigned(uv) >= channels && !(sheet && uv == 2)) {
             // The St1 combined trees share the single-UV tree mask layout.
             if (!mesh || channels != 1 || uv != 1 || !info.opacity_texture ||
                 (info.name != "M_TreeA_Leaves_White_01" && info.name != "M_TreeA_Branch_01" &&
@@ -1519,8 +1534,9 @@ struct Cook {
                 }
                 vita::SceneVertex v;
                 v.x = pos.x; v.y = pos.y; v.z = pos.z;
-                // BSP has no RenderMesh, and never more than two channels.
+                // A BSP sheet adds one cook-only colour pair. Light continues to read the original pair.
                 const auto pair = [&](int c) {
+                    if (sheet && c == 2) return sheet->mesh.uv(sheet->start.at(first)+j-first,2);
                     return c == 0 ? std::array{src.u, src.v} : c == 1 ? std::array{src.u2, src.v2} : mesh->uv(id, c);
                 };
                 const auto shift = mesh || uv ? std::array{0.f, 0.f}
@@ -2346,11 +2362,40 @@ struct Cook {
             BspLighting lighting(lk, obj, bsp, [&](const MeLightMap& light) { prepare_planes(light); });
             // No light reached these faces when the level was built. The PC draws them black.
             const auto dark = black_light(bsp.vertices.size());
-            for (const auto& d : bsp.draws) {
+            const auto face_light = [&](const BspDraw& d) {
                 const auto* light = &lighting.lights.at(d.node);
-                if (light->type == MeLightMap::Type::None && takes_light(d.material)) light = &dark;
+                return light->type == MeLightMap::Type::None && takes_light(d.material) ? &dark : light;
+            };
+            // Share the bake among faces with the same lighting path. Larger groups and
+            // invalid light charts retain the usual repeating texture and its diagnostic.
+            using Group = std::pair<Object*,MeLightMap::Type>;
+            std::map<Group,std::vector<const BspDraw*>> groups;
+            std::map<Group,const graph::BspChart*> sheets;
+            for (const auto& d : bsp.draws) groups[{d.material,face_light(d)->type}].push_back(&d);
+            for (auto& [key,faces] : groups) {
+                auto* mat = key.first;
+                if (!mat || faces.size()>64 || !takes_light(mat)) continue;
+                auto [it, fresh] = materials.try_emplace(mat);
+                if (fresh) it->second = resolve(mat);
+                if (it->second.blend != MaterialBlend::Opaque || it->second.has_loi_strength) continue;
+                graph::Settings look;
+                look.sky = sky;
+                look.load = [this](Object* tex) { return source(tex,64); };
+                const auto p = graph::Compiler(mat,look).compile(MaterialBlend::Opaque);
+                if (!graph::BspChart::supports(p)) continue;
+                auto& sheet = bsp_charts.emplace_back();
+                sheet.faces = std::move(faces);
+                if (sheet.build(bsp.vertices,bsp.indices)) {
+                    sheet.faces.clear();
+                    sheets.emplace(key,&sheet);
+                }
+                else bsp_charts.pop_back();
+            }
+            for (const auto& d : bsp.draws) {
+                const auto* light = face_light(d);
+                const auto sheet = sheets.find({d.material,light->type});
                 emit(obj->package->name(), bsp.vertices, bsp.indices, d.first_index, d.index_count,
-                     d.material, nullptr, light, 1);
+                     d.material, nullptr, light, 1, nullptr, nullptr, sheet==sheets.end() ? nullptr : sheet->second);
                 auto& draw = scene.draws.back();
                 if (light->type == MeLightMap::Type::Atlas && !glowing_slots.count(draw.material_index))
                     draw.lightmap_index = lighting.binding(pages, scene, d.node, emission.at(draw.material_index));

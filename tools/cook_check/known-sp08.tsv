@@ -7,16 +7,11 @@ sp08/E0/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01_B	averaged-second-UV	1
 sp08/E0/scene	G_SP08.MI_Asphalt_01_L	averaged-second-UV	1
 sp08/E0/scene	G_SP08.MI_RoadLines_01_H	averaged-second-UV	1
 sp08/E0/scene	G_SP08.MI_RoadLines_01_J	averaged-second-UV	1
-sp08/E0/scene	L_Sun.M_Sunflare_01	EmissiveColor=unsupported MaterialExpressionSine	1
 sp08/E0/scene	M_Rooftops.MI_C_02_02_R_02	averaged-slow-layer	1
 sp08/E0/scene	M_Rooftops.MI_C_RooftopsStructure_01	averaged-slow-layer	1
 sp08/E0/scene	M_Rooftops.M_C_RooftopsMat_03	averaged-slow-layer	1
 sp08/E0/scene	None	blend-not-compiled	1
 sp08/E0/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	1
-sp08/E0/scene	P_Renovation.Scaffolding_01.MI_Scaffolding_01_Blue	DiffuseColor=unsupported MaterialExpressionCeil	2
-sp08/E0/scene	P_Renovation.Scaffolding_01.MI_Scaffolding_01_Green	DiffuseColor=unsupported MaterialExpressionCeil	1
-sp08/E0/scene	P_Renovation.Scaffolding_01.MI_Scaffolding_01_Orange	DiffuseColor=unsupported MaterialExpressionCeil	2
-sp08/E0/scene	P_Renovation.Scaffolding_01.M_Scaffolding_01	DiffuseColor=unsupported MaterialExpressionCeil	1
 sp08/E0/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	2
 sp08/E0/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	1
 sp08/E0/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	3
@@ -44,7 +39,6 @@ sp08/E1/scene	G_SP08.MI_RoadLines_01_F	averaged-second-UV	1
 sp08/E1/scene	G_SP08.MI_RoadLines_01_G	averaged-second-UV	1
 sp08/E1/scene	G_SP08.MI_RoadLines_01_H	averaged-second-UV	1
 sp08/E1/scene	G_SP08.MI_RoadLines_01_J	averaged-second-UV	1
-sp08/E1/scene	L_Sun.M_Sunflare_01	EmissiveColor=unsupported MaterialExpressionSine	1
 sp08/E1/scene	None	blend-not-compiled	1
 sp08/E1/scene	P_Office.Painting_02.MI_Painting_02_n	not-a-colour normal-map P_Office.Painting_02.T_Painting_02_D_n	1
 sp08/E1/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	2
@@ -60,16 +54,11 @@ sp08/E2/scene	B_Vista.Water.M_VistaWater_SP01	still-picture	1
 sp08/E2/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	1
 sp08/E2/scene	G_PlazaTemplates.MI_PlazaFlowerDirt_01_B	averaged-second-UV	1
 sp08/E2/scene	G_SP08.MI_Asphalt_01_L	averaged-second-UV	1
-sp08/E2/scene	L_Sun.M_Sunflare_01	EmissiveColor=unsupported MaterialExpressionSine	1
 sp08/E2/scene	M_Rooftops.MI_C_02_02_R_02	averaged-slow-layer	1
 sp08/E2/scene	M_Rooftops.MI_C_RooftopsStructure_01	averaged-slow-layer	1
 sp08/E2/scene	M_Rooftops.M_C_RooftopsMat_03	averaged-slow-layer	1
 sp08/E2/scene	None	blend-not-compiled	1
 sp08/E2/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	1
-sp08/E2/scene	P_Renovation.Scaffolding_01.MI_Scaffolding_01_Blue	DiffuseColor=unsupported MaterialExpressionCeil	2
-sp08/E2/scene	P_Renovation.Scaffolding_01.MI_Scaffolding_01_Green	DiffuseColor=unsupported MaterialExpressionCeil	1
-sp08/E2/scene	P_Renovation.Scaffolding_01.MI_Scaffolding_01_Orange	DiffuseColor=unsupported MaterialExpressionCeil	2
-sp08/E2/scene	P_Renovation.Scaffolding_01.M_Scaffolding_01	DiffuseColor=unsupported MaterialExpressionCeil	1
 sp08/E2/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	2
 sp08/E2/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	1
 sp08/E2/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	3
@@ -88,14 +77,11 @@ sp08/E3/scene	G_PlazaTemplates.MI_PlazaStairRail_01_B	averaged-second-UV	1
 sp08/E3/scene	G_SP08.MI_Asphalt_01_B	averaged-second-UV	1
 sp08/E3/scene	G_SP08.MI_Asphalt_01_C	averaged-second-UV	1
 sp08/E3/scene	G_SP08.MI_RoadLines_01_D	averaged-second-UV	1
-sp08/E3/scene	L_Sun.M_Sunflare_01	EmissiveColor=unsupported MaterialExpressionSine	1
 sp08/E3/scene	M_Rooftops.MI_C_02_02_R_01	averaged-slow-layer	1
 sp08/E3/scene	M_Rooftops.MI_C_RooftopsStructure_01	averaged-slow-layer	2
 sp08/E3/scene	M_Rooftops.M_C_RooftopsMat_03	averaged-slow-layer	1
 sp08/E3/scene	None	blend-not-compiled	1
 sp08/E3/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	1
-sp08/E3/scene	P_Renovation.Scaffolding_01.MI_Scaffolding_01_Yellow	DiffuseColor=unsupported MaterialExpressionCeil	2
-sp08/E3/scene	P_Renovation.Scaffolding_01.M_Scaffolding_01	DiffuseColor=unsupported MaterialExpressionCeil	2
 sp08/E3/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	1
 sp08/E3/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	2
 sp08/E3/scene	P_SP04.NewsCasts.MI_ElevatorNewsCasts_03@Convoy_Roof-Conv_slc_Spt|Convoy_Roof-Conv_slc_Spt.TheWorld.PersistentLevel.InterpActor_2.StaticMeshComponent_1412|4|	still-picture	1
@@ -116,7 +102,6 @@ sp08/E4/scene	G_SP08.MI_Asphalt_01_E	averaged-second-UV	1
 sp08/E4/scene	G_SP08.MI_RoadLines_01_D	averaged-second-UV	1
 sp08/E4/scene	G_SP08.MI_RoadLines_01_E	averaged-second-UV	1
 sp08/E4/scene	G_SP08.MI_RoadLines_01_F	averaged-second-UV	1
-sp08/E4/scene	L_Sun.M_Sunflare_01	EmissiveColor=unsupported MaterialExpressionSine	1
 sp08/E4/scene	None	blend-not-compiled	1
 sp08/E4/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	4
 sp08/E4/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	3
@@ -142,7 +127,6 @@ sp08/E5/scene	G_SP08.MI_RoadLines_01_F	averaged-second-UV	1
 sp08/E5/scene	G_SP08.MI_RoadLines_01_G	averaged-second-UV	1
 sp08/E5/scene	G_SP08.MI_RoadLines_01_H	averaged-second-UV	1
 sp08/E5/scene	G_SP08.MI_RoadLines_01_J	averaged-second-UV	1
-sp08/E5/scene	L_Sun.M_Sunflare_01	EmissiveColor=unsupported MaterialExpressionSine	1
 sp08/E5/scene	None	blend-not-compiled	1
 sp08/E5/scene	P_Office.Painting_02.MI_Painting_02_n	not-a-colour normal-map P_Office.Painting_02.T_Painting_02_D_n	1
 sp08/E5/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	2
@@ -169,7 +153,6 @@ sp08/E6/scene	G_SP08.MI_RoadLines_01_F	averaged-second-UV	1
 sp08/E6/scene	G_SP08.MI_RoadLines_01_G	averaged-second-UV	1
 sp08/E6/scene	G_SP08.MI_RoadLines_01_H	averaged-second-UV	1
 sp08/E6/scene	G_SP08.MI_RoadLines_01_J	averaged-second-UV	1
-sp08/E6/scene	L_Sun.M_Sunflare_01	EmissiveColor=unsupported MaterialExpressionSine	1
 sp08/E6/scene	P_Office.Painting_02.MI_Painting_02_n	not-a-colour normal-map P_Office.Painting_02.T_Painting_02_D_n	1
 sp08/E6/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	1
 sp08/E6/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	1
