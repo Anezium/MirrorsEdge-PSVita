@@ -12,6 +12,7 @@
 #include <set>
 #ifdef __vita__
 #include <psp2/io/fcntl.h>
+#include <psp2/io/dirent.h>
 #else
 #include <fcntl.h>
 #include <unistd.h>
@@ -37,6 +38,53 @@ std::string normalize(std::string path) {
     while (path.size() > 1 && path.back() == '/') path.pop_back();
     return path;
 }
+namespace {
+#ifdef __vita__
+bool read_stat(const std::string& path, FileStat& s) {
+    return sceIoGetstat(path.c_str(),&s) >= 0;
+}
+template<class Add> bool scan_flags(const std::string& root, Add add) {
+    const auto fd = sceIoDopen(root.c_str());
+    if (fd < 0) return false;
+    SceIoDirent entry{};
+    int rc;
+    while ((rc = sceIoDread(fd,&entry)) > 0) add(normalize(entry.d_name)); // case-insensitive card
+    return sceIoDclose(fd) >= 0 && rc == 0;
+}
+#else
+bool read_stat(const std::string& path, FileStat& s) {
+    return !stat(path.c_str(),&s);
+}
+template<class Add> bool scan_flags(const std::string& root, Add add) {
+    auto* dir = opendir(root.c_str());
+    if (!dir) return false;
+    for (;;) {
+        errno = 0;
+        auto* entry = readdir(dir);
+        if (!entry) break;
+        add(entry->d_name);
+    }
+    const bool complete = errno == 0;
+    closedir(dir);
+    return complete;
+}
+#endif
+} // namespace
+
+void BootFlags::scan(const std::string& root) {
+    root_ = root;
+    flags_.clear();
+    complete_ = scan_flags(root, [&](std::string name) {
+        if (name.size() >= 5 && name.compare(name.size()-5,5,".flag") == 0)
+            flags_.insert(std::move(name));
+    });
+}
+
+bool BootFlags::has(const std::string& name) const {
+    FileStat s{};
+    return complete_ ? flags_.count(name) != 0 : read_stat(root_ + "/" + name,s);
+}
+
 uint64_t path_hash(const std::string& path) {
     CacheHash h;
     h.update(path.data(),path.size());
@@ -52,6 +100,7 @@ struct Archive : Index {
     std::shared_ptr<DecodePool> pool;
     std::string path, root;
     int fd = -1;
+    bool settings = false;
     uint32_t generation = 0;
     std::vector<uint32_t> offsets;
     ~Archive() {
@@ -124,6 +173,8 @@ struct Archive : Index {
             const auto name = normalize(paths.substr(e.path_off,e.length));
             if (name.size() != e.length || name.find('\0') != name.npos || name.front() == '/' ||
                 ("/"+name+"/").find("/../") != name.npos || path_hash(name) != e.hash) return false;
+            if (name.find("config/") != name.npos || name.find("localization/") != name.npos)
+                settings = true;
             auto slash = name.rfind('/');
             if (uint32_t(path_hash(name.substr(0,slash == name.npos ? 0 : slash))) != e.dir_hash) return false;
             children.push_back({e.dir_hash,e.path_off,e.length});
@@ -175,13 +226,61 @@ std::mutex mounts_lock;
 std::atomic<size_t> mount_count{0};
 std::weak_ptr<DecodePool> decode_pool;
 std::vector<std::shared_ptr<Archive>> mounts;
-bool loose(const std::string& path, FileVersion& v) {
-    FileStat s{};
-#ifdef __vita__
-    return sceIoGetstat(path.c_str(),&s) >= 0 && version_of(s,v);
-#else
-    return !stat(path.c_str(),&s) && version_of(s,v);
+std::atomic<uint32_t> settings_revision{0};
+#ifdef AMR_TEST_SWITCHES
+std::atomic<unsigned> probes{0};
 #endif
+// Only immutable data directories can be absent until the next mount. Keep
+// exact spellings on case-sensitive hosts. Never hold mounts_lock during I/O.
+std::map<std::string,bool> directories;
+uint32_t mount_revision = 0;
+bool absent_parent(const std::string& path) {
+    if (!mount_count.load(std::memory_order_acquire)) return false;
+    const auto slash = path.rfind('/');
+    if (slash == path.npos || slash > 1024 || path.find("/../") != path.npos) return false;
+    const auto dir = path.substr(0,slash);
+    uint32_t revision;
+    {
+        std::lock_guard<std::mutex> lock(mounts_lock);
+        auto it = directories.find(dir);
+        if (it != directories.end()) return it->second;
+        if (directories.size() >= 128) return false;
+        const auto name = normalize(dir);
+        std::string rel;
+        bool eligible = false;
+        for (const auto& a : mounts) {
+            if (!a->relative(name,rel)) continue;
+            const auto leaf = rel.substr(rel.rfind('/') + 1);
+            const bool language = leaf.size() == 3 && leaf.find_first_not_of("abcdefghijklmnopqrstuvwxyz") == leaf.npos;
+            if (rel == "plain" || rel == "menus" || rel == "menus/city" || rel == "game" ||
+                rel == "game/engine/config" || rel == "game/tdgame/config" ||
+                (language && (rel == "menus/" + leaf || rel == "game/engine/localization/" + leaf ||
+                              rel == "game/tdgame/localization/" + leaf))) {
+                eligible = true;
+                break;
+            }
+        }
+        if (!eligible) return false;
+        revision = mount_revision;
+    }
+#ifdef AMR_TEST_SWITCHES
+    ++probes;
+#endif
+    struct stat s{};
+    const bool missing = stat(dir.c_str(),&s) != 0;
+    if (missing && errno != ENOENT) return false;
+    std::lock_guard<std::mutex> lock(mounts_lock);
+    if (revision != mount_revision) return false;
+    if (directories.size() < 128) directories.emplace(dir,missing);
+    return missing;
+}
+bool loose(const std::string& path, FileVersion& v) {
+    if (absent_parent(path)) return false;
+#ifdef AMR_TEST_SWITCHES
+    ++probes;
+#endif
+    FileStat s{};
+    return read_stat(path,s) && version_of(s,v);
 }
 std::shared_ptr<Archive> lookup(const std::string& path, MpkPayload& p) {
     if (!mount_count.load(std::memory_order_acquire)) return {};
@@ -245,6 +344,11 @@ bool has_decode_pool() {
 }
 #endif
 
+uint32_t config_generation() { return settings_revision.load(); }
+#ifdef AMR_TEST_SWITCHES
+unsigned loose_probes() { return probes.load(); }
+#endif
+
 bool mount_pack(const std::string& path, const std::string& root, std::string* error) {
     FileVersion v;
     if (loose(root+"/loose_files.flag",v)) {
@@ -268,13 +372,23 @@ bool mount_pack(const std::string& path, const std::string& root, std::string* e
     }
     static uint32_t generation = 0;
     a->generation = ++generation;
-    for (auto& m : mounts) if (m->path == path) { m = a; return true; }
+    directories.clear();
+    ++mount_revision;
+    for (auto& m : mounts) if (m->path == path) {
+        if (m->settings || a->settings) ++settings_revision;
+        m = a;
+        return true;
+    }
+    if (a->settings) ++settings_revision;
     mounts.push_back(std::move(a));
     mount_count.store(mounts.size(),std::memory_order_release);
     return true;
 }
 void unmount_pack(const std::string& path) {
     std::lock_guard<std::mutex> lock(mounts_lock);
+    directories.clear();
+    ++mount_revision;
+    for (const auto& m : mounts) if (m->path == path && m->settings) ++settings_revision;
     mounts.erase(std::remove_if(mounts.begin(),mounts.end(),
         [&](const auto& a){ return a->path == path; }),mounts.end());
     mount_count.store(mounts.size(),std::memory_order_release);
@@ -333,19 +447,26 @@ bool list_dir(const std::string& dir, std::vector<std::string>* names) {
     return present || !found.empty();
 }
 
-std::unique_ptr<File> File::open(const std::string& path, std::string* error) {
-    auto f = std::unique_ptr<File>(new File);
+std::unique_ptr<File> File::open_packed(const std::string& path) {
     FileVersion v;
-    if (mount_count.load(std::memory_order_acquire) && !loose(path,v))
-        f->archive_ = lookup(path,f->payload_);
-    if (!f->archive_) {
-        f->archive_ = std::make_shared<Archive>();
-        if (!f->archive_->open(path)) {
-            if (error) *error = "cannot open " + path;
-            return {};
-        }
-        f->payload_.raw = f->archive_->header.file_size;
+    if (!mount_count.load(std::memory_order_acquire) || loose(path,v)) return {};
+    MpkPayload payload;
+    auto archive = lookup(path,payload);
+    if (!archive) return {};
+    auto f = std::unique_ptr<File>(new File);
+    f->archive_ = std::move(archive);
+    f->payload_ = payload;
+    return f;
+}
+std::unique_ptr<File> File::open(const std::string& path, std::string* error) {
+    if (auto packed = open_packed(path)) return packed;
+    auto f = std::unique_ptr<File>(new File);
+    f->archive_ = std::make_shared<Archive>();
+    if (!f->archive_->open(path)) {
+        if (error) *error = "cannot open " + path;
+        return {};
     }
+    f->payload_.raw = f->archive_->header.file_size;
     return f;
 }
 bool File::version(FileVersion& v) const {
@@ -413,11 +534,8 @@ ssize_t read_file(void* cookie, char* dst, size_t n) {
 } // namespace
 
 FILE* open_stdio(const std::string& path) {
-    FileVersion v;
-    if (!mount_count.load(std::memory_order_acquire) || loose(path,v))
-        return std::fopen(path.c_str(),"rb");
-    auto f = File::open(path);
-    if (!f) return nullptr;
+    auto f = File::open_packed(path);
+    if (!f) return std::fopen(path.c_str(),"rb");
 #if defined(__APPLE__) || defined(__vita__)
     auto seek = [](void* c, fpos_t off, int whence) -> fpos_t { return seek_file(c,off,whence); };
     auto* stream = funopen(f.get(),read_file,nullptr,seek,close_file);

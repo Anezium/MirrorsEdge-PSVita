@@ -1,7 +1,10 @@
 // Tests for config.h: the coalesced ini container, UE3 text import and the
 // config inheritance rule. Every byte here is synthetic; the real container is
 // only inspected by the amr_config host tool.
+#include <filesystem>
+#include <fstream>
 #include <cstdio>
+#include "temp_dir.h"
 #include <cstring>
 #include <string>
 #include <vector>
@@ -772,4 +775,48 @@ TEST(config_applies_before_level_objects) {
     Object* level_object = lk.find("T.Thing0");
     CHECK(level_object != nullptr && level_object->props != nullptr);
     if (level_object) CHECK_EQ(count_of(level_object), 42);
+}
+
+TEST(config_pc_snapshot_preserves_source_order_and_caller_isolation) {
+    TempDir tmp("config-snapshot-XXXXXX");
+    const auto write = [&](const std::string& name, const std::string& text) {
+        const auto path = std::filesystem::path(tmp.path) / name;
+        std::filesystem::create_directories(path.parent_path());
+        std::ofstream(path) << text;
+    };
+    write("Engine/Config/BaseTest.ini", "[A]\nX=1\nX=2\n[B]\nX=other\n[a]\nY=3\n");
+    write("TdGame/Config/DefaultTest.ini", "[a]\n-x=1\n+X=2\n.y=4\n[B]\n!X=\n");
+    write("Engine/Localization/INT/E.int", "[words]\nhello=Hello\n");
+    write("TdGame/Localization/INT/T.int", "[words]\nworld=World\n");
+    write("TdGame/Localization/FRA/T.fra", "[words]\nworld=Monde\n");
+    auto bytes = [](const ConfigDb& db) {
+        std::string out;
+        auto add = [&](const std::string& s) { out += s; out += '\0'; };
+        add(db.language);
+        for (auto v : {db.sections, db.keys, db.comments, db.sources}) add(std::to_string(v));
+        for (const auto& f : db.files) {
+            add(f.path); add(f.name); add(f.stem); add(std::to_string(f.keys));
+            for (const auto& s : f.sections) {
+                add(s.name);
+                for (const auto& k : s.keys) { add(k.key); add(k.value); out += k.op; }
+            }
+        }
+        return out;
+    };
+    std::string error;
+    ConfigDb a, b;
+    invalidate_pc_config();
+    CHECK(load_pc_config(tmp.path, "INT", &a, &error));
+    const auto original = bytes(a);
+    a.files.clear();
+    write("TdGame/Localization/INT/T.int", "[words]\nworld=New\n");
+    CHECK(load_pc_config(tmp.path, "INT", &b, &error));
+    CHECK(bytes(b) == original);
+    invalidate_pc_config();
+    CHECK(load_pc_config(tmp.path, "INT", &b, &error));
+    CHECK(bytes(b) != original);
+    CHECK(load_pc_config(tmp.path, "FRA", &a, &error));
+    CHECK(a.sources == 5 && bytes(a).find("Monde") != std::string::npos);
+    CHECK(!load_pc_config(tmp.path + "/elsewhere", "FRA", &a, &error));
+    invalidate_pc_config();
 }

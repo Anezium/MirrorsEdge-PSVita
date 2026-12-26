@@ -56,7 +56,9 @@ room; ( rm -rf menus; mkdir menus; python3 "$SRC/tools/me_unpack.py" -o "$S/menu
   rm -f title.sources; ME_ALC_SEED_OUT=$S/title.sources $H/me_cook_collision title "$C" "$O/menus:$C/plain" "$O/menus" && cp title.sources $O/menus/alc3.sources
   # the city behind the main menu (docs/engine/format-backdrop-map.md), one scene of 14 MB
   mkdir -p city/plain city/light-planes; for f in $C/plain/{Core,Engine,GameFramework,Ts,Tp,TdGame,TdSharedContent,TdSpContent}.upk $S/menus/TdMainMenu.upk; do ln -sfn $f city/plain/; done
-  $L/me_sp01_cook "$C" "$S/city" --backdrop TdMainMenu --light 512 --max-diffuse 256 --only scene && mkdir -p $O/menus/city && cp city/tdmainmenu/E0/scene/*.{vsc,vsl,vtex} $O/menus/city/ ) >menus.log 2>&1 & job menus.log
+  $L/me_sp01_cook "$C" "$S/city" --backdrop TdMainMenu --light 512 --max-diffuse 256 --only scene && mkdir -p $O/menus/city && cp city/tdmainmenu/E0/scene/*.{vsc,vsl,vtex} "$O/menus/city/" || exit 1
+  # The texture pack is checked against the loose sources at load time. Keep both.
+  "$H/me_pack_textures" "$O/menus/city/TdMainMenu.vsc" || exit 1 ) >menus.log 2>&1 & job menus.log
 # the pictures of the particles (docs/engine/format-particle-looks.md), from the packages of the effects
 room; ( $L/me_cook_particles "$C/plain" "$C/game" "$O/particles" && mv $O/particles/left.tsv particles-left.tsv ) >particles.log 2>&1 & job particles.log
 EDGE=$(pattern edge) ZONE_OPTIONS="$(pattern flight) --mirrors"  # the tables of reflections.flag; the other files stay the same
@@ -86,6 +88,16 @@ gather
 # the texts, the letters and the captions; the captions stand in every bank, under the English voices where a language has none
 banks=(); for d in audio sp01_z0/audio sp01_z2/audio sp01b/audio; do [ ! -d $O/$d ] || banks+=(--voices $O/$d); done
 languages card "$C/game" "$O" --fonts "$S/menus" --captions "$L/me_cook_captions" "${banks[@]}" >languages.log 2>&1
+# Menu packages are complete only after languages card adds the localized fonts.
+# Each search folder has its own identity. Hash relative names in byte order.
+for folder in "$O/menus" "$O/menus"/*/; do
+  ( export LC_ALL=C; cd "$folder" || exit 1
+    set -- *.upk
+    [ -f "$1" ] || exit 0
+    sha256sum "$@" | sha256sum | awk '{print $1}' > me-boot.id || exit 1
+    "$H/amr_body_cook" --packages . --out . --pack-id "$(cat me-boot.id)" || exit 1
+  ) >>menus.log 2>&1 || { tail -20 menus.log; exit 1; }
+done
 # the letters and signs of the HUD, the blood of a hit, and the pictures that an effect of the screen reads as numbers
 rm -rf $O/ui; $L/me_cook_ui "$D" "$O/ui" >ui-cook.log 2>&1; echo ui-ok
 # last: the collision files of this cook, so that the package takes none of another program

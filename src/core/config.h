@@ -88,6 +88,9 @@ bool parse_coalesced(const void* data, size_t size, ConfigDb* db, std::string* e
 // A selected translation overlays INT by key, not by replacing whole files.
 bool merge_pc_config(const std::string& path, const std::string& bytes,
                      ConfigDb* db, std::string* err);
+// One snapshot of the installed settings. Call after replacing loose sources
+// in a running process. Pack changes are detected automatically.
+void invalidate_pc_config();
 // `language` is a folder of the player's Localization folders: INT, FRA, DEU, JPN...
 bool load_pc_config(const std::string& game_root, const std::string& language,
                     ConfigDb* db, std::string* err);

@@ -14,6 +14,8 @@
 #include <cstring>
 #include <dirent.h>
 #include <memory>
+#include <mutex>
+#include <unordered_map>
 #include <set>
 #include <string>
 #include <vector>
@@ -570,22 +572,51 @@ bool pc_text(const std::string& bytes, std::string& text) {
     return text.find('\0') == std::string::npos;
 }
 
-void merge_key(ConfigSection& section, const ConfigKey& kv, bool replace) {
+// Per-source index. Defer erasure until the end of the source so replacing
+// a translated key never shifts later slots or changes source order.
+struct KeySlots {
+    bool seen = false;
+    std::vector<size_t> rows;
+};
+struct SectionIndex {
+    size_t number;
+    std::unordered_map<std::string, KeySlots> slots;
+};
+
+void merge_key(ConfigSection& section, KeySlots& slots, ConfigKey kv) {
     auto& keys = section.keys;
-    auto same = [&](const ConfigKey& k) { return iequals(k.key, kv.key); };
-    auto exact = [&](const ConfigKey& k) { return same(k) && k.value == kv.value && k.op != '!'; };
-    if (kv.op == '-') {
-        auto it = std::find_if(keys.begin(), keys.end(), exact);
-        if (it == keys.end()) return;
-        keys.erase(it);
-        if (std::none_of(keys.begin(), keys.end(), same)) keys.push_back({kv.key, {}, '!'});
-        return;
+    auto& rows = slots.rows;
+    const bool replace = !slots.seen && !kv.op;
+    slots.seen = true;
+    if (kv.op == '-' || kv.op == '+') {
+        auto it = std::find_if(rows.begin(), rows.end(), [&](size_t i) {
+            return keys[i].op != '!' && keys[i].value == kv.value;
+        });
+        if (kv.op == '-') {
+            if (it == rows.end()) return;
+            keys[*it].key.clear();
+            rows.erase(it);
+            if (!rows.empty()) return;
+            kv.value.clear();
+            kv.op = '!'; // explicit empty array clears the CDO
+        } else if (it != rows.end()) return;
     }
-    if (kv.op == '+' && std::any_of(keys.begin(), keys.end(), exact)) return;
-    if (replace || kv.op == '!') keys.erase(std::remove_if(keys.begin(), keys.end(), same), keys.end());
-    // Preserve an explicit empty array so the applier also clears its CDO.
-    keys.push_back({kv.key, kv.value, char(kv.op == '!' ? '!' : 0)});
+    if (replace || kv.op == '!') {
+        for (auto i : rows) keys[i].key.clear();
+        rows.clear();
+    }
+    if (kv.op != '!') kv.op = 0;
+    rows.push_back(keys.size());
+    keys.push_back(std::move(kv));
 }
+
+struct PcSnapshot {
+    std::mutex lock;
+    std::string root;
+    uint32_t revision = 0;
+    std::shared_ptr<const ConfigDb> db;
+};
+PcSnapshot snapshot;
 
 }  // namespace
 
@@ -614,7 +645,10 @@ bool merge_pc_config(const std::string& path, const std::string& bytes,
     file->path = path;
     ++db->sources;
     ConfigSection* section = nullptr;
-    std::set<std::pair<std::string, std::string>> seen;
+    std::unordered_map<std::string, SectionIndex> sections;
+    for (size_t i = 0; i < file->sections.size(); ++i)
+        sections.emplace(lower_copy(file->sections[i].name), SectionIndex{i, {}});
+    SectionIndex* index = nullptr;
     for (size_t pos = 0; pos < text.size();) {
         const auto end = text.find('\n', pos);
         auto line = trim_copy(text.substr(pos, end - pos));
@@ -626,13 +660,16 @@ bool merge_pc_config(const std::string& path, const std::string& bytes,
         }
         if (line[0] == '[' && line.find(']') != std::string::npos) {
             auto label = trim_copy(line.substr(1, line.find(']') - 1));
-            section = nullptr;
-            for (auto& s : file->sections)
-                if (iequals(s.name, label)) { section = &s; break; }
-            if (!section) {
-                file->sections.push_back({label, {}});
-                section = &file->sections.back();
+            auto entry = sections.emplace(lower_copy(label), SectionIndex{file->sections.size(), {}});
+            index = &entry.first->second;
+            if (entry.second) {
+                file->sections.push_back({std::move(label), {}});
                 ++db->sections;
+            }
+            section = &file->sections[index->number];
+            if (index->slots.empty()) {
+                for (size_t i = 0; i < section->keys.size(); ++i)
+                    index->slots[lower_copy(section->keys[i].key)].rows.push_back(i);
             }
             continue;
         }
@@ -658,18 +695,39 @@ bool merge_pc_config(const std::string& path, const std::string& bytes,
             }
         }
         // A source may repeat plain array keys (e.g. BaseInput.Bindings).
-        const bool first = seen.emplace(lower_copy(section->name), lower_copy(kv.key)).second;
-        const int before = int(section->keys.size());
-        merge_key(*section, kv, first && !kv.op);
-        const int delta = int(section->keys.size()) - before;
-        file->keys += delta;
-        db->keys += delta;
+        auto& slots = index->slots[lower_copy(kv.key)];
+        merge_key(*section, slots, std::move(kv));
     }
+    const int before = file->keys;
+    file->keys = 0;
+    for (auto& s : file->sections) {
+        auto& keys = s.keys;
+        keys.erase(std::remove_if(keys.begin(), keys.end(), [](const ConfigKey& k) {
+            return k.key.empty();
+        }), keys.end());
+        file->keys += int(keys.size());
+    }
+    db->keys += file->keys - before;
     return true;
+}
+
+void invalidate_pc_config() {
+    std::lock_guard<std::mutex> guard(snapshot.lock);
+    snapshot.db.reset();
 }
 
 bool load_pc_config(const std::string& game_root, const std::string& language,
                     ConfigDb* db, std::string* err) {
+    std::unique_lock<std::mutex> guard(snapshot.lock);
+    const auto revision = vfs::config_generation();
+    if (snapshot.db && snapshot.revision == revision && snapshot.root == game_root &&
+        snapshot.db->language == language) {
+        auto cached = snapshot.db;
+        guard.unlock();
+        *db = *cached;
+        return true;
+    }
+    snapshot.db.reset();
     ConfigDb merged;
     auto fail = [&](const std::string& msg) { if (err) *err = msg; return false; };
     auto load = [&](const std::string& folder, const std::string& prefix, const std::string& ext) {
@@ -716,6 +774,9 @@ bool load_pc_config(const std::string& game_root, const std::string& language,
         if (iequals(lang, language)) break;
     }
     merged.language = language;
+    snapshot.root = game_root;
+    snapshot.revision = revision;
+    snapshot.db = std::make_shared<const ConfigDb>(merged);
     *db = std::move(merged);
     return true;
 }
