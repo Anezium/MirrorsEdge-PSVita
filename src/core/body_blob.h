@@ -7,7 +7,7 @@
 // and stored as three LZ4-block sections, each fetched with one sequential
 // read:
 //
-//   section 0  the table run byte for byte, followed by the per-export index
+//   section 0  the table run (WSN1 for v536 in AMB1 v3), followed by the per-export index
 //   section 1  every field export's whole serial body (and any instance body
 //              whose tagged list did not walk, which the loader reads whole)
 //   section 2  every instance export's first instance_prefix_length() bytes
@@ -32,6 +32,7 @@ class PackageFile;
 
 constexpr uint32_t kBlobMagic = 0x31424d41u;  // "AMB1" little-endian
 constexpr uint32_t kBlobVersion = 2;
+constexpr uint32_t kSnapshotBlobVersion = 3;
 constexpr int kBlobSections = 3;
 constexpr uint32_t kBlobBlockBytes = 64 * 1024;
 
@@ -115,8 +116,8 @@ public:
     // Reads and validates the header, the block table and section 0 (the tables
     // plus the index), against `pack_id` and the compiled core revision.
     // Returns nullptr and fills *why on any failure; nothing is served then.
-    static std::unique_ptr<BodyBlob> open(const std::string& name, const std::string& path,
-                                          uint64_t package_bytes, std::string* why,
+    static std::unique_ptr<BodyBlob> open(const Package& package, const std::string& path,
+                                          std::string* why,
                                           PackageLoadContext& context);
     void use_context(PackageLoadContext& context);
     ~BodyBlob();
@@ -139,6 +140,9 @@ public:
     // the per-export entries are copies, so the table bytes are not needed again
     // and they are the largest resident piece.
     void release_tables();
+    bool snapshot() const { return version_ == kSnapshotBlobVersion; }
+    // Move the keys out at registration. No second index outlives the boot.
+    std::vector<uint8_t> take_path_keys();
     // Drops the decoded sections. The header and index stay, so a later call
     // reports "no body" and the loader reads the package file instead.
     void release();
@@ -178,7 +182,7 @@ private:
     uint64_t file_bytes_ = 0;
     uint32_t export_count_ = 0;
     uint32_t index_bytes_ = 0;
-    uint32_t block_count_ = 0;
+    uint32_t version_ = 0;
     uint32_t header_bytes_ = 0;
     uint64_t source_size_ = 0;
     uint32_t source_crc_ = 0;

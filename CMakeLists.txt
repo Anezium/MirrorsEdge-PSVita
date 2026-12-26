@@ -70,6 +70,7 @@ endif()
 set(AMR_CORE_SOURCES
   src/core/package.cpp
   src/core/body_blob.cpp
+  src/core/world_snapshot.cpp
   src/core/body_blob_cook.cpp
   src/core/linker.cpp
   src/core/script.cpp

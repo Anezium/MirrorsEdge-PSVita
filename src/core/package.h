@@ -503,7 +503,8 @@ private:
     static std::unique_ptr<Package> open_stream(const std::string& name, const std::string& path,
                                                 std::string* error, PackageLoadContext& context);
     bool load_activation(std::string* error);
-    MapStatus parse_maps(Reader& r, uint64_t base, int32_t limit, std::string* error);
+    MapStatus parse_maps(Reader& r, uint64_t base, int32_t limit, std::string* error,
+                         const uint8_t* columns = nullptr);
     const BodyRef& body(size_t export_index) const;
     bool read_export_bytes(size_t e, size_t offset, void* dst, size_t n) const;
     // Copies n bytes into the body arena and returns their stable address.

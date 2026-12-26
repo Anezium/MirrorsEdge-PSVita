@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "body_blob.h"
+#include "world_snapshot.h"
 #include "cache_hash.h"
 #include "collision_revision.h"
 #include "lz_block.h"
@@ -175,6 +176,8 @@ bool body_cook_package(const std::string& upk_path, const std::string& pack_id,
         }
         put_bytes(raw[whole ? 1 : 2], body.data(), body.size());
     }
+    const bool snapshot = pkg->summary().is_me();
+    if (snapshot && !wsn::cook(std::move(pkg), base, raw[0])) return fail("WSN1 export layout");
     put_bytes(raw[0], index.data(), index.size());
 
     Encoded enc[kBlobSections];
@@ -202,15 +205,15 @@ bool body_cook_package(const std::string& upk_path, const std::string& pack_id,
     uint64_t source_bytes = 0;
     uint32_t source_crc = 0;
     if (!crc32_file(upk_path, &source_bytes, &source_crc)) return fail("hash source");
-    if (source_bytes != pkg->file_size()) return fail("source size changed");
+    if (source_bytes != out->source_bytes) return fail("source size changed");
 
     std::vector<uint8_t> file;
     file.assign(kHeaderBase, 0);
     std::memcpy(file.data() + kOffMagic, "AMB1", 4);
-    write32(file.data() + kOffVersion, kBlobVersion);
+    write32(file.data() + kOffVersion, snapshot ? kSnapshotBlobVersion : kBlobVersion);
     std::memcpy(file.data() + kOffRevision, rev.data(), 64);
     std::memcpy(file.data() + kOffPackId, id.data(), 64);
-    write32(file.data() + kOffExportCount, uint32_t(pkg->exports().size()));
+    write32(file.data() + kOffExportCount, uint32_t(out->exports));
     write32(file.data() + kOffIndexBytes, uint32_t(index.size()));
     write32(file.data() + kOffSectionCount, uint32_t(kBlobSections));
     write32(file.data() + kOffBlockCount, block_count);

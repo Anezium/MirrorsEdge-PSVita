@@ -4,6 +4,9 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <fstream>
+#include <stdexcept>
 #include <string_view>
 #ifdef __linux__
 #include <malloc.h>
@@ -14,6 +17,9 @@
 #include "core/body_blob.h"
 #include "core/cache_hash.h"
 #include "core/me_runtime.h"
+#include "core/me_sp01.h"
+#include "core/me_title.h"
+#include "core/particle_source.h"
 #include "core/props.h"
 
 namespace {
@@ -88,6 +94,100 @@ struct BootDigest {
     }
 };
 
+// One fresh process per boot, so Name ids, VM state and script RNG start
+// together. Compare the digest lines from the cold and the cooked invocation.
+int world_check(int argc, char** argv) {
+    if (argc != 8) {
+        std::fprintf(stderr, "usage: me_boot --world ROOT STAGE TABLE TITLE|CHAPTER upk|wsn|auto SAVE_DIR\n");
+        return 2;
+    }
+    const std::string root = argv[2], stage = argv[3], id = argv[5], mode = argv[6];
+    if (mode != "upk" && mode != "wsn" && mode != "auto") return 2;
+    const auto base = root + "/base.mepak";
+    if (vfs::exists(base) && !vfs::mount_pack(base, root)) return 1;
+    std::ifstream table(argv[4]);
+    if (!table) throw std::runtime_error("missing chapter table");
+    campaign::add_chapters(table);
+    me_real_menus = true;
+    me_menu_folders = {root + "/menus"};
+    package_body_blob_enabled(mode != "upk");
+    const auto io_start = io_counters();
+    const auto begin = std::clock();
+    const auto check = [&](const MeRuntime& rt) {
+        const auto cpu = std::clock() - begin;
+        const auto io = io_delta(io_start);
+        size_t snapshots = 0;
+        for (const auto& p : rt.linker.packages())
+            if (p->body_blob() && p->body_blob()->snapshot()) ++snapshots;
+        std::printf("wsn=%zu/%zu cpu_ms=%.3f reads=%" PRIu64 " bytes=%" PRIu64 "\n",
+                    snapshots, rt.linker.packages().size(), cpu * 1000.0 / CLOCKS_PER_SEC, io.reads, io.disk_bytes);
+        if (mode == "wsn" && (!snapshots || snapshots != rt.linker.packages().size()))
+            throw std::runtime_error("incomplete WSN1 coverage");
+        if (mode == "upk" && snapshots) throw std::runtime_error("unexpected WSN1");
+        // Exercise every initial path, including duplicate providers, even
+        // when no startup script happens to look it up on this run.
+        BootDigest index;
+        for (const auto& p : rt.linker.packages()) {
+            for (const auto& e : p->exports()) {
+                index.add(e.class_index); index.add(e.super_index); index.add(e.outer);
+                index.add(e.name); index.add(e.archetype); index.add(e.object_flags);
+                index.add(e.serial_size); index.add(e.serial_offset); index.add(e.export_flags);
+            }
+        }
+        for (const auto* o : rt.linker.objects())
+            if (o) index.ref(rt.linker.find(o->path()));
+        std::printf("index_sha256=%s\n", sha256_hex(index.hash.digest()).c_str());
+        std::printf("boot_sha256=%s\n", BootDigest{}.run(rt.linker).c_str());
+    };
+    constexpr int ticks = 30;
+    BootDigest frames;
+    const auto sample = [&](const World& world) {
+        frames.add(uint64_t(world.actors().size()));
+        for (const auto* actor : world.actors()) {
+            frames.ref(actor);
+            if (actor) frames.fields(actor->cls, actor->props);
+        }
+    };
+    if (id == "TITLE") {
+        MeProfile profile;
+        MeTitle title(root, {root + "/menus", root + "/plain"}, "INT");
+        check(title.runtime());
+        title.start(&profile, argv[7]);
+        for (int i = 0; i < ticks; ++i) {
+            title.frame({});
+            sample(title.world());
+        }
+        std::printf("ticks=%d final_sha256=%s\n", ticks, BootDigest{}.run(title.runtime().linker).c_str());
+    } else {
+        const auto* chapter = campaign::chapter_for_id(id);
+        if (!chapter || chapter->zones.empty()) throw std::runtime_error("unknown chapter");
+        sp01::Levels dirs;
+        if (!vfs::exists(stage + "/zone0.levels"))
+            for (size_t i = 0; i < chapter->provider_count(); ++i)
+                dirs.push_back(stage + "/" + chapter->provider_dir(i));
+        const auto& first = dirs.empty() ? stage : dirs.front();
+        const auto& levels = chapter->zones.front();
+        MeRuntime rt;
+        sp01::boot(rt, root, first + "/plain", levels, "INT");
+        check(rt);
+        sp01::Session session(rt);
+        session.prepare(levels, first, dirs);
+        const auto game = session.start();
+        if (!game.error.empty()) throw std::runtime_error(game.error);
+        auto& world = session.scene.world;
+        for (int i = 0; i < ticks; ++i) {
+            if (!session.tick({})) throw std::runtime_error("tick failed");
+            sample(world);
+            auto* pawn = world.get_object(game.player_controller, "Pawn");
+            if (!pawn || !world.is_live(pawn) || apt::property(pawn, "Health").as<int32_t>(PropKind::Int) <= 0)
+                throw std::runtime_error("no living pawn at tick " + std::to_string(i + 1));
+        }
+        std::printf("ticks=%d final_sha256=%s\n", ticks, BootDigest{}.run(rt.linker).c_str());
+    }
+    std::printf("actors_sha256=%s\n", sha256_hex(frames.hash.digest()).c_str());
+    return 0;
+}
+
 // Take splits at the real MeRuntime boundaries, not in a copy of its pipeline.
 struct Profile {
     IoCounters initial = io_counters(), last = initial;
@@ -134,6 +234,14 @@ struct Profile {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--world") == 0) {
+        try {
+            return world_check(argc, argv);
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "world check: %s\n", e.what());
+            return 1;
+        }
+    }
     const bool profile = argc > 1 && std::strcmp(argv[argc - 1], "--profile") == 0;
     if (profile) --argc;
     if (argc < 2 || argc > 3) {

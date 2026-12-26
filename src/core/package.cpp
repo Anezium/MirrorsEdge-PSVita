@@ -2,6 +2,7 @@
 #include "arrival_timing.h"
 #include "package.h"
 #include "body_blob.h"
+#include "world_snapshot.h"
 #include "cache_hash.h"
 #include "activation_timing.h"
 
@@ -385,7 +386,7 @@ std::unique_ptr<Package> Package::load(const std::string& name, std::vector<uint
 // this code: the whole-image one passes base 0 and the file itself, the
 // streaming one passes the table window.
 Package::MapStatus Package::parse_maps(Reader& r, uint64_t base, int32_t limit,
-                                       std::string* err) {
+                                       std::string* err, const uint8_t* columns) {
     PackageSummary& s = summary_;
     if (s.name_count < 0 || s.import_count < 0 || s.export_count < 0 || s.name_offset < 0 ||
         s.import_offset < 0 || s.export_offset < 0 || s.name_offset > limit ||
@@ -443,7 +444,12 @@ Package::MapStatus Package::parse_maps(Reader& r, uint64_t base, int32_t limit,
 
     seek_table(s.export_offset);
     exports_.resize(size_t(s.export_count));
-    for (auto& ex : exports_) {
+    if (columns) {
+        if (!wsn::restore(columns, names_, exports_, limit)) {
+            *err = "invalid WSN1 exports";
+            return MapStatus::kInvalid;
+        }
+    } else for (auto& ex : exports_) {
         ex.class_index = r.i32();
         ex.super_index = r.i32();
         ex.outer = r.i32();
@@ -470,7 +476,7 @@ Package::MapStatus Package::parse_maps(Reader& r, uint64_t base, int32_t limit,
         }
     }
     if (!r.ok()) { *err = "truncated or invalid export map"; return MapStatus::kTruncated; }
-    if (s.is_me() && base + r.pos() != uint64_t(s.depends_offset)) {
+    if (!columns && s.is_me() && base + r.pos() != uint64_t(s.depends_offset)) {
         *err = "v536 export table does not end at the depends map";
         return MapStatus::kInvalid;
     }
@@ -590,15 +596,16 @@ static std::unique_ptr<BodyBlob> open_body_blob(const Package& p, PackageLoadCon
     const auto& path = p.source_path();
     auto open = [&] {
         std::string why;
-        return BodyBlob::open(p.name(), body_blob_path(path), p.file_size(), &why, context);
+        return BodyBlob::open(p, body_blob_path(path), &why, context);
     };
-    if (!context.pack_id.empty()) return open();
+    if (!context.pack_id.empty() && !p.summary().is_me()) return open();
     if (!p.summary().is_me()) return nullptr;
     ArrivalZone stamp(ArrivalPhase::Read);
     const auto start = activation_clock();
     auto id = read_pack_stamp(path.substr(0, path.find_last_of("/\\:") + 1) + "me-boot.id");
     if (id.empty()) return nullptr;
     package_account_read(context.io, id.size() + 1, activation_clock() - start, "me-boot.id");
+    if (!context.pack_id.empty()) return context.pack_id == id ? open() : nullptr;
     // The context belongs to one worker. BodyBlob only needs the ID while
     // checking its header; don't change the caller's configuration.
     struct Restore {
@@ -651,8 +658,16 @@ std::unique_ptr<Package> Package::open_stream_raw(const std::string& name, const
         size_t table = 0;
         const uint8_t* tab = blob->tables(&table);
         if (tab && table > 0) {
-            Reader r(tab, table, p->summary_.big_endian());
-            const MapStatus st = p->parse_maps(r, base, int32_t(p->file_size_), &why);
+            const uint8_t* columns = nullptr;
+            const auto* prefix = tab;
+            if (blob->snapshot()) {
+                // BodyBlob::open checked the complete span before any name is interned.
+                const size_t count = size_t(p->summary_.export_count);
+                columns = tab + sizeof(wsn::Header) + count * sizeof(wsn::PathKey);
+                prefix = columns + count * sizeof(wsn::Export);
+            }
+            Reader r(prefix, table - size_t(prefix - tab), p->summary_.big_endian());
+            const MapStatus st = p->parse_maps(r, base, int32_t(p->file_size_), &why, columns);
             if (st == MapStatus::kOk && blob->bind(p->exports_, &why)) {
                 p->table_bytes_ += uint64_t(table);
                 blob->release_tables();
