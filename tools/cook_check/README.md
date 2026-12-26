@@ -21,6 +21,9 @@ cannot come back.
 chapter 1 does not have: the water of the storm drain and its foam stand still (`MaterialExpressionPanner`), fog, light
 shafts and splashes (`runtime-view`), and lights that are drawn as a flat colour (`no-light emission=0 solid`).
 
+`known-sp07.tsv` is the package of chapter 7: 154 entries in 7 scenes, the first cook of 2026-12-26. No reason is new. The second
+layer of the harbour front is a flat tint and the sea stands still. Its pictures were not compared with the PC yet.
+
 Some reasons name a surface that is cooked, with a known loss:
 
 | Reason | Meaning |
