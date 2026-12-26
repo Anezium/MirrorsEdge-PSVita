@@ -185,7 +185,7 @@ def placed(out):
                 continue
             seen.add(cells[2])
             head = (table.parent / cells[2]).read_bytes()[:20] if filled(table.parent / cells[2]) else b""
-            name = f"placed bodies: {table.parent.relative_to(out)}/{cells[2]} ({cells[3]})"
+            name = f"placed bodies: {table.parent.relative_to(out).as_posix()}/{cells[2]} ({cells[3]})"
             if head[:4] != b"VSK1" or len(head) < 20:
                 yield name + " is not there"
             elif int.from_bytes(head[16:20], "little") > row:
