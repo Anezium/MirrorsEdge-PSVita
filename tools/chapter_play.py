@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Play a chapter to its end on the host, with its level pack and the reading speed of the console, and judge the play.
 
-    python chapter_play.py GAME.json CHAPTER PLAYER DATA STAGE OUT [--judge | --menus DIR [--stops 1000,2000]]
+    python chapter_play.py GAME.json CHAPTER PLAYER DATA STAGE OUT [--forward-hint keep_ours] [--judge | --menus DIR [--stops 1000,2000]]
 
 GAME.json: "packs" / CHAPTER / "play" holds the route, the reading times of the console, the first checkpoint, the one
 that the last step reaches, and the seed. DATA and STAGE (the staged folder of the chapter) are those of the package.
@@ -30,7 +30,7 @@ CLEAN = ("order_errors", "scripts", "natives", "actions", "streaming", "missing_
 POOLS = ("elsewhere", "hidden", "reloaded", "waited", "too_big", "frames that lack a level", "held")
 
 
-def command(info, src, player, data, stage, out):
+def command(info, src, player, data, stage, out, *, forward_hint=None):
     """(environment, command line) of the play. The doors open later at the speed of the console: every step has twice its time."""
     play, table = info["play"], stage / "chapter.tsv"
     route = out / "patient.route"
@@ -38,6 +38,8 @@ def command(info, src, player, data, stage, out):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ME_", "AMR_")) or k in ("ME_GC",)}
     env.update(AMR_STREAM_UNITS="8192", AMR_TRACE_ARRIVALS="1", ME_ROUTE_SEED=str(play["seed"]), ME_LEVEL_PACK=str(stage / "levels.vlp"),
                ME_STREAM_CONSOLE=str(src / play["console"]))
+    if forward_hint:
+        env["ME_FORWARD_HINT"] = forward_hint
     chapters = ["--chapters", table, "--chapter", info["id"]] if table.is_file() else []
     return env, [player, *chapters, data, stage, route, out / "play.tsv", play["from"]]
 
@@ -73,6 +75,7 @@ def main():
     parser.add_argument("chapter")
     for name in ("player", "data", "stage", "out"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--forward-hint", choices=["keep_ours"], help="Opt in to the alternate stick rule for this play")
     parser.add_argument("--judge", action="store_true")
     parser.add_argument("--menus", type=Path)
     parser.add_argument("--stops", default="")
@@ -82,7 +85,7 @@ def main():
     if not a.judge:
         for name in ("play.tsv", "play.out", "play.log"):
             (a.out / name).unlink(missing_ok=True)
-        env, line = command(info, a.game.resolve().parents[1], a.player, a.data, a.stage, a.out)
+        env, line = command(info, a.game.resolve().parents[1], a.player, a.data, a.stage, a.out, forward_hint=a.forward_hint)
         if a.menus:  # the last stop comes after the end: the route is played whole
             env.update(ME_GC="indexed", ME_ROUTE_HEAP="1", ME_ROUTE_PAUSE_REFUSED="1", ME_ROUTE_PAUSE=(a.stops and a.stops + ",") + "999999", ME_ROUTE_MENUS=str(a.menus))
         with open(a.out / "play.out", "wb") as text, open(a.out / "play.log", "wb") as log:
