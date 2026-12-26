@@ -53,6 +53,11 @@ constexpr size_t kAudioOutputGrainFrames = 1024;
 constexpr size_t kAudioOutputRingFrames = 16384;
 constexpr size_t kAudioThreadPrerollFrames = 8192;
 
+// Start with the full reserve. After a shortage the port is already running.
+inline size_t audio_prefill_frames(size_t prefill, bool playback_started) {
+    return playback_started ? std::min(prefill, 4 * kAudioOutputGrainFrames) : prefill;
+}
+
 // A slow fixed-step replay may supply 1600 frames while the port uses
 // 2400. Leave two grains of hysteresis for normal presentation jitter.
 // Bound extra work to one 50 ms interval and the live sink's block limit.
@@ -64,7 +69,7 @@ inline uint32_t audio_reserve_frames(size_t queued, uint32_t incoming, uint32_t 
     constexpr size_t low = kAudioThreadPrerollFrames - 2 * kAudioOutputGrainFrames;
     // Between game ticks replenish one grain only below the emergency
     // watermark. Ten-millisecond wakeups leave several device periods spare.
-    if (!incoming) return queued < 4 * kAudioOutputGrainFrames ? kAudioOutputGrainFrames : 0;
+    if (!incoming) return queued < 6 * kAudioOutputGrainFrames ? kAudioOutputGrainFrames : 0;
     queued += waiting;
     if (incoming >= 4800 || queued + incoming >= low) return 0;
     const auto deficit = uint32_t(low - queued - incoming);

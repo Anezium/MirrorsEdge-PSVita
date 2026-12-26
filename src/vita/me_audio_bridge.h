@@ -36,6 +36,8 @@ private:
 // sole producer of audio_out's SPSC ring; no port calls on the frame path.
 class MeAudioBridge {
 public:
+    // The port can outlive a bridge. Its drain uses only the shared priority state.
+    static bool rescue_mix();
     MeAudioBridge() = default;
     ~MeAudioBridge() { shutdown(); }
     MeAudioBridge(const MeAudioBridge&) = delete;
@@ -87,14 +89,13 @@ private:
     AudioOutStats final_;
     static constexpr uint32_t kFullQueue = UINT32_MAX;
     void lower_mix();
-    void restore_mix();
     std::atomic<int64_t> extra_frames_{0};
     std::atomic<uint64_t> low_mixes_{0};
     uint32_t waiting_ = 0;  // mixer thread only, from the question to the block it is about
     std::atomic<uint32_t> lowest_queue_{kFullQueue};
     std::atomic<int> mix_low_error_{0};
     bool mix_below_skin_ = false;
-    std::atomic<bool> mix_low_{false};  // written by the mixer thread
+    inline static std::atomic<bool> mix_low_{false};
     float gain_ = 1.f;
     bool gain_given_ = false;
     bool paused_ = false;

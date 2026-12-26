@@ -546,3 +546,28 @@ TEST(arm_recoil_bends_the_arm_like_the_pc) {
     CHECK(hand < 1e-4f);
     CHECK(bent > .5f);  // the upper arm does turn
 }
+
+TEST(drawn_poses_retained_plan_survives_either_reader_settling_first) {
+    Rig rig;
+    PoseWork work;
+    std::vector<BoneXform> local(kBones), want, whole, sparse;
+    RetainedPose retained;
+    DrawnPoses drawn;
+    for (int i = 0; i < 36; ++i) {
+        rig.plan.clips[0].time = .01f * i;
+        evaluate_pose(rig.plan, BoneSet::first(kBones), work, local.data());
+        compose_pose(rig.mesh, local, want);
+        drawn.add(rig.plan, sparse);
+        drawn.limit(sparse, {3}, retained);
+        std::thread render([&] {
+            detmath::configure_fp();
+            drawn.finish();
+        });
+        if (i % 3 == 0) drawn.settle();
+        if (i % 3 == 1) PlanReader::settle_all();
+        retained.read(whole);
+        render.join();
+        CHECK_EQ(whole.size(), want.size());
+        CHECK(!std::memcmp(whole.data(), want.data(), kBones * sizeof(BoneXform)));
+    }
+}

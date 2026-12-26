@@ -184,8 +184,10 @@ struct AsyncPackageLoader::Impl {
                 result.resident = kBudget - budget;
             }
             result.collision_us = now() - start;
+        }
+        if (result.package && result.resident < kBudget) {
             const auto native = now();
-            result.staged_bytes = result.package->stage_native_assets(kBudget - size_t(result.resident));
+            result.staged_bytes = result.package->stage_native_assets(kBudget - size_t(result.resident), &result.skipped);
             result.resident += result.staged_bytes;
             result.native_bytes = load.io.disk_bytes - result.bytes;
             result.native_us = now() - native;

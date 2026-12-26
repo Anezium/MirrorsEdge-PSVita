@@ -321,3 +321,13 @@ TEST(audio_ring_spsc_stress_with_forced_full) {
     CHECK_EQ(gaps.load(std::memory_order_relaxed),
              s.dropped_frames - missing_after_last);
 }
+
+TEST(audio_ring_reprime_after_shortage) {
+    using namespace amr;
+    constexpr auto grain = kAudioOutputGrainFrames;
+    CHECK_EQ(audio_prefill_frames(kAudioThreadPrerollFrames, false), 8 * grain);
+    CHECK_EQ(audio_prefill_frames(kAudioThreadPrerollFrames, true), 4 * grain);
+    CHECK_EQ(audio_prefill_frames(grain, true), grain);
+    CHECK_EQ(audio_reserve_frames(6 * grain - 1, 0), grain);
+    CHECK_EQ(audio_reserve_frames(6 * grain, 0), 0u);
+}

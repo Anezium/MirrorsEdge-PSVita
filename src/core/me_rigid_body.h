@@ -221,9 +221,11 @@ private:
     struct Moved {
         Object* actor = nullptr;
         Vec3 was{};
-        Quat turn{};             // before the move
+        Rot3 turn{}, end_turn{};  // before and after the move
         Vec3 now{};              // read at the start of the step
-        Quat back{};             // from the axes of now to those of before
+        mutable Quat back{};
+        mutable bool turned = false;
+        const Quat& back_turn() const;  // from the axes of now to those of before
         Vec3 middle{}, half{};   // the box round it, in metres
     };
     std::vector<Moved> moved_;   // in this tick

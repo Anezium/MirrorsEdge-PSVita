@@ -8605,12 +8605,6 @@ void animtree_bind_blade_probe(Linker& lk, Object* component) {
     build_seq_associations(cache(lk), component);
 }
 
-namespace {
-void retain_native_asset_selection(AnimCache& c, const std::vector<Object*>& assets,
-                                   const std::string& referencing_level = {},
-                                   bool compress_sequences = false);
-}
-
 void animtree_preload(Linker& lk, bool defer_optional_clips, bool blade_probe, bool retain_deferred_clips) {
     AnimCache& c = cache(lk);
     if (c.preloaded) return;
@@ -8635,7 +8629,7 @@ void animtree_preload(Linker& lk, bool defer_optional_clips, bool blade_probe, b
                 for (int j = 0; clips && j < clips->num; ++j) add(array_object(clips, j));
             }
         }
-        retain_native_asset_selection(c, assets, "Tutorial_p");
+        animtree_retain_native_assets(lk, assets, "Tutorial_p");
         c.preloaded = true;
         return;
     }
@@ -8699,7 +8693,7 @@ void animtree_preload(Linker& lk, bool defer_optional_clips, bool blade_probe, b
             SeqBinding* entry = nullptr;
             ensure_sequence(c, seq, nullptr, mesh, &entry);
         }
-        if (retain_deferred_clips) retain_native_asset_selection(c, deferred);
+        if (retain_deferred_clips) animtree_retain_native_assets(lk, deferred, {});
     };
     // London first: the AliceL sequences are then mapped by bone name against
     // SK_AliceL before the CDO pass maps anything against SK_AliceW.
@@ -8892,11 +8886,12 @@ private:
 
 // A cooked per-level manifest can resolve its package/export rows to this
 // same selection. Staging does not depend on how the references were found.
-void retain_native_asset_selection(AnimCache& c, const std::vector<Object*>& assets,
-                                   const std::string& referencing_level, bool compress_sequences) {
-    NativeExportEncoder encoder;
+void retain_native_asset_selection(AnimCache& c, Object* const* assets, size_t count,
+                                   const std::string& referencing_level, bool compress_sequences,
+                                   NativeExportEncoder& encoder) {
     std::string error;
-    for (auto* object : assets) {
+    for (size_t j = 0; j < count; ++j) {
+        auto* object = assets[j];
         if (!object || !object->package || object->export_index < 0) continue;
         auto& package = *object->package;
         const auto i = size_t(object->export_index);
@@ -8946,10 +8941,15 @@ void retain_native_asset_selection(AnimCache& c, const std::vector<Object*>& ass
 
 void animtree_retain_native_assets(Linker& lk, const std::vector<Object*>& assets,
                                   const std::string& referencing_level, bool compress_sequences) {
-    retain_native_asset_selection(cache(lk), assets, referencing_level, compress_sequences);
+    NativeExportEncoder encoder;
+    retain_native_asset_selection(cache(lk), assets.data(), assets.size(), referencing_level, compress_sequences, encoder);
 }
 
-static std::vector<Object*> level_asset_selection(Linker& lk, const std::vector<Object*>& objects,
+void animtree_retain_native_asset(Linker& lk, Object* asset, const std::string& by, NativeExportEncoder& encoder) {
+    retain_native_asset_selection(cache(lk), &asset, 1, by, true, encoder);
+}
+
+std::vector<Object*> animtree_level_assets(Linker& lk, const std::vector<Object*>& objects,
                                                   const std::vector<std::string>& level_packages) {
     AnimDependencies dependencies(lk);
     const auto* mover_class = lk.find_class("Engine.InterpActor");
@@ -8991,7 +8991,7 @@ static std::vector<Object*> level_asset_selection(Linker& lk, const std::vector<
 
 #ifndef __vita__
 std::vector<Object*> animtree_legacy_level_selection(Linker& lk, const std::vector<std::string>& levels) {
-    return level_asset_selection(lk, lk.objects(), levels);
+    return animtree_level_assets(lk, lk.objects(), levels);
 }
 #endif
 
@@ -8999,7 +8999,7 @@ void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& object
                                  const std::vector<std::string>& level_packages,
                                  const std::string& referencing_level,
                                  bool compress_sequences) {
-    retain_native_asset_selection(cache(lk), level_asset_selection(lk, objects, level_packages),
+    animtree_retain_native_assets(lk, animtree_level_assets(lk, objects, level_packages),
                                   referencing_level, compress_sequences);
 }
 

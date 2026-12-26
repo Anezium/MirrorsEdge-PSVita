@@ -4526,6 +4526,25 @@ bool CollisionGeometry::point_check(const Vec3& location, const Vec3& extent,
     return false;
 }
 
+void CollisionGeometry::index_movers(MoverIndex& out) const {
+    // First match wins, including duplicate references in overlapping levels.
+    size_t i = 0;
+    for (const auto& mover : instanced_movers_) out.try_emplace(mover.component, MoverSlot{this, i++});
+    for (const auto& brush : moving_brushes_) out.try_emplace(brush->component, MoverSlot{this, i++});
+}
+
+void CollisionGeometry::mover_box(size_t slot, Vec3* low, Vec3* high) const {
+    if (slot < instanced_movers_.size()) {
+        const auto& box = live_instance(instanced_movers_[slot]).box;
+        *low = box.lo;
+        *high = box.hi;
+    } else {
+        const auto& placed = moving_brushes_[slot - instanced_movers_.size()]->geometry();
+        *low = placed.bounds_min();
+        *high = placed.bounds_max();
+    }
+}
+
 bool CollisionGeometry::component_box(const Object* component, Vec3* low, Vec3* high) const {
     for (const auto& mover : instanced_movers_) {
         if (mover.component != component) continue;

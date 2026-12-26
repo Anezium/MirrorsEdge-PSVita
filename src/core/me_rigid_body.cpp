@@ -750,7 +750,7 @@ void MeRigidBodies::look(Member& member, float h) {
     for (auto& p : member.planes)
         for (const auto& m : moved_) {
             if (m.actor != p.actor) continue;
-            const Vec3 at = mul(p.at, kUnits), was = add(m.was, quat_rotate(m.back, sub(at, m.now)));
+            const Vec3 at = mul(p.at, kUnits), was = add(m.was, quat_rotate(m.back_turn(), sub(at, m.now)));
             p.speed = mul(sub(at, was), 1.f / (kUnits * tick_seconds_));
         }
 }
@@ -856,10 +856,11 @@ MeRigidBodies::Entry* MeRigidBodies::mover(World& w, Object* actor) {
     body.velocity = body.angular = {};
     for (const auto& m : moved_) {
         if (m.actor != actor) continue;
-        const Vec3 at = mul(body.position, kUnits), was = add(m.was, quat_rotate(m.back, sub(at, m.now)));
+        const auto& back = m.back_turn();
+        const Vec3 at = mul(body.position, kUnits), was = add(m.was, quat_rotate(back, sub(at, m.now)));
         body.velocity = mul(sub(at, was), 1.f / (kUnits * tick_seconds_));
-        const float side = m.back.w < 0 ? 2.f : -2.f;  // `back` turns the other way
-        body.angular = mul({m.back.x, m.back.y, m.back.z}, side / tick_seconds_);
+        const float side = back.w < 0 ? 2.f : -2.f;  // `back` turns the other way
+        body.angular = mul({back.x, back.y, back.z}, side / tick_seconds_);
     }
     body.asleep = !(dot(body.velocity, body.velocity) > 0) && !(dot(body.angular, body.angular) > 0);
     return &entry;
@@ -910,7 +911,17 @@ void MeRigidBodies::near_movers(World& w, float dt) {
 void MeRigidBodies::moved(Object* actor, Vec3 at, const Rot3& rotation) {
     for (const auto& m : moved_)
         if (m.actor == actor) return;  // a loop moves its actor twice in one tick
-    moved_.push_back({actor, at, quat_normalize(quat_from_rot(rotation)), {}, {}});
+    moved_.push_back({actor, at, rotation});
+}
+
+const Quat& MeRigidBodies::Moved::back_turn() const {
+    if (!turned) {
+        const auto before = quat_normalize(quat_from_rot(turn));
+        const auto after = quat_normalize(quat_from_rot(end_turn));
+        back = quat_mul(before, inverse(after));
+        turned = true;
+    }
+    return back;
 }
 
 // What sleeps where a mover goes wakes.
@@ -918,10 +929,9 @@ void MeRigidBodies::wake_by_movers(World& w) {
     const auto still = [&](Moved& m) {
         if (!w.is_live(m.actor)) return true;
         m.now = w.get_vec(m.actor, "Location");
-        const Quat now = quat_normalize(quat_from_rot(w.get_rot(m.actor, "Rotation")));
-        m.back = quat_mul(m.turn, inverse(now));
+        m.end_turn = w.get_rot(m.actor, "Rotation");
         const Vec3 d = sub(m.now, m.was);
-        return dot(d, d) < 1e-8f && std::fabs(m.back.w) > .9999999f;
+        return dot(d, d) < 1e-8f && std::fabs(m.back_turn().w) > .9999999f;
     };
     moved_.erase(std::remove_if(moved_.begin(), moved_.end(), still), moved_.end());
     if (moved_.empty()) return;

@@ -7,6 +7,8 @@
 #include <vector>
 
 #include "core/anim.h"
+#include "core/async_package_loader.h"
+#include "core/face_anim.h"
 #include "core/animtree.h"
 #include "core/me_campaign.h"
 #include "core/me_matinee.h"
@@ -619,4 +621,55 @@ TEST(me_trees_read_the_triangles_of_the_riot_shield) {
             if (const auto* mesh = animtree_cached_mesh(lk, object))
                 for (const auto& bone : mesh->bone_triangles) plates += bone.triangles.size() == 1086;
     CHECK_EQ(plates, 2u);
+}
+
+// At Waterfall one mesh has almost 16 KiB of properties before its bones.
+// Neither binding it nor reading the roof's single face should seek on the game thread.
+TEST(me_streamed_figures_and_faces_use_the_worker_reads) {
+    const char* plain = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!plain || !std::filesystem::exists(std::filesystem::path(plain) / "Stormdrain_StdE_Spt.upk"))
+        return amrtest::skip("requires the chapter 2 packages in ME_MATERIAL_CAMPAIGN_PLAIN");
+    Linker lk;
+    std::string error;
+    for (const char* name : {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame"}) {
+        auto pkg = Package::load_file(std::string(plain) + "/" + name + ".upk", Package::Mode::kStream, &error);
+        if (!pkg) throw std::runtime_error(error);
+        lk.add_package(std::move(pkg));
+    }
+    const size_t first = lk.packages().size();
+    AsyncPackageLoader worker(plain, "");
+    for (auto* name : {"Stormdrain_StdE_Spt", "Stormdrain_Roof_spt"}) {
+        AsyncPackageLoader::Result result;
+        unsigned units = UINT32_MAX;
+        if (!worker.start_bodies(name, std::string(plain) + "/" + name + ".upk") ||
+            !worker.poll_bodies(name, units, result)) throw std::runtime_error("could not transfer level");
+        if (!result.package) throw std::runtime_error(result.error);
+        CHECK(result.resident <= AsyncPackageLoader::kBudget);
+        lk.add_package(std::move(result.package));
+    }
+    lk.link();
+    InstanceStats instances;
+    instantiate_all(lk, &instances);
+    const auto* mesh = lk.find_class("Engine.SkeletalMesh");
+    MeFaces faces;
+    size_t tested = 0;
+    for (size_t i = first; i < lk.packages().size(); ++i) {
+        const auto& exports = lk.package_exports(i);
+        const auto before = io_counters();
+        faces.keep(lk, exports);
+        CHECK_EQ(io_delta(before).requests, 0u);
+        for (auto* o : exports) {
+            if (!o || !o->props || !o->is_a(mesh) || (o->flags & RF_ClassDefaultObject)) continue;
+            const auto reads = io_counters();
+            const auto* skeleton = animtree_kept_mesh(lk, o);
+            CHECK_EQ(io_delta(reads).requests, 0u);
+            CHECK(skeleton && skeleton->vertices.empty());
+            SkelMesh whole;
+            if (!load_skeletal_mesh(lk, o, &whole, &error)) throw std::runtime_error(error);
+            CHECK(skeleton && same_skeleton(*skeleton, whole));
+            ++tested;
+        }
+    }
+    CHECK(tested >= 12);
+    CHECK_EQ(faces.kept(), 2u);
 }

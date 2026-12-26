@@ -171,6 +171,8 @@ public:
 private:
     struct Entry { std::string name; std::unique_ptr<CollisionGeometry> geometry; };
     std::vector<Entry> levels_;
+    mutable CollisionGeometry::MoverIndex movers_by_component_;
+    mutable bool indexed_movers_ = false;
     // The geometry of marked actors, one list for all levels. Emptied with the windows, when a level comes or goes.
     struct Marked { uint32_t level; CollisionGeometry::MarkedGeometry at; };
     std::vector<Marked> marked_;

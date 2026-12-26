@@ -1098,7 +1098,8 @@ static bool load_mesh_data(Linker& lk, Object* mesh, SkelMesh* out, std::string*
     CookedBody body;
     out->name = names().str(mesh->name);
     // The bones stand near the start. Neither of these reads uses up the bytes that a closed package kept.
-    for (const size_t size : {size_t(16*1024), SIZE_MAX}) {
+    for (const size_t size : {size_t(16*1024), kFigurePrefix, SIZE_MAX}) {
+        if (size == kFigurePrefix && !package.summary().is_me()) continue;
         if (!bones_only || !read_cooked_body_prefix(package,index,size,&body)) continue;
         SkelMesh prefix;
         if (!read_skeletal_mesh_data(body.data,body.size,body.tail,mesh->package,&lk,&prefix,nullptr,true,platform)) continue;

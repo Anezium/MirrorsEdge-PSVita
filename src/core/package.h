@@ -119,11 +119,14 @@ struct IoCounters {
     uint64_t jump_reads = 0;    // a pull that did not continue the window
     uint64_t hist[8] = {};      // card reads by size, see kIoHistLabels
     uint64_t read_us = 0;       // physical seek/read wall time
+    uint64_t max_us = 0;       // longest owner read since begin_tick_io
+    char max_file[80]{};
     uint64_t native_reopens = 0; // attempts to reopen a released native export
 };
 extern const char* const kIoHistLabels[8];
 IoCounters io_counters();
-void package_account_read(IoCounters& io, size_t bytes, uint64_t read_us);
+IoCounters begin_tick_io();
+void package_account_read(IoCounters& io, size_t bytes, uint64_t read_us, const char* file);
 IoCounters io_delta(const IoCounters& before);
 std::vector<std::string> take_native_export_errors();
 // "4K:17 64K:340" - only the non-empty buckets.
@@ -176,6 +179,7 @@ private:
     friend class Package;
     explicit PackageFile(PackageLoadContext& context) : context_(&context) {}
     PackageLoadContext* context_;
+    std::string filename_;
     bool read(uint64_t offset, void* dst, size_t n, const ExportEntry* run, size_t count);
     bool fill(uint64_t offset, size_t n);
     std::FILE* file_ = nullptr;
@@ -376,7 +380,8 @@ public:
 
     // Optional reader-side copies. Only the live animation selection promotes
     // a candidate to a retained export. Other candidates leave at publication.
-    size_t stage_native_assets(size_t budget);
+    struct StageMisses { uint64_t count = 0, bytes = 0; };
+    size_t stage_native_assets(size_t budget, StageMisses* skipped = nullptr);
     bool promote_native_asset(size_t index);
     void discard_staged_assets();
 

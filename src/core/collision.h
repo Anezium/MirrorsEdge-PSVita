@@ -552,6 +552,11 @@ private:
     bool cook_terrain(Linker&, const std::string&, alc3::Cook&, std::string*);
     bool prepare_terrain(size_t offset, std::string* error);
     friend class LevelCollisionWorld;
+    // Index in the movers followed by the brushes. Only the slot is stable between pose changes.
+    struct MoverSlot { const CollisionGeometry* geometry; size_t index; };
+    using MoverIndex = std::unordered_map<const Object*, MoverSlot>;
+    void index_movers(MoverIndex& out) const;
+    void mover_box(size_t slot, Vec3* low, Vec3* high) const;
     // A conservative list of cooked instances only. Live geometry and
     // eligibility still have to be evaluated on every sweep.
     bool nearby_instances(const Vec3& center, const Vec3& span, uint32_t* indices,

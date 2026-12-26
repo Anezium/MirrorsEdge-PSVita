@@ -77,7 +77,7 @@ float axis(unsigned char value) {
 
 void log_line(LogFn log, const char* fmt, ...) {
     if (!log) return;
-    char buf[256];
+    char buf[512];  // tick_run includes the longest read and its file name
     va_list ap;
     va_start(ap, fmt);
     std::vsnprintf(buf, sizeof buf, fmt, ap);
@@ -827,6 +827,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             take_lock_waits();
         }
         if (last_cost) last_cost->interval = uint32_t(tick - last_cost->start);
+        const auto io_start = cost ? begin_tick_io() : IoCounters{};
         const auto thread_start = cost ? ThreadMark::now() : ThreadMark{};
         ThreadMark thread_joined;
         uint64_t joined_at = 0, published_at = 0, dressed_at = 0, viewed_at = 0;
@@ -952,6 +953,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                          live_tag, frames + 1, previous_prompt.c_str(), previous_subtitle.c_str());
             }
             const auto simulated = now_us();
+            const auto tick_io = cost ? io_delta(io_start) : IoCounters{};
             const auto thread_ticked = cost ? ThreadMark::now() : ThreadMark{};
             const auto tick_waits = cost ? take_lock_waits() : LockWaits{};
             // N+1 may simulate during N's skin and submission. Do not mutate
@@ -981,11 +983,15 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 const auto wall = simulated - tick, ran = uint64_t(thread_ticked.run_us - thread_start.run_us);
                 if (wall >= 40000 || wall > ran + 3000 || (published_frame && unsigned(frames) < published_frame + 2)) {
                     const auto laps = options.me_sp01 ? options.me_sp01->tick_laps() : Sp01VitaSession::TickLaps{};
+                    const auto stream_ns = phases.ns[perf::RootStreaming] - previous_phases.ns[perf::RootStreaming];
                     snapshot_log("tick_run frame=%d at_us=%llu tick_ms=%.3f run_ms=%.3f preempted=%u moved=%u core=%d "
-                                 "start_ms=%.3f story_ms=%.3f hud_ms=%.3f events_ms=%.3f sounds_ms=%.3f", frames + 1,
+                                 "start_ms=%.3f story_ms=%.3f hud_ms=%.3f events_ms=%.3f sounds_ms=%.3f "
+                                 "stream_ms=%.3f io_ms=%.3f io_reads=%llu io_max_us=%llu io_file=%s", frames + 1,
                                  (unsigned long long)tick, wall/1000., ran/1000., thread_ticked.preempted - thread_start.preempted,
                                  thread_ticked.moved - thread_start.moved, thread_ticked.core, laps.start_us/1000.,
-                                 laps.story_us/1000., laps.hud_us/1000., laps.events_us/1000., laps.sounds_us/1000.);
+                                 laps.story_us/1000., laps.hud_us/1000., laps.events_us/1000., laps.sounds_us/1000.,
+                                 stream_ns/1000000., tick_io.read_us/1000., (unsigned long long)tick_io.reads,
+                                 (unsigned long long)tick_io.max_us, tick_io.max_file[0] ? tick_io.max_file : "-");
                     log_lock_waits(log, unsigned(frames + 1), "tick", tick_waits);
                 }
                 thread_joined = ThreadMark::now();

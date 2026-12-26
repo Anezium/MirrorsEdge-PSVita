@@ -226,6 +226,10 @@ void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& object
 // Offline comparison and compatibility floor for the cooked dependency closure.
 std::vector<Object*> animtree_legacy_level_selection(Linker& lk, const std::vector<std::string>& levels);
 #endif
+class NativeExportEncoder;
+std::vector<Object*> animtree_level_assets(Linker& lk, const std::vector<Object*>& objects,
+                                          const std::vector<std::string>& level_packages);
+void animtree_retain_native_asset(Linker& lk, Object* asset, const std::string& by, NativeExportEncoder& encoder);
 // The same staging for an explicit export list, such as a cooked manifest.
 void animtree_retain_native_assets(Linker& lk, const std::vector<Object*>& assets,
                                   const std::string& referencing_level, bool compress_sequences = false);

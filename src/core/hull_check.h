@@ -7,6 +7,23 @@
 
 namespace amr {
 
+#if defined(__FAST_MATH__) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__)
+#error Hull checks require unordered comparisons
+#endif
+// A NaN propagates through the sum. Opposite infinities (including overflow)
+// can also make the sum unordered, so check the inputs on that path.
+inline bool hull_unordered(const Vec3& p) {
+    return std::isnan(p.x) || std::isnan(p.y) || std::isnan(p.z);
+}
+inline bool any_nan(const Vec3& a) {
+    const float s = a.x + a.y + a.z;
+    return s != s && hull_unordered(a);
+}
+inline bool any_nan(const Vec3& a, const Vec3& b) {
+    const float s = a.x + a.y + a.z + b.x + b.y + b.z;
+    return s != s && (hull_unordered(a) || hull_unordered(b));
+}
+
 // All in the space of the hull. A direction may come twice, in either sense.
 struct HullView {
     const Vec3* points;

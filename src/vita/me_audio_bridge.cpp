@@ -18,6 +18,7 @@ const MeAudioBridge* port_owner = nullptr;
 #ifdef __vita__
 // The mixer's own priority, from audio_runtime.cpp.
 constexpr int kMixPriority = 0x58;
+std::atomic<int> mixer_id{-1};
 // Under the game, render and skin threads (0x10000100), over the loaders (0x10000110).
 constexpr int kLowMixPriority = 0x10000108;
 #endif
@@ -28,22 +29,34 @@ constexpr int kLowMixPriority = 0x10000108;
 // a lock whose owner cannot get a core.
 void MeAudioBridge::lower_mix() {
 #ifdef __vita__
-    const int rc = sceKernelChangeThreadPriority(sceKernelGetThreadId(), kLowMixPriority);
+    const int id = sceKernelGetThreadId();
+    mixer_id.store(id, std::memory_order_relaxed);
+    // Lowering can deschedule us inside the syscall. Publish the ID first.
+    mix_low_.store(true, std::memory_order_release);
+    const int rc = sceKernelChangeThreadPriority(id, kLowMixPriority);
     if (rc < 0) {
+        mix_low_.store(false, std::memory_order_release);
         int none = 0;
         mix_low_error_.compare_exchange_strong(none, rc, std::memory_order_relaxed);
         return;
     }
-#endif
+    // AudioOut may have restored priority just before our syscall.
+    if (!mix_low_.load(std::memory_order_acquire)) sceKernelChangeThreadPriority(id, kMixPriority);
+#else
     mix_low_.store(true, std::memory_order_relaxed);
+#endif
     low_mixes_.fetch_add(1, std::memory_order_relaxed);
 }
 
-void MeAudioBridge::restore_mix() {
-    if (!mix_low_.exchange(false, std::memory_order_relaxed)) return;
+// Either the drain or the mixer can restore the one active mixer's priority.
+bool MeAudioBridge::rescue_mix() {
+    if (!mix_low_.exchange(false, std::memory_order_acquire)) return false;
 #ifdef __vita__
-    sceKernelChangeThreadPriority(sceKernelGetThreadId(), kMixPriority);
+    const int id = mixer_id.load(std::memory_order_relaxed);
+    if (sceKernelChangeThreadPriority(id, kMixPriority) < 0)
+        mix_low_.store(true, std::memory_order_release);  // mixer retries at the end of its block
 #endif
+    return true;
 }
 
 void MeLiveAudioSink::operator()(const int16_t* stereo, size_t frames, size_t waiting) {
@@ -146,7 +159,7 @@ bool MeAudioBridge::bind(Output output) {
 void MeAudioBridge::install_live_sink(AudioRuntime& audio) {
     const bool low = mix_below_skin_;
     audio.set_output_sink([this, low, sink = MeLiveAudioSink{&extra_frames_}](const int16_t* pcm, size_t frames) mutable {
-        if (low) restore_mix();
+        if (low) rescue_mix();
         sink(pcm, frames, waiting_);
     }, [this, low](uint32_t frames, uint32_t waiting) {
         // The mixer asks this just before it mixes, and does not mix when it
@@ -196,7 +209,7 @@ MeAudioStats MeAudioBridge::stats() const {
     result.samples_mixed = 2 * result.output.frames_submitted;
     result.extra_frames = extra_frames_.load(std::memory_order_relaxed);
     result.low_mixes = low_mixes_.load(std::memory_order_relaxed);
-    result.mix_low = mix_low_.load(std::memory_order_relaxed);
+    result.mix_low = port_owner == this && mix_low_.load(std::memory_order_relaxed);
     result.mix_low_error = mix_low_error_.load(std::memory_order_relaxed);
     if (bound()) {
         const auto& mix = runtime_->mixer().stats();

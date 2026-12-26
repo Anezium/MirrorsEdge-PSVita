@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -95,6 +96,8 @@ class MeFaces {
 public:
     // Reads the assets and the sets of clips among these exports while their package is open.
     void keep(Linker& linker, const std::vector<Object*>& exports);
+    bool keep(Linker& linker, const std::vector<Object*>& exports, size_t& cursor,
+              const std::function<bool(const char*)>& expired);
     void mount(Object* rig, Object* set);
     size_t kept() const { return rigs_.size() + sets_.size(); }
     // USkeletalMeshComponent::PlayFaceFXAnim 0x00d1f670. A clip that is not there ends the one that plays.

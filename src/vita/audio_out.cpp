@@ -3,6 +3,10 @@
 // PS Vita audio output (audio_out.h). sceAudioOut is only linked in the Vita
 // build; the host never compiles this file.
 #include "vita/audio_out.h"
+#ifdef ME_VITA
+#include "vita/me_audio_bridge.h"
+#endif
+#include "core/engine_clock.h"
 
 #include <algorithm>
 #include <atomic>
@@ -42,6 +46,10 @@ std::atomic<int> g_output_errors{0};
 std::atomic<uint64_t> g_nonzero_grains{0};
 std::atomic<uint64_t> g_frames_discarded{0};
 std::atomic<uint64_t> g_reprime_grains{0};
+// Producer and drain respectively. Read only once both have stopped.
+uint64_t g_last_push = 0, g_max_push_gap = 0;
+size_t g_short_queue = 0;
+bool g_short_low = false;
 size_t g_prefill = kGrain;
 bool g_test_tone = false; // configured before the thread starts
 SceUID g_thread = -1;
@@ -86,7 +94,7 @@ int drain_thread(SceSize, void*) {
             continue;
         }
         if (!primed) {
-            primed = g_ring.queued_frames() >= g_prefill;
+            primed = g_ring.queued_frames() >= audio_prefill_frames(g_prefill, playback_started);
             if (!primed && !playback_started) {
                 sceKernelDelayThread(kEmptyWaitUs);
                 continue;
@@ -102,7 +110,16 @@ int drain_thread(SceSize, void*) {
         if (primed) {
             size_t padded = 0;
             g_ring.pop(grain, size_t(kGrain), &padded);
-            if (padded && g_prefill > size_t(kGrain)) primed = false;
+#ifdef ME_VITA
+            const bool low = g_ring.queued_frames() < 3 * kGrain && MeAudioBridge::rescue_mix();
+#else
+            const bool low = false;
+#endif
+            if (padded) {
+                g_short_queue = kGrain - padded;
+                g_short_low = low;
+                if (g_prefill > size_t(kGrain)) primed = false;
+            }
         } else {
             // Keep the port paced and count every silent re-prime grain.
             // Queued PCM remains available to rebuild the reserve.
@@ -161,6 +178,8 @@ AudioOutStats snapshot() {
 }
 
 void clear_counters() {
+    g_last_push = g_max_push_gap = g_short_queue = 0;
+    g_short_low = false;
     g_open_error.store(0, std::memory_order_relaxed);
     g_output_errors.store(0, std::memory_order_relaxed);
     g_nonzero_grains.store(0, std::memory_order_relaxed);
@@ -277,6 +296,9 @@ void audio_out_push(const int16_t* frames, size_t count) {
     if (!g_opened.load(std::memory_order_acquire) ||
         !g_running.load(std::memory_order_acquire))
         return;
+    const auto now = engine_clock_us();
+    if (g_last_push) g_max_push_gap = std::max(g_max_push_gap, now - g_last_push);
+    g_last_push = now;
     g_ring.push(frames, count);
 }
 
@@ -332,6 +354,9 @@ void final_lines(AudioOutStats* stats) {
                   static_cast<unsigned long long>(s.shortage_frames),
                   static_cast<unsigned long long>(s.reprime_grains),
                   static_cast<unsigned long long>(s.reprime_frames));
+    logf(buf);
+    std::snprintf(buf, sizeof buf, "audio out timing: sink_gap_us=%llu shortage_queued=%u shortage_mix_low=%d",
+                  (unsigned long long)g_max_push_gap, unsigned(g_short_queue), int(g_short_low));
     logf(buf);
     if (stats) *stats = s;
 }

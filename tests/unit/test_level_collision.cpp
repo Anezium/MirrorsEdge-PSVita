@@ -1687,7 +1687,21 @@ TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
     LevelCollisionWorld world;
     auto live = std::make_unique<CollisionGeometry>();
     CHECK(live->load_level_cooked(cache.path, linker, key, sources, &error, 3));
+    Vec3 low{}, high{};
+    CHECK(!world.component_box(component, &low, &high));
     CHECK(world.adopt("door", std::move(live)));
+    CHECK(world.component_box(component, &low, &high));
+    const float old_x = low.x;
+    live_location.x += 64.f;
+    CHECK(world.component_box(component, &low, &high));
+    CHECK_NEAR(low.x, old_x + 64.f, .001f);
+    live_location.x -= 64.f;
+    world.drop("door");
+    CHECK(!world.component_box(component, &low, &high));
+    live = std::make_unique<CollisionGeometry>();
+    CHECK(live->load_level_cooked(cache.path, linker, key, sources, &error, 3));
+    CHECK(world.adopt("door", std::move(live)));
+    CHECK(world.component_box(component, &low, &high));
     auto drop = [&] {
         return world.trace({2030,0,10}, {2030,0,-10}, {1,1,1}, nullptr, .6f, true,
                            SweepContact::Blocking);

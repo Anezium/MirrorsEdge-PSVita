@@ -57,8 +57,8 @@ struct Array {
     Property* inner;
     int stride;
 
-    Array(Object* owner, const char* name, PropKind kind)
-        : Array(owner, field(owner->cls, name, PropKind::Array)) {
+    Array(Object* owner, const char* name, PropKind kind, const FieldAt* cached = nullptr)
+        : Array(owner, cached ? cached->prop : field(owner->cls, name, PropKind::Array)) {
         if (!inner || inner->pk != kind || stride <= 0 || values.num < 0 ||
             (values.num && !values.data)) throw VmError{std::string("invalid array: ") + name};
     }
@@ -70,7 +70,7 @@ struct Array {
         if (values.num != n) throw VmError{"player array allocation failed"};
     }
 private:
-    Array(Object* owner, Property* p)
+    Array(Object* owner, const Property* p)
         : values(*reinterpret_cast<ScriptArray*>(owner->props + p->offset)),
           inner(prop_inner(p)), stride(inner ? prop_element_stride(inner) : 0) {}
 };
@@ -509,25 +509,42 @@ void update_arms(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     vm.get_float(f);
     vm.finish(f);
     auto& w = *vm.world;
-    auto* mesh = w.get_object(pawn, "Mesh");
+    enum { Mesh, HasMorph, Bones, Nodes };
+    static FieldRows<4> pawn_fields{{{{"Mesh", PropKind::Object}, {"bHasMorphNodes", PropKind::Bool},
+                                      {"BoneNames1p", PropKind::Array}, {"MorphNodeWeight1p", PropKind::Array}}}};
+    static FieldRows<1> materials{{{{"Materials", PropKind::Array}}}};
+    static FieldRows<1> weights_field{{{{"NodeWeight", PropKind::Float}}}};
+    const FieldView player(pawn_fields, w, pawn, world_ticks_slow);
+    auto* mesh = player.link(Mesh);
     auto* tree = mesh ? animtree_runtime(w, mesh) : nullptr;
     if (!tree) return;
     // The PC does nothing unless the first material is a constant instance, of the component or else of the mesh.
     Object* material = nullptr;
-    if (Array own(mesh, "Materials", PropKind::Object); own.values.num) std::memcpy(&material, own.at(0), sizeof material);
+    if (Array own(mesh, "Materials", PropKind::Object, materials.of(w, mesh, world_ticks_slow)); own.values.num) std::memcpy(&material, own.at(0), sizeof material);
     if (!material && tree->mesh() && !tree->mesh()->materials.empty()) material = tree->mesh()->materials[0];
-    if (!material || !material->is_a(vm.linker().find_class("Engine.MaterialInstanceConstant"))) return;
+    if (!material) return;
+    static const Linker* owner = nullptr;
+    static uint64_t generation = 0;
+    static const Class* constant = nullptr;
+    if (world_ticks_slow || !constant || owner != &vm.linker() || generation != class_generation()) {
+        owner = &vm.linker();
+        generation = class_generation();
+        constant = owner->find_class("Engine.MaterialInstanceConstant");
+    }
+    if (!material->is_a(constant)) return;
     // Then it gives the material ten numbers for the creases of the fingers. No program here reads them.
-    if (!w.get_bool(pawn, "bHasMorphNodes")) return;
-    Array bones(pawn, "BoneNames1p", PropKind::Name), nodes(pawn, "MorphNodeWeight1p", PropKind::Object);
+    if (!player.flag(HasMorph)) return;
+    Array bones(pawn, "BoneNames1p", PropKind::Name, player.at ? player.at + Bones : nullptr);
+    Array nodes(pawn, "MorphNodeWeight1p", PropKind::Object, player.at ? player.at + Nodes : nullptr);
     if (bones.values.num < 8 || nodes.values.num < 4) return;
-    const struct { int roll, node; const char* arm; } arms[] = {{1, 0, "RightForeArm"}, {7, 2, "LeftForeArm"}};
+    static const struct { int roll, node; Name arm; } arms[] = {
+        {1, 0, names().make("RightForeArm")}, {7, 2, names().make("LeftForeArm")}};
     int indices[4] = {-1, -1, -1, -1};
     bool found = false;
     for (const auto& arm : arms) {
         Name roll;
         std::memcpy(&roll, bones.at(arm.roll), sizeof roll);
-        found |= tree->find_bone_index(names().make(arm.arm), &indices[arm.node]);
+        found |= tree->find_bone_index(arm.arm, &indices[arm.node]);
         found |= tree->find_bone_index(roll, &indices[arm.node + 1]);
     }
     // No script or pose change between these reads. Share the basis and the common ancestors.
@@ -547,7 +564,9 @@ void update_arms(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
             std::memcpy(&node, nodes.at(arm.node + side), sizeof node);
             if (!node) continue;
             const float weight = side ? weights.other : weights.one;
-            std::memcpy(node->props + field(node->cls, "NodeWeight", PropKind::Float)->offset, &weight, sizeof weight);
+            const auto* at = weights_field.of(w, node, world_ticks_slow);
+            const auto offset = at ? at->offset : field(node->cls, "NodeWeight", PropKind::Float)->offset;
+            std::memcpy(node->props + offset, &weight, sizeof weight);
         }
     }
 }
