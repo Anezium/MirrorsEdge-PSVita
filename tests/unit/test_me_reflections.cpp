@@ -38,13 +38,22 @@ std::array<float, 3> seen(const MirrorFrame& f, const float to[3]) {
     float q[4], v[3], c[3];
     float norm = 0;
     for (int k = 0; k < 4; ++k) norm += f.turn[k] * f.turn[k];
-    for (int k = 0; k < 4; ++k) q[k] = f.turn[k] / std::sqrt(norm);
+    if (norm == 0) q[0] = q[1] = q[2] = 0, q[3] = 1;
+    else for (int k = 0; k < 4; ++k) q[k] = f.turn[k] / std::sqrt(norm);
     for (int k = 0; k < 3; ++k) c[k] = q[(k + 1) % 3] * to[(k + 2) % 3] - q[(k + 2) % 3] * to[(k + 1) % 3] - q[3] * to[k];
     for (int k = 0; k < 3; ++k) v[k] = to[k] + 2 * (q[(k + 1) % 3] * c[(k + 2) % 3] - q[(k + 2) % 3] * c[(k + 1) % 3]);
     return {-v[0], q[3] < 0 ? v[1] : -v[1], std::abs(v[2])};
 }
 std::string mirror_path(const char* name) { return (std::filesystem::temp_directory_path() / name).string(); }
 }  // namespace
+
+TEST(me_mirror_zero_turn_has_the_identity_frame) {
+    const float eye[3] = {2, -3, -4};
+    const auto direction = seen(MirrorFrame{}, eye);
+    CHECK_EQ(direction[0], -2.f);
+    CHECK_EQ(direction[1], 3.f);
+    CHECK_EQ(direction[2], 4.f);
+}
 
 TEST(me_mirror_each_direction_in_front_has_one_place) {
     for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) {
