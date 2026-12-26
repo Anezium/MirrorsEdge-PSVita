@@ -220,6 +220,18 @@ individual missing draws. The chapter gate checks the final state and the displa
 paths. Keep the final checkpoints LastCP and Pursuit_chase_end in the recipes so neither opening can pass as a
 complete chapter. Recompute the read plans with `tools/stream_ahead.py plan` when extending the paths.
 
+The packed openings ran to the last line with no level waits or frames lacking a level.
+The ticks below include automatic retries. Both full chapter gates remain red.
+
+| Opening | Seed | Last checkpoint reached | Default ticks | `keep_ours` ticks | Deaths per run |
+| --- | --- | --- | ---: | ---: | ---: |
+| Mall | 1 | R1_FinalCombat_Checkpoint | 7,880 | 7,754 | 1 |
+| Factory | 2 | factory_roof | 2,114 | 1,897 | 0 |
+
+For Mall, plan with `--door CombatRooftops` to read the next roof during the lift ride.
+The next fight needs a route through three armed officers with damage enabled.
+For Factory the route ends on top of the duct beyond the two fences. The next checkpoint is factory_sniper.
+
 `factory-end.route` covers the last two stretches separately. Start it at Pursuit_chase_middle with seed 2.
 On the default stick she catches the ledge, while with `keep_ours` she vaults it. The two runs reached the end
 in 1,116 and 1,060 ticks respectively, both with zero deaths. These are host route checks without the display pack.
