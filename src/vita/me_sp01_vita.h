@@ -486,13 +486,14 @@ private:
     std::array<PropDraw, kMaxProps> prop_draws_;
     std::vector<Mat4> prop_palette_;
     // Level and export number of a cinematic actor, to its rig.
+    bool has_cast_rows_ = false;
     std::map<std::pair<std::string, int>, CastActor> cast_;
     // What the factories of the levels make, by its mesh.
     std::map<std::string, CastActor> made_;
     std::vector<AliceAnim> cast_clips_;
     std::vector<BoneXform> prop_pose_;
     std::vector<std::string> undrawn_;
-    bool load_cast(const std::string& dir, std::string& error);
+    bool load_cast(const std::string& dir, const campaign::ChapterSpec* chapter, std::string& error);
     void note_undrawn(const Object* actor, const Object* mesh, const char* why);
     void capture_props(World& w, const Frustum* frustum, const Vec3& anchor);
 
