@@ -15,6 +15,7 @@
 #include "core/level_collision.h"
 #include "core/me_mesh_bodies.h"
 #include "core/me_placement.h"
+#include "core/me_parkour.h"
 #include "core/me_sp01.h"
 #include "core/me_campaign.h"
 #include "core/movement.h"
@@ -224,4 +225,80 @@ TEST(me_campaign_bars_of_the_tunnel_hurt_her) {
     CHECK_EQ(stumbles, 29);
     CHECK(worst < 1);
     CHECK(across < 1);
+}
+
+// The PC walk in the ventilation duct at 30 Hz (25 December). The floor throws the crouching pawn up once.
+// The separate, non-blocking mesh starts the Matinee that takes the floor away.
+TEST(me_campaign_crouching_over_a_grating_opens_it) {
+    const char *data = std::getenv("ME_CAMPAIGN_DATA_ROOT"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    if (!data || !stage || !table || !std::filesystem::exists(std::filesystem::path(stage) / "sp04/E1/collision")) {
+        amrtest::skip("needs campaign data, ME_STORY_TABLE and chapter 4 in ME_STORY_STAGE");
+        return;
+    }
+    const std::filesystem::path root(stage);
+    std::ifstream input(table);
+    campaign::add_chapters(input);
+    auto* spec = campaign::chapter_for_id("SP04");
+    const std::string start = "subway_inside_renovation";
+    auto* cp = spec ? spec->checkpoint(start) : nullptr;
+    if (!cp) throw std::runtime_error("missing checkpoint " + start);
+    sp01::Levels providers(spec->zones.size());
+    providers.at(cp->zone) = (root / "sp04" / ("E" + std::to_string(cp->zone))).string();
+    MeRuntime rt;
+    const auto& levels = spec->zones.at(cp->zone);
+    sp01::boot(rt, data, (root / "plain").string(), levels, "INT");
+    sp01::Session game(rt);
+    game.prepare(levels, root.string(), providers);
+    auto& w = game.scene.world;
+    std::string why = game.start().error;
+    if (!why.empty() || !game.resume_checkpoint(start, why)) throw std::runtime_error(why);
+    auto* pc = w.local_player()->controller();
+    auto* pawn = w.get_object(pc, "Pawn");
+    Object *sensor = nullptr, *floor = nullptr, *event = nullptr;
+    for (auto* o : w.linker().objects()) {
+        if (!o || !o->package || o->package->name() != "Subway_Ren_Spt") continue;
+        if (o->export_index + 1 == 1883) sensor = o;
+        if (o->export_index + 1 == 1884) floor = o;
+        if (o->export_index + 1 == 4123) event = o;
+    }
+    if (!sensor || !floor || !event) throw std::runtime_error("missing grating");
+    CHECK(!w.get_bool(sensor, "bBlockActors"));
+    CHECK(w.get_bool(floor, "bBlockActors"));
+    PadSample pad{};
+    pad.dt = 1.f / 30;
+    pad.buttons = MeL2;
+    core_natives_seed(1);
+    int launch = -1;
+    float far = 0;
+    bool grabbed = false;
+    for (int tick = 0; tick < 90; ++tick) {
+        if (tick == 12) {
+            pawn_set_slide_base(w, pawn, nullptr, {0, 0, 1});
+            w.set_bool(pawn, "bJustTeleported", true);
+            w.set_vec(pawn, "Location", {-2963, -11166, 5816});
+            w.set_vec(pawn, "Velocity", {});
+            for (auto* actor : {pawn, pc}) w.set_rot(actor, "Rotation", {0, -16384, 0});
+        }
+        if (tick >= 30) pad.ly = 0, pad.buttons = 0;
+        if (!game.tick(pad)) throw std::runtime_error("the crawl stopped");
+        const auto at = w.get_vec(pawn, "Location"), v = w.get_vec(pawn, "Velocity");
+        if (tick < 30) continue;
+        if (launch < 0 && v.z > 200) {
+            launch = tick;
+            CHECK_NEAR(v.z, 261.f, .1f);
+            CHECK_EQ(apt::property(event, "TriggerCount").as<int32_t>(PropKind::Int), 1);
+        }
+        if (launch < 0) continue;
+        // The PC recording, relative to the first throw. Without the touch she bounces again at +11.
+        if (tick == launch + 7) CHECK_NEAR(at.z, 5824.5f, .1f);
+        if (tick == launch + 13) CHECK_NEAR(at.z, 5770.f, .1f);
+        if (tick == launch + 14) CHECK_NEAR(at.z, 5783.7f, .1f);
+        far = std::min(far, at.y);
+        grabbed |= w.get_byte(pawn, "MovementState") == 14;
+    }
+    CHECK(launch >= 0);
+    CHECK_EQ(apt::property(event, "TriggerCount").as<int32_t>(PropKind::Int), 1);
+    CHECK_NEAR(far, -11329.f, 1.f);
+    CHECK(grabbed);
+    CHECK_EQ(w.get_byte(pawn, "MovementState"), 3);
 }

@@ -83,10 +83,10 @@ void me_give_screen_effects(World& w, Vm& vm, Object* local_player) {
     if (!inner || inner->pk != PropKind::Object) throw VmError{"unexpected post process chain"};
     // The order of the PC. The fade and the death are drawn, me_hit_picture has the values of the others.
     std::vector<const char*> held{nullptr, "DeathEffect", "HealthEffect", "TaserEffect", "MeleeEffect", "FallDamageEffect",
-                                  "FlashbangEffect", "FadeInEffect", "SaturationFilter"};
+                                  "FlashbangEffect", "ScopeEffect", "FadeInEffect", "SaturationFilter"};
     if (screen_effects) {
         held.insert(held.begin() + 2, "ReactionTimeEffect");
-        held.insert(held.end() - 2, {"UncontrolledFallingEffect", "ScopeEffect"});
+        held.insert(held.end() - 3, "UncontrolledFallingEffect");
     }
     // Without a picture of its own: the scripts hold the blur of a fast run in it, and me_speed_blur_settings reads that.
     const int count = int(held.size()) + screen_effects;

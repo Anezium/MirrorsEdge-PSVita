@@ -170,7 +170,8 @@ time limits are in simulated seconds. The first operation must be `check`, the l
 | `near X Y Z R N` | The next N steps are only for a player who is within R of the point. Others go on after them. |
 | `crouch SECONDS` | Hold the crouch button. |
 | `disarm LIMIT [R]` | Go up to the nearest armed enemy, stand within 110 units, press the weapon button when the game opens the disarm window, then drop the weapon. Goes to one side for half a second when an obstacle holds her. Fails after the limit. With R, she lets the enemies be when none with a weapon is within R of her at the start of the step. |
-| `event completed LIMIT` | Wait for the scripts of the chapter to reach its end. A route may end with it. |
+| `event complete LIMIT` | Wait for the completion screen or a menu order to the chapter's destination. |
+| `event completed LIMIT` | Wait for the session's script completion destination. This stays empty when real menus own the transition. |
 | `die`, `fatal_jump` with the same five arguments | Run or jump towards a hazard. Only observed death completes the step. Waiting within the radius for the hazard does not count as a stall. The deadline still applies. |
 
 The game performs respawns. A planned fatal leg is consumed once. Two retries
@@ -189,6 +190,52 @@ The host draws nothing, so in a route with a `disarm` the player marks the enemi
 `tools/routes/heat.route` plays SP03 from its start to its end over 14 checkpoints: `--chapters TABLE --chapter SP03`.
 It was written on 23 December against the engine of the branch me/sp03 and is NOT played yet on a later one.
 `heat.console-stream.txt` and `heat.stream-ahead.txt` are of the same day: compute them again after a new cook.
+
+## Checkpoint probes on chapters 8 and 9
+
+Host, 30 Hz, damage on, engine `127e41f68`. These are diagnostics. The report counts a death injected with
+`ME_ROUTE_DIE` as unplanned. It fails even when the last instruction finishes. Only deaths at a route's own
+`die` and `fatal_jump` steps count as planned.
+
+### LandingAfterChase
+
+The PC check of 25 December found two different worlds at the same save. The host agrees in both cases.
+
+* From `kates_convoy` in E0, shorten the approach with `ME_ROUTE_PUT='330 -20600 8040 6206'` and jump
+  into the landing trigger. The checkpoint changed at frame 515. With `ME_ROUTE_DIE=600` the player returned
+  at 696, z 4480.4. The next roof held her at (−16849.7, 6983, 4101).
+* A cold Continue at `LandingAfterChase` puts her at the same height in E2. On the way forward she fell
+  to z −133 three times. The probe stopped there. Neither probe covers the rest of the chase.
+
+The cold load selects the checkpoint's level set, which omits `Convoy_Roof-Conv_slc_Building`. Death reloads
+the visible script and lighting levels (`_Spt` and `_Lw`) in the live world and retains the building.
+`me_convoy_death_keeps_the_building_that_continue_omits` checks visibility and a pawn sweep on the next roof.
+Start earlier to test the chase across a death.
+
+### Scraper
+
+The three route files and the combat commands came from `469102f51`. A separate host player used that route
+interpreter against the engine above for 05 and 13. The base player can already run 15. Start each at its first
+checkpoint with `ME_ROUTE_SEED=1` unless specified. The observations below concern these starts, not a full chapter run.
+
+* **05, Lobby.** With both seed and `ME_ROUTE_JITTER` set to the same number, 2 of 5 reached
+  `Scraper_Inside_elevator_lobby`, none cleanly. Seeds 3 and 4 arrived at frames 2185 and 2107 after one death
+  each. Seeds 1, 2 and 5 hit the three-death limit at 1377, 1401 and 1390. Each last shot came from a
+  `PatrolCop_Steyr` behind or beside the player during lines 17–20 (gun, turn, wait, gun). Cover the rear
+  during the turn before lengthening the wait.
+* **13, Server_room.** Seed 1 died at line 50 at frame 1758, restarted at 1854, took the forced death
+  (`ME_ROUTE_DIE=2914`) on line 23, restarted at 3010 and died at line 50 again at 4740. On both runs
+  towards (−8440, 5400, 72669) an assault guard hit six times for 17, taking health from 100 to −2.
+  The last guard fired from (−9125, 4481, 72861). With seed 3 and `ME_ROUTE_DIE=1900` the restart at
+  1996 reached `Scraper_Mill-Main_Slc` at 5424, entered E7 at 5441 and finished at 5471. Check exposure
+  on the approach to the rack. These runs give no evidence of a permanently closed exit after reload.
+* **15, End_game.** With `ME_ROUTE_DIE=1762` the restart came at 1819. Without menus the last instruction
+  finished at 4913 with an unsupported `Engine.UIAction_OpenScene`. With real menus the end logo opened
+  at 4570 and credits at 4913. The host normally steps those menus without drawing the scrolling credits.
+  In a separate input probe Circle at 5000 produced the `tdmainmenu` order at 5001. Line 16
+  (`event completed 150`) still timed out at 6816, exactly as with no button. Changing only that wait to
+  `event complete 150` in the input probe finished at 5001. For a real-menu run, draw the credits to the end
+  or dismiss them and wait for the menu order. See [the ending](engine/rule-end-of-the-game.md).
 
 ## The training
 

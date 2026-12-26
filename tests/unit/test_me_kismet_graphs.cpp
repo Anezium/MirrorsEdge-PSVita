@@ -1091,6 +1091,35 @@ TEST(me_slow_time_and_its_flash_reach_the_picture) {
             return out;
         };
         CHECK(!seen().tints() && seen().charged == 0);
+        // The rifle finds its scope in the chain and shows it.
+        CHECK(!me_over_picture(w, controller).scope);
+        if (auto* type = map.rt.linker.find_class("TdSharedContent.TdWeapon_Sniper_BarretM95")) {
+            auto* rifle = map.rt.vm->new_object(type, w.world_info()->outer, names().make("Slow_Rifle"));
+            w.set_object(pawn, "Controller", controller);
+            w.set_object(rifle, "Instigator", pawn);
+            CHECK(w.event_parms(rifle, "InitiateScopeEffect", [](Function*, uint8_t*) {}));
+            auto* effect = w.get_object(rifle, "ScopeEffect");
+            CHECK(effect);
+            std::printf("  scope: the rifle has its effect: %d, shown %d\n", effect != nullptr, me_over_picture(w, controller).scope);
+            // TickScopeEffect only draws once the zoom has settled. Use the actual script for both transitions.
+            const auto tick_scope = [&] {
+                CHECK(w.event_parms(rifle, "TickScopeEffect", [&](Function* fn, uint8_t* args) {
+                    std::memcpy(args + fn->find_prop(names().make("DeltaTime"))->offset, &step, sizeof step);
+                }));
+            };
+            w.set_bool(rifle, "bZoomed", true);
+            w.set_bool(rifle, "bWasZoomed", true);
+            w.set_bool(rifle, "bIsZooming", true);
+            tick_scope();
+            CHECK(!me_over_picture(w, controller).scope);
+            w.set_bool(rifle, "bIsZooming", false);
+            tick_scope();
+            CHECK(me_over_picture(w, controller).scope);
+            w.set_bool(rifle, "bZoomed", false);
+            w.set_bool(rifle, "bWasZoomed", false);
+            tick_scope();
+            CHECK(!me_over_picture(w, controller).scope);
+        } else CHECK(false);
         if (!on) {
             CHECK(!w.get_object(w.get_object(manager, "ReactionTimeEffect"), "Effect"));
             CHECK(!w.get_object(manager, "MotionBlur"));
@@ -1156,21 +1185,6 @@ TEST(me_slow_time_and_its_flash_reach_the_picture) {
         CHECK_NEAR(half, .5f, .04f);
         CHECK_NEAR(full, .99f, .01f);
         CHECK(after < .02f);
-        // The rifle finds its scope in the chain and shows it.
-        CHECK(!me_over_picture(w, controller).scope);
-        if (auto* type = map.rt.linker.find_class("TdSharedContent.TdWeapon_Sniper_BarretM95")) {
-            auto* rifle = map.rt.vm->new_object(type, w.world_info()->outer, names().make("Slow_Rifle"));
-            w.set_object(pawn, "Controller", controller);
-            w.set_object(rifle, "Instigator", pawn);
-            CHECK(w.event_parms(rifle, "InitiateScopeEffect", [](Function*, uint8_t*) {}));
-            auto* effect = w.get_object(rifle, "ScopeEffect");
-            CHECK(effect);
-            std::printf("  scope: the rifle has its effect: %d, shown %d\n", effect != nullptr, me_over_picture(w, controller).scope);
-            w.set_bool(effect, "bShowInGame", true);
-            CHECK(me_over_picture(w, controller).scope);
-            w.set_bool(effect, "bShowInGame", false);
-            CHECK(!me_over_picture(w, controller).scope);
-        } else CHECK(false);
     }
 }
 

@@ -6430,6 +6430,63 @@ TEST(me_campaign_bot_walk_and_landing) {
     });
 }
 
+// The PC keeps the adjacent building across a death during the chase. Starting the same checkpoint from
+// Continue loads its smaller, authored level set. The checkpoint itself stands on solid ground in both.
+TEST(me_convoy_death_keeps_the_building_that_continue_omits) {
+    const auto *data = std::getenv("ME_CAMPAIGN_DATA_ROOT"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    if (!data || !stage || !table || !std::filesystem::exists(std::filesystem::path(stage) / "sp08/E2/collision")) {
+        amrtest::skip("needs campaign data, ME_STORY_TABLE and chapter 8 in ME_STORY_STAGE");
+        return;
+    }
+    const std::filesystem::path root(stage);
+    std::ifstream input(table);
+    campaign::add_chapters(input);
+    auto* spec = campaign::chapter_for_id("SP08");
+    if (!spec) throw std::runtime_error("missing convoy chapter");
+    sp01::Levels providers;
+    for (size_t i = 0; i < spec->provider_count(); ++i) {
+        const auto dir = root / "sp08" / spec->provider_dir(i);
+        providers.push_back(std::filesystem::exists(dir / "collision") ? dir.string() : "");
+    }
+    for (bool cold : {false, true}) {
+        const std::string landing = "LandingAfterChase";
+        const std::string from = cold ? landing : "kates_convoy";
+        auto* cp = spec->checkpoint(from);
+        if (!cp) throw std::runtime_error("missing checkpoint " + from);
+        const auto& levels = spec->zones.at(cp->zone);
+        MeRuntime rt;
+        sp01::boot(rt, data, (root / "plain").string(), levels, "INT");
+        sp01::Session game(rt);
+        game.prepare(levels, root.string(), providers);
+        auto& w = game.scene.world;
+        std::string why = game.start().error;
+        if (!why.empty() || !game.resume_checkpoint(from, why)) throw std::runtime_error(why);
+        const auto pawn = [&] { return w.get_object(w.local_player()->controller(), "Pawn"); };
+        PadSample pad{};
+        pad.dt = 1.f / 30;
+        const auto wait = [&](int ticks) {
+            for (int i = 0; i < ticks; ++i)
+                if (!game.tick(pad)) throw std::runtime_error("convoy stopped");
+        };
+        wait(10);
+        if (!cold) {
+            // Enter the landing trigger in the world that still has the roof.
+            CHECK(actor_checked_far_move(w, pawn(), {-17554, 7984, 4483}));
+            wait(30);
+            CHECK(game.active_checkpoint() == landing);
+            CHECK(w.event(pawn(), "Suicide"));
+            wait(125);
+        }
+        CHECK(game.active_checkpoint() == landing);
+        CHECK_NEAR(w.get_vec(pawn(), "Location").z, 4480.4f, 1.f);
+        CHECK_EQ(game.streaming->level_visible("Convoy_Roof-Conv_slc_Building"), !cold);
+        const auto floor = game.scene.collision.trace({-16850, 6983, 4400}, {-16850, 6983, 3800}, {30, 30, 91});
+        CHECK_EQ(floor.hit, !cold);
+        if (!cold) CHECK_NEAR(floor.location.z, 4101.f, 3.f);
+    }
+}
+
+
 // The rifle of the convoy lies on the ground, she takes it, and two shots stop the van. The second shot has to harm a blocking
 // volume that hangs on a bone of the van and lets everything but a bullet pass.
 TEST(me_convoy_stops_at_the_second_hit) {
@@ -6487,11 +6544,13 @@ TEST(me_convoy_stops_at_the_second_hit) {
     wait(115);  // the rifle is in her hands
     PlayerCameraPOV open;
     game.player_view(open, why);
+    CHECK(!game.hud_telemetry().over.scope);
     wait(3, MeUp);  // the scope: a shot from the hip scatters
     wait(27);
     PlayerCameraPOV scope;
     game.player_view(scope, why);
     CHECK(scope.fov < open.fov * .5f);
+    CHECK(game.hud_telemetry().over.scope);
     for (int shot = 0; shot < 3; ++shot)
         for (int i = 0; i < 60; ++i) {
             PlayerCameraPOV eye;

@@ -254,7 +254,8 @@ public:
     void set_speed_blur(float amount) { speed_.amount = amount; }
     // True when the console draws them (render_hit.cpp).
     bool set_hit_picture(const MeHitPicture& hit);
-    void set_over_picture(const MeOverPicture& over) { over_.now = over; }
+    // Returns true if the scope will cover the HUD's aiming mark.
+    bool set_over_picture(const MeOverPicture& over);
     // One small picture of the scene, from anywhere (second_view.h), with the next frame. False while one waits, and without
     // small_pictures. With the previous frame joined, both.
     bool ask_small_picture(const SecondView& view, uint64_t id);
@@ -878,7 +879,7 @@ private:
     void draw_charged();
     void release_fog();
     void draw_fog();
-    // A long fall and the scope of a rifle, over the finished picture: render_over.cpp. Empty without screen_effects.flag.
+    // A long fall and the scope of a rifle, over the finished picture: render_over.cpp. Only the fall needs screen_effects.flag.
     struct OverPass {
         struct Step {
             Program fragment;
@@ -896,9 +897,10 @@ private:
         MeOverPicture now;
         int frame = 0;
         unsigned grids = 0, grid_us = 0, grid_most = 0;  // of the fall that shows
-        bool falls = false, scopes = false;
+        bool falls = false, scopes = false, scope_pending = false;
     } over_;
-    bool create_over(LogFn log);
+    void create_over(LogFn log);
+    void create_scope(LogFn log);
     void release_over();
     bool load_over(const char* name, SceGxmProgram const* vertex, bool darkens, OverPass::Step& step, LogFn log);
     void draw_over();
