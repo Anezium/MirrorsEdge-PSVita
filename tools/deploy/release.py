@@ -270,7 +270,8 @@ def release(config, commit, *, packed=False):
     # The same for the executable: a step that hides a failed compiler would leave the previous one.
     products = [Path(p).expanduser() for p in config["cook"]["tools"] + config.get("makes", [])]
     if packed:
-        pack_tools = [work / "host" / name for name in mepak.TOOLS]
+        targets = (*mepak.TOOLS, "me_auto_player")
+        pack_tools = [work / "host" / name for name in targets]
         products.extend(pack_tools)
     for path in products:
         path.unlink(missing_ok=True)
@@ -278,7 +279,7 @@ def release(config, commit, *, packed=False):
         receipt["steps"].append(run(step["name"], step["run"], env, logs))
     if packed and not all(p.is_file() for p in pack_tools):
         receipt["steps"].append(run("mepak-tools", 'cmake --build "$WORK/host" --parallel 2 --target '
-                                    + " ".join(mepak.TOOLS), env, logs))
+                                    + " ".join(targets), env, logs))
     missing = [str(p) for p in products if not p.is_file()]
     if missing:
         raise Refused("the build does not make " + " ".join(missing))
@@ -338,6 +339,10 @@ def release(config, commit, *, packed=False):
         files = digests(work / "mepak", skip=(MANIFEST,))
         if app_inventory(app_payload(config, work / "mepak", files)) != receipt["app_files"]:
             raise Refused("packing changed the app files")
+        env["ME_PACK_GAME"] = config["game"]
+        receipt["gates"].append(run("mepak-play", 'python3 "$SRC/tools/deploy/mepak_play.py"', env, logs))
+        if digests(work / "mepak", skip=(MANIFEST,)) != files:
+            raise Refused("the packed files changed during the route")
         (work / "mepak" / MANIFEST).write_bytes(manifest_text(files).encode())
     text = manifest_text(files)
     receipt.update(files=len(files), manifest_sha256=hashlib.sha256(text.encode()).hexdigest())

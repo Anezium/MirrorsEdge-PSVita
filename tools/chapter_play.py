@@ -30,9 +30,11 @@ CLEAN = ("order_errors", "scripts", "natives", "actions", "streaming", "missing_
 POOLS = ("elsewhere", "hidden", "reloaded", "waited", "too_big", "frames that lack a level", "held")
 
 
-def command(info, src, player, data, stage, out, *, forward_hint=None):
+def command(info, src, player, data, stage, out, *, forward_hint=None, table=None):
     """(environment, command line) of the play. The doors open later at the speed of the console: every step has twice its time."""
-    play, table = info["play"], stage / "chapter.tsv"
+    play = info["play"]
+    if table is None:
+        table = stage / "chapter.tsv"
     route = out / "patient.route"
     route.write_text(patient((src / play["route"]).read_text(encoding="utf-8")), encoding="utf-8", newline="\n")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ME_", "AMR_")) or k in ("ME_GC",)}

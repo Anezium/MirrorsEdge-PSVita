@@ -72,6 +72,42 @@ sys.exit(install.main())
 """
 
 
+# A small player double for the release orchestration. It accepts only the
+# packed stage and can simulate a zero-exit play that missed its checkpoint.
+PLAYER = r"""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+args = sys.argv[1:]
+work = Path(os.environ["WORK"])
+if args[0] == "--chapters":
+    assert Path(args[1]).read_text().strip() == "levels"
+    assert args[2:4] == ["--chapter", "SP02"]
+    args = args[4:]
+data, stage, route, report = map(Path, args[:4])
+assert stage.parent == work / "mepak"
+assert os.environ["ME_LEVEL_PACK"] == str(stage / "levels.vlp")
+assert not (stage / "levels.vlp").exists()
+assert not (stage / "E0/plain/Test.upk").exists()
+assert stage.with_suffix(".mepak").read_bytes()[:4] == b"MPK1"
+assert route.is_file()
+if stage.name == "sp01b":
+    assert data == work / "mepak" and (data / "base.mepak").is_file()
+    assert route == data / "flight.route"
+else:
+    assert stage.name == "sp02" and data == work / "stage/data"
+    assert args[4:] == ["Canals"] and os.environ["ME_ROUTE_SEED"] == "2"
+(work / "played").write_text(str(stage))
+end = "Plaza" if stage.name == "sp01b" else "Final"
+if (work / "miss").exists():
+    end = "Wrong"
+row = dict(hz=30, frame=10, checkpoint=end, line=0, result="pass", deaths=0, planned=0,
+           order_errors=0, scripts=0, natives=0, actions=0, streaming=0, actors=1,
+           enemies=0, stalled_ms=0, memory_bytes=1024, hull_sinks=0, hull_held=0, missing_draws=0)
+report.write_text("\t".join(row) + "\n" + "\t".join(map(str,row.values())) + "\n")
+print("display pools: elsewhere=0 hidden=0 reloaded=0 waited=0 too_big=0 frames that lack a level=0 held=0")
+"""
+
+
 class PackedDeploy(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -119,8 +155,13 @@ class PackedDeploy(unittest.TestCase):
             self.skipTest("set ME_MEPAK_HOST to a build of both pack tools")
         repo = self.root / "repo"
         (repo / "tools/deploy").mkdir(parents=True)
-        for script in ("release.py", "install.py", "card.py", "mepak.py", "level_pack.py"):
+        for script in ("release.py", "install.py", "card.py", "mepak.py", "mepak_play.py", "level_pack.py"):
             shutil.copyfile(DEPLOY / script, repo / "tools/deploy" / script)
+        for name in ("flight_check.py", "chapter_play.py", "flight_stream_route.py"):
+            shutil.copyfile(DEPLOY.parent / name, repo / "tools" / name)
+        (repo / "player").write_text(PLAYER)
+        (repo / "route").write_text("check Final 30\n")
+        (repo / "console").write_text("times")
         shutil.copytree(DEPLOY.parent / "gates", repo / "tools/gates", ignore=shutil.ignore_patterns("__pycache__"))
         (repo / "src").mkdir()
         (repo / "src/main.cpp").write_text('there("/test.flag");')
@@ -133,11 +174,14 @@ class PackedDeploy(unittest.TestCase):
             game = dict(programs={}, images=[], gates=["presence"], packs={chapter: dict(id=chapter.upper())})
             if key != "base":
                 game["on_top"] = True
+                game["packs"][chapter]["play"] = {"route": "route", "console": "console",
+                                                    "from": "Canals", "end": "Final", "seed": 2}
             (repo / (key + ".json")).write_text(json.dumps(game))
             work = self.root / key
             out = work / "out"
             build = ('mkdir -p "$WORK/host"; cp "$SRC/checker" "$WORK/host/me_stream_pack"; '
-                     'chmod +x "$WORK/host/me_stream_pack"; '
+                     'cp "$SRC/player" "$WORK/host/me_auto_player"; '
+                     'chmod +x "$WORK/host/me_stream_pack" "$WORK/host/me_auto_player"; '
                      'cp "$BIN/me_strip_upk" "$BIN/me_pack_container" "$WORK/host/"')
             cook = ('F="$OUT/$CHAPTER"; mkdir -p "$F/E0/scene" "$F/E0/plain"; '
                     'cp "$SRC/Test.upk" "$F/E0/plain/"; cp "$SRC/bank" "$F/audio.vap"; '
@@ -152,7 +196,7 @@ class PackedDeploy(unittest.TestCase):
                           gates=[dict(name="presence", run='test -s "$OUT/$CHAPTER/E0/plain/Test.upk"')])
             if key == "base":
                 config.update(chapters=["sp00", chapter], pack='mkdir -p "$OUT/sp00"; echo scene > "$OUT/sp00/SP00.vsc"; '
-                              'echo movie > "$OUT/film.mp4"; echo walk > "$OUT/flight.route"; '
+                              'echo movie > "$OUT/film.mp4"; echo check Plaza 30 > "$OUT/flight.route"; '
                               'echo switch > "$OUT/test.flag"; echo game > "$OUT/eboot.bin"')
             else:
                 config.update(package="sp02", base=str(self.root / "base"))
@@ -168,6 +212,24 @@ class PackedDeploy(unittest.TestCase):
                              cwd=DEPLOY, text=True, capture_output=True)
         self.assertEqual(run.returncode, status, run.stdout + run.stderr)
         return run.stdout + run.stderr
+
+    def test_packed_play_gates_the_receipt(self):
+        self.setup_release()
+        call = self.command
+        for key, chapter in (("base", "sp01b"), ("sp02", "sp02")):
+            work = self.root / key
+            call("release", key, "HEAD")
+            self.assertFalse((work / "played").exists())
+            call("release", key, "HEAD", "--mepak")
+            self.assertEqual((work / "played").read_text(), str(work / "mepak" / chapter))
+            receipt = json.loads((work / "receipt.json").read_text())
+            self.assertIn("mepak-play", [g["name"] for g in receipt["gates"]])
+            self.assertIn("me_auto_player", receipt["tools"])
+            (work / "miss").touch()
+            self.assertIn("mepak-play", call("release", key, "HEAD", "--mepak", status=1))
+            self.assertFalse((work / "receipt.json").exists())
+            (work / "miss").unlink()
+            call("release", key, "HEAD", "--mepak")
 
     def loose_chapter(self):
         self.setup_release()

@@ -10,9 +10,16 @@ python3 tools/deploy/release.py "$CHAPTER_CONFIG" "$COMMIT" --mepak
 
 Omit `--mepak` for the default loose release. The cook, presence checks, scene checks
 and QA still use the loose files in `OUT`. Keep that tree for verification. After the
-gates pass, the release builds the install tree in `WORK/mepak`, verifies every member
-and records its manifest in the release receipt. The older `ME_MEPAK_OUT` export is
-for individual comparisons and is disabled for this pass.
+loose gates pass, the release builds the install tree in `WORK/mepak` and verifies
+every member. The older `ME_MEPAK_OUT` export is disabled for this pass.
+
+The final `mepak-play` gate runs the host player on the packed install tree. Flight
+uses the packed base and must reach Plaza in checkpoint order. Chapter packages
+use their configured route, their own archive and the usual chapter play checks.
+The player parses `chapter.tsv` before mounting anything, so the gate passes that
+file from the verified cook as a command-line argument. The level pack and stripped
+packages come from the archive. See `WORK/logs/mepak-play.log` for the result.
+A failed play or a change to the packed files during play prevents the receipt.
 
 * `base.mepak` provides the shared files, tutorial and both prologue zones at the data root.
 * Each streamed chapter gets a separate archive such as `sp02.mepak`. Only these
