@@ -1014,6 +1014,26 @@ struct Streaming::Slice {
     bool finished() const { return phase == Ready || unbound; }
 };
 
+#ifdef AMR_TEST_SWITCHES
+// Start at the end of Gather without needing an installed map and mover.
+// The live request takes over this batch through the normal tick and gate.
+AsyncPackageLoader& Streaming::stage_mesh_batch_for_test(std::unique_ptr<Package> package) {
+    const auto name = package->name();
+    set_package_files({{name, package->source_path()}});
+    auto job = std::make_unique<Slice>();
+    job->index = state_.add_level(name, name);
+    job->phase = Slice::Meshes;
+    job->meshes.push_back(0);
+    job->mesh_budget = AsyncPackageLoader::kBudget;
+    job->pre.package = package.get();
+    job->shadow.add_package(std::move(package));
+    ahead_.push_back(std::move(job));
+    state_.request(name, true);
+    initialized_ = true;
+    return *mesh_worker_;
+}
+#endif
+
 bool Streaming::owns_display_ticket(LevelStreamGate::Ticket ticket) const {
     if (!ticket) return false;
     if (slice_ && slice_->gate == ticket) return true;
@@ -1816,7 +1836,7 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
                 const bool ahead = &job != slice_.get();
                 if (model_ && model_->tick < model_->meshes_ready) break;
                 if (!job.started && !job.meshes.empty()) {
-                    if (mesh_worker_->meshes_busy(ahead, room_end_ && !model_)) break;
+                    if (mesh_worker_->meshes_busy(ahead, deadline != 0 && !model_)) break;
                     job.started = mesh_worker_->start_meshes(pkg, job.meshes, job.mesh_budget);
                     if (model_ && job.started) model_->meshes_ready = model_->tick + model_->reader[name].meshes;
                     if (model_ && model_->tick < model_->meshes_ready) break;

@@ -317,6 +317,9 @@ public:
     // Includes private reads, integration and hidden residents until clear.
     // The display may have speculative requests in the same chapter gate.
     bool owns_display_ticket(LevelStreamGate::Ticket ticket) const;
+#ifdef AMR_TEST_SWITCHES
+    AsyncPackageLoader& stage_mesh_batch_for_test(std::unique_ptr<Package> package);
+#endif
     void set_package_files(const std::map<std::string, std::string>& files);
     void add_collision_files(const std::string& level, AsyncPackageLoader::CollisionFiles paths) {
         collision_files_.emplace(level, std::move(paths));
