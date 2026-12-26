@@ -113,10 +113,21 @@ TEST(me_face_gives_the_numbers_of_the_pc) { compare(made(), "a face made up"); }
 TEST(me_face_of_the_game_gives_the_numbers_of_the_pc) {
     const char* folder = std::getenv("ME_FACE_PC");
     if (!folder) { amrtest::skip("requires ME_FACE_PC, a folder of tools/pc_function_bench/face_vectors.py"); return; }
+    if (!std::filesystem::is_directory(folder)) {
+        std::printf("    ME_FACE_PC is no folder: %s\n", folder);
+        CHECK(false);
+        return;
+    }
     size_t files = 0;
     for (const auto& entry : std::filesystem::directory_iterator(folder)) {
         std::ifstream in(entry.path(), std::ios::binary);
-        compare(FromPc(Bytes(std::istreambuf_iterator<char>(in), {})), entry.path().filename().string().c_str());
+        Bytes bytes(std::istreambuf_iterator<char>(in), {});
+        if (bytes.size() < 4 || std::memcmp(bytes.data(), "FPC1", 4)) {
+            std::printf("    not a file of face_vectors.py: %s\n", entry.path().string().c_str());
+            CHECK(false);
+            continue;
+        }
+        compare(FromPc(std::move(bytes)), entry.path().filename().string().c_str());
         ++files;
     }
     CHECK(files);
