@@ -7,6 +7,7 @@
 #include "player_fixture.h"
 #include "watched_fields.h"
 #include "core/streaming.h"
+#include "core/me_navigation.h"
 #include "core/bound_reads.h"
 
 TEST(bound_reads_follow_class_and_level_unload) {
@@ -1379,6 +1380,85 @@ TEST(movement_tv0054_retail_arithmetic) {
     CHECK_NEAR(retail_step_pullback(4.0f, false), 0.4f, 1e-6f);
     CHECK_NEAR(retail_step_pullback(0.5f, false), 0.1f, 1e-6f);
 }
+
+TEST(streamed_chains_read_the_footer_only_for_competing_heads) {
+    Pkg eng, map;
+    const int actor = eng.add_class("Actor", eng.imp("Core", "Class", "Object"), {{"WorldInfo", eng.objp}}, {});
+    eng.add_class("WorldInfo", actor, {{"NavigationPointList", eng.objp}, {"CoverList", eng.objp}}, {});
+    const int point = eng.add_class("NavigationPoint", actor, {{"nextNavigationPoint", eng.objp}}, {});
+    eng.add_class("CoverLink", point, {{"NextCoverLink", eng.objp}}, {});
+    map.add_actor_export(map.imp("Engine", "Class", "WorldInfo"), "Info");
+
+    // A streamed level with a little-endian v536 footer. Both lists
+    // nominate the second actor when their links are stripped.
+    PkgBuilder room;
+    const int level = room.add_export(0, 0, 0, "Level");
+    for (uint8_t ref : {3, 2, 3, 2, 0}) room.body(level).u8(ref).u8(0).u8(0).u8(0);
+    room.add_export(0, 0, level, "A");
+    room.add_export(0, 0, level, "B");
+    const auto data = room.build();
+    char path[] = "/tmp/amr-chain-XXXXXX";
+    const int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    CHECK_EQ(write(fd, data.data(), data.size()), ssize_t(data.size()));
+    close(fd);
+    std::string err;
+    auto pkg = Package::load_file(path, Package::Mode::kStream, &err);
+    unlink(path);
+    CHECK(pkg);
+    if (!pkg) return;
+    auto& summary = const_cast<PackageSummary&>(pkg->summary());
+    summary.version = 536;
+    summary.licensee = 43;
+    Object owner;
+    owner.package = pkg.get();
+    owner.export_index = level - 1;
+    Linker lk;
+    lk.add_package(Package::load("Engine", eng.b.build(), nullptr));
+    lk.add_package(Package::load("Map", map.b.build(), nullptr));
+    CHECK(lk.link());
+    InstanceStats stats;
+    CHECK(instantiate_all(lk, &stats));
+    Vm vm(lk);
+    World w(lk, vm);
+    w.original_begin_route = false;
+    CHECK(w.adopt_levels({"Map"}, &err));
+    auto* cover = lk.find_class("Engine.CoverLink");
+    auto* a = vm.new_object(cover, &owner, names().make("A"));
+    auto* b = vm.new_object(cover, &owner, names().make("B"));
+    CHECK(a && b);
+    if (!a || !b) return;
+    a->export_index = 1;
+    b->export_index = 2;
+    size_t cursor = 0;
+    CHECK(!w.next_actor_of_class(cover, &cursor));
+    CHECK_EQ(w.adopt_streamed_level(&owner, {a, nullptr, a, b}), size_t(2));
+    CHECK(w.next_actor_of_class(cover, &cursor) == a);
+    CHECK(w.next_actor_of_class(cover, &cursor) == b);
+    CHECK(!w.next_actor_of_class(cover, &cursor));
+    CHECK(w.get_object(a, "WorldInfo") == w.world_info());
+    w.set_object(b, "WorldInfo", nullptr);
+    CHECK_EQ(w.adopt_streamed_level(&owner, {b}), size_t(0));
+    CHECK(w.get_object(b, "WorldInfo") == w.world_info());
+
+    for (unsigned split = 0; split < 4; ++split) {
+        w.set_object(w.world_info(), "NavigationPointList", nullptr);
+        w.set_object(w.world_info(), "CoverList", nullptr);
+        w.set_object(a, "nextNavigationPoint", nullptr);
+        w.set_object(a, "NextCoverLink", split & 2 ? nullptr : b);
+        w.set_object(b, "nextNavigationPoint", split & 1 ? nullptr : a);
+        w.set_object(b, "NextCoverLink", nullptr);
+        const auto before = io_counters();
+        me_link_navigation(w, &owner, {a, b});
+        CHECK_EQ(io_delta(before).requests, uint64_t(split != 0));
+        CHECK(w.get_object(w.world_info(), "NavigationPointList") == b);
+        CHECK(w.get_object(w.world_info(), "CoverList") == (split & 2 ? b : a));
+        CHECK(w.get_object(b, "nextNavigationPoint") == a);
+        CHECK(w.get_object(split & 2 ? b : a, "NextCoverLink") == (split & 2 ? a : b));
+    }
+}
+
 
 TEST(adopted_level_has_full_actor_storage_and_world_geometry_flag) {
     // Regression: BSP hits surface the native-only Engine.Level (props_size 0)
