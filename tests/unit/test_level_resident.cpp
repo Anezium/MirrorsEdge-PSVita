@@ -22,6 +22,44 @@ namespace {
 using namespace amr::vita;
 using namespace amr::vita::levels;
 
+TEST(level_resident_reuses_only_unchanged_views_across_publications) {
+    struct View { unsigned id; int* data; };
+    ImageViews<View> cache;
+    cache.reset(1001);
+    std::vector<View> table;
+    std::vector<unsigned> ids;
+    int storage[1002];
+    unsigned made = 0;
+    bool move = false, fail = false;
+    auto bind = [&] {
+        made = 0;
+        return cache.bind(ids, table, [&](unsigned id) { return storage + (move && !id ? 1001 : id); },
+            [](const View& v) { return v.data; }, [&](unsigned id, int* ptr, View& v) {
+                ++made;
+                v = {id, ptr};
+                return !fail;
+            });
+    };
+    for (unsigned i = 0; i < 980; ++i) ids.push_back(i);
+    CHECK(bind() && made == 980);
+    table.push_back({1000, storage});  // private material view
+    std::reverse(ids.begin(), ids.end());
+    for (unsigned i = 980; i < 1000; ++i) ids.push_back(i);
+    CHECK(bind() && made == 20 && table.size() == ids.size());
+    for (size_t i = 0; i < ids.size(); ++i) CHECK(table[i].id == ids[i]);
+    move = true;
+    fail = true;
+    CHECK(!bind() && table[979].data == storage);
+    fail = false;
+    CHECK(bind() && made == 1 && table[979].data == storage + 1001);
+    ids = {999};
+    CHECK(bind() && !made);
+    ids = {0, 999};
+    CHECK(bind() && made == 1);
+    cache.reset(1001);
+    CHECK(bind() && made == 2);
+}
+
 struct Host : Allocator {
     size_t count = 0, bytes[3]{}, physical_limit = 26*MiB;
     bool take(Block& b) override {

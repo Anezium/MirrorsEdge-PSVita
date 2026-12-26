@@ -277,6 +277,9 @@ TEST(audio_stream_reads_a_zone_ahead_inside_its_budget) {
         if (warm) CHECK(wave->state == AudioWave::State::Ready && wave->bytes.size() == (i == 400 ? 64 * 260u : bytes));
         return warm;
     };
+    // An approaching sound cannot evict a scheduled voice from a full bank.
+    feed->approach("Test|401");
+    wait();
     CHECK(ready(0) && ready(int(fits) - 1) && !ready(int(fits)) && !ready(299));
     CHECK_EQ(feed->warm_bytes(), (fits - 2) * bytes);
     // The room of the two is for the next two of the list.

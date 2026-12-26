@@ -24,6 +24,14 @@ Vec3 unit(const Vec3& v) {
     return {v.x * by, v.y * by, v.z * by};
 }
 
+// A particle can supply an unordered endpoint. Each projection then has
+// unordered speed, so no axis updates the clip interval, even when its
+// coefficient on that coordinate is zero. Keep the original inside result
+// and its normal. Returning a miss changes particle and sound events.
+bool unordered(const Vec3& p) {
+    return std::isnan(p.x) || std::isnan(p.y) || std::isnan(p.z);
+}
+
 struct Clip {
     const HullView& hull;
     const Vec3 (&box)[3];
@@ -157,7 +165,7 @@ struct FaceClip {
 
 HullAnswer box_triangle_check(const Vec3 (&corner)[3], const Vec3 (&box_axes)[3], const Vec3& start, const Vec3& end, const Vec3& half) {
     FaceClip clip{corner, box_axes, start, end, half};
-    if (!clip.all()) return {};
+    if (!unordered(start) && !unordered(end) && !clip.all()) return {};
     const Vec3 move{end.x - start.x, end.y - start.y, end.z - start.z};
     // 0x0102f4b2..0x0102f76c
     if (clip.close && (!(clip.enter > 1.f) || same(clip.close_normal, clip.enter_normal) ||
@@ -178,7 +186,7 @@ HullAnswer box_hull_check(const HullView& hull, const Vec3 (&box_axes)[3], const
     HullAnswer out;
     out.time = limit;
     Clip clip{hull, box_axes, start, end, half};
-    if (!hull.point_count || !clip.all()) return out;
+    if (!hull.point_count || (!unordered(start) && !unordered(end) && !clip.all())) return out;
     const Vec3 move{end.x - start.x, end.y - start.y, end.z - start.z};
     // 0x00dd2910..0x00dd2c30
     if (clip.close && (!(clip.enter > limit) || same(clip.close_normal, clip.enter_normal) ||
@@ -205,7 +213,8 @@ HullAnswer ray_hull_check(const HullView& hull, const Vec3& start, const Vec3& e
     float enter = -3.4e38f, leave = 3.4e38f;
     Vec3 normal{0, 0, 0};
     if (!hull.point_count) return {};
-    for (uint32_t i = 0; i < hull.face_count; ++i) {
+    const uint32_t faces = unordered(move) ? 0 : hull.face_count;
+    for (uint32_t i = 0; i < faces; ++i) {
         const Vec3& f = hull.faces[i];
         float low = 3.4e38f, high = -3.4e38f;
         for (uint32_t k = 0; k < hull.point_count; ++k) {

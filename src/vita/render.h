@@ -1252,6 +1252,7 @@ private:
     unsigned longest_frame_ = 0;
     std::unique_ptr<levels::Allocator> level_allocator_;
     std::unique_ptr<levels::Resident> levels_;
+    levels::ImageViews<Texture> level_views_;
     BindTimes bind_times_;
     MeAirlinerTrail airliner_trail_;
     MemBlock airliner_alpha_;

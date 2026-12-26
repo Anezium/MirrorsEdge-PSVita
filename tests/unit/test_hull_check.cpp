@@ -3,6 +3,7 @@
 #include "test.h"
 
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <random>
 #include <vector>
@@ -25,6 +26,32 @@ constexpr Vec3 kHalf{30, 30, 90};
 }  // namespace
 
 // 00DD1C8D..00DD1D85. The wall is the side y = 0 of a box, she stands on its + side and runs along it.
+TEST(hull_check_contact_side_compares_each_triangle_at_most_once) {
+    const uint16_t sides[]{4, 2, 1, 0, 3};
+    const float score[]{.75005f, .75f, .6f, .75f, .2f};
+    unsigned calls = 0;
+    CHECK_EQ(hull_contact_side(sides, 5, [&](unsigned i) { ++calls; return score[i]; }), 1u);
+    CHECK_EQ(calls, 5u);
+    const auto nan = std::numeric_limits<float>::quiet_NaN();
+    calls = 0;
+    CHECK_EQ(hull_contact_side(sides, 5, [&](unsigned i) { ++calls; return i == 4 ? nan : score[i]; }), 4u);
+    CHECK_EQ(calls, 1u);
+    CHECK_EQ(hull_contact_side(nullptr, 0, [&](unsigned) { ++calls; return 0.f; }), 0u);
+    CHECK_EQ(calls, 1u);
+}
+
+TEST(hull_check_unordered_particle_move_keeps_the_inside_contact) {
+    Box b({-1,-1,-1}, {1,1,1});
+    const auto nan = std::numeric_limits<float>::quiet_NaN();
+    const Vec3 at{nan,nan,nan};
+    const auto ray = ray_hull_check({b.points.data(), 8, b.faces.data(), 3, b.edges.data(), 3}, at, at);
+    const auto box = b.check(at, at, kHalf);
+    for (const auto& result : {ray, box}) {
+        CHECK(result.kind == HullAnswer::Inside && result.time == 0.f);
+        CHECK(std::isnan(result.normal.x) && std::isnan(result.normal.y) && std::isnan(result.normal.z));
+    }
+}
+
 TEST(hull_check_a_close_start_counts_only_for_a_creeping_move) {
     const Box wall({-500, -200, -200}, {500, 0, 200});
     const auto at = [&](float gap, float dy, float dx = -22) { return wall.check({0, 30 + gap, 0}, {dx, dy, 0}, kHalf); };

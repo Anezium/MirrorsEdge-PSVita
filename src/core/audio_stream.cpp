@@ -164,11 +164,11 @@ struct AudioFeed::Impl {
     bool make_room(size_t bytes, size_t least) {
         while (held + warm_bytes + ring_bytes + bytes > kMaxBytes) {
             uint64_t payload = 0;
-            if (!before.empty()) {
+            if (nearby) payload = std::exchange(nearby, 0);
+            else if (!before.empty()) {
                 payload = before.back().payload;
                 before.pop_back();
             } else if (keep > least) payload = list[--keep].payload;
-            else if (!least && nearby) payload = std::exchange(nearby, 0);
             else return false;
             auto it = cache.find(payload);
             if (it == cache.end()) continue;
@@ -239,7 +239,9 @@ struct AudioFeed::Impl {
             nearby = 0;
             request.asset.head = AudioStream::head_bytes(request.asset);
             const auto bytes = request.asset.resident();
-            if (!make_room(bytes, 0)) return true;
+            // A hint only uses spare room. Never displace the scheduled
+            // voices or the rings of streams already playing.
+            if (held + warm_bytes + ring_bytes + bytes > kMaxBytes) return true;
             nearby = payload;
             cache_first(request);
             return true;
@@ -258,6 +260,11 @@ struct AudioFeed::Impl {
                 return true;
             }
             const Row row = list[at];
+            if (row.payload == nearby) {
+                nearby = 0;  // the scheduled list now owns this head
+                keep = std::max(keep, ++at);
+                continue;
+            }
             if (cache.count(row.payload) || given.count(row.payload)) { ++at; continue; }
             Request request;
             bank->find(row.key, &request.asset);
