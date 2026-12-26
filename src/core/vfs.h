@@ -4,6 +4,7 @@
 #include <memory>
 #include <sstream>
 #include <vector>
+#include <unordered_set>
 
 namespace amr::vfs {
 // MPK1 is little endian on disk. All offsets are absolute except path_off.
@@ -48,7 +49,20 @@ bool exists(const std::string& path);
 bool stat_size(const std::string& path, uint64_t* size);
 bool list_dir(const std::string& dir, std::vector<std::string>* names);
 
+// Boot switches are a snapshot of loose files only. A failed scan falls back to stat.
+class BootFlags {
+    std::string root_;
+    std::unordered_set<std::string> flags_;
+    bool complete_ = false;
+public:
+    void scan(const std::string& root);
+    bool has(const std::string& name) const;
+};
+
+// Changes only when a pack containing settings is replaced, mounted or detached.
+uint32_t config_generation();
 #ifdef AMR_TEST_SWITCHES
+unsigned loose_probes();
 bool has_decode_pool();
 #endif
 struct Archive;
@@ -64,6 +78,8 @@ public:
     bool version(FileVersion& version) const;
 private:
     File() = default;
+    friend FILE* open_stdio(const std::string&);
+    static std::unique_ptr<File> open_packed(const std::string& path);
     std::shared_ptr<Archive> archive_;
     MpkPayload payload_{};
     uint64_t cursor_ = 0;

@@ -86,9 +86,24 @@ def voices(out, languages, banks=BANKS):
 
 
 def menus(out):
-    for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/A_HUD.upk", "menus/TdMainMenu_Audio0.upk", "menus/audio/audio.vap", "menus/city/TdMainMenu.vsc"):
+    for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/A_HUD.upk",
+                 "menus/TdMainMenu_Audio0.upk", "menus/audio/audio.vap", "menus/city/TdMainMenu.vsc",
+                 "menus/city/TdMainMenu.vsc.vsl", "menus/city/textures.vtp"):
         if not filled(out / name):
             yield f"menus: {name} is not there"
+    root = out / "menus"
+    for folder in (root, *sorted(root.glob("*/"))):
+        packages = sorted(folder.glob("*.upk"))
+        if not packages and folder != root:
+            continue
+        stamp = folder / "me-boot.id"
+        data = stamp.read_bytes() if filled(stamp) and stamp.stat().st_size == 65 else b""
+        if data[64:] != b"\n" or any(c not in b"0123456789abcdef" for c in data[:64]):
+            yield f"menus: invalid or missing {stamp.relative_to(out)}"
+        for package in packages:
+            blob = package.with_suffix(".amb")
+            if not filled(blob):
+                yield f"menus: {blob.relative_to(out)} is not there"
 
 
 def settings(out, game, languages):

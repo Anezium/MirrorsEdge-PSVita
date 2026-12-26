@@ -49,6 +49,11 @@ class Complete(unittest.TestCase):
         self.put(self.out / "films/loadingsimple.film", "film")
         for name in ("menus.meup", "languages.txt", "menus/TdMainMenu.upk", "menus/alc3.sources", "menus/A_HUD.upk", "menus/TdMainMenu_Audio0.upk", "menus/audio/audio.vap", "menus/city/TdMainMenu.vsc"):
             self.put(self.out / name, "x")
+        self.put(self.out / "menus/city/TdMainMenu.vsc.vsl", "lod")
+        self.put(self.out / "menus/city/textures.vtp", "textures")
+        (self.out / "menus/me-boot.id").write_bytes(b"a" * 64 + b"\n")
+        for package in (self.out / "menus").glob("*.upk"):
+            self.put(package.with_suffix(".amb"), "AMB1")
         self.put(self.game / "Engine/Config/BaseEngine.ini", "[a]")
         self.put(self.out / "game/Engine/Config/BaseEngine.ini", "[a]")
         self.put(self.out / "game/TdGame/Config/DefaultEngine.ini", SETTINGS)
@@ -74,6 +79,19 @@ class Complete(unittest.TestCase):
 
     def missing(self, *languages):
         return complete.check(self.src, self.out, self.game, languages or ("FRA", "INT"))
+
+    def test_menu_pack_per_search_folder_and_exact_stamp(self):
+        folder = self.out / "menus/FRA"
+        self.put(folder / "Ui.upk", "package")
+        self.assertEqual(len(list(complete.menus(self.out))), 2)
+        self.put(folder / "Ui.amb", "AMB1")
+        for bad in (b"a"*64, b"a"*64+b"\r\n", b"A"*64+b"\n", b"a"*65, b"g"*64+b"\n"):
+            (folder / "me-boot.id").write_bytes(bad)
+            self.assertEqual(len(list(complete.menus(self.out))), 1)
+        (folder / "me-boot.id").write_bytes(b"0123456789abcdef"*4+b"\n")
+        self.assertEqual(list(complete.menus(self.out)), [])
+        (self.out / "menus/city/textures.vtp").unlink()
+        self.assertIn("textures.vtp", next(complete.menus(self.out)))
 
     def test_a_whole_package_misses_nothing(self):
         self.assertEqual(self.missing(), [])
@@ -169,6 +187,10 @@ class Recipe(unittest.TestCase):
 
     def read(self, name):
         return re.sub(r"(?m)^\s*#.*\n", "", (RECIPE / name).read_text(encoding="utf-8"))
+
+    def test_menu_packages_are_stamped_after_the_language_folders_are_written(self):
+        self.assertLess(self.cook.index('languages card '), self.cook.index('for folder in "$O/menus"'))
+        self.assertIn('"$H/me_pack_textures" "$O/menus/city/TdMainMenu.vsc"', self.cook)
 
     def test_every_sound_bank_is_cooked_for_every_language_with_its_packages(self):
         banks = [line for line in (self.shared + self.cook).split("\n") if "/me_cook_audio" in line]

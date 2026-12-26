@@ -17,6 +17,9 @@
 #include "core/particle_source.h"
 #include "core/mesh.h"
 #include "core/me_runtime.h"
+#include "core/me_title.h"
+#include "core/native_retention.h"
+#include "vita/me_title_city.h"
 #include "core/me_sp01.h"
 #include "core/texture.h"
 #include "test.h"
@@ -1378,6 +1381,82 @@ TEST(me_runner_vision_strict_distance_and_cone) {
     CHECK(p.contains({10, 24, 40}));
     CHECK(!p.contains({10, 25, 40}));
 }
+
+#ifdef AMR_TEST_SWITCHES
+TEST(me_scene_title_menu_blobs_and_parallel_city) {
+    const char* data = std::getenv("ME_TITLE_STAGE");
+    if (!data) return amrtest::skip("ME_TITLE_STAGE not given");
+    const auto folder = std::string(data) + "/menus";
+    const auto map = folder + "/city/TdMainMenu";
+    const auto path = map + ".vsc";
+    const auto id = amr::read_pack_stamp(folder + "/me-boot.id");
+    CHECK_EQ(id.size(), 64u);
+    if (id.empty()) return;
+    amrtest::TempDir tmp("title-city-XXXXXX");
+    std::string why;
+    ScenePrefetch pending;
+    bool prepared = false;
+    FramePipeline worker(true, amr::ThreadRole::GeometryRead);
+    amr::MeTitle title(data, {folder + "/INT", folder, std::string(data) + "/plain"}, "INT", stdout, [&] {
+        worker.submit([&] { prepared = pending.prepare(path, why, SceneFallback::Block); });
+    });
+    amr::MeProfile profile{};
+    title.start(&profile, tmp.path);
+    worker.wait();
+    CHECK(prepared);
+    if (!prepared) return;
+    auto& linker = title.runtime().linker;
+    unsigned expected = 0;
+    for (const auto& package : linker.packages()) {
+        if (!std::filesystem::exists(folder + "/" + package->name() + ".upk")) continue;
+        ++expected;
+        CHECK(package->has_body_blob());
+    }
+    CHECK(expected == amr::me_menu_packages(true).size() + 3); // map, IpDrv, Fp
+    CHECK(title.timing().amb1 >= expected);
+    for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+        const auto font = entry.path() / "UI_Fonts_Final.upk";
+        if (!entry.is_directory() || !std::filesystem::exists(font)) continue;
+        CHECK_EQ(amr::read_pack_stamp((entry.path() / "me-boot.id").string()).size(), 64u);
+        auto localized = amr::Package::load_file(font.string(), amr::Package::Mode::kStream, &why);
+        CHECK(localized && localized->has_body_blob());
+    }
+    TitleCity parallel, serial;
+    CHECK(parallel.read(map, linker, why, &pending));
+    CHECK(serial.read(map, linker, why, nullptr));
+    CHECK(!pending.bindings(path));
+    SceneLods reference;
+    CHECK(load_scene_lods(path + ".vsl", path, serial.scene(), &reference, &why, true));
+    const auto& lods = parallel.lods();
+    CHECK(lods.levels == reference.levels && lods.groups == reference.groups);
+    CHECK(lods.exact_groups == reference.exact_groups);
+    auto encoded = [&](const SceneData& scene, const SceneLods& side, const char* suffix) {
+        const auto file = tmp.path + suffix;
+        amr::me::write_scene(file, scene);
+        SceneLods full = side;
+        if (!full.relative.empty()) {
+            // VSL2 can share the same offsets between draws with different vertex bases.
+            for (auto& c : full.clusters) {
+                for (int l = 0; l < 3; ++l) {
+                    const auto first = c.first[l];
+                    c.first[l] = uint32_t(full.indices.size());
+                    for (size_t i = 0; i < c.count[l]; ++i)
+                        full.indices.push_back(full.relative[first + i] + scene.draws[c.draw].first_vertex);
+                }
+            }
+            full.relative.clear();
+        }
+        CHECK(write_scene_lods(file + ".vsl", file, full, &why, &scene.draws));
+        std::string bytes;
+        for (const auto& f : {file, file + ".vsl"}) {
+            std::ifstream in(f, std::ios::binary);
+            bytes.append(std::istreambuf_iterator<char>(in), {});
+        }
+        return bytes;
+    };
+    CHECK(encoded(parallel.scene(), lods, "/a") == encoded(serial.scene(), reference, "/b"));
+}
+#endif
 
 TEST(me_scene_resume_prefetch_matches_sp01_story_order) {
     for (auto name : {"", "Unknown", "Edge_Start", "After_Intro", "Before_Balance_Walk", "After_Balance_Walk"})

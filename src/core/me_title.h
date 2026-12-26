@@ -1,6 +1,8 @@
 // The title and the main menu: the map TdMainMenu with its own level script, the game mode of the menus and their scenes.
 #pragma once
 
+#include <cstdio>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -19,7 +21,13 @@ namespace amr {
 class MeTitle {
 public:
     // `folders` hold the packages, the first one that has a name wins. "game" of `data` holds the settings of the game.
-    MeTitle(const std::string& data, const std::vector<std::string>& folders, const std::string& language);
+    MeTitle(const std::string& data, const std::vector<std::string>& folders, const std::string& language,
+            FILE* log = nullptr, const std::function<void()>& packages_open = {});
+    struct Timing {
+        uint64_t config_us = 0, open_us = 0, link_us = 0, inst_us = 0, start_us = 0;
+        uint64_t amb1 = 0, packages = 0;
+    };
+    const Timing& timing() const { return timing_; }
     ~MeTitle();
     void start(MeProfile* profile, const std::string& save_dir);
     // For the converter: writes the collision of the map, TdMainMenu.alc, into this folder. `start` reads it from `folders`.
@@ -46,6 +54,8 @@ private:
     void load_collision();
     void start_streaming();
     void release_songs();
+    Timing timing_;
+    FILE* log_;
     RetailRules rules_;
     std::vector<std::string> folders_;
     MeRuntime runtime_;

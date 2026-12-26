@@ -112,6 +112,7 @@ const char* profile_dir = "ux0:data/me/trial-save";
 const char* profile_dir = amr::kMeVitaSaveDir;
 #endif
 constexpr const char* root = AMR_VITA_DATA_ROOT;
+amr::vfs::BootFlags flags;
 constexpr const char* film_folder = AMR_VITA_DATA_ROOT "/films";
 constexpr const char* menu_pack = AMR_VITA_DATA_ROOT "/menus.meup";
 constexpr const char* title_city = AMR_VITA_DATA_ROOT "/menus/city/TdMainMenu";  // the map behind the menu
@@ -290,8 +291,7 @@ std::vector<amr::MeChapter> installed_chapters() {
 // program, and its cook does not renew its index. Returns the folders that the player has to install again.
 std::vector<std::string> read_chapters(FILE* file, std::vector<amr::MeChapter>& chapters) {
     std::vector<std::string> refused;
-    SceIoStat st{};
-    const bool any_build = sceIoGetstat(AMR_VITA_DATA_ROOT "/any_build.flag", &st) == 0;
+    const bool any_build = flags.has("any_build.flag");
     chapters.erase(std::remove_if(chapters.begin(), chapters.end(), [&](amr::MeChapter chapter) {
         const std::string id = amr::me_chapter_id(chapter), name = amr::NameTable::lower(id), folder = std::string(root) + "/" + name;
         const auto* spec = amr::campaign::chapter_for_id(id);
@@ -555,9 +555,95 @@ void log_sound(FILE* file, const char* name) {
                  " errors=" + std::to_string(out.output_errors));
 }
 
+// No session or renderer state crosses to this worker. Its destructor joins
+// before the captured buffers die, including on an aborted boot or replay.
+struct GeometryRead {
+    amr::vita::ScenePrefetch geometry;
+    std::string error;
+    size_t spare = 0;
+    bool prepared = false, scene_only = false;
+    std::unique_ptr<amr::vita::FramePipeline> worker;
+
+    void start(FILE* file, const std::string& path, bool startup, bool after_teardown = false) try {
+        if (worker) {
+            if (!scene_only || (!after_teardown && worker->busy())) return;
+            // Join stage one before reading its result or checking the heap
+            // for the sidecar. Only teardown may wait for an unfinished read.
+            worker->wait();
+            if (!prepared) {
+                worker.reset();
+                scene_only = false;
+                if (error.empty()) error = "scene read failed";
+                return;
+            }
+        }
+        if (!worker && !error.empty()) return;
+        uint64_t vsc{}, vsl{};
+        SceKernelFreeMemorySizeInfo mem{};
+        mem.size = sizeof mem;
+        if (sceKernelGetFreeMemorySize(&mem) < 0 ||
+            !amr::vfs::stat_size(path,&vsc) ||
+            !amr::vfs::stat_size(path + ".vsl",&vsl)) return;
+        const auto used = size_t(mallinfo().uordblks);
+        spare = used < _newlib_heap_size_user ? _newlib_heap_size_user - used : 0;
+        using amr::vita::ScenePrefetch;
+        const bool resume_lods = worker != nullptr;
+        // A kernel block is only for a read without a live renderer.
+        const auto fallback = startup || after_teardown ? amr::vita::SceneFallback::Block
+                                                        : amr::vita::SceneFallback::None;
+        const bool whole = startup
+            ? ScenePrefetch::fits_startup(spare, mem.size_user, vsc, vsl)
+            : ScenePrefetch::fits_live(spare, mem.size_user, vsc, vsl);
+        const bool fits = resume_lods
+            ? ScenePrefetch::fits_stage(spare, mem.size_user, vsl, true)
+            : whole || (!startup && !after_teardown &&
+                        ScenePrefetch::fits_stage(spare, mem.size_user, vsc, false));
+        std::fprintf(file, "geometry_prefetch path=%s start=%d lod_only=%d heap_spare=%u user_free=%u\n",
+                     path.c_str(), int(fits), int(resume_lods), unsigned(spare), unsigned(mem.size_user));
+        if (!fits) return;
+        if (resume_lods) {
+            scene_only = false;
+            worker->submit([this, fallback] { prepared = geometry.finish_lods(error, fallback); });
+        } else {
+            worker = std::make_unique<amr::vita::FramePipeline>(true, amr::ThreadRole::GeometryRead);
+            scene_only = !whole;
+            worker->submit([this, path, whole, fallback] {
+                prepared = whole ? geometry.prepare(path, error, fallback)
+                                 : geometry.prepare_scene(path, error, fallback);
+            });
+        }
+    } catch (const std::exception& e) {
+        worker.reset();
+        scene_only = prepared = false;
+        error = e.what();
+    }
+
+    amr::vita::ScenePrefetch* join(FILE* file, const char* phase, const std::string& path) {
+        const auto begin = sceKernelGetProcessTimeWide();
+        if (worker) {
+            try {
+                worker->wait();
+            } catch (const std::exception& e) {
+                error = e.what();
+            }
+            worker.reset();
+        }
+        prepared = prepared && geometry.bindings(path);
+        const double vsc_ms = geometry.vsc_ms, vsl_ms = geometry.vsl_ms;
+        if (!prepared) geometry = {};
+        std::fprintf(file, "%s_geometry ready=%d heap_spare=%u vsc_ms=%.3f vsl_ms=%.3f join_ms=%.3f error=%s\n",
+                     phase, int(prepared), unsigned(spare), vsc_ms, vsl_ms,
+                     (sceKernelGetProcessTimeWide() - begin) / 1000., error.c_str());
+        error.clear();
+        scene_only = false;
+        return prepared ? &geometry : nullptr;
+    }
+};
+
 // The title and the main menu of the player's packages: the map TdMainMenu runs, its scenes give the order.
 // An empty order leaves the program. False: they cannot start, the caller shows ours.
 bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame& loading, amr::MeMenuOrder& order, FilmShow& show) {
+    SceneClocks clocks(file);
     scene_log = file;
     const char* word = amr::me_loading_banner(profile.language);
     std::unique_ptr<amr::vita::Renderer> renderer;
@@ -605,9 +691,14 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
     bool with_city = false;
     try {
         const auto begin = sceKernelGetProcessTimeWide();
+        const bool city_enabled = !flags.has("no_city.flag");
+        const auto path = std::string(title_city) + ".vsc";
+        GeometryRead city_read;
         amr::MeTitle title(root, {std::string(root) + "/menus/" + amr::me_language_code(profile.language),
                             std::string(root) + "/menus", std::string(root) + "/plain"},
-                           amr::me_language_code(profile.language));
+                           amr::me_language_code(profile.language), file, [&] {
+                               if (city_enabled) city_read.start(file, path, true);
+                           });
         const SoundOfWorld turn;
         show.films.settings(title.runtime().config);
         show.attach(*renderer);
@@ -623,15 +714,15 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
         log_phase(file, "real_title_ms", begin);
         const auto heap = mallinfo();
         report(file, "Real title heap=" + std::to_string(heap.uordblks));
-        SceIoStat st{};
-        if (sceIoGetstat(AMR_VITA_DATA_ROOT "/no_city.flag", &st) == 0) report(file, "title city: switched off"), begin_plain();
+        if (!city_enabled) report(file, "title city: switched off"), begin_plain();
         else {
             const auto city_begin = sceKernelGetProcessTimeWide();
             city_memory("before");
             with_city = true;
             city = std::make_unique<amr::vita::TitleCity>();
             std::string reason;
-            if (!city->read(title_city, title, reason)) {
+            auto* geometry = city_read.join(file, "title", path);
+            if (!city->read(title_city, title.runtime().linker, reason, geometry)) {
                 city.reset();
                 city_memory(("off (" + reason + ")").c_str());
                 begin_plain();
@@ -724,91 +815,6 @@ void log_swap_heap(FILE* file, amr::vita::Sp01VitaSession& session) {
     std::fflush(file);
 }
 
-// No session or renderer state crosses to this worker. Its destructor joins
-// before the captured buffers die, including on an aborted boot or replay.
-struct GeometryRead {
-    amr::vita::ScenePrefetch geometry;
-    std::string error;
-    size_t spare = 0;
-    bool prepared = false, scene_only = false;
-    std::unique_ptr<amr::vita::FramePipeline> worker;
-
-    void start(FILE* file, const std::string& path, bool startup, bool after_teardown = false) try {
-        if (worker) {
-            if (!scene_only || (!after_teardown && worker->busy())) return;
-            // Join stage one before reading its result or checking the heap
-            // for the sidecar. Only teardown may wait for an unfinished read.
-            worker->wait();
-            if (!prepared) {
-                worker.reset();
-                scene_only = false;
-                if (error.empty()) error = "scene read failed";
-                return;
-            }
-        }
-        if (!worker && !error.empty()) return;
-        uint64_t vsc{}, vsl{};
-        SceKernelFreeMemorySizeInfo mem{};
-        mem.size = sizeof mem;
-        if (sceKernelGetFreeMemorySize(&mem) < 0 ||
-            !amr::vfs::stat_size(path,&vsc) ||
-            !amr::vfs::stat_size(path + ".vsl",&vsl)) return;
-        const auto used = size_t(mallinfo().uordblks);
-        spare = used < _newlib_heap_size_user ? _newlib_heap_size_user - used : 0;
-        using amr::vita::ScenePrefetch;
-        const bool resume_lods = worker != nullptr;
-        // A kernel block is only for a read without a live renderer.
-        const auto fallback = startup || after_teardown ? amr::vita::SceneFallback::Block
-                                                        : amr::vita::SceneFallback::None;
-        const bool whole = startup
-            ? ScenePrefetch::fits_startup(spare, mem.size_user, vsc, vsl)
-            : ScenePrefetch::fits_live(spare, mem.size_user, vsc, vsl);
-        const bool fits = resume_lods
-            ? ScenePrefetch::fits_stage(spare, mem.size_user, vsl, true)
-            : whole || (!startup && !after_teardown &&
-                        ScenePrefetch::fits_stage(spare, mem.size_user, vsc, false));
-        std::fprintf(file, "geometry_prefetch path=%s start=%d lod_only=%d heap_spare=%u user_free=%u\n",
-                     path.c_str(), int(fits), int(resume_lods), unsigned(spare), unsigned(mem.size_user));
-        if (!fits) return;
-        if (resume_lods) {
-            scene_only = false;
-            worker->submit([this, fallback] { prepared = geometry.finish_lods(error, fallback); });
-        } else {
-            worker = std::make_unique<amr::vita::FramePipeline>(true, amr::ThreadRole::GeometryRead);
-            scene_only = !whole;
-            worker->submit([this, path, whole, fallback] {
-                prepared = whole ? geometry.prepare(path, error, fallback)
-                                 : geometry.prepare_scene(path, error, fallback);
-            });
-        }
-    } catch (const std::exception& e) {
-        worker.reset();
-        scene_only = prepared = false;
-        error = e.what();
-    }
-
-    amr::vita::ScenePrefetch* join(FILE* file, const char* phase, const std::string& path) {
-        const auto begin = sceKernelGetProcessTimeWide();
-        if (worker) {
-            try {
-                worker->wait();
-            } catch (const std::exception& e) {
-                error = e.what();
-            }
-            worker.reset();
-        }
-        prepared = prepared && geometry.bindings(path);
-        const double vsc_ms = geometry.vsc_ms, vsl_ms = geometry.vsl_ms;
-        if (!prepared) geometry = {};
-        std::fprintf(file, "%s_geometry ready=%d heap_spare=%u vsc_ms=%.3f vsl_ms=%.3f join_ms=%.3f error=%s\n",
-                     phase, int(prepared), unsigned(spare), vsc_ms, vsl_ms,
-                     (sceKernelGetProcessTimeWide() - begin) / 1000., error.c_str());
-        error.clear();
-        scene_only = false;
-        return prepared ? &geometry : nullptr;
-    }
-};
-
 // The runs of a trial and of a release count every name as a failure (perf_check.py, quick_console.py).
 void report_script_errors(FILE* file, const amr::World& world) {
     const auto errors = world.script_errors();
@@ -898,12 +904,11 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     // A prediction only. The session still decides which renderer to commit.
     const auto* restore = (checkpoint_replay || resume) ? spec.checkpoint(checkpoint) : nullptr;
     const int predicted = restore && (!prologue || restore->zone == 2) ? int(restore->zone) : 0;
-    SceIoStat marker{};
     // Any chapter with a pack beside its zones keeps its picture from one zone to the next. Without: one scene per zone.
     const std::string pack = session.stage() + "/levels.vlp";
     bool streamed = false;
     if (amr::vfs::exists(pack) &&
-        sceIoGetstat(AMR_VITA_DATA_ROOT "/zones.flag", &marker) < 0) {
+        !flags.has("zones.flag")) {
         std::string reason;
         streamed = amr::vita::levels::use_level_pack(pack, session.stage(), spec.persistent,
                                                      spec.zones.size(), reason);
@@ -913,7 +918,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         session.story().streaming->set_slice_units(0);
         initial.start(file, session.zone_scene_path(predicted), true);
     }
-    if (streamed && sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_sync.flag", &marker) == 0)
+    if (streamed && flags.has("stream_sync.flag"))
         session.story().streaming->set_slice_units(0);
     std::fprintf(file, "stream_mode pack=%d sliced=%d indexed_gc=%d\n", int(streamed),
                  int(session.story().streaming->sliced()), int(!experiments.gc_full));
@@ -1007,9 +1012,9 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     amr::vita::SceneTextureStream textures;
     if (streamed) {
         options.level_pack = pack;
-        options.phy_lights = sceIoGetstat(AMR_VITA_DATA_ROOT "/levels_user.flag", &marker) < 0;
+        options.phy_lights = !flags.has("levels_user.flag");
         options.limit_video = !options.phy_lights ||
-            sceIoGetstat(AMR_VITA_DATA_ROOT "/levels_phy.flag", &marker) == 0;
+            flags.has("levels_phy.flag");
         if (resume || checkpoint_replay) options.restore_started = packages_start;
     } else options.me_textures = &textures;
     if (!streamed && !first_view_pending) {
@@ -1190,7 +1195,6 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     report(file, "SP00 amb1=" + std::to_string(blobs.used) + " bodies=" + std::to_string(blobs.bodies) +
                  " misses=" + blobs.misses);
     report(file, "SP00 loaded");
-    SceIoStat st{};
     if (!live && !amr::vfs::exists(AMR_VITA_DATA_ROOT "/sp00/SP00.vsc")) return true;
 
     amr::MePost post;
@@ -1336,17 +1340,17 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
 
 int main() {
     sceIoMkdir(root, 0777);
-    SceIoStat log_stat{};
-    log_inline = sceIoGetstat(AMR_VITA_DATA_ROOT "/log_inline.flag", &log_stat) == 0;
+    flags.scan(root);
+    log_inline = flags.has("log_inline.flag");
     constexpr const char* log_path = AMR_VITA_DATA_ROOT "/boot.log";
     FILE* file = log_inline ? std::fopen(log_path, "a") : amr::open_card_log(log_path, "a");
     if (!file) return 1;
-    const bool log_lines = sceIoGetstat(AMR_VITA_DATA_ROOT "/log_lines.flag", &log_stat) == 0;
+    const bool log_lines = flags.has("log_lines.flag");
     if (log_lines) amr::card_log_gather_ms = 0;  // each line to the card at once
     static char log_buffer[16384];
     if (log_inline) std::setvbuf(file, log_buffer, _IOFBF, sizeof log_buffer);
     else amr::keep_last_lines(file);
-    log_wait = !log_inline && sceIoGetstat(AMR_VITA_DATA_ROOT "/log_wait.flag", &log_stat) == 0;
+    log_wait = !log_inline && flags.has("log_wait.flag");
     auto log = [file](const std::string& message) { report(file, message); };
     log("MEDG00001 boot v536/43");
     try {
@@ -1365,7 +1369,7 @@ int main() {
         std::fprintf(file, "card ux0: rc=%x free=%llu total=%llu bytes\n", unsigned(rc), (unsigned long long)free, (unsigned long long)total);
     }
     // The tests play with saves of their own: with this file the folder of the owner is neither read nor written.
-    if (sceIoGetstat(AMR_VITA_DATA_ROOT "/test_save.flag", &log_stat) == 0) profile_dir = "ux0:data/me/test-save";
+    if (flags.has("test_save.flag")) profile_dir = "ux0:data/me/test-save";
     log(std::string("save folder: ") + profile_dir);
 #if ME_TRIAL
     log("ME_TRIAL_ONLY_V1 trial installed=" ME_TRIAL_REVISION " current=" AMR_COLLISION_REVISION);
@@ -1434,17 +1438,16 @@ int main() {
     if (loaded_profile) profile.chosen_language = amr::load_me_language(profile_dir);
     start_language(file, profile);
     {
-        SceIoStat mode_stat{};
-        amr::me_names_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/names_slow.flag", &mode_stat) == 0;
+        amr::me_names_slow = flags.has("names_slow.flag");
         std::fprintf(file, "ME names_slow=%d\n", amr::me_names_slow);
-        amr::vita::decals = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_decals.flag", &mode_stat) != 0;
+        amr::vita::decals = !flags.has("no_decals.flag");
         std::fprintf(file, "ME decals=%d\n", amr::vita::decals);
-        amr::no_bullet_marks = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_bullet_marks.flag", &mode_stat) == 0;
+        amr::no_bullet_marks = flags.has("no_bullet_marks.flag");
         if (std::ifstream limit(AMR_VITA_DATA_ROOT "/bullet_marks.txt"); limit && !(limit >> amr::bullet_mark_limit)) amr::bullet_mark_limit = -1;
-        amr::no_hit_sparks = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_hit_sparks.flag", &mode_stat) == 0;
+        amr::no_hit_sparks = flags.has("no_hit_sparks.flag");
         std::fprintf(file, "ME hit_sparks=%d\n", !amr::no_hit_sparks);
         std::fprintf(file, "ME bullet_marks=%d limit=%d\n", !amr::no_bullet_marks, amr::bullet_mark_limit);
-        amr::vita::screen_films = sceIoGetstat(AMR_VITA_DATA_ROOT "/screens_off.flag", &mode_stat) != 0;
+        amr::vita::screen_films = !flags.has("screens_off.flag");
         std::fprintf(file, "ME screen_films=%d\n", amr::vita::screen_films);
         // The mirrors of the levels, 480 by 272. With "368" in the file, 640 by 368.
         if (FILE* flag = std::fopen(AMR_VITA_DATA_ROOT "/mirror.flag", "r")) {
@@ -1453,12 +1456,12 @@ int main() {
             std::fclose(flag);
         }
         std::fprintf(file, "ME mirror=%u\n", amr::vita::mirror_lines);
-        amr::vita::moving_surfaces = sceIoGetstat(AMR_VITA_DATA_ROOT "/moving_surfaces.flag", &mode_stat) == 0;
-        amr::vita::distortion = sceIoGetstat(AMR_VITA_DATA_ROOT "/distortion.flag", &mode_stat) == 0;
+        amr::vita::moving_surfaces = flags.has("moving_surfaces.flag");
+        amr::vita::distortion = flags.has("distortion.flag");
         std::fprintf(file, "ME moving_surfaces=%d distortion=%d\n", amr::vita::moving_surfaces, amr::vita::distortion);
-        amr::vita::beam_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_slow.flag", &mode_stat) == 0;
+        amr::vita::beam_slow = flags.has("beam_slow.flag");
         std::fprintf(file, "ME beam_slow=%d\n", amr::vita::beam_slow);
-        amr::vita::beam_backs = sceIoGetstat(AMR_VITA_DATA_ROOT "/beam_backs.flag", &mode_stat) == 0;
+        amr::vita::beam_backs = flags.has("beam_backs.flag");
         std::fprintf(file, "ME beam_backs=%d\n", amr::vita::beam_backs);
         // particles.flag holds 0: none, 1: smoke thins out as it grows on the screen, 2 or nothing: all, 3: all, but
         // no smoke at half its size, to compare the cost. Without the file: none.
@@ -1472,361 +1475,361 @@ int main() {
                 std::fprintf(file, "ME particles: %s\n", why.c_str());
         }
         std::fprintf(file, "ME particles=%d looks=%u cover_limit=%.3f\n", particles, unsigned(amr::particles::looks().size()), double(amr::particles::cover_limit));
-        amr::vita::particles_blink = sceIoGetstat(AMR_VITA_DATA_ROOT "/particle_gpu.flag", &mode_stat) == 0;
+        amr::vita::particles_blink = flags.has("particle_gpu.flag");
         std::fprintf(file, "ME particles_blink=%d\n", amr::vita::particles_blink);
-        amr::vita::sun_haze = sceIoGetstat(AMR_VITA_DATA_ROOT "/sun_haze.flag", &mode_stat) == 0;
+        amr::vita::sun_haze = flags.has("sun_haze.flag");
         std::fprintf(file, "ME sun_haze=%d\n", amr::vita::sun_haze);
-        amr::height_fog = sceIoGetstat(AMR_VITA_DATA_ROOT "/height_fog.flag", &mode_stat) == 0;
+        amr::height_fog = flags.has("height_fog.flag");
         std::fprintf(file, "ME height_fog=%d\n", amr::height_fog);
-        amr::vita::draw_distance = sceIoGetstat(AMR_VITA_DATA_ROOT "/draw_distance_off.flag", &mode_stat) < 0;
+        amr::vita::draw_distance = !flags.has("draw_distance_off.flag");
         std::fprintf(file, "ME draw_distance=%d\n", amr::vita::draw_distance);
-        amr::vita::table_shift = sceIoGetstat(AMR_VITA_DATA_ROOT "/table_shift_off.flag", &mode_stat) < 0;
+        amr::vita::table_shift = !flags.has("table_shift_off.flag");
         std::fprintf(file, "ME table_shift=%d\n", amr::vita::table_shift);
-        amr::speed_blur = sceIoGetstat(AMR_VITA_DATA_ROOT "/speed_blur.flag", &mode_stat) == 0;
+        amr::speed_blur = flags.has("speed_blur.flag");
         std::fprintf(file, "ME speed_blur=%d\n", amr::speed_blur);
-        amr::vita::scene_half = sceIoGetstat(AMR_VITA_DATA_ROOT "/scene_half.flag", &mode_stat) == 0;
+        amr::vita::scene_half = flags.has("scene_half.flag");
         std::fprintf(file, "ME scene_half=%d\n", amr::vita::scene_half);
-        amr::vita::scene_lamps = sceIoGetstat(AMR_VITA_DATA_ROOT "/scene_lamps.flag", &mode_stat) == 0;
-        amr::vita::scene_lamps_turned = sceIoGetstat(AMR_VITA_DATA_ROOT "/scene_lamps_turned.flag", &mode_stat) == 0;
+        amr::vita::scene_lamps = flags.has("scene_lamps.flag");
+        amr::vita::scene_lamps_turned = flags.has("scene_lamps_turned.flag");
         std::fprintf(file, "ME scene_lamps=%d turned=%d\n", amr::vita::scene_lamps, amr::vita::scene_lamps_turned);
-        amr::lens_flares = sceIoGetstat(AMR_VITA_DATA_ROOT "/lens_flares.flag", &mode_stat) == 0;
+        amr::lens_flares = flags.has("lens_flares.flag");
         std::fprintf(file, "ME lens_flares=%d\n", amr::lens_flares);
-        amr::vita::reflections = sceIoGetstat(AMR_VITA_DATA_ROOT "/reflections.flag", &mode_stat) == 0;
+        amr::vita::reflections = flags.has("reflections.flag");
         std::fprintf(file, "ME reflections=%d\n", amr::vita::reflections);
         amr::vita::reflections_strong = amr::vita::reflections &&
-            sceIoGetstat(AMR_VITA_DATA_ROOT "/reflections_strong.flag", &mode_stat) == 0;
+            flags.has("reflections_strong.flag");
         if (amr::vita::reflections) std::fprintf(file, "ME reflections_strong=%d\n", amr::vita::reflections_strong);
-        amr::vita::bloom = sceIoGetstat(AMR_VITA_DATA_ROOT "/bloom.flag", &mode_stat) == 0;
+        amr::vita::bloom = flags.has("bloom.flag");
         std::fprintf(file, "ME bloom=%d\n", amr::vita::bloom);
-        amr::hit_pictures = sceIoGetstat(AMR_VITA_DATA_ROOT "/hit_pictures.flag", &mode_stat) == 0;
-        amr::near_focus = sceIoGetstat(AMR_VITA_DATA_ROOT "/near_focus.flag", &mode_stat) == 0;
+        amr::hit_pictures = flags.has("hit_pictures.flag");
+        amr::near_focus = flags.has("near_focus.flag");
         std::fprintf(file, "ME hit_pictures=%d near_focus=%d\n", amr::hit_pictures, amr::near_focus);
-        amr::screen_effects = sceIoGetstat(AMR_VITA_DATA_ROOT "/screen_effects.flag", &mode_stat) == 0;
+        amr::screen_effects = flags.has("screen_effects.flag");
         std::fprintf(file, "ME screen_effects=%d\n", amr::screen_effects);
-        amr::physx_gate_shots = sceIoGetstat(AMR_VITA_DATA_ROOT "/physx_gate_shots.flag", &mode_stat) == 0;
+        amr::physx_gate_shots = flags.has("physx_gate_shots.flag");
         std::fprintf(file, "ME physx_gate_shots=%d\n", amr::physx_gate_shots);
-        amr::me_forward_hint = sceIoGetstat(AMR_VITA_DATA_ROOT "/forward_hint.flag", &mode_stat) == 0;
+        amr::me_forward_hint = flags.has("forward_hint.flag");
         if (FILE* flag = amr::me_forward_hint ? std::fopen(AMR_VITA_DATA_ROOT "/forward_hint.flag", "r") : nullptr) {
             char word[16]{};
             amr::me_forward_hint_keep_ours = std::fscanf(flag, "%15s", word) == 1 && std::strcmp(word, "keep_ours") == 0;
             std::fclose(flag);
         }
         std::fprintf(file, "ME forward_hint=%d keep_ours=%d\n", amr::me_forward_hint, amr::me_forward_hint_keep_ours);
-        amr::me_auto_kick_glitch = sceIoGetstat(AMR_VITA_DATA_ROOT "/auto_kick_glitch.flag", &mode_stat) == 0;
+        amr::me_auto_kick_glitch = flags.has("auto_kick_glitch.flag");
         std::fprintf(file, "ME auto_kick_glitch=%d\n", amr::me_auto_kick_glitch);
-        amr::vita::gpu_pipeline = sceIoGetstat(AMR_VITA_DATA_ROOT "/gpu_pipeline.flag", &mode_stat) == 0;
-        amr::vita::uber_post = sceIoGetstat(AMR_VITA_DATA_ROOT "/uber_post.flag", &mode_stat) == 0;
+        amr::vita::gpu_pipeline = flags.has("gpu_pipeline.flag");
+        amr::vita::uber_post = flags.has("uber_post.flag");
         std::fprintf(file, "ME uber_post=%d\n", amr::vita::uber_post);
-        amr::vita::effects_cheap = amr::vita::uber_post || sceIoGetstat(AMR_VITA_DATA_ROOT "/effects_cheap.flag", &mode_stat) == 0;
+        amr::vita::effects_cheap = amr::vita::uber_post || flags.has("effects_cheap.flag");
         std::fprintf(file, "ME effects_cheap=%d\n", amr::vita::effects_cheap);
-        amr::vita::keep_depth = sceIoGetstat(AMR_VITA_DATA_ROOT "/keep_depth.flag", &mode_stat) == 0;
+        amr::vita::keep_depth = flags.has("keep_depth.flag");
         std::fprintf(file, "ME keep_depth=%d\n", amr::vita::keep_depth);
-        amr::vita::mid_flush_off = amr::vita::uber_post || sceIoGetstat(AMR_VITA_DATA_ROOT "/mid_flush_off.flag", &mode_stat) == 0;
-        amr::vita::last_table = amr::vita::uber_post || sceIoGetstat(AMR_VITA_DATA_ROOT "/last_table.flag", &mode_stat) == 0;
-        amr::vita::open_ui = sceIoGetstat(AMR_VITA_DATA_ROOT "/open_ui.flag", &mode_stat) == 0;
-        amr::vita::depth_when_read = amr::vita::uber_post || sceIoGetstat(AMR_VITA_DATA_ROOT "/depth_when_read.flag", &mode_stat) == 0;
+        amr::vita::mid_flush_off = amr::vita::uber_post || flags.has("mid_flush_off.flag");
+        amr::vita::last_table = amr::vita::uber_post || flags.has("last_table.flag");
+        amr::vita::open_ui = flags.has("open_ui.flag");
+        amr::vita::depth_when_read = amr::vita::uber_post || flags.has("depth_when_read.flag");
         std::fprintf(file, "ME mid_flush_off=%d last_table=%d open_ui=%d depth_when_read=%d\n", amr::vita::mid_flush_off,
                      amr::vita::last_table, amr::vita::open_ui, amr::vita::depth_when_read);
-        amr::ui::menu_shelf = sceIoGetstat(AMR_VITA_DATA_ROOT "/menu_shelf.flag", &mode_stat) == 0;
+        amr::ui::menu_shelf = flags.has("menu_shelf.flag");
         std::fprintf(file, "ME menu_shelf=%d\n", amr::ui::menu_shelf);
-        amr::director_tracks_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/director_tracks_off.flag", &mode_stat) == 0;
+        amr::director_tracks_off = flags.has("director_tracks_off.flag");
         std::fprintf(file, "ME director_tracks_off=%d\n", amr::director_tracks_off);
-        amr::white_fades_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/white_fades_off.flag", &mode_stat) == 0;
+        amr::white_fades_off = flags.has("white_fades_off.flag");
         std::fprintf(file, "ME white_fades_off=%d\n", amr::white_fades_off);
-        amr::death_flat = sceIoGetstat(AMR_VITA_DATA_ROOT "/death_flat.flag", &mode_stat) == 0;
+        amr::death_flat = flags.has("death_flat.flag");
         std::fprintf(file, "ME death_flat=%d\n", amr::death_flat);
-        amr::vm_original_code = sceIoGetstat(AMR_VITA_DATA_ROOT "/vm_original.flag", &mode_stat) == 0;
+        amr::vm_original_code = flags.has("vm_original.flag");
         std::fprintf(file, "ME vm_original=%d\n", amr::vm_original_code);
-        amr::calls_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/calls_slow.flag", &mode_stat) == 0;
+        amr::calls_slow = flags.has("calls_slow.flag");
         std::fprintf(file, "ME calls_slow=%d\n", amr::calls_slow);
-        amr::context_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/context_slow.flag", &mode_stat) == 0;
+        amr::context_slow = flags.has("context_slow.flag");
         std::fprintf(file, "ME context_slow=%d\n", amr::context_slow);
-        amr::mixer_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mixer_slow.flag", &mode_stat) == 0;
+        amr::mixer_slow = flags.has("mixer_slow.flag");
         std::fprintf(file, "ME mixer_slow=%d\n", amr::mixer_slow);
-        amr::literals_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/literals_slow.flag", &mode_stat) == 0;
+        amr::literals_slow = flags.has("literals_slow.flag");
         if (amr::literals_slow) amr::names().forget_literals();
         std::fprintf(file, "ME literals_slow=%d\n", amr::literals_slow);
-        experiments.path_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/path_slow.flag", &mode_stat) == 0;
+        experiments.path_slow = flags.has("path_slow.flag");
         amr::me_path_slow = experiments.path_slow;
-        amr::me_skel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_slow.flag", &mode_stat) == 0;
+        amr::me_skel_slow = flags.has("skel_slow.flag");
         std::fprintf(file, "ME skel_slow=%d\n", amr::me_skel_slow);
-        amr::skel_ray_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_ray_slow.flag", &mode_stat) == 0;
+        amr::skel_ray_slow = flags.has("skel_ray_slow.flag");
         std::fprintf(file, "ME skel_ray_slow=%d\n", amr::skel_ray_slow);
-        amr::skel_bots_only = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_bots_only.flag", &mode_stat) == 0;
+        amr::skel_bots_only = flags.has("skel_bots_only.flag");
         std::fprintf(file, "ME skel_bots_only=%d\n", amr::skel_bots_only);
-        amr::skel_bodies_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_bodies_slow.flag", &mode_stat) == 0;
+        amr::skel_bodies_slow = flags.has("skel_bodies_slow.flag");
         std::fprintf(file, "ME skel_bodies_slow=%d\n", amr::skel_bodies_slow);
-        amr::skel_ball_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/skel_ball_slow.flag", &mode_stat) == 0;
+        amr::skel_ball_slow = flags.has("skel_ball_slow.flag");
         std::fprintf(file, "ME skel_ball_slow=%d\n", amr::skel_ball_slow);
-        amr::actor_scan_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/actor_scan_slow.flag", &mode_stat) == 0;
+        amr::actor_scan_slow = flags.has("actor_scan_slow.flag");
         std::fprintf(file, "ME actor_scan_slow=%d\n", amr::actor_scan_slow);
-        amr::arrival_index_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/arrival_index_slow.flag", &mode_stat) == 0;
+        amr::arrival_index_slow = flags.has("arrival_index_slow.flag");
         std::fprintf(file, "ME arrival_index_slow=%d\n", amr::arrival_index_slow);
-        amr::departure_index_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/departure_index_slow.flag", &mode_stat) == 0;
+        amr::departure_index_slow = flags.has("departure_index_slow.flag");
         std::fprintf(file, "ME departure_index_slow=%d\n", amr::departure_index_slow);
-        amr::touch_gates_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/touch_gates_slow.flag", &mode_stat) == 0;
+        amr::touch_gates_slow = flags.has("touch_gates_slow.flag");
         std::fprintf(file, "ME touch_gates_slow=%d\n", amr::touch_gates_slow);
-        amr::trace_lists_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/trace_lists_slow.flag", &mode_stat) == 0;
+        amr::trace_lists_slow = flags.has("trace_lists_slow.flag");
         std::fprintf(file, "ME trace_lists_slow=%d\n", amr::trace_lists_slow);
-        amr::me_mover_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_slow.flag", &mode_stat) == 0;
+        amr::me_mover_slow = flags.has("mover_slow.flag");
         std::fprintf(file, "ME mover_slow=%d\n", amr::me_mover_slow);
-        amr::ray_triangles = sceIoGetstat(AMR_VITA_DATA_ROOT "/ray_triangles.flag", &mode_stat) == 0;
-        amr::check_parts_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/check_parts_slow.flag", &mode_stat) == 0;
+        amr::ray_triangles = flags.has("ray_triangles.flag");
+        amr::check_parts_slow = flags.has("check_parts_slow.flag");
         std::fprintf(file, "ME ray_triangles=%d check_parts_slow=%d\n", amr::ray_triangles, amr::check_parts_slow);
-        amr::me_no_hull_push = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_hull_push.flag", &mode_stat) == 0;
-        amr::no_moving_hull = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_moving_hull.flag", &mode_stat) == 0;
-        amr::no_hit_materials = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_hit_materials.flag", &mode_stat) == 0;
+        amr::me_no_hull_push = flags.has("no_hull_push.flag");
+        amr::no_moving_hull = flags.has("no_moving_hull.flag");
+        amr::no_hit_materials = flags.has("no_hit_materials.flag");
         std::fprintf(file, "ME no_hull_push=%d no_moving_hull=%d no_hit_materials=%d\n", amr::me_no_hull_push, amr::no_moving_hull, amr::no_hit_materials);
-        amr::travel_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/travel_slow.flag", &mode_stat) == 0;
+        amr::travel_slow = flags.has("travel_slow.flag");
         std::fprintf(file, "ME travel_slow=%d\n", amr::travel_slow);
-        amr::copy_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/copy_slow.flag", &mode_stat) == 0;
+        amr::copy_slow = flags.has("copy_slow.flag");
         std::fprintf(file, "ME copy_slow=%d\n", amr::copy_slow);
-        amr::search_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/search_slow.flag", &mode_stat) == 0;
+        amr::search_slow = flags.has("search_slow.flag");
         std::fprintf(file, "ME search_slow=%d\n", amr::search_slow);
-        amr::node_walk_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/node_walk_off.flag", &mode_stat) == 0;
+        amr::node_walk_off = flags.has("node_walk_off.flag");
         std::fprintf(file, "ME node_walk_off=%d\n", amr::node_walk_off);
-        amr::anyray_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/anyray_slow.flag", &mode_stat) == 0;
+        amr::anyray_slow = flags.has("anyray_slow.flag");
         std::fprintf(file, "ME anyray_slow=%d\n", amr::anyray_slow);
-        amr::sight_points_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/sight_points_slow.flag", &mode_stat) == 0;
+        amr::sight_points_slow = flags.has("sight_points_slow.flag");
         std::fprintf(file, "ME sight_points_slow=%d\n", amr::sight_points_slow);
-        amr::pose_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_slow.flag", &mode_stat) == 0;
+        amr::pose_slow = flags.has("pose_slow.flag");
         std::fprintf(file, "ME pose_slow=%d\n", amr::pose_slow);
-        amr::mover_tree_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_tree_slow.flag", &mode_stat) == 0;
+        amr::mover_tree_slow = flags.has("mover_tree_slow.flag");
         std::fprintf(file, "ME mover_tree_slow=%d\n", amr::mover_tree_slow);
-        amr::defer_unseen = sceIoGetstat(AMR_VITA_DATA_ROOT "/defer_unseen.flag", &mode_stat) == 0;
-        amr::vita::distant_levels = sceIoGetstat(AMR_VITA_DATA_ROOT "/distant_levels.flag", &mode_stat) == 0;
-        amr::vita::mirror_half_rate = sceIoGetstat(AMR_VITA_DATA_ROOT "/mirror_half_rate.flag", &mode_stat) == 0;
-        amr::pose_chain_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_chain_slow.flag", &mode_stat) == 0;
+        amr::defer_unseen = flags.has("defer_unseen.flag");
+        amr::vita::distant_levels = flags.has("distant_levels.flag");
+        amr::vita::mirror_half_rate = flags.has("mirror_half_rate.flag");
+        amr::pose_chain_slow = flags.has("pose_chain_slow.flag");
         std::fprintf(file, "ME pose_chain_slow=%d\n", amr::pose_chain_slow);
-        amr::feet_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/feet_off.flag", &mode_stat) == 0;
+        amr::feet_off = flags.has("feet_off.flag");
         std::fprintf(file, "ME feet_off=%d\n", amr::feet_off);
-        amr::own_meshes = sceIoGetstat(AMR_VITA_DATA_ROOT "/own_meshes.flag", &mode_stat) == 0;
+        amr::own_meshes = flags.has("own_meshes.flag");
         std::fprintf(file, "ME own_meshes=%d\n", amr::own_meshes);
-        amr::anim_whole_keys = sceIoGetstat(AMR_VITA_DATA_ROOT "/whole_keys.flag", &mode_stat) == 0;
+        amr::anim_whole_keys = flags.has("whole_keys.flag");
         std::fprintf(file, "ME whole_keys=%d\n", amr::anim_whole_keys);
-        amr::pose_steps_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_steps_slow.flag", &mode_stat) == 0;
+        amr::pose_steps_slow = flags.has("pose_steps_slow.flag");
         std::fprintf(file, "ME pose_steps_slow=%d\n", amr::pose_steps_slow);
-        amr::faces_still = sceIoGetstat(AMR_VITA_DATA_ROOT "/faces_still.flag", &mode_stat) == 0;
+        amr::faces_still = flags.has("faces_still.flag");
         std::fprintf(file, "ME faces_still=%d\n", amr::faces_still);
-        amr::particle_order_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/particle_order_slow.flag", &mode_stat) == 0;
+        amr::particle_order_slow = flags.has("particle_order_slow.flag");
         std::fprintf(file, "ME particle_order_slow=%d\n", amr::particle_order_slow);
-        amr::particle_hits_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_particle_hits.flag", &mode_stat) == 0;
+        amr::particle_hits_off = flags.has("no_particle_hits.flag");
         std::fprintf(file, "ME no_particle_hits=%d\n", amr::particle_hits_off);
-        amr::particles::fluid_clock_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_fluid_clock.flag", &mode_stat) == 0;
-        amr::particles::fluid_move_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_fluid_move.flag", &mode_stat) == 0;
-        amr::particles::fluid_push_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_fluid_push.flag", &mode_stat) == 0;
-        amr::particles::draw_unseen = sceIoGetstat(AMR_VITA_DATA_ROOT "/draw_unseen_particles.flag", &mode_stat) == 0;
-        amr::particles::fluid_limit_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/no_fluid_limit.flag", &mode_stat) == 0;
+        amr::particles::fluid_clock_off = flags.has("no_fluid_clock.flag");
+        amr::particles::fluid_move_off = flags.has("no_fluid_move.flag");
+        amr::particles::fluid_push_off = flags.has("no_fluid_push.flag");
+        amr::particles::draw_unseen = flags.has("draw_unseen_particles.flag");
+        amr::particles::fluid_limit_off = flags.has("no_fluid_limit.flag");
         std::fprintf(file, "ME no_fluid_clock=%d no_fluid_move=%d no_fluid_push=%d no_fluid_limit=%d\n", amr::particles::fluid_clock_off,
                      amr::particles::fluid_move_off, amr::particles::fluid_push_off, amr::particles::fluid_limit_off);
-        amr::crowd_on = sceIoGetstat(AMR_VITA_DATA_ROOT "/crowd.flag", &mode_stat) == 0;
-        amr::crowd_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/crowd_slow.flag", &mode_stat) == 0;
-        amr::crowd_walk_only = sceIoGetstat(AMR_VITA_DATA_ROOT "/crowd_walk_only.flag", &mode_stat) == 0;
+        amr::crowd_on = flags.has("crowd.flag");
+        amr::crowd_slow = flags.has("crowd_slow.flag");
+        amr::crowd_walk_only = flags.has("crowd_walk_only.flag");
         std::fprintf(file, "ME crowd=%d slow=%d walk_only=%d\n", amr::crowd_on, amr::crowd_slow, amr::crowd_walk_only);
-        amr::template_list_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/template_list_slow.flag", &mode_stat) == 0;
+        amr::template_list_slow = flags.has("template_list_slow.flag");
         std::fprintf(file, "ME template_list_slow=%d\n", amr::template_list_slow);
-        amr::nodes_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/nodes_slow.flag", &mode_stat) == 0;
+        amr::nodes_slow = flags.has("nodes_slow.flag");
         std::fprintf(file, "ME nodes_slow=%d\n", amr::nodes_slow);
-        amr::node_rows_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/node_rows_slow.flag", &mode_stat) == 0;
+        amr::node_rows_slow = flags.has("node_rows_slow.flag");
         std::fprintf(file, "ME node_rows_slow=%d\n", amr::node_rows_slow);
-        amr::old_poses = sceIoGetstat(AMR_VITA_DATA_ROOT "/faith_pose_old.flag", &mode_stat) == 0 ? 7 : 0;
+        amr::old_poses = flags.has("faith_pose_old.flag") ? 7 : 0;
         std::fprintf(file, "ME old_poses=%d faith_pose_old=%d\n", amr::old_poses, amr::old_poses != 0);
-        amr::bot_heads_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/bot_heads_off.flag", &mode_stat) == 0;
+        amr::bot_heads_off = flags.has("bot_heads_off.flag");
         std::fprintf(file, "ME bot_heads_off=%d\n", amr::bot_heads_off);
-        amr::walk_contact_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/walk_contact_off.flag", &mode_stat) == 0;
+        amr::walk_contact_off = flags.has("walk_contact_off.flag");
         std::fprintf(file, "ME walk_contact_off=%d\n", amr::walk_contact_off);
-        amr::own_sounds = sceIoGetstat(AMR_VITA_DATA_ROOT "/own_sounds.flag", &mode_stat) == 0;
+        amr::own_sounds = flags.has("own_sounds.flag");
         std::fprintf(file, "ME own_sounds=%d\n", amr::own_sounds);
-        amr::walk_twice_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/walk_twice_slow.flag", &mode_stat) == 0;
+        amr::walk_twice_slow = flags.has("walk_twice_slow.flag");
         std::fprintf(file, "ME walk_twice_slow=%d\n", amr::walk_twice_slow);
-        amr::reach_walk_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/reach_walk_slow.flag", &mode_stat) == 0;
+        amr::reach_walk_slow = flags.has("reach_walk_slow.flag");
         std::fprintf(file, "ME reach_walk_slow=%d\n", amr::reach_walk_slow);
-        amr::ledge_order_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/ledge_order_slow.flag", &mode_stat) == 0;
+        amr::ledge_order_slow = flags.has("ledge_order_slow.flag");
         std::fprintf(file, "ME ledge_order_slow=%d\n", amr::ledge_order_slow);
-        amr::natives_reread = sceIoGetstat(AMR_VITA_DATA_ROOT "/natives_reread.flag", &mode_stat) == 0;
+        amr::natives_reread = flags.has("natives_reread.flag");
         std::fprintf(file, "ME natives_reread=%d\n", amr::natives_reread);
-        amr::restore_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/restore_slow.flag", &mode_stat) == 0;
+        amr::restore_slow = flags.has("restore_slow.flag");
         std::fprintf(file, "ME restore_slow=%d\n", amr::restore_slow);
-        experiments.arm_333 = sceIoGetstat(AMR_VITA_DATA_ROOT "/arm_333.flag", &mode_stat) == 0;
+        experiments.arm_333 = flags.has("arm_333.flag");
         std::fprintf(file, "ME arm_333=%d\n", experiments.arm_333);
-        const bool memory = sceIoGetstat(AMR_VITA_DATA_ROOT "/memory_probe.flag", &mode_stat) == 0;
+        const bool memory = flags.has("memory_probe.flag");
         std::fprintf(file, "ME memory_probe=%d\n", memory);
         if (memory) amr::vita::probe_memory(file);
         for (int set = 1; set <= amr::vita::kPmuSets; ++set) {
             const std::string name = "pmu" + std::to_string(set);
-            const bool asked = sceIoGetstat((AMR_VITA_DATA_ROOT "/" + name + ".flag").c_str(), &mode_stat) == 0;
+            const bool asked = flags.has(name + ".flag");
             std::fprintf(file, "ME %s=%d\n", name.c_str(), asked);
             if (asked) experiments.pmu = set;
         }
         if (experiments.pmu) amr::vita::start_pmu(experiments.pmu, file);
-        amr::mover_rows_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_rows_slow.flag", &mode_stat) == 0;
+        amr::mover_rows_slow = flags.has("mover_rows_slow.flag");
         std::fprintf(file, "ME mover_rows_slow=%d\n", amr::mover_rows_slow);
-        amr::matinee_keys_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/matinee_keys_slow.flag", &mode_stat) == 0;
+        amr::matinee_keys_slow = flags.has("matinee_keys_slow.flag");
         std::fprintf(file, "ME matinee_keys_slow=%d\n", amr::matinee_keys_slow);
-        amr::mover_moves_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_moves_slow.flag", &mode_stat) == 0;
+        amr::mover_moves_slow = flags.has("mover_moves_slow.flag");
         std::fprintf(file, "ME mover_moves_slow=%d\n", amr::mover_moves_slow);
-        amr::kismet_queue_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/kismet_queue_slow.flag", &mode_stat) == 0;
+        amr::kismet_queue_slow = flags.has("kismet_queue_slow.flag");
         std::fprintf(file, "ME kismet_queue_slow=%d\n", amr::kismet_queue_slow);
-        amr::mover_mark_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_mark_slow.flag", &mode_stat) == 0;
+        amr::mover_mark_slow = flags.has("mover_mark_slow.flag");
         std::fprintf(file, "ME mover_mark_slow=%d\n", amr::mover_mark_slow);
-        amr::probe_batch_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/probe_batch_slow.flag", &mode_stat) == 0;
+        amr::probe_batch_slow = flags.has("probe_batch_slow.flag");
         std::fprintf(file, "ME probe_batch_slow=%d\n", amr::probe_batch_slow);
-        amr::wide_window_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/wide_window_slow.flag", &mode_stat) == 0;
+        amr::wide_window_slow = flags.has("wide_window_slow.flag");
         std::fprintf(file, "ME wide_window_slow=%d\n", amr::wide_window_slow);
-        amr::batch_groups_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/batch_groups_slow.flag", &mode_stat) == 0;
+        amr::batch_groups_slow = flags.has("batch_groups_slow.flag");
         std::fprintf(file, "ME batch_groups_slow=%d\n", amr::batch_groups_slow);
-        amr::component_index_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/component_index_slow.flag", &mode_stat) == 0;
+        amr::component_index_slow = flags.has("component_index_slow.flag");
         std::fprintf(file, "ME component_index_slow=%d\n", amr::component_index_slow);
-        amr::awake_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/awake_slow.flag", &mode_stat) == 0;
+        amr::awake_slow = flags.has("awake_slow.flag");
         std::fprintf(file, "ME awake_slow=%d\n", amr::awake_slow);
-        amr::base_list_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/base_list_slow.flag", &mode_stat) == 0;
+        amr::base_list_slow = flags.has("base_list_slow.flag");
         std::fprintf(file, "ME base_list_slow=%d\n", amr::base_list_slow);
-        amr::drawn_poses_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/drawn_poses_slow.flag", &mode_stat) == 0;
+        amr::drawn_poses_slow = flags.has("drawn_poses_slow.flag");
         std::fprintf(file, "ME drawn_poses_slow=%d\n", amr::drawn_poses_slow);
-        amr::idle_nodes_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/idle_nodes_slow.flag", &mode_stat) == 0;
+        amr::idle_nodes_slow = flags.has("idle_nodes_slow.flag");
         std::fprintf(file, "ME idle_nodes_slow=%d\n", amr::idle_nodes_slow);
-        amr::vita::prop_clips_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/prop_clips_slow.flag", &mode_stat) == 0;
+        amr::vita::prop_clips_slow = flags.has("prop_clips_slow.flag");
         std::fprintf(file, "ME prop_clips_slow=%d\n", amr::vita::prop_clips_slow);
-        amr::vita::rooftop_light = sceIoGetstat(AMR_VITA_DATA_ROOT "/level_light.flag", &mode_stat) != 0;
+        amr::vita::rooftop_light = !flags.has("level_light.flag");
         std::fprintf(file, "ME level_light=%d\n", !amr::vita::rooftop_light);
         // With the light of the levels, a small picture of the place below her colours her arms and legs. Without: a grey.
         amr::vita::small_pictures = !amr::vita::rooftop_light &&
-                                    sceIoGetstat(AMR_VITA_DATA_ROOT "/player_grey.flag", &mode_stat) != 0;
+                                    !flags.has("player_grey.flag");
         std::fprintf(file, "ME player_picture=%d\n", amr::vita::small_pictures);
-        amr::people_shadows = sceIoGetstat(AMR_VITA_DATA_ROOT "/people_shadows.flag", &mode_stat) == 0;
+        amr::people_shadows = flags.has("people_shadows.flag");
         std::fprintf(file, "ME people_shadows=%d\n", amr::people_shadows);
-        amr::vita::arm_shapes_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/arm_shapes_off.flag", &mode_stat) == 0;
+        amr::vita::arm_shapes_off = flags.has("arm_shapes_off.flag");
         std::fprintf(file, "ME arm_shapes_off=%d\n", amr::vita::arm_shapes_off);
-        amr::vita::npc_scan_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/npc_scan_slow.flag", &mode_stat) == 0;
+        amr::vita::npc_scan_slow = flags.has("npc_scan_slow.flag");
         std::fprintf(file, "ME npc_scan_slow=%d\n", amr::vita::npc_scan_slow);
-        amr::full_skel_mesh = sceIoGetstat(AMR_VITA_DATA_ROOT "/full_skel_mesh.flag", &mode_stat) == 0;
+        amr::full_skel_mesh = flags.has("full_skel_mesh.flag");
         std::fprintf(file, "ME full_skel_mesh=%d\n", amr::full_skel_mesh);
-        amr::mesh_frame_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mesh_frame_slow.flag", &mode_stat) == 0;
+        amr::mesh_frame_slow = flags.has("mesh_frame_slow.flag");
         std::fprintf(file, "ME mesh_frame_slow=%d\n", amr::mesh_frame_slow);
-        amr::decode_ahead_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/decode_ahead_slow.flag", &mode_stat) == 0;
+        amr::decode_ahead_slow = flags.has("decode_ahead_slow.flag");
         std::fprintf(file, "ME decode_ahead_slow=%d\n", amr::decode_ahead_slow);
-        amr::mover_bind_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_bind_slow.flag", &mode_stat) == 0;
+        amr::mover_bind_slow = flags.has("mover_bind_slow.flag");
         std::fprintf(file, "ME mover_bind_slow=%d\n", amr::mover_bind_slow);
-        amr::window_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/window_slow.flag", &mode_stat) == 0;
+        amr::window_slow = flags.has("window_slow.flag");
         std::fprintf(file, "ME window_slow=%d\n", amr::window_slow);
-        amr::vita::zone_commit_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/zone_commit_slow.flag", &mode_stat) == 0;
+        amr::vita::zone_commit_slow = flags.has("zone_commit_slow.flag");
         std::fprintf(file, "ME zone_commit_slow=%d\n", amr::vita::zone_commit_slow);
-        if (sceIoGetstat(AMR_VITA_DATA_ROOT "/ai_arrival_1.flag", &mode_stat) == 0) amr::ai_arrival = amr::AiArrival::OnePerTick;
-        if (sceIoGetstat(AMR_VITA_DATA_ROOT "/ai_arrival_2.flag", &mode_stat) == 0) amr::ai_arrival = amr::AiArrival::Stages;
+        if (flags.has("ai_arrival_1.flag")) amr::ai_arrival = amr::AiArrival::OnePerTick;
+        if (flags.has("ai_arrival_2.flag")) amr::ai_arrival = amr::AiArrival::Stages;
         // The trial tool asks for each flag by its name.
         std::fprintf(file, "ME ai_arrival=%d ai_arrival_1=%d ai_arrival_2=%d\n", int(amr::ai_arrival),
                      amr::ai_arrival == amr::AiArrival::OnePerTick, amr::ai_arrival == amr::AiArrival::Stages);
-        amr::unload_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/unload_slow.flag", &mode_stat) == 0;
+        amr::unload_slow = flags.has("unload_slow.flag");
         std::fprintf(file, "ME unload_slow=%d\n", amr::unload_slow);
-        amr::parse_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/parse_slow.flag", &mode_stat) == 0;
+        amr::parse_slow = flags.has("parse_slow.flag");
         std::fprintf(file, "ME parse_slow=%d\n", amr::parse_slow);
-        amr::paths_at_once = sceIoGetstat(AMR_VITA_DATA_ROOT "/paths_at_once.flag", &mode_stat) == 0;
+        amr::paths_at_once = flags.has("paths_at_once.flag");
         std::fprintf(file, "ME paths_at_once=%d\n", amr::paths_at_once);
-        amr::reads_after_show = sceIoGetstat(AMR_VITA_DATA_ROOT "/reads_after_show.flag", &mode_stat) == 0;
+        amr::reads_after_show = flags.has("reads_after_show.flag");
         std::fprintf(file, "ME reads_after_show=%d\n", amr::reads_after_show);
-        amr::ahead_trial = sceIoGetstat(AMR_VITA_DATA_ROOT "/ahead_trial.flag", &mode_stat) == 0;
+        amr::ahead_trial = flags.has("ahead_trial.flag");
         std::fprintf(file, "ME ahead_trial=%d\n", amr::ahead_trial);
-        amr::begin_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/begin_slow.flag", &mode_stat) == 0;
+        amr::begin_slow = flags.has("begin_slow.flag");
         std::fprintf(file, "ME begin_slow=%d\n", amr::begin_slow);
-        amr::events_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/events_slow.flag", &mode_stat) == 0;
+        amr::events_slow = flags.has("events_slow.flag");
         std::fprintf(file, "ME events_slow=%d\n", amr::events_slow);
-        amr::leave_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/leave_slow.flag", &mode_stat) == 0;
+        amr::leave_slow = flags.has("leave_slow.flag");
         std::fprintf(file, "ME leave_slow=%d\n", amr::leave_slow);
-        amr::loose_old = sceIoGetstat(AMR_VITA_DATA_ROOT "/loose_new.flag", &mode_stat) != 0;
+        amr::loose_old = !flags.has("loose_new.flag");
         std::fprintf(file, "ME loose_new=%d\n", !amr::loose_old);
         amr::MeRigidBodies::log = [](const char* line) { if (scene_log) render_log(line); };
-        amr::vita::levels::bind_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/bind_slow.flag", &mode_stat) == 0;
+        amr::vita::levels::bind_slow = flags.has("bind_slow.flag");
         std::fprintf(file, "ME bind_slow=%d\n", amr::vita::levels::bind_slow);
-        amr::vita::levels::light_tiled = sceIoGetstat(AMR_VITA_DATA_ROOT "/light_tiled.flag", &mode_stat) == 0;
+        amr::vita::levels::light_tiled = flags.has("light_tiled.flag");
         std::fprintf(file, "ME light_tiled=%d\n", amr::vita::levels::light_tiled);
-        amr::vita::lock_retry = sceIoGetstat(AMR_VITA_DATA_ROOT "/lock_retry.flag", &mode_stat) == 0;
+        amr::vita::lock_retry = flags.has("lock_retry.flag");
         std::fprintf(file, "ME lock_retry=%d\n", amr::vita::lock_retry);
-        amr::vita::display_apart = sceIoGetstat(AMR_VITA_DATA_ROOT "/display_apart.flag", &mode_stat) == 0;
+        amr::vita::display_apart = flags.has("display_apart.flag");
         std::fprintf(file, "ME display_apart=%d\n", amr::vita::display_apart);
-        amr::names_apart = sceIoGetstat(AMR_VITA_DATA_ROOT "/names_apart.flag", &mode_stat) == 0;
+        amr::names_apart = flags.has("names_apart.flag");
         std::fprintf(file, "ME names_apart=%d\n", amr::names_apart);
-        amr::me_save_inline = sceIoGetstat(AMR_VITA_DATA_ROOT "/save_inline.flag", &mode_stat) == 0;
+        amr::me_save_inline = flags.has("save_inline.flag");
         std::fprintf(file, "ME save_inline=%d log_inline=%d log_wait=%d log_lines=%d\n", amr::me_save_inline, log_inline, log_wait, log_lines);
-        amr::aim_copies = sceIoGetstat(AMR_VITA_DATA_ROOT "/aim_copies.flag", &mode_stat) == 0;
+        amr::aim_copies = flags.has("aim_copies.flag");
         std::fprintf(file, "ME aim_copies=%d\n", amr::aim_copies);
-        amr::level_bodies = sceIoGetstat(AMR_VITA_DATA_ROOT "/level_bodies.flag", &mode_stat) == 0;
+        amr::level_bodies = flags.has("level_bodies.flag");
         std::fprintf(file, "ME level_bodies=%d\n", amr::level_bodies);
-        amr::collect_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/collect_slow.flag", &mode_stat) == 0;
+        amr::collect_slow = flags.has("collect_slow.flag");
         std::fprintf(file, "ME collect_slow=%d\n", amr::collect_slow);
-        amr::dead_sounds_stay = sceIoGetstat(AMR_VITA_DATA_ROOT "/dead_sounds_stay.flag", &mode_stat) == 0;
+        amr::dead_sounds_stay = flags.has("dead_sounds_stay.flag");
         std::fprintf(file, "ME dead_sounds_stay=%d\n", amr::dead_sounds_stay);
-        amr::sp01::retain_whole = sceIoGetstat(AMR_VITA_DATA_ROOT "/retain_whole.flag", &mode_stat) == 0;
+        amr::sp01::retain_whole = flags.has("retain_whole.flag");
         std::fprintf(file, "ME retain_whole=%d\n", amr::sp01::retain_whole);
-        amr::sources_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/sources_slow.flag", &mode_stat) == 0;
+        amr::sources_slow = flags.has("sources_slow.flag");
         std::fprintf(file, "ME sources_slow=%d\n", amr::sources_slow);
-        amr::templates_together = sceIoGetstat(AMR_VITA_DATA_ROOT "/templates_together.flag", &mode_stat) == 0;
+        amr::templates_together = flags.has("templates_together.flag");
         std::fprintf(file, "ME templates_together=%d\n", amr::templates_together);
-        amr::ragdoll_open = sceIoGetstat(AMR_VITA_DATA_ROOT "/ragdoll_open.flag", &mode_stat) == 0;
+        amr::ragdoll_open = flags.has("ragdoll_open.flag");
         std::fprintf(file, "ME ragdoll_open=%d\n", amr::ragdoll_open);
-        amr::vita::heap_log = sceIoGetstat(AMR_VITA_DATA_ROOT "/heap_log.flag", &mode_stat) == 0;
+        amr::vita::heap_log = flags.has("heap_log.flag");
         std::fprintf(file, "ME heap_log=%d\n", amr::vita::heap_log);
-        experiments.stream_fixed = sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_elastic.flag", &mode_stat) != 0;
+        experiments.stream_fixed = !flags.has("stream_elastic.flag");
         std::fprintf(file, "ME stream_fixed_budget=%d stream_elastic=%d\n", experiments.stream_fixed, !experiments.stream_fixed);
-        experiments.stream_wait_flat = sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_wait_flat.flag", &mode_stat) == 0;
+        experiments.stream_wait_flat = flags.has("stream_wait_flat.flag");
         std::fprintf(file, "ME stream_wait_flat=%d\n", experiments.stream_wait_flat);
-        amr::sound_inline = sceIoGetstat(AMR_VITA_DATA_ROOT "/sound_inline.flag", &mode_stat) == 0;
+        amr::sound_inline = flags.has("sound_inline.flag");
         std::fprintf(file, "ME sound_inline=%d\n", amr::sound_inline);
-        amr::sound_far_tones_stay = sceIoGetstat(AMR_VITA_DATA_ROOT "/sound_far_tones_off.flag", &mode_stat) == 0;
+        amr::sound_far_tones_stay = flags.has("sound_far_tones_off.flag");
         std::fprintf(file, "ME sound_far_tones_off=%d\n", amr::sound_far_tones_stay);
-        amr::sound_no_echo = sceIoGetstat(AMR_VITA_DATA_ROOT "/sound_echo_off.flag", &mode_stat) == 0;
+        amr::sound_no_echo = flags.has("sound_echo_off.flag");
         std::fprintf(file, "ME sound_echo_off=%d\n", amr::sound_no_echo);
-        experiments.teleport_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/teleport_full.flag", &mode_stat) == 0;
+        experiments.teleport_full = flags.has("teleport_full.flag");
         amr::teleport_full = experiments.teleport_full;
-        amr::destinations_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/destinations_slow.flag", &mode_stat) == 0;
+        amr::destinations_slow = flags.has("destinations_slow.flag");
         std::fprintf(file, "ME destinations_slow=%d\n", amr::destinations_slow);
-        amr::look_ahead_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/look_ahead_slow.flag", &mode_stat) == 0;
+        amr::look_ahead_slow = flags.has("look_ahead_slow.flag");
         std::fprintf(file, "ME look_ahead_slow=%d\n", amr::look_ahead_slow);
-        amr::look_lens_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/look_lens_slow.flag", &mode_stat) == 0;
+        amr::look_lens_slow = flags.has("look_lens_slow.flag");
         std::fprintf(file, "ME look_lens_slow=%d\n", amr::look_lens_slow);
-        amr::particle_scan_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/particle_scan_slow.flag", &mode_stat) == 0;
+        amr::particle_scan_slow = flags.has("particle_scan_slow.flag");
         std::fprintf(file, "ME particle_scan_slow=%d\n", amr::particle_scan_slow);
-        amr::world_ticks_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/world_ticks_slow.flag", &mode_stat) == 0;
+        amr::world_ticks_slow = flags.has("world_ticks_slow.flag");
         std::fprintf(file, "ME world_ticks_slow=%d\n", amr::world_ticks_slow);
-        amr::head_focus_bind_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/head_focus_bind_slow.flag", &mode_stat) == 0;
+        amr::head_focus_bind_slow = flags.has("head_focus_bind_slow.flag");
         std::fprintf(file, "ME head_focus_bind_slow=%d\n", amr::head_focus_bind_slow);
-        amr::guard_ticks_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/guard_ticks_slow.flag", &mode_stat) == 0;
+        amr::guard_ticks_slow = flags.has("guard_ticks_slow.flag");
         std::fprintf(file, "ME guard_ticks_slow=%d\n", amr::guard_ticks_slow);
-        amr::vita::dropped_weapons_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/dropped_weapons_off.flag", &mode_stat) == 0;
+        amr::vita::dropped_weapons_off = flags.has("dropped_weapons_off.flag");
         std::fprintf(file, "ME dropped_weapons_off=%d\n", amr::vita::dropped_weapons_off);
-        amr::move_test_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/move_test_slow.flag", &mode_stat) == 0;
+        amr::move_test_slow = flags.has("move_test_slow.flag");
         std::fprintf(file, "ME move_test_slow=%d\n", amr::move_test_slow);
-        amr::scene_slots_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/scene_slots_slow.flag", &mode_stat) == 0;
+        amr::scene_slots_slow = flags.has("scene_slots_slow.flag");
         std::fprintf(file, "ME scene_slots_slow=%d\n", amr::scene_slots_slow);
-        experiments.fall_frame = sceIoGetstat(AMR_VITA_DATA_ROOT "/fall_frame.flag", &mode_stat) == 0;
+        experiments.fall_frame = flags.has("fall_frame.flag");
         amr::me_fall_step = experiments.fall_frame ? 0.f : 1.f / 60;
-        experiments.edge_evade = sceIoGetstat(AMR_VITA_DATA_ROOT "/edge_evade.flag", &mode_stat) == 0;
+        experiments.edge_evade = flags.has("edge_evade.flag");
         amr::me_edge_push_stops_grab = experiments.edge_evade;
-        amr::fall_holds = sceIoGetstat(AMR_VITA_DATA_ROOT "/fall_holds.flag", &mode_stat) == 0;
+        amr::fall_holds = flags.has("fall_holds.flag");
         std::fprintf(file, "ME fall_holds=%d\n", amr::fall_holds);
-        experiments.scene_blocks = sceIoGetstat(AMR_VITA_DATA_ROOT "/scene_blocks.flag", &mode_stat) == 0;
+        experiments.scene_blocks = flags.has("scene_blocks.flag");
         if (experiments.scene_blocks) amr::vita::SceneStorage::refuse_heap();
         // Level drops: walk every survivor as before the holder list, or walk
         // behind the list and log what it missed.
-        experiments.gc_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/gc_full.flag", &mode_stat) == 0;
-        experiments.gc_check = sceIoGetstat(AMR_VITA_DATA_ROOT "/gc_check.flag", &mode_stat) == 0;
+        experiments.gc_full = flags.has("gc_full.flag");
+        experiments.gc_check = flags.has("gc_check.flag");
         if (experiments.gc_full) amr::set_default_collector(amr::Collector::Full);
         else if (experiments.gc_check) amr::set_default_collector(amr::Collector::Check);
-        experiments.tick_all = sceIoGetstat(AMR_VITA_DATA_ROOT "/tick_all.flag", &mode_stat) == 0;
-        experiments.skin_copy = sceIoGetstat(AMR_VITA_DATA_ROOT "/skin_copy.flag", &mode_stat) == 0;
-        experiments.prop_full = sceIoGetstat(AMR_VITA_DATA_ROOT "/prop_full.flag", &mode_stat) == 0;
-        experiments.serial_lanes = sceIoGetstat(AMR_VITA_DATA_ROOT "/serial_lanes.flag", &mode_stat) == 0;
-        experiments.hold_first_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/hold_first_slow.flag", &mode_stat) == 0;
+        experiments.tick_all = flags.has("tick_all.flag");
+        experiments.skin_copy = flags.has("skin_copy.flag");
+        experiments.prop_full = flags.has("prop_full.flag");
+        experiments.serial_lanes = flags.has("serial_lanes.flag");
+        experiments.hold_first_slow = flags.has("hold_first_slow.flag");
         std::fprintf(file, "ME hold_first_slow=%d\n", experiments.hold_first_slow);
-        experiments.snapshot_serial = sceIoGetstat(AMR_VITA_DATA_ROOT "/snapshot_serial.flag", &mode_stat) == 0;
-        experiments.early_snapshot = sceIoGetstat(AMR_VITA_DATA_ROOT "/early_snapshot.flag", &mode_stat) == 0;
+        experiments.snapshot_serial = flags.has("snapshot_serial.flag");
+        experiments.early_snapshot = flags.has("early_snapshot.flag");
         std::fprintf(file, "ME early_snapshot=%d\n", experiments.early_snapshot);
-        experiments.pad_late = sceIoGetstat(AMR_VITA_DATA_ROOT "/pad_late.flag", &mode_stat) == 0;
+        experiments.pad_late = flags.has("pad_late.flag");
         std::fprintf(file, "ME pad_late=%d\n", experiments.pad_late);
-        experiments.split_skin = sceIoGetstat(AMR_VITA_DATA_ROOT "/split_skin.flag", &mode_stat) == 0;
-        experiments.serial_list = sceIoGetstat(AMR_VITA_DATA_ROOT "/serial_list.flag", &mode_stat) == 0;
-        experiments.audio_low = sceIoGetstat(AMR_VITA_DATA_ROOT "/audio_low.flag", &mode_stat) == 0;
-        experiments.full_meshes = sceIoGetstat(AMR_VITA_DATA_ROOT "/full_meshes.flag", &mode_stat) == 0;
-        experiments.cores = sceIoGetstat(AMR_VITA_DATA_ROOT "/cores.flag", &mode_stat) == 0;
+        experiments.split_skin = flags.has("split_skin.flag");
+        experiments.serial_list = flags.has("serial_list.flag");
+        experiments.audio_low = flags.has("audio_low.flag");
+        experiments.full_meshes = flags.has("full_meshes.flag");
+        experiments.cores = flags.has("cores.flag");
         std::fprintf(file, "ME experiments: tick_all=%d skin_copy=%d prop_full=%d serial_lanes=%d snapshot_serial=%d path_slow=%d teleport_full=%d fall_frame=%d edge_evade=%d scene_blocks=%d gc_full=%d gc_check=%d split_skin=%d serial_list=%d audio_low=%d full_meshes=%d cores=%d\n",
                      experiments.tick_all, experiments.skin_copy, experiments.prop_full,
                      experiments.serial_lanes, experiments.snapshot_serial, experiments.path_slow, experiments.teleport_full,
@@ -1844,10 +1847,10 @@ int main() {
                          unsigned(place.cores) >> 16, unsigned(place.priority));
         }
         std::fflush(file);
-        if (sceIoGetstat(AMR_VITA_DATA_ROOT "/quality30.flag", &mode_stat) == 0) {
+        if (flags.has("quality30.flag")) {
             profile.perf_mode = amr::MePerfMode::Quality30;
             log("ME video override: quality30.flag (960x544 @ 30 FPS)");
-        } else if (sceIoGetstat(AMR_VITA_DATA_ROOT "/perf60.flag", &mode_stat) == 0) {
+        } else if (flags.has("perf60.flag")) {
             profile.perf_mode = amr::MePerfMode::Performance60;
             log("ME video override: perf60.flag (960x544, 60 FPS cap)");
         }
@@ -1859,9 +1862,9 @@ int main() {
         const auto used = size_t(mallinfo().uordblks);
         return used < _newlib_heap_size_user ? size_t(_newlib_heap_size_user - used) : size_t(0);
     };
-    amr::me_real_menus = sceIoGetstat(AMR_VITA_DATA_ROOT "/real_menus.flag", &st) == 0;
+    amr::me_real_menus = flags.has("real_menus.flag");
     log(std::string("real menus: ") + (amr::me_real_menus ? "on" : "off"));
-    if (static amr::vita::MenuPictures pictures; sceIoGetstat(AMR_VITA_DATA_ROOT "/menu_pictures.flag", &st) == 0) {
+    if (static amr::vita::MenuPictures pictures; flags.has("menu_pictures.flag")) {
         amr::vita::menu_pictures = &pictures;
         log("menu pictures: on");
     }
@@ -1954,7 +1957,7 @@ int main() {
     FilmShow show(profile.language);
     amr::me_films = &show.films;
     // 0x011c5ac0 starts the program with the film for no map; from then on the map gives it (0x011c6a70).
-    if (SceIoStat off; sceIoGetstat(AMR_VITA_DATA_ROOT "/loading_films_off.flag", &off) < 0)
+    if (!flags.has("loading_films_off.flag"))
         loading.film = [&] {
             const auto dice = [](int sides) { return 1 + int(sceKernelGetProcessTimeLow() % unsigned(std::max(sides, 1))); };
             const bool known = !show.films.texts().files.empty();

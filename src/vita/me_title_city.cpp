@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <new>
 #include <utility>
 
@@ -9,34 +10,32 @@
 #include "core/me_world.h"
 #include "core/player.h"
 #include "core/world.h"
+#include "vita/render.h"
 
 namespace amr::vita {
-
-bool TitleCity::read(const std::string& scene, MeTitle& title, std::string& why) try {
-    path_ = scene + ".vsc";
-    const auto slash = scene.rfind('/');
-    folder_ = scene.substr(0, slash);
-    if (!load_scene_file(path_, &scene_, &why)) return false;
-    auto& linker = title.runtime().linker;
-    restore_me_opacity(scene_, linker);
-    if (!read_me_post(linker, scene.substr(slash + 1), post_, why)) return false;
-    movers_ = std::make_unique<SceneBindingPlan>(scene_.bindings);
-    looks_ = std::make_unique<MeMaterialStates>(scene_);
-    std::copy_n(scene_.bounds_min, 3, low_);
-    std::copy_n(scene_.bounds_max, 3, high_);
-    return true;
-} catch (const std::bad_alloc&) {
-    why = "no memory for the scene";
-    return false;
-}
 
 bool TitleCity::open(Renderer& renderer, LoadingFrame& loading, LogFn log, std::string& why) try {
     SceneLodOptions lod;
     lod.enabled = lod.index16 = lod.index_cdram = lod.vertex_cdram = true;
     renderer.set_me_post(post_);
     renderer.set_presentation(true, 3, 1u);
-    const bool ok = renderer.init(960, 544, log, &loading) && renderer.configure_lod(lod, path_, scene_) &&
-                    renderer.upload_scene(std::move(scene_), folder_, log);
+    bool ok = renderer.init(960, 544, log, &loading);
+    if (ok && prefetched_) renderer.adopt_live_lod(lod, std::move(lods_));
+    else if (ok) {
+        const auto begin = engine_clock_us();
+        ok = renderer.configure_lod(lod, path_, scene_, false);
+        vsl_ms_ = (engine_clock_us() - begin) / 1000.;
+    }
+    const auto start = engine_clock_us();
+    if (ok) ok = renderer.upload_scene(std::move(scene_), folder_, log);
+    const auto elapsed = engine_clock_us() - start;
+    if (log) {
+        const auto textures = std::min<uint64_t>(elapsed, renderer.stats().textures_us);
+        char line[160];
+        std::snprintf(line, sizeof line, "title city vsc_ms=%.3f vsl_ms=%.3f textures_ms=%.3f upload_ms=%.3f",
+                      vsc_ms_, vsl_ms_, textures / 1000., (elapsed - textures) / 1000.);
+        log(line);
+    }
     scene_ = {};
     if (!ok) why = renderer.error();
     return ok;

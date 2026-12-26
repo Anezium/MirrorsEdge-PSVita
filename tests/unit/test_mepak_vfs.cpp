@@ -43,6 +43,72 @@ struct Fixture {
 };
 void check_retail_chapter(const char* path);
 
+TEST(mepak_vfs_boot_flags_only_scan_the_root) {
+    Fixture t;
+    BootFlags flags;
+    std::ofstream(t.root/"no_city.flag") << "1";
+    std::ofstream(t.root/"sub/test.flag");
+    std::ofstream(t.root/"gpu_measure.flag") << "payload";
+    std::ofstream(t.root/"log.flag.old");
+    flags.scan(t.root);
+    CHECK(flags.has("no_city.flag") && flags.has("gpu_measure.flag"));
+    CHECK(!flags.has("test.flag") && !flags.has("log.flag"));
+    fs::remove(t.root/"no_city.flag");
+    CHECK(flags.has("no_city.flag"));
+    flags.scan(t.root);
+    CHECK(!flags.has("no_city.flag"));
+    flags.scan(t.root/"missing");
+    fs::create_directory(t.root/"missing");
+    std::ofstream(t.root/"missing/late.flag");
+    CHECK(flags.has("late.flag"));
+}
+
+#ifdef AMR_TEST_SWITCHES
+TEST(mepak_vfs_stdio_single_probe_and_negative_directory) {
+    Fixture t;
+    const auto folder = t.root/"game/Engine/Config";
+    fs::create_directories(t.dir/"src/game/Engine/Config");
+    std::ofstream(t.dir/"src/game/Engine/Config/Base.ini") << "packed";
+    const auto added = t.dir/"settings.mepak";
+    build_archive(t.dir/"src",added);
+    const auto generation = config_generation();
+    CHECK(mount_pack(added,t.root));
+    CHECK(config_generation() != generation);
+    auto first = [](const fs::path& path) {
+        auto* f = open_stdio(path);
+        if (!f) return -1;
+        const int c = std::fgetc(f);
+        std::fclose(f);
+        return c;
+    };
+    auto before = loose_probes();
+    CHECK(first(t.root/"sub/One.upk") == int(uint8_t(t.source.front())));
+    CHECK_EQ(loose_probes() - before, 1u);
+    CHECK(first(folder/"Base.ini") == 'p');
+    before = loose_probes();
+    CHECK(first(folder/"Base.ini") == 'p');
+    CHECK(amr::vfs::exists((folder/"Base.ini").string()));
+    CHECK_EQ(loose_probes(), before);
+    CHECK(!amr::vfs::exists((t.root/"save/test").string()));
+    fs::create_directory(t.root/"save");
+    std::ofstream(t.root/"save/test") << "save";
+    CHECK(amr::vfs::exists((t.root/"save/test").string()));
+    fs::create_directories(folder);
+    std::ofstream(folder/"Base.ini") << "loose";
+    CHECK(mount_pack(added,t.root));
+    CHECK(first(folder/"Base.ini") == 'l');
+    fs::remove_all(t.root/"game");
+    CHECK(mount_pack(added,t.root));
+    CHECK(first(folder/"Base.ini") == 'p');
+    const auto remounted = config_generation();
+    unmount_pack(added);
+    CHECK(config_generation() != remounted);
+    fs::create_directories(folder);
+    std::ofstream(folder/"Base.ini") << "loose";
+    CHECK(amr::vfs::exists((folder/"Base.ini").string()));
+}
+#endif
+
 TEST(mepak_vfs_random_sequential_and_concurrent) {
     Fixture t;
     std::ifstream disk(t.pack,std::ios::binary);
