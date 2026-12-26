@@ -3,6 +3,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,6 +17,16 @@ POOLS = "display pools: elsewhere=0 hidden=0 reloaded=0 waited=0 too_big=0 frame
 
 
 class ChapterPlay(unittest.TestCase):
+    def test_story_menu_orders_can_end_a_play_without_the_pause_probe(self):
+        info = json.loads((ROOT / "games/mirrors-edge-sp02.json").read_text(encoding="utf-8"))["packs"]["sp02"]
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", BASE=folder):
+            root = Path(folder)
+            for enabled in (False, True):
+                info["play"]["menus"] = enabled
+                env, _ = chapter_play.command(info, ROOT, Path("player"), Path("data"), root, root)
+                self.assertEqual(env.get("ME_ROUTE_MENUS"), str(root / "stage/out/menus") if enabled else None)
+                self.assertNotIn("ME_ROUTE_HEAP", env)
+
     def faults(self, log=POOLS + "\n", **changed):
         last = {**dict.fromkeys(HEAD, "0"), "frame": "300", "checkpoint": "jk_lastjump", "result": "fail", "deaths": "1", **changed}
         with tempfile.TemporaryDirectory() as folder:
@@ -56,6 +67,13 @@ class ChapterPlay(unittest.TestCase):
             (Path(folder) / "play.log").write_text("a\nstopped here\n")
             self.assertEqual(chapter_play.faults(Path(folder), "x"), ["the play wrote no table: stopped here"])
 
+    def test_console_limits_include_the_whole_number_and_keep_the_stick_setting(self):
+        source = ("jump -6300 27112 1480 60 1.5\nclimb 1330 5490 122 60 8 straight\n"
+                  "check Avenue 35 resumed\nwait 1.5\n")
+        self.assertEqual(chapter_play.patient(source),
+                         "jump -6300 27112 1480 60 3\nclimb 1330 5490 122 60 16 straight\n"
+                         "check Avenue 70 resumed\nwait 1.5\n")
+
     def test_the_command_takes_the_table_of_the_package_and_twice_the_time(self):
         info = json.loads((ROOT / "games/mirrors-edge-sp02.json").read_text(encoding="utf-8"))["packs"]["sp02"]
         with tempfile.TemporaryDirectory() as folder:
@@ -65,6 +83,10 @@ class ChapterPlay(unittest.TestCase):
             self.assertEqual([str(x) for x in line[1:5]], ["--chapters", str(stage / "chapter.tsv"), "--chapter", "SP02"])
             self.assertEqual(line[-1], "Canals")
             self.assertEqual((env["ME_ROUTE_SEED"], env["ME_LEVEL_PACK"]), ("2", str(stage / "levels.vlp")))
+            self.assertNotIn("ME_FORWARD_HINT", env)
+            hinted, same = chapter_play.command(info, ROOT, Path("player"), Path("data"), stage, stage, forward_hint="keep_ours")
+            self.assertEqual(hinted, dict(env, ME_FORWARD_HINT="keep_ours"))
+            self.assertEqual(same, line)
             made = (stage / "patient.route").read_text()
         self.assertNotEqual(made, (ROOT / info["play"]["route"]).read_text(encoding="utf-8"))
 

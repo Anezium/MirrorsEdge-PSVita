@@ -127,12 +127,14 @@ def trace(path):
 
 def plan(args):
     rows = chapter_rows(args.table, args.chapter)
-    zones, names = {}, {}
+    # A restore may contain the persistent map alone, without any level rows.
+    zones = {i: set() for i in range(int(rows[0][4]))}
+    names = {}
     for cells in rows:
         if cells[0] == "level":
             names[cells[1]] = len(names)
             for zone in cells[2:]:
-                zones.setdefault(int(zone), set()).add(cells[1])
+                zones[int(zone)].add(cells[1])
     records, reader, free = {}, {}, None
     for line in Path(args.figures).read_text(encoding="utf-8").splitlines():
         kind, *cells = line.split()

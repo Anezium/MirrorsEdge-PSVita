@@ -23,7 +23,7 @@ public:
         if (!path) return;
         out_.reset(std::fopen(path, "w"));
         if (!out_) throw std::runtime_error(std::string("cannot write ") + path);
-        std::fprintf(out_.get(), "frame\tman\tname\thidden\tx\ty\tz\tspeed\tammo\thealth\n");
+        std::fprintf(out_.get(), "frame\tman\tname\thidden\tx\ty\tz\tspeed\tammo\thealth\tmove\n");
     }
 
     void after(World& w, int frame) {
@@ -35,19 +35,19 @@ public:
             count_ += born;
             const auto at = w.get_vec(pawn, "Location"), v = w.get_vec(pawn, "Velocity");
             auto* weapon = w.get_object(pawn, "Weapon");
-            std::fprintf(out_.get(), "%d\t%d\t%s\t%d\t%.3f\t%.3f\t%.3f\t%.1f\t%d\t%d\n", frame, man->second,
+            std::fprintf(out_.get(), "%d\t%d\t%s\t%d\t%.3f\t%.3f\t%.3f\t%.1f\t%d\t%d\t%d\n", frame, man->second,
                          names().str(pawn->name).c_str(), int(w.get_bool(pawn, "bHidden")), double(at.x), double(at.y),
                          double(at.z), double(std::hypot(v.x, v.y)), number(w, weapon, "AmmoCount"),
-                         number(w, pawn, "Health"));
+                         number(w, pawn, "Health"), int(w.get_byte(pawn, "MovementState")));
         }
         auto* player = w.local_player() ? w.get_object(w.local_player()->controller(), "Pawn") : nullptr;
         if (!player || !w.is_live(player)) return;
         const auto at = w.get_vec(player, "Location"), v = w.get_vec(player, "Velocity");
         auto* by = w.get_object(player, "LastHitBy");
         auto* body = by ? w.get_object(by, "Pawn") : nullptr;
-        std::fprintf(out_.get(), "%d\t-1\t%s\t0\t%.3f\t%.3f\t%.3f\t%.1f\t-1\t%d\n", frame,
+        std::fprintf(out_.get(), "%d\t-1\t%s\t0\t%.3f\t%.3f\t%.3f\t%.1f\t-1\t%d\t%d\n", frame,
                      body ? names().str(body->name).c_str() : "none", double(at.x), double(at.y), double(at.z),
-                     double(std::hypot(v.x, v.y)), number(w, player, "Health") - lost_);
+                     double(std::hypot(v.x, v.y)), number(w, player, "Health") - lost_, int(w.get_byte(player, "MovementState")));
         // ME_ROUTE_HEAL=1: she never dies, and the column counts all that she lost.
         static const bool heals = std::getenv("ME_ROUTE_HEAL") != nullptr;
         const auto* p = heals ? w.prop_of(player, "Health") : nullptr;

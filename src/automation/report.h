@@ -56,12 +56,14 @@ struct Report {
     }
     // The pedestrians are off by default (core/crowd.h). Only then their spawners do not fail a route, and the end of the
     // route says so.
-    static constexpr const char* kCrowdSpawner = "TdGame.SeqAct_TdCrowdSpawner";
-    void crowd(bool on) { if (!on) left_out.insert(kCrowdSpawner); }
+    static bool crowd_spawner(const std::string& cls) {
+        return cls == "TdGame.SeqAct_TdCrowdSpawner" || cls == "Engine.SeqAct_CrowdSpawner";
+    }
+    void crowd(bool on) { if (!on) left_out.insert({"TdGame.SeqAct_TdCrowdSpawner","Engine.SeqAct_CrowdSpawner"}); }
     std::string left_out_line() const {
         std::string line;
         for (const auto& [name, times] : left_out_seen)
-            line += (line.empty() ? "left out: " : ", ") + std::string(name == kCrowdSpawner ? "crowd off, " : "") + name + " " +
+            line += (line.empty() ? "left out: " : ", ") + std::string(crowd_spawner(name) ? "crowd off, " : "") + name + " " +
                     std::to_string(times);
         return line;
     }

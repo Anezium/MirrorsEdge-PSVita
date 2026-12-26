@@ -74,6 +74,7 @@ public:
         if (name == "objectives") return hud && hud->state().menu == MeHudMenu::Objectives;
         if (name[0] == '[' && menus) return hud && scene_eyes::lesson(*menus,hud->state().language).find(name) != std::string::npos;
         if (name[0] == '[') return hud && hud->state().prompt.find(name) != std::string::npos;  // a button on the screen
+        if (name.rfind("clear:",0) == 0) return clear_of_traffic(w,name);
         throw std::runtime_error("unknown signal of the training: " + name);
     }
 

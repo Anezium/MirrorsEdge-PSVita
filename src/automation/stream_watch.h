@@ -14,6 +14,18 @@
 
 namespace amr::vita {
 
+// clear:X,Y,Z,R,S: no train or car is within R of the point, or will be in the next S seconds. A person looks and listens.
+inline bool clear_of_traffic(World& w, const std::string& name) {
+    const route::Crossing crossing(name);
+    auto* mover = w.linker().find_class("Engine.InterpActor");
+    if (!mover) return true;
+    for (size_t next = 0; auto* actor = w.next_actor_of_class(mover,&next);) {
+        const auto v = w.get_vec(actor,"Velocity"), p = w.get_vec(actor,"Location");
+        if (crossing.blocked(p.x,p.y,p.z,v.x,v.y,v.z)) return false;
+    }
+    return true;
+}
+
 // Read-only QA markers. The route file identifies authored actions, never
 // drives a pin or changes which actor gets loaded.
 struct StreamWatch {
@@ -84,6 +96,7 @@ struct StreamWatch {
         }
         auto ready = [&](const std::string& name) {
             if (name == "door") return done;
+            if (name.rfind("clear:",0) == 0) return clear_of_traffic(w,name);
             if (name == "open_x") {
                 for (const auto& m : markers) if (m.key == name) {
                     auto* a = lk.find(m.package);
