@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -33,6 +34,12 @@ struct AdMaterial {
 };
 
 namespace ads {
+
+inline int picture_limit(int usual, const std::string& material, const std::map<std::string, int>& chosen) {
+    // A billboard has one picture for all meshes and zones using this material.
+    const auto it = chosen.find("ad|" + material);
+    return it == chosen.end() ? usual : std::max(usual, it->second);
+}
 
 inline int channel(int bits) {
     for (int i = 0; i < 4; ++i) if (bits == (1 << i)) return i;
