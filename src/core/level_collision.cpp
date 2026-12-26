@@ -7,7 +7,6 @@
 #include "activation_bundle.h"
 #include "level_collision.h"
 #include "step_watch.h"
-#include "host_checks.h"
 #include "collision_instanced.h"
 #include "cache_hash.h"
 #include "body_blob.h"
@@ -1267,9 +1266,6 @@ bool LevelCollisionWorld::may_meet(const Vec3& start, const Vec3& end, uint8_t w
     return false;
 }
 void LevelCollisionWorld::clear_windows() {
-    // Adoption, removal, object compaction and both mesh replacement paths pass here.
-    movers_by_component_.clear();
-    indexed_movers_ = false;
     marked_.clear();
     marked_by_ = nullptr;
     ray_hints_.fill({});
@@ -1532,25 +1528,9 @@ bool LevelCollisionWorld::wear_mesh(Object* component) {
 }
 
 bool LevelCollisionWorld::component_box(const Object* component, Vec3* low, Vec3* high) const {
-    if (!indexed_movers_) {
-        for (const auto& level : levels_) level.geometry->index_movers(movers_by_component_);
-        indexed_movers_ = true;
-    }
-    const auto found = movers_by_component_.find(component);
-    const bool hit = found != movers_by_component_.end();
-    if (hit) found->second.geometry->mover_box(found->second.index, low, high);
-#if ME_HOST_CHECKS
-    static const bool check = std::getenv("ME_CHECK_MOVER_INDEX") != nullptr;
-    if (check) {
-        Vec3 a, b;
-        const bool expected = std::any_of(levels_.begin(), levels_.end(), [&](const Entry& e) {
-            return e.geometry->component_box(component, &a, &b);
-        });
-        if (hit != expected || (hit && (std::memcmp(&a, low, sizeof a) || std::memcmp(&b, high, sizeof b))))
-            throw std::logic_error("stale mover component index");
-    }
-#endif
-    return hit;
+    for (const auto& e : levels_)
+        if (e.geometry->component_box(component, low, high)) return true;
+    return false;
 }
 bool LevelCollisionWorld::overlaps_component(const Object* component, const Vec3& at, const Vec3& extent) const {
     for (const auto& e : levels_)
