@@ -936,13 +936,22 @@ void me_place_flash(World& w, Object* gun) {
     auto* place = flash ? w.prop_of(flash, "LocalToWorld") : nullptr;
     float m[4][4]{};
     if (!mesh || !place || place->size() != sizeof m) return;
-    Vec3 origin{}, at;
-    Rot3 import{}, turn;
+    // Both callers restrict this to a dummy's unanimated gun. Only the component-to-world frame changes.
+    auto* asset = w.get_object(mesh, "SkeletalMesh");
+    const auto socket = w.get_name(gun, "MuzzleFlashSocket");
+    auto found = w.dummy_muzzles_.find(mesh);
+    if (found == w.dummy_muzzles_.end() || found->second.asset != asset || !(found->second.socket == socket)) {
+        World::DummyMuzzle pose{asset, socket, {}, {}, {}, {}};
+        auto* tree = animtree_runtime(w, mesh);
+        if (!tree || !tree->socket_transform(socket, 1, &pose.at, &pose.turn)) return;
+        animtree_mesh_import(w.linker(), asset, &pose.origin, &pose.import);
+        found = w.dummy_muzzles_.insert_or_assign(mesh, pose).first;
+    }
+    const auto& pose = found->second;
+    const auto& at = pose.at;
+    const auto& turn = pose.turn;
     Mat4 body;
-    auto* tree = animtree_runtime(w, mesh);
-    if (!tree || !tree->socket_transform(w.get_name(gun, "MuzzleFlashSocket"), 1, &at, &turn)) return;
-    animtree_mesh_import(w.linker(), w.get_object(mesh, "SkeletalMesh"), &origin, &import);
-    if (!animtree_mesh_matrix(w, mesh, origin, import, body)) return;
+    if (!animtree_mesh_matrix(w, mesh, pose.origin, pose.import, body)) return;
     float own[4][3];
     collision_rot_axes(turn.pitch, turn.yaw, turn.roll, own[0], own[1], own[2]);
     own[3][0] = at.x; own[3][1] = at.y; own[3][2] = at.z;

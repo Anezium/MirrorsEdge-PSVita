@@ -1229,7 +1229,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
     picture_ = {camera, frustum, anchor};
     bind_npcs(w);
     share_guard_rows(w);
-    std::array<bool, kMaxLiveNpcs> due{};
+    std::array<bool, kMaxLiveNpcs> due{}, planned{};
     std::array<const MeMatineeActor*, kMaxLiveNpcs> staged{};
     std::array<Mat4, kMaxLiveNpcs> frames;
     std::array<bool, kMaxLiveNpcs> synchronized{};
@@ -1353,6 +1353,7 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         }
         if (later) {
             drawn_.add(*later, runtime.pose);
+            planned[i] = true;
             runtime.component_pose = true;
             row.live_pose = true;
         } else if (staged[i]) {
@@ -1427,7 +1428,18 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         int level = runtime.body.drawn;
         const int last = int(levels_[size_t(row.mesh)].rules.size());
         while (level < last && npcs[size_t(level_mesh(row.mesh, level))].vertices.size() > body_rows_[i]) ++level;
+        if (runtime.selected) {
+            const auto& mesh = npcs[size_t(level_mesh(row.mesh, level))];
+            if (planned[i] && level > 0 && !mesh.used_bones.empty()) {
+                if (!runtime.retained_pose) runtime.retained_pose = std::make_unique<RetainedPose>();
+                drawn_.limit(runtime.pose, mesh.used_bones, *runtime.retained_pose);
+            } else runtime.retained_pose.reset();
+        }
         if (level != runtime.body_level && !runtime.selected) {
+            if (runtime.retained_pose) {
+                runtime.retained_pose->read(runtime.pose);
+                runtime.retained_pose.reset();
+            }
             runtime.pose_serial = ++pose_serial_;
             runtime.relevel = true;
         }
@@ -1847,21 +1859,23 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         // Without a CPU copy, a pose that needs another stream is skinned
         // again from the bones it was first skinned with.
         if (update || relevel || lines) last_npc_skin_vertices_ += mesh.vertices.size();
-        if (update) {
+        if (update || relevel) {
             const auto bone_matrix = [&](size_t bone) {
                 return mat4_mul(row.placement, mat4_mul(mat4_from_xform(runtime.pose[bone]), mesh.bones[bone].inv_bind));
             };
             if (lines && runtime.component_pose) {
-                runtime.bones.build(mesh.bones.size(), bone_matrix);
+                runtime.bones.build_used(mesh, bone_matrix);
             } else {
                 auto& palette = lines ? palette_ : runtime.palette;
                 palette.resize(mesh.bones.size());
-                if (runtime.component_pose)
+                if (runtime.component_pose && !mesh.used_bones.empty()) {
+                    for (const auto bone : mesh.used_bones) palette[bone] = bone_matrix(bone);
+                } else if (runtime.component_pose)
                     for (size_t bone = 0; bone < mesh.bones.size(); ++bone) palette[bone] = bone_matrix(bone);
                 else
                     alice_skin_palette(mesh, runtime.pose, row.placement, &palette);
                 if (lines) runtime.bones.build(palette);
-                else me_skin::normal_palette(palette, runtime.normals);
+                else me_skin::normal_palette(palette, runtime.normals, &mesh.used_bones);
             }
         }
         if (update || relevel) dirty[dirty_count++] = &runtime;

@@ -82,14 +82,13 @@ FieldRows<10> part_rows{{{{"Translation", PropKind::Struct}, {"Rotation", PropKi
                            {"AbsoluteTranslation", PropKind::Bool}, {"AbsoluteRotation", PropKind::Bool}, {"AbsoluteScale", PropKind::Bool},
                            {"bAttached", PropKind::Bool}, {"HiddenGame", PropKind::Bool}, {"Owner", PropKind::Object}}}};
 
-PcMatrix place_of(World& w, Object* owner, Object* component) {
-    const FieldView<7> a(actor_rows, w, owner, false);
-    const FieldView<10> c(part_rows, w, component, false);
-    return pc_component_matrix(pc_actor_matrix(a.place(Place), a.turn(Turn), a.number(Scale), a.place(Scale3), a.place(Pivot)),
-                               {c.place(OwnPlace), c.turn(OwnTurn), c.number(OwnScale), c.place(OwnScale3),
-                                {c.flag(FreePlace), c.flag(FreeTurn), c.flag(FreeScale)}});
-}
 }  // namespace
+
+PcMatrix DecalMarks::Placement::matrix() const {
+    return pc_component_matrix(pc_actor_matrix(location, rotation, scale, scale3, pivot),
+                               {translation, relative_turn, relative_scale, relative_scale3,
+                                {bool(absolute & 1), bool(absolute & 2), bool(absolute & 4)}});
+}
 
 DecalFrame me_decal_frame(const Vec3& location, const Rot3& orientation, float degrees, float width, float height,
                           float near_plane, float far_plane, bool mirrored) {
@@ -151,24 +150,92 @@ void me_decal_cut(const DecalFrame& f, const Vec3 corner[3], std::vector<DecalCo
     for (size_t i = 2; i < poly.size(); ++i) out.insert(out.end(), {poly[0], poly[i - 1], poly[i]});
 }
 
+size_t DecalMarks::slot(const Object* key) const {
+    const size_t mask = by_component_.size() - 1;
+    size_t i = ((uintptr_t(key) >> 3) * 2654435761u) & mask;
+    while (by_component_[i].key && by_component_[i].key != key) i = (i + 1) & mask;
+    return i;
+}
+
 bool DecalMarks::lies(const Object* component) const {
-    return std::any_of(marks_.begin(), marks_.end(), [&](const auto& m) { return m.component == component; });
+    return !by_component_.empty() && by_component_[slot(component)].key;
+}
+
+void DecalMarks::insert(DecalMark mark) {
+    // The ini allows larger limits than the usual 100.
+    if (marks_.size() * 2 >= by_component_.size()) {
+        by_component_.assign(std::max<size_t>(256, 2 * by_component_.size()), {});
+        for (size_t i = 0; i < marks_.size(); ++i)
+            by_component_[slot(marks_[i].component)] = {marks_[i].component, int(i)};
+    }
+    const int index = int(marks_.size());
+    by_component_[slot(mark.component)] = {mark.component, index};
+    if (mark.receiver) {
+        auto& watch = receivers_[mark.receiver];
+        ++watch.count;
+        watch.moving += mark.moving_slot >= 0;
+        watch.dirty = true;
+    }
+    mark.older = newest_;
+    if (newest_ >= 0) marks_[newest_].newer = index;
+    newest_ = index;
+    marks_.push_back(std::move(mark));
+    ++revision_;
+}
+
+void DecalMarks::erase(int i) {
+    auto& mark = marks_[i];
+    size_t hole = slot(mark.component);
+    by_component_[hole] = {};
+    // Reinsert the rest of this probe cluster. Never leave tombstones after a long firefight.
+    const size_t mask = by_component_.size() - 1;
+    for (size_t j = (hole + 1) & mask; by_component_[j].key; j = (j + 1) & mask) {
+        const auto entry = by_component_[j];
+        by_component_[j] = {};
+        by_component_[slot(entry.key)] = entry;
+    }
+    if (mark.receiver) {
+        auto it = receivers_.find(mark.receiver);
+        it->second.moving -= mark.moving_slot >= 0;
+        if (!--it->second.count) receivers_.erase(it);
+    }
+    if (mark.moving_slot >= 0) {
+        if (size_t(mark.moving_slot) + 1 != moving_.size()) {
+            auto& moved = moving_[mark.moving_slot] = std::move(moving_.back());
+            marks_[moved.index].moving_slot = mark.moving_slot;
+        }
+        moving_.pop_back();
+    }
+    if (mark.older >= 0) marks_[mark.older].newer = mark.newer;
+    if (mark.newer >= 0) marks_[mark.newer].older = mark.older;
+    else newest_ = mark.older;
+    if (size_t(i) + 1 != marks_.size()) {
+        mark = std::move(marks_.back());
+        by_component_[slot(mark.component)].index = i;
+        if (mark.moving_slot >= 0) moving_[mark.moving_slot].index = i;
+        if (mark.older >= 0) marks_[mark.older].newer = i;
+        if (mark.newer >= 0) marks_[mark.newer].older = i;
+        else newest_ = i;
+    }
+    marks_.pop_back();
 }
 
 void DecalMarks::detached(const Object* component) {
-    const auto gone = std::remove_if(marks_.begin(), marks_.end(), [&](const auto& m) { return m.component == component || m.receiver == component; });
-    if (gone == marks_.end()) return;
-    marks_.erase(gone, marks_.end());
-    ++revision_;
+    const size_t before = marks_.size();
+    if (lies(component)) erase(by_component_[slot(component)].index);
+    if (receivers_.count(const_cast<Object*>(component)))
+        for (int i = int(marks_.size()); i-- > 0;)
+            if (marks_[i].receiver == component) erase(i);
+    if (before != marks_.size()) ++revision_;
 }
 
 void DecalMarks::remove(const ObjectSet& removed) {
-    const auto gone = std::remove_if(marks_.begin(), marks_.end(), [&](const auto& m) {
-        return removed.count(m.component) || (m.receiver && removed.count(m.receiver));
-    });
-    if (gone == marks_.end()) return;
-    marks_.erase(gone, marks_.end());
-    ++revision_;
+    const size_t before = marks_.size();
+    for (int i = int(marks_.size()); i-- > 0;) {
+        const auto& m = marks_[i];
+        if (removed.count(m.component) || (m.receiver && removed.count(m.receiver))) erase(i);
+    }
+    if (before != marks_.size()) ++revision_;
 }
 
 // UDecalComponent::Attach, 0x00fc79a0 with 0x00fc73f0 and 0x00fc72a0.
@@ -211,8 +278,18 @@ void DecalMarks::attached(Object* component) {
         };
         const Vec3 span{reach(&Vec3::x), reach(&Vec3::y), reach(&Vec3::z)};
         geometry->mesh_faces(mark.receiver, {at.x - span.x, at.y - span.y, at.z - span.z}, {at.x + span.x, at.y + span.y, at.z + span.z}, face);
-        mark.moves = owner && !actor.flag(Static);
-        if (mark.moves) mark.birth = mark.place = kept(place_of(w, owner, mark.receiver)), mark.born = mark.corners;
+        if (owner && !actor.flag(Static) && !mark.corners.empty()) {
+            mark.moving_slot = int(moving_.size());
+            const auto birth = pc_component_matrix(
+                pc_actor_matrix(actor.place(Place), actor.turn(Turn), actor.number(Scale), actor.place(Scale3), actor.place(Pivot)),
+                {part.place(OwnPlace), part.turn(OwnTurn), part.number(OwnScale), part.place(OwnScale3),
+                 {part.flag(FreePlace), part.flag(FreeTurn), part.flag(FreeScale)}});
+            MovingMark move{int(marks_.size()), {}, false, kept(birth), mark.corners};
+            PcMatrix inverse;
+            move.invertible = pc_inverse(birth, &inverse);
+            if (move.invertible) move.inv_birth = kept(inverse);
+            moving_.push_back(std::move(move));
+        }
     } else if (w.get_bool(component, "bProjectOnBSP")) {
         // The PC takes HitNodeIndex, the polygon that the shot met. Our traces do not say it, so a short line finds it again.
         geometry->bsp_faces({at.x + n.x * 4, at.y + n.y * 4, at.z + n.z * 4}, {at.x - n.x * 4, at.y - n.y * 4, at.z - n.z * 4}, face);
@@ -220,40 +297,47 @@ void DecalMarks::attached(Object* component) {
     if (mark.corners.empty()) return;  // no receiver: the manager takes it back in its next tick
     if (const auto known = pictures.find(material->path()); known != pictures.end()) mark.picture = known->second;
     else ++without_picture_;
-    marks_.push_back(std::move(mark));
-    ++revision_;
+    insert(std::move(mark));
 }
 
-// A mark goes with its thing and hides with it.
 void DecalMarks::follow() {
+    if (marks_.empty()) return;
     auto& w = world_;
-    for (size_t i = 0; i < marks_.size();) {
-        auto& mark = marks_[i];
-        if (!mark.receiver) {
-            ++i;
-            continue;
-        }
-        const FieldView<10> part(part_rows, w, mark.receiver, false);
-        auto* owner = part.link(OwnerOf) ? part.link(OwnerOf) : mark.receiver->outer;
-        if (mark.moves && (!part.flag(Attached) || !w.is_live(owner))) {
-            marks_.erase(marks_.begin() + ptrdiff_t(i));
-            ++revision_;
-            continue;
-        }
+    for (auto& [receiver, watch] : receivers_) {
+        const FieldView<10> part(part_rows, w, receiver, false);
+        auto* owner = part.link(OwnerOf) ? part.link(OwnerOf) : receiver->outer;
+        watch.live = !watch.moving || (part.flag(Attached) && w.is_live(owner));
+        if (!watch.live && watch.moving == watch.count) continue;
         const FieldView<7> actor(actor_rows, w, owner, false);
         const bool shown = !part.flag(HiddenGame) && !actor.flag(Hidden) && w.actor_render_visible(owner);
-        if (shown != mark.shown) mark.shown = shown, ++revision_;
-        if (mark.moves) {
-            const auto now = kept(place_of(w, owner, mark.receiver));
-            PcMatrix back;
-            if (now != mark.place && pc_inverse(matrix(mark.birth), &back)) {
-                const auto turn = pc_product(back, matrix(now));
-                for (size_t k = 0; k < mark.corners.size(); ++k) mark.corners[k].at = through(turn, mark.born[k].at);
-                mark.place = now;
-                ++revision_;
-            }
+        if (shown != watch.shown || (watch.dirty && !shown)) {
+            for (auto& m : marks_)
+                if (m.receiver == receiver && shown != m.shown) m.shown = shown, ++revision_;
+            watch.shown = shown;
         }
-        ++i;
+        if (watch.moving && watch.live) {
+            // A component can rotate or scale without its actor moving.
+            const Placement now{actor.place(Place), actor.place(Scale3), actor.place(Pivot), part.place(OwnPlace),
+                part.place(OwnScale3), actor.turn(Turn), part.turn(OwnTurn), actor.number(Scale), part.number(OwnScale),
+                unsigned(part.flag(FreePlace)) | unsigned(part.flag(FreeTurn)) << 1 | unsigned(part.flag(FreeScale)) << 2};
+            watch.changed = watch.dirty || std::memcmp(&now, &watch.last, sizeof now) != 0;
+            if (watch.changed) watch.last = now, watch.place = kept(now.matrix());
+        }
+        watch.dirty = false;
+    }
+    for (int i = int(moving_.size()); i-- > 0;) {
+        const auto& move = moving_[i];
+        auto& mark = marks_[move.index];
+        const auto& watch = receivers_.at(mark.receiver);
+        if (!watch.live) {
+            erase(move.index);
+            ++revision_;
+        } else if (watch.changed && move.invertible && watch.place != move.place) {
+            const auto turn = pc_product(matrix(move.inv_birth), matrix(watch.place));
+            for (size_t k = 0; k < mark.corners.size(); ++k) mark.corners[k].at = through(turn, move.born[k].at);
+            moving_[i].place = watch.place;
+            ++revision_;
+        }
     }
 }
 
@@ -268,25 +352,30 @@ void DecalMarks::tick(Object* manager, float dt) {
     static FieldRows<1> rows{{{{"ActiveDecals", PropKind::Array}}}};
     const auto* at = rows.of(w, manager, false);
     if (!at || !at[0].read<ScriptArray>(manager).num) return;
-    const auto* row = prop_inner(at[0].prop);
-    const auto* type = prop_struct_type(row);
-    const auto* decal_at = apt::find_property(type, "Decal");
-    const auto* life_at = apt::find_property(type, "LifetimeRemaining");
-    const int stride = prop_element_stride(row);
+    if (cached_gen_ != class_generation() || active_ != at[0].prop) {
+        cached_gen_ = class_generation();
+        active_ = at[0].prop;
+        const auto* row = prop_inner(active_);
+        const auto* type = prop_struct_type(row);
+        decal_off_ = apt::find_property(type, "Decal")->offset;
+        life_off_ = apt::find_property(type, "LifetimeRemaining")->offset;
+        stride_ = prop_element_stride(row);
+    }
+    const int stride = stride_;
     static const Name finished = names().make("DecalFinished");
     // The event can add to the list, so it is read again after each one.
     auto& list = *reinterpret_cast<ScriptArray*>(manager->props + at[0].offset);
     const auto entry = [&](int i) { return static_cast<uint8_t*>(list.data) + size_t(i) * stride; };
     for (int i = 0; i < list.num;) {
         Object* decal = nullptr;
-        std::memcpy(&decal, entry(i) + decal_at->offset, sizeof decal);
+        std::memcpy(&decal, entry(i) + decal_off_, sizeof decal);
         if (decal && decal->props) {
             bool over = !lies(decal);
             if (!over) {
                 float life = 0.f;
-                std::memcpy(&life, entry(i) + life_at->offset, sizeof life);
+                std::memcpy(&life, entry(i) + life_off_, sizeof life);
                 life -= dt;
-                std::memcpy(entry(i) + life_at->offset, &life, sizeof life);
+                std::memcpy(entry(i) + life_off_, &life, sizeof life);
                 over = life <= 0.f;
             }
             if (!over) {

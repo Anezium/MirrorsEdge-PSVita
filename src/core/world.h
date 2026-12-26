@@ -369,6 +369,14 @@ public:
 
 private:
     uint32_t generation_;
+    friend void me_place_flash(World&, Object*);
+    struct DummyMuzzle {
+        Object* asset;
+        Name socket;
+        Vec3 origin, at;
+        Rot3 import, turn;
+    };
+    std::unordered_map<Object*, DummyMuzzle> dummy_muzzles_;
     friend AnimTreeRuntime* animtree_runtime(World&, Object*);
     friend AnimTreeRuntime* animtree_runtime_for_object(World&, Object*);
     friend void animtree_reset_component(World&, Object*);

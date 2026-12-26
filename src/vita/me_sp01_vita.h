@@ -363,6 +363,7 @@ private:
         int drawn = 0;
     };
     struct NpcRuntime {
+        std::unique_ptr<RetainedPose> retained_pose;
         std::vector<BoneXform> pose;
         std::vector<Mat4> palette;
         std::vector<float> normals;

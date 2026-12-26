@@ -171,8 +171,9 @@ void alice_mesh_bind_normals(AliceMesh* mesh, BindNormals source, SkinLayout lay
     }
 }
 
-void alice_normal_palette(const std::vector<Mat4>& palette, std::vector<float>* rot) {
-    rot->assign(palette.size() * 9, 0.0f);
+void alice_normal_palette(const std::vector<Mat4>& palette, std::vector<float>* rot,
+                          const std::vector<uint8_t>* used) {
+    rot->resize(palette.size() * 9);
     if (palette.empty()) return;
     // The skin matrices are world * rigid, so one uniform actor scale covers
     // every bone (the level's skeletal actors carry DrawScale 1.25 and the
@@ -181,13 +182,18 @@ void alice_normal_palette(const std::vector<Mat4>& palette, std::vector<float>* 
     const float sx = m0.m[0], sy = m0.m[1], sz = m0.m[2];
     const float len = std::sqrt(sx * sx + sy * sy + sz * sz);
     const float s = len > 1e-6f ? 127.5f / len : 127.5f;
-    for (size_t b = 0; b < palette.size(); ++b) {
+    const auto write = [&](size_t b) {
         const Mat4& m = palette[b];
         float* r = rot->data() + b * 9;
         // Basis X, Y, Z, the same rows the position blend multiplies by.
         r[0] = m.m[0] * s; r[1] = m.m[1] * s; r[2] = m.m[2] * s;
         r[3] = m.m[4] * s; r[4] = m.m[5] * s; r[5] = m.m[6] * s;
         r[6] = m.m[8] * s; r[7] = m.m[9] * s; r[8] = m.m[10] * s;
+    };
+    if (used && !used->empty()) {
+        for (const auto b : *used) write(b);
+    } else {
+        for (size_t b = 0; b < palette.size(); ++b) write(b);
     }
 }
 
@@ -361,6 +367,7 @@ bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error
     // recomputed from them: the file's 3x4 rows are row-major (translation in
     // the fourth column) and do not map directly onto Mat4's column layout,
     // and the bind pose is exact, so this is both simpler and safer.
+    out->collect_used_bones();
     out->bind_world.resize(bone_count);
     for (uint32_t i = 0; i < bone_count; ++i) {
         const AliceBone& b = out->bones[i];
@@ -586,6 +593,17 @@ void alice_skin_vertices(const AliceMesh& mesh, const std::vector<Mat4>& palette
 namespace { std::atomic<SkinImpl> selected_skin{SkinImpl::Scalar}; }
 void set_skin_impl(SkinImpl impl) { selected_skin.store(impl); }
 SkinImpl skin_impl() { return selected_skin.load(); }
+
+void AliceMesh::collect_used_bones() {
+    bool used[256]{};
+    used[0] = !bones.empty();
+    for (const auto& vertex : vertices)
+        for (int k = 0; k < 4; ++k)
+            if (vertex.weight[k] && vertex.bone[k] < bones.size()) used[vertex.bone[k]] = true;
+    used_bones.clear();
+    for (unsigned i = 0; i < 256; ++i)
+        if (used[i]) used_bones.push_back(uint8_t(i));
+}
 
 void alice_prepare_skin_stream(AliceMesh* mesh) {
     mesh->skin_stream.resize(mesh->vertices.size());
