@@ -695,7 +695,7 @@ else()
   # The absolute path of the checkout goes only to the files that read it. Given to the whole program, it
   # makes ccache run the preprocessor on each test file before it finds the object of another checkout.
   set_property(SOURCE tests/unit/test_checkpoint.cpp tests/unit/test_heap_log.cpp tests/unit/test_live_pad.cpp
-    tests/unit/test_matinee.cpp tests/unit/test_me_pc_oracle.cpp tests/unit/test_reference_stores.cpp
+    tests/unit/test_matinee.cpp tests/unit/test_me_pc_oracle.cpp tests/unit/test_me_sp01_kismet_ai.cpp tests/unit/test_reference_stores.cpp
     tests/unit/test_route.cpp tests/unit/test_scenario.cpp tests/unit/test_thread_layout.cpp
     tests/unit/test_vita_printf.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS AMR_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

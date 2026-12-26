@@ -32,6 +32,7 @@
 #include "core/me_campaign.h"
 #include "core/me_navigation.h"
 #include "core/me_trace.h"
+#include "core/me_parkour.h"
 #include "core/me_path_fields.h"
 #include "core/me_placement.h"
 #include "core/me_ragdoll.h"
@@ -7123,6 +7124,62 @@ static bool start_story(vita::Sp01VitaSession& game, const char* chapter, const 
     std::string why;
     if (!game.boot(opt, why) || !game.start(why) || !game.resume_checkpoint(save, why)) throw std::runtime_error(why);
     return true;
+}
+
+// From the save with normal damage. A straight run into the west face of the
+// fence cannot reach the switch. The pipe on the lower roof leads around it.
+TEST(me_subway_switch_disconnects_the_powered_fence) {
+    const auto* stage = std::getenv("ME_STORY_STAGE");
+    if (!stage || !std::filesystem::exists(std::filesystem::path(stage) / "sp04/E0/collision")) {
+        amrtest::skip("needs chapter 4 in ME_STORY_STAGE");
+        return;
+    }
+    // Use the same movement settings as the console and me_auto_player.
+    struct ConsoleMovement {
+        float step = std::exchange(me_fall_step, 1.f / 60);
+        bool edge = std::exchange(me_edge_push_stops_grab, false);
+        bool holds = std::exchange(fall_holds, false);
+        ~ConsoleMovement() {
+            me_fall_step = step;
+            me_edge_push_stops_grab = edge;
+            fall_holds = holds;
+        }
+    } movement;
+    vita::Sp01VitaSession game;
+    const char* start = "Start_subway_after";
+    if (!start_story(game, "SP04", start)) return;
+    core_natives_seed(1);
+    auto& scene = game.story().scene;
+    auto& w = scene.world;
+    auto object = [&](int id) { return flight_export(w, "Subway_MoPu_Spt", id); };
+    auto approach = [&] {
+        return scene.collision.trace({-9600, -11797, 5469}, {-9100, -11797, 5469}, {30, 30, 91});
+    };
+    const auto live = approach();
+    CHECK(live.hit && live.actor == object(48));
+    CHECK_NEAR(live.location.x, -9294.f, 1.f);
+    const int targets[] = {46, 47, 48, 49, 2625, 2626, 2627, 2628, 2629, 2630};
+    for (int id : targets) CHECK(w.get_bool(object(id), "bCollideActors"));
+
+    std::ifstream input(AMR_SOURCE_DIR "/tools/routes/subway-02.route");
+    route::Player player(route::read(input), 30, start);
+    auto* used = object(2773);
+    bool pressed = false;
+    for (int frame = 0; frame < 3000 && !player.done(); ++frame) {
+        const auto view = vita::observe(game);
+        if (view.move == 39 && w.get_bool(used, "bInteract")) pressed = true;
+        const auto pad = player.tick(view);
+        if (!player.done() && !game.tick_pad(vita::controls(pad))) throw std::runtime_error("subway stopped");
+    }
+    if (!player.failure.empty()) std::printf("    %s\n", player.failure.c_str());
+    CHECK(player.failure.empty() && player.done());
+    CHECK(pressed && !player.deaths);
+    CHECK(game.story().active_checkpoint() == "subway_inside_renovation");
+    for (int id : targets) CHECK(!w.get_bool(object(id), "bCollideActors"));
+    // The wire mesh remains. Only its blocking brush and damage volumes switch off.
+    const auto off = approach();
+    CHECK(off.hit && off.actor != object(48));
+    CHECK(off.location.x > live.location.x);
 }
 
 // The boss of chapter 4, by the pad alone from the save before the fight. The scene opens one window for the button that changes

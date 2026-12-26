@@ -8609,6 +8609,49 @@ TEST(me_story_nobody_is_born_inside_another) {
     CHECK_EQ(inside, 0);
 }
 
+// The final fight starts from the saved checkpoint. Let the checkpoint send
+// both remote events, so the test also covers the switch that releases the AI.
+TEST(me_story_boat_checkpoint_spawns_and_releases_celeste) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    const std::string boat = std::string(stage ? stage : "") + "/sp07";
+    if (!data || !stage || !table || !std::filesystem::exists(boat)) {
+        amrtest::skip("needs ME_SP01_DATA, ME_STORY_TABLE and ME_STORY_STAGE with SP07");
+        return;
+    }
+    std::ifstream rows(table);
+    campaign::add_chapters(rows);
+    Sp01VitaOptions opt;
+    opt.chapter = "SP07";
+    opt.root = data;
+    opt.stage = boat;
+    std::string why;
+    std::vector<int> actions;
+    Sp01VitaSession session;
+    if (!session.boot(opt, why) || !session.start(why)) throw std::runtime_error(why);
+    auto& story = session.story();
+    story.set_action_observer([&](Object* op, int pin) {
+        if (pin || !op || !op->package || op->package->name() != "Boat_End_Spt") return;
+        const int id = op->export_index + 1;
+        if (id == 3260 || id == 3256 || id == 3240) actions.push_back(id);
+    });
+    if (!session.resume_checkpoint("Celeste", why)) throw std::runtime_error(why);
+    take_zone_swap(session, "Celeste");
+    for (int i = 0; i < 60; ++i) idle_tick(session, i);
+    CHECK((actions == std::vector<int>{3260, 3256, 3240}));  // boss trigger, factory, AI release
+    auto& w = story.scene.world;
+    int live = 0;
+    for (const auto& pair : w.kismet()->spawned()) {
+        if (!w.is_live(pair.pawn) || !apt::is_a(pair.pawn, "TdBotPawn_Celeste")) continue;
+        ++live;
+        CHECK(w.is_live(pair.controller));
+        CHECK(w.get_object(pair.pawn, "Controller") == pair.controller);
+        CHECK(pair.controller && w.get_object(pair.controller, "Pawn") == pair.pawn);
+        CHECK(!w.get_bool(pair.pawn, "bHidden"));
+        CHECK(apt::property(pair.pawn, "Health").as<int32_t>(PropKind::Int) > 0);
+    }
+    CHECK_EQ(live, 1);
+}
+
 // The sniper on the roof before her at the start of chapter 6 is 158 m away. The PC draws a person at any distance.
 TEST(me_story_a_far_sniper_is_drawn) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
