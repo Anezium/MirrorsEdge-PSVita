@@ -576,7 +576,13 @@ def check_app(changes):
 
 def difference(console, out, files, config, inventory, *, repair=False):
     names = shipped(files, config)
-    stale = stale_zone_files(console, set(names))
+    if repair and any(name.endswith(".mepak") for name in names):
+        # Validate ownership before any writes. Delay hashing loose overrides
+        # until after the transfer, just before deciding which may be deleted.
+        cleaned_chapters(config, set(names))
+        stale = None
+    else:
+        stale = stale_zone_files(console, set(names))
     there, receipt = console_state(console)
     todo, equal = [], []
     for k in names:
@@ -622,23 +628,31 @@ def install(console, config, override=""):
     receipt_name, manifest_name = on_card(config)
     console.delete(receipt_name)
     console.delete(DONE)
-    console.remove_stale(stale)
-    # The manifest only names files that are whole on the console, so a stopped install resumes.
-    whole = {k: files[k] for k in shipped(files, config) if k not in todo}
-    console.put(manifest_name, manifest_text(whole).encode())
-    for i, name in enumerate(todo, 1):
+    # The old manifest is the only durable ownership record for loose files.
+    # Keep it and the loose data through every archive's complete read-back.
+    # An interruption during cleanup still leaves the remaining names there.
+    pending = []
+    for name in todo:
         if name.endswith(".mepak"):
             console.put_pack(name, out / name, files[name])
         else:
-            data = (out / name).read_bytes()
-            if hashlib.sha256(data).hexdigest() != files[name]:
-                raise Refused(f"{name} changed during the install")
-            console.put(name, data)
+            pending.append(name)
+    if stale is None:
+        console.listed.clear()
+        stale = stale_zone_files(console, set(shipped(files, config)))
+    console.remove_stale(stale)
+    whole = {k: files[k] for k in shipped(files, config) if k not in pending}
+    console.put(manifest_name, manifest_text(whole).encode())
+    for i, name in enumerate(pending, 1):
+        data = (out / name).read_bytes()
+        if hashlib.sha256(data).hexdigest() != files[name]:
+            raise Refused(f"{name} changed during the install")
+        console.put(name, data)
         whole[name] = files[name]
         if i % 25 == 0:
             console.put(manifest_name, manifest_text(whole).encode())
-            print(f"{i}/{len(todo)} {name}", flush=True)
-    wrong = [k for k in todo if not k.endswith(".mepak") and hashlib.sha256(console.get(k)).hexdigest() != files[k]]
+            print(f"{i}/{len(pending)} {name}", flush=True)
+    wrong = [k for k in pending if hashlib.sha256(console.get(k)).hexdigest() != files[k]]
     if wrong:
         raise Refused("read-back differs: " + ", ".join(wrong[:5]))
     for name in sorted(changed, key=lambda n: (n == EBOOT, n)):
@@ -654,9 +668,34 @@ def install(console, config, override=""):
     say_left_behind(console, receipt)
 
 
+def check_shadows(console, config, names):
+    """Inspect only directories that can contain an archive member, including unlisted files."""
+    virtual = packed_paths(config, names)
+    if not virtual or console.size("loose_files.flag") is not None:
+        return
+    tree = {}
+    for member in virtual:
+        node = tree
+        for part in member.casefold().split("/"):
+            node = node.setdefault(part, {})
+    pending = [("", tree)]
+    while pending:
+        prefix, node = pending.pop()
+        for name, size in console.folder(config["data"] + prefix, required=True).items():
+            child = node.get(name.casefold())
+            if child is None:
+                continue
+            path = prefix + "/" + name
+            if size is None and child:
+                pending.append((path, child))
+            elif size is not None and not child:
+                raise Refused("loose file shadows a packed member: " + path[1:])
+
+
 def read_back(console, out, files, config, inventory):
     """Finish the full read-back after checking the app files."""
     names = shipped(files, config)
+    check_shadows(console, config, names)
     wrong = [k for k in names if console.size(k) != (out / k).stat().st_size]
     if wrong:
         raise Refused(f"{len(wrong)} files have another size: " + ", ".join(wrong[:5]))

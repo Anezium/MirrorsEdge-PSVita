@@ -50,6 +50,10 @@ def remove(console, config, *, plan):
         if path.resolve() != path:
             raise Refused("linked path in chapter: " + name)
         if console.size(name) is not None and not name.lower().endswith(".flag"):
+            # Check every target before deleting even the receipt. The on-card
+            # manifest describes the installed version if a newer cook exists.
+            if name != archive + ".part" and console.sha256(name) != here.get(name, local.get(name)):
+                raise Refused("modified chapter file, leaving package installed: " + name)
             targets.append(name)
     print(f"{chapter}: {len(targets)} files, {sum(console.size(n) for n in targets)} bytes")
     if plan:

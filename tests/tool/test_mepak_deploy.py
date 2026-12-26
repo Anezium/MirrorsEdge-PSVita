@@ -169,6 +169,52 @@ class PackedDeploy(unittest.TestCase):
         self.assertEqual(run.returncode, status, run.stdout + run.stderr)
         return run.stdout + run.stderr
 
+    def loose_chapter(self):
+        self.setup_release()
+        for key in ("base", "sp02"):
+            self.command("release", key, "HEAD")
+            self.command("install", key, "install")
+            self.command("install", key, "verify", "--full")
+
+    def test_interrupted_loose_migration_keeps_ownership_until_verified(self):
+        self.loose_chapter()
+        call, data = self.command, self.data
+        manifest = data / "sp02.manifest"
+        old = manifest.read_bytes()
+        files = {f: release.digest(f) for f in (data / "sp02").rglob("*") if f.is_file()}
+        self.assertIn(data / "sp02/E0/plain/Test.upk", files)
+        call("release", "sp02", "HEAD", "--mepak")
+        call("stop", "sp02", "install", status=79)
+        self.assertEqual((data / "sp02.mepak.part").stat().st_size, card.BLOCK)
+        self.assertFalse((data / "sp02.receipt").exists())
+        self.assertEqual(manifest.read_bytes(), old)
+        self.assertEqual({f: release.digest(f) for f in files}, files)
+        self.assertIn(f"at byte {card.BLOCK}", call("install", "sp02", "install"))
+        self.assertFalse(any(f.is_file() for f in (data / "sp02").rglob("*")))
+        call("install", "sp02", "verify", "--full")
+
+    def test_full_verify_finds_unlisted_shadow(self):
+        self.setup_release()
+        call = self.command
+        call("release", "base", "HEAD", "--mepak")
+        call("install", "base", "install")
+        shadow = self.data / "sp01b/E0/plain/Test.upk"
+        shadow.parent.mkdir(parents=True, exist_ok=True)
+        for f in (shadow, shadow.with_name("TEST.UPK")):
+            f.write_bytes(b"edited")
+            self.assertIn("shadow", call("install", "base", "verify", "--full", status=1))
+            self.assertEqual(f.read_bytes(), b"edited")
+            f.unlink()
+        call("install", "base", "verify", "--full")
+
+    def test_remove_preserves_modified_loose_chapter(self):
+        self.loose_chapter()
+        changed = self.data / "sp02/E0/plain/Test.upk"
+        changed.write_bytes(b"edited")
+        before = {p: release.digest(p) for p in self.data.rglob("*") if p.is_file()}
+        self.assertIn("modified", self.command("take-off-package", "sp02", "remove", status=1))
+        self.assertEqual(before, {p: release.digest(p) for p in self.data.rglob("*") if p.is_file()})
+
     def test_loose_then_packed_resume_verify_remove(self):
         self.setup_release()
         call, data = self.command, self.data

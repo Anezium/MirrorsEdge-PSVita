@@ -35,10 +35,18 @@ python3 tools/deploy/take-off-package.py "$CHAPTER_CONFIG" remove --drive "$CARD
 python3 tools/deploy/install.py "$BASE_CONFIG" verify --full --drive "$CARD"
 ```
 
+**Allow space on the card for the old loose installation and all incoming
+archives at the same time.** The installer keeps the old manifest and loose
+files until every new archive passes read-back. It then removes matching
+loose files and publishes the new manifest. Chapter removal checks hashes
+before deleting anything and stops if a file was edited.
+
 Rerun an interrupted install. On a mounted drive it compares the existing
 `.part` prefix with the source, resumes at the last matching chunk and reads
 the entire file back before renaming it. FTP restarts an interrupted file.
-An edited loose override takes precedence at runtime. A data-root
+An edited loose override takes precedence at runtime. With archives enabled,
+`verify --full` reports any loose file masking an archive member, including
+an override absent from the manifest. A data-root
 `loose_files.flag` keeps existing loose files during migration and disables
 every archive at boot. It requires a complete loose installation to play.
 

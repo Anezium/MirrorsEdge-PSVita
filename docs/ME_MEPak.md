@@ -2,6 +2,8 @@
 
 Run the normal cooks on the expanded PC packages. Keep that loose tree for the cookers and for live collision fallback. The compact stage needs cooked ALC3 collision, scenes, textures and sound. It keeps both the zone scenes and the VLP stream.
 
+For a [packed release](../tools/deploy/MEPAK.md), reserve enough card space for **both the existing loose files and all new archives at once**. The installer only removes the old files once the archives have been copied and verified.
+
 ## Chapter packaging
 
 Run the optional final pass **after** the last loose cook and **before** generating the install manifest. The ordinary loose release and QA recipes still use their original inputs.
