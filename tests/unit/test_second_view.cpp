@@ -375,3 +375,44 @@ TEST(second_view_below_the_player_reads_four_lines) {
     below.tick(3, there, picture, ask);
     CHECK_EQ(asked, uint64_t(3));
 }
+
+TEST(second_view_half_rate_keeps_first_and_authored_limit) {
+    const float eye[3]{};
+    for (bool half : {false, true}) {
+        SecondPace pace;
+        int draws = 0;
+        for (int i = 0; i < 60; ++i) {
+            const double now = i / 30.;
+            if (pace.mirror_due(now, eye, half)) {
+                ++draws;
+                pace.done(now, eye);
+            }
+        }
+        CHECK_EQ(draws, half ? 30 : 60);
+        pace = {};
+        pace.seconds = .2;
+        CHECK(pace.mirror_due(0, eye, half));
+        pace.done(0, eye);
+        CHECK(!pace.mirror_due(.1, eye, half));
+        CHECK(pace.mirror_due(.2, eye, half));
+    }
+}
+
+TEST(second_view_mirror_overlay_reuses_main_order_only_for_this_frame) {
+    MirrorSurfaces mirror;
+    mirror.begin(7);
+    for (int bucket : {0, 1})
+        for (int i = 0; i < 5000; ++i)
+            mirror.visit(i == 12 ? 7 : 3, uint32_t(i + bucket * 5000), bucket ? 42 : -1);
+    CHECK_EQ(mirror.rows.size(), 2u);
+    CHECK_EQ(mirror.rows.at(0).index, 12u);
+    CHECK_EQ(mirror.rows.at(0).mover, -1);
+    CHECK_EQ(mirror.rows.at(1).index, 5012u);
+    CHECK_EQ(mirror.rows.at(1).mover, 42);
+    mirror.begin(3);
+    mirror.visit(7, 12, 0);
+    CHECK(mirror.rows.empty());
+    mirror.begin(-1);
+    mirror.visit(-1, 0, -1);
+    CHECK(mirror.rows.empty());
+}

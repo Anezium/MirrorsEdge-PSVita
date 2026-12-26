@@ -2011,6 +2011,7 @@ bool Renderer::open_levels(const std::string& path, size_t video_limit, bool phy
     level_allocator_ = std::make_unique<LevelAllocator>();
     levels_ = std::make_unique<levels::Resident>(*level_allocator_);
     if (!levels_->open(path, video_limit, phy_lights, lod_options_, log_, error_)) return false;
+    level_views_.reset(levels_->directory().images.size());
     vertex_base_ = levels_->pools().address(levels::Vertex, {0, 1});
     index_base_ = reinterpret_cast<uint16_t*>(levels_->pools().address(levels::Index, {0, 1}));
     if (reflections) create_mirrors(path.substr(0, path.rfind('/') + 1) + "levels.mirror", levels_->directory().sources, log_);
@@ -2025,22 +2026,20 @@ bool Renderer::bind_levels(SceneData&& scene, const std::vector<unsigned>& ids) 
     const auto shaded = sceKernelGetProcessTimeWide();
     free_block(&airliner_alpha_);
     airliner_slot_ = -1;
-    textures_.clear();
-    textures_.resize(ids.size());
-    for (size_t i = 0; i < ids.size(); ++i) {
-        const auto& image = levels_->directory().images[ids[i]];
-        const auto& t = image.desc;
-        auto& tex = textures_[i];
+    const auto describe = [&](unsigned id, void* base, Texture& tex) {
+        const auto& t = levels_->directory().images[id].desc;
         bool known = false;
         const auto format = vtex_format(t.format, &known);
-        auto* base = levels_->image_data(ids[i]);
-        if (!known || !base || !describe_texture(&tex, base, format, t.width, t.height, t.levels,
-                                                t.bytes, t.swizzled != 0, "levels", log_)) {
-            error_ = "invalid level texture descriptor";
-            return false;
-        }
+        if (!known || !describe_texture(&tex, base, format, t.width, t.height, t.levels,
+                                        t.bytes, t.swizzled != 0, "levels", log_)) return false;
         tex.srgb = (t.flags & 1) != 0;
         if (t.flags & 2) sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        return true;
+    };
+    if (!level_views_.bind(ids, textures_, [&](unsigned id) { return levels_->image_data(id); },
+                           [](const Texture& t) { return sceGxmTextureGetData(&t.gxm); }, describe)) {
+        error_ = "invalid level texture descriptor";
+        return false;
     }
     stats_.textures = int(textures_.size());
     const auto described = sceKernelGetProcessTimeWide();
@@ -4641,6 +4640,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         small_.asked = false;
     }
     prepare_mirror(scene_draws, camera, double(t_draw0) / 1e6);
+    mirror_.surfaces.begin(mirror_.shown < 0 ? -1 : mirror_.known[size_t(mirror_.shown)].base);
     if (looks) {
         float whole[16];
         camera_view_projection(camera, float(width_) / float(height_), whole);
@@ -4933,6 +4933,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 
             for (const SceneDrawOrder& entry : bucket) {
                 const SceneDraw& draw = scene_draws[entry.index];
+#ifdef ME_VITA
+                mirror_.surfaces.visit(draw.material_index, entry.index, entry.mover);
+#endif
                 const auto [material, slot, lm_slot] = tables_.picture(draw);
                 const uint32_t flags = material ? material->flags : 0;
                 const bool two_sided = (flags & kMaterialTwoSided) != 0;

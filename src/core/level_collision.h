@@ -29,13 +29,15 @@ struct LevelCollisionIdentity {
     std::vector<std::string> sources;
     std::string digest;
 };
+struct LevelCollisionWalk;
 // Exact file SHA-256, remembered only for the same filesystem version.
 // The optional receipt is local to a verified installation, never a portable manifest.
 class LevelCollisionSourceHashes {
 public:
     using Version = FileVersion;
+    // On a successful yield, walk->reading stays set and size and digest are untouched.
     bool hash(const std::string&, uint64_t*, Sha256Digest*, LevelCollisionIdentity::Cost&, bool config,
-              bool allow_pipeline = false);
+              bool allow_pipeline = false, LevelCollisionWalk* walk = nullptr, uint64_t deadline = 0);
     bool open_receipt(const std::string& path, const std::string& pack);
     void save_receipt() const;
     // ME runtime only. The optional portable index maps sampled fingerprints
@@ -93,6 +95,10 @@ struct LevelCollisionWalk {
     const Package* target = nullptr;
     size_t cursor = 0;
     bool wide_indices = false;
+    // The full-file fallback can span frames. Only a finished source
+    // enters the shared cache. Dropping this walk releases its open file.
+    struct SourceRead;
+    std::shared_ptr<SourceRead> reading;
 };
 bool level_collision_identity(Linker& lk, const std::string& level,
                               const std::string& coalesced, LevelCollisionIdentity* out,

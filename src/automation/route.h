@@ -567,6 +567,14 @@ public:
     // The same for what a step aims at: the eye, the scope, and the actor that it names.
     const Step* target() const { return !done() && (path[cursor].op == "shoot" || path[cursor].op == "gun") ? &path[cursor] : nullptr; }
     const Step* step() const { return cursor < path.size() ? &path[cursor] : nullptr; }
+    // There is no next pad poll after the final game tick. Only the
+    // pending script event may consume this observation.
+    bool chapter_transition(const View& v) {
+        if (done() || !v.completed || cursor + 1 != path.size() ||
+            path[cursor].op != "event" || path[cursor].name != "completed") return false;
+        tick(v);
+        return done();
+    }
     Pad tick(const View& v) { return tick(v, [](const std::string&) { return false; }); }
     template<class Ready>
     Pad tick(const View& v, Ready ready) {

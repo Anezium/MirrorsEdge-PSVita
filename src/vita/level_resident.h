@@ -27,6 +27,37 @@ inline size_t level_video_limit(size_t available, size_t cap) {
     return std::min(cap, available > MiB ? available - MiB : size_t(0));
 }
 
+// The pack fixes each image's descriptor. Its storage can still move between
+// publications. Reuse only base views, never the material or film views appended
+// after them. Build the new table in submission order before replacing the old.
+template<class View>
+class ImageViews {
+    std::vector<int> slots_;
+    std::vector<View> next_;
+public:
+    void reset(size_t count) { slots_.assign(count, -1); }
+
+    template<class Address, class Data, class Describe>
+    bool bind(const std::vector<unsigned>& ids, std::vector<View>& views,
+              Address address, Data data, Describe describe) {
+        next_.clear();
+        next_.reserve(ids.size());
+        for (auto id : ids) {
+            if (id >= slots_.size()) return false;
+            auto* base = address(id);
+            if (!base) return false;
+            const int old = slots_[id];
+            if (old >= 0 && size_t(old) < views.size() && data(views[old]) == base)
+                next_.push_back(views[old]);
+            else if (!describe(id, base, next_.emplace_back())) return false;
+        }
+        std::fill(slots_.begin(), slots_.end(), -1);
+        for (size_t i = 0; i < ids.size(); ++i) slots_[ids[i]] = int(i);
+        views.swap(next_);
+        return true;
+    }
+};
+
 struct Block {
     unsigned pool, start, bytes;
     Memory memory;

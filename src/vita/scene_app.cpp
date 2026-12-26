@@ -912,6 +912,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     if (perf::root_border) pmu().end_tick();
                     if (options.me_sp01_zone_swap && (streamed ? options.me_sp01->chapter_transition_pending()
                                                               : options.me_sp01->pending_zone_swap())) {
+#ifdef ME_AUTO_PLAYER
+                        if (options.route && options.me_sp01->chapter_transition_pending())
+                            options.route->chapter_transition(*options.me_sp01);
+#endif
                         *options.me_sp01_zone_swap = true;
                         done = true;
                         swap_trigger = now_us();

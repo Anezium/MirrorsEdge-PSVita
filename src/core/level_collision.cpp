@@ -274,8 +274,17 @@ void LevelCollisionSourceHashes::remember_sample(const std::string& path, const 
     if (match != samples_.end()) entries_[sha_text(path)] = {version, match->second, false, true};
 }
 
+struct LevelCollisionWalk::SourceRead {
+    FileVersion version;
+    std::string path;
+    std::unique_ptr<vfs::File> file;
+    Sha256 sha;
+    uint8_t block[16384];
+};
+
 bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, Sha256Digest* digest,
-                                      LevelCollisionIdentity::Cost& cost, bool config, bool allow_pipeline) {
+                                      LevelCollisionIdentity::Cost& cost, bool config, bool allow_pipeline,
+                                      LevelCollisionWalk* walk, uint64_t deadline) {
     auto& io = config ? cost.config_io_us : cost.package_io_us;
     auto& cpu = config ? cost.config_sha_us : cost.package_sha_us;
     auto& bytes = config ? cost.config_bytes : cost.package_bytes;
@@ -285,9 +294,11 @@ bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, S
     const bool versioned=file_version(path,before);
     io+=wall_us()-start;
     if (!versioned) return false;
+    const bool resume = walk && walk->reading;
+    if (resume && (walk->reading->path != path || walk->reading->version != before)) return false;
     const auto path_key=sha_text(path);
     const auto cached=entries_.find(path_key);
-    if (cached!=entries_.end() && cached->second.version==before) {
+    if (!resume && cached!=entries_.end() && cached->second.version==before) {
         *size=before[0]; *digest=cached->second.digest;
         if (!config) ++cost.package_hits;
         if (cached->second.sampled) ++cost.sample_hits;
@@ -295,7 +306,7 @@ bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, S
         return true;
     }
 
-    if (!config && !samples_.empty()) {
+    if (!resume && !config && !samples_.empty()) {
         start = wall_us();
         std::string sample;
         if (!fingerprint(path, before[0], sample, cost.sample_bytes) ||
@@ -312,7 +323,7 @@ bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, S
         // Unlisted packages still require the original full-file digest.
     }
     start=wall_us();
-    auto file = vfs::File::open(path);
+    auto file = resume ? std::move(walk->reading->file) : vfs::File::open(path);
     if (!file) return false;
     auto close = [&] { file.reset(); };
     auto snapshot = [&](FileVersion& v) { return file->version(v); };
@@ -322,17 +333,45 @@ bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, S
         arrival_read(count);
         return !count && file->tell() < file->size() ? -1 : int64_t(count);
     };
-    ++files;
+    if (!resume) ++files;
     bool ok=snapshot(opened) && opened==before;
     io+=wall_us()-start;
     CollisionSourceRead stream;
-    ok=ok && stream.run(read,before[0],allow_pipeline && !config);
-    io+=stream.io_us;
-    cpu+=stream.sha_us;
-    bytes+=stream.bytes;
-    if (stream.pipelined) {
-        cost.pipeline_bytes+=stream.bytes;
-        cost.pipeline_overlap_us+=stream.overlap_us;
+    if (resume || (walk && deadline && !config)) {
+        if (!ok) return false;
+        if (!resume) {
+            walk->reading = std::make_shared<LevelCollisionWalk::SourceRead>();
+            walk->reading->path = path;
+            walk->reading->version = before;
+        }
+        auto& pending = *walk->reading;
+        while (file->tell() < before[0]) {
+            const auto count = size_t(std::min<uint64_t>(sizeof pending.block, before[0] - file->tell()));
+            start = wall_us();
+            if (read(pending.block, count) != int64_t(count)) return false;
+            const auto loaded = wall_us();
+            io += loaded - start;
+            pending.sha.update(pending.block, count);
+            cpu += wall_us() - loaded;
+            bytes += count;
+            if (deadline && file->tell() < before[0] && step_watch.mark("source hash") >= deadline) {
+                pending.file = std::move(file);
+                return true;
+            }
+        }
+        if (read(pending.block, 1) != 0) return false;
+        stream.bytes = file->tell();
+        stream.digest = pending.sha.digest();
+        walk->reading.reset();
+    } else {
+        ok=ok && stream.run(read,before[0],allow_pipeline && !config);
+        io+=stream.io_us;
+        cpu+=stream.sha_us;
+        bytes+=stream.bytes;
+        if (stream.pipelined) {
+            cost.pipeline_bytes+=stream.bytes;
+            cost.pipeline_overlap_us+=stream.overlap_us;
+        }
     }
     start=wall_us();
     ok=ok && stream.bytes==before[0] && snapshot(after) && after==before;
@@ -577,8 +616,10 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
                 package = p.get();
             }
             if (!package) return fail("collision source absent: "+name);
-            if (package->source_path().empty() || !hashes->hash(package->source_path(),&n,&hash,out->cost,false,format==3 && hash_pipeline))
+            if (package->source_path().empty() ||
+                !hashes->hash(package->source_path(), &n, &hash, out->cost, false, format == 3 && hash_pipeline, walk, deadline))
                 return fail("cannot hash collision source: "+name);
+            if (w.reading) return true;
             if (n!=package->file_size()) return fail("collision source changed: "+name);
             text(key,name);source(key,n,hash);out->sources.push_back(name);
             ++w.cursor;

@@ -957,6 +957,8 @@ private:
         Vec3 at;
         float radius_sq;
         bool far = false;  // out of reach: only its distance is looked at
+        float approach_sq = 0;
+        bool hinted = false;
     };
     std::vector<RangedAmbient> ranged_ambients_;
     bool ambient_touched_ = false;  // a script has started or stopped one of them

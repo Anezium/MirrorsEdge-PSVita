@@ -2,6 +2,7 @@
 #pragma once
 #include "vm.h"  // Vec3
 
+#include <cmath>
 #include <cstdint>
 
 namespace amr {
@@ -15,6 +16,24 @@ struct HullView {
     const Vec3* edges;  // directions of length 1
     uint32_t edge_count;
 };
+
+template<class Facing>
+uint32_t hull_contact_side(const uint16_t* triangles, uint32_t count, Facing facing) {
+    if (count < 2) return count ? triangles[0] : 0;
+    uint32_t side = triangles[0];
+    float best = facing(side);
+    // No comparison beats an unordered first score. Preserve the first side
+    // and the original tolerance, including for nearly coincident faces.
+    if (std::isnan(best)) return side;
+    for (uint32_t i = 1; i < count; ++i) {
+        const float candidate = facing(triangles[i]);
+        if (candidate > best + 1e-4f) {
+            side = triangles[i];
+            best = candidate;
+        }
+    }
+    return side;
+}
 
 struct HullAnswer {
     enum Kind : uint8_t {

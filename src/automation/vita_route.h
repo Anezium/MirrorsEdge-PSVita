@@ -73,6 +73,14 @@ public:
         finish(game,v);
         return pad;
     }
+    void chapter_transition(Sp01VitaSession& game) {
+        if (done()) return;
+        const auto v = observe(game, false);
+        if (!player.chapter_transition(v)) return;
+        // No more frames will be drawn, so do not queue another screenshot.
+        report.gap = route_gap.load();
+        record(report, game, v, player);
+    }
     // The menus have asked for another map, and the world goes away after this: the last tick of the route, and its last row.
     void leave(Sp01VitaSession& game, const MeMenuOrder& order) {
         auto v = observe(game,player.needs_film());

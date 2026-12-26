@@ -50,6 +50,9 @@ public:
     std::vector<ReadMark> take_marks();
     // True while a request holds the reader. A host can wait for a cancelled one.
     bool busy(bool wait = false);
+    // A cancelled read still owns its buffers. Only an unpaced host run
+    // can afford to wait for them before starting the required mesh batch.
+    bool meshes_busy(bool ahead, bool realtime) { return busy(!ahead && !realtime); }
 private:
     bool start(const std::string& level, const std::string& path, const CollisionFiles& collision = {});
     struct Impl;

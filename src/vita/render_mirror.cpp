@@ -69,7 +69,7 @@ void Renderer::bind_mirrors() {
         if (!mirror) continue;
         m.of_material.resize(materials.size(), -1);
         m.of_material[base] = int16_t(m.known.size());
-        m.known.push_back({*mirror, i});
+        m.known.push_back({*mirror, i, int(base)});
     }
     // Without its mirror a surface keeps the look that stands for one.
     for (const auto& [base, look] : under)
@@ -99,9 +99,15 @@ void Renderer::prepare_mirror(const std::vector<SceneDraw>& draws, const Camera&
         }
         float away = 0;
         for (int k = 0; k < 3; ++k) away += (eye[k] - mirror.place[k]) * (eye[k] - mirror.place[k]);
-        if (away < least) least = away, m.shown = at;
+        if (away < least) {
+            least = away;
+            m.shown = at;
+            // All further surfaces refer to this same picture.
+            if (m.known.size() == 1) break;
+        }
     }
     if (m.shown < 0) {
+        if (mirror_half_rate) m.pace = {};
         mirror_in_sight.set({});
         return;
     }
@@ -113,7 +119,7 @@ void Renderer::prepare_mirror(const std::vector<SceneDraw>& draws, const Camera&
     // Two mirrors that show in turn share the picture.
     if (m.drawn != m.shown) m.pace = {};
     m.pace.seconds = mirror.rate > 0 ? 1. / mirror.rate : INFINITY;
-    if (!m.pace.due(seconds, eye)) return;
+    if (!m.pace.mirror_due(seconds, eye, mirror_half_rate)) return;
     auto view = mirrored_view(camera, aspect, m.picture.height, plane);
     view.reach = mirror.reach;
     view.people = true;
@@ -133,10 +139,8 @@ void Renderer::draw_mirror(const std::vector<SceneDraw>& draws, const float* wvp
     for (int k = 0; k < 3; ++k) light[k] = material.loi_color[k] * (m.picture.exposure > 0 ? exposure_ / m.picture.exposure : 1.f);
     const float pixel[4] = {1.f / float(width), 1.f / float(height), m.picture.exposure, 0};
     bool first = true;
-    const auto draw = [&](const SceneDrawOrder& entry) {
+    const auto draw = [&](const MirrorSurfaces::Row& entry) {
         const auto& d = draws[entry.index];
-        if (d.material_index < 0 || size_t(d.material_index) >= m.of_material.size() ||
-            m.of_material[size_t(d.material_index)] != m.shown) return;
         const auto picture = tables_.picture(d);
         if (first) {
             sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
@@ -166,8 +170,7 @@ void Renderer::draw_mirror(const std::vector<SceneDraw>& draws, const float* wvp
                         : static_cast<const void*>(index_base_ + d.first_index), d.index_count);
         ++draw_calls_;
     };
-    for (const auto& entry : opaque_order_) draw(entry);
-    for (const auto& entry : masked_order_) draw(entry);
+    for (const auto& entry : m.surfaces.rows) draw(entry);
     if (!first) sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
 }
 

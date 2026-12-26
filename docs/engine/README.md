@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 179)
+## Optimisations (`perf`, 180)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -172,6 +172,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Bind navigation fields per search and group walking sweeps](perf-path-fields.md) | engine-in-game-file | vita-measured | One controller can retry a blocked route and walk probe every tick. |
 | [Bind repeated movement and firing reads by class](perf-native-field-reads.md) | engine-in-game-file | host-proven | Walking, velocity integration and bot fire decisions repeatedly resolve the same field names on the same pawn or controller. |
 | [Bound animated bodies before sampling the trace pose](perf-skeletal-line-reach.md) | engine-in-game-file | host-proven | Short footstep traces built poses for bots across the room. |
+| [Budget mesh reads, ambient sound and secondary views on a running frame](perf-stream-and-draw-budget.md) | engine-in-game-file | host-proven | The last pad tick can end a chapter before the route reads its final event. |
 | [Check nearby movers once per walking substep](perf-walking-mover-window.md) | engine-in-game-file | host-proven | Office has 221 moving meshes. |
 | [Do not pose a looping prop whose whole clip is out of view](perf-prop-clip-bounds.md) | engine-in-game-file | host-proven | A placed object that plays a looping clip (a flag, a fan) was posed on every frame, wherever it was. |
 | [Do not skin characters that are out of view or did not move](perf-skin-only-what-changed.md) | engine-in-game-file | host-proven | Cinematics place many skeletal actors, and most of them are behind the camera or stand still. |

@@ -40,6 +40,10 @@ class World;
 
 // Mirror's Edge: build each pose whole, not as a plan that gives the bones asked for.
 extern bool pose_chain_slow;
+extern bool defer_unseen;
+inline bool defer_unseen_pose(float now, float rendered, bool always_update) {
+    return !always_update && now - rendered > 1.f;
+}
 // The feet keep the pose of the clip on a slope, as before. feet_off.flag, ME_FEET_OFF.
 extern bool feet_off;
 // The tick of a tree visits each node, also those that have no weight and do nothing. idle_nodes_slow.flag

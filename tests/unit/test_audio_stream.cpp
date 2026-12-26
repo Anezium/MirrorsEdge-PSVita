@@ -277,6 +277,9 @@ TEST(audio_stream_reads_a_zone_ahead_inside_its_budget) {
         if (warm) CHECK(wave->state == AudioWave::State::Ready && wave->bytes.size() == (i == 400 ? 64 * 260u : bytes));
         return warm;
     };
+    // An approaching sound cannot evict a scheduled voice from a full bank.
+    feed->approach("Test|401");
+    wait();
     CHECK(ready(0) && ready(int(fits) - 1) && !ready(int(fits)) && !ready(299));
     CHECK_EQ(feed->warm_bytes(), (fits - 2) * bytes);
     // The room of the two is for the next two of the list.
@@ -387,4 +390,42 @@ TEST(audio_stream_holds_a_payload_once_whatever_its_names) {
     CHECK(amrtest::wait_for_reads([&] { return !feed->warming(); }));
     CHECK_EQ(feed->warm_bytes(), shot + long_head);
     mixer.shutdown_output();
+}
+
+TEST(audio_stream_approach_reads_one_head_before_the_card_stalls) {
+    amrtest::TempDir dir("audio-approach-XXXXXX");
+    std::vector<Wave> waves{make_wave("Far", 512 * 700, 1), make_wave("Close", 50000, 1)};
+    auto bank = make_bank(dir.path + "/audio.vap", waves);
+    if (!bank) return;
+    for (bool approach : {false, true}) {
+        AudioMixer mixer;
+        mixer.set_bank(bank);
+        CHECK(mixer.configure_output(true, {}));
+        CHECK(mixer.start_feed(false));
+        const auto feed = mixer.feed();
+        AudioAsset asset;
+        for (const auto& w : waves) {
+            CHECK(bank->find(w.asset.key(), &asset));
+            asset.head = AudioStream::head_bytes(asset);
+            if (!approach) continue;
+            feed->approach(w.asset.key());
+            CHECK(amrtest::wait_for_reads([&] { return !feed->warming(); }));
+            CHECK_EQ(feed->warm_bytes(), asset.resident());
+        }
+        feed->pause(true);
+        bool warm = false;
+        auto wave = feed->take(asset, warm);
+        CHECK_EQ(warm, approach);
+        CHECK_EQ(wave->state.load() == AudioWave::State::Ready, approach);
+        CHECK_EQ(feed->warm_bytes(), 0u);
+        mixer.add_asset(asset, wave, asset.resident());
+        CHECK(mixer.play(plan_of(waves.back(), 1, 1.f), "Cue", "Ambient", nullptr) != 0);
+        for (int i = 0; i < 3; ++i) {
+            mixer.tick(1.f / 30);
+            mixer.flush_output();
+        }
+        CHECK_EQ(mixer.stats().late_frames, approach ? 0u : 4800u);
+        feed->pause(false);
+        mixer.shutdown_output();
+    }
 }

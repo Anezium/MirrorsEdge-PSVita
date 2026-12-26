@@ -3651,7 +3651,9 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                             which = h;
                         }
                     }
-                    if (!point && query && query->first_found) {
+                    // A ray starting inside has the earliest possible time.
+                    // Another hull of this instance cannot replace it on a tie.
+                    if (!point && ((query && query->first_found) || (!any && ray && first.time == 0.f))) {
                         pass = 2;
                         break;
                     }
@@ -3669,9 +3671,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                     };
                     const auto& group = group_of(which->source);
                     const uint16_t* triangles = view.hull_triangles + which->triangle;
-                    uint32_t side = which->triangles ? triangles[0] : 0;
-                    for (uint32_t i = 1; i < which->triangles; ++i)
-                        if (facing(triangles[i]) > facing(side) + 1e-4f) side = triangles[i];
+                    const uint32_t side = hull_contact_side(triangles, which->triangles, facing);
                     const auto ordinal = part.triangles[side].ordinal;
                     const uint32_t rank = alc3::rank_at(view.rank, in.first_id + side);
                     CollisionHit contact{true, point ? 0.f : first.time, point ? aside : add(start, mul(dir, first.time)), first.normal,

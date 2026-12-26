@@ -2,6 +2,8 @@
 #include "temp_dir.h"
 #include "pkg_builder.h"
 #include "core/async_package_loader.h"
+#include "core/streaming.h"
+#include "core/world.h"
 #include "core/arrival_timing.h"
 #include "core/instance.h"
 #include "core/body_blob.h"
@@ -301,3 +303,86 @@ TEST(async_package_repeated_private_tables_survive_owner_unload_churn) {
         }
     }
 }
+
+#ifndef _WIN32
+namespace {
+template<class Make>
+decltype(auto) with_slow_reader(Make make) {
+    struct Restore {
+        const char* old = std::getenv("AMR_ASYNC_DELAY_US");
+        const std::string saved = old ? old : "";
+        ~Restore() {
+            if (old) setenv("AMR_ASYNC_DELAY_US", saved.c_str(), 1);
+            else unsetenv("AMR_ASYNC_DELAY_US");
+        }
+    } restore;
+    setenv("AMR_ASYNC_DELAY_US", "260000", 1);
+    return make();
+}
+}
+
+#ifdef AMR_TEST_SWITCHES
+namespace {
+enum class Budget { Fixed, Elastic, Model, Untimed };
+void check_cancelled_mesh_tick(Budget budget) {
+    Fixture f;
+    f.write();
+    auto package = Package::load_file(f.dir + "/Level.upk", Package::Mode::kStream, nullptr);
+    CHECK(package != nullptr);
+    if (!package) return;
+    Linker lk;
+    Vm vm(lk);
+    World world(lk, vm);
+    LevelStreamGate gate;
+    Streaming stream(lk, vm, world);
+    stream.set_display_gate(gate);
+    stream.set_stock_kismet_actions(true);
+    stream.set_slice_units(8192);
+    auto ignore = [](const Streaming::ArrivalHooks::Levels&) {};
+    stream.set_arrival_hooks({ignore, ignore, ignore});
+    const auto& source = *package;
+    auto& reader = with_slow_reader([&]() -> auto& {
+        return stream.stage_mesh_batch_for_test(std::move(package));
+    });
+
+    CHECK(reader.start_meshes(source, {0}, AsyncPackageLoader::kBudget));
+    reader.cancel(source.name());
+    if (budget == Budget::Model) stream.simulate(std::make_shared<StreamModel>());
+    if (budget == Budget::Elastic) stream.set_tick_end(activation_clock() + 10000);
+    else if (budget != Budget::Untimed) stream.set_slice_time(10000);
+    stream.tick(1);
+    CHECK_EQ(gate.entries().size(), 1u);
+    if (gate.entries().empty()) return;
+    const auto& entry = gate.entries().begin()->second;
+    if (budget == Budget::Fixed || budget == Budget::Elastic) {
+        // Check ownership and publication, independent of host stopwatch resolution.
+        CHECK(reader.busy());
+        CHECK(!entry.game_ready);
+        CHECK(!reader.busy(true));
+        stream.tick(2);
+    }
+    CHECK(entry.game_ready);
+    CHECK(!reader.busy());
+}
+}
+TEST(async_package_streaming_fixed_cancelled_mesh) { check_cancelled_mesh_tick(Budget::Fixed); }
+TEST(async_package_streaming_elastic_cancelled_mesh) { check_cancelled_mesh_tick(Budget::Elastic); }
+TEST(async_package_streaming_model_cancelled_mesh) { check_cancelled_mesh_tick(Budget::Model); }
+TEST(async_package_streaming_untimed_cancelled_mesh) { check_cancelled_mesh_tick(Budget::Untimed); }
+#endif
+
+TEST(async_package_realtime_mesh_request_yields_to_cancelled_reader) {
+    Fixture f;
+    f.write();
+    auto worker = with_slow_reader([&] { return AsyncPackageLoader(f.dir, ""); });
+    CHECK(worker.start_bodies("Level", f.dir + "/Level.upk"));
+    worker.cancel("Level");
+    CHECK(worker.meshes_busy(false, true));
+    CHECK(!worker.meshes_busy(false, false));
+    CHECK(worker.start_bodies("Level", f.dir + "/Level.upk"));
+    AsyncPackageLoader::Result read;
+    unsigned units = 8192;
+    CHECK(worker.poll_bodies("Level", units, read));
+    CHECK(read.package != nullptr);
+}
+#endif

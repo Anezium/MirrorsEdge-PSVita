@@ -3372,6 +3372,10 @@ void AudioRuntime::scan_ambients() {
             state.location = loc;
             state.volume = volume;
             ranged_ambients_.push_back({comp, &state, loc, state.ambient_radius_sq});
+            if (mixer_.feed_ && state.ambient_radius_sq > 0) {
+                const float reach = std::sqrt(state.ambient_radius_sq) + 256.f;
+                ranged_ambients_.back().approach_sq = reach * reach;
+            }
         }
         if (id) {
             ++stats_.ambient_started;
@@ -3526,7 +3530,25 @@ void AudioRuntime::update_ambient_ranges(float dt) {
     };
     for (auto& ranged : ranged_ambients_) {
         // Most of the hundreds of machines of a level are asleep, far away.
-        if (ranged.far && distance(ranged.at) >= ranged.radius_sq) continue;
+        if (ranged.far) {
+            const float d = distance(ranged.at);
+            if (d >= ranged.radius_sq) {
+                // Read only a wave of the captured cue. Building another
+                // plan here would advance the random choices and the ducks.
+                if (d >= ranged.approach_sq) ranged.hinted = false;
+                else if (!ranged.hinted && mixer_.feed_ && ranged.state->ambient_pending) {
+                    ranged.hinted = true;
+                    auto cue = cues_.find(ranged.state->cue);
+                    if (cue != cues_.end()) for (const auto& node : cue->second.info.nodes) {
+                        if (node.wave_object.empty() || node.wave_package.empty()) continue;
+                        mixer_.feed_->approach(node.wave_package + "|" + node.wave_object);
+                        break;
+                    }
+                }
+                continue;
+            }
+            ranged.hinted = false;
+        }
         auto* comp = ranged.component;
         auto& state = *ranged.state;
         ranged.far = false;

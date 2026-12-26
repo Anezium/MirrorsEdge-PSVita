@@ -23,6 +23,20 @@ float me_level_size(const NpcSphere& bounds, const LevelView& view);
 // a level lighter than it must also pass the hysteresis.
 int me_choose_level(float size, int drawn, const AliceLevelRule* rules, int count);
 
+// Keep the full near side of a vehicle, also when its centre is far away.
+inline bool distant_mesh(const NpcSphere& bounds, const LevelView& view) {
+    const auto& p = bounds.center;
+    const float depth = (p.x - view.eye.x) * view.forward.x + (p.y - view.eye.y) * view.forward.y +
+                        (p.z - view.eye.z) * view.forward.z;
+    return view.screen > 0 && bounds.radius > 0 && depth > 1500.f + bounds.radius;
+}
+
+inline int prop_level(const NpcSphere& bounds, const LevelView& view, int drawn,
+                      const std::vector<AliceLevelRule>& rules) {
+    if (rules.empty() || !distant_mesh(bounds, view)) return 0;
+    return me_choose_level(me_level_size(bounds, view), drawn, rules.data(), int(rules.size()));
+}
+
 // Bounds of a component that has a physics asset: the box around its bodies in
 // the current pose, not the sphere of the mesh.
 class MePhysicsBounds {

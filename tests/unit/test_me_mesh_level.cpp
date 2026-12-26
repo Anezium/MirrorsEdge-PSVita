@@ -100,3 +100,23 @@ TEST(me_mesh_level_bounds_without_a_physics_asset) {
     physics.read(nullptr, mesh);
     CHECK(!physics.bounds({{Quat{}, {}}}, placement, &none));
 }
+
+TEST(me_mesh_level_distant_uses_depth_and_keeps_near_edge) {
+    const LevelView view{{0,0,0},{1,0,0},480};
+    CHECK(!distant_mesh({{1500,5000,0},10}, view));
+    CHECK(!distant_mesh({{1600,0,0},100}, view));
+    CHECK(!distant_mesh({{-2000,0,0},10}, view));
+    CHECK(!distant_mesh({{2000,0,0},0}, view));
+    CHECK(distant_mesh({{1601,0,0},100}, view));
+    CHECK(!distant_mesh({{1601,0,0},100}, {}));
+}
+
+TEST(me_mesh_level_prop_uses_authored_levels_and_returns_to_full_detail) {
+    const LevelView view{{0,0,0},{1,0,0},480};
+    const std::vector<AliceLevelRule> rules{{.3f,.02f},{.15f,.02f}};
+    CHECK_EQ(prop_level({{2500,0,0},100}, view, 0, rules), 2);
+    CHECK_EQ(prop_level({{2500,0,0},350}, view, 0, rules), 1);
+    CHECK_EQ(prop_level({{2500,0,0},600}, view, 2, rules), 0);
+    CHECK_EQ(prop_level({{1500,0,0},100}, view, 2, rules), 0);
+    CHECK_EQ(prop_level({{2500,0,0},100}, view, 0, {}), 0);
+}

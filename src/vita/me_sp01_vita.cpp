@@ -202,6 +202,7 @@ void note_prop_clip(bool, bool) {}
 }  // namespace
 
 bool npc_scan_slow = std::getenv("ME_NPC_SCAN_SLOW") != nullptr;
+bool distant_levels = std::getenv("ME_DISTANT_LEVELS") != nullptr;
 bool prop_clips_slow = std::getenv("ME_PROP_CLIPS_SLOW") != nullptr;
 
 #if !ME_HOST_CHECKS
@@ -1100,13 +1101,21 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
         return false;
     };
     auto publish = [&](PropDraw& draw, const PropActor& prop) {
-        // A prop at rest keeps its vertices from the last frame.
-        const bool same = draw.serial && draw.component == prop.component && draw.mesh == prop.mesh &&
+        const bool retained = draw.component == prop.component && draw.mesh == prop.mesh;
+        int level = 0;
+        const auto& rules = levels_[size_t(prop.mesh)].rules;
+        if (distant_levels && !rules.empty() && frustum && !frustum->mirrored) {
+            const auto sphere = npc_world_sphere(npc_rigs_[size_t(prop.mesh)].bounds, prop_palette_.front());
+            level = prop_level(sphere, level_view_, retained ? draw.level : 0, rules);
+        }
+        // A prop at rest keeps its vertices until the camera changes its level.
+        const bool same = draw.serial && retained && draw.level == level &&
                           draw.palette.size() == prop_palette_.size() &&
                           !std::memcmp(draw.palette.data(), prop_palette_.data(), prop_palette_.size() * sizeof(Mat4));
         if (!same) {
             draw.component = prop.component;
             draw.mesh = prop.mesh;
+            draw.level = level;
             draw.palette.swap(prop_palette_);
             if (skin_layout_ == SkinLayout::Lines) draw.bones.build(draw.palette);
             else me_skin::normal_palette(draw.palette, draw.normals);
@@ -1410,9 +1419,19 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         runtime.gun_serial = runtime.pose_serial;
         runtime.relevel = false;
         if (levels_[size_t(row.mesh)].first >= 0) {
-            if (later && bind_level(w, runtime.body, row.component, row.mesh))
+            if (later && bind_level(w, runtime.body, row.component, row.mesh)) {
+                // These bounds drive rendering only. Shadows need the exact
+                // centre and a mirror has another eye, so keep both on the full path.
+                if (distant_levels && !people_shadows && !frustum.mirrored &&
+                    live_tree->some_component_bones(BoneSet::first(1), &level_pose_)) {
+                    const auto sphere = me_mesh_bounds(cooked, level_pose_, row.placement);
+                    if (distant_mesh(sphere, level_view_)) {
+                        runtime.body.bounds = sphere;
+                        continue;
+                    }
+                }
                 live_tree->some_component_bones(runtime.body.physics.bones(), &level_pose_);
-            else level_pose_ = runtime.pose;
+            } else level_pose_ = runtime.pose;
             for (size_t bone = 0; !runtime.component_pose && bone < level_pose_.size(); ++bone)
                 if (cooked.bones[bone].parent >= 0)
                     level_pose_[bone] = xform_mul(level_pose_[size_t(cooked.bones[bone].parent)], level_pose_[bone]);
@@ -1710,7 +1729,9 @@ int Sp01VitaCharacters::draw_mesh(size_t slot) const {
         return slot < live_npcs_.size() && live_npcs_[slot].visible
             ? level_mesh(live_npcs_[slot].mesh, live_npcs_[slot].level) : -1;
     if (slot < kFirstProp) return weapons_[slot - kPlayerWeapon].mesh;
-    return slot < kMaxDraws ? prop_draws_[slot - kFirstProp].mesh : -1;
+    if (slot >= kMaxDraws) return -1;
+    const auto& prop = prop_draws_[slot - kFirstProp];
+    return prop.mesh < 0 ? -1 : level_mesh(prop.mesh, prop.level);
 }
 
 // A weapon without a line in weapons.list fits in every row. A larger one gets a row for each man who can hold it. When
@@ -1923,7 +1944,7 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         auto* out = destination(i, prop.serial);
         if (!out) return false;
         if (retained && retained->rows[i].output == out && retained->rows[i].serial == prop.serial) continue;
-        const auto& mesh = npcs[size_t(prop.mesh)];
+        const auto& mesh = npcs[size_t(level_mesh(prop.mesh, prop.level))];
         last_npc_skin_vertices_ += mesh.vertices.size();
         last_npc_upload_vertices_ += mesh.vertices.size();
         segments[count++] = {&mesh, &prop.palette, &prop.normals, out, nullptr, lines ? &prop.bones : nullptr};

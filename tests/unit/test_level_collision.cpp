@@ -153,6 +153,51 @@ TEST(level_collision_sliced_identity_matches_live_inputs) {
     CHECK_EQ(sliced.cost.graph_objects, reference.cost.graph_objects);
 }
 
+TEST(level_collision_cold_source_respects_the_frame_deadline) {
+    amrtest::PkgBuilder pkg;
+    const auto core = pkg.import("Core", "Package", 0, "Core");
+    const auto cls = pkg.import("Core", "Class", core, "Object");
+    pkg.add_export(cls, 0, 0, "Mesh");
+    File source;
+    auto bytes = pkg.build();
+    bytes.resize(256 * 1024 + 13, 42);
+    source.write(bytes);
+    Linker lk;
+    std::string why;
+    lk.add_package(Package::load_file(source.path, &why));
+    CHECK(lk.link());
+    const auto& level = lk.packages().front()->name();
+    LevelCollisionIdentity reference;
+    CHECK(level_collision_identity(lk, level, "", &reference, &why, nullptr, 3));
+    for (int mode : {0, 1, 2}) {
+        LevelCollisionSourceHashes hashes;
+        LevelCollisionWalk walk;
+        LevelCollisionIdentity sliced;
+        unsigned visits = 0;
+        while (walk.phase != LevelCollisionWalk::Done && ++visits < 64) {
+            const auto before = sliced.cost.package_bytes;
+            CHECK(level_collision_identity(lk, level, "", &sliced, &why, &hashes, 3, true, nullptr, &walk, 1));
+            CHECK(sliced.cost.package_bytes - before <= 16384);
+            if (!mode || !sliced.cost.package_bytes || sliced.cost.package_bytes >= bytes.size()) continue;
+            if (mode == 2) {
+                bytes.push_back(1);
+                source.write(bytes);
+            }
+            // A restore drains an unfinished read and still checks its original version.
+            CHECK_EQ(level_collision_identity(lk, level, "", &sliced, &why, &hashes, 3, true, nullptr, &walk), mode == 1);
+            if (mode == 2) {
+                CHECK(sliced.digest.empty());
+                return;
+            }
+        }
+        CHECK(visits < 64);
+        CHECK_EQ(sliced.cost.package_files, 1u);
+        CHECK_EQ(sliced.cost.package_bytes, bytes.size());
+        CHECK(sliced.key == reference.key && sliced.digest == reference.digest);
+    }
+    CHECK(false);  // the change during a read was never exercised
+}
+
 TEST(level_collision_identity_ignores_unrelated_residency_and_slot_ids) {
  amrtest::PkgBuilder one,two;
  auto raw_object=[](amrtest::PkgBuilder& b){int core=b.import("Core","Package",0,"Core");return b.import("Core","Class",core,"Object");};

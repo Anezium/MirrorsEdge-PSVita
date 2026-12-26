@@ -130,6 +130,8 @@ struct AudioFeed::Impl {
     std::vector<std::weak_ptr<AudioStream>> streams;  // sync
     std::unordered_map<uint64_t, Warm> cache;         // sync. By payload
     std::unordered_map<uint64_t, Given> given;        // sync. By payload
+    std::string approaching;  // sync. Newer hints replace unstarted ones
+    uint64_t nearby = 0;     // sync. At most one extra cached payload
     std::string label;                                // sync. The next list
     bool again = false;                               // sync. The game let go a wave of the list
     bool dropped = false;                             // sync. A wave of the list had no room
@@ -162,7 +164,8 @@ struct AudioFeed::Impl {
     bool make_room(size_t bytes, size_t least) {
         while (held + warm_bytes + ring_bytes + bytes > kMaxBytes) {
             uint64_t payload = 0;
-            if (!before.empty()) {
+            if (nearby) payload = std::exchange(nearby, 0);
+            else if (!before.empty()) {
                 payload = before.back().payload;
                 before.pop_back();
             } else if (keep > least) payload = list[--keep].payload;
@@ -204,6 +207,17 @@ struct AudioFeed::Impl {
         keep = list.size();  // any of them can already be there
     }
 
+    void cache_first(Request& request) {
+        const auto bytes = request.asset.resident();
+        request.wave = std::make_shared<AudioWave>();
+        cache[request.asset.payload()] = {request.wave, bytes};
+        warm_bytes += bytes;
+        sync.unlock();
+        read_first(request);
+        request = {};
+        sync.lock();
+    }
+
     // One wave of the list, or false at its end. Called and left with the lock.
     bool warm_one() {
         if (!label.empty()) {
@@ -211,6 +225,25 @@ struct AudioFeed::Impl {
             sync.unlock();
             next_list(name);
             sync.lock();
+            return true;
+        }
+        if (!approaching.empty()) {
+            Request request;
+            if (!bank->find(std::exchange(approaching, {}), &request.asset)) return true;
+            const auto payload = request.asset.payload();
+            if (cache.count(payload) || given.count(payload)) return true;
+            if (auto old = cache.find(nearby); old != cache.end()) {
+                warm_bytes -= old->second.bytes;
+                cache.erase(old);
+            }
+            nearby = 0;
+            request.asset.head = AudioStream::head_bytes(request.asset);
+            const auto bytes = request.asset.resident();
+            // A hint only uses spare room. Never displace the scheduled
+            // voices or the rings of streams already playing.
+            if (held + warm_bytes + ring_bytes + bytes > kMaxBytes) return true;
+            nearby = payload;
+            cache_first(request);
             return true;
         }
         // Room is back when the largest ring fits again. Less would read the same waves with every ring that comes and goes.
@@ -227,6 +260,11 @@ struct AudioFeed::Impl {
                 return true;
             }
             const Row row = list[at];
+            if (row.payload == nearby) {
+                nearby = 0;  // the scheduled list now owns this head
+                keep = std::max(keep, ++at);
+                continue;
+            }
             if (cache.count(row.payload) || given.count(row.payload)) { ++at; continue; }
             Request request;
             bank->find(row.key, &request.asset);
@@ -235,13 +273,7 @@ struct AudioFeed::Impl {
             // A large wave that does not fit leaves room for shorter ones.
             if (!make_room(bytes, at)) { dropped = true; ++at; continue; }
             keep = std::max(keep, ++at);
-            request.wave = std::make_shared<AudioWave>();
-            cache[row.payload] = {request.wave, bytes};
-            warm_bytes += bytes;
-            sync.unlock();
-            read_first(request);
-            request = {};
-            sync.lock();
+            cache_first(request);
             return true;
         }
         make_room(0, 0);
@@ -343,6 +375,7 @@ std::shared_ptr<AudioWave> AudioFeed::take(const AudioAsset& asset, bool& warm, 
     if (!wave) given.whole = false;
     if (!wave && have) wave = std::make_shared<AudioWave>(std::move(*have));
     if (auto it = impl_->cache.find(asset.payload()); it != impl_->cache.end()) {
+        if (impl_->nearby == asset.payload()) impl_->nearby = 0;
         auto& found = it->second.wave;
         if (!wave && found->state.load(std::memory_order_acquire) != AudioWave::State::Failed) wave = std::move(found);
         impl_->warm_bytes -= it->second.bytes;
@@ -375,6 +408,14 @@ void AudioFeed::forget(const AudioAsset& asset) {
 }
 
 void AudioFeed::set_held(size_t bytes) { impl_->held = bytes; }
+
+void AudioFeed::approach(std::string key) {
+    impl_->sync.lock();
+    impl_->approaching = std::move(key);
+    impl_->warming = true;
+    impl_->sync.signal();
+    impl_->sync.unlock();
+}
 
 void AudioFeed::warm(const std::string& label) {
     impl_->sync.lock();

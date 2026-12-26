@@ -57,6 +57,7 @@
 #include "script.h"
 
 namespace amr {
+bool defer_unseen = std::getenv("ME_DEFER_UNSEEN") != nullptr;
 bool pose_chain_slow = std::getenv("ME_POSE_CHAIN_SLOW") != nullptr;
 bool feet_off = std::getenv("ME_FEET_OFF") != nullptr;
 bool nodes_slow = std::getenv("ME_NODES_SLOW") != nullptr;
@@ -6776,6 +6777,30 @@ void AnimTreeRuntime::place_attached() {
     if (attached.num) me_place_attached(*impl_->world, attached, impl_->component);
 }
 
+namespace {
+bool unseen_mesh(AnimTreeRuntime::Impl* im) {
+    if (!im->is_me() || im->td_pawn_slots() || !im->foot_controls.empty() ||
+        !im->world->is_live(im->owner))
+        return false;
+    // A held weapon follows its wearer. First-person meshes may never
+    // receive a render stamp, even when they fill the screen.
+    Object* actor = im->on_weapon ? state_pawn(im) : nullptr;
+    if (actor && class_is(actor, "TdPlayerPawn")) return false;
+    if (!actor) actor = im->owner;
+    const auto now = im->world->get_float(im->world->world_info(), "TimeSeconds");
+    if (!defer_unseen_pose(now, im->world->get_float(actor, "LastRenderTime"),
+                           cached_bool(im, im->component, "bUpdateSkelWhenNotRendered"))) return false;
+    // Planning publishes AnimSeq even on a stopped node. Let it resolve
+    // any changed clip before deferring the next pose.
+    for (size_t i = 0; i < im->has_sequence.size(); ++i) {
+        if (!im->has_sequence[i]) continue;
+        const auto name = read_name(node_object(im, int(i)), im->node_props[i].anim_seq_name);
+        if (name != im->node_sequence_name[i] || (!name.none() && !im->node_sequences[i])) return false;
+    }
+    return true;
+}
+}  // namespace
+
 void AnimTreeRuntime::tick(float dt) {
     if (!init_runtime(impl_)) return;
     post_init_tree(impl_);
@@ -6823,10 +6848,21 @@ void AnimTreeRuntime::tick(float dt) {
         const uint8_t mode = cached_byte(impl_, mesh, "RootMotionMode");
         impl_->planned = false;
         const bool turns = clips_turn(impl_) && cached_byte(impl_, mesh, "RootMotionRotationMode") == 1;
-        if (impl_->td_bot && !frame_observer() && mode == kRmmIgnore && !changes && !turns) {
+        // Bots already defer this work. Other meshes use the PC visibility
+        // clock (00D24B60) after the graph, controls and notifies have run.
+        const bool may_defer = !frame_observer() && mode == kRmmIgnore && !changes && !turns;
+        const bool unseen = may_defer && defer_unseen && unseen_mesh(impl_);
+        if (may_defer && (impl_->td_bot || unseen)) {
             // With ignored root motion, defer only per-bone sampling until
             // a script, effect or draw needs it. Pending mode changes and
             // trace observers still need a full evaluation here.
+            if (unseen) {
+                impl_->playback_yaw = 0;
+                impl_->leaves.clear();
+                face_moves(impl_);  // the face has its own audio clock
+                impl_->skinned_valid = false;
+                impl_->sampled_reach = -1.f;
+            }
             impl_->local_pose.clear();
             impl_->particle_bones_current = false;
             impl_->has_root_motion = false;
