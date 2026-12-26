@@ -534,7 +534,7 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         const auto* any_mesh = component_mesh(w, any_component);
         const auto& path = scan_.path(any_mesh);
         const CastActor* listed = nullptr;
-        if (any_mesh && !cast_.empty() && ((skeletal_class && actor->is_a(skeletal_class)) || (loose_class && actor->is_a(loose_class)))) {
+        if (any_mesh && has_cast_rows_ && ((skeletal_class && actor->is_a(skeletal_class)) || (loose_class && actor->is_a(loose_class)))) {
             // One that a factory made has no place in a package: its mesh names it.
             const auto made = actor->export_index < 0 ? made_.find(path) : made_.end();
             const auto found = actor->export_index < 0 ? cast_.end() : cast_.find({actor->package->name(), actor->export_index + 1});
@@ -772,6 +772,7 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     dropped_.fill({});
     props_.clear();
     prop_draws_.fill({});
+    has_cast_rows_ = false;
     cast_.clear();
     made_.clear();
     cast_clips_.clear();
@@ -875,7 +876,8 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
         rig.mesh_file = row.file;
         npc_rigs_.push_back(std::move(rig));
     }
-    if (!load_cast(dir, error)) return false;
+    const auto* map = w.world_info() ? w.world_info()->package : nullptr;
+    if (!load_cast(dir, map ? campaign::chapter_for_map(map->name()) : nullptr, error)) return false;
     if (npc_available()) visible.assign(1, 0);
     // Geometry is shared by export. Pose, ownership and visibility are
     // sampled from the live component on each pawn, including pickups.
@@ -974,7 +976,8 @@ int Sp01VitaCharacters::base_mesh(int mesh) const {
 // level, export number, file, source mesh, matinee, placed or factory, clip, rate,
 // import origin and rotation, separated by tabs. Older packs
 // have no list. A listed file that is absent is an error, never a skipped actor.
-bool Sp01VitaCharacters::load_cast(const std::string& dir, std::string& error) {
+bool Sp01VitaCharacters::load_cast(const std::string& dir, const campaign::ChapterSpec* chapter,
+                                   std::string& error) {
     auto in = amr::vfs::input(dir + "/cast.list");
     if (!in) return true;
     std::map<std::string, int> files, clips;
@@ -993,6 +996,14 @@ bool Sp01VitaCharacters::load_cast(const std::string& dir, std::string& error) {
             return false;
         }
         const bool made = type == "factory";
+        // A shared cast.list may describe several worlds. Placed actors and
+        // Matinee bindings are keyed by their owning level and export. Keep
+        // every possible arrival, including levels outside the current zone.
+        // Factory products are looked up by mesh path across package boundaries.
+        if (!made) {
+            has_cast_rows_ = true;
+            if (chapter && level != chapter->persistent && !chapter->sublevel(level)) continue;
+        }
         entry_actor.placed = type == "placed" || made;
         Sp01NpcMeshKind known;
         if (!entry_actor.placed && cinematic_kind(NameTable::lower(mesh), &known) &&
