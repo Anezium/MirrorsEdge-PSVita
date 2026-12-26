@@ -146,7 +146,7 @@ TEST(me_mirror_factor_uses_the_surface_chart) {
     std::vector<float> linear;
     const auto bake_on = [&](int channel) {
         return graph::bake(part->factor,[](Object*) { return TextureData{}; },32,&mesh,0,3,
-                           graph::scalar(1),false,true,0,.5f,&linear,graph::Headroom::None,false,channel);
+                           graph::scalar(1),false,true,0,.5f,&linear,graph::Headroom::None,false,nullptr,channel);
     };
     CHECK_EQ(bake_on(-1).uv.channel,1);
     const auto result = bake_on(0);
