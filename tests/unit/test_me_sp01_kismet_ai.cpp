@@ -2392,8 +2392,20 @@ TEST(me_sp01_bot_dead_body_is_pushed_at_the_bone_that_was_hit) {
     });
 }
 
-TEST(me_sp01_bot_full_ragdoll_takes_loose_channel) {
-    patrol_case([](World& w, sp01::Session& s, Object*) {
+static int pickup_sounds;
+static Object* pickup_cue;
+static void hear_pickup(Vm& vm, Frame& f, Object* who, uint8_t*) {
+    auto* cue = vm.get_object(f);
+    for (int i = 0; i < 3; ++i) (void)vm.get_bool(f);
+    Vec3 at{};
+    vm.get_struct(f, &at, sizeof at);
+    for (int i = 0; i < 2; ++i) (void)vm.get_bool(f);
+    vm.finish(f);
+    if (cue && cue == pickup_cue && apt::is_a(who, "TdPickup")) ++pickup_sounds;
+}
+
+static void fallen_pickup(bool drop) {
+    patrol_case([drop](World& w, sp01::Session& s, Object*) {
         LooseNewWay way;
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
         patrol_ticks(s, 7 + kSetup);
@@ -2423,6 +2435,57 @@ TEST(me_sp01_bot_full_ragdoll_takes_loose_channel) {
         auto* body = scene.of(w, part, box);
         if (!body) throw std::runtime_error("no loose box");
         *body = {};
+        if (drop) {
+            GeometryCollisionWorld ground;
+            const float floor = at.z - 92.f;
+            ground.geometry.add_box({at.x, at.y, floor - 5}, {1000, 1000, 5});
+            ground.geometry.finalize();
+            struct Restore {
+                CollisionWorld* prev = collision_world();
+                ~Restore() { set_collision_world(prev); }
+            } restore;
+            set_collision_world(&ground);
+            constexpr float dt = 1.f / 30;
+            parts->set_velocity({}, false);
+            for (int i = 0; i < 240 && !parts->asleep(); ++i) tree->tick(dt);
+            CHECK(parts->asleep());
+            Vec3 hips{};
+            CHECK(tree->bone_transform(names().make("Hips"), 0, &hips, nullptr));
+            auto& vm = const_cast<Vm&>(w.vm());
+            CHECK(vm.register_native("Engine.Actor.PlaySound", hear_pickup));
+            pickup_sounds = 0;
+            w.set_bool(part, "bNotifyRigidBodyCollision", true);
+            w.set_float(part, "ScriptRigidBodyCollisionThreshold", 100.f);
+            w.set_object(box, "PickMesh", part);
+            auto* weapon = w.get_object(pawn, "Weapon");
+            if (!weapon) throw std::runtime_error("missing patrol weapon");
+            pickup_cue = w.get_object(weapon, "WeaponCollisionSnd");
+            CHECK(pickup_cue != nullptr);
+            w.set_object(box, "CollisionSnd", pickup_cue);
+            // A flat pickup across the hips. It must still be held above the floor when asleep.
+            CHECK(body->read(nullptr, 1, {}, {28, 12, 4}));
+            body->position = {hips.x/50, hips.y/50, (hips.z + 45)/50};
+            scene.wake(part);
+            bool hit = false, stayed = true;
+            int heard = 0;
+            for (int i = 0; i < 240; ++i) {
+                scene.step(w, dt);
+                hit |= !parts->asleep();
+                tree->tick(dt);
+                if (i == 149) heard = pickup_sounds;
+                if (i >= 149) stayed &= body->asleep && parts->asleep() && pickup_sounds == heard;
+            }
+            std::printf("    hit=%d sounds=%d ragdoll asleep=%d pickup asleep=%d above floor=%.2f\n",
+                        hit, heard, parts->asleep(), body->asleep, body->position.z * 50 - floor);
+            pickup_cue = nullptr;
+            CHECK(hit);
+            CHECK(heard > 0);
+            CHECK(stayed);
+            CHECK(body->position.z * 50 - floor > 12);
+            CHECK_EQ(scene.awake(), 0u);
+            CHECK_EQ(scene.pair_tests(), 0u);
+            return;
+        }
         CHECK(body->read(nullptr, 1, {}, {32, 32, 40}));
         for (bool on : {false, true}) {
             CHECK(w.event_parms(mesh, "SetRBCollidesWithChannel", [&](Function* fn, uint8_t* args) {
@@ -2445,6 +2508,9 @@ TEST(me_sp01_bot_full_ragdoll_takes_loose_channel) {
         }
     });
 }
+
+TEST(me_sp01_bot_full_ragdoll_takes_loose_channel) { fallen_pickup(false); }
+TEST(me_sp01_bot_full_ragdoll_sleeps_with_a_dropped_weapon) { fallen_pickup(true); }
 
 // A blast and a field take a figure that fell part by part (0x00d48ab0, 0x00d4b930), and one that stands not at all.
 TEST(me_sp01_bot_dead_body_is_blown_part_by_part) {

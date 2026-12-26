@@ -1071,20 +1071,43 @@ void MeRigidBodies::pass(Pair& p) {
     p.rubbed = rubbed;
 }
 
+// A part stays at the pose of the figure throughout the loose steps of a tick. Keep the
+// contact point, not the figure: a script can remove the latter when it hears the impact.
+struct MeRigidBodies::FigureContact {
+    Object* component;
+    uint64_t made;
+    Body::Plane plane;
+    Vec3 arm;
+    MeContactInfo info;
+    float target;
+    bool resting;
+    float impulse = 0;
+};
+
 // SetRBCollidesWithChannel (0x00d46630) applies the new mask to every shape (0x00d46560).
 // Read it here, after the scripts, so FullBodyRagdoll and later changes take effect together.
 // The joints step with the pose. Exchange impulses with the loose scene once before it steps.
-void MeRigidBodies::meet_figures(World& w, float dt) {
+void MeRigidBodies::meet_figures(World& w, float dt, std::vector<FigureContact>& contacts) {
     about_.clear();
-    std::vector<std::pair<Object*, MeRagdoll*>> figures;
+    struct Figure { Object* mesh; MeRagdoll* parts; Vec3 center; float reach; };
+    std::vector<Figure> figures;
     size_t cursor = 0;
     while (auto* pawn = w.next_actor_of_class(w.pawn_class(), &cursor)) {
         auto* mesh = w.is_live(pawn) ? w.get_object(pawn, w.prop_of(pawn, "Mesh3p") ? "Mesh3p" : "Mesh") : nullptr;
         auto* figure = mesh && w.find_animtree_runtime(mesh) ? animtree_runtime(w, mesh)->ragdoll() : nullptr;
         if (!figure || !w.get_bool(mesh, "BlockRigidBody")) continue;
-        figures.emplace_back(mesh, figure);
-        if (!figure->asleep())
-            for (const auto& b : figure->bodies_) about_.push_back({add(figure->origin_, b.position), kPropReach + 50.f});
+        if (!figure->body_count() || (figure->asleep() && awake_.empty())) continue;
+        // Bound the current pose once, including limbs that have moved away from the hips.
+        const Vec3 center = figure->bodies_.front().position;
+        float reach = 0;
+        for (const auto& b : figure->bodies_) {
+            const float distance = length(sub(b.position, center));
+            for (const auto& s : b.shapes)
+                reach = std::max(reach, distance + length(s.center) + s.radius + length(add(add(s.x, s.y), s.z)));
+        }
+        const Vec3 at = add(figure->origin_, center);
+        figures.push_back({mesh, figure, mul(at, 1.f / kUnits), reach / kUnits});
+        if (!figure->asleep()) about_.push_back({at, kPropReach + reach});
     }
     if (about_.empty() && awake_.empty()) return;
     know_actors(w);
@@ -1103,10 +1126,12 @@ void MeRigidBodies::meet_figures(World& w, float dt) {
     other.work.pushed = other.work.twisted = {};
     auto& shape = proxy.body;
     const auto metres = [](Vec3 v) { return mul(v, 1.f / kUnits); };
-    for (auto [mesh, figure] : figures) for (const auto& candidate : found_) {
+    for (auto [mesh, figure, center, reach] : figures) for (const auto& candidate : found_) {
         auto* part = candidate.second;
         auto& e = bodies_.at(part);
-        if ((e.body.asleep && figure->asleep()) || !channels_agree(w, mesh, part)) continue;
+        const Vec3 d = sub(e.body.position, center);
+        const float far = reach + e.body.reach;
+        if ((e.body.asleep && figure->asleep()) || dot(d, d) > far * far || !channels_agree(w, mesh, part)) continue;
         one.entry = &e;
         one.work.pushed = e.body.pushed;
         one.work.twisted = e.body.twisted;
@@ -1114,8 +1139,8 @@ void MeRigidBodies::meet_figures(World& w, float dt) {
             auto& b = figure->bodies_[index];
             shape.position = metres(add(figure->origin_, b.position));
             shape.rotation = b.rotation;
-            shape.velocity = metres(b.velocity);
-            shape.angular = b.angular;
+            shape.velocity = figure->asleep() ? Vec3{} : metres(b.velocity);
+            shape.angular = figure->asleep() ? Vec3{} : b.angular;
             shape.mass = figure->body_mass(index);
             shape.friction = b.friction;
             shape.restitution = b.restitution;
@@ -1129,8 +1154,34 @@ void MeRigidBodies::meet_figures(World& w, float dt) {
             pairs_.clear();
             meet(one, other, std::min(dt, kStep));
             if (pairs_.empty()) continue;
+            // Only a closing speed above the loose body's sleep energy can restart the
+            // figure's rest clock. Gravity and separation of the skins are not impacts.
+            bool impact = false;
+            const size_t first = contacts.size();
+            for (const auto& p : pairs_) {
+                const Vec3 a = e.body.speed_at(p.arm), v = shape.speed_at(p.other_arm);
+                const float closing = dot(sub(v, a), p.normal);
+                impact |= closing > 0 && .5f * closing * closing > e.body.sleep_energy;
+                contacts.push_back({part, e.body.made, {p.at, p.normal, nullptr, kSkin, mesh->outer, mesh, 0, v}, p.arm,
+                                    {mul(p.at, kUnits), p.normal, {mul(a, kUnits), mul(v, kUnits)}}, p.target, figure->asleep()});
+            }
+            if (!impact) continue;
+            const Vec3 velocity = e.body.velocity, angular = e.body.angular;
             for (int i = 0; i < kPasses; ++i) for (auto& p : pairs_) pass(p);
-            if (std::none_of(pairs_.begin(), pairs_.end(), [](const Pair& p) { return p.pushed > 0; })) continue;
+            bool pushed = false;
+            for (size_t i = 0; i < pairs_.size(); ++i) {
+                const auto& p = pairs_[i];
+                auto& c = contacts[first + i];
+                c.plane.speed = shape.speed_at(p.other_arm);
+                c.impulse = p.pushed;
+                c.resting = false;
+                pushed |= p.pushed > .01f * std::min(dt, kStep);
+            }
+            if (!pushed) {
+                e.body.velocity = velocity;
+                e.body.angular = angular;
+                continue;
+            }
             if (e.body.asleep) wake(part);
             figure->wake();
             b.velocity = mul(shape.velocity, kUnits);
@@ -1142,14 +1193,26 @@ void MeRigidBodies::meet_figures(World& w, float dt) {
 }
 
 // One step of the scene for the bodies of the group. A body alone takes the same path with no pair.
-void MeRigidBodies::step_group(float h) {
+void MeRigidBodies::step_group(float h, std::vector<FigureContact>& contacts) {
     pairs_.clear();
     const auto start = [&](Member& m) {
         m.work.count = 0;
         m.work.correction = {};
         m.work.held = false;
         look(m, h);
-        m.entry->body.begin(m.gravity, h, m.planes, m.work);
+        auto& body = m.entry->body;
+        body.begin(m.gravity, h, m.planes, m.work);
+        // Keep the part as a moving support through the gravity steps. Body::end
+        // accumulates its normal impulse on the plane, just as for the level.
+        for (auto& c : contacts) {
+            if (c.component != m.component || c.made != body.made) continue;
+            if (m.work.count == Body::Work::kContacts) break;
+            auto& p = c.plane;
+            if (dot(sub(add(body.position, c.arm), p.at), p.normal) >= p.skin) continue;
+            // A pickup must follow a moving support until the figure itself settles.
+            if (!c.resting && p.normal.z > 0) body.quiet = 0;
+            m.work.contacts[m.work.count++] = {c.arm, p.normal, c.target, 0, {}, p.speed, &p};
+        }
     };
     for (size_t i = 0; i < members_; ++i)
         if (!group_[i]->entry->body.asleep) start(*group_[i]);
@@ -1299,7 +1362,8 @@ void MeRigidBodies::step_all(World& w, float dt) {
     if (!(dt > 0)) return;
     tick_seconds_ = dt;
     if (!moved_.empty()) wake_by_movers(w);
-    if (!loose_old) meet_figures(w, dt);
+    std::vector<FigureContact> contacts;
+    if (!loose_old) meet_figures(w, dt, contacts);
     if (awake_.empty()) {
         known_ = 0;
         return moved_.clear();
@@ -1326,7 +1390,7 @@ void MeRigidBodies::step_all(World& w, float dt) {
         }
         gather(w, component, entry, dt);
         const auto awake = [&](const auto& m) { return !m->entry->body.asleep; };
-        for (int i = 0; i < steps && std::any_of(group_.begin(), group_.begin() + std::ptrdiff_t(members_), awake); ++i) step_group(dt / steps);
+        for (int i = 0; i < steps && std::any_of(group_.begin(), group_.begin() + std::ptrdiff_t(members_), awake); ++i) step_group(dt / steps, contacts);
         size_t told = 0;
         for (size_t i = 0; i < members_; ++i) {
             auto& m = *group_[i];
@@ -1344,6 +1408,20 @@ void MeRigidBodies::step_all(World& w, float dt) {
         for (size_t i = 0; i < told; ++i) {
             const auto& one = told_[i];
             if (!loose_old) {
+                // As with the level, one report per other component. The weapon is
+                // side 0 and the policeman side 1, with their speeds before the push.
+                for (auto it = contacts.begin(); it != contacts.end(); ++it) {
+                    const auto& c = *it;
+                    if (c.component != one.component) continue;
+                    const auto* body = find(one.component);
+                    if (!body || body->made != c.made || !w.get_bool(one.component, "bNotifyRigidBodyCollision")) break;
+                    const auto heard = [&](const FigureContact& hit) {
+                        return hit.component == c.component && hit.plane.component == c.plane.component &&
+                               hit.impulse + hit.plane.pushed * body->mass > .01f * dt / steps;
+                    };
+                    if (!heard(c) || std::any_of(contacts.begin(), it, heard) || !w.is_live(c.plane.actor)) continue;
+                    report(w, one.component, {c.plane.actor, c.plane.component, c.info.at, c.info.normal, c.arm}, &c.info);
+                }
                 for (const auto& touch : one.touches) report(w, one.component, touch);
             } else if (const auto kept = bodies_.find(one.component); one.struck && kept != bodies_.end() && w.get_bool(one.component, "bNotifyRigidBodyCollision")) {
                 w.event(kept->second.actor, "RigidBodyCollision");
@@ -1413,13 +1491,13 @@ void me_tell_fallen(World& w, Object* actor, Object* component, const MeRagdoll&
     }
 }
 
-void MeRigidBodies::report(World& w, Object* component, const Touch& touch) {
+void MeRigidBodies::report(World& w, Object* component, const Touch& touch, const MeContactInfo* info) {
     const auto it = bodies_.find(component);
     if (it == bodies_.end()) return;
     auto* actor = it->second.actor;
     const auto& body = it->second.body;
-    const Vec3 speed = me_contact_speed(it->second.before, mul(add(body.velocity, cross(body.angular, touch.arm)), kUnits));
-    Vec3 other{}, spin = body.angular;
+    const Vec3 speed = me_contact_speed(it->second.before, info ? info->speeds[0] : mul(body.speed_at(touch.arm), kUnits));
+    Vec3 other = info ? info->speeds[1] : Vec3{}, spin = body.angular;
     if (const auto met = bodies_.find(touch.component); met != bodies_.end()) {
         const auto& b = met->second.body;
         other = me_contact_speed(met->second.before, mul(b.speed_at(touch.other_arm), kUnits));
@@ -1427,7 +1505,7 @@ void MeRigidBodies::report(World& w, Object* component, const Touch& touch) {
     }
     const float closing = me_closing_speed(speed, other, touch.normal);
     if (me_script_hears(w.get_float(component, "ScriptRigidBodyCollisionThreshold"), closing))
-        w.event_parms(actor, "RigidBodyCollision", [&](Function* fn, uint8_t* parms) { me_tell_components(fn, parms, component, touch.component); });
+        w.event_parms(actor, "RigidBodyCollision", [&](Function* fn, uint8_t* parms) { me_tell_components(fn, parms, component, touch.component, info); });
     if (!w.is_live(actor)) return;
     if (auto* kismet = w.kismet()) kismet->notify_rigid_collision(actor, touch.actor, closing, touch.at);
     const auto* prop = w.linker().find_class("Engine.KActor");
