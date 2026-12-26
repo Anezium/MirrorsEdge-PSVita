@@ -10,7 +10,7 @@
    "row_file": "tools/routes/mall.level-sets.txt",
    "free": [85983232, 27262976, 56623104],
    "ahead": "tools/routes/mall.stream-ahead.txt",
-   "play": {"route": "tools/routes/mall-start.route", "console": "tools/routes/mall.console-stream.txt", "from": "LevelStart", "end": "LastCP", "seed": 1}
+   "play": {"route": "tools/routes/mall.route", "console": "tools/routes/mall.console-stream.txt", "from": "LevelStart", "end": "LastCP", "seed": 1}
   }
  },
  "images": [],

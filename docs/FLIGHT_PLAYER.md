@@ -289,23 +289,19 @@ Both had three deaths with automatic retries, no level waits and no frames lacki
 individual missing draws. The chapter gate checks the final state and the display pools even when the player returns
 1 after a death.
 
-`mall-start.route` and `factory-start.route` are opening stretches. Their timing lists cover only the loads on these
-paths. Keep the final checkpoints LastCP and Pursuit_chase_end in the recipes so neither opening can pass as a
-complete chapter. Recompute the read plans with `tools/stream_ahead.py plan` when extending the paths.
+The chapter recipes play the full routes. The shorter `mall-start.route` and `factory-start.route` still
+exercise the openings. The host runs below used the level pack, console read times and indexed collection.
+Ticks include automatic retries. Both stick settings reached the completion event without level waits or display
+pool faults.
 
-The packed openings ran to the last line with no level waits or frames lacking a level.
-The ticks below include automatic retries. Both full chapter gates remain red.
+| Chapter | Seed | Last checkpoint | Default ticks | Deaths | `keep_ours` ticks | Deaths |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Mall | 1 | LastCP | 26,090 | 1 | 25,894 | 1 |
 
-| Opening | Seed | Last checkpoint reached | Default ticks | `keep_ours` ticks | Deaths per run |
-| --- | --- | --- | ---: | ---: | ---: |
-| Mall | 1 | R1_FinalCombat_Checkpoint | 7,880 | 7,754 | 1 |
-| Factory | 2 | factory_roof | 2,114 | 1,897 | 0 |
-
-For Mall, plan with `--door CombatRooftops` to read the next roof during the lift ride.
-From R1_FinalCombat_Checkpoint with seed 1 and damage enabled, the direct run to the first disarm left her
-in sight of two other armed officers. With `ME_ROUTE_AI_TRACE=1` the first officer was near (1908, 16460, 869)
-and the shots during the disarm came from the high walk at (2758, 17680, 1285). The west approach also drew
-fire from the officer near (1172, 16912, 869).
+In `mall.route`, approach the first disarm from the roof, keeping the weapon to clear the high walk.
+Prepare the second half of the atrium while crossing the loading bay. Pause at the corner before the shutter
+to give the last background level time to appear. After the fan, take the swing and stay on the suspended
+platform to reach the last vent above the optional fight at CP_afterSWAT.
 
 For Factory the route ends on top of the duct beyond the two fences. In `Factory_p`, touch event 1843 on
 trigger 2634 at (16930, −5542, 3568) fires checkpoint action 1810. The `factory_sniper` restore point
