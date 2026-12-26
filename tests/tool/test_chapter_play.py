@@ -76,6 +76,10 @@ class ChapterPlay(unittest.TestCase):
             self.assertEqual([str(x) for x in line[1:5]], ["--chapters", str(stage / "chapter.tsv"), "--chapter", "SP02"])
             self.assertEqual(line[-1], "Canals")
             self.assertEqual((env["ME_ROUTE_SEED"], env["ME_LEVEL_PACK"]), ("2", str(stage / "levels.vlp")))
+            self.assertNotIn("ME_FORWARD_HINT", env)
+            hinted, same = chapter_play.command(info, ROOT, Path("player"), Path("data"), stage, stage, forward_hint="keep_ours")
+            self.assertEqual(hinted, dict(env, ME_FORWARD_HINT="keep_ours"))
+            self.assertEqual(same, line)
             made = (stage / "patient.route").read_text()
         self.assertNotEqual(made, (ROOT / info["play"]["route"]).read_text(encoding="utf-8"))
 
