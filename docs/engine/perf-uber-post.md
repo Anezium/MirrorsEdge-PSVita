@@ -32,6 +32,10 @@ remain available. If the haze mesh cannot represent the view, the separate passe
 Speed, hit, death and fade retain their own last programs. With screen effects off, the first
 scope request loads its asset and uses the separate scope draw if there is no combined program.
 
+Only the enabled path adds 64 KiB each to the patcher buffer and fragment USSE pool.
+If any optional shader fails, free the partially patched programs and use the separate passes.
+They retain the direct shader variants that match the already allocated Morton table.
+
 Material reflections shade the world before the mask. Only alpha is writable in the mask draws.
 The planar mirror has its own earlier scene. Neither reflection switch depends on the post switch.
 
@@ -44,7 +48,9 @@ The shader build compiled 49 new programs. The timing reader accepts scene 23 in
 ## Gain
 Host checks cover the table layout and draw selection. The direct table payload shrinks from
 128 KiB to 64 KiB. At 960 by 544 a skipped 32-bit depth store represents 2,088,960 bytes
-before padding. Vita frame time and actual bandwidth remain unmeasured.
+before padding.
+
+Vita frame time, peak patcher use and actual bandwidth remain unmeasured.
 
 ## Limits and reuse
 Keep this opt-in until console captures check exposure, sky edges, veils, reflections and scopes.

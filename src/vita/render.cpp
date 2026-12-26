@@ -522,7 +522,14 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame) {
     log_gxm(rc, "sceGxmCreateContext", log);
     if (rc < 0) return false;
 
-    if (!alloc_block(&patcher_buffer_, kPatcherBufferBytes,
+    // Only the opt-in renderer patches up to 26 additional fragment programs.
+    // Leave room for the mirror, reflection and particle programs loaded later.
+#ifdef ME_VITA
+    const size_t extra = uber_post ? 64 * 1024 : 0;
+#else
+    constexpr size_t extra = 0;
+#endif
+    if (!alloc_block(&patcher_buffer_, kPatcherBufferBytes + extra,
                      SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                      SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, "amr_patch",
                      log))
@@ -530,7 +537,7 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame) {
     if (!alloc_block(&patcher_vertex_usse_, kPatcherVertexUsseBytes,
                      SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 0, "amr_patch_v", log))
         return false;
-    if (!alloc_block(&patcher_fragment_usse_, kPatcherFragmentUsseBytes,
+    if (!alloc_block(&patcher_fragment_usse_, kPatcherFragmentUsseBytes + extra,
                      SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 0, "amr_patch_f", log))
         return false;
     unsigned int patcher_v_offset = 0, patcher_f_offset = 0;
@@ -841,7 +848,7 @@ bool Renderer::create_pipelines(LogFn log) {
         if (independent && table && (hit_pictures || near_focus)) create_hit_pass(log);
         if (independent && table && scene_target_) create_over(log);
         if (lens_flares) create_flares(log);
-        if (uber_post && cheap_.ready && !create_uber(log)) return false;
+        if (uber_post && cheap_.ready) create_uber(log);
         if (small_pictures) create_second(small_.picture, 32, 32, 48 * 1024, log);
         if (mirror_lines && !create_mirror(log)) release_mirror();
         if (effects_cheap && (hit_.target || speed_.fs)) create_cheap_grade(log);
