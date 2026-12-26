@@ -195,12 +195,17 @@ Object* copy_scene(Runtime& r, Object* source) {
     const SceneLoan loan(vm, held);
     last_loan.scene = source->path();
     held.erase(std::remove_if(held.begin(), held.end(), [](const Object* o) { return !o->props; }), held.end());
+    // Component creation assigns observable VM slots. Keep the order of the copies,
+    // including outers made recursively. The lookup table is keyed by address.
+    std::vector<Object*> ordered;
+    ordered.reserve(held.size());
     const std::function<Object*(Object*)> copy = [&](Object* o) -> Object* {
         auto [it, fresh] = copies.try_emplace(o, nullptr);
         if (!fresh) return it->second;
         auto* outer = o == source ? r.client : copy(o->outer);
         auto* made = vm.new_object(o->cls, outer, o->name, o);
         made->archetype = o->archetype;
+        ordered.push_back(made);
         return copies[o] = made;
     };
     for (auto* o : held) copy(o);
@@ -208,8 +213,7 @@ Object* copy_scene(Runtime& r, Object* source) {
         const auto it = copies.find(o);
         return it == copies.end() ? o : it->second;
     };
-    for (const auto& pair : copies) {
-        auto* o = pair.second;
+    for (auto* o : ordered) {
         struct_remap_objects(o->cls, o->props, moved);
         for (const auto* p : o->cls->all_props)
             if (p->pk == PropKind::Delegate) {
@@ -218,7 +222,7 @@ Object* copy_scene(Runtime& r, Object* source) {
             }
         vm.note_lifetime(o);
     }
-    for (const auto& pair : copies) own_components(r, pair.second);
+    for (auto* o : ordered) own_components(r, o);
     return copies[source];
 }
 
