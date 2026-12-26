@@ -91,6 +91,32 @@ TEST(me_material_graph_highlight_of_the_light_map_is_in_the_image) {
     CHECK(highlight(4) < .6f);
 }
 
+// A polished floor at a window. The three SM3 directions are orthogonal, so at one of
+// them only that lobe contributes. With no eye the baked g21 answer must stay exact.
+TEST(me_mirror_highlight_follows_the_eye_and_off_keeps_the_mean) {
+    Expression base("MaterialExpressionConstant"), spec("MaterialExpressionConstant"), power("MaterialExpressionConstant");
+    base.field("R",PropKind::Float,.1f);
+    spec.field("R",PropKind::Float,.5f);
+    power.field("R",PropKind::Float,4.f);
+    Expression material("Material");
+    material.pin("DiffuseColor",&base);
+    material.pin("SpecularColor",&spec);
+    material.pin("SpecularPower",&power);
+    Settings settings;
+    settings.load = [](Object*) -> TextureData { throw std::runtime_error("no picture"); };
+    auto p = Compiler(&material,settings).compile(MaterialBlend::Opaque);
+    std::vector<Vec> reg;
+    CHECK(p.evaluate({}, {}, reg));
+    CHECK_EQ(reg.at(p.color)[0], .1f + .5f * highlight(4));
+    Look eye;
+    eye.reflection = {0,.81649658f,.57735027f,0};
+    CHECK(p.evaluate({}, {}, reg, eye.reflection[2], scalar(1), NAN, &eye));
+    CHECK_NEAR(reg.at(p.color)[0], .6f, 1e-5f);
+    eye.reflection = {0,0,1,0};
+    CHECK(p.evaluate({}, {}, reg, 1, scalar(1), NAN, &eye));
+    CHECK_NEAR(reg.at(p.color)[0], .1f + 1.5f * std::pow(1.f/std::sqrt(3.f),5), 1e-5f);
+}
+
 // An image holds at most one. A colour over it keeps its light: the image is darker and the gain of the surface takes
 // the rest back, in the hundredths of the scene file.
 TEST(me_material_graph_image_over_one_keeps_its_light_in_the_gain) {
