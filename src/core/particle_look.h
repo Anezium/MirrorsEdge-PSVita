@@ -37,6 +37,9 @@ struct Look {
     // The side x side pictures are no moments but steps of the fade: the particle's alpha chooses, the first for 0, the last for 1,
     // by its square root, and between two steps both are mixed. For smoke that the alpha changes in a way that no Fade says. Only for sprites.
     bool steps = false;
+    // The side x side pictures are the life of a particle, from its birth to its end, in equal parts. The colour and the alpha that one
+    // emitter gives are in them already. Such a look belongs to one level of an emitter, see Looks::find.
+    bool ages = false;
     // On a mesh. Less of it where it is seen from the side: x (1 - rim x (1 - n.v)^rim_power). And the side that faces away.
     float rim = 0, rim_power = 1;
     bool two_sided = true;
@@ -149,6 +152,11 @@ inline Flip step_of(const Look& l, float alpha) {
     return {uint8_t(first),uint8_t(first < last ? first+1 : last),at-float(first)};
 }
 
+inline Flip age_of(const Look& l, float life) {  // `life`: 0 at the birth, 1 at the end
+    const float whole = std::fmin(std::fmax(life,0.f),1.f);
+    return step_of(l,whole*whole);
+}
+
 inline uint8_t picked(float red, float green) { return uint8_t((red >= .5f)+2*(green >= .5f)); }
 
 // A mesh that particles wear, three corners for a triangle, with the material that it has of itself.
@@ -171,7 +179,8 @@ public:
     bool load(const std::string& file, std::string* error);
     void clear() { all_.reset(); }
     size_t size() const;
-    std::shared_ptr<const Look> find(const std::string& material) const;  // null: it has no picture
+    // Null: it has no picture. `level`: the path of the level of an emitter, which can have a look of its own, see Look::ages.
+    std::shared_ptr<const Look> find(const std::string& material, const std::string& level = {}) const;
     std::shared_ptr<const Shape> shape(const std::string& mesh) const;
 private:
     struct Table;

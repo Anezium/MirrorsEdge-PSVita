@@ -1861,3 +1861,53 @@ TEST(me_particle_beam_is_measured_at_every_distance) {
     for (auto& c : plane.corners) c.y += 3;
     CHECK(!particle::is_beam(plane));
 }
+
+TEST(me_particle_mesh_is_cut_where_its_picture_repeats) {
+    using amr::me::particle::Corner;
+    std::vector<Corner> out;
+    // Two and a half copies along u, one and a half along v.
+    amr::me::particle::cut_to_picture({{0,0,0,-1,.5f,1,0,0},{0,5,0,1.5f,.5f,1,0,0},{0,0,3,-1,2,1,0,0}},&out);
+    CHECK(out.size() > 9 && out.size()%3 == 0);
+    double area = 0;
+    for (size_t i = 0; i+2 < out.size(); i += 3) {
+        const auto &a = out[i], &b = out[i+1], &c = out[i+2];
+        area += .5*((b.y-a.y)*(c.z-a.z)-(b.z-a.z)*(c.y-a.y));
+        for (const auto* p : {&a,&b,&c}) {
+            CHECK(p->u >= -.021f && p->u <= 1.101f && p->v >= -.021f && p->v <= 1.101f);
+            // The place in the picture still says where the corner is, but for whole copies.
+            const float u = p->y*.5f-1-p->u, v = p->z*.5f+.5f-p->v;
+            CHECK_NEAR(u,std::round(u),1e-4);
+            CHECK_NEAR(v,std::round(v),1e-4);
+        }
+    }
+    CHECK_NEAR(area,7.5,1e-3);
+    out.clear();
+    amr::me::particle::cut_to_picture({{0,0,0,3,3,1,0,0},{0,1,0,4,3,1,0,0},{0,0,1,3,4.05f,1,0,0}},&out);
+    CHECK_EQ(out.size(),size_t(3));
+}
+
+TEST(me_particle_mesh_of_many_triangles_keeps_its_shape_with_fewer) {
+    std::vector<amr::RenderVertex> ball;
+    std::vector<uint32_t> part;
+    constexpr int around = 16, high = 10;
+    for (int j = 0; j <= high; ++j) for (int i = 0; i <= around; ++i) {
+        const float a = 6.2831853f*float(i%around)/around, b = 3.1415927f*float(j)/high;
+        amr::RenderVertex v;
+        v.normal = j == 0 ? amr::Vec3{0,0,1} : j == high ? amr::Vec3{0,0,-1} : amr::Vec3{std::sin(b)*std::cos(a),std::sin(b)*std::sin(a),std::cos(b)};
+        v.pos = {10*v.normal.x,10*v.normal.y,10*v.normal.z};
+        v.u = float(i)/around, v.v = float(j)/high;
+        ball.push_back(v);
+    }
+    for (uint32_t j = 0; j < high; ++j) for (uint32_t i = 0; i < around; ++i) {
+        const uint32_t a = j*(around+1)+i, b = a+around+1;
+        if (j) part.insert(part.end(),{a,b,a+1});
+        if (j+1 < high) part.insert(part.end(),{a+1,b,b+1});
+    }
+    auto few = part;
+    CHECK_EQ(amr::me::particle::fewer_triangles(ball,&few,1000),0.f);
+    CHECK_EQ(few.size(),part.size());
+    const float moved = amr::me::particle::fewer_triangles(ball,&few,128);
+    std::printf("    %zu triangles of %zu, moved %.3f\n",few.size()/3,part.size()/3,double(moved));
+    CHECK(few.size() <= 3*128 && few.size() > 3*64);
+    CHECK(moved > 0 && moved <= amr::me::particle::moved_most);
+}
