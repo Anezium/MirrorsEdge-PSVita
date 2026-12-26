@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -1420,13 +1421,17 @@ CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& 
     perf::Zone zone(perf::kCollision);
     CollisionHit best;
     const Vec3 line{b.x-a.x, b.y-a.y, b.z-a.z};
-    const ComponentTimes times(part == LineTraceQuery::Part::All ? Vec3{1, 0, 0} : line, !extent.x && !extent.y && !extent.z);
+    // A component pulls back by the same amount in every level of this part.
+    // The part after a BSP hit gets its own, possibly shorter, line.
+    std::optional<ComponentTimes> times;
+    if (part != LineTraceQuery::Part::All) times.emplace(line, !extent.x && !extent.y && !extent.z);
     const auto time_of = [&](const CollisionHit& h) {
-        return part == LineTraceQuery::Part::All ? h.time : times.of(h.time, h.source);
+        return times ? times->of(h.time, h.source) : h.time;
     };
     auto visit = [&](const CollisionGeometry& geometry, size_t base, const uint32_t* list, size_t count) {
         const auto hit = geometry.trace_level(a, b, extent, only, min_z, cull, contact, requested_delta,
-                                              query, list, count, list ? projections_.get() : nullptr);
+                                              query, list, count, list ? projections_.get() : nullptr,
+                                              times && !requested_delta ? &*times : nullptr);
         if (hit.hit && (!best.hit || time_of(hit) < time_of(best))) {
             best = hit;
             if (best.triangle >= 0) best.triangle += int32_t(base);

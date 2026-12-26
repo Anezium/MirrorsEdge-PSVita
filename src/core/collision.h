@@ -28,6 +28,7 @@
 
 namespace amr {
 class Package;
+struct ComponentTimes;
 extern bool window_slow;
 extern bool mover_tree_slow;
 extern bool mover_rows_slow;
@@ -560,7 +561,8 @@ private:
                              const Object* only, float min_z, bool cull, SweepContact contact,
                              const Vec3* requested_delta, const LineTraceQuery* query,
                              const uint32_t* candidates, size_t count,
-                             alc3::ProjectionCache* projections = nullptr) const;
+                             alc3::ProjectionCache* projections = nullptr,
+                             const ComponentTimes* times = nullptr) const;
     CollisionHit query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                  const Object* only, float min_z, bool cull, bool point,
                                  bool any, SweepContact contact = SweepContact::Any,
@@ -568,7 +570,8 @@ private:
                                  const LineTraceQuery* query = nullptr,
                                  const uint32_t* candidates = nullptr, size_t count = 0,
                                  alc3::ProjectionCache* projections = nullptr,
-                                 uint32_t* blocking_instance = nullptr) const;
+                                 uint32_t* blocking_instance = nullptr,
+                                 const ComponentTimes* times = nullptr) const;
     bool instanced_triangle(size_t index, Vec3 out[3], uint32_t* group = nullptr) const;
     size_t level_relocations_ = 0;
     std::unique_ptr<alc3::View> instanced_;
