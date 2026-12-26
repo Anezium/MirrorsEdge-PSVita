@@ -16,6 +16,22 @@ many draws. The image check still applies to every case on the list. When
 `cook_check` prints `better`, check the change against the packages and
 remove the verified entries in the same commit as the fix.
 
+## Chapter 9 against `bad13cbf1`
+
+The eight scenes of Shard went from 218 entries to 207. The six
+`M_Skydome_SP09` and three `M_Skydome_Night` entries use the mesh colours
+multiplied by a constant. The cooker writes that product into the existing
+vertex light field. Neither sky needs a UV chart or a texture. To compare
+the cooked colours with the source mesh, set `ME_MATERIAL_CAMPAIGN_PLAIN`
+to the plain packages and `ME_SHARD_STAGE` to the cooked `sp09` directory,
+then run `amr_unit_tests me_material_graph_shard`.
+
+The other two entries cover three draws of `M_Sprites_01`. The lit additive
+cards keep their vertex light and use a BC1 image of diffuse colour times
+coverage. Fresnel uses the static midpoint estimate. The texture arena
+shrank by 10,944 bytes in E1 and E2 each. The level pack reserved the same
+52,166,656 bytes of CDRAM before and after the change.
+
 ## Campaign material check against `ea05b6691`
 
 | Chapter | Scenes | Previous list | Base cook | Current cook | Empty slots | Second UV | Painting | Lamp |

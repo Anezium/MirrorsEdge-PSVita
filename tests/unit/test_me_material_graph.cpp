@@ -1950,6 +1950,98 @@ TEST(me_material_graph_facades_are_grey_paint_under_the_sky) {
     CHECK_EQ(seen,std::size(facades));
 }
 
+TEST(me_material_graph_vertex_emission_requires_linear_rgb) {
+    Program p;
+    const int v=p.emit({Op::Vertex});
+    const int rgb=p.select(v,7);
+    const int constant=p.emit({Op::Constant,0,0,0,{1.3f,1.f,.7f,1.f},4});
+    const int tint=p.select(constant,7);
+    p.color=p.emission=p.emit({Op::Multiply,rgb,tint});
+    CHECK(vertex_emission(p)==p.code[constant].value);
+    p.emitter=true;
+    CHECK(!vertex_emission(p));
+    p.emitter=false;
+    p.alpha=p.select(v,8);
+    CHECK(!vertex_emission(p));
+    p.alpha=-1;
+    p.color=p.emission=p.emit({Op::Multiply,rgb,rgb});
+    CHECK(!vertex_emission(p));
+    p.color=p.emission=p.emit({Op::Multiply,p.select(v,8),tint});
+    CHECK(!vertex_emission(p));
+}
+
+TEST(me_material_graph_shard_vertex_emission) {
+    auto root=std::getenv("ME_SHARD_STAGE"), plain=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!root || !plain) { amrtest::skip("requires ME_SHARD_STAGE and ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+    Linker lk;
+    load(lk,plain,{"Scraper_Ext_Lgts","Scraper_Heli_Bac"});
+    vita::SceneData scene;
+    std::string err;
+    if (!vita::load_scene_file((fs::path(root)/"E5/scene/Scraper_p.vsc").string(),&scene,&err))
+        throw std::runtime_error(err);
+    const std::string path="L_Skydome.Skydomes.";
+    auto check=[&](const char* material, const char* asset, Vec scale) {
+        RenderMesh mesh;
+        auto* obj=lk.find(path+asset,"StaticMesh");
+        if (!obj || !load_static_mesh(lk,obj,&mesh,&err)) throw std::runtime_error(path+asset+": "+err);
+        unsigned draws=0;
+        for (const auto& d : scene.draws) {
+            if (d.material_index<0) continue;
+            const auto& m=scene.materials.at(d.material_index);
+            if (m.name!=path+material) continue;
+            ++draws;
+            CHECK(m.texture_index<0 && d.lightmap_index<0);
+            CHECK(m.flags & vita::kMaterialVertexLight);
+            CHECK_EQ(d.index_count,mesh.indices.size());
+            if (!(m.flags & vita::kMaterialVertexLight) || d.index_count!=mesh.indices.size()) continue;
+            // A mirrored placement swaps the second and third corners of every triangle.
+            for (size_t j=0;j<mesh.indices.size();j+=3) {
+                const auto& v=scene.vertices.at(d.first_vertex+scene.indices.at(d.first_index+j));
+                uint16_t rgba[4];
+                std::memcpy(rgba,reinterpret_cast<const uint8_t*>(&v)+16,sizeof rgba);
+                const auto packed=mesh.vertex_colors.at(mesh.indices[j]);
+                for (int c=0;c<3;++c) {
+                    const float linear=std::pow(half_to_float(rgba[c])*m.base_color(c,false),2.2f);
+                    CHECK_NEAR(linear,scale[c]*float((packed>>(16-8*c))&255)/255,.001f);
+                }
+            }
+        }
+        CHECK_EQ(draws,1u);
+    };
+    check("M_Skydome_SP09","Skydome_SP09",{.2f,.3f,.6f});
+    check("M_Skydome_Night","S_Skydome_Night",scalar(.8f));
+}
+
+TEST(me_material_graph_shard_lit_additive_mask) {
+    auto root=std::getenv("ME_SHARD_STAGE");
+    if (!root) { amrtest::skip("requires ME_SHARD_STAGE"); return; }
+    vita::SceneData scene;
+    std::string err;
+    if (!vita::load_scene_file((fs::path(root)/"E1/scene/Scraper_p.vsc").string(),&scene,&err))
+        throw std::runtime_error(err);
+    unsigned seen=0;
+    for (const auto& m : scene.materials) {
+        if (m.name!="P_SP09.InstanceMats.M_Sprites_01") continue;
+        ++seen;
+        CHECK(m.flags & vita::kMaterialAdditive);
+        CHECK(m.flags & vita::kMaterialVertexLight);
+        CHECK(!m.is_beam());
+        TextureData t;
+        auto file=fs::path(root)/"textures"/scene.textures.at(m.texture_index);
+        if (!read_vita_texture(file.string(),&t,&err)) throw std::runtime_error(err);
+        CHECK(t.format==TextureFormat::DXT1);
+        std::vector<uint8_t> rgba;
+        if (!decode_texture_mip(t.mips.at(0),t.format,&rgba,&err)) throw std::runtime_error(err);
+        int low=255,high=0;
+        for (size_t j=0;j<rgba.size();j+=4) {
+            low=std::min(low,int(rgba[j]));
+            high=std::max(high,int(rgba[j]));
+        }
+        CHECK(low==0 && high>0);
+    }
+    CHECK_EQ(seen,1u);
+}
+
 TEST(me_material_graph_flight_readback_and_budget) {
     auto root=std::getenv("ME_MATERIAL_FLIGHT");
     if (!root) return;
