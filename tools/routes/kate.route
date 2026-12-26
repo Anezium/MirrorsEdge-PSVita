@@ -37,7 +37,7 @@ run -23310 6550 4398 25 5
 mount -23440 6550 4798 70 6
 run -23520 6700 4782 40 5
 run -23500 6110 4782 25 4
-mount -23490 5740 5054 80 6
+mount -23490 5740 5054 88 6
 run -23100 5650 5054 60 5
 climb -22500 5650 5054 90 6
 run -22250 5650 5054 60 5
@@ -98,7 +98,11 @@ run -9150 6250 3813 120 5
 run -8500 5880 3817 60 8
 run -6880 5880 3813 60 10
 mount -6880 5250 4076 50 7
+# The first vault can end on either side of the stack. Aim for the next foothold from that side.
+near -6867 5213 4091 36 1
 mount -7250 5250 4309 60 8
+near -6855 5283 4076 36 1
+mount -7070 5250 4310 80 8
 run -7945 5550 4309 60 9
 run -7945 4840 4326 25 8
 jump -7940 4010 3950 80 4
@@ -147,8 +151,13 @@ face -330 7222 2
 run -340 7212 3838 22 5
 hold jump 120 8100 3330 1.2 straight
 mount 130 8200 3330 90 14
+# From the shorter landing, jump before crossing the sloped lip.
+near 183 8151 3330 12 2
 run -200 8420 3324 50 6
 run -292 8740 3321 30 5
+near 173 8133 3330 12 1
+run -200 8420 3324 50 6
+run -292 8740 3321 60 5
 jump -228 9400 2670 100 5
 run -228 9510 2670 40 5
 check combat_3 4
@@ -225,6 +234,8 @@ run 1330 14250 1100 40 4
 go jump 4 1700 14300 1200 1.5 straight
 hold - 2300 14290 1200 0.4
 hold jump 2120 14220 1360 0.9
+# Wait for the grip only on the low approach. The higher one vaults straight over.
+near 2005 14194 1187 85 1
 event hang 2
 mount 2120 14200 1360 90 5
 run 2120 14140 1360 40 4

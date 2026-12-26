@@ -54,7 +54,10 @@ wait 0.1
 ahead jump 0.12
 go jump 3 -8310 -9270 6269 5
 wait 0.3
+# From the left grip, land farther along the lip. From the right, stop jumping as soon as the pull-up ends.
+near -8286 -9504 6084 2 1
 mount -8290 -9320 6237 80 4
+mount -8290 -9320 6237 130 4
 run -8620 -8920 6237 60 5
 run -8680 -8530 6237 35 4
 wait 0.3
@@ -119,7 +122,7 @@ ascend 6840 12
 hold jump -2900 -10560 6900 0.6
 event hang 2
 edge -2800 -10609 6809 30 9
-mount -2690 -10530 6760 80 6
+mount -2690 -10525 6760 80 6
 run -2430 -10530 6750 60 5
 jump -2150 -10560 6013 150 6
 check ren-renco_slc 4
@@ -129,6 +132,8 @@ run -1810 -10690 6013 28 4
 wait 0.3
 run -1980 -10932 6013 28 4
 run -2110 -10948 6013 22 4
+# Square up to the narrow passage before moving sideways.
+run -2150 -10960 6013 28 4
 run -2600 -10952 6013 40 14
 run -2695 -10874 6013 28 4
 wait 0.4
@@ -246,7 +251,7 @@ event hang 2
 hold - 200 -13601 -804 2
 mount 376 -13740 -735 60 4
 run 340 -13760 -735 40 5
-run 740 -13760 -735 40 5
+run 740 -13770 -735 40 5
 hold jump 1150 -13850 -600 0.7
 hold - 1500 -13600 -600 0.07
 hold jump 1600 -13500 -600 0.5
@@ -273,6 +278,8 @@ edge 3616 -13700 -1011 10 8
 press turn 0.034
 wait 0.6
 hold jump 3450 -13800 -1011 0.6
+# Only wait for a grip when the jump did not already turn into a vault.
+near 3500 -13713 -1001 55 2
 event hang 2
 mount 3470 -13800 -840 60 5
 run 3470 -14400 -840 50 5
@@ -390,14 +397,15 @@ run -4136 12150 -2052 60 6
 check subway_traintunnel 5
 
 run -4120 11960 -2052 60 6
-wait 10
+# Let the first train pass here and shorten the stop at the next recess.
+wait 14
 run -4500 12700 -2052 90 8
 run -4740 13300 -2040 90 8
 run -4820 14560 -2036 90 8
 run -4840 17800 -2031 90 12
 run -4900 18640 -2052 60 8
 run -5040 18720 -2052 40 6
-wait 9
+wait 2
 run -5200 19020 -2052 60 6
 run -5400 19320 -2036 60 6
 run -5440 23100 -2036 60 14
@@ -417,7 +425,7 @@ barge -6250 24310 -1570 60 8
 run -6300 24240 -1571 40 5
 face -6300 24600 2
 climb -6300 24600 -1867 100 6
-climb -6300 24400 -2084 80 6
+climb -6300 24400 -2084 130 6
 event ground 3
 run -6700 24280 -2084 60 6
 run -6820 24320 -2084 40 5
@@ -427,7 +435,7 @@ check FanP 5
 slide -6980 24280 -2084 60 6
 slide -7140 24280 -2084 40 6
 run -7160 24120 -2084 40 5
-mount -7160 23780 -2060 60 5
+mount -7230 23560 -1939 100 5
 run -7230 23560 -1939 40 5
 run -7540 23440 -1939 50 5
 run -7540 23140 -1939 50 5
@@ -478,7 +486,7 @@ run -9995 24630 -1691 30 6
 hold jump -10096 25100 -1691 0.8
 wait 8
 run -9960 48500 -2139 40 8
-wait 16
+wait 15
 run -10255 48550 -2139 25 6
 hold jump -10900 48750 -2139 0.7
 run -10680 48750 -2139 70 6
