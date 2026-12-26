@@ -3151,19 +3151,15 @@ void n_ParticleDeactivateSystem(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "no emitter instance is killed");
 }
 
-// UMeshComponent::GetMaterial (SUB_823FCDA0): Materials(ElementIndex) or None.
+// 0x00be5640 and 0x00d19710 both prefer a non-null override to the mesh's own material.
 void n_GetMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     int32_t index = vm.get_int(f);
     vm.finish(f);
-    Object* material = nullptr;
-    Property* ap = self && self->cls ? class_prop(self, "Materials") : nullptr;
-    if (ap && ap->pk == PropKind::Array && self->props && index >= 0) {
-        auto* arr = reinterpret_cast<ScriptArray*>(self->props + ap->offset);
-        Property* inner = prop_inner(ap);
-        if (inner && inner->elem_size > 0 && index < arr->num)
-            std::memcpy(&material,
-                        static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(inner->elem_size),
-                        sizeof material);
+    Object* material = apt::property(self, "Materials").element(index).object();
+    if (!material && index >= 0 && vm.world && vm.world->linker().profile() == GameProfile::MirrorsEdge) {
+        auto* mesh = obj_ref(*vm.world, self, "StaticMesh");
+        if (!mesh) mesh = obj_ref(*vm.world, self, "SkeletalMesh");
+        material = me_mesh_material(vm.world->linker(), mesh, index);
     }
     if (r) put_object(r, material);
 }
@@ -7098,6 +7094,7 @@ void n_SetRBCollidesWithChannel(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             ++idx;
         }
     }
+    if (!loose_old && vm.me_state) return;  // the scene reads the live mask before contact
     log_once(vm, "Engine.PrimitiveComponent.SetRBCollidesWithChannel",
              "no physics body exists; the RBCollideWithChannels bit is written and no body is updated");
 }

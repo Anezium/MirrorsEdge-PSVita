@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
+#include "anim.h"
+#include "particle_source.h"
 #include "field_row.h"
 #include "world.h"
 
@@ -20,6 +23,48 @@ float linear(uint8_t code) {
 
 enum Field { Enabled, Brightness, Colour, Radius, Falloff, Translation, Fields };
 enum Cone { Inner, Outer, ConeFields };
+}
+
+namespace vita { bool rooftop_light = std::getenv("ME_LEVEL_LIGHT") == nullptr; }
+
+void MeLightVolumes::keep(Object* c) {
+    if (apt::property(c, "bUseVolumes").flag() && apt::is_a(c, "LightComponent"))
+        c->package->retain_native_export(size_t(c->export_index));
+}
+
+std::shared_ptr<const MeLightVolumes> MeLightVolumes::read(Object* c) {
+    if (!c->package || c->export_index < 0) return {};
+    CookedBody body;
+    if (!read_cooked_body_prefix(*c->package, size_t(c->export_index), SIZE_MAX, &body) || body.size - body.tail <= 8) return {};
+    Reader r(body.data + body.tail, body.size - body.tail, false);
+    auto volumes = std::make_shared<MeLightVolumes>();
+    for (auto* list : {&volumes->include, &volumes->exclude}) {
+        const auto count = r.u32();
+        if (count > r.remaining()/8) return {};
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto planes = r.u32();
+            if (planes > r.remaining()/16) return {};
+            auto& hull = list->emplace_back(planes);
+            for (auto& plane : hull) for (auto& v : plane) v = r.f32();
+            const auto packed = r.u32();  // the same planes transposed in groups of four
+            if (packed > r.remaining()/16) return {};
+            r.skip(16*packed);
+        }
+    }
+    if (!r.ok() || r.remaining()) return {};
+    return volumes;
+}
+
+// 0x00ed9170, 0x0103c860: a separating plane rejects the box. Exclusion wins even at a shared boundary.
+bool MeLightVolumes::reaches(Vec3 at, Vec3 e) const {
+    const auto intersects = [&](const Hull& hull) {
+        for (const auto& p : hull)
+            if (p[0]*at.x + p[1]*at.y + p[2]*at.z - p[3] >
+                std::abs(p[0]*e.x) + std::abs(p[1]*e.y) + std::abs(p[2]*e.z)) return false;
+        return true;
+    };
+    return std::none_of(exclude.begin(), exclude.end(), intersects) &&
+           (include.empty() || std::any_of(include.begin(), include.end(), intersects));
 }
 
 void MeSceneLamps::remove(const ObjectSet& removed) {

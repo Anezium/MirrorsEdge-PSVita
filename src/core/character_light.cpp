@@ -9,6 +9,7 @@
 #include "actor_collision.h"
 #include "animtree.h"
 #include "me_trace.h"
+#include "me_scene_lamps.h"
 #include "movement.h"
 #include "particle_source.h"
 #include "player.h"
@@ -272,6 +273,7 @@ void CharacterLights::actor_listed(World& w, Object* actor) {
     l.channels = names.environment();
     l.plain = names.plain();
     if (!l.channels && !l.plain) return;
+    if (!vita::rooftop_light && w.get_bool(c, "bUseVolumes")) l.volumes = MeLightVolumes::read(c);
     // 0x00ed9210: a lamp that stands is in the list that is read about three times a second.
     // 0x00eda560: a lamp that is itself lit, or that must stay dynamic, is not in it.
     const bool fixed = (w.get_bool(actor, "bStatic") || (w.get_bool(actor, "bNoDelete") && !w.get_bool(actor, "bMovable"))) &&
@@ -375,8 +377,12 @@ CharacterLights::Settings CharacterLights::settings(World& w, Object* mesh) {
     const auto* type = bounds ? prop_struct_type(bounds) : nullptr;
     if (const auto* radius = type ? type->find_prop(names().make("SphereRadius")) : nullptr)
         std::memcpy(&s.radius, mesh->props + bounds->offset + radius->offset, 4);
+    if (!vita::rooftop_light) s.extent = apt::property(mesh, "Bounds").field("BoxExtent").as<Vec3>(PropKind::Struct);
     if (const auto* tree = s.radius > 0 ? nullptr : w.find_animtree_runtime(mesh))
-        if (const auto* body = tree->mesh()) s.radius = body->bounds_radius;
+        if (const auto* body = tree->mesh()) {
+            s.radius = body->bounds_radius;
+            if (!dot(s.extent, s.extent)) s.extent = body->bounds_extent;
+        }
     if (!s.environment) return s;
     s.interval = w.get_float(e, "MinTimeBetweenFullUpdates");
     s.hidden = w.get_float(e, "InvisibleUpdateTime");
@@ -410,6 +416,7 @@ bool CharacterLights::gather(World& w, const Object* source, const Vec3& at, con
         if (!dynamic && (from_light = next_in_reach(at, from_light)) >= order.size()) break;
         auto& l = lights_[order[from_light]];
         if (!((s.environment ? l.channels : l.plain) & s.channels)) continue;
+        if (l.volumes && !l.volumes->reaches(at, s.extent)) continue;
         // Once a tick for everybody; a sum out of turn asks again.
         if (l.changes && (!rays || l.read != ticks_)) {
             l.read = ticks_;

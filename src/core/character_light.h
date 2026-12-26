@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <vector>
+#include <memory>
 
 #include "ue_math.h"
 #include "vm.h"
@@ -78,6 +79,7 @@ public:
         Vec3 at{}, direction{};  // the way the light travels
         float radius = 0, falloff = 2;
         SpotCone cone;
+        std::shared_ptr<const struct MeLightVolumes> volumes;
     };
     // The light environment of one actor.
     struct Settings {
@@ -89,6 +91,7 @@ public:
         float ambient[3]{.15f, .15f, .15f};
         Vec3 ambient_from{0, 0, 1};
         float light_distance = 1.5f, shadow_distance = 1;
+        Vec3 extent{};
         float radius = 0;  // of the bounds of the mesh, 0: not known
     };
     // One light of the last sum, for reports of the host.

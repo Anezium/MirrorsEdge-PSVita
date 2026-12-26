@@ -169,9 +169,13 @@ time limits are in simulated seconds. The first operation must be `check`, the l
 | `ride R DROP LIMIT` | On a moving platform: run between two points R from its middle, which turn with it, until it has gone down by DROP. R 0 stands still. |
 | `near X Y Z R N` | The next N steps are only for a player who is within R of the point. Others go on after them. |
 | `crouch SECONDS` | Hold the crouch button. |
-| `disarm LIMIT [R]` | Go up to the nearest armed enemy, stand within 110 units, press the weapon button when the game opens the disarm window, then drop the weapon. Goes to one side for half a second when an obstacle holds her. Fails after the limit. With R, she lets the enemies be when none with a weapon is within R of her at the start of the step. |
 | `event complete LIMIT` | Wait for the completion screen or a menu order to the chapter's destination. |
 | `event completed LIMIT` | Wait for the session's script completion destination. This stays empty when real menus own the transition. |
+| `ambush R LIMIT` | Stand still and face the nearest armed enemy, seen or not, until he is within R or the time is over. Put it behind a corner, before a `disarm`. |
+| `fight BLOWS LIMIT R` | Go up to the nearest armed enemy, strike as he begins to strike (or to provoke him, when he waits) and count his stumbles. After BLOWS of them press the weapon button 0.4 s into a stumble. BLOWS 0 never does: she strikes until he is down. Over when she takes it, or when no armed enemy is within R. Celeste needs 8 (5 on Easy). With BLOWS she jumps aside from his other strikes, to a side that has floor, if both have towards the place where the step began. Without floor on either side she walks back there. Fails after the limit. |
+| `disarm LIMIT [R [keep]]` | Go up to the nearest armed enemy, stand within 110 units, press the weapon button when the game opens the disarm window or a third of a second into his strike, then drop the weapon. Goes to one side for half a second when an obstacle holds her. Fails after the limit. With R, she lets the enemies be when none with a weapon is within R of her at the start of the step. With `keep` she retains the weapon for the next step. |
+| `gun R LIMIT [REST]` | Fire at an armed enemy in sight within R and 69 degrees of the view. Stop after REST seconds without a target (default one), on losing the weapon, or at LIMIT. |
+| `shoot TARGET SIZE LIMIT [zoom]` | Track `Package.Object` or `at X Y Z`. With `zoom` she looks through the scope first. Fire once after a tenth of a second within SIZE of the target. Check the effect with the next event or checkpoint. |
 | `die`, `fatal_jump` with the same five arguments | Run or jump towards a hazard. Only observed death completes the step. Waiting within the radius for the hazard does not count as a stall. The deadline still applies. |
 
 The game performs respawns. A planned fatal leg is consumed once. Two retries
@@ -180,10 +184,17 @@ checkpoint event and a target's capture radius are independent. The usual roof
 line activates RPA_Lower and does not enter the alternate ChaseFlyby start.
 
 A melee target comes from the enemies that the controller has seen, and the console marks those as it draws them.
-The host draws nothing, so in a route with a `disarm` the player marks the enemies inside the view, and those within
+The host draws nothing, so in a route with a `disarm` or a `fight` the player marks the enemies inside the view, and those within
 300 units. It does not test for walls. Other routes do not mark anybody.
 
 `ME_ROUTE_UNHURT=1` gives her full health in every tick, to find a way. Such a run proves nothing and ends with code 3.
+
+To find a way, on the host (`tools/me_route_eyes.h`):
+
+- `ME_ROUTE_FLOORS="FRAME X0 Y0 X1 Y1 TOP BOTTOM STEP [RADIUS HEIGHT]"` prints every floor under a grid at that frame, as
+  `floor X Y Z HEADROOM ACTOR`. With 34 and 86 at the end, only floors where her body fits.
+- `ME_ROUTE_PICTURE="FRAME FILE.ppm X Y Z YAW PITCH;..."` draws what a body can touch, seen from that point.
+- A route that stops on a time limit prints `blocked towards X Y at D by ACTOR MESH` for what stands within 100 units.
 
 ## Heat, the whole chapter
 
@@ -237,6 +248,53 @@ checkpoint with `ME_ROUTE_SEED=1` unless specified. The observations below conce
   `event complete 150` in the input probe finished at 5001. For a real-menu run, draw the credits to the end
   or dismiss them and wait for the menu order. See [the ending](engine/rule-end-of-the-game.md).
 
+## Chapters 5 to 7
+
+The individual chapter recipes read `games/mirrors-edge-sp05.json`, `games/mirrors-edge-sp06.json` and
+`games/mirrors-edge-sp07.json`. Run the same play as the packager with a staged chapter. Use separate output folders
+for the two stick settings. The command takes its seed, route and console reading times from the recipe.
+
+~~~sh
+python3 tools/chapter_play.py games/mirrors-edge-sp07.json sp07 build/me_auto_player "$DATA" "$STAGE/sp07" "$OUT/default"
+python3 tools/chapter_play.py games/mirrors-edge-sp07.json sp07 build/me_auto_player "$DATA" "$STAGE/sp07" "$OUT/keep" --forward-hint keep_ours
+~~~
+
+`boat.route` runs from Start through the two car decks, ventilation shafts, both fights and the completion event.
+On 3fa74e13f with seed 1 and the level pack, the default stick took 19,873 ticks and `keep_ours` took 19,496.
+Both had three deaths with automatic retries, no level waits and no frames lacking a level. The host did not measure
+individual missing draws. The chapter gate checks the final state and the display pools even when the player returns
+1 after a death.
+
+`mall-start.route` and `factory-start.route` are opening stretches. Their timing lists cover only the loads on these
+paths. Keep the final checkpoints LastCP and Pursuit_chase_end in the recipes so neither opening can pass as a
+complete chapter. Recompute the read plans with `tools/stream_ahead.py plan` when extending the paths.
+
+The packed openings ran to the last line with no level waits or frames lacking a level.
+The ticks below include automatic retries. Both full chapter gates remain red.
+
+| Opening | Seed | Last checkpoint reached | Default ticks | `keep_ours` ticks | Deaths per run |
+| --- | --- | --- | ---: | ---: | ---: |
+| Mall | 1 | R1_FinalCombat_Checkpoint | 7,880 | 7,754 | 1 |
+| Factory | 2 | factory_roof | 2,114 | 1,897 | 0 |
+
+For Mall, plan with `--door CombatRooftops` to read the next roof during the lift ride.
+From R1_FinalCombat_Checkpoint with seed 1 and damage enabled, the direct run to the first disarm left her
+in sight of two other armed officers. With `ME_ROUTE_AI_TRACE=1` the first officer was near (1908, 16460, 869)
+and the shots during the disarm came from the high walk at (2758, 17680, 1285). The west approach also drew
+fire from the officer near (1172, 16912, 869).
+
+For Factory the route ends on top of the duct beyond the two fences. In `Factory_p`, touch event 1843 on
+trigger 2634 at (16930, −5542, 3568) fires checkpoint action 1810. The `factory_sniper` restore point
+(19201, −3695, 3370) is on a different part of the roof. From the duct, running east between the fans and
+the wire stops near (18010, −4278, 2917). Hanging from the north edge and moving west stops near
+(15512, −3425, 2756). Dropping onto the duct just before that corner works, but the jump around the
+corner fell short of the ledge. Neither approach fired the touch event.
+
+`factory-end.route` covers the last three stretches separately. Start it at Pursuit_chase with seed 2.
+Barge the doors and keep running until the middle checkpoint fires on the roof. On the default stick she catches
+the ledge, while with `keep_ours` she vaults it. The two host runs with the level pack reached the completion
+event in 2,035 and 1,972 ticks respectively. Both had zero deaths, zero level waits and no frames lacking a level.
+
 ## The training
 
 `tools/routes/tutorial.route` plays the whole training, from the opening to the question at its end. A checkpoint is the
@@ -259,6 +317,7 @@ Every wait of the route asks the game, because the player at the console may loa
 | `objectives` | the objectives are open |
 | `disarm` | the weapon of the partner can be taken now |
 | `charged` | the reaction time is full |
+| `clear:X,Y,Z,R,S` | no train or car faster than 300 units per second is within R of the point, or will be in the next S seconds |
 
 While the game holds the controls to show something, the clock of a step stands still, for 90 s at the most.
 

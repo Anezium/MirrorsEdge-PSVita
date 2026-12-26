@@ -68,15 +68,17 @@ bool Renderer::create_cheap_light(LogFn log) {
 
         constexpr size_t picture = size_t(GlowTerms::width) * GlowTerms::height * 4;
         constexpr size_t vertices = SunHazeMesh::points * sizeof(ScreenVertex);
-        if (!alloc_block(&cheap_.memory, LightTable::direct_bytes + picture, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+        const size_t table_bytes = uber_post ? LightTable::bytes : LightTable::direct_bytes;
+        if (!alloc_block(&cheap_.memory, table_bytes + picture, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                          SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, "me_cheap_light", log) ||
             !alloc_block(&cheap_.mesh, vertices + SunHazeMesh::corners * sizeof(uint16_t), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                          SCE_GXM_MEMORY_ATTRIB_READ, "me_haze_mesh", log)) return false;
         std::memset(cheap_.memory.base, 0, cheap_.memory.size);
         cheap_.table_pixels = static_cast<uint32_t*>(cheap_.memory.base);
-        auto* pixels = static_cast<uint8_t*>(cheap_.memory.base) + LightTable::direct_bytes;
+        auto* pixels = static_cast<uint8_t*>(cheap_.memory.base) + table_bytes;
         const auto texture = [&](SceGxmTexture& out, void* data, unsigned width, unsigned height) {
-            if (sceGxmTextureInitLinear(&out, data, SCE_GXM_TEXTURE_FORMAT_A8B8G8R8, width, height, 1) < 0) return false;
+            const auto init = uber_post && data == cheap_.table_pixels ? sceGxmTextureInitSwizzled : sceGxmTextureInitLinear;
+            if (init(&out, data, SCE_GXM_TEXTURE_FORMAT_A8B8G8R8, width, height, 1) < 0) return false;
             sceGxmTextureSetMinFilter(&out, SCE_GXM_TEXTURE_FILTER_LINEAR);
             sceGxmTextureSetMagFilter(&out, SCE_GXM_TEXTURE_FILTER_LINEAR);
             sceGxmTextureSetUAddrMode(&out, SCE_GXM_TEXTURE_ADDR_CLAMP);
@@ -89,7 +91,7 @@ bool Renderer::create_cheap_light(LogFn log) {
         size.scenesPerFrame = 1;
         size.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
         size.driverMemBlock = -1;
-        if (!texture(cheap_.table_texture, cheap_.table_pixels, LightTable::direct_columns, LightTable::rows) ||
+        if (!texture(cheap_.table_texture, cheap_.table_pixels, uber_post ? LightTable::columns : LightTable::direct_columns, LightTable::rows) ||
             !texture(cheap_.picture, pixels, GlowTerms::width, GlowTerms::height) ||
             sceGxmCreateRenderTarget(&size, &cheap_.target) < 0 ||
             sceGxmColorSurfaceInit(&cheap_.surface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
@@ -166,7 +168,8 @@ void Renderer::draw_cheap_step(CheapLight::Which which, const SunHazeMesh* mesh)
         sceGxmSetVertexProgram(context_, haze ? cheap_.mesh_vs : cheap_.taps_vs);
         sceGxmReserveVertexDefaultUniformBuffer(context_, &corners);
     }
-    sceGxmSetFragmentProgram(context_, p.fs);
+    const bool alpha = glow && uber_.sky_mask;
+    sceGxmSetFragmentProgram(context_, alpha ? uber_.light[0].fs : p.fs);
     if (which != CheapLight::kBlur) sceGxmReserveFragmentDefaultUniformBuffer(context_, &pixels);
     // The haze under a glare is read again by glow_join_f, as the root that it is; under a fog all is, by fog_f, and under
     // a flash all is too.
@@ -186,10 +189,16 @@ void Renderer::draw_cheap_step(CheapLight::Which which, const SunHazeMesh* mesh)
         const GlowTerms terms(light_.glare);
         const float tap[2] = {light_.glare.edge[0], light_.glare.edge[1]};
         sceGxmSetUniformDataF(corners, cheap_.tap, 0, 2, tap);
-        sceGxmSetUniformDataF(pixels, p.constant[0], 0, 2, terms.edge);
-        sceGxmSetUniformDataF(pixels, p.constant[1], 0, 1, &terms.far);
-        sceGxmSetFragmentTexture(context_, p.unit[0], &scene_texture_);
-        sceGxmSetFragmentTexture(context_, p.unit[1], &light_.depth);
+        if (alpha) {
+            const auto& step = uber_.light[0];
+            sceGxmSetUniformDataF(pixels, step.constants[0], 0, 2, terms.edge);
+            sceGxmSetFragmentTexture(context_, unsigned(step.units[0]), &scene_texture_);
+        } else {
+            sceGxmSetUniformDataF(pixels, p.constant[0], 0, 2, terms.edge);
+            sceGxmSetUniformDataF(pixels, p.constant[1], 0, 1, &terms.far);
+            sceGxmSetFragmentTexture(context_, p.unit[0], &scene_texture_);
+            sceGxmSetFragmentTexture(context_, p.unit[1], &light_.depth);
+        }
     } else if (small) {
         const float tap[2] = {GlowTerms::tap / kLightWidth, GlowTerms::tap / kLightHeight};
         sceGxmSetUniformDataF(corners, cheap_.tap, 0, 2, tap);
@@ -268,6 +277,13 @@ bool Renderer::create_fog(LogFn log) {
         auto& last = fog_.last;
         if (!load("grade_light_fog_f", last.fragment, &last.fs) || !unit(last.fragment, "tex", last.unit[0]) ||
             !unit(last.fragment, "table", last.unit[1]) || !unit(last.fragment, "light", last.unit[2])) return false;
+        // For a haze the mesh cannot represent, the fallback runs after the join.
+        // At that point neither the gathered glow nor the haze scratch surface is live.
+        if (uber_post && bloom) {
+            fog_.picture = light_.picture[1];
+            fog_.surface = light_.surface[1];
+            return true;
+        }
         return make_late_light(fog_.memory, fog_.picture, fog_.surface, "me_fog", log);
     }();
     if (!ready) release_fog();
@@ -316,6 +332,11 @@ bool Renderer::create_charged(LogFn log) {
         p.constant[0] = find("uRing"), p.constant[1] = find("uDim"), p.constant[2] = find("uCode");
         if (!scene || !light || !p.constant[0] || !p.constant[1] || !p.constant[2]) return false;
         p.scene = sceGxmProgramParameterGetResourceIndex(scene), p.light = sceGxmProgramParameterGetResourceIndex(light);
+        if (uber_post && bloom) {
+            p.picture = light_.picture[2];
+            p.surface = light_.surface[2];
+            return true;
+        }
         return make_late_light(p.memory, p.picture, p.surface, "me_charged", log);
     }();
     if (!ready) release_charged();

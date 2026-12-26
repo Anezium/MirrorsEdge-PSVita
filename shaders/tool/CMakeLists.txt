@@ -15,7 +15,13 @@ add_executable(amr_shadertool main.c)
 target_link_libraries(amr_shadertool SceGxm_stub vitashark SceShaccCgExt taihen_stub SceShaccCg_stub
   SceLibKernel_stub SceIofilemgr_stub m)
 vita_create_self(eboot.bin amr_shadertool UNSAFE)
+file(GLOB uber_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../uber_*.cg" "${CMAKE_CURRENT_SOURCE_DIR}/../light_uber_240_*.cg")
+foreach(source IN LISTS uber_sources)
+  get_filename_component(name ${source} NAME)
+  list(APPEND uber_files FILE ${source} shaders/${name})
+endforeach()
 vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR shader tool"
+  ${uber_files}
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_v.cg shaders/particle_v.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_f.cg shaders/particle_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_subuv_f.cg shaders/particle_subuv_f.cg
@@ -129,6 +135,10 @@ vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR s
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_look2_behind_f.cg shaders/particle_look2_behind_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_waves_f.cg shaders/tex_waves_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_mirror_f.cg shaders/tex_mirror_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_move_lit_v.cg shaders/tex_move_lit_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_move_vc_v.cg shaders/tex_move_vc_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../distort_add_f.cg shaders/distort_add_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../distort_apply_f.cg shaders/distort_apply_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_flare_v.cg shaders/tex_flare_v.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_flare_f.cg shaders/tex_flare_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_flare_two_f.cg shaders/tex_flare_two_f.cg

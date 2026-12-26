@@ -8,6 +8,7 @@
 
 #include "core/scene_binding.h"
 #include "vita/scene_storage.h"
+#include "vita/surface_effect.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -99,6 +100,8 @@ struct SceneMaterial {
 
     std::string runner_actor;  // v3 opt-in path following the material name in the string table
     float runner_strength = 0; // frame snapshot, never serialized
+
+    std::shared_ptr<const SurfaceEffect> surface;
 
     static constexpr uint32_t kBaseTint = 0xff000000u;
     bool has_base_tint() const {

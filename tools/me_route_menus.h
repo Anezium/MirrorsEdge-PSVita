@@ -92,6 +92,17 @@ public:
     bool visit(amr::vita::Sp01VitaSession& game, int frame) {
         auto* menus = game.story().menus();
         close_windows(menus, frame);
+        // The credits only scroll when drawn. A headless player leaves them
+        // with Circle and still waits for the script's actual map order.
+        if (menus && frame % 30 < 2) {
+            const auto scenes = amr::apt::property(menus->runtime().client, "ActiveScenes").array();
+            auto* top = scenes.num ? static_cast<amr::Object**>(scenes.data)[scenes.num - 1] : nullptr;
+            if (top && amr::apt::is_a(top, "TdUIScene_TdCredits")) {
+                amr::MeMenuPad pad;
+                pad.buttons = frame % 30 ? 0u : uint32_t(amr::MeMenuPad::Circle);
+                menus->keys(pad);
+            }
+        }
         if (const auto order = menus ? menus->take_order() : amr::MeMenuOrder{}) {
             std::printf("order\t%d\tgo %d map %s checkpoint %s\n", frame, int(order.go), order.map.c_str(), order.checkpoint.c_str());
             over |= amr::vita::chapter_over(game.story().scene.world, order);

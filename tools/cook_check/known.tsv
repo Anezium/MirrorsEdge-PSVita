@@ -129,7 +129,6 @@ sp01b/E1/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	1
 sp01b/E1/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
 sp01b/E1/scene	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	averaged-slow-layer	1
 sp01b/E2/scene	B_Vista.Water.M_VistaWater_SP01B	still-picture	1
-sp01b/E2/scene	EngineMaterials.RemoveSurfaceMaterial	missing master	1
 sp01b/E2/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	3
 sp01b/E2/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	averaged-second-UV	3
 sp01b/E2/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01_B	averaged-second-UV	1
@@ -156,7 +155,6 @@ sp01b/E2/scene	RoadTemplates.MI_Sidewalk_01_B	averaged-second-UV	5
 sp01b/E2/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	1
 sp01b/E2/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
 sp01b/E3/scene	B_Vista.Water.M_VistaWater_SP01B	still-picture	1
-sp01b/E3/scene	EngineMaterials.RemoveSurfaceMaterial	missing master	1
 sp01b/E3/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	3
 sp01b/E3/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	averaged-second-UV	3
 sp01b/E3/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01_B	averaged-second-UV	1

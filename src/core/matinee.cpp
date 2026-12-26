@@ -1836,9 +1836,9 @@ void Matinee::bind_cast(Object* op, Play& play) {
         // The player can be a second participant on the rig's connector.
         // Resolve it at activation, after Kismet has filled the variable.
         // A simulation without a HUD keeps driving the pawn.
-        if (!vm_.me_state || !vm_.me_state->hud || !vm_.me_state->matinee_cast || !world_.local_player() ||
-            !me_first_person_rig(me_cast_mesh(apt::property(group.actor, "SkeletalMeshComponent").object())))
-            continue;
+        // USeqAct_Interp creates an instance for each linked actor (0x00e4f688..0x00e4f793).
+        // A pawn on this connector takes animation control even on a full skeletal rig.
+        if (!vm_.me_state || !vm_.me_state->hud || !vm_.me_state->matinee_cast || !world_.local_player()) continue;
         auto* pawn = world_.get_object(world_.local_player()->controller(), "Pawn");
         if (!world_.is_live(pawn)) continue;
         // Kismet resolves a literal link description, while group names are FNames.

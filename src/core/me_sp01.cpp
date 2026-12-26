@@ -1456,6 +1456,14 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
             for (size_t j : entry->second) {
                 auto* o = exports.at(j);
                 if (!o || !o->props || !o->cls || !o->is_a(ai)) continue;
+                // As with the body, two overlapping levels can export the same weapon.
+                // The class points at only one copy. Keep both views by path, so the
+                // surviving copy still binds when the first package goes away.
+                std::vector<GivenWeapon> guns;
+                template_weapons(lk, o->cls, guns);
+                for (const auto& gun : guns)
+                    for (bool local : {true, false})
+                        if (auto* mesh = weapon_class_mesh(lk, gun.weapon, local)) record_path(mesh->path());
                 for (const auto* field : {"SkeletalMesh", "AdditionalSkeletalMesh", "AnimationSets",
                                           "ExtraFaithAnimationSet1p", "ExtraFaithAnimationSet3p"}) {
                     auto value = apt::property(o, field);

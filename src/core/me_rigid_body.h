@@ -184,11 +184,13 @@ private:
     void write(World& world, Object* component, Entry& entry);
     void list(Object* component, Entry& entry);
     Body* keep(Object* component, Entry&& entry);
-    void report(World& world, Object* component, const Touch& touch);
+    void report(World& world, Object* component, const Touch& touch, const struct MeContactInfo* info = nullptr);
     void touch(Member& member, float h);
     void find_bars(Member& member, size_t first);
     void look(Member& member, float h);
     void look_ahead(Member& member, float h);
+    struct FigureContact;
+    void meet_figures(World& world, float dt, std::vector<FigureContact>& contacts);
     void near_props(World& world, float dt);
     void wake_by_movers(World& world);
     Entry* mover(World& world, Object* actor);
@@ -200,7 +202,7 @@ private:
     void gather(World& world, Object* component, Entry& entry, float dt);
     void meet(Member& one, Member& other, float h);
     static void pass(Pair& pair);
-    void step_group(float h);
+    void step_group(float h, std::vector<FigureContact>& contacts);
     std::unordered_map<Object*, Entry> bodies_;
     std::vector<Object*> awake_, order_;
     std::vector<std::unique_ptr<Member>> group_;  // the first `members_`; the rest are kept for later ticks

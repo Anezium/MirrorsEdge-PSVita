@@ -1,0 +1,12 @@
+# Computed by tools/stream_ahead.py for SP05, door at CombatRooftops.
+Mall_Ext_Lgts Mall_R1_Spt paced
+Mall_R1_Spt Mall_R1 paced
+Mall_R1_Spt Mall_R1_Art paced
+Mall_R1_Spt Mall_R1_Lw paced
+Mall_R1_Spt Mall_R1_Aud paced
+Mall_R1_Spt Mall_R1_Bac paced
+Mall_R1 Mall_R1_Lgts paced
+Mall_R1 Mall_R1-R2_Slc paced
+Mall_R1_Aud Mall_R1-R2_Bac paced
+Mall_R1_Lgts Mall_R1-R2_Aud paced
+Mall_R1-R2_Slc Mall_R1-R2_Lgts paced

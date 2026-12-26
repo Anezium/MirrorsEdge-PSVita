@@ -462,6 +462,10 @@ void MeRagdoll::step(Object* pawn, float gravity, float dt) {
         body.leant = body.leaning;
         body.touching = body.leaning = false;
         body.support(pawn, origin_);
+        if (!loose_old && body.prop.normal.z > 0) {
+            body.prop.at = add(body.prop.at, mul(body.prop.speed, dt));
+            body.prop.touching = false;
+        }
     }
     for (int pass = 0; pass < kPasses; ++pass) {
         for (size_t i = 0; i < joints_.size(); ++i) {
@@ -471,6 +475,10 @@ void MeRagdoll::step(Object* pawn, float gravity, float dt) {
         for (auto& body : bodies_) {
             if (body.contact(body.side, body.side_at, 2.f * body.core, body.side_arm)) body.leaning = true;
             if (body.contact(body.normal, body.floor, 0, body.floor_arm)) body.touching = true;
+            if (!loose_old && body.prop.normal.z > 0) {
+                Vec3 arm;
+                if (body.contact(body.prop.normal, body.prop.at, 2.f * body.core, arm)) body.prop.touching = true;
+            }
         }
     }
     bool stable = true, supported = false;
@@ -491,8 +499,8 @@ void MeRagdoll::step(Object* pawn, float gravity, float dt) {
             body.velocity = mul(sub(body.position, body.previous), 1.f / dt);
             body.angular = mul(angle_delta(quat_mul(body.rotation, inverse(body.previous_rotation))), 1.f / dt);
         }
-        const auto rub = [&](Vec3 normal, float weight, bool bounces) {
-            const float incoming = dot(before, normal);
+        const auto rub = [&](Vec3 normal, float weight, bool bounces, Vec3 approach) {
+            const float incoming = dot(approach, normal);
             const float vn = dot(body.velocity, normal);
             const Vec3 tangent = sub(body.velocity, mul(normal, vn));
             const float speed = std::sqrt(square(tangent));
@@ -506,9 +514,17 @@ void MeRagdoll::step(Object* pawn, float gravity, float dt) {
         // The weight presses on a floor and on the top of a rail, not on a wall.
         const float weight = std::abs(gravity * dt);
         // The rest of the body goes on into the wall after the first touch. A bounce in each step would throw him back.
-        if (body.leaning) rub(body.side, weight * std::max(0.f, body.side.z), !body.leant);
-        if (body.touching) rub(body.normal, weight, true);
-        if (body.leaning || body.touching) {
+        if (body.leaning) rub(body.side, weight * std::max(0.f, body.side.z), !body.leant, before);
+        if (body.touching) rub(body.normal, weight, true, before);
+        // The impact has already bounced in the loose scene. Only the relative
+        // motion remains here. A loose surface is never a landing on the level.
+        const bool on_prop = !loose_old && body.prop.touching;
+        if (on_prop) {
+            body.velocity = sub(body.velocity, body.prop.speed);
+            rub(body.prop.normal, weight * body.prop.normal.z, false, sub(before, body.prop.speed));
+            body.velocity = add(body.velocity, body.prop.speed);
+        }
+        if (body.leaning || body.touching || on_prop) {
             body.angular = mul(body.angular, .75f);
             supported = true;
             ++resting;
@@ -556,6 +572,7 @@ void MeRagdoll::advance(World& w, Object* component, const SkelMesh& mesh, float
             pending_ -= step_time;
         }
     }
+    if (!loose_old) for (auto& body : bodies_) body.prop = {};
     BoneXform frame;
     if (!mesh_frame(w, component, mesh, frame)) return;
     const Vec3 off = sub(frame.pos, origin_);

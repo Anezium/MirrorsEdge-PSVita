@@ -1174,7 +1174,7 @@ Worn look_of(const Object* level, const Object* type) {
     if (!mesh) {
         if ((type && kind != "ParticleModuleTypeDataPhysX") || byte(ObjectFields{required}, "EmitterRenderMode")) return {};
         const Object* material = apt::property(required, "Material").object();
-        auto look = material ? looks().find(material->path()) : nullptr;
+        auto look = material ? looks().find(material->path(), level->path()) : nullptr;
         return {std::move(look), nullptr};
     }
     const Object* const object = apt::property(type, "Mesh").object();

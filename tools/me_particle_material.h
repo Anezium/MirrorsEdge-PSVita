@@ -11,6 +11,7 @@
 #include "core/particle_look.h"
 #include "core/mesh.h"
 #include "me_diffuse_material.h"
+#include "../third_party/meshoptimizer/meshoptimizer.h"
 #include "vita/lightmap_math.h"
 
 namespace amr::me::particle {
@@ -29,6 +30,18 @@ struct Graph {
     std::vector<ads::Plane> images;
     // Every emitter gives its particles this colour. The look then holds it, and takes no other from the particle.
     std::optional<Rgb> colour;
+    // For Look::ages: what one emitter gives a particle in equal parts of its life, how long it lives, and the piece of the picture
+    // that it shows (left, top, width, height).
+    std::vector<Rgba> life;
+    float seconds = 0;
+    std::array<float,4> piece{0,0,1,1};
+    Rgba at_life(float t) const {
+        const float at = std::clamp(t,0.f,1.f)*float(life.size()-1);
+        const size_t i = std::min(size_t(at),life.size()-1), k = std::min(i+1,life.size()-1);
+        Rgba out;
+        for (int c = 0; c < 4; ++c) out[c] = life[i][c]+(life[k][c]-life[i][c])*(at-float(i));
+        return out;
+    }
     float from_side = 1, from_far = far_away;  // the view that the picture is made from
 };
 // Far enough that nothing of a material is thinner for being near.
@@ -124,7 +137,7 @@ public:
         look.gap = 1e6f;
         look.behind = {behind[0],behind[1],behind[2],0};
         graph::Streams uv;
-        uv.fill({u,v});
+        uv.fill({g_.piece[0]+u*g_.piece[2],g_.piece[1]+v*g_.piece[3]});
         g_.program.evaluate(uv,g_.images,reg_,facing,particle,depth,&look);
         Seen s;
         for (int k = 0; k < 3; ++k) {
@@ -156,8 +169,55 @@ inline bool covers_by_colour(const Graph& g, const Rgb& colour) {
     return off > .05*white;
 }
 
+// A flat piece of a mesh in copies of its picture that lie side by side: cut along their edges, and each part moved into the
+// first copy. A hundredth over an edge only smears it and is not worth a cut.
+using Corner = particles::Shape::Corner;
+inline void cut_to_picture(std::vector<Corner> piece, std::vector<Corner>* out) {
+    for (float Corner::* axis : {&Corner::u,&Corner::v}) {
+        float low = 1e9f, high = -1e9f;
+        for (const auto& c : piece) low = std::min(low,c.*axis), high = std::max(high,c.*axis);
+        const float first = std::floor(low+.02f), edge = first+1;
+        if (high > edge+.1f) {
+            std::vector<Corner> parts[2];
+            for (size_t i = 0; i < piece.size(); ++i) {
+                const Corner &a = piece[i], &b = piece[(i+1)%piece.size()];
+                const float da = a.*axis-edge, db = b.*axis-edge;
+                if (da <= 0) parts[0].push_back(a);
+                if (da >= 0) parts[1].push_back(a);
+                if (da*db < 0) {
+                    const float t = da/(da-db);
+                    Corner c;
+                    for (float Corner::* m : {&Corner::x,&Corner::y,&Corner::z,&Corner::u,&Corner::v,&Corner::nx,&Corner::ny,&Corner::nz})
+                        c.*m = a.*m+(b.*m-a.*m)*t;
+                    c.*axis = edge;
+                    parts[0].push_back(c), parts[1].push_back(c);
+                }
+            }
+            for (auto& p : parts) if (p.size() > 2) cut_to_picture(std::move(p),out);
+            return;
+        }
+        for (auto& c : piece) c.*axis -= first;
+    }
+    for (size_t i = 2; i < piece.size(); ++i) out->insert(out->end(),{piece[0],piece[i-1],piece[i]});
+}
+
+// Fewer triangles for a mesh of too many. The answer is how far its surface moved, as a part of its size, and 0 without a change.
+constexpr float moved_most = .1f;
+inline float fewer_triangles(const std::vector<RenderVertex>& vertices, std::vector<uint32_t>* part, size_t most) {
+    if (part->size() <= 3*most) return 0;
+    std::vector<float> also;
+    for (const auto& v : vertices) also.insert(also.end(),{v.u,v.v,v.normal.x,v.normal.y,v.normal.z});
+    const float weights[] = {.5f,.5f,.1f,.1f,.1f};
+    std::vector<uint32_t> out(part->size());
+    float moved = 0;
+    out.resize(meshopt_simplifyWithAttributes(out.data(),part->data(),part->size(),&vertices[0].pos.x,vertices.size(),sizeof(RenderVertex),
+                                              also.data(),5*sizeof(float),weights,5,nullptr,3*most,moved_most,0,&moved));
+    if (!out.empty()) *part = std::move(out);
+    return moved;
+}
+
 // The first part of a mesh, as the particles wear it.
-struct Worn { bool tried = false; Object* own = nullptr; particles::Shape shape; std::string why; size_t count = 0; };
+struct Worn { bool tried = false; Object* own = nullptr; particles::Shape shape; std::string why; size_t count = 0; float moved = 0; };
 inline Worn shape_of(Linker& linker, Object* mesh, int most) {
     Worn out;
     out.tried = true;
@@ -168,20 +228,25 @@ inline Worn shape_of(Linker& linker, Object* mesh, int most) {
     out.own = part.material;
     if (part.material) out.shape.material = part.material->path();
     out.count = part.index_count;
-    if (int(part.index_count) > 3*most) return out.why = "of many triangles", out;
-    float low = 0, high = 1;
-    for (uint32_t i = 0; i+2 < part.index_count; i += 3) {
-        const auto corner = [&](uint32_t k) -> const auto& { return m.vertices[m.indices[part.first_index+i+k]]; };
-        // The picture repeats, so a triangle that lies in another copy of it is moved into the first.
-        const float u = std::floor(std::min({corner(0).u,corner(1).u,corner(2).u})+.02f), v = std::floor(std::min({corner(0).v,corner(1).v,corner(2).v})+.02f);
-        for (uint32_t k = 0; k < 3; ++k) {
-            const auto& c = corner(k);
-            out.shape.corners.push_back({c.pos.x,c.pos.y,c.pos.z,c.u-u,c.v-v,c.normal.x,c.normal.y,c.normal.z});
-            low = std::min({low,c.u-u,c.v-v}), high = std::max({high,c.u-u,c.v-v});
+    std::vector<uint32_t> all(m.indices.begin()+part.first_index,m.indices.begin()+part.first_index+part.index_count);
+    // Cutting makes triangles, so a mesh that comes out with too many starts again with fewer.
+    for (size_t limit = size_t(most); limit >= size_t(most)/4; limit = limit*3/4) {
+        auto some = all;
+        out.moved = fewer_triangles(m.vertices,&some,limit);
+        if (some.size() > 3*limit) break;
+        out.shape.corners.clear();
+        for (size_t i = 0; i+2 < some.size(); i += 3) {
+            std::vector<Corner> piece;
+            for (size_t k = 0; k < 3; ++k) {
+                const auto& c = m.vertices[some[i+k]];
+                piece.push_back({c.pos.x,c.pos.y,c.pos.z,c.u,c.v,c.normal.x,c.normal.y,c.normal.z});
+            }
+            cut_to_picture(std::move(piece),&out.shape.corners);
         }
+        if (out.shape.corners.size() <= 3*size_t(most)) return out;
     }
-    if (low < -.1f || high > 1.1f)  // a little over the edge only smears it
-        out.why = "wears its picture more than once, from "+std::to_string(low)+" to "+std::to_string(high);
+    out.shape.corners.clear();
+    out.why = "of many triangles";
     return out;
 }
 
@@ -390,19 +455,20 @@ struct Fitted {
 };
 
 // `side` x `side` pictures, one after the other `step` seconds apart, in a picture of w x h. With `pick` the four of Look::pick.
-// With `steps` they are those of Look::steps.
+// With `steps` they are those of Look::steps, or those of Look::ages for a graph with a `life`.
 inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bool pick = false, bool steps = false) {
     Measure see(g);
     Fitted out;
     Look& l = out.look;
     l.add = g.blend == MaterialBlend::Additive;
-    l.side = side, l.step = step, l.pick = pick, l.steps = steps;
+    l.side = side, l.step = step, l.pick = pick, l.steps = steps && g.life.empty(), l.ages = steps && !g.life.empty();
     float faded = 1;  // the alpha of the step that `place` found
     std::array<float,2> off_on{0,1};
     const auto place = [&](size_t i) {
         const float x = (i%w+.5f)/w*side, y = (i/w+.5f)/h*side;
         see.time = (std::floor(y)*side+std::floor(x))*step;
-        if (steps) faded = (std::floor(y)*side+std::floor(x))/float(side*side-1);  // the root of the alpha
+        if (steps) faded = (std::floor(y)*side+std::floor(x))/float(side*side-1);  // the root of the alpha, or the part of the life
+        if (l.ages) see.time = faded*g.seconds;
         if (pick) see.chosen = {off_on[size_t(x)],off_on[size_t(y)]};
         return std::pair<float,float>{x-std::floor(x),y-std::floor(y)};
     };
@@ -441,7 +507,8 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bo
     Rgba full = white;
     if (l.fade == Fade::Erode) full[l.alpha_from] = .02f;
     const auto whole = [&](float u, float v, const Rgb& behind) {
-        if (steps) full[3] = std::max(faded*faded,1e-4f);  // some take 0 to the power of 0
+        if (l.ages) full = g.at_life(faded);
+        else if (steps) full[3] = std::max(faded*faded,1e-4f);  // some take 0 to the power of 0
         return see(u,v,full,behind);
     };
     // Its share of the brightness behind.
@@ -541,10 +608,13 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bo
             }
             if (!steps && texel[3]*l.strength < .02f) continue;
             for (auto p : particles_) for (const auto& s : lights) {
-                if (steps) p[3] = std::pow(faded+.5f/float(side*side-1),2.f);
+                if (l.ages) {
+                    const float between = faded+.5f/float(side*side-1);
+                    p = g.at_life(between), see.time = between*g.seconds;
+                } else if (steps) p[3] = std::pow(faded+.5f/float(side*side-1),2.f);
                 auto want = see(u,v,p,s);
                 want.opacity = l.clip > 0 ? want.opacity >= l.clip : cut(want.opacity);
-                const auto got = shade(look,texel,g.colour ? Rgba{1,1,1,p[3]} : pick ? Rgba{p[2],p[2],p[2],p[3]} : p,s);
+                const auto got = shade(look,texel,g.colour || l.ages ? Rgba{1,1,1,p[3]} : pick ? Rgba{p[2],p[2],p[2],p[3]} : p,s);
                 float worst = 0, bare = 0;
                 for (int k = 0; k < 3; ++k) {
                     const float pc = l.add ? s[k]+want.opacity*want.light[k] : s[k]*(1-want.opacity)+want.opacity*want.light[k];
@@ -564,7 +634,7 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bo
     for (const bool a : {true,false}) for (const bool b : {true,false}) {
         Look t = l;
         t.tint_picture = a, t.tint_behind = b;
-        if (g.colour && (a || b)) continue;
+        if ((g.colour || l.ages) && (a || b)) continue;
         const float d = distance(t);
         if (d < out.mean*.999f) out.mean = d, chosen = t;
     }
@@ -578,6 +648,27 @@ inline Fitted fit(const Graph& g, int w, int h, int side = 1, float step = 0, bo
         out.high = *place95;
     }
     return out;
+}
+
+// The sixteen ages of the particles of one emitter, see Look::ages. Of a sheet of pieces ours all have one, that of the middle when they are
+// put in order by how much of them is there: each turns and grows in its own way.
+inline Fitted fit_life(Graph g, const std::vector<Rgba>& life, float seconds, int columns, int rows, int each) {
+    g.life = life, g.seconds = seconds, g.colour.reset();
+    std::vector<std::pair<float,std::array<float,4>>> pieces;
+    for (int i = 0; i < columns*rows; ++i) {
+        g.piece = {float(i%columns)/columns,float(i/columns)/rows,1.f/columns,1.f/rows};
+        Measure see(g);
+        float there = 0;
+        for (const float t : {.15f,.4f,.65f}) for (uint32_t k = 0; k < 200; ++k) {
+            const uint32_t at = k*2654435761u;
+            see.time = t*seconds;
+            there += std::min(see((at&0xffff)/65536.f,(at>>16)/65536.f,g.at_life(t),{.5f,.5f,.5f}).opacity,1.f);
+        }
+        pieces.push_back({there,g.piece});
+    }
+    std::sort(pieces.begin(),pieces.end());
+    g.piece = pieces[pieces.size()/2].second;
+    return fit(g,4*each,4*each,4,0,false,true);
 }
 
 } // namespace amr::me::particle

@@ -519,7 +519,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     };
     // ME_ROUTE_UNHURT=1: full health in every tick, to find a way without the shots. Such a run proves nothing, so it never passes.
     const bool unhurt = std::getenv("ME_ROUTE_UNHURT") != nullptr;
-    const bool fights = std::any_of(steps.begin(),steps.end(),[](const auto& s) { return s.op == "disarm"; });
+    const bool fights = std::any_of(steps.begin(),steps.end(),[](const auto& s) { return s.op == "disarm" || s.op == "fight" || s.op == "ambush" || s.op == "gun"; });
     SkipButton skip;
     RouteBreak breaks(table_path);
     if (streams.wanted() || limit.enabled()) streams.open(game.characters());
@@ -615,7 +615,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
         points.heights(game.story().scene.collision,frame);
         if (menus.visit(game,frame)) return 0;
         if (fights) see_enemies(game);
-        auto v = observe(game,player.needs_film(),player.needs_foe());
+        auto v = observe(game,player.needs_film(),player.needs_foe(),player.target());
         if (v.foe && frame%15 == 0 && std::getenv("ME_ROUTE_AI_TRACE"))
             std::fprintf(stderr,"foe %d %.1f %.1f %.1f\n",frame,v.foe_x,v.foe_y,v.foe_z);
         v.complete |= menus.chapter_over();

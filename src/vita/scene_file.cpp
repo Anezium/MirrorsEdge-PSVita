@@ -409,6 +409,10 @@ bool load_scene_impl(const std::string& path, SceneData* out_scene,
                 return false;
             }
         }
+        if (!unpack_surface(m.name,m.surface)) {
+            if (error) *error = "invalid surface effect";
+            return false;
+        }
     }
 
     if (!read_table(file.f, off_lightmaps, size_t(lightmap_count) * 56, &table, path, error))

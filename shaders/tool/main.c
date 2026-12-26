@@ -122,6 +122,7 @@ int main(void) {
     }
     log_line("version %s", sceShaccCgGetVersionString ? sceShaccCgGetVersionString() : "(none)");
     if (rc >= 0) {
+#include "uber.inc"
         compile_file("particle_v", SHARK_VERTEX_SHADER);
         compile_file("particle_f", SHARK_FRAGMENT_SHADER);
         compile_file("particle_subuv_f", SHARK_FRAGMENT_SHADER);
@@ -231,6 +232,10 @@ int main(void) {
         compile_file("particle_clear_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_waves_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_mirror_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_move_lit_v", SHARK_VERTEX_SHADER);
+        compile_file("tex_move_vc_v", SHARK_VERTEX_SHADER);
+        compile_file("distort_add_f", SHARK_FRAGMENT_SHADER);
+        compile_file("distort_apply_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_flare_v", SHARK_VERTEX_SHADER);
         compile_file("tex_flare_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_flare_two_f", SHARK_FRAGMENT_SHADER);

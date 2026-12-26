@@ -412,11 +412,11 @@ TEST(route_leaves_out_the_crowd_only_while_it_is_off) {
     const auto steps = route::read(file);
     route::Player player(steps,30,"A");
     for (auto name : {"A","B"}) player.tick({0,0,0,0,1,false,name});
-    const std::string crowd = "TdGame.SeqAct_TdCrowdSpawner", other = "TdGame.SeqAct_TdOther";
+    const std::string other = "TdGame.SeqAct_TdOther";
     const auto stop = [](const std::string& cls, int times) {
         return std::map<std::string,int>{{"action " + cls + " is not simulated",times}};
     };
-    const auto judge = [&](bool on, bool beside, std::string& line) {
+    const auto judge = [&](const std::string& crowd, bool on, bool beside, std::string& line) {
         route::Report report(out,30,steps,"A");
         report.memory = report.actors = 1;
         for (auto name : {"A","B"}) report.checkpoint(name);
@@ -429,13 +429,16 @@ TEST(route_leaves_out_the_crowd_only_while_it_is_off) {
         CHECK_EQ(report.actions,(on ? 2 : 0) + (beside ? 1 : 0));
         return report.failed(player);
     };
-    std::string line;
-    CHECK(!judge(false,false,line));
-    CHECK(line == "left out: crowd off, " + crowd + " 2");
-    CHECK(judge(true,false,line));  // the crowd is on and its spawner has no code
-    CHECK(line.empty());
-    CHECK(judge(false,true,line));  // another action without code beside it
-    CHECK(line == "left out: crowd off, " + crowd + " 2");
+    // The rats of chapter 9 come from the class of the engine itself.
+    for (const std::string crowd : {"TdGame.SeqAct_TdCrowdSpawner","Engine.SeqAct_CrowdSpawner"}) {
+        std::string line;
+        CHECK(!judge(crowd,false,false,line));
+        CHECK(line == "left out: crowd off, " + crowd + " 2");
+        CHECK(judge(crowd,true,false,line));  // the crowd is on and its spawner has no code
+        CHECK(line.empty());
+        CHECK(judge(crowd,false,true,line));  // another action without code beside it
+        CHECK(line == "left out: crowd off, " + crowd + " 2");
+    }
     std::fclose(out);
 }
 
@@ -851,4 +854,201 @@ TEST(route_compares_the_zones_entered_with_those_of_its_checkpoints) {
     CHECK(!gap("A", {0, 2}).empty());
     chapter.zones[2].push_back("lights");
     CHECK(!gap("A", {0, 3}).empty());
+}
+
+TEST(route_train_crossing_checks_the_whole_approach) {
+    const route::Crossing crossing("clear:1000,0,50,100,2");
+    CHECK(crossing.blocked(0,0,50,1000,0,0));  // past the crossing by the last tick
+    CHECK(crossing.blocked(995,0,50,500,0,0));  // leaving, but still too close
+    CHECK(!crossing.blocked(0,0,50,-1000,0,0));
+    CHECK(!crossing.blocked(0,0,50,400,0,0));
+    CHECK(!crossing.blocked(0,0,250,1000,0,0));  // another track overhead
+    CHECK(!crossing.blocked(1000,0,50,0,0,0));
+    for (auto bad : {"clear:0,1,2,3", "clear:0,0,0,1,-1", "clear:0,0,0,0,1", "clear:0,0,0,1,1x"}) {
+        bool rejected = false;
+        try { route::Crossing point(bad); } catch (const std::runtime_error&) { rejected = true; }
+        CHECK(rejected);
+    }
+}
+
+TEST(route_ambush_waits_in_cover_and_disarms_during_a_strike) {
+    auto player = route_of("ambush 300 5\ndisarm 5\n");
+    route::View view{0,0,0,0,1,false,"A"};
+    view.foe = true;
+    view.foe_y = 500;
+    const auto waiting = player.tick(view);
+    CHECK(waiting.lx == 128 && waiting.ly == 128 && waiting.rx > 128);
+    view.foe_y = 0;
+    view.foe_x = 100;
+    view.foe_move = 17;
+    for (int i=0; i<9; ++i) CHECK(player.tick(view).key == route::Key::None);
+    CHECK(player.tick(view).key == route::Key::Weapon);
+}
+
+TEST(route_fight_counts_distinct_stumbles_before_the_grab) {
+    auto player = route_of("fight 2 30 1000\n");
+    route::View view{0,0,0,0,1,false,"A"};
+    view.foe = true;
+    view.foe_x = 100;
+    view.foe_move = 17;
+    CHECK(player.tick(view).key == route::Key::Attack);
+    view.foe_move = 35;
+    for (int i=0; i<20; ++i) CHECK(player.tick(view).key != route::Key::Weapon);
+    view.foe_move = 17;
+    view.left = false;
+    const auto dodge = player.tick(view);
+    CHECK(dodge.key == route::Key::Jump && dodge.lx == 255);
+    view.foe_move = 35;
+    for (int i=0; i<12; ++i) CHECK(player.tick(view).key != route::Key::Weapon);
+    CHECK(player.tick(view).key == route::Key::Weapon);
+    view.move = 18;
+    view.checkpoint = "B";
+    player.tick(view);
+    CHECK(player.done() && player.failure.empty());
+}
+
+TEST(route_shoot_is_read) {
+    for (const char* good : {"shoot Convoy_Chase_Spt.DynamicBlockingVolume_3 40 10", "shoot at 1 2 -3 40 10 zoom", "shoot A.B 40 10 zoom  # the van", "press zoom 0.1"})
+        CHECK(accepts(good));
+    for (const char* bad : {"shoot", "shoot A.B 40", "shoot A 40 10", "shoot A.B 0 10", "shoot at 1 2 40 10", "shoot A.B 40 10 scope", "shoot A.B 40 10 zoom zoom", "shoot A.B 40 0"})
+        CHECK(!accepts(bad));
+}
+
+TEST(route_shoot_follows_a_target_and_fires_once) {
+    // A van crosses her view 3,000 units away and 500 below her eye, at 1,200 units a second.
+    for (const bool zoom : {false, true}) {
+        auto p = player(std::string("shoot Map.Van 40 8") + (zoom ? " zoom" : "") + "\nwait 1");
+        Body b;
+        b.view.eye_z = 60;
+        b.play(p);
+        CHECK(p.target() && p.target()->name == "Map.Van");
+        int presses = 0, zooms = 0, pressed = 0;
+        bool down = false, looked = false;
+        float off = 0;
+        for (int i = 0; i < 8 * kHz && p.line() < 3; ++i) {
+            b.view.aims = i > 10;  // it comes round a corner
+            b.view.aim_x = 3000;
+            b.view.aim_y = -1500 + 40 * float(i);
+            b.view.aim_z = -440;
+            b.pad = p.tick(b.view);
+            // Behind the dead zone of the stick the view turns up to 170 degrees a second.
+            const auto turn = [](int stick) { return int(std::copysign(std::max(0,std::abs(stick-128)-39) * 11.6f,float(stick-128))); };
+            b.view.yaw += turn(b.pad.rx);
+            b.view.pitch -= turn(b.pad.ry);
+            zooms += b.pad.key == route::Key::Zoom;
+            if (i > 20 && b.pad.key == route::Key::Zoom) b.view.zoomed = true;  // the first press is lost
+            const bool now = b.pad.key == route::Key::Attack;
+            if (now && !down) {
+                ++presses;
+                looked = b.view.zoomed;
+                const float yaw = float(b.view.yaw) * .00009587379924f, pitch = float(b.view.pitch) * .00009587379924f;
+                const float far = std::hypot(b.view.aim_x,b.view.aim_y);
+                off = std::hypot(far * std::remainder(std::atan2(b.view.aim_y,b.view.aim_x)-yaw,6.283185307f), far * (std::atan2(-500.f,far)-pitch));
+            }
+            pressed += now;
+            down = now;
+            CHECK(b.pad.lx == 128 && b.pad.ly == 128);
+        }
+        CHECK_EQ(presses, 1);
+        CHECK_EQ(pressed, kHz / 15);
+        CHECK(off < 60);
+        CHECK(p.failure.empty());
+        CHECK_EQ(p.line(), 3);
+        CHECK(zoom ? looked && zooms == 2 : !zooms);  // the end of the first press, and the second one a second later
+        CHECK(!p.target());
+    }
+}
+
+TEST(route_shoot_says_what_was_missing) {
+    const auto why = [](const char* step, bool aims, float turns) {
+        auto p = player(step);
+        Body b;
+        b.view.aims = aims;
+        b.view.aim_x = 1000;
+        while (!p.done() && b.ticks < 10 * kHz) {
+            b.play(p);
+            b.view.yaw += int(turns);
+            CHECK(b.pad.key != route::Key::Attack);
+        }
+        CHECK_NEAR(b.ticks, 2 * kHz, 2);
+        return p.failure;
+    };
+    CHECK(why("shoot Map.Van 40 2", false, 0) == "no target line 2");
+    CHECK(why("shoot Map.Van 40 2 zoom", true, 0) == "no scope line 2");
+    CHECK(why("shoot at 1000 0 0 1 2", false, 3000) == "the view does not stay on the target line 2");
+}
+
+TEST(route_disarm_keep_ends_with_the_weapon_in_her_hands) {
+    for (const bool keep : {false, true}) {
+        auto p = player(std::string("disarm 5 900") + (keep ? " keep" : "") + "\nwait 1");
+        route::View view{0,0,0,0,1,false,"A"};
+        view.foe = true;
+        view.foe_x = 75;
+        while (p.line() < 2) p.tick(view);
+        view.disarm = true;
+        CHECK(p.tick(view).key == route::Key::Weapon);
+        view.disarm = view.foe = false;
+        view.armed = true;
+        view.move = 18;
+        for (int i = 0; i < 20; ++i) CHECK(p.tick(view).key == route::Key::None);
+        view.move = 1;
+        CHECK((p.tick(view).key == route::Key::Weapon) == !keep);
+        CHECK_EQ(p.line(), keep ? 3 : 2);
+        CHECK(p.failure.empty());
+    }
+    for (const char* bad : {"disarm 5 keep", "disarm 5 900 drop", "disarm 5 900 keep keep", "gun 900", "gun 0 5", "gun 5000 5", "gun 900 5 0", "gun 900 5 1 1"})
+        CHECK(!accepts(bad));
+}
+
+TEST(route_gun_fires_at_the_enemy_in_view_and_ends_without_one) {
+    struct Case { const char* step; float far; bool taps; int rest; };
+    for (const auto& c : {Case{"gun 4000 20",1000,false,kHz}, Case{"gun 4000 20 0.1",2500,true,kHz/10}}) {
+        auto p = player(std::string(c.step) + "\nwait 1");
+        Body b;
+        b.view.eye_z = 60;
+        b.view.armed = b.view.foe = true;
+        b.view.foe_x = c.far;
+        b.view.foe_y = c.far;
+        b.view.foe_z = 60;
+        int first = -1, held = 0, ticks = 0;
+        for (int i = 0; i < 4 * kHz; ++i) {
+            b.pad = p.tick(b.view);
+            CHECK(p.line() < 3);
+            if (p.line() < 2) continue;
+            CHECK(p.needs_foe() && p.target());
+            const auto turn = [](int stick) { return int(std::copysign(std::max(0,std::abs(stick-128)-39) * 11.6f,float(stick-128))); };
+            const float off = std::remainder(.7853981634f - float(b.view.yaw) * .00009587379924f,6.283185307f);
+            const bool fires = b.pad.key == route::Key::Attack;
+            if (fires) CHECK(std::abs(off) * c.far * 1.4142f < 60);  // never before the view is on him
+            if (fires && first < 0) first = i;
+            if (first >= 0) ++ticks, held += fires;
+            b.view.yaw += turn(b.pad.rx);
+            b.view.pitch -= turn(b.pad.ry);
+            CHECK(b.pad.lx == 128 && b.pad.ly == 128);
+        }
+        CHECK(first > 0 && first < 2 * kHz);
+        CHECK(c.taps ? held * 2 < ticks && held * 6 > ticks : held == ticks);
+        // Behind a wall he is waited for, one second if the line says nothing, then the step is over.
+        b.view.foe = false;
+        for (int i = 0; i < c.rest; ++i) {
+            CHECK(p.tick(b.view).key == route::Key::None);
+            CHECK_EQ(p.line(), 2);
+        }
+        p.tick(b.view);
+        CHECK_EQ(p.line(), 3);
+        CHECK(p.failure.empty());
+    }
+    // Without a weapon there is nothing to do, and the limit is no failure.
+    for (const bool armed : {false, true}) {
+        auto p = player("gun 3000 1\nwait 1");
+        route::View view{0,0,0,0,1,false,"A"};
+        view.armed = armed;
+        view.foe = true;
+        view.foe_x = 500;
+        while (p.line() < 2) p.tick(view);
+        int n = 0;
+        while (p.line() == 2 && n < 10 * kHz) p.tick(view), ++n;
+        CHECK(armed ? n >= kHz-2 && n <= kHz+2 : n <= 3);
+        CHECK(p.failure.empty());
+    }
 }

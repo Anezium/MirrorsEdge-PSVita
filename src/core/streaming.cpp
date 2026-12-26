@@ -29,6 +29,7 @@
 #include <unordered_set>
 
 #include "instance.h"
+#include "me_scene_lamps.h"
 #include "kismet.h"
 #include "matinee.h"
 #include "player.h"
@@ -451,6 +452,7 @@ bool StreamInstancer::parse_body(Object* o, uint8_t* buf, const Struct* src_cls,
     size_t end = r.pos();
     parse_list(o, r.pos(), r, buf, src_cls, src, &end);
     take_template_name(lk_, o, r);
+    if (!vita::rooftop_light && r.size() > end + 8 && o->package->summary().is_me()) MeLightVolumes::keep(o);
     return true;
 }
 

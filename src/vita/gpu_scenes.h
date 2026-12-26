@@ -9,9 +9,10 @@ namespace amr { namespace vita {
 
 // A scene keeps its number for ever: a new one goes to the end. They are drawn in this order, but for Empty,
 // Last, Fog and Flash, which follow the light, and Small, Mirror and Smoke, which come before the world.
+// A refracted world splits into Opaque, Distortion and World. LightUber240 replaces light passes.
 struct GpuScene {
     enum Id : uint8_t { World, Haze, Glare, GlareAcross, GlareDown, CheapHaze, CheapGlow, CheapBlur, CheapJoin,
-                        Lens, LensAcross, LensDown, CheapLens, CheapLensBlur, CheapLensJoin, TaserField, Last, Empty, Fog, Flash, Small, Mirror, Smoke, Count };
+                        Lens, LensAcross, LensDown, CheapLens, CheapLensBlur, CheapLensJoin, TaserField, Last, Empty, Fog, Flash, Small, Mirror, Smoke, LightUber240, Opaque, Distortion, Count };
     static const char* name(int id);
 };
 
@@ -19,6 +20,12 @@ struct GpuScene {
 struct GpuFrame {
     // The most scenes in a frame: small, mirror, smoke, world, haze, 3 glare, fog, flash, 4 lens, empty, last. More need a wider `waited`.
     static constexpr int kMost = 16;
+    // Reflections replace shaders within a draw. The planar mirror may draw a second view.
+    // Reserve world, last, up to four hit scenes, and either glow/blur/uber or up to
+    // six separate light scenes (haze, three glow steps, fog, flash).
+    static constexpr int world_budget(bool small, bool mirror, bool smoke, bool empty, bool uber) {
+        return 2 + 4 + (uber ? 3 : 6) + int(small) + int(mirror) + int(smoke) + int(empty);
+    }
     uint64_t begin;                   // process time
     uint32_t frame;                   // number of the FrameRecord
     uint32_t made;                    // bit i: scene i was drawn

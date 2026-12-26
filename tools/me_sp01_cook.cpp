@@ -47,6 +47,7 @@
 #include "me_beam_material.h"
 #include "me_waves_material.h"
 #include "me_decal_cook.h"
+#include "me_surface_effect.h"
 #include "me_diffuse_material.h"
 #include "me_material_states.h"
 #include "me_mirror_material.h"
@@ -784,7 +785,7 @@ struct Cook {
         vita::SceneMaterial mat;
         std::string rule = " mirror-of=" + std::to_string(slot);
         const auto base = baked_uv.find(int(slot));
-        if (part && why.empty() && (base == baked_uv.end() || !lower_added(info,part->factor,mesh,first,count,mat,rule))) why = "mirror-not-baked";
+        if (part && why.empty() && (base == baked_uv.end() || !lower_added(info,part->factor,mesh,first,count,mat,rule,&base->second))) why = "mirror-not-baked";
         if (const auto uv = baked_uv.find(at); why.empty() && mat.texture_index >= 0 &&
             (uv == baked_uv.end() || uv->second.channel != base->second.channel || uv->second.u != base->second.u ||
              uv->second.v != base->second.v)) why = "mirror-repeats-otherwise";  // they share the vertices
@@ -1095,7 +1096,8 @@ struct Cook {
 
     // Any other additive surface that does not depend on the eye: its light is an image.
     bool lower_added(const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh,
-                     unsigned first, unsigned count, vita::SceneMaterial& mat, std::string& rule) {
+                     unsigned first, unsigned count, vita::SceneMaterial& mat, std::string& rule,
+                     const MaterialCoordinates* shared_uv = nullptr) {
         const bool live = graph::streams(p,4) & graph::view_input;
         if (!p.complete() || p.color < 0 || p.emitter || live) {
             ++diagnostics;
@@ -1104,11 +1106,22 @@ struct Cook {
             return false;
         }
         auto load = [&](Object* tex) { return source(tex, max_diffuse); };
-        auto out = graph::bake(p, load, max_diffuse, mesh, first, count);
+        int chart_channel = -1;
+        const auto bake_factor = [&](graph::Vec scale) {
+            return graph::bake(p, load, max_diffuse, mesh, first, count, scale, false, true, 0, .5f,
+                               nullptr, graph::Headroom::None, false, nullptr, chart_channel);
+        };
+        auto out = bake_factor(graph::scalar(1));
+        if (shared_uv && mesh && out.valid && !out.image.mips.empty() &&
+            shared_uv->u == 1 && shared_uv->v == 1 &&
+            (out.uv.channel != shared_uv->channel || out.uv.u != 1 || out.uv.v != 1)) {
+            chart_channel = shared_uv->channel;
+            out = bake_factor(graph::scalar(1));
+        }
         graph::Vec factor = graph::scalar(1);
         for (int k = 0; k < 3; ++k) factor[k] = out.peak[k];
         // Light may be brighter than one, or very dim. Give each channel the full range of the image.
-        if (out.valid && !out.image.mips.empty()) out = graph::bake(p, load, max_diffuse, mesh, first, count, factor);
+        if (out.valid && !out.image.mips.empty()) out = bake_factor(factor);
         if (!out.valid) {
             ++diagnostics;
             rule += " diagnostic=unrepresentable-UV-or-value";
@@ -1182,6 +1195,8 @@ struct Cook {
             prog->second = graph::Compiler(obj,settings).compile(info.blend);
         }
         const bool multiplies = decals.drawing && info.blend == MaterialBlend::Modulate;
+        // The blended pass pulls decals towards the eye and preserves the receiver's depth.
+        const bool decal_pass = multiplies || (decals.drawing && (info.blend == MaterialBlend::Masked || info.blend == MaterialBlend::Opaque));
         bool still = !special && obj && !prog->second.complete();
         // An additive graph keeps its Panner for the waves. One that is no wave falls back to the still picture too.
         const bool slides = info.blend == MaterialBlend::Additive && std::any_of(prog->second.code.begin(),prog->second.code.end(),
@@ -1222,7 +1237,7 @@ struct Cook {
         const bool mixed = (used & graph::vertex_input) || (used & (used-1)) != 0;
         // The renderer shows a surface without light at full brightness.
         const bool lightless = !lit && !shaded && !special && takes_light(obj);
-        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,used | (multiplies ? 1u << 31 : 0u) | (pattern_size && mixed && shaded && !lit ? 1u << 30 : 0u),mixed ? mesh : nullptr,mixed ? first : 0,
+        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,used | (decal_pass ? 1u << 31 : 0u) | (pattern_size && mixed && shaded && !lit ? 1u << 30 : 0u),mixed ? mesh : nullptr,mixed ? first : 0,
                                    wearing.where.empty() ? std::string() : wearing.where + '|' + wearing.asked);
         auto [it, fresh] = slots.emplace(key,int(scene.materials.size()));
         if (!fresh) return it->second;
@@ -1357,6 +1372,7 @@ struct Cook {
             }
             if (ad.mask) info.rule = "UV1 billboard colour, dirt, metal and emissive";
         }
+        if (decal_pass && !multiplies) mat.flags |= vita::kMaterialTranslucent;
         if (info.two_sided) mat.flags |= vita::kMaterialTwoSided;
         if (loi) {
             scene.flags |= vita::kSceneRunnerActors;
@@ -1378,6 +1394,10 @@ struct Cook {
         if (!compiled && !ad.mask) me::apply_diffuse_tint(mat, info);
         if (!compiled && info.blend==MaterialBlend::Translucent && p.alpha>=0)
             rule += " coverage=runtime-or-unbaked";
+        const auto coordinates=baked_uv.find(it->second);
+        const auto uv=coordinates==baked_uv.end() ? info.coordinates_for_mesh(mesh ? mesh->num_tex_coords : 2) : coordinates->second;
+        graph::surface_effect(mat,obj,uv,still && !p.rolls && !p.film,
+                              [this](Object* texture){ return source(texture,128); },rule);
         rules.push_back((compiled ? "graph" : info.rule) + rule);
         // A simplified material cooks, but does not look like the PC one.
         if (const auto at = rule.find("diagnostic="); survey && at != std::string::npos)
@@ -1390,22 +1410,30 @@ struct Cook {
         scene.materials.push_back(std::move(mat));
         if (compiled) reflect(int(scene.materials.size())-1,info,p,mesh,first,count);
         if (compiled) add_looks(states,info,mesh,first,count,shaded,loi);
-        if (compiled && p.mirror) {
+        // The base of a material has a sky for the picture of its mirror when the map stands behind a menu, or black. The two looks
+        // of the mirror need the picture itself.
+        graph::Settings plain;
+        plain.sky = sky;
+        plain.film = [](Object* t) { return screens.find(t) != nullptr; };
+        plain.reflects = reflects;
+        plain.still = still;
+        if (highlights) plain.load = [this](Object* tex) { return source(tex,64); };
+        std::optional<graph::Program> behind_menu;
+        if (compiled && sky_light && !special && obj) {
+            plain.keep_dark = settable->count(obj) != 0;
+            behind_menu = graph::Compiler(obj,plain).compile(info.blend);
+        }
+        const auto& glass = behind_menu ? *behind_menu : p;
+        if (compiled && glass.mirror) {
             // Under the picture the surface has its own colour only: the highlights of the sun would stand over the picture as a
             // grey veil. The surface keeps them for a console that draws no mirrors.
-            graph::Settings plain;
-            plain.sky = sky;
-            plain.film = [](Object* t) { return screens.find(t) != nullptr; };
-            plain.reflects = reflects;
-            plain.still = still;
             plain.keep_dark = settable->count(obj) != 0;
-            if (highlights) plain.load = [this](Object* tex) { return source(tex,64); };
             plain.highlight = false;
             MaterialState under;
             under.program = graph::Compiler(obj,plain).compile(info.blend);
             under.look.mirror = "UNDER";
             if (states.empty() && !under.program.same(p)) add_looks({under},info,mesh,first,count,shaded,loi);
-            add_mirror(info,p,mesh,first,count,!glows_only(obj),size_t(it->second));
+            add_mirror(info,glass,mesh,first,count,!glows_only(obj),size_t(it->second));
         }
         if (compiled && !film_file.empty()) {
             // No draw uses it: it says which film the surface shows.
@@ -1792,6 +1820,7 @@ struct Cook {
                 if (glows(scene.draws[j])) scene.draws[j].lightmap_index = -1;
             ++atlas_lit;
         }
+        if (!body && !piece) decals.project(obj, mesh.vertices, mesh.indices, 0, mesh.indices.size(), &pose);
         if (!body) decals.follow(obj, first_draw, bound ? int32_t(scene.bindings.size()) - 1 : -1);
         for (const auto j : other_draws) scene.draws[j].flags |= vita::kSceneInitiallyHidden;
         ++placed;
@@ -2323,8 +2352,10 @@ struct Cook {
                 emit(obj->package->name(), bsp.vertices, bsp.indices, d.first_index, d.index_count,
                      d.material, nullptr, light, 1);
                 auto& draw = scene.draws.back();
-                if (light->type != MeLightMap::Type::Atlas || glowing_slots.count(draw.material_index)) continue;
-                draw.lightmap_index = lighting.binding(pages, scene, d.node, emission.at(draw.material_index));
+                if (light->type == MeLightMap::Type::Atlas && !glowing_slots.count(draw.material_index))
+                    draw.lightmap_index = lighting.binding(pages, scene, d.node, emission.at(draw.material_index));
+                decals.project(lighting.receivers.at(d.node), bsp.vertices, bsp.indices, d.first_index, d.index_count,
+                               nullptr, draw.lightmap_index);
             }
             ++models;
             bsp_faces += int(bsp.triangles);
@@ -2456,7 +2487,7 @@ struct Cook {
         for (size_t i = 0; i < scene.materials.size(); ++i) {
             const auto& a = scene.materials[i];
             const auto& b = reread.materials.at(i);
-            if (a.name != b.name || a.runner_actor != b.runner_actor ||
+            if (vita::surface_name(a.name,a.surface) != vita::surface_name(b.name,b.surface) || a.runner_actor != b.runner_actor ||
                 a.flags != b.flags || a.texture_index != b.texture_index ||
                 std::memcmp(a.loi_color, b.loi_color, sizeof a.loi_color))
                 throw std::runtime_error("changed material: " + a.name);

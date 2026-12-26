@@ -444,6 +444,7 @@ public:
     // Render-owner only: drain any pending startup banner and zero frame-wait
     // accounting so gameplay/autopilot benchmarks start clean.
     void reset_frame_metrics();
+    void set_surface_time(double time) { surface_time_=time; }
     void draw_frame(const Camera& camera, const char* overlay_text,
                     const particles::VisualFrame* particles = nullptr, bool particle_probe = false,
                     const std::vector<UiView>* ui = nullptr, const std::string* language = nullptr,
@@ -828,15 +829,37 @@ private:
         bool ready = false, stale = true;
         bool direct = false;  // the last pass of the frame reads the table of its own, and the light is written for it
     } cheap_;
+    struct UberPass {
+        struct Step {
+            Program program;
+            SceGxmFragmentProgram* fs = nullptr;
+            const SceGxmProgramParameter* constants[10]{};
+            int units[4] = {-1, -1, -1, -1};
+        };
+        Program vertex;
+        SceGxmVertexProgram* vs = nullptr;
+        Step light[32], veil[2], mask, over[8];
+        unsigned key = 0;
+        bool ready = false, folded = false, sky_mask = false;
+    } uber_;
+    bool create_uber(LogFn log);
+    bool load_uber(UberPass::Step& step, const char* name, const SceGxmProgram* vertex,
+                   const char* const* constants, const char* const* samplers, LogFn log, bool veil = false);
+    void release_uber();
+    void draw_uber();
+    void draw_sky_mask();
+    bool draw_uber_over();
+    bool fall_vertex(const char* name, Program& vertex, SceGxmVertexProgram** vs, LogFn log);
+    FallGrid::Vertex* fill_fall();
     bool create_cheap_light(LogFn log);
     void release_cheap_light();
     void draw_cheap_light();
     void draw_cheap_step(CheapLight::Which which, const SunHazeMesh* mesh = nullptr);
     // The added light of the frame: the small picture when it is the glare alone, the cheap way.
-    bool light_is_small() const { return cheap_.ready && !light_.haze.seen; }
+    bool light_is_small() const { return !uber_.key && cheap_.ready && !light_.haze.seen; }
     const SceGxmTexture* light_below() const { return light_is_small() ? &cheap_.picture : &light_.picture[0]; }
     const SceGxmTexture* light_unflashed() const { return fog_.terms.seen() ? &fog_.picture : light_below(); }
-    const SceGxmTexture* light_texture() const { return charged_.terms.seen() ? &charged_.picture : light_unflashed(); }
+    const SceGxmTexture* light_texture() const { return uber_.key ? &light_.picture[0] : charged_.terms.seen() ? &charged_.picture : light_unflashed(); }
     // The fog of a level over that light (render_cheap.cpp). Empty without height_fog.flag or without the cheap way.
     struct FogPass {
         enum Which { kOne, kTwo, kFour, kPrograms };
@@ -1007,7 +1030,6 @@ private:
     void draw_second(SecondPicture& p, const SecondView& view, GpuScene::Id id, double seconds);
     void second_tint(const SceneMaterial* m, int slot, float tint[4]) const;
     // The mirrors of the level (render_mirror.cpp). Empty when their key is off.
-    static constexpr size_t kMirrorIndices = 192 * 1024;
     struct Mirrors {
         struct Known { me::Mirror mirror; size_t material; };  // the material has what the picture is multiplied by
         std::vector<Known> known;
@@ -1047,7 +1069,7 @@ private:
     bool create_flares(LogFn log);
     void release_flares();
     void prepare_flares(const Camera& camera, double seconds);
-    void draw_flares(const float wvp[16]);
+    void draw_flares(const float wvp[16], bool veils = false);
     // The real reflections (render_reflections.cpp). Empty when their key is off or the chapter has no levels.mirror.
     struct Reflections {
         MirrorFile file;
@@ -1354,6 +1376,34 @@ private:
     std::vector<SceneDrawOrder> opaque_order_;
     std::vector<SceneDrawOrder> masked_order_;
     std::vector<SceneBlendOrder> blended_order_;
+    double surface_time_ = 0;
+#ifdef ME_VITA
+    struct MotionShader {
+        Program program;
+        SceGxmVertexProgram* vs = nullptr;
+        const SceGxmProgramParameter *matrix=nullptr, *emission=nullptr, *u=nullptr, *v=nullptr;
+    } motion_[2];
+    bool create_motion(LogFn log);
+    void move_surface(const SurfaceMotion& motion, bool vertex, float emission, const float* wvp, int mover);
+    struct DistortionPass {
+        Program add, apply;
+        SceGxmFragmentProgram *accumulate=nullptr, *resolve=nullptr;
+        const SceGxmProgramParameter *uv=nullptr, *scale=nullptr;
+        unsigned field=0, scene=0, offsets=0;
+        struct Target {
+            MemBlock block;
+            SceGxmColorSurface color{};
+            SceGxmTexture texture{};
+        } opaque, sum;
+        MemBlock fields;
+        SceGxmRenderTarget* target=nullptr;
+        std::vector<SceneBlendOrder> draws;
+        bool attempted=false;
+    } bend_;
+    bool create_distortion();
+    void draw_distortion(const std::vector<SceneDraw>& draws, const float* wvp, SceGxmCullMode front, bool wide);
+    void release_surfaces();
+#endif
 
     MemBlock ui_mem_;
     SceGxmTexture font_texture_{};
