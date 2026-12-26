@@ -9,13 +9,18 @@ import tempfile
 
 
 def play(player, data, stage, route, table, seed):
+    routes = Path(__file__).resolve().parents[2] / "tools/routes"
     env = dict(os.environ, ME_ROUTE_TICKS="1", ME_ROUTE_STATE_HASH="1000",
-               ME_STREAM_WATCH=str(Path(__file__).resolve().parents[2] / "tools/routes/flight.watch"),
+               ME_STREAM_WATCH=str(routes / "flight.watch"),
                ME_ROUTE_SEED=str(seed),
                AMR_STREAM_UNITS="8192", ME_GC="indexed", ME_SP01_DATA=str(data),
                ME_LEVEL_PACK=str(stage / "levels.vlp"), ME_FLIGHT_STAGE=str(stage),
                ME_FLIGHT_AUDIO_BANKS=str(stage / "audio"), ME_CAST_CHARACTERS=str(stage / "characters"),
                ME_MATERIAL_FLIGHT=str(stage))
+    # Unpaced speculative reads can finish on different game ticks on the
+    # same host, even for the same archive. Replay one measured I/O schedule
+    # across all three views. An explicit empty setting requests unpaced play.
+    env.setdefault("ME_STREAM_CONSOLE", str(routes / "flight.console-stream.txt"))
     run = subprocess.run([player, data, stage, route, table], env=env, capture_output=True)
     if run.returncode:
         raise RuntimeError(run.stderr.decode(errors="replace")[-2000:])

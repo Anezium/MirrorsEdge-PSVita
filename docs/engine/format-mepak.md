@@ -36,6 +36,12 @@ Compared all exports in 239 Flight package paths (67 unique packages) before and
 read back all 2,238 packed paths by SHA-256. Seeds 1, 2 and 3 reached Plaza with no deaths in loose,
 stripped and packed runs. Player, camera and state traces matched byte for byte per seed. The three
 final world hashes were `4ab73412cb0345d4`, `f8a8a0f87f2d8488` and `d410ffdfca95ad2f`.
+Those hashes were measured before the g22 CPU and reflection merges. At `dde2e5419`, the same
+unpaced archive reached Avenue at ticks 14,067 and 14,066 on two seed 1 runs. With the recorded
+Flight read schedule, loose, stripped and packed traces matched for all 17,421, 17,457 and 17,329
+ticks respectively. Final world hashes were `c983ea75a562809e`, `1a4b364fed6572d0` and
+`d009ee234e92103e`. All nine scheduled runs reached Plaza without a death.
+
 The g20 Flight stage went from 3,932,322,876 to 719,587,152 bytes with all nine zone scenes retained.
 
 ## Limits and reuse

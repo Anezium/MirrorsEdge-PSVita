@@ -42,6 +42,8 @@ python3 tests/tool/check_mepak_flight.py build/me_auto_player "$DATA" "$OUT/flig
 
 The last path must be absent beside the archive. The retail VFS test checks the chapter as the menu does, then compares the full scene hashes to the VLP3 directory. The Flight check compares player and camera tick traces, actor render-time hashes on each tick, periodic complete world hashes and the final world hash for seeds 1–3. It requires the Plaza checkpoint and zero deaths. The host cannot measure console boot time or heap headroom.
 
+The comparison uses the recorded I/O timings in `tools/routes/flight.console-stream.txt` for every view. A speculative read can finish on a different tick even when replaying the same archive on an unpaced host. Set `ME_STREAM_CONSOLE` to another timing file to test another schedule. Set it to the empty string to investigate unpaced host timing.
+
 
 ## Flight size measurement
 
