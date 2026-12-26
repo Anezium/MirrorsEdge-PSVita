@@ -10,6 +10,7 @@ bool ray_of_the_case(World&, Object* source, Vec3 from, Vec3 to, uint32_t flags,
 namespace amr {
 struct LevelOfTheCase {
     void notify_touch(Object* originator, Object* instigator, bool begin);
+    std::vector<Object*> touch_movers() const { return {}; }  // no level registrations in these isolated calls
 };
 LevelOfTheCase* level_of_the_case();
 }
