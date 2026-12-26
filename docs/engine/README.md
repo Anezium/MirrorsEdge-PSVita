@@ -207,7 +207,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 420)
+## Behaviour of the original engine (`rule`, 421)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -383,6 +383,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The turn of a clip turns whoever owns the mesh, Faith too](rule-clip-turns-its-owner.md) | engine | host-proven | In the kick from above (move 82) Faith kept her heading. |
 | [The values of the haze toward the sun and of the blur of speed](rule-haze-and-speed-blur-values.md) | engine | host-proven | The PC adds a light haze toward the sun and blurs the picture at speed. |
 | [Two upright cylinders touch as circles, in the order of the move](rule-round-touch.md) | engine | host-proven | In the Office fight Faith died about half a second later than on the PC. |
+| [Use the material graph to cook the reflection and highlight for each view](rule-reflection-from-the-material.md) | engine | host-proven | Glass, wet surfaces and metal keep the same highlight as the eye moves. |
 | [Vehicles and grenades tick after the other actors](rule-vehicles-tick-last.md) | engine | host-proven | The pursuit helicopter of Chase_SoftLanding flew another line than on the PC: 3 to 47 units away from it. |
 | [What a scene hangs on a hand stays in the hand](rule-actors-on-a-bone.md) | engine | host-proven | The bag that Faith gets in the first chapter and the paper that she takes in the office were not attached to her. |
 | [What is brighter than white glows, behind a key](rule-added-light-glare.md) | engine | host-proven | Lamps, windows and sunlit walls had hard edges, and thin dark frames in front of them stayed too dark. |

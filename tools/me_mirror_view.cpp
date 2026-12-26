@@ -1,4 +1,4 @@
-// Usage: me_mirror_view --scene <file.vsc> --cameras <tsv> --out <dir> [--lines 272] [--room 196608]
+// Usage: me_mirror_view --scene <file.vsc> --cameras <tsv> --out <dir> [--lines 272] [--room indices]
 //
 // The mirror of a level as the console draws it, from cameras of the PC game: the picture of the PC beside ours without and with
 // the mirror, how near each is on the surface that shows it, and what the second view costs. A row of <tsv>:
@@ -91,7 +91,7 @@ Match match(const std::vector<float>& a, const std::vector<float>& b, const std:
 int run(std::map<std::string, std::string>& arg) {
     const fs::path file = arg.at("--scene"), out = arg.at("--out");
     const unsigned lines = arg.count("--lines") ? unsigned(std::stoul(arg["--lines"])) : 272, width = lines > 272 ? 640 : 480;
-    const size_t room = arg.count("--room") ? std::stoul(arg["--room"]) : 192 * 1024;
+    size_t room = 0;
     fs::create_directories(out);
     std::string why;
     Zone zone;
@@ -99,8 +99,11 @@ int run(std::map<std::string, std::string>& arg) {
         vita::SceneData scene;
         vita::SceneLods lods;
         if (!vita::load_scene_file(file.string(), &scene, &why) ||
-            !vita::load_scene_lods(file.string() + ".vsl", file.string(), scene, &lods, &why, false) ||
-            !zone.open(std::move(scene), std::move(lods), &why)) fail(file.string() + ": " + why);
+            !vita::load_scene_lods(file.string() + ".vsl", file.string(), scene, &lods, &why, false)) fail(file.string() + ": " + why);
+        size_t whole = 0;
+        for (const auto& draw : scene.draws) whole += draw.index_count;
+        room = arg.count("--room") ? std::stoul(arg["--room"]) : vita::mirror_index_capacity(whole);
+        if (!zone.open(std::move(scene), std::move(lods), &why)) fail(file.string() + ": " + why);
     }
     auto& scene = zone.scene;
     std::map<int, std::unique_ptr<Chain>> chains;
@@ -245,7 +248,7 @@ int main(int argc, char** argv) {
         std::map<std::string, std::string> arg;
         for (int i = 1; i + 1 < argc; i += 2) arg[argv[i]] = argv[i + 1];
         if (argc % 2 == 0 || !arg.count("--scene") || !arg.count("--cameras") || !arg.count("--out"))
-            fail("me_mirror_view --scene <file.vsc> --cameras <tsv> --out <dir> [--lines 272] [--room 196608]");
+            fail("me_mirror_view --scene <file.vsc> --cameras <tsv> --out <dir> [--lines 272] [--room indices]");
         return run(arg);
     } catch (const std::exception& e) {
         std::cerr << "me_mirror_view: " << e.what() << '\n';

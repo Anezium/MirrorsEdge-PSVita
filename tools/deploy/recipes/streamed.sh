@@ -17,7 +17,7 @@ gather() { local p log rc=0; for p in "${pids[@]}"; do wait "$p" && continue; rc
 languages() { python3 "$SRC/tools/me_languages.py" "$@" --languages "$LANGUAGES"; }
 # streamed_zones CHAPTER DATA GRAPH ZONE...: packages, collision and scene of each zone folder of a chapter whose levels come and go one by
 # one. The first zone cooks in GRAPH. Each other one cooks in its own directory, because the cooks write their light planes there.
-# A live set (L0) gives packages and collision only: its levels stand in the scenes of the zones that they join.
+# The cooker adds a scene for a live set only when it brings a picture missing from the earlier scenes.
 # ZONE_OPTIONS: more options of the cook, such as --chapters TABLE.
 # SCREENS: the folder of screen_films, the pictures of the films that televisions and computers show (docs/engine/rule-films-on-surfaces.md).
 # screen_films PACKAGE...: the films of these packages come from the player's data and do not depend on the commit, so those that
@@ -28,8 +28,8 @@ screen_films() { local f from=${SCREENS:-$D/screens}; SCREENS=$S/screens; rm -rf
  python3 "$SRC/tools/me_screen_frames.py" "$SCREENS" "$@" --ffmpeg "${FFMPEG:-ffmpeg}" >screens.log 2>&1 || { tail -2 screens.log; exit 1; }
  echo screens-ok; }
 zone_dir() { [[ $1 == E* ]] && echo $S/zone${1#E} || echo $S/zone-$1; }  # E3: zone3, L3: zone-L3
-streamed_zone() { local only=boot,collision,scene; [[ $4 != L* ]] || only=boot,collision
- $L/me_sp01_cook "$2" "$3" --chapter $1 $ZONE_OPTIONS --set $4 --shared-textures --only $only ${SCREENS:+--screens "$SCREENS"} >$S/zone${4#E}.log 2>&1; echo zone${4#E}-ok; }
+streamed_zone() {
+ $L/me_sp01_cook "$2" "$3" --chapter $1 $ZONE_OPTIONS --set $4 --shared-textures --streamed --only boot,collision,scene ${SCREENS:+--screens "$SCREENS"} >$S/zone${4#E}.log 2>&1; echo zone${4#E}-ok; }
 streamed_zones() { local id=$1 data=$2 graph=$3 first=$4 z d; shift 4
  room; streamed_zone $id "$data" "$graph" $first & job $S/zone${first#E}.log
  gather

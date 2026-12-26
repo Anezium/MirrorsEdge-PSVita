@@ -23,6 +23,8 @@ Two Cg program pairs draw the level:
 | `tex_flare_v.cg` | vertex | flares of the lens: `aPosition` (F32x3), `aTexcoord` (two places), `aLight`, `wvp` |
 | `tex_mirror_f.cg` | fragment | what a mirror adds to its surface, after `tex_lit_v`: `tex` (the factor), `texLm`, `mirror` (the picture), `uLight`, `uPixel`; reads the frame, created as `tex_add_f` |
 | `tex_flare_f.cg`, `tex_flare_two_f.cg` | fragment | one picture, or two that are multiplied: `tex`, `other`; read the frame, created as `tex_add_f` |
+| `tex_reflection_v.cg` | vertex | `tex_lit_v` with the eye mirrored in the frame of the surface: `aTurn` (S8N, stream 1), `uEye` |
+| `tex_reflection_f.cg` | fragment | `tex_lit_f_nograde` with the light of a cube: `texSky`, `uMirrorAt`, `uMirrorBy`, `uSkyMean`, `uOpacity` (`src/vita/mirror_file.h`). Supports atlas and vertex lighting and alpha blending |
 | `ui_column_f.cg` | fragment | the columns of the menus, after `tex_vc_v`: three masks, `uEdges`, `uField`, `uSelect`, `uStick` |
 | `ui_veil_f.cg` | fragment | the pale game behind the pause, after `tex_v`: reads the frame (`FRAGCOLOR`), created as `tex_add_f` |
 
@@ -66,6 +68,8 @@ by that tool on 2026-11-14; `ui_column_f` and `ui_veil_f` on 2026-12-24, the fiv
 Vita3K, with `tex_add_f` compiled in the same runs as a control: the same bytes. Building the tool again with the same compiler
 reproduces the same bytes (checked twice; the compile is deterministic). No
 third-party shader binary is included.
+
+The two `tex_reflection` programs were compiled with the same tool in Vita3K on 2026-12-26.
 
 ## Regenerating
 

@@ -3,6 +3,7 @@
 #include "../../tools/me_mirror_material.h"
 #include "test.h"
 #include "vita/me_scene_material.h"
+#include "vita/second_view.h"
 
 using namespace amr;
 using namespace amr::me;
@@ -118,4 +119,42 @@ TEST(me_mirror_refuses_what_is_no_factor) {
     gone.color = gone.constant(1);
     CHECK(!mirrors::part(gone, &why));
     CHECK(why == "mirror-without-effect");
+}
+
+TEST(me_mirror_small_scene_holds_the_whole_reflected_view) {
+    // All three sampled cameras in the menu needed over 250,000 indices.
+    CHECK_EQ(vita::mirror_index_capacity(93152 * 3), 93152u * 3);
+    CHECK_EQ(vita::mirror_index_capacity(0), 192u * 1024);
+    CHECK_EQ(vita::mirror_index_capacity(1000000), 192u * 1024);
+}
+
+TEST(me_mirror_factor_uses_the_surface_chart) {
+    // The mask reads U of UV1, which runs along V of the mesh's UV0 chart.
+    RenderMesh mesh;
+    mesh.num_tex_coords = 2;
+    mesh.vertices.resize(3);
+    mesh.vertices[1].u = mesh.vertices[2].v = mesh.vertices[2].u2 = 1;
+    mesh.indices = {0,1,2};
+    graph::Program p;
+    const auto mask = p.select(p.emit({Op::Coord,1,0,0,{1,1}}),1);
+    const auto picture = p.emit({Op::Cube,0,0,0,{0,0,0,1},4});
+    p.mirror_reads.insert(picture);
+    p.color = p.emit({Op::Multiply,p.select(picture,7),mask});
+    const auto part = mirrors::part(p);
+    CHECK(part.has_value());
+    if (!part) return;
+    std::vector<float> linear;
+    const auto bake_on = [&](int channel) {
+        return graph::bake(part->factor,[](Object*) { return TextureData{}; },32,&mesh,0,3,
+                           graph::scalar(1),false,true,0,.5f,&linear,graph::Headroom::None,false,nullptr,channel);
+    };
+    CHECK_EQ(bake_on(-1).uv.channel,1);
+    const auto result = bake_on(0);
+    CHECK(result.valid && result.uv.channel == 0);
+    if (!result.valid || result.image.mips.empty()) { CHECK(false); return; }
+    // Check the coordinate before BC1 quantizes the ramp in four-row blocks.
+    CHECK_EQ(linear.size(), 32u * 32 * 3);
+    if (linear.size() == 32 * 32 * 3) CHECK_NEAR(linear[(8*32+4)*3], 8.5/32, 1e-6);
+    mesh.vertices[1].u = 2;
+    CHECK(!bake_on(0).valid);
 }

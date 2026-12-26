@@ -4,6 +4,7 @@
 #include "scene_chunk_cook.h"
 #include "scene_lod_cook.h"
 #include "vita/draw_reach.h"
+#include "vita/mirror_file.h"
 
 #include <fstream>
 #include <iostream>
@@ -33,16 +34,23 @@ void bounds(SceneData& scene) {
 }
 
 void extract(const fs::path& root, const fs::path& out, const std::string& zone,
-             const campaign::ChapterSpec& spec, const Levels& restore, Chunks& chunks, DrawReaches& reaches) {
+             const Levels& restore, const Levels& levels, Chunks& chunks, DrawReaches& reaches) {
     auto dir = root / zone;
     require(campaign::holds_levels((dir / "zone.levels").string(), restore), zone + " restore set mismatch");
     // The scene of a zone also holds the levels that Kismet brings later. In the pack each stands on its own.
-    const auto levels = campaign::scene_levels(spec, restore);
     dir /= "scene";
     SceneData src;
     std::string error, line;
     if (!load_scene_file((dir / (levels.front() + ".vsc")).string(), &src, &error))
         throw std::runtime_error(error);
+    std::vector<MirrorFrame> frames;
+    std::map<std::string,std::vector<MirrorFrame>> by_level;
+    if (fs::exists(dir / "mirrors.tsv")) {
+        std::ifstream file(dir / "mirror.frames", std::ios::binary);
+        frames.resize(src.vertices.size());
+        require(file.read(reinterpret_cast<char*>(frames.data()), frames.size()*sizeof(MirrorFrame)) && file.peek() == EOF,
+                zone + " bad reflection frames");
+    }
     std::ifstream csv(dir / "source-map.csv");
     require(std::getline(csv, line) && line == "first_index,index_count,level", "bad source map");
     std::map<std::string, Extract> parts;
@@ -59,6 +67,11 @@ void extract(const fs::path& root, const fs::path& out, const std::string& zone,
                 first == d.first_index && count == d.index_count &&
                 std::getline(row, level) && parts.count(level), zone + " invalid owner " + line);
         parts.at(level).append(src, on_its_own(d));
+        if (!frames.empty()) {
+            auto& dst = by_level[level];
+            const auto first_frame = frames.begin() + d.first_vertex;
+            dst.insert(dst.end(),first_frame,first_frame+d.vertex_count);
+        }
         places.emplace_back(level, reach[level].draws++);
     }
     require(!std::getline(csv, line) && csv.eof(), zone + " bad source map length");
@@ -88,6 +101,13 @@ void extract(const fs::path& root, const fs::path& out, const std::string& zone,
         auto& chunk = pair.second.chunk;
         auto& scene = chunk.scene;
         const auto file = out / (level + ".vsc");
+        if (auto it = by_level.find(level); it != by_level.end()) {
+            const auto& group = it->second;
+            std::ofstream out_frames(out / (level + ".frames"), std::ios::binary);
+            require(group.size() == scene.vertices.size() &&
+                    bool(out_frames.write(reinterpret_cast<const char*>(group.data()),group.size()*sizeof(MirrorFrame))),
+                    "cannot write reflection frames for " + level);
+        }
         if (!scene.draws.empty()) {
             bounds(scene);
             repack(chunk, src, root / "textures", out / "textures", images);
@@ -243,7 +263,7 @@ int main(int argc, char** argv) try {
     for (size_t i = 0; i < spec->zones.size(); ++i) {
         names.push_back("E" + std::to_string(i));
         sources.push_back(digest(root / names.back() / "scene" / (sets[i].front()+".vsc")));
-        extract(root, out, names.back(), *spec, spec->zones[i], chunks, reaches);
+        extract(root, out, names.back(), spec->zones[i], sets[i], chunks, reaches);
     }
     // A level that only a live set brings has its picture in the scene of that set.
     const auto drawn_class = [&](const std::string& level) { return campaign::drawn_class(find_package(root, *spec, level)); };
@@ -252,7 +272,7 @@ int main(int argc, char** argv) try {
         const auto& levels = spec->live_sets[i];
         const auto name = spec->provider_dir(spec->zones.size() + i);
         require(fs::exists(root / name / "scene" / (levels.front() + ".vsc")), name + " brings a level of its own: cook its scene too");
-        extract(root, out, name, *spec, levels, chunks, reaches);
+        extract(root, out, name, levels, levels, chunks, reaches);
         names.push_back(name);
         sets.push_back(levels);
     }
