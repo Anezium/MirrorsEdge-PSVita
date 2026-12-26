@@ -1396,8 +1396,8 @@ void me_tell_components(const Function* event, uint8_t* parms, const Object* min
     }
 }
 
-// The figure is the second side, as Dying.RigidBodyCollision of the policeman reads it: ContactVelocity[1]. How hard the two close
-// goes by the speed that the body of the first bone kept, for each part (0x00ea6840 with GetRootBodyInstance).
+// The figure is the first side and the ground the second, as measured on the PC. Dying.RigidBodyCollision of the policeman reads the
+// second, which does not move, so his fall makes no sound: a fault of the game that we keep. How hard the two close goes by the speed that the body of the first bone kept, for each part (0x00ea6840 with GetRootBodyInstance).
 void me_tell_fallen(World& w, Object* actor, Object* component, const MeRagdoll& figure) {
     const Vec3 kept = figure.kept_speed();
     const auto hears = [&](const MeRagdoll::Touch& touch) {
@@ -1408,7 +1408,7 @@ void me_tell_fallen(World& w, Object* actor, Object* component, const MeRagdoll&
     for (const auto& touch : touches) {
         if (!w.is_live(actor) || !w.get_bool(component, "bNotifyRigidBodyCollision")) return;
         if (!hears(touch)) continue;
-        const MeContactInfo info{touch.at, touch.normal, {{}, touch.speed}};
+        const MeContactInfo info{touch.at, touch.normal, {touch.speed, {}}};
         w.event_parms(actor, "RigidBodyCollision", [&](Function* fn, uint8_t* parms) { me_tell_components(fn, parms, component, nullptr, &info); });
     }
 }

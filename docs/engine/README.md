@@ -221,7 +221,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A component that a script attaches to a bone follows that bone, with its own offset, angle and scale](rule-attached-component-follows-its-bone.md) | engine | proposed | The dust of a slide and the burst of a blow start at the middle of the body, not at the foot or the head. |
 | [A crossfader mixes its two clips even when no blend runs](rule-crossfader-shares.md) | engine | host-proven | While Faith hung under a bar, her legs were in the wrong place: the left foot up to 38 units, the right foot up to 24, the hands about 1. |
 | [A cylinder that nobody carries is round for a sweep](rule-upright-cylinder-check.md) | engine | host-proven | A box or a line that passed the corner of a cylinder was stopped by the square around it. |
-| [A dead policeman is heard when he lands](rule-a-dead-policeman-is-heard-when-he-lands.md) | engine | host-proven | A dead policeman fell to the ground without a sound. |
+| [A dead policeman lands without a sound, as on the PC](rule-a-dead-policeman-lands-without-a-sound.md) | engine | host-proven | The figure of a dead policeman told nobody what it touched. |
 | [A destroyed actor is freed at the next collection](rule-collect-destroyed-actors.md) | engine | host-proven | A story played from its start to the Avenue lift stopped with `std::bad_alloc`. |
 | [A dropped weapon is drawn where its body lies](rule-dropped-weapon-is-drawn.md) | engine | host-proven | She threw a weapon away and it was gone. |
 | [A flight route and a replay of the pad never write in the save of the player](rule-automatic-runs-keep-the-save.md) | engine | host-proven | Found by a review. |
