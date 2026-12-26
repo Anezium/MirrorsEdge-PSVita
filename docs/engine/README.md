@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 180)
+## Optimisations (`perf`, 181)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -196,6 +196,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Remember mesh paths and class fields between two searches for the drawn actors](perf-npc-scan.md) | engine-in-game-file | host-proven | On 479 of the 18,103 ticks of Flight (seed 1) the list of actors changes: a shot, an effect, a level. |
 | [Reuse guard weapon vertices across output slots](perf-guard-weapons.md) | engine-in-game-file | host-proven | E3 skinned 48,735 NPC and attachment vertices per frame on average. |
 | [Save the profile without stopping the frame](perf-profile-save-thread.md) | engine-in-game-file | vita-measured | At each new checkpoint of a chapter, the frame that reached it wrote the profile to the card. |
+| [Share forearm transforms, blend each vertex once and reuse an empty mover box](perf-forearm-and-mover-work.md) | engine-in-game-file | host-proven | The same number of skinned vertices can take more work when arm shapes change. |
 | [Share the camera transform across idle hit emitters](perf-idle-hit-sparks.md) | engine-in-game-file | host-proven | The four HUD slots each inverted the same pawn transform even when no sparks were visible. |
 | [The menus can keep their values in the file while they are closed (off without its file)](perf-menu-shelf.md) | engine-in-game-file | host-proven | In play, with every menu closed, the program held 7,259 widgets of the scenes that `TdGame` and the map of the chapter carry, also without the real menus, and 3,095 objects of the skins, the fonts and the pictures of the menu packages. |
 | [The menus use the scenes that the maps hold, and give them back when they close](perf-menu-memory.md) | engine-in-game-file | host-proven | The real menus took 8.4 MB (COMPUTED for the console) more than no menus in the prologue, while the console has about 23 MB of heap left in Flight (`docs/FLIGHT_HEAP.md`). |
