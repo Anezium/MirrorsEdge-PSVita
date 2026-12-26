@@ -522,7 +522,14 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame) {
     log_gxm(rc, "sceGxmCreateContext", log);
     if (rc < 0) return false;
 
-    if (!alloc_block(&patcher_buffer_, kPatcherBufferBytes,
+    // Only the opt-in renderer patches up to 26 additional fragment programs.
+    // Leave room for the mirror, reflection and particle programs loaded later.
+#ifdef ME_VITA
+    const size_t extra = uber_post ? 64 * 1024 : 0;
+#else
+    constexpr size_t extra = 0;
+#endif
+    if (!alloc_block(&patcher_buffer_, kPatcherBufferBytes + extra,
                      SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                      SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, "amr_patch",
                      log))
@@ -530,7 +537,7 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame) {
     if (!alloc_block(&patcher_vertex_usse_, kPatcherVertexUsseBytes,
                      SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 0, "amr_patch_v", log))
         return false;
-    if (!alloc_block(&patcher_fragment_usse_, kPatcherFragmentUsseBytes,
+    if (!alloc_block(&patcher_fragment_usse_, kPatcherFragmentUsseBytes + extra,
                      SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 0, "amr_patch_f", log))
         return false;
     unsigned int patcher_v_offset = 0, patcher_f_offset = 0;
@@ -682,6 +689,19 @@ bool Renderer::create_ui_pipeline(LogFn log) {
 
 bool Renderer::load_program(const char* name, const std::string& shader_dir, bool vertex,
                             Program* out, LogFn log) {
+#ifdef ME_VITA
+    // Each consumer of the compact table must use its 256 column coordinates.
+    std::string compact;
+    if (uber_post && !vertex) {
+        for (const char* direct : {"grade_light_direct_f", "grade_light_fog_f", "light_speed_direct_f",
+                                  "light_speed3_direct_f", "light_speed_fog_f", "light_speed3_fog_f", "over_fall_light_f"})
+            if (!std::strcmp(name, direct)) {
+                compact = std::string("uber_") + name;
+                name = compact.c_str();
+                break;
+            }
+    }
+#endif
     std::string paths[2] = {shader_dir + "/" + name + ".gxp",
                             std::string(AMR_VITA_DATA_ROOT "/shaders/") + name + ".gxp"};
     std::FILE* f = nullptr;
@@ -826,8 +846,9 @@ bool Renderer::create_pipelines(LogFn log) {
         }
         if (height_fog && !fog_.ready && log) log("render: no fog, it needs effects_cheap.flag and the cheap way of the added light");
         if (independent && table && (hit_pictures || near_focus)) create_hit_pass(log);
-        if (independent && table && screen_effects && scene_target_) create_over(log);
+        if (independent && table && scene_target_) create_over(log);
         if (lens_flares) create_flares(log);
+        if (uber_post && cheap_.ready) create_uber(log);
         if (small_pictures) create_second(small_.picture, 32, 32, 48 * 1024, log);
         if (effects_cheap && (hit_.target || speed_.fs)) create_cheap_grade(log);
 #endif
@@ -4133,6 +4154,11 @@ void Renderer::draw_upscale_quad() {
 #ifdef AMR_TEST_SWITCHES
     fades = fades && !test_switch::fade_not_drawn;
 #endif
+    uber_.folded = false;
+    if (uber_.ready && !fades && !death_.shows(screen_fade_) && !hit_.seen && !speed_.shows() && draw_uber_over()) {
+        uber_.folded = true;
+        return;
+    }
     if (hit_.seen) {
         if (hit_is_cheap()) draw_cheap_hit();
         else draw_hit_grade(fades);
@@ -4501,8 +4527,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             before.light = small ? sceGxmTextureGetData(&cheap_.picture) : light_.memory.base;
             before.light_width = small ? GlowTerms::width : kLightWidth, before.light_height = small ? GlowTerms::height : kLightHeight;
             before.light_moved = cheap_.direct;
-            if (fog_.terms.seen() || charged_.terms.seen()) {
-                before.light = charged_.terms.seen() ? charged_.memory.base : fog_.memory.base;
+            if (uber_.key) before.fogged = fog_.terms.seen();
+            else if (fog_.terms.seen() || charged_.terms.seen()) {
+                before.light = sceGxmTextureGetData(charged_.terms.seen() ? &charged_.picture : &fog_.picture);
                 before.light_width = kLightWidth, before.light_height = kLightHeight;
                 before.fogged = fog_.terms.seen();
             }
@@ -4620,12 +4647,14 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     camera_view_projection(camera, float(width_) / float(height_), wvp);
     const auto begin_world=[&](bool refract) {
 #ifdef ME_VITA
-        // Refraction needs the opaque depth again for the field and the translucent pass.
-        const bool keeps_depth = refract || keep_depth || light_reads_depth() || (hit_.seen && hit_.now.lens()) || (death_.depth_terms && death_.shows(screen_fade_));
+        const bool post_depth = keep_depth || light_reads_depth() || (hit_.seen && hit_.now.lens()) ||
+                                (death_.depth_terms && death_.shows(screen_fade_));
+        const auto depth = WorldDepth::choose(scaled, uber_.key != 0, bloom, post_depth, refract);
+        uber_.sky_mask = depth.sky_mask;
         if (scaled) sceGxmDepthStencilSurfaceSetForceStoreMode(
-            &scene_depth_, keeps_depth ? SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED
+            &scene_depth_, depth.store ? SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED
                                        : SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
-        if (keeps_depth) {
+        if (depth.store) {
             // camera_view_projection and the viewport give a buffer value of far / (far - near) (1 - near / depth).
             const float span = camera.zfar / (camera.zfar - camera.znear);
             death_.depth_values[0] = span;
@@ -4665,9 +4694,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 
     };
 #ifdef ME_VITA
-    // Reserve the worst case for post, then account for the optional prepasses and the empty probe.
-    static_assert(GpuFrame::kMost==16, "review the refraction scene budget");
-    const int reserved=12+int(small_scene)+int(mirror_.shown>=0)+int(looks)+int(empty_.target!=nullptr);
+    static_assert(GpuFrame::kMost == 16, "review the refraction scene budget");
+    const int reserved = GpuFrame::world_budget(small_scene, mirror_.shown >= 0, looks,
+                                                empty_.target != nullptr, uber_.key != 0);
     const bool consider=SurfaceEffect::pass(distortion,true,scaled,reserved);
     if (consider) bend_.draws.clear();
 #else
@@ -5315,6 +5344,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         draw_particles(*particle_frame,wvp,particle_probe);
 #ifdef ME_VITA
     draw_flares(wvp);
+    if (uber_.sky_mask) draw_sky_mask();
 #endif
 
     // Render scale: one linear-filtered quad takes the scene target to the
@@ -5339,7 +5369,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         sceGxmSetDefaultRegionClipAndViewport(context_, unsigned(width_), unsigned(height_));
         draw_upscale_quad();
 #ifdef ME_VITA
-        draw_over();
+        if (!uber_.folded) draw_over();
 #endif
     }
 
@@ -5483,6 +5513,7 @@ void Renderer::shutdown() {
         release_fog();
         release_charged();
         release_over();
+        release_uber();
         release_cheap_light();
         for (auto* fs : {me_ui_.pictures, me_ui_.column_fs, me_ui_.veil_fs})
             if (fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fs);

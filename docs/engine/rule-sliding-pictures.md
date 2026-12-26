@@ -67,6 +67,12 @@ is no eligible draw, no intermediate colour target, or fewer than two scenes fre
 - `me_material_graph_distortion_is_signed_and_opt_in` checks the field and both switches independently.
   `scene_tables_surface_data_survives_reload_and_off_restores_every_byte` exercises both loading paths.
   `gpu_scenes_only_visible_distortion_with_two_free_scenes_runs` checks the pass decision.
+- `gpu_scenes_distortion_reuses_stored_depth_for_uber_bloom` checks all 128 combinations of
+  depth readers and light settings. Visible distortion stores depth so bloom can skip the sky mask.
+- `gpu_scenes_mirror_and_distortion_fit_with_uber_or_separate_light` counts the longest hit sequence
+  with each combination of small view, mirror, smoke and empty pass. Reflections change the shader
+  within a draw. With combined lighting the maximum is 15 scenes including distortion. Separate
+  lighting can need all 16, so distortion yields when more than two of those four extras are present.
 - `me_material_graph_distortion_from_retail_textures` also needs `ME_GAME`. Reading the shipping
   textures gives signed XY ranges of -1.247 to 1.169 for the water sculpture, 0 to 5.397 for
   the storm drain and 0 to 0.803 for the riot shield, in material units before accumulation.

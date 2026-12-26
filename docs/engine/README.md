@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 174)
+## Optimisations (`perf`, 179)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -52,6 +52,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Clear references to a leaving zone from a list of holders](perf-departure-holders.md) | engine | host-proven | On the console the unload before the arrival in E3 stops the game thread for 802 ms, 717 ms of them in the collection (686 ms in the linker). |
 | [Clip static collision leaves to each short trace window](perf-trace-window-leaves.md) | engine | host-proven | A short movement probe can repeatedly walk a large building mesh even when only one wall is near the pawn. |
 | [Collect destroyed actors from a note, not from a search](perf-collect-note.md) | engine | vita-measured | The [collection of destroyed actors](rule-collect-destroyed-actors.md) runs after each level that leaves. |
+| [Combine the low resolution light passes and fold the scope and fall into the last draw](perf-uber-post.md) | engine | proposed | The small light pictures still travel through memory between scenes. |
 | [Compare a stationary mover by contiguous property blocks](perf-mover-pose-blocks.md) | engine | host-proven | Most walking probes see the same door placement as the last sweep. |
 | [Compiler options that keep every bit of the game](perf-compiler-options.md) | engine | vita-measured | The slow frames wait for a tick spread over thousands of small functions, with no single one to repair. |
 | [Compose physics bones on demand for projectile traces](perf-projectile-pose.md) | engine | host-proven | On move30, 64 of 920 frames spent over 8 ms more in script on both wave 7 runs. |
@@ -66,8 +67,10 @@ Inside a kind, what any UE3 game can use comes first.
 | [Draw distant characters with the lighter meshes of the PC game](perf-pc-mesh-levels.md) | engine | host-proven | Every guard cost its 7,776 vertices and its rifle 6,425, at any distance. |
 | [Draw frame N on another thread while the game computes frame N+1](perf-frame-pipeline.md) | engine | vita-measured | Game tick, skinning, draw submission and the wait for the GPU ran one after the other on one core. |
 | [Enter the paths of an arriving level in the ticks after it](perf-paths-after-arrival.md) | engine | host-proven | The tick that takes over a prepared level cannot be cut, and it grows with the level: 14,094 objects for `Escape_R1_Spt`. |
+| [Evaluate and skin the bones used by each mesh level](perf-weighted-bones-per-level.md) | engine | host-proven | A distant guard still paid for a full palette after the renderer chose a lighter mesh. |
 | [Evaluate the AnimTree from flat tables and bound fields](perf-animtree-flat-tables.md) | engine | host-proven | The player's AnimTree has 86 sequence nodes, of which about 2.5 are active, and three components tick per frame (`docs/ME_SIM_PERF.md`). |
 | [Fill the objects of a returning level by the copy plan of their class](perf-relink-copy-plan.md) | engine | host-proven | A respawn [loads the script levels again](rule-script-level-reload.md). |
+| [Find a bullet mark by its component and check each receiver once](perf-bullet-mark-index.md) | engine | host-proven | At the usual limit of 100 marks the manager searched the same list 100 times per tick. |
 | [Find names and fields of a literal by its address](perf-literal-names.md) | engine | vita-measured | Natives read fields by name, about 3,800 times per tick in the Office fight of Flight. |
 | [Find the references to destroyed actors in the holder list](perf-dead-actors-from-holders.md) | engine | host-proven | The [collection of destroyed actors](rule-collect-destroyed-actors.md) read every object, right after the [holder list](perf-departure-holders.md) had made the collection of a level independent of what stays. |
 | [Find touching actors with a grid that watches memory words](perf-touch-broadphase.md) | engine | host-proven | The touch pass tests each pawn against every actor of the level on every move. |
@@ -192,12 +195,14 @@ Inside a kind, what any UE3 game can use comes first.
 | [Remember mesh paths and class fields between two searches for the drawn actors](perf-npc-scan.md) | engine-in-game-file | host-proven | On 479 of the 18,103 ticks of Flight (seed 1) the list of actors changes: a shot, an effect, a level. |
 | [Reuse guard weapon vertices across output slots](perf-guard-weapons.md) | engine-in-game-file | host-proven | E3 skinned 48,735 NPC and attachment vertices per frame on average. |
 | [Save the profile without stopping the frame](perf-profile-save-thread.md) | engine-in-game-file | vita-measured | At each new checkpoint of a chapter, the frame that reached it wrote the profile to the card. |
+| [Share the camera transform across idle hit emitters](perf-idle-hit-sparks.md) | engine-in-game-file | host-proven | The four HUD slots each inverted the same pawn transform even when no sparks were visible. |
 | [The menus can keep their values in the file while they are closed (off without its file)](perf-menu-shelf.md) | engine-in-game-file | host-proven | In play, with every menu closed, the program held 7,259 widgets of the scenes that `TdGame` and the map of the chapter carry, also without the real menus, and 3,095 objects of the skins, the fonts and the pictures of the menu packages. |
 | [The menus use the scenes that the maps hold, and give them back when they close](perf-menu-memory.md) | engine-in-game-file | host-proven | The real menus took 8.4 MB (COMPUTED for the console) more than no menus in the prologue, while the console has about 23 MB of heap left in Flight (`docs/FLIGHT_HEAP.md`). |
 | [Tick only the actors that have work, wake the others from the store](perf-awake-actors.md) | engine-in-game-file | vita-measured | About 540 actors of a level are not static. |
 | [Tick only the animation nodes that have weight](perf-idle-anim-nodes.md) | engine-in-game-file | host-proven | A tick of an AnimTree went through every node, in the order of the PC. |
 | [Cast the long line of the camera only when its answer can matter](perf-look-ahead.md) | game | vita-measured | Since [the game knows what is under the crosshair](rule-what-the-crosshair-sees.md), each tick casts a line of 10,000 units from the camera through every level. |
 | [Cook ordered audio warm plans for chapter zones](perf-zone-audio.md) | game | host-proven | The short E3 replay had no cold audio reads. |
+| [Retain the dummy gun mesh and reuse its local muzzle socket](perf-dummy-muzzle.md) | game | host-proven | An invisible shooter could decode a gun mesh on its first shot and evaluate a static socket every tick. |
 | [The sounds of the Edge are read before they play, from the plan of the cook](perf-edge-sound-plan.md) | game | host-proven | In the Edge the background of the places, the machines, the radio, a line of a policeman and some of her steps were read from the memory card while they had to sound. |
 | [The sounds of the tutorial are read before they play, from the plan of the cook](perf-tutorial-sound-plan.md) | game | host-proven | While she falls at the first gap of the tutorial, the game read her steps, clothes and breath from the memory card. |
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
@@ -450,7 +455,6 @@ Inside a kind, what any UE3 game can use comes first.
 | [Script that waits for the levels ahead stops the world, in slices](rule-block-while-loading.md) | engine-in-game-file | host-proven | The game closed when the player reached the next zone before its levels. |
 | [Scripted sounds play on every target, go down behind a wall and end with their longest wave](rule-scripted-sounds.md) | engine-in-game-file | host-proven | A helicopter or a radio behind a wall was as loud as in the open. |
 | [Select a pursuit taser position and its fallback destination](rule-pursuit-taser-position.md) | engine-in-game-file | proposed | A pursuit cop asks where to stand to fire a taser (`TdAIManager.FindBestTaserSpot`) and, when there is no such place, for the nearest node (`TdAIController.GetNavpointClosestToPoint`). |
-| [Slow time, a long fall and the scope change the picture, behind a key](rule-screen-effects.md) | engine-in-game-file | host-proven | On the PC the slow time turns the picture blue, a flash says that it is full again, the picture swims in a long fall, and the rifle has a round black scope. |
 | [Start bot traversal from the selected reach spec](rule-pursuit-moves.md) | engine-in-game-file | proposed | Pursuers walked off jump nodes or ran into walls. |
 | [Step the player's fall at 60 Hz when the console draws at 30](rule-fall-steps-60hz.md) | engine-in-game-file | host-proven | At the big jump of Flight, Faith fell along the parapet without grabbing it. |
 | [Take the bodies of the enemies from their templates](rule-enemy-bodies-from-templates.md) | engine-in-game-file | host-proven | From chapter 3 on, many enemies had no body on the Vita. |
@@ -469,6 +473,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The mixer of the next zone keeps the volumes and the background sound](rule-new-mixer-of-a-zone.md) | engine-in-game-file | host-proven | Found by reading. |
 | [The picture of a zone holds the levels that arrive with it and that no checkpoint names](rule-late-levels.md) | engine-in-game-file | host-proven | In chapter 2 the ceiling lamps of a corridor before the roofs, parts of the skyline at the exit of the drain, a wall near the last fight and the houses behind the drain are in memory and not in the picture. |
 | [The player slides down after half a second when a wall refuses every tick of a fall](rule-fall-that-never-ends.md) | engine-in-game-file | host-proven | In the first play of chapter 2 on the console, Faith jumped off a wall after ChaseJK, took hold of an edge in the inside corner of two roof pieces and stayed there in the air, in move 14 (`TdMove_IntoGrab`), until the play was stopped 302 frames later. |
+| [The rifle controls its own scope independently of optional screen effects](rule-screen-effects.md) | engine-in-game-file | host-proven | On the PC the slow time turns the picture blue, a flash says that it is full again, the picture swims in a long fall, and the rifle has a round black scope. |
 | [The skip of a cutscene fades the sounds of the player controller](rule-cutscene-skip-ends-controller-sounds.md) | engine-in-game-file | host-proven | After the skip of a cutscene, its dialogue and its subtitles went on. |
 | [The sparks of a hit stand before the camera, on the side of the shot](rule-hud-hit-sparks.md) | engine-in-game-file | host-proven | A hit by a bullet or by a taser made the view jerk and the colours change, but no sparks. |
 | [The tick that reaches the goal of a move still flies, and a move finds its floor where the PC does](rule-last-flying-step.md) | engine-in-game-file | host-proven | - At the end of a vault Faith stood still for one tick, 25 units (a thirtieth of a second) behind the PC for the rest of the run. |

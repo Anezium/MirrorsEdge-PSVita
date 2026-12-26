@@ -21,7 +21,7 @@ def layout(most):
     return struct.Struct(f"{plain}{-struct.calcsize(plain) % 8}x")
 
 
-MOST = 16
+MOST = 16  # light_uber_240 replaces several scenes. Its name comes from the MEGS header.
 FRAME = layout(MOST)
 # Files of up to 25 December: 11 scenes with the fog counted in the scene after it, then 13, then 14 with the picture
 # of the smoke or 15 with the second views. The names in the header say which scenes they are.

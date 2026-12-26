@@ -91,7 +91,7 @@ void MeMarkDraw::capture(const World& w) {
     for (const bool light : {false, true}) {
         const int across = light ? shine_across_ : across_;
         const float cell = 1.f / float(across);
-        for (auto mark = marks->marks().rbegin(); mark != marks->marks().rend(); ++mark) {
+        for (auto* mark = marks->newest(); mark; mark = marks->older(*mark)) {
             if (mark->picture < 0 || !mark->shown || (mark->picture >= kShines) != light) continue;
             if (now_.size() + mark->corners.size() > kCorners) {
                 ++left_out_;

@@ -1014,7 +1014,7 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
                                                      : std::string("[SELECT] ")) + p.text;
         line(me_letters(text), 72, 50, 2, 0xffffff00u | uint8_t(p.alpha * 255));
     }
-    if (!state_.dying && state_.reticle == MeHudState::Reticle::Dot) {
+    if (state_.show_reticle()) {
         rect(477, 269, 6, 6, ink);
         rect(478, 270, 4, 4, state_.enemy_targeted ? legacy_red : white);
     }
@@ -1500,7 +1500,7 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
     centered_panel(state_.subtitle, 516, true);
     if (state_.popup.shown() && !state_.dying)
         ui_emit_pop_up(pack, out, *small_bold, *buttons, state_.popup, state_.language);
-    if (!state_.dying && state_.reticle == MeHudState::Reticle::Dot) {
+    if (state_.show_reticle()) {
         // DrawLivingHUD. The PC draws the pictures pixel for pixel; here they take the share of a screen of 1280 x 720.
         const auto mark = [&](MeUiSpriteId id, uint32_t color) {
             const auto* picture = pack.sprite(id);

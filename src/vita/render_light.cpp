@@ -132,7 +132,13 @@ void Renderer::prepare_light(const Camera& camera, bool new_colours) {
     if (charged_.ready) charged_.terms = ChargedTerms(post_lut_.fade.charged, exposure_);
     const bool late = fog_.terms.seen() || charged_.terms.seen();
     light_.seen = bloom || light_.haze.seen || late;
+    uber_.key = 0;
     if (!light_.seen) return;
+    if (uber_.ready && (!light_.haze.seen || SunHazeMesh(light_.haze).fits)) {
+        const unsigned layers = fog_.terms.seen() ? fog_.terms.layers() : 0;
+        uber_.key = unsigned(light_.haze.seen) | (unsigned(bloom) << 1) | (unsigned(charged_.terms.seen()) << 2)
+                  | ((layers == 4 ? 3 : layers) << 3);
+    }
     // The cheap last pass has a table of its own. A fade, a death and a hit keep their programs.
     const bool other = (fade_.fs && screen_fade_.amount > 0.f) || death_.shows(screen_fade_) || (speed_.shows() && !cheap_grade_.ready) ||
                        (hit_.target && hit_.now.shown());
@@ -140,7 +146,8 @@ void Renderer::prepare_light(const Camera& camera, bool new_colours) {
     if (!(direct ? cheap_.stale : light_.stale)) return;
     // The frame before may still read the table.
     if (was_seen) sceGxmFinish(context_);
-    if (direct) light_.table->build_direct(post_lut_, cheap_.table_pixels);
+    if (direct && uber_post) light_.table->build_swizzled(post_lut_, cheap_.table_pixels);
+    else if (direct) light_.table->build_direct(post_lut_, cheap_.table_pixels);
     else light_.table->build(post_lut_, light_.table_pixels);
     (direct ? cheap_.stale : light_.stale) = false;
 }
@@ -148,11 +155,19 @@ void Renderer::prepare_light(const Camera& camera, bool new_colours) {
 // The flash of the slow time has no use for the depth; a death over the light has.
 bool Renderer::light_reads_depth() const {
     if (!light_.seen || !depth_when_read) return light_.seen;
-    return bloom || light_.haze.seen || fog_.terms.seen() || death_.shows(screen_fade_);
+    return (bloom && !uber_.key) || light_.haze.seen || fog_.terms.seen() || death_.shows(screen_fade_);
 }
 
 // The haze first, as on the PC: what it lifts above white glows too. The scenes of one context run in order.
 void Renderer::draw_light_picture() {
+    if (uber_.key) {
+        if (bloom) {
+            draw_cheap_step(CheapLight::kGlow);
+            draw_cheap_step(CheapLight::kBlur);
+        }
+        draw_uber();
+        return;
+    }
     if (cheap_.ready) {
         draw_cheap_light();
         if (fog_.terms.seen()) draw_fog();

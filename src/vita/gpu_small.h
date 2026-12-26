@@ -14,6 +14,16 @@ inline bool open_ui = false;
 // depth_when_read.flag: the added light keeps the depth of the scene only when one of its passes reads it.
 inline bool depth_when_read = false;
 
+// A refracted frame reloads opaque depth twice. Bloom uses the stored depth whenever
+// it is available. The two alpha-only sky mask draws are for frames that discard depth.
+struct WorldDepth {
+    bool store, sky_mask;
+    static constexpr WorldDepth choose(bool scaled, bool uber, bool bloom, bool post_reads_depth, bool refract) {
+        const bool store = post_reads_depth || refract;
+        return {store, scaled && uber && bloom && !store};
+    }
+};
+
 // The columns of PostLut::direct as the display stores them. Both columns of a level are equal, so the read between them is exact.
 struct SmallTable {
     static constexpr unsigned size = PostLut::direct_size, bytes = size * 4;

@@ -8502,7 +8502,13 @@ bool animtree_world_socket(World& world, Object* component, Object* owner, Name 
 }
 
 void animtree_reset_component(World& world, Object* component) {
-    world.animtree_runtimes_.erase(component);
+    world.dummy_muzzles_.erase(component);
+    auto& trees = world.animtree_runtimes_;
+    if (const auto it = trees.find(component); it != trees.end()) {
+        // A captured plan can still borrow a mask even if its skeleton stays loaded.
+        PlanReader::settle_all();
+        trees.erase(it);
+    }
 }
 
 const std::vector<Object*>& animtree_nodes(AnimTreeRuntime& tree) { return tree.nodes(); }
@@ -9075,6 +9081,8 @@ size_t animtree_runtime_count(const World& world) { return world.animtree_runtim
 const Linker* animtree_cache_linker(const Linker& lk) { return find_cache(lk) ? &lk : nullptr; }
 
 void animtree_release_world(World& world) {
+    world.dummy_muzzles_.clear();
+    if (!world.animtree_runtimes_.empty()) PlanReader::settle_all();
     world.animtree_runtimes_.clear();
 }
 
@@ -9100,9 +9108,11 @@ void animtree_remove_level(World& world, const ObjectSet& removed) {
             (!clips.empty() && std::any_of(plan.clips.begin(), plan.clips.end(),
                 [&](const ClipPose& pose) { return among(clips, pose.clip); }));
     };
-    if (unload_slow || !clips.empty() || !skeletons.empty()) PlanReader::settle_all();
+    bool settled = unload_slow || !clips.empty() || !skeletons.empty();
+    if (settled) PlanReader::settle_all();
     // Drop trees whose topology or mesh is leaving the world. A sequence
     // lookup can be invalidated separately without resetting live slot blends.
+    world.dummy_muzzles_.clear();
     for (auto it = world.animtree_runtimes_.begin(); it != world.animtree_runtimes_.end();) {
         auto& runtime = *it->second->impl();
         const bool lost_tree = removed.count(runtime.component) || removed.count(runtime.owner) ||
@@ -9112,6 +9122,10 @@ void animtree_remove_level(World& world, const ObjectSet& removed) {
                 return removed.count(node);
             });
         if (!runtime.init_ok || lost_tree) {
+            if (!settled) {
+                PlanReader::settle_all();
+                settled = true;
+            }
             it = world.animtree_runtimes_.erase(it);
             continue;
         }

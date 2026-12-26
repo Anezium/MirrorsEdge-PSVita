@@ -27,7 +27,7 @@ void cook(const fs::path& folder) {
     const auto package = folder / "Dock.upk";
     write(package, "a package of the PC game");
     for (const char* zone : {"E0", "E1", "L0"}) {
-        write(folder / zone / "zone.levels", "Dock_p\n");
+        write(folder / zone / "zone.levels", "BuildDock_p\n");
         for (int i = 0; i < 3; ++i) {
             write(package, "package " + std::to_string(i));
             CHECK(LevelCollisionSourceHashes::append_sample((folder / zone / "alc3.sources").string(), package.string(), Sha256Digest{}));
@@ -46,8 +46,8 @@ void cook(const fs::path& folder) {
         std::string sidecar("VSL1\1\0\0\0", 8);
         sidecar.append(reinterpret_cast<const char*>(scene.data()), scene.size());
         sidecar.resize(56);
-        write(folder / ("E" + std::to_string(i)) / "scene/Dock_p.vsc", "scene");
-        write(folder / ("E" + std::to_string(i)) / "scene/Dock_p.vsc.vsl", sidecar);
+        write(folder / ("E" + std::to_string(i)) / "scene/BuildDock_p.vsc", "scene");
+        write(folder / ("E" + std::to_string(i)) / "scene/BuildDock_p.vsc.vsl", sidecar);
     }
     d.header.bytes = uint32_t(sizeof d.header + sizeof d.levels[0] + d.source_bytes());
     d.header.checksum = d.checksum();
@@ -61,7 +61,7 @@ void cook(const fs::path& folder) {
 }  // namespace
 
 TEST(me_a_chapter_of_another_build_is_not_offered) {
-    std::istringstream table("chapter\tSP85\tTest\tDock_p\t2\nlevel\tDock_A\t0\nlevel\tDock_B\t1\ncheckpoint\tStart\t0\t0\ndefault\tStart\n"
+    std::istringstream table("chapter\tSP85\tTest\tBuildDock_p\t2\nlevel\tDock_A\t0\nlevel\tDock_B\t1\ncheckpoint\tStart\t0\t0\ndefault\tStart\n"
                              "live\t0\tDock_B\n");
     campaign::add_chapters(table);
     const auto* spec = campaign::chapter_for_id("SP85");
@@ -91,9 +91,9 @@ TEST(me_a_chapter_of_another_build_is_not_offered) {
     }
     // The scenes of one cook and the pack of another.
     fresh();
-    auto sidecar = read(folder / "E1/scene/Dock_p.vsc.vsl");
+    auto sidecar = read(folder / "E1/scene/BuildDock_p.vsc.vsl");
     sidecar[8] ^= 1;
-    write(folder / "E1/scene/Dock_p.vsc.vsl", sidecar);
+    write(folder / "E1/scene/BuildDock_p.vsc.vsl", sidecar);
     CHECK(starts("level pack cook mismatch at " + f + "/E1/"));
 
     // Missing. A zone that only a restore needs can be absent as a whole.

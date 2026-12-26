@@ -78,7 +78,7 @@ struct MeOverPicture {
     bool scope = false;
 };
 MeOverPicture me_over_picture(World& w, Object* player_controller);
-// screen_effects.flag: the slow time and the flash when it is full again, the long fall, the scope, the blur of a scene.
+// screen_effects.flag: the slow time and the flash when it is full again, the long fall, the blur of a scene. The scope belongs to the weapon.
 inline bool screen_effects = false;
 void me_slow_time_picture(World& w, Object* manager, MeCameraFade& out);  // the manager of a display
 // The blur of a fast run, and the direction in which a scene holds it (chapters 4 and 9).

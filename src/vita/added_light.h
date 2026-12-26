@@ -22,6 +22,8 @@ inline bool keep_depth = false;
 
 // effects_cheap.flag: each effect that is on is drawn in its cheap way, with the same look.
 inline bool effects_cheap = false;
+// Opt-in until the console has measured the merged passes.
+inline bool uber_post = false;
 
 // The picture stores the square root of the light, in the units of the stored scene: 1 is as far as the table goes.
 constexpr int kLightWidth = 240, kLightHeight = 136;
@@ -249,7 +251,7 @@ public:
     static constexpr int columns = 256, rows = 64;
     static constexpr size_t bytes = size_t(columns) * rows * 4;
 
-    LightTable() : place_(std::make_unique<std::array<uint16_t, size_t(columns) * rows>>()) {
+    LightTable() : place_(std::make_unique<Places>()) {
         for (int y = 0; y < rows; ++y) for (int x = 0; x < columns; ++x) {
             const float root = float(y) / (rows - 1);
             // The two curves are not the exact inverse of each other: without light the place must not move.
@@ -265,6 +267,24 @@ public:
     static constexpr float code[2] = {(rows - 1.f) / rows, .5f / rows};
     static constexpr int direct_columns = PostLut::direct_size, direct_stride = 512;
     static constexpr size_t direct_bytes = size_t(direct_stride) * rows * 4;
+    // A swizzled 256 x 64 table has one column per code. The shader samples its centre.
+    void build_swizzled(const PostLut& lut, uint32_t* out) {
+        // Do the address work once. Each exposure update streams consecutive words to CDRAM.
+        if (!swizzled_) {
+            swizzled_ = std::make_unique<Places>();
+            const auto spread = [](unsigned n) {
+                n = (n | n << 4) & 0x0f0f;
+                n = (n | n << 2) & 0x3333;
+                return (n | n << 1) & 0x5555;
+            };
+            for (unsigned y = 0; y < rows; ++y)
+                for (unsigned x = 0; x < columns; ++x) {
+                    const unsigned at = ((x / rows) * rows * rows) | (spread(x % rows) << 1) | spread(y);
+                    (*swizzled_)[at] = (*place_)[y * columns + x];
+                }
+        }
+        colours(lut, swizzled_->data(), swizzled_->size(), out);
+    }
     void build_direct(const PostLut& lut, uint32_t* out) const {
         std::array<uint32_t, PostLut::size> colour;
         colours(lut, colour);
@@ -305,6 +325,7 @@ public:
     }
 
 private:
-    std::unique_ptr<std::array<uint16_t, size_t(columns) * rows>> place_;
+    using Places = std::array<uint16_t, size_t(columns) * rows>;
+    std::unique_ptr<Places> place_, swizzled_;
 };
 }}  // namespace amr::vita
