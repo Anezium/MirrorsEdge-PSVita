@@ -672,6 +672,7 @@ std::vector<Object*> World::cooked_actors(Object* level, const std::vector<Objec
         throw VmError{"unreadable cooked level actor entries: " + level->path()};
     Reader refs(bytes.data(), bytes.size(), format.big_endian());
     std::vector<Object*> result;
+    result.reserve(size_t(n));
     std::vector<int32_t> ordinals;
     ordinals.reserve(size_t(n));
     for (int32_t i = 0; i < n; ++i) {
@@ -1048,33 +1049,58 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
     for (size_t i = 0; i < level_routes_.size(); ++i)
         if (level_routes_[i].level == level) { route = i; break; }
     if (route == level_routes_.size()) level_routes_.push_back({level, {}});
+    if (level_routes_[route].actors.empty()) level_routes_[route].actors.reserve(ordered.size());
     size_t added = 0;
     // The actors already here. An event below may spawn or destroy some: every
     // change of the list counts one revision, and the set is then built again.
-    ObjectSet known(actors_.begin(), actors_.end());
+    ObjectSet known;
+    const auto index_actors = [&] {
+        known.clear();
+        known.reserve(actors_.size() + ordered.size());
+        for (auto* a : actors_) known.insert(a);
+    };
+    index_actors();
+    // Cooked actors come in runs of one class. Keep the actual class's field
+    // (including a missing or shadowed field) only until the next callback.
+    Class* type = nullptr;
+    Property* info = nullptr;
+    const Name breakable = names().make("GameBreakableActor");
+    bool needs_bounds = false;
     uint64_t known_revision = actor_list_revision_;
     for (Object* a : ordered) {
         if (!a) { if (original_begin_route) level_routes_[route].actors.push_back(nullptr); continue; }
         if (!a->props || !a->cls) continue;
-        set_object(a, "WorldInfo", world_info_);
+        if (type != a->cls) {
+            type = a->cls;
+            info = prop_of(a, "WorldInfo");
+            needs_bounds = false;
+            for (auto* c = type; c; c = c->super_class())
+                if (c->name == breakable) { needs_bounds = true; break; }
+        }
+        if (info && (info->pk == PropKind::Object || info->pk == PropKind::Component)) {
+            store_reference(a, info->offset, world_info_);
+            stored(a, info);
+        }
         if (known_revision != actor_list_revision_) {
-            known = ObjectSet(actors_.begin(), actors_.end());
+            index_actors();
             known_revision = actor_list_revision_;
         }
         if (!known.insert(a)) continue;
-        prepare_breakable_mesh_bounds(a);
+        if (needs_bounds) prepare_breakable_mesh_bounds(a);
         actors_.push_back(a);
         level_routes_[route].actors.push_back(a);
-        actor_class_slots_.clear();
+        // Invalidate once per batch unless a legacy callback rebuilt the index.
+        if (!actor_class_slots_.empty()) actor_class_slots_.clear();
         known_revision = ++actor_list_revision_;
         if (kismet_ && kismet_->matinee()) kismet_->matinee()->actor_listed(a, actor_list_revision_);
         if (particle_life_) particle_life_->actor_moved(a, actor_list_revision_);
         note_tick_list(a, true);
         if (vm_.me_state) vm_.me_state->character_lights.actor_listed(*this, a);
         note_controller(a, true);
-        actor_classes_.clear();
+        if (!actor_classes_.empty()) actor_classes_.clear();
         ++added;
         if (begun_play_ && !original_begin_route) {
+            type = nullptr;
             ArrivalZone callbacks(ArrivalPhase::BeginPlay);
             ActivationCounter timer(activation_timing ? &activation_timing->callbacks : nullptr);
             if (particle_life_) particle_life_->begin_actor(a);

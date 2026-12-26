@@ -36,7 +36,7 @@ void enter_octree(World& w, NavOctree& tree);
 // was stripped (Edge_p). The v536 ULevel footer preserves the first and last
 // nodes even then. Its last array contains the cross-level actor references.
 Object* level_list_start(Object* level, const std::vector<Object*>& starts,
-                         const std::unordered_set<Object*>& nodes, int32_t* cover_start = nullptr) {
+                         const ObjectSet& nodes, int32_t* cover_start = nullptr) {
     auto& pkg = *level->package;
     if (level->export_index < 0 || size_t(level->export_index) >= pkg.exports().size()) return nullptr;
     const auto& ex = pkg.exports()[level->export_index];
@@ -150,28 +150,48 @@ void link_crossings(World& w) {
     });
 }
 
-// PC 00B82C80 puts the cover links of a level before those that are there, with the links of the level in their cooked
-// order. `first` is the export number of the first one in the footer of the level: a cut chain has several starts.
-void link_covers(World& w, Object* level, const std::vector<Object*>& actors, int32_t first) {
-    auto* type = w.linker().find_class("Engine.CoverLink");
-    std::unordered_set<Object*> links, incoming;
-    for (auto* a : actors) {
-        if (!a || !type || a->outer != level || !a->is_a(type) || !w.is_live(a)) continue;
-        links.insert(a);
-        if (auto* next = w.get_object(a, "NextCoverLink")) incoming.insert(next);
+// A level can contain several stripped chains. Keep the starts in actor
+// order. Mark visited nodes by their insertion slot instead of allocating
+// and erasing a hash node per point on the owner thread.
+struct LevelChain {
+    ObjectSet nodes, incoming;
+    std::vector<Object*> starts;
+    std::vector<uint8_t> visited;
+
+    void add(World& w, Object* a, const char* next) {
+        nodes.insert(a);
+        if (auto* p = w.get_object(a, next)) incoming.insert(p);
     }
-    if (links.empty()) return;
+    void prepare(const std::vector<Object*>& actors) {
+        if (nodes.empty()) return;
+        for (auto* a : actors)
+            if (nodes.count(a) && !incoming.count(a)) starts.push_back(a);
+        visited.resize(nodes.size());
+    }
+    void append(World& w, Object* start, const char* next, Object*& tail) {
+        if (visited[nodes.place(start)]) return;
+        if (tail) w.set_object(tail, next, start);
+        for (auto* p = start; p; p = w.get_object(p, next)) {
+            const size_t slot = nodes.place(p);
+            if (slot == nodes.size() || visited[slot]) break;
+            visited[slot] = 1;
+            tail = p;
+        }
+    }
+};
+
+// PC 00B82C80 prepends covers in cooked order, taking the footer head
+// first and leaving the other starts in their original relative order.
+void link_covers(World& w, LevelChain& covers, int32_t first) {
+    if (covers.starts.empty()) return;
     auto* old = w.get_object(w.world_info(), "CoverList");
     Object *head = nullptr, *tail = nullptr;
-    const auto append = [&](Object* start) {
-        if (!links.count(start)) return;
-        if (tail) w.set_object(tail, "NextCoverLink", start);
-        else head = start;
-        for (auto* p = start; links.erase(p); p = w.get_object(p, "NextCoverLink")) tail = p;
-    };
     for (const bool footer : {true, false})
-        for (auto* a : actors)
-            if (a && links.count(a) && !incoming.count(a) && (!footer || a->export_index + 1 == first)) append(a);
+        for (auto* a : covers.starts)
+            if (!footer || a->export_index + 1 == first) {
+                if (!head) head = a;
+                covers.append(w, a, "NextCoverLink", tail);
+            }
     if (!tail) return;
     w.set_object(tail, "NextCoverLink", old);
     w.set_object(w.world_info(), "CoverList", head);
@@ -225,20 +245,22 @@ void me_link_navigation(World& w, Object* level, const std::vector<Object*>& act
     if (!level || !level->package || !level->package->summary().is_me()) return;
     auto* nav = w.linker().find_class("Engine.NavigationPoint");
     if (!nav || !w.world_info()) return;
-    std::unordered_set<Object*> nodes, incoming;
+    auto* cover = w.linker().find_class("Engine.CoverLink");
+    LevelChain points, covers;
     for (auto* a : actors) {
-        if (!a || a->outer != level || !a->is_a(nav) || !w.is_live(a)) continue;
-        nodes.insert(a);
-        if (auto* next = w.get_object(a, "nextNavigationPoint")) incoming.insert(next);
+        if (!a || a->outer != level || !w.is_live(a)) continue;
+        if (a->is_a(nav)) points.add(w, a, "nextNavigationPoint");
+        if (cover && a->is_a(cover)) covers.add(w, a, "NextCoverLink");
     }
-    if (nodes.empty()) return;
-    std::vector<Object*> starts;
-    for (auto* a : actors)
-        if (nodes.count(a) && !incoming.count(a)) starts.push_back(a);
+    points.prepare(actors);
+    auto& starts = points.starts;
     if (starts.empty()) return;
+    covers.prepare(actors);
+    // Reading the native tail can require a synchronous card read. It
+    // can affect the order only when at least one list has competing heads.
     int32_t first_cover = 0;
-    auto* head = level_list_start(level, starts, nodes, &first_cover);
-    if (starts.size() > 1) {
+    if (starts.size() > 1 || covers.starts.size() > 1) {
+        auto* head = level_list_start(level, starts, points.nodes, &first_cover);
         auto first = std::find(starts.begin(), starts.end(), head);
         if (first != starts.end()) std::iter_swap(starts.begin(), first);
     }
@@ -251,15 +273,11 @@ void me_link_navigation(World& w, Object* level, const std::vector<Object*>& act
     for (auto* p = old; p; p = w.get_object(p, "nextNavigationPoint"))
         if (p->outer == level) return;
     Object* tail = nullptr;
-    for (auto* start : starts) {
-        if (!nodes.count(start)) continue;
-        if (tail) w.set_object(tail, "nextNavigationPoint", start);
-        for (auto* p = start; nodes.erase(p); p = w.get_object(p, "nextNavigationPoint")) tail = p;
-    }
+    for (auto* start : starts) points.append(w, start, "nextNavigationPoint", tail);
     if (tail) {
         w.set_object(tail, "nextNavigationPoint", old);
         w.set_object(w.world_info(), "NavigationPointList", starts.front());
-        link_covers(w, level, actors, first_cover);
+        link_covers(w, covers, first_cover);
         link_crossings(w);
         if (auto* state = w.vm().me_state) enter_octree(w, state->navigation);
     }
