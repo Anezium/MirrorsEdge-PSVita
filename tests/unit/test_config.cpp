@@ -777,46 +777,80 @@ TEST(config_applies_before_level_objects) {
     if (level_object) CHECK_EQ(count_of(level_object), 42);
 }
 
-TEST(config_pc_snapshot_preserves_source_order_and_caller_isolation) {
-    TempDir tmp("config-snapshot-XXXXXX");
-    const auto write = [&](const std::string& name, const std::string& text) {
-        const auto path = std::filesystem::path(tmp.path) / name;
+namespace {
+std::string config_bytes(const ConfigDb& db) {
+    std::string out;
+    auto add = [&](const std::string& s) { out += s; out += '\0'; };
+    add(db.language);
+    for (auto v : {db.sections, db.keys, db.comments, db.sources}) add(std::to_string(v));
+    for (const auto& f : db.files) {
+        add(f.path); add(f.name); add(f.stem); add(std::to_string(f.keys));
+        for (const auto& s : f.sections) {
+            add(s.name);
+            for (const auto& k : s.keys) { add(k.key); add(k.value); out += k.op; }
+        }
+    }
+    return out;
+}
+
+struct PcConfigFiles {
+    TempDir root{"config-snapshot-XXXXXX"};
+
+    void write(const std::string& name, const std::string& text) const {
+        const auto path = std::filesystem::path(root.path) / name;
         std::filesystem::create_directories(path.parent_path());
         std::ofstream(path) << text;
-    };
-    write("Engine/Config/BaseTest.ini", "[A]\nX=1\nX=2\n[B]\nX=other\n[a]\nY=3\n");
-    write("TdGame/Config/DefaultTest.ini", "[a]\n-x=1\n+X=2\n.y=4\n[B]\n!X=\n");
-    write("Engine/Localization/INT/E.int", "[words]\nhello=Hello\n");
-    write("TdGame/Localization/INT/T.int", "[words]\nworld=World\n");
-    write("TdGame/Localization/FRA/T.fra", "[words]\nworld=Monde\n");
-    auto bytes = [](const ConfigDb& db) {
-        std::string out;
-        auto add = [&](const std::string& s) { out += s; out += '\0'; };
-        add(db.language);
-        for (auto v : {db.sections, db.keys, db.comments, db.sources}) add(std::to_string(v));
-        for (const auto& f : db.files) {
-            add(f.path); add(f.name); add(f.stem); add(std::to_string(f.keys));
-            for (const auto& s : f.sections) {
-                add(s.name);
-                for (const auto& k : s.keys) { add(k.key); add(k.value); out += k.op; }
-            }
-        }
-        return out;
-    };
+    }
+    PcConfigFiles() {
+        write("Engine/Config/BaseTest.ini", "[A]\nX=1\nX=2\n[B]\nX=other\n[a]\nY=3\n");
+        write("TdGame/Config/DefaultTest.ini", "[a]\n-x=1\n+X=2\n.y=4\n[B]\n!X=\n");
+        write("Engine/Localization/INT/E.int", "[words]\nhello=Hello\n");
+        write("TdGame/Localization/INT/T.int", "[words]\nworld=World\n");
+        write("TdGame/Localization/FRA/T.fra", "[words]\nworld=Monde\n");
+    }
+};
+}  // namespace
+
+TEST(config_pc_snapshot_preserves_source_order_and_caller_isolation) {
+    PcConfigFiles files;
     std::string error;
     ConfigDb a, b;
     invalidate_pc_config();
-    CHECK(load_pc_config(tmp.path, "INT", &a, &error));
-    const auto original = bytes(a);
+    CHECK(load_pc_config(files.root.path, "INT", &a, &error, true));
+    const auto original = config_bytes(a);
     a.files.clear();
-    write("TdGame/Localization/INT/T.int", "[words]\nworld=New\n");
-    CHECK(load_pc_config(tmp.path, "INT", &b, &error));
-    CHECK(bytes(b) == original);
+    files.write("TdGame/Localization/INT/T.int", "[words]\nworld=New\n");
+    CHECK(load_pc_config(files.root.path, "INT", &b, &error, true));
+    CHECK(config_bytes(b) == original);
     invalidate_pc_config();
-    CHECK(load_pc_config(tmp.path, "INT", &b, &error));
-    CHECK(bytes(b) != original);
-    CHECK(load_pc_config(tmp.path, "FRA", &a, &error));
-    CHECK(a.sources == 5 && bytes(a).find("Monde") != std::string::npos);
-    CHECK(!load_pc_config(tmp.path + "/elsewhere", "FRA", &a, &error));
+    CHECK(load_pc_config(files.root.path, "INT", &b, &error, true));
+    CHECK(config_bytes(b) != original);
+    CHECK(load_pc_config(files.root.path, "FRA", &a, &error, true));
+    CHECK(a.sources == 5 && config_bytes(a).find("Monde") != std::string::npos);
+    CHECK(!load_pc_config(files.root.path + "/elsewhere", "FRA", &a, &error));
+    invalidate_pc_config();
+}
+
+TEST(config_pc_chapter_consumes_the_title_snapshot_once) {
+    PcConfigFiles files;
+    const std::string source = "TdGame/Localization/INT/T.int";
+    ConfigDb title, chapter;
+    std::string error;
+    invalidate_pc_config();
+    CHECK(load_pc_config(files.root.path, "INT", &title, &error, true));
+    const auto original = config_bytes(title);
+
+    // A changed file distinguishes a hit from a second disk read.
+    files.write(source, "[words]\nworld=Changed\n");
+    CHECK(load_pc_config(files.root.path, "INT", &chapter, &error));
+    CHECK(config_bytes(chapter) == original);
+    CHECK(load_pc_config(files.root.path, "INT", &chapter, &error));
+    CHECK(localize(chapter, "words", "world", "T") == "Changed");
+
+    // A chapter miss must not prime another snapshot either.
+    files.write(source, "[words]\nworld=Latest\n");
+    CHECK(load_pc_config(files.root.path, "INT", &chapter, &error));
+    CHECK(localize(chapter, "words", "world", "T") == "Latest");
+    CHECK(config_bytes(title) == original);
     invalidate_pc_config();
 }

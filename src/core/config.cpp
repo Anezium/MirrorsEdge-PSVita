@@ -611,12 +611,12 @@ void merge_key(ConfigSection& section, KeySlots& slots, ConfigKey kv) {
 }
 
 struct PcSnapshot {
-    std::mutex lock;
     std::string root;
-    uint32_t revision = 0;
-    std::shared_ptr<const ConfigDb> db;
+    uint32_t revision;
+    ConfigDb db;
 };
-PcSnapshot snapshot;
+std::mutex snapshot_lock;
+std::unique_ptr<PcSnapshot> snapshot;
 
 }  // namespace
 
@@ -712,22 +712,25 @@ bool merge_pc_config(const std::string& path, const std::string& bytes,
 }
 
 void invalidate_pc_config() {
-    std::lock_guard<std::mutex> guard(snapshot.lock);
-    snapshot.db.reset();
+    std::lock_guard<std::mutex> guard(snapshot_lock);
+    snapshot.reset();
 }
 
 bool load_pc_config(const std::string& game_root, const std::string& language,
-                    ConfigDb* db, std::string* err) {
-    std::unique_lock<std::mutex> guard(snapshot.lock);
+                    ConfigDb* db, std::string* err, bool keep_snapshot) {
+    std::lock_guard<std::mutex> guard(snapshot_lock);
     const auto revision = vfs::config_generation();
-    if (snapshot.db && snapshot.revision == revision && snapshot.root == game_root &&
-        snapshot.db->language == language) {
-        auto cached = snapshot.db;
-        guard.unlock();
-        *db = *cached;
+    if (snapshot && snapshot->revision == revision && snapshot->root == game_root &&
+        snapshot->db.language == language) {
+        if (keep_snapshot) {
+            *db = snapshot->db;
+        } else {
+            *db = std::move(snapshot->db);
+            snapshot.reset();
+        }
         return true;
     }
-    snapshot.db.reset();
+    snapshot.reset();
     ConfigDb merged;
     auto fail = [&](const std::string& msg) { if (err) *err = msg; return false; };
     auto load = [&](const std::string& folder, const std::string& prefix, const std::string& ext) {
@@ -774,9 +777,7 @@ bool load_pc_config(const std::string& game_root, const std::string& language,
         if (iequals(lang, language)) break;
     }
     merged.language = language;
-    snapshot.root = game_root;
-    snapshot.revision = revision;
-    snapshot.db = std::make_shared<const ConfigDb>(merged);
+    if (keep_snapshot) snapshot.reset(new PcSnapshot{game_root, revision, merged});
     *db = std::move(merged);
     return true;
 }

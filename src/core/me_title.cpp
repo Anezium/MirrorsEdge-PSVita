@@ -38,7 +38,8 @@ MeTitle::MeTitle(const std::string& data, const std::vector<std::string>& folder
     auto& lk = runtime_.linker;
     std::string why;
     runtime_.data_root = data;
-    if (!load_pc_config(data + "/game", language, &runtime_.config, &why)) throw std::runtime_error(why);
+    if (!load_pc_config(data + "/game", language, &runtime_.config, &why, /*keep_snapshot=*/true))
+        throw std::runtime_error(why);
     const auto configured = engine_clock_us();
     timing_.config_us = configured - begin;
     const auto before = body_blob_counters();

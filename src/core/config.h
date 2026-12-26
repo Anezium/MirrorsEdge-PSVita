@@ -88,12 +88,14 @@ bool parse_coalesced(const void* data, size_t size, ConfigDb* db, std::string* e
 // A selected translation overlays INT by key, not by replacing whole files.
 bool merge_pc_config(const std::string& path, const std::string& bytes,
                      ConfigDb* db, std::string* err);
-// One snapshot of the installed settings. Call after replacing loose sources
-// in a running process. Pack changes are detected automatically.
+// Drop the title's snapshot after replacing loose sources in a running process.
+// Pack changes are detected automatically.
 void invalidate_pc_config();
 // `language` is a folder of the player's Localization folders: INT, FRA, DEU, JPN...
+// Only the title keeps a copy. The next chapter takes it or reads the files
+// itself, leaving no cached database in either case.
 bool load_pc_config(const std::string& game_root, const std::string& language,
-                    ConfigDb* db, std::string* err);
+                    ConfigDb* db, std::string* err, bool keep_snapshot = false);
 
 // The text behind a value of a localisation file, quotes and escapes taken off as the PC does (0113ab20).
 std::string localized_text(const std::string& value);
