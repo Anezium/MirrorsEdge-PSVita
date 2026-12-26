@@ -1711,6 +1711,7 @@ struct AnimTreeRuntime::Impl {
         LimbPull pull;
         std::vector<int> strength_nodes;
         bool eased;
+        BoneSet chain;
     };
     std::vector<FootOfTree> foot_controls;
     int grip_node = -1;                      // the UTdAnimNodeIKEffectorController
@@ -2044,6 +2045,16 @@ bool bind_limb(AnimTreeRuntime::Impl* im, Object* control, size_t hand) {
     return true;
 }
 
+// Adds a bone and its ancestors, with the parent cutoff of the full pose.
+void add_chain(const SkelMesh& mesh, size_t index, BoneSet& out) {
+    while (index < BoneSet::limit && !out.has(index)) {
+        out.set(index);
+        const int parent = mesh.bones[index].parent;
+        if (parent < 0 || size_t(parent) >= index) break;
+        index = size_t(parent);
+    }
+}
+
 // A control that puts a foot on the ground.
 bool bind_foot(AnimTreeRuntime::Impl* im, Object* control, size_t foot) {
     if (!class_is(control, "TdSkelControlFootPlacement")) return false;
@@ -2061,7 +2072,10 @@ bool bind_foot(AnimTreeRuntime::Impl* im, Object* control, size_t foot) {
     pull.from_hand = get_bool(control, "bInvertBoneAxis");
     pull.joint_flipped = get_bool(control, "bInvertJointAxis");
     pull.elbow = get_vec(control, "JointTargetLocation");
-    im->foot_controls.push_back({control, pull, nodes_of_strength(im, control), get_bool(control, "bEnableEaseInOut")});
+    // Only the indices are fixed. The next foot must still see the preceding pulls.
+    BoneSet chain;
+    if (bones.size() <= BoneSet::limit) add_chain(im->mesh_entry->mesh, foot, chain);
+    im->foot_controls.push_back({control, pull, nodes_of_strength(im, control), get_bool(control, "bEnableEaseInOut"), chain});
     im->control_fields.strength = prop(control, "ControlStrength");
     im->control_fields.target = prop(control, "StrengthTarget");
     im->control_fields.left = prop(control, "BlendTimeToGo");
@@ -5997,10 +6011,8 @@ void place_feet(AnimTreeRuntime::Impl* im, std::vector<LimbPull>& out, Pose pose
         float strength = read_float(control.object, im->control_fields.strength);
         if (control.eased) strength = strength * strength * (3.f - 2.f * strength);
         if (strength <= 1.e-5f) continue;
-        BoneSet chain;
-        for (int b = int(control.pull.hand); b >= 0; b = b ? im->mesh_entry->mesh.bones[size_t(b)].parent : -1) chain.set(size_t(b));
         const size_t before = out.size();
-        place_foot(w, control.object, im->mesh_entry->mesh, control.pull, space, pose(chain), who, ask, &out);
+        place_foot(w, control.object, im->mesh_entry->mesh, control.pull, space, pose(control.chain), who, ask, &out);
         if (out.size() > before) out.back().strength = strength;
         if (trace) {
             const auto at = w.get_vec(im->owner, "Location"), to = w.get_vec(control.object, "EffectorLocation");
@@ -6471,16 +6483,6 @@ void build_pose(AnimTreeRuntime::Impl* im) {
 // The pose of this moment, whole or as a plan that gives bone by bone.
 void take_pose(AnimTreeRuntime::Impl* im) {
     if (!pose_whole(im) && !im->planned && !plan_pose(im, false)) build_pose_now(im);
-}
-
-// Adds a bone and its ancestors, with the parent cutoff of the full pose.
-void add_chain(const SkelMesh& mesh, size_t index, BoneSet& out) {
-    while (index < BoneSet::limit && !out.has(index)) {
-        out.set(index);
-        const int parent = mesh.bones[index].parent;
-        if (parent < 0 || size_t(parent) >= index) break;
-        index = size_t(parent);
-    }
 }
 
 template<bool InPlace = false>
@@ -7823,10 +7825,11 @@ bool AnimTreeRuntime::BoneMatrices::get(int32_t index, Mat4& result) const {
     return true;
 }
 
-void AnimTreeRuntime::BoneMatrices::prepare(const std::vector<int>& bones) const {
+void AnimTreeRuntime::BoneMatrices::prepare(const int* bones, size_t count) const {
     if (!skeleton || remap || !source->planned) return;
     BoneSet wanted;
-    for (int bone : bones) add_chain(*skeleton, size_t(bone), wanted);
+    for (size_t i = 0; i < count; ++i)
+        if (size_t(bones[i]) < skeleton->bones.size()) add_chain(*skeleton, size_t(bones[i]), wanted);
     local_bones(source, wanted);
 }
 

@@ -522,14 +522,25 @@ void update_arms(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     Array bones(pawn, "BoneNames1p", PropKind::Name), nodes(pawn, "MorphNodeWeight1p", PropKind::Object);
     if (bones.values.num < 8 || nodes.values.num < 4) return;
     const struct { int roll, node; const char* arm; } arms[] = {{1, 0, "RightForeArm"}, {7, 2, "LeftForeArm"}};
+    int indices[4] = {-1, -1, -1, -1};
+    bool found = false;
     for (const auto& arm : arms) {
         Name roll;
         std::memcpy(&roll, bones.at(arm.roll), sizeof roll);
-        int index = -1;
-        Mat4 upper;  // identity without the bone, as on the PC
-        if (tree->find_bone_index(names().make(arm.arm), &index)) upper = tree->bone_matrix(index);
-        float turn = 0.f;  // a missing bone has no axis
-        if (tree->find_bone_index(roll, &index)) turn = forearm_turn(upper, tree->bone_matrix(index));
+        found |= tree->find_bone_index(names().make(arm.arm), &indices[arm.node]);
+        found |= tree->find_bone_index(roll, &indices[arm.node + 1]);
+    }
+    // No script or pose change between these reads. Share the basis and the common ancestors.
+    AnimTreeRuntime::BoneMatrices matrices;
+    const bool ready = found && tree->bone_matrices(matrices, !pose_chain_slow);
+    if (ready) matrices.prepare(indices, 4);
+    for (const auto& arm : arms) {
+        Mat4 upper, roll;  // identity on a failed matrix read, as in bone_matrix
+        if (ready) {
+            matrices.get(indices[arm.node], upper);
+            matrices.get(indices[arm.node + 1], roll);
+        }
+        const float turn = indices[arm.node + 1] < 0 ? 0.f : forearm_turn(upper, roll);
         const auto weights = forearm_weights(turn);
         for (int side = 0; side < 2; ++side) {
             Object* node;

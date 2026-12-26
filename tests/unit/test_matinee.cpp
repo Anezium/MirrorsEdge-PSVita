@@ -30,6 +30,7 @@
 #include "vita/scene_file.h"
 #endif
 #include "core/mover_push.h"
+#include "pose_cost.h"
 #include "core/movement.h"
 #include "core/natives_engine.h"
 #include "core/package.h"
@@ -777,7 +778,9 @@ public:
         return line_trace(a, b, {radius, radius, height}, hit, nullptr, -2.f, false, SweepContact::Any, query);
     }
     const CollisionStats& stats() const override { return none; }
+    mutable int box_reads = 0;
     bool component_box(const Object* component, Vec3* low, Vec3* high) const override {
+        ++box_reads;
         for (const auto& box : boxes) {
             if (box.component != component) continue;
             const Vec3 at = w.get_vec(box.actor, "Location");
@@ -868,6 +871,25 @@ struct PushRoom {
     Vec3 at(Object* actor) { return f.world->get_vec(actor, "Location"); }
 };
 }  // namespace
+
+TEST(matinee_me_distant_mover_checks_the_box_once) {
+    PushRoom r;
+    if (!r.open({}, {20, 100, 100}, {1000, 0, 0}, {10, 100, 100}, {3000, 0, 0})) return;
+    auto& w = *r.f.world;
+    w.set_byte(r.mover, "Physics", 7);
+    w.set_bool(r.mover, "bNoEncroachCheck", false);
+    bool met = false;
+    r.geometry->box_reads = 0;
+    CHECK(!mover_check_encroachment(w, r.mover, {}, {}, &met));
+    CHECK(!met);
+    CHECK_EQ(r.geometry->box_reads, mover_moves_slow ? 2 : 1);
+    amrtest::pose_cost("distant mover", 100000, [&](int) { mover_check_encroachment(w, r.mover, {}, {}); });
+    // The rejection is valid for just that call. A non-blocking pawn can walk into the same box.
+    w.set_bool(r.pawn, "bCollideWorld", false);
+    w.set_vec(r.pawn, "Location", {});
+    CHECK(!mover_check_encroachment(w, r.mover, {}, {}, &met));
+    CHECK(met);
+}
 
 // 0x00c12f50: the mover takes its place first, then moves the pawn out of it, up to the contact.
 TEST(matinee_me_a_mover_pushes_the_pawn_that_stands_in_its_way) {
