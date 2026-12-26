@@ -6,6 +6,7 @@
 #include "test.h"
 #include "vita/gpu_scenes.h"
 #include "vita/gpu_small.h"
+#include "vita/light_storage.h"
 #include "vita/surface_effect.h"
 using namespace amr::vita;
 
@@ -78,6 +79,58 @@ TEST(gpu_scenes_only_visible_distortion_with_two_free_scenes_runs) {
     CHECK(!SurfaceEffect::pass(true,true,false,0));
     CHECK(!SurfaceEffect::pass(true,true,true,GpuFrame::kMost-1));
     CHECK(SurfaceEffect::pass(true,true,true,GpuFrame::kMost-2));
+}
+
+TEST(gpu_scenes_light_storage_one_block_and_depth_budget) {
+    constexpr auto both = LightStorage::plan(true, true, false, true, false);
+    CHECK_EQ(both.bytes, 1033912u);
+    CHECK_EQ(surface_bytes(both.bytes, true), 4u * 256 * 1024);
+    CHECK_EQ(surface_bytes(both.bytes, false), 1036288u);
+    constexpr size_t depth = 960 * 544 * 4;
+    CHECK_EQ(surface_bytes(depth, true), 8u * 256 * 1024);
+    CHECK_EQ(surface_bytes(depth, false), 2040u * 1024);
+    for (unsigned flags = 0; flags < 32; ++flags) {
+        const bool haze = flags & 1, glare = flags & 2, late = flags & 4, cheap = flags & 8, uber = flags & 16;
+        const auto p = LightStorage::plan(haze, glare, late, cheap, uber);
+        if (!haze && !glare && !late) {
+            CHECK_EQ(p.bytes, 0u);
+            continue;
+        }
+        CHECK_EQ(p.pictures, !glare ? 1u : haze || uber ? 3u : 2u);
+        CHECK_EQ(p.table, p.pictures * 130560u);
+        CHECK_EQ(p.black, p.table + 3 * 65536u);
+        size_t end = p.black + 256;
+        CHECK_EQ(p.direct, cheap ? end : 0u);
+        if (cheap) end += 3 * (uber ? 65536u : 131072u);
+        CHECK_EQ(p.glow, cheap && glare ? end : 0u);
+        if (p.glow) end += 32640;
+        CHECK_EQ(p.mesh, cheap && haze ? end : 0u);
+        if (p.mesh) end += 19512;
+        CHECK_EQ(p.bytes, end);
+        CHECK(p.bytes <= 1024 * 1024);
+        for (auto offset : {p.table, p.black, p.direct, p.glow, p.mesh}) CHECK_EQ(offset % 64, 0u);
+    }
+}
+
+TEST(gpu_scenes_light_storage_off_and_mapped_fallback) {
+    unsigned calls = 0;
+    const auto off = LightStorage::plan(false, false, false, true, false);
+    CHECK(allocate_surface(off.bytes, true, [&](size_t, bool) { ++calls; return false; }));
+    CHECK_EQ(calls, 0u);
+    for (auto bytes : {LightStorage::plan(true, true, false, true, false).bytes, size_t(960 * 544 * 4)}) {
+        for (unsigned flags = 0; flags < 8; ++flags) {
+            const bool prefer = flags & 1, video = flags & 2, user = flags & 4;
+            calls = 0;
+            const bool ok = allocate_surface(bytes, prefer, [&](size_t requested, bool cdram) {
+                CHECK_EQ(requested, bytes);
+                CHECK(cdram == (prefer && !calls));
+                ++calls;
+                return cdram ? video : user;
+            });
+            CHECK(ok == ((prefer && video) || user));
+            CHECK_EQ(calls, prefer && !video ? 2u : 1u);
+        }
+    }
 }
 
 TEST(gpu_scenes_distortion_reuses_stored_depth_for_uber_bloom) {

@@ -66,18 +66,10 @@ bool Renderer::create_cheap_light(LogFn log) {
                     SCE_GXM_MULTISAMPLE_NONE, nullptr, programs[i].before->gxm, &p.fs) < 0) return false;
         }
 
-        constexpr size_t picture = size_t(GlowTerms::width) * GlowTerms::height * 4;
-        constexpr size_t vertices = SunHazeMesh::points * sizeof(ScreenVertex);
-        const size_t table_bytes = uber_post ? LightTable::bytes : LightTable::direct_bytes;
-        if (!alloc_block(&cheap_.memory, table_bytes + picture, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
-                         SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, "me_cheap_light", log) ||
-            !alloc_block(&cheap_.mesh, vertices + SunHazeMesh::corners * sizeof(uint16_t), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
-                         SCE_GXM_MEMORY_ATTRIB_READ, "me_haze_mesh", log)) return false;
-        if (!alloc_block(&cheap_.spare_tables, (PostSlots::count - 1) * table_bytes, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
-                         SCE_GXM_MEMORY_ATTRIB_READ, "me_glow_slots", log)) return false;
-        std::memset(cheap_.memory.base, 0, cheap_.memory.size);
-        cheap_.table_pixels = static_cast<uint32_t*>(cheap_.memory.base);
-        auto* pixels = static_cast<uint8_t*>(cheap_.memory.base) + table_bytes;
+        const auto& layout = light_.layout;
+        auto* base = static_cast<uint8_t*>(light_.memory.base);
+        cheap_.table_pixels = reinterpret_cast<uint32_t*>(base + layout.direct);
+        auto* pixels = base + layout.glow;
         const auto texture = [&](SceGxmTexture& out, void* data, unsigned width, unsigned height) {
             const auto init = uber_post && data == cheap_.table_pixels ? sceGxmTextureInitSwizzled : sceGxmTextureInitLinear;
             if (init(&out, data, SCE_GXM_TEXTURE_FORMAT_A8B8G8R8, width, height, 1) < 0) return false;
@@ -87,29 +79,34 @@ bool Renderer::create_cheap_light(LogFn log) {
             sceGxmTextureSetVAddrMode(&out, SCE_GXM_TEXTURE_ADDR_CLAMP);
             return true;
         };
-        SceGxmRenderTargetParams size{};
-        size.width = GlowTerms::width;
-        size.height = GlowTerms::height;
-        size.scenesPerFrame = 1;
-        size.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
-        size.driverMemBlock = -1;
-        if (!texture(cheap_.table_texture, cheap_.table_pixels, uber_post ? LightTable::columns : LightTable::direct_columns, LightTable::rows) ||
-            !texture(cheap_.picture, pixels, GlowTerms::width, GlowTerms::height) ||
-            sceGxmCreateRenderTarget(&size, &cheap_.target) < 0 ||
-            sceGxmColorSurfaceInit(&cheap_.surface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
-                SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, GlowTerms::width, GlowTerms::height,
-                GlowTerms::width, pixels) < 0) return false;
-
-        auto* point = static_cast<ScreenVertex*>(cheap_.mesh.base);
-        cheap_.indices = reinterpret_cast<uint16_t*>(point + SunHazeMesh::points);
-        for (int y = 0; y <= SunHazeMesh::down; ++y) for (int x = 0; x <= SunHazeMesh::across; ++x) {
-            const float u = float(x) / SunHazeMesh::across, v = float(y) / SunHazeMesh::down;
-            *point++ = {2 * u - 1, 1 - 2 * v, 0, PostLut::half(u), PostLut::half(v), {}};
+        const auto columns = uber_post ? LightTable::columns : LightTable::direct_columns;
+        if (!texture(cheap_.table_texture, cheap_.table_pixels, columns, LightTable::rows)) return false;
+        if (layout.glow) {
+            SceGxmRenderTargetParams size{};
+            size.width = GlowTerms::width;
+            size.height = GlowTerms::height;
+            size.scenesPerFrame = 1;
+            size.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+            size.driverMemBlock = -1;
+            if (!texture(cheap_.picture, pixels, GlowTerms::width, GlowTerms::height) ||
+                sceGxmCreateRenderTarget(&size, &cheap_.target) < 0 ||
+                sceGxmColorSurfaceInit(&cheap_.surface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
+                    SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, GlowTerms::width, GlowTerms::height,
+                    GlowTerms::width, pixels) < 0) return false;
         }
-        auto* index = cheap_.indices;
-        for (int y = 0; y < SunHazeMesh::down; ++y) for (int x = 0; x < SunHazeMesh::across; ++x) {
-            const uint16_t a = uint16_t(y * (SunHazeMesh::across + 1) + x), b = uint16_t(a + 1), c = uint16_t(a + SunHazeMesh::across + 1);
-            for (const uint16_t i : {a, b, c, b, uint16_t(c + 1), c}) *index++ = i;
+        if (layout.mesh) {
+            cheap_.mesh = base + layout.mesh;
+            auto* point = static_cast<ScreenVertex*>(cheap_.mesh);
+            cheap_.indices = reinterpret_cast<uint16_t*>(point + SunHazeMesh::points);
+            for (int y = 0; y <= SunHazeMesh::down; ++y) for (int x = 0; x <= SunHazeMesh::across; ++x) {
+                const float u = float(x) / SunHazeMesh::across, v = float(y) / SunHazeMesh::down;
+                *point++ = {2 * u - 1, 1 - 2 * v, 0, PostLut::half(u), PostLut::half(v), {}};
+            }
+            auto* index = cheap_.indices;
+            for (int y = 0; y < SunHazeMesh::down; ++y) for (int x = 0; x < SunHazeMesh::across; ++x) {
+                const uint16_t a = uint16_t(y * (SunHazeMesh::across + 1) + x), b = uint16_t(a + 1), c = uint16_t(a + SunHazeMesh::across + 1);
+                for (const uint16_t i : {a, b, c, b, uint16_t(c + 1), c}) *index++ = i;
+            }
         }
         // The glare reads beside a pixel at the edge of the screen.
         sceGxmTextureSetUAddrMode(&scene_texture_, SCE_GXM_TEXTURE_ADDR_CLAMP);
@@ -134,9 +131,6 @@ void Renderer::release_cheap_light() {
         std::free(p->data);
     }
     if (cheap_.target) sceGxmDestroyRenderTarget(cheap_.target);
-    free_block(&cheap_.spare_tables);
-    free_block(&cheap_.memory);
-    free_block(&cheap_.mesh);
     cheap_ = {};
 }
 
@@ -212,7 +206,7 @@ void Renderer::draw_cheap_step(CheapLight::Which which, const SunHazeMesh* mesh)
         sceGxmSetFragmentTexture(context_, p.unit[0], &cheap_.picture);
         sceGxmSetFragmentTexture(context_, p.unit[1], &light_.picture[2]);
     }
-    sceGxmSetVertexStream(context_, 0, haze ? cheap_.mesh.base : upscale_vertices_);
+    sceGxmSetVertexStream(context_, 0, haze ? cheap_.mesh : upscale_vertices_);
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, haze ? cheap_.indices : ui_indices_, haze ? SunHazeMesh::corners : 6);
     ++draw_calls_;
     end_scene(haze ? GpuScene::CheapHaze : glow ? GpuScene::CheapGlow : small ? GpuScene::CheapBlur : GpuScene::CheapJoin);

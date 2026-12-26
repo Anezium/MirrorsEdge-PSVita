@@ -154,7 +154,7 @@ void Renderer::draw_uber() {
     const SceGxmTexture* textures[] = {&light_.depth, &cheap_.picture, &scene_texture_};
     for (int i = 0; i < 3; ++i)
         if (p.units[i] >= 0) sceGxmSetFragmentTexture(context_, unsigned(p.units[i]), textures[i]);
-    sceGxmSetVertexStream(context_, 0, haze ? cheap_.mesh.base : upscale_vertices_);
+    sceGxmSetVertexStream(context_, 0, haze ? cheap_.mesh : upscale_vertices_);
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                haze ? cheap_.indices : ui_indices_, haze ? SunHazeMesh::corners : 6);
     ++draw_calls_;

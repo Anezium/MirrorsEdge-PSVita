@@ -7,6 +7,7 @@
 #include "vita/scene_batch.h"
 #include "vita/decal.h"
 #include "vita/gpu_small.h"
+#include "vita/light_storage.h"
 #include "core/me_beam.h"
 #include "core/me_waves.h"
 #ifdef ME_VITA
@@ -277,7 +278,7 @@ SceGxmBlendInfo alpha_blend_info() {
 bool Renderer::alloc_block(MemBlock* block, size_t size, SceKernelMemBlockType type,
                            unsigned int attribs, const char* name, LogFn log) {
     const bool cdram = (type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW);
-    const uint32_t aligned = align_up(uint32_t(size), cdram ? 256u * 1024u : 4096u);
+    const uint32_t aligned = uint32_t(surface_bytes(size, cdram));
     block->uid = sceKernelAllocMemBlock(name, type, aligned, nullptr);
     if (block->uid < 0) {
         char line[160];
@@ -294,6 +295,7 @@ bool Renderer::alloc_block(MemBlock* block, size_t size, SceKernelMemBlockType t
         return false;
     }
     block->size = aligned;
+    block->cdram = cdram;
     if (attribs != 0) {
         if (sceGxmMapMemory(block->base, aligned, static_cast<SceGxmMemoryAttribFlags>(attribs)) < 0) {
             if (log) log("render: sceGxmMapMemory failed");
@@ -305,6 +307,20 @@ bool Renderer::alloc_block(MemBlock* block, size_t size, SceKernelMemBlockType t
         block->mapped = true;
     }
     return true;
+}
+
+bool Renderer::alloc_surface(MemBlock& block, size_t bytes, bool prefer_video, const char* name, LogFn log) {
+    return allocate_surface(bytes, prefer_video, [&](size_t size, bool video) {
+        const auto type = video ? SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW : SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;
+        if (!alloc_block(&block, size, type, SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, name, log))
+            return false;
+        if (log && prefer_video) {
+            char line[128];
+            std::snprintf(line, sizeof line, "render: %s %s %u B", name, video ? "cdram" : "user", unsigned(block.size));
+            log(line);
+        }
+        return true;
+    });
 }
 
 void Renderer::free_block(MemBlock* block) {
@@ -322,7 +338,7 @@ void Renderer::log_gxm(int rc, const char* what, LogFn log) {
     }
 }
 
-bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame) {
+bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame, bool streamed) {
     log_ = log;
     width_ = width;
     height_ = height;
@@ -350,7 +366,7 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame) {
                 log_gxm(rc, "loading frame remap", log);
                 return false;
             }
-            display_mem_[i] = {frame->uid_, frame->base_, frame->size_, true};
+            display_mem_[i] = {frame->uid_, frame->base_, frame->size_, true, true};
             frame->uid_ = -1;
 #ifdef ME_VITA
             loading_film_ = std::move(frame->playing_);
@@ -388,10 +404,16 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame) {
     const uint32_t aligned_w = align_up(uint32_t(width), SCE_GXM_TILE_SIZEX);
     const uint32_t aligned_h = align_up(uint32_t(height), SCE_GXM_TILE_SIZEY);
     const size_t depth_samples = size_t(aligned_w) * aligned_h;
-    if (!alloc_block(&depth_mem_, depth_samples * 4,
-                     SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
-                     SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, "amr_depth",
-                     log))
+    // The pipeline alternates scene depth with the display depth allocation.
+#ifdef ME_VITA
+    const bool light_depth = (sun_haze || bloom) && grade_mode_ == "post" && post_impl_ == "lut" &&
+                             (post_lut_.me_curves || post_volume_ == PostVolume::W1Combat);
+#else
+    constexpr bool light_depth = false;
+#endif
+    const bool alternate = streamed && gpu_pipeline && !gpu_frames_ &&
+                           present_options_.sync != PresentationOptions::Sync::Queue;
+    if (!alloc_surface(depth_mem_, depth_samples * 4, light_depth && alternate, "amr_depth", log))
         return false;
     if (!alloc_block(&stencil_mem_, depth_samples * 4,
                      SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
@@ -450,16 +472,12 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame) {
         const uint32_t saligned_w = align_up(uint32_t(sw), SCE_GXM_TILE_SIZEX);
         const uint32_t saligned_h = align_up(uint32_t(sh), SCE_GXM_TILE_SIZEY);
         const size_t sdepth = size_t(saligned_w) * saligned_h;
-        if (!alloc_block(&scene_depth_mem_, sdepth * 4,
-                         SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
-                         SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
-                         "amr_scene_depth", log) ||
+        if (!alloc_surface(scene_depth_mem_, sdepth * 4, light_depth, "amr_scene_depth", log) ||
             !alloc_block(&scene_stencil_mem_, sdepth * 4,
                          SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                          SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
                          "amr_scene_stencil", log))
             return false;
-        stats_.user_bytes += scene_depth_mem_.size + scene_stencil_mem_.size;
         rc = sceGxmDepthStencilSurfaceInit(&scene_depth_, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24,
                                            SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, saligned_w,
                                            scene_depth_mem_.base, scene_stencil_mem_.base);
@@ -575,11 +593,12 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame) {
 
     stats_.cdram_bytes = scene_color_mem_.size;
     for (int i = 0; i < display_buffers_; ++i) stats_.cdram_bytes += display_mem_[i].size;
-    stats_.user_bytes = scene_depth_mem_.size + scene_stencil_mem_.size +
-                        depth_mem_.size + stencil_mem_.size + vdm_ring_.size +
+    stats_.user_bytes = scene_stencil_mem_.size + stencil_mem_.size + vdm_ring_.size +
                         vertex_ring_.size + fragment_ring_.size +
                         fragment_usse_ring_.size + patcher_buffer_.size +
                         patcher_vertex_usse_.size + patcher_fragment_usse_.size;
+    for (const auto* depth : {&scene_depth_mem_, &depth_mem_})
+        (depth->cdram ? stats_.cdram_bytes : stats_.user_bytes) += depth->size;
     char line[160];
     std::snprintf(line, sizeof line, "render: gxm init %dx%d, cdram %u B, user %u B", width,
                   height, unsigned(stats_.cdram_bytes), unsigned(stats_.user_bytes));

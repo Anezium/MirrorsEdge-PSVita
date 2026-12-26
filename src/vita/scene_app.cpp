@@ -254,7 +254,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     if (const auto* replay = options.me_replay) cadence_frames = replay->size() - replay->cursor();
 #endif
     renderer.set_present_options(options.presentation, cadence_frames);
-    if (!renderer.init(960, 544, log, options.loading_frame)) {
+    if (!renderer.init(960, 544, log, options.loading_frame, streamed)) {
         log_line(log, "scene: renderer init failed: %s", renderer.error());
         return 1;
     }

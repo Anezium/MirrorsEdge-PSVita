@@ -26,19 +26,17 @@ void Renderer::enable_pipeline() {
         *p.fragment[i].address = 0;
     }
     p.primary_depth = scene_depth_; // the final scaled pass binds no depth
-    if (cheap_.ready) p.cheap_pixels = sceGxmTextureGetData(&cheap_.picture);
+    if (cheap_.target) p.cheap_pixels = sceGxmTextureGetData(&cheap_.picture);
     const auto copy = [&](const SecondPicture& a, SecondPicture& b) {
         return !a.target || create_second(b, a.width, a.height, a.room, log_, true);
     };
-    const auto buffer = [&](MemBlock& m, size_t bytes) {
-        return !bytes || alloc_block(&m, bytes, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
-            SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, "me_pipeline", log_);
-    };
-    const unsigned pictures = light_.target ? (bloom ? 3 : 1) + unsigned(fog_.memory.base != nullptr)
+    const unsigned pictures = light_.target ? light_.layout.pictures + unsigned(fog_.memory.base != nullptr)
                                             + unsigned(charged_.memory.base != nullptr) : 0;
-    const size_t light = size_t(kLightWidth) * kLightHeight * 4 * pictures;
-    const size_t small = cheap_.ready ? size_t(GlowTerms::width)*GlowTerms::height*4 : 0;
-    if (!buffer(p.colour, scene_color_mem_.size) || !buffer(p.lights, light + small) ||
+    const size_t light = LightStorage::picture * pictures;
+    const size_t small = cheap_.target ? LightStorage::small : 0;
+    if (!alloc_block(&p.colour, scene_color_mem_.size, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                     SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, "me_pipeline", log_) ||
+        !alloc_surface(p.lights, light + small, true, "me_pipe_light", log_) ||
         !copy(mirror_.picture, p.mirror) || !copy(small_.picture, p.small)) {
         release_pipeline();
         if (log_) log_("gpu_pipeline=0 no room for both banks");
@@ -46,9 +44,10 @@ void Renderer::enable_pipeline() {
     }
     if (log_) {
         char line[160];
+        const size_t main_lights = p.lights.cdram ? 0 : p.lights.size;
         std::snprintf(line, sizeof line, "gpu_pipeline=1 extra surfaces main=%u video=%u excluding HUD and menus",
-            unsigned(p.mirror.depth.size + p.mirror.indices.size + p.small.depth.size + p.small.indices.size + p.small.colour.size),
-            unsigned(p.colour.size + p.lights.size + p.mirror.colour.size));
+            unsigned(main_lights + p.mirror.depth.size + p.mirror.indices.size + p.small.depth.size + p.small.indices.size + p.small.colour.size),
+            unsigned(p.colour.size + p.lights.size - main_lights + p.mirror.colour.size));
         log_(line);
     }
 }
@@ -107,16 +106,16 @@ void Renderer::rotate_surfaces() {
         throw std::runtime_error("GPU pipeline depth binding failed");
     if (!light_.target) return;
     auto* at = static_cast<uint8_t*>(spare ? p.lights.base : light_.memory.base);
-    for (int i = 0; i < (bloom ? 3 : 1); ++i) {
+    for (unsigned i = 0; i < light_.layout.pictures; ++i) {
         bind(light_.surface[i], light_.picture[i], at);
-        at += size_t(kLightWidth)*kLightHeight*4;
+        at += LightStorage::picture;
     }
     // Uber with bloom borrows the two scratch images. Other modes own separate late lights.
     const auto late = [&](auto& pass, int borrowed) {
         if (!pass.ready) return;
         if (pass.memory.base) {
             bind(pass.surface, pass.picture, spare ? at : pass.memory.base);
-            if (spare) at += size_t(kLightWidth) * kLightHeight * 4;
+            if (spare) at += LightStorage::picture;
         } else {
             pass.picture = light_.picture[borrowed];
             pass.surface = light_.surface[borrowed];
@@ -124,7 +123,7 @@ void Renderer::rotate_surfaces() {
     };
     late(fog_, 1);
     late(charged_, 2);
-    if (cheap_.ready) bind(cheap_.surface, cheap_.picture, spare ? at : p.cheap_pixels);
+    if (cheap_.target) bind(cheap_.surface, cheap_.picture, spare ? at : p.cheap_pixels);
 }
 
 PostLut::SceneSample Renderer::scene_sample() const {
