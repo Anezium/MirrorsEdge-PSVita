@@ -56,11 +56,39 @@ void DrawnPoses::limit(std::vector<BoneXform>& out, const std::vector<uint8_t>& 
         // A game-thread settle may already have evaluated this job in full.
         if (job.taken.load(std::memory_order_acquire)) return;
         job.bones = {};
-        for (int b : used)
-            while (b >= 0 && !job.bones.has(b)) {
+        const auto& plan = job.plan;
+        const auto& skeleton = plan.mesh->bones;
+        bool changed = false;
+        const auto include = [&](int b) {
+            while (b >= 0 && size_t(b) < skeleton.size() && !job.bones.has(b)) {
+                changed = true;
                 job.bones.set(b);
-                b = job.plan.mesh->bones[b].parent;
+                b = skeleton[b].parent;
             }
+        };
+        for (int b : used) include(b);
+        // An ancestor may itself be driven by a control. Its target can depend on
+        // another limb, so close the set independently of the order of the controls.
+        const auto limb = [&](const LimbPull& pull) {
+            if (!job.bones.has(pull.arm) && !job.bones.has(pull.forearm) && !job.bones.has(pull.hand)) return;
+            include(int(pull.arm));
+            include(int(pull.forearm));
+            include(int(pull.hand));
+            include(pull.from);
+        };
+        const auto& look = plan.look;
+        do {
+            changed = false;
+            for (const auto& pull : plan.limbs) limb(pull);
+            for (const auto& foot : plan.feet) limb(foot);
+            for (const auto& lid : look.lid_moves) {
+                if (!job.bones.has(lid.bone)) continue;
+                include(int(look.eye_joint));
+                include(int(look.head.head));
+                break;
+            }
+            if (look.head.head && job.bones.has(look.head.head)) include(int(look.head.chest));
+        } while (changed);
         return;
     }
 }

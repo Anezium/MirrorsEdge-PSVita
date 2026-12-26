@@ -6,6 +6,9 @@
 #include "core/detmath.h"
 #include "core/drawn_poses.h"
 #include "core/pose_plan.h"
+#include "core/object_set.h"
+#include "core/world.h"
+#include "core/vm.h"
 #include "test.h"
 
 using namespace amr;
@@ -381,6 +384,71 @@ TEST(drawn_poses_never_wait_for_a_render_job) {
     compose_pose(rig.mesh, local, want);
     CHECK(!std::memcmp(out.data(), want.data(), kBones * sizeof(BoneXform)));
     PlanReader::settle_all();  // the reader is gone
+}
+
+TEST(drawn_poses_sparse_controls_match_the_whole_pose) {
+    Rig rig;
+    auto& plan = rig.plan;
+    // The wrist target is on a different branch. The other pull depends on
+    // this arm, so it must also work when the controls are visited in reverse.
+    plan.limbs.push_back({3, 7, 15, 62, {.2f, .4f, .6f}, {0, 0, 1}, false, .8f});
+    plan.limbs.push_back({4, 9, 19, 7, {1, 0, 0}, {0, 0, 1}, true, .7f});
+    plan.feet.push_back({5, 11, 23, 55, {0, 1, 0}, {1, 0, 0}, false, 1.f});
+    auto& look = plan.look;
+    look.head.head = 13;
+    look.head.chest = 12;
+    look.head.yaw_strength = .5f;
+    look.head.least = -5000;
+    look.head.most = 5000;
+    look.lid_moves.push_back({27, false, 1.f, 1.f});
+    look.eye_joint = 28;
+    look.target = {1, 2, 3};
+    look.lids.rise[0] = 1.f;
+    look.lids.fall[0] = -1.f;
+
+    DrawnPoses drawn;
+    RetainedPose retained;
+    std::vector<BoneXform> sparse, whole;
+#if ME_HOST_CHECKS
+    const auto wrong = DrawnPoses::check.wrong.load();
+#endif
+    for (uint8_t bone : {3, 7, 15, 9, 5, 11, 23, 27, 13, 39}) {
+        plan.clips[0].time += .03f;
+        drawn.add(plan, sparse);
+        drawn.limit(sparse, {bone}, retained);
+        drawn.finish();
+        retained.read(whole);
+        CHECK(!std::memcmp(&sparse[bone], &whole[bone], sizeof(BoneXform)));
+    }
+#if ME_HOST_CHECKS
+    CHECK_EQ(DrawnPoses::check.wrong.load(), wrong);
+#endif
+}
+
+TEST(drawn_poses_settle_before_tree_removal_even_when_assets_stay) {
+    Linker linker;
+    Vm vm(linker);
+    World world(linker, vm);
+    Object component{};
+    struct Observe : PlanReader {
+        World* world = nullptr;
+        bool pending = false, before = false;
+        void settle() override {
+            if (pending) before = animtree_runtime_count(*world) == 1;
+            pending = false;
+        }
+    } reader;
+    reader.world = &world;
+    for (int path = 0; path < 3; ++path) {
+        CHECK(animtree_runtime(world, &component));
+        reader.pending = true;
+        reader.before = false;
+        if (path == 0) animtree_reset_component(world, &component);
+        if (path == 1) animtree_release_world(world);
+        if (path == 2) animtree_remove_level(world, ObjectSet{&component});
+        CHECK(reader.before);
+        CHECK_EQ(animtree_runtime_count(world), size_t(0));
+    }
 }
 
 // UTdSkelControlRecoil of AT_C1P. Made-up arms, and what the machine code of the PC (GOG 012229D0) makes of them.

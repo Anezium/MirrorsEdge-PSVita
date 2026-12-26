@@ -1875,7 +1875,7 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
                 else
                     alice_skin_palette(mesh, runtime.pose, row.placement, &palette);
                 if (lines) runtime.bones.build(palette);
-                else me_skin::normal_palette(palette, runtime.normals);
+                else me_skin::normal_palette(palette, runtime.normals, &mesh.used_bones);
             }
         }
         if (update || relevel) dirty[dirty_count++] = &runtime;
