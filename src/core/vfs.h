@@ -48,6 +48,9 @@ bool exists(const std::string& path);
 bool stat_size(const std::string& path, uint64_t* size);
 bool list_dir(const std::string& dir, std::vector<std::string>* names);
 
+#ifdef AMR_TEST_SWITCHES
+bool has_decode_pool();
+#endif
 struct Archive;
 class File {
 public:

@@ -68,6 +68,7 @@
 #include "vita/decal.h"
 #include "vita/me_audio_bridge.h"
 #include "vita/me_chapter_build.h"
+#include "vita/me_chapter_mount.h"
 #include "vita/me_chapter_table.h"
 #include "vita/me_film_gxm.h"
 #include "vita/me_hud_gxm.h"
@@ -265,17 +266,7 @@ bool read_views(FILE* file, amr::vita::SceneAppOptions& options) {
     return valid;
 }
 
-// Keep the chapter mounted during validation and during play. Readers
-// already handed to workers keep the archive alive until they close.
-struct ChapterMount {
-    std::string path;
-    explicit ChapterMount(const std::string& folder) : path(folder+".mepak") {
-        if (!amr::vfs::exists(AMR_VITA_DATA_ROOT "/loose_files.flag") &&
-            amr::vfs::exists(path) && !amr::vfs::mount_pack(path,folder))
-            throw std::runtime_error("invalid " + path);
-    }
-    ~ChapterMount() { amr::vfs::unmount_pack(path); }
-};
+using amr::vita::ChapterMount;
 
 // The story chapters on the card, in story order. The prologue has its own folder names.
 std::vector<amr::MeChapter> installed_chapters() {
@@ -306,7 +297,7 @@ std::vector<std::string> read_chapters(FILE* file, std::vector<amr::MeChapter>& 
         const auto* spec = amr::campaign::chapter_for_id(id);
         std::string why;
         try {
-            ChapterMount mounted(folder);
+            ChapterMount mounted(root, chapter);
             if (amr::read_chapter_table(folder + "/chapter.tsv", id))
                 report(file, "chapter table: " + id + " level sets=" + std::to_string(spec->provider_count()));
             if (chapter == amr::MeChapter::SP01) return false;
@@ -1345,8 +1336,6 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
 
 int main() {
     sceIoMkdir(root, 0777);
-    const auto base = std::string(root) + "/base.mepak";
-    if (amr::vfs::exists(base) && !amr::vfs::mount_pack(base,root)) return 1;
     SceIoStat log_stat{};
     log_inline = sceIoGetstat(AMR_VITA_DATA_ROOT "/log_inline.flag", &log_stat) == 0;
     constexpr const char* log_path = AMR_VITA_DATA_ROOT "/boot.log";
@@ -1360,6 +1349,16 @@ int main() {
     log_wait = !log_inline && sceIoGetstat(AMR_VITA_DATA_ROOT "/log_wait.flag", &log_stat) == 0;
     auto log = [file](const std::string& message) { report(file, message); };
     log("MEDG00001 boot v536/43");
+    try {
+        const auto base = std::string(root) + "/base.mepak";
+        std::string why;
+        if (amr::vfs::exists(base) && !amr::vfs::mount_pack(base,root,&why))
+            throw std::runtime_error(why);
+    } catch (const std::exception& e) {
+        std::fprintf(file, "base.mepak mount failed: %s\n", e.what());
+        std::fclose(file);
+        return 1;
+    }
     {
         uint64_t total = 0, free = 0;
         const int rc = sceAppMgrGetDevInfo("ux0:", &total, &free);
@@ -2020,8 +2019,19 @@ int main() {
                 continue;
             }
             std::optional<ChapterMount> mounted;
-            if (target == Target::Story)
-                mounted.emplace(std::string(root) + "/" + amr::NameTable::lower(amr::me_chapter_id(chapter)));
+            if (target == Target::Story) {
+                try {
+                    mounted.emplace(root, chapter);
+                } catch (const std::exception& e) {
+                    std::fprintf(file, "chapter mount failed: %s\n", e.what());
+                    if (replay || route_boot) { ok = false; break; }
+                    loading.reset();
+                    order = {};
+                    resume_story = false;
+                    target = Target::Title;
+                    continue;
+                }
+            }
             // Without any voices a chapter cannot start: the player reads why, and is back at the main menu.
             if (target != Target::SP00Qual && !replay && !route_boot) {
                 const char* id = target == Target::Story ? amr::me_chapter_id(chapter) : "SP00";

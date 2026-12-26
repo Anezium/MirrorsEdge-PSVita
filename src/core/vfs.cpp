@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <cstring>
 #include <dirent.h>
+#include <map>
 #include <mutex>
 #include <set>
 #ifdef __vita__
@@ -42,7 +43,13 @@ uint64_t path_hash(const std::string& path) {
     return h.digest();
 }
 
+struct DecodePool;
 struct Archive : Index {
+    // Each distinct directory also has one entry in its parent. Offsets refer
+    // to the existing path table. Hash collisions still compare the prefix.
+    struct Child { uint32_t hash, offset; uint16_t length; };
+    std::vector<Child> children;
+    std::shared_ptr<DecodePool> pool;
     std::string path, root;
     int fd = -1;
     uint32_t generation = 0;
@@ -109,14 +116,30 @@ struct Archive : Index {
         if (!table(entries,h.entries) || !table(payloads,h.payloads) ||
             !table(blocks,h.blocks) || !table(paths,h.strings) || checksum() != h.crc) return false;
         uint64_t last = 0;
+        children.reserve(h.entries);
+        std::set<std::string> directories;
         for (const auto& e : entries) {
             if (e.hash < last || e.payload >= h.payloads || e.reserved || !e.length ||
                 uint64_t(e.path_off)+e.length >= paths.size() || paths[e.path_off+e.length]) return false;
             const auto name = normalize(paths.substr(e.path_off,e.length));
             if (name.size() != e.length || name.find('\0') != name.npos || name.front() == '/' ||
                 ("/"+name+"/").find("/../") != name.npos || path_hash(name) != e.hash) return false;
+            auto slash = name.rfind('/');
+            if (uint32_t(path_hash(name.substr(0,slash == name.npos ? 0 : slash))) != e.dir_hash) return false;
+            children.push_back({e.dir_hash,e.path_off,e.length});
+            while (slash != name.npos) {
+                const auto dir = name.substr(0,slash);
+                if (!directories.insert(dir).second) break;
+                const auto parent = dir.rfind('/');
+                children.push_back({uint32_t(path_hash(dir.substr(0,parent == dir.npos ? 0 : parent))),
+                                    e.path_off,uint16_t(slash)});
+                slash = parent;
+            }
             last = e.hash;
         }
+        std::sort(children.begin(),children.end(),[](const Child& x, const Child& y) {
+            return x.hash < y.hash;
+        });
         uint32_t next = 0;
         for (const auto& p : payloads) {
             if (p.offset < h.payload_offset || p.offset > size || p.stored > size-p.offset ||
@@ -149,6 +172,8 @@ struct Archive : Index {
 
 namespace {
 std::mutex mounts_lock;
+std::atomic<size_t> mount_count{0};
+std::weak_ptr<DecodePool> decode_pool;
 std::vector<std::shared_ptr<Archive>> mounts;
 bool loose(const std::string& path, FileVersion& v) {
     FileStat s{};
@@ -159,8 +184,8 @@ bool loose(const std::string& path, FileVersion& v) {
 #endif
 }
 std::shared_ptr<Archive> lookup(const std::string& path, MpkPayload& p) {
+    if (!mount_count.load(std::memory_order_acquire)) return {};
     std::lock_guard<std::mutex> lock(mounts_lock);
-    if (mounts.empty()) return {};
     const auto name = normalize(path);
     std::string rel;
     for (auto i = mounts.rbegin(); i != mounts.rend(); ++i) {
@@ -209,6 +234,17 @@ struct Scratch {
 };
 } // namespace
 
+// Only compressed archives hold a strong reference. An open reader keeps
+// its archive alive across an unmount, including its decode storage.
+struct DecodePool { Scratch slots[2]; };
+
+#ifdef AMR_TEST_SWITCHES
+bool has_decode_pool() {
+    std::lock_guard<std::mutex> lock(mounts_lock);
+    return !decode_pool.expired();
+}
+#endif
+
 bool mount_pack(const std::string& path, const std::string& root, std::string* error) {
     FileVersion v;
     if (loose(root+"/loose_files.flag",v)) {
@@ -222,16 +258,26 @@ bool mount_pack(const std::string& path, const std::string& root, std::string* e
         return false;
     }
     std::lock_guard<std::mutex> lock(mounts_lock);
+    if (!a->blocks.empty()) {
+        a->pool = decode_pool.lock();
+        if (!a->pool) {
+            // Use a separate allocation so the weak reference retains no scratch.
+            a->pool.reset(new DecodePool);
+            decode_pool = a->pool;
+        }
+    }
     static uint32_t generation = 0;
     a->generation = ++generation;
     for (auto& m : mounts) if (m->path == path) { m = a; return true; }
     mounts.push_back(std::move(a));
+    mount_count.store(mounts.size(),std::memory_order_release);
     return true;
 }
 void unmount_pack(const std::string& path) {
     std::lock_guard<std::mutex> lock(mounts_lock);
     mounts.erase(std::remove_if(mounts.begin(),mounts.end(),
         [&](const auto& a){ return a->path == path; }),mounts.end());
+    mount_count.store(mounts.size(),std::memory_order_release);
 }
 bool packed_version(const std::string& path, FileVersion& v) {
     MpkPayload p;
@@ -249,35 +295,49 @@ bool stat_size(const std::string& path, uint64_t* size) {
 bool exists(const std::string& path) { return stat_size(path,nullptr); }
 
 bool list_dir(const std::string& dir, std::vector<std::string>* names) {
-    std::set<std::string> found;
+    if (!names) return false;
+    std::map<std::string,std::string> found;
+    auto add = [&](const std::string& name) { found.emplace(normalize(name),name); };
     auto* handle = opendir(dir.c_str());
     const bool present = handle != nullptr;
     if (handle) {
         while (auto* entry = readdir(handle)) {
             const std::string name = entry->d_name;
-            if (name != "." && name != "..") found.insert(name);
+            if (name != "." && name != "..") add(name);
         }
         closedir(handle);
     }
-    std::lock_guard<std::mutex> lock(mounts_lock);
+    std::vector<std::shared_ptr<Archive>> snapshot;
+    if (mount_count.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lock(mounts_lock);
+        snapshot.assign(mounts.rbegin(),mounts.rend());
+    }
+    const auto folder = normalize(dir);
     std::string rel;
-    for (auto& a : mounts) if (a->relative(normalize(dir),rel)) {
-        const auto prefix = rel.empty() ? rel : rel+"/";
-        for (const auto& e : a->entries) {
-            const auto path = a->paths.substr(e.path_off,e.length);
-            if (normalize(path).compare(0,prefix.size(),prefix)) continue;
-            const auto pos = prefix.size();
-            found.insert(path.substr(pos,path.find('/',pos)-pos));
+    for (const auto& a : snapshot) if (a->relative(folder,rel)) {
+        const auto hash = uint32_t(path_hash(rel));
+        const auto start = rel.empty() ? 0 : rel.size()+1;
+        auto it = std::lower_bound(a->children.begin(),a->children.end(),hash,
+            [](const Archive::Child& e,uint32_t key) { return e.hash < key; });
+        for (; it != a->children.end() && it->hash == hash; ++it) {
+            const auto path = a->paths.substr(it->offset,it->length);
+            const auto slash = path.rfind('/');
+            if (slash+1 != start || (start && normalize(path.substr(0,slash)) != rel)) continue;
+            add(path.substr(start));
         }
     }
-    names->assign(found.begin(),found.end());
+    names->clear();
+    names->reserve(found.size());
+    for (auto& item : found) names->push_back(std::move(item.second));
+    std::sort(names->begin(),names->end());
     return present || !found.empty();
 }
 
 std::unique_ptr<File> File::open(const std::string& path, std::string* error) {
     auto f = std::unique_ptr<File>(new File);
     FileVersion v;
-    if (!loose(path,v)) f->archive_ = lookup(path,f->payload_);
+    if (mount_count.load(std::memory_order_acquire) && !loose(path,v))
+        f->archive_ = lookup(path,f->payload_);
     if (!f->archive_) {
         f->archive_ = std::make_shared<Archive>();
         if (!f->archive_->open(path)) {
@@ -313,7 +373,7 @@ size_t File::read(void* dst, size_t n) {
 bool File::read_at(uint64_t at, void* dst, size_t n) const {
     if (at > size() || n > size()-at || (!dst && n)) return false;
     if (!payload_.codec) return archive_->read(payload_.offset+at,dst,n);
-    static Scratch scratch[2];
+    auto& scratch = archive_->pool->slots;
     std::unique_lock<std::mutex> lock(scratch[0].lock,std::try_to_lock);
     auto& cache = scratch[lock ? 0 : 1];
     if (!lock) lock = std::unique_lock<std::mutex>(cache.lock);
@@ -354,7 +414,8 @@ ssize_t read_file(void* cookie, char* dst, size_t n) {
 
 FILE* open_stdio(const std::string& path) {
     FileVersion v;
-    if (loose(path,v)) return std::fopen(path.c_str(),"rb");
+    if (!mount_count.load(std::memory_order_acquire) || loose(path,v))
+        return std::fopen(path.c_str(),"rb");
     auto f = File::open(path);
     if (!f) return nullptr;
 #if defined(__APPLE__) || defined(__vita__)

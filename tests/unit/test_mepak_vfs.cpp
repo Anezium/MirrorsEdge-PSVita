@@ -1,6 +1,7 @@
 #include "test.h"
 #include "core/vfs.h"
 #include "vita/me_chapter_build.h"
+#include "vita/me_chapter_mount.h"
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
@@ -46,7 +47,12 @@ TEST(mepak_vfs_random_sequential_and_concurrent) {
     CHECK_EQ(h.payloads,2u);
     CHECK_EQ(h.blocks,4u);
     std::vector<std::string> names;
+    CHECK(!list_dir(t.root,nullptr));
+    CHECK(list_dir(t.root,&names) && names.size()==3);
     CHECK(list_dir(t.root/"sub",&names) && names == std::vector<std::string>{"One.upk"});
+    std::ofstream(t.root/"sub/ONE.upk") << "loose";
+    CHECK(list_dir(t.root/"sub",&names) && names == std::vector<std::string>{"ONE.upk"});
+    fs::remove(t.root/"sub/ONE.upk");
     CHECK(!exists((t.root/"film.mp4").string()));
     auto f = File::open(t.root/"SUB/one.upk");
     auto raw = File::open(t.root/"audio.vap");
@@ -131,3 +137,60 @@ void check_retail_chapter(const char* path) {
     unmount_pack(path);
 }
 } // namespace
+
+TEST(mepak_vfs_prologue_mount_and_scratch_lifetime) {
+    using namespace amr;
+    using namespace amr::vfs;
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path()/("mpk-prologue-"+std::to_string(getpid()));
+    const auto src = root/"input", archive = root/"sp01a.mepak";
+    const auto build = [&] {
+        const auto cmd = std::string("\"")+ME_PACK_TOOL+"\" --root \""+src.string()+
+                         "\" --out \""+archive.string()+"\" --verify";
+        CHECK_EQ(std::system(cmd.c_str()),0);
+    };
+    fs::create_directories(src/"sp01_z0/scene");
+    fs::create_directories(src/"sp01_z2/scene");
+    std::ofstream(src/"sp01_z0/scene/Edge_p.vsc") << std::string(8192,'x');
+    std::ofstream(src/"sp01_z2/scene/Edge_Pt2.vsc") << "second";
+    build();
+#ifdef AMR_TEST_SWITCHES
+    CHECK(!has_decode_pool());
+#endif
+    std::unique_ptr<File> reader;
+    {
+        vita::ChapterMount mount(root,MeChapter::SP01);
+        reader = File::open(root/"sp01_z0/scene/Edge_p.vsc");
+        CHECK(reader);
+        CHECK(input(root/"sp01_z2/scene/Edge_Pt2.vsc").str() == "second");
+        std::vector<std::string> folders;
+        CHECK(list_dir(root/"SP01_Z0",&folders) && folders == std::vector<std::string>{"scene"});
+        CHECK(!exists((root/"sp01a/sp01_z0/scene/Edge_p.vsc").string()));
+    }
+    CHECK(!exists((root/"sp01_z0/scene/Edge_p.vsc").string()));
+    char byte;
+    CHECK(reader && reader->read_at(500,&byte,1) && byte=='x');
+#ifdef AMR_TEST_SWITCHES
+    CHECK(has_decode_pool());
+#endif
+    reader.reset();
+    fs::remove(archive);
+    fs::remove(src/"sp01_z0/scene/Edge_p.vsc");
+    fs::rename(src/"sp01_z2/scene/Edge_Pt2.vsc",src/"raw.vap");
+    build();
+    {
+        vita::ChapterMount raw(root,MeChapter::SP01);
+        CHECK(input(root/"raw.vap").str()=="second");
+#ifdef AMR_TEST_SWITCHES
+        CHECK(!has_decode_pool());
+#endif
+    }
+    std::ofstream(archive) << "cut";
+    bool refused = false;
+    try { vita::ChapterMount bad(root,MeChapter::SP01); }
+    catch (const std::runtime_error&) { refused = true; }
+    CHECK(refused);
+    std::ofstream(root/"loose_files.flag");
+    { vita::ChapterMount bypass(root,MeChapter::SP01); }
+    fs::remove_all(root);
+}

@@ -1,5 +1,6 @@
-#include "core/vfs.h"
 #pragma once
+
+#include "core/vfs.h"
 
 #include <cerrno>
 #include <cstdio>
