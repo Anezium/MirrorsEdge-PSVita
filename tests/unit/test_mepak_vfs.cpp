@@ -1,4 +1,8 @@
 #include "test.h"
+#include "temp_dir.h"
+#include "core/package.h"
+#include "core/anim.h"
+#include <cstring>
 #include "core/vfs.h"
 #include "vita/me_chapter_build.h"
 #include "vita/me_chapter_mount.h"
@@ -42,6 +46,122 @@ struct Fixture {
     ~Fixture() { unmount_pack(pack); fs::remove_all(dir); }
 };
 void check_retail_chapter(const char* path);
+
+// A v536 package with one AnimSequence, one tagged value and a native tail.
+void animation_package(const fs::path& path, const std::vector<uint8_t>& tail) {
+    std::vector<uint8_t> b(92);
+    auto word = [&](size_t at, uint32_t v) { std::memcpy(b.data() + at, &v, 4); };
+    word(0, 0x9E2A83C1);
+    word(4, 536 | (43 << 16));
+    word(20, 3);
+    word(24, b.size());
+    for (const std::string name : {"None", "AnimSequence", "IntProperty"}) {
+        const auto at = b.size();
+        b.resize(at + 4 + name.size() + 9);
+        word(at, name.size() + 1);
+        std::memcpy(b.data() + at + 4, name.data(), name.size());
+    }
+    word(36, 1);
+    word(40, b.size());
+    b.resize(b.size() + 28);
+    word(b.size() - 8, 1);
+    word(28, 1);
+    word(32, b.size());
+    const auto at = b.size(), body = at + 76;
+    word(44, at + 72);
+    word(8, body);
+    b.resize(body + 40);
+    word(at, 0xffffffff);
+    word(at + 12, 1);
+    word(at + 32, 40 + tail.size());
+    word(at + 36, body);
+    word(body + 4, 1);
+    word(body + 12, 2);
+    word(body + 20, 4);
+    b.insert(b.end(), tail.begin(), tail.end());
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(b.data()), b.size());
+}
+
+TEST(mepak_animation_payload_never_uses_a_second_codec) {
+    amrtest::TempDir tmp("anp-raw-XXXXXX");
+    const fs::path root(tmp.path), src = root/"input", archive = root/"test.mepak";
+    fs::create_directories(src);
+    std::ofstream(src/"animations.anp", std::ios::binary) << std::string(3 * block_size, 'a');
+    build_archive(src, archive);
+    MpkHeader h{};
+    std::ifstream(archive, std::ios::binary).read(reinterpret_cast<char*>(&h), sizeof h);
+    CHECK_EQ(h.entries, 1u);
+    CHECK_EQ(h.blocks, 0u);
+}
+
+TEST(mepak_animation_shared_delta_stream_and_fallback) {
+    using Pack = amr::AnimationPack;
+    amrtest::TempDir tmp("anp-XXXXXX");
+    const fs::path root(tmp.path), base = root/"plain", zone = root/"E0/plain";
+    fs::create_directories(base);
+    fs::create_directories(zone);
+    std::ofstream(base/"me-boot.id") << std::string(64, 'a') << '\n';
+    std::ofstream(zone/"me-boot.id") << std::string(64, 'b') << '\n';
+    std::vector<uint8_t> common(3 * Pack::window_bytes + 99), local(4096, 42);
+    std::mt19937 rng(31);
+    for (auto& b : common) b = uint8_t(rng());
+    animation_package(base/"TdGame.upk", common);
+    animation_package(zone/"TdGame.upk", common);
+    animation_package(zone/"Local.upk", local);
+    auto cook = [&](std::string mode) {
+        const auto cmd = std::string("\"") + ME_PACK_TOOL + "\" --animations " + mode + " \"" + tmp.path + "\"";
+        CHECK_EQ(std::system(cmd.c_str()), 0);
+    };
+    cook("shared");
+    cook("chapter");
+    Pack shared, chapter;
+    CHECK(shared.open(base, true));
+    CHECK(chapter.open(zone, false));
+    CHECK(fs::file_size(zone/"animations.anp") < local.size());
+    auto load = [&](std::string name) {
+        std::string error;
+        auto p = amr::Package::load_file(zone/(name + ".upk"), amr::Package::Mode::kStream, &error);
+        if (!p) throw std::runtime_error(error);
+        return p;
+    };
+    for (bool global : {true, false}) {
+        auto p = load(global ? "TdGame" : "Local");
+        auto& pack = global ? shared : chapter;
+        CHECK(!(global ? chapter : shared).retain(*p, 0, true, chapter));
+        CHECK(pack.retain(*p, 0, true, chapter));
+        CHECK(pack.buffer_bytes() <= Pack::window_bytes + sizeof(Pack::Row));
+        CHECK_EQ(pack.seeks, 1u);
+        CHECK_EQ(pack.reads, global ? 4u : 1u);
+        p->release_bytes();
+        amr::CookedBody b;
+        CHECK(amr::read_cooked_body(*p, 0, &b));
+        CHECK(b.owned == (global ? common : local));
+    }
+    std::ofstream(zone/"me-boot.id") << std::string(64, 'c') << '\n';
+    CHECK(!chapter.open(zone, false));
+    std::ofstream(zone/"me-boot.id") << std::string(64, 'b') << '\n';
+    common.back() ^= 1;
+    animation_package(zone/"TdGame.upk", common);
+    cook("chapter");
+    CHECK(chapter.open(zone, false));
+    CHECK(!shared.retain(*load("TdGame"), 0, true, chapter));
+    auto flip = [&](size_t offset) {
+        std::fstream f(zone/"animations.anp", std::ios::binary | std::ios::in | std::ios::out);
+        f.seekg(offset);
+        const auto b = f.get();
+        f.seekp(offset);
+        f.put(char(b ^ 1));
+    };
+    flip(fs::file_size(zone/"animations.anp") - 1);
+    auto p = load("Local");
+    CHECK(!chapter.retain(*p, 0, true, chapter));
+    CHECK_EQ(p->retained_native_export_bytes(0), 0u);
+    amr::CookedBody original;
+    CHECK(amr::read_cooked_body(*p, 0, &original));
+    CHECK_EQ(original.tail, 40u);
+    flip(sizeof(Pack::Header));
+    CHECK(!chapter.open(zone, false));
+}
 
 TEST(mepak_vfs_random_sequential_and_concurrent) {
     Fixture t;

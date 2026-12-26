@@ -1,6 +1,7 @@
 // Lay out the restore sets and the allowed prefetch pairs once, on the host.
 // A span never moves at runtime, even after an interrupted load or a restore.
 #include "chapter_argument.h"
+#include "me_animation_pack.h"
 #include "core/level_collision.h"
 #include "core/native_retention.h"
 #include "packed_image.h"
@@ -295,12 +296,19 @@ struct Pack {
             pools[Index].push_back({masks[i], &l.indices});
             pools[Lod].push_back({masks[i], &l.lod});
         }
-        for (const auto& pair : ids) {
-            auto image = packing::prepare(root / "textures" / pair.first);
-            auto& entry = d.images[pair.second];
+        // IDs were assigned on first use, in level order. Keep the old
+        // placement order below so only the file offsets change.
+        std::vector<const std::string*> first_use(ids.size());
+        for (const auto& [name, id] : ids) first_use[id] = &name;
+        for (size_t id = 0; id < first_use.size(); ++id) {
+            auto image = packing::prepare(root / "textures" / *first_use[id]);
+            auto& entry = d.images[id];
             entry.desc = image.texture;
             entry.span = {0, entry.desc.bytes, offset()};
             write(image.bytes);
+        }
+        for (const auto& pair : ids) {
+            auto& entry = d.images[pair.second];
             pools[entry.light ? Light : Texture].push_back({texture_masks[pair.second], &entry.span});
         }
         for (unsigned i = 0; i < PoolCount; ++i) {
@@ -328,6 +336,10 @@ struct Pack {
 } // namespace
 
 int main(int argc, char** argv) try {
+    if (argc == 3 && std::string(argv[1]) == "--shared-animations") {
+        cook_animations(argv[2], true);
+        return 0;
+    }
     amr::campaign::take_chapter_table(argc, argv);
     if (argc < 3) throw std::runtime_error(
         "me_stream_pack [--chapters FILE] chapter chunks file 0+2[+package] ... | --check file --free VIDEO PHY USER "
@@ -394,6 +406,11 @@ int main(int argc, char** argv) try {
         Pack p;
         p.root = argv[2];
         p.run(*spec, temp.string(), sets, profile);
+        // level_pack.py stages the loose chapter here. Standalone layout
+        // experiments with just a directory of scene chunks need no UPKs.
+        const auto stage_root = file.parent_path();
+        if (file.filename() == "levels.vlp.new" && fs::is_regular_file(stage_root / "E0/plain/me-boot.id"))
+            cook_animations(stage_root, false);
         fs::rename(temp, file);
     } catch (...) {
         std::error_code ignored;

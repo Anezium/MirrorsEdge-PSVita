@@ -150,6 +150,15 @@ struct Chunk : LevelTables {
     unsigned beams = 0, dark_behind = 0, sides_us = 0;  // beams of light with two sides, those that need one, time to know it
 };
 
+// Group nearby images without exceeding the scratch space of one reader.
+// The references and the claims stay in their original order.
+struct ImageRun {
+    static constexpr uint32_t limit = 256 * 1024;
+    Span span;
+    size_t next;
+};
+ImageRun image_run(const std::vector<Image>& images, const std::vector<unsigned>& order, size_t first);
+
 // Only the game owner edits the directory, residency and publication state.
 // The one reader owns a pending chunk until joined. It writes exclusively
 // into preclaimed ranges and never dereferences game or graphics objects.
@@ -192,6 +201,7 @@ public:
     bool completed() const { return job_ && done(); }
     const char* reading() const { return job_ ? dir_.levels[job_->level].name : ""; }  // the level of the pending read
 #if ME_HOST_CHECKS
+    unsigned image_reads = 0, image_seeks = 0, images_loaded = 0;  // joined jobs only
     bool held = false;  // the read goes on for the game although its bytes are there: a slow card
     uint32_t cut[PoolCount]{};  // bytes that each pool has less than the pack asks for
 #endif
@@ -237,7 +247,7 @@ private:
     size_t generation_ = 0, reads_ = 0;
     Shortages shortages_;
     int show_wait_ = 0;  // frames
-    struct ReadMark { uint64_t begin = 0, read = 0, decoded = 0, end = 0, tiled = 0; ThreadMark start, finish; };
+    struct ReadMark { uint64_t begin = 0, read = 0, decoded = 0, end = 0, tiled = 0; ThreadMark start, finish; unsigned pulls = 0, seeks = 0; };
     ReadMark mark_;  // of the reader until done_
     Chunk* job_ = nullptr;
     std::atomic<bool> cancel_{false}, done_{false};

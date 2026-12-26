@@ -1,6 +1,8 @@
 #include "core/vfs.h"
 #include "arrival_timing.h"
 #include "package.h"
+#include "body_blob.h"
+#include "cache_hash.h"
 #include "activation_timing.h"
 
 #include "package_load_context.h"
@@ -343,7 +345,9 @@ bool PackageFile::read(uint64_t offset, void* dst, size_t n, const ExportEntry* 
         offset >= window_off_ && offset <= window_off_ + window_len_ + kReadGap;
     if (!forward) ++context_->io.jump_reads;
     // At least the caller's n, which can be up to the window after a jump.
-    size_t ahead = forward ? context_->window : context_->block;
+    // During startup the native exports are visited in serial order. Fill
+    // the existing bounded window even at the head of a new run.
+    size_t ahead = (forward || animation_retention) ? context_->window : context_->block;
     if (!offset && n == kSummaryBytes) ahead = n;
     if (run && offset >= window_off_) {
         // Pull a run only at its first byte. A longer tag list extends in
@@ -1370,6 +1374,99 @@ bool Package::promote_native_asset(size_t index) {
 }
 
 void Package::discard_staged_assets() { staged_assets_.reset(); }
+
+unsigned AnimationPack::common_index(const std::string& name) {
+    if (name == "TdGame") return 0;
+    if (name == "TdSharedContent") return 1;
+    if (name == "TdSpContent") return 2;
+    return shared_count;
+}
+
+uint64_t AnimationPack::key(const std::string& name) {
+    CacheHash h;
+    h.update(name.data(), name.size());
+    return h.digest();
+}
+
+uint32_t AnimationPack::checksum(Header h, const std::vector<Row>& rows) {
+    h.crc = 0;
+    return body_blob_crc32(rows.data(), rows.size() * sizeof(Row), body_blob_crc32(&h, sizeof h));
+}
+
+bool AnimationPack::open(const std::string& plain, bool shared) {
+    *this = AnimationPack{};
+    decltype(file_) f(amr::vfs::open_stdio((plain + "/animations.anp").c_str()), &std::fclose);
+    if (!f) return false;
+    std::setvbuf(f.get(), nullptr, _IONBF, 0);
+    const auto id = read_pack_stamp(plain + "/me-boot.id");
+    Header h;
+    if (id.size() != 64 || std::fread(&h, 1, sizeof h, f.get()) != sizeof h ||
+        std::memcmp(h.magic, "ANP1", 4) || h.shared != unsigned(shared) || h.count > max_rows ||
+        std::memcmp(h.stamp, id.data(), 64) || std::strlen(body_blob_revision()) != 64 ||
+        std::memcmp(h.revision, body_blob_revision(), 64)) return false;
+    std::vector<Row> rows(h.count);
+    if ((!rows.empty() && std::fread(rows.data(), sizeof(Row), h.count, f.get()) != h.count) ||
+        checksum(h, rows) != h.crc || std::fseek(f.get(), 0, SEEK_END)) return false;
+    const auto length = std::ftell(f.get());
+    const size_t base = sizeof h + rows.size() * sizeof(Row);
+    if (length < 0 || uint64_t(length) < base || uint64_t(length) > INT32_MAX) return false;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const auto& r = rows[i];
+        if ((i && !(rows[i-1] < r)) || r.offset < base || uint64_t(r.offset) + r.stored > uint64_t(length) ||
+            !r.stored || r.omitted >= r.size || r.stored > r.size - r.omitted || r.start >= r.size ||
+            r.mesh > 1 || (r.mesh ? r.omitted : r.start)) return false;
+    }
+    length_ = uint32_t(length);
+    file_ = std::move(f);
+    rows_ = std::move(rows);
+    header_ = h;
+    return true;
+}
+
+bool AnimationPack::fetch(const Row& r, std::vector<uint8_t>& bytes) {
+    // One forward window, even for an export crossing several blocks. The
+    // destination is the retained allocation itself, never a second copy.
+    bytes.resize(r.stored);
+    for (uint32_t at = r.offset; at < r.offset + r.stored;) {
+        if (at < begin_ || at >= end_) {
+            if (at != end_) {
+                ++seeks;
+                if (std::fseek(file_.get(), at, SEEK_SET)) return false;
+            }
+            window_.resize(std::min<size_t>(window_bytes, length_ - at));
+            ++reads;
+            if (std::fread(window_.data(), 1, window_.size(), file_.get()) != window_.size()) {
+                file_.reset();
+                return false;
+            }
+            begin_ = at;
+            end_ = at + uint32_t(window_.size());
+        }
+        const auto n = std::min(end_ - at, r.offset + r.stored - at);
+        std::memcpy(bytes.data() + (at - r.offset), window_.data() + (at - begin_), n);
+        at += n;
+    }
+    return body_blob_crc32(bytes.data(), bytes.size()) == r.crc;
+}
+
+bool AnimationPack::retain(Package& p, size_t i, bool sequence, const AnimationPack& chapter) {
+    if (!file_ || !chapter.file_ || chapter.header_.shared || p.released() || i >= p.exports().size()) return false;
+    const auto slot = common_index(p.name());
+    if (header_.shared != (slot < shared_count) ||
+        (header_.shared && header_.common[slot] != chapter.header_.common[slot])) return false;
+    Row wanted{};
+    wanted.package = key(p.name());
+    wanted.index = uint32_t(i);
+    const auto row = std::lower_bound(rows_.begin(), rows_.end(), wanted);
+    if (row == rows_.end() || wanted < *row || row->size != uint32_t(p.exports()[i].serial_size) ||
+        row->mesh != unsigned(!sequence)) return false;
+    std::vector<uint8_t> bytes;
+    if (!fetch(*row, bytes)) return false;
+    auto& kept = p.retained_native_exports_.try_emplace(i, std::move(bytes), row->omitted).first->second;
+    kept.native_start = row->start;
+    ++hits;
+    return true;
+}
 
 NativeExportEncoder::~NativeExportEncoder() { ZSTD_freeCCtx(context_); }
 

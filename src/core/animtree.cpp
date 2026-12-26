@@ -8917,6 +8917,11 @@ void retain_native_asset_selection(AnimCache& c, Object* const* assets, size_t c
                 i, ("released before " + by + " referenced it; neither retained nor decoded").c_str());
             continue;
         }
+        if (encoder.chapter && encoder.shared && compress_sequences) {
+            auto* pack = AnimationPack::common_index(package.name()) < AnimationPack::shared_count
+                ? encoder.shared : encoder.chapter;
+            if (pack->retain(package, i, sequence, *encoder.chapter)) continue;
+        }
         bool retained = false;
         if (sequence) {
             CookedBody body;

@@ -63,6 +63,8 @@ EDGE=$(pattern edge) ZONE_OPTIONS="$(pattern flight) --mirrors"  # the tables of
 if [[ ${ME_NO_PATTERNS:-} != 1 ]]; then ZONE_OPTIONS+=" --patterns $SRC/tools/routes/flight.billboards.tsv"; fi
 streamed_zones sp01b "$T" "$G" E0 E1 E2 E3 E4 E5 E6 E7 E8; ZONE_OPTIONS=
 gather
+# One copy for every streamed chapter. Its delta is written with the level pack.
+"$H/me_stream_pack" --shared-animations "$O"
 room; ( ME_ALC_SEED_OUT=$T/sp01_z0/alc3.sources $L/me_sp01_cook "$T" "$T" $EDGE --zone all --max-diffuse 128 --only collision,scene >edge.log 2>&1
   cp -al $T/sp01_z0/{zone0,zone2,alc3.sources,zone*.levels} $O/sp01_z0/; cp -al $T/sp01_z0/scene/. $O/sp01_z0/scene/; cp -al $T/sp01_z2/{scene,zone2.levels} $O/sp01_z2/
   $H/me_pack_textures $O/sp01_z0/scene/Edge_p.vsc $O/sp01_z2/scene/Edge_Pt2.vsc >edgepack.log 2>&1; echo edge-ok ) & job edge.log edgepack.log

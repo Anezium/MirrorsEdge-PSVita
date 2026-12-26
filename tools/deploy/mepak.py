@@ -110,6 +110,11 @@ def prepare(work, out, config):
                 stripped = tmp / "stripped" / key
                 subprocess.run([host / TOOLS[0], "--in", root, "--out", stripped, "--rekey-alc"], check=True)
                 root = stripped
+            # Strip rekeys me-boot.id. Generate the index only once the final
+            # package tables and stamps are in place, in the private input tree.
+            if key != "base" or (root / "plain/TdGame.upk").is_file():
+                mode = "shared" if key == "base" else "chapter"
+                subprocess.run([host / TOOLS[1], "--animations", mode, root], check=True)
             archive = stage / (key + ".mepak")
             subprocess.run([host / TOOLS[1], "--root", root, "--out", archive, "--verify"], check=True)
             expected = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
