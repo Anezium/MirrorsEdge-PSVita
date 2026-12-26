@@ -1712,7 +1712,8 @@ void Renderer::bind_airliner_trail(size_t material) {
             sceGxmTextureGetFormat(&src.gxm) == SCE_GXM_TEXTURE_FORMAT_UBC1 &&
             airliner_trail_.prepare(static_cast<const uint8_t*>(sceGxmTextureGetData(&src.gxm)),
                                     src.bytes, src.mips, src.srgb) &&
-            alloc_block(&airliner_alpha_, airliner_trail_.bytes(), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+            alloc_block(&airliner_alpha_, pipe_ ? 2 * align_up(uint32_t(airliner_trail_.bytes()), 4096)
+                                                : airliner_trail_.bytes(), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                         SCE_GXM_MEMORY_ATTRIB_READ, "me_trail", log_) &&
             describe_texture(&view, airliner_alpha_.base, SCE_GXM_TEXTURE_FORMAT_U8_R111,
                              src.width, src.height, src.mips, unsigned(airliner_trail_.bytes()),
@@ -3308,6 +3309,10 @@ void Renderer::wait_previous_frame() {
     sceGxmFinish(context_);
     finished_frames_ = frame_index_;
     const uint64_t finish_done = sceKernelGetProcessTimeWide();
+#ifdef ME_VITA
+    if (pipe_) pipe_->serial.complete(frame_index_);
+    pipe_times_.finish.add(finish_done - display_done);
+#endif
     display_wait_ms_ = present_options_.sync == PresentationOptions::Sync::Queue ?
         double(display_done - start) / 1000.0 : 0;
     finish_wait_ms_ = double(finish_done - display_done) / 1000.0;
@@ -4492,7 +4497,7 @@ void Renderer::draw_contacts(const ContactFrame& contacts, const float wvp[16]) 
     const int first = player ? 0 : 1;
     const int end = npc_draw_ ? contacts.count : 1;
     if (first >= end) return;
-    // Alternate independently of HUD visibility. wait_previous_frame() protects
+    // Alternate independently of HUD visibility. The frame fence protects
     // the slot before reuse, as for the skinned streams.
     auto* vertices = static_cast<UiVertex*>(contact_vertices_) +
                      4 * ContactFrame::capacity * (frame_index_ & 1);
@@ -4537,13 +4542,32 @@ void Renderer::prepare_lod(const Camera& camera) {
 void Renderer::retire_after_lod(uint64_t* wait_start) {
     const auto retire = [this, wait_start] {
         if (wait_start) *wait_start = sceKernelGetProcessTimeWide();
-        wait_previous_frame();
+#ifdef ME_VITA
+        if (pipe_ && lod_selected_ && levels_) {
+            if (frame_index_ > finished_frames_ && lod_writes_.overlaps([&](void* to, size_t bytes) {
+                return pipe_->pages.collision(uintptr_t(to) - uintptr_t(index_base_), bytes);
+            })) wait_serial(frame_index_, true);
+            collect_presents();
+            waited_previous_frame_ = true;
+        } else
+#endif
+            wait_previous_frame();
     };
 #ifdef ME_VITA
     if (levels_ && lod_selected_ && lod_options_.enabled) {
-        lod_writes_.begin(retire);
+        if (pipe_) {
+            finish_wait_ms_ = display_wait_ms_ = 0;
+            if (frame_index_ > finished_frames_) {
+                auto& pages = pipe_->pages;
+                pages.reset(levels_->directory().header.capacity[levels::Index]);
+                for (const auto& d : scene_draws_)
+                    pages.read(size_t(d.first_index) * 2, size_t(d.index_count) * 2);
+            }
+        }
+        lod_writes_.begin(retire, []() -> uint64_t { return sceKernelGetProcessTimeWide(); });
         levels_->upload(scene_draws_, draw_centroid_, &lod_writes_);
         lod_writes_.finish();
+        pipe_times_.indices.add(lod_writes_.copy_us());
         lod_prepared_ = true;
         return;
     }
@@ -4558,25 +4582,27 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     if (!context_ || !render_target_) return;
     new_colours_ = new_light_table_ = false;
     if (fragment_post_ && post_impl_ == "lut") {
+        float source_gain = exposure_;
+#ifdef ME_VITA
+        PostLut::SceneSample before{};
+        if (pipe_) {
+            // Read the retired bank before its next draw. Its gain and tint belong to that image too.
+            if (pipe_->serial.sample(frame_index_ + 1)) {
+                const auto& saved = pipe_->samples[frame_index_ & 1];
+                before = saved.view;
+                source_gain = saved.exposure;
+            }
+            rotate_surfaces();
+        } else {
+            before = scene_sample();
+            if (finished_frames_ != frame_index_) before.pixels = nullptr;
+        }
+#else
         PostLut::SceneSample before{finished_frames_ == frame_index_ ? scene_color_mem_.base : nullptr, scene_width_,
                                     scene_height_};
-#ifdef ME_VITA
-        if (post_lut_.faded.tints()) before.tint = post_lut_.faded.scene;
-        if (light_.seen) {
-            const bool small = light_is_small();
-            before.light = small ? sceGxmTextureGetData(&cheap_.picture) : light_.memory.base;
-            before.light_width = small ? GlowTerms::width : kLightWidth, before.light_height = small ? GlowTerms::height : kLightHeight;
-            before.light_moved = cheap_.direct;
-            if (uber_.key) before.fogged = fog_.terms.seen();
-            else if (fog_.terms.seen() || charged_.terms.seen()) {
-                before.light = sceGxmTextureGetData(charged_.terms.seen() ? &charged_.picture : &fog_.picture);
-                before.light_width = kLightWidth, before.light_height = kLightHeight;
-                before.fogged = fog_.terms.seen();
-            }
-        }
 #endif
         const bool new_colours = post_lut_.me_curves ? post_lut_.adapt_me(sceKernelGetProcessTimeWide(), display_gamma_,
-            exposure_, vertex_exposure_, before, post_levels_.get()) : post_lut_.rebuild(display_gamma_, post_volume_);
+            exposure_, vertex_exposure_, before, post_levels_.get(), source_gain) : post_lut_.rebuild(display_gamma_, post_volume_);
         new_colours_ = new_colours;
         post_slots_.bind(frame_index_, new_colours);
         if (new_colours) {
@@ -4615,10 +4641,17 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     const uint64_t t_draw0 = sceKernelGetProcessTimeWide();
 #ifdef ME_VITA
     films_.turn(t_draw0, [&](int film, void* picture, unsigned width, unsigned height) {
+        // The decoder may take the old front immediately after this callback.
+        if (pipe_) wait_serial(frame_index_);
         show_film(film, picture, width, height);
     });
 #endif
 #ifdef ME_VITA
+    if (pipe_ && airliner_slot_ >= 0) {
+        auto* mask = static_cast<uint8_t*>(airliner_alpha_.base) + (frame_index_ & 1) * (airliner_alpha_.size / 2);
+        if (sceGxmTextureSetData(&textures_[size_t(airliner_slot_)].gxm, mask) < 0)
+            throw std::runtime_error("GPU pipeline trail binding failed");
+    }
     prepare_flares(camera, double(t_draw0) / 1e6);
 #endif
     uint64_t pre_select_us = 0;
@@ -4650,6 +4683,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 #endif
     const auto& scene_draws = zone_lod ? lod_stream_.draws() : scene_draws_;
     const auto& draw_centers = zone_lod ? lod_stream_.centers() : draw_centroid_;
+#ifdef ME_VITA
+    if (pipe_ && ui_staging_ && finished_frames_ != frame_index_) wait_previous_frame();
+#endif
     prepare_ui(ui, language);
 
     if (particle_frame) prepare_particle_textures(*particle_frame);
@@ -4668,11 +4704,18 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     particle_probe_bytes_ = 0;
     particle_copy_us_ = 0;
     gpu_scenes_.begin(measured_frame_);
-    gpu_timing_.begin();
+#ifdef ME_VITA
+    // Rare mono-slot effects reuse their scratch only after their previous reader.
+    if (pipe_ && (hit_.seen || (looks && !half_smoke_.plan.parts.empty())))
+        wait_serial(frame_index_);
+    if (!pipe_)
+#endif
+        gpu_timing_.begin();
 #ifdef ME_VITA
     const bool small_scene=small_.asked;
     if (small_.asked) {
         const auto start = sceKernelGetProcessTimeWide();
+        if (pipe_) swap_second_buffers(small_.picture, pipe_->small);
         draw_second(small_.picture, small_.view, GpuScene::Small, double(t_draw0) / 1e6);
         small_.us = unsigned(sceKernelGetProcessTimeWide() - start);
         small_.drawn = small_.id;
@@ -4926,6 +4969,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 
 #ifdef ME_VITA
     const bool refract=consider && !bend_.draws.empty() && create_distortion();
+    if (pipe_ && refract) wait_serial(frame_index_);
     if (consider) begin_world(refract);
     // A reflection substitutes the base shader in the existing pass. Never apply
     // a response fitted to the original surface to a different material state.
@@ -5114,7 +5158,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         pull_decal(wvp, camera.znear, decal_wvp);
 
 #ifdef ME_VITA
-        // wait_previous_frame() retired all reads. Only refresh the mask
+        // The selected bank has retired. Only refresh the mask
         // when an airliner survived streaming, visibility and LOD selection.
         bool update_trail = airliner_slot_ >= 0;
 #endif
@@ -5233,7 +5277,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             const auto* blend_tint = (flags & kMaterialAdditive) ? additive_tint : tint;
 #ifdef ME_VITA
             if (update_trail && slot == airliner_slot_) {
-                airliner_trail_.update(static_cast<uint8_t*>(airliner_alpha_.base), t_draw0);
+                auto* mask = pipe_ ? sceGxmTextureGetData(&textures_[size_t(slot)].gxm) : airliner_alpha_.base;
+                airliner_trail_.update(static_cast<uint8_t*>(mask), t_draw0);
                 update_trail = false;
             }
 #endif
@@ -5445,6 +5490,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         ui_frame_ ^= 1;
     }
 
+#ifdef ME_VITA
+    if (pipe_) remember_sample();
+#endif
     const bool notify_final = !particle_probe || !scaled;
     end_scene(scaled ? GpuScene::Last : GpuScene::World, true, notify_final ? gpu_timing_.vertex() : nullptr,
               notify_final ? gpu_timing_.fragment() : nullptr);
@@ -5467,7 +5515,19 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     if (const auto next = std::exchange(drawn_, {})) next();
 #endif
     end_loading_film();
-    sceGxmDisplayQueueAddEntry(shown, drawn, &data);
+#ifdef ME_VITA
+    const auto queue_start = sceKernelGetProcessTimeWide();
+#endif
+    const int queued = sceGxmDisplayQueueAddEntry(shown, drawn, &data);
+#ifdef ME_VITA
+    pipe_times_.present.add(sceKernelGetProcessTimeWide() - queue_start);
+    if (pipe_ && queued < 0) {
+        wait_previous_frame();
+        throw std::runtime_error("GPU pipeline display submission failed");
+    }
+#else
+    (void)queued;
+#endif
     const uint64_t t_after_end = sceKernelGetProcessTimeWide();
     last_draw_phases_ = {pre_select_us,
                          t_after_lod - t_draw0,
@@ -5489,8 +5549,25 @@ bool Renderer::create_empty_scene(LogFn log) {
            sceGxmCreateRenderTarget(&params, &empty_.target) >= 0;
 }
 
-// The two notes are those of GpuTiming, for the usual run.
+// The pipeline owns the final pair. The two profiling modes run separately.
 void Renderer::end_scene(GpuScene::Id id, bool last, const SceGxmNotification* vertex, const SceGxmNotification* fragment) {
+#ifdef ME_VITA
+    if (pipe_) {
+        const unsigned serial = frame_index_ + 1, bank = serial & 1;
+        auto& v = pipe_->vertex[bank];
+        auto& f = pipe_->fragment[bank];
+        if (last) v.value = f.value = serial;
+        if (sceGxmEndScene(context_, last ? &v : nullptr, last ? &f : nullptr) < 0) {
+            sceGxmFinish(context_);
+            throw std::runtime_error("GPU pipeline scene submission failed");
+        }
+        if (last) {
+            pipe_->serial.submit(serial);
+            waited_previous_frame_ = false;
+        }
+        return;
+    }
+#endif
     if (!gpu_scenes_.on()) return void(sceGxmEndScene(context_, vertex, fragment));
     const auto* notes = gpu_scenes_.next();
     sceGxmEndScene(context_, notes ? &notes->vertex : nullptr, notes ? &notes->fragment : nullptr);
@@ -5510,6 +5587,8 @@ void Renderer::shutdown() {
         report_presents();
     }
 #ifdef ME_VITA
+    report_pipeline();
+    release_pipeline();
     levels_.reset();
     level_allocator_.reset();
 #endif

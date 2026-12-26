@@ -55,6 +55,7 @@
 #include "vita/camera.h"
 #include "vita/gpu_scenes_gxm.h"
 #include "vita/gpu_timing.h"
+#include "vita/gpu_pipeline.h"
 #include "vita/present_timing.h"
 #include "vita/presentation_options.h"
 #include "vita/npc_light.h"
@@ -67,6 +68,7 @@ namespace amr {
 namespace vita {
 
 using LogFn = void (*)(const char*);
+inline bool gpu_pipeline = false;  // gpu_pipeline.flag, streamed play only
 
 // Beams of light (core/me_beam.h), to weigh them on the console. beam_slow.flag: the first programs, and both sides
 // of every beam. beam_backs.flag: only the second, so also backs that are known to be dark (vita/beam_sides.h).
@@ -303,6 +305,9 @@ public:
     // `amr_meshes --bake-irradiance`). Without that file the characters draw
     // unlit, exactly as before the character light existed.
 #ifdef ME_VITA
+    void enable_pipeline();
+    bool pipelined() const { return bool(pipe_); }
+    void time_hud(uint64_t us);
     bool begin_levels(const SceneLodOptions& options, const std::string& texture_dir, LogFn log);
     void begin_exchange(uint64_t tick) { zone_timings_.begin(frame_index_ + 1, tick); }
     void mark_publication(int from, int to);
@@ -1042,7 +1047,34 @@ private:
         bool made = false;
     };
     struct { SecondPicture picture; SecondView view; uint64_t id = 0, drawn = 0; unsigned us = 0; bool asked = false; } small_;
-    bool create_second(SecondPicture& p, unsigned width, unsigned height, size_t indices, LogFn log);
+    struct Pipeline {
+        PipelineSerial serial;
+        PipelinePages pages;
+        SceGxmNotification vertex[2]{}, fragment[2]{};
+        MemBlock colour, lights;
+        SceGxmDepthStencilSurface primary_depth{};
+        void* cheap_pixels = nullptr;
+        SecondPicture mirror, small;
+        PipelineSample samples[2];
+        unsigned last_vertex = 0;
+    };
+    std::unique_ptr<Pipeline> pipe_;
+    struct PipelineTimes {
+        struct Cost {
+            uint64_t total = 0, peak = 0;
+            unsigned count = 0;
+            void add(uint64_t us) { total += us; if (us > peak) peak = us; ++count; }
+        } finish, fence, indices, hud, present;
+    } pipe_times_;
+    void release_pipeline();
+    void report_pipeline();
+    void acquire_frame();
+    void wait_serial(unsigned serial, bool vertex = false);
+    void rotate_surfaces();
+    PostLut::SceneSample scene_sample() const;
+    void remember_sample();
+    static void swap_second_buffers(SecondPicture& a, SecondPicture& b);
+    bool create_second(SecondPicture& p, unsigned width, unsigned height, size_t indices, LogFn log, bool buffers_only = false);
     void release_second(SecondPicture& p);
     void draw_second(SecondPicture& p, const SecondView& view, GpuScene::Id id, double seconds);
     void second_tint(const SceneMaterial* m, int slot, float tint[4]) const;

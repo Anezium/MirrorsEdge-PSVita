@@ -288,6 +288,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             log_line(log, "stream pipelines failed: %s", renderer.error());
             return 1;
         }
+        if (gpu_pipeline) renderer.enable_pipeline();
     } else
 #endif
     if (prefetched) {
@@ -446,6 +447,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         settle_draw();
         const auto start = now_us();
         const auto before = resident.generation();
+        // Covers hidden chunks, cancelled predictions and page reuse before publication too.
+        if (renderer.pipelined()) renderer.wait_previous_frame();
         if (!resident.update(display.visible, display.ahead, [&] { renderer.wait_previous_frame(); },
                              why, display.requests)) {
             log_line(log, "stream read failed: %s", why.c_str());
@@ -1371,7 +1374,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             render_owner.submit([effects, effects_at, &effect_commands, &effect_frame, cost, last_cost, device_frame, &render_owner, &renderer, &rs, &cast, &hud_stream, &menu_draw, &skin_us, &draw_us,
                                  &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
                                  sp01 = options.me_sp01, &sp01_skin_rows, &copy_rows,
-                                 copy = options.skin_copy, serial_list = options.serial_list, camera, frames] {
+                                 copy = options.skin_copy || renderer.pipelined(), serial_list = options.serial_list, camera, frames] {
                 const unsigned slot = unsigned(frames) & 1u;
                 if (frames && !renderer.prepare_skin_slot(slot))
                     throw std::runtime_error("ME skin ring allocation failed");
@@ -1437,9 +1440,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 renderer.retire_after_lod(cost ? &prepared_at : nullptr);
                 previous_wait_ms += renderer.finish_wait_ms() + renderer.display_wait_ms();
                 if (last_cost) gpu_cost(renderer, *last_cost);
+                const auto hud_start = now_us();
                 if (!hud_stream.flush()) throw std::runtime_error("ME HUD update failed");
                 if (!menu_draw.flush(renderer)) throw std::runtime_error("menu: " + menu_draw.error());
                 const auto draw_start = now_us();
+                renderer.time_hud(draw_start - hud_start);
                 renderer.set_device_frame(device_frame);
                 renderer.set_surface_time(effects_at);
                 // What the next snapshot may change is read before the display queue, which can wait for the screen.

@@ -1511,6 +1511,7 @@ int main() {
         std::fprintf(file, "ME forward_hint=%d keep_ours=%d\n", amr::me_forward_hint, amr::me_forward_hint_keep_ours);
         amr::me_auto_kick_glitch = sceIoGetstat(AMR_VITA_DATA_ROOT "/auto_kick_glitch.flag", &mode_stat) == 0;
         std::fprintf(file, "ME auto_kick_glitch=%d\n", amr::me_auto_kick_glitch);
+        amr::vita::gpu_pipeline = sceIoGetstat(AMR_VITA_DATA_ROOT "/gpu_pipeline.flag", &mode_stat) == 0;
         amr::vita::uber_post = sceIoGetstat(AMR_VITA_DATA_ROOT "/uber_post.flag", &mode_stat) == 0;
         std::fprintf(file, "ME uber_post=%d\n", amr::vita::uber_post);
         amr::vita::effects_cheap = amr::vita::uber_post || sceIoGetstat(AMR_VITA_DATA_ROOT "/effects_cheap.flag", &mode_stat) == 0;

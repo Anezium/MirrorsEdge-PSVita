@@ -808,8 +808,11 @@ void SceneLodStream::sequential(Group& g) {
     assert(cursor == g.wanted);
 }
 
-void SceneLodStream::Writes::begin(std::function<void()> retire) {
+void SceneLodStream::Writes::begin(std::function<void()> retire, Clock clock) {
+    clock_ = clock;
+    copy_us_ = 0;
     assert(!retire_ && retire);
+    overflow_ = false;
     retire_ = std::move(retire);
     bytes_.clear();
     ranges_.clear();
@@ -817,9 +820,14 @@ void SceneLodStream::Writes::begin(std::function<void()> retire) {
 
 void SceneLodStream::Writes::copy(void* to, const void* from, size_t bytes) {
     constexpr size_t max_ranges = 1024;
-    if (retire_ && (bytes > kFrameBytes - bytes_.size() || ranges_.size() == max_ranges)) finish();
+    if (retire_ && (bytes > kFrameBytes - bytes_.size() || ranges_.size() == max_ranges)) {
+        overflow_ = true;
+        finish();
+    }
     if (!retire_) {
+        const auto start = clock_ ? clock_() : 0;
         std::memcpy(to, from, bytes);
+        if (clock_) copy_us_ += clock_() - start;
         return;
     }
     if (bytes_.capacity() < kFrameBytes) bytes_.reserve(kFrameBytes);
@@ -833,8 +841,10 @@ void SceneLodStream::Writes::finish() {
     if (!retire_) return;
     retire_();
     retire_ = {};
+    const auto start = clock_ ? clock_() : 0;
     for (const auto& range : ranges_)
         std::memcpy(range.to, bytes_.data() + range.offset, range.size);
+    if (clock_) copy_us_ += clock_() - start;
 }
 
 size_t SceneLodStream::update_fixed_window(Group& g, Writes* writes) {

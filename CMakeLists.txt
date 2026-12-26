@@ -308,7 +308,7 @@ if(AMR_VITA)
   endif()
   set(vita_scene_sources src/vita/scene_app.cpp src/vita/render.cpp src/vita/particle_render.cpp
     src/vita/scene_file.cpp src/vita/camera.cpp src/vita/npc_light.cpp src/vita/npc_cull.cpp
-    src/vita/skin_ring.cpp src/vita/crowd_render.cpp src/vita/mark_render.cpp src/vita/gpu_timing.cpp src/vita/gpu_scenes_gxm.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_uber.cpp src/vita/render_cheap.cpp src/vita/render_cheap_grade.cpp src/vita/render_hit.cpp src/vita/render_second.cpp src/vita/render_surfaces.cpp src/vita/render_mirror.cpp src/vita/render_reflections.cpp src/vita/render_flare.cpp src/vita/render_over.cpp)
+    src/vita/skin_ring.cpp src/vita/crowd_render.cpp src/vita/mark_render.cpp src/vita/gpu_timing.cpp src/vita/gpu_scenes_gxm.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_uber.cpp src/vita/render_pipeline.cpp src/vita/render_cheap.cpp src/vita/render_cheap_grade.cpp src/vita/render_hit.cpp src/vita/render_second.cpp src/vita/render_surfaces.cpp src/vita/render_mirror.cpp src/vita/render_reflections.cpp src/vita/render_flare.cpp src/vita/render_over.cpp)
   if(ME_VITA)
     set(vita_app me_vita)
     add_executable(me_vita src/vita/me_main.cpp ${vita_scene_sources})
@@ -702,7 +702,7 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_material.cpp)
   add_test(NAME scene_material_classification COMMAND amr_unit_tests scene_material_opacity_only_rgb)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_tick_pmu.cpp tests/unit/test_phase_pmu.cpp)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_frame_pipeline.cpp tests/unit/test_frame_probe.cpp tests/unit/test_gpu_scenes.cpp tests/unit/test_menu_pictures.cpp tests/unit/test_skin_ring_layout.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_frame_pipeline.cpp tests/unit/test_frame_probe.cpp tests/unit/test_gpu_scenes.cpp tests/unit/test_gpu_pipeline.cpp tests/unit/test_menu_pictures.cpp tests/unit/test_skin_ring_layout.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_live_pad.cpp tests/unit/test_route.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_reference_stores.cpp)
   # The absolute path of the checkout goes only to the files that read it. Given to the whole program, it

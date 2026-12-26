@@ -261,10 +261,10 @@ public:
     }
     // Render-owner half of update_me. The caller has already selected the volume.
     bool adapt_me(uint64_t now_us, float g,
-                  float& linear_gain, float& vertex_gain, SceneSample frame = {nullptr,0,0}, Levels* levels = nullptr) {
+                  float& linear_gain, float& vertex_gain, SceneSample frame = {nullptr,0,0}, Levels* levels = nullptr, float source_gain = -1) {
         const float dt = last_us && now_us > last_us ? float(now_us-last_us) * 1.e-6f : 0;
         last_us = now_us;
-        camera.adapt(dt, dt > 0 ? frame.luminance(linear_gain) : .25f);
+        camera.adapt(dt, dt > 0 ? frame.luminance(source_gain < 0 ? linear_gain : source_gain) : .25f);
         const bool changed = rebuild_me(camera.settings(), g, levels);
         const float gain = camera.exposure() / peak;
         if (gain != linear_gain) {

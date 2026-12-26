@@ -52,9 +52,11 @@ void Renderer::select_npc_buffer(size_t row, AliceDrawVertex* vertices) {
 }
 
 bool Renderer::prepare_skin_slot(unsigned slot) {
-    // The preceding submit's Finish already retired N-2 before N-1 was
-    // submitted. Thus alternating slots normally need no wait before skin N.
+    // Acquire the bank before any skin, crowd or mark worker can write it.
     // Explicit serial tracking also protects an accidental repeated slot.
+#ifdef ME_VITA
+    if (pipe_) acquire_frame();
+#endif
     if (skin_slot_serial_[slot & 1] > finished_frames_) wait_previous_frame();
     if (skin_slots_[0].empty()) {
         std::vector<AliceDrawVertex*> primary{character_vertices()};

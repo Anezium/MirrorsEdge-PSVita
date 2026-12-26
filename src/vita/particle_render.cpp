@@ -444,7 +444,7 @@ particles::VisualView Renderer::particle_view(const Camera& c) const {
 }
 
 void Renderer::prepare_particle_textures(const particles::VisualFrame& frame) {
-    // All reads of the previous frame are retired. Admit the textures most
+    // Keep in-flight textures pinned as well. Admit the textures most
     // important to this frame first and keep them pinned through submission.
     auto& order = particle_upload_order_;
     order.clear();
@@ -477,6 +477,11 @@ void Renderer::prepare_particle_textures(const particles::VisualFrame& frame) {
 
 void Renderer::admit_particle_texture(const std::string& relative_path) {
     if (relative_path.empty()) return;
+#ifdef ME_VITA
+    const bool pipeline = pipelined();
+#else
+    constexpr bool pipeline = false;
+#endif
     auto& item = particle_textures_[relative_path];
     if (item.failed || item.last_use == frame_index_+1) return;
     item.last_use = frame_index_+1;
@@ -521,7 +526,7 @@ void Renderer::admit_particle_texture(const std::string& relative_path) {
                 break;
             }
             offset = used.offset+used.header.chain_bytes;
-            if (used.last_use != frame_index_+1 &&
+            if (PipelineSerial::evictable(used.last_use, frame_index_+1, finished_frames_, pipeline) &&
                 (oldest == resident.end() || used.last_use < (*oldest)->last_use)) oldest = it;
         }
         if (hole || texture_bytes-offset >= need) {
@@ -537,7 +542,15 @@ void Renderer::admit_particle_texture(const std::string& relative_path) {
             }
             break;
         }
-        if (oldest == resident.end()) break;
+        if (oldest == resident.end()) {
+#ifdef ME_VITA
+            if (pipeline && frame_index_ > finished_frames_) {
+                wait_serial(frame_index_);
+                continue;
+            }
+#endif
+            break;
+        }
         (*oldest)->texture = {};
         resident.erase(oldest);
     }

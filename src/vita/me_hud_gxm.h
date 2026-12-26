@@ -84,6 +84,7 @@ private:
     bool ui_pack_loaded_ = false;
     std::string ui_error_;
 #ifdef __vita__
+    SceneVertex* first_bank_ = nullptr;
     const Renderer* renderer_ = nullptr;
     int block_ = -1;
     int ui_block_ = -1;

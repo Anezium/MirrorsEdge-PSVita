@@ -68,8 +68,18 @@ public:
         std::vector<uint8_t> bytes_;
         std::vector<Range> ranges_;
         std::function<void()> retire_;
+        bool overflow_ = false;
+        using Clock = uint64_t (*)();
+        Clock clock_ = nullptr;
+        uint64_t copy_us_ = 0;
     public:
-        void begin(std::function<void()> retire);
+        void begin(std::function<void()> retire, Clock clock = nullptr);
+        uint64_t copy_us() const { return copy_us_; }
+        template<class F> bool overlaps(F test) const {
+            if (overflow_) return true; // further copies go directly into the arena
+            for (const auto& range : ranges_) if (test(range.to, range.size)) return true;
+            return false;
+        }
         void copy(void* to, const void* from, size_t bytes);
         void finish();
     };

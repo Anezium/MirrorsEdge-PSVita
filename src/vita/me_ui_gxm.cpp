@@ -59,6 +59,7 @@ bool MeUiGxm::init(const std::string& pack) {
     counts_ = {};
     counts_.vertex_bytes = up(uint32_t(kQuads * 4 * sizeof(ui::UiVertex)), 4096);
 #ifdef __vita__
+    counts_.vertex_bytes *= PipelineSerial::banks(renderer.pipelined());
     void* base = nullptr;
     const int block = sceKernelAllocMemBlock("me_ui", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, counts_.vertex_bytes, nullptr);
     if (block < 0 || sceKernelGetMemBlockBase(block, &base) < 0 ||
@@ -70,7 +71,7 @@ bool MeUiGxm::init(const std::string& pack) {
     }
     block_ = block;
     renderer_ = &renderer;
-    vertices_ = static_cast<ui::UiVertex*>(base);
+    first_bank_ = vertices_ = static_cast<ui::UiVertex*>(base);
 #else
     vertices_ = new ui::UiVertex[kQuads * 4]();
 #endif
@@ -82,7 +83,8 @@ void MeUiGxm::close() {
 #ifdef __vita__
         const auto r = renderer_->me_ui_resources();
         if (r.context && !r.retired) sceGxmFinish(r.context);
-        sceGxmUnmapMemory(vertices_);
+        sceGxmUnmapMemory(first_bank_);
+        first_bank_ = nullptr;
         sceKernelFreeMemBlock(block_);
         block_ = -1;
         renderer_ = nullptr;
@@ -137,6 +139,8 @@ void MeUiGxm::stage(const LoadingWords& words, const View& view) {
 void MeUiGxm::free_slab(Slab& s) {
     if (!s.base) return;
 #ifdef __vita__
+    if (renderer_ && renderer_->pipelined() && !renderer_->me_ui_resources().retired)
+        renderer_->wait_previous_frame();
     sceGxmUnmapMemory(s.base);
     sceKernelFreeMemBlock(s.block);
 #else
@@ -274,7 +278,8 @@ bool MeUiGxm::flush() {
     if (!vertices_) return false;
     if (!pending_) return true;
 #ifdef __vita__
-    if (!renderer_->me_ui_resources().retired) return false;
+    if (renderer_->pipelined()) vertices_ = vertices_ == first_bank_ ? first_bank_ + 4 * kQuads : first_bank_;
+    else if (!renderer_->me_ui_resources().retired) return false;
 #endif
     pending_ = false;
     veil_ = view_.veil, fade_ = view_.fade;

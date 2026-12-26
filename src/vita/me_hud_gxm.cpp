@@ -126,7 +126,8 @@ bool MeHudGxm::init(const Renderer& renderer) {
     const auto r = renderer.me_hud_resources();
     if (!r.context || !r.vertex || !r.blend || !r.indices || !r.wvp || !r.tint || !r.cutoff)
         return false;
-    constexpr size_t bytes = (max_quads * 4 * sizeof(SceneVertex) + 4095) & ~size_t(4095);
+    const size_t bytes = ((max_quads * 4 * sizeof(SceneVertex) + 4095) & ~size_t(4095))
+                         * PipelineSerial::banks(renderer.pipelined());
     const int uid = sceKernelAllocMemBlock("me_hud", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                                            bytes, nullptr);
     if (uid < 0) return false;
@@ -137,7 +138,7 @@ bool MeHudGxm::init(const Renderer& renderer) {
         return false;
     }
     block_ = uid;
-    vertices_ = static_cast<SceneVertex*>(base);
+    first_bank_ = vertices_ = static_cast<SceneVertex*>(base);
     renderer_ = &renderer;
 #else
 bool MeHudGxm::init() {
@@ -217,7 +218,9 @@ bool MeHudGxm::update(const MeHudRect* rects, size_t count) {
     pending_textured_ = false;
     if (!vertices_ || (!rects && count)) return false;
 #ifdef __vita__
-    if (!renderer_->me_hud_resources().retired) return false;
+    // A cached HUD can span either parity. Only an actual upload changes banks.
+    if (renderer_->pipelined()) vertices_ = vertices_ == first_bank_ ? first_bank_ + 4 * max_quads : first_bank_;
+    else if (!renderer_->me_hud_resources().retired) return false;
 #endif
     count_ = 0;
     if (count > max_quads) return false;
@@ -254,7 +257,9 @@ bool MeHudGxm::update_textured(const MeHudSprite* sprites, size_t count) {
     pending_textured_ = false;
     if (!vertices_ || (!sprites && count)) return false;
 #ifdef __vita__
-    if (!renderer_->me_hud_resources().retired) return false;
+    // A cached HUD can span either parity. Only an actual upload changes banks.
+    if (renderer_->pipelined()) vertices_ = vertices_ == first_bank_ ? first_bank_ + 4 * max_quads : first_bank_;
+    else if (!renderer_->me_hud_resources().retired) return false;
 #endif
     count_ = 0;
     if (count > max_quads) return false;
@@ -488,7 +493,8 @@ void MeHudGxm::shutdown() {
 #ifdef __vita__
     const auto r = renderer_->me_hud_resources();
     if (r.context && !r.retired) sceGxmFinish(r.context);
-    sceGxmUnmapMemory(vertices_);
+    sceGxmUnmapMemory(first_bank_);
+    first_bank_ = nullptr;
     sceKernelFreeMemBlock(block_);
     renderer_ = nullptr;
     block_ = -1;

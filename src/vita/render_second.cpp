@@ -12,7 +12,17 @@
 
 namespace amr { namespace vita {
 
-bool Renderer::create_second(SecondPicture& p, unsigned width, unsigned height, size_t indices, LogFn log) {
+// Keep the target and the CPU draw list. begin() rebases its index pointer before the next write.
+void Renderer::swap_second_buffers(SecondPicture& a, SecondPicture& b) {
+    std::swap(a.colour, b.colour);
+    std::swap(a.depth, b.depth);
+    std::swap(a.indices, b.indices);
+    std::swap(a.surface, b.surface);
+    std::swap(a.depth_surface, b.depth_surface);
+    std::swap(a.texture, b.texture);
+}
+
+bool Renderer::create_second(SecondPicture& p, unsigned width, unsigned height, size_t indices, LogFn log, bool buffers_only) {
     const bool ready = [&] {
         const auto whole = [](unsigned v) { return (v + SCE_GXM_TILE_SIZEX - 1) & ~unsigned(SCE_GXM_TILE_SIZEX - 1); };
         constexpr unsigned both = SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE;
@@ -32,7 +42,7 @@ bool Renderer::create_second(SecondPicture& p, unsigned width, unsigned height, 
         size.scenesPerFrame = 1;
         size.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
         size.driverMemBlock = -1;
-        if (sceGxmCreateRenderTarget(&size, &p.target) < 0 ||
+        if ((!buffers_only && sceGxmCreateRenderTarget(&size, &p.target) < 0) ||
             sceGxmColorSurfaceInit(&p.surface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
                 SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, width, height, width, p.colour.base) < 0 ||
             sceGxmDepthStencilSurfaceInit(&p.depth_surface, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24,
@@ -67,7 +77,7 @@ void Renderer::release_second(SecondPicture& p) {
 }
 
 // Before the scene of the frame, and after the levels have given their triangles to it: the moving things come from there.
-// The frame before has left the GPU, so the indices and the picture are free.
+// The caller either retired the prior frame or selected the other picture and its index bank.
 void Renderer::draw_second(SecondPicture& p, const SecondView& view, GpuScene::Id id, double seconds) {
     auto& list = p.list;
     list.begin(static_cast<uint16_t*>(p.indices.base), p.room);
