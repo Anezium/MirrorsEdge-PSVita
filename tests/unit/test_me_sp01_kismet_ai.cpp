@@ -7101,3 +7101,48 @@ static void stand_for(const char* chapter, const char* save, int seconds) {
 }
 TEST(me_campaign_shield_of_a_riot_policeman_is_kept) { stand_for("SP05", "Mall_Ambush", 20); }
 TEST(me_campaign_hidden_figure_of_the_last_scene_is_kept) { stand_for("SP09", "End_game", 20); }
+
+TEST(me_boat_weapon_survives_the_departure_of_the_deck) {
+    const auto* stage = std::getenv("ME_STORY_STAGE");
+    if (!stage || !std::getenv("ME_CAMPAIGN_DATA_ROOT") || !std::getenv("ME_STORY_TABLE") ||
+        !std::filesystem::exists(std::filesystem::path(stage) / "sp07/E4/collision")) {
+        amrtest::skip("needs campaign data, ME_STORY_TABLE and chapter 7 in ME_STORY_STAGE");
+        return;
+    }
+    vita::Sp01VitaSession game;
+    if (!start_story(game, "SP07", "Boat_Sniper_Interior")) return;
+    auto& w = game.story().scene.world;
+    // Both exports have the same object path. The chase keeps the second package after the deck leaves.
+    auto* deck = flight_export(w, "Boat_Deck_Spt", 7024);
+    auto* shared = flight_export(w, "Boat_Deck-Chase_Spt", 3071);
+    CHECK(deck != shared && deck->path() == shared->path());
+    CHECK(deck->package->released() && shared->package->released());
+    CHECK(animtree_kept_mesh(w.linker(), deck));
+    CHECK(animtree_kept_mesh(w.linker(), shared));
+}
+
+TEST(me_boat_opening_carries_the_player_through_the_door) {
+    const auto* stage = std::getenv("ME_STORY_STAGE");
+    if (!stage || !std::getenv("ME_CAMPAIGN_DATA_ROOT") || !std::getenv("ME_STORY_TABLE") ||
+        !std::filesystem::exists(std::filesystem::path(stage) / "sp07/E0/collision")) {
+        amrtest::skip("needs campaign data, ME_STORY_TABLE and chapter 7 in ME_STORY_STAGE");
+        return;
+    }
+    vita::Sp01VitaSession game;
+    if (!start_story(game, "SP07", "Start")) return;
+    auto& w = game.story().scene.world;
+    auto* rig = flight_export(w, "Boat_Cont_Spt", 828);
+    auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
+    for (int tick = 0; tick < 560; ++tick) {
+        if (!game.tick_pad(vita::controls(route::Pad{}))) throw std::runtime_error("opening stopped");
+        if (tick == 30 || tick == 150 || tick == 390) {
+            const auto p = w.get_vec(pawn, "Location");
+            std::printf("    tick %d pawn %.1f %.1f %.1f physics %d\n",tick,p.x,p.y,p.z,w.get_byte(pawn, "Physics"));
+            CHECK(w.get_object(pawn, "Base") == rig);
+            CHECK(w.get_name(pawn, "BaseBoneName") == names().make("root"));
+        }
+    }
+    CHECK(game.story().active_checkpoint() == "Truck");
+    CHECK(w.get_object(pawn, "Base") != rig);
+    CHECK(w.get_vec(pawn, "Location").x < 7640);
+}
