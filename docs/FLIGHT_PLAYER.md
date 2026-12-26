@@ -199,6 +199,31 @@ To find a way, on the host (`tools/me_route_eyes.h`):
 It was written on 23 December against the engine of the branch me/sp03 and is NOT played yet on a later one.
 `heat.console-stream.txt` and `heat.stream-ahead.txt` are of the same day: compute them again after a new cook.
 
+## Chapters 5 to 7
+
+The individual chapter recipes read `games/mirrors-edge-sp05.json`, `games/mirrors-edge-sp06.json` and
+`games/mirrors-edge-sp07.json`. Run the same play as the packager with a staged chapter. Use separate output folders
+for the two stick settings. The command takes its seed, route and console reading times from the recipe.
+
+~~~sh
+python3 tools/chapter_play.py games/mirrors-edge-sp07.json sp07 build/me_auto_player "$DATA" "$STAGE/sp07" "$OUT/default"
+python3 tools/chapter_play.py games/mirrors-edge-sp07.json sp07 build/me_auto_player "$DATA" "$STAGE/sp07" "$OUT/keep" --forward-hint keep_ours
+~~~
+
+`boat.route` runs from Start through the two car decks, ventilation shafts, both fights and the completion event.
+On 3fa74e13f with seed 1 and the level pack, the default stick took 19,873 ticks and `keep_ours` took 19,496.
+Both had three deaths with automatic retries, no level waits and no frames lacking a level. The host did not measure
+individual missing draws. The chapter gate checks the final state and the display pools even when the player returns
+1 after a death.
+
+`mall-start.route` and `factory-start.route` are opening stretches. Their timing lists cover only the loads on these
+paths. Keep the final checkpoints LastCP and Pursuit_chase_end in the recipes so neither opening can pass as a
+complete chapter. Recompute the read plans with `tools/stream_ahead.py plan` when extending the paths.
+
+`factory-end.route` covers the last two stretches separately. Start it at Pursuit_chase_middle with seed 2.
+On the default stick she catches the ledge, while with `keep_ours` she vaults it. The two runs reached the end
+in 1,116 and 1,060 ticks respectively, both with zero deaths. These are host route checks without the display pack.
+
 ## The training
 
 `tools/routes/tutorial.route` plays the whole training, from the opening to the question at its end. A checkpoint is the
