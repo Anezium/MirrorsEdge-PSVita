@@ -7,6 +7,7 @@
 #include "test.h"
 #include "core/instance.h"
 #include "../../tools/me_diffuse_material.h"
+#include "../../tools/me_bsp_chart.h"
 #include "../../tools/me_material_states.h"
 #include "../../tools/me_ad_material.h"
 #include "../../tools/me_decal_cook.h"
@@ -55,6 +56,32 @@ struct Expression : Object {
     }
     void pin(const char* key, Object* value) { field(key,PropKind::Struct,value); }
 };
+
+TEST(me_material_graph_ceil_and_periodic_sine) {
+    for (bool ceil : {true,false}) {
+        Expression uv("MaterialExpressionTextureCoordinate"), material("Material");
+        Expression wave(ceil ? "MaterialExpressionCeil" : "MaterialExpressionSine");
+        wave.pin("Input",&uv);
+        wave.field("Period",PropKind::Float,2.f);
+        material.pin("DiffuseColor",&wave);
+        const auto p=Compiler(&material).compile(MaterialBlend::Opaque);
+        CHECK(p.complete());
+        if (!p.complete()) continue;
+        CHECK_EQ(p.code.at(p.color).width,2);
+        CHECK_EQ(streams(p,1),1u);
+        CHECK(reads(p).coordinate);
+        std::vector<Vec> reg;
+        Streams uv_at{};
+        uv_at[0]={-.5f,.5f};
+        CHECK(p.evaluate(uv_at,{},reg));
+        CHECK_NEAR(reg.at(p.color)[0],ceil ? 0.f : -1.f,1e-6);
+        CHECK_NEAR(reg.at(p.color)[1],1.f,1e-6);
+        uv_at[0]={0,1};
+        CHECK(p.evaluate(uv_at,{},reg));
+        CHECK_NEAR(reg.at(p.color)[0],0.f,1e-6);
+        CHECK_NEAR(reg.at(p.color)[1],ceil ? 1.f : 0.f,1e-6);
+    }
+}
 
 TEST(me_material_graph_only_the_outdoor_reflection_is_blue) {
     for (const char* cube : {"M_GenericCubemaps.Indoors.CM_GenericIndoors","M_GenericCubemaps.Materials.CM_Chrome_01",""})
@@ -753,6 +780,18 @@ TEST(me_material_graph_second_uv_is_averaged_without_a_chart) {
     CHECK_NEAR(plane.at(0,0,1),.25,.05);  // BC1 fit of a block that is half black
     CHECK_NEAR(plane.at(3,0,2),.5,.03);
     CHECK_NEAR(plane.at(0,3,2),0,.02);
+    // A uniform mask can have a higher UV rate than the picture. Its frequency
+    // must not cause the baker to discard the actual pattern.
+    auto high=p;
+    high.code[high.code[b].a].value={4,4};
+    const auto exact=bake(high,[&](Object* t) {
+        auto image=load(t);
+        if (t==&stain) image.mips.front().data.assign(64,255);
+        return image;
+    },4);
+    CHECK(exact.valid && !exact.averaged && exact.uv.channel==0);
+    CHECK_NEAR(ads::Plane(exact.image).at(0,0,2),1,.03);
+    CHECK_NEAR(ads::Plane(exact.image).at(0,3,2),0,.03);
     // A cutout that needs both cannot lose one of them.
     p.masked=true;
     p.alpha=p.emit({Op::Multiply,p.select(a,1),p.select(b,1)});
@@ -900,6 +939,10 @@ TEST(me_material_graph_names_a_texture_that_is_not_a_colour) {
     CHECK(why("T_Wall_01_D",0,true)=="colour");
     CHECK(why("T_CardboardBoxes_02_D_White",0,true)=="colour");
     CHECK(why("T_Painting_02_D_s",0,true)=="colour");
+    CHECK(why("T_Painting_02_D_n",0,true)=="colour");
+    CHECK(why("T_Wall_D_White_N",0,true)=="normal-map");
+    CHECK(why("T_Painting_02_D_n",1,true)=="normal-map");
+    CHECK(why("T_Painting_02_D_n",0,false)=="linear-data");
     CHECK(why("T_Wall_01_D",1,true)=="normal-map");
     CHECK(why("T_BarbedWire_01_N",0,true)=="normal-map");
     CHECK(why("T_Data",0,false)=="linear-data");
@@ -1094,6 +1137,190 @@ void load(Linker& lk, const fs::path& dir, const std::vector<std::string>& maps)
 }
 
 
+TEST(me_material_graph_bsp_rejects_folded_and_fast_layers) {
+    std::vector<RenderVertex> vertices(6);
+    for (unsigned i=0;i<6;++i) {
+        auto& v=vertices[i];
+        v.u2=i%3==1;
+        v.v2=i%3==2;
+        v.u=v.u2+(i>=3 ? 1.f : 0.f);
+        v.v=v.v2;
+    }
+    const BspDraw face{nullptr,0,0,6};
+    BspChart folded;
+    folded.faces.push_back(&face);
+    CHECK(!folded.build(vertices,{0,1,2,3,4,5}));
+    Program p;
+    int a=p.emit({Op::Coord,0,0,0,{.018f,.018f}});
+    int b=p.emit({Op::Coord,1,0,0,{1,1}});
+    p.color=p.emit({Op::Multiply,p.emit({Op::Sample,a}),p.emit({Op::Sample,b})});
+    CHECK(BspChart::supports(p));
+    p.code[a].value[0]=1;
+    CHECK(!BspChart::supports(p));
+}
+
+TEST(me_material_graph_default_and_floor_patterns) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN"), game=std::getenv("ME_GAME");
+    if (!dir || !game) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN and ME_GAME"); return; }
+    Linker lk;
+    load(lk,dir,{"Cranes_Off"});
+    auto* fallback=diffuse::surface_material(lk,nullptr);
+    if (!fallback) throw std::runtime_error("missing default material");
+    CHECK(fallback->path()=="EngineMaterials.DefaultMaterial");
+    const auto plain=Compiler(fallback).compile(MaterialBlend::Opaque);
+    CHECK(plain.complete() && plain.rgb_inputs.size()==1);
+    if (!plain.rgb_inputs.empty()) CHECK(names().str((*plain.rgb_inputs.begin())->name)=="DefaultDiffuse");
+    TextureCacheSet owners("",TexturePlatform::GogPC);
+    for (auto& f : fs::recursive_directory_iterator(fs::path(game)/"TdGame"/"CookedPC"))
+        if (f.path().extension()==".upk") owners.add_pc_owner(f.path().stem().string(),f.path().string());
+    const auto read=[&](Object* tex) {
+        TextureData image;
+        std::string error;
+        if (!load_texture(tex,owners,128,&image,&error)) throw std::runtime_error(error);
+        return image;
+    };
+    for (auto path : {"P_SP03.BSPMaterials.M_FloorTiles_01","P_SP03.BSPMaterials.M_FloorTiles_02"}) {
+        auto* mat=lk.find(path,"Material");
+        if (!mat) throw std::runtime_error(path);
+        CHECK(diffuse::surface_material(lk,mat)==mat);
+        Settings settings;
+        settings.load=read;
+        const auto p=Compiler(mat,settings).compile(MaterialBlend::Opaque);
+        CHECK(p.complete() && streams(p,2)==3);
+        const auto out=bake(p,read,128,nullptr,0,0,scalar(1),false,true,0,.5f,nullptr,Headroom::Linear);
+        CHECK(out.valid && out.uv.channel==1 && !out.averaged);
+        CHECK(!out.image.mips.empty());
+        if (!out.valid || out.image.mips.empty()) continue;
+        const ads::Plane tiles(out.image);
+        float lo=1, hi=0;
+        for (int y=0;y<tiles.h;++y) for (int x=0;x<tiles.w;++x) {
+            lo=std::min(lo,tiles.at(x,y,0));
+            hi=std::max(hi,tiles.at(x,y,0));
+        }
+        // A flat tint cannot reproduce the dark and light ends of either tile.
+        const bool dark=std::string(path)=="P_SP03.BSPMaterials.M_FloorTiles_01";
+        CHECK_NEAR(lo,dark ? .037f : .673f,.005f);
+        CHECK_NEAR(hi,dark ? .0824f : .924f,.005f);
+    }
+}
+
+TEST(me_material_graph_campaign_paint_and_lamp) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+    for (const char* level : {"Cranes_Off_Art","Convoy_Chase-Mall_Slc","Escape_Off_Spt"}) {
+        Linker lk;
+        load(lk,dir,{level});
+        const bool lamp=std::string(level)=="Escape_Off_Spt";
+        auto* mat=lk.find(lamp ? "P_SP01.SP01_Bonger_01.M_SP01_BongerLight_01" : "P_Office.Painting_02.MI_Painting_02_n");
+        if (!mat) throw std::runtime_error(level);
+        const auto p=Compiler(mat).compile(MaterialBlend::Opaque);
+        CHECK(p.complete());
+        if (!lamp) {
+            auto* picture=lk.find("P_Office.Painting_02.T_Painting_02_D_n","Texture2D");
+            CHECK(picture && p.rgb_inputs.count(picture));
+            CHECK(!diffuse::not_a_colour(picture));
+        } else {
+            CHECK(p.scalars.count("bonger") && p.scalars.at("bonger")==0);
+            Settings active;
+            active.scalars["bonger"]=1;
+            CHECK(!Compiler(mat,active).compile(MaterialBlend::Opaque).complete());
+        }
+    }
+}
+
+TEST(me_material_graph_harbour_bsp_keeps_both_coordinates) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+    Linker lk;
+    load(lk,dir,{"Boat_Harb"});
+    Object* model=nullptr;
+    for (auto* o : lk.objects())
+        if (o && o->package && o->package->name()=="Boat_Harb" && apt::is_a(o,"Model") && apt::is_a(o->outer,"Level")) model=o;
+    if (!model) throw std::runtime_error("missing harbour BSP");
+    BspMesh bsp;
+    std::vector<MeLightMap> lights;
+    std::string why;
+    if (!load_bsp(lk,model,&bsp,&why) || !read_me_bsp_lightmaps(lk,model,bsp,&lights,&why))
+        throw std::runtime_error(why);
+    BspChart atlas,vertex;
+    for (const auto& d : bsp.draws) {
+        if (!d.material || d.material->path()!="P_SP07.BSPMaterials.M_HarbourFront_BSP_01") continue;
+        (lights.at(d.node).type==MeLightMap::Type::Atlas ? atlas : vertex).faces.push_back(&d);
+    }
+    CHECK_EQ(atlas.faces.size(),60u);
+    CHECK_EQ(vertex.faces.size(),64u);
+    if (atlas.faces.empty()) return;
+    const auto p=Compiler(atlas.faces.front()->material).compile(MaterialBlend::Opaque);
+    CHECK(BspChart::supports(p));
+    for (auto* group : {&atlas,&vertex}) {
+        CHECK(group->build(bsp.vertices,bsp.indices));
+        CHECK_EQ(group->side,512);
+        for (auto* d : group->faces) {
+            const unsigned start=group->start.at(d->first_index);
+            for (unsigned j=0;j<d->index_count;++j) {
+                const auto& original=bsp.vertices.at(bsp.indices.at(d->first_index+j));
+                const auto placed=vertex_uv(group->mesh,start+j);
+                CHECK_EQ(placed[0][0],original.u);
+                CHECK_EQ(placed[0][1],original.v);
+                CHECK_EQ(placed[1][0],original.u2);
+                CHECK_EQ(placed[1][1],original.v2);
+                for (auto x : placed[2]) CHECK(x>0 && x<1);
+            }
+        }
+    }
+}
+
+TEST(me_material_graph_scaffolding_and_sunflare) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+    for (const auto& level : {"Boat_End","Convoy_Roof_Art","Convoy_Conv","Convoy_Ext_Lgts"}) {
+        Linker lk;
+        load(lk,dir,{level});
+        std::set<std::string> seen;
+        for (auto* mat : lk.objects()) {
+            if (!mat || !mat->package || !is_material_object(mat)) continue;
+            const auto path=mat->path();
+            const bool sun=path=="L_Sun.M_Sunflare_01";
+            if (!sun && path.find("P_Renovation.Scaffolding_01.")!=0) continue;
+            const auto p=Compiler(mat).compile(sun ? MaterialBlend::Additive : MaterialBlend::Opaque);
+            CHECK(p.complete());
+            if (!p.complete()) continue;
+            CHECK(p.color>=0 && !(streams(p,4)&view_input));
+            CHECK(p.trace.find(sun ? "Sine#" : "Ceil#")!=std::string::npos);
+            TextureData white;
+            white.format=TextureFormat::A8R8G8B8;
+            white.width=white.height=4;
+            auto& mip=white.mips.emplace_back();
+            mip.width=mip.height=4;
+            mip.data.assign(64,255);
+            const std::vector<ads::Plane> images(p.textures.size(),ads::Plane(white));
+            std::vector<Vec> reg;
+            Streams uv{};
+            uv[0]={.14f,.5f};
+            CHECK(p.evaluate(uv,images,reg));
+            const Vec left=reg.at(p.color);
+            if (sun) {
+                CHECK(p.trace.find("=screen-centre")!=std::string::npos);
+                CHECK_NEAR(left[0],1.5f,1e-6);
+                CHECK_NEAR(left[1],1.25f,1e-6);
+                CHECK_NEAR(left[2],1.f,1e-6);
+            } else {
+                uv[0][0]=.141f;
+                CHECK(p.evaluate(uv,images,reg));
+                for (int k=0;k<3;++k) CHECK_NEAR(left[k],1.f,1e-6);
+                if (path.find(".MI_")!=std::string::npos) CHECK(left!=reg.at(p.color));
+            }
+            seen.insert(path.substr(path.rfind('.')+1));
+        }
+        if (std::string(level)=="Convoy_Ext_Lgts") CHECK(seen.count("M_Sunflare_01"));
+        else if (std::string(level)=="Convoy_Roof_Art") {
+            for (auto name : {"MI_Scaffolding_01_Blue","MI_Scaffolding_01_Green","MI_Scaffolding_01_Orange"})
+                CHECK(seen.count(name));
+        } else if (std::string(level)=="Convoy_Conv") CHECK(seen.count("MI_Scaffolding_01_Yellow"));
+        else CHECK(seen.count("M_Scaffolding_01"));
+    }
+}
+
 TEST(me_material_graph_moves_the_baked_tile_only_on_the_world_clock) {
     Expression time("MaterialExpressionScalarParameter"), pan("MaterialExpressionPanner"),
                uv("MaterialExpressionTextureCoordinate"), material("Material");
@@ -1175,6 +1402,8 @@ TEST(me_material_graph_world_motion_from_the_level) {
     // The first fan occupies a corner of an atlas. Preserve the pivot stored on that Rotator.
     struct Case { const char *level, *path; float turn, cx, cy, du, dv; };
     for (const auto& test : {
+            Case{"Boat_Bac","B_Vista.SP07.M_VistaWater_SP07",0,0,0,.02f/20,0},
+            Case{"Convoy_Bac","B_Vista.Water.M_VistaWater_SP01",0,0,0,.02f/9,0},
             Case{"Escape_Intro","P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan",10,457.f/512,969.f/1024,0,0},
             Case{"Escape_Intro","P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord",7,.5f,.5f,0,0},
             Case{"Escape_St1","P_SP01.WaterSculpture_01.M_WaterSculpture_02",0,0,0,.02f,0},

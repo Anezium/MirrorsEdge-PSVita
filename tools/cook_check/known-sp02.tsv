@@ -7,7 +7,6 @@ sp02/E0/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_SP02_GrateShaf
 sp02/E0/scene	I_Light.LightMaterials.MI_Light_SKY	no-light emission=0 solid	1
 sp02/E0/scene	I_Light.LightMaterials.MI_Light_Stormdrains_door	no-light emission=0 solid	1
 sp02/E0/scene	I_Light.Materials.M_SP02_Fog_01	runtime-view	1
-sp02/E0/scene	None	blend-not-compiled	1
 sp02/E0/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	4
 sp02/E0/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	4
 sp02/E0/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	5
@@ -29,7 +28,6 @@ sp02/E1/scene	I_Light.LightMaterials.MI_Light_SKY	no-light emission=0 solid	1
 sp02/E1/scene	I_Light.LightMaterials.MI_Light_Stormdrains_door	no-light emission=0 solid	3
 sp02/E1/scene	I_Light.Materials.M_SP02_Fog_01	runtime-view	1
 sp02/E1/scene	M_Rooftops.MI_C_RooftopsStructure_01	averaged-slow-layer	1
-sp02/E1/scene	None	blend-not-compiled	1
 sp02/E1/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	3
 sp02/E1/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	4
 sp02/E1/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	4
@@ -47,12 +45,9 @@ sp02/E1/scene	i_StormDrain.StormDrainLip_01.M_StormDrainLipSquare_04	averaged-se
 sp02/E10/scene	B_R_02.M_R_02_Veranda_01	cutout-by-texture-only	3
 sp02/E10/scene	B_R_06.M_R_06_Storefront_01	cutout-by-texture-only	4
 sp02/E10/scene	B_Vista.Water.M_VistaWater	still-picture	1
-sp02/E10/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	1
-sp02/E10/scene	G_PlazaTemplates.MI_PlazaWallDetails_01_B	averaged-second-UV	1
 sp02/E10/scene	G_SP02.MI_RoadLines_01_B	averaged-second-UV	1
 sp02/E10/scene	G_SP02.MI_RoadLines_01_D	averaged-second-UV	1
 sp02/E10/scene	M_Rooftops.MI_C_RooftopsStructure_01	averaged-slow-layer	2
-sp02/E10/scene	None	blend-not-compiled	2
 sp02/E10/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	4
 sp02/E10/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	4
 sp02/E10/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	3
@@ -71,7 +66,6 @@ sp02/E2/scene	B_R_05.M_R_05_Storefront_01	cutout-by-texture-only	2
 sp02/E2/scene	B_Vista.Water.M_VistaWater	still-picture	1
 sp02/E2/scene	I_Light.LightMaterials.MI_Light_Stormdrains_door	no-light emission=0 solid	2
 sp02/E2/scene	M_Rooftops.MI_C_RooftopsStructure_01	averaged-slow-layer	1
-sp02/E2/scene	None	blend-not-compiled	1
 sp02/E2/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	3
 sp02/E2/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	4
 sp02/E2/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	4
@@ -87,7 +81,6 @@ sp02/E2/scene	i_StormDrain.StormDrainLip_01.M_StormDrainLipSquare_04	averaged-se
 sp02/E3/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_StormDrain_01_Blue	still-picture	1
 sp02/E3/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Sp02_Godray_Direct_01	still-picture	1
 sp02/E3/scene	I_Light.LightMaterials.MI_Light_Stormdrains_door	no-light emission=0 solid	2
-sp02/E3/scene	None	blend-not-compiled	1
 sp02/E3/scene	P_SP02.InstanceMats.MI_Light_SKY_Rob	no-light emission=0 solid	1
 sp02/E3/scene	P_SP02.StormDrainWater_01.MD_WaterFoam_01	still-picture	1
 sp02/E3/scene	P_SP02.StormDrainWater_01.M_Splashes	still-picture	2
@@ -112,7 +105,6 @@ sp02/E3/scene	i_StormDrain.StormDrainWall_01.M_StormDrainWall_01a	averaged-secon
 sp02/E4/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_StormDrain_01_Blue	still-picture	1
 sp02/E4/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Sp02_Godray_Direct_01	still-picture	1
 sp02/E4/scene	I_Light.LightMaterials.MI_Light_Stormdrains_door	no-light emission=0 solid	1
-sp02/E4/scene	None	blend-not-compiled	1
 sp02/E4/scene	P_SP02.InstanceMats.MI_Light_SKY_Rob	no-light emission=0 solid	1
 sp02/E4/scene	P_SP02.StormDrainWater_01.MD_WaterFoam_01	still-picture	1
 sp02/E4/scene	P_SP02.StormDrainWater_01.M_Splashes	still-picture	2
@@ -139,7 +131,6 @@ sp02/E5/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Sp02_Godray_Direct_01
 sp02/E5/scene	I_Light.LightMaterials.MI_Light_SKY	no-light emission=0 solid	1
 sp02/E5/scene	I_Light.LightMaterials.MI_Light_Stormdrains_door	no-light emission=0 solid	2
 sp02/E5/scene	M_Rooftops.MI_C_RooftopsStructure_01	averaged-slow-layer	2
-sp02/E5/scene	None	blend-not-compiled	1
 sp02/E5/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	3
 sp02/E5/scene	P_Lights.LightCeiling_03.M_LightCeiling_03_glass	additive-reflected-light-dropped	1
 sp02/E5/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	3
@@ -179,7 +170,6 @@ sp02/E6/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Sp02_Godray_Direct_01
 sp02/E6/scene	I_Light.LightMaterials.MI_Light_SKY	no-light emission=0 solid	1
 sp02/E6/scene	I_Light.LightMaterials.MI_Light_Stormdrains_door	no-light emission=0 solid	2
 sp02/E6/scene	M_Rooftops.MI_C_RooftopsStructure_01	averaged-slow-layer	2
-sp02/E6/scene	None	blend-not-compiled	1
 sp02/E6/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	3
 sp02/E6/scene	P_Lights.LightCeiling_03.M_LightCeiling_03_glass	additive-reflected-light-dropped	1
 sp02/E6/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	3
@@ -207,7 +197,6 @@ sp02/E7/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Sp02_Godray_Direct_01
 sp02/E7/scene	I_Light.LightMaterials.MI_Light_SKY	no-light emission=0 solid	1
 sp02/E7/scene	I_Light.LightMaterials.MI_Light_Stormdrains_door	no-light emission=0 solid	1
 sp02/E7/scene	M_Rooftops.MI_C_RooftopsStructure_01	averaged-slow-layer	2
-sp02/E7/scene	None	blend-not-compiled	1
 sp02/E7/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	3
 sp02/E7/scene	P_Lights.LightCeiling_03.M_LightCeiling_03_glass	additive-reflected-light-dropped	1
 sp02/E7/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	3
@@ -234,10 +223,7 @@ sp02/E8/scene	B_R_04.M_R_04_Facade_01	cutout-by-texture-only	1
 sp02/E8/scene	B_R_05.M_R_05_Storefront_01	cutout-by-texture-only	1
 sp02/E8/scene	B_R_06.M_R_06_Storefront_01	cutout-by-texture-only	5
 sp02/E8/scene	B_Vista.Water.M_VistaWater	still-picture	1
-sp02/E8/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	1
-sp02/E8/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	averaged-second-UV	2
 sp02/E8/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01_B	averaged-second-UV	1
-sp02/E8/scene	G_PlazaTemplates.MI_PlazaWallDetails_01_B	averaged-second-UV	1
 sp02/E8/scene	G_SP02.MI_Asphalt_01_A	averaged-second-UV	1
 sp02/E8/scene	G_SP02.MI_Asphalt_01_C	averaged-second-UV	1
 sp02/E8/scene	G_SP02.MI_RoadLines_01_A	averaged-second-UV	1
@@ -245,7 +231,6 @@ sp02/E8/scene	G_SP02.MI_RoadLines_01_B	averaged-second-UV	1
 sp02/E8/scene	G_SP02.MI_RoadLines_01_C	averaged-second-UV	1
 sp02/E8/scene	G_SP02.MI_RoadLines_01_D	averaged-second-UV	1
 sp02/E8/scene	M_Rooftops.MI_C_RooftopsStructure_01	averaged-slow-layer	6
-sp02/E8/scene	None	blend-not-compiled	2
 sp02/E8/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	6
 sp02/E8/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	3
 sp02/E8/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	2
@@ -256,7 +241,6 @@ sp02/E8/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	cutout-by-texture-on
 sp02/E8/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	still-picture	5
 sp02/E8/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	8
 sp02/E8/scene	P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade	still-picture	5
-sp02/E8/scene	RoadTemplates.MI_BlindLines_01_B	averaged-second-UV	1
 sp02/E8/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	4
 sp02/E8/scene	RoadTemplates.MI_Sidewalk_01_B	averaged-second-UV	1
 sp02/E8/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	1
@@ -267,12 +251,9 @@ sp02/E8/scene	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	averaged-slow-lay
 sp02/E9/scene	B_R_02.M_R_02_Veranda_01	cutout-by-texture-only	3
 sp02/E9/scene	B_R_06.M_R_06_Storefront_01	cutout-by-texture-only	4
 sp02/E9/scene	B_Vista.Water.M_VistaWater	still-picture	1
-sp02/E9/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	averaged-second-UV	1
-sp02/E9/scene	G_PlazaTemplates.MI_PlazaWallDetails_01_B	averaged-second-UV	1
 sp02/E9/scene	G_SP02.MI_RoadLines_01_B	averaged-second-UV	1
 sp02/E9/scene	G_SP02.MI_RoadLines_01_D	averaged-second-UV	1
 sp02/E9/scene	M_Rooftops.MI_C_RooftopsStructure_01	averaged-slow-layer	3
-sp02/E9/scene	None	blend-not-compiled	2
 sp02/E9/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	4
 sp02/E9/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02	cutout-by-texture-only	4
 sp02/E9/scene	P_Renovation.Scaffolding_02.M_Scaffolding_02_Pipes	cutout-by-texture-only	3

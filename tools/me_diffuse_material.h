@@ -26,6 +26,12 @@ namespace amr::me {
 
 namespace diffuse {
 
+// The engine material is drawn in an empty slot after component overrides.
+// Use the loaded export, including the authored default diffuse texture.
+inline Object* surface_material(Linker& lk, Object* mat) {
+    return mat ? mat : lk.find("EngineMaterials.DefaultMaterial","Material");
+}
+
 // Resolve the selected path of an instance, closest override first. Native
 // permutation tables are needed only if a switch is actually encountered.
 // Why a texture cannot be a colour, or null. The PC says it: a normal map has its own compression,
@@ -39,8 +45,10 @@ inline const char* not_a_colour(const Object* texture) {
     std::transform(name.begin(),name.end(),name.begin(),[](unsigned char c) { return char(std::tolower(c)); });
     const auto at = name.rfind('_');
     const auto suffix = at == std::string::npos ? std::string() : name.substr(at+1);
-    if (suffix == "n") return "normal-map";
-    if (name.find("_d_") != std::string::npos) return nullptr;  // a size or a colour of a diffuse map
+    // A letter after _D_ can be the variant of a painting, including n.
+    // The compression and colour space above still take precedence.
+    if (suffix == "n") return name.size()>=4 && name.compare(name.size()-4,4,"_d_n")==0 ? nullptr : "normal-map";
+    if (name.find("_d_") != std::string::npos) return nullptr;
     for (const char* s : {"s","spec","m","mask","ao","o"}) if (suffix == s) return "mask";
     return nullptr;
 }
@@ -205,7 +213,7 @@ using Streams = std::array<UV, 4>;
 
 enum class Op {
     Constant, Coord, Sample, Mask, Append, Add, Subtract, Multiply, Divide, Lerp,
-    Invert, Clamp, Power, Dot, Desaturate, Min, Max, Abs, Frac, Fresnel, Cube, Vertex, View, Greater, Equal,
+    Invert, Clamp, Power, Dot, Desaturate, Min, Max, Abs, Frac, Ceil, Sine, Fresnel, Cube, Vertex, View, Greater, Equal,
     Reflect, Fade, Pan,  // only in additive materials and particles, see Look
     Scene,               // the light behind, only in particles
     Turn,                // a coordinate that turns with the time, only in particles
@@ -305,7 +313,7 @@ struct Program {
             for (int i = 0; i < 4; ++i) n.width += (n.b >> i) & 1;
             if (!n.width) throw std::runtime_error("empty component mask");
             break;
-        case Op::Invert: case Op::Abs: case Op::Frac:
+        case Op::Invert: case Op::Abs: case Op::Frac: case Op::Ceil: case Op::Sine:
             n.width = pin(n.a).width; n.streams = pin(n.a).streams;
             break;
         default:
@@ -425,6 +433,8 @@ struct Program {
                 case Op::Min: out[k] = std::min(a[k],b[k]); break;
                 case Op::Max: out[k] = std::max(a[k],b[k]); break;
                 case Op::Abs: out[k] = std::abs(a[k]); break;
+                case Op::Ceil: out[k] = std::ceil(a[k]); break;
+                case Op::Sine: out[k] = std::sin(a[k]*n.value[0]); break;
                 case Op::Frac: out[k] = a[k]-std::floor(a[k]); break;
                 case Op::Desaturate: {
                     float l = a[0]*n.value[0]+a[1]*n.value[1]+a[2]*n.value[2];
@@ -581,7 +591,7 @@ struct Compiler {
     static std::vector<int> inputs_of(const Node& n) {
         switch (n.op) {
         case Op::Constant: case Op::Coord: case Op::Cube: case Op::Fresnel: case Op::Vertex: case Op::View: case Op::Reflect: case Op::Scene: return {};
-        case Op::Sample: case Op::Mask: case Op::Invert: case Op::Abs: case Op::Frac: case Op::Pan: case Op::Turn: case Op::Page: return {n.a};
+        case Op::Sample: case Op::Mask: case Op::Invert: case Op::Abs: case Op::Frac: case Op::Ceil: case Op::Sine: case Op::Pan: case Op::Turn: case Op::Page: return {n.a};
         case Op::Lerp: case Op::Clamp: return {n.a,n.b,n.c};
         default: return {n.a,n.b};
         }
@@ -850,6 +860,23 @@ struct Compiler {
                 return p.constant(type == "Sine" ? std::sin(angle) : std::cos(angle));
             }
         }
+        if (type == "Ceil") return p.emit({Op::Ceil,pin(e,"Input")});
+        if (type == "Sine") {
+            const float period = number(e,"Period",1);
+            const float rate = period > 0 ? 6.28318531f / period : 1;
+            // A flare scales its own UVs with the screen position of the light. Bake its
+            // on-axis size. Depth, coverage and unaligned clip coordinates still need the eye.
+            auto* mask = inputs.pin(e,"Input");
+            if (live && !control_root && !settings.scene && mask && apt::is_a(mask,"MaterialExpressionComponentMask") &&
+                property(mask,"R").flag() != property(mask,"G").flag() && !property(mask,"B").flag() && !property(mask,"A").flag()) {
+                auto* screen = inputs.pin(mask,"Input");
+                if (screen && apt::is_a(screen,"MaterialExpressionScreenPosition") && property(screen,"ScreenAlign").flag()) {
+                    trace << "=screen-centre";
+                    return p.constant(std::sin(.5f*rate));
+                }
+            }
+            return p.emit({Op::Sine,pin(e,"Input"),0,0,{rate}});
+        }
         if (type == "SquareRoot")
             return p.emit({Op::Power,pin(e,"Input"),p.constant(.5f)});
         if (type == "Power")
@@ -875,6 +902,17 @@ struct Compiler {
         if (auto it = binary.find(type); it != binary.end()) {
             if (it->second == Op::Multiply &&
                 (unlit(inputs.pin(e,"A")) || unlit(inputs.pin(e,"B")))) return p.constant(0);
+            // A lamp with zero pulse amplitude is steady. Read the parameter through
+            // pin so a different material look still sees its own amplitude.
+            if (it->second == Op::Multiply) {
+                auto* amplitude = inputs.pin(e,"A");
+                auto* wave = inputs.pin(e,"B");
+                if (amplitude && wave && apt::is_a(amplitude,"MaterialExpressionScalarParameter") &&
+                    apt::is_a(wave,"MaterialExpressionSine") && apt::is_a(inputs.pin(wave,"Input"),"MaterialExpressionTime")) {
+                    const int value = pin(e,"A");
+                    if (number_of(value) == 0.f) return value;
+                }
+            }
             return p.emit({it->second,pin(e,"A"),pin(e,"B")});
         }
         throw std::runtime_error("unsupported "+cls);
@@ -1089,7 +1127,8 @@ inline Streams vertex_uv(const RenderMesh& mesh, unsigned i) {
 // each other in the chart, and the first one gives the texel.
 inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsigned count,
                                   int channel, int w, int h, std::vector<Vec>* colors = nullptr,
-                                  UV origin = {0,0}, UV size = {1,1}, bool window = false, bool overlap = false) {
+                                  UV origin = {0,0}, UV size = {1,1}, bool window = false, bool overlap = false,
+                                  float uv_tolerance = 1e-4f) {
     if (channel < 0 || channel >= 4 || w <= 0 || h <= 0 ||
         w > std::numeric_limits<int>::max()/h || count%3 ||
         first > mesh.indices.size() || count > mesh.indices.size()-first) return {};
@@ -1128,8 +1167,8 @@ inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsign
             if (f < -1e-6f || g < -1e-6f || f+g > 1.f+1e-6f) continue;
             int id=y*w+x;
             if ((window || overlap) && filled[id]) continue;  // on the edge of two pieces that touch in the chart
-            auto assign = [&](float& dest, float value) {
-                if (!std::isfinite(value) || (filled[id] && std::abs(dest-value)>1e-4f)) return false;
+            auto assign = [&](float& dest, float value, float tolerance = 1e-4f) {
+                if (!std::isfinite(value) || (filled[id] && std::abs(dest-value)>tolerance)) return false;
                 dest=value;
                 return true;
             };
@@ -1144,7 +1183,7 @@ inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsign
                 }
             }
             for (int k=0;k<4;++k) for (int d=0;d<2;++d)
-                if (!assign(table[id][k][d],(1-f-g)*a[k][d]+f*b[k][d]+g*c[k][d])) return {};
+                if (!assign(table[id][k][d],(1-f-g)*a[k][d]+f*b[k][d]+g*c[k][d],k==0 ? uv_tolerance : 1e-4f)) return {};
             if (!filled[id]) queue.push_back(id);
             filled[id]=true;
         }
@@ -1251,7 +1290,7 @@ inline Reads reads(const Program& p) {
         if (n.op == Op::Constant || n.op == Op::Coord || n.op == Op::Cube || n.op == Op::Fresnel ||
             n.op == Op::Vertex || n.op == Op::View) continue;
         stack.push_back({n.a,15});
-        if (n.op == Op::Invert || n.op == Op::Abs || n.op == Op::Frac) continue;
+        if (n.op == Op::Invert || n.op == Op::Abs || n.op == Op::Frac || n.op == Op::Ceil || n.op == Op::Sine) continue;
         stack.push_back({n.b,15});
         if (n.op == Op::Lerp || n.op == Op::Clamp) stack.push_back({n.c,15});
     }
@@ -1373,6 +1412,23 @@ inline int detail_channel(const Program& p, const RenderMesh* mesh, unsigned fir
         if (best < 0 || area[k]*rate[k] > area[best]*rate[best]) best=k;
     }
     return covered & (covered-1) ? -1 : best;
+}
+
+// A solid texture contributes colour but has no frequency. Remove its coordinate
+// dependency before choosing which pattern to keep. Compare every decoded channel,
+// including alpha. Even a single different texel keeps the sample live.
+inline Program fold_solid_samples(const Program& p, const std::vector<ads::Plane>& images) {
+    Program q = p;
+    q.code.clear();
+    for (auto n : p.code) {
+        if (n.op == Op::Sample) {
+            const auto& t = images.at(n.b);
+            if (std::equal(t.pixels.begin()+4,t.pixels.end(),t.pixels.begin()))
+                n = {Op::Constant,0,0,0,{t.at(0,0,0),t.at(0,0,1),t.at(0,0,2),t.at(0,0,3)},4};
+        }
+        q.emit(n);
+    }
+    return q;
 }
 
 // Replace some layers by their mean colour. Loses their pattern, keeps their
@@ -1573,7 +1629,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
             unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false,
             bool shaded = true, float least_emission = 0, float light = .5f, std::vector<float>* linear = nullptr,
             Headroom headroom = Headroom::None, bool exact_emission = false, Probe* probe = nullptr,
-            int chart_channel = -1) {
+            int chart_channel = -1, float uv_tolerance = 1e-4f) {
     Result out;
     Program p = source;
     if (!p.complete() || (p.color < 0 && p.alpha < 0)) return out;
@@ -1602,7 +1658,8 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     } else if (mixed && mesh && mesh->lightmap_channel >= 0 && mesh->lightmap_channel < 4 &&
         unsigned(mesh->lightmap_channel) < mesh->num_tex_coords && limit >= 4 && !(limit&(limit-1))) {
         out.uv.channel = mesh->lightmap_channel;
-        table = chart(*mesh,first,count,out.uv.channel,limit,limit,vertex ? &colors : nullptr);
+        table = chart(*mesh,first,count,out.uv.channel,limit,limit,vertex ? &colors : nullptr,
+                      {0,0},{1,1},false,false,uv_tolerance);
     }
     if (mixed && table.empty() && vertex) return out;
     std::vector<ads::Plane> sources;
@@ -1611,6 +1668,16 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         sources.emplace_back(load(tex));
         w=std::max(w,sources.back().w);
         h=std::max(h,sources.back().h);
+    }
+    if (mixed && table.empty() && p.alpha < 0 && p.glow < 0) {
+        auto simple = fold_solid_samples(p,sources);
+        const auto remaining = streams(simple,channels);
+        if (remaining && !(remaining & (remaining-1))) {
+            p = std::move(simple);
+            used = remaining;
+            mixed = false;
+            for (int i=0;i<4;++i) if (used & (1u<<i)) out.uv.channel = i;
+        }
     }
     if (mixed && table.empty()) {
         const int keep = detail_channel(p,mesh,first,count,channels);
