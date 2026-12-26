@@ -229,8 +229,17 @@ The ticks below include automatic retries. Both full chapter gates remain red.
 | Factory | 2 | factory_roof | 2,114 | 1,897 | 0 |
 
 For Mall, plan with `--door CombatRooftops` to read the next roof during the lift ride.
-The next fight needs a route through three armed officers with damage enabled.
-For Factory the route ends on top of the duct beyond the two fences. The next checkpoint is factory_sniper.
+From R1_FinalCombat_Checkpoint with seed 1 and damage enabled, the direct run to the first disarm left her
+in sight of two other armed officers. With `ME_ROUTE_AI_TRACE=1` the first officer was near (1908, 16460, 869)
+and the shots during the disarm came from the high walk at (2758, 17680, 1285). The west approach also drew
+fire from the officer near (1172, 16912, 869).
+
+For Factory the route ends on top of the duct beyond the two fences. In `Factory_p`, touch event 1843 on
+trigger 2634 at (16930, −5542, 3568) fires checkpoint action 1810. The `factory_sniper` restore point
+(19201, −3695, 3370) is on a different part of the roof. From the duct, running east between the fans and
+the wire stops near (18010, −4278, 2917). Hanging from the north edge and moving west stops near
+(15512, −3425, 2756). Dropping onto the duct just before that corner works, but the jump around the
+corner fell short of the ledge. Neither approach fired the touch event.
 
 `factory-end.route` covers the last three stretches separately. Start it at Pursuit_chase with seed 2.
 Barge the doors and keep running until the middle checkpoint fires on the roof. On the default stick she catches
