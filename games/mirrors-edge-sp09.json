@@ -10,7 +10,7 @@
    "row_file": "tools/routes/shard.level-sets.txt",
    "free": [83886080, 27262976, 52848230],
    "ahead": "tools/routes/shard.stream-ahead.txt",
-   "play": {"route": "tools/routes/shard.route", "console": "tools/routes/shard.console-stream.txt", "from": "Scraper_Start", "end": "End_game", "seed": 3, "menus": true}
+   "play": {"route": "tools/routes/shard.route", "console": "tools/routes/shard.console-stream.txt", "from": "Scraper_Start", "end": "End_game", "seed": 1, "menus": true}
   }
  },
  "images": [],

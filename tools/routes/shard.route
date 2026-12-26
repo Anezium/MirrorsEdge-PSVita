@@ -141,10 +141,11 @@ use 0.4
 wait 10
 check Scraper_Inside_elevator_lobby 3
 
-wait 13
-run -5470 8520 13261 30 4
+wait 16
+run -5460 8500 13261 30 4
 face -5502 8444 2
 use 0.4
+event interact 2
 wait 6
 run -5420 8565 13261 12 4
 face -5420 8200 2
@@ -486,6 +487,7 @@ run -8420 1600 74044 40 4
 climb -8420 1960 74044 90 6
 run -8400 2550 74044 60 4
 run -8060 2820 74044 50 4
+wait 1
 run -7640 2820 74236 50 5
 run -7500 3100 74336 50 4
 run -7510 3780 74656 50 5
