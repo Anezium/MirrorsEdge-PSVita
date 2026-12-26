@@ -104,6 +104,15 @@ class PackedDeploy(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "directory"):
             mepak.members(path)
 
+    def test_packed_filters_cannot_hide_level_inputs(self):
+        out = self.root / "out"
+        for name in ("levels.vlp", "levels.mirror", "levels.reach", "E0/scene/Map.vsc", "L1/scene/Sub.vsc.vsl"):
+            path = out / "sp02" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"required")
+            with self.subTest(name=name), self.assertRaisesRegex(release.Refused, "install would omit"):
+                mepak.prepare(self.root, out, dict(chapters=["sp02"], host_only=[path.suffix]))
+
     def setup_release(self):
         host = Path(os.environ.get("ME_MEPAK_HOST", Path.cwd())).resolve()
         if not all((host / t).is_file() for t in mepak.TOOLS):
@@ -133,6 +142,7 @@ class PackedDeploy(unittest.TestCase):
             cook = ('F="$OUT/$CHAPTER"; mkdir -p "$F/E0/scene" "$F/E0/plain"; '
                     'cp "$SRC/Test.upk" "$F/E0/plain/"; cp "$SRC/bank" "$F/audio.vap"; '
                     'echo map | tee "$F/levels.vlp" > "$F/E0/scene/Map.vsc"; '
+                    'echo mirror > "$F/levels.mirror"; echo reach > "$F/levels.reach"; '
                     'echo levels > "$F/chapter.tsv"; echo report > "$F/report.tsv"')
             config = dict(repo=str(repo), work=str(work), out=str(out), game=key + ".json",
                           chapters=[chapter], data="ux0:/data/me", app="ux0:/app/X", protect=["save"],
@@ -196,7 +206,7 @@ class PackedDeploy(unittest.TestCase):
         self.assertIn(f"at byte {card.BLOCK}", call("install", "sp02", "install"))
         call("install", "sp02", "verify", "--full")
         archive = data / "sp02.mepak"
-        self.assertIn("chapter.tsv", mepak.members(archive))
+        self.assertTrue({"chapter.tsv", "levels.mirror", "levels.reach"} <= mepak.members(archive))
         self.assertNotIn("report.tsv", mepak.members(archive))
         with archive.open("r+b") as f:
             f.seek(-1, 2)

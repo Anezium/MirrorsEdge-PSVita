@@ -1,0 +1,50 @@
+# Optional packed releases
+
+Run these commands from the repository root. Supply the usual base configuration,
+then a single chapter configuration for the same commit. Give each its own work folder.
+
+```sh
+python3 tools/deploy/release.py "$BASE_CONFIG" "$COMMIT" --mepak
+python3 tools/deploy/release.py "$CHAPTER_CONFIG" "$COMMIT" --mepak
+```
+
+Omit `--mepak` for the default loose release. The cook, presence checks, scene checks
+and QA still use the loose files in `OUT`. Keep that tree for verification. After the
+gates pass, the release builds the install tree in `WORK/mepak`, verifies every member
+and records its manifest in the release receipt. The older `ME_MEPAK_OUT` export is
+for individual comparisons and is disabled for this pass.
+
+* `base.mepak` provides the shared files, tutorial and both prologue zones at the data root.
+* Each streamed chapter gets a separate archive such as `sp02.mepak`. Only these
+  chapters undergo UPK stripping and collision rekeying. The archive retains all
+  zone aliases of shared files and stores their content once.
+* Films, switches and the app stay outside the archives. Each archive must fit in
+  2,147,483,647 bytes. Keep the same runtime and cook revision throughout.
+
+The installer selects the layout from the receipt. Its optional `--mepak` switch
+refuses a loose receipt. Install the base first, then use the chapter configuration.
+For a rehearsal, use an initialized **temporary card directory** for `CARD`.
+
+```sh
+python3 tools/deploy/install.py "$BASE_CONFIG" install --drive "$CARD" --mepak
+python3 tools/deploy/install.py "$CHAPTER_CONFIG" plan --drive "$CARD"
+python3 tools/deploy/install.py "$CHAPTER_CONFIG" install --drive "$CARD"
+python3 tools/deploy/install.py "$CHAPTER_CONFIG" verify --full --drive "$CARD"
+python3 tools/deploy/take-off-package.py "$CHAPTER_CONFIG" plan --drive "$CARD"
+python3 tools/deploy/take-off-package.py "$CHAPTER_CONFIG" remove --drive "$CARD"
+python3 tools/deploy/install.py "$BASE_CONFIG" verify --full --drive "$CARD"
+```
+
+Rerun an interrupted install. On a mounted drive it compares the existing
+`.part` prefix with the source, resumes at the last matching chunk and reads
+the entire file back before renaming it. FTP restarts an interrupted file.
+An edited loose override takes precedence at runtime. A data-root
+`loose_files.flag` keeps existing loose files during migration and disables
+every archive at boot. It requires a complete loose installation to play.
+
+Run the self-contained rehearsal with both host tools built. It creates its
+own small fixture and temporary card, then interrupts the installer mid-copy.
+
+```sh
+ME_MEPAK_HOST="$PWD/build" python3 tests/tool/test_mepak_deploy.py -v
+```

@@ -328,11 +328,17 @@ def load(config, override=""):
         if packed:
             raise Refused("packed release has no archives")
         check_level_pack(config, files, receipt)
-    for chapter in {name.partition("/")[0] for name in files if name.count("/") == 1 and name.endswith(LEVEL_PACK)}:
-        for name in files:
-            if name not in sent and re.fullmatch(chapter + r"/(?:levels\.(?:vlp|reach)|chapter\.tsv|[EL]\d+/.*\.vsc(?:\.vsl)?)", name):
-                raise Refused("install would omit " + name)
+    check_level_files(files, sent)
     return out, files, text, receipt, app
+
+
+def check_level_files(files, sent, *, packing=False):
+    """Preserve level inputs when host-only filters are applied to the loose stage."""
+    for chapter in {name.partition("/")[0] for name in files if name.count("/") == 1 and name.endswith(LEVEL_PACK)}:
+        required = re.compile(re.escape(chapter) + r"/(?:levels\.(?:vlp|reach)|chapter\.tsv|[EL]\d+/.*\.vsc(?:\.vsl)?)")
+        for name in files:
+            if name not in sent and (required.fullmatch(name) or (packing and name == chapter + "/levels.mirror")):
+                raise Refused("install would omit " + name)
 
 
 # Which zone folder gives a package that several of them hold: Sp01VitaSession::prepare_chapter_content decides on

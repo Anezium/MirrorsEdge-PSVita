@@ -54,7 +54,7 @@ def view(work, archives):
 
 
 def prepare(work, out, config):
-    from install import cleaned_chapters, shipped
+    from install import check_level_files, cleaned_chapters, shipped
     from release import EBOOT, MANIFEST, RECEIPT, digests
 
     host = work / "host"
@@ -65,6 +65,7 @@ def prepare(work, out, config):
     # Validate the normal once rules. Keep all aliases in the virtual view.
     shipped(files, config)
     data = set(shipped(files, dict(config, once=[])))
+    check_level_files(files, data, packing=True)
     cleaned_chapters(config, data)
     chapters = {c for c in config["chapters"] if STORY.fullmatch(c)}
     package = config.get("package")
