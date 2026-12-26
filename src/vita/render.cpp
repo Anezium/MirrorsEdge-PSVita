@@ -5522,7 +5522,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 #ifdef ME_VITA
     pipe_times_.present.add(sceKernelGetProcessTimeWide() - queue_start);
     if (pipe_ && queued < 0) {
-        wait_previous_frame();
+        sceGxmFinish(context_);
         throw std::runtime_error("GPU pipeline display submission failed");
     }
 #else

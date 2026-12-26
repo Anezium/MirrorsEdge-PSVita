@@ -43,6 +43,8 @@ The existing restore, cast reset, atlas release, film teardown, menu and shutdow
 A screen film waits before handing the former front to its worker. Particle eviction excludes unretired
 readers. Hits, half-resolution smoke and distortion still wait for the preceding reader when needed.
 The display queue retains its own sync objects. A fragment notification does not release a scanout buffer.
+After early snapshot release, a failed display submission drains GXM and throws. Presentation collection
+waits for the next synchronized point because the game thread can already update the zone timing queue.
 
 ## Proof
 The six `gpu_pipeline_` host cases exercise bank reuse, repeated table bindings, exposure metadata, legacy
