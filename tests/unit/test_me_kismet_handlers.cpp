@@ -156,6 +156,8 @@ TEST(me_kismet_collection_waits_before_firing_finished) {
     const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
     if (!data || !plain) { amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN"); return; }
     OneMap game("Mall_Mall_Spt", data, plain);
+    auto* request = static_cast<Function*>(game.rt.linker.find("Engine.WorldInfo.ForceGarbageCollection", "Function"));
+    CHECK(request && game.rt.vm->native_of(request));
     auto& w = *game.world;
     w.begin_play();
     auto& k = *w.kismet();

@@ -1655,6 +1655,13 @@ void n_IsLoadingWonderlandDressPackage(Vm& vm, Frame& f, Object* pawn, uint8_t* 
                        w.get_byte(pawn, "PendingWonderlandDress") == dress);
 }
 
+// WorldInfo.ForceGarbageCollection (0x00b51af0) can also come from a controller without a UI.
+// Departing levels already queue their objects. The Kismet action waits for that queue.
+void n_ForceGarbageCollection(Vm& vm, Frame& f, Object*, uint8_t*) {
+    vm.get_bool(f);
+    vm.finish(f);
+}
+
 // AWorldInfo::NotifyMatchStarted (0x00c108f0). GameInfo.StartMatch asks for the startup and the beginning of the levels
 // that are in. No script asks for `loaded`: the world sends LevelLoaded itself when a level comes in.
 void n_NotifyMatchStarted(Vm& vm, Frame& f, Object*, uint8_t* r) {
@@ -8143,6 +8150,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AliceGameInfo.getAliceGameEngine", n_GetAliceGameEngine),
         NATIVE_CASE("Engine.GameInfo.GetGameEngine", n_GetGameEngine),
         NATIVE_CASE("AliceGame.AlicePawn.UpdateAliceDressLoading", n_UpdateAliceDressLoading),
+        NATIVE_CASE("Engine.WorldInfo.ForceGarbageCollection", n_ForceGarbageCollection),
         NATIVE_CASE("Engine.WorldInfo.NotifyMatchStarted", n_NotifyMatchStarted),
         NATIVE_CASE("Engine.WorldInfo.IsInSeamlessTravel", n_IsInSeamlessTravel),
         NATIVE_CASE("GFxUI.GFxMovie.Start", n_GFxMovieStart),

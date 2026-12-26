@@ -508,13 +508,6 @@ void ConditionalPropagateEnabledState(Vm& vm, Frame& f, Object* self, uint8_t* o
     }
     if (out) put_bool(out, any);
 }
-// WorldInfo.ForceGarbageCollection 0x00b51af0: the next tick collects the objects that nobody holds. Here the levels are
-// given back when they leave, so a pause has nothing to wait for.
-// 0x00b51af0
-void NothingToCollect(Vm& vm, Frame& f, Object* self, uint8_t* out) {
-    vm.get_bool(f);
-    vm.finish(f);
-}
 // Ts.TsSystem.GetLastError 0x0119a550: nothing here fails behind the back of a scene
 void NoError(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
@@ -624,7 +617,6 @@ void add_natives(Runtime& r) {
             r.vm.register_native(native.path, native.run);
         }
     const struct { const char* path; NativeFn run; } natives[] = {
-        {"Engine.WorldInfo.ForceGarbageCollection", NothingToCollect},
         {"Engine.UIScreenObject.ActivateState", ActivateState},
         {"Engine.UIScreenObject.DeactivateState", DeactivateState},
         {"Engine.UIScreenObject.ActivateStateByClass", ChangeStateByClass<activate_class>},
