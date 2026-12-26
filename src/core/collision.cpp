@@ -34,6 +34,7 @@
 #include "me_navigation.h"
 #include "object_set.h"
 #include <map>
+#include <optional>
 #include <tuple>
 #include <stdexcept>
 
@@ -3327,7 +3328,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                                                 const Vec3* requested_delta, const LineTraceQuery* query,
                                                 const uint32_t* candidates, size_t candidate_count,
                                                 alc3::ProjectionCache* projections,
-                                                uint32_t* blocking_instance) const {
+                                                uint32_t* blocking_instance, const ComponentTimes* times) const {
     const Vec3& motion = requested_delta ? *requested_delta : dir;
     const auto& view = *instanced_;
     if (candidates && !candidate_count && !view.tile_count && instanced_movers_.empty() && !view.solids) return {};
@@ -3337,9 +3338,10 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     // part of a line the time that the component of the PC reports. Many of those are 0, so the order decides more often.
     float best = 1.0f, first_time = 1.0f;
     uint32_t best_rank = UINT32_MAX;
-    const ComponentTimes component_times(part == LineTraceQuery::Part::All ? Vec3{1, 0, 0} : dir,
-                                         extent.x == 0.f && extent.y == 0.f && extent.z == 0.f);
-    const auto* times = part == LineTraceQuery::Part::All ? nullptr : &component_times;
+    // Direct queries (including a ray hint) may arrive without a world trace.
+    std::optional<ComponentTimes> local;
+    if (!times && part != LineTraceQuery::Part::All)
+        times = &local.emplace(dir, extent.x == 0.f && extent.y == 0.f && extent.z == 0.f);
     const auto closer_than_best = [&](float time, uint32_t rank, const Group& group) {
         if (!times) return time < best || (time == best && rank < best_rank);
         if (hit.hit && hit.component == group.component && hit.source == CollisionSource(group.source))
@@ -4426,19 +4428,22 @@ CollisionHit CollisionGeometry::trace_level(const Vec3& start, const Vec3& end, 
                                             bool cull_backfaces, SweepContact contact,
                                             const Vec3* requested_delta, const LineTraceQuery* query,
                                             const uint32_t* candidates, size_t count,
-                                            alc3::ProjectionCache* projections) const {
+                                            alc3::ProjectionCache* projections, const ComponentTimes* times) const {
     CollisionHit hit;
     const Vec3 delta = requested_delta ? *requested_delta : sub(end, start);
+    const bool ray = extent.x == 0.f && extent.y == 0.f && extent.z == 0.f;
+    const auto part = query ? query->part : LineTraceQuery::Part::All;
+    std::optional<ComponentTimes> local;
+    if (!times && part != LineTraceQuery::Part::All) times = &local.emplace(delta, ray);
     const size_t before = query && query->hits ? query->hits->size() : 0;  // the contacts of other levels
     if (instanced_) {
         hit = query_instanced(start, delta, extent, only_component, min_normal_z,
-                              cull_backfaces, false, false, contact, requested_delta, query, candidates, count, projections);
+                              cull_backfaces, false, false, contact, requested_delta, query, candidates, count, projections, nullptr, times);
     } else if (stats_.bvh_nodes) {
         float best = 1.f;
         trace_node(0, start, delta, SlabDirection(delta), extent, 1.f, &best, &hit, only_component, min_normal_z,
                    cull_backfaces, contact, requested_delta, query);
     }
-    const bool ray = extent.x == 0.f && extent.y == 0.f && extent.z == 0.f;
     if (ray) {
         bsp_contact_at_start(hit, start, delta);
         if (query && query->hits)
@@ -4450,11 +4455,9 @@ CollisionHit CollisionGeometry::trace_level(const Vec3& start, const Vec3& end, 
         if (query->hits) for (size_t i = before; i < query->hits->size(); ++i) name_materials((*query->hits)[i], ray);
     }
     // One component against another, as in query_instanced.
-    const auto part = query ? query->part : LineTraceQuery::Part::All;
-    if (part == LineTraceQuery::Part::Bsp) return hit;
-    const ComponentTimes times(part == LineTraceQuery::Part::All ? Vec3{1, 0, 0} : delta, ray);
+    if (part == LineTraceQuery::Part::Bsp || (moving_brushes_.empty() && replacement_meshes_.empty())) return hit;
     const auto time_of = [&](const CollisionHit& h) {
-        return part == LineTraceQuery::Part::All ? h.time : times.of(h.time, h.source);
+        return times ? times->of(h.time, h.source) : h.time;
     };
     for (const auto& brush : moving_brushes_) {
         if (!brush->admits(only_component, extent)) continue;
