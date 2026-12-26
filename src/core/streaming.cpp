@@ -986,7 +986,8 @@ struct Streaming::Slice {
     LevelStreamGate::Ticket gate = 0;
     size_t pending_clear = size_t(-1);
     ArrivalProfile profile;
-    bool paced = false, refresh = false;
+    bool paced = false;
+    Ahead option = Ahead::Normal;
     uint64_t prepared_records = 0, name_records = 0;
     size_t resident = 0;  // of the reader's result
     // A prediction binds only what outlives every level. The game may already
@@ -1042,13 +1043,13 @@ bool Streaming::owns_display_ticket(LevelStreamGate::Ticket ticket) const {
     return false;
 }
 
-bool Streaming::prepare_after(const std::string& visible, const std::string& target, bool paced, bool refresh) {
+bool Streaming::prepare_after(const std::string& visible, const std::string& target, bool paced, Ahead option) {
     const auto* from = state_.find(visible);
     const auto* to = state_.find(target);
     if (!from || !to || from == to || !files_.count(to->package) || preparing()) return false;
     const size_t index = size_t(to - state_.levels().data());
     for (const auto& hint : hints_) if (hint.target == index) return false;
-    hints_.push_back({size_t(from - state_.levels().data()), index, paced, refresh});
+    hints_.push_back({size_t(from - state_.levels().data()), index, paced, option});
     return true;
 }
 
@@ -1272,7 +1273,7 @@ void Streaming::prepare_ahead() {
         // An earlier level can supply an import that was missing at prediction.
         // Reuse the read and rebuild privately during its publication visits.
         // One retry per hint. Admission still checks the final bindings.
-        if (next->refresh && next->phase == Slice::Ready && timed && units &&
+        if (next->option == Ahead::Refresh && next->phase == Slice::Ready && timed && units &&
             next->revision != lk_.binding_revision() && place(next)->wanted && !expired(wanted_deadline_)) {
             if (can_admit(*next)) next->revision = lk_.binding_revision();
             else {
@@ -1348,7 +1349,7 @@ void Streaming::prepare_ahead() {
             package_diagnostics_.push_back(format("stream ahead f%d %s begin", frame_,
                 levels[next.index].package.c_str()));
             for (auto& hint : hints_) if (hint.target == next.index) {
-                job->refresh = hint.refresh;
+                job->option = hint.option;
                 hint.attempted = true;
                 if (hint.since >= 0) job->born = hint.since;
             }
@@ -2094,6 +2095,10 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
             } else arrivals_.prepare(levels);
             log_slice("collision", name, unsigned(pre.objects.size()), after);
             debit(unsigned(pre.objects.size()));
+            // The bind used this visit's budget. Finish its startup on the next tick,
+            // then count the normal interval before the next level can take a turn.
+            if (job.admitted && job.option == Ahead::Resume && deadline && !remaining && visits_.eligible())
+                job.held_up = true;
             if (deadline && !visits_.eligible() && !player_held_) remaining = 0;
             if (arrivals_.ask && !decode_ahead_slow) {
                 // The bind has used the time of this tick, so the next ones ask. A visit with time left goes on there.

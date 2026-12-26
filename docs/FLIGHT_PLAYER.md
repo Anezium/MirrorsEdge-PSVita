@@ -296,12 +296,12 @@ pool faults.
 
 | Chapter | Seed | Last checkpoint | Default ticks | Deaths | `keep_ours` ticks | Deaths |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
-| Mall | 1 | LastCP | 26,090 | 1 | 25,894 | 1 |
+| Mall | 1 | LastCP | 26,043 | 1 | 25,839 | 1 |
 | Factory | 2 | Pursuit_chase_end | 19,351 | 0 | 19,099 | 0 |
 
 In `mall.route`, approach the first disarm from the roof, keeping the weapon to clear the high walk.
-Prepare the second half of the atrium while crossing the loading bay. Pause at the corner before the shutter
-to give the last background level time to appear. After the fan, take the swing and stay on the suspended
+Prepare the second half of the atrium while crossing the loading bay. Run straight through the corner before the shutter.
+The [first background finishes its visit](engine/platform-level-preparation.md) in time for the second. After the fan, take the swing and stay on the suspended
 platform to reach the last vent above the optional fight at CP_afterSWAT.
 
 In `factory.route`, go north of the fans and drop to the outside shelf. The ladder on the far side of the

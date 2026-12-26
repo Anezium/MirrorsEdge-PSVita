@@ -135,8 +135,12 @@ class SprintTest(unittest.TestCase):
             with self.subTest(level=level):
                 self.assertEqual(hints[level][0], "Scraper_SB02_Mus")
 
+    def test_mall_keeps_the_visit_open_for_the_first_background(self):
+        self.assertIn("resume", self.hints("mall")["Mall_Mall_Bac"][1])
+
     def test_the_route_keeps_running_across_the_load(self):
-        for chapter, start, end in (("factory", "3290 -2220", "2750 -2210"),
+        for chapter, start, end in (("mall", "-46250 10350", "-47100 10300"),
+                                    ("factory", "3290 -2220", "2750 -2210"),
                                     ("factory", "-570 5830", "-1010 5830"),
                                     ("shard", "-8060 2820", "-7640 2820")):
             with self.subTest(chapter=chapter, start=start):

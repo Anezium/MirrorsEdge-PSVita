@@ -2059,8 +2059,13 @@ void Sp01VitaSession::prepare_chapter_content() {
             if (!(row >> trigger >> target)) continue;
             if (row >> mode && mode != "paced") continue;
             std::string mark;
-            if (row >> mark && mark != "refresh" && (mark != "trial" || !ahead_trial)) continue;
-            stream.prepare_after(trigger, target, mode == "paced", mark == "refresh");
+            auto option = Streaming::Ahead::Normal;
+            if (row >> mark) {
+                if (mark == "refresh") option = Streaming::Ahead::Refresh;
+                else if (mark == "resume") option = Streaming::Ahead::Resume;
+                else if (mark != "trial" || !ahead_trial) continue;
+            }
+            stream.prepare_after(trigger, target, mode == "paced", option);
         }
     }
     story_->streaming->set_loader([files = std::move(files), spec = chapter_, root = runtime_.data_root](

@@ -4,7 +4,7 @@ kind: platform
 scope: engine
 status: host-proven
 commits: [71ee733a, 586fb982, 21fe0a79, 658351ad, 04368c66, 4bb93867, a519732b, 34e2a9c3]
-files: [src/core/streaming.h, src/core/streaming.cpp, src/core/linker.cpp, src/core/linker.h, src/core/async_package_loader.cpp, src/core/async_package_loader.h, src/core/me_sp01.cpp, src/vita/me_sp01_vita.cpp, src/vita/scene_app.cpp, tools/console_stream_model.py, tools/me_console_stream.h, tools/flight_stream_route.py, tools/stream_ahead.py, tools/routes/jacknife.stream-ahead.txt, tools/routes/jacknife.console-stream.txt, tests/tool/test_stream_ahead.py, tools/routes/flight.stream-ahead.txt, tools/routes/flight.console-stream.txt, tests/tool/test_flight_departures.py, tests/unit/test_me_campaign.cpp, tests/unit/test_me_sp01_vita.cpp, tools/routes/factory.stream-ahead.txt, tools/routes/shard.stream-ahead.txt]
+files: [src/core/streaming.h, src/core/streaming.cpp, src/core/linker.cpp, src/core/linker.h, src/core/async_package_loader.cpp, src/core/async_package_loader.h, src/core/me_sp01.cpp, src/vita/me_sp01_vita.cpp, src/vita/scene_app.cpp, tools/console_stream_model.py, tools/me_console_stream.h, tools/flight_stream_route.py, tools/stream_ahead.py, tools/routes/jacknife.stream-ahead.txt, tools/routes/jacknife.console-stream.txt, tests/tool/test_stream_ahead.py, tools/routes/flight.stream-ahead.txt, tools/routes/flight.console-stream.txt, tests/tool/test_flight_departures.py, tests/unit/test_me_campaign.cpp, tests/unit/test_me_sp01_vita.cpp, tools/routes/factory.stream-ahead.txt, tools/routes/shard.stream-ahead.txt, tools/routes/mall.stream-ahead.txt]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -43,6 +43,14 @@ connector appear. In the arena the script is already prepared when the request a
 `A_VO_SP06_2`, changing an import of `Factory_Arena_Spt`. Use `refresh` on this script to rebuild it while the
 arena starts. Waiting for the script's own turn delayed the last two levels beyond the corridor.
 `me_campaign_arena_refreshes_the_prepared_script_before_its_turn` exercises this change with the retail packages.
+
+At the Mall shutter both backgrounds were ready before the request. Binding the first one used up
+the tick. Its startup waited for another visit, leaving too little time for the second background.
+On a line ending in `paced resume`, an admitted level that finishes binding in an eligible visit
+with no time left keeps that visit open for startup. The next level still waits the full interval.
+This uses the existing reader and display checks. The option has no effect on a cold load, a
+rejected prediction or a run without a time budget. In `me_campaign_prepared_visit_resumes_after_collision`
+startup moved from tick 19 to tick 9 after a bind on tick 8.
 
 A trigger must stay visible until the game asks for its target. `Escape_St1` as the trigger of the plaza did not: it
 leaves 750 ticks before.

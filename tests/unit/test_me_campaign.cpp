@@ -648,7 +648,7 @@ Object* map_export(World& world, int id) {
 
 // Use the retail directory and real package linker, with injectable phase
 // callbacks and no gameplay. The full Session exchange is exercised below.
-enum class BatchCase { Slice, Room, Visit, Reads, Share, Wait, Reader, ReaderLate, ReaderAtOnce, Ahead, Code, CodeCold, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
+enum class BatchCase { Slice, Room, Visit, Reads, Share, Wait, Resume, Reader, ReaderLate, ReaderAtOnce, Ahead, Code, CodeCold, Held, HeldCold, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
 
 void batch_case(BatchCase mode, int binding_steps = 0) try {
     const auto* data = std::getenv("ME_SP01_DATA");
@@ -913,6 +913,31 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
             CHECK(stream.release_request(name));
             for (int i = 0; i < 60 && stream.level_loaded(name); ++i) stream.tick(++frame);
         }
+        return;
+    }
+    if (mode == BatchCase::Resume) {
+        auto model = std::make_shared<StreamModel>();
+        model->record_us["collision"] = 20000;  // no room left for startup in this visit
+        stream.simulate(model);
+        stream.set_stock_kismet_actions(true);
+        stream.set_slice_units(8192);
+        stream.set_package_files({{first, (fs::path(plain) / (first + ".upk")).string()}});
+        CHECK(stream.prepare_after(resident, first, true, Streaming::Ahead::Resume));
+        int frame = 0, bound = 0, starts = 0;
+        stream.set_arrival_hooks({[&](const Levels&) { bound = frame; },
+                                  [&](const Levels&) { ++starts; }, ignore});
+        auto step = [&] {
+            stream.set_tick_end(uint64_t(model->now_us) + 11069);
+            stream.tick(++frame);
+        };
+        while (!stream.prepared() && frame < 500) step();
+        CHECK(stream.prepared());
+        CHECK(stream.request(first, true));
+        while (!bound && frame < 600) step();
+        CHECK(bound && !starts && !stream.level_visible(first));
+        while (!stream.level_visible(first) && frame < 700) step();
+        CHECK_EQ(starts, 1);
+        CHECK_EQ(frame, bound + 1);
         return;
     }
     if (mode == BatchCase::Wait) {
@@ -2081,6 +2106,7 @@ TEST(me_campaign_model_read_waits_for_the_display_reader) {
     batch_case(BatchCase::Reads, 8);
 }
 TEST(me_campaign_requested_level_stays_in_a_room_that_nearly_holds_its_time) { batch_case(BatchCase::Share); }
+TEST(me_campaign_prepared_visit_resumes_after_collision) { batch_case(BatchCase::Resume); }
 TEST(me_campaign_budget_rises_while_the_game_waits) { batch_case(BatchCase::Wait); }
 TEST(me_campaign_start_waits_for_the_reader_between_visits) { batch_case(BatchCase::Reader); }
 TEST(me_campaign_start_goes_on_without_a_late_reader) { batch_case(BatchCase::ReaderLate); }
@@ -2117,7 +2143,7 @@ TEST(me_campaign_arena_refreshes_the_prepared_script_before_its_turn) {
     stream.set_package_files({{arena, (fs::path(plain) / (arena + ".upk")).string()},
                               {script, (fs::path(plain) / (script + ".upk")).string()}});
     CHECK(stream.prepare_after("Factory_Arena_Slc", arena, true));
-    CHECK(stream.prepare_after("Factory_Arena_Slc", script, true, true));
+    CHECK(stream.prepare_after("Factory_Arena_Slc", script, true, Streaming::Ahead::Refresh));
     int frame = 0;
     auto step = [&] {
         stream.set_tick_end(uint64_t(model->now_us) + 11069);

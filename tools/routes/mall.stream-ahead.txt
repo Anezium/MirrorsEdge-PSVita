@@ -13,7 +13,8 @@ Mall_R1-R2_Slc Mall_R1-R2_Lgts paced
 # The loading bay leads into the two halves of the atrium and the roof duct.
 Mall_Mall_Lgts_Pt1 Mall_Mall_Art_Pt2 paced
 Mall_Mall_Lgts_Pt1 Mall_Mall_Lgts_Pt2 paced
-Mall_Mall_Lgts_Pt1 Mall_Mall_Bac paced
+# Both backgrounds are ready. Finish the first bind before the shutter.
+Mall_Mall_Lgts_Pt1 Mall_Mall_Bac paced resume
 Mall_Mall_Lgts_Pt1 Mall_Mall-Roof_Bac paced
 Mall_Mall_Art_Pt2 Mall_Mall-Roof_Slc paced
 Mall_Mall_Art_Pt2 Mall_Mall-Roof_Spt paced
