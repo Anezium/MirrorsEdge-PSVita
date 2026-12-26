@@ -244,6 +244,16 @@ echo went on"""
                 if said:
                     self.assertEqual(done.stdout.split(), said)
 
+    def test_flight_adds_the_stair_poster_only_with_the_pattern_lists(self):
+        part = self.cook[self.cook.index("EDGE=$(pattern edge)"):self.cook.index("streamed_zones sp01b")]
+        run = 'set -eu\npattern() { :; }\n' + part + 'echo "$ZONE_OPTIONS"'
+        poster = ROOT / "tools/routes/flight.billboards.tsv"
+        self.assertIn("ad|M_Advertisement.04.MI_Ad_04_4-1_ColC_Pink\t512", poster.read_text(encoding="utf-8").splitlines())
+        for disabled in ("", "1"):
+            args = subprocess.check_output(["bash", "-c", run], text=True,
+                                           env={**os.environ, "ME_NO_PATTERNS": disabled, "SRC": str(ROOT)})
+            self.assertEqual("--patterns " + str(poster) in args, not disabled)
+
     def test_a_missing_list_of_patterns_stops_the_cook_at_once(self):
         # g19 was cooked without its two lists, with a warning only: the floor of a footbridge came out blurred.
         cook = (RECIPE / "cook.sh").read_text(encoding="utf-8")

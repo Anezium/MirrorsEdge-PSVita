@@ -942,6 +942,15 @@ TEST(me_sp00_roof_irradiance_and_display_histogram) {
     CHECK(roofs == 2);
 }
 
+TEST(me_scene_billboard_limit_applies_to_one_material_in_all_its_zones) {
+    using amr::me::ads::picture_limit;
+    const std::map<std::string, int> chosen{{"ad|M.Sign", 512}, {"M.Other|Mesh|0", 256}};
+    CHECK_EQ(picture_limit(128, "M.Sign", chosen), 512);
+    CHECK_EQ(picture_limit(128, "M.Other", chosen), 128);
+    CHECK_EQ(picture_limit(128, "M.Sign", {}), 128);
+    CHECK_EQ(picture_limit(512, "M.Sign", {{"ad|M.Sign", 256}}), 512);
+}
+
 TEST(me_scene_billboard_sampling_and_mips) {
     using namespace amr;
     using namespace amr::me;

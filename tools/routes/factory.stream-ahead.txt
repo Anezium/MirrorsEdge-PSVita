@@ -4,18 +4,20 @@ Factory_Roof Factory_Roof-Lbay_Spt paced
 Factory_Roof Factory_Roof-Lbay_Aud paced
 Factory_Roof Factory_Roof-Lbay_Slc_Lgts paced
 # Stage the conveyor hall before dropping from the steam room.
+Factory_Lbay-Facto_Slc_Lgts Factory_Facto paced
 Factory_Lbay-Facto_Slc_Lgts Factory_Facto_Art paced
 Factory_Lbay-Facto_Slc_Lgts Factory_Facto_Aud paced
 Factory_Lbay-Facto_Slc_Lgts Factory_Facto_Spt paced
 Factory_Lbay-Facto_Slc_Lgts Factory_Facto_Lgts paced
-Factory_Facto_Art Factory_Facto-Arena_Slc paced
-Factory_Facto_Art Factory_Facto-Arena_Spt paced
-Factory_Facto_Art Factory_Facto-Arena_Aud paced
-Factory_Facto_Art Factory_Facto-Arena_Slc_Lgts paced
+Factory_Lbay-Facto_Slc_Lgts Factory_Facto-Arena_Slc paced
+Factory_Lbay-Facto_Slc_Lgts Factory_Facto-Arena_Spt paced
+Factory_Lbay-Facto_Slc_Lgts Factory_Facto-Arena_Aud paced
+Factory_Lbay-Facto_Slc_Lgts Factory_Facto-Arena_Slc_Lgts paced
 # The stairs and service corridor end at the training lift.
 Factory_Arena_Slc Factory_Arena paced
 Factory_Arena_Slc Factory_Arena_Art paced
-Factory_Arena_Slc Factory_Arena_Spt paced
+# The arena brings a voice package that the prepared script imports.
+Factory_Arena_Slc Factory_Arena_Spt paced refresh
 Factory_Arena_Slc Factory_Arena-Pursu_Slc paced
 Factory_Arena_Slc Factory_Arena-Pursu_Spt paced
 Factory_Arena_Slc Factory_Arena-Pursu_Aud paced

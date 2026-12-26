@@ -4,7 +4,7 @@ kind: rule
 scope: engine-in-game-file
 status: host-proven
 commits: [d0df2538, de95c922, c97369c9]
-files: [tools/me_spread_layer.h, tools/me_lightmaps.h, tools/me_diffuse_material.h, tools/me_sp01_cook.cpp, tools/me_texture_need.cpp, tools/me_pattern_choice.py, tools/deploy/recipes/cook.sh, tools/deploy/recipes/complete.py]
+files: [tools/me_spread_layer.h, tools/me_ad_material.h, tools/routes/flight.billboards.tsv, tools/me_lightmaps.h, tools/me_diffuse_material.h, tools/me_sp01_cook.cpp, tools/me_texture_need.cpp, tools/me_pattern_choice.py, tools/deploy/recipes/cook.sh, tools/deploy/recipes/complete.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -39,6 +39,26 @@ Without `--patterns` nothing changes. The release recipe reads the lists from `p
 folder. A list that is missing or names no surface stops the cook before any work, and `complete.py` stops a package in which no surface of a
 chapter has its pattern apart: g18 and g19 were cooked on a PC without the folder, and one line in a log was all that said so. `ME_NO_PATTERNS=1`
 cooks and accepts a package without the lists. `--no-budget` cooks a scene to compare with, for no console.
+
+### One picture on a billboard
+
+The poster beside the stairs to Centurian Plaza is on `StaticMeshActor_197` in `Escape_St1-Plaza_Slc`.
+Its material `M_Advertisement.04.MI_Ad_04_4-1_ColC_Pink` uses `M_Advertisement.04.T_Ad_04_4-1`.
+At tick 3,000 of the joined route resumed at Avenue, `me_texture_need --width 960` counted 71,678
+pixels of this picture with the default stick and 94,098 with `keep_ours`. The lettering on the beam
+is a [separate decal](rule-decals-from-stored-pieces.md).
+
+The billboard cook combines colour, dirt, metal and emission on one UV. It never enters the
+repeating pattern pass. Its diffuse limit left 128 × 32 texels for the whole picture.
+A second `--patterns` list, `tools/routes/flight.billboards.tsv`, names the material with an
+`ad|` prefix and the longest side to keep. This applies to every copy in E7 and E8, including the
+second panel in the same level. An unlisted ad keeps its usual limit. `ME_NO_PATTERNS=1` omits both lists.
+
+With the 512 × 128 picture the BC1 chain takes 43,680 bytes instead of 2,720, a single increase of
+40,960 bytes even while both zones are loaded. The Flight pack kept 1,236 textures. The texture pool
+used 11,338,512 bytes instead of 11,297,552 within the same 11,534,336 reserved. Total CDRAM reserved
+stayed at 82,051,072 bytes with 3,932,160 free in the largest block. The other material rows in E7
+and E8 compared byte for byte. These are host measurements of a packed cook.
 
 ## Why it is safe
 Same meshes, draws and shaders. The shader already multiplies the picture by the light, so the GPU does the same work for a pixel. The light that a surface

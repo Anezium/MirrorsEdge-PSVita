@@ -559,9 +559,10 @@ struct Cook {
                    std::to_string(info.opacity_clip) + "-" + asset_name(info.opacity_texture);
         }
         // The animated trail path indexes the original 64x256 mask.
-        const int cap = mat_name == "VH_BackdropVehicles.Airliner_01.M_AirlinerTrail" ? 256 :
+        int cap = mat_name == "VH_BackdropVehicles.Airliner_01.M_AirlinerTrail" ? 256 :
             is_backdrop_texture(obj->package->name(), mat_name) ? max_backdrop : max_diffuse;
         if (campaign && cap != max_diffuse) name = "Backdrop-" + name;
+        if (ad.mask) cap = ads::picture_limit(cap, mat_name, chosen);
         if (auto it = textures.find(name); it != textures.end()) return it->second;
         auto t = source(obj, cap);
         if (ad.mask) t = bake_ad(ad, t, [&](Object* layer) { return source(layer, cap); });
