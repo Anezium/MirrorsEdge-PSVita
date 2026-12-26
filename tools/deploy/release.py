@@ -234,6 +234,24 @@ def read_base(config, game, commit):
     return {"base": receipt["id"]}
 
 
+def replay_base(work, expected_id):
+    """Select the archive of the exact base release named by the chapter."""
+    receipt = json.loads((work / "receipt.json").read_text(encoding="utf-8"))
+    if receipt.get("id") != expected_id or identity(receipt) != expected_id:
+        raise Refused("the base release changed during the chapter cook")
+    if "mepak" not in receipt:
+        return None  # a previous packed output may still be beside this loose release
+    manifest = work / "mepak" / MANIFEST
+    archive = manifest.parent / "base.mepak"
+    raw = manifest.read_bytes() if manifest.is_file() else b""
+    if not raw or hashlib.sha256(raw).hexdigest() != receipt.get("manifest_sha256"):
+        raise Refused("the packed base manifest differs from its receipt")
+    files = parse_manifest(raw.decode("utf-8"))
+    if not archive.is_file() or digest(archive) != files.get(archive.name):
+        raise Refused("base.mepak missing or different from its manifest")
+    return archive
+
+
 def release(config, commit, *, packed=False):
     work = Path(config["work"]).expanduser()
     out, logs, receipt_path = Path(config["out"]).expanduser(), work / "logs", work / "receipt.json"
@@ -340,6 +358,9 @@ def release(config, commit, *, packed=False):
         if app_inventory(app_payload(config, work / "mepak", files)) != receipt["app_files"]:
             raise Refused("packing changed the app files")
         env["ME_PACK_GAME"] = config["game"]
+        if "base" in config:
+            archive = replay_base(Path(config["base"]).expanduser(), receipt["base"])
+            env["ME_PACK_BASE"] = str(archive) if archive else ""
         receipt["gates"].append(run("mepak-play", 'python3 "$SRC/tools/deploy/mepak_play.py"', env, logs))
         if digests(work / "mepak", skip=(MANIFEST,)) != files:
             raise Refused("the packed files changed during the route")

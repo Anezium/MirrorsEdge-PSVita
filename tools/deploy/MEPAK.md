@@ -13,9 +13,20 @@ and QA still use the loose files in `OUT`. Keep that tree for verification. Afte
 loose gates pass, the release builds the install tree in `WORK/mepak` and verifies
 every member. The older `ME_MEPAK_OUT` export is disabled for this pass.
 
-The final `mepak-play` gate runs the host player on the packed install tree. Flight
-uses the packed base and must reach Plaza in checkpoint order. Chapter packages
-use their configured route, their own archive and the usual chapter play checks.
+The final `mepak-play` gate uses the host player. For a base release it
+runs the tutorial through C33, The Edge through both prologue zones to
+SWAT_Response2, and Flight through Plaza, according to the chapters present.
+Each run checks the checkpoint order, the final result and the fault counters.
+
+For a separate chapter, the gate checks the base release ID, manifest and
+archive hash. It links only `base.mepak` and the chapter archive into a
+temporary card directory. Both archives are mounted there, so a loose file
+or switch in a build folder cannot override their contents. The chapter
+release still ships only its own files. If the base receipt describes a loose
+release, the player uses `WORK/stage/data` with the packed chapter. A missing
+or changed archive from a packed base stops the release. For standalone gate
+runs, `ME_PACK_BASE` can name the base archive directly.
+
 The player parses `chapter.tsv` before mounting anything, so the gate passes that
 file from the verified cook as a command-line argument. The level pack and stripped
 packages come from the archive. See `WORK/logs/mepak-play.log` for the result.

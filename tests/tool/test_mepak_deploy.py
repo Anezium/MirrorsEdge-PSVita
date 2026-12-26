@@ -84,20 +84,30 @@ if args[0] == "--chapters":
     assert args[2:4] == ["--chapter", "SP02"]
     args = args[4:]
 data, stage, route, report = map(Path, args[:4])
-assert stage.parent == work / "mepak"
-assert os.environ["ME_LEVEL_PACK"] == str(stage / "levels.vlp")
-assert not (stage / "levels.vlp").exists()
-assert not (stage / "E0/plain/Test.upk").exists()
-assert stage.with_suffix(".mepak").read_bytes()[:4] == b"MPK1"
 assert route.is_file()
-if stage.name == "sp01b":
+if route.name == "tutorial.route":
     assert data == work / "mepak" and (data / "base.mepak").is_file()
-    assert route == data / "flight.route"
+    assert stage == data / "sp00/collision" and "ME_LEVEL_PACK" not in os.environ
+    assert Path(os.environ["ME_CHARACTER_DIR"]) == data / "sp00/characters"
+    end = "C33"
 else:
-    assert stage.name == "sp02" and data == work / "stage/data"
-    assert args[4:] == ["Canals"] and os.environ["ME_ROUTE_SEED"] == "2"
-(work / "played").write_text(str(stage))
-end = "Plaza" if stage.name == "sp01b" else "Final"
+    assert os.environ["ME_LEVEL_PACK"] == str(stage / "levels.vlp")
+    assert not (stage / "levels.vlp").exists()
+    assert not (stage / "E0/plain/Test.upk").exists()
+    assert stage.with_suffix(".mepak").read_bytes()[:4] == b"MPK1"
+    if stage.name == "sp01b":
+        assert data == work / "mepak" and (data / "base.mepak").is_file()
+        assert route == data / "flight.route"
+        end = "Plaza"
+    else:
+        assert stage.name == "sp02" and args[4:] == ["Canals"] and os.environ["ME_ROUTE_SEED"] == "2"
+        if data != work / "stage/data":
+            assert stage == data / "sp02"
+            assert sorted(p.name for p in data.iterdir()) == ["base.mepak", "sp02.mepak"]
+            assert (data / "base.mepak").samefile(work.parent / "base/mepak/base.mepak")
+        end = "Final"
+with (work / "played").open("a") as played:
+    print(route.name, data, stage, file=played)
 if (work / "miss").exists():
     end = "Wrong"
 row = dict(hz=30, frame=10, checkpoint=end, line=0, result="pass", deaths=0, planned=0,
@@ -160,6 +170,8 @@ class PackedDeploy(unittest.TestCase):
         for name in ("flight_check.py", "chapter_play.py", "flight_stream_route.py"):
             shutil.copyfile(DEPLOY.parent / name, repo / "tools" / name)
         (repo / "player").write_text(PLAYER)
+        (repo / "tools/routes").mkdir()
+        (repo / "tools/routes/tutorial.route").write_text("check C33 1\n")
         (repo / "route").write_text("check Final 30\n")
         (repo / "console").write_text("times")
         shutil.copytree(DEPLOY.parent / "gates", repo / "tools/gates", ignore=shutil.ignore_patterns("__pycache__"))
@@ -221,7 +233,13 @@ class PackedDeploy(unittest.TestCase):
             call("release", key, "HEAD")
             self.assertFalse((work / "played").exists())
             call("release", key, "HEAD", "--mepak")
-            self.assertEqual((work / "played").read_text(), str(work / "mepak" / chapter))
+            played = (work / "played").read_text().splitlines()
+            if key == "base":
+                self.assertEqual([line.split()[0] for line in played], ["tutorial.route", "flight.route"])
+            else:
+                self.assertEqual(len(played), 1)
+                self.assertNotIn(str(work / "stage/data"), played[0])
+                self.assertIn("card/sp02", played[0])
             receipt = json.loads((work / "receipt.json").read_text())
             self.assertIn("mepak-play", [g["name"] for g in receipt["gates"]])
             self.assertIn("me_auto_player", receipt["tools"])
