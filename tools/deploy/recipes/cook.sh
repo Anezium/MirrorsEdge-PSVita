@@ -59,7 +59,7 @@ room; ( rm -rf menus; mkdir menus; python3 "$SRC/tools/me_unpack.py" -o "$S/menu
   $L/me_sp01_cook "$C" "$S/city" --backdrop TdMainMenu --light 512 --max-diffuse 256 --only scene && mkdir -p $O/menus/city && cp city/tdmainmenu/E0/scene/*.{vsc,vsl,vtex} $O/menus/city/ ) >menus.log 2>&1 & job menus.log
 # the pictures of the particles (docs/engine/format-particle-looks.md), from the packages of the effects
 room; ( $L/me_cook_particles "$C/plain" "$C/game" "$O/particles" && mv $O/particles/left.tsv particles-left.tsv ) >particles.log 2>&1 & job particles.log
-EDGE=$(pattern edge) ZONE_OPTIONS=$(pattern flight)
+EDGE=$(pattern edge) ZONE_OPTIONS="$(pattern flight) --mirrors"  # the tables of reflections.flag; the other files stay the same
 streamed_zones sp01b "$T" "$G" E0 E1 E2 E3 E4 E5 E6 E7 E8; ZONE_OPTIONS=
 gather
 room; ( ME_ALC_SEED_OUT=$T/sp01_z0/alc3.sources $L/me_sp01_cook "$T" "$T" $EDGE --zone all --max-diffuse 128 --only collision,scene >edge.log 2>&1
