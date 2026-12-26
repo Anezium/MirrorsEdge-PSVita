@@ -1,7 +1,11 @@
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <thread>
 #include <cstdlib>
 #include <fstream>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -12,6 +16,7 @@
 #include "temp_dir.h"
 #include "test.h"
 #include "vita/me_audio_bridge.h"
+#include "vita/mix_priority.h"
 #include "vita/me_hud_gxm.h"
 
 using namespace amr;
@@ -328,6 +333,61 @@ TEST(me_vita_glue_audio_deferred_boot_still_advances_the_mixer) {
     CHECK_EQ(audio_instance()->mixer().stats().frames, 50400u);
     bridge.shutdown();
     CHECK(!bridge.start_live_output());
+}
+
+TEST(me_vita_glue_audio_shutdown_waits_for_drain_priority_change) {
+    for (bool throws : {false, true}) for (bool refused : {false, true}) {
+        MixPriority priority;
+        std::atomic<bool> armed{false}, claimed{false}, waiting{false}, joined{false};
+        int retry = -1;
+        bool sent = false;
+        const auto until = [](auto ready) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (!ready() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+        };
+        AudioMixer mixer;
+        const bool threaded = mixer.configure_output(true, {});
+        CHECK(threaded);
+        if (!threaded) return;
+        mixer.set_output_sink([&](const int16_t*, size_t) { sent = true; },
+            [&](uint32_t frames, uint32_t) {
+                if (!frames) return 0u;
+                priority.begin(42);
+                armed = true;
+                until([&] { return claimed.load(); });
+                if (throws) throw std::runtime_error("mix failed after lowering priority");
+                return 0u;
+            }, [&] {
+                retry = priority.finish([&] {
+                    waiting = true;
+                    std::this_thread::yield();
+                });
+            });
+        mixer.tick(1.f / 30);
+        until([&] { return armed.load(); });
+        CHECK(armed.load());
+        // Hold the drain between claiming the ID and returning from the system
+        // call. The mixer must reach the wait even when it never calls the sink.
+        std::thread close([&] { mixer.shutdown_output(); joined = true; });
+        const bool rescued = priority.rescue([&](int id) {
+            claimed = true;
+            until([&] { return waiting || joined; });
+            CHECK_EQ(id, 42);
+            CHECK(waiting && !joined);
+            CHECK(!priority.rescue([](int) { return true; }));
+            return !refused;
+        });
+        close.join();
+        CHECK(rescued);
+        CHECK(sent == !throws);
+        CHECK_EQ(retry, refused ? 42 : 0);
+        CHECK(!priority.low());
+        CHECK(!priority.rescue([](int) { return true; }));
+        // A later mixer owns a different ID. Without a drain claim it restores itself.
+        priority.begin(77);
+        CHECK_EQ(priority.finish([] {}), 77);
+        CHECK(!priority.rescue([](int) { return true; }));
+    }
 }
 
 TEST(me_vita_glue_audio_mix_below_the_skin_keeps_the_same_frames) {

@@ -123,6 +123,7 @@ std::unique_ptr<PackageFile> PackageFile::open(const std::string& path, std::str
     }
     auto pf = std::unique_ptr<PackageFile>(new PackageFile(context));
     pf->file_ = f;
+    pf->filename_ = path.substr(path.find_last_of("/\\:") + 1);
     pf->size_ = uint64_t(n);
     pf->version_ = version;
     return pf;
@@ -203,10 +204,31 @@ const char* const kIoHistLabels[8] = {"<=1K", "<=4K", "<=16K", "<=64K",
 uint64_t package_disk_bytes() { return owner_package_context().io.disk_bytes; }
 uint64_t package_disk_reads() { return owner_package_context().io.reads; }
 
-void package_account_read(IoCounters& io, size_t bytes, uint64_t read_us) {
+IoCounters begin_tick_io() {
+    auto& io = owner_package_context().io;
+    io.max_us = 0;
+    io.max_file[0] = 0;
+    return io;
+}
+
+static void account_time(IoCounters& io, uint64_t us, const char* file) {
+    io.read_us += us;
+    if (us <= io.max_us) return;
+    io.max_us = us;
+    std::snprintf(io.max_file, sizeof io.max_file, "%s", file);
+}
+
+struct PackageReadTimer {
+    IoCounters& io;
+    const char* file;
+    uint64_t start = activation_clock();
+    ~PackageReadTimer() { account_time(io, activation_clock() - start, file); }
+};
+
+void package_account_read(IoCounters& io, size_t bytes, uint64_t read_us, const char* file) {
     io.disk_bytes += bytes;
     ++io.reads;
-    io.read_us += read_us;
+    account_time(io, read_us, file);
     ++io.hist[size_bucket(bytes)];
 }
 IoCounters io_counters() { return owner_package_context().io; }
@@ -257,7 +279,7 @@ bool PackageFile::fill(uint64_t offset, size_t n) {
     // The game's packages are far below 2 GiB, so long holds the offset on the
     // Vita as well (32-bit long, no large-file offsets needed).
     ArrivalZone read(ArrivalPhase::Read);
-    ActivationCounter read_timer(&context_->io.read_us);
+    PackageReadTimer read_timer{context_->io, filename_.c_str()};
     // A valid window also records the current stdio cursor. Direct reads
     // invalidate it, so a contiguous refill can safely skip the seek.
     if ((!window_len_ || offset != window_off_ + window_len_) &&
@@ -302,7 +324,7 @@ bool PackageFile::read(uint64_t offset, void* dst, size_t n, const ExportEntry* 
         if (prefix) std::memcpy(dst, window_.data() + size_t(offset - window_off_), prefix);
         window_len_ = 0;
         ArrivalZone read(ArrivalPhase::Read);
-        ActivationCounter read_timer(&context_->io.read_us);
+        PackageReadTimer read_timer{context_->io, filename_.c_str()};
         if (!contiguous && std::fseek(file_, long(offset), SEEK_SET) != 0) return false;
         const size_t got = std::fread(static_cast<uint8_t*>(dst) + prefix, 1, n - prefix, file_);
         arrival_read(got);
@@ -572,7 +594,7 @@ static std::unique_ptr<BodyBlob> open_body_blob(const Package& p, PackageLoadCon
     const auto start = activation_clock();
     auto id = read_pack_stamp(path.substr(0, path.find_last_of("/\\:") + 1) + "me-boot.id");
     if (id.empty()) return nullptr;
-    package_account_read(context.io, id.size() + 1, activation_clock() - start);
+    package_account_read(context.io, id.size() + 1, activation_clock() - start, "me-boot.id");
     // The context belongs to one worker. BodyBlob only needs the ID while
     // checking its header; don't change the caller's configuration.
     struct Restore {

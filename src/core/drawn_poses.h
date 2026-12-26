@@ -21,12 +21,15 @@ extern bool drawn_poses_slow;
 
 // If the camera changes LOD between two captures the new weights still need the old pose.
 // Materialize it before an asset departs, or on demand when the LOD actually changes.
+class DrawnPoses;
 class RetainedPose : PlanReader {
 public:
-    void save(const PosePlan& plan) { plan_ = plan; }
+    ~RetainedPose() override;
     void read(std::vector<BoneXform>& out) { settle(); out = complete_; }
 private:
+    friend class DrawnPoses;
     void settle() override;
+    DrawnPoses* pending_ = nullptr;  // game thread only, until the workers finish
     PosePlan plan_;
     std::vector<BoneXform> complete_;
 };
@@ -41,7 +44,7 @@ public:
     // Return when every pose is there. finish() is for the thread that skins,
     // settle() for the game thread.
     void finish() { run(render_work_); }
-    void settle() override { run(game_work_); }
+    void settle() override { run(game_work_); publish(); }
 #if ME_HOST_CHECKS
     // ME_CHECK_DRAWN_POSES=1: the pose the game thread would have made, compared bone by bone.
     struct Check {
@@ -59,7 +62,8 @@ private:
     };
     struct Job {
         BoneSet bones;
-        PosePlan plan;  // its memory stays for the next picture
+        PosePlan plan;
+        RetainedPose* retained = nullptr;  // only the game thread transfers a completed plan
         std::vector<BoneXform>* out = nullptr;
         std::atomic<bool> taken{false};
 #if ME_HOST_CHECKS
@@ -67,6 +71,7 @@ private:
 #endif
     };
     void run(Work& work);
+    void publish();
     std::vector<std::unique_ptr<Job>> jobs_;
     size_t count_ = 0;
     std::atomic<size_t> done_{0};

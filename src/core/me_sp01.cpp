@@ -1627,10 +1627,9 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
         }
     }
     if (!work.kept) step_watch.mark("story objects");
-    if (!std::exchange(work.faces, true)) {
-        for (size_t i = 0; i < lk.packages().size(); ++i)
-            if (packages.empty() || contains(packages, lk.packages()[i]->name())) animtree_faces(lk).keep(lk, lk.package_exports(i));
-        if (expired("faces")) return false;
+    for (auto& i = work.face_package; i < lk.packages().size(); ++i, work.face_cursor = 0) {
+        if (!packages.empty() && !contains(packages, lk.packages()[i]->name())) continue;
+        if (!animtree_faces(lk).keep(lk, lk.package_exports(i), work.face_cursor, expired)) return false;
     }
     const auto by = packages.empty() ? std::string("story startup") : packages.front();
     // Play wants only the skeleton of a figure. It is small and read now, so the triangles are not kept. The body of a guard or
@@ -1644,12 +1643,8 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
     // The animation cache owns decoded entries through respawn. Unload drops
     // them with their exports, so a detached package must run this pass again.
     while (work.kept < assets.size()) {
-        const auto first = assets.begin() + ptrdiff_t(work.kept);
-        // One call has one encoder. The startup has many clips to compress and no deadline.
-        const auto count = std::min<size_t>(packages.empty() ? SIZE_MAX : 4, assets.size() - work.kept);
-        animtree_retain_native_assets(lk, {first, first + ptrdiff_t(count)}, by, true);
-        work.kept += count;
-        if (expired("clips")) return false;
+        animtree_retain_native_asset(lk, assets[work.kept++], by, work.encoder);
+        if (!packages.empty() && expired("clips")) return false;
     }
     // A trigger can start a street in front of the player. Its bodies and clips are decoded now, and not then.
     while (work.decoded < work.people.size()) {
@@ -1660,7 +1655,16 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
         if (!animtree_cached_mesh(lk, item)) animtree_cached_sequence(lk, item, why);
         if (expired("pedestrians")) return false;
     }
-    if (!roots.empty()) animtree_retain_level_assets(lk, roots, {}, by, true);
+    // The arrival owns its linked roots through the last slice. Selection can itself exhaust a slice.
+    if (!roots.empty() && !work.level_listed) {
+        work.level_assets = animtree_level_assets(lk, roots, {});
+        work.level_listed = true;
+        if (expired("level selection")) return false;
+    }
+    while (work.level_kept < work.level_assets.size()) {
+        animtree_retain_native_asset(lk, work.level_assets[work.level_kept++], by, work.encoder);
+        if (!packages.empty() && expired("level assets")) return false;
+    }
     step_watch.mark("level assets");
     const auto failures = take_native_export_errors();
     if (!failures.empty()) throw std::runtime_error(failures.front());

@@ -325,14 +325,24 @@ std::shared_ptr<const FaceClips> MeFaces::clips(Object* set) {
 }
 
 void MeFaces::keep(Linker& linker, const std::vector<Object*>& exports) {
-    if (faces_still) return;
+    size_t cursor = 0;
+    keep(linker, exports, cursor, [](const char*) { return false; });
+}
+
+bool MeFaces::keep(Linker& linker, const std::vector<Object*>& exports, size_t& cursor,
+                   const std::function<bool(const char*)>& expired) {
+    if (faces_still) return true;
     const auto *asset = linker.find_class("Engine.FaceFXAsset"), *set = linker.find_class("Engine.FaceFXAnimSet");
-    if (!asset || !set) return;
-    for (auto* o : exports) {
+    if (!asset || !set) return true;
+    while (cursor < exports.size()) {
+        auto* o = exports[cursor++];
         if (!o || !o->cls || !o->props || o->kind != ObjKind::Object || (o->flags & RF_ClassDefaultObject)) continue;
         if (o->is_a(asset)) rig(o);
         else if (o->is_a(set)) clips(o);
+        else continue;
+        if (expired("faces")) return false;
     }
+    return true;
 }
 
 // UFaceFXAsset::MountFaceFXAnimSet 0x00da6520. A second set with the same name of its group is not taken.

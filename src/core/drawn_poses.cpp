@@ -20,6 +20,7 @@ DrawnPoses::Check::~Check() {
 
 void DrawnPoses::add(const PosePlan& plan, std::vector<BoneXform>& out) {
     if (done_.load(std::memory_order_acquire) == count_) {
+        publish();
         count_ = 0;
         done_.store(0, std::memory_order_relaxed);
     }
@@ -39,7 +40,24 @@ void DrawnPoses::add(const PosePlan& plan, std::vector<BoneXform>& out) {
 #endif
 }
 
+// Both readers can be settled first on unload. Only swap after acquiring the
+// completion of every job, so a render worker never sees its plan change.
+void DrawnPoses::publish() {
+    for (size_t i = 0; i < count_; ++i) {
+        auto& job = *jobs_[i];
+        if (!job.retained) continue;
+        std::swap(job.plan, job.retained->plan_);
+        job.retained->pending_ = nullptr;
+        job.retained = nullptr;
+    }
+}
+
+RetainedPose::~RetainedPose() {
+    if (pending_) pending_->settle();
+}
+
 void RetainedPose::settle() {
+    if (pending_) pending_->settle();
     if (!plan_.mesh) return;
     PoseWork work;
     std::vector<BoneXform> local(plan_.mesh->bones.size());
@@ -52,7 +70,9 @@ void DrawnPoses::limit(std::vector<BoneXform>& out, const std::vector<uint8_t>& 
     for (size_t i = 0; i < count_; ++i) {
         auto& job = *jobs_[i];
         if (job.out != &out) continue;
-        retained.save(job.plan);
+        if (retained.pending_) retained.pending_->settle();
+        job.retained = &retained;
+        retained.pending_ = this;
         // A game-thread settle may already have evaluated this job in full.
         if (job.taken.load(std::memory_order_acquire)) return;
         job.bones = {};

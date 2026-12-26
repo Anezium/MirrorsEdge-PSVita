@@ -32,15 +32,16 @@ struct Input {
     std::vector<uint8_t> window=std::vector<uint8_t>(window_size);
     size_t at=0, end=0; BundleImage& image;
     IoCounters& io;
+    std::string filename;
     Input(const std::string& p, BundleImage& i, IoCounters& io)
-        : file(std::fopen(p.c_str(),"rb"),std::fclose), image(i), io(io) {
+        : file(std::fopen(p.c_str(),"rb"),std::fclose), image(i), io(io), filename(p.substr(p.find_last_of("/\\:") + 1)) {
         if(file)std::setvbuf(file.get(),nullptr,_IONBF,0);
     }
     bool read(void* dst,size_t n) {
         auto* p=static_cast<uint8_t*>(dst);
         while(n) {
             if(at==end) { if(!file)return false;const auto begin=clock_us();end=std::fread(window.data(),1,window.size(),file.get());
-                package_account_read(io, end,clock_us()-begin);
+                package_account_read(io, end,clock_us()-begin,filename.c_str());
                 at=0;image.bytes+=end;++image.reads;if(!end)return false; }
             size_t take=std::min(n,end-at);std::memcpy(p,window.data()+at,take);at+=take;p+=take;n-=take;
         } return true;
@@ -105,7 +106,7 @@ bool bundle_load(char kind, const std::string& name, uint64_t source_size,
     std::unique_ptr<FILE,decltype(&std::fclose)> f(std::fopen((config.directory+"/bundles.idx").c_str(),"rb"),std::fclose);
     if(!f)return fail("catalog absent");
     char data[65537];const auto begin=clock_us();size_t n=std::fread(data,1,sizeof data,f.get());
-    package_account_read(io, n,clock_us()-begin);
+    package_account_read(io, n,clock_us()-begin,"bundles.idx");
     if(n>=sizeof data)return fail("catalog budget");
     std::istringstream input(std::string(data,n));std::string magic,id,hash,line,rows;
     std::getline(input,magic);std::getline(input,id);std::getline(input,hash);

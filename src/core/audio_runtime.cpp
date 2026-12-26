@@ -904,12 +904,20 @@ struct AudioMixer::Output {
         // A replay or a capped game tick can run slower than the device
         // clock. Only the live renderer can advance further; cue callbacks,
         // voice limits, RNG and simulation time stay on the original tick.
-        const uint32_t extra = reserve && frame.frames ? reserve(frame.frames, later) : 0;
-        const uint32_t rendered = frame.frames + extra;
-        renderer.tick_frames(rendered, frame.paused);
-        // Decoder failure can end a render voice early. Only the game clock
-        // decides when its instance ends or gives up its slot.
-        for (uint32_t id : frame.finished) renderer.end(id);
+        uint32_t rendered = frame.frames;
+        {
+            // End the worker's priority change before the sink, the queue lock
+            // and any thread exit. A decoder exception also takes this path.
+            struct Finish {
+                const OutputFinish* callback;
+                ~Finish() { if (callback) (*callback)(); }
+            } finish{reserve && frame.frames && finish_mix ? &finish_mix : nullptr};
+            if (reserve && frame.frames) rendered += reserve(frame.frames, later);
+            renderer.tick_frames(rendered, frame.paused);
+            // Decoder failure can end a render voice early. Only the game clock
+            // decides when its instance ends or gives up its slot.
+            for (uint32_t id : frame.finished) renderer.end(id);
+        }
         if (sink && frame.frames) sink(renderer.block_.data(), rendered);
     }
 
@@ -979,6 +987,7 @@ struct AudioMixer::Output {
     AudioMixer renderer;
     OutputSink sink;
     OutputReserve reserve;
+    OutputFinish finish_mix;
     WorkerSync sync;
     std::array<Frame, 64> slots{};
     size_t head = 0;
@@ -1034,11 +1043,12 @@ bool AudioMixer::configure_output(bool threaded, OutputSink sink) {
     return false;
 }
 
-void AudioMixer::set_output_sink(OutputSink sink, OutputReserve reserve) {
+void AudioMixer::set_output_sink(OutputSink sink, OutputReserve reserve, OutputFinish finish) {
     if (!output_) return;
     output_->flush();
     output_->sink = std::move(sink);
     output_->reserve = output_->sink ? std::move(reserve) : OutputReserve{};
+    output_->finish_mix = output_->reserve ? std::move(finish) : OutputFinish{};
 }
 
 void AudioMixer::hold_output(bool on) {
@@ -4748,8 +4758,9 @@ void AudioRuntime::shutdown_output() {
     flush_output();
 }
 
-void AudioRuntime::set_output_sink(AudioMixer::OutputSink sink, AudioMixer::OutputReserve reserve) {
-    if (ready_) mixer_.set_output_sink(std::move(sink), std::move(reserve));
+void AudioRuntime::set_output_sink(AudioMixer::OutputSink sink, AudioMixer::OutputReserve reserve,
+                                   AudioMixer::OutputFinish finish) {
+    if (ready_) mixer_.set_output_sink(std::move(sink), std::move(reserve), std::move(finish));
     else sink_ = std::move(sink);
 }
 

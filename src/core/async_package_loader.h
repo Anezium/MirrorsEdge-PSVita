@@ -25,6 +25,7 @@ public:
     struct Result {
         std::unique_ptr<Package> package;
         std::shared_ptr<PrivateCollision> collision;
+        Package::StageMisses skipped;
         uint64_t collision_us = 0, native_us = 0, native_bytes = 0, staged_bytes = 0;
         std::string error;
         uint64_t request_us=0, start_us=0, finish_us=0, take_us=0, idle_us=0, overlap_us=0, busy_declines=0;

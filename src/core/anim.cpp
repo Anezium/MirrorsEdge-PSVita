@@ -291,7 +291,7 @@ size_t Package::native_start(size_t index, const std::vector<uint8_t>& body) con
     return find_tail(*this, exports_[index], name_table(), &view) ? view.tail : 0;
 }
 
-size_t Package::stage_native_assets(size_t budget) {
+size_t Package::stage_native_assets(size_t budget, StageMisses* skipped) {
     if (released_ || staged_assets_) return 0;
     auto staged = std::make_unique<StagedAssets>();
     NativeExportEncoder encoder;
@@ -300,6 +300,26 @@ size_t Package::stage_native_assets(size_t budget) {
     const auto mesh = name_table().make("SkeletalMesh");
     const auto model = name_table().make("Model");
     const auto level = name_table().make("Level");
+    const auto rig = name_table().make("FaceFXAsset");
+    const auto clips = name_table().make("FaceFXAnimSet");
+    const auto miss = [&](size_t n) {
+        if (skipped) { ++skipped->count; skipped->bytes += n; }
+    };
+    // Reserve the reads needed during binding before optional compression fills the arena.
+    // Even a mesh too big for the encoder can supply its skeleton here.
+    for (const auto& ex : exports_) {
+        if (ex.serial_size <= 0 || ex.serial_offset < 0 || !ex.class_index ||
+            (ex.object_flags & RF_ClassDefaultObject) || ex.class_index > int64_t(exports_.size()) ||
+            -int64_t(ex.class_index) > int64_t(imports_.size())) continue;
+        const auto type = index_name(ex.class_index);
+        if (type != mesh && type != rig && type != clips) continue;
+        const size_t count = type == mesh ? std::min<size_t>(ex.serial_size, kFigurePrefix) : size_t(ex.serial_size);
+        if (count + 128 > budget - used) { if (type != mesh) miss(count); continue; }
+        std::vector<uint8_t> bytes(count);
+        if (!read_range(ex.serial_offset, bytes.data(), count)) { if (type != mesh) miss(count); continue; }
+        used += bytes.capacity() + 128;
+        staged->ranges.emplace(ex.serial_offset, std::move(bytes));
+    }
     for (size_t i = 0; i < exports_.size(); ++i) {
         const auto& ex = exports_[i];
         if (ex.serial_size <= 0 || ex.serial_offset < 0 || !ex.class_index ||
@@ -312,9 +332,9 @@ size_t Package::stage_native_assets(size_t budget) {
             // A level needs only its actor array. Large model exports can
             // contain the world BSP, unrelated to a volume's brush bounds.
             const size_t count = type == level ? std::min<size_t>(size, 64*1024) : size;
-            if (count > 512*1024 || used + count + 128 > budget) continue;
+            if (count > 512*1024 || used + count + 128 > budget) { miss(count); continue; }
             std::vector<uint8_t> bytes(count);
-            if (!read_range(ex.serial_offset, bytes.data(), count)) continue;
+            if (!read_range(ex.serial_offset, bytes.data(), count)) { miss(count); continue; }
             used += bytes.capacity() + 128;
             staged->ranges.emplace(ex.serial_offset, std::move(bytes));
             continue;
@@ -322,23 +342,15 @@ size_t Package::stage_native_assets(size_t budget) {
         if (type != sequence && type != mesh) continue;
         // Allow for the input, trimmed tail, encoder scratch and compressed
         // result. Each export is compressed before reading the next.
-        if (used + 4ull * size + 2*1024*1024 > budget) continue;
+        if (used + 4ull * size + 2*1024*1024 > budget) { miss(size); continue; }
         CookedBody body;
         size_t tail = 0;
         if (type == sequence) {
             if (read_body(*this, i, &body, name_table()) && body.tail < size)
                 tail = body.tail;
-        } else if (!read_native_export(i, body.owned)) continue;
-        if (body.owned.size() != size) continue;
-        size_t start = 0;
-        if (type == mesh) {
-            start = native_start(i, body.owned);
-            // Matinee reads the skeleton prefix without consuming the retained mesh.
-            const auto prefix = std::min<size_t>(size, 16*1024);
-            staged->ranges.emplace(ex.serial_offset,
-                std::vector<uint8_t>(body.owned.begin(), body.owned.begin() + prefix));
-            used += prefix + 128;
-        }
+        } else if (!read_native_export(i, body.owned)) { miss(size); continue; }
+        if (body.owned.size() != size) { miss(size); continue; }
+        const size_t start = type == mesh ? native_start(i, body.owned) : 0;
         if (tail) body.owned = std::vector<uint8_t>(body.owned.begin() + tail, body.owned.end());
         encoder.compress_if_smaller(body.owned, 1);
         used += body.owned.capacity() + 128;

@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 182)
+## Optimisations (`perf`, 185)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -175,6 +175,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Bound animated bodies before sampling the trace pose](perf-skeletal-line-reach.md) | engine-in-game-file | host-proven | Short footstep traces built poses for bots across the room. |
 | [Budget mesh reads, ambient sound and secondary views on a running frame](perf-stream-and-draw-budget.md) | engine-in-game-file | host-proven | The last pad tick can end a chapter before the route reads its final event. |
 | [Check nearby movers once per walking substep](perf-walking-mover-window.md) | engine-in-game-file | host-proven | Office has 221 moving meshes. |
+| [Defer mover rotations and reuse completed character pose plans](perf-mover-and-pose-work.md) | engine-in-game-file | host-proven | On the Office_AfterCS stretch of Flight, 1,683 ticks made 30,574 box against triangle calls, 120,163 box against hull calls and 1,435 ray against hull calls (90.42 per tick). |
 | [Do not pose a looping prop whose whole clip is out of view](perf-prop-clip-bounds.md) | engine-in-game-file | host-proven | A placed object that plays a looping clip (a flag, a fan) was posed on every frame, wherever it was. |
 | [Do not skin characters that are out of view or did not move](perf-skin-only-what-changed.md) | engine-in-game-file | host-proven | Cinematics place many skeletal actors, and most of them are behind the camera or stand still. |
 | [Evaluate the poses of the drawn characters in the render job](perf-drawn-pose-in-render-job.md) | engine-in-game-file | host-proven | With the pose plans ([Keep each pose as a plan](perf-pose-bone-chain.md)) a tick no longer builds a whole pose. |
@@ -195,10 +196,12 @@ Inside a kind, what any UE3 game can use comes first.
 | [Read the previous route and bot settings once per path search](perf-path-search-inputs.md) | engine-in-game-file | host-proven | An Office guard can evaluate hundreds of links in one search. |
 | [Reject unchanged offscreen prop poses with a conservative sphere](perf-prop-pose-bounds.md) | engine-in-game-file | host-proven | Rooftop evaluated 14,584 prop poses in 970 frames, including static objects outside the camera. |
 | [Remember mesh paths and class fields between two searches for the drawn actors](perf-npc-scan.md) | engine-in-game-file | host-proven | On 479 of the 18,103 ticks of Flight (seed 1) the list of actors changes: a shot, an effect, a level. |
+| [Restore the mixer as the output queue drains](perf-audio-shortage.md) | engine-in-game-file | host-proven | One short grain during a long streamed arrival in chapter 2 was followed by six silent grains. |
 | [Reuse guard weapon vertices across output slots](perf-guard-weapons.md) | engine-in-game-file | host-proven | E3 skinned 48,735 NPC and attachment vertices per frame on average. |
 | [Save the profile without stopping the frame](perf-profile-save-thread.md) | engine-in-game-file | vita-measured | At each new checkpoint of a chapter, the frame that reached it wrote the profile to the card. |
 | [Share forearm transforms, blend each vertex once and reuse an empty mover box](perf-forearm-and-mover-work.md) | engine-in-game-file | host-proven | The same number of skinned vertices can take more work when arm shapes change. |
 | [Share the camera transform across idle hit emitters](perf-idle-hit-sparks.md) | engine-in-game-file | host-proven | The four HUD slots each inverted the same pawn transform even when no sparks were visible. |
+| [Stage skeletons and face archives before binding a streamed level](perf-streamed-skeletons.md) | engine-in-game-file | host-proven | In chapter 2 on Vita the longest binding steps took 291.7 ms for figures at Waterfall and 192.5 ms for faces at Sluice. |
 | [The menus can keep their values in the file while they are closed (off without its file)](perf-menu-shelf.md) | engine-in-game-file | host-proven | In play, with every menu closed, the program held 7,259 widgets of the scenes that `TdGame` and the map of the chapter carry, also without the real menus, and 3,095 objects of the skins, the fonts and the pictures of the menu packages. |
 | [The menus use the scenes that the maps hold, and give them back when they close](perf-menu-memory.md) | engine-in-game-file | host-proven | The real menus took 8.4 MB (COMPUTED for the console) more than no menus in the prologue, while the console has about 23 MB of heap left in Flight (`docs/FLIGHT_HEAP.md`). |
 | [Tick only the actors that have work, wake the others from the store](perf-awake-actors.md) | engine-in-game-file | vita-measured | About 540 actors of a level are not static. |

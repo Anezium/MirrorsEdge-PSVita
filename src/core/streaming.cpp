@@ -1390,8 +1390,9 @@ void Streaming::log_slice(const char* step, const std::string& name, unsigned un
 }
 
 void Streaming::note_step(const char* work, const std::string& name) {
-    package_diagnostics_.push_back(format("stream step f%d %s %s longest=%s us=%llu", frame_, name.c_str(), work,
-                                          step_watch.longest, (unsigned long long)step_watch.longest_us));
+    package_diagnostics_.push_back(format("stream step f%d %s %s longest=%s us=%llu cpu_us=%llu", frame_, name.c_str(), work,
+                                          step_watch.longest, (unsigned long long)step_watch.longest_us,
+                                          (unsigned long long)step_watch.longest_cpu_us));
 }
 
 void Streaming::cancel_slice() {
@@ -1797,9 +1798,10 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
             package_diagnostics_.push_back(format("stream worker f%d %s bytes=%llu read_us=%llu prepare_us=%llu collision_us=%llu",
                 frame_, name.c_str(), (unsigned long long)read.bytes, (unsigned long long)read.read_us,
                 (unsigned long long)read.parse_us, (unsigned long long)read.collision_us));
-            package_diagnostics_.push_back(format("stream native f%d %s read=%llu staged=%llu us=%llu",
+            package_diagnostics_.push_back(format("stream native f%d %s read=%llu staged=%llu us=%llu skipped=%llu skipped_bytes=%llu",
                 frame_, name.c_str(), (unsigned long long)read.native_bytes,
-                (unsigned long long)read.staged_bytes, (unsigned long long)read.native_us));
+                (unsigned long long)read.staged_bytes, (unsigned long long)read.native_us,
+                (unsigned long long)read.skipped.count, (unsigned long long)read.skipped.bytes));
         } else if (loader_) job.incoming = loader_(name, &why);
         if (!job.incoming || compare_package_names(job.incoming->name(), name) != 0 ||
             (retention_ && !retention_->validate(*job.incoming, why)))

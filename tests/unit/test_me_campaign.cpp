@@ -2389,3 +2389,71 @@ TEST(me_campaign_resume_container) { live("Stormdrain_p", "Container", 60, 60, R
 TEST(me_campaign_resume_blocked_unload) { live("Stormdrain_p", "Container", 60, 0, Restore::Blocked); }
 TEST(me_campaign_jacknife_canals_30) { live("Stormdrain_p", "Canals", 30, 120); }
 TEST(me_campaign_jacknife_canals_60) { live("Stormdrain_p", "Canals", 60, 120); }
+
+TEST(me_campaign_level_asset_cursor_keeps_one_clip_per_deadline) {
+    amrtest::Pkg engine, late;
+    const auto object = engine.imp("Core", "Class", "Object");
+    engine.add_class("AnimSequence", object, {}, {});
+    engine.add_class("ActorFactory", object, {{"First", engine.objp}, {"Second", engine.objp}}, {});
+    const auto factory = late.new_export(late.imp("Engine", "Class", "ActorFactory"), 0, "Factory");
+    const auto cls = late.imp("Engine", "Class", "AnimSequence");
+    const auto a = late.new_export(cls, 0, "A"), b = late.new_export(cls, 0, "B");
+    auto& owner = late.b.body(factory);
+    owner.i32(0);
+    for (auto i : {a, b}) {
+        late.b.put_name(owner, i == a ? "First" : "Second");
+        late.b.put_name(owner, "ObjectProperty");
+        owner.i32(4).i32(0).i32(i);
+        auto& body = late.b.body(i);
+        late.b.put_name(body.i32(0), "None");
+        body.i32(1234);
+    }
+    late.b.put_name(owner, "None");
+    Linker lk;
+    lk.add_package(Package::load("Engine", engine.b.build(), nullptr));
+    lk.add_package(Package::load("Arrival", late.b.build(), nullptr));
+    lk.link();
+    InstanceStats stats;
+    instantiate_all(lk, &stats);
+    auto& pkg = *lk.packages().back();
+    sp01::StoryTemplates templates;
+    sp01::StoryRetention work;
+    unsigned previous = 0, slices = 0;
+    for (;;) {
+        const bool done = sp01::retain_story_animations(lk, {"Arrival"}, templates, work, [](const char*) { return true; });
+        const unsigned kept = int(pkg.retained_native_export_bytes(a - 1) != 0) +
+                              int(pkg.retained_native_export_bytes(b - 1) != 0);
+        CHECK(kept >= previous && kept <= previous + 1);
+        previous = kept;
+        if (done || ++slices > 12) break;
+    }
+    CHECK(slices <= 12);
+    CHECK_EQ(previous, 2u);
+    CHECK_EQ(work.roots.size(), 1u);
+    CHECK(!work.roots.empty() && work.roots.front() == lk.resolve(&pkg, factory));
+}
+
+TEST(me_campaign_faces_stop_between_exports) {
+    amrtest::Pkg engine, late;
+    const auto object = engine.imp("Core", "Class", "Object");
+    for (auto type : {"FaceFXAsset", "FaceFXAnimSet"}) {
+        engine.add_class(type, object, {{"Dummy", engine.intp}}, {});
+        auto& body = late.b.body(late.new_export(late.imp("Engine", "Class", type), 0, type));
+        // Empty archives still cost a read. Even a failed read advances the cursor.
+        late.b.put_name(body.i32(0), "None");
+        body.i32(0);
+    }
+    Linker lk;
+    lk.add_package(Package::load("Engine", engine.b.build(), nullptr));
+    lk.add_package(Package::load("Arrival", late.b.build(), nullptr));
+    lk.link();
+    InstanceStats stats;
+    instantiate_all(lk, &stats);
+    sp01::StoryTemplates templates;
+    sp01::StoryRetention work;
+    unsigned stops = 0;
+    while (!sp01::retain_story_animations(lk, {"Arrival"}, templates, work,
+           [](const char* part) { return !std::strcmp(part, "faces"); }))
+        if (++stops > 2) break;
+    CHECK_EQ(stops, 2u);
+}

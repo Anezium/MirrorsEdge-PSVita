@@ -55,6 +55,8 @@ struct CookedBody {
 // the few candidate starts the way the mesh reader does.
 bool read_cooked_body(const Package& pkg, size_t export_index, CookedBody* out);
 // At most `limit` bytes from the start. A closed package gives them from what it kept, which stays.
+// Tagged mesh properties may occupy almost 16 KiB before the first bone.
+constexpr size_t kFigurePrefix = 32 * 1024;
 bool read_cooked_body_prefix(const Package& pkg, size_t export_index, size_t limit, CookedBody* out);
 
 // --- compression formats (AnimationCompressionFormat) ----------------------

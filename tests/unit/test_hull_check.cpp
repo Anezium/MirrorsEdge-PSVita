@@ -230,3 +230,15 @@ TEST(hull_check_a_line_answers_as_on_the_pc) {
     }
     CHECK_EQ(inside, 12);
 }
+
+TEST(hull_any_nan_checks_the_inputs_when_the_sum_is_unordered) {
+    const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+    for (float x : {0.f, 1.f, -inf, inf, nan})
+        for (float y : {0.f, -1.f, -inf, inf, nan}) {
+            const bool want = std::isnan(x) || std::isnan(y);
+            CHECK_EQ(any_nan({x, y, 0}), want);
+            CHECK_EQ(any_nan({0, x, y}), want);
+            CHECK_EQ(any_nan({0, 0, x}, {y, 0, 0}), want);
+            CHECK_EQ(any_nan({}, {0, x, y}), want);
+        }
+}

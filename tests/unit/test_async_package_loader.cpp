@@ -386,3 +386,52 @@ TEST(async_package_realtime_mesh_request_yields_to_cancelled_reader) {
     CHECK(read.package != nullptr);
 }
 #endif
+
+TEST(async_package_stages_mesh_without_collision_file) {
+    Fixture f;
+    PkgBuilder b;
+    const auto engine = b.import("Core", "Package", 0, "Engine");
+    const auto cls = b.import("Core", "Class", engine, "SkeletalMesh");
+    const auto mesh = b.add_export(cls, 0, 0, "Body");
+    auto& body = b.body(mesh);
+    b.put_name(body.i32(0), "None");
+    body.i32(1234);
+    auto data = b.build();
+    std::ofstream(f.dir + "/Level.upk", std::ios::binary).write(reinterpret_cast<const char*>(data.data()), data.size());
+    AsyncPackageLoader worker(f.dir, "");
+    auto result = worker.take("Level");
+    CHECK(result.package && !result.collision);
+    if (!result.package) return;
+    CHECK(result.staged_bytes > 0 && result.resident <= AsyncPackageLoader::kBudget);
+    CHECK(result.package->promote_native_asset(mesh - 1));
+}
+
+TEST(async_figure_prefix_and_faces_fit_even_when_mesh_compression_does_not) {
+    Fixture f;
+    PkgBuilder b;
+    const auto engine = b.import("Core", "Package", 0, "Engine");
+    for (auto type : {"SkeletalMesh", "FaceFXAsset", "FaceFXAnimSet"}) {
+        const auto cls = b.import("Core", "Class", engine, type);
+        auto& body = b.body(b.add_export(cls, 0, 0, type));
+        b.put_name(body.i32(0), "None");
+        for (int i = 0; i < (type[0] == 'S' ? 100000 : 100); ++i) body.i32(i);
+    }
+    auto data = b.build();
+    const auto path = f.dir + "/Level.upk";
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(data.data()), data.size());
+    auto pkg = Package::load_stream(path, nullptr, owner_package_context());
+    CHECK(pkg);
+    if (!pkg) return;
+    Package::StageMisses skipped;
+    const auto used = pkg->stage_native_assets(96 * 1024, &skipped);
+    CHECK_EQ(skipped.count, 1u);
+    CHECK_EQ(skipped.bytes, uint64_t(pkg->exports().front().serial_size));
+    CHECK(used && used <= 96 * 1024);
+    const auto before = io_counters();
+    for (const auto& ex : pkg->exports()) {
+        std::vector<uint8_t> bytes(std::min<size_t>(32 * 1024, ex.serial_size));
+        CHECK(pkg->read_range(ex.serial_offset, bytes.data(), bytes.size()));
+        CHECK(!std::memcmp(data.data() + ex.serial_offset, bytes.data(), bytes.size()));
+    }
+    CHECK_EQ(io_delta(before).reads, 0u);
+}
