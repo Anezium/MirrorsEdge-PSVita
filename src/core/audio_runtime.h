@@ -361,7 +361,9 @@ public:
     void shutdown_output();
     // Extra frames to mix with a tick of `frames`, while later ticks of `waiting` frames are already there.
     using OutputReserve = std::function<uint32_t(uint32_t frames, uint32_t waiting)>;
-    void set_output_sink(OutputSink sink, OutputReserve reserve = {});
+    // Paired with a non-idle reserve, even if the block throws before reaching the sink.
+    using OutputFinish = std::function<void()>;
+    void set_output_sink(OutputSink sink, OutputReserve reserve = {}, OutputFinish finish = {});
     void set_capture(bool on);
     const std::vector<int16_t>& captured() const;
     void clear_capture();
@@ -715,7 +717,8 @@ public:
     // What a sound that plays uses. It goes on after its actor is destroyed.
     void visit_objects(const std::function<void(Object*)>& visit) const;
     void set_listener(const Vec3& position, float yaw, float pitch);
-    void set_output_sink(AudioMixer::OutputSink sink, AudioMixer::OutputReserve reserve = {});
+    void set_output_sink(AudioMixer::OutputSink sink, AudioMixer::OutputReserve reserve = {},
+                         AudioMixer::OutputFinish finish = {});
     // Game-thread notification; does not replace the mixer's finish callbacks.
     void set_voice_observer(std::function<void(const AudioMixer::Event&)> fn) {
         voice_observer_ = std::move(fn);

@@ -95,7 +95,6 @@ private:
     std::atomic<uint32_t> lowest_queue_{kFullQueue};
     std::atomic<int> mix_low_error_{0};
     bool mix_below_skin_ = false;
-    inline static std::atomic<bool> mix_low_{false};
     float gain_ = 1.f;
     bool gain_given_ = false;
     bool paused_ = false;
