@@ -308,7 +308,7 @@ if(AMR_VITA)
   endif()
   set(vita_scene_sources src/vita/scene_app.cpp src/vita/render.cpp src/vita/particle_render.cpp
     src/vita/scene_file.cpp src/vita/camera.cpp src/vita/npc_light.cpp src/vita/npc_cull.cpp
-    src/vita/skin_ring.cpp src/vita/crowd_render.cpp src/vita/mark_render.cpp src/vita/gpu_timing.cpp src/vita/gpu_scenes_gxm.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_cheap.cpp src/vita/render_cheap_grade.cpp src/vita/render_hit.cpp src/vita/render_second.cpp src/vita/render_mirror.cpp src/vita/render_flare.cpp src/vita/render_over.cpp)
+    src/vita/skin_ring.cpp src/vita/crowd_render.cpp src/vita/mark_render.cpp src/vita/gpu_timing.cpp src/vita/gpu_scenes_gxm.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_cheap.cpp src/vita/render_cheap_grade.cpp src/vita/render_hit.cpp src/vita/render_second.cpp src/vita/render_mirror.cpp src/vita/render_reflections.cpp src/vita/render_flare.cpp src/vita/render_over.cpp)
   if(ME_VITA)
     set(vita_app me_vita)
     add_executable(me_vita src/vita/me_main.cpp ${vita_scene_sources})
@@ -418,7 +418,7 @@ if(AMR_VITA)
             glare_gather_f glare_across_f glare_down_f speed_v grade_speed_f grade_light_speed_f
             sun_haze_f grade_light_f grade_light_fade_f grade_light_death_f
             tex_flare_v tex_flare_f tex_flare_two_f hit_v grade_hit_f grade_hit_fade_f grade_hit_death_f hit_taser_v grade_hit_taser_f lens_gather_f lens_across_f lens_down_f
-            tex_lit_half_f tex_lit_half_srgb_f
+            tex_lit_half_f tex_lit_half_srgb_f tex_reflection_v tex_reflection_f
             tex_lit_lamp_v tex_vc_lamp_v tex_lit_lamp_f tex_lit_lamp_srgb_f tex_vc_lamp_f)
       list(APPEND ME_SURFACE_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.gxp shaders/${shader}.gxp)
     endforeach()
@@ -702,7 +702,7 @@ else()
   # The absolute path of the checkout goes only to the files that read it. Given to the whole program, it
   # makes ccache run the preprocessor on each test file before it finds the object of another checkout.
   set_property(SOURCE tests/unit/test_checkpoint.cpp tests/unit/test_heap_log.cpp tests/unit/test_live_pad.cpp
-    tests/unit/test_matinee.cpp tests/unit/test_me_pc_oracle.cpp tests/unit/test_reference_stores.cpp
+    tests/unit/test_matinee.cpp tests/unit/test_me_pc_oracle.cpp tests/unit/test_me_sp01_kismet_ai.cpp tests/unit/test_reference_stores.cpp
     tests/unit/test_route.cpp tests/unit/test_scenario.cpp tests/unit/test_thread_layout.cpp
     tests/unit/test_vita_printf.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS AMR_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
@@ -953,6 +953,8 @@ else()
   add_test(NAME me_captions COMMAND test_me_captions)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_transfer.cpp)
   add_test(NAME test_me_transfer COMMAND amr_unit_tests me_transfer_)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_reflections.cpp)
+  add_test(NAME test_me_mirror COMMAND amr_unit_tests me_mirror_)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_flare.cpp)
   add_test(NAME test_me_flare COMMAND amr_unit_tests me_flare_)
   add_executable(me_auto_player tools/me_auto_player.cpp tools/me_tutorial_run.cpp src/host/ui_picture.cpp src/vita/me_ui_gxm.cpp tools/me_route_limit.cpp tools/me_route_cost.cpp tools/me_cache_model.cpp tools/me_route_work.cpp src/vita/me_audio_bridge.cpp
@@ -1089,6 +1091,8 @@ else()
   add_executable(me_stream_pack tools/me_stream_pack.cpp src/vita/level_pack.cpp
     src/vita/level_resident.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/scene_lod.cpp src/vita/camera.cpp src/vita/scene_batch.cpp)
   target_link_libraries(me_stream_pack PRIVATE amr_core)
+  add_executable(me_mirror_pack tools/me_mirror_pack.cpp src/vita/level_pack.cpp src/vita/scene_file.cpp src/vita/scene_lod.cpp src/vita/camera.cpp src/vita/scene_batch.cpp)
+  target_link_libraries(me_mirror_pack PRIVATE amr_core)
   target_link_libraries(me_stream_cook PRIVATE amr_core)
   target_link_libraries(amr_scene_lod_build amr_core)
   add_executable(me_sp01_cook tools/me_sp01_cook.cpp src/vita/scene_file.cpp src/vita/scene_batch.cpp)

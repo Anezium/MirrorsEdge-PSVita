@@ -1990,6 +1990,7 @@ bool Renderer::open_levels(const std::string& path, size_t video_limit, bool phy
     if (!levels_->open(path, video_limit, phy_lights, lod_options_, log_, error_)) return false;
     vertex_base_ = levels_->pools().address(levels::Vertex, {0, 1});
     index_base_ = reinterpret_cast<uint16_t*>(levels_->pools().address(levels::Index, {0, 1}));
+    if (reflections) create_mirrors(path.substr(0, path.rfind('/') + 1) + "levels.mirror", levels_->directory().sources, log_);
     return vertex_base_ && index_base_;
 }
 
@@ -2028,6 +2029,7 @@ bool Renderer::bind_levels(SceneData&& scene, const std::vector<unsigned>& ids) 
         tables_.publish_levels(std::move(scene), ids.size());
         if (!bind_material_views()) return false;
     }
+    place_mirrors();
     bind_times_ = {shaded - start, described - shaded, sceKernelGetProcessTimeWide() - described};
 #ifdef AMR_TEST_SWITCHES
     if (test_switch::streamed_zone_without_looks) tables_.lose_looks();
@@ -4804,6 +4806,27 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     const SceGxmCullMode front_cull = !scene_cull_ ? SCE_GXM_CULL_NONE :
                                       scene_cull_flip_ ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_CW;
 
+#ifdef ME_VITA
+    // A reflection substitutes the base shader in the existing pass. Never apply
+    // a response fitted to the original surface to a different material state.
+    const auto reflect_draw = [&](const MirrorLook& look, const SceneDraw& draw, const SceneMaterial* material,
+                                  int slot, int lm_slot, bool glass, bool vertex_light) {
+        if (!material || tables_.materials().shown(draw.material_index) != draw.material_index) return false;
+        float tint[4];
+        material_tint(material,slot,tint);
+        const float light[4] = {1,1,1,slot >= 0 && textures_[size_t(slot)].srgb ? 1.f : 0.f};
+        if (!bind_mirror(look,draw,glass,vertex_light,wvp,camera,tint,light,material->emitted_light(runner_vision_),
+                         slot >= 0 ? &textures_[size_t(slot)].gxm : &white_texture_,
+                         lm_slot >= 0 ? &textures_[size_t(lm_slot)].gxm : &white_texture_)) return false;
+        // Only a streamed level can have a reflection table. It uses 16-bit indices.
+        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, idx_fmt, index_base_ + draw.first_index, draw.index_count);
+        ++stats_.scene_draws;
+        stats_.scene_triangles += int(draw.index_count/3);
+        ++draw_calls_;
+        return true;
+    };
+#endif
+
     // Opt-in global class order, including characters. Legacy submission is unchanged.
     for (int material_pass = 0; material_pass < (hsr_opaque_ ? 3 : 1); ++material_pass) {
     // Opaque and masked, one draw per material. The lit fragment program
@@ -4841,6 +4864,14 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 const bool masked = (flags & kMaterialMasked) != 0;
                 const bool srgb = !audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb;
                 const auto* lamp = masked || !(entry.key >> 57) ? nullptr : &scene_lamps_[size_t(entry.key >> 57) - 1];
+#ifdef ME_VITA
+                if (const auto* mirror = lamp || masked || audit_white_diffuse || audit_no_lightmap
+                                    ? nullptr : reflection_for(reflections, mirrors_.materials, draw, entry.mover)) {
+                    cur_vp = nullptr; cur_fp = nullptr; cur_vstream = nullptr;
+                    cur_tex0 = cur_tex1 = nullptr;
+                    if (reflect_draw(*mirror,draw,material,slot,lm_slot,false,vertex_light)) continue;
+                }
+#endif
                 const SceGxmVertexProgram* vp = lamp ? lamp_.vertex[vertex_light].vs : vertex_light ? vertex_program_vc_ : vertex_program_lit_;
                 if (vp != cur_vp) {
                     sceGxmSetVertexProgram(context_, vp);
@@ -5027,6 +5058,16 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             const int blend_mode = (flags & kMaterialAdditive) ? 2 : (flags & kMaterialModulate) ? 3 : 1;
             const bool brightens = draw.flags & kSceneDecalBrightens;
             const SceGxmFragmentProgram* on_light = material && multiplies_frame(*material, draw) ? decal_light_[brightens].fs : nullptr;
+#ifdef ME_VITA
+            if (const auto* mirror = on_light || brightens || blend_mode != 1 || masked || audit_white_diffuse || audit_no_lightmap
+                                ? nullptr : reflection_for(reflections, mirrors_.materials, draw, entry.mover)) {
+                cur_vp = nullptr; cur_fp = nullptr; cur_vstream = nullptr;
+                cur_tex0 = cur_tex1 = nullptr;
+                if (reflect_draw(*mirror,draw,material,slot,lm_slot,true,vertex_light)) continue;
+                sceGxmSetVertexProgram(context_,vp);
+                cur_vp = vp; cur_wvp_static = false;
+            }
+#endif
             choose_lit(!audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb, audit_no_lightmap);
             const SceGxmFragmentProgram* fp = on_light ? on_light : brightens ? fragment_decal_ :
                 material_fragment_program(vertex_light ? 0 : 1, masked, blend_mode);
@@ -5387,6 +5428,7 @@ void Renderer::shutdown() {
         release_flares();
         release_second(small_.picture);
         release_mirror();
+        release_mirrors();
         if (empty_.target) sceGxmDestroyRenderTarget(empty_.target);
         free_block(&empty_.memory);
         release_speed_blur();

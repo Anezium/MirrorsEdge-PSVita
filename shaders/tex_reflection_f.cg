@@ -1,0 +1,55 @@
+// uDirTint.xyzw = emission, vertex lighting, encoded exposure, unused.
+// The second varying holds either atlas coordinates or the encoded vertex light.
+float3 decodeXbox(float3 x) {
+    // Continuous four-piece approximation through the exact Xbox anchors.
+    // At 192/255 use the midpoint of its 2/1023 jump. Error <= 2.01/1023.
+    x = saturate(x);
+    return max(max(x*(255.0/1023.0), x*(510.0/1023.0)-64.0/1023.0),
+               max(x*(387.0*255.0/(96.0*1023.0))-259.0/1023.0,
+                   x*(508.0*255.0/(63.0*1023.0)) + 1.0-508.0*255.0/(63.0*1023.0)));
+}
+float3 encodeXbox(float3 x) {
+    // Framebuffer UNORM quantization replaces explicit per-channel floor.
+    return saturate(min(min(x*(1023.0/255.0), x*(511.5/255.0)+32.0/255.0),
+                        min(x*(255.75/255.0)+64.0/255.0, x*(127.875/255.0)+128.0/255.0)));
+}
+// The reflected light: texSky holds the root of what the material shows for each direction in front of a flat surface.
+// uMirrorAt + uMirrorBy * colour of the surface is how much of it this place shows.
+float4 main(float2 vTexcoord : TEXCOORD0,
+            float4 vLightmap : TEXCOORD1,
+            float3 vMirror : TEXCOORD2,
+            uniform sampler2D tex,
+            uniform sampler2D texLm,
+            uniform sampler2D texSky,
+            uniform float4 uTint,
+            uniform float4 uLmTint,
+            uniform float4 uDirTint,
+            uniform float3 uMirrorAt,
+            uniform float3 uMirrorBy,
+            uniform float3 uSkyMean,
+            uniform float3 uOpacity)
+{
+    float4 c = tex2D(tex, vTexcoord);
+    float2 p = vMirror.xy / max(abs(vMirror.x) + abs(vMirror.y) + vMirror.z, 0.00001);
+    float3 sky = tex2D(texSky, float2(p.x + p.y, p.x - p.y) * 0.5 + 0.5).rgb;
+    float3 delta = sky * sky - uSkyMean;
+    c.a *= uTint.a;
+    if (uOpacity.z > 0.0) {
+        float facing = saturate(vMirror.z * rsqrt(max(dot(vMirror, vMirror), 0.00001)));
+        c.a = saturate(uOpacity.x + uOpacity.y * pow(1.0 - facing, uOpacity.z));
+    }
+    if (uDirTint.y > 0.5) {
+        // Vertex lighting multiplies encoded colours. Recover the linear material
+        // before replacing its baked mean, then restore the vertex transfer.
+        float3 base = pow(max(c.rgb * uTint.rgb, 0.0), 2.2);
+        base += (uMirrorAt + base * uMirrorBy) * delta;
+        float3 light = vLightmap.rgb;
+        if (uDirTint.x > 0.0) light = pow(pow(light, 2.2) + uDirTint.x, 1.0/2.2);
+        c.rgb = pow(max(base, 0.0), 1.0/2.2) * light * uDirTint.z;
+    } else {
+        c.rgb = lerp(c.rgb, decodeXbox(c.rgb), uLmTint.w) * uTint.rgb;
+        c.rgb += (uMirrorAt + c.rgb * uMirrorBy) * delta;
+        c.rgb = encodeXbox(c.rgb * (tex2D(texLm, vLightmap.xy).rgb + uDirTint.x));
+    }
+    return c;
+}
