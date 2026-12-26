@@ -199,8 +199,32 @@ To find a way, on the host (`tools/me_route_eyes.h`):
 ## Heat, the whole chapter
 
 `tools/routes/heat.route` plays SP03 from its start to its end over 14 checkpoints: `--chapters TABLE --chapter SP03`.
-It was written on 23 December against the engine of the branch me/sp03 and is NOT played yet on a later one.
-`heat.console-stream.txt` and `heat.stream-ahead.txt` are of the same day: compute them again after a new cook.
+On the first roof the player steers toward the landing until her feet touch down. A sideways
+jump can put her behind the lip of the lower roof. Only that landing needs another vault.
+On the next roof a short first takedown leaves her exposed to the second rifleman. She goes
+around the end of the wall from cover. She looks for the catwalk guard while still on the
+platform (400 units). Back on the ground she only takes a weapon within 240 units so she
+does not chase him from below.
+
+Use the SP03 recipe with `tools/chapter_play.py` and `ME_GC=indexed`. The console timing
+table and level pack go together. Recompute the read plan after a new cook.
+
+On the g22 host (`ff501f602` with these route changes), all 18 plays reached
+`SP03_Plaza_04` with no deaths, level waits or display pool faults. For each play,
+use the command and doubled limits from `chapter_play.command`, setting
+`ME_ROUTE_SEED` in the returned environment or removing it for the first row.
+
+| Seed | Default ticks | `keep_ours` ticks |
+|---|---:|---:|
+| Unset | 24832 | 24508 |
+| 1 | 24951 | 24435 |
+| 2 | 24771 | 24755 |
+| 3 | 24881 | 24485 |
+| 4 | 24727 | 24530 |
+| 5 | 24739 | 24418 |
+| 6 | 24740 | 24676 |
+| 7 | 24797 | 24505 |
+| 8 | 24805 | 24570 |
 
 ## Checkpoint probes on chapters 8 and 9
 
