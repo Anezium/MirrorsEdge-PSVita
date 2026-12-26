@@ -26,11 +26,26 @@ READ in the PC executable 58de3df2 and in the script:
 `MeRagdoll` keeps the contacts of a tick, one for each part, support and step, when the component asks for them. `me_tell_fallen` tells them after
 the tick of the body, with the figure as side 0 and the ground as side 1. `me_tell_components` fills the third argument of the event.
 
-`RigidBodyIsAwake` answers for a figure that fell, with `loose_new` on.
+With `loose_new.flag`, `RigidBodyIsAwake` answers for a figure that fell. The live channel mask applies to each part against
+boxes, grenades and dropped weapons (0x00d46630, 0x00d46560). One sphere encloses the parts at their current places. A loose
+body outside it by more than its own reach costs no tests against the individual parts.
+
+A pickup used to fall again in each step after the two bodies had exchanged impulses. Its weight woke the figure on the
+next tick, restarting the two seconds before the figure settles. Now the contact points support the pickup in each step
+after gravity. Only a closing speed above the loose body's sleep energy and a push above the contact threshold wake the
+figure. The pickup waits for its support to settle. These thresholds are choices of our solver.
+
+When the box lies underneath, the figure needs that support instead. Each part keeps the most upward contact plane and
+its speed for the next pose tick. The joint solver projects the part against that plane and applies friction relative to
+the surface. This contact counts towards sleep without sending a second landing event or pushing the box through the floor.
+
+The pickup gets `RigidBodyCollision` after the step, with its own component first, the fallen mesh second and both point
+speeds from before the push. Its script plays `CollisionSnd`.
 
 ## Why it is safe
 - A figure whose component does not ask keeps nothing.
-- The scripts of the bag, the pickup and the grenade do not read `ContactInfos`: a loose body still gives the two components only.
+- The pickup must ask for contacts and meet its script threshold. The report keeps the order measured against a weapon,
+  with the policeman on side 1. The ground contact still has the policeman on side 0.
 
 ## Proof
 - MEASURED on the PC, one fall, `reports/ragdoll-pc/parapet-landing.tsv`: in all 8 contacts with the ground the policeman is side 0, with a speed of
@@ -39,13 +54,21 @@ the tick of the body, with the figure as side 0 and the ground as side 1. `me_te
   so the script and the ear of the test work. Then two falls in our scene: contacts that are fast enough, no sound.
 - MEASURED on the host, on g21 127e41f68: green, 7 and 15 landings that are fast enough, no sound. With the two sides changed in `me_tell_fallen`
   the same case is red, 7 and 13 sounds.
+- `me_sp01_bot_full_ragdoll_takes_loose_channel` checks the same blow with the channel off and on.
+- `me_sp01_bot_full_ragdoll_sleeps_with_a_dropped_weapon` drops a flat pickup across the hips at 30 Hz. Before the fix,
+  both bodies were awake at eight seconds, with ten shape tests in that tick. After the fix the weapon plays its cue,
+  both sleep by five seconds and stay asleep through eight seconds, with no more sounds or shape tests.
+- `me_sp01_bot_full_ragdoll_sleeps_on_a_loose_box` and its `_already_asleep` case drop the figure on a wide loose box,
+  initially awake or asleep. With support only for the pickup both tests failed as the box went through the floor.
+  Both now check the height of the top and the hips, and three seconds of uninterrupted sleep and silence after five seconds.
 - Not run on the console.
 
 ## Gain
-The same silence as on the PC. A new sound here would be a difference.
+The policeman lands silently. A dropped weapon can sound on contact and come to rest on him.
 
 ## Limits and reuse
-- `OtherComponent` is empty and the level is not told of the contact (`SeqEvent_RigidBodyCollision`): the script reads neither, and a policeman
-  born in play has no such event.
-- A figure does not touch boxes, grenades and dropped weapons (0x00d46630, 0x00d46560). In the recording he is side 1 against his weapon, and all 9
-  of these contacts were silent too. Who builds that contact has to keep this order: a hard one with a flat normal would be heard.
+- For the ground, `OtherComponent` is empty and the level is not told of the contact. The landing script still receives
+  only contacts with the level. On the PC all nine calls to the policeman against his weapon were silent.
+- The two solvers exchange impacts once per tick and hold the figure at its current pose during the loose steps.
+  The host test uses a box and a level floor. It does not reproduce the trajectory or count of weapon sounds in the
+  PC parapet fall.

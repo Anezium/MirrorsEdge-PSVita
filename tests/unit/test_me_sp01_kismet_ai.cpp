@@ -2392,6 +2392,147 @@ TEST(me_sp01_bot_dead_body_is_pushed_at_the_bone_that_was_hit) {
     });
 }
 
+static int pickup_sounds;
+static Object* pickup_cue;
+static void hear_pickup(Vm& vm, Frame& f, Object* who, uint8_t*) {
+    auto* cue = vm.get_object(f);
+    for (int i = 0; i < 3; ++i) (void)vm.get_bool(f);
+    Vec3 at{};
+    vm.get_struct(f, &at, sizeof at);
+    for (int i = 0; i < 2; ++i) (void)vm.get_bool(f);
+    vm.finish(f);
+    if (cue && cue == pickup_cue && apt::is_a(who, "TdPickup")) ++pickup_sounds;
+}
+
+enum class FallOn { Channel, WeaponOnPawn, Box, SleepingBox };
+static void fallen_pickup(FallOn trial) {
+    patrol_case([trial](World& w, sp01::Session& s, Object*) {
+        LooseNewWay way;
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        if (!pawn) throw std::runtime_error("missing patrol bot");
+        auto* mesh = w.get_object(pawn, "Mesh3p");
+        auto* tree = animtree_runtime(w, mesh);
+        const int32_t dead = 0;
+        std::memcpy(pawn->props + w.prop_of(pawn, "Health")->offset, &dead, sizeof dead);
+        CHECK(w.event_parms(pawn, "FullBodyRagdoll", {}, {}, true));
+        w.set_float(mesh, "PhysicsWeight", 1.f);
+        patrol_ticks(s, 1);
+        auto* parts = tree->ragdoll();
+        if (!parts) throw std::runtime_error("no fallen body");
+        CHECK(apt::property(mesh, "RBCollideWithChannels").as<uint32_t>(PropKind::Struct) & (1u << 5));
+        const auto at = w.get_vec(pawn, "Location");
+        std::string why;
+        auto* box = w.spawn(w.linker().find_class("TdGame.TdPickup"), nullptr, {}, at, {}, nullptr, &why);
+        if (!box) throw std::runtime_error(why);
+        auto* part = w.new_subobject(mesh->cls, box);
+        w.set_byte(box, "Physics", 10);
+        w.set_object(part, "PhysicsAsset", w.get_object(mesh, "PhysicsAsset"));
+        w.set_bool(part, "BlockRigidBody", true);
+        w.set_byte(part, "RBChannel", 5);
+        std::memset(part->props + w.prop_of(part, "RBCollideWithChannels")->offset, 0, 4);
+        MeRigidBodies scene;
+        auto* body = scene.of(w, part, box);
+        if (!body) throw std::runtime_error("no loose box");
+        *body = {};
+        if (trial != FallOn::Channel) {
+            const bool on_box = trial != FallOn::WeaponOnPawn;
+            GeometryCollisionWorld ground;
+            const float floor = at.z - (on_box ? 230.f : 92.f);
+            ground.geometry.add_box({at.x, at.y, floor - 50}, {1000, 1000, 50});
+            ground.geometry.finalize();
+            struct Restore {
+                CollisionWorld* prev = collision_world();
+                ~Restore() { set_collision_world(prev); }
+            } restore;
+            set_collision_world(&ground);
+            constexpr float dt = 1.f / 30;
+            parts->set_velocity({}, false);
+            Vec3 hips{};
+            auto& vm = const_cast<Vm&>(w.vm());
+            CHECK(vm.register_native("Engine.Actor.PlaySound", hear_pickup));
+            pickup_sounds = 0;
+            w.set_bool(part, "bNotifyRigidBodyCollision", true);
+            w.set_float(part, "ScriptRigidBodyCollisionThreshold", 100.f);
+            w.set_object(box, "PickMesh", part);
+            auto* weapon = w.get_object(pawn, "Weapon");
+            if (!weapon) throw std::runtime_error("missing patrol weapon");
+            pickup_cue = w.get_object(weapon, "WeaponCollisionSnd");
+            CHECK(pickup_cue != nullptr);
+            w.set_object(box, "CollisionSnd", pickup_cue);
+            if (on_box) {
+                // All the parts land on the loose box, 70 units above the only static floor.
+                CHECK(body->read(nullptr, 1, {}, {180, 180, 35}));
+                body->position = {at.x/50, at.y/50, (floor + 36.25f)/50};
+                if (trial == FallOn::SleepingBox) scene.sleep(w, part);
+                else scene.wake(part);
+                CHECK_EQ(body->asleep, trial == FallOn::SleepingBox);
+            } else {
+                // A flat pickup across the hips. It must still be held above the floor when asleep.
+                for (int i = 0; i < 240 && !parts->asleep(); ++i) tree->tick(dt);
+                CHECK(parts->asleep());
+                CHECK(tree->bone_transform(names().make("Hips"), 0, &hips, nullptr));
+                CHECK(body->read(nullptr, 1, {}, {28, 12, 4}));
+                body->position = {hips.x/50, hips.y/50, (hips.z + 45)/50};
+                scene.wake(part);
+            }
+            bool hit = false, stayed = true;
+            int heard = 0;
+            for (int i = 0; i < 240; ++i) {
+                scene.step(w, dt);
+                hit |= scene.pair_tests() > 0 && !parts->asleep() && !body->asleep;
+                tree->tick(dt);
+                if (i == 149) heard = pickup_sounds;
+                if (i >= 149) stayed &= body->asleep && parts->asleep() && pickup_sounds == heard;
+            }
+            std::printf("    hit=%d sounds=%d ragdoll asleep=%d pickup asleep=%d above floor=%.2f\n",
+                        hit, heard, parts->asleep(), body->asleep, body->position.z * 50 - floor);
+            pickup_cue = nullptr;
+            CHECK(hit);
+            CHECK(stayed);
+            if (on_box) {
+                CHECK(tree->bone_transform(names().make("Hips"), 0, &hips, nullptr));
+                const float top = body->position.z * 50 + 35;
+                std::printf("    top above floor=%.2f hips above top=%.2f\n", top - floor, hips.z - top);
+                CHECK(top - floor > 65);
+                CHECK(hips.z > top && hips.z < top + 40);
+            } else {
+                CHECK(heard > 0);
+                CHECK(body->position.z * 50 - floor > 12);
+            }
+            CHECK_EQ(scene.awake(), 0u);
+            CHECK_EQ(scene.pair_tests(), 0u);
+            return;
+        }
+        CHECK(body->read(nullptr, 1, {}, {32, 32, 40}));
+        for (bool on : {false, true}) {
+            CHECK(w.event_parms(mesh, "SetRBCollidesWithChannel", [&](Function* fn, uint8_t* args) {
+                for (auto* p : fn->own_props) {
+                    if (p->pk == PropKind::Byte) args[p->offset] = 5;
+                    if (p->pk == PropKind::Bool) bool_set(p, args + p->offset, on);
+                }
+            }));
+            parts->sleep();
+            body->position = {at.x/50, at.y/50, at.z/50};
+            body->velocity = {3, 0, 0};
+            scene.wake(part);
+            scene.step(w, .01f);
+            CHECK_EQ(!parts->asleep(), on);
+            CHECK_EQ(scene.pair_tests() > 0, on);
+            float fastest = 0;
+            for (size_t i = 0; i < parts->body_count(); ++i)
+                fastest = std::max(fastest, std::abs(parts->body_velocity(i).x));
+            CHECK_EQ(fastest > 0, on);
+        }
+    });
+}
+
+TEST(me_sp01_bot_full_ragdoll_takes_loose_channel) { fallen_pickup(FallOn::Channel); }
+TEST(me_sp01_bot_full_ragdoll_sleeps_with_a_dropped_weapon) { fallen_pickup(FallOn::WeaponOnPawn); }
+TEST(me_sp01_bot_full_ragdoll_sleeps_on_a_loose_box) { fallen_pickup(FallOn::Box); }
+TEST(me_sp01_bot_full_ragdoll_sleeps_on_a_loose_box_already_asleep) { fallen_pickup(FallOn::SleepingBox); }
+
 // A blast and a field take a figure that fell part by part (0x00d48ab0, 0x00d4b930), and one that stands not at all.
 TEST(me_sp01_bot_dead_body_is_blown_part_by_part) {
     patrol_case([](World& w, sp01::Session& s, Object*) {

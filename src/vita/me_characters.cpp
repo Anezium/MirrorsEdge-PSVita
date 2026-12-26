@@ -77,8 +77,6 @@ void MeCharacters::bind_celeste(World& w) {
     if (runner && w.is_live(runner->component()->outer)) celeste_ = runner->component();
 }
 
-bool rooftop_light = std::getenv("ME_LEVEL_LIGHT") == nullptr;
-
 PlayerShade player_shade(World& w, Object* arms) {
     PlayerShade out;
     Object* pawn = arms ? arms->outer : nullptr;

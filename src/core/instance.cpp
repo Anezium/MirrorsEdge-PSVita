@@ -10,6 +10,7 @@
 //   - struct values are a nested tagged list, or a flat binary run of the
 //     struct's properties when the struct is Immutable(WhenCooked).
 #include "instance.h"
+#include "me_scene_lamps.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -770,6 +771,7 @@ bool Instancer::parse_body(Object* o, uint8_t* buf, const Struct* src_cls, const
     size_t end = r.pos();
     parse_list(o, r.pos(), r, buf, src_cls, src, &parsed, &end, &ps);
     take_template_name(lk_, o, r);
+    if (!vita::rooftop_light && r.size() > end + 8 && o->package->summary().is_me()) MeLightVolumes::keep(o);
     merge_stats(*st_, parsed);
     const int64_t native = int64_t(r.size()) - int64_t(end);
     if (native > 0) {

@@ -73,6 +73,8 @@ struct RenderSection {
     int32_t source_index = 0;    // section's Index field
 };
 
+// Default slot on a v536 mesh. Cache only the package-local material references.
+Object* me_mesh_material(Linker& lk, Object* mesh, int32_t slot);
 void me_section_materials(std::vector<RenderSection>& sections);  // as the PC program finds them
 
 struct RenderMesh {

@@ -179,6 +179,61 @@ TEST(character_light_spot_opens_to_its_inner_angle) {
     angles(120, 150, 89*degree, 89*degree + .001);
 }
 
+TEST(character_light_volumes_include_and_exclude_pawn_bounds) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain || !std::filesystem::exists(std::string(plain) + "/Scraper_Heli_Lgts.upk")) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN with Scraper_Heli_Lgts");
+        return;
+    }
+    struct LevelLight { bool before = rooftop_light; LevelLight() { rooftop_light = false; } ~LevelLight() { rooftop_light = before; } } on;
+    Level level({"Scraper_Heli_Lgts"}, data, plain);
+    auto& w = *level.world;
+    auto& lights = level.state.character_lights;
+    auto* pawn = w.new_subobject(w.linker().find_class("Engine.Pawn"), w.world_info());
+    auto* mesh = w.new_subobject(w.linker().find_class("Engine.SkeletalMeshComponent"), pawn);
+    const auto extent = apt::property(mesh, "Bounds").field("BoxExtent");
+    const Vec3 half{20, 10, 40};
+    std::memcpy(const_cast<uint8_t*>(extent.data), &half, sizeof half);
+    auto settings = lights.settings(w, mesh);
+    settings.channels = ~0u;
+    settings.environment = true;
+    std::vector<Object*> spots;
+    for (auto* a : w.actors()) if (apt::is_a(a, "Light")) {
+        auto* c = w.get_object(a, "LightComponent");
+        w.set_bool(c, "bEnabled", false);
+        if (!w.get_bool(c, "bUseVolumes")) continue;
+        w.set_vec(a, "Location", {-8000, 8000, 75000});
+        w.set_rot(a, "Rotation", {});
+        w.set_float(c, "Radius", 5000);
+        w.set_bool(c, "CastShadows", false);
+        spots.push_back(c);
+    }
+    if (spots.size() != 2) throw std::runtime_error("expected two spots");
+    // Both have the same box. Move the second box from the exclusion list into the inclusion list.
+    auto& pkg = *spots[1]->package;
+    const size_t index = size_t(spots[1]->export_index);
+    std::vector<uint8_t> bytes;
+    CHECK(pkg.read_native_export(index, bytes));
+    if (bytes.size() < 240) throw std::runtime_error("missing volume");
+    std::rotate(bytes.end()-240, bytes.end()-236, bytes.end());
+    CHECK(pkg.retain_native_tail(index, std::move(bytes), 0));
+    CHECK(pkg.retained_native_export_bytes(size_t(spots[0]->export_index)) > 0);
+    pkg.release_bytes();
+    const auto lit = [&](float x) {
+        const Vec3 at{x, 8000, 75000};
+        w.set_vec(pawn, "Location", at);
+        return away(lights.sum(w, pawn, at, settings, false), {}) > 0;
+    };
+    for (auto* c : spots) {
+        const bool include = c == spots[1];
+        w.set_bool(c, "bEnabled", true);
+        CHECK_EQ(lit(-7000), include);
+        CHECK_EQ(lit(-6100), include);  // the centre is outside, the box crosses the plane
+        CHECK_EQ(lit(-6000), !include);
+        w.set_bool(c, "bEnabled", false);
+    }
+}
+
 TEST(character_light_follows_the_lamps_of_a_level) {
     const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
     const std::vector<std::string> maps{"Subway_Train_Spt", "Boat_Deck_Spt", "Escape_Off_Lgts"};
