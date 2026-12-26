@@ -232,9 +232,10 @@ For Mall, plan with `--door CombatRooftops` to read the next roof during the lif
 The next fight needs a route through three armed officers with damage enabled.
 For Factory the route ends on top of the duct beyond the two fences. The next checkpoint is factory_sniper.
 
-`factory-end.route` covers the last two stretches separately. Start it at Pursuit_chase_middle with seed 2.
-On the default stick she catches the ledge, while with `keep_ours` she vaults it. The two runs reached the end
-in 1,116 and 1,060 ticks respectively, both with zero deaths. These are host route checks without the display pack.
+`factory-end.route` covers the last three stretches separately. Start it at Pursuit_chase with seed 2.
+Barge the doors and keep running until the middle checkpoint fires on the roof. On the default stick she catches
+the ledge, while with `keep_ours` she vaults it. The two host runs with the level pack reached the completion
+event in 2,035 and 1,972 ticks respectively. Both had zero deaths, zero level waits and no frames lacking a level.
 
 ## The training
 
