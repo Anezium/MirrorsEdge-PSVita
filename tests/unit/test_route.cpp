@@ -852,3 +852,54 @@ TEST(route_compares_the_zones_entered_with_those_of_its_checkpoints) {
     chapter.zones[2].push_back("lights");
     CHECK(!gap("A", {0, 3}).empty());
 }
+
+TEST(route_train_crossing_checks_the_whole_approach) {
+    const route::Crossing crossing("clear:1000,0,50,100,2");
+    CHECK(crossing.blocked(0,0,50,1000,0,0));  // past the crossing by the last tick
+    CHECK(crossing.blocked(995,0,50,500,0,0));  // leaving, but still too close
+    CHECK(!crossing.blocked(0,0,50,-1000,0,0));
+    CHECK(!crossing.blocked(0,0,50,400,0,0));
+    CHECK(!crossing.blocked(0,0,250,1000,0,0));  // another track overhead
+    CHECK(!crossing.blocked(1000,0,50,0,0,0));
+    for (auto bad : {"clear:0,1,2,3", "clear:0,0,0,1,-1", "clear:0,0,0,0,1", "clear:0,0,0,1,1x"}) {
+        bool rejected = false;
+        try { route::Crossing point(bad); } catch (const std::runtime_error&) { rejected = true; }
+        CHECK(rejected);
+    }
+}
+
+TEST(route_ambush_waits_in_cover_and_disarms_during_a_strike) {
+    auto player = route_of("ambush 300 5\ndisarm 5\n");
+    route::View view{0,0,0,0,1,false,"A"};
+    view.foe = true;
+    view.foe_y = 500;
+    const auto waiting = player.tick(view);
+    CHECK(waiting.lx == 128 && waiting.ly == 128 && waiting.rx > 128);
+    view.foe_y = 0;
+    view.foe_x = 100;
+    view.foe_move = 17;
+    for (int i=0; i<9; ++i) CHECK(player.tick(view).key == route::Key::None);
+    CHECK(player.tick(view).key == route::Key::Weapon);
+}
+
+TEST(route_fight_counts_distinct_stumbles_before_the_grab) {
+    auto player = route_of("fight 2 30 1000\n");
+    route::View view{0,0,0,0,1,false,"A"};
+    view.foe = true;
+    view.foe_x = 100;
+    view.foe_move = 17;
+    CHECK(player.tick(view).key == route::Key::Attack);
+    view.foe_move = 35;
+    for (int i=0; i<20; ++i) CHECK(player.tick(view).key != route::Key::Weapon);
+    view.foe_move = 17;
+    view.left = false;
+    const auto dodge = player.tick(view);
+    CHECK(dodge.key == route::Key::Jump && dodge.lx == 255);
+    view.foe_move = 35;
+    for (int i=0; i<12; ++i) CHECK(player.tick(view).key != route::Key::Weapon);
+    CHECK(player.tick(view).key == route::Key::Weapon);
+    view.move = 18;
+    view.checkpoint = "B";
+    player.tick(view);
+    CHECK(player.done() && player.failure.empty());
+}
