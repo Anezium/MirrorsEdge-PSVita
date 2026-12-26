@@ -642,7 +642,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Whether a policeman can walk to an actor is the whole question of the PC](rule-guard-can-walk-to-an-actor.md) | game | host-proven | A policeman asked for a path to somebody he could walk to, or walked straight at somebody he could not reach. |
 | [Which arms follow her view in a jump, on a ledge and on a ladder](rule-arms-in-a-jump.md) | game | host-proven | In a jump at low speed, her arms did not follow her view. |
 
-## File formats (`format`, 20)
+## File formats (`format`, 21)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -658,6 +658,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [What differs between package 536 and package 690](format-package-versions.md) | engine | host-proven | Two UE3 games three years apart do not share the same file layout, and one wrong field shifts everything after it. |
 | [What every cooked file must say about its origin](format-cooked-file-identity.md) | engine | host-proven | A cooked file from yesterday's code or from another copy of the game loads without error and gives a wrong game. |
 | [Where the light maps of BSP surfaces are stored](format-bsp-light-maps.md) | engine | host-proven | Floors and walls made of BSP were white, because their surface record contains no light map. |
+| [WSN1 export tables and initial path hashes](format-wsn1.md) | engine | host-proven | The title and every new chapter rebuild the export map and hash every lower-case object path. |
 | [Chapters read from a generated table](format-chapter-table.md) | engine-in-game-file | host-proven | Each chapter was written by hand in C++: about 100 lines of level, zone, checkpoint and unload names read from the packages. |
 | [Name every part of the game tick in MEFP version 4](format-frame-probe-v4.md) | engine-in-game-file | host-proven | In the Office fight the console spent up to 5 ms of a tick in "world without a phase". |
 | [Record audio and snapshot phases in MEFP version 2](format-frame-probe-v2.md) | engine-in-game-file | host-proven | The live frame probe always reported zero audio. |

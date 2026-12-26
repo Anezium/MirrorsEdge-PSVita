@@ -33,7 +33,7 @@ Each format starts with a magic name and version, then:
 ## Why it is safe
 A fallback is allowed only when the result is the same and the log says it. If the result could differ, stop.
 
-The normal build keeps the full core hash. Global ACC1 v3, AMB1 v2, the source receipt,
+The normal build keeps the full core hash. Global ACC1 v3, AMB1 v2 and [v3](format-wsn1.md), the source receipt,
 sample indices and the checkpoint store use it. NRM1 also hashes its host cooker. The
 ALC1 and ALC3 images instead key the algorithm version, configuration, source packages
 and placed inputs. The Flight index header and every row carry or depend on the core
