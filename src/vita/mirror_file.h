@@ -9,6 +9,7 @@
 #pragma once
 
 #include "core/cache_hash.h"
+#include "core/vfs.h"
 #include "vita/scene_file.h"
 
 #include <cmath>
@@ -96,7 +97,7 @@ public:
     bool open(const std::string& path) {
         *this = {};
         path_ = path;
-        file_.reset(std::fopen(path.c_str(), "rb"));
+        file_.reset(amr::vfs::open_stdio(path));
         char magic[4];
         uint32_t counts[5];
         if (!file_ || !get(file_, magic, 4) || std::memcmp(magic, "VMR4", 4) || !get(file_, counts, sizeof counts) ||
@@ -132,7 +133,7 @@ public:
     bool read_frames(const std::string& name, MirrorFrame* dst, size_t count) const {
         const auto it = levels.find(name);
         if (it == levels.end() || !dst || count != it->second.vertices || !it->second.offset) return false;
-        File file(std::fopen(path_.c_str(), "rb"));
+        File file(amr::vfs::open_stdio(path_));
         return file && !std::fseek(file.get(),it->second.offset,SEEK_SET) && get(file,dst,count*sizeof(MirrorFrame));
     }
 

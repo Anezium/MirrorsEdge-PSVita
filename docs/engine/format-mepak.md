@@ -4,7 +4,7 @@ kind: format
 scope: game
 status: host-proven
 commits: [735b39518, df1ac8185]
-files: [tools/me_strip_upk.cpp, tools/upk_stripper.h, tools/me_pack_container.cpp, src/core/mesh.cpp, src/core/collision.cpp, src/core/level_collision.cpp, src/core/vfs.cpp, src/vita/me_chapter_mount.h, src/vita/me_main.cpp, tests/unit/test_upk_stripper.cpp, tests/unit/test_mepak_vfs.cpp, tests/tool/check_mepak_flight.py]
+files: [tools/me_strip_upk.cpp, tools/upk_stripper.h, tools/me_pack_container.cpp, src/core/mesh.cpp, src/core/collision.cpp, src/core/level_collision.cpp, src/core/vfs.cpp, src/vita/me_chapter_mount.h, src/vita/me_main.cpp, src/vita/mirror_file.h, tests/unit/test_upk_stripper.cpp, tests/unit/test_mepak_vfs.cpp, tests/tool/check_mepak_flight.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -49,3 +49,7 @@ skip the override probe when there are no mounts. Directory enumeration uses a p
 prefers loose spelling when names differ only by ASCII case. A separate sp01a.mepak mounts at the data
 root because the prologue reads both sp01_z0 and sp01_z2. A failed mount is logged before leaving boot
 or returning to the title screen.
+
+Both reads of `levels.mirror` go through the VFS. The mirror test reads the sky, closes that stream,
+then reopens the archive member to read vertex frames across a block boundary. It repeats the same
+sequence with a loose override containing a different final frame.

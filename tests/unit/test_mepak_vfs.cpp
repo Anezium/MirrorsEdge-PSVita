@@ -2,6 +2,7 @@
 #include "core/vfs.h"
 #include "vita/me_chapter_build.h"
 #include "vita/me_chapter_mount.h"
+#include "vita/mirror_file.h"
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
@@ -14,6 +15,12 @@
 namespace {
 namespace fs = std::filesystem;
 using namespace amr::vfs;
+
+void build_archive(const fs::path& src, const fs::path& pack) {
+    const std::string cmd = std::string("\"")+ME_PACK_TOOL+"\" --root \""+src.string()+
+                                "\" --out \""+pack.string()+"\" --verify";
+    CHECK_EQ(std::system(cmd.c_str()),0);
+}
 
 struct Fixture {
     fs::path dir = fs::temp_directory_path()/("test-mpk-"+std::to_string(getpid()));
@@ -29,9 +36,7 @@ struct Fixture {
         for (auto name : {"sub/One.upk","other.upk"}) std::ofstream(dir/"src"/name,std::ios::binary) << source;
         std::ofstream(dir/"src/audio.vap",std::ios::binary) << "bank" << source;
         std::ofstream(dir/"src/film.mp4") << "loose";
-        const std::string cmd = std::string("\"")+ME_PACK_TOOL+"\" --root \""+(dir/"src").string()+
-                                "\" --out \""+pack.string()+"\" --verify";
-        CHECK_EQ(std::system(cmd.c_str()),0);
+        build_archive(dir/"src",pack);
         CHECK(mount_pack(pack,root));
     }
     ~Fixture() { unmount_pack(pack); fs::remove_all(dir); }
@@ -92,6 +97,45 @@ TEST(mepak_vfs_random_sequential_and_concurrent) {
     CHECK(f->read_at(0,text.data(),1)); // open readers survive unmount
     if (auto* path = std::getenv("ME_MEPAK_FLIGHT")) check_retail_chapter(path);
 }
+TEST(mepak_vfs_mirror_pictures_and_streamed_frames) {
+    using namespace amr::vita;
+    const auto root = fs::temp_directory_path()/("mpk-mirror-"+std::to_string(getpid()));
+    const auto src = root/"input", archive = root/"test.mepak", view = root/"view";
+    fs::create_directories(src);
+    fs::create_directories(view);
+    MirrorFile writer;
+    writer.sources.resize(2);
+    writer.skies = {{8,2,0,40}};
+    writer.sky_bytes = 40;
+    writer.looks.resize(1);
+    auto& level = writer.levels["Town"];
+    level.materials = 3;
+    level.rows = {{1,0}};
+    level.vertices = 20000; // Read frames across a block boundary after closing the sky stream.
+    level.frames.resize(level.vertices);
+    level.frames.back().turn[3] = 127;
+    const std::vector<uint8_t> sky(40,7);
+    CHECK(writer.write(src/"levels.mirror",sky));
+    build_archive(src,archive);
+    CHECK(mount_pack(archive,view));
+    const auto path = view/"levels.mirror";
+    const auto check = [&](int expected) {
+        MirrorFile reader;
+        std::vector<uint8_t> pictures(sky.size());
+        std::vector<MirrorFrame> frames(level.vertices);
+        CHECK(reader.open(path));
+        CHECK(reader.load(pictures.data()) && pictures == sky);
+        CHECK(reader.read_frames("Town",frames.data(),frames.size()));
+        CHECK_EQ(int(frames.back().turn[3]),expected);
+    };
+    check(127);
+    level.frames.back().turn[3] = 91;
+    CHECK(writer.write(path,sky));
+    check(91);
+    unmount_pack(archive);
+    fs::remove_all(root);
+}
+
 TEST(mepak_vfs_rejects_bad_crc) {
     Fixture t;
     unmount_pack(t.pack);
@@ -144,16 +188,11 @@ TEST(mepak_vfs_prologue_mount_and_scratch_lifetime) {
     namespace fs = std::filesystem;
     const auto root = fs::temp_directory_path()/("mpk-prologue-"+std::to_string(getpid()));
     const auto src = root/"input", archive = root/"sp01a.mepak";
-    const auto build = [&] {
-        const auto cmd = std::string("\"")+ME_PACK_TOOL+"\" --root \""+src.string()+
-                         "\" --out \""+archive.string()+"\" --verify";
-        CHECK_EQ(std::system(cmd.c_str()),0);
-    };
     fs::create_directories(src/"sp01_z0/scene");
     fs::create_directories(src/"sp01_z2/scene");
     std::ofstream(src/"sp01_z0/scene/Edge_p.vsc") << std::string(8192,'x');
     std::ofstream(src/"sp01_z2/scene/Edge_Pt2.vsc") << "second";
-    build();
+    build_archive(src,archive);
 #ifdef AMR_TEST_SWITCHES
     CHECK(!has_decode_pool());
 #endif
@@ -177,7 +216,7 @@ TEST(mepak_vfs_prologue_mount_and_scratch_lifetime) {
     fs::remove(archive);
     fs::remove(src/"sp01_z0/scene/Edge_p.vsc");
     fs::rename(src/"sp01_z2/scene/Edge_Pt2.vsc",src/"raw.vap");
-    build();
+    build_archive(src,archive);
     {
         vita::ChapterMount raw(root,MeChapter::SP01);
         CHECK(input(root/"raw.vap").str()=="second");
