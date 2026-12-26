@@ -3063,6 +3063,12 @@ bool AudioRuntime::load_encoded(const AudioAsset& asset, Use use) {
             stats_.assets_resident = stats_.assets;
             return true;
         }
+        if (!hit && asset.bytes > AudioFeed::kMaxBytes) {
+            // Without the read thread it would sit whole in memory, more than all the sounds may have: silent instead.
+            world_.note_once("audio: no read thread for a wave over 16 MiB, it stays silent: " + key);
+            ++stats_.errors;
+            return false;
+        }
         if (!hit) {
             ++stats_.bank_fallback_reads;
             ++stats_.game_thread_reads;
