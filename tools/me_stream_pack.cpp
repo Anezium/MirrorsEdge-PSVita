@@ -336,8 +336,8 @@ struct Pack {
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc == 3 && std::string(argv[1]) == "--shared-animations") {
-        cook_animations(argv[2], true);
+    if (argc == 3 && (std::string(argv[1]) == "--shared-animations" || std::string(argv[1]) == "--edge-animations")) {
+        cook_animations(argv[2], std::string(argv[1]) == "--shared-animations" ? AnimationSet::Shared : AnimationSet::Edge);
         return 0;
     }
     amr::campaign::take_chapter_table(argc, argv);
@@ -410,7 +410,7 @@ int main(int argc, char** argv) try {
         // experiments with just a directory of scene chunks need no UPKs.
         const auto stage_root = file.parent_path();
         if (file.filename() == "levels.vlp.new" && fs::is_regular_file(stage_root / "E0/plain/me-boot.id"))
-            cook_animations(stage_root, false);
+            cook_animations(stage_root, AnimationSet::Chapter);
         fs::rename(temp, file);
     } catch (...) {
         std::error_code ignored;

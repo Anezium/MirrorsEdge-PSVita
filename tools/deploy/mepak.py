@@ -115,6 +115,8 @@ def prepare(work, out, config):
             if key != "base" or (root / "plain/TdGame.upk").is_file():
                 mode = "shared" if key == "base" else "chapter"
                 subprocess.run([host / TOOLS[1], "--animations", mode, root], check=True)
+            if key == "base" and (root / "sp01_z0/plain/me-boot.id").is_file():
+                subprocess.run([host / TOOLS[1], "--animations", "edge", root], check=True)
             archive = stage / (key + ".mepak")
             subprocess.run([host / TOOLS[1], "--root", root, "--out", archive, "--verify"], check=True)
             expected = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}

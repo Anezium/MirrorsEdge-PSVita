@@ -1,6 +1,9 @@
 #include "test.h"
 #include "temp_dir.h"
 #include "core/package.h"
+#include "core/activation_timing.h"
+#include "core/animtree.h"
+#include "core/linker.h"
 #include "core/anim.h"
 #include <cstring>
 #include "core/vfs.h"
@@ -158,6 +161,62 @@ TEST(mepak_animation_payload_never_uses_a_second_codec) {
     std::ifstream(archive, std::ios::binary).read(reinterpret_cast<char*>(&h), sizeof h);
     CHECK_EQ(h.entries, 1u);
     CHECK_EQ(h.blocks, 0u);
+}
+
+TEST(mepak_edge_boot_skips_sequence_compression) {
+    amrtest::TempDir tmp("edge-anp-XXXXXX");
+    const fs::path root(tmp.path), base = root/"plain", zone = root/"sp01_z0/plain";
+    fs::create_directories(base);
+    fs::create_directories(zone);
+    std::ofstream(base/"me-boot.id") << std::string(64, 'a') << '\n';
+    std::ofstream(zone/"me-boot.id") << std::string(64, 'b') << '\n';
+    animation_package(base/"TdGame.upk", std::vector<uint8_t>(4096, 12));
+    fs::copy_file(base/"TdGame.upk", zone/"TdGame.upk");
+    animation_package(zone/"Local.upk", std::vector<uint8_t>(4096, 34));
+    const auto cook = [&](std::string mode) {
+        const auto cmd = std::string("\"") + ME_PACK_TOOL + "\" --animations " + mode + " \"" + tmp.path + "\"";
+        CHECK_EQ(std::system(cmd.c_str()), 0);
+    };
+    const auto retain = [&](bool packed) {
+        amr::AnimationPack chapter, shared;
+        amr::NativeExportEncoder encoder;
+        if (chapter.open(zone, false)) {
+            CHECK(shared.open(base, true));
+            encoder.chapter = &chapter;
+            encoder.shared = &shared;
+        }
+        amr::Linker linker;
+        amr::AnimationRetentionTiming timing;
+        amr::AnimationRetentionScope scope(timing);
+        for (const char* name : {"TdGame.upk", "Local.upk"}) {
+            std::string error;
+            auto p = amr::Package::load_file(zone/name, amr::Package::Mode::kStream, &error);
+            if (!p) throw std::runtime_error(error);
+            amr::Object clip;
+            clip.package = p.get();
+            clip.export_index = 0;
+            amr::animtree_retain_native_asset(linker, &clip, "", encoder);
+            p->release_bytes();
+            amr::CookedBody b;
+            CHECK(amr::read_cooked_body(*p, 0, &b));
+            CHECK(b.owned == std::vector<uint8_t>(4096, name[0] == 'T' ? 12 : 34));
+        }
+        CHECK_EQ(shared.hits, unsigned(packed));
+        CHECK_EQ(chapter.hits, unsigned(packed));
+        CHECK_EQ(timing.compressions, packed ? 0u : 2u);
+        CHECK_EQ(timing.reads, timing.compressions);
+    };
+    cook("shared");
+    retain(false);
+    const auto delta = [&] {
+        cook("edge");
+        std::ifstream in(zone/"animations.anp", std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    const auto first = delta();
+    CHECK(!first.empty() && first == delta());
+    CHECK(!fs::exists(root/"E0"));
+    retain(true);
 }
 
 TEST(mepak_animation_shared_delta_stream_and_fallback) {

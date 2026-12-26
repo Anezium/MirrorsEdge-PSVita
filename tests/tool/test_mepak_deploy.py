@@ -90,6 +90,11 @@ if route.name == "tutorial.route":
     assert stage == data / "sp00/collision" and "ME_LEVEL_PACK" not in os.environ
     assert Path(os.environ["ME_CHARACTER_DIR"]) == data / "sp00/characters"
     end = "C33"
+elif route.name == "edge.route":
+    assert data == work / "mepak" and (data / "base.mepak").is_file()
+    assert stage == data / "sp01_z0" and "ME_LEVEL_PACK" not in os.environ
+    assert Path(os.environ["ME_SP01_DATA"]) == data
+    end = "SWAT_Response2"
 else:
     assert os.environ["ME_LEVEL_PACK"] == str(stage / "levels.vlp")
     assert not (stage / "levels.vlp").exists()
@@ -171,6 +176,7 @@ class PackedDeploy(unittest.TestCase):
             shutil.copyfile(DEPLOY.parent / name, repo / "tools" / name)
         (repo / "player").write_text(PLAYER)
         (repo / "tools/routes").mkdir()
+        (repo / "tools/routes/edge.route").write_text("check SWAT_Response2 1\n")
         (repo / "tools/routes/tutorial.route").write_text("check C33 1\n")
         (repo / "route").write_text("check Final 30\n")
         (repo / "console").write_text("times")
@@ -207,7 +213,11 @@ class PackedDeploy(unittest.TestCase):
                           cook=dict(run=cook, tools=[str(work / "host/me_stream_pack")]), pack="true",
                           gates=[dict(name="presence", run='test -s "$OUT/$CHAPTER/E0/plain/Test.upk"')])
             if key == "base":
-                config.update(chapters=["sp00", chapter], pack='mkdir -p "$OUT/sp00"; echo scene > "$OUT/sp00/SP00.vsc"; '
+                config.update(chapters=["sp00", "sp01_z0", chapter],
+                              pack='mkdir -p "$OUT/plain" "$OUT/sp01_z0/plain"; '
+                              'for folder in "$OUT/plain" "$OUT/sp01_z0/plain"; do '
+                              'cp "$SRC/Test.upk" "$folder/TdGame.upk"; printf "%064d\\n" 1 > "$folder/me-boot.id"; done; '
+                              'mkdir -p "$OUT/sp00"; echo scene > "$OUT/sp00/SP00.vsc"; '
                               'echo movie > "$OUT/film.mp4"; echo check Plaza 30 > "$OUT/flight.route"; '
                               'echo switch > "$OUT/test.flag"; echo game > "$OUT/eboot.bin"')
             else:
@@ -235,7 +245,7 @@ class PackedDeploy(unittest.TestCase):
             call("release", key, "HEAD", "--mepak")
             played = (work / "played").read_text().splitlines()
             if key == "base":
-                self.assertEqual([line.split()[0] for line in played], ["tutorial.route", "flight.route"])
+                self.assertEqual([line.split()[0] for line in played], ["tutorial.route", "edge.route", "flight.route"])
             else:
                 self.assertEqual(len(played), 1)
                 self.assertNotIn(str(work / "stage/data"), played[0])
@@ -319,7 +329,8 @@ class PackedDeploy(unittest.TestCase):
         call("install", "base", "verify", "--full", "--mepak")
         self.assertFalse((data / "sp01b/E0/plain/Test.upk").exists())
         self.assertFalse((data / "flight.route").exists())
-        self.assertIn("sp00/SP00.vsc", mepak.members(data / "base.mepak"))
+        self.assertTrue({"sp00/SP00.vsc", "plain/animations.anp", "sp01_z0/plain/animations.anp"}
+                        <= mepak.members(data / "base.mepak"))
         self.assertEqual((data / "film.mp4").read_bytes(), b"movie\n")
         self.assertTrue((data / "test.flag").exists())
         self.assertEqual((self.root / "base/out/sp01b/E0/plain/Test.upk").read_bytes(), package())
