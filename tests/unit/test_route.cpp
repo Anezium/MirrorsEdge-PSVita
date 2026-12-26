@@ -872,7 +872,7 @@ TEST(route_train_crossing_checks_the_whole_approach) {
 }
 
 TEST(route_ambush_waits_in_cover_and_disarms_during_a_strike) {
-    auto player = route_of("ambush 300 5\ndisarm 5\n");
+    auto player = route_of("ambush 300 5\ndisarm 5 early\n");
     route::View view{0,0,0,0,1,false,"A"};
     view.foe = true;
     view.foe_y = 500;
@@ -883,6 +883,22 @@ TEST(route_ambush_waits_in_cover_and_disarms_during_a_strike) {
     view.foe_move = 17;
     for (int i=0; i<9; ++i) CHECK(player.tick(view).key == route::Key::None);
     CHECK(player.tick(view).key == route::Key::Weapon);
+}
+
+TEST(route_disarm_anticipates_a_strike_only_when_requested) {
+    for (bool early : {false,true}) {
+        auto p = route_of(early ? "disarm 5 900 keep early\n" : "disarm 5 900 keep\n");
+        route::View view{0,0,0,0,1,false,"A"};
+        view.foe = true;
+        view.foe_x = 100;
+        view.foe_move = 17;
+        for (int i=1; i<=11; ++i)
+            CHECK(p.tick(view).key == (early && i == 10 ? route::Key::Weapon : route::Key::None));
+        view.disarm = true;
+        CHECK(p.tick(view).key == route::Key::Weapon);
+    }
+    for (const char* bad : {"disarm 5 early early", "disarm 5 900 early keep", "disarm 5 900 keep earlier"})
+        CHECK(!accepts(bad));
 }
 
 TEST(route_fight_counts_distinct_stumbles_before_the_grab) {
