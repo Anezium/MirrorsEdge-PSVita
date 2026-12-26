@@ -971,7 +971,8 @@ void Resident::select(const Camera& camera, float pixels, float aspect, float bi
     for (auto* chunk : visible_) chunk->stream.select(camera, pixels, aspect, bias);
 }
 
-void Resident::upload(std::vector<SceneDraw>& draws, std::vector<float>& centers) {
+void Resident::upload(std::vector<SceneDraw>& draws, std::vector<float>& centers,
+                      SceneLodStream::Writes* writes) {
     draws.clear();
     centers.clear();
     starts_.clear();
@@ -979,7 +980,7 @@ void Resident::upload(std::vector<SceneDraw>& draws, std::vector<float>& centers
     for (auto* c : visible_) {
         starts_.push_back(draws.size());
         auto& stream = c->stream;
-        budget -= std::min(budget, stream.upload(budget).bytes);
+        budget -= std::min(budget, stream.upload(budget, writes).bytes);
         for (auto d : stream.draws()) {
             d.first_vertex += c->vertices.start / sizeof(SceneVertex);
             d.first_index += c->indices.start / sizeof(uint16_t);

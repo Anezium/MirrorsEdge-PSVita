@@ -170,7 +170,8 @@ public:
     // The images of `scene` are places in `textures`. It names them, and its lights, with bind_slow only.
     void assemble(SceneData& scene, std::vector<unsigned>& textures);
     void select(const Camera& camera, float pixels, float aspect, float bias);
-    void upload(std::vector<SceneDraw>& draws, std::vector<float>& centers);
+    void upload(std::vector<SceneDraw>& draws, std::vector<float>& centers,
+                SceneLodStream::Writes* writes = nullptr);
     // The still scenery of another view, after upload (SceneLodStream::look).
     void look(const SecondView& view, float bias, SecondList& out) const;
     // Where the draw `i` of the last upload comes from.

@@ -29,6 +29,8 @@ bool Renderer::create_light_pass(LogFn log) {
         if (!alloc_block(&light_.memory, picture * pictures + LightTable::bytes + black,
                          SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
                          "me_added_light", log)) return false;
+        if (!alloc_block(&light_.spare_tables, (PostSlots::count - 1) * LightTable::bytes, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                         SCE_GXM_MEMORY_ATTRIB_READ, "me_light_slots", log)) return false;
         std::memset(light_.memory.base, 0, light_.memory.size);
         auto* at = static_cast<uint8_t*>(light_.memory.base);
         light_.table_pixels = reinterpret_cast<uint32_t*>(at + picture * pictures);
@@ -116,6 +118,7 @@ void Renderer::release_light_pass() {
         std::free(p.fragment.data);
     }
     if (light_.target) sceGxmDestroyRenderTarget(light_.target);
+    free_block(&light_.spare_tables);
     free_block(&light_.memory);
     light_ = {};
 }
@@ -124,7 +127,6 @@ void Renderer::prepare_light(const Camera& camera, bool new_colours) {
     if (!light_.target) return;
     light_.stale = light_.stale || new_colours;
     cheap_.stale = cheap_.stale || new_colours;
-    const bool was_seen = light_.seen;
     const auto& haze = post_lut_.camera.settings().haze;
     light_.haze = sun_haze ? SunHazeTerms(haze, camera, float(width_) / height_, exposure_) : SunHazeTerms();
     light_.glare = GlareTerms(exposure_, camera.znear, camera.zfar, scene_width_, scene_height_);
@@ -143,13 +145,23 @@ void Renderer::prepare_light(const Camera& camera, bool new_colours) {
     const bool other = (fade_.fs && screen_fade_.amount > 0.f) || death_.shows(screen_fade_) || (speed_.shows() && !cheap_grade_.ready) ||
                        (hit_.target && hit_.now.shown());
     const bool direct = cheap_.direct = cheap_.ready && !other && (bloom || late || SunHazeMesh(light_.haze).fits);
-    if (!(direct ? cheap_.stale : light_.stale)) return;
-    // The frame before may still read the table.
-    if (was_seen) sceGxmFinish(context_);
-    if (direct && uber_post) light_.table->build_swizzled(post_lut_, cheap_.table_pixels);
-    else if (direct) light_.table->build_direct(post_lut_, cheap_.table_pixels);
-    else light_.table->build(post_lut_, light_.table_pixels);
-    (direct ? cheap_.stale : light_.stale) = false;
+    bool& stale = direct ? cheap_.stale : light_.stale;
+    const unsigned slot = (direct ? cheap_.slots : light_.slots).bind(frame_index_, stale);
+    if (!stale) return;
+    // Keep the original CDRAM slot. The two other versions use mapped user
+    // memory, leaving the level texture and index budgets unchanged.
+    auto* pixels = direct ? cheap_.table_pixels : light_.table_pixels;
+    if (slot) {
+        const auto bytes = direct && !uber_post ? LightTable::direct_bytes : LightTable::bytes;
+        auto& spare = direct ? cheap_.spare_tables : light_.spare_tables;
+        pixels = static_cast<uint32_t*>(spare.base) + (slot - 1) * (bytes / sizeof(uint32_t));
+    }
+    if (direct && uber_post) light_.table->build_swizzled(post_lut_, pixels);
+    else if (direct) light_.table->build_direct(post_lut_, pixels);
+    else light_.table->build(post_lut_, pixels);
+    sceGxmTextureSetData(direct ? &cheap_.table_texture : &light_.table_texture, pixels);
+    new_light_table_ = true;
+    stale = false;
 }
 
 // The flash of the slow time has no use for the depth; a death over the light has.

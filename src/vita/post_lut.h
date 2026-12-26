@@ -24,8 +24,13 @@ public:
     float contrast = 1.f;  // 1 is the default of the options
     static uint16_t half(float x) { return positive_half(x); }
     static float unhalf(uint16_t h) {
-        return std::ldexp(float(h&1023),-24) * (h<1024 ? 1.f : 0.f)
-            + (h>=1024 ? std::ldexp(1.f+float(h&1023)/1024.f,int(h>>10)-15) : 0.f);
+        // The grade stores positive halves. Rebase the exponent directly
+        // instead of calling ldexp for every channel of every table entry.
+        if (h < 1024) return float(h) * 0x1p-24f;
+        const uint32_t bits = (uint32_t(h) << 13) + (112u << 23);
+        float value;
+        std::memcpy(&value, &bits, sizeof value);
+        return value;
     }
     MePostVolumeEvaluator camera;
     MePostSettings cached;
@@ -48,8 +53,17 @@ public:
 
         float luminance(float gain) const {
             if (!pixels || width <= 0 || height <= 0 || !(gain > 0)) return .25f;
-            const auto* rgba = static_cast<const uint8_t*>(pixels);
             float sum[3]{};
+            if (light && light_moved && !fogged) direct_sum(sum);
+            else sample_sum(sum);
+            // SM3 0x6a0575e substitutes neutral 0.25 for an empty red sample.
+            if (sum[0] == 0) return .25f;
+            if (tint) for (int k = 0; k < 3; ++k) sum[k] *= tint[k];
+            return (sum[0]*.3f + sum[1]*.59f + sum[2]*.11f) / (144*gain);
+        }
+
+        void sample_sum(float sum[3]) const {
+            const auto* rgba = static_cast<const uint8_t*>(pixels);
             for (int j = 0; j < 9; ++j) {
                 const size_t y = size_t(2*j+1) * height / 18;
                 for (int i = 0; i < 16; ++i) {
@@ -70,10 +84,41 @@ public:
                     }
                 }
             }
-            // SM3 0x6a0575e substitutes neutral 0.25 for an empty red sample.
-            if (sum[0] == 0) return .25f;
-            if (tint) for (int k = 0; k < 3; ++k) sum[k] *= tint[k];
-            return (sum[0]*.3f + sum[1]*.59f + sum[2]*.11f) / (144*gain);
+        }
+
+        // Every input to these two curves is a byte when the cheap grade
+        // is active without fog. Preserve the order of the two additions.
+        void direct_sum(float sum[3]) const {
+            struct Curves {
+                float scene[256], added[256];
+                Curves() {
+                    for (int i = 0; i < 256; ++i) {
+                        scene[i] = xbox_gamma_to_linear_fast(i / 255.f);
+                        const float root = std::max(0.f, (i / 255.f * 64 - .5f) / 63);
+                        added[i] = root * root;
+                    }
+                }
+            };
+            static const Curves curves;
+            size_t x[16], lx[16];
+            for (int i = 0; i < 16; ++i) {
+                x[i] = size_t(2*i+1) * width / 32;
+                lx[i] = x[i] * light_width / width;
+            }
+            for (int j = 0; j < 9; ++j) {
+                const size_t y = size_t(2*j+1) * height / 18;
+                const auto* row = static_cast<const uint8_t*>(pixels) + y * width * 4;
+                const auto* extra = static_cast<const uint8_t*>(light) + y * light_height / height * light_width * 4;
+                for (int i = 0; i < 16; ++i) {
+                    uint32_t word, over;
+                    std::memcpy(&word, row + x[i]*4, sizeof word);
+                    std::memcpy(&over, extra + lx[i]*4, sizeof over);
+                    for (int k = 0; k < 3; ++k) {
+                        sum[k] += curves.scene[(word >> (8*k)) & 255];
+                        sum[k] += curves.added[(over >> (8*k)) & 255];
+                    }
+                }
+            }
         }
     };
 
@@ -91,7 +136,14 @@ public:
     // The fade of the camera. The PC mixes it between the levels and the display gamma, before anything is cut at white.
     MeCameraFade fade, faded;  // asked for, and in the table
 
-    bool rebuild_me(const MePostSettings& s, float g) {
+    // When only a volume's slopes and intercepts move, all 4096 inputs
+    // to the piecewise curve stay identical. Only the render owner uses this.
+    struct Levels {
+        std::array<float, 5> key{};
+        std::array<float, size> values;
+    };
+
+    bool rebuild_me(const MePostSettings& s, float g, Levels* levels = nullptr) {
         if (!(g >= 1 && g <= 4) || !s.valid()) return false;
         const float need = room * camera.exposure();
         // A light far above white is still white in a half fade. The scene is then stored lower, by as much as the fade
@@ -145,7 +197,22 @@ public:
         // A fade makes a new table in each frame: every entry in the dark, every eighth above it.
         const unsigned fine = fades || tints ? 256 : size;
         float at[3], next[3], mid[3];
-        for (unsigned i = 0; i < fine; ++i) row(i, at), store(i, at);
+        if (levels && !fades && !tints && shared[1] && shared[2]) {
+            const std::array<float, 5> key{peak, g, s.highlights[0], s.shadows[0], s.midtones[0]};
+            if (levels->key != key) {
+                for (unsigned i = 0; i < size; ++i) {
+                    const float linear = xbox_gamma_to_linear_fast(float(i) / (size - 1)) * peak;
+                    levels->values[i] = std::pow(std::max(.0001f, me_level(s, linear, 0)), 1.f / g);
+                }
+                levels->key = key;
+            }
+            for (unsigned i = 0; i < size; ++i) {
+                for (int k = 0; k < 3; ++k) at[k] = curve.evaluate(levels->values[i], k);
+                store(i, at);
+            }
+        } else {
+            for (unsigned i = 0; i < fine; ++i) row(i, at), store(i, at);
+        }
         for (unsigned i = fine, cut = fine < size ? row(fine, at) : 0; i < size; i += 8) {
             const unsigned after = row(std::min(i + 8, size - 1), next);
             const bool line = after == cut && i + 8 < size;
@@ -194,11 +261,11 @@ public:
     }
     // Render-owner half of update_me. The caller has already selected the volume.
     bool adapt_me(uint64_t now_us, float g,
-                  float& linear_gain, float& vertex_gain, SceneSample frame = {nullptr,0,0}) {
+                  float& linear_gain, float& vertex_gain, SceneSample frame = {nullptr,0,0}, Levels* levels = nullptr, float source_gain = -1) {
         const float dt = last_us && now_us > last_us ? float(now_us-last_us) * 1.e-6f : 0;
         last_us = now_us;
-        camera.adapt(dt, dt > 0 ? frame.luminance(linear_gain) : .25f);
-        const bool changed = rebuild_me(camera.settings(), g);
+        camera.adapt(dt, dt > 0 ? frame.luminance(source_gain < 0 ? linear_gain : source_gain) : .25f);
+        const bool changed = rebuild_me(camera.settings(), g, levels);
         const float gain = camera.exposure() / peak;
         if (gain != linear_gain) {
             linear_gain = gain;
@@ -227,12 +294,14 @@ public:
     // level k. A bilinear read at k / 255 falls in the middle between the two, so the program need not scale the colour.
     static constexpr unsigned direct_size = 510;
     void direct(Row* out) const {
-        for (unsigned j = 0; j < direct_size; ++j) {
+        for (unsigned j = 0; j < direct_size;) {
             const float x = float((j + 1) / 2) / 255 * (size - 1);
             const unsigned a = unsigned(x), b = std::min(a + 1, size - 1);
             Row row = data[a];
             if (x > a) for (int k = 0; k < 4; ++k) row[k] = half(unhalf(data[a][k]) * (1 - (x - a)) + unhalf(data[b][k]) * (x - a));
-            out[j] = row;
+            out[j++] = row;
+            // Each interior input level supplies both sides of a texel boundary.
+            if (j > 1 && j < direct_size) out[j++] = row;
         }
     }
     // One bilinear read as the GPU makes it, with 8 bits between two columns: for the host.

@@ -14,6 +14,7 @@
 #include "vita/decal.h"
 #include "vita/gpu_small.h"
 #include "vita/post_lut.h"
+#include "vita/post_slots.h"
 #include "vita/speed_mesh.h"
 #include "../../tools/me_lightmaps.h"
 #include "../../tools/me_mover_light.h"
@@ -869,6 +870,92 @@ TEST(me_transfer_scene_in_half_gives_the_same_picture) {
             }
     std::printf("scene in half: worst %d of 255, %.2f %% of %d one step apart\n", worst, 100. * moved / count, count);
     CHECK(worst <= 1);
+}
+
+TEST(me_transfer_post_level_cache_bit_exact) {
+    // All half codes, including subnormals, against the former ldexp decoder.
+    for (unsigned h = 0; h <= 65535; ++h) {
+        const float ref = std::ldexp(float(h&1023),-24) * (h<1024 ? 1.f : 0.f)
+            + (h>=1024 ? std::ldexp(1.f+float(h&1023)/1024.f,int(h>>10)-15) : 0.f);
+        const float got = PostLut::unhalf(uint16_t(h));
+        CHECK(!std::memcmp(&ref, &got, sizeof got));
+    }
+    auto s = edge();
+    PostLut old, fast;
+    PostLut::Levels levels;
+    float gamma = 2;
+    old.room = fast.room = kGlareRoom;
+    old.build_me(s, gamma);
+    fast.build_me(s, gamma);
+    for (int step = 0; step < 60; ++step) {
+        s.slope[0][1] = .75f + .002f * step;
+        if (step == 6) gamma = 2.2f;
+        if (step == 12) for (auto& v : s.highlights) v = .9f;
+        if (step == 16) for (auto& v : s.shadows) v = .02f;
+        if (step == 20) for (auto& v : s.midtones) v = 1.15f;
+        if (step == 26) s.midtones[2] = .95f;
+        if (step == 30) s.midtones[2] = s.midtones[0];
+        if (step == 46) old.room = fast.room = 1.4f;
+        old.fade.amount = fast.fade.amount = step >= 32 && step < 38 ? .5f : 0.f;
+        old.fade.scene[0] = fast.fade.scene[0] = step >= 40 && step < 43 ? .3f : 1.f;
+        CHECK(old.rebuild_me(s, gamma));
+        CHECK(fast.rebuild_me(s, gamma, &levels));
+        CHECK(old.data == fast.data);
+        CHECK_EQ(old.peak, fast.peak);
+        CHECK(!fast.rebuild_me(s, gamma, &levels));
+    }
+}
+
+TEST(me_transfer_post_slots_guard_both_previous_bindings) {
+    for (unsigned schedule = 0; schedule < 4096; ++schedule) {
+        PostSlots slots;
+        unsigned data[PostSlots::count]{}, value = 0, last = 0, older = 0;
+        for (unsigned frame = 0; frame < 12; ++frame) {
+            const bool write = (schedule >> frame) & 1;
+            const auto slot = slots.bind(frame, write);
+            CHECK(slot < PostSlots::count);
+            if (!frame) CHECK_EQ(slot, 0u);
+            if (write) {
+                if (frame) CHECK(slot != last && slot != older);
+                data[slot] = ++value;
+            } else CHECK_EQ(slot, last);
+            CHECK_EQ(data[slot], value);
+            older = last;
+            last = slot;
+        }
+    }
+}
+
+TEST(me_transfer_cheap_meter_and_table_match_original) {
+    uint32_t seed = 41;
+    auto random = [&] { return seed = seed * 1664525u + 1013904223u; };
+    std::vector<uint32_t> scene(960 * 544), light(240 * 136);
+    for (auto* image : {&scene, &light}) std::generate(image->begin(), image->end(), random);
+    const float tint[] = {.25f, .86f, .95f};
+    for (int w : {960, 721, 32}) for (int h : {544, 409, 18}) {
+        for (int scale : {1, 2}) for (int mode = 0; mode < 8; ++mode) {
+            PostLut::SceneSample frame{scene.data(), w, h, mode ? light.data() : nullptr, 240/scale, 136/scale,
+                                       bool(mode & 1), bool(mode & 2), mode & 4 ? tint : nullptr};
+            float sums[3]{};
+            frame.sample_sum(sums);
+            if (frame.tint) for (int k = 0; k < 3; ++k) sums[k] *= tint[k];
+            const float ref = (sums[0]*.3f + sums[1]*.59f + sums[2]*.11f) / (144*.875f);
+            const float got = frame.luminance(.875f);
+            CHECK(!std::memcmp(&ref, &got, sizeof got));
+        }
+    }
+    PostLut lut;
+    for (auto& row : lut.data) for (auto& v : row) v = PostLut::half(float(random() & 65535) / 65535);
+    std::array<PostLut::Row, PostLut::direct_size> rows;
+    lut.direct(rows.data());
+    for (unsigned j = 0; j < rows.size(); ++j) {
+        const float x = float((j + 1) / 2) / 255 * (lut.size - 1);
+        const unsigned a = unsigned(x), b = std::min(a+1, lut.size - 1);
+        auto expected = lut.data[a];
+        if (x > a) for (int k = 0; k < 4; ++k)
+            expected[k] = PostLut::half(PostLut::unhalf(lut.data[a][k]) * (1-(x-a)) + PostLut::unhalf(lut.data[b][k]) * (x-a));
+        CHECK(rows[j] == expected);
+    }
 }
 
 TEST(me_transfer_light_table_morton_parity) {

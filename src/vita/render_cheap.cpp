@@ -73,6 +73,8 @@ bool Renderer::create_cheap_light(LogFn log) {
                          SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, "me_cheap_light", log) ||
             !alloc_block(&cheap_.mesh, vertices + SunHazeMesh::corners * sizeof(uint16_t), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                          SCE_GXM_MEMORY_ATTRIB_READ, "me_haze_mesh", log)) return false;
+        if (!alloc_block(&cheap_.spare_tables, (PostSlots::count - 1) * table_bytes, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                         SCE_GXM_MEMORY_ATTRIB_READ, "me_glow_slots", log)) return false;
         std::memset(cheap_.memory.base, 0, cheap_.memory.size);
         cheap_.table_pixels = static_cast<uint32_t*>(cheap_.memory.base);
         auto* pixels = static_cast<uint8_t*>(cheap_.memory.base) + table_bytes;
@@ -132,6 +134,7 @@ void Renderer::release_cheap_light() {
         std::free(p->data);
     }
     if (cheap_.target) sceGxmDestroyRenderTarget(cheap_.target);
+    free_block(&cheap_.spare_tables);
     free_block(&cheap_.memory);
     free_block(&cheap_.mesh);
     cheap_ = {};

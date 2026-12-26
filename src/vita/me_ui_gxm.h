@@ -135,6 +135,7 @@ private:
     Counts counts_;
     std::string error_;
 #ifdef __vita__
+    ui::UiVertex* first_bank_ = nullptr;
     Renderer* renderer_ = nullptr;
     int block_ = -1;
 #endif

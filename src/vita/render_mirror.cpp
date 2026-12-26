@@ -123,6 +123,8 @@ void Renderer::prepare_mirror(const std::vector<SceneDraw>& draws, const Camera&
     auto view = mirrored_view(camera, aspect, m.picture.height, plane);
     view.reach = mirror.reach;
     view.people = true;
+    // Rotate only on actual writes. Half-rate frames continue sampling the latest picture.
+    if (pipe_) swap_second_buffers(m.picture, pipe_->mirror);
     draw_second(m.picture, view, GpuScene::Mirror, seconds);
     m.pace.done(seconds, eye);
     m.drawn = m.shown;

@@ -32,6 +32,7 @@ OWN = ["own_" + name for name in ("world script audio anim collision kismet part
 FIELDS += OWN + [f"unused_{i}" for i in range(24 - len(OWN))] + "particles sprites covered".split()  # covered: hundredths of a screen
 OWN_CAP = 2 * 0xffff  # a phase at this value lasted at least that long
 PAUSED, REPLAY, BOUND_MISS, NO_PARTICLES = 1, 2, 4, 8
+NEW_COLOURS, NEW_LIGHT_TABLE, GPU_WAIT = 16, 32, 64
 BODY_SHIFT = 8
 STAGES = "tick world anim script collision kismet audio join snapshot skin prepare wait draw gpu_vertex gpu_fragment".split()
 BUDGET_US = 1e6 / 30
@@ -166,6 +167,23 @@ def particle_cost(rows):
     return out
 
 
+def post_updates(rows):
+    # wait contains HUD and menu work as well. GPU_WAIT isolates a finish
+    # taking at least 1 ms. The current frame's tables change after it.
+    colours = light = waits = after = 0
+    prev = None
+    for r in rows:
+        flags = r["flags"]
+        colours += bool(flags & NEW_COLOURS)
+        light += bool(flags & NEW_LIGHT_TABLE)
+        if flags & GPU_WAIT:
+            waits += 1
+            if prev and prev["frame"] + 1 == r["frame"] and prev["flags"] & (NEW_COLOURS | NEW_LIGHT_TABLE):
+                after += 1
+        prev = r
+    return colours, light, waits, after
+
+
 def summary(rows):
     intervals = [r["interval"] for r in rows]
     out = dict(frames=len(rows), fps=1e6 * len(rows) / sum(intervals),
@@ -208,6 +226,10 @@ def main():
             print(f"{path} {scene} {checkpoint}: {s['frames']} frames {s['fps']:.2f} FPS, late {s['late']:.1f} %, "
                   f"ms p50 {s['p50']:.1f} p95 {s['p95']:.1f} p99 {s['p99']:.1f} max {s['max']:.1f}")
             print("   mean ms " + " ".join(f"{k} {v:.2f}" for k, v in s["stages"].items()))
+            colours, light, waits, after = post_updates(rows)
+            if colours or light or waits:
+                print(f"   colour updates {colours}, light updates {light}, GPU waits >=1 ms {waits}, "
+                      f"of which {after} follow a table update")
             if s["own"]:
                 print("   own ms " + " ".join(f"{k} {v:.2f}" for k, v in sorted(s["own"].items(), key=lambda x: -x[1])
                                               if v >= .005) + f" (tick {s['stages']['tick']:.2f})")

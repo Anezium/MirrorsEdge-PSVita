@@ -4,7 +4,7 @@ kind: perf
 scope: engine
 status: host-proven
 commits: [d859a245, 6d5ac4a8, e24df15e, ddbf570a]
-files: [src/vita/render_cheap.cpp, src/vita/render_cheap_grade.cpp, src/vita/added_light.h, src/vita/speed_mesh.h, tools/me_path_view.cpp]
+files: [src/vita/render_cheap.cpp, src/vita/render_cheap_grade.cpp, src/vita/added_light.h, src/vita/speed_mesh.h, tools/me_path_view.cpp, src/vita/post_lut.h, src/vita/post_slots.h, src/vita/render.cpp, src/vita/render_light.cpp, src/vita/scene_lod_stream.cpp, src/vita/level_resident.cpp, src/vita/scene_app.cpp, tools/me_light_cpu.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -41,6 +41,71 @@ Host, 5 real views of chapter 1 (packages E0, E2, E6, E8), cheap against full, i
 The large values are thin edges that land a pixel aside; there the effect itself changes the picture by up to 250. Against the
 way of the PC the cheap way is at most .4 further away in the mean than the full one.
 All 20 programs come from the compiler of the console. The renderer passes the syntax check of the console compiler.
+
+### CPU work during volume transitions
+
+On `d963ad136` the live render owner already retires the previous frame after skinning,
+LOD selection and particles. A changed grade then calls `sceGxmFinish` again before
+the post upload. A visible light with a stale table can call it once more. Both calls
+come **after** the recorded wait. They cannot directly account for that interval,
+which includes the display queue, GPU retirement, timing collection and HUD/menu
+flush. A costly draw can affect the next frame.
+
+Each table now has three versions. Keep the two last bindings even across frames
+that use the same colours. On a write, try the frame slot and skip any still in use.
+Plain, full light and cheap light track their bindings separately so a fade or hit
+can return to an unchanged version. The original CDRAM allocation stays in place.
+For cheap bloom the additional mapped user memory is 80 KiB for the post table,
+128 KiB for full light and 256 KiB for cheap light. GPU reads from the spare
+versions can cost more than reads from CDRAM.
+
+When the three channels share levels, the render owner caches the 4096 gamma
+inputs to the piecewise curve. A change to peak, gamma, highlights, shadows or
+midtones replaces them. Tints, fades and separate channels keep the general path.
+The cache takes 16 KiB plus its key. The 144 exposure samples still read exactly
+the same pixels in the same order. For an unfogged direct light, byte tables
+replace repeated decoding and the light coordinates use 16 column and 9 row
+divisions. The direct colour table evaluates each duplicated pair once.
+
+On streamed levels, generate index ranges, flatten the draw list and remap levels
+before the shared buffer barrier. Queue up to 128 KiB of indices and 1024 ranges
+in cached memory. At either limit retire once, copy the queued ranges and write
+the rest directly. The GPU still owns all index bytes until retirement. The
+previous scene and light samples, flare results, HUD and menu also require this
+barrier. The extra copy can cost time when there is no GPU work left to overlap.
+
+#### Checks and measurement
+
+* `me_transfer_post_slots_guard_both_previous_bindings` covers 4096 write schedules.
+  `me_transfer_post_level_cache_bit_exact` checks all 65536 decoder inputs and
+  compares every row on transitions, invalidation and fallback. The real LOD
+  camera turn test compares the staged and immediate buffers before and after
+  retirement. For a Release Vita build, set `ME_RENDER_OBJECTS` to its
+  `CMakeFiles/me_vita.dir/src/vita` folder and run `python3 tests/test_post_waits.py`.
+* The Flight route was replayed on host from Avenue and Office_AfterCS for 1110
+  ticks each at 30 Hz, seed 1. Camera, settings and fades came from the live session.
+  The host used neutral luminance 0.25 without GPU readback. The colour table changed
+  on 216 and 92 ticks respectively, both with bloom and without. In zero-based Avenue
+  ticks 420–426 and 1034–1060 there were 4 and 20 changes. Gains and table hashes
+  matched the base across 4440 comparisons. Console timing and luminance can shift
+  these windows.
+* Frame probe flag bits 16 and 32 mark a colour update and a light table build.
+  Bit 64 marks at least 1 ms inside the main GPU finish. The reader counts how
+  often this follows an update on the immediately preceding submission.
+* Build `tools/me_light_cpu.cpp` with C++17, `-O3 -ffp-contract=off -Isrc`
+  and the host core library and its compression dependencies. For the baseline
+  use the same source with `-DME_LIGHT_BASE` and the base headers. Median of nine
+  batches on an ARM64 Mac, in microseconds per operation in cached RAM:
+
+| Operation | Base | Changed |
+|---|---:|---:|
+| Exposure with haze and bloom | 0.677 | 0.273 |
+| Direct post rows | 11.35 | 2.89 |
+| Direct light table | 42.34 | 8.53 |
+| Slope transition including both tables | 166.18 | 47.00 |
+
+The benchmark excludes device memory writes, driver calls and rasterization.
+Keep the flags opt-in until frame captures check held rate, wait time and pixels.
 
 ## Gain
 - Host: not a matter of the host; computed from the programs, .13 ms for one instruction or read on 960x544. Glare and haze

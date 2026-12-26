@@ -808,7 +808,46 @@ void SceneLodStream::sequential(Group& g) {
     assert(cursor == g.wanted);
 }
 
-size_t SceneLodStream::update_fixed_window(Group& g) {
+void SceneLodStream::Writes::begin(std::function<void()> retire, Clock clock) {
+    clock_ = clock;
+    copy_us_ = 0;
+    assert(!retire_ && retire);
+    overflow_ = false;
+    retire_ = std::move(retire);
+    bytes_.clear();
+    ranges_.clear();
+}
+
+void SceneLodStream::Writes::copy(void* to, const void* from, size_t bytes) {
+    constexpr size_t max_ranges = 1024;
+    if (retire_ && (bytes > kFrameBytes - bytes_.size() || ranges_.size() == max_ranges)) {
+        overflow_ = true;
+        finish();
+    }
+    if (!retire_) {
+        const auto start = clock_ ? clock_() : 0;
+        std::memcpy(to, from, bytes);
+        if (clock_) copy_us_ += clock_() - start;
+        return;
+    }
+    if (bytes_.capacity() < kFrameBytes) bytes_.reserve(kFrameBytes);
+    if (ranges_.capacity() < max_ranges) ranges_.reserve(max_ranges);
+    ranges_.push_back({to, bytes_.size(), bytes});
+    const auto* src = static_cast<const uint8_t*>(from);
+    bytes_.insert(bytes_.end(), src, src + bytes);
+}
+
+void SceneLodStream::Writes::finish() {
+    if (!retire_) return;
+    retire_();
+    retire_ = {};
+    const auto start = clock_ ? clock_() : 0;
+    for (const auto& range : ranges_)
+        std::memcpy(range.to, bytes_.data() + range.offset, range.size);
+    if (clock_) copy_us_ += clock_() - start;
+}
+
+size_t SceneLodStream::update_fixed_window(Group& g, Writes* writes) {
     // Eviction removed the draw, not the bytes. A pure visibility expansion
     // can reuse that prefix, even after a turn away and back. A changed LOD
     // or a removed member requires a compact repack against the same base.
@@ -846,7 +885,11 @@ size_t SceneLodStream::update_fixed_window(Group& g) {
     g.appended = append && (g.appended || count != 0);
     assert(prefix + count == g.wanted);
     const size_t bytes = size_t(count) * sizeof(uint16_t);
-    if (bytes) std::memcpy(static_cast<uint16_t*>(buffer_) + g.start + prefix, stage16_.data(), bytes);
+    if (bytes) {
+        auto* to = static_cast<uint16_t*>(buffer_) + g.start + prefix;
+        if (writes) writes->copy(to, stage16_.data(), bytes);
+        else std::memcpy(to, stage16_.data(), bytes);
+    }
     g.resident_count = g.wanted;
     auto d = g.draw;
     d.first_index = 0;
@@ -855,19 +898,21 @@ size_t SceneLodStream::update_fixed_window(Group& g) {
     return bytes;
 }
 
-size_t SceneLodStream::rebuild(Group& g) {
+size_t SceneLodStream::rebuild(Group& g, Writes* writes) {
     assert(g.wanted <= g.capacity);
     g.single = false;
     g.draws.clear();
     g.centers.clear();
     if (g.force) g.resident_count = 0;
     if (!g.wanted) return 0;
-    if (g.fixed_base != UINT32_MAX) return update_fixed_window(g);
+    if (g.fixed_base != UINT32_MAX) return update_fixed_window(g, writes);
     if (options_.index16 && options_.merge && !g.exact && options_.merge_extent == 0) windowed(g);
     else sequential(g);
     const size_t stride = options_.index16 ? 2 : 4;
     const void* staging = options_.index16 ? static_cast<const void*>(stage16_.data()) : stage32_.data();
-    std::memcpy(static_cast<uint8_t*>(buffer_)+size_t(g.start)*stride, staging, size_t(g.wanted)*stride);
+    auto* to = static_cast<uint8_t*>(buffer_) + size_t(g.start)*stride;
+    if (writes) writes->copy(to, staging, size_t(g.wanted)*stride);
+    else std::memcpy(to, staging, size_t(g.wanted)*stride);
     return size_t(g.wanted)*stride;
 }
 
@@ -895,12 +940,12 @@ const SceneBounds& SceneLodStream::group_box(size_t draw) {
     return group_boxes_[draw_groups_[draw]];
 }
 
-SceneLodStream::Update SceneLodStream::upload(size_t byte_budget) {
+SceneLodStream::Update SceneLodStream::upload(size_t byte_budget, Writes* writes) {
     Update update;
     if (!has_view_ || !pending_) return update;
     const size_t stride = options_.index16 ? 2 : 4;
     auto publish = [&](Group& g) {
-        update.bytes += rebuild(g);
+        update.bytes += rebuild(g, writes);
         for (auto cluster : g.members) applied_[cluster] = desired_[cluster];
         g.differences = g.missing = 0;
         g.force = false;
