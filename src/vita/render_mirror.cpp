@@ -2,6 +2,7 @@
 // that shows it is drawn once more over the frame, with what the mirror adds to it.
 #ifdef ME_VITA
 #include <psp2/gxm.h>
+#include <psp2/kernel/processmgr.h>
 
 #include <algorithm>
 #include <cmath>
@@ -97,6 +98,9 @@ void Renderer::prepare_mirror(const std::vector<SceneDraw>& draws, const Camera&
             std::copy_n(mirror.hi, 3, box.hi);
             if (!scene_bounds_visible(box, wvp)) continue;
         }
+        // A visible volume need not contain a visible monitor. Keep the
+        // PC plane tolerance and authored update distance above.
+        if (!surface_visible(size_t(&d - draws.data()), qualification_ ? -1 : d.binding_index, wvp)) continue;
         float away = 0;
         for (int k = 0; k < 3; ++k) away += (eye[k] - mirror.place[k]) * (eye[k] - mirror.place[k]);
         if (away < least) {
@@ -125,7 +129,9 @@ void Renderer::prepare_mirror(const std::vector<SceneDraw>& draws, const Camera&
     view.people = true;
     // Rotate only on actual writes. Half-rate frames continue sampling the latest picture.
     if (pipe_) swap_second_buffers(m.picture, pipe_->mirror);
+    const auto start = sceKernelGetProcessTimeWide();
     draw_second(m.picture, view, GpuScene::Mirror, seconds);
+    surface_counts_.mirror.add(sceKernelGetProcessTimeWide() - start);
     m.pace.done(seconds, eye);
     m.drawn = m.shown;
 }

@@ -166,6 +166,24 @@ void Renderer::report_pipeline() {
             unsigned(pipelined()), name, cost.count, (unsigned long long)cost.total, (unsigned long long)cost.peak);
         log_(line);
     };
+    const auto& s = surface_counts_;
+    if (s.frames) {
+        char line[256];
+        std::snprintf(line, sizeof line, "surfaces frames=%u moving=%u uploads=%u panes=%u clipped=%u field_draws=%u field_binds=%u field_uploads=%u waits=%u",
+            s.frames, s.moving, s.move_uploads, s.panes, s.clipped, s.field_draws, s.field_binds, s.field_uploads, s.waits);
+        log_(line);
+        // Every call submits two quads, two scene boundaries and a resolve.
+        const auto n = s.resolve.count;
+        std::snprintf(line, sizeof line, "distortion resolves=%u splits=%u draws=%u vp=%u fp=%u field_matrices=%u",
+            n, 2*n, s.field_draws + 2*n, 2*n, 3*n, s.matrices);
+        log_(line);
+        std::snprintf(line, sizeof line, "reflections strong=%u draws=%u repeated_opaque=%u vp=%u fp=%u mirror_material_draws=%u mirror_vp=%u mirror_fp=%u",
+            unsigned(reflections_strong), s.reflected, s.repeated, s.vp, s.fp, s.second, s.second_vp, s.second_fp);
+        log_(line);
+        // Time on the CPU, including GXM submission, excluding scratch allocation and retirement.
+        print("distortion_submit", s.resolve);
+        print("mirror_submit", s.mirror);
+    }
     print("finish", pipe_times_.finish);
     print("notification", pipe_times_.fence);
     print("lod_copy", pipe_times_.indices);

@@ -2713,6 +2713,8 @@ bool Renderer::bind_added_light(const SceneMaterial& material, int slot, const f
     };
     if (beam) set(LightShaders::kMatrix, 16, delta ? moved : wvp);
     else if (moving) {
+        ++surface_counts_.moving;
+        ++surface_counts_.move_uploads;
         const auto rows=material.surface->motion.rows(surface_time_);
         sceGxmSetUniformDataF(buffer[0],motion_[0].matrix,0,16,delta ? moved : wvp);
         sceGxmSetUniformDataF(buffer[0],motion_[0].u,0,4,rows.data());
@@ -3337,13 +3339,14 @@ void Renderer::wait_previous_frame() {
     waited_previous_frame_ = true;
 }
 
-void Renderer::set_vertex_matrix(const float m[16], bool lit, bool vertex_light, float emission) {
+bool Renderer::set_vertex_matrix(const float m[16], bool lit, bool vertex_light, float emission) {
     void* buffer = nullptr;
-    if (sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
+    if (sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return false;
     const auto* param = vertex_light ? vc_wvp_param_ : lit ? lit_wvp_param_ : wvp_param_;
     sceGxmSetUniformDataF(buffer, param, 0, 16, m);
     if (vertex_light && vc_emission_param_)
         sceGxmSetUniformDataF(buffer, vc_emission_param_, 0, 1, &emission);
+    return true;
 }
 
 void Renderer::create_half_scene(const SceGxmBlendInfo* const* blends, LogFn log) {
@@ -4754,7 +4757,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         auto* target=scaled ? scene_target_ : render_target_;
         auto* color=scaled ? &scene_color_ : &color_surface_[current];
 #ifdef ME_VITA
-        if (refract) { target=bend_.target; color=&bend_.opaque.color; }
+        if (refract) { target=bend_.target; color=&bend_.bank[bend_.active].opaque.color; }
 #endif
         sceGxmBeginScene(context_, 0, target, nullptr, nullptr,
                          scaled ? nullptr : display_sync_[current], color,
@@ -4898,8 +4901,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             if (consider && draw.index_count && material->surface && material->surface->bends()) {
                 for (int state=mover;state<=last;++state) {
                     if (!shown(state)) continue;
-                    // The streams have already culled their draws. A loose scene may still contain
-                    // every pane in the zone, even when the camera faces an empty wall.
+                    // Loose scenes have per-draw bounds. The streams are checked below.
                     if (!levels_ && !zone_lod && i<scene_bounds_.size()) {
                         float placed[16];
                         if (state>=0) scene_matrix_multiply(wvp,movers[size_t(state)].delta,placed);
@@ -4968,9 +4970,36 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                                       scene_cull_flip_ ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_CW;
 
 #ifdef ME_VITA
+    if (moving_surfaces || distortion || reflections || mirror_lines) ++surface_counts_.frames;
+    if (consider && !bend_.draws.empty()) {
+        const auto before = bend_.draws.size();
+        if (lod_options_.enabled)
+            trim_distortion(bend_.draws, [&](const auto& e) { return surface_visible(e.index, e.mover, wvp); });
+        surface_counts_.panes += unsigned(before);
+        surface_counts_.clipped += unsigned(before - bend_.draws.size());
+    }
     const bool refract=consider && !bend_.draws.empty() && create_distortion();
-    if (pipe_ && refract) wait_serial(frame_index_);
+    if (pipe_ && refract) {
+        bend_.active = bend_.use.acquire(frame_index_ + 1, finished_frames_, [&] {
+            const bool ready = create_distortion_bank(bend_.bank[1]);
+            if (log_) log_(ready ? "render: distortion double buffered" : "render: distortion single bank, waiting for reader");
+            return ready;
+        }, [&](unsigned reader) { ++surface_counts_.waits; wait_serial(reader); });
+    }
     if (consider) begin_world(refract);
+    const auto submit_reflection = [&](MirrorState& state, const SceneDraw& draw) {
+        ++surface_counts_.reflected;
+        if (state.first != draw.first_vertex) {
+            sceGxmSetVertexStream(context_, 1, static_cast<MirrorFrame*>(mirrors_.frames.base) + draw.first_vertex);
+            sceGxmSetVertexStream(context_, 0, static_cast<uint8_t*>(vertex_base_) + size_t(draw.first_vertex) * sizeof(SceneVertex));
+            state.first = draw.first_vertex;
+        }
+        // Only a streamed level can have a reflection table. It uses 16-bit indices.
+        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, idx_fmt, index_base_ + draw.first_index, draw.index_count);
+        ++stats_.scene_draws;
+        stats_.scene_triangles += int(draw.index_count/3);
+        ++draw_calls_;
+    };
     // A reflection substitutes the base shader in the existing pass. Never apply
     // a response fitted to the original surface to a different material state.
     const auto reflect_draw = [&](MirrorState& state, const MirrorLook& look, const SceneDraw& draw,
@@ -4991,16 +5020,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 state.light = light;
             }
         }
-        if (state.first != draw.first_vertex) {
-            sceGxmSetVertexStream(context_, 1, static_cast<MirrorFrame*>(mirrors_.frames.base) + draw.first_vertex);
-            sceGxmSetVertexStream(context_, 0, static_cast<uint8_t*>(vertex_base_) + size_t(draw.first_vertex) * sizeof(SceneVertex));
-            state.first = draw.first_vertex;
-        }
-        // Only a streamed level can have a reflection table. It uses 16-bit indices.
-        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, idx_fmt, index_base_ + draw.first_index, draw.index_count);
-        ++stats_.scene_draws;
-        stats_.scene_triangles += int(draw.index_count/3);
-        ++draw_calls_;
+        submit_reflection(state, draw);
         return true;
     };
 #endif
@@ -5030,8 +5050,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 
 #ifdef ME_VITA
             MirrorState mirror_state;
+            MotionUniforms motion;
 #endif
-            for (const SceneDrawOrder& entry : bucket) {
+            for (auto it = bucket.begin(); it != bucket.end();) {
+                const auto& entry = *it++;
                 const SceneDraw& draw = scene_draws[entry.index];
 #ifdef ME_VITA
                 mirror_.surfaces.visit(draw.material_index, entry.index, entry.mover);
@@ -5055,6 +5077,16 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     cur_vp = nullptr; cur_fp = nullptr; cur_vstream = nullptr;
                     cur_tex0 = cur_tex1 = nullptr;
                     if (reflect_draw(mirror_state,*mirror,draw,material,slot,lm_slot,false,vertex_light)) {
+                        // Preserve the sorted order, including coplanar ties. Only
+                        // streams and indices can change within this material run.
+                        while (it != bucket.end()) {
+                            const auto& next = scene_draws[it->index];
+                            if (!repeat_reflection(draw, next, it->mover, it->key)) break;
+                            mirror_.surfaces.visit(next.material_index, it->index, it->mover);
+                            ++surface_counts_.repeated;
+                            submit_reflection(mirror_state, next);
+                            ++it;
+                        }
                         cur_vp = mirror_state.vp;
                         cur_fp = mirror_state.fp;
                         continue;
@@ -5064,7 +5096,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 const SceGxmVertexProgram* vp = lamp ? lamp_.vertex[vertex_light].vs : vertex_light ? vertex_program_vc_ : vertex_program_lit_;
 #ifdef ME_VITA
                 const bool moving=moving_surfaces && !lamp && material && material->surface && material->surface->motion.active();
-                if (moving) vp=motion_[vertex_light].vs;
+                if (moving) {
+                    vp = motion_[vertex_light].vs;
+                    if (vp != cur_vp) motion = {};
+                }
 #endif
                 if (vp != cur_vp) {
                     sceGxmSetVertexProgram(context_, vp);
@@ -5083,7 +5118,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 
                 const float emission = material && !audit_no_lightmap ? material->emitted_light(runner_vision_) : 0.f;
 #ifdef ME_VITA
-                if (moving) move_surface(material->surface->motion,vertex_light,emission,wvp,entry.mover);
+                if (moving) move_surface(motion,material->surface->motion,vertex_light,emission,wvp,entry.mover);
                 else
 #endif
                 if (!lamp) draw_matrix(entry.mover, vertex_light, emission, cur_wvp_static, cur_emission, wvp);
@@ -5155,7 +5190,11 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     if (people_shadows && npc_draw_ && (!hsr_opaque_ || material_pass == 2)) draw_body_shadows(wvp, camera);
 
 #ifdef ME_VITA
-    if (refract && (!hsr_opaque_ || material_pass==2)) draw_distortion(scene_draws,wvp,front_cull,use_u32_idx);
+    if (refract && (!hsr_opaque_ || material_pass==2)) {
+        const auto start = sceKernelGetProcessTimeWide();
+        draw_distortion(scene_draws,wvp,front_cull,use_u32_idx);
+        surface_counts_.resolve.add(sceKernelGetProcessTimeWide() - start);
+    }
 #endif
     // Blended materials, sorted back to front. Additive order does not matter,
     // but translucent/modulate do; sorting all three by centroid distance keeps
@@ -5184,6 +5223,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         // when an airliner survived streaming, visibility and LOD selection.
         bool update_trail = airliner_slot_ >= 0;
         MirrorState mirror_state;
+        MotionUniforms motion;
 #endif
         for (const auto& entry : blended_order_) {
 #ifdef ME_VITA
@@ -5253,7 +5293,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             const SceGxmVertexProgram* vp = vertex_light ? vertex_program_vc_ : vertex_program_lit_;
 #ifdef ME_VITA
             const bool moving=moving_surfaces && material && material->surface && material->surface->motion.active();
-            if (moving) vp=motion_[vertex_light].vs;
+            if (moving) vp = motion_[vertex_light].vs;
 #endif
             const int blend_mode = (flags & kMaterialAdditive) ? 2 : (flags & kMaterialModulate) ? 3 : 1;
             const bool brightens = draw.flags & kSceneDecalBrightens;
@@ -5270,6 +5310,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     continue;
                 }
             }
+            if (moving && (vp != cur_vp || cur_decal != bool(draw.flags & kSceneDecal))) motion = {};
 #endif
             if (vp != cur_vp) {
                 sceGxmSetVertexProgram(context_, vp);
@@ -5291,7 +5332,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             if (is_decal != cur_decal) cur_wvp_static = false;
             cur_decal = is_decal;
 #ifdef ME_VITA
-            if (moving) move_surface(material->surface->motion,vertex_light,emission,is_decal ? decal_wvp : wvp,entry.mover);
+            if (moving) move_surface(motion,material->surface->motion,vertex_light,emission,is_decal ? decal_wvp : wvp,entry.mover);
             else
 #endif
             draw_matrix(entry.mover, vertex_light, emission, cur_wvp_static, cur_emission, is_decal ? decal_wvp : wvp);

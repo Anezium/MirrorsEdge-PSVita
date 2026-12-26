@@ -168,6 +168,7 @@ void Renderer::draw_second(SecondPicture& p, const SecondView& view, GpuScene::I
                                  scene_cull_flip_ != view.turned ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_CW;
     Camera eye;
     eye.x = view.eye[0], eye.y = view.eye[1], eye.z = view.eye[2];
+    SecondPrograms programs;
     const auto submit = [&](uint32_t index, int32_t mover, int blend) {
         const auto& draw = list.draws[index];
         const auto [material, slot, lm_slot] = tables_.picture(draw);
@@ -180,6 +181,7 @@ void Renderer::draw_second(SecondPicture& p, const SecondView& view, GpuScene::I
         if (delta) scene_matrix_multiply(view.matrix, delta, moved);
         const float* m = delta ? moved : view.matrix;
         if (blend && material->has_depth_gain()) {
+            programs = {};
             void* buffer = nullptr;
             sceGxmSetVertexProgram(context_, haze_.vs);
             sceGxmSetFragmentProgram(context_, haze_.fs);
@@ -187,6 +189,7 @@ void Renderer::draw_second(SecondPicture& p, const SecondView& view, GpuScene::I
             sceGxmSetUniformDataF(buffer, haze_.wvp, 0, 16, m);
             sceGxmSetUniformDataF(buffer, haze_.gain, 0, 2, material->loi_color);
         } else if (blend && material->has_added_light()) {
+            programs = {};
             if (!bind_added_light(*material, slot, view.matrix, delta, eye, seconds)) return;
         } else {
             const bool vertex_light = flags & kMaterialVertexLight, masked = flags & kMaterialMasked;
@@ -195,10 +198,20 @@ void Renderer::draw_second(SecondPicture& p, const SecondView& view, GpuScene::I
             const float emission = material ? material->emitted_light(runner_vision_) : 0.f;
             const auto* on_light = multiplies ? decal_light_[brightens].fs : nullptr;
             choose_lit(srgb, false);
-            sceGxmSetVertexProgram(context_, vertex_light ? vertex_program_vc_ : vertex_program_lit_);
+            const auto* vp = vertex_light ? vertex_program_vc_ : vertex_program_lit_;
+            const bool mirror = id == GpuScene::Mirror;
+            if (mirror) ++surface_counts_.second;
+            if (!mirror || programs.vertex(vp)) {
+                if (mirror) ++surface_counts_.second_vp;
+                sceGxmSetVertexProgram(context_, vp);
+            }
             active_hsr_ = hsr_opaque_ && !masked;
-            sceGxmSetFragmentProgram(context_, on_light ? on_light : blend && brightens ? fragment_decal_ :
-                                     material_fragment_program(vertex_light ? 0 : 1, masked, blend));
+            const auto* fp = on_light ? on_light : blend && brightens ? fragment_decal_ :
+                             material_fragment_program(vertex_light ? 0 : 1, masked, blend);
+            if (!mirror || programs.fragment(fp)) {
+                if (mirror) ++surface_counts_.second_fp;
+                sceGxmSetFragmentProgram(context_, fp);
+            }
             float pulled[16];
             if (draw.flags & kSceneDecal) pull_decal(m, eye.znear, pulled);
             set_vertex_matrix(draw.flags & kSceneDecal ? pulled : m, true, vertex_light, vertex_light ? emission : 0.f);
@@ -224,6 +237,7 @@ void Renderer::draw_second(SecondPicture& p, const SecondView& view, GpuScene::I
     // As in the scene: who is drawn has the same vertices, light and materials there.
     const auto people = [&](int kind) {
         if (!view.people || (!hsr_opaque_ && kind != 1)) return;
+        programs = {};  // People and crowds own both program bindings.
         const unsigned before = draw_calls_;
         draw_npcs(view.matrix, eye, kind, view.turned);
         if (!crowd_groups_.empty()) {
