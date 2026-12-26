@@ -50,4 +50,23 @@ jump 16840 -2274 1470 25 2.4
 swing 17041 -2274 1502 42 5
 event hang 2
 mount 17170 -2220 1683 55 6
-check factory_roof 2
+# From the rail, take the ladder above the swing, cross two fences and climb the duct.
+wait 0.5
+run 17328 -2180 1690 18 3
+face 17328 -2370 2
+wait 0.3
+go jump 21 17328 -2330 1900 4
+ascend 2170 10
+wait 1
+run 17310 -2950 2140 40 4
+run 17215 -3000 2140 40 4
+climb 16820 -3050 2140 60 4
+event ground 4
+run 16650 -3060 2140 45 4
+climb 16340 -3060 2140 55 5
+event ground 3
+mount 16100 -3080 2530 80 6
+run 16040 -3340 2539 30 4
+mount 16054 -3500 2940 40 9
+run 16040 -3640 2892 55 4
+check factory_roof 4
