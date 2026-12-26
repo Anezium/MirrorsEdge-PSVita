@@ -98,6 +98,7 @@ public:
         return controls(input);
     }
     bool pending() const { return !capture.empty(); }
+    const char* picture_path() const { return capture.c_str(); }
 private:
     template<class Session>
     void finish(Session& game, const route::View& v) {

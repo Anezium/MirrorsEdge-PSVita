@@ -152,8 +152,16 @@ LightSphere::Lamp LightSphere::main_lamp(LightSphere* rest) const {
         const float one[3] = {c[0][i+1], c[1][i+1], c[2][i+1]};
         axis[i] = luminance(one);
     }
-    const float length = std::sqrt(axis[0]*axis[0] + axis[1]*axis[1] + axis[2]*axis[2]);
-    if (length > 1e-6f) lamp.towards = {axis[0]/length, axis[1]/length, axis[2]/length};
+    // 0x00ff3e50 compares the squared length at 0x00ff3eb6, called for both light and shadow at 0x00ff46eb and 0x00ff4730.
+    // Leave the whole sum in the rest. A zero direction also keeps its slope out of the vertex lamp.
+    const float squared = axis[0]*axis[0] + axis[1]*axis[1] + axis[2]*axis[2];
+    if (squared < 1e-5f) {
+        if (rest) *rest = *this;
+        lamp.towards = {};
+        return lamp;
+    }
+    const float length = std::sqrt(squared);
+    lamp.towards = {axis[0]/length, axis[1]/length, axis[2]/length};
     const auto b = basis(lamp.towards);
     float norm = 0;
     for (float y : b.y) norm += y*y;

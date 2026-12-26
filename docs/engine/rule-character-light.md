@@ -28,6 +28,8 @@ point into second order spherical harmonics, one set per colour.
 - After the bounce comes `AmbientGlow`, the same from every side (0x00ff52fb). It is 0 by default. The maps set it on
   210 actors: 138 `InterpActor`, 64 `SkeletalMeshActor` and 8 `KActor`, up to a full 1.0 in the Mall.
 - The result is drawn as one lamp in the main direction plus the rest (0x00ff4690).
+  The PC skips that lamp when the squared length of the luminance direction is below 0.00001
+  (0x00ff3eb6). This applies to the shadow too. An even sky stays entirely in the rest.
 
 ## Change
 `CharacterLights` keeps the live light components of the loaded levels and does this sum. There is no cook and no file:

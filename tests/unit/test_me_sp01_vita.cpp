@@ -13285,7 +13285,11 @@ TEST(me_flight_roof_edge_landing) {
     CHECK_NEAR(w.get_float(w.get_object(pawn, "CollisionComponent"), "CollisionHeight"), 61.f, .01f);
     w.set_vec(pawn, "Velocity", {-17.5446f, -666.0976f, -716.6563f});
     w.set_vec(pawn, "Acceleration", {-.5f, 52.f, 0.f});
+    // GOG 0x00eff81d and 0x00eff853 use the same CRT stream as street spawning and damping.
+    const auto before_recovery = core_natives_crt_state();
     tick_pawn(w, pawn, .0441585f);
+    const auto after_x = 214013u * before_recovery + 2531011u;
+    CHECK_EQ(core_natives_crt_state(), 214013u * after_x + 2531011u);
     const auto recovered = player.place();
     std::printf("    recovered %.3f %.3f %.3f\n", recovered.x, recovered.y, recovered.z);
     CHECK_NEAR(recovered.x, 4118.477f, .3f);
