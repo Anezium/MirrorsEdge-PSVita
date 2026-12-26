@@ -8,6 +8,7 @@
 
 #include "core/me_hud.h"
 #include "core/me_ui_pack.h"
+#include "core/texture.h"
 #include "vita/scene_file.h"
 
 #ifdef __vita__
@@ -58,6 +59,8 @@ public:
     // are uploaded to one CDRAM block; a missing or malformed pack leaves the
     // legacy vector-only path fully intact.
     bool load_ui_pack(const std::string& directory);
+    static bool read_ui_base(const std::string& directory, const MeUiTextureDesc& desc,
+                             TextureMip& mip, std::string& error);
     void unload_ui_pack();
     bool textured_ui() const { return ui_pack_loaded_; }
     const MeUiPack* ui_pack() const { return ui_pack_loaded_ ? &ui_pack_ : nullptr; }

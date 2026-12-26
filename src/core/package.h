@@ -196,9 +196,51 @@ private:
     size_t window_len_ = 0;
 };
 
+class Package;
+
+// ANP1 stores exactly the bytes retained by the native decoder. The shared
+// file belongs to the base install. Each chapter binds its own stamp to the
+// shared packages by digest of their animation exports (UPK offsets may move
+// when unrelated texture bodies are stripped).
+class AnimationPack {
+public:
+    using Digest = std::array<uint8_t, 32>;
+    static constexpr unsigned shared_count = 3;
+    static constexpr size_t max_rows = 8192, window_bytes = 128 * 1024;
+    struct Header {
+        char magic[4] = {'A','N','P','1'};
+        uint32_t shared = 0, count = 0, crc = 0;
+        char stamp[64]{}, revision[64]{};
+        Digest common[shared_count]{};
+    };
+    struct Row {
+        uint64_t package;
+        uint32_t index, size, omitted, start, offset, stored, crc, mesh;
+        bool operator<(const Row& b) const {
+            return package != b.package ? package < b.package : index < b.index;
+        }
+    };
+    static_assert(sizeof(Header) == 240 && sizeof(Row) == 40);
+    static unsigned common_index(const std::string& name);
+    static uint64_t key(const std::string& name);
+    static uint32_t checksum(Header header, const std::vector<Row>& rows);
+    bool open(const std::string& plain, bool shared);
+    bool retain(Package& package, size_t index, bool sequence, const AnimationPack& chapter);
+    unsigned hits = 0, reads = 0, seeks = 0;
+    size_t buffer_bytes() const { return rows_.capacity() * sizeof(Row) + window_.capacity(); }
+private:
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> file_{nullptr, &std::fclose};
+    Header header_{};
+    std::vector<Row> rows_;
+    std::vector<uint8_t> window_;
+    uint32_t begin_ = 0, end_ = 0, length_ = 0;
+    bool fetch(const Row& row, std::vector<uint8_t>& bytes);
+};
+
 class NativeExportEncoder {
 public:
     NativeExportEncoder() = default;
+    AnimationPack *shared = nullptr, *chapter = nullptr;  // borrowed for startup only
     ~NativeExportEncoder();
     NativeExportEncoder(const NativeExportEncoder&) = delete;
     NativeExportEncoder& operator=(const NativeExportEncoder&) = delete;
@@ -217,6 +259,7 @@ class Linker;
 extern bool sources_slow;
 
 class Package {
+    friend class AnimationPack;
     friend struct CollisionAssetCache;
     std::shared_ptr<struct CollisionAssetCache> collision_assets_;
     // The small native bounds survive release_bytes and die with the package.

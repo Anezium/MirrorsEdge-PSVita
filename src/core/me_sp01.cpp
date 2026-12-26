@@ -1642,6 +1642,15 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
     }
     // The animation cache owns decoded entries through respawn. Unload drops
     // them with their exports, so a detached package must run this pass again.
+    const auto file_order = [](const Object* a, const Object* b) {
+        const auto valid = [](const Object* o) {
+            return o && o->package && size_t(o->export_index) < o->package->exports().size();
+        };
+        if (!valid(a) || !valid(b)) return valid(a) && !valid(b);
+        if (a->package != b->package) return a->package->name() < b->package->name();
+        return a->package->exports()[a->export_index].serial_offset < b->package->exports()[b->export_index].serial_offset;
+    };
+    if (packages.empty() && !work.kept) std::sort(assets.begin(), assets.end(), file_order);
     while (work.kept < assets.size()) {
         animtree_retain_native_asset(lk, assets[work.kept++], by, work.encoder);
         if (!packages.empty() && expired("clips")) return false;
@@ -1658,6 +1667,7 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
     // The arrival owns its linked roots through the last slice. Selection can itself exhaust a slice.
     if (!roots.empty() && !work.level_listed) {
         work.level_assets = animtree_level_assets(lk, roots, {});
+        if (packages.empty()) std::sort(work.level_assets.begin(), work.level_assets.end(), file_order);
         work.level_listed = true;
         if (expired("level selection")) return false;
     }
@@ -1754,7 +1764,22 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
     const auto retain_start = activation_clock();
     {
         AnimationRetentionScope scope(retention);
-        retain_story_animations(lk, {}, &templates_);
+        AnimationPack chapter, shared;
+        StoryRetention work;
+        const auto before = io_counters();
+        if (chapter.open(root + "/plain", false)) {
+            shared.open(runtime_.data_root + "/plain", true);
+            work.encoder.shared = &shared;
+            work.encoder.chapter = &chapter;
+        }
+        retain_story_animations(lk, {}, templates_, work, [](const char*) { return false; });
+        using std::to_string;
+        boot_log(runtime_.data_root, "anim_shared=" + to_string(shared.hits) +
+                 " anim_delta=" + to_string(chapter.hits) +
+                 " pack_reads=" + to_string(shared.reads + chapter.reads) +
+                 " pack_seeks=" + to_string(shared.seeks + chapter.seeks) +
+                 " pack_buffer=" + to_string(shared.buffer_bytes() + chapter.buffer_bytes()) +
+                 " upk_reads=" + to_string(io_delta(before).reads));
     }
     templates_.ahead.scenes.clear();  // their cast is prepared below
     // Keep the root tracks before releasing package bytes, but not the

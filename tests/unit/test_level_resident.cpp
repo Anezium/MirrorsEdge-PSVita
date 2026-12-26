@@ -22,6 +22,23 @@ namespace {
 using namespace amr::vita;
 using namespace amr::vita::levels;
 
+TEST(level_resident_image_runs_limit_gaps_and_leave_large_images_direct) {
+    std::vector<levels::Image> images(5);
+    images[2].span = {0, 16384, 400};
+    images[0].span = {0, 1024, 400 + 16384 + 4096};
+    images[3].span = {0, 4096, 30000};
+    images[1].span = {0, ImageRun::limit, 34096};
+    images[4].span = {0, ImageRun::limit * 2, 34096 + ImageRun::limit};
+    const std::vector<unsigned> order{2, 0, 3, 1, 4};
+    const auto first = image_run(images, order, 0);
+    CHECK_EQ(first.next, 2u);
+    CHECK_EQ(first.span.file, 400u);
+    CHECK_EQ(first.span.bytes, 16384u + 4096u + 1024u);
+    CHECK_EQ(image_run(images, order, 2).next, 3u);
+    CHECK_EQ(image_run(images, order, 3).next, 4u);
+    CHECK_EQ(image_run(images, order, 4).next, 5u);
+}
+
 TEST(level_resident_reuses_only_unchanged_views_across_publications) {
     struct View { unsigned id; int* data; };
     ImageViews<View> cache;
@@ -254,6 +271,46 @@ TEST(level_resident_weld_keeps_separate_u16_windows) {
         }
         CHECK(!stream.reset_view(view, draws, nullptr, o, indices, sizeof indices, {0,2,65539}));
     }
+}
+
+TEST(level_resident_first_user_layout_and_coalesced_reads) {
+    const char* path = std::getenv("ME_LEVEL_PACK_NEW");
+    if (!path) { amrtest::skip("set ME_LEVEL_PACK_NEW to a newly cooked Flight pack"); return; }
+    Host host;
+    Resident display(host);
+    std::string why;
+    if (!display.open(path, 80*MiB, true, options(), nullptr, why)) throw std::runtime_error(why);
+    const auto& d = display.directory();
+    std::set<unsigned> seen;
+    uint32_t end = 0;
+    for (const auto& level : d.levels) {
+        for (unsigned j = 0; j < level.count; ++j) {
+            const auto id = d.refs[level.first + j];
+            if (!seen.insert(id).second) continue;
+            const auto& span = d.images[id].span;
+            if (end) CHECK_EQ(span.file, end);
+            end = span.file + span.bytes;
+        }
+    }
+    CHECK_EQ(seen.size(), d.images.size());
+    const auto& spec = *amr::campaign::chapter_for_id("SP01b");
+    unsigned old_reads = 0;
+    for (const auto& zone : spec.zones) {
+        if (!display.update(zone, zone, [] {}, why)) throw std::runtime_error(why);
+        seen.clear();
+        for (const auto& level : d.levels) {
+            if (std::find(zone.begin(), zone.end(), level.name) == zone.end()) continue;
+            for (unsigned j = 0; j < level.count; ++j) {
+                const auto id = d.refs[level.first + j];
+                if (seen.insert(id).second) old_reads += 1 + (d.images[id].span.bytes - 1) / (128 * 1024);
+            }
+        }
+        if (!display.update({}, {}, [] {}, why)) throw std::runtime_error(why);
+    }
+    CHECK(display.image_reads < display.images_loaded);
+    CHECK(display.image_seeks < display.image_reads);
+    std::printf("    images=%u old_reads=%u reads=%u seeks=%u\n",
+                display.images_loaded, old_reads, display.image_reads, display.image_seeks);
 }
 
 TEST(level_resident_requires_matching_zone_digests) {

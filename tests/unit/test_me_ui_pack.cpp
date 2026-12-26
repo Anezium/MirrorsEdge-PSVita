@@ -437,6 +437,35 @@ TEST(me_ui_pack_roundtrip_utf8_metrics_and_fallback) {
     CHECK(!error.empty());
 }
 
+TEST(me_hud_base_mip_one_pass_matches_the_cooked_texture) {
+    amrtest::TempDir root("hud-vtx-XXXXXX");
+    MeUiPack pack;
+    add_texture(pack, 0, 64, 64);
+    auto& desc = pack.textures().front();
+    const auto path = root.path + "/" + desc.file;
+    TextureData data;
+    data.format = TextureFormat(desc.container_format);
+    data.width = data.height = 64;
+    for (int w : {64, 32}) {
+        TextureMip m;
+        m.width = m.height = w;
+        m.data.resize(w*w*4);
+        for (size_t i = 0; i < m.data.size(); ++i) m.data[i] = uint8_t(i + w);
+        data.mips.push_back(std::move(m));
+    }
+    std::string error;
+    CHECK(write_vita_texture(data, path, &error));
+    desc.file_bytes = uint32_t(std::filesystem::file_size(path));
+    TextureMip mip;
+    CHECK(vita::MeHudGxm::read_ui_base(root.path, desc, mip, error));
+    CHECK(mip.data == data.mips.front().data);
+    ++desc.width;
+    CHECK(!vita::MeHudGxm::read_ui_base(root.path, desc, mip, error));
+    --desc.width;
+    std::filesystem::resize_file(path, desc.file_bytes - 1);
+    CHECK(!vita::MeHudGxm::read_ui_base(root.path, desc, mip, error));
+}
+
 TEST(me_hud_textured_buttons_telemetry_and_idle_rebuild) {
     amrtest::TempDir root("me-ui-hud-XXXXXX");
     MeUiPack synthetic = make_synthetic_pack();

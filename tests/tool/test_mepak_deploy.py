@@ -332,7 +332,8 @@ class PackedDeploy(unittest.TestCase):
         self.assertIn(f"at byte {card.BLOCK}", call("install", "sp02", "install"))
         call("install", "sp02", "verify", "--full")
         archive = data / "sp02.mepak"
-        self.assertTrue({"chapter.tsv", "levels.mirror", "levels.reach"} <= mepak.members(archive))
+        self.assertTrue({"chapter.tsv", "levels.mirror", "levels.reach", "E0/plain/animations.anp"}
+                        <= mepak.members(archive))
         self.assertNotIn("report.tsv", mepak.members(archive))
         with archive.open("r+b") as f:
             f.seek(-1, 2)

@@ -1,4 +1,5 @@
 #include "core/vfs.h"
+#include "me_animation_pack.h"
 #include "core/body_blob.h"
 #include "core/cache_hash.h"
 #include <lz4hc.h>
@@ -94,7 +95,7 @@ void build(const fs::path& root, const fs::path& dest, bool verify) {
             index.payloads.push_back(p);
         }
         const auto ext = normalize(path.extension());
-        if (ext == ".amb" || ext == ".vap" || ext == ".vtp") items[it->second].raw = true;
+        if (ext == ".amb" || ext == ".anp" || ext == ".vap" || ext == ".vtp") items[it->second].raw = true;
         index.entries.push_back({path_hash(key),uint32_t(index.paths.size()),uint16_t(name.size()),0,
                                  it->second,uint32_t(path_hash(normalize(path.parent_path())))});
         index.paths += name;
@@ -157,6 +158,12 @@ void build(const fs::path& root, const fs::path& dest, bool verify) {
 }
 } // namespace
 int main(int argc, char** argv) try {
+    if (argc == 4 && std::string(argv[1]) == "--animations") {
+        const std::string mode = argv[2];
+        require(mode == "shared" || mode == "chapter", "--animations shared|chapter ROOT");
+        cook_animations(argv[3], mode == "shared");
+        return 0;
+    }
     fs::path root, dest;
     bool verify = false;
     for (int i = 1; i < argc; ++i) {

@@ -6,6 +6,7 @@
 #include <new>
 
 #include "core/mesh.h"
+#include "core/vfs.h"
 
 #ifdef __vita__
 #include "core/gxm_swizzle.h"
@@ -67,9 +68,9 @@ SceGxmTextureFormat hud_vtex_format(uint8_t format, bool* known) {
     }
 }
 
-bool upload_ui_base(const TextureData& data, uint8_t container_format, void* dst,
+bool upload_ui_base(const TextureMip& mip, uint8_t container_format, void* dst,
                     size_t dst_size, SceGxmTexture* out, std::string* error) {
-    if (!dst || !out || data.mips.empty()) {
+    if (!dst || !out || mip.data.empty()) {
         if (error) *error = "empty UI texture";
         return false;
     }
@@ -79,7 +80,6 @@ bool upload_ui_base(const TextureData& data, uint8_t container_format, void* dst
         if (error) *error = "unsupported UI texture format";
         return false;
     }
-    const TextureMip& mip = data.mips.front();
     const bool compressed = container_format >= 1 && container_format <= 3;
     const uint32_t element_bytes = container_format == 1 ? 8u : 16u;
     const uint32_t block_w = unsigned((mip.width + 3) / 4);
@@ -352,6 +352,47 @@ void MeHudGxm::unload_ui_pack() {
     ui_error_.clear();
 }
 
+// MEUI1 already names the format and the dimensions of mip zero. Read
+// VTX1 once, validate its table against that reservation and keep just mip zero.
+bool MeHudGxm::read_ui_base(const std::string& directory, const MeUiTextureDesc& desc,
+                            TextureMip& mip, std::string& error) {
+    auto file = vfs::File::open(join_ui_file(directory, desc.file), &error);
+    if (!file) return false;
+    error = "invalid UI texture";
+    if (file->size() != desc.file_bytes || desc.file_bytes < 40 || desc.file_bytes > 32u * 1024 * 1024) return false;
+    std::vector<uint8_t> bytes(desc.file_bytes);
+    if (file->read(bytes.data(), bytes.size()) != bytes.size() || std::memcmp(bytes.data(), "VTX1", 4)) return false;
+    Reader r(bytes.data(), bytes.size(), false);
+    r.skip(4);
+    if (r.u16() != 1 || r.u8() != desc.container_format) return false;
+    r.skip(5);
+    const auto levels = r.u16(), name = r.u16();
+    if (!levels || levels > 64) return false;
+    r.seek(24 + name);
+    size_t end = r.pos() + levels * 16;
+    uint32_t first = 0, count = 0;
+    for (unsigned i = 0; i < levels; ++i) {
+        const auto offset = r.u32(), n = r.u32();
+        const auto w = r.u16(), h = r.u16();
+        r.skip(4);
+        if (!r.ok() || offset < end || offset % 16 || offset > bytes.size() || n > bytes.size() - offset ||
+            !n || n != vita_texture_level_bytes(desc.container_format, w, h)) return false;
+        end = offset + n;
+        if (!i) {
+            if (w != desc.width || h != desc.height) return false;
+            first = offset;
+            count = n;
+        }
+    }
+    mip.width = desc.width;
+    mip.height = desc.height;
+    std::memmove(bytes.data(), bytes.data() + first, count);
+    bytes.resize(count);
+    mip.data = std::move(bytes);
+    error.clear();
+    return true;
+}
+
 bool MeHudGxm::load_ui_pack(const std::string& directory) {
     unload_ui_pack();
     MeUiPack candidate;
@@ -376,22 +417,15 @@ bool MeHudGxm::load_ui_pack(const std::string& directory) {
         return false;
     }
 
-    struct Source {
-        const MeUiTextureDesc* desc;
-        VitaTextureChain chain;
-        std::string path;
-    };
-    std::vector<Source> sources;
-    sources.reserve(candidate.textures().size());
     size_t total = 16;
+    constexpr size_t limit = 32u * 1024 * 1024;  // entire CDRAM
     for (const auto& desc : candidate.textures()) {
-        Source source{&desc, {}, join_ui_file(directory, desc.file)};
-        if (!scan_vita_texture_chain(source.path, &source.chain, &error) || source.chain.levels.empty()) {
-            ui_error_ = desc.file + ": " + error;
+        const auto size = vita_texture_level_bytes(desc.container_format, desc.width, desc.height);
+        if (!size || size > limit - total) {
+            ui_error_ = desc.file + ": bad UI texture reservation";
             return false;
         }
-        total += align_up(source.chain.levels.front().bytes, 16);
-        sources.push_back(std::move(source));
+        total += align_up(uint32_t(size), 16);
     }
 
     const uint32_t bytes = align_up(uint32_t(total), 256u * 1024u);
@@ -416,28 +450,19 @@ bool MeHudGxm::load_ui_pack(const std::string& directory) {
 
     uint8_t* cursor = static_cast<uint8_t*>(base);
     uint8_t* const end = cursor + total;
-    for (const auto& source : sources) {
-        TextureData data;
-        if (!read_vita_texture(source.path, &data, &error) || data.mips.empty()) {
-            ui_error_ = source.desc->file + ": " + error;
+    for (const auto& desc : candidate.textures()) {
+        TextureMip mip;
+        if (!read_ui_base(directory, desc, mip, error) ||
+            !upload_ui_base(mip, desc.container_format, cursor, size_t(end - cursor),
+                            &ui_textures_[desc.id], &error)) {
+            ui_error_ = desc.file + ": " + error;
             const std::string kept = ui_error_;
             unload_ui_pack();
             ui_error_ = kept;
             return false;
         }
-        const size_t padded = align_up(uint32_t(data.mips.front().data.size()), 16);
-        if (data.mips.front().data.size() != size_t(source.chain.levels.front().bytes) ||
-            cursor + padded > end ||
-            !upload_ui_base(data, source.chain.format, cursor, size_t(end - cursor),
-                            &ui_textures_[source.desc->id], &error)) {
-            ui_error_ = source.desc->file + ": " + (error.empty() ? "UI texture arena overflow" : error);
-            const std::string kept = ui_error_;
-            unload_ui_pack();
-            ui_error_ = kept;
-            return false;
-        }
-        ui_texture_valid_[source.desc->id] = 1;
-        cursor += padded;
+        ui_texture_valid_[desc.id] = 1;
+        cursor += align_up(uint32_t(mip.data.size()), 16);
     }
     ui_pack_ = std::move(candidate);
     ui_pack_loaded_ = true;

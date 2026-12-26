@@ -317,17 +317,41 @@ bool Resident::open(const std::string& path, size_t video_limit, bool phy_lights
     return true;
 }
 
+ImageRun image_run(const std::vector<Image>& images, const std::vector<unsigned>& order, size_t first) {
+    ImageRun run{images[order[first]].span, first + 1};
+    while (run.next < order.size()) {
+        const auto& s = images[order[run.next]].span;
+        const uint64_t end = uint64_t(run.span.file) + run.span.bytes;
+        const uint64_t size = uint64_t(s.file) + s.bytes - run.span.file;
+        if (s.file < end || s.file - end > 4096 || size > ImageRun::limit) break;
+        // A tiled image is read as words, even in a mixed run.
+        if ((s.file - run.span.file) % 4) break;
+        run.span.bytes = uint32_t(size);
+        ++run.next;
+    }
+    return run;
+}
+
 bool Resident::load(Chunk& chunk) {
     const auto& l = dir_.levels[chunk.level];
     auto close = [](FILE* f) { std::fclose(f); };
     std::unique_ptr<FILE, decltype(close)> file(amr::vfs::open_stdio(path_.c_str()), close);
     if (!file) return false;
     std::setvbuf(file.get(), nullptr, _IONBF, 0);
+    uint64_t cursor = 0;
+    auto seek = [&](uint32_t at) {
+        if (cursor == at) return true;
+        ++mark_.seeks;
+        cursor = at;
+        return std::fseek(file.get(), at, SEEK_SET) == 0;
+    };
     auto read = [&](Span s, uint8_t* p) {
-        if (!p || std::fseek(file.get(), s.file, SEEK_SET)) return false;
+        if (!p || !seek(s.file)) return false;
         for (uint32_t at = 0; at < s.bytes;) {
-            const size_t n = std::min(s.bytes-at, 128u*1024);
+            const size_t n = std::min(s.bytes-at, ImageRun::limit);
             if (cancel_.load() || std::fread(p+at, 1, n, file.get()) != n) return false;
+            cursor += n;
+            ++mark_.pulls;
             at += n;
         }
         return true;
@@ -350,15 +374,18 @@ bool Resident::load(Chunk& chunk) {
         reflections_file->read_frames(l.name, reflection_frames + chunk.vertices.start / sizeof(SceneVertex),
                                       chunk.vertices.bytes / sizeof(SceneVertex));
     mark_.decoded = engine_clock_us();
+    mark_.seeks = mark_.pulls = 0;
     std::vector<uint32_t> rows;
     // Whole bands of rows, near the 128 KiB of the other reads. The place of the picture is only written, never read.
     auto read_tiled = [&](const Image& image, uint8_t* p) {
         const uint32_t w = image.desc.width, h = image.desc.height, band = gxm_band_rows(w, h), size = w * band * 4;
-        if (!p || std::fseek(file.get(), image.span.file, SEEK_SET)) return false;
+        if (!p || !seek(image.span.file)) return false;
         const uint32_t bands = std::max(1u, std::min(128u * 1024 / size, h / band));
         rows.resize(size_t(w) * band * bands);
         for (uint32_t y = 0; y < h; y += band * bands) {
             if (cancel_.load() || std::fread(rows.data(), 4, rows.size(), file.get()) != rows.size()) return false;
+            cursor += rows.size() * 4;
+            ++mark_.pulls;
             const auto from = engine_clock_us();
             for (uint32_t b = 0; b < bands; ++b)
                 gxm_swizzle_band(rows.data() + size_t(w) * band * b, w, h, y + band * b, reinterpret_cast<uint32_t*>(p));
@@ -366,10 +393,39 @@ bool Resident::load(Chunk& chunk) {
         }
         return true;
     };
-    for (auto i : fresh_) {
-        const auto& image = dir_.images[i];
-        // Only what open() has changed: a compressed light map is in this order in the pack already.
-        if (!(!tiled_.empty() && tiled_[i] ? read_tiled(image, image_data(i)) : read(image.span, image_data(i)))) return false;
+    std::sort(fresh_.begin(), fresh_.end(), [&](auto a, auto b) {
+        return dir_.images[a].span.file < dir_.images[b].span.file;
+    });
+    for (size_t first = 0; first < fresh_.size();) {
+        const auto run = image_run(dir_.images, fresh_, first);
+        if (run.next == first + 1) {
+            const auto i = fresh_[first++];
+            const auto& image = dir_.images[i];
+            if (!tiled_.empty() && tiled_[i]) {
+                if (!read_tiled(image, image_data(i))) return false;
+            } else if (!read(image.span, image_data(i))) return false;
+            continue;
+        }
+        if (rows.capacity() < run.span.bytes / 4 + 1) rows.reserve(ImageRun::limit / 4);
+        rows.resize((run.span.bytes + 3) / 4);
+        if (!read(run.span, reinterpret_cast<uint8_t*>(rows.data()))) return false;
+        while (first < run.next) {
+            const auto i = fresh_[first++];
+            const auto& image = dir_.images[i];
+            auto* dst = image_data(i);
+            if (!dst || cancel_.load()) return false;
+            const auto* src = rows.data() + (image.span.file - run.span.file) / 4;
+            if (tiled_.empty() || !tiled_[i]) {
+                std::memcpy(dst, src, image.span.bytes);
+                continue;
+            }
+            const auto from = engine_clock_us();
+            const auto w = image.desc.width, h = image.desc.height;
+            const auto band = gxm_band_rows(w, h);
+            for (uint32_t y = 0; y < h; y += band)
+                gxm_swizzle_band(src + size_t(w) * y, w, h, y, reinterpret_cast<uint32_t*>(dst));
+            mark_.tiled += engine_clock_us() - from;
+        }
     }
     return true;
 }
@@ -600,6 +656,11 @@ bool Resident::join(bool cancel, std::string& why) {
         remove(chunk->level);
         return cancel;
     }
+#if ME_HOST_CHECKS
+    image_reads += mark_.pulls;
+    image_seeks += mark_.seeks;
+    images_loaded += unsigned(fresh_.size());
+#endif
     chunk->complete = true;
     (chunk->game_owned ? *chapter_ : local_).display_ready(chunk->ticket);
     if (log_) {
