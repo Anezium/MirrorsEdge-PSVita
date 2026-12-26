@@ -1,5 +1,7 @@
 #include "arrival_timing.h"
 #include "linker.h"
+#include "body_blob.h"
+#include "world_snapshot.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -388,7 +390,10 @@ void PathIndex::settle_path(const std::string& path, uint32_t hash) {
 }
 
 void PathIndex::add(const std::string& path, Object* object) {
-    const uint32_t hash = path_hash(path);
+    add(path, object, path_hash(path));
+}
+
+void PathIndex::add(const std::string& path, Object* object, uint32_t hash) {
     settle_path(path, hash);
     ++revision_;
     add_hashed(path, hash, object);
@@ -753,17 +758,40 @@ void Linker::create_intrinsics() {
     }
 }
 
+// This is precisely the state before register_paths: even an imported
+// outer still points at the package object until resolve_imports runs.
+std::vector<uint32_t> Linker::cook_path_hashes(std::unique_ptr<Package> package) {
+    Linker local;
+    local.add_package(std::move(package));
+    local.create_shells();
+    std::vector<uint32_t> hashes;
+    std::string key;
+    for (auto* object : local.links_.front().exports) {
+        lowered_path(object, &key);
+        hashes.push_back(path_hash(key));
+    }
+    return hashes;
+}
+
 void Linker::register_paths() {
     if (profile() == GameProfile::MirrorsEdge)
         by_path_.reserve(objects_.size() + size_t(stats_.imports));
     for (auto& kv : package_objects_) by_path_.add(kv.first, kv.second);
     std::string key;
-    for (auto& L : links_)
-        for (Object* o : L.exports) {
+    for (size_t pi = 0; pi < links_.size(); ++pi) {
+        const auto& link = links_[pi];
+        auto* blob = packages_[pi]->blob_.get();
+        auto keys = blob ? blob->take_path_keys() : std::vector<uint8_t>{};
+        // An omitted outer changes the spelling of its descendants.
+        const bool cooked = link.omitted_ids.empty() && keys.size() == link.exports.size() * sizeof(wsn::PathKey);
+        for (size_t i = 0; i < link.exports.size(); ++i) {
+            Object* o = link.exports[i];
             if (!o) continue;
             lowered_path(o, &key);
-            by_path_.add(key, o);
+            if (cooked) by_path_.add(key, o, wsn::word(keys.data() + i * sizeof(wsn::PathKey)));
+            else by_path_.add(key, o);
         }
+    }
 }
 
 static const char* kind_class_name(const Object* o) {

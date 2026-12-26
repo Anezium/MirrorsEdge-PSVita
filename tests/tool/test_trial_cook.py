@@ -11,9 +11,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/deploy"))
 import trial_cook as tc
 
 
-def blob(rev, data=b"body"):
+def blob(rev, data=b"body", version=2):
     head = bytearray(236)
-    head[:8] = b"AMB1\x02\0\0\0"
+    struct.pack_into("<4sI", head, 0, b"AMB1", version)
     head[8:136] = rev + b"c" * 64
     struct.pack_into("<II", head, 152, len(head), len(head) + len(data))
     struct.pack_into("<I", head, 172, zlib.crc32(head))
@@ -55,6 +55,16 @@ class CookCheck(unittest.TestCase):
                 with self.assertRaisesRegex(tc.Refused, name):
                     self.check()
                 path.write_bytes(original)
+
+    def test_snapshot_needs_a_full_recook(self):
+        (self.new / "c.amb").write_bytes(blob(self.b, version=3))
+        with self.assertRaisesRegex(tc.Refused, "c.amb"):
+            self.check()
+        (self.old / "c.amb").write_bytes(blob(self.a, version=3))
+        self.assertEqual(self.check()["AMB1"], 1)
+        (self.new / "c.amb").write_bytes(blob(self.b, version=4))
+        with self.assertRaisesRegex(tc.Refused, "c.amb"):
+            self.check()
 
     def test_missing_extra_or_unsupported(self):
         for root in (self.old, self.new):

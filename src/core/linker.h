@@ -46,6 +46,7 @@ public:
 
     void reserve(size_t paths);
     void add(const std::string& path, Object* object);
+    void add(const std::string& path, Object* object, uint32_t hash);
     // Transfer a single unchanged spelling before discarding a private index.
     bool adopt_path(const PathIndex& source, Object* object, std::string& scratch);
     // Take all of `source`, each path with one object, without entering them now.
@@ -310,6 +311,7 @@ public:
 
     // Packages must be added before link(); order matters only for diagnostics.
     void add_package(std::unique_ptr<Package> p);
+    static std::vector<uint32_t> cook_path_hashes(std::unique_ptr<Package> package);
     // Runs every pass. Returns false only on a structural failure; per-object
     // failures are counted in stats() and listed in errors().
     bool link();

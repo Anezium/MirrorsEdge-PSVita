@@ -152,10 +152,12 @@ int main(int argc, char** argv) try {
     }
     require(!packages.empty(), "no UPKs in stage");
     const auto id = sha256_hex(identity.digest());
-    std::map<Sha256Digest,fs::path> cooked;
+    // A WSN1 path starts with the package name. Identical UPK bytes
+    // under different names can share stripped bytes but need their own keys.
+    std::map<std::pair<Sha256Digest, fs::path>, fs::path> cooked;
     for (const auto& [path,digest] : packages) {
         auto body = fs::path(path).replace_extension(".amb");
-        auto [it,first] = cooked.emplace(digest,body);
+        auto [it,first] = cooked.emplace(std::make_pair(digest, path.filename()), body);
         if (!first) fs::copy_file(it->second,body);
         else {
             BodyCookInfo info;
@@ -173,8 +175,8 @@ int main(int argc, char** argv) try {
                 auto src = fs::path(path).replace_extension(".upk").filename();
                 auto match = cooked.end();
                 for (auto& [pkg,digest] : packages) if (pkg.filename() == src) {
-                    require(match == cooked.end() || match->first == digest,"ambiguous " + src.string());
-                    match = cooked.find(digest);
+                    require(match == cooked.end() || match->first.first == digest,"ambiguous " + src.string());
+                    match = cooked.find({digest, src});
                 }
                 require(match != cooked.end(), "missing " + src.string());
                 fs::copy_file(match->second,dst);

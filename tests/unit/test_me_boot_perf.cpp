@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include "core/body_blob_cook.h"
+#include "core/instance.h"
 #include "core/package_load_context.h"
 #include "test.h"
 
@@ -163,6 +164,94 @@ TEST(me_boot_stamped_blobs_are_directory_local_and_optional) {
     }
     std::filesystem::remove(stamp);
     std::filesystem::remove(blob);
+    std::filesystem::remove(file.path);
+    std::filesystem::remove(dir);
+}
+
+TEST(me_boot_wsn1_replays_paths_and_rejects_a_single_changed_bit) {
+    StreamFixture file(3);
+    auto dir = file.path;
+    dir.replace_extension(".wsn");
+    if (!std::filesystem::create_directory(dir)) { CHECK(false); return; }
+    file.path = dir / "Graph.upk";
+    file.body(0, 99, false);  // v536 UClass, no fields or defaults
+    file.data.back() = 0;
+    file.body(2, 12, true);   // out-of-order serial offsets
+    file.body(1, 12, true);
+    file.word(file.table + 72 + 16, 8);  // Probe_7
+    file.word(file.table + 144 + 8, 2);  // child
+    file.word(file.table + 144 + 20, 2); // archetype
+    file.word(file.table + 144 + 28, 0x1234);
+
+    const auto blob = dir / "Graph.amb";
+    const auto stamp = dir / "me-boot.id";
+    const std::string id(64, 'c');
+    std::ofstream(stamp, std::ios::binary) << id << '\n';
+    std::string error;
+    const auto run = [&](bool snapshot) {
+        auto p = Package::load_file(file.path.string(), Package::Mode::kStream, &error);
+        CHECK(p);
+        if (!p) return;
+        CHECK_EQ(p->has_body_blob(), snapshot);
+        if (p->body_blob()) CHECK(p->body_blob()->snapshot());
+        // Load both body sections first, so linking can only give bytes back.
+        for (size_t i = 0; i < p->exports().size(); ++i) CHECK(p->export_reader(i).ok());
+        const auto before = p->memory().blob;
+        auto* raw = p.get();
+        Linker linker;
+        linker.add_package(std::move(p));
+        CHECK(linker.link());
+        CHECK(linker.errors().empty());
+        if (snapshot) CHECK(before >= raw->memory().blob + 3 * sizeof(uint32_t));
+        auto* parent = linker.resolve(raw, 2);
+        auto* child = linker.resolve(raw, 3);
+        CHECK(parent && child);
+        if (!parent || !child) return;
+        CHECK(linker.find("Graph.Probe_7") == parent);
+        CHECK(linker.find("graph.probe_7.probe") == child);
+        CHECK(child->archetype == parent && child->outer == parent);
+        CHECK_EQ(child->flags, uint64_t(0x1234) << 32);
+        CHECK_EQ(raw->export_reader(1).u32(), 43u);
+        CHECK_EQ(raw->export_reader(2).u32(), 44u);
+        InstanceStats stats;
+        CHECK(instantiate_all(linker, &stats));
+        CHECK_EQ(stats.objects, 2);
+        CHECK(stats.errors.empty());
+    };
+
+    std::ofstream(file.path, std::ios::binary).write(reinterpret_cast<const char*>(file.data.data()), file.data.size());
+    run(false);
+    BodyCookInfo a, b;
+    CHECK(body_cook_package(file.path.string(), id, "", blob.string(), true, &a, &error));
+    CHECK(body_cook_package(file.path.string(), id, "", blob.string(), false, &b, &error));
+    CHECK(!a.sha256.empty() && a.sha256 == b.sha256);
+    run(true);
+    // A package under another stem has different paths, even with the
+    // same stamp, size, GUID and contents.
+    const auto alias = dir / "Alias.upk";
+    const auto other = dir / "Alias.amb";
+    std::filesystem::copy_file(file.path, alias);
+    std::filesystem::copy_file(blob, other);
+    auto stale = Package::load_file(alias.string(), Package::Mode::kStream, &error);
+    CHECK(stale && !stale->has_body_blob());
+    stale.reset();
+    std::filesystem::remove(alias);
+    std::filesystem::remove(other);
+    {
+        std::fstream f(blob, std::ios::binary | std::ios::in | std::ios::out);
+        // First stored WSN1 block, after the AMB1 header and block directory.
+        const auto offset = blobfmt::kHeaderBase +
+            (a.blocks[0] + a.blocks[1] + a.blocks[2]) * blobfmt::kBlockDesc;
+        f.seekg(offset);
+        const int byte = f.get();
+        CHECK(byte != EOF);
+        f.seekp(offset);
+        f.put(char(byte ^ 1));
+        CHECK(f.good());
+    }
+    run(false);
+    std::filesystem::remove(blob);
+    std::filesystem::remove(stamp);
     std::filesystem::remove(file.path);
     std::filesystem::remove(dir);
 }

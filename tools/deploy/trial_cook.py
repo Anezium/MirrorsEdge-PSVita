@@ -16,6 +16,7 @@ from pathlib import Path
 from release import Refused
 
 HEX = rb"[0-9a-f]{64}"
+BODY_HEADERS = (b"AMB1\x02\0\0\0", b"AMB1\x03\0\0\0")
 
 
 def revision(build, name="AMR_COLLISION_REVISION"):
@@ -29,7 +30,7 @@ def revision(build, name="AMR_COLLISION_REVISION"):
 def installed_revision(out):
     with (out / "plain/Core.amb").open("rb") as f:
         head = f.read(72)
-    if not head.startswith(b"AMB1\x02\0\0\0") or not re.fullmatch(HEX, head[8:]):
+    if not head.startswith(BODY_HEADERS) or not re.fullmatch(HEX, head[8:]):
         raise Refused("invalid installed AMB1 revision")
     return head[8:]
 
@@ -56,7 +57,7 @@ def payload(path, kind, rev):
             raise Refused(f"{path}: unsupported collision image")
         return data
     if kind == "AMB1":
-        if len(data) < 236 or not data.startswith(b"AMB1\x02\0\0\0") or data[8:72] != rev:
+        if len(data) < 236 or not data.startswith(BODY_HEADERS) or data[8:72] != rev:
             raise Refused(f"{path}: wrong AMB1 revision or format")
         size, length = struct.unpack_from("<II", data, 152)
         if length != len(data) or not 236 <= size <= length or zlib.crc32(

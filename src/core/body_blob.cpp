@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "collision_revision.h"
+#include "world_snapshot.h"
 #include "lz_block.h"
 #include "perf.h"
 
@@ -187,9 +188,11 @@ std::string body_blob_path(const std::string& package_path) {
     return out;
 }
 
-std::unique_ptr<BodyBlob> BodyBlob::open(const std::string& name, const std::string& path,
-                                         uint64_t package_bytes, std::string* why,
+std::unique_ptr<BodyBlob> BodyBlob::open(const Package& package, const std::string& path,
+                                         std::string* why,
                                          PackageLoadContext& context) {
+    const auto& name = package.name();
+    const auto package_bytes = package.file_size();
     auto& counters = context.blobs;
     auto fail = [&](const std::string& text) {
         note_miss(counters, name, text);
@@ -206,7 +209,8 @@ std::unique_ptr<BodyBlob> BodyBlob::open(const std::string& name, const std::str
     uint8_t head[kHeaderBase];
     if (!file->read(0, head, sizeof head)) return fail("short header read");
     if (std::memcmp(head + kOffMagic, "AMB1", 4) != 0) return fail("magic");
-    if (get32(head + kOffVersion) != kBlobVersion) return fail("version");
+    const auto version = get32(head + kOffVersion);
+    if (version != kBlobVersion && version != kSnapshotBlobVersion) return fail("version");
     if (!hex_ish(reinterpret_cast<const char*>(head + kOffRevision), 64)) return fail("revision text");
     if (!hex_ish(reinterpret_cast<const char*>(head + kOffPackId), 64)) return fail("pack-id text");
     const std::string revision(reinterpret_cast<const char*>(head + kOffRevision), 64);
@@ -231,7 +235,7 @@ std::unique_ptr<BodyBlob> BodyBlob::open(const std::string& name, const std::str
     blob->file_bytes_ = file_bytes;
     blob->export_count_ = export_count;
     blob->index_bytes_ = index_bytes;
-    blob->block_count_ = block_count;
+    blob->version_ = version;
     blob->header_bytes_ = header_bytes;
     blob->source_size_ = source_size;
     blob->source_crc_ = get32(head + kOffSourceCrc);
@@ -297,6 +301,13 @@ std::unique_ptr<BodyBlob> BodyBlob::open(const std::string& name, const std::str
         return fail("index size");
     // Section 0 is needed by the caller at once: the tables come from it.
     if (!blob->decode_section(0)) return fail("tables");
+    if (blob->snapshot()) {
+        size_t bytes = 0;
+        const auto* data = blob->tables(&bytes);
+        if (export_count != uint32_t(package.summary().export_count))
+            return fail("WSN1 count");
+        if (!data || !wsn::valid(package, data, bytes)) return fail("WSN1 header");
+    }
     ++counters.used;
     return blob;
 }
@@ -433,8 +444,20 @@ int BodyBlob::section_of(size_t e) const {
 }
 
 void BodyBlob::release_tables() {
-    std::vector<uint8_t>().swap(sections_[0].data);
-    sections_[0].decoded = false;
+    auto& sec = sections_[0];
+    std::vector<uint8_t> keys;
+    if (snapshot() && sec.decoded) {
+        const auto* first = sec.data.data() + sizeof(wsn::Header);
+        keys.assign(first, first + sizeof(wsn::PathKey) * export_count_);
+    }
+    keys.swap(sec.data);
+    sec.decoded = false;
+}
+
+std::vector<uint8_t> BodyBlob::take_path_keys() {
+    std::vector<uint8_t> keys;
+    if (snapshot() && !sections_[0].decoded) keys.swap(sections_[0].data);
+    return keys;
 }
 
 void BodyBlob::release() {
