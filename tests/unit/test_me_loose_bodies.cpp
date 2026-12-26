@@ -15,6 +15,7 @@
 #include "core/me_level_factories.h"
 #include "core/me_placement.h"
 #include "core/me_rigid_body.h"
+#include "core/mesh.h"
 #include "core/movement.h"
 #include "core/me_trace.h"
 #include "core/particle_source.h"
@@ -88,6 +89,51 @@ bool has(const char* level) {
 }
 
 }  // namespace
+
+TEST(me_mesh_material_uses_the_asset_without_an_override) {
+    if (!has("Escape_Off")) return;
+    Loose game("Escape_Off");
+    auto& w = game.w;
+    const auto check = [&](Object* c, int index, Object* expected) {
+        const auto get = [&](int slot) {
+            Object* result = nullptr;
+            CHECK(w.event_parms(c, "GetMaterial", [&](Function* fn, uint8_t* args) {
+                std::memcpy(args + fn->own_props.front()->offset, &slot, sizeof slot);
+            }, [&](Function* fn, const uint8_t* args) {
+                std::memcpy(&result, args + fn->return_prop->offset, sizeof result);
+            }));
+            return result;
+        };
+        CHECK(expected && get(index) == expected);
+        const auto reads = package_disk_reads();
+        CHECK(get(index) == expected);
+        CHECK_EQ(package_disk_reads(), reads);
+        auto* other = w.new_subobject(w.linker().find_class("Engine.MaterialInstanceConstant"), c);
+        set_mesh_material(w, c, index, other);
+        CHECK(other && get(index) == other);
+        set_mesh_material(w, c, index, nullptr);
+        CHECK(get(index) == expected);
+        CHECK(!get(-1) && !get(9999));
+    };
+    auto* door = game.part(game.placed("Escape_Off", "KActor_4"));
+    auto* asset = w.get_object(door, "StaticMesh");
+    RenderMesh lod;
+    std::string why;
+    if (!load_static_mesh(w.linker(), asset, &lod, &why) || lod.sections.size() < 2) throw std::runtime_error(why);
+    asset->package->release_bytes();
+    check(door, 0, lod.sections[0].material);
+    check(door, 1, lod.sections[1].material);
+    for (auto* o : w.linker().objects()) {
+        if (!apt::is_a(o, "SkeletalMesh") || o->export_index < 0 || !o->package || o->package->released()) continue;
+        const auto* asset = animtree_kept_mesh(w.linker(), o);
+        if (!asset || asset->materials.empty() || !asset->materials.front()) continue;
+        auto* c = w.new_subobject(w.linker().find_class("Engine.SkeletalMeshComponent"), door->outer);
+        w.set_object(c, "SkeletalMesh", o);
+        o->package->release_bytes();
+        return check(c, 0, asset->materials.front());
+    }
+    throw std::runtime_error("no skeletal material");
+}
 
 // The way before is the one a player gets: a call that wakes the door gives it no body, and the same call does with the switch.
 TEST(me_loose_prop_waits_for_its_switch) {

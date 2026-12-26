@@ -32,9 +32,11 @@
 #include "core/me_campaign.h"
 #include "core/me_navigation.h"
 #include "core/me_trace.h"
+#include "core/me_parkour.h"
 #include "core/me_path_fields.h"
 #include "core/me_placement.h"
 #include "core/me_ragdoll.h"
+#include "core/me_rigid_body.h"
 #include "core/me_sp01.h"
 #include "core/movement.h"
 #include "core/particle_source.h"
@@ -2391,6 +2393,147 @@ TEST(me_sp01_bot_dead_body_is_pushed_at_the_bone_that_was_hit) {
     });
 }
 
+static int pickup_sounds;
+static Object* pickup_cue;
+static void hear_pickup(Vm& vm, Frame& f, Object* who, uint8_t*) {
+    auto* cue = vm.get_object(f);
+    for (int i = 0; i < 3; ++i) (void)vm.get_bool(f);
+    Vec3 at{};
+    vm.get_struct(f, &at, sizeof at);
+    for (int i = 0; i < 2; ++i) (void)vm.get_bool(f);
+    vm.finish(f);
+    if (cue && cue == pickup_cue && apt::is_a(who, "TdPickup")) ++pickup_sounds;
+}
+
+enum class FallOn { Channel, WeaponOnPawn, Box, SleepingBox };
+static void fallen_pickup(FallOn trial) {
+    patrol_case([trial](World& w, sp01::Session& s, Object*) {
+        LooseNewWay way;
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7 + kSetup);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        if (!pawn) throw std::runtime_error("missing patrol bot");
+        auto* mesh = w.get_object(pawn, "Mesh3p");
+        auto* tree = animtree_runtime(w, mesh);
+        const int32_t dead = 0;
+        std::memcpy(pawn->props + w.prop_of(pawn, "Health")->offset, &dead, sizeof dead);
+        CHECK(w.event_parms(pawn, "FullBodyRagdoll", {}, {}, true));
+        w.set_float(mesh, "PhysicsWeight", 1.f);
+        patrol_ticks(s, 1);
+        auto* parts = tree->ragdoll();
+        if (!parts) throw std::runtime_error("no fallen body");
+        CHECK(apt::property(mesh, "RBCollideWithChannels").as<uint32_t>(PropKind::Struct) & (1u << 5));
+        const auto at = w.get_vec(pawn, "Location");
+        std::string why;
+        auto* box = w.spawn(w.linker().find_class("TdGame.TdPickup"), nullptr, {}, at, {}, nullptr, &why);
+        if (!box) throw std::runtime_error(why);
+        auto* part = w.new_subobject(mesh->cls, box);
+        w.set_byte(box, "Physics", 10);
+        w.set_object(part, "PhysicsAsset", w.get_object(mesh, "PhysicsAsset"));
+        w.set_bool(part, "BlockRigidBody", true);
+        w.set_byte(part, "RBChannel", 5);
+        std::memset(part->props + w.prop_of(part, "RBCollideWithChannels")->offset, 0, 4);
+        MeRigidBodies scene;
+        auto* body = scene.of(w, part, box);
+        if (!body) throw std::runtime_error("no loose box");
+        *body = {};
+        if (trial != FallOn::Channel) {
+            const bool on_box = trial != FallOn::WeaponOnPawn;
+            GeometryCollisionWorld ground;
+            const float floor = at.z - (on_box ? 230.f : 92.f);
+            ground.geometry.add_box({at.x, at.y, floor - 50}, {1000, 1000, 50});
+            ground.geometry.finalize();
+            struct Restore {
+                CollisionWorld* prev = collision_world();
+                ~Restore() { set_collision_world(prev); }
+            } restore;
+            set_collision_world(&ground);
+            constexpr float dt = 1.f / 30;
+            parts->set_velocity({}, false);
+            Vec3 hips{};
+            auto& vm = const_cast<Vm&>(w.vm());
+            CHECK(vm.register_native("Engine.Actor.PlaySound", hear_pickup));
+            pickup_sounds = 0;
+            w.set_bool(part, "bNotifyRigidBodyCollision", true);
+            w.set_float(part, "ScriptRigidBodyCollisionThreshold", 100.f);
+            w.set_object(box, "PickMesh", part);
+            auto* weapon = w.get_object(pawn, "Weapon");
+            if (!weapon) throw std::runtime_error("missing patrol weapon");
+            pickup_cue = w.get_object(weapon, "WeaponCollisionSnd");
+            CHECK(pickup_cue != nullptr);
+            w.set_object(box, "CollisionSnd", pickup_cue);
+            if (on_box) {
+                // All the parts land on the loose box, 70 units above the only static floor.
+                CHECK(body->read(nullptr, 1, {}, {180, 180, 35}));
+                body->position = {at.x/50, at.y/50, (floor + 36.25f)/50};
+                if (trial == FallOn::SleepingBox) scene.sleep(w, part);
+                else scene.wake(part);
+                CHECK_EQ(body->asleep, trial == FallOn::SleepingBox);
+            } else {
+                // A flat pickup across the hips. It must still be held above the floor when asleep.
+                for (int i = 0; i < 240 && !parts->asleep(); ++i) tree->tick(dt);
+                CHECK(parts->asleep());
+                CHECK(tree->bone_transform(names().make("Hips"), 0, &hips, nullptr));
+                CHECK(body->read(nullptr, 1, {}, {28, 12, 4}));
+                body->position = {hips.x/50, hips.y/50, (hips.z + 45)/50};
+                scene.wake(part);
+            }
+            bool hit = false, stayed = true;
+            int heard = 0;
+            for (int i = 0; i < 240; ++i) {
+                scene.step(w, dt);
+                hit |= scene.pair_tests() > 0 && !parts->asleep() && !body->asleep;
+                tree->tick(dt);
+                if (i == 149) heard = pickup_sounds;
+                if (i >= 149) stayed &= body->asleep && parts->asleep() && pickup_sounds == heard;
+            }
+            std::printf("    hit=%d sounds=%d ragdoll asleep=%d pickup asleep=%d above floor=%.2f\n",
+                        hit, heard, parts->asleep(), body->asleep, body->position.z * 50 - floor);
+            pickup_cue = nullptr;
+            CHECK(hit);
+            CHECK(stayed);
+            if (on_box) {
+                CHECK(tree->bone_transform(names().make("Hips"), 0, &hips, nullptr));
+                const float top = body->position.z * 50 + 35;
+                std::printf("    top above floor=%.2f hips above top=%.2f\n", top - floor, hips.z - top);
+                CHECK(top - floor > 65);
+                CHECK(hips.z > top && hips.z < top + 40);
+            } else {
+                CHECK(heard > 0);
+                CHECK(body->position.z * 50 - floor > 12);
+            }
+            CHECK_EQ(scene.awake(), 0u);
+            CHECK_EQ(scene.pair_tests(), 0u);
+            return;
+        }
+        CHECK(body->read(nullptr, 1, {}, {32, 32, 40}));
+        for (bool on : {false, true}) {
+            CHECK(w.event_parms(mesh, "SetRBCollidesWithChannel", [&](Function* fn, uint8_t* args) {
+                for (auto* p : fn->own_props) {
+                    if (p->pk == PropKind::Byte) args[p->offset] = 5;
+                    if (p->pk == PropKind::Bool) bool_set(p, args + p->offset, on);
+                }
+            }));
+            parts->sleep();
+            body->position = {at.x/50, at.y/50, at.z/50};
+            body->velocity = {3, 0, 0};
+            scene.wake(part);
+            scene.step(w, .01f);
+            CHECK_EQ(!parts->asleep(), on);
+            CHECK_EQ(scene.pair_tests() > 0, on);
+            float fastest = 0;
+            for (size_t i = 0; i < parts->body_count(); ++i)
+                fastest = std::max(fastest, std::abs(parts->body_velocity(i).x));
+            CHECK_EQ(fastest > 0, on);
+        }
+    });
+}
+
+TEST(me_sp01_bot_full_ragdoll_takes_loose_channel) { fallen_pickup(FallOn::Channel); }
+TEST(me_sp01_bot_full_ragdoll_sleeps_with_a_dropped_weapon) { fallen_pickup(FallOn::WeaponOnPawn); }
+TEST(me_sp01_bot_full_ragdoll_sleeps_on_a_loose_box) { fallen_pickup(FallOn::Box); }
+TEST(me_sp01_bot_full_ragdoll_sleeps_on_a_loose_box_already_asleep) { fallen_pickup(FallOn::SleepingBox); }
+
 // A blast and a field take a figure that fell part by part (0x00d48ab0, 0x00d4b930), and one that stands not at all.
 TEST(me_sp01_bot_dead_body_is_blown_part_by_part) {
     patrol_case([](World& w, sp01::Session& s, Object*) {
@@ -2456,10 +2599,10 @@ TEST(me_sp01_bot_dead_body_is_blown_part_by_part) {
     });
 }
 
-// A policeman who falls dead is heard: Dying.RigidBodyCollision plays one of three sounds by the speed of the part that lands, for a
-// contact with a floor. READ in the script: over 200, 300 and 500 units a second. No recording of the PC tells what it sounds like.
-struct FallSound { std::string cue; Vec3 at; };
-std::vector<FallSound> fall_sounds;
+// A policeman who falls dead makes no sound. Dying.RigidBodyCollision has three, for a speed over 200, 300 and 500 units a second, but it
+// reads the second side of the contact. MEASURED on the PC (reports/ragdoll-pc/parapet-landing.tsv): he is the first side in all 8
+// contacts with the ground, the ground has a speed of 0, and none of the three sounds is played.
+std::vector<std::string> fall_sounds;
 std::string fall_cues[3];  // soft, medium, hard: a step that he still plays is no fall
 void hear_fall(Vm& vm, Frame& f, Object*, uint8_t*) {
     auto* cue = vm.get_object(f);
@@ -2469,10 +2612,10 @@ void hear_fall(Vm& vm, Frame& f, Object*, uint8_t*) {
     for (int i = 0; i < 2; ++i) (void)vm.get_bool(f);
     vm.finish(f);
     const std::string name = cue ? names().str(cue->name) : "none";
-    if (std::find(std::begin(fall_cues), std::end(fall_cues), name) != std::end(fall_cues)) fall_sounds.push_back({name, at});
+    if (std::find(std::begin(fall_cues), std::end(fall_cues), name) != std::end(fall_cues)) fall_sounds.push_back(name);
 }
 
-TEST(me_sp01_bot_dead_body_is_heard_when_it_lands) {
+TEST(me_sp01_bot_dead_body_lands_without_a_sound_as_on_the_pc) {
     patrol_case([](World& w, sp01::Session& s, Object*) {
         stream_factory_floor(s);
         CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
@@ -2493,6 +2636,19 @@ TEST(me_sp01_bot_dead_body_is_heard_when_it_lands) {
         const std::string hard = names().str(w.get_object(pawn, "BodyFallHard")->name), medium = names().str(w.get_object(pawn, "BodyFallMedium")->name),
                           soft = names().str(w.get_object(pawn, "BodyFallSoft")->name);
         fall_cues[0] = soft, fall_cues[1] = medium, fall_cues[2] = hard;
+        // The 8 contacts of the PC, through the script: silent as they are, and heard with the two sides changed, so the script listens.
+        struct Contact { float normal, speed; };
+        const Contact pc[] = {{1.00000012f, -181.744736f}, {1.00000119f, -232.214706f}, {.652069628f, -228.598831f}, {.325065881f, -227.896851f},
+                              {0, -290.782471f}, {0, -308.928284f}, {.999999285f, -222.654205f}, {.980313897f, -346.321136f}};
+        for (const bool changed : {false, true}) {
+            fall_sounds.clear();
+            for (const auto& c : pc) {
+                MeContactInfo info{w.get_vec(pawn, "Location"), {0, 0, c.normal}, {}};
+                info.speeds[changed] = {0, 0, c.speed};
+                CHECK(w.event_parms(pawn, "RigidBodyCollision", [&](Function* fn, uint8_t* parms) { me_tell_components(fn, parms, mesh, nullptr, &info); }));
+            }
+            CHECK_EQ(fall_sounds.size(), size_t(changed ? 4 : 0));
+        }
         const auto falls = [&](float speed, bool whole) {
             w.set_float(mesh, "PhysicsWeight", 0.f);
             patrol_ticks(s, 1);
@@ -2504,24 +2660,14 @@ TEST(me_sp01_bot_dead_body_is_heard_when_it_lands) {
             CHECK(parts && parts->body_count() == 16);
             if (!parts) return;
             if (whole) parts->set_velocity({0, 0, speed}, false);
-            size_t late = 0;
+            size_t landings = 0;  // contacts that the script would play a sound for, had it read the other side
             for (int i = 0; i < 240; ++i) {
                 patrol_ticks(s, 1);
-                if (i == 119) late = fall_sounds.size();
+                for (const auto& touch : parts->touches()) landings += std::fabs(touch.normal.z) > .5f && touch.speed.z < -200.f;
             }
-            size_t counts[3]{};
-            for (const auto& one : fall_sounds) {
-                counts[0] += one.cue == soft;
-                counts[1] += one.cue == medium;
-                counts[2] += one.cue == hard;
-                const Vec3 at = w.get_vec(pawn, "Location");
-                CHECK(std::hypot(one.at.x - at.x, one.at.y - at.y) < 300.f && std::abs(one.at.z - at.z) < 300.f);
-            }
-            std::printf("    %s %.0f: %zu soft, %zu medium, %zu hard, %zu after two seconds\n", whole ? "thrown down at" : "falls from", speed, counts[0], counts[1], counts[2],
-                        fall_sounds.size() - late);
-            CHECK(!fall_sounds.empty());
-            CHECK_EQ(fall_sounds.size(), late);  // a body that lies is silent
-            if (whole) CHECK(counts[2] > 0);
+            std::printf("    %s %.0f: %zu landings, %zu sounds\n", whole ? "thrown down at" : "falls from", speed, landings, fall_sounds.size());
+            CHECK(landings > 0);
+            CHECK(fall_sounds.empty());
         };
         falls(0, false);
         falls(-700, true);
@@ -7039,6 +7185,62 @@ static bool start_story(vita::Sp01VitaSession& game, const char* chapter, const 
     return true;
 }
 
+// From the save with normal damage. A straight run into the west face of the
+// fence cannot reach the switch. The pipe on the lower roof leads around it.
+TEST(me_subway_switch_disconnects_the_powered_fence) {
+    const auto* stage = std::getenv("ME_STORY_STAGE");
+    if (!stage || !std::filesystem::exists(std::filesystem::path(stage) / "sp04/E0/collision")) {
+        amrtest::skip("needs chapter 4 in ME_STORY_STAGE");
+        return;
+    }
+    // Use the same movement settings as the console and me_auto_player.
+    struct ConsoleMovement {
+        float step = std::exchange(me_fall_step, 1.f / 60);
+        bool edge = std::exchange(me_edge_push_stops_grab, false);
+        bool holds = std::exchange(fall_holds, false);
+        ~ConsoleMovement() {
+            me_fall_step = step;
+            me_edge_push_stops_grab = edge;
+            fall_holds = holds;
+        }
+    } movement;
+    vita::Sp01VitaSession game;
+    const char* start = "Start_subway_after";
+    if (!start_story(game, "SP04", start)) return;
+    core_natives_seed(1);
+    auto& scene = game.story().scene;
+    auto& w = scene.world;
+    auto object = [&](int id) { return flight_export(w, "Subway_MoPu_Spt", id); };
+    auto approach = [&] {
+        return scene.collision.trace({-9600, -11797, 5469}, {-9100, -11797, 5469}, {30, 30, 91});
+    };
+    const auto live = approach();
+    CHECK(live.hit && live.actor == object(48));
+    CHECK_NEAR(live.location.x, -9294.f, 1.f);
+    const int targets[] = {46, 47, 48, 49, 2625, 2626, 2627, 2628, 2629, 2630};
+    for (int id : targets) CHECK(w.get_bool(object(id), "bCollideActors"));
+
+    std::ifstream input(AMR_SOURCE_DIR "/tools/routes/subway-02.route");
+    route::Player player(route::read(input), 30, start);
+    auto* used = object(2773);
+    bool pressed = false;
+    for (int frame = 0; frame < 3000 && !player.done(); ++frame) {
+        const auto view = vita::observe(game);
+        if (view.move == 39 && w.get_bool(used, "bInteract")) pressed = true;
+        const auto pad = player.tick(view);
+        if (!player.done() && !game.tick_pad(vita::controls(pad))) throw std::runtime_error("subway stopped");
+    }
+    if (!player.failure.empty()) std::printf("    %s\n", player.failure.c_str());
+    CHECK(player.failure.empty() && player.done());
+    CHECK(pressed && !player.deaths);
+    CHECK(game.story().active_checkpoint() == "subway_inside_renovation");
+    for (int id : targets) CHECK(!w.get_bool(object(id), "bCollideActors"));
+    // The wire mesh remains. Only its blocking brush and damage volumes switch off.
+    const auto off = approach();
+    CHECK(off.hit && off.actor != object(48));
+    CHECK(off.location.x > live.location.x);
+}
+
 // The boss of chapter 4, by the pad alone from the save before the fight. The scene opens one window for the button that changes
 // the weapon. With a press in the window she has to walk on: the end of the fight must give the controls back. With `miss` she
 // first lets the window pass, dies and starts again.
@@ -7103,3 +7305,97 @@ static void stand_for(const char* chapter, const char* save, int seconds) {
 }
 TEST(me_campaign_shield_of_a_riot_policeman_is_kept) { stand_for("SP05", "Mall_Ambush", 20); }
 TEST(me_campaign_hidden_figure_of_the_last_scene_is_kept) { stand_for("SP09", "End_game", 20); }
+
+// Fire the original input with the authored target link intact. A handler trace alone misses a broken timer or reload.
+TEST(me_campaign_player_fail_returns_to_the_live_checkpoint) {
+    const char *data = std::getenv("ME_CAMPAIGN_DATA_ROOT"), *stage = std::getenv("ME_STORY_STAGE"), *table = std::getenv("ME_STORY_TABLE");
+    if (!data || !stage || !table) {
+        amrtest::skip("requires ME_CAMPAIGN_DATA_ROOT, ME_STORY_STAGE and ME_STORY_TABLE");
+        return;
+    }
+    const std::filesystem::path root(stage);
+    std::ifstream input(table);
+    campaign::add_chapters(input);
+    struct Row { const char *chapter, *save, *level; int first, count; };
+    const Row rows[] = {
+        {"SP02", "Container", "Stormdrain_Std_Spt", 5005, 1},
+        {"SP02", "Waterfall", "Stormdrain_StdE_Spt", 4143, 1},
+        {"SP02", "Sluice_Out_RoofUp", "Stormdrain_Roof_spt", 5139, 1},
+        {"SP04", "Platform_fight", "Subway_Plat_Spt", 6893, 2},
+        {"SP04", "Subway_Tunnels", "Subway_Tunnel_Spt", 4967, 2},
+        {"SP04", "Train_Ride", "Subway_Train_Spt", 6508, 1},
+        {"SP05", "Sluice_Hw", "Mall_HW_Spt", 7928, 2},
+        {"SP06", "Pursuit_chase", "Factory_Pursu_Spt", 8159, 2},
+        {"SP07", "Celeste_Chase", "Boat_Chase_Spt", 3154, 1},
+        {"SP08", "Sniper", "Convoy_Chase_Spt", 8212, 1},
+        {"SP09", "Elevator_shaft", "Scraper_Shaft_Spt", 1836, 3},
+        {"SP09", "End_game", "Scraper_Heli_Spt", 6671, 2},
+    };
+    int tested = 0;
+    for (const auto& row : rows) {
+        auto* spec = campaign::chapter_for_id(row.chapter);
+        auto* cp = spec ? spec->checkpoint(row.save) : nullptr;
+        if (!cp) throw std::runtime_error(row.save);
+        sp01::Levels providers;
+        for (size_t i = 0; i < spec->provider_count(); ++i) {
+            const auto dir = root / NameTable::lower(row.chapter) / spec->provider_dir(i);
+            providers.push_back(std::filesystem::exists(dir / "collision") ? dir.string() : "");
+        }
+        if (providers.at(cp->zone).empty()) {
+            amrtest::skip("needs %s zone %d", row.chapter, int(cp->zone));
+            return;
+        }
+        const auto& levels = spec->zones.at(cp->zone);
+        MeRuntime rt;
+        sp01::boot(rt, data, (root / "plain").string(), levels, "INT");
+        sp01::Session game(rt);
+        game.prepare(levels, root.string(), providers);
+        auto& w = game.scene.world;
+        std::string why = game.start().error;
+        if (!why.empty() || !game.resume_checkpoint(row.save, why)) throw std::runtime_error(why);
+        const auto pawn = [&] { return w.get_object(w.local_player()->controller(), "Pawn"); };
+        const auto alive = [&] {
+            auto* p = pawn();
+            return p && w.is_live(p) && apt::property(p, "Health").as<int32_t>(PropKind::Int) > 0;
+        };
+        PadSample idle{};
+        idle.dt = 1.f / 30;
+        const auto tick = [&] { if (!game.tick(idle)) throw std::runtime_error(row.level); };
+        for (int i = 0; i < 10; ++i) tick();
+        for (int index = row.first; index < row.first + row.count; ++index) {
+            Object* op = nullptr;
+            for (auto* o : w.linker().objects())
+                if (o && o->package && o->package->name() == row.level && o->export_index + 1 == index &&
+                    apt::is_a(o, "SeqAct_TdPlayerFail")) op = o;
+            if (!op) throw std::runtime_error(std::string(row.level) + " missing action " + std::to_string(index));
+            const auto save = game.active_checkpoint();
+            CHECK(alive());
+            auto& k = *w.kismet();
+            k.set_trace(true);
+            const auto from = k.trace_lines().size();
+            CHECK(k.activate_input(op, 0));
+            int handlers = 0;
+            for (size_t i = from; i < k.trace_lines().size(); ++i)
+                handlers += k.trace_lines()[i].second.find(" handler OnTdPlayerFail ") != std::string::npos;
+            k.set_trace(false);
+            CHECK_EQ(handlers, 1);
+            int death = -1, restart = -1;
+            for (int frame = 1; frame <= 180; ++frame) {
+                tick();
+                if (death < 0 && !alive()) death = frame;
+                if (death >= 0 && alive()) { restart = frame; break; }
+            }
+            std::printf("    %s %d handler %d death %d restart %d %s -> %s\n", row.level, index, handlers,
+                        death, restart, save.c_str(), game.active_checkpoint().c_str());
+            // OnTdPlayerFail sets a 0.2 s timer. At 30 Hz it first expires on tick 7.
+            CHECK_EQ(death, 7);
+            CHECK_EQ(restart, 11);
+            CHECK(!save.empty() && game.active_checkpoint() == save);
+            for (int i = 0; i < 10; ++i) tick();
+            CHECK(alive());
+            CHECK(w.event_errors().empty());
+            ++tested;
+        }
+    }
+    CHECK_EQ(tested, 19);
+}

@@ -73,6 +73,8 @@ struct RenderSection {
     int32_t source_index = 0;    // section's Index field
 };
 
+// Default slot on a v536 mesh. Cache only the package-local material references.
+Object* me_mesh_material(Linker& lk, Object* mesh, int32_t slot);
 void me_section_materials(std::vector<RenderSection>& sections);  // as the PC program finds them
 
 struct RenderMesh {
@@ -204,9 +206,11 @@ struct BspTree {
 };
 bool load_me_bsp_tree(Linker& lk, Object* model, BspTree* out, std::string* error);
 
-// v536 ModelComponent bindings, indexed by node in the owning level model.
+// v536 ModelComponent bindings, indexed by node in the owning level model. The scene
+// cook can also request the owning components to test their decal flags.
 bool read_me_bsp_lightmaps(Linker& lk, Object* model, const BspMesh& bsp,
-                           std::vector<MeLightMap>* maps, std::string* error);
+                           std::vector<MeLightMap>* maps, std::string* error,
+                           std::vector<Object*>* receivers = nullptr);
 
 // One ModelComponent element's cooked FLightMap2D, keyed by the BSP node whose
 // vertices it lights. `uv_scale`/`uv_bias` are the cooked CoordinateScale/Bias

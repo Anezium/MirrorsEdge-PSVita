@@ -203,7 +203,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 420)
+## Behaviour of the original engine (`rule`, 421)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -221,7 +221,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A component that a script attaches to a bone follows that bone, with its own offset, angle and scale](rule-attached-component-follows-its-bone.md) | engine | proposed | The dust of a slide and the burst of a blow start at the middle of the body, not at the foot or the head. |
 | [A crossfader mixes its two clips even when no blend runs](rule-crossfader-shares.md) | engine | host-proven | While Faith hung under a bar, her legs were in the wrong place: the left foot up to 38 units, the right foot up to 24, the hands about 1. |
 | [A cylinder that nobody carries is round for a sweep](rule-upright-cylinder-check.md) | engine | host-proven | A box or a line that passed the corner of a cylinder was stopped by the square around it. |
-| [A dead policeman is heard when he lands](rule-a-dead-policeman-is-heard-when-he-lands.md) | engine | host-proven | A dead policeman fell to the ground without a sound. |
+| [A dead policeman lands without a sound, as on the PC](rule-a-dead-policeman-lands-without-a-sound.md) | engine | host-proven | The figure of a dead policeman told nobody what it touched. |
 | [A destroyed actor is freed at the next collection](rule-collect-destroyed-actors.md) | engine | host-proven | A story played from its start to the Avenue lift stopped with `std::bad_alloc`. |
 | [A dropped weapon is drawn where its body lies](rule-dropped-weapon-is-drawn.md) | engine | host-proven | She threw a weapon away and it was gone. |
 | [A flight route and a replay of the pad never write in the save of the player](rule-automatic-runs-keep-the-save.md) | engine | host-proven | Found by a review. |
@@ -379,6 +379,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The turn of a clip turns whoever owns the mesh, Faith too](rule-clip-turns-its-owner.md) | engine | host-proven | In the kick from above (move 82) Faith kept her heading. |
 | [The values of the haze toward the sun and of the blur of speed](rule-haze-and-speed-blur-values.md) | engine | host-proven | The PC adds a light haze toward the sun and blurs the picture at speed. |
 | [Two upright cylinders touch as circles, in the order of the move](rule-round-touch.md) | engine | host-proven | In the Office fight Faith died about half a second later than on the PC. |
+| [Use the material graph to cook the reflection and highlight for each view](rule-reflection-from-the-material.md) | engine | host-proven | Glass, wet surfaces and metal keep the same highlight as the eye moves. |
 | [Vehicles and grenades tick after the other actors](rule-vehicles-tick-last.md) | engine | host-proven | The pursuit helicopter of Chase_SoftLanding flew another line than on the PC: 3 to 47 units away from it. |
 | [What a scene hangs on a hand stays in the hand](rule-actors-on-a-bone.md) | engine | host-proven | The bag that Faith gets in the first chapter and the paper that she takes in the office were not attached to her. |
 | [What is brighter than white glows, behind a key](rule-added-light-glare.md) | engine | host-proven | Lamps, windows and sunlit walls had hard edges, and thin dark frames in front of them stayed too dark. |

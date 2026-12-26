@@ -23,7 +23,7 @@ std::string look_line(const std::string& material, const Look& l) {
                   int(l.add),int(l.fade),int(l.alpha_from),int(l.tint_picture),int(l.tint_behind),double(l.picture[0]),double(l.picture[1]),
                   double(l.picture[2]),double(l.picture_behind),double(l.behind[0]),double(l.behind[1]),double(l.behind[2]),
                   double(l.strength),double(l.clip),double(l.opacity),double(l.opacity_behind),l.side,double(l.step),double(l.soft),
-                  double(l.rim),double(l.rim_power),int(l.two_sided),int(l.jumps),l.steps ? 2 : int(l.pick),double(l.close),double(l.line),double(l.edge_least),double(l.edge_power),int(l.edge_white));
+                  double(l.rim),double(l.rim_power),int(l.two_sided),int(l.jumps),l.ages ? 3 : l.steps ? 2 : int(l.pick),double(l.close),double(l.line),double(l.edge_least),double(l.edge_power),int(l.edge_white));
     return material+text;
 }
 
@@ -35,8 +35,8 @@ bool read_look(const std::string& line, std::string* material, Look* out) {
     in >> add >> fade >> from >> tint >> tint_behind >> l.picture[0] >> l.picture[1] >> l.picture[2] >> l.picture_behind >>
         l.behind[0] >> l.behind[1] >> l.behind[2] >> l.strength >> l.clip >> l.opacity >> l.opacity_behind >> l.side >> l.step >> l.soft >>
         l.rim >> l.rim_power >> sides >> jumps >> pick >> l.close >> l.line >> l.edge_least >> l.edge_power >> white;
-    if (!in || (pick == 1 && l.side != 2) || pick < 0 || pick > 2 || (pick == 2 && l.side < 2) || l.side < 1 || l.side > 16 || fade < 0 || fade > int(Fade::Erode) || from < 0 || from > 3) return false;
-    l.add = add != 0; l.fade = Fade(fade); l.alpha_from = uint8_t(from); l.tint_picture = tint != 0; l.tint_behind = tint_behind != 0; l.two_sided = sides != 0; l.jumps = jumps != 0; l.pick = pick == 1; l.steps = pick == 2; l.edge_white = white != 0;
+    if (!in || (pick == 1 && l.side != 2) || pick < 0 || pick > 3 || (pick >= 2 && l.side < 2) || l.side < 1 || l.side > 16 || fade < 0 || fade > int(Fade::Erode) || from < 0 || from > 3) return false;
+    l.add = add != 0; l.fade = Fade(fade); l.alpha_from = uint8_t(from); l.tint_picture = tint != 0; l.tint_behind = tint_behind != 0; l.two_sided = sides != 0; l.jumps = jumps != 0; l.pick = pick == 1; l.steps = pick == 2; l.ages = pick == 3; l.edge_white = white != 0;
     *out = l;
     return true;
 }
@@ -76,7 +76,7 @@ bool read_shape(const std::string& line, std::string* mesh, Shape* out) {
 bool Looks::load(const std::string& file, std::string* error) {
     std::ifstream in(file);
     std::string line;
-    if (!std::getline(in,line) || line != "looks 4") return *error = file + ": not a list of particle looks", false;
+    if (!std::getline(in,line) || (line != "looks 4" && line != "looks 5")) return *error = file + ": not a list of particle looks", false;
     auto table = std::make_shared<Table>();
     while (std::getline(in,line)) {
         if (line.empty() || line[0] == '#') continue;
@@ -100,8 +100,10 @@ bool Looks::load(const std::string& file, std::string* error) {
 }
 
 size_t Looks::size() const { return all_ ? all_->rows.size() : 0; }
-std::shared_ptr<const Look> Looks::find(const std::string& material) const {
+std::shared_ptr<const Look> Looks::find(const std::string& material, const std::string& level) const {
     if (!all_) return nullptr;
+    if (!level.empty())
+        if (auto own = find(material+'@'+level)) return own;
     const auto found = all_->rows.find(lower(material));
     return found == all_->rows.end() ? nullptr : std::shared_ptr<const Look>(all_,&found->second);
 }

@@ -36,6 +36,11 @@ Without the flag there is no memory, no picture and no draw, and the surface kee
 sight, a frustum is what it was. No name of a map or material is in the code: the actor and the material say it all.
 
 ## Proof
+The monitor of Factory Arena needs `--screens`. Without the decoded movie the graph stops at a non-2D texture.
+With frames from `Factory_Arena.upk`, the E5 cook gave `MI_ArenaComputerReflection_01` both a 303-frame film
+and a mirror. Three synthetic host cameras facing the plane from 60, 120 and 240 units away changed 47,452,
+14,008 and 3,869 pixels with the mirror on at 272 lines. This checks the first frame, without a PC comparison.
+
 Host only, by `me_mirror_view`: seven pictures of the PC at the end of The Edge against ours, with the camera, exposure
 and grade of the PC. Error is the mean colour error over the surface, likeness the correlation of its pixels.
 
@@ -55,7 +60,9 @@ compares 4000 spheres with the definition of a mirror. All files compile for the
 
 **Cost (counted on the host, the same seven pictures).** 480 by 272: 257 to 285 draws, 69,715 to 74,196 triangles.
 640 by 368: 273 to 306 draws, 74,721 to 80,197 triangles. The scene itself has 273 to 605 draws and 75,000 to 174,000
-triangles there. The surface covers 40 to 99 % of the screen. The list holds 196,608 indices; the most seen is 140,745.
+triangles there. The surface covers 40 to 99 % of the screen. The streamed list holds 196,608 indices. The most seen is 140,745.
+For a fixed scene of 196,609 to 294,912 indices the list holds the whole scene. This keeps the
+[menu water](rule-water-behind-the-menu.md) complete when even the coarsest level exceeds the usual limit.
 Computed on the GPU, not measured: +5.4 ms and +7.5 ms while the mirror shows. The processor cost (the walk of the
 clusters, the draws, the poses of who is seen only in the mirror) is not measured. That is why the flag is off.
 

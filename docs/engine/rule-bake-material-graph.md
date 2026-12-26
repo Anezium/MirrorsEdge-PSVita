@@ -3,8 +3,8 @@ title: Bake a material graph over the period of its slowest layer
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [3a3f2750, 6ce97013, 75efa42f]
-files: [tools/me_diffuse_material.h, tools/me_sp01_cook.cpp]
+commits: [3a3f2750, 6ce97013, 75efa42f, eb14b9f5d]
+files: [tools/me_diffuse_material.h, tools/me_sp01_cook.cpp, tests/unit/test_me_material_graph.cpp, tools/cook_check/known.tsv]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -21,6 +21,10 @@ graph were not handled:
 | Runner Vision parameters | did not translate the graph, took its first texture, and said nothing |
 
 ## Change
+The unresolved engine import `EngineMaterials.RemoveSurfaceMaterial` has no master graph to follow.
+Bake its constant black emission and omit the lightmap. Match the full import path so other missing masters
+keep their diagnostic.
+
 - The image covers the period of the slowest layer. The other layers make a whole number of turns in it, at most 6% off
   their true rate. An axis along which nothing changes stays one unit long.
 - A layer on another UV becomes its mean colour: its tint stays, its pattern is lost.
@@ -34,6 +38,11 @@ graph were not handled:
 A graph whose layers all repeat a whole number of times takes the old path. A cutout that needs two UVs is still refused.
 
 ## Proof
+The two `me_material_graph_remove_surface` tests check the bake, an unrelated import and the three level
+packages. The 33 matching BSP surfaces in Escape_Off produce 230 draws in each of E2 and E3. Boat_Bac
+adds four draws in E0, E3, E4, E5 and E6 and Boat_Deck adds 228 in E0, E3 and E4. In all seven scene files
+the draws have black tint, texture index -1 and lightmap index -1.
+
 Unit tests `me_material_graph_slow_mask_is_baked_over_its_own_period`, `..._second_uv_is_averaged_without_a_chart`,
 `..._runner_vision_keeps_the_authored_paint`, `..._names_a_texture_that_is_not_a_colour`. Captures of the PC game, see the
 numbers in [tools/image_check](../../tools/image_check/README.md).

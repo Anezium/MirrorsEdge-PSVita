@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: proposed
 commits: [65028481, 5c9aa2b7, 0bbae5d6, c17fbdd3, a5d07aff, 31bd026f5, 07b6e29ae, 56722e642, 951a31773, 01cacd64d, 29a23bc1f, 4d8aa8536]
-files: [src/core/character_light.h, src/core/character_light.cpp, src/core/level_collision.cpp, src/vita/npc_light.cpp, src/vita/alice_file.h, src/core/material.cpp, tools/me_cook_characters.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_characters.cpp, src/vita/render.cpp, shaders/tex_char_v.cg, src/vita/picture_below.h, src/vita/scene_app.cpp, tests/unit/test_character_light.cpp, tests/unit/test_second_view.cpp]
+files: [src/core/character_light.h, src/core/character_light.cpp, src/core/me_scene_lamps.cpp, src/core/level_collision.cpp, src/vita/npc_light.cpp, src/vita/alice_file.h, src/core/material.cpp, tools/me_cook_characters.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_characters.cpp, src/vita/render.cpp, shaders/tex_char_v.cg, src/vita/picture_below.h, src/vita/scene_app.cpp, tests/unit/test_character_light.cpp, tests/unit/test_second_view.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -113,7 +113,9 @@ off (4,705 to 4,372): the people of this route are near, and a dear tick is one 
   on the disk. No picture has been compared since the second light.
 - An older picture (guard in the last room of chapter 1) seemed to show guards too dark. It was not a fair test: he had
   walked since his light was made, and his place was fitted by eye.
-- The volumes of a light (`bUseVolumes`, 0x00ed9170) are not asked. About 8 lights of the campaign have some.
+- With level_light.flag, 0x00ed9170 tests the box of the mesh against the cooked planes of each light. Any exclusion wins.
+  An empty inclusion list lets every box through. Of six lights with bUseVolumes, two spots have cooked planes.
+  `character_light_volumes_include_and_exclude_pawn_bounds` checks both lists after package release, including a box crossing a plane.
 - The ray passes through people. On the PC a guard can stand in the light of another.
 - On the PC a thing whose bounds have not moved at all keeps its sum (0x00ff5b40). Ours is summed again, from kept rays. The
   radius is that of the mesh where the game keeps no bounds; without one the wait is the short one.

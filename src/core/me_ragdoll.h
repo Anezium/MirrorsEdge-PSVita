@@ -46,6 +46,7 @@ public:
     void joint_errors(float& gap, float& degrees) const;
 
 private:
+    friend class MeRigidBodies;  // exchange impulses at the actual shapes, in metres
     struct Shape {
         Vec3 center{}, x{}, y{}, z{};  // box half axes or capsule half segment Z
         float radius = 0;
@@ -61,6 +62,8 @@ private:
         Vec3 probe{}, normal{}, floor{};
         // What stands beside the part, or the top of a rail under it: a plane of the world, none while `side` is zero.
         Vec3 side{}, side_at{};
+        // A loose surface under the part, renewed by the scene for the next pose tick.
+        struct Support { Vec3 normal{}, at{}, speed{}; bool touching = false; } prop;
         // The way that the last question knows: from a place where nothing was, to where the part was going, and how far
         // nothing is in it.
         Vec3 clear{}, asked{}, open{};

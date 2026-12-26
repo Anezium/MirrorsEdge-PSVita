@@ -48,6 +48,47 @@ static std::optional<look::Rgb> one_colour(const Object* level) {
     return out;
 }
 
+// What an emitter gives its particles in 32 equal parts of their life, for Look::ages. Where it draws lots, the mean.
+struct Life { std::string level; std::vector<look::Rgba> colours; float seconds = 1; int columns = 1, rows = 1; };
+static Life life_of(const Object* level, const Object* required) {
+    Life out;
+    out.level = level->path();
+    out.columns = std::max(1,apt::property(required,"SubImages_Horizontal").as<int>(PropKind::Int,1));
+    out.rows = std::max(1,apt::property(required,"SubImages_Vertical").as<int>(PropKind::Int,1));
+    out.colours.assign(33,{1,1,1,1});
+    particles::Random random;
+    const particles::Parameters none{};
+    const auto modules = apt::property(level,"Modules");
+    for (int i = 0; i < modules.array().num; ++i) {
+        const Object* module = modules.element(i).object();
+        if (!module || !module->props || !apt::property(module,"bEnabled").flag()) continue;
+        const std::string type = apt::type_name(module);
+        const bool birth = type == "ParticleModuleColor", scale = type == "ParticleModuleColorScaleOverLife";
+        const auto mean = [&](const char* name, float t, Vec3 without) {
+            if (!apt::property(module,name).data) return without;
+            const auto value = particles::raw_distribution(module,name);
+            if (!value.valid() || value.source == particles::Distribution::Source::Parameter) return without;
+            const int lots = value.draws() ? 64 : 1;
+            Vec3 sum{0,0,0};
+            for (int k = 0; k < lots; ++k) {
+                const Vec3 v = value.value(t,random,none);
+                sum = {sum.x+v.x/lots,sum.y+v.y/lots,sum.z+v.z/lots};
+            }
+            return sum;
+        };
+        if (type == "ParticleModuleLifetime") out.seconds = std::max(.01f,mean("Lifetime",0,{1,1,1}).x);
+        if (!birth && !scale && type != "ParticleModuleColorOverLife") continue;
+        for (size_t k = 0; k < out.colours.size(); ++k) {
+            const float t = birth ? 0 : float(k)/float(out.colours.size()-1);
+            const Vec3 c = mean(birth ? "StartColor" : scale ? "ColorScaleOverLife" : "ColorOverLife",t,{1,1,1});
+            const float a = mean(birth ? "StartAlpha" : scale ? "AlphaScaleOverLife" : "AlphaOverLife",t,{1,1,1}).x;
+            auto& to = out.colours[k];
+            to = scale ? look::Rgba{to[0]*c.x,to[1]*c.y,to[2]*c.z,to[3]*a} : look::Rgba{c.x,c.y,c.z,a};
+        }
+    }
+    return out;
+}
+
 // For ME_PARTICLE_GRAPH: what an emitter gives its particles over their life.
 static void print_life(const Object* system, const Object* level, const Object* required) {
     const auto number = [&](const char* name) { return required ? apt::property(required,name).as<int>(PropKind::Int,1) : 1; };
@@ -139,6 +180,7 @@ int main(int argc, char** argv) {
 
     // The materials that particles wear, sprites and meshes, with an effect that uses each.
     struct Use { Object* material; std::string by; bool pieces = false, sprites = false; std::set<std::string> meshes, all;  // pieces: a picture of several
+                 std::vector<Life> lives;  // of its sprites
                  std::optional<look::Rgb> colour; bool colours = false; };  // the one colour of its emitters, or they have others
     std::map<std::string,Use> wanted;
     std::map<std::string,look::Worn> shapes;
@@ -179,6 +221,7 @@ int main(int argc, char** argv) {
                 auto& use = wanted.try_emplace(material->path(),Use{material,system->path()}).first->second;
                 use.all.insert(system->path());
                 use.sprites = true;
+                use.lives.push_back(life_of(level,required));
                 if (one && material->path().find(one) != std::string::npos) print_life(system,level,required);
                 colours(use);
                 const int pieces = apt::property(required,"SubImages_Horizontal").as<int>(PropKind::Int,1)*
@@ -190,8 +233,8 @@ int main(int argc, char** argv) {
 
     fs::create_directories(folders[2]+"/textures");
     std::ofstream out(folders[2]+"/looks.tsv"), left(folders[2]+"/left.tsv");
-    out << "looks 4\n";
-    size_t bytes = 0, drawn = 0;
+    out << "looks 5\n";
+    size_t bytes = 0, drawn = 0, aged_pictures = 0;
     std::map<std::string,int> reasons;
     std::set<std::string> worn;  // the meshes of the materials that we draw
     for (const auto& row : wanted) {
@@ -291,7 +334,40 @@ int main(int argc, char** argv) {
             // A light of 12 codes of 255 too much or too little, in the mean, is another effect, unless that is little beside what
             // is missing without it.
             if (fitted.mean > 12) std::printf("mean %g, without it %g: %s\n",double(fitted.mean),double(fitted.none),path.c_str());
-            if (fitted.mean > 12 && fitted.mean > .3f*fitted.none) { refuse("no fit"); continue; }
+            if (fitted.mean > 12 && fitted.mean > .3f*fitted.none) {
+                if (use.sprites && use.meshes.empty() && !pick && !book.columns) {
+                    size_t done = 0;
+                    std::string why = "no fit";
+                    for (size_t k = 0; k < use.lives.size(); ++k) {
+                        const Life& life = use.lives[k];
+                        const auto same = [&](const Life& o) { return o.colours == life.colours && o.seconds == life.seconds && o.columns == life.columns && o.rows == life.rows; };
+                        if (std::any_of(use.lives.begin(),use.lives.begin()+std::ptrdiff_t(k),same)) continue;
+                        const int each = std::min({tile,w/life.columns,h/life.rows});
+                        auto aged = look::fit_life(g,life.colours,life.seconds,life.columns,life.rows,std::max(each,16));
+                        std::printf("by age: mean %g, without it %g, p95 %g, %g s: %s\n",double(aged.mean),double(aged.none),double(aged.high),double(life.seconds),life.level.c_str());
+                        if (!aged.compared || (aged.mean > 12 && aged.mean > .3f*aged.none)) { why = "no fit: by age "+life.level; continue; }
+                        aged.look.soft = look::soft_of(g.program);
+                        aged.look.two_sided = apt::property(base,"TwoSided").flag();
+                        char name[32];
+                        std::snprintf(name,sizeof name,"a%03u.vtex",unsigned(aged_pictures++));
+                        aged.look.texture = name;
+                        auto texture = encode_linear_bc1(path,aged.picture.rgb,aged.picture.w,aged.picture.h,[](float c) { return std::sqrt(std::clamp(c,0.f,1.f)); });
+                        me::graph::pack_alpha(texture,aged.picture.alpha);
+                        if (!write_vita_texture(texture,folders[2]+"/textures/"+name,&error)) throw std::runtime_error(error);
+                        for (const auto& m : texture.mips) bytes += m.data.size();
+                        for (const auto& o : use.lives) if (same(o)) {
+                            out << particles::look_line(path+'@'+o.level,aged.look) << "\t# mean " << aged.mean << " p95 " << aged.high << '\n';
+                            ++done;
+                        }
+                    }
+                    if (done == use.lives.size()) { ++drawn; continue; }
+                    if (done) ++drawn;
+                    refuse(why);
+                    continue;
+                }
+                refuse("no fit");
+                continue;
+            }
             // What no rule describes is drawn as from the front or from afar, when that is most of it.
             constexpr float enough = .45f;
             bool fits_side = look::fit_rim(g,&fitted.look);
@@ -346,7 +422,11 @@ int main(int argc, char** argv) {
                             double(fitted.look.strength),there,fitted.picture.alpha.size(),fitted.compared,particles::look_line(path,fitted.look).c_str());
             }
             size_t can = 0;
-            for (const auto& m : use.meshes) if (shapes[m].why.empty()) worn.insert(m), ++can;
+            for (const auto& m : use.meshes) if (shapes[m].why.empty()) {
+                if (worn.insert(m).second && shapes[m].moved > 0)
+                    std::printf("mesh with fewer triangles, %zu of %zu corners, moved %.3f of its size: %s\n",shapes[m].shape.corners.size(),shapes[m].count,double(shapes[m].moved),m.c_str());
+                ++can;
+            }
             for (const auto& m : use.meshes) if (!shapes[m].why.empty()) std::printf("mesh %s, %zu corners: %s\n",shapes[m].why.c_str(),shapes[m].count,m.c_str());
             if (!use.meshes.empty() && !can && !use.sprites) { refuse("mesh: "+shapes[*use.meshes.begin()].why); continue; }
             char name[32];

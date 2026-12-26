@@ -1361,11 +1361,12 @@ void shift_bsp_uv(BspMesh& bsp) {
 }
 
 bool read_me_bsp_lightmaps(Linker& lk, Object* model, const BspMesh& bsp,
-                           std::vector<MeLightMap>* maps, std::string* error) {
+                           std::vector<MeLightMap>* maps, std::string* error, std::vector<Object*>* receivers) {
     if (!maps || !model || !model->package || !model->package->summary().is_me() ||
         model->export_index < 0 || !bsp.ok) return false;
     auto& pkg = *model->package;
     std::vector<MeLightMap> result(bsp.nodes);
+    if (receivers) receivers->assign(bsp.nodes, nullptr);
     std::vector<Object*> materials(bsp.nodes);
     std::vector<uint8_t> assigned(bsp.nodes);
     const auto component_class = names().make("ModelComponent");
@@ -1404,6 +1405,7 @@ bool read_me_bsp_lightmaps(Linker& lk, Object* model, const BspMesh& bsp,
                 if (id >= bsp.nodes || assigned[id]) return fail("duplicate or invalid BSP node");
                 nodes.push_back(id);
                 assigned[id] = 1;
+                if (receivers) (*receivers)[id] = component;
                 materials[id] = material;
                 result[id] = light;
             }

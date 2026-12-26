@@ -3,12 +3,24 @@
 // each surface in reach asks them while the game runs.
 #include <cstdint>
 #include <vector>
+#include <memory>
 
 #include "me_light.h"
 #include "vm.h"
 
 namespace amr {
 class World;
+
+namespace vita { extern bool rooftop_light; }
+
+// FConvexVolume arrays follow the tagged properties. The reflected fields are opaque pointers.
+struct MeLightVolumes {
+    using Hull = std::vector<std::array<float, 4>>;
+    std::vector<Hull> include, exclude;
+    static void keep(Object* component);
+    static std::shared_ptr<const MeLightVolumes> read(Object* component);
+    bool reaches(Vec3 at, Vec3 extent) const;
+};
 
 class MeSceneLamps {
 public:

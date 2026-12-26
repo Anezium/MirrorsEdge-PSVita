@@ -91,6 +91,32 @@ TEST(me_material_graph_highlight_of_the_light_map_is_in_the_image) {
     CHECK(highlight(4) < .6f);
 }
 
+// A polished floor at a window. The three SM3 directions are orthogonal, so at one of
+// them only that lobe contributes. With no eye the baked g21 answer must stay exact.
+TEST(me_mirror_highlight_follows_the_eye_and_off_keeps_the_mean) {
+    Expression base("MaterialExpressionConstant"), spec("MaterialExpressionConstant"), power("MaterialExpressionConstant");
+    base.field("R",PropKind::Float,.1f);
+    spec.field("R",PropKind::Float,.5f);
+    power.field("R",PropKind::Float,4.f);
+    Expression material("Material");
+    material.pin("DiffuseColor",&base);
+    material.pin("SpecularColor",&spec);
+    material.pin("SpecularPower",&power);
+    Settings settings;
+    settings.load = [](Object*) -> TextureData { throw std::runtime_error("no picture"); };
+    auto p = Compiler(&material,settings).compile(MaterialBlend::Opaque);
+    std::vector<Vec> reg;
+    CHECK(p.evaluate({}, {}, reg));
+    CHECK_EQ(reg.at(p.color)[0], .1f + .5f * highlight(4));
+    Look eye;
+    eye.reflection = {0,.81649658f,.57735027f,0};
+    CHECK(p.evaluate({}, {}, reg, eye.reflection[2], scalar(1), NAN, &eye));
+    CHECK_NEAR(reg.at(p.color)[0], .6f, 1e-5f);
+    eye.reflection = {0,0,1,0};
+    CHECK(p.evaluate({}, {}, reg, 1, scalar(1), NAN, &eye));
+    CHECK_NEAR(reg.at(p.color)[0], .1f + 1.5f * std::pow(1.f/std::sqrt(3.f),5), 1e-5f);
+}
+
 // An image holds at most one. A colour over it keeps its light: the image is darker and the gain of the surface takes
 // the rest back, in the hundredths of the scene file.
 TEST(me_material_graph_image_over_one_keeps_its_light_in_the_gain) {
@@ -1066,6 +1092,149 @@ void load(Linker& lk, const fs::path& dir, const std::vector<std::string>& maps)
     if (!lk.link() || !instantiate_all(lk,&st)) throw std::runtime_error("material fixtures failed to link");
 }
 
+// The PC attaches a static decal with no cached receivers by looking for geometry at its frame.
+TEST(me_material_graph_decal_without_cached_receivers_waits_for_geometry) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+    struct Fixture {
+        Linker lk;
+        MaterialInfo look_of(Object* o) { return resolve_material(lk,o); }
+    } cook;
+    load(cook.lk,dir,{"Cranes_Off-Roof_Slc"});
+    struct Identity { bool mirrored=false; Vec3 point(Vec3 p) const { return p; } };
+    LevelDecals<Fixture,Identity> decals(cook);
+    Object* model=nullptr;
+    for (auto* o : cook.lk.objects()) {
+        if (!o || !o->cls || !o->package || o->package->name()!="Cranes_Off-Roof_Slc") continue;
+        if (o->cls->name==names().make("Model") && apt::is_a(o->outer,"Level")) model=o;
+        decals.find(o);
+    }
+    CHECK_EQ(decals.pending.size(),size_t(1));
+    CHECK_EQ(decals.left,1); // Export 117 has a cached receiver with zero indices.
+    if (!model || decals.pending.empty()) throw std::runtime_error("missing BSP or projectors");
+    const auto& pending=decals.pending.at(model->package);
+    CHECK_EQ(pending.size(),size_t(39));
+    BspMesh bsp;
+    std::vector<MeLightMap> lights;
+    std::vector<Object*> receivers;
+    std::string why;
+    if (!load_bsp(cook.lk,model,&bsp,&why) || !read_me_bsp_lightmaps(cook.lk,model,bsp,&lights,&why,&receivers))
+        throw std::runtime_error(why);
+    for (const auto& draw : bsp.draws) {
+        const int chart=lights.at(draw.node).type==MeLightMap::Type::Atlas ? int(draw.node) : -1;
+        decals.project(receivers.at(draw.node),bsp.vertices,bsp.indices,draw.first_index,draw.index_count,nullptr,chart);
+    }
+    int drains=0;
+    for (const auto& d : pending) if (d.lit) {
+        CHECK(d.placed);
+        ++drains;
+    }
+    CHECK_EQ(drains,14);
+}
+
+// Inward PC winding, one face larger than the decal, mirrored and unmirrored.
+TEST(me_material_graph_decal_projects_on_accepting_faces_only) {
+    struct Pose {
+        bool mirrored;
+        Vec3 point(Vec3 p) const { return {mirrored ? -p.x : p.x,p.y,p.z}; }
+    };
+    struct Fixture {} cook;
+    LevelDecals<Fixture,Pose> decals(cook);
+    Expression receiver("StaticMeshComponent"), source("DecalComponent"), mat("DecalMaterial");
+    receiver.field("bAcceptsDecals",PropKind::Bool,uint32_t(1));
+    receiver.field("bAcceptsDecalsDuringGameplay",PropKind::Bool,uint32_t(1));
+    const DecalFrame frame{{0,0,1},{0,0,1},{1,0,0},{0,1,0},2,2,0,2};
+    decals.pending[nullptr].push_back({&source,&mat,frame,{1,1,2},0,2,1,.25f,0,true,true,false,false});
+    std::vector<RenderVertex> vertices(3);
+    vertices[0].pos={-4,-4,0};
+    vertices[1].pos={0,4,0};
+    vertices[2].pos={4,-4,0};
+    const Pose pose{false};
+    const std::vector<uint32_t> face{0,1,2};
+    decals.project(&receiver,vertices,{2,1,0},0,3,&pose);
+    CHECK(decals.on.empty());
+    auto& projection=decals.pending.at(nullptr).front();
+    projection.target=&source;
+    decals.project(&receiver,vertices,face,0,3,&pose);
+    CHECK(decals.on.empty());
+    projection.target=&receiver;
+    for (auto& field : receiver.fields) {
+        bool_set(&field,receiver.props+field.offset,false);
+        decals.project(&receiver,vertices,face,0,3,&pose);
+        CHECK(decals.on.empty());
+        bool_set(&field,receiver.props+field.offset,true);
+    }
+    for (auto& v : vertices) v.pos.z=-2;
+    decals.project(&receiver,vertices,face,0,3,&pose);
+    CHECK(decals.on.empty());
+    for (auto& v : vertices) v.pos.z=0;
+    for (const Pose transform : {Pose{false},Pose{true}}) {
+        decals.on.clear();
+        decals.project(&receiver,vertices,face,0,3,&transform);
+        const auto& piece=decals.on.at(&receiver).at(0).piece;
+        CHECK_EQ(piece.indices.size(),size_t(6));
+        for (size_t i=0;i<piece.points.size();++i) {
+            const auto v=piece.points[i];
+            CHECK_NEAR(std::abs(v.x),1.f,1e-5f);
+            CHECK_NEAR(std::abs(v.y),1.f,1e-5f);
+            CHECK_NEAR(piece.uvs.at(i)[0],.75f-v.x,1e-5f);
+            CHECK_NEAR(piece.uvs.at(i)[1],.5f-v.y*.5f,1e-5f);
+        }
+    }
+    // A solid decal samples the receiver's chart at the clipped corners. Adjacent charts stay separate.
+    decals.on.clear();
+    projection.lit=true;
+    for (auto& v : vertices) {
+        v.u2=.5f+v.pos.x/8;
+        v.v2=.5f+v.pos.y/8;
+    }
+    for (int chart : {3,7}) decals.project(&receiver,vertices,face,0,3,nullptr,chart);
+    const auto& layers=decals.on.at(&receiver);
+    CHECK_EQ(layers.size(),size_t(2));
+    CHECK_EQ(layers.at(0).lightmap,3);
+    CHECK_EQ(layers.at(1).lightmap,7);
+    for (const auto& layer : layers) {
+        CHECK_EQ(layer.light_uv.size(),size_t(6));
+        for (size_t i=0;i<layer.light_uv.size();++i) {
+            CHECK_NEAR(layer.light_uv[i][0],.5f+layer.piece.points.at(i).x/8,1e-5f);
+            CHECK_NEAR(layer.light_uv[i][1],.5f+layer.piece.points.at(i).y/8,1e-5f);
+        }
+    }
+}
+
+TEST(me_material_graph_remove_surface_is_unlit_black) {
+    Object package, remove;
+    package.name=names().make("EngineMaterials");
+    remove.outer=&package;
+    remove.name=names().make("RemoveSurfaceMaterial");
+    const auto p=Compiler(&remove).compile(MaterialBlend::Opaque);
+    CHECK(p.complete() && p.error.empty() && p.emission>=0 && p.color==p.emission);
+    CHECK(diffuse::only_emits(&remove));
+    const auto out=bake(p,[](Object*) { return TextureData{}; },4);
+    CHECK(out.valid && out.image.mips.empty());
+    for (int k=0;k<3;++k) CHECK_EQ(out.solid[k],0.f);
+    package.name=names().make("Other");
+    CHECK(!diffuse::only_emits(&remove));
+    CHECK(Compiler(&remove).compile(MaterialBlend::Opaque).error=="missing master");
+}
+
+TEST(me_material_graph_remove_surface_imports) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+    for (auto file : {"Escape_Off","Boat_Bac","Boat_Deck"}) {
+        Linker lk;
+        load(lk,dir,{file});
+        Object* material=nullptr;
+        for (auto* o : lk.objects())
+            if (o && o->name==names().make("RemoveSurfaceMaterial") && o->path()=="EngineMaterials.RemoveSurfaceMaterial") material=o;
+        CHECK(material);
+        if (!material) continue;
+        const auto p=Compiler(material).compile(resolve_material(lk,material).blend);
+        CHECK(p.complete() && p.color>=0 && p.color==p.emission);
+        CHECK(diffuse::only_emits(material));
+    }
+}
+
 // The buttons of the lifts. Kismet lights them with a parameter, and Runner Vision paints the one that
 // calls the lift.
 TEST(me_material_states_retail_lift_buttons) {
@@ -1860,4 +2029,54 @@ TEST(me_particle_beam_is_measured_at_every_distance) {
     CHECK(particle::is_beam(plane));
     for (auto& c : plane.corners) c.y += 3;
     CHECK(!particle::is_beam(plane));
+}
+
+TEST(me_particle_mesh_is_cut_where_its_picture_repeats) {
+    using amr::me::particle::Corner;
+    std::vector<Corner> out;
+    // Two and a half copies along u, one and a half along v.
+    amr::me::particle::cut_to_picture({{0,0,0,-1,.5f,1,0,0},{0,5,0,1.5f,.5f,1,0,0},{0,0,3,-1,2,1,0,0}},&out);
+    CHECK(out.size() > 9 && out.size()%3 == 0);
+    double area = 0;
+    for (size_t i = 0; i+2 < out.size(); i += 3) {
+        const auto &a = out[i], &b = out[i+1], &c = out[i+2];
+        area += .5*((b.y-a.y)*(c.z-a.z)-(b.z-a.z)*(c.y-a.y));
+        for (const auto* p : {&a,&b,&c}) {
+            CHECK(p->u >= -.021f && p->u <= 1.101f && p->v >= -.021f && p->v <= 1.101f);
+            // The place in the picture still says where the corner is, but for whole copies.
+            const float u = p->y*.5f-1-p->u, v = p->z*.5f+.5f-p->v;
+            CHECK_NEAR(u,std::round(u),1e-4);
+            CHECK_NEAR(v,std::round(v),1e-4);
+        }
+    }
+    CHECK_NEAR(area,7.5,1e-3);
+    out.clear();
+    amr::me::particle::cut_to_picture({{0,0,0,3,3,1,0,0},{0,1,0,4,3,1,0,0},{0,0,1,3,4.05f,1,0,0}},&out);
+    CHECK_EQ(out.size(),size_t(3));
+}
+
+TEST(me_particle_mesh_of_many_triangles_keeps_its_shape_with_fewer) {
+    std::vector<amr::RenderVertex> ball;
+    std::vector<uint32_t> part;
+    constexpr int around = 16, high = 10;
+    for (int j = 0; j <= high; ++j) for (int i = 0; i <= around; ++i) {
+        const float a = 6.2831853f*float(i%around)/around, b = 3.1415927f*float(j)/high;
+        amr::RenderVertex v;
+        v.normal = j == 0 ? amr::Vec3{0,0,1} : j == high ? amr::Vec3{0,0,-1} : amr::Vec3{std::sin(b)*std::cos(a),std::sin(b)*std::sin(a),std::cos(b)};
+        v.pos = {10*v.normal.x,10*v.normal.y,10*v.normal.z};
+        v.u = float(i)/around, v.v = float(j)/high;
+        ball.push_back(v);
+    }
+    for (uint32_t j = 0; j < high; ++j) for (uint32_t i = 0; i < around; ++i) {
+        const uint32_t a = j*(around+1)+i, b = a+around+1;
+        if (j) part.insert(part.end(),{a,b,a+1});
+        if (j+1 < high) part.insert(part.end(),{a+1,b,b+1});
+    }
+    auto few = part;
+    CHECK_EQ(amr::me::particle::fewer_triangles(ball,&few,1000),0.f);
+    CHECK_EQ(few.size(),part.size());
+    const float moved = amr::me::particle::fewer_triangles(ball,&few,128);
+    std::printf("    %zu triangles of %zu, moved %.3f\n",few.size()/3,part.size()/3,double(moved));
+    CHECK(few.size() <= 3*128 && few.size() > 3*64);
+    CHECK(moved > 0 && moved <= amr::me::particle::moved_most);
 }
