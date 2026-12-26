@@ -30,7 +30,7 @@ struct Crossing {
         return a*a + b*b + c*c < radius*radius;
     }
 };
-enum class Key { None, Jump, Slide, Use, Attack, Skip, Turn, React, Weapon };  // Skip: the button that skips a film
+enum class Key { None, Jump, Slide, Use, Attack, Skip, Turn, React, Weapon, Zoom };  // Skip: the button that skips a film
 struct Pad {
     int lx = 128, ly = 128, rx = 128, ry = 128;
     Key key = Key::None, also = Key::None;  // two buttons at the most, as jump and attack
@@ -55,6 +55,10 @@ struct View {
     int base_yaw = 0;
     bool completed = false;  // the scripts of the chapter have reached its end
     bool armed = false, disarm = false;  // see Player::needs_foe. disarm: the game would let her take the weapon
+    float eye_x = 0, eye_y = 0, eye_z = 0;  // see Player::target: where the view starts,
+    bool zoomed = false;                    // whether she looks through the scope,
+    bool aims = false;                      // and whether the actor of the step is there, with its place
+    float aim_x = 0, aim_y = 0, aim_z = 0;
 };
 struct Step {
     std::string op, name;
@@ -66,6 +70,9 @@ struct Step {
     int state = 0;                         // go: the MovementState that ends it
     int blows = 0;                         // fight: his stumbles before she takes the weapon, 0 = never
     int steps = 0;                         // near: how many steps are only for a player who is there
+    float rest = 1;         // gun: seconds without anybody in sight that end it
+    bool keep = false;      // disarm: she keeps the weapon
+    bool zoom = false;      // shoot: through the scope
     bool straight = false;  // jump, climb, hold, go: on the ground the stick is straight ahead, the view alone steers
 };
 
@@ -73,7 +80,7 @@ struct Step {
 inline bool read_keys(const std::string& text, Key (&keys)[2]) {
     static constexpr struct { const char* name; Key key; } names[] = {
         {"jump",Key::Jump}, {"slide",Key::Slide}, {"use",Key::Use}, {"attack",Key::Attack},
-        {"select",Key::Skip}, {"turn",Key::Turn}, {"react",Key::React}, {"weapon",Key::Weapon}};
+        {"select",Key::Skip}, {"turn",Key::Turn}, {"react",Key::React}, {"weapon",Key::Weapon}, {"zoom",Key::Zoom}};
     if (text == "-") return true;
     std::istringstream in(text);
     std::string word;
@@ -136,6 +143,16 @@ inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
             if (row && !row.eof() && !(row >> std::ws).eof()) {
                 row >> s.radius;
                 valid = s.radius > 0 && s.radius < 5000;
+                std::string word;
+                if (row && !row.eof() && !(row >> std::ws).eof() && row >> word) valid &= s.keep = word == "keep";
+            }
+        }
+        else if (s.op == "gun") {
+            row >> s.radius >> s.seconds;
+            valid = s.radius > 0 && s.radius < 5000;
+            if (row && !row.eof() && !(row >> std::ws).eof()) {
+                row >> s.rest;
+                valid &= s.rest > 0 && s.rest <= 10;
             }
         }
         else if (s.op == "ambush") {
@@ -198,6 +215,16 @@ inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
             row >> s.radius >> s.seconds;
             valid = s.radius > 0 && s.radius < 5000;
         }
+        else if (s.op == "shoot") {
+            row >> s.name;
+            if (s.name == "at") {
+                s.name.clear();
+                row >> s.x >> s.y >> s.z;
+            }
+            row >> s.radius >> s.seconds;
+            valid = s.radius > 0 && s.radius < 5000 && std::isfinite(s.x+s.y+s.z) &&
+                    (s.name.empty() || s.name.find('.') != std::string::npos);
+        }
         else if (s.op == "look") {
             int ticks = 0;
             row >> s.pitch >> ticks;
@@ -219,6 +246,10 @@ inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
         if (valid && row && (s.op == "jump" || s.op == "climb" || s.op == "hold" || s.op == "go")) {
             // The last word of the line. Nothing there is right too.
             if (row >> extra) valid = s.straight = extra == "straight";
+            else row.clear();
+        }
+        if (valid && row && s.op == "shoot") {
+            if (row >> extra) valid = s.zoom = extra == "zoom";
             else row.clear();
         }
         if (!valid || !row || !(s.seconds > 0 && s.seconds <= 900) || row >> extra ||
@@ -257,13 +288,16 @@ class Player {
     bool dodged = false;       // she has jumped aside from this strike
     bool leaves = false;       // there is no floor on either side, so she walks away from it
     float home_x = 0, home_y = 0;  // fight: where it began
+    int steady = 0;         // shoot: ticks with the view on the target
+    float lead_x = 0, lead_y = 0;  // aim: the stick that a moving target needs when the view is on it
     bool resumed = true;    // no checkpoint awarded since the start of the run or the last death
     std::vector<bool> died;
     void seek(size_t at) {
         cursor = at;
-        stale = age = phase = blocked = around = 0;
+        stale = age = phase = blocked = around = steady = 0;
         landed = reeling = striking = idle = beat = gone = since = aside = 0;
         dodged = false;
+        lead_x = lead_y = 0;
         best = 1e30f;
     }
     size_t resume_at(size_t at) const {
@@ -354,11 +388,52 @@ class Player {
         }
         return near;
     }
+    // Turn the view from her eye to a point, with the right stick alone. True while the view passes within `size` of it.
+    // Call it on every tick: it learns how fast the point moves, else the view stays behind.
+    bool aim(Pad& p, const View& v, float x, float y, float z, float size) {
+        const float dx = x-v.eye_x, dy = y-v.eye_y, dz = z-v.eye_z, flat = std::hypot(dx,dy);
+        const float up = std::atan2(dz,flat), turn = turn_to(dx,dy,v.yaw);
+        const float rise = std::remainder(up - v.pitch * kRadians, 6.283185307f);
+        const auto lead = [](float& kept, float error) {
+            kept = std::abs(error) < .2f ? std::clamp(kept + error * .5f,-1.f,1.f) : 0.f;
+            return kept;
+        };
+        p.rx = axis(turn * 5.f + lead(lead_x,turn));
+        p.ry = axis(-rise * 5.f - lead(lead_y,rise));
+        return std::hypot(turn*std::cos(up),rise) <= std::atan2(size,std::hypot(flat,dz));
+    }
+    // Follow the target. Once the view has been on it for a tenth of a second, press attack once, as a tap.
+    bool shoot(const Step& s, const View& v, Pad& p) {
+        const int tap = std::max(1,hz/15);
+        const bool there = s.name.empty() || v.aims, ready = !s.zoom || v.zoomed;
+        const bool on = there && (s.name.empty() ? aim(p,v,s.x,s.y,s.z,s.radius) : aim(p,v,v.aim_x,v.aim_y,v.aim_z,s.radius));
+        steady = on && ready ? steady+1 : 0;
+        if (!phase && steady > hz/10) phase = 1;
+        if (phase) {
+            if (phase++ > tap) return false;
+            p.key = Key::Attack;
+        } else if (!ready && age % hz < tap) p.key = Key::Zoom;  // a press that the game did not take is made again
+        ++age;
+        return true;
+    }
+    // Fire at the armed enemy that the view shows while it is on him. Over when none has been there for `rest` seconds or her weapon is gone.
+    bool gun(const Step& s, const View& v, Pad& p) {
+        const float dx = v.foe_x-v.x, dy = v.foe_y-v.y, dz = v.foe_z-v.z;
+        const bool there = v.foe && dx*dx+dy*dy+dz*dz <= s.radius*s.radius;
+        gone = there ? 0 : gone+1;
+        if (age > 1 && (!v.armed || gone > s.rest*hz)) return false;
+        if (there) steady = aim(p,v,v.foe_x,v.foe_y,v.foe_z,25) ? steady+1 : 0;
+        // Far away in short taps: a burst spreads and empties the weapon.
+        const bool far = dx*dx+dy*dy > 1500*1500;
+        if (there && steady > hz/15 && (!far || age % (hz/5) < std::max(1,hz/15))) p.key = Key::Attack;
+        ++age;
+        return true;
+    }
     // Go up to the nearest armed enemy, take the weapon when the game opens the window, then drop it.
     // She keeps a step away until he strikes, as he shoots or strikes from any distance.
-    bool disarm(const View& v, Pad& p) {
+    bool disarm(const Step& s, const View& v, Pad& p) {
         if (!phase && v.armed) phase = 1;
-        if (phase == 1 && v.move == 1) { phase = 2; age = 0; }
+        if (phase == 1 && v.move == 1) { if (s.keep) return false; phase = 2; age = 0; }
         if (phase && !v.armed) return false;
         const int tap = std::max(1,hz/15);
         if (phase == 2 && age % (hz/2) < tap) p.key = Key::Weapon;
@@ -488,7 +563,9 @@ public:
     }
     // The same for the enemies.
     bool needs_foe() const { return !done() && (path[cursor].op == "disarm" || path[cursor].op == "fight" ||
-                                                      path[cursor].op == "ambush"); }
+                                                      path[cursor].op == "ambush" || path[cursor].op == "gun"); }
+    // The same for what a step aims at: the eye, the scope, and the actor that it names.
+    const Step* target() const { return !done() && (path[cursor].op == "shoot" || path[cursor].op == "gun") ? &path[cursor] : nullptr; }
     const Step* step() const { return cursor < path.size() ? &path[cursor] : nullptr; }
     Pad tick(const View& v) { return tick(v, [](const std::string&) { return false; }); }
     template<class Ready>
@@ -569,6 +646,14 @@ public:
                 Pad p;
                 if (meet(s,v,p)) return failure.empty() ? p : Pad{};
                 continue;
+            } else if (s.op == "shoot") {
+                Pad p;
+                if (expired && !phase) {
+                    fail(!s.name.empty() && !v.aims ? "no target" : s.zoom && !v.zoomed ? "no scope" : "the view does not stay on the target");
+                    return {};
+                }
+                if (!shoot(s,v,p)) { seek(cursor+1); continue; }
+                return p;
             } else if (s.op == "go") {
                 if (v.move == s.state) { seek(cursor+1); continue; }
                 if (!expired) {
@@ -597,9 +682,13 @@ public:
                     continue;
                 }
                 if (!expired) {
-                    if (!disarm(v,p)) { seek(cursor+1); continue; }
+                    if (!disarm(s,v,p)) { seek(cursor+1); continue; }
                     return p;
                 }
+            } else if (s.op == "gun") {
+                Pad p;
+                if (expired || !gun(s,v,p)) { seek(cursor+1); continue; }
+                return p;
             } else if (s.op == "ambush") {
                 // Stand still and face the nearest armed enemy until he is near, or the time is over.
                 const float dx = v.foe_x-v.x, dy = v.foe_y-v.y, dz = v.foe_z-v.z;

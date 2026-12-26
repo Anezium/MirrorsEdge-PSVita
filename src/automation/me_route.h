@@ -2,6 +2,7 @@
 #include "core/particle_source.h"
 #include "automation/report.h"
 #include "automation/stream_watch.h"
+#include "core/actor_collision.h"
 #include "core/crowd.h"
 #include "core/engine_clock.h"
 #include "core/kismet.h"
@@ -42,7 +43,28 @@ inline bool chapter_over(World& w, const MeMenuOrder& order) {
     return chapter && order.map == NameTable::lower(chapter->completion.map);
 }
 
-inline route::View observe(Sp01VitaSession& game, bool film = false, bool foe = false) {
+// The eye, the scope and the target of the step "shoot". The target is named as Package.Object.
+inline void aim_at(Sp01VitaSession& game, const route::Step& step, route::View& v) {
+    auto& w = game.story().scene.world;
+    PlayerCameraPOV pov;
+    std::string why;
+    if (!game.player_view(pov,why)) return;
+    v.eye_x = pov.location.x, v.eye_y = pov.location.y, v.eye_z = pov.location.z;
+    v.zoomed = pov.zoom() < .9f;
+    const auto dot = step.name.find('.');
+    if (dot == std::string::npos) return;
+    const auto package = step.name.substr(0,dot), name = step.name.substr(dot+1);
+    for (auto* a : w.actors()) {
+        if (!a || !w.is_live(a) || !a->package || a->package->name() != package || names().str(a->name) != name) continue;
+        const auto shape = actor_shape(w,a);  // a brush can lie far from its pivot
+        const auto at = shape.valid() ? shape.location : w.get_vec(a,"Location");
+        v.aims = true;
+        v.aim_x = at.x, v.aim_y = at.y, v.aim_z = at.z;
+        return;
+    }
+}
+
+inline route::View observe(Sp01VitaSession& game, bool film = false, bool foe = false, const route::Step* target = nullptr) {
     auto& w = game.story().scene.world;
     auto* pc = w.local_player()->controller();
     auto* pawn = w.get_object(pc, "Pawn");
@@ -68,6 +90,7 @@ inline route::View observe(Sp01VitaSession& game, bool film = false, bool foe = 
     if (move == 60)
         if (auto* bar = me_move_at(w,pawn,uint8_t(move))) v.swing = w.get_float(bar,"SwingAngle");
     v.completed = game.story().level_completed() != nullptr;
+    if (target && live) aim_at(game,*target,v);
     if (foe && live) {
         v.armed = w.get_object(pawn,"Weapon");
         v.disarm = game.hud() && game.hud()->state().disarm_window;
@@ -75,8 +98,20 @@ inline route::View observe(Sp01VitaSession& game, bool film = false, bool foe = 
         for (auto* a : w.actors()) {
             if (!w.is_live(a) || !apt::is_a(a,"TdBotPawn") || !w.get_object(a,"Weapon") ||
                 apt::property(a,"Health").as<int>(PropKind::Int) <= 0) continue;
-            const auto at = w.get_vec(a,"Location");
-            const float dx = at.x-p.x, dy = at.y-p.y, dz = at.z-p.z, far = dx*dx+dy*dy+dz*dz;
+            auto at = w.get_vec(a,"Location");
+            const float dx = at.x-p.x, dy = at.y-p.y, dz = at.z-p.z;
+            float far = dx*dx+dy*dy+dz*dz;
+            if (target && target->op == "gun") {  // the one in clear sight in front of her, nearest to the middle of the view
+                SweepHit wall;
+                const auto hidden = [&] { return me_trace::world_ray(pawn,{v.eye_x,v.eye_y,v.eye_z},at,0xa2286,wall) && wall.actor != a; };
+                if (far > target->radius*target->radius) continue;
+                if (hidden()) {  // his head, over the edge that he stands behind
+                    at.z += 60;
+                    if (hidden()) continue;
+                }
+                far = std::abs(std::remainder(std::atan2(dy,dx) - float(v.yaw)*6.283185307f/65536.f, 6.283185307f));
+                if (far > 1.2f) continue;
+            }
             if (v.foe && far >= nearest) continue;
             v.foe = true;
             nearest = far;
@@ -139,6 +174,7 @@ inline PadSample controls(route::Pad p) {
         case route::Key::Turn: pad.buttons |= MeR1; break;
         case route::Key::React: pad.buttons |= MeR2; break;
         case route::Key::Weapon: pad.buttons |= MeTriangle; break;
+        case route::Key::Zoom: pad.buttons |= MeUp; break;
         case route::Key::Skip: case route::Key::None: break;
     }
     return pad;
