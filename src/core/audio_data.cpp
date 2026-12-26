@@ -2,6 +2,7 @@
 // Audio data model: SoundNodeWave cooked payloads, SoundCue graphs and the
 // first level's audio inventory. See audio_data.h for the format notes.
 #include "audio_data.h"
+#include "audio_stream.h"
 #include "body_blob.h"
 #include "lz_block.h"
 #include <cerrno>
@@ -1685,7 +1686,9 @@ const AudioCueInfo* AudioInventory::cue_by_path(const std::string& pkg,
 // Wave records contain ten words (see audio_write_bank). Cue records hold
 // indices into the sorted wave table so warming never scans linker objects.
 namespace {
-constexpr uint32_t header_bytes = 20, max_index = 4 << 20, max_wave = 16 << 20;
+constexpr uint32_t header_bytes = 20, max_index = 4 << 20, max_wave = 32 << 20;
+// A longer wave than this may only play from the ring of a stream, never whole in memory.
+constexpr uint32_t max_whole_wave = 16 << 20;
 constexpr const char* categories[] = {"sfx", "dialogue", "music", "ambience"};
 uint32_t word(const uint8_t* p) {
     return p[0] | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
@@ -1922,6 +1925,12 @@ std::shared_ptr<AudioBank> AudioBank::open(const std::string& path, std::string&
                 ima_encoded_size(frames, channels) != size || start > frames || loop > frames - start ||
                 !std::isfinite(scalar(p+32)) || scalar(p+32) < 0 ||
                 !std::isfinite(scalar(p+36)) || scalar(p+36) <= 0) return {};
+            if (size > max_whole_wave) {
+                AudioAsset wave;
+                wave.codec = "ima", wave.channels = int(channels), wave.frames = frames, wave.bytes = size;
+                wave.loop_length = loop, wave.head = AudioStream::head_bytes(wave);
+                if (!AudioStream::streams(wave)) return {};
+            }
             p += 40;
         } else {
             if (end - p < 4) return {};

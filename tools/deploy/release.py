@@ -164,11 +164,12 @@ def check_level_pack(config, files, receipt):
             raise Refused(f"{name}: the game file describes no level pack of this chapter")
         command = level_pack.check_command([*linux, named(tool if at else tool.resolve())], pack, pack.parent, known[chapter], named)
         try:
-            result = subprocess.run(command, capture_output=True, text=True)
+            result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
         except OSError as e:
             raise Refused(f"cannot check {pack}: {e}") from e
         if result.returncode:
-            raise Refused(f"level pack check of {chapter} failed: {result.stderr.strip() or result.stdout.strip()}")
+            said = (result.stderr + result.stdout).replace("\0", "").strip()  # wsl.exe itself answers in UTF-16
+            raise Refused(f"level pack check of {chapter} failed, code {result.returncode}: {said}")
         print(f"ok  level pack of {chapter} matches its staged scenes", flush=True)
 
 
