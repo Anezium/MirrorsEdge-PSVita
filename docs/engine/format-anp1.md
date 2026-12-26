@@ -3,8 +3,8 @@ title: Shared ANP1 animation packs and chapter texture reads
 kind: format
 scope: game
 status: host-proven
-commits: [10628662aa3cbd845a2719cb6f3988dba2aea41e]
-files: [src/core/animtree.cpp, src/core/me_sp01.cpp, src/core/package.cpp, src/core/package.h, src/vita/level_resident.cpp, src/vita/level_resident.h, src/vita/me_hud_gxm.cpp, src/vita/me_hud_gxm.h, tools/me_animation_pack.h, tools/me_pack_container.cpp, tools/me_stream_pack.cpp, tools/deploy/mepak.py, tools/deploy/recipes/cook.sh, tests/tool/test_mepak_deploy.py, tests/unit/test_level_resident.cpp, tests/unit/test_me_ui_pack.cpp, tests/unit/test_mepak_vfs.cpp]
+commits: [10628662aa3cbd845a2719cb6f3988dba2aea41e, b09a5959817ab37efdcbe7b93fb6aa427b525856]
+files: [src/core/animtree.cpp, src/core/me_sp01.cpp, src/core/package.cpp, src/core/package.h, src/vita/level_resident.cpp, src/vita/level_resident.h, src/vita/me_hud_gxm.cpp, src/vita/me_hud_gxm.h, tools/me_animation_pack.h, tools/me_pack_container.cpp, tools/me_stream_pack.cpp, tools/deploy/mepak.py, tools/deploy/recipes/cook.sh, tools/deploy/recipes/complete.py, tests/tool/test_release_complete.py, tests/tool/test_mepak_deploy.py, tests/unit/test_level_resident.cpp, tests/unit/test_me_ui_pack.cpp, tests/unit/test_mepak_vfs.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -17,10 +17,16 @@ and compress sequence tails. The HUD opened each texture to size its allocation 
 Level images were written by name and read one at a time in the order they became resident.
 
 ## Change
-Cook one `plain/animations.anp` for `TdGame`, `TdSharedContent` and `TdSpContent`. Each chapter's
-`E0/plain/animations.anp` contains the other packages and records the three common digests.
-For [MPK1 archives](format-mepak.md), run `me_pack_container --animations shared ROOT` on the base
-and `me_pack_container --animations chapter ROOT` on each chapter **after** stripping has set its
+Cook one `plain/animations.anp` for `TdGame`, `TdSharedContent` and `TdSpContent`. The local index
+contains the other packages and records the three common digests. Streamed chapters write it
+to `E0/plain/animations.anp` with the level pack. Edge has no level pack. Run
+`me_stream_pack --edge-animations ROOT` after `--shared-animations ROOT` to write
+`sp01_z0/plain/animations.anp` from the final Edge packages. Both zones use that directory.
+The release checks both index CRCs, roles, boot stamps, matching revisions and common digests.
+
+For [MPK1 archives](format-mepak.md), run `me_pack_container --animations shared ROOT` and
+`me_pack_container --animations edge ROOT` in the base input tree. Run
+`me_pack_container --animations chapter ROOT` on each streamed chapter after stripping has set its
 final export tables and `me-boot.id`. Store ANP1 directly in MPK1 to avoid a second compression pass.
 
 | Part | Layout in file order |
@@ -59,6 +65,23 @@ path. Asset selection and decoding stay the same. A failed level read cannot pub
 bytes and fallback. `mepak_animation_payload_never_uses_a_second_codec` checks MPK1 storage.
 `me_hud_base_mip_one_pass_matches_the_cooked_texture` compares mip bytes.
 `level_resident_first_user_layout_and_coalesced_reads` fails on the g26 layout and passes on g27.
+
+`mepak_edge_boot_skips_sequence_compression` goes through native asset selection on two generated
+sequences. With only the shared pack it compresses both. Adding the Edge delta gives one hit in
+each pack and zero sequence reads or compressions. Both tails decode to their original bytes.
+Two independent cooks must agree byte for byte.
+
+**Measured on the Mac, g28.** A private host fixture used the 27 Edge startup UPKs, the five
+additional zone 2 packages, fresh AMB1 and collision files, and minimal configuration and
+localization files. `sp01::boot` and `Session::prepare` reported 786 reads and compressions with
+only the common pack. Both loose runs and one verified MPK1 run gave 732 shared hits, 70 local
+hits, 129 pack reads, 16 seeks and **zero sequence reads and compressions**. The counters cover
+sequence tails. The hits also include meshes. The two cook tools produced identical 117-row
+deltas of 6,635,346 bytes. The 1,387-row common pack stayed byte-identical to g27.
+
+With the same host core, g27 and g28 produced identical E0 indexes on the available inputs for
+Flight and chapters 2 through 9. The local package set lacked `FX_TextureGeneric` for chapters
+4, 6, 7, 8 and 9. These comparisons cover the available exports, not full chapter play.
 
 With seed 1 and `ME_ROUTE_STATE_HASH=1000`, Flight, Jacknife and Shard matched g26 byte for byte
 in state hashes and in the first 120 frames of animated vertex hashes. Only `memory_bytes` differed

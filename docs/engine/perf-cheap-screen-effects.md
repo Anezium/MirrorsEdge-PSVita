@@ -54,10 +54,11 @@ flush. A costly draw can affect the next frame.
 Each table now has three versions. Keep the two last bindings even across frames
 that use the same colours. On a write, try the frame slot and skip any still in use.
 Plain, full light and cheap light track their bindings separately so a fade or hit
-can return to an unchanged version. The original CDRAM allocation stays in place.
+can return to an unchanged version. The original CDRAM allocation stays in place in this version.
 For cheap bloom the additional mapped user memory is 80 KiB for the post table,
 128 KiB for full light and 256 KiB for cheap light. GPU reads from the spare
-versions can cost more than reads from CDRAM.
+versions can cost more than reads from CDRAM. The [later allocation layout](perf-light-cdram.md)
+puts all six light table slots and the haze mesh in one video block and moves sampled depth as well.
 
 When the three channels share levels, the render owner caches the 4096 gamma
 inputs to the piecewise curve. A change to peak, gamma, highlights, shadows or

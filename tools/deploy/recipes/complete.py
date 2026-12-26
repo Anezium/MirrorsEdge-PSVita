@@ -11,6 +11,7 @@ import csv
 import hashlib
 import os
 import sys
+import zlib
 from pathlib import Path
 
 BANKS = ("audio", "sp01_z0/audio", "sp01_z2/audio", "sp01b/audio")
@@ -253,8 +254,33 @@ def bodies(folder):
                 yield f"bodies: {name} is not there"
 
 
+def edge_animations(out):
+    """Startup ignores both packs if the Edge index is missing or stale."""
+    identities = []
+    for folder, shared in (("plain", 1), ("sp01_z0/plain", 0)):
+        root = out / folder
+        path, stamp = root / "animations.anp", root / "me-boot.id"
+        if not filled(path) or not filled(stamp):
+            yield f"animations: missing {folder}/animations.anp or me-boot.id"
+            continue
+        with path.open("rb") as f:
+            header = f.read(240)
+            count = int.from_bytes(header[8:12], "little")
+            rows = f.read(40 * count) if count <= 8192 else b""
+        if (len(header) != 240 or header[:4] != b"ANP1" or int.from_bytes(header[4:8], "little") != shared
+                or header[16:80] != stamp.read_bytes().strip() or len(rows) != 40 * count
+                or zlib.crc32(header[:12] + bytes(4) + header[16:] + rows) != int.from_bytes(header[12:16], "little")):
+            yield f"animations: invalid index or stamp in {folder}/animations.anp"
+            continue
+        identities.append(header[80:])  # core revision and three common package digests
+    if len(identities) == 2 and identities[0] != identities[1]:
+        yield "animations: Edge and shared packs disagree"
+
+
 def check(src, out, game, languages):
     missing = [*voices(out, languages), *placed(out)]
+    if (src / "tools/me_animation_pack.h").is_file():
+        missing += edge_animations(out)
     if (src / "tools/me_cook_films.py").is_file():
         missing += films(out, game, languages)
     if (src / "tools/me_cook_menus.cpp").is_file():

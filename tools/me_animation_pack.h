@@ -17,10 +17,13 @@
 #include <stdexcept>
 
 namespace amr {
-inline void cook_animations(const std::filesystem::path& root, bool shared) {
+enum class AnimationSet { Shared, Edge, Chapter };
+
+inline void cook_animations(const std::filesystem::path& root, AnimationSet set) {
+    const bool shared = set == AnimationSet::Shared;
     namespace fs = std::filesystem;
     using Pack = AnimationPack;
-    const auto plain = shared ? root / "plain" : root / "E0" / "plain";
+    const auto plain = shared ? root / "plain" : root / (set == AnimationSet::Edge ? "sp01_z0" : "E0") / "plain";
     const auto stamp = read_pack_stamp((plain / "me-boot.id").string());
     if (stamp.size() != 64 || std::strlen(body_blob_revision()) != 64)
         throw std::runtime_error("missing animation pack identity in " + plain.string());

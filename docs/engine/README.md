@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 186)
+## Optimisations (`perf`, 187)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -89,6 +89,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Index the actor list by class for foreach iterators](perf-actor-class-index.md) | engine | host-proven | `foreach AllActors` and `DynamicActors` read every actor of the level to return none or two. |
 | [Inline the lookup of a class's collision bindings](perf-class-binding-inline.md) | engine | host-proven | The function that finds the bindings of a class took 2% of the Office tick. |
 | [Keep an object's owner, class and properties in one cache line](perf-object-cache-line.md) | engine | host-proven | On the console the Office collision costs about 9 ms per million host instructions against 4.8 for the whole tick. |
+| [Keep sampled scene depth and all light table versions in video memory](perf-light-cdram.md) | engine | host-proven | Cheap bloom and sun haze make the GPU store scene depth and sample tables that can share main memory with the tick. |
 | [Keep the actors that stay in the lists of the traces](perf-trace-lists-follow.md) | engine | host-proven | Each spawn and each destroy made the five [lists of the traces](perf-motion-candidates.md) from nothing. |
 | [Keep the animations of an arriving level in steps](perf-retain-animations-in-steps.md) | engine | host-proven | The first tick that binds a level took 23 to 54 ms on the Vita. |
 | [Keep the draw list and its order while the scene shows the same things](perf-keep-draw-order.md) | engine | proposed | Not in g18, to come back as its own change with a console number. |

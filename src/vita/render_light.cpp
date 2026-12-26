@@ -24,16 +24,13 @@ bool Renderer::create_light_pass(LogFn log) {
             if (log) log("render: no added light, the depth of this scene size cannot be read");
             return false;
         }
-        constexpr size_t picture = size_t(kLightWidth) * kLightHeight * 4, black = 8 * 8 * 4;
-        const int pictures = bloom ? 3 : 1;
-        if (!alloc_block(&light_.memory, picture * pictures + LightTable::bytes + black,
-                         SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
-                         "me_added_light", log)) return false;
-        if (!alloc_block(&light_.spare_tables, (PostSlots::count - 1) * LightTable::bytes, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
-                         SCE_GXM_MEMORY_ATTRIB_READ, "me_light_slots", log)) return false;
+        const bool cheap = effects_cheap && scene_width_ == width_ && scene_height_ == height_;
+        auto& layout = light_.layout;
+        layout = LightStorage::plan(sun_haze, bloom, height_fog || screen_effects, cheap, uber_post);
+        if (!layout.bytes || !alloc_surface(light_.memory, layout.bytes, true, "me_added_light", log)) return false;
         std::memset(light_.memory.base, 0, light_.memory.size);
         auto* at = static_cast<uint8_t*>(light_.memory.base);
-        light_.table_pixels = reinterpret_cast<uint32_t*>(at + picture * pictures);
+        light_.table_pixels = reinterpret_cast<uint32_t*>(at + layout.table);
         light_.table = std::make_unique<LightTable>();
         SceGxmRenderTargetParams size{};
         size.width = kLightWidth;
@@ -50,14 +47,14 @@ bool Renderer::create_light_pass(LogFn log) {
             sceGxmTextureSetUAddrMode(&out, SCE_GXM_TEXTURE_ADDR_CLAMP);
             sceGxmTextureSetVAddrMode(&out, SCE_GXM_TEXTURE_ADDR_CLAMP);
         };
-        for (int i = 0; i < pictures; ++i) {
-            texture(light_.picture[i], at + picture * i, kLightWidth, kLightHeight);
+        for (unsigned i = 0; i < layout.pictures; ++i) {
+            texture(light_.picture[i], at + LightStorage::picture * i, kLightWidth, kLightHeight);
             good = good && sceGxmColorSurfaceInit(&light_.surface[i], SCE_GXM_COLOR_FORMAT_A8B8G8R8,
                 SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
-                kLightWidth, kLightHeight, kLightWidth, at + picture * i) >= 0;
+                kLightWidth, kLightHeight, kLightWidth, at + LightStorage::picture * i) >= 0;
         }
         texture(light_.table_texture, light_.table_pixels, LightTable::columns, LightTable::rows);
-        texture(light_.black, at + picture * pictures + LightTable::bytes, 8, 8);
+        texture(light_.black, at + layout.black, 8, 8);
         good = good && sceGxmTextureInitTiled(&light_.depth, scene_depth_mem_.base, SCE_GXM_TEXTURE_FORMAT_X8U24_SD,
                                               unsigned(scene_width_), unsigned(scene_height_), 1) >= 0;
         if (!good) {
@@ -107,7 +104,10 @@ bool Renderer::create_light_pass(LogFn log) {
         return true;
     }();
     if (!ready) release_light_pass();
-    else if (log) log((std::string("render: added light on:") + (sun_haze ? " haze" : "") + (bloom ? " glare" : "")).c_str());
+    else {
+        (light_.memory.cdram ? stats_.cdram_bytes : stats_.user_bytes) += light_.memory.size;
+        if (log) log((std::string("render: added light on:") + (sun_haze ? " haze" : "") + (bloom ? " glare" : "")).c_str());
+    }
     return ready;
 }
 
@@ -118,7 +118,6 @@ void Renderer::release_light_pass() {
         std::free(p.fragment.data);
     }
     if (light_.target) sceGxmDestroyRenderTarget(light_.target);
-    free_block(&light_.spare_tables);
     free_block(&light_.memory);
     light_ = {};
 }
@@ -148,14 +147,8 @@ void Renderer::prepare_light(const Camera& camera, bool new_colours) {
     bool& stale = direct ? cheap_.stale : light_.stale;
     const unsigned slot = (direct ? cheap_.slots : light_.slots).bind(frame_index_, stale);
     if (!stale) return;
-    // Keep the original CDRAM slot. The two other versions use mapped user
-    // memory, leaving the level texture and index budgets unchanged.
-    auto* pixels = direct ? cheap_.table_pixels : light_.table_pixels;
-    if (slot) {
-        const auto bytes = direct && !uber_post ? LightTable::direct_bytes : LightTable::bytes;
-        auto& spare = direct ? cheap_.spare_tables : light_.spare_tables;
-        pixels = static_cast<uint32_t*>(spare.base) + (slot - 1) * (bytes / sizeof(uint32_t));
-    }
+    const auto bytes = direct && !uber_post ? LightTable::direct_bytes : LightTable::bytes;
+    auto* pixels = (direct ? cheap_.table_pixels : light_.table_pixels) + slot * (bytes / sizeof(uint32_t));
     if (direct && uber_post) light_.table->build_swizzled(post_lut_, pixels);
     else if (direct) light_.table->build_direct(post_lut_, pixels);
     else light_.table->build(post_lut_, pixels);

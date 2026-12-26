@@ -9,6 +9,7 @@ import mmap
 import os
 import re
 import shutil
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -44,7 +45,11 @@ def pieces(path):
     if not WINDOWS:
         with open(path, "rb") as f:
             os.fsync(f.fileno())
-            os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+            if sys.platform == "darwin":
+                import fcntl
+                fcntl.fcntl(f.fileno(), fcntl.F_NOCACHE, 1)
+            else:
+                os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
             while piece := f.read(BLOCK):
                 yield piece
         return

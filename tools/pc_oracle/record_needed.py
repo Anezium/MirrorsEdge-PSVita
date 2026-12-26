@@ -19,7 +19,6 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(Path(__file__).resolve().parent)]
-import launch  # noqa: E402
 import manifest  # noqa: E402
 from gates import scenes  # noqa: E402
 
@@ -51,6 +50,7 @@ def missing(out, item):
 
 
 def main():
+    import launch  # Only running the recorder needs the Windows APIs.
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)

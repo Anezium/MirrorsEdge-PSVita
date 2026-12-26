@@ -1,9 +1,8 @@
 // GXM renderer for the converted level: one depth-tested, alpha-tested,
 // unlit textured pass over the .vsc draw list, plus a debug text overlay.
 //
-// Memory: display buffers, the depth surface and the texture arena live in
-// CDRAM; the vertex/index blobs, shader patcher buffers and the dynamic UI
-// buffer live in user RW uncached main memory. Sizes are logged at start-up.
+// Display and scene colour use CDRAM. Added light and the depth it samples
+// prefer CDRAM with a mapped main-memory fallback.
 //
 // Shaders: shaders/tex_v.cg and shaders/tex_f.cg, compiled offline to GXP (see
 // shaders/README.md) and loaded from app0:shaders or ux0:data/amr/shaders.
@@ -15,7 +14,7 @@
 #include "vita/body_shadow.h"
 #include "vita/contact_shadow.h"
 #ifdef ME_VITA
-#include "vita/added_light.h"
+#include "vita/light_storage.h"
 #include "vita/fall_picture.h"
 #include "vita/flare_picture.h"
 #include "vita/mirror_file.h"
@@ -142,7 +141,7 @@ public:
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
 
-    bool init(int width, int height, LogFn log, LoadingFrame* frame = nullptr);
+    bool init(int width, int height, LogFn log, LoadingFrame* frame = nullptr, bool streamed = false);
     void show_loading(LoadingFrame& frame, const char* word);  // of me_loading_banner
     // render.cfg `render_scale`: below 1.0 the 3D scene is drawn into a smaller
     // colour+depth target and upscaled once to the display; the overlay text
@@ -498,7 +497,7 @@ private:
         SceUID uid = -1;
         void* base = nullptr;
         size_t size = 0;
-        bool mapped = false;
+        bool mapped = false, cdram = false;
     };
     struct Program {
         void* data = nullptr;
@@ -540,6 +539,7 @@ private:
 
     bool alloc_block(MemBlock* block, size_t size, SceKernelMemBlockType type,
                      unsigned int attribs, const char* name, LogFn log);
+    bool alloc_surface(MemBlock& block, size_t bytes, bool prefer_video, const char* name, LogFn log);
     void free_block(MemBlock* block);
     bool load_program(const char* name, const std::string& shader_dir, bool vertex,
                       Program* out, LogFn log);
@@ -809,9 +809,9 @@ private:
             const SceGxmProgramParameter* constant[kConstants]{};
             unsigned unit[kTextures]{};
         } programs[kPrograms];
-        MemBlock memory;  // the picture, the table, a black texture, and for the glare two more pictures
+        MemBlock memory;
+        LightStorage layout;
         PostSlots slots;
-        MemBlock spare_tables;
         uint32_t* table_pixels = nullptr;
         std::unique_ptr<LightTable> table;
         SceGxmRenderTarget* target = nullptr;
@@ -841,9 +841,8 @@ private:
         Program mesh_vertex, taps_vertex;
         SceGxmVertexProgram *mesh_vs = nullptr, *taps_vs = nullptr;
         const SceGxmProgramParameter *corner[4]{}, *tap = nullptr;
-        MemBlock memory, mesh;  // the table and the small picture; the mesh of the haze
+        void* mesh = nullptr;  // borrowed from light_.memory, like the table and small picture
         PostSlots slots;
-        MemBlock spare_tables;
         uint32_t* table_pixels = nullptr;
         uint16_t* indices = nullptr;
         SceGxmRenderTarget* target = nullptr;
@@ -879,7 +878,7 @@ private:
     void draw_cheap_light();
     void draw_cheap_step(CheapLight::Which which, const SunHazeMesh* mesh = nullptr);
     // The added light of the frame: the small picture when it is the glare alone, the cheap way.
-    bool light_is_small() const { return !uber_.key && cheap_.ready && !light_.haze.seen; }
+    bool light_is_small() const { return !uber_.key && cheap_.target && !light_.haze.seen; }
     const SceGxmTexture* light_below() const { return light_is_small() ? &cheap_.picture : &light_.picture[0]; }
     const SceGxmTexture* light_unflashed() const { return fog_.terms.seen() ? &fog_.picture : light_below(); }
     const SceGxmTexture* light_texture() const { return uber_.key ? &light_.picture[0] : charged_.terms.seen() ? &charged_.picture : light_unflashed(); }

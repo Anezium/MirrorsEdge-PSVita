@@ -160,8 +160,9 @@ void build(const fs::path& root, const fs::path& dest, bool verify) {
 int main(int argc, char** argv) try {
     if (argc == 4 && std::string(argv[1]) == "--animations") {
         const std::string mode = argv[2];
-        require(mode == "shared" || mode == "chapter", "--animations shared|chapter ROOT");
-        cook_animations(argv[3], mode == "shared");
+        require(mode == "shared" || mode == "chapter" || mode == "edge", "--animations shared|chapter|edge ROOT");
+        cook_animations(argv[3], mode == "shared" ? AnimationSet::Shared :
+                                 mode == "edge" ? AnimationSet::Edge : AnimationSet::Chapter);
         return 0;
     }
     fs::path root, dest;

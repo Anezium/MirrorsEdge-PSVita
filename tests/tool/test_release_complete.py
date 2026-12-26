@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -79,6 +80,25 @@ class Complete(unittest.TestCase):
 
     def missing(self, *languages):
         return complete.check(self.src, self.out, self.game, languages or ("FRA", "INT"))
+
+    def test_edge_animation_indexes_are_paired(self):
+        self.put(self.src / "tools/me_animation_pack.h", "x")
+        def index(folder, role, digest):
+            stamp = bytes([97 + role]) * 64
+            self.put(self.out / folder / "me-boot.id", stamp.decode() + "\n")
+            header = bytearray(b"ANP1" + role.to_bytes(4, "little") + bytes(8) + stamp + b"c" * 64 + digest * 96)
+            header[12:16] = zlib.crc32(header).to_bytes(4, "little")
+            (self.out / folder / "animations.anp").write_bytes(header)
+        index("plain", 1, b"a")
+        self.assertIn("sp01_z0/plain/animations.anp", self.missing()[0])
+        index("sp01_z0/plain", 1, b"a")
+        self.assertIn("invalid index", self.missing()[0])
+        index("sp01_z0/plain", 0, b"b")
+        self.assertIn("disagree", self.missing()[0])
+        index("sp01_z0/plain", 0, b"a")
+        self.assertEqual(self.missing(), [])
+        self.put(self.out / "sp01_z0/plain/me-boot.id", "e" * 64)
+        self.assertIn("stamp", self.missing()[0])
 
     def test_menu_pack_per_search_folder_and_exact_stamp(self):
         folder = self.out / "menus/FRA"
