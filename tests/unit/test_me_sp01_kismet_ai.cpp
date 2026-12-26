@@ -23,6 +23,8 @@
 #include "automation/me_route.h"
 #include "core/actor_collision.h"
 #include "core/animtree.h"
+#include "core/morph.h"
+#include "pose_cost.h"
 #include "core/crowd.h"
 #include "core/field_row.h"
 #include "core/kismet.h"
@@ -3580,6 +3582,43 @@ void both_poses(const std::function<void(World&, sp01::Session&, Object*)>& run)
     pose_chain_slow = before;
 }
 }  // namespace
+
+TEST(me_update_arms_matches_four_independent_bone_reads) {
+    both_poses([](World& w, sp01::Session&, Object* pawn) {
+        auto* tree = animtree_runtime(w, w.get_object(pawn, "Mesh"));
+        const auto bones = apt::property(pawn, "BoneNames1p"), nodes = apt::property(pawn, "MorphNodeWeight1p");
+        if (!tree || bones.array().num < 8 || nodes.array().num < 4) throw std::runtime_error("missing arm controls");
+        const auto bone = [&](Name name) {
+            int b;
+            if (!tree->find_bone_index(name, &b)) throw std::runtime_error("missing arm bone");
+            return tree->bone_matrix(b);
+        };
+        for (int step = 0; step < 8; ++step) {
+            tree->tick(1.f / 30.f);
+            const auto update = [&] {
+                for (int i = 0; i < 4; ++i) w.set_float(nodes.element(i).object(), "NodeWeight", -2.f);
+                CHECK(w.event_parms(pawn, "Update1pArms", {}));
+            };
+            // Exercise the first read of a fresh plan as well as a pose whose bones are cached.
+            if (step % 2) update();
+            float expected[4];
+            for (int i : {0, 1}) {
+                const auto arm = bone(names().make(i ? "LeftForeArm" : "RightForeArm"));
+                const auto roll = bone(bones.element(i ? 7 : 1).as<Name>(PropKind::Name));
+                const auto pair = forearm_weights(forearm_turn(arm, roll));
+                expected[2 * i] = pair.one;
+                expected[2 * i + 1] = pair.other;
+            }
+            if (!(step % 2)) update();
+            for (int i = 0; i < 4; ++i) {
+                const auto value = w.get_float(nodes.element(i).object(), "NodeWeight");
+                CHECK(!std::memcmp(&value, &expected[i], sizeof value));
+            }
+        }
+        if (!pose_chain_slow)
+            amrtest::pose_cost("update arms", 20000, [&](int) { w.event_parms(pawn, "Update1pArms", {}); });
+    });
+}
 
 // Every number below comes from the machine code of the PC (01223560 for the two controls of AT_C1P in one chain,
 // 00d134c0 for the bone), run on made-up objects with the C rand seeded with 1.

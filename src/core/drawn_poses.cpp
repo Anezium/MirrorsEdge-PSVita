@@ -102,10 +102,13 @@ void DrawnPoses::run(Work& work) {
         work.local.resize(mesh.bones.size());
         evaluate_pose(job.plan, job.bones, work.pose, work.local.data());
         auto& out = *job.out;
-        job.bones.each([&](size_t b) {
+        const auto compose = [&](size_t b) {
             const int parent = mesh.bones[b].parent;
             out[b] = parent >= 0 && size_t(parent) < b ? xform_mul(out[size_t(parent)], work.local[b]) : work.local[b];
-        });
+        };
+        if (job.bones.count() == mesh.bones.size()) {
+            for (size_t b = 0; b < mesh.bones.size(); ++b) compose(b);
+        } else job.bones.each(compose);
 #if ME_HOST_CHECKS
         if (check.on) {
             ++check.poses;

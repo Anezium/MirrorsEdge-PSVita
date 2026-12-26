@@ -392,7 +392,8 @@ public:
         const ScriptArray* remap = nullptr;
         Mat4 local_to_world;
         // Evaluates the bones of one batch together, before it reads them.
-        void prepare(const std::vector<int>& bones) const;
+        void prepare(const int* bones, size_t count) const;
+        void prepare(const std::vector<int>& bones) const { prepare(bones.data(), bones.size()); }
         bool get(int32_t index, Mat4& result) const;
     };
     // `still` also takes a mesh without an animation tree, in its reference pose.

@@ -25,19 +25,24 @@ private:
         uint32_t vertex;
         Vec3 position;     // of the bind pose
         uint8_t normal[3];
-        Vec3 at, to;       // this time
+        Vec3 decoded;
+        uint32_t mask;     // shapes that can change this vertex
+        uint32_t end;      // past this vertex in moves_
     };
     struct Move {
-        uint32_t row;
+        uint32_t row, shape;
         Vec3 position, normal;
     };
     struct Shape {
         Name name;
-        std::vector<Move> moves;
+        size_t count;
+        uint32_t bit;
         float weight = 0.f, next = 0.f;
     };
     std::vector<Row> rows_;
     std::vector<Shape> shapes_;
+    std::vector<Move> moves_;
+    uint32_t released_ = 0;
     Counts counts_;
 };
 

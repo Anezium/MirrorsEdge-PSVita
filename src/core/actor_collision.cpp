@@ -3288,7 +3288,7 @@ void touch_pairs(World& w, Object* pawn, const ActorShape& ps, std::set<Object*>
     // touch sources. The box orders contacts, the cooked body decides whether they really touch.
     auto* events = w.kismet();
     auto* geometry = collision_world();
-    if (by_time && events && geometry && bool_prop(pawn, CollideActors)) {
+    if (by_time && events && geometry && !events->touch_movers().empty() && bool_prop(pawn, CollideActors)) {
         for (auto* other : events->touch_movers()) {
             if (!w.is_live(other) || !bool_prop(other, CollideActors) || touching.count(other) ||
                 is_based_on(pawn, other) || is_based_on(other, pawn)) continue;

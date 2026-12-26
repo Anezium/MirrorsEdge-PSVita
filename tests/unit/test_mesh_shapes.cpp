@@ -16,6 +16,7 @@
 #include "core/package.h"
 #include "core/particle_source.h"
 #include "test.h"
+#include "pose_cost.h"
 #include "vita/mesh_shapes.h"
 
 using namespace amr;
@@ -46,6 +47,71 @@ const uint8_t* normal(const AliceMesh& m, size_t i) { return m.lines.empty() ? &
 bool same(const AliceMesh& a, const AliceMesh& b, size_t i) {
     const Vec3 p = place(a, i), q = place(b, i);
     return !std::memcmp(&p, &q, sizeof p) && !std::memcmp(normal(a, i), normal(b, i), 3);
+}
+
+// Compute the three original passes independently on the bind pose. Compare the
+// complete stream records, including the bytes that a morph must leave alone.
+void compare_shapes(const AliceMesh& bind, const std::vector<MorphShape>& targets) {
+    auto mesh = bind;
+    MeshShapes shapes;
+    for (const auto& t : targets) CHECK(shapes.add(mesh, t, nullptr));
+    const auto decode = [](uint8_t b) { return float(b) * (1.f / 127.5f) - 1.f; };
+    const size_t count = bind.vertices.size();
+    unsigned previous = 0;
+    for (unsigned mask : {15u, 15u, 7u, 5u, 9u, 6u, 8u, 0u}) {
+        auto expected = bind;
+        std::vector<Vec3> pos(count), n(count);
+        for (size_t i = 0; i < count; ++i) {
+            pos[i] = bind.vertices[i].pos;
+            const auto* bytes = normal(bind, i);
+            n[i] = {decode(bytes[0]), decode(bytes[1]), decode(bytes[2])};
+        }
+        const auto initial = n;
+        std::vector<ActiveMorph> active;
+        for (unsigned k = 0; k < targets.size(); ++k) {
+            if (!(mask & (1u << k))) continue;
+            const float w = .12345f * float(k + 1);
+            active.push_back({targets[k].name, w});
+            for (const auto& d : targets[k].deltas) {
+                auto& p = pos[d.vertex];
+                auto& v = n[d.vertex];
+                p.x += d.position.x * w;
+                p.y += d.position.y * w;
+                p.z += d.position.z * w;
+                v.x += decode(d.normal[0]) * w;
+                v.y += decode(d.normal[1]) * w;
+                v.z += decode(d.normal[2]) * w;
+            }
+        }
+        for (unsigned k = 0; k < targets.size(); ++k) {
+            if (!((mask | previous) & (1u << k))) continue;
+            for (const auto& d : targets[k].deltas) {
+                const auto i = d.vertex;
+                uint8_t* bytes;
+                if (!expected.lines.empty()) {
+                    auto& v = expected.lines[i];
+                    v.x = pos[i].x, v.y = pos[i].y, v.z = pos[i].z;
+                    bytes = v.normal;
+                } else {
+                    expected.skin_stream[i].pos = pos[i];
+                    bytes = &expected.bind_normals[4 * i];
+                }
+                const auto& b = initial[i];
+                if ((mask & (1u << k)) || n[i].x != b.x || n[i].y != b.y || n[i].z != b.z)
+                    alice_pack_normal(n[i].x, n[i].y, n[i].z, bytes, bytes + 1, bytes + 2);
+                else std::copy_n(normal(bind, i), 3, bytes);
+            }
+        }
+        shapes.apply(mesh, active);
+        previous = mask;
+        if (!mesh.lines.empty())
+            CHECK(!std::memcmp(mesh.lines.data(), expected.lines.data(), count * sizeof(mesh.lines[0])));
+        else {
+            CHECK(!std::memcmp(mesh.skin_stream.data(), expected.skin_stream.data(), count * sizeof(mesh.skin_stream[0])));
+            CHECK(mesh.bind_normals == expected.bind_normals);
+        }
+    }
+    CHECK_EQ(shapes.counts().applied, 7u);
 }
 }  // namespace
 
@@ -165,6 +231,7 @@ TEST(mesh_shapes_of_the_player_fit_her_cooked_arms) {
     CHECK(load_alice_mesh(arms, &mesh, &why, BindNormals::Authored, SkinLayout::Lines));
     const AliceMesh bind = mesh;
     MeshShapes shapes;
+    std::vector<MorphShape> loaded;
     const struct { const char* name; size_t count; float most; } want[] = {
         {"LeftForeArmRollBlend90", 257, 2.1802f}, {"LeftForeArmRollBlend90m", 230, 1.9285f},
         {"RightForeArmRollBlend90", 253, 2.5472f}, {"RightForeArmRollBlend90m", 233, 2.0893f}};
@@ -173,6 +240,7 @@ TEST(mesh_shapes_of_the_player_fit_her_cooked_arms) {
         if (!load_morph_shape(targets[i], &shape, &why)) throw std::runtime_error(why);
         CHECK(shape.name == names().make(want[i].name));
         CHECK_EQ(shape.deltas.size(), want[i].count);
+        loaded.push_back(shape);
         CHECK(shapes.add(mesh, shape, &why));
         shapes.apply(mesh, {{shape.name, 1.f}});
         float most = 0;
@@ -193,4 +261,25 @@ TEST(mesh_shapes_of_the_player_fit_her_cooked_arms) {
         shapes.apply(mesh, {});
         for (size_t v = 0; v < mesh.vertices.size(); ++v) CHECK(same(mesh, bind, v));
     }
+    if (loaded.size() != 4) return;  // the target count was checked above
+    compare_shapes(bind, loaded);
+    amrtest::pose_cost("four arm shapes", 10000, [&](int i) {
+        for (auto& a : active) a.weight = (i & 1) ? .25f : .75f;
+        shapes.apply(mesh, active);
+    });
+    active = {{loaded[0].name, .25f}, {loaded[2].name, .5f}};
+    amrtest::pose_cost("two arm shapes", 10000, [&](int i) {
+        for (auto& a : active) a.weight = (i & 1) ? .25f : .75f;
+        shapes.apply(mesh, active);
+    });
+}
+
+TEST(mesh_shapes_four_targets_match_every_vertex_byte) {
+    const std::vector<MorphShape> targets = {
+        {names().make("A"), 6, {{{1, 0, 0}, {128, 16, 255}, 1}, {{0, 2, 0}, {4, 76, 80}, 3}}},
+        {names().make("B"), 6, {{{0, 2, 7}, {11, 99, 14}, 1}, {{2, 0, 0}, {13, 167, 127}, 5}}},
+        {names().make("C"), 6, {{{0, 0, -4}, {128, 128, 128}, 1}, {{2, 0, 0}, {87, 67, 133}, 2}}},
+        {names().make("D"), 6, {{{3, 0, 0}, {89, 128, 155}, 1}, {{4, 0, 0}, {91, 144, 7}, 3}}}
+    };
+    for (auto layout : {SkinLayout::Split, SkinLayout::Lines}) compare_shapes(small_mesh(layout), targets);
 }
