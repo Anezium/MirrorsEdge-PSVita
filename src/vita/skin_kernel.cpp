@@ -239,7 +239,8 @@ bool skin_range(const SkinLine* v, const SkinBone* bones, AliceDrawVertex* out, 
 
 }  // namespace
 
-void SkinPalette::finish() {
+void SkinPalette::finish(const std::vector<uint8_t>* used) {
+    const size_t count = used ? used->size() : bones.size();
     regular = !bones.empty();
     if (bones.empty()) return;
     // One uniform actor scale covers every bone, as in alice_normal_palette.
@@ -256,7 +257,8 @@ void SkinPalette::finish() {
         const auto m = vmulq_f32(a, b);
         return vadd_f32(vpadd_f32(vget_low_f32(m), vget_low_f32(m)), vget_high_f32(m));
     };
-    for (auto& bone : bones) {
+    for (size_t i = 0; i < count; ++i) {
+        auto& bone = bones[used ? (*used)[i] : i];
         // The fourth lane of a skin matrix column is zero, and stays zero.
         const auto x = vmulq_n_f32(vld1q_f32(bone.position[0]), scale);
         const auto y = vmulq_n_f32(vld1q_f32(bone.position[1]), scale);
@@ -272,7 +274,8 @@ void SkinPalette::finish() {
     }
     regular = vget_lane_f32(stretch, 0) >= kUnitStretch;
 #else
-    for (auto& bone : bones) {
+    for (size_t i = 0; i < count; ++i) {
+        auto& bone = bones[used ? (*used)[i] : i];
         for (int column = 0; column < 3; ++column)
             for (int row = 0; row < 4; ++row)
                 bone.normal[column][row] = bone.position[column][row] * scale;

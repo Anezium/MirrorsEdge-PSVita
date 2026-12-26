@@ -362,6 +362,7 @@ bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error
     // recomputed from them: the file's 3x4 rows are row-major (translation in
     // the fourth column) and do not map directly onto Mat4's column layout,
     // and the bind pose is exact, so this is both simpler and safer.
+    out->collect_used_bones();
     out->bind_world.resize(bone_count);
     for (uint32_t i = 0; i < bone_count; ++i) {
         const AliceBone& b = out->bones[i];
@@ -587,6 +588,17 @@ void alice_skin_vertices(const AliceMesh& mesh, const std::vector<Mat4>& palette
 namespace { std::atomic<SkinImpl> selected_skin{SkinImpl::Scalar}; }
 void set_skin_impl(SkinImpl impl) { selected_skin.store(impl); }
 SkinImpl skin_impl() { return selected_skin.load(); }
+
+void AliceMesh::collect_used_bones() {
+    bool used[256]{};
+    used[0] = !bones.empty();
+    for (const auto& vertex : vertices)
+        for (int k = 0; k < 4; ++k)
+            if (vertex.weight[k]) used[vertex.bone[k]] = true;
+    used_bones.clear();
+    for (unsigned i = 0; i < 256; ++i)
+        if (used[i]) used_bones.push_back(uint8_t(i));
+}
 
 void alice_prepare_skin_stream(AliceMesh* mesh) {
     mesh->skin_stream.resize(mesh->vertices.size());

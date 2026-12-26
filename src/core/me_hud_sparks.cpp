@@ -6,6 +6,7 @@
 
 #include "detmath.h"
 #include "names.h"
+#include "field_row.h"
 #include "pc_placement.h"
 #include "props.h"
 #include "ue_math.h"
@@ -26,15 +27,24 @@ struct Slot {
 };
 
 bool slot_of(World& w, Object* manager, int index, Slot& out) {
-    const auto* row = w.prop_of(manager, "DirectionalParticleSystemSlots");
+    static FieldRows<1> rows{{{{"DirectionalParticleSystemSlots", PropKind::Struct}}}};
+    const auto* fields = rows.of(w, manager, false);
+    const auto* row = fields ? fields->prop : nullptr;
     if (!row || index < 0 || index >= kSlots || index >= row->array_dim) return false;
-    const auto* type = prop_struct_type(row);
-    for (const auto* p : type->own_props) {
-        const auto name = names().str(p->name);
-        if (name == "EffectEmitter") out.emitter = p->offset;
-        else if (name == "Direction") out.direction = p->offset;
-        else if (name == "EmitterOrigin") out.origin = p->offset;
+    static const Property* previous = nullptr;
+    static uint64_t generation = 0;
+    static Slot offsets;
+    if (generation != class_generation() || previous != row) {
+        const auto* type = prop_struct_type(row);
+        const auto* emitter = apt::find_property(type, "EffectEmitter");
+        const auto* direction = apt::find_property(type, "Direction");
+        const auto* origin = apt::find_property(type, "EmitterOrigin");
+        if (!emitter || !direction || !origin) return false;
+        offsets = {nullptr, emitter->offset, direction->offset, origin->offset};
+        previous = row;
+        generation = class_generation();
     }
+    out = offsets;
     out.at = manager->props + row->offset + index * row->elem_size;
     return true;
 }
@@ -59,18 +69,27 @@ void call(World& w, Object* o, const char* name, std::initializer_list<Value> va
     }, {}, true);
 }
 
-void place(World& w, Object* manager, Object* pawn, Object* sparks, const Vec3& origin, float side) {
-    const auto camera = w.get_rot(manager, "CamRot");
-    const auto eye = w.get_vec(manager, "CamLoc");
-    const auto far = me_spark_place(origin, camera, side);
-    const Vec3 at{eye.x + far.x, eye.y + far.y, eye.z + far.z};
+// All four HUD slots share the same eye and inverse pawn transform during one tick.
+struct SparkFrame {
+    Rot3 camera;
+    Vec3 eye;
     PcMatrix back;
-    if (!pc_inverse(pc_actor_matrix(w.get_vec(pawn, "Location"), w.get_rot(pawn, "Rotation"), w.get_float(pawn, "DrawScale"),
-                                    w.get_vec(pawn, "DrawScale3D"), w.get_vec(pawn, "PrePivot")), &back)) return;
-    const auto along = [&](int k) { return ((back.m[2][k] * at.z + back.m[1][k] * at.y) + back.m[0][k] * at.x) + back.m[3][k]; };
-    w.set_vec(sparks, "Translation", {along(0), along(1), along(2)});
-    w.set_rot(sparks, "Rotation", camera);
-}
+    bool read(World& w, Object* manager, Object* pawn) {
+        camera = w.get_rot(manager, "CamRot");
+        eye = w.get_vec(manager, "CamLoc");
+        return pc_inverse(pc_actor_matrix(w.get_vec(pawn, "Location"), w.get_rot(pawn, "Rotation"), w.get_float(pawn, "DrawScale"),
+                                          w.get_vec(pawn, "DrawScale3D"), w.get_vec(pawn, "PrePivot")), &back);
+    }
+    Vec3 local(const Vec3& far) const {
+        const Vec3 at{eye.x + far.x, eye.y + far.y, eye.z + far.z};
+        const auto along = [&](int k) { return ((back.m[2][k] * at.z + back.m[1][k] * at.y) + back.m[0][k] * at.x) + back.m[3][k]; };
+        return {along(0), along(1), along(2)};
+    }
+    void place(World& w, Object* sparks, const Vec3& origin, float side) const {
+        w.set_vec(sparks, "Translation", local(me_spark_place(origin, camera, side)));
+        w.set_rot(sparks, "Rotation", camera);
+    }
+};
 }  // namespace
 
 Vec3 me_spark_place(const Vec3& origin, const Rot3& camera, float side) {
@@ -112,7 +131,8 @@ void me_hit_sparks(World& w, Object* manager, Object* effect, float side) {
     call(w, emitter, "SetBase", {value(pawn), value(floor)});
     call(w, emitter, "SetOwner", {value(pawn)});
     call(w, emitter, "SetHidden", {value(shown)});
-    place(w, manager, pawn, sparks, origin, side);
+    SparkFrame frame;
+    if (frame.read(w, manager, pawn)) frame.place(w, sparks, origin, side);
     call(w, pawn, "AttachComponent", {value(sparks)});
     static const Name turned = names().make("ParticleSystemRotation");
     call(w, sparks, "SetFloatParameter", {value(turned), value(side)});
@@ -125,17 +145,39 @@ void me_hit_sparks(World& w, Object* manager, Object* effect, float side) {
 void me_step_hit_sparks(World& w, Object* manager) {
     if (no_hit_sparks) return;
     auto* pawn = w.get_object(manager, "ThePlayerPawn");
+    SparkFrame frame;
+    bool ready = false, cached = false;
+    Vec3 last{}, local{};
+    float direction = 0;
     for (int i = 0; pawn && i < kSlots; ++i) {
         Slot slot;
         if (!slot_of(w, manager, i, slot)) return;
         auto* emitter = slot.thing();
-        auto* sparks = emitter ? w.get_object(emitter, "ParticleSystemComponent") : nullptr;
+        static FieldRows<1> components{{{{"ParticleSystemComponent", PropKind::Object}}}};
+        static FieldRows<1> active{{{{"bIsActive", PropKind::Bool}}}};
+        auto* sparks = emitter ? FieldView<1>(components, w, emitter, false).link(0) : nullptr;
         if (!sparks) continue;
+        if (!ready && !frame.read(w, manager, pawn)) return;
+        ready = true;
         float side;
         Vec3 origin;
         std::memcpy(&side, slot.at + slot.direction, sizeof side);
         std::memcpy(&origin, slot.at + slot.origin, sizeof origin);
-        place(w, manager, pawn, sparks, origin, side);
+        if (FieldView<1>(active, w, sparks, false).flag(0)) {
+            frame.place(w, sparks, origin, side);
+            continue;
+        }
+        // Inactive components still expose their transform to scripts and saves. Unused slots
+        // sit at the eye. Reuse that translation without evaluating any emitter angles.
+        if (!cached || std::memcmp(&origin, &last, sizeof last) || side != direction) {
+            last = origin;
+            direction = side;
+            const bool at_eye = !origin.x && !origin.y && !origin.z;
+            local = frame.local(at_eye ? Vec3{} : me_spark_place(origin, frame.camera, side));
+            cached = true;
+        }
+        w.set_vec(sparks, "Translation", local);
+        w.set_rot(sparks, "Rotation", frame.camera);
     }
 }
 

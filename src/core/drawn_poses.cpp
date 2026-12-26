@@ -26,6 +26,7 @@ void DrawnPoses::add(const PosePlan& plan, std::vector<BoneXform>& out) {
     if (count_ == jobs_.size()) jobs_.push_back(std::make_unique<Job>());
     auto& job = *jobs_[count_++];
     job.plan = plan;
+    job.bones = BoneSet::first(plan.mesh->bones.size());
     job.out = &out;
     out.resize(plan.mesh->bones.size());
     job.taken.store(false, std::memory_order_release);
@@ -38,6 +39,32 @@ void DrawnPoses::add(const PosePlan& plan, std::vector<BoneXform>& out) {
 #endif
 }
 
+void RetainedPose::settle() {
+    if (!plan_.mesh) return;
+    PoseWork work;
+    std::vector<BoneXform> local(plan_.mesh->bones.size());
+    evaluate_pose(plan_, BoneSet::first(local.size()), work, local.data());
+    compose_pose(*plan_.mesh, local, complete_);
+    plan_.mesh = nullptr;
+}
+
+void DrawnPoses::limit(std::vector<BoneXform>& out, const std::vector<uint8_t>& used, RetainedPose& retained) {
+    for (size_t i = 0; i < count_; ++i) {
+        auto& job = *jobs_[i];
+        if (job.out != &out) continue;
+        retained.save(job.plan);
+        // A game-thread settle may already have evaluated this job in full.
+        if (job.taken.load(std::memory_order_acquire)) return;
+        job.bones = {};
+        for (int b : used)
+            while (b >= 0 && !job.bones.has(b)) {
+                job.bones.set(b);
+                b = job.plan.mesh->bones[b].parent;
+            }
+        return;
+    }
+}
+
 void DrawnPoses::run(Work& work) {
     if (done_.load(std::memory_order_acquire) == count_) return;
     for (size_t i = 0; i < count_; ++i) {
@@ -45,14 +72,19 @@ void DrawnPoses::run(Work& work) {
         if (job.taken.exchange(true, std::memory_order_acq_rel)) continue;
         const auto& mesh = *job.plan.mesh;
         work.local.resize(mesh.bones.size());
-        evaluate_pose(job.plan, BoneSet::first(work.local.size()), work.pose, work.local.data());
-        compose_pose(mesh, work.local, *job.out);
+        evaluate_pose(job.plan, job.bones, work.pose, work.local.data());
+        auto& out = *job.out;
+        job.bones.each([&](size_t b) {
+            const int parent = mesh.bones[b].parent;
+            out[b] = parent >= 0 && size_t(parent) < b ? xform_mul(out[size_t(parent)], work.local[b]) : work.local[b];
+        });
 #if ME_HOST_CHECKS
         if (check.on) {
             ++check.poses;
-            check.bones += job.out->size();
-            for (size_t b = 0; b < job.out->size(); ++b)
-                check.wrong += std::memcmp(&(*job.out)[b], &job.expected[b], sizeof(BoneXform)) != 0;
+            check.bones += job.bones.count();
+            job.bones.each([&](size_t b) {
+                check.wrong += std::memcmp(&out[b], &job.expected[b], sizeof(BoneXform)) != 0;
+            });
             check.settled += &work == &game_work_;
         }
 #endif

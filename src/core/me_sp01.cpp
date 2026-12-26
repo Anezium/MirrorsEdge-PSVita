@@ -1418,6 +1418,7 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
     const auto* add = lk.find_class("TdGame.SeqAct_TdAddAdditionalAnimSets");
     const auto* skin = lk.find_class("Engine.SkeletalMeshComponent");
     const auto* change = lk.find_class("Engine.SeqAct_SetSkeletalMesh");
+    const auto* dummy_fire = lk.find_class("TdGame.SeqAct_TdDummyWeaponFire");
     auto& template_paths = work.template_paths;
     auto& sets = work.sets;
     auto& meshes = work.meshes;
@@ -1516,6 +1517,18 @@ bool retain_story_animations(Linker& lk, const Levels& packages, StoryTemplates&
         if (skin && o->is_a(skin) && in_level(o->outer)) {
             figure(apt::property(o, "SkeletalMesh").object());
             collect(o, "AnimSets", keep_set);
+        }
+        // A bodyless gun still needs its third-person socket before its first shot.
+        if (dummy_fire && o->is_a(dummy_fire) && !(o->flags & RF_ClassDefaultObject)) {
+            for (const auto* field : o->cls->all_props) {
+                if (field->pk != PropKind::Class) continue;
+                auto* type = apt::property(o, names().str(field->name).c_str()).object();
+                if (!type || type->kind != ObjKind::Class || !class_is_a(static_cast<Class*>(type), weapon)) continue;
+                if (auto* mesh = weapon_class_mesh(lk, static_cast<Class*>(type), false)) {
+                    keep_mesh(mesh);
+                    work.people.push_back(mesh);
+                }
+            }
         }
         if (change && o->is_a(change)) figure(apt::property(o, "NewSkeletalMesh").object());
         // A guard's template names the classes of what he carries. The shield of a riot policeman is no weapon and no part

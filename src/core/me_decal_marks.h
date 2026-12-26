@@ -14,6 +14,7 @@
 namespace amr {
 
 class World;
+struct PcMatrix;
 struct Object;
 
 // No marks of bullets, as before: ME_NO_BULLET_MARKS=1, no_bullet_marks.flag. The scripts then keep their decals without an end.
@@ -47,9 +48,10 @@ struct DecalMark {
     Object* receiver = nullptr;  // null for the BSP of a level
     int32_t picture = -1;        // in DecalMarks::pictures
     uint32_t order = 0;          // UDecalComponent::SortOrder: a later mark lies over an earlier one
-    bool moves = false, shown = true;
-    std::array<float, 16> birth{}, place{};  // LocalToWorld of the receiver, when it can move
-    std::vector<DecalCorner> born;   // as the receiver stood at birth
+    int moving_slot = -1;
+    // Dense storage swaps on erase. Keep the original draw order even for overlapping marks and overflow.
+    int newer = -1, older = -1;
+    bool shown = true;
     std::vector<DecalCorner> corners;
 };
 
@@ -66,11 +68,46 @@ public:
     void tick(Object* manager, float dt);
 
     const std::vector<DecalMark>& marks() const { return marks_; }
+    const DecalMark* newest() const { return newest_ < 0 ? nullptr : &marks_[newest_]; }
+    const DecalMark* older(const DecalMark& mark) const { return mark.older < 0 ? nullptr : &marks_[mark.older]; }
     // Changes when a mark comes, goes, moves or hides.
     uint32_t revision() const { return revision_; }
     size_t without_picture() const { return without_picture_; }
 
 private:
+    friend struct DecalMarksTest;
+    struct Entry { const Object* key = nullptr; int index = -1; };
+    std::vector<Entry> by_component_;
+    size_t slot(const Object* key) const;
+    void insert(DecalMark mark);
+    void erase(int index);
+    int newest_ = -1;
+
+    struct Placement {
+        Vec3 location, scale3, pivot, translation, relative_scale3;
+        Rot3 rotation, relative_turn;
+        float scale, relative_scale;
+        uint32_t absolute;
+        PcMatrix matrix() const;
+    };
+    struct MovingMark {
+        int index;
+        std::array<float, 16> inv_birth;
+        bool invertible;
+        std::array<float, 16> place;
+        std::vector<DecalCorner> born;
+    };
+    struct ReceiverWatch {
+        int count = 0, moving = 0;
+        bool shown = true, dirty = false, live = false, changed = false;
+        Placement last{};
+        std::array<float, 16> place{};
+    };
+    std::unordered_map<Object*, ReceiverWatch> receivers_;
+    std::vector<MovingMark> moving_;
+    uint64_t cached_gen_ = 0;
+    const Property* active_ = nullptr;
+    int decal_off_ = 0, life_off_ = 0, stride_ = 0;
     bool lies(const Object* component) const;
     void follow();
     World& world_;

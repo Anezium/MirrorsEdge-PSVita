@@ -33,12 +33,22 @@ struct SkinPalette {
         }
         finish();
     }
+    template <class Matrix>
+    void build_used(const AliceMesh& mesh, Matrix matrix) {
+        if (mesh.used_bones.empty()) return build(mesh.bones.size(), matrix);
+        bones.resize(mesh.bones.size());
+        for (const auto i : mesh.used_bones) {
+            const Mat4 m = matrix(i);
+            std::memcpy(bones[i].position, m.m, sizeof m.m);
+        }
+        finish(&mesh.used_bones);
+    }
     void build(const std::vector<Mat4>& palette) {
         build(palette.size(), [&](size_t i) -> const Mat4& { return palette[i]; });
     }
 
 private:
-    void finish();
+    void finish(const std::vector<uint8_t>* used = nullptr);
 };
 
 // Skin [begin, end) into write-only memory. Every byte of each vertex is

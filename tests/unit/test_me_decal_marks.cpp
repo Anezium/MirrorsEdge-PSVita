@@ -117,3 +117,45 @@ TEST(me_decal_marks_shine_goes_with_the_eye) {
     one.power = 0;
     CHECK_EQ(seen(0, 100), 1.f);
 }
+
+#include "core/world.h"
+namespace amr {
+struct DecalMarksTest {
+    static void add(DecalMarks& set, Object* component, Object* receiver, unsigned order) {
+        DecalMark mark;
+        mark.component = component;
+        mark.receiver = receiver;
+        mark.order = order;
+        mark.picture = 0;
+        mark.corners.resize(33);
+        set.insert(std::move(mark));
+    }
+    static bool has(const DecalMarks& set, Object* component) { return set.lies(component); }
+};
+}
+
+TEST(me_decal_marks_probe_clusters_swaps_and_overflow) {
+    Linker linker;
+    Vm vm(linker);
+    World world(linker, vm);
+    DecalMarks set(world);
+    std::vector<Object> objects(402);
+    for (unsigned i = 0; i < 400; ++i)
+        DecalMarksTest::add(set, &objects[i], &objects[400 + i % 2], i);
+    for (unsigned i = 0; i < 400; i += 5) set.detached(&objects[i]);
+    set.detached(&objects[400]);
+    for (unsigned i = 0; i < 400; ++i)
+        CHECK_EQ(DecalMarksTest::has(set, &objects[i]), bool(i % 2 && i % 5));
+    unsigned expected = 399, count = 0, corners = 0;
+    for (auto* mark = set.newest(); mark; mark = set.older(*mark)) {
+        while (!(expected % 2 && expected % 5)) --expected;
+        CHECK_EQ(mark->order, expected--);
+        if (corners + mark->corners.size() <= 4096) corners += unsigned(mark->corners.size());
+        ++count;
+    }
+    CHECK_EQ(count, 160u);
+    CHECK_EQ(corners, 4092u);
+    set.detached(&objects[401]);
+    CHECK(!set.newest());
+    CHECK(set.marks().empty());
+}
