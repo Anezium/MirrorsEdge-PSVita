@@ -7193,6 +7193,20 @@ TEST(me_subway_switch_disconnects_the_powered_fence) {
         amrtest::skip("needs chapter 4 in ME_STORY_STAGE");
         return;
     }
+    const char* start = "Start_subway_after";
+    if (const auto* table = std::getenv("ME_STORY_TABLE")) {
+        std::ifstream rows(table);
+        campaign::add_chapters(rows);
+        const auto* spec = campaign::chapter_for_id("SP04");
+        const auto* cp = spec ? spec->checkpoint(start) : nullptr;
+        CHECK(cp);
+        if (!cp) return;
+        const auto scene = "sp04/" + spec->provider_dir(cp->zone) + "/scene/" + spec->persistent + ".vsc";
+        if (!std::filesystem::exists(std::filesystem::path(stage) / scene)) {
+            amrtest::skip("needs %s in ME_STORY_STAGE", scene.c_str());
+            return;
+        }
+    }
     // Use the same movement settings as the console and me_auto_player.
     struct ConsoleMovement {
         float step = std::exchange(me_fall_step, 1.f / 60);
@@ -7205,7 +7219,6 @@ TEST(me_subway_switch_disconnects_the_powered_fence) {
         }
     } movement;
     vita::Sp01VitaSession game;
-    const char* start = "Start_subway_after";
     if (!start_story(game, "SP04", start)) return;
     core_natives_seed(1);
     auto& scene = game.story().scene;

@@ -225,6 +225,49 @@ TEST(me_audio_pc_cue_uses_sound_group_and_float_distributions) {
     CHECK_NEAR(captured.nodes[0].pitch_max, 1.2, 1e-5);
 }
 
+// A wave of this size plays from a stream. A game whose read thread did not start leaves it out rather than hold it whole.
+TEST(me_audio_without_its_read_thread_a_long_song_stays_silent) {
+    std::string error;
+    auto pkg = Package::load("TestPC", PcWave().bytes, &error);
+    CHECK(pkg != nullptr);
+    Class cue_type, wave_type;
+    cue_type.name = names().make("SoundCue");
+    wave_type.name = names().make("SoundNodeWave");
+    Property first;
+    first.name = names().make("FirstNode"); first.pk = PropKind::Object;
+    cue_type.own_props = {&first};
+    Object wave, cue;
+    wave.cls = &wave_type; wave.package = pkg.get(); wave.name = names().make("Song");
+    Object* ref = &wave;
+    cue.cls = &cue_type; cue.package = pkg.get(); cue.props = reinterpret_cast<uint8_t*>(&ref);
+    AudioCueInfo captured;
+    CHECK(audio_capture_cue(&cue, &captured) && captured.nodes.size() == 1);
+    if (captured.nodes.size() != 1) return;
+    for (const uint32_t blocks : {37973u, 700u})
+        for (bool thread : {false, true}) {
+            const bool song = blocks > 700;
+            amrtest::TempDir dir("me-song-XXXXXX");
+            const uint32_t bytes = 2 * blocks * 260;
+            CHECK_EQ(bytes > (16u << 20), song);
+            CHECK(audio_write_bank(dir.path + "/audio.vap", {{captured.nodes[0].wave_package, captured.nodes[0].wave_object, "ima", {},
+                                   "music", 44100, 2, blocks * 512, bytes, 0, 0, 1.f, 1.f}}, {}, std::vector<uint8_t>(bytes)));
+            Linker lk;
+            Vm vm(lk);
+            World world(lk, vm);
+            AudioRuntimeOptions options;
+            options.asset_dir = dir.path;
+            options.threaded = thread;
+            AudioRuntime runtime(lk, world, vm);
+            CHECK(runtime.initialize(options, &error));
+            CHECK_EQ(runtime.preload_cue(&cue), thread || !song);
+            CHECK_EQ(runtime.stats().errors, !thread && song ? 1 : 0);
+            CHECK_EQ(runtime.stats().game_thread_reads, !thread && !song ? 1 : 0);
+            // With the thread: the first chunk of the song, and the same of the shorter one, which also streams.
+            CHECK_EQ(runtime.mixer().encoded_bytes(), thread ? size_t(2 * 64 * 260) : song ? size_t(0) : size_t(bytes));
+            runtime.shutdown_output();
+        }
+}
+
 TEST(me_audio_pc_random_keeps_weights_aligned_across_empty_and_shared_slots) {
     std::string error;
     auto pkg = Package::load("TestPC", PcWave().bytes, &error);
