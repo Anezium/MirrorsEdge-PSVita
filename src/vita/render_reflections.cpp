@@ -157,6 +157,7 @@ bool Renderer::bind_mirror(MirrorState& state, const MirrorLook& look, bool glas
     const auto& f = m.fragment[vertex_light ? 2 : int(srgb)][look.opacity[2] > 0];
     if (state.vp != m.vs[vertex_light]) {
         state.vp = m.vs[vertex_light];
+        ++surface_counts_.vp;
         sceGxmSetVertexProgram(context_, state.vp);
         void* vertex = nullptr;
         if (sceGxmReserveVertexDefaultUniformBuffer(context_, &vertex) < 0 || !vertex) return false;
@@ -166,6 +167,7 @@ bool Renderer::bind_mirror(MirrorState& state, const MirrorLook& look, bool glas
     }
     if (state.fp != f.fs[glass]) {
         state.fp = f.fs[glass];
+        ++surface_counts_.fp;
         sceGxmSetFragmentProgram(context_, state.fp);
         // Texture unit numbers belong to the selected program.
         state.picture = state.sky = state.light = nullptr;

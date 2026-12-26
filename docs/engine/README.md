@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 185)
+## Optimisations (`perf`, 186)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -139,6 +139,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Remove a level in one pass over the native tables](perf-level-removal-set.md) | engine | host-proven | Removing a level took up to 52.8 million host instructions on the Flight route. |
 | [Replace a hot script function by C++ only when its bytecode is recognised](perf-vm-verified-fast-bodies.md) | engine | host-proven | A few small script functions run hundreds of times per frame, for example the predicates that ask whether a bot is walking or whether input is ignored. |
 | [Retire streamed GPU submissions by bank](perf-gpu-pipeline.md) | engine | proposed | The render owner already overlaps skinning and LOD selection with the preceding picture. |
+| [Reuse distortion fields and reflection programs across consecutive draws](perf-distortion-and-reflections.md) | engine | host-proven | Four draws on Avenue bound the same displacement field four times and shared one set of buffers with the preceding frame. |
 | [Reuse mover transforms and level indices](perf-mover-bindings.md) | engine | host-proven | E3 synchronizes 221 bindings every snapshot. |
 | [Reuse ordered object offsets when copying animation trees](perf-template-offsets.md) | engine | host-proven | Each bot can copy a large animation graph while its factory tick is still running. |
 | [Reuse reference layouts when validating metadata for partial detach](perf-detach-reference-layout.md) | engine | host-proven | A streamed level with script fields stalls the game thread during departure. |

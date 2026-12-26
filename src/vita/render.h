@@ -19,6 +19,7 @@
 #include "vita/fall_picture.h"
 #include "vita/flare_picture.h"
 #include "vita/mirror_file.h"
+#include "vita/render_surfaces.h"
 #include "vita/hit_picture.h"
 #endif
 
@@ -635,7 +636,7 @@ private:
     std::vector<uint16_t> ui_sticky_;    // prewarmed pages kept resident when room allows
     std::string ui_load_error_;
     bool ui_target_logged_ = false;
-    void set_vertex_matrix(const float m[16], bool lit = false, bool vertex_light = false,
+    bool set_vertex_matrix(const float m[16], bool lit = false, bool vertex_light = false,
                            float emission = 0.f);
     // Character draws: one vertex uniform block (WVP plus the instance's probe
     // light) and one fragment block (tint, transfer flag, alpha cutoff).
@@ -1066,6 +1067,15 @@ private:
             void add(uint64_t us) { total += us; if (us > peak) peak = us; ++count; }
         } finish, fence, indices, hud, present;
     } pipe_times_;
+    // Totals on the render thread, printed once with the pipeline report.
+    struct SurfaceCounts {
+        unsigned frames = 0, moving = 0, move_uploads = 0;
+        unsigned panes = 0, clipped = 0, field_draws = 0, field_binds = 0, field_uploads = 0;
+        unsigned matrices = 0, waits = 0;
+        unsigned reflected = 0, repeated = 0, vp = 0, fp = 0;
+        unsigned second = 0, second_vp = 0, second_fp = 0;
+        PipelineTimes::Cost resolve, mirror;
+    } surface_counts_;
     void release_pipeline();
     void report_pipeline();
     void acquire_frame();
@@ -1448,7 +1458,7 @@ private:
         const SceGxmProgramParameter *matrix=nullptr, *emission=nullptr, *u=nullptr, *v=nullptr;
     } motion_[2];
     bool create_motion(LogFn log);
-    void move_surface(const SurfaceMotion& motion, bool vertex, float emission, const float* wvp, int mover);
+    void move_surface(MotionUniforms& last, const SurfaceMotion& motion, bool vertex, float emission, const float* wvp, int mover);
     struct DistortionPass {
         Program add, apply;
         SceGxmFragmentProgram *accumulate=nullptr, *resolve=nullptr;
@@ -1458,13 +1468,22 @@ private:
             MemBlock block;
             SceGxmColorSurface color{};
             SceGxmTexture texture{};
-        } opaque, sum;
-        MemBlock fields;
+        };
+        struct Bank {
+            Target opaque, sum;
+            MemBlock fields;
+            FieldUploads uploads;
+        } bank[2];
+        DistortionBanks use;
+        unsigned active = 0;
         SceGxmRenderTarget* target=nullptr;
         std::vector<SceneBlendOrder> draws;
         bool attempted=false;
     } bend_;
+    bool surface_visible(size_t index, int mover, const float* wvp);
     bool create_distortion();
+    bool create_distortion_bank(DistortionPass::Bank& bank);
+    void release_distortion_bank(DistortionPass::Bank& bank);
     void draw_distortion(const std::vector<SceneDraw>& draws, const float* wvp, SceGxmCullMode front, bool wide);
     void release_surfaces();
 #endif
