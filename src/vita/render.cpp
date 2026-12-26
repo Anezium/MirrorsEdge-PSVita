@@ -4597,6 +4597,16 @@ void Renderer::retire_after_lod(uint64_t* wait_start) {
     retire();
 }
 
+#ifdef ME_VITA
+// Failed submissions have no reliable notification. Drain before unwinding,
+// keeping this exceptional wait separate from normal frame retirement.
+[[noreturn, gnu::cold, gnu::noinline]]
+static void fail_submission(SceGxmContext* context, const char* message) {
+    sceGxmFinish(context);
+    throw std::runtime_error(message);
+}
+#endif
+
 void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                           const particles::VisualFrame* particle_frame, bool particle_probe,
                           const std::vector<UiView>* ui, const std::string* language,
@@ -5607,10 +5617,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     const int queued = sceGxmDisplayQueueAddEntry(shown, drawn, &data);
 #ifdef ME_VITA
     pipe_times_.present.add(sceKernelGetProcessTimeWide() - queue_start);
-    if (pipe_ && queued < 0) {
-        sceGxmFinish(context_);
-        throw std::runtime_error("GPU pipeline display submission failed");
-    }
+    if (pipe_ && queued < 0) fail_submission(context_, "GPU pipeline display submission failed");
 #else
     (void)queued;
 #endif
@@ -5643,10 +5650,8 @@ void Renderer::end_scene(GpuScene::Id id, bool last, const SceGxmNotification* v
         auto& v = pipe_->vertex[bank];
         auto& f = pipe_->fragment[bank];
         if (last) v.value = f.value = serial;
-        if (sceGxmEndScene(context_, last ? &v : nullptr, last ? &f : nullptr) < 0) {
-            sceGxmFinish(context_);
-            throw std::runtime_error("GPU pipeline scene submission failed");
-        }
+        if (sceGxmEndScene(context_, last ? &v : nullptr, last ? &f : nullptr) < 0)
+            fail_submission(context_, "GPU pipeline scene submission failed");
         if (last) {
             pipe_->serial.submit(serial);
             waited_previous_frame_ = false;
