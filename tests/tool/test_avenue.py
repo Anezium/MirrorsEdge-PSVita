@@ -56,10 +56,10 @@ class Avenue(unittest.TestCase):
         self.assertNotEqual(a[265], b[265])
         self.assertEqual(len(off), len(on))
         self.assertGreater(len(off), 944)
-        self.assertEqual([x["tick"] for x in off], [x["tick"] for x in on])
+        self.assertEqual([x["frame"] for x in off], [x["frame"] for x in on])
 
         def first_change(keys):
-            return next(int(x["frame"]) for x, y in zip(off, on) if any(x[k] != y[k] for k in keys))
+            return next((int(x["frame"]) for x, y in zip(off, on) if any(x[k] != y[k] for k in keys)), None)
 
         self.assertEqual(first_change(off[0]), 943)
         self.assertEqual(first_change(("vel_x", "vel_y")), 943)

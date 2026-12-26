@@ -215,7 +215,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 422)
+## Behaviour of the original engine (`rule`, 423)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -558,6 +558,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Hits on fixed objects take effect later, and a guard's gun turns red before a disarm](rule-weapon-tick.md) | game | host-proven | A bullet on a wall left no dust and no sound. |
 | [How far a guard fights and the times of his bursts come from the weapon in his hand](rule-guard-weapon-ranges.md) | game | host-proven | A guard judged before he held his weapon kept the burst times of his class until his range changed. |
 | [LineOfSightTo looks at the middle, the head and two corners of a body](rule-controller-line-of-sight.md) | game | host-proven | The pilot of a helicopter saw the player later than on the PC when she was partly hidden. |
+| [Measure first-person light and trace the street crowd's effect on landing](rule-avenue-arm-light-and-crowd.md) | game | host-proven | Two g25 Vita observations concerned the Avenue route. |
 | [No guard plans a way over a mantle link](rule-no-guard-takes-a-mantle-link.md) | game | host-proven | Chapter 3 has a `MantleReachSpec` on its roof (`Cranes_Roof_Spt`), a link over a cover. |
 | [On a bar, a beam, a ledge walk and a cable she moves by the numbers of the PC](rule-bar-beam-and-cable-against-the-pc.md) | game | host-proven | The bench read the rest of Faith's moves whole. |
 | [On a ladder and on a ledge she moves by the numbers of the PC](rule-ladder-and-ledge-against-the-pc.md) | game | host-proven | The PC function bench put the ticks of Faith's moves beside those of the PC program. |
