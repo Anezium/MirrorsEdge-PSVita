@@ -1476,6 +1476,27 @@ inline unsigned streams(const Program& p, int count) {
     return bound;
 }
 
+// A colour painted on the mesh needs no UV chart. Only move a linear RGB
+// product to the vertices: an arbitrary function of interpolated colours
+// need not agree with the interpolation of that function.
+inline std::optional<Vec> vertex_emission(const Program& p) {
+    if (!p.complete() || p.emitter || p.color < 0 || p.color != p.emission || p.alpha >= 0 ||
+        p.glow >= 0 || !p.textures.empty() || !p.cubes.empty() || streams(p,4) != vertex_input) return {};
+    const auto& product = p.code[p.color];
+    if (product.op != Op::Multiply) return {};
+    auto rgb = [&](int i) -> const Node& {
+        const auto& n = p.code[i];
+        return n.op == Op::Mask && n.b == 7 ? p.code[n.a] : n;
+    };
+    const auto& a = rgb(product.a);
+    const auto& b = rgb(product.b);
+    const auto* scale = a.op == Op::Vertex ? &b : b.op == Op::Vertex ? &a : nullptr;
+    if (!scale || scale->op != Op::Constant || scale->width == 2) return {};
+    for (int k = 0; k < 3; ++k)
+        if (!(scale->value[k] >= 0 && scale->value[k] <= 65504)) return {};
+    return scale->value;
+}
+
 // Haze cards multiply the frame by a graph of the pixel depth alone. Reduce
 // it to 1 + slope * max(depth - start, 0), or nothing if it is anything else.
 struct DepthGain { float slope, start; };

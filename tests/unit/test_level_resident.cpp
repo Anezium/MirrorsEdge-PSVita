@@ -359,6 +359,35 @@ TEST(level_resident_every_lod_range_matches_original_sidecars) {
                 (unsigned long long)ranges, (unsigned long long)indices, (unsigned long long)stored);
 }
 
+TEST(level_resident_shard_emission_ramp) {
+    const char* stage = std::getenv("ME_SHARD_STAGE");
+    if (!stage) { amrtest::skip("set ME_SHARD_STAGE to the packed Shard chapter"); return; }
+    const auto path = (std::filesystem::path(stage)/"levels.vlp").string();
+    Host host;
+    Resident display(host);
+    std::string why;
+    if (!display.open(path, 80*MiB, true, options(), nullptr, why) ||
+        !display.update({"Scraper_Ext_Lgts","Scraper_Heli_Bac"}, {}, [] {}, why))
+        throw std::runtime_error(why);
+    SceneData scene;
+    std::vector<unsigned> textures;
+    display.assemble(scene,textures);
+    unsigned seen = 0;
+    for (const auto* chunk : display.visible()) for (auto draw : chunk->scene.draws) {
+        chunk->move(draw);
+        if (draw.material_index < 0) continue;
+        const auto& m = scene.materials.at(draw.material_index);
+        if (m.name != "L_Skydome.Skydomes.M_Skydome_SP09" && m.name != "L_Skydome.Skydomes.M_Skydome_Night") continue;
+        ++seen;
+        const auto id = textures.at(scene.lightmaps.at(draw.lightmap_index).texture_index);
+        const auto& image = display.directory().images.at(id);
+        CHECK(!image.light && !image.desc.swizzled);
+        CHECK(image.desc.format == uint8_t(amr::TextureFormat::RGB9E5));
+        CHECK(display.image_data(id) != nullptr);
+    }
+    CHECK_EQ(seen,2u);
+}
+
 TEST(level_resident_flight_three_runs_and_continue) {
     const char* path = std::getenv("ME_LEVEL_PACK");
     if (!path) { amrtest::skip("set ME_LEVEL_PACK to the Flight display pack"); return; }

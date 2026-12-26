@@ -4,6 +4,7 @@
 #include "core/level_collision.h"
 #include "core/native_retention.h"
 #include "packed_image.h"
+#include "me_lightmaps.h"
 #include "scene_weld.h"
 #include "level_budget.h"
 #include "vita/level_pack.h"
@@ -204,7 +205,12 @@ struct Pack {
             d.refs.push_back(id);
             texture_masks[id] |= mask;
         }
-        for (const auto& lm : mapped.lightmaps) d.images.at(d.refs.at(l.first + lm.texture_index)).light = 1;
+        // A stand-alone vertex colour ramp is a tiny linear texture. The
+        // shader still reads it through the second sampler. A page shared
+        // with any irradiance chart stays in the tiled light pool.
+        for (const auto& lm : mapped.lightmaps)
+            if (lm.name != me::kVertexEmissionRamp)
+                d.images.at(d.refs.at(l.first + lm.texture_index)).light = 1;
         std::vector<SceneVertex> vertices;
         std::vector<SceneDraw> draws;
         packing::weld(mapped, lod, draws, vertices);
