@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "../../tools/me_audio_channels.h"
 #include "core/audio_limit.h"
 #include "core/audio_data.h"
 #include "core/audio_ring.h"
@@ -2054,6 +2055,109 @@ TEST(me_audio_mono_dialogue_and_sfx_keep_stereo_beds) {
             CHECK(pcm == stereo);
         }
     }
+}
+
+TEST(me_audio_cook_original_mono_and_stereo_are_bit_exact) {
+    for (int channels : {1, 2}) {
+        for (auto category : {"sfx", "ambience"}) {
+            AudioWaveInfo w;
+            w.codec = AudioCodec::OggVorbis;
+            w.channels = channels;
+            w.sample_rate = 44100;
+            w.category = category;
+            std::vector<int16_t> pcm = {-32768, 32767, 1, -3, 10, 11, -29, -30};
+            auto old = w;
+            auto expected = pcm;
+            old.pcm_frames = uint32_t(expected.size() / channels);
+            audio_cook_channels(old, expected);
+            std::vector<float> surround;
+            CHECK(me_cook::prepare_channels(w, pcm, surround));
+            CHECK_EQ(w.channels, old.channels);
+            CHECK_EQ(w.pcm_frames, old.pcm_frames);
+            CHECK(pcm == expected);
+        }
+    }
+}
+
+namespace {
+void check_surround(const std::string& layout) {
+    AudioWaveInfo w;
+    w.category = "sfx";
+    w.sample_rate = 44100;
+    w.codec = AudioCodec::OggVorbis;
+    w.channels = int(layout.size());
+    const size_t n = layout.size();
+    // One isolated pulse per speaker. B denotes a channel shared by both ears.
+    std::vector<float> input(n * n);
+    for (size_t i = 0; i < n; ++i) input[i * n + i] = 0.5f;
+    std::vector<int16_t> pcm;
+    CHECK(me_cook::prepare_channels(w, pcm, input));
+    resample_mono(w, pcm);
+    CHECK_EQ(w.channels, 2);
+    CHECK_EQ(w.pcm_frames, n);
+    CHECK_EQ(w.sample_rate, 44100);
+    CHECK_EQ(pcm.size(), 2 * n);
+    if (pcm.size() != 2 * n) return;
+    for (size_t i = 0; i < n; ++i) {
+        const double left = pcm[2*i], right = pcm[2*i+1];
+        CHECK((left > 0) == (layout[i] != 'R'));
+        CHECK((right > 0) == (layout[i] != 'L'));
+        if (layout[i] == 'B') CHECK_EQ(left, right);
+        CHECK(std::abs((left*left + right*right) / (16384.*16384.) - 1.) < 0.0002);
+    }
+}
+}
+
+TEST(me_audio_cook_quad_vorbis) { check_surround("LRLR"); }
+TEST(me_audio_cook_51_vorbis) { check_surround("LBRLRB"); }
+TEST(me_audio_cook_remaining_vorbis_layouts) {
+    for (auto layout : {"LBR", "LBRLR", "LBRLRBB", "LBRLRLRB"}) check_surround(layout);
+}
+
+TEST(me_audio_cook_surround_shares_peak_gain_across_time_and_sides) {
+    for (int n = 3; n <= 8; ++n) {
+        AudioWaveInfo w;
+        w.codec = AudioCodec::OggVorbis;
+        w.channels = n;
+        std::vector<float> input(n * 4);
+        for (int i = 0; i < n; ++i) {
+            input[n + i] = 1.25f;
+            input[2*n + i] = -1.25f;
+            input[3*n + i] = 0.625f;
+        }
+        input[0] = 0.25f;
+        std::vector<int16_t> pcm;
+        CHECK(me_cook::prepare_channels(w, pcm, input));
+        CHECK_EQ(pcm.size(), 8u);
+        if (pcm.size() != 8) return;
+        CHECK(pcm[0] > 0 && pcm[0] < 8192);
+        CHECK_EQ(pcm[1], 0);
+        for (int side : {0, 1}) {
+            CHECK_EQ(pcm[2 + side], 32767);
+            CHECK_EQ(pcm[4 + side], -32767);
+            CHECK(std::abs(pcm[6 + side] - 16384) <= 1);
+        }
+    }
+}
+
+TEST(me_audio_cook_rejects_unknown_speaker_orders_and_malformed_frames) {
+    AudioWaveInfo w;
+    std::vector<int16_t> pcm;
+    std::vector<float> input(4);
+    w.channels = 4;
+    w.codec = AudioCodec::Pcm16;
+    CHECK(!me_cook::supported_layout(w));
+    w.codec = AudioCodec::OggVorbis;
+    for (int n : {0, 9}) {
+        w.channels = n;
+        CHECK(!me_cook::supported_layout(w));
+    }
+    w.channels = 6;
+    CHECK(!me_cook::prepare_channels(w, pcm, input));
+    w.channels = 4;
+    input[1] = std::numeric_limits<float>::quiet_NaN();
+    CHECK(!me_cook::prepare_channels(w, pcm, input));
+    CHECK(pcm.empty());
 }
 
 TEST(me_audio_cook_native_rates_and_forced_exports) {
