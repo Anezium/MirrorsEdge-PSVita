@@ -41,10 +41,13 @@ for sampled or Fresnel alpha. Only a positive opacity power needs the facing cal
 Vision is excluded by the packer and the runtime, so the variable emission is zero in every variant.
 The vertex program computes the mirrored eye direction. The division that projects it into the
 image stays per pixel to preserve the direction across large triangles. Keep the sky and subtraction
-of its mean in float. Only the atlas display transfer uses half.
+of its mean in float. Both paths use half for the final light product. The atlas also uses half
+for its display transfer. The vertex program applies the constant exposure before interpolation
+of the vertex light, with a factor of one for atlas coordinates.
 
-Consecutive opaque draws of the same static material and light map reuse their programs, textures
-and uniforms. Each draw still sets both vertex streams. A different vertex program ends the run.
+Within a run of reflections, reuse programs, textures, uniforms and vertex streams until their
+inputs change. A different fragment program invalidates its texture units. The opaque and glass
+passes have separate state. An intervening ordinary draw or particle ends a run.
 Glass keeps its depth order. The extra patcher storage is 16 KiB each for the buffer and fragment
 instructions when reflections are enabled.
 
@@ -64,29 +67,42 @@ or alpha draw. It creates no extra scene or draw. Both vertex and atlas lighting
 ## Proof
 The guarded inverse length leaves a zero-filled turn at zero. Both cross products vanish, giving
 the identity frame. `me_mirror_zero_turn_has_the_identity_frame` checks the resulting direction.
-Against d963ad136 the primary vertex instruction count drops from 35 to 31. The combined 120-word
+Against d963ad136 the primary vertex instruction count drops from 35 to 32. The combined 120-word
 fragment program becomes the following variants. Counts are 64-bit instruction words in each GXP.
 
 | Lighting | Sampled alpha | Fresnel alpha | Office E2 draws, sampled / Fresnel |
 | --- | ---: | ---: | ---: |
 | Linear atlas | 33 | 45 | 2 / 0 |
 | sRGB atlas | 42 | 53 | 2,396 / 0 |
-| Vertex light | 41 | 53 | 2,143 / 13 |
+| Vertex light | 40 | 51 | 2,143 / 13 |
 
 The host transfer check sweeps 196,608 inputs from −1 through nearly 2. The largest difference from
-the float transfer is one 8-bit step. The shader tool reproduces all 183 GXP files byte for byte.
+the float transfer is one 8-bit step. The lighting test checks the final half products and
+interpolated exposure within one step. On an Office sweep of 417,144 combinations of material
+coefficients, base intensities and sky samples, rounding the whole response to half instead
+gave errors up to 11 steps. Using half for the octahedral projection added one or two words.
+The shader tool reproduces all 183 GXP files byte for byte.
 
 The Office E2 cook with shared textures reproduced all 528 g21 files byte for byte with and without
 `--mirrors`. The one-zone packing fixture reproduced the 76,292,660-byte VLP3. Its 3,905,704-byte sidecar
 covers 4,554 source draws, 369 material and texture pairs and 209 images in nine levels.
 The 571,816 image bytes include alignment. The runtime frame pool needs four bytes per vertex of capacity.
 
-A one-zone replay on d963ad136 reproduces 4,554 eligible draws. In the opaque sort with glass
-counted separately, 913 draws need full reflection bindings. With the strong filter, 2,772 draws
-use reflection shaders and 628 need full bindings. With the Flight pattern list, the counts are
-4,538 / 901 and 2,769 / 625 respectively. Each pair of cooks with and without `--mirrors` yields
-identical VLP bytes. These counts describe the source draws before visibility, LOD and batching.
-Filtering changes shader selection and leaves the total number of scene draws unchanged.
+Replay the one-zone Office pack in opaque sort order without lamps, replacement materials,
+visibility, LOD or batching. The 256 glass draws are included in the total reflection count and
+excluded from the state counts because camera distance determines their order.
+
+| Cook and switch | Reflections | Opaque | Vertex binds | Fragment binds | Material uploads |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Office, d963ad136 | 4,554 | 4,298 | 4,298 | 4,298 | 4,298 |
+| Office, all | 4,554 | 4,298 | 83 | 83 | 641 |
+| Office, strong | 2,772 | 2,516 | 148 | 148 | 365 |
+| Flight patterns, all | 4,538 | 4,282 | 88 | 88 | 629 |
+| Flight patterns, strong | 2,769 | 2,513 | 146 | 146 | 362 |
+
+Each pair of cooks with and without `--mirrors` yields identical VLP bytes. Filtering changes
+shader selection and leaves the total number of scene draws unchanged. More ordinary draws can
+interrupt a run, so the filtered pass can bind the reflection programs more often.
 
 `me_mirror_` tests check the graph, BC1 reconstruction, scalar glass opacity, frame axes, bad files and
 the disabled selector. Set `ME_REFLECTION_SCENE` to an Office E2 scene with the optional tables. For the

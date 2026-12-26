@@ -24,9 +24,7 @@ float4 main(float2 vTexcoord : TEXCOORD0,
             float3 vMirror : TEXCOORD2,
             uniform sampler2D tex,
             uniform sampler2D texSky,
-#if VERTEX_LIGHT
-            uniform float uExposure,
-#else
+#if !VERTEX_LIGHT
             uniform sampler2D texLm,
 #endif
 #if FRESNEL
@@ -57,9 +55,9 @@ float4 main(float2 vTexcoord : TEXCOORD0,
     // Keep cancellation against the baked mean in float.
     base += (uMirrorAt + base * uMirrorBy) * delta;
 #if VERTEX_LIGHT
-    c.rgb = pow(max(base, 0.0), 1.0/2.2) * vLightmap.rgb * uExposure;
+    c.rgb = (half3)pow(max(base, 0.0), 1.0/2.2) * (half3)vLightmap.rgb;
 #else
-    c.rgb = encodeXbox(base * tex2D(texLm, vLightmap.xy).rgb);
+    c.rgb = encodeXbox((half3)base * (half3)tex2D(texLm, vLightmap.xy).rgb);
 #endif
     return c;
 }

@@ -90,9 +90,7 @@ bool Renderer::create_mirrors(const std::string& path, const std::vector<Sha256D
             f.by = param("uMirrorBy");
             f.mean = param("uSkyMean");
             if (!f.tint || !f.at || !f.by || !f.mean || !sampler("tex", f.picture) || !sampler("texSky", f.sky)) return false;
-            if (mode == 2) {
-                if (!(f.exposure = param("uExposure"))) return false;
-            } else if (!sampler("texLm", f.light)) return false;
+            if (mode != 2 && !sampler("texLm", f.light)) return false;
             if (angle && !(f.opacity = param("uOpacity"))) return false;
             for (int i = 0; i < 2; ++i)
                 if (sceGxmShaderPatcherCreateFragmentProgram(patcher_, f.program.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
@@ -151,33 +149,48 @@ void Renderer::place_mirrors() {
     }
 }
 
-// The caller sets culling and both vertex streams, which can change within one material.
-bool Renderer::bind_mirror(const MirrorLook& look, bool glass, bool vertex_light, const float wvp[16], const Camera& camera,
-                           const float tint[4], bool srgb, const SceGxmTexture* picture, const SceGxmTexture* light_map) {
+// A material change can leave both programs and the sky in place. The eye and
+// transform are constant for every static surface in the pass.
+bool Renderer::bind_mirror(MirrorState& state, const MirrorLook& look, bool glass, bool vertex_light, const float wvp[16],
+                           const Camera& camera, const float tint[4], bool srgb, const SceGxmTexture* picture) {
     auto& m = mirrors_;
     const auto& f = m.fragment[vertex_light ? 2 : int(srgb)][look.opacity[2] > 0];
-    void *vertex = nullptr, *fragment = nullptr;
-    sceGxmSetVertexProgram(context_, m.vs[vertex_light]);
-    sceGxmSetFragmentProgram(context_, f.fs[glass]);
-    if (sceGxmReserveVertexDefaultUniformBuffer(context_, &vertex) < 0 || !vertex ||
-        sceGxmReserveFragmentDefaultUniformBuffer(context_, &fragment) < 0 || !fragment) return false;
-    const float eye[3] = {camera.x, camera.y, camera.z};
+    if (state.vp != m.vs[vertex_light]) {
+        state.vp = m.vs[vertex_light];
+        sceGxmSetVertexProgram(context_, state.vp);
+        void* vertex = nullptr;
+        if (sceGxmReserveVertexDefaultUniformBuffer(context_, &vertex) < 0 || !vertex) return false;
+        const float eye[4] = {camera.x, camera.y, camera.z, vertex_light ? vertex_exposure_ : 1.f};
+        sceGxmSetUniformDataF(vertex, m.wvp, 0, 16, wvp);
+        sceGxmSetUniformDataF(vertex, m.eye, 0, 4, eye);
+    }
+    if (state.fp != f.fs[glass]) {
+        state.fp = f.fs[glass];
+        sceGxmSetFragmentProgram(context_, state.fp);
+        // Texture unit numbers belong to the selected program.
+        state.picture = state.sky = state.light = nullptr;
+        state.light_unit = f.light;
+    }
+    void* fragment = nullptr;
+    if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &fragment) < 0 || !fragment) return false;
     const float exposure = vertex_light ? 1.f : exposure_;
     const float at[3] = {look.at[0] * exposure, look.at[1] * exposure, look.at[2] * exposure};
     // Vertex lighting restores exposure after gamma, exactly once.
     float base[4] = {tint[0],tint[1],tint[2],tint[3]};
     if (vertex_light && vertex_exposure_ > 0) for (int k = 0; k < 3; ++k) base[k] /= vertex_exposure_;
-    sceGxmSetUniformDataF(vertex, m.wvp, 0, 16, wvp);
-    sceGxmSetUniformDataF(vertex, m.eye, 0, 3, eye);
     sceGxmSetUniformDataF(fragment, f.tint, 0, 4, base);
     sceGxmSetUniformDataF(fragment, f.at, 0, 3, at);
     sceGxmSetUniformDataF(fragment, f.by, 0, 3, look.by);
     sceGxmSetUniformDataF(fragment, f.mean, 0, 3, look.mean);
     if (f.opacity) sceGxmSetUniformDataF(fragment, f.opacity, 0, 3, look.opacity);
-    if (f.exposure) sceGxmSetUniformDataF(fragment, f.exposure, 0, 1, &vertex_exposure_);
-    sceGxmSetFragmentTexture(context_, f.picture, picture);
-    if (!vertex_light) sceGxmSetFragmentTexture(context_, f.light, light_map);
-    sceGxmSetFragmentTexture(context_, f.sky, &m.skies[look.sky]);
+    if (state.picture != picture) {
+        sceGxmSetFragmentTexture(context_, f.picture, picture);
+        state.picture = picture;
+    }
+    if (state.sky != &m.skies[look.sky]) {
+        state.sky = &m.skies[look.sky];
+        sceGxmSetFragmentTexture(context_, f.sky, state.sky);
+    }
     return true;
 }
 }}  // namespace amr::vita

@@ -260,7 +260,7 @@ TEST(me_mirror_strong_is_optional_and_preserves_glass) {
     CHECK(strong_reflection(look, 0));
 }
 
-// Only the final atlas transfer changes precision. Sweep the entire display range,
+// Sweep the final half-precision atlas transfer over the entire display range,
 // including negative light after mean subtraction and values above saturation.
 TEST(me_mirror_half_transfer_keeps_the_atlas_within_one_code) {
     const auto pixel = [](float light, auto round) {
@@ -280,6 +280,36 @@ TEST(me_mirror_half_transfer_keeps_the_atlas_within_one_code) {
     }
     std::printf("Reflection atlas transfer worst %d/255 over 196608 samples\n", worst);
     CHECK(worst <= 1);
+}
+
+// The angular response stays in float. Check both half lighting products and
+// the exposure moved ahead of interpolation. Atlas UVs keep unit exposure.
+TEST(me_mirror_final_light_in_half) {
+    const auto h = [](float x) { return half_to_float(float_to_half(x)); };
+    const auto code = [](float x) { return int(std::lround(255 * std::clamp(x,0.f,1.f))); };
+    const auto atlas = [&](float x, auto r) {
+        const auto line = [&](float slope, float offset) {
+            return r(r(x * r(slope / 255)) + r(offset / 255));
+        };
+        return code(std::min({line(1023,0),line(511.5f,32),line(255.75f,64),line(127.875f,128)}));
+    };
+    int worst_atlas = 0, worst_vc = 0;
+    for (int i = -32; i <= 512; ++i) for (float a = 1.f/256; a < 4; a *= 1.21f)
+        for (float exposure : {.31f,1.f,1.77f,4.f}) for (float t : {0.f,.13f,.5f,.79f,1.f}) {
+            const float base = i / 255.f;
+            const float b = 1.f - std::min(a,1.f);
+            const float light = (1-t)*a + t*b;
+            const int x = atlas(base*light,[](float v) { return v; });
+            const int y = atlas(h(h(base)*h(light)),h);
+            worst_atlas = std::max(worst_atlas,std::abs(x-y));
+            const float encoded = std::pow(std::max(0.f,base),1.f/2.2f);
+            const float moved = (1-t)*(a*exposure) + t*(b*exposure);
+            const int before = code(encoded*light*exposure);
+            const int after = code(h(h(encoded)*h(moved)));
+            worst_vc = std::max(worst_vc,std::abs(before-after));
+        }
+    std::printf("Reflection lighting worst atlas %d/255 vertex %d/255\n",worst_atlas,worst_vc);
+    CHECK(worst_atlas <= 1 && worst_vc <= 1);
 }
 
 // ME_REFLECTION_SCENE is an Office scene cooked with --mirrors. Measure the actual
@@ -392,7 +422,7 @@ TEST(me_mirror_retail_stream_keeps_the_g21_pack) {
     std::vector<unsigned> textures;
     resident.assemble(scene,textures);
     // Replay the opaque sort before visibility, with no lamp or replacement.
-    // Every blended reflection binds separately, in either mode.
+    // Count each glass draw as a separate bind for an upper bound independent of camera order.
     struct Submission {
         std::tuple<bool,bool,bool,bool,unsigned,int,int> key;
         int material, light;
@@ -441,19 +471,28 @@ TEST(me_mirror_retail_stream_keeps_the_g21_pack) {
     std::printf("Streamed reflections %u levels, %u static draws before visibility\n",loaded,eligible);
     std::stable_sort(opaque.begin(),opaque.end(),[](const auto& a, const auto& b) { return a.key < b.key; });
     for (bool filter : {false,true}) {
-        int last = -1, light = -1;
-        unsigned draws = glass, binds = glass;
+        int last = -1, light = -1, last_vp = -1, last_fp = -1;
+        unsigned draws = glass, binds = glass, vp = 0, fp = 0, uploads = 0;
         for (const auto& d : opaque) {
             if (!d.look || (filter && !strong_reflection(*d.look,scene.materials[d.material].flags))) {
-                last = -1;
+                last = last_vp = last_fp = -1;
                 continue;
             }
             ++draws;
+            const int vertex = std::get<0>(d.key);
+            const int fragment = 2*(vertex ? 2 : int(std::get<2>(d.key))) + int(d.look->opacity[2] > 0);
+            vp += vertex != last_vp;
+            fp += fragment != last_fp;
+            last_vp = vertex;
+            last_fp = fragment;
+            uploads += last != d.material;
             if (last != d.material || light != d.light) ++binds;
             last = d.material;
             light = d.light;
         }
-        std::printf("Streamed strong=%d draws=%u full binds=%u reused=%u\n",int(filter),draws,binds,draws-binds);
+        std::printf("Streamed strong=%d draws=%u material/light runs<=%u reused>=%u\n",int(filter),draws,binds,draws-binds);
+        std::printf("Opaque %u VP %u FP %u material uploads %u\n",draws-glass,vp,fp,uploads);
+        CHECK(vp <= fp && fp <= uploads && uploads <= binds-glass);
         const auto& v = variants[filter];
         std::printf("Linear %u/%u sRGB %u/%u vertex %u/%u (sampled/Fresnel alpha)\n",
                     v[0][0], v[0][1], v[1][0], v[1][1], v[2][0], v[2][1]);
