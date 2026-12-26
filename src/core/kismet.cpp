@@ -316,7 +316,7 @@ enum KUpdateKind : uint8_t {
     KindWaitForLevelsVisible, KindPlaySound, KindInterp, KindCameraFade,
     KindChapterpoint, KindActorFactory, KindAIMoveToActor, KindPlayBink, KindTdFade,
     KindCrossFadeMusic, KindTdAIPlayAnimation, KindCrowd, KindDummyFire, KindGrenade, KindDelaySwitch,
-    KindForceMips
+    KindForceMips, KindForceGC
 };
 
 struct KClassFields {
@@ -376,6 +376,7 @@ const KClassFields& kismet_class(Class* cls) {
         fields.ignores_off = outputs_that_ignore_off(path);
         if (path == "Engine.SeqAct_Delay") fields.update_kind = KindDelay;
         else if (path == "Engine.SeqAct_DelaySwitch") fields.update_kind = KindDelaySwitch;
+        else if (path == "Engine.SeqAct_ForceGarbageCollection") fields.update_kind = KindForceGC;
         else if (path == "Engine.SeqAct_ForceMaterialMipsResident") fields.update_kind = KindForceMips;
         else if (path == "Engine.SeqAct_MultiLevelStreaming") fields.update_kind = KindMultiLevelStreaming;
         else if (path == "Engine.SeqAct_LevelStreaming") fields.update_kind = KindLevelStreaming;
@@ -3242,6 +3243,11 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         }
     } else if (cls == "Engine.SeqAct_DelaySwitch" && lk_.profile() == GameProfile::MirrorsEdge) {
         delay_switch_activated(op);
+    } else if (cls == "Engine.SeqAct_ForceGarbageCollection" && lk_.profile() == GameProfile::MirrorsEdge) {
+        // 0x00e08d30 asks each player controller. The level collector runs in Update below.
+        if (auto* player = lk_.find_class("Engine.PlayerController"))
+            for (auto* controller : world_.controller_list())
+                if (controller->is_a(player)) call_event(controller, "ClientForceGarbageCollection");
     } else if (cls == "Engine.SeqAct_ForceMaterialMipsResident" && lk_.profile() == GameProfile::MirrorsEdge) {
         float_put(kprop(op, KRemainingTime), op->props, world_.get_float(op, "ForceDuration"));
     } else if (cls == "Engine.SeqAct_CauseDamageRadial" && lk_.profile() == GameProfile::MirrorsEdge) {
@@ -4148,6 +4154,16 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
             const float left = kfloat(op, KRemainingTime) - dt;
             float_put(kprop(op, KRemainingTime), op->props, left);
             *finished = left <= 0.f;
+            if (*finished) *produced_output = fire_output(op, 0);
+            break;
+        }
+        [[fallthrough]];
+    case KindForceGC:
+        if (lk_.profile() == GameProfile::MirrorsEdge) {
+            // 0x00e07250 waits for collection and the end of the deferred purge.
+            // Only departed objects can be freed here. Give the next tick the first slice.
+            if (auto* a = chained() ? running(sequence_of(op), op) : nullptr; a && a->activated_frame == frame_) break;
+            *finished = lk_.reclaim(1000);
             if (*finished) *produced_output = fire_output(op, 0);
             break;
         }
