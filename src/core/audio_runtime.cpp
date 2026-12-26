@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 // Audio runtime: cue graph evaluation and the software mixer. See
 // audio_runtime.h for the contract.
 #include "audio_runtime.h"
@@ -2571,7 +2572,7 @@ std::string object_label(const Object* o) {
 }
 
 bool read_file(const std::string& path, std::vector<uint8_t>* out) {
-    std::FILE* f = std::fopen(path.c_str(), "rb");
+    std::FILE* f = amr::vfs::open_stdio(path.c_str());
     if (!f) return false;
     if (std::fseek(f, 0, SEEK_END) != 0) {
         std::fclose(f);
@@ -2594,7 +2595,7 @@ bool read_file(const std::string& path, std::vector<uint8_t>* out) {
 }
 
 bool read_text(const std::string& path, std::string* out) {
-    std::FILE* f = std::fopen(path.c_str(), "rb");
+    std::FILE* f = amr::vfs::open_stdio(path.c_str());
     if (!f) return false;
     out->clear();
     char buf[4096];
@@ -4903,7 +4904,7 @@ bool audio_write_wav_samples(const std::string& path, const int16_t* samples, si
 
 bool audio_read_wav(const std::string& path, std::vector<int16_t>* samples, int* rate,
                     int* channels, std::string* error) {
-    std::FILE* f = std::fopen(path.c_str(), "rb");
+    std::FILE* f = amr::vfs::open_stdio(path.c_str());
     if (!f) {
         if (error) *error = "cannot open " + path;
         return false;

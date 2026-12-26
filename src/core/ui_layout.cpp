@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "ui_layout.h"
 
 #include <algorithm>
@@ -39,7 +40,7 @@ bool UiLayout::load(const std::string& path, std::string* error) {
         close();
         return false;
     };
-    file_ = std::fopen(path.c_str(), "rb");
+    file_ = amr::vfs::open_stdio(path.c_str());
     if (!file_) return fail("image unavailable");
     uint8_t header[48];
     if (!read_at(file_, 0, header, sizeof header) || std::memcmp(header, "AUI1", 4) ||

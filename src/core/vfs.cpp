@@ -1,0 +1,447 @@
+#include "vfs.h"
+#include "body_blob.h"
+#include "cache_hash.h"
+#include "lz_block.h"
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cstring>
+#include <dirent.h>
+#include <map>
+#include <mutex>
+#include <set>
+#ifdef __vita__
+#include <psp2/io/fcntl.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+namespace amr::vfs {
+uint64_t Index::data_start() const {
+    return (64ull + 24ull*header.entries + 32ull*header.payloads +
+            8ull*header.blocks + header.strings + 4095) & ~4095ull;
+}
+uint32_t Index::checksum() const {
+    auto crc = body_blob_crc32(&header,56);
+    crc = body_blob_crc32(entries.data(),entries.size()*sizeof(MpkEntry),crc);
+    crc = body_blob_crc32(payloads.data(),payloads.size()*sizeof(MpkPayload),crc);
+    crc = body_blob_crc32(blocks.data(),blocks.size()*sizeof(MpkBlock),crc);
+    return body_blob_crc32(paths.data(),paths.size(),crc);
+}
+std::string normalize(std::string path) {
+    for (char& c : path) {
+        if (c == '\\') c = '/';
+        if (c >= 'A' && c <= 'Z') c += 'a'-'A';
+    }
+    while (path.size() > 1 && path.back() == '/') path.pop_back();
+    return path;
+}
+uint64_t path_hash(const std::string& path) {
+    CacheHash h;
+    h.update(path.data(),path.size());
+    return h.digest();
+}
+
+struct DecodePool;
+struct Archive : Index {
+    // Each distinct directory also has one entry in its parent. Offsets refer
+    // to the existing path table. Hash collisions still compare the prefix.
+    struct Child { uint32_t hash, offset; uint16_t length; };
+    std::vector<Child> children;
+    std::shared_ptr<DecodePool> pool;
+    std::string path, root;
+    int fd = -1;
+    uint32_t generation = 0;
+    std::vector<uint32_t> offsets;
+    ~Archive() {
+        if (fd < 0) return;
+#ifdef __vita__
+        sceIoClose(fd);
+#else
+        ::close(fd);
+#endif
+    }
+    bool version(FileVersion& v) const {
+        FileStat st{};
+#ifdef __vita__
+        return sceIoGetstatByFd(fd,&st) >= 0 && version_of(st,v);
+#else
+        return !fstat(fd,&st) && version_of(st,v);
+#endif
+    }
+    bool open(const std::string& name) {
+        path = name;
+#ifdef __vita__
+        fd = sceIoOpen(path.c_str(),SCE_O_RDONLY,0);
+#else
+        fd = ::open(path.c_str(),O_RDONLY);
+#endif
+        FileVersion v{};
+        if (fd < 0 || !version(v)) return false;
+        header.file_size = v[0];
+        return true;
+    }
+    bool read(uint64_t at, void* dst, size_t n) const {
+        auto* p = static_cast<uint8_t*>(dst);
+        while (n) {
+#ifdef __vita__
+            const auto got = sceIoPread(fd,p,n,at);
+#else
+            const auto got = pread(fd,p,n,at);
+            if (got < 0 && errno == EINTR) continue;
+#endif
+            if (got <= 0 || size_t(got) > n) return false;
+            p += got;
+            at += got;
+            n -= got;
+        }
+        return true;
+    }
+    bool load() {
+        const auto size = header.file_size;
+        auto& h = header;
+        if (!read(0,&h,sizeof h) || std::memcmp(h.magic,"MPK1",4) ||
+            h.version != 1 || h.flags > 1 || h.reserved || h.block != block_size ||
+            h.index_offset != 64 || h.file_size != size || size > INT32_MAX ||
+            h.payloads > h.entries || h.payload_offset != data_start() ||
+            h.payload_offset > size || h.payload_offset > 16*1024*1024) return false;
+        uint64_t at = 64;
+        auto table = [&](auto& t, size_t count) {
+            t.resize(count);
+            const size_t n = count*sizeof(t[0]);
+            at += n;
+            return read(at-n,t.data(),n);
+        };
+        if (!table(entries,h.entries) || !table(payloads,h.payloads) ||
+            !table(blocks,h.blocks) || !table(paths,h.strings) || checksum() != h.crc) return false;
+        uint64_t last = 0;
+        children.reserve(h.entries);
+        std::set<std::string> directories;
+        for (const auto& e : entries) {
+            if (e.hash < last || e.payload >= h.payloads || e.reserved || !e.length ||
+                uint64_t(e.path_off)+e.length >= paths.size() || paths[e.path_off+e.length]) return false;
+            const auto name = normalize(paths.substr(e.path_off,e.length));
+            if (name.size() != e.length || name.find('\0') != name.npos || name.front() == '/' ||
+                ("/"+name+"/").find("/../") != name.npos || path_hash(name) != e.hash) return false;
+            auto slash = name.rfind('/');
+            if (uint32_t(path_hash(name.substr(0,slash == name.npos ? 0 : slash))) != e.dir_hash) return false;
+            children.push_back({e.dir_hash,e.path_off,e.length});
+            while (slash != name.npos) {
+                const auto dir = name.substr(0,slash);
+                if (!directories.insert(dir).second) break;
+                const auto parent = dir.rfind('/');
+                children.push_back({uint32_t(path_hash(dir.substr(0,parent == dir.npos ? 0 : parent))),
+                                    e.path_off,uint16_t(slash)});
+                slash = parent;
+            }
+            last = e.hash;
+        }
+        std::sort(children.begin(),children.end(),[](const Child& x, const Child& y) {
+            return x.hash < y.hash;
+        });
+        uint32_t next = 0;
+        for (const auto& p : payloads) {
+            if (p.offset < h.payload_offset || p.offset > size || p.stored > size-p.offset ||
+                p.raw > INT32_MAX || p.codec > 1 || p.flags != p.codec) return false;
+            if (!p.codec) {
+                if (p.stored != p.raw || p.count || p.first) return false;
+                continue;
+            }
+            if (!p.count || p.count != (p.raw+block_size-1)/block_size ||
+                p.first != next || p.count > h.blocks-next) return false;
+            uint64_t sum = 0;
+            for (unsigned i = 0; i < p.count; ++i) {
+                const auto n = blocks[next++].stored;
+                if (!n || n > std::min<uint64_t>(block_size,p.raw-i*block_size)) return false;
+                offsets.push_back(uint32_t(p.offset+sum));
+                sum += n;
+            }
+            if (sum != p.stored) return false;
+        }
+        return next == h.blocks;
+    }
+    bool relative(const std::string& name, std::string& rel) const {
+        if (name == root) { rel.clear(); return true; }
+        const auto prefix = root == "/" ? root : root+"/";
+        if (name.compare(0,prefix.size(),prefix)) return false;
+        rel = name.substr(prefix.size());
+        return true;
+    }
+};
+
+namespace {
+std::mutex mounts_lock;
+std::atomic<size_t> mount_count{0};
+std::weak_ptr<DecodePool> decode_pool;
+std::vector<std::shared_ptr<Archive>> mounts;
+bool loose(const std::string& path, FileVersion& v) {
+    FileStat s{};
+#ifdef __vita__
+    return sceIoGetstat(path.c_str(),&s) >= 0 && version_of(s,v);
+#else
+    return !stat(path.c_str(),&s) && version_of(s,v);
+#endif
+}
+std::shared_ptr<Archive> lookup(const std::string& path, MpkPayload& p) {
+    if (!mount_count.load(std::memory_order_acquire)) return {};
+    std::lock_guard<std::mutex> lock(mounts_lock);
+    const auto name = normalize(path);
+    std::string rel;
+    for (auto i = mounts.rbegin(); i != mounts.rend(); ++i) {
+        auto& a = **i;
+        if (!a.relative(name,rel)) continue;
+        const auto hash = path_hash(rel);
+        auto it = std::lower_bound(a.entries.begin(),a.entries.end(),hash,
+            [](const MpkEntry& e,uint64_t key) { return e.hash < key; });
+        for (; it != a.entries.end() && it->hash == hash; ++it) {
+            if (normalize(a.paths.substr(it->path_off,it->length)) == rel) {
+                p = a.payloads[it->payload];
+                return *i;
+            }
+        }
+    }
+    return {};
+}
+
+// Bound scratch across *all* open packages. Two simultaneous reads may
+// proceed independently. Each slot retains its last two decoded blocks.
+struct Scratch {
+    std::mutex lock;
+    uint32_t generation = 0, cached[2] = {UINT32_MAX,UINT32_MAX};
+    unsigned victim = 0;
+    uint8_t input[block_size], output[2][block_size];
+    const uint8_t* decode(const Archive& a, uint32_t index, size_t raw) {
+        if (generation != a.generation) {
+            generation = a.generation;
+            cached[0] = cached[1] = UINT32_MAX;
+        }
+        for (unsigned i = 0; i < 2; ++i) if (cached[i] == index) {
+            victim = i^1;
+            return output[i];
+        }
+        const auto block = a.blocks[index];
+        auto* dst = output[victim];
+        cached[victim] = UINT32_MAX;
+        auto* src = block.stored == raw ? dst : input;
+        if (!a.read(a.offsets[index],src,block.stored) ||
+            body_blob_crc32(src,block.stored) != block.crc ||
+            (src != dst && !lz4_block_decode(src,block.stored,dst,raw))) return nullptr;
+        cached[victim] = index;
+        victim ^= 1;
+        return dst;
+    }
+};
+} // namespace
+
+// Only compressed archives hold a strong reference. An open reader keeps
+// its archive alive across an unmount, including its decode storage.
+struct DecodePool { Scratch slots[2]; };
+
+#ifdef AMR_TEST_SWITCHES
+bool has_decode_pool() {
+    std::lock_guard<std::mutex> lock(mounts_lock);
+    return !decode_pool.expired();
+}
+#endif
+
+bool mount_pack(const std::string& path, const std::string& root, std::string* error) {
+    FileVersion v;
+    if (loose(root+"/loose_files.flag",v)) {
+        unmount_pack(path);
+        return true;
+    }
+    auto a = std::make_shared<Archive>();
+    a->root = normalize(root);
+    if (!a->open(path) || !a->load()) {
+        if (error) *error = "cannot read MPK1 index: " + path;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mounts_lock);
+    if (!a->blocks.empty()) {
+        a->pool = decode_pool.lock();
+        if (!a->pool) {
+            // Use a separate allocation so the weak reference retains no scratch.
+            a->pool.reset(new DecodePool);
+            decode_pool = a->pool;
+        }
+    }
+    static uint32_t generation = 0;
+    a->generation = ++generation;
+    for (auto& m : mounts) if (m->path == path) { m = a; return true; }
+    mounts.push_back(std::move(a));
+    mount_count.store(mounts.size(),std::memory_order_release);
+    return true;
+}
+void unmount_pack(const std::string& path) {
+    std::lock_guard<std::mutex> lock(mounts_lock);
+    mounts.erase(std::remove_if(mounts.begin(),mounts.end(),
+        [&](const auto& a){ return a->path == path; }),mounts.end());
+    mount_count.store(mounts.size(),std::memory_order_release);
+}
+bool packed_version(const std::string& path, FileVersion& v) {
+    MpkPayload p;
+    auto a = lookup(path,p);
+    if (!a) return false;
+    v = {p.raw,UINT64_MAX,a->generation,p.offset,p.stored,a->header.crc,0};
+    return true;
+}
+bool stat_size(const std::string& path, uint64_t* size) {
+    FileVersion v{};
+    if (!loose(path,v) && !packed_version(path,v)) return false;
+    if (size) *size = v[0];
+    return true;
+}
+bool exists(const std::string& path) { return stat_size(path,nullptr); }
+
+bool list_dir(const std::string& dir, std::vector<std::string>* names) {
+    if (!names) return false;
+    std::map<std::string,std::string> found;
+    auto add = [&](const std::string& name) { found.emplace(normalize(name),name); };
+    auto* handle = opendir(dir.c_str());
+    const bool present = handle != nullptr;
+    if (handle) {
+        while (auto* entry = readdir(handle)) {
+            const std::string name = entry->d_name;
+            if (name != "." && name != "..") add(name);
+        }
+        closedir(handle);
+    }
+    std::vector<std::shared_ptr<Archive>> snapshot;
+    if (mount_count.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lock(mounts_lock);
+        snapshot.assign(mounts.rbegin(),mounts.rend());
+    }
+    const auto folder = normalize(dir);
+    std::string rel;
+    for (const auto& a : snapshot) if (a->relative(folder,rel)) {
+        const auto hash = uint32_t(path_hash(rel));
+        const auto start = rel.empty() ? 0 : rel.size()+1;
+        auto it = std::lower_bound(a->children.begin(),a->children.end(),hash,
+            [](const Archive::Child& e,uint32_t key) { return e.hash < key; });
+        for (; it != a->children.end() && it->hash == hash; ++it) {
+            const auto path = a->paths.substr(it->offset,it->length);
+            const auto slash = path.rfind('/');
+            if (slash+1 != start || (start && normalize(path.substr(0,slash)) != rel)) continue;
+            add(path.substr(start));
+        }
+    }
+    names->clear();
+    names->reserve(found.size());
+    for (auto& item : found) names->push_back(std::move(item.second));
+    std::sort(names->begin(),names->end());
+    return present || !found.empty();
+}
+
+std::unique_ptr<File> File::open(const std::string& path, std::string* error) {
+    auto f = std::unique_ptr<File>(new File);
+    FileVersion v;
+    if (mount_count.load(std::memory_order_acquire) && !loose(path,v))
+        f->archive_ = lookup(path,f->payload_);
+    if (!f->archive_) {
+        f->archive_ = std::make_shared<Archive>();
+        if (!f->archive_->open(path)) {
+            if (error) *error = "cannot open " + path;
+            return {};
+        }
+        f->payload_.raw = f->archive_->header.file_size;
+    }
+    return f;
+}
+bool File::version(FileVersion& v) const {
+    if (!archive_->generation) return archive_->version(v);
+    v = {size(),UINT64_MAX,archive_->generation,payload_.offset,payload_.stored,archive_->header.crc,0};
+    return true;
+}
+bool File::backing_slice(std::string* path, uint64_t* base) const {
+    if (payload_.codec) return false;
+    *path = archive_->path;
+    *base = payload_.offset;
+    return true;
+}
+bool File::seek(uint64_t offset) {
+    if (offset > size()) return false;
+    cursor_ = offset;
+    return true;
+}
+size_t File::read(void* dst, size_t n) {
+    n = size_t(std::min<uint64_t>(n,size()-cursor_));
+    if (!read_at(cursor_,dst,n)) return 0;
+    cursor_ += n;
+    return n;
+}
+bool File::read_at(uint64_t at, void* dst, size_t n) const {
+    if (at > size() || n > size()-at || (!dst && n)) return false;
+    if (!payload_.codec) return archive_->read(payload_.offset+at,dst,n);
+    auto& scratch = archive_->pool->slots;
+    std::unique_lock<std::mutex> lock(scratch[0].lock,std::try_to_lock);
+    auto& cache = scratch[lock ? 0 : 1];
+    if (!lock) lock = std::unique_lock<std::mutex>(cache.lock);
+    while (n) {
+        const auto block = uint32_t(at/block_size);
+        const size_t skip = at%block_size;
+        const auto raw = size_t(std::min<uint64_t>(block_size,size()-at+skip));
+        const auto* data = cache.decode(*archive_,payload_.first+block,raw);
+        if (!data) return false;
+        const size_t take = std::min(n,raw-skip);
+        std::memcpy(dst,data+skip,take);
+        dst = static_cast<uint8_t*>(dst)+take;
+        at += take;
+        n -= take;
+    }
+    return true;
+}
+
+namespace {
+int close_file(void* cookie) { delete static_cast<File*>(cookie); return 0; }
+int64_t seek_file(void* cookie, int64_t delta, int mode) {
+    auto& f = *static_cast<File*>(cookie);
+    const int64_t base = mode == SEEK_SET ? 0 : mode == SEEK_END ? f.size() : f.tell();
+    if (delta < -base || delta > int64_t(f.size())-base || !f.seek(base+delta)) return -1;
+    return base+delta;
+}
+#if defined(__APPLE__) || defined(__vita__)
+int read_file(void* cookie, char* dst, int n) {
+#else
+ssize_t read_file(void* cookie, char* dst, size_t n) {
+#endif
+    auto& f = *static_cast<File*>(cookie);
+    const auto got = f.read(dst,n);
+    if (!got && n && f.tell() != f.size()) { errno = EIO; return -1; }
+    return got;
+}
+} // namespace
+
+FILE* open_stdio(const std::string& path) {
+    FileVersion v;
+    if (!mount_count.load(std::memory_order_acquire) || loose(path,v))
+        return std::fopen(path.c_str(),"rb");
+    auto f = File::open(path);
+    if (!f) return nullptr;
+#if defined(__APPLE__) || defined(__vita__)
+    auto seek = [](void* c, fpos_t off, int whence) -> fpos_t { return seek_file(c,off,whence); };
+    auto* stream = funopen(f.get(),read_file,nullptr,seek,close_file);
+#else
+    auto seek = [](void* c, off64_t* off, int whence) {
+        *off = seek_file(c,*off,whence);
+        return *off < 0 ? -1 : 0;
+    };
+    auto* stream = fopencookie(f.get(),"rb",{read_file,nullptr,seek,close_file});
+#endif
+    if (stream) f.release();
+    return stream;
+}
+std::istringstream input(const std::string& path, std::ios::openmode) {
+    std::istringstream stream;
+    auto f = File::open(path);
+    if (f && f->size() <= 16*1024*1024) {
+        std::string text(size_t(f->size()),'\0');
+        if (f->read_at(0,text.data(),text.size())) {
+            stream.str(text);
+            return stream;
+        }
+    }
+    stream.setstate(std::ios::failbit);
+    return stream;
+}
+} // namespace amr::vfs

@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "component_time.h"
 #include "octree_order.h"
 #include "arrival_timing.h"
@@ -115,7 +116,7 @@ namespace {
 // (including its GUID), interior and tail. This detects a mismatched install,
 // not arbitrary edits outside the samples. Use alc3.strict for a full audit.
 bool fingerprint(const std::string& path, uint64_t size, std::string& result, uint64_t& bytes) {
-    std::unique_ptr<FILE, decltype(&std::fclose)> f(std::fopen(path.c_str(), "rb"), std::fclose);
+    std::unique_ptr<FILE, decltype(&std::fclose)> f(amr::vfs::open_stdio(path.c_str()), std::fclose);
     if (!f || !size || size > INT32_MAX) return false;
     Sha256 sha;
     sha.update(&size, sizeof size); // ME host and target are little endian
@@ -150,7 +151,7 @@ bool LevelCollisionSourceHashes::append_sample(const std::string& index, const s
 
 bool LevelCollisionSourceHashes::open_samples(const std::string& path, std::string* revision) {
     if (revision) revision->clear();
-    std::unique_ptr<FILE, decltype(&std::fclose)> f(std::fopen(path.c_str(), "rb"), std::fclose);
+    std::unique_ptr<FILE, decltype(&std::fclose)> f(amr::vfs::open_stdio(path.c_str()), std::fclose);
     if (!f) return false;
     // Legacy files start with a hexadecimal fingerprint. Never trust a
     // matching header alone. Check every row against the compiled revision.
@@ -215,7 +216,7 @@ std::string LevelCollisionSourceHashes::open_me_zones(const std::vector<std::str
         // body cook separately, without treating it as proof of the index.
         if (found.empty()) {
             const auto body = dir + "/plain/Core.amb";
-            std::unique_ptr<FILE, decltype(&std::fclose)> f(std::fopen(body.c_str(), "rb"), std::fclose);
+            std::unique_ptr<FILE, decltype(&std::fclose)> f(amr::vfs::open_stdio(body.c_str()), std::fclose);
             char header[blobfmt::kOffPackId];
             if (f && std::fread(header, 1, sizeof header, f.get()) == sizeof header &&
                 !std::memcmp(header, "AMB1", 4)) {
@@ -311,28 +312,16 @@ bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, S
         // Unlisted packages still require the original full-file digest.
     }
     start=wall_us();
-    FileStat info{};
-#ifdef __vita__
-    const auto fd=sceIoOpen(path.c_str(), SCE_O_RDONLY, 0);
-    if (fd<0) return false;
-    auto close=[&]{sceIoClose(fd);};
-    auto snapshot=[&](FileVersion& v){return sceIoGetstatByFd(fd,&info)>=0 && version_of(info,v);};
-    auto read=[&](uint8_t* b, size_t n){
-        ArrivalZone io_read(ArrivalPhase::Read);
-        const auto count = sceIoRead(fd,b,n);
-        if (count > 0) arrival_read(size_t(count));
-        return int64_t(count);
-    };
-#else
-    auto* file=std::fopen(path.c_str(),"rb");
+    auto file = vfs::File::open(path);
     if (!file) return false;
-    auto close=[&]{std::fclose(file);};
-    auto snapshot=[&](FileVersion& v){return !fstat(fileno(file),&info) && version_of(info,v);};
-    auto read=[&](uint8_t* b, size_t n)->int64_t {
-        const auto count=collision_read(b,1,n,file);
-        return std::ferror(file) ? -1 : int64_t(count);
+    auto close = [&] { file.reset(); };
+    auto snapshot = [&](FileVersion& v) { return file->version(v); };
+    auto read = [&](uint8_t* b, size_t n) -> int64_t {
+        ArrivalZone io_read(ArrivalPhase::Read);
+        const auto count = file->read(b,n);
+        arrival_read(count);
+        return !count && file->tell() < file->size() ? -1 : int64_t(count);
     };
-#endif
     ++files;
     bool ok=snapshot(opened) && opened==before;
     io+=wall_us()-start;
@@ -372,7 +361,7 @@ bool LevelCollisionSourceHashes::open_receipt(const std::string& path, const std
     // installation. This is not a substitute for re-auditing writable media.
     constexpr size_t limit=256*1024;
     if (!hex_text(pack)) return false;
-    std::unique_ptr<FILE,decltype(&std::fclose)> f(std::fopen(path.c_str(),"rb"),std::fclose);
+    std::unique_ptr<FILE,decltype(&std::fclose)> f(amr::vfs::open_stdio(path.c_str()),std::fclose);
     if (!f || std::fseek(f.get(),0,SEEK_END)) return false;
     const long length=std::ftell(f.get());
     if (length<=0 || size_t(length)>limit || std::fseek(f.get(),0,SEEK_SET)) return false;
@@ -679,7 +668,7 @@ bool CollisionGeometry::write_level_image(std::vector<uint8_t>& b,const std::str
 
 bool alc3_matches_key(const std::string& path, const std::vector<uint8_t>& key) {
     const auto close = [](FILE* file) { std::fclose(file); };
-    std::unique_ptr<FILE, decltype(close)> f(std::fopen(path.c_str(), "rb"), close);
+    std::unique_ptr<FILE, decltype(close)> f(amr::vfs::open_stdio(path.c_str()), close);
     uint8_t bytes[4096];
     if (!f || key.empty() || !native_little() ||
         collision_read(bytes, 1, header_size, f.get()) != header_size ||
@@ -694,7 +683,7 @@ bool alc3_matches_key(const std::string& path, const std::vector<uint8_t>& key) 
 }
 
 bool PrivateCollision::prepare(const std::string& file, size_t& budget) {
-    std::unique_ptr<FILE, decltype(&std::fclose)> f(std::fopen(file.c_str(), "rb"), std::fclose);
+    std::unique_ptr<FILE, decltype(&std::fclose)> f(amr::vfs::open_stdio(file.c_str()), std::fclose);
     uint8_t h[header_size];
     if (!f || collision_read(h, 1, sizeof h, f.get()) != sizeof h || std::memcmp(h, "ALC3", 4) ||
         !alc3::valid_version(3, u32(h + 4))) return false;
@@ -756,7 +745,7 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
     clear();
     auto fail=[&](const char* why){clear();if(error)*error=std::string(format==3 ? "ALC3: " : "ALC1: ")+why;return false;};
     if (format != 1 && format != 3) return fail("unsupported format");
-    std::unique_ptr<std::FILE,decltype(&std::fclose)> f(image ? nullptr : std::fopen(path.c_str(),"rb"),std::fclose);
+    std::unique_ptr<std::FILE,decltype(&std::fclose)> f(image ? nullptr : amr::vfs::open_stdio(path.c_str()),std::fclose);
     uint8_t h[header_size];
     if(!f && !image)return fail("file absent");
     // Many meshes are small: read the card in pieces of 64 kB all the same.

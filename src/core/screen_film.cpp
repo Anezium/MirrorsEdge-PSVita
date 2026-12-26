@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "core/screen_film.h"
 
 #include <algorithm>
@@ -16,7 +17,7 @@ bool ScreenFilm::open(const std::string& path, std::string& why) {
         close();
         return false;
     };
-    file_ = std::fopen(path.c_str(), "rb");
+    file_ = amr::vfs::open_stdio(path.c_str());
     if (!file_) return fail("cannot open");
     std::setvbuf(file_, nullptr, _IONBF, 0);  // whole pictures are read, straight to their place
     if (std::fread(&header_, sizeof header_, 1, file_) != 1 || std::memcmp(header_.magic, "MSF1", 4) != 0) return fail("not a film");

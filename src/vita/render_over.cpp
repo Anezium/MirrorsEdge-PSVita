@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "core/vfs.h"
 #include "core/vita_paths.h"
 #include "vita/render.h"
 
@@ -17,7 +18,7 @@ namespace amr { namespace vita {
 namespace {
 std::vector<uint8_t> small_file(const char* path, size_t most) {
     std::vector<uint8_t> data;
-    if (std::FILE* file = std::fopen(path, "rb")) {
+    if (std::FILE* file = amr::vfs::open_stdio(path)) {
         data.resize(most + 1);
         data.resize(std::fread(data.data(), 1, data.size(), file));
         std::fclose(file);

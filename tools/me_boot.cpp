@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include <algorithm>
 #include <cinttypes>
 #include <cstddef>
@@ -139,6 +140,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: me_boot <data root> [INT|FRA] [--profile]\n");
         return 2;
     }
+    const auto base = std::string(argv[1])+"/base.mepak";
+    if (amr::vfs::exists(base) && !amr::vfs::mount_pack(base,argv[1])) return 1;
     amr::MeRuntime runtime;
     runtime.linker.boot_timing.enabled = profile;
     Profile times;

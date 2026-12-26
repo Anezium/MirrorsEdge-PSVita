@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 // Coalesced ini loading and config/localized CDO application (config.h).
 //
 // Everything about the container's shape below was checked against the game's
@@ -673,20 +674,18 @@ bool load_pc_config(const std::string& game_root, const std::string& language,
     auto fail = [&](const std::string& msg) { if (err) *err = msg; return false; };
     auto load = [&](const std::string& folder, const std::string& prefix, const std::string& ext) {
         const auto path = game_root + "/" + folder;
-        DIR* dir = opendir(path.c_str());
-        if (!dir) return fail("cannot open " + path);
-        std::vector<std::string> files;
-        while (auto* entry = readdir(dir)) {
-            const auto name = lower_copy(entry->d_name);
+        std::vector<std::string> entries, files;
+        if (!vfs::list_dir(path,&entries)) return fail("cannot open " + path);
+        for (const auto& entry : entries) {
+            const auto name = lower_copy(entry);
             if (name.compare(0, prefix.size(), prefix) == 0 && ends_with(name, ext))
-                files.emplace_back(entry->d_name);
+                files.push_back(entry);
         }
-        closedir(dir);
         if (files.empty()) return fail("no " + ext + " files in " + path);
         std::sort(files.begin(), files.end());
         for (const auto& name : files) {
             const auto source = path + "/" + name;
-            std::unique_ptr<FILE, decltype(&std::fclose)> f(std::fopen(source.c_str(), "rb"), std::fclose);
+            std::unique_ptr<FILE, decltype(&std::fclose)> f(amr::vfs::open_stdio(source.c_str()), std::fclose);
             if (!f) return fail("cannot open " + source);
             std::string bytes;
             char block[8192];
@@ -708,9 +707,8 @@ bool load_pc_config(const std::string& game_root, const std::string& language,
         int folders = 0;  // Portuguese has the texts of the game and none of the engine: English ones stay
         for (std::string owner : {"Engine", "TdGame"}) {
             const auto folder = owner + "/Localization/" + lang;
-            DIR* dir = opendir((game_root + "/" + folder).c_str());
-            if (!dir) continue;
-            closedir(dir);
+            std::vector<std::string> entries;
+            if (!vfs::list_dir(game_root + "/" + folder,&entries)) continue;
             if (!load(folder, "", "." + lower_copy(lang))) return false;
             ++folders;
         }
@@ -839,7 +837,7 @@ bool parse_coalesced(const void* data, size_t size, ConfigDb* db, std::string* e
 }
 
 bool load_coalesced(const std::string& path, ConfigDb* db, std::string* err, Sha256Digest* digest) {
-    std::FILE* f = std::fopen(path.c_str(), "rb");
+    std::FILE* f = amr::vfs::open_stdio(path.c_str());
     if (!f) {
         if (err) *err = "cannot open " + path;
         return false;

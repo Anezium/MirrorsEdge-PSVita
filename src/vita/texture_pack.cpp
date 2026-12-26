@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "texture_pack.h"
 
 #include <algorithm>
@@ -106,7 +107,7 @@ bool valid_index(const TexturePack& pack, size_t file_size) {
 struct Generation {
     uint64_t catalog, index;
     bool read(const std::string& path) {
-        File file(std::fopen(path.c_str(), "rb"));
+        File file(amr::vfs::open_stdio(path.c_str()));
         return file && std::fread(this, sizeof *this, 1, file.get()) == 1 &&
                std::fgetc(file.get()) == EOF && !std::ferror(file.get());
     }
@@ -172,7 +173,7 @@ bool TexturePack::matches(const std::vector<std::string>& textures) const {
 
 bool TexturePack::open(const std::string& path, std::string& error) {
     *this = {};
-    File f(std::fopen(path.c_str(), "rb"));
+    File f(amr::vfs::open_stdio(path.c_str()));
     if (!f) return fail(error, "no texture pack");
     if (std::fseek(f.get(), 0, SEEK_END)) return fail(error, "cannot size texture pack");
     const auto length = std::ftell(f.get());
@@ -214,7 +215,7 @@ bool TexturePack::upload(const std::string& path, unsigned part, void* dst, size
     File f(nullptr);
     std::vector<uint8_t> disk, scratch;
     if (!src) {
-        f.reset(std::fopen(path.c_str(), "rb"));
+        f.reset(amr::vfs::open_stdio(path.c_str()));
         if (!f || std::fseek(f.get(), long(span.offset), SEEK_SET))
             return fail(error, "cannot open texture span");
         disk.resize(kBlockBytes);

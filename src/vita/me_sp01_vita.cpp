@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "vita/me_sp01_vita.h"
 #include "vita/second_view.h"
 #include "core/host_checks.h"
@@ -43,8 +44,7 @@ bool zone_commit_slow = std::getenv("ME_ZONE_COMMIT_SLOW") != nullptr;
 namespace {
 
 bool file_present(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
-    return bool(in);
+    return vfs::exists(path);
 }
 
 Object* object_or_component(World& w, Object* obj, const char* name) {
@@ -974,7 +974,7 @@ int Sp01VitaCharacters::base_mesh(int mesh) const {
 // import origin and rotation, separated by tabs. Older packs
 // have no list. A listed file that is absent is an error, never a skipped actor.
 bool Sp01VitaCharacters::load_cast(const std::string& dir, std::string& error) {
-    std::ifstream in(dir + "/cast.list");
+    auto in = amr::vfs::input(dir + "/cast.list");
     if (!in) return true;
     std::map<std::string, int> files, clips;
     std::string line;
@@ -2014,7 +2014,7 @@ void Sp01VitaSession::prepare_chapter_content() {
     }
     for (size_t i = chapter_->zones.size(); i < chapter_->provider_count(); ++i) {
         const auto dir = stage_ + "/" + chapter_->provider_dir(i);
-        std::ifstream manifest(dir + "/zone.levels");
+        auto manifest = amr::vfs::input(dir + "/zone.levels");
         if (!manifest) {
             staged.emplace_back();
             continue;
@@ -2030,7 +2030,7 @@ void Sp01VitaSession::prepare_chapter_content() {
     if (story_->streaming->sliced()) {
         auto& stream = *story_->streaming;
         stream.set_package_files(files);
-        std::ifstream hints(zone_root(0) + "/stream-ahead.txt");
+        auto hints = amr::vfs::input(zone_root(0) + "/stream-ahead.txt");
         std::string line;
         while (std::getline(hints, line)) {
             std::istringstream row(line);
@@ -2545,7 +2545,7 @@ std::string Sp01VitaSession::zone_texture_dir(int zone) const {
     if (dir.empty()) return {};
     const auto scene = dir + "/scene";
     if (edge()) return scene;
-    std::ifstream meta(scene + "/scene.meta");
+    auto meta = amr::vfs::input(scene + "/scene.meta");
     std::string line, result;
     while (std::getline(meta, line)) {
         if (line.compare(0, 12, "texture_dir=")) continue;

@@ -634,7 +634,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Whether a policeman can walk to an actor is the whole question of the PC](rule-guard-can-walk-to-an-actor.md) | game | host-proven | A policeman asked for a path to somebody he could walk to, or walked straight at somebody he could not reach. |
 | [Which arms follow her view in a jump, on a ledge and on a ladder](rule-arms-in-a-jump.md) | game | host-proven | In a jump at low speed, her arms did not follow her view. |
 
-## File formats (`format`, 18)
+## File formats (`format`, 19)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -655,6 +655,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Record audio and snapshot phases in MEFP version 2](format-frame-probe-v2.md) | engine-in-game-file | host-proven | The live frame probe always reported zero audio. |
 | [Separate display cadence and ten nested costs in MEFP version 3](format-frame-probe-v3.md) | engine-in-game-file | host-proven | A long tick can be absorbed by the display queue. |
 | [Live level sets and collision variants in the chapter table](format-live-level-sets.md) | game | host-proven | Some sublevels requested during play never appear in a restore manifest, so the cooker has no directory for them. |
+| [Stripped PC packages and seekable MPK1 chapter archives](format-mepak.md) | game | host-proven | A staged chapter repeats packages, collision and object bodies in several zones. |
 | [What the console gets of a particle material, one picture and a line of numbers](format-particle-looks.md) | game | proposed | No particle of Mirror's Edge was drawn. |
 
 ## Vita constraints (`platform`, 22)

@@ -2,7 +2,7 @@
 // the game thread and arrives at another tick than on the console. A whole zone can be absent without a word in the log.
 #pragma once
 #include <algorithm>
-#include <filesystem>
+#include "core/vfs.h"
 #include <string>
 #include <vector>
 
@@ -14,8 +14,7 @@ namespace amr {
 // The first thing that a zone of the chapter lacks, or an empty text.
 inline std::string stage_gap(const campaign::ChapterSpec& chapter, const std::string& stage) {
     const auto is_file = [](const std::string& path) {
-        std::error_code none;
-        return std::filesystem::is_regular_file(path, none);
+        return vfs::exists(path);
     };
     const bool prologue = chapter.id == "SP01a";  // one directory for all zones, two for their collision
     for (size_t i = 0; i < chapter.zones.size(); ++i) {

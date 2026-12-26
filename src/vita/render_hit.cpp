@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 // The picture of a hit in place of the last pass: see hit_picture.h. Only a frame with such a hit runs it, and only with
 // hit_pictures.flag.
 #ifdef ME_VITA
@@ -14,7 +15,7 @@
 namespace amr { namespace vita {
 namespace {
 bool read_taser(TaserPicture& out) {
-    std::FILE* file = std::fopen(AMR_VITA_DATA_ROOT "/ui/taser.fx", "rb");
+    std::FILE* file = amr::vfs::open_stdio(AMR_VITA_DATA_ROOT "/ui/taser.fx");
     if (!file) return false;
     std::vector<uint8_t> data(TaserPicture::bytes + 1);
     data.resize(std::fread(data.data(), 1, data.size(), file));

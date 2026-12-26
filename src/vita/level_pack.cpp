@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "vita/level_pack.h"
 #include "core/cache_hash.h"
 #include "core/texture.h"
@@ -26,7 +27,7 @@ uint64_t Directory::checksum() const {
 
 bool Directory::open(const std::string& path, std::string& error) {
     auto close = [](FILE* f) { std::fclose(f); };
-    std::unique_ptr<FILE, decltype(close)> f(std::fopen(path.c_str(), "rb"), close);
+    std::unique_ptr<FILE, decltype(close)> f(amr::vfs::open_stdio(path.c_str()), close);
     if (!f || std::fread(&header, sizeof header, 1, f.get()) != 1 ||
         header.magic != Header{}.magic || (header.version != '1' && header.version != '2' && header.version != '3') ||
         !header.levels || header.levels > 4096 ||
@@ -62,7 +63,7 @@ bool Directory::matches(const std::string& stage, const std::string& map, size_t
         const std::string zone = stage + "/E" + std::to_string(i);
         const auto vsc = zone + "/scene/" + map + ".vsc";
         auto read = [](const std::string& path, void* data, size_t bytes) {
-            FILE* f = std::fopen(path.c_str(), "rb");
+            FILE* f = amr::vfs::open_stdio(path.c_str());
             if (!f) return false;
             const bool ok = !bytes || std::fread(data, 1, bytes, f) == bytes;
             std::fclose(f);

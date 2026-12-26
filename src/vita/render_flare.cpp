@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 // The flares of the lens on the screen: flare_picture.h says where and how bright. lens_flares.flag only.
 #ifdef ME_VITA
 #include <psp2/gxm.h>
@@ -20,7 +21,7 @@ constexpr size_t align(size_t n) { return (n + 255) & ~size_t(255); }
 constexpr size_t slot_bytes = align(vertex_bytes) + align(index_bytes) + align(count_bytes * cores);
 
 bool read_flares(FlareFile& out) {
-    std::FILE* file = std::fopen(AMR_VITA_DATA_ROOT "/ui/flares.fx", "rb");
+    std::FILE* file = amr::vfs::open_stdio(AMR_VITA_DATA_ROOT "/ui/flares.fx");
     if (!file) return false;
     std::vector<uint8_t> data;
     std::fseek(file, 0, SEEK_END);

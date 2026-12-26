@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "core/me_films.h"
 
 #include <cctype>
@@ -59,7 +60,7 @@ const MeFilmLine* MeFilmLines::at(uint32_t now) const {
 }
 
 MeFilms::MeFilms(const std::string& folder, const std::string& language, MeFilmScreen* screen) : folder_(folder), screen_(screen) {
-    std::ifstream in(folder + "/films.tsv");
+    auto in = amr::vfs::input(folder + "/films.tsv");
     std::string line;
     std::map<std::string, int> chosen;  // as me_voice_dir: the language, else English, else any one
     std::getline(in, line);
@@ -126,7 +127,7 @@ bool MeFilms::play(const std::string& name, bool loop, bool may_skip) {
         for (const auto& key : list->keys)
             if (NameTable::lower(key.key) == "skippablemovies" && NameTable::lower(key.value) == playing_->name) may_skip_ = true;
     seconds_ = 0.;
-    std::ifstream in(folder_ + "/" + playing_->name + ".txt", std::ios::binary);
+    auto in = amr::vfs::input(folder_ + "/" + playing_->name + ".txt", std::ios::binary);
     std::ostringstream text;
     if (in) text << in.rdbuf();
     lines_ = me_film_lines(text.str());

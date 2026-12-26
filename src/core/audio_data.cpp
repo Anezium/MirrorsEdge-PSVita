@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 // Audio data model: SoundNodeWave cooked payloads, SoundCue graphs and the
 // first level's audio inventory. See audio_data.h for the format notes.
 #include "audio_data.h"
@@ -1699,39 +1700,15 @@ float scalar(const uint8_t* p) {
 
 struct AudioBank::Stream {
     uint32_t payload_offset = 0, payload_bytes = 0;
-#ifdef __vita__
-    int fd = -1;
-    ~Stream() { if (fd >= 0) sceIoClose(fd); }
+    std::unique_ptr<vfs::File> file;
     bool open(const char* path, bool& missing) {
-        fd = sceIoOpen(path, SCE_O_RDONLY, 0);
-        missing = fd == int(0x80010002u); // SCE ENOENT
-        return fd >= 0;
+        file = vfs::File::open(path);
+        missing = !file && !vfs::exists(path);
+        return bool(file);
     }
-    int64_t size() const { return sceIoLseek(fd, 0, SCE_SEEK_END); }
-#else
-    int fd = -1;
-    ~Stream() { if (fd >= 0) close(fd); }
-    bool open(const char* path, bool& missing) {
-        fd = ::open(path, O_RDONLY);
-        missing = fd < 0 && errno == ENOENT;
-        return fd >= 0;
-    }
-    int64_t size() const { return lseek(fd, 0, SEEK_END); }
-#endif
+    int64_t size() const { return file->size(); }
     bool read(uint8_t* data, uint32_t n, uint32_t at) const {
-        while (n) {
-#ifdef __vita__
-            const auto got = sceIoPread(fd, data, n, at);
-#else
-            const auto got = pread(fd, data, n, at);
-            if (got < 0 && errno == EINTR) continue;
-#endif
-            if (got <= 0 || uint32_t(got) > n) return false;
-            data += got;
-            at += uint32_t(got);
-            n -= uint32_t(got);
-        }
-        return true;
+        return file->read_at(at,data,n);
     }
 };
 

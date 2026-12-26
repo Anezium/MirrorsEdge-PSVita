@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "vita/scene_file.h"
 
 #include <algorithm>
@@ -115,7 +116,7 @@ bool load_scene_impl(const std::string& path, SceneData* out_scene,
                      std::vector<SceneBinding>* out_bindings, std::string* error,
                      SceneFallback fallback, bool expect_empty_bindings = false) try {
     std::vector<char> buffer(kReadBytes); // Must outlive fclose.
-    FileCloser file{std::fopen(path.c_str(), "rb")};
+    FileCloser file{amr::vfs::open_stdio(path.c_str())};
     if (!file.f) {
         if (error) *error = "cannot open " + path;
         return false;

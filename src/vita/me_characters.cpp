@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "vita/me_characters.h"
 #include "vita/me_skin.h"
 
@@ -110,11 +111,11 @@ bool MeWeaponExport::is(const Object* asset) const {
 
 std::vector<MeWeaponExport> me_cooked_weapons(const std::string& dir) {
     std::vector<MeWeaponExport> found;
-    DIR* files = opendir(dir.c_str());
-    if (!files) return found;
+    std::vector<std::string> files;
+    if (!vfs::list_dir(dir,&files)) return found;
     static constexpr std::string_view kPrefix = "weapon-", kSuffix = ".vsk";
-    while (const auto* entry = readdir(files)) {
-        const std::string_view name = entry->d_name;
+    for (const auto& entry : files) {
+        const std::string_view name = entry;
         if (name.size() <= kPrefix.size() + kSuffix.size() || name.substr(0, kPrefix.size()) != kPrefix ||
             name.substr(name.size() - kSuffix.size()) != kSuffix) continue;
         const auto stem = name.substr(kPrefix.size(), name.size() - kPrefix.size() - kSuffix.size());
@@ -126,14 +127,13 @@ std::vector<MeWeaponExport> me_cooked_weapons(const std::string& dir) {
         if (end.ec != std::errc() || end.ptr != digits.data() + digits.size() || number < 1) continue;  // weapon-....l1.vsk
         found.push_back({std::string(stem.substr(0, dash)), number - 1});
     }
-    closedir(files);
     std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.file() < b.file(); });
     return found;
 }
 
 std::map<std::string, int> me_weapon_holders(const std::string& dir) {
     std::map<std::string, int> out;
-    std::ifstream in(dir + "/" + kMeWeaponList);
+    auto in = amr::vfs::input(dir + "/" + kMeWeaponList);
     std::string file;
     for (int count = 0; in >> file >> count;) out[file] = count;
     return out;
@@ -141,7 +141,7 @@ std::map<std::string, int> me_weapon_holders(const std::string& dir) {
 
 std::vector<MeCookedBody> me_cooked_bodies(const std::string& dir) {
     std::vector<MeCookedBody> out;
-    std::ifstream in(dir + "/" + kMeBodyList);
+    auto in = amr::vfs::input(dir + "/" + kMeBodyList);
     for (MeCookedBody row; in >> row.body >> row.head >> row.file >> row.men >> row.shield;) out.push_back(row);
     return out;
 }

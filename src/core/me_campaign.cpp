@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "me_campaign.h"
 
 #include <algorithm>
@@ -518,7 +519,7 @@ Levels read_chapter_levels(std::istream& stream) {
 }
 
 Levels read_chapter_levels(const std::string& file) {
-    std::ifstream stream(file);
+    auto stream = amr::vfs::input(file);
     if (!stream) throw std::runtime_error("cannot read " + file);
     return read_chapter_levels(stream);
 }

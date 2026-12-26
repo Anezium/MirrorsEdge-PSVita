@@ -16,3 +16,7 @@ grep -a "^stream ahead" $R/route.log; echo "owner reads: $(grep -a '^stream owne
 ! grep -a "^stream owner f[0-9]* [^ ]* arrival" $R/route.log | grep -av "reads=0 bytes=0"; ! grep -a "^stream collision .* slow" $R/route.log
 echo "level waits: $(grep -ac 'level wait begins' $R/route.log $R/stdout.txt | tr '\n' ' ')"
 wait $u || { tail -30 $WORK/cases.log; exit 1; }; grep -aE "^[0-9]+ cases" $WORK/cases.log
+# The loose cook remains available for the other release checks.
+if [[ -n ${ME_MEPAK_OUT:-} ]]; then
+    bash "$RECIPE/mepak.sh" "$H" "$F" "$ME_MEPAK_OUT/${F##*/}"
+fi

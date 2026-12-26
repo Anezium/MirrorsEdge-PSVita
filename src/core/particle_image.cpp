@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "particle_image.h"
 
 #include <algorithm>
@@ -186,7 +187,7 @@ bool Image::open(const std::string& path, const Package& package, std::string* e
         if (error) *error = path + ": " + why;
         return false;
     };
-    std::unique_ptr<FILE, decltype(&std::fclose)> file(std::fopen(path.c_str(), "rb"), std::fclose);
+    std::unique_ptr<FILE, decltype(&std::fclose)> file(amr::vfs::open_stdio(path.c_str()), std::fclose);
     if (!file || std::fseek(file.get(), 0, SEEK_END) != 0) return fail("cannot open image");
     const long size = std::ftell(file.get());
     if (size < long(kHeader) || size > long(kMaxImage)) return fail("image size");

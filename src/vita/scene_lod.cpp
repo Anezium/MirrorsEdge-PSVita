@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "vita/scene_lod.h"
 #include <algorithm>
 #include <cstdio>
@@ -85,7 +86,7 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
                      bool full_verify,SceneFallback fallback) try {
     constexpr size_t kReadBytes = 256 * 1024;
     std::vector<char> buffer(kReadBytes); // File closes before its backing buffer.
-    struct FileClose { FILE* f=nullptr; ~FileClose(){ if(f) std::fclose(f); } } fc{std::fopen(path.c_str(),"rb")};
+    struct FileClose { FILE* f=nullptr; ~FileClose(){ if(f) std::fclose(f); } } fc{amr::vfs::open_stdio(path.c_str())};
     if(!fc.f)return fail(error,"lod 1 requires a VSL sidecar");
     std::setvbuf(fc.f,buffer.data(),_IOFBF,buffer.size());
     if(std::fseek(fc.f,0,SEEK_END))return fail(error,"cannot seek sidecar");

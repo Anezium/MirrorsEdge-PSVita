@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "arrival_timing.h"
 #include "me_sp01.h"
 #include "field_row.h"
@@ -972,7 +973,7 @@ Levels parse_levels(std::istream& stream) {
 }
 
 Levels read_levels(const std::string& file) {
-    std::ifstream stream(file);
+    auto stream = amr::vfs::input(file);
     if (!stream) throw std::runtime_error("cannot read " + file);
     return parse_levels(stream);
 }
@@ -1704,7 +1705,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
     if (restore_levels(w, checkpoint(w, initial_checkpoint_)) != levels)
         throw std::runtime_error("manifest disagrees with " + initial_checkpoint_);
     {
-        std::ifstream stamp(root + "/plain/me-boot.id");
+        auto stamp = amr::vfs::input(root + "/plain/me-boot.id");
         std::string pack_id;
         std::getline(stamp, pack_id);
         while (!pack_id.empty() && (pack_id.back() == '\r' || pack_id.back() == '\n'))
@@ -1816,9 +1817,9 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
     {  // how levels come and go: all of a request together, their classes too
         unsigned units = 0;
 #ifdef __vita__
-        std::ifstream setting(root + "/stream-units.txt");
+        auto setting = amr::vfs::input(root + "/stream-units.txt");
         if (!(setting >> units)) units = 0;
-        std::ifstream held(root + "/stream-held-us.txt");
+        auto held = amr::vfs::input(root + "/stream-held-us.txt");
         if (unsigned us; held >> us) streaming->set_held_slice_time(us);
 #else
         if (const char* setting = std::getenv("AMR_STREAM_UNITS"))

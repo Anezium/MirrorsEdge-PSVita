@@ -1,3 +1,4 @@
+#include "core/vfs.h"
 #include "particle_look.h"
 
 #include <cctype>
@@ -74,7 +75,7 @@ bool read_shape(const std::string& line, std::string* mesh, Shape* out) {
 }
 
 bool Looks::load(const std::string& file, std::string* error) {
-    std::ifstream in(file);
+    auto in = amr::vfs::input(file);
     std::string line;
     if (!std::getline(in,line) || (line != "looks 4" && line != "looks 5")) return *error = file + ": not a list of particle looks", false;
     auto table = std::make_shared<Table>();
@@ -86,7 +87,7 @@ bool Looks::load(const std::string& file, std::string* error) {
         table->rows[lower(material)] = look;
     }
     const std::string beside = file.substr(0,file.find_last_of("/\\")+1)+"shapes.tsv";
-    if (std::ifstream shapes{beside}) {
+    if (auto shapes = amr::vfs::input(beside)) {
         if (!std::getline(shapes,line) || line != "shapes 2") return *error = beside + ": not a list of shapes", false;
         while (std::getline(shapes,line)) {
             std::string mesh;

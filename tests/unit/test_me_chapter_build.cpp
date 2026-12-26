@@ -61,6 +61,7 @@ void cook(const fs::path& folder) {
 }  // namespace
 
 TEST(me_a_chapter_of_another_build_is_not_offered) {
+    // The chapter registry is process-wide. SP81 already owns Dock_p in the campaign tests.
     std::istringstream table("chapter\tSP85\tTest\tBuildDock_p\t2\nlevel\tDock_A\t0\nlevel\tDock_B\t1\ncheckpoint\tStart\t0\t0\ndefault\tStart\n"
                              "live\t0\tDock_B\n");
     campaign::add_chapters(table);

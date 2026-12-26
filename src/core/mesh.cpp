@@ -968,6 +968,7 @@ Object* static_mesh_trace_body(Linker& lk, Object* mesh) {
 bool static_mesh_may_use_wide_indices(Object* mesh) {
     if (!mesh || !mesh->package || mesh->export_index < 0) return false;
     auto& pkg = *mesh->package;
+    if (pkg.summary().is_me()) return false;
     const size_t index = size_t(mesh->export_index);
     // A wide LOD0 requires at least this many position bytes. Small meshes
     // therefore need no extra reads during source-key construction.
