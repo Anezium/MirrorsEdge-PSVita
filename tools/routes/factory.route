@@ -223,8 +223,6 @@ wait 3
 roll 4380 -2660 605 95 5
 run 4360 -2210 605 55 4
 run 3290 -2220 605 55 5
-# Give the conveyor hall time to load before going through the chute.
-wait 4.5
 run 2750 -2210 605 45 4
 barge 2750 -1780 605 55 5
 check Conveyor_puzzle 2
@@ -346,8 +344,6 @@ run 1360 7090 -2563 55 4
 run 2970 7080 -2563 55 6
 run 2980 5910 -2979 65 6
 run -570 5830 -2979 55 11
-# Allow the arena to load before crossing the corridor to the lift.
-wait 4
 run -1010 5830 -2979 55 4
 run -1300 5810 -2979 45 4
 wait 2
@@ -386,15 +382,23 @@ near -7990 10005 -147 64 3
 face -8130 10410 2
 run -8020 10126 -147 46 2
 mount -8160 10310 92 160 6
-near -7862 10016 -147 64 2
-face -8210 10150 2
-mount -8230 10215 92 130 6
+near -7862 10016 -147 64 4
+run -7975 10005 -147 32 2
+face -8130 10410 2
+run -8060 10126 -147 50 2
+mount -8160 10310 92 160 6
 run -8030 11150 92 90 10
 run -7990 11300 92 62 3
 run -7410 11730 -291 90 6
 climb -6870 11810 -164 210 6
 # Turn back on the lower platform for the climb to the upper walkway.
 run -6390 11400 -164 76 5
+# Leave the corner on the same side as the landing, then climb at the end of the run.
+near -6435 11447 -163 10 3
+wait 0.4
+face -6810 12400 2
+run -6710 11990 -163 60 4
+near -6449 11440 -163 45 3
 wait 0.4
 face -6810 12400 2
 run -6590 11990 -163 60 4
@@ -405,7 +409,7 @@ run -6947 14060 341 88 5
 mount -6610 14250 469 90 5
 # Aim the jump from the side of the beam where the last vault landed.
 near -6554 14190 469 18 2
-run -6250 14250 469 20 4
+run -6230 14250 469 20 4
 mount -5520 14250 469 150 5
 near -6536 14214 469 18 2
 run -6250 14200 469 20 4

@@ -105,6 +105,47 @@ class PlanTest(unittest.TestCase):
             skipping_films("check A 5\n")
 
 
+class SprintTest(unittest.TestCase):
+    def hints(self, chapter):
+        path = ROOT / "tools/routes" / (chapter + ".stream-ahead.txt")
+        hints = {}
+        for row in path.read_text(encoding="utf-8").splitlines():
+            if row and not row.startswith("#"):
+                trigger, target, *flags = row.split()
+                self.assertNotIn(target, hints)
+                hints[target] = (trigger, flags)
+        return hints
+
+    def test_conveyor_hall_is_read_before_the_chute(self):
+        hints = self.hints("factory")
+        # The hall and the connector are requested together. Neither can trigger the other.
+        for level in ("Factory_Facto", "Factory_Facto-Arena_Slc", "Factory_Facto-Arena_Spt",
+                      "Factory_Facto-Arena_Aud", "Factory_Facto-Arena_Slc_Lgts"):
+            with self.subTest(level=level):
+                self.assertIn(level, hints)
+                self.assertIn(hints[level][0], {"Factory_Lbay-Facto_Slc", "Factory_Lbay-Facto_Slc_Lgts"})
+
+    def test_arena_script_rechecks_the_voice_provider(self):
+        self.assertIn("refresh", self.hints("factory")["Factory_Arena_Spt"][1])
+
+    def test_helipad_does_not_depend_on_its_own_lights_or_the_departing_background(self):
+        hints = self.hints("shard")
+        # The music survives the server room restore and remains through the request.
+        for level in ("Scraper_Heli_Art", "Scraper_Heli_Aud", "Scraper_Heli_Bac"):
+            with self.subTest(level=level):
+                self.assertEqual(hints[level][0], "Scraper_SB02_Mus")
+
+    def test_the_route_keeps_running_across_the_load(self):
+        for chapter, start, end in (("factory", "3290 -2220", "2750 -2210"),
+                                    ("factory", "-570 5830", "-1010 5830"),
+                                    ("shard", "-8060 2820", "-7640 2820")):
+            with self.subTest(chapter=chapter, start=start):
+                route = ROOT / "tools/routes" / (chapter + ".route")
+                steps = [" ".join(row.split()[:3]) for row in route.read_text(encoding="utf-8").splitlines()
+                         if row and not row.startswith("#")]
+                self.assertEqual(steps[steps.index("run " + start) + 1], "run " + end)
+
+
 class ConsoleSpeed:
     """The committed route and list of a chapter: chapter, routes, first and last checkpoint.
 

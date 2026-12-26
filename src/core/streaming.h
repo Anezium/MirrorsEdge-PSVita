@@ -325,8 +325,9 @@ public:
         collision_files_.emplace(level, std::move(paths));
     }
     // A hint does not create a request, a ticket or a loaded level. The hints of
-    // one trigger are prepared in the order given.
-    bool prepare_after(const std::string& visible, const std::string& target, bool paced = false);
+    // one trigger are prepared in the order given. With refresh, use spare time
+    // to rebind a requested level if an earlier arrival changed its imports.
+    bool prepare_after(const std::string& visible, const std::string& target, bool paced = false, bool refresh = false);
     bool preparing() const { return !ahead_.empty(); }
     bool prepared() const;  // all that was begun
     std::shared_ptr<PrivateCollision> take_collision(const std::string& name);
@@ -453,7 +454,7 @@ private:
     std::deque<std::unique_ptr<Slice>> ahead_;  // private work, the soonest level first
     struct Hint {
         size_t trigger, target;
-        bool paced;
+        bool paced, refresh;
         bool attempted = false, asked = false, shown = false;
         int since = -1;  // the trigger is there
     };

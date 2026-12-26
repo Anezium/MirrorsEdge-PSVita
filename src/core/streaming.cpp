@@ -986,7 +986,7 @@ struct Streaming::Slice {
     LevelStreamGate::Ticket gate = 0;
     size_t pending_clear = size_t(-1);
     ArrivalProfile profile;
-    bool paced = false;
+    bool paced = false, refresh = false;
     uint64_t prepared_records = 0, name_records = 0;
     size_t resident = 0;  // of the reader's result
     // A prediction binds only what outlives every level. The game may already
@@ -1042,13 +1042,13 @@ bool Streaming::owns_display_ticket(LevelStreamGate::Ticket ticket) const {
     return false;
 }
 
-bool Streaming::prepare_after(const std::string& visible, const std::string& target, bool paced) {
+bool Streaming::prepare_after(const std::string& visible, const std::string& target, bool paced, bool refresh) {
     const auto* from = state_.find(visible);
     const auto* to = state_.find(target);
     if (!from || !to || from == to || !files_.count(to->package) || preparing()) return false;
     const size_t index = size_t(to - state_.levels().data());
     for (const auto& hint : hints_) if (hint.target == index) return false;
-    hints_.push_back({size_t(from - state_.levels().data()), index, paced});
+    hints_.push_back({size_t(from - state_.levels().data()), index, paced, refresh});
     return true;
 }
 
@@ -1268,7 +1268,21 @@ void Streaming::prepare_ahead() {
     const bool timed = slice_us_ != 0;  // else a hint has 128 records per tick
     unsigned units = slice_units_;
     const auto work = [&](size_t at, bool wanted) {
-        auto& job = *ahead_[at];
+        auto& next = ahead_[at];
+        // An earlier level can supply an import that was missing at prediction.
+        // Reuse the read and rebuild privately during its publication visits.
+        // One retry per hint. Admission still checks the final bindings.
+        if (next->refresh && next->phase == Slice::Ready && timed && units &&
+            next->revision != lk_.binding_revision() && place(next)->wanted && !expired(wanted_deadline_)) {
+            if (can_admit(*next)) next->revision = lk_.binding_revision();
+            else {
+                next = unbind(*next);
+                next->prediction = true;
+                next->unbound = false;
+                next->level = lk_.find_class("Engine.Level");
+            }
+        }
+        auto& job = *next;
         if (job.finished()) return true;
         auto share = timed || wanted ? units : std::min(units, 128u);
         // Asking the reader takes no time.
@@ -1334,6 +1348,7 @@ void Streaming::prepare_ahead() {
             package_diagnostics_.push_back(format("stream ahead f%d %s begin", frame_,
                 levels[next.index].package.c_str()));
             for (auto& hint : hints_) if (hint.target == next.index) {
+                job->refresh = hint.refresh;
                 hint.attempted = true;
                 if (hint.since >= 0) job->born = hint.since;
             }

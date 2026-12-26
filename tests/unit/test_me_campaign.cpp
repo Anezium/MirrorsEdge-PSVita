@@ -2085,6 +2085,64 @@ TEST(me_campaign_budget_rises_while_the_game_waits) { batch_case(BatchCase::Wait
 TEST(me_campaign_start_waits_for_the_reader_between_visits) { batch_case(BatchCase::Reader); }
 TEST(me_campaign_start_goes_on_without_a_late_reader) { batch_case(BatchCase::ReaderLate); }
 TEST(me_campaign_start_in_one_step_waits_in_the_tick) { batch_case(BatchCase::ReaderAtOnce); }
+TEST(me_campaign_arena_refreshes_the_prepared_script_before_its_turn) {
+    const auto* data = std::getenv("ME_SP01_DATA");
+    const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const auto* table = std::getenv("ME_STORY_TABLE");
+    if (!data || !plain || !table || !fs::exists(fs::path(plain) / "Factory_Arena_Spt.upk")) {
+        amrtest::skip("requires ME_STORY_TABLE, ME_SP01_DATA and ME_CAMPAIGN_PLAIN with Factory");
+        return;
+    }
+    std::ifstream rows(table);
+    add_chapters(rows);
+    const auto* chapter = chapter_for_map("Factory_p");
+    CHECK(chapter != nullptr);
+    if (!chapter) return;
+    const auto& levels = chapter->zones.at(4);
+    MeRuntime rt;
+    sp01::boot(rt, data, plain, levels, "INT");
+    World world(rt.linker, *rt.vm);
+    std::string why;
+    if (!world.adopt_levels(levels, &why)) throw std::runtime_error(why);
+    Streaming stream(rt.linker, *rt.vm, world);
+    if (!stream.initialize(levels, &why)) throw std::runtime_error(why);
+    stream.set_stock_kismet_actions(true);
+    stream.set_slice_units(8192);
+    auto ignore = [](const Levels&) {};
+    stream.set_arrival_hooks({ignore, ignore, ignore});
+    auto model = std::make_shared<StreamModel>();
+    model->record_us["paths"] = 8.21;
+    stream.simulate(model);
+    const std::string arena = "Factory_Arena", script = "Factory_Arena_Spt";
+    stream.set_package_files({{arena, (fs::path(plain) / (arena + ".upk")).string()},
+                              {script, (fs::path(plain) / (script + ".upk")).string()}});
+    CHECK(stream.prepare_after("Factory_Arena_Slc", arena, true));
+    CHECK(stream.prepare_after("Factory_Arena_Slc", script, true, true));
+    int frame = 0;
+    auto step = [&] {
+        stream.set_tick_end(uint64_t(model->now_us) + 11069);
+        stream.tick(++frame);
+    };
+    while (!stream.prepared() && frame < 500) step();
+    CHECK(stream.prepared());
+    CHECK(stream.request(arena, true));
+    CHECK(stream.request(script, true));
+    // The arena supplies A_VO_SP06_2. Start rebinding the script while the arena is
+    // still starting, without making the script visible or reading its package again.
+    bool refreshed = false;
+    while (!stream.level_visible(script) && frame < 1000) {
+        step();
+        if (!stream.level_visible(arena) && stream.preparing() && !stream.prepared()) refreshed = true;
+        if (!stream.level_visible(arena)) CHECK(!stream.level_visible(script));
+    }
+    CHECK(stream.level_visible(script));
+    CHECK(refreshed);
+    const auto report = stream.activation_report();
+    CHECK(std::any_of(report.begin(), report.end(), [&](const std::string& line) {
+        return line.find(" " + script + " admitted") != std::string::npos;
+    }));
+}
+
 TEST(me_campaign_private_preparation) { batch_case(BatchCase::Ahead); }
 TEST(me_campaign_prepared_code_gets_its_final_slots) {
     batch_case(BatchCase::CodeCold);

@@ -57,11 +57,12 @@ Scraper_Mill_Art Scraper_Mill_Lgts paced
 Scraper_Mill_Art Scraper_Mill-Main_Slc paced
 Scraper_Mill_Aud Scraper_Mill-Main_Spt paced
 Scraper_Mill_Spt Scraper_Mill-Main_Aud paced
-Scraper_Mill_Bac Scraper_Heli_Bac paced
 Scraper_Mill_Lgts Scraper_SB02_Mus paced
 Scraper_Mill_Lgts Scraper_Ext_Lgts paced
+# The music stays through the request. The mill background leaves before it.
 Scraper_SB02_Mus Scraper_Heli_Lgts paced
 Scraper_SB02_Mus Scraper_Heli_Spt paced
 Scraper_SB02_Mus Scraper_Heli paced
-Scraper_Heli_Lgts Scraper_Heli_Art paced
-Scraper_Heli_Lgts Scraper_Heli_Aud paced
+Scraper_SB02_Mus Scraper_Heli_Art paced
+Scraper_SB02_Mus Scraper_Heli_Aud paced
+Scraper_SB02_Mus Scraper_Heli_Bac paced

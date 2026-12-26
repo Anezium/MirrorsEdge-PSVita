@@ -297,7 +297,7 @@ pool faults.
 | Chapter | Seed | Last checkpoint | Default ticks | Deaths | `keep_ours` ticks | Deaths |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | Mall | 1 | LastCP | 26,090 | 1 | 25,894 | 1 |
-| Factory | 2 | Pursuit_chase_end | 19,801 | 0 | 19,313 | 0 |
+| Factory | 2 | Pursuit_chase_end | 19,351 | 0 | 19,099 | 0 |
 
 In `mall.route`, approach the first disarm from the roof, keeping the weapon to clear the high walk.
 Prepare the second half of the atrium while crossing the loading bay. Pause at the corner before the shutter
@@ -309,7 +309,7 @@ wire leads back to the duct. Jump from there onto the billboard roof. In `Factor
 trigger 2634 at (16930, −5542, 3568) fires checkpoint action 1810. The `factory_sniper` restore point
 (19201, −3695, 3370) lies on another part of the roof.
 
-Give the conveyor hall time to load in the steam room and the training arena time to load in the corridor.
+Run straight through the chute and the lift corridor. The [preparation list](engine/platform-level-preparation.md) starts the reads on the way.
 In the arena, the vault onto the narrow platform and the landing on the upper beam leave different run-ups
 with the two stick settings. Choose the next jump from the landing position. Two lighting levels from
 the loading bay stay resident when the last lift reaches the pursuit roof. Include them in the display

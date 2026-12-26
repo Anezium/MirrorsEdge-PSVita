@@ -4,7 +4,7 @@ kind: platform
 scope: engine
 status: host-proven
 commits: [71ee733a, 586fb982, 21fe0a79, 658351ad, 04368c66, 4bb93867, a519732b, 34e2a9c3]
-files: [src/core/streaming.h, src/core/streaming.cpp, src/core/linker.cpp, src/core/linker.h, src/core/async_package_loader.cpp, src/core/async_package_loader.h, src/core/me_sp01.cpp, src/vita/me_sp01_vita.cpp, src/vita/scene_app.cpp, tools/console_stream_model.py, tools/me_console_stream.h, tools/flight_stream_route.py, tools/stream_ahead.py, tools/routes/jacknife.stream-ahead.txt, tools/routes/jacknife.console-stream.txt, tests/tool/test_stream_ahead.py, tools/routes/flight.stream-ahead.txt, tools/routes/flight.console-stream.txt, tests/tool/test_flight_departures.py, tests/unit/test_me_campaign.cpp, tests/unit/test_me_sp01_vita.cpp]
+files: [src/core/streaming.h, src/core/streaming.cpp, src/core/linker.cpp, src/core/linker.h, src/core/async_package_loader.cpp, src/core/async_package_loader.h, src/core/me_sp01.cpp, src/vita/me_sp01_vita.cpp, src/vita/scene_app.cpp, tools/console_stream_model.py, tools/me_console_stream.h, tools/flight_stream_route.py, tools/stream_ahead.py, tools/routes/jacknife.stream-ahead.txt, tools/routes/jacknife.console-stream.txt, tests/tool/test_stream_ahead.py, tools/routes/flight.stream-ahead.txt, tools/routes/flight.console-stream.txt, tests/tool/test_flight_departures.py, tests/unit/test_me_campaign.cpp, tests/unit/test_me_sp01_vita.cpp, tools/routes/factory.stream-ahead.txt, tools/routes/shard.stream-ahead.txt]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -32,6 +32,17 @@ The optional `E0/stream-ahead.txt` lists one visible level and one target per li
 | `Escape_St1` alone (on trial) | the roofs before the second lift, from `Escape_R1-St1_Spt` | The lift waits for it. It is ready 2,300 ticks before. |
 | The four behind the second lift | `Escape_St1` | |
 | The other six of the plaza | `Escape_St1-Plaza_Slc` | The free time after the lift is enough to build them. |
+
+A line ending in `paced refresh` allows one more private build with the bytes already read. It applies only
+after the game requests the level and only when a timed slice has room. If the bindings have changed, check
+the providers and defaults before spending that time. The ordinary admission checks still run at transfer.
+Other hints keep the original schedule.
+
+The conveyor hall and its exit are requested together. Begin both reads when the lights of the loading bay
+connector appear. In the arena the script is already prepared when the request arrives. The arena then supplies
+`A_VO_SP06_2`, changing an import of `Factory_Arena_Spt`. Use `refresh` on this script to rebuild it while the
+arena starts. Waiting for the script's own turn delayed the last two levels beyond the corridor.
+`me_campaign_arena_refreshes_the_prepared_script_before_its_turn` exercises this change with the retail packages.
 
 A trigger must stay visible until the game asks for its target. `Escape_St1` as the trigger of the plaza did not: it
 leaves 750 ticks before.
@@ -137,6 +148,33 @@ level is waited for. Two levels are read twice, and still in time. `Stormdrain_S
 that triggers it leaves before the request. `Stormdrain_boss_Slc_spt` is prepared before a package that it takes
 objects from, and starts again when that one arrives. The test allows these two by name.
 `test_stream_ahead.py` checks the rules on a toy chapter and plays Jacknife both ways at both speeds.
+
+### Running through the Factory and Shard loads
+
+On the host, play each chapter from the start with `tools/chapter_play.py`, its level pack,
+console read times and `ME_GC=indexed`. Repeat with `--forward-hint keep_ours`. The baseline
+was `d963ad136` with the 4.5 s, 4 s and 3 s stops removed. Both columns count ticks for
+which the game held the world at 30 Hz, with no route stop in either run.
+
+| Passage | Default before → after | `keep_ours` before → after |
+|---|---:|---:|
+| Steam room to conveyor hall | 15 → 0 | 15 → 0 |
+| Arena lift corridor | 3 → 0 | 3 → 0 |
+| Helipad stairs | 0 → 0 | 54 → 0 |
+
+All three passages kept their floor and had zero frames missing a level. The earlier arrival
+in the training arena also changed the chase. The route now takes the upper walkway from
+the landing it reaches and jumps from the end of the beam.
+
+In Shard, the old trigger for the background left at tick 21,575 on the `keep_ours` run.
+The request came at 21,593, before the helipad lights could trigger the art and sound.
+Use `Scraper_SB02_Mus` for all three hints. After the last server room restart, the art
+was ready at 19,022 and the last of the three levels was visible at 21,808, before the
+old hold at 22,124. The reader still observes the 32 MiB limit.
+
+The final runs reached `Pursuit_chase_end` in 19,351 and 19,099 ticks without a death,
+and `End_game` in 26,341 and 27,751 ticks with two and three deaths respectively.
+All seven display pool counters were zero on all four runs. These runs do not count missing draws.
 
 ## Gain
 No wait in the middle of the map on the host with the console's delays. The free cores are not in that figure. The
