@@ -13,6 +13,11 @@ import frame_probe
 
 
 class ProbeTest(unittest.TestCase):
+    def test_post_counts_match_previous_submission_only(self):
+        rows = [dict(frame=f, flags=flags) for f, flags in [
+            (1, 0x300 | 16 | 32), (2, 64), (3, 32 | 64), (5, 64), (6, 8)]]
+        self.assertEqual(frame_probe.post_updates(rows), (1, 2, 3, 1))
+
     def test_display_intervals(self):
         lines = ["other 1,1,1", "render cadence 1,10,10000 2,12,43000",
                  "render cadence 3,16,110000 5,22,210000", "render cadence 1,30,310000"]

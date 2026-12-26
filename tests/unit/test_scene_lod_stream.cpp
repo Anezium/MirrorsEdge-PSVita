@@ -150,6 +150,7 @@ void exercise(bool merge, float extent, bool supplied_centers) {
     Camera cam;
     std::vector<int> oracle_selection;
     Image oracle;
+    SceneLodStream::Writes writes;
     for (int step = 0; step < 32; ++step) {
         cam.yaw = step<4 ? float(step)*1.1f : float(step-8)*.21f;
         cam.x = step < 8 ? 0 : float(step-8)*11;
@@ -178,7 +179,12 @@ void exercise(bool merge, float extent, bool supplied_centers) {
             size_t required = 0;
             for (auto& d : exact.draws())
                 if (entering[d.material_index]) required += d.index_count * sizeof(T);
-            const auto update = stream.upload(budget);
+            const auto before = gpu;
+            unsigned waits = 0;
+            writes.begin([&] { CHECK(gpu == before); ++waits; });
+            const auto update = stream.upload(budget, &writes);
+            writes.finish();
+            CHECK_EQ(waits, 1u);
             CHECK(update.groups > 0);
             CHECK(update.bytes >= required);
             CHECK(update.bytes <= required + std::max(budget, stream.max_group_bytes()));
@@ -196,6 +202,25 @@ void exercise(bool merge, float extent, bool supplied_centers) {
 }
 
 } // namespace
+
+TEST(lod_stream_retire_once_before_oversized_write) {
+    SceneLodStream::Writes writes;
+    std::vector<uint8_t> in(SceneLodStream::kFrameBytes + 1, 23), out(in.size(), 0);
+    uint8_t first = 0, last = 0;
+    unsigned waits = 0;
+    writes.begin([&] {
+        CHECK(!first && !last && out.front() == 0 && out.back() == 0);
+        ++waits;
+    });
+    writes.copy(&first, in.data(), 1);
+    CHECK_EQ(waits, 0u);
+    writes.copy(out.data(), in.data(), in.size());
+    CHECK_EQ(waits, 1u);
+    writes.copy(&last, in.data(), 1);
+    writes.finish();
+    CHECK_EQ(waits, 1u);
+    CHECK(first == 23 && last == 23 && out == in);
+}
 
 TEST(lod_stream_budget_and_fidelity_all_modes) {
     for (bool merge : {false,true}) for (bool centers : {false,true})
@@ -457,6 +482,12 @@ void check_scene_turns(const std::string& path, Camera cam, bool prologue) {
     constexpr float aspect = 960.f/544.f;
     const float yaw = cam.yaw;
     cam.yaw += ue_rotator_to_radians(32768);
+    auto direct_gpu = gpu;
+    SceneLodStream direct;
+    CHECK(direct.reset(lods, scene.draws, &centers, opt, direct_gpu.data()+1, scene.indices.size()*2));
+    direct.select(cam, 960, aspect, opt.bias);
+    direct.upload(SIZE_MAX);
+    SceneLodStream::Writes staged;
     stream.select(cam, 960, aspect, opt.bias);
     stream.upload(SIZE_MAX);
     bool exceeded_budget = false;
@@ -465,7 +496,17 @@ void check_scene_turns(const std::string& path, Camera cam, bool prologue) {
         const int angle = step < 2 ? step*180 : step < 10 ? (step-2)*90 : (step-10)*15;
         cam.yaw = yaw + angle * (3.14159265f/180.f);
         stream.select(cam, 960, aspect, opt.bias);
-        exceeded_budget |= stream.upload().bytes > SceneLodStream::kFrameBytes;
+        direct.select(cam, 960, aspect, opt.bias);
+        unsigned waits = 0;
+        staged.begin([&] { CHECK(gpu == direct_gpu); ++waits; });
+        const auto update = stream.upload(SceneLodStream::kFrameBytes, &staged);
+        staged.finish();
+        CHECK_EQ(waits, 1u);
+        CHECK_EQ(update.bytes, direct.upload().bytes);
+        CHECK(gpu == direct_gpu);
+        CHECK(stream.applied() == direct.applied());
+        CHECK(stream.centers() == direct.centers());
+        exceeded_budget |= update.bytes > SceneLodStream::kFrameBytes;
         check_packed(lods, stream, gpu, &scene.draws);
     }
     CHECK(exceeded_budget);

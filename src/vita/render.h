@@ -11,6 +11,7 @@
 #include "core/me_fade.h"
 #include "core/me_mirror.h"
 #include "vita/post_lut.h"
+#include "vita/post_slots.h"
 #include "vita/body_shadow.h"
 #include "vita/contact_shadow.h"
 #ifdef ME_VITA
@@ -202,6 +203,9 @@ public:
     // so it overlaps with the previous frame's GPU work; upload() still runs
     // inside draw_frame() after the GPU index buffer retires.
     void prepare_lod(const Camera& camera);
+    void retire_after_lod(uint64_t* wait_start);
+    bool new_colours() const { return new_colours_; }
+    bool new_light_table() const { return new_light_table_; }
     void set_qualification(bool on, bool cull, int percent, bool global_batch = false) { global_batch_=global_batch; qualification_=on; spatial_cull_=cull; draw_percent_=percent; }
     void set_scene_audit(const std::string& mode, bool cull, bool flip = false) { scene_audit_ = mode; scene_cull_ = cull; scene_cull_flip_ = flip; }
     bool configure_lod(const SceneLodOptions& options,const std::string& path,const SceneData& scene,
@@ -458,6 +462,8 @@ private:
     SceneLodOptions lod_options_;
     SceneLods lods_;
     SceneLodStream lod_stream_;
+    SceneLodStream::Writes lod_writes_;
+    bool lod_prepared_ = false;
     bool qualification_=false, spatial_cull_=true, global_batch_=false;
     int draw_percent_=100;
     std::vector<SceneBounds> scene_bounds_;
@@ -739,6 +745,10 @@ private:
     SceGxmFragmentProgram* fragment_post_ = nullptr;
     unsigned post_texture_unit_ = 0;
     unsigned post_lut_unit_ = 0;
+    std::unique_ptr<PostLut::Levels> post_levels_;
+    PostSlots post_slots_;
+    // 32 KiB of half floats, a 510-entry direct table and optional 8-bit copy.
+    static constexpr size_t post_stride = PostLut::size * sizeof(PostLut::Row) + 4096 + 2048;
     MemBlock post_lut_mem_;
     SceGxmTexture post_lut_texture_{};
     SceGxmTexture post_direct_texture_{};  // PostLut::direct, for the pass without effects only
@@ -746,7 +756,10 @@ private:
     SceGxmTexture post_small_texture_{};  // what the plain pass reads: the one above, or with last_table.flag its 8 bits
     uint32_t* post_small_ = nullptr;      // in the block of the scene, behind the rows of post_direct_texture_
     void place_small_table();
+    PostLut::Row* post_rows() const;
     PostLut::Row* post_direct_rows() const;
+    uint32_t* small_pixels() const;
+    bool new_colours_ = false, new_light_table_ = false;
     void upload_post_lut();
     const SceGxmProgramParameter* post_gamma_param_ = nullptr;
     Program prog_tex_lit_v_;
@@ -791,6 +804,8 @@ private:
             unsigned unit[kTextures]{};
         } programs[kPrograms];
         MemBlock memory;  // the picture, the table, a black texture, and for the glare two more pictures
+        PostSlots slots;
+        MemBlock spare_tables;
         uint32_t* table_pixels = nullptr;
         std::unique_ptr<LightTable> table;
         SceGxmRenderTarget* target = nullptr;
@@ -821,6 +836,8 @@ private:
         SceGxmVertexProgram *mesh_vs = nullptr, *taps_vs = nullptr;
         const SceGxmProgramParameter *corner[4]{}, *tap = nullptr;
         MemBlock memory, mesh;  // the table and the small picture; the mesh of the haze
+        PostSlots slots;
+        MemBlock spare_tables;
         uint32_t* table_pixels = nullptr;
         uint16_t* indices = nullptr;
         SceGxmRenderTarget* target = nullptr;

@@ -805,8 +805,11 @@ bool Renderer::create_pipelines(LogFn log) {
             const auto* lut=sceGxmProgramFindParameterByName(prog_grade_post_.gxm,"postLut");
             if (!lut) { error_="post LUT sampler missing"; return false; }
             post_lut_unit_=sceGxmProgramParameterGetResourceIndex(lut);
-            constexpr size_t rows = PostLut::size + PostLut::direct_size;
-            if (!alloc_block(&post_lut_mem_, rows * sizeof(PostLut::Row), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+            post_slots_ = {};
+#ifdef ME_VITA
+            if (bloom && effects_cheap) post_levels_ = std::make_unique<PostLut::Levels>();
+#endif
+            if (!alloc_block(&post_lut_mem_, PostSlots::count * post_stride, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                              SCE_GXM_MEMORY_ATTRIB_READ, "postLut", log)) return false;
             if (!post_lut_.me_curves) post_lut_.rebuild(display_gamma_, post_volume_);
             place_small_table();
@@ -4110,18 +4113,19 @@ void Renderer::draw_native_ui() {
 }
 
 void Renderer::upload_post_lut() {
-    auto* rows = static_cast<PostLut::Row*>(post_lut_mem_.base);
+    auto* rows = post_rows();
     std::memcpy(rows, post_lut_.data.data(), sizeof(post_lut_.data));
     if (!post_direct_) return;
     if (!post_small_) return post_lut_.direct(rows + PostLut::size);
     // Made in cached memory first: the 8 bits are read back from the rows.
-    std::vector<PostLut::Row> direct(PostLut::direct_size);
+    std::array<PostLut::Row, PostLut::direct_size> direct;
     post_lut_.direct(direct.data());
     std::memcpy(post_direct_rows(), direct.data(), direct.size() * sizeof(PostLut::Row));
-    SmallTable::build(direct.data(), post_small_);
+    SmallTable::build(direct.data(), small_pixels());
 }
 
-// The scene ends before its block of video memory does: both tables fit there, and nothing is allocated.
+// The original small table can use the scene tail. Later versions use
+// their own reserved space and must never alias this first copy.
 void Renderer::place_small_table() {
     constexpr size_t rows = PostLut::direct_size * sizeof(PostLut::Row);
     const size_t at = (size_t(scene_width_) * scene_height_ * 4 + 255) & ~size_t(255);
@@ -4130,9 +4134,18 @@ void Renderer::place_small_table() {
         post_small_ = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(scene_color_mem_.base) + at + rows);
 }
 
+PostLut::Row* Renderer::post_rows() const {
+    auto* base = static_cast<uint8_t*>(post_lut_mem_.base);
+    return reinterpret_cast<PostLut::Row*>(base + post_slots_.current() * post_stride);
+}
+
 PostLut::Row* Renderer::post_direct_rows() const {
-    return post_small_ ? reinterpret_cast<PostLut::Row*>(post_small_) - PostLut::direct_size
-                       : static_cast<PostLut::Row*>(post_lut_mem_.base) + PostLut::size;
+    if (post_small_ && !post_slots_.current()) return reinterpret_cast<PostLut::Row*>(post_small_) - PostLut::direct_size;
+    return post_rows() + PostLut::size;
+}
+
+uint32_t* Renderer::small_pixels() const {
+    return post_slots_.current() ? reinterpret_cast<uint32_t*>(post_direct_rows() + PostLut::direct_size) : post_small_;
 }
 
 void Renderer::draw_upscale_quad() {
@@ -4519,11 +4532,31 @@ void Renderer::prepare_lod(const Camera& camera) {
     lod_selected_ = true;
 }
 
+// Render owner, after both skin workers have joined. Only the CPU lists
+// and private staging change until retire has released the shared indices.
+void Renderer::retire_after_lod(uint64_t* wait_start) {
+    const auto retire = [this, wait_start] {
+        if (wait_start) *wait_start = sceKernelGetProcessTimeWide();
+        wait_previous_frame();
+    };
+#ifdef ME_VITA
+    if (levels_ && lod_selected_ && lod_options_.enabled) {
+        lod_writes_.begin(retire);
+        levels_->upload(scene_draws_, draw_centroid_, &lod_writes_);
+        lod_writes_.finish();
+        lod_prepared_ = true;
+        return;
+    }
+#endif
+    retire();
+}
+
 void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                           const particles::VisualFrame* particle_frame, bool particle_probe,
                           const std::vector<UiView>* ui, const std::string* language,
                           const ContactFrame* contact) {
     if (!context_ || !render_target_) return;
+    new_colours_ = new_light_table_ = false;
     if (fragment_post_ && post_impl_ == "lut") {
         PostLut::SceneSample before{finished_frames_ == frame_index_ ? scene_color_mem_.base : nullptr, scene_width_,
                                     scene_height_};
@@ -4543,12 +4576,17 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         }
 #endif
         const bool new_colours = post_lut_.me_curves ? post_lut_.adapt_me(sceKernelGetProcessTimeWide(), display_gamma_,
-            exposure_, vertex_exposure_, before) : post_lut_.rebuild(display_gamma_, post_volume_);
+            exposure_, vertex_exposure_, before, post_levels_.get()) : post_lut_.rebuild(display_gamma_, post_volume_);
+        new_colours_ = new_colours;
+        post_slots_.bind(frame_index_, new_colours);
         if (new_colours) {
-            // set_display_gamma is called between frames. Drain all reads before
-            // replacing a table still referenced by asynchronous GPU work.
-            sceGxmFinish(context_);
             upload_post_lut();
+            sceGxmTextureSetData(&post_lut_texture_, post_rows());
+            if (post_direct_) {
+                sceGxmTextureSetData(&post_direct_texture_, post_direct_rows());
+                if (post_small_) sceGxmTextureSetData(&post_small_texture_, small_pixels());
+                else post_small_texture_ = post_direct_texture_;
+            }
         }
 #ifdef ME_VITA
         prepare_light(camera, new_colours);
@@ -4599,7 +4637,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         lod_selected_ = false;
         lod_select_us_ = 0;
 #ifdef ME_VITA
-        if (levels_) levels_->upload(scene_draws_, draw_centroid_);
+        if (lod_prepared_) lod_prepared_ = false;
+        else if (levels_) levels_->upload(scene_draws_, draw_centroid_);
         else
 #endif
             lod_stream_.upload();
@@ -5650,6 +5689,7 @@ void Renderer::shutdown() {
         sceGxmDestroyRenderTarget(scene_target_);
         scene_target_ = nullptr;
     }
+    post_levels_.reset();
     free_block(&post_lut_mem_);
     post_lut_.gamma = 0;
     free_block(&scene_color_mem_);

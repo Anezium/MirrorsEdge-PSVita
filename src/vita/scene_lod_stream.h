@@ -3,6 +3,7 @@
 #include "vita/draw_reach.h"
 #include "vita/scene_lod.h"
 #include "vita/second_view.h"
+#include <functional>
 
 namespace amr { namespace vita {
 
@@ -59,7 +60,20 @@ public:
     // Publish every visibility entry first, even within a partially visible
     // group. Only refinement and eviction share the soft byte budget. One
     // oversized group may consume that budget alone to guarantee progress.
-    Update upload(size_t byte_budget = kFrameBytes);
+    // One queue for all visible levels. Build the next ranges in cached
+    // memory while the GPU reads the previous ones. The retire callback
+    // owns the barrier, even if a visibility entry exceeds the soft budget.
+    class Writes {
+        struct Range { void* to; size_t offset, size; };
+        std::vector<uint8_t> bytes_;
+        std::vector<Range> ranges_;
+        std::function<void()> retire_;
+    public:
+        void begin(std::function<void()> retire);
+        void copy(void* to, const void* from, size_t bytes);
+        void finish();
+    };
+    Update upload(size_t byte_budget = kFrameBytes, Writes* writes = nullptr);
 
     // The still scenery of another view, at the end of `out`. Nothing here changes for the main view. A draw that moves is
     // not in it: draws() always holds all of it. Needs index16.
@@ -130,8 +144,8 @@ private:
     uint32_t build_node(uint32_t begin, uint32_t end);
     void visit(uint32_t node, const View& view, unsigned planes);
     void set_choice(uint32_t i, int8_t level);
-    size_t rebuild(Group& group);
-    size_t update_fixed_window(Group& group);
+    size_t rebuild(Group& group, Writes* writes = nullptr);
+    size_t update_fixed_window(Group& group, Writes* writes);
     void flatten();
     void windowed(Group& group);
     void sequential(Group& group);

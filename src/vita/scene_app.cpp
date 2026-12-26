@@ -1433,8 +1433,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                         if (blink) cost->flags |= FrameProbe::NoParticles;
                     }
                 }
-                const auto prepared_at = cost ? now_us() : 0;
-                renderer.wait_previous_frame();
+                uint64_t prepared_at = 0;
+                renderer.retire_after_lod(cost ? &prepared_at : nullptr);
                 previous_wait_ms += renderer.finish_wait_ms() + renderer.display_wait_ms();
                 if (last_cost) gpu_cost(renderer, *last_cost);
                 if (!hud_stream.flush()) throw std::runtime_error("ME HUD update failed");
@@ -1453,6 +1453,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                         if (sp01)
                             cost->flags |= uint16_t(std::min<size_t>(255, sp01->characters().last_npc_bodies())
                                                     << FrameProbe::kBodyShift);
+                        if (renderer.new_colours()) cost->flags |= FrameProbe::NewColours;
+                        if (renderer.new_light_table()) cost->flags |= FrameProbe::NewLightTable;
+                        if (renderer.finish_wait_ms() >= 1.) cost->flags |= FrameProbe::GpuWait;
                         cost->draws = uint16_t(rs.scene_draws);
                         cost->triangles = uint32_t(rs.scene_triangles);
                     }
