@@ -31,7 +31,7 @@ for folder in folders:
     zones = [z for z in folder.iterdir() if re.fullmatch(r"[EL]\d+", z.name)]
     assert zones, folder
     for part in [*zones, folder / "textures", folder / "screens"]:
-        if part in zones and part.name[0] == "E":  # a live set has no scene
+        if part in zones and (part.name[0] == "E" or (part / "scene").exists()):
             assert next((part / "scene").glob("*.vsc.vsl"), None), part
         for p in part.rglob('*'):
             if p.is_file():
