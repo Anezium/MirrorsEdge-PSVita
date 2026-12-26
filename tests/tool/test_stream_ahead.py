@@ -49,7 +49,7 @@ class PlanTest(unittest.TestCase):
     def plan(self, *logs, **options):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
-            (root / "table").write_text(TABLE)
+            (root / "table").write_text(options.pop("table", TABLE))
             (root / "figures").write_text(FIGURES)
             paths = []
             for n, log in enumerate(logs):
@@ -61,6 +61,14 @@ class PlanTest(unittest.TestCase):
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                 stream_ahead.plan(args)
         return dict(reversed(line.split()[:2]) for line in out.getvalue().splitlines() if line[0] != "#")
+
+    def test_restore_with_only_the_persistent_map(self):
+        # A restore with no streamed level can still be named by a checkpoint.
+        table = TABLE.replace("Toy_p\t3", "Toy_p\t4").replace("late\t1", "late\t3")
+        self.assertEqual(self.plan(LOG.format(late=""), table=table), self.plan(LOG.format(late="")))
+        # No trigger from the earlier rooms survives that restore.
+        plan = self.plan(LOG.format(late="3000 E3 late L2 0 0 0\n"), table=table)
+        self.assertNotIn("Roof", plan)
 
     def test_latest_trigger_that_leaves_the_time(self):
         plan = self.plan(LOG.format(late=""))
