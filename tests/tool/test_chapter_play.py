@@ -3,6 +3,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,6 +17,16 @@ POOLS = "display pools: elsewhere=0 hidden=0 reloaded=0 waited=0 too_big=0 frame
 
 
 class ChapterPlay(unittest.TestCase):
+    def test_story_menu_orders_can_end_a_play_without_the_pause_probe(self):
+        info = json.loads((ROOT / "games/mirrors-edge-sp02.json").read_text(encoding="utf-8"))["packs"]["sp02"]
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", BASE=folder):
+            root = Path(folder)
+            for enabled in (False, True):
+                info["play"]["menus"] = enabled
+                env, _ = chapter_play.command(info, ROOT, Path("player"), Path("data"), root, root)
+                self.assertEqual(env.get("ME_ROUTE_MENUS"), str(root / "stage/out/menus") if enabled else None)
+                self.assertNotIn("ME_ROUTE_HEAP", env)
+
     def faults(self, log=POOLS + "\n", **changed):
         last = {**dict.fromkeys(HEAD, "0"), "frame": "300", "checkpoint": "jk_lastjump", "result": "fail", "deaths": "1", **changed}
         with tempfile.TemporaryDirectory() as folder:

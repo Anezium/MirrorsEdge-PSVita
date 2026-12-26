@@ -38,6 +38,10 @@ def command(info, src, player, data, stage, out):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ME_", "AMR_")) or k in ("ME_GC",)}
     env.update(AMR_STREAM_UNITS="8192", AMR_TRACE_ARRIVALS="1", ME_ROUTE_SEED=str(play["seed"]), ME_LEVEL_PACK=str(stage / "levels.vlp"),
                ME_STREAM_CONSOLE=str(src / play["console"]))
+    # A level can finish by opening a scene that returns to the title. The play
+    # uses the menus of the base release and keeps the normal hull checks.
+    if play.get("menus") and env.get("BASE"):
+        env["ME_ROUTE_MENUS"] = str(Path(env["BASE"]) / "stage/out/menus")
     chapters = ["--chapters", table, "--chapter", info["id"]] if table.is_file() else []
     return env, [player, *chapters, data, stage, route, out / "play.tsv", play["from"]]
 
