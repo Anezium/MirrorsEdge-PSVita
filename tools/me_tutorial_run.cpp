@@ -1,4 +1,6 @@
 #include "me_tutorial_run.h"
+#include "host/world_state_hash.h"
+#include <fstream>
 
 #include <cstring>
 #include <filesystem>
@@ -135,6 +137,12 @@ int run_tutorial(const char* pack, const char* stage, const std::vector<route::S
     }
     if (const auto* one = w.local_player()) jitter.start(w,w.get_object(one->controller(),"Pawn"));
     const bool finished = play(steps,from);
+    if (std::getenv("ME_ROUTE_STATE_HASH")) {
+        std::ofstream state(table_path + ".state.tsv");
+        state << frame << '\t' << std::hex << WorldStateHash{}.world(w) << '\n';
+        state.close();
+        if (!state) throw std::runtime_error("cannot write training state");
+    }
     std::fprintf(stderr,"training frames=%d deaths=%d put_back=%d still_ms=%d scripts=%d natives=%d actions=%d order=%d\n",
                  frame,player->deaths,eyes.thrown,player->max_stale*1000/30,report->scripts,report->natives,report->actions,report->order);
     for (const auto& error : w.script_errors()) std::fprintf(stderr,"script error: %s\n",error.c_str());

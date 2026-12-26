@@ -301,3 +301,25 @@ TEST(async_package_repeated_private_tables_survive_owner_unload_churn) {
         }
     }
 }
+
+#ifndef _WIN32
+TEST(async_package_realtime_mesh_request_yields_to_cancelled_reader) {
+    Fixture f;
+    f.write();
+    const char* old = std::getenv("AMR_ASYNC_DELAY_US");
+    const std::string saved = old ? old : "";
+    setenv("AMR_ASYNC_DELAY_US", "260000", 1);
+    AsyncPackageLoader worker(f.dir, "");
+    if (old) setenv("AMR_ASYNC_DELAY_US", saved.c_str(), 1);
+    else unsetenv("AMR_ASYNC_DELAY_US");
+    CHECK(worker.start_bodies("Level", f.dir + "/Level.upk"));
+    worker.cancel("Level");
+    CHECK(worker.meshes_busy(false, true));
+    CHECK(!worker.meshes_busy(false, false));
+    CHECK(worker.start_bodies("Level", f.dir + "/Level.upk"));
+    AsyncPackageLoader::Result read;
+    unsigned units = 8192;
+    CHECK(worker.poll_bodies("Level", units, read));
+    CHECK(read.package != nullptr);
+}
+#endif

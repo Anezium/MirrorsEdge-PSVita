@@ -362,6 +362,16 @@ TEST(me_vita_glue_audio_mix_below_the_skin_keeps_the_same_frames) {
         CHECK_EQ(stats.output.frames_submitted, 25600u + stats.extra_frames);
         CHECK_EQ(bridge.take_lowest_queue(), 8704);
         CHECK_EQ(bridge.take_lowest_queue(), -1);
+        // A late tick finds only two device grains left. Its recovery
+        // block must run at the mixer's usual priority, even on pinned cores.
+        const auto left = ring.queued_frames() - 2 * kAudioOutputGrainFrames;
+        pcm.resize(left * 2);
+        CHECK_EQ(ring.pop(pcm.data(), left), left);
+        CHECK(bridge.pump(1.f / 30));
+        audio_instance()->flush_output();
+        CHECK_EQ(bridge.stats().low_mixes, stats.low_mixes);
+        CHECK_EQ(audio_instance()->mixer().stats().frames, 27200u);
+        CHECK(bridge.stats().extra_frames > stats.extra_frames);
         bridge.shutdown();
     }
 }

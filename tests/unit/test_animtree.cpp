@@ -245,3 +245,10 @@ TEST(animtree_tv0041_loop_wrap_keeps_playing_and_does_not_report_end) {
     CHECK_EQ(sequence.time, 1.f);
     CHECK(!sequence.playing);
 }
+
+TEST(animtree_unseen_pose_waits_for_a_full_second) {
+    CHECK(!amr::defer_unseen_pose(4.f, 3.f, false));
+    CHECK(amr::defer_unseen_pose(4.01f, 3.f, false));
+    CHECK(!amr::defer_unseen_pose(4.01f, 3.f, true));
+    CHECK(!amr::defer_unseen_pose(2.f, 3.f, false));
+}

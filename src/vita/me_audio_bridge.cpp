@@ -159,7 +159,10 @@ void MeAudioBridge::install_live_sink(AudioRuntime& audio) {
         while (queued < lowest && !lowest_queue_.compare_exchange_weak(lowest, queued, std::memory_order_relaxed)) {}
         const auto extra = audio_reserve_frames(queued, frames, waiting);
         if (extra) extra_frames_.fetch_add(extra, std::memory_order_relaxed);
-        if (low && (frames || extra)) lower_mix();
+        // Let ordinary blocks yield to skinning. The reserve worker also
+        // wakes without a game tick during a long read. Recovery blocks
+        // must still get a core before the port drains its last grains.
+        if (low && frames && !extra && queued >= kAudioThreadPrerollFrames / 2) lower_mix();
         return extra;
     });
     live_output_ = true;

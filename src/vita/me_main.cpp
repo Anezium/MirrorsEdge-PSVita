@@ -1589,6 +1589,9 @@ int main() {
         std::fprintf(file, "ME pose_slow=%d\n", amr::pose_slow);
         amr::mover_tree_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/mover_tree_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME mover_tree_slow=%d\n", amr::mover_tree_slow);
+        amr::defer_unseen = sceIoGetstat(AMR_VITA_DATA_ROOT "/defer_unseen.flag", &mode_stat) == 0;
+        amr::vita::distant_levels = sceIoGetstat(AMR_VITA_DATA_ROOT "/distant_levels.flag", &mode_stat) == 0;
+        amr::vita::mirror_half_rate = sceIoGetstat(AMR_VITA_DATA_ROOT "/mirror_half_rate.flag", &mode_stat) == 0;
         amr::pose_chain_slow = sceIoGetstat(AMR_VITA_DATA_ROOT "/pose_chain_slow.flag", &mode_stat) == 0;
         std::fprintf(file, "ME pose_chain_slow=%d\n", amr::pose_chain_slow);
         amr::feet_off = sceIoGetstat(AMR_VITA_DATA_ROOT "/feet_off.flag", &mode_stat) == 0;

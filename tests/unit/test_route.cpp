@@ -1052,3 +1052,19 @@ TEST(route_gun_fires_at_the_enemy_in_view_and_ends_without_one) {
         CHECK(p.failure.empty());
     }
 }
+
+TEST(route_chapter_transition_observes_the_last_tick_once) {
+    for (const std::string event : {"completed", "complete"}) {
+        std::istringstream file("check A 1\nevent " + event + " 2\n");
+        route::Player player(route::read(file),30,"A");
+        route::View view{0,0,0,0,1,false,"A"};
+        player.tick(view);
+        CHECK(!player.chapter_transition(view));
+        CHECK(!player.done());
+        view.completed = true;
+        CHECK_EQ(player.chapter_transition(view), event == "completed");
+        CHECK_EQ(player.done(), event == "completed");
+        CHECK(!player.chapter_transition(view));
+        CHECK(player.failure.empty());
+    }
+}

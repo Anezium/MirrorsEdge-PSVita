@@ -175,6 +175,7 @@ extern bool npc_scan_slow;
 // Pose every placed object that plays a looping clip, also out of view, as before.
 // prop_clips_slow.flag on the console, ME_PROP_CLIPS_SLOW on the host.
 extern bool prop_clips_slow;
+extern bool distant_levels;
 
 // What a search for the drawn actors knows from the one before. Every actor is still read as it is now.
 class NpcScan {
@@ -465,6 +466,7 @@ private:
     struct PropDraw {
         const Object* component = nullptr;
         int mesh = -1;
+        int level = 0;  // absolute mesh rows move when the weapon set changes
         std::vector<Mat4> palette;
         std::vector<float> normals;
         SkinPalette bones;

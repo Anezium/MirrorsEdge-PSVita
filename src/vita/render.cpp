@@ -4641,6 +4641,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         small_.asked = false;
     }
     prepare_mirror(scene_draws, camera, double(t_draw0) / 1e6);
+    mirror_.surfaces.begin(mirror_.shown < 0 ? -1 : mirror_.known[size_t(mirror_.shown)].base);
     if (looks) {
         float whole[16];
         camera_view_projection(camera, float(width_) / float(height_), whole);
@@ -4933,6 +4934,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 
             for (const SceneDrawOrder& entry : bucket) {
                 const SceneDraw& draw = scene_draws[entry.index];
+#ifdef ME_VITA
+                mirror_.surfaces.visit(draw.material_index, entry.index, entry.mover);
+#endif
                 const auto [material, slot, lm_slot] = tables_.picture(draw);
                 const uint32_t flags = material ? material->flags : 0;
                 const bool two_sided = (flags & kMaterialTwoSided) != 0;

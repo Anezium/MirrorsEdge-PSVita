@@ -1816,7 +1816,7 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
                 const bool ahead = &job != slice_.get();
                 if (model_ && model_->tick < model_->meshes_ready) break;
                 if (!job.started && !job.meshes.empty()) {
-                    if (mesh_worker_->busy(!ahead)) break;
+                    if (mesh_worker_->meshes_busy(ahead, room_end_ && !model_)) break;
                     job.started = mesh_worker_->start_meshes(pkg, job.meshes, job.mesh_budget);
                     if (model_ && job.started) model_->meshes_ready = model_->tick + model_->reader[name].meshes;
                     if (model_ && model_->tick < model_->meshes_ready) break;

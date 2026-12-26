@@ -181,6 +181,7 @@ struct SmallPicture {
 inline bool small_pictures = false;
 // Lines of the picture of a mirror, 272 or 368. 0: the mirrors of the levels show nothing. Before Renderer::init.
 inline unsigned mirror_lines = 0;
+inline bool mirror_half_rate = false;
 // The mirror that the last picture showed: who stands in front of it needs a pose, also behind the camera. The
 // renderer writes it while the game makes the next frame, so the pose of who comes into a mirror is one or two pictures late.
 class MirrorInSight {
@@ -192,6 +193,21 @@ private:
     std::optional<Plane> plane_;
 };
 inline MirrorInSight mirror_in_sight;
+
+// Keep only the surfaces of the chosen mirror, in main submission order.
+// A mover index and draw index are valid for this frame alone.
+struct MirrorSurfaces {
+    struct Row { uint32_t index; int32_t mover; };
+    int material = -1;
+    std::vector<Row> rows;
+    void begin(int base) {
+        material = base;
+        rows.clear();
+    }
+    void visit(int base, uint32_t index, int32_t mover) {
+        if (material >= 0 && base == material) rows.push_back({index, mover});
+    }
+};
 
 // When a picture goes to the GPU again: a picture that is as good as the last costs nothing.
 struct SecondPace {
@@ -207,6 +223,18 @@ struct SecondPace {
     void done(double now, const float eye[3]) {
         made = true, last = now;
         std::memcpy(at, eye, sizeof at);
+    }
+    // Count pictures instead of accumulating a second floating-point
+    // clock. The authored interval can still delay the next refresh.
+    bool skip_picture = false;
+    bool mirror_due(double now, const float eye[3], bool half_rate) {
+        if (half_rate && made && skip_picture) {
+            skip_picture = false;
+            return false;
+        }
+        if (!due(now, eye)) return false;
+        skip_picture = half_rate;
+        return true;
     }
     bool made = false;
     double last = 0;

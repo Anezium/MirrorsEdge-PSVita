@@ -1031,8 +1031,9 @@ private:
     void second_tint(const SceneMaterial* m, int slot, float tint[4]) const;
     // The mirrors of the level (render_mirror.cpp). Empty when their key is off.
     struct Mirrors {
-        struct Known { me::Mirror mirror; size_t material; };  // the material has what the picture is multiplied by
+        struct Known { me::Mirror mirror; size_t material; int base; };  // the material has what the picture is multiplied by
         std::vector<Known> known;
+        MirrorSurfaces surfaces;
         std::vector<int16_t> of_material;  // place in `known`, -1: shows no mirror
         SecondPicture picture;
         SecondPace pace;

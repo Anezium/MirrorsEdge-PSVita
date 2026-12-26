@@ -97,6 +97,8 @@ public:
     // the short ones, the others, the ambience, each in the order of the cue.
     // The waves of the list before it stay until their room is needed.
     void warm(const std::string& label);
+    // One approaching emitter. An idle reader can fetch its first chunk.
+    void approach(std::string key);
     size_t warm_bytes() const;
     bool warming() const;
     void open(const std::shared_ptr<AudioStream>& stream);
