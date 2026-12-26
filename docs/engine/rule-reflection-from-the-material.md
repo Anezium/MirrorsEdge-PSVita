@@ -41,6 +41,10 @@ or a failed frame read leave the original shader in use. The optional shader rep
 or alpha draw. It creates no extra scene or draw. Both vertex and atlas lighting keep their original data.
 
 ## Proof
+A zero-filled vertex frame selects the identity quaternion before normalization.
+`me_mirror_zero_turn_has_the_identity_frame` checks the resulting direction.
+The Vita shader compiler produced a 656-byte vertex program with this guard.
+
 The Office E2 cook with shared textures reproduced all 528 g21 files byte for byte with and without
 `--mirrors`. The one-zone packing fixture reproduced the 76,292,660-byte VLP3. Its 3,905,704-byte sidecar
 covers 4,554 source draws, 369 material and texture pairs and 209 images in nine levels.
