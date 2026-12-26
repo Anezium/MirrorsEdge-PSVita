@@ -38,5 +38,4 @@ Not shown red: ForceMaterialMipsResident and the sender of a remote event. The b
 The rules are those of the engine. Another game can use them after its own check against its program.
 Cost: at most one more step of an action in a tick. Not measured on the console.
 
-Open point: `SeqAct_ForceGarbageCollection` has no rule. The original asks for a collection and waits for its end; ours ends at
-once and collects nothing. Mall_Mall_Spt 10377 is the only one of seven uses with an action behind it that would wait.
+The collection action now has [its own rule](rule-force-garbage-collection.md).

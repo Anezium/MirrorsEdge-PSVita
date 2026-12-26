@@ -72,6 +72,7 @@ struct Step {
     int steps = 0;                         // near: how many steps are only for a player who is there
     float rest = 1;         // gun: seconds without anybody in sight that end it
     bool keep = false;      // disarm: she keeps the weapon
+    bool early = false;     // disarm: anticipate the blow before the window opens
     bool zoom = false;      // shoot: through the scope
     bool straight = false;  // jump, climb, hold, go: on the ground the stick is straight ahead, the view alone steers
 };
@@ -140,11 +141,12 @@ inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
         if (s.op == "wait" || s.op == "use" || s.op == "attack" || s.op == "crouch") row >> s.seconds;
         else if (s.op == "disarm") {
             row >> s.seconds;
-            if (row && !row.eof() && !(row >> std::ws).eof()) {
+            if (row && !row.eof() && !(row >> std::ws).eof() && row.peek() != 'e') {
                 row >> s.radius;
                 valid = s.radius > 0 && s.radius < 5000;
                 std::string word;
-                if (row && !row.eof() && !(row >> std::ws).eof() && row >> word) valid &= s.keep = word == "keep";
+                if (row && !row.eof() && !(row >> std::ws).eof() && row.peek() == 'k' && row >> word)
+                    valid &= s.keep = word == "keep";
             }
         }
         else if (s.op == "gun") {
@@ -243,6 +245,10 @@ inline std::vector<Step> read(std::istream& file, Window* window = nullptr) {
             valid &= s.radius > 0 && s.radius < 5000 && std::isfinite(s.x+s.y+s.z);
         }
         std::string extra;
+        if (valid && row && s.op == "disarm") {
+            if (row >> extra) valid = s.early = extra == "early";
+            else row.clear();
+        }
         if (valid && row && (s.op == "jump" || s.op == "climb" || s.op == "hold" || s.op == "go")) {
             // The last word of the line. Nothing there is right too.
             if (row >> extra) valid = s.straight = extra == "straight";
@@ -439,10 +445,10 @@ class Player {
         if (phase == 2 && age % (hz/2) < tap) p.key = Key::Weapon;
         if (!phase && v.foe) {
             close_in(v,p);
-            // The window opens 0.1 to 0.28 s after his strike begins and the blow falls at 0.4 s. Up close the HUD can
-            // show it too late, so she also presses in the tenth of a second before the blow, as who sees it coming.
+            // Up close the HUD can be late. Anticipate only on request: a press one tick
+            // before a normal window can cost her the rising edge that takes the weapon.
             striking = v.foe_move == 17 ? striking+1 : 0;
-            if (v.disarm || striking == hz/3) p.key = Key::Weapon;
+            if (v.disarm || (s.early && striking == hz/3)) p.key = Key::Weapon;
         }
         ++age;
         return true;

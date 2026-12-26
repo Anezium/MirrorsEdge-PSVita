@@ -152,6 +152,36 @@ TEST(me_kismet_each_linked_target_runs_its_handler) {
     }
 }
 
+TEST(me_kismet_collection_waits_before_firing_finished) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain) { amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN"); return; }
+    OneMap game("Mall_Mall_Spt", data, plain);
+    auto* request = static_cast<Function*>(game.rt.linker.find("Engine.WorldInfo.ForceGarbageCollection", "Function"));
+    CHECK(request && game.rt.vm->native_of(request));
+    auto& w = *game.world;
+    w.begin_play();
+    auto& k = *w.kismet();
+    Object* collect = nullptr;
+    for (auto* op : game.rt.linker.objects())
+        if (op && op->package && op->package->name() == "Mall_Mall_Spt" && op->cls && op->cls->path() == "Engine.SeqAct_ForceGarbageCollection" &&
+            apt::property(op, "OutputLinks").element(0).field("Links").array().num)
+            collect = op;
+    CHECK(collect && collect->cls->path() == "Engine.SeqAct_ForceGarbageCollection");
+    auto* next = apt::property(collect, "OutputLinks").element(0).field("Links").element(0).field("LinkedOp").object();
+    CHECK(next);
+    const auto count = [&] { return apt::property(next, "ActivateCount").as<int32_t>(PropKind::Int, -1); };
+    const int before = count();
+    k.force_input(collect, 0);
+    k.tick(1.f / 30);
+    CHECK(w.get_bool(collect, "bActive"));
+    CHECK_EQ(count(), before);
+    k.tick(1.f / 30);
+    CHECK(!w.get_bool(collect, "bActive"));
+    CHECK_EQ(count(), before + 1);
+    k.tick(1.f / 30);
+    CHECK_EQ(count(), before + 1);
+}
+
 // GameInfo.StartMatch calls WorldInfo.NotifyMatchStarted. The chase of chapter 7 then turns its seven steams off, by a remote
 // event; a valve that breaks later turns them on.
 TEST(me_kismet_start_of_the_match_turns_the_steam_of_the_chase_off) {

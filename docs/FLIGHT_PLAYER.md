@@ -173,7 +173,7 @@ time limits are in simulated seconds. The first operation must be `check`, the l
 | `event completed LIMIT` | Wait for the session's script completion destination. This stays empty when real menus own the transition. |
 | `ambush R LIMIT` | Stand still and face the nearest armed enemy, seen or not, until he is within R or the time is over. Put it behind a corner, before a `disarm`. |
 | `fight BLOWS LIMIT R` | Go up to the nearest armed enemy, strike as he begins to strike (or to provoke him, when he waits) and count his stumbles. After BLOWS of them press the weapon button 0.4 s into a stumble. BLOWS 0 never does: she strikes until he is down. Over when she takes it, or when no armed enemy is within R. Celeste needs 8 (5 on Easy). With BLOWS she jumps aside from his other strikes, to a side that has floor, if both have towards the place where the step began. Without floor on either side she walks back there. Fails after the limit. |
-| `disarm LIMIT [R [keep]]` | Go up to the nearest armed enemy, stand within 110 units, press the weapon button when the game opens the disarm window or a third of a second into his strike, then drop the weapon. Goes to one side for half a second when an obstacle holds her. Fails after the limit. With R, she lets the enemies be when none with a weapon is within R of her at the start of the step. With `keep` she retains the weapon for the next step. |
+| `disarm LIMIT [R [keep]] [early]` | Go up to the nearest armed enemy, stand within 110 units, press the weapon button when the game opens the disarm window, then drop the weapon. With `early` she also presses a third of a second into his strike, for this step only. Goes to one side for half a second when an obstacle holds her. Fails after the limit. With R, she lets the enemies be when none with a weapon is within R of her at the start of the step. With `keep` she retains the weapon for the next step. |
 | `gun R LIMIT [REST]` | Fire at an armed enemy in sight within R and 69 degrees of the view. Stop after REST seconds without a target (default one), on losing the weapon, or at LIMIT. |
 | `shoot TARGET SIZE LIMIT [zoom]` | Track `Package.Object` or `at X Y Z`. With `zoom` she looks through the scope first. Fire once after a tenth of a second within SIZE of the target. Check the effect with the next event or checkpoint. |
 | `die`, `fatal_jump` with the same five arguments | Run or jump towards a hazard. Only observed death completes the step. Waiting within the radius for the hazard does not count as a stall. The deadline still applies. |
@@ -199,8 +199,32 @@ To find a way, on the host (`tools/me_route_eyes.h`):
 ## Heat, the whole chapter
 
 `tools/routes/heat.route` plays SP03 from its start to its end over 14 checkpoints: `--chapters TABLE --chapter SP03`.
-It was written on 23 December against the engine of the branch me/sp03 and is NOT played yet on a later one.
-`heat.console-stream.txt` and `heat.stream-ahead.txt` are of the same day: compute them again after a new cook.
+On the first roof the player steers toward the landing until her feet touch down. A sideways
+jump can put her behind the lip of the lower roof. Only that landing needs another vault.
+On the next roof a short first takedown leaves her exposed to the second rifleman. She goes
+around the end of the wall from cover. She looks for the catwalk guard while still on the
+platform (400 units). Back on the ground she only takes a weapon within 240 units so she
+does not chase him from below.
+
+Use the SP03 recipe with `tools/chapter_play.py` and `ME_GC=indexed`. The console timing
+table and level pack go together. Recompute the read plan after a new cook.
+
+On the g22 host (`ff501f602` with these route changes), all 18 plays reached
+`SP03_Plaza_04` with no deaths, level waits or display pool faults. For each play,
+use the command and doubled limits from `chapter_play.command`, setting
+`ME_ROUTE_SEED` in the returned environment or removing it for the first row.
+
+| Seed | Default ticks | `keep_ours` ticks |
+|---|---:|---:|
+| Unset | 24832 | 24508 |
+| 1 | 24951 | 24435 |
+| 2 | 24771 | 24755 |
+| 3 | 24881 | 24485 |
+| 4 | 24727 | 24530 |
+| 5 | 24739 | 24418 |
+| 6 | 24740 | 24676 |
+| 7 | 24797 | 24505 |
+| 8 | 24805 | 24570 |
 
 ## Checkpoint probes on chapters 8 and 9
 
@@ -265,30 +289,31 @@ Both had three deaths with automatic retries, no level waits and no frames lacki
 individual missing draws. The chapter gate checks the final state and the display pools even when the player returns
 1 after a death.
 
-`mall-start.route` and `factory-start.route` are opening stretches. Their timing lists cover only the loads on these
-paths. Keep the final checkpoints LastCP and Pursuit_chase_end in the recipes so neither opening can pass as a
-complete chapter. Recompute the read plans with `tools/stream_ahead.py plan` when extending the paths.
+The chapter recipes play the full routes. The shorter `mall-start.route` and `factory-start.route` still
+exercise the openings. The host runs below used the level pack, console read times and indexed collection.
+Ticks include automatic retries. Both stick settings reached the completion event without level waits or display
+pool faults.
 
-The packed openings ran to the last line with no level waits or frames lacking a level.
-The ticks below include automatic retries. Both full chapter gates remain red.
+| Chapter | Seed | Last checkpoint | Default ticks | Deaths | `keep_ours` ticks | Deaths |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Mall | 1 | LastCP | 26,090 | 1 | 25,894 | 1 |
+| Factory | 2 | Pursuit_chase_end | 19,801 | 0 | 19,313 | 0 |
 
-| Opening | Seed | Last checkpoint reached | Default ticks | `keep_ours` ticks | Deaths per run |
-| --- | --- | --- | ---: | ---: | ---: |
-| Mall | 1 | R1_FinalCombat_Checkpoint | 7,880 | 7,754 | 1 |
-| Factory | 2 | factory_roof | 2,114 | 1,897 | 0 |
+In `mall.route`, approach the first disarm from the roof, keeping the weapon to clear the high walk.
+Prepare the second half of the atrium while crossing the loading bay. Pause at the corner before the shutter
+to give the last background level time to appear. After the fan, take the swing and stay on the suspended
+platform to reach the last vent above the optional fight at CP_afterSWAT.
 
-For Mall, plan with `--door CombatRooftops` to read the next roof during the lift ride.
-From R1_FinalCombat_Checkpoint with seed 1 and damage enabled, the direct run to the first disarm left her
-in sight of two other armed officers. With `ME_ROUTE_AI_TRACE=1` the first officer was near (1908, 16460, 869)
-and the shots during the disarm came from the high walk at (2758, 17680, 1285). The west approach also drew
-fire from the officer near (1172, 16912, 869).
-
-For Factory the route ends on top of the duct beyond the two fences. In `Factory_p`, touch event 1843 on
+In `factory.route`, go north of the fans and drop to the outside shelf. The ladder on the far side of the
+wire leads back to the duct. Jump from there onto the billboard roof. In `Factory_p`, touch event 1843 on
 trigger 2634 at (16930, −5542, 3568) fires checkpoint action 1810. The `factory_sniper` restore point
-(19201, −3695, 3370) is on a different part of the roof. From the duct, running east between the fans and
-the wire stops near (18010, −4278, 2917). Hanging from the north edge and moving west stops near
-(15512, −3425, 2756). Dropping onto the duct just before that corner works, but the jump around the
-corner fell short of the ledge. Neither approach fired the touch event.
+(19201, −3695, 3370) lies on another part of the roof.
+
+Give the conveyor hall time to load in the steam room and the training arena time to load in the corridor.
+In the arena, the vault onto the narrow platform and the landing on the upper beam leave different run-ups
+with the two stick settings. Choose the next jump from the landing position. Two lighting levels from
+the loading bay stay resident when the last lift reaches the pursuit roof. Include them in the display
+pool layout for the roof to avoid a reload at the lift doors.
 
 `factory-end.route` covers the last three stretches separately. Start it at Pursuit_chase with seed 2.
 Barge the doors and keep running until the middle checkpoint fires on the roof. On the default stick she catches

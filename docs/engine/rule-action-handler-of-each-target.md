@@ -59,7 +59,7 @@ This changes the game, not only the picture: volumes, blocking actors, wind, fai
 ## Limits and reuse
 Three actions could not be shown on a map, because their targets are made while the game runs: `SetHeliSpeed`,
 `PlayFaceFXAnim`, `AISetSniperBlindAimSpot`. These still lack their own native part: `SeqAct_DelaySwitch`,
-`SeqAct_CauseDamageRadial`, `SeqAct_ForceGarbageCollection`, `SeqAct_ForceMaterialMipsResident`. The original runs its native
+`SeqAct_CauseDamageRadial`, `SeqAct_ForceMaterialMipsResident`. The original runs its native
 part before the script function `Activated`, ours after it. No effect of this was looked for. The common way fits every UE3 game.
 
 Cost: not measured on the console. Emitters that never ran now run. Computed from the files: one trigger near the office can start
