@@ -122,7 +122,7 @@ Bytes metadata(const SceneData& scene, const std::vector<SceneDraw>& draws) {
         b.scalar(m.texture_index);
         b.scalar(m.flags);
         b.scalar(m.loi_color);
-        b.text(m.name);
+        b.text(amr::vita::surface_name(m.name,m.surface));
         b.text(m.runner_actor);
     }
     for (const auto& binding : scene.bindings) {

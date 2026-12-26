@@ -46,6 +46,7 @@
 #include "me_beam_material.h"
 #include "me_waves_material.h"
 #include "me_decal_cook.h"
+#include "me_surface_effect.h"
 #include "me_diffuse_material.h"
 #include "me_material_states.h"
 #include "me_mirror_material.h"
@@ -1322,6 +1323,10 @@ struct Cook {
         if (!compiled && !ad.mask) me::apply_diffuse_tint(mat, info);
         if (!compiled && info.blend==MaterialBlend::Translucent && p.alpha>=0)
             rule += " coverage=runtime-or-unbaked";
+        const auto coordinates=baked_uv.find(it->second);
+        const auto uv=coordinates==baked_uv.end() ? info.coordinates_for_mesh(mesh ? mesh->num_tex_coords : 2) : coordinates->second;
+        graph::surface_effect(mat,obj,uv,still && !p.rolls && !p.film,
+                              [this](Object* texture){ return source(texture,128); },rule);
         rules.push_back((compiled ? "graph" : info.rule) + rule);
         // A simplified material cooks, but does not look like the PC one.
         if (const auto at = rule.find("diagnostic="); survey && at != std::string::npos)
@@ -2378,7 +2383,7 @@ struct Cook {
         for (size_t i = 0; i < scene.materials.size(); ++i) {
             const auto& a = scene.materials[i];
             const auto& b = reread.materials.at(i);
-            if (a.name != b.name || a.runner_actor != b.runner_actor ||
+            if (vita::surface_name(a.name,a.surface) != vita::surface_name(b.name,b.surface) || a.runner_actor != b.runner_actor ||
                 a.flags != b.flags || a.texture_index != b.texture_index ||
                 std::memcmp(a.loi_color, b.loi_color, sizeof a.loi_color))
                 throw std::runtime_error("changed material: " + a.name);
