@@ -424,7 +424,9 @@ if(AMR_VITA)
             glare_gather_f glare_across_f glare_down_f speed_v grade_speed_f grade_light_speed_f
             sun_haze_f grade_light_f grade_light_fade_f grade_light_death_f
             tex_flare_v tex_flare_f tex_flare_two_f hit_v grade_hit_f grade_hit_fade_f grade_hit_death_f hit_taser_v grade_hit_taser_f lens_gather_f lens_across_f lens_down_f
-            tex_lit_half_f tex_lit_half_srgb_f tex_reflection_v tex_reflection_f
+            tex_lit_half_f tex_lit_half_srgb_f tex_reflection_v
+            tex_reflection_f tex_reflection_srgb_f tex_reflection_vc_f
+            tex_reflection_fresnel_f tex_reflection_srgb_fresnel_f tex_reflection_vc_fresnel_f
             tex_lit_lamp_v tex_vc_lamp_v tex_lit_lamp_f tex_lit_lamp_srgb_f tex_vc_lamp_f)
       list(APPEND ME_SURFACE_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.gxp shaders/${shader}.gxp)
     endforeach()

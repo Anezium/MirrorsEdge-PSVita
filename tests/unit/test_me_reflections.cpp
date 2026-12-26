@@ -1,6 +1,8 @@
 #include "test.h"
 
+#include "core/mesh.h"
 #include <filesystem>
+#include <tuple>
 #include <cstdlib>
 #include "../../tools/me_mirror_rows.h"
 
@@ -38,8 +40,8 @@ std::array<float, 3> seen(const MirrorFrame& f, const float to[3]) {
     float q[4], v[3], c[3];
     float norm = 0;
     for (int k = 0; k < 4; ++k) norm += f.turn[k] * f.turn[k];
-    if (norm == 0) q[0] = q[1] = q[2] = 0, q[3] = 1;
-    else for (int k = 0; k < 4; ++k) q[k] = f.turn[k] / std::sqrt(norm);
+    const float inv = 1.f / std::sqrt(std::max(norm, 1.e-8f * 127 * 127));
+    for (int k = 0; k < 4; ++k) q[k] = f.turn[k] * inv;
     for (int k = 0; k < 3; ++k) c[k] = q[(k + 1) % 3] * to[(k + 2) % 3] - q[(k + 2) % 3] * to[(k + 1) % 3] - q[3] * to[k];
     for (int k = 0; k < 3; ++k) v[k] = to[k] + 2 * (q[(k + 1) % 3] * c[(k + 2) % 3] - q[(k + 2) % 3] * c[(k + 1) % 3]);
     return {-v[0], q[3] < 0 ? v[1] : -v[1], std::abs(v[2])};
@@ -242,6 +244,44 @@ TEST(me_mirror_off_and_missing_material_use_the_base_draw) {
     CHECK(!reflection_for(true,materials,draw,-1));
 }
 
+TEST(me_mirror_strong_is_optional_and_preserves_glass) {
+    CHECK(!reflections_strong);
+    MirrorLook look;
+    look.at[0] = .05f;
+    CHECK(!strong_reflection(look, 0));
+    CHECK(strong_reflection(look, kMaterialTranslucent));
+    look.by[2] = -1.5f;
+    CHECK(strong_reflection(look, 0));
+    look.by[2] = 0;
+    look.at[0] = .2f;
+    CHECK(strong_reflection(look, 0));
+    look.at[0] = 0;
+    look.opacity[2] = 3.f;
+    CHECK(strong_reflection(look, 0));
+}
+
+// Only the final atlas transfer changes precision. Sweep the entire display range,
+// including negative light after mean subtraction and values above saturation.
+TEST(me_mirror_half_transfer_keeps_the_atlas_within_one_code) {
+    const auto pixel = [](float light, auto round) {
+        const float x = round(light);
+        const auto line = [&](float gain, float offset) {
+            return round(round(x * round(gain / 255)) + round(offset / 255));
+        };
+        const float encoded = std::min({line(1023,0), line(511.5f,32), line(255.75f,64), line(127.875f,128)});
+        return int(std::lround(255 * std::clamp(encoded,0.f,1.f)));
+    };
+    int worst = 0;
+    for (int i = -65536; i < 131072; ++i) {
+        const float light = float(i) / 65536;
+        const int a = pixel(light, [](float x) { return x; });
+        const int b = pixel(light, [](float x) { return half_to_float(float_to_half(x)); });
+        worst = std::max(worst, std::abs(a-b));
+    }
+    std::printf("Reflection atlas transfer worst %d/255 over 196608 samples\n", worst);
+    CHECK(worst <= 1);
+}
+
 // ME_REFLECTION_SCENE is an Office scene cooked with --mirrors. Measure the actual
 // material/texture pairs and eligible source draws before visibility or LOD grouping.
 TEST(me_mirror_retail_office_draws) {
@@ -258,7 +298,7 @@ TEST(me_mirror_retail_office_draws) {
     CHECK(in.read(reinterpret_cast<char*>(frames.data()),frames.size()*sizeof(MirrorFrame)) && in.peek()==EOF);
     std::map<std::string,unsigned> counts;
     std::set<std::string> used;
-    unsigned draws = 0, vertex = 0, glass = 0;
+    unsigned draws = 0, vertex = 0, glass = 0, strong = 0, strong_vertex = 0;
     std::vector<const MirrorLook*> chosen(scene.materials.size());
     for (const auto& d : scene.draws) {
         const auto* row = rows.of(scene,d);
@@ -270,12 +310,18 @@ TEST(me_mirror_retail_office_draws) {
         CHECK(frames.at(d.first_vertex).turn[3] != 0);
         used.insert(row->first);
         ++draws;
+        const bool kept = strong_reflection(row->second.look, m.flags);
+        if (kept) {
+            ++strong;
+            if (m.flags & kMaterialVertexLight) ++strong_vertex;
+        }
         if (m.flags & kMaterialVertexLight) ++vertex;
         if (m.flags & kMaterialTranslucent) ++glass;
         for (const auto* name : {"M_SP01_LobbyFloor_01","M_SP01_LobbyFloor_02","M_OfficeRailings_01B",
                                  "M_OfficeBrushedMetal_01","M_OfficeRailings_02_Glass"}) {
             if (m.name.substr(m.name.rfind('.')+1) != name) continue;
             ++counts[name];
+            if (std::string(name).find("LobbyFloor") == std::string::npos) CHECK(kept);
             CHECK(row->second.amount > 0);
             if (counts[name] == 1 && std::string(name).find("LobbyFloor") != std::string::npos) {
                 // Both authored floors have SpecularColor .1 and SpecularPower 4.
@@ -302,6 +348,8 @@ TEST(me_mirror_retail_office_draws) {
     std::printf("Office reflections %u pairs %u/%u draws, %u vertex, %u translucent\n",
                 unsigned(used.size()),draws,unsigned(scene.draws.size()),vertex,glass);
     for (const auto& [name,n] : counts) std::printf("%s %u\n",name.c_str(),n);
+    std::printf("Office strong %u draws, %u vertex\n",strong,strong_vertex);
+    CHECK(strong >= glass && strong < draws);
     CHECK_EQ(counts.size(),5u);
     CHECK(vertex && glass);
 }
@@ -343,7 +391,16 @@ TEST(me_mirror_retail_stream_keeps_the_g21_pack) {
     SceneData scene;
     std::vector<unsigned> textures;
     resident.assemble(scene,textures);
-    unsigned loaded = 0, eligible = 0;
+    // Replay the opaque sort before visibility, with no lamp or replacement.
+    // Every blended reflection binds separately, in either mode.
+    struct Submission {
+        std::tuple<bool,bool,bool,bool,unsigned,int,int> key;
+        int material, light;
+        const MirrorLook* look;
+    };
+    std::vector<Submission> opaque;
+    unsigned loaded = 0, eligible = 0, glass = 0;
+    unsigned variants[2][3][2]{};  // strong, lighting, Fresnel
     for (auto* chunk : resident.visible()) {
         CHECK(chunk->has_frames);
         const auto& level = file.levels.at(dir.levels[chunk->level].name);
@@ -353,7 +410,28 @@ TEST(me_mirror_retail_stream_keeps_the_g21_pack) {
         for (const auto& row : level.rows) materials.at(row.material) = &file.looks.at(row.look);
         for (const auto& draw : chunk->scene.draws) {
             CHECK(!reflection_for(false,materials,draw,-1));
-            if (!reflection_for(true,materials,draw,draw.binding_index)) continue;
+            const auto* look = reflection_for(true,materials,draw,draw.binding_index);
+            if (draw.material_index < 0) continue;
+            const int index = chunk->material + draw.material_index;
+            const auto& m = scene.materials.at(index);
+            const auto flags = m.flags;
+            const bool vc = flags & kMaterialVertexLight;
+            const int slot = m.texture_index;
+            const bool srgb = slot >= 0 && (dir.images.at(textures.at(slot)).desc.flags & 1);
+            if (flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate)) {
+                if (look) ++glass;
+            } else {
+                const int lm = vc || draw.lightmap_index < 0 ? -1 :
+                    scene.lightmaps.at(chunk->light + draw.lightmap_index).texture_index;
+                opaque.push_back({{vc, bool(flags & kMaterialTwoSided), srgb, m.vision_amount(false)>0,
+                                   flags >> 16, lm, slot}, index, lm, look});
+            }
+            if (!look) continue;
+            CHECK_EQ(m.emitted_light(true),0.f);
+            const int mode = vc ? 2 : int(srgb);
+            const bool angle = look->opacity[2] > 0;
+            ++variants[0][mode][angle];
+            if (strong_reflection(*look, flags)) ++variants[1][mode][angle];
             const size_t first = chunk->vertices.start/sizeof(SceneVertex) + draw.first_vertex;
             CHECK(frames.at(first).turn[3] != 0);
             ++eligible;
@@ -361,6 +439,28 @@ TEST(me_mirror_retail_stream_keeps_the_g21_pack) {
         ++loaded;
     }
     std::printf("Streamed reflections %u levels, %u static draws before visibility\n",loaded,eligible);
+    std::stable_sort(opaque.begin(),opaque.end(),[](const auto& a, const auto& b) { return a.key < b.key; });
+    for (bool filter : {false,true}) {
+        int last = -1, light = -1;
+        unsigned draws = glass, binds = glass;
+        for (const auto& d : opaque) {
+            if (!d.look || (filter && !strong_reflection(*d.look,scene.materials[d.material].flags))) {
+                last = -1;
+                continue;
+            }
+            ++draws;
+            if (last != d.material || light != d.light) ++binds;
+            last = d.material;
+            light = d.light;
+        }
+        std::printf("Streamed strong=%d draws=%u full binds=%u reused=%u\n",int(filter),draws,binds,draws-binds);
+        const auto& v = variants[filter];
+        std::printf("Linear %u/%u sRGB %u/%u vertex %u/%u (sampled/Fresnel alpha)\n",
+                    v[0][0], v[0][1], v[1][0], v[1][1], v[2][0], v[2][1]);
+        CHECK_EQ(draws, v[0][0]+v[0][1]+v[1][0]+v[1][1]+v[2][0]+v[2][1]);
+        if (!filter) CHECK_EQ(draws,eligible);
+        CHECK(binds <= draws);
+    }
     CHECK_EQ(loaded,file.levels.size());
     CHECK(loaded && eligible);
 }

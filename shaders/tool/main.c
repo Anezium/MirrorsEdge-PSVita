@@ -98,6 +98,27 @@ static int compile_file(const char* name, shark_type type) {
     return ok;
 }
 
+static void compile_reflections(void) {
+    uint32_t size = 0;
+    char* src = read_file("app0:shaders/tex_reflection_f.cg", &size);
+    char* variant = (char*)malloc(size + 128);
+    if (!src || !variant) {
+        log_line("read tex_reflection_f failed");
+    } else {
+        const char* lighting[] = {"", "_srgb", "_vc"};
+        for (int i = 0; i < 3; ++i) for (int fresnel = 0; fresnel < 2; ++fresnel) {
+            char name[64];
+            snprintf(name, sizeof name, "tex_reflection%s%s_f", lighting[i], fresnel ? "_fresnel" : "");
+            int n = snprintf(variant, 128, "#define VERTEX_LIGHT %d\n#define SRGB %d\n#define FRESNEL %d\n",
+                             i == 2, i == 1, fresnel);
+            memcpy(variant + n, src, size + 1);
+            compile_one(name, variant, size + n, SHARK_FRAGMENT_SHADER);
+        }
+    }
+    free(variant);
+    free(src);
+}
+
 int main(void) {
     sceIoMkdir("ux0:data", 0777);
     sceIoMkdir("ux0:data/amr", 0777);
@@ -243,8 +264,15 @@ int main(void) {
         compile_file("ui_veil_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_decal_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_decal_bright_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_haze_v", SHARK_VERTEX_SHADER);
+        compile_file("tex_lit_lamp_v", SHARK_VERTEX_SHADER);
+        compile_file("tex_vc_lamp_v", SHARK_VERTEX_SHADER);
         compile_file("tex_reflection_v", SHARK_VERTEX_SHADER);
-        compile_file("tex_reflection_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_haze_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_lit_lamp_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_lit_lamp_srgb_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_vc_lamp_f", SHARK_FRAGMENT_SHADER);
+        compile_reflections();
 
     }
     log_line("done");

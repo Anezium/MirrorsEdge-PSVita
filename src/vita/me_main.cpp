@@ -1493,6 +1493,9 @@ int main() {
         std::fprintf(file, "ME lens_flares=%d\n", amr::lens_flares);
         amr::vita::reflections = sceIoGetstat(AMR_VITA_DATA_ROOT "/reflections.flag", &mode_stat) == 0;
         std::fprintf(file, "ME reflections=%d\n", amr::vita::reflections);
+        amr::vita::reflections_strong = amr::vita::reflections &&
+            sceIoGetstat(AMR_VITA_DATA_ROOT "/reflections_strong.flag", &mode_stat) == 0;
+        if (amr::vita::reflections) std::fprintf(file, "ME reflections_strong=%d\n", amr::vita::reflections_strong);
         amr::vita::bloom = sceIoGetstat(AMR_VITA_DATA_ROOT "/bloom.flag", &mode_stat) == 0;
         std::fprintf(file, "ME bloom=%d\n", amr::vita::bloom);
         amr::hit_pictures = sceIoGetstat(AMR_VITA_DATA_ROOT "/hit_pictures.flag", &mode_stat) == 0;

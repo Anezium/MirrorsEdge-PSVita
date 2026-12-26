@@ -25,11 +25,21 @@ namespace amr { namespace vita {
 
 // reflections.flag: surfaces that mirror the sky or a room show it. Off: they keep the mean of that picture.
 inline bool reflections = false;
+inline bool reflections_strong = false;
 
 struct MirrorLook {
     float at[3]{}, by[3]{}, mean[3]{}, opacity[3]{};
     uint32_t sky = 0;
 };
+// The optional cut uses the change across the normalized sky range, at black
+// and at 18% grey. Keep glass even when only its opacity depends on the view.
+inline bool strong_reflection(const MirrorLook& look, uint32_t flags) {
+    if ((flags & kMaterialTranslucent) || look.opacity[2] > 0) return true;
+    for (int k = 0; k < 3; ++k)
+        if (std::abs(look.at[k]) >= .2f || std::abs(look.at[k] + .18f * look.by[k]) >= .2f) return true;
+    return false;
+}
+
 inline const MirrorLook* reflection_for(bool enabled, const std::vector<const MirrorLook*>& materials,
                                         const SceneDraw& draw, int32_t mover) {
     if (!enabled || size_t(draw.material_index) >= materials.size() || mover >= 0 || (draw.flags & kSceneDecal))
