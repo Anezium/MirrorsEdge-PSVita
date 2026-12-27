@@ -183,6 +183,7 @@ struct StreamingStats {
     int levels = 0;
     int initial = 0;
     int loaded = 0;
+    int transferred = 0;  // story tables installed, before grouped startup and visibility
     int failed = 0;
     int requests = 0;
     int events = 0;
@@ -338,8 +339,9 @@ public:
     // before the next arrival is read: the game can free what only they used.
     void set_unloaded_hook(std::function<void()> hook) { unloaded_ = std::move(hook); }
     bool aborted() const { return aborted_; }
+    bool checking_departure() const { return bool(detach_); }
     bool arrivals_idle() const {
-        return !slice_ && !updating_ && !draining_ && !committing_ && tickets_.empty() &&
+        return !detach_ && !slice_ && !updating_ && !draining_ && !committing_ && tickets_.empty() &&
                preloaded_.empty() && !queue_.busy() && callback_requests_.empty();
     }
     // Check an entire Continue before changing even its first request.
@@ -388,6 +390,9 @@ public:
     bool flush_pending() const { return flush_pending_; }
     bool settled() const;
     void flush_step();
+    // Drop private predictions before a script reset. A level already
+    // transferred still finishes its integration through flush_step().
+    void begin_script_reload();
     // The level that waits for the memory of the display, while some level is still to leave the screen. Else empty.
     const std::string& waits_for_room() const;
     // Nothing leaves, and the display could hold all if it read them again. grant_reload: the loading picture is up.
@@ -397,8 +402,11 @@ public:
     // other requests stay, and go on in slices afterwards.
     class Only {
     public:
-        Only(Streaming& stream, const std::vector<std::string>& levels) : stream_(stream) { stream.only_ = &levels; }
-        ~Only() { stream_.only_ = nullptr; }
+        Only(Streaming& stream, const std::vector<std::string>& levels, bool group_startup = false) : stream_(stream) {
+            stream.only_ = &levels;
+            stream.group_startup_ = group_startup;
+        }
+        ~Only() { stream_.only_ = nullptr; stream_.group_startup_ = false; }
         Only(const Only&) = delete;
         Only& operator=(const Only&) = delete;
 
@@ -487,8 +495,9 @@ private:
     std::map<std::string, AsyncPackageLoader::CollisionFiles, AsciiCaseInsensitiveLess> collision_files_;
     std::map<size_t, LevelStreamGate::Ticket> resident_;
     void cancel_slice();
+    void restrict_actions(std::vector<StreamingState::Action>& actions) const;
     void update_slice(std::vector<StreamingState::Action>& actions, bool held);
-    void transfer_slice();
+    bool transfer_slice(unsigned remaining, uint64_t deadline);
     void settle_paths();
     void track_transfer(bool layouts_changed);
     void keep_late_bodies(Package& package, const std::vector<Object*>& objects);
@@ -514,10 +523,12 @@ private:
     bool updating_ = false, draining_ = false, aborted_ = false;
     bool flush_pending_ = false;
     const std::vector<std::string>* only_ = nullptr;
+    bool group_startup_ = false;
     bool cancelled_ = false, committing_ = false;
     size_t stage_arrivals(const std::vector<StreamingState::Action>& actions, size_t first);
     void advance_arrivals(bool drain);
     void commit_arrivals();
+    void publish_arrivals();
     void check_arrivals() const;
     void update_streaming(int frame);
     struct Volume {
@@ -553,6 +564,7 @@ private:
         std::vector<Object*> objects;
         bool adopted = false;
         std::shared_ptr<const nav::Level> navigation;
+        std::shared_ptr<PrivateCollision> collision;
     };
 
     std::shared_ptr<const nav::Level> compile_navigation(const Package& package);
@@ -573,7 +585,10 @@ private:
     };
     void unload_level(size_t index, Collection* batch);
     void publish_unload(size_t index);
-    void clear_member(size_t index);
+    std::unique_ptr<Linker::DetachPlan> detach_;
+    size_t detaching_ = SIZE_MAX;
+    bool clear_member(size_t index, bool incremental);
+    void publish_requests();
     void collect(Collection& batch, DepartureTimes* times = nullptr);
     std::vector<std::vector<std::string>> unload_groups_;
     void apply_visibility(size_t index, bool visible);

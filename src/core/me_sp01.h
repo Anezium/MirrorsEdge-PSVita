@@ -131,7 +131,7 @@ public:
     // The next tick will give its time to the levels and leave the world alone.
     bool awaits_levels() const;
     // The last tick did.
-    bool world_held() const { return hold_.active; }
+    bool world_held() const { return hold_.active || streaming_held_; }
     bool player_view(PlayerCameraPOV& view, std::string& error) const;
     MeHudLiveTelemetry hud_telemetry();
     float near_clip() const { return state_.near_clip; }
@@ -181,7 +181,8 @@ private:
     CheckpointObserver checkpoint_observer_;
     ActionObserver action_observer_;
     bool reloads_scripts();
-    bool finish_checkpoint_reload(bool wait = true);
+    bool finish_checkpoint_reload(bool wait = true, bool live = false);
+    bool notify_checkpoint_reload();
     // The levels of the active checkpoint that are wanted and not there yet.
     Levels missing_checkpoint_levels();
     // The last word of the lift scripts (SeqAct_TdInElevator): it holds the
@@ -192,7 +193,18 @@ private:
     bool drop_levels(const Levels& levels, std::string& error, bool checked = false);
     bool load_levels(const Levels& levels, std::string& error);
     bool level_can_unload(const std::string& level);
-    bool reload_script_levels(std::string& error);
+    bool reload_script_levels(std::string& error, bool live);
+    struct ScriptReload {
+        explicit ScriptReload(Linker& lk) : natives(lk) {}
+        Linker::HoldNatives natives;
+        Levels levels;
+        bool loading = false;
+        unsigned steps = 0;
+        uint64_t peak_us = 0;
+    };
+    std::unique_ptr<ScriptReload> script_reload_;
+    bool streaming_held_ = false;
+    bool step_script_reload();
     // Startup and Continue run ResetLevel on levels that have just arrived.
     bool script_levels_fresh_ = false;
     struct Hold {

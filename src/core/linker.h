@@ -343,6 +343,19 @@ public:
         size_t fields = 0;
         ObjectSet pinned, removable;
     };
+    // A read-only walk of the graph reachable from retained exports. The
+    // owner must keep the VM and the provider set still until the last step.
+    struct DependencyScan {
+        std::vector<uint8_t> seen;
+        std::vector<Object*> work;
+        std::unordered_set<Package*> providers;
+        ReferenceCleaner layouts;
+        uint64_t revision = 0;
+        const Package* package = nullptr;
+        size_t visited = 0;
+        void begin(const Linker& lk, const Package& from, const ObjectSet& pins);
+        bool step(const Linker& lk, size_t allowance, uint64_t deadline = 0);
+    };
     bool package_detached(const std::string& name) const;
     bool preflight_field_detach(const std::string& name, FieldDetach& split, std::string* error) const;
     // The same answer without the two sets.
@@ -539,8 +552,29 @@ private:
     std::shared_ptr<const MetadataWalk> walk_for(size_t package) const;
     void compare_walks(const MetadataWalk& walk, const std::vector<uint8_t>& near) const;
     std::shared_ptr<const MetadataWalk> detach_walk(size_t package, size_t* fields, std::string* error) const;
-    bool field_split(size_t package, FieldDetach& split, std::unordered_set<Package*>* dependencies,
+    bool field_split(size_t package, FieldDetach& split, DependencyScan* dependencies,
                      std::string* error) const;
+    struct DetachPlan {
+        FieldDetach split;
+        DependencyScan dependencies;
+        size_t steps = 0;
+        uint64_t peak_us = 0;
+    };
+    bool collect_plan(World& world, const std::string& name, std::string* error, bool purge,
+                      DepartureTimes* times, DetachPlan* prepared);
+    // Missing instances of a detached level. Only the owner may borrow
+    // the staged tables, and it restores the live ones before every yield.
+    struct Rebind {
+        std::vector<std::unique_ptr<Object>> fresh;
+        std::vector<Object*> exports, imports, paths, holders;
+        size_t cursor = 0;
+        bool complete = false;
+        ~Rebind();
+    };
+    bool rebind_step(Rebind& job, std::unique_ptr<Package>& incoming, uint64_t revision,
+                     std::vector<Object*>* exports, std::string* error, size_t allowance, uint64_t deadline);
+    bool rebind_tables(size_t index, Rebind& job, std::string* error);
+    void restore_path(size_t index, Object* object, std::string& path);
     Object* make_object(ObjKind kind, PropKind pk);
     void create_shells();
     static void lowered_path(const Object* o, std::string* out);

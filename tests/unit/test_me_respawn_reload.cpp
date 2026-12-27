@@ -2,6 +2,7 @@
 // (Linker::HoldNatives, TemplateCopy). Both must leave the same game: every
 // object with every value, every animation kept for later, and every tick after.
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -374,6 +375,72 @@ TEST(me_respawn_reload_compare_is_stable) {
 TEST(me_respawn_reload_office) { same_life("Office_AfterCS", two_deaths); }
 TEST(me_respawn_reload_chase) { same_life("Chase_SoftLanding", two_deaths); }
 TEST(me_respawn_reload_avenue) { same_life("Avenue", two_deaths); }
+
+// The same death with the checkpoint barrier drained in one call or in
+// presentation frames. Count work as well as time: the clock is noisy on CI.
+void compare_reload_peak(const char* point) {
+    Rows expected;
+    for (bool sliced : {false, true}) {
+        Play play(point, false);
+        play.run(60);
+        auto& story = play.session.story();
+        auto& stream = *story.streaming;
+        const auto checkpoint = story.active_checkpoint();
+        if (sliced && !stream.sliced()) {
+            std::map<std::string, std::string> files;
+            for (const auto& pkg : play.w().linker().packages())
+                if (stream.has_level(pkg->name())) files.emplace(pkg->name(), pkg->source_path());
+            CHECK(!files.empty());
+            stream.set_package_files(files);
+        }
+        stream.set_slice_units(sliced ? 8192 : 0);
+        stream.set_slice_time(sliced ? 4000 : 0);
+        auto* audio = audio_instance(play.w().vm());
+        CHECK(audio && audio->ready());
+        if (!audio || !audio->ready()) return;
+        auto* victim = play.pawn();
+        CHECK(play.w().event(victim, "Suicide"));
+        int held = 0, peak_transfers = 0, transfers = 0, publications = 0;
+        int64_t peak_us = 0;
+        for (int i = 0; i < 3000; ++i) {
+            const auto frame = play.w().frame();
+            const auto samples = audio->mixer().stats().frames;
+            const auto before = stream.stats();
+            const auto start = std::chrono::steady_clock::now();
+            play.tick();
+            const auto elapsed = std::chrono::steady_clock::now() - start;
+            const int count = stream.stats().transferred - before.transferred;
+            if (stream.stats().loaded != before.loaded) ++publications;
+            if (story.world_held() || count) {
+                peak_us = std::max<int64_t>(peak_us, std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count());
+                peak_transfers = std::max(peak_transfers, count);
+                transfers += count;
+            }
+            if (story.world_held()) {
+                CHECK_EQ(play.w().frame(), frame);
+                CHECK_EQ(audio->mixer().stats().frames - samples, 1600u);  // 48 kHz at 30 Hz
+                ++held;
+            } else if (play.pawn() && play.pawn() != victim) break;
+        }
+        std::printf("    %s sliced=%d held=%d transfers=%d peak_transfers=%d peak_us=%lld\n",
+                    point, sliced, held, transfers, peak_transfers, (long long)peak_us);
+        CHECK(play.pawn() && play.pawn() != victim && play.w().is_live(play.pawn()));
+        CHECK(story.active_checkpoint() == checkpoint);
+        CHECK(!stream.aborted() && !stream.stats().failed && !stream.stats().tags_failed);
+        CHECK(play.w().event_errors().empty() && play.w().script_errors().empty() && play.w().vm().missing_natives().empty());
+        CHECK(transfers > 1);
+        CHECK_EQ(publications, 1);
+        CHECK(sliced ? held > 1 && peak_transfers == 1 : !held && peak_transfers > 1);
+        const auto now = whole_world(play.w());
+        if (!sliced) expected = now;
+        else CHECK_EQ(differences(expected, now, point), size_t(0));
+    }
+}
+
+TEST(me_respawn_reload_peak_and_checkpoint) {
+    if (!have_flight()) return;
+    for (const auto* point : {"Office_AfterCS", "Chase_SoftLanding", "Avenue"}) compare_reload_peak(point);
+}
 
 // Falls take another way to the respawn, and leave less time before it.
 void fall(Play& play, int wait, bool deep, const std::function<Vec3(Vec3)>& from) {
