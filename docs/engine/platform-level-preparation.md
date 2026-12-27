@@ -255,8 +255,9 @@ Measured again with this last version of the route, on the Mac, without a death:
 | `Train_Ride`, seeds 1 to 40 with each stick setting | 80 of 80 | the end |
 
 Two weak places stay in this route:
-- Line 313 (`slide -914 -8770`, checkpoint `after_scaffolding`): the default play with a pause of the menu every 1,000 ticks from
-  500 to 9,500 stops there at tick 13,546, after its tenth and last pause. The memory check counts the pauses, so it has all of them.
+- Line 204 (`run -58 -12550`, checkpoint `Renovation_Fight`): the default play with a pause of the menu every 1,000 ticks from
+  500 to 9,500 dies at tick 10,487, after its tenth and last pause, and stops there at tick 11,033. The memory check counts the
+  pauses, so it has all of them.
 - Line 131 (`mount -2690 -10525`, at the pipe): a play that starts at `Start_subway_after` or `subway_inside_renovation` stops there in
   31 of 32 tries, as it nearly always did before. Whole plays pass. The way that holds from both checkpoints moves all later
   fights, so it was not taken.
@@ -267,7 +268,11 @@ starts, out of about 80. The fight on the platform and the bars behind it were a
 the bars carries a trigger that hides the next bar from the search of the game, so she looks at both tracks before she lets
 go of the first. Without a seed, with seeds 1 to 4, and with the pause menus without a seed and with seed 1, all 14 plays
 reach the end, half of them with each stick setting. Two default plays die once on the way, one on the platform and one at the last ride.
-With ten pauses in the first 10,000 ticks, seed 1 stops at tick 11,033 on the roof of `Renovation_Fight`.
+The shutter itself is right: measured from her touch of the trigger, it is at the same five heights after 49, 65, 78, 90 and
+164 ticks here and in the PC game.
+On an x86-64 host the play without a seed and with `keep_ours` ends at the same tick as on the Mac, 22,677, without a death.
+There 13 of 14 other plays reach the end without a death: five of six whole ones and eight starts at `Train_Ride`. The one that
+stops is that of line 204.
 
 Without the 5 s stop Kate enters the last stairwell of the atrium with little health. On an x86-64 host a
 difference of 0.1 unit from tick 16,450 on let a guard kill her in the last fall. The jump now aims at y 22100
