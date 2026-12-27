@@ -4,7 +4,7 @@ kind: rule
 scope: engine-in-game-file
 status: host-proven
 commits: [d0df2538, de95c922, c97369c9]
-files: [tools/me_spread_layer.h, tools/me_ad_material.h, tools/routes/flight.billboards.tsv, tools/me_lightmaps.h, tools/me_diffuse_material.h, tools/me_sp01_cook.cpp, tools/me_texture_need.cpp, tools/me_pattern_choice.py, tools/deploy/recipes/cook.sh, tools/deploy/recipes/complete.py]
+files: [tools/me_spread_layer.h, tools/me_ad_material.h, tools/routes/flight.billboards.tsv, tools/me_lightmaps.h, tools/me_diffuse_material.h, tests/unit/test_me_material_graph.cpp, tools/me_sp01_cook.cpp, tools/me_texture_need.cpp, tools/me_pattern_choice.py, tools/deploy/recipes/cook.sh, tools/deploy/recipes/complete.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -60,11 +60,25 @@ used 11,338,512 bytes instead of 11,297,552 within the same 11,534,336 reserved.
 stayed at 82,051,072 bytes with 3,932,160 free in the largest block. The other material rows in E7
 and E8 compared byte for byte. These are host measurements of a packed cook.
 
+For an opaque lightmapped surface with a mask between two uniform colours on a separate UV, the area of its triangles also
+determines the resolution of the combined chart. The cook compares the texel area of the source mask,
+including its UV transform, with the area of the same triangles in the chart. It doubles the chart up to
+1024 until that area fits. At the higher resolution the top-left rasterization rule assigns a shared edge to
+one of its two triangles. Incompatible values inside a triangle still reject the enlarged chart.
+
 ## Why it is safe
 Same meshes, draws and shaders. The shader already multiplies the picture by the light, so the GPU does the same work for a pixel. The light that a surface
 emits (`uDirTint.x`) is added to the chart: those surfaces are left whole, and so are Runner Vision and the pictures of a film.
 
 ## Proof
+The side panel in Boat E1 uses `VH_Truckbase_02.Module_02.M_Outside`. The `T_Ad_02_A` red mask
+wraps the logo on UV2 over 94% of the width and 95% of the height of its picture. Its chart on UV0
+only occupies 20.6% by 7.8%. At 128 that leaves about 26 by 10 texels. At 1024 it gets 211 by 80
+for an extra 688,176 bytes of BC1 including mips. In the 1024 chart 334 samples
+hit a common edge where the two triangles have different UVs on other channels. The old rasterizer
+treated those as overlaps. The two material graph tests cover mask density, an unused mask, edge
+ownership with reversed winding and genuine overlaps.
+
 - MEASURED on the host, Flight zone E7, 74 views along the route, against a cook with images of 512 (`me_texture_need --reference`). The 58 surfaces that
   change: mean difference .0346 to .0253. All other pixels: unchanged. 13 small surfaces are further from that image than before. The four largest
   were looked at: the new picture has the same or more detail, and the image of 512 is the blurred one.

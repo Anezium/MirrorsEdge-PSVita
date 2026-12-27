@@ -1004,6 +1004,70 @@ TEST(me_bc1_nearly_plain_block_keeps_its_colour) {
         CHECK(std::abs(int(rgba[4*i+k])-int(px[i][k])) <= 8);
 }
 
+TEST(me_material_graph_colour_mask_keeps_its_texels_on_a_small_chart_island) {
+    Object decal, metal;
+    Program p;
+    p.textures = {&decal, &metal};
+    const int mask = p.select(p.emit({Op::Sample, p.emit({Op::Coord,1,0,0,{1,1}}),0}),1);
+    const int base = p.select(p.emit({Op::Sample, p.emit({Op::Coord,0,0,0,{1,1}}),1}),7);
+    const int paint = p.emit({Op::Lerp,p.constant(0),p.constant(1),mask});
+    p.color = p.emit({Op::Multiply,base,paint});
+    const auto load = [&](Object* t) {
+        TextureData data;
+        data.format = TextureFormat::A8R8G8B8;
+        auto& m = data.mips.emplace_back();
+        m.width = m.height = 16;
+        for (int i = 0; i < 256; ++i) {
+            const uint8_t c = t == &metal || (i & 1) ? 255 : 0;
+            m.data.insert(m.data.end(), {c,c,c,255});
+        }
+        return data;
+    };
+    RenderMesh mesh;
+    mesh.num_tex_coords = 2;
+    mesh.vertices.resize(3);
+    mesh.vertices[1].u2 = mesh.vertices[2].v2 = 1;
+    mesh.indices = {0,1,2};
+    for (int shrink : {1,2,4,8}) {
+        mesh.vertices[1].u = mesh.vertices[2].v = 1.f / shrink;
+        const auto image = bake(p,load,16,&mesh,0,3);
+        CHECK(image.valid && image.uv.channel == 0);
+        CHECK_EQ(image.image.width, 16 * shrink);
+        CHECK_EQ(image.image.height, 16 * shrink);
+        if (image.image.width != 16 * shrink) continue;
+        const ads::Plane plane(image.image);
+        for (int x = 0; x < 12; ++x) CHECK_NEAR(plane.at(x,1,0), x & 1, .02);
+    }
+    // Leave the resolution of opacity and vertex-lit colours alone.
+    p.alpha = mask;
+    CHECK_EQ(bake(p,load,16,&mesh,0,3).image.width, 16);
+    p.alpha = -1;
+    CHECK_EQ(bake(p,load,16,&mesh,0,3,scalar(1),true).image.width, 16);
+    // A disconnected mask cannot raise the size of the live program.
+    p.color = base;
+    CHECK_EQ(bake(p,load,16,&mesh,0,3).image.width, 16);
+}
+
+TEST(me_material_graph_detail_chart_assigns_a_shared_edge_once) {
+    RenderMesh mesh;
+    mesh.num_tex_coords = 2;
+    mesh.vertices.resize(6);
+    mesh.vertices[1].u = mesh.vertices[3].u = mesh.vertices[4].u = 1;
+    mesh.vertices[2].v = mesh.vertices[4].v = mesh.vertices[5].v = 1;
+    for (int i = 3; i < 6; ++i) mesh.vertices[i].u2 = 1;
+    mesh.indices = {0,1,2,3,4,5};
+    const auto raster = [&] { return chart(mesh,0,6,0,8,8,nullptr,{0,0},{1,1},false,false,1e-4f,true); };
+    const auto rows = raster();
+    CHECK_EQ(rows.size(), 64u);
+    if (rows.empty()) return;
+    CHECK_EQ(rows.front()[1][0], 0);
+    CHECK_EQ(rows.back()[1][0], 1);
+    std::reverse(mesh.indices.begin(), mesh.indices.end());
+    CHECK(raster() == rows);
+    mesh.vertices[4].u = mesh.vertices[4].v = 0;
+    CHECK(raster().empty());
+}
+
 TEST(me_material_graph_chart_rejects_conflicting_attributes) {
     RenderMesh mesh;
     mesh.num_tex_coords=2;
