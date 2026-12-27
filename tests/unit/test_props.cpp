@@ -733,6 +733,50 @@ TEST(instance_skips_size_mismatch) {
     }
 }
 
+TEST(me_property_index_inherits_without_repeating_slots) {
+    TaggedPackage t;
+    auto& b = t.b;
+    auto type = [&](const std::string& name, int32_t base, int fields) {
+        const auto cls = b.add_export(0, base, 0, name);
+        const auto cdo = b.add_export(cls, 0, 0, "Default__" + name, 0x200ull);
+        int32_t first = 0;
+        for (int i = fields; i-- > 0;) {
+            const auto field = b.add_export(t.intp, 0, cls, "Item" + std::to_string(i));
+            t.prop_field(field, first, 1);
+            first = field;
+        }
+        t.class_body(cls, base, first, cdo);
+        t.object_body(cdo, Bytes{});
+        return cls;
+    };
+    const auto parent = type("Parent", 0, 17);
+    const auto child = type("Child", parent, 0);
+    const auto middle = type("Middle", child, 0);
+    const auto derived = type("Derived", middle, 1);
+    type("Leaf", derived, 0);
+
+    Linker lk;
+    lk.add_package(Package::load("T", b.build(), nullptr));
+    CHECK(lk.link());
+    auto* parent_cls = lk.find_class("T.Parent");
+    auto* child_cls = lk.find_class("T.Child");
+    auto* middle_cls = lk.find_class("T.Middle");
+    auto* derived_cls = lk.find_class("T.Derived");
+    auto* leaf = lk.find_class("T.Leaf");
+    CHECK(parent_cls && child_cls && middle_cls && derived_cls && leaf);
+    if (!parent_cls || !child_cls || !middle_cls || !derived_cls || !leaf) return;
+    CHECK(!parent_cls->prop_index.empty());
+    CHECK_EQ(child_cls->prop_index.capacity(), size_t(0));
+    CHECK_EQ(middle_cls->prop_index.capacity(), size_t(0));
+    CHECK_EQ(leaf->prop_index.capacity(), size_t(0));
+    const auto key = names().make("Item0");
+    CHECK(parent_cls->find_prop(key) && middle_cls->find_prop(key) == parent_cls->find_prop(key));
+    CHECK(derived_cls->find_prop(key) && derived_cls->find_prop(key)->outer == derived_cls);
+    CHECK(leaf->find_prop(key) == derived_cls->find_prop(key));
+    CHECK(leaf->find_prop(names().make("Item16")) == parent_cls->find_prop(names().make("Item16")));
+    CHECK(!leaf->find_prop(Name{key.index, 1}));
+}
+
 TEST(instance_cdo_inherits_super_values) {
     TaggedPackage t;
     PkgBuilder& b = t.b;

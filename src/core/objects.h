@@ -153,10 +153,10 @@ struct Struct : Field {
     bool linked = false;
     std::vector<Property*> own_props;  // this struct's own properties, declaration order
     std::vector<Property*> all_props;  // super chain first, then own
-    // Open-addressed (name key -> property) table over all_props, built at
-    // link time for structs with more than 16 properties. The most derived
-    // declaration wins, as in the linear scan it replaces. Empty for small
-    // structs, which keep the scan.
+    // Open-addressed table over all_props. The most derived declaration wins.
+    // Built at link time above 16 fields when this type adds declarations.
+    // Types without declarations use their parent's lookup. Small types
+    // keep the linear scan.
     std::vector<PropSlot> prop_index;
     Property* find_prop(Name n) const;
 };
