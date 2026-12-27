@@ -10,6 +10,7 @@
 #include "core/collision.h"
 #include "core/linker.h"
 #include "core/native_retention.h"
+#include "core/package_load_context.h"
 #include "core/script.h"
 #include "core/vm.h"
 #include "pkg_builder.h"
@@ -595,6 +596,43 @@ TEST(package_io_counters_separate_card_bytes_from_served_bytes) {
     CHECK_EQ(b.whole_reads, uint64_t(1));
     CHECK(b.prefix_bytes > 0);
     CHECK(b.prefix_bytes < b.prefix_serial);  // the cooked tail stayed on disk
+}
+
+TEST(package_window_reuses_partial_overlap) {
+    // A header and table followed by sections on both sides of the window limit.
+    constexpr size_t window = 16 * 1024, header = 512;
+    std::vector<uint8_t> bytes(header + 3 * window + 97);
+    for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = uint8_t(i * 37 + i / 251);
+    TempPackage file("amr_io_overlap", bytes);
+    NameTable local(false);
+    PackageLoadContext context(local, false);
+    context.geometry_fixed = true;
+    context.window = window;
+    auto reader = PackageFile::open(file.path(), nullptr, context);
+    CHECK(reader);
+    if (!reader) return;
+    auto read = [&](size_t at, size_t n) {
+        std::vector<uint8_t> out(n);
+        CHECK(reader->read(at, out.data(), n));
+        CHECK_EQ(std::memcmp(out.data(), bytes.data() + at, n), 0);
+    };
+    read(0, header);
+    read(header, window);  // slide the overlapping bytes, fetch only 512 new ones
+    CHECK_EQ(reader->bytes_disk(), window + header);
+    CHECK_EQ(context.io.hist[0], 1u);
+    read(header, window);  // the complete replacement window must still hit
+    CHECK_EQ(context.io.window_hits, 1u);
+    read(window, window + header);  // direct read consumes the last 512 cached bytes
+    read(2 * window + header, window + 1);
+    read(3 * window + header + 1, 96);
+    CHECK_EQ(context.io.reads, 5u);
+    CHECK_EQ(context.io.seeks, 0u);
+    CHECK_EQ(context.io.disk_bytes, bytes.size());
+    CHECK_EQ(reader->bytes_disk(), bytes.size());
+    CHECK_EQ(context.io.served_bytes, bytes.size() + window + header);
+    CHECK_EQ(reader->bytes_read(), context.io.served_bytes);
+    read(0, header);  // a backward jump still repositions the file
+    CHECK_EQ(context.io.seeks, 1u);
 }
 
 TEST(package_read_window_is_a_bounded_knob) {
