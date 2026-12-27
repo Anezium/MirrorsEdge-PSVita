@@ -104,7 +104,7 @@ TEST(me_material_emission_survives_scene_slots_and_switches_off_on_unload) {
     m.flags = kMaterialVertexLight;
     m.name = surface_name("tunnel", effect);
     CHECK(read_surface(m.name, m.surface, false, false));
-    CHECK_EQ(m.name, std::string("tunnel"));
+    CHECK(m.name == "tunnel");
     CHECK(m.depth_emission());
     if (!m.depth_emission()) return;
     SceneTables tables;
