@@ -215,7 +215,7 @@ the end of each final chapter route with zero display pool faults. Missing draws
 | Flight | Kept the joined route and its door checks | 0 → 0 | 17,376 | 17,158 |
 | Stormdrain | Removed 15 s after Gate1 and 12 s at Sluice_Out_RoofUp | 0 → 0 | 29,759 | 30,443 |
 | Heat | Removed 4.5 s on the approach to the last disarm | 0 → 0 | 24,628 | 24,716 |
-| Ropeburn | Kept 10 s at subway_traintunnel, later replaced by a look at the trains | 0 → 0 | 22,858 | 22,564 |
+| Ropeburn | Kept 10 s at subway_traintunnel, later replaced by a look at the trains | 0 → 0 | 23,089 | 22,639 |
 | Mall | Removed 0.5 s at Mall and 0.3 s at the corner | 1 → 0 | 26,043 | 25,839 |
 | Boat | Kept 5 s after the fight at Approaching_Sniper | 0 → 0 | 19,605 | 19,328 |
 | Kate | Kept 4 s before entering the lift, removed 5 s in the atrium | 0 → 0 | 16,841 | 15,437 |
@@ -260,6 +260,14 @@ Two weak places stay in this route:
 - Line 131 (`mount -2690 -10525`, at the pipe): a play that starts at `Start_subway_after` or `subway_inside_renovation` stops there in
   31 of 32 tries, as it nearly always did before. Whole plays pass. The way that holds from both checkpoints moves all later
   fights, so it was not taken.
+
+A console plays without a seed and with `keep_ours`. The Ropeburn route stopped there at tick 13,323, on the console and
+on the Mac alike. The shutter of `after_scaffolding` was down before she came to it. She now passes it 51 to 57 ticks after it
+starts, out of about 80. The fight on the platform and the bars behind it were as close. A train beside
+the bars carries a trigger that hides the next bar from the search of the game, so she looks at both tracks before she lets
+go of the first. Without a seed, with seeds 1 to 4, and with the pause menus without a seed and with seed 1, all 14 plays
+reach the end, half of them with each stick setting. Two default plays die once on the way, one on the platform and one at the last ride.
+With ten pauses in the first 10,000 ticks, seed 1 stops at tick 11,033 on the roof of `Renovation_Fight`.
 
 Without the 5 s stop Kate enters the last stairwell of the atrium with little health. On an x86-64 host a
 difference of 0.1 unit from tick 16,450 on let a guard kill her in the last fall. The jump now aims at y 22100
