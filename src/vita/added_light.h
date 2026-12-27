@@ -14,7 +14,7 @@
 #include "vita/post_lut.h"
 
 namespace amr { namespace vita {
-// sun_haze.flag: draw the haze toward the sun. bloom.flag: draw the glare around what is brighter than white. With both
+// ME enables the level's directional haze unless sun_haze_off.flag is set. bloom.flag enables glare. With both
 // off, and height_fog too, nothing of this file runs and no memory is taken.
 inline bool sun_haze = false, bloom = false;
 // keep_depth.flag, to measure only: store the depth of the scene each frame, as both need, and draw nothing with it.

@@ -82,7 +82,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Give casts of up to 224 units wider windows of their own](perf-wide-trace-windows.md) | engine | host-proven | Hands, ledge probes and tests of a point are longer than a walking step. |
 | [Give hot property names two ways per set](perf-property-cache-ways.md) | engine | host-proven | Competing spellings evicted names before the next property lookup. |
 | [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md) | engine | vita-measured | The GPU shaded walls that are hidden behind other walls. |
-| [Glare, sun haze, hits, taser and speed blur have a cheap way](perf-cheap-screen-effects.md) | engine | host-proven | These effects follow the PC, but each one costs too much of the frame to stay on, so they are off. |
+| [Glare, sun haze, hits, taser and speed blur have a cheap way](perf-cheap-screen-effects.md) | engine | host-proven | These effects compete for frame time. |
 | [Go on from the last key of a track, and leave the queue of the running actions as it is](perf-kismet-running-actions.md) | engine | host-proven | A fan, a lamp or a train on a loop is a Kismet action that runs for the whole level. |
 | [Hold the encoded animations of a level across its reload](perf-respawn-held-animations.md) | engine | host-proven | A respawn [loads the script levels again](rule-script-level-reload.md) behind a white screen. |
 | [Index actors by their Base for Matinee moves](perf-matinee-base-lookup.md) | engine | host-proven | When Matinee moves an actor, everything standing on it must follow. |
@@ -301,6 +301,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Apply PrePivot before actor scale and rotation when placing brushes](rule-brush-prepivot.md) | engine | host-proven | Flight skipped RPA_Lower. |
 | [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md) | engine | host-proven | Actors were started in an order that the original never uses, so an actor could look for another one that was not ready. |
 | [Broad smoke is drawn at half its size, one quad for the sprites that lie over each other](rule-particle-half-smoke.md) | engine | proposed | The sprites of a smoke lie over each other, and each reads and writes the frame again. |
+| [Directional haze also lights nearby surfaces](rule-added-light-haze.md) | engine | host-proven | Toward the sun the PC fills the air with light. |
 | [Dispatch callbacks in stable object and activation order](rule-script-order.md) | engine | host-proven | Two runs of the same host executable destroyed different crowd agents first on the same streaming tick. |
 | [Distant sounds lose their high tones](rule-distant-sounds-lose-high-tones.md) | engine | host-proven | Steps, shots, sirens and trains far away were as clear as near ones, only not as loud. |
 | [Do not trust the stored skip length when a script calls on None](rule-bytecode-none-context.md) | engine | host-proven | After `None.Something`, the interpreter continued in the middle of another instruction. |
@@ -367,7 +368,6 @@ Inside a kind, what any UE3 game can use comes first.
 | [The fog of a level is drawn, behind a key](rule-height-fog.md) | engine | host-proven | A level can hold `HeightFog` actors: air under a height that dims what lies behind it and gives its own light. |
 | [The force fields of a level push the loose bodies in them](rule-force-fields-push-loose-bodies.md) | engine | proposed | `RB_CylindricalForceActor` (a funnel of wind) and `RB_RadialForceActor` (a round push or a blast) did nothing. |
 | [The graph of a prefab is a template, only the graph of a level runs](rule-prefab-graph-is-a-template.md) | engine | host-proven | A level package also holds the prefabs it places, each with its own Kismet graph. |
-| [The haze toward the sun is drawn, behind a key](rule-added-light-haze.md) | engine | host-proven | Toward the sun the PC fills the air with light. |
 | [The hint windows of the levels open with the real menus, and the automatic player closes them](rule-hint-windows.md) | engine | host-proven | On the PC a window "GAME PAUSED / HINT" stops the game near News_Chopper. |
 | [The invisible volumes answer who passes them as on the PC](rule-volumes-that-let-pass.md) | engine | host-proven | Nobody had compared the rule that says which actor stops which. |
 | [The last pass reads a table of 256 levels and scales nothing](rule-last-pass-reads-256-levels.md) | engine | host-proven | The last pass runs on every pixel of every frame, effects or not. |
