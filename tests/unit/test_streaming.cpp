@@ -38,6 +38,27 @@ bool has_action(const std::vector<StreamingState::Action>& actions, size_t index
 
 }  // namespace
 
+TEST(me_stream_admission_rechecks_changed_providers_after_a_pause) {
+    constexpr auto replay = [] {
+        StreamProviders scan;
+        size_t seen = 0;
+        const auto match = [&](size_t i) { return i == seen++; };
+        const auto expired = [] { return true; };
+        if (scan.check(1, 39, match, expired) != StreamProviders::Pending || seen != 16) return false;
+        if (scan.check(1, 39, match, expired) != StreamProviders::Pending || seen != 32) return false;
+        if (scan.check(1, 39, match, expired) != StreamProviders::Same || seen != 39) return false;
+
+        // A provider in the first batch leaves while the second batch waits.
+        seen = 0;
+        if (scan.check(2, 39, match, expired) != StreamProviders::Pending) return false;
+        if (scan.check(3, 39, [](size_t i) { return i != 3; }, expired) != StreamProviders::Changed) return false;
+        seen = 0;
+        return scan.check(4, 39, match, [] { return false; }) == StreamProviders::Same && seen == 39;
+    };
+    static_assert(replay());
+    CHECK(replay());
+}
+
 TEST(streaming_arrival_accounts_nested_reads_once_and_restores_owner) {
     using Phase = ArrivalPhase;
     ArrivalTiming timing(100);
