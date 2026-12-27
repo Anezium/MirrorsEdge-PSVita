@@ -31,6 +31,7 @@
 #include "host/bc3_alpha.h"
 #include "host/vsk_write.h"
 #include "me_cast_clip.h"
+#include "me_cast_rows.h"
 #include "me_mark_cook.h"
 #include "vita/alice_file.h"
 #include "vita/me_characters.h"
@@ -1195,8 +1196,14 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
         }
         // And those no Matinee moves, like the flags on a distant roof, and the loose ones of the physics, like a dead rat.
         for (auto* actor : lk.package_exports(i)) {
-            if (!(apt::is_a(actor, "SkeletalMeshActor") || apt::is_a(actor, "KAsset")) || (actor->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) ||
-                channels.count(actor) || !me_cast_mesh(object_property(actor, "SkeletalMeshComponent"))) continue;
+            const auto stand = cast_stand(actor);
+            if (stand == CastStand::none || channels.count(actor)) continue;
+            if (stand == CastStand::empty) {
+                const auto* component = object_property(actor, "SkeletalMeshComponent");
+                rows << package->name() << "\t0\t0\t0\tplaced\t" << actor->export_index + 1 << '\t' << (component ? component->export_index + 1 : 0)
+                     << '\t' << apt::property(actor, "bHidden").flag() << "\tempty-helper\t\t\t\t\t1\t0 0 0\t0 0 0\n";
+                continue;
+            }
             channels.try_emplace(actor);
             placed.insert(actor);
             targets.push_back({nullptr, nullptr, actor, nullptr, false});
@@ -1502,7 +1509,7 @@ void cook_crowd(const fs::path& data, const fs::path& output, const std::vector<
     std::set<std::string> textures;
     std::ostringstream report;
     const auto short_name = [](Object* o) { return "crowd-" + NameTable::lower(names().str(o->name)); };
-    size_t bytes = 0;
+    size_t bytes = 0, spawners = 0;
     for (const auto& zone : zones) {
         MeRuntime runtime;
         boot_cast(runtime, data, zone);
@@ -1606,6 +1613,7 @@ void cook_crowd(const fs::path& data, const fs::path& output, const std::vector<
         };
         for (auto* op : lk.objects()) {
             if (!exported_asset(op) || (op->flags & RF_ClassDefaultObject) || !apt::is_a(op, "SeqAct_CrowdSpawner")) continue;
+            ++spawners;
             const auto kinds = apt::property(op, "RandomAgents");
             for (int i = 0; i < kinds.array().num; ++i) {
                 body(kinds.element(i).field("FlockMesh").object());
@@ -1622,7 +1630,7 @@ void cook_crowd(const fs::path& data, const fs::path& output, const std::vector<
             }
         }
     }
-    if (meshes.empty()) throw std::runtime_error("no pedestrian in these zones");
+    if (empty_street(meshes.size(), spawners)) report << "no spawner of pedestrians in these zones\n";  // the list stays empty: the cook looked
     std::ofstream list(output / "crowd.list");
     list.exceptions(std::ios::badbit | std::ios::failbit);
     list << std::setprecision(9);

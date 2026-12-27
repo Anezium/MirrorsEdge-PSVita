@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "../../tools/me_cast_rows.h"
 #include "core/actor_collision.h"
 #include "core/checkpoint_store.h"
 #include "core/instance.h"
@@ -3125,6 +3126,37 @@ TEST(matinee_me_fixed32_stream) {
     CHECK(!read_anim_sequence(source, &decoded, &error));
     source.track_offsets.clear();
     CHECK(!read_anim_sequence(source, &decoded, &error));
+}
+
+TEST(me_cast_names_an_actor_without_a_mesh_as_empty) {
+    Fixture f;
+    if (!load_event_engine(f, true)) { CHECK(false); return; }
+    auto b = f.builder();
+    auto* actor = b.make("Engine.SkeletalMeshActor", nullptr, "Man");
+    CHECK(cast_stand(actor) == CastStand::empty);  // not even a component
+    auto* component = b.make("Engine.SkeletalMeshComponent", actor, "Component");
+    f.world->set_object(actor, "SkeletalMeshComponent", component);
+    CHECK(cast_stand(actor) == CastStand::empty);
+    auto* mesh = b.make("Engine.Actor", nullptr, "SK_Man");
+    auto* archetype = b.make("Engine.SkeletalMeshComponent", nullptr, "Archetype");
+    component->archetype = archetype;
+    CHECK(cast_stand(actor) == CastStand::empty);
+    f.world->set_object(archetype, "SkeletalMesh", mesh);
+    CHECK(cast_stand(actor) == CastStand::body);  // only its archetype names the mesh
+    component->archetype = nullptr;
+    f.world->set_object(component, "SkeletalMesh", mesh);
+    CHECK(cast_stand(actor) == CastStand::body);
+    actor->flags |= RF_ArchetypeObject;
+    CHECK(cast_stand(actor) == CastStand::none);
+    CHECK(cast_stand(mesh) == CastStand::none);
+}
+
+TEST(me_crowd_is_empty_only_without_a_spawner) {
+    CHECK(empty_street(0, 0));
+    CHECK(!empty_street(2, 3));
+    bool red = false;
+    try { empty_street(0, 1); } catch (const std::exception&) { red = true; }
+    CHECK(red);
 }
 
 TEST(matinee_me_transparency_requires_all_slots_and_driver_follows_mesh) {
