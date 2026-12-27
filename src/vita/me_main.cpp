@@ -1501,7 +1501,7 @@ int main() {
         if (amr::vita::reflections) std::fprintf(file, "ME reflections_strong=%d\n", amr::vita::reflections_strong);
         amr::vita::bloom = flags.has("bloom.flag");
         std::fprintf(file, "ME bloom=%d\n", amr::vita::bloom);
-        amr::hit_pictures = flags.has("hit_pictures.flag");
+        amr::hit_pictures = amr::me_hit_pictures_enabled(&flags);
         amr::near_focus = flags.has("near_focus.flag");
         std::fprintf(file, "ME hit_pictures=%d near_focus=%d\n", amr::hit_pictures, amr::near_focus);
         amr::screen_effects = flags.has("screen_effects.flag");

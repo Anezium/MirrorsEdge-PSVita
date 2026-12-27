@@ -4,7 +4,9 @@
 #include <limits>
 #include <random>
 #include "test.h"
+#include "temp_dir.h"
 #include "core/gxm_swizzle.h"
+#include "core/vfs.h"
 #include "core/me_sp01.h"
 #include "core/mesh.h"
 #include "vita/added_light.h"
@@ -1075,6 +1077,36 @@ TEST(me_transfer_taser_matches_the_material_of_the_pc) {
     const float stays = 1 - .2f * moved;
     CHECK_NEAR(grid[HitGrid::columns].part[0] / 255.f, HitMaterials::clear(.5f, stays, 0), 1.f / 255);
     CHECK(HitMaterials::clear(.5f, stays, 0) > HitMaterials::clear(.5f, 1, 0) + 5.f / 255);
+}
+
+TEST(me_hit_pictures_boot_switches) {
+    const char* off = std::getenv("ME_NO_HIT_PICTURES");
+    const bool was_set = off != nullptr;
+    const std::string saved = off ? off : "";
+    CHECK(hit_pictures == (saved != "1"));
+    CHECK(!near_focus);
+
+    amrtest::TempDir root("me-hit-flags-XXXXXX");
+    vfs::BootFlags flags;
+    const auto enabled = [&] {
+        flags.scan(root.path);
+        return me_hit_pictures_enabled(&flags);
+    };
+    unsetenv("ME_NO_HIT_PICTURES");
+    CHECK(enabled());
+    std::ofstream(root.path + "/hit_pictures.flag");
+    CHECK(enabled());
+    setenv("ME_NO_HIT_PICTURES", "1", 1);
+    CHECK(!enabled() && !me_hit_pictures_enabled());
+    setenv("ME_NO_HIT_PICTURES", "0", 1);
+    CHECK(enabled());
+    std::ofstream(root.path + "/no_hit_pictures.flag");
+    CHECK(!enabled());
+    std::remove((root.path + "/no_hit_pictures.flag").c_str());
+    std::ofstream(root.path + "/effects_off.flag");
+    CHECK(!enabled());
+    if (was_set) setenv("ME_NO_HIT_PICTURES", saved.c_str(), 1);
+    else unsetenv("ME_NO_HIT_PICTURES");
 }
 
 TEST(me_transfer_hit_pictures_match_the_materials_of_the_pc) {

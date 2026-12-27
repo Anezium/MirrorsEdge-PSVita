@@ -14,12 +14,21 @@
 #include "names.h"
 #include "player.h"
 #include "props.h"
+#include "vfs.h"
 #include "vm.h"
 #include "world.h"
 
 namespace amr {
 bool white_fades_off = std::getenv("ME_WHITE_FADES_OFF") != nullptr;
 bool death_flat = false;
+
+bool me_hit_pictures_enabled(const vfs::BootFlags* flags) {
+    const char* off = std::getenv("ME_NO_HIT_PICTURES");
+    if (off && std::strcmp(off, "1") == 0) return false;
+    // The old hit_pictures.flag now requests the default. Explicit off switches win.
+    return !flags || (!flags->has("no_hit_pictures.flag") && !flags->has("effects_off.flag"));
+}
+bool hit_pictures = me_hit_pictures_enabled();
 
 namespace {
 Object* fading_hud(World& w) {

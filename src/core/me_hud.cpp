@@ -826,6 +826,20 @@ uint32_t under_fade(const MeHudState& state, uint32_t alpha) {
     return state.fade > 0.f ? uint32_t(float(alpha) * (1.f - state.fade)) : alpha;
 }
 
+template<class Fill>
+void draw_damage_bands(const MeHudState& state, Fill fill) {
+    const float damage = damage_amount(state);
+    if (damage <= .01f) return;
+    for (int i = 0; i < 4; ++i) {
+        const int d = 8 * i;
+        const uint32_t color = 0xe31b2300 | under_fade(state, uint32_t((4 - i) * 32 * damage));
+        fill(d, d, 960 - 2*d, 8, color);
+        fill(d, 536 - d, 960 - 2*d, 8, color);
+        fill(d, d + 8, 8, 528 - 2*d, color);
+        fill(952 - d, d + 8, 8, 528 - 2*d, color);
+    }
+}
+
 // Draw after captions and checkpoint notifications so a fully opaque
 // frame also covers the checkpoint swap. Both renderers use straight RGBA.
 template<class Fill>
@@ -992,19 +1006,7 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
         rect(24, 16, 912, 34, ink);
         line(me_letters(state_.checkpoint + "  " + state_.objective), 36, 22, 2);
     }
-    // The fallback renderer has no PlayerHitBlood texture. Fade four
-    // narrow bands into the scene instead of obscuring the centre.
-    const float damage = damage_amount(state_);
-    if (damage > .01f) {
-        for (int i = 0; i < 4; ++i) {
-            const int d = 8 * i;
-            const uint32_t color = 0xe31b2300 | under_fade(state_, uint32_t((4 - i) * 32 * damage));
-            rect(d, d, 960 - 2*d, 8, color);
-            rect(d, 536 - d, 960 - 2*d, 8, color);
-            rect(d, d + 8, 8, 528 - 2*d, color);
-            rect(952 - d, d + 8, 8, 528 - 2*d, color);
-        }
-    }
+    draw_damage_bands(state_, rect);
     panel(state_.prompt, 68, false);
     panel(state_.subtitle, 516, true);
     if (state_.popup.shown() && !state_.dying) {
@@ -1473,12 +1475,10 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
                               top + 7.0f + leading * float(i), small_scale, white, 0);
     };
 
-    const float damage = damage_amount(state_);
-    if (damage > 0.01f) {
-        const uint32_t alpha = under_fade(state_, uint32_t(std::min(230.0f, 30.0f + damage * 190.0f)));
-        ui_emit_sprite(pack, out, MeUiSpriteId::PlayerHitBlood, 0, 0, 960, 544,
-                       ui_rgba(227, 27, 35, alpha));
-    }
+    const auto fill = [&](int x, int y, int w, int h, uint32_t color) {
+        ui_emit_fill(pack, out, x, y, w, h, color);
+    };
+    draw_damage_bands(state_, fill);
     if (state_.reaction_ratio > 0.01f) {
         const uint32_t edge_alpha = under_fade(state_, uint32_t(18 + state_.reaction_ratio * 58));
         ui_emit_fill(pack, out, 0, 0, 960, 5, ui_rgba(72, 183, 255, edge_alpha));
@@ -1516,9 +1516,7 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
         }
     }
     if (!state_.loading) save_toast();
-    draw_player_effects(state_, [&](int x, int y, int w, int h, uint32_t color) {
-        ui_emit_fill(pack, out, x, y, w, h, color);
-    });
+    draw_player_effects(state_, fill);
     if (state_.loading) save_toast();  // above the black of a respawn
     return true;
 }

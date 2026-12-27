@@ -1,6 +1,5 @@
 #include "core/vfs.h"
-// The picture of a hit in place of the last pass: see hit_picture.h. Only a frame with such a hit runs it, and only with
-// hit_pictures.flag.
+// The hit and near-focus effects share a last pass. See hit_picture.h.
 #ifdef ME_VITA
 #include <psp2/gxm.h>
 
@@ -174,7 +173,8 @@ void Renderer::release_hit_pass() {
 bool Renderer::set_hit_picture(const MeHitPicture& hit) {
     hit_.now = hit;
     if (!hit_.taser.ready()) hit_.now.taser = 0;
-    return hit_.target != nullptr;
+    // A lens-only pass must not suppress the HUD damage bands.
+    return hit_pictures && hit_.target != nullptr;
 }
 
 // After prepare_light, which decides if the frame has added light.

@@ -23,8 +23,8 @@ The two values of the chain. What the PC does with them, read in the script:
 - the crosshair on a thing nearer than 150 units: the blur grows by .5 a second, up to 1 below 75 units and less above;
 - while a scene moves the focus (`bAnimatedFocusDistance`): blur 1 at the distance of the scene.
 
-The lens has two uses, so two keys, both off by default: `hit_pictures.flag` draws it while a hit or the slow time runs it,
-`near_focus.flag` draws it in the other cases. One pass, the one of rule-hit-pictures.
+The lens runs by default during a hit or slow time. Only `near_focus.flag` enables it in the other cases.
+Both uses share [the hit pass](rule-hit-pictures.md).
 
 ## Why it is safe
 With both keys off the values are not read and nothing is drawn, as before. The two values change nothing but the lens.
