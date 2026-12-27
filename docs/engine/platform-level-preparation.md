@@ -236,13 +236,30 @@ the same steps after a death always met a train. She now goes from recess to rec
 waits at each until no train will be on the next stretch. She does the same before the jump to the bar above the southbound
 track. Started at the tunnel with 20 first stops of 0 to 15 s, the old steps reached the far door without a death
 twice. The new ones did it for all of seeds 1 to 40, each with another first stop. Moved by 1 to 3 units or started up to
-4 s later, 24 of 24 whole plays reached the end with no death in the tunnel. One died at the last train ride. The old
+4 s later, 24 of 24 whole plays reached the end with no death in the tunnel. One died at the last train ride. These figures are
+of that first version of the crossing. The old
 route reached the end in 7 of 12 such plays with the default stick and stopped in the tunnel in 4.
 From the checkpoint of that ride the fixed stops failed with seeds 1 to 16. The first train left at another moment than
 after the tunnel, and on the second she stood at the side of the roof, where the rings of the tunnel hit her.
 She now lets one train pass, boards the next, and crosses to the second just behind a ring. On both roofs she crouches near the
 middle and looks along the train. A ring has a random bar, and some span the whole roof, so a few still hit her.
-From that checkpoint 80 of 80 plays reached the end without a death, seeds 1 to 40 with each stick setting.
+After the look at the trains (`until clear:`) comes `wait 7.3`. It is the delay from the train that has just passed to her jump on
+the next one. It waits for no level and is not a stop for the loading.
+
+Measured again with this last version of the route, on the Mac, without a death:
+
+| Start | Plays | Reached |
+|---|---|---|
+| Whole chapter, points moved by 1 to 3 units or steps 0.9 to 6.3 s later | 14 of 14 | the end |
+| `subway_traintunnel`, 20 seeds with each stick setting | 40 of 40 | `FanP` |
+| `Train_Ride`, seeds 1 to 40 with each stick setting | 80 of 80 | the end |
+
+Two weak places stay in this route:
+- Line 313 (`slide -914 -8770`, checkpoint `after_scaffolding`): the default play with a pause of the menu every 1,000 ticks from
+  500 to 9,500 stops there at tick 13,546, after its tenth and last pause. The memory check counts the pauses, so it has all of them.
+- Line 131 (`mount -2690 -10525`, at the pipe): a play that starts at `Start_subway_after` or `subway_inside_renovation` stops there in
+  31 of 32 tries, as it nearly always did before. Whole plays pass. The way that holds from both checkpoints moves all later
+  fights, so it was not taken.
 
 Without the 5 s stop Kate enters the last stairwell of the atrium with little health. On an x86-64 host a
 difference of 0.1 unit from tick 16,450 on let a guard kill her in the last fall. The jump now aims at y 22100
