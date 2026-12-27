@@ -30,6 +30,11 @@ Three layers, from the lowest up.
 The properties read for every actor (`bDeleteMe`, `bTickIsDisabled`, `LifeSpan`, `Timers`, `bStatic`) are
 resolved once in the `World` constructor.
 
+Each world event owns a zeroed `ParmBuf` for one invocation. The VM leaves the function's local,
+out and return properties in that buffer. Read results before the buffer leaves scope. Its destructor
+walks the linked function's own properties and releases those that own memory, including the local
+strings of a timer that ran several times in one tick or raised a script error.
+
 ## Why it is safe
 A class layout never changes after linking, so a `Property*` stays right while its package is loaded.
 Only layouts are cached, never values. `World::refresh_property_cache` clears the cache when
@@ -39,6 +44,10 @@ bindings. Without that check, a class freed by a level unload could be reused at
 ## Proof
 `amr_world`, 900 ticks: 3,784 script steps before and after, same log (`docs/PERFORMANCE.md`). 79f09786:
 same output for three `amr_world` commands, 232 unit cases pass.
+
+Run `me_timer_releases_string_locals` under LeakSanitizer to check timer ownership. On the old
+path all three strings leaked. See the [Flight replay](../../reports/g30-gpu-gxm-strset/README.md)
+for the retail check.
 
 ## Gain
 Alice only. Mirror's Edge was first run on code that already had these tables.
