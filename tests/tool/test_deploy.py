@@ -65,6 +65,26 @@ class FakeFtp:
         self.folders.add(path)
 
 
+class BootLog(unittest.TestCase):
+    def test_collection_handles_new_and_legacy_launches(self):
+        header = b"MEDG00001 boot v536/43 log=bounded\n"
+        files = {"boot.log": header + b"script error: bad input\nend\n"}
+        class MemoryCard:
+            get = files.get
+
+        # A large legacy log was present when the trial was armed.
+        original = files["boot.log"]
+        self.assertEqual(install.launch_log(MemoryCard(), 623 << 20), original)
+        files["boot.log.prev"], files["boot.log"] = original[:-9], original[-9:]
+        self.assertEqual(install.launch_log(MemoryCard(), 5), original)
+        files["boot.log.prev"] = b"partial"
+        with self.assertRaisesRegex(release.Refused, "incomplete boot log"):
+            install.launch_log(MemoryCard())
+        legacy = b"MEDG00001 boot v1\nend\n"
+        files["boot.log"] = original + legacy
+        self.assertEqual(install.launch_log(MemoryCard(), len(original)), legacy)
+
+
 class Deploy(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

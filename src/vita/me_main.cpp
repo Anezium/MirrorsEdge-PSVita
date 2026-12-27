@@ -1327,8 +1327,14 @@ int main() {
     flags.scan(root);
     log_inline = flags.has("log_inline.flag");
     constexpr const char* log_path = AMR_VITA_DATA_ROOT "/boot.log";
-    FILE* file = log_inline ? std::fopen(log_path, "a") : amr::open_card_log(log_path, "a");
+    FILE* file = amr::open_boot_log(log_path, log_inline);
     if (!file) return 1;
+    amr::sp01::boot_stream = file;
+    const auto close_log = [file] {
+        amr::keep_last_lines(nullptr);
+        amr::sp01::boot_stream = nullptr;
+        std::fclose(file);
+    };
     const bool log_lines = flags.has("log_lines.flag");
     if (log_lines) amr::card_log_gather_ms = 0;  // each line to the card at once
     static char log_buffer[16384];
@@ -1336,7 +1342,7 @@ int main() {
     else amr::keep_last_lines(file);
     log_wait = !log_inline && flags.has("log_wait.flag");
     auto log = [file](const std::string& message) { report(file, message); };
-    log("MEDG00001 boot v536/43");
+    log("MEDG00001 boot v536/43 log=bounded");
     try {
         const auto base = std::string(root) + "/base.mepak";
         std::string why;
@@ -1344,7 +1350,7 @@ int main() {
             throw std::runtime_error(why);
     } catch (const std::exception& e) {
         std::fprintf(file, "base.mepak mount failed: %s\n", e.what());
-        std::fclose(file);
+        close_log();
         return 1;
     }
     {
@@ -1869,7 +1875,7 @@ int main() {
                 throw std::runtime_error(window.chapter + " is not on the card");
         } catch (const std::exception& e) {
             log(std::string("Flight route refused: ") + e.what());
-            std::fclose(file);
+            close_log();
             return 1;
         }
         log("route chapter: " + window.chapter);
@@ -1890,7 +1896,7 @@ int main() {
         if (sceIoGetstat(path.c_str(), &st) == 0) {
             if (!tape.load(path.c_str()) || (!direct_story && !tape.checkpoint().empty())) {
                 log("ME invalid replay");
-                std::fclose(file);
+                close_log();
                 return 1;
             }
             replay = &tape;
@@ -2098,8 +2104,7 @@ int main() {
     }
     loading.still();
     sound.shutdown();
-    amr::keep_last_lines(nullptr);
-    std::fclose(file);
+    close_log();
 #ifdef ME_AUTO_PLAYER
     // The last file of the run. Whoever collects the others can wait for it
     // and never reads one that is still open here.

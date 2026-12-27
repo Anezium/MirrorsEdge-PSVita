@@ -20,6 +20,8 @@ public:
     CardWriter(const CardWriter&) = delete;
     CardWriter& operator=(const CardWriter&) = delete;
 
+    // For jobs that must never fall back to running on the caller.
+    bool ensure_started();
     // Jobs run one at a time, in the order they were posted. Without a thread they run here.
     // One that may wait `later_ms` runs before that when another job is posted, or when somebody waits for it.
     void post(Job job, unsigned later_ms = 0);
@@ -46,6 +48,9 @@ private:
 // any other file, from any thread. fclose waits until everything is written, and fails when the card refused some of it.
 // Null when it cannot open. Without `gather` no line waits for more of them.
 std::FILE* open_card_log(const char* path, const char* mode, bool gather = true);
+// Start a new launch. The card worker keeps the two most recent segments.
+// The synchronous diagnostic mode stops after one segment without reopening.
+std::FILE* open_boot_log(const char* path, bool synchronous, size_t segment_bytes = 2u << 20);
 // Lines wait this long for more of them, so that the card gets one write for many lines. 0: each line goes at once.
 inline unsigned card_log_gather_ms = 250;
 // Until all that was printed is on the card, for a line that may be the last one.

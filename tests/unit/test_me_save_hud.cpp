@@ -672,6 +672,37 @@ TEST(card_log_keeps_the_last_lines_of_a_program_that_dies) {
 }
 #endif
 
+TEST(me_boot_log_truncates_and_bounds_even_one_large_batch) {
+    amrtest::TempDir root("card-boot-XXXXXX");
+    const auto path = root.path + "/boot.log";
+    const auto previous = path + ".prev";
+    write_bytes(path, std::vector<uint8_t>(8192, 'x'));
+    for (bool synchronous : {false, true}) {
+        auto* log = open_boot_log(path.c_str(), synchronous, 16);
+        CHECK(log != nullptr);
+        if (!log) return;
+        CHECK(read_bytes(path).empty() && !std::filesystem::exists(previous));
+        const std::string lines = "0123456789abcdefABCDEFGHIJKLMNOPend\n";
+        const auto written = std::fwrite(lines.data(), 1, lines.size(), log);
+        const auto closed = std::fclose(log);
+        auto bytes = read_bytes(path);
+#ifndef _WIN32
+        if (synchronous) {
+            CHECK(written < lines.size() || closed != 0);
+            CHECK(std::string(bytes.begin(), bytes.end()) == lines.substr(0, 16));
+            continue;
+        }
+        const auto prev = read_bytes(previous);
+        CHECK(std::string(prev.begin(), prev.end()) == lines.substr(16, 16));
+        CHECK(std::string(bytes.begin(), bytes.end()) == lines.substr(32));
+#else
+        CHECK(std::string(bytes.begin(), bytes.end()) == lines);
+#endif
+        CHECK_EQ(written, lines.size());
+        CHECK_EQ(closed, 0);
+    }
+}
+
 TEST(card_log_gathers_lines_and_never_keeps_them) {
     amrtest::TempDir root("card-gather-XXXXXX");
     const auto path = root.path + "/boot.log";

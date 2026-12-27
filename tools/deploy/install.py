@@ -53,6 +53,20 @@ PLAYER_FILES = ("flight.route", "flight.watch")
 CLOSING = 240  # seconds after the end of a run, for a program that does not write it
 
 
+def launch_log(console, offset=0):
+    """Reassemble a bounded launch, or apply the saved offset to an older append-only build."""
+    data = console.get("boot.log") or b""
+    header = b"MEDG00001 boot"
+    if data and header not in data:
+        previous = console.get("boot.log.prev") or b""
+        if not re.match(rb"MEDG00001 boot [^\n]* log=bounded\r?\n", previous):
+            raise Refused("incomplete boot log, launch header lost")
+        data = previous + data
+    if re.match(rb"MEDG00001 boot [^\n]* log=bounded\r?\n", data) and data.count(header) == 1:
+        return data
+    return data[offset:]
+
+
 class Console:
     """The few FTP operations of an install. Paths are relative to the data or app folder."""
 

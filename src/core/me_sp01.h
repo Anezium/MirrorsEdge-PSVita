@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdio>
 #include <functional>
 #include <iosfwd>
 #include <map>
@@ -19,6 +20,9 @@
 
 namespace amr::sp01 {
 using Levels = std::vector<std::string>;
+#ifdef ME_VITA
+inline std::FILE* boot_stream = nullptr;
+#endif
 
 // ME_LIFT_RESTART_OFF: a death or a restart while a lift holds the player leaves the level exchange running, as on the PC.
 extern bool lift_restart_off;

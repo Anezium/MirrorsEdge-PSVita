@@ -49,10 +49,8 @@ namespace {
 // Keep their counters local to this launch, including after a title restart.
 void boot_log(const std::string& root, const std::string& line) {
 #ifdef ME_VITA
-    if (auto* file = std::fopen((root + "/boot.log").c_str(), "a")) {
-        std::fprintf(file, "SP01 %s\n", line.c_str());
-        std::fclose(file);
-    }
+    (void)root;
+    if (boot_stream) std::fprintf(boot_stream, "SP01 %s\n", line.c_str());
 #else
     (void)root;
     std::printf("SP01 %s\n", line.c_str());

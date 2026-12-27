@@ -236,7 +236,7 @@ def collect(console, work, plan, side):
     run = saved["run"]
     folder = work / "runs" / plan["id"] / run
     folder.mkdir(parents=True, exist_ok=True)
-    log = (console.get("boot.log") or b"")[saved["offset"]:]
+    log = install.launch_log(console, saved["offset"])
     (folder / "boot.log").write_bytes(log)
     table = console.get(TABLE) or b""
     (folder / TABLE).write_bytes(table)
