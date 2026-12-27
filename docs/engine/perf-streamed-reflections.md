@@ -19,8 +19,8 @@ The [six fragment programs](rule-reflection-from-the-material.md) all computed t
 sum and difference separately. Stable sorting also requested scratch space during submission.
 
 ## Change
-Vita now tries the sidecar by default. Use `reflections_off.flag` to disable it.
-`reflections_strong.flag` still requests the optional material filter. The planar mirror is independent.
+Vita keeps the baked mean by default. Use `reflections.flag` to load the reflection sidecar.
+Add `reflections_strong.flag` to filter materials. The planar mirror is independent.
 
 Keep the VFS entry that supplied the tables. Publish it for positional reads only after loading
 the skies and checking the complete frame extent. Look up the directory's character array by
@@ -93,10 +93,11 @@ Combined primary and secondary instruction words from `tools/gxp_cost.py` follow
 | sRGB atlas | 42 → 41 | 53 → 52 | 3 |
 | Vertex light | 40 → 39 | 51 → 50 | 2 |
 
-Vita time and GPU cycles are unmeasured for this build. The dependent sky read remains.
+Each variant saves one instruction word. The dependent sky read remains. The effect on
+Vita GPU time and loading times is unmeasured for this build.
 
 ## Limits and reuse
 The I/O counts exclude opening the tables and the separate level pack. The allocation counts
 cover frame lookup and sorting populated lists. They do not cover the whole renderer.
-Check the same loading routes and Office sequence on hardware before drawing conclusions
-about frame time, peak stalls or equality of the final display pixels.
+Before considering a change to the default, compare Vita runs with and without `reflections.flag`.
+Measure Office GPU time over frames 4171–4471 and repeat the Flight and chapter 2 loading runs.

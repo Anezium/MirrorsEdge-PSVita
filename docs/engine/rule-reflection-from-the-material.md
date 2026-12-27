@@ -59,9 +59,8 @@ Weak materials retain their baked mean, including the two lobby floor highlights
 The same rule applies in every chapter.
 
 ## Why it is safe
-The [streamed reflections](perf-streamed-reflections.md) are on by default on Vita.
-`reflections_off.flag` restores the baked mean and overrides `reflections_strong.flag`.
-The former `reflections.flag` is redundant.
+[Streamed reflections](perf-streamed-reflections.md) require `reflections.flag` on Vita.
+Without it, surfaces keep the baked mean even if `reflections_strong.flag` is present.
 The planar mirror switch remains independent. Missing resources, a different cook identity, invalid ranges
 or a failed frame read leave the original shader in use. The optional shader replaces the existing opaque
 or alpha draw. It creates no extra scene or draw. Both vertex and atlas lighting keep their original data.
@@ -117,5 +116,6 @@ The fit, BC1 quantization and flat mesh normals are approximations. Welded verti
 Patterned opacity stays baked. The three lobes share the existing irradiance, so independently coloured
 directional light maps and normal-map perturbations remain outside this path. Movers, decals, masked,
 additive and lamp-lit draws and material replacements retain their existing handling.
-The measurements above describe source data before visibility and LOD selection. No matched PC frame
-comparison or hardware frame-time measurement has been made for this feature.
+The measurements above describe source data before visibility and LOD selection. A matched PC frame
+comparison is still pending. Keep reflections off by default until the Office GPU timings and
+Flight and chapter 2 loading times have been measured again on Vita with this build.

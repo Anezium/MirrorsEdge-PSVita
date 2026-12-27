@@ -25,8 +25,8 @@
 
 namespace amr { namespace vita {
 
-// Streamed chapters use their matching sidecar unless explicitly disabled.
-inline bool reflections = true;
+// Without reflections.flag, surfaces keep the baked mean.
+inline bool reflections = false;
 inline bool reflections_strong = false;
 
 struct MirrorLook {

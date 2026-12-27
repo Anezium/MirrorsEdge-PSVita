@@ -284,7 +284,7 @@ TEST(me_mirror_wet_floor_and_glass_reconstruct_the_graph_from_bc1) {
 }
 
 TEST(me_mirror_off_and_missing_material_use_the_base_draw) {
-    CHECK(reflections);
+    CHECK(!reflections);
     MirrorLook look;
     std::vector<const MirrorLook*> materials{&look};
     SceneDraw draw;
