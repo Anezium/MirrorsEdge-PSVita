@@ -428,7 +428,7 @@ if(AMR_VITA)
             tex_lit_half_f tex_lit_half_srgb_f tex_reflection_v
             tex_reflection_f tex_reflection_srgb_f tex_reflection_vc_f
             tex_reflection_fresnel_f tex_reflection_srgb_fresnel_f tex_reflection_vc_fresnel_f
-            tex_lit_lamp_v tex_vc_lamp_v tex_lit_lamp_f tex_lit_lamp_srgb_f tex_vc_lamp_f)
+            tex_lit_lamp_v tex_vc_lamp_v tex_lit_lamp_f tex_lit_lamp_srgb_f tex_vc_lamp_f tex_emission_v tex_emission_f)
       list(APPEND ME_SURFACE_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.gxp shaders/${shader}.gxp)
     endforeach()
     foreach(shader ui_column_f ui_veil_f)  # the interface draws without them, see shaders/README.md

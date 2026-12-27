@@ -36,11 +36,13 @@ vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR s
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_haze_v.cg shaders/tex_haze_v.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_lamp_v.cg shaders/tex_lit_lamp_v.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_vc_lamp_v.cg shaders/tex_vc_lamp_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_emission_v.cg shaders/tex_emission_v.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_reflection_v.cg shaders/tex_reflection_v.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_haze_f.cg shaders/tex_haze_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_lamp_f.cg shaders/tex_lit_lamp_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_lamp_srgb_f.cg shaders/tex_lit_lamp_srgb_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_vc_lamp_f.cg shaders/tex_vc_lamp_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_emission_f.cg shaders/tex_emission_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_reflection_f.cg shaders/tex_reflection_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_f.cg shaders/tex_lit_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_char_v.cg shaders/tex_char_v.cg

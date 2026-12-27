@@ -270,6 +270,7 @@ struct Program {
     bool control_only(Object* t) const { return !color_error && controls.count(t) && !rgb_inputs.count(t); }
     int color = -1, alpha = -1, emission = -1;
     int glow = -1;  // EmissiveColor next to a DiffuseColor, when it can be baked
+    float depth_fade = 0;  // glow * (1 - saturate(clip.z * depth_fade)), evaluated per fragment
     int coverage = -1;     // Opacity of an additive material; `color` is then emission * coverage
     bool sheen = false;    // an additive material that light also touches, which is not drawn
     bool color_error = false, alpha_error = false;
@@ -478,6 +479,7 @@ struct Settings {
     Object* sky = nullptr;                     // CubeMapOverride of the map that is cooked
     std::function<bool(Object*)> film;  // true for a TextureMovie whose pictures the cook has
     std::function<bool(Object*)> reflects;  // true for a picture that a mirror of the map draws; it is black here
+    bool moving_emission = false;
     bool highlight = true;              // the mean of SpecularColor over all views stands on the surface
     float time = 0;                     // of a screen that changes its picture with the time
 };
@@ -1027,6 +1029,29 @@ struct Compiler {
         }
     }
 
+    // Keep the eye-dependent factor outside the offline texture. Match pins, including an
+    // instance override on the slope, without assuming the parameter or the material name.
+    float emission_fade(Object* lerp) const {
+        using diffuse::Inputs;
+        const auto pin = Inputs::pin;
+        if (!apt::is_a(lerp,"MaterialExpressionLinearInterpolate")) return 0;
+        auto* black = pin(lerp,"B");
+        auto* limit = pin(lerp,"Alpha");
+        if (!apt::is_a(black,"MaterialExpressionConstant") || apt::property(black,"R").as<float>(PropKind::Float) != 0 ||
+            !apt::is_a(limit,"MaterialExpressionConstantClamp") || apt::property(limit,"Min").as<float>(PropKind::Float) != 0 ||
+            apt::property(limit,"Max").as<float>(PropKind::Float,1) != 1) return 0;
+        auto* product = pin(limit,"Input");
+        if (!apt::is_a(product,"MaterialExpressionMultiply")) return 0;
+        auto *mask = pin(product,"A"), *rate = pin(product,"B");
+        if (!apt::is_a(mask,"MaterialExpressionComponentMask") || !apt::property(mask,"B").flag() ||
+            apt::property(mask,"R").flag() || apt::property(mask,"G").flag() || apt::property(mask,"A").flag() ||
+            !apt::is_a(rate,"MaterialExpressionScalarParameter")) return 0;
+        auto* view = pin(mask,"Input");
+        if (!apt::is_a(view,"MaterialExpressionScreenPosition") || apt::property(view,"ScreenAlign").flag()) return 0;
+        const float k = inputs.value(rate,"ScalarParameterValues","DefaultValue").as<float>(PropKind::Float);
+        return std::isfinite(k) && k > 0 ? k : 0;
+    }
+
     Program compile(MaterialBlend blend) {
         auto* base = inputs.base;
         if (diffuse::remove_surface(base)) {
@@ -1044,6 +1069,14 @@ struct Compiler {
             auto saved_registers = registers;
             std::string error;
             try {
+                if (settings.moving_emission && blend == MaterialBlend::Opaque && std::strcmp(name,"EmissiveColor")==0) {
+                    auto* lerp = inputs.pin(base,name);
+                    if (const float rate = emission_fade(lerp)) {
+                        const int colour = pin(lerp,"A");
+                        p.depth_fade = rate;
+                        return colour;
+                    }
+                }
                 return pin(base,name);
             } catch (const std::runtime_error& ex) {
                 error = std::string(name)+"="+ex.what()+" ";

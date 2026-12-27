@@ -21,6 +21,7 @@ struct SceneVertex {
     float x = 0, y = 0, z = 0;      // world position, UE units (cm), Z up
     uint16_t u = 0, v = 0;          // diffuse UV, half float bits
     // For kMaterialVertexLight the final eight bytes are RGBA halfs instead.
+    // With depth emission they hold U8N RGB light, 255 and half2 detail UV.
     // A beam of light packs the last twelve its own way, see core/me_beam.h.
     uint8_t nx = 0, ny = 0, nz = 0; // packed normal, byte/127.5 - 1
     uint8_t reserved = 0;
@@ -103,6 +104,15 @@ struct SceneMaterial {
 
     std::shared_ptr<const SurfaceEffect> surface;
 
+    bool depth_emission() const { return surface && surface->emission.rate>0; }
+    template<class Remap> void remap_emission(Remap remap) {
+        if (!depth_emission()) return;
+        auto local=std::make_shared<SurfaceEffect>(*surface);
+        auto& e=local->emission;
+        e.texture=remap(e.texture);
+        if (e.addition>=0) e.addition=remap(e.addition);
+        surface=std::move(local);
+    }
     static constexpr uint32_t kBaseTint = 0xff000000u;
     bool has_base_tint() const {
         return (flags & (kMaterialRunnerVision | kBaseTint)) == kBaseTint;

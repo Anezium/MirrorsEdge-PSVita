@@ -101,6 +101,10 @@ struct Extract {
         const int source = d.material_index;
         if (map(d.material_index, materials, dst.materials, src.materials)) {
             map(dst.materials.back().texture_index, textures, dst.textures, src.textures);
+            dst.materials.back().remap_emission([&](int i) {
+                map(i, textures, dst.textures, src.textures);
+                return i;
+            });
             if (src.materials.at(size_t(source)).flags & kMaterialRunnerVision) dst.flags |= src.flags & kSceneRunnerActors;
             // No draw names the other looks of a material. They follow it, under its new slot.
             for (size_t i = size_t(source) + 1; i < src.materials.size(); ++i) {

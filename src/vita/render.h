@@ -235,7 +235,8 @@ public:
     void set_material_colour(size_t material, const float* rgb) { tables_.set_colour(material, rgb); }
     // The draws of a material that its surface does not wear now are off.
     void turn_material(size_t material, bool on) { tables_.turn(material, on); }
-    // The lamps of a scene that give light in this picture. `surface`: the lighting channels of a wall. Only with scene_lamps.
+    // The lamps of a scene that give light in this picture. `surface`: the lighting channels of a wall.
+    bool needs_emission_lamps() const { return tables_.materials().has_depth_emission(); }
     void set_scene_lamps(const std::vector<me::PlacedLight>& lamps, uint32_t surface) {
         scene_lamps_ = lamps;
         lamp_surface_ = surface;
@@ -733,6 +734,17 @@ private:
         } fragment[3];
         bool ready = false;
     } lamp_;
+#ifdef ME_VITA
+    struct EmissionPrograms {
+        Program vertex, fragment;
+        SceGxmVertexProgram* vs = nullptr;
+        SceGxmFragmentProgram* fs = nullptr;
+        const SceGxmProgramParameter *wvp = nullptr, *world = nullptr, *control = nullptr, *gain = nullptr, *lights = nullptr;
+        unsigned sampler[3]{};
+    } emission_;
+    bool create_emission_programs(LogFn log);
+    bool bind_emission(const DepthEmission& e, int slot, uint32_t channels, const float* wvp, const float* delta);
+#endif
     std::vector<me::PlacedLight> scene_lamps_;
     uint32_t lamp_surface_ = 0;
     void create_lamp_programs(LogFn log);

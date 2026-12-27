@@ -390,6 +390,9 @@ struct Cook {
     std::map<Object*, std::optional<beam::Match>> beams;  // what the additive materials are
     std::map<std::tuple<Object*, bool, bool, Object*, unsigned, const RenderMesh*, unsigned, std::string>, int> slots;
     std::map<int, MaterialCoordinates> baked_uv;
+    struct EmittingLayer { MaterialCoordinates uv; int texture; };
+    std::map<int, EmittingLayer> emitting;
+    std::map<size_t, std::array<uint16_t,2>> emission_uv;
     std::set<int> vertex_emission;
     std::map<int, Stain> stains;  // by material: what its light charts are multiplied by
     // --pattern-size, --patterns: keep a pattern that repeats apart from what is spread over the surface, for all surfaces
@@ -1198,6 +1201,65 @@ struct Cook {
         return entry->second;
     }
 
+    void lower_emission(const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh,
+                        unsigned first, unsigned count, vita::SceneMaterial& mat, std::string& rule) {
+        using E = vita::DepthEmission;
+        auto surface = std::make_shared<vita::SurfaceEffect>();
+        auto& e = surface->emission;
+        e.rate = p.depth_fade;
+        int a = p.color, b = p.glow;
+        int extra = -1;
+        if (p.code.at(b).op==graph::Op::Add && p.code[b].streams!=p.code[a].streams) {
+            extra = p.code[b].b;
+            b = p.code[b].a;
+        }
+        const auto& root = p.code.at(b);
+        const auto same = [&](int x, int y) { return x==y || p.code[x]==p.code[y]; };
+        if (root.op==graph::Op::Multiply) {
+            if (same(a,b)) {
+                e.mode = E::Shared;
+                a = root.a;
+                b = root.b;
+            } else if (same(root.a,a) || same(root.b,a)) {
+                e.mode = E::Product;
+                b = same(root.a,a) ? root.b : root.a;
+            }
+        }
+        const int slot = int(scene.materials.size());
+        const auto image = [&](int id, float& gain) {
+            auto part = p;
+            part.color = id;
+            part.glow = part.emission = -1;
+            std::vector<float> rgb;
+            auto out = graph::bake(part,[&](Object* tex) { return source(tex,max_diffuse); },max_diffuse,
+                                    mesh,first,count,graph::scalar(1),false,true,0,.5f,&rgb);
+            if (!out.valid || out.image.mips.empty() || out.averaged)
+                throw std::runtime_error(mat.name+": cannot separate emission UVs");
+            gain = std::max(1.f,*std::max_element(rgb.begin(),rgb.end()));
+            if (gain>1) {
+                for (auto& x : rgb) x/=gain;
+                out.image=encode_linear_bc1("Graph",std::move(rgb),out.image.width,out.image.height);
+            }
+            const auto name = "Graph-" + sha256_hex(texture_digest(out.image)) + ".vtex";
+            return EmittingLayer{out.uv,store(out.image,name,info,false)};
+        };
+        const auto base = image(a,e.base);
+        mat.texture_index = base.texture;
+        baked_uv.emplace(slot,base.uv);
+        const auto second = image(b,e.image);
+        e.texture = second.texture;
+        emitting.emplace(slot,second);
+        if (extra>=0) {
+            const auto term = image(extra,e.extra);
+            if (term.uv.channel!=base.uv.channel || term.uv.u!=base.uv.u || term.uv.v!=base.uv.v)
+                throw std::runtime_error(mat.name+": third UV in depth emission");
+            e.addition = term.texture;
+        }
+        mat.surface = surface;
+        rule += " clip-z-emission=" + std::to_string(e.rate) + " mode=" + std::to_string(e.mode);
+        ++glowing;
+    }
+
     int material(Object* obj, bool lit, bool shaded, Object* loi_actor, const RenderMesh* mesh,
                  unsigned first, unsigned count) {
         auto [entry, added] = materials.try_emplace(obj);
@@ -1268,12 +1330,27 @@ struct Cook {
             const auto& q = still_programs.at(obj);
             still = q.complete() && !(graph::streams(q,4) & graph::view_input);
         }
-        const auto& p = still ? still_programs.at(obj) : prog->second;
+        std::optional<graph::Program> fade;
+        if (lit && moving_light && !loi && !special && info.blend==MaterialBlend::Opaque &&
+            !settable->count(obj) && moved==colours->end()) {
+            graph::Settings settings;
+            settings.moving_emission=true;
+            settings.sky=sky;
+            settings.load=[this](Object* tex) { return source(tex,64); };
+            settings.highlight=false;
+            graph::Compiler compiler(obj,settings);
+            if (compiler.emission_fade(diffuse::Inputs::pin(compiler.inputs.base,"EmissiveColor"))) {
+                fade=compiler.compile(info.blend);
+                if (!fade->complete() || fade->glow<0 || fade->color<0)
+                    throw std::runtime_error(mat.name+": incomplete depth emission");
+            }
+        }
+        const auto& p = fade ? *fade : still ? still_programs.at(obj) : prog->second;
         const unsigned used = graph::streams(p,mesh ? mesh->num_tex_coords : 2);
         const bool mixed = (used & graph::vertex_input) || (used & (used-1)) != 0;
         // The renderer shows a surface without light at full brightness.
         const bool lightless = !lit && !shaded && !special && takes_light(obj);
-        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,used | (decal_pass ? 1u << 31 : 0u) | (pattern_size && mixed && shaded && !lit ? 1u << 30 : 0u),mixed ? mesh : nullptr,mixed ? first : 0,
+        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,used | (fade ? 1u << 29 : 0u) | (decal_pass ? 1u << 31 : 0u) | (pattern_size && mixed && shaded && !lit ? 1u << 30 : 0u),mixed ? mesh : nullptr,mixed ? first : 0,
                                    wearing.where.empty() ? std::string() : wearing.where + '|' + wearing.asked);
         auto [it, fresh] = slots.emplace(key,int(scene.materials.size()));
         if (!fresh) return it->second;
@@ -1288,7 +1365,10 @@ struct Cook {
             ++diagnostics;
         }
         const auto gain = info.blend == MaterialBlend::Modulate ? graph::depth_gain(p) : std::nullopt;
-        if (roof) {
+        if (fade) {
+            lower_emission(info,p,mesh,first,count,mat,rule);
+            compiled=true;
+        } else if (roof) {
             Object *dirt = nullptr, *mask = nullptr;
             if (!me_roof_inputs(info, dirt, mask)) throw std::runtime_error("unexpected PC roof graph");
             // Forced exports repeat this 8x8 tile across several maps.
@@ -1456,7 +1536,7 @@ struct Cook {
             rule += " coverage=runtime-or-unbaked";
         const auto coordinates=baked_uv.find(it->second);
         const auto uv=coordinates==baked_uv.end() ? info.coordinates_for_mesh(mesh ? mesh->num_tex_coords : 2) : coordinates->second;
-        graph::surface_effect(mat,obj,uv,still && !p.rolls && !p.film,
+        if (!fade) graph::surface_effect(mat,obj,uv,still && !p.rolls && !p.film,
                               [this](Object* texture){ return source(texture,128); },rule);
         rules.push_back((compiled ? "graph" : info.rule) + rule);
         // A simplified material cooks, but does not look like the PC one.
@@ -1468,7 +1548,7 @@ struct Cook {
             mat.name = name.name();
         }
         scene.materials.push_back(std::move(mat));
-        if (compiled) reflect(int(scene.materials.size())-1,info,p,mesh,first,count);
+        if (compiled && !fade) reflect(int(scene.materials.size())-1,info,p,mesh,first,count);
         if (compiled) add_looks(states,info,mesh,first,count,shaded,loi);
         // The base of a material has a sky for the picture of its mirror when the map stands behind a menu, or black. The two looks
         // of the mirror need the picture itself.
@@ -1552,6 +1632,7 @@ struct Cook {
         const auto baked_it = baked_uv.find(draw.material_index);
         const auto coord = baked_it == baked_uv.end() ? info.coordinates_for_mesh(channels) : baked_it->second;
         const auto& p = programs.at(mat);
+        const auto layer = emitting.find(draw.material_index);
         const auto& effect = scene.materials.at(draw.material_index).surface;
         provenance << scene.draws.size() - joining << '\t' << level << '\t'
                    << (mat && mat->package ? mat->package->name() : "-") << '\t'
@@ -1608,6 +1689,11 @@ struct Cook {
                 else if (light && light->type == MeLightMap::Type::Atlas) {
                     v.u2 = float_to_half(pair(channel)[0]);
                     v.v2 = float_to_half(pair(channel)[1]);
+                }
+                if (layer != emitting.end()) {
+                    const auto& q=layer->second.uv;
+                    const auto xy=pair(q.channel);
+                    emission_uv[scene.vertices.size()]={float_to_half(xy[0]*q.u),float_to_half(xy[1]*q.v)};
                 }
                 if (mirror_rows && !is_beam) {
                     struct { Vec3 normal, tangent; float side; } frame;
@@ -2182,7 +2268,9 @@ struct Cook {
         std::vector<PlacedLight> lights;
         for (const auto* source : sources)
             for (const auto& light : source->lights)
-                if (meets(light, m.actor)) lights.push_back(light);
+                // Moving lamps are evaluated at the current pose in the emission program.
+                if (meets(light, m.actor) && !(light.movable && emission_uv.count(m.first_vertex)))
+                    lights.push_back(light);
         met = lights.size();
         return [sources, lights = std::move(lights), actor = m.actor,
                 seen = std::map<const PlacedLight*, bool>{}](const Vec3& at, const Vec3& normal) mutable {
@@ -2567,6 +2655,19 @@ struct Cook {
             draw.lightmap_index = ramp;
         }
         pages.bake(scene, dst);
+        for (const auto& [slot,layer] : emitting) {
+            for (auto& draw : scene.draws) if (draw.material_index==slot) {
+                for (size_t j=draw.first_vertex;j<draw.first_vertex+draw.vertex_count;++j) {
+                    auto& v=scene.vertices.at(j);
+                    uint16_t rgb[3];
+                    std::memcpy(rgb,&v.nx,sizeof rgb);
+                    const auto channel=[&](int k) { return uint8_t(std::clamp(half_to_float(rgb[k]),0.f,1.f)*255+.5f); };
+                    v.nx=channel(0); v.ny=channel(1); v.nz=channel(2); v.reserved=255;
+                    const auto& xy=emission_uv.at(j);
+                    v.u2=xy[0]; v.v2=xy[1];
+                }
+            }
+        }
         const auto& texture_dir = catalog.empty() ? dst : catalog;
         if (!catalog.empty()) intern_textures(dst, scene.textures, catalog);
         if (campaign) {

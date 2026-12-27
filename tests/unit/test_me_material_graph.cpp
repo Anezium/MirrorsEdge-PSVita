@@ -15,6 +15,7 @@
 #include "../../tools/me_lightmaps.h"
 #include "../../tools/me_particle_material.h"
 #include "vita/scene_file.h"
+#include "vita/scene_materials.h"
 
 namespace {
 using namespace amr;
@@ -56,6 +57,79 @@ struct Expression : Object {
     }
     void pin(const char* key, Object* value) { field(key,PropKind::Struct,value); }
 };
+
+TEST(me_material_emission_fades_with_clip_z) {
+    Expression base("Material"), diffuse("MaterialExpressionTextureCoordinate"), screen("MaterialExpressionScreenPosition"),
+        z("MaterialExpressionComponentMask"), scale("MaterialExpressionScalarParameter"), times("MaterialExpressionMultiply"),
+        clamp("MaterialExpressionConstantClamp"), blend("MaterialExpressionLinearInterpolate"), dark("MaterialExpressionConstant");
+    base.pin("DiffuseColor", &diffuse);
+    base.pin("EmissiveColor", &blend);
+    blend.pin("A", &diffuse);
+    blend.pin("B", &dark);
+    blend.pin("Alpha", &clamp);
+    clamp.pin("Input", &times);
+    times.pin("A", &z);
+    times.pin("B", &scale);
+    z.pin("Input", &screen);
+    z.field("B", PropKind::Bool, 1);
+    scale.field("DefaultValue", PropKind::Float, .0001f);
+    Settings settings;
+    settings.moving_emission = true;
+    CHECK(Compiler(&base).compile(MaterialBlend::Opaque).glow < 0);
+    const auto p = Compiler(&base,settings).compile(MaterialBlend::Opaque);
+    CHECK(p.complete());
+    CHECK(p.glow >= 0);
+    if (p.glow < 0) return;
+    CHECK_EQ(p.glow,p.color);
+    CHECK_EQ(p.depth_fade,.0001f);
+    dark.field("R", PropKind::Float, .2f);
+    CHECK(Compiler(&base,settings).compile(MaterialBlend::Opaque).depth_fade == 0);
+}
+
+TEST(me_material_emission_survives_scene_slots_and_switches_off_on_unload) {
+    using namespace amr::vita;
+    auto effect = std::make_shared<SurfaceEffect>();
+    auto& e = effect->emission;
+    e.rate = .0001f;
+    e.texture = 1;
+    e.addition = 2;
+    e.base = 2;
+    e.image = 4;
+    e.extra = 3;
+    e.mode = DepthEmission::Shared;
+    SceneData scene;
+    scene.textures = {"base", "mask", "add"};
+    auto& m = scene.materials.emplace_back();
+    m.texture_index = 0;
+    m.flags = kMaterialVertexLight;
+    m.name = surface_name("tunnel", effect);
+    CHECK(read_surface(m.name, m.surface, false, false));
+    CHECK_EQ(m.name, std::string("tunnel"));
+    CHECK(m.depth_emission());
+    if (!m.depth_emission()) return;
+    SceneTables tables;
+    tables.publish(scene, {"mask","add","base"}, {7,8,9});
+    CHECK(tables.materials().has_depth_emission());
+    const auto& live = tables.materials()[0].surface->emission;
+    CHECK_EQ(live.texture, 7);
+    CHECK_EQ(live.addition, 8);
+    CHECK_EQ(m.surface->emission.texture, 1);
+    CHECK_EQ(m.surface->emission.addition, 2);
+    CHECK_EQ(live.rate, e.rate);
+    CHECK_NEAR(live.shade(.25f,.5f,0,10,.5f),2.5f,1.e-6f);
+    CHECK_NEAR(live.shade(.25f,.5f,.5f,5010,.5f),1.75f,1.e-6f);
+    CHECK_NEAR(live.shade(.25f,.5f,.5f,11010,.5f),.5f,1.e-6f);
+    e.mode = DepthEmission::Product;
+    CHECK_NEAR(e.shade(.25f,.5f,.5f,10),1.25f,1.e-6f);
+    e.mode = DepthEmission::Independent;
+    CHECK_NEAR(e.shade(.25f,.5f,.5f,10),2.25f,1.e-6f);
+    tables.publish_levels(SceneData{},0);
+    CHECK(!tables.materials().has_depth_emission());
+    for (std::string invalid : {"@emit1:0,nan,1,1,1,0,-1","@emit1:1,1,1,1,1,-1,-1","@emit1:3,1,1,1,1,0,-1",
+                                "@emit1:1,1,1,1,1,0,-1!","@emit1:0,1,1,1,1,0"}) {
+        CHECK(!read_surface(invalid,m.surface,false,false));
+    }
+}
 
 TEST(me_material_graph_ceil_and_periodic_sine) {
     for (bool ceil : {true,false}) {
