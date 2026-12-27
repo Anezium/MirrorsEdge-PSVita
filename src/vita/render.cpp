@@ -4980,14 +4980,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             else opaque_order_.push_back({lit_key, uint32_t(i), mover});
         }
     }
-    auto order_less = [](const SceneDrawOrder& a, const SceneDrawOrder& b) { return a.key < b.key; };
-    std::stable_sort(opaque_order_.begin(), opaque_order_.end(), order_less);
-    std::stable_sort(masked_order_.begin(), masked_order_.end(), order_less);
-    std::sort(blended_order_.begin(), blended_order_.end(),
-              [](const SceneBlendOrder& a, const SceneBlendOrder& b) {
-                  if (a.distance != b.distance) return a.distance > b.distance;
-                  return a.index != b.index ? a.index < b.index : a.mover < b.mover;
-              });
+    sort_world_draws(opaque_order_);
+    sort_world_draws(masked_order_);
+    sort_world_draws(blended_order_);
     const uint64_t t_after_sort = sceKernelGetProcessTimeWide();
 
     auto same4 = [](const float a[4], const float b[4]) {

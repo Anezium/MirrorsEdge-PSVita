@@ -1494,7 +1494,7 @@ int main() {
         std::fprintf(file, "ME scene_lamps=%d turned=%d\n", amr::vita::scene_lamps, amr::vita::scene_lamps_turned);
         amr::lens_flares = flags.has("lens_flares.flag");
         std::fprintf(file, "ME lens_flares=%d\n", amr::lens_flares);
-        amr::vita::reflections = flags.has("reflections.flag");
+        amr::vita::reflections = !flags.has("reflections_off.flag");
         std::fprintf(file, "ME reflections=%d\n", amr::vita::reflections);
         amr::vita::reflections_strong = amr::vita::reflections &&
             flags.has("reflections_strong.flag");

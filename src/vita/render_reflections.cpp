@@ -1,4 +1,4 @@
-// The real reflections: mirror_file.h says what each surface shows. reflections.flag only.
+// The real reflections: mirror_file.h says what each surface shows.
 #ifdef ME_VITA
 #include <psp2/gxm.h>
 #include <psp2/kernel/sysmem.h>
@@ -78,6 +78,8 @@ bool Renderer::create_mirrors(const std::string& path, const std::vector<Sha256D
         for (int mode = 0; mode < 3; ++mode) for (int angle = 0; angle < 2; ++angle) {
             auto& f = m.fragment[mode][angle];
             if (!load_program(names[mode][angle], "app0:shaders", false, &f.program, log)) return false;
+            // Opaque draws share this program with glass. Keep hidden surface removal available.
+            if (sceGxmProgramIsDiscardUsed(f.program.gxm)) return false;
             const auto param = [&](const char* name) { return sceGxmProgramFindParameterByName(f.program.gxm, name); };
             const auto sampler = [&](const char* name, unsigned& unit) {
                 const auto* p = param(name);

@@ -26,9 +26,9 @@ class SurfaceTests(unittest.TestCase):
             "tex_move_lit_v": (13, 0), "tex_move_vc_v": (36, 0),
             "distort_add_f": (22, 1), "distort_apply_f": (5, 2),
             "tex_mirror_f": (51, 3), "tex_reflection_v": (32, 0),
-            "tex_reflection_f": (33, 3), "tex_reflection_fresnel_f": (45, 3),
-            "tex_reflection_srgb_f": (42, 3), "tex_reflection_srgb_fresnel_f": (53, 3),
-            "tex_reflection_vc_f": (40, 2), "tex_reflection_vc_fresnel_f": (51, 2),
+            "tex_reflection_f": (32, 3), "tex_reflection_fresnel_f": (44, 3),
+            "tex_reflection_srgb_f": (41, 3), "tex_reflection_srgb_fresnel_f": (52, 3),
+            "tex_reflection_vc_f": (39, 2), "tex_reflection_vc_fresnel_f": (50, 2),
         }
         for name, (words, reads) in limits.items():
             with self.subTest(program=name):

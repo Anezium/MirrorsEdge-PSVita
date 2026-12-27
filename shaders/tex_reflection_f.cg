@@ -37,10 +37,15 @@ float4 main(float2 vTexcoord : TEXCOORD0,
 {
     float4 c = tex2D(tex, vTexcoord);
     float2 p = vMirror.xy / max(abs(vMirror.x) + abs(vMirror.y) + vMirror.z, 0.00001);
-    float3 sky = tex2D(texSky, float2(p.x + p.y, p.x - p.y) * 0.5 + 0.5).rgb;
+    // Both lanes share p.x. Multiplication by +/-1 is exact and lets
+    // the compiler issue the sum and difference together.
+    float2 uv = (p.xx + p.yy * float2(1, -1)) * 0.5 + 0.5;
+    // BC1 already returns half. Widen before squaring and subtracting the mean.
+    float3 sky = (half3)tex2D(texSky, uv).rgb;
     float3 delta = sky * sky - uSkyMean;
 #if FRESNEL
     float facing = saturate(vMirror.z * rsqrt(max(dot(vMirror, vMirror), 0.00001)));
+    // This is the material's opacity exponent, independent of the baked highlight.
     c.a = saturate(uOpacity.x + uOpacity.y * pow(1.0 - facing, uOpacity.z));
 #else
     c.a *= uTint.a;

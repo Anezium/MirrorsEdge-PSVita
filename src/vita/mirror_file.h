@@ -12,6 +12,7 @@
 #include "core/vfs.h"
 #include "vita/scene_file.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -19,12 +20,13 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace amr { namespace vita {
 
-// reflections.flag: surfaces that mirror the sky or a room show it. Off: they keep the mean of that picture.
-inline bool reflections = false;
+// Streamed chapters use their matching sidecar unless explicitly disabled.
+inline bool reflections = true;
 inline bool reflections_strong = false;
 
 struct MirrorLook {
@@ -57,9 +59,9 @@ static_assert(sizeof(MirrorLook) == 52 && sizeof(MirrorRow) == 8 && sizeof(Mirro
 
 // The place of a direction in front of a surface, 0 to 1 on both axes, and back. The pixel program does the first.
 inline void mirror_place(const float d[3], float uv[2]) {
-    const float sum = std::fabs(d[0]) + std::fabs(d[1]) + d[2], x = d[0] / sum, y = d[1] / sum;
-    uv[0] = (x + y) * .5f + .5f;
-    uv[1] = (x - y) * .5f + .5f;
+    const float sum = std::max(std::fabs(d[0]) + std::fabs(d[1]) + d[2], .00001f);
+    const float x = d[0] / sum, y = d[1] / sum;
+    for (int i = 0; i < 2; ++i) uv[i] = (x + y * (i ? -1.f : 1.f)) * .5f + .5f;
 }
 inline void mirror_direction(float u, float v, float d[3]) {
     const float a = u * 2 - 1, b = v * 2 - 1;
@@ -79,7 +81,7 @@ public:
     std::vector<Sha256Digest> sources;  // the scenes of the cook, as in the level pack
     std::vector<MirrorSky> skies;
     std::vector<MirrorLook> looks;
-    std::map<std::string, Level> levels;
+    std::map<std::string, Level, std::less<>> levels;
     uint32_t sky_bytes = 0;
 
     bool write(const std::string& path, const std::vector<uint8_t>& pictures) const {
@@ -103,58 +105,61 @@ public:
         return ok && !std::fclose(f.release());
     }
 
-    // The tables only. `load` then puts the pictures where the GPU reads them, and closes the file.
+    // Pin the VFS entry from the first table byte through the last streamed level.
     bool open(const std::string& path) {
         *this = {};
-        path_ = path;
-        file_.reset(amr::vfs::open_stdio(path));
+        auto file = vfs::File::open(path);
         char magic[4];
         uint32_t counts[5];
-        if (!file_ || !get(file_, magic, 4) || std::memcmp(magic, "VMR4", 4) || !get(file_, counts, sizeof counts) ||
+        if (!file || !get(file, magic, 4) || std::memcmp(magic, "VMR4", 4) || !get(file, counts, sizeof counts) ||
             counts[0] > 256 || counts[1] > 4096 || counts[2] > 1u << 16 || counts[3] > 4096 || counts[4] > 1u << 24) return false;
         sources.resize(counts[0]);
         skies.resize(counts[1]);
         looks.resize(counts[2]);
         sky_bytes = counts[4];
-        if (!get(file_, sources.data(), sources.size() * sizeof sources[0]) || !get(file_, skies.data(), skies.size() * sizeof skies[0]) ||
-            !get(file_, looks.data(), looks.size() * sizeof looks[0])) return false;
+        if (!get(file, sources.data(), sources.size() * sizeof sources[0]) || !get(file, skies.data(), skies.size() * sizeof skies[0]) ||
+            !get(file, looks.data(), looks.size() * sizeof looks[0])) return false;
         for (uint32_t i = 0; i < counts[3]; ++i) {
             Head head;
-            if (!get(file_, &head, sizeof head) || head.name[sizeof head.name - 1] || head.numbers[2] > 1u << 16) return false;
+            if (!get(file, &head, sizeof head) || head.name[sizeof head.name - 1] || head.numbers[2] > 1u << 16) return false;
             Level level{head.numbers[0], head.numbers[1], {}};
             level.rows.resize(head.numbers[2]);
-            if (!get(file_, level.rows.data(), level.rows.size() * sizeof(MirrorRow)) ||
+            if (!get(file, level.rows.data(), level.rows.size() * sizeof(MirrorRow)) ||
                 !levels.emplace(head.name, std::move(level)).second) return false;
         }
-        return valid();
+        if (!valid()) return false;
+        pending_ = std::move(file);
+        return true;
     }
     bool load(void* pictures) {
-        File file = std::move(file_);
+        auto file = std::move(pending_);
         if (!file || !get(file, pictures, sky_bytes)) return false;
-        int64_t next = std::ftell(file.get());
-        if (next < 0) return false;
+        if (file->size() > INT32_MAX) return false;
+        uint64_t next = file->tell();
         for (auto& [name, l] : levels) {
             l.offset = long(next);
-            next += int64_t(l.vertices) * sizeof(MirrorFrame);
+            next += uint64_t(l.vertices) * sizeof(MirrorFrame);
             if (next > INT32_MAX) return false;
         }
-        return !std::fseek(file.get(),0,SEEK_END) && std::ftell(file.get()) == next;
+        if (next != file->size()) return false;
+        frames_ = std::move(file);
+        return true;
     }
-    bool read_frames(const std::string& name, MirrorFrame* dst, size_t count) const {
+    // The resident directory supplies a char[96]. Even a long name needs no temporary string.
+    bool read_frames(std::string_view name, MirrorFrame* dst, size_t count) const {
         const auto it = levels.find(name);
-        if (it == levels.end() || !dst || count != it->second.vertices || !it->second.offset) return false;
-        File file(amr::vfs::open_stdio(path_));
-        return file && !std::fseek(file.get(),it->second.offset,SEEK_SET) && get(file,dst,count*sizeof(MirrorFrame));
+        if (!frames_ || it == levels.end() || !dst || count != it->second.vertices) return false;
+        return frames_->read_at(it->second.offset, dst, count * sizeof(MirrorFrame));
     }
 
 private:
-    std::string path_;
+    // Only a successful load publishes the reader. A short file cannot serve even its first level.
+    std::unique_ptr<vfs::File> pending_, frames_;
     struct Head { char name[96]{}; uint32_t numbers[3]{}; };
     struct Close { void operator()(FILE* f) const { if (f) std::fclose(f); } };
     using File = std::unique_ptr<FILE, Close>;
-    File file_;
     static bool put(File& f, const void* p, size_t n) { return !n || std::fwrite(p, 1, n, f.get()) == n; }
-    static bool get(File& f, void* p, size_t n) { return !n || std::fread(p, 1, n, f.get()) == n; }
+    static bool get(const std::unique_ptr<vfs::File>& f, void* p, size_t n) { return f->read(p, n) == n; }
     static uint32_t chain_bytes(uint32_t side, uint32_t levels) {
         uint32_t bytes = 0;
         for (; levels; --levels, side /= 2) bytes += side * side / 2;

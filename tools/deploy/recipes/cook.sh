@@ -61,7 +61,7 @@ room; ( rm -rf menus; mkdir menus; python3 "$SRC/tools/me_unpack.py" -o "$S/menu
   "$H/me_pack_textures" "$O/menus/city/TdMainMenu.vsc" || exit 1 ) >menus.log 2>&1 & job menus.log
 # the pictures of the particles (docs/engine/format-particle-looks.md), from the packages of the effects
 room; ( $L/me_cook_particles "$C/plain" "$C/game" "$O/particles" && mv $O/particles/left.tsv particles-left.tsv ) >particles.log 2>&1 & job particles.log
-EDGE=$(pattern edge) ZONE_OPTIONS="$(pattern flight) --mirrors"  # the tables of reflections.flag; the other files stay the same
+EDGE=$(pattern edge) ZONE_OPTIONS="$(pattern flight) --mirrors"  # the reflection tables; the other files stay the same
 if [[ ${ME_NO_PATTERNS:-} != 1 ]]; then ZONE_OPTIONS+=" --patterns $SRC/tools/routes/flight.billboards.tsv"; fi
 streamed_zones sp01b "$T" "$G" E0 E1 E2 E3 E4 E5 E6 E7 E8; ZONE_OPTIONS=
 gather

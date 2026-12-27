@@ -356,7 +356,7 @@ TEST(mepak_vfs_mirror_pictures_and_streamed_frames) {
     auto& level = writer.levels["Town"];
     level.materials = 3;
     level.rows = {{1,0}};
-    level.vertices = 20000; // Read frames across a block boundary after closing the sky stream.
+    level.vertices = 20000; // Read frames across a block boundary after loading the sky.
     level.frames.resize(level.vertices);
     level.frames.back().turn[3] = 127;
     const std::vector<uint8_t> sky(40,7);
@@ -373,11 +373,18 @@ TEST(mepak_vfs_mirror_pictures_and_streamed_frames) {
         CHECK(reader.read_frames("Town",frames.data(),frames.size()));
         CHECK_EQ(int(frames.back().turn[3]),expected);
     };
+    MirrorFile pinned;
+    std::vector<uint8_t> pictures(sky.size());
+    CHECK(pinned.open(path));
+    CHECK(pinned.load(pictures.data()) && pictures == sky);
     check(127);
     level.frames.back().turn[3] = 91;
     CHECK(writer.write(path,sky));
     check(91);
     unmount_pack(archive);
+    std::vector<MirrorFrame> frames(level.vertices);
+    CHECK(pinned.read_frames("Town", frames.data(), frames.size()));
+    CHECK_EQ(int(frames.back().turn[3]),127);
     fs::remove_all(root);
 }
 

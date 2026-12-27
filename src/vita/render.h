@@ -60,6 +60,7 @@
 #include "vita/presentation_options.h"
 #include "vita/npc_light.h"
 #include "vita/scene_file.h"
+#include "vita/scene_draw_order.h"
 #include "vita/scene_materials.h"
 #include "vita/scene_lod_stream.h"
 #include "vita/scene_qualification.h"
@@ -1444,8 +1445,6 @@ private:
     uint64_t lod_select_us_ = 0;
     DrawPhaseUs last_draw_phases_{};
     // `mover` is the state that places the draw, -1 for one that stands still. A body has an entry for each wearer.
-    struct SceneDrawOrder { uint64_t key; uint32_t index; int32_t mover; };
-    struct SceneBlendOrder { float distance; uint32_t index; int32_t mover; };
     std::vector<SceneDrawOrder> opaque_order_;
     std::vector<SceneDrawOrder> masked_order_;
     std::vector<SceneBlendOrder> blended_order_;

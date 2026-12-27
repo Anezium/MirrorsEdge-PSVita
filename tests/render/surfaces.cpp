@@ -1,10 +1,50 @@
 // c++ -std=c++17 -Isrc tests/render/surfaces.cpp -o /tmp/surfaces && /tmp/surfaces
 #include "vita/render_surfaces.h"
+#include "vita/scene_draw_order.h"
 #include <cassert>
+#include <cstdlib>
+#include <new>
 
 using namespace amr::vita;
 
+// Count temporary sort buffers independently of draw-list growth.
+static size_t heap_calls;
+void* operator new(size_t bytes) {
+    ++heap_calls;
+    if (void* p = std::malloc(bytes ? bytes : 1)) return p;
+    throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
+
 int main() {
+    // The world emits draws in file order, then wearers in increasing order.
+    // Depth ties must still pick the last submitted surface.
+    std::vector<SceneDrawOrder> world;
+    for (uint32_t i = 0; i < 4096; ++i) {
+        const uint64_t key = (i * 193u % 37u) << 4;
+        if (i % 5) world.push_back({key, i, -1});
+        else for (int wearer = 7; wearer <= 10; ++wearer) world.push_back({key, i, wearer});
+    }
+    std::vector<SceneBlendOrder> glass;
+    for (const auto& d : world) glass.push_back({d.key ? float(d.key) : INFINITY, d.index, d.mover});
+    auto expected_glass = glass;
+    std::stable_sort(expected_glass.begin(), expected_glass.end(), [](auto a, auto b) { return a.distance > b.distance; });
+    auto expected = world;
+    std::stable_sort(expected.begin(), expected.end(), [](auto a, auto b) { return a.key < b.key; });
+    const auto before_sort = heap_calls;
+    sort_world_draws(glass);
+    sort_world_draws(world);
+    assert(heap_calls == before_sort);
+    for (size_t i = 0; i < world.size(); ++i) {
+        assert(world[i].key == expected[i].key);
+        assert(world[i].index == expected[i].index);
+        assert(world[i].mover == expected[i].mover);
+        assert(glass[i].distance == expected_glass[i].distance);
+        assert(glass[i].index == expected_glass[i].index);
+        assert(glass[i].mover == expected_glass[i].mover);
+    }
+
     // A skipped frame, a delayed fence and failure to acquire a spare must all be safe.
     DistortionBanks banks;
     unsigned completed = 0, waits = 0, allocations = 0;
