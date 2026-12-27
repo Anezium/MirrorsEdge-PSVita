@@ -218,7 +218,7 @@ the end of each final chapter route with zero display pool faults. Missing draws
 | Ropeburn | Kept 10 s at Subway_Tunnels for the first train | 0 → 0 | 23,318 | 22,737 |
 | Mall | Removed 0.5 s at Mall and 0.3 s at the corner | 1 → 0 | 26,043 | 25,839 |
 | Boat | Kept 5 s after the fight at Approaching_Sniper | 0 → 0 | 19,605 | 19,328 |
-| Kate | Kept 4 s before entering the lift, removed 5 s in the atrium | 0 → 0 | 16,852 | 15,439 |
+| Kate | Kept 4 s before entering the lift, removed 5 s in the atrium | 0 → 0 | 16,841 | 15,437 |
 
 A separate Flight trial omitted 8.2 seconds after Office_AfterCS, Chase and Chase_SoftLanding
 and on the solar panels. Both runs reached Plaza without a level wait or pool fault. Dropping
@@ -230,6 +230,12 @@ Without the retained stops both runs failed in the train tunnel and after the fi
 The default stick also failed to approach the lift button in Kate. None waited for a level before
 failing. In Mall the two backgrounds were requested together at tick 18,588 with `keep_ours`.
 The first finished at 18,590, the second at 18,601. The shutter asks at 18,605.
+
+Without the 5 s stop Kate enters the last stairwell of the atrium with little health. On an x86-64 host a
+difference of 0.1 unit from tick 16,450 on let a guard kill her in the last fall. The jump now aims at y 22100
+in place of 22400, closer to the near side. With one route point before it moved by up to 3 units, seed 1 reached the
+end in 18 of 24 default plays and 12 of 12 with `keep_ours`. The old aim gave 12 of 24 and 10 of 12. The default
+play is still sensitive. Seeds 2 to 4 stopped before the atrium with the old aim, in both stick settings.
 
 ## Limits and reuse
 A row can end with `trial`. It is followed only with `ahead_trial.flag` (`ME_AHEAD_TRIAL`). `Escape_St1` before the second lift is
