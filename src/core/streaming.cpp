@@ -1873,6 +1873,9 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
                     ++job.pass;
                     continue;
                 }
+                // Leave room for the work at the end of a pass (slot planning,
+                // field links or navigation). A fresh visit can always progress.
+                if (!model_ && units != allowance && expired(deadline)) break;
                 if (phase == Slice::Imports) {
                     if (std::find(link.imports.begin(), link.imports.end(), nullptr) != link.imports.end())
                         throw std::runtime_error("unresolved imports: " + name);
@@ -1894,6 +1897,9 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
                     if (count) navigation_us_ = double(clock() - begin) / double(count);
                 }
                 job.next();
+                // In particular, Instantiate must not inherit the remainder of
+                // Layout's 32 records. The replay clock charges records itself.
+                if (!model_) until_check = 0;
                 continue;
             }
             --units;
