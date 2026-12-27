@@ -16,7 +16,7 @@ run 6750 19960 733 90 5
 event ground 3
 run 6640 19700 733 60 4
 run 6420 20200 733 50 5
-run 5700 20260 -180 160 6
+run 5700 20260 -180 180 6
 run 5300 20900 -180 120 5
 run 5000 21600 -180 100 6
 run 3640 21912 -163 60 8
@@ -29,19 +29,41 @@ run -3775 26700 286 30 4
 wait 1.5
 run -3950 26100 190 100 6
 run -4250 25800 190 100 6
-run -4300 25000 157 60 6
-run -4310 24000 157 60 6
-run -4420 23400 157 90 6
-run -4560 22500 190 120 8
-run -4560 20800 190 120 8
-run -4530 19450 157 70 6
-run -5220 18860 157 50 6
-run -5230 18590 157 25 5
-wait 0.3
-face -5700 18560 3
+run -4320 25100 157 60 6
+# Five guns look down the car deck. She takes the first one here, and with it the men who come up the lane.
+disarm 8 900 keep
+face -4700 24323 2
+gun 2600 20 4
+# Two more come up behind the trucks on the left. From here she has them before they are behind the crates.
+run -4330 24450 157 50 4
+face -4850 23500 1
+gun 2600 25 6
+disarm 15 1400
+# The machine gunner stays at his post on the far right: behind the trucks on the left he does not see her.
+run -4310 23700 157 90 6
+run -4950 23260 157 80 6
+run -5020 22300 157 90 6
+run -5120 21090 157 40 6
+# Over the low box between the trucks, where he does not see her.
+climb -5120 20850 349 60 5
+run -5000 20670 157 50 4
+run -4995 20450 157 40 6
+# Out of his sight she gets her health back.
+wait 7
+run -5010 20100 157 50 6
+run -5700 20080 157 50 6
+run -5710 19620 157 50 6
+run -5490 19500 157 50 6
+run -5470 18850 157 40 6
+run -5440 18570 157 25 5
+face -5700 18560 1
 climb -5640 18550 430 60 5
 run -5640 18560 434 25 3
 mount -5850 18580 534 70 5
+# The pipe on the right side hides her here. The machine gunner sees all of the ladder.
+run -5850 18430 534 40 4
+wait 5
+run -5950 18560 534 40 4
 run -6330 18520 534 40 5
 go jump 21 -6728 18496 700 3
 ascend 1145 14
@@ -65,38 +87,27 @@ run -3680 19860 1180 50 4
 check CarDeck_Upper 5
 wait 0.5
 run -3560 21200 1181 60 8
-run -3280 21580 1181 40 6
-roll -3280 21780 605 90 5
+run -3320 21600 1181 25 6
+wait 0.3
+roll -3280 21720 605 90 5
 run -3560 22120 605 40 5
 run -3640 22190 605 25 5
-run -3900 22190 605 40 5
-run -4450 22300 605 60 5
-run -4700 22900 605 35 5
-wait 3
-disarm 15 1200
-run -3950 23300 605 60 6
-run -3530 23450 605 50 5
-run -3500 23950 605 40 5
-run -3510 24420 605 50 5
-run -3510 24820 604 50 4
-run -3530 25220 604 50 4
-run -3530 25620 604 50 4
-run -3510 25820 604 50 3
-run -3530 25920 604 50 3
-run -3590 25980 604 50 3
-run -3990 25980 604 50 4
-run -4390 25980 604 50 4
-run -4654 25992 605 25 4
-ambush 560 8.4
-run -4590 25985 605 25 4
-run -4580 25900 605 25 4
-face -4580 26200 2
-ambush 300 20
-disarm 15 900
-run -4580 25980 605 40 4
-run -4680 25990 605 30 5
-wait 3
-disarm 15 1500
+# Three men come at her. She takes the gun of the first one and waits behind the crate until nobody shoots. Then she shoots
+# the machine gunner at his post and the man who comes up beside him.
+run -3890 22190 605 40 4
+run -3880 22950 605 50 4
+disarm 15 1200 keep
+run -4110 23750 605 30 3
+face -4300 24700 3
+gun 2600 15 4
+run -4170 23650 605 30 3
+face -5078 24778 3
+gun 2600 5 1
+# Straight to the lever, before the last man has come up the deck.
+run -4330 23720 605 40 3
+run -4400 24400 605 80 5
+run -4900 25300 605 60 5
+disarm 15 1000
 run -5184 26040 605 40 5
 face -5184 26200 2
 use 0.3
@@ -222,7 +233,7 @@ run -7461 27490 2790 15 3
 face -7461 27800 2
 attack 0.2
 wait 1.5
-run -7461 27700 2400 60 5
+run -7461 27700 2400 75 5
 run -7472 28300 2397 25 5
 face -7472 28400 2
 use 0.3
@@ -286,8 +297,12 @@ run -5640 25520 3036 60 9
 run -6000 24920 3036 60 5
 run -6320 24700 3036 50 5
 run -7180 24000 3036 60 6
-run -7200 25100 3036 40 7
-climb -7262 25200 3080 40 4
+run -7190 25110 3036 40 7
+wait 0.4
+run -7180 25200 3036 20 4
+wait 0.3
+face -7300 25200 2
+go jump 21 -7262 25200 3200 4
 ascend 3428 14
 run -7340 25100 3428 60 5
 run -7340 23980 3428 50 7
@@ -339,7 +354,8 @@ run -3770 18560 3107 30 3
 run -3770 18800 3267 30 3
 run -3770 18920 3347 30 3
 run -3770 18980 3390 30 3
-mount -3940 19040 3630 90 5
+run -3760 19110 3429 35 4
+run -4050 19120 3557 50 4
 run -4400 19000 3557 60 6
 fight 8 90 3000
 wait 5
