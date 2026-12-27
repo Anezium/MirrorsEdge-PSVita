@@ -772,6 +772,7 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     dropped_.fill({});
     props_.clear();
     prop_draws_.fill({});
+    shared_prop_rows_ = kMaxProps;
     has_cast_rows_ = false;
     cast_.clear();
     made_.clear();
@@ -981,6 +982,7 @@ bool Sp01VitaCharacters::load_cast(const std::string& dir, const campaign::Chapt
     auto in = amr::vfs::input(dir + "/cast.list");
     if (!in) return true;
     std::map<std::string, int> files, clips;
+    size_t dedicated_bones = 0;
     std::string line;
     while (std::getline(in, line)) {
         std::istringstream row(line);
@@ -1016,13 +1018,26 @@ bool Sp01VitaCharacters::load_cast(const std::string& dir, const campaign::Chapt
             AliceMesh cooked;
             if (!load_alice_mesh(dir + "/" + file, &cooked, &error, BindNormals::Authored, skin_layout_)) return false;
             NpcRig rig;
-            rig.kind = cooked.vertices.size() <= kPropVertices ? Sp01NpcMeshKind::Prop : Sp01NpcMeshKind::Cast;
+            rig.kind = entry_actor.placed || cooked.vertices.size() <= kPropVertices ? Sp01NpcMeshKind::Prop : Sp01NpcMeshKind::Cast;
             rig.mesh_file = file;
             rig.bounds = npc_bind_sphere(cooked, kNpcCullMargin, kNpcCullPad);
             npcs.push_back(std::move(cooked));
             npc_rigs_.push_back(std::move(rig));
         }
         entry_actor.rig = entry.first->second;
+        const auto& mesh_data = npcs[size_t(entry_actor.rig)];
+        if (entry_actor.placed && mesh_data.vertices.size() > kPropVertices) {
+            if (made || !shared_prop_rows_) {
+                error = "no dedicated prop row for " + file;
+                return false;
+            }
+            entry_actor.dedicated_row = --shared_prop_rows_;
+            auto& draw = prop_draws_[entry_actor.dedicated_row];
+            const size_t bones = mesh_data.bones.size();
+            dedicated_bones = std::max(dedicated_bones, bones);
+            if (skin_layout_ == SkinLayout::Lines) draw.bones.bones.reserve(bones);
+            else draw.normals.reserve(9 * bones + 1);
+        }
         if (!clip.empty()) {
             const auto known_clip = clips.emplace(clip, int(cast_clips_.size()));
             if (known_clip.second && !load_alice_anim(dir + "/" + clip, &cast_clips_.emplace_back(), &error)) return false;
@@ -1036,6 +1051,13 @@ bool Sp01VitaCharacters::load_cast(const std::string& dir, const campaign::Chapt
         }
         if (made) made_[NameTable::lower(mesh)] = entry_actor;
         else cast_[{level, std::atoi(id.c_str())}] = entry_actor;
+    }
+    if (dedicated_bones) {
+        props_.reserve(cast_.size() + kMaxProps);
+        prop_pose_.reserve(dedicated_bones);
+        prop_palette_.reserve(dedicated_bones);
+        // Publishing any row swaps its palette with the scratch palette.
+        for (auto& draw : prop_draws_) draw.palette.reserve(dedicated_bones);
     }
     return true;
 }
@@ -1137,6 +1159,12 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
     for (auto& prop : props_) {
         float distance_sq = 0;
         if (!pose(prop, &distance_sq)) continue;
+        if (prop.placed && prop.placed->dedicated_row < kMaxProps) {
+            const size_t row = prop.placed->dedicated_row;
+            kept[row] = true;
+            publish(prop_draws_[row], prop);
+            continue;
+        }
         // A visible prop keeps its row, and with it the light sampled there.
         const auto row = std::find_if(prop_draws_.begin(), prop_draws_.end(), [&](const PropDraw& draw) {
             return draw.component == prop.component && draw.mesh == prop.mesh; });
@@ -1151,9 +1179,9 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
         if (!kept[i]) prop_draws_[i].component = nullptr, prop_draws_[i].mesh = -1;
     std::sort(added.begin(), added.end(), [](const Shown& a, const Shown& b) { return a.distance_sq < b.distance_sq; });
     for (const auto& shown : added) {
-        const auto row = std::find_if(prop_draws_.begin(), prop_draws_.end(),
-                                      [](const PropDraw& draw) { return draw.mesh < 0; });
-        if (row == prop_draws_.end()) {
+        const auto end = prop_draws_.begin() + shared_prop_rows_;
+        const auto row = std::find_if(prop_draws_.begin(), end, [](const PropDraw& draw) { return draw.mesh < 0; });
+        if (row == end) {
             note_undrawn(shown.prop->actor, component_mesh(w, shown.prop->component), "no free prop row");
             continue;
         }
@@ -1825,11 +1853,19 @@ std::vector<size_t> Sp01VitaCharacters::draw_capacities() const {
     if (npcs.empty()) return {};
     size_t prop = 0;
     for (size_t i = 0; i < npc_rigs_.size(); ++i)  // no level is larger than its detailed mesh
-        if (npc_rigs_[i].kind == Sp01NpcMeshKind::Prop) prop = std::max(prop, npcs[i].vertices.size());
+        if (npc_rigs_[i].kind == Sp01NpcMeshKind::Prop && npcs[i].vertices.size() <= kPropVertices)
+            prop = std::max(prop, npcs[i].vertices.size());
     std::vector<size_t> slots = body_rows_;
     slots.insert(slots.end(), weapon_rows_.begin(), weapon_rows_.end());
-    if (prop) slots.resize(kFirstProp, 0);
-    if (prop) slots.resize(kMaxDraws, prop);
+    if (prop || shared_prop_rows_ < kMaxProps) {
+        slots.resize(kFirstProp, 0);
+        slots.resize(kMaxDraws, prop);
+        for (const auto& pair : cast_) {
+            const auto& actor = pair.second;
+            if (actor.dedicated_row < kMaxProps)
+                slots[kFirstProp + actor.dedicated_row] = npcs[size_t(actor.rig)].vertices.size();
+        }
+    }
     return slots;
 }
 
