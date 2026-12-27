@@ -153,6 +153,45 @@ TEST(level_collision_sliced_identity_matches_live_inputs) {
     CHECK_EQ(sliced.cost.graph_objects, reference.cost.graph_objects);
 }
 
+TEST(me_stream_collision_named_image_keeps_every_placed_input) {
+    amrtest::PkgBuilder pkg;
+    const auto core = pkg.import("Core", "Package", 0, "Core");
+    const auto cls = pkg.import("Core", "Class", core, "Object");
+    for (int i = 0; i < 193; ++i) pkg.add_export(cls, 0, 0, "Part" + std::to_string(i));
+    File source;
+    source.write(pkg.build());
+    std::string why;
+    Linker lk;
+    lk.add_package(Package::load_file(source.path, &why));
+    CHECK(lk.link());
+    const auto& level = lk.packages().front()->name();
+    Class component, other;
+    component.name = names().make("StaticMeshComponent");
+    other.name = names().make("Object");
+    for (auto* object : lk.package_exports(0))
+        object->cls = object->export_index % 3 ? &component : &other;
+    LevelCollisionIdentity reference, named;
+    LevelCollisionSourceHashes hashes;
+    CHECK(level_collision_identity(lk, level, "", &reference, &why, &hashes, 3));
+    CHECK(!reference.digest.empty() && reference.key.size() > 8192);
+    LevelCollisionWalk walk;
+    walk.key_only = true;
+    int steps = 0;
+    while (walk.phase != LevelCollisionWalk::Done && ++steps < 32) {
+        const auto first = walk.phase == LevelCollisionWalk::Inputs ? walk.cursor : 0;
+        CHECK(level_collision_identity(lk, level, "", &named, &why, &hashes, 3, false, nullptr, &walk, 1));
+        if (walk.phase == LevelCollisionWalk::Inputs || walk.phase == LevelCollisionWalk::Done)
+            CHECK(walk.cursor > first && walk.cursor - first <= 16);
+    }
+    CHECK(walk.phase == LevelCollisionWalk::Done && steps > 4);
+    CHECK(named.digest.empty());
+    CHECK(named.key == reference.key && named.sources == reference.sources);
+    std::vector<uint8_t> placed;
+    collision_cache_inputs(lk, {level}, &placed, true);
+    CHECK(placed.size() < named.key.size());
+    CHECK(std::search(named.key.begin(), named.key.end(), placed.begin(), placed.end()) != named.key.end());
+}
+
 TEST(level_collision_cold_source_respects_the_frame_deadline) {
     amrtest::PkgBuilder pkg;
     const auto core = pkg.import("Core", "Package", 0, "Core");
@@ -1871,11 +1910,15 @@ TEST(alc3_roundtrip_rejects_shrunk_instance_box) {
 }
 
 namespace {
-std::vector<uint8_t> terrain_package(int collision_tessellation, bool cooked_world_override = false) {
+std::vector<uint8_t> terrain_package(int collision_tessellation, bool cooked_world_override = false, int padding = 0) {
     amrtest::PkgBuilder pkg;
     const int engine = pkg.import("Core", "Package", 0, "Engine");
     const int terrain = pkg.import("Core", "Class", engine, "Terrain");
     const int terrain_component = pkg.import("Core", "Class", engine, "TerrainComponent");
+    if (padding) {
+        const int object = pkg.import("Core", "Class", engine, "Object");
+        for (int i = 0; i < padding; ++i) pkg.add_export(object, 0, 0, "Pad" + std::to_string(i));
+    }
     const int actor = pkg.add_export(terrain, 0, 0, "Ground");
     const int component = pkg.add_export(terrain_component, 0, actor, "Section");
     auto integer = [&](amrtest::Bytes& body, const char* name, int value) {
@@ -1915,6 +1958,48 @@ std::vector<uint8_t> terrain_package(int collision_tessellation, bool cooked_wor
             section.f32(float(x)).f32(float(y)).f32(float(x*y) + (cooked_world_override ? 4.f : 0.f));
     return pkg.build();
 }
+}
+
+TEST(me_stream_collision_late_terrain_resumes_before_binding) {
+    // A real height grid behind several batches of exports. The deadline is
+    // already past on every visit, so progress cannot depend on host speed.
+    File source, image;
+    source.write(terrain_package(2, false, 769));
+    Linker lk;
+    std::string error;
+    lk.add_package(Package::load_file(source.path, &error));
+    CHECK(lk.link());
+    const auto& level = lk.packages().front()->name();
+    LevelCollisionSourceHashes hashes;
+    LevelCollisionIdentity whole, sliced;
+    CHECK(level_collision_identity(lk, level, "", &whole, &error, &hashes, 3));
+    CollisionGeometry flat;
+    CHECK(flat.cook_level_instanced(image.path, lk, level, whole.key, whole.sources, &error));
+
+    LevelCollisionWalk walk;
+    int terrain_pauses = 0;
+    for (int tick = 0; tick < 128 && walk.phase != LevelCollisionWalk::Done; ++tick) {
+        CHECK(level_collision_identity(lk, level, "", &sliced, &error, &hashes, 3, false, nullptr, &walk, 1));
+        if (walk.phase == LevelCollisionWalk::Terrain && walk.cursor) {
+            ++terrain_pauses;
+            CHECK_EQ(walk.cursor, size_t(terrain_pauses) * 256);
+            CHECK(sliced.key.empty());
+        }
+    }
+    CHECK_EQ(terrain_pauses, 3);
+    CHECK(walk.phase == LevelCollisionWalk::Done);
+    CHECK(sliced.key == whole.key && sliced.sources == whole.sources && sliced.digest == whole.digest);
+    CollisionGeometry packed;
+    CHECK(packed.prepare_level_cooked(image.path, sliced.key, &error, nullptr, {}, 0, 0, 3));
+    CollisionGeometry::BindCursor cursor;
+    int ticks = 0;
+    while (!cursor.done && ++ticks < 32)
+        CHECK(packed.bind_level_cooked(lk, sliced.sources, &error, &cursor, 1));
+    CHECK(cursor.done && ticks > 1);
+    CHECK(packed.has_terrain_section() && flat.same_triangles(packed, &error));
+    const auto hit = packed.line_trace({.5f,.5f,8.f}, {.5f,.5f,-8.f});
+    CHECK(hit.hit && hit.source == CollisionSource::Terrain && hit.location.z == .5f);
+    CHECK(!packed.line_trace({2.5f,.5f,8.f}, {2.5f,.5f,-8.f}).hit);
 }
 
 TEST(alc3_terrain_native_grid_sampling_holes_sweeps_and_tessellation) {

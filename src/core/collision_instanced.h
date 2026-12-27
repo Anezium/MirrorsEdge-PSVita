@@ -400,5 +400,5 @@ private:
 extern bool own_meshes;
 
 class Package;
-bool package_has_terrain(const Package&);
+bool package_has_terrain(const Package&, size_t first = 0, size_t count = SIZE_MAX);
 } // namespace amr

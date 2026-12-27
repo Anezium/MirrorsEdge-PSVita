@@ -4619,9 +4619,12 @@ bool terrain_tessellation(int32_t value) {
 }
 } // namespace
 
-bool package_has_terrain(const Package& package) {
+bool package_has_terrain(const Package& package, size_t first, size_t count) {
     const Name type = names().make("Terrain");
-    return std::any_of(package.exports().begin(), package.exports().end(),
+    const auto& exports = package.exports();
+    if (first >= exports.size()) return false;
+    const auto begin = exports.begin() + first;
+    return std::any_of(begin, begin + std::min(count, exports.size() - first),
         [&](const ExportEntry& entry) { return terrain_export(package, entry, type); });
 }
 
@@ -5463,14 +5466,14 @@ bool CollisionGeometry::bind_moving_brushes(Linker& lk, std::vector<Object*> act
     return read;
 }
 
-void collision_cache_inputs(Linker& lk, const std::vector<std::string>& level_names,
-                            std::vector<uint8_t>* out, bool stable, size_t first, size_t count) {
+static void placed_inputs(const std::vector<Object*>& objects, const std::unordered_set<std::string>* levels,
+                          std::vector<uint8_t>* out, size_t first, size_t count) {
     if (cooked_flags_mode && first == 0) {
         const char tag[] = "ea-cooked-flags-5";
         out->insert(out->end(), tag, tag + sizeof(tag));
     }
 
-    std::unordered_set<std::string> levels(level_names.begin(), level_names.end());
+    const bool stable = !levels;
     auto bytes = [&](const void* p, size_t n) {
         const auto* b = static_cast<const uint8_t*>(p); out->insert(out->end(), b, b+n);
     };
@@ -5480,53 +5483,36 @@ void collision_cache_inputs(Linker& lk, const std::vector<std::string>& level_na
         const std::string path = o ? o->path() : "";
         u32(uint32_t(path.size())); bytes(path.data(), path.size());
     };
-    std::vector<Object*> sorted;
-    const auto* objects = &lk.objects();
-    if (stable && level_names.size() == 1) {
-        // The linker's export table is already in the stable key's exact
-        // order for an unambiguous single package.
-        const std::vector<Object*>* exports = nullptr;
-        bool duplicate = false;
-        for (size_t i = 0; i < lk.packages().size(); ++i) {
-            if (lk.packages()[i]->name() != level_names.front()) continue;
-            if (exports) { duplicate = true; break; }
-            exports = &lk.package_exports(i);
-        }
-        if (!duplicate) objects = exports ? exports : &sorted;
-    }
-    if (stable && objects == &lk.objects()) {
-        for (auto* o : lk.objects()) if (is_in_levels(o, levels)) sorted.push_back(o);
-        std::sort(sorted.begin(), sorted.end(), [](const Object* a, const Object* b) {
-            return a->export_index < b->export_index;
-        });
-        objects = &sorted;
-    }
     const auto volume = names().make("BlockingVolume");
     const auto mesh_component = names().make("StaticMeshComponent");
     const auto collection = names().make("StaticMeshCollectionActor");
     enum { Other, Volume, Mesh, Collection };
-    std::unordered_map<const Class*, int> roles;
-    const size_t last = first + std::min(count, objects->size() - first);
+    // Consecutive exports usually share a class. A single cached role avoids
+    // building a fresh hash table for every short slice of the placement key.
+    const Class* previous = nullptr;
+    int role = Other;
+    const size_t last = first + std::min(count, objects.size() - first);
     for (size_t index = first; index < last; ++index) {
-        Object* o = (*objects)[index];
-        if (!o || !o->cls || (!stable && !is_in_levels(o, levels))) continue;
+        Object* o = objects[index];
+        if (!o || !o->cls || (!stable && !is_in_levels(o, *levels))) continue;
         if (o->package && o->package->summary().is_me()) {
             if (auto* inherited = me_inherited_mesh(o)) o = inherited;
             if (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) continue;
         }
-        auto [role, added] = roles.try_emplace(o->cls, Other);
-        if (added) {
+        if (o->cls != previous) {
+            previous = o->cls;
+            role = Other;
             // Mesh component determines the transform even if another class
             // in the chain also participates in the key.
             for (const Class* c = o->cls; c; c = c->super_class()) {
-                if (c->name == mesh_component) { role->second = Mesh; break; }
-                if (c->name == volume) role->second = Volume;
-                if (c->name == collection) role->second = Collection;
+                if (c->name == mesh_component) { role = Mesh; break; }
+                if (c->name == volume) role = Volume;
+                if (c->name == collection) role = Collection;
             }
         }
-        if (role->second == Other) continue;
+        if (role == Other) continue;
         ref(o);
-        const InstanceTransform tr=actor_transform(role->second == Mesh ? o->outer : o);
+        const InstanceTransform tr=actor_transform(role == Mesh ? o->outer : o);
         bytes(tr.m,sizeof tr.m); bytes(&tr.scale,sizeof tr.scale);
         const Vec3 scale=prop_vec(o,"Scale3D",v3(1,1,1)); bytes(&scale,sizeof scale);
         u32(prop_bool(o,"BlockZeroExtent",true)); u32(prop_bool(o,"BlockNonZeroExtent",true));
@@ -5553,6 +5539,38 @@ void collision_cache_inputs(Linker& lk, const std::vector<std::string>& level_na
             }
         }
     }
+}
+
+void collision_level_inputs(const std::vector<Object*>& exports, std::vector<uint8_t>* out, size_t first, size_t count) {
+    placed_inputs(exports, nullptr, out, first, count);
+}
+
+void collision_cache_inputs(Linker& lk, const std::vector<std::string>& level_names,
+                            std::vector<uint8_t>* out, bool stable, size_t first, size_t count) {
+    std::unordered_set<std::string> levels;
+    std::vector<Object*> sorted;
+    const auto* objects = &lk.objects();
+    if (stable && level_names.size() == 1) {
+        // The linker's export table is already in the stable key's exact
+        // order for an unambiguous single package.
+        const std::vector<Object*>* exports = nullptr;
+        bool duplicate = false;
+        for (size_t i = 0; i < lk.packages().size(); ++i) {
+            if (lk.packages()[i]->name() != level_names.front()) continue;
+            if (exports) { duplicate = true; break; }
+            exports = &lk.package_exports(i);
+        }
+        if (!duplicate) objects = exports ? exports : &sorted;
+    }
+    if (objects == &lk.objects()) levels.insert(level_names.begin(), level_names.end());
+    if (stable && objects == &lk.objects()) {
+        for (auto* o : lk.objects()) if (is_in_levels(o, levels)) sorted.push_back(o);
+        std::sort(sorted.begin(), sorted.end(), [](const Object* a, const Object* b) {
+            return a->export_index < b->export_index;
+        });
+        objects = &sorted;
+    }
+    placed_inputs(*objects, stable ? nullptr : &levels, out, first, count);
 }
 
 bool cached_static_mesh_bounds(const Object* mesh, Vec3& center, Vec3& extent) {
