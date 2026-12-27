@@ -73,6 +73,9 @@ run -4830 -10700 6237 65 4
 jump -3850 -10730 5245 150 5
 barge -3290 -10730 5245 80 6
 check subway_inside_renovation 5
+# After a death she starts here at rest. At once she would come too fast to the wall below the vent.
+near -3312 -10714 5245 5 1
+wait 0.3
 
 run -3240 -11360 5244 50 6
 run -3220 -12400 5244 50 8
@@ -89,6 +92,9 @@ slide -2620 -11480 5644 50 4
 climb -2760 -11490 5844 60 5
 slide -2990 -11490 5844 50 5
 slide -2990 -11290 5844 40 5
+# The vent goes down to the right. If she is this far already, she drops onto a ledge there and hangs: keep to the left.
+near -2985 -11290 5815 32 1
+hold slide -3060 -11300 5700 0.5
 check Renovation 5
 
 run -3040 -10380 5468 30 6
@@ -406,11 +412,12 @@ run -4960 12500 -2052 60 6
 until clear:-4672,20800,-2144,700,6 40
 run -4760 13000 -2052 60 6
 run -4760 13850 -2052 60 6
-run -4960 14020 -2052 60 6
+run -4960 14040 -2052 60 6
+run -4950 14160 -2052 25 6
 until clear:-4672,22900,-2144,700,6 40
-run -4760 14450 -2052 60 6
-run -4760 15950 -2052 60 8
-run -4960 16130 -2052 60 6
+run -4800 14430 -2052 90 6
+run -4800 15900 -2052 60 8
+run -4980 16110 -2052 60 6
 until clear:-4672,24050,-2144,700,6.2 40
 run -4760 16400 -2052 60 6
 run -4760 17080 -2052 60 6
@@ -419,6 +426,8 @@ until clear:-4672,25550,-2144,700,6.6 40
 run -4760 17500 -2052 60 6
 run -4800 18560 -2052 60 6
 run -4980 18760 -2052 60 6
+# Not seen from here by the guards with shotguns beside the track.
+run -4985 18860 -2052 25 6
 until clear:-4672,26900,-2144,700,6.9 40
 run -4760 19080 -2052 60 6
 run -4760 19850 -2052 60 6
@@ -450,7 +459,10 @@ barge -6250 24310 -1570 60 8
 run -6300 24240 -1571 40 5
 face -6300 24600 2
 climb -6300 24600 -1867 100 6
-climb -6300 24400 -2084 130 6
+# Over the low wall from rest, and down. With more than one jump she catches the far rim and climbs back up.
+face -6300 24000 2
+hold jump -6300 24400 -2084 0.3
+run -6300 24400 -2084 130 6
 event ground 3
 run -6700 24280 -2084 60 6
 run -6820 24320 -2084 40 5
@@ -506,16 +518,28 @@ check Train_Ride 5
 
 run -9720 24610 -1691 60 6
 run -9850 24560 -1691 30 6
-wait 8.9
+face -9995 24630 2
+# One train goes by first, and she boards the next. After a death the first one leaves at once.
+until clear:-10096,24800,-2564,1500,8 40
+wait 7.3
 run -9995 24630 -1691 30 6
 hold jump -10096 25100 -1691 0.8
 wait 8
-run -9960 48500 -2139 40 8
-wait 15
+# The rings of the tunnel come from ahead, one each 60 ticks, and each has a random bar. Low and in the middle of
+# the roof most of them pass. A blow throws her the way she faces, so she looks along the train.
+run -10060 48150 -2139 40 8
+face -10060 90000 2
+crouch 14
+run -9990 48540 -2139 30 6
+face -10255 48550 2
+# Just behind a ring, which leaves the time to cross.
+until clear:-10480,48000,-2688,700,1.65 40
 run -10255 48550 -2139 25 6
 hold jump -10900 48750 -2139 0.7
-run -10680 48750 -2139 70 6
-crouch 45
+run -10870 48600 -2139 30 6
+face -10870 90000 2
+# This train kills her if she is still on it at the end: no longer than this.
+crouch 35
 check Train_Ride_End 5
 
 run -10864 89100 -2137 60 6
