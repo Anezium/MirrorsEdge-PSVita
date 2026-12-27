@@ -164,11 +164,76 @@ struct Page {
         }
         if (height + c.height() > 1024) return false;
         rows.push_back({height, c.height(), c.width()});
+        c.left = 0;
         c.top = height;
         height += c.height();
         return true;
     }
 };
+
+inline int page_height(int used) {
+    int result = 1;
+    while (result < used) result *= 2;
+    return result;
+}
+
+// A tall, narrow strip raises the whole shelf even when the next charts
+// could fit above a shorter neighbour. Try the same order with a skyline.
+// Count the rounded texture rows, keeping the old layout on ties.
+inline std::vector<Page> pack_charts(std::vector<Chart>& charts) {
+    std::stable_sort(charts.begin(), charts.end(), [](const Chart& a, const Chart& b) {
+        return a.height() > b.height();
+    });
+    std::vector<Page> pages;
+    for (auto& c : charts) {
+        require(c.width() > 0 && c.height() > 0 && c.width() <= 1024 && c.height() <= 1024,
+                "invalid light chart dimensions");
+        for (c.page = 0;; ++c.page) {
+            if (c.page == pages.size()) pages.emplace_back();
+            if (pages[c.page].place(c)) break;
+        }
+    }
+    auto trial = charts;
+    std::vector<std::array<int,1024>> skyline;
+    std::vector<Page> compact;
+    for (auto& c : trial) {
+        for (c.page = 0;; ++c.page) {
+            if (c.page == compact.size()) {
+                compact.emplace_back();
+                skyline.emplace_back();
+            }
+            auto& line = skyline[c.page];
+            // Sliding maximum of the occupied heights under this rectangle.
+            int queue[1024], first = 0, end = 0;
+            c.top = 1025 - c.height();
+            for (int x = 0; x < 1024; ++x) {
+                if (first < end && queue[first] <= x - c.width()) ++first;
+                while (first < end && line[queue[end-1]] <= line[x]) --end;
+                queue[end++] = x;
+                if (x + 1 < c.width() || line[queue[first]] >= c.top) continue;
+                c.left = x + 1 - c.width();
+                c.top = line[queue[first]];
+                if (!c.top) break;
+            }
+            if (c.top + c.height() > 1024) continue;
+            const int bottom = c.top + c.height();
+            std::fill_n(line.begin() + c.left, c.width(), bottom);
+            auto& used = compact[c.page].height;
+            used = std::max(used, bottom);
+            break;
+        }
+    }
+    const auto rows = [](const std::vector<Page>& layout) {
+        size_t total = 0;
+        for (const auto& page : layout) total += page_height(page.height);
+        return total;
+    };
+    if (rows(compact) < rows(pages)) {
+        charts.swap(trial);
+        pages.swap(compact);
+    }
+    return pages;
+}
 
 inline std::string store_page(const fs::path& out, TextureData& data) {
     const auto path = out / "chart.tmp";
@@ -196,24 +261,13 @@ inline void repack(Chunk& chunk, const SceneData& src, const fs::path& input,
         for (size_t i = 0; i < d.vertex_count; ++i)
             chart.include(lm, scene.vertices.at(d.first_vertex + i));
     }
-    std::stable_sort(charts.begin(), charts.end(), [](const Chart& a, const Chart& b) {
-        return a.height() > b.height();
-    });
-    std::vector<Page> pages;
-    for (auto& c : charts) {
-        require(c.width() > 0 && c.height() > 0, "empty chart");
-        for (;; ++c.page) {
-            if (c.page == pages.size()) pages.emplace_back();
-            if (pages[c.page].place(c)) break;
-        }
-    }
+    const auto pages = pack_charts(charts);
     for (size_t i = 0; i < pages.size(); ++i) {
         TextureData data;
         data.name = "Irradiance";
         data.format = TextureFormat::RGB9E5;
         auto& mip = data.mips.emplace_back();
-        int height = 1;
-        while (height < pages[i].height) height *= 2;
+        const int height = page_height(pages[i].height);
         data.width = mip.width = 1024;
         data.height = mip.height = height;
         mip.data.resize(height * 4096);

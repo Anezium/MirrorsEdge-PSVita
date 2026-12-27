@@ -21,6 +21,48 @@ TEST(scene_chunk_seams_use_all_and_only_resident_neighbours) {
     CHECK(chunks.at("Roof").seams[0]);
 }
 
+TEST(me_scene_chunk_packs_light_charts_without_losing_their_guards) {
+    std::vector<Chart> charts;
+    const auto add = [&](int w, int h) {
+        Chart chart;
+        chart.binding = charts.size();
+        chart.x0 = chart.y0 = 0;
+        chart.x1 = w;
+        chart.y1 = h;
+        charts.push_back(chart);
+    };
+    add(600,320);
+    add(424,240);
+    add(424,240);
+    add(600,160);
+    auto pages = pack_charts(charts);
+    CHECK_EQ(pages.size(), 1u);
+    CHECK_EQ(page_height(pages.at(0).height), 512);  // two shelves would need 1024
+    unsigned state = 155;
+    const auto dimension = [&] {
+        state = 1664525u * state + 1013904223u;
+        return int(state >> 24) + 4;
+    };
+    for (int i = 0; i < 80; ++i) {
+        const int w = dimension(), h = dimension();
+        add(w, h);
+    }
+    add(1024,1024);
+    const auto original = charts;
+    pages = pack_charts(charts);
+    for (const auto& a : charts) {
+        CHECK_EQ(a.width(), original.at(a.binding).width());
+        CHECK_EQ(a.height(), original.at(a.binding).height());
+        CHECK(a.left >= 0 && a.left + a.width() <= 1024);
+        CHECK(a.top >= 0 && a.top + a.height() <= pages.at(a.page).height);
+        for (const auto& b : charts) {
+            if (a.page != b.page || a.binding == b.binding) continue;
+            CHECK(a.left + a.width() <= b.left || b.left + b.width() <= a.left ||
+                  a.top + a.height() <= b.top || b.top + b.height() <= a.top);
+        }
+    }
+}
+
 TEST(scene_chunk_cost_charges_one_copy_per_shared_texture) {
     std::map<std::string, Chunk> chunks;
     auto& a = chunks["A"];

@@ -4,7 +4,7 @@ kind: format
 scope: engine
 status: host-proven
 commits: [fd7369ad, 5f66c082, 267155bc]
-files: [src/core/level_stream_gate.h, tools/scene_chunk_cook.h, tools/scene_lod_cook.h, tools/me_stream_cook.cpp, tests/test_scene_chunks.py, tools/scene_lod_build.cpp, src/vita/scene_lod.cpp, src/vita/scene_lod_stream.cpp, src/vita/level_pack.h, tests/unit/test_scene_lod.cpp]
+files: [src/core/level_stream_gate.h, tools/scene_chunk_cook.h, tests/unit/test_scene_chunk_cook.cpp, tools/scene_lod_cook.h, tools/me_stream_cook.cpp, tests/test_scene_chunks.py, tools/scene_lod_build.cpp, src/vita/scene_lod.cpp, src/vita/scene_lod_stream.cpp, src/vita/level_pack.h, tests/unit/test_scene_lod.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -21,6 +21,12 @@ Remap materials, bindings and indices. Copy each lightmap footprint and its guar
 pages. Store identical textures once by content. Require the resulting VSC to be identical at every occurrence
 of the level. Lock shared positions across every pair of levels that can coexist, then build one VSL per chunk.
 A level without draws takes no display storage.
+
+A thin island retained from the original lightmap can make a whole row taller. The level cook
+also tries a skyline in the same stable order by height. For each page it finds the lowest
+free top edge across the width of the rectangle, breaking ties on the left. It only switches
+layouts when the total number of rows after rounding each texture height to a power of two
+is smaller. Both layouts copy the same source rectangles, including the filter guards.
 
 The game thread owns a ticket for each requested package. Both game and display must mark it ready before
 publication. A cancelled request cannot make a replacement ready. Hiding a level leaves its ticket resident.
@@ -40,6 +46,17 @@ The lightmap copy uses whole texels and power-of-two dimensions. Both the scene 
 The original zone cook remains available. The runtime has not switched to chunks.
 
 ## Proof
+`me_scene_chunk_packs_light_charts_without_losing_their_guards` fits four charts into 512 rows
+where shelves require 1024. It checks bounds and disjoint rectangles across several pages,
+including a full 1024 by 1024 chart.
+
+On the same ten Mall zones and the live set L2, the row layout needs 89,653,248 bytes
+in the packed light pool with the original narrow strips restored. The alternate layout
+needs 85,458,944. At the original limits the row layout fails admission and the compact
+layout fits. CDRAM reserved is 83,099,648 bytes against a cap of 83,886,080. The older cook
+without the retained strips or high-resolution masks reserved 80,478,208 bytes.
+These are host pack estimates, prior to measuring a console.
+
 Build the host target `me_stream_cook`. Stage all nine Flight sets with shared textures, including E1
 (ChaseFlyby). Supply the pairs to preload and any additional simultaneous sets to budget. The output
 directory must be new. For example, from a host build directory with `STAGE` pointing to the chapter
