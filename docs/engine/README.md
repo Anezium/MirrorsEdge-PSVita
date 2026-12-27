@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 187)
+## Optimisations (`perf`, 188)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -42,6 +42,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Bind particle fields once and never create names while looking up](perf-particle-bindings.md) | engine | host-proven | The particle clock runs for each component on each tick, and spent its time searching fields by name and sorting. |
 | [Bind the shown levels without a copy of their texts](perf-level-bind-texts.md) | engine | host-proven | Each time a level appears or goes away, the frame that shows the change binds all the shown levels again. |
 | [Bound a guard's bodies from his hips before posing him](perf-skeletal-body-balls.md) | engine | host-proven | TdPawn.PlayFootStepSound casts a box and then a ray straight down for 80 units. |
+| [Bound the terrain scan and placement work when a level arrives](perf-streamed-collision-key.md) | engine | proposed | During a timed arrival the game thread could finish the last batch of the collision graph, search every export for terrain and start the source checks before yielding. |
 | [Build an animation tree from one row per node class](perf-anim-node-classes.md) | engine | host-proven | After [the copy plans](perf-object-copy-plan.md), the arrival of one guard still cost about 3.3 million host instructions in one tick. |
 | [Build the scenery list on the second skinning lane](perf-scenery-list-lane.md) | engine | host-proven | After the skin, the render thread chose the visible scenery clusters alone: 6 to 10 ms per frame in E3 (median, 22 December, no switch). |
 | [Cache fields needing destruction for the duration of a collection](perf-gc-owning-fields.md) | engine | host-proven | Collection repeatedly tests the entire class layout while freeing thousands of departing instances. |
