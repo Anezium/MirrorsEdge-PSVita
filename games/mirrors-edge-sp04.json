@@ -12,7 +12,7 @@
             "Subway_FanP+Subway_FanP_Aud+Subway_FanP_Lgts+Subway_FanP_Spt+Subway_LookAt+Subway_Plat-Tunnel_ASlc+Subway_Plat-Tunnel_Slc+Subway_Plat-Tunnel_Slc_Lgts+Subway_Plat-Tunnel_Spt+Subway_RenBuilding+Subway_SB02_Mus+Subway_Stat-Plat_Lgts+Subway_Tunnel+Subway_Tunnel_Art+Subway_Tunnel_Aud+Subway_Tunnel_Lgts+Subway_Tunnel_Spt",
             "Subway_FanP+Subway_FanP_Aud+Subway_FanP_Lgts+Subway_FanP_Spt+Subway_LookAt+Subway_NxtPlat+Subway_NxtPlat_Art+Subway_NxtPlat_Aud+Subway_NxtPlat_Spt+Subway_RenBuilding+Subway_SB02_Mus+Subway_Sky+Subway_Stat-Plat_Lgts+Subway_Train+Subway_Train_Art+Subway_Train_Aud+Subway_Train_Spt"],
    "row_file": "tools/routes/ropeburn.level-sets.txt",
-   "free": [81264640, 27262976, 54937190],
+   "free": [81264640, 27262976, 53469184],
    "ahead": "tools/routes/ropeburn.stream-ahead.txt",
    "play": {"route": "tools/routes/ropeburn.route", "console": "tools/routes/ropeburn.console-stream.txt", "from": "Start_Point_subway", "end": "Train_Ride_End", "seed": 1}
   }

@@ -63,6 +63,31 @@ TEST(me_scene_chunk_packs_light_charts_without_losing_their_guards) {
     }
 }
 
+TEST(me_scene_chunk_splits_only_when_rounded_light_storage_shrinks) {
+    std::vector<Chart> charts;
+    for (int height : {1024, 512, 128, 32}) {
+        Chart chart;
+        chart.binding = charts.size();
+        chart.x0 = chart.y0 = 0;
+        chart.x1 = 1024;
+        chart.y1 = height;
+        charts.push_back(chart);
+    }
+    auto pages = pack_charts(charts);
+    CHECK_EQ(pages.size(), 4u);
+    CHECK_EQ(texture_rows(pages), 1696u);
+    for (const auto& c : charts) {
+        CHECK_EQ(c.page, c.binding);
+        CHECK_EQ(c.top, 0);
+        CHECK_EQ(c.left, 0);
+        CHECK_EQ(pages.at(c.page).height, c.height());
+    }
+    charts.back().y1 = 384;  // 512 + 384 + 128 fills one page exactly
+    pages = pack_charts(charts);
+    CHECK_EQ(pages.size(), 2u);
+    CHECK_EQ(texture_rows(pages), 2048u);
+}
+
 TEST(scene_chunk_cost_charges_one_copy_per_shared_texture) {
     std::map<std::string, Chunk> chunks;
     auto& a = chunks["A"];

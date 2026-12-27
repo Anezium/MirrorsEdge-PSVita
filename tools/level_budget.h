@@ -41,18 +41,13 @@ constexpr uint32_t haze_video = surface_bytes(haze_light.bytes, true) +
                                 (haze_depth ? surface_bytes(depth_bytes(960, 544), true) : 0);
 constexpr uint32_t haze_user_released = haze_depth ? surface_bytes(depth_bytes(960, 544), false) : 0;
 
-// Estimate from the owner's E6 sample taken after the zone upload. Undo
-// only its replaceable blocks. All other render buffers stay charged.
+// Flight g28-f2.log, before_pools with haze off. The HUD, cast and
+// render buffers are already charged. Only move depth and add the light block.
 inline LevelBudget flight_estimate() {
     LevelBudget p;
-    auto user = [](unsigned bytes) { return (bytes + 4095u) & ~4095u; };
-    const unsigned video = 47185920 + 40108032 + 4194304;
-    const unsigned hud = 2359296;
-    const unsigned cast = 3*MiB;
-    p.free[0] = {video - hud - cast - haze_video};
+    p.free[0] = {82*MiB - haze_video};
     p.free[1] = {26*MiB};
-    p.free[2] = {47185920 + user(23892696) - user(22686*96) - user(138152) - user(107152)
-                 - user(5435360) - 4919296 + haze_user_released};
+    p.free[2] = {50*MiB + haze_user_released};
     return p;
 }
 

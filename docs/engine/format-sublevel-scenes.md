@@ -24,9 +24,11 @@ A level without draws takes no display storage.
 
 A thin island retained from the original lightmap can make a whole row taller. The level cook
 also tries a skyline in the same stable order by height. For each page it finds the lowest
-free top edge across the width of the rectangle, breaking ties on the left. It only switches
-layouts when the total number of rows after rounding each texture height to a power of two
-is smaller. Both layouts copy the same source rectangles, including the filter guards.
+free top edge across the width of the rectangle, breaking ties on the left. If every chart on
+the last page fits in half its rounded height, try those charts again with that height limit.
+Repeat on the last new page. Keep a split only if it reduces the total number of rows after
+rounding each texture height to a power of two. Keep the original shelves on ties. The copy
+includes the same filter guards and RGB9E5 texels in all layouts.
 
 The game thread owns a ticket for each requested package. Both game and display must mark it ready before
 publication. A cancelled request cannot make a replacement ready. Hiding a level leaves its ticket resident.
@@ -50,10 +52,11 @@ The original zone cook remains available. The runtime has not switched to chunks
 where shelves require 1024. It checks bounds and disjoint rectangles across several pages,
 including a full 1024 by 1024 chart.
 
-On the same ten Mall zones and the live set L2, the row layout needs 89,653,248 bytes
-in the packed light pool with the original narrow strips restored. The alternate layout
-needs 85,458,944. The old 83,886,080-byte cap alone allowed 83,099,648 bytes of Mall
-pools. That would leave only 786,432 bytes after enabling haze and opening objectives.
+`me_scene_chunk_splits_only_when_rounded_light_storage_shrinks` covers two successive
+splits and a tie. On the ten Mall zones and L2, shelves alone cost 89,653,248 light bytes.
+The first skyline reduced this to 85,458,944. Splitting the last page brings the pool to
+81,920,000. Mall_bac and Mall_HW_Bac each save 256 rows. Mall_R1 saves another 352.
+The 864 rows at 4,096 bytes each remove 3,538,944 bytes without resampling a chart.
 
 ### Default haze and the objectives page
 
@@ -63,32 +66,54 @@ Uber off, `LightStorage::plan` requests 327,424 bytes. The kernel rounds that bl
 2,097,152-byte CDRAM block. Display depth stays in user memory. This preserves the
 [depth placement](perf-light-cdram.md) of `647b5806a`.
 
-**COMPUTED** for successful first-choice allocations. Subtract 2,621,440 video bytes
-and restore 2,088,960 user bytes once in each profile and in `flight_estimate()`.
-The 82 and 80 MiB video estimates become 83,361,792 and 81,264,640 bytes respectively.
-The host and Vita both limit level pools to the smaller of the configured cap and
-available CDRAM less 2 MiB. A whole 4 MiB light page can then move to mapped contiguous
-or user memory without changing its texels or sampler. Explicit `--free` values and the
-console's `before_pools` sample already account for renderer allocations.
+**MEASURED on Vita, g28** with haze off. The 27 successful `before_pools` samples in
+`pc-oracle/w3/evening/logs/g28-*.log` already include the HUD, cast and render buffers.
+All have 26 MiB contiguous and zero legacy zone blocks. Flight uses `g28-f2.log`.
+Its 52,428,800 user bytes replace the old E6 estimate of 58,298,368.
 
-`me_stream_haze_profiles_match_gxm_allocations` checks the eight explicit profiles and
-Flight against the renderer's allocation sizes. `me_stream_objectives_leave_a_mib_after_light_page_spill`
-checks page placement and fragmented free spans.
+**COMPUTED** for first-choice allocations. Subtract 2,621,440 video bytes and restore
+2,088,960 user bytes once. Explicit `--free` values are already net of renderer allocations.
+The host and Vita reserve 2 MiB of available video memory before assigning level pools.
+One MiB is for objectives and one must remain free. The configured cap is 80 MiB.
+
+| Chapter | g28 video MiB | g28 user MiB | Video with haze, bytes | User with haze, bytes |
+|---|---:|---:|---:|---:|
+| Flight | 82 | 50 | 83,361,792 | 54,517,760 |
+| SP02, SP04 | 80 | 49 | 81,264,640 | 53,469,184 |
+| SP03, SP06 | 82 | 51 | 83,361,792 | 55,566,336 |
+| SP05, SP08 | 81 | 50 | 82,313,216 | 54,517,760 |
+| SP07 | 82 | 49 | 83,361,792 | 53,469,184 |
+| SP09 | 81 | 48 | 82,313,216 | 52,420,608 |
+
+Replaying both Mall packs against the same haze budget explains the 4,206,592-byte
+user increase at `c2173c3b`. The texture reservation grows from 8,126,464 to 9,699,328
+video bytes. The truck grows by 688,128 bytes in the pack and four elevator material
+textures grow by 917,504 combined, before bank alignment. Indices stay at 8,912,896.
+This reduces the full 4 MiB light pages in video from 15 to 14. The LOD block still
+occupies 12 MiB contiguous, leaving room for three full pages there. User light storage
+rises from two pages to three
+(+4,194,304). The aligned vertex block rises from 44,781,568 to 44,793,856 (+12,288).
+Including three stacks of 128, 256 and 256 KiB, user demand rises from 53,825,536 to
+58,032,128, exceeding the measured and adjusted limit by 3,514,368.
 
 **MEASURED on host** with `me_stream_cook --verify` and `me_stream_pack --check --stage`.
-The table gives bytes for the rebuilt level packs. Both start with 83,361,792 available
-video bytes after haze. Free counts are allocator projections for one span per bank.
+The table projects free space in bytes for one span per bank, with 655,360 stack bytes
+included in user demand. Both packs have 54,517,760 user bytes available.
 
-| Pack | CDRAM reserved | Free before objectives | Free with objectives |
-|---|---:|---:|---:|
-| SP05 | 78,905,344 | 4,456,448 | 3,407,872 |
-| Flight (SP01b) | 78,381,056 | 4,980,736 | 3,932,160 |
+| Pack | Video reserved | Free before objectives | Free with objectives | Contiguous reserved | User demand | User free |
+|---|---:|---:|---:|---:|---:|---:|
+| SP05 | 79,691,776 | 2,621,440 | 1,572,864 | 25,165,824 | 53,821,440 | 696,320 |
+| Flight (SP01b) | 77,594,624 | 5,767,168 | 4,718,592 | 15,728,640 | 38,199,296 | 16,318,464 |
 
-SP05 keeps the same VLP and mirror file hashes as the first g29 cook. One additional
-4 MiB light page uses mapped user RAM. This leaves 679,936 user bytes after the
-655,360 bytes for stacks. Flight now needs 67,764,224 light bytes across the banks.
-The same admission check on the older g28 Flight pack leaves 4,456,448 video bytes
-with objectives open. Vita bandwidth and allocation fragmentation remain unmeasured.
+Mall now stores 19 full light pages and a partial page. The partial page fits in video.
+Two full pages use user memory and the aligned vertex block takes 44,777,472 bytes.
+Flight uses 62,783,488 light bytes. All fit in video and contiguous memory.
+The host comparison covered 32,902,281 guarded Mall texels and 24,302,048 Flight
+texels. Each RGB9E5 value matched its source in the zone atlas.
+`me_stream_haze_profiles_match_gxm_allocations` checks all nine profiles.
+`me_stream_mall_rejects_the_extra_user_light_page` rejects the previous pack and
+`me_stream_objectives_leave_a_mib_after_light_page_spill` checks fragmented spans.
+Vita g29 fragmentation and bandwidth remain unmeasured.
 
 Build the host target `me_stream_cook`. Stage all nine Flight sets with shared textures, including E1
 (ChaseFlyby). Supply the pairs to preload and any additional simultaneous sets to budget. The output

@@ -177,6 +177,69 @@ inline int page_height(int used) {
     return result;
 }
 
+inline size_t texture_rows(const std::vector<Page>& pages) {
+    size_t total = 0;
+    for (const auto& page : pages) total += page_height(page.height);
+    return total;
+}
+
+// Charts arrive in descending height. The last page may round up to
+// nearly twice its used height. Try it again in half-height pages, down
+// to the tallest chart. No cut may cross a chart or its filter guard.
+inline std::vector<Page> skyline_pages(std::vector<Chart>& charts, int limit) {
+    std::vector<std::array<int,1024>> skyline;
+    std::vector<Page> compact;
+    for (auto& c : charts) {
+        require(c.height() <= limit, "light chart exceeds skyline height");
+        for (c.page = 0;; ++c.page) {
+            if (c.page == compact.size()) {
+                compact.emplace_back();
+                skyline.emplace_back();
+            }
+            auto& line = skyline[c.page];
+            // Sliding maximum of the occupied heights under this rectangle.
+            int queue[1024], first = 0, end = 0;
+            c.top = limit + 1 - c.height();
+            for (int x = 0; x < 1024; ++x) {
+                if (first < end && queue[first] <= x - c.width()) ++first;
+                while (first < end && line[queue[end-1]] <= line[x]) --end;
+                queue[end++] = x;
+                if (x + 1 < c.width() || line[queue[first]] >= c.top) continue;
+                c.left = x + 1 - c.width();
+                c.top = line[queue[first]];
+                if (!c.top) break;
+            }
+            if (c.top + c.height() > limit) continue;
+            const int bottom = c.top + c.height();
+            std::fill_n(line.begin() + c.left, c.width(), bottom);
+            auto& used = compact[c.page].height;
+            used = std::max(used, bottom);
+            break;
+        }
+    }
+    if (compact.empty()) return compact;
+    const auto last = compact.size() - 1;
+    const int height = page_height(compact.back().height);
+    std::vector<Chart> tail;
+    for (const auto& c : charts) {
+        if (c.page != last) continue;
+        if (c.height() > height / 2) return compact;
+        tail.push_back(c);
+    }
+    const auto split = skyline_pages(tail, height / 2);
+    if (texture_rows(split) < size_t(height)) {
+        compact.pop_back();
+        compact.insert(compact.end(), split.begin(), split.end());
+        auto next = tail.begin();
+        for (auto& c : charts) {
+            if (c.page != last) continue;
+            c = *next++;
+            c.page += last;
+        }
+    }
+    return compact;
+}
+
 // A tall, narrow strip raises the whole shelf even when the next charts
 // could fit above a shorter neighbour. Try the same order with a skyline.
 // Count the rounded texture rows, keeping the old layout on ties.
@@ -194,41 +257,8 @@ inline std::vector<Page> pack_charts(std::vector<Chart>& charts) {
         }
     }
     auto trial = charts;
-    std::vector<std::array<int,1024>> skyline;
-    std::vector<Page> compact;
-    for (auto& c : trial) {
-        for (c.page = 0;; ++c.page) {
-            if (c.page == compact.size()) {
-                compact.emplace_back();
-                skyline.emplace_back();
-            }
-            auto& line = skyline[c.page];
-            // Sliding maximum of the occupied heights under this rectangle.
-            int queue[1024], first = 0, end = 0;
-            c.top = 1025 - c.height();
-            for (int x = 0; x < 1024; ++x) {
-                if (first < end && queue[first] <= x - c.width()) ++first;
-                while (first < end && line[queue[end-1]] <= line[x]) --end;
-                queue[end++] = x;
-                if (x + 1 < c.width() || line[queue[first]] >= c.top) continue;
-                c.left = x + 1 - c.width();
-                c.top = line[queue[first]];
-                if (!c.top) break;
-            }
-            if (c.top + c.height() > 1024) continue;
-            const int bottom = c.top + c.height();
-            std::fill_n(line.begin() + c.left, c.width(), bottom);
-            auto& used = compact[c.page].height;
-            used = std::max(used, bottom);
-            break;
-        }
-    }
-    const auto rows = [](const std::vector<Page>& layout) {
-        size_t total = 0;
-        for (const auto& page : layout) total += page_height(page.height);
-        return total;
-    };
-    if (rows(compact) < rows(pages)) {
+    auto compact = skyline_pages(trial, 1024);
+    if (texture_rows(compact) < texture_rows(pages)) {
         charts.swap(trial);
         pages.swap(compact);
     }

@@ -8,7 +8,7 @@
    "cook": ["0+1", "1+2", "2+3", "3+4", "4+5", "5+6", "6+7"],
    "rows": ["0", "1", "2", "3", "4", "5", "6", "7"],
    "row_file": "tools/routes/shard.level-sets.txt",
-   "free": [81264640, 27262976, 54937190],
+   "free": [82313216, 27262976, 52420608],
    "ahead": "tools/routes/shard.stream-ahead.txt",
    "play": {"route": "tools/routes/shard.route", "console": "tools/routes/shard.console-stream.txt", "from": "Scraper_Start", "end": "End_game", "seed": 1, "menus": true}
   }

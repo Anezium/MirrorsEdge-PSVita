@@ -16,6 +16,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <numeric>
 #include <set>
 #include <sstream>
 
@@ -154,6 +155,10 @@ void check_banks(const Header& h, LevelBudget profile) {
     }
     if (!ok) throw std::runtime_error(profile.zone_blocks ? "legacy scene blocks still active" :
                                       "level pools and objectives reserve do not fit the free banks");
+    const auto& user = profile.free[unsigned(Memory::User)];
+    const auto free = memory.available(Memory::User);
+    std::cout << "user including_stacks=" << std::accumulate(user.begin(), user.end(), size_t(0)) - free
+              << " free_after_stacks=" << free << '\n';
     std::cout << "cdram free_with_objectives=" << memory.available(Memory::Video) - objectives_video << '\n';
 }
 
@@ -374,7 +379,7 @@ int main(int argc, char** argv) try {
     if (!measured) {
         if (!spec || spec->id != "SP01b") throw std::runtime_error("supply post-upload --free counts");
         profile.free = flight_estimate().free;
-        std::cout << "estimated banks from Flight E6, post HUD, cast and haze\n";
+        std::cout << "estimated banks from Flight g28 before_pools, adjusted for haze\n";
     }
     if (check) {
         Directory d;

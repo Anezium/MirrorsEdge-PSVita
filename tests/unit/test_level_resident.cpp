@@ -136,11 +136,13 @@ TEST(me_stream_haze_profiles_match_gxm_allocations) {
     CHECK_EQ(released, 2088960u);
     const auto flight = flight_estimate();
     CHECK_EQ(flight.free[0].front() + light + depth, 82u * MiB);
-    CHECK_EQ(flight.free[2].front() - released, 58298368u);
+    CHECK_EQ(flight.free[1].front(), 26u * MiB);
+    CHECK_EQ(flight.free[2].front() - released, 50u * MiB);
 
-    // Check the actual release inputs, including the three smaller bank profiles.
+    // Vita g28-c2 through g28-c9, before_pools in MiB with haze off.
+    constexpr unsigned video_mib[] = {80, 82, 80, 81, 82, 82, 81, 81};
+    constexpr unsigned user_mib[] = {49, 51, 49, 50, 51, 49, 50, 48};
     for (unsigned chapter = 2; chapter <= 9; ++chapter) {
-        const bool small = chapter == 4 || chapter >= 8;
         std::ifstream file(AMR_SOURCE_DIR "/games/mirrors-edge-sp0" + std::to_string(chapter) + ".json");
         const std::string json((std::istreambuf_iterator<char>(file)), {});
         const auto key = json.find("\"free\"");
@@ -151,10 +153,37 @@ TEST(me_stream_haze_profiles_match_gxm_allocations) {
         uint32_t video = 0, phy = 0, user = 0;
         char a = 0, b = 0, end = 0;
         CHECK((input >> video >> a >> phy >> b >> user >> end) && a == ',' && b == ',' && end == ']');
-        CHECK_EQ(video + light + depth, (small ? 80u : 82u) * MiB);
+        CHECK_EQ(video + light + depth, video_mib[chapter - 2] * MiB);
         CHECK_EQ(phy, 26u * MiB);
-        CHECK_EQ(user - released, small ? 52848230u : 56623104u);
+        CHECK_EQ(user - released, user_mib[chapter - 2] * MiB);
     }
+}
+
+TEST(me_stream_mall_rejects_the_extra_user_light_page) {
+    // The second g29 cook passed the video check alone. Its twentieth
+    // full light page plus the worker stacks cannot fit the g28 sample.
+    Header h;
+    h.capacity[Vertex] = 44790096;
+    h.capacity[Index] = 8824100;
+    h.capacity[Texture] = 9480960;
+    h.capacity[Light] = 85458944;
+    h.capacity[Lod] = 11626265;
+    LevelBudget p;
+    p.free[0] = {81 * MiB - haze_video};
+    p.free[1] = {26 * MiB};
+    p.free[2] = {50 * MiB + haze_user_released};
+    BudgetAllocator tight(p);
+    Pools rejected(tight);
+    CHECK(!admit(h, p, tight, rejected));
+
+    // Replay with room to measure the full request, including the stacks.
+    p.free[2].front() += page_size;
+    BudgetAllocator memory(p);
+    Pools pools(memory);
+    CHECK(admit(h, p, memory, pools));
+    CHECK_EQ(p.free[2].front() - memory.available(Memory::User), 58032128u);
+    CHECK_EQ(memory.available(Memory::Video) - objectives_video, 2359296u);
+    CHECK(pools.placement(Light, {19 * page_size, page_size}) == Memory::User);
 }
 
 TEST(me_stream_objectives_leave_a_mib_after_light_page_spill) {
