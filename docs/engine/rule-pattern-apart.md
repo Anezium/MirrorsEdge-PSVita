@@ -79,6 +79,12 @@ hit a common edge where the two triangles have different UVs on other channels. 
 treated those as overlaps. The two material graph tests cover mask density, an unused mask, edge
 ownership with reversed winding and genuine overlaps.
 
+The same red mask occurs on both trucks in Mall E0, draws 195 and 217 of `Mall_HW` (material export
+2702, sample 4614). The host view at (12955, 17596, -194) shows the whole side of the truck.
+The recalculated emission changes from 1.188 to 1.312 in both chapters. Before streaming, texture and
+index storage grows by 524,288 bytes in Boat E1 and 4,980,736 in Mall E0 including a 4 MiB light page.
+The second Mall control view still flags two LOD differences on `M_Bridge_05`. The two reports are identical.
+
 - MEASURED on the host, Flight zone E7, 74 views along the route, against a cook with images of 512 (`me_texture_need --reference`). The 58 surfaces that
   change: mean difference .0346 to .0253. All other pixels: unchanged. 13 small surfaces are further from that image than before. The four largest
   were looked at: the new picture has the same or more detail, and the image of 512 is the blurred one.

@@ -34,7 +34,10 @@ formula, the table without light and the exposure. The four programs compile wit
 At `st1_office` (10144, 49750, 4240), the 90,248 pixels of `M_OfficePlasterWall_05` average
 (.052, .026, .064) without haze and (.099, .046, .098) with it. The PC reference gives (.096, .046, .099).
 The host runs use the same scene, camera, exposure and colour grade. The underlying light stays (.008, .011, .003).
-Against the full 640 by 360 PC frame, RGB PSNR increases from 26.90 to 36.10 dB.
+The 17,184 pixels of `M_Bamboo_01_White_Foliage` move from (.048, .027, .060) to (.096, .048, .096).
+The PC gives (.099, .047, .097). Against the full 640 by 360 PC frame, RGB PSNR increases from
+26.90 to 36.10 dB. The comparison still flags local hue differences on the door, frame and a small
+patch of plaster (draws 2074, 1591 and 579). Their combined flagged pixels fall from 1,904 to 1,615.
 This isolates the missing contribution in a still frame. It does not measure exposure over the last half-second
 of motion or establish which diagnostic flags were present on a particular device.
 

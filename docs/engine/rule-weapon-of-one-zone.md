@@ -60,6 +60,8 @@ in the level list of the zone to draw, so it adds nothing. The weapon rows are s
 ## Proof
 The chapter 7 cook contains both `weapon-Boat_Deck_Spt-7024.vsk` and `weapon-Boat_Chase_Spt-3316.vsk`
 for the Beretta. Both have 3,074 vertices in the first mesh and 973 in the next. Their textures differ.
+The cook reported no missing weapon in E0 through E6. For the actual E5 export 3316, `me_find_weapon`
+returned the Chase file with both providers and the Deck file with Chase removed from the in-memory list.
 `me_weapon_mesh_paths_survive_level_changes` also exercises an absent local provider, multiple providers,
 different groups and instance numbers. The Flight test checks exact providers and packs without the index.
 
