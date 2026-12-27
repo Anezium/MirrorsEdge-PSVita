@@ -50,21 +50,23 @@ run 23100 24150 613 60 5
 run 23300 24200 700 60 5
 run 23900 24180 997 60 10
 run 23860 24020 988 50 6
-until clear:23600,23732,954,4000,2 40
+# Only the first car of these trains tells its speed. Three more follow over 6,800 units, so the look is for a first car
+# that is far past or far off.
+until clear:27100,23732,954,5000,2 40
 jump 23740 23840 1036 60 6
 run 23500 23410 1036 50 6
 run 20160 23410 1036 40 10
-until clear:19850,23116,954,4000,3 40
+until clear:16350,23116,954,5000,3 40
 run 20000 23200 1036 50 5
-run 19650 23200 1036 60 5
-run 19450 23410 1036 50 5
+run 19520 23200 1036 50 5
+run 19380 23410 1036 60 5
 run 17290 23410 1036 40 10
-until clear:16980,23116,954,4000,3 40
+until clear:13480,23116,954,5000,3 40
 run 17130 23200 1036 50 5
-run 16780 23200 1036 60 5
-run 16580 23410 1036 50 5
+run 16650 23200 1036 50 5
+run 16510 23410 1036 60 5
 run 14250 23410 1036 60 20
-until clear:14000,23116,954,4000,3 40
+until clear:10500,23116,954,5000,3 40
 run 14060 23180 1036 50 6
 mount 13980 22860 1148 60 6
 run 13900 22860 1148 40 5
@@ -188,23 +190,31 @@ event ground 4
 run 3900 14100 1261 90 4
 check R1_FinalCombat_Checkpoint 4
 run 3700 14380 1261 60 5
-run 2500 14550 1261 60 6
-wait 0.3
-# The two stick rules stop a fraction apart. Let the patrol clear the line of fire on the closer approach.
-near 2500 14553 1261 16.35 1
-wait 0.4
+run 2900 14150 1261 80 6
+run 2150 14200 1261 80 6
+run 1760 14450 1261 60 6
 run 1750 14900 1280 45 5
-jump 1750 15450 863 90 4 straight
+jump 1780 15430 863 90 4 straight
 event ground 4
-run 1820 15950 869 80 4
-# Keep the first weapon for the high walk. Drop it before approaching the second guard.
-disarm 5 900 keep early
-face 2900 17200 2
-gun 2300 6
-press weapon 0.1
-wait 2
-disarm 8 1900 early
+run 1800 15370 869 60 4
+run 1950 15365 869 30 4
+ambush 600 15
+disarm 8 900 early
+run 2130 15370 869 60 5
+run 1950 15365 869 30 4
+ambush 600 20
+disarm 8 900 keep early
+run 1950 15365 869 40 5
+ambush 700 10
+run 2090 15390 869 40 4
+gun 2300 25 6
+disarm 2 900 early
+run 1850 15385 869 60 5
+run 1830 16340 869 70 6
+disarm 8 900 early
+disarm 12 4000 early
 check R1_AfterCombat_Checkpoint 3
+run 1800 17050 869 70 6
 run 1480 17500 869 60 6
 run 1000 17150 869 80 6
 run 796 16900 869 40 6
@@ -233,6 +243,12 @@ face -4500 16900 2
 wait 0.3
 jump -4480 16720 1301 90 3
 check CombatPuzzle1_Finished 3
+# After a death she starts again before the jump.
+near -4410 16227 1304 150 4
+run -4500 16480 1301 30 5
+face -4500 16900 2
+wait 0.3
+jump -4480 16720 1301 90 3
 # Take the ladder to the next roof.
 face -4304 16728 2
 wait 0.3
@@ -244,7 +260,10 @@ jump -4511 16865 1700 75 3
 wait 0.5
 ascend 2440 14
 wait 0.2
+# She hangs from the edge first, then goes along it to the opening.
 face -4400 16600 2
+hold jump -4450 16200 2410 2.2
+hold - -4800 16480 2410 1.3
 climb -4500 16470 2410 70 7
 event ground 3
 run -4512 16200 2410 60 5
@@ -255,10 +274,13 @@ barge -5560 16080 2410 60 4
 run -6000 16080 2410 60 5
 run -6480 16080 2421 60 5
 check Stretch 2
+# After a death she starts again behind the duct.
+near -6480 16080 2421 300 9
 # Climb around the sides of the raised duct.
 run -6800 16100 2421 60 4
-run -7230 16060 2613 60 4
-run -7230 16400 2630 60 4
+# The corner of the wall is at -7250, 16250.
+run -7310 16060 2613 50 4
+run -7310 16330 2620 50 4
 run -7230 16520 2645 50 4
 run -6600 16520 2800 80 4
 run -6660 16080 2873 50 4
@@ -299,6 +321,9 @@ run -10000 15900 3672 60 6
 face -10800 16000 2
 wait 0.3
 run -10780 15960 3680 50 4
+# Along the wall first. A jump from its start ends a hand below the edge.
+hold jump -11840 16000 3786 0.5
+hold - -11840 16000 3786 0.35
 climb -11840 16000 3786 105 6
 event ground 3
 wait 0.3
@@ -387,10 +412,10 @@ run -31140 11860 4593 22 3
 jump -31780 11840 4343 120 3
 event ground 3
 wait 0.3
-run -31860 11960 4343 35 5
-face -32100 11960 2
+run -31880 11945 4343 14 5
+face -32100 11945 2
 wait 0.3
-go jump 3 -32060 11960 4713 3
+go jump 3 -32060 11945 4713 3
 wait 0.3
 ahead jump 1
 event ground 4
@@ -447,7 +472,11 @@ run -41350 16600 -36 60 6
 face -41350 16900 2
 climb -41350 16970 102 35 6
 wait 0.4
-run -41350 16935 102 15 3
+# The run at the wall needs a distance: from 16890 to 16930 she reaches it in time to climb and has the height for the turn.
+# From the wall she comes back with the same speed each time, and that carries her 40 units on.
+run -41350 17010 106 15 2
+wait 0.3
+run -41350 16940 106 15 3
 face -41350 17100 2
 wait 0.3
 ahead - 0.12
@@ -467,17 +496,17 @@ run -42000 15780 450 60 3
 run -42150 15640 -36 80 5
 run -42380 15500 -48 60 6
 run -42500 15100 -48 60 6
-run -42516 14640 71 40 6
-face -42516 14400 2
+run -42494 14640 71 20 6
+face -42494 14400 2
 wait 0.4
-barge -42516 14250 64 60 6
+barge -42494 14250 64 60 6
 run -42490 14100 -10 70 6
 run -42480 13200 -10 70 6
 run -42000 13120 -10 70 5
-run -41860 12930 -10 50 5
-face -41745 12821 2
+run -41842 12948 -10 25 5
+face -41727 12839 2
 wait 0.3
-barge -41600 12680 -10 60 6
+barge -41582 12698 -10 60 6
 run -41600 12400 0 70 5
 check Mall 3
 run -41700 12200 0 80 5
@@ -515,6 +544,8 @@ run -46880 7800 960 80 6
 run -46880 9000 960 80 6
 run -46900 10200 960 80 6
 check After_Ambush 4
+# After a death she starts again on the lower roof.
+near -46900 10200 957 250 5
 face -46000 10200 2
 wait 0.3
 run -46680 10200 960 60 4
