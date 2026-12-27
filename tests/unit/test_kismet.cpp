@@ -964,6 +964,68 @@ bool load_sequence_classes(Linker& lk, InstanceStats& inst) {
     return true;
 }
 
+TEST(kismet_named_variables_keep_live_names_order_and_scope_on_unload) {
+    Linker lk;
+    InstanceStats inst;
+    if (!load_sequence_classes(lk, inst)) return;
+    Vm vm(lk);
+    vm.register_core_natives();
+    World world(lk, vm);
+    world.register_natives();
+    Builder b{lk, vm, world};
+    Kismet k(lk, vm, world);
+    k.register_natives();
+    auto* root = b.make("Engine.Sequence", nullptr, "Root");
+    auto* child = b.make("Engine.Sequence", root, "Child");
+    auto* parent = b.make("Engine.SeqVar_Bool", root, "ParentValue");
+    auto* action = b.make("Engine.SeqAct_SetBool", child, "Write");
+    auto* named = b.make("Engine.SeqVar_Named", child, "Alias");
+    auto* first = b.make("Engine.SeqVar_Bool", child, "First");
+    auto* second = b.make("Engine.SeqVar_Bool", child, "Second");
+    CHECK(root && child && parent && action && named && first && second);
+    if (!root || !child || !parent || !action || !named || !first || !second) return;
+    Builder::add_object(root, "SequenceObjects", child);
+    Builder::add_object(root, "SequenceObjects", parent);
+    Builder::set_object(child, "ParentSequence", root);
+    for (auto* o : {action, first, named, second}) {
+        Builder::add_object(child, "SequenceObjects", o);
+        Builder::set_object(o, "ParentSequence", child);
+    }
+    Builder::set_name(parent, "VarName", "Switch");
+    Builder::set_name(second, "VarName", "Switch");
+    Builder::set_name(named, "FindVarName", "Switch");
+    Builder::set_bool(action, "DefaultValue", true);
+    Builder::input(action, 0, "In");
+    Builder::variable(action, 0, "Target", lk.find_class("Engine.SeqVar_Bool"), {named}, true);
+    CHECK(k.adopt_sequence(root, nullptr));
+    auto write = [&](Object* expected) {
+        for (auto* v : {first, second, parent}) Builder::set_int(v, "bValue", 0);
+        k.force_input(action, 0);
+        k.tick(1.f / 30.f);
+        for (auto* v : {first, second, parent})
+            CHECK_EQ(Builder::get_int(v, "bValue"), int(v == expected));
+        CHECK(world.script_errors().empty());
+    };
+    write(second);
+    // The first variable was unnamed at collection. Earlier duplicates win,
+    // even after a script changes the name back and forth.
+    std::mt19937 rng(3921);
+    for (int i = 0; i < 64; ++i) {
+        const bool a = rng() & 1, b_matches = rng() & 1;
+        Builder::set_name(first, "VarName", a ? "Switch" : "Other");
+        Builder::set_name(second, "VarName", b_matches ? "Switch" : "Other");
+        write(a ? first : b_matches ? second : parent);
+    }
+    Builder::set_name(first, "VarName", "Switch");
+    Builder::set_name(second, "VarName", "Switch");
+    k.remove_level({first});
+    write(second);
+    k.remove_level({second});
+    write(parent);
+    Builder::set_name(named, "FindVarName", "Missing");
+    write(nullptr);
+}
+
 // A long tick can name the op that took the time.
 TEST(kismet_names_the_slow_ops_of_a_tick) {
     Linker lk;
