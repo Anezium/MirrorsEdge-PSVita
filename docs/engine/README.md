@@ -670,12 +670,13 @@ Inside a kind, what any UE3 game can use comes first.
 | [Stripped PC packages and seekable MPK1 chapter archives](format-mepak.md) | game | host-proven | A staged chapter repeats packages, collision and object bodies in several zones. |
 | [What the console gets of a particle material, one picture and a line of numbers](format-particle-looks.md) | game | proposed | No particle of Mirror's Edge was drawn. |
 
-## Vita constraints (`platform`, 23)
+## Vita constraints (`platform`, 24)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
 | [A chapter package that is cut or of another build is not offered, and the player reads why](platform-chapter-of-another-build.md) | engine | host-proven | The chapters are separate packages. |
 | [A late mixer counts the ticks that wait, and a surplus of sound leaves the queue](platform-late-mixer-fills-the-queue.md) | engine | host-proven | Vita, build 9f229c7f, Flight, frames 512 to 1776, two plays: the output queue became full and 14,881 and 11,545 frames were refused (0.31 and 0.24 s of sound lost). |
+| [A later chapter on the card is found by its own table](platform-later-chapters-start.md) | engine | host-proven | MEASURED on the Vita on 27 December 2026 with 75f36199 and its packages of chapters 3, 7 and 9, all read back equal: a route of chapter 9 stops the program a few seconds after the start, before the first picture (data abort). |
 | [A song longer than the room for sounds](platform-one-song-longer-than-the-sound-room.md) | engine | host-proven | The song at the end of the Shard could not go in the sound bank, so its chapter could not be made: `invalid VAP1 index or size`. |
 | [Ask the console whether the tick computes or waits on memory](platform-memory-and-counters.md) | engine | vita-measured | [Compiler options](perf-compiler-options.md) took 8 % of the code away and no time. |
 | [Attach native threads to pthread before they run C++ code](platform-threads-and-tls.md) | engine | host-proven | A worker started with `sceKernelCreateThread` shares its `thread_local` variables with the main thread, leaks memory, or crashes when it ends. |

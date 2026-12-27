@@ -34,7 +34,12 @@ Nothing changes for the prologue and chapters 1 and 2. The two functions run on 
   pack, the switch for loose files, and the table of another chapter. With the old rule in place of the new one the test fails
   at the two lines that expect the later chapters.
 - Host, 75f36199 with this change: 1,194 `me_` cases, 0 failed, 717 skipped because they need the game data.
-- Vita: NOT MEASURED yet.
+- Vita, 27 December 2026, 75f36199 with this change and its package of chapter 9: the chapter starts and plays (film g27-c9). The same package with
+  75f36199 alone stopped before the first picture.
 
 ## Gain
 Chapters 3 to 9 can start on the Vita.
+
+## Limits and reuse
+Any game whose chapters come as separate packages needs this: the list of what is on the card must not depend on what the program knows.
+A pack that brings no table is refused only after it is mounted. The start reads one more small file for each later chapter.
