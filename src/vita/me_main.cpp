@@ -269,22 +269,6 @@ bool read_views(FILE* file, amr::vita::SceneAppOptions& options) {
 
 using amr::vita::ChapterMount;
 
-// The story chapters on the card, in story order. The prologue has its own folder names.
-std::vector<amr::MeChapter> installed_chapters() {
-    std::vector<amr::MeChapter> out;
-    for (size_t i = 1; i < std::size(amr::kMeChapterIds); ++i) {
-        const auto chapter = amr::MeChapter(i);
-        const auto* spec = amr::campaign::chapter_for_id(amr::me_chapter_id(chapter));
-        if (!spec) continue;
-        const auto stage = chapter == amr::MeChapter::SP01 ? std::string("/sp01_z0/scene/")
-                         : "/" + amr::NameTable::lower(spec->id) + "/E0/scene/";
-        if (amr::vfs::exists(root + stage + spec->persistent + ".vsc") ||
-            (!amr::vfs::exists(std::string(root) + "/loose_files.flag") &&
-             amr::vfs::exists(std::string(root) + "/" + amr::NameTable::lower(spec->id) + ".mepak"))) out.push_back(chapter);
-    }
-    return out;
-}
-
 // The levels that only Kismet or a streaming volume brings (docs/engine/format-live-level-sets.md). A chapter that has such
 // levels stops at the first one without its table, <chapter>/chapter.tsv. A chapter without the file needs none.
 // Then whether the chapter belongs to this program (docs/engine/platform-chapter-of-another-build.md). The prologue comes with the
@@ -294,15 +278,15 @@ std::vector<std::string> read_chapters(FILE* file, std::vector<amr::MeChapter>& 
     const bool any_build = flags.has("any_build.flag");
     chapters.erase(std::remove_if(chapters.begin(), chapters.end(), [&](amr::MeChapter chapter) {
         const std::string id = amr::me_chapter_id(chapter), name = amr::NameTable::lower(id), folder = std::string(root) + "/" + name;
-        const auto* spec = amr::campaign::chapter_for_id(id);
         std::string why;
         try {
             ChapterMount mounted(root, chapter);
-            if (amr::read_chapter_table(folder + "/chapter.tsv", id))
-                report(file, "chapter table: " + id + " level sets=" + std::to_string(spec->provider_count()));
+            bool table = false;
+            const auto& spec = amr::describe_chapter(folder, id, table);
+            if (table) report(file, "chapter table: " + id + " level sets=" + std::to_string(spec.provider_count()));
             if (chapter == amr::MeChapter::SP01) return false;
             const auto start = sceKernelGetProcessTimeWide();
-            why = amr::chapter_build_problem(*spec, folder);
+            why = amr::chapter_build_problem(spec, folder);
             if (why.empty() || any_build) {
                 report(file, "chapter build: " + id + (why.empty() ? " ok" : " played all the same, any_build.flag: " + why) + " us=" +
                                  std::to_string(sceKernelGetProcessTimeWide() - start));
@@ -1855,7 +1839,7 @@ int main() {
             log("ME video override: perf60.flag (960x544, 60 FPS cap)");
         }
     }
-    auto chapters = installed_chapters();
+    auto chapters = amr::chapters_on_card(root);
     const auto refused = read_chapters(file, chapters);
     SceIoStat st{};
     amr::me_menu_room = [] {
@@ -1881,6 +1865,8 @@ int main() {
             if (!amr::me_chapter_for_id(window.chapter, chapter)) throw std::runtime_error("unknown route chapter");
             if (const auto name = amr::NameTable::lower(window.chapter); std::find(refused.begin(), refused.end(), name) != refused.end())
                 throw std::runtime_error(name + " is cut or of another build");
+            if (chapter != amr::MeChapter::SP00 && !has_chapter(chapters, chapter))
+                throw std::runtime_error(window.chapter + " is not on the card");
         } catch (const std::exception& e) {
             log(std::string("Flight route refused: ") + e.what());
             std::fclose(file);

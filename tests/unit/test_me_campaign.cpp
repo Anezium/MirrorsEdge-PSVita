@@ -478,6 +478,56 @@ TEST(me_campaign_table_on_the_card) {
     std::filesystem::remove_all(dir);
 }
 
+// The program describes the first chapters only. The folder of a later one is found by its own table, as the Vita does at its start.
+TEST(me_campaign_a_later_chapter_on_the_card_is_found) {
+    const auto card = std::filesystem::temp_directory_path() / "me_later_chapters_on_the_card";
+    std::filesystem::remove_all(card);
+    const auto root = card.string();
+    const auto write = [&](const std::string& path, const std::string& all) {
+        std::filesystem::create_directories((card / path).parent_path());
+        std::ofstream(card / path, std::ios::binary) << all;
+    };
+    const auto found = [&] {
+        std::string ids;
+        for (const auto chapter : chapters_on_card(root)) ids += std::string(me_chapter_id(chapter)) + " ";
+        return ids;
+    };
+    const auto refusal = [&](const std::string& id, const std::string& folder) -> std::string {
+        bool table = false;
+        try { describe_chapter((card / folder).string(), id, table); } catch (const std::runtime_error& e) { return e.what(); }
+        return {};
+    };
+    CHECK(found() == std::string());
+    write("sp01_z0/scene/Edge_p.vsc", "scene");
+    write("sp01b/E0/scene/Escape_p.vsc", "scene");
+    write("sp02/E0/scene/Stormdrain_p.vsc", "scene");
+    CHECK(found() == std::string("SP01a SP01b SP02 "));
+
+    // Chapter 9 alone after them: nothing in the program names it.
+    CHECK(!chapter_for_id("SP09"));
+    write("sp09/E0/scene/Scraper_p.vsc", "scene");
+    CHECK(found() == std::string("SP01a SP01b SP02 "));  // without a table nobody can play it
+    CHECK(refusal("SP09", "sp09") == std::string("no chapter.tsv describes SP09"));
+    write("sp09/chapter.tsv", "chapter\tSP09\tScraper\tScraper_p\t1\nlevel\tScraper_A\t0\nlevel\tScraper_B\n"
+                              "checkpoint\tScraper_Start\t0\t0\ndefault\tScraper_Start\ncompletion\ttdmainmenu\nlive\t0\tScraper_B\n");
+    CHECK(found() == std::string("SP01a SP01b SP02 SP09 "));
+    bool table = false;
+    const auto& last = describe_chapter((card / "sp09").string(), "SP09", table);
+    CHECK(table && &last == chapter_for_id("SP09") && last.persistent == "Scraper_p");
+    CHECK_EQ(last.provider_count(), 2u);
+    CHECK(found() == std::string("SP01a SP01b SP02 SP09 "));
+
+    // A pack counts, and the switch for loose files hides it. Its table is read once the pack is mounted.
+    write("sp07.mepak", "pack");
+    CHECK(found() == std::string("SP01a SP01b SP02 SP07 SP09 "));
+    write("loose_files.flag", "");
+    CHECK(found() == std::string("SP01a SP01b SP02 SP09 "));
+    // A folder with the table of another chapter is refused with a reason.
+    write("sp07/chapter.tsv", "chapter\tSP87\tTest\tPort_p\t1\nlevel\tPort_A\t0\ncheckpoint\tStart\t0\t0\ndefault\tStart\nlive\t0\tPort_A\n");
+    CHECK(refusal("SP07", "sp07") == std::string("no level set for the levels of SP07"));
+    std::filesystem::remove_all(card);
+}
+
 // Kismet loads some levels together with those of a zone that no checkpoint names: the city behind a roof, an arena.
 TEST(me_campaign_late_levels_follow_the_load_that_brings_a_zone) {
     std::istringstream table(
