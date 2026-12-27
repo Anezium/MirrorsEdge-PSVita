@@ -18,7 +18,6 @@
 #include "core/mesh.h"
 #include "core/texture.h"
 #include "vita/beam_sides.h"
-#include "vita/lamp_light.h"
 #include "vita/decal.h"
 #include "vita/scene_batch.h"
 #include "vita/scene_file.h"
@@ -37,7 +36,6 @@ struct View {
     float roll = 0;           // radians
     bool mirrored = false;    // what the eye sees in the mirror below, with nothing that is behind it
     float mirror_n[3]{}, mirror_d = 0;
-    const std::vector<PlacedLight>* lamps = nullptr;
     bool beam_backs = false;  // draws beams from behind too where they are dark, as beam_backs.flag does
 };
 
@@ -343,23 +341,6 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
                     code+=w[j]*(k==0 ? a.nx : k==1 ? a.ny : a.nz)/255.f;
                 }
                 light[k]=std::pow(std::max(0.f,code),2.2f);
-            }
-            if (view.lamps) {
-                float at[3]{}, across[3]{}, down[3]{};
-                for (int j=0;j<3;++j) {
-                    const auto& a=scene.vertices[v[j]];
-                    const float xyz[]={a.x,a.y,a.z};
-                    for (int k=0;k<3;++k) {
-                        at[k]+=w[j]*xyz[k];
-                        across[k]+=(near_[0][j]-w[j])*xyz[k];
-                        down[k]+=(near_[1][j]-w[j])*xyz[k];
-                    }
-                }
-                for (const auto& l:*view.lamps) if (scene_draw_channels(d,0)&l.channels) {
-                    float add[3];
-                    LampTerms(l).shade(at,across,down,add);
-                    for (int k=0;k<3;++k) light[k]+=add[k];
-                }
             }
             for (int k=0;k<3;++k) rgb[k]=e.shade(base[k],decode_srgb(other[k]),light[k],depth,decode_srgb(extra[k]));
             return true;

@@ -1069,7 +1069,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 }, [&](size_t i, const float* rgb) { renderer.set_material_colour(i, rgb); });
                 renderer.set_film_states(state->material_params, !paused && menu == MeHudMenu::None);
                 worn_materials.capture(state->material_params, [&](size_t i, bool on) { renderer.turn_material(i, on); });
-                if (scene_lamps || renderer.needs_emission_lamps()) {
+                if (scene_lamps) {
                     auto& lamps = live_world.vm().me_state->scene_lamps;
                     lamps.update(live_world);
                     renderer.set_scene_lamps(lamps.live(), lamps.surface());

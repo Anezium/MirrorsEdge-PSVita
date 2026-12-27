@@ -970,6 +970,13 @@ bool Renderer::create_pipelines(LogFn log) {
                                                     &vc_stream, 1, &vertex_program_vc_);
         log_gxm(rc, "CreateVertexProgram(tex_vc)", log);
         if (rc < 0) return false;
+#ifdef ME_VITA
+        // The base layer of an @emit1 draw has byte colours followed by the second UV.
+        // Never interpret that UV as two more half-float light components.
+        vc_attrs[2].format = SCE_GXM_ATTRIBUTE_FORMAT_U8N;
+        if (sceGxmShaderPatcherCreateVertexProgram(patcher_, prog_tex_vc_v_.id, vc_attrs, 3,
+                                                  &vc_stream, 1, &emission_.base_vs) < 0) return false;
+#endif
     }
 
     // Character program: the same 24-byte stream as tex_v, plus the packed
@@ -3401,11 +3408,9 @@ bool Renderer::create_emission_programs(LogFn log) {
     const auto vertex = [&](const char* name) { return sceGxmProgramFindParameterByName(p.vertex.gxm, name); };
     const auto fragment = [&](const char* name) { return sceGxmProgramFindParameterByName(p.fragment.gxm, name); };
     p.wvp = vertex("wvp");
-    p.world = vertex("uWorld");
     p.control = fragment("uControl");
     p.gain = fragment("uGain");
-    p.lights = fragment("uLights");
-    if (!p.wvp || !p.world || !p.control || !p.gain || !p.lights || sceGxmProgramIsDiscardUsed(p.fragment.gxm)) return false;
+    if (!p.wvp || !p.control || !p.gain || sceGxmProgramIsDiscardUsed(p.fragment.gxm)) return false;
     const char* names[] = {"tex", "texLm", "texExtra"};
     for (int i = 0; i < 3; ++i) {
         const auto* sampler = fragment(names[i]);
@@ -3433,42 +3438,24 @@ bool Renderer::create_emission_programs(LogFn log) {
                SCE_GXM_MULTISAMPLE_NONE, nullptr, p.vertex.gxm, &p.fs) >= 0;
 }
 
-bool Renderer::bind_emission(const DepthEmission& e, int slot, uint32_t channels, const float* wvp, const float* delta) {
+bool Renderer::bind_emission(const DepthEmission& e, int slot, const float* wvp, const float* delta) {
     const auto& p = emission_;
     const int slots[] = {slot, e.texture, e.addition >= 0 ? e.addition : slot};
     for (int s : slots) if (s < 0 || size_t(s) >= textures_.size()) return false;
     sceGxmSetVertexProgram(context_, p.vs);
     sceGxmSetFragmentProgram(context_, p.fs);
     for (int i = 0; i < 3; ++i) sceGxmSetFragmentTexture(context_, p.sampler[i], &textures_[size_t(slots[i])].gxm);
-    constexpr float identity[] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
     float moved[16];
     if (delta) scene_matrix_multiply(wvp, delta, moved);
     void* buffer = nullptr;
     if (sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return false;
     sceGxmSetUniformDataF(buffer, p.wvp, 0, 16, delta ? moved : wvp);
-    sceGxmSetUniformDataF(buffer, p.world, 0, 16, delta ? delta : identity);
-
-    float lights[9 * 12];
-    unsigned count = 0;
-    for (const auto& lamp : scene_lamps_) {
-        if (!(channels & lamp.channels)) continue;
-        if (count == 9) return false;
-        const LampTerms terms(lamp);
-        auto* dst = lights + count++ * 12;
-        std::copy_n(terms.place, 4, dst);
-        std::copy_n(terms.cone, 4, dst + 4);
-        std::copy_n(terms.colour, 4, dst + 8);
-    }
-    const float control[] = {e.rate, float(e.mode == DepthEmission::Shared), float(e.mode != DepthEmission::Independent), float(count)};
+    const float control[] = {e.rate, float(e.mode == DepthEmission::Shared), float(e.mode != DepthEmission::Independent)};
     const float gain[] = {e.base, e.image, e.addition >= 0 ? e.extra : 0.f, exposure_};
     buffer = nullptr;
     if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return false;
-    sceGxmSetUniformDataF(buffer, p.control, 0, 4, control);
+    sceGxmSetUniformDataF(buffer, p.control, 0, 3, control);
     sceGxmSetUniformDataF(buffer, p.gain, 0, 4, gain);
-    if (count) {
-        sceGxmSetUniformDataF(buffer, p.lights, 0, 12 * count, lights);
-        ++stats_.lamp_draws;
-    }
     return true;
 }
 #endif
@@ -5055,6 +5042,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         // Seven bits at the top: the lamp of the draw, after all the draws that have none. A surface without baked light
         // (a screen, a sky) takes no light at all.
         const int lamp = lamps_on && !masked && !scene_draw_moves(draw) && (vertex_light || lm_slot >= 0)
+                             && !(material && material->depth_emission())
                              ? lamp_for(i, scene_draw_channels(draw, lamp_surface_)) : -1;
         const uint64_t lit_key = key | uint64_t(lamp >= 0 && lamp < 127 ? lamp + 1 : 0) << 57;
         for (; mover <= last; ++mover) {
@@ -5202,9 +5190,11 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     cur_tex0 = cur_tex1 = nullptr;
                     cur_wvp_static = cur_frag_valid = false;
                     const float* delta = entry.mover >= 0 ? movers[size_t(entry.mover)].delta : nullptr;
-                    if (bind_emission(material->surface->emission, slot, scene_draw_channels(draw, lamp_surface_), wvp, delta))
+                    if (bind_emission(material->surface->emission, slot, wvp, delta)) {
                         submit(draw);
-                    continue;
+                        continue;
+                    }
+                    // A missing binding must not remove the base layer from the draw list.
                 }
                 if (const auto* mirror = lamp || masked || audit_white_diffuse || audit_no_lightmap
                                     ? nullptr : reflection_for(reflections, mirrors_.materials, draw, entry.mover)) {
@@ -5230,6 +5220,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 #endif
                 const SceGxmVertexProgram* vp = lamp ? lamp_.vertex[vertex_light].vs : vertex_light ? vertex_program_vc_ : vertex_program_lit_;
 #ifdef ME_VITA
+                if (material && material->depth_emission()) vp = emission_.base_vs;
                 const bool moving=moving_surfaces && !lamp && material && material->surface && material->surface->motion.active();
                 if (moving) {
                     vp = motion_[vertex_light].vs;
@@ -5797,6 +5788,7 @@ void Renderer::shutdown() {
 #ifdef ME_VITA
         if (emission_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, emission_.fs);
         if (emission_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, emission_.vs);
+        if (emission_.base_vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, emission_.base_vs);
         if (emission_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, emission_.fragment.id);
         if (emission_.vertex.id) sceGxmShaderPatcherUnregisterProgram(patcher_, emission_.vertex.id);
 #endif

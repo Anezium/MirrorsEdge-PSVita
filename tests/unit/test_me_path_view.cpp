@@ -40,7 +40,7 @@ Chain flat(int size, float value) {
 }
 }  // namespace
 
-TEST(me_path_view_moving_lamps_add_to_a_fading_surface_only_on_their_channels) {
+TEST(me_path_view_emission_fades_without_lamps) {
     auto scene = room();
     auto& m = scene.materials[1];
     m.flags = vita::kMaterialTwoSided | vita::kMaterialVertexLight;
@@ -51,28 +51,16 @@ TEST(me_path_view_moving_lamps_add_to_a_fading_surface_only_on_their_channels) {
     m.surface = effect;
     const auto mask = flat(4,.5f);
     View view;
-    std::vector<me::PlacedLight> lamps(2);
-    view.lamps = &lamps;
-    for (auto& lamp : lamps) {
-        lamp.channels = 8;
-        lamp.radius = 100;
-        lamp.color[0] = .25f;
-    }
     const auto red = [&] {
         auto p = draw(scene, whole(scene), [&](int) -> const Chain& { return mask; }, view, 31, 17);
         return p.rgb[(8*31+15)*3];
     };
     const float glow = decode_srgb(.5f)*.6f;
     CHECK_NEAR(red(), glow, .0001f);
-    lamps[0].channels = 2048;
-    const float gain = .25f*.75f*.75f;
-    CHECK_NEAR(red(), glow+gain, .0001f);
-    lamps[1].channels = 2048;
-    CHECK_NEAR(red(), glow+2*gain, .0001f);
-    lamps[0].origin.x = -100;
-    CHECK_NEAR(red(), glow+gain, .0001f);
-    lamps[1].origin.x = -100;
-    CHECK_NEAR(red(), glow, .0001f);
+    effect->emission.rate = .025f;
+    CHECK_NEAR(red(), 0.f, .0001f);
+    effect->emission.rate = .005f;
+    CHECK_NEAR(red(), decode_srgb(.5f)*.8f, .0001f);
 }
 
 TEST(me_path_view_adds_light_in_the_frame_of_the_console) {

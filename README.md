@@ -9,6 +9,18 @@ The original AMR renderer, deployment scripts and performance reports are not Mi
 time trial on user-supplied SP00 geometry. It uses a separate C++ controller, not the
 original tutorial scripts. No game data is included.
 
+## SP04 · Train_Ride · g29
+
+Après recuisson des scènes et des niveaux partagés, les matériaux 2764 et 2766 utilisent
+par défaut le fondu d’émission `@emit1`. Le fragment GXP compte 58 instructions primaires
+et 2 secondaires. Cette mesure statique ne donne pas le temps GPU sur console.
+
+La lumière projetée par les six fenêtres mobiles du canal 2048 reste à traiter en g30.
+Elle requiert la LightFunction 2738 (amplitude maximale observée de 0,141×),
+ScreenToLight (RVA `0x00cd2a40`), la texture 7504, la normale et le reflet du spot.
+Le réglage historique [`scene_lamps.flag`](docs/engine/rule-scene-lamps-on-walls.md)
+conserve son rôle sur les parois fixes.
+
 ## Origine du fork
 
 Ce dépôt est un fork autonome issu de la branche vérifiée `amr/ps3-streaming-20261212` (commit `1e8d609`) du portage PS Vita d'*Alice: Madness Returns*.

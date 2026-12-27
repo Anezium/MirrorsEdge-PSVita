@@ -2268,7 +2268,7 @@ struct Cook {
         std::vector<PlacedLight> lights;
         for (const auto* source : sources)
             for (const auto& light : source->lights)
-                // Moving lamps are evaluated at the current pose in the emission program.
+                // Never bake the load-time pose of a movable light into a depth-faded surface.
                 if (meets(light, m.actor) && !(light.movable && emission_uv.count(m.first_vertex)))
                     lights.push_back(light);
         met = lights.size();

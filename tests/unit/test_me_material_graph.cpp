@@ -109,7 +109,7 @@ TEST(me_material_emission_survives_scene_slots_and_switches_off_on_unload) {
     if (!m.depth_emission()) return;
     SceneTables tables;
     tables.publish(scene, {"mask","add","base"}, {7,8,9});
-    CHECK(tables.materials().has_depth_emission());
+    CHECK(tables.materials()[0].depth_emission());
     const auto& live = tables.materials()[0].surface->emission;
     CHECK_EQ(live.texture, 7);
     CHECK_EQ(live.addition, 8);
@@ -124,7 +124,7 @@ TEST(me_material_emission_survives_scene_slots_and_switches_off_on_unload) {
     e.mode = DepthEmission::Independent;
     CHECK_NEAR(e.shade(.25f,.5f,.5f,10),2.25f,1.e-6f);
     tables.publish_levels(SceneData{},0);
-    CHECK(!tables.materials().has_depth_emission());
+    CHECK(tables.materials().size() == 0);
     for (std::string invalid : {"@emit1:0,nan,1,1,1,0,-1","@emit1:1,1,1,1,1,-1,-1","@emit1:3,1,1,1,1,0,-1",
                                 "@emit1:1,1,1,1,1,0,-1!","@emit1:0,1,1,1,1,0"}) {
         CHECK(!read_surface(invalid,m.surface,false,false));

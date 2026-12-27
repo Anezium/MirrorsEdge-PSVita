@@ -21,14 +21,12 @@ public:
         all_ = std::move(materials);
         look_.resize(all_.size());
         off_.assign(all_.size(), 0);
-        emission_ = std::any_of(all_.begin(), all_.end(), [](const auto& m) { return m.depth_emission(); });
         WornMaterial worn;
         for (size_t i = 0; i < look_.size(); ++i) {
             look_[i] = int(i);
             off_[i] = worn.parse(all_[i].name) && !worn.asked.empty();
         }
     }
-    bool has_depth_emission() const { return emission_; }
     size_t size() const { return all_.size(); }
 #ifdef AMR_TEST_SWITCHES
     void lose_looks() { look_.clear(); }
@@ -49,7 +47,6 @@ public:
     }
 
 private:
-    bool emission_ = false;
     std::vector<SceneMaterial> all_;
     std::vector<int> look_;
     std::vector<uint8_t> off_;
