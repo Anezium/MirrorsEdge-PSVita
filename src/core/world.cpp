@@ -1146,10 +1146,19 @@ Object* World::next_actor_of_class(const Class* base, size_t* next) const {
         it = actor_class_slots_.emplace(base, std::move(slots)).first;
     }
     const auto& slots = it->second;
-    auto found = std::lower_bound(slots.begin(), slots.end(), *next);
-    if (found == slots.end()) { *next = actors_.size(); return nullptr; }
-    *next = *found + 1;
-    return actors_[*found];
+    // In a sequential walk the preceding slot proves which entry is next.
+    // Only a number is shared, never an iterator or an actor. A hint from
+    // another class, world or thread is equally safe: check it against the
+    // current list. It publishes no other data, so relaxed access suffices.
+    static std::atomic<size_t> next_slot{0};
+    size_t i = next_slot.load(std::memory_order_relaxed);
+    if (!*next) i = 0;
+    else if (!i || i > slots.size() || slots[i - 1] != *next - 1)
+        i = size_t(std::lower_bound(slots.begin(), slots.end(), *next) - slots.begin());
+    if (i == slots.size()) { *next = actors_.size(); return nullptr; }
+    next_slot.store(i + 1, std::memory_order_relaxed);
+    *next = slots[i] + 1;
+    return actors_[slots[i]];
 }
 
 bool World::is_live(const Object* a) const {
@@ -2026,21 +2035,23 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         // The PC game runs at 60 Hz. At 30 Hz a falling pawn drops 50 units
         // between two ledge checks and misses grabs the PC makes, so the
         // player's fall, its move and its timers advance in 60 Hz steps.
-        const bool falls = me_fall_step > 0.f && iterating_me_actors_ && (roles & TickPawn) && is_live(a) &&
-            local_player_ && get_object(local_player_->controller(), "Pawn") == a &&
-            (get_byte(a, "Physics") == PHYS_Falling || get_byte(a, "MovementState") == 14);
-        const int steps = falls ? std::clamp(int(std::ceil(dt / me_fall_step - .01f)), 1, 4) : 1;
-        for (int step = 0; step < steps && is_live(a); ++step) {
-            float left = dt / steps;
-            do {
-                const float part = falls ? me_fall_part(*this, a, left) : left;
-                left = part < left - kMeShortStep ? left - part : 0.f;
-                if (iterating_me_actors_) pawn_physics(part);
-                if ((roles & TickPawn) && iterating_me_actors_ && is_live(a)) {
-                    perf::RootZone<perf::RootSpecial> root;
-                    me_tick_pawn_special(*this, a, part);
-                }
-            } while (left > 0.f && is_live(a));
+        if (iterating_me_actors_ && (roles & TickPawn)) {
+            const bool falls = me_fall_step > 0.f && is_live(a) &&
+                local_player_ && get_object(local_player_->controller(), "Pawn") == a &&
+                (get_byte(a, "Physics") == PHYS_Falling || get_byte(a, "MovementState") == 14);
+            const int steps = falls ? std::clamp(int(std::ceil(dt / me_fall_step - .01f)), 1, 4) : 1;
+            for (int step = 0; step < steps && is_live(a); ++step) {
+                float left = dt / steps;
+                do {
+                    const float part = falls ? me_fall_part(*this, a, left) : left;
+                    left = part < left - kMeShortStep ? left - part : 0.f;
+                    pawn_physics(part);
+                    if (is_live(a)) {
+                        perf::RootZone<perf::RootSpecial> root;
+                        me_tick_pawn_special(*this, a, part);
+                    }
+                } while (left > 0.f && is_live(a));
+            }
         }
         if ((roles & TickHelicopter) && is_live(a)) me_tick_helicopter(*this, a, dt);
         if ((roles & TickAnchor) && is_live(a)) me_tick_dynamic_anchor(*this, a);

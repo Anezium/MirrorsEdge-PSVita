@@ -1521,7 +1521,14 @@ TEST(particle_life_rebinds_replay_state_after_linker_generation) {
 }
 
 TEST(particle_life_visual_axes_reuse_tracks_live_owner_and_component) {
-    auto* f = fixture();
+    Fixture me;
+    Fixture* f = nullptr;
+    if (const char* pack = std::getenv("ME_SIM_PERF_PACK")) {
+        CHECK(me.load(std::string(pack) + "/plain", {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame"}));
+        if (me.ok) f = &me;
+    } else {
+        f = fixture();
+    }
     if (!f) return;
     ParticleLifeConfig config;
     config.visual = true;
@@ -1543,6 +1550,8 @@ TEST(particle_life_visual_axes_reuse_tracks_live_owner_and_component) {
             if (cmd.action == VisualAction::Step) return cmd.pose;
         throw std::runtime_error("missing particle step");
     };
+    set_flag(owner, "bHidden", false);
+    set_flag(c, "HiddenGame", false);
     set_flag(c, "AbsoluteRotation", false);
     set_flag(c, "AbsoluteTranslation", false);
     put(c, "Rotation", Rot3{});
@@ -1558,10 +1567,42 @@ TEST(particle_life_visual_axes_reuse_tracks_live_owner_and_component) {
     const auto turned = step();
     CHECK_NEAR(turned.axes[0].y, 1.f, 1e-5f);
     CHECK_NEAR(turned.origin.y, 5.f, 1e-5f);
+    put(c, "Translation", Vec3{7,0,0});
+    const auto shifted = step();
+    CHECK_NEAR(shifted.origin.y, 7.f, 1e-5f);
+    const auto repeated = step();
+    CHECK(!std::memcmp(&shifted.origin, &repeated.origin, sizeof shifted.origin));
+    set_flag(c, "AbsoluteTranslation", true);
+    put(owner, "Rotation", Rot3{});
+    CHECK_EQ(step().origin.x, 7.f);
+    set_flag(c, "AbsoluteTranslation", false);
+    CHECK_EQ(step().origin.x, 23.f);
+    put(owner, "Rotation", Rot3{0,16384,0});
+    CHECK_NEAR(step().origin.y, 7.f, 1e-5f);
     set_flag(c, "AbsoluteRotation", true);
     const auto absolute = step();
     CHECK_NEAR(absolute.axes[0].x, 1.f, 1e-5f);
+    CHECK_EQ(absolute.origin.x, 23.f);
+    CHECK_EQ(absolute.origin.y, 0.f);
     put(c, "Rotation", Rot3{0,-16384,0});
     const auto local = step();
     CHECK_NEAR(local.axes[0].y, -1.f, 1e-5f);
+
+    // A static owner still sends visibility changes, without a Step.
+    set_flag(owner, "bStatic", true);
+    CHECK(!f->world->ticks_actor(owner));
+    CHECK(f->world->actor_render_visible(owner));
+    for (bool hide : {true, false}) {
+        set_flag(owner, "bHidden", hide);
+        life.tick(kDt);
+        life.take_visual_commands(commands);
+        CHECK_EQ(commands.size(), size_t(1));
+        if (commands.size() == 1) {
+            CHECK(commands[0].action == VisualAction::Show);
+            CHECK_EQ(commands[0].shown, !hide);
+        }
+    }
+    set_flag(owner, "bStatic", false);
+    CHECK(f->world->ticks_actor(owner));
+    CHECK_EQ(step().origin.x, 23.f);
 }
