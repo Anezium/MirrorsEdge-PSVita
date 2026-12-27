@@ -247,6 +247,11 @@ the visible script and lighting levels (`_Spt` and `_Lw`) in the live world and 
 `me_convoy_death_keeps_the_building_that_continue_omits` checks visibility and a pawn sweep on the next roof.
 Start earlier to test the chase across a death.
 
+Both cold starts use E2. In `Convoy_p`, `TdCheckpoint` exports 1439 (LandingAfterChase) and 1433
+(Elevator_to_Conv) list the same 14 levels. None of the 12 streaming volumes lists the building.
+The elevator start itself stands at z 4101. The sweep at (−16850, 6983) misses in both cold starts.
+The absence of the floor there matches the package lists. Only the landing has a documented PC comparison.
+
 ### Scraper
 
 The three route files and the combat commands came from `469102f51`. A separate host player used that route
@@ -271,6 +276,18 @@ checkpoint with `ME_ROUTE_SEED=1` unless specified. The observations below conce
   (`event completed 150`) still timed out at 6816, exactly as with no button. Changing only that wait to
   `event complete 150` in the input probe finished at 5001. For a real-menu run, draw the credits to the end
   or dismiss them and wait for the menu order. See [the ending](engine/rule-end-of-the-game.md).
+
+On the current automated route, the console and host both press Circle after 30 menu frames of credits.
+A title order from the menu script satisfies `event complete`. A person playing can watch the whole sequence.
+
+For a replay of the mill door, use the SP09 recipe and the real menus with seed 1. Compare the
+`stream ahead ... asked ready=` rows for the group requested by `Scraper_p` action 1191. The last
+connector of the roof stays visible through the request, even on a Rooftops restore. It can start
+preparing the five Mill levels in volume 875 while the player is still on the roof. Leave the lights
+and the connector to Main on their original triggers. Keep the helipad background on the music
+trigger because the game asks for it again after it leaves. The hints prepare private objects only.
+In the play table `stalled_ms` is the maximum over the route so far. For the door alone count consecutive
+ticks without five units of progress on the run to (−7240, −2560, 10460), as in `route::Player`.
 
 ## Chapters 5 to 7
 

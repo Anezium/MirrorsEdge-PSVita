@@ -6494,9 +6494,9 @@ TEST(me_convoy_death_keeps_the_building_that_continue_omits) {
         const auto dir = root / "sp08" / spec->provider_dir(i);
         providers.push_back(std::filesystem::exists(dir / "collision") ? dir.string() : "");
     }
-    for (bool cold : {false, true}) {
-        const std::string landing = "LandingAfterChase";
-        const std::string from = cold ? landing : "kates_convoy";
+    for (const std::string from : {"kates_convoy", "LandingAfterChase", "Elevator_to_Conv"}) {
+        const bool cold = from != "kates_convoy";
+        const std::string expected = cold ? from : "LandingAfterChase";
         auto* cp = spec->checkpoint(from);
         if (!cp) throw std::runtime_error("missing checkpoint " + from);
         const auto& levels = spec->zones.at(cp->zone);
@@ -6519,12 +6519,12 @@ TEST(me_convoy_death_keeps_the_building_that_continue_omits) {
             // Enter the landing trigger in the world that still has the roof.
             CHECK(actor_checked_far_move(w, pawn(), {-17554, 7984, 4483}));
             wait(30);
-            CHECK(game.active_checkpoint() == landing);
+            CHECK(game.active_checkpoint() == expected);
             CHECK(w.event(pawn(), "Suicide"));
             wait(125);
         }
-        CHECK(game.active_checkpoint() == landing);
-        CHECK_NEAR(w.get_vec(pawn(), "Location").z, 4480.4f, 1.f);
+        CHECK(game.active_checkpoint() == expected);
+        CHECK_NEAR(w.get_vec(pawn(), "Location").z, from == "Elevator_to_Conv" ? 4101.f : 4480.4f, 1.f);
         CHECK_EQ(game.streaming->level_visible("Convoy_Roof-Conv_slc_Building"), !cold);
         const auto floor = game.scene.collision.trace({-16850, 6983, 4400}, {-16850, 6983, 3800}, {30, 30, 91});
         CHECK_EQ(floor.hit, !cold);

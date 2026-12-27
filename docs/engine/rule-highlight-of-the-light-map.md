@@ -28,6 +28,11 @@ Also, each reflection became grey .18, whatever its cube picture shows, except f
   surface multiplies encoded colours: there the gain divides the code of the texel, not its light, or dark tones sink.
 - `me_sp01_cook --no-highlights` gives the old images, for a comparison.
 
+When SpecularColor depends only on facing, the cook integrates the product of that expression
+and the three lobes. In tangent space the reflected direction has z = N.V. The weight over the
+hemisphere is 2z dz dφ/(2π). Simpson integration in z resolves the narrow highlights at grazing
+angles. A known view still evaluates the graph in that direction.
+
 ## Why it is safe
 A baked colour and a field that the shader already multiplies: same meshes, draws and shaders, no work at run time. The gain costs
 0.3 to 0.6 MB of images per zone, because two surfaces with different gains no longer share one. Before the gain: Texture memory of a zone: E0 32,518,656 to 32,478,336 bytes,
@@ -51,6 +56,12 @@ E2 40,766,752 to 40,666,656, E6 40,596,352 to 40,567,424, E7 37,195,696 to 37,08
 - With `--no-highlights` the scene and every image of E2 are the same bytes as before.
 
 Two other values of k were tried on the same views and were worse: the median (.0494) and the mean of the square root (.0481).
+
+In Convoy_Bac, draws of `S_Tower_01_s` on StaticMeshActor_2 read materials 57 and 58.
+The specular terms are (4 × (1 − z)^7.5)^7 and (4 × (1 − z)^8.5)^5. Feeding 0.5 into the
+multiply in place of each Fresnel gave highlights of 24.65 and 6.16. The integrated contributions
+are 0.199709 and 0.020732. The dark joints use a separate material (59).
+See `me_material_graph_fresnel_and_highlight_share_the_view` and `me_material_graph_convoy_tower_window_highlights`.
 
 ## Limits and reuse
 - Five views of 82 get worse by more than .005. Two of them say nothing about this rule. `j15` (+.054): the glass door is open on the PC

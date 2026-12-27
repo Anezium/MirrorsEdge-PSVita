@@ -48,11 +48,13 @@ Scraper_Roof Scraper_Roof-Mill_Slc paced
 Scraper_Roof_Art Scraper_Roof-Mill_Spt paced
 Scraper_Roof_Aud Scraper_Roof-Mill_Aud paced
 Scraper_Roof-Mill_Aud Scraper_SL01_Mus paced
-Scraper_SL01_Mus Scraper_Mill paced
-Scraper_SL01_Mus Scraper_Mill_Art paced
-Scraper_SL01_Mus Scraper_Mill_Aud paced
-Scraper_SL01_Mus Scraper_Mill_Spt paced
-Scraper_Mill Scraper_Mill_Bac paced
+# The connector stays visible across the roof and the mill request, including a Rooftops restore.
+# Keep Heli_Bac on the later music cue for its second load, after the server room.
+Scraper_Roof-Mill_Aud Scraper_Mill paced
+Scraper_Roof-Mill_Aud Scraper_Mill_Art paced
+Scraper_Roof-Mill_Aud Scraper_Mill_Aud paced
+Scraper_Roof-Mill_Aud Scraper_Mill_Spt paced
+Scraper_Roof-Mill_Aud Scraper_Mill_Bac paced
 Scraper_Mill_Art Scraper_Mill_Lgts paced
 Scraper_Mill_Art Scraper_Mill-Main_Slc paced
 Scraper_Mill_Aud Scraper_Mill-Main_Spt paced

@@ -128,6 +128,14 @@ class SprintTest(unittest.TestCase):
     def test_arena_script_rechecks_the_voice_provider(self):
         self.assertIn("refresh", self.hints("factory")["Factory_Arena_Spt"][1])
 
+    def test_mill_group_is_prepared_while_the_roof_is_visible(self):
+        hints = self.hints("shard")
+        # The five Mill levels in Scraper_p volume 875. The connector to Main
+        # and the lights still wait for the corresponding visible Mill levels.
+        for level in ("Scraper_Mill", "Scraper_Mill_Art", "Scraper_Mill_Aud", "Scraper_Mill_Spt", "Scraper_Mill_Bac"):
+            with self.subTest(level=level):
+                self.assertEqual(hints[level], ("Scraper_Roof-Mill_Aud", ["paced"]))
+
     def test_helipad_does_not_depend_on_its_own_lights_or_the_departing_background(self):
         hints = self.hints("shard")
         # The music survives the server room restore and remains through the request.
