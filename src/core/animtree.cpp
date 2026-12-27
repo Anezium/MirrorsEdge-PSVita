@@ -1558,29 +1558,20 @@ struct AnimTreeRuntime::Impl {
     std::vector<TickEntry> tick_order;
     std::vector<TickEntry> sequence_ticks;  // the entries of tick_order that play a sequence
     // A node without weight that skips its tick keeps the same values in its
-    // object. Only the places of tick_order with a bit here are visited.
-    std::vector<uint64_t> tick_due;
+    // object. A byte per place lets the walk skip a run of idle nodes
+    // and lets a parent wake a later child with a single store.
+    std::vector<uint8_t> tick_due;
     std::vector<int> tick_place;  // node index -> place in tick_order
     uint32_t skip_zero_seen = 0;  // World::skip_zero_stores
-    void visit_all() {
-        const size_t places = tick_order.size();
-        tick_due.assign((places + 63) / 64, ~uint64_t(0));
-        if (places % 64) tick_due.back() = (uint64_t(1) << (places % 64)) - 1;
-    }
+    void visit_all() { tick_due.assign(tick_order.size(), 1); }
     void give_weight(int node, float weight) {
         weight_acc[size_t(node)] += weight;
-        if (weight == 0.f) return;
-        const auto place = size_t(tick_place[size_t(node)]);
-        tick_due[place / 64] |= uint64_t(1) << (place % 64);
+        if (weight != 0.f) tick_due[size_t(tick_place[size_t(node)])] = 1;
     }
     size_t next_due(size_t place) const {
-        for (size_t word = place / 64; word < tick_due.size(); ++word) {
-            const uint64_t bits = word == place / 64 ? tick_due[word] & (~uint64_t(0) << (place % 64)) : tick_due[word];
-            if (bits) return word * 64 + size_t(__builtin_ctzll(bits));
-        }
-        return tick_order.size();
+        while (place < tick_due.size() && !tick_due[place]) ++place;
+        return place;
     }
-    std::vector<int> tick_sequences;
     std::vector<int> group_members;
     struct SynchGroup {
         int master = -1;
@@ -2783,10 +2774,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
     }
     if (im->is_me()) {
         for (const auto& entry : im->tick_order)
-            if (im->has_sequence[size_t(entry.index)]) {
-                im->tick_sequences.push_back(entry.index);
-                im->sequence_ticks.push_back(entry);
-            }
+            if (im->has_sequence[size_t(entry.index)]) im->sequence_ticks.push_back(entry);
         const size_t places = im->tick_order.size();
         im->tick_place.assign(im->nodes.size(), 0);
         for (size_t place = 0; place < places; ++place) im->tick_place[size_t(im->tick_order[place].index)] = int(place);
@@ -4516,10 +4504,9 @@ void me_tick_anim_groups(AnimTreeRuntime::Impl* im, float dt) {
         if (group_name.none()) continue;
 
         members.clear();
-        for (int ni : im->tick_sequences) {
-            if (read_name(im->nodes[size_t(ni)], im->node_props[size_t(ni)].tick->synch_group) == group_name)
-                members.push_back(ni);
-        }
+        for (const auto& entry : im->sequence_ticks)
+            if (read_name(entry.node, entry.fields->synch_group) == group_name)
+                members.push_back(entry.index);
         if (members.empty()) continue;
 
         const auto [synch_master, notify_master] = group_masters(im, members, row);
@@ -5136,7 +5123,7 @@ void me_tick_anim_nodes(AnimTreeRuntime::Impl* im, float dt) {
         }
 
         if (!im->node_relevant[i] && !lost && read_bool(node, fields.skip_zero)) {
-            if (acc == 0.f) im->tick_due[place / 64] &= ~(uint64_t(1) << (place % 64));
+            if (acc == 0.f) im->tick_due[place] = 0;
             continue;
         }
         if (paused && !read_bool(node, fields.tick_paused)) continue;

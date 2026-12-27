@@ -798,10 +798,6 @@ void ask_steps(const PosePlan& plan, const BoneSet& bones, PoseWork& work) {
             break;
         }
     }
-    if (pose_steps_slow) return;
-    // A bind takes a bone back from the steps before it, and still writes that bone itself.
-    work.read = work.wanted;
-    for (size_t s = 0; s < plan.steps.size(); ++s) work.read[size_t(plan.steps[s].into)].add(work.steps[s]);
 }
 }  // namespace
 
@@ -809,9 +805,19 @@ void evaluate_pose(const PosePlan& plan, const BoneSet& bones, PoseWork& work, B
     ask_steps(plan, bones, work);
     const auto& reference = plan.reference->bones;
     while (work.poses.size() < size_t(plan.poses)) work.poses.push_back(std::make_unique<PoseAcc>());
-    for (size_t i = 0; i < size_t(plan.poses); ++i)
-        if (!pose_steps_slow) work.poses[i]->reset(reference.size(), work.read[i]);
-        else if (work.wanted[i].any() || !i) work.poses[i]->reset(reference.size());
+    // A Bind can write a bone that ask_steps removed from its input.
+    // Clear the contiguous weights once, including those bones, without
+    // another walk of the steps. The first contribution overwrites both channels.
+    for (size_t i = 0; i < size_t(plan.poses); ++i) {
+        auto& pose = *work.poses[i];
+        if (pose_steps_slow) {
+            if (work.wanted[i].any() || !i) pose.reset(reference.size());
+        } else if (pose.weight.size() < reference.size()) {
+            pose.reset(reference.size());
+        } else {
+            std::fill_n(pose.weight.begin(), reference.size(), 0.f);
+        }
+    }
     for (size_t s = 0; s < plan.steps.size(); ++s) {
         const auto& step = plan.steps[s];
         const auto& wanted = work.steps[s];

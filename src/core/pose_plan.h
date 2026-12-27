@@ -94,11 +94,6 @@ struct PoseAcc {
         root_yaw = 0.0f;
         root_weight = 0.0f;
     }
-    // The same for a pose that only gives and takes these bones. The others keep what they had, and nobody reads them.
-    void reset(size_t bones, const BoneSet& used) {
-        if (weight.size() < bones) pos.resize(bones), rot.resize(bones), weight.resize(bones);
-        used.each([&](size_t b) { weight[b] = 0.f; });
-    }
     void add_root(const Vec3& delta, float yaw, float w) {
         if (w <= 0.0f) return;
         root_delta.x += delta.x * w;
@@ -435,7 +430,6 @@ struct PoseWork {
     std::vector<std::unique_ptr<PoseAcc>> poses;
     std::vector<BoneSet> wanted;   // of each accumulator
     std::vector<BoneSet> steps;    // of each step
-    std::vector<BoneSet> read;     // of each accumulator: every bone that a step reads or writes there
     std::vector<BodyRows> rows;    // of each step
     std::vector<BoneXform> aim;
     std::vector<Quat> turns;       // of `aim`, each of length one
