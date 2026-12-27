@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 187)
+## Optimisations (`perf`, 188)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -203,6 +203,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Save the profile without stopping the frame](perf-profile-save-thread.md) | engine-in-game-file | vita-measured | At each new checkpoint of a chapter, the frame that reached it wrote the profile to the card. |
 | [Share forearm transforms, blend each vertex once and reuse an empty mover box](perf-forearm-and-mover-work.md) | engine-in-game-file | host-proven | The same number of skinned vertices can take more work when arm shapes change. |
 | [Share the camera transform across idle hit emitters](perf-idle-hit-sparks.md) | engine-in-game-file | host-proven | The four HUD slots each inverted the same pawn transform even when no sparks were visible. |
+| [Spread script level restarts and departure checks across display frames](perf-script-reload-slices.md) | engine-in-game-file | host-proven | A death can keep the Vita game thread busy for seconds. |
 | [Stage skeletons and face archives before binding a streamed level](perf-streamed-skeletons.md) | engine-in-game-file | host-proven | In chapter 2 on Vita the longest binding steps took 291.7 ms for figures at Waterfall and 192.5 ms for faces at Sluice. |
 | [The menus can keep their values in the file while they are closed (off without its file)](perf-menu-shelf.md) | engine-in-game-file | host-proven | In play, with every menu closed, the program held 7,259 widgets of the scenes that `TdGame` and the map of the chapter carry, also without the real menus, and 3,095 objects of the skins, the fonts and the pictures of the menu packages. |
 | [The menus use the scenes that the maps hold, and give them back when they close](perf-menu-memory.md) | engine-in-game-file | host-proven | The real menus took 8.4 MB (COMPUTED for the console) more than no menus in the prologue, while the console has about 23 MB of heap left in Flight (`docs/FLIGHT_HEAP.md`). |
@@ -672,7 +673,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Stripped PC packages and seekable MPK1 chapter archives](format-mepak.md) | game | host-proven | A staged chapter repeats packages, collision and object bodies in several zones. |
 | [What the console gets of a particle material, one picture and a line of numbers](format-particle-looks.md) | game | proposed | No particle of Mirror's Edge was drawn. |
 
-## Vita constraints (`platform`, 24)
+## Vita constraints (`platform`, 25)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -700,6 +701,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Ten languages, each from the texts, the voices and the letters of the PC game](platform-languages.md) | engine | host-proven | The PC game has ten languages in our reach. |
 | [The menus of the packages are drawn by the console with few draws and a pack of pictures](platform-interface-drawing.md) | engine | host-proven | The scenes gave a list of rectangles, but nothing on the console could draw it: no pictures, no programs, no memory plan. |
 | [A native that is missing does not end the game of a player](platform-a-missing-native-does-not-end-the-game.md) | engine-in-game-file | host-proven | One call of a native that we do not have closed the program. |
+| [Bound the Vita boot log and collect both segments](platform-bounded-boot-log.md) | engine-in-game-file | host-proven | The append-only boot log reached 623 MB on a Vita. |
 
 ## Tried or studied, not kept (`rejected`, 16)
 
