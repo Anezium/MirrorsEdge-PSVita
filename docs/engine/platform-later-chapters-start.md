@@ -3,7 +3,7 @@ title: A later chapter on the card is found by its own table
 kind: platform
 scope: engine
 status: host-proven
-commits: []
+commits: [1c6ef17b]
 files: [src/vita/me_chapter_table.h, src/vita/me_main.cpp, tests/unit/test_me_campaign.cpp]
 games: [Mirror's Edge]
 ---
