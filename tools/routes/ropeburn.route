@@ -397,19 +397,42 @@ run -4136 12150 -2052 60 6
 check subway_traintunnel 5
 
 run -4120 11960 -2052 60 6
-# Let the first train pass here and shorten the stop at the next recess.
-wait 14
-run -4500 12700 -2052 90 8
-run -4740 13300 -2040 90 8
-run -4820 14560 -2036 90 8
-run -4840 17800 -2031 90 12
-run -4900 18640 -2052 60 8
-run -5040 18720 -2052 40 6
-wait 2
-run -5200 19020 -2052 60 6
-run -5400 19320 -2036 60 6
-run -5440 23100 -2036 60 14
-run -5300 24100 -2052 60 12
+# The tunnel, on the northbound side: from recess to recess between the two tracks. Only the first car of a train
+# has a speed, and a train is 6750 long, so each point is about 6800 past the end of the next stretch: a first car
+# beyond it has taken the last car past her too. The seconds are enough to see a train that has just started. One
+# that still stands is not seen: it then needs longer to reach the end of the stretch than she does.
+until clear:-4672,19400,-2144,700,6 40
+run -4960 12500 -2052 60 6
+until clear:-4672,20800,-2144,700,6 40
+run -4760 13000 -2052 60 6
+run -4760 13850 -2052 60 6
+run -4960 14020 -2052 60 6
+until clear:-4672,22900,-2144,700,6 40
+run -4760 14450 -2052 60 6
+run -4760 15950 -2052 60 8
+run -4960 16130 -2052 60 6
+until clear:-4672,24050,-2144,700,6.2 40
+run -4760 16400 -2052 60 6
+run -4760 17080 -2052 60 6
+run -4960 17250 -2052 60 6
+until clear:-4672,25550,-2144,700,6.6 40
+run -4760 17500 -2052 60 6
+run -4800 18560 -2052 60 6
+run -4980 18760 -2052 60 6
+until clear:-4672,26900,-2144,700,6.9 40
+run -4760 19080 -2052 60 6
+run -4760 19850 -2052 60 6
+run -4960 20080 -2052 60 6
+run -4950 20230 -2052 30 6
+until clear:-4672,30700,-2144,700,8 40
+run -4800 20500 -2052 90 6
+run -4800 23230 -2052 60 12
+run -4980 23370 -2052 60 6
+until clear:-4672,30700,-2144,700,8 40
+run -4900 23560 -2052 60 6
+run -5110 23800 -2052 30 6
+until clear:-5440,17200,-2120,700,5 40
+run -5210 24060 -2052 40 12
 face -5144 24224 2
 go jump 21 -5144 24224 -1950 4
 ascend -1700 12
@@ -417,6 +440,8 @@ event ground 3
 run -5050 24384 -1699 25 6
 wait 0.4
 face -5500 24384 2
+# The bar is above the southbound track. With a train below she lands on its roof.
+until clear:-5440,17400,-2120,700,5 40
 run -5150 24384 -1699 20 5
 go jump 60 -5444 24330 -1560 3 straight
 swing -5830 24340 -1570 80 6
