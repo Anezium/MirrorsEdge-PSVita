@@ -4,7 +4,7 @@ kind: perf
 scope: engine-in-game-file
 status: host-proven
 commits: [c3cd49950]
-files: [src/core/linker.cpp, src/core/linker.h, src/core/streaming.cpp, src/core/streaming.h, src/core/me_sp01.cpp, src/core/me_sp01.h, tests/unit/test_streaming.cpp, tests/unit/test_me_respawn_reload.cpp, tests/unit/test_me_campaign.cpp]
+files: [src/core/departures.h, src/automation/vita_route.h, src/core/linker.cpp, src/core/linker.h, src/core/streaming.cpp, src/core/streaming.h, src/core/me_sp01.cpp, src/core/me_sp01.h, tests/unit/test_streaming.cpp, tests/unit/test_me_respawn_reload.cpp, tests/unit/test_me_campaign.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -26,42 +26,70 @@ The linker keeps a cursor over the missing instances and returns the original ta
 Each member transfers separately. As in the synchronous loader, new providers receive slots before the missing
 instances of retained packages. Callbacks use descriptor order. The complete group creates inherited meshes before any
 BeginPlay callback can create another component. The level flags change together before the first notification.
-The outgoing dependency walk keeps its visited slots, work list and layouts until the final clear. It tests the
-clock every 16 visits. Each display frame can resume the same walk while the world clock stays still.
+Before VitaRoute consumes an input, the session checks the pending live script restart as well as an already
+active job. On the first presentation frame the previous code consumed one input before tick created the job.
+
+At streaming initialization the linker groups strongly connected permanent fields with an iterative Tarjan
+walk. Every entry into such a group reaches all its fields and all their outgoing edges. The index also records
+the possible foreign packages of each permanent provider, including references through synthetic objects.
+An edge into a departing package or an unreadable field leaves that provider open.
+
+At a departure the walk starts with the actual retained exports. It expands each reached group once and
+keeps the packages it has actually reached. Once every permanent provider reached has all its possible
+targets in this set, traversing its remaining instances cannot add a provider. The walker still checks
+local pins and providers outside the index. If the set remains open the walker can resume after the
+original work or time budget. No code advances the world across a partially checked clear.
 
 ## Why it is safe
-The source and table checks, provider revision, retained fields, alias order and VM safe point still apply.
-Private instances receive IDs only at transfer. The world, VM and linker release references in a single clear.
-Later frames reclaim the unreachable memory. The checkpoint callback requires every selected level and collision.
+Only stable fields participate in the components. A new cross-package store outside the known targets or
+a bulk store of unknown references opens the bound. Removing an edge can only make an upper bound looser.
+An upper bound alone never retains an object. Check mode compares the final providers with an independent
+full traversal from the same pins before the world changes. The linker discards the index if a permanent
+package leaves. The provider revision, source and table checks, retained fields, alias order and VM safe
+point still apply. One logical clear returns the slots, followed by deferred memory reclamation.
 
 ## Proof
-`me_departure_dependency_budget_and_repeated_reclaim` follows a cyclic graph to a foreign provider with changing
-budgets, then reclaims and reloads the package eight times and checks slot reuse.
-`me_campaign_cranes_departure_keeps_the_level_until_the_last_check` uses the retail chapter table and both SP03 maps.
-It compares the order of returned slots and the retained provider list with the synchronous clear.
-`me_respawn_reload_peak_and_checkpoint` compares the same Flight death through both paths, including the checkpoint,
-the world state, the peak number of transfers per tick, the single publication and the elapsed peak. Starting each
-level separately changed 375 rows in Office. Grouped startup matched all 163,527 objects and 9,035,496 property
-values. Chase and Avenue also matched after restoring provider order. Each held tick advances the mixer by
-1,600 stereo frames at 48 kHz while the world keeps the same frame.
+The Cranes case loads real SP03 packages and compares 50 departures and returns per level against the
+untimed path. It checks slot order and retained providers every cycle and compares whole-world rows at
+the first and fiftieth detach and return. One extra cycle forces a one-record step, requests the same
+level during the unfinished walk and compares the world after its return. A new reference between
+permanent packages tests invalidation and its removal against the full graph.
+
+The Flight case compares three successive deaths at each checkpoint. Every held tick preserves the world
+frame, advances the mixer by 1,600 stereo frames and is announced to the route before input. The first
+hold failed this last check on all nine deaths at 53ef7492d. The tests compare the checkpoint, every
+object and its properties with immediate reload and require one group publication and at most one
+transfer per timed tick. Both cases reject script, event, streaming and missing-native errors.
 
 ## Gain
-Host (Linux Release, one paired run) reduced the peak from three or four transfers to one.
+Host MEASURED on Linux Release, with 8,192 records and an 18 ms target on both sides. One run at
+53ef7492d and one after the change. The first departure of each series includes hide and clear. The
+Flight rows sum three consecutive deaths per checkpoint, with the highest single tick of the three.
+Total is the sum of elapsed tick times for the operation, including held ticks and transfers. The harness
+does not pace display frames. There is no sleep between ticks. Counts therefore vary with reader scheduling
+and are not a prediction of fade duration. Avenue had more held ticks despite less elapsed work.
 
-| Case | Immediate peak (µs) | Sliced peak (µs) |
-|---|---:|---:|
-| Office_AfterCS | 142,114 | 27,308 |
-| Chase_SoftLanding | 125,911 | 22,415 |
-| Avenue | 140,042 | 40,381 |
-| Cranes_Off_Spt departure | 23,265 | 1,169 |
-| Cranes_Roof_Spt departure | 36,998 | 721 |
+| Case | Held frames before | After | Peak before (µs) | After (µs) | Total before (µs) | After (µs) |
+|---|---:|---:|---:|---:|---:|---:|
+| Cranes_Off_Spt | 7 | 0 | 3,942 | 1,514 | 22,507 | 2,077 |
+| Cranes_Roof_Spt | 7 | 0 | 4,586 | 1,494 | 25,587 | 1,953 |
+| Office_AfterCS ×3 | 218 | 209 | 42,935 | 22,953 | 827,152 | 394,085 |
+| Chase_SoftLanding ×3 | 76 | 73 | 29,561 | 21,609 | 500,749 | 341,694 |
+| Avenue ×3 | 199 | 215 | 53,395 | 41,838 | 966,166 | 628,996 |
 
-Flight used 8,192 records and a 4 ms target. The comparison also passed with the package worker and
-`ME_GC=check`. The two Cranes tests limited each step to 256 visits and a 1 ms target. Their walks visited
-65,364 and 65,312 objects respectively. The timing varies with host load and file caching.
-Vita measurements after this change are pending.
+The two first walks fell from 65,364 and 65,312 visits to 1,101 and 1,052. No normal departure
+held a frame in either 50-cycle Release series. The extra interrupted cycle deliberately yielded.
+On the same new binary the immediate Flight control held no presentation frames. Its peaks were
+132,402, 86,604 and 180,584 µs and its totals 346,730, 257,140 and 526,031 µs respectively.
+The sliced paths transferred at most one level per tick, versus three, three and four immediately.
+
+The same retail cases passed under Clang ASan with leak detection and ME_GC=check. With the unoptimized
+instrumented build the additional full verification consumed the budget and both first departures held one
+frame. Vita timings after this change require a console trace.
 
 ## Limits and reuse
-An individual property, alias resolution, the logical clear and the two startup passes are indivisible. A deadline
-is a yield target. Total time behind the fade and audio underruns require a console trace. The lines
-`stream dependencies` and `script levels reloaded` record slice counts and peak work in microseconds.
+The index is constructed at level tracking startup. It uses temporary graph storage there and retains
+the membership labels, provider sets and exits. New reference stores must use the departure barriers.
+Small or unindexed components use the regular walk. An individual property, alias resolution, the logical
+clear and the two startup passes are indivisible. A deadline is a yield target. Total time behind the
+fade and audio underruns require a console trace.

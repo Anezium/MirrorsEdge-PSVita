@@ -353,8 +353,9 @@ public:
         uint64_t revision = 0;
         const Package* package = nullptr;
         size_t visited = 0;
+        uint32_t expanded = 0;
         void begin(const Linker& lk, const Package& from, const ObjectSet& pins);
-        bool step(const Linker& lk, size_t allowance, uint64_t deadline = 0);
+        bool step(const Linker& lk, size_t allowance, uint64_t deadline = 0, bool indexed = true);
     };
     bool package_detached(const std::string& name) const;
     bool preflight_field_detach(const std::string& name, FieldDetach& split, std::string* error) const;
@@ -508,6 +509,7 @@ private:
     friend class Streaming;
     friend class Vm;
     friend void remember_references(Object* owner);
+    friend void note_provider_store(Object* owner, const Object* target);
     // Both steps at once. Streaming validates each instance-only package
     // before detaching its actors.
     void collect_unloaded_packages(const std::vector<std::string>& names,
@@ -524,6 +526,11 @@ private:
         bool foreign = false;  // one of them can leave before the package does
     };
     struct MetadataWalk;
+    // Strongly connected components of fixed fields and conservative
+    // package bounds. Neither stores a pointer to a removable export.
+    struct FieldIndex;
+    std::unique_ptr<FieldIndex> field_index_;
+    void index_fields();
     struct PackageLinks {
         std::vector<Object*> exports;
         std::vector<Object*> imports;

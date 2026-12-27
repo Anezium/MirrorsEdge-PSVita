@@ -130,6 +130,8 @@ public:
     bool tick(const PadSample& pad);
     // The next tick will give its time to the levels and leave the world alone.
     bool awaits_levels() const;
+    // The automatic player samples input before tick starts a pending restart.
+    bool route_waiting();
     // The last tick did.
     bool world_held() const { return hold_.active || streaming_held_; }
     bool player_view(PlayerCameraPOV& view, std::string& error) const;

@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstring>
+#include <memory>
+#include <string_view>
 #include <csignal>
 #include <cstdlib>
 #include <exception>
@@ -128,7 +131,8 @@ class CardLog {
 public:
     CardLog(std::FILE* card, bool gather, const char* path, size_t limit, bool synchronous)
         : card_(card), gather_(gather), path_(limit ? path : ""), previous_(limit ? path_ + ".prev" : ""),
-          limit_(limit), synchronous_(synchronous) {}
+          limit_(limit), synchronous_(synchronous),
+          prefix_(limit && !synchronous ? new char[kPrefix] : nullptr) {}
 
     bool print(const char* text, size_t size) {
         // The inline diagnostic mode can be called from the render thread.
@@ -172,6 +176,45 @@ public:
 private:
     static constexpr size_t kBlock = 16 << 10, kMost = 1 << 20;
     static constexpr unsigned kCloseMs = 10000;
+    // The launch receipt, probe, route and switches precede gameplay. Freeze
+    // complete lines only, even when a write ends in the middle of one.
+    static constexpr size_t kPrefix = 32 << 10;
+    void remember(const char* text, size_t size) {
+        if (!prefix_ || used_ >= kPrefix || rotating_) return;
+        std::memcpy(prefix_.get() + used_, text, std::min(size, kPrefix - used_));
+    }
+    void rotate() {
+        // A previous short write invalidates the offset. Keep the last good
+        // segment intact and append diagnostics to this one until close.
+        if (failed_) return;
+        rotating_ = true;
+        if (std::fclose(card_)) failed_ = true;
+        card_ = nullptr;
+#ifdef __vita__
+        // The card filesystem cannot rename over an existing directory entry.
+        if (!failed_) std::remove(previous_.c_str());
+#endif
+        if (!failed_ && !std::rename(path_.c_str(), previous_.c_str())) {
+            card_ = std::fopen(path_.c_str(), "wb");
+            if (card_) {
+                used_ = 0;
+                const std::string_view start(prefix_.get(), std::min(kPrefix, limit_ / 2));
+                const auto bytes = start.rfind('\n') + 1;
+                if (start.substr(0, 14) == "MEDG00001 boot" && bytes && bytes + 48 < limit_) {
+                    char marker[48];
+                    const auto n = size_t(std::snprintf(marker, sizeof marker, "boot continuation bytes=%zu\n", bytes));
+                    if (std::fwrite(start.data(), 1, bytes, card_) != bytes ||
+                        std::fwrite(marker, 1, n, card_) != n) failed_ = true;
+                    used_ = bytes + n;
+                }
+                return;
+            }
+            // If creating the new segment failed, recover the original name.
+            std::rename(previous_.c_str(), path_.c_str());
+        }
+        failed_ = true;
+        card_ = std::fopen(path_.c_str(), "ab");
+    }
     void write() {
         sync_.lock();
         writing_.clear();
@@ -180,21 +223,13 @@ private:
         sync_.unlock();
         size_t at = 0;
         while (card_ && at < writing_.size()) {
-            if (limit_ && used_ == limit_) {
-                if (std::fclose(card_)) failed_ = true;
-                card_ = nullptr;
-                std::remove(previous_.c_str());
-                if (failed_ || std::rename(path_.c_str(), previous_.c_str())) {
-                    failed_ = true;
-                    break;
-                }
-                card_ = std::fopen(path_.c_str(), "wb");
-                if (!card_) break;
-                used_ = 0;
-            }
+            if (limit_ && used_ == limit_ && !failed_) rotate();
+            if (!card_) break;
+            if (failed_) std::clearerr(card_);
             const auto left = writing_.size() - at;
-            const auto bytes = limit_ ? std::min(left, limit_ - used_) : left;
+            const auto bytes = limit_ && !failed_ ? std::min(left, limit_ - used_) : left;
             const auto n = std::fwrite(writing_.data() + at, 1, bytes, card_);
+            remember(writing_.data() + at, n);
             used_ += n;
             at += n;
             if (n != bytes) { failed_ = true; break; }
@@ -206,6 +241,8 @@ private:
     const std::string path_, previous_;
     const size_t limit_;
     const bool synchronous_;
+    std::unique_ptr<char[]> prefix_;
+    bool rotating_ = false;
     size_t used_ = 0;
     bool failed_ = false;  // of the thread of the card until close has waited for it
     WorkerSync sync_{true};

@@ -1827,6 +1827,26 @@ struct Playing {
 
 }  // namespace
 
+struct Linker::FieldIndex {
+    explicit FieldIndex(const Linker& lk) : plays(lk) {}
+    const Playing plays;  // Permanent class pointers, also used on the store barrier.
+    struct Group {
+        std::vector<Package*> providers;
+        std::vector<Object*> exits;
+    };
+    struct Bounds {
+        std::vector<Package*> targets;
+        bool open = false;
+    };
+    std::unordered_map<Package*, Bounds> bounds;
+    std::vector<bool> synthetic;
+    std::vector<Group> groups;
+    std::vector<uint8_t> member;
+    uint32_t mask(uint32_t id) const {
+        return id < member.size() && member[id] ? 1u << (member[id] - 1) : 0;
+    }
+};
+
 // Everything that classes require: a different provider's script or defaults
 // can require an asset in a package even without an import by path.
 struct Linker::MetadataWalk {
@@ -1876,6 +1896,128 @@ void Linker::index_code(const std::vector<std::string>& levels) {
         link.code = metadata_roots(link);
         link.code_read = link.permanent = true;
     }
+}
+
+// Fields are immutable after linking, except that a reference to a level
+// can be cleared. Collapse cycles of permanent fields once, leaving every
+// other target (including defaults) for the live walk.
+void Linker::index_fields() {
+    field_index_.reset();
+    if (!uses_index() || profile() != GameProfile::MirrorsEdge) return;
+    auto index = std::make_unique<FieldIndex>(*this);
+    const auto& plays = index->plays;
+    struct Node { uint32_t first = 0, order = 0, low = 0; };
+    std::vector<Node> nodes(objects_.size() + 1);
+    std::vector<uint32_t> edges;
+    ReferenceCleaner layout;
+    // Keep an upper bound on the providers reachable from ANY object of
+    // a permanent package. Include synthetic objects along the way. Read
+    // the field bytecode only once for both the bound and the graph.
+    std::vector<uint32_t> marked(objects_.size());
+    index->synthetic.resize(objects_.size());
+    std::vector<Object*> synthetic;
+    Package* pkg = nullptr;
+    FieldIndex::Bounds* bound = nullptr;
+    bool fixed = false;
+    const ReferenceCleaner::Visitor edge = [&](Object* ref) {
+        if (!ref || !ref->id) return;  // Playing excludes objects without slots.
+        if (ref->package && !links_[ref->package->link_slot_].permanent) {
+            bound->open = true;
+            fixed = false;
+            return;
+        }
+        if (fixed) edges.push_back(ref->id);
+        if (ref->package == pkg || marked[ref->id] == pkg->link_slot_ + 1) return;
+        marked[ref->id] = uint32_t(pkg->link_slot_ + 1);
+        if (!ref->package) {
+            synthetic.push_back(ref);
+            index->synthetic[ref->id] = true;
+        } else if (std::find(bound->targets.begin(), bound->targets.end(), ref->package) == bound->targets.end()) {
+            bound->targets.push_back(ref->package);
+        }
+    };
+    for (size_t id = 1; id < objects_.size(); ++id) {
+        auto* o = objects_[id];
+        nodes[id].first = uint32_t(edges.size());
+        if (!o || !o->package || !links_[o->package->link_slot_].permanent || plays(o)) continue;
+        if (pkg != o->package) {
+            pkg = o->package;
+            bound = &index->bounds[pkg];
+        }
+        fixed = o->is_field() && !o->props && !o->state;
+        if ((o->lifetime & kHolder) || !visit_metadata(*this, o, layout, edge)) {
+            bound->open = true;
+            fixed = false;
+        }
+        if (!fixed) edges.resize(nodes[id].first);
+        fixed = false;
+        while (!synthetic.empty()) {
+            auto* ref = synthetic.back();
+            synthetic.pop_back();
+            if ((ref->lifetime & kHolder) || !visit_metadata(*this, ref, layout, edge)) bound->open = true;
+        }
+    }
+    nodes.back().first = uint32_t(edges.size());
+
+    std::vector<uint32_t>().swap(marked);
+
+    // Iterative Tarjan. A Vita thread cannot recurse through the field
+    // graph. An off-stack vertex has order UINT32_MAX and cannot lower low.
+    struct Cursor { uint32_t id, next; };
+    std::vector<Cursor> dfs;
+    std::vector<uint32_t> stack;
+    uint32_t order = 0;
+    auto push = [&](uint32_t id) {
+        nodes[id].order = nodes[id].low = ++order;
+        stack.push_back(id);
+        dfs.push_back({id, nodes[id].first});
+    };
+    index->member.resize(objects_.size());
+    for (uint32_t start = 1; start < objects_.size(); ++start) {
+        if (nodes[start].order || nodes[start].first == nodes[start + 1].first) continue;
+        push(start);
+        while (!dfs.empty()) {
+            auto& at = dfs.back();
+            auto& node = nodes[at.id];
+            if (at.next != nodes[at.id + 1].first) {
+                const auto ref = edges[at.next++];
+                if (!nodes[ref].order) push(ref);
+                else node.low = std::min(node.low, nodes[ref].order);
+                continue;
+            }
+            const auto root = at.id;
+            dfs.pop_back();
+            if (!dfs.empty()) {
+                auto& parent = nodes[dfs.back().id];
+                parent.low = std::min(parent.low, node.low);
+            }
+            if (node.low != node.order) continue;
+            size_t first = stack.size();
+            do { nodes[stack[--first]].order = UINT32_MAX; } while (stack[first] != root);
+            // Small components need no persistent storage. The per-scan
+            // mask has one bit per indexed component.
+            if (stack.size() - first >= 256 && index->groups.size() < 32) {
+                auto& group = index->groups.emplace_back();
+                const auto label = uint8_t(index->groups.size());
+                for (auto k = first; k < stack.size(); ++k) index->member[stack[k]] = label;
+                std::vector<uint8_t> added(objects_.size()), providers(packages_.size());
+                for (auto k = first; k < stack.size(); ++k) {
+                    const auto id = stack[k];
+                    auto* pkg = objects_[id]->package;
+                    if (!providers[pkg->link_slot_]) group.providers.push_back(pkg);
+                    providers[pkg->link_slot_] = 1;
+                    for (auto e = nodes[id].first; e < nodes[id + 1].first; ++e) {
+                        const auto ref = edges[e];
+                        if (index->member[ref] == label || added[ref]) continue;
+                        added[ref] = 1;
+                        group.exits.push_back(objects_[ref]);
+                    }
+                }
+            }
+            stack.resize(first);
+        }
+    }
+    if (!index->groups.empty()) field_index_ = std::move(index);
 }
 
 void Linker::note_foreign_code(size_t index) const {
@@ -2108,7 +2250,7 @@ void Linker::DependencyScan::begin(const Linker& lk, const Package& from, const 
     package = &from;
     revision = lk.binding_revision();
     seen.resize(lk.objects().size());
-    const Playing plays(lk);
+    const Playing plays = lk.field_index_ ? lk.field_index_->plays : Playing(lk);
     for (auto* o : pins) {
         if (plays(o)) continue;
         seen[o->id] = 1;
@@ -2116,21 +2258,54 @@ void Linker::DependencyScan::begin(const Linker& lk, const Package& from, const 
     }
 }
 
-bool Linker::DependencyScan::step(const Linker& lk, size_t allowance, uint64_t deadline) {
+bool Linker::DependencyScan::step(const Linker& lk, size_t allowance, uint64_t deadline, bool indexed) {
     if (!package) return true;
     if (revision != lk.binding_revision()) throw std::logic_error("providers changed during detach");
     ArrivalZone zone(ArrivalPhase::Detach);
-    const Playing plays(lk);
+    const auto* index = indexed && lk.uses_index() ? lk.field_index_.get() : nullptr;
+    const Playing plays = index ? index->plays : Playing(lk);
+    // The live walk proves a lower bound. Once every possible outgoing
+    // package of every reached permanent provider has actually been seen,
+    // none of their remaining instances can add a provider. We still visit
+    // all local pins, synthetic objects and nonpermanent providers.
+    size_t tested = SIZE_MAX;
+    bool closed = false;
+    const auto covered = [&](Package* pkg) {
+        if (!index || !pkg || pkg == package || !index->bounds.count(pkg)) return false;
+        if (tested != providers.size()) {
+            tested = providers.size();
+            closed = true;
+            for (auto* dep : providers) {
+                const auto it = index->bounds.find(dep);
+                if (it == index->bounds.end()) continue;
+                if (it->second.open || std::any_of(it->second.targets.begin(), it->second.targets.end(),
+                        [&](Package* p) { return !providers.count(p); })) {
+                    closed = false;
+                    break;
+                }
+            }
+        }
+        return closed;
+    };
     ReferenceCleaner::Visitor hold = [&](Object* o) {
-        if (!o || (o->id && seen[o->id]) || plays(o)) return;
+        if (!o || (o->id && seen[o->id]) || (index && (expanded & index->mask(o->id))) || plays(o)) return;
         seen[o->id] = 1;
         if (o->package && o->package != package) providers.insert(o->package);
         work.push_back(o);
+        // Visit the large code components first to establish that bound.
+        if (index && !index->mask(o->id) && work.size() > 1) std::swap(work.front(), work.back());
     };
     while (!work.empty() && allowance) {
         auto* o = work.back();
         work.pop_back();
-        if (!visit_metadata(lk, o, layouts, hold))
+        if (covered(o->package)) continue;
+        if (const auto mask = index ? index->mask(o->id) : 0) {
+            if (expanded & mask) continue;
+            expanded |= mask;
+            const auto& group = index->groups[index->member[o->id] - 1];
+            for (auto* dep : group.providers) if (dep != package) providers.insert(dep);
+            for (auto* exit : group.exits) hold(exit);
+        } else if (!visit_metadata(lk, o, layouts, hold))
             throw std::runtime_error("invalid dependency bytecode: " + o->path());
         --allowance;
         ++visited;
@@ -2354,6 +2529,13 @@ bool Linker::collect_plan(World& world, const std::string& name, std::string* er
             catch (const std::runtime_error& e) { return detach_error(error, e.what()); }
         } else if (!scan.work.empty() || (scan.package && (scan.package != pkg || scan.revision != binding_revision_)))
             return detach_error(error, "stale or unfinished detach: " + name);
+        if (collector_ == Collector::Check && scan.package && field_index_) {
+            DependencyScan full;
+            full.begin(*this, *pkg, split.pinned);
+            full.step(*this, SIZE_MAX, 0, false);
+            if (full.providers != scan.providers)
+                throw std::logic_error("ME_GC=check: different metadata providers for " + name);
+        }
         shared_walk_.reset();
         if (profile() != GameProfile::MirrorsEdge || split.removable.count(world.world_info()))
             return detach_error(error, "expected a streamed ME sublevel: " + name);
@@ -2638,8 +2820,30 @@ void remember_references(Object* owner) {
     if (Linker::tracker_) Linker::tracker_->remember(owner);
 }
 
+// A removed edge can only make an upper bound looser. An added edge
+// outside it, or a bulk copy of unknown targets, disables that bound.
+// Stores into gameplay objects cannot affect a metadata walk.
+void note_provider_store(Object* owner, const Object* target) {
+    auto* lk = Linker::tracker_;
+    if (!lk || !lk->field_index_ || lk->object(owner->id) != owner) return;
+    auto& bounds = lk->field_index_->bounds;
+    if (!owner->package) {
+        // A placeholder can be reachable through several packages.
+        const auto& synthetic = lk->field_index_->synthetic;
+        if (owner->id < synthetic.size() && synthetic[owner->id])
+            for (auto& entry : bounds) entry.second.open = true;
+        return;
+    }
+    const auto it = bounds.find(owner->package);
+    if (it == bounds.end() || it->second.open) return;
+    auto& bound = it->second;
+    if (target && std::find(bound.targets.begin(), bound.targets.end(), target->package) != bound.targets.end()) return;
+    if (!lk->field_index_->plays(owner)) bound.open = true;
+}
+
 void Linker::remember(Object* owner) {
     if (!owner || (owner->lifetime & (kHolder | kLeft))) return;
+    if (owner->id && !(owner->lifetime & kMayLeave)) note_provider_store(owner, nullptr);
     owner->lifetime |= kHolder;
     holders_.push_back(owner);
     // Copies of a struct's defaults are not reported one by one.
@@ -2668,7 +2872,9 @@ void Linker::forget_holders() {
 void Linker::note_import(size_t package, const Object* target) {
     if (!tracks_ || !target) return;
     // A placeholder stays for the session, its outer need not.
-    if (target->synthesized) note_reference(const_cast<Object*>(target), target->outer);
+    // Reading a placeholder import does not add a new metadata edge.
+    if (target->synthesized && target->outer && can_outlive(target, target->outer))
+        remember(const_cast<Object*>(target));
     const Package* provider = target->package;
     if (!(target->lifetime & kMayLeave) || !provider || provider == packages_[package].get()) return;
     auto& uses = links_[package].uses;
@@ -2791,6 +2997,7 @@ void Linker::track_departures(const std::vector<std::string>& levels, Vm& vm) {
         if (link.uses.empty() && !link.may_leave && (!info || packages_[i].get() != info->package)) continue;
         for (Object* o : link.exports) if (o && holds_departing(o)) remember(o);
     }
+    index_fields();
 }
 
 bool Linker::clear_scripts(Struct* s) {
@@ -2933,6 +3140,9 @@ void Linker::clear_departed(const std::vector<std::string>& names, const ObjectS
     for (size_t n = 0; n < names.size(); ++n)
         for (size_t i = 0; i < packages_.size() && at[n] == SIZE_MAX; ++i)
             if (packages_[i]->name() == names[n]) at[n] = i;
+
+    for (const auto i : at)
+        if (i != SIZE_MAX && links_[i].permanent) field_index_.reset();
 
     // The departing slots, per name. A package lists its own; the walk has to
     // find them.

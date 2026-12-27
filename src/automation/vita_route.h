@@ -53,7 +53,7 @@ public:
     }
     std::string left_out() const { return report.left_out_line(); }
     PadSample next(Sp01VitaSession& game) {
-        if (game.story().awaits_levels()) {  // no game time passes, so the route does not move on
+        if (game.story().route_waiting()) {  // no game time passes, so the route does not move on
             PadSample idle{};
             idle.dt = 1.f / 30;
             return idle;

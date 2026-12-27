@@ -7,6 +7,8 @@
 #include <thread>
 #include <vector>
 #ifndef _WIN32
+#include <csignal>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -702,6 +704,87 @@ TEST(me_boot_log_truncates_and_bounds_even_one_large_batch) {
         CHECK_EQ(closed, 0);
     }
 }
+
+#ifndef _WIN32
+TEST(me_boot_log_repeats_launch_across_ten_segments) {
+    amrtest::TempDir root("card-rotate-XXXXXX");
+    const auto path = root.path + "/boot.log";
+    const std::string start = "MEDG00001 boot v536/43 log=bounded\nbuild receipt: 123\n"
+        "frame probe: ux0:data/me/frames/123.bin\nFlight window Office frames=1800\n";
+    const std::string marker = "boot continuation bytes=" + std::to_string(start.size()) + "\n";
+    auto* log = open_boot_log(path.c_str(), false);
+    CHECK(log);
+    if (!log) return;
+    for (char c : start) std::fputc(c, log);
+    const std::string block(1 << 19, 'x');
+    for (int i = 0; i < 39; ++i) {
+        CHECK_EQ(std::fwrite(block.data(), 1, block.size(), log), block.size());
+        CHECK(finish_card_log(log, 10000));
+        if (i < 4) continue;
+        for (const auto& file : {path, path + ".prev"}) {
+            std::ifstream in(file, std::ios::binary);
+            std::string prefix(start.size() + marker.size(), '\0');
+            in.read(prefix.data(), prefix.size());
+            CHECK(prefix.substr(0, start.size()) == start);
+            if (i >= 8 || file == path) CHECK(prefix == start + marker);
+            CHECK(std::filesystem::file_size(file) <= (2u << 20));
+        }
+    }
+    std::fputs("\nFlight window complete\n", log);
+    CHECK_EQ(std::fclose(log), 0);
+    const auto tail = read_bytes(path);
+    CHECK(std::string(tail.begin(), tail.end()).find("Flight window complete\n") != std::string::npos);
+}
+
+TEST(me_boot_log_continues_when_previous_is_locked) {
+    amrtest::TempDir root("card-locked-XXXXXX");
+    const auto path = root.path + "/boot.log", previous = path + ".prev";
+    auto* log = open_boot_log(path.c_str(), false, 16);
+    CHECK(log);
+    if (!log) return;
+    // POSIX advisory locks do not prevent rename. A nonempty directory
+    // refuses both unlink and replacement, even when running as root.
+    std::filesystem::create_directory(previous);
+    write_bytes(previous + "/locked", {'x'});
+    std::fputs("abcdefghijklmnopafter\n", log);
+    CHECK(finish_card_log(log, 5000));
+    std::fputs("later\n", log);
+    CHECK(std::fclose(log) != 0);
+    const auto bytes = read_bytes(path);
+    CHECK(std::string(bytes.begin(), bytes.end()) == "abcdefghijklmnopafter\nlater\n");
+    CHECK(std::filesystem::exists(previous + "/locked"));
+}
+
+TEST(me_boot_log_keeps_previous_after_transient_write_error) {
+    amrtest::TempDir root("card-short-XXXXXX");
+    const auto path = root.path + "/boot.log";
+    auto* log = open_boot_log(path.c_str(), false, 16);
+    CHECK(log);
+    if (!log) return;
+    std::fputs("abcdefghijklmnopgood", log);
+    CHECK(finish_card_log(log, 5000));
+    // Let the card accept only four bytes, then lift the restriction
+    // before the next batch. fflush on the card thread reports EFBIG.
+    struct rlimit saved{};
+    CHECK_EQ(getrlimit(RLIMIT_FSIZE, &saved), 0);
+    auto limit = saved;
+    limit.rlim_cur = 4;
+    const auto handler = std::signal(SIGXFSZ, SIG_IGN);
+    CHECK_EQ(setrlimit(RLIMIT_FSIZE, &limit), 0);
+    std::fputs("bad\n", log);
+    const bool drained = finish_card_log(log, 5000);
+    const int restored = setrlimit(RLIMIT_FSIZE, &saved);
+    std::signal(SIGXFSZ, handler);
+    CHECK(drained && !restored);
+    std::fputs("abcdefghijklmnopqrstuv\n", log);
+    CHECK(finish_card_log(log, 5000));
+    std::fputs("last\n", log);
+    CHECK(std::fclose(log) != 0);
+    const auto bytes = read_bytes(path), previous = read_bytes(path + ".prev");
+    CHECK(std::string(bytes.begin(), bytes.end()) == "goodabcdefghijklmnopqrstuv\nlast\n");
+    CHECK(std::string(previous.begin(), previous.end()) == "abcdefghijklmnop");
+}
+#endif
 
 TEST(card_log_gathers_lines_and_never_keeps_them) {
     amrtest::TempDir root("card-gather-XXXXXX");

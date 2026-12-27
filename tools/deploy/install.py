@@ -57,6 +57,26 @@ def launch_log(console, offset=0):
     """Reassemble a bounded launch, or apply the saved offset to an older append-only build."""
     data = console.get("boot.log") or b""
     header = b"MEDG00001 boot"
+
+    def split(segment):
+        match = re.search(rb"^boot continuation bytes=(\d{1,5})\n", segment[:(32 << 10) + 48], re.M)
+        if not match or match.start() != int(match[1]):
+            return b"", segment
+        return segment[:match.start()], segment[match.end():]
+
+    prefix, tail = split(data)
+    if prefix and re.match(rb"MEDG00001 boot [^\n]* log=bounded\r?\n", prefix):
+        previous = console.get("boot.log.prev") or b""
+        if not previous.startswith(prefix):
+            raise Refused("incomplete boot log, mismatched launch header")
+        old_prefix, body = split(previous)
+        if old_prefix:
+            # At least three segments. The first line of the retained tail
+            # may start in a discarded segment. Never splice it into the header.
+            if old_prefix != prefix:
+                raise Refused("incomplete boot log, mismatched continuation")
+            return prefix + body + tail
+        return previous + tail
     if data and header not in data:
         previous = console.get("boot.log.prev") or b""
         if not re.match(rb"MEDG00001 boot [^\n]* log=bounded\r?\n", previous):

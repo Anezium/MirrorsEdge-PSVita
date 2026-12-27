@@ -2706,6 +2706,12 @@ bool Session::advance_to_playable_start(std::string& error) {
     return false;
 }
 
+bool Session::route_waiting() {
+    if (awaits_levels()) return true;
+    return streaming && streaming->sliced() && streaming->slice_time() && !white_fades_off &&
+           !script_levels_fresh_ && scene.world.frame() > 0 && reloads_scripts();
+}
+
 bool Session::awaits_levels() const {
     if (!streaming) return false;
     if (script_reload_ || streaming->checking_departure()) return true;

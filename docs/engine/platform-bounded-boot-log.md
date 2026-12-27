@@ -15,23 +15,33 @@ The main file and a second handle for story diagnostics both appended. A handle 
 continue writing the wrong segment.
 
 ## Change
-One stream starts empty at launch. The card worker splits writes at 2 MiB and retains one preceding segment in
-`boot.log.prev`. Inline diagnostics stop at one segment and report overflow. The collectors recognise the bounded
-launch marker, join both parts when necessary and still support saved offsets for older builds.
+One stream starts empty at launch. The worker keeps two 2 MiB segments, the older in `boot.log.prev`.
+The stream reserves 32 KiB once at open. The worker saves the complete lines in this prefix, including the
+launch marker, receipt, frame probe, route digest and switches. A continuation repeats them and gives their
+byte count before resuming the interrupted write. Both the repeat and its marker count towards the cap.
 
 ## Why it is safe
-Only startup and the card writer may open a segment. Even an oversized batch cannot cross the byte limit.
-If the worker cannot start, the single-segment path needs no rotation. Collection refuses a missing launch header.
+Only startup and the card writer may open a segment. Even an oversized batch is split. If the worker cannot
+start, inline diagnostics stop at one segment and report overflow. The collectors check that the current
+prefix matches the previous one and remove the duplicate and the continuation markers. Older two-part
+logs and offsets into append-only files remain readable.
+
+A short write or flush error makes the rotation offset unreliable. The worker leaves the previous file
+alone, clears the stream error before the next write, and reports the failure at close. A failed rename
+reopens the current file for append and continues the interrupted batch. If creation after a successful
+rename fails, the worker tries to restore the previous name before appending.
 
 ## Proof
-`me_boot_log_truncates_and_bounds_even_one_large_batch` starts with an old file and writes through two boundaries.
-The `BootLog` deployment case uses a memory card fixture for a split line, a lost header and legacy offsets.
-The cap test and all four existing card log tests passed on Linux. The deployment suite passed 68 tests
-and skipped one.
+The Linux card tests cover an oversized batch, ten segments, a non-replaceable previous entry and a
+transient OS write error using `RLIMIT_FSIZE`. The deployment tests compile the real card writer and feed
+its output into `install.launch_log`, `accept.collect` and `quick_console.collect`. They check the selected
+probe, a timed trial with its launch marker, a mismatched prefix and legacy offsets.
 
 ## Gain
-Host tests use 16-byte segments. Vita has at most 4 MiB across the two segments of a launch.
+Host tests cross two, three, four and ten segments with a single launch header in the collected log.
+Vita uses at most 4 MiB of card storage in normal operation. No console measurement was made.
 
 ## Limits and reuse
-The preceding segment belongs to the current launch. Collection of a complete run requires its header to survive.
-Windows host builds use a regular file and only truncate at startup. The Vita and POSIX builds use a stream callback.
+Once three segments are needed, the middle of the run is no longer available. A line at the beginning
+of the retained tail may be incomplete. An I/O error trades the cap for continued diagnostics until
+the next launch. Windows host builds use a regular file and only truncate at startup.
