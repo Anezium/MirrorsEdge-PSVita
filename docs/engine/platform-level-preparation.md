@@ -264,15 +264,23 @@ Two weak places stay in this route:
 
 A console plays without a seed and with `keep_ours`. The Ropeburn route stopped there at tick 13,323, on the console and
 on the Mac alike. The shutter of `after_scaffolding` was down before she came to it. She now passes it 51 to 57 ticks after it
-starts, out of about 80. The fight on the platform and the bars behind it were as close. A train beside
-the bars carries a trigger that hides the next bar from the search of the game, so she looks at both tracks before she lets
-go of the first. Without a seed, with seeds 1 to 4, and with the pause menus without a seed and with seed 1, all 14 plays
-reach the end, half of them with each stick setting. Two default plays die once on the way, one on the platform and one at the last ride.
+starts, out of about 80. On the console one play still missed the slide before it, 40.03 units from a point of radius 40, turned
+back and found the shutter down, so that radius is 60. A blow can push her while she turns in the platform fight, so the turn has
+5 s. A train beside the bars carries a trigger that hides the next bar from the search of the game. She looks at both tracks
+just before she lets go, and after a wait she first swings up again, because the search reaches only as far as she is fast.
 The shutter itself is right: measured from her touch of the trigger, it is at the same five heights after 49, 65, 78, 90 and
 164 ticks here and in the PC game.
-On an x86-64 host the play without a seed and with `keep_ours` ends at the same tick as on the Mac, 22,677, without a death.
-There 13 of 14 other plays reach the end without a death: five of six whole ones and eight starts at `Train_Ride`. The one that
-stops is that of line 204.
+The last version, played on an x86-64 host with the time limits doubled as on the card:
+
+| Play | Reached the end | Deaths |
+|---|---|---|
+| no seed, `keep_ours`, 22,573 ticks as on the Mac | 1 of 1 | 0 |
+| the same, 1 to 8 ticks later from line 89 on | 7 of 8 | 4 in three plays, all on the platform |
+| seed 1, both stick settings, menus and pauses | 5 of 6 | 0; the one that stops is that of line 204 |
+| `Train_Ride`, seeds 1 to 8 | 8 of 8 | 0 |
+
+The delayed play that stops (4 ticks) meets a second train on the bars and stops at line 426. The platform stays the
+place where a play dies by chance; she starts again at its checkpoint and goes on.
 
 Without the 5 s stop Kate enters the last stairwell of the atrium with little health. On an x86-64 host a
 difference of 0.1 unit from tick 16,450 on let a guard kill her in the last fall. The jump now aims at y 22100
