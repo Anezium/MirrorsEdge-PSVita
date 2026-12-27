@@ -3,8 +3,8 @@ title: The people of a chapter come from its zones and its live sets
 kind: rule
 scope: engine
 status: host-proven
-commits: [ee47d857]
-files: [tools/deploy/recipes/chapter-cook.sh, tools/deploy/recipes/chapter-presence.sh, tools/me_cook_characters.cpp, tools/presence_check/loose_meshes.py]
+commits: [ee47d857, 821ef8c1]
+files: [tools/deploy/recipes/chapter-cook.sh, tools/deploy/recipes/chapter-presence.sh, tools/me_cook_characters.cpp, tools/me_cast_rows.h, tools/presence_check/loose_meshes.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -24,6 +24,11 @@ A weapon is cooked under the package that gives its mesh. Zone 2 of chapter 9 ha
 - `boot_cast` starts a session only for a restore zone. It opens a live set as plain packages, which it already did for chapters
   3 to 9. Without this, chapter 2 stops with `invalid restore set for Stormdrain_p`.
 - `loose_meshes.py` is red for each actor with a skeleton that no table of the cook names. It now runs for every chapter package.
+- An actor with a skeleton that names no mesh, and whose archetype names none, gets a row `empty-helper` in `cast-*.tsv`. The PC game draws
+  nothing there, and the row tells the check that the cook saw it. `cast.list` does not change. READ in the packages: seven such
+  actors in chapter 4 (`Subway_Plat_Spt`, `Subway_Tunnel_Spt`) and one in chapter 5 (`Mall_Mall_Spt`).
+- `--crowd` writes an empty `crowd.list` when the levels hold no spawner of pedestrians, and `complete.py` accepts that. Before, the cook of
+  chapter 6 stopped: its 52 levels have none. A spawner that names no body still stops the cook.
 
 ## Why it is safe
 Nothing changes in `src`. The base release cooks its people in `cook.sh`, which is not touched.
@@ -41,10 +46,16 @@ The people part of the recipe, run on the zones of the g28 packages and compared
 
 The new check on the packages of before: 4 red in chapter 3, all in `Cranes_Off_Ropeburn_CS`, and none in Flight and chapters 2, 7, 8, 9.
 
+The two changes for chapters 4 to 6, compared with the cooks of before in the same way: chapters 2, 3, 7, 8 and 9 have the same tables, lists and
+pedestrians to the byte. Chapter 4 gets rows for its seven actors in three tables, chapter 5 for its one in five tables, chapter 6 an empty
+`crowd.list`, and nothing else changes. The check is green on all eight. Two unit tests hold the rules: `me_cast_names_an_actor_without_a_mesh_as_empty`
+and `me_crowd_is_empty_only_without_a_spawner`.
+
 ## Gain
 The scene of Ropeburn has its people.
 
 ## Limits and reuse
 The rifle of chapter 9 has the file that the log asked for only if the game took the mesh of `Scraper_Lobby_Spt`: SUSPECT until a play on the Vita.
+With the pedestrians on, the console names the empty list of chapter 6 in its log ("the people in the street: crowd.list names no mesh"): nobody is missing.
 `Scraper_Shaft_Spt` has a third copy of it that no set gives alone, so it is not cooked.
 Any UE3 game that streams levels in play needs this: the cook must see every set of levels that can be in memory, not only those where a game starts.
