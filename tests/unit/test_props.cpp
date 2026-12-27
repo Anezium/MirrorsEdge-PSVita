@@ -697,6 +697,39 @@ TEST(instance_reads_arrays_of_plain_numbers_like_single_values) {
     parse_slow = chosen;
 }
 
+TEST(instance_archetype_cycle_keeps_distinct_objects_with_the_same_id) {
+    TaggedPackage t;
+    auto& b = t.b;
+    const auto cls = b.add_export(0, 0, 0, "Thing");
+    const auto count = b.add_export(t.intp, 0, cls, "Count");
+    const auto first = b.add_export(cls, 0, 0, "First");
+    const auto second = b.add_export(cls, 0, 0, "Second");
+    t.prop_field(count, 0, 1);
+    t.class_body(cls, 0, count, 0);
+    t.object_body(first, Bytes{});
+    Bytes values;
+    t.tag_with(values, "Count", "IntProperty", 0, [&] { values.i32(17); });
+    t.object_body(second, values);
+    Linker lk;
+    lk.add_package(Package::load("T", b.build(), nullptr));
+    CHECK(lk.link());
+    auto* a = lk.find("T.First");
+    auto* other = lk.find("T.Second");
+    CHECK(a && other);
+    if (!a || !other) return;
+    a->archetype = other;
+    other->archetype = a;
+    // Simulate an archetype with a private ordinal that names another live object.
+    const auto saved = other->id;
+    other->id = a->id;
+    InstanceStats stats;
+    CHECK(instantiate_all(lk, &stats));
+    other->id = saved;
+    CHECK_EQ(stats.objects, 2);
+    CHECK_EQ(int_at(a, "Count"), 17);
+    CHECK_EQ(int_at(other, "Count"), 17);
+}
+
 TEST(instance_skips_size_mismatch) {
     TaggedPackage t;
     PkgBuilder& b = t.b;
