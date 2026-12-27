@@ -3956,9 +3956,8 @@ bool AudioRuntime::preload_zone(unsigned zone) {
     if (!ready_ || !bank) return false;
     const auto label = "@warm." + std::to_string(zone);
     if (mixer_.feed_) {
-        // The reader makes the list and finds the room, also during play.
-        std::vector<std::string_view> found;
-        if (!bank->cue(label, found)) return false;
+        // Only the reader needs the wave list. A missing label keeps the old plan.
+        if (!bank->has_cue(label)) return false;
         for (const auto& plan : mixer_.warm_) plan->discard();
         mixer_.feed_->warm(label);
         return true;

@@ -306,6 +306,58 @@ TEST(audio_stream_game_thread_reads_no_wave) {
     runtime.shutdown_output();
 }
 
+TEST(audio_stream_zone_lookup_matches_the_readers_list) {
+    amrtest::TempDir level("audio-zone-XXXXXX"), menus("audio-follow-XXXXXX");
+    // Many logical keys, just one block per bank. The worker must still
+    // expand the selected list in cooked order and recognise the aliases.
+    const auto write = [](const std::string& dir, int zone, int count) {
+        std::vector<AudioAsset> rows;
+        AudioCueInfo plan;
+        plan.package = "@warm";
+        plan.path = std::to_string(zone);
+        for (int i = 0; i < count; ++i) {
+            rows.push_back({plan.path, std::to_string(i), "ima", {}, "sfx", 24000, 1, 512, 260});
+            plan.waves.push_back(count - 1 - i);
+        }
+        CHECK(audio_write_bank(dir + "/audio.vap", rows, {plan}, std::vector<uint8_t>(260)));
+    };
+    write(level.path, 7, 3072);
+    write(menus.path, 8, 1);
+    Linker lk;
+    Vm vm(lk);
+    World world(lk, vm);
+    AudioRuntime runtime(lk, world, vm);
+    AudioRuntimeOptions opts;
+    opts.asset_dir = level.path;
+    opts.menus = menus.path;
+    opts.threaded = true;
+    std::string error;
+    CHECK(runtime.initialize(opts, &error));
+    const auto* bank = runtime.mixer().bank();
+    CHECK(bank);
+    if (!bank) return;
+    for (unsigned zone : {6u, 7u, 8u, 9u}) {
+        const auto label = "@warm." + std::to_string(zone);
+        std::vector<std::string_view> keys;
+        const bool present = bank->cue(label, keys);
+        CHECK(bank->has_cue(label) == present);
+        CHECK_EQ(keys.size(), zone == 7 ? 3072u : zone == 8 ? 1u : 0u);
+        for (size_t i = 0; i < keys.size(); ++i)
+            CHECK(keys[i] == std::to_string(zone) + "|" + std::to_string(keys.size() - i - 1));
+        if (sound_inline) continue;
+        auto* feed = runtime.mixer().feed();
+        CHECK(feed);
+        if (!feed) return;
+        CHECK(runtime.preload_zone(zone) == present);
+        CHECK(amrtest::wait_for_reads([&] { return !feed->warming(); }));
+        // The previous zone stays cached while both blocks fit.
+        CHECK_EQ(feed->warm_bytes(), zone == 6 ? 0u : zone == 7 ? 260u : 520u);
+        CHECK_EQ(feed->failures(), 0u);
+    }
+    CHECK_EQ(runtime.stats().game_thread_reads, 0);
+    runtime.shutdown_output();
+}
+
 // What is read ahead stays inside the budget with what the game holds. A new
 // list takes the room of the one before it, from its end.
 TEST(audio_stream_reads_a_zone_ahead_inside_its_budget) {
