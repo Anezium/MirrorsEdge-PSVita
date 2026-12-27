@@ -264,7 +264,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
                 [&](int layer, float s, float t) {
                     float texel[4];
                     chain.bilinear(chain.levels.front(), s, t, texel);
-                    return read[layer] = texel[kind.kind == me::beam::Kind::Cone && layer ? 3 : 1];
+                    return read[layer] = texel[me::beam::channel(kind.kind,layer)];
                 }, me::beam::scroll(view.seconds), behind);
             for (int k = 0; k < 3; ++k) rgb[k] = m.loi_color[k] * x_;
             if (beam_seen) beam_seen({size_t(y) * width + x, d, m, v, w, depth, x_, back, read});

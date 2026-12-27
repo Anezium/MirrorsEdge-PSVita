@@ -1378,7 +1378,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             }
             // The effects belong to the job from here to its end. Without a renderer for them the commands go nowhere.
             particles::VisualSimulator* effects = nullptr;
-            const double effects_at = (particles::looks().size() || moving_surfaces || distortion) ? particle_world().time() : 0;
+            // Masked light planes also pan on the world clock, even without particles or optional surfaces.
+            const double effects_at = live_me ? particle_world().time() : 0;
             if (particles::looks().size())
                 if (auto* life = particle_world().particle_life()) {
                     life->take_visual_commands(effect_commands);

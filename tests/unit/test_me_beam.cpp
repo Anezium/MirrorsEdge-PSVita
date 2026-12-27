@@ -287,8 +287,44 @@ TEST(me_beam_in_16_bits_stays_within_a_step_of_the_frame) {
     }
 }
 
+TEST(me_beam_masked_planes_keep_the_side_mask_and_the_authored_clock) {
+    using namespace beam;
+    const Light fixed{Kind::Plane,0,200,1}, moving{Kind::AnimatedPlane,0,200,10};
+    CHECK(!pack({Kind::Plane,250,200,1}));
+    CHECK(!pack({Kind::Card,0,200,1}));
+    CHECK_EQ(fades(fixed)[1],0.f);
+    CHECK_EQ(fades(fixed)[2],0.f);
+    CHECK_EQ(fades(moving)[2],1.f);
+    CHECK_EQ(channel(Kind::Plane,0),1);
+    CHECK_EQ(channel(Kind::AnimatedPlane,1),3);
+    const auto sample=[](int layer,float u,float v) { return layer ? u+v : .5f; };
+    Pixel p{{0,0,1},.5f,.5f,210,0};
+    // Shape = 1/32, side = 1/2. Neither material reads the room.
+    const auto t=scroll(10);
+    CHECK_NEAR(shade(fixed,p,sample,t),.155f/64,1e-7f);
+    CHECK_NEAR(shade(moving,p,sample),10*.155f*.105f/64,1e-7f);
+    CHECK_NEAR(shade(moving,p,sample,t),10*.355f*1.155f/64,1e-7f);
+    p.gap=900;
+    p.depth=110;
+    CHECK_NEAR(shade(fixed,p,sample),.155f/128,1e-7f);
+    p.view={.6f,0,.8f};
+    CHECK_NEAR(shade(fixed,p,sample),.155f/128*(1-2*std::pow(.2f,.8f)),1e-7f);
+    p.view={.8f,0,.6f};
+    CHECK(shade(fixed,p,sample)>0);
+    p.view={std::sqrt(1-.55f*.55f),0,.55f};
+    CHECK_EQ(shade(fixed,p,sample),0.f);
+    p.view={0,0,1};
+    for (float end : {0.f,1.f}) {
+        p.u=end; p.v=.5f;
+        CHECK_EQ(shade(moving,p,sample,t),0.f);
+        p.u=.5f; p.v=end;
+        CHECK_EQ(shade(fixed,p,sample),0.f);
+    }
+}
+
 TEST(me_beam_numbers_survive_the_scene_file) {
-    for (const auto l : {beam::Light{beam::Kind::Cone,250,200,1}, beam::Light{beam::Kind::Card,200,2000,10}}) {
+    for (const auto l : {beam::Light{beam::Kind::Cone,250,200,1}, beam::Light{beam::Kind::Card,200,2000,10},
+                         beam::Light{beam::Kind::Plane,0,200,1}, beam::Light{beam::Kind::AnimatedPlane,0,200,10}}) {
         const auto bits = beam::pack(l);
         CHECK(bits.has_value());
         vita::SceneMaterial m;

@@ -170,9 +170,9 @@ int run(int argc, char** argv) {
                     }
                     const float z = p.view[2] / std::sqrt(beam::dot(p.view, p.view));
                     Fragment one{f.draw.material_index, f.depth, f.light, z, (f.depth - beam::near_plane) / l.eye,
-                                 beam::gap(room, ray, f.depth) / l.wall, f.back,
+                                 beam::plane(l.kind) ? 1.f : beam::gap(room, ray, f.depth) / l.wall, f.back,
                                  backs || !f.back || !(f.draw.flags & vita::kSceneDarkBehind), {f.light, f.light}};
-                    if (l.kind != beam::Kind::Cone) for (int cut = 0; cut < 2; ++cut) {
+                    if (beam::shaft(l.kind)) for (int cut = 0; cut < 2; ++cut) {
                         p.depth = f.depth;
                         one.half[cut] = beam::shade_half(l, p, ray, room, f.sample[0], f.sample[1], {cut == 1});
                     }
@@ -206,12 +206,12 @@ int run(int argc, char** argv) {
                         c.back += f.back;
                         c.back_lit += f.back && f.light > 0;
                         if (f.light > 0) { ++c.lit; c.still += step < .5f; c.near_wall += f.wall < 1; c.near_eye += f.eye < 1; }
-                        else if (kind != beam::Kind::Cone && f.facing <= .5f) c.side += !f.back;
+                        else if (kind != beam::Kind::Cone && f.facing <= (beam::plane(kind) ? 1-std::pow(.5f,1.25f) : .5f)) c.side += !f.back;
                         else if (f.wall <= 0) ++c.behind;
                         else ++c.dark;
                         useful += step >= .5f;
                     }
-                    const auto shaft = [&](const Fragment& f) { return beam::unpack(scene.materials[f.material].flags).kind != beam::Kind::Cone; };
+                    const auto shaft = [&](const Fragment& f) { return beam::shaft(beam::unpack(scene.materials[f.material].flags).kind); };
                     if (std::none_of(list.begin(), list.end(), shaft)) continue;
                     for (int cut = 0; cut < 2; ++cut) for (int k = 0; k < 3; ++k) {
                         int before = int(frame[k] * 255 + .5f), now = before;
