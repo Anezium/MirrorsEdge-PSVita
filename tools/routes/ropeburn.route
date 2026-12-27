@@ -308,7 +308,7 @@ jump 580 -10460 -752 80 6
 jump 280 -10360 -858 80 6
 run 0 -10260 -972 60 6
 run -418 -9910 -1060 30 7
-slide -595 -9900 -1090 40 4
+slide -595 -9900 -1090 60 4
 run -780 -9780 -1060 60 7
 # The shutter behind it starts down as she comes in and leaves her about 80 ticks, so no stop on the way.
 # The passage is little wider than she is. A slide begun beside its middle stops at the edge, so she is in line before.
@@ -342,13 +342,13 @@ run -1545 2110 -1924 60 10
 # Two guards wait behind the pillars at y 5390 and shoot at her back. She stops them with the first one's rifle.
 disarm 8 620 keep
 run -1500 4900 -1924 80 20
-face -1053 5392 2
+face -1053 5392 5
 gun 1600 8 0.6
 run -1500 5900 -1924 80 20
 run -1480 6300 -1924 60 6
 run -1500 8200 -1924 60 12
 # Those who followed her, before the ladder where she cannot move.
-face -1500 5000 2
+face -1500 5000 5
 gun 2600 8
 press weapon 0.1
 run -1600 8350 -1924 40 5
@@ -362,27 +362,77 @@ face -2432 9040 2
 go jump 21 -2432 9040 -1950 4
 ascend -1445 15
 event ground 3
-run -2500 8924 -1434 30 5
+run -2500 8924 -1434 40 5
 run -2440 8924 -1434 20 4
 run -1960 8924 -1434 30 12
 slide -1500 8924 -1434 60 8
 run -1300 8960 -1434 50 6
 run -1344 9080 -1434 30 5
+# No train until she is past the bars, about 100 ticks. The near one starts from a stand, so she looks again on the bar.
+until clear:768,11400,-2144,2200,4 40
+until clear:-2048,8900,-2128,2600,4 40
 go jump 60 -1344 9728 -1500 3 straight
-# A look at both tracks before she lets go of the first bar. If a train comes she hangs there until it has passed, then swings
-# and looks again. Not on the second bar: from a stand she does not swing fast enough there to reach the third.
-swing -1392 9783 -1683 14 6
+# She catches the first bar anywhere between x -1392 and -1340. A trigger that rides on a train beside her hides the next bar from
+# the search of the game, so she looks at both tracks just before she lets go. If a train comes she hangs there until it has passed.
+# The search reaches as far as she is fast, so then she first swings up again, with the stick back and forth.
+swing -1368 9783 -1683 32 6
 until clear:768,11400,-2144,2200,1.3 20
 until clear:-2048,8900,-2128,2600,1.3 20
-swing -1392 9783 -1683 75 6
+near -1368 9783 -1683 32 1
+swing -1368 9920 -1650 45 6
+near -1368 9690 -1690 185 8
+hold - -1368 8600 -1650 1.17
+run -1368 10783 -1683 1008 6
+hold - -1368 8600 -1650 1.17
+run -1368 10783 -1683 1008 6
+hold - -1368 8600 -1650 1.17
+run -1368 10783 -1683 1008 6
 until clear:768,11400,-2144,2200,1.3 20
 until clear:-2048,8900,-2128,2600,1.3 20
-swing -1392 9850 -1650 32 6
-# The game looks for the next bar in front of her. A trigger that rides on a train beside them can end that look. She then
-# flies higher and lands standing on the second bar. Those two steps are for her: on from there with a jump.
-near -1392 9820 -1656 6 2
-hold - -1330 10600 -1560 0.95
+near -1368 9783 -1683 32 1
+swing -1368 9920 -1650 45 6
+near -1368 9690 -1690 185 9
+hold - -1368 8600 -1650 1.17
+run -1368 10783 -1683 1008 6
+hold - -1368 8600 -1650 1.17
+run -1368 10783 -1683 1008 6
+hold - -1368 8600 -1650 1.17
+run -1368 10783 -1683 1008 6
+until clear:768,11400,-2144,2200,1.3 20
+until clear:-2048,8900,-2128,2600,1.3 20
+swing -1368 9920 -1650 45 6
+# If the search failed all the same, she flies higher and lands standing on the second bar: on from there with a jump.
+near -1368 9890 -1600 52 3
+hold - -1330 10600 -1560 0.82
 go jump 60 -1330 10640 -1560 3 straight
+swing -1344 11100 -1434 120 10
+# The same on the second bar.
+near -1368 9890 -1680 60 3
+swing -1358 10180 -1828 18 6
+until clear:768,11400,-2144,2200,0.4 20
+until clear:-2048,8900,-2128,2600,0.4 20
+near -1358 10180 -1828 18 1
+swing -1344 11100 -1434 120 10
+near -1358 10130 -1800 150 8
+hold - -1358 9000 -1800 1.17
+run -1358 11180 -1828 1008 6
+hold - -1358 9000 -1800 1.17
+run -1358 11180 -1828 1008 6
+hold - -1358 9000 -1800 1.17
+run -1358 11180 -1828 1008 6
+until clear:768,11400,-2144,2200,0.4 20
+until clear:-2048,8900,-2128,2600,0.4 20
+near -1358 10180 -1828 18 1
+swing -1344 11100 -1434 120 10
+near -1358 10130 -1800 150 9
+hold - -1358 9000 -1800 1.17
+run -1358 11180 -1828 1008 6
+hold - -1358 9000 -1800 1.17
+run -1358 11180 -1828 1008 6
+hold - -1358 9000 -1800 1.17
+run -1358 11180 -1828 1008 6
+until clear:768,11400,-2144,2200,0.4 20
+until clear:-2048,8900,-2128,2600,0.4 20
 swing -1344 11100 -1434 120 10
 event ground 3
 run -1200 11380 -1434 50 5
@@ -456,7 +506,7 @@ run -4760 16400 -2052 60 6
 run -4760 17080 -2052 60 6
 run -4960 17250 -2052 60 6
 until clear:-4672,25550,-2144,700,6.6 40
-run -4760 17500 -2052 60 6
+run -4760 17500 -2035 65 6
 run -4800 18560 -2052 60 6
 run -4980 18760 -2052 60 6
 # Not seen from here by the guards with shotguns beside the track.
@@ -499,10 +549,10 @@ run -6300 24400 -2084 130 6
 event ground 3
 run -6700 24280 -2084 60 6
 run -6820 24320 -2084 40 5
-slide -6980 24320 -2084 60 6
+slide -6980 24330 -2105 60 6
 check FanP 5
 
-slide -6980 24280 -2084 60 6
+slide -6980 24290 -2105 60 6
 slide -7140 24280 -2084 40 6
 run -7160 24120 -2084 40 5
 mount -7230 23560 -1939 100 5
