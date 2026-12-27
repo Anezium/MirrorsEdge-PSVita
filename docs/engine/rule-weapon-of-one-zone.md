@@ -4,7 +4,7 @@ kind: rule
 scope: engine-in-game-file
 status: host-proven
 commits: [b1108e05, d1e38c39, e30aadb63, 43fb3d25c, 230fc18bc]
-files: [src/core/animtree.cpp, src/core/animtree.h, src/core/me_sp01.cpp, src/core/me_sp01.h, src/core/me_level_factories.h, src/vita/me_characters.h, src/vita/me_characters.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, tools/me_cook_characters.cpp, tools/perf_check.py, tools/deploy/recipes/complete.py, tests/unit/test_me_sp01_vita.cpp]
+files: [src/core/animtree.cpp, src/core/animtree.h, src/core/me_sp01.cpp, src/core/me_sp01.h, src/core/me_level_factories.h, src/vita/me_characters.h, src/vita/me_characters.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, tools/me_cook_characters.cpp, tools/perf_check.py, tools/deploy/recipes/complete.py, tools/deploy/install.py, tests/tool/test_release_complete.py, tests/unit/test_me_sp01_vita.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -27,8 +27,13 @@ Three separate faults hid the Remington 870:
 - `load_weapons` runs at each zone change, between two renderers. It keeps the weapons of `kArmedTemplates`, adds
   those that the factories **of the zone to draw** equip, and frees the others. A weapon in the player's hands stays.
 - A renderer that streams the levels lives through the whole chapter and gets the meshes once. `keep_weapons` then
-  reads every `weapon-*.vsk` of the pack at the first load, and no row moves later. A weapon is known by its package and
-  its export number, not by its object: the object goes away with its level, and another one can take its address.
+  reads every base `weapon-*.vsk` of the pack at the first load, and no row moves later. The same mesh can arrive
+  from another level, with another export number. The cook records each file and its full UE3 path in
+  `characters/weapon-paths.list`. Loading joins these names to the files present on disk. A frame compares the
+  path against the outer chain, including numbered names, without building a string or opening a file.
+- Among providers of the same mesh the current level and export win. Otherwise the lowest package name then
+  lowest export number win, independently of row order. Packs predating the index still match their original
+  package and export. Recook the characters to enable cross-level lookup. Release checks require the index.
 - A visible weapon with no cooked mesh gives one `SP01 cast not drawn: ...: no cooked weapon` line.
 - `me_cook_characters` writes the mesh of **every weapon that a pawn of the zone can hold**, and names none:
   `given_weapons` (src/core/me_sp01.cpp) reads `MainWeaponClass` and `OtherWeaponClasses` of the templates, the
@@ -53,6 +58,11 @@ An import that was resolved at boot takes the same path as before. A level kept 
 in the level list of the zone to draw, so it adds nothing. The weapon rows are sized on the rifle, which is larger.
 
 ## Proof
+The chapter 7 cook contains both `weapon-Boat_Deck_Spt-7024.vsk` and `weapon-Boat_Chase_Spt-3316.vsk`
+for the Beretta. Both have 3,074 vertices in the first mesh and 973 in the next. Their textures differ.
+`me_weapon_mesh_paths_survive_level_changes` also exercises an absent local provider, multiple providers,
+different groups and instance numbers. The Flight test checks exact providers and packs without the index.
+
 PC recording of 2026-12-22, GOG 41238: in 51 drawn poses, `LocalToWorld` of the shotgun over that of bone 55
 (`RightWeapon`) of the officer is the identity within 0.003 units. The port gives the identity within 1e-6. With the PC
 matrices the cooked mesh and the package mesh differ by less than 0.00001 units.

@@ -35,17 +35,21 @@ PlayerShade player_shade(World& world, Object* arms);
 extern bool arm_shapes_off;
 Object* me_weapon_mesh(World& world, const Class* bot_template, bool local);
 Object* me_weapon_mesh(World& world, const char* bot_template, bool local);
-std::string me_weapon_file(Object* asset, const std::string& dir);
-// A cooked weapon, by the export that its file names. The object itself comes
-// and goes with a level, and another one can then take its address.
+// The export identifies the file. The mesh path survives a change of level
+// even when the new level supplies a different export of the same mesh.
+inline constexpr const char* kMeWeaponPaths = "weapon-paths.list";
 struct MeWeaponExport {
     std::string package;
     int index = -1;
+    std::string path;  // empty in packs made before weapon-paths.list
+    bool source(const Object* asset) const;
     bool is(const Object* asset) const;
     std::string file() const { return "weapon-" + package + "-" + std::to_string(index + 1) + ".vsk"; }
 };
 // Every weapon of a characters directory, sorted by file name, without the lighter levels.
 std::vector<MeWeaponExport> me_cooked_weapons(const std::string& dir);
+// Prefer the actual provider, then the lowest (package, export) for that mesh.
+const MeWeaponExport* me_find_weapon(const std::vector<MeWeaponExport>& files, const Object* asset);
 // Which files the cook gave a number of holders, and that number: at most so many guards hold it at the same time.
 // Any guard can hold a weapon without a line.
 inline constexpr const char* kMeWeaponList = "weapons.list";
@@ -63,7 +67,7 @@ void write_me_cooked_bodies(const std::string& dir, const std::vector<MeCookedBo
 // The mesh alone, for a weapon whose level is not in memory yet.
 bool load_me_weapon_file(const std::string& dir, const std::string& file, AliceMesh& mesh, std::string& error,
                          SkinLayout layout = SkinLayout::Split);
-bool load_me_weapon_mesh(World& world, Object* asset, const std::string& dir,
+bool load_me_weapon_mesh(World& world, Object* asset, const std::string& dir, const std::string& file,
                          AliceMesh& mesh, std::string& error,
                          SkinLayout layout = SkinLayout::Split);
 

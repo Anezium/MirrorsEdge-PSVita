@@ -236,6 +236,19 @@ def weapons(out, folder="sp01b/characters"):
     if not filled(rows):
         yield f"weapons: {folder}/weapons.list is not there"
         return
+    paths = rows.parent / "weapon-paths.list"
+    if not filled(paths):
+        yield f"weapons: {folder}/weapon-paths.list is not there"
+        return
+    indexed = set()
+    for row in paths.read_text(encoding="utf-8").splitlines():
+        file, _, path = row.partition("\t")
+        if file in indexed or not path or len(path.split()) != 1:
+            yield f"weapons: invalid mesh path entry for {file}"
+        indexed.add(file)
+    for vsk in sorted(rows.parent.glob("weapon-*.vsk")):
+        if "." not in vsk.stem and vsk.name not in indexed:
+            yield f"weapons: no mesh path for {vsk.name}"
     for row in rows.read_text(encoding="utf-8").splitlines():
         if not filled(rows.parent / row.split("\t")[0]):
             yield f"weapons: {row.split(chr(9))[0]} is not there"

@@ -68,6 +68,7 @@ class Complete(unittest.TestCase):
             self.put(self.out / folder / "marks.vtex", "x")
             self.put(self.out / folder / "shines.vtex", "x")
         self.put(self.out / "sp01b/characters/weapons.list", "weapon-A-1.vsk\t2\n")
+        self.put(self.out / "sp01b/characters/weapon-paths.list", "weapon-A-1.vsk\twp_a.sk_a\nweapon-S-1.vsk\twp_s.sk_s\n")
         self.put(self.out / "sp01b/characters/weapon-A-1.vsk", "x")
         self.put(self.src / "src/host/me_view_material.h", "x")
         self.put(self.out / "sp01b/characters/bodies.list", "a.b\t-\tbody-a-b.vsk\t2\tweapon-S-1.vsk\na.c\t-\tbody-a-c.vsk\t0\t-\n")
@@ -123,7 +124,7 @@ class Complete(unittest.TestCase):
     def test_each_thing_that_goes_is_named(self):
         for path in ("films", "films/films.tsv", "films/scene_02_INT.mp4", "films/startupmovie_-.mp4", "films/loadingsimple.film", "menus.meup", "languages.txt", "menus",
                      "menus/city", "game", "game/Engine/Config/BaseEngine.ini", "game/TdGame/Config", "game/TdGame/Localization/FRA", "sp01_z0/audio/FRA", "sp01_z2/audio/INT/audio.vst", "audio/FRA/audio.vap", "sp01b/characters/crowd.list",
-                     "sp01b/characters/weapons.list", "sp01b/characters/weapon-A-1.vsk",
+                     "sp01b/characters/weapons.list", "sp01b/characters/weapon-paths.list", "sp01b/characters/weapon-A-1.vsk",
                      "sp01b/characters/bodies.list", "sp01b/characters/body-a-c.vsk", "sp01b/characters/weapon-S-1.vsk",
                      "sp01_z0/scene/characters/crowd.list", "sp01_z0/scene/characters/crowd-man.vsk", "sp00/characters/marks.tsv",
                      "sp01b/characters/marks.vtex", "sp01_z0/scene/characters/shines.vtex"):
@@ -357,6 +358,7 @@ class Chapter(unittest.TestCase):
             self.put(name, name)
         self.put("characters/marks.tsv", "sheet\t8\t1\nFx.Metal\t0\n")
         self.put("characters/weapons.list", "weapon-A-1.vsk\t2\n")
+        self.put("characters/weapon-paths.list", "weapon-A-1.vsk\twp_a.sk_a\n")
         self.put("characters/crowd.list", "")
         self.put("characters/bodies.list", "ch.sk\t-\tbody-a.vsk\t2\t-\n")
 
@@ -419,10 +421,17 @@ class Chapter(unittest.TestCase):
             self.assertEqual(self.missing(), [said])
             path.write_bytes(kept)
 
+    def test_weapon_paths_cover_all_base_meshes(self):
+        self.put("characters/weapon-A-1.l1.vsk", "x")
+        self.assertEqual(self.missing(), [])
+        self.put("characters/weapon-B-1.vsk", "x")
+        self.assertEqual(self.missing(), ["weapons: no mesh path for weapon-B-1.vsk"])
+
     def test_the_marks_the_weapons_the_pedestrians_and_the_screens_are_asked_for(self):
         for name, said in (("characters/marks.tsv", "marks: sp02/characters/marks.tsv names no picture"),
                            ("characters/marks.vtex", "marks: sp02/characters/marks.vtex is not there"),
                            ("characters/weapons.list", "weapons: sp02/characters/weapons.list is not there"),
+                           ("characters/weapon-paths.list", "weapons: sp02/characters/weapon-paths.list is not there"),
                            ("characters/weapon-A-1.vsk", "weapons: weapon-A-1.vsk is not there"),
                            ("characters/crowd.list", "crowd: sp02/characters/crowd.list names no body")):
             path = self.out / "sp02" / name
