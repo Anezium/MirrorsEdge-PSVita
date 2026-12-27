@@ -3,7 +3,7 @@ title: The people of a chapter come from its zones and its live sets
 kind: rule
 scope: engine
 status: host-proven
-commits: [0000000]
+commits: [ee47d857]
 files: [tools/deploy/recipes/chapter-cook.sh, tools/deploy/recipes/chapter-presence.sh, tools/me_cook_characters.cpp, tools/presence_check/loose_meshes.py]
 games: [Mirror's Edge]
 ---
