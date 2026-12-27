@@ -473,6 +473,7 @@ private:
     bool qualification_=false, spatial_cull_=true, global_batch_=false;
     int draw_percent_=100;
     std::vector<SceneBounds> scene_bounds_;
+    QualificationOrder qualification_order_;
     GpuTiming gpu_timing_;
     GpuScenes gpu_scenes_;
     GpuFrames* gpu_frames_ = nullptr;

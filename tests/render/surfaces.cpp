@@ -18,6 +18,20 @@ void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, size_t) noexcept { std::free(p); }
 
 int main() {
+    QualificationOrder qualification;
+    qualification.prepare(5);
+    const auto before_rank = heap_calls;
+    qualification.select(100, [](size_t, float&) { return false; });
+    for (auto keep : qualification.keep) assert(!keep);
+    qualification.select(50, [](size_t i, float& distance) {
+        distance = i == 4 ? 1.f : 2.f;
+        return i != 0;
+    });
+    assert(heap_calls == before_rank);
+    assert((qualification.keep == std::vector<unsigned char>{0,1,0,0,1}));
+    qualification.select(100, [](size_t, float&) { return true; });
+    for (auto keep : qualification.keep) assert(keep);
+
     // The world emits draws in file order, then wearers in increasing order.
     // Depth ties must still pick the last submitted surface.
     std::vector<SceneDrawOrder> world;

@@ -32,6 +32,8 @@ Keep the reciprocal, sky square, mean subtraction and fitted response in float.
 Reject reflection programs with discard so opaque surfaces remain eligible for
 [hidden surface removal](perf-opaque-hidden-surface.md). Sort in place using the original
 draw index and then the wearer to resolve ties in both views. Glass stays back to front.
+For fixed-scene qualification without LOD, size the visibility mask and distance array
+when uploading the scene. Each frame sorts only the prefix that passed the frustum test.
 
 ## Why it is safe
 The VMR4 format and the source digest check are unchanged. Missing resources or a failed
@@ -80,6 +82,8 @@ Count stdio read callbacks and positional reads separately from timing.
 | C++ heap allocations | 2 | 0 |
 
 Two host sorts of 8,192 entries each went from two temporary allocations to zero.
+The host test also checks that changing from an empty frustum to a populated one
+does not allocate when ranking the qualification draws.
 The offline firmware compiler under Vita3K rebuilt 183 programs. Only six fragments changed.
 Combined primary and secondary instruction words from `tools/gxp_cost.py` follow.
 

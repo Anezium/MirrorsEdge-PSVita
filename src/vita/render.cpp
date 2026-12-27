@@ -2098,6 +2098,7 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
     }
     audit_frame_ = 0;
     scene_draws_ = scene.draws;
+    qualification_order_.prepare(qualification_ && !lod_options_.enabled ? scene_draws_.size() : 0);
     scene_bounds_.clear();
     if(qualification_
 #ifdef ME_VITA
@@ -4826,24 +4827,24 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 #endif
     if (!consider) begin_world(false);
     stats_.scene_draws = stats_.scene_triangles = stats_.lamp_draws = 0;
-    std::vector<unsigned char> keep;
+    const unsigned char* keep = nullptr;
     if(qualification_ && !lod_options_.enabled) {
-        keep.assign(scene_draws.size(), 1);
-        std::vector<std::pair<float,size_t>> ranked;
-        for(size_t i=0;i<scene_draws.size();++i) {
-            if(spatial_cull_ && !scene_bounds_visible(scene_bounds_[i],wvp)){keep[i]=0;continue;}
-            const auto& b=scene_bounds_[i]; float q[3]={camera.x,camera.y,camera.z},dist=0;
-            for(int k=0;k<3;++k){float d=(b.lo[k]+b.hi[k])*0.5f-q[k];dist+=d*d;}
-            ranked.emplace_back(dist,i);
-        }
-        std::sort(ranked.begin(),ranked.end());
-        size_t n=(ranked.size()*size_t(draw_percent_)+99)/100;
-        for(size_t i=n;i<ranked.size();++i)keep[ranked[i].second]=0;
+        qualification_order_.select(draw_percent_, [&](size_t i, float& distance) {
+            const auto& b = scene_bounds_[i];
+            if (spatial_cull_ && !scene_bounds_visible(b, wvp)) return false;
+            const float q[] = {camera.x, camera.y, camera.z};
+            for (int k = 0; k < 3; ++k) {
+                const float d = (b.lo[k] + b.hi[k]) * .5f - q[k];
+                distance += d*d;
+            }
+            return true;
+        });
+        keep = qualification_order_.keep.data();
     }
     const auto& movers = tables_.movers();
     auto visible = [&](const SceneDraw& d) {
         if ((d.flags & kSceneDecal) && !decals) return false;
-        if(!keep.empty() && !keep[size_t(&d-scene_draws.data())]) return false;
+        if (keep && !keep[size_t(&d - scene_draws.data())]) return false;
         if(qualification_) return d.binding_index < 0 || !(d.flags & kSceneInitiallyHidden);
         return d.binding_index < 0 || (size_t(d.binding_index) < movers.size() &&
             (movers[size_t(d.binding_index)].visible || movers[size_t(d.binding_index)].count));
