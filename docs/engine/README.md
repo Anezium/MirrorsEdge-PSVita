@@ -216,7 +216,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 424)
+## Behaviour of the original engine (`rule`, 425)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -485,6 +485,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The player slides down after half a second when a wall refuses every tick of a fall](rule-fall-that-never-ends.md) | engine-in-game-file | host-proven | In the first play of chapter 2 on the console, Faith jumped off a wall after ChaseJK, took hold of an edge in the inside corner of two roof pieces and stayed there in the air, in move 14 (`TdMove_IntoGrab`), until the play was stopped 302 frames later. |
 | [The rifle controls its own scope independently of optional screen effects](rule-screen-effects.md) | engine-in-game-file | host-proven | On the PC the slow time turns the picture blue, a flash says that it is full again, the picture swims in a long fall, and the rifle has a round black scope. |
 | [The skip of a cutscene fades the sounds of the player controller](rule-cutscene-skip-ends-controller-sounds.md) | engine-in-game-file | host-proven | After the skip of a cutscene, its dialogue and its subtitles went on. |
+| [The sky domes are baked from their own graph, clouds and vertex gradient together](rule-baked-sky-dome.md) | engine-in-game-file | host-proven | MEASURED in host pictures of the first cook of chapter 5 (27 December 2026): the sky is made of vertical bands. |
 | [The sparks of a hit stand before the camera, on the side of the shot](rule-hud-hit-sparks.md) | engine-in-game-file | host-proven | A hit by a bullet or by a taser made the view jerk and the colours change, but no sparks. |
 | [The tick that reaches the goal of a move still flies, and a move finds its floor where the PC does](rule-last-flying-step.md) | engine-in-game-file | host-proven | - At the end of a vault Faith stood still for one tick, 25 units (a thirtieth of a second) behind the PC for the rest of the run. |
 | [Three ledge searches answer what the PC answers](rule-ledge-answers.md) | engine-in-game-file | host-proven | - A jump in front of a ledge kept the exclusions of the search before: a vault could be refused, or allowed where the level forbids it. |
