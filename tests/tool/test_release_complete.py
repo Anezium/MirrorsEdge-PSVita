@@ -232,6 +232,15 @@ class Recipe(unittest.TestCase):
         for name in ("cook.sh", "env.sh", "streamed.sh"):
             self.assertNotRegex((RECIPE / name).read_text(encoding="utf-8"), "PREVIOUS_OUT|CAST_ROOT")
 
+    def test_the_people_of_a_chapter_come_from_its_zones_and_its_live_sets(self):
+        cook, shared = self.read("chapter-cook.sh"), self.read("streamed.sh")
+        for call in ('streamed_cast "$X" $F/characters Z "${E[@]}"', 'people --marks "$X" $F/characters "${E[@]}"', 'people --crowd "$X" $F/characters "${E[@]}"'):
+            self.assertIn(call, cook)
+        run = "\n".join(["S=/s G=/s/graph CHAPTER=sp03 zones=2 live=1", *re.findall(r"(?m)^(?:zone_dir\(\)|ALL=|E=\().*", shared + "\n" + cook), 'echo "${E[@]}"'])
+        done = subprocess.run(["bash", "-c", run], capture_output=True, text=True)
+        self.assertEqual(done.stdout.split(), ["/s/graph/sp03/E0", "/s/zone1/sp03/E1", "/s/zone-L0/sp03/L0"], done.stderr)
+        self.assertRegex(self.read("chapter-presence.sh"), r"(?m)^python3 \S*/loose_meshes\.py .*\|\| rc=1$")
+
     def test_the_presence_gate_asks_for_the_whole_package(self):
         text = (RECIPE / "presence.sh").read_text(encoding="utf-8")
         self.assertIn("python3 $RECIPE/complete.py $SRC $O", text)

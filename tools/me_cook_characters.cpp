@@ -1010,7 +1010,10 @@ void boot_cast(MeRuntime& runtime, const fs::path& data, const fs::path& zone) {
         std::ifstream input(manifest);
         std::string root;
         if (!(input >> root)) throw std::runtime_error("empty " + manifest.string());
-        if (campaign::chapter_for_map(root)) {
+        // A game starts in a zone. Nobody starts in a live set, so its packages open like those of a chapter without a session.
+        const auto* chapter = campaign::chapter_for_map(root);
+        if (chapter && std::any_of(chapter->zones.begin(), chapter->zones.end(),
+                                   [&](const auto& levels) { return campaign::holds_levels(manifest.string(), levels); })) {
             sp01::boot(runtime, data.string(), plain.string(),
                        campaign::read_chapter_levels(manifest.string()), "INT");
             return;

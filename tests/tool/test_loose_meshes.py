@@ -56,6 +56,14 @@ class LooseMeshes(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(loose_meshes.wanted(empty))
 
+    def test_an_actor_with_a_skeleton_needs_a_row_of_the_cook(self):
+        level = package(("SkeletalMeshActor", "Man", 0, 4, b""), ("SkeletalMeshActorMAT", "Faith", 0, 4, b""), ("TdValveSkeletalMeshActor", "Valve", 0, 4, b""),
+                        ("SkeletalMeshActor", "Default__Man", 0x200, 4, b""), ("ActorFactorySkeletalMeshActor", "Maker", 0, 4, b""), ("SkeletalMeshSocket", "Hand", 0, 4, b""))
+        rows = {("std_cs", 1), ("std_cs", 2), ("std_cs", 3)}
+        self.assertEqual(list(loose_meshes.not_cooked("Std_CS", level, rows)), [])
+        self.assertEqual(list(loose_meshes.not_cooked("Std_CS", level, rows - {("std_cs", 2)})), ["Std_CS #2 SkeletalMeshActorMAT Faith: in no cast-*.tsv"])
+        self.assertEqual(len(list(loose_meshes.not_cooked("Other", level, rows))), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

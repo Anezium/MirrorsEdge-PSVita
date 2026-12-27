@@ -29,7 +29,8 @@ it. Any such line in a device log is a red result.
 ## What a level can make
 
 A recording holds only what was on the screen. `loose_meshes.py` reads the level packages of a chapter instead. It lists every mesh that an actor
-factory names and every placed `KAsset`, and is red when `cast.list` or the scenes lack one.
+factory names and every placed `KAsset`, and is red when `cast.list` or the scenes lack one. It is also red for each actor with a skeleton that no
+`cast-*.tsv` names: the cook did not see its level. It runs for Flight and for every chapter package.
 
     python loose_meshes.py <plain packages> <chapter table> SP01b <chapter>/characters [<chapter>/E3/scene ...]
 
