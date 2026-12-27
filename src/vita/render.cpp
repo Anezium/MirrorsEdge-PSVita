@@ -406,8 +406,8 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame, bool 
     const size_t depth_samples = size_t(aligned_w) * aligned_h;
     // The pipeline alternates scene depth with the display depth allocation.
 #ifdef ME_VITA
-    const bool light_depth = (sun_haze || bloom) && grade_mode_ == "post" && post_impl_ == "lut" &&
-                             (post_lut_.me_curves || post_volume_ == PostVolume::W1Combat);
+    const bool light_depth = video_depth(sun_haze, bloom, grade_mode_ == "post" && post_impl_ == "lut" &&
+                                         (post_lut_.me_curves || post_volume_ == PostVolume::W1Combat));
 #else
     constexpr bool light_depth = false;
 #endif
@@ -471,9 +471,9 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame, bool 
         if (rc < 0) return false;
         const uint32_t saligned_w = align_up(uint32_t(sw), SCE_GXM_TILE_SIZEX);
         const uint32_t saligned_h = align_up(uint32_t(sh), SCE_GXM_TILE_SIZEY);
-        const size_t sdepth = size_t(saligned_w) * saligned_h;
-        if (!alloc_surface(scene_depth_mem_, sdepth * 4, light_depth, "amr_scene_depth", log) ||
-            !alloc_block(&scene_stencil_mem_, sdepth * 4,
+        const size_t sdepth = depth_bytes(saligned_w, saligned_h);
+        if (!alloc_surface(scene_depth_mem_, sdepth, light_depth, "amr_scene_depth", log) ||
+            !alloc_block(&scene_stencil_mem_, sdepth,
                          SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                          SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
                          "amr_scene_stencil", log))

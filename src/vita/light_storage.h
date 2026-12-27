@@ -43,6 +43,16 @@ constexpr size_t surface_bytes(size_t bytes, bool video) {
     return (bytes + alignment - 1) & ~(alignment - 1);
 }
 
+// The release uses serial LUT post at native resolution. Only the sampled
+// depth moves out of user memory. The display depth stays there.
+constexpr bool me_default_haze = true;
+constexpr bool video_depth(bool haze, bool glare, bool light_post) {
+    return (haze || glare) && light_post;
+}
+constexpr size_t depth_bytes(size_t aligned_width, size_t aligned_height) {
+    return aligned_width * aligned_height * 4;  // packed S8D24
+}
+
 // A failed allocation or mapping releases its UID before the second attempt.
 template<class Allocate>
 bool allocate_surface(size_t bytes, bool prefer_video, Allocate allocate) {

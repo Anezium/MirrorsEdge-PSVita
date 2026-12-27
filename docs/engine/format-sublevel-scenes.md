@@ -4,7 +4,7 @@ kind: format
 scope: engine
 status: host-proven
 commits: [fd7369ad, 5f66c082, 267155bc]
-files: [src/core/level_stream_gate.h, tools/scene_chunk_cook.h, tests/unit/test_scene_chunk_cook.cpp, tools/scene_lod_cook.h, tools/me_stream_cook.cpp, tests/test_scene_chunks.py, tools/scene_lod_build.cpp, src/vita/scene_lod.cpp, src/vita/scene_lod_stream.cpp, src/vita/level_pack.h, tests/unit/test_scene_lod.cpp]
+files: [src/core/level_stream_gate.h, tools/scene_chunk_cook.h, tests/unit/test_scene_chunk_cook.cpp, tools/scene_lod_cook.h, tools/me_stream_cook.cpp, tests/test_scene_chunks.py, tools/scene_lod_build.cpp, src/vita/scene_lod.cpp, src/vita/scene_lod_stream.cpp, src/vita/level_pack.h, tests/unit/test_scene_lod.cpp, src/vita/light_storage.h, src/vita/level_resident.h, tools/level_budget.h, tools/me_stream_pack.cpp, tests/unit/test_level_resident.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -52,10 +52,43 @@ including a full 1024 by 1024 chart.
 
 On the same ten Mall zones and the live set L2, the row layout needs 89,653,248 bytes
 in the packed light pool with the original narrow strips restored. The alternate layout
-needs 85,458,944. At the original limits the row layout fails admission and the compact
-layout fits. CDRAM reserved is 83,099,648 bytes against a cap of 83,886,080. The older cook
-without the retained strips or high-resolution masks reserved 80,478,208 bytes.
-These are host pack estimates, prior to measuring a console.
+needs 85,458,944. The old 83,886,080-byte cap alone allowed 83,099,648 bytes of Mall
+pools. That would leave only 786,432 bytes after enabling haze and opening objectives.
+
+### Default haze and the objectives page
+
+**READ** from the serial 960 × 544 LUT path. With haze on and bloom, cheap effects and
+Uber off, `LightStorage::plan` requests 327,424 bytes. The kernel rounds that block to
+524,288 bytes. Sampled S8D24 scene depth moves from a 2,088,960-byte user block to a
+2,097,152-byte CDRAM block. Display depth stays in user memory. This preserves the
+[depth placement](perf-light-cdram.md) of `647b5806a`.
+
+**COMPUTED** for successful first-choice allocations. Subtract 2,621,440 video bytes
+and restore 2,088,960 user bytes once in each profile and in `flight_estimate()`.
+The 82 and 80 MiB video estimates become 83,361,792 and 81,264,640 bytes respectively.
+The host and Vita both limit level pools to the smaller of the configured cap and
+available CDRAM less 2 MiB. A whole 4 MiB light page can then move to mapped contiguous
+or user memory without changing its texels or sampler. Explicit `--free` values and the
+console's `before_pools` sample already account for renderer allocations.
+
+`me_stream_haze_profiles_match_gxm_allocations` checks the eight explicit profiles and
+Flight against the renderer's allocation sizes. `me_stream_objectives_leave_a_mib_after_light_page_spill`
+checks page placement and fragmented free spans.
+
+**MEASURED on host** with `me_stream_cook --verify` and `me_stream_pack --check --stage`.
+The table gives bytes for the rebuilt level packs. Both start with 83,361,792 available
+video bytes after haze. Free counts are allocator projections for one span per bank.
+
+| Pack | CDRAM reserved | Free before objectives | Free with objectives |
+|---|---:|---:|---:|
+| SP05 | 78,905,344 | 4,456,448 | 3,407,872 |
+| Flight (SP01b) | 78,381,056 | 4,980,736 | 3,932,160 |
+
+SP05 keeps the same VLP and mirror file hashes as the first g29 cook. One additional
+4 MiB light page uses mapped user RAM. This leaves 679,936 user bytes after the
+655,360 bytes for stacks. Flight now needs 67,764,224 light bytes across the banks.
+The same admission check on the older g28 Flight pack leaves 4,456,448 video bytes
+with objectives open. Vita bandwidth and allocation fragmentation remain unmeasured.
 
 Build the host target `me_stream_cook`. Stage all nine Flight sets with shared textures, including E1
 (ChaseFlyby). Supply the pairs to preload and any additional simultaneous sets to budget. The output
@@ -83,8 +116,8 @@ bytes are a separate figure. Metadata, allocation holes, in-flight scratch and G
 The seven normal Flight overlaps peak at 83.25 MiB of aligned image and index storage for E6 plus E7.
 The 45 MiB free in the E6 log was sampled before the HUD and cast. Adding the existing 38.25 MiB of
 scene textures and 4 MiB of indices, then subtracting the 2.25 MiB HUD block and the 0.5, 0.5 and 2 MiB
-cast blocks, gives **82 MiB as an upper estimate**. Holes, later effects or different asset versions can
-reduce this. The renderer measures the actual free count after persistent uploads and spills whole pages.
+cast blocks, gives **82 MiB before haze**. The default haze leaves **79.5 MiB**. Holes, later effects or
+different asset versions can reduce this. The renderer measures the actual free count after persistent uploads and spills whole pages.
 
 Starting an E4 Continue before E6 and E7 retire would require 88.50 MiB. Overlapping E6, E7 and E8
 would take 107.25 MiB. Those are stress cases. Cancel speculative reads and retire the last GPU use
@@ -97,7 +130,7 @@ VSL1 and VLP1 store absolute 32-bit indices and repeat the same ordered triangle
 The old 21 MiB contiguous allowance spills the rest into user memory. Counting each source
 package once from the original survey files gives 86,244,053 bytes for Heat E4+E5 and
 83,733,128 for Jacknife E7+E8 in vertices and spilled LODs, before pool rounding. This
-exceeds the estimated 58,298,368 free user bytes from Flight. These are projections.
+exceeds the 60,387,328 free user bytes estimated for Flight with haze. These are projections.
 
 VSL2 and VLP2 keep the tables, replace each word with a little-endian 16-bit offset from
 its source draw and share only whole lists with identical values in the same order. The

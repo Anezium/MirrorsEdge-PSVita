@@ -146,12 +146,14 @@ No difference is ignored.
 
 The packer replays the runtime allocator before publishing a file. The default Flight estimate
 starts at E6 after the render buffers, restores only the old geometry and texture blocks and
-subtracts the HUD, cast and second slot. Supply measured before_pools counts in bytes to
+subtracts the HUD, cast and second slot. For default haze it also charges the light block
+and moves one native scene depth from user RAM to video memory. Supply measured
+`before_pools` counts in bytes (already net of those allocations) to
 override it. A plus sign separates holes, in allocation order. Replay a pack without cooking it
 with the same options. For example, with the estimated counts, run
 
 ```sh
-./me_stream_pack --check levels.vlp --free 85983232 27262976 58298368 --cap 83886080
+./me_stream_pack --check levels.vlp --free 83361792 27262976 60387328 --cap 83886080
 ```
 
 The check reserves the reader and two pipeline stacks separately. It rejects a nonzero
@@ -182,11 +184,14 @@ old path. A malformed pack or a mismatched stage at boot also selects the zone r
 Look for 'stream open failed' and 'using zones' in the log. This choice happens before allocation.
 A required read failure during play still stops submission. Keep the existing game packages,
 banks and staged scenes for validation and comparison.
-The default reserves 1 MiB from the CDRAM free count after HUD and rig uploads. Place whole
+The default reserves 2 MiB from the CDRAM free count after post, HUD and rig uploads.
+One MiB covers the objectives page and one remains free. The host checks that the page
+fits a single free span. See [the chapter budgets](format-sublevel-scenes.md). Place whole
 lightmap pages in video memory, then contiguous memory, then user memory. With levels_phy.flag
 or levels_user.flag at the data root, cap the same video budget at 80 MiB. The user flag routes
 overflow lightmaps straight to user memory. It takes precedence if both flags exist.
 
+The historical VLP2 and VLP3 figures below used a 1 MiB reserve, before default haze.
 For the first Flight VLP2 trial, read `stream_memory phase=before_pools`. The original stop
 limits were 40,414,603 bytes of `user_free` and 58,984,896 bytes of `cdram_free`. The complete
 cook with chapter lighting needs more video memory. **Stop below 40,414,603 user bytes or
@@ -225,7 +230,7 @@ These estimates exclude transient heap allocations and fragmentation.
 After fixed index and diffuse uploads, each light page goes to video if it fits. Otherwise
 try contiguous memory when enabled, then user memory. A failed allocation stops admission.
 The full Heat video set needs 89,391,104 bytes after rounding. Without the flag cap the
-renderer retains 1 MiB spare, so it needs at least 90,439,680 free video bytes to keep
+renderer then retained 1 MiB spare, so it needed at least 90,439,680 free video bytes to keep
 everything there. With 85,983,232 free, uncapped Heat takes 84,148,224 video and 19,922,944
 contiguous. Check the real banks before changing any cap.
 

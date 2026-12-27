@@ -4,11 +4,13 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "vita/level_resident.h"
+#include "vita/light_storage.h"
 
 namespace amr::vita::levels {
 
@@ -29,6 +31,30 @@ struct LevelBudget {
     uint32_t video_limit = UINT32_MAX;
     bool phy_lights = true;
 };
+
+// The old post-upload samples include scene depth in user memory and no
+// light block. Model successful first-choice GXM allocations, each rounded
+// separately. Explicit --free spans already reflect these allocations.
+constexpr auto haze_light = LightStorage::plan(me_default_haze, false, false, false, false);
+constexpr bool haze_depth = video_depth(me_default_haze, false, true);
+constexpr uint32_t haze_video = surface_bytes(haze_light.bytes, true) +
+                                (haze_depth ? surface_bytes(depth_bytes(960, 544), true) : 0);
+constexpr uint32_t haze_user_released = haze_depth ? surface_bytes(depth_bytes(960, 544), false) : 0;
+
+// Estimate from the owner's E6 sample taken after the zone upload. Undo
+// only its replaceable blocks. All other render buffers stay charged.
+inline LevelBudget flight_estimate() {
+    LevelBudget p;
+    auto user = [](unsigned bytes) { return (bytes + 4095u) & ~4095u; };
+    const unsigned video = 47185920 + 40108032 + 4194304;
+    const unsigned hud = 2359296;
+    const unsigned cast = 3*MiB;
+    p.free[0] = {video - hud - cast - haze_video};
+    p.free[1] = {26*MiB};
+    p.free[2] = {47185920 + user(23892696) - user(22686*96) - user(138152) - user(107152)
+                 - user(5435360) - 4919296 + haze_user_released};
+    return p;
+}
 
 struct BudgetAllocator final : Allocator {
     explicit BudgetAllocator(const LevelBudget& profile) : remaining(profile.free) {}
@@ -51,6 +77,11 @@ struct BudgetAllocator final : Allocator {
         remaining[unsigned(block.memory)][block.id] += block.reserved();
     }
 
+    size_t available(Memory bank) const {
+        const auto& holes = remaining[unsigned(bank)];
+        return std::accumulate(holes.begin(), holes.end(), size_t(0));
+    }
+
     uint32_t largest(unsigned i) const {
         const auto& holes = remaining[i];
         return holes.empty() ? 0 : *std::max_element(holes.begin(), holes.end());
@@ -68,9 +99,11 @@ inline bool admit(const Header& h, const LevelBudget& profile, BudgetAllocator& 
         if (it == user.end()) return false;
         *it -= bytes;
     }
-    size_t video = 0;
-    for (auto hole : memory.remaining[unsigned(Memory::Video)]) video += hole;
-    return pools.init(h, level_video_limit(video, profile.video_limit), profile.phy_lights, log);
+    const auto limit = level_video_limit(memory.available(Memory::Video), profile.video_limit);
+    if (!pools.init(h, limit, profile.phy_lights, log)) return false;
+    // The page must fit a single span. The remaining reserve may be fragmented.
+    return memory.largest(unsigned(Memory::Video)) >= objectives_video &&
+           memory.available(Memory::Video) >= video_reserve;
 }
 
 } // namespace amr::vita::levels

@@ -8,7 +8,7 @@
    "cook": ["0+1", "1+2", "2+3", "3+4", "4+5"],
    "rows": ["0", "1", "2", "3", "4", "5"],
    "row_file": "tools/routes/heat.level-sets.txt",
-   "free": [85983232, 27262976, 56623104],
+   "free": [83361792, 27262976, 58712064],
    "ahead": "tools/routes/heat.stream-ahead.txt",
    "play": {"route": "tools/routes/heat.route", "console": "tools/routes/heat.console-stream.txt", "from": "SP03_Start", "end": "SP03_Plaza_04", "seed": 2}
   }

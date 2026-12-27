@@ -137,21 +137,6 @@ Bytes metadata(const SceneData& scene, const std::vector<SceneDraw>& draws) {
     return b;
 }
 
-// Estimate from the owner's E6 sample taken after the zone upload. Undo
-// only its replaceable blocks. All other render buffers stay charged.
-LevelBudget flight_estimate() {
-    LevelBudget p;
-    auto user = [](unsigned bytes) { return (bytes + 4095u) & ~4095u; };
-    const unsigned video = 47185920 + 40108032 + 4194304;
-    const unsigned hud = 2359296;
-    const unsigned cast = 3*MiB;
-    p.free[0] = {video - hud - cast};
-    p.free[1] = {26*MiB};
-    p.free[2] = {47185920 + user(23892696) - user(22686*96) - user(138152) - user(107152)
-                 - user(5435360) - 4919296};
-    return p;
-}
-
 uint32_t number(const std::string& value) {
     size_t read = 0;
     const auto n = std::stoull(value, &read);
@@ -168,7 +153,8 @@ void check_banks(const Header& h, LevelBudget profile) {
         std::cout << bank[i] << " reserved=" << memory.peak[i] << " largest_free=" << memory.largest(i) << '\n';
     }
     if (!ok) throw std::runtime_error(profile.zone_blocks ? "legacy scene blocks still active" :
-                                      "level pools do not fit the free banks");
+                                      "level pools and objectives reserve do not fit the free banks");
+    std::cout << "cdram free_with_objectives=" << memory.available(Memory::Video) - objectives_video << '\n';
 }
 
 // Input boundary for the chapter survey. Each row lists the actual level
@@ -388,7 +374,7 @@ int main(int argc, char** argv) try {
     if (!measured) {
         if (!spec || spec->id != "SP01b") throw std::runtime_error("supply post-upload --free counts");
         profile.free = flight_estimate().free;
-        std::cout << "estimated banks from Flight E6, post HUD and cast\n";
+        std::cout << "estimated banks from Flight E6, post HUD, cast and haze\n";
     }
     if (check) {
         Directory d;
