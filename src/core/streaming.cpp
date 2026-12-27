@@ -3072,7 +3072,10 @@ void Streaming::update_streaming(int frame) {
     took(act_us);
     settle_departures(slicing);
     took(left_us);
-    if (slicing) prepare_ahead();
+    if (slicing) {
+        if (auto* k = world_.kismet()) k->prepare_music_banks(1024);
+        prepare_ahead();
+    }
     if (slicing && long_tick_) package_diagnostics_.push_back(format(
         "stream held f%d us=%llu", frame_, (unsigned long long)(clock() + slice_us_ - slice_deadline_)));
     if (!actions.empty()) package_diagnostics_.push_back(format(
