@@ -449,6 +449,7 @@ private:
         int rig = -1;
         int clip = -1;
         bool placed = false;
+        size_t dedicated_row = kMaxProps;
         float rate = 1;
         Vec3 origin;
         Rot3 rotation;
@@ -483,6 +484,9 @@ private:
     static constexpr size_t kMaxShadows = 4;
     std::array<BodyShadow, kMaxLiveNpcs> shadows_;
     void capture_shadows(World& w);
+    // Ordinary props share the first rows. Each oversized placed actor owns one
+    // of the last rows, sized at load even if the actor starts hidden.
+    size_t shared_prop_rows_ = kMaxProps;
     std::array<PropDraw, kMaxProps> prop_draws_;
     std::vector<Mat4> prop_palette_;
     // Level and export number of a cinematic actor, to its rig.
