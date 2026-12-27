@@ -215,7 +215,7 @@ the end of each final chapter route with zero display pool faults. Missing draws
 | Flight | Kept the joined route and its door checks | 0 → 0 | 17,376 | 17,158 |
 | Stormdrain | Removed 15 s after Gate1 and 12 s at Sluice_Out_RoofUp | 0 → 0 | 29,759 | 30,443 |
 | Heat | Removed 4.5 s on the approach to the last disarm | 0 → 0 | 24,628 | 24,716 |
-| Ropeburn | Kept 10 s at Subway_Tunnels for the first train | 0 → 0 | 23,318 | 22,737 |
+| Ropeburn | Kept 10 s at Subway_Tunnels, later replaced by a look at the trains | 0 → 0 | 23,306 | 22,718 |
 | Mall | Removed 0.5 s at Mall and 0.3 s at the corner | 1 → 0 | 26,043 | 25,839 |
 | Boat | Kept 5 s after the fight at Approaching_Sniper | 0 → 0 | 19,605 | 19,328 |
 | Kate | Kept 4 s before entering the lift, removed 5 s in the atrium | 0 → 0 | 16,841 | 15,437 |
@@ -230,6 +230,15 @@ Without the retained stops both runs failed in the train tunnel and after the fi
 The default stick also failed to approach the lift button in Kate. None waited for a level before
 failing. In Mall the two backgrounds were requested together at tick 18,588 with `keep_ours`.
 The first finished at 18,590, the second at 18,601. The shutter asks at 18,605.
+
+In Ropeburn the fixed stops in the train tunnel fitted only one arrival. The pause between two trains is random, and
+the same steps after a death always met a train. She now goes from recess to recess on the northbound side and
+waits at each until no train will be on the next stretch. She does the same before the jump to the bar above the southbound
+track. Started at the tunnel with 20 first stops of 0 to 15 s, the old steps reached the far door without a death
+twice. The new ones did it for all of seeds 1 to 40, each with another first stop. Moved by 1 to 3 units or started up to
+4 s later, 24 of 24 whole plays reached the end with no death in the tunnel. One died at the last train ride. The old
+route reached the end in 7 of 12 such plays with the default stick and stopped in the tunnel in 4.
+From the checkpoint of that ride the fixed stops still fail with seeds 1 to 16. It passes when she arrives from the tunnel.
 
 Without the 5 s stop Kate enters the last stairwell of the atrium with little health. On an x86-64 host a
 difference of 0.1 unit from tick 16,450 on let a guard kill her in the last fall. The jump now aims at y 22100
