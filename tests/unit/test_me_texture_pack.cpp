@@ -165,6 +165,96 @@ TEST(me_texture_pack_zone_generation_and_fallback) {
 // decoded spans and each ordered entry to an independent loose-file read.
 int me_pack_textures_cli_for_test(int, char**);
 
+TEST(me_texture_pack_vtp_mip_layout) {
+    amrtest::TempDir tmp{"me-vtp-mips-XXXXXX"};
+    const std::filesystem::path dir(tmp.path);
+    std::string why;
+    SceneData scene;
+    scene.flags = kScene16BitLocalIndices | kSceneBakedIrradiance | kSceneDistinctMaterials;
+    scene.vertices.resize(3);
+    scene.indices = {0, 1, 2};
+    scene.draws = {{-1, 0, 3, 0, 3, 0}};
+    scene.materials = {{0, 0, "Day"}};
+    std::vector<uint8_t> expected;
+    std::vector<size_t> sizes;
+    auto add = [&](const char* name, int w, int h, amr::TextureFormat format,
+                   std::initializer_list<size_t> offsets, size_t size) {
+        amr::TextureData data;
+        data.width = w;
+        data.height = h;
+        data.format = format;
+        const size_t base = expected.size();
+        expected.resize(base + size, 0);
+        sizes.push_back(size);
+        for (auto offset : offsets) {
+            auto& m = data.mips.emplace_back();
+            m.width = w;
+            m.height = h;
+            const auto n = amr::vita_texture_level_bytes(uint8_t(format), w, h);
+            m.data.assign(n, uint8_t(data.mips.size()));
+            std::fill_n(expected.begin() + base + offset, n, m.data.front());
+            w = w > 1 ? w / 2 : 1;
+            h = h > 1 ? h / 2 : 1;
+        }
+        CHECK(amr::write_vita_texture(data, (dir / name).string(), &why));
+        scene.textures.emplace_back(name);
+    };
+    add("square.vtex", 128, 128, amr::TextureFormat::DXT1,
+        {0, 8192, 10240, 10752, 10880, 10912, 10920, 10928}, 10944);
+    // The 2x8 level still spans two BC1 blocks.
+    add("short.vtex", 64, 256, amr::TextureFormat::DXT1,
+        {0, 8192, 10240, 10752, 10880, 10912, 10928, 10936}, 10944);
+    add("full.vtex", 64, 256, amr::TextureFormat::DXT1,
+        {0, 8192, 10240, 10752, 10880, 10912, 10928, 10936, 10944}, 10960);
+    add("linear.vtex", 4, 4, amr::TextureFormat::G8, {0, 16, 32}, 48);
+    const auto path = dir / "map.vsc";
+    amr::me::write_scene(path, scene);
+    std::string name = path.string();
+    char program[] = "me_pack_textures";
+    char* argv[] = {program, name.data()};
+    if (me_pack_textures_cli_for_test(2, argv)) { CHECK(false); return; }
+    TexturePack pack;
+    const auto file = TexturePack::scene_path(name);
+    if (!pack.open(file, why) || pack.entries.size() != sizes.size()) { CHECK(false); return; }
+    size_t cursor = 0;
+    for (size_t i = 0; i < sizes.size(); ++i) {
+        CHECK_EQ(pack.entries[i].offset, cursor);
+        CHECK_EQ(pack.entries[i].bytes, sizes[i]);
+        cursor += sizes[i];
+    }
+    const auto part = pack.entries.front().part;
+    std::vector<uint8_t> out(pack.spans[part].bytes);
+    CHECK(pack.upload(file, part, out.data(), out.size(), nullptr, 0, why));
+    CHECK(out == expected);
+}
+
+TEST(me_texture_pack_vtp_legacy_bc1) {
+    amrtest::TempDir tmp{"me-vtp-legacy-XXXXXX"};
+    const auto path = tmp.path + "/legacy.vtp";
+    TexturePack pack, reader;
+    pack.entries = {{0, 0, 10960, 11104, 128, 128, 1, 8, 0, 1}};
+    std::vector<uint8_t> data[2];
+    data[0].resize(10960);
+    for (unsigned i = 0; i < 3; ++i)
+        std::fill_n(data[0].begin() + 10912 + 16 * i, 8, uint8_t(i + 1));
+    std::string why;
+    CHECK(pack.write(path, data, why));
+    CHECK(reader.open(path, why));
+    std::vector<uint8_t> out(10960);
+    CHECK(reader.upload(path, 0, out.data(), out.size(), nullptr, 0, why));
+    CHECK(out == data[0]);
+    for (unsigned wrong : {10928u, 10936u, 10952u, 10976u}) {
+        pack.entries[0].bytes = wrong;
+        data[0].resize(wrong);
+        CHECK(!pack.write(path, data, why));
+    }
+
+    // G8 needs 16 bytes per level even though its 21 raw bytes fit in 32.
+    pack.entries = {{0, 0, 32, 113, 4, 4, 6, 3, 0, 0}};
+    data[0].resize(32);
+    CHECK(!pack.write(path, data, why));
+}
+
 TEST(me_texture_pack_shared_cli_and_generation_replacement) {
     namespace fs = std::filesystem;
     amrtest::TempDir tmp{"me-pack-cli-XXXXXX"};

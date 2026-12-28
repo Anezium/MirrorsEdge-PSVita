@@ -19,7 +19,9 @@ using namespace amr;
 using namespace amr::vita;
 
 using packing::Image;
-using packing::prepare;
+Image prepare(const fs::path& path) {
+    return packing::prepare(path, packing::Layout::Vtp);
+}
 
 uint64_t catalog_generation(const fs::path& directory) {
     std::vector<std::string> files;

@@ -20,7 +20,10 @@ struct Image {
     }
 };
 
-inline Image prepare(const fs::path& path) {
+// Level packs still require each mip to start on a 16-byte boundary.
+enum class Layout { LevelPack, Vtp };
+
+inline Image prepare(const fs::path& path, Layout layout = Layout::LevelPack) {
     std::string why;
     TextureData data;
     VitaTextureChain chain;
@@ -56,7 +59,8 @@ inline Image prepare(const fs::path& path) {
             throw std::runtime_error(path.string() + " " + why);
         const auto& src = t.swizzled ? tiled : m.data;
         result.bytes.insert(result.bytes.end(), src.begin(), src.end());
-        result.bytes.resize((result.bytes.size() + 15) & ~size_t(15));
+        if (i + 1 == t.levels || !t.swizzled || layout == Layout::LevelPack)
+            result.bytes.resize((result.bytes.size() + 15) & ~size_t(15), 0);
     }
     t.bytes = uint32_t(result.bytes.size());
     return result;
