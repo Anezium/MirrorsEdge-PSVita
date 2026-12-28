@@ -171,12 +171,12 @@ run -3100 -11800 6397 60 5
 run -2600 -11700 6012 90 8
 run -1960 -12060 6012 60 6
 run -1560 -12460 6012 60 6
-mount -1300 -12800 6156 60 6
+mount -1300 -12800 6156 60 15
 face -1250 -13300 2
 run -1250 -12855 6157 15 4
 hold jump -1250 -13200 6397 0.8
 # Over as soon as she is up, where she comes up: one more jump throws her off the roof.
-mount -1240 -13030 6397 80 6
+mount -1240 -13030 6397 80 15
 run -1000 -13250 6397 60 6
 run -860 -13410 6397 40 6
 hold - -528 -13410 6590 1.5
