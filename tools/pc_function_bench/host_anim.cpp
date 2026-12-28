@@ -390,7 +390,7 @@ const pcbench::Register groups("group_tick", [](Bench& b) {
     im.group_synch = type->find_prop(names().make("SynchMaster"));
     im.group_notify = type->find_prop(names().make("NotifyMaster"));
     im.group_stride = prop_element_stride(row);
-    im.tick_sequences = {1, 2, 3};
+    for (int i = 1; i < 4; ++i) im.sequence_ticks.push_back({im.nodes[i], im.node_props[i].tick, i});
     return [&b, tree] {
         auto& im = tree->im;
         for (size_t n = 1; n < 4; ++n) {
