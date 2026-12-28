@@ -183,7 +183,7 @@ def collect(config, runs, name, connect=None, clock=time.time, sleep=time.sleep)
         print(f"this program does not say when it has closed: reading in {install.CLOSING} s", flush=True)
         sleep(install.CLOSING)
     console = connect()
-    log = console.get("boot.log") or b""
+    log = install.launch_log(console)
     log = log[max(0, log.rfind(b"MEDG00001 boot")):]
     probe = re.search(rb"frame probe: ux0:data/me/(frames/[0-9-]+\.bin)\r?\n", log)
     table = console.get("flight.tsv")

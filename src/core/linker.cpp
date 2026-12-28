@@ -1827,6 +1827,26 @@ struct Playing {
 
 }  // namespace
 
+struct Linker::FieldIndex {
+    explicit FieldIndex(const Linker& lk) : plays(lk) {}
+    const Playing plays;  // Permanent class pointers, also used on the store barrier.
+    struct Group {
+        std::vector<Package*> providers;
+        std::vector<Object*> exits;
+    };
+    struct Bounds {
+        std::vector<Package*> targets;
+        bool open = false;
+    };
+    std::unordered_map<Package*, Bounds> bounds;
+    std::vector<bool> synthetic;
+    std::vector<Group> groups;
+    std::vector<uint8_t> member;
+    uint32_t mask(uint32_t id) const {
+        return id < member.size() && member[id] ? 1u << (member[id] - 1) : 0;
+    }
+};
+
 // Everything that classes require: a different provider's script or defaults
 // can require an asset in a package even without an import by path.
 struct Linker::MetadataWalk {
@@ -1876,6 +1896,128 @@ void Linker::index_code(const std::vector<std::string>& levels) {
         link.code = metadata_roots(link);
         link.code_read = link.permanent = true;
     }
+}
+
+// Fields are immutable after linking, except that a reference to a level
+// can be cleared. Collapse cycles of permanent fields once, leaving every
+// other target (including defaults) for the live walk.
+void Linker::index_fields() {
+    field_index_.reset();
+    if (!uses_index() || profile() != GameProfile::MirrorsEdge) return;
+    auto index = std::make_unique<FieldIndex>(*this);
+    const auto& plays = index->plays;
+    struct Node { uint32_t first = 0, order = 0, low = 0; };
+    std::vector<Node> nodes(objects_.size() + 1);
+    std::vector<uint32_t> edges;
+    ReferenceCleaner layout;
+    // Keep an upper bound on the providers reachable from ANY object of
+    // a permanent package. Include synthetic objects along the way. Read
+    // the field bytecode only once for both the bound and the graph.
+    std::vector<uint32_t> marked(objects_.size());
+    index->synthetic.resize(objects_.size());
+    std::vector<Object*> synthetic;
+    Package* pkg = nullptr;
+    FieldIndex::Bounds* bound = nullptr;
+    bool fixed = false;
+    const ReferenceCleaner::Visitor edge = [&](Object* ref) {
+        if (!ref || !ref->id) return;  // Playing excludes objects without slots.
+        if (ref->package && !links_[ref->package->link_slot_].permanent) {
+            bound->open = true;
+            fixed = false;
+            return;
+        }
+        if (fixed) edges.push_back(ref->id);
+        if (ref->package == pkg || marked[ref->id] == pkg->link_slot_ + 1) return;
+        marked[ref->id] = uint32_t(pkg->link_slot_ + 1);
+        if (!ref->package) {
+            synthetic.push_back(ref);
+            index->synthetic[ref->id] = true;
+        } else if (std::find(bound->targets.begin(), bound->targets.end(), ref->package) == bound->targets.end()) {
+            bound->targets.push_back(ref->package);
+        }
+    };
+    for (size_t id = 1; id < objects_.size(); ++id) {
+        auto* o = objects_[id];
+        nodes[id].first = uint32_t(edges.size());
+        if (!o || !o->package || !links_[o->package->link_slot_].permanent || plays(o)) continue;
+        if (pkg != o->package) {
+            pkg = o->package;
+            bound = &index->bounds[pkg];
+        }
+        fixed = o->is_field() && !o->props && !o->state;
+        if ((o->lifetime & kHolder) || !visit_metadata(*this, o, layout, edge)) {
+            bound->open = true;
+            fixed = false;
+        }
+        if (!fixed) edges.resize(nodes[id].first);
+        fixed = false;
+        while (!synthetic.empty()) {
+            auto* ref = synthetic.back();
+            synthetic.pop_back();
+            if ((ref->lifetime & kHolder) || !visit_metadata(*this, ref, layout, edge)) bound->open = true;
+        }
+    }
+    nodes.back().first = uint32_t(edges.size());
+
+    std::vector<uint32_t>().swap(marked);
+
+    // Iterative Tarjan. A Vita thread cannot recurse through the field
+    // graph. An off-stack vertex has order UINT32_MAX and cannot lower low.
+    struct Cursor { uint32_t id, next; };
+    std::vector<Cursor> dfs;
+    std::vector<uint32_t> stack;
+    uint32_t order = 0;
+    auto push = [&](uint32_t id) {
+        nodes[id].order = nodes[id].low = ++order;
+        stack.push_back(id);
+        dfs.push_back({id, nodes[id].first});
+    };
+    index->member.resize(objects_.size());
+    for (uint32_t start = 1; start < objects_.size(); ++start) {
+        if (nodes[start].order || nodes[start].first == nodes[start + 1].first) continue;
+        push(start);
+        while (!dfs.empty()) {
+            auto& at = dfs.back();
+            auto& node = nodes[at.id];
+            if (at.next != nodes[at.id + 1].first) {
+                const auto ref = edges[at.next++];
+                if (!nodes[ref].order) push(ref);
+                else node.low = std::min(node.low, nodes[ref].order);
+                continue;
+            }
+            const auto root = at.id;
+            dfs.pop_back();
+            if (!dfs.empty()) {
+                auto& parent = nodes[dfs.back().id];
+                parent.low = std::min(parent.low, node.low);
+            }
+            if (node.low != node.order) continue;
+            size_t first = stack.size();
+            do { nodes[stack[--first]].order = UINT32_MAX; } while (stack[first] != root);
+            // Small components need no persistent storage. The per-scan
+            // mask has one bit per indexed component.
+            if (stack.size() - first >= 256 && index->groups.size() < 32) {
+                auto& group = index->groups.emplace_back();
+                const auto label = uint8_t(index->groups.size());
+                for (auto k = first; k < stack.size(); ++k) index->member[stack[k]] = label;
+                std::vector<uint8_t> added(objects_.size()), providers(packages_.size());
+                for (auto k = first; k < stack.size(); ++k) {
+                    const auto id = stack[k];
+                    auto* pkg = objects_[id]->package;
+                    if (!providers[pkg->link_slot_]) group.providers.push_back(pkg);
+                    providers[pkg->link_slot_] = 1;
+                    for (auto e = nodes[id].first; e < nodes[id + 1].first; ++e) {
+                        const auto ref = edges[e];
+                        if (index->member[ref] == label || added[ref]) continue;
+                        added[ref] = 1;
+                        group.exits.push_back(objects_[ref]);
+                    }
+                }
+            }
+            stack.resize(first);
+        }
+    }
+    if (!index->groups.empty()) field_index_ = std::move(index);
 }
 
 void Linker::note_foreign_code(size_t index) const {
@@ -2082,7 +2224,7 @@ std::shared_ptr<const Linker::MetadataWalk> Linker::detach_walk(size_t index, si
     return walk;
 }
 
-bool Linker::field_split(size_t index, FieldDetach& split, std::unordered_set<Package*>* dependencies,
+bool Linker::field_split(size_t index, FieldDetach& split, DependencyScan* dependencies,
                          std::string* error) const {
     const auto walk = detach_walk(index, &split.fields, error);
     if (!walk) return false;
@@ -2100,26 +2242,76 @@ bool Linker::field_split(size_t index, FieldDetach& split, std::unordered_set<Pa
     for (size_t i = 0; dependencies && i < packages_.size(); ++i)
         open |= i != index && walk->packages[i] && !links_[i].permanent && !links_[i].has_fields &&
                 !links_[i].metadata_dependency;
-    if (!open) return true;
-    // Follow the same validated graph, including transitive foreign edges.
-    const Playing plays(*this);
-    ReferenceCleaner layout;
-    std::vector<uint8_t> seen(objects_.size());
-    std::vector<Object*> work;
-    ReferenceCleaner::Visitor hold = [&](Object* o) {
-        if (!o || (o->id && seen[o->id]) || plays(o)) return;
+    if (open) dependencies->begin(*this, package, split.pinned);
+    return true;
+}
+
+void Linker::DependencyScan::begin(const Linker& lk, const Package& from, const ObjectSet& pins) {
+    package = &from;
+    revision = lk.binding_revision();
+    seen.resize(lk.objects().size());
+    const Playing plays = lk.field_index_ ? lk.field_index_->plays : Playing(lk);
+    for (auto* o : pins) {
+        if (plays(o)) continue;
         seen[o->id] = 1;
-        if (o->package && o->package != &package) dependencies->insert(o->package);
         work.push_back(o);
+    }
+}
+
+bool Linker::DependencyScan::step(const Linker& lk, size_t allowance, uint64_t deadline, bool indexed) {
+    if (!package) return true;
+    if (revision != lk.binding_revision()) throw std::logic_error("providers changed during detach");
+    ArrivalZone zone(ArrivalPhase::Detach);
+    const auto* index = indexed && lk.uses_index() ? lk.field_index_.get() : nullptr;
+    const Playing plays = index ? index->plays : Playing(lk);
+    // The live walk proves a lower bound. Once every possible outgoing
+    // package of every reached permanent provider has actually been seen,
+    // none of their remaining instances can add a provider. We still visit
+    // all local pins, synthetic objects and nonpermanent providers.
+    size_t tested = SIZE_MAX;
+    bool closed = false;
+    const auto covered = [&](Package* pkg) {
+        if (!index || !pkg || pkg == package || !index->bounds.count(pkg)) return false;
+        if (tested != providers.size()) {
+            tested = providers.size();
+            closed = true;
+            for (auto* dep : providers) {
+                const auto it = index->bounds.find(dep);
+                if (it == index->bounds.end()) continue;
+                if (it->second.open || std::any_of(it->second.targets.begin(), it->second.targets.end(),
+                        [&](Package* p) { return !providers.count(p); })) {
+                    closed = false;
+                    break;
+                }
+            }
+        }
+        return closed;
     };
-    for (auto* o : split.pinned) hold(o);
-    while (!work.empty()) {
+    ReferenceCleaner::Visitor hold = [&](Object* o) {
+        if (!o || (o->id && seen[o->id]) || (index && (expanded & index->mask(o->id))) || plays(o)) return;
+        seen[o->id] = 1;
+        if (o->package && o->package != package) providers.insert(o->package);
+        work.push_back(o);
+        // Visit the large code components first to establish that bound.
+        if (index && !index->mask(o->id) && work.size() > 1) std::swap(work.front(), work.back());
+    };
+    while (!work.empty() && allowance) {
         auto* o = work.back();
         work.pop_back();
-        if (!visit_metadata(*this, o, layout, hold))
-            return detach_error(error, "invalid dependency bytecode: " + o->path());
+        if (covered(o->package)) continue;
+        if (const auto mask = index ? index->mask(o->id) : 0) {
+            if (expanded & mask) continue;
+            expanded |= mask;
+            const auto& group = index->groups[index->member[o->id] - 1];
+            for (auto* dep : group.providers) if (dep != package) providers.insert(dep);
+            for (auto* exit : group.exits) hold(exit);
+        } else if (!visit_metadata(lk, o, layouts, hold))
+            throw std::runtime_error("invalid dependency bytecode: " + o->path());
+        --allowance;
+        ++visited;
+        if (deadline && !(visited % 16) && activation_clock() >= deadline) break;
     }
-    return true;
+    return work.empty();
 }
 
 bool Linker::can_detach(const std::string& name, std::string* error) const {
@@ -2317,14 +2509,33 @@ Linker::HoldNatives::~HoldNatives() {
 
 bool Linker::collect_detached_package(World& world, const std::string& name, std::string* error, bool purge,
                                       DepartureTimes* times) {
+    return collect_plan(world, name, error, purge, times, nullptr);
+}
+
+bool Linker::collect_plan(World& world, const std::string& name, std::string* error, bool purge,
+                          DepartureTimes* times, DetachPlan* prepared) {
     if (&world.linker() != this || world.vm().world != &world || !world.vm().at_unload_safe_point())
         return detach_error(error, "field detach requires an idle owning VM");
     for (size_t i = 0; i < packages_.size(); ++i) {
         Package* pkg = packages_[i].get();
         if (pkg->name() != name || links_[i].detached) continue;
-        FieldDetach split;
-        std::unordered_set<Package*> dependencies;
-        if (!field_split(i, split, &dependencies, error)) return false;
+        DetachPlan local;
+        auto& plan = prepared ? *prepared : local;
+        auto& split = plan.split;
+        auto& scan = plan.dependencies;
+        if (!prepared) {
+            if (!field_split(i, split, &scan, error)) return false;
+            try { scan.step(*this, SIZE_MAX); }
+            catch (const std::runtime_error& e) { return detach_error(error, e.what()); }
+        } else if (!scan.work.empty() || (scan.package && (scan.package != pkg || scan.revision != binding_revision_)))
+            return detach_error(error, "stale or unfinished detach: " + name);
+        if (collector_ == Collector::Check && scan.package && field_index_) {
+            DependencyScan full;
+            full.begin(*this, *pkg, split.pinned);
+            full.step(*this, SIZE_MAX, 0, false);
+            if (full.providers != scan.providers)
+                throw std::logic_error("ME_GC=check: different metadata providers for " + name);
+        }
         shared_walk_.reset();
         if (profile() != GameProfile::MirrorsEdge || split.removable.count(world.world_info()))
             return detach_error(error, "expected a streamed ME sublevel: " + name);
@@ -2337,7 +2548,7 @@ bool Linker::collect_detached_package(World& world, const std::string& name, std
         if (removed.empty()) return detach_error(error, "no removable objects at this safe point: " + name);
         // Keep required foreign providers alive for this session. A provider
         // with fields may itself detach through the same graph split.
-        for (auto* dep : dependencies) links_[dep->link_slot_].metadata_dependency = true;
+        for (auto* dep : scan.providers) links_[dep->link_slot_].metadata_dependency = true;
         auto& link = links_[pkg->link_slot_];
         link.source_receipt = hash;
         link.detached = true;
@@ -2369,36 +2580,42 @@ bool Linker::collect_detached_package(World& world, const std::string& name, std
 
 bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t expected_revision,
                                      std::vector<Object*>* exports, std::string* error) {
-    if (expected_revision != binding_revision_ || !incoming || incoming->released())
-        return detach_error(error, "stale or missing reload image");
-    const auto& name = incoming->name();
-    size_t pi = 0;
-    while (pi < packages_.size() && packages_[pi]->name() != name) ++pi;
-    if (pi == packages_.size() || !links_[pi].detached)
-        return detach_error(error, "no detached package: " + name);
-    auto& link = links_[pi];
-    auto* pkg = packages_[pi].get();
-    if (!same_tables(*pkg, *incoming) || !same_source(*pkg, *incoming, link.source_receipt))
-        return detach_error(error, "changed package requires a clean session: " + name);
+    Rebind job;
+    return rebind_step(job, incoming, expected_revision, exports, error, SIZE_MAX, 0);
+}
 
-    // Stage without allocating any IDs. A failed parse must leave the free
-    // list, held pointers, imports and published generations untouched.
-    const auto held = link.exports;
-    auto old_imports = link.imports;
-    std::vector<std::unique_ptr<Object>> fresh;
-    ObjectSet published;
-    auto rollback = [&](const std::string& why) {
-        by_path_.remove(published);
-        link.exports = held;
-        link.imports.swap(old_imports);
-        for (auto& o : fresh) {
-            if (!o->props) continue;
-            struct_destroy(o->cls, o->props);
-            std::free(o->props);
-            o->props = nullptr;
+Linker::Rebind::~Rebind() {
+    for (auto& o : fresh) {
+        if (!o || !o->props) continue;
+        struct_destroy(o->cls, o->props);
+        std::free(o->props);
+        o->props = nullptr;
+    }
+}
+
+void Linker::restore_path(size_t pi, Object* o, std::string& path) {
+    // Restore the original load order, including forced aliases shared by
+    // several active maps. Synthetic placeholders follow real exports.
+    lowered_path(o, &path);
+    size_t count = 0;
+    auto list = by_path_.lookup(path, &count);
+    Object* before = nullptr;
+    for (size_t j = 0; j < count; ++j) {
+        if (list[j]->synthesized || (list[j]->package && list[j]->package->link_slot_ > pi)) {
+            before = list[j];
+            break;
         }
-        return detach_error(error, name + ": " + why);
-    };
+    }
+    by_path_.restore(path, o, before);
+}
+
+bool Linker::rebind_tables(size_t pi, Rebind& job, std::string* error) {
+    auto* pkg = packages_[pi].get();
+    const auto& name = pkg->name();
+    auto& link = links_[pi];
+    const auto& held = job.exports;
+    auto& fresh = job.fresh;
+    auto rollback = [&](const std::string& why) { return detach_error(error, name + ": " + why); };
     ExportKinds kinds;
     for (size_t i = 0; i < held.size(); ++i) {
         if (held[i] || (link.particles && link.particles->omits(uint32_t(i + 1)))) continue;
@@ -2419,22 +2636,10 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
         if (ex.outer > 0) o->outer = resolve(pkg, ex.outer);
         else if (!(o->kind == ObjKind::Package && ex.forced_export())) o->outer = root;
     }
-    // Restore the original load order, including forced aliases shared by
-    // several active maps. Synthetic placeholders follow real exports.
     std::string path;
     auto publish = [&](Object* o) {
-        lowered_path(o, &path);
-        size_t count = 0;
-        auto list = by_path_.lookup(path, &count);
-        Object* before = nullptr;
-        for (size_t j = 0; j < count; ++j) {
-            if (list[j]->synthesized || (list[j]->package && list[j]->package->link_slot_ > pi)) {
-                before = list[j];
-                break;
-            }
-        }
-        by_path_.restore(path, o, before);
-        published.insert(o);
+        restore_path(pi, o, path);
+        job.paths.push_back(o);
     };
     // A positive outer can itself descend from an import. Publish only
     // complete local paths first, so forced aliases can resolve as outers.
@@ -2473,11 +2678,63 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
         o->cls = static_cast<Class*>(cls);
         o->archetype = resolve(pkg, ex.archetype);
     }
-    std::vector<Object*> holders;
-    for (const auto& o : fresh)
-        if (!restore_instance(*this, *incoming, o.get(), holders)) return rollback("invalid body " + o->path());
-    if (!incoming->io_error().empty()) return rollback(incoming->io_error());
+    return true;
+}
 
+bool Linker::rebind_step(Rebind& job, std::unique_ptr<Package>& incoming, uint64_t expected_revision,
+                         std::vector<Object*>* exports, std::string* error, size_t allowance, uint64_t deadline) {
+    if (expected_revision != binding_revision_ || !incoming || incoming->released())
+        return detach_error(error, "stale or missing reload image");
+    const auto& name = incoming->name();
+    size_t pi = 0;
+    while (pi < packages_.size() && packages_[pi]->name() != name) ++pi;
+    if (pi == packages_.size() || !links_[pi].detached)
+        return detach_error(error, "no detached package: " + name);
+    auto& link = links_[pi];
+    auto* pkg = packages_[pi].get();
+    const bool first = job.exports.empty();
+    if (first) {
+        if (!same_tables(*pkg, *incoming) || !same_source(*pkg, *incoming, link.source_receipt))
+            return detach_error(error, "changed package requires a clean session: " + name);
+        job.exports = link.exports;
+        job.imports = link.imports;
+        job.paths.reserve(link.exports.size());
+    } else {
+        job.exports.swap(link.exports);
+        job.imports.swap(link.imports);
+    }
+    // During table resolution aliases must be visible in their original
+    // order. Decode uses package indices only. A paused or refused job
+    // returns both tables, and no new path or ID escapes to a reader.
+    struct Restore {
+        Rebind& job;
+        PackageLinks& link;
+        PathIndex& index;
+        bool published;
+        ~Restore() {
+            if (job.complete) return;
+            if (published) index.remove(job.paths.data(), job.paths.size());
+            job.exports.swap(link.exports);
+            job.imports.swap(link.imports);
+        }
+    } restore{job, link, by_path_, first};
+    if (first && !rebind_tables(pi, job, error)) return false;
+    auto& fresh = job.fresh;
+    auto& holders = job.holders;
+    const auto& held = job.exports;
+    while (job.cursor < fresh.size()) {
+        auto* o = fresh[job.cursor++].get();
+        if (!restore_instance(*this, *incoming, o, holders))
+            return detach_error(error, name + ": invalid body " + o->path());
+        if (!--allowance || (deadline && !(job.cursor % 8) && activation_clock() >= deadline)) break;
+    }
+    if (!incoming->io_error().empty()) return detach_error(error, name + ": " + incoming->io_error());
+    if (job.cursor < fresh.size()) return true;
+    if (!first) {
+        std::string path;
+        restore.published = true;
+        for (auto* o : job.paths) restore_path(pi, o, path);
+    }
     // Keep the original Package, name map and retained native payloads. The
     // replacement file serves later native reads via the scratch-buffer path.
     pkg->mode_ = incoming->mode_;
@@ -2533,6 +2790,7 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
         ++g_object_generation;
         ++g_class_generation;
     }
+    job.complete = true;
     if (exports) *exports = link.exports;
     return true;
 }
@@ -2562,8 +2820,30 @@ void remember_references(Object* owner) {
     if (Linker::tracker_) Linker::tracker_->remember(owner);
 }
 
+// A removed edge can only make an upper bound looser. An added edge
+// outside it, or a bulk copy of unknown targets, disables that bound.
+// Stores into gameplay objects cannot affect a metadata walk.
+void note_provider_store(Object* owner, const Object* target) {
+    auto* lk = Linker::tracker_;
+    if (!lk || !lk->field_index_ || lk->object(owner->id) != owner) return;
+    auto& bounds = lk->field_index_->bounds;
+    if (!owner->package) {
+        // A placeholder can be reachable through several packages.
+        const auto& synthetic = lk->field_index_->synthetic;
+        if (owner->id < synthetic.size() && synthetic[owner->id])
+            for (auto& entry : bounds) entry.second.open = true;
+        return;
+    }
+    const auto it = bounds.find(owner->package);
+    if (it == bounds.end() || it->second.open) return;
+    auto& bound = it->second;
+    if (target && std::find(bound.targets.begin(), bound.targets.end(), target->package) != bound.targets.end()) return;
+    if (!lk->field_index_->plays(owner)) bound.open = true;
+}
+
 void Linker::remember(Object* owner) {
     if (!owner || (owner->lifetime & (kHolder | kLeft))) return;
+    if (owner->id && !(owner->lifetime & kMayLeave)) note_provider_store(owner, nullptr);
     owner->lifetime |= kHolder;
     holders_.push_back(owner);
     // Copies of a struct's defaults are not reported one by one.
@@ -2592,7 +2872,9 @@ void Linker::forget_holders() {
 void Linker::note_import(size_t package, const Object* target) {
     if (!tracks_ || !target) return;
     // A placeholder stays for the session, its outer need not.
-    if (target->synthesized) note_reference(const_cast<Object*>(target), target->outer);
+    // Reading a placeholder import does not add a new metadata edge.
+    if (target->synthesized && target->outer && can_outlive(target, target->outer))
+        remember(const_cast<Object*>(target));
     const Package* provider = target->package;
     if (!(target->lifetime & kMayLeave) || !provider || provider == packages_[package].get()) return;
     auto& uses = links_[package].uses;
@@ -2715,6 +2997,7 @@ void Linker::track_departures(const std::vector<std::string>& levels, Vm& vm) {
         if (link.uses.empty() && !link.may_leave && (!info || packages_[i].get() != info->package)) continue;
         for (Object* o : link.exports) if (o && holds_departing(o)) remember(o);
     }
+    index_fields();
 }
 
 bool Linker::clear_scripts(Struct* s) {
@@ -2857,6 +3140,9 @@ void Linker::clear_departed(const std::vector<std::string>& names, const ObjectS
     for (size_t n = 0; n < names.size(); ++n)
         for (size_t i = 0; i < packages_.size() && at[n] == SIZE_MAX; ++i)
             if (packages_[i]->name() == names[n]) at[n] = i;
+
+    for (const auto i : at)
+        if (i != SIZE_MAX && links_[i].permanent) field_index_.reset();
 
     // The departing slots, per name. A package lists its own; the walk has to
     // find them.

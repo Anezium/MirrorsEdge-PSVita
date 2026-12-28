@@ -2,6 +2,7 @@
 """Release and install scripts, with a small recipe and a console in memory."""
 import contextlib
 import ftplib
+import functools
 import hashlib
 import io
 import json
@@ -63,6 +64,82 @@ class FakeFtp:
     def mkd(self, path):
         assert path.rpartition("/")[0] in self.folders, path
         self.folders.add(path)
+
+
+@functools.lru_cache(maxsize=1)
+def boot_writer():
+    """Exercise the actual POSIX card stream with the collectors' in-memory console."""
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    src = Path(__file__).resolve().parents[2] / "src"
+    writer = Path(tmp.name) / "write"
+    subprocess.run(["c++", "-std=c++17", "-pthread", "-I", src, src / "core/card_writer.cpp",
+                    "-x", "c++", "-", "-o", writer], check=True, text=True, input="""
+        #include "core/card_writer.h"
+        int main() {
+            auto* log = amr::open_boot_log("boot.log", false);
+            if (!log) return 1;
+            char block[16384];
+            while (const auto n = std::fread(block, 1, sizeof block, stdin))
+                if (std::fwrite(block, 1, n, log) != n) return 2;
+            return std::fclose(log) || std::ferror(stdin);
+        }
+    """)
+    return writer
+
+
+def rotated_log(prefix, tail, segments):
+    cap = 2 << 20
+    repeat = prefix + f"boot continuation bytes={len(prefix)}\n".encode()
+    first = prefix + b"x" * (cap - len(prefix))
+    continuation = b"y" * (cap - len(repeat))
+    if os.name == "nt":
+        # Native Windows streams do not rotate. Exercise the same parser
+        # on a pair of segments in the format emitted by the POSIX writer.
+        return (first if segments == 2 else repeat + continuation), repeat + tail
+    log = first + continuation * (segments - 2) + tail
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run([boot_writer()], cwd=tmp, input=log, check=True)
+        return (Path(tmp) / "boot.log.prev").read_bytes(), (Path(tmp) / "boot.log").read_bytes()
+
+
+class BootLog(unittest.TestCase):
+    def test_long_bounded_launch(self):
+        prefix = (b"MEDG00001 boot v536/43 log=bounded\nbuild receipt: 123\n"
+                  b"frame probe: ux0:data/me/frames/123.bin\nFlight window Office frames=1800\n")
+        tail = b"z" * (700 << 10) + b"\nFlight window complete\n"
+        for segments in (2, 3, 4, 10):
+            previous, log = rotated_log(prefix, tail, segments)
+            files = {"boot.log.prev": previous, "boot.log": log}
+            card = unittest.mock.Mock(get=files.get)
+            result = install.launch_log(card, 623 << 20)
+            self.assertTrue(result.startswith(prefix) and result.endswith(tail))
+            self.assertEqual(result.count(b"MEDG00001 boot"), 1)
+            self.assertEqual(result.count(b"frame probe:"), 1)
+            self.assertNotIn(b"boot continuation", result)
+            self.assertEqual(len(result), (2 << 20) + len(tail) -
+                             (0 if segments == 2 else len(f"boot continuation bytes={len(prefix)}\n")))
+            files["boot.log.prev"] = previous.replace(b"123.bin", b"456.bin")
+            with self.assertRaisesRegex(release.Refused, "mismatched"):
+                install.launch_log(card)
+
+    def test_collection_handles_new_and_legacy_launches(self):
+        header = b"MEDG00001 boot v536/43 log=bounded\n"
+        files = {"boot.log": header + b"script error: bad input\nend\n"}
+        class MemoryCard:
+            get = files.get
+
+        # A large legacy log was present when the trial was armed.
+        original = files["boot.log"]
+        self.assertEqual(install.launch_log(MemoryCard(), 623 << 20), original)
+        files["boot.log.prev"], files["boot.log"] = original[:-9], original[-9:]
+        self.assertEqual(install.launch_log(MemoryCard(), 5), original)
+        files["boot.log.prev"] = b"partial"
+        with self.assertRaisesRegex(release.Refused, "incomplete boot log"):
+            install.launch_log(MemoryCard())
+        legacy = b"MEDG00001 boot v1\nend\n"
+        files["boot.log"] = original + legacy
+        self.assertEqual(install.launch_log(MemoryCard(), len(original)), legacy)
 
 
 class Deploy(unittest.TestCase):
@@ -340,7 +417,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertEqual(self.ftp.files, before)
         self.assertFalse((work / "active.json").exists())
 
-    def play_trial(self, quick, work, plan, side, flags=(), values=b""):
+    def play_trial(self, quick, work, plan, side, flags=(), values=b"", segments=0):
         """Arm, a launch of 1800 frames that ends well, collect."""
         fp = quick.frame_probe
         path = "ux0:/data/me/"
@@ -350,6 +427,11 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.ftp.files[path + "boot.log"] = self.ftp.files.get(path + "boot.log", b"") + (
             b"MEDG00001 boot\n" + values + marker + b"\nframe probe: ux0:data/me/frames/123.bin\n"
             b"Flight window Office frames=1800\nFlight window complete\n")
+        if segments:
+            start = (b"MEDG00001 boot v536/43 log=bounded\n" + values + marker +
+                     b"\nframe probe: ux0:data/me/frames/123.bin\nFlight window Office frames=1800\n")
+            self.ftp.files[path + "boot.log.prev"], self.ftp.files[path + "boot.log"] = rotated_log(
+                start, b"\nFlight window complete\n", segments)
         self.ftp.files[path + "flight.tsv"] = (
             b"checkpoint\tframe\tdeaths\tresult\nOffice\t0\t0\trunning\nChase\t1800\t1\twindow\n")
         frame = list(fp.RECORD.unpack(bytes(fp.RECORD.size)))
@@ -360,6 +442,14 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         frame[1] = 100000
         self.ftp.files[path + "frames/123.bin"] = probe + fp.RECORD.pack(*frame) * 1797
         quick.collect(self.console(), work, plan, side)
+
+    def test_trial_collects_a_long_bounded_launch(self):
+        quick, work, plan = self.trial_fixture()
+        self.play_trial(quick, work, plan, "base", segments=4)
+        self.play_trial(quick, work, plan, "trial", segments=10)
+        for side in ("base", "trial"):
+            result = quick.read(work / "runs" / plan["id"] / side / "numbers.json")
+            self.assertEqual(result["result"], "window")
 
     def test_trial_is_not_read_while_the_program_closes(self):
         quick, _, plan = self.trial_fixture()
@@ -1332,7 +1422,12 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             fetch("flight")
         # A program that signs its end: only the size of that file is asked, then 15 seconds more.
         (self.root / "out/eboot.bin").write_bytes(b"flight.done")
+        start = b"MEDG00001 boot v536/43 log=bounded\nframe probe: ux0:data/me/frames/2.bin\n"
+        self.ftp.files[path + "boot.log.prev"], self.ftp.files[path + "boot.log"] = rotated_log(
+            start, b"\nFlight window complete\n", 3)
         fetch("flight~2", appears=25)
+        self.assertEqual((runs / "flight~2/frames.bin").read_bytes(), b"probe")
+        self.assertTrue((runs / "flight~2/boot.log").read_bytes().startswith(start))
         self.assertEqual(asked, [0, 10, 20, 30, 45])
         self.assertNotIn(path + "flight.done", self.ftp.files)
         with self.assertRaisesRegex(release.Refused, "did not close, read nothing"):

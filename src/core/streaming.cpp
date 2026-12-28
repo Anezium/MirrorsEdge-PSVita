@@ -979,6 +979,7 @@ struct Streaming::Slice {
     unsigned pass = 0;
     bool started = false, progress = false, synthesized = false;
     bool visible = false, rebound = false, binding = false;
+    std::unique_ptr<Linker::Rebind> rebind;
     // See ArrivalHooks::ask. ask: the other thread does not know all of it yet. held_up: the last visit stopped there.
     bool ask = false, ready = true, held_up = false;
     uint64_t asked = 0;  // when it knew all, on the clock of the streaming
@@ -1058,6 +1059,11 @@ bool Streaming::prepared() const {
 }
 
 std::shared_ptr<PrivateCollision> Streaming::take_collision(const std::string& name) {
+    if (group_startup_) {
+        const auto* row = state_.find(name);
+        if (row && has_ticket(row)) return std::move(preloaded_.at(row->name).collision);
+        return {};
+    }
     if (!slice_ || slice_->phase != Slice::Collision || state_.levels()[slice_->index].package != name)
         return {};
     return std::move(slice_->collision);
@@ -1449,14 +1455,22 @@ void Streaming::track_transfer(bool layouts_changed) {
     lk_.note_scripts(index);
 }
 
-void Streaming::transfer_slice() {
+bool Streaming::transfer_slice(unsigned remaining, uint64_t deadline) {
     auto& job = *slice_;
     auto& src = job.shadow;
     const auto& name = state_.levels()[job.index].package;
     if (job.revision != lk_.binding_revision()) throw std::runtime_error("changed providers: " + name);
     if (job.rebound) {
         std::string why;
-        if (!lk_.relink_detached_package(std::move(job.incoming), job.revision, &job.pre.objects, &why))
+        if (job.rebind || (group_startup_ && deadline && !model_)) {
+            if (!job.rebind) job.rebind = std::make_unique<Linker::Rebind>();
+            if (!lk_.rebind_step(*job.rebind, job.incoming, job.revision, &job.pre.objects, &why,
+                                 deadline ? remaining : SIZE_MAX, deadline))
+                throw std::runtime_error(name + ": " + why);
+            if (!job.rebind->complete) return false;
+            job.rebind.reset();
+            job.incoming.reset();
+        } else if (!lk_.relink_detached_package(std::move(job.incoming), job.revision, &job.pre.objects, &why))
             throw std::runtime_error(name + ": " + why);
         StreamInstancer inst(lk_, &job.stats);
         for (auto* object : job.pre.objects)
@@ -1560,6 +1574,7 @@ void Streaming::transfer_slice() {
     }
     stats_.objects += job.stats.objects;
     stats_.tags_parsed += job.stats.tags_parsed;
+    return true;
 }
 
 uint64_t Streaming::clock() const { return model_ ? uint64_t(model_->now_us) : activation_clock(); }
@@ -1575,6 +1590,13 @@ bool Streaming::film_holds_player() const {
     Object* controller = player ? player->controller() : nullptr;
     return controller && world_.get_bool(controller, "bCinematicMode") &&
            world_.get_byte(controller, "bIgnoreMoveInput") && world_.get_byte(controller, "bIgnoreLookInput");
+}
+
+void Streaming::restrict_actions(std::vector<StreamingState::Action>& actions) const {
+    if (only_)
+        actions.erase(std::remove_if(actions.begin(), actions.end(), [&](const auto& a) {
+            return find_package_name(*only_, state_.levels()[a.index].package) == only_->end();
+        }), actions.end());
 }
 
 void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool held) {
@@ -1605,9 +1627,17 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
             !gate_->entries().count(slice_->gate)) {
             cancel_slice();
             actions = state_.plan();
+            restrict_actions(actions);
         }
     }
     visits_.begin_tick();
+    // commit_arrivals allocates slots for new providers first. Only then
+    // do the retained packages recreate their missing instances. Keep
+    // descriptor order within both passes, including a mix of LW and Spt.
+    if (group_startup_)
+        std::stable_partition(actions.begin(), actions.end(), [&](const auto& action) {
+            return action.kind != Kind::kLoad || !lk_.package_detached(state_.levels()[action.index].package);
+        });
     auto load = std::find_if(actions.begin(), actions.end(), [](const auto& a) { return a.kind == Kind::kLoad; });
     const auto index = load == actions.end() ? state_.size() : load->index;
     visits_.select(actions, slice_ && !gate_->no_room.empty());
@@ -2037,9 +2067,21 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
     };
     if (job.phase == Slice::Ready) {
         ArrivalBlock block(job.profile, "transfer", ArrivalPhase::Link);
-        transfer_slice();
+        job.held_up = !transfer_slice(remaining, deadline);
+        if (job.held_up) {
+            log_slice("rebind", name, remaining, start);
+            return;
+        }
         auto& pre = preloaded_[row.name] = std::move(job.pre);
+        ++stats_.transferred;
+        if (group_startup_) pre.collision = std::move(job.collision);
         tickets_.push_back({index, job.visible, nullptr});
+        if (group_startup_ && tickets_.size() == only_->size()) {
+            // Binding, BeginPlay, Kismet and notifications run in the
+            // original descriptor order, independent of slot allocation.
+            std::sort(tickets_.begin(), tickets_.end(),
+                      [](const Ticket& a, const Ticket& b) { return a.index < b.index; });
+        }
         if (!gate_->publish(job.gate)) throw std::runtime_error("lost display gate: " + name);
         resident_[index] = job.gate;
         objects_[row.name].level = pre.level;
@@ -2053,7 +2095,8 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
         if (room_end_ && deadline && !remaining && arrivals_.prepare_step) job.binding = true;
     }
     auto& pre = preloaded_.at(row.name);
-    const ArrivalHooks::Levels levels{pre.package->name()};
+    ArrivalHooks::Levels levels;
+    for (const auto& ticket : tickets_) levels.push_back(state_.levels()[ticket.index].package);
     if (job.phase == Slice::Components && remaining) {
         ArrivalBlock block(job.profile, "components", ArrivalPhase::Instantiate);
         const auto after = wall_us();
@@ -2080,6 +2123,14 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
             job.next();
         }
         log_slice("components", name, used - before, after);
+    }
+    // The restart instances inherited meshes in slot order across the
+    // entire group. Starting one level early would allocate script actors
+    // between those components and change subsequent object references.
+    if (group_startup_ && job.phase == Slice::Collision && tickets_.size() < only_->size()) {
+        report_owner("prepared", index, job.profile);
+        slice_.reset();
+        return;
     }
     try {
         if (job.phase == Slice::Collision && remaining) {
@@ -2123,7 +2174,7 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
                         ArrivalBlock check(departures_[job.pending_clear], "preflight", ArrivalPhase::Unload);
                         if (!preflight_unload(prior.package, why)) throw std::runtime_error(why);
                     }
-                    clear_member(job.pending_clear);
+                    if (!clear_member(job.pending_clear, deadline != 0)) return;
                     level_left_ = true;
                 }
                 job.pending_clear = size_t(-1);
@@ -2131,7 +2182,9 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
             const auto after = wall_us();
             ArrivalBlock block(job.profile, "startup", ArrivalPhase::BeginPlay);
             // The two callback passes form one indivisible retail operation.
-            if (!adopt_preloaded(index)) throw std::logic_error("duplicate level adoption");
+            if (group_startup_) check_arrivals();
+            for (const auto& ticket : tickets_)
+                if (!adopt_preloaded(ticket.index)) throw std::logic_error("duplicate level adoption");
             arrivals_.finish(levels);
             log_slice("startup", name, unsigned(pre.actors.size()), after);
             debit(unsigned(pre.actors.size()));
@@ -2142,7 +2195,10 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
             const auto after = wall_us();
             if (auto* k = world_.kismet()) {
                 ArrivalZone registration(ArrivalPhase::Kismet);
-                k->add_level_package(name, pre.objects);
+                for (const auto& ticket : tickets_) {
+                    const auto& member = state_.levels()[ticket.index];
+                    k->add_level_package(member.package, preloaded_.at(member.name).objects);
+                }
             }
             log_slice("kismet", name, unsigned(pre.objects.size()), after);
             debit(unsigned(pre.objects.size()));
@@ -2159,12 +2215,10 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
     const bool visible = job.visible && state_.wants_loaded(row.name) && state_.wants_visible(row.name);
     {
         ArrivalBlock block(job.profile, "publish", ArrivalPhase::Other);
-        state_.loaded(index, visible);
-        write_flags(index);
-        ++stats_.loaded;
-        pre.package->discard_staged_assets();
-        emit(frame_, index, true, visible);
-        release_arrivals();
+        if (!group_startup_) tickets_.front().visible = visible;
+        for (const auto& ticket : tickets_)
+            preloaded_.at(state_.levels()[ticket.index].name).package->discard_staged_assets();
+        publish_arrivals();
     }
     log_slice("publication", name, used, start);
     report_owner("arrival", index, job.profile);
@@ -2585,7 +2639,7 @@ void Streaming::settle_for_restore() {
         else state_.release_request(row.name);
     }
     visits_ = {};
-    if (slice_) tick(0);
+    if (slice_ || detach_) tick(0);
 }
 
 bool Streaming::settled() const {
@@ -2608,6 +2662,12 @@ const std::string& Streaming::waits_for_room() const {
 void Streaming::flush_step() {
     visits_.skip_wait();
     tick(world_.frame());
+}
+
+void Streaming::begin_script_reload() {
+    if (updating_ || detach_) throw std::logic_error("script reload during streaming");
+    discard_preparations("script reload");
+    if (slice_ && slice_->phase <= Slice::Ready) cancel_slice();
 }
 
 void Streaming::flush_checkpoint() {
@@ -2722,11 +2782,22 @@ void Streaming::tick(int frame) {
         ~Finish() { at = activation_clock(); }
     } finish{finished_at_};
     try {
+        // Between world ticks, no script can change a default or an outer.
+        // Complete the same clear before processing any later requests.
+        if (detach_) {
+            if (!clear_member(detaching_, frame > 0 && !draining_ && !checkpoint_boot_)) return;
+            level_left_ = true;
+            if (slice_) slice_->pending_clear = SIZE_MAX;
+            else settle_departures(true);
+            publish_requests();
+            if (frame > 0 && !draining_ && !checkpoint_boot_) return;
+        }
         update_streaming(frame);
     } catch (...) {
         // A linked field can be referenced by VM layouts. Never tear it
         // out in isolation or resume latent actions against a broken graph.
         aborted_ = true;
+        detach_.reset();
         if (slice_) {
             if (tickets_.empty()) cancel_slice();
             else {
@@ -2854,6 +2925,7 @@ void Streaming::commit_arrivals() {
             throw std::runtime_error(row.name + ": " + why);
         revision = lk_.binding_revision();
     }
+    stats_.transferred += int(tickets_.size());
     std::vector<bool> synthesized;
     for (size_t i = first; i < lk_.packages().size(); ++i)
         synthesized.push_back(bind_exports(lk_, i, true));
@@ -2898,6 +2970,10 @@ void Streaming::commit_arrivals() {
         arrivals_.discard(levels);
         throw;
     }
+    publish_arrivals();
+}
+
+void Streaming::publish_arrivals() {
     for (const auto& ticket : tickets_) {
         state_.loaded(ticket.index, ticket.visible);
         write_flags(ticket.index);
@@ -2933,7 +3009,8 @@ void Streaming::update_streaming(int frame) {
     const auto work_begin = activation_work_;
     if (!checkpoint_boot_) apply_volume_coverage();
     std::vector<StreamingState::Action> actions;
-    if (slice_) {
+    if (group_startup_) check_arrivals();
+    if (slice_ || group_startup_) {
         actions = state_.plan();
     } else if (!tickets_.empty() && !draining_) {
         advance_arrivals(!deferred_);
@@ -2943,10 +3020,7 @@ void Streaming::update_streaming(int frame) {
         if (!tickets_.empty()) advance_arrivals(true);
         actions = arrivals_.prepare ? state_.plan() : state_.update();
     }
-    if (only_)
-        actions.erase(std::remove_if(actions.begin(), actions.end(), [&](const auto& a) {
-            return find_package_name(*only_, state_.levels()[a.index].package) == only_->end();
-        }), actions.end());
+    restrict_actions(actions);
     const bool slicing = sliced() && frame > 0 && !draining_ && !checkpoint_boot_;
     if (slicing) {
         note_requests(actions);
@@ -2992,6 +3066,7 @@ void Streaming::update_streaming(int frame) {
             std::optional<ArrivalBlock> check;
             if (slicing) check.emplace(departures_[action.index], "preflight", ArrivalPhase::Unload);
             if (!preflight_unload(state_.levels()[action.index].package, why)) {
+                if (only_) throw std::runtime_error(why);
                 note(why);
                 settle_departures(false);
                 return;
@@ -3052,7 +3127,9 @@ void Streaming::update_streaming(int frame) {
             }
             queue_.push(a.index, stream_load_frames(bytes));
         } else if (a.kind == StreamingState::ActionKind::kUnload) {
-            if (slicing) clear_member(a.index);
+            if (slicing) {
+                if (!clear_member(a.index, slice_us_ != 0)) return;
+            }
             else unload_level(a.index, grouped ? &batch : nullptr);
             level_left_ |= !state_.is_loaded(state_.levels()[a.index].name);
         } else {
@@ -3072,7 +3149,7 @@ void Streaming::update_streaming(int frame) {
     took(act_us);
     settle_departures(slicing);
     took(left_us);
-    if (slicing) prepare_ahead();
+    if (slicing && !detach_) prepare_ahead();
     if (slicing && long_tick_) package_diagnostics_.push_back(format(
         "stream held f%d us=%llu", frame_, (unsigned long long)(clock() + slice_us_ - slice_deadline_)));
     if (!actions.empty()) package_diagnostics_.push_back(format(
@@ -3084,6 +3161,12 @@ void Streaming::update_streaming(int frame) {
         const size_t done = queue_.tick();
         if (done != StreamingQueue::kNone) finish_load(done);
     }
+    publish_requests();
+    if (package_worker_ && files_.empty()) activation_us_.push_back({frame, uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - activation_begin).count()), activation_work_ != work_begin});
+}
+
+void Streaming::publish_requests() {
     // Replay in call order only after all frozen segments have run.
     for (const auto& request : callback_requests_) {
         if (request.load) apply_request(request.name, request.visible, request.count);
@@ -3091,8 +3174,6 @@ void Streaming::update_streaming(int frame) {
     }
     callback_requests_.clear();
     for (size_t i = 0; i < state_.size(); ++i) write_flags(i);
-    if (package_worker_ && files_.empty()) activation_us_.push_back({frame, uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now() - activation_begin).count()), activation_work_ != work_begin});
 }
 
 void Streaming::write_flags(size_t index) {
@@ -3766,7 +3847,35 @@ void Streaming::settle_departures(bool sliced) {
     if (unloaded_) unloaded_();
 }
 
-void Streaming::clear_member(size_t index) {
+bool Streaming::clear_member(size_t index, bool incremental) {
+    const auto& name = state_.levels()[index].package;
+    if (incremental || detach_) {
+        auto& profile = departures_[index];
+        ArrivalBlock check(profile, "dependencies", ArrivalPhase::Detach);
+        const auto began = activation_clock();
+        const auto deadline = !incremental || model_ ? 0 :
+            detach_ ? began + (room_end_ ? kFullSlice : std::min(slice_us_, kFullSlice)) : slice_deadline_;
+        if (!detach_) {
+            for (size_t i = 0; i < lk_.packages().size(); ++i) {
+                if (!lk_.package_has_fields(i) || compare_package_names(lk_.packages()[i]->name(), name)) continue;
+                detach_ = std::make_unique<Linker::DetachPlan>();
+                detaching_ = index;
+                std::string why;
+                if (!lk_.field_split(i, detach_->split, &detach_->dependencies, &why)) throw std::runtime_error(why);
+                break;
+            }
+        }
+        if (detach_) {
+            auto& scan = detach_->dependencies;
+            const bool more = !scan.step(lk_, incremental ? slice_units_ : SIZE_MAX, deadline);
+            ++detach_->steps;
+            detach_->peak_us = std::max(detach_->peak_us, activation_clock() - began);
+            if (more) return false;
+            package_diagnostics_.push_back(format(
+                "stream dependencies f%d %s visited=%u slices=%u peak_us=%llu", frame_, name.c_str(),
+                unsigned(scan.visited), unsigned(detach_->steps), (unsigned long long)detach_->peak_us));
+        }
+    }
     // One logical clear must finish before the next observer. The slots
     // return in this call too; the memory follows in Linker::reclaim.
     auto& entry = objects_.at(state_.levels()[index].name);
@@ -3779,8 +3888,10 @@ void Streaming::clear_member(size_t index) {
         unload_level(index, nullptr);
     }
     report_owner("departure", index, profile);
+    detach_.reset();
     departures_.erase(index);
     log_slice("clear", state_.levels()[index].package, 1, start);
+    return true;
 }
 
 void Streaming::unload_level(size_t index, Collection* batch) {
@@ -3834,7 +3945,7 @@ void Streaming::unload_level(size_t index, Collection* batch) {
             volumes_.erase(std::remove_if(volumes_.begin(), volumes_.end(),
                 [&](const Volume& v) { return v.actor && v.actor->package == linked; }), volumes_.end());
             std::string why;
-            if (!lk_.collect_detached_package(world_, linked->name(), &why, true, &spent))
+            if (!lk_.collect_plan(world_, linked->name(), &why, true, &spent, detach_.get()))
                 throw std::runtime_error("Cannot detach " + l.package + ": " + why);
             clear_level();
             publish_unload(index);

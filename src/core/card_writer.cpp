@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstring>
+#include <memory>
+#include <string_view>
 #include <csignal>
 #include <cstdlib>
 #include <exception>
@@ -59,6 +62,13 @@ bool CardWriter::start() {
     thread_ = std::thread([this] { run(); });
 #endif
     return started_ = true;
+}
+
+bool CardWriter::ensure_started() {
+    sync_.lock();
+    const bool ready = start();
+    sync_.unlock();
+    return ready;
 }
 
 void CardWriter::post(Job job, unsigned later_ms) {
@@ -119,9 +129,21 @@ namespace {
 // The game side fills `waiting`. The card side swaps it out, so both strings keep their room.
 class CardLog {
 public:
-    CardLog(std::FILE* card, bool gather) : card_(card), gather_(gather) {}
+    CardLog(std::FILE* card, bool gather, const char* path, size_t limit, bool synchronous)
+        : card_(card), gather_(gather), path_(limit ? path : ""), previous_(limit ? path_ + ".prev" : ""),
+          limit_(limit), synchronous_(synchronous),
+          prefix_(limit && !synchronous ? new char[kPrefix] : nullptr) {}
 
     bool print(const char* text, size_t size) {
+        // The inline diagnostic mode can be called from the render thread.
+        // Never rotate a handle there. Stop at the cap and flag an incomplete run.
+        if (synchronous_) {
+            const auto bytes = std::min(size, limit_ - used_);
+            used_ += bytes;
+            if (std::fwrite(text, 1, bytes, card_) != bytes || std::fflush(card_)) failed_ = true;
+            if (size != bytes) failed_ = true;
+            return !failed_;
+        }
         bool first = false, block = false, full = false;
         sync_.lock();
         try {
@@ -145,8 +167,8 @@ public:
     }
     static int close(CardLog* log) {
         // The thread can still hold a log that the card did not take in time.
-        if (!CardWriter::shared().wait(kCloseMs)) return -1;
-        const bool lost = std::fclose(log->card_) || log->failed_;
+        if (!log->synchronous_ && !CardWriter::shared().wait(kCloseMs)) return -1;
+        const bool lost = !log->card_ || std::fclose(log->card_) || log->failed_;
         delete log;
         return lost ? -1 : 0;
     }
@@ -154,16 +176,74 @@ public:
 private:
     static constexpr size_t kBlock = 16 << 10, kMost = 1 << 20;
     static constexpr unsigned kCloseMs = 10000;
+    // The launch receipt, probe, route and switches precede gameplay. Freeze
+    // complete lines only, even when a write ends in the middle of one.
+    static constexpr size_t kPrefix = 32 << 10;
+    void remember(const char* text, size_t size) {
+        if (!prefix_ || used_ >= kPrefix || rotating_) return;
+        std::memcpy(prefix_.get() + used_, text, std::min(size, kPrefix - used_));
+    }
+    void rotate() {
+        // A previous short write invalidates the offset. Keep the last good
+        // segment intact and append diagnostics to this one until close.
+        if (failed_) return;
+        rotating_ = true;
+        if (std::fclose(card_)) failed_ = true;
+        card_ = nullptr;
+#ifdef __vita__
+        // The card filesystem cannot rename over an existing directory entry.
+        if (!failed_) std::remove(previous_.c_str());
+#endif
+        if (!failed_ && !std::rename(path_.c_str(), previous_.c_str())) {
+            card_ = std::fopen(path_.c_str(), "wb");
+            if (card_) {
+                used_ = 0;
+                const std::string_view start(prefix_.get(), std::min(kPrefix, limit_ / 2));
+                const auto bytes = start.rfind('\n') + 1;
+                if (start.substr(0, 14) == "MEDG00001 boot" && bytes && bytes + 48 < limit_) {
+                    char marker[48];
+                    const auto n = size_t(std::snprintf(marker, sizeof marker, "boot continuation bytes=%zu\n", bytes));
+                    if (std::fwrite(start.data(), 1, bytes, card_) != bytes ||
+                        std::fwrite(marker, 1, n, card_) != n) failed_ = true;
+                    used_ = bytes + n;
+                }
+                return;
+            }
+            // If creating the new segment failed, recover the original name.
+            std::rename(previous_.c_str(), path_.c_str());
+        }
+        failed_ = true;
+        card_ = std::fopen(path_.c_str(), "ab");
+    }
     void write() {
         sync_.lock();
         writing_.clear();
         writing_.swap(waiting_);
         posted_ = blocked_ = false;
         sync_.unlock();
-        if (std::fwrite(writing_.data(), 1, writing_.size(), card_) != writing_.size() || std::fflush(card_)) failed_ = true;
+        size_t at = 0;
+        while (card_ && at < writing_.size()) {
+            if (limit_ && used_ == limit_ && !failed_) rotate();
+            if (!card_) break;
+            if (failed_) std::clearerr(card_);
+            const auto left = writing_.size() - at;
+            const auto bytes = limit_ && !failed_ ? std::min(left, limit_ - used_) : left;
+            const auto n = std::fwrite(writing_.data() + at, 1, bytes, card_);
+            remember(writing_.data() + at, n);
+            used_ += n;
+            at += n;
+            if (n != bytes) { failed_ = true; break; }
+        }
+        if (!card_ || std::fflush(card_)) failed_ = true;
     }
     std::FILE* card_;
     const bool gather_;
+    const std::string path_, previous_;
+    const size_t limit_;
+    const bool synchronous_;
+    std::unique_ptr<char[]> prefix_;
+    bool rotating_ = false;
+    size_t used_ = 0;
     bool failed_ = false;  // of the thread of the card until close has waited for it
     WorkerSync sync_{true};
     std::string waiting_, writing_;
@@ -171,14 +251,16 @@ private:
 };
 }  // namespace
 
-std::FILE* open_card_log(const char* path, const char* mode, bool gather) {
+static std::FILE* card_stream(const char* path, const char* mode, bool gather, size_t limit, bool synchronous) {
     std::FILE* card = std::fopen(path, mode);
 #ifdef _WIN32
     (void)gather;
+    (void)limit;
+    (void)synchronous;
     return card;
 #else
     if (!card) return nullptr;
-    auto* log = new CardLog(card, gather);
+    auto* log = new CardLog(card, gather, path, limit, synchronous);
 #if defined(__APPLE__) || defined(__vita__)
     std::FILE* file = funopen(log, nullptr, [](void* to, const char* text, int size) {
         return static_cast<CardLog*>(to)->print(text, size_t(size)) ? size : -1;
@@ -192,9 +274,24 @@ std::FILE* open_card_log(const char* path, const char* mode, bool gather) {
     std::FILE* file = fopencookie(log, "w", io);
 #endif
     if (!file) CardLog::close(log);
-    else std::setvbuf(file, nullptr, _IOLBF, 1024);
+    else if (!synchronous) std::setvbuf(file, nullptr, _IOLBF, 1024);
     return file;
 #endif
+}
+
+std::FILE* open_card_log(const char* path, const char* mode, bool gather) {
+    return card_stream(path, mode, gather, 0, false);
+}
+
+std::FILE* open_boot_log(const char* path, bool synchronous, size_t segment_bytes) {
+    if (!segment_bytes) return nullptr;
+#ifndef _WIN32
+    // If the writer thread is unavailable, cap the first segment in place.
+    // A render-thread caller must never end up doing the rotation.
+    if (!synchronous && !CardWriter::shared().ensure_started()) synchronous = true;
+#endif
+    std::remove((std::string(path) + ".prev").c_str());
+    return card_stream(path, "wb", true, segment_bytes, synchronous);
 }
 
 bool finish_card_log(std::FILE* log, unsigned limit_ms) {

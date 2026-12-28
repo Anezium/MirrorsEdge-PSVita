@@ -65,9 +65,14 @@ inline bool can_outlive(const Object* owner, const Object* target) {
            (can_outlive_level(owner, target) || can_outlive_actor(owner, target));
 }
 
+// Even a target that never leaves may widen the package dependency bound.
+void note_provider_store(Object* owner, const Object* target);
+
 inline void note_reference(Object* owner, const Object* target) {
-    if (target && owner && !(owner->lifetime & kHolder) && can_outlive(owner, target))
-        remember_references(owner);
+    if (!target || !owner || (owner->lifetime & kHolder)) return;
+    if (can_outlive(owner, target)) remember_references(owner);
+    else if (owner->id && !(owner->lifetime & kMayLeave) && owner->package != target->package)
+        note_provider_store(owner, target);
 }
 
 // True when a value of this property can hold an object reference.

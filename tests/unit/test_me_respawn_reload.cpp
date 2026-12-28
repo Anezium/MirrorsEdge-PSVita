@@ -2,9 +2,12 @@
 // (Linker::HoldNatives, TemplateCopy). Both must leave the same game: every
 // object with every value, every animation kept for later, and every tick after.
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -14,6 +17,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "core/activation_timing.h"
 #include "core/linker.h"
 #include "core/me_sp01.h"
 #include "core/movement.h"
@@ -25,6 +29,7 @@
 #include "core/vm.h"
 #include "core/world.h"
 #include "test.h"
+#include "vita/me_chapter_table.h"
 #include "vita/me_sp01_vita.h"
 #include "vita/scene_file.h"
 
@@ -374,6 +379,210 @@ TEST(me_respawn_reload_compare_is_stable) {
 TEST(me_respawn_reload_office) { same_life("Office_AfterCS", two_deaths); }
 TEST(me_respawn_reload_chase) { same_life("Chase_SoftLanding", two_deaths); }
 TEST(me_respawn_reload_avenue) { same_life("Avenue", two_deaths); }
+
+// The same death with the checkpoint barrier drained in one call or in
+// presentation frames. Count work as well as time: the clock is noisy on CI.
+void compare_reload_peak(const char* point) {
+    Rows expected[3];
+    for (bool sliced : {false, true}) {
+        Play play(point, false);
+        play.run(60);
+        auto& story = play.session.story();
+        auto& stream = *story.streaming;
+        const auto checkpoint = story.active_checkpoint();
+        if (sliced && !stream.sliced()) {
+            std::map<std::string, std::string> files;
+            for (const auto& pkg : play.w().linker().packages())
+                if (stream.has_level(pkg->name())) files.emplace(pkg->name(), pkg->source_path());
+            CHECK(!files.empty());
+            stream.set_package_files(files);
+        }
+        stream.set_slice_units(sliced ? 8192 : 0);
+        stream.set_slice_time(sliced ? 18000 : 0);
+        auto* audio = audio_instance(play.w().vm());
+        CHECK(audio && audio->ready());
+        if (!audio || !audio->ready()) return;
+        for (int death = 0; death < 3; ++death) {
+            auto* victim = play.pawn();
+            CHECK(play.w().event(victim, "Suicide"));
+            int held = 0, peak_transfers = 0, transfers = 0, publications = 0;
+            int64_t peak_us = 0, total_us = 0;
+            for (int i = 0; i < 3000; ++i) {
+                const auto frame = play.w().frame();
+                const auto samples = audio->mixer().stats().frames;
+                const auto before = stream.stats();
+                const auto start = std::chrono::steady_clock::now();
+                const bool waiting = story.route_waiting();
+                play.tick();
+                const auto elapsed = std::chrono::steady_clock::now() - start;
+                const int count = stream.stats().transferred - before.transferred;
+                if (stream.stats().loaded != before.loaded) ++publications;
+                if (story.world_held() || count) {
+                    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count();
+                    peak_us = std::max<int64_t>(peak_us, us);
+                    total_us += us;
+                    peak_transfers = std::max(peak_transfers, count);
+                    transfers += count;
+                }
+                if (story.world_held()) {
+                    CHECK(waiting);  // VitaRoute::next must not consume input on the first held frame either.
+                    CHECK_EQ(play.w().frame(), frame);
+                    CHECK_EQ(audio->mixer().stats().frames - samples, 1600u);  // 48 kHz at 30 Hz
+                    ++held;
+                } else if (play.pawn() && play.pawn() != victim) break;
+            }
+            std::printf("    %s death=%d sliced=%d held=%d transfers=%d peak_transfers=%d peak_us=%lld total_us=%lld\n",
+                        point, death + 1, sliced, held, transfers, peak_transfers, (long long)peak_us, (long long)total_us);
+            CHECK(play.pawn() && play.pawn() != victim && play.w().is_live(play.pawn()));
+            CHECK(story.active_checkpoint() == checkpoint);
+            CHECK(!stream.aborted() && !stream.stats().failed && !stream.stats().tags_failed);
+            CHECK(play.w().event_errors().empty() && play.w().script_errors().empty() && play.w().vm().missing_natives().empty());
+            CHECK(transfers > 1);
+            CHECK_EQ(publications, 1);
+            CHECK(sliced ? held > 1 && peak_transfers == 1 : !held && peak_transfers > 1);
+            const auto now = whole_world(play.w());
+            if (!sliced) expected[death] = now;
+            else CHECK_EQ(differences(expected[death], now, point), size_t(0));
+        }
+    }
+}
+
+TEST(me_respawn_reload_peak_and_checkpoint) {
+    if (!have_flight()) return;
+    for (const auto* point : {"Office_AfterCS", "Chase_SoftLanding", "Avenue"}) compare_reload_peak(point);
+}
+
+TEST(me_campaign_cranes_departure_keeps_the_level_until_the_last_check) {
+    namespace fs = std::filesystem;
+    using namespace amr::campaign;
+    const auto* data = std::getenv("ME_SP01_DATA");
+    const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const auto* table = std::getenv("ME_STORY_TABLE");
+    if (!data || !plain || !table || !fs::exists(fs::path(plain) / "Cranes_p.upk"))
+        return amrtest::skip("requires ME_STORY_TABLE, ME_SP01_DATA and ME_CAMPAIGN_PLAIN with Cranes");
+    std::ifstream rows(table);
+    add_chapters(rows);
+    const auto* chapter = chapter_for_map("Cranes_p");
+    if (!chapter) return amrtest::skip("needs the SP03 table");
+    for (const auto& name : {std::string("Cranes_Off_Spt"), std::string("Cranes_Roof_Spt")}) {
+        const auto zone = std::find_if(chapter->zones.begin(), chapter->zones.end(), [&](const Levels& levels) {
+            return std::find(levels.begin(), levels.end(), name) != levels.end();
+        });
+        CHECK(zone != chapter->zones.end());
+        if (zone == chapter->zones.end()) return;
+        const auto leave = [&](bool timed) {
+            MeRuntime rt;
+            sp01::boot(rt, data, plain, *zone, "INT");
+            auto& lk = rt.linker;
+            World world(lk, *rt.vm);
+            std::string why;
+            if (!world.adopt_levels(*zone, &why)) throw std::runtime_error(why);
+            Streaming stream(lk, *rt.vm, world);
+            if (!stream.initialize(*zone, &why)) throw std::runtime_error(why);
+            stream.set_stock_kismet_actions(true);
+            const auto ignore = [](const Levels&) {};
+            stream.set_arrival_hooks({ignore, ignore, ignore});
+            const auto file = (fs::path(plain) / (name + ".upk")).string();
+            stream.set_package_files({{name, file}});
+            stream.set_slice_units(8192);
+            stream.set_slice_time(timed ? 18000 : 0);
+            const Levels leaving{name};
+            const Streaming::Only only(stream, leaving);
+            int tick = 0;
+            std::vector<std::pair<std::vector<uint32_t>, Levels>> results;
+            std::vector<Rows> snapshots;
+            for (int cycle = 0; cycle <= 50; ++cycle) {
+                // In the extra cycle, force a yield and request the same level
+                // again while its old slot table is still live.
+                const bool interrupt = timed && cycle == 50;
+                if (interrupt) stream.set_slice_units(1);
+                const auto revision = lk.binding_revision();
+                CHECK(stream.level_visible(name) && stream.release_request(name));
+                unsigned paused = 0;
+                uint64_t peak = 0, total = 0;
+                for (int step = 0; stream.level_loaded(name) && step < 2048; ++step) {
+                    const auto begin = activation_clock();
+                    stream.tick(++tick);
+                    const auto elapsed = activation_clock() - begin;
+                    peak = std::max(peak, elapsed);
+                    total += elapsed;
+                    if (stream.checking_departure()) {
+                        CHECK(stream.level_loaded(name) && !lk.package_detached(name));
+                        CHECK_EQ(lk.binding_revision(), revision);
+                        if (interrupt && !paused) {
+                            CHECK(stream.request(name, true));
+                            stream.set_slice_units(8192);
+                        }
+                        ++paused;
+                    }
+                }
+                if (!cycle) {
+                    std::printf("    %s timed=%d paused=%u peak_us=%llu total_us=%llu\n", name.c_str(), timed,
+                                paused, (unsigned long long)peak, (unsigned long long)total);
+                    for (const auto& line : stream.activation_report())
+                        if (line.find("stream dependencies ") == 0) std::printf("    %s\n", line.c_str());
+                }
+                if (interrupt) CHECK(paused > 0);
+                else if (lk.collector() != Collector::Check) CHECK_EQ(paused, 0u);
+                CHECK(!stream.level_loaded(name) && lk.package_detached(name));
+                CHECK(!stream.checking_departure() && lk.reclaim(UINT64_MAX) && !lk.departed_objects());
+                Levels held;
+                for (size_t i = 0; i < lk.packages().size(); ++i)
+                    if (lk.package_has_metadata_dependency(i)) held.push_back(lk.packages()[i]->name());
+                CHECK(!lk.freed_slots().slots.empty());
+                results.emplace_back(lk.freed_slots().slots, held);
+                if (cycle == 0 || cycle == 49) snapshots.push_back(whole_world(world));
+                if (interrupt) CHECK(stream.state().wants_loaded(name));
+                else CHECK(stream.request(name, true));
+                for (int step = 0; !stream.level_visible(name) && step < 3000; ++step) stream.tick(++tick);
+                CHECK(stream.level_visible(name) && !lk.package_detached(name));
+                CHECK(!stream.aborted() && !stream.stats().failed && !stream.stats().tags_failed);
+                CHECK(world.event_errors().empty() && world.script_errors().empty() && rt.vm->missing_natives().empty());
+                CHECK_EQ(lk.missed_references(), 0u);
+                if (cycle == 0 || cycle >= 49) snapshots.push_back(whole_world(world));
+            }
+            // The cached bound must notice a new reference between two
+            // permanent packages too. Neither endpoint has kMayLeave.
+            if (timed) {
+                Linker::FieldDetach split;
+                if (!lk.preflight_field_detach(name, split, &why) || split.pinned.empty())
+                    throw std::runtime_error("missing retained exports " + why);
+                const auto scan = [&](bool indexed) {
+                    Linker::DependencyScan walk;
+                    walk.begin(lk, *(*split.pinned.begin())->package, split.pinned);
+                    CHECK(walk.step(lk, SIZE_MAX, 0, indexed));
+                    return walk.providers;
+                };
+                const auto original = scan(false);
+                CHECK(scan(true) == original);
+                auto* actor = lk.find_class("Engine.Actor");
+                auto target = std::find_if(lk.objects().begin(), lk.objects().end(), [&](Object* o) {
+                    return o && o->package && !(o->lifetime & kMayLeave) &&
+                           o->is_field() && !original.count(o->package);
+                });
+                CHECK(actor && actor->cdo && target != lk.objects().end());
+                if (actor && actor->cdo && target != lk.objects().end()) {
+                    auto* saved = actor->cdo->archetype;
+                    actor->cdo->archetype = *target;
+                    note_reference(actor->cdo, *target);
+                    const auto changed = scan(true);
+                    CHECK(changed.count((*target)->package));
+                    CHECK(changed == scan(false));
+                    actor->cdo->archetype = saved;
+                    note_reference(actor->cdo, saved);
+                    CHECK(scan(true) == original);
+                }
+            }
+            return std::make_pair(std::move(results), std::move(snapshots));
+        };
+        const auto immediate = leave(false);
+        const auto timed = leave(true);
+        CHECK(timed.first == immediate.first);
+        CHECK_EQ(timed.second.size(), immediate.second.size());
+        for (size_t i = 0; i < std::min(timed.second.size(), immediate.second.size()); ++i)
+            CHECK_EQ(differences(immediate.second[i], timed.second[i], name), size_t(0));
+    }
+}
 
 // Falls take another way to the respawn, and leave less time before it.
 void fall(Play& play, int wait, bool deep, const std::function<Vec3(Vec3)>& from) {

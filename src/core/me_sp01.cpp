@@ -49,10 +49,8 @@ namespace {
 // Keep their counters local to this launch, including after a title restart.
 void boot_log(const std::string& root, const std::string& line) {
 #ifdef ME_VITA
-    if (auto* file = std::fopen((root + "/boot.log").c_str(), "a")) {
-        std::fprintf(file, "SP01 %s\n", line.c_str());
-        std::fclose(file);
-    }
+    (void)root;
+    if (boot_stream) std::fprintf(boot_stream, "SP01 %s\n", line.c_str());
 #else
     (void)root;
     std::printf("SP01 %s\n", line.c_str());
@@ -2040,7 +2038,7 @@ void Session::levels_left() {
 
 size_t Session::release_sounds() {
     // After a death the same levels return at once, with the same sounds.
-    if (reloading_scripts_) return 0;
+    if (reloading_scripts_ || script_reload_) return 0;
     for (const auto& level : streaming->state().levels())
         if (streaming->state().wants_loaded(level.name)) left_.erase(level.package);
     return audio_release_waves(scene.world, left_);
@@ -2230,7 +2228,8 @@ static bool can_restart(World& w) {
 MeHudAction Session::press_hud(MeHudKey key) {
     if (!hud_ || !player_) throw std::logic_error("no active story HUD");
     // The PC reads no key while it blocks on its levels.
-    if (hold_.active && hud_->state().menu == MeHudMenu::None) return MeHudAction::None;
+    if ((world_held() || script_reload_ || streaming->checking_departure()) && hud_->state().menu == MeHudMenu::None)
+        return MeHudAction::None;
     if (!white_fades_off && reloads_scripts()) return MeHudAction::None;
     if (me_cutscene_menu(scene.world, key, hud_->state().menu)) return MeHudAction::None;
     if (key == MeHudKey::Start && hud_->state().menu == MeHudMenu::None)
@@ -2390,7 +2389,7 @@ bool Session::level_can_unload(const std::string& level) {
 // UTdGameEngine::Tick 0x011c8150 answers bReloadScriptLevels with 0x011c6360:
 // it unloads every visible streaming level whose package name contains _Spt
 // or _Lw, in any case, and loads it again before the game resets the rest.
-bool Session::reload_script_levels(std::string& error) {
+bool Session::reload_script_levels(std::string& error, bool live) {
     ArrivalTick unload;
     Levels levels;
     std::string kept;
@@ -2412,6 +2411,19 @@ bool Session::reload_script_levels(std::string& error) {
     select.reset();
     if (!kept.empty()) boot_log(runtime_.data_root, "script levels kept:" + kept);
     if (levels.empty()) return true;
+    if (live && streaming->sliced() && streaming->slice_time() && scene.world.frame() > 0) {
+        streaming->begin_script_reload();
+        auto job = std::make_unique<ScriptReload>(scene.world.linker());
+        job->levels = std::move(levels);
+        for (const auto& level : job->levels) {
+            if (!streaming->release_request(level)) {
+                error = "could not request unload of " + level;
+                return false;
+            }
+        }
+        script_reload_ = std::move(job);
+        return true;
+    }
     // An exchange of zones can be under way. It goes on in slices.
     const Streaming::Only only(*streaming, levels);
     const Linker::HoldNatives natives(scene.world.linker());
@@ -2482,7 +2494,7 @@ bool Session::end_lift_script(std::string& error) {
     return true;
 }
 
-bool Session::finish_checkpoint_reload(bool wait) {
+bool Session::finish_checkpoint_reload(bool wait, bool live) {
     auto& w = scene.world;
     auto* info = w.world_info();
     if (!w.get_bool(info, "bReloadScriptLevels")) return false;
@@ -2513,11 +2525,65 @@ bool Session::finish_checkpoint_reload(bool wait) {
         }
     }
     w.set_bool(info, "bReloadScriptLevels", false);
-    if (!script_levels_fresh_ && !reload_script_levels(error)) {
+    if (!script_levels_fresh_ && !reload_script_levels(error, live)) {
         boot_log(runtime_.data_root, "script level reload: " + error);
         return false;
     }
-    auto* game = w.get_object(info, "Game");
+    return script_reload_ || notify_checkpoint_reload();
+}
+
+// Keep the game clock stopped across both barriers. The second request
+// must not overtake any clear, including the last dependency walk.
+bool Session::step_script_reload() {
+    auto& job = *script_reload_;
+    const auto start = activation_clock();
+    const auto fail = [&](const std::string& why) {
+        boot_log(runtime_.data_root, "script level reload: " + why);
+        return false;
+    };
+    if (job.steps == 60 * 30) return fail("script levels did not settle");
+    {
+        const Streaming::Only only(*streaming, job.levels, job.loading);
+        if (streaming->reload_for_room()) streaming->grant_reload();
+        streaming->flush_step();
+    }
+    ++job.steps;
+    job.peak_us = std::max(job.peak_us, activation_clock() - start);
+    if (streaming->stats().failed || streaming->stats().tags_failed || streaming->aborted() ||
+        streaming->any_failed(job.levels))
+        return fail("streaming failed");
+    for (const auto& level : job.levels) {
+        if (!job.loading) {
+            if (streaming->state().wants_loaded(level)) return fail("unload revoked " + level);
+            if (streaming->level_loaded(level)) return true;
+            if (scene.collision.level(level) || scene.volumes.level(level)) return fail("still attached " + level);
+        } else {
+            if (!streaming->state().wants_visible(level)) return fail("load revoked " + level);
+            if (!streaming->level_visible(level)) return true;
+            if (!scene.collision.level(level)) return fail("missing collision " + level);
+        }
+    }
+    if (!job.loading) {
+        scene.world.kismet()->forget_spent_touches(job.levels);
+        for (const auto& level : job.levels)
+            if (!streaming->request(level, true)) return fail("could not request " + level);
+        job.loading = true;
+        return true;
+    }
+    const auto count = job.levels.size(), natives = job.natives.count();
+    const auto steps = job.steps;
+    const auto peak = job.peak_us;
+    script_reload_.reset();
+    if (!notify_checkpoint_reload()) return false;
+    boot_log(runtime_.data_root, "script levels reloaded count=" + std::to_string(count) +
+        " slices=" + std::to_string(steps) + " peak_us=" + std::to_string(std::max(peak, activation_clock() - start)) +
+        " natives_held=" + std::to_string(natives));
+    return true;
+}
+
+bool Session::notify_checkpoint_reload() {
+    auto& w = scene.world;
+    auto* game = w.get_object(w.world_info(), "Game");
     w.kismet()->end_arrivals();
     if (!w.event(game, "OnScriptLevelsReloaded")) return false;
     // Resetting a live controller calls PawnDied, which schedules another
@@ -2640,8 +2706,15 @@ bool Session::advance_to_playable_start(std::string& error) {
     return false;
 }
 
+bool Session::route_waiting() {
+    if (awaits_levels()) return true;
+    return streaming && streaming->sliced() && streaming->slice_time() && !white_fades_off &&
+           !script_levels_fresh_ && scene.world.frame() > 0 && reloads_scripts();
+}
+
 bool Session::awaits_levels() const {
     if (!streaming) return false;
+    if (script_reload_ || streaming->checking_departure()) return true;
     if (streaming->flush_pending() && !streaming->settled()) return true;
     if (!streaming->waits_for_room().empty() || streaming->reload_for_room()) return true;
     return std::any_of(respawn_levels_.begin(), respawn_levels_.end(), [&](const auto& level) {
@@ -2709,6 +2782,7 @@ bool Session::hold_for_levels(float dt) {
 
 bool Session::tick(const PadSample& pad) {
     if (streaming && streaming->aborted()) return false;
+    streaming_held_ = false;
     if (sounds_wait_ && (!--sounds_wait_ || audio_output_rests(scene.world))) {
         sounds_wait_ = 0;
         release_sounds();
@@ -2716,16 +2790,34 @@ bool Session::tick(const PadSample& pad) {
     if (!player_ || scene.world.local_player() != player_.get()) throw std::logic_error("no active player");
     const auto first_change = changes.size();
     ArrivalTick tick;
+    const auto step = [&] {
+        streaming_held_ = true;
+        const bool restarting = bool(script_reload_);
+        {
+            perf::RootZone<perf::RootStreaming> root;
+            if (script_reload_) {
+                if (!step_script_reload()) return false;
+            } else streaming->tick(scene.world.frame());
+        }
+        if (changes.size() > first_change) streaming->record_arrival(changes.back().frame, tick.finish());
+        perf::RootZone<perf::RootAudio> audio;
+        if (restarting) audio_tick(pad.dt, true);
+        else audio_play_on(pad.dt);
+        return true;
+    };
+    if (script_reload_ || streaming->checking_departure()) return step();
     const bool respawns = !respawn_levels_.empty();
     // UTdGameEngine::Tick 0x011c8150 reloads before the world tick. The frame of the
     // death is out by then, all white, and stays there for as long as this takes.
-    if (!white_fades_off && !respawns && reloads_scripts() && !finish_checkpoint_reload()) return false;
+    if (!white_fades_off && !respawns && reloads_scripts() && !finish_checkpoint_reload(true, true)) return false;
+    if (script_reload_) return step();
     if (hold_for_levels(pad.dt)) {
         if (changes.size() > first_change) streaming->record_arrival(changes.back().frame, tick.finish());
         return true;
     }
     // Also when nothing was left to wait for: no tick of play between a death and the new start.
-    if ((respawns || (!white_fades_off && reloads_scripts())) && !finish_checkpoint_reload(false)) return false;
+    if ((respawns || (!white_fades_off && reloads_scripts())) && !finish_checkpoint_reload(false, true)) return false;
+    if (script_reload_) return step();
     if (!menus_) me_tick_load_indicator(scene.world);
     if (pt2_input_ && !scene.collision.level(chapter_->input_handoff_level)) {
         pt2_input_->take_keys(input_);
@@ -2733,7 +2825,7 @@ bool Session::tick(const PadSample& pad) {
         pt2_input_.reset();
     }
     const bool active = input_.tick(scene, pad);
-    if (white_fades_off && reloads_scripts() && !finish_checkpoint_reload()) return false;
+    if (white_fades_off && !streaming->checking_departure() && reloads_scripts() && !finish_checkpoint_reload(true, true)) return false;
     if (changes.size() > first_change)
         streaming->record_arrival(changes.back().frame, tick.finish());
     return active;

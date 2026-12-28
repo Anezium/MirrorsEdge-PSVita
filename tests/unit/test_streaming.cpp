@@ -1009,7 +1009,7 @@ struct DepartureFixture {
     std::vector<Object*> keep, room;
     std::string error;
 
-    explicit DepartureFixture(Collector mode) {
+    explicit DepartureFixture(Collector mode, int count = 8) {
         ref.pk = PropKind::Object;
         ref.array_dim = 1;
         ref.elem_size = sizeof(Object*);
@@ -1025,7 +1025,7 @@ struct DepartureFixture {
         PkgBuilder b;
         const int core = b.import("Core", "Package", 0, "Core");
         const int cls = b.import("Core", "Class", core, "Object");
-        for (int i = 0; i < 8; ++i) {
+        for (int i = 0; i < count; ++i) {
             const int e = b.add_export(cls, 0, 0, "Item" + std::to_string(i));
             b.body(e).i32(0);
             b.put_name(b.body(e), "None");
@@ -1033,11 +1033,12 @@ struct DepartureFixture {
         image = b.build();
         CHECK(lk.link_package(Package::load("Keep", image, &error), &keep, &error, false));
         load_room();
+        CHECK_EQ(room.size(), size_t(count));
     }
     void load_room() {
         room.clear();
         CHECK(lk.link_package(Package::load("Room", image, &error), &room, &error));
-        CHECK_EQ(room.size(), 8u);
+        CHECK_EQ(room.size(), keep.size());
     }
     ObjectSet exports() const { return {room.begin(), room.end()}; }
     Object* held(Object* owner) const {
@@ -1047,6 +1048,50 @@ struct DepartureFixture {
     }
 };
 }  // namespace
+
+TEST(me_departure_dependency_budget_and_repeated_reclaim) {
+    DepartureFixture t(Collector::Indexed, 257);
+    t.lk.defer_reclaim(true);
+    const auto slots = t.lk.objects().size();
+    for (unsigned pass = 1; pass <= 8; ++pass) {
+        // A foreign provider at the far end of a cycle must still be held.
+        for (size_t i = 1; i < t.room.size(); ++i) t.room[i - 1]->archetype = t.room[i];
+        t.room.back()->archetype = t.keep[0];
+        t.keep[0]->archetype = t.room.front();
+        note_reference(t.keep[0], t.room.front());
+        {
+            Linker::DependencyScan scan;
+            scan.begin(t.lk, *t.room.front()->package, {t.room.front()});
+            CHECK(!scan.step(t.lk, 0));
+            CHECK_EQ(scan.visited, 0u);
+            CHECK(!scan.step(t.lk, SIZE_MAX, 1));  // expired, one clock batch at most
+            CHECK_EQ(scan.visited, 16u);
+            while (!scan.work.empty()) {
+                const auto before = scan.visited;
+                scan.step(t.lk, pass);
+                CHECK(scan.visited > before && scan.visited - before <= pass);
+                CHECK(t.lk.find("Room.Item0") == t.room.front());
+            }
+            CHECK(scan.providers.count(t.keep[0]->package));
+            CHECK(scan.visited >= t.room.size() + 1);
+        }
+        t.lk.clear_departed({"Room"}, t.vm.unload_objects(t.exports()));
+        t.lk.purge_departed();
+        CHECK(!t.keep[0]->archetype);
+        // The first step can reclaim just the package backing.
+        const auto limit = 1 + (t.lk.departed_objects() + 15) / 16;
+        for (size_t step = 0; t.lk.departed_objects() && step < limit; ++step) {
+            const auto before = t.lk.departed_objects();
+            t.lk.reclaim(0);
+            CHECK(before - t.lk.departed_objects() <= 16);
+        }
+        CHECK_EQ(t.lk.departed_objects(), 0u);
+        CHECK(t.lk.reclaim(0));
+        t.load_room();
+        CHECK_EQ(t.lk.objects().size(), slots);
+        CHECK_EQ(t.lk.missed_references(), 0u);
+    }
+}
 
 TEST(streaming_departure_clears_reported_references_like_the_full_walk) {
     for (const auto mode : {Collector::Indexed, Collector::Full, Collector::Check}) {
