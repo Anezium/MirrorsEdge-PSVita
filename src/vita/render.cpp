@@ -2176,6 +2176,7 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
         if (log) log(error_.c_str());
         return false;
     }
+    prepare_scene_order(lod_options_.enabled ? lod_stream_.draws() : scene_draws_);
     if (log) {
         char phases[224];
         std::snprintf(phases, sizeof phases,
@@ -3471,12 +3472,12 @@ void Renderer::set_lamp(const me::PlacedLight& lamp, bool vertex_light, bool srg
 }
 
 SceGxmFragmentProgram* Renderer::material_fragment_program(int family, bool masked, int blend) const {
-    const bool hsr = hsr_opaque_ && !masked;
+    if (hsr_opaque_ && !masked) return (family == 1 ? *lit_ : hsr_[family]).patched[blend];
     SceGxmFragmentProgram* legacy[3][4] = {
         {fragment_opaque_, fragment_blend_, fragment_additive_, fragment_modulate_},
         {fragment_lit_opaque_, fragment_lit_blend_, fragment_lit_additive_, fragment_lit_modulate_},
         {fragment_char_opaque_, fragment_char_blend_, fragment_char_blend_, fragment_char_blend_}};
-    return hsr ? (family == 1 ? *lit_ : hsr_[family]).patched[blend] : legacy[family][blend];
+    return legacy[family][blend];
 }
 
 void Renderer::bind_material_fragment(int family, bool masked, int blend) {
@@ -4546,6 +4547,34 @@ void Renderer::draw_contacts(const ContactFrame& contacts, const float wvp[16]) 
     }
 }
 
+// Reserve before submission. One binding can contribute multiple copies of
+// each of its draws. Material replacements may change the bucket they use.
+void Renderer::prepare_scene_order(const std::vector<SceneDraw>& draws) {
+    size_t entries = draws.size();
+    const auto& movers = tables_.movers();
+    if (movers.size() > tables_.bindings().size()) {
+        for (const auto& d : draws) {
+            if (d.binding_index < 0 || size_t(d.binding_index) >= movers.size()) continue;
+            const auto copies = movers[size_t(d.binding_index)].count;
+            if (copies > 1) entries += copies - 1;
+        }
+    }
+    const size_t room = std::min({opaque_order_.capacity(), masked_order_.capacity(), blended_order_.capacity()});
+    if (entries > room) {
+        const auto capacity = std::max(entries, room * 3 / 2);
+        opaque_order_.reserve(capacity);
+        masked_order_.reserve(capacity);
+        blended_order_.reserve(capacity);
+    }
+#ifdef ME_VITA
+    if (distortion) bend_.draws.reserve(std::max(entries, room));
+#endif
+    if (qualification_ && !lod_options_.enabled) {
+        qualification_keep_.resize(draws.size());
+        qualification_rank_.resize(draws.size());
+    }
+}
+
 void Renderer::prepare_lod(const Camera& camera) {
     if (!lod_options_.enabled || !context_) return;
     const uint64_t t0 = sceKernelGetProcessTimeWide();
@@ -4589,6 +4618,7 @@ void Renderer::retire_after_lod(uint64_t* wait_start) {
         lod_writes_.begin(retire, []() -> uint64_t { return sceKernelGetProcessTimeWide(); });
         levels_->upload(scene_draws_, draw_centroid_, &lod_writes_);
         lod_writes_.finish();
+        prepare_scene_order(scene_draws_);
         pipe_times_.indices.add(lod_writes_.copy_us());
         lod_prepared_ = true;
         return;
@@ -4826,24 +4856,26 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 #endif
     if (!consider) begin_world(false);
     stats_.scene_draws = stats_.scene_triangles = stats_.lamp_draws = 0;
-    std::vector<unsigned char> keep;
-    if(qualification_ && !lod_options_.enabled) {
-        keep.assign(scene_draws.size(), 1);
-        std::vector<std::pair<float,size_t>> ranked;
+    auto& keep = qualification_keep_;
+    const bool ranked_view = qualification_ && !lod_options_.enabled;
+    if (ranked_view) {
+        std::fill(keep.begin(), keep.end(), 1);
+        auto& ranked = qualification_rank_;
+        size_t count = 0;
         for(size_t i=0;i<scene_draws.size();++i) {
             if(spatial_cull_ && !scene_bounds_visible(scene_bounds_[i],wvp)){keep[i]=0;continue;}
             const auto& b=scene_bounds_[i]; float q[3]={camera.x,camera.y,camera.z},dist=0;
             for(int k=0;k<3;++k){float d=(b.lo[k]+b.hi[k])*0.5f-q[k];dist+=d*d;}
-            ranked.emplace_back(dist,i);
+            ranked[count++] = {dist, i};
         }
-        std::sort(ranked.begin(),ranked.end());
-        size_t n=(ranked.size()*size_t(draw_percent_)+99)/100;
-        for(size_t i=n;i<ranked.size();++i)keep[ranked[i].second]=0;
+        std::sort(ranked.begin(), ranked.begin() + count);
+        const size_t n = (count * size_t(draw_percent_) + 99) / 100;
+        for (size_t i = n; i < count; ++i) keep[ranked[i].second] = 0;
     }
     const auto& movers = tables_.movers();
     auto visible = [&](const SceneDraw& d) {
         if ((d.flags & kSceneDecal) && !decals) return false;
-        if(!keep.empty() && !keep[size_t(&d-scene_draws.data())]) return false;
+        if (ranked_view && !keep[size_t(&d - scene_draws.data())]) return false;
         if(qualification_) return d.binding_index < 0 || !(d.flags & kSceneInitiallyHidden);
         return d.binding_index < 0 || (size_t(d.binding_index) < movers.size() &&
             (movers[size_t(d.binding_index)].visible || movers[size_t(d.binding_index)].count));
@@ -4980,14 +5012,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             else opaque_order_.push_back({lit_key, uint32_t(i), mover});
         }
     }
-    auto order_less = [](const SceneDrawOrder& a, const SceneDrawOrder& b) { return a.key < b.key; };
-    std::stable_sort(opaque_order_.begin(), opaque_order_.end(), order_less);
-    std::stable_sort(masked_order_.begin(), masked_order_.end(), order_less);
-    std::sort(blended_order_.begin(), blended_order_.end(),
-              [](const SceneBlendOrder& a, const SceneBlendOrder& b) {
-                  if (a.distance != b.distance) return a.distance > b.distance;
-                  return a.index != b.index ? a.index < b.index : a.mover < b.mover;
-              });
+    sort_scene_draws(opaque_order_);
+    sort_scene_draws(masked_order_);
+    sort_blended_draws(blended_order_);
     const uint64_t t_after_sort = sceKernelGetProcessTimeWide();
 
     auto same4 = [](const float a[4], const float b[4]) {

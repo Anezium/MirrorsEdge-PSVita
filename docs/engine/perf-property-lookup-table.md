@@ -30,6 +30,11 @@ Three layers, from the lowest up.
 The properties read for every actor (`bDeleteMe`, `bTickIsDisabled`, `LifeSpan`, `Timers`, `bStatic`) are
 resolved once in the `World` constructor.
 
+Each world event owns a zeroed `ParmBuf` for one invocation. The VM leaves the function's local,
+out and return properties in that buffer. Read results before the buffer leaves scope. Its destructor
+walks the linked function's own properties and releases those that own memory, including the local
+strings of a timer that ran several times in one tick or raised a script error.
+
 ## Why it is safe
 A class layout never changes after linking, so a `Property*` stays right while its package is loaded.
 Only layouts are cached, never values. `World::refresh_property_cache` clears the cache when
@@ -47,6 +52,10 @@ same output for three `amr_world` commands, 232 unit cases pass.
 `me_property_index_inherits_without_repeating_slots` links a chain with two empty subclasses,
 a shadowed field and another empty leaf. It checks the reserved capacity, the inherited and shadowed
 fields and a miss with the same name index and a different number.
+
+Run `me_timer_releases_string_locals` under LeakSanitizer to check timer ownership. On the old
+path all three strings leaked. See the [Flight replay](../../reports/g30-gpu-gxm-strset/README.md)
+for the retail check.
 
 ## Gain
 The original timing measurements cover Alice.

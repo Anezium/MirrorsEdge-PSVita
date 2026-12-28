@@ -61,6 +61,7 @@
 #include "vita/npc_light.h"
 #include "vita/scene_file.h"
 #include "vita/scene_materials.h"
+#include "vita/scene_order.h"
 #include "vita/scene_lod_stream.h"
 #include "vita/scene_qualification.h"
 
@@ -208,7 +209,13 @@ public:
     void retire_after_lod(uint64_t* wait_start);
     bool new_colours() const { return new_colours_; }
     bool new_light_table() const { return new_light_table_; }
-    void set_qualification(bool on, bool cull, int percent, bool global_batch = false) { global_batch_=global_batch; qualification_=on; spatial_cull_=cull; draw_percent_=percent; }
+    void set_qualification(bool on, bool cull, int percent, bool global_batch = false) {
+        global_batch_ = global_batch;
+        qualification_ = on;
+        spatial_cull_ = cull;
+        draw_percent_ = percent;
+        if (on && !lod_options_.enabled) prepare_scene_order(scene_draws_);
+    }
     void set_scene_audit(const std::string& mode, bool cull, bool flip = false) { scene_audit_ = mode; scene_cull_ = cull; scene_cull_flip_ = flip; }
     bool configure_lod(const SceneLodOptions& options,const std::string& path,const SceneData& scene,
                        bool full_verify = true) {
@@ -1444,8 +1451,9 @@ private:
     uint64_t lod_select_us_ = 0;
     DrawPhaseUs last_draw_phases_{};
     // `mover` is the state that places the draw, -1 for one that stands still. A body has an entry for each wearer.
-    struct SceneDrawOrder { uint64_t key; uint32_t index; int32_t mover; };
-    struct SceneBlendOrder { float distance; uint32_t index; int32_t mover; };
+    void prepare_scene_order(const std::vector<SceneDraw>& draws);
+    std::vector<unsigned char> qualification_keep_;
+    std::vector<std::pair<float, size_t>> qualification_rank_;
     std::vector<SceneDrawOrder> opaque_order_;
     std::vector<SceneDrawOrder> masked_order_;
     std::vector<SceneBlendOrder> blended_order_;

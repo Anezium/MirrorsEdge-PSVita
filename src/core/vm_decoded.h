@@ -105,7 +105,9 @@ struct DecodedParm {
 };
 
 // One block of memory: this, the parameters, the locals to destroy, the code.
-struct DecodedScript {
+// The first parameter and the following owner pointers need pointer alignment
+// even when the script uses four-byte object operands on a 64-bit host.
+struct alignas(DecodedParm) DecodedScript {
     uint32_t serial = 0;  // of the interpreter state it was made for, see Vm::forget_decoded
     int32_t size = 0;     // bytes of code
     int32_t frame = 0;    // bytes of locals, rounded as Vm::alloc_locals does
@@ -132,7 +134,7 @@ struct Operand {
             if (!base) base = address;
             const auto distance = intptr_t(address - base);
             const auto units = int32_t(distance >> 3);
-            if ((distance & 7) || intptr_t(units) << 3 != distance) return false;
+            if ((distance & 7) || intptr_t(units) * 8 != distance) return false;
             std::memcpy(at, &units, sizeof units);
         }
         return true;
@@ -146,7 +148,7 @@ struct Operand {
         } else {
             int32_t units;
             std::memcpy(&units, at, sizeof units);
-            return static_cast<T*>(reinterpret_cast<Object*>(base + (intptr_t(units) << 3)));
+            return static_cast<T*>(reinterpret_cast<Object*>(base + (intptr_t(units) * 8)));
         }
     }
 };

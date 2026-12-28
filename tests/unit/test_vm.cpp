@@ -12,6 +12,7 @@
 #include "core/natives_engine.h"
 #include "core/props.h"
 #include "core/vm.h"
+#include "core/vm_decoded.h"
 #include "core/world.h"
 #include "pkg_builder.h"
 #include "suite_fixture.h"
@@ -890,6 +891,26 @@ TEST(vm_unrecognized_bodies_preserve_virtual_calls_and_fast_path_stats) {
     CHECK_EQ(w.vm.fast_path_stats().runs, total);
     CHECK_EQ(total, 0u);
     CHECK_EQ(w.vm.fast_path_stats().mismatches, 0u);
+}
+
+TEST(vm_decoded_code_aligns_parameters_and_round_trips_negative_offsets) {
+    // Parameter records follow the header in the same malloc block.
+    CHECK_EQ(sizeof(DecodedScript) % alignof(DecodedParm), size_t(0));
+    CHECK_EQ(sizeof(DecodedParm) % alignof(Property*), size_t(0));
+    if constexpr (!Operand<4>::direct) {
+        Object object;
+        uint8_t bytes[4]{};
+        const auto saved = Operand<4>::base;
+        Operand<4>::base = reinterpret_cast<uintptr_t>(&object) + 8;
+        const bool stored = Operand<4>::store(bytes, &object);
+        const auto* decoded = Operand<4>::load<Object>(bytes);
+        Operand<4>::base = saved;
+        CHECK(stored);
+        CHECK(decoded == &object);
+        int32_t units;
+        std::memcpy(&units, bytes, sizeof units);
+        CHECK_EQ(units, -1);
+    }
 }
 
 // The same calls in both forms of the code. The first calls of a script run it

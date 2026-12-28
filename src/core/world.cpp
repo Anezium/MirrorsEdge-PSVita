@@ -93,17 +93,28 @@ namespace {
 // buffer. Each call owns its frame, so a nested event cannot move a running
 // callee's parameters.
 struct ParmBuf {
-    uint8_t small[256];
+    alignas(ScriptArray) uint8_t small[256];
     std::vector<uint8_t> heap;
     uint8_t* data = small;
-    explicit ParmBuf(int32_t bytes) {
-        const size_t need = size_t(std::max(bytes, 16));
+    const Function* fn;
+    explicit ParmBuf(const Function* function) : fn(function) {
+        const size_t need = size_t(std::max(fn->props_size, 16));
         if (need <= sizeof small) {
             std::memset(small, 0, need);
         } else {
             heap.assign(need, 0);
             data = heap.data();
         }
+    }
+    ParmBuf(const ParmBuf&) = delete;
+    ParmBuf& operator=(const ParmBuf&) = delete;
+
+    // Vm::call leaves the whole event frame with its caller, including local
+    // strings and any out or return values. Release them before the storage
+    // goes away, including on an error or an early exit from a timer.
+    ~ParmBuf() {
+        for (Property* p : fn->own_props)
+            if (prop_owns_memory(p)) prop_destroy(p, data + p->offset);
     }
 };
 
@@ -438,7 +449,7 @@ bool World::dispatch_event(Object* o, Function* fn, const char* name,
     if (host_trace && (!std::strcmp(name,"PreBeginPlay") ||
         !std::strcmp(name,"PostBeginPlay") || !std::strcmp(name,"SetInitialState")))
         std::fprintf(stderr,"DW_HOST\t%s\t%s\t%s\n",name,o->path().c_str(),o->cls->path().c_str());
-    ParmBuf parms(fn->props_size);
+    ParmBuf parms(fn);
     if (fill) fill(fn, parms.data, arg);
     bool ok = true;
     try {
@@ -450,8 +461,6 @@ bool World::dispatch_event(Object* o, Function* fn, const char* name,
         std::string key = std::string(name) + ": " + e.message.substr(0, end);
         ++event_errors_[key];
     }
-    for (Property* p : fn->own_props)
-        if (prop_owns_memory(p)) prop_destroy(p, parms.data + p->offset);
     return ok;
 }
 
@@ -479,7 +488,7 @@ bool World::event_parms(Object* o, const char* name,
     // The memo of names keeps every address for good: only one of the program itself goes there.
     Function* fn = vm_.find_function(o, is_literal(name) ? names().make(name) : names().make(std::string(name)));
     if (!fn) return false;
-    ParmBuf parms(fn->props_size);
+    ParmBuf parms(fn);
     if (fill) fill(fn, parms.data);
     bool ok = true;
     try {
@@ -492,8 +501,6 @@ bool World::event_parms(Object* o, const char* name,
             kismet_->trace_line("f" + std::to_string(frame()) + " script error " + e.message);
     }
     if (ok && read) read(fn, parms.data);
-    for (Property* p : fn->own_props)
-        if (prop_owns_memory(p)) prop_destroy(p, parms.data + p->offset);
     return ok;
 }
 
@@ -758,7 +765,7 @@ bool World::call_with_object(Object* target, Name function, Object* arg, const c
     if (!target) return false;
     Function* fn = vm_.find_function(target, function);
     if (!fn) return false;
-    ParmBuf parms(fn->props_size);
+    ParmBuf parms(fn);
     for (Property* p : fn->own_props)
         if ((p->prop_flags & CPF_Parm) &&
             (p->pk == PropKind::Object || p->pk == PropKind::Component)) {
@@ -770,8 +777,6 @@ bool World::call_with_object(Object* target, Name function, Object* arg, const c
     } catch (const VmError& e) {
         ++event_errors_[std::string(label) + ": " + e.message.substr(0, e.message.find(" in "))];
     }
-    for (Property* p : fn->own_props)
-        if (prop_owns_memory(p)) prop_destroy(p, parms.data + p->offset);
     return true;
 }
 
@@ -2182,7 +2187,7 @@ void World::update_timers(Object* actor, float dt) {
         if (!remove) setf(el(i), t_count_, count - float(calls) * rate);
         if (fn) {
             while (calls-- > 0) {
-                ParmBuf parms(fn->props_size);
+                ParmBuf parms(fn);
                 try {
 #if ME_HOST_CHECKS
                     script_profile::Origin profile_origin(script_profile::Phase::Timer, this, actor, rate);
