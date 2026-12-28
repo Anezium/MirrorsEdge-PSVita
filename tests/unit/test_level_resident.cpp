@@ -891,7 +891,7 @@ TEST(level_resident_draws_and_textures_at_every_checkpoint) {
                 CHECK(dir.refs.at(l.first+local) == id);
                 if (!checked.insert(id).second) return;
                 const auto& img = dir.images.at(id);
-                const auto source = packing::prepare(std::filesystem::path(root) / "textures" / ref.textures.at(local));
+                const auto source = packing::prepare(std::filesystem::path(root) / "textures" / ref.textures.at(local), packing::Layout::Vtp);
                 const auto& t = source.texture;
                 CHECK(img.desc.format == t.format && img.desc.flags == t.flags && img.desc.levels == t.levels);
                 CHECK(img.desc.width == t.width && img.desc.height == t.height && img.desc.swizzled == t.swizzled);

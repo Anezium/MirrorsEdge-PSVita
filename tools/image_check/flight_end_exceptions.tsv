@@ -10,8 +10,8 @@ st1_plaza2	G_PlazaTemplates.MI_PlazaStairRail_01_B	0.151	61 pixels of a thin rai
 st1_b3	P_SP01.BSPMaterials.M_OfficePlasterWall_05	0.228	too light: PC 0.81 0.81 0.68, ours 1.00 1.00 0.91. Not explained: the exposure alone does not bring the three surfaces of this camera to the PC
 st1_b3	i_Maintenance.MaintenanceDoor_01.M_MaintenanceDoor_01	0.203	too light: PC 0.66 0.20 0.14, ours 0.86 0.17 0.13. At an exposure of 1.0 it is at 0.064, so the exposure noted for this capture may be wrong; that would not explain the walls next to it
 st1_b3	P_SP01.BSPMaterials.M_STPLasterWall_01	0.178	the PC has more blue: PC 0.86 0.80 0.26, ours 0.99 0.91 0.09. No exposure gives it. Not explained
-mall3_90	P_SP01.Decals.MD_CityPulse_01	0.216	a decal on M_PlazaWallPlates_04, look there first: PC 0.06 0.64 1.00, ours 0.02 0.43 0.99. With the right pair on the wall 0.181
+mall3_90	P_SP01.Decals.MD_CityPulse_01	0.181	a decal on M_PlazaWallPlates_04, look there first: too dark like that wall. PC 0.06 0.64 1.00
 mall3_90	i_Mall.MallDoorRollup.M_MallDoorRollup_Open_02	0.213	reflection taken as one grey
-mall3_90	G_PlazaTemplates.M_PlazaWallPlates_04	0.185	a BSP wall whose material asks for UV1. The cook gives it the light map pair, the PC the picture coordinates (one coordinate, 0x00be1dfe), so the ribs are missing. PC 0.05 0.41 0.98, ours 0.02 0.22 0.93. With the right pair, measured on a changed copy of the scene, 0.159: still too dark, not explained
+mall3_90	G_PlazaTemplates.M_PlazaWallPlates_04	0.159	a BSP wall. It has the one coordinate of the PC (rule-bsp-one-coordinate.md) and its ribs, but it stays too dark: PC 0.05 0.41 0.98. Not explained
 mall3_90	i_SubWay.SubWayPillarRound_01.MI_SubWayPillarRound_01_White	0.177	not examined
-mall3_180	G_PlazaTemplates.M_PlazaWallPlates_04	0.185	the same wall as in mall3_90: PC 0.06 0.51 1.00, ours 0.02 0.32 0.99. With the right pair 0.188: the ribs come, the wall stays too dark, not explained
+mall3_180	G_PlazaTemplates.M_PlazaWallPlates_04	0.188	the same wall as in mall3_90, too dark in the same way: PC 0.06 0.51 1.00. Not explained

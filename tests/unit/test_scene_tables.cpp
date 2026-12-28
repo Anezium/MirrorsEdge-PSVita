@@ -475,7 +475,7 @@ TEST(scene_tables_of_the_flight_levels_show_what_the_zones_show) {
         if (name == "none" || id == "none") return name == id;
         const auto [it, fresh] = known.emplace(std::make_pair(name, id), false);
         if (fresh) {
-            const auto source = packing::prepare(std::filesystem::path(stage) / "textures" / name);
+            const auto source = packing::prepare(std::filesystem::path(stage) / "textures" / name, packing::Layout::Vtp);
             const auto& packed = display.directory().images.at(size_t(std::stoul(id)));
             it->second = packed.desc.format == source.texture.format && packed.desc.width == source.texture.width &&
                          packed.desc.height == source.texture.height && packed.span.bytes == source.bytes.size() &&
