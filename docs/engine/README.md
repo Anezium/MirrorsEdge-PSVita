@@ -216,7 +216,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 423)
+## Behaviour of the original engine (`rule`, 425)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -381,6 +381,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The particles have three steps, none, all with smoke that thins out as it grows on the screen, all](rule-particle-switch.md) | engine | proposed | The large sprites of soft smoke fill the screen several times over. |
 | [The pedestrians are drawn, everybody of one mesh in one draw, as a quality setting](rule-pedestrians-drawn.md) | engine | host-proven | With crowd.flag the people of the station, the plaza and the street of the Flight walked, and nobody saw them. |
 | [The pedestrians of the streets and the station walk](rule-pedestrians-walk.md) | engine | host-proven | The people of the station and of the plaza stood still where they were born, without an animation tree. |
+| [The people of a chapter come from its zones and its live sets](rule-people-of-the-live-sets.md) | engine | host-proven | MEASURED on the Vita on 27 December 2026 in chapter 3: the room where Ropeburn is on the phone is empty for the whole scene. |
 | [The red help and the smoke of a shot go with a thing that moves](rule-follow-a-moving-thing.md) | engine | host-proven | Two things stayed where a moving object was at the start: - the place from which the red help of the runner measures how near she is; - the smoke and dust of a shot on a man, a lift, a door or a car, which hung in the air behind it. |
 | [The rise of a tuck jump is a step like the others](rule-tuck-jump-rise.md) | engine | host-proven | - Under a ceiling, a tuck jump rose a little further than on the PC. |
 | [The room of a beam of light does not depend on the zone that is cooked](rule-beam-room-of-the-chapter.md) | engine | host-proven | The level pack of SP02 stopped with "E1 changed Stormdrain_All-std_Slc_Lgts". |
@@ -484,6 +485,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The player slides down after half a second when a wall refuses every tick of a fall](rule-fall-that-never-ends.md) | engine-in-game-file | host-proven | In the first play of chapter 2 on the console, Faith jumped off a wall after ChaseJK, took hold of an edge in the inside corner of two roof pieces and stayed there in the air, in move 14 (`TdMove_IntoGrab`), until the play was stopped 302 frames later. |
 | [The rifle controls its own scope independently of optional screen effects](rule-screen-effects.md) | engine-in-game-file | host-proven | On the PC the slow time turns the picture blue, a flash says that it is full again, the picture swims in a long fall, and the rifle has a round black scope. |
 | [The skip of a cutscene fades the sounds of the player controller](rule-cutscene-skip-ends-controller-sounds.md) | engine-in-game-file | host-proven | After the skip of a cutscene, its dialogue and its subtitles went on. |
+| [The sky domes are baked from their own graph, clouds and vertex gradient together](rule-baked-sky-dome.md) | engine-in-game-file | host-proven | MEASURED in host pictures of the first cook of chapter 5 (27 December 2026): the sky is made of vertical bands. |
 | [The sparks of a hit stand before the camera, on the side of the shot](rule-hud-hit-sparks.md) | engine-in-game-file | host-proven | A hit by a bullet or by a taser made the view jerk and the colours change, but no sparks. |
 | [The tick that reaches the goal of a move still flies, and a move finds its floor where the PC does](rule-last-flying-step.md) | engine-in-game-file | host-proven | - At the end of a vault Faith stood still for one tick, 25 units (a thirtieth of a second) behind the PC for the rest of the run. |
 | [Three ledge searches answer what the PC answers](rule-ledge-answers.md) | engine-in-game-file | host-proven | - A jump in front of a ledge kept the exclusions of the search before: a vault could be refused, or allowed where the level forbids it. |
@@ -670,12 +672,13 @@ Inside a kind, what any UE3 game can use comes first.
 | [Stripped PC packages and seekable MPK1 chapter archives](format-mepak.md) | game | host-proven | A staged chapter repeats packages, collision and object bodies in several zones. |
 | [What the console gets of a particle material, one picture and a line of numbers](format-particle-looks.md) | game | proposed | No particle of Mirror's Edge was drawn. |
 
-## Vita constraints (`platform`, 23)
+## Vita constraints (`platform`, 24)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
 | [A chapter package that is cut or of another build is not offered, and the player reads why](platform-chapter-of-another-build.md) | engine | host-proven | The chapters are separate packages. |
 | [A late mixer counts the ticks that wait, and a surplus of sound leaves the queue](platform-late-mixer-fills-the-queue.md) | engine | host-proven | Vita, build 9f229c7f, Flight, frames 512 to 1776, two plays: the output queue became full and 14,881 and 11,545 frames were refused (0.31 and 0.24 s of sound lost). |
+| [A later chapter on the card is found by its own table](platform-later-chapters-start.md) | engine | host-proven | MEASURED on the Vita on 27 December 2026 with 75f36199 and its packages of chapters 3, 7 and 9, all read back equal: a route of chapter 9 stops the program a few seconds after the start, before the first picture (data abort). |
 | [A song longer than the room for sounds](platform-one-song-longer-than-the-sound-room.md) | engine | host-proven | The song at the end of the Shard could not go in the sound bank, so its chapter could not be made: `invalid VAP1 index or size`. |
 | [Ask the console whether the tick computes or waits on memory](platform-memory-and-counters.md) | engine | vita-measured | [Compiler options](perf-compiler-options.md) took 8 % of the code away and no time. |
 | [Attach native threads to pthread before they run C++ code](platform-threads-and-tls.md) | engine | host-proven | A worker started with `sceKernelCreateThread` shares its `thread_local` variables with the main thread, leaks memory, or crashes when it ends. |

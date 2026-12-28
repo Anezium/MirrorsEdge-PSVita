@@ -142,6 +142,8 @@ The light behind a wall, with the maps (MEASURED on the host, the same cook with
 - The rest of a cone goes on in the first room behind the wall, not in a second one. A cone that also passes beside the
   wall (`beside` on the same line) has no rest, because its light would count twice. Shafts have none.
 - The light that a lit additive glass reflects is left out (`additive-reflected-light-dropped`).
+  Glass whose only colour is a reflection has no picture at all (`no-colour-input`: `M_SubWayWallGlass_01` in chapter 4,
+  `M_AtriumCenterGlassBright` in chapter 5). It is drawn as an even veil and does not follow the eye as on the PC.
 - The long shafts of the office are not visible from the path of the player, so their pictures are not compared.
 - The gain is not measured on a console yet. `sides_us` neither.
 - A zone that is loaded without the level pack draws both sides of its shafts.

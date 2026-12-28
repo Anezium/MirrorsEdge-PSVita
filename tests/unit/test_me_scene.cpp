@@ -510,7 +510,7 @@ TEST(me_scene_sunrise_interpolates_uv_triangles_and_linear_clouds) {
     auto& mip = clouds.mips.emplace_back();
     mip.width = mip.height = 2;
     mip.data = {0,0,255,0, 0,0,255,0, 0,0,0,255, 0,0,0,255};
-    const auto sky = me::dome::bake_sunrise("test", {1.2f, .8f, 1.f, 0.f, 1.f, 0.f}, mesh, clouds);
+    const auto sky = me::dome::bake_sunrise("test", {1.2f, {.8f, .6f, .4f}, 1.f, 0.f, 1.f, 0.f}, mesh, clouds);
     std::string why;
     std::vector<float> pixels;
     CHECK(decode_texture_mip_float(sky.mips.front(), sky.format, &pixels, &why));
@@ -519,8 +519,33 @@ TEST(me_scene_sunrise_interpolates_uv_triangles_and_linear_clouds) {
     CHECK_NEAR(pixels[0], 1.2f, .002f);  // clamped cloud, no vertex contribution
     // At (.25, .375), row fraction = alpha = .25. Filter in linear light.
     CHECK_NEAR(pixels[8], .75f * 1.2f * .75f + .25f * .8f * .25f, .002f);
-    CHECK_NEAR(pixels[9], .25f * .8f * .375f, .002f);
-    CHECK_NEAR(pixels[30], .8f * .625f, .002f);
+    CHECK_NEAR(pixels[9], .25f * .6f * .375f, .002f);
+    CHECK_NEAR(pixels[30], .4f * .625f, .002f);
+}
+
+TEST(me_scene_sunrise_fills_one_column_at_the_seam_and_no_more) {
+    using namespace amr;
+    // One strip from U .3 to 1 + end. In 8 columns the centres are at .0625 + n/8.
+    auto strip = [](float end) {
+        RenderMesh mesh;
+        mesh.vertices.resize(4);
+        mesh.vertices[0].u = mesh.vertices[2].u = .3f;
+        mesh.vertices[1].u = mesh.vertices[3].u = 1.f + end;
+        mesh.vertices[2].v = mesh.vertices[3].v = 1.f;
+        mesh.vertex_colors = {0xff0000, 0x00ff00, 0xff0000, 0x00ff00};
+        mesh.indices = {0, 1, 2, 1, 3, 2};
+        return mesh;
+    };
+    const auto rgb = me::dome::gradient(strip(.08f), 8, 4);  // only .1875 has no surface
+    for (int y = 0; y < 4; ++y)
+        for (int k = 0; k < 3; ++k)
+            CHECK_NEAR(rgb[y*8+1][k], (rgb[y*8][k] + rgb[y*8+2][k]) / 2.f, .00001f);
+    CHECK_NEAR(rgb[0][1], (1.0625f - .3f) / .78f, .00001f);
+    CHECK_NEAR(rgb[2][0], 1.f - (.3125f - .3f) / .78f, .00001f);
+    bool rejected = false;
+    try { me::dome::gradient(strip(.05f), 8, 4); }  // .0625 and .1875
+    catch (const std::runtime_error&) { rejected = true; }
+    CHECK(rejected);
 }
 
 TEST(me_scene_sunrise_rejects_subpixel_uv_overlap) {
@@ -540,7 +565,8 @@ TEST(me_scene_sunrise_rejects_subpixel_uv_overlap) {
 // Compare every surface independently. A UV-keyed reference would itself
 // overwrite the sunrise with the pole cap (or vice versa).
 static void check_sunrise_centroids(const amr::RenderMesh& original, const amr::RenderMesh& prepared,
-                                     const amr::TextureData& clouds, const amr::TextureData& sky, bool steel) {
+                                     const amr::TextureData& clouds, const amr::TextureData& sky, bool steel,
+                                     bool second) {
     using namespace amr;
     CHECK_EQ(sky.width, 2048);
     CHECK_EQ(sky.height, 256);
@@ -565,12 +591,16 @@ static void check_sunrise_centroids(const amr::RenderMesh& original, const amr::
         };
         return row(iy) + (y-iy) * (row(std::min(iy+1, sky.height-1)) - row(iy));
     };
-    CHECK_NEAR(sample(.5f, .25f, 0), steel ? .2663f : .31543f, .002f);
+    if (!second) CHECK_NEAR(sample(.5f, .25f, 0), steel ? .2663f : .31543f, .002f);
     if (steel) {
         CHECK_NEAR(sample(.5f, .5f/256.f, 0), .0874f, .001f);
         CHECK_NEAR(sample(.5f, .5f/256.f, 2), .2495f, .001f);
     }
-    CHECK_NEAR(*std::max_element(rgba.begin(), rgba.end()), steel ? 1.167969f : 1.148438f, .002f);
+    if (!second) CHECK_NEAR(*std::max_element(rgba.begin(), rgba.end()), steel ? 1.167969f : 1.148438f, .002f);
+    // The numbers of the three retail graphs, written here by hand.
+    const float cloud_gain = second ? 1.5f : steel ? 1.3f : 1.2f;
+    const std::array<float, 3> vertex_gain = second ? std::array<float, 3>{1.f, .9f, 1.3f}
+        : steel ? std::array<float, 3>{.95f, .95f, .95f} : std::array<float, 3>{1.f, 1.f, 1.f};
     CHECK(original.indices == prepared.indices);
     size_t main_count = 0, cap_count = 0;
     float main_error = 0.f, cap_error = 0.f;
@@ -599,19 +629,21 @@ static void check_sunrise_centroids(const amr::RenderMesh& original, const amr::
         }
         // Evaluate the retail graph at the original UV, clamping V before
         // using the wrapped bilinear sampler. Only the baked lookup moves.
-        const float tv = steel ? (.93f*v - .43f*.25f)*2.3f - 1.f : .9f*v*2.075f - 1.f;
+        const float tv = second ? (.95f*v - .25f)*3.f - 1.f
+            : steel ? (.93f*v - .43f*.25f)*2.3f - 1.f : .9f*v*2.075f - 1.f;
         const float row = std::clamp(tv, .5f/source.h, 1.f - .5f/source.h);
         const float alpha = source.sample(u, row, 3);
         if (cap) CHECK_NEAR(alpha, 1.f, .00001f);
         for (int k = 0; k < 3; ++k) {
-            const float cloud = source.sample(u, row, k) * (steel ? 1.3f : 1.2f);
-            const float expected = cloud * (1.f-alpha) + color[k] * (steel ? .95f : 1.f) * alpha;
+            const float cloud = source.sample(u, row, k) * cloud_gain;
+            const float expected = cloud * (1.f-alpha) + color[k] * vertex_gain[k] * alpha;
             const float error = std::abs(sample(u, baked_v, k) - expected);
             auto& worst = cap ? cap_error : main_error;
             worst = std::max(worst, error);
             if (steel && !cap && tv <= 0.f) CHECK(error < .001f);
         }
     }
+    std::printf("dome triangles=%zu cap=%zu worst=%.5f cap_worst=%.5f\n", main_count, cap_count, main_error, cap_error);
     CHECK_EQ(main_count, steel ? 4768u : 2310u);
     CHECK_EQ(cap_count, steel ? 160u : 0u);
     CHECK(main_error < .05f);  // resampling the blended clouds plus RGB9E5 rounding
@@ -630,7 +662,7 @@ TEST(me_scene_campaign_retail_billboards_and_domes) {
     std::string why;
     for (auto name : {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame", "TdSharedContent",
                       "TdSpContent", "Escape_p", "Escape_Off-R1_Bac", "Stormdrain_Roof_Bac",
-                      "Stormdrain_StdE_Roof_boss_Bac", "Stormdrain_Ext_Lgts", "Tutorial_p", "Mall_Mall_Art_Pt1"}) {
+                      "Stormdrain_StdE_Roof_boss_Bac", "Stormdrain_Ext_Lgts", "Tutorial_p", "Mall_Mall_Art_Pt1", "Mall_p"}) {
         const auto path = root / "plain" / (std::string(name) + ".upk");
         auto pkg = Package::load_file(path.string(), Package::Mode::kStream, &why);
         if (!pkg) { std::printf("%s: %s\n", name, why.c_str()); CHECK(false); return; }
@@ -704,7 +736,7 @@ TEST(me_scene_campaign_retail_billboards_and_domes) {
         amrtest::TempDir tmp("me-dome-XXXXXX");
         const fs::path dir(tmp.path);
         if (info.texture_name == "T_morningClouds" || info.texture_name == "T_morningCloudsSD") {
-            if (info.texture_name == "T_morningClouds") {
+            if (sky.name == "M_Skydome_Sunrise_pre") {
                 CHECK(mat->package->name() == "Escape_p");
                 CHECK_EQ(mat->export_index + 1, 1151);
             }
@@ -763,7 +795,7 @@ TEST(me_scene_campaign_retail_billboards_and_domes) {
             CHECK_EQ(baked.width, 2048);
             CHECK_EQ(baked.height, 256);
             const bool steel = info.texture_name == "T_morningCloudsSD";
-            check_sunrise_centroids(original, mesh, clouds, sky, steel);
+            check_sunrise_centroids(original, mesh, clouds, sky, steel, sky.name == "M_Skydome_Sunrise2");
             if (steel) {
                 // A const cooker must prepare its mesh before handing it to the bake.
                 bool rejected = false;
@@ -788,6 +820,7 @@ TEST(me_scene_campaign_retail_billboards_and_domes) {
          "T_morningClouds");
     dome("L_Skydome.Skydomes.M_Skydome_Sunrise_Steel", "L_Skydome.Skydomes.S_Skydome_Sunrise_Steel",
          "T_morningCloudsSD");
+    dome("L_Skydome.Skydomes.M_Skydome_Sunrise2", "L_Skydome.S_Skydome_Sunrise2", "T_morningClouds");
 }
 
 TEST(me_sp00_bsp_material_winding_and_lightmap_bindings) {

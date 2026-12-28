@@ -1,10 +1,11 @@
-"""Everything that a factory of a chapter can make, and every loose actor of the physics, has its cooked mesh.
+"""Everything that a factory of a chapter can make, every loose actor of the physics and every actor with a skeleton is cooked.
 
     python loose_meshes.py PACKAGES TABLE CHAPTER CHARACTERS [SCENE ...]
 
 PACKAGES holds the plain level packages, TABLE is the one of tools/me_chapter_table.py, CHARACTERS the cooked characters
 of the chapter. A static mesh stands in the assets.tsv of one of the SCENE folders. The packages say what must be there,
-not the cook. Exit code 1 names each mesh that is missing, 2 is an input error.
+not the cook. An actor with a skeleton needs a row in one cast-*.tsv of CHARACTERS, whatever its role: the cook gives one
+to each of them in the zones it was asked for, so a level that it did not see has none. Exit code 1 names each mesh that is missing, 2 is an input error.
 """
 import struct
 import sys
@@ -94,6 +95,14 @@ def missing(level, wants, cast, files, static):
             yield f"{what}: no file {file}"
 
 
+def not_cooked(level, package, rows):
+    """The actors with a skeleton that no table of the cook names. `rows`: the pairs (level, number) of all its tables."""
+    for number, export in enumerate(package.exports, 1):
+        kind = package.class_name(export)
+        if "SkeletalMeshActor" in kind and "Factory" not in kind and not export.flags & TEMPLATE and (level.lower(), number) not in rows:
+            yield f"{level} #{number} {kind} {export.name}: in no cast-*.tsv"
+
+
 def levels(table, chapter):
     on = False
     for row in (line.split("\t") for line in table.read_text(encoding="utf-8").splitlines()):
@@ -118,19 +127,22 @@ def main(argv):
         rows = (line.split("\t") for line in (characters / "cast.list").read_text(encoding="utf-8").splitlines())
         cast = {(r[0].lower(), int(r[1])): (r[2], r[3], r[4]) for r in rows}
         files = {p.name for p in characters.iterdir()}
+        tables = (line.split("\t") for p in characters.glob("cast-*.tsv") for line in p.read_text(encoding="utf-8").splitlines()[1:])
+        rows = {(r[0].lower(), int(r[5])) for r in tables}
         static = {line.split("\t")[3].lower().rsplit(".", 1)[-1] for scene in argv[4:]
                   for line in (Path(scene) / "assets.tsv").read_text(encoding="utf-8").splitlines() if line.startswith("mesh\t")} if argv[4:] else None
         count, red = 0, []
         for name in names:
-            wants = list(wanted(read_package(plain[name.lower()])))
+            package = read_package(plain[name.lower()])
+            wants = list(wanted(package))
             count += len(wants)
-            red += missing(name, wants, cast, files, static)
+            red += [*missing(name, wants, cast, files, static), *not_cooked(name, package, rows)]
     except (OSError, KeyError, IndexError, ValueError) as e:
         print("loose meshes:", repr(e), file=sys.stderr)
         return 2
     for line in red:
         print("RED    ", line)
-    print(f"{chapter}: {len(names)} levels, {count} meshes that a factory makes or the physics moves, {len(red)} red")
+    print(f"{chapter}: {len(names)} levels, {count} meshes that a factory makes or the physics moves, {len(rows)} actors in the cast, {len(red)} red")
     return 1 if red else 0
 
 

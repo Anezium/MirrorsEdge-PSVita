@@ -43,4 +43,10 @@ PC captures of 2026-12-22, mean of a window of 300 x 110 pixels, display range 0
 ## Limits and reuse
 - Moving meshes have their own rule: [rule-moving-mesh-light](rule-moving-mesh-light.md).
 - A placed mesh without a light map is reported and not changed: a few cardboard boxes of the first chapter.
+  Chapter 5 has two more, still at full brightness (host, 27 December 2026):
+  - `StaticMeshActor` #7239 of `Mall_HW`, a hatch under a parked truck. Its component has `bAcceptsLights` = 0, so the PC gives it no light and
+    ours is wrong. The truck and its boxes hide it on 18 of 18 lines traced from 6 places around it. The cook can write zero on such a mesh,
+    but other chapters have some too, so it needs a comparison of all of them.
+  - The ground of the far city (`B_Vista.SP05.M_Vista_Buildings_Cubemap`). It accepts lights and has no light map. Its brightness on the PC is
+    not known: no capture yet.
 - Alice uses another cook and does not change.

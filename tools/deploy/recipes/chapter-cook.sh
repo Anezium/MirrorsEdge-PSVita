@@ -35,8 +35,8 @@ ZONE_OPTIONS="--chapters $T --mirrors" BANK_OPTIONS="--chapters $T"
 for l in $VOICES; do room; ( streamed_bank $ID "$X" $F/audio $l ) & job audio-$l.log; done
 streamed_zones $ID "$X" "$G" $ALL
 gather
-# Everybody in a live set also stands in a zone, so the zones give the whole cast.
-E=($G/$CHAPTER/E0 $(for ((n=1;n<zones;n++)); do echo $S/zone$n/$CHAPTER/E$n; done))
+# The live sets come after the zones: a level that comes later in play can be in no zone, like the one where Ropeburn is on the phone in chapter 3.
+E=($G/$CHAPTER/E0); for z in ${ALL#E0}; do E+=($(zone_dir $z)/$CHAPTER/$z); done
 mkdir -p $F/characters; B=$BASE/stage/legacy  # Faith, the enemies and the weapons come from the first maps of the game, for every chapter
 { people --sp01 "$B" "$B/sp01_z0" $F/characters; streamed_cast "$X" $F/characters Z "${E[@]}"; people --marks "$X" $F/characters "${E[@]}"; } >characters.log 2>&1; echo characters-ok
 people --crowd "$X" $F/characters "${E[@]}" >pedestrians.log 2>&1; echo pedestrians-ok

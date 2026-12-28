@@ -39,7 +39,8 @@ inline bool dome_clamps(Object* texture, const char* axis) {
 inline bool is_baked_dome(const std::string& path) {
     return path == "L_Skydome.Materials.M_OscarSkyVert" ||
            path == "L_Skydome.Skydomes.M_Skydome_Sunrise_pre" ||
-           path == "L_Skydome.Skydomes.M_Skydome_Sunrise_Steel";
+           path == "L_Skydome.Skydomes.M_Skydome_Sunrise_Steel" ||
+           path == "L_Skydome.Skydomes.M_Skydome_Sunrise2";
 }
 
 namespace dome {
@@ -57,9 +58,22 @@ inline float number(Object* node, const char* key) {
     return v;
 }
 
+using RGB = std::array<float, 3>;
+
 struct Sunrise {
-    float cloud_gain, vertex_gain, v_tile, v_pan, v_scale, offset;
+    float cloud_gain;
+    RGB vertex_gain;
+    float v_tile, v_pan, v_scale, offset;
 };
+
+// The gradient is multiplied by one number, or by a colour in Sunrise2.
+inline RGB gain(Object* node, const char* port) {
+    auto* value = apt::property(node, port).field("Expression").object();
+    if (value && apt::is_a(value, "MaterialExpressionConstant3Vector"))
+        return {number(value, "R"), number(value, "G"), number(value, "B")};
+    const float v = number(link(node, port, "MaterialExpressionConstant"), "R");
+    return {v, v, v};
+}
 
 inline Sunrise sunrise_graph(Object* material, Object* texture) {
     using apt::property;
@@ -102,11 +116,9 @@ inline Sunrise sunrise_graph(Object* material, Object* texture) {
         offset != std::floor(offset) || dome_clamps(texture, "AddressX") || !dome_clamps(texture, "AddressY"))
         throw std::runtime_error("unsupported sunrise sampling graph");
     return {number(link(clouds, "A", "MaterialExpressionConstant"), "R"),
-            number(link(gradient, "A", "MaterialExpressionConstant"), "R"),
+            gain(gradient, "A"),
             number(coord, "VTiling"), pan, number(tile, "G"), offset};
 }
-
-using RGB = std::array<float, 3>;
 
 constexpr int steel_height = 256;
 constexpr int steel_cap_rows = 2;
@@ -254,6 +266,7 @@ inline std::vector<RGB> gradient(const RenderMesh& mesh, int w, int h, int cap_r
         for (auto it = first+1; it != row+w; ++it)
             if ((*it)[0] < 0.f) *it = *(it-1);
     }
+    int gap = -1;
     for (int x = 0; x < w; ++x) {
         int prev = cap_rows - 1;
         for (int y = cap_rows; y < h; ++y) {
@@ -262,9 +275,19 @@ inline std::vector<RGB> gradient(const RenderMesh& mesh, int w, int h, int cap_r
                 colors[j*w+x] = colors[(prev < cap_rows || y-j < j-prev ? y : prev)*w+x];
             prev = y;
         }
-        if (prev < cap_rows) throw std::runtime_error("missing sunrise UV column");
+        if (prev < cap_rows) {
+            if (gap >= 0 || w < 3) throw std::runtime_error("missing sunrise UV column");
+            gap = x;
+            continue;
+        }
         for (int j = prev + 1; j < h; ++j) colors[j*w+x] = colors[prev*w+x];
     }
+    // The seam of Sunrise2 has no triangle from U .00684 to .00716, and that hides one texel centre. No pixel
+    // of the dome is there, but the filter of the two columns beside it reads it.
+    if (gap >= 0)
+        for (int y = cap_rows; y < h; ++y)
+            for (int k = 0; k < 3; ++k)
+                colors[y*w+gap][k] = (colors[y*w+(gap+w-1)%w][k] + colors[y*w+(gap+1)%w][k]) / 2.f;
     return colors;
 }
 
@@ -308,7 +331,7 @@ inline TextureData bake_sunrise(const std::string& name, const Sunrise& graph,
             RGB result;
             for (int k = 0; k < 3; ++k) {
                 const float cloud = graph.cloud_gain * (linear[a[k]] + f * (linear[b[k]] - linear[a[k]]));
-                const float vertex = graph.vertex_gain * colors[y*w+x][k];
+                const float vertex = graph.vertex_gain[k] * colors[y*w+x][k];
                 result[k] = cloud + alpha * (vertex - cloud);
             }
             const auto packed = encode_rgb9e5(result[0], result[1], result[2]);

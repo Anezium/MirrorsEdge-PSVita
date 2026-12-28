@@ -236,21 +236,51 @@ the same steps after a death always met a train. She now goes from recess to rec
 waits at each until no train will be on the next stretch. She does the same before the jump to the bar above the southbound
 track. Started at the tunnel with 20 first stops of 0 to 15 s, the old steps reached the far door without a death
 twice. The new ones did it for all of seeds 1 to 40, each with another first stop. Moved by 1 to 3 units or started up to
-4 s later, 24 of 24 whole plays reached the end with no death in the tunnel. One died at the last train ride. The old
+4 s later, 24 of 24 whole plays reached the end with no death in the tunnel. One died at the last train ride. These figures are
+of that first version of the crossing. The old
 route reached the end in 7 of 12 such plays with the default stick and stopped in the tunnel in 4.
 From the checkpoint of that ride the fixed stops failed with seeds 1 to 16. The first train left at another moment than
 after the tunnel, and on the second she stood at the side of the roof, where the rings of the tunnel hit her.
 She now lets one train pass, boards the next, and crosses to the second just behind a ring. On both roofs she crouches near the
 middle and looks along the train. A ring has a random bar, and some span the whole roof, so a few still hit her.
-From that checkpoint 80 of 80 plays reached the end without a death, seeds 1 to 40 with each stick setting.
+After the look at the trains (`until clear:`) comes `wait 7.3`. It is the delay from the train that has just passed to her jump on
+the next one. It waits for no level and is not a stop for the loading.
+
+Measured again with this last version of the route, on the Mac, without a death:
+
+| Start | Plays | Reached |
+|---|---|---|
+| Whole chapter, points moved by 1 to 3 units or steps 0.9 to 6.3 s later | 14 of 14 | the end |
+| `subway_traintunnel`, 20 seeds with each stick setting | 40 of 40 | `FanP` |
+| `Train_Ride`, seeds 1 to 40 with each stick setting | 80 of 80 | the end |
+
+Two weak places stay in this route:
+- Line 204 (`run -58 -12550`, checkpoint `Renovation_Fight`): the default play with a pause of the menu every 1,000 ticks from
+  500 to 9,500 dies at tick 10,487, after its tenth and last pause, and stops there at tick 11,033. The memory check counts the
+  pauses, so it has all of them.
+- Line 131 (`mount -2690 -10525`, at the pipe): a play that starts at `Start_subway_after` or `subway_inside_renovation` stops there in
+  31 of 32 tries, as it nearly always did before. Whole plays pass. The way that holds from both checkpoints moves all later
+  fights, so it was not taken.
 
 A console plays without a seed and with `keep_ours`. The Ropeburn route stopped there at tick 13,323, on the console and
 on the Mac alike. The shutter of `after_scaffolding` was down before she came to it. She now passes it 51 to 57 ticks after it
-starts, out of about 80. The fight on the platform and the bars behind it were as close. A train beside
-the bars carries a trigger that hides the next bar from the search of the game, so she looks at both tracks before she lets
-go of the first. Without a seed, with seeds 1 to 4, and with the pause menus without a seed and with seed 1, all 14 plays
-reach the end, half of them with each stick setting. Two default plays die once on the way, one on the platform and one at the last ride.
-With ten pauses in the first 10,000 ticks, seed 1 stops at tick 11,033 on the roof of `Renovation_Fight`.
+starts, out of about 80. On the console one play still missed the slide before it, 40.03 units from a point of radius 40, turned
+back and found the shutter down, so that radius is 60. A blow can push her while she turns in the platform fight, so the turn has
+5 s. A train beside the bars carries a trigger that hides the next bar from the search of the game. She looks at both tracks
+just before she lets go, and after a wait she first swings up again, because the search reaches only as far as she is fast.
+The shutter itself is right: measured from her touch of the trigger, it is at the same five heights after 49, 65, 78, 90 and
+164 ticks here and in the PC game.
+The last version, played on an x86-64 host with the time limits doubled as on the card:
+
+| Play | Reached the end | Deaths |
+|---|---|---|
+| no seed, `keep_ours`, 22,573 ticks as on the Mac | 1 of 1 | 0 |
+| the same, 1 to 8 ticks later from line 89 on | 7 of 8 | 4 in three plays, all on the platform |
+| seed 1, both stick settings, menus and pauses | 5 of 6 | 0; the one that stops is that of line 204 |
+| `Train_Ride`, seeds 1 to 8 | 8 of 8 | 0 |
+
+The delayed play that stops (4 ticks) meets a second train on the bars and stops at line 426. The platform stays the
+place where a play dies by chance; she starts again at its checkpoint and goes on.
 
 Without the 5 s stop Kate enters the last stairwell of the atrium with little health. On an x86-64 host a
 difference of 0.1 unit from tick 16,450 on let a guard kill her in the last fall. The jump now aims at y 22100
