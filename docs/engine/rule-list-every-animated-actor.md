@@ -34,10 +34,8 @@ The cook had a fixed list of cinematic meshes. An actor out of this list was ski
 - Three file names that no cook makes are gone from the program: `faith-cinematic.vsk`, `cop-assault.vsk`,
   `cop-gunner.vsk`. No package holds a mesh of the first two names. Faith seen from outside is
   `CH_TKY_Crim_Fixer.SK_TKY_Crim_Fixer`, in chapters 7 and 9, and comes from the list.
-- An actor that stands in the level and is too large for a prop row gets a light form of its own; a scene that moves
-  the same body keeps the full one. A body that cannot be made light enough is left out while it is hidden, and the
-  cook report names it (a helicopter in chapter 3, a car and two police cars in chapter 8). It stopped the cook of two
-  chapters. A visible one still stops it.
+- A placed actor that cannot fit a shared row keeps its original mesh and gets a
+  [dedicated row](rule-placed-body-fits-its-row.md), even when it starts hidden.
 - Two zones can name one mesh after different actors: the list takes the first name. An actor without a mesh has a
   whole row in the table. Both stopped `--cast-list` in chapters 7 and 3.
 
