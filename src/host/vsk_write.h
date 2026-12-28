@@ -22,6 +22,7 @@ struct VitaMeshMaterial {
     bool masked = false;
     bool translucent = false;
     uint32_t surface_flags = 0;
+    bool tangent_space = false;
 };
 
 // Which level of a mesh a file holds, when the mesh has several.

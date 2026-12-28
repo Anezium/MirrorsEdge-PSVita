@@ -25,6 +25,14 @@ struct Person {
     std::vector<vita::AliceDrawVertex> vertices;
     std::vector<uint16_t> indices;
     std::vector<PersonSection> sections;
+    float strength = 0;
+    std::vector<std::string> paint;  // normal, mask, +X,-X,+Y,-Y,+Z,-Z
+    void capture_paint(const vita::AliceMesh& mesh, float amount) {
+        paint.clear();
+        if (mesh.tangents.empty()) return;
+        strength = amount;
+        for (size_t j = 1; j < 9; ++j) paint.push_back(mesh.textures.at(mesh.materials.at(j).texture));
+    }
     vita::BodyShadow shadow;
     std::vector<uint16_t> shadow_indices;  // vita::shadow_triangles
 };
@@ -50,8 +58,10 @@ public:
     ~PeopleFile() { std::fclose(f_); }
     void people(std::vector<Person>& all) {
         uint32_t n = uint32_t(all.size());
+        if (write_ && std::any_of(all.begin(),all.end(),[](const auto& p) { return !p.paint.empty(); })) n |= 0x80000000u;
         raw(&n, 1);
-        all.resize(n);
+        const bool painted = (n & 0x80000000u) != 0;
+        all.resize(n & 0x7fffffffu);
         for (auto& p : all) {
             list(p.name);
             raw(&p.light, 1);
@@ -63,6 +73,17 @@ public:
             for (auto& s : p.sections) { list(s.texture); raw(&s.flags, 4); }
             raw(&p.shadow, 1);
             list(p.shadow_indices);
+            if (painted) {
+                raw(&p.strength,1);
+                uint32_t count = uint32_t(p.paint.size());
+                raw(&count,1);
+                if (count && count != 8) throw std::runtime_error("people file: bad paint textures");
+                p.paint.resize(count);
+                for (auto& name : p.paint) list(name);
+            } else if (!write_) {
+                p.paint.clear();
+                p.strength = 0;
+            }
         }
     }
 };

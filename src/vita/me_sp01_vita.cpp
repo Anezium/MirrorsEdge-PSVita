@@ -1125,6 +1125,9 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
         return false;
     };
     auto publish = [&](PropDraw& draw, const PropActor& prop) {
+        // MirrorsEdge.exe RVA 0x00BFA6B0 (VA 0x00FFA6B0). The MIC receives
+        // ActualLOILevel even when the palette stayed unchanged.
+        draw.red = w.vm().me_state ? w.vm().me_state->runner_vision.strength_of(prop.actor) : 0.f;
         const bool retained = draw.component == prop.component && draw.mesh == prop.mesh;
         int level = 0;
         const auto& rules = levels_[size_t(prop.mesh)].rules;
@@ -1652,7 +1655,12 @@ const Mat4* Sp01VitaCharacters::draw_carry(size_t slot) const {
 
 float Sp01VitaCharacters::draw_red(size_t slot) const {
     if (slot < live_npcs_.size() && slot < kMaxLiveNpcs) return live_npcs_[slot].red;
-    if (slot < kPlayerWeapon || slot >= kFirstProp) return 0.f;
+    if (slot >= kFirstProp) {
+        if (slot >= kMaxDraws) return 0.f;
+        const auto& draw = prop_draws_[slot - kFirstProp];
+        return draw.component ? draw.red : 0.f;
+    }
+    if (slot < kPlayerWeapon) return 0.f;
     const auto* pose = weapons_[slot - kPlayerWeapon].pose;
     return pose ? pose->red : 0.f;
 }
@@ -1975,6 +1983,13 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
     }
     Sp01SkinBatch batch{segments.data(), count};
     batch.run(*workers_, beside, people_.get());
+    for (size_t i = kFirstProp; i < draws; ++i) {
+        const auto& prop = prop_draws_[i - kFirstProp];
+        if (prop.mesh < 0 || !streams[i] || (retained && retained->rows[i].output == streams[i] &&
+            retained->rows[i].serial == prop.serial)) continue;
+        const auto& mesh = npcs[size_t(level_mesh(prop.mesh, prop.level))];
+        if (!mesh.tangents.empty()) alice_skin_tangents(mesh, prop.palette, streams[i]);
+    }
     for (size_t i = 0; i < dirty_count; ++i) {
         dirty[i]->skinned_serial = dirty[i]->pose_serial;
         dirty[i]->relevel = false;

@@ -464,6 +464,7 @@ private:
         std::vector<BoneXform> last_pose;
     };
     struct PropDraw {
+        float red = 0;
         const Object* component = nullptr;
         int mesh = -1;
         int level = 0;  // absolute mesh rows move when the weapon set changes

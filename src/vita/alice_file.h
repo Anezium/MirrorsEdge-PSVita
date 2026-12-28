@@ -142,6 +142,8 @@ struct AliceMesh {
     std::vector<uint8_t> used_bones;
     void collect_used_bones();
     std::vector<AliceVertex> vertices;
+    // Optional VSK1 tangent-space surface. Packed sign,Z,Y,X from the mesh.
+    std::vector<uint32_t> tangents;
     std::vector<uint16_t> indices;
     std::vector<AliceSection> sections;
     std::vector<AliceMaterial> materials;
@@ -425,6 +427,7 @@ struct AliceDrawVertex {
     uint16_t u2 = 0, v2 = 0;
 };
 static_assert(sizeof(AliceDrawVertex) == 24, "Alice vertex matches the tex_v stride");
+void alice_skin_tangents(const AliceMesh& mesh, const std::vector<Mat4>& palette, AliceDrawVertex* out);
 void alice_skin_neon_range(const AliceMesh& mesh, const std::vector<Mat4>& palette,
                           const std::vector<float>& normal_rot, AliceDrawVertex* out,
                           size_t begin, size_t end, bool write_normals,

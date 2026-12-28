@@ -121,6 +121,17 @@ bool write_vita_mesh(const SkelMesh& mesh, const std::vector<VitaMeshMaterial>& 
         for (int k = 0; k < 4; ++k) out.push_back(v.bone[k]);
         for (int k = 0; k < 4; ++k) out.push_back(v.weight[k]);
     }
+    for (const auto& material : materials) if (material.tangent_space) {
+        // VSK1 spare header word. Keep the 28-byte vertex table unchanged.
+        patch_u32(&out, 108, uint32_t(out.size()));
+        for (const auto& v : mesh.vertices) {
+            uint8_t packed[4];
+            encode_packed_normal(v.tangent, packed);
+            packed[0] = v.tangent_sign;
+            out.insert(out.end(), packed, packed + 4);
+        }
+        break;
+    }
     const uint32_t index_offset = uint32_t(out.size());
     for (uint16_t i : mesh.indices) put_u16(&out, i);
     const uint32_t section_offset = uint32_t(out.size());

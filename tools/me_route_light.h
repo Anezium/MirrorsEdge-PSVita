@@ -264,6 +264,26 @@ public:
             p = places_.erase(p);
         }
         if (!frames_.count(frame)) return;
+        for (size_t i = Sp01VitaCharacters::kFirstProp; i < outputs_.size(); ++i) {
+            const int mesh = cast.draw_mesh(i);
+            if (mesh < 0) continue;
+            const auto& m = cast.npcs.at(size_t(mesh));
+            auto* component = const_cast<Object*>(cast.prop_component(i));
+            if (m.tangents.empty() || !component || !component->outer) continue;
+            auto* actor = component->outer;
+            me::Person p;
+            p.name = actor->path();
+            p.light = now(w,actor,component);
+            p.vertices.assign(buffers_[i].begin(),buffers_[i].begin()+std::ptrdiff_t(m.vertices.size()));
+            p.indices = m.indices;
+            p.capture_paint(m,cast.draw_red(i));
+            for (const auto& s : m.sections) {
+                const auto& material = m.materials.at(s.material);
+                p.sections.push_back({m.textures.at(material.texture),material.flags,s.first_index,s.index_count,material.second});
+            }
+            people.push_back(std::move(p));
+            actors.push_back(actor);
+        }
         for (size_t i = 0; i < people.size(); ++i) {
             camera_before(w, game, actors[i], frame, people, i);
             if (people[i].name.find("TdBotPawn") != std::string::npos) model_ = people[i], model_at_ = w.get_vec(actors[i], "Location");

@@ -511,6 +511,51 @@ struct Cook {
                 info.blend == MaterialBlend::Translucent, flags};
     }
 
+    // RefShaderCache 615960a7... (GPU skin, no light map). Keep the
+    // normal, specular mask and the six faces, in D3D cube order. Only
+    // the original master has this permutation, not its white replacement.
+    void reflective_paint(const SkelMesh& source, std::vector<VitaMeshMaterial>& table) {
+        if (table.size() != 1 || table[0].name != "P_Pipes.Valve_01.M_Valve_01_SK") return;
+        auto* obj = source.materials.front();
+        const auto info = resolve_material(lk,obj);
+        auto pin = [](Object* node, const char* field) {
+            return apt::property(node,field).field("Expression").object();
+        };
+        auto* mix = pin(obj,"DiffuseColor");
+        auto* base = pin(mix,"A");
+        auto* reflection = pin(base,"B");
+        auto* cube = apt::property(pin(reflection,"A"),"Texture").object();
+        auto* spec = apt::property(pin(pin(reflection,"B"),"B"),"Texture").object();
+        auto* normal = apt::property(pin(obj,"Normal"),"Texture").object();
+        if (!info.has_loi_color || !info.has_loi_strength || !cube || !normal || !spec ||
+            apt::property(pin(base,"A"),"Texture").object() != info.texture ||
+            pin(pin(obj,"EmissiveColor"),"A") != pin(mix,"Alpha"))
+            throw std::runtime_error(obj->path() + ": unexpected reflective paint inputs");
+        uint32_t flags = vita::kMeLoiTint;
+        for (int k = 0; k < 3; ++k) {
+            const float channel = 255 * info.loi_color[k];
+            if (!(channel >= 0 && channel <= 255 && channel == std::round(channel)))
+                throw std::runtime_error(obj->path() + ": paint channel does not fit");
+            flags |= uint32_t(channel) << (8 + 8*k);
+        }
+        table[0].surface_flags = flags;
+        table[0].tangent_space = true;
+        const auto add = [&](Object* tex, bool srgb) {
+            TextureData data;
+            std::string why;
+            if (!tex || !load_texture(tex,owners,active_texture_cap,&data,&why) ||
+                data.srgb != srgb || data.mips.empty()) throw std::runtime_error(obj->path()+": bad paint texture "+why);
+            const auto id = asset_id(tex);
+            if (textures.insert(id).second) made_texture(id,data);
+            table.push_back({tex->path(),id});
+            report << "    paint " << table.size()-1 << " " << id << " " << tex->path() << " sRGB=" << data.srgb << '\n';
+        };
+        add(normal,false);
+        add(spec,true);
+        for (const char* face : {"FacePosX","FaceNegX","FacePosY","FaceNegY","FacePosZ","FaceNegZ"})
+            add(apt::property(cube,face).object(),true);
+    }
+
     // A row for the second light of a material, for the guards and the first person body.
     void second_rows(const std::vector<Object*>& materials, std::vector<VitaMeshMaterial>& table) {
         std::set<Object*> done;
@@ -679,6 +724,7 @@ struct Cook {
         // empty slot. Keep both the slot and the triangles that use it.
         for (auto* obj : source.materials)
             table.push_back(material(obj ? obj : default_material));
+        reflective_paint(source, table);
         if (loi_light) loi_rows(source.materials, table);
         second_rows(source.materials, table);
         const auto path = (dst / file).string();

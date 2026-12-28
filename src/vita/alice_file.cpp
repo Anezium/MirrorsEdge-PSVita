@@ -292,6 +292,15 @@ bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error
         }
         if (same_name(b.name, "Bip01")) out->root_bone = int(i);
     }
+    const size_t tangent = header >= 112 ? rd32(d.data() + 108) : 0;
+    if (tangent) {
+        if (tangent != size_t(off_vertices) + 28 * size_t(vertex_count) || tangent + 4 * size_t(vertex_count) != off_indices) {
+            if (error) *error = "invalid VSK1 tangent block: " + path;
+            return false;
+        }
+        out->tangents.resize(vertex_count);
+        std::memcpy(out->tangents.data(), d.data()+tangent, 4 * size_t(vertex_count));
+    }
     out->vertices.resize(vertex_count);
     for (uint32_t i = 0; i < vertex_count; ++i) {
         const uint8_t* p = d.data() + off_vertices + size_t(i) * 28;
@@ -360,6 +369,13 @@ bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error
             if (out->textures[t] == texture_name) m.texture = int(t);
         if (!texture_name.empty() && m.texture < 0) {
             if (error) *error = "VSK1 material texture name not in the table: " + path;
+            return false;
+        }
+    }
+    if (!out->tangents.empty()) {
+        if (material_count < 9 || (out->materials[0].flags & kMeSecondLight) != kMeLoiTint ||
+            std::any_of(out->materials.begin(), out->materials.begin()+9, [](const auto& m) { return m.texture < 0; })) {
+            if (error) *error = "incomplete VSK1 reflective paint inputs: " + path;
             return false;
         }
     }
@@ -582,6 +598,25 @@ void alice_skin_palette(const AliceMesh& mesh, const std::vector<BoneXform>& pos
     }
 }
 
+void alice_skin_tangents(const AliceMesh& mesh, const std::vector<Mat4>& palette, AliceDrawVertex* out) {
+    for (size_t i = 0; i < mesh.tangents.size(); ++i) {
+        const auto* packed = reinterpret_cast<const uint8_t*>(&mesh.tangents[i]);
+        const Vec3 t = decode_packed_normal(packed);
+        const auto& v = mesh.vertices[i];
+        Vec3 sum{};
+        for (unsigned j = 0; j < 4; ++j) if (v.weight[j]) {
+            const Vec3 d = mat4_dir(palette[v.bone[j]], t);
+            const float w = v.weight[j] / 255.f;
+            sum.x += d.x*w;
+            sum.y += d.y*w;
+            sum.z += d.z*w;
+        }
+        uint8_t bytes[4] = {pack_normal_unorm8(sum.x),pack_normal_unorm8(sum.y),pack_normal_unorm8(sum.z),packed[0]};
+        static_assert(offsetof(AliceDrawVertex, v2) == offsetof(AliceDrawVertex, u2) + 2);
+        std::memcpy(reinterpret_cast<uint8_t*>(&out[i]) + offsetof(AliceDrawVertex, u2), bytes, sizeof bytes);
+    }
+}
+
 void alice_skin_vertices(const AliceMesh& mesh, const std::vector<Mat4>& palette,
                          std::vector<AliceDrawVertex>* out) {
     out->resize(mesh.vertices.size());
@@ -589,6 +624,7 @@ void alice_skin_vertices(const AliceMesh& mesh, const std::vector<Mat4>& palette
     if (mesh.bind_normals.size() >= mesh.vertices.size() * 4)
         alice_normal_palette(palette, &normal_rot);
     alice_skin_vertices_range(mesh, palette, normal_rot, out->data(), 0, mesh.vertices.size());
+    alice_skin_tangents(mesh, palette, out->data());
 }
 
 namespace { std::atomic<SkinImpl> selected_skin{SkinImpl::Scalar}; }
