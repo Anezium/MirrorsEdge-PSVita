@@ -44,9 +44,13 @@ TEST(me_cast_uses_the_whole_chapter_and_cross_package_factories) {
     if (!game.boot(opt, why) || !game.start(why)) throw std::runtime_error(why);
     const auto& spec = *campaign::chapter_for_id(opt.chapter);
     amrtest::TempDir dir("me-cast-chapter-XXXXXX");
-    for (const auto& file : fs::directory_iterator(fs::absolute(stage) / "characters"))
-        if (file.path().filename() != "cast.list")
-            fs::create_symlink(file.path(), fs::path(dir.path) / file.path().filename());
+    for (const auto& file : fs::directory_iterator(fs::absolute(stage) / "characters")) {
+        if (file.path().filename() == "cast.list") continue;
+        const auto dest = fs::path(dir.path) / file.path().filename();
+        std::error_code ec;
+        fs::create_symlink(file.path(), dest, ec);
+        if (ec) fs::copy_file(file.path(), dest);  // MinGW can lack symlink support.
+    }
     auto load = [&](const std::string& owner, const char* type) {
         std::ofstream(dir.path + "/cast.list") << owner << "\t1\tmissing.vsk\tTest.Mesh\t"
                                                << type << "\t\t1\t0 0 0\t0 0 0\n";
