@@ -1327,7 +1327,8 @@ int main() {
     flags.scan(root);
     log_inline = flags.has("log_inline.flag");
     constexpr const char* log_path = AMR_VITA_DATA_ROOT "/boot.log";
-    FILE* file = amr::open_boot_log(log_path, log_inline);
+    FILE* file = flags.has("log_full.flag") ? amr::open_boot_log(log_path, log_inline, 32u << 20)
+                                             : amr::open_boot_log(log_path, log_inline);
     if (!file) return 1;
     amr::sp01::boot_stream = file;
     const auto close_log = [file] {
