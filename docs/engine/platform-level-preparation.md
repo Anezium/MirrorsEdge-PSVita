@@ -215,10 +215,10 @@ the end of each final chapter route with zero display pool faults. Missing draws
 | Flight | Kept the joined route and its door checks | 0 → 0 | 17,376 | 17,158 |
 | Stormdrain | Removed 15 s after Gate1 and 12 s at Sluice_Out_RoofUp | 0 → 0 | 29,759 | 30,443 |
 | Heat | Removed 4.5 s on the approach to the last disarm | 0 → 0 | 24,628 | 24,716 |
-| Ropeburn | Kept 10 s at Subway_Tunnels for the first train | 0 → 0 | 23,318 | 22,737 |
+| Ropeburn | Kept 10 s at subway_traintunnel, later replaced by a look at the trains | 0 → 0 | 23,089 | 22,639 |
 | Mall | Removed 0.5 s at Mall and 0.3 s at the corner | 1 → 0 | 26,043 | 25,839 |
 | Boat | Kept 5 s after the fight at Approaching_Sniper | 0 → 0 | 19,605 | 19,328 |
-| Kate | Kept 4 s before entering the lift, removed 5 s in the atrium | 0 → 0 | 16,852 | 15,439 |
+| Kate | Kept 4 s before entering the lift, removed 5 s in the atrium | 0 → 0 | 16,841 | 15,437 |
 
 A separate Flight trial omitted 8.2 seconds after Office_AfterCS, Chase and Chase_SoftLanding
 and on the solar panels. Both runs reached Plaza without a level wait or pool fault. Dropping
@@ -230,6 +230,33 @@ Without the retained stops both runs failed in the train tunnel and after the fi
 The default stick also failed to approach the lift button in Kate. None waited for a level before
 failing. In Mall the two backgrounds were requested together at tick 18,588 with `keep_ours`.
 The first finished at 18,590, the second at 18,601. The shutter asks at 18,605.
+
+In Ropeburn the fixed stops in the train tunnel fitted only one arrival. The pause between two trains is random, and
+the same steps after a death always met a train. She now goes from recess to recess on the northbound side and
+waits at each until no train will be on the next stretch. She does the same before the jump to the bar above the southbound
+track. Started at the tunnel with 20 first stops of 0 to 15 s, the old steps reached the far door without a death
+twice. The new ones did it for all of seeds 1 to 40, each with another first stop. Moved by 1 to 3 units or started up to
+4 s later, 24 of 24 whole plays reached the end with no death in the tunnel. One died at the last train ride. The old
+route reached the end in 7 of 12 such plays with the default stick and stopped in the tunnel in 4.
+From the checkpoint of that ride the fixed stops failed with seeds 1 to 16. The first train left at another moment than
+after the tunnel, and on the second she stood at the side of the roof, where the rings of the tunnel hit her.
+She now lets one train pass, boards the next, and crosses to the second just behind a ring. On both roofs she crouches near the
+middle and looks along the train. A ring has a random bar, and some span the whole roof, so a few still hit her.
+From that checkpoint 80 of 80 plays reached the end without a death, seeds 1 to 40 with each stick setting.
+
+A console plays without a seed and with `keep_ours`. The Ropeburn route stopped there at tick 13,323, on the console and
+on the Mac alike. The shutter of `after_scaffolding` was down before she came to it. She now passes it 51 to 57 ticks after it
+starts, out of about 80. The fight on the platform and the bars behind it were as close. A train beside
+the bars carries a trigger that hides the next bar from the search of the game, so she looks at both tracks before she lets
+go of the first. Without a seed, with seeds 1 to 4, and with the pause menus without a seed and with seed 1, all 14 plays
+reach the end, half of them with each stick setting. Two default plays die once on the way, one on the platform and one at the last ride.
+With ten pauses in the first 10,000 ticks, seed 1 stops at tick 11,033 on the roof of `Renovation_Fight`.
+
+Without the 5 s stop Kate enters the last stairwell of the atrium with little health. On an x86-64 host a
+difference of 0.1 unit from tick 16,450 on let a guard kill her in the last fall. The jump now aims at y 22100
+in place of 22400, closer to the near side. With one route point before it moved by up to 3 units, seed 1 reached the
+end in 18 of 24 default plays and 12 of 12 with `keep_ours`. The old aim gave 12 of 24 and 10 of 12. The default
+play is still sensitive. Seeds 2 to 4 stopped before the atrium with the old aim, in both stick settings.
 
 ## Limits and reuse
 A row can end with `trial`. It is followed only with `ahead_trial.flag` (`ME_AHEAD_TRIAL`). `Escape_St1` before the second lift is

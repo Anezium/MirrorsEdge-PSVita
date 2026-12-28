@@ -1678,6 +1678,28 @@ TEST(actor_collision_template_remaps_shared_components_and_self_references) {
 
 // A list of the steps of a template must give the objects that the walk gives,
 // also after a write to the template that the list does not know.
+TEST(me_spawn_template_survives_an_unrelated_arrival) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok || template_list_slow || copy_slow) return;
+    auto& w = *f.world;
+    auto* model = f.by_name("ThePawn");
+    f.component(model, 12.f, 24.f)->id = model->id;
+    const auto copy = [&] {
+        auto* pawn = w.new_subobject(model->cls, nullptr, model);
+        w.instance_template_children(pawn, model);
+        return test_support::tree_text(pawn);
+    };
+    const auto first = copy();
+    CHECK(copy() == first);
+    CHECK_EQ(w.template_copies()->used(), 1u);
+    std::string why;
+    std::vector<Object*> exports;
+    CHECK(f.lk.link_package(Package::load("Arrival", f.s.level.b.build(), &why), &exports, &why));
+    CHECK(copy() == first);
+    CHECK_EQ(w.template_copies()->used(), 2u);
+}
+
 TEST(template_list_copies_as_the_walk_and_sees_each_change) {
     Fixture f;
     CHECK(f.ok);

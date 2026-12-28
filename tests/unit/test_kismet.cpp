@@ -289,6 +289,52 @@ Fixture& fixture() {
 // ---------------------------------------------------------------------------
 // Cases
 // ---------------------------------------------------------------------------
+TEST(me_music_bank_incremental_reuse_before_crossfade) {
+    Property tracks, name;
+    tracks.name = names().make("MusicTrackBank");
+    tracks.pk = PropKind::Array;
+    name.name = names().make("VarName");
+    name.pk = PropKind::Name;
+    name.offset = 0;
+    Class bank, unrelated;
+    bank.own_props = {&tracks, &name};
+    Name value = names().make("Score");
+    Object a, b, other;
+    a.cls = b.cls = &bank;
+    a.props = b.props = reinterpret_cast<uint8_t*>(&value);
+    other.cls = &unrelated;
+    std::vector<Object*> objects(8192, &other);
+    objects.back() = &b;
+    MusicBankIndex index;
+    FreedSlots freed;
+    index.prepare(objects, 1, freed);
+    objects.insert(objects.end(), 4096, &other);
+    const auto start = index.inspected();
+    for (unsigned id = 1; id < 4096; ++id) {
+        objects[id] = nullptr;
+        freed.slots.push_back(id);
+    }
+    index.prepare(objects, 2, freed, 512);
+    CHECK(index.inspected() - start <= 512);
+    objects[7] = &a;
+    objects[3000] = &a;
+    index.prepare(objects, 3, freed, 512);
+    objects[7] = &other;
+    freed.slots.push_back(7);
+    for (int tick = 0; tick < 36; ++tick) {
+        const auto before = index.inspected();
+        index.prepare(objects, 4, freed, 512);
+        CHECK(index.inspected() - before <= 512);
+    }
+    const auto prepared = index.inspected();
+    CHECK(index.find(objects, 4, freed, value) == &a);
+    CHECK_EQ(index.inspected(), prepared);
+    objects[3000] = nullptr;
+    freed.slots.push_back(3000);
+    index.prepare(objects, 5, freed, 1);
+    CHECK(index.find(objects, 5, freed, value) == &b);
+}
+
 TEST(kismet_music_bank_slot_order_and_live_names) {
     Property tracks, name;
     tracks.name = names().make("MusicTrackBank");

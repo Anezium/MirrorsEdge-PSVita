@@ -33,7 +33,8 @@ class Matinee;
 // Linker slots, in object table order. Names and property blocks stay live.
 class MusicBankIndex {
 public:
-    void prepare(const std::vector<Object*>& objects, uint64_t revision, const FreedSlots& freed);
+    void prepare(const std::vector<Object*>& objects, uint64_t revision, const FreedSlots& freed,
+                 size_t budget = SIZE_MAX);
     Object* find(const std::vector<Object*>& objects, uint64_t revision, const FreedSlots& freed, Name wanted);
     uint64_t inspected() const { return inspected_; }  // objects read, over all calls
 private:
@@ -41,7 +42,9 @@ private:
     uint64_t freed_ = 0;  // the next freed slot to see
     uint64_t inspected_ = 0;
     size_t slots_ = 0;
-    std::vector<uint32_t> banks_, holes_;  // in order
+    size_t word_ = 0;
+    std::vector<uint32_t> banks_;  // in slot order
+    std::vector<uint32_t> holes_;  // one bit per empty or invalidated slot
 };
 
 // One full-screen Bink player per world. An accepted start is polled until
@@ -242,7 +245,7 @@ public:
     const std::vector<Object*>& sequences() const { return sequences_; }
     const std::vector<Object*>& events() const { return events_; }
     const std::vector<Object*>& ending_events() const { return ending_events_; }
-    void prepare_music_banks();
+    void prepare_music_banks(size_t budget = SIZE_MAX);
     // Ops of a tick that took this long by themselves, without the ops they started. Negative: not timed.
     struct SlowOp {
         std::string path;

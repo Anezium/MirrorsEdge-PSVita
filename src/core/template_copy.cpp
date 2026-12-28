@@ -97,6 +97,21 @@ struct TemplateSlots {
         }
     }
 };
+
+TemplateSlots& template_slots(World& world) {
+    // Only immutable descriptors cross calls. Drop all of them before
+    // touching a different world or after linked objects have left.
+    static thread_local TemplateSlots slots;
+    if (slots.owner != world.generation() || slots.revision != object_generation() || slots.copies != aim_copies) {
+        slots.layouts.clear();
+        slots.elements.clear();
+        slots.owner = world.generation();
+        slots.revision = object_generation();
+        slots.copies = aim_copies;
+    }
+    slots.world = &world;
+    return slots;
+}
 }  // namespace
 
 // Follows the walk of instance_template_children over the template alone. The
@@ -105,7 +120,7 @@ struct TemplateCopies::Builder {
     World& world;
     List& list;
     const Class* child_class;
-    TemplateSlots slots{};
+    TemplateSlots& slots = template_slots(world);
     std::unordered_map<const Object*, uint32_t> instances{};
 
     bool add(const void* value, Kind kind, size_t offset, uint32_t base, uint32_t to) {
@@ -171,7 +186,6 @@ struct TemplateCopies::Builder {
         return true;
     }
     bool build(Object* model) {
-        slots.world = &world;
         list.bases = 1;
         list.parts.push_back({model, nullptr, 0, -1, -1, offset_of(model, "ObjectArchetype")});
         for (Object* base = model; base && instances.emplace(base, 0).second; base = base->archetype) {
@@ -380,10 +394,12 @@ void TemplateCopies::run(const List& list, Object* root) {
 
 bool TemplateCopies::copy(Object* root, Object* model, const Class* child_class) {
     if (copy_slow || !model->id || !model->cls || !model->props || root == model) return false;
-    if (revision_ != world_.linker().binding_revision() || copies_ != aim_copies) {
+    // A link only adds objects. A departure can recycle the addresses in a
+    // list. Values (including references) are still checked by fits on every use.
+    if (revision_ != object_generation() || copies_ != aim_copies) {
         lists_.clear();
         copies_ = aim_copies;
-        revision_ = world_.linker().binding_revision();
+        revision_ = object_generation();
     }
     // Most templates of a level are copied once. The second copy makes the list.
     const auto [at, first] = lists_.try_emplace(Key{model, child_class});
@@ -436,17 +452,7 @@ void World::instance_template_children(Object* instance, Object* model, const Cl
     }
     std::unordered_map<Object*, Object*> instances;
     for (Object* base = model; base && instances.emplace(base, instance).second; base = base->archetype) {}
-    // Only immutable descriptors cross calls. Drop all of them before
-    // touching a different world or a changed set of linked packages.
-    static thread_local TemplateSlots slots;
-    if (slots.owner != generation_ || slots.revision != lk_.binding_revision() || slots.copies != aim_copies) {
-        slots.layouts.clear();
-        slots.elements.clear();
-        slots.owner = generation_;
-        slots.revision = lk_.binding_revision();
-        slots.copies = aim_copies;
-    }
-    slots.world = this;
+    auto& slots = template_slots(*this);
     auto visit = [&](Object* object, auto& remap) {
         auto report = [&](auto&, Object* ref) -> Object* {
             Object* copy = remap(remap, ref);

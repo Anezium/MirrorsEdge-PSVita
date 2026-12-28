@@ -151,6 +151,30 @@ private:
     std::map<std::string, size_t, AsciiCaseInsensitiveLess> by_name_;
 };
 
+// A prediction may span several changes of the live package set. A partial
+// import check is valid only for the revision in which it started.
+class StreamProviders {
+public:
+    enum Result { Pending, Changed, Same };
+    template<class Match, class Expired>
+    constexpr Result check(uint64_t revision, size_t count, Match matches, Expired expired) {
+        if (revision_ != revision) {
+            revision_ = revision;
+            next_ = 0;
+        }
+        while (next_ < count) {
+            if (!matches(next_)) return Changed;
+            ++next_;
+            if (next_ < count && next_ % 16 == 0 && expired()) return Pending;
+        }
+        return Same;
+    }
+
+private:
+    uint64_t revision_ = 0;
+    size_t next_ = 0;
+};
+
 // End-of-world transitions run after this tick's latent action visits.
 class StreamVisits {
 public:
@@ -472,7 +496,7 @@ private:
     void discard_preparations(const char* reason);
     void release_reader(const Slice& job);
     bool rooted(const Slice& job) const;
-    bool can_admit(const Slice& job) const;
+    StreamProviders::Result check_admission(Slice& job, uint64_t deadline) const;
     void admit(Slice& job);
     void restart_slice(const char* reason);
     std::unique_ptr<Slice> unbind(Slice& job);
@@ -491,7 +515,7 @@ private:
     void transfer_slice();
     void settle_paths();
     void track_transfer(bool layouts_changed);
-    void keep_late_bodies(Package& package, const std::vector<Object*>& objects);
+    void keep_late_bodies(Package& package, const std::vector<size_t>& kept);
     void publish_slice(unsigned remaining, uint64_t deadline = 0);
     void ask_ahead(Slice& job, const ArrivalHooks::Levels& levels, uint64_t deadline);
     bool startup_ready(Slice& job, const ArrivalHooks::Levels& levels, uint64_t deadline);

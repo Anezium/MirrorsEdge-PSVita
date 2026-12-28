@@ -628,31 +628,36 @@ std::string op_label(Object* op) {
 
 }  // namespace
 
-void MusicBankIndex::prepare(const std::vector<Object*>& objects, uint64_t revision, const FreedSlots& freed) {
-    if (revision_ == revision && slots_ == objects.size()) return;
-    // A slot changes its object only through a departure, which lists it.
-    // Additions append or fill a hole. VM-created objects have no slot.
+// A departure lists the slots it cleared. A later link can fill those holes
+// or append objects. Process a little each streaming tick. A lookup finishes
+// any outstanding work before observing the first matching live name.
+void MusicBankIndex::prepare(const std::vector<Object*>& objects, uint64_t revision,
+                             const FreedSlots& freed, size_t budget) {
     if (freed_ < freed.first || freed_ > freed.end() || objects.size() < slots_ ||
         (unload_slow && freed_ != freed.end())) {
-        slots_ = 0;
+        slots_ = word_ = 0;
         banks_.clear();
         holes_.clear();
-    } else if (freed_ != freed.end()) {
-        std::vector<uint32_t> gone(freed.slots.begin() + ptrdiff_t(freed_ - freed.first), freed.slots.end());
-        if (!std::is_sorted(gone.begin(), gone.end())) std::sort(gone.begin(), gone.end());
-        // Those after the end were never seen: the walk below comes to them.
-        gone.erase(std::lower_bound(gone.begin(), gone.end(), slots_), gone.end());
-        std::vector<uint32_t> rest;
-        std::set_difference(banks_.begin(), banks_.end(), gone.begin(), gone.end(), std::back_inserter(rest));
-        banks_.swap(rest);
-        rest.clear();
-        rest.reserve(holes_.size() + gone.size());
-        std::merge(holes_.begin(), holes_.end(), gone.begin(), gone.end(), std::back_inserter(rest));
-        // Freed twice, or freed before the hole was seen filled.
-        rest.erase(std::unique(rest.begin(), rest.end()), rest.end());
-        holes_.swap(rest);
+        freed_ = freed.end();
     }
-    freed_ = freed.end();
+    if (revision_ != revision) {
+        revision_ = revision;
+        word_ = 0;
+    }
+    if (freed_ != freed.end()) {
+        // Several departures may name the same slot. Mark it once, even
+        // when a second change interrupts an unfinished pass.
+        word_ = 0;
+        while (budget && freed_ < freed.end()) {
+            const auto id = freed.slots[size_t(freed_++ - freed.first)];
+            if (id < slots_) holes_[id / 32] |= 1u << (id % 32);
+            --budget;
+        }
+        banks_.erase(std::remove_if(banks_.begin(), banks_.end(), [&](uint32_t id) {
+            return holes_[id / 32] & (1u << (id % 32));
+        }), banks_.end());
+    }
+    if (!budget || (word_ == holes_.size() && slots_ == objects.size())) return;
     const Name key{names().find("MusicTrackBank")};
     Class* last = nullptr;
     bool bank = false;
@@ -666,16 +671,26 @@ void MusicBankIndex::prepare(const std::vector<Object*>& objects, uint64_t revis
                 auto* p = last->find_prop(key);
                 bank = p && p->pk == PropKind::Array;
             }
-            if (bank) banks_.push_back(slot);
+            if (bank) banks_.insert(std::lower_bound(banks_.begin(), banks_.end(), slot), slot);
         }
         return true;
     };
-    holes_.erase(std::remove_if(holes_.begin(), holes_.end(), inspect), holes_.end());
-    std::sort(banks_.begin(), banks_.end());
-    for (size_t i = slots_; i < objects.size(); ++i)
-        if (!inspect(uint32_t(i))) holes_.push_back(uint32_t(i));
-    slots_ = objects.size();
-    revision_ = revision;
+    while (word_ < holes_.size()) {
+        auto& mask = holes_[word_];
+        const size_t cost = mask ? 32 : 1;
+        if (budget < cost) return;
+        budget -= cost;
+        for (auto bits = mask; bits; bits &= bits - 1) {
+            const auto bit = __builtin_ctz(bits);
+            if (inspect(uint32_t(word_ * 32 + bit))) mask &= ~(1u << bit);
+        }
+        ++word_;
+    }
+    const size_t end = slots_ + std::min(budget, objects.size() - slots_);
+    holes_.resize((end + 31) / 32);
+    for (; slots_ < end; ++slots_)
+        if (!inspect(uint32_t(slots_))) holes_[slots_ / 32] |= 1u << (slots_ % 32);
+    word_ = holes_.size();
 }
 
 Object* MusicBankIndex::find(const std::vector<Object*>& objects, uint64_t revision,
@@ -695,8 +710,8 @@ Object* MusicBankIndex::find(const std::vector<Object*>& objects, uint64_t revis
     return nullptr;
 }
 
-void Kismet::prepare_music_banks() {
-    music_banks_.prepare(lk_.objects(), lk_.binding_revision(), lk_.freed_slots());
+void Kismet::prepare_music_banks(size_t budget) {
+    music_banks_.prepare(lk_.objects(), lk_.binding_revision(), lk_.freed_slots(), budget);
 }
 
 Kismet::Kismet(Linker& lk, Vm& vm, World& world) : lk_(lk), vm_(vm), world_(world) {
@@ -2145,7 +2160,6 @@ const uint8_t* Kismet::linked_music_track(Object* op, const char* link, Struct*&
 // The bank of an action: the linked one (0x00fbac20), else the one that has the name TrackBankName (0x00fbad20).
 Object* Kismet::music_bank(Object* op) {
     Object* bank = nullptr;
-    Property* bank_prop = nullptr;
     auto accept_bank = [&](Object* candidate) {
         if (!candidate || !candidate->props) return false;
         Property* p = world_.prop_of(candidate, "MusicTrackBank");

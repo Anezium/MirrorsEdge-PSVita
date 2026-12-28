@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 187)
+## Optimisations (`perf`, 188)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -156,6 +156,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Sort opaque draws by GPU state and skip repeated binds](perf-gxm-state-sort.md) | engine | host-proven | A large scene has thousands of draws, 4,310 in one zone of Mirror's Edge, and each one set its programs, textures and uniforms again. |
 | [Sort out the parameters of a script function once](perf-vm-prepared-calls.md) | engine | host-proven | Script calls script about 600 times per tick in the Office fight of Flight. |
 | [Split the static scene in clusters with simpler versions for far away](perf-scene-lod-clusters.md) | engine | host-proven | PC and Xbox levels draw too many triangles and too many separate objects for the Vita: 802,283 triangles in 788 draws for one view of Alice W1. |
+| [Spread import and music bank checks across streaming ticks and reuse spawn layouts](perf-streaming-admission-work.md) | engine | proposed | A streamed arrival and a wave of actors can coincide with a crossfade. |
 | [Stop visibility rays on the first accepted world obstacle](perf-any-ray.md) | engine | host-proven | Bot sight, CanSeeByPoints and zero-extent FastTrace only ask whether the world blocks a segment. |
 | [Take a context and a call by name without a detour](perf-vm-context-and-name.md) | engine | host-proven | In the Office fight of Flight, scripts make about 300 calls to scripts and 230 calls to natives by name per tick. |
 | [Take the paths of a leaving zone out of the index one by one](perf-path-index-removal.md) | engine | host-proven | A level drop spent 12.6 of its 77.9 million instructions in the path index, although most paths stay. |
