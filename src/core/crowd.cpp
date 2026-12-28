@@ -3,6 +3,7 @@
 
 #include "actor_collision.h"
 #include "animtree.h"
+#include "detmath.h"
 #include "kismet.h"
 #include "player.h"
 #include "me_navigation.h"
@@ -376,8 +377,8 @@ void crowd_clock(World& w) {
     rot_to_vector(view.rotation.pitch, view.rotation.yaw, ahead);
     all.ahead = {ahead[0], ahead[1], ahead[2]};
     // The corner of a picture of 16 to 9, and ten degrees.
-    const float side = std::tan(std::min(view.fov, 150.f) * (3.14159265f / 360.f));
-    all.cosine = std::cos(std::atan(side * 1.1474f) + .1745f);
+    const float side = detmath::tan(std::min(view.fov, 150.f) * (3.14159265f / 360.f));
+    all.cosine = detmath::cos(detmath::atan(side * 1.1474f) + .1745f);
 }
 // The number of his spawn, as far as four needs it: the last two digits of CrowdAgent_123. World::spawn writes it into
 // the text of the name.
@@ -652,7 +653,7 @@ void step(World& w, Object* spawner, Object* agent, float dt, int ticks) {
             Rot3 turn = value<Rot3>(a.rotation, agent);
             const int32_t left = short_way(value<Rot3>(a.turn, agent).yaw - turn.yaw);
             float share = value<float>(s.turn_speed, spawner);
-            if (ticks > 1) share = 1.f - std::pow(std::max(1.f - share, 0.f), float(ticks));
+            if (ticks > 1) share = 1.f - detmath::pow(std::max(1.f - share, 0.f), float(ticks));
             turn.yaw += int32_t(std::nearbyint(float(left) * share));
             crowd_turn(w, agent, turn);
         }

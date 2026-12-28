@@ -1,5 +1,6 @@
 #include "pose_plan.h"
 
+#include "detmath.h"
 #include "ue_math.h"
 
 #include <algorithm>
@@ -436,9 +437,9 @@ void EyeTurn::apply(const SkelMesh& mesh, BoneXform* local) const {
     const auto rest = unit(along(quat_rotate(quat_mul(above.rot, rest_bone.ref.rot), axis), rest_tweak, 1.f));
     auto sight = unit(sub(target, now.pos));
     if (!dot(sight, sight) || !dot(rest, rest)) return;
-    if (dot(rest, sight) < std::cos(reach)) {
+    if (dot(rest, sight) < detmath::cos(reach)) {
         const auto away = unit(sub(sight, along({}, rest, dot(rest, sight))));
-        sight = along(along({}, rest, std::cos(reach)), away, std::sin(reach));
+        sight = along(along({}, rest, detmath::cos(reach)), away, detmath::sin(reach));
     }
     Quat turned;
     if (level) {

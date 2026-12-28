@@ -9,6 +9,7 @@
 #include "core/package.h"
 #include "core/particle_source.h"
 #include "core/script.h"
+#include "detmath.h"
 
 namespace amr {
 
@@ -95,7 +96,7 @@ float forearm_turn(const Mat4& forearm, const Mat4& roll) {
     const float *z = roll.m + 8, *y = forearm.m + 4;
     const float length = std::sqrt(z[0]*z[0] + z[1]*z[1] + z[2]*z[2]) * (y[0]*y[0] + y[1]*y[1] + y[2]*y[2]);
     const float turn = length > 0.f ? (z[0]*y[0] + z[1]*y[1] + z[2]*y[2]) / length : 0.f;
-    return std::asin(std::max(-1.f, std::min(1.f, turn))) * 0.636619772f;  // 2 / pi
+    return detmath::asin(std::max(-1.f, std::min(1.f, turn))) * 0.636619772f;  // 2 / pi
 }
 
 }  // namespace amr
