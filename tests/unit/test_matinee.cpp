@@ -25,6 +25,7 @@
 #include "core/matinee.h"
 #include "core/me_matinee.h"
 #include "core/me_world.h"
+#include "core/me_menus.h"
 #include "core/particle_source.h"
 #ifndef __vita__
 #include "temp_dir.h"
@@ -740,6 +741,34 @@ TEST(me_placed_actor_turn_uses_live_component_copy) {
     tree->apply_placed_turn(0, {}, {}, back);
     CHECK_EQ(back.rot.x, 0.f);
     CHECK_EQ(back.rot.w, 1.f);
+
+    // Mirror the placed archetype's eligibility and the saved profile flag.
+    // The game script owns the material instance and activation timer.
+    register_engine_actor_natives(*f.vm, w);
+    register_me_pc_startup_natives(*f.vm);
+    register_me_player_natives(*f.vm);
+    MeNativeState state;
+    auto* pc = w.spawn(f.lk.find_class("TdGame.TdPlayerController"), nullptr, {}, {}, {}, nullptr, &err);
+    CHECK(pc);
+    if (!pc) return;
+    f.vm->me_state = &state;
+    w.set_bool(pc, "bCanSeeLOI", true);
+    for (auto* actor : {a, other}) w.set_bool(actor, "bLOIObject", true);
+    const bool menus = me_real_menus;
+    me_real_menus = true;
+    auto& vision = state.runner_vision;
+    vision.start(w, pc);
+    me_real_menus = menus;
+    auto* add = w.get_object(a, "TdLOIAddOn");
+    CHECK(add && w.event(add, "ActivateLOI"));
+    for (int step = 0; step < 3; ++step) {
+        if (step) vision.update(w, .5f);
+        CHECK_EQ(vision.strength_of(a), step * .5f);
+        CHECK_EQ(vision.strength_of(other), 0.f);
+        CHECK(w.event_errors().empty());
+        CHECK(w.script_errors().empty());
+    }
+    f.vm->me_state = nullptr;
 }
 
 // A panel shakes on a lift that goes up.
