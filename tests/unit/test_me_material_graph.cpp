@@ -278,6 +278,26 @@ TEST(me_material_graph_atomic_pins_cycles_and_limits) {
     CHECK(p.code.empty());
 }
 
+TEST(me_material_graph_unlit_opacity_decal_has_no_colour_source) {
+    Expression opacity("MaterialExpressionConstant"), base("DecalMaterial");
+    Class material;
+    material.name = names().make("Material");
+    base.type.super = &material;
+    opacity.field("R", PropKind::Float, .75f);
+    base.field("LightingModel", PropKind::Byte, uint8_t(2));
+    base.pin("Opacity", &opacity);
+    const auto p = Compiler(&base).compile(MaterialBlend::Translucent);
+    CHECK(p.complete() && p.alpha >= 0 && p.color >= 0);
+    CHECK_EQ(p.code.at(p.alpha).value[0], .75f);
+    CHECK_EQ(p.code.at(p.color).value[0], 0.f);
+    base.storage[0] = 0;
+    CHECK(Compiler(&base).compile(MaterialBlend::Translucent).color < 0);
+    base.storage[0] = 2;
+    base.pin("EmissiveColor", &opacity);
+    const auto lit = Compiler(&base).compile(MaterialBlend::Translucent);
+    CHECK_EQ(lit.code.at(lit.color).value[0], .75f);
+}
+
 TEST(me_material_graph_separate_emission_and_nested_opacity) {
     Expression sample("MaterialExpressionTextureSample"), inverse("MaterialExpressionOneMinus");
     Expression base("Material"), tint("MaterialExpressionConstant"), add("MaterialExpressionAdd");
