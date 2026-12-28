@@ -117,6 +117,43 @@ TEST(player_axes_and_tick) {
     CHECK_EQ(player.axis("aTurn"), 0.f);
 }
 
+TEST(world_class_cursor_survives_nested_walks_and_membership_changes) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& w = *f.world;
+    auto* pawn = f.lk.find_class("Engine.Pawn");
+    auto* actor = f.lk.find_class("Engine.Actor");
+    auto* first = f.level_pawn_obj();
+    CHECK(pawn && actor && first);
+    if (!pawn || !actor || !first) return;
+    size_t outer = 0;
+    CHECK(w.next_actor_of_class(pawn, &outer) == first);
+    std::string why;
+    auto* second = w.spawn(pawn, nullptr, Name{}, Vec3{}, Rot3{}, nullptr, &why);
+    auto* third = w.spawn(pawn, nullptr, Name{}, Vec3{}, Rot3{}, nullptr, &why);
+    CHECK(second && third);
+    if (!second || !third) return;
+    size_t nested = 0;
+    while (w.next_actor_of_class(actor, &nested)) {}
+    CHECK(w.next_actor_of_class(pawn, &outer) == second);
+    nested = 0;
+    CHECK(w.next_actor_of_class(pawn, &nested) == first);
+    CHECK(w.next_actor_of_class(pawn, &outer) == third);
+    CHECK(!w.next_actor_of_class(pawn, &outer));
+    CHECK(w.destroy(second));
+    CHECK(w.next_actor_of_class(pawn, &nested) == third);
+    CHECK(!w.next_actor_of_class(pawn, &nested));
+    // The cursor is an actor index, including when a caller starts between matches.
+    for (size_t from = 0; from <= w.actors().size() + 1; ++from) {
+        size_t cursor = from;
+        size_t i = from;
+        while (i < w.actors().size() && !w.actors()[i]->is_a(pawn)) ++i;
+        CHECK(w.next_actor_of_class(pawn, &cursor) == (i < w.actors().size() ? w.actors()[i] : nullptr));
+        CHECK_EQ(cursor, i < w.actors().size() ? i + 1 : w.actors().size());
+    }
+}
+
 TEST(world_tick_runs_actor_then_pawn_then_player) {
     Fixture f;
     CHECK(f.ok);
