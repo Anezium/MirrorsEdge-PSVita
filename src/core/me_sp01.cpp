@@ -1006,7 +1006,7 @@ void boot(MeRuntime& rt, const std::string& data, const std::string& plain,
         if (!p || !p->summary().is_me()) throw std::runtime_error(name + ": expected v536/43 " + why);
         lk.add_package(std::move(p));
     }
-    if (me_real_menus) add_me_menu_packages(lk, data);
+    if (me_real_menus) add_me_menu_packages(lk, data, language);
     const auto link_begin = activation_clock();
     const bool linked = lk.link();
     const auto instantiate_begin = activation_clock();

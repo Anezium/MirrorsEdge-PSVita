@@ -203,7 +203,6 @@ void start_language(FILE* file, amr::MeProfile& profile) {
     if (sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &console) < 0) console = -1;
     const auto start = amr::me_language_start(root, profile.chosen_language, console);
     profile.language = start.language;
-    amr::me_menu_folders = start.menus;
     std::string line;
     for (const auto language : start.card) line += std::string(" ") + amr::me_language_code(language);
     std::fprintf(file, "language=%s console=%d chosen=%s card=%s\n", amr::me_language_code(profile.language), console,
@@ -678,8 +677,7 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
         const bool city_enabled = !flags.has("no_city.flag");
         const auto path = std::string(title_city) + ".vsc";
         GeometryRead city_read;
-        amr::MeTitle title(root, {std::string(root) + "/menus/" + amr::me_language_code(profile.language),
-                            std::string(root) + "/menus", std::string(root) + "/plain"},
+        amr::MeTitle title(root, amr::me_menu_paths(root, amr::me_language_code(profile.language)),
                            amr::me_language_code(profile.language), file, [&] {
                                if (city_enabled) city_read.start(file, path, true);
                            });

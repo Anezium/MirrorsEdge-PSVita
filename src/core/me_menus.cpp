@@ -96,16 +96,33 @@ bool me_menu_package(const std::string& name) {
     return std::find(names.begin(), names.end(), name) != names.end();
 }
 
-void add_me_menu_packages(Linker& linker, const std::string& data) {
-    auto folders = me_menu_folders;
-    folders.push_back(data + "/plain");
+std::vector<std::string> me_menu_paths(const std::string& data, const std::string& language) {
+    auto folders = me_menu_folders;  // explicit host overrides
+    const auto add = [&](const std::string& path) {
+        if (std::find(folders.begin(), folders.end(), path) == folders.end()) folders.push_back(path);
+    };
+    if (!language.empty()) add(data + "/menus/" + language);
+    add(data + "/menus");
+    add(data + "/plain");
+    return folders;
+}
+
+void add_me_menu_packages(Linker& linker, const std::string& data, const std::string& language) {
+    const auto folders = me_menu_paths(data, language);
     for (const auto& name : me_menu_packages(false)) {
         const auto& there = linker.packages();
         if (std::any_of(there.begin(), there.end(), [&](const auto& p) { return p->name() == name; })) continue;
         std::unique_ptr<Package> package;
         std::string why;
-        for (const auto& folder : folders)
-            if ((package = Package::load_file(folder + "/" + name + ".upk", Package::Mode::kStream, &why))) break;
+        for (const auto& folder : folders) {
+            std::string error;
+            const auto path = folder + "/" + name + ".upk";
+            package = Package::load_file(path, Package::Mode::kStream, &error);
+            if (package) break;
+            if (!why.empty()) why += ", ";
+            if (error.find(path) == std::string::npos) why += path + ": ";
+            why += error;
+        }
         if (!package && name == kMeMenuSounds) continue;
         if (!package || !package->summary().is_me()) throw std::runtime_error("menus: " + name + ": expected v536/43 " + why);
         linker.add_package(std::move(package));
