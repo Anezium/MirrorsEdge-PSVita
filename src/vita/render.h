@@ -544,6 +544,7 @@ private:
         std::vector<int> material_texture;
 #ifdef ME_VITA
         bool reflective_paint = false;
+        SceGxmTexture paint_cube{};
         int eye_shadow = -1;
         std::vector<int> loi_glow;  // the row of each material, loi_glow_row; empty when the mesh has none
 #endif
@@ -802,7 +803,7 @@ private:
         SceGxmFragmentProgram* fs = nullptr;
         const SceGxmProgramParameter* matrices[8]{};
         const SceGxmProgramParameter *colour = nullptr, *scale = nullptr;
-        unsigned sampler[9]{};
+        unsigned sampler[4]{};
     } paint_;
     bool create_paint_shader(LogFn log);
     bool bind_paint(const NpcMesh& mesh, const float* view, const Camera& eye, const CharacterShade& shade, float strength);

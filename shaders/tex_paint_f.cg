@@ -6,23 +6,12 @@ float3 encodeXbox(float3 x) {
 }
 float4 main(float2 uv : TEXCOORD0, float3 vEye : TEXCOORD1, float4 vColor : COLOR0,
             uniform sampler2D diffuseMap, uniform sampler2D normalMap, uniform sampler2D specMap,
-            uniform sampler2D px, uniform sampler2D nx, uniform sampler2D py, uniform sampler2D ny,
-            uniform sampler2D pz, uniform sampler2D nz, uniform float4 uPaint, uniform float uScale)
+            uniform samplerCUBE envMap, uniform float4 uPaint, uniform float uScale)
 {
     float3 n = normalize(2.0 * tex2D(normalMap,uv).rgb - 1.0);
     float3 d = reflect(normalize(vEye), n).xzy;
-    float3 a = abs(d);
-    float3 cube;
-    if (a.x >= max(a.y,a.z)) {
-        float2 st = 0.5 + 0.5 * float2(d.x >= 0 ? -d.z : d.z, -d.y) / max(a.x,1e-6);
-        cube = d.x >= 0 ? tex2D(px,st).rgb : tex2D(nx,st).rgb;
-    } else if (a.y >= a.z) {
-        float2 st = 0.5 + 0.5 * float2(d.x, d.y >= 0 ? d.z : -d.z) / max(a.y,1e-6);
-        cube = d.y >= 0 ? tex2D(py,st).rgb : tex2D(ny,st).rgb;
-    } else {
-        float2 st = 0.5 + 0.5 * float2(d.z >= 0 ? d.x : -d.x, -d.y) / max(a.z,1e-6);
-        cube = d.z >= 0 ? tex2D(pz,st).rgb : tex2D(nz,st).rgb;
-    }
+    // g30 stores sRGB faces. The graph raises the filtered product to 2.2.
+    float3 cube = texCUBE(envMap,d).rgb;
     float3 base = pow(tex2D(diffuseMap,uv).rgb,2.2) + 0.05 * pow(cube * tex2D(specMap,uv).rgb,2.2);
     float3 paint = lerp(base,uPaint.rgb * saturate(base + 0.6),uPaint.w);
     return float4(encodeXbox(paint * (vColor.rgb * uScale + 0.1 * uPaint.w)),1.0);
