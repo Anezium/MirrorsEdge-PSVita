@@ -10,7 +10,7 @@ struct SceneLightScale {
 // Retains blended draw boundaries/order and binding ownership; never crosses
 // an atlas/material/state boundary or the uint16 local-index vertex limit.
 // Baked conversion keeps original half UV2 in the VSC; upload remaps to
-// float32 at offsets 16/20 of the same 24-byte stream (normals are unused).
+// float32 at offsets 16/20 except on water and vertex-lit draws, which retain their input bytes.
 void irradiance_vertex_uv(const SceneVertex& v,float* u,float* w);
 // Pass an rvalue after sidecar validation to reuse the source vertex buffer.
 bool batch_irradiance_scene(SceneData input,SceneData* output,std::string* error, bool preserve_draws = false);

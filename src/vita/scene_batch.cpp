@@ -89,6 +89,9 @@ bool batch_irradiance_scene(SceneData input,SceneData* output,std::string* error
             return fail("irradiance material index invalid");
         const bool vertex_light = draw.material_index >= 0 &&
             (input.materials[size_t(draw.material_index)].flags & kMaterialVertexLight);
+        const auto* surface = draw.material_index < 0 ? nullptr : input.materials[size_t(draw.material_index)].surface.get();
+        const bool water = surface && surface->water;
+        if (water && (vertex_light || draw.lightmap_index >= 0)) return fail("water needs both UV pairs");
         if (vertex_light && draw.lightmap_index >= 0) return fail("mixed vertex and atlas lighting");
         const SceneLightmap* lm=nullptr;
         if(draw.lightmap_index>=0) {
@@ -100,7 +103,8 @@ bool batch_irradiance_scene(SceneData input,SceneData* output,std::string* error
         for(uint32_t j=0;j<draw.vertex_count;++j) {
             const size_t i=size_t(draw.first_vertex)+j;
             if(visited[i])return fail("irradiance draws share vertex ownership");visited[i]=true;
-            if (vertex_light) continue;
+            // Water keeps its packed normal and half-precision UV1 at bytes 16..23.
+            if (vertex_light || water) continue;
             const auto& source=input.vertices[i];float u=half_to_float(source.u2),v=half_to_float(source.v2);
             if(lm){u=u*lm->uv_scale[0]+lm->uv_bias[0];v=v*lm->uv_scale[1]+lm->uv_bias[1];}
             if(!std::isfinite(u)||!std::isfinite(v))return fail("nonfinite irradiance UV");

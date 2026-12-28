@@ -409,7 +409,9 @@ bool load_scene_impl(const std::string& path, SceneData* out_scene,
                 return false;
             }
         }
-        if (!unpack_surface(m.name,m.surface)) {
+        if (!unpack_surface(m.name,m.surface) ||
+            (m.surface && m.surface->water && std::any_of(m.surface->water->image.begin(), m.surface->water->image.end(),
+                                                          [&](int i) { return unsigned(i) >= texture_count; }))) {
             if (error) *error = "invalid surface effect";
             return false;
         }

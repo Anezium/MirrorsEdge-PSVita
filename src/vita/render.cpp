@@ -1966,6 +1966,29 @@ bool Renderer::make_material_shaders(const SceneData& scene, LogFn log) {
         return false;
     }
 #ifdef ME_VITA
+    if (any([](const SceneMaterial& m) { return m.surface && m.surface->water; })) {
+        if (!moving_surfaces || !distortion || !scene_target_) {
+            error_ = "water layers require moving_surfaces, distortion and a scene target";
+            return false;
+        }
+        if (!water_.vs && !create_water(log)) return false;
+        if (!water_.fs[0] || !water_.fs[1]) return false;
+        if (!create_distortion()) return false;
+        // Reserve both banks before the first frame, including a pipelined reader.
+        if (pipe_ && !bend_.use.attempted) {
+            bend_.use.spare = create_distortion_bank(bend_.bank[1]);
+            bend_.use.attempted = true;
+        }
+        // A streamed publication contains tables only. Its draws come from
+        // the visible chunks later, when the LOD streams are uploaded.
+        size_t draws = scene.draws.size();
+        if (levels_) {
+            for (const auto* chunk : levels_->visible()) draws += chunk->stream.draws().capacity();
+            scene_draws_.reserve(draws);
+            draw_centroid_.reserve(3 * draws);
+        }
+        bend_.draws.reserve(draws);
+    }
     if (any([](const SceneMaterial& m) { return m.has_depth_gain(); }) &&
         !create_haze_shader(log)) return false;
     if (any([](const SceneMaterial& m) { return m.has_added_light(); }) &&
@@ -4927,7 +4950,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         if (flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate)) {
 #ifdef ME_VITA
             // Clear glass can refract even when its own colour is invisible.
-            if (consider && draw.index_count && material->surface && material->surface->bends()) {
+            if (consider && draw.index_count && material->surface &&
+                (material->surface->bends() || (material->surface->water && material->opacity() != 0))) {
                 for (int state=mover;state<=last;++state) {
                     if (!shown(state)) continue;
                     // Loose scenes have per-draw bounds. The streams are checked below.
@@ -5221,7 +5245,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 #ifdef ME_VITA
     if (refract && (!hsr_opaque_ || material_pass==2)) {
         const auto start = sceKernelGetProcessTimeWide();
-        draw_distortion(scene_draws,wvp,front_cull,use_u32_idx);
+        draw_distortion(scene_draws,camera,wvp,front_cull,use_u32_idx);
         surface_counts_.resolve.add(sceKernelGetProcessTimeWide() - start);
     }
 #endif
@@ -5298,11 +5322,11 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 cur_vp = nullptr; cur_fp = nullptr; cur_vstream = nullptr;
                 continue;
             }
-            if (material && material->has_added_light()) {
-                const bool moved = entry.mover >= 0;
-                if (bind_added_light(*material, slot, wvp,
-                                     moved ? movers[size_t(entry.mover)].delta : nullptr,
-                                     camera, double(t_draw0) / 1e6)) {
+            const bool water = material && material->surface && material->surface->water;
+            if (water || (material && material->has_added_light())) {
+                const float* delta = entry.mover >= 0 ? movers[size_t(entry.mover)].delta : nullptr;
+                if (water ? bind_water(*material, wvp, delta, camera, false)
+                          : bind_added_light(*material, slot, wvp, delta, camera, double(t_draw0) / 1e6)) {
                     sceGxmSetVertexStream(context_, 0,
                         static_cast<uint8_t*>(vertex_base_) + size_t(draw.first_vertex) * kVertexStride);
                     const void* first = use_u32_idx

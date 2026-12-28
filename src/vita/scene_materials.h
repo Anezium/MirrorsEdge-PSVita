@@ -68,6 +68,7 @@ public:
             return it == found.end() ? -1 : it->second;
         };
         materials_.reset(scene.materials);
+        for (size_t i = 0; i < materials_.size(); ++i) map_water(materials_[i].surface, slot);
         base_.clear();
         for (const auto& m : scene.materials) base_.push_back(slot(m.texture_index));
         light_.clear();

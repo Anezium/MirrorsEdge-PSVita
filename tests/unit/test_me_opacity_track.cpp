@@ -5,6 +5,8 @@
 #include "me_one_map.h"
 #include "core/matinee.h"
 #include "vita/scene_materials.h"
+#include "vita/scene_batch.h"
+#include <cstring>
 #include "../../tools/me_material_states.h"
 
 using namespace amr;
@@ -123,4 +125,56 @@ TEST(me_opacity_track_retail_delay_and_matinee) {
     CHECK_EQ(scale, 0.f);
     CHECK(w.event_errors().empty());
     CHECK(w.script_errors().empty());
+}
+
+TEST(me_water_sheet_round_trip_remap_and_preserve_vertex) {
+    WaterSheet sheet;
+    sheet.image = {1, 3, 5, 7, 9};
+    sheet.color = {.012345678f, .875f, .125f};
+    sheet.pan[5] = {2, 3, -.75f, .25f};
+    auto name = "Test.Material" + sheet.suffix();
+    std::shared_ptr<const SurfaceEffect> effect;
+    auto truncated = name.substr(0, name.rfind(','));
+    CHECK(!read_surface(truncated, effect, true, true));
+    CHECK(read_surface(name, effect, true, true));
+    CHECK(name == "Test.Material");
+    CHECK(effect->water->pan == sheet.pan);
+    CHECK(effect->water->color == sheet.color);
+    auto copy = effect;
+    map_water(copy, [](int id) { return 100-id; });
+    CHECK(effect->water->image == sheet.image);
+    for (size_t i = 0; i < 5; ++i) CHECK_EQ(copy->water->image[i], 100-sheet.image[i]);
+
+    SceneData s, out;
+    s.flags = kSceneBakedIrradiance;
+    s.materials.resize(1);
+    s.materials[0].surface = effect;
+    s.vertices.resize(1);
+    s.vertices[0].nx = 143;
+    s.vertices[0].u2 = 0x3c00;
+    s.vertices[0].v2 = 0xbc00;
+    const auto vertex = s.vertices[0];
+    s.draws.resize(1);
+    s.draws[0].material_index = 0;
+    s.draws[0].lightmap_index = -1;
+    s.draws[0].vertex_count = 1;
+    std::string why;
+    CHECK(batch_irradiance_scene(std::move(s), &out, &why, true));
+    CHECK_EQ(std::memcmp(&vertex, &out.vertices[0], sizeof vertex), 0);
+}
+
+TEST(me_water_panner_wrap_and_opacity) {
+    WaterSheet sheet;
+    sheet.pan[0] = {1, 2, -.75f, .25f};
+    CHECK_EQ(sheet.at(0, 1.f)[2], .25f);
+    CHECK_EQ(sheet.at(0, 3.f)[3], .75f);
+    CHECK_EQ(sheet.at(0, 4.f)[2], 0.f);
+    std::mt19937 rng(0x9a1690);
+    std::uniform_real_distribution<float> unit(0, 1);
+    for (int i = 0; i < 2048; ++i) {
+        const float z = unit(rng), a = unit(rng), b = unit(rng), c = unit(rng), e = unit(rng);
+        const auto mask = [&](float opacity) { return WaterSheet::coverage(z, a, b, c, e, opacity); };
+        CHECK_EQ(mask(0), 0.f);
+        CHECK_EQ(mask(.5f), mask(1)*.5f);
+    }
 }

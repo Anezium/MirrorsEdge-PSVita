@@ -252,6 +252,9 @@ int main(void) {
         compile_file("particle_join_f", SHARK_FRAGMENT_SHADER);
         compile_file("particle_clear_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_waves_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_water_v", SHARK_VERTEX_SHADER);
+        compile_file("tex_water_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_water_distort_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_mirror_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_move_lit_v", SHARK_VERTEX_SHADER);
         compile_file("tex_move_vc_v", SHARK_VERTEX_SHADER);

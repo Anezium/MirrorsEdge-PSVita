@@ -1,5 +1,6 @@
 #pragma once
 // Optional scene material data. Old scenes have no suffix and use the original vertex and fragment programs.
+#include "vita/water_sheet.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -27,6 +28,7 @@ struct SurfaceMotion {
 
 struct SurfaceEffect {
     SurfaceMotion motion;
+    std::shared_ptr<const WaterSheet> water;
     static constexpr int side=32;
     static constexpr int bytes=side*side*2;
     std::vector<uint8_t> field; // signed XY around code 128
@@ -47,6 +49,7 @@ struct SurfaceEffect {
 // is needed by an ordinary draw.
 inline std::string surface_name(const std::string& path, const std::shared_ptr<const SurfaceEffect>& effect) {
     if (!effect) return path;
+    if (effect->water) return path + effect->water->suffix();
     const auto& d=*effect;
     const auto& m=d.motion;
     char tag[256];
@@ -60,6 +63,15 @@ inline std::string surface_name(const std::string& path, const std::shared_ptr<c
 
 inline bool read_surface(std::string& name, std::shared_ptr<const SurfaceEffect>& effect,
                          bool move, bool bend) {
+    if (const auto at = name.rfind("@water1,"); at != std::string::npos) {
+        auto sheet = std::make_shared<WaterSheet>();
+        if (!sheet->read(name.c_str() + at + 7)) return false;
+        auto surface = std::make_shared<SurfaceEffect>();
+        surface->water = std::move(sheet);
+        effect = std::move(surface);
+        name.resize(at);
+        return true;
+    }
     const auto at=name.rfind("@uv1:");
     if (at==std::string::npos) return true;
     if (!move && !bend) { name.resize(at); return true; }
@@ -85,6 +97,17 @@ inline bool read_surface(std::string& name, std::shared_ptr<const SurfaceEffect>
     name.resize(at);
     return true;
 }
+// Texture indices are local to the cooked scene. Resolve all five once at load.
+template<class Slot>
+inline void map_water(std::shared_ptr<const SurfaceEffect>& surface, Slot slot) {
+    if (!surface || !surface->water) return;
+    auto mapped = std::make_shared<SurfaceEffect>(*surface);
+    auto water = std::make_shared<WaterSheet>(*surface->water);
+    for (auto& i : water->image) i = slot(i);
+    mapped->water = std::move(water);
+    surface = std::move(mapped);
+}
+
 inline bool unpack_surface(std::string& name, std::shared_ptr<const SurfaceEffect>& effect) {
 #ifdef ME_VITA
     return read_surface(name,effect,moving_surfaces,distortion);

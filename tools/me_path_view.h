@@ -276,6 +276,39 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             ray(x + .5f + (i ? 0 : step), y + .5f + (i ? step : 0), r);
             if (!p.at(r[0], r[1], near_[i], &z, &f)) std::copy_n(w, 3, near_[i]);
         }
+        if (m.surface && m.surface->water) {
+            const auto& water = *m.surface->water;
+            float uv[3][4]{}, to_eye[3]{}, z = 0;
+            for (int j = 0; j < 3; ++j) {
+                const auto& q = scene.vertices[v[j]];
+                const float dx = view.eye[0]-q.x, dy = view.eye[1]-q.y, dz = view.eye[2]-q.z;
+                to_eye[0] += w[j]*dx; to_eye[1] += w[j]*dy; to_eye[2] += w[j]*dz;
+                z += w[j]*(dx*(q.nx/127.5f-1) + dy*(q.ny/127.5f-1) + dz*(q.nz/127.5f-1));
+                const float coord[] = {half_to_float(q.u), half_to_float(q.v), half_to_float(q.u2), half_to_float(q.v2)};
+                for (int k = 0; k < 4; ++k) {
+                    uv[0][k] += w[j]*coord[k];
+                    for (int n = 0; n < 2; ++n) uv[n+1][k] += near_[n][j]*coord[k];
+                }
+            }
+            float sample[6][4];
+            for (int i = 0; i < 6; ++i) {
+                const auto& chain = texture(water.image[i ? i-1 : 0]);
+                const auto a = water.at(i, float(view.seconds));
+                const int u = i == 4 ? 0 : 2;
+                float du[2], dv[2];
+                for (int n = 0; n < 2; ++n) {
+                    du[n] = (uv[n+1][u]-uv[0][u])*a[0];
+                    dv[n] = (uv[n+1][u+1]-uv[0][u+1])*a[1];
+                }
+                chain.sample(uv[0][u]*a[0]+a[2], uv[0][u+1]*a[1]+a[3], du, dv, sample[i]);
+                if (chain.srgb) for (int k = 0; k < 3; ++k) sample[i][k] = decode_srgb(sample[i][k]);
+            }
+            const float length = std::sqrt(to_eye[0]*to_eye[0]+to_eye[1]*to_eye[1]+to_eye[2]*to_eye[2]);
+            *alpha = water.coverage(z/std::max(length, 1e-6f), sample[5][0], sample[4][0], sample[3][0], sample[2][0], m.opacity());
+            for (int k = 0; k < 3; ++k) rgb[k] = water.color[k] + 2*sample[0][k]*sample[1][k];
+            *blend = 'w';
+            return *alpha != 0;
+        }
         float base[4] = {1, 1, 1, 1}, encoded[3] = {1, 1, 1};
         const bool textured = m.texture_index >= 0;
         if (textured) {
@@ -460,13 +493,42 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             }
             out.vertex[i] = int32_t(h.corner[0]);
         }
+    }
+    // Distortion accumulates against opaque depth, before translucent colour.
+    // The RG/BA target stores positive/negative displacements separately.
+    const bool bends = std::any_of(scene.materials.begin(), scene.materials.end(),
+                                   [](const auto& m) { return m.surface && m.surface->water; });
+    const auto opaque = bends ? out.rgb : std::vector<float>{};
+    for (size_t i = 0; i < pixels; ++i) {
         auto& l = layers[i];
+        auto* rgb = &out.rgb[i*3];
+        int positive = 0, negative = 0;
+        for (const auto& layer : l) if (layer.blend == 'w') {
+            const float d = 40*layer.alpha;
+            if (2*d*d >= .1f) (d > 0 ? positive : negative) += int(std::round(std::min(std::abs(d),255.f)));
+        }
+        if (positive != negative) {
+            const float shift = (std::min(positive,255) - std::min(negative,255)) * (.25f/255);
+            const float x = std::clamp(float(i%width)+shift*width,0.f,float(width-1));
+            const float y = std::clamp(float(i/width)-shift*height,0.f,float(height-1));
+            const int a = int(x), b = int(y);
+            for (int k = 0; k < 3; ++k) {
+                const auto at = [&](int u, int v) { return opaque[(size_t(std::min(v,height-1))*width+std::min(u,width-1))*3+k]; };
+                const auto row = [&](int v) { return at(a,v)*(1-(x-a)) + at(a+1,v)*(x-a); };
+                rgb[k] = row(b)*(1-(y-b))+row(b+1)*(y-b);
+            }
+        }
         std::sort(l.begin(), l.end(), [](const Layer& a, const Layer& b) { return a.depth > b.depth; });
         // The GPU blends the encoded, exposed colour of the 8-bit frame.
         if (!l.empty()) for (int k = 0; k < 3; ++k) {
             using me::beam::encode;
             float frame = encode(rgb[k] * view.exposure);
             for (const auto& s : l) switch (s.blend) {
+            case 'w': {
+                const float a = std::clamp(s.alpha, 0.f, 1.f);
+                frame = encode(s.rgb[k] * view.exposure*a + me::beam::decode(frame)*(1-a));
+                break;
+            }
             case '+': frame = me::beam::add(frame, s.rgb[k] * view.exposure); break;
             case 'd': frame = std::min(1.f, frame + encode(.12f * s.rgb[k])); break;
             case '*': frame = std::min(1.f, frame * s.rgb[k]); break;

@@ -1,0 +1,36 @@
+// RefShaderCache-PC-D3D-SM3 offset 64254286. Straight alpha.
+// Uniform transforms are (tile.xy, time offset.xy), in graph order.
+float3 linearSample(float3 x)
+{
+    return max(max(x*(255.0/1023.0), x*(510.0/1023.0)-64.0/1023.0),
+               max(x*(387.0*255.0/(96.0*1023.0))-259.0/1023.0,
+                   x*(508.0*255.0/(63.0*1023.0)) + 1.0-508.0*255.0/(63.0*1023.0)));
+}
+float3 decodeFrame(float3 code)
+{
+    return max(max(code*(1.0/1023.0), (code-32.0)*(1.0/511.5)),
+               max((code-64.0)*(1.0/255.75), (code-128.0)*(1.0/127.875)));
+}
+__nativecolor __regformat unsigned char4 main(__regformat unsigned char4 frame : FRAGCOLOR,
+            float4 uv : TEXCOORD0, float4 view : TEXCOORD1,
+            uniform sampler2D maskE, uniform sampler2D maskC,
+            uniform sampler2D maskB, uniform sampler2D maskA,
+            uniform float4 uE, uniform float4 uC, uniform float4 uB, uniform float4 uA,
+            uniform float uOpacity, uniform sampler2D foam,
+            uniform float4 uFirst, uniform float4 uSecond, uniform float4 uColor)
+{
+    float z = view.w * rsqrt(max(dot(view.xyz,view.xyz),1e-6f));
+    float f = max(abs(1.0f-max(0.0f,z)),0.0001f);
+    float a = linearSample(tex2D(maskA,uv.zw*uA.xy+uA.zw).rgb).r;
+    float b = linearSample(tex2D(maskB,uv.xy*uB.xy+uB.zw).rgb).r;
+    float c = linearSample(tex2D(maskC,uv.zw*uC.xy+uC.zw).rgb).r;
+    float e = linearSample(tex2D(maskE,uv.zw*uE.xy+uE.zw).rgb).r;
+    float alpha = (1.0f-1.1f*f*f)*a*b*(2.0f*c+b*(1.0f-2.0f*c))*e*uOpacity;
+    float3 d0 = linearSample(tex2D(foam,uv.zw*uFirst.xy+uFirst.zw).rgb);
+    float3 d1 = linearSample(tex2D(foam,uv.zw*uSecond.xy+uSecond.zw).rgb);
+    float3 source = (2.0f*d0*d1+uColor.rgb)*uColor.w;
+    float3 x = lerp(decodeFrame(float3(frame.rgb)), source, saturate(alpha));
+    float3 color = min(min(x*(1023.0/255.0), x*(511.5/255.0)+32.0/255.0),
+                       min(x*(255.75/255.0)+64.0/255.0, x*(127.875/255.0)+128.0/255.0));
+    return unsigned char4(unsigned char3(saturate(color)*255.0f+0.5f),frame.a);
+}

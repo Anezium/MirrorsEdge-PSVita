@@ -957,6 +957,7 @@ LevelTables join_level(SceneData& scene, const SceneData& level, const std::func
             texts->copy(text++, m.runner_actor);
         }
         if (!unpack_surface(m.name,m.surface)) throw std::runtime_error("invalid level surface effect");
+        map_water(m.surface, image);
         m.texture_index = image(m.texture_index);
         // A look names the slot of its material, which moves with the level.
         MeMaterialLook look;
@@ -1000,6 +1001,7 @@ void Resident::assemble(SceneData& scene, std::vector<unsigned>& textures) {
             const auto first = dir_.levels[chunk->level].first;
             static_cast<LevelTables&>(*chunk) = join_level(scene, chunk->scene, [&](int local) {
                 if (local < 0) return -1;
+                if (unsigned(local) >= dir_.levels[chunk->level].count) throw std::runtime_error("invalid level texture");
                 const unsigned global = dir_.refs[first + local];
                 if (place_[global] < 0) {
                     place_[global] = int(textures.size());
@@ -1016,6 +1018,7 @@ void Resident::assemble(SceneData& scene, std::vector<unsigned>& textures) {
         auto& l = dir_.levels[chunk->level];
         auto remap = [&](int local) {
             if (local < 0) return -1;
+            if (unsigned(local) >= l.count) throw std::runtime_error("invalid level texture");
             unsigned global = dir_.refs[l.first + local];
             auto entry = slots.emplace(global, int(textures.size()));
             if (entry.second) {
