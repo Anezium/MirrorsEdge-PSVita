@@ -407,7 +407,7 @@ public:
     bool init_particles(const std::string& texture_dir, LogFn log);
 #ifdef ME_VITA
     // Mirror's Edge: sprites with a cooked look (core/particle_look.h). False leaves the game without particles.
-    // `soon` holds the pictures of the effects that are loaded, read now as long as there is room.
+    // `soon` holds the distinct chapter pictures. The frame only looks up resident entries.
     bool init_particle_looks(const std::string& texture_dir, const std::vector<std::string>& soon, LogFn log);
 #endif
     particles::VisualView particle_view(const Camera& camera) const;

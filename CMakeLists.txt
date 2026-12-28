@@ -674,6 +674,7 @@ else()
     tests/unit/test_kismet_ops.cpp
     tests/unit/test_enemy_natives.cpp
     tests/unit/test_tv0002_particle_setactive.cpp
+    tests/unit/test_particle_residency.cpp
     tests/unit/test_particle_life.cpp
     tests/unit/test_unload_keys.cpp
     tests/unit/test_particle_visual.cpp tests/unit/test_particle_tape.cpp tests/unit/test_particle_look.cpp

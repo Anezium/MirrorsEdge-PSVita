@@ -646,6 +646,14 @@ TEST(particle_half_size_smoke_covers_its_sprites) {
         return f;
     };
     HalfPlan plan;
+    plan.reserve(VisualSimulator::quad_capacity);
+    const auto* const storage = plan.sorted.data();
+    auto equal = fill(0,120);
+    plan.make(equal,v);
+    CHECK_EQ(plan.sorted.size(),equal.vertices.size());
+    CHECK(plan.sorted.data() == storage);
+    for (size_t q = 0; q < plan.sorted.size()/4; ++q)
+        CHECK_EQ(plan.sorted[q*4].rgba[3],uint8_t(q));
     auto close = fill(1,120);
     plan.make(close,v);
     CHECK_EQ(plan.parts.size(),size_t(1));

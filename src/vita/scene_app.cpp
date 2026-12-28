@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <malloc.h>
+#include <new>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -605,11 +606,6 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                      unsigned(cast.upper.vertices.size()), unsigned(cast.parts[0].vertices.size()),
                      unsigned(cast.npcs[0].vertices.size()));
         }
-        // Without them the game is as before, so nothing here stops it.
-        if (auto* life = particle_world().particle_life(); life && particles::looks().size()) {
-            draw_effects = renderer.init_particle_looks(AMR_VITA_DATA_ROOT "/particles/textures", life->picture_files(), log);
-            if (!draw_effects) log_line(log, "%s particles are not drawn: %s", live_tag, renderer.error());
-        }
         // Allocate the second vertex buffer while the loading frame still
         // owns the display. Slot zero is now reserved for the first submit.
         if (!renderer.prepare_skin_slot(0)) {
@@ -633,6 +629,16 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 !live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved)) return 1;
             if (options.restore_started) log_line(log, "stream_restore_wait_ms=%.3f",
                                                   (now_us()-options.restore_started)/1000.);
+        }
+        // Optional pictures and the smoke surface get only what is left after
+        // skin, level pools and the initial publication, before the first frame.
+        try {
+            if (auto* life = particle_world().particle_life(); life && particles::looks().size()) {
+                draw_effects = renderer.init_particle_looks(AMR_VITA_DATA_ROOT "/particles/textures", life->picture_files(), log);
+                if (!draw_effects) log_line(log, "%s particles are not drawn: %s", live_tag, renderer.error());
+            }
+        } catch (const std::bad_alloc&) {
+            log_line(log, "%s particles disabled: out of memory at load", live_tag);
         }
     } else
 #endif

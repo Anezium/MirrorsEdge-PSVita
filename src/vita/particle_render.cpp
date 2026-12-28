@@ -8,16 +8,14 @@
 #include <psp2/kernel/processmgr.h>
 
 #include "core/particle_look.h"
+#include "vita/particle_residency.h"
 
 namespace amr::vita {
 namespace {
 using particles::ParticleVertex;
 constexpr size_t quads = particles::VisualSimulator::quad_capacity;
-#ifdef ME_VITA
-constexpr size_t texture_bytes = 4 * 1024 * 1024;  // 47 chains of 256 x 256 in BC3
-#else
+// The separate W1 renderer retains its own prewarm and LRU.
 constexpr size_t texture_bytes = 2 * 1024 * 1024;
-#endif
 // Prewarm stays within a bounded share of the cache: the rest is left to the
 // frame-driven LRU, and prewarmed entries are evicted first (last_use 0).
 constexpr size_t prewarm_bytes = 768 * 1024;
@@ -125,7 +123,6 @@ constexpr int kSmoke = 2;  // of LookShaders::fragment: into the small picture
 bool Renderer::init_particle_looks(const std::string& texture_dir, const std::vector<std::string>& soon, LogFn log) {
     auto& s = look_shaders_;
     if (s.ready) return true;
-    particle_texture_dir_ = texture_dir;
     const auto find = [](const Program& p, const char* name) { return sceGxmProgramFindParameterByName(p.gxm,name); };
     for (int mesh = 0; mesh < 2; ++mesh) {
         auto& v = s.vertex[mesh];
@@ -150,28 +147,53 @@ bool Renderer::init_particle_looks(const std::string& texture_dir, const std::ve
                     SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED,SCE_GXM_MULTISAMPLE_NONE,nullptr,s.vertex[mesh].program.gxm,&fs) < 0) return false;
     }
     if (!particle_ring_.base && !create_particle_buffers(look_quads,log)) return false;
-    half_smoke_.ready = particle_half_smoke && init_half_smoke(log);
     const uint64_t start = sceKernelGetProcessTimeWide();
-    size_t bytes = 0;
-    for (const auto& path : soon) {
-        auto& item = particle_textures_[path];
-        if (item.texture.width || item.failed) continue;
-        std::string error;
-        if (item.header.levels.empty() && !scan_vita_texture_chain(particle_texture_dir_+"/"+path,&item.header,&error)) {
+    const auto result = preload_particle_textures(soon,
+        [&](const std::string& path) -> size_t {
+            auto& item = particle_textures_[path];
+            std::string error;
+            if (scan_vita_texture_chain(texture_dir+"/"+path,&item.header,&error)) return item.header.chain_bytes;
             item.failed = true;
-            if (log_) log_(("render: particle texture skipped: "+path+" "+error).c_str());
-            continue;
-        }
-        if (bytes+item.header.chain_bytes > texture_bytes) continue;
-        admit_particle_texture(path);
-        if (item.texture.width) bytes += item.header.chain_bytes;
-        item.last_use = 0;
-    }
+            if (log) log(("particles: cannot scan "+path+" "+error).c_str());
+            return 0;
+        },
+        [&](size_t bytes, bool contiguous) {
+            const auto type = contiguous ? SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW
+                                         : SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW;
+            return alloc_block(&particle_texture_mem_,bytes,type,SCE_GXM_MEMORY_ATTRIB_READ,"amr_particle_tex",log);
+        },
+        [&](const std::string& path, size_t offset, size_t available) -> size_t {
+            auto& item = particle_textures_.at(path);
+            const size_t need = item.header.chain_bytes;
+            if (item.failed || !need || need > available) return 0;
+            auto* dst = static_cast<uint8_t*>(particle_texture_mem_.base)+offset;
+            TextureData data;
+            std::string error;
+            if (!read_vita_texture(texture_dir+"/"+path,&data,&error) || data.mips.empty() ||
+                !upload_texture_chain(data,item.header,dst,need,nullptr,&item.texture,path.c_str(),log)) {
+                item.texture = {};
+                if (log) log(("particles: cannot upload "+path+" "+error).c_str());
+                return 0;
+            }
+            item.offset = offset;
+            return need;
+        });
+    if (result.contiguous) stats_.user_bytes += result.reserved;
+    else stats_.cdram_bytes += result.reserved;
     if (log) {
-        char line[160];
-        std::snprintf(line,sizeof line,"particles: %u pictures wanted, %u B of %u read in %.1f ms",unsigned(soon.size()),
-                      unsigned(bytes),unsigned(texture_bytes),double(sceKernelGetProcessTimeWide()-start)/1000);
+        char line[208];
+        std::snprintf(line,sizeof line,"particles: %u/%u loaded, %u B used, %llu B requested, %u B %s in %.1f ms%s",
+                      unsigned(result.loaded),unsigned(soon.size()),unsigned(result.used),
+                      static_cast<unsigned long long>(result.requested),unsigned(result.reserved),
+                      result.contiguous ? "PHYCONT_NC" : "CDRAM",double(sceKernelGetProcessTimeWide()-start)/1000,
+                      result.loaded < soon.size() ? " (degraded: missing or out of room)" : "");
         log(line);
+    }
+    if (!result.loaded) return false;
+    if (particle_half_smoke) {
+        half_smoke_.plan.reserve(quads);
+        half_smoke_.ready = init_half_smoke(log);
+        if (!half_smoke_.ready && log) log("particles: smoke surface unavailable, drawing full size");
     }
     s.ready = true;
     return true;
@@ -444,6 +466,10 @@ particles::VisualView Renderer::particle_view(const Camera& c) const {
 }
 
 void Renderer::prepare_particle_textures(const particles::VisualFrame& frame) {
+#ifdef ME_VITA
+    // Chapter pictures are immutable. A missing batch stays absent.
+    (void)frame;
+#else
     // Keep in-flight textures pinned as well. Admit the textures most
     // important to this frame first and keep them pinned through submission.
     auto& order = particle_upload_order_;
@@ -452,27 +478,9 @@ void Renderer::prepare_particle_textures(const particles::VisualFrame& frame) {
     std::stable_sort(order.begin(),order.end(),[](const auto* a,const auto* b) {
         return a->priority > b->priority;
     });
-#ifdef ME_VITA
-    // A picture that comes late is read from the card between two frames: one at a time.
-    if (look_shaders_.ready) {
-        // What this frame shows and has stays: a picture that comes in must not take its place.
-        for (const auto* batch : order)
-            if (const auto it = particle_textures_.find(batch->material->texture); it != particle_textures_.end() && it->second.texture.width)
-                it->second.last_use = frame_index_+1;
-        bool read = false;
-        for (const auto* batch : order) {
-            const auto it = particle_textures_.find(batch->material->texture);
-            const bool here = it != particle_textures_.end() && it->second.texture.width;
-            if (!here && read) continue;
-            admit_particle_texture(batch->material->texture);
-            read |= !here;
-        }
-        order.clear();
-        return;
-    }
-#endif
     for (const auto* batch : order) admit_particle_texture(batch->material->texture);
     order.clear();
+#endif
 }
 
 void Renderer::admit_particle_texture(const std::string& relative_path) {
