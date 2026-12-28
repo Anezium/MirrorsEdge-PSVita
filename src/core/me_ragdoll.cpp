@@ -1,4 +1,5 @@
 #include "me_ragdoll.h"
+#include "detmath.h"
 #include "me_force_field.h"
 #include "me_rigid_body.h"
 
@@ -62,7 +63,7 @@ bool same_name(const std::string& a, const std::string& b) {
 }
 
 float half_tangent(float degrees) {
-    return std::tan(std::clamp(degrees, 0.f, 179.99f) * .00872664626f);
+    return detmath::tan(std::clamp(degrees, 0.f, 179.99f) * .00872664626f);
 }
 
 }  // namespace
@@ -129,7 +130,7 @@ bool MeRagdoll::Body::read(Object* setup) {
     // Common unit conversions cancel. Use the mean moment of inertia
     // about the combined centre to keep joint projection scalar on ARM.
     const float mass = volume * std::max(.0001f, value("Density", 1.f));
-    inverse_mass = 1.f / (std::clamp(scale, .01f, 100.f) * std::pow(mass, .75f));
+    inverse_mass = 1.f / (std::clamp(scale, .01f, 100.f) * detmath::pow(mass, .75f));
     inverse_inertia = inverse_mass / std::max(1.f, inertia / volume - (2.f / 3.f) * square(center));
     return true;
 }

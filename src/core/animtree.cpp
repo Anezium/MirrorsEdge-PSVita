@@ -4751,10 +4751,10 @@ void tick_aim(AnimTreeRuntime::Impl* im, int ni, float dt) {
         const float into = seconds("LandInto"), out = seconds("LandOut"), over = seconds("LandOverlap");
         const float size = seconds("OverlapSize");
         const float time = aim.value += dt;
-        if (time < into) aim.y = landed * std::sin(time / into * quarter_turn);
-        else if (time - into < out) aim.y = landed * (1.f - std::sin((time - into) / out * quarter_turn) * (size + 1.f));
+        if (time < into) aim.y = landed * detmath::sin(time / into * quarter_turn);
+        else if (time - into < out) aim.y = landed * (1.f - detmath::sin((time - into) / out * quarter_turn) * (size + 1.f));
         else if (time - into - out < over)
-            aim.y = landed * (std::sin((time - into - out) / over * quarter_turn) - 1.f) * size;
+            aim.y = landed * (detmath::sin((time - into - out) / over * quarter_turn) - 1.f) * size;
         else {
             aim.y = 0.f;
             aim.landing = false;

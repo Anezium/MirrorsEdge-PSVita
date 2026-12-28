@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "animtree.h"
+#include "detmath.h"
 
 namespace amr {
 namespace {
@@ -88,9 +89,9 @@ bool foot_turn(FootControl& c, const BoneSpace& space, const BoneXform& foot, Ve
         const float size = std::sqrt(dot(around, around));
         if (size > 1e-4f) {
             const float most = c.most_turn * .0174532924f;
-            const float half = .5f * std::clamp(std::atan2(size, dot(up, normal)), -most, most);
-            const auto q = sum({}, around, std::sin(half) / size);
-            turn = quat_normalize(quat_mul({q.x, q.y, q.z, std::cos(half)}, foot.rot));
+            const float half = .5f * std::clamp(detmath::atan2(size, dot(up, normal)), -most, most);
+            const auto q = sum({}, around, detmath::sin(half) / size);
+            turn = quat_normalize(quat_mul({q.x, q.y, q.z, detmath::cos(half)}, foot.rot));
         }
     }
     const auto now = rot_from_quat(turn);

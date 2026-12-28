@@ -1494,7 +1494,8 @@ void me_tick_ai_manager(World& w, Object* manager, float dt) {
         auto* pawn = bot ? w.get_object(bot, "myPawn") : nullptr;
         if (!pawn) continue;
         const auto from = w.get_vec(pawn, "Location");
-        const bool near = std::hypot(from.x - at.x, from.y - at.y) < 400.f;
+        const double x = double(from.x) - at.x, y = double(from.y) - at.y;  // 01247d50 keeps both on the x87
+        const bool near = std::sqrt(x * x + y * y) < 400.;
         // The body of the event SetRotationReduction, which no class overrides.
         auto rate = w.get_rot(bot, "RotationRate");
         rate.yaw = int32_t(float(int_field(bot, "RotationSpeedCFG")) * (near ? speed : 1.f));

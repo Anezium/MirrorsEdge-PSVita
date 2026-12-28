@@ -1,0 +1,63 @@
+// The console refuses a program that is loaded for the other stage, and then no level starts. No host play loads one,
+// so the host reads the calls and the first bytes of the compiled programs.
+#include "test.h"
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <regex>
+#include <string>
+
+namespace {
+std::string whole(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(file), {}};
+}
+// "tex_v" is a vertex program. "tex_f", "tex_lit_f_lean" are pixel programs. 0: the name says nothing.
+char stage(const std::string& name) {
+    std::smatch m;
+    return std::regex_search(name, m, std::regex("_([vf])(_|$)")) ? m[1].str()[0] : 0;
+}
+}
+
+TEST(shader_calls_name_the_stage_of_the_program) {
+    const std::filesystem::path root = AMR_SOURCE_DIR;
+    const std::regex call("load_program\\(([^;]*?),\\s*\"app0:shaders\"\\s*,\\s*([^,]+?)\\s*,"), text("\"([a-z0-9_]+)\"");
+    int named = 0, tables = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(root / "src/vita")) {
+        if (entry.path().extension() != ".cpp") continue;
+        const std::string source = whole(entry.path());
+        for (std::sregex_iterator it(source.begin(), source.end(), call), end; it != end; ++it) {
+            const std::string names = (*it)[1], vertex = (*it)[2];
+            int here = 0;
+            for (std::sregex_iterator n(names.begin(), names.end(), text); n != end; ++n) {
+                const std::string name = (*n)[1];
+                const char want = stage(name);
+                if (!want) continue;  // a word that is compared, as in grade_mode_ == "off"
+                ++here;
+                const bool right = vertex == (want == 'v' ? "true" : "false");
+                if (!right) std::printf("    %s loads %s with vertex = %s\n", entry.path().filename().c_str(), name.c_str(), vertex.c_str());
+                CHECK(right);
+                CHECK(std::filesystem::exists(root / "shaders" / (name + ".gxp")));
+            }
+            ++(here ? named : tables);
+        }
+    }
+    std::printf("    %d calls with a name, %d that take it from a table\n", named, tables);
+    CHECK(named > 30);
+}
+
+TEST(shader_programs_are_of_the_stage_in_their_name) {
+    int seen = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(AMR_SOURCE_DIR) / "shaders")) {
+        if (entry.path().extension() != ".gxp") continue;
+        const std::string name = entry.path().stem().string(), bytes = whole(entry.path());
+        CHECK(bytes.size() > 24 && bytes.compare(0, 4, std::string("GXP\0", 4)) == 0);
+        if (bytes.size() <= 24) continue;
+        const char is = bytes[20] & 1 ? 'f' : 'v';  // the lowest bit of the program's flags
+        if (stage(name) != is) std::printf("    %s is a program of stage %c\n", name.c_str(), is);
+        CHECK_EQ(stage(name), is);
+        ++seen;
+    }
+    CHECK(seen > 100);
+}

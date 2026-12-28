@@ -179,7 +179,7 @@ bool MeRigidBodies::Body::read(Object* setup, float scale, Vec3 drawn_middle, Ve
         }
     }
     if (shapes.empty()) return false;
-    this->mass = float(std::pow(mass, .75f)) * std::clamp(setup ? apt::property(setup, "MassScale").as<float>(PropKind::Float, 1.f) : 1.f, .01f, 100.f);
+    this->mass = detmath::pow(mass, .75f) * std::clamp(setup ? apt::property(setup, "MassScale").as<float>(PropKind::Float, 1.f) : 1.f, .01f, 100.f);
     center = mul(center, 1.f / mass);
     float total[9]{};
     reach = 0;

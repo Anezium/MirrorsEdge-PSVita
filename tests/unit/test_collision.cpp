@@ -220,6 +220,33 @@ TEST(collision_bvh_many_triangles) {
     CHECK_NEAR(h.location.z, 78.0, 1e-3);
 }
 
+// Two faces in one place, front to back, as in Mall_HW_Art. The first of the package wins with each compiler: a shot of
+// chapter 5 met the other one in a level that was cooked on the PC, and the play ended elsewhere.
+TEST(collision_first_of_two_faces_in_one_place_wins_in_any_tree) {
+    int wrong = 0;
+    for (const int count : {2, 3, 5, 40, 333}) {
+        CollisionGeometry g;
+        for (const bool back : {false, true})
+            for (int i = 0; i < count; ++i) {
+                const float x = float(i * 7 % count) * 10.f;
+                if (back) g.add_triangle(v(x, 0, 0), v(x, 5, 0), v(x + 5, 0, 0));
+                else g.add_triangle(v(x, 0, 0), v(x + 5, 0, 0), v(x, 5, 0));
+            }
+        g.finalize();
+        const float first = g.line_trace(v(1, 1, 10), v(1, 1, -10)).normal.z;
+        CHECK(std::fabs(first) == 1.f);
+        CollisionGeometry one;
+        one.add_triangle(v(0, 0, 0), v(5, 0, 0), v(0, 5, 0));
+        one.finalize();
+        CHECK_EQ(first, one.line_trace(v(1, 1, 10), v(1, 1, -10)).normal.z);
+        for (int i = 0; i < count; ++i) {
+            const float x = float(i) * 10.f + 1;
+            wrong += g.line_trace(v(x, 1, 10), v(x, 1, -10)).normal.z != first;
+        }
+    }
+    CHECK_EQ(wrong, 0);
+}
+
 TEST(collision_empty_world_misses) {
     CollisionGeometry g;
     g.finalize();

@@ -5087,8 +5087,8 @@ std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& s
         h.actor = other;
         out.push_back(h);
     }
-    std::sort(out.begin(), out.end(),
-              [](const CollisionHit& a, const CollisionHit& b) { return a.time < b.time; });
+    std::stable_sort(out.begin(), out.end(),
+                     [](const CollisionHit& a, const CollisionHit& b) { return a.time < b.time; });
     return out;
 }
 

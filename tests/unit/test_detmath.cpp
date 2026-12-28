@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <string>
 #if defined(__SSE__) && defined(__GNUC__)
 #include <cpuid.h>
@@ -210,4 +211,52 @@ TEST(core_sources_compute_the_same_on_each_processor) {
     }
     CHECK(files > 60);
     CHECK_EQ(hits, 0);
+}
+
+// The sine of a float is another last bit with the library of the PC, of the Mac and of the Vita. asinf in the turn of a
+// forearm parted two plays of chapter 7. The sine of a double is safe where the result becomes a float.
+TEST(core_game_state_takes_no_float_function_of_the_system) {
+    // Pictures and sound, which no script reads, then files whose angles are doubles. skelmesh: quat_slerp, for Alice only.
+    const std::set<std::string> free = {
+        "character_light.cpp", "material.cpp", "me_beam.h", "me_fade.cpp", "me_flare.cpp", "me_light.h", "me_runtime.cpp",
+        "me_scene_lamps.cpp", "me_screen_light.cpp", "particle_look.h", "particle_program.cpp", "particle_turn.h",
+        "particle_visual.cpp", "screen_ink.cpp", "audio_data.cpp", "audio_echo.cpp", "audio_echo.h", "audio_pcm.h",
+        "audio_runtime.cpp", "sound_nodes.cpp", "me_parkour.cpp", "me_path.cpp", "me_swing.cpp", "me_weapon_tick.cpp",
+        "skelmesh.cpp", "detmath.cpp", "detmath.h"};
+    int files = 0, hits = 0;
+    const std::string root = std::string(AMR_SOURCE_DIR) + "/src/core";
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
+        const auto& path = entry.path();
+        const std::string ext = path.extension().string();
+        if ((ext != ".cpp" && ext != ".h") || path.parent_path().filename() == "ui" || free.count(path.filename().string())) continue;
+        ++files;
+        std::ifstream file(path);
+        std::string line;
+        for (int n = 1; std::getline(file, line); ++n) {
+            line = line.substr(0, line.find("//"));
+            if (line.find("double(") != std::string::npos || line.find("(double)") != std::string::npos) continue;
+            for (const char* word : {"std::sin(", "std::cos(", "std::tan(", "std::asin(", "std::acos(", "std::atan(", "std::atan2(",
+                                     "std::pow(", "std::exp(", "std::log(", "std::hypot("})
+                if (line.find(word) != std::string::npos) {
+                    std::fprintf(stderr, "%s in %s:%d\n", word, path.string().c_str(), n);
+                    ++hits;
+                }
+        }
+    }
+    CHECK(files > 60);
+    CHECK_EQ(hits, 0);
+}
+
+// For the machines whose library differs: ours is the rounded double, for one value in 997 of those from 2^-13 to 1.
+TEST(asin_of_a_float_is_the_rounded_one) {
+    int wrong = 0, system = 0;
+    for (uint32_t u = 0x39000000; u <= 0x3f800000; u += 997) {
+        float x;
+        std::memcpy(&x, &u, 4);
+        const float want = float(std::asin(double(x)));
+        wrong += amr::detmath::asin(x) != want;
+        system += std::asin(x) != want;
+    }
+    CHECK_EQ(wrong, 0);
+    std::printf("    the library of this system differs in %d\n", system);
 }
