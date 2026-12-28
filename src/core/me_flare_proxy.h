@@ -22,6 +22,7 @@ inline void attach(Component& c, const Template* t) {
     if (c.flags & 1u) c.flags |= 2u;
 }
 
+// MirrorsEdge.exe RVA 0x009a1690 (VA 0x00da1690). Show and signed detail guards.
 inline bool shown(uint8_t detail, int enabled, int limit) {
     return enabled && int(detail) <= limit;
 }
