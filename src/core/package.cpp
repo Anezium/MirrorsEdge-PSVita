@@ -118,7 +118,7 @@ std::unique_ptr<PackageFile> PackageFile::open(const std::string& path, std::str
 #endif
     std::fseek(f, 0, SEEK_END);
     const long n = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
+    const bool rewound = std::fseek(f, 0, SEEK_SET) == 0;
     if (n <= 0) {
         std::fclose(f);
         *err = "empty or unseekable " + path;
@@ -126,6 +126,7 @@ std::unique_ptr<PackageFile> PackageFile::open(const std::string& path, std::str
     }
     auto pf = std::unique_ptr<PackageFile>(new PackageFile(context));
     pf->file_ = f;
+    if (rewound) pf->cursor_ = 0;
     pf->filename_ = path.substr(path.find_last_of("/\\:") + 1);
     pf->size_ = uint64_t(n);
     pf->version_ = version;
@@ -240,6 +241,7 @@ IoCounters io_delta(const IoCounters& before) {
     IoCounters d = io_counters();
     d.requests -= before.requests;
     d.reads -= before.reads;
+    d.seeks -= before.seeks;
     d.disk_bytes -= before.disk_bytes;
     d.served_bytes -= before.served_bytes;
     d.window_hits -= before.window_hits;
@@ -275,30 +277,26 @@ BodyIoCounters body_io_delta(const BodyIoCounters& before) {
     return d;
 }
 
-// Reads one window starting at `offset` into the buffer. False on a short read.
-bool PackageFile::fill(uint64_t offset, size_t n) {
-    if (window_.size() < n)
-        window_.resize(n > context_->window ? kRunWindow : context_->window);
-    // The game's packages are far below 2 GiB, so long holds the offset on the
-    // Vita as well (32-bit long, no large-file offsets needed).
+// Direct AMB1 section reads discard the window but leave stdio positioned
+// for the next section. Keep the cursor independent of the readahead policy.
+size_t PackageFile::read_disk(uint64_t offset, void* dst, size_t n) {
     ArrivalZone read(ArrivalPhase::Read);
     PackageReadTimer read_timer{context_->io, filename_.c_str()};
-    // A valid window also records the current stdio cursor. Direct reads
-    // invalidate it, so a contiguous refill can safely skip the seek.
-    if ((!window_len_ || offset != window_off_ + window_len_) &&
-        std::fseek(file_, long(offset), SEEK_SET) != 0) {
-        window_len_ = 0;
-        return false;
+    if (offset != cursor_) {
+        ++context_->io.seeks;
+        if (std::fseek(file_, long(offset), SEEK_SET) != 0) {
+            cursor_ = UINT64_MAX;
+            return 0;
+        }
     }
-    const size_t got = std::fread(window_.data(), 1, n, file_);
+    const size_t got = std::fread(dst, 1, n, file_);
+    cursor_ = got == n ? offset + got : UINT64_MAX;
     arrival_read(got);
     disk_ += uint64_t(got);
     context_->io.reads += 1;
     context_->io.disk_bytes += uint64_t(got);
     ++context_->io.hist[size_bucket(n)];
-    window_off_ = offset;
-    window_len_ = got == n ? got : 0;
-    return got == n;
+    return got;
 }
 
 bool PackageFile::read(uint64_t offset, void* dst, size_t n) {
@@ -318,25 +316,16 @@ bool PackageFile::read(uint64_t offset, void* dst, size_t n, const ExportEntry* 
         ++context_->io.window_hits;
         return true;
     }
+    // On a miss starting inside the window, its remaining bytes are a
+    // strict prefix of the request. Both paths can continue at the cursor.
+    const uint64_t end = window_off_ + window_len_;
+    const size_t prefix = offset >= window_off_ && offset < end ? size_t(end - offset) : 0;
     if (n > context_->window) {
-        // A table/section often starts inside the preceding header window.
-        // Consume its tail and continue at the stdio cursor without a seek.
-        const uint64_t end = window_off_ + window_len_;
-        const bool contiguous = window_len_ && offset >= window_off_ && offset <= end;
-        const size_t prefix = contiguous ? size_t(end - offset) : 0;
         if (prefix) std::memcpy(dst, window_.data() + size_t(offset - window_off_), prefix);
         window_len_ = 0;
-        ArrivalZone read(ArrivalPhase::Read);
-        PackageReadTimer read_timer{context_->io, filename_.c_str()};
-        if (!contiguous && std::fseek(file_, long(offset), SEEK_SET) != 0) return false;
-        const size_t got = std::fread(static_cast<uint8_t*>(dst) + prefix, 1, n - prefix, file_);
-        arrival_read(got);
+        const size_t got = read_disk(offset + prefix, static_cast<uint8_t*>(dst) + prefix, n - prefix);
         read_ += uint64_t(prefix + got);
-        disk_ += uint64_t(got);
-        context_->io.reads += 1;
-        context_->io.disk_bytes += uint64_t(got);
         context_->io.served_bytes += uint64_t(prefix + got);
-        ++context_->io.hist[size_bucket(n - prefix)];
         return prefix + got == n;
     }
     // A forward read continues a body: pull a whole window, the next 256-byte
@@ -357,7 +346,14 @@ bool PackageFile::read(uint64_t offset, void* dst, size_t n, const ExportEntry* 
     }
     const size_t pull = std::max(ahead, n);
     const size_t want = size_t(std::min<uint64_t>(pull, size_ - offset));
-    if (!fill(offset, want)) return false;
+    if (window_.size() < want)
+        window_.resize(want > context_->window ? kRunWindow : context_->window);
+    if (prefix) std::memmove(window_.data(), window_.data() + size_t(offset - window_off_), prefix);
+    window_len_ = 0;
+    if (read_disk(offset + prefix, window_.data() + prefix, want - prefix) != want - prefix)
+        return false;
+    window_off_ = offset;
+    window_len_ = want;
     std::memcpy(dst, window_.data(), n);
     read_ += n;
     context_->io.served_bytes += n;

@@ -113,6 +113,7 @@ uint64_t package_disk_reads();
 struct IoCounters {
     uint64_t requests = 0;      // PackageFile::read() calls
     uint64_t reads = 0;         // card reads issued (one fread each)
+    uint64_t seeks = 0;         // PackageFile repositioning calls after open
     uint64_t disk_bytes = 0;
     uint64_t served_bytes = 0;
     uint64_t window_hits = 0;   // requests served from the readahead window
@@ -181,8 +182,9 @@ private:
     PackageLoadContext* context_;
     std::string filename_;
     bool read(uint64_t offset, void* dst, size_t n, const ExportEntry* run, size_t count);
-    bool fill(uint64_t offset, size_t n);
+    size_t read_disk(uint64_t offset, void* dst, size_t n);
     std::FILE* file_ = nullptr;
+    uint64_t cursor_ = UINT64_MAX;  // stdio position, unknown after a failed seek or read
     uint64_t size_ = 0;
     FileVersion version_{};
     uint64_t read_ = 0;

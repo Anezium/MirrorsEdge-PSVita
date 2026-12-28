@@ -458,6 +458,7 @@ public:
     std::string_view wave_key(size_t i) const { return waves_.at(i).key; }
     std::string_view cue_label(size_t i) const { return cues_.at(i).key; }
     bool find(std::string_view key, AudioAsset* out = nullptr) const;
+    bool has_cue(std::string_view label) const;
     bool cue(std::string_view label, std::vector<std::string>& keys) const;
     // The same keys, valid as long as the bank.
     bool cue(std::string_view label, std::vector<std::string_view>& keys) const;
@@ -474,6 +475,7 @@ public:
     // channel. `at` counts what was read of the payload.
     bool read_rest(const AudioAsset& asset, std::vector<uint8_t>& data, uint32_t& at, uint32_t& crc) const;
 private:
+    const uint8_t* cue_fields(std::string_view label) const;
     template <class Keys> bool cue_keys(std::string_view label, Keys& keys) const;
     struct Row { std::string_view key; const uint8_t* fields; };
     std::vector<uint8_t> index_;

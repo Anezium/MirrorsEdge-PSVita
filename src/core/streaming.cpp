@@ -808,13 +808,16 @@ bool Streaming::register_exports(Linker& lk, std::unique_ptr<Package> p,
 }
 
 bool Streaming::bind_import(Linker& lk, size_t index, size_t i, bool batch, bool last,
-                            bool& synthesized_function, const Linker* base) {
+                            bool& synthesized_function, const Linker* base, Object** provider) {
     auto* pkg = lk.packages_[index].get();
     auto& L = lk.links_[index];
     if (L.imports[i]) return false;
     const ImportEntry& im = pkg->imports()[i];
     const std::string path = pkg->path_of(-int32_t(i) - 1);
     Object* o = base ? base->find_import(*pkg, im, path) : nullptr;
+    // Admission compares the live answer, including a miss or a placeholder
+    // that a private export supersedes below. Bound slots keep it on later passes.
+    if (provider) *provider = o;
     if (!o) o = lk.find_import(*pkg, im, path);
     // A startup import may have left a synthesized object first in
     // the path bucket. Prefer an actual matching export in the batch.
@@ -1018,6 +1021,18 @@ struct Streaming::Slice {
 };
 
 #ifdef AMR_TEST_SWITCHES
+void Streaming::predict_imports_for_test(std::unique_ptr<Package> package,
+        const std::function<void(const std::vector<Object*>&, const std::vector<Object*>&)>& inspect) {
+    Slice job;
+    job.prediction = true;
+    job.index = state_.add_level(package->name(), package->name());
+    // Shells, outers, paths, then two passes over imports, including forward references.
+    unsigned units = unsigned(3 * package->exports().size() + 2 * package->imports().size());
+    job.incoming = std::move(package);
+    advance_private(job, units, 0);
+    inspect(job.providers, job.shadow.links_.front().imports);
+}
+
 // Start at the end of Gather without needing an installed map and mover.
 // The live request takes over this batch through the normal tick and gate.
 AsyncPackageLoader& Streaming::stage_mesh_batch_for_test(std::unique_ptr<Package> package) {
@@ -1921,11 +1936,11 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
             if (model_) charge(Slice::label(phase), 1);
             size_t i = job.cursor++;
             if (phase == Slice::Imports) {
-                const bool bound = link.imports[i] != nullptr;
-                job.progress |= bind_import(src, 0, i, true, job.pass == 7, job.synthesized, &lk_);
-                if (job.prediction && !bound && link.imports[i]) {
+                const bool added = bind_import(src, 0, i, true, job.pass == 7, job.synthesized, &lk_,
+                                               job.prediction ? &job.providers[i] : nullptr);
+                job.progress |= added;
+                if (job.prediction && added) {
                     const auto* ref = link.imports[i];
-                    job.providers[i] = lk_.find_import(pkg, pkg.imports()[i], pkg.path_of(-int32_t(i)-1));
                     if (job.synthesized || (ref->lifetime & (kMayLeave | kMayDie | kHolder)))
                         throw std::runtime_error("transient import " + ref->path());
                 }

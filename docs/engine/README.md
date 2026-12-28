@@ -144,6 +144,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Reuse distortion fields and reflection programs across consecutive draws](perf-distortion-and-reflections.md) | engine | host-proven | Four draws on Avenue bound the same displacement field four times and shared one set of buffers with the preceding frame. |
 | [Reuse mover transforms and level indices](perf-mover-bindings.md) | engine | host-proven | E3 synchronizes 221 bindings every snapshot. |
 | [Reuse ordered object offsets when copying animation trees](perf-template-offsets.md) | engine | host-proven | Each bot can copy a large animation graph while its factory tick is still running. |
+| [Reuse package bytes and avoid repeated work during chapter loads](perf-chapter-load-work.md) | engine | proposed | Loading a chapter and preparing later levels repeats file positioning, object lookups and audio list construction. |
 | [Reuse reference layouts when validating metadata for partial detach](perf-detach-reference-layout.md) | engine | host-proven | A streamed level with script fields stalls the game thread during departure. |
 | [Reuse the static geometry found by nearby sweeps](perf-collision-sweep-reuse.md) | engine | host-proven | A walking pawn makes many short sweeps at almost the same place in one frame: move, step up, step down, floor check, camera. |
 | [Run the hot Core operators inside the interpreter](perf-vm-inline-operators.md) | engine | host-proven | A script expression such as `a * b` or `x < y` went through an indirect native call. |

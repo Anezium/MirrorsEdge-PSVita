@@ -342,6 +342,8 @@ public:
     // The display may have speculative requests in the same chapter gate.
     bool owns_display_ticket(LevelStreamGate::Ticket ticket) const;
 #ifdef AMR_TEST_SWITCHES
+    void predict_imports_for_test(std::unique_ptr<Package> package,
+        const std::function<void(const std::vector<Object*>&, const std::vector<Object*>&)>& inspect);
     AsyncPackageLoader& stage_mesh_batch_for_test(std::unique_ptr<Package> package);
 #endif
     void set_package_files(const std::map<std::string, std::string>& files);
@@ -454,7 +456,7 @@ private:
     static bool register_exports(Linker&, std::unique_ptr<Package>, std::vector<Object*>*, std::string*,
                                  bool may_leave = true);
     static bool bind_import(Linker&, size_t index, size_t i, bool batch, bool last,
-                            bool& synthesized_function, const Linker* base);
+                            bool& synthesized_function, const Linker* base, Object** provider = nullptr);
     static bool bind_exports(Linker&, size_t index, bool batch);
     static void link_fields(Linker&, size_t index, bool synthesized_function);
     struct Ticket {
