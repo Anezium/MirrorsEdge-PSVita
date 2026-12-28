@@ -33,10 +33,13 @@ public:
             const auto& m = materials[size_t(draw.material_index)];
             if (!m.is_beam() || !(m.flags & kMaterialTwoSided)) continue;
             const auto kind = me::beam::unpack(m.flags).kind;
-            if (kind != me::beam::Kind::Shaft && kind != me::beam::Kind::Card) continue;
+            // The plane needs cos(view) > 1 - 2^(-1/0.8) > 0.5. The shaft
+            // bound already proves cos(view) <= 0.5 over the whole back.
+            if (!me::beam::shaft(kind) && !me::beam::plane(kind)) continue;
             // An actor can stretch or mirror its mesh, and the rule holds for the shape that was cooked.
             if (scene_draw_moves(draw)) continue;
-            Beam beam{uint32_t(d)};
+            Beam beam{};
+            beam.draw = uint32_t(d);
             copy.assign(vertices + draw.first_vertex, vertices + draw.first_vertex + draw.vertex_count);
             for (const auto& v : copy) {
                 beam.at.push_back({v.x, v.y, v.z});
