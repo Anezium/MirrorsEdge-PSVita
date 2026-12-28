@@ -1067,8 +1067,8 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
     std::set<std::string> files;
     std::map<Object*, const Rig*> actors;
     std::set<Object*> placed;
-    // A row of the console for an actor that stands in the level holds this many (kPropVertices of vita/me_sp01_vita.h),
-    // and an actor with more is not drawn at all. The hidden bags have 3,235 and one torn cloth of a crane 1,681.
+    // Common rows of the console (Sp01VitaCharacters::kPropVertices). A placed actor
+    // that cannot share one keeps its authored mesh and gets a row of its own.
     constexpr size_t kPlacedVertices = 1200;
     size_t prepared = 0;
     auto prepare_rig = [&](Object* actor, Object* component, Object* mesh,
@@ -1124,27 +1124,23 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
                     throw std::runtime_error("conflicting cast variants for " + rig.file);
                 Part part{rig.file, mesh};
                 if (!cook.mesh(part, fallback, component, stands ? kPlacedVertices : 0)) {
-                    files.erase(rig.file);
-                    rig.file.clear();
-                    rig.role = "too-large";
-                } else {
-                    if (skeleton_id(part.source) != rig.signature || part.runtime.bones.size() != bind.bones.size())
-                        throw std::runtime_error(rig.file + ": skeleton mismatch");
-                    for (size_t i = 0; i < bind.bones.size(); ++i)
-                        if (part.runtime.bones[i].name != bind.bones[i].name ||
-                            part.runtime.bones[i].parent != bind.bones[i].parent)
-                            throw std::runtime_error(rig.file + ": cooked bone mismatch");
-                    if (kate && office && (part.runtime.materials.size() <= 3 || part.runtime.materials[3].texture < 0))
-                        throw std::runtime_error(rig.file + ": missing Office skin texture");
-                    cook.report << "  materials=" << bind.materials.size() << " skeleton=" << rig.signature << '\n';
+                    // bHidden is only the initial state. A later action can show this actor.
+                    // A factory has no fixed number of instances to size rows for.
+                    if (!component)
+                        throw std::runtime_error(actor->path() + ": " + mesh->path() + " cannot be made light enough");
+                    cook.report << "  dedicated prop row: " << actor->path() << " " << mesh->path() << '\n';
+                    cook.mesh(part, fallback, component);
                 }
+                if (skeleton_id(part.source) != rig.signature || part.runtime.bones.size() != bind.bones.size())
+                    throw std::runtime_error(rig.file + ": skeleton mismatch");
+                for (size_t i = 0; i < bind.bones.size(); ++i)
+                    if (part.runtime.bones[i].name != bind.bones[i].name ||
+                        part.runtime.bones[i].parent != bind.bones[i].parent)
+                        throw std::runtime_error(rig.file + ": cooked bone mismatch");
+                if (kate && office && (part.runtime.materials.size() <= 3 || part.runtime.materials[3].texture < 0))
+                    throw std::runtime_error(rig.file + ": missing Office skin texture");
+                cook.report << "  materials=" << bind.materials.size() << " skeleton=" << rig.signature << '\n';
             }
-        }
-        // Left out while it is hidden. If the game shows it, the console names it: "not in cast.list".
-        if (rig.role == "too-large") {
-            if (!component || !apt::property(actor, "bHidden").flag())
-                throw std::runtime_error(actor->path() + ": " + mesh->path() + " cannot be made light enough");
-            cook.report << "  " << actor->path() << " is hidden and too large for a prop row, left out: " << mesh->path() << '\n';
         }
         return rig;
     };

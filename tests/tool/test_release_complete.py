@@ -396,7 +396,7 @@ class Chapter(unittest.TestCase):
         self.survey.unlink()
         self.assertEqual(self.missing(), ["table: the survey of the chapter is not there"])
 
-    def test_a_placed_body_larger_than_its_row_is_named(self):
+    def test_large_placed_bodies_get_individual_rows_but_factories_must_fit_a_shared_row(self):
         def body(name, vertices):
             self.put("characters/" + name, "")
             (self.out / "sp02/characters" / name).write_bytes(b"VSK1" + bytes(12) + vertices.to_bytes(4, "little") + bytes(92))
@@ -406,6 +406,10 @@ class Chapter(unittest.TestCase):
         body("man.vsk", 9000)
         self.assertEqual(self.missing(), [])
         body("bag.vsk", 3235)
+        self.assertEqual(self.missing(), [])
+        self.put("characters/cast.list", "".join(f"Drain_p\t{i}\tbag.vsk\tBag.SK_Bag\tplaced\t\t1\n" for i in range(41)))
+        self.assertEqual(self.missing(), ["sp02/characters/cast.list needs 41 dedicated prop rows, only 40 exist"])
+        self.put("characters/cast.list", "Drain_p\t1\tbag.vsk\tBag.SK_Bag\tfactory\t\t1\n")
         self.assertEqual(self.missing(), ["placed bodies: sp02/characters/bag.vsk (Bag.SK_Bag) has 3235 vertices, a row holds 1200"])
         (self.out / "sp02/characters/bag.vsk").unlink()
         self.assertEqual(self.missing(), ["placed bodies: sp02/characters/bag.vsk (Bag.SK_Bag) is not there"])

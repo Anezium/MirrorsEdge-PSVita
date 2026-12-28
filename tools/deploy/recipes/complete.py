@@ -192,20 +192,30 @@ def marks(out, folders=MARKS):
 
 
 def placed(out):
-    """A body that stands in a level fits its row of the console. The game leaves out a larger one, and only the log says so."""
-    row = 1200  # kPropVertices of src/vita/me_sp01_vita.h
+    """Each large placed actor needs a dedicated row, even when two actors share a file."""
+    row, capacity = 1200, 40  # kPropVertices and kMaxProps of Sp01VitaCharacters
     for table in sorted(out.rglob("characters/cast.list")):
-        seen = set()
+        sizes, dedicated = {}, 0
         for cells in (line.split("\t") for line in table.read_text(encoding="utf-8").splitlines()):
-            if len(cells) < 5 or cells[4] not in ("placed", "factory") or cells[2] in seen:
+            if len(cells) < 5 or cells[4] not in ("placed", "factory"):
                 continue
-            seen.add(cells[2])
-            head = (table.parent / cells[2]).read_bytes()[:20] if filled(table.parent / cells[2]) else b""
-            name = f"placed bodies: {table.parent.relative_to(out).as_posix()}/{cells[2]} ({cells[3]})"
-            if head[:4] != b"VSK1" or len(head) < 20:
-                yield name + " is not there"
-            elif int.from_bytes(head[16:20], "little") > row:
-                yield f"{name} has {int.from_bytes(head[16:20], 'little')} vertices, a row holds {row}"
+            file = table.parent / cells[2]
+            name = f"placed bodies: {file.relative_to(out).as_posix()} ({cells[3]})"
+            if file not in sizes:
+                head = file.read_bytes()[:20] if filled(file) else b""
+                if head[:4] != b"VSK1" or len(head) < 20:
+                    yield name + " is not there"
+                    sizes[file] = 0
+                else:
+                    sizes[file] = int.from_bytes(head[16:20], "little")
+            if sizes[file] <= row:
+                continue
+            if cells[4] == "factory":
+                yield f"{name} has {sizes[file]} vertices, a row holds {row}"
+            else:
+                dedicated += 1
+        if dedicated > capacity:
+            yield f"{table.relative_to(out).as_posix()} needs {dedicated} dedicated prop rows, only {capacity} exist"
 
 
 def zones(folder):
