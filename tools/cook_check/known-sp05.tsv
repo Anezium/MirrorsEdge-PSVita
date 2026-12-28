@@ -103,8 +103,6 @@ sp05/E4/scene	P_Lights.LightCeiling_03.M_LightCeiling_03_glass	additive-reflecte
 sp05/E4/scene	P_Office.Clock_01.MI_Clock_SP05	DiffuseColor=unsupported MaterialExpressionRotator	1
 sp05/E4/scene	P_SP08.SP08_AtriumCenter.M_AtriumCenterGlassBright	no-colour-input	1
 sp05/E4/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	2
-sp05/E4/scene	RoadTemplates.MI_Sidewalk_01_B	averaged-second-UV	29
-sp05/E4/scene	RoadTemplates.MI_Sidewalk_01_B_SP04_Custom	averaged-second-UV	2
 sp05/E4/scene	RoadTemplates.M_RoadLines_01	averaged-second-UV	1
 sp05/E4/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	4
 sp05/E4/scene	VH_PoliceVan_01.M_Tyre	cutout-by-texture-only	1
@@ -118,8 +116,6 @@ sp05/E5/scene	P_Lights.LightCeiling_03.M_LightCeiling_03_glass	additive-reflecte
 sp05/E5/scene	P_Office.Clock_01.MI_Clock_SP05	DiffuseColor=unsupported MaterialExpressionRotator	1
 sp05/E5/scene	P_SP08.SP08_AtriumCenter.M_AtriumCenterGlassBright	no-colour-input	1
 sp05/E5/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	2
-sp05/E5/scene	RoadTemplates.MI_Sidewalk_01_B	averaged-second-UV	29
-sp05/E5/scene	RoadTemplates.MI_Sidewalk_01_B_SP04_Custom	averaged-second-UV	2
 sp05/E5/scene	RoadTemplates.M_RoadLines_01	averaged-second-UV	1
 sp05/E5/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	4
 sp05/E5/scene	VH_PoliceVan_01.M_Tyre	cutout-by-texture-only	1
@@ -133,8 +129,6 @@ sp05/E6/scene	P_Lights.LightCeiling_03.M_LightCeiling_03_glass	additive-reflecte
 sp05/E6/scene	P_Office.Clock_01.MI_Clock_SP05	DiffuseColor=unsupported MaterialExpressionRotator	1
 sp05/E6/scene	P_SP08.SP08_AtriumCenter.M_AtriumCenterGlassBright	no-colour-input	2
 sp05/E6/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	3
-sp05/E6/scene	RoadTemplates.MI_Sidewalk_01_B	averaged-second-UV	29
-sp05/E6/scene	RoadTemplates.MI_Sidewalk_01_B_SP04_Custom	averaged-second-UV	2
 sp05/E6/scene	RoadTemplates.M_RoadLines_01	averaged-second-UV	1
 sp05/E6/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	4
 sp05/E6/scene	VH_PoliceVan_01.M_Tyre	cutout-by-texture-only	1
@@ -148,8 +142,6 @@ sp05/E7/scene	P_Lights.LightCeiling_03.MI_LightCeiling_03_glass	additive-reflect
 sp05/E7/scene	P_Lights.LightCeiling_03.M_LightCeiling_03_glass	additive-reflected-light-dropped	1
 sp05/E7/scene	P_SP08.SP08_AtriumCenter.M_AtriumCenterGlassBright	no-colour-input	1
 sp05/E7/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	2
-sp05/E7/scene	RoadTemplates.MI_Sidewalk_01_B	averaged-second-UV	29
-sp05/E7/scene	RoadTemplates.MI_Sidewalk_01_B_SP04_Custom	averaged-second-UV	2
 sp05/E7/scene	RoadTemplates.M_RoadLines_01	averaged-second-UV	1
 sp05/E7/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	2
 sp05/E7/scene	VH_PoliceVan_01.M_Tyre	cutout-by-texture-only	1
@@ -172,8 +164,6 @@ sp05/E9/scene	P_Lights.LightCeiling_03.M_LightCeiling_03_glass	additive-reflecte
 sp05/E9/scene	P_Office.Clock_01.MI_Clock_SP05	DiffuseColor=unsupported MaterialExpressionRotator	1
 sp05/E9/scene	P_SP08.SP08_AtriumCenter.M_AtriumCenterGlassBright	no-colour-input	2
 sp05/E9/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	still-picture	3
-sp05/E9/scene	RoadTemplates.MI_Sidewalk_01_B	averaged-second-UV	29
-sp05/E9/scene	RoadTemplates.MI_Sidewalk_01_B_SP04_Custom	averaged-second-UV	2
 sp05/E9/scene	RoadTemplates.M_RoadLines_01	averaged-second-UV	1
 sp05/E9/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	4
 sp05/E9/scene	VH_PoliceVan_01.M_Tyre	cutout-by-texture-only	1

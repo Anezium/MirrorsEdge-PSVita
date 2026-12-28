@@ -2638,6 +2638,55 @@ TEST(alc3_a_box_walks_the_leaves_of_a_mesh_like_the_pc) {
     }
 }
 
+// A sweep in the game makes such a tree. The next one goes into the memory of the last, and holds nothing of it.
+TEST(alc3_the_tree_of_the_next_mesh_takes_no_memory) {
+    struct Mesh {
+        std::vector<Vec3> points;
+        std::vector<alc3::Triangle> triangles;
+        alc3::Part part;
+        Mesh(int count, int leaf, float at) {
+            for (int i = 0; i < count; ++i) {
+                alc3::Triangle t{};
+                for (int k = 0; k < 3; ++k) {
+                    t.vertex[k] = uint16_t(points.size());
+                    points.push_back({at + i * 10.f + k, k == 1 ? 5.f : 0.f, k == 2 ? 7.f : 0.f});
+                }
+                t.ordinal = uint16_t(count - 1 - i);  // our order is another one than that of the package
+                t.source = uint8_t(CollisionSource::StaticMesh);
+                // Leaves of the same size: the height of a division is that of the lowest set bit of its number.
+                if (leaf && t.ordinal && t.ordinal % leaf == 0) {
+                    uint32_t height = 1;
+                    for (int n = t.ordinal / leaf; n % 2 == 0; n /= 2) ++height;
+                    t.set_split(height);
+                }
+                triangles.push_back(t);
+            }
+            part.vertices = points.data();
+            part.triangles = triangles.data();
+        }
+    };
+    const Mesh large(160, 5, 0), small(20, 5, 900), leaf(4, 0, 50), whole(12, 0, 70);  // `whole`: the cook left no tree
+    const auto same = [](const alc3::FaceTree& a, const alc3::FaceTree& b) {
+        return a.of == b.of && a.at == b.at && a.nodes.size() == b.nodes.size() &&
+               (a.nodes.empty() || !std::memcmp(a.nodes.data(), b.nodes.data(), a.nodes.size() * sizeof(alc3::Node)));
+    };
+    alc3::FaceTree kept;
+    kept.make(large.part, 160);
+    CHECK_EQ(kept.nodes.size(), size_t(63));  // 32 leaves
+    CHECK_EQ(kept.nodes.capacity(), kept.nodes.size());
+    const auto* at = kept.at.data();
+    const auto* nodes = kept.nodes.data();
+    for (const auto* mesh : {&small, &leaf, &whole, &small, &large}) {
+        const auto count = uint32_t(mesh->triangles.size());
+        alc3::FaceTree fresh;
+        fresh.make(mesh->part, count);
+        kept.make(mesh->part, count);
+        CHECK(same(kept, fresh));
+        CHECK_EQ(fresh.nodes.empty(), mesh == &whole);
+        CHECK(kept.at.data() == at && kept.nodes.data() == nodes);
+    }
+}
+
 // What the PC writes into a hit: the element of a mesh that a line met, the body of a hull, the surface of the BSP. A box names
 // no element.
 TEST(alc3_contact_names_its_material) {

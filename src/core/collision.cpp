@@ -3311,7 +3311,7 @@ struct CollisionGeometry::FaceTrees {
     const alc3::FaceTree& of(const alc3::Part& part, uint32_t triangles) {
         if (kept[0].of == part.triangles) return kept[0];
         std::swap(kept[0], kept[1]);
-        if (kept[0].of != part.triangles) kept[0] = alc3::FaceTree(part, triangles);
+        if (kept[0].of != part.triangles) kept[0].make(part, triangles);
         return kept[0];
     }
 };

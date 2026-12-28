@@ -36,7 +36,8 @@ another element. All other answers take the short way, by our own tree.
 
 The collision file holds the shape of the PC tree in five bits of each triangle that were free: the height of the node that divides
 its leaf from the leaf before. The boxes of the nodes are made again from the triangles. The files keep their size to the byte. A
-level keeps the trees of its last two meshes, about 18 bytes for each triangle.
+level keeps the trees of its last two meshes, about 18 bytes for each triangle. The tree of another mesh goes into the memory of the
+older one (`FaceTree::make`), so a sweep takes memory only for a mesh larger than those before.
 
 A box now names the element of the triangle it meets (0x00dba97f), as a line did before.
 
@@ -67,7 +68,7 @@ wrong. The route of chapter 2 with new collision files writes the same 3,291 lin
 MEASURED on the trees of all 641 packages of the campaign: 15,790 meshes, 4,527,264 nodes, each with its two children side by side
 and its leaves in the order of the triangles, 5 triangles in a leaf and 19 levels at the most.
 Unit cases: `alc3_a_box_walks_the_leaves_of_a_mesh_like_the_pc` with seven answers of the PC walk, `hull_check_a_box_meets_one_triangle_like_the_pc` with nine answers of the
-PC function, `alc3_contact_names_its_material`.
+PC function, `alc3_contact_names_its_material`, `alc3_the_tree_of_the_next_mesh_takes_no_memory`.
 
 ## Limits and reuse
 - Between two things that are met at the same time the order is still ours. In 1,500 traces against all things 2 normals differ, each

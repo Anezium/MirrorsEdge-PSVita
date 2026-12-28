@@ -352,21 +352,23 @@ bool bsp_point(const View& view, const Vec3& at, const Vec3& half, Vec3* aside, 
     return w.solid;
 }
 
-FaceTree::FaceTree(const Part& part, uint32_t triangles) : of(part.triangles) {
+void FaceTree::make(const Part& part, uint32_t triangles) {
+    of = part.triangles;
+    nodes.clear();
     const auto face = [&](uint32_t i) { return of[i].source == uint8_t(CollisionSource::StaticMesh); };
     uint32_t count = 0;
     for (uint32_t i = 0; i < triangles; ++i) count += face(i);
     at.resize(count);
-    bool divided = count && count <= kKdopLeaf;
+    uint32_t divided = 0;  // nodes with two children
     for (uint32_t i = 0; i < triangles; ++i) {
         if (!face(i)) continue;
         if (of[i].ordinal >= count) return;  // the kDOP triangles come first in a mesh
         at[of[i].ordinal] = uint16_t(i);
-        divided |= of[i].split() != 0;
+        divided += of[i].ordinal && of[i].split();
     }
-    if (!divided) return;
+    if (!divided && (!count || count > kKdopLeaf)) return;
     // The PC keeps the box of each node. It is the one around its triangles (docs/engine/rule-box-meets-a-triangle.md).
-    const auto make = [&](const auto& self, uint32_t first, uint32_t end) -> Box {
+    const auto add = [&](const auto& self, uint32_t first, uint32_t end) -> Box {
         uint32_t middle = first, height = 0;
         for (uint32_t i = first + 1; i < end; ++i)
             if (const uint32_t split = of[at[i]].split(); split > height) height = split, middle = i;
@@ -386,9 +388,8 @@ FaceTree::FaceTree(const Part& part, uint32_t triangles) : of(part.triangles) {
         nodes[own].box = box;
         return box;
     };
-    nodes.reserve(count);
-    make(make, 0, count);
-    nodes.shrink_to_fit();
+    nodes.reserve(2 * divided + 1);
+    add(add, 0, count);
 }
 
 namespace {

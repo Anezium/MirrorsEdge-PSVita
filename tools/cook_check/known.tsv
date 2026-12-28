@@ -212,7 +212,6 @@ sp01b/E6/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	1
 sp01b/E6/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
 sp01b/E6/scene	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	averaged-slow-layer	1
 sp01b/E7/scene	B_Vista.Water.M_VistaWater_SP01B	still-picture	1
-sp01b/E7/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01_B	averaged-second-UV	15
 sp01b/E7/scene	G_PlazaTemplates.MI_PlazaWallPlates_01_B	averaged-second-UV	1
 sp01b/E7/scene	M_Rooftops.M_C_RooftopsMat_02	averaged-slow-layer	1
 sp01b/E7/scene	P_Lights.LightCeiling_03.MI_LightCeiling_03_glass	additive-reflected-light-dropped	1
@@ -226,7 +225,6 @@ sp01b/E7/scene	VH_PoliceVan_01.M_Tyre	cutout-by-texture-only	1
 sp01b/E7/scene	VH_SUV_01.M_Tyre	cutout-by-texture-only	2
 sp01b/E7/scene	VH_Sedan_01.M_Tyre	cutout-by-texture-only	2
 sp01b/E8/scene	B_Vista.Water.M_VistaWater_SP01B	still-picture	1
-sp01b/E8/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01_B	averaged-second-UV	15
 sp01b/E8/scene	M_Rooftops.M_C_RooftopsMat_02	averaged-slow-layer	1
 sp01b/E8/scene	P_Generic.Fences.M_TestFence_01	averaged-slow-layer	3
 sp01b/E8/scene	P_Lights.LightCeiling_03.MI_LightCeiling_03_glass	additive-reflected-light-dropped	1

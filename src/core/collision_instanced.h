@@ -95,8 +95,8 @@ struct FaceTree {
     std::vector<uint16_t> at;      // place of each in `of`, by its number in the package
     std::vector<Node> nodes;       // depth first. A leaf counts its triangles and has the number of the first, the others that of
                                    // the second child. Empty: the cook left no tree.
-    FaceTree() = default;
-    FaceTree(const Part& part, uint32_t triangles);
+    // Makes the tree of another mesh in the memory of the last one. Only a mesh larger than all before takes more.
+    void make(const Part& part, uint32_t triangles);
     // The walk of the PC (0x00dbab60): the contact it ends with and its place in `of`, UINT32_MAX for none.
     void walk(const Part& part, const MovingBox& box, HullAnswer* met, uint32_t* which) const;
 };

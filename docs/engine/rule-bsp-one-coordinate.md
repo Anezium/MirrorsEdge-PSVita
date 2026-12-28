@@ -49,6 +49,12 @@ MEASURED on 28 December 2026: three scenes cooked by the old and the new program
 There are fewer materials because a mixed graph had one for each face. The batches of the plaza go from 1,459 to 1,268, those of the
 mall from 1,063 to 964.
 
+The lists of `tools/cook_check` follow the 13 zones that were cooked for it (SP01b E7 E8, SP05 E4 E5 E6 E7 E9, SP07 E0 E3 E4 E5 E6,
+SP09 E7): 12 rows with 185 materials are gone, 5 rows with 10 are new, one row goes from 2 to 3. That one is the metal
+floor of SP09 E7: one more entry in the material list, with the same picture as the other two. The floor tiles
+of the plaza and the pavement of the mall are whole again. The harbour front had 124 materials with `averaged-second-UV` in the same
+five zones until the light chart hid it on 26 December.
+
 Beside the PC (`me_image_check` with the haze and the colour curve): the blue wall of `mall3_90` goes from .185 to .159 and the sign on
 it from .216 to .181. No surface of 148 gets worse by more than .005. The ribs of the wall are there now, but it stays too dark. The
 cause of that is not known.
@@ -58,8 +64,13 @@ now, and `me_material_graph_default_and_floor_patterns` expects channel 0. Two c
 the chart, and `me_material_graph_harbour_front_has_its_tiles_on_the_world` took their place.
 
 ## Limits and reuse
-- The harbour front has a stain at .018 on the same coordinate. One picture cannot hold it beside the tiles, so it becomes its mean
-  (`averaged-slow-layer`): .034 of a mean colour of .83 on average, .19 at most. The light chart had kept the stain and lost the tiles.
+- The harbour front has a stain at .018 on the same coordinate, one turn for 55.6 tiles. One picture cannot hold it beside the tiles, so
+  it becomes its mean (`averaged-slow-layer`). The light chart had kept the stain and lost the tiles.
+- That rule takes the mean of every layer slower than 1, not only of the slowest. Here the alpha of the tiles at .5 goes with the
+  stain, and it would fit. MEASURED on the 124 faces, of a mean colour of .84: .034 away on average and .18 at most. With the stain
+  alone averaged it would be .033 and .14. The rule is that of all chapters and stays as it is here.
+- What else could hold the stain, MEASURED against the graph: one factor for each face .027, one for each vertex .029, one for each
+  point .008. Only a light chart comes near the last, and 64 of the 124 faces have no light chart (MEASURED in E3).
 - Not read: the coordinates of a decal on a BSP surface.
 - `me_cook_scene` (the tutorial) already gave UV0 to a BSP surface.
 - Not seen on a console yet.
