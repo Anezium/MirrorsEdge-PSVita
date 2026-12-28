@@ -172,7 +172,7 @@ const Register x9("level_leaves", [](Bench& b) {
         }
         a->kismet.roots_ = {seq};
         a->kismet.objects_of_[seq] = {};
-        a->kismet.objects_of_[seq].append(a->op);
+        a->kismet.objects_of_[seq].append(a->op, a->kismet.seq_var_class_);
         const std::map<std::string, Object*> all = a->b.objects;
         a->kismet.clean_up_level(seq->outer);
         for (const auto& [label, object] : all) 
