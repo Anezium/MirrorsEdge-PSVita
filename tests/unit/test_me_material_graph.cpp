@@ -25,6 +25,33 @@ using namespace amr::me;
 using namespace amr::me::graph;
 namespace fs = std::filesystem;
 
+// A graph result has already been encoded with the scene storage curve.
+ads::Plane cooked_plane(const graph::Result& result) {
+    return ads::Plane(result.image, ads::Plane::Source::CookedGraph);
+}
+
+TEST(me_material_pc_sampler_decodes_rgb_taps_before_filtering) {
+    TextureData t;
+    t.srgb = true;
+    t.format = TextureFormat::A8R8G8B8;
+    auto& m = t.mips.emplace_back();
+    m.width = 2;
+    m.height = 1;
+    m.data = {10,10,10,10, 128,128,128,128};
+    const ads::Plane source(t), cooked(t, ads::Plane::Source::CookedGraph);
+    CHECK_NEAR(source.at(0,0,0), .00303526984f, 1.e-8f);
+    CHECK_NEAR(source.at(1,0,1), .2158605001f, 1.e-7f);
+    CHECK_NEAR(source.sample(.5f,.5f,2), .109447885f, 1.e-7f);
+    CHECK_NEAR(source.sample(.5f,.5f,3), 69.f/255, 1.e-7f);
+    CHECK_EQ(cooked.at(1,0,0), vita::xbox_gamma_to_linear_fast(128.f/255));
+    t.srgb = false;
+    const ads::Plane data(t);
+    for (unsigned i = 0; i < 256; ++i) {
+        CHECK_EQ(data.linear[i], float(i)/255);
+        CHECK_EQ(source.linear[i], atlas_sample(uint8_t(i)));
+    }
+}
+
 // Minimal reflected UObjects exercise the real pin reader and compiler
 // without linking a retail package. Property storage is owned by the fixture.
 struct Expression : Object {
@@ -737,7 +764,7 @@ TEST(me_material_graph_slow_mask_is_baked_over_its_own_period) {
     CHECK_NEAR(out.uv.v,.19,1e-6);
     CHECK_EQ(out.image.width,16);
     CHECK(out.image.height>=64 && out.image.height<=128);
-    const ads::Plane plane(out.image);
+    const auto plane=cooked_plane(out);
     for (float v : {.3f,1.f,2.5f,3.4f,4.3f,5.f}) {  // away from both edges: BC1 blurs one block
         const float turn=v*.19f;
         const float got=plane.sample(.25f*out.uv.u,v*out.uv.v,0);
@@ -750,7 +777,7 @@ TEST(me_material_graph_slow_mask_is_baked_over_its_own_period) {
     const auto soft=bake(stain,load,16);
     CHECK(soft.valid && soft.averaged && std::string(soft.averaged)=="slow-layer");
     CHECK(soft.uv.u==1 && soft.uv.v==1 && soft.image.width==16 && soft.image.height==16);
-    CHECK_NEAR(ads::Plane(soft.image).at(2,8,0),.5,.05);
+    CHECK_NEAR(cooked_plane(soft).at(2,8,0),.5,.05);
     // The same graph at rates that divide keeps its size and its one unit.
     for (auto& n : p.code) if (n.op==Op::Coord && n.value[0]<1) n.value={4,4};
     const auto whole=bake(p,load,16);
@@ -840,7 +867,7 @@ TEST(me_material_graph_fade_over_distance_goes_into_the_mips) {
     const auto out=bake(q,load,16);
     CHECK(out.valid && out.averaged && std::string(out.averaged)=="slow-layer");
     CHECK(out.uv.u==30 && out.uv.v==30 && out.image.width==16 && out.image.height==16);
-    const ads::Plane plane(out.image);
+    const auto plane=cooked_plane(out);
     CHECK_NEAR(plane.at(1,8,3),1,.02);
     CHECK_NEAR(plane.at(12,8,3),0,.02);
     CHECK_NEAR(plane.at(1,8,0),.5,.05);
@@ -849,7 +876,7 @@ TEST(me_material_graph_fade_over_distance_goes_into_the_mips) {
     q.alpha=q.emit({Op::Lerp,q.alpha,coarse,q.constant(0)});
     const auto both=bake(q,load,16);
     CHECK(both.valid && both.uv.u==15 && both.image.width==16);  // nothing changes along v
-    const ads::Plane two(both.image);
+    const auto two=cooked_plane(both);
     for (int x : {0,1,8,9}) CHECK_NEAR(two.at(x,8,3),x%8<2,.02);
     CHECK_NEAR(two.at(5,8,3),0,.02);
 }
@@ -888,7 +915,7 @@ TEST(me_material_graph_second_uv_is_averaged_without_a_chart) {
     p.color=p.emit({Op::Multiply,blue,p.emit({Op::Multiply,p.select(a,7),p.select(b,7)})});
     const auto out=bake(p,load,4);
     CHECK(out.valid && out.averaged && out.uv.channel==0);
-    const ads::Plane plane(out.image);
+    const auto plane=cooked_plane(out);
     CHECK_NEAR(plane.at(0,0,0),0,.02);
     CHECK_NEAR(plane.at(0,0,1),.25,.05);  // BC1 fit of a block that is half black
     CHECK_NEAR(plane.at(3,0,2),.5,.03);
@@ -903,8 +930,9 @@ TEST(me_material_graph_second_uv_is_averaged_without_a_chart) {
         return image;
     },4);
     CHECK(exact.valid && !exact.averaged && exact.uv.channel==0);
-    CHECK_NEAR(ads::Plane(exact.image).at(0,0,2),1,.03);
-    CHECK_NEAR(ads::Plane(exact.image).at(0,3,2),0,.03);
+    const auto pattern=cooked_plane(exact);
+    CHECK_NEAR(pattern.at(0,0,2),1,.03);
+    CHECK_NEAR(pattern.at(0,3,2),0,.03);
     // A cutout that needs both cannot lose one of them.
     p.masked=true;
     p.alpha=p.emit({Op::Multiply,p.select(a,1),p.select(b,1)});
@@ -1075,7 +1103,7 @@ TEST(me_material_graph_solid_vertex_light_and_clipped_coverage) {
     auto lit=bake(p,load,4,nullptr,0,0,scalar(.5f),true);
     CHECK(lit.valid && lit.opacity && lit.image.format==TextureFormat::DXT1);
     CHECK(lit.image.srgb && lit.image.width==4 && lit.image.height==4);
-    auto plane=ads::Plane(lit.image);
+    auto plane=cooked_plane(lit);
     CHECK_NEAR(vita::xbox_gamma_to_linear(plane.pixels.at(1)/255.f),.25,.025);
     CHECK_NEAR(*lit.opacity,.15,1e-6);
     p.masked=true;
@@ -1083,7 +1111,7 @@ TEST(me_material_graph_solid_vertex_light_and_clipped_coverage) {
     for (float a : {.15f,.3f,.65f,1.f}) {
         p.code[p.alpha].value=scalar(a);
         auto masked=bake(p,load,4);
-        CHECK_NEAR(ads::Plane(masked.image).at(0,0,3),.5+(a-.3)*.5/.7,.004);  // a straight line through the clip
+        CHECK_NEAR(cooked_plane(masked).at(0,0,3),.5+(a-.3)*.5/.7,.004);  // a straight line through the clip
     }
     auto image=encode_linear_bc1("wide",std::vector<float>(16*8*3,.5f),16,8);
     std::vector<float> alpha(16*8);
@@ -1289,12 +1317,12 @@ TEST(me_material_graph_independent_streams_and_missing_uv) {
     CHECK(out.valid && out.uv.channel==0);
     auto pixels=chart(mesh,0,3,0,32,32);
     CHECK_NEAR(pixels.at(8*32+4)[1][0],8.5/32,1e-6);
-    CHECK_NEAR(ads::Plane(out.image).at(4,8,0),4.5*8.5/1024,.025);
+    CHECK_NEAR(cooked_plane(out).at(4,8,0),4.5*8.5/1024,.025);
     mesh.vertex_colors={0x00ffffff,0xffffffff,0x00ffffff};
     p.alpha=p.select(p.emit({Op::Vertex}),8);
     auto vertex=bake(p,[](Object*) { return TextureData{}; },32,&mesh,0,3);
     CHECK(vertex.valid && vertex.image.format==TextureFormat::DXT5);
-    CHECK_NEAR(ads::Plane(vertex.image).at(4,8,3),4.5/32,.015);
+    CHECK_NEAR(cooked_plane(vertex).at(4,8,3),4.5/32,.015);
     p.alpha=p.emit({Op::View});
     CHECK(!bake(p,[](Object*) { return TextureData{}; },32,&mesh,0,3).valid);
 }
@@ -1465,7 +1493,7 @@ TEST(me_material_graph_default_and_floor_patterns) {
         CHECK(out.valid && out.uv.channel==1 && !out.averaged);
         CHECK(!out.image.mips.empty());
         if (!out.valid || out.image.mips.empty()) continue;
-        const ads::Plane tiles(out.image);
+        const auto tiles=cooked_plane(out);
         float lo=1, hi=0;
         for (int y=0;y<tiles.h;++y) for (int x=0;x<tiles.w;++x) {
             lo=std::min(lo,tiles.at(x,y,0));
@@ -1473,8 +1501,11 @@ TEST(me_material_graph_default_and_floor_patterns) {
         }
         // A flat tint cannot reproduce the dark and light ends of either tile.
         const bool dark=std::string(path)=="P_SP03.BSPMaterials.M_FloorTiles_01";
-        CHECK_NEAR(lo,dark ? .037f : .673f,.005f);
-        CHECK_NEAR(hi,dark ? .0824f : .924f,.005f);
+        // Retail BC1 red extrema after the graph gain (1 and 1.51). Evaluate
+        // the corresponding storage segments independently at the byte codes.
+        CHECK_NEAR(out.gain,dark ? 1. : 1.51,1e-6);
+        CHECK_NEAR(lo,dark ? 57./1023 : 1.-(255-213)*508./(63*1023),1e-6);
+        CHECK_NEAR(hi,dark ? (2*82-64)/1023. : 1.-(255-246)*508./(63*1023),1e-6);
     }
 }
 
@@ -2481,20 +2512,30 @@ TEST(me_material_graph_fresnel_of_power_zero_is_one) {
     CHECK_NEAR(shown(3),.5f,1e-6f);
 }
 
-// The far facades are grey paint under a reflection of the sky: (red + green) / 2 of their picture, plus blue x the sky. So
-// all their colour is the hue of the sky, times the strength of the material. The sky is the cube of the map, Escape_p has
-// CM_SP01B (PC 0x00ecd751, 0x00e9fd24, 0x00f7ba29): a little blue, and its green is below its red. `tint` is how far the mean
-// code of blue and of green is above red in the image before BC1, `stored` the same after it: BC1 alone takes .7 of green from
-// a plain grey picture (M_BDR01_01 has no reflection).
-struct Facade { const char* name; double strength, tint[2], stored[2]; };
+// The grey paint is (red + green) / 2 plus blue times the sky reflection.
+// Escape_p uses CM_SP01B (PC 0x00ecd751, 0x00e9fd24, 0x00f7ba29).
+// Each pair is the mean (B-R, G-R) in codes. Compare continuous tint and
+// decoded BC1 bytes separately. Vertex lighting applies gain to encoded
+// colours, so the very same material can have two different BC1 images.
+using Tint = std::array<double,2>;
+struct Facade { const char* name; double strength; Tint tint, stored, vertex; };
 constexpr Facade facades[]={
-    {"B_BD_Commercial.BD_Commercial_02.M_BD_16_03",1,{.02,-.01},{0,.09}},
-    {"B_BD_Commercial.BD_Commercial_02.M_BD_16_04",1,{.29,-.12},{.24,-.31}},
-    {"B_BD_Residential.BD_Residential_01.M_BDR01_01",0,{0,0},{0,-.75}},     // its switch turns the reflection off
-    {"B_BD_Residential.BD_Residential_01.M_BDR01_02",.8,{1.64,-.66},{2.26,-.41}},
-    {"B_BD_Residential.BD_Residential_01.M_BDR01_03",.8,{.25,-.10},{.25,-1.18}},
-    {"B_C_06.M_C_06_02",-1,{2.52,-.15},{2.58,-.16}},                           // its graph is another one: only the tint is compared
+    {"B_BD_Commercial.BD_Commercial_02.M_BD_16_03",1,    {.0310,-.0131},  {.0018,.0078},   {.0018,.0078}},
+    {"B_BD_Commercial.BD_Commercial_02.M_BD_16_04",1,    {.2898,-.1234},  {.2938,-.3311},  {.2511,-.1262}},
+    {"B_BD_Residential.BD_Residential_01.M_BDR01_01",0,  {0,0},           {0,-.7795},       {0,-.3784}}, // reflection off
+    {"B_BD_Residential.BD_Residential_01.M_BDR01_02",.8, {1.5691,-.6719}, {1.4065,.0470},  {1.4542,-.7224}},
+    {"B_BD_Residential.BD_Residential_01.M_BDR01_03",.8, {.2561,-.1090},  {.2485,-1.2501}, {.1949,-1.3220}},
+    {"B_C_06.M_C_06_02",-1,                             {2.4403,-.1588}, {2.5098,.0924},  {2.2960,-.2084}}, // different graph
 };
+
+Tint facade_tint(const std::vector<uint8_t>& rgba) {
+    if (rgba.empty() || rgba.size()%4) throw std::runtime_error("invalid facade pixels");
+    Tint sum{};
+    for (size_t j=0;j<rgba.size();j+=4)
+        for (int k=0;k<2;++k) sum[k]+=int(rgba[j+2-k])-rgba[j];
+    for (auto& delta : sum) delta/=rgba.size()/4;
+    return sum;
+}
 
 TEST(me_material_graph_facades_are_grey_paint_under_the_sky) {
     const auto *dir=std::getenv("ME_MATERIAL_PLAIN"), *data=std::getenv("ME_SP01_DATA");
@@ -2543,16 +2584,18 @@ TEST(me_material_graph_facades_are_grey_paint_under_the_sky) {
             over[k]+=(light[i*3+2-k]-light[i*3])/n;
             code[k]+=(shown(2-k)-shown(0))/n;
         }
-        std::vector<uint8_t> rgba;
-        std::string why;
-        double kept[2]{};
-        CHECK(!out.image.mips.empty() && decode_texture_mip(out.image.mips.at(0),out.image.format,&rgba,&why));
-        for (size_t j=0;j<rgba.size();j+=4) for (int k=0;k<2;++k) kept[k]+=(double(rgba[j+2-k])-rgba[j])*4/rgba.size();
+        const auto stored=[](const graph::Result& result) {
+            CHECK(result.valid && result.image.format==TextureFormat::DXT1 && result.image.srgb);
+            return facade_tint(cooked_plane(result).pixels);
+        };
+        const auto kept=stored(out);
+        const auto vertex=stored(bake(p,picture,128,nullptr,0,0,scalar(1),true,true,0,.5f,nullptr,Headroom::Encoded));
         std::printf("%s blue of the picture %.4f, light over red %.5f %.5f, codes %.2f %.2f, in BC1 %.2f %.2f\n",f->name,blue,over[0],over[1],code[0],code[1],kept[0],kept[1]);
         for (int k=0;k<2;++k) {
             if (f->strength>=0) CHECK_NEAR(over[k],f->strength*blue*(sky[2-k]-sky[0]),2e-4);
-            CHECK_NEAR(code[k],f->tint[k],.1);
-            CHECK_NEAR(kept[k],f->stored[k],.1);
+            CHECK_NEAR(code[k],f->tint[k],.01);
+            CHECK_NEAR(kept[k],f->stored[k],.01);
+            CHECK_NEAR(vertex[k],f->vertex[k],.01);
         }
     }
     CHECK_EQ(seen,std::size(facades));
@@ -2595,7 +2638,7 @@ void check_dome(Linker& lk, const fs::path& stage, const char* file, const char*
         const auto name=stage/"textures"/scene.textures.at(slot);
         if (!read_vita_texture(name.string(),&image,&err)) throw std::runtime_error(err);
         CHECK(!image.srgb && image.mips.size()==1);
-        return ads::Plane(image);
+        return ads::Plane(image,ads::Plane::Source::CookedGraph);
     };
     float worst[3]{}, encoded=0, linear=0;
     unsigned draws=0;
@@ -2766,16 +2809,13 @@ TEST(me_material_graph_flight_readback_and_budget) {
             if (m.name=="B_C_06.M_C_06_02" || m.name=="B_BD_Commercial.BD_Commercial_02.M_BD_16_03" ||
                 m.name=="B_BD_Commercial.BD_Commercial_02.M_BD_16_04" ||
                 m.name.find("B_BD_Residential.BD_Residential_01.M_BDR01_0")==0) {
-                auto rgba=pixels(TextureFormat::DXT1);
-                double mean[3]{};
-                for (size_t i=0;i<rgba.size();++i) if (i%4<3) mean[i%4]+=rgba[i]*4./rgba.size();
-                // The paint is grey, and the sky of this map hardly colours it.
-                const double blue=mean[2]-mean[0], green=mean[1]-mean[0];
+                const auto tint=facade_tint(pixels(TextureFormat::DXT1));
                 const auto* f=std::find_if(std::begin(facades),std::end(facades),[&](const Facade& x) { return m.name==x.name; });
                 CHECK(f!=std::end(facades));
                 if (f==std::end(facades)) continue;
-                std::printf("%s %s blue %.2f of %.2f, green %.2f of %.2f\n",zone,f->name,blue,f->stored[0],green,f->stored[1]);
-                CHECK(std::abs(blue-f->stored[0])<.3 && std::abs(green-f->stored[1])<.3);
+                const auto& expected=(m.flags & vita::kMaterialVertexLight) ? f->vertex : f->stored;
+                std::printf("%s %s blue %.2f of %.2f, green %.2f of %.2f\n",zone,f->name,tint[0],expected[0],tint[1],expected[1]);
+                CHECK(std::abs(tint[0]-expected[0])<.3 && std::abs(tint[1]-expected[1])<.3);
                 seen.insert("facade");
             }
         }
@@ -2890,7 +2930,7 @@ TEST(me_material_graph_sheets_on_each_other_keep_their_outline) {
         CHECK(out.valid && !out.image.mips.empty());
         if (!out.valid) return;
         CHECK(out.uv.channel==0 && out.uv.u==1 && out.uv.v==1);
-        const ads::Plane plane(out.image);
+        const auto plane=cooked_plane(out);
         CHECK_EQ(plane.w,256);
         float least=1, most=0, sum=0;
         for (int y=0;y<plane.h;++y) for (int x=0;x<plane.w;++x) {

@@ -16,6 +16,7 @@
 #include "core/texture.h"
 #include "vita/scene_file.h"
 #include "vita/pc_post_math.h"
+#include "me_texture_sample.h"
 
 namespace amr::me {
 
@@ -30,8 +31,7 @@ inline std::string asset_name(const Object* obj) {
 // multiplies them by their scales, because D3D9 has already decoded them: the
 // PC game sets D3DSAMP_SRGBTEXTURE on every LightMapTextures sampler.
 inline float atlas_sample(uint8_t code) {
-    const float u = code / 255.f;
-    return u <= .04045f ? u / 12.92f : std::pow((u + .055f) / 1.055f, 2.4f);
+    return pc_srgb_sample(code);
 }
 
 // Packed vertex FColors are decoded by the vertex shader (0x00e9c795). The scales are per plane and per channel.

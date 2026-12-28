@@ -156,7 +156,8 @@ public:
     // overlap the next tick, so it must never call this.
     void select_camera(float x, float y, float z);
     // Uses only the state copied by select_camera. Safe on the render owner.
-    void adapt(float dt, float luminance = .25f) { advance(target_, target_key_, dt, luminance); }
+    void adapt_rgb(float dt, std::array<float, 3> rgb) { advance(target_, target_key_, dt, rgb); }
+    void adapt(float dt, float luminance = .25f) { adapt_rgb(dt, scalar_sample(luminance)); }
     void update_camera(float x, float y, float z, float dt, float luminance = .25f) {
         select_camera(x, y, z);
         adapt(dt, luminance);
@@ -166,7 +167,13 @@ public:
     float exposure() const { return gain_; }
     const MeHeightFog& fog() const { return fog_; }  // of the levels that show, by the last select_camera
 private:
-    void advance(const MePostSettings& target, const void* key, float dt, float luminance);
+    // The scalar interface accepts missing measurements. Keep that fallback
+    // separate from the EXE's handling of an actual RGB feedback texel.
+    static std::array<float, 3> scalar_sample(float light) {
+        if (!std::isfinite(light)) light = .25f;
+        return {light, light, light};
+    }
+    void advance(const MePostSettings& target, const void* key, float dt, std::array<float, 3> rgb);
     MePost world_;
     MePostSettings current_, target_;
     const void* target_key_ = nullptr; // identity only, never dereferenced

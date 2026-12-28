@@ -231,7 +231,7 @@ TextureData bake_roof(const TextureData& base, const TextureData& dirt, const Te
     result.srgb = true;
     result.width = result.height = 1024;
     float linear[256];
-    for (int i = 0; i < 256; ++i) linear[i] = std::pow(i / 255.f, 2.2f);
+    for (int i = 0; i < 256; ++i) linear[i] = pc_srgb_sample(uint8_t(i));
     for (int side = result.width; side >= 4; side /= 2) {
         struct Plane {
             int width, repeats;
@@ -265,7 +265,7 @@ TextureData bake_roof(const TextureData& base, const TextureData& dirt, const Te
                 const float mix = (b[3] / 255.f) * (1 - linear[coverage.at(u, v, side)[1]]);
                 for (int c = 0; c < 3; ++c) {
                     const float value = linear[a[c]] + mix * (linear[b[c]] - linear[a[c]]);
-                    rgb[i][c] = uint8_t(std::lround(255 * std::pow(value, 1.f / 2.2f)));
+                    rgb[i][c] = uint8_t(std::lround(255 * vita::xbox_linear_to_gamma(value)));
                 }
             }
             roof_block(rgb, mip.data.data() + (y / 4 * (side / 4) + x / 4) * 8);
@@ -284,7 +284,7 @@ void pack_cutout(TextureData& color, const TextureData& mask, int channel, float
         throw std::runtime_error("unsupported cutout: " + color.name);
     uint8_t alpha[256];
     for (int i = 0; i < 256; ++i) {
-        const float a = mask.srgb && channel != 3 ? std::pow(i / 255.f, 2.2f) : i / 255.f;
+        const float a = mask.srgb && channel != 3 ? pc_srgb_sample(uint8_t(i)) : i / 255.f;
         alpha[i] = uint8_t(std::lround(graph::cutout_alpha(a, clip) * 15));
     }
     const int stride = color.format == TextureFormat::DXT1 ? 8 : 16;
@@ -1218,7 +1218,7 @@ struct Cook {
     std::optional<graph::Vec> mean_light(const graph::Program& p, const RenderMesh* mesh, unsigned first, unsigned count) {
         const auto out = graph::bake(p, [&](Object* tex) { return source(tex, max_diffuse); }, max_diffuse, mesh, first, count);
         if (!out.valid || out.image.mips.empty()) return std::nullopt;
-        const ads::Plane plane(out.image);
+        const ads::Plane plane(out.image, ads::Plane::Source::CookedGraph);
         graph::Vec sum{0,0,0,1};
         for (int y = 0; y < plane.h; ++y) for (int x = 0; x < plane.w; ++x)
             for (int k = 0; k < 3; ++k) sum[k] += plane.at(x,y,k) / float(plane.w * plane.h);

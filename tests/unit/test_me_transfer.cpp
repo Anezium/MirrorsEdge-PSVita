@@ -7,6 +7,7 @@
 #include "temp_dir.h"
 #include "core/gxm_swizzle.h"
 #include "core/vfs.h"
+#include "core/me_exposure.h"
 #include "core/me_sp01.h"
 #include "core/mesh.h"
 #include "vita/added_light.h"
@@ -119,6 +120,24 @@ TEST(me_transfer_exposure_feedback_matches_pc_square_root_domain) {
     CHECK_NEAR(camera.exposure(), .99925f * .99925f, 1.e-6f);
 }
 
+TEST(me_transfer_exposure_bounds_the_roots_before_the_step) {
+    auto p = edge();
+    p.low = .5f;
+    p.high = 2.f;
+    const float previous = .25f / 64;
+    // At a long frame boundary the signed squared step can exceed the
+    // root interval. The next frame clamps that feedback on input.
+    CHECK_EQ(me_exposure_texel(p, {0,0,0}, previous, 1), 2.75f * 2.75f / 64);
+    CHECK_EQ(me_exposure_texel(p, {1,1,1}, 4.f / 64, 1), .25f * .25f / 64);
+    CHECK_EQ(me_exposure_texel(p, {NAN,1,2}, 1.f / 64, 1), 1.f / 64);
+    MePostVolumeEvaluator at;
+    at.reset(p);
+    at.adapt_rgb(1, {1,1,1});
+    CHECK_EQ(at.exposure(), .75f * .75f);
+    at.adapt_rgb(1, {0,0,0});
+    CHECK_EQ(at.exposure(), 2.3125f * 2.3125f);
+}
+
 TEST(me_transfer_priority_first_tie_temporal_entry_exit_and_reversal) {
     auto p = edge();
     p.slope[0][0] = .35555598f;
@@ -183,6 +202,27 @@ TEST(me_transfer_invalid_volume_and_samples_fall_back) {
     CHECK_EQ(camera.exposure(), 1);
 }
 
+TEST(me_transfer_sm3_exposed_scene_clips_before_levels) {
+    auto p = edge();
+    std::mt19937 rand(0x6a061c8);
+    std::uniform_real_distribution<float> input(-.25f, 4.f), high(.25f, 3.f), shadow(-.1f, .4f);
+    for (int i = 0; i < 4096; ++i) {
+        float linear[3], out[3];
+        for (int k = 0; k < 3; ++k) {
+            linear[k] = input(rand);
+            p.highlights[k] = high(rand);
+            p.midtones[k] = high(rand);
+            p.shadows[k] = shadow(rand);
+        }
+        me_grade(p, linear, out, 2.f);
+        for (int k = 0; k < 3; ++k) {
+            const double mad = std::clamp(double(linear[k]), 0., 1.) / p.highlights[k] - p.shadows[k];
+            const double q = std::pow(std::max(.0001, std::abs(mad)), p.midtones[k]);
+            CHECK_NEAR(out[k], std::sqrt(std::clamp(q, .0001, 1.)), 2.e-5);
+        }
+    }
+}
+
 TEST(me_transfer_grade_order_primary_ramps_headroom_and_cache) {
     PostLut lut;
     static_assert(sizeof(lut.data) == 32768);
@@ -213,14 +253,13 @@ TEST(me_transfer_grade_order_primary_ramps_headroom_and_cache) {
     p.shadows[0] = .1f;
     CHECK(lut.rebuild_me(p,2.2f));
     CHECK_NEAR(PostLut::range(p),2.2f,.00001f);
-    float previous = 0;
-    for (float value : {1.f,1.3f,1.6f,2.f}) {
+    // mul_sat_pp is before the inverse highlights. A value above 1
+    // cannot compensate for a highlight divisor of 2.
+    for (float value : {0.f,.1f,.5f,1.f,1.3f,1.6f,2.f}) {
         const float in[] = {xbox_linear_to_gamma_fast(value/PostLut::range(p)),0,0};
         float out[3];
         lut.apply(in,out);
-        CHECK(out[0] > previous);
-        CHECK_NEAR(out[0],std::pow(value/2-.1f,1.5f/2.2f),.01f);
-        previous = out[0];
+        CHECK_NEAR(out[0],std::pow(std::abs(std::min(value,1.f)/2-.1f),1.5f/2.2f),.01f);
     }
     p.slope[2][1] += .00001f;
     CHECK(!lut.rebuild_me(p,2.2f));
@@ -265,7 +304,7 @@ TEST(me_transfer_camera_fade_is_in_the_colour_table) {
                     worst = std::max(worst, std::fabs(out[k] - curve.evaluate(std::pow(std::max(.0001f, x), 1 / 2.2f), k)));
                 }
             }
-            // A half fade to black leaves a light at twice white as white as before.
+            // The input storage still has the same headroom during a fade.
             if (a <= .9f) CHECK(lut.peak * (1 - a) >= PostLut::range(p) * .999f);
         }
     std::printf("camera fade: worst %.3f of 255\n", worst * 255);
@@ -980,7 +1019,8 @@ TEST(me_transfer_cheap_meter_and_table_match_original) {
             float sums[3]{};
             frame.sample_sum(sums);
             if (frame.tint) for (int k = 0; k < 3; ++k) sums[k] *= tint[k];
-            const float ref = (sums[0]*.3f + sums[1]*.59f + sums[2]*.11f) / (144*.875f);
+            for (float& channel : sums) channel /= 144*.875f;
+            const float ref = (sums[1]*.59f + sums[2]*.11f) + sums[0]*.3f;
             const float got = frame.luminance(.875f);
             CHECK(!std::memcmp(&ref, &got, sizeof got));
         }

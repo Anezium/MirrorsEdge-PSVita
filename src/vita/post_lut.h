@@ -51,15 +51,22 @@ public:
         // The PC measures in its tone mapping (0x012d64e0 calls 0x012d37e0), after the slow time has changed the colours.
         const float* tint;  // null: none
 
-        float luminance(float gain) const {
-            if (!pixels || width <= 0 || height <= 0 || !(gain > 0)) return .25f;
+        std::array<float, 3> average(float gain) const {
+            constexpr std::array<float, 3> neutral{.25f, .25f, .25f};
+            if (!pixels || width <= 0 || height <= 0 || !(gain > 0)) return neutral;
             float sum[3]{};
             if (light && light_moved && !fogged) direct_sum(sum);
             else sample_sum(sum);
             // SM3 0x6a0575e substitutes neutral 0.25 for an empty red sample.
-            if (sum[0] == 0) return .25f;
             if (tint) for (int k = 0; k < 3; ++k) sum[k] *= tint[k];
-            return (sum[0]*.3f + sum[1]*.59f + sum[2]*.11f) / (144*gain);
+            if (sum[0] == 0) return neutral;
+            const float scale = 144 * gain;
+            return {sum[0] / scale, sum[1] / scale, sum[2] / scale};
+        }
+
+        float luminance(float gain) const {
+            const auto rgb = average(gain);
+            return (rgb[1]*.59f + rgb[2]*.11f) + rgb[0]*.3f;
         }
 
         void sample_sum(float sum[3]) const {
@@ -122,8 +129,8 @@ public:
         }
     };
 
-    // Keep room for the brightest channel until all three have reached
-    // white in the PC grade. Exposure itself stays in the material uniforms.
+    // Storage headroom for the effects that read the scene before tone mapping.
+    // me_level applies the SM3 saturation independently of this storage range.
     static float range(const MePostSettings& s) {
         float peak = 1;
         for (int k = 0; k < 3; ++k)
@@ -146,8 +153,8 @@ public:
     bool rebuild_me(const MePostSettings& s, float g, Levels* levels = nullptr) {
         if (!(g >= 1 && g <= 4) || !s.valid()) return false;
         const float need = room * camera.exposure();
-        // A light far above white is still white in a half fade. The scene is then stored lower, by as much as the fade
-        // takes: that loses no step, and the material uniforms hold the difference. A sixteenth is dark enough to stop.
+        // Preserve the scene storage scale during fades. Only the grade sees
+        // the exposed scene clipped at white, before the overlay.
         const bool fades = fade.amount > 0;
         const float white = range(s) / std::max(1 - fade.amount, 1 / 16.f);
         const bool fits = !(room > 0) || (need <= peak && peak <= std::max(white, need * 1.12f));
@@ -183,7 +190,7 @@ public:
                     x = me_level(s, linear * fade.scene[k], k);
                     if (fades) x = x * (1 - fade.amount) + fade.color[k] * fade.amount;
                     cut |= (x >= 1 ? 1u : x <= .0001f ? 2u : 0u) << (2 * k);
-                    x = std::pow(std::max(.0001f, x), 1.f / g);
+                    x = std::pow(std::clamp(x, .0001f, 1.f), 1.f / g);
                 }
                 if (k == 0) first = x;
                 out[k] = curve.evaluate(x, k);
@@ -202,7 +209,7 @@ public:
             if (levels->key != key) {
                 for (unsigned i = 0; i < size; ++i) {
                     const float linear = xbox_gamma_to_linear_fast(float(i) / (size - 1)) * peak;
-                    levels->values[i] = std::pow(std::max(.0001f, me_level(s, linear, 0)), 1.f / g);
+                    levels->values[i] = std::pow(std::clamp(me_level(s, linear, 0), .0001f, 1.f), 1.f / g);
                 }
                 levels->key = key;
             }
@@ -264,7 +271,8 @@ public:
                   float& linear_gain, float& vertex_gain, SceneSample frame = {nullptr,0,0}, Levels* levels = nullptr, float source_gain = -1) {
         const float dt = last_us && now_us > last_us ? float(now_us-last_us) * 1.e-6f : 0;
         last_us = now_us;
-        camera.adapt(dt, dt > 0 ? frame.luminance(source_gain < 0 ? linear_gain : source_gain) : .25f);
+        if (dt > 0) camera.adapt_rgb(dt, frame.average(source_gain < 0 ? linear_gain : source_gain));
+        else camera.adapt(dt);
         const bool changed = rebuild_me(camera.settings(), g, levels);
         const float gain = camera.exposure() / peak;
         if (gain != linear_gain) {

@@ -13,6 +13,7 @@
 #include "core/particle_source.h"
 #include "core/props.h"
 #include "core/texture.h"
+#include "me_texture_sample.h"
 
 namespace amr::me {
 
@@ -308,7 +309,7 @@ inline TextureData bake_sunrise(const std::string& name, const Sunrise& graph,
     const int h = src.height * 2;
     const auto colors = gradient(mesh, w, h, steel ? steel_cap_rows : 0);
     float linear[256];
-    for (int i = 0; i < 256; ++i) linear[i] = clouds.srgb ? std::pow(i / 255.f, 2.2f) : i / 255.f;
+    for (int i = 0; i < 256; ++i) linear[i] = clouds.srgb ? pc_srgb_sample(uint8_t(i)) : i / 255.f;
 
     TextureData sky;
     sky.name = name;
@@ -432,7 +433,7 @@ inline TextureData bake_dome(Object* material, const RenderMesh& mesh, Object* t
             float result[3];
             for (int k = 0; k < 3; ++k) {
                 const float background = lo->second[k] + t * (hi->second[k] - lo->second[k]);
-                const float cloud = std::pow(src[k] / 255.f, clouds.srgb ? 2.2f : 1.f);
+                const float cloud = clouds.srgb ? pc_srgb_sample(src[k]) : src[k] / 255.f;
                 result[k] = gain * (cloud + alpha * (background - cloud));
             }
             const auto pixel = encode_rgb9e5(result[0], result[1], result[2]);
