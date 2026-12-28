@@ -26,6 +26,8 @@ Both are answers that the C++ library may choose.
 ## Change
 - The comparison of the tree ends with the number of the triangle, and each leaf is sorted. The order is that of the package
   inside a leaf, and it is the same from each compiler.
+- The packed tree sorts a leaf before it makes the box. `min` of -0 and 0 keeps the first one, so 111 of 197 files still had
+  other zeros in their boxes with the first version of this change. No contact depends on that sign.
 - `actor_trace_hits` and the list of the actors of a level keep the order of the list between equals. The lamps of a figure
   use their place.
 - Seven files of the game state take `detmath` for sines, tangents and powers of a float. The distance of the guards in
