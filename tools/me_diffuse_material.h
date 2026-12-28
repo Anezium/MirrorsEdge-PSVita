@@ -217,6 +217,7 @@ enum class Op {
     Reflect, Fade, Pan,  // only in additive materials and particles, see Look
     Scene,               // the light behind, only in particles
     Turn,                // a coordinate that turns with the time, only in particles
+    MeanHighlight,       // product for a known view, mean of the product for the baked image
     Page                 // a coordinate in one picture of a flip-book, another as the time goes on, only in particles
 };
 
@@ -424,6 +425,7 @@ struct Program {
                 case Op::Equal: out[k] = std::abs(a[0]-b[0])<=n.value[0]; break;
                 case Op::Add: out[k] = a[k]+b[k]; break;
                 case Op::Subtract: out[k] = a[k]-b[k]; break;
+                case Op::MeanHighlight: out[k] = facing < 0 && !look ? n.value[k] : a[k]*b[k]; break;
                 case Op::Multiply: out[k] = a[k]*b[k]; break;
                 case Op::Divide: out[k] = b[k] ? a[k]/b[k] : 0; break;
                 case Op::Lerp: out[k] = a[k]+(b[k]-a[k])*c[k]; break;
@@ -957,6 +959,44 @@ struct Compiler {
         return reg[out][0];
     }
 
+    // A nonlinear SpecularColor must see the same direction as the light-map
+    // lobe. The specular branch may share nodes with a textured diffuse input.
+    // Isolate its registers so no unrelated texture or view input is sampled.
+    std::optional<Vec> facing_highlight(const std::map<int,int>& copies, int pattern, float power) const {
+        if (p.code[pattern].streams) return {};
+        bool fresnel = false;
+        for (const auto& entry : copies) {
+            const auto op = p.code[entry.second].op;
+            if (op == Op::Cube || op == Op::Sample) return {};
+            fresnel |= op == Op::Fresnel;
+        }
+        if (!fresnel) return {};
+        Program spec;
+        spec.code.resize(pattern + 1, Node{Op::Constant});
+        for (const auto& entry : copies) spec.code.at(entry.second) = p.code[entry.second];
+
+        // Same projected area measure as seen_reflections, 2z dz dphi/(2pi).
+        // Reflection preserves z = N.V. Integrate in z with Simpson's rule
+        // to resolve narrow grazing highlights even near the horizon.
+        constexpr int intervals = 512, angles = 64;
+        std::array<double,4> mean{};
+        std::vector<Vec> reg;
+        for (int i = 1; i <= intervals; ++i) {
+            const float z = float(i)/intervals, radius = std::sqrt(1-z*z);
+            if (!spec.evaluate({}, {}, reg, z)) throw std::runtime_error("specular colour");
+            double light = 0;
+            for (int j = 0; j < angles; ++j) {
+                const float phi = 6.28318530718f*j/angles;
+                light += highlight_in_direction({radius*std::cos(phi),radius*std::sin(phi),z,0},power);
+            }
+            const int weight = i == intervals ? 1 : i%2 ? 4 : 2;
+            for (int k = 0; k < 4; ++k) mean[k] += weight*2*z*light*reg[pattern][k];
+        }
+        Vec result{};
+        for (int k = 0; k < 4; ++k) result[k] = float(mean[k]/(3*intervals*angles));
+        return result;
+    }
+
     // The highlight of the light map: SpecularColor under the light of the surface, for no view in particular. The image
     // has room for the pattern of the colour, so a highlight with other coordinates gives its mean.
     void shine() {
@@ -1005,7 +1045,12 @@ struct Compiler {
             const int pattern = copy(colour);
             p.highlight_power = power;
             p.highlight_node = p.constant(highlight(power));
-            const int light = p.emit({Op::Multiply,pattern,p.highlight_node});
+            Node light_term{Op::Multiply,pattern,p.highlight_node};
+            if (auto mean = facing_highlight(copies,pattern,power)) {
+                light_term.op = Op::MeanHighlight;
+                light_term.value = *mean;
+            }
+            const int light = p.emit(light_term);
             p.color = p.emit({Op::Add,diffuse,light});
             // What was only read for its mean must not ask for its texels.
             for (size_t i = saved.code.size(); i < p.code.size(); ++i)

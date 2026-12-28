@@ -42,6 +42,8 @@ WALKS = {  # the place, a save, and what the player does: buttons and numbers of
     "no next chapter": ("story", "", "10 playable 30 op:SeqAct_TdLevelCompleted:Cranes_p:SP03_Start 120 60 save"),
     # The last chapter: its logo, the names, alone to their end or left with a button, then the title.
     "end of the game": ("story", "", f"10 playable 300 300 {LAST} 60 credits seen:3000 credits seen:9100"),
+    "end of the game waiting": ("story", "", f"10 playable 300 300 {LAST} 60 120"),
+    "end of the game routed": ("story", "", f"10 playable 300 300 {LAST} 60 route:120"),
     "end of the game skipped": ("story", "", f"10 playable 300 300 {LAST} 60 circle 60"),
     "logo of the end": ("title", "", "150 scene:TdUI_InGame.TdEndLogo 75 drawn:TdMenu_Logo 1"),
     "sign of the disk": ("title", "", "150 cross 90 disk:1 5 drawn:LoadingCircle 6 drawn:LoadingCircle disk:7 5 drawn:LoadingCircle 6 drawn:LoadingCircle disk:4 5 drawn:SavingArrow 6 drawn:SavingArrow drawn:SavingRing"),
@@ -373,6 +375,12 @@ class Menus(unittest.TestCase):
         self.assertIn("tdstart>TdMainMenu>TdLoadLevel>TdLoadCheckpoint", [scene for scene, _, _ in self.scenes("whole chapter")])
         self.assertEqual(self.orders("whole chapter"), [["play", "SP01a", "After_Intro"]])
         self.assertEqual(self.scenes("whole chapter")[-1], ("", "-", "runs"))
+
+    def test_route_waits_for_the_credits_and_leaves_with_the_menu_order(self):
+        self.assertEqual(self.scenes("end of the game waiting")[-1][0], "TdCredits")
+        self.assertFalse(any(r[0] == "order" for r in self.rows("end of the game waiting")))
+        self.assertIn(("TdCredits", "ScreenRegionPanel", "runs"), self.scenes("end of the game routed"))
+        self.assertEqual(self.order("end of the game routed")[:2], ["main menu", "SP00"])
 
     def test_the_last_chapter_ends_with_the_names_and_the_title(self):
         for name in ("end of the game", "end of the game skipped"):

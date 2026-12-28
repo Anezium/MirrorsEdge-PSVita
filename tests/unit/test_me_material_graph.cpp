@@ -119,6 +119,43 @@ TEST(me_material_graph_highlight_of_the_light_map_is_in_the_image) {
     CHECK(highlight(4) < .6f);
 }
 
+// Two window finishes with the same cube. The specular colour and the
+// three lobes must see the same direction, even when the colour is nonlinear.
+TEST(me_material_graph_fresnel_and_highlight_share_the_view) {
+    for (auto powers : {std::pair{7.5f,7.f}, std::pair{8.5f,5.f}}) {
+        Expression base("MaterialExpressionConstant"), scale("MaterialExpressionConstant"), exp("MaterialExpressionConstant");
+        Expression edge("MaterialExpressionFresnel"), product("MaterialExpressionMultiply"), power("MaterialExpressionPower");
+        Expression material("Material");
+        base.field("R",PropKind::Float,.1f);
+        scale.field("R",PropKind::Float,4.f);
+        edge.field("Exponent",PropKind::Float,powers.first);
+        exp.field("R",PropKind::Float,powers.second);
+        product.pin("A",&scale);
+        product.pin("B",&edge);
+        power.pin("Base",&product);
+        power.pin("Exponent",&exp);
+        material.pin("DiffuseColor",&base);
+        material.pin("SpecularColor",&power);
+        Settings settings;
+        settings.load = [](Object*) -> TextureData { throw std::runtime_error("no picture"); };
+        const auto p = Compiler(&material,settings).compile(MaterialBlend::Opaque);
+        CHECK(p.complete() && p.highlight_node >= 0);
+        const auto specular = [&](float facing) { return std::pow(4.f * std::pow(1.f-facing,powers.first),powers.second); };
+        // Independent double precision integration over one lobe, rotated
+        // three ways. Each cosine is z/sqrt(3) + sqrt(2/3*(1-z*z))*sin(phi).
+        const double mean = powers.first == 7.5f ? .19970936 : .02073167;
+        std::vector<Vec> reg;
+        CHECK(p.evaluate({}, {}, reg));
+        CHECK_NEAR(reg.at(p.color)[0], .1 + mean, 1e-6);
+        for (float z : {0.f, .125f, .5f, 1.f}) {
+            Look eye;
+            eye.reflection = {0,std::sqrt(1-z*z),z,0};
+            CHECK(p.evaluate({}, {}, reg, z, scalar(1), NAN, &eye));
+            CHECK_NEAR(reg.at(p.color)[0], .1f + specular(z)*highlight_in_direction(eye.reflection,15), 1e-5);
+        }
+    }
+}
+
 // A polished floor at a window. The three SM3 directions are orthogonal, so at one of
 // them only that lobe contributes. With no eye the baked g21 answer must stay exact.
 TEST(me_mirror_highlight_follows_the_eye_and_off_keeps_the_mean) {
@@ -1136,6 +1173,41 @@ void load(Linker& lk, const fs::path& dir, const std::vector<std::string>& maps)
     if (!lk.link() || !instantiate_all(lk,&st)) throw std::runtime_error("material fixtures failed to link");
 }
 
+
+TEST(me_material_graph_convoy_tower_window_highlights) {
+    auto dir = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN"), game = std::getenv("ME_GAME");
+    if (!dir || !game) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN and ME_GAME"); return; }
+    Linker lk;
+    load(lk,dir,{"Convoy_Bac"});
+    TextureCacheSet owners("",TexturePlatform::GogPC);
+    for (const auto& file : fs::recursive_directory_iterator(fs::path(game)/"TdGame/CookedPC"))
+        if (file.path().extension()==".upk") owners.add_pc_owner(file.path().stem().string(),file.path().string());
+    Settings settings;
+    settings.load = [&](Object* t) {
+        TextureData image;
+        std::string error;
+        if (!load_texture(t,owners,64,&image,&error)) throw std::runtime_error(error);
+        return image;
+    };
+    unsigned seen = 0;
+    for (auto* o : lk.objects()) {
+        if (!o || !is_material_object(o)) continue;
+        const bool dark = o->path()=="SP09_Skyscraper.M_Tower_01_facade_01_darker";
+        if (!dark && o->path()!="SP09_Skyscraper.M_Tower_01_facade_01") continue;
+        ++seen;
+        const auto p = Compiler(o,settings).compile(MaterialBlend::Opaque);
+        CHECK(p.complete() && p.highlight_node >= 0);
+        std::vector<ads::Plane> images;
+        for (auto* t : p.textures) images.emplace_back(settings.load(t));
+        std::vector<Vec> reg;
+        CHECK(p.evaluate({},images,reg));
+        const auto& sum = p.code.at(p.color);
+        CHECK(sum.op == Op::Add);
+        for (int k = 0; k < 3; ++k)
+            CHECK_NEAR(reg.at(p.color)[k]-reg.at(sum.a)[k], dark ? .02073167 : .19970936, 1e-6);
+    }
+    CHECK_EQ(seen,2u);
+}
 
 TEST(me_material_graph_bsp_rejects_folded_and_fast_layers) {
     std::vector<RenderVertex> vertices(6);

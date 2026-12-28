@@ -13,6 +13,7 @@
 #include <malloc.h>
 #endif
 
+#include "automation/menu_hint.h"
 #include "core/audio_runtime.h"
 #include "core/kismet.h"
 #include "core/me_films.h"
@@ -348,6 +349,7 @@ int main(int argc, char** argv) try {
             menus.give_back();
             return wanted;
         };
+        HintReader reader;
         size_t told = 0;
         while (next < argc) {
             const std::string step = argv[next++];
@@ -581,7 +583,8 @@ int main(int argc, char** argv) try {
                 continue;
             }
             const bool seen = step.rfind("seen:", 0) == 0;  // seen:<frames>: drawn too, for what moves only when it is on the screen
-            int frames = std::atoi(step.c_str() + (seen ? 5 : 0));
+            const bool routed = step.rfind("route:", 0) == 0;  // use the automated console player's menu buttons
+            int frames = std::atoi(step.c_str() + (seen ? 5 : routed ? 6 : 0));
             MeMenuOrder order;
             for (const auto& button : kButtons)
                 if (step == button.name) {
@@ -591,7 +594,9 @@ int main(int argc, char** argv) try {
                     frames = 2;
                 }
             while (frames-- > 0 && !order) {
+                if (routed) pad.buttons = reader.button(menus);
                 order = frame(), film_news("ends");
+                if (routed) pad.buttons = 0;
                 if (ui::DrawList all; seen && !order) menus.runtime().draw(all);
             }
             say(menus, w, step);
