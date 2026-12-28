@@ -1,7 +1,7 @@
 # scene	material	reason	draws
 sp05/E0/scene	B_R_05.M_R_05_Storefront_01	cutout-by-texture-only	2
 sp05/E0/scene	B_R_06.M_R_06_Storefront_01	cutout-by-texture-only	1
-sp05/E0/scene	B_Vista.SP05.M_Vista_Buildings_Cubemap	no-light gain=1.27 BC1	1
+sp05/E0/scene	B_Vista.SP05.M_Vista_Buildings_Cubemap	no-light gain=1.26 BC1	1
 sp05/E0/scene	B_Vista.Water.M_VistaWater	still-picture	1
 sp05/E0/scene	G_PlazaTemplates.MI_PlazaWallPlates_01_B	averaged-second-UV	4
 sp05/E0/scene	G_SP05.MI_Asphalt_01_A	averaged-second-UV	1
@@ -35,7 +35,7 @@ sp05/E0/scene	i_Mall.BSPMaterials.DELETE_ME	blend-not-compiled	1
 sp05/E1/scene	B_R_02.M_R_02_Veranda_01	cutout-by-texture-only	1
 sp05/E1/scene	B_R_05.M_R_05_Storefront_01	cutout-by-texture-only	3
 sp05/E1/scene	B_R_06.M_R_06_Storefront_01	cutout-by-texture-only	2
-sp05/E1/scene	B_Vista.SP05.M_Vista_Buildings_Cubemap	no-light gain=1.27 BC1	1
+sp05/E1/scene	B_Vista.SP05.M_Vista_Buildings_Cubemap	no-light gain=1.26 BC1	1
 sp05/E1/scene	B_Vista.Water.M_VistaWater	still-picture	1
 sp05/E1/scene	G_PlazaTemplates.MI_PlazaWallPlates_01_B	averaged-second-UV	1
 sp05/E1/scene	G_SP05.MI_Asphalt_01_C	averaged-second-UV	1
@@ -68,7 +68,7 @@ sp05/E1/scene	i_Renovation.BSPMaterials.MI_ConcreteWall01	averaged-slow-layer	1
 sp05/E1/scene	i_Renovation.BSPMaterials.MI_ConcreteWall_01_DirtEdge_208	averaged-slow-layer	1
 sp05/E2/scene	B_R_02.M_R_02_Veranda_01	cutout-by-texture-only	1
 sp05/E2/scene	B_R_05.M_R_05_Storefront_01	cutout-by-texture-only	1
-sp05/E2/scene	B_Vista.SP05.M_Vista_Buildings_Cubemap	no-light gain=1.27 BC1	1
+sp05/E2/scene	B_Vista.SP05.M_Vista_Buildings_Cubemap	no-light gain=1.26 BC1	1
 sp05/E2/scene	B_Vista.Water.M_VistaWater	still-picture	1
 sp05/E2/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01_B	averaged-second-UV	1
 sp05/E2/scene	G_SP05.MI_Asphalt_01_H	averaged-second-UV	1
