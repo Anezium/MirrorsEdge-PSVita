@@ -177,6 +177,16 @@ class Complete(unittest.TestCase):
         self.put(self.out / "sp01_z0/scene/materials.tsv", "Roof\tT_Gravel\tgraph pattern-apart=UV0*8,8\n")
         self.assertEqual(self.missing(), [])
 
+    def test_pictures_for_the_sampler_are_there_when_the_configuration_asks(self):
+        said = "textures: no picture of {} is for the sRGB sampler, but SCENE_OPTIONS asks for it"
+        self.assertEqual(self.missing(), [])
+        with unittest.mock.patch.dict(os.environ, SCENE_OPTIONS="--srgb-textures --diffuse-budget 7.plan"):
+            self.put(self.out / "sp01b/textures/old.vtex", "VTX1\x01\x00\x01\x01")  # colour, for the decoder of the shader
+            self.assertEqual(self.missing(), [said.format(p) for p in ("sp01b", "sp01_z0", "sp01_z2")])
+            for place in ("sp01b/textures", "sp01_z0/scene", "sp01_z2/scene"):
+                self.put(self.out / place / "new.vtex", "VTX1\x01\x00\x01\x05")
+            self.assertEqual(self.missing(), [])
+
     def test_an_empty_file_is_a_missing_one(self):
         self.put(self.out / "films/scene_01_FRA.mp4", "")
         self.assertEqual(self.missing(), ["films: scene_01_FRA.mp4 is not there", "films: scene_01 has no voices in FRA"])
