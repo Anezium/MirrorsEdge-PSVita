@@ -19,6 +19,8 @@ One stream starts empty at launch. The worker keeps two 2 MiB segments, the olde
 The stream reserves 32 KiB once at open. The worker saves the complete lines in this prefix, including the
 launch marker, receipt, frame probe, route digest and switches. A continuation repeats them and gives their
 byte count before resuming the interrupted write. Both the repeat and its marker count towards the cap.
+The count is printed as `%lu`: the printf of the Vita does not know `%zu` and would write a marker that no
+collector reads.
 
 ## Why it is safe
 Only startup and the card writer may open a segment. Even an oversized batch is split. If the worker cannot
