@@ -674,7 +674,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Stripped PC packages and seekable MPK1 chapter archives](format-mepak.md) | game | host-proven | A staged chapter repeats packages, collision and object bodies in several zones. |
 | [What the console gets of a particle material, one picture and a line of numbers](format-particle-looks.md) | game | proposed | No particle of Mirror's Edge was drawn. |
 
-## Vita constraints (`platform`, 25)
+## Vita constraints (`platform`, 26)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -699,6 +699,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Show frames with three buffers and wait for the GPU, not for the display queue](platform-presentation.md) | engine | vita-measured | Turning on vertical sync made every frame last two vblanks, even when the work took less than one. |
 | [Show the first picture of a start after its two longest ticks](platform-first-picture.md) | engine | host-proven | The first tick after a load is the longest of a start: 146 ms at `Office_AfterCS` (MEASURED on the Vita, trial 12). |
 | [Split the 365 MiB of the Vita between heap, GPU and system](platform-memory-budget.md) | engine | host-proven | A UE3 level fits while it is played but not while it is loaded, and an allocation can fail with 80 MiB free. |
+| [Take the inverse root from one processor and keep wide sums in a double](platform-root-of-one-processor.md) | engine | host-proven | The same play of chapters 5 and 7 ended on another tick on the PC than on the Mac: 25,217 and 25,331, 17,894 and 18,012. |
 | [Ten languages, each from the texts, the voices and the letters of the PC game](platform-languages.md) | engine | host-proven | The PC game has ten languages in our reach. |
 | [The menus of the packages are drawn by the console with few draws and a pack of pictures](platform-interface-drawing.md) | engine | host-proven | The scenes gave a list of rectangles, but nothing on the console could draw it: no pictures, no programs, no memory plan. |
 | [A native that is missing does not end the game of a player](platform-a-missing-native-does-not-end-the-game.md) | engine-in-game-file | host-proven | One call of a native that we do not have closed the program. |
