@@ -27,7 +27,8 @@ keep their diagnostic.
 
 - The image covers the period of the slowest layer. The other layers make a whole number of turns in it, at most 6% off
   their true rate. An axis along which nothing changes stays one unit long.
-- A layer on another UV becomes its mean colour: its tint stays, its pattern is lost.
+- A layer on another UV of a mesh becomes its mean colour: its tint stays, its pattern is lost. A BSP surface has
+  [one coordinate](rule-bsp-one-coordinate.md), so nothing is lost there for that reason.
 - A stain that is slow both ways would need up to 64 times the texels. It becomes its mean colour too, so the detail
   under it stays sharp and the memory stays low.
 - Runner Vision graphs are translated with the vision off. The game still adds it at run time.

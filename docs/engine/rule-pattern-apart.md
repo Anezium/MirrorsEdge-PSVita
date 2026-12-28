@@ -101,6 +101,7 @@ The second Mall control view still flags two LOD differences on `M_Bridge_05`. T
   its light shows the pattern without the stain: under a lamp, a yellow tile of the bridge gets white light, not yellow. Before that flag goes on for everybody, leave the
   surfaces in reach of a lamp whole, or give the lamp the stain.
 - For any UE3 game with one picture and one light map in its shader. The numbers 4, .1 and 1024 texels are not those of a map.
-- BSP surfaces (245 materials of zone E7 with a second UV) and the tutorial, which has its own cook `me_cook_scene`, keep their melted images.
+- BSP surfaces need none of this: they have [one coordinate](rule-bsp-one-coordinate.md). The tutorial, which has its own cook `me_cook_scene`,
+  keeps its melted images.
 - A layer that repeats on a second UV more than 1024 texels of the chart can hold still needs a second picture in the shader.
 - The Edge has whole light pages of 4 MB. Its budget is 256 KB, or a few charts open a new page.
