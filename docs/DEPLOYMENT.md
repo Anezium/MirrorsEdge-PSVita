@@ -13,7 +13,8 @@
    run is written before the build, and `tools/gate.py` refuses the receipt when something did not (docs/GATES.md).
    `tools/gates/opened.py` reads from the sources which files the program opens on the card. Each one is in the package, or has
    a line with its reason under `opens` in the game file. The game goes on without such a file, so nothing else would tell:
-   the folder `ui/` was on the card of the owner since 19 December and in no package.
+   the folder `ui/` was on the card of the owner since 19 December and in no package. The gate judges what the install sends:
+   until 28 December 2026 `host_only` kept 14 tables here that the program reads, and no release drew a bullet mark.
 4. When every gate passes, the receipt records the commit, cook tool hashes, results, manifest
    hash and the size and SHA-256 of each app file in `app_files`.
 
@@ -121,7 +122,7 @@ are in `tools/deploy/recipes` of the commit that is built:
 | `protect` | folders under `data` that must not change, such as `save` |
 | `accepted` | folder of the accepted releases and their logs |
 | `log_only` | routes that may be a single `<route>.log`, without places, scenery and film |
-| `host_only`, `once` | endings that stay on the host; patterns sent once when zones of a chapter share a file, from the zone whose copy the loader reads |
+| `host_only`, `once` | endings that stay on the host, but for the tables that the program reads (`RUNTIME` in `install.py`); patterns sent once when zones of a chapter share a file, from the zone whose copy the loader reads |
 | `package`, `base` | name of a package that holds chapters only, and the work folder of the full release that it goes on top of |
 | `chapters` | the chapter folders that this release holds, such as `["sp01b", "sp02"]`; only these are cleaned |
 | `remove_chapters` | chapter folders to take off the console: their recognized files go, and `plan` prints each one |
