@@ -282,11 +282,19 @@ The last version, played on an x86-64 host with the time limits doubled as on th
 The delayed play that stops (4 ticks) meets a second train on the bars and stops at line 426. The platform stays the
 place where a play dies by chance; she starts again at its checkpoint and goes on.
 
-Without the 5 s stop Kate enters the last stairwell of the atrium with little health. On an x86-64 host a
-difference of 0.1 unit from tick 16,450 on let a guard kill her in the last fall. The jump now aims at y 22100
-in place of 22400, closer to the near side. With one route point before it moved by up to 3 units, seed 1 reached the
-end in 18 of 24 default plays and 12 of 12 with `keep_ours`. The old aim gave 12 of 24 and 10 of 12. The default
-play is still sensitive. Seeds 2 to 4 stopped before the atrium with the old aim, in both stick settings.
+The Kate route of the table took all flights of the last stairwell, where the guards on the landings killed her in about four of
+ten tries. The route now starts at `kates_convoy` and leaves the stairs at the fourth landing, over the sill onto the ledge in
+the shaft, with a roll at each of the two drops. A guard stands on that landing at (280, 23366). On the PC the play without a
+seed and with `keep_ours` ran into him and died there three times, so she turns toward the shaft 115 units before the corner, not 80.
+
+| Play, no seed, `keep_ours` | Reached the end | With one death |
+|---|---|---|
+| PC, plain (14,711 ticks) and 24 delays of 1 to 8 ticks | 25 of 25 | 3 |
+| Mac, 20 delays of 1 to 8 ticks | 20 of 20 | 1 |
+| Mac, 14 whole plays, seeds none to 4, both stick settings, menus | 14 of 14 | 3 |
+
+The plain play on the Mac has one of these deaths, at the foot of the stairs, and goes on from the checkpoint. The two hosts do
+not play the same ticks: speeds differ in the last digit from the first wall jump on, with the same route and stick values.
 
 ## Limits and reuse
 A row can end with `trial`. It is followed only with `ahead_trial.flag` (`ME_AHEAD_TRIAL`). `Escape_St1` before the second lift is
