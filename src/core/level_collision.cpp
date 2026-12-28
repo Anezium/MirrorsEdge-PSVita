@@ -84,9 +84,6 @@ void text(std::vector<uint8_t>& b, const std::string& s) {
 void source(std::vector<uint8_t>& b,uint64_t n,const Sha256Digest& digest) {
     put(b,uint32_t(n)); put(b,uint32_t(n>>32)); b.insert(b.end(),digest.begin(),digest.end());
 }
-std::string hex(const Sha256Digest& d) {
-    std::string s; for (uint8_t c:d) {s += "0123456789abcdef"[c>>4];s += "0123456789abcdef"[c&15];} return s;
-}
 uint64_t checksum(const uint8_t* b,size_t n) {
     CacheHash h;h.update(b,128);h.update(b+136,n-136);return h.digest();
 }
@@ -507,8 +504,8 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
             }
         }
 
+        if (!exports) return fail((providers ? "missing collision target: " : "collision source absent: ") + level);
         if (providers) {
-            if (!exports) return fail("missing collision target: " + level);
             for (const auto& provider : *providers) {
                 size_t i = 0;
                 while (i < lk.packages().size() && lk.packages()[i]->name() != provider) ++i;
@@ -518,7 +515,7 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
                 if (looked()) return true;
             }
         }
-        w.cursor = exports ? exports->size() : 0;
+        w.cursor = exports->size();
         w.phase = LevelCollisionWalk::Graph;
         step_watch.mark("sources");
     }
@@ -528,7 +525,7 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
     const std::array<Name, 4> names_ref{names().make("StaticMesh"), names().make("BodySetup"),
                                        names().make("Brush"), names().make("BrushComponent")};
     const Name components = names().make("StaticMeshComponents");
-    if (w.phase == LevelCollisionWalk::Graph && exports) {
+    if (w.phase == LevelCollisionWalk::Graph) {
         auto& pending = w.pending;
         auto& visited_packages = w.visited_packages;
         auto& properties = w.properties;
@@ -587,12 +584,28 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
                 }
             }
         }
+        out->cost.traversal_us += wall_us()-begin;
+        w.phase = LevelCollisionWalk::Terrain;
+        if (expired("collision graph")) return true;
     }
     auto& key = out->key;
-    if (w.phase == LevelCollisionWalk::Graph) {
+    if (w.phase == LevelCollisionWalk::Terrain) {
+        // Terrain is identified by the original export table, including slots
+        // without a linked object. Keep the key empty until the answer is known.
+        bool terrain = false;
+        if (format == 3) {
+            const size_t count = w.target->exports().size();
+            while (w.cursor < count) {
+                const auto batch = deadline ? std::min<size_t>(256, count - w.cursor) : count - w.cursor;
+                terrain = package_has_terrain(*w.target, w.cursor, batch);
+                if (terrain) break;
+                w.cursor += batch;
+                if (w.cursor < count && expired("terrain")) return true;
+            }
+            w.cursor = 0;
+        }
         // Change the algorithm name with collision parsing, math or eligibility.
-        out->cost.traversal_us += wall_us()-begin;
-        const bool me = lk.profile() == GameProfile::MirrorsEdge, terrain = format == 3 && level_has_terrain(lk, level);
+        const bool me = lk.profile() == GameProfile::MirrorsEdge;
         text(key, format != 3 ? "level-collision-1" :
                   me ? (terrain ? alc3::kSolidsTerrainAlgorithm : alc3::kSolidsAlgorithm) :
                   terrain ? alc3::kTerrainAlgorithm : "level-collision-3");
@@ -630,10 +643,12 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
         w.phase = LevelCollisionWalk::Inputs;
     }
     const auto key_start = wall_us();
-    const auto count = exports ? exports->size() : 0;
+    // The source pass already resolved the unique export table. Keep using it
+    // across visits, even for an empty level (the first batch writes the mode).
+    const auto count = exports->size();
     do {
-        const auto batch = deadline ? std::min<size_t>(64, count - w.cursor) : count - w.cursor;
-        collision_cache_inputs(lk, {level}, &key, true, w.cursor, batch);
+        const auto batch = deadline ? std::min<size_t>(16, count - w.cursor) : count - w.cursor;
+        collision_level_inputs(*exports, &key, w.cursor, batch);
         w.cursor += batch;
         if (expired("collision key") && w.cursor < count) {
             out->cost.key_us += wall_us() - key_start;
@@ -644,7 +659,11 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
     // index bug. Older bakes of large meshes can be missing whole faces.
     if (wide_indices) text(key, "kdop-u16-1");
     while(key.size()%8) key.push_back(0);
-    Sha256 sha;sha.update(key.data(),key.size());out->digest=hex(sha.digest());
+    if (!w.key_only) {
+        Sha256 sha;
+        sha.update(key.data(), key.size());
+        out->digest = sha256_hex(sha.digest());
+    }
     out->cost.key_us += wall_us()-key_start;
     w.phase = LevelCollisionWalk::Done;
     step_watch.mark("key digest");

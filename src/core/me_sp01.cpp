@@ -1230,6 +1230,7 @@ bool read_collision(const campaign::ChapterSpec& chapter, MeWorld& scene,
     if (ahead && load.walk.phase == LevelCollisionWalk::Start)
         hashes.remember_sample(ahead->path, ahead->version, ahead->sample);
     if (load.walk.phase != LevelCollisionWalk::Done) {
+        load.walk.key_only = true;
         if (!level_collision_identity(lk, level, "", &id, &why, &hashes, 3, true, providers,
                                       &load.walk, deadline))
             throw std::runtime_error(level + ": " + why);
@@ -2074,6 +2075,7 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
     auto& images = work.images;
     auto expired = [&](const char* what) { return step_watch.mark(what) >= deadline && deadline; };
     auto* volume = lk.find_class("Engine.Volume");
+    const auto first_package = work.package;
     for (auto& i = work.package; i < lk.packages().size(); ++i) {
         const auto& name = lk.packages()[i]->name();
         const bool arriving = contains(levels, name);
@@ -2097,6 +2099,9 @@ bool Session::prepare_arrivals(const Levels& levels, uint64_t deadline) {
         }
         work.cursor = 0;
     }
+    // Finish the partial actor batch before starting the indivisible creation
+    // of inherited components. Their slot order must survive a pause.
+    if (first_package != work.package && expired("actors")) return false;
     if (!work.instanced) {
         std::sort(inherited.begin(), inherited.end(),
                   [](const Object* a, const Object* b) { return a->id < b->id; });
