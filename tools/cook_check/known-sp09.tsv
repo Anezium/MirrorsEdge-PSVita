@@ -183,7 +183,7 @@ sp09/E7/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-
 sp09/E7/scene	P_SP09.ADS.MI_Ad_01	still-picture	1
 sp09/E7/scene	P_SP09.BSPMaterials.MI_ConcreteFloor_01_Black	averaged-slow-layer	1
 sp09/E7/scene	P_SP09.BSPMaterials.M_LobbyFloor_04	averaged-slow-layer	1
-sp09/E7/scene	P_SP09.BSPMaterials.M_MetalFloor_01	averaged-slow-layer	2
+sp09/E7/scene	P_SP09.BSPMaterials.M_MetalFloor_01	averaged-slow-layer	3
 sp09/E7/scene	P_SP09.BSPMaterials.M_UnderConcreteWall_01	averaged-slow-layer	1
 sp09/E7/scene	P_SP09.InstanceMats.M_RooftopStructurePlug_01_COLOUR	cutout-by-texture-only	2
 sp09/E7/scene	P_SP09.SP09_SurfaceWind_01.M_SurfaceWind_01	runtime-view	1

@@ -42,7 +42,7 @@ std::optional<Spread> spread(Program p, Load load, const RenderMesh& mesh, unsig
     const unsigned used = streams(p,channels);
     const bool vertex = used & vertex_input;
     if ((used & view_input) || !(used & (used-1)) || (vertex && mesh.vertex_colors.size() != mesh.vertices.size())) return {};
-    const int keep = detail_channel(p,&mesh,first,count,channels);
+    const int keep = detail_channel(p,mesh,first,count,channels);
     if (keep < 0) return {};
 
     std::vector<char> fixed(p.code.size());

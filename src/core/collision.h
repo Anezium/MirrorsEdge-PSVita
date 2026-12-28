@@ -581,6 +581,7 @@ private:
     struct SweepCache;
     mutable std::unique_ptr<SweepCache> sweep_cache_;
     struct HullSpaces;  // of the fixed things that a pawn came near
+    struct FaceTrees;   // of the last meshes whose answer hung on the order of the PC
     PcHullSpace hull_space(const alc3::Instance& in, const Group& group) const;
     int32_t node_triangle(int32_t node, const Vec3& place, int32_t* of = nullptr) const;
     // Names the materials of a contact that this geometry found.
@@ -590,6 +591,7 @@ private:
     mutable std::vector<uint32_t> bsp_places_;
     mutable uint32_t bsp_first_ = 0;
     mutable std::unique_ptr<HullSpaces> hull_spaces_;
+    mutable std::unique_ptr<FaceTrees> face_trees_;
     uint32_t vertex_index(const Vec3& p);
     uint32_t group_index(Object* actor, Object* component, CollisionSource source,
                          uint8_t blocks);

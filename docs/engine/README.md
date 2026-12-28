@@ -223,7 +223,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 427)
+## Behaviour of the original engine (`rule`, 428)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -235,6 +235,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A box asks the BSP tree of the level, not its faces](rule-box-asks-the-bsp-tree.md) | engine | host-proven | Near walls and floors made of BSP a box passed or stopped where the PC does the opposite. |
 | [A box meets a triangle of a mesh like on the PC](rule-box-meets-a-triangle.md) | engine | host-proven | In the storm drain her box met the rings, lips and door frames of the pipes at other times and with other normals than on the PC. |
 | [A box meets the hulls and boxes of the package as whole solids](rule-box-meets-hulls-of-the-package.md) | engine | host-proven | We swept the box of a body against each triangle of a hull. |
+| [A BSP surface has one texture coordinate](rule-bsp-one-coordinate.md) | engine | host-proven | The blue wall of the mall had no ribs. |
 | [A BSP triangle may only move by whole repeats of its own texture](rule-bsp-texture-phase.md) | engine | host-proven | In the last corridor of Flight the red band at the foot of the walls was on top, and moved from wall to wall. |
 | [A clip node can take the root of its clip away](rule-root-settings-of-a-clip.md) | engine | host-proven | Some clips are made at a place of their own, away from the actor that plays them. |
 | [A clip with root motion carries her, whatever the move](rule-clip-carries-her.md) | engine | host-proven | On the PC, some clips move her: a grab at nothing, the kick on a policeman from above, the landing of an air barge, a death. |

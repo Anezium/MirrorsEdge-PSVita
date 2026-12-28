@@ -120,9 +120,10 @@ bool make_mesh(const std::vector<LocalTriangle>& local, MeshData& out) {
             dst.vertex[c] = uint16_t(inserted.first->second);
         }
         dst.ordinal = uint16_t(i);
+        if (t.section > kMostSection || t.split > kMostSplit) return false;
         dst.source = uint8_t(t.source) & 15;
-        dst.leaf = t.leaf & 15;
-        dst.section = t.section;
+        dst.section = t.section & kMostSection;
+        dst.set_split(t.split);
         boxes.push_back(triangle_box(t.p));
     }
     std::vector<uint32_t> order(local.size());

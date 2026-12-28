@@ -105,6 +105,9 @@ a console run or compare rendered frames with the PC.
 
 ## Earlier harbour and scaffolding pass
 
+The harbour part of this pass rested on a second BSP coordinate, which the PC does not have. See
+[one coordinate](../../docs/engine/rule-bsp-one-coordinate.md).
+
 On `ea05b6691`, chapter 7 went from 154 to 147 entries across seven scenes
 against `d963ad136`.
 `Ceil` restores the scaffolding tint in E5 and E6. In E0 and E3 through E6, the harbour

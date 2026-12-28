@@ -910,7 +910,7 @@ TEST(alc3_window_overflow_preserves_other_meshes) {
     clip.span = {128,128,224};
     clip.slots.resize(3);
     const Vec3 positions[] = {{-1,0,0},{1,0,0},{0,1,0}};
-    const alc3::Triangle tri{{0,1,2},0,0,0,0};
+    const alc3::Triangle tri{{0,1,2},0,0,0,0,0};
     alc3::Instance in{};
     in.mesh_flags = alc3::kIdentity;
     alc3::Mesh mesh{};
@@ -2576,9 +2576,9 @@ TEST(alc3_cook_of_another_version_stops_with_a_clear_line) {
     CHECK(error == "ALC3: this collision was cooked as version 5, this program needs version 7: cook the chapter again");
 }
 
-// The walk of the PC through a mesh ends with the first contact at the start (0x00dba660). A triangle of a later leaf that
-// the box starts inside, time -1, is never asked. In the same leaf it is.
-TEST(alc3_a_contact_at_the_start_ends_the_walk_through_the_mesh) {
+// Answers of the PC walk (0x00dbab60 in an emulator) through made trees. `split` is the height of the node before a triangle,
+// see alc3::Triangle. The wall and the fence lie 30 beside the box, the other one crosses its middle.
+TEST(alc3_a_box_walks_the_leaves_of_a_mesh_like_the_pc) {
     Linker linker;
     amrtest::PkgBuilder pkg;
     const int core = pkg.import("Core", "Package", 0, "Core"), object = pkg.import("Core", "Class", core, "Object");
@@ -2595,31 +2595,95 @@ TEST(alc3_a_contact_at_the_start_ends_the_walk_through_the_mesh) {
     summary.licensee = 43;
     Object *actor = linker.resolve(package, 1), *component = linker.resolve(package, 2);
     const std::vector<std::string> sources{package->name()};
-    const Vec3 wall[3] = {{-200, 0, -200}, {200, 0, -200}, {0, 0, 300}}, across[3] = {{-5, 200, -200}, {-5, -200, -200}, {-5, 0, 300}};
-    for (const bool wall_first : {true, false}) for (const uint8_t leaf : {uint8_t(0), uint8_t(1), uint8_t(15)}) {
+    struct Tri { Vec3 p[3]; uint8_t split; };
+    const Vec3 wall[3] = {{-200, 0, -200}, {200, 0, -200}, {0, 0, 300}}, across[3] = {{-5, 200, -200}, {-5, -200, -200}, {-5, 0, 300}},
+               fence[3] = {{-200, 0, -200}, {-200, 3, -200}, {-200, 0, 300}}, far[3] = {{400, 300, -50}, {400, 310, -50}, {400, 300, 50}};
+    const auto tri = [](const Vec3 (&p)[3], int split) { return Tri{{p[0], p[1], p[2]}, uint8_t(split)}; };
+    const Vec3 start{0, 30.00005f, 0}, down{-22, 30, 0}, further{0, 30.0000896f, 0}, short_of{-22, 30.0000362f, 0};
+    struct Row { std::vector<Tri> mesh; Vec3 from, to; int triangle; bool inside; } rows[] = {
+        // The box of the leaf of the wall begins at y 30: it is met at the end of the move, the other leaf at its start.
+        {{tri(wall, 0), tri(across, 1)}, start, down, 1, true},
+        {{tri(across, 0), tri(wall, 1)}, start, down, 0, true},
+        // The fence makes the leaf 3 thicker. The start lies in both, the left one is asked and ends the walk.
+        {{tri(wall, 0), tri(fence, 0), tri(across, 1)}, start, down, 0, false},
+        {{tri(across, 0), tri(wall, 1), tri(fence, 0)}, start, down, 0, true},
+        // One leaf keeps the earliest of its triangles.
+        {{tri(wall, 0), tri(across, 0)}, start, down, 1, true},
+        // The wall alone answers, but the move never meets the box of its leaf.
+        {{tri(wall, 0), tri(far, 1)}, further, short_of, -1, false},
+        {{tri(wall, 0), tri(fence, 0), tri(far, 1)}, further, short_of, 0, false},
+    };
+    for (const auto& row : rows) {
         CollisionGeometry flat, loaded;
         alc3::Cook cook;
         auto& mesh = cook.meshes.emplace_back();
         cook.hulls.emplace_back();
-        for (int i = 0; i < 2; ++i) {
-            const auto& p = (i == 0) == wall_first ? wall : across;
-            flat.add_triangle(p[0], p[1], p[2], actor, component, CollisionSource::StaticMesh);
-            mesh.push_back({{p[0], p[1], p[2]}, CollisionSource::StaticMesh, 0, i ? leaf : uint8_t(0)});
+        for (const auto& t : row.mesh) {
+            flat.add_triangle(t.p[0], t.p[1], t.p[2], actor, component, CollisionSource::StaticMesh);
+            mesh.push_back({{t.p[0], t.p[1], t.p[2]}, CollisionSource::StaticMesh, 0, t.split});
         }
         flat.finalize();
-        cook.placements.push_back({0, 2, 0, {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0}, {1, 1, 1}});
+        cook.placements.push_back({0, uint32_t(row.mesh.size()), 0, {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0}, {1, 1, 1}});
         File file;
         CHECK(flat.save_level_instanced(file.path, linker, solids_key(), sources, &error, &cook));
         CHECK(loaded.load_level_cooked(file.path, linker, solids_key(), sources, &error, 3));
         if (!loaded.resident_block()) return;
         LineTraceQuery query;
         query.complex = true;
-        // Less than .0001 off the wall and creeping along it, and through the middle of the other triangle.
-        const auto hit = loaded.line_trace({0, 30.00005f, 0}, {-22, 30, 0}, {30, 30, 90}, nullptr, -2.f, false, SweepContact::Any, nullptr, &query);
-        const bool on_the_wall = leaf && wall_first;
-        CHECK(hit.hit && hit.time == 0.f && hit.start_penetrating != on_the_wall);
-        CHECK_EQ(hit.triangle, on_the_wall == wall_first ? 0 : 1);
-        CHECK(on_the_wall ? hit.normal.y > .99f : hit.normal.x > .99f);
+        const auto hit = loaded.line_trace(row.from, row.to, {30, 30, 90}, nullptr, -2.f, false, SweepContact::Any, nullptr, &query);
+        CHECK_EQ(hit.hit ? hit.triangle : -1, row.triangle);
+        if (row.triangle < 0) continue;
+        CHECK(hit.time == 0.f && hit.start_penetrating == row.inside);
+        CHECK(row.inside ? hit.normal.x > .99f : hit.normal.y > .99f);
+    }
+}
+
+// A sweep in the game makes such a tree. The next one goes into the memory of the last, and holds nothing of it.
+TEST(alc3_the_tree_of_the_next_mesh_takes_no_memory) {
+    struct Mesh {
+        std::vector<Vec3> points;
+        std::vector<alc3::Triangle> triangles;
+        alc3::Part part;
+        Mesh(int count, int leaf, float at) {
+            for (int i = 0; i < count; ++i) {
+                alc3::Triangle t{};
+                for (int k = 0; k < 3; ++k) {
+                    t.vertex[k] = uint16_t(points.size());
+                    points.push_back({at + i * 10.f + k, k == 1 ? 5.f : 0.f, k == 2 ? 7.f : 0.f});
+                }
+                t.ordinal = uint16_t(count - 1 - i);  // our order is another one than that of the package
+                t.source = uint8_t(CollisionSource::StaticMesh);
+                // Leaves of the same size: the height of a division is that of the lowest set bit of its number.
+                if (leaf && t.ordinal && t.ordinal % leaf == 0) {
+                    uint32_t height = 1;
+                    for (int n = t.ordinal / leaf; n % 2 == 0; n /= 2) ++height;
+                    t.set_split(height);
+                }
+                triangles.push_back(t);
+            }
+            part.vertices = points.data();
+            part.triangles = triangles.data();
+        }
+    };
+    const Mesh large(160, 5, 0), small(20, 5, 900), leaf(4, 0, 50), whole(12, 0, 70);  // `whole`: the cook left no tree
+    const auto same = [](const alc3::FaceTree& a, const alc3::FaceTree& b) {
+        return a.of == b.of && a.at == b.at && a.nodes.size() == b.nodes.size() &&
+               (a.nodes.empty() || !std::memcmp(a.nodes.data(), b.nodes.data(), a.nodes.size() * sizeof(alc3::Node)));
+    };
+    alc3::FaceTree kept;
+    kept.make(large.part, 160);
+    CHECK_EQ(kept.nodes.size(), size_t(63));  // 32 leaves
+    CHECK_EQ(kept.nodes.capacity(), kept.nodes.size());
+    const auto* at = kept.at.data();
+    const auto* nodes = kept.nodes.data();
+    for (const auto* mesh : {&small, &leaf, &whole, &small, &large}) {
+        const auto count = uint32_t(mesh->triangles.size());
+        alc3::FaceTree fresh;
+        fresh.make(mesh->part, count);
+        kept.make(mesh->part, count);
+        CHECK(same(kept, fresh));
+        CHECK_EQ(fresh.nodes.empty(), mesh == &whole);
+        CHECK(kept.at.data() == at && kept.nodes.data() == nodes);
     }
 }
 
