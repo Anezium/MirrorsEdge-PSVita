@@ -14,13 +14,13 @@
 #include "vita/post_lut.h"
 
 namespace amr { namespace vita {
-// ME enables the level's directional haze unless sun_haze_off.flag is set. bloom.flag enables glare. With both
+// ME enables directional haze and glare by default. sun_haze_off.flag and bloom_off.flag disable them. With both
 // off, and height_fog too, nothing of this file runs and no memory is taken.
 inline bool sun_haze = false, bloom = false;
 // keep_depth.flag, to measure only: store the depth of the scene each frame, as both need, and draw nothing with it.
 inline bool keep_depth = false;
 
-// effects_cheap.flag: each effect that is on is drawn in its cheap way, with the same look.
+// ME uses the cheap passes by default. effects_cheap_off.flag selects the full passes unless uber_post is on.
 inline bool effects_cheap = false;
 // Opt-in until the console has measured the merged passes.
 inline bool uber_post = false;

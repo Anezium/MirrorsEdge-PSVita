@@ -75,7 +75,6 @@ A picture nearer to the PC. Cost on the graphics chip, COMPUTED at 0.13 ms for a
 - Why it is off: MEASURED on the console on 2026-12-28 in the Mall, its picture takes a block of 256 KiB of video memory and the
   counter falls by one MiB. The last page of light then goes to main memory, whose free count fell to -2 MiB in play. It can be on once
   the pools split that page.
-- Not run on a console.
 - One product for a curve of four lines is not exact: 2 steps of 255 on average where more than .7 is left, 4.5 over all.
   It is set for a middle grey. A white surface of which little is left is up to 30 steps too dark.
 - An edge of the picture is as wide as four pixels in the fog. Glass and smoke get the fog of what lies behind them. The

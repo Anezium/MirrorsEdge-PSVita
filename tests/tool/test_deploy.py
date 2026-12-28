@@ -1059,6 +1059,20 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.release()
         self.assertEqual((self.root / "out/eboot.bin").read_text(), "one")
 
+    def test_cook_key_tracks_effective_scene_options(self):
+        cooks = self.root / "work/cooks"
+        with unittest.mock.patch.dict(os.environ, SCENE_OPTIONS="--srgb-textures"):
+            self.release()
+            self.config["env"] = {"SCENE_OPTIONS": "--srgb-textures"}
+            self.release()
+            self.assertEqual(cooks.read_text().count("cooked"), 1)
+            self.config["env"]["SCENE_OPTIONS"] = "--srgb-textures --max-diffuse 256"
+            self.release()
+            self.assertEqual(cooks.read_text().count("cooked"), 2)
+            self.config["env"]["SCENE_OPTIONS"] = ""
+            self.release()
+            self.assertEqual(cooks.read_text().count("cooked"), 3)
+
     def test_cook_runs_again_only_when_its_tools_or_files_changed(self):
         cooks = self.root / "work/cooks"
         self.release()

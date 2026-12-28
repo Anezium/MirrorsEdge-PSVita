@@ -138,8 +138,8 @@ measurements remain open.
 | 8 | E1, E4, E5, E6 | −32 | 0 |
 
 `still-picture` remains on the two seas. The `moving_surfaces` marker in
-`material-graph.tsv` identifies a stored UV transform. With `moving_surfaces.flag`
-the renderer slides the whole baked tile in the existing pass. The scene files already
+`material-graph.tsv` identifies a stored UV transform. The renderer slides the whole baked tile
+in the existing pass by default. `moving_surfaces_off.flag` stops it. The scene files already
 contained speeds of 0.02 and 0.02/9 tiles per second respectively on the base commit.
 This cannot reproduce the individual layers moving in opposite directions. The lift
 news screens have a stationary frame, so scrolling the entire texture would move the

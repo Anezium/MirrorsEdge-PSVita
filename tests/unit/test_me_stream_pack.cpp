@@ -5,6 +5,31 @@
 #include "../../tools/me_stream_pack.cpp"
 #undef main
 
+TEST(me_stream_pack_diffuse_reserve_after_bloom_and_fog) {
+    amrtest::TempDir tmp{"me-diffuse-XXXXXX"};
+    const auto layout = tmp.path + "/spans.tsv", scores = tmp.path + "/scores.tsv";
+    std::ofstream{scores};  // test the baseline without promotions
+    auto fits = [&](unsigned video, bool fog) {
+        std::ofstream spans(layout);
+        for (unsigned i = 0; i < PoolCount; ++i) spans << "P 0\n";
+        spans << "B 0 " << video << "\nB 1 0\nB 2 1048576\nI tile 1 64 0\n";
+        spans.close();
+        try { diffuse_plan(layout.c_str(), scores.c_str(), fog); }
+        catch (const std::runtime_error& e) {
+            CHECK(std::string(e.what()) == "128 baseline fails diffuse reserve");
+            return false;
+        }
+        return true;
+    };
+    // Haze-only spans must cover the extra light storage, one texture block,
+    // the objectives page and another two MiB. Fog takes a separate block.
+    constexpr auto minimum = 512 * 1024 + 256 * 1024 + 3 * MiB;
+    CHECK(fits(minimum, false));
+    CHECK(!fits(minimum - 1, false));
+    CHECK(!fits(minimum, true));
+    CHECK(fits(minimum + 256 * 1024, true));
+}
+
 TEST(me_stream_pack_level_pack_mips) {
     amrtest::TempDir tmp{"me-vlp-mips-XXXXXX"};
     const fs::path root(tmp.path);

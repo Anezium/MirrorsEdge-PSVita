@@ -8,7 +8,7 @@
    "cook": ["0+1", "1+2", "2+3", "3+4", "4+5", "5+6"],
    "rows": ["0", "1", "2", "3", "4", "5", "6"],
    "row_file": "tools/routes/kate.level-sets.txt",
-   "free": [82313216, 27262976, 54517760],
+   "free": [81788928, 27262976, 54517760],
    "ahead": "tools/routes/kate.stream-ahead.txt",
    "play": {"route": "tools/routes/kate.route", "console": "tools/routes/kate.console-stream.txt", "from": "kates_convoy", "end": "Atrium_soft_cp", "seed": 1}
   }

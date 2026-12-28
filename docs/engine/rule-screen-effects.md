@@ -21,7 +21,8 @@ slow time, the flash, the long fall and the blur of a scene. The scripts drive t
 - **Slow time**: the scene times (1, 1.2, 1.75), as strongly as the time is slow, before the colour curves. It goes into the
   colour table. The exposure is measured after it, as on the PC, which measures inside its tone mapping (0x012d64e0 calls 0x012d37e0).
 - **Flash of a full slow time**, 1.5 s: a spot in the middle and a blue glow toward the edges, stronger over what is bright. One
-  more step in the 240x136 picture of light (`ChargedTerms`). Needs `effects_cheap.flag`.
+  more step in the 240x136 picture of light (`ChargedTerms`). Requires the cheap passes, enabled by default.
+  `effects_cheap_off.flag` disables them unless `uber_post.flag` is set.
 - **Long fall**, above 2000 units in a second: a copy of the picture, pulled to the upper left by two slow clouds and mixed in as
   strongly as she is fast. The clouds are so wide that the processor makes them at the corners of a grid of 48x27
   (`FallTerms`). One draw over the finished picture.
