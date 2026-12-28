@@ -6,7 +6,8 @@ and what is behind it when the surface is transparent.
 
     me_image_check --scenes <chapter dir> --captures <private dir> \
       --cameras tools/image_check/flight_office.tsv \
-      --exceptions tools/image_check/flight_office_exceptions.tsv --report out.tsv
+      --exceptions tools/image_check/flight_office_exceptions.tsv --report out.tsv \
+      --data <game data> --plain <dir with <zone>/plain> --chapter SP01b
 
 Exit code 1 means a surface is further from the PC than 0.15 of the display
 range, or 0.03 worse than its exception. Exit code 2 is an input error.
@@ -31,9 +32,24 @@ It reads the cooked colours, light and blending on the PC. It does not run the
 GXM shaders, so captures of the console are still needed. It has no sky, normal
 maps, specular, reflections, dynamic light, particles or bloom.
 
-It has no colour curve either. In E6 and E7 the last pass of the PC game raises
-the contrast a lot: a surface at .35 here is near .5 on the PC, and one at .1 is
-near 0. Many exceptions of `flight_end_exceptions.tsv` come from that.
+With `--data` each pixel gets the haze toward the sun, then the colour curve of the PC game: the tone mapping,
+desaturation and curve of the volume that holds the camera, by the code that `me_path_view` uses (`tools/me_view_grade.h`).
+The game adds the haze after the scene, by the depth of the solid surface behind the pixel. The exception lists hold only
+with both, and the last line of the output says if they were there. In E6 and E7 the curve raises the contrast a lot.
+The same cook on 28 December 2026:
+
+| List | | Mean gap | Surfaces over 0.15 |
+|---|---|---:|---:|
+| `flight_end`, 148 surfaces | without | 0.113 | 37 |
+| | curve | 0.071 | 20 |
+| | haze and curve | 0.059 | 16 |
+| `flight_office`, 81 surfaces | without | 0.095 | 15 |
+| | curve | 0.081 | 8 |
+| | haze and curve | 0.081 | 8 |
+
+The haze explains the dark front on the left of `st1_plaza`: four of its five materials went from 0.158 to 0.248 down to
+0.004 to 0.015. The curve also showed surfaces that had passed without it. Their reasons give both colours, and say
+"not explained" where nobody knows the cause.
 
 Decals go through the functions of the console (`src/vita/decal.h`): its curve, its two kinds and its pull toward the
 eye. The rows of a decal judge the decal and the surface under it together: when that surface is an exception, look at it

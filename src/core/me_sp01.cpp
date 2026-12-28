@@ -2186,7 +2186,25 @@ void Session::select_checkpoint(Object* start) {
     if (!weight || !active || weight->pk != PropKind::Int || active->pk != PropKind::Int)
         throw std::runtime_error("invalid checkpoint weight fields");
     std::memcpy(state_.manager->props + active->offset, start->props + weight->offset, sizeof(int32_t));
+    pass_levels();
     if (checkpoint_observer_) checkpoint_observer_(active_checkpoint());
+}
+
+// A level that only earlier checkpoints have is behind the player. One that no checkpoint has can still come.
+void Session::pass_levels() {
+    const auto* now = chapter_->checkpoint(active_checkpoint());
+    if (!streaming || !now) return;
+    std::vector<uint8_t> comes(chapter_->zones.size()), was(chapter_->zones.size());
+    for (const auto& cp : chapter_->checkpoints) (&cp < now ? was : comes)[cp.zone] = 1;
+    streaming->set_passed([comes, was, spec = chapter_](const std::string& level) {
+        bool passed = false;
+        for (size_t i = 0; i < comes.size(); ++i) {
+            if ((!comes[i] && !was[i]) || !contains(spec->zones[i], level)) continue;
+            if (comes[i]) return false;
+            passed = true;
+        }
+        return passed;
+    });
 }
 
 void Session::tutorial_action(Object* op, int input) {

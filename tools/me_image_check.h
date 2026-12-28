@@ -19,6 +19,7 @@
 #include "core/me_waves.h"
 #include "core/mesh.h"
 #include "core/texture.h"
+#include "me_view_grade.h"
 #include "vita/decal.h"
 #include "vita/scene_file.h"
 
@@ -253,6 +254,14 @@ inline Frame shade(const vita::SceneData& scene, const TextureSource& texture, c
     return out;
 }
 
+// The game draws its haze after the scene, by the depth of the solid surface: glass in front takes the haze of what is behind it.
+inline void add_haze(const MeHaze& haze, const Camera& cam, Frame& frame) {
+    if (!haze.shown()) return;
+    const HazeRays rays(haze, cam, frame.w, frame.h);
+    for (int i = 0; i < frame.w * frame.h; ++i)
+        rays.add(i % frame.w, i / frame.w, frame.complete(i) ? &frame.layers[i].back().depth : nullptr, &frame.rgb[size_t(i) * 3]);
+}
+
 struct Surface {
     std::string material;
     int pixels = 0;
@@ -264,8 +273,9 @@ struct Surface {
 // The nearest surface owns a pixel. Pixels beside another draw are left out,
 // since the PC filters and blurs edges, and so are those without anything
 // opaque behind them: the sky is not part of a scene.
+// `grade`: the colour curve of the PC at the camera. Without it the picture ends with the exponent.
 inline std::vector<Surface> compare(const vita::SceneData& scene, const Frame& frame, const Camera& cam,
-                                    const std::vector<float>& pc, int min_pixels) {
+                                    const std::vector<float>& pc, int min_pixels, const MePostSettings* grade = nullptr) {
     struct Sum { int n = 0; double pc[3]{}, ours[3]{}; };
     std::map<int, Sum> draws;
     std::map<std::string, std::map<std::string, int>> stacks;
@@ -276,9 +286,13 @@ inline std::vector<Surface> compare(const vita::SceneData& scene, const Frame& f
         if (d < 0 || owner(x - 1, y) != d || owner(x + 1, y) != d || owner(x, y - 1) != d || owner(x, y + 1) != d) continue;
         auto& s = draws[d];
         ++s.n;
+        const float* light = &frame.rgb[size_t(i) * 3];
+        float shown[3];
+        if (grade) graded(*grade, light, cam.exposure, cam.gamma, shown);
+        else for (int k = 0; k < 3; ++k) shown[k] = std::pow(std::clamp(light[k] * cam.exposure, 0.f, 1.f), 1 / cam.gamma);
         for (int k = 0; k < 3; ++k) {
             s.pc[k] += pc[size_t(i) * 3 + k];
-            s.ours[k] += std::pow(std::clamp(frame.rgb[size_t(i) * 3 + k] * cam.exposure, 0.f, 1.f), 1 / cam.gamma);
+            s.ours[k] += shown[k];
         }
         if (frame.layers[i].size() > 1) {
             std::string stack;

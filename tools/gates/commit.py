@@ -158,7 +158,7 @@ def check_images(work, rows, verdict):
             if r["camera"].startswith("#") or r.get("state") is None:
                 continue
             seen[r["camera"]] = seen.get(r["camera"], 0) + 1
-            if r["state"].strip() == "red":
+            if r["state"].strip() == "RED":
                 bad.setdefault(r["camera"], []).append(r["material"])
     for r in rows:
         if r["kind"] != "image":

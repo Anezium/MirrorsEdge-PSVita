@@ -1,16 +1,9 @@
 # camera	material	error	reason
-office_entry	P_SP01.Instances.MI_OfficeCeilingTiles_03	0.190	85 pixels. Seen since the cameras have the field of view of the captures, and red with the bake before the highlights too: PC 0.89 0.80 0.21, before 0.66 0.59 0.27, now 0.70 0.63 0.28
 office_stairs	i_Office.BSPMaterials.M_OfficeBrushedMetal_01	0.532	darker than the PC; specular and reflections are not cooked
 office_stairs	P_SP01.Instances.M_OfficeRailings_01B	0.312	darker than the PC; the highlight follows the view there. Seen since the cameras have the field of view of the captures, and red with the bake before the highlights too: PC 0.48 0.48 0.39, before 0.15 0.14 0.08, now 0.17 0.17 0.09
-office_stairs	P_SP01.BSPMaterials.M_SP01_FloorTexture_02	0.192	not examined
-office_stairs	P_SP01.BSPMaterials.M_OfficePlasterWall_05	0.191	Seen since the cameras have the field of view of the captures, and red with the bake before the highlights too: PC 0.70 0.68 0.59, before 0.67 0.63 0.54, now 0.78 0.75 0.63
-office_stairs	P_SP01.BSPMaterials.M_SP01_ConcreteWall_01	0.177	Seen since the cameras have the field of view of the captures, and red with the bake before the highlights too: PC 0.83 0.81 0.66, before 0.64 0.63 0.52, now 0.65 0.64 0.53
-office_stairs	P_SP01.Materials.M_OfficeWindows_01	0.160	not examined
-office_landing	i_Office.BSPMaterials.M_OfficeBrushedMetal_01	0.369	darker than the PC; specular and reflections are not cooked
+office_stairs	P_SP01.BSPMaterials.M_SP01_FloorTexture_02	0.229	too light: PC 0.42 0.42 0.33, ours 0.63 0.63 0.56. Not examined
+office_stairs	P_SP01.BSPMaterials.M_OfficePlasterWall_05	0.221	135 pixels, too light: PC 0.70 0.68 0.59, ours 0.92 0.89 0.79. Not examined
+office_landing	i_Office.BSPMaterials.M_OfficeBrushedMetal_01	0.368	darker than the PC; specular and reflections are not cooked
 office_landing	P_SP01.Instances.M_OfficeRailings_01B	0.352	darker than the PC; specular and reflections are not cooked
-office_landing	P_SP01.Decals.MD_OfficeGlassStripes	0.168	what is behind the glass. Seen since the cameras have the field of view of the captures, and red with the bake before the highlights too: PC 0.73 0.77 0.51, before 0.58 0.60 0.45, now 0.58 0.60 0.45
-office_landing	P_SP01.BSPMaterials.M_SP01_ConcreteWall_01	0.157	not examined
-office_landing	P_SP01.BSPMaterials.M_SP01_CeilingTiles_06	0.153	not examined
-office_desk	P_SP01.SP01_PopePlatform_01.M_PopePlatformMetal_01	0.371	darker than the PC; specular and reflections are not cooked
-office_desk	P_SP01.SP01_DisplayCase_01.M_SP01_DisplayCase_01	0.246	not examined
-office_desk	P_SP01.Instances.M_Blinds_01	0.230	not examined
+office_desk	P_SP01.SP01_PopePlatform_01.M_PopePlatformMetal_01	0.397	darker than the PC; specular and reflections are not cooked
+office_desk	P_SP01.Instances.MI_OfficeCeilingTiles_08	0.170	too dark: PC 0.49 0.71 0.21, ours 0.32 0.58 0.09. It needs about 1.4 times more light. Not explained

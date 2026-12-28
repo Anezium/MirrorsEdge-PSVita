@@ -13255,6 +13255,43 @@ void interrupt_preparation(bool death, bool ready) {
             if (p->name() == target) CHECK_EQ(p->late_bodies(), 0u);  // keep_bodies foresaw all that the arrival reads
     });
 }
+// A hint stays in the list to the end of the chapter, and its trigger can stay as long. A level that only the checkpoints
+// behind the player have is not prepared again, neither after a start further on nor after a death.
+TEST(me_flight_a_level_behind_the_player_is_not_prepared_again) {
+    at_flight_lift([&](FlightLift& lift) {
+        auto& stream = *lift.session.story().streaming;
+        stream.set_slice_units(512);
+        std::map<std::string, std::string> files;
+        for (const auto& zone : std::filesystem::directory_iterator(std::getenv("ME_FLIGHT_STAGE")))
+            if (std::filesystem::is_directory(zone.path() / "plain"))
+                for (const auto& file : std::filesystem::directory_iterator(zone.path() / "plain"))
+                    if (file.path().extension() == ".upk") files.emplace(file.path().stem().string(), file.path().string());
+        stream.set_package_files(files);
+        CHECK(!stream.level_loaded("Escape_Off_Art") && !stream.level_loaded("Escape_St1_Art"));
+        CHECK(stream.prepare_after("Escape_R1-St1_Spt", "Escape_Off_Art"));
+        CHECK(stream.prepare_after("Escape_R1-St1_Spt", "Escape_St1_Art"));
+        const auto play = [&](int ticks) {
+            for (int i = 0; i < ticks; ++i) {
+                lift.w.set_bool(lift.pc, "bGodMode", true);
+                lift.ticks(1);
+            }
+        };
+        const auto begun = [&](const char* level) {
+            const auto lines = stream.activation_report();
+            return std::count_if(lines.begin(), lines.end(), [&](const auto& line) {
+                return line.find("stream ahead ") == 0 && line.find(std::string(level) + " begin") != line.npos;
+            });
+        };
+        play(400);
+        CHECK_EQ(begun("Escape_Off_Art"), 0);
+        CHECK_EQ(begun("Escape_St1_Art"), 1);
+        CHECK(lift.w.event(lift.pawn(), "Suicide"));
+        lift.ticks(100);
+        play(400);
+        CHECK_EQ(begun("Escape_Off_Art"), 0);
+        CHECK_EQ(begun("Escape_St1_Art"), 2);
+    });
+}
 // reads_after_show: the package of a level ahead is not read in the tick that shows its trigger, nor in the next.
 TEST(me_flight_package_ahead_can_wait_after_a_show) {
     struct Restore { bool was = reads_after_show; ~Restore() { reads_after_show = was; } } restore;

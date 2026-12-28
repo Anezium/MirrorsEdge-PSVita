@@ -74,6 +74,58 @@ TEST(me_image_check_applies_exposure_and_ignores_open_sky) {
     CHECK(compare(scene, shade(scene, no_texture, cam, 32, 18), cam, pc, 1).empty());
 }
 
+// The last pass of the PC: a wall of .36 has .6 before the curve, and this curve makes .7 of it.
+TEST(me_image_check_goes_through_the_colour_curve_of_the_camera) {
+    Camera cam;
+    cam.gamma = 2;
+    auto scene = room();
+    scene.draws.pop_back();
+    std::fill_n(scene.materials[0].loi_color, 3, .36f);
+    MePostSettings curve;
+    for (auto& row : curve.slope) std::fill_n(row, 3, 2.f);
+    for (auto& row : curve.intercept) std::fill_n(row, 3, -.5f);
+    const std::vector<float> pc(32 * 18 * 3, .7f);
+    const auto frame = shade(scene, no_texture, cam, 32, 18);
+    CHECK_NEAR(compare(scene, frame, cam, pc, 1)[0].error, .1f, 1.e-3f);
+    CHECK_NEAR(compare(scene, frame, cam, pc, 1, &curve)[0].error, 0, 1.e-3f);
+    CHECK_NEAR(compare(scene, frame, cam, pc, 1, &curve)[0].ours[1], .7f, 1.e-3f);
+
+    // The exposure comes before the curve: a quarter of the light at four times the exposure is the same picture.
+    std::fill_n(scene.materials[0].loi_color, 3, .09f);
+    cam.exposure = 4;
+    CHECK_NEAR(compare(scene, shade(scene, no_texture, cam, 32, 18), cam, pc, 1, &curve)[0].error, 0, 1.e-3f);
+}
+
+// The PC adds the haze after the scene, by the depth of the solid surface (0x012cd960).
+TEST(me_image_check_adds_the_haze_toward_the_sun) {
+    Camera cam;
+    cam.gamma = 2;
+    auto scene = room();
+    scene.materials[1].loi_color[0] = .01f;  // the card lets the wall through
+    scene.materials[1].loi_color[1] = 60;
+    MeHaze haze;
+    haze.on = true;
+    haze.sun[0] = 1.e6f;  // straight ahead
+    haze.color[0] = 1, haze.color[1] = .5f;
+    haze.angle_curve = haze.distance_curve = 1;
+    haze.distance_divider = 1000;
+    haze.angle_high = haze.close_high = haze.far_high = haze.multiplier = 1;
+    haze.far_distance = 5000;
+    auto frame = shade(scene, no_texture, cam, 33, 19);
+    const int middle = 9 * 33 + 16, corner = 0;
+    add_haze(haze, cam, frame);
+    // 100 units of 1,000, although the card stands at 50. The corner looks 49 degrees aside: longer ray, less sun, the same product.
+    CHECK_NEAR(frame.rgb[middle * 3], .35f, 1.e-4f);
+    CHECK_NEAR(frame.rgb[middle * 3 + 1], .30f, 1.e-4f);
+    CHECK_NEAR(frame.rgb[middle * 3 + 2], .25f, 1.e-4f);
+    CHECK_NEAR(frame.rgb[corner * 3], .35f, 1.e-4f);
+
+    haze.sun[0] = -1.e6f;  // behind her
+    frame = shade(scene, no_texture, cam, 33, 19);
+    add_haze(haze, cam, frame);
+    CHECK_NEAR(frame.rgb[middle * 3], .25f, 1.e-4f);
+}
+
 namespace {
 // A decal in the plane of a wall of that light. The picture holds the root of the factor (vita/decal.h).
 vita::SceneData wall_with_decal(float light, uint32_t kind) {

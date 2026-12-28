@@ -161,7 +161,7 @@ class CommitGate(unittest.TestCase):
     def test_each_camera_of_each_list_is_compared(self):
         self.put("image-end.tsv", "camera\tmaterial\tstate\ndoor\tM1\tok\n")
         self.assertRed("image-absent", "image/end/roof")
-        self.put("image-end.tsv", "camera\tmaterial\tstate\ndoor\tM1\tok\nroof\tM2\tred\n")
+        self.put("image-end.tsv", "camera\tmaterial\tstate\ndoor\tM1\tok\nroof\tM2\tRED\n")
         self.assertRed("image-red", "image/end/roof")
 
     def test_the_cast_is_the_one_of_this_cook(self):

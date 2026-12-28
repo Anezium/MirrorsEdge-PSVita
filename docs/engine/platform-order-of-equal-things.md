@@ -54,7 +54,8 @@ Equal plays, not speed. The cost on the Vita is not measured.
 - OPEN: which of two faces in one place the PC game takes. It keeps the first of its walk through the tree of the mesh, nearer
   child first, and of several things the one that its octree gave last. MEASURED beside the PC functions with 15,000 lines and
   moves in four levels: the order of our tree parts from it in 701 contacts, the order of the package in 740, the order of the
-  package inside each mesh in 710. No simple order is the one of the game, so ours stays.
+  package inside each mesh in 710. No simple order is the one of the game, so ours stays. A contact at the start against a start
+  inside is no tie and is settled: [the leaf decides](rule-box-meets-a-triangle.md).
 - Every collision file has to be cooked again.
 - The sorts of `src/vita` still leave equals to the library. They are part of the picture and were not looked at one by one.
 - A double from the library is left where the result is rounded to a float.

@@ -66,9 +66,10 @@ See `me_material_graph_fresnel_and_highlight_share_the_view` and `me_material_gr
 ## Limits and reuse
 - Five views of 82 get worse by more than .005. Two of them say nothing about this rule. `j15` (+.054): the glass door is open on the PC
   and shut in the cooked scene. `st1_b3` (+.026): the wall and the door, two materials, were both too light by the same factor of 1.23
-  before the change, so the exposure noted for that capture is probably wrong. The wall has no blue in its DiffuseColor, yet the PC shows
+  before the change. With the colour curve an exposure of 1.0 brings the door to .064, but not the walls: the exposure is not the
+  whole cause. The wall has no blue in its DiffuseColor, yet the PC shows
   .27 of it; the highlight gives .10. `i06`, `i15` and `i18` lose .007 to .011: a baked colour cannot follow the view.
 - The floor of the lobby, railings and brushed metal stay too dark: their highlight points at the windows.
 - SP00 has its own cook (`me_cook_scene`) and does not change.
 - Not seen on a console yet.
-- `me_image_check` has no colour curve, so its gaps for E6 and E7 are not those of the screen. Use `me_path_view --data ... --surfaces`.
+- `me_image_check` had no colour curve before 28 December 2026, so older gaps for E6 and E7 are not those of the screen. It has one with `--data`, and the haze.

@@ -230,5 +230,6 @@ private:
     bool prepare_arrivals(const Levels& levels, uint64_t deadline = 0);
     bool ask_ahead(uint64_t deadline = 0);
     void select_checkpoint(Object* start);
+    void pass_levels();
 };
 }  // namespace amr::sp01
