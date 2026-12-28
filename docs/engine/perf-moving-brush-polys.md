@@ -2,8 +2,8 @@
 title: Stage moving brush polygons with the streamed meshes
 kind: perf
 scope: engine
-status: proposed
-commits: [5d940b1b]
+status: host-proven
+commits: [f5db32c8]
 files: [src/core/streaming.cpp, src/core/streaming.h, tests/unit/test_streaming.cpp]
 games: [Mirror's Edge]
 ---
@@ -23,7 +23,7 @@ Only non-static blocking volume instances in the same package qualify. Binding s
 The departure_dependencies_moving_brush case compares a cold bind with a staged bind, checks the tagged prefix, and compares all bytes before and after releasing the staged image.
 
 ## Gain
-Host target is zero card requests during the staged bind. Vita frame times have not been measured.
+On the host the 840-byte export took one 65,536-byte read during a cold bind and zero during the staged bind. Vita frame times have not been measured.
 
 ## Limits and reuse
 This applies to UE3 levels with a separate Polys export. A level can still exhaust the worker budget.
