@@ -1636,6 +1636,36 @@ TEST(me_material_graph_remove_surface_imports) {
     }
 }
 
+TEST(me_material_graph_valve_uses_runner_colour_and_emits_from_the_painted_surface) {
+    auto dir = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) { amrtest::skip("needs ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+    Linker lk;
+    load(lk, dir, {});
+    auto* material = lk.find("P_Pipes.Valve_01.M_Valve_01_SK", "Material");
+    CHECK(material);
+    if (!material) return;
+    Settings settings;
+    const Vec paint{.2f,.4f,.7f,1.f};
+    settings.colours["loi_color"] = paint;
+    for (float strength : {0.f,.5f,1.f}) {
+        settings.runner = strength;
+        auto p = Compiler(material,settings).compile(MaterialBlend::Opaque);
+        CHECK(p.complete() && p.runner && p.color >= 0);
+        if (!p.complete() || p.color < 0) continue;
+        // A black albedo and specular mask isolate the floor in the paint branch.
+        std::vector<float> black(4 * 4 * 3);
+        std::vector<ads::Plane> images(p.textures.size(), ads::Plane(encode_linear_bc1("black",black,4,4)));
+        std::vector<Vec> regs;
+        CHECK(p.evaluate(Streams{},images,regs));
+        const auto& base = regs.at(p.color);
+        if (strength > 0) CHECK(p.glow >= 0);
+        for (int k = 0; k < 3; ++k) {
+            CHECK_NEAR(base[k],strength * .6f * paint[k],.001f);
+            if (p.glow >= 0) CHECK_NEAR(regs.at(p.glow)[k],strength * .1f * base[k],.001f);
+        }
+    }
+}
+
 TEST(me_material_graph_boat_skyline_reflects_into_authored_cube_axes) {
     auto dir = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
     if (!dir) { amrtest::skip("needs ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
