@@ -174,7 +174,7 @@ inline Frame shade(const vita::SceneData& scene, const TextureSource& texture, c
                                 [&](int n, float u, float v) {
                                     float s[4];
                                     image.sample(u, v, s);
-                                    return s[kind.kind == beam::Kind::Cone && n ? 3 : 1];
+                                    return s[beam::channel(kind.kind,n)];
                                 });
                             for (int k = 0; k < 3; ++k) layer.rgb[k] = m.loi_color[k] * light;
                         } else {

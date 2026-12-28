@@ -1082,7 +1082,7 @@ struct Cook {
         const ads::Plane one(source(p.textures.at(m.first.texture), max_diffuse));
         const bool cone = m.light.kind == beam::Kind::Cone;
         std::optional<ads::Plane> two;
-        if (cone) two.emplace(source(p.textures.at(m.second.texture), max_diffuse));
+        if (!beam::shaft(m.light.kind)) two.emplace(source(p.textures.at(m.second.texture), max_diffuse));
         auto image = beam::pack_layers(one, m.first.channel, two ? &*two : nullptr, m.second.channel);
         image.clamp_v = m.first.clamp_v;
         mat.texture_index = store(image, "Beam-" + sha256_hex(texture_digest(image)) + ".vtex", info, false);
@@ -1090,7 +1090,9 @@ struct Cook {
         std::copy(m.color.begin(), m.color.end(), mat.loi_color);
         char text[96];
         std::snprintf(text, sizeof text, " beam %s wall=%g eye=%g strength=%g",
-                      cone ? "cone" : m.light.kind == beam::Kind::Card ? "card" : "shaft",
+                      cone ? "cone" : m.light.kind == beam::Kind::Plane ? "plane" :
+                      m.light.kind == beam::Kind::AnimatedPlane ? "animated-plane" :
+                      m.light.kind == beam::Kind::Card ? "card" : "shaft",
                       m.light.wall, m.light.eye, m.light.strength);
         rule += text;
         ++beam_materials;
@@ -1543,7 +1545,8 @@ struct Cook {
         } else draw.material_index = material(mat,vertex,shaded,loi_actor,mesh,first,count);
         const bool is_beam = scene.materials.at(draw.material_index).is_beam();
         const bool gradient = vertex_emission.count(draw.material_index) != 0;
-        if (is_beam) beam_draws.push_back(scene.draws.size());
+        if (is_beam && !beam::plane(beam::unpack(scene.materials.at(draw.material_index).flags).kind))
+            beam_draws.push_back(scene.draws.size());
         if (glows_only(mat) || is_beam) glowing_slots.insert(draw.material_index);
         const auto& info = materials.at(mat);
         // PC BSP vertices also carry UV1 (FVert shadow-map coordinates).

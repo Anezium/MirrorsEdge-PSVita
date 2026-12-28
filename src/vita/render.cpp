@@ -2660,12 +2660,14 @@ bool Renderer::create_light_shaders(LogFn log) {
         {"tex_beam_v", beam_slow ? "tex_beam_slow_f" : "tex_beam_f", 0xf},
         {beam_slow ? "tex_beam_v" : "tex_beam_noise_v", beam_slow ? "tex_beam_noise_slow_f" : "tex_beam_noise_f",
          beam_slow ? 0x1fu : 0x3fu},
-        {nullptr, "tex_add_f", 0x4}, {nullptr, "tex_waves_f", 0xc4}};
+        {nullptr, "tex_add_f", 0x4}, {nullptr, "tex_waves_f", 0xc4},
+        {"tex_beam_v", "tex_beam_plane_f", 0x1f}};
+    static_assert(std::size(programs) == sizeof(added_) / sizeof(added_[0]));
     const struct { const char* name; unsigned offset; SceGxmAttributeFormat format; uint8_t count; } inputs[] = {
         {"aPosition", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3}, {"aRoom", 12, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4},
         {"aFrame", 16, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 4}, {"aWalls", 20, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}};
     const auto param = [](const Program& p, const char* name) { return sceGxmProgramFindParameterByName(p.gxm, name); };
-    for (int i = 0; i < 4; ++i) {
+    for (size_t i = 0; i < std::size(programs); ++i) {
         auto& kind = added_[i];
         if (kind.fs) continue;
         const auto& names = programs[i];
@@ -2716,7 +2718,8 @@ bool Renderer::bind_added_light(const SceneMaterial& material, int slot, const f
     const bool beam = material.is_beam();
     const auto light = me::beam::unpack(material.flags);
     const auto sheet = beam || slot < 0 ? std::nullopt : me::waves::read(material.name);
-    const auto& kind = added_[sheet ? 3 : !beam ? 2 : light.kind == me::beam::Kind::Cone ? 0 : 1];
+    const auto& kind = added_[sheet ? 3 : !beam ? 2 : light.kind == me::beam::Kind::Cone ? 0 :
+                              me::beam::plane(light.kind) ? 4 : 1];
     if (!kind.fs) return false;
     float moved[16];
     if (delta) scene_matrix_multiply(wvp, delta, moved);
@@ -2753,7 +2756,8 @@ bool Renderer::bind_added_light(const SceneMaterial& material, int slot, const f
         const float gain = me::beam::shaft_gain(light);
         set(LightShaders::kCamera, 4, place);
         set(LightShaders::kFade, 4, me::beam::fades(light).data());
-        set(LightShaders::kScroll, 4, me::beam::scroll(seconds).data());
+        const double time = me::beam::plane(light.kind) ? surface_time_ : seconds;
+        set(LightShaders::kScroll, 4, me::beam::scroll(time).data());
         set(LightShaders::kGain, 1, &gain);
     }
     sceGxmSetFragmentTexture(context_, kind.sampler, slot >= 0 ? &textures_[size_t(slot)].gxm : &white_texture_);

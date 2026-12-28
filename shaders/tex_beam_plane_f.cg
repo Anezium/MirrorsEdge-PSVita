@@ -1,0 +1,35 @@
+// Masked planes after tex_beam_v. Neither graph samples scene depth.
+// Green holds the side mask, alpha holds the noise sampled once or twice.
+// Exact inverse of encodeXbox for a code of 0 to 255: where no light falls the frame keeps its value.
+float3 decodeFrame(float3 code)
+{
+    return max(max(code*(1.0/1023.0), (code-32.0)*(1.0/511.5)),
+               max((code-64.0)*(1.0/255.75), (code-128.0)*(1.0/127.875)));
+}
+float3 encodeXbox(float3 x)
+{
+    return saturate(min(min(x*(1023.0/255.0), x*(511.5/255.0)+32.0/255.0),
+                        min(x*(255.75/255.0)+64.0/255.0, x*(127.875/255.0)+128.0/255.0)));
+}
+__nativecolor __regformat unsigned char4 main(
+            float4 vView : TEXCOORD0,
+            float4 vRoom : TEXCOORD1,
+            float4 vRay : TEXCOORD2,
+            __regformat unsigned char4 frame : FRAGCOLOR,
+            uniform sampler2D tex,
+            uniform float4 uLight,   // colour times exposure, strength
+            uniform float4 uFade,    // inverse eye range, unused, animated, eye bias
+            uniform float4 uScroll)
+{
+    float u = vRay.w, v = vView.w;
+    float side = tex2D(tex, float2(u, v)).g;
+    float noise = tex2D(tex, float2(u * 0.3f, v * 0.01f) + uFade.z * uScroll.xy).a;
+    float second = tex2D(tex, float2(u * 0.2f, v * 0.01f) + uScroll.zw).a;
+    noise *= lerp(1.0f, second, uFade.z);
+    float facing = 1.0f - 2.0f * pow(1.0f - saturate(normalize(vView.xyz).z), 0.8f);
+    float eye = saturate(uFade.x * vRoom.w + uFade.w);
+    float shape = u * (1.0f - u) * v * (1.0f - v) * (1.0f - v);
+    float light = saturate(uLight.w * facing * eye * shape * side * noise);
+    float3 sum = encodeXbox(decodeFrame(float3(frame.rgb)) + uLight.rgb * light);
+    return unsigned char4(unsigned char3(sum * 255.0f + 0.5f), frame.a);
+}

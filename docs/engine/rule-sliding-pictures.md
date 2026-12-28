@@ -104,6 +104,23 @@ is no eligible draw, no intermediate colour target, or fewer than two scenes fre
   cutout material with no mask connected, and the older rule for those keeps the plain texture. It is drawn as before: same
   flags, same texture, and that texture has no transparent texel (0 of 16384), so nothing is cut that the PC draws.
 
+### Host check of the moving waterfall
+
+The chapter 2 waterfall uses a 256 × 256 image baked from 32 moments. Its single transform adds 0.05 to U
+per second. For each triangle of the first section, sample the actual UV streams at 136 barycentric points
+`((i+1/3)/16, (j+1/3)/16)` with nonnegative integers i+j < 16. Compare the filtered alpha of the tile with
+the retail opacity graph compiled at that time, using the same 128-pixel source limit and the same view settings.
+The table gives absolute opacity error over 53,856 samples per time.
+
+| Seconds | Still mean | Moving mean | Moving maximum | Moving error above 1/255 |
+|---:|---:|---:|---:|---:|
+| 0 | .011231 | .011231 | .182765 | 17,360 |
+| 1 | .011119 | .014180 | .233979 | 21,379 |
+| 4 | .012607 | .015281 | .303136 | 21,915 |
+
+The averaged image already differs at time zero. Moving the whole image increases the mean error at both later
+times. This measures material inputs before blending. It leaves screen-space parity unproven, so the switch stays off.
+
 ## Limits and reuse
 - One baked picture can follow only one transform. The six independently sliding layers of the chapter 2
   waterfall share a speed. The displacement bake uses a front-facing view with depth behind the surface

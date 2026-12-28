@@ -1,15 +1,16 @@
 ---
-title: Compute beams of light per pixel and add them to the decoded frame
+title: Compute cones, shafts and masked planes of light per pixel
 kind: rule
 scope: engine-in-game-file
 status: host-proven
 commits: [85b834f5, 7c4a4a93, bccd8e2c, c1eaef49, 7845c880, 6c2c9825, d5880fcb]
-files: [src/core/me_beam.h, tools/me_beam_material.h, tools/me_diffuse_material.h, tools/me_sp01_cook.cpp, src/vita/render.cpp, src/vita/beam_sides.h, src/vita/level_resident.cpp, shaders/tex_beam_f.cg, shaders/tex_beam_noise_v.cg, shaders/tex_beam_noise_f.cg, shaders/tex_add_f.cg, tools/me_beam_half.h, tools/me_beam_cost.cpp]
+files: [src/core/me_beam.h, tools/me_beam_material.h, tools/me_diffuse_material.h, tools/me_sp01_cook.cpp, src/vita/render.cpp, src/vita/beam_sides.h, src/vita/level_resident.cpp, shaders/tex_beam_f.cg, shaders/tex_beam_noise_v.cg, shaders/tex_beam_noise_f.cg, shaders/tex_beam_plane_f.cg, shaders/tex_add_f.cg, src/vita/scene_app.cpp, tools/me_path_view.h, tools/me_image_check.h, tests/unit/test_me_beam.cpp, tests/unit/test_me_material_graph.cpp, tools/me_beam_half.h, tools/me_beam_cost.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
 In the corridors and the office of Flight, pale wedges with hard diagonal edges hung in the air beside the lamps and
 over the doors. They did not match the light on the walls. Every zone of Flight had them.
+In chapter 4, overlapping planes washed out the renovation site and the station, especially the left side in E7.
 
 ## Cause
 A lamp has a cone of light in the air: a plain mesh with an additive material. The cook had no translation for additive
@@ -26,8 +27,8 @@ exposure. The PC does not use those UVs. It computes the cone per pixel:
 Shafts through windows (`Godray_Generic_Animated`) use two moving layers of noise with the same two fades.
 
 ## Change
-- **Recognition.** The cook evaluates the material graph and compares numbers with the three formulas (cone, shaft,
-  card). No material name is involved. A value without an exact code is refused with a diagnostic, never rounded.
+- **Recognition.** The cook evaluates the material graph and compares numbers with the cone, shaft, card and two
+  masked plane formulas. No material name is involved. A value without an exact code is refused with a diagnostic, never rounded.
 - **Depth.** A tile renderer cannot read the depth of the scene inside its own pass. The cook measures the free room
   along the three axes at each vertex, and the pixel program walks the eye ray to the nearest wall of that room.
 - **Through a wall.** Half of a cone or more can be behind the wall that it lights. Rooms are measured from the side of
@@ -44,6 +45,26 @@ Shafts through windows (`Godray_Generic_Animated`) use two moving layers of nois
 A program can read the frame only if it is compiled with `shark_init` (compiler extensions), an entry point marked
 `__nativecolor` with a `__regformat` output and a `FRAGCOLOR` input, and is created with
 `SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED` and no blend info.
+
+### Masked planes
+
+The chapter 4 graphs have no DepthBiasedAlpha. Requiring it for every beam left both on the first texture at 12%.
+These planes still depth-test against the scene. The cook skips the room measurement and uses wall code zero only
+for kinds 4 and 5. Both use the same 24-byte vertex and a single linear texture with the side mask in green and
+noise in alpha. Both source samples read green. The PC graph multiplies
+
+- the mask at (u,v) by `u (1-u) v (1-v)²`,
+- `1 - 2 (1 - saturate(N·V))^0.8` and `saturate((depth - 10) / 200)`,
+- the noise and gain below, then clamps opacity and multiplies by the emission colour.
+
+| Material | Noise | Gain | Linear emission |
+|---|---|---:|---|
+| `M_FX_RenCo_Godray_01` | fixed at (0.3u, 0.01v) | 1 | (2, 1.7, 1) |
+| `Godray_GenericPlane_02_Animated_SoftYellow` | product of the two scrolling reads used by shafts | 10 | (1, .85, .5) |
+
+The two gains come from 0.5 × 1 × 2 and 1 × 2 × 5. The inner clamp on the mask cannot engage on the unit square
+because `u (1-u) v (1-v)` is at most 1/16. The animated plane reads the world clock independently of the switches
+for moving surfaces and particles. The mask stays fixed. Both host readers and `tex_beam_plane_f` use the same channels.
 
 ### Cost of the pixels
 In the corridor of the Office (ticks 434 to 474) two shafts cover 1.3 screens, in up to four layers. On the console 40
@@ -89,6 +110,34 @@ other draws, hold the frame and the room. Batching and levels of detail copy the
 must copy bytes 12 to 23 of these vertices and the material flags without a change.**
 
 ## Proof
+### Masked planes in chapter 4
+
+`me_beam_masked_planes_match_retail_opacity_and_colour` failed to match both instances on the old cook.
+With `ME_MATERIAL_CAMPAIGN_PLAIN`, it compares packed parameters against the retail graph on seeded test textures
+at four times, five depths and five angles. Across 3,200 samples per material the largest absolute linear RGB
+errors were 5.59e-9 for RenCo and 5.96e-8 for SoftYellow, before texture compression.
+`me_beam_masked_planes_keep_the_side_mask_and_the_authored_clock` checks edges, facing, depth, time and channel selection.
+
+The scene cook produced four plane draws in each of E2 through E6 and E13, and five animated planes in each
+of E7 and E8. The same graph test over chapters 2, 6, 7 and 9 found no matches among 61, 58, 37 and 62 distinct
+additive material paths respectively. Other godray graphs keep their own diagnostics.
+
+At 640 × 360, `me_path_view` with horizontal FOV 85.424°, exposure 1, gamma 2 and time zero gave the following
+means over RGB bytes. The two views aim at the planes from points along the route. With the two materials omitted
+the before and after images were byte-identical across five views.
+
+| Zone | Eye | Yaw, pitch in radians | Before | After | Changed pixels |
+|---|---|---|---:|---:|---:|
+| E2 | -3263 -12100 6457 | -0.9213788, 0.0471822 | 144.894 | 88.546 | 221,526 |
+| E7 | 2500 -13420 -1192 | -1.2277724, 0.2556616 | 228.738 | 130.825 | 223,402 |
+
+These are host deltas. There was no matching PC capture or console run. The host level-of-detail comparison flagged
+57 pixels on a concrete block before and 43 on a blue generator after. The same 43 generator pixels differ with
+the planes omitted in both builds. The new GXP compiled in Vita3K alongside byte-identical controls
+`tex_beam_v` and `tex_add_f`. Recook the scenes and use the matching renderer for kinds 4 and 5.
+
+### Cones, shafts and cards
+
 Unit tests `me_beam_` (`me_beam_goes_on_behind_a_wall` for the rest of a cone), `me_material_graph_additive_light_is_emission_times_opacity` and
 `me_path_view_beam_fades_before_a_wall_that_its_room_knows`, all with made-up data.
 

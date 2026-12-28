@@ -1189,7 +1189,7 @@ private:
         SceGxmFragmentProgram* fs = nullptr;
         const SceGxmProgramParameter* in[2][kConstants]{};  // vertex program, pixel program: null where it has no use for one
         unsigned sampler = 0;
-    } added_[4];  // cone; shaft or card; baked, then sliding waves, after the vertex program of textured draws
+    } added_[5];  // cone, shaft/card, baked, sliding waves, masked plane
     bool create_light_shaders(LogFn log);
     void draw_loi_glow(const NpcMesh& mesh, float amount, const float* wvp, SceGxmCullMode front);
     void draw_npcs(const float* wvp, const Camera& camera, int material_pass, bool turned = false);

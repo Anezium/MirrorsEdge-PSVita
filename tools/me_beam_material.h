@@ -23,7 +23,7 @@ struct Layer { int texture = -1, channel = 0; bool clamp_u = false, clamp_v = fa
 struct Match {
     Light light;
     V3 color{};
-    Layer first, second;  // cone: fade along the beam, round spot. Others: the noise, twice.
+    Layer first, second;  // cone: fade, spot. Plane: side, noise. Shaft/card: noise twice.
 };
 
 // Repeatable numbers in 0..1.
@@ -55,7 +55,14 @@ inline std::optional<Match> match(const graph::Program& p) {
         if (fade) return {};
         fade = &n;
     }
-    if (!fade || p.code[fade->b].streams) return {};
+    if (fade && p.code[fade->b].streams) return {};
+    const bool masked_plane = !fade;
+    if (masked_plane) {
+        // Both images repeat and use the same filter. Only UV0 survives in a beam vertex.
+        if (p.textures.size() != 2 || p.code[p.coverage].streams != (graph::view_input | 1u)) return {};
+        for (const auto& n : p.code)
+            if (n.op == Op::Sample && (n.clamp_u || n.clamp_v || n.nearest)) return {};
+    }
 
     Dice dice;
     std::vector<ads::Plane> images;
@@ -86,11 +93,12 @@ inline std::optional<Match> match(const graph::Program& p) {
 
     Match m;
     std::copy_n(reg[p.emission].begin(),3,m.color.begin());
-    m.light.wall = reg[fade->b][0]*fade->value[0];
-    if (!(m.light.wall > 0)) return {};
+    m.light.wall = fade ? reg[fade->b][0]*fade->value[0] : 0;
+    if (fade && !(m.light.wall > 0)) return {};
     const int textures = int(images.size());
-    for (auto kind : {Kind::Cone,Kind::Shaft,Kind::Card}) for (int a=0;a<4*textures;++a) for (int b=0;b<4*textures;++b) {
-        if (kind != Kind::Cone && a != b) continue;
+    for (auto kind : {Kind::Cone,Kind::Shaft,Kind::Card,Kind::Plane,Kind::AnimatedPlane})
+    for (int a=0;a<4*textures;++a) for (int b=0;b<4*textures;++b) {
+        if (plane(kind) != masked_plane || (shaft(kind) && a != b) || (plane(kind) && a/4 == b/4)) continue;
         Layer layer[2]{{a/4,a%4},{b/4,b%4}};
         for (auto& k : layer) for (const auto& n : p.code) if (n.op == Op::Sample && n.b == k.texture) {
             k.clamp_u = n.clamp_u;
@@ -105,13 +113,15 @@ inline std::optional<Match> match(const graph::Program& p) {
             const float x = shade(l,s.pixel,sample,scroll(s.time));
             return std::abs(std::clamp(value,0.f,kind == Kind::Cone ? INFINITY : 1.f)-x) <= 2e-3f*std::max(x,.05f);
         };
-        // Close to a wall nothing is clamped, and the unknown numbers come out one by one.
+        // A small gap keeps the wall fade below saturation. Planes have no
+        // wall fade, so use a point near the side of the mask instead.
         Light l{kind,m.light.wall,1,1};
         Shot probe;
         bool found = false;
         for (int i=0;i<64 && !found;++i) {
             probe = shot();
             probe.pixel.view = {.36f,.48f,.8f};
+            if (plane(kind)) { probe.pixel.u = .1f; probe.pixel.v = .3f; }
             probe.pixel.gap = 1e-3f*l.wall;
             probe.pixel.depth = 1e7f;
             const float far = authored(probe);
@@ -133,7 +143,7 @@ inline std::optional<Match> match(const graph::Program& p) {
         m.light = l;
         // Nothing is clamped in a cone, nor in a weak shaft: 5 * v * (1-v)^2 stays under 20/27.
         // The strength is then part of the colour.
-        if (kind == Kind::Cone || l.strength <= 27.f/20) {
+        if (kind == Kind::Cone || (shaft(kind) && l.strength <= 27.f/20)) {
             for (auto& c : m.color) c *= l.strength;
             m.light.strength = 1;
         }

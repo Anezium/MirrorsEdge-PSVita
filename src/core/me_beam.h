@@ -23,7 +23,14 @@ enum class Kind : uint8_t {
     Cone = 1,   // two soft textures read at the reflection of the eye
     Shaft = 2,  // two moving layers of noise
     Card = 3,   // the same on a flat card, which also fades at its sides
+    Plane = 4,          // side mask and a fixed noise sample, no scene depth
+    AnimatedPlane = 5,  // side mask and two scrolling noise samples, no scene depth
 };
+
+inline bool plane(Kind k) { return k == Kind::Plane || k == Kind::AnimatedPlane; }
+inline bool shaft(Kind k) { return k == Kind::Shaft || k == Kind::Card; }
+// A second source image goes in alpha. Both scrolling samples address that same channel on a plane.
+inline int channel(Kind k, int layer) { return layer && !shaft(k) ? 3 : 1; }
 
 struct Light {
     Kind kind = Kind::Cone;
@@ -48,7 +55,7 @@ inline std::optional<uint32_t> pack(const Light& l) {
         return n >= 1 && n <= most && std::abs(x-n*unit) <= 1e-3f*x ? int(n) : 0;
     };
     const int wall = whole(l.wall,wall_unit,31), eye = whole(l.eye,eye_unit,15), strength = whole(l.strength,1,15);
-    if (!wall || !eye || !strength) return {};
+    if ((plane(l.kind) ? l.wall != 0 : !wall) || !eye || !strength) return {};
     return uint32_t(wall) << 8 | uint32_t(l.kind) << 13 | uint32_t(strength) << 16 | uint32_t(eye) << 20;
 }
 
@@ -59,7 +66,8 @@ inline Light unpack(uint32_t flags) {
 
 // What the renderer gives to the programs, besides colour and exposure.
 inline std::array<float,4> fades(const Light& l) {
-    return {1/l.eye, 1/l.wall, l.kind == Kind::Card ? 1.f : 0.f, -near_plane/l.eye};
+    return {1/l.eye, plane(l.kind) ? 0.f : 1/l.wall,
+            l.kind == Kind::Card || l.kind == Kind::AnimatedPlane ? 1.f : 0.f, -near_plane/l.eye};
 }
 
 // Strength of a shaft or a card with the constants of its shape, for shaders/tex_beam_noise_v.cg. Its pixels multiply
@@ -148,12 +156,22 @@ inline float gap(const V3& room, const V3& ray, float depth) {
 
 // Light added to the frame, before colour and exposure. `sample(layer, u, v)`:
 // for a cone, layer 0 is the fade along the beam and 1 the round spot; for the
-// others both are the noise. `moved` is the result of `scroll`.
+// planes they are the side mask and noise. Shafts and cards use noise twice. `moved` is the result of `scroll`.
 template<class Sample>
 float shade(const Light& l, const Pixel& p, Sample sample, const std::array<float,4>& moved = {}) {
     const float length = std::sqrt(dot(p.view,p.view));
     const V3 e{p.view[0]/length,p.view[1]/length,p.view[2]/length};
-    const float fade = std::clamp((p.depth-near_plane)/l.eye,0.f,1.f)*std::clamp(p.gap/l.wall,0.f,1.f);
+    const float eye = std::clamp((p.depth-near_plane)/l.eye,0.f,1.f);
+    if (plane(l.kind)) {
+        const float u = p.u, v = p.v;
+        const float facing = 1-2*std::pow(1-std::clamp(e[2],0.f,1.f),.8f);
+        const float shape = u*(1-u)*v*(1-v)*(1-v);
+        const float side = sample(0,u,v);
+        const float noise = l.kind == Kind::Plane ? sample(1,u*.3f,v*.01f)
+            : sample(1,u*.3f+moved[0],v*.01f+moved[1])*sample(1,u*.2f+moved[2],v*.01f+moved[3]);
+        return std::clamp(l.strength*facing*eye*shape*side*noise,0.f,1.f);
+    }
+    const float fade = eye*std::clamp(p.gap/l.wall,0.f,1.f);
     if (l.kind == Kind::Cone) {
         const float k = 1/std::sqrt(.85f*(e[2]+8));
         const float x = .5f-e[0]*k, y = .5f-e[1]*k;

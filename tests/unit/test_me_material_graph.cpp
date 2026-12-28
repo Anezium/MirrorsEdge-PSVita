@@ -7,6 +7,7 @@
 #include "test.h"
 #include "core/instance.h"
 #include "../../tools/me_diffuse_material.h"
+#include "../../tools/me_beam_material.h"
 #include "../../tools/me_bsp_chart.h"
 #include "../../tools/me_material_states.h"
 #include "../../tools/me_ad_material.h"
@@ -1207,6 +1208,68 @@ TEST(me_material_graph_convoy_tower_window_highlights) {
             CHECK_NEAR(reg.at(p.color)[k]-reg.at(sum.a)[k], dark ? .02073167 : .19970936, 1e-6);
     }
     CHECK_EQ(seen,2u);
+}
+
+TEST(me_beam_masked_planes_match_retail_opacity_and_colour) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+    struct Case { const char *map, *path; float gain; };
+    for (const auto& test : {
+            Case{"Subway_RenCo","i_SubWay.Godrays.M_FX_RenCo_Godray_01",1},
+            Case{"Subway_Stat","FX_LevelEffects.Materials.MI_FX_LevelFX_Light_Godray_GenericPlane_02_Animated_SoftYellow",10}}) {
+        Linker lk;
+        load(lk,dir,{test.map});
+        Object* mat=nullptr;
+        for (auto* o : lk.objects()) if (o && o->package && is_material_object(o) && o->path()==test.path) mat=o;
+        if (!mat) throw std::runtime_error(test.path);
+        const auto p=Compiler(mat).compile(MaterialBlend::Additive);
+        CHECK(p.complete() && p.textures.size()==2 && p.coverage>=0 && p.emission>=0);
+        const auto m=beam::match(p);
+        CHECK(m.has_value());
+        if (!m) continue;
+        const auto flags=beam::pack(m->light);
+        CHECK(flags.has_value());
+        if (!flags) continue;
+        const auto light=beam::unpack(*flags);
+        CHECK_EQ(light.wall,0.f);
+        CHECK_EQ(light.eye,200.f);
+        CHECK_EQ(light.strength,test.gain);
+        CHECK_EQ(m->first.channel,1);
+        CHECK_EQ(m->second.channel,1);
+        auto changed=p;
+        for (auto& node : changed.code) if (node.op==Op::Fresnel) node.value[0]=1;
+        CHECK(!beam::match(changed));
+        changed=p;
+        changed.coverage=changed.emit({Op::Multiply,changed.coverage,changed.emit({Op::Vertex})});
+        CHECK(!beam::match(changed));
+        // Use different texels and times from the cook's probes. Compare the packed
+        // parameters with the original pins before texture compression.
+        beam::Dice dice{0x712be501u};
+        std::vector<ads::Plane> images{beam::made_up_texture(dice),beam::made_up_texture(dice)};
+        const auto sample=[&](int i,float u,float v) {
+            const auto& layer=i ? m->second : m->first;
+            return images.at(layer.texture).sample(u-std::floor(u),v-std::floor(v),layer.channel);
+        };
+        std::vector<Vec> reg;
+        float worst=0;
+        int count=0;
+        for (float time : {0.f,1.25f,71.f,239.f}) for (float depth : {10.f,11.f,110.f,210.f,900.f})
+            for (float z : {-.3f,.5f,.58f,.8f,1.f}) for (int i=0;i<32;++i) {
+                beam::Pixel q{{std::sqrt(1-z*z),0,z},dice(),dice(),depth,i%2 ? 0.f : 500.f};
+                Streams uv{};
+                uv[0]={q.u,q.v};
+                Look look{{-q.view[0],0,z,0},q.gap,time};
+                CHECK(p.evaluate(uv,images,reg,std::max(z,0.f),scalar(1),depth,&look));
+                const float a=beam::shade(light,q,sample,beam::scroll(time));
+                for (int k=0;k<3;++k) {
+                    const float error=std::abs(reg[p.color][k]-m->color[k]*a);
+                    CHECK(error<2e-5f);
+                    worst=std::max(worst,error);
+                }
+                ++count;
+            }
+        std::printf("    %s %d samples, max linear RGB error %.9g\n",test.map,count,worst);
+    }
 }
 
 TEST(me_material_graph_bsp_rejects_folded_and_fast_layers) {
