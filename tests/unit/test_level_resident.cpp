@@ -186,6 +186,35 @@ TEST(me_stream_mall_rejects_the_extra_user_light_page) {
     CHECK(pools.placement(Light, {19 * page_size, page_size}) == Memory::User);
 }
 
+TEST(me_stream_partial_light_page_uses_both_remaining_banks) {
+    // Measured SP05 capacities with the timed display mip and chapter-wide looks.
+    Header h;
+    h.capacity[Vertex] = 44806608;
+    h.capacity[Index] = 8828708;
+    h.capacity[Texture] = 10770816;
+    h.capacity[Light] = 81920000;
+    h.capacity[Lod] = 11590553;
+    LevelBudget p;
+    p.free[0] = {81 * MiB - haze_video};
+    p.free[1] = {26 * MiB};
+    p.free[2] = {50 * MiB + haze_user_released};
+    BudgetAllocator memory(p);
+    Pools pools(memory);
+    const bool fits = admit(h, p, memory, pools);
+    CHECK(fits);
+    if (!fits) return;
+    const auto tail = 19 * page_size;
+    CHECK(pools.placement(Light, {tail, 2 * MiB}) == Memory::Contiguous);
+    CHECK(pools.placement(Light, {tail + 2 * MiB, MiB/8}) == Memory::Video);
+    CHECK(!pools.claim(Light, {tail + 2 * MiB - 16, 32}));
+    CHECK_EQ(memory.available(Memory::Video) - objectives_video, 2359296u);
+    CHECK_EQ(memory.available(Memory::User), 663552u);
+    p.free[1] = {25 * MiB};
+    BudgetAllocator tight(p);
+    Pools rejected(tight);
+    CHECK(!admit(h, p, tight, rejected));
+}
+
 TEST(me_stream_objectives_leave_a_mib_after_light_page_spill) {
     auto profile = flight_estimate();
     profile.video_limit = 80 * MiB;

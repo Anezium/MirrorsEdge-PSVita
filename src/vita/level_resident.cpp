@@ -170,7 +170,7 @@ bool Pools::allocate(unsigned pool, uint32_t first, uint32_t bytes, Memory memor
 
 bool Pools::init(const Header& h, size_t video_limit, bool phy_lights, Log log) {
     if (!blocks_.empty()) return false;
-    blocks_.reserve(6 + h.capacity[Light]/page_size);
+    blocks_.reserve(7 + h.capacity[Light]/page_size);
     const auto* cap = h.capacity;
     const uint32_t fixed = rounded(cap[Index], MiB/4) + rounded(cap[Texture], MiB/4);
     if (fixed > video_limit || !allocate(Vertex, 0, cap[Vertex], Memory::User) ||
@@ -185,7 +185,16 @@ bool Pools::init(const Header& h, size_t video_limit, bool phy_lights, Log log) 
         auto video = rounded(bytes, MiB/4);
         if (video <= video_limit && allocate(Light, p, bytes, Memory::Video)) video_limit -= video;
         else if (!(phy_lights && allocate(Light, p, bytes, Memory::Contiguous)) &&
-                 !allocate(Light, p, bytes, Memory::User)) return false;
+                 !allocate(Light, p, bytes, Memory::User)) {
+            // The pack aligns each light image to its power-of-two size.
+            // No image in a partial page can straddle the half-page line.
+            // Try this only after all whole-block placements have failed.
+            constexpr auto half = page_size / 2;
+            if (!phy_lights || bytes <= half || bytes == page_size ||
+                rounded(bytes - half, MiB/4) > video_limit ||
+                !allocate(Light, p, half, Memory::Contiguous) ||
+                !allocate(Light, p + half, bytes - half, Memory::Video)) return false;
+        }
     }
     if (log) {
         char line[160];

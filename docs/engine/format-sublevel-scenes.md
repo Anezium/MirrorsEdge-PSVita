@@ -199,3 +199,18 @@ index counts, centers, LOD selection and every submitted corner. Changing one ve
 bit failed the corner check. The Heat and Jacknife pairs matched 11,626,077 and
 11,570,805 corners respectively. The [pool estimates](platform-level-residency.md)
 include the larger LOD lists from the reduced sharing of welded ranges.
+
+## Last light page when the whole block will not fit
+With the timed display mip and all chapter looks the Mall pack needs 10,770,816 texture bytes
+and 81,920,000 light bytes. The last light page needs 2 MiB plus 128 KiB. No single bank could
+take that page after the usual reservations. The packer aligns each light image to its power-of-two
+size. In a partial 4 MiB page the largest image is at most 2 MiB and cannot cross the midpoint.
+After all three whole-block attempts fail, the loader can put the first half in contiguous memory
+and the tail in video memory within the same cap. Full pages, the pack format and the objectives
+reserve stay unchanged.
+
+The host regression me_stream_partial_light_page_uses_both_remaining_banks failed on the whole
+allocation. It checks both placements and rejects one MiB less contiguous memory. The SP05 pack
+has 87 aligned light images and none crosses the split. The host budget leaves 2,359,296 video
+bytes after objectives and 663,552 user bytes after stacks, with zero contiguous bytes left.
+These figures assume the configured free spans. A console run still needs to check fragmentation.
