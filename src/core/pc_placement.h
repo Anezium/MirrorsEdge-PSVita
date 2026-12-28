@@ -39,6 +39,8 @@ struct PcHullSpace {
     PcHullSpace() = default;
     PcHullSpace(const PcMatrix& component, const Vec3& scale);
     Vec3 local(const Vec3& world) const;
+    Vec3 local_to_faces(const Vec3& world) const;  // the same sum in the order of 0x00db0b00, for the triangles of a mesh
+    Vec3 reach(const Vec3& half) const;            // half the size of the box around a box of the world
     Vec3 world(const Vec3& local) const;
     Vec3 world_normal(const Vec3& n) const;  // of length 1
     // The PC tests balls, boxes and capsules only when the scale is the same along the three axes (0x00dd450a).

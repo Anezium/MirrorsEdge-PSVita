@@ -172,6 +172,27 @@ Vec3 PcHullSpace::local(const Vec3& p) const {
             ((p.z * axes[2].z + p.y * axes[1].z) + p.x * axes[0].z) + origin.z};
 }
 
+Vec3 PcHullSpace::local_to_faces(const Vec3& p) const {
+    Vec3 out = local(p);
+    out.x = ((p.y * axes[1].x + p.z * axes[2].x) + p.x * axes[0].x) + origin.x;
+    return out;
+}
+
+Vec3 PcHullSpace::reach(const Vec3& half) const {  // 0x00dba0a6..0x00dba108, 0x0116ec80
+    const float side[3] = {half.x, half.y, half.z};
+    float out[3];
+    for (int k = 0; k < 3; ++k) {
+        const auto at = [&](int corner) {
+            const auto of = [&](int i) { return (corner >> i & 1 ? side[i] : -side[i]) * (&axes[i].x)[k]; };
+            return ((of(1) + of(0)) + of(2)) + (&origin.x)[k];
+        };
+        float low = at(0), high = low;
+        for (int corner = 1; corner < 8; ++corner) low = std::fmin(low, at(corner)), high = std::fmax(high, at(corner));
+        out[k] = (high - low) * .5f;
+    }
+    return {out[0], out[1], out[2]};
+}
+
 Vec3 PcHullSpace::world(const Vec3& p) const {
     return {((p.x * forth[0].x + p.y * forth[1].x) + p.z * forth[2].x) + forth[3].x,
             ((p.z * forth[2].y + p.y * forth[1].y) + p.x * forth[0].y) + forth[3].y,

@@ -3,6 +3,7 @@
 // ALC3 disk records and host-only cook input. All disk references are indices.
 #include "bsp_check.h"
 #include "collision.h"
+#include "hull_check.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -56,24 +57,16 @@ struct Node {
     uint32_t count() const { return link >> kCountShift; }
 };
 // `section`: the element of the mesh that a kDOP triangle belongs to, 0 for the others.
-// `leaf`: the last four bits of the number of its kDOP leaf. A leaf has at most kKdopLeaf triangles, one after the other.
+// split(): the shape of the kDOP tree of the PC. Its leaves follow each other in the order of the package. The first triangle
+// of a leaf has the height of the node that divides it from the leaf before, the others and the first of all have 0.
 struct Triangle {
     uint16_t vertex[3], ordinal;
-    uint8_t source : 4, leaf : 4;
-    uint8_t section;
+    uint8_t source : 4, split_low : 4;
+    uint8_t section : 7, split_high : 1;
+    uint32_t split() const { return split_low | uint32_t(split_high) << 4; }
+    void set_split(uint32_t height) { split_low = height & 15, split_high = height >> 4 & 1; }
 };
-constexpr uint32_t kKdopLeaf = 15;
-inline bool same_leaf(const Triangle& a, const Triangle& b) {
-    return a.leaf == b.leaf && (a.ordinal > b.ordinal ? a.ordinal - b.ordinal : b.ordinal - a.ordinal) < kKdopLeaf;
-}
-// Whether the walk of a box through the kDOP tree of the PC (0x00dba660) ends with `a` and not with `b`. A leaf keeps the
-// earliest of its triangles, and a start inside counts as -1. A node is entered only while its box is met before the
-// best time. A contact at the start therefore ends the walk: a later leaf cannot replace it, not even with a start inside.
-template<class Answer> bool box_walk_keeps(const Answer& a, const Triangle& ta, const Answer& b, const Triangle& tb) {
-    const auto when = [](const Answer& x) { return x.kind == Answer::Inside ? -1.f : x.time; };
-    if (when(a) <= 0.f && when(b) <= 0.f && !same_leaf(ta, tb)) return ta.ordinal < tb.ordinal;
-    return when(a) != when(b) ? when(a) < when(b) : ta.ordinal < tb.ordinal;
-}
+constexpr uint32_t kMostSplit = 31, kMostSection = 127, kKdopLeaf = 5;
 struct Mesh {
     uint8_t hash[16];
     uint32_t vertex, vertices, triangle, triangles, node, nodes;
@@ -93,6 +86,19 @@ struct Part {
     Part(const uint8_t* bytes, const Mesh& mesh)
         : vertices(reinterpret_cast<const Vec3*>(bytes)), nodes(reinterpret_cast<const Node*>(vertices + mesh.vertices)),
           triangles(reinterpret_cast<const Triangle*>(nodes + mesh.nodes)) {}
+};
+// A box that moves against the triangles of a mesh, in the space of the mesh. `reach`: half the size of the box around it there.
+struct MovingBox { const Vec3 (&axes)[3]; Vec3 from, to, half, reach; };
+// The kDOP tree of the PC over the triangles of one mesh, made again from their split(). Making it reads the whole mesh.
+struct FaceTree {
+    const Triangle* of = nullptr;  // the triangles it was made for
+    std::vector<uint16_t> at;      // place of each in `of`, by its number in the package
+    std::vector<Node> nodes;       // depth first. A leaf counts its triangles and has the number of the first, the others that of
+                                   // the second child. Empty: the cook left no tree.
+    FaceTree() = default;
+    FaceTree(const Part& part, uint32_t triangles);
+    // The walk of the PC (0x00dbab60): the contact it ends with and its place in `of`, UINT32_MAX for none.
+    void walk(const Part& part, const MovingBox& box, HullAnswer* met, uint32_t* which) const;
 };
 struct Instance {
     Box box;
@@ -209,7 +215,7 @@ struct HullLists {
     bool add(const LocalHull& hull);  // false: more than the counts can say
 };
 
-struct LocalTriangle { Vec3 p[3]; CollisionSource source; uint8_t section = 0, leaf = 0; };
+struct LocalTriangle { Vec3 p[3]; CollisionSource source; uint8_t section = 0, split = 0; };
 struct Placement {
     uint32_t first_id, count, local_mesh;
     float matrix[12];

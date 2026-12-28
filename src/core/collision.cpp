@@ -33,6 +33,7 @@
 #include "pose_blocks.h"
 #include "me_navigation.h"
 #include "object_set.h"
+#include <functional>
 #include <map>
 #include <optional>
 #include <tuple>
@@ -102,7 +103,7 @@ struct MeshData {
         int32_t a = 0, b = 0, c = 0;
         CollisionSource source = CollisionSource::StaticMesh;
         uint8_t section = 0;
-        uint8_t leaf = 0;  // number of its leaf in the kDOP tree, the last four bits
+        uint8_t split = 0;  // of the kDOP tree, see alc3::Triangle
     };
     std::vector<PrimTri> tris;   // kDOP, indices into verts
     std::vector<PrimTri> prims;  // convex/box/sphere, indices into prim_verts
@@ -546,6 +547,33 @@ bool read_bulk(const uint8_t* d, size_t n, size_t pos, Bulk* b, bool big_endian 
 // Collision source parsing
 // ---------------------------------------------------------------------------
 
+// Heights of the nodes that divide the leaves of a kDOP tree (alc3::Triangle). A node holds its box, whether it is a leaf, then
+// its two children, or how many triangles and the first of them. False when the leaves are not in the order of the triangles.
+bool read_kdop_splits(Reader& r, size_t at, uint32_t nodes, uint32_t triangles, std::vector<uint8_t>* out) {
+    out->assign(triangles, 0);
+    uint32_t next = 0, visited = 0;
+    const std::function<int(uint32_t)> height = [&](uint32_t i) -> int {
+        if (i >= nodes || visited++ >= nodes) return -1;
+        r.seek(at + size_t(i) * 32 + 24);
+        const auto is_leaf = r.u32();
+        const uint32_t a = r.u16(), b = r.u16();
+        if (is_leaf) {
+            if (!a || a > alc3::kKdopLeaf || b != next || a > triangles - next) return -1;
+            next += a;
+            return 0;
+        }
+        const int left = height(a);
+        const uint32_t middle = next;
+        const int right = left < 0 ? -1 : height(b);
+        const int own = 1 + std::max(left, right);
+        if (right < 0 || own > int(alc3::kMostSplit)) return -1;
+        (*out)[middle] = uint8_t(own);
+        return own;
+    };
+    if (!triangles) return true;
+    return height(0) >= 0 && next == triangles && r.ok();
+}
+
 // Both cooks use the first LOD0 position stream for the kDOP triangles.
 bool parse_pc_collision(Linker& lk, Package& pkg, const BodyTags& tags, MeshData* out,
                         bool material_only) {
@@ -583,25 +611,15 @@ bool parse_pc_collision(Linker& lk, Package& pkg, const BodyTags& tags, MeshData
     }
     out->verts.reserve(lod.vertices.size());
     for (const auto& v : lod.vertices) out->verts.push_back(v.pos);
-    // A node holds its box, whether it is a leaf, then for a leaf how many triangles and the first of them.
-    std::vector<bool> leaf_start(size_t(triangles.count), false);
-    for (int32_t i = 0; i < nodes.count; ++i) {
-        r.seek(nodes.data + size_t(i) * 32 + 24);
-        const auto is_leaf = r.u32();
-        const uint32_t count = r.u16(), first = r.u16();
-        if (!is_leaf || !count) continue;
-        if (count > alc3::kKdopLeaf || first + count > uint32_t(triangles.count)) return false;
-        leaf_start[first] = true;
-    }
-    uint32_t leaf = 0;
+    std::vector<uint8_t> splits;
+    if (!read_kdop_splits(r, nodes.data, uint32_t(nodes.count), uint32_t(triangles.count), &splits)) return false;
     out->tris.reserve(size_t(triangles.count));
     r.seek(triangles.data);
     for (int32_t i = 0; i < triangles.count; ++i) {
-        leaf += leaf_start[size_t(i)];
         const auto a = r.u16(), b = r.u16(), c = r.u16(), section = r.u16();
         if (a >= out->verts.size() || b >= out->verts.size() || c >= out->verts.size() ||
             section >= lod.sections.size()) return false;
-        out->tris.push_back({a, b, c, CollisionSource::StaticMesh, uint8_t(section), uint8_t(leaf & 15)});
+        out->tris.push_back({a, b, c, CollisionSource::StaticMesh, uint8_t(section), splits[size_t(i)]});
     }
     return r.ok();
 }
@@ -1511,6 +1529,7 @@ void CollisionGeometry::clear() {
     mesh_parts_.clear();
     shared_meshes_.clear();
     hull_spaces_.reset();
+    face_trees_.reset();
     bsp_places_.clear();
     level_relocations_ = 0;
     level_block_.reset();
@@ -3287,6 +3306,15 @@ const alc3::ProjectionCache::Face& alc3::ProjectionCache::project(
 }
 
 struct CollisionGeometry::HullSpaces : std::unordered_map<const alc3::Instance*, PcHullSpace> {};
+struct CollisionGeometry::FaceTrees {
+    alc3::FaceTree kept[2];  // the last one first
+    const alc3::FaceTree& of(const alc3::Part& part, uint32_t triangles) {
+        if (kept[0].of == part.triangles) return kept[0];
+        std::swap(kept[0], kept[1]);
+        if (kept[0].of != part.triangles) kept[0] = alc3::FaceTree(part, triangles);
+        return kept[0];
+    }
+};
 
 // Where the hulls of an instance stand, as the PC works it out from the numbers of its actor and component.
 PcHullSpace CollisionGeometry::hull_space(const alc3::Instance& in, const Group& group) const {
@@ -3714,9 +3742,11 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             const PcHullSpace space = hull_space(in, group);
             if (space.valid) {
                 eligible &= ~kFaces;
-                const Vec3 from = space.local(start), to = space.local(add(start, motion));
+                const Vec3 from = space.local_to_faces(start), to = space.local_to_faces(add(start, motion));
+                const auto when = [](const HullAnswer& a) { return a.kind == HullAnswer::Inside ? -1.f : a.time; };
                 HullAnswer first;
                 uint32_t which = UINT32_MAX;
+                bool by_order = false, even = false;  // the answer hangs on the order in which the PC meets its leaves
                 visit_alc3(part.nodes, [&](const alc3::Box& box) { return in.project(box); }, intersects, [&](uint32_t begin, uint32_t count) {
                     for (uint32_t i = begin; i < begin + count; ++i) {
                         const auto& tri = part.triangles[i];
@@ -3724,13 +3754,22 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                         const Vec3 corner[3] = {positions[tri.vertex[0]], positions[tri.vertex[1]], positions[tri.vertex[2]]};
                         const auto met = box_triangle_check(corner, space.axes, from, to, extent);
                         if (met.kind == HullAnswer::Miss) continue;
-                        if (which == UINT32_MAX ? !(met.time < first.time) && met.kind != HullAnswer::Inside :
-                            !alc3::box_walk_keeps(met, tri, first, part.triangles[which])) continue;
+                        by_order |= met.kind == HullAnswer::Close || (when(met) <= 0.f && when(first) <= 0.f);
+                        if (which != UINT32_MAX && when(met) == when(first))
+                            even |= tri.section != part.triangles[which].section || dot(met.normal, first.normal) < .9999f;
+                        else if (when(met) < when(first)) even = false;
+                        if (which != UINT32_MAX && (when(met) > when(first) ||
+                            (when(met) == when(first) && part.triangles[which].ordinal < tri.ordinal))) continue;
                         first = met;
                         which = i;
                     }
                     return false;
                 });
+                if (by_order || even) {
+                    if (!face_trees_) face_trees_ = std::make_unique<FaceTrees>();
+                    const auto& tree = face_trees_->of(part, mesh.triangles);
+                    if (!tree.nodes.empty()) tree.walk(part, {space.axes, from, to, extent, space.reach(extent)}, &first, &which);
+                }
                 if (which != UINT32_MAX) {
                     const auto ordinal = part.triangles[which].ordinal;
                     const uint32_t rank = alc3::rank_at(view.rank, in.first_id + which);
@@ -5255,7 +5294,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
                             const bool flip = !kdop && flip_convex && t.source == CollisionSource::Convex;
                             local.push_back({{vertices[t.a], vertices[flip ? t.c : t.b],
                                               vertices[flip ? t.b : t.c]},
-                                             kdop ? CollisionSource::StaticMesh : t.source, t.section, t.leaf});
+                                             kdop ? CollisionSource::StaticMesh : t.source, t.section, t.split});
                         }
                     };
                     if (mask & 1) append(data->verts, data->tris, true);

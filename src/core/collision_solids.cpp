@@ -352,4 +352,125 @@ bool bsp_point(const View& view, const Vec3& at, const Vec3& half, Vec3* aside, 
     return w.solid;
 }
 
+FaceTree::FaceTree(const Part& part, uint32_t triangles) : of(part.triangles) {
+    const auto face = [&](uint32_t i) { return of[i].source == uint8_t(CollisionSource::StaticMesh); };
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < triangles; ++i) count += face(i);
+    at.resize(count);
+    bool divided = count && count <= kKdopLeaf;
+    for (uint32_t i = 0; i < triangles; ++i) {
+        if (!face(i)) continue;
+        if (of[i].ordinal >= count) return;  // the kDOP triangles come first in a mesh
+        at[of[i].ordinal] = uint16_t(i);
+        divided |= of[i].split() != 0;
+    }
+    if (!divided) return;
+    // The PC keeps the box of each node. It is the one around its triangles (docs/engine/rule-box-meets-a-triangle.md).
+    const auto make = [&](const auto& self, uint32_t first, uint32_t end) -> Box {
+        uint32_t middle = first, height = 0;
+        for (uint32_t i = first + 1; i < end; ++i)
+            if (const uint32_t split = of[at[i]].split(); split > height) height = split, middle = i;
+        const size_t own = nodes.size();
+        nodes.emplace_back();
+        Box box;
+        if (height) {
+            box = self(self, first, middle);
+            nodes[own].link = uint32_t(nodes.size());
+            box = unite(box, self(self, middle, end));
+        } else {
+            box.lo = box.hi = part.vertices[of[at[first]].vertex[0]];
+            for (uint32_t i = first; i < end; ++i)
+                for (const uint16_t v : of[at[i]].vertex) box = unite(box, {part.vertices[v], part.vertices[v]});
+            nodes[own].link = first | (end - first) << kCountShift;
+        }
+        nodes[own].box = box;
+        return box;
+    };
+    nodes.reserve(count);
+    make(make, 0, count);
+    nodes.shrink_to_fit();
+}
+
+namespace {
+struct FaceWalk {
+    const FaceTree& tree;
+    const Vec3* vertices;
+    const MovingBox& box;
+    Vec3 dir, inverse;
+    float best = 3.4028235e38f;
+    HullAnswer answer{};
+    uint32_t which = UINT32_MAX;
+
+    // 0x00db0dc0. `time`: 0 for a start inside.
+    bool meets(const Box& node, float* time) const {
+        const float lo[3] = {node.lo.x - box.reach.x, node.lo.y - box.reach.y, node.lo.z - box.reach.z};
+        const float hi[3] = {node.hi.x + box.reach.x, node.hi.y + box.reach.y, node.hi.z + box.reach.z};
+        const float from[3] = {box.from.x, box.from.y, box.from.z}, way[3] = {dir.x, dir.y, dir.z};
+        const float by[3] = {inverse.x, inverse.y, inverse.z};
+        float when[3] = {0.f, 0.f, 0.f};
+        bool outside = false;
+        for (int k = 0; k < 3; ++k) {
+            const bool below = lo[k] > from[k];
+            if (!below && !(from[k] > hi[k])) continue;
+            if (below ? 0.f >= way[k] : way[k] >= 0.f) return false;
+            when[k] = ((below ? lo[k] : hi[k]) - from[k]) * by[k];
+            outside = true;
+        }
+        *time = 0.f;
+        if (!outside) return true;
+        float t = when[0] >= when[1] ? when[0] : when[1];
+        if (!(t >= when[2])) t = when[2];
+        *time = t;
+        if (!(t >= 0.f && 1.f >= t)) return false;
+        for (int k = 0; k < 3; ++k) {
+            const float p = from[k] + way[k] * t;
+            if (!(p > lo[k] - .1f && hi[k] + .1f > p)) return false;
+        }
+        return true;
+    }
+    // 0x00dba660. Whether a triangle under this node gave a better answer.
+    bool node(uint32_t i) {
+        const Node& own = tree.nodes[i];
+        if (own.count()) return leaf(own.index(), own.count());
+        uint32_t near = i + 1, far = own.index();
+        float near_time, far_time;
+        bool near_met = meets(tree.nodes[near].box, &near_time), far_met = meets(tree.nodes[far].box, &far_time);
+        if (far_met && (!near_met || near_time > far_time)) {
+            std::swap(near, far);
+            std::swap(near_time, far_time);
+            std::swap(near_met, far_met);
+        }
+        bool found = near_met && best > near_time && node(near);
+        // Without an answer from the first child the PC asks the second one whatever its time is (0x00dba842).
+        if (far_met && (best > far_time || !found)) found |= node(far);
+        return found;
+    }
+    bool leaf(uint32_t first, uint32_t count) {
+        bool found = false;
+        for (uint32_t i = first; i < first + count; ++i) {
+            const auto* v = tree.of[tree.at[i]].vertex;
+            const Vec3 corner[3] = {vertices[v[0]], vertices[v[1]], vertices[v[2]]};
+            const auto met = box_triangle_check(corner, box.axes, box.from, box.to, box.half);
+            const float time = met.kind == HullAnswer::Inside ? -1.f : met.time;
+            if (met.kind == HullAnswer::Miss || !(best > time)) continue;
+            best = time;
+            answer = met;
+            which = tree.at[i];
+            found = true;
+        }
+        return found;
+    }
+};
+}
+
+void FaceTree::walk(const Part& part, const MovingBox& box, HullAnswer* met, uint32_t* which) const {
+    const Vec3 dir{box.to.x - box.from.x, box.to.y - box.from.y, box.to.z - box.from.z};
+    const auto inverse = [](float d) { return d != 0.f ? 1.f / d : 0.f; };
+    FaceWalk walk{*this, part.vertices, box, dir, {inverse(dir.x), inverse(dir.y), inverse(dir.z)}};
+    float time;
+    if (walk.meets(nodes[0].box, &time)) walk.node(0);
+    *met = walk.answer;
+    *which = walk.which;
+}
+
 }  // namespace amr::alc3

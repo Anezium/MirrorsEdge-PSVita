@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: host-proven
 commits: [a2efd55f, 99362a9e]
-files: [src/core/hull_check.cpp, src/core/hull_check.h, src/core/collision.cpp, tests/unit/test_hull_check.cpp, tests/unit/test_level_collision.cpp]
+files: [src/core/hull_check.cpp, src/core/hull_check.h, src/core/collision.cpp, src/core/collision_instanced.cpp, src/core/collision_instanced.h, src/core/collision_solids.cpp, src/core/pc_placement.cpp, tests/unit/test_hull_check.cpp, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -23,10 +23,21 @@ function for it (0x0102ece0), in the space of the mesh, and we had not taken it 
 - A start inside is a contact at time -1, before all others, with the normal against the move. It is none when the nearer side
   lies in front.
 
-The walk through the mesh keeps the earliest answer, and of equal ones the first triangle. A contact at the start ends the walk
-of the PC (READ, 0x00dba660): it enters a node only when it meets the box of the node before its best time. A start inside, time -1,
-wins only in the leaf that the PC is in, or when nothing touched at the start before it. So each triangle in the collision file
-has the last four bits of the number of its leaf, in bits of the source that were free, and `box_walk_keeps` compares by it.
+The mesh keeps the earliest answer. When the answer hangs on the order, `FaceTree::walk` goes through the kDOP tree as the PC does
+(READ, 0x00dbab60, 0x00dba660, 0x00db0dc0):
+- Of two children it asks the one whose box it meets first, and the left one when both are met at the same time.
+- It enters a box only when it meets the box before its best time. A contact at the start therefore ends the walk nearly always. The
+  exception is a second child whose brother gave nothing: the PC asks it whatever its time is (0x00dba842).
+- A triangle under a box that the move does not meet is never asked. A contact less than .0001 away can be nothing for that reason.
+- Inside a leaf the earliest triangle wins, a start inside with time -1.
+
+The order counts for a contact less than .0001 away, for two contacts at the start, and for equal times with another normal or
+another element. All other answers take the short way, by our own tree.
+
+The collision file holds the shape of the PC tree in five bits of each triangle that were free: the height of the node that divides
+its leaf from the leaf before. The boxes of the nodes are made again from the triangles. The files keep their size to the byte. A
+level keeps the trees of its last two meshes, about 18 bytes for each triangle.
+
 A box now names the element of the triangle it meets (0x00dba97f), as a line did before.
 
 ## Why it is safe
@@ -46,16 +57,26 @@ MEASURED with `sweep.py --only "mesh by its triangles"` in Stormdrain_All, 1,500
 
 The same with 800 moves each in Stormdrain_Std, Std_Art, StdP_Art and StdE_Art: 0 different. 96 of 100 answers have the same bits,
 the others are within .001. Of 19,500 further rows (seeds 22 and 31 to 36) 4 differ, each at the last bit of a limit. The element was missing in 249 of the box traces and wrong or missing in none now.
-The leaf came later. In 16,500 rows (moves 1, 2, 22, 34 to 36, traces 1, 22, 31 to 33) the rows with another normal went from 3 to 0. The
-one of trace 1 is the ring S_CanalSection_Curve_01: the PC reads one leaf, touches its floor at time 0 and stops. We took a
-triangle of a later leaf that the box began inside. One row stays, of seed 22: the PC meets the ring and we do not.
-Unit cases: `alc3_a_contact_at_the_start_ends_the_walk_through_the_mesh`, `hull_check_a_box_meets_one_triangle_like_the_pc` with nine answers of the
+
+The walk came later. A first rule, "the leaf with the lower number wins", was wrong: the reader of the PC functions ran the tree of
+its unit case in the emulator and got the other triangle. MEASURED against 0x00dbab60 in the emulator, on made meshes that put the
+box into the window of .0001 (50,280 rows, seeds 11 and 12, with the PC answer for each triangle): 0 rows differ, among them the
+14,287 where the PC meets nothing. The short way alone gives another answer in 1,966. In the storm drain, 16,500 rows (moves 1, 2, 22,
+34 to 36, traces 1, 22, 31 to 33): 0 different and 1 wrong element. With the first rule 1 contact was missing and 4 elements were
+wrong. The route of chapter 2 with new collision files writes the same 3,291 lines as before.
+MEASURED on the trees of all 641 packages of the campaign: 15,790 meshes, 4,527,264 nodes, each with its two children side by side
+and its leaves in the order of the triangles, 5 triangles in a leaf and 19 levels at the most.
+Unit cases: `alc3_a_box_walks_the_leaves_of_a_mesh_like_the_pc` with seven answers of the PC walk, `hull_check_a_box_meets_one_triangle_like_the_pc` with nine answers of the
 PC function, `alc3_contact_names_its_material`.
 
 ## Limits and reuse
-- Two triangles that are met at the same time: the PC keeps the first of its walk through the tree, which begins with the nearer
-  child. We take the first triangle of the package, also between two leaves that both touch at the start. In 1,500 traces against
-  all things 2 normals differ, each between two things and not inside one mesh.
+- Between two things that are met at the same time the order is still ours. In 1,500 traces against all things 2 normals differ, each
+  between two things and not inside one mesh.
+- 737 of the 4,527,264 nodes, in 134 meshes, have a box in the package that is not the one around their triangles, by .0056 at the most.
+- `box_triangle_check` gives the same bits as the PC in 97 to 98 of 100 rows of the storm drain. In the window of .0001 one step of a float
+  moves the time by a tenth, so there the triangle itself can answer otherwise: 2,132 of the made rows, by more than .0001 of the move.
+- PRICE, MEASURED on the Mac over the whole route of chapter 2 (29,423 ticks): 1,481 walks in 2.1 ms, the worst .022 ms, and 90 trees
+  made in 1.6 ms, the worst .096 ms. The heap at the peak grows by .07 MiB. The Vita is not measured.
 - A box that stands still still uses `triangle_box_overlap`.
 - It needs a collision cook with solids, and the revision of the core changes, so every collision file is cooked again.
 
