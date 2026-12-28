@@ -1476,6 +1476,26 @@ inline unsigned streams(const Program& p, int count) {
     return bound;
 }
 
+// A scalar texture mask times a constant colour is a separate light.
+// If the diffuse graph mixes UV sets, fitting one emission into its atlas
+// also lights the dark texels. Keep the mask on its own UV and add it
+// after the diffuse pass. Only accept a direct, single-channel sample.
+inline bool masked_light(const Program& p) {
+    if (!p.complete() || p.alpha >= 0 || p.color < 0 || p.glow < 0 || p.film || p.mirror ||
+        p.timed || p.rolls || p.fades || p.emitter || p.runner) return false;
+    const auto& mul = p.code[p.glow];
+    if (mul.op != Op::Multiply) return false;
+    int mask = mul.a, colour = mul.b;
+    if (p.code[mask].op == Op::Constant) std::swap(mask, colour);
+    const auto& channel = p.code[mask];
+    const auto& tint = p.code[colour];
+    if (tint.op != Op::Constant || tint.width != 3 || channel.op != Op::Mask || channel.width != 1) return false;
+    const auto& sample = p.code[channel.a];
+    if (sample.op != Op::Sample || p.code[sample.a].op != Op::Coord) return false;
+    const unsigned uv = p.code[p.color].streams;
+    return (uv & sample.streams) && (uv & ~sample.streams) && !(uv & (vertex_input | view_input));
+}
+
 // A colour painted on the mesh needs no UV chart. Only move a linear RGB
 // product to the vertices: an arbitrary function of interpolated colours
 // need not agree with the interpolation of that function.

@@ -391,6 +391,7 @@ struct Cook {
     std::map<std::tuple<Object*, bool, bool, Object*, unsigned, const RenderMesh*, unsigned, std::string>, int> slots;
     std::map<int, MaterialCoordinates> baked_uv;
     std::set<int> vertex_emission;
+    std::map<int, int> light_pass;  // diffuse slot to the independent emissive draw
     std::map<int, Stain> stains;  // by material: what its light charts are multiplied by
     // --pattern-size, --patterns: keep a pattern that repeats apart from what is spread over the surface, for all surfaces
     // where it works or for those of a list, with the size of each. See docs/engine/rule-pattern-apart.md.
@@ -1286,7 +1287,7 @@ struct Cook {
         if (!fresh) return it->second;
         if (ad.mask) ads.insert(obj);
         emission.push_back(ad.emission);
-        bool compiled = false;
+        bool compiled = false, separate_light = false;
         std::string rule;
         std::vector<MaterialState> states;
         std::optional<Tint> tint;
@@ -1414,7 +1415,16 @@ struct Cook {
                     least_emission = std::max(least_emission,most);
                 }
                 has_looks = !states.empty() || tint;
-                compiled = lower(info,tint ? tint->white : p,mesh,first,count,shaded,loi,mat,rule);
+                separate_light = mesh && !current_sheet && shaded && !lit && !loi && !has_looks &&
+                                 wearing.where.empty() && !decals.drawing && info.blend == MaterialBlend::Opaque &&
+                                 graph::masked_light(p);
+                if (separate_light) {
+                    auto diffuse = p;
+                    diffuse.glow = -1;
+                    compiled = lower(info,diffuse,mesh,first,count,true,false,mat,rule);
+                    if (!compiled) throw std::runtime_error(mat.name + ": cannot cook diffuse under masked emission");
+                    rule += " independent-emission";
+                } else compiled = lower(info,tint ? tint->white : p,mesh,first,count,shaded,loi,mat,rule);
                 if (!compiled) tint.reset();
                 if (tint) {
                     auto& scalars = tint->look.scalars;
@@ -1532,6 +1542,24 @@ struct Cook {
             scene.materials.push_back(std::move(entry));
             ++tinted;
         }
+        if (separate_light) {
+            auto light = p;
+            light.color = light.emission = p.glow;
+            light.glow = -1;
+            vita::SceneMaterial added;
+            added.name = obj->path() + ".EmissiveColor";
+            std::string how;
+            if (!lower_added(info,light,mesh,first,count,added,how))
+                throw std::runtime_error(added.name + ": cannot cook masked emission");
+            added.flags |= vita::kMaterialAdditive;
+            if (info.two_sided) added.flags |= vita::kMaterialTwoSided;
+            const int slot = int(scene.materials.size());
+            light_pass.emplace(it->second,slot);
+            glowing_slots.insert(slot);
+            rules.push_back("graph" + how);
+            emission.push_back(0);
+            scene.materials.push_back(std::move(added));
+        }
         least_emission = 0;
         has_looks = false;
         surface_light = .5f;
@@ -1542,7 +1570,7 @@ struct Cook {
               const std::vector<uint32_t>& indices, uint32_t first, uint32_t count, Object* mat,
               const Transform* pose, const MeLightMap* light = nullptr, int channel = 0,
               const RenderMesh* mesh = nullptr, Object* loi_actor = nullptr,
-              const graph::BspChart* sheet = nullptr) {
+              const graph::BspChart* sheet = nullptr, int light_slot = -1) {
         if (!count) return;
         if (glows_only(mat)) light = nullptr;
         const bool vertex = light && light->type == MeLightMap::Type::Vertex;
@@ -1552,7 +1580,8 @@ struct Cook {
         draw.first_index = uint32_t(scene.indices.size());
         draw.index_count = count;
         const bool shaded = light && light->type != MeLightMap::Type::None;
-        if (sheet) {
+        if (light_slot >= 0) draw.material_index = light_slot;
+        else if (sheet) {
             current_sheet = sheet;
             draw.material_index = material(mat,vertex,shaded,loi_actor,&sheet->mesh,0,unsigned(sheet->mesh.indices.size()));
             current_sheet = nullptr;
@@ -1861,8 +1890,16 @@ struct Cook {
                 drawn_mesh = asset;
                 emit(level, src.vertices, src.indices, s.first_index, s.index_count,
                      mat, &pose, used, channel, &src, loi_actor ? obj->outer : nullptr);
+                if (s.index_count) {
+                    reach({obj});
+                    const auto pass = light_pass.find(scene.draws.back().material_index);
+                    if (pass != light_pass.end()) {
+                        emit(level, src.vertices, src.indices, s.first_index, s.index_count,
+                             mat, &pose, used, channel, &src, nullptr, nullptr, pass->second);
+                        reach({obj});
+                    }
+                }
                 drawn_mesh = nullptr;
-                if (s.index_count) reach({obj});
                 if (emitted_normals) movers.push_back(std::move(mover));
                 emitted_normals = nullptr;
                 moving_light = nullptr;

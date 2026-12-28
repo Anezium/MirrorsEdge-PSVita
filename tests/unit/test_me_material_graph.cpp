@@ -1636,6 +1636,43 @@ TEST(me_material_graph_remove_surface_imports) {
     }
 }
 
+TEST(me_material_graph_trailer_emission_is_independent_of_lightmap) {
+    auto dir = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) { amrtest::skip("needs ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+    Linker lk;
+    load(lk, dir, {"FX_TextureGeneric", "Boat_Cont-PDeck_Spt"});
+    unsigned seen = 0;
+    for (auto* obj : lk.objects()) {
+        if (!obj || !obj->package || obj->package->name() != "Boat_Cont-PDeck_Spt" ||
+            obj->path() != "VH_Truckbase_02.Module_02.M_Outside") continue;
+        ++seen;
+        auto p = Compiler(obj).compile(resolve_material(lk, obj).blend);
+        CHECK(masked_light(p));
+        if (!masked_light(p)) continue;
+        CHECK_EQ(p.code[p.glow].streams, 2u);
+        CHECK_EQ(p.code[p.color].streams, 6u);
+        Streams uv{};
+        std::vector<Vec> regs;
+        for (int blue : {0, 1}) {
+            // R and G remain white. Only B of the specular mask emits.
+            std::vector<float> texels(4 * 4 * 3, 1.f);
+            for (size_t i = 2; i < texels.size(); i += 3) texels[i] = float(blue);
+            std::vector<ads::Plane> images(p.textures.size(), ads::Plane(encode_linear_bc1("mask", texels, 4, 4)));
+            CHECK(p.evaluate(uv, images, regs));
+            const auto& light = regs.at(p.glow);
+            CHECK_NEAR(light[0], .5f * blue, .001f);
+            CHECK_NEAR(light[1], 3.f * blue, .001f);
+            CHECK_NEAR(light[2], .1f * blue, .001f);
+        }
+        p.timed = true;
+        CHECK(!masked_light(p));
+        p.timed = false;
+        p.glow = p.color;
+        CHECK(!masked_light(p));
+    }
+    CHECK_EQ(seen, 1u);
+}
+
 TEST(me_material_states_arena_slash_in_parameter_name) {
     vita::MeMaterialLook look, parsed;
     look.scalars.push_back({"off/on", 0.f, 1.f});
@@ -1682,8 +1719,8 @@ TEST(me_material_states_arena_film_follows_live_scalars) {
 }
 
 TEST(me_material_states_arena_forced_exports) {
-    auto dir = std::getenv("ME_MATERIAL_PLAIN");
-    if (!dir) { amrtest::skip("needs ME_MATERIAL_PLAIN"); return; }
+    auto dir = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) { amrtest::skip("needs ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
     Linker lk;
     load(lk, dir, {"FX_TextureGeneric", "Factory_Arena", "Factory_Arena_Spt"});
     const auto settable = settable_scalars(lk);
