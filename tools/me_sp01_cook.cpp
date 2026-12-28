@@ -636,6 +636,11 @@ struct Cook {
                               is_backdrop_texture(info.material->package->name(),name);
         const bool directed = std::any_of(p.cubes.begin(),p.cubes.end(),
             [](const auto& read) { return read.second != graph::natural_axes; });
+        // The door combines a 1024-square albedo with a 256-square detail
+        // repeated four times (SM3 mul before s0). Keep another mip of the
+        // composite at arm's length. Do not change the general level cap.
+        if (info.material && info.material->path() == "i_Boat.BoatDoor_01.M_BoatDoor_01")
+            return std::max(max_diffuse,256);
         // A window mask modulates the directional reflection. Preserve the
         // mask detail in the backdrop instead of averaging whole windows.
         return backdrop ? (directed ? 4 * max_backdrop : max_backdrop) :
@@ -877,6 +882,7 @@ struct Cook {
             if (!made || emission.back() != emission.at(slot) || uv == baked_uv.end() || base_uv == baked_uv.end() ||
                 uv->second.channel != base_uv->second.channel || uv->second.u != base_uv->second.u ||
                 uv->second.v != base_uv->second.v) {
+                if (look.fade > 0) throw std::runtime_error(base.name + ": incompatible crossfade UV or emission");
                 emission.pop_back();
                 baked_uv.erase(at);
                 ++diagnostics;
@@ -1416,6 +1422,8 @@ struct Cook {
                 least_emission = 0;
                 if (p.timed && states.empty() && screen_times)
                     states = timed_states(obj,info.blend,p,pictures,[this](Object* tex) { return source(tex,64); });
+                else if (p.timed && screen_times)
+                    screen_crossfades(obj,info.blend,p,pictures,states);
                 film_file.clear();
                 if (p.film && p.glow >= 0) {
                     if (lit && moving_light) surface_light = moving_light();

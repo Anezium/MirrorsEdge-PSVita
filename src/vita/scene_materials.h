@@ -113,6 +113,11 @@ public:
     void show(size_t material, size_t look) { materials_.show(material, look); }
     void turn(size_t material, bool on) { materials_.turn(material, on); }
     bool off(const SceneDraw& draw) const { return materials_.off(draw.material_index); }
+    void crossfade(size_t first, size_t second, float weight) {
+        if (first >= materials_.size() || second >= materials_.size()) return;
+        materials_[first].fade_texture = base_[second];
+        materials_[first].fade_weight = weight;
+    }
     void set_runner_strength(size_t material, float strength) {
         if (material < materials_.size()) materials_[material].runner_strength = strength;
     }

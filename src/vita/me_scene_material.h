@@ -176,6 +176,7 @@ struct MeMaterialLook {
     std::vector<Scalar> scalars;
     bool runner = false, tint = false;
     std::string film, mirror;
+    float fade = 0;  // amplitude of the clamped cosine between four successive pictures
     float from = 0, turn = 0;  // seconds: shows from `from` on, in each turn
 
     std::string name(const std::string& path, size_t slot) const {
@@ -186,6 +187,11 @@ struct MeMaterialLook {
         if (turn > 0) {
             char text[48];
             std::snprintf(text, sizeof text, "TIME=%.9g/%.9g,", from, turn);
+            out += text;
+        }
+        if (fade > 0) {
+            char text[32];
+            std::snprintf(text, sizeof text, "FADE=%.9g,", fade);
             out += text;
         }
         if (tint) out += "TINT,";
@@ -214,6 +220,7 @@ struct MeMaterialLook {
                 from = std::strtof(part.c_str() + 5, nullptr);
                 turn = std::strtof(part.c_str() + slash + 1, nullptr);
             }
+            else if (part.compare(0, 5, "FADE=") == 0) fade = std::strtof(part.c_str() + 5, nullptr);
             else if (part == "TINT") tint = true;
             else if (equal != std::string::npos && slash != std::string::npos)
                 scalars.push_back({part.substr(0, equal), std::strtof(part.c_str() + equal + 1, nullptr),
@@ -244,7 +251,6 @@ public:
                 live.push_back({MeMaterialParams::key(WornMaterial::material(path), s.name), s.authored, s.authored, s.value});
             if (look.tint) continue;
             slot.paint |= look.runner;
-            if (look.turn > 0) slot.turn = look.turn;
             slot.looks.push_back({i, std::move(look)});
         }
     }
@@ -265,6 +271,10 @@ public:
     void capture(const MeMaterialParams& params, double seconds, Publish publish) { capture(params, seconds, publish, [](size_t, const float*) {}); }
     template<class Publish, class Tint>
     void capture(const MeMaterialParams& params, double seconds, Publish publish, Tint tint) {
+        capture(params, seconds, publish, tint, [](size_t, size_t, float) {});
+    }
+    template<class Publish, class Tint, class Blend>
+    void capture(const MeMaterialParams& params, double seconds, Publish publish, Tint tint, Blend blend) {
         const bool changed = revision_ != params.revision();
         revision_ = params.revision();
         for (auto& slot : slots_) {
@@ -274,27 +284,48 @@ public:
                 for (int k = 0; k < 3; ++k) rgb[k] = params.get(slot.tint[size_t(k)].key, slot.tint[size_t(k)].authored) * slot.tint[size_t(k)].factor;
                 tint(slot.material, rgb);
             }
-            if (slot.turn > 0) {
-                // The authored look is the one of the time 0. The last one that has begun shows.
-                const float now = float(std::fmod(std::max(seconds, 0.), double(slot.turn)));
-                size_t shown = slot.material;
-                float begun = 0;
-                for (const auto& [material, look] : slot.looks)
-                    if (look.from <= now && look.from >= begun) { begun = look.from; shown = material; }
-                if (shown != slot.shown) publish(slot.material, shown);
-                slot.shown = shown;
-                continue;
-            }
+            // Match live inputs before consulting the clock. In particular a
+            // powered-off screen must never choose a frame from its on cycle.
             const float paint = slot.strength >= .5f;
-            // The authored look first: it wins a tie.
             float least = paint;
             for (const auto& s : slot.live) least += std::abs(s.value - s.authored);
             size_t shown = slot.material;
+            const MeMaterialLook* selected = nullptr;
+            float begun = -1, phase = 0;
             for (const auto& [material, look] : slot.looks) {
+                if (look.scalars.size() != slot.live.size()) continue;
                 float off = std::abs(paint - float(look.runner));
-                for (size_t k = 0; k < slot.live.size() && k < look.scalars.size(); ++k)
+                for (size_t k = 0; k < slot.live.size(); ++k)
                     off += std::abs(slot.live[k].value - look.scalars[k].value);
-                if (off < least) { least = off; shown = material; }
+                if (off > least) continue;
+                const float now = look.turn > 0 ? float(std::fmod(std::max(seconds, 0.), double(look.turn))) : 0;
+                if (look.from > now) continue;
+                if (off == least) {
+                    if (!look.turn || look.from <= begun) continue;
+                    bool same = look.runner == (selected && selected->runner);
+                    for (size_t k = 0; same && k < slot.live.size(); ++k)
+                        same = look.scalars[k].value == (selected ? selected->scalars[k].value : slot.live[k].authored);
+                    if (!same) continue;
+                }
+                least = off;
+                shown = material;
+                selected = &look;
+                begun = look.from;
+                phase = now;
+            }
+            if (selected && selected->fade > 0) {
+                const float angle = (phase - begun) * (12.566370614359f / selected->turn);
+                const float t = std::clamp(.5f - selected->fade * std::cos(angle), 0.f, 1.f);
+                const int next = (int(std::round(begun * 4 / selected->turn)) + 1) % 4;
+                for (const auto& [material, look] : slot.looks) {
+                    if (look.turn != selected->turn || look.fade != selected->fade ||
+                        int(std::round(look.from * 4 / look.turn)) != next ||
+                        look.scalars.size() != slot.live.size() || look.runner != selected->runner) continue;
+                    bool same = true;
+                    for (size_t k = 0; k < slot.live.size(); ++k)
+                        same &= look.scalars[k].value == selected->scalars[k].value;
+                    if (same) { blend(shown, material, t); break; }
+                }
             }
             if (shown != slot.shown) publish(slot.material, shown);
             slot.shown = shown;
@@ -305,7 +336,7 @@ private:
     struct Live { std::string key; float value, authored, factor; };
     struct Slot {
         size_t material, shown;
-        float strength = 0, turn = 0;
+        float strength = 0;
         bool paint = false;
         std::vector<Live> live, tint;
         std::vector<std::pair<size_t, MeMaterialLook>> looks;

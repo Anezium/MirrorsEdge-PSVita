@@ -73,6 +73,71 @@ private:
     std::map<Object*, std::unique_ptr<Film>> films_;
 };
 
+// The two sign switches choose pairs of pictures. All four lerps use
+// saturate(.5 + amplitude*cos(2*pi*Time*speed/period)). The slow cosine
+// takes two periods, so quarter-turn samples are the four pure images.
+inline void screen_crossfades(Object* obj, MaterialBlend blend, const graph::Program& base,
+                              const graph::Settings& from, std::vector<MaterialState>& states) {
+    if (!base.timed || base.film || states.empty() || blend != MaterialBlend::Opaque || base.color < 0 || base.color != base.emission) return;
+    const auto pin = diffuse::Inputs::pin;
+    const auto number = [](Object* node, const char* field) { return apt::property(node,field).as<float>(PropKind::Float); };
+    const auto kind = [](Object* node, const char* type) { return node && apt::is_a(node,type); };
+    diffuse::Inputs inputs(obj);
+    auto* expressions = inputs.base;
+    const auto list = apt::property(expressions,"Expressions");
+    Object *fast = nullptr, *slow = nullptr, *sine = nullptr, *ramp = nullptr;
+    for (int i = 0; i < list.array().num; ++i) {
+        auto* e = list.element(i).object();
+        if (kind(e,"MaterialExpressionIf")) {
+            if (kind(pin(e,"A"),"MaterialExpressionSine")) sine = pin(e,"A");
+            if (kind(pin(e,"A"),"MaterialExpressionCosine")) slow = pin(e,"A");
+        }
+        if (!kind(e,"MaterialExpressionConstantClamp")) continue;
+        auto* sum = pin(e,"Input");
+        if (!kind(sum,"MaterialExpressionAdd") || number(pin(sum,"B"),"R") != .5f) continue;
+        auto* product = pin(sum,"A");
+        if (!kind(product,"MaterialExpressionMultiply") || !kind(pin(product,"A"),"MaterialExpressionCosine")) continue;
+        fast = pin(product,"A");
+        ramp = product;
+    }
+    if (!fast || !slow || !sine) return;
+    auto* clock = pin(fast,"Input");
+    if (!kind(clock,"MaterialExpressionMultiply") || pin(slow,"Input") != clock || pin(sine,"Input") != clock ||
+        !kind(pin(clock,"A"),"MaterialExpressionTime") || !kind(pin(clock,"B"),"MaterialExpressionScalarParameter")) return;
+    const auto speed = NameTable::lower(names().str(apt::property(pin(clock,"B"),"ParameterName").as<Name>(PropKind::Name)));
+    const float period = number(slow,"Period"), amplitude = number(pin(ramp,"B"),"R");
+    if (!(period > 0 && amplitude >= .707107f) || number(fast,"Period") * 2 != period ||
+        number(sine,"Period") * 2 != period || !base.scalars.count(speed)) return;
+
+    std::vector<MaterialState> frames;
+    auto authored = states.front().look;
+    for (auto& s : authored.scalars) s.value = s.authored;
+    const auto bake = [&](vita::MeMaterialLook look) {
+        auto settings = from;
+        settings.keep_dark = true;
+        float rate = base.scalars.at(speed);
+        for (const auto& s : look.scalars) {
+            settings.scalars[s.name] = s.value;
+            if (s.name == speed) rate = s.value;
+        }
+        if (!(rate > 0)) throw std::runtime_error(obj->path() + ": invalid screen speed");
+        look.turn = period / rate;
+        look.fade = amplitude;
+        for (int j = 0; j < 4; ++j) {
+            look.from = look.turn * (.25f * j);
+            // Both Ifs cross zero at a quarter boundary. Sample inside
+            // the flat part of the clamp, away from their equality epsilon.
+            settings.time = look.from + look.turn / 16;
+            auto program = graph::Compiler(obj,settings).compile(blend);
+            if (!program.complete()) throw std::runtime_error(obj->path() + ": incomplete crossfade");
+            frames.push_back({look,std::move(program)});
+        }
+    };
+    bake(authored);
+    for (const auto& state : states) bake(state.look);
+    states.swap(frames);
+}
+
 // The other pictures of a material that changes them with the time, with the second where each begins. `at_zero` is the one of the
 // time 0. Empty when it does not come back within 30 s, or has more than `most`.
 template<class Load>

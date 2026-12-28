@@ -9,6 +9,7 @@
 #include "../../tools/me_diffuse_material.h"
 #include "../../tools/me_bsp_chart.h"
 #include "../../tools/me_material_states.h"
+#include "../../tools/me_screens.h"
 #include "../../tools/me_ad_material.h"
 #include "../../tools/me_decal_cook.h"
 #include "../../tools/me_surface_effect.h"
@@ -1684,6 +1685,20 @@ TEST(me_material_graph_boat_skyline_reflects_into_authored_cube_axes) {
     CHECK(read.first == sky);
     CHECK((read.second == CubeAxes{-1, 3, 2}));
     CHECK(directional_windows(p));
+    // SM3 1.677 = 13 * .129. Unit D and S isolate the vertical
+    // window mask and the authored emissive multiplier.
+    CHECK(p.glow >= 0);
+    if (p.glow < 0) return;
+    std::vector<float> white(4 * 4 * 3, 1.f);
+    std::vector<ads::Plane> images(p.textures.size(), ads::Plane(encode_linear_bc1("white", white, 4, 4)));
+    std::vector<Vec> regs;
+    for (float v : {0.f, .5f, .59f, .6f, .75f}) {
+        Streams uv{};
+        uv[0][1] = v;
+        CHECK(p.evaluate(uv, images, regs));
+        const float window = std::max(0.f, 1.f - std::pow(1.677f * v, 80.f));
+        for (int k = 0; k < 3; ++k) CHECK_NEAR(regs.at(p.glow)[k], .18f * window, .0001f);
+    }
     auto plain = p;
     plain.cubes[0].second = natural_axes;
     CHECK(!directional_windows(plain));
@@ -1778,6 +1793,116 @@ TEST(me_material_states_arena_film_follows_live_scalars) {
     CHECK_EQ(capture(), 0u);
 }
 
+TEST(me_material_states_arena_time_and_switch_are_independent) {
+    const std::string path = "Screen";
+    vita::SceneData scene;
+    scene.materials.resize(9);
+    scene.materials[0].name = path;
+    for (int i = 0; i < 8; ++i) {
+        vita::MeMaterialLook look;
+        look.scalars = {{"off/on",1,0},{"multiplier",i < 4 ? 1.f : 2.f,1}};
+        look.turn = 4;
+        look.from = float(i % 4);
+        scene.materials[1+i].name = look.name(path,0);
+    }
+    vita::MeMaterialStates states(scene);
+    MeMaterialParams params;
+    size_t shown = 0;
+    auto frame = [&](double t) {
+        states.capture(params,t,[&](size_t base,size_t next) { CHECK_EQ(base,0u); shown = next; });
+        return shown;
+    };
+    CHECK_EQ(frame(1.5),0u);
+    params.set(path,"OFF/ON",1);
+    for (unsigned i = 0; i < 8; ++i) CHECK_EQ(frame(i+.2),1+i%4);
+    params.set(path,"Multiplier",2);
+    CHECK_EQ(frame(2.5),7u);
+    params.set(path,"OFF/ON",0);
+    params.set(path,"Multiplier",1);
+    CHECK_EQ(frame(3.2),0u);
+}
+
+TEST(me_material_states_arena_cooked_crossfade_and_cctv) {
+    auto root = std::getenv("ME_SCREEN_STAGE"), before = std::getenv("ME_SCREEN_BEFORE");
+    if (!root || !before) { amrtest::skip("needs ME_SCREEN_STAGE and ME_SCREEN_BEFORE"); return; }
+    vita::SceneData scene;
+    std::string why;
+    CHECK(vita::load_scene_file((fs::path(root)/"E5/scene/Factory_p.vsc").string(),&scene,&why));
+    const std::string path = "M_LCDScreens.Arena.MI_ArenaMapCollage_01";
+    size_t base = scene.materials.size();
+    std::set<std::string> movies;
+    for (size_t i = 0; i < scene.materials.size(); ++i) {
+        const auto& name = scene.materials[i].name;
+        if (name == path) base = i;
+        if (name.find("MI_Arena_CCTV_4Split_") == std::string::npos) continue;
+        vita::MeMaterialLook look;
+        size_t slot = 0;
+        std::string owner;
+        if (!look.parse(name,&owner,&slot) || look.film.empty()) continue;
+        const auto file = fs::path("screens")/(look.film+".film");
+        std::ifstream a(fs::path(root)/file,std::ios::binary), b(fs::path(before)/file,std::ios::binary);
+        CHECK(a && b && a.peek() != EOF);
+        CHECK(std::equal(std::istreambuf_iterator<char>(a),{},std::istreambuf_iterator<char>(b),{}));
+        movies.insert(look.film);
+    }
+    CHECK_EQ(movies.size(),4u);
+    CHECK(base < scene.materials.size());
+    if (base >= scene.materials.size()) return;
+    vita::MeMaterialStates states(scene);
+    MeMaterialParams params;
+    size_t shown = base;
+    auto frame = [&](double t) {
+        size_t from = base, to = base;
+        float weight = -1;
+        states.capture(params,t,[&](size_t i,size_t j) { if (i == base) shown = j; },
+            [](size_t,const float*){},[&](size_t i,size_t j,float f) {
+                if (scene.materials.at(i).name.find(path+"@") == 0) { from = i; to = j; weight = f; }
+            });
+        CHECK_EQ(shown,from);
+        return std::make_tuple(scene.materials.at(from).texture_index,scene.materials.at(to).texture_index,weight);
+    };
+    const int black = scene.materials[base].texture_index;
+    CHECK_EQ(std::get<0>(frame(2)),black);
+    params.set(path,"OFF/ON",1);
+    std::set<int> images;
+    for (unsigned j = 0; j < 4; ++j) {
+        auto [a,b,t] = frame(j*5./3.+.1);
+        CHECK_EQ(t,0.f);
+        CHECK(a != black && b != black && a != b);
+        images.insert(a);
+        auto [start,end,half] = frame((j+.5)*5./3.);
+        CHECK_EQ(start,a);
+        CHECK_EQ(end,b);
+        CHECK_NEAR(half,.5f,.00001f);
+        CHECK_EQ(std::get<0>(frame((j+1)*5./3.+.1)),b);
+    }
+    CHECK_EQ(images.size(),4u);
+    params.set(path,"OFF/ON",0);
+    CHECK_EQ(std::get<0>(frame(3.1)),black);
+}
+
+TEST(me_material_states_callaghan_distinct_walls_and_ceiling) {
+    auto file = std::getenv("ME_HALL_SCENE");
+    if (!file) { amrtest::skip("needs ME_HALL_SCENE"); return; }
+    vita::SceneData scene;
+    std::string why;
+    CHECK(vita::load_scene_file(file,&scene,&why));
+    std::set<int> wall, ceiling;
+    std::set<int> screens;
+    for (const auto& d : scene.draws) {
+        if (d.material_index < 0) continue;
+        const auto& name = scene.materials.at(d.material_index).name;
+        if (name == "P_SP09.BSPMaterials.M_LobbyFloor_04") wall.insert(d.lightmap_index);
+        if (name == "i_Office.BSPMaterials.MI_OfficeMetalWhite_01") ceiling.insert(d.lightmap_index);
+        if (name != "M_LCDScreens.TheShard.MI_TheShard_Widescreen_01") continue;
+        const auto& v = scene.vertices.at(d.first_vertex);
+        if (v.z < 400) screens.insert(int(std::round(v.x)));
+    }
+    CHECK(screens.count(-7469) && screens.count(-10227));
+    CHECK(wall.count(3) && wall.count(0) && wall.count(8));
+    CHECK(ceiling.count(1) && ceiling.count(10));
+}
+
 TEST(me_material_states_arena_forced_exports) {
     auto dir = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
     if (!dir) { amrtest::skip("needs ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
@@ -1794,7 +1919,54 @@ TEST(me_material_states_arena_forced_exports) {
         ++seen;
         const auto& values = settable.at(obj);
         CHECK((values.at("off/on").values == std::set<float>{0.f, 1.f}));
-        if (!map) CHECK((values.at("multiplier").values == std::set<float>{0.f, 2.f}));
+        if (!map) {
+            CHECK((values.at("multiplier").values == std::set<float>{0.f, 2.f}));
+            continue;
+        }
+        Settings settings;
+        settings.keep_dark = true;
+        const auto blend = resolve_material(lk,obj).blend;
+        const auto base = Compiler(obj,settings).compile(blend);
+        auto frames = material_states(obj,blend,base,&values,false);
+        screen_crossfades(obj,blend,base,settings,frames);
+        CHECK_EQ(frames.size(),8u);
+        if (frames.size() != 8) continue;
+        // Independently identify each source texture, then compare the runtime
+        // blend to the unbaked graph inside and outside the transition.
+        const auto sample = [](const Program& prog, int source) {
+            std::vector<ads::Plane> images;
+            for (auto* tex : prog.textures) {
+                // Keep the common screen mask white.
+                const bool on = tex->path().find("T_Map_0") == std::string::npos ||
+                                tex->path().find("T_Map_0"+std::to_string(source)) != std::string::npos;
+                images.emplace_back(encode_linear_bc1("mask",std::vector<float>(48,on ? 1.f : 0.f),4,4));
+            }
+            std::vector<Vec> regs;
+            CHECK(prog.evaluate(Streams{},images,regs));
+            return regs.at(prog.color)[0];
+        };
+        settings.scalars["off/on"] = 1.f;
+        for (int j = 0; j < 4; ++j) {
+            const auto& a = frames.at(4+j);
+            const auto& b = frames.at(4+(j+1)%4);
+            CHECK_NEAR(a.look.turn,20.f/3,.00001f);
+            CHECK_EQ(a.look.fade,5.f);
+            for (float x : {.1f,.48f,.5f,.52f,.9f}) {
+                settings.time = (j+x) * a.look.turn / 4;
+                const auto ref = Compiler(obj,settings).compile(blend);
+                const float f = std::clamp(.5f-a.look.fade*std::cos(3.14159265f*x),0.f,1.f);
+                for (int k = 1; k <= 4; ++k) {
+                    const float first = sample(a.program,k);
+                    const float next = sample(b.program,k);
+                    CHECK_NEAR(first+f*(next-first),sample(ref,k),.0001f);
+                    if (x == .1f) {
+                        // Remove the common reflection by switching all four maps off.
+                        const float contribution = first - sample(a.program,0);
+                        CHECK_NEAR(contribution,k == (j ? j : 4) ? .75f : 0.f,.0001f);
+                    }
+                }
+            }
+        }
     }
     CHECK_EQ(seen, 3u);
 }
