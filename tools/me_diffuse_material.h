@@ -1930,8 +1930,13 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     } else if (mixed && mesh && mesh->lightmap_channel >= 0 && mesh->lightmap_channel < 4 &&
         unsigned(mesh->lightmap_channel) < mesh->num_tex_coords && limit >= 4 && !(limit&(limit-1))) {
         out.uv.channel = mesh->lightmap_channel;
-        table = chart(*mesh,first,count,out.uv.channel,limit,limit,vertex ? &colors : nullptr,
-                      {0,0},{1,1});
+        // A promotion can put a texel centre where two UV islands overlap.
+        // Keep the largest unambiguous chart before averaging a layer.
+        for (;;) {
+            table = chart(*mesh,first,count,out.uv.channel,side,side,vertex ? &colors : nullptr);
+            if (!table.empty() || vertex || (side != 512 && side != 256)) break;
+            side /= 2;
+        }
     }
     if (mixed && table.empty() && vertex) return out;
     std::vector<ads::Plane> sources;

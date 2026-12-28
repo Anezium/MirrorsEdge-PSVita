@@ -1305,6 +1305,50 @@ TEST(me_material_graph_colour_mask_keeps_its_texels_on_a_small_chart_island) {
     CHECK_EQ(bake(p,load,16,&mesh,0,3).image.width, 16);
 }
 
+TEST(me_material_graph_promoted_chart_keeps_both_layers_at_the_largest_clear_size) {
+    Object tiles, stain;
+    Program p;
+    p.textures = {&tiles, &stain};
+    const int a = p.emit({Op::Sample,p.emit({Op::Coord,0,0,0,{1,1}}),0});
+    const int b = p.emit({Op::Sample,p.emit({Op::Coord,1,0,0,{1,1}}),1});
+    p.color = p.emit({Op::Multiply,p.select(a,7),p.select(b,7)});
+    auto load = [](Object*) {
+        TextureData image;
+        image.format = TextureFormat::A8R8G8B8;
+        auto& m = image.mips.emplace_back();
+        m.width = m.height = 4;
+        for (int i = 0; i < 16; ++i) m.data.insert(m.data.end(), 4, i < 8 ? 255 : 0);
+        return image;
+    };
+    RenderMesh mesh;
+    mesh.num_tex_coords = 2;
+    mesh.lightmap_channel = 0;
+    mesh.vertices.resize(6);
+    mesh.indices = {0,1,2,3,4,5};
+    mesh.vertices[1].u = mesh.vertices[2].v = 1;
+    for (int i = 3; i < 6; ++i) mesh.vertices[i].v2 = .75f;
+    // The second triangle overlaps the first near the origin. A texel centre
+    // only lands in the overlap at the finer resolutions.
+    auto bake_at = [&](int limit, float extent) {
+        mesh.vertices[4].u = mesh.vertices[5].v = extent;
+        return bake(p,load,limit,&mesh,0,6);
+    };
+    for (int best : {128,256}) {
+        const float extent = .75f/best;
+        const auto reference = bake_at(best,extent);
+        CHECK(reference.valid && !reference.averaged);
+        for (int request = 2*best; request <= 512; request *= 2) {
+            const auto out = bake_at(request,extent);
+            CHECK(out.valid && !out.averaged && out.uv.channel == 0);
+            CHECK_EQ(out.image.width,best);
+            CHECK_EQ(out.image.height,best);
+            CHECK(out.image.mips.at(0).data == reference.image.mips.at(0).data);
+        }
+    }
+    const auto conflict = bake_at(512, .75f/64);
+    CHECK(conflict.valid && conflict.averaged && std::string(conflict.averaged) == "second-UV");
+}
+
 TEST(me_material_graph_detail_chart_assigns_a_shared_edge_once) {
     RenderMesh mesh;
     mesh.num_tex_coords = 2;
