@@ -3,7 +3,7 @@ title: A short loop for the voices that only play
 kind: perf
 scope: engine
 status: host-proven
-commits: [aac989d4, 29250dbd, d5a004ef, b7ea9e05]
+commits: [aac989d4, 29250dbd, d5a004ef, b7ea9e05, 1e078e4a]
 files: [src/core/audio_runtime.cpp, src/core/audio_runtime.h, src/core/audio_data.cpp, tests/unit/test_audio_runtime.cpp]
 games: [Alice, Mirror's Edge]
 ---
@@ -21,6 +21,10 @@ the wave ends. Nearly every voice answers the same each time. A voice too far to
 - The short loop works on 32 samples: first the place in the wave and the pair of samples of each, then the mix, four at a time with NEON.
   Its memory is 384 bytes on the stack, none per voice.
 - A silent voice only adds its steps.
+- A completed fade to a positive level keeps its target. The duration remains available to the next command.
+  The mixer previously evaluated the envelope for every subsequent sample of a looping voice.
+- A filtered mono IMA voice with a steady envelope advances its single low-pass state in sample order inside each
+  decoded block. The scalar path still primes the filter and handles block boundaries, loops and terminal fades.
 - ADPCM: one table gives the change of the value and the next index for each index and nibble (5.6 KB, once).
 - A loop of a wave that is shorter than one step of the voice read past the end of the wave. It goes back to its start now.
 
@@ -56,8 +60,23 @@ the host; 29 % of its voice samples fade or are muffled, which is far more than 
 Vita: not measured on the console yet. COMPUTED for 32 heard voices at 24 kHz, 1,600 samples per tick, 444 MHz, 0.8 instruction per cycle (a guess,
 the console decides): one channel 7.9 to 1.4 million instructions, 22 to 3.8 ms of 33.3; two channels 10.1 to 2.0 million, 28 to 5.6 ms.
 
+### Chapter 4 train approach
+
+The three g28 port logs record 1, 4 and 6 short grains plus 3, 12 and 20 silent recovery grains.
+The first reports follow visibility of the train audio level by 620, 580 and 642 frames respectively.
+They do not record per-voice CPU cost on the console.
+
+On the host, a 30 Hz replay from `subway_traintunnel` to `Train_Ride_End` used a silent sink and the g28 SP04 bank.
+Across ticks 2400 through 3199 the mean counts were 32.72 voices with completed fades and 22.75 with filtering.
+These sets overlap. In one run per build, median mix time fell from 1104.5 to 419 microseconds.
+All 5063 stereo block hashes matched. This measures host work only. Repeat on the device to measure shortages.
+
+`audio_completed_fade_releases_the_per_sample_envelope` checks 128 looping voices with randomized pitch, filtering,
+tick lengths and a final fade to silence against the scalar reference. The old code failed all 768 checks for
+unnecessary envelope work. The randomized short-loop test compares 78,910,462 floating-point samples bit for bit.
+
 ## Limits and reuse
-Generic. Voices that fade, are muffled, have 3 or more channels, or play Vorbis take the old loop. `amr::mixer_slow` sends
+Generic. Active fades, filtered stereo, 3 or more channels, watched voices and Vorbis take the old loop. `amr::mixer_slow` sends
 every voice through the old loop.
 With `mixer_slow.flag` beside the data, the console takes the voice loop and the decoder of before from its start, and writes `ME mixer_slow=1`.
 It goes when the console has decided.
