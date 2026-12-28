@@ -60,6 +60,7 @@
 #include "vita/presentation_options.h"
 #include "vita/npc_light.h"
 #include "vita/scene_file.h"
+#include "vita/scene_draw_order.h"
 #include "vita/scene_materials.h"
 #include "vita/scene_lod_stream.h"
 #include "vita/scene_qualification.h"
@@ -472,6 +473,7 @@ private:
     bool qualification_=false, spatial_cull_=true, global_batch_=false;
     int draw_percent_=100;
     std::vector<SceneBounds> scene_bounds_;
+    QualificationOrder qualification_order_;
     GpuTiming gpu_timing_;
     GpuScenes gpu_scenes_;
     GpuFrames* gpu_frames_ = nullptr;
@@ -1444,8 +1446,6 @@ private:
     uint64_t lod_select_us_ = 0;
     DrawPhaseUs last_draw_phases_{};
     // `mover` is the state that places the draw, -1 for one that stands still. A body has an entry for each wearer.
-    struct SceneDrawOrder { uint64_t key; uint32_t index; int32_t mover; };
-    struct SceneBlendOrder { float distance; uint32_t index; int32_t mover; };
     std::vector<SceneDrawOrder> opaque_order_;
     std::vector<SceneDrawOrder> masked_order_;
     std::vector<SceneBlendOrder> blended_order_;

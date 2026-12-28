@@ -140,11 +140,9 @@ void Renderer::draw_second(SecondPicture& p, const SecondView& view, GpuScene::I
             }
         }
     }
-    const auto by_key = [](const SceneDrawOrder& a, const SceneDrawOrder& b) { return a.key < b.key; };
-    std::stable_sort(opaque_order_.begin(), opaque_order_.end(), by_key);
-    std::stable_sort(masked_order_.begin(), masked_order_.end(), by_key);
-    std::stable_sort(blended_order_.begin(), blended_order_.end(),
-                     [](const SceneBlendOrder& a, const SceneBlendOrder& b) { return a.distance > b.distance; });
+    sort_world_draws(opaque_order_);
+    sort_world_draws(masked_order_);
+    sort_world_draws(blended_order_);
 
     sceGxmBeginScene(context_, 0, p.target, nullptr, nullptr, nullptr, &p.surface, &p.depth_surface);
     sceGxmSetDefaultRegionClipAndViewport(context_, p.width, p.height);

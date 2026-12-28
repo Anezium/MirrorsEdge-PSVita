@@ -51,7 +51,7 @@ passes have separate state. An intervening ordinary draw or particle ends a run.
 Glass keeps its depth order. The extra patcher storage is 16 KiB each for the buffer and fragment
 instructions when reflections are enabled.
 
-With both `reflections.flag` and `reflections_strong.flag`, filter once when placing materials.
+With `reflections_strong.flag`, filter once when placing materials.
 Keep translucent surfaces, angle-dependent opacity and materials where at least one colour channel
 varies by 0.2 or more across the normalized sky range at black or 18% grey. This estimates the
 strength of the fitted response. It does not measure screen coverage or the specular exponent.
@@ -59,7 +59,8 @@ Weak materials retain their baked mean, including the two lobby floor highlights
 The same rule applies in every chapter.
 
 ## Why it is safe
-The feature is off by default. Only `reflections.flag` enables the optional file beside the streamed pack.
+[Streamed reflections](perf-streamed-reflections.md) require `reflections.flag` on Vita.
+Without it, surfaces keep the baked mean even if `reflections_strong.flag` is present.
 The planar mirror switch remains independent. Missing resources, a different cook identity, invalid ranges
 or a failed frame read leave the original shader in use. The optional shader replaces the existing opaque
 or alpha draw. It creates no extra scene or draw. Both vertex and atlas lighting keep their original data.
@@ -68,7 +69,8 @@ or alpha draw. It creates no extra scene or draw. Both vertex and atlas lighting
 The guarded inverse length leaves a zero-filled turn at zero. Both cross products vanish, giving
 the identity frame. `me_mirror_zero_turn_has_the_identity_frame` checks the resulting direction.
 Against d963ad136 the primary vertex instruction count drops from 35 to 32. The combined 120-word
-fragment program becomes the following variants. Counts are 64-bit instruction words in each GXP.
+fragment program became the following variants before the [vector projection](perf-streamed-reflections.md).
+Counts are 64-bit instruction words in each GXP.
 
 | Lighting | Sampled alpha | Fresnel alpha | Office E2 draws, sampled / Fresnel |
 | --- | ---: | ---: | ---: |
@@ -114,5 +116,6 @@ The fit, BC1 quantization and flat mesh normals are approximations. Welded verti
 Patterned opacity stays baked. The three lobes share the existing irradiance, so independently coloured
 directional light maps and normal-map perturbations remain outside this path. Movers, decals, masked,
 additive and lamp-lit draws and material replacements retain their existing handling.
-The measurements above describe source data before visibility and LOD selection. No matched PC frame
-comparison or hardware frame-time measurement has been made for this feature.
+The measurements above describe source data before visibility and LOD selection. A matched PC frame
+comparison is still pending. Keep reflections off by default until the Office GPU timings and
+Flight and chapter 2 loading times have been measured again on Vita with this build.

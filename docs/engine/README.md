@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 187)
+## Optimisations (`perf`, 188)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -96,6 +96,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Keep the drawn movers resolved when packages come or go](perf-mover-bindings-kept.md) | engine | host-proven | On 156 of the 18,024 frames of Flight the picture searched all its moving parts by path again, about 95 at a time. |
 | [Keep the names of a package reader in one block](perf-package-names-in-one-block.md) | engine | host-proven | A reader thread prepares each level ahead of the game. |
 | [Keep the non-static tick order between actor changes](perf-static-tick-list.md) | engine | vita-measured | Thousands of static actors enter the snapshot each frame and fail the tick eligibility check. |
+| [Keep the reflection file open and project both sky coordinates together](perf-streamed-reflections.md) | engine | host-proven | With reflections enabled on g27, device loading went from 2.1 to 8.6 seconds in Flight and 3.8 to 16.8 seconds in chapter 2. |
 | [Keep the steps to copy the subobjects of a template](perf-template-copy-list.md) | engine | vita-measured | A guard who appears gets his own copy of an animation tree of 90 nodes, and two more trees for his weapon. |
 | [Keep the touch index when the private linker of an arrived level goes](perf-touch-index-arrival.md) | engine | vita-measured | In the frame after each of the seven levels that arrive after the Office, collision took 21 to 28 ms more than in the frames around it (trial 8, three runs). |
 | [Leave early in the actor tick loop](perf-actor-tick-loop.md) | engine | host-proven | The world tick called script `Tick`, state code and timers on every actor. |

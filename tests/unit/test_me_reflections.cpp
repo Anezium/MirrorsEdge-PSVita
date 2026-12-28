@@ -1,4 +1,5 @@
 #include "test.h"
+#include "temp_dir.h"
 
 #include "core/mesh.h"
 #include <filesystem>
@@ -74,6 +75,22 @@ TEST(me_mirror_each_direction_in_front_has_one_place) {
     mirror_place(along, at);
     CHECK_NEAR(at[0], 1, 1e-6f);  // the rim of the half is the rim of the picture
     CHECK_NEAR(at[1], 1, 1e-6f);
+}
+
+TEST(me_mirror_projection_preserves_the_sample_coordinates) {
+    // Include cancellation on each diagonal, the horizon and the zero-length guard.
+    unsigned changed = 0;
+    for (int i = -512; i <= 512; ++i) for (int j = -512; j <= 512; ++j)
+        for (float z : {0.f, 1.e-6f, 1.f, 1.e5f}) {
+            const float d[] = {float(i), float(j), z};
+            const float sum = std::max(std::abs(d[0]) + std::abs(d[1]) + z, .00001f);
+            const float x = d[0] / sum, y = d[1] / sum;
+            const float before[] = {(x+y)*.5f+.5f, (x-y)*.5f+.5f};
+            float after[2];
+            mirror_place(d, after);
+            changed += std::memcmp(before, after, sizeof after) != 0;
+        }
+    CHECK_EQ(changed, 0u);
 }
 
 // What the pixel program makes of the picture for one direction.
@@ -194,6 +211,42 @@ TEST(me_mirror_file_comes_back_and_a_bad_one_is_refused) {
     CHECK(!f.load(p.data()));
     f = {};
     std::filesystem::remove(path);
+}
+
+TEST(me_mirror_frames_stay_with_the_validated_file) {
+    const amrtest::TempDir dir("me-mirror-XXXXXX");
+    const auto path = dir.path + "/levels.mirror";
+    auto writer = whole();
+    constexpr char other_name[] = "Another_level_with_a_long_directory_name";
+    auto& other = writer.levels[other_name];
+    other.vertices = 1;
+    other.frames.resize(1);
+    other.frames.front().turn[0] = -12;
+    std::vector<uint8_t> sky(writer.sky_bytes, 7);
+    CHECK(writer.write(path, sky));
+    MirrorFile reader;
+    MirrorFrame frames[10]{};
+    CHECK(reader.open(path));
+    CHECK(!reader.read_frames("Town", frames, 10));
+    CHECK(reader.load(sky.data()));
+    // A replacement loose file must not supply frames for the previous tables.
+    CHECK(std::filesystem::remove(path));
+    writer.levels["Town"].frames.back().turn[3] = 42;
+    CHECK(writer.write(path, sky));
+    CHECK(reader.read_frames("Town", frames, 10));
+    CHECK_EQ(int(frames[9].turn[3]), 127);
+    CHECK(reader.read_frames(std::string_view(other_name), frames, 1));
+    CHECK_EQ(int(frames[0].turn[0]), -12);
+    CHECK(reader.open(path));
+    CHECK(!reader.read_frames("Town", frames, 10));
+    CHECK(reader.load(sky.data()));
+    CHECK(reader.read_frames("Town", frames, 10));
+    CHECK_EQ(int(frames[9].turn[3]), 42);
+    std::filesystem::resize_file(path, std::filesystem::file_size(path) - 1);
+    CHECK(!reader.read_frames("Town", frames, 10));
+    CHECK(reader.open(path));
+    CHECK(!reader.load(sky.data()));
+    CHECK(!reader.read_frames(other_name, frames, 1));
 }
 
 TEST(me_mirror_wet_floor_and_glass_reconstruct_the_graph_from_bc1) {

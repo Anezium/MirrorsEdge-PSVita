@@ -76,6 +76,11 @@ defines to the same fragment source. The program names use `_srgb` or `_vc` for 
 and `_fresnel` for angle-dependent alpha. The plain `tex_reflection_f` uses a linear atlas and
 sampled alpha.
 
+The six fragments were rebuilt with the same compiler on 2026-12-27. The two projection
+coordinates use a vector multiply-add with signs +1 and -1. Explicit half at the BC1
+sample produces the same GXP as implicit conversion. The square and mean subtraction
+stay in float. See the [instruction counts and pixel comparison](../docs/engine/perf-streamed-reflections.md).
+
 ## Regenerating
 
 Changing a `.cg` file requires running the tool again and replacing the GXP
