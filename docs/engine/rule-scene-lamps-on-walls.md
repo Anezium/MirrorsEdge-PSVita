@@ -56,6 +56,8 @@ The lamp programs count in half. The separate `@emit1` GXP has 13 primary vertex
 There is no lamp loop, derivative or discard. No console timing has been measured.
 
 ## Proof
+The emission vertex and fragment programs are loaded as distinct stages. `tests/test_shader_stages.py` checks the stage arguments and the GXP program flags before deployment.
+
 - `me_material_emission_fades_with_clip_z` checks the graph that lost EmissiveColor at cook time.
   `me_material_emission_survives_scene_slots_and_switches_off_on_unload` checks the UV layer indices,
   three product modes and invalid records. `me_path_view_emission_fades_without_lamps` checks

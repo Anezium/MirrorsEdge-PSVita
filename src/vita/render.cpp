@@ -3536,7 +3536,7 @@ void Renderer::create_half_scene(const SceGxmBlendInfo* const* blends, LogFn log
 bool Renderer::create_emission_programs(LogFn log) {
     auto& p = emission_;
     if (!load_program("tex_emission_v", "app0:shaders", true, &p.vertex, log) ||
-        !load_program("tex_emission_f", "app0:shaders", true, &p.fragment, log)) return false;
+        !load_program("tex_emission_f", "app0:shaders", false, &p.fragment, log)) return false;
     const auto vertex = [&](const char* name) { return sceGxmProgramFindParameterByName(p.vertex.gxm, name); };
     const auto fragment = [&](const char* name) { return sceGxmProgramFindParameterByName(p.fragment.gxm, name); };
     p.wvp = vertex("wvp");
