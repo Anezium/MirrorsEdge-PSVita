@@ -661,7 +661,8 @@ TEST(me_scene_campaign_retail_billboards_and_domes) {
         CHECK_EQ(ad.dirt_channel, 1);
         CHECK_NEAR(ad.color[1], mall ? .339223f : .20836f, .000001f);
         CHECK_NEAR(ad.emission, .25f, .000001f);
-        const auto baked = me::bake_ad(ad, source(info.texture, 256), [&](Object* t) { return source(t, 256); });
+        const auto image = source(info.texture, 256);
+        const auto baked = me::bake_ad(ad, image, [&](Object* t) { return source(t, 256); });
         CHECK(baked.format == TextureFormat::DXT1 && baked.srgb);
         CHECK_EQ(baked.width, w);
         CHECK_EQ(baked.height, h);
@@ -673,11 +674,26 @@ TEST(me_scene_campaign_retail_billboards_and_domes) {
         CHECK_NEAR(rgba.at(center+1), g, 1);
         CHECK_EQ(rgba.at(center+3), 255);
         if (mall) {
-            // The colours that the material asks for, before BC1: 255 150 4, and at the unframed top edge 255 153 19.
+            // T_Ad_03_1-2 has a uniform grey block at (64,0). Frame&Dirt is off.
+            // The inverted logo gives blue 0.02341858, in the first storage segment.
+            CHECK(image.srgb);
+            CHECK_NEAR(ad.color[2], .004116, 1.e-7);
+            const me::ads::Plane input(image);
+            for (int y = 0; y < 4; ++y)
+                for (int x = w/2; x < w/2 + 4; ++x)
+                    for (int c = 0; c < 3; ++c)
+                        CHECK_EQ(input.pixels.at(4*(y*w+x)+c), 38);
+            const double grey = std::pow((38. / 255. + .055) / 1.055, 2.4);
+            const double blue = grey + (1. - grey) * ad.color[2];
+            const int code = int(std::floor(1023 * blue));
+            CHECK_EQ(code, 23);
+            // BC1 uses the nearest RGB565 endpoint here. Expand B5 as in the PC decoder.
+            const int b5 = int(std::lround(code * 31. / 255.));
+            CHECK_EQ(b5, 3);
             CHECK_NEAR(rgba.at(center+2), 4, 2);
             CHECK_EQ(rgba.at(w*2), 255);
-            CHECK_NEAR(rgba.at(w*2+1), 153, 2);
-            CHECK_NEAR(rgba.at(w*2+2), 19, 2);
+            CHECK_EQ(rgba.at(w*2+1), 153);
+            CHECK_EQ(rgba.at(w*2+2), b5 * 255 / 31);  // 24
         } else {
             CHECK_EQ(rgba.at(center+2), 0);
             CHECK(rgba.at(w*2) < 200);  // metal border
@@ -782,7 +798,9 @@ TEST(me_scene_campaign_retail_billboards_and_domes) {
     const auto& bytes = oscar.mips.front().data;
     Sha256 hash;
     hash.update(bytes.data(), bytes.size());
-    CHECK(sha256_hex(hash.digest()) == "8b538ae40fdabc8988cdbbbffb91013da703c068fa74ad8e6d11117886e388dc");
+    // T_Augdemo_Clouds_Small (1024x128), sRGB RGB and linear alpha, blended
+    // with the vertex gradient and packed as 1024x512 little-endian RGB9E5.
+    CHECK(sha256_hex(hash.digest()) == "693eca0f27e9d8b706b5e810091df5f77ddcd8bf77d80f98aa556df5d32dd357");
 
     dome("L_Skydome.Skydomes.M_Skydome_Sunrise_pre", "L_Skydome.Skydomes.S_Skydome_Sunrise_pre",
          "T_morningClouds");
@@ -967,7 +985,7 @@ TEST(me_scene_billboard_sampling_and_mips) {
     image.mips.push_back(mip);
     const ads::Plane p(image);
     CHECK_NEAR(p.at(0, 0, 0), 1.f, .0001f);
-    CHECK_NEAR(p.at(0, 0, 1), std::pow(128.f / 255.f, 2.2f), .0001f);
+    CHECK_NEAR(p.at(0, 0, 1), std::pow((128. / 255. + .055) / 1.055, 2.4), 1.e-7);
     CHECK_NEAR(p.at(0, 0, 3), 128.f / 255.f, .0001f);
     CHECK_NEAR(p.sample(0.f, 0.f, 0), .5f, .0001f);
     CHECK_NEAR(p.sample(1.f, 1.f, 0), .5f, .0001f);
