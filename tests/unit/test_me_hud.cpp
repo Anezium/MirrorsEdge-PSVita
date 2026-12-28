@@ -5,6 +5,56 @@
 
 using namespace amr;
 
+TEST(me_hud_select_reads_the_chapter_and_both_objectives_from_the_card) {
+    const char* root = std::getenv("ME_DATA_ROOT");
+    if (!root) {
+        amrtest::skip("ME_DATA_ROOT unset");
+        return;
+    }
+    const char* const ids[] = {"SP01b", "SP02", "SP03", "SP04", "SP05", "SP06", "SP07", "SP08", "SP09"};
+    const char* const providers[] = {"OBJ_1", "OBJ_2", "OBJ_3", "OBJ4", "OBJ5", "OBJ_6", "OBJ_7", "OBJ_8", "OBJ_9"};
+    for (auto language : {MeHudLanguage::FRA, MeHudLanguage::INT}) {
+        ConfigDb db;
+        std::string why;
+        CHECK(load_pc_config(std::string(root) + "/game", me_language_code(language), &db, &why));
+        MeHud hud(db, language);
+        hud.enter_game();
+        for (size_t i = 0; i < std::size(ids); ++i) {
+            hud.set_chapter_id(ids[i]);
+            CHECK(hud.press(MeHudKey::Select) == MeHudAction::Objectives);
+            const auto& page = hud.state();
+            CHECK(page.title == (language == MeHudLanguage::FRA ? "OBJECTIFS" : "OBJECTIVES"));
+            const auto field = [&](const std::string& section, const char* key) {
+                const auto* group = db.section("TdGame", section);
+                const auto* value = group ? group->find(key) : nullptr;
+                CHECK(value && !value->value.empty());
+                return value ? localized_text(value->value) : std::string{};
+            };
+            const auto title = field(std::string(ids[i]) + " UIDataProvider_TdMaps", "MapName");
+            const auto a = field(std::string(providers[i]) + "A UIDataProvider_TdGameObjectiveProvider", "FriendlyName");
+            const auto b = field(std::string(providers[i]) + "B UIDataProvider_TdGameObjectiveProvider", "FriendlyName");
+            CHECK(page.items.size() == 4 && page.items[0] == title && page.items[1] == a && page.items[2] == b);
+            CHECK(page.selection == 3 && page.items.back().find("[SELECT]") == 0);
+            CHECK(hud.press(MeHudKey::Select) == MeHudAction::Resume);
+        }
+    }
+}
+
+TEST(me_hud_select_never_shows_training_for_a_story_without_texts) {
+    ConfigDb db;
+    std::string why;
+    CHECK(merge_pc_config("TdGame.int", "[CHALLENGE1 UIDataProvider_TdTutorialChallenge]\nFriendlyName=Drill\n", &db, &why));
+    MeHud hud(db, MeHudLanguage::INT);
+    hud.enter_game();
+    hud.set_chapter_id("SP00");
+    hud.press(MeHudKey::Select);
+    CHECK(hud.state().items.front() == "Drill");
+    hud.set_chapter_id("SP05");
+    CHECK(hud.state().items.front() == "SP05");
+    hud.set_chapter_id("SP01B");
+    CHECK(hud.state().items.size() == 5);
+}
+
 TEST(me_hud_game_time_stops_in_pause_and_voice_uses_offsets) {
     ConfigDb db;
     std::string why;

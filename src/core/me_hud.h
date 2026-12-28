@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -161,6 +162,7 @@ private:
     struct Catalog {
         std::array<std::string, 11> labels;
         std::array<std::string, 4> challenges;
+        std::map<MeChapter, std::vector<std::string>> objectives;
         ConfigSection tutorial, legacy, feedback, captions;
         ConfigFile voices;
         bool loaded = false;
