@@ -100,6 +100,9 @@ struct SceneMaterial {
     float loi_color[3] = {};
 
     std::string runner_actor;  // v3 opt-in path following the material name in the string table
+    // Runtime only. A second unlit picture at the same UV, mixed in linear light.
+    int fade_texture = -1;
+    float fade_weight = 0;
     float runner_strength = 0; // frame snapshot, never serialized
 
     std::shared_ptr<const SurfaceEffect> surface;

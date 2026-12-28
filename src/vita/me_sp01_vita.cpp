@@ -1089,7 +1089,9 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
         Mat4 frame;
         bool out_of_reach = false;
         if (hidden_npc(w, prop.actor, prop.component)) return false;
-        const bool cacheable = cache_prop_bounds_ && frustum && (!prop.placed || prop.placed->clip < 0);
+        const auto* tree = prop.placed ? w.find_animtree_runtime(prop.component) : nullptr;
+        const bool controlled = tree && tree->placed_turn_bone(0);
+        const bool cacheable = !controlled && cache_prop_bounds_ && frustum && (!prop.placed || prop.placed->clip < 0);
         auto rejected = [&] {
             return cacheable && prop.bounds.radius >= 0 &&
                    !std::memcmp(&prop.last_frame, &frame, sizeof frame) && prop.bounds.outside(*frustum);
@@ -1107,6 +1109,17 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
             } else {
                 prop_pose_.resize(mesh.bones.size());
                 for (size_t i = 0; i < mesh.bones.size(); ++i) prop_pose_[i] = mesh.bones[i].ref;
+            }
+            if (controlled) {
+                for (size_t i = 0; const auto* name = tree->placed_turn_bone(i); ++i) {
+                    const auto bone = std::find_if(mesh.bones.begin(), mesh.bones.end(),
+                        [&](const auto& b) { return same_name(b.name, *name); });
+                    if (bone == mesh.bones.end()) continue;
+                    Quat parent;
+                    for (int p = bone->parent; p >= 0; p = mesh.bones[size_t(p)].parent)
+                        parent = quat_mul(prop_pose_[size_t(p)].rot, parent);
+                    tree->apply_placed_turn(i, own->rotation, parent, prop_pose_[size_t(bone - mesh.bones.begin())]);
+                }
             }
         } else {
             const auto* rig = cast ? cast->find(prop.component) : nullptr;
@@ -1141,6 +1154,9 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
         return false;
     };
     auto publish = [&](PropDraw& draw, const PropActor& prop) {
+        // MirrorsEdge.exe RVA 0x00BFA6B0 (VA 0x00FFA6B0). The MIC receives
+        // ActualLOILevel even when the palette stayed unchanged.
+        draw.red = w.vm().me_state ? w.vm().me_state->runner_vision.strength_of(prop.actor) : 0.f;
         const bool retained = draw.component == prop.component && draw.mesh == prop.mesh;
         int level = 0;
         const auto& rules = levels_[size_t(prop.mesh)].rules;
@@ -1675,7 +1691,12 @@ const Mat4* Sp01VitaCharacters::draw_carry(size_t slot) const {
 
 float Sp01VitaCharacters::draw_red(size_t slot) const {
     if (slot < live_npcs_.size() && slot < kMaxLiveNpcs) return live_npcs_[slot].red;
-    if (slot < kPlayerWeapon || slot >= kFirstProp) return 0.f;
+    if (slot >= kFirstProp) {
+        if (slot >= kMaxDraws) return 0.f;
+        const auto& draw = prop_draws_[slot - kFirstProp];
+        return draw.component ? draw.red : 0.f;
+    }
+    if (slot < kPlayerWeapon) return 0.f;
     const auto* pose = weapons_[slot - kPlayerWeapon].pose;
     return pose ? pose->red : 0.f;
 }
@@ -2006,6 +2027,13 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
     }
     Sp01SkinBatch batch{segments.data(), count};
     batch.run(*workers_, beside, people_.get());
+    for (size_t i = kFirstProp; i < draws; ++i) {
+        const auto& prop = prop_draws_[i - kFirstProp];
+        if (prop.mesh < 0 || !streams[i] || (retained && retained->rows[i].output == streams[i] &&
+            retained->rows[i].serial == prop.serial)) continue;
+        const auto& mesh = npcs[size_t(level_mesh(prop.mesh, prop.level))];
+        if (!mesh.tangents.empty()) alice_skin_tangents(mesh, prop.palette, streams[i]);
+    }
     for (size_t i = 0; i < dirty_count; ++i) {
         dirty[i]->skinned_serial = dirty[i]->pose_serial;
         dirty[i]->relevel = false;

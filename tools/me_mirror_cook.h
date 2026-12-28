@@ -18,7 +18,7 @@ namespace amr::me::mirror {
 
 // The half of the cube in front of a surface: the light from each direction, and how much the surface faces the eye.
 struct Half { int side = 0; std::vector<std::array<float, 4>> pixels; };
-inline Half half_of(const MeCubeImage& cube, int side) {
+inline Half half_of(const MeCubeImage& cube, int side, const graph::CubeAxes& axes = graph::natural_axes) {
     Half h{side, std::vector<std::array<float, 4>>(size_t(side) * side)};
     constexpr int grid = 4;
     for (int y = 0; y < side; ++y) for (int x = 0; x < side; ++x) {
@@ -26,7 +26,7 @@ inline Half half_of(const MeCubeImage& cube, int side) {
         for (int j = 0; j < grid * grid; ++j) {
             float d[3];
             vita::mirror_direction((x + (j % grid + .5f) / grid) / side, (y + (j / grid + .5f) / grid) / side, d);
-            const auto c = cube.sample({d[0], d[1], d[2]});
+            const auto c = cube.sample(graph::cube_direction({d[0], d[1], d[2]},axes));
             for (int k = 0; k < 3; ++k) to[k] += c[k] / (grid * grid);
             to[3] += d[2] / (grid * grid);
         }

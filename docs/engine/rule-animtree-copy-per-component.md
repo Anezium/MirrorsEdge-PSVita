@@ -37,6 +37,18 @@ Host:
   green with the new one in the same binary.
 - The 159 checkpoints of chapters 2 to 9 start, 10 seconds each, with `ME_GC=check` and no missed reference.
 
+The placed skeletal actor uses its component copy when building the skin palette. The retail
+`TdGame.u` exports 24002, 29197 and 42516 connect `AddValveRoll` to an additive actor-space rotation of
+`Valve`. The control keeps the bone origin. Its basis includes the import rotation and the parent chain.
+The rigid transform of the whole wheel is a separate operation. In `UWorld::MoveActor`, the hard attachment
+without blocking and physics 7 both reach the relative matrix product before the loose attachment checks
+`bIgnoreBaseRotation`. See `decomp/g30-visual-rules.tsv` for the addresses and export hashes.
+
+- `me_placed_actor_turn_uses_live_component_copy` calls the retail script on two placed actors and checks the independent turns.
+- `matinee_me_rigid_child_turns_even_with_ignore_base_rotation` checks the rigid child and a free wheel over 64 ticks.
+- Local x86 differential tests of the two functions covered 2,054 full-strength rotations and 4,736 unobstructed
+  rigid moves. The largest absolute rotation matrix error was below 0.000001. The moves matched exactly.
+
 ## Limits and reuse
 A copy costs one object for each node when the tree is first used: 3 objects and 22 microseconds on the Mac host for a
 valve. No placed actor made one in the first 10 seconds of the 159 checkpoints. The original copies when the level

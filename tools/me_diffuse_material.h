@@ -259,10 +259,80 @@ inline float highlight_in_direction(const Vec& r, float power) {
     return sum;
 }
 
+// Signed, one-based source channels of a reflection vector. UE3 materials
+// can address different faces of the same cube through different pins.
+using CubeAxes = std::array<int, 3>;
+inline constexpr CubeAxes natural_axes{1, 2, 3};
+using CubeRead = std::pair<Object*, CubeAxes>;
+
+inline Vec3 cube_direction(Vec3 v, const CubeAxes& axes) {
+    const float a[] = {v.x, v.y, v.z};
+    const auto channel = [&](int i) { return i < 0 ? -a[-i-1] : a[i-1]; };
+    return {channel(axes[0]), channel(axes[1]), channel(axes[2])};
+}
+
+// Recognize only an exact permutation and sign changes. Reject projections,
+// offsets and non-unit scales. A zero channel is an unused vector component.
+inline CubeAxes reflection_channels(Object* node, unsigned depth = 0) {
+    if (!node || depth >= 12) return {};
+    const auto type = apt::type_name(node);
+    if (type == "MaterialExpressionReflectionVector") return natural_axes;
+    const auto input = [&](const char* port) -> Object* {
+        const auto edge = apt::property(node,port);
+        return edge.field("Mask").as<int>(PropKind::Int) ? nullptr : edge.field("Expression").object();
+    };
+    if (type == "MaterialExpressionMultiply") {
+        auto* sign = input("B");
+        auto* vector = input("A");
+        if (!sign || !vector) return {};
+        if (apt::type_name(sign) != "MaterialExpressionConstant3Vector") std::swap(sign,vector);
+        if (apt::type_name(sign) != "MaterialExpressionConstant3Vector") return {};
+        auto axes = reflection_channels(vector, depth+1);
+        const char* names[] = {"R","G","B"};
+        for (size_t i = 0; i < 3; ++i) {
+            const float m = apt::property(sign,names[i]).as<float>(PropKind::Float);
+            if (std::abs(m) != 1.f || !axes[i]) return {};
+            if (m < 0) axes[i] = -axes[i];
+        }
+        return axes;
+    }
+    if (type == "MaterialExpressionComponentMask") {
+        if (apt::property(node,"A").flag()) return {};
+        const auto axes = reflection_channels(input("Input"),depth+1);
+        CubeAxes out{};
+        size_t used = 0;
+        const char* names[] = {"R","G","B"};
+        for (size_t i = 0; i < 3; ++i)
+            if (apt::property(node,names[i]).flag()) out[used++] = axes[i];
+        return out;
+    }
+    if (type == "MaterialExpressionAppendVector") {
+        CubeAxes a = reflection_channels(input("A"),depth+1), b = reflection_channels(input("B"),depth+1);
+        if (!a[0] || !b[0]) return {};
+        auto at = std::find(a.begin(),a.end(),0);
+        for (int v : b) {
+            if (!v) break;
+            if (at == a.end()) return {};
+            *at++ = v;
+        }
+        return a;
+    }
+    return {};
+}
+
+inline CubeAxes cube_axes(Object* sample) {
+    const auto edge = apt::property(sample,"Coordinates");
+    if (edge.field("Mask").as<int>(PropKind::Int)) return natural_axes;
+    const auto axes = reflection_channels(edge.field("Expression").object());
+    unsigned mask = 0;
+    for (int v : axes) mask |= 1u << std::abs(v);
+    return mask == 14u ? axes : natural_axes;
+}
+
 struct Program {
     std::vector<Node> code;
     std::vector<Object*> textures;
-    std::vector<Object*> cubes;  // what the reflections of the graph read
+    std::vector<CubeRead> cubes;  // what the reflections of the graph read
     int highlight_node = -1;  // the mean multiplier of SpecularColor, replaced only for a known view
     float highlight_power = 15;
     // Channel provenance is transactional with its pin; never treat a texture
@@ -278,7 +348,7 @@ struct Program {
     bool complete() const { return !color_error && !alpha_error; }
     // True when both give the same image.
     bool same(const Program& p) const {
-        return code == p.code && textures == p.textures && color == p.color && alpha == p.alpha && glow == p.glow &&
+        return code == p.code && cubes == p.cubes && textures == p.textures && color == p.color && alpha == p.alpha && glow == p.glow &&
                masked == p.masked && clip == p.clip && fades == p.fades;
     }
     bool reflection = false, fresnel = false, masked = false, emitter = false;
@@ -521,7 +591,7 @@ inline float highlight(float power) {
 
 // The mean colour that a cube picture shows, over the same views.
 template<class Load>
-Vec mean_reflection(Object* cube, Load load) {
+Vec mean_reflection(Object* cube, Load load, const CubeAxes& axes = natural_axes) {
     MeCubeImage image;
     const char* sides[] = {"FacePosX","FaceNegX","FacePosY","FaceNegY","FacePosZ","FaceNegZ"};
     for (int i = 0; i < 6; ++i) {
@@ -534,7 +604,7 @@ Vec mean_reflection(Object* cube, Load load) {
     }
     Vec out{0,0,0,1};
     seen_reflections([&](Vec3 r, float share) {
-        const auto c = image.sample(r);
+        const auto c = image.sample(cube_direction(r,axes));
         for (int k = 0; k < 3; ++k) out[k] += share*c[k];
     });
     return out;
@@ -768,9 +838,12 @@ struct Compiler {
                 // reflection weights, tint, exponent and desaturation.
                 p.reflection = true;
                 auto* cube = shown_cube(t,settings.sky);
-                if (std::find(p.cubes.begin(),p.cubes.end(),cube) == p.cubes.end()) p.cubes.push_back(cube);
-                const int face = int(std::find(p.cubes.begin(),p.cubes.end(),cube)-p.cubes.begin());
-                return p.emit({Op::Cube,face,0,0,settings.load ? mean_reflection(cube,settings.load) : reflected_light(t->path()),4});
+                const CubeRead read{cube,cube_axes(e)};
+                const int face = int(std::find(p.cubes.begin(),p.cubes.end(),read)-p.cubes.begin());
+                if (size_t(face) == p.cubes.size()) p.cubes.push_back(read);
+                const auto& axes = read.second;
+                if (axes != natural_axes) trace << " axes=" << axes[0] << ',' << axes[1] << ',' << axes[2];
+                return p.emit({Op::Cube,face,0,0,settings.load ? mean_reflection(cube,settings.load,axes) : reflected_light(t->path()),4});
             }
             if (settings.mirror && apt::is_a(t,"TextureRenderTarget2D")) {
                 p.reflection = true;
@@ -1563,6 +1636,36 @@ inline unsigned streams(const Program& p, int count) {
     unsigned bound = used & (vertex_input | view_input);
     for (int i=0;i<4;++i) if (used & (1u<<i)) bound |= 1u<<stream(i,count);
     return bound;
+}
+
+// A directional backdrop can combine reflected light and a window pattern
+// in the same UV set. Keep the pattern out of the lit reflection table.
+inline bool directional_windows(const Program& p) {
+    return p.complete() && p.alpha < 0 && p.color >= 0 && p.glow >= 0 &&
+           !p.film && !p.mirror && !p.timed && !p.rolls && !p.fades && !p.emitter && !p.runner &&
+           p.code[p.color].streams == 1u && p.code[p.glow].streams == 1u &&
+           std::any_of(p.cubes.begin(),p.cubes.end(),
+                       [](const auto& read) { return read.second != natural_axes; });
+}
+
+// A scalar texture mask times a constant colour is a separate light.
+// If the diffuse graph mixes UV sets, fitting one emission into its atlas
+// also lights the dark texels. Keep the mask on its own UV and add it
+// after the diffuse pass. Only accept a direct, single-channel sample.
+inline bool masked_light(const Program& p) {
+    if (!p.complete() || p.alpha >= 0 || p.color < 0 || p.glow < 0 || p.film || p.mirror ||
+        p.timed || p.rolls || p.fades || p.emitter || p.runner) return false;
+    const auto& mul = p.code[p.glow];
+    if (mul.op != Op::Multiply) return false;
+    int mask = mul.a, colour = mul.b;
+    if (p.code[mask].op == Op::Constant) std::swap(mask, colour);
+    const auto& channel = p.code[mask];
+    const auto& tint = p.code[colour];
+    if (tint.op != Op::Constant || tint.width != 3 || channel.op != Op::Mask || channel.width != 1) return false;
+    const auto& sample = p.code[channel.a];
+    if (sample.op != Op::Sample || p.code[sample.a].op != Op::Coord) return false;
+    const unsigned uv = p.code[p.color].streams;
+    return (uv & sample.streams) && (uv & ~sample.streams) && !(uv & (vertex_input | view_input));
 }
 
 // A colour painted on the mesh needs no UV chart. Only move a linear RGB

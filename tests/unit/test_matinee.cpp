@@ -15,6 +15,8 @@
 
 #include "../../tools/me_cast_rows.h"
 #include "core/actor_collision.h"
+#include "core/animtree.h"
+#include "core/me_campaign.h"
 #include "core/checkpoint_store.h"
 #include "core/instance.h"
 #include "core/collision.h"
@@ -24,6 +26,7 @@
 #include "core/matinee.h"
 #include "core/me_matinee.h"
 #include "core/me_world.h"
+#include "core/me_menus.h"
 #include "core/particle_source.h"
 #ifndef __vita__
 #include "temp_dir.h"
@@ -629,6 +632,144 @@ TEST(matinee_move_track_follows_unlisted_bases_and_skips_dead_or_skeletal_childr
     CHECK_EQ(w.get_rot(leaf, "Rotation").yaw, 1024);
     CHECK(near(w.get_vec(dead, "Location").x, 0.f));
     CHECK(near(w.get_vec(skel, "Location").x, 0.f));
+}
+
+// Boat_PDeck_Spt exports 3039, 9654 and archetype 3024. The hard child
+// inherits bIgnoreBaseRotation. The unbased child exercises the stationary case.
+TEST(matinee_me_rigid_child_turns_even_with_ignore_base_rotation) {
+    Fixture f;
+    if (!load_retail(f)) return;
+    RetailMovement retail;
+    auto b = f.builder();
+    auto& w = *f.world;
+    auto* base = b.make("Engine.InterpActor", nullptr, "Door");
+    auto* wheel = b.make("Engine.SkeletalMeshActor", nullptr, "Wheel");
+    auto* fixed = b.make("Engine.SkeletalMeshActor", nullptr, "Fixed");
+    CHECK(base && wheel && fixed);
+    if (!base || !wheel || !fixed) return;
+    w.adopt_streamed_level(nullptr, {base, wheel, fixed});
+    w.set_vec(base, "Location", {-5449, 26724, 512});
+    w.set_rot(base, "Rotation", {0, 16384, 0});
+    w.set_object(wheel, "Base", base);
+    Builder::add_object(base, "Attached", wheel);
+    for (auto* a : {wheel, fixed}) {
+        w.set_bool(a, "bHardAttach", true);
+        w.set_bool(a, "bBlockActors", false);
+        w.set_bool(a, "bIgnoreBaseRotation", true);
+        w.set_byte(a, "Physics", 0);
+        w.set_vec(a, "Location", {-5473, 26784, 640});
+        w.set_rot(a, "Rotation", {0, 32768, 0});
+        w.set_vec(a, "RelativeLocation", {60, 24, 128});
+        w.set_rot(a, "RelativeRotation", {0, 16384, 0});
+    }
+    auto r = make_rig(f, "Actor");
+    bind_actor(f, r, base);
+    Builder::vector_curve(r.track, "PosTrack", {{0.f, {-5449, 26724, 512}}});
+    Builder::vector_curve(r.track, "EulerTrack", {{0.f, {0, 0, 90}}, {1.f, {0, 0, 169.98046875f}}});
+    std::string err;
+    CHECK(f.kismet->adopt_sequence(r.seq, &err));
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    for (int tick = 0; tick < 64; ++tick) {
+        f.kismet->tick(1.f / 64);
+        const auto p = w.get_vec(wheel, "Location");
+        CHECK(std::abs(std::hypot(p.x + 5449, p.y - 26724) - std::hypot(60.f, 24.f)) < .003f);
+        CHECK_EQ(p.z, 640.f);
+        CHECK_EQ(uint16_t(w.get_rot(wheel, "Rotation").yaw), uint16_t((w.get_rot(base, "Rotation").yaw & ~3) + 16384));
+        CHECK_EQ(w.get_rot(fixed, "Rotation").yaw, 32768);
+        CHECK_EQ(w.get_vec(fixed, "Location").x, -5473.f);
+    }
+    CHECK(w.event_errors().empty());
+    CHECK(w.script_errors().empty());
+    CHECK_EQ(w.get_rot(wheel, "Rotation").yaw, -18208);
+    CHECK(std::abs(w.get_vec(wheel, "Location").x + 5512.26f) < .01f);
+    CHECK(std::abs(w.get_vec(wheel, "Location").y - 26710.80f) < .01f);
+}
+
+TEST(me_placed_actor_turn_uses_live_component_copy) {
+    const auto* root = configured_dir("ME_CAMPAIGN_PLAIN");
+    if (!root) { amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data"); return; }
+    Fixture f;
+    std::string err;
+    for (const auto& name : campaign::startup_packages()) {
+        auto pkg = Package::load_file(std::string(root) + "/" + name + ".upk", &err);
+        if (!pkg) throw std::runtime_error(err);
+        f.lk.add_package(std::move(pkg));
+    }
+    CHECK(f.load({}));
+    if (!f.ok) return;
+    auto& w = *f.world;
+    register_anim_natives(*f.vm, w);
+    auto b = f.builder();
+    auto* a = b.make("TdGame.TdValveSkeletalMeshActor", nullptr, "FirstWheel");
+    auto* other = b.make("TdGame.TdValveSkeletalMeshActor", nullptr, "SecondWheel");
+    CHECK(a && other);
+    if (!a || !other) return;
+    for (auto* actor : {a, other}) w.instance_template_children(actor, actor->cls->cdo);
+    w.adopt_streamed_level(nullptr, {a, other});
+    auto* first = w.get_object(a, "SkeletalMeshComponent");
+    auto* second = w.get_object(other, "SkeletalMeshComponent");
+    CHECK(first && second && first != second);
+    if (!first || !second || first == second) return;
+    auto roll = [&](Object* actor, int32_t delta) {
+        CHECK(w.event_parms(actor, "AddValveRoll", [&](Function* fn, uint8_t* p) {
+            auto* field = fn->find_prop(names().make("RollValue"));
+            CHECK(field);
+            if (field) std::memcpy(p + field->offset, &delta, sizeof delta);
+        }));
+        CHECK(w.event_errors().empty());
+        CHECK(w.script_errors().empty());
+    };
+    roll(a, 8192);
+    roll(other, 0);
+    const auto* tree = w.find_animtree_runtime(first);
+    const auto* fixed = w.find_animtree_runtime(second);
+    CHECK(tree && fixed && tree != fixed);
+    if (!tree || !fixed) return;
+    CHECK(tree->placed_turn_bone(0) && *tree->placed_turn_bone(0) == "Valve");
+    CHECK(!tree->placed_turn_bone(1));
+    if (!tree->placed_turn_bone(0) || !fixed->placed_turn_bone(0)) return;
+    BoneXform local, still;
+    local.pos = {5, 6, 7};
+    tree->apply_placed_turn(0, {}, {}, local);
+    fixed->apply_placed_turn(0, {}, {}, still);
+    CHECK_NEAR(local.rot.x, -std::sin(3.141592653589793 / 8), 1.e-6);
+    CHECK_EQ(local.pos.x, 5.f);
+    CHECK_EQ(local.pos.y, 6.f);
+    CHECK_EQ(local.pos.z, 7.f);
+    CHECK_EQ(still.rot.x, 0.f);
+    roll(a, -8192);
+    BoneXform back;
+    tree->apply_placed_turn(0, {}, {}, back);
+    CHECK_EQ(back.rot.x, 0.f);
+    CHECK_EQ(back.rot.w, 1.f);
+
+    // Mirror the placed archetype's eligibility and the saved profile flag.
+    // The game script owns the material instance and activation timer.
+    register_engine_actor_natives(*f.vm, w);
+    register_me_pc_startup_natives(*f.vm);
+    register_me_player_natives(*f.vm);
+    MeNativeState state;
+    auto* pc = w.spawn(f.lk.find_class("TdGame.TdPlayerController"), nullptr, {}, {}, {}, nullptr, &err);
+    CHECK(pc);
+    if (!pc) return;
+    f.vm->me_state = &state;
+    w.set_bool(pc, "bCanSeeLOI", true);
+    for (auto* actor : {a, other}) w.set_bool(actor, "bLOIObject", true);
+    const bool menus = me_real_menus;
+    me_real_menus = true;
+    auto& vision = state.runner_vision;
+    vision.start(w, pc);
+    me_real_menus = menus;
+    auto* add = w.get_object(a, "TdLOIAddOn");
+    CHECK(add && w.event(add, "ActivateLOI"));
+    for (int step = 0; step < 3; ++step) {
+        if (step) vision.update(w, .5f);
+        CHECK_EQ(vision.strength_of(a), step * .5f);
+        CHECK_EQ(vision.strength_of(other), 0.f);
+        CHECK(w.event_errors().empty());
+        CHECK(w.script_errors().empty());
+    }
+    f.vm->me_state = nullptr;
 }
 
 // A panel shakes on a lift that goes up.

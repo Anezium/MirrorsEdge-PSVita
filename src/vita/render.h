@@ -233,6 +233,7 @@ public:
         tables_.set_runner_strength(material, strength);
     }
     // Draws with `material` show the material `look` instead.
+    void crossfade(size_t first, size_t second, float weight) { tables_.crossfade(first,second,weight); }
     void set_material_look(size_t material, size_t look) {
         tables_.show(material, look);
     }
@@ -540,6 +541,7 @@ private:
         std::vector<AliceMaterial> materials;
         std::vector<int> material_texture;
 #ifdef ME_VITA
+        bool reflective_paint = false;
         int eye_shadow = -1;
         std::vector<int> loi_glow;  // the row of each material, loi_glow_row; empty when the mesh has none
 #endif
@@ -792,6 +794,23 @@ private:
     Program prog_tex_lit_f_;
     MeAircraftSurface aircraft_;
 #ifdef ME_VITA
+    struct PaintShader {
+        Program vertex, fragment;
+        SceGxmVertexProgram* vs = nullptr;
+        SceGxmFragmentProgram* fs = nullptr;
+        const SceGxmProgramParameter* matrices[8]{};
+        const SceGxmProgramParameter *colour = nullptr, *scale = nullptr;
+        unsigned sampler[9]{};
+    } paint_;
+    bool create_paint_shader(LogFn log);
+    bool bind_paint(const NpcMesh& mesh, const float* view, const Camera& eye, const CharacterShade& shade, float strength);
+    struct ScreenShader {
+        Program fragment;
+        SceGxmFragmentProgram* fs = nullptr;
+        const SceGxmProgramParameter* tint = nullptr;
+        unsigned first = 0, second = 0;
+    } screen_;
+    bool create_screen_shader(LogFn log);
     struct EyeShadowShader {
         Program fragment;
         SceGxmFragmentProgram* fs = nullptr;

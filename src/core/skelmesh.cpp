@@ -442,6 +442,7 @@ const char* read_pc_level(Reader& r, SkelMesh* mesh) {
             auto& v = mesh->vertices[i];
             v.pos = pc_vec(r);
             v.tangent = basis();
+            v.tangent_sign = r.here()[3];
             v.normal = basis();
             uint8_t local[4];
             r.bytes(local, 4);

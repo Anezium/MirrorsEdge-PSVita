@@ -335,6 +335,10 @@ public:
     const std::vector<Object*>& slot_nodes() const;
     Object* find_node(Name node_name) const;
     Object* find_skel_control(Name control_name) const;
+    // Placed meshes have a cooked skeleton and a graph owned by script.
+    // Read its controls without starting a second animation clock.
+    const std::string* placed_turn_bone(size_t index) const;
+    void apply_placed_turn(size_t index, Rot3 import, Quat parent, BoneXform& local) const;
     Object* find_sequence(Name sequence_name) const;
     void update_animations();
     // Effective blend weight from the latest animation tick, zero for inactive or unknown nodes.

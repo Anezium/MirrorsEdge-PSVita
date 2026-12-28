@@ -57,14 +57,31 @@ inline void add_people(const std::vector<Person>& people, PeopleLight way, const
     const float fwd[3] = {cy*cp, sy*cp, sp}, right[3] = {-sy, cy, 0}, up[3] = {-cy*sp, -sy*sp, cp};
     for (const auto& person : people) {
         const PeopleShading shade(person.light, way);
-        struct Corner { float x, y, z, u, v; Vec3 n; };
+        const Chain* paint[8]{};
+        for (size_t j = 0; j < person.paint.size(); ++j) {
+            paint[j] = texture(person.paint[j]);
+            if (!paint[j] || paint[j]->levels.empty()) throw std::runtime_error("missing reflective paint input");
+        }
+        struct Corner { float x, y, z, u, v; Vec3 n, eye; };
         std::vector<Corner> seen;
         for (const auto& v : person.vertices) {
             const float q[3] = {v.x-view.eye[0], v.y-view.eye[1], v.z-view.eye[2]};
             const float z = q[0]*fwd[0] + q[1]*fwd[1] + q[2]*fwd[2];
             seen.push_back({((q[0]*right[0] + q[1]*right[1])/tx/z + 1)*out.w/2,
                             (1 - (q[0]*up[0] + q[1]*up[1] + q[2]*up[2])/ty/z)*out.h/2, z, half_to_float(v.u), half_to_float(v.v),
-                            {v.nx/127.5f-1, v.ny/127.5f-1, v.nz/127.5f-1}});
+                            {v.nx/127.5f-1, v.ny/127.5f-1, v.nz/127.5f-1}, {}});
+            if (paint[0]) {
+                const auto* t = reinterpret_cast<const uint8_t*>(&v) + offsetof(vita::AliceDrawVertex,u2);
+                const auto unit = [](Vec3 a) {
+                    const float l = std::max(1e-6f,std::sqrt(a.x*a.x+a.y*a.y+a.z*a.z));
+                    return Vec3{a.x/l,a.y/l,a.z/l};
+                };
+                const auto x = unit({t[0]/127.5f-1,t[1]/127.5f-1,t[2]/127.5f-1});
+                const auto n = unit(seen.back().n);
+                const Vec3 y{n.y*x.z-n.z*x.y,n.z*x.x-n.x*x.z,n.x*x.y-n.y*x.x};
+                const auto dot = [&](Vec3 a) { return -q[0]*a.x-q[1]*a.y-q[2]*a.z; };
+                seen.back().eye = {dot(x),dot(y)*(t[3]/127.5f-1),dot(n)};
+            }
         }
         for (const auto& s : person.sections) {
             const Chain* chain = s.texture.empty() ? nullptr : texture(s.texture);
@@ -115,7 +132,37 @@ inline void add_people(const std::vector<Person>& people, PeopleLight way, const
                         shade(c[k]->n, one, s.second);
                         for (int j = 0; j < 3; ++j) light[j] += w[k]*one[j];
                     }
-                    for (int k = 0; k < 3; ++k)
+                    if (paint[0]) {
+                        const float a[2] = {du,0}, b[2] = {0,dv};
+                        float normal[4], mask[4], cube[4], eye[3]{};
+                        paint[0]->sample(u,v,a,b,normal);
+                        paint[1]->sample(u,v,a,b,mask);
+                        float dot = 0, len = 0;
+                        for (int k = 0; k < 3; ++k) {
+                            eye[0] += w[k]*c[k]->eye.x;
+                            eye[1] += w[k]*c[k]->eye.y;
+                            eye[2] += w[k]*c[k]->eye.z;
+                            normal[k] = 2*normal[k]-1;
+                            len += normal[k]*normal[k];
+                        }
+                        for (int k = 0; k < 3; ++k) dot += eye[k]*normal[k];
+                        for (int k = 0; k < 3; ++k) eye[k] -= 2*normal[k]*dot/std::max(len,1e-6f);
+                        const float x = eye[0], y = eye[2], z = eye[1];
+                        const float m = std::max({std::abs(x),std::abs(y),std::abs(z),1e-6f});
+                        const int face = std::abs(x) == m ? (x >= 0 ? 0 : 1) :
+                                         std::abs(y) == m ? (y >= 0 ? 2 : 3) : (z >= 0 ? 4 : 5);
+                        const float sx = face == 0 ? -z : face == 1 ? z : face == 5 ? -x : x;
+                        const float sy = face == 2 ? z : face == 3 ? -z : -y;
+                        const auto& image = *paint[face+2];
+                        const auto& top = image.levels.front();
+                        const float edge = .5f/top.w;
+                        image.bilinear(top,std::clamp(.5f+.5f*sx/m,edge,1-edge),std::clamp(.5f+.5f*sy/m,edge,1-edge),cube);
+                        for (int k = 0; k < 3; ++k) {
+                            const float base = std::pow(texel[k],2.2f) + .05f*std::pow(cube[k]*mask[k],2.2f);
+                            const float target = vita::loi_tint_channel(s.flags,k,1)*std::min(base+.6f,1.f);
+                            out.rgb[pixel*3+k] = (base + person.strength*(target-base))*(light[k]+.1f*person.strength);
+                        }
+                    } else for (int k = 0; k < 3; ++k)
                         out.rgb[pixel*3+k] = (chain && chain->srgb ? decode_srgb(texel[k]) : texel[k])*light[k];
                     out.depth[pixel] = z;
                     out.added[pixel] = out.covered[pixel] = 0;

@@ -1,4 +1,5 @@
 #include "me_runner_vision.h"
+#include "me_loi_level.h"
 #include "me_menus.h"
 
 #include <algorithm>
@@ -168,42 +169,30 @@ void MeRunnerVision::update(World& w, float dt) {
         }
         // PC 00FFA700, 00FFADE0. A Kismet command bypasses both proximity
         // and the hold countdown until OnDeactivateLOI explicitly releases it.
-        if (!bool_get(kismet, add->props + kismet->offset)) {
-            if (pawn && e.proximity.contains(pos)) {
-                const float left = w.get_float(add, "ProximityTimer") - countdown;
-                w.set_float(add, "ProximityTimer", left);
-                if (left <= 0) w.event(add, "ActivateLOI");
-            }
-            if (!bool_get(active, add->props + active->offset)) {
-                if (e.settled) continue;
-                auto restore = [&](const char* timer, const char* delay) {
-                    const float old = w.get_float(add, timer);
-                    const float cap = w.get_float(add, delay);
-                    if (old != cap) w.set_float(add, timer, std::min(cap, old + dt));
-                };
-                restore("LookAtTimer", "LookAtDelay");
-                restore("ProximityTimer", "ProximityDelay");
-                e.strength = 0;
-                e.settled = e.no_delay;
-                continue;
-            }
-            w.set_float(add, "LOILevelTimer", w.get_float(add, "LOILevelTimer") - dt);
-            w.set_float(add, "LookAtTimer", 0);
-            w.set_float(add, "ProximityTimer", 0);
+        const bool driven = bool_get(kismet, add->props + kismet->offset);
+        if (!driven && pawn && e.proximity.contains(pos)) {
+            const float left = w.get_float(add, "ProximityTimer") - countdown;
+            w.set_float(add, "ProximityTimer", left);
+            if (left <= 0) w.event(add, "ActivateLOI");
         }
-        e.settled = false;
-        const float target = w.get_float(add, "LOILevel");
-        float value = w.get_float(add, "ActualLOILevel");
-        if (value < target) value = std::min(target, value + dt * w.get_float(add, "FadeInSpeed"));
-        else if (value > target) value = std::max(target, value - dt * w.get_float(add, "FadeOutSpeed"));
-        // Expiration affects the *next* tick. The last rising step is real.
-        w.set_float(add, "LOILevel", w.get_float(add, "LOILevelTimer") > 0 ? 1.f : 0.f);
-        if (value <= 0) {
-            value = 0;
-            w.set_bool(add, "bIsActivated", false);
+        const bool on = bool_get(active, add->props + active->offset);
+        if (!driven && !on && e.settled) continue;
+        MeLoiLevel level{w.get_float(add, "LOILevel"), w.get_float(add, "ActualLOILevel"),
+                         w.get_float(add, "LOILevelTimer"), w.get_float(add, "LookAtTimer"),
+                         w.get_float(add, "ProximityTimer"), on};
+        const bool publish = level.step(driven, dt, w.get_float(add, "LookAtDelay"), w.get_float(add, "ProximityDelay"),
+                                        w.get_float(add, "FadeInSpeed"), w.get_float(add, "FadeOutSpeed"));
+        if (!driven) {
+            w.set_float(add, "LookAtTimer", level.look);
+            w.set_float(add, "ProximityTimer", level.proximity);
         }
-        w.set_float(add, "ActualLOILevel", value);
-        e.strength = enabled ? value : 0;
+        e.settled = !publish && e.no_delay;
+        if (!publish) { e.strength = 0; continue; }
+        if (!driven) w.set_float(add, "LOILevelTimer", level.timer);
+        w.set_float(add, "LOILevel", level.target);
+        if (on && !level.active) w.set_bool(add, "bIsActivated", false);
+        w.set_float(add, "ActualLOILevel", level.actual);
+        e.strength = enabled ? level.actual : 0;
     }
 }
 

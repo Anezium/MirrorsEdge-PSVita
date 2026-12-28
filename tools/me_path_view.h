@@ -312,6 +312,13 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
                 stepped(du, dv);
                 std::copy_n(base, 3, encoded);
                 if (chain.srgb) for (int k = 0; k < 3; ++k) base[k] = decode_srgb(base[k]);
+                if (m.fade_texture >= 0 && m.fade_weight > 0) {
+                    const auto& next = texture(m.fade_texture);
+                    float b[4];
+                    next.sample(u0, v0, du, dv, b);
+                    for (int k = 0; k < 3; ++k)
+                        base[k] += m.fade_weight * ((next.srgb ? decode_srgb(b[k]) : b[k]) - base[k]);
+                }
             }
         }
         if ((m.flags & kMaterialMasked) && base[3] < .5f) return false;

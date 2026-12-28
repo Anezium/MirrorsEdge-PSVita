@@ -102,6 +102,7 @@ struct SkelVertex {
     float u = 0.0f, v = 0.0f;
     uint8_t bone[4] = {0, 0, 0, 0};    // skeleton indices
     uint8_t weight[4] = {0, 0, 0, 0};  // 0..255; zero means unused
+    uint8_t tangent_sign = 255;  // packed TangentZ.W, sign of cross(N,T)
 };
 
 struct SkelSection {

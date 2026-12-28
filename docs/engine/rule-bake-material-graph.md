@@ -47,6 +47,20 @@ Unit tests `me_material_graph_slow_mask_is_baked_over_its_own_period`, `..._seco
 `..._runner_vision_keeps_the_authored_paint`, `..._names_a_texture_that_is_not_a_colour`. Captures of the PC game, see the
 numbers in [tools/image_check](../../tools/image_check/README.md).
 
+### A separate texture mask for emissive light
+
+In `Boat_Cont-PDeck_Spt` the diffuse graph of material 1479 mixes UV1 and UV2. Its emissive pin
+multiplies the blue of sample 1956 on UV1 by constant 1690. Applying the fitted scalar 1.1875 to every
+lightmap texel raised even the black parts of the mask. For this graph shape on opaque atlas-lit meshes,
+cook the diffuse and the independent emissive draw separately. The second draw reuses the geometry
+and the existing added-light path. No lightmap illuminates that draw. The colour comes from the graph.
+The cook rejects a failed split.
+
+`me_material_graph_trailer_emission_is_independent_of_lightmap` evaluates the real graph with the mask
+off and on. A local SP07 E1 host cook added 13 draws, 3,707 triangles, 11,048 texture bytes and no
+additional static CDRAM allocation. The checkpoint wall on draw 88 still uses lightmap 8.
+Final exposure, mip detail and the cost of the extra draws on hardware remain unverified.
+
 ## Limits and reuse
 An image is at most 1024 texels long, so a wall with a slow mask has fewer texels per brick. Any UE3 game with layered
 materials has these cases.
