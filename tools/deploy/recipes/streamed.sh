@@ -19,6 +19,7 @@ languages() { python3 "$SRC/tools/me_languages.py" "$@" --languages "$LANGUAGES"
 # one. The first zone cooks in GRAPH. Each other one cooks in its own directory, because the cooks write their light planes there.
 # The cooker adds a scene for a live set only when it brings a picture missing from the earlier scenes.
 # ZONE_OPTIONS: more options of the cook, such as --chapters TABLE.
+# SCENE_OPTIONS: the same from the configuration ("env"), for every scene of the package: --srgb-textures, --diffuse-budget PLAN.
 # SCREENS: the folder of screen_films, the pictures of the films that televisions and computers show (docs/engine/rule-films-on-surfaces.md).
 # screen_films PACKAGE...: the films of these packages come from the player's data and do not depend on the commit, so those that
 # SCREENS=<folder that me_screen_frames.py made> or the data root holds are linked. ffmpeg makes only the others, and without it the cook
@@ -29,7 +30,7 @@ screen_films() { local f from=${SCREENS:-$D/screens}; SCREENS=$S/screens; rm -rf
  echo screens-ok; }
 zone_dir() { [[ $1 == E* ]] && echo $S/zone${1#E} || echo $S/zone-$1; }  # E3: zone3, L3: zone-L3
 streamed_zone() {
- $L/me_sp01_cook "$2" "$3" --chapter $1 $ZONE_OPTIONS --set $4 --shared-textures --streamed --only boot,collision,scene ${SCREENS:+--screens "$SCREENS"} >$S/zone${4#E}.log 2>&1; echo zone${4#E}-ok; }
+ $L/me_sp01_cook "$2" "$3" --chapter $1 $ZONE_OPTIONS ${SCENE_OPTIONS:-} --set $4 --shared-textures --streamed --only boot,collision,scene ${SCREENS:+--screens "$SCREENS"} >$S/zone${4#E}.log 2>&1; echo zone${4#E}-ok; }
 streamed_zones() { local id=$1 data=$2 graph=$3 first=$4 z d; shift 4
  room; streamed_zone $id "$data" "$graph" $first & job $S/zone${first#E}.log
  gather

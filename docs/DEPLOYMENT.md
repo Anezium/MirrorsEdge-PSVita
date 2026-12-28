@@ -127,6 +127,11 @@ are in `tools/deploy/recipes` of the commit that is built:
 | `remove_chapters` | chapter folders to take off the console: their recognized files go, and `plan` prints each one |
 | `guard` | command that must succeed before anything is written to the console |
 
+`SCENE_OPTIONS` in `env` gives more options to every scene cook of the package: `--srgb-textures`, and for a chapter that was measured
+`--diffuse-budget PLAN` ([texture transfer](engine/format-texture-transfer.md)). A plan names materials of the game: it stays in the
+private data, and `cook.inputs` lists it, or a changed plan does not cook again. The presence gate is red when no picture is for the sampler.
+The tutorial has its own cook and takes none of this.
+
 The recipe cooks everything that the package holds and copies nothing from an earlier release. `external` names the game
 data, the test data and `FILMS`, the folder that `me_cook_films.py` made: the films do not depend on the commit, but
 `cook.inputs` lists them. `SCREENS` is the same for the films of televisions and computers (`me_screen_frames.py`): the

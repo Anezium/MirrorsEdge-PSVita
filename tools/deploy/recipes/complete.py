@@ -158,6 +158,18 @@ def patterns(out, parts=("sp01b/E*", "sp01_z*")):
             yield f"patterns: no material of {part} has its pattern apart, so the cook had no list (ME_NO_PATTERNS=1: accept that)"
 
 
+def transfer(out, parts):
+    """Pictures for the sRGB sampler, when the configuration asks for them (SCENE_OPTIONS). Bits 0 and 2 of byte 7 of a VTX1 file say so."""
+    def sampler(path):
+        with path.open("rb") as f:
+            head = f.read(8)
+        return len(head) == 8 and head[7] & 5 == 5
+    if "--srgb-textures" in os.environ.get("SCENE_OPTIONS", "").split():
+        for part in parts:
+            if not any(sampler(p) for p in (out / part).rglob("*.vtex")):
+                yield f"textures: no picture of {part} is for the sRGB sampler, but SCENE_OPTIONS asks for it"
+
+
 def crowd(out, folders=CROWDS):
     for folder in folders:
         rows = out / folder / "crowd.list"
@@ -316,6 +328,7 @@ def check(src, out, game, languages):
         missing += screens(out)
     if (src / "tools/me_spread_layer.h").is_file() and os.environ.get("ME_NO_PATTERNS") != "1":  # the switch of cook.sh
         missing += patterns(out)
+    missing += transfer(out, ("sp01b", "sp01_z0", "sp01_z2"))
     if '"--crowd"' in (src / "tools/me_cook_characters.cpp").read_text(encoding="utf-8"):
         missing += crowd(out)
     if '"--marks"' in (src / "tools/me_cook_characters.cpp").read_text(encoding="utf-8"):
@@ -366,7 +379,7 @@ def main(argv):
         crowds = out / people / "crowd.list"
         nobody = crowds.is_file() and not crowds.stat().st_size  # the cook looked, and the chapter has no pedestrian
         missing = [*voices(out, languages, (chapter + "/audio",)), *reach(out, chapter), *zones(out / chapter), *loose(out / chapter, survey), *placed(out),
-                   *screens(out), *([] if nobody else crowd(out, (people,))), *marks(out, (people,)), *weapons(out, people),
+                   *screens(out), *transfer(out, (chapter,)), *([] if nobody else crowd(out, (people,))), *marks(out, (people,)), *weapons(out, people),
                    *bodies(out / people)]
         for line in missing:
             print("RED    ", line)

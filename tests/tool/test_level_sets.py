@@ -113,6 +113,12 @@ class Recipe(unittest.TestCase):
             args = (root / "zoneL2.log").read_text(encoding="utf-8").splitlines()
             self.assertEqual(set(args[args.index("--only") + 1].split(",")), {"boot", "collision", "scene"})
             self.assertIn("--streamed", args)
+            self.assertNotIn("--srgb-textures", args)
+            subprocess.run([bash, "-c", script, "bash", ROOT / "tools/deploy/recipes/streamed.sh"], cwd=root, check=True, stdout=subprocess.PIPE,
+                           env={**os.environ, "SCENE_OPTIONS": "--srgb-textures --diffuse-budget /data/patterns/7.plan"})
+            args = (root / "zoneL2.log").read_text(encoding="utf-8").splitlines()
+            at = args.index("--srgb-textures")
+            self.assertEqual(args[at:at + 5], ["--srgb-textures", "--diffuse-budget", "/data/patterns/7.plan", "--set", "L2"])
 
 
 class Mall(unittest.TestCase):
