@@ -78,6 +78,12 @@ allowance after the request, so a level arrives in the tick of a cold read. A he
 Names can be interned early. Objects, collision, actor lists and script registrations stay outside the world. A
 checkpoint restore drops the preparations, and their triggers start them again.
 
+The trigger of the first hints can stay to the end of the chapter: `Scraper_Out_Lgts` of Shard does. After a death it
+prepared the seven levels of the first roofs again, and nothing took them. They held 20 MB to the end, and the levels
+that the story needed next were ready later. So `Session::select_checkpoint` names the levels behind the player: those that a checkpoint before
+the active one has in its zone and no later one has. `Streaming::set_passed` keeps their hints from starting. A level that no
+checkpoint has can still come and is prepared as before. If the game asks for a level behind her, it is read on demand.
+
 ## Why it is safe
 A hint creates no request, no ticket and no loaded level. The visits and their order come from the game alone. A failed
 preparation costs time, never the route.
@@ -110,6 +116,8 @@ before, with 8192 and with 512 records.
 - `me_campaign_prepared_code_gets_its_final_slots`: every script operand of `Escape_Plaza_Spt` names the same object
   after a cold read and after a preparation that another level's departure moved to other slots.
 - `me_flight_death_before_the_preparation_is_ready` and its three neighbours.
+- `me_flight_a_level_behind_the_player_is_not_prepared_again`: a level of the office is not begun in the second lift, before
+  and after a death, and one of the roofs is begun both times.
 
 The estimate of the console's heap in `ME_ROUTE_LIMIT=measure` peaks at 245 MB in the office, where the levels of
 `Escape_R1` wait, and at 254 MB on the stairs, where those of the plaza do. Before the change, with an
@@ -183,6 +191,18 @@ old hold at 22,124. The reader still observes the 32 MiB limit.
 The final runs reached `Pursuit_chase_end` in 19,351 and 19,099 ticks without a death,
 and `End_game` in 26,341 and 27,751 ticks with two and three deaths respectively.
 All seven display pool counters were zero on all four runs. These runs do not count missing draws.
+
+### Levels behind the player
+
+Shard on the host with the level pack, the console's read times and `ME_ROUTE_LIMIT=measure`, seed 3: one death in the server
+room at tick 15,645, the same ticks in both plays. The Vita has 272 MiB.
+
+| Highest estimated heap of the console | Before | After |
+|---|---:|---:|
+| Play with one death | 234.0 MiB | 214.9 MiB |
+| Plays without a death (seeds 4, 5 and 7) | not measured on this route | 212.5 to 212.6 MiB |
+
+A play without a death is the same as before in every logged row (seed 2, 24,275 ticks). The Vita has not played it.
 
 ## Gain
 No wait in the middle of the map on the host with the console's delays. The free cores are not in that figure. The

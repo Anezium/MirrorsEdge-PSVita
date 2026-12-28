@@ -358,6 +358,9 @@ public:
     // Resume continues an admitted level's startup on the tick after a costly bind.
     enum class Ahead { Normal, Refresh, Resume };
     bool prepare_after(const std::string& visible, const std::string& target, bool paced = false, Ahead option = Ahead::Normal);
+    // The hints for the levels that the rest of the story does not have. Their trigger can stay to the end of the chapter,
+    // so a death or a later start would prepare these levels again and keep them.
+    void set_passed(std::function<bool(const std::string&)> passed);
     bool preparing() const { return !ahead_.empty(); }
     bool prepared() const;  // all that was begun
     std::shared_ptr<PrivateCollision> take_collision(const std::string& name);
@@ -493,10 +496,11 @@ private:
         size_t trigger, target;
         bool paced;
         Ahead option;
-        bool attempted = false, asked = false, shown = false;
+        bool attempted = false, asked = false, shown = false, passed = false;
         int since = -1;  // the trigger is there
     };
     std::vector<Hint> hints_;
+    std::function<bool(const std::string&)> passed_;
     std::set<size_t> cold_;  // cannot be prepared ahead: read when their turn comes
     uint64_t slice_deadline_ = 0, wanted_deadline_ = 0;
     bool player_held_ = false;  // this tick, by a film that locks movement and view

@@ -1102,7 +1102,13 @@ bool Streaming::prepare_after(const std::string& visible, const std::string& tar
     const size_t index = size_t(to - state_.levels().data());
     for (const auto& hint : hints_) if (hint.target == index) return false;
     hints_.push_back({size_t(from - state_.levels().data()), index, paced, option});
+    hints_.back().passed = passed_ && passed_(to->name);
     return true;
+}
+
+void Streaming::set_passed(std::function<bool(const std::string&)> passed) {
+    passed_ = std::move(passed);
+    for (auto& hint : hints_) hint.passed = passed_(state_.levels()[hint.target].name);
 }
 
 bool Streaming::prepared() const {
@@ -1313,7 +1319,7 @@ void Streaming::prepare_ahead() {
         const bool begun = std::any_of(ahead_.begin(), ahead_.end(),
                                        [&](const auto& job) { return job->index == hint.target; });
         if (reads_after_show && here && !begun && frame_ - hint.since < kReadsAfterShow) continue;
-        if (here && (begun || !hint.attempted)) expect(hint.target, false, hint.paced);
+        if (here && !hint.passed && (begun || !hint.attempted)) expect(hint.target, false, hint.paced);
     }
     for (size_t at = ahead_.size(); at-- > 0;) {
         const auto& job = *ahead_[at];
