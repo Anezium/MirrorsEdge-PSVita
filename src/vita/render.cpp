@@ -1,5 +1,6 @@
 #include "core/vfs.h"
 #include "vita/render.h"
+#include "vita/texture_layout.h"
 #ifdef ME_AUTO_PLAYER
 #include "automation/present.h"
 #endif
@@ -1298,8 +1299,9 @@ bool Renderer::upload_texture_chain(const TextureData& data, const VitaTextureCh
             if (log) log(line);
             return false;
         }
-        need += align_up(uint32_t(data.mips[i].data.size()), 16);
+        need += texture_mip_stride(data.mips[i].data.size(), swizzle);
     }
+    if (swizzle) need = texture_chain_bytes(need);
     if (need > dst_size) {
         char line[192];
         std::snprintf(line, sizeof line, "render: texture %s is %llu B, arena slot %llu B", label,
@@ -1329,10 +1331,12 @@ bool Renderer::upload_texture_chain(const TextureData& data, const VitaTextureCh
             upload_bytes = swizzled.size();
         }
         std::memcpy(cursor, upload, upload_bytes);
-        const size_t padded = align_up(uint32_t(upload_bytes), 16);
+        const size_t padded = texture_mip_stride(upload_bytes, swizzle);
         if (padded > upload_bytes) std::memset(cursor + upload_bytes, 0, padded - upload_bytes);
         cursor += padded;
     }
+    const size_t written = size_t(cursor - static_cast<uint8_t*>(dst));
+    if (written < need) std::memset(cursor, 0, need - written);
     const unsigned width = unsigned(data.mips.front().width);
     const unsigned height = unsigned(data.mips.front().height);
     if (!describe_texture(out, dst, format, width, height, unsigned(levels), unsigned(need),
@@ -3215,8 +3219,7 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
         tex_base_bytes += size_t(headers[i].levels.front().bytes);
         tex_levels += size_t(headers[i].levels.size());
         tex_file_bytes += headers[i].file_bytes;
-        const bool padded = i < cube_faces && tex.width >= 32 && tex.mips > 1;
-        tcur += align_up(uint32_t(used), padded ? 2048 : 16);
+        tcur += i < cube_faces ? cube_face_stride(used, tex.width, tex.mips) : used;
     }
     {
         // The fixture sums whole .vtex files; the uploaded chain leaves their
@@ -3294,8 +3297,7 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
             const auto& first = npc_textures_[size_t(nm.material_texture[3])];
             const auto format = sceGxmTextureGetFormat(&first.gxm);
             auto* base = static_cast<uint8_t*>(sceGxmTextureGetData(&first.gxm));
-            const unsigned stride = first.width >= 32 && first.mips > 1
-                ? align_up(first.bytes, 2048) : first.bytes;
+            const unsigned stride = cube_face_stride(first.bytes, first.width, first.mips);
             if (first.width != first.height || !gxm_pot_size(unsigned(first.width)) ||
                 !base || !stride || size_t(tend - base) / stride < 6) return false;
             for (unsigned k = 0; k < 6; ++k) {
@@ -3306,8 +3308,8 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
                     sceGxmTextureGetFormat(&face.gxm) != format ||
                     sceGxmTextureGetData(&face.gxm) != base + k * stride) return false;
             }
-            // Keep gamma disabled. tex_paint_f applies pow after filtering and
-            // multiplying the encoded reflection by the specular sample.
+            // Keep GAMMA_NONE to avoid double decoding with the port's pow(2.2)
+            // approximation. M_Valve_01_SK.asm uses sampler sRGB decoding instead.
             auto* cube = &nm.paint_cube;
             if (sceGxmTextureInitCube(cube, base, format, first.width, first.height, first.mips) < 0 ||
                 sceGxmTextureSetMinFilter(cube, SCE_GXM_TEXTURE_FILTER_LINEAR) < 0 ||

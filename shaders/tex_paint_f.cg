@@ -10,7 +10,8 @@ float4 main(float2 uv : TEXCOORD0, float3 vEye : TEXCOORD1, float4 vColor : COLO
 {
     float3 n = normalize(2.0 * tex2D(normalMap,uv).rgb - 1.0);
     float3 d = reflect(normalize(vEye), n).xzy;
-    // g30 stores sRGB faces. The graph raises the filtered product to 2.2.
+    // g30 stores sRGB faces. Keep GAMMA_NONE to avoid double decoding.
+    // pow(2.2) is inherited from the port. M_Valve_01_SK.asm decodes sRGB at the sampler.
     float3 cube = texCUBE(envMap,d).rgb;
     float3 base = pow(tex2D(diffuseMap,uv).rgb,2.2) + 0.05 * pow(cube * tex2D(specMap,uv).rgb,2.2);
     float3 paint = lerp(base,uPaint.rgb * saturate(base + 0.6),uPaint.w);

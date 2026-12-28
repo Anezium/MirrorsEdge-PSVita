@@ -2,6 +2,7 @@
 // so the host reads the calls and the first bytes of the compiled programs.
 #include "test.h"
 #include "vita/water_sheet.h"
+#include "vita/texture_layout.h"
 
 #include <filesystem>
 #include <fstream>
@@ -140,4 +141,21 @@ TEST(shader_water_vertex_pan_and_frame_codes) {
     CHECK(worst[0] <= 1);
     CHECK(worst[1] > 1);
     CHECK(worst[2] > 1);
+}
+
+TEST(bc1_cube_mip_offsets) {
+    using namespace amr::vita;
+    constexpr size_t offsets[] = {0, 8192, 10240, 10752, 10880, 10912, 10920, 10928};
+    size_t cursor = 0;
+    for (unsigned i = 0; i < 8; ++i) {
+        CHECK_EQ(cursor, offsets[i]);
+        const unsigned blocks = ((128u >> i) + 3) / 4;
+        cursor += texture_mip_stride(8 * blocks * blocks, true);
+    }
+    CHECK_EQ(cursor, 10936u);
+    const size_t used = texture_chain_bytes(cursor);
+    CHECK_EQ(used, 10944u);
+    CHECK_EQ(cube_face_stride(used, 128, 8), 12288u);
+    CHECK_EQ(texture_mip_stride(8, false), 16u);
+    CHECK_EQ(texture_mip_stride(17, false), 32u);
 }
