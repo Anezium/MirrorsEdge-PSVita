@@ -20,7 +20,8 @@ struct Image {
     }
 };
 
-// Level packs still require each mip to start on a 16-byte boundary.
+// VTP and VLP align image starts to 16 bytes. Swizzled mips are contiguous
+// within an image. LevelPack preserves the legacy per-mip padding.
 enum class Layout { LevelPack, Vtp };
 
 inline Image prepare(const fs::path& path, Layout layout = Layout::LevelPack) {
