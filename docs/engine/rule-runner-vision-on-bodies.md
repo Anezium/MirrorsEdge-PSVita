@@ -31,7 +31,7 @@ body with such a material: in chapters 0 to 2 that is one helicopter.
 - `me_sp01_vita_stair_handoff_to_prologue_completion` plays the end of the prologue with that cook: when she hangs at the helicopter the red
   of its row is 1 and equals the strength of the actor.
 
-## Valve control case
+**Valve control case**
 
 TdGame export 34312 has a different paint branch. The input to its LOI colour
 multiplier is `clamp(0.6 + base)`. Export 36593 interpolates the base and the

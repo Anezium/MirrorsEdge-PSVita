@@ -109,7 +109,7 @@ the disabled selector. Set `ME_REFLECTION_SCENE` to an Office E2 scene with the 
 single-zone streaming check, point `ME_REFLECTION_BASE` and `ME_REFLECTION_PACK` at the matching g21
 and new VLP3 files. Keep the optional file beside the latter.
 
-## SP07 backdrop
+**SP07 backdrop**
 
 In Boat_Bac export 1984, sample 3114 reads the outdoor cube through a signed channel
 permutation. Multiply 2619 negates X. Masks 2194?2196 and appends 2135?2136 feed
