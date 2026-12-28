@@ -17,6 +17,7 @@
 #include "core/texture.h"
 #include "vita/scene_file.h"
 #include "vita/scene_worn.h"
+#include "vita/texture_layout.h"
 
 namespace amr::vita {
 
@@ -36,6 +37,14 @@ public:
     // them once, leaving the shared source and other descriptors untouched.
     bool prepare(const uint8_t* src, size_t size, int levels, bool srgb) {
         if (!src || levels < 1 || levels > 9) return false;
+        // Direct uploads align only the chain. VTP aligns every level separately.
+        size_t payload = 0;
+        for (int l = 0; l < levels; ++l) {
+            const unsigned bw = ((width >> l) + 3) / 4;
+            const unsigned bh = ((height >> l) + 3) / 4;
+            payload += (bw ? bw : 1u) * bh * 8;
+        }
+        const bool tight = size == texture_chain_bytes(payload);
         uint8_t linear[256];
         for (int i = 0; i < 256; ++i)
             linear[i] = srgb ? uint8_t(std::lround(255 * std::pow(i / 255., 2.2))) : uint8_t(i);
@@ -69,7 +78,7 @@ public:
             }
             bytes_ += out.pitch() * h;
             if (l + 1 < levels) {
-                const unsigned stride = (length + 15u) & ~15u;
+                const size_t stride = texture_mip_stride(length, tight);
                 if (size < stride) return false;
                 src += stride;
                 size -= stride;
