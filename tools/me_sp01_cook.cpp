@@ -651,7 +651,7 @@ struct Cook {
         // A window mask modulates the directional reflection. Preserve the
         // mask detail in the backdrop instead of averaging whole windows.
         return backdrop ? (directed ? 4 * max_backdrop : max_backdrop) :
-                        graph::rolling_text(info.material,info.blend,p) ? 4 * max_diffuse : max_diffuse;
+                        graph::display_limit(info.material,info.blend,p,max_diffuse);
     }
 
     graph::Result bake(const MaterialInfo& info, const graph::Program& p, const std::string& name,

@@ -534,6 +534,17 @@ inline bool rolling_text(Object* material, MaterialBlend blend, const Program& p
     return p.rolls && blend == MaterialBlend::Opaque && material && diffuse::only_emits(material);
 }
 
+// A timed, opaque display blends pictures under a Fresnel screen layer.
+// Keep the frame and the entire cycle at the same resolution. One extra
+// mip at the 128 preset reaches the native 128 x 256 screen overlay.
+inline int display_limit(Object* material, MaterialBlend blend, const Program& p, int usual) {
+    if (rolling_text(material,blend,p)) return 4 * usual;
+    if (usual == 128 && p.timed && p.fresnel && !p.film && p.alpha < 0 &&
+        blend == MaterialBlend::Opaque && material && diffuse::only_emits(material))
+        return 2 * usual;
+    return usual;
+}
+
 // What a graph is compiled for. The default is the authored look.
 struct Settings {
     std::map<std::string,float> scalars;  // instead of the authored values, lower-case

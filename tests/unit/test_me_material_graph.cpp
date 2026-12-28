@@ -1148,6 +1148,28 @@ TEST(me_material_graph_solid_vertex_light_and_clipped_coverage) {
 }
 
 // The second pass of the encoder can put the endpoints of a nearly plain block far away.
+TEST(me_material_graph_p1_display_requires_a_timed_emissive_surface) {
+    Expression light("MaterialExpressionConstant3Vector"), display("Material");
+    display.pin("EmissiveColor",&light);
+    Program p;
+    p.timed=p.fresnel=true;
+    const auto cap=[&] { return display_limit(&display,MaterialBlend::Opaque,p,128); };
+    CHECK_EQ(cap(),256);
+    CHECK_EQ(display_limit(&display,MaterialBlend::Opaque,p,256),256);
+    CHECK_EQ(display_limit(&display,MaterialBlend::Translucent,p,128),128);
+    p.film=&display;
+    CHECK_EQ(cap(),128);
+    p.film=nullptr;
+    p.timed=false;
+    CHECK_EQ(cap(),128);
+    p.timed=true;
+    p.fresnel=false;
+    CHECK_EQ(cap(),128);
+    p.fresnel=true;
+    display.pin("DiffuseColor",&light);
+    CHECK_EQ(cap(),128);
+}
+
 TEST(me_bc1_nearly_plain_block_keeps_its_colour) {
     uint8_t px[16][3];
     for (int i=0;i<16;++i) for (int k=0;k<3;++k) px[i][k]=uint8_t(k==0 ? 213 : k==1 ? 216 : 218);
