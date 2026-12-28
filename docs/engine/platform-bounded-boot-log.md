@@ -33,7 +33,8 @@ rename fails, the worker tries to restore the previous name before appending.
 
 ## Proof
 The Linux card tests cover an oversized batch, ten segments, a non-replaceable previous entry and a
-transient OS write error using `RLIMIT_FSIZE`. The deployment tests compile the real card writer and feed
+transient OS write error using `RLIMIT_FSIZE`. After that error glibc drops the refused bytes and macOS writes
+them with the next flush, so the case expects one exact text for each. What newlib does on the Vita is not checked. The deployment tests compile the real card writer and feed
 its output into `install.launch_log`, `accept.collect` and `quick_console.collect`. They check the selected
 probe, a timed trial with its launch marker, a mismatched prefix and legacy offsets.
 
