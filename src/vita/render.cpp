@@ -2031,6 +2031,11 @@ void Renderer::synchronize_scene(World& world, const StreamingState* streaming) 
 #ifdef ME_VITA
 namespace {
 struct LevelAllocator final : levels::Allocator {
+    size_t contiguous_free() const override {
+        SceKernelFreeMemorySizeInfo mem{};
+        mem.size = sizeof mem;
+        return sceKernelGetFreeMemorySize(&mem) < 0 ? 0 : mem.size_phycont;
+    }
     bool take(levels::Block& b) override {
         using namespace levels;
         const bool gpu = b.pool != Lod;

@@ -56,6 +56,8 @@ struct BudgetAllocator final : Allocator {
     std::array<std::vector<uint32_t>, 3> remaining;
     uint32_t peak[3]{};
 
+    size_t contiguous_free() const override { return available(Memory::Contiguous); }
+
     bool take(Block& block) override {
         auto i = unsigned(block.memory);
         for (auto& hole : remaining[i]) {
@@ -70,6 +72,7 @@ struct BudgetAllocator final : Allocator {
 
     void give(Block& block) override {
         remaining[unsigned(block.memory)][block.id] += block.reserved();
+        peak[unsigned(block.memory)] -= block.reserved();
     }
 
     size_t available(Memory bank) const {
@@ -84,7 +87,7 @@ struct BudgetAllocator final : Allocator {
 };
 
 inline bool admit(const Header& h, const LevelBudget& profile, BudgetAllocator& memory,
-                  Pools& pools, Log log = nullptr) {
+                  Pools& pools, Log log = nullptr, const Directory* layout = nullptr) {
     if (profile.zone_blocks) return false;
     // At before_pools the reader, render and snapshot workers have not
     // started yet. Their stacks are outside the already reserved newlib heap.
@@ -95,7 +98,7 @@ inline bool admit(const Header& h, const LevelBudget& profile, BudgetAllocator& 
         *it -= bytes;
     }
     const auto limit = level_video_limit(memory.available(Memory::Video), profile.video_limit);
-    if (!pools.init(h, limit, profile.phy_lights, log)) return false;
+    if (!pools.init(h, limit, profile.phy_lights, log, layout)) return false;
     // The page must fit a single span. The remaining reserve may be fragmented.
     return memory.largest(unsigned(Memory::Video)) >= objectives_video &&
            memory.available(Memory::Video) >= video_reserve;

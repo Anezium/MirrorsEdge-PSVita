@@ -240,17 +240,17 @@ uint32_t number(const std::string& value) {
     return uint32_t(n);
 }
 
-void check_banks(const Header& h, LevelBudget profile, bool diffuse) {
+void check_banks(const Directory& d, LevelBudget profile) {
     BudgetAllocator memory(profile);
     Pools pools(memory);
-    const bool ok = admit(h, profile, memory, pools);
+    const bool ok = admit(d.header, profile, memory, pools, nullptr, &d);
     for (unsigned i = 0; i < 3; ++i) {
         const char* bank[] = {"cdram", "phycont", "user"};
         std::cout << bank[i] << " reserved=" << memory.peak[i] << " largest_free=" << memory.largest(i) << '\n';
     }
     if (!ok) throw std::runtime_error(profile.zone_blocks ? "legacy scene blocks still active" :
                                       "level pools and objectives reserve do not fit the free banks");
-    if (diffuse && memory.available(Memory::Video) < objectives_video + 2*MiB)
+    if (d.has_srgb() && memory.available(Memory::Video) < objectives_video + 2*MiB)
         throw std::runtime_error("diffuse plan leaves less than 2 MiB after objectives");
     const auto& user = profile.free[unsigned(Memory::User)];
     const auto free = memory.available(Memory::User);
@@ -403,8 +403,7 @@ struct Pack {
             d.header.capacity[i] = place(pools[i], i);
             std::cout << "pool " << i << " bytes " << d.header.capacity[i] << '\n';
         }
-        check_banks(d.header, profile, std::any_of(d.images.begin(),d.images.end(),
-            [](const auto& image) { return (image.desc.flags & 5) == 5; }));
+        check_banks(d, profile);
         d.header.bytes = offset();
         d.header.checksum = d.checksum();
         out.seekp(0);
@@ -491,8 +490,7 @@ int main(int argc, char** argv) try {
         if (!stage.empty() && !d.matches(stage, spec->persistent, spec->zones.size(), why, true))
             throw std::runtime_error(why);
         if (!stage.empty()) check_collision_sources(*spec, stage);
-        check_banks(d.header, profile, std::any_of(d.images.begin(),d.images.end(),
-            [](const auto& image) { return (image.desc.flags & 5) == 5; }));
+        check_banks(d, profile);
         return 0;
     }
     const fs::path file = argv[3], temp = file.string()+".part";

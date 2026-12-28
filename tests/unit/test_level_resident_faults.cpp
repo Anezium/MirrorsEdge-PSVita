@@ -1,5 +1,6 @@
 // Faults that need no game data: the pack is made here, with one triangle in each level.
 #include "core/cache_hash.h"
+#include "vita/gpu_pipeline.h"
 #include "vita/level_resident.h"
 #include "test.h"
 
@@ -30,7 +31,7 @@ struct Pack {
     std::vector<uint32_t> ends;  // end of each level in the file, in the order given
 
     // spare: more places for indices and LODs than for vertices.
-    explicit Pack(const std::vector<Made>& levels, int spare = 0) {
+    explicit Pack(const std::vector<Made>& levels, int spare = 0, uint32_t lights = 0) {
         static unsigned serial = 0;
         path = fs::temp_directory_path() / ("levels-" + std::to_string(serial++) + "-" +
             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".vlp");
@@ -81,6 +82,7 @@ struct Pack {
             ends.push_back(at);
             d.levels.push_back(l);
         }
+        d.header.capacity[Light] = lights;
         d.header.capacity[Vertex] = slots*slot_bytes;
         d.header.capacity[Index] = (slots+spare)*16;
         d.header.capacity[Lod] = (slots+spare)*128;
@@ -100,6 +102,54 @@ struct Pack {
     }
     ~Pack() { std::error_code ignored; fs::remove(path, ignored); }
 };
+
+TEST(me_stream_renderer_reads_indices_past_the_video_boundary) {
+    // At 16 index bytes per slot the second triangle starts at the next
+    // video block. Its LOD also starts a new contiguous block.
+    Pack pack({{"Head", 0, small}, {"Tail", MiB/4/16, small}}, 0, 2*MiB + MiB/8);
+    struct Banks : Heap {
+        size_t free = 5*MiB;
+        size_t contiguous_free() const override { return free; }
+        bool take(Block& b) override {
+            if (b.memory == Memory::Contiguous) free -= b.reserved();
+            if (b.pool == Index && !b.start) {
+                // Pad with zeros so even a split regression reads a defined sentinel.
+                b.base = new uint8_t[MiB/2]{};
+                return true;
+            }
+            return Heap::take(b);
+        }
+    } banks;
+    SceneLodOptions o;
+    o.enabled = o.index16 = o.index_cdram = true;
+    Resident resident(banks);
+    std::string why;
+    if (!resident.open(pack.path.string(), MiB/2, true, o, nullptr, why) ||
+        !resident.update({"Tail"}, {}, [] {}, why)) throw std::runtime_error(why);
+    std::vector<SceneDraw> draws;
+    std::vector<float> centers;
+    resident.upload(draws, centers);
+    CHECK_EQ(draws.size(), 1u);
+    if (draws.size() != 1) return;
+    const auto& draw = draws.front();
+    const auto& pools = resident.pools();
+    const auto span = resident.directory().levels[1].indices;
+    const auto* base = reinterpret_cast<const uint16_t*>(pools.address(Index, {0, 1}));
+    const auto* to = pools.address(Index, span);
+    CHECK_EQ(draw.first_index, span.start / 2);
+    CHECK_EQ(draw.index_count, 3u);
+    if (draw.first_index != span.start / 2 || draw.index_count != 3) return;
+    const uint16_t triangle[]{0, 1, 2};
+    CHECK(std::memcmp(base + draw.first_index, triangle, sizeof triangle) == 0);
+    CHECK(pools.address(Index, {0, span.start + span.bytes}) != nullptr);
+    const auto offset = uintptr_t(to) - uintptr_t(base);
+    CHECK_EQ(offset, span.start);
+    PipelinePages pages;
+    pages.reset(resident.directory().header.capacity[Index]);
+    CHECK(!pages.collision(offset, span.bytes));
+    pages.read(draw.first_index * 2, draw.index_count * 2);
+    CHECK(pages.collision(offset, span.bytes));
+}
 
 // A zone may still own its LOD indices after the scene has moved to the
 // renderer. The display pack must wait for that owner to retire.

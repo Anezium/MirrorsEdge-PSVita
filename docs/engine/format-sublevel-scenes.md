@@ -132,21 +132,49 @@ each original zone twice, first with its original locks and then with only the e
 indices and errors must match their respective files. This checks cooked data. See [display residency](platform-level-residency.md)
 for the comparison after reading the pack.
 
-**Last light page when the whole block will not fit**
+**Light pages and the sRGB reserve**
 
-With the timed display mip and all chapter looks the Mall pack needs 10,770,816 texture bytes
-and 81,920,000 light bytes. The last light page needs 2 MiB plus 128 KiB. No single bank could
-take that page after the usual reservations. The packer aligns each light image to its power-of-two
-size. In a partial 4 MiB page the largest image is at most 2 MiB and cannot cross the midpoint.
-After all three whole-block attempts fail, the loader can put the first half in contiguous memory
-and the tail in video memory within the same cap. Full pages, the pack format and the objectives
-reserve stay unchanged.
+For an sRGB pack, prefer contiguous memory for a light page if video would
+fall below 2 MiB after objectives. A move must leave at least 1 MiB contiguous.
+When neither placement meets both targets the runtime can use its usual video
+floor. The packer still rejects a result below the stricter sRGB threshold.
+The measured input already includes post processing. For the bloom profiles
+below, subtract 512 KiB once from the haze estimates above.
 
-The host regression me_stream_partial_light_page_uses_both_remaining_banks failed on the whole
-allocation. It checks both placements and rejects one MiB less contiguous memory. The SP05 pack
-has 87 aligned light images and none crosses the split. The host budget leaves 2,359,296 video
-bytes after objectives and 663,552 user bytes after stacks, with zero contiguous bytes left.
-These figures assume the configured free spans. A console run still needs to check fragmentation.
+The last Mall light page needs 2 MiB plus 128 KiB. Try a whole video or contiguous
+allocation first. Before using user memory, try the first 2 MiB in contiguous memory
+and the rest in video. A 1 MiB cut is also possible when no light image in any set
+crosses it. All images are checked against the cut when the directory is available.
+When only capacities are known, power-of-two image alignment guarantees the midpoint
+of a partial page. A failed second allocation releases the first.
+
+Keep one contiguous allocation unit (1 MiB) free for light placements. If the short
+page needs another block, the loader can move up to 256 KiB from the end of the
+LOD pool into user memory. A cut must leave every level's stream whole. Keep all
+indices in one video block. Draws and GPU page tracking share a single index base.
+At the fog budget the g31 sRGB Mall pack moves 180,185 LOD bytes to user memory.
+The final 128 KiB of light data also go there when a video allocation would eat
+into the sRGB margin. The two full user light pages stay in place.
+
+**MEASURED on host** with the g31 sRGB packs, one free span per bank, 27,262,976
+contiguous bytes and either 54,517,760 user bytes (bloom estimates) or 54,525,952
+(pressure test) before the pools. User figures include the three worker stacks.
+Video figures subtract the 1 MiB objectives page.
+
+| Pack | Video before pools | Video left | Contiguous left | User left |
+|---|---:|---:|---:|---:|
+| Mall, pressure | 80,740,352 | 1,048,576 | 1,048,576 | 360,448 |
+| Flight, pressure | 80,740,352 | 3,670,016 | 7,340,032 | 16,326,656 |
+| Mall, bloom | 81,788,928 | 2,097,152 | 1,048,576 | 352,256 |
+| Flight, bloom | 82,837,504 | 5,767,168 | 7,340,032 | 16,318,464 |
+
+The first row passes runtime admission. The sRGB pack check still rejects it because
+it requires 2 MiB after objectives. At 80,740,352 video bytes the three banks together
+fall 354,381 bytes short of that stricter target even before rounding. Keep height fog
+opt-in pending console measurements. The host checks cover the placements, a conflicting
+image, overlapping LOD spans, rollback in a fragmented video bank and index
+reads from the renderer base across a 256 KiB boundary. They cannot measure
+console fragmentation or GPU timing.
 
 ## Limits and reuse
 The game supplies its restore sets and possible overlaps. Include levels retained by GPU work as well as
