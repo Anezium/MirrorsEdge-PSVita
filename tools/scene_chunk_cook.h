@@ -100,7 +100,15 @@ struct Extract {
         };
         const int source = d.material_index;
         if (map(d.material_index, materials, dst.materials, src.materials)) {
-            map(dst.materials.back().texture_index, textures, dst.textures, src.textures);
+            const auto image = [&](int id) {
+                map(id, textures, dst.textures, src.textures);
+                return id;
+            };
+            const auto remap = [&](SceneMaterial& material) {
+                material.texture_index = image(material.texture_index);
+                map_water(material.surface, image);
+            };
+            remap(dst.materials.back());
             if (src.materials.at(size_t(source)).flags & kMaterialRunnerVision) dst.flags |= src.flags & kSceneRunnerActors;
             // No draw names the other looks of a material. They follow it, under its new slot.
             for (size_t i = size_t(source) + 1; i < src.materials.size(); ++i) {
@@ -112,7 +120,7 @@ struct Extract {
                 dst.materials.push_back(src.materials[i]);
                 auto& added = dst.materials.back();
                 added.name = look.name(path, size_t(d.material_index));
-                map(added.texture_index, textures, dst.textures, src.textures);
+                remap(added);
             }
         }
         map(d.lightmap_index, lights, dst.lightmaps, src.lightmaps);
