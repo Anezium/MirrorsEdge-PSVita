@@ -1636,6 +1636,72 @@ TEST(me_material_graph_remove_surface_imports) {
     }
 }
 
+TEST(me_material_states_arena_slash_in_parameter_name) {
+    vita::MeMaterialLook look, parsed;
+    look.scalars.push_back({"off/on", 0.f, 1.f});
+    std::string path;
+    size_t slot = 0;
+    CHECK(parsed.parse(look.name("M_LCDScreens.Arena", 84), &path, &slot));
+    CHECK_EQ(slot, 84u);
+    CHECK_EQ(parsed.scalars.size(), 1u);
+    const auto& s = parsed.scalars.at(0);
+    CHECK(s.name == "off/on");
+    CHECK_EQ(s.value, 0.f);
+    CHECK_EQ(s.authored, 1.f);
+}
+
+TEST(me_material_states_arena_film_follows_live_scalars) {
+    const std::string path = "M_LCDScreens.Arena.MI_ArenaComputerReflection_01";
+    vita::SceneData scene;
+    scene.materials.resize(5);
+    scene.materials[0].name = path;
+    vita::MeMaterialLook look;
+    look.film = "off";
+    scene.materials[1].name = look.name(path, 0);
+    for (unsigned i = 1; i < 4; ++i) {
+        look.film = std::to_string(i);
+        look.scalars = {{"multiplier", float(i & 2), 0.f}, {"off/on", float(i & 1), 0.f}};
+        scene.materials[i + 1].name = look.name(path, 0);
+    }
+    vita::MeMaterialStates states(scene);
+    MeMaterialParams params;
+    size_t shown = 0;
+    auto capture = [&] {
+        states.capture(params, 0, [&](size_t slot, size_t now) { CHECK_EQ(slot, 0u); shown = now; });
+        return shown;
+    };
+    CHECK_EQ(capture(), 0u);
+    params.set(path, "OFF/ON", 1);
+    CHECK_EQ(capture(), 2u);
+    params.set(path, "Multiplier", 2);
+    CHECK_EQ(capture(), 4u);
+    params.set(path, "OFF/ON", 0);
+    CHECK_EQ(capture(), 3u);
+    params.set(path, "Multiplier", 0);
+    CHECK_EQ(capture(), 0u);
+}
+
+TEST(me_material_states_arena_forced_exports) {
+    auto dir = std::getenv("ME_MATERIAL_PLAIN");
+    if (!dir) { amrtest::skip("needs ME_MATERIAL_PLAIN"); return; }
+    Linker lk;
+    load(lk, dir, {"FX_TextureGeneric", "Factory_Arena", "Factory_Arena_Spt"});
+    const auto settable = settable_scalars(lk);
+    unsigned seen = 0;
+    for (auto* obj : lk.objects()) {
+        if (!obj || !obj->package || obj->package->name() != "Factory_Arena") continue;
+        const auto path = obj->path();
+        const bool map = path == "M_LCDScreens.Arena.MI_ArenaMapCollage_01";
+        if (!map && path != "M_LCDScreens.Arena.MI_ArenaMugShot_01_Drake" &&
+            path != "M_LCDScreens.Arena.MI_ArenaComputerReflection_01") continue;
+        ++seen;
+        const auto& values = settable.at(obj);
+        CHECK((values.at("off/on").values == std::set<float>{0.f, 1.f}));
+        if (!map) CHECK((values.at("multiplier").values == std::set<float>{0.f, 2.f}));
+    }
+    CHECK_EQ(seen, 3u);
+}
+
 // The buttons of the lifts. Kismet lights them with a parameter, and Runner Vision paints the one that
 // calls the lift.
 TEST(me_material_states_retail_lift_buttons) {

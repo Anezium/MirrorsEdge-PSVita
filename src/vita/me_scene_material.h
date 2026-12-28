@@ -205,7 +205,8 @@ struct MeMaterialLook {
         for (size_t i = colon + 1, end; i < name.size(); i = end + 1) {
             end = std::min(name.find(',', i), name.size());
             const auto part = name.substr(i, end - i);
-            const auto equal = part.find('='), slash = part.find('/');
+            // Parameter names such as OFF/ON can contain a slash.
+            const auto equal = part.find('='), slash = part.find('/', equal);
             if (part == "LOI") runner = true;
             else if (part.compare(0, 5, "FILM=") == 0) film = part.substr(5);
             else if (part.compare(0, 7, "MIRROR=") == 0) mirror = part.substr(7);
@@ -231,7 +232,7 @@ public:
             std::string path;
             size_t base = 0;
             if (!look.parse(scene.materials[i].name, &path, &base) || base >= i ||
-                scene.materials[base].name != path || !look.film.empty() || !look.mirror.empty()) continue;
+                scene.materials[base].name != path || (!look.film.empty() && look.scalars.empty()) || !look.mirror.empty()) continue;
             if (slot_of_[base] < 0) {
                 slot_of_[base] = int(slots_.size());
                 slots_.push_back({base, base});

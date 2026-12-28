@@ -854,7 +854,14 @@ struct Cook {
             std::string rule = " look-of=" + std::to_string(slot);
             const auto at = int(scene.materials.size());
             emission.push_back(0);
+            // lower writes the film of this look. Keep the authored film
+            // for the original material, even if a look fails to bake.
+            std::string authored_film;
+            authored_film.swap(film_file);
             const bool made = lower(info,s.program,mesh,first,count,shaded,runner,mat,rule);
+            auto look = s.look;
+            if (!look.scalars.empty()) look.film = film_file;
+            film_file = std::move(authored_film);
             const auto uv = baked_uv.find(at), base_uv = baked_uv.find(int(slot));
             // They share the vertices, so the image must repeat in the same way.
             if (!made || emission.back() != emission.at(slot) || uv == baked_uv.end() || base_uv == baked_uv.end() ||
@@ -866,7 +873,7 @@ struct Cook {
                 rules.back() += " diagnostic=look-not-baked";
                 continue;
             }
-            mat.name = s.look.name(base.name,slot);
+            mat.name = look.name(base.name,slot);
             rules.push_back("graph" + rule);
             scene.materials.push_back(std::move(mat));
             ++looks;
@@ -1373,6 +1380,11 @@ struct Cook {
                 graph::Settings pictures;
                 pictures.sky = sky;
                 pictures.still = still;
+                if (p.film) {
+                    pictures.film = [](Object* t) { return screens.find(t) != nullptr; };
+                    pictures.reflects = reflects;
+                    pictures.mirror = sky_light;
+                }
                 if (highlights) pictures.load = [this](Object* tex) { return source(tex,64); };
                 tint = moved == colours->end() || loi || lit || shaded ? std::nullopt : moving_tint(obj,info,p,moved->second,mesh,first,count,pictures);
                 states = material_states(obj,info.blend,p,live == settable->end() ? nullptr : &live->second,loi,8,pictures,
@@ -1393,9 +1405,13 @@ struct Cook {
                     if (lit && moving_light) surface_light = moving_light();
                     const bool encoded = lit || loi;
                     float most = bake(info,p,mat.name,mesh,first,count,graph::scalar(1),encoded,shaded).emission;
-                    for (const auto& s : states)
-                        most = std::max(most,bake(info,s.program,mat.name,mesh,first,count,graph::scalar(1),encoded,shaded).emission);
-                    least_emission = most;
+                    for (const auto& s : states) {
+                        const float peak = s.program.film
+                            ? film_emission(info,s.program,mat.name,mesh,first,count,encoded,shaded)
+                            : bake(info,s.program,mat.name,mesh,first,count,graph::scalar(1),encoded,shaded).emission;
+                        most = std::max(most,peak);
+                    }
+                    least_emission = std::max(least_emission,most);
                 }
                 has_looks = !states.empty() || tint;
                 compiled = lower(info,tint ? tint->white : p,mesh,first,count,shaded,loi,mat,rule);

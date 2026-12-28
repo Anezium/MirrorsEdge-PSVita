@@ -44,7 +44,10 @@ inline std::vector<Object*> linked_variables(Object* op, const char* property, N
 }
 
 inline SettableScalars settable_scalars(Linker& lk) {
-    SettableScalars out;
+    // A forced export may occur in both a sequence package and an art
+    // package. MeMaterialParams publishes by full object path, so collect
+    // all writes to that path before binding the individual providers.
+    std::map<std::string, SettableScalars::mapped_type> writes;
     for (auto* op : lk.objects()) {
         if (!op || !op->cls || !op->props || !apt::is_a(op, "SeqAct_SetMatInstScalarParam")) continue;
         std::vector<Object*> instances;
@@ -57,10 +60,17 @@ inline SettableScalars settable_scalars(Linker& lk) {
         const bool moves = !linked_variables(op, "ScalarValue").empty();
         for (auto* instance : instances) {
             if (!instance) continue;
-            auto& known = out[instance][NameTable::lower(names().str(name))];
+            auto& known = writes[instance->path()][NameTable::lower(names().str(name))];
             known.values.insert(value);
             known.moves |= moves;
         }
+    }
+    SettableScalars out;
+    if (writes.empty()) return out;
+    for (auto* obj : lk.objects()) {
+        if (!obj || !obj->cls || !obj->props || !apt::is_a(obj, "MaterialInstanceConstant")) continue;
+        const auto it = writes.find(obj->path());
+        if (it != writes.end()) out.emplace(obj, it->second);
     }
     return out;
 }

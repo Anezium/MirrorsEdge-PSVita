@@ -1758,7 +1758,8 @@ bool Renderer::show_film(int film, const void* picture, unsigned width, unsigned
     return true;
 }
 
-// The material before ":FILM=" shows the film. Until its first picture, and without the file, its own image stays.
+// A standalone FILM tag names the authored surface. A film with scalar
+// parameters belongs to that look only. Both keep their own first picture.
 void Renderer::bind_screen_films() {
     films_.begin();
     film_first_ = int(textures_.size());
@@ -1769,7 +1770,9 @@ void Renderer::bind_screen_films() {
         std::string path;
         size_t base = 0;
         if (!look.parse(materials[m].name, &path, &base) || look.film.empty() || base >= m ||
-            materials[base].name != path || tables_.base(base) < 0) continue;
+            materials[base].name != path) continue;
+        if (!look.scalars.empty()) base = m;
+        if (tables_.base(base) < 0) continue;
         const int film = films_.use(look.film);
         if (film_first_ + film == int(textures_.size())) textures_.push_back(Texture(textures_[size_t(tables_.base(base))]));
         tables_.set_base(base, film_first_ + film);

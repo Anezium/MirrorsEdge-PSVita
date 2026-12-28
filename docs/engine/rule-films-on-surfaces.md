@@ -45,11 +45,24 @@ as the release of g18. In E7, with and without films, one material differs: the 
 - Tests: `screen_film*`, `thread_layout*`, and `test_a_screen_has_its_film` for the package.
 - COMPUTED: 0.3 MB of memory for a film of 512x256, 128 KB of it read by the GPU.
 
+The art package and its sequence package can each contain a forced export of one material instance.
+Collect the scalar writes by full path, as the runtime does. Read the value separator after the equals
+sign so that `OFF/ON` keeps its authored value. For a movie with scalar variants the film and scalars
+share the look name. The renderer binds that film to the variant itself. A bare film tag still addresses
+the original surface.
+
+- READ in SP06 E5, `Factory_Arena_Spt` writes to 4944?4946, while the draws use 6082?6084 of
+  `Factory_Arena`. See `decomp/g30-visual-rules.tsv` for hashes of both sources.
+- MEASURED on the host with the exported positive Kismet writes, nine materials selected a lit look.
+  The four CCTV files stayed byte-identical to the base cook. Each decoded to 225 pictures.
+  The active computer film decoded to 303 pictures with 130 frame changes.
+- Tests `me_material_states_arena_*` cover the forced exports, the scalar format and the film switches.
+
 ## Limits and reuse
 - Not seen on a console. The objects of the console compile; nothing was linked. The time of the thread and of the card is not measured.
 - On the PC the clock of Bink goes on out of sight, and it runs on real time. Here the film waits, so the place in the film differs. Accepted
   on 25 December 2026: it saves the card and the thread while nobody looks.
 - After Stop the first picture shows. What the PC shows then was not read to its end.
 - The fresnel term has its middle value, as everywhere in the cook. A reflection that depends on the eye is refused (the computer of the arena).
-- The films of chapters 3, 6, 8 and 9 take the same way but were not cooked. The four views of one film (chapter 9) make a file each.
+- The films of chapters 3, 8 and 9 take the same way but were not cooked. Chapter 6 E5 was cooked locally. The four views of one film (chapter 9) make a file each.
 - The turning films of the loads are not here: `rule-films-over-the-screen.md`.
