@@ -74,6 +74,28 @@ TEST(me_image_check_applies_exposure_and_ignores_open_sky) {
     CHECK(compare(scene, shade(scene, no_texture, cam, 32, 18), cam, pc, 1).empty());
 }
 
+// The last pass of the PC: a wall of .36 has .6 before the curve, and this curve makes .7 of it.
+TEST(me_image_check_goes_through_the_colour_curve_of_the_camera) {
+    Camera cam;
+    cam.gamma = 2;
+    auto scene = room();
+    scene.draws.pop_back();
+    std::fill_n(scene.materials[0].loi_color, 3, .36f);
+    MePostSettings curve;
+    for (auto& row : curve.slope) std::fill_n(row, 3, 2.f);
+    for (auto& row : curve.intercept) std::fill_n(row, 3, -.5f);
+    const std::vector<float> pc(32 * 18 * 3, .7f);
+    const auto frame = shade(scene, no_texture, cam, 32, 18);
+    CHECK_NEAR(compare(scene, frame, cam, pc, 1)[0].error, .1f, 1.e-3f);
+    CHECK_NEAR(compare(scene, frame, cam, pc, 1, &curve)[0].error, 0, 1.e-3f);
+    CHECK_NEAR(compare(scene, frame, cam, pc, 1, &curve)[0].ours[1], .7f, 1.e-3f);
+
+    // The exposure comes before the curve: a quarter of the light at four times the exposure is the same picture.
+    std::fill_n(scene.materials[0].loi_color, 3, .09f);
+    cam.exposure = 4;
+    CHECK_NEAR(compare(scene, shade(scene, no_texture, cam, 32, 18), cam, pc, 1, &curve)[0].error, 0, 1.e-3f);
+}
+
 namespace {
 // A decal in the plane of a wall of that light. The picture holds the root of the factor (vita/decal.h).
 vita::SceneData wall_with_decal(float light, uint32_t kind) {

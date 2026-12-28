@@ -1,39 +1,21 @@
 # camera	material	error	reason
-r1_door1	P_Office.SecurityCamera_01.M_SecurityCamera_01	0.171	a small red and grey body. Seen since the cameras have the field of view of the captures, and red with the bake before the highlights too: PC 0.42 0.21 0.24, before 0.31 0.23 0.22, now 0.33 0.25 0.23
-r1_hall	i_Maintenance.MaintenancePillar.M_MaintenancePillarThin_01	0.235	not examined
-r1_hall	P_Maintenance.PX_PlasticDivider_01.M_PlasticDividerPlastic_01	0.196	the PC colour curve raises contrast here; the check has no curve. With the curve (me_path_view) the mean is within 0.07 of the PC
-r1_hall	P_Generic.Doors.M_Doors_Generic_01	0.172	not examined
-r1_hall	P_SP01.BSPMaterials.M_M_BricksLarge_01_STRIPE	0.159	the PC colour curve raises contrast here; the check has no curve. With the curve (me_path_view) the largest gap of the mean is 0.020 (0.015 before the exact sRGB decoding of source textures)
-r1_hall	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	0.156	the PC colour curve raises contrast here; the check has no curve
-r1_white	P_Generic.Fences.M_TestFence_01	0.206	the same mesh as on PC; its dark wire is paler there, blended with a floor brighter than white before the colour curve
-r1_white	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	0.172	the PC colour curve raises contrast here; the check has no curve
-r1_white2	i_Maintenance.MaintenanceVent.M_MaintenanceVentGrating	0.197	not examined
-r1_white2	M_GenericDecals.Dirt.MD_ShoePrints_03	0.176	the concrete under the prints is too dark, 0.198 at the same pixels without the decal. The decal itself is right: its factor was read in the material of the PC on 25 December 2026.
-r1_white2	i_Maintenance.MaintenanceDoor_01.MI_MaintenanceDoor_01_WHITE	0.159	not examined
-r1_slc	P_Generic.CableSystem_01.M_CableSystem_01	0.370	not examined
-r1_slc	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	0.211	the PC colour curve raises contrast here; the check has no curve
-r1_slc	P_Generic.Doors.M_Doors_Generic_01	0.200	not examined
-r1_slc	M_GenericDecals.Dirt.MD_RunningDirt_03	0.192	the bricks under the dirt are too dark, 0.247 at the same pixels without the decal. The decal itself is right: its factor was read in the material of the PC on 25 December 2026.
-r1_slc	P_Maintenance.CardboardBoxes_01.M_CardboardBoxes_01	0.172	not examined
-r1_slc	P_Maintenance.PX_PlasticDivider_01.M_PlasticDividerPlastic_01_Darker_01	0.172	the PC colour curve raises contrast here; the check has no curve. With the curve (me_path_view) the wall behind is still too dark by about 0.2
-r1_slc	P_SP01.BSPMaterials.M_M_BricksLarge_01_STRIPE	0.154	the PC colour curve raises contrast here; the check has no curve. With the curve (me_path_view) the largest gap of the mean is 0.012 (0.013 before the exact sRGB decoding of source textures)
-r1_lift	P_Generic.Elevators.M_ElevatorFrame_01	0.276	the lift is open in the PC capture and shut in the scene
-r1_lift	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	0.206	the PC colour curve raises contrast here; the check has no curve
-r1_lift	P_SP01.BSPMaterials.MI_M_BricksLarge_01_STRIPE_RED	0.176	the PC colour curve raises contrast here; the check has no curve
-r1_lift	P_Maintenance.Barrel_02.M_Barrel_02	0.153	the PC colour curve raises contrast here; the check has no curve. With the curve (me_path_view) the largest gap of the mean is 0.056 (0.073 before the exact sRGB decoding of source textures)
-r1_lift2	P_Maintenance.PX_PlasticDivider_01.M_PlasticDividerMetal_01	0.436	thin bars, too dark. Seen since the cameras have the field of view of the captures, and red with the bake before the highlights too: PC 0.86 0.60 0.56, before 0.37 0.30 0.28, now 0.42 0.35 0.32
-r1_lift2	P_SP01.BSPMaterials.M_M_BricksLarge_01_STRIPE	0.213	the PC colour curve raises contrast here; the check has no curve
-r1_lift2	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	0.183	the PC colour curve raises contrast here; the check has no curve
-st1_plaza	B_C_02.M_C_02_Facade_02	0.259	not examined
-st1_plaza	B_C_02.MI_C_02_storefrontb_BLUE	0.235	not examined
-st1_plaza	G_PlazaTemplates.MI_PlazaWallPlates_02_BLUE	0.199	not examined
-st1_plaza	G_PlazaTemplates.M_PlazaFlowerBed_01	0.170	too light. Seen since the cameras have the field of view of the captures, and red with the bake before the highlights too: PC 0.29 0.22 0.38, before 0.38 0.37 0.43, now 0.39 0.39 0.44
-st1_plaza2	G_Vegetation.M_TreeA_Bark_01	0.172	not examined
-st1_plaza2	G_PlazaTemplates.M_PlazaGroundTiles_01	0.154	not examined
-st1_plaza2	P_SP01.WaterSculpture_01.M_WaterSculpture_02	0.196	too light in a small view, 75 pixels, since a surface that slides has a still picture (rule-sliding-pictures): PC 0.41 0.36 0.56, before 0.41 0.39 0.43 (0.132), now 0.58 0.55 0.61. The large view of the same water, st1_plaza with 1732 pixels, went from 0.154 to 0.099
-st1_b3	P_SP01.BSPMaterials.M_OfficePlasterWall_05	0.193	Seen since the cameras have the field of view of the captures, and red with the bake before the highlights too: PC 0.81 0.81 0.68, before 1.00 0.99 0.68, now 1.00 1.00 0.79
-mall3_90	i_Mall.MallDoorRollup.M_MallDoorRollup_Open_02	0.177	reflection taken as one grey
-mall3_90	i_SubWay.SubWayPillarRound_01.MI_SubWayPillarRound_01_White	0.176	not examined
-mall3_90	i_SubWay.SubWayFlowerOrnament_01.M_SubWayFlowerOrnament_01	0.172	not examined
-mall3_180	i_Mall.MallDoorRollup.M_MallDoorRollup_Open_01	0.236	reflection taken as one grey
-mall3_180	P_SP01.Instances.M_PlazaGroundTiles_04	0.158	too light. Seen since the cameras have the field of view of the captures, and red with the bake before the highlights too: PC 0.23 0.19 0.41, before 0.33 0.34 0.44, now 0.34 0.35 0.45
+r1_white	M_GenericDecals.Dirt.MD_RunningDirt_03	0.177	71 pixels, too light: PC 0.65 0.71 0.70, ours 0.82 0.88 0.88. Seen since the check has the curve of the PC. Not examined
+r1_white2	i_Office.BSPMaterials.MI_OfficeMetalWhite_01	0.182	82 pixels at an edge: PC 0.93 0.79 0.78, ours 0.94 0.97 0.96. Seen since the check has the curve of the PC. Not examined
+r1_slc	P_Generic.CableSystem_01.M_CableSystem_01	0.314	not examined
+r1_lift	P_Generic.Elevators.M_ElevatorFrame_01	0.293	the lift is open in the PC capture and shut in the scene
+r1_lift2	P_Maintenance.PX_PlasticDivider_01.M_PlasticDividerMetal_01	0.301	thin bars, too dark: PC 0.86 0.60 0.56, ours 0.56 0.44 0.39
+st1_plaza	B_C_02.M_C_02_Facade_02	0.329	the front on the left is too dark: PC 0.50 0.41 0.50, ours 0.17 0.10 0.25. The levels have no fog. Not examined further
+st1_plaza	B_C_02.MI_C_02_storefrontb_BLUE	0.248	on the same dark front as M_C_02_Facade_02: PC 0.26 0.20 0.37, ours 0.01 0.06 0.31
+st1_plaza	G_PlazaTemplates.MI_PlazaWallPlates_02_BLUE	0.215	on the same dark front as M_C_02_Facade_02: PC 0.23 0.19 0.42, ours 0.01 0.07 0.38
+st1_plaza	B_C_02.M_C_02_storefront	0.169	on the same dark front as M_C_02_Facade_02: PC 0.35 0.26 0.35, ours 0.18 0.13 0.27. Seen since the check has the curve of the PC
+st1_plaza	M_Advertisement.17.MI_Ad_17_4-1_ColB	0.158	on the same dark front as M_C_02_Facade_02: PC 0.40 0.39 0.65, ours 0.24 0.27 0.60. Seen since the check has the curve of the PC
+st1_plaza2	P_SP01.WaterSculpture_01.M_WaterSculpture_02	0.161	too light in a small view, 75 pixels, since a surface that slides has a still picture (rule-sliding-pictures): PC 0.41 0.36 0.56, ours 0.57 0.51 0.63. The large view of the same water, st1_plaza with 1732 pixels, is at 0.080
+st1_plaza2	G_PlazaTemplates.MI_PlazaStairRail_01_B	0.151	61 pixels of a thin rail before blue stairs: PC 0.04 0.06 0.36, ours 0.10 0.05 0.21. Seen since the check has the curve of the PC. Not examined
+st1_b3	P_SP01.BSPMaterials.M_OfficePlasterWall_05	0.228	too light like the wall and the door next to it; the exposure noted for this capture is probably wrong (rule-highlight-of-the-light-map). PC 0.81 0.81 0.68, ours 1.00 1.00 0.91
+st1_b3	i_Maintenance.MaintenanceDoor_01.M_MaintenanceDoor_01	0.203	too light like the wall next to it; the exposure noted for this capture is probably wrong (rule-highlight-of-the-light-map). PC 0.66 0.20 0.14, ours 0.86 0.17 0.13. Seen since the check has the curve of the PC
+st1_b3	P_SP01.BSPMaterials.M_STPLasterWall_01	0.178	too light like the door next to it; the exposure noted for this capture is probably wrong (rule-highlight-of-the-light-map). PC 0.86 0.80 0.26, ours 0.99 0.91 0.09. Seen since the check has the curve of the PC
+mall3_90	P_SP01.Decals.MD_CityPulse_01	0.216	the wall under the sign is too dark, see M_PlazaWallPlates_04: PC 0.06 0.64 1.00, ours 0.02 0.43 0.99. Seen since the check has the curve of the PC
+mall3_90	i_Mall.MallDoorRollup.M_MallDoorRollup_Open_02	0.213	reflection taken as one grey
+mall3_90	G_PlazaTemplates.M_PlazaWallPlates_04	0.185	too dark, and the PC shows ribs on this wall that ours does not have: PC 0.05 0.41 0.98, ours 0.02 0.22 0.93. Seen since the check has the curve of the PC. Not examined further
+mall3_90	i_SubWay.SubWayPillarRound_01.MI_SubWayPillarRound_01_White	0.177	not examined
+mall3_180	G_PlazaTemplates.M_PlazaWallPlates_04	0.185	too dark, the same wall as in mall3_90: PC 0.06 0.51 1.00, ours 0.02 0.32 0.99. Seen since the check has the curve of the PC

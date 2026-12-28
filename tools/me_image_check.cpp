@@ -1,7 +1,9 @@
 // Usage: me_image_check --scenes <chapter dir> --captures <dir> --cameras <tsv>
 //                       [--exceptions <tsv>] [--freeze <tsv>] [--report <tsv>]
+//                       [--data <game data> --plain <dir with <zone>/plain> [--chapter SP01b]]
 //
 // Compares cooked scenes with captures of the PC game (tools/image_check).
+// With --data the picture goes through the colour curve of the PC at each camera.
 // Exits with 1 when a surface is further from the PC than the tolerance, or
 // than its recorded exception.
 #include <cstdio>
@@ -15,6 +17,7 @@
 
 namespace fs = std::filesystem;
 using namespace amr;
+using namespace amr::me;
 using namespace amr::me::image_check;
 
 namespace {
@@ -68,7 +71,8 @@ int run(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; i += 2) arg[argv[i]] = argv[i + 1];
     if (argc % 2 == 0 || !arg.count("--scenes") || !arg.count("--captures") || !arg.count("--cameras"))
         fail("usage: me_image_check --scenes <chapter dir> --captures <dir> --cameras <tsv> "
-             "[--exceptions <tsv>] [--freeze <tsv>] [--report <tsv>]");
+             "[--exceptions <tsv>] [--freeze <tsv>] [--report <tsv>] [--data <game data> --plain <dir> [--chapter SP01b]]");
+    if (!arg.count("--data") && (arg.count("--plain") || arg.count("--chapter"))) fail("--plain and --chapter need --data");
     std::vector<Camera> cameras;
     for (const auto& r : table(arg["--cameras"], 10)) {
         Camera c;
@@ -97,7 +101,10 @@ int run(int argc, char** argv) {
     vita::SceneData scene;
     std::vector<Texels> images;
     std::vector<char> loaded;
-    for (const auto& cam : cameras) {
+    std::vector<Grade> curves;  // of the cameras of this zone that follow each other
+    size_t curves_from = 0;
+    for (size_t at = 0; at < cameras.size(); ++at) {
+        const auto& cam = cameras[at];
         const auto dir = root / cam.zone / "scene";
         if (cam.zone != zone) {
             std::string why;
@@ -105,6 +112,13 @@ int run(int argc, char** argv) {
             for (const auto& e : fs::directory_iterator(dir)) if (e.path().extension() == ".vsc") file = e.path();
             if (!load_scene_file(file.string(), &scene, &why)) fail(file.string() + ": " + why);
             zone = cam.zone;
+            if (arg.count("--data")) {
+                size_t end = at;
+                while (end < cameras.size() && cameras[end].zone == zone) ++end;
+                curves = grades(arg["--data"], arg.count("--plain") ? arg["--plain"] : root.string(),
+                                arg.count("--chapter") ? arg["--chapter"] : "SP01b", cameras, at, end);
+                curves_from = at;
+            }
             images.assign(scene.textures.size(), {});
             loaded.assign(scene.textures.size(), 0);
             for (const auto& d : scene.draws)
@@ -125,7 +139,7 @@ int run(int argc, char** argv) {
         for (int i = 0; i < frame.w * frame.h; ++i) for (const auto& l : frame.layers[i])
             seen[zone].insert(scene.materials[scene.draws[l.draw].material_index].name);
         const auto pc = capture(fs::path(arg["--captures"]) / (cam.name + ".bmp"), frame.w, frame.h);
-        for (const auto& s : compare(scene, frame, cam, pc, kMinPixels)) {
+        for (const auto& s : compare(scene, frame, cam, pc, kMinPixels, curves.empty() ? nullptr : &curves[at - curves_from])) {
             ++checked;
             const auto it = known.find({cam.name, s.material});
             const bool wrong = s.error > kTolerance;
@@ -155,7 +169,8 @@ int run(int argc, char** argv) {
         report << '\n';
         std::cout << z << ": " << names.size() - unseen << " of " << names.size() << " materials seen\n";
     }
-    std::cout << checked << " surfaces, " << red << " red, " << excused << " exceptions\n";
+    std::cout << checked << " surfaces, " << red << " red, " << excused << " exceptions, "
+              << (curves.empty() ? "WITHOUT the colour curve of the PC" : "with the colour curve of the PC") << '\n';
     return red ? 1 : 0;
 }
 }  // namespace

@@ -31,6 +31,7 @@
 #include "me_flare_view.h"
 #include "me_path_view.h"
 #include "me_people_picture.h"
+#include "me_view_grade.h"
 #include "vita/scene_worn.h"
 #include "vita/speed_mesh.h"
 #include "vita/added_light.h"
@@ -121,47 +122,6 @@ void write_ppm(const fs::path& path, const std::function<float(size_t, int)>& va
     out.write(reinterpret_cast<const char*>(b.data()), std::streamsize(b.size()));
 }
 
-// Grade of the PC game at each camera, read from the volumes of the zone, and the fog of its levels.
-struct Grade : MePostSettings {
-    MeHeightFog fog;
-    Grade(const MePostSettings& s, const MeHeightFog& f = {}) : MePostSettings(s), fog(f) {}
-};
-std::vector<Grade> grades(const std::string& data, const std::string& plain, const std::string& chapter,
-                                   const std::vector<View>& views, size_t first, size_t last) {
-    // The tutorial is no chapter of the story: the settings of its persistent map, without the volumes.
-    if (chapter == "tutorial") {
-        MeRuntime rt;
-        if (!rt.boot(data, "INT", [](const std::string&) {}, MeRuntime::Use::OfflineCook)) fail("tutorial: no boot");
-        MePost post;
-        std::string why;
-        if (!read_me_post(rt.linker, "Tutorial_p", post, why)) fail(why);
-        return std::vector<Grade>(last - first, Grade(post));
-    }
-    const auto* spec = campaign::chapter_for_id(chapter);
-    if (!spec) fail("unknown chapter " + chapter);
-    const auto& levels = spec->zones.at(std::stoul(views[first].zone.substr(1)));
-    MeRuntime rt;
-    // Per-zone installs keep plain under E<n>. An offline chapter cook
-    // shares one plain directory across all zones.
-    const auto local = fs::path(plain) / views[first].zone / "plain";
-    const auto packages = fs::is_directory(local) ? local : fs::path(plain) / "plain";
-    sp01::boot(rt, data, packages.string(), levels, "INT");
-    MePost post;
-    std::string why;
-    if (!read_me_post(rt.linker, spec->persistent, post, why)) fail(why);
-    World world(rt.linker, *rt.vm);
-    if (!world.adopt_levels(levels, &why)) fail(why);
-    world.capture_volume_model_bounds(world.actors());
-    MePostVolumeEvaluator at;
-    at.reset(post);
-    std::vector<Grade> out;
-    for (size_t i = first; i < last; ++i) {
-        for (int n = 0; n < 2; ++n) at.update_camera(views[i].eye[0], views[i].eye[1], views[i].eye[2], 1000);
-        out.emplace_back(at.settings(), at.fog());
-    }
-    return out;
-}
-
 // The last two passes of the console (tex_lit_f_post_opaque, grade_post_lut_me_f): exposure in the
 // material, an 8-bit target with the Xbox curve, then the table of the grade. `exact` has no 8-bit step.
 struct Finish {
@@ -191,11 +151,6 @@ struct Finish {
         lut.apply(stored, out);
     }
     void exact(const float linear[3], float out[3]) const { graded(settings, linear, exposure, gamma, out); }
-    static void graded(const MePostSettings& s, const float linear[3], float exposure, float gamma, float out[3]) {
-        float x[3];
-        for (int k = 0; k < 3; ++k) x[k] = std::max(0.f, linear[k]) * exposure;
-        vita::me_grade(s, x, out, gamma);
-    }
 };
 
 // The haze toward the sun, on the light of the scene before the exposure.
@@ -569,7 +524,7 @@ std::vector<float> hit_picture(const MePostSettings& s, const View& v, const Pic
         if (exact) {
             const float own = 1 - LensTerms::share(hit, scene.depth[i]);
             for (int k = 0; k < 3; ++k) c[k] = (from[i * 3 + k] * own + lens.read(a, b, k)) / std::max(.001f, own + around);
-            Finish::graded(s, c, v.exposure, v.gamma, &out[i * 3]);
+            graded(s, c, v.exposure, v.gamma, &out[i * 3]);
             HitMaterials::apply(hit, a, b, &out[i * 3]);
             // The PC does not cut at white between two materials.
             for (int k = 0; k < 3; ++k) out[i * 3 + k] = std::clamp(out[i * 3 + k], 0.f, tased ? 35.f : 1.f);
@@ -830,7 +785,7 @@ int run(int argc, char** argv) {
                     std::vector<float> out(p.rgb.size());
                     for (size_t i = 0; i < out.size() / 3; ++i) {
                         if (grade.empty()) for (int k = 0; k < 3; ++k) out[i * 3 + k] = p.at(v, i, k);
-                        else Finish::graded(grade[job.view - first], &p.rgb[i * 3], v.exposure, v.gamma, &out[i * 3]);
+                        else graded(grade[job.view - first], &p.rgb[i * 3], v.exposure, v.gamma, &out[i * 3]);
                     }
                     return out;
                 };
@@ -841,7 +796,7 @@ int run(int argc, char** argv) {
                     const fs::path bare = fs::path(arg["--fog"]) / (v.name + ".bmp");
                     const auto shown = [&](const Picture& p, const View& at) {
                         std::vector<float> out(p.rgb.size());
-                        for (size_t i = 0; i < out.size(); i += 3) Finish::graded(g, &p.rgb[i], at.exposure, at.gamma, &out[i]);
+                        for (size_t i = 0; i < out.size(); i += 3) graded(g, &p.rgb[i], at.exposure, at.gamma, &out[i]);
                         return out;
                     };
                     // A shot does not say its exposure: the one that gives the brightness of the shot without fog.
@@ -1062,7 +1017,7 @@ int run(int argc, char** argv) {
                             const float middle = std::sqrt(low * high);
                             float in[3], out[3];
                             for (int k = 0; k < 3; ++k) in[k] = float(r.linear[k]) * middle;
-                            Finish::graded(grade[job.view - first], in, v.exposure, v.gamma, out);
+                            graded(grade[job.view - first], in, v.exposure, v.gamma, out);
                             (grey(out) < grey(r.pc) ? low : high) = middle;
                         }
                         surfaces << v.name << '\t' << scene.materials[m].name << '\t' << r.n;

@@ -6,7 +6,8 @@ and what is behind it when the surface is transparent.
 
     me_image_check --scenes <chapter dir> --captures <private dir> \
       --cameras tools/image_check/flight_office.tsv \
-      --exceptions tools/image_check/flight_office_exceptions.tsv --report out.tsv
+      --exceptions tools/image_check/flight_office_exceptions.tsv --report out.tsv \
+      --data <game data> --plain <dir with <zone>/plain> --chapter SP01b
 
 Exit code 1 means a surface is further from the PC than 0.15 of the display
 range, or 0.03 worse than its exception. Exit code 2 is an input error.
@@ -31,9 +32,20 @@ It reads the cooked colours, light and blending on the PC. It does not run the
 GXM shaders, so captures of the console are still needed. It has no sky, normal
 maps, specular, reflections, dynamic light, particles or bloom.
 
-It has no colour curve either. In E6 and E7 the last pass of the PC game raises
-the contrast a lot: a surface at .35 here is near .5 on the PC, and one at .1 is
-near 0. Many exceptions of `flight_end_exceptions.tsv` come from that.
+With `--data` each pixel goes through the colour curve of the PC game: the tone
+mapping, desaturation and curve of the volume that holds the camera, by the code
+that `me_path_view` uses (`tools/me_view_grade.h`). The exception lists hold only
+with it, and the last line of the output says if it was there. In E6 and E7 the
+curve raises the contrast a lot. The same cook on 28 December 2026:
+
+| List | Mean gap | Surfaces over 0.15 |
+|---|---|---|
+| `flight_end`, 148 surfaces | 0.113 without, 0.071 with | 37 without, 20 with |
+| `flight_office`, 81 surfaces | 0.095 without, 0.081 with | 15 without, 8 with |
+
+The curve also showed 11 surfaces that had passed without it, and 5 exceptions
+grew by more than 0.03. Their reasons name both colours. The walls of the plaza
+on the left of `st1_plaza` and the blue wall of the mall are the largest.
 
 Decals go through the functions of the console (`src/vita/decal.h`): its curve, its two kinds and its pull toward the
 eye. The rows of a decal judge the decal and the surface under it together: when that surface is an exception, look at it

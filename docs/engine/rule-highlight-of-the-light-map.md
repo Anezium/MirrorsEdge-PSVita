@@ -71,4 +71,4 @@ See `me_material_graph_fresnel_and_highlight_share_the_view` and `me_material_gr
 - The floor of the lobby, railings and brushed metal stay too dark: their highlight points at the windows.
 - SP00 has its own cook (`me_cook_scene`) and does not change.
 - Not seen on a console yet.
-- `me_image_check` has no colour curve, so its gaps for E6 and E7 are not those of the screen. Use `me_path_view --data ... --surfaces`.
+- `me_image_check` had no colour curve before 28 December 2026, so older gaps for E6 and E7 are not those of the screen. It has one with `--data`.
