@@ -8,7 +8,6 @@
 #include "core/instance.h"
 #include "../../tools/me_diffuse_material.h"
 #include "../../tools/me_beam_material.h"
-#include "../../tools/me_bsp_chart.h"
 #include "../../tools/me_material_states.h"
 #include "../../tools/me_screens.h"
 #include "../../tools/me_ad_material.h"
@@ -915,10 +914,82 @@ TEST(me_material_graph_coordinate_lines_follow_products_and_pairs) {
     CHECK(!lines(p,p.emit({Op::Multiply,uv,uv})));
 }
 
-// Floors and walls made of BSP tile on UV0 and add a stain on UV1. They have no
-// mesh to unwrap: the stain becomes its mean, the paint and the tiles stay.
+// A BSP vertex of the PC has one texture coordinate (count 1 at 0x00be1dfe), and the vertex factory gives the last one to each
+// higher channel (0x00f80311 to 0x00f80389). A material that asks for UV1 gets UV0 there, never the light map coordinate.
+TEST(me_material_graph_bsp_has_one_texture_coordinate) {
+    Object columns, rows, checks;
+    const auto load=[&](Object* t) {
+        TextureData data;
+        data.format=TextureFormat::A8R8G8B8;
+        auto& mip=data.mips.emplace_back();
+        mip.width=mip.height=16;
+        for (int i=0;i<256;++i) {
+            const bool left=i%16<8, top=i/16<8;
+            const uint8_t v=(t==&rows ? top : t==&columns ? left : left!=top) ? 255 : 0;
+            for (uint8_t c : {v,v,v,uint8_t(255)}) mip.data.push_back(c);
+        }
+        return data;
+    };
+    // One layer on UV1 repeats on UV0 at its own rate.
+    Program one;
+    one.textures={&columns};
+    one.color=one.select(one.emit({Op::Sample,one.emit({Op::Coord,1,0,0,{2,3}}),0}),7);
+    const auto wall=bake(one,load,16);
+    CHECK(wall.valid && !wall.averaged);
+    CHECK_EQ(wall.uv.channel,0);
+    CHECK(wall.uv.u==2 && wall.uv.v==3);
+    // Two layers that ask for two channels lie on each other, and none is averaged.
+    Program two;
+    two.textures={&columns,&rows};
+    const int a=two.select(two.emit({Op::Sample,two.emit({Op::Coord,0,0,0,{1,1}}),0}),7);
+    const int b=two.select(two.emit({Op::Sample,two.emit({Op::Coord,1,0,0,{1,1}}),1}),7);
+    two.color=two.emit({Op::Multiply,a,b});
+    const auto both=bake(two,load,16);
+    CHECK(both.valid && !both.averaged);
+    CHECK_EQ(both.uv.channel,0);
+    if (both.valid && !both.image.mips.empty()) {
+        const auto plane=cooked_plane(both);
+        CHECK_NEAR(plane.at(2,2,0),1,.02);
+        CHECK_NEAR(plane.at(13,2,0),0,.02);
+        CHECK_NEAR(plane.at(2,13,0),0,.02);
+        CHECK_NEAR(plane.at(13,13,0),0,.02);
+    }
+    // A coordinate made of both channels is a multiple of the one that is there.
+    Program sum;
+    sum.textures={&checks};
+    sum.color=sum.select(sum.emit({Op::Sample,sum.emit({Op::Add,sum.emit({Op::Coord,0,0,0,{1,1}}),sum.emit({Op::Coord,1,0,0,{1,1}})}),0}),7);
+    const auto twice=bake(sum,load,16);
+    CHECK(twice.valid && !twice.averaged && twice.uv.channel==0);
+    CHECK(twice.uv.u==1 && twice.uv.v==1);  // the image holds both turns
+    if (twice.valid && !twice.image.mips.empty()) {
+        const auto plane=cooked_plane(twice);
+        CHECK_NEAR(plane.at(2,2,0),0,.02);
+        CHECK_NEAR(plane.at(6,2,0),1,.02);
+        CHECK_NEAR(plane.at(10,2,0),0,.02);
+        CHECK_NEAR(plane.at(2,6,0),1,.02);
+    }
+
+    // The same rule for a picture that no graph bakes. A mesh keeps its own channels.
+    MaterialInfo info;
+    info.diffuse_uv=MaterialCoordinates{1,.5f,.25f};
+    CHECK_EQ(coordinates(info,nullptr).channel,0);
+    CHECK(coordinates(info,nullptr).u==.5f && coordinates(info,nullptr).v==.25f);
+    RenderMesh mesh;
+    mesh.num_tex_coords=2;
+    CHECK_EQ(coordinates(info,&mesh).channel,1);
+    CHECK_EQ(coordinate_count(nullptr),1);
+    CHECK_EQ(coordinate_count(&mesh),2);
+}
+
+// A mesh without a chart tiles on UV0 and adds a stain on UV1. The stain becomes its mean, the paint and the tiles stay.
 TEST(me_material_graph_second_uv_is_averaged_without_a_chart) {
     Object tiles, stain;
+    RenderMesh mesh;
+    mesh.num_tex_coords=2;
+    mesh.vertices.resize(3);
+    mesh.vertices[1].u=mesh.vertices[2].v=2;
+    mesh.vertices[1].u2=mesh.vertices[2].v2=1.5f;  // outside of a chart
+    mesh.indices={0,1,2};
     auto load=[&](Object* t) {
         TextureData data;
         data.format=TextureFormat::A8R8G8B8;
@@ -936,7 +1007,7 @@ TEST(me_material_graph_second_uv_is_averaged_without_a_chart) {
     const int b=p.emit({Op::Sample,p.emit({Op::Coord,1,0,0,{1,1}}),1});
     const int blue=p.emit({Op::Constant,0,0,0,{0,.5f,1,1},3});
     p.color=p.emit({Op::Multiply,blue,p.emit({Op::Multiply,p.select(a,7),p.select(b,7)})});
-    const auto out=bake(p,load,4);
+    const auto out=bake(p,load,4,&mesh,0,3);
     CHECK(out.valid && out.averaged && out.uv.channel==0);
     const auto plane=cooked_plane(out);
     CHECK_NEAR(plane.at(0,0,0),0,.02);
@@ -951,7 +1022,7 @@ TEST(me_material_graph_second_uv_is_averaged_without_a_chart) {
         auto image=load(t);
         if (t==&stain) image.mips.front().data.assign(64,255);
         return image;
-    },4);
+    },4,&mesh,0,3);
     CHECK(exact.valid && !exact.averaged && exact.uv.channel==0);
     const auto pattern=cooked_plane(exact);
     CHECK_NEAR(pattern.at(0,0,2),1,.03);
@@ -959,7 +1030,7 @@ TEST(me_material_graph_second_uv_is_averaged_without_a_chart) {
     // A cutout that needs both cannot lose one of them.
     p.masked=true;
     p.alpha=p.emit({Op::Multiply,p.select(a,1),p.select(b,1)});
-    CHECK(!bake(p,load,4).valid);
+    CHECK(!bake(p,load,4,&mesh,0,3).valid);
 }
 
 // A Runner Vision material keeps its own paint while it is not lit.
@@ -1242,7 +1313,7 @@ TEST(me_material_graph_detail_chart_assigns_a_shared_edge_once) {
     mesh.vertices[2].v = mesh.vertices[4].v = mesh.vertices[5].v = 1;
     for (int i = 3; i < 6; ++i) mesh.vertices[i].u2 = 1;
     mesh.indices = {0,1,2,3,4,5};
-    const auto raster = [&] { return chart(mesh,0,6,0,8,8,nullptr,{0,0},{1,1},false,false,1e-4f,true); };
+    const auto raster = [&] { return chart(mesh,0,6,0,8,8,nullptr,{0,0},{1,1},false,false,true); };
     const auto rows = raster();
     CHECK_EQ(rows.size(), 64u);
     if (rows.empty()) return;
@@ -1484,28 +1555,6 @@ TEST(me_beam_masked_planes_match_retail_opacity_and_colour) {
     }
 }
 
-TEST(me_material_graph_bsp_rejects_folded_and_fast_layers) {
-    std::vector<RenderVertex> vertices(6);
-    for (unsigned i=0;i<6;++i) {
-        auto& v=vertices[i];
-        v.u2=i%3==1;
-        v.v2=i%3==2;
-        v.u=v.u2+(i>=3 ? 1.f : 0.f);
-        v.v=v.v2;
-    }
-    const BspDraw face{nullptr,0,0,6};
-    BspChart folded;
-    folded.faces.push_back(&face);
-    CHECK(!folded.build(vertices,{0,1,2,3,4,5}));
-    Program p;
-    int a=p.emit({Op::Coord,0,0,0,{.018f,.018f}});
-    int b=p.emit({Op::Coord,1,0,0,{1,1}});
-    p.color=p.emit({Op::Multiply,p.emit({Op::Sample,a}),p.emit({Op::Sample,b})});
-    CHECK(BspChart::supports(p));
-    p.code[a].value[0]=1;
-    CHECK(!BspChart::supports(p));
-}
-
 TEST(me_material_graph_default_and_floor_patterns) {
     auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN"), game=std::getenv("ME_GAME");
     if (!dir || !game) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN and ME_GAME"); return; }
@@ -1535,7 +1584,7 @@ TEST(me_material_graph_default_and_floor_patterns) {
         const auto p=Compiler(mat,settings).compile(MaterialBlend::Opaque);
         CHECK(p.complete() && streams(p,2)==3);
         const auto out=bake(p,read,128,nullptr,0,0,scalar(1),false,true,0,.5f,nullptr,Headroom::Linear);
-        CHECK(out.valid && out.uv.channel==1 && !out.averaged);
+        CHECK(out.valid && out.uv.channel==0 && !out.averaged);
         CHECK(!out.image.mips.empty());
         if (!out.valid || out.image.mips.empty()) continue;
         const auto tiles=cooked_plane(out);
@@ -1578,46 +1627,45 @@ TEST(me_material_graph_campaign_paint_and_lamp) {
     }
 }
 
-TEST(me_material_graph_harbour_bsp_keeps_both_coordinates) {
-    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
-    if (!dir) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+// The front of the harbour: tiles that asked for UV1 and a stain at .018 on UV0. Both lie on the world projection.
+TEST(me_material_graph_harbour_front_has_its_tiles_on_the_world) {
+    auto dir=std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN"), game=std::getenv("ME_GAME");
+    if (!dir || !game) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN and ME_GAME"); return; }
     Linker lk;
     load(lk,dir,{"Boat_Harb"});
-    Object* model=nullptr;
-    for (auto* o : lk.objects())
-        if (o && o->package && o->package->name()=="Boat_Harb" && apt::is_a(o,"Model") && apt::is_a(o->outer,"Level")) model=o;
-    if (!model) throw std::runtime_error("missing harbour BSP");
-    BspMesh bsp;
-    std::vector<MeLightMap> lights;
-    std::string why;
-    if (!load_bsp(lk,model,&bsp,&why) || !read_me_bsp_lightmaps(lk,model,bsp,&lights,&why))
-        throw std::runtime_error(why);
-    BspChart atlas,vertex;
-    for (const auto& d : bsp.draws) {
-        if (!d.material || d.material->path()!="P_SP07.BSPMaterials.M_HarbourFront_BSP_01") continue;
-        (lights.at(d.node).type==MeLightMap::Type::Atlas ? atlas : vertex).faces.push_back(&d);
-    }
-    CHECK_EQ(atlas.faces.size(),60u);
-    CHECK_EQ(vertex.faces.size(),64u);
-    if (atlas.faces.empty()) return;
-    const auto p=Compiler(atlas.faces.front()->material).compile(MaterialBlend::Opaque);
-    CHECK(BspChart::supports(p));
-    for (auto* group : {&atlas,&vertex}) {
-        CHECK(group->build(bsp.vertices,bsp.indices));
-        CHECK_EQ(group->side,512);
-        for (auto* d : group->faces) {
-            const unsigned start=group->start.at(d->first_index);
-            for (unsigned j=0;j<d->index_count;++j) {
-                const auto& original=bsp.vertices.at(bsp.indices.at(d->first_index+j));
-                const auto placed=vertex_uv(group->mesh,start+j);
-                CHECK_EQ(placed[0][0],original.u);
-                CHECK_EQ(placed[0][1],original.v);
-                CHECK_EQ(placed[1][0],original.u2);
-                CHECK_EQ(placed[1][1],original.v2);
-                for (auto x : placed[2]) CHECK(x>0 && x<1);
-            }
+    auto* mat=lk.find("P_SP07.BSPMaterials.M_HarbourFront_BSP_01","Material");
+    if (!mat) throw std::runtime_error("missing harbour front");
+    TextureCacheSet owners("",TexturePlatform::GogPC);
+    for (auto& f : fs::recursive_directory_iterator(fs::path(game)/"TdGame"/"CookedPC"))
+        if (f.path().extension()==".upk") owners.add_pc_owner(f.path().stem().string(),f.path().string());
+    const auto read=[&](Object* tex) {
+        TextureData image;
+        std::string error;
+        if (!load_texture(tex,owners,128,&image,&error)) throw std::runtime_error(error);
+        return image;
+    };
+    Settings settings;
+    settings.load=read;
+    const auto p=Compiler(mat,settings).compile(MaterialBlend::Opaque);
+    CHECK(p.complete() && streams(p,2)==3 && streams(p,1)==1);
+    Probe probe;
+    const auto out=bake(p,read,128,nullptr,0,0,scalar(1),false,true,0,.5f,nullptr,Headroom::Linear,false,&probe);
+    CHECK(out.valid && out.uv.channel==0);
+    CHECK(out.averaged && std::string(out.averaged)=="slow-layer");
+    if (!out.valid) return;
+    std::vector<Vec> all, kept;
+    float most=0, mean=0, level=0;
+    for (int y=0;y<64;++y) for (int x=0;x<64;++x) {
+        Streams uv;
+        uv.fill({(x+.37f)*.871f,(y+.61f)*.871f});  // 55.7 units, one turn of the stain
+        if (!p.evaluate(uv,probe.images,all) || !probe.program.evaluate(uv,probe.images,kept)) throw std::runtime_error("graph");
+        for (int k=0;k<3;++k) {
+            const float gap=std::abs(all[p.color][k]-kept[probe.program.color][k]);
+            most=std::max(most,gap); mean+=gap/(64*64*3); level+=all[p.color][k]/(64*64*3);
         }
     }
+    CHECK(mean<.04f && most<.2f);
+    std::printf("    rate %g %g, mean colour %.4f, without the stain %.4f away, at most %.4f\n",out.uv.u,out.uv.v,level,mean,most);
 }
 
 TEST(me_material_graph_scaffolding_and_sunflare) {

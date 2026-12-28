@@ -529,6 +529,16 @@ inline int stream(int requested, int count) {
     return std::min(requested, std::max(0,count-1));
 }
 
+// A BSP vertex has one coordinate, the world projection (count 1 at 0x00be1dfe). Its light map pair goes to the light alone
+// (0x00be1e02). A material that asks for UV1, UV2 or UV3 gets UV0 there, at its own rate.
+inline int coordinate_count(const RenderMesh* mesh) { return mesh ? int(mesh->num_tex_coords) : 1; }
+inline MaterialCoordinates coordinates(const MaterialInfo& info, const RenderMesh* mesh) {
+    if (mesh) return info.coordinates_for_mesh(mesh->num_tex_coords);
+    auto out = info.coordinates_for_mesh(4);
+    out.channel = 0;
+    return out;
+}
+
 // A screen that rolls a picture behind its frame, as the news in the lifts does: it is there to be read from near.
 inline bool rolling_text(Object* material, MaterialBlend blend, const Program& p) {
     return p.rolls && blend == MaterialBlend::Opaque && material && diffuse::only_emits(material);
@@ -1295,7 +1305,7 @@ inline Streams vertex_uv(const RenderMesh& mesh, unsigned i) {
 inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsigned count,
                                   int channel, int w, int h, std::vector<Vec>* colors = nullptr,
                                   UV origin = {0,0}, UV size = {1,1}, bool window = false, bool overlap = false,
-                                  float uv_tolerance = 1e-4f, bool top_left = false) {
+                                  bool top_left = false) {
     if (channel < 0 || channel >= 4 || w <= 0 || h <= 0 ||
         w > std::numeric_limits<int>::max()/h || count%3 ||
         first > mesh.indices.size() || count > mesh.indices.size()-first) return {};
@@ -1361,7 +1371,7 @@ inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsign
                 }
             }
             for (int k=0;k<4;++k) for (int d=0;d<2;++d)
-                if (!assign(table[id][k][d],(1-f-g)*a[k][d]+f*b[k][d]+g*c[k][d],k==0 ? uv_tolerance : 1e-4f)) return {};
+                if (!assign(table[id][k][d],(1-f-g)*a[k][d]+f*b[k][d]+g*c[k][d],1e-4f)) return {};
             if (!filled[id]) queue.push_back(id);
             filled[id]=true;
         }
@@ -1564,16 +1574,13 @@ inline std::optional<Period> period(const Program& p, const std::vector<ads::Pla
 
 // The UV that carries the detail of a surface: the coverage decides if there is
 // one, then the channel with the most texture repeats over the section.
-inline int detail_channel(const Program& p, const RenderMesh* mesh, unsigned first, unsigned count, int channels) {
+inline int detail_channel(const Program& p, const RenderMesh& mesh, unsigned first, unsigned count, int channels) {
     std::array<float,4> area{}, rate{};
-    if (mesh) {
-        for (size_t j=first;j+2<size_t(first)+count && j+2<mesh->indices.size();j+=3) {
-            const auto a=vertex_uv(*mesh,mesh->indices[j]), b=vertex_uv(*mesh,mesh->indices[j+1]),
-                       c=vertex_uv(*mesh,mesh->indices[j+2]);
-            for (int k=0;k<4;++k)
-                area[k]+=std::abs((b[k][0]-a[k][0])*(c[k][1]-a[k][1])-(b[k][1]-a[k][1])*(c[k][0]-a[k][0]));
-        }
-    } else area={2,1,1,1};  // BSP: UV0 is the world projection, UV1 its light map
+    for (size_t j=first;j+2<size_t(first)+count && j+2<mesh.indices.size();j+=3) {
+        const auto a=vertex_uv(mesh,mesh.indices[j]), b=vertex_uv(mesh,mesh.indices[j+1]), c=vertex_uv(mesh,mesh.indices[j+2]);
+        for (int k=0;k<4;++k)
+            area[k]+=std::abs((b[k][0]-a[k][0])*(c[k][1]-a[k][1])-(b[k][1]-a[k][1])*(c[k][0]-a[k][0]));
+    }
     const auto used = reads(p);
     unsigned covered = p.alpha >= 0 ? p.code[p.alpha].streams & 15 : 0;
     for (size_t i=0;i<p.code.size();++i) {
@@ -1892,14 +1899,16 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
             unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false,
             bool shaded = true, float least_emission = 0, float light = .5f, std::vector<float>* linear = nullptr,
             Headroom headroom = Headroom::None, bool exact_emission = false, Probe* probe = nullptr,
-            int chart_channel = -1, float uv_tolerance = 1e-4f) {
+            int chart_channel = -1) {
     Result out;
     Program p = source;
     if (!p.complete() || (p.color < 0 && p.alpha < 0)) return out;
     // The vertex-lit shader multiplies encoded texture colour. Keep linear
     // tint out of that path, even when the graph reduces to a single colour.
     if (vertex_lit || p.glow >= 0) factor=scalar(1);
-    int channels = mesh ? mesh->num_tex_coords : 2;
+    const int channels = coordinate_count(mesh);
+    // With one coordinate all layers lie on it, and a sum of two channels is a multiple of it.
+    if (channels == 1) for (auto& n : p.code) if (n.op == Op::Coord) n.a = 0;
     unsigned used = streams(p,channels);
     if (used & view_input) return out;
     const bool vertex = used & vertex_input;
@@ -1922,7 +1931,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         unsigned(mesh->lightmap_channel) < mesh->num_tex_coords && limit >= 4 && !(limit&(limit-1))) {
         out.uv.channel = mesh->lightmap_channel;
         table = chart(*mesh,first,count,out.uv.channel,limit,limit,vertex ? &colors : nullptr,
-                      {0,0},{1,1},false,false,uv_tolerance);
+                      {0,0},{1,1});
     }
     if (mixed && table.empty() && vertex) return out;
     std::vector<ads::Plane> sources;
@@ -1938,7 +1947,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         const int larger = colour_mask_side(p, *mesh, first, count, side, sources);
         if (larger > side) {
             auto detail = chart(*mesh,first,count,out.uv.channel,larger,larger,nullptr,
-                                {0,0},{1,1},false,false,uv_tolerance,true);
+                                {0,0},{1,1},false,false,true);
             if (!detail.empty()) {
                 table = std::move(detail);
                 side = larger;
@@ -1956,7 +1965,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         }
     }
     if (mixed && table.empty()) {
-        const int keep = detail_channel(p,mesh,first,count,channels);
+        const int keep = detail_channel(p,*mesh,first,count,channels);
         if (keep < 0) {
             // The coverage needs more than one UV: a sheet of water has its outline on one and its pattern on another. A mesh
             // of several sheets lays each over the whole chart. They share the outline, and take the pattern of the first.
