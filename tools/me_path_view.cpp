@@ -3,7 +3,8 @@
 //                     [--depths <tsv>] [--surfaces <tsv>] [--wear <part of a material path>]
 //                     [--bodies 1]  the meshes that Kismet or a factory gives, where they were cooked
 //                     [--depths <tsv>] [--cheap 1]  the full and the cheap way of --haze and --bloom, only that
-//                     [--data <game data> --plain <dir> --chapter SP01b [--haze 1] [--bloom 1] [--hit health=.3,blur=.75]]
+//                     [--data <game data> --plain <dir> --chapter SP01b [--chapters table.tsv]
+//                       [--haze 1] [--bloom 1] [--hit health=.3,blur=.75]]
 //
 // Follows a camera path through cooked scenes with the geometry the console
 // draws (tools/image_check/README.md, "A camera that moves"). Every step is
@@ -137,7 +138,11 @@ std::vector<Grade> grades(const std::string& data, const std::string& plain, con
     if (!spec) fail("unknown chapter " + chapter);
     const auto& levels = spec->zones.at(std::stoul(views[first].zone.substr(1)));
     MeRuntime rt;
-    sp01::boot(rt, data, plain + "/" + views[first].zone + "/plain", levels, "INT");
+    // Per-zone installs keep plain under E<n>. An offline chapter cook
+    // shares one plain directory across all zones.
+    const auto local = fs::path(plain) / views[first].zone / "plain";
+    const auto packages = fs::is_directory(local) ? local : fs::path(plain) / "plain";
+    sp01::boot(rt, data, packages.string(), levels, "INT");
     MePost post;
     std::string why;
     if (!read_me_post(rt.linker, spec->persistent, post, why)) fail(why);
@@ -666,7 +671,14 @@ int run(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; i += 2) arg[argv[i]] = argv[i + 1];
     if (argc % 2 == 0 || !arg.count("--scenes") || !arg.count("--cameras"))
         fail("usage: me_path_view --scenes <chapter dir> --cameras <tsv> [--captures <dir>] [--report <tsv>] "
-             "[--pictures <dir>] [--threads 6] [--data <game data> --plain <dir> --chapter SP01b] [--gamma 2]");
+             "[--pictures <dir>] [--threads 6] [--data <game data> --plain <dir> --chapter SP01b [--chapters table.tsv]] [--gamma 2]");
+    if (arg.count("--chapters")) {
+        if (!arg.count("--data") || !arg.count("--chapter")) fail("--chapters requires --data and --chapter");
+        std::ifstream table(arg.at("--chapters"));
+        if (!table) fail("cannot open " + arg.at("--chapters"));
+        for (const auto& id : campaign::add_chapters(table))
+            if (id == arg.at("--chapter")) fail("conflicting chapter " + id);
+    }
     const auto views = read_views(arg["--cameras"]);
     vita::decals = !arg.count("--decals") || arg["--decals"] != "0";
     if (arg.count("--decal-pull")) decal_pull = std::stof(arg["--decal-pull"]);

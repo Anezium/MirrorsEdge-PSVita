@@ -19,6 +19,7 @@
 #include "core/texture.h"
 #include "host/bc1_encode.h"
 #include "me_material_parameters.h"
+#include "me_texture_sample.h"
 
 namespace amr::me {
 
@@ -154,7 +155,8 @@ struct Plane {
     std::vector<uint8_t> pixels;
     float linear[256];
 
-    explicit Plane(const TextureData& data) {
+    enum class Source { Pc, CookedGraph };
+    explicit Plane(const TextureData& data, Source source = Source::Pc) {
         if (data.mips.empty()) throw std::runtime_error(data.name + ": missing billboard mip");
         const auto& m = data.mips.front();
         w = m.width;
@@ -163,7 +165,11 @@ struct Plane {
         if (w < 1 || h < 1 || !decode_texture_mip(m, data.format, &pixels, &why) ||
             pixels.size() != size_t(w) * h * 4)
             throw std::runtime_error(data.name + ": invalid billboard texture " + why);
-        for (int i = 0; i < 256; ++i) linear[i] = data.srgb ? std::pow(i / 255.f, 2.2f) : i / 255.f;
+        for (int i = 0; i < 256; ++i) {
+            const float u = i / 255.f;
+            linear[i] = !data.srgb ? u : source == Source::CookedGraph
+                ? vita::xbox_gamma_to_linear_fast(u) : pc_srgb_sample(uint8_t(i));
+        }
     }
     float at(int x, int y, int c) const {
         const auto byte = pixels[4 * (size_t(y)*w + x) + c];

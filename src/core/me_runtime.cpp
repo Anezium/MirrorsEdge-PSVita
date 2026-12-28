@@ -1,6 +1,7 @@
 #include "me_runtime.h"
 #include "me_menus.h"
 #include "me_post.h"
+#include "me_exposure.h"
 #include "actor_collision.h"
 #include "particle_source.h"
 #include "world.h"
@@ -179,11 +180,12 @@ void MePostVolumeEvaluator::update(const MePostVolume* volumes, size_t count, fl
         if (v.enabled && v.inside && std::isfinite(v.priority) && (!best || v.priority > best->priority)
             && v.settings && v.settings->valid()) best = &v;
     }
-    advance(best ? *best->settings : static_cast<const MePostSettings&>(world_), best, dt, luminance);
+    advance(best ? *best->settings : static_cast<const MePostSettings&>(world_), best, dt,
+            scalar_sample(luminance));
 }
 
 void MePostVolumeEvaluator::advance(const MePostSettings& target, const void* key,
-                                    float dt, float luminance) {
+                                    float dt, std::array<float, 3> rgb) {
     if (!(dt >= 0 && std::isfinite(dt))) dt = 0;
     // 00B3E901..00B3EDC8. The first delta counts, but the transition
     // starts at *this* real time. Reversals resume from the blended state.
@@ -224,15 +226,7 @@ void MePostVolumeEvaluator::advance(const MePostSettings& target, const void* ke
         }
     }
 
-    // FTdToneMapExposurePixelShader and CPU twin 012D0780..012D092C.
-    // Store gain directly (PC feedback texture stores gain / 64).
-    if (!std::isfinite(luminance)) luminance = .25f;
-    const float goal = s.bound(std::sqrt(.25f / std::clamp(luminance, 1.e-7f, 5000.f)));
-    const float prev = s.bound(std::sqrt(gain_));
-    const float delta = goal - prev;
-    const float speed = delta > 0 ? std::min(s.speed_up, 2.5f) : std::min(s.speed_down, 3.f);
-    const float next = s.bound(prev + delta * std::abs(delta) * std::min(dt * speed, 1.f));
-    gain_ = next * next * s.manual;
+    gain_ = me_exposure_texel(s, rgb, gain_ / 64.f, dt) * 64.f;
 }
 
 bool MeRuntime::boot(const std::string& root, const std::string& language, const Log& log, Use use) {

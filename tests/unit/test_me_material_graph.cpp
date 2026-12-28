@@ -22,6 +22,28 @@ using namespace amr::me;
 using namespace amr::me::graph;
 namespace fs = std::filesystem;
 
+TEST(me_material_pc_sampler_decodes_rgb_taps_before_filtering) {
+    TextureData t;
+    t.srgb = true;
+    t.format = TextureFormat::A8R8G8B8;
+    auto& m = t.mips.emplace_back();
+    m.width = 2;
+    m.height = 1;
+    m.data = {10,10,10,10, 128,128,128,128};
+    const ads::Plane source(t), cooked(t, ads::Plane::Source::CookedGraph);
+    CHECK_NEAR(source.at(0,0,0), .00303526984f, 1.e-8f);
+    CHECK_NEAR(source.at(1,0,1), .2158605001f, 1.e-7f);
+    CHECK_NEAR(source.sample(.5f,.5f,2), .109447885f, 1.e-7f);
+    CHECK_NEAR(source.sample(.5f,.5f,3), 69.f/255, 1.e-7f);
+    CHECK_EQ(cooked.at(1,0,0), vita::xbox_gamma_to_linear_fast(128.f/255));
+    t.srgb = false;
+    const ads::Plane data(t);
+    for (unsigned i = 0; i < 256; ++i) {
+        CHECK_EQ(data.linear[i], float(i)/255);
+        CHECK_EQ(source.linear[i], atlas_sample(uint8_t(i)));
+    }
+}
+
 // Minimal reflected UObjects exercise the real pin reader and compiler
 // without linking a retail package. Property storage is owned by the fixture.
 struct Expression : Object {

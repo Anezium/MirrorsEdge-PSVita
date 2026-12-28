@@ -22,10 +22,11 @@ inline uint16_t positive_half(float x) {
     return uint16_t(((u+0xfffu+((u>>13)&1))>>13)-((127-15)<<10));
 }
 
-// FTdToneMappingPixelShader, SM3 cache 0x6a061c8. Apply this to exposed
-// linear light, before display gamma and the 16 authored slope/intercept pairs.
+// FTdToneMappingPixelShader, SM3 cache 0x6a061c8. mul_sat_pp clips the
+// exposed scene BEFORE mad with c2 and -c0. The log reads max(abs(mad), c1.z).
 inline float me_level(const MePostSettings& s, float linear, int k) {
-    const float x = std::max(.0001f, linear / s.highlights[k] - s.shadows[k]);
+    const float level = std::clamp(linear, 0.f, 1.f) * (1.f / s.highlights[k]) - s.shadows[k];
+    const float x = std::max(.0001f, std::fabs(level));
     return s.midtones[k] == 1 ? x : std::pow(x, s.midtones[k]);
 }
 
@@ -36,7 +37,7 @@ inline void me_grade(const MePostSettings& s, const float linear[3], float out[3
     const MePostCurve curve(s);
     for (int k = 0; k < 3; ++k) {
         const float value = q[k] * (1-s.desaturation) + gray;
-        out[k] = curve.evaluate(std::pow(std::max(.0001f, value), 1.f/gamma), k);
+        out[k] = curve.evaluate(std::pow(std::clamp(value, .0001f, 1.f), 1.f/gamma), k);
     }
 }
 
