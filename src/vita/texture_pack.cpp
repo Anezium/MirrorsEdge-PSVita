@@ -45,26 +45,28 @@ uint64_t checksum(const Header& h, const TexturePack& pack) {
     return hash.digest();
 }
 
-// Re-derive the length GXM will sample, including each mip's alignment.
+// VTP1 swizzled chains are contiguous. Older packs aligned every mip,
+// so retain their original span lengths and offsets when loading them.
 // Irregular VTX1 layouts continue to use the ordinary uploader.
 bool valid(const PackedTexture& t) {
     if (t.part > 1 || !t.width || !t.height || t.width > 4096 || t.height > 4096 ||
         !t.levels || t.levels > 13 || !t.format || t.format > 8 || t.flags > 7 || (t.flags & 5) == 4 ||
         !t.file_bytes || t.file_bytes > 16 * 1024 * 1024) return false;
     int w = t.width, h = t.height;
-    uint32_t bytes = 0;
+    uint32_t tight = 0, legacy = 0;
     for (unsigned i = 0; i < t.levels; ++i) {
         const bool tiled = t.format <= 3 && gxm_pot_size((w + 3) / 4) &&
                                             gxm_pot_size((h + 3) / 4);
         if (t.swizzled != unsigned(tiled)) return false;
         const auto level = vita_texture_level_bytes(t.format, w, h);
-        if (!level || level > TexturePack::kMaxBytes - bytes) return false;
-        bytes += (uint32_t(level) + 15u) & ~15u;
+        if (!level || level > TexturePack::kMaxBytes - tight) return false;
+        tight += uint32_t(level);
+        legacy += (uint32_t(level) + 15u) & ~15u;
         if (i + 1 < t.levels && w == 1 && h == 1) return false;
         w = std::max(1, w / 2);
         h = std::max(1, h / 2);
     }
-    return bytes == t.bytes;
+    return t.bytes == legacy || (t.swizzled && t.bytes == ((tight + 15u) & ~15u));
 }
 
 bool valid_index(const TexturePack& pack, size_t file_size) {

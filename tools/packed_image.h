@@ -20,7 +20,11 @@ struct Image {
     }
 };
 
-inline Image prepare(const fs::path& path) {
+// VTP and VLP align image starts to 16 bytes. Swizzled mips are contiguous
+// within an image. LevelPack preserves the legacy per-mip padding.
+enum class Layout { LevelPack, Vtp };
+
+inline Image prepare(const fs::path& path, Layout layout = Layout::LevelPack) {
     std::string why;
     TextureData data;
     VitaTextureChain chain;
@@ -56,7 +60,8 @@ inline Image prepare(const fs::path& path) {
             throw std::runtime_error(path.string() + " " + why);
         const auto& src = t.swizzled ? tiled : m.data;
         result.bytes.insert(result.bytes.end(), src.begin(), src.end());
-        result.bytes.resize((result.bytes.size() + 15) & ~size_t(15));
+        if (i + 1 == t.levels || !t.swizzled || layout == Layout::LevelPack)
+            result.bytes.resize((result.bytes.size() + 15) & ~size_t(15), 0);
     }
     t.bytes = uint32_t(result.bytes.size());
     return result;

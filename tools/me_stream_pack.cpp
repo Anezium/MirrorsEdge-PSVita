@@ -389,7 +389,7 @@ struct Pack {
         std::vector<const std::string*> first_use(ids.size());
         for (const auto& [name, id] : ids) first_use[id] = &name;
         for (size_t id = 0; id < first_use.size(); ++id) {
-            auto image = packing::prepare(root / "textures" / *first_use[id]);
+            auto image = packing::prepare(root / "textures" / *first_use[id], packing::Layout::Vtp);
             auto& entry = d.images[id];
             entry.desc = image.texture;
             entry.span = {0, entry.desc.bytes, offset()};

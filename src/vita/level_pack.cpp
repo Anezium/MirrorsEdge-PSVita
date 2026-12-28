@@ -120,13 +120,16 @@ bool Directory::validate(std::string& error) const {
             image.span.bytes != d.bytes || !d.width || !d.height || !d.levels || d.levels > 16 ||
             d.format < 1 || d.format > 8 || d.width > 4096 || d.height > 4096 ||
             (image.light && image.span.start/page_size != (image.span.end()-1)/page_size)) return false;
-        uint64_t bytes = 0;
+        uint64_t tight = 0, legacy = 0;
         for (unsigned i = 0; i < d.levels; ++i) {
             auto n = vita_texture_level_bytes(d.format, std::max(1, d.width >> i), std::max(1, d.height >> i));
             if (!n) return false;
-            bytes += (n + 15) & ~size_t(15);
+            tight += n;
+            legacy += (n + 15) & ~size_t(15);
         }
-        if (bytes != d.bytes) return false;
+        // g29/g30 padded each mip. Keep their original spans on read.
+        const bool tiled = d.swizzled == 1 && d.format <= 3;
+        if (d.bytes != legacy && !(tiled && d.bytes == ((tight + 15) & ~uint64_t(15)))) return false;
     }
     error.clear();
     return true;
