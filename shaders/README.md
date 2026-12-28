@@ -15,7 +15,7 @@ Two Cg program pairs draw the level:
 | `tex_haze_f.cg` | fragment | the same gain, encoded for the frame; blended with DST_COLOR, ONE so that a card can only brighten |
 | `tex_beam_v.cg` | vertex | `aPosition`, `aRoom`, `aFrame`, `aWalls` (packed by the cook, `src/core/me_beam.h`), `wvp`, `uCamera` (eye, units of a full room byte) |
 | `tex_beam_f.cg` | fragment | cone of light: `tex` (g = along the beam, a = round spot), `uLight` (colour times exposure), `uFade` |
-| `tex_beam_plane_f.cg` | fragment | masked planes after `tex_beam_v`, fixed side mask in green, noise in alpha, `uFade.z` selects two scrolling reads |
+| `tex_beam_plane_f.cg` | fragment | masked planes after `tex_beam_noise_v` in card mode, fixed side mask in green, noise in alpha, `uLight.w` selects two scrolling reads |
 | `tex_beam_noise_v.cg` | vertex | shaft or card of light: the inputs of `tex_beam_v` plus `uFade`, `uScroll`, `uGain` |
 | `tex_beam_noise_f.cg` | fragment | the same, after `tex_beam_noise_v`: moving noise in `tex`, `uLight` (colour times exposure) |
 | `tex_beam_slow_f.cg`, `tex_beam_noise_slow_f.cg` | fragment | the first programs of cones and shafts, both after `tex_beam_v`; only `beam_slow.flag` loads them |

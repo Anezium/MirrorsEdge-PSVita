@@ -2,6 +2,7 @@
 #include "../../tools/me_beam_half.h"
 #include "../../tools/me_beam_material.h"
 #include "vita/beam_sides.h"
+#include <limits>
 
 namespace {
 using namespace amr;
@@ -244,6 +245,14 @@ TEST(me_beam_of_a_scene_shows_one_side_only_when_every_level_is_dark_behind) {
     auto inside_out = good;
     for (size_t k=0;k<inside_out.indices.size();k+=3) std::swap(inside_out.indices[k],inside_out.indices[k+1]);
     CHECK(!marked(inside_out,inside_out,0));
+    for (auto kind : {beam::Kind::Plane, beam::Kind::AnimatedPlane}) {
+        materials[0].flags = kMaterialAdditive | kMaterialVertexLight | SceneMaterial::kBaseTint |
+                             kMaterialTwoSided | *beam::pack({kind,0,200,1});
+        CHECK(marked(good,good,0));
+        CHECK(!marked(good,leaning,0));
+        CHECK(!marked(inside_out,good,0));
+        CHECK(!marked(good,good,0,0));
+    }
     // A draw whose triangles nobody showed to the rule stays as it is.
     std::vector<SceneDraw> draws(1);
     draws[0].material_index = 0;
@@ -319,6 +328,104 @@ TEST(me_beam_masked_planes_keep_the_side_mask_and_the_authored_clock) {
         CHECK_EQ(shade(moving,p,sample,t),0.f);
         p.u=.5f; p.v=end;
         CHECK_EQ(shade(fixed,p,sample),0.f);
+    }
+}
+
+// Compare interpolating the noise coordinates and eye fade with computing
+// them per fragment. Clamp the fade only after perspective interpolation.
+TEST(me_beam_plane_interpolates_the_fixed_and_scrolling_coordinates) {
+    using namespace beam;
+    for (bool moving : {false,true}) for (double t : {0.,.01,49.75,100.,1199.99}) {
+        const auto offsets = scroll(moving ? t : 0.);
+        const auto original = scroll(t);
+        const auto fade = fades({moving ? Kind::AnimatedPlane : Kind::Plane,0,200,1});
+        for (int i=0;i<=32;++i) for (int j=0;j<=32-i;++j) {
+            const float a = i/10.f, b = j/110.f, c = (32-i-j)/1600.f;
+            const auto mix = [&](float x,float y,float z) { return (a*x+b*y+c*z)/(a+b+c); };
+            const float u=mix(0,1,0), v=mix(0,0,1);
+            const auto eye = [&](float w) { return w*fade[0]+fade[3]; };
+            CHECK_NEAR(mix(eye(10),eye(110),eye(1600)),eye(mix(10,110,1600)),2e-6f);
+            for (int layer=0;layer<=int(moving);++layer) {
+                const float scale = layer ? .2f : .3f;
+                const float x=offsets[layer*2], y=offsets[layer*2+1];
+                CHECK_NEAR(mix(x,x+scale,x),u*scale+float(moving)*original[layer*2],5e-7f);
+                CHECK_NEAR(mix(y,y,y+.01f),v*.01f+float(moving)*original[layer*2+1],5e-7f);
+            }
+        }
+    }
+}
+
+// b7e9e3059 vs tex_beam_noise_v + tex_beam_plane_f. Evaluate all three
+// samples independently, including dark texels and a changing second layer.
+// The samples are UNORM. For invalid inputs the host saturate maps NaN to
+// zero, so neither the comparison nor the byte conversion can swallow NaN.
+TEST(me_beam_plane_grid_keeps_the_frame_within_one_step) {
+    using namespace beam;
+    const auto sat = [](float x) { return x > 0 ? (x < 1 ? x : 1.f) : 0.f; };
+    const float boundary = 1-std::pow(.5f,1/.8f);
+    const float tiny = std::numeric_limits<float>::min(), huge = std::numeric_limits<float>::max();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float uv[] = {0, 1/255.f, .125f, 1/3.f, .5f, .875f, 254/255.f, 1};
+    const float angles[] = {-1,-0.f,.5f,std::nextafter(boundary,0.f),boundary,std::nextafter(boundary,1.f),
+                            .6f,.8f,.95f,std::nextafter(1.f,0.f),1};
+    const float depths[] = {-huge,0,9,std::nextafter(10.f,0.f),10,std::nextafter(10.f,11.f),
+                            110,std::nextafter(210.f,0.f),210,65536,huge,INFINITY,nan};
+    const float masks[] = {0,1/255.f,.5f,1};
+    for (bool cut : {false,true}) {
+        const Half h{cut};
+        unsigned pixels = 0, changed = 0, lit = 0, over = 0;
+        int worst = 0;
+        const auto compare = [&](bool moving, float u, float v, V3 view, float depth,
+                                 float side, float first, float second, float exposure) {
+            const Light lamp{moving ? Kind::AnimatedPlane : Kind::Plane,0,200,moving ? 10.f : 1.f};
+            const auto fade = fades(lamp);
+            const float length2 = dot(view,view);
+            const float nz = length2 > 0 ? view[2]/std::sqrt(length2) : 0;
+            const float facing = 1-2*std::pow(1-sat(nz),.8f);
+            const float eye = sat(fade[0]*depth+fade[3]);
+            const float shape = u*(1-u)*v*(1-v)*(1-v);
+            const float noise = first*(1+(second-1)*fade[2]);
+            const float original = sat(lamp.strength*facing*eye*shape*side*noise);
+
+            // Affine varyings of the card path, before the per-pixel clamp.
+            const float one[] = {u,v,1-v,lamp.strength}, two[] = {1-u,1-v,depth*fade[0]+fade[3]};
+            const float cosine = sat(view[2]*(1/std::sqrt(length2 > tiny ? length2 : tiny)));
+            const float face = 1-2*std::pow(1-cosine,.8f);
+            const bool dark = face <= 0 || side <= 0;
+            const float area = one[0]*two[0]*one[1]*one[2]*two[1];
+            const float sample = first*(moving ? second : 1);
+            const float light = dark ? 0 : h(sat(one[3]*face*sat(two[2])*area*side*sample));
+            const int code = int(pixels++ & 255);
+            for (float channel : {1.f,.85f,.5f}) {
+                const float colour = channel*exposure*(moving ? 1.f : 2.f);
+                const int before = add_full(code,colour,original);
+                const int after = dark ? code : add_half(code,colour,light,h);
+                const int diff = std::abs(after-before);
+                if (diff > worst) worst = diff;
+                over += diff > 1 || (original == 0 && after != code);
+                changed += diff != 0;
+                lit += before != code;
+            }
+        };
+        for (bool moving : {false,true}) for (float u : uv) for (float v : uv)
+            for (float z : angles) for (float depth : depths) for (float side : masks)
+                for (float a : masks) for (float b : masks)
+                    compare(moving,u,v,{std::sqrt(1-z*z),0,z},depth,side,a,b,1);
+        for (const V3 view : {V3{}, V3{nan,0,0}, V3{0,0,nan}, V3{0,0,INFINITY}, V3{0,0,huge},
+                              V3{0,0,tiny}, V3{0,0,-0.f}})
+            compare(true,.5f,.5f,view,210,1,1,1,1);
+        for (uint32_t seed : {0x51797ab3u,0x93a01c61u,0xbf4a93f5u}) {
+            Dice dice{seed};
+            for (int i=0;i<20000;++i) {
+                const float u=dice(), v=dice(), z=dice(), depth=400*dice();
+                const float side=dice(), a=dice(), b=dice(), exposure=4*dice();
+                compare(i%2,u,v,{std::sqrt(1-z*z),0,z},depth,side,a,b,exposure);
+            }
+        }
+        std::printf("plane cut=%d rgb=%u lit=%u changed=%u worst=%d over=%u\n",
+                    cut,3*pixels,lit,changed,worst,over);
+        CHECK(lit > 10000);
+        CHECK_EQ(over,0u);
     }
 }
 

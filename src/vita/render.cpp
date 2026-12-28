@@ -2776,7 +2776,7 @@ bool Renderer::create_light_shaders(LogFn log) {
         {beam_slow ? "tex_beam_v" : "tex_beam_noise_v", beam_slow ? "tex_beam_noise_slow_f" : "tex_beam_noise_f",
          beam_slow ? 0x1fu : 0x3fu},
         {nullptr, "tex_add_f", 0x4}, {nullptr, "tex_waves_f", 0xc4},
-        {"tex_beam_v", "tex_beam_plane_f", 0x1f}};
+        {"tex_beam_noise_v", "tex_beam_plane_f", 0x3f}};
     static_assert(std::size(programs) == sizeof(added_) / sizeof(added_[0]));
     const struct { const char* name; unsigned offset; SceGxmAttributeFormat format; uint8_t count; } inputs[] = {
         {"aPosition", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3}, {"aRoom", 12, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4},
@@ -2832,9 +2832,11 @@ bool Renderer::bind_added_light(const SceneMaterial& material, int slot, const f
                                 const Camera& camera, double seconds) {
     const bool beam = material.is_beam();
     const auto light = me::beam::unpack(material.flags);
+    const bool plane = beam && me::beam::plane(light.kind);
+    if (beam_planes_off && plane) return false;
     const auto sheet = beam || slot < 0 ? std::nullopt : me::waves::read(material.name);
     const auto& kind = added_[sheet ? 3 : !beam ? 2 : light.kind == me::beam::Kind::Cone ? 0 :
-                              me::beam::plane(light.kind) ? 4 : 1];
+                              plane ? 4 : 1];
     if (!kind.fs) return false;
     float moved[16];
     if (delta) scene_matrix_multiply(wvp, delta, moved);
@@ -2858,6 +2860,7 @@ bool Renderer::bind_added_light(const SceneMaterial& material, int slot, const f
         sceGxmSetUniformDataF(buffer[0],motion_[0].v,0,4,rows.data()+4);
     } else sceGxmSetUniformDataF(buffer[0], wvp_param_, 0, 16, delta ? moved : wvp);
     float tint[4] = {0, 0, 0, light.strength};
+    if (plane) tint[3] = float(light.kind == me::beam::Kind::AnimatedPlane);
     for (int k = 0; k < 3; ++k) tint[k] = material.loi_color[k] * exposure_;
     set(LightShaders::kLight, 4, tint);
     if (sheet) {
@@ -2868,10 +2871,14 @@ bool Renderer::bind_added_light(const SceneMaterial& material, int slot, const f
         me::beam::V3 eye{camera.x, camera.y, camera.z};
         if (delta) eye = me::beam::eye_before(delta, eye);
         const float place[4] = {eye[0], eye[1], eye[2], me::beam::room_span};
-        const float gain = me::beam::shaft_gain(light);
+        // Both planes use the card vertex path (real U, not the shaft's
+        // constant 1/2). Only the animated plane pans and uses both samples.
+        auto fade = me::beam::fades(light);
+        if (plane) fade[2] = 1.f;
+        const float gain = plane ? light.strength : me::beam::shaft_gain(light);
         set(LightShaders::kCamera, 4, place);
-        set(LightShaders::kFade, 4, me::beam::fades(light).data());
-        const double time = me::beam::plane(light.kind) ? surface_time_ : seconds;
+        set(LightShaders::kFade, 4, fade.data());
+        const double time = plane ? (tint[3] ? surface_time_ : 0.) : seconds;
         set(LightShaders::kScroll, 4, me::beam::scroll(time).data());
         set(LightShaders::kGain, 1, &gain);
     }

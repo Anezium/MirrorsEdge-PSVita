@@ -66,6 +66,18 @@ The two gains come from 0.5 × 1 × 2 and 1 × 2 × 5. The inner clamp on the ma
 because `u (1-u) v (1-v)` is at most 1/16. The animated plane reads the world clock independently of the switches
 for moving surfaces and particles. The mask stays fixed. Both host readers and `tex_beam_plane_f` use the same channels.
 
+The planes share `tex_beam_noise_v` with cards. Both set `uFade.z = 1` to preserve the mesh U coordinate.
+`uGain` carries the plane strength, while `uLight.w` selects the second sample. The fixed plane gets zero scroll.
+The vertex computes the UV complements, the two affine noise coordinates and the **unclamped** eye fade.
+Perspective interpolation preserves affine expressions because the normalized weights sum to one.
+The fragment retains normalization, power, clamps and products. A zero view gives a zero cosine by bounding
+the squared length below by the smallest normal float before the reciprocal square root.
+
+On the packed unit square the mask, shape, gain, noise and eye fade are nonnegative. A plane thus needs
+`cosine > 1 - 2^(-1/0.8)` (about 0.57955). A back proved dark at the shaft cutoff of 0.5 is also dark for
+either plane. The same all-triangles, all-LODs test applies, including the refusal for moving draws.
+`beam_planes_off.flag` omits just these two kinds at draw time and logs `[BENCH-ONLY]`. It is absent by default.
+
 ### Cost of the pixels
 In the corridor of the Office (ticks 434 to 474) two shafts cover 1.3 screens, in up to four layers. On the console 40
 pictures in a row were late there, with a fragment time of 33 to 44 ms against 24 without beams. The programs read the
@@ -111,6 +123,18 @@ must copy bytes 12 to 23 of these vertices and the material flags without a chan
 
 ## Proof
 ### Masked planes in chapter 4
+
+The plane fragment from `b7e9e3059` had 1,120 bytes, 69 primary instructions and three dependent reads.
+SceShaccCg r13225 produces 944 bytes, 55 primary instructions and three prefetched reads with the shared vertex.
+The branch at instruction 21 returns the incoming frame for a dark side or angle. The vertex goes from 52 to
+63 instructions. The three prefetch descriptors share one sampler slot, so the slot count in `gxp_cost.py`
+is one. `tests/test_shader_stages.py` checks the descriptor count, bytecode stages, required names and alpha.
+
+`me_beam_plane_interpolates_the_fixed_and_scrolling_coordinates` compares the two orders on a triangle across
+five times. `me_beam_plane_grid_keeps_the_frame_within_one_step` compares the opacity and frame math at equal
+texture samples. For each of the two rounding modes 3,694,389 RGB channel values differ by at most one step.
+4,793 change at nearest, 4,429 towards zero. The test models a single layer. It does not bound the combined
+error of overlapping layers, filtering at displaced subtexel positions or console timing.
 
 `me_beam_masked_planes_match_retail_opacity_and_colour` failed to match both instances on the old cook.
 With `ME_MATERIAL_CAMPAIGN_PLAIN`, it compares packed parameters against the retail graph on seeded test textures

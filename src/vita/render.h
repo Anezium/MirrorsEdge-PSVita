@@ -74,6 +74,7 @@ inline bool gpu_pipeline = false;  // gpu_pipeline.flag, streamed play only
 // Beams of light (core/me_beam.h), to weigh them on the console. beam_slow.flag: the first programs, and both sides
 // of every beam. beam_backs.flag: only the second, so also backs that are known to be dark (vita/beam_sides.h).
 inline bool beam_slow = false, beam_backs = false;
+inline bool beam_planes_off = false;  // [BENCH-ONLY] omit masked planes, keep cones, shafts and cards
 // particle_gpu.flag: one frame of 32 is drawn without its particles. GXM times a whole picture and not a part of it, so the
 // difference from the frames beside it is what they cost. The picture blinks: only for a trial.
 inline bool particles_blink = false;

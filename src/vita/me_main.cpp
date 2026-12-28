@@ -1456,6 +1456,9 @@ int main() {
         std::fprintf(file, "ME beam_slow=%d\n", amr::vita::beam_slow);
         amr::vita::beam_backs = flags.has("beam_backs.flag");
         std::fprintf(file, "ME beam_backs=%d\n", amr::vita::beam_backs);
+        amr::vita::beam_planes_off = flags.has("beam_planes_off.flag");
+        std::fprintf(file, "ME beam_planes_off=%d%s\n", amr::vita::beam_planes_off,
+                     amr::vita::beam_planes_off ? " [BENCH-ONLY]" : "");
         // particles.flag holds 0: none, 1: smoke thins out as it grows on the screen, 2 or nothing: all, 3: all, but
         // no smoke at half its size, to compare the cost. Without the file: none.
         int particles = 0;

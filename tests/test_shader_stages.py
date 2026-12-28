@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 import struct
+import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,6 +17,46 @@ FRAGMENT = {"p.fragment", "fragment", "step.fragment", "prog_grade_post_", "h.pr
 
 
 class ShaderStages(unittest.TestCase):
+    def test_masked_planes(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            from gxp_cost import inspect
+        finally:
+            sys.path.pop(0)
+        cost = inspect(SHADERS / "tex_beam_plane_f.gxp")
+        self.assertLess(cost["primary_instructions"], 69)
+        self.assertEqual(cost["explicit_smp_instructions"], 0)
+        # gxp_cost counts sampler slots. All three reads share one sampler.
+        # SceGxmProgramVaryings has a separate descriptor for each read.
+        data = (SHADERS / "tex_beam_plane_f.gxp").read_bytes()
+        varyings = 44 + struct.unpack_from("<I", data, 44)[0]
+        self.assertEqual(struct.unpack_from("<H", data, varyings + 14)[0], 3)
+        renderer = (ROOT / "src/vita/render.cpp").read_text(encoding="utf-8")
+        self.assertIn('{"tex_beam_noise_v", "tex_beam_plane_f", 0x3f}', renderer)
+        shader = (SHADERS / "tex_beam_plane_f.cg").read_text(encoding="utf-8")
+        # Both exits preserve the incoming alpha, for all 256 codes.
+        self.assertEqual(re.findall(r"\breturn ([^;]+);", shader[shader.index("__nativecolor"):]),
+                         ["frame", "unsigned char4(unsigned char3(sum), frame.a)"])
+        self.assertEqual(re.findall(r"tex2D\(tex, (\S+)\)\.(\w)", shader),
+                         [("vOne.xy", "g"), ("vNoise0", "a"), ("vNoise1", "a")])
+        for name, symbols in (("tex_beam_noise_v", ("aPosition", "aRoom", "aFrame", "aWalls",
+                                                   "wvp", "uCamera", "uFade", "uScroll", "uGain")),
+                              ("tex_beam_plane_f", ("tex", "uLight"))):
+            program = (SHADERS / (name + ".gxp")).read_bytes()
+            for symbol in symbols:
+                self.assertIn(symbol.encode() + b"\0", program, (name, symbol))
+
+    def test_plane_benchmark_is_opt_in(self):
+        vita = ROOT / "src/vita"
+        self.assertIn("bool beam_planes_off = false", (vita / "render.h").read_text(encoding="utf-8"))
+        boot = (vita / "me_main.cpp").read_text(encoding="utf-8")
+        self.assertIn('beam_planes_off = flags.has("beam_planes_off.flag")', boot)
+        self.assertIn('beam_planes_off ? " [BENCH-ONLY]"', boot)
+        draw = (vita / "render.cpp").read_text(encoding="utf-8")
+        bind = draw[draw.index("bool Renderer::bind_added_light"):].split("sceGxmSetVertexProgram", 1)[0]
+        self.assertIn("plane = beam && me::beam::plane(light.kind)", bind)
+        self.assertIn("if (beam_planes_off && plane) return false", bind)
+
     def stage(self, name):
         match = STAGE.search(name)
         self.assertIsNotNone(match, name)
