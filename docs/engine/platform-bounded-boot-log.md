@@ -32,6 +32,8 @@ A short write or flush error makes the rotation offset unreliable. The worker le
 alone, clears the stream error before the next write, and reports the failure at close. A failed rename
 reopens the current file for append and continues the interrupted batch. If creation after a successful
 rename fails, the worker tries to restore the previous name before appending.
+Every host removes the previous segment before the rename, as the card of the Vita needs, so the tests run
+the same path as the console.
 
 ## Proof
 The Linux card tests cover an oversized batch, ten segments, a non-replaceable previous entry and a

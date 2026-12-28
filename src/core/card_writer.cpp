@@ -190,10 +190,8 @@ private:
         rotating_ = true;
         if (std::fclose(card_)) failed_ = true;
         card_ = nullptr;
-#ifdef __vita__
-        // The card filesystem cannot rename over an existing directory entry.
+        // The card filesystem of the Vita cannot rename over an existing entry. Every host goes the same way.
         if (!failed_) std::remove(previous_.c_str());
-#endif
         if (!failed_ && !std::rename(path_.c_str(), previous_.c_str())) {
             card_ = std::fopen(path_.c_str(), "wb");
             if (card_) {
