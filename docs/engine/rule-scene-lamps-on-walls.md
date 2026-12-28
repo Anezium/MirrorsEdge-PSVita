@@ -4,7 +4,7 @@ kind: rule
 scope: engine
 status: host-proven
 commits: [408b3907, b5831ace, 113fe35a, f14a0888, 1bcd225d, 2c21c2af]
-files: [src/core/me_scene_lamps.cpp, src/core/me_light.h, src/vita/lamp_light.h, src/vita/render.cpp, src/vita/scene_lod_stream.cpp, src/vita/scene_file.h, tools/me_sp01_cook.cpp, tools/scene_lod_cook.h, shaders/tex_lit_lamp_f.cg, shaders/tex_lit_lamp_srgb_f.cg, shaders/tex_vc_lamp_f.cg, shaders/tex_lit_lamp_v.cg, shaders/tex_vc_lamp_v.cg]
+files: [src/core/me_scene_lamps.cpp, src/core/me_light.h, src/vita/lamp_light.h, src/vita/render.cpp, src/vita/scene_lod_stream.cpp, src/vita/scene_file.h, tools/me_sp01_cook.cpp, tools/scene_lod_cook.h, shaders/tex_lit_lamp_f.cg, shaders/tex_lit_lamp_srgb_f.cg, shaders/tex_vc_lamp_f.cg, shaders/tex_lit_lamp_v.cg, shaders/tex_vc_lamp_v.cg, tools/me_diffuse_material.h, src/vita/surface_effect.h, shaders/tex_emission_v.cg, shaders/tex_emission_f.cg]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -26,13 +26,21 @@ core has held the live values since `rule-scene-component-material-tracks`; noth
 - The cook writes the lighting channels of a mesh in the flags of its draws when they are not those of a common wall
   (`kSceneOwnChannels`). Two meshes of one material with other channels do not share a group. In the 20 zones
   of Flight and chapter 2 that makes 0 or 1 more group for a zone. Levels cooked before have no such bit: common walls only.
-- `scene_lamps.flag` turns it on. Without the flag no program is loaded and no list is made.
+- `scene_lamps.flag` turns on the programs for stationary walls.
+- An opaque moving mesh whose material fades its own emission with clip Z uses `@emit1` by default,
+  independently of the lamp flag. It combines baked light and emission in linear light.
+  The material compiler follows the pins of the lerp to zero and reads the instance's slope.
+  The cook stores that slope, the product mode, image indices and gains in `@emit1`. The last eight
+  vertex bytes carry RGB light (U8N), one byte of padding and a second half2 UV. A level remaps the
+  additional image indices with the base image. The vertex program takes clip Z from the transformed
+  position. The fragment program uses it to fade only the emission. Lamp count cannot gate a draw.
+  A new cook and the matching renderer must be deployed together.
 - `scene_lamps_turned.flag` turns the lines of the screen over. The slope from one line to the next has a sign that no test on
   a computer can tell: if the lamps light the back of things in the first picture of a console, this flag is the answer.
 
 ## Why it is safe
-A picture where no lamp shines has the draws, the order and the programs of before. A surface without baked light (a screen, a
-sky) gets no lamp.
+With the flag off, stationary walls keep their original programs and no lamp list is requested.
+The moving surface retains its draw even if the emission bindings are unavailable.
 
 ### Cost
 Instructions for one pixel, from the compiler of the console:
@@ -43,9 +51,15 @@ Instructions for one pixel, from the compiler of the console:
 | light map, sRGB image | 33 (21) | 45 |
 | vertex light | 6 | 44 |
 
-The new programs count in half, the usual one does not; this is why the first two rows are close. Not measured on a console.
+The lamp programs count in half. The separate `@emit1` GXP has 13 primary vertex instructions,
+58 primary and 2 secondary fragment instructions and three texture reads (`tools/gxp_cost.py`).
+There is no lamp loop, derivative or discard. No console timing has been measured.
 
 ## Proof
+- `me_material_emission_fades_with_clip_z` checks the graph that lost EmissiveColor at cook time.
+  `me_material_emission_survives_scene_slots_and_switches_off_on_unload` checks the UV layer indices,
+  three product modes and invalid records. `me_path_view_emission_fades_without_lamps` checks
+  two slopes and the fully faded pixel in the host rasterizer.
 - `me_scene_lamps_follow_their_scenes`: five maps of the PC (train, fan, boss, flash of a barrel, helicopter), each scene
   played for 60 steps; place, reach, colour, strength and cone of the list against the actors: 0 wrong. A program that keeps
   the strength of the load is red with 7,228. So a scene that writes `Brightness`, `LightColor` or `Radius` needs no call of
@@ -57,9 +71,13 @@ The new programs count in half, the usual one does not; this is why the first tw
 - No picture of a console, no time of a console.
 
 ## Limits and reuse
-- One lamp for a draw. Where two lamps overlap, the weaker one is missing, and the change shows at the border of two draws.
+- g29 restores the base emission of 2764 and 2766. The six moving window spots on channel 2048
+  are deferred to g30. They require ScreenToLight (MirrorsEdge.exe RVA `0x00cd2a40`), LightFunction
+  2738 with the green channel of texture 7504 (maximum modulation about 0.141×), the spot attenuation,
+  normal map and reflection. Neither the host nor the GXM emission program adds these spots.
+- For stationary walls, one lamp for a draw. Where two lamps overlap, the weaker one is missing, and the change shows at the border of two draws.
 - No shadow: a flash can shine through a thin wall onto the front of the next one.
-- Masked and blended surfaces, and things that move, get no lamp here. People and moving things: the grid of `me/character-light`.
+- Masked, blended and moving surfaces get no lamp here. People and moving things: the grid of `me/character-light`.
 - Rejected, a second baked layer: the reach of these lamps changes, torches move.
 - Rejected, a bake of the four steady lamps: zones share the bytes of a level, and the lamps are missing in some zones of the
   walls they light. Only 795 of 1,892 and 2 of 106 meshes could take it.

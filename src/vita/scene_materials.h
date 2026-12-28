@@ -67,7 +67,9 @@ public:
             const auto it = found.find(scene.textures[size_t(texture)]);
             return it == found.end() ? -1 : it->second;
         };
-        materials_.reset(scene.materials);
+        auto material_rows=scene.materials;
+        for (auto& m : material_rows) m.remap_emission(slot);
+        materials_.reset(std::move(material_rows));
         base_.clear();
         for (const auto& m : scene.materials) base_.push_back(slot(m.texture_index));
         light_.clear();

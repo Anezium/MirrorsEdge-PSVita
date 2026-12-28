@@ -735,6 +735,18 @@ private:
         } fragment[3];
         bool ready = false;
     } lamp_;
+#ifdef ME_VITA
+    struct EmissionPrograms {
+        Program vertex, fragment;
+        SceGxmVertexProgram* vs = nullptr;
+        SceGxmVertexProgram* base_vs = nullptr;
+        SceGxmFragmentProgram* fs = nullptr;
+        const SceGxmProgramParameter *wvp = nullptr, *control = nullptr, *gain = nullptr;
+        unsigned sampler[3]{};
+    } emission_;
+    bool create_emission_programs(LogFn log);
+    bool bind_emission(const DepthEmission& e, int slot, const float* wvp, const float* delta);
+#endif
     std::vector<me::PlacedLight> scene_lamps_;
     uint32_t lamp_surface_ = 0;
     void create_lamp_programs(LogFn log);

@@ -25,7 +25,22 @@ struct SurfaceMotion {
     }
 };
 
+// A lerp to black driven by clip Z. The emitting and reflecting expressions may
+// share both factors, just the base sample, or neither. Both UV sets survive the cook.
+struct DepthEmission {
+    enum Mode { Independent, Product, Shared };
+    Mode mode = Independent;
+    float rate = 0, base = 1, image = 1, extra = 1;
+    int texture = -1, addition = -1;
+    float shade(float colour, float other, float incident, float depth, float add = 0) const {
+        const float a = colour * base, b = other * image;
+        const float fade = 1.f - std::clamp((depth - 10.f) * rate, 0.f, 1.f);
+        return (mode == Shared ? a*b : a)*incident + ((mode == Independent ? b : a*b) + add*extra)*fade;
+    }
+};
+
 struct SurfaceEffect {
+    DepthEmission emission;
     SurfaceMotion motion;
     static constexpr int side=32;
     static constexpr int bytes=side*side*2;
@@ -48,6 +63,12 @@ struct SurfaceEffect {
 inline std::string surface_name(const std::string& path, const std::shared_ptr<const SurfaceEffect>& effect) {
     if (!effect) return path;
     const auto& d=*effect;
+    if (d.emission.rate > 0) {
+        char s[160];
+        std::snprintf(s,sizeof s,"@emit1:%d,%.9g,%.9g,%.9g,%.9g,%d,%d",int(d.emission.mode),
+                      d.emission.rate,d.emission.base,d.emission.image,d.emission.extra,d.emission.texture,d.emission.addition);
+        return path+s;
+    }
     const auto& m=d.motion;
     char tag[256];
     std::snprintf(tag,sizeof tag,"@uv1:%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g:",
@@ -60,6 +81,21 @@ inline std::string surface_name(const std::string& path, const std::shared_ptr<c
 
 inline bool read_surface(std::string& name, std::shared_ptr<const SurfaceEffect>& effect,
                          bool move, bool bend) {
+    const auto emit=name.rfind("@emit1:");
+    if (emit!=std::string::npos) {
+        DepthEmission e;
+        int n=0,mode=0;
+        if (std::sscanf(name.c_str()+emit+7,"%d,%f,%f,%f,%f,%d,%d%n",&mode,&e.rate,&e.base,&e.image,&e.extra,
+                        &e.texture,&e.addition,&n)!=7 || e.texture<0 || e.addition< -1 ||
+            emit+7+n!=name.size() || mode<0 || mode>DepthEmission::Shared) return false;
+        for (float x : {e.rate,e.base,e.image,e.extra}) if (!(x>0) || !std::isfinite(x)) return false;
+        e.mode=DepthEmission::Mode(mode);
+        auto d=std::make_shared<SurfaceEffect>();
+        d->emission=e;
+        effect=std::move(d);
+        name.resize(emit);
+        return true;
+    }
     const auto at=name.rfind("@uv1:");
     if (at==std::string::npos) return true;
     if (!move && !bend) { name.resize(at); return true; }

@@ -268,11 +268,13 @@ int main(void) {
         compile_file("tex_haze_v", SHARK_VERTEX_SHADER);
         compile_file("tex_lit_lamp_v", SHARK_VERTEX_SHADER);
         compile_file("tex_vc_lamp_v", SHARK_VERTEX_SHADER);
+        compile_file("tex_emission_v", SHARK_VERTEX_SHADER);
         compile_file("tex_reflection_v", SHARK_VERTEX_SHADER);
         compile_file("tex_haze_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_lit_lamp_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_lit_lamp_srgb_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_vc_lamp_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_emission_f", SHARK_FRAGMENT_SHADER);
         compile_reflections();
 
     }

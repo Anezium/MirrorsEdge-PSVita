@@ -315,6 +315,36 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
             }
         }
         if ((m.flags & kMaterialMasked) && base[3] < .5f) return false;
+        if (m.depth_emission()) {
+            const auto& e=m.surface->emission;
+            const auto sample = [&](int image, bool second, float out[4]) {
+                const auto uv = [&](const float* weights, int axis) {
+                    float value = 0;
+                    for (int j = 0; j < 3; ++j) {
+                        const auto& a = scene.vertices[v[j]];
+                        value += weights[j] * half_to_float(second ? (axis ? a.v2 : a.u2) : (axis ? a.v : a.u));
+                    }
+                    return value;
+                };
+                const float u = uv(w,0), t = uv(w,1);
+                const float du[] = {uv(near_[0],0) - u, uv(near_[1],0) - u};
+                const float dt[] = {uv(near_[0],1) - t, uv(near_[1],1) - t};
+                texture(image).sample(u,t,du,dt,out);
+            };
+            float other[4], extra[4]{};
+            sample(e.texture, true, other);
+            if (e.addition >= 0) sample(e.addition, false, extra);
+            for (int k=0;k<3;++k) {
+                float code=0;
+                for (int j=0;j<3;++j) {
+                    const auto& a=scene.vertices[v[j]];
+                    code+=w[j]*(k==0 ? a.nx : k==1 ? a.ny : a.nz)/255.f;
+                }
+                light[k]=std::pow(std::max(0.f,code),2.2f);
+            }
+            for (int k=0;k<3;++k) rgb[k]=e.shade(base[k],decode_srgb(other[k]),light[k],depth,decode_srgb(extra[k]));
+            return true;
+        }
         if (m.flags & kMaterialVertexLight) {
             for (int k = 0; k < 3; ++k) {
                 float s = 0;

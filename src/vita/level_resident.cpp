@@ -958,6 +958,7 @@ LevelTables join_level(SceneData& scene, const SceneData& level, const std::func
         }
         if (!unpack_surface(m.name,m.surface)) throw std::runtime_error("invalid level surface effect");
         m.texture_index = image(m.texture_index);
+        m.remap_emission(image);
         // A look names the slot of its material, which moves with the level.
         MeMaterialLook look;
         std::string path;

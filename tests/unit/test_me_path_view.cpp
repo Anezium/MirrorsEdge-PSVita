@@ -40,6 +40,29 @@ Chain flat(int size, float value) {
 }
 }  // namespace
 
+TEST(me_path_view_emission_fades_without_lamps) {
+    auto scene = room();
+    auto& m = scene.materials[1];
+    m.flags = vita::kMaterialTwoSided | vita::kMaterialVertexLight;
+    scene.draws[1].flags = vita::scene_channel_flags(2048);
+    auto effect = std::make_shared<vita::SurfaceEffect>();
+    effect->emission.texture = 0;
+    effect->emission.rate = .01f;
+    m.surface = effect;
+    const auto mask = flat(4,.5f);
+    View view;
+    const auto red = [&] {
+        auto p = draw(scene, whole(scene), [&](int) -> const Chain& { return mask; }, view, 31, 17);
+        return p.rgb[(8*31+15)*3];
+    };
+    const float glow = decode_srgb(.5f)*.6f;
+    CHECK_NEAR(red(), glow, .0001f);
+    effect->emission.rate = .025f;
+    CHECK_NEAR(red(), 0.f, .0001f);
+    effect->emission.rate = .005f;
+    CHECK_NEAR(red(), decode_srgb(.5f)*.8f, .0001f);
+}
+
 TEST(me_path_view_adds_light_in_the_frame_of_the_console) {
     auto scene = room();
     scene.materials[1].flags |= vita::kMaterialAdditive;
