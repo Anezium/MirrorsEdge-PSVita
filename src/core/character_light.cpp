@@ -588,7 +588,7 @@ void CharacterLights::tick(World& w, double now) {
     std::vector<State*>& due = due_;
     due.clear();
     for (auto& s : states_) if (s.building) due.push_back(&s);
-    std::sort(due.begin(), due.end(), [](const State* a, const State* b) { return a->due() < b->due(); });
+    std::sort(due.begin(), due.end(), [](const State* a, const State* b) { return a->due() != b->due() ? a->due() < b->due() : a < b; });
     for (State* s : due) {
         if (!gather(w, s->key, s->from, s->settings, false, s->built, s->settings.casts ? &s->built_cast : nullptr, s->light, &rays, s, nullptr)) break;
         finish(*s, now);

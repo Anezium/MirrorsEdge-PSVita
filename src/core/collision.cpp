@@ -1918,6 +1918,8 @@ uint32_t CollisionGeometry::build_node(uint32_t start, uint32_t count,
     nodes_.push_back(BvhNode{});
     BvhNode node;
     if (count <= 6) {
+        // The order of a leaf decides between coincident faces. What nth_element leaves is not the same with each compiler.
+        std::sort(order_.begin() + start, order_.begin() + start + count);
         const Triangle& first = triangles_[order_[start]];
         node.bmin = triangle_min(first);
         node.bmax = triangle_max(first);
@@ -1955,10 +1957,9 @@ uint32_t CollisionGeometry::build_node(uint32_t start, uint32_t count,
     const uint32_t mid = start + count / 2;
     std::nth_element(order_.begin() + start, order_.begin() + mid, order_.begin() + start + count,
                      [&](uint32_t a, uint32_t b) {
-                         return (axis == 0 ? centroids[a].x
-                                           : axis == 1 ? centroids[a].y : centroids[a].z) <
-                                (axis == 0 ? centroids[b].x
-                                           : axis == 1 ? centroids[b].y : centroids[b].z);
+                         const float ac = axis == 0 ? centroids[a].x : axis == 1 ? centroids[a].y : centroids[a].z;
+                         const float bc = axis == 0 ? centroids[b].x : axis == 1 ? centroids[b].y : centroids[b].z;
+                         return ac < bc || (ac == bc && a < b);
                      });
     const uint32_t left = build_node(start, mid - start, centroids);
     const uint32_t right = build_node(mid, start + count - mid, centroids);
@@ -5496,7 +5497,7 @@ void collision_cache_inputs(Linker& lk, const std::vector<std::string>& level_na
     }
     if (stable && objects == &lk.objects()) {
         for (auto* o : lk.objects()) if (is_in_levels(o, levels)) sorted.push_back(o);
-        std::sort(sorted.begin(), sorted.end(), [](const Object* a, const Object* b) {
+        std::stable_sort(sorted.begin(), sorted.end(), [](const Object* a, const Object* b) {
             return a->export_index < b->export_index;
         });
         objects = &sorted;

@@ -64,6 +64,7 @@ uint32_t build_packed_node(std::vector<Node>& nodes, const std::vector<Box>& box
     Box bounds = boxes[order[first]];
     for (uint32_t i = first + 1; i < first + count; ++i) bounds = unite(bounds, boxes[order[i]]);
     if (count <= leaf_size) {
+        std::sort(order.begin() + first, order.begin() + first + count);  // the same file from each compiler
         nodes[index] = {bounds, (count << kCountShift) | first};
         return index;
     }
