@@ -49,7 +49,7 @@ uint64_t checksum(const Header& h, const TexturePack& pack) {
 // Irregular VTX1 layouts continue to use the ordinary uploader.
 bool valid(const PackedTexture& t) {
     if (t.part > 1 || !t.width || !t.height || t.width > 4096 || t.height > 4096 ||
-        !t.levels || t.levels > 13 || !t.format || t.format > 8 || t.flags > 3 ||
+        !t.levels || t.levels > 13 || !t.format || t.format > 8 || t.flags > 7 || (t.flags & 5) == 4 ||
         !t.file_bytes || t.file_bytes > 16 * 1024 * 1024) return false;
     int w = t.width, h = t.height;
     uint32_t bytes = 0;

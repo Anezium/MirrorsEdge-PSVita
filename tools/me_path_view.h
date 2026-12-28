@@ -17,6 +17,7 @@
 #include "core/me_waves.h"
 #include "core/mesh.h"
 #include "core/texture.h"
+#include "me_texture_sample.h"
 #include "vita/beam_sides.h"
 #include "vita/decal.h"
 #include "vita/scene_batch.h"
@@ -67,7 +68,7 @@ inline float decal_pull = 1;
 // Multiply the light itself, as the PC does, in place of the short form of the console.
 inline bool decals_exact = false;
 
-// All levels, as stored: the console filters the stored values and decodes sRGB after it.
+// Hardware sRGB taps are linear here. Only legacy colour needs decoding after filtering.
 struct Chain {
     struct Level { int w, h; std::vector<float> rgba; };
     std::vector<Level> levels;
@@ -109,7 +110,7 @@ inline float decode_srgb(float x) {
 }
 
 inline bool read_chain(const TextureData& tex, Chain* out, std::string* why) {
-    out->srgb = tex.srgb;
+    out->srgb = tex.shader_gamma();
     out->clamp_v = tex.clamp_v;
     for (const auto& mip : tex.mips) {
         Chain::Level l{mip.width, mip.height, {}};
@@ -126,7 +127,8 @@ inline bool read_chain(const TextureData& tex, Chain* out, std::string* why) {
             std::vector<uint8_t> raw;
             if (!decode_texture_mip(mip, tex.format, &raw, why)) return false;
             if (raw.size() < l.rgba.size()) { *why = "short mip"; return false; }
-            for (size_t i = 0; i < l.rgba.size(); ++i) l.rgba[i] = raw[i] / 255.f;
+            for (size_t i = 0; i < l.rgba.size(); ++i)
+                l.rgba[i] = tex.hardware_srgb && i%4 != 3 ? pc_srgb_sample(raw[i]) : raw[i] / 255.f;
         }
         out->levels.push_back(std::move(l));
     }

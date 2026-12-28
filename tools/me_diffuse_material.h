@@ -1892,7 +1892,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
             unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false,
             bool shaded = true, float least_emission = 0, float light = .5f, std::vector<float>* linear = nullptr,
             Headroom headroom = Headroom::None, bool exact_emission = false, Probe* probe = nullptr,
-            int chart_channel = -1, float uv_tolerance = 1e-4f) {
+            int chart_channel = -1, float uv_tolerance = 1e-4f, bool hardware_srgb = false) {
     Result out;
     Program p = source;
     if (!p.complete() || (p.color < 0 && p.alpha < 0)) return out;
@@ -2133,7 +2133,8 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         if (out.gain > 1) for (auto& c : rgb) c=under_gain(c,out.gain,headroom);
     }
     if (used || pack || vertex_lit) {
-        out.image=encode_linear_bc1("Graph",std::move(rgb),w,h);
+        out.image=encode_linear_bc1("Graph",std::move(rgb),w,h,
+                                    hardware_srgb ? linear_to_srgb : vita::xbox_linear_to_gamma);
         if (pack) pack_alpha(out.image,std::move(alpha));
     }
     out.valid=true;

@@ -17,6 +17,20 @@ FRAGMENT = {"p.fragment", "fragment", "step.fragment", "prog_grade_post_", "h.pr
 
 
 class ShaderStages(unittest.TestCase):
+    def test_diffuse_transfer(self):
+        render = (ROOT / "src/vita/render.cpp").read_text()
+        self.assertIn("SCE_GXM_TEXTURE_GAMMA_BGR", render)
+        self.assertIn("tex.srgb = (flags & 5) == 1", render)
+        self.assertEqual(render.count("set_transfer(tex, t.flags)"), 2)
+        for shader in SHADERS.glob("tex_lit_f*.cg"):
+            with self.subTest(shader=shader.name):
+                source = shader.read_text()
+                self.assertIn("uLmTint.w", source)
+                self.assertIn("decodeXbox", source)
+        self.assertIn('srgb ? "tex_lit_half_srgb_f" : "tex_lit_half_f"', render)
+        self.assertNotIn("decodeXbox", (SHADERS / "tex_lit_half_f.cg").read_text())
+        self.assertIn("decodeXbox", (SHADERS / "tex_lit_half_srgb_f.cg").read_text())
+
     def test_masked_planes(self):
         sys.path.insert(0, str(ROOT / "tools"))
         try:

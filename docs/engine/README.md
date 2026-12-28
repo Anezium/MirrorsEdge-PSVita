@@ -655,10 +655,11 @@ Inside a kind, what any UE3 game can use comes first.
 | [Whether a policeman can walk to an actor is the whole question of the PC](rule-guard-can-walk-to-an-actor.md) | game | host-proven | A policeman asked for a path to somebody he could walk to, or walked straight at somebody he could not reach. |
 | [Which arms follow her view in a jump, on a ledge and on a ladder](rule-arms-in-a-jump.md) | game | host-proven | In a jump at low speed, her arms did not follow her view. |
 
-## File formats (`format`, 21)
+## File formats (`format`, 22)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
+| [A diffuse texture declares which sampler transfer it needs](format-texture-transfer.md) | engine | proposed | A scene may mix diffuse pictures that expect a software transfer with pictures encoded for an sRGB sampler. |
 | [An enum value saved as None is the last value of the enum](format-enum-none.md) | engine | host-proven | Every face of a widget that is docked to nothing read as docked to the left side of the scene: 255 of 272 widgets of the real menus had a wrong place. |
 | [Cook one display chunk per streaming level](format-sublevel-scenes.md) | engine | host-proven | Two checkpoint scenes can draw the same surface with different triangles at a distance. |
 | [How animation keys are packed and played](format-animation-keys.md) | engine | host-proven | Characters fold on themselves or slide by one key when a detail of the key format is wrong. |
