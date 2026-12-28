@@ -29,7 +29,8 @@ Both are answers that the C++ library may choose.
 - `actor_trace_hits` and the list of the actors of a level keep the order of the list between equals. The lamps of a figure
   use their place.
 - Seven files of the game state take `detmath` for sines, tangents and powers of a float. The distance of the guards in
-  `me_ai.cpp` is a root and not `std::hypot`.
+  `me_ai.cpp` is a root of doubles and not `std::hypot`. 01247d50 keeps the differences and the squares on the x87. COMPUTED:
+  with floats 1,091 of 400,000 places within .002 of the limit of 400 fall on the other side.
 
 ## Why it is safe
 Between equal times there was a winner before too, the one that the library left. Only its name is fixed now.
@@ -39,7 +40,10 @@ Between equal times there was a winner before too, the one that the library left
 - `collision_first_of_two_faces_in_one_place_wins_in_any_tree`: 180 wrong with the old comparison, 0 now.
 - `core_game_state_takes_no_float_function_of_the_system` reads the sources: 18 places before, 0 now.
 - `asin_of_a_float_is_the_rounded_one`: 0 wrong. The library of the Mac fails in 313 of the same values.
-- Equal files and equal plays of both machines are NOT measured yet.
+- MEASURED: with its new collision files the Mac plays chapters 5 and 7 as the PC did with its own files of g30. All rows of the
+  trace (25,353 and 17,865 ticks), all rows of the guards (99,465 and 53,762) and the hash of each tick are equal, bit for bit.
+  Before, chapter 5 ended at tick 25,331. The hash of the whole world, one tick in 250, still differs: that PC program has the
+  old `asin`. Two programs of this change are NOT compared yet.
 
 ## Gain
 Equal plays, not speed. The cost on the Vita is not measured.
