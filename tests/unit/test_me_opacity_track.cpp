@@ -142,6 +142,10 @@ TEST(me_water_sheet_round_trip_remap_and_preserve_vertex) {
     CHECK(name == "Test.Material");
     CHECK(effect->water->pan == sheet.pan);
     CHECK(effect->water->color == sheet.color);
+    // Both switches of the card off, as the player has it.
+    auto usual = "Test.Material" + sheet.suffix();
+    std::shared_ptr<const SurfaceEffect> kept;
+    CHECK(read_surface(usual, kept, false, false) && kept && kept->water && kept->water->pan == sheet.pan);
     auto copy = effect;
     map_water(copy, [](int id) { return 100-id; });
     CHECK(effect->water->image == sheet.image);

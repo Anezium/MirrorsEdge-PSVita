@@ -61,3 +61,14 @@ TEST(shader_programs_are_of_the_stage_in_their_name) {
     }
     CHECK(seen > 100);
 }
+
+// The card has no moving_surfaces.flag and no distortion.flag. A level with water was refused without them.
+TEST(shader_water_asks_for_no_switch_of_the_card) {
+    const std::string source = whole(std::filesystem::path(AMR_SOURCE_DIR) / "src/vita/render.cpp");
+    const auto from = source.find("bool Renderer::make_material_shaders("), to = source.find("\n}\n", from);
+    CHECK(from != std::string::npos && to != std::string::npos);
+    const std::string body = source.substr(from, to - from);
+    CHECK(body.find("->water") != std::string::npos);
+    for (const char* word : {"!moving_surfaces", "!distortion", "!scene_target_"}) CHECK(body.find(word) == std::string::npos);
+    CHECK(source.find("SurfaceEffect::pass(distortion || (water_.vs && water_bends),") != std::string::npos);
+}

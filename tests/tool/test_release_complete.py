@@ -233,6 +233,9 @@ class Recipe(unittest.TestCase):
         for name in ("cook.sh", "env.sh", "streamed.sh"):
             self.assertNotRegex((RECIPE / name).read_text(encoding="utf-8"), "PREVIOUS_OUT|CAST_ROOT")
 
+    def test_a_chapter_is_cooked_with_its_water(self):
+        self.assertRegex(self.read("chapter-cook.sh"), r'(?m)^ZONE_OPTIONS="[^"]*--water-layers[ "]')
+
     def test_the_people_of_a_chapter_come_from_its_zones_and_its_live_sets(self):
         cook, shared = self.read("chapter-cook.sh"), self.read("streamed.sh")
         for call in ('streamed_cast "$X" $F/characters Z "${E[@]}"', 'people --marks "$X" $F/characters "${E[@]}"', 'people --crowd "$X" $F/characters "${E[@]}"'):

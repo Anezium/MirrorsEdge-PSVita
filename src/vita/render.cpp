@@ -1982,15 +1982,14 @@ bool Renderer::make_material_shaders(const SceneData& scene, LogFn log) {
     }
 #ifdef ME_VITA
     if (any([](const SceneMaterial& m) { return m.surface && m.surface->water; })) {
-        if (!moving_surfaces || !distortion || !scene_target_) {
-            error_ = "water layers require moving_surfaces, distortion and a scene target";
+        // The switches of the card, moving_surfaces and distortion, are for the other materials: water works without them.
+        if ((!water_.vs && !create_water(log)) || !water_.fs[0] || !water_.fs[1]) {
+            error_ = "missing water programs";
             return false;
         }
-        if (!water_.vs && !create_water(log)) return false;
-        if (!water_.fs[0] || !water_.fs[1]) return false;
-        if (!create_distortion()) return false;
+        // Without the targets the water keeps its colour and bends nothing.
         // Reserve both banks before the first frame, including a pipelined reader.
-        if (pipe_ && !bend_.use.attempted) {
+        if (scene_target_ && water_bends && create_distortion() && pipe_ && !bend_.use.attempted) {
             bend_.use.spare = create_distortion_bank(bend_.bank[1]);
             bend_.use.attempted = true;
         }
@@ -2139,7 +2138,8 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
     scene_bounds_.clear();
     if(qualification_
 #ifdef ME_VITA
-       || (distortion && !lod_options_.enabled)
+       || ((distortion || std::any_of(scene.materials.begin(), scene.materials.end(), [](const SceneMaterial& m) {
+               return m.surface && m.surface->water; })) && !lod_options_.enabled)
 #endif
     ) for(const auto& d:scene.draws) scene_bounds_.push_back(scene_draw_bounds(scene,d));
     const auto pipeline_start = sceKernelGetProcessTimeWide();
@@ -4768,7 +4768,7 @@ void Renderer::prepare_scene_order(const std::vector<SceneDraw>& draws) {
         blended_order_.reserve(capacity);
     }
 #ifdef ME_VITA
-    if (distortion) bend_.draws.reserve(std::max(entries, room));
+    if (distortion || (water_.vs && water_bends)) bend_.draws.reserve(std::max(entries, room));
 #endif
     if (qualification_ && !lod_options_.enabled) {
         qualification_order_.prepare(draws.size());
@@ -5049,7 +5049,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     static_assert(GpuFrame::kMost == 16, "review the refraction scene budget");
     const int reserved = GpuFrame::world_budget(small_scene, mirror_.shown >= 0, looks,
                                                 empty_.target != nullptr, uber_.key != 0);
-    const bool consider=SurfaceEffect::pass(distortion,true,scaled,reserved);
+    const bool consider=SurfaceEffect::pass(distortion || (water_.vs && water_bends),true,scaled,reserved);
     if (consider) bend_.draws.clear();
 #else
     constexpr bool consider=false;
@@ -5226,7 +5226,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                                       scene_cull_flip_ ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_CW;
 
 #ifdef ME_VITA
-    if (moving_surfaces || distortion || reflections || mirror_lines) ++surface_counts_.frames;
+    if (moving_surfaces || distortion || water_.vs || reflections || mirror_lines) ++surface_counts_.frames;
     if (consider && !bend_.draws.empty()) {
         const auto before = bend_.draws.size();
         if (lod_options_.enabled)
