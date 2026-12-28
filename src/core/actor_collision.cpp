@@ -7,6 +7,7 @@
 #include "frame_timers.h"
 #include "actor_collision.h"
 #include "cylinder_check.h"
+#include "hull_check.h"
 #include "me_trace.h"
 #include "animtree.h"
 #include "particle_source.h"
@@ -3590,7 +3591,7 @@ void tick_actor_collision(World& w, Object* pawn) {
 // FKConvexElem::PointCheck (PC 0x00dd3390) and the box branch of LineCheck (0x00dd23b5) separate a box from a hull
 // along the axes of the box, the faces of the hull and each edge of the hull crossed with the box axes. The caller has
 // tested the faces. All in the frame of the hull: `rows` are the world axes there, `ray` the move or null.
-// The least depth (0x00dd2f50) or the last side entered (0x00dd1bd0) gives the normal.
+// The least depth (0x00dd2f50, box_hull_point) or the last side entered (0x00dd1bd0) gives the normal.
 struct HullContact {
     float enter = 0.f, leave = 1.f, depth = 3.4e38f;
     Vec3 normal{};
@@ -3608,9 +3609,14 @@ static bool hull_box_overlap(const apt::Value& hull, const Vec3 (&rows)[3], Vec3
     };
     const auto [vertices, count] = list("VertexData");
     if (!vertices || count < 1) return true;
+    if (!ray && want_normal) {
+        const auto [faces, faces_count] = list("FaceNormalDirections");
+        const auto [edges, edges_count] = list("EdgeDirections");
+        return box_hull_point({vertices, uint32_t(count), faces, uint32_t(faces_count), edges, uint32_t(edges_count)}, rows, at, extent,
+                              &out.depth, &out.normal);
+    }
     const auto separated = [&, vertices = vertices, count = count](Vec3 axis) {
-        const float square = dot(axis, axis);
-        if (square < .0001f) return false;  // parallel edges give no axis
+        if (dot(axis, axis) < .0001f) return false;  // parallel edges give no axis
         float low = 3.4e38f, high = -3.4e38f;
         for (int32_t i = 0; i < count; ++i) {
             const float d = dot(vertices[i], axis);
@@ -3622,21 +3628,7 @@ static bool hull_box_overlap(const apt::Value& hull, const Vec3 (&rows)[3], Vec3
         const float point = dot(at, axis);
         low -= radius;
         high += radius;
-        if (!ray) {
-            if (point < low || point > high) return true;
-            if (!want_normal) return false;
-            const float length = detmath::sqrt(square), before = out.depth;
-            // The PC compares both sides with the depth before this axis.
-            if ((point - low) / length < before) {
-                out.depth = (point - low) / length;
-                out.normal = vmul(axis, -1.f / length);
-            }
-            if ((high - point) / length < before) {
-                out.depth = (high - point) / length;
-                out.normal = vmul(axis, 1.f / length);
-            }
-            return false;
-        }
+        if (!ray) return point < low || point > high;
         const float speed = dot(*ray, axis);
         if (speed == 0.f) return point < low || point > high;
         const float first = ((speed > 0.f ? low : high) - point) / speed;
@@ -3650,11 +3642,6 @@ static bool hull_box_overlap(const apt::Value& hull, const Vec3 (&rows)[3], Vec3
     };
     if (separated(cross(rows[1], rows[2])) || separated(cross(rows[2], rows[0])) ||
         separated(cross(rows[0], rows[1]))) return false;
-    if (!ray && want_normal) {
-        const auto [faces, faces_count] = list("FaceNormalDirections");
-        for (int32_t i = 0; i < faces_count; ++i)
-            if (separated(faces[i])) return false;
-    }
     const auto [edges, edges_count] = list("EdgeDirections");
     for (int32_t i = 0; i < edges_count; ++i)
         for (const auto& row : rows)

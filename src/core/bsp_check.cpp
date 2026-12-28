@@ -1,4 +1,5 @@
 #include "bsp_check.h"
+#include "detmath.h"
 
 #include <algorithm>
 #include <cmath>
@@ -14,8 +15,7 @@ Vec3 cross(const Vec3& a, const Vec3& b) {
 float dot(const Vec3& a, const Vec3& b) { return (a.z * b.z + a.y * b.y) + a.x * b.x; }
 
 Vec3 unit(const Vec3& v) {
-    const float q = (v.y * v.y + v.z * v.z) + v.x * v.x, rs = 1.f / std::sqrt(q);
-    const float by = (3.f - ((rs * q) * rs)) * (rs * .5f);
+    const float q = (v.y * v.y + v.z * v.z) + v.x * v.x, by = detmath::refined_inverse_sqrt(q);
     return {v.x * by, v.y * by, v.z * by};
 }
 

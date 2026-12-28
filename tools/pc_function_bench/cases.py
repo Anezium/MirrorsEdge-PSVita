@@ -255,8 +255,8 @@ case('box_in_hull', 0xDD3390, 0xDD3840, 'src/core/actor_collision.cpp:hull_box_o
      blocks={'hull': 0x64, 'points': 12 * hulls.MOST[0], 'faces': 12 * hulls.MOST[1], 'edges': 12 * hulls.MOST[2], 'planes': 12 * hulls.MOST[0], 'hit': 0x4C, 'axes': 0x40,
              'start': 12, 'end': 12, 'extent': 12, 'deep': 4},
      refs={'hull+0': 'points', 'hull+12': 'planes', 'hull+48': 'faces', 'hull+36': 'edges'}, readable=['axes', 'hull'],
-     code=[(0xDD3270, 0xDD3384), (0xDD2F50, 0xDD3270)], near={**{f'hit+{k}': 1e-6 for k in (20, 24, 28)}, 'deep+0': 1e-4},
-     note='which volumes she stands in, and which places are free. A unit normal has other last bits: the PC starts it from rsqrtss')
+     code=[(0xDD3270, 0xDD3384), (0xDD2F50, 0xDD3270)],
+     note='which volumes she stands in, and which places are free')
 
 # The functions that call nothing, or nearly.
 case('walking_state', 0x12B1660, 0x12B1729, 'src/core/me_player.cpp:842', {'self': 'TdPlayerPawn', 'weapon': 'TdWeapon'},
