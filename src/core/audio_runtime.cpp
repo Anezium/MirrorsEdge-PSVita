@@ -2690,9 +2690,7 @@ AudioRuntime::AudioRuntime(Linker& lk, World& world, Vm& vm) : lk_(lk), world_(w
 AudioRuntime::~AudioRuntime() = default;
 
 // Keep the one-time output setup out of the Cortex-A9 hot code.
-#ifdef __vita__
 [[gnu::cold]]
-#endif
 bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* error) {
     // ME streams instances only. If neither polled action class was linked,
     // no level can introduce one. Avoid rebuilding an empty table by walking
