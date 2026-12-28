@@ -32,7 +32,7 @@ One yes, and the whole line is cast as before. Without one the target is null, t
 is the one of "nothing ahead". The line is kept: `me_settle_look` runs before the script tick of the HUD, and casts it
 when the distance will be read after all (she has slowed down, the slow time or a zoom has begun).
 
-The lens is drawn only with `hit_pictures.flag` or `near_focus.flag` ([the rule](rule-the-lens-focuses-on-what-is-near.md)).
+The lens runs with hit pictures (on by default) or `near_focus.flag` ([the rule](rule-the-lens-focuses-on-what-is-near.md)).
 Without both, nothing reads what `UpdateDOF` works out: the pictures do not, and the blur that a hit starts from is one
 of them. Then step 3 is left out, and the line is not kept for the lens. The slow time still gets its distance.
 `look_lens_slow.flag` (host ME_LOOK_LENS_SLOW) brings the line back.

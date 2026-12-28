@@ -61,7 +61,9 @@ TEST(me_fall_death_hud_covers_prompts_and_releases_after_respawn) {
         hud.set_disarm_window(true);
         CHECK(hud.draw_textured(pack, sprites));
         const auto* blood = pack.sprite(MeUiSpriteId::PlayerHitBlood);
-        CHECK(blood && !sprites.empty() && sprites.front().texture_id == blood->texture);
+        CHECK(blood && std::none_of(sprites.begin(), sprites.end(), [&](const MeHudSprite& s) {
+            return s.texture_id == blood->texture;
+        }));
         CHECK(!sprites.empty() && sprites.back().rgba == 0xe31b23ff);
         const auto* buttons = pack.font(MeUiFontRole::Buttons);
         if (!buttons) throw std::runtime_error("missing button font");

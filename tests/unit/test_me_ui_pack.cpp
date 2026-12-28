@@ -485,6 +485,20 @@ TEST(me_hud_textured_buttons_telemetry_and_idle_rebuild) {
     MeUiPack invalid;
     std::vector<MeHudSprite> sprites;
     CHECK(!empty_hud.draw_textured(invalid, sprites));
+    empty_hud.set_hit_flash(1.f);
+    std::vector<MeHudRect> spans;
+    empty_hud.draw(spans);
+    CHECK(empty_hud.draw_textured(pack, sprites));
+    CHECK(!has_texture(sprites, kSyntheticBloodTexture));
+    // Both HUDs fade four 8-pixel bands along each edge, leaving the centre clear.
+    CHECK(spans.size() >= 16 && sprites.size() >= 16);
+    for (size_t i = 0; i < 16 && i < spans.size() && i < sprites.size(); ++i) {
+        const auto& s = sprites[i];
+        const auto& r = spans[i];
+        CHECK(s.texture_id == kSyntheticWhiteTexture && s.rgba == r.rgba);
+        CHECK(s.x == r.x && s.y == r.y && s.w == r.w && s.h == r.h);
+        CHECK((s.w == 8 || s.h == 8) && (s.rgba & 255) == (4 - i / 4) * 32);
+    }
 
     CHECK(hud.prompt("Use", 1200));
     CHECK(hud.draw_textured(pack, sprites));
@@ -518,7 +532,7 @@ TEST(me_hud_textured_buttons_telemetry_and_idle_rebuild) {
     hud.notify_saved(1000);
     CHECK(hud.draw_textured(pack, sprites));
     CHECK(!sprites.empty());
-    CHECK(has_texture(sprites, kSyntheticBloodTexture));
+    CHECK(!has_texture(sprites, kSyntheticBloodTexture));
     CHECK(has_texture(sprites, kSyntheticRingTexture));
     bool rotated_ring = false;
     bool red_reticle = false;

@@ -2,9 +2,9 @@
 title: Draw the pictures of a hit in the last pass, after the grade, with one grid
 kind: rule
 scope: engine-in-game-file
-status: host-proven
+status: vita-measured
 commits: [08e2a661, 1fcf0137]
-files: [src/vita/hit_picture.h, src/vita/render_hit.cpp, src/core/me_fade.cpp, src/core/me_fade.h, shaders/grade_hit_f.cg, shaders/lens_gather_f.cg, tools/me_path_view.cpp]
+files: [src/vita/hit_picture.h, src/vita/render_hit.cpp, src/vita/me_main.cpp, src/core/me_hud.cpp, src/core/me_fade.cpp, src/core/me_fade.h, shaders/grade_hit_f.cg, shaders/lens_gather_f.cg, tools/me_path_view.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -17,7 +17,11 @@ On the PC each of these is a full-screen pass of its own on a picture with a wid
 as the whole last pass, and the scene is stored in 8 bits, already on its curve.
 
 ## Change
-Key `hit_pictures.flag`, off by default (the near focus of the lens: rule-the-lens-focuses-on-what-is-near). The PC draws the lens and the death on the light of the scene, then the grade, then the wound, the
+From g29 the pictures of a hit are on by default. At boot, `no_hit_pictures.flag`, `effects_off.flag` or
+`ME_NO_HIT_PICTURES=1` turns them off, even with an old `hit_pictures.flag` present. The ME app reads loose flags in
+`ux0:data/me` and ignores `run.cfg`. The separate `screen_effects.flag` and `near_focus.flag` still default to off.
+
+The PC draws the lens and the death on the light of the scene, then the grade, then the wound, the
 blow, the landing and the flash on the colours of the screen. The materials of Startup_INT (`M_FX_FullScreenFX_*`) all come down to one thing: a part of
 each channel stays, and that part changes slowly over the screen. So:
 - a grid of 32x16 squares holds that part, computed on the CPU for 561 corners in a frame with a hit (the border of a wound for one quarter only);
@@ -26,13 +30,24 @@ each channel stays, and that part changes slowly over the screen. So:
 - the lens is a blurred scene of 240x136 with its share in alpha, by depth. DOFAndBloomEffect of FX_PostProcess: focus 1600, sharp
   for 400 units around it (`FocusInnerRadius`), then with the square (`FalloffExponent` 2), both from the class `DOFEffect`.
 One pass does it all, together with the fade or the death when they show. With the haze or the glare on, their light goes through the same
-small picture. The red border goes when the key is on. The blur of a fast run waits while a hit shows.
+small picture. The blur of a fast run waits while a hit shows.
 
 ## Why it is safe
-Without the file nothing is read from the scripts, loaded or allocated, and the last pass is the old one. With the file, a frame without a
-hit takes the old pass too. If a program or a picture is refused, boot.log says so and the red border stays.
+The renderer allocates the grid and targets at setup. A frame without a hit or lens effect keeps the usual last pass.
+When hit pictures are off or the pass is unavailable, both HUDs fade four narrow bands along each edge.
+Neither draws the full-screen `T_FX_PlayerHit_Blood02` sprite. A pass used for near focus alone still leaves the bands visible.
 
 ## Proof
+Vita, chapter 5 CombatRooftops, 3,600 frames and two deaths on the same route. The off run used the old HUD sprite.
+
+| Hit pictures | FPS | On time | Late | Free RAM |
+|---|---:|---:|---:|---:|
+| Off | 29.10 | 95.7% | 1.8% | 90.5 MB |
+| On | 29.10 | 95.7% | 1.9% | 90.5 MB |
+
+With the pass on, the wound desaturated the scene and darkened its edges. A blow reddened the side it came from.
+The late share rose by 0.1 percentage point. Near focus was off in both runs.
+
 Against pictures of the PC game at the first roof, made for this (24 Dec 2026), all MEASURED, mean gap of 255:
 
 | Picture | Hit after the grade (now) | Before the grade (the first version) | No hit drawn |
@@ -54,8 +69,8 @@ Test `me_transfer_hit_pictures_match_the_materials_of_the_pc`, with six spots of
 Cost, COMPUTED from the compiled programs: last pass 18 instructions and 5 reads (13 and 4 without a hit; 20 and 5 in the first version), about .8 ms more;
 with the fade 33 and 5. A death with a hit: 44 and 6, against 38 and 5 for the death alone: the death needs the light of the scene and the
 hit the colour of the screen. The lens .6 ms more while it blurs; the depth of the scene is stored then (2 MB a frame). Only while a hit
-shows: a wound lasts until she has healed. 256 KB of video memory when the key is on (512 before).
+shows: a wound lasts until she has healed. 256 KB of video memory for the pass (512 before).
 
 ## Limits and reuse
-Not seen on a console. The taser has its own entry, rule-taser-tears-the-picture. Written nowhere yet: the pale picture behind a menu, and the blur of a run during a hit. A blow of a guard was in no picture of the PC: its place in the order is READ from the chain, not measured. Any effect
+The taser has its own entry, rule-taser-tears-the-picture. Written nowhere yet: the pale picture behind a menu, and the blur of a run during a hit. A blow of a guard was in no picture of the PC: its place in the order is READ from the chain, not measured. Any effect
 that only takes colour away fits the grid and costs nothing more.

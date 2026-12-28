@@ -31,8 +31,10 @@ struct MeHitPicture {
     // Something that the console draws. The saturation is not written.
     bool shown() const { return lens() || health < 1.f || taser > 0.f || melee > 0.f || fall > 0.f || flash > 0.f; }
 };
-// hit_pictures.flag: draw them. Off, the values are not even read.
-inline bool hit_pictures = false;
+// Enabled unless explicitly disabled at boot. The host has no loose console flags.
+namespace vfs { class BootFlags; }
+bool me_hit_pictures_enabled(const vfs::BootFlags* flags = nullptr);
+extern bool hit_pictures;
 // near_focus.flag: draw the lens when the display focuses by itself, on a near thing or on what a scene asks for.
 inline bool near_focus = false;
 MeHitPicture me_hit_picture(World& w);

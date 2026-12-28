@@ -831,9 +831,10 @@ TEST(me_hurt_pictures_over_time) {
     CHECK(look("near", 60, 0) > .99f);
     // Each use of the lens has its key: this one is not of a hit.
     const auto drawn = [&](bool hit, bool focus) {
+        const bool old_hit = hit_pictures, old_focus = near_focus;
         hit_pictures = hit, near_focus = focus;
         const float blur = me_hit_picture(w, manager).blur;
-        hit_pictures = near_focus = false;
+        hit_pictures = old_hit, near_focus = old_focus;
         return blur;
     };
     CHECK(drawn(false, true) > .99f && drawn(true, true) > .99f);
