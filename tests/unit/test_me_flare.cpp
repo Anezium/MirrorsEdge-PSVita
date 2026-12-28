@@ -1,6 +1,7 @@
 #include <cmath>
 
 #include "test.h"
+#include "core/me_flare_proxy.h"
 #include "vita/flare_picture.h"
 
 namespace {
@@ -150,3 +151,24 @@ TEST(me_flare_steps_blink_like_the_material) {
     CHECK_EQ(flare_strength({{FlareStep::Add, 0}}, in), 0.f);
 }
 }  // namespace
+
+TEST(me_flare_attach_precedes_display_and_preserves_manual_state) {
+    using namespace amr::flare;
+    const Template t{7, {{3.f, 4.f, .25f, 900.f}}};
+    Component c{2, 3, 0x81, {}};
+    attach(c, nullptr);
+    CHECK_EQ(c.depth_group, 2);
+    CHECK_EQ(c.flags, 0x81u);
+    attach(c, &t);
+    CHECK_EQ(c.flags, 0x83u);
+    CHECK_EQ(c.depth_group, 7);
+    CHECK(c.cone == t.cone);
+    CHECK(!shown(c.detail, 0, 3));
+    CHECK(!shown(c.detail, 1, 2));
+    c.flags &= ~2u;
+    for (int i = 0; i < 64; ++i) CHECK(shown(c.detail, 1, 3));
+    CHECK_EQ(c.flags, 0x81u);
+    c.flags = 0x82;
+    attach(c, &t);
+    CHECK_EQ(c.flags, 0x82u);
+}

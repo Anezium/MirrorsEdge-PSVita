@@ -41,6 +41,11 @@ bool Renderer::create_flares(LogFn log) {
             return false;
         }
         size_t bytes = 0;
+        flares_.picture.vertices.reserve(FlarePicture::most_vertices);
+        flares_.picture.indices.reserve(FlarePicture::most_indices);
+        flares_.picture.batches.reserve(FlarePicture::most_vertices / 4);
+        flares_.seen.reserve(FlarePicture::most_flares);
+        for (auto& slot : flares_.slots) slot.owners.reserve(FlarePicture::most_flares);
         for (const auto& i : flares_.file.images) bytes += align(i.blocks.size() + size_t(i.levels) * 16);
         if (!alloc_block(&flares_.pictures, bytes, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, SCE_GXM_MEMORY_ATTRIB_READ, "me_flares", log) ||
             !alloc_block(&flares_.ring, slot_bytes * 2, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
