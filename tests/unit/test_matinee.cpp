@@ -629,7 +629,9 @@ TEST(matinee_move_track_follows_unlisted_bases_and_skips_dead_or_skeletal_childr
     CHECK(near(w.get_vec(child, "Location").y, 10.f));
     CHECK(near(w.get_vec(leaf, "Location").y, 20.f));
     CHECK_EQ(w.get_rot(child, "Rotation").yaw, 16384);
-    CHECK_EQ(w.get_rot(leaf, "Rotation").yaw, 1024);
+    // ME combines rigid attachment matrices before testing the loose child flag
+    // (00C127B3..00C127D6). Alice keeps the original yaw when the flag is set.
+    CHECK_EQ(w.get_rot(leaf, "Rotation").yaw, f.lk.profile() == GameProfile::MirrorsEdge ? 16384 : 1024);
     CHECK(near(w.get_vec(dead, "Location").x, 0.f));
     CHECK(near(w.get_vec(skel, "Location").x, 0.f));
 }
