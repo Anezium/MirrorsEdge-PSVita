@@ -14,6 +14,11 @@
 
 namespace amr {
 
+inline float linear_to_srgb(float x) {
+    x = std::clamp(x, 0.f, 1.f);
+    return x <= .0031308f ? 12.92f*x : 1.055f*std::pow(x, 1.f/2.4f) - .055f;
+}
+
 // Opaque BC1 block: endpoints on the principal axis of the block's colours,
 // refined once by least squares, four-colour mode. On a nearly plain block the
 // refined endpoints can be far off, so the better of the two passes is kept.
@@ -145,7 +150,7 @@ inline void encode_bc1_block(const uint8_t px[16][3], uint8_t out[8]) {
     for (int b = 0; b < 4; ++b) out[4 + b] = uint8_t(bits >> (8 * b));
 }
 
-// sRGB (Xbox piecewise gamma, as the scene shader decodes it) BC1 with a
+// BC1 with selectable storage transfer with a
 // full linear-light box-filtered chain down to a 4-texel side.
 inline TextureData encode_linear_bc1(const std::string& name, std::vector<float> rgb, int w, int h,
                                     float (*stored)(float) = vita::xbox_linear_to_gamma) {
@@ -158,6 +163,7 @@ inline TextureData encode_linear_bc1(const std::string& name, std::vector<float>
     tex.width = w;
     tex.height = h;
     tex.srgb = true;
+    tex.hardware_srgb = stored == linear_to_srgb;
     tex.tfc_name = "None";
     while (true) {
         TextureMip mip;

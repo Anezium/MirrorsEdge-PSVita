@@ -1341,6 +1341,12 @@ bool Renderer::upload_texture_chain(const TextureData& data, const VitaTextureCh
     return true;
 }
 
+bool Renderer::set_transfer(Texture& tex, uint8_t flags) {
+    // All material and batching decisions use srgb to request software decoding.
+    tex.srgb = (flags & 5) == 1;
+    return (flags & 5) != 5 || sceGxmTextureSetGammaMode(&tex.gxm, SCE_GXM_TEXTURE_GAMMA_BGR) >= 0;
+}
+
 bool Renderer::describe_texture(Texture* out, void* dst, SceGxmTextureFormat format, unsigned width,
                                 unsigned height, unsigned levels, unsigned bytes, bool swizzle,
                                 const char* label, LogFn log) {
@@ -1456,6 +1462,7 @@ public:
         if (!read(data->name.data(), name_bytes) || !read(table, count * 16)) return false;
         data->format = TextureFormat(header[6]);
         data->srgb = (header[7] & 1) != 0;
+        data->hardware_srgb = (header[7] & 5) == 5;
         data->clamp_v = (header[7] & 2) != 0;
         h.format = header[6];
         h.flags = header[7];
@@ -1552,7 +1559,7 @@ bool Renderer::upload_pack(const std::string& path, const TexturePack& pack, std
             why = "invalid texture descriptor";
             return false;
         }
-        tex.srgb = (t.flags & 1) != 0;
+        if (!set_transfer(tex, t.flags)) return false;
         if (t.flags & 2) sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_CLAMP);
     }
     textures_.swap(textures);
@@ -1685,7 +1692,7 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
         if (data.clamp_v) sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_CLAMP);
         // Irradiance is linear HDR. Native format decode precedes bilinear
         // filtering; private chart gutters keep neighbouring scales apart.
-        tex.srgb = data.srgb;
+        if (!set_transfer(tex, data.storage_flags())) return false;
         textures_.push_back(tex);
         slot_of_name[i] = int(textures_.size()) - 1;
         stats_.texture_bytes += tex.bytes;
@@ -2092,7 +2099,7 @@ bool Renderer::bind_levels(SceneData&& scene, const std::vector<unsigned>& ids) 
         const auto format = vtex_format(t.format, &known);
         if (!known || !describe_texture(&tex, base, format, t.width, t.height, t.levels,
                                         t.bytes, t.swizzled != 0, "levels", log_)) return false;
-        tex.srgb = (t.flags & 1) != 0;
+        if (!set_transfer(tex, t.flags)) return false;
         if (t.flags & 2) sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_CLAMP);
         return true;
     };
@@ -2337,7 +2344,7 @@ bool Renderer::upload_character(const AliceMesh& mesh, const std::string& textur
                                   names[i].c_str(), log))
             continue;
         // Kept for the character transfer flag (uTransfer.w).
-        tex.srgb = data.srgb;
+        if (!set_transfer(tex, data.storage_flags())) return false;
         character_textures_.push_back(tex);
         slot_of_name[i] = int(character_textures_.size()) - 1;
         alice_tex_bytes += used;
@@ -2449,7 +2456,7 @@ bool Renderer::upload_character_parts(const std::vector<AliceMesh>& meshes,
                                   names[i].c_str(), log))
             continue;
         // Kept for the character transfer flag (uTransfer.w).
-        tex.srgb = data.srgb;
+        if (!set_transfer(tex, data.storage_flags())) return false;
         character_textures_.push_back(tex);
         slot_of_name[i] = int(character_textures_.size()) - 1;
         tex_bytes += used;
@@ -3189,7 +3196,7 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
                                   names[i].c_str(), log))
             continue;
         // Kept for the character transfer flag (uTransfer.w).
-        tex.srgb = data.srgb;
+        if (!set_transfer(tex, data.storage_flags())) return false;
         npc_textures_.push_back(tex);
         slot_of_name[i] = int(npc_textures_.size()) - 1;
         tex_bytes += used;

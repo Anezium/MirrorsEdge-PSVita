@@ -8,6 +8,7 @@
 #include "me_lightmaps.h"
 #include "scene_weld.h"
 #include "level_budget.h"
+#include "diffuse_budget.h"
 #include "vita/level_pack.h"
 #include "vita/scene_batch.h"
 #include "vita/scene_lod.h"
@@ -89,6 +90,100 @@ uint32_t place(std::vector<Placement>& spans, unsigned pool) {
     return peak;
 }
 
+// Replay measured residency and marginal image errors through the real pack layout.
+// A plan contains only promotions. Unseen materials retain their original cap.
+void diffuse_plan(const char* layout, const char* measurements) {
+    using amr::diffuse::Step;
+    Header h{};
+    LevelBudget profile;
+    profile.video_limit = 80*MiB;
+    std::map<std::string,amr::diffuse::Image> images;
+    std::ifstream spans(layout), scores(measurements);
+    if (!spans || !scores) throw std::runtime_error("missing diffuse measurements");
+    std::string line;
+    unsigned pool = 0;
+    while (std::getline(spans,line)) {
+        std::istringstream row(line);
+        char kind;
+        if (!(row >> kind)) throw std::runtime_error("empty span");
+        if (kind == 'P' && pool < PoolCount) row >> h.capacity[pool++];
+        else if (kind == 'B') {
+            unsigned bank, bytes;
+            if (row >> bank >> bytes) profile.free.at(bank).push_back(bytes);
+        } else if (kind == 'I') {
+            std::string key;
+            amr::diffuse::Image image{};
+            unsigned light;
+            if ((row >> key >> image.sets >> image.bytes >> light) && !light)
+                images.emplace(key,image);
+        } else if (kind != 'L') throw std::runtime_error("unknown span");
+        if (!row) throw std::runtime_error("invalid span");
+    }
+    if (pool != PoolCount || images.empty()) throw std::runtime_error("incomplete layout");
+    std::map<std::string,std::map<std::string,Step>> groups;
+    std::map<std::string,std::set<std::string>> names;
+    while (std::getline(scores,line)) {
+        std::istringstream row(line);
+        std::string name, key[3];
+        double area, e128, e256;
+        unsigned w[3], height[3], bytes[3];
+        std::getline(row,name,'\t');
+        row >> key[0] >> key[1] >> key[2] >> area;
+        for (int i=0;i<3;++i) row >> w[i] >> height[i] >> bytes[i];
+        if (!(row >> e128 >> e256) || area < 0 || !std::isfinite(area+e128+e256))
+            throw std::runtime_error("invalid diffuse score");
+        if (!images.count(key[0]) || std::max(w[1],height[1]) != 256) continue;
+        for (int i=0;i<2;++i) {
+            const int target = 256 << i;
+            if ((!i && std::max(w[0],height[0]) > 128) ||
+                (i && (key[2]=="-" || std::max(w[2],height[2]) != 512))) continue;
+            const double gain = i ? e256 : e128-e256;
+            if (gain <= 0 || !area || bytes[i+1] <= bytes[i]) continue;
+            auto& step = groups[key[i]][key[i+1]];
+            if (step.from.empty()) step = {key[i],key[i+1],target,bytes[i],bytes[i+1],0,0};
+            step.avoided += gain*area;
+            step.pixels += area;
+            names[key[i]].insert(name);
+        }
+    }
+    std::vector<Step> steps;
+    for (auto& pair : groups) if (pair.second.size()==1) {
+        auto step = pair.second.begin()->second;
+        step.avoided /= step.pixels;
+        steps.push_back(step);
+    }
+    auto fits = [&](const auto& trial, bool report = false) {
+        std::vector<Span> storage;
+        storage.reserve(trial.size());
+        std::vector<Placement> requests;
+        for (auto& entry : trial) {
+            storage.push_back({0,entry.second.bytes,0});
+            requests.push_back({entry.second.sets,&storage.back()});
+        }
+        h.capacity[Texture] = place(requests,Texture);
+        BudgetAllocator memory(profile);
+        Pools pools(memory);
+        if (!admit(h,profile,memory,pools) || memory.available(Memory::Video) < objectives_video+2*MiB)
+            return false;
+        if (report) std::cerr << "texture=" << h.capacity[Texture]
+            << " free_after_objectives=" << memory.available(Memory::Video)-objectives_video
+            << " phycont=" << memory.available(Memory::Contiguous)
+            << " user=" << memory.available(Memory::User) << '\n';
+        return true;
+    };
+    if (!fits(images,true)) throw std::runtime_error("128 baseline fails diffuse reserve");
+    auto plan = amr::diffuse::select(steps,images,fits);
+    for (auto& s : plan) {
+        auto mask = images.at(s.from).sets;
+        images.erase(s.from);
+        images[s.to].sets |= mask;
+        images[s.to].bytes = s.after;
+        for (auto& name : names.at(s.from)) std::cout << s.target << '\t' << name << '\n';
+        std::cerr << s.from << '\t' << s.to << '\t' << s.score() << '\n';
+    }
+    if (!fits(images,true)) throw std::runtime_error("inconsistent promotion plan");
+}
+
 struct Bytes : std::vector<uint8_t> {
     void append(const void* src, size_t n) {
         auto p = static_cast<const uint8_t*>(src);
@@ -145,7 +240,7 @@ uint32_t number(const std::string& value) {
     return uint32_t(n);
 }
 
-void check_banks(const Header& h, LevelBudget profile) {
+void check_banks(const Header& h, LevelBudget profile, bool diffuse) {
     BudgetAllocator memory(profile);
     Pools pools(memory);
     const bool ok = admit(h, profile, memory, pools);
@@ -155,6 +250,8 @@ void check_banks(const Header& h, LevelBudget profile) {
     }
     if (!ok) throw std::runtime_error(profile.zone_blocks ? "legacy scene blocks still active" :
                                       "level pools and objectives reserve do not fit the free banks");
+    if (diffuse && memory.available(Memory::Video) < objectives_video + 2*MiB)
+        throw std::runtime_error("diffuse plan leaves less than 2 MiB after objectives");
     const auto& user = profile.free[unsigned(Memory::User)];
     const auto free = memory.available(Memory::User);
     std::cout << "user including_stacks=" << std::accumulate(user.begin(), user.end(), size_t(0)) - free
@@ -306,7 +403,8 @@ struct Pack {
             d.header.capacity[i] = place(pools[i], i);
             std::cout << "pool " << i << " bytes " << d.header.capacity[i] << '\n';
         }
-        check_banks(d.header, profile);
+        check_banks(d.header, profile, std::any_of(d.images.begin(),d.images.end(),
+            [](const auto& image) { return (image.desc.flags & 5) == 5; }));
         d.header.bytes = offset();
         d.header.checksum = d.checksum();
         out.seekp(0);
@@ -327,12 +425,17 @@ struct Pack {
 } // namespace
 
 int main(int argc, char** argv) try {
+    if (argc == 4 && std::string(argv[1]) == "--diffuse-budget") {
+        diffuse_plan(argv[2],argv[3]);
+        return 0;
+    }
     if (argc == 3 && (std::string(argv[1]) == "--shared-animations" || std::string(argv[1]) == "--edge-animations")) {
         cook_animations(argv[2], std::string(argv[1]) == "--shared-animations" ? AnimationSet::Shared : AnimationSet::Edge);
         return 0;
     }
     amr::campaign::take_chapter_table(argc, argv);
     if (argc < 3) throw std::runtime_error(
+        "me_stream_pack --diffuse-budget spans.tsv scores.tsv | "
         "me_stream_pack [--chapters FILE] chapter chunks file 0+2[+package] ... | --check file --free VIDEO PHY USER "
         "[--cap bytes] [--user-lights] [--zone-blocks count] [--stage chapter dir]");
     const bool check = std::string(argv[1]) == "--check";
@@ -388,7 +491,8 @@ int main(int argc, char** argv) try {
         if (!stage.empty() && !d.matches(stage, spec->persistent, spec->zones.size(), why, true))
             throw std::runtime_error(why);
         if (!stage.empty()) check_collision_sources(*spec, stage);
-        check_banks(d.header, profile);
+        check_banks(d.header, profile, std::any_of(d.images.begin(),d.images.end(),
+            [](const auto& image) { return (image.desc.flags & 5) == 5; }));
         return 0;
     }
     const fs::path file = argv[3], temp = file.string()+".part";

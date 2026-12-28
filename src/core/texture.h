@@ -71,6 +71,10 @@ struct TextureData {
     int mip_tail_base_idx = -1;
     bool srgb = false;
     bool clamp_v = false;
+    bool hardware_srgb = false;
+    // VTX1 bit 0 marks colour. Bit 2 selects hardware sRGB instead of the legacy shader.
+    bool shader_gamma() const { return srgb && !hardware_srgb; }
+    uint8_t storage_flags() const { return uint8_t(srgb | (clamp_v << 1) | (hardware_srgb << 2)); }
     std::string tfc_name;  // "None" for inline
     int first_mip = 0;     // level of mips[0] in the original chain
     std::vector<TextureMip> mips;  // stored mips only, largest first

@@ -401,6 +401,13 @@ struct Cook {
     // where it works or for those of a list, with the size of each. See docs/engine/rule-pattern-apart.md.
     inline static int pattern_size = 0;
     inline static bool streamed = false;  // intermediate scene for me_stream_pack
+    inline static bool srgb_textures = false;
+    inline static std::map<std::string,int> diffuse_caps;
+    inline static bool planned = false;
+    int diffuse_cap(const std::string& name) const {
+        auto it = diffuse_caps.find(name);
+        return it == diffuse_caps.end() ? max_diffuse : it->second;
+    }
     inline static bool no_budget = false;  // a scene to compare with, for no console
     inline static std::map<std::string, int> chosen;
     std::map<int, std::string> pattern_keys;  // by material, of those that are apart
@@ -573,7 +580,7 @@ struct Cook {
 
     static Sha256Digest texture_digest(const TextureData& t) {
         Sha256 hash;
-        const uint8_t meta[2] = {uint8_t(t.format), uint8_t(t.srgb | (t.clamp_v << 1))};
+        const uint8_t meta[2] = {uint8_t(t.format), t.storage_flags()};
         hash.update(meta, sizeof meta);
         for (const auto& m : t.mips) {
             const uint32_t wh[2] = {uint32_t(m.width), uint32_t(m.height)};
@@ -583,7 +590,7 @@ struct Cook {
         return hash.digest();
     }
 
-    int texture(const MaterialInfo& info, const std::string& mat_name, const AdMaterial& ad) {
+    int texture(const MaterialInfo& info, const std::string& mat_name, const AdMaterial& ad, bool hardware_srgb) {
         auto* obj = info.texture;
         if (!obj || !obj->package || obj->export_index < 0) return -1;
         // Different instances can share the same source logo and use
@@ -597,13 +604,17 @@ struct Cook {
         }
         // The animated trail path indexes the original 64x256 mask.
         int cap = mat_name == "VH_BackdropVehicles.Airliner_01.M_AirlinerTrail" ? 256 :
-            is_backdrop_texture(obj->package->name(), mat_name) ? max_backdrop : max_diffuse;
+            is_backdrop_texture(obj->package->name(), mat_name) ? max_backdrop : diffuse_cap(mat_name);
         if (campaign && cap != max_diffuse) name = "Backdrop-" + name;
         if (ad.mask) cap = ads::picture_limit(cap, mat_name, chosen);
+        if (hardware_srgb || !diffuse_caps.empty())
+            name = (hardware_srgb ? "SRGB-" : "Legacy-") + std::to_string(cap) + "-" + name;
         if (auto it = textures.find(name); it != textures.end()) return it->second;
         auto t = source(obj, cap);
         if (ad.mask) t = bake_ad(ad, t, [&](Object* layer) { return source(layer, cap); });
         if (pack) pack_cutout(t, source(info.opacity_texture, cap), info.opacity_channel, info.opacity_clip);
+        // Native PC colour blocks already contain sRGB codes, including packed cutout RGB.
+        t.hardware_srgb = hardware_srgb && t.srgb && !ad.mask;
         return store(t, name, info, pack);
     }
 
@@ -645,21 +656,21 @@ struct Cook {
         // repeated four times (SM3 mul before s0). Keep another mip of the
         // composite at arm's length. Do not change the general level cap.
         if (info.material && info.material->path() == "i_Boat.BoatDoor_01.M_BoatDoor_01")
-            return std::max(max_diffuse,256);
+            return std::max(diffuse_cap(name),256);
         // A window mask modulates the directional reflection. Preserve the
         // mask detail in the backdrop instead of averaging whole windows.
         return backdrop ? (directed ? 4 * max_backdrop : max_backdrop) :
-                        graph::display_limit(info.material,info.blend,p,max_diffuse);
+                        graph::display_limit(info.material,info.blend,p,diffuse_cap(name));
     }
 
     graph::Result bake(const MaterialInfo& info, const graph::Program& p, const std::string& name,
                        const RenderMesh* mesh, unsigned first, unsigned count, graph::Vec factor, bool encoded, bool shaded,
-                       graph::Headroom headroom = graph::Headroom::None) {
+                       graph::Headroom headroom = graph::Headroom::None, bool hardware_srgb = false) {
         const int cap = texture_limit(info,p,name);
         const auto run = [&](const graph::Program& program) {
             return graph::bake(program,[&](Object* tex) { return source(tex,cap); },
                                cap,mesh,first,count,factor,encoded,shaded,
-                               least_emission,surface_light,nullptr,headroom,p.film != nullptr);
+                               least_emission,surface_light,nullptr,headroom,p.film != nullptr,nullptr,-1,hardware_srgb);
         };
         auto out = run(p);
         if (p.fades && mesh && out.valid)
@@ -1018,7 +1029,9 @@ struct Cook {
         const auto headroom = !room ? graph::Headroom::None : vertex_lit ? graph::Headroom::Encoded : graph::Headroom::Linear;
         auto out = apart ? graph::bake(apart->pattern,[&](Object* tex) { return source(tex,size); },size,mesh,
                                        first,count,factor,false,shaded,0,.5f,nullptr,headroom)
-                         : bake(info,p,mat.name,mesh,first,count,factor,vertex_lit || runner,shaded,headroom);
+                         : bake(info,p,mat.name,mesh,first,count,factor,vertex_lit || runner,shaded,headroom,
+                                srgb_textures && !vertex_lit && !runner && !p.film && !has_looks && shaded &&
+                                (info.blend == MaterialBlend::Opaque || info.blend == MaterialBlend::Masked));
         if (apart) {
             if (!out.valid) throw std::runtime_error(mat.name+": a pattern without an image");
             if (apart->stain.paint) stains.emplace(int(scene.materials.size()),apart->stain);
@@ -1568,7 +1581,9 @@ struct Cook {
                         rule += std::string(" diagnostic=not-a-colour ") + why + ' ' + info.texture->path();
                         ++diagnostics;
                     }
-                    mat.texture_index = texture(info, mat.name, ad);
+                    mat.texture_index = texture(info, mat.name, ad, srgb_textures && shaded &&
+                        !lit && !loi && !special && !has_looks && !p.film &&
+                        (info.blend == MaterialBlend::Opaque || info.blend == MaterialBlend::Masked));
                 }
             } else {
                 if (mirrors && !sky_light && mat.texture_index >= 0 && glows_only(obj)) sky_light = mean_light(p,mesh,first,count);
@@ -3351,7 +3366,7 @@ void audio(const fs::path& data, const fs::path& input, const fs::path& boot_sta
 
 int main(int argc, char** argv) try {
     if (argc < 3) {
-        std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] [--no-budget] [--pattern-size 128|256|512] "
+        std::cerr << "usage: me_sp01_cook <data root> <graph output> [--srgb-textures] [--diffuse-budget PLAN] [--max-diffuse 128|256|512] [--no-budget] [--pattern-size 128|256|512] "
                      "[--only boot,link,collision,scene[,audio]] [--chapters table] [--survey file] [--zone z0|pt2|all | "
                      "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] [--streamed] | --backdrop map [--light 512]] [--no-highlights] [--mirrors] [--water-layers] [--no-beams-behind] [--no-late-levels] [--screens <me_screen_frames.py>] [--no-screen-times]\n";
         return 2;
@@ -3370,6 +3385,7 @@ int main(int argc, char** argv) try {
         if (key == "--shared-textures") { shared = true; continue; }
         if (key == "--no-late-levels") { late_too = false; continue; }  // the zones as before docs/engine/rule-late-levels.md
         if (key == "--streamed") { me::story_cook::Cook::streamed = true; continue; }
+        if (key == "--srgb-textures") { me::story_cook::Cook::srgb_textures = true; continue; }
         if (key == "--no-budget") { me::story_cook::Cook::no_budget = true; continue; }
         if (key == "--no-screen-times") { me::story_cook::Cook::screen_times = false; continue; }
         if (key == "--water-layers") { me::story_cook::Cook::water_layers = true; continue; }
@@ -3379,6 +3395,20 @@ int main(int argc, char** argv) try {
         require(++i < argc && *argv[i], "missing value: " + key);
         const std::string value = argv[i];
         if (key == "--max-diffuse" && (value == "128" || value == "256" || value == "512")) limit = std::stoi(value);
+        else if (key == "--diffuse-budget") {
+            me::story_cook::Cook::planned = true;
+            std::ifstream plan(value);
+            require(bool(plan), "cannot open diffuse plan " + value);
+            std::string line;
+            while (std::getline(plan,line)) {
+                auto split = line.find('\t');
+                auto cap = line.substr(0,split);
+                require((cap == "256" || cap == "512") && split != std::string::npos && split+1 < line.size(),
+                        "invalid diffuse plan row");
+                auto& n = me::story_cook::Cook::diffuse_caps[line.substr(split+1)];
+                n = std::max(n,std::stoi(cap));
+            }
+        }
         else if (key == "--pattern-size" && (value == "128" || value == "256" || value == "512")) me::story_cook::Cook::pattern_size = std::stoi(value);
         else if (key == "--patterns") {
             std::ifstream list(value);
@@ -3427,6 +3457,8 @@ int main(int argc, char** argv) try {
         else if (key == "--zone" && (value == "z0" || value == "pt2" || value == "all")) zone = value;
         else throw std::runtime_error("invalid option: " + key + " " + value);
     }
+    require(!me::story_cook::Cook::planned || limit == 128,
+            "--diffuse-budget requires a 128 fallback");
     require(!me::story_cook::Cook::streamed || (shared && !chapter.empty() && !backdrop),
             "--streamed requires --chapter and --shared-textures");
     const auto run = [&](const char* task) { return tasks.empty() || tasks.count(task); };

@@ -590,6 +590,7 @@ private:
     // level is swizzled on its own, levels follow each other on 16-byte
     // boundaries, and the sampler is built with the chain's level count and the
     // mip filter. *used receives the bytes written.
+    static bool set_transfer(Texture& tex, uint8_t flags);
     bool describe_texture(Texture* out, void* dst, SceGxmTextureFormat format, unsigned width,
                           unsigned height, unsigned levels, unsigned bytes, bool swizzle,
                           const char* label, LogFn log);
