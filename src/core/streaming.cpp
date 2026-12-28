@@ -969,6 +969,18 @@ Streaming* g_streaming = nullptr;
 // The shadow linker owns every shell, property buffer and path until the
 // publication visit. Imports may borrow immutable providers. A change to
 // those providers cancels the private graph before its first live edit.
+// A movable blocking volume can carry a Model with a separate Polys
+// export. Binding reads both the tagged prefix and the native polygon
+// data. Request the latter with the meshes and keep the former until
+// publication. Binding still resolves the first matching child itself.
+static bool moving_brush_polys(const Object* o, Name polys, const Class* blocking) {
+    if (!o->cls || o->cls->name != polys || !o->outer || !blocking) return false;
+    const auto* actor = o->outer->outer;
+    return actor && actor->package == o->package && actor->is_a(blocking) &&
+           !(actor->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) &&
+           !apt::property(actor, "bStatic").flag();
+}
+
 struct Streaming::Slice {
     enum Phase { Read, Shells, Outers, Paths, Imports, Classes, Fields, Layout,
                  Instantiate, Gather, Meshes, Ready, Components, Collision, Startup, Visible };
@@ -1002,6 +1014,18 @@ struct Streaming::Slice {
     std::vector<size_t> kept;
     std::vector<size_t> meshes;
     size_t mesh_budget = 0;
+    const Class* blocking = nullptr;
+    Name polys;
+    void prepare_brushes(Linker& lk) {
+        blocking = lk.find_class("Engine.BlockingVolume");
+        polys = Name{names().find("Polys")};
+    }
+    bool gather_brush(const Object* o, size_t index) {
+        if (!moving_brush_polys(o, polys, blocking)) return false;
+        if (mesh_budget) meshes.push_back(index);
+        if (!level_bodies) kept.push_back(index);
+        return true;
+    }
     const Class* interp = nullptr;
     const Class* level = nullptr;
     std::shared_ptr<PrivateCollision> collision;
@@ -1022,6 +1046,16 @@ struct Streaming::Slice {
 };
 
 #ifdef AMR_TEST_SWITCHES
+std::vector<size_t> Streaming::prepare_brushes_for_test(Package& package, const std::vector<Object*>& objects) {
+    Slice job;
+    job.mesh_budget = AsyncPackageLoader::kBudget;
+    job.prepare_brushes(lk_);
+    for (size_t i = 0; i < objects.size(); ++i)
+        if (objects[i]) job.gather_brush(objects[i], i);
+    if (!level_bodies) keep_late_bodies(package, job.kept);
+    return job.meshes;
+}
+
 void Streaming::predict_imports_for_test(std::unique_ptr<Package> package,
         const std::function<void(const std::vector<Object*>&, const std::vector<Object*>&)>& inspect) {
     Slice job;
@@ -1947,6 +1981,7 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
                         throw std::runtime_error(src.errors_.empty() ? "bad fields " + name : src.errors_.front());
                     job.inst = std::make_unique<StreamInstancer>(src, &job.stats, &pkg);
                     job.inst->predicting = job.prediction;
+                    job.prepare_brushes(lk_);
                 } else if (phase == Slice::Gather) {
                     if (!job.pre.level || job.stats.tags_failed) throw std::runtime_error("invalid level " + name);
                     // One long step. Its time for the level before says whether this tick has room.
@@ -2027,7 +2062,7 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
                 if (o->kind == ObjKind::Object) job.inst->ensure(o, 0);
                 break;
             case Slice::Gather:
-                if (!level_bodies) {
+                if (!job.gather_brush(o, i) && !level_bodies) {
                     if (!have_late) {
                         late[0] = lk_.find_class("Engine.Level");
                         late[1] = lk_.find_class("Engine.Model");
@@ -2075,7 +2110,7 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
 bool level_bodies = std::getenv("ME_LEVEL_BODIES") != nullptr;
 
 // The objects of the level are complete, and nothing reads their tag lists again. A level made ahead waits for
-// minutes with them. The arrival reads three kinds of bodies more: the actor list of the level, the brush models
+// minutes with them. The arrival reads the level actor list, brush models, moving polygons
 // and the meshes that move. They stay, so that it reads nothing from the card that it did not read before.
 void Streaming::keep_late_bodies(Package& package, const std::vector<size_t>& kept) {
 #if ME_HOST_CHECKS

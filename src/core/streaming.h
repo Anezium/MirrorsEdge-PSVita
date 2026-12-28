@@ -343,6 +343,7 @@ public:
     // The display may have speculative requests in the same chapter gate.
     bool owns_display_ticket(LevelStreamGate::Ticket ticket) const;
 #ifdef AMR_TEST_SWITCHES
+    std::vector<size_t> prepare_brushes_for_test(Package& package, const std::vector<Object*>& objects);
     void predict_imports_for_test(std::unique_ptr<Package> package,
         const std::function<void(const std::vector<Object*>&, const std::vector<Object*>&)>& inspect);
     AsyncPackageLoader& stage_mesh_batch_for_test(std::unique_ptr<Package> package);

@@ -15,6 +15,8 @@
 #include "core/actor_collision.h"
 #include "core/arrival_timing.h"
 #include "core/checkpoint.h"
+#include "core/collision.h"
+#include <cstring>
 #include "core/instance.h"
 #include "core/me_campaign.h"
 #include "core/me_sp01.h"
@@ -1324,3 +1326,87 @@ TEST(streaming_vm_collects_outer_closure_and_fixes_survivors) {
     Object* replacement=vm.new_object(&cls,nullptr,Name{});CHECK_EQ(vm.state_of(replacement).code_offset,-1);
     vm.unload_objects({keeper,replacement});
 }
+
+#ifdef AMR_TEST_SWITCHES
+TEST(departure_dependencies_moving_brush) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const char* table = std::getenv("ME_STORY_TABLE");
+    if (!data || !plain || !table) return amrtest::skip("needs ME_SP01_DATA, ME_CAMPAIGN_PLAIN and ME_STORY_TABLE");
+    if (!campaign::chapter_for_id("SP08")) {
+        std::ifstream in(table);
+        campaign::add_chapters(in);
+    }
+    const auto* chapter = campaign::chapter_for_id("SP08");
+    if (!chapter) throw std::runtime_error("missing SP08");
+    const auto& levels = chapter->zones.at(5);
+    MeRuntime rt;
+    auto& lk = rt.linker;
+    sp01::boot(rt, data, plain, levels, "INT");
+    World world(lk, *rt.vm);
+    Streaming stream(lk, *rt.vm, world);
+    size_t index = 0;
+    while (index < lk.packages().size() && lk.packages()[index]->name() != "Convoy_Chase_Spt") ++index;
+    if (index == lk.packages().size()) throw std::runtime_error("missing Convoy_Chase_Spt");
+    const auto& exports = lk.package_exports(index);
+    std::string why;
+    auto image = Package::load_file(lk.packages()[index]->source_path(), Package::Mode::kStream, &why);
+    if (!image) throw std::runtime_error(why);
+    for (size_t i = 0; i < exports.size(); ++i) (void)image->export_reader(i);
+    const auto requests = stream.prepare_brushes_for_test(*image, exports);
+    CHECK_EQ(requests.size(), 1u);
+    const auto e = requests.at(0);
+    const auto& ex = image->exports().at(e);
+    auto* model = exports.at(e)->outer;
+    CHECK(lk.find_export_child(model, names().make("Polys")) == exports.at(e));
+    CHECK(world.get_object(model->outer, "Brush") == model ||
+          world.get_object(world.get_object(model->outer, "BrushComponent"), "Brush") == model);
+    std::vector<uint8_t> expected(ex.serial_size), actual(ex.serial_size);
+    CHECK(lk.packages()[index]->read_range(ex.serial_offset, expected.data(), expected.size()));
+    // Use the real binding code with the same linked child, once on a
+    // cold reader without its prefix, then on the worker-prepared image.
+    const auto bind = [&](Package& source) {
+        struct RestorePackage {
+            Object* object;
+            Package* original;
+            ~RestorePackage() { object->package = original; }
+        } restore{exports[e], exports[e]->package};
+        exports[e]->package = &source;
+        CollisionGeometry geometry;
+        const auto before = io_counters();
+        if (!geometry.bind_moving_brushes(lk, {model->outer}, &why)) throw std::runtime_error(why);
+        return io_delta(before);
+    };
+    auto cold = Package::load_file(image->source_path(), Package::Mode::kStream, &why);
+    if (!cold) throw std::runtime_error(why);
+    cold->keep_bodies({});
+    const auto old = bind(*cold);
+    CHECK(old.reads > 0 && cold->late_bodies() == 1);
+    AsyncPackageLoader worker("", "");
+    CHECK(!worker.start_meshes(*image, requests, actual.size()));
+    CHECK(worker.start_meshes(*image, requests, actual.size() + 256));
+    CHECK(worker.poll_meshes(*image, false));
+    {
+        ArrivalTick tick;
+        const auto before = io_counters();
+        const auto staged = bind(*image);
+        CHECK_EQ(staged.requests, 0u);
+        std::printf("    brush bytes=%zu disk_bytes=%llu -> %llu reads=%llu -> %llu\n", actual.size(),
+                    (unsigned long long)old.disk_bytes, (unsigned long long)staged.disk_bytes,
+                    (unsigned long long)old.reads, (unsigned long long)staged.reads);
+        auto r = image->export_reader(e);
+        CHECK(r.ok() && r.loaded() && r.loaded() < actual.size());
+        CHECK(!std::memcmp(r.data(), expected.data(), r.loaded()));
+        CHECK(image->read_range(ex.serial_offset, actual.data(), actual.size()));
+        CHECK(actual == expected);
+        CHECK_EQ(io_delta(before).requests, 0u);
+        CHECK_EQ(tick.finish().card_reads, 0u);
+        CHECK_EQ(image->late_bodies(), 0u);
+    }
+    image->discard_staged_assets();
+    CHECK(image->read_range(ex.serial_offset, actual.data(), actual.size()));
+    CHECK(actual == expected);
+    CHECK(world.script_errors().empty() && lk.errors().empty() && image->io_error().empty());
+    CHECK(take_native_export_errors().empty());
+}
+#endif
