@@ -781,7 +781,14 @@ TEST(me_boot_log_keeps_previous_after_transient_write_error) {
     std::fputs("last\n", log);
     CHECK(std::fclose(log) != 0);
     const auto bytes = read_bytes(path), previous = read_bytes(path + ".prev");
-    CHECK(std::string(bytes.begin(), bytes.end()) == "goodabcdefghijklmnopqrstuv\nlast\n");
+    // What becomes of the refused bytes is the choice of the C library. glibc drops them. macOS keeps them
+    // for the next flush. In both, every later line is whole and in order.
+#ifdef __APPLE__
+    const std::string refused = "bad\n";
+#else
+    const std::string refused;
+#endif
+    CHECK(std::string(bytes.begin(), bytes.end()) == "good" + refused + "abcdefghijklmnopqrstuv\nlast\n");
     CHECK(std::string(previous.begin(), previous.end()) == "abcdefghijklmnop");
 }
 #endif
