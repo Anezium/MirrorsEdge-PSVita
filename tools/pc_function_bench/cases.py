@@ -232,8 +232,8 @@ case('box_hull', 0xDD2000, 0xDD2F50, 'src/core/hull_check.cpp:box_hull_check', {
              'start': 12, 'end': 12, 'extent': 12},
      refs={'hull+0': 'points', 'hull+12': 'planes', 'hull+48': 'faces', 'hull+36': 'edges'}, readable=['axes'],
      code=[(0xDD1BD0, 0xDD1EBB), (0xDD1EC0, 0xDD1FF4), (0xB516F0, 0xB5172E)], scratch={0x1FFD1C8: 16},
-     near={**{f'hit+{k}': 1e-6 for k in (20, 24, 28)}, 'hit+32': 0.},
-     note='the branch of a box; an extent of zero is another check. A unit normal has other last bits: the PC starts it from rsqrtss')
+     near={f'hit+{k}': 0. for k in (20, 24, 28, 32)},
+     note='the branch of a box; an extent of zero is another check. A zero of the normal may have the other sign')
 
 
 

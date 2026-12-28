@@ -8,7 +8,7 @@
 
 Each row is one box and one move, near a face of a thing that blocks. Two questions: one component alone, and all of them
 (the first contact). Counted apart: the same bits, near (less than .001 unit and .001 of the normal), another answer.
-The estimate of a root is the exact root on both sides: the processors differ there."""
+The estimate of a root is that of the processor of the recordings, on both sides (src/core/inverse_sqrt_table.h)."""
 import argparse, collections, math, pathlib, random, subprocess, sys, zlib
 import numpy as np
 from pc_sweep import Pc, MOVE, f32, bits

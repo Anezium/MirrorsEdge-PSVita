@@ -1,4 +1,5 @@
 #include "cylinder_check.h"
+#include "detmath.h"
 
 #include <algorithm>
 #include <cmath>
@@ -6,13 +7,12 @@
 namespace amr {
 namespace {
 
-// FVector::SafeNormal in line, without the rounding of rsqrtss.
+// FVector::SafeNormal in line.
 Vec3 unit(const Vec3& v) {
     const float q = (v.z * v.z + v.y * v.y) + v.x * v.x;
     if (q == 1.f) return v;
     if (1.e-8f > q) return {0, 0, 0};
-    const float rs = 1.f / std::sqrt(q);
-    const float by = (3.f - ((rs * q) * rs)) * (rs * .5f);
+    const float by = detmath::refined_inverse_sqrt(q);
     return {v.x * by, v.y * by, v.z * by};
 }
 

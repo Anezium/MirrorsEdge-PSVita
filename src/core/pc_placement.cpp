@@ -2,6 +2,7 @@
 
 #include <cmath>
 
+#include "detmath.h"
 #include "ue_math.h"
 
 namespace amr {
@@ -16,12 +17,11 @@ struct Turn {
     }
 };
 
-// FVector::SafeNormal, without the rounding of rsqrtss.
+// FVector::SafeNormal.
 Vec3 unit(const Vec3& v, float q) {
     if (q == 1.f) return v;
     if (1.e-8f > q) return {0, 0, 0};
-    const float rs = 1.f / std::sqrt(q);
-    const float by = (3.f - ((rs * q) * rs)) * (rs * .5f);
+    const float by = detmath::refined_inverse_sqrt(q);
     return {v.x * by, v.y * by, v.z * by};
 }
 
@@ -126,7 +126,7 @@ PcMatrix pc_component_matrix(const PcMatrix& parent, const PcRelative& r) {
             if (r.absolute.scale) {
                 const float q = (v.x * v.x + v.y * v.y) + v.z * v.z;
                 if (q > 1.e-8f) {
-                    const float rs = 1.f / std::sqrt(q), by = (3.f - ((rs * q) * rs)) * (rs * .5f);
+                    const float by = detmath::refined_inverse_sqrt(q);
                     v = {v.x * by, v.y * by, v.z * by};
                 }
             }

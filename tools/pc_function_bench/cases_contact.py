@@ -163,7 +163,7 @@ CASES.append(Case('cylinder_sweep', 0xD33630, 0xD33DEC, 'src/core/actor_collisio
     [F('self.CollisionRadius', 'f', choices=[bits(a) for a in (30., 34., 40., 48., 60.)]), F('self.CollisionHeight', 'f', choices=[bits(a) for a in (45., 78., 88., 90.)]), *[F(f'self.LocalToWorld+{48 + 4 * k}', 'f', -20000, 20000, far=False) for k in range(3)],
      F('box+0', 'f', choices=[bits(a) for a in (0., 30., 34., 40.)]), F('box+4', 'f', choices=[bits(a) for a in (0., 34.)]), F('box+8', 'f', choices=[bits(a) for a in (0., 45., 78., 90.)]),
      *[F(f'{n}+{4 * k}', 'f', 0, 1, far=False) for n in ('from', 'to') for k in range(3)]],
-    [('ret', 'b'), *[(f'hit+{k}', 'f') for k in (8, 12, 16, 20, 24, 28, 32)]], title='UCylinderComponent::LineCheck', args=['&hit', '&to', '&from', '&box', 0], host_args=[], ret='i', shape=across_the_cylinder, edges=False, refs={'self.Owner': 'her'}, near={f'hit+{k}': 5e-5 for k in (20, 24, 28)},
+    [('ret', 'b'), *[(f'hit+{k}', 'f') for k in (8, 12, 16, 20, 24, 28, 32)]], title='UCylinderComponent::LineCheck', args=['&hit', '&to', '&from', '&box', 0], host_args=[], ret='i', shape=across_the_cylinder, edges=False, refs={'self.Owner': 'her'},
     blocks={'hit': 0x40, 'from': 12, 'to': 12, 'box': 12}, setup=lambda m: m.compare(m.spans_by_label['hit'], 0x40) or m.uc.mem_write(m.spans_by_label['hit'], bytes(0x40)), after=only_a_hit,
     code=[(0x409400, 0x409426), (0x409430, 0x409456), (0x4250E0, 0x42519E)], same_estimate=True))
 

@@ -1,4 +1,5 @@
 #include "hull_check.h"
+#include "detmath.h"
 
 #include <algorithm>
 #include <cmath>
@@ -14,13 +15,12 @@ Vec3 cross(const Vec3& a, const Vec3& b) {
 Vec3 minus(const Vec3& v) { return {-v.x, -v.y, -v.z}; }
 bool same(const Vec3& a, const Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
 
-// FVector::SafeNormal in line, without the rounding of rsqrtss.
+// FVector::SafeNormal in line.
 Vec3 unit(const Vec3& v) {
     const float q = (v.z * v.z + v.y * v.y) + v.x * v.x;
     if (q == 1.f) return v;
     if (1.e-8f > q) return {0, 0, 0};
-    const float rs = 1.f / std::sqrt(q);
-    const float by = (3.f - ((rs * q) * rs)) * (rs * .5f);
+    const float by = detmath::refined_inverse_sqrt(q);
     return {v.x * by, v.y * by, v.z * by};
 }
 
@@ -265,8 +265,7 @@ bool box_hull_point(const HullView& hull, const Vec3 (&box)[3], const Vec3& at, 
         low -= reach;
         high += reach;
         if (!(place >= low) || !(high >= place)) return false;
-        const float q = (n.y * n.y + n.z * n.z) + n.x * n.x, rs = 1.f / std::sqrt(q);
-        const float by = (3.f - ((rs * q) * rs)) * (rs * .5f);
+        const float q = (n.y * n.y + n.z * n.z) + n.x * n.x, by = detmath::refined_inverse_sqrt(q);
         const float best = *depth / by, below = place - low, above = high - place;
         if (best > below) {
             *depth = by * below;
@@ -298,8 +297,7 @@ Vec3 across(const BoxElement& e, const Vec3& from) {  // into the space of the e
 Vec3 normalized(const Vec3& v) {
     const float q = (v.x * v.x + v.y * v.y) + v.z * v.z;
     if (!(q > 1.e-8f)) return v;
-    const float rs = 1.f / std::sqrt(q);
-    const float by = (3.f - ((rs * q) * rs)) * (rs * .5f);
+    const float by = detmath::refined_inverse_sqrt(q);
     return {v.x * by, v.y * by, v.z * by};
 }
 
@@ -433,8 +431,7 @@ bool box_element_point(const BoxElement& e, const Vec3& at, const Vec3& half, fl
         const float low = (middle - float(size)) - float(reach), high = float((size + middle) + reach);
         const float place = (at.y * n.y + at.z * n.z) + at.x * n.x;
         if (!(place >= low) || !(high >= place)) return false;
-        const float q = (n.y * n.y + n.z * n.z) + n.x * n.x, rs = 1.f / std::sqrt(q);
-        const float by = (3.f - ((rs * q) * rs)) * (rs * .5f);
+        const float q = (n.y * n.y + n.z * n.z) + n.x * n.x, by = detmath::refined_inverse_sqrt(q);
         const float now = best / by, below = place - low, above = high - place;
         if (now > below) {
             best = by * below;

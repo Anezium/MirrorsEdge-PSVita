@@ -1,9 +1,11 @@
 """The sweeps of MirrorsEdge.exe against placed things, in an x86 emulator. The objects hold the numbers of the packages
 (host_scene.cpp), and the PC's own functions work out where each thing stands. Addresses and offsets only, no code."""
-import json, math, os, pathlib, struct
+import json, math, os, pathlib, struct, sys
 import numpy as np
 import unicorn
 from unicorn import x86_const as ux
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from pcfn import measured_root
 
 EXE = pathlib.Path(os.environ.get('PC_BENCH_EXE', 'E:/PSVita/Mirrors-Edge/MirrorsEdge-Data/game/Binaries/MirrorsEdge.exe'))
 STACK, HEAP, HEAP_SIZE, SMALL = 0x20000000, 0x30000000, 0x8000000, 0x0E000000
@@ -81,6 +83,14 @@ class Pc:
         for i in range(count):
             vs, va, rs, ro = struct.unpack_from('<IIII', d, pe + 24 + optional + 40 * i + 8)
             uc.mem_write(base + va, d[ro:ro + min(vs, rs)])
+        # The emulator has an exact rsqrtss. Each one stops here and takes the answer of the processor of the recordings.
+        text = bytes(uc.mem_read(base + 0x1000, struct.unpack_from('<I', d, pe + 24 + optional + 8)[0]))
+        self.roots, at = {}, text.find(b'\xf3\x0f\x52')
+        while at >= 0:
+            self.roots[base + 0x1000 + at] = text[at + 3]
+            uc.mem_write(base + 0x1000 + at, b'\xcc')
+            at = text.find(b'\xf3\x0f\x52', at + 1)
+        uc.hook_add(unicorn.UC_HOOK_INTR, self.on_root)
         for at, n in ((0, 0x1000), (STACK, 0x100000), (HEAP, HEAP_SIZE), (SMALL, 0x10000)):
             uc.mem_map(at, n)
         uc.mem_write(RETURN, b'\xf4')
@@ -108,6 +118,17 @@ class Pc:
     def invalid(self, uc, access, at, size, value, user):
         self.why = f'touches {at:08x} at {uc.reg_read(ux.UC_X86_REG_EIP):08x}'
         return False
+
+    def on_root(self, uc, number, _):
+        at = uc.reg_read(ux.UC_X86_REG_EIP) - 1
+        form = self.roots.get(at, 0)
+        if number != 3 or form >> 6 != 3:
+            self.why = f'interrupt {number} at {at:08x}'
+            return uc.emu_stop()
+        into, source = ux.UC_X86_REG_XMM0 + (form >> 3 & 7), ux.UC_X86_REG_XMM0 + (form & 7)
+        old = uc.reg_read(into)
+        uc.reg_write(into, old >> 32 << 32 | measured_root(uc.reg_read(source) & 0xFFFFFFFF))
+        uc.reg_write(ux.UC_X86_REG_EIP, at + 4)
 
     def on_inverse(self, uc, at, size, _):
         sp = uc.reg_read(ux.UC_X86_REG_ESP)

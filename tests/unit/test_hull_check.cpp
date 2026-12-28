@@ -76,7 +76,7 @@ TEST(hull_check_a_start_inside_stops_or_leaves_by_the_nearer_side) {
     CHECK(wall.check({0, -150, 0}, {0, 5, 0}, kHalf).kind == HullAnswer::Inside);    // the far side is nearer
 }
 
-// Each answer is that of 0x0102ece0 for the same numbers. A wall that is one triangle, and her box.
+// Each answer is that of 0x0102ece0 for the same numbers, with the inverse root of the processor of the recordings. A wall that is one triangle, and her box.
 TEST(hull_check_a_box_meets_one_triangle_like_the_pc) {
     const Vec3 wall[3] = {{-100, 0, -100}, {100, 0, -100}, {0, 0, 150}}, axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     const struct {
@@ -86,22 +86,21 @@ TEST(hull_check_a_box_meets_one_triangle_like_the_pc) {
         float time;
         Vec3 normal;
     } rows[] = {
-        {"reaches the wall", {0, 40, 0}, {0, -20, 0}, HullAnswer::Entry, .50000006f, {0, .371390671f, 0}},
+        {"reaches the wall", {0, 40, 0}, {0, -20, 0}, HullAnswer::Entry, .5f, {0, 1, 0}},
         {"reaches it at its edge", {90, 50, 120}, {-40, -60, 0}, HullAnswer::Entry, .333333343f, {0, 1, 0}},
-        {"close and creeping", {0, 30.00005f, 0}, {-22, -5e-5f, 0}, HullAnswer::Close, 0, {.0499376096f, .998752296f, 0}},
+        {"close and creeping", {0, 30.00005f, 0}, {-22, -5e-5f, 0}, HullAnswer::Close, 0, {.0499376133f, .998752356f, 0}},
         {"not close enough", {0, 30.001f, 0}, {-22, -5e-5f, 0}, HullAnswer::Miss, 1, {0, 0, 0}},
         {"inside, along the wall", {0, 29.9f, 0}, {-22, 0, 0}, HullAnswer::Inside, 0, {1, 0, 0}},
         {"inside, the nearer side in front", {0, 29.9f, 0}, {4, 5, 0}, HullAnswer::Miss, 1, {0, 0, 0}},
-        {"inside, the far side in front", {0, 29.9f, 0}, {4, -5, 0}, HullAnswer::Inside, 0, {-.624695063f, .780868828f, 0}},
+        {"inside, the far side in front", {0, 29.9f, 0}, {4, -5, 0}, HullAnswer::Inside, 0, {-.624695003f, .780868769f, 0}},
         {"inside at a corner", {110, 10, -150}, {3, -7, 9}, HullAnswer::Inside, 0, {-.254456669f, .593732238f, -.763370037f}},
         {"beside the wall", {0, 31, 0}, {-22, 0, 0}, HullAnswer::Miss, 1, {0, 0, 0}},
     };
     for (const auto& row : rows) {
         const Vec3& f = row.from;
         const auto got = box_triangle_check(wall, axes, f, {f.x + row.move.x, f.y + row.move.y, f.z + row.move.z}, kHalf);
-        const bool right = got.kind == row.kind && std::fabs(got.time - row.time) < 1e-6f && std::fabs(got.normal.x - row.normal.x) < 1e-5f &&
-                           std::fabs(got.normal.y - row.normal.y) < 1e-5f && std::fabs(got.normal.z - row.normal.z) < 1e-5f;
-        if (!right) std::printf("    %s: kind %d time %g normal %g %g %g\n", row.name, got.kind, got.time, got.normal.x, got.normal.y, got.normal.z);
+        const bool right = got.kind == row.kind && got.time == row.time && got.normal.x == row.normal.x && got.normal.y == row.normal.y && got.normal.z == row.normal.z;
+        if (!right) std::printf("    %s: kind %d time %.9g normal %.9g %.9g %.9g\n", row.name, got.kind, got.time, got.normal.x, got.normal.y, got.normal.z);
         CHECK(right);
     }
 }
