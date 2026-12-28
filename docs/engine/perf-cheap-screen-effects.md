@@ -14,7 +14,7 @@ These effects compete for frame time. Mirror's Edge enables [sun haze](rule-adde
 They do their work once per pixel of the display or of a picture of 240x136, and the last pass scales the colour again.
 
 ## Change
-`effects_cheap.flag` draws each effect that is on in a cheaper way. The flags of the effects stay as they are.
+Each effect that is on is drawn in a cheaper way, by default since g31 HD. `effects_cheap_off.flag` brings the full way back. The flags of the effects stay as they are.
 
 - **Haze:** a mesh over the screen carries the slow terms; the pixel only reads the depth and mixes.
 - **Glare:** gathered into a picture of 120x68, and blurred both ways at once with five reads.
@@ -23,7 +23,7 @@ They do their work once per pixel of the display or of a picture of 240x136, and
 - **Speed blur:** a ring of the mesh takes as many reads as its line is long, one in the middle of the screen.
 
 ## Why it is safe
-Without the flag none of the programs is loaded and no memory is taken. If one part fails, the full way stays. A fade, the
+With `effects_cheap_off.flag` none of the programs is loaded and no memory is taken. If one part fails, the full way stays. A fade, the
 picture of a death and a scene of another size than the display keep the full way.
 
 ## Proof
@@ -106,12 +106,30 @@ barrier. The extra copy can cost time when there is no GPU work left to overlap.
 | Slope transition including both tables | 166.18 | 47.00 |
 
 The benchmark excludes device memory writes, driver calls and rasterization.
-Keep the flags opt-in until frame captures check held rate, wait time and pixels.
+The rate on the console is under Gain. The pixels of the console are not compared with a program.
 
 ## Gain
 - Host: not a matter of the host; computed from the programs, .13 ms for one instruction or read on 960x544. Glare and haze
   together about .5 ms, against about 1.4 ms. A hit at most .4 ms, .9 ms with its blur. A taser about 1.8 ms while it lasts.
-- Vita: not measured. The store of the depth (`keep_depth.flag`) comes on top.
+- Vita: MEASURED on 2026-12-28 with the g29b program and its packages, not yet with those of g31. Five switches together against none:
+  `last_table`, `scene_half`, `bloom`, `effects_cheap` and `moving_surfaces`. Twelve plays of 75 s, two a side in crossed order.
+  No death, no script error, no refused allocation. The two numbers of a cell are the two plays.
+
+| Place | Switches | Frames per second | Late frames, % | Held, mean of 20 shifts, % |
+|---|---|---|---|---|
+| Mall | none | 29.62 / 29.65 | 19.46 / 18.44 | 91.2 / 91.7 |
+| Mall | five | 29.69 / 29.67 | 18.57 / 18.53 | 92.0 / 92.6 |
+| Avenue | none | 29.80 / 29.79 | 8.71 / 9.07 | 95.8 / 95.8 |
+| Avenue | five | 29.79 / 29.80 | 9.29 / 9.29 | 95.6 / 95.6 |
+| Office | none | 29.70 / 29.73 | 10.84 / 10.62 | 94.3 / 94.8 |
+| Office | five | 29.71 / 29.71 | 11.07 / 10.76 | 94.9 / 94.0 |
+
+  Held is the share of whole seconds that keep the rate. It depends on where a second starts, so the table takes the mean of 20
+  starts. With one fixed start the Mall reads 93.2 / 93.2 without and 89.2 / 90.5 with the five.
+  The GPU takes 2 to 4 ms less, glare included. The frames that are still late wait for the CPU, so the rate stays the same.
+  Memory of the Mall is the same with and without: 81,788,928 / 27,262,976 / 54,525,952 bytes of video, contiguous and main memory
+  before the pools, and 2,097,152 / 2,097,152 / 1,048,576 at the lowest. The gain of one switch alone is not measured.
+  The store of the depth (`keep_depth.flag`) comes on top.
 
 ## Limits and reuse
-Not seen on a console yet. The near focus of the lens has no cheap way and stays off. Any UE3 game with these effects can use it.
+The near focus of the lens has no cheap way and stays off. Any UE3 game with these effects can use it.

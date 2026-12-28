@@ -138,12 +138,11 @@ class ShaderStages(unittest.TestCase):
             for symbol in symbols:
                 self.assertIn(symbol.encode() + b"\0", program, (name, symbol))
 
-    def test_plane_benchmark_is_opt_in(self):
+    def test_planes_of_light_are_left_out_unless_the_card_asks(self):
         vita = ROOT / "src/vita"
         self.assertIn("bool beam_planes_off = false", (vita / "render.h").read_text(encoding="utf-8"))
         boot = (vita / "me_main.cpp").read_text(encoding="utf-8")
-        self.assertIn('beam_planes_off = flags.has("beam_planes_off.flag")', boot)
-        self.assertIn('beam_planes_off ? " [BENCH-ONLY]"', boot)
+        self.assertIn('beam_planes_off = !flags.has("beam_planes.flag")', boot)
         draw = (vita / "render.cpp").read_text(encoding="utf-8")
         bind = draw[draw.index("bool Renderer::bind_added_light"):].split("sceGxmSetVertexProgram", 1)[0]
         self.assertIn("plane = beam && me::beam::plane(light.kind)", bind)

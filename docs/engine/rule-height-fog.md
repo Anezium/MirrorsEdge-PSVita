@@ -15,7 +15,7 @@ is paler far away on the PC, and the bottom of the shaft of chapter 2 is lost in
 Nobody read `HeightFogComponent`. `SetEnabled` of that component had no native either.
 
 ## Change
-`height_fog.flag` turns it on; it is off by default and needs `effects_cheap.flag`.
+`height_fog.flag` turns it on. It is off by default and needs the cheap way of the effects, which is on by default.
 - `MeHeightFog` holds the layers of the levels that show, the highest first, four at most (0x00bc3900), with the values of
   0x0101d970: the height is the place of the actor, the colour a power of 2.2. `terms` makes the constants of 0x0104d0e0 and
   their order: from the lowest layer up to the eye, then from the highest down.
@@ -72,6 +72,9 @@ A picture nearer to the PC. Cost on the graphics chip, COMPUTED at 0.13 ms for a
 0.57 ms, two 0.77 ms, none seen 0. Memory: 128 KB.
 
 ## Limits and reuse
+- Why it is off: MEASURED on the console on 2026-12-28 in the Mall, its picture takes a block of 256 KiB of video memory and the
+  counter falls by one MiB. The last page of light then goes to main memory, whose free count fell to -2 MiB in play. It can be on once
+  the pools split that page.
 - Not run on a console.
 - One product for a curve of four lines is not exact: 2 steps of 255 on average where more than .7 is left, 4.5 over all.
   It is set for a middle grey. A white surface of which little is left is up to 30 steps too dark.

@@ -76,7 +76,8 @@ the squared length below by the smallest normal float before the reciprocal squa
 On the packed unit square the mask, shape, gain, noise and eye fade are nonnegative. A plane thus needs
 `cosine > 1 - 2^(-1/0.8)` (about 0.57955). A back proved dark at the shaft cutoff of 0.5 is also dark for
 either plane. The same all-triangles, all-LODs test applies, including the refusal for moving draws.
-`beam_planes_off.flag` omits just these two kinds at draw time and logs `[BENCH-ONLY]`. It is absent by default.
+These two kinds are left out at draw time by default since g31 HD, for the time of the GPU. `beam_planes.flag` brings them back.
+Cones, shafts and cards stay.
 
 ### Cost of the pixels
 In the corridor of the Office (ticks 434 to 474) two shafts cover 1.3 screens, in up to four layers. On the console 40

@@ -14,7 +14,7 @@ Lamps, windows and sunlit walls had hard edges, and thin dark frames in front of
 The PC adds the glare of DOFAndBloomEffect. We had none, and our 8-bit scene stops at white.
 
 ## Change
-`bloom.flag` turns it on; it is off by default. Pixels above 1 before the exposure and nearer than 60,000 units go into the
+It is on by default since g31 HD; `bloom_off.flag` turns it off. Pixels above 1 before the exposure and nearer than 60,000 units go into the
 small picture of [the haze](rule-added-light-haze.md), are blurred both ways and added at .15. The haze comes first, so it can lift a
 wall above white. With the key on, the scene is stored low enough to reach 1.06 at any exposure (`PostLut::room`), and the colour table
 makes up for it. Without that, nothing glowed where the exposure is above 1.
@@ -35,6 +35,6 @@ false steps of 3 or more of 255 go from 1.1 to 1.3 % of the dark pixels and from
 needs the 6 % of room there too, and a start at 1 would make the glare jump in.
 
 ## Limits and reuse
-Not run on a console. Cost, COMPUTED: 1.2 ms alone, 1.55 ms with the haze. Memory: 512 KB. The size of the picture that the PC blurs, a
+Cost, COMPUTED: 1.2 ms alone, 1.55 ms with the haze. MEASURED on the console only among the [five switches together](perf-cheap-screen-effects.md#gain). Memory: 512 KB. The size of the picture that the PC blurs, a
 quarter of the screen, is a GUESS. Light far above 1 counts as 1.06. Glass shows no glow of its own depth: the depth is the one of what
 lies behind it.

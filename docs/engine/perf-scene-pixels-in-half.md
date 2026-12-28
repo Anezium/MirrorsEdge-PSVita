@@ -17,7 +17,7 @@ picks one of the two values, and it carries the choice of the audit views (light
 ## Change
 Two new programs: `tex_lit_half_srgb_f` with the curve, `tex_lit_half_f` without. All sums are in half. `Renderer::choose_lit`
 picks one per draw from the flag of the image; the audit views keep the old program. Draws were already sorted by that flag, so
-the number of program changes grows by about one per picture. `scene_half.flag` turns it on. It is off by default.
+the number of program changes grows by about one per picture. It is on by default since g31 HD; `scene_half_off.flag` turns it off.
 
 Masked things, things lit per vertex and characters keep their programs.
 
@@ -33,7 +33,7 @@ been compared. The console files pass the syntax check of the console compiler.
 
 ## Gain
 - Host: none, these are pixel programs of the console.
-- Vita: not measured. Instructions counted in the compiled programs: 33 before, 21 with the curve, 13 without. Computed from
+- Vita: not measured alone, only the [five switches together](perf-cheap-screen-effects.md#gain). Instructions counted in the compiled programs: 33 before, 21 with the curve, 13 without. Computed from
   that, at most 1.6 ms (curve) to 2.6 ms (no curve) for a full screen at 960 x 544. A frame that waits for the CPU gains nothing.
 
 ## Limits and reuse

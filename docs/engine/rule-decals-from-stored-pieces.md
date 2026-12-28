@@ -83,7 +83,7 @@ corners 46 of them differed. The cook stops if the stored texture place and the 
 - A decal on a pane that breaks must go with it. The binding does it, but no level cooked so far has such a pane, so it is not proven.
 - Marks made in play are another function: [bullet marks](rule-bullet-marks.md).
 - A decal whose picture slides over the surface (a Panner, such as the foam of the storm drain in chapter 2) can use the
-  [world clock](rule-sliding-pictures.md) with `moving_surfaces.flag`. The default remains the time 0 bake with `diagnostic=still-picture` in `material-graph.tsv`. Before, it stopped the cook of three zones of
+  [world clock](rule-sliding-pictures.md) unless `moving_surfaces_off.flag` is there. The cook still stores the time 0 bake, with `diagnostic=still-picture` in `material-graph.tsv`. Before, it stopped the cook of three zones of
   chapter 2. On the PC it moves. A Rotator stands at the angle of time 0, or at the angle of its own clock when that is a
   number: the shadow of the fan in the subway (chapter 4) has the clock -0.0544 and the speed 3.14, so it stands turned by
   9.8 degrees. On the PC it turns: a film in `Subway_FanP_Spt` writes the clock, the parameter `FanSpeed`. The sense of the

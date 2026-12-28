@@ -1447,7 +1447,7 @@ int main() {
             std::fclose(flag);
         }
         std::fprintf(file, "ME mirror=%u\n", amr::vita::mirror_lines);
-        amr::vita::moving_surfaces = flags.has("moving_surfaces.flag");
+        amr::vita::moving_surfaces = !flags.has("moving_surfaces_off.flag");
         amr::vita::distortion = flags.has("distortion.flag");
         std::fprintf(file, "ME moving_surfaces=%d distortion=%d\n", amr::vita::moving_surfaces, amr::vita::distortion);
         amr::vita::water_bends = !flags.has("water_bend_off.flag");
@@ -1456,9 +1456,8 @@ int main() {
         std::fprintf(file, "ME beam_slow=%d\n", amr::vita::beam_slow);
         amr::vita::beam_backs = flags.has("beam_backs.flag");
         std::fprintf(file, "ME beam_backs=%d\n", amr::vita::beam_backs);
-        amr::vita::beam_planes_off = flags.has("beam_planes_off.flag");
-        std::fprintf(file, "ME beam_planes_off=%d%s\n", amr::vita::beam_planes_off,
-                     amr::vita::beam_planes_off ? " [BENCH-ONLY]" : "");
+        amr::vita::beam_planes_off = !flags.has("beam_planes.flag");
+        std::fprintf(file, "ME beam_planes_off=%d\n", amr::vita::beam_planes_off);
         // particles.flag holds 0: none, 1: smoke thins out as it grows on the screen, 2 or nothing: all, 3: all, but
         // no smoke at half its size, to compare the cost. Without the file: none.
         int particles = 0;
@@ -1485,7 +1484,7 @@ int main() {
         std::fprintf(file, "ME table_shift=%d\n", amr::vita::table_shift);
         amr::speed_blur = flags.has("speed_blur.flag");
         std::fprintf(file, "ME speed_blur=%d\n", amr::speed_blur);
-        amr::vita::scene_half = flags.has("scene_half.flag");
+        amr::vita::scene_half = !flags.has("scene_half_off.flag");
         std::fprintf(file, "ME scene_half=%d\n", amr::vita::scene_half);
         amr::vita::scene_lamps = flags.has("scene_lamps.flag");
         amr::vita::scene_lamps_turned = flags.has("scene_lamps_turned.flag");
@@ -1497,7 +1496,7 @@ int main() {
         amr::vita::reflections_strong = amr::vita::reflections &&
             flags.has("reflections_strong.flag");
         if (amr::vita::reflections) std::fprintf(file, "ME reflections_strong=%d\n", amr::vita::reflections_strong);
-        amr::vita::bloom = flags.has("bloom.flag");
+        amr::vita::bloom = !flags.has("bloom_off.flag");
         std::fprintf(file, "ME bloom=%d\n", amr::vita::bloom);
         amr::hit_pictures = amr::me_hit_pictures_enabled(&flags);
         amr::near_focus = flags.has("near_focus.flag");
@@ -1518,12 +1517,12 @@ int main() {
         amr::vita::gpu_pipeline = flags.has("gpu_pipeline.flag");
         amr::vita::uber_post = flags.has("uber_post.flag");
         std::fprintf(file, "ME uber_post=%d\n", amr::vita::uber_post);
-        amr::vita::effects_cheap = amr::vita::uber_post || flags.has("effects_cheap.flag");
+        amr::vita::effects_cheap = amr::vita::uber_post || !flags.has("effects_cheap_off.flag");
         std::fprintf(file, "ME effects_cheap=%d\n", amr::vita::effects_cheap);
         amr::vita::keep_depth = flags.has("keep_depth.flag");
         std::fprintf(file, "ME keep_depth=%d\n", amr::vita::keep_depth);
         amr::vita::mid_flush_off = amr::vita::uber_post || flags.has("mid_flush_off.flag");
-        amr::vita::last_table = amr::vita::uber_post || flags.has("last_table.flag");
+        amr::vita::last_table = amr::vita::uber_post || !flags.has("last_table_off.flag");
         amr::vita::open_ui = flags.has("open_ui.flag");
         amr::vita::depth_when_read = amr::vita::uber_post || flags.has("depth_when_read.flag");
         std::fprintf(file, "ME mid_flush_off=%d last_table=%d open_ui=%d depth_when_read=%d\n", amr::vita::mid_flush_off,

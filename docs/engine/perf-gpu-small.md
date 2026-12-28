@@ -17,12 +17,12 @@ Each frame pays for work whose result nobody uses.
 4. The flash of the slow time counted as added light, and added light stores the depth of the scene. The flash never reads it.
 
 ## Change
-Each behind a file of its own, off by default:
+Each behind a file of its own. The table is on by default since g31 HD, the three others are off:
 
 | File | With it |
 |---|---|
 | `mid_flush_off.flag` | no flush before the end of the world scene |
-| `last_table.flag` | the table in video memory; the plain last pass reads it in 8 bits per channel |
+| none; `last_table_off.flag` turns it off | the table in video memory; the plain last pass reads it in 8 bits per channel |
 | `open_ui.flag` | HUD, menus and texts use `tex_f_opaque` with the same blend |
 | `depth_when_read.flag` | the depth is stored for glare, haze, fog and death only, not for the flash alone |
 
@@ -39,15 +39,16 @@ A death over the added light still stores the depth, for its last pass reads it.
 
 ## Proof
 `me_transfer_last_table_in_8_bits_is_what_the_display_stores`: 200 random curves, 256 levels, three channels, no difference.
-It assumes that the GPU rounds to the nearest of 255 when it stores a colour. All files compile for the Vita. Not linked, not run.
+It assumes that the GPU rounds to the nearest of 255 when it stores a colour. The three that are off have not run on a console.
 
 ## Gain
 | Scene | Host | Vita |
 |---|---|---|
 | Each of the four | not measured | not measured |
+| The table, with four other switches | not measured | the [five switches together](perf-cheap-screen-effects.md#gain) |
 
 Compare with `gpu_measure.flag`, one file at a time.
 
 ## Limits and reuse
-If a picture with `last_table.flag` differs by one step, the rounding of the GPU is not the assumed one. Then only the place in
+If a picture differs by one step from that with `last_table_off.flag`, the rounding of the GPU is not the assumed one. Then only the place in
 video memory is worth keeping.

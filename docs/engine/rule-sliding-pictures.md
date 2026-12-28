@@ -32,7 +32,7 @@ is not complete, the fallback is the one of before.
 
 ### Moving the baked picture (R11)
 
-The still picture is the default. With `moving_surfaces.flag` the level vertex program transforms only
+By default since g31 HD (`moving_surfaces_off.flag`: still pictures) the level vertex program transforms only
 the diffuse UV. The cooker follows the selected expression inputs, preferring coverage over colour,
 and accounts for the repeats of both the source coordinate and the baked image. A Panner adds speed
 times world seconds, wrapped into one tile even for negative speeds. A Rotator turns about its own centre
@@ -51,9 +51,9 @@ offset before drawing ordinary translucency. The material can bend the view at z
 Opaque and Distortion have separate entries in the GPU timing file. World includes the resolve.
 
 ## Why it is safe
-Both flags default off. VSC and streamed level packs carry an optional `@uv1:` suffix in the material
+`distortion.flag` is off by default. VSC and streamed level packs carry an optional `@uv1:` suffix in the material
 string. Both readers restore the name before look and binding resolution. Older scenes keep their
-original programs. With the flags off the Vita skips decoding the field and retains no effect object.
+original programs. With both effects off the Vita skips decoding the field and retains no effect object.
 The renderer allocates the refraction targets on first visible use. The original scene runs when there
 is no eligible draw, no intermediate colour target, or fewer than two scenes free within the 16-scene limit.
 
@@ -119,9 +119,10 @@ The table gives absolute opacity error over 53,856 samples per time.
 | 4 | .012607 | .015281 | .303136 | 21,915 |
 
 The averaged image already differs at time zero. Moving the whole image increases the mean error at both later
-times. This measures material inputs before blending. It leaves screen-space parity unproven, so the switch stays off.
+times. This measures material inputs before blending. It leaves screen-space parity unproven, for which reason the switch was off until g31 HD.
 
 ## Limits and reuse
+- Time on the console: MEASURED only among the [five switches together](perf-cheap-screen-effects.md#gain).
 - One baked picture can follow only one transform. The six independently sliding layers of the chapter 2
   waterfall share a speed. The displacement bake uses a front-facing view with depth behind the surface
   and a shared UV for all channels. It omits per-pixel view and depth corrections at refracted edges.
