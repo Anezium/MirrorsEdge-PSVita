@@ -125,6 +125,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Play a sound without reading it on the game thread](perf-sound-read-thread.md) | engine | host-proven | Frame 1702 of the Office window on the Vita read a music wave of 1,612,520 bytes on the game thread. |
 | [Play asks the heap for its numbers only when somebody wants them](perf-heap-log-on-demand.md) | engine | host-proven | Frames that show a new level, and one frame a minute, were longer than their work explains. |
 | [Prefetch actors without changing callback order](perf-actor-prefetch.md) | engine | host-proven | The Rooftop tape ended with 4,414 actors. |
+| [Prefetch distortion fields and reuse surface programs](perf-distortion-and-reflections.md) | engine | host-proven | Four draws on Avenue bound the same displacement field four times and shared one set of buffers with the preceding frame. |
 | [Prepare the next levels only in the room that a frame has left](perf-elastic-preparation.md) | engine | proposed | In the trial of the whole Flight route the streaming took 4.9 ms of the mean late frame. |
 | [Read an array of plain numbers in one go](perf-plain-number-arrays.md) | engine | host-proven | The preparation of a level can only stop between two objects. |
 | [Read an effect once for its clock and its picture](perf-particle-read-once.md) | engine | host-proven | On the console `ParticleSystemComponent.SetTemplate` took 32.9 ms for four calls in one tick of the Office fight, and 41.8 ms for one call in the tunnels. |
@@ -142,7 +143,6 @@ Inside a kind, what any UE3 game can use comes first.
 | [Remove a level in one pass over the native tables](perf-level-removal-set.md) | engine | host-proven | Removing a level took up to 52.8 million host instructions on the Flight route. |
 | [Replace a hot script function by C++ only when its bytecode is recognised](perf-vm-verified-fast-bodies.md) | engine | host-proven | A few small script functions run hundreds of times per frame, for example the predicates that ask whether a bot is walking or whether input is ignored. |
 | [Retire streamed GPU submissions by bank](perf-gpu-pipeline.md) | engine | proposed | The render owner already overlaps skinning and LOD selection with the preceding picture. |
-| [Reuse distortion fields and reflection programs across consecutive draws](perf-distortion-and-reflections.md) | engine | host-proven | Four draws on Avenue bound the same displacement field four times and shared one set of buffers with the preceding frame. |
 | [Reuse mover transforms and level indices](perf-mover-bindings.md) | engine | host-proven | E3 synchronizes 221 bindings every snapshot. |
 | [Reuse ordered object offsets when copying animation trees](perf-template-offsets.md) | engine | host-proven | Each bot can copy a large animation graph while its factory tick is still running. |
 | [Reuse package bytes and avoid repeated work during chapter loads](perf-chapter-load-work.md) | engine | proposed | Loading a chapter and preparing later levels repeats file positioning, object lookups and audio list construction. |

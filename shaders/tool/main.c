@@ -262,6 +262,7 @@ int main(void) {
         compile_file("tex_mirror_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_move_lit_v", SHARK_VERTEX_SHADER);
         compile_file("tex_move_vc_v", SHARK_VERTEX_SHADER);
+        compile_file("distort_add_v", SHARK_VERTEX_SHADER);
         compile_file("distort_add_f", SHARK_FRAGMENT_SHADER);
         compile_file("distort_apply_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_flare_v", SHARK_VERTEX_SHADER);

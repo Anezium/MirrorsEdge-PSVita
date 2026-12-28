@@ -14,6 +14,13 @@ void* operator new(size_t bytes) {
     if (void* p = std::malloc(bytes ? bytes : 1)) return p;
     throw std::bad_alloc();
 }
+// libstdc++ stable_sort uses the nothrow overload and ordinary sized delete.
+// Both allocation paths must use the same allocator under ASan.
+void* operator new(size_t bytes, const std::nothrow_t&) noexcept {
+    ++heap_calls;
+    return std::malloc(bytes ? bytes : 1);
+}
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, size_t) noexcept { std::free(p); }
 
@@ -61,29 +68,29 @@ int main() {
 
     // A skipped frame, a delayed fence and failure to acquire a spare must all be safe.
     DistortionBanks banks;
-    unsigned completed = 0, waits = 0, allocations = 0;
-    bool available = true;
+    unsigned completed = 0, waits = 0;
+    const auto before_banks = heap_calls;
+    banks.spare = true;
     const auto acquire = [&](unsigned serial) {
-        return banks.acquire(serial, completed, [&] { ++allocations; return available; },
-                             [&](unsigned reader) { ++waits; completed = reader; });
+        return banks.acquire(serial, completed, [&](unsigned reader) { ++waits; completed = reader; });
     };
-    assert(acquire(1) == 0 && !allocations);
-    assert(acquire(2) == 1 && allocations == 1 && !waits);
+    assert(acquire(1) == 0);
+    assert(acquire(2) == 1 && !waits);
     assert(acquire(3) == 0 && waits == 1 && completed == 1);
     completed = 3;
     assert(acquire(6) == 0 && waits == 1);
     banks = {};
-    available = false;
-    assert(acquire(7) == 0 && allocations == 1);
-    assert(acquire(8) == 0 && allocations == 2 && completed == 7);
-    assert(acquire(9) == 0 && allocations == 2 && completed == 8);
+    banks.spare = false;
+    assert(acquire(7) == 0);
+    assert(acquire(8) == 0 && completed == 7);
+    assert(acquire(9) == 0 && completed == 8);
 
     // At most two frames in flight. A frame without refraction must not
     // create a dependency on a bank that it never sampled.
     for (bool spare : {false, true}) {
-        available = spare;
-        allocations = waits = completed = 0;
+        waits = completed = 0;
         banks = {};
+        banks.spare = spare;
         unsigned last_read[2]{};
         for (unsigned frame = 1; frame <= 1000; ++frame) {
             if (frame > 2) completed = std::max(completed, frame - 2);
@@ -93,7 +100,7 @@ int main() {
             assert(last_read[bank] <= completed);
             last_read[bank] = frame;
         }
-        assert(allocations == 1);
+        assert(heap_calls == before_banks);
         assert(spare ? waits == 0 : waits == 715);
     }
 

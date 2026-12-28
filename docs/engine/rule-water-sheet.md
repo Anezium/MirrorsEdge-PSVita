@@ -23,7 +23,9 @@ With `--water-layers`, the cooker checks the material resource and three SM3 has
 the colour and the six panners. Batching preserves both UV sets and the normal. `Extract::append` remaps the base
 texture and every water image through one table for the material and its alternate looks. Loading resolves the
 local indices to resident slots. The opacity look names the new material slot, and each snapshot applies its final
-scalar to coverage in the colour and distortion passes.
+scalar to coverage in the colour and distortion passes. Both bind the four mask transforms to the vertex stage. The distortion
+fragment reads E, C, B and A from TEXCOORD4 through TEXCOORD7 and emits additive zero below the SM3 threshold.
+See [distortion costs and limits](perf-distortion-and-reflections.md).
 
 The recipe of a chapter package (`tools/deploy/recipes/chapter-cook.sh`) gives `--water-layers`. The first level with water makes
 the water programs and the two targets of the distortion. `moving_surfaces.flag` and `distortion.flag` are for the other

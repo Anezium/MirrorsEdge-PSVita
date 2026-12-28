@@ -1992,18 +1992,19 @@ bool Renderer::make_material_shaders(const SceneData& scene, LogFn log) {
         return false;
     }
 #ifdef ME_VITA
-    if (any([](const SceneMaterial& m) { return m.surface && m.surface->water; })) {
+    const bool water = any([](const SceneMaterial& m) { return m.surface && m.surface->water; });
+    if (water) {
         // The switches of the card, moving_surfaces and distortion, are for the other materials: water works without them.
         if ((!water_.vs && !create_water(log)) || !water_.fs[0] || !water_.fs[1]) {
             error_ = "missing water programs";
             return false;
         }
-        // Without the targets the water keeps its colour and bends nothing.
-        // Reserve both banks before the first frame, including a pipelined reader.
-        if (scene_target_ && water_bends && create_distortion() && pipe_ && !bend_.use.attempted) {
+    }
+    const bool fields = distortion && any([](const SceneMaterial& m) { return m.surface && m.surface->bends(); });
+    if (fields || (water && water_bends)) {
+        // Publish programs and both banks here. Drawing only selects a retired bank.
+        if (scene_target_ && !bend_.attempted && create_distortion() && pipe_)
             bend_.use.spare = create_distortion_bank(bend_.bank[1]);
-            bend_.use.attempted = true;
-        }
         // A streamed publication contains tables only. Its draws come from
         // the visible chunks later, when the LOD streams are uploaded.
         size_t draws = scene.draws.size();
@@ -5214,7 +5215,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 #ifdef ME_VITA
             // Clear glass can refract even when its own colour is invisible.
             if (consider && draw.index_count && material->surface &&
-                (material->surface->bends() || (material->surface->water && material->opacity() != 0))) {
+                ((distortion && material->surface->bends()) ||
+                 (water_bends && material->surface->water && material->opacity() != 0))) {
                 for (int state=mover;state<=last;++state) {
                     if (!shown(state)) continue;
                     // Loose scenes have per-draw bounds. The streams are checked below.
@@ -5290,13 +5292,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         surface_counts_.panes += unsigned(before);
         surface_counts_.clipped += unsigned(before - bend_.draws.size());
     }
-    const bool refract=consider && !bend_.draws.empty() && create_distortion();
+    const bool refract=consider && !bend_.draws.empty() && bend_.target;
     if (pipe_ && refract) {
-        bend_.active = bend_.use.acquire(frame_index_ + 1, finished_frames_, [&] {
-            const bool ready = create_distortion_bank(bend_.bank[1]);
-            if (log_) log_(ready ? "render: distortion double buffered" : "render: distortion single bank, waiting for reader");
-            return ready;
-        }, [&](unsigned reader) { ++surface_counts_.waits; wait_serial(reader); });
+        bend_.active = bend_.use.acquire(frame_index_ + 1, finished_frames_,
+            [&](unsigned reader) { ++surface_counts_.waits; wait_serial(reader); });
     }
     if (consider) begin_world(refract);
     const auto submit_reflection = [&](MirrorState& state, const SceneDraw& draw) {

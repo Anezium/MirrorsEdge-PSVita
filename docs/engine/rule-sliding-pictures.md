@@ -54,13 +54,13 @@ Opaque and Distortion have separate entries in the GPU timing file. World includ
 `distortion.flag` is off by default. VSC and streamed level packs carry an optional `@uv1:` suffix in the material
 string. Both readers restore the name before look and binding resolution. Older scenes keep their
 original programs. With both effects off the Vita skips decoding the field and retains no effect object.
-The renderer allocates the refraction targets on first visible use. The original scene runs when there
+The renderer prepares the refraction targets at material publication and submits only for visible fields. The original scene runs when there
 is no eligible draw, no intermediate colour target, or fewer than two scenes free within the 16-scene limit.
 
 ## Proof
 - In the PC SM3 reference shader cache the distortion mesh program at byte 834395 multiplies the vector
   by four, discards squared length below 0.1, clamps to signed 255 and packs the two signs at 1/255.
-  The screen shader at 111217684 adds (RG minus BA) times (0.25, -0.25) to the screen UV.
+  Below the length threshold the Vita writes zero into the additive pass. The screen shader at 111217684 adds (RG minus BA) times (0.25, -0.25) to the screen UV.
 - `me_material_graph_moves_the_baked_tile_only_on_the_world_clock` checks speed, a fixed input,
   an off-centre rotation and unequal tiling. `me_material_graph_world_motion_from_the_level` uses real
   chapter 1 and 2 graphs with `ME_MATERIAL_CAMPAIGN_PLAIN`. Its displacement inputs are known test texels.
