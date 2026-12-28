@@ -59,6 +59,9 @@ std::vector<View> read_views(const fs::path& path) {
         View v;
         if (!(row >> v.zone >> v.name >> v.eye[0] >> v.eye[1] >> v.eye[2] >> v.yaw >> v.pitch >> v.fov >> v.exposure >> v.gamma))
             fail(path.string() + ": bad row: " + line);
+        // Old camera paths start the material clock at zero.
+        double seconds;
+        if (row >> seconds) v.seconds = seconds;
         out.push_back(v);
     }
     if (out.empty()) fail("no camera");

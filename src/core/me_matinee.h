@@ -51,7 +51,8 @@ const AnimSequence* animtree_cached_sequence(Linker&, Object* clip, std::string&
 // route's displacement between rooftops lives on the root bone.
 class MeMatineeActor {
 public:
-    // Transparent helpers return a bind mesh for inspection but no live component.
+    // A transparent socket carrier still needs a pose for SetBase, but never a draw row.
+    bool pose_only() const { return pose_only_; }
     bool prepare(World& world, Object* actor, Object* component,
                  const std::vector<Object*>& tracks, std::string& error);
     void update(World& world);
@@ -84,6 +85,7 @@ private:
     static const Key& key_at(const std::vector<Key>& keys, float position);
     static float clock(const Key& key, float position, bool& looping);
     bool prepare_track(Linker& lk, Object* track, const std::vector<Object*>& channels, std::string& error);
+    bool pose_only_ = false;
     Object* component_ = nullptr;
     std::string level_;
     const Object* mesh_asset_ = nullptr;

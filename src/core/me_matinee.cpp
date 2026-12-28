@@ -206,9 +206,10 @@ std::vector<Object*> MeMatineeCast::clips(Object* actor, Object* track, const st
     std::vector<Object*> found;
     auto* component = apt::property(actor, "SkeletalMeshComponent").object();
     const auto* mesh = component ? me_cast_mesh(component) : nullptr;
-    // An unseen rig is only a place to hold on to. Its clips are not read.
+    // Socket parents can acquire children after streaming, through SeqAct_AttachToActor.
     const auto materials = size_t(std::max(0, apt::property(component, "Materials").array().num));
-    if (!mesh || (me_transparent_rig(component, materials) && !me_first_person_rig(mesh))) return found;
+    if (!mesh || (me_transparent_rig(component, materials) && !me_first_person_rig(mesh) &&
+                  !apt::property(mesh, "Sockets").array().num)) return found;
     const auto keys = apt::property(track, "AnimSeqs");
     for (int i = 0; i < keys.array().num; ++i)
         if (auto* clip = track_clip(track, keys.element(i).field("AnimSeqName").as<Name>(PropKind::Name), mesh, tracks))
@@ -300,7 +301,8 @@ bool MeMatineeActor::prepare(World& w, Object* actor, Object* component,
     }
     auto* mesh = me_cast_mesh(component);
     if (!animtree_bind_pose(w.linker(), mesh, &mesh_, &error)) return false;
-    if (me_transparent_rig(component, mesh_.materials.size()) && !me_first_person_rig(mesh)) return true;
+    pose_only_ = me_transparent_rig(component, mesh_.materials.size()) && !me_first_person_rig(mesh);
+    if (pose_only_ && !apt::property(mesh, "Sockets").array().num) return true;
     component_ = component;
     level_ = actor->package->name();
     mesh_asset_ = mesh;
@@ -572,6 +574,7 @@ void MeMatineeActor::update(World& w) {
     for (const auto& [bone, local] : under_face_) pose_[bone] = local;
     under_face_.clear();
     pose_body(w);
+    if (pose_only_) return;
     const auto* face = animtree_faces(w.linker()).moves(w, component_, mesh_);
     if (!face || pose_.empty()) return;
     for (const auto& move : *face) {
