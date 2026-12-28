@@ -51,6 +51,7 @@
 #include "core/vm.h"
 #include "core/world.h"
 #include "me_one_map.h"
+#include "read_progress.h"
 #include "temp_dir.h"
 #include "test.h"
 
@@ -1919,7 +1920,8 @@ namespace {
 std::string words(const apt::Value& v) { return v.data ? str_get(*reinterpret_cast<const ScriptArray*>(v.data)) : std::string(); }
 
 // The sounds of the levels, as silent ones of the given length in seconds.
-AudioRuntime* silent_audio(Map& map, const std::string& folder, const std::function<float(Object*)>& seconds) {
+AudioRuntime* silent_audio(Map& map, const std::string& folder, const std::function<float(Object*)>& seconds,
+                           bool threaded = false) {
     std::vector<AudioAsset> waves;
     std::vector<uint8_t> bytes;
     for (auto* o : map.rt.linker.objects()) {
@@ -1934,7 +1936,8 @@ AudioRuntime* silent_audio(Map& map, const std::string& folder, const std::funct
     const auto saved = audio_options();
     AudioRuntimeOptions options;
     options.asset_dir = folder;
-    options.trace = options.level_trace = true;
+    options.trace = options.level_trace = !threaded;
+    options.threaded = threaded;
     audio_set_options(options);
     register_audio_natives(*map.rt.vm, *map.world);
     audio_set_options(saved);
@@ -2188,6 +2191,62 @@ TEST(me_set_music_track_for_the_pc_bench) {
     }
     std::fclose(out);
     std::fclose(none);
+}
+
+// A cold CrossFadeMusicTracks must complete its Kismet work while the card
+// is stopped. Resume the reader before the first output block is requested.
+TEST(me_crossfade_queues_cold_music_on_the_reader) {
+    const char *data = std::getenv("ME_SP01_DATA"), *plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain) {
+        amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
+        return;
+    }
+    const std::vector<std::string> levels = {"Edge_SB02_Mus", "Edge_SL01_Mus"};
+    Map map(levels[0] + "," + levels[1], data, plain);
+    World& w = *map.world;
+    amrtest::TempDir dir("me-crossfade-XXXXXX");
+    auto* audio = silent_audio(map, dir.path, [](Object*) { return 12.f; }, true);
+    CHECK(audio && audio->ready() && audio->mixer().feed());
+    if (!audio || !audio->ready() || !audio->mixer().feed()) return;
+    std::string why;
+    CHECK(w.kismet()->initialize(levels, &why));
+    std::vector<Object*> actions;
+    auto* reader = audio->mixer().feed();
+    reader->pause(true);
+    for (auto* o : std::vector<Object*>(map.rt.linker.objects())) {
+        if (!o || !o->cls || !o->props) continue;
+        if (names().str(o->cls->name) == "SeqAct_CrossFadeMusicTracks") actions.push_back(o);
+        if (names().str(o->cls->name) == "SeqEvent_RemoteEvent" &&
+            names().str(w.get_name(o, "EventName")) == "cops_spawning_elevator")
+            w.kismet()->activate_event(o, nullptr, nullptr);
+    }
+    Object* action = nullptr;
+    for (int tick = 0; tick < 90 && !action; ++tick) {
+        w.restore_checkpoint_clock(tick + 2, w.time() + 1. / 30.);
+        w.kismet()->tick(1.f / 30.f);
+        for (auto* op : actions)
+            if (audio->music_has_track(op)) action = op;
+    }
+    const auto pending = [&] {
+        for (const auto& key : audio->cold_waves())
+            if (audio->mixer().on_its_way(key)) return true;
+        return false;
+    };
+    CHECK(action && !w.get_bool(action, "bActive"));
+    // A stinger starts with the event too. Check the chase music itself.
+    CHECK(std::any_of(audio->cold_waves().begin(), audio->cold_waves().end(), [&](const auto& key) {
+        return key.find("chase_013") != std::string::npos && audio->mixer().on_its_way(key);
+    }));
+    CHECK_EQ(audio->stats().game_thread_reads, 0);
+    reader->pause(false);
+    CHECK(amrtest::wait_for_reads([&] { return !pending(); }));
+    audio->tick(1.f / 30.f);
+    audio->flush_output();
+    CHECK_EQ(reader->failures(), 0u);
+    CHECK(audio->stats().ima_blocks > 0);
+    CHECK_EQ(audio->stats().late_frames, 0u);
+    CHECK_EQ(audio->stats().errors, 0);
+    audio->shutdown_output();
 }
 
 // Two places of the first chapter. The policemen of the lift: the stinger of SeqAct_PlaySound plays to its end over the new

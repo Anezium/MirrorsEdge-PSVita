@@ -3,7 +3,7 @@ title: A short loop for the voices that only play
 kind: perf
 scope: engine
 status: host-proven
-commits: [aac989d4, 29250dbd, d5a004ef, b7ea9e05, 1e078e4a]
+commits: [aac989d4, 29250dbd, d5a004ef, b7ea9e05, 69d91929]
 files: [src/core/audio_runtime.cpp, src/core/audio_runtime.h, src/core/audio_data.cpp, tests/unit/test_audio_runtime.cpp]
 games: [Alice, Mirror's Edge]
 ---
