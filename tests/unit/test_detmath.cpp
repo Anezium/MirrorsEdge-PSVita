@@ -2,11 +2,20 @@
 // libm on the ranges the game's math uses, and the FP control helper must
 // leave denormals enabled. Runs on the host only (the test executable is host
 // built); the Vita uses the same detmath object in amr_core.
+#include <algorithm>
 #include <limits>
 
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#if defined(__SSE__) && defined(__GNUC__)
+#include <cpuid.h>
+#include <xmmintrin.h>
+#endif
 
 #include "core/detmath.h"
 #include "core/ue_math.h"
@@ -142,4 +151,63 @@ TEST(ue_sine_table_is_the_one_of_the_pc) {
     CHECK_EQ(hash, 0xe6f440501db56a65ull);
     CHECK_EQ(math.sin_u(16384), 1.f);
     CHECK_EQ(math.cos_u(32768), -1.f);
+}
+
+// The estimate of the PC game's unit vectors. The points are of the list measured on the processor of the recordings.
+TEST(inverse_sqrt_estimate_is_the_one_of_the_recordings) {
+    const auto bits = [](float v) { uint32_t u; std::memcpy(&u, &v, 4); return u; };
+    const auto number = [](uint32_t u) { float v; std::memcpy(&v, &u, 4); return v; };
+    const auto answer = [&](uint32_t u) { return bits(amr::detmath::inverse_sqrt_estimate(number(u))); };
+    CHECK_EQ(answer(0x3f800000), 0x3f7ff800u);
+    CHECK_EQ(answer(0x3f8007ff), 0x3f7ff800u);
+    CHECK_EQ(answer(0x3f800800), 0x3f7ff000u);
+    CHECK_EQ(answer(0x3f801000), 0x3f7fe800u);
+    CHECK_EQ(answer(0x407fffff), 0x3f000000u);
+    CHECK_EQ(answer(0x41800000), 0x3e7ff800u);  // 16
+    CHECK_EQ(answer(0x00800000), 0x5efff800u);  // 2^-126
+    CHECK_EQ(answer(0), 0x7f800000u);
+    CHECK_EQ(answer(1), 0x7f800000u);
+    CHECK_EQ(answer(0x80000000), 0xff800000u);
+    CHECK_EQ(answer(0x7f800000), 0u);
+    CHECK_EQ(answer(0xbf800000), 0xffc00000u);
+    CHECK(std::isnan(amr::detmath::inverse_sqrt_estimate(number(0x7fc00001))));
+    double worst = 0;
+    int far = 0;
+    for (uint32_t u = 0x00800000; u < 0x7f800000; u += 4093) {
+        const double x = number(u);
+        worst = std::max(worst, std::fabs(amr::detmath::inverse_sqrt_estimate(number(u)) * std::sqrt(x) - 1));
+        far = std::max(far, ulps(amr::detmath::refined_inverse_sqrt(number(u)), float(1 / std::sqrt(x))));
+    }
+    CHECK(worst < 0x1.2p-12);
+    CHECK(far <= 3);
+#if defined(__SSE__) && defined(__GNUC__)
+    // On the processor of the recordings the table is the instruction, for each step and exponent.
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    if (__get_cpuid(1, &a, &b, &c, &d) && ((a >> 8 & 15) + (a >> 20 & 255)) == 25 && ((a >> 4 & 15) | (a >> 12 & 240)) == 33) {
+        int wrong = 0;
+        for (uint32_t u = 0; u < 0x7f800000; u += 0x400) wrong += answer(u) != bits(_mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(number(u)))));
+        CHECK_EQ(wrong, 0);
+        std::printf("    compared with rsqrtss itself\n");
+    }
+#endif
+}
+
+// The PC game sets the x87 to 53 bits, which is a double. `long double` has 64 on a PC and 53 on the Vita, and the
+// estimates of an x86 processor are not there on the Vita: with one of them the same play ends elsewhere.
+TEST(core_sources_compute_the_same_on_each_processor) {
+    int files = 0, hits = 0;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(std::string(AMR_SOURCE_DIR) + "/src/core")) {
+        const std::string ext = entry.path().extension().string();
+        if (ext != ".cpp" && ext != ".h") continue;
+        std::ifstream file(entry.path(), std::ios::binary);
+        const std::string text{std::istreambuf_iterator<char>(file), {}};
+        ++files;
+        for (const char* word : {"long double", "_mm_rsqrt", "_mm_rcp"})
+            if (text.find(word) != std::string::npos) {
+                std::fprintf(stderr, "%s in %s\n", word, entry.path().string().c_str());
+                ++hits;
+            }
+    }
+    CHECK(files > 60);
+    CHECK_EQ(hits, 0);
 }

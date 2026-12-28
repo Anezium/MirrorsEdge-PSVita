@@ -1,5 +1,9 @@
 // Deterministic float math (detmath.h). See the header for why this exists.
 #include "detmath.h"
+#include "inverse_sqrt_table.h"
+
+#include <cstdint>
+#include <cstring>
 
 #ifndef AMR_DETMATH_STDLIB
 
@@ -381,3 +385,25 @@ uint64_t configure_fp() {
 }  // namespace amr
 
 #endif  // AMR_DETMATH_STDLIB
+
+namespace amr {
+namespace detmath {
+float inverse_sqrt_estimate(float x) {
+    uint32_t bits;
+    std::memcpy(&bits, &x, 4);
+    const uint32_t size = bits & 0x7fffffffu;
+    if (size > 0x7f800000u) bits |= 0x00400000u;                      // no number stays no number
+    else if (size < 0x00800000u) bits = (bits ^ size) | 0x7f800000u;  // a denormal counts as zero
+    else if (bits >> 31) bits = 0xffc00000u;
+    else if (size == 0x7f800000u) bits = 0;
+    else {
+        // Two exponents share the table. The other ones move the exponent of the answer by half as much.
+        const uint32_t moved = bits + 0x00800000u;
+        bits = 0x3f000000u + (uint32_t(kInverseRoots[(moved >> 11) & 8191u]) << 11) + (64u << 23) - (moved >> 24 << 23);
+    }
+    std::memcpy(&x, &bits, 4);
+    return x;
+}
+
+}  // namespace detmath
+}  // namespace amr

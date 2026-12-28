@@ -1534,10 +1534,10 @@ bool falls_down(Object* spec) {
 // UTdReachSpec::vf_148 (0x0123b7f0): he covers what is left after the edge in the time of the fall.
 Takeoff off_the_edge(World& w, Object* spec, float gravity) {
     const Vec3 a = w.get_vec(w.get_object(spec, "Start"), "Location"), b = w.get_vec(endpoint(spec), "Location");
-    const float twice = float((long double)(a.z - (long double)b.z) * -2);
-    const float seconds = float(std::sqrt((long double)twice / gravity));
-    const long double x = (long double)b.x - a.x, y = (long double)b.y - a.y;
-    const long double root = std::sqrt(y*y + x*x);
+    const float twice = float((double)(a.z - (double)b.z) * -2);
+    const float seconds = float(std::sqrt((double)twice / gravity));
+    const double x = (double)b.x - a.x, y = (double)b.y - a.y;
+    const double root = std::sqrt(y*y + x*x);
     const float span = float(root), edge = w.get_float(spec, "DropOffDistance");
     Vec3 way{float(x), float(y), 0};
     if (root > 1) {
@@ -1554,7 +1554,7 @@ std::optional<Takeoff> takeoff(World& w, Object* bot, Object* pawn, float gravit
     if (!count) return {};
     if (auto* path = w.get_object(bot, "CurrentPath"); path && apt::is_a(path, "TdReachSpec")) {
         const auto flat = [](Vec3 a, Vec3 b) {
-            const long double x = (long double)a.x - b.x, y = (long double)a.y - b.y;
+            const double x = (double)a.x - b.x, y = (double)a.y - b.y;
             return std::sqrt(x*x + y*y);
         };
         const Vec3 start = w.get_vec(w.get_object(path, "Start"), "Location");
@@ -1877,18 +1877,18 @@ Vec3 me_runner_velocity(World& w, Object* pawn, Vec3 v, float now, float gravity
     if (!started) {
         w.set_bool(pawn, "bIsAccelerating", true);
         const Vec3 at = w.get_vec(pawn, "Location");
-        const long double x = (long double)edge->at.x - at.x, y = (long double)edge->at.y - at.y;
+        const double x = (double)edge->at.x - at.x, y = (double)edge->at.y - at.y;
         const float speed = w.get_float(pawn, "VelocityMagnitude2D");
-        const float seconds = float(std::sqrt(y*y + x*x) / (((long double)speed + edge->speed)*.5f));
+        const float seconds = float(std::sqrt(y*y + x*x) / (((double)speed + edge->speed)*.5f));
         field("StartTime") = now;
-        field("EndTime") = float((long double)now + seconds);
+        field("EndTime") = float((double)now + seconds);
         field("StartValue") = speed;
         field("EndValue") = edge->speed;
         field("Value") = speed;
     }
     const float goal = field("EndValue");
     const float step = ease(now, field("StartTime"), field("EndTime"), field("StartValue"), goal);
-    if (std::fabs((long double)goal - step) < std::fabs((long double)goal - field("Value"))) field("Value") = step;
+    if (std::fabs((double)goal - step) < std::fabs((double)goal - field("Value"))) field("Value") = step;
     const float speed = field("Value");
     const Vec3 way = me_safe_normal(v);
     return {way.x*speed, way.y*speed, way.z*speed};

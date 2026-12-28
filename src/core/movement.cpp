@@ -1055,7 +1055,7 @@ RootMotionDrive take_root_motion(World& w, Object* pawn, float dt) {
     std::memcpy(mesh->props + atom->offset + translation->offset, &zero, sizeof zero);
     drive.accel_mode = mode == 3;
     drive.velocity_mode = mode == 1;
-    const long double x = drive.translation.x, y = drive.translation.y, z = drive.translation.z;
+    const double x = drive.translation.x, y = drive.translation.y, z = drive.translation.z;
     drive.magnitude = float(std::sqrt((x*x + y*y) + z*z) / dt);  // 00EFC573..00EFC5B5, rounded once
     return drive;
 }
@@ -1903,7 +1903,7 @@ struct TdPhysics {
                         v = brake_speed(v,dt,friction,1.f);
                     else {
                         if (vdot(a,a)>rate*rate) a = vmul(me_safe_normal(a),rate);
-                        const long double x = v.x, y = v.y, z = v.z;
+                        const double x = v.x, y = v.y, z = v.z;
                         const float speed = float(std::sqrt((y*y+x*x)+z*z));
                         v = vsub(v,vmul(vmul(vsub(v,vmul(dir,speed)),dt),friction));
                     }
@@ -1921,7 +1921,7 @@ struct TdPhysics {
         } else {
             // 012B3160..012B3194 keeps the product of the two factors in a register: it is rounded once, with the rate and with the limit.
             auto* active = current();
-            const long double scale = (long double)me_move_speed_scale(w, pawn, nullptr) * (active ? w.get_float(active, "SpeedModifier") : 1.f);
+            const double scale = (double)me_move_speed_scale(w, pawn, nullptr) * (active ? w.get_float(active, "SpeedModifier") : 1.f);
             const float rate = float(fields->accel_rate(w, pawn)*scale);
             limit = float(scale*limit);
             if (fields->b_force_max_accel(w, pawn) || fields->b_force_max_accel_one_frame(w, pawn)) {
@@ -2031,7 +2031,7 @@ struct TdPhysics {
     }
 
     static int azimuth(Vec3 n) {
-        return int(std::nearbyint(float(std::atan2((long double)n.y, (long double)n.x)*10430.2216796875f)));
+        return int(std::nearbyint(float(std::atan2((double)n.y, (double)n.x)*10430.2216796875f)));
     }
     void wall(float dt, int iteration, uint8_t original) {
         if (!slide_has_driver(w,pawn)) return;
@@ -2228,7 +2228,7 @@ struct TdPhysics {
                 }
             } else if (mode() != PHYS_Walking) {
                 // 012B7938. A script took the walk away at the wall before: up the slope, and no way down after it.
-                const long double x = delta.x, y = delta.y, z = delta.z;
+                const double x = delta.x, y = delta.y, z = delta.z;
                 h = move({delta.x,delta.y,float(std::sqrt((x*x+y*y)+z*z)*h.normal.z)+delta.z});
                 lowered = true;
             }
@@ -2252,14 +2252,14 @@ struct TdPhysics {
             auto along = vmul(part_along(delta,n),1-h.time);
             const auto along_dir = unit_zyx(along);
             if (dot_zyx(along_dir,me_safe_normal(delta)) > .707f) {
-                const long double x = delta.x, y = delta.y, z = delta.z;
+                const double x = delta.x, y = delta.y, z = delta.z;
                 along = vmul(vmul(along_dir,float(std::sqrt((x*x+y*y)+z*z))),1-h.time);
             }
             if ((along.x*delta.x+along.z*delta.z)+along.y*delta.y < 0) return lower();
             h = move(along);
             if (!side_allowed || h.time >= 1) return lower(); // 012B858A reads the time, not the slope: a floor she meets is a wall too
             const auto flat = me_safe_normal(along,true), facing_wall = me_safe_normal(h.normal,true);
-            if ((long double)flat.y*facing_wall.y+(long double)flat.x*facing_wall.x < -.707 && may_sidestep(h)) {
+            if ((double)flat.y*facing_wall.y+(double)flat.x*facing_wall.x < -.707 && may_sidestep(h)) {
                 const auto lateral = me_safe_normal(vsub(along,vmul(h.normal,dot_zyx(along,h.normal))),true);
                 blocked = !side_probe(vmul(lateral,-1),along,h,false,true);
             }
@@ -2292,11 +2292,11 @@ struct TdPhysics {
     // The part of a step that she did not go is given back. After a fall at a wall (012C02F7) the PC works with the length as a
     // float, at an edge (012C0610) with the offsets as floats.
     static float refund(float left, float step, Vec3 from, Vec3 to, Vec3 delta, bool at_wall) {
-        const long double x = delta.x, y = delta.y, z = delta.z;
-        long double size = std::sqrt((x*x+z*z)+y*y);
+        const double x = delta.x, y = delta.y, z = delta.z;
+        double size = std::sqrt((x*x+z*z)+y*y);
         if (at_wall) size = float(size);
         else if (size==0) return 0;
-        const long double dx = at_wall ? (long double)to.x-from.x : to.x-from.x, dy = at_wall ? (long double)to.y-from.y : to.y-from.y;
+        const double dx = at_wall ? (double)to.x-from.x : to.x-from.x, dy = at_wall ? (double)to.y-from.y : to.y-from.y;
         const auto fraction = std::sqrt(dy*dy+dx*dx)/size;
         return (1.f-(fraction>=1 ? 1.f : float(fraction)))*step+left;
     }
@@ -2315,7 +2315,7 @@ struct TdPhysics {
         const auto old_floor = floor();
         auto v = velocity(), a = fields->acceleration(w, pawn);
         const float heading = -vdot(me_safe_normal(old_floor,true),me_safe_normal(v,true));
-        const float grade = float(heading*std::sqrt(1.L-std::clamp(old_floor.z*old_floor.z,0.f,1.f)));
+        const float grade = float(heading*std::sqrt(1.-std::clamp(old_floor.z*old_floor.z,0.f,1.f)));
         const auto state = fields->movement_state(w, pawn);
         const bool sliding = state == 16 || state == 38 || state == 48;
         const auto scale = w.get_float(pawn,sliding ?
@@ -2377,7 +2377,7 @@ struct TdPhysics {
                     h.location = loc();
                 } else h = move(delta);
                 if (h.time < 1) {
-                    const long double x = delta.x, y = delta.y, z = delta.z;
+                    const double x = delta.x, y = delta.y, z = delta.z;
                     step_up(vmul(delta,1.f/float(std::sqrt((x*x+z*z)+y*y))),vmul(delta,1-h.time),h);
                     if (mode() == PHYS_Falling) {
                         end_sweeps();
@@ -2433,7 +2433,7 @@ struct TdPhysics {
             info.on_floor = support.time < 1 && support.normal.z >= walkable;
             if (info.on_floor) {
                 if (support.normal.z < .99f && friction*support.normal.z < 3.3f) {
-                    const long double g = me_pawn_gravity_wide(w,pawn);
+                    const double g = me_pawn_gravity_wide(w,pawn);
                     const Vec3 fall{0,0,float((g*dt/(2*std::max(.5f,friction)))*dt)};
                     const auto drift = vsub(fall,vmul(support.normal,vdot(fall,support.normal)));
                     // 012C02D1 writes over the contact that the next step up starts from.
@@ -2693,7 +2693,7 @@ struct TdPhysics {
             }
         }
         const auto v = velocity();
-        const auto xy = std::sqrt((long double)v.x*v.x+(long double)v.y*v.y);
+        const auto xy = std::sqrt((double)v.x*v.x+(double)v.y*v.y);
         const float speed = float(xy);
         float limit = w.get_float(pawn,"AccelRate")*control, cap = 0;
         if (xy<10 && control>0) limit += (10-speed)/dt;
@@ -2840,7 +2840,7 @@ struct TdPhysics {
         slide_material(h);
         const auto n = h.normal;
         const auto projected = vmul(n,(d.y*n.y+d.z*n.z)+d.x*n.x);
-        const long double x = d.x, y = d.y, z = d.z;
+        const double x = d.x, y = d.y, z = d.z;
         const float bias = push && std::abs(n.z)<.087f ? float(std::sqrt(x*x+y*y+z*z)*.01f) : 0;
         auto slide = vsub(vmul(vsub(d,projected),1-h.time),vmul(me_safe_normal(projected),bias));
         if (slide.z>0) slide.z = std::min(slide.z,(1-h.time)*d.z);
@@ -2927,7 +2927,7 @@ struct TdPhysics {
         }
         auto v = velocity();
         if (v.z>-160 && v.z<0) {
-            v.z = float(-80.L-std::sqrt((long double)v.x*v.x+(long double)v.y*v.y)*.7f);
+            v.z = float(-80.-std::sqrt((double)v.x*v.x+(double)v.y*v.y)*.7f);
             w.set_vec(pawn,"Velocity",v);
         }
         if (left>.01f && iteration<8) dispatch(left,iteration);
@@ -3629,10 +3629,10 @@ bool me_check_valid_floor(World& w, Object* pawn, Vec3 direction, Vec3 normal, b
     const float scale = 1.f/major(direction);
     const auto planar = me_safe_normal(normal,true);
     const auto radius = td.shape.radius;
-    const auto slope = std::sqrt((long double)(normal.x*normal.x+normal.y*normal.y));
+    const auto slope = std::sqrt((double)(normal.x*normal.x+normal.y*normal.y));
     auto foot = pos;
     foot.z -= td.shape.half_height;
-    foot.z = float(foot.z - (1.L/(major(planar)==0 ? 1.f : major(planar))/normal.z*radius)*slope);
+    foot.z = float(foot.z - (1./(major(planar)==0 ? 1.f : major(planar))/normal.z*radius)*slope);
     foot.z -= 4;
     Vec3 offset{};
     auto diameter = [&](Vec3 axis) {
@@ -3652,7 +3652,7 @@ bool me_check_valid_floor(World& w, Object* pawn, Vec3 direction, Vec3 normal, b
             const auto across = me_safe_normal(vsub(first.normal,second.normal),true);
             if (!(vdot(vsub(first.location,second.location),across)<20)) return false;
             const auto distance = [&](Vec3 p) {
-                const long double x = (long double)pos.x-p.x, y = (long double)pos.y-p.y;
+                const double x = (double)pos.x-p.x, y = (double)pos.y-p.y;
                 return std::sqrt(x*x+y*y);
             };
             const auto front = distance(first.location), back = distance(second.location);
@@ -3667,13 +3667,13 @@ bool me_check_valid_floor(World& w, Object* pawn, Vec3 direction, Vec3 normal, b
             // 012B65CF uses the original scaled diameter, not the
             // vector to the hit (which includes the component pullback).
             const auto unit = me_safe_normal(span,true);
-            gap = std::abs(float(((long double)unit.x*near_distance)*out.x+
-                                 ((long double)unit.y*near_distance)*out.y));
+            gap = std::abs(float(((double)unit.x*near_distance)*out.x+
+                                 ((double)unit.y*near_distance)*out.y));
             if (vdot(diff,out)>0) gap = -gap;
         }
         // 012B67CF/012B6A0E use the major component and its complement.
         const float u = major(out);
-        const auto reach = (1.L+std::sqrt(1.L-std::min(u*u,1.f))*u*.8284270167350769f)*radius+2;
+        const auto reach = (1.+std::sqrt(1.-std::min(u*u,1.f))*u*.8284270167350769f)*radius+2;
         offset = vmul(out,std::max(0.f,float(reach-gap)));
         return true;
     };

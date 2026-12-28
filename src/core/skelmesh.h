@@ -111,9 +111,6 @@ struct SkelSection {
     uint32_t index_count = 0;
 };
 
-// 1/sqrt as the PC gets it: an estimate and one step of Newton. The Vita starts from its own root.
-float refined_inverse_sqrt(float q);
-
 // The triangles of one bone, in the space of the bone, with the tree that the PC cooked over them
 // (UE3's FPerPolyBoneCollisionData). A shot tests them for the bones that PerPolyCollisionBones names.
 struct BoneTriangles {

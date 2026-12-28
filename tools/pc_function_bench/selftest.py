@@ -97,7 +97,11 @@ uc.emu_start(at + 0x100, at + 0x100 + len(program))
 mantissa = struct.unpack('<Q', uc.mem_read(at + 16, 8))[0]
 check('x87 rounds to 53 bits, as in the game', not m.fail and mantissa & 0x7FF == 0 and mantissa == int(math.ldexp(1 / 3, 65)), hex(mantissa))
 
-if not pcfn.reference_estimate:
+if pcfn.reference_estimate:
+    some = [bits(x) for x in (1., 1.5, 2., 3.9999998, 7.3, 1e-20, 1e30)] + [0x3F800000 + 997 * k for k in range(16000)]
+    wrong = [v for v in some if pcfn.measured_root(v) != pcfn.reference_estimate(v, 1)]
+    check('the table of the game is rsqrtss of the reference processor', not wrong, f'{len(wrong)} of {len(some)}')
+else:
     print(f'skip  the two estimates of the processor: they need {bench.WORK / "estimate.dll"}')
     print(f'{len(bad)} wrong')
     sys.exit(1 if bad else 0)

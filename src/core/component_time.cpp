@@ -15,7 +15,7 @@ bool check_parts_slow = false;
 #endif
 
 ComponentTimes::ComponentTimes(const Vec3& d, bool ray) {
-    using X = long double;
+    using X = double;
     const X x = d.x, y = d.y, z = d.z;
     // 0x00dbb00e, 0x00f0dc28 and 0x00f0c8e4: the smaller of one unit and a tenth of the way.
     const auto flat = [](X square) {
@@ -27,7 +27,7 @@ ComponentTimes::ComponentTimes(const Vec3& d, bool ray) {
     body = flat((x * x + z * z) + y * y);
     const X square = (z * z + y * y) + x * x, distance = std::sqrt(square);
     brush = flat(square);
-    bsp = ray ? float(.5L / distance) : brush;
+    bsp = ray ? float(.5 / distance) : brush;
     // 0x00dbb52b..0x00dbb5fc, the triangles of a mesh: up to four units.
     const X low = .1f / distance;
     const float high = float(4.f / distance), value = .1f >= low ? .1f : float(low);

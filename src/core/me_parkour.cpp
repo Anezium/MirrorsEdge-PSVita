@@ -1,4 +1,5 @@
 #include "me_parkour.h"
+#include "detmath.h"
 #include "host_checks.h"
 #include "perf.h"
 #include "me_sp01.h"
@@ -6,9 +7,6 @@
 
 #include <algorithm>
 #include <cmath>
-#if defined(__SSE__)
-#include <xmmintrin.h>
-#endif
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -433,7 +431,7 @@ using me_trace::movement_hit;
 
 // PC scalar helpers shared by UTdMove and TdPhysicsMove. Preserve the
 // instruction-specific sum order, ties and unordered branch directions.
-using Extended = long double;
+using Extended = double;
 constexpr float kRadians = 0.01745329238474369f;
 constexpr float kDiagonal = 0.8284270167350769f;
 float pc_min(float a, float b) { return b >= a ? a : b; }
@@ -462,19 +460,10 @@ Vec3 axis(Rot3 r, int i = 0) {
     return {m[i][0], m[i][1], m[i][2]};
 }
 
-float pc_inv_sqrt(float q) {
-#if defined(__SSE__)
-    const float rs = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(q)));
-#else
-    const float rs = 1.f / detmath::sqrt(q);
-#endif
-    return (3.f - ((rs*q)*rs)) * (rs*.5f);
-}
-
 Vec3 pc_normal(Vec3 v, float q) {
     if (q == 1.f) return v;
     if (1.e-8f > q) return {};
-    return times(v, pc_inv_sqrt(q));
+    return times(v, detmath::refined_inverse_sqrt(q));
 }
 
 Vec3 pc_safe_normal(Vec3 v, bool zyx_order) {
@@ -485,14 +474,14 @@ Vec3 pc_flat_normal(Vec3 v) {
     const float q = v.y*v.y + v.x*v.x;
     if (q == 1.f && v.z == 0.f) return v;
     if (1.e-8f > q) return {};
-    const float s = pc_inv_sqrt(q);
+    const float s = detmath::refined_inverse_sqrt(q);
     return {v.x*s, v.y*s, 0.f};
 }
 
 Extended support_radius(Vec3 n, float radius, bool feet) {
     const float m = pc_max(std::fabs(n.x), std::fabs(n.y)), q = m*m;
     const float clamped = feet ? (q < 1.f ? q : 1.f) : (q >= 1.f ? 1.f : q);
-    return (1 + std::sqrt(1.L - clamped)*m*kDiagonal)*radius;
+    return (1 + std::sqrt(1. - clamped)*m*kDiagonal)*radius;
 }
 
 // Local UTdMove::MovementTrace helper (PC 0x011f3f40): saves and enables
@@ -1067,7 +1056,7 @@ float extent_excess(World& w, Object* pawn, float base) {
     auto n = pc_flat_normal(w.get_vec(pawn, "MoveNormal"));
     if (n.x * n.x + n.y * n.y < 1e-8f) n = pc_flat_normal(axis(w.get_rot(pawn, "Rotation")));
     const float m = pc_max(std::fabs(n.x), std::fabs(n.y)), q = m * m;
-    return float(std::sqrt(1.L - (q >= 1.f ? 1.f : q)) * m * base * kDiagonal);
+    return float(std::sqrt(1. - (q >= 1.f ? 1.f : q)) * m * base * kDiagonal);
 }
 
 void calculate_relative_extent(Vm& vm, Frame& f, Object* move, uint8_t* result) {
@@ -1227,7 +1216,7 @@ uint8_t wall_beside_or_ahead(World& w, Object* pawn, Object* move, uint8_t side,
         start.z = (step+pos.z)+2.f-body.z;
     } else {
         const float approach = (-wall.x*dir.x-wall.z*dir.z)-wall.y*dir.y;
-        auto angle = [&](const char* key) { return std::cos((90.L-w.get_float(move,key))*kRadians); };
+        auto angle = [&](const char* key) { return std::cos((90.-w.get_float(move,key))*kRadians); };
         if (angle("WallRunningForwardMinStartAngle")>approach ||
             approach>angle("WallRunningForwardMaxStartAngle")) return 0;
         if (w.get_float(pawn,"bIllegalLedgeTimer")>0 && illegal()>.98f) return 0;
@@ -1246,7 +1235,7 @@ uint8_t wall_beside_or_ahead(World& w, Object* pawn, Object* move, uint8_t side,
     auto tangent = minus(offset,times(n,-float(std::abs(wide_dot(offset,n)))));
     if (!(dot3(tangent,facing)>0)) tangent = times(tangent,-1);
     const float q = dot3(tangent,tangent);
-    if (q>1.e-8f) tangent = times(tangent,pc_inv_sqrt(q));
+    if (q>1.e-8f) tangent = times(tangent,detmath::refined_inverse_sqrt(q));
     const auto inward = times(n,-1);
     Vec3 motion;
     if constexpr (Side) {
@@ -1646,7 +1635,7 @@ void adjust_grab(World& w, Object* pawn, Object* grab) {
     const auto n = pc_flat_normal(lip.normal);
     const auto basis = .0001 >= distance_xy(n, {}) ? times(pc_flat_normal(axis(rotation)), -1.f) : n;
     const float m = pc_max(std::fabs(basis.x), std::fabs(basis.y)), q = m*m;
-    const float extra = float(std::sqrt(1.L-(q >= 1 ? 1.f : q))*m*radius*kDiagonal);
+    const float extra = float(std::sqrt(1.-(q >= 1 ? 1.f : q))*m*radius*kDiagonal);
     lip.edge.z -= w.get_vec(grab, "GrabDesiredLedgeOffset").z;
     const auto target = plus(lip.edge, times(n, extra+radius));
     w.set_vec(grab, "PreciseLocation", target);
@@ -2080,7 +2069,7 @@ Vec3 melee_offset(Rot3 r, Vec3 v) {
     rot_axes(r.pitch & 65535, r.yaw & 65535, r.roll & 65535, m[0], m[1], m[2]);
     const float trace = (m[0][0]+m[1][1])+m[2][2];
     if (trace > 0) {
-        const float inv = pc_inv_sqrt(trace+1.f);
+        const float inv = detmath::refined_inverse_sqrt(trace+1.f);
         scalar = (1.f/inv)*.5f;
         for (int i = 0; i < 3; ++i) {
             const int j = (i+1)%3, k = (j+1)%3;
@@ -2090,7 +2079,7 @@ Vec3 melee_offset(Rot3 r, Vec3 v) {
         int i = m[1][1] > m[0][0] ? 1 : 0;
         if (m[2][2] > m[i][i]) i = 2;
         const int j = (i+1)%3, k = (j+1)%3;
-        const float inv = pc_inv_sqrt(((m[i][i]-m[j][j])-m[k][k])+1.f);
+        const float inv = detmath::refined_inverse_sqrt(((m[i][i]-m[j][j])-m[k][k])+1.f);
         q[i] = (1.f/inv)*.5f;
         scalar = (m[j][k]-m[k][j])*(inv*.5f);
         q[j] = (m[i][j]+m[j][i])*(inv*.5f);
@@ -2104,7 +2093,7 @@ Vec3 melee_offset(Rot3 r, Vec3 v) {
 
 Vec3 normalized_in_place(Vec3 v) {
     const float q = dot3(v, v);
-    return q > 1.e-8f ? times(v, pc_inv_sqrt(q)) : v;
+    return q > 1.e-8f ? times(v, detmath::refined_inverse_sqrt(q)) : v;
 }
 
 Vec3 melee_direction(Vec3 delta, Vec3 forward) {
@@ -2490,7 +2479,7 @@ float landing_stretch(World& w, Object* move) {
         const float square = y*y + x*x;
         const float distance = detmath::sqrt(square);
         if (square > 1.e-8f) {
-            const float inverse = pc_inv_sqrt(square);
+            const float inverse = detmath::refined_inverse_sqrt(square);
             x *= inverse, y *= inverse, z *= inverse;
         }
         if (.8f > (y*way.y + z*way.z) + x*way.x) break;
@@ -2800,7 +2789,7 @@ void bot_vault_rotation(Vm& vm, Frame& f, Object* move, uint8_t* result) {
 // 004250E0. Too short to have a direction: it stays as it is.
 static Vec3 unit_or_same(Vec3 v) {
     const float q = (v.x*v.x + v.y*v.y) + v.z*v.z;
-    return q > 1.e-8f ? times(v, pc_inv_sqrt(q)) : v;
+    return q > 1.e-8f ? times(v, detmath::refined_inverse_sqrt(q)) : v;
 }
 
 // 0120ACC0. A policeman who strikes turns his body toward her, then keeps the direction.
@@ -2995,8 +2984,8 @@ static void update_leg_rotation(World& w, Object* pawn, float dt) {
         if (falling) dir = axis(rot);
         dir.z = 0;
         const float q = dir.x*dir.x + dir.y*dir.y;
-        if (q > 1.e-8f) dir = times(dir, pc_inv_sqrt(q));
-        const float angle = float(std::acos(std::clamp(Extended(dir.x), -1.L, 1.L))) * (dir.y > 0 ? 1 : -1);
+        if (q > 1.e-8f) dir = times(dir, detmath::refined_inverse_sqrt(q));
+        const float angle = float(std::acos(std::clamp(Extended(dir.x), -1., 1.))) * (dir.y > 0 ? 1 : -1);
         int target = pc_trunc(angle*32768.f*.3183098861837907f);
         const int delta = signed_yaw(wrap_sub(target, rot.yaw)), fudge = integer("LegAngleLimitFudge");
         const bool was = w.get_bool(pawn, "bGoingForward");
@@ -3068,11 +3057,11 @@ Object* me_current_move(World& w, Object* pawn) { return active_move(w, pawn); }
 Rot3 me_vector_rotation(Vec3 v) { return pc_rotation(v); }
 Object* me_move_at(World& w, Object* pawn, uint8_t state) { return move_at(w, pawn, state); }
 Vec3 me_normal(Vec3 v, float square) { return pc_normal(v, square); }
-float me_inv_sqrt(float square) { return pc_inv_sqrt(square); }
+float me_inv_sqrt(float square) { return detmath::refined_inverse_sqrt(square); }
 Vec3 me_safe_normal(Vec3 v, bool planar) { return planar ? pc_flat_normal(v) : pc_safe_normal(v, false); }
 Vec3 me_normalized(Vec3 v) {
     const float q = (v.x*v.x + v.y*v.y) + v.z*v.z;
-    return q > 1.e-8f ? times(v, pc_inv_sqrt(q)) : v;
+    return q > 1.e-8f ? times(v, detmath::refined_inverse_sqrt(q)) : v;
 }
 Vec3 me_safe_normal_zyx(Vec3 v) { return pc_safe_normal(v, true); }
 
@@ -3207,11 +3196,11 @@ void me_walk_off_ledge(World& w, Object* pawn) {
     set_move(w, pawn, 2, true);
 }
 
-long double me_pawn_gravity_wide(World& w, Object* pawn) {
+double me_pawn_gravity_wide(World& w, Object* pawn) {
     // ATdPawn::GetGravityZ (GOG 0x012b0e90) multiplies the actor/volume
     // gravity by TdPawn.GravityModifier (+0x4e8, default 1). Its answer stays on
     // the x87 stack, so a caller that goes on there does not round it first.
-    return (long double)(actor_gravity_z(w, pawn)) * w.get_float(pawn, "GravityModifier");
+    return (double)(actor_gravity_z(w, pawn)) * w.get_float(pawn, "GravityModifier");
 }
 float me_pawn_gravity_z(World& w, Object* pawn) { return float(me_pawn_gravity_wide(w, pawn)); }
 

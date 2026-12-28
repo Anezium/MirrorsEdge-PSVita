@@ -31,6 +31,16 @@
 namespace amr {
 namespace detmath {
 
+// What rsqrtss answers on the processor of the PC recordings, an AMD Ryzen 7 5800X. The instruction has 12 good bits and
+// gives other ones on an Intel processor, so the PC build takes this table too.
+float inverse_sqrt_estimate(float x);
+
+// 1/sqrt(x) as the compiler of the PC game writes it: the estimate and one Newton step, 1 or 2 last places from the root.
+inline float refined_inverse_sqrt(float x) {
+    const float root = inverse_sqrt_estimate(x);
+    return (3.f - ((root * x) * root)) * (root * .5f);
+}
+
 #ifdef AMR_DETMATH_STDLIB
 inline float sqrt(float x) { return std::sqrt(x); }
 inline double sqrt(double x) { return std::sqrt(x); }

@@ -29,7 +29,7 @@ The executable is read, never launched and never changed. This folder holds addr
 `PC_BENCH_EXE` and `PC_BENCH_CLASSES` name the program and the class list when they are not at their usual place.
 
 On a Mac the host program builds with the same target. The estimate library is needed only by a function that uses
-`rcpss` or `rsqrtss`, and those cases must run on the reference processor. `cases_anim.py` has the animation nodes.
+`rcpss`, and those cases must run on the reference processor. `cases_anim.py` has the animation nodes.
 
 ## A new case in five steps
 
@@ -68,7 +68,8 @@ its result changes with a field that the case does not name (all rows run again 
 ## The arithmetic
 
 x87 at 53 bits, to nearest, as the recorder read it in the game (`_controlfp` 0x0009001f). `rcpss` and `rsqrtss` are asked
-of the real processor, the Ryzen 7 5800X of the recordings.
+of the real processor, the Ryzen 7 5800X of the recordings. Without it, `rsqrtss` comes from the table of the game,
+measured on that processor (`src/core/inverse_sqrt_table.h`), and `rcpss` is a guess of 12 bits.
 
 ## What it does not prove
 

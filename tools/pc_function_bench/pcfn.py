@@ -175,21 +175,48 @@ class Stub:
 reference_estimate = None  # the instruction of the reference processor, where bench.py finds its library
 
 
+def _measured_roots():
+    """The answers of rsqrtss on the reference processor, as the game takes them (src/core/inverse_sqrt_table.h)."""
+    text = (pathlib.Path(__file__).resolve().parents[2] / 'src/core/inverse_sqrt_table.h').read_text(encoding='utf-8')
+    return [int(v) for v in text[text.index('] = {') + 5:text.index('};')].replace('\n', '').split(',') if v]
+
+
+ROOTS = _measured_roots()
+
+
+def measured_root(value):
+    """rsqrtss of the reference processor. Our code gives the same on each machine (detmath::inverse_sqrt_estimate)."""
+    size = value & 0x7FFFFFFF
+    if size > 0x7F800000:
+        return value | 0x00400000
+    if size < 0x00800000:
+        return value ^ size | 0x7F800000
+    if value >> 31:
+        return 0xFFC00000
+    if size == 0x7F800000:
+        return 0
+    moved = value + 0x00800000
+    return 0x3F000000 + (ROOTS[moved >> 11 & 8191] << 11) + (64 - (moved >> 24) << 23)
+
+
 def exact_estimate(value, root):
-    """rcpss and rsqrtss without the reference processor: the exact number, cut to the 12 bits that they give."""
+    """Without the reference processor: rsqrtss from the measured table, rcpss as the exact number cut to its 12 bits."""
+    if root:
+        return measured_root(value)
     x = struct.unpack('<f', struct.pack('<I', value))[0]
     if not 0 < x < math.inf:
-        raise BenchFailure('an estimate of a number that is not positive needs the reference processor')
-    return struct.unpack('<I', struct.pack('<f', x ** -.5 if root else 1 / x))[0] & 0xFFFFF800
+        raise BenchFailure('a reciprocal of a number that is not positive needs the reference processor')
+    return struct.unpack('<I', struct.pack('<f', 1 / x))[0] & 0xFFFFF800
 
 
 def our_estimate(value, root):
-    """The number that our own code puts in the place of the estimate (pc_inv_sqrt), rounded at each step."""
-    if reference_estimate:  # built for the reference processor, ours takes the real root as the PC does
+    """The number that our own code puts in the place of the estimate."""
+    if root:
+        return measured_root(value)
+    if reference_estimate:
         return reference_estimate(value, root)
-    x = np.uint32(value).view(np.float32)
     with np.errstate(all='ignore'):
-        return int((np.float32(1) / (np.sqrt(x) if root else x)).view(np.uint32))
+        return int((np.float32(1) / np.uint32(value).view(np.float32)).view(np.uint32))
 
 
 class Machine:
@@ -201,6 +228,9 @@ class Machine:
         self.layout, self.image = layout, image
         self.estimate_dll = estimate_dll
         self.md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
+
+    def has_reciprocal(self):
+        return any(i.mnemonic.startswith('rcp') for c in self.codes for i in c.estimates.values())
 
     def load(self, start, end, code=(), stubs=None):
         """`code` are the other functions that run for real, `stubs` the calls that we answer."""
@@ -243,10 +273,11 @@ class Machine:
         self.ranges.sort()
         self.range_starts = [a for a, _ in self.ranges]
         if any(c.estimates for c in self.codes):  # only then the reference processor is needed
-            self.guessed = not self.estimate_dll.exists()
+            library = self.estimate_dll.exists()
+            self.guessed = not library and self.has_reciprocal()
             if self.same_estimate:
                 self.guessed, self.estimate = False, our_estimate
-            elif self.guessed:  # good enough where a rounded angle follows, and the table says it
+            elif not library:  # a reciprocal is good enough where a rounded angle follows, and the table says it
                 self.estimate = lambda v, root: exact_estimate(v, root)
             else:
                 self.estimate = ctypes.CDLL(str(self.estimate_dll)).estimate

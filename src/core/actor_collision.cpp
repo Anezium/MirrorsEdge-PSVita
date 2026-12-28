@@ -4684,7 +4684,7 @@ bool shoot_bone_triangles(const BoneTriangles& triangles, const Mat4& bone, Vec3
     hit = {};
     hit.hit = true;
     hit.time = time;
-    hit.normal = square > 1e-8f ? vmul(n, refined_inverse_sqrt(square)) : Vec3{};
+    hit.normal = square > 1e-8f ? vmul(n, detmath::refined_inverse_sqrt(square)) : Vec3{};
     if (volume < 0.) hit.normal = {-0.f - hit.normal.x, -0.f - hit.normal.y, -0.f - hit.normal.z};
     return true;
 }

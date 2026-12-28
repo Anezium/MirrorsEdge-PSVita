@@ -450,7 +450,7 @@ def run_case(case, layout, image, count, sample=0):
     out.rows, out.worst, out.first, out.bad, out.natural_bad, out.natural = len(rows), {}, None, 0, 0, 0
     out.near = {}
     out.guessed = GUESSED if pc.m.guessed else ''
-    if case.same_estimate and not pcfn.reference_estimate and any(c.estimates for c in pc.m.codes):
+    if case.same_estimate and not pcfn.reference_estimate and pc.m.has_reciprocal():
         out.guessed = SAME_ESTIMATE
     for x, p, o in zip(rows, pc_rows, ours):
         nearer_sign(case, p, o)
@@ -512,8 +512,8 @@ def near_text(r):
 
 
 LISTED = 12
-SAME_ESTIMATE = 'rcpss and rsqrtss give both sides our own rounded root: their real last bits are not compared'
-GUESSED = 'rcpss and rsqrtss computed with 12 bits, not asked of the reference processor'
+SAME_ESTIMATE = 'rcpss gives both sides our own rounded number: its real last bits are not compared'
+GUESSED = 'rcpss computed with 12 bits, not asked of the reference processor'
 
 
 def largest(r):

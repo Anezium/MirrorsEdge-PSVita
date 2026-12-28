@@ -12,10 +12,6 @@
 #include <arm_neon.h>
 #endif
 
-#if defined(__SSE__)
-#include <xmmintrin.h>
-#endif
-
 #include "core/anim.h"  // read_cooked_body (generic tagged-list tail helper)
 #include "core/linker.h"
 #include "core/props.h"
@@ -986,15 +982,6 @@ bool enters_node(const BoneTriangles::Node& node, const float* start, const floa
 }
 }  // namespace
 
-float refined_inverse_sqrt(float q) {
-#if defined(__SSE__)
-    const float root = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(q)));
-#else
-    const float root = 1.f / detmath::sqrt(q);
-#endif
-    return (3.f - ((root * q) * root)) * (root * .5f);
-}
-
 bool BoneTriangles::line_check(Vec3 start, Vec3 end, float* time, Vec3* normal, int* material) const {
     const Vec3 along{end.x - start.x, end.y - start.y, end.z - start.z};
     const auto inverse_of = [](float x) { return x == 0.f ? 0.f : 1.f / x; };
@@ -1011,7 +998,7 @@ bool BoneTriangles::line_check(Vec3 start, Vec3 end, float* time, Vec3* normal, 
         Vec3 n = cross(minus(*corner[1], *corner[2]), minus(*corner[0], *corner[2]));
         const float square = dot(n, n);
         if (square != 1.f) {
-            const float scale = square < 1e-8f ? 0.f : refined_inverse_sqrt(square);
+            const float scale = square < 1e-8f ? 0.f : detmath::refined_inverse_sqrt(square);
             n = {n.x * scale, n.y * scale, n.z * scale};
         }
         const float plane = dot(*corner[0], n), from = dot(start, n) - plane, to = dot(end, n) - plane;

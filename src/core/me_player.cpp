@@ -278,7 +278,7 @@ void velocity_variables(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     auto& w = *vm.world;
     auto velocity = w.get_vec(pawn, "Velocity");
     auto update = [&](const char* magnitude, const char* direction) {
-        const long double x = velocity.x, y = velocity.y, z = velocity.z;
+        const double x = velocity.x, y = velocity.y, z = velocity.z;
         const auto magnitude_wide = std::sqrt((z*z+y*y)+x*x);
         const float speed = float(magnitude_wide);
         if (!(magnitude_wide > 1.e-8)) {

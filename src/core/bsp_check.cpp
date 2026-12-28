@@ -6,7 +6,7 @@
 namespace amr {
 namespace {
 
-using Extended = long double;  // where the PC keeps a term on the x87 stack
+using Extended = double;  // where the PC keeps a term on the x87 stack
 
 Vec3 cross(const Vec3& a, const Vec3& b) {
     return {b.z * a.y - b.y * a.z, b.x * a.z - a.x * b.z, a.x * b.y - b.x * a.y};
