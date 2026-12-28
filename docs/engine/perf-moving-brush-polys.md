@@ -23,7 +23,7 @@ Only non-static blocking volume instances in the same package qualify. Binding s
 The departure_dependencies_moving_brush case compares a cold bind with a staged bind, checks the tagged prefix, and compares all bytes before and after releasing the staged image.
 
 ## Gain
-On the host the 840-byte export took one 65,536-byte read during a cold bind and zero during the staged bind. Vita frame times have not been measured.
+Host measurement for the 840-byte export showed one 65,536-byte read during a cold bind and zero during the staged bind. Vita frame times have not been measured.
 
 ## Limits and reuse
 This applies to UE3 levels with a separate Polys export. A level can still exhaust the worker budget.
