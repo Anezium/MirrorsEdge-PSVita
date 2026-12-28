@@ -808,13 +808,16 @@ bool Streaming::register_exports(Linker& lk, std::unique_ptr<Package> p,
 }
 
 bool Streaming::bind_import(Linker& lk, size_t index, size_t i, bool batch, bool last,
-                            bool& synthesized_function, const Linker* base) {
+                            bool& synthesized_function, const Linker* base, Object** provider) {
     auto* pkg = lk.packages_[index].get();
     auto& L = lk.links_[index];
     if (L.imports[i]) return false;
     const ImportEntry& im = pkg->imports()[i];
     const std::string path = pkg->path_of(-int32_t(i) - 1);
     Object* o = base ? base->find_import(*pkg, im, path) : nullptr;
+    // Admission compares the live answer, including a miss or a placeholder
+    // that a private export supersedes below. Bound slots keep it on later passes.
+    if (provider) *provider = o;
     if (!o) o = lk.find_import(*pkg, im, path);
     // A startup import may have left a synthesized object first in
     // the path bucket. Prefer an actual matching export in the batch.
@@ -995,6 +998,8 @@ struct Streaming::Slice {
     // wait for it: then it is slice_, and is admitted as soon as it is complete.
     bool prediction = false, admitted = false, unbound = false;
     std::vector<Object*> capture, providers;
+    StreamProviders checked;
+    std::vector<size_t> kept;
     std::vector<size_t> meshes;
     size_t mesh_budget = 0;
     const Class* interp = nullptr;
@@ -1017,6 +1022,18 @@ struct Streaming::Slice {
 };
 
 #ifdef AMR_TEST_SWITCHES
+void Streaming::predict_imports_for_test(std::unique_ptr<Package> package,
+        const std::function<void(const std::vector<Object*>&, const std::vector<Object*>&)>& inspect) {
+    Slice job;
+    job.prediction = true;
+    job.index = state_.add_level(package->name(), package->name());
+    // Shells, outers, paths, then two passes over imports, including forward references.
+    unsigned units = unsigned(3 * package->exports().size() + 2 * package->imports().size());
+    job.incoming = std::move(package);
+    advance_private(job, units, 0);
+    inspect(job.providers, job.shadow.links_.front().imports);
+}
+
 // Start at the end of Gather without needing an installed map and mover.
 // The live request takes over this batch through the normal tick and gate.
 AsyncPackageLoader& Streaming::stage_mesh_batch_for_test(std::unique_ptr<Package> package) {
@@ -1098,16 +1115,18 @@ bool Streaming::rooted(const Slice& job) const {
     return live != lk_.package_objects_.end() && live->second == job.root;
 }
 
-bool Streaming::can_admit(const Slice& job) const {
-    if (!rooted(job)) return false;
-    // A drop can remove a path candidate. Reject a changed provider, including a miss.
-    if (!job.inst || !job.inst->same_defaults()) return false;
-    if (job.revision == lk_.binding_revision()) return true;
-    const auto& pkg = *job.pre.package;
-    for (size_t i = 0; i < job.providers.size(); ++i)
-        if (job.providers[i] != lk_.find_import(pkg, pkg.imports()[i], pkg.path_of(-int32_t(i)-1)))
-            return false;
-    return true;
+StreamProviders::Result Streaming::check_admission(Slice& job, uint64_t deadline) const {
+    if (!rooted(job) || !job.inst) return StreamProviders::Changed;
+    if (job.revision != lk_.binding_revision()) {
+        const auto& pkg = *job.pre.package;
+        const auto result = job.checked.check(lk_.binding_revision(), job.providers.size(), [&](size_t i) {
+            return job.providers[i] == lk_.find_import(pkg, pkg.imports()[i], pkg.path_of(-int32_t(i)-1));
+        }, [&] { return expired(deadline); });
+        if (result != StreamProviders::Same) return result;
+    }
+    // Script can write defaults without linking anything. Always test them
+    // together, after the last pause and before admitting the prediction.
+    return job.inst->same_defaults() ? StreamProviders::Same : StreamProviders::Changed;
 }
 
 // Finish a prediction for the level whose turn has come.
@@ -1281,7 +1300,9 @@ void Streaming::prepare_ahead() {
         // One retry per hint. Admission still checks the final bindings.
         if (next->option == Ahead::Refresh && next->phase == Slice::Ready && timed && units &&
             next->revision != lk_.binding_revision() && place(next)->wanted && !expired(wanted_deadline_)) {
-            if (can_admit(*next)) next->revision = lk_.binding_revision();
+            const auto checked = check_admission(*next, wanted_deadline_);
+            if (checked == StreamProviders::Pending) return true;
+            if (checked == StreamProviders::Same) next->revision = lk_.binding_revision();
             else {
                 next = unbind(*next);
                 next->prediction = true;
@@ -1675,7 +1696,10 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
         // Without a slice time the host counts records only, and a level must
         // arrive on the tick of a cold read. Real time knows no such debt.
         if (slice_us_) job.paced = false;
-        if (job.prediction && job.finished() && !can_admit(job)) restart_slice("changed provider");
+        // The paced host needs a rejected prediction's cold-read debt now.
+        // On the timed path the check below can resume without repeating it.
+        if (job.paced && job.prediction && job.finished() && check_admission(job, 0) == StreamProviders::Changed)
+            restart_slice("changed provider");
         if (slice_->paced && !held) return;
     }
     if (slice_->prediction && !rooted(*slice_)) restart_slice("package left");
@@ -1699,7 +1723,9 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions, bool 
         try {
             advance_private(*slice_, units, deadline);
             if (!slice_->finished()) return;
-            if (!can_admit(*slice_)) why = "changed provider";
+            const auto checked = check_admission(*slice_, deadline);
+            if (checked == StreamProviders::Pending) return;
+            if (checked == StreamProviders::Changed) why = "changed provider";
         } catch (const std::exception& e) {
             why = e.what();
         }
@@ -1872,6 +1898,10 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
         auto& pkg = *job.pre.package;
         auto& link = src.links_[0];
         auto& exports = link.exports;
+        // Resolve these once per batch. Do not retain live class pointers
+        // across a yield. Only private export numbers survive the batch.
+        const Class* late[3]{};
+        bool have_late = false;
         unsigned until_check = 0;
         while (units && job.phase < Slice::Ready) {
             const auto phase = job.phase;
@@ -1891,7 +1921,7 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
                 }
                 if (job.started && !mesh_worker_->poll_meshes(pkg, ahead && !model_)) break;
                 job.started = false;
-                if (!level_bodies) keep_late_bodies(pkg, exports);
+                if (!level_bodies) keep_late_bodies(pkg, job.kept);
                 job.next();
                 continue;
             }
@@ -1903,6 +1933,9 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
                     ++job.pass;
                     continue;
                 }
+                // Leave room for the work at the end of a pass (slot planning,
+                // field links or navigation). A fresh visit can always progress.
+                if (!model_ && units != allowance && expired(deadline)) break;
                 if (phase == Slice::Imports) {
                     if (std::find(link.imports.begin(), link.imports.end(), nullptr) != link.imports.end())
                         throw std::runtime_error("unresolved imports: " + name);
@@ -1924,17 +1957,20 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
                     if (count) navigation_us_ = double(clock() - begin) / double(count);
                 }
                 job.next();
+                // In particular, Instantiate must not inherit the remainder of
+                // Layout's 32 records. The replay clock charges records itself.
+                if (!model_) until_check = 0;
                 continue;
             }
             --units;
             if (model_) charge(Slice::label(phase), 1);
             size_t i = job.cursor++;
             if (phase == Slice::Imports) {
-                const bool bound = link.imports[i] != nullptr;
-                job.progress |= bind_import(src, 0, i, true, job.pass == 7, job.synthesized, &lk_);
-                if (job.prediction && !bound && link.imports[i]) {
+                const bool added = bind_import(src, 0, i, true, job.pass == 7, job.synthesized, &lk_,
+                                               job.prediction ? &job.providers[i] : nullptr);
+                job.progress |= added;
+                if (job.prediction && added) {
                     const auto* ref = link.imports[i];
-                    job.providers[i] = lk_.find_import(pkg, pkg.imports()[i], pkg.path_of(-int32_t(i)-1));
                     if (job.synthesized || (ref->lifetime & (kMayLeave | kMayDie | kHolder)))
                         throw std::runtime_error("transient import " + ref->path());
                 }
@@ -1991,6 +2027,18 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
                 if (o->kind == ObjKind::Object) job.inst->ensure(o, 0);
                 break;
             case Slice::Gather:
+                if (!level_bodies) {
+                    if (!have_late) {
+                        late[0] = lk_.find_class("Engine.Level");
+                        late[1] = lk_.find_class("Engine.Model");
+                        late[2] = lk_.find_class("Engine.StaticMesh");
+                        have_late = true;
+                    }
+                    for (auto* kind : late) if (kind && o->is_a(kind)) {
+                        job.kept.push_back(i);
+                        break;
+                    }
+                }
                 // Component references are now resolved. Only copy local
                 // export indices. The worker never sees an object pointer.
                 if (job.mesh_budget && o->kind == ObjKind::Object && o->props) {
@@ -2029,14 +2077,7 @@ bool level_bodies = std::getenv("ME_LEVEL_BODIES") != nullptr;
 // The objects of the level are complete, and nothing reads their tag lists again. A level made ahead waits for
 // minutes with them. The arrival reads three kinds of bodies more: the actor list of the level, the brush models
 // and the meshes that move. They stay, so that it reads nothing from the card that it did not read before.
-void Streaming::keep_late_bodies(Package& package, const std::vector<Object*>& objects) {
-    const Class* kinds[] = {lk_.find_class("Engine.Level"), lk_.find_class("Engine.Model"),
-                            lk_.find_class("Engine.StaticMesh")};
-    std::vector<size_t> kept;
-    for (size_t i = 0; i < objects.size(); ++i)
-        if (const auto* o = objects[i])
-            if (std::any_of(std::begin(kinds), std::end(kinds), [&](const Class* kind) { return kind && o->is_a(kind); }))
-                kept.push_back(i);
+void Streaming::keep_late_bodies(Package& package, const std::vector<size_t>& kept) {
 #if ME_HOST_CHECKS
     static const bool check = std::getenv("ME_CHECK_LATE_BODIES") != nullptr;
     if (check && !Package::late_body)
@@ -3149,7 +3190,10 @@ void Streaming::update_streaming(int frame) {
     took(act_us);
     settle_departures(slicing);
     took(left_us);
-    if (slicing && !detach_) prepare_ahead();
+    if (slicing) {
+        if (auto* k = world_.kismet()) k->prepare_music_banks(1024);
+        if (!detach_) prepare_ahead();
+    }
     if (slicing && long_tick_) package_diagnostics_.push_back(format(
         "stream held f%d us=%llu", frame_, (unsigned long long)(clock() + slice_us_ - slice_deadline_)));
     if (!actions.empty()) package_diagnostics_.push_back(format(

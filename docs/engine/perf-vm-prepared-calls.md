@@ -22,6 +22,11 @@ order, each with its offset and flags, then the locals to destroy, then the code
 out parameters lies on the script stack behind the locals. An out argument is evaluated in the
 slot of the parameter. Four-byte parameters come back in a register. A call allocates nothing.
 
+The header is aligned like the following parameter records. This keeps both the records and
+the owner pointers aligned on 64-bit hosts. A four-byte object operand can refer to an address
+below the base. Multiply the signed unit count by eight in pointer width when checking and
+reading it, since shifting a negative signed value is undefined in C++17.
+
 ## Why it is safe
 Only decoded script takes this way, and only to a decoded function. A callee writes into the variable of
 its caller, so each out argument is reported to `Vm::wrote` like any other store. When the argument is a
@@ -30,6 +35,10 @@ that is not marked as defined is left out: script skips it, although the engine 
 event (`Actor.PostBeginPlay`). The comparison found this case.
 
 ## Proof
+`vm_decoded_code_aligns_parameters_and_round_trips_negative_offsets` checks the layout and
+a negative displacement under UBSan. The [Flight window](../../reports/g30-gpu-gxm-strset/README.md)
+also exercises the default decoder on real function records.
+
 `tools/vm_compare.py`, original path of the program before the literal names against this one: no
 difference on Flight from Start to Plaza (seeds 1, 2 and 3), on the Office fight (three seeds),
 and on the starts of chapters 2 to 9. It was run again on the tree with the marked fields

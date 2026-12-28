@@ -697,6 +697,39 @@ TEST(instance_reads_arrays_of_plain_numbers_like_single_values) {
     parse_slow = chosen;
 }
 
+TEST(instance_archetype_cycle_keeps_distinct_objects_with_the_same_id) {
+    TaggedPackage t;
+    auto& b = t.b;
+    const auto cls = b.add_export(0, 0, 0, "Thing");
+    const auto count = b.add_export(t.intp, 0, cls, "Count");
+    const auto first = b.add_export(cls, 0, 0, "First");
+    const auto second = b.add_export(cls, 0, 0, "Second");
+    t.prop_field(count, 0, 1);
+    t.class_body(cls, 0, count, 0);
+    t.object_body(first, Bytes{});
+    Bytes values;
+    t.tag_with(values, "Count", "IntProperty", 0, [&] { values.i32(17); });
+    t.object_body(second, values);
+    Linker lk;
+    lk.add_package(Package::load("T", b.build(), nullptr));
+    CHECK(lk.link());
+    auto* a = lk.find("T.First");
+    auto* other = lk.find("T.Second");
+    CHECK(a && other);
+    if (!a || !other) return;
+    a->archetype = other;
+    other->archetype = a;
+    // Simulate an archetype with a private ordinal that names another live object.
+    const auto saved = other->id;
+    other->id = a->id;
+    InstanceStats stats;
+    CHECK(instantiate_all(lk, &stats));
+    other->id = saved;
+    CHECK_EQ(stats.objects, 2);
+    CHECK_EQ(int_at(a, "Count"), 17);
+    CHECK_EQ(int_at(other, "Count"), 17);
+}
+
 TEST(instance_skips_size_mismatch) {
     TaggedPackage t;
     PkgBuilder& b = t.b;
@@ -731,6 +764,50 @@ TEST(instance_skips_size_mismatch) {
         CHECK_EQ(int_at(o, "More"), 9);  // the stream stayed aligned
         struct_destroy(o->cls, o->props);
     }
+}
+
+TEST(me_property_index_inherits_without_repeating_slots) {
+    TaggedPackage t;
+    auto& b = t.b;
+    auto type = [&](const std::string& name, int32_t base, int fields) {
+        const auto cls = b.add_export(0, base, 0, name);
+        const auto cdo = b.add_export(cls, 0, 0, "Default__" + name, 0x200ull);
+        int32_t first = 0;
+        for (int i = fields; i-- > 0;) {
+            const auto field = b.add_export(t.intp, 0, cls, "Item" + std::to_string(i));
+            t.prop_field(field, first, 1);
+            first = field;
+        }
+        t.class_body(cls, base, first, cdo);
+        t.object_body(cdo, Bytes{});
+        return cls;
+    };
+    const auto parent = type("Parent", 0, 17);
+    const auto child = type("Child", parent, 0);
+    const auto middle = type("Middle", child, 0);
+    const auto derived = type("Derived", middle, 1);
+    type("Leaf", derived, 0);
+
+    Linker lk;
+    lk.add_package(Package::load("T", b.build(), nullptr));
+    CHECK(lk.link());
+    auto* parent_cls = lk.find_class("T.Parent");
+    auto* child_cls = lk.find_class("T.Child");
+    auto* middle_cls = lk.find_class("T.Middle");
+    auto* derived_cls = lk.find_class("T.Derived");
+    auto* leaf = lk.find_class("T.Leaf");
+    CHECK(parent_cls && child_cls && middle_cls && derived_cls && leaf);
+    if (!parent_cls || !child_cls || !middle_cls || !derived_cls || !leaf) return;
+    CHECK(!parent_cls->prop_index.empty());
+    CHECK_EQ(child_cls->prop_index.capacity(), size_t(0));
+    CHECK_EQ(middle_cls->prop_index.capacity(), size_t(0));
+    CHECK_EQ(leaf->prop_index.capacity(), size_t(0));
+    const auto key = names().make("Item0");
+    CHECK(parent_cls->find_prop(key) && middle_cls->find_prop(key) == parent_cls->find_prop(key));
+    CHECK(derived_cls->find_prop(key) && derived_cls->find_prop(key)->outer == derived_cls);
+    CHECK(leaf->find_prop(key) == derived_cls->find_prop(key));
+    CHECK(leaf->find_prop(names().make("Item16")) == parent_cls->find_prop(names().make("Item16")));
+    CHECK(!leaf->find_prop(Name{key.index, 1}));
 }
 
 TEST(instance_cdo_inherits_super_values) {

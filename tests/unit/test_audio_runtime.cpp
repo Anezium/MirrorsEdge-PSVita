@@ -705,6 +705,46 @@ TEST(audio_ima_decode_is_the_plain_algorithm) {
 }
 
 #ifdef AMR_TEST_SWITCHES
+TEST(audio_completed_fade_releases_the_per_sample_envelope) {
+    std::mt19937 dice(2738);
+    for (int round = 0; round < 128; ++round) {
+        const auto asset = make_asset("P", "loop", round % 2 ? 24000 : 44100, 1, 1543);
+        const auto pcm = tone(asset.sample_rate, asset.frames, 1, 100 + dice() % 1000, 17000);
+        std::vector<uint8_t> encoded;
+        CHECK(ima_encode(pcm.data(), asset.frames, 1, &encoded));
+        AudioPlan plan;
+        plan.pc_audio = true;
+        auto leaf = leaf_for(asset);
+        leaf.loop_count = 0;
+        leaf.pitch = .45f + float(dice() % 1400) / 1000.f;
+        plan.leaves.push_back(leaf);
+        AudioMixer mixers[2];
+        uint32_t ids[2];
+        const float high = .01f + float(dice() % 980) / 1000.f;
+        for (int k = 0; k < 2; ++k) {
+            mixers[k].add_asset(asset, encoded);
+            ids[k] = mixers[k].play(plan, "cue", "Default", nullptr, .8f, 1.f);
+            mixers[k].fade_in(ids[k], .007f, .73f);
+        }
+        for (int tick = 0; tick < 10; ++tick) {
+            const float dt = tick ? float(1 + dice() % 2400) / 48000.f : .02f;
+            for (int k = 0; k < 2; ++k) {
+                if (tick == 1 || tick == 6) mixers[k].modulate(ids[k], 0, 1.f, 1.f, high);
+                if (tick == 4) mixers[k].modulate(ids[k], 0, 1.f, 1.f, 1.f);
+                if (tick == 7) mixers[k].fade(ids[k], .012f, 0.f);
+                mixer_slow = k == 0;
+                const auto before = AudioMixer::frames_by_loop[2];
+                mixers[k].tick(dt);
+                if (k && tick > 0 && tick < 7) CHECK_EQ(AudioMixer::frames_by_loop[2], before);
+            }
+            mixer_slow = false;
+            CHECK(mixers[0].block() == mixers[1].block());
+            CHECK(mixers[0].playing(ids[0]) == mixers[1].playing(ids[1]));
+            for (bool right : {false, true}) CHECK(mixers[0].mixed(right) == mixers[1].mixed(right));
+        }
+    }
+}
+
 TEST(audio_mixer_short_loop_gives_the_same_bits) {
     std::mt19937 dice(7);
     const auto pick = [&](std::initializer_list<int> of) { return of.begin()[dice() % of.size()]; };

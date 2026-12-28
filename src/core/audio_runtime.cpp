@@ -1578,6 +1578,30 @@ static double mix_block(const int16_t* pcm, uint32_t first, double cursor, doubl
     return cursor;
 }
 
+// A filtered mono voice has one recurrence, shared by both ears and the
+// reverb send. Keep that recurrence in sample order inside a decoded block.
+// The caller handles the first filtered sample and all block/loop edges.
+template <bool kEcho>
+static double mix_low_mono(const int16_t* pcm, uint32_t first, double cursor, double step,
+                           float gl, float gr, float ge, float env, float pass, float& memory,
+                           float* __restrict left, float* __restrict right, float* __restrict echo, size_t n) {
+    float low = memory;
+    for (size_t i = 0; i < n; ++i) {
+        const uint32_t frame = uint32_t(cursor);
+        const float frac = float(cursor - double(frame));
+        const auto* at = pcm + (frame - first);
+        const float x = float(at[0]) / 32768.f, y = float(at[1]) / 32768.f;
+        const float sample = x + (y - x) * frac;
+        low += pass * (sample - low);
+        left[i] += low * gl * env;
+        right[i] += low * gr * env;
+        if constexpr (kEcho) echo[i] += (low + low) * (ge * env);
+        cursor += step;
+    }
+    memory = low;
+    return cursor;
+}
+
 void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, float* echo, size_t frames) {
     if (v.finished) return;
     if (!v.asset) {
@@ -1626,7 +1650,9 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, float* echo,
     const bool is_ima = v.is_ima;
     const bool vorbis_codec = a.codec == "vorbis";
     const double loop_end_d = double(loop_end);
-    const bool fading = v.fade_time > 0.0;
+    // A positive completed fade holds fade_to until the next command. Its
+    // duration stays set so that a later command can read the envelope.
+    const bool fading = v.fade_time > 0.f && (mixer_slow || v.fade_t < v.fade_time || v.fade_to <= 0.f);
     const bool contact = contacts_ && !v.started;
     const bool unheard = heard_ && !v.heard && (gl != 0.0f || gr != 0.0f);
     const bool sink = level_sink_ != nullptr || contact || unheard;
@@ -1670,13 +1696,14 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, float* echo,
     bool fresh = muffled && !v.muffled;
     v.muffled = muffled;
     // Nearly every voice: from sample to sample only the place in the wave changes.
-    bool plain = is_ima && !fading && !muffled && !sink && v.step > 0.0 && (a.channels == 1 || a.channels == 2) && !mixer_slow;
+    const bool plain = is_ima && !fading && !sink && v.step > 0.0 && !mixer_slow &&
+                       (a.channels == 1 || (a.channels == 2 && !muffled));
 #ifdef AMR_TEST_SWITCHES
     frames_by_loop[!is_ima ? 1 : fading ? 2 : muffled ? 3 : 0] += frames - start;
 #endif
     const float level = v.pc_audio ? clampf(v.fade_to, 0.f, max_envelope) : v.fade_to;
     for (size_t i = start; i < frames; ++i) {
-        if (plain && v.cursor >= 0.0 &&
+        if (plain && !fresh && v.cursor >= 0.0 &&
             (silent || (v.block_index == uint32_t(v.cursor) / block_frames && v.block.size() > vch))) {
             // As far as the next frame is in this block too, and the loop does not end.
             const uint32_t first = v.block_index * block_frames;
@@ -1687,6 +1714,10 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, float* echo,
             if (n) {
                 if (silent)
                     for (size_t k = 0; k < n; ++k) v.cursor += v.step;
+                else if (muffled)
+                    v.cursor = (echo ? mix_low_mono<true> : mix_low_mono<false>)(
+                        v.block.data(), first, v.cursor, v.step, gl, gr, ge, level, pass, v.low[0],
+                        out_l + i, out_r + i, echo ? echo + i : nullptr, n);
                 else
                     v.cursor = (a.channels == 1 ? echo ? mix_block<1, true> : mix_block<1, false>
                                                 : echo ? mix_block<2, true> : mix_block<2, false>)(
@@ -2658,6 +2689,10 @@ AudioRuntime::AudioRuntime(Linker& lk, World& world, Vm& vm) : lk_(lk), world_(w
 
 AudioRuntime::~AudioRuntime() = default;
 
+// Keep the one-time output setup out of the Cortex-A9 hot code.
+#ifdef __vita__
+[[gnu::cold]]
+#endif
 bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* error) {
     // ME streams instances only. If neither polled action class was linked,
     // no level can introduce one. Avoid rebuilding an empty table by walking
@@ -2760,6 +2795,18 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     if (test_request_) test_frame_ = options.test_frame;
     if (ready_ && !mixer_.configure_output(options.threaded, std::move(sink_)))
         world_.note_once("audio: mixer thread could not start; using inline output");
+    // Before the first submission, provision the full 100 ms output block
+    // including the bridge's catch-up frames (audio_reserve_frames). A dry
+    // Echo stays at rest until the first wet block.
+    if (ready_ && lk_.profile() == GameProfile::MirrorsEdge) {
+        auto& renderer = mixer_.output_->renderer;
+        constexpr size_t frames = 4800;
+        renderer.block_.reserve(2 * frames);
+        renderer.mix_l_.reserve(frames);
+        renderer.mix_r_.reserve(frames);
+        renderer.to_echo_.reserve(frames);
+        renderer.echo_ = std::make_unique<Echo>(mixer_.rate_);
+    }
     // The level trace needs every sample of a wave when it is requested.
     if (ready_ && options.threaded && mixer_.bank_ && !sound_inline && !options.level_trace &&
         !mixer_.start_feed(options.wait_for_sound))
@@ -3956,9 +4003,8 @@ bool AudioRuntime::preload_zone(unsigned zone) {
     if (!ready_ || !bank) return false;
     const auto label = "@warm." + std::to_string(zone);
     if (mixer_.feed_) {
-        // The reader makes the list and finds the room, also during play.
-        std::vector<std::string_view> found;
-        if (!bank->cue(label, found)) return false;
+        // Only the reader needs the wave list. A missing label keeps the old plan.
+        if (!bank->has_cue(label)) return false;
         for (const auto& plan : mixer_.warm_) plan->discard();
         mixer_.feed_->warm(label);
         return true;

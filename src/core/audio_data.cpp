@@ -1973,12 +1973,20 @@ bool AudioBank::find(std::string_view key, AudioAsset* out) const {
     return true;
 }
 
-template <class Keys>
-bool AudioBank::cue_keys(std::string_view label, Keys& keys) const {
+const uint8_t* AudioBank::cue_fields(std::string_view label) const {
     auto it = std::lower_bound(cues_.begin(), cues_.end(), label,
                                [](const Row& row, auto k) { return row.key < k; });
-    if (it == cues_.end() || it->key != label) return next_ && next_->cue_keys(label, keys);
-    const auto* p = it->fields;
+    return it != cues_.end() && it->key == label ? it->fields : nullptr;
+}
+
+bool AudioBank::has_cue(std::string_view label) const {
+    return cue_fields(label) || (next_ && next_->has_cue(label));
+}
+
+template <class Keys>
+bool AudioBank::cue_keys(std::string_view label, Keys& keys) const {
+    const auto* p = cue_fields(label);
+    if (!p) return next_ && next_->cue_keys(label, keys);
     for (uint32_t i = 0; i < word(p); ++i)
         keys.emplace_back(waves_[word(p + 4 + 4*i)].key);
     return true;

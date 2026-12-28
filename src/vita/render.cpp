@@ -2108,7 +2108,6 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
     }
     audit_frame_ = 0;
     scene_draws_ = scene.draws;
-    qualification_order_.prepare(qualification_ && !lod_options_.enabled ? scene_draws_.size() : 0);
     scene_bounds_.clear();
     if(qualification_
 #ifdef ME_VITA
@@ -2187,6 +2186,7 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
         if (log) log(error_.c_str());
         return false;
     }
+    prepare_scene_order(lod_options_.enabled ? lod_stream_.draws() : scene_draws_);
     if (log) {
         char phases[224];
         std::snprintf(phases, sizeof phases,
@@ -3546,12 +3546,12 @@ void Renderer::set_lamp(const me::PlacedLight& lamp, bool vertex_light, bool srg
 }
 
 SceGxmFragmentProgram* Renderer::material_fragment_program(int family, bool masked, int blend) const {
-    const bool hsr = hsr_opaque_ && !masked;
+    if (hsr_opaque_ && !masked) return (family == 1 ? *lit_ : hsr_[family]).patched[blend];
     SceGxmFragmentProgram* legacy[3][4] = {
         {fragment_opaque_, fragment_blend_, fragment_additive_, fragment_modulate_},
         {fragment_lit_opaque_, fragment_lit_blend_, fragment_lit_additive_, fragment_lit_modulate_},
         {fragment_char_opaque_, fragment_char_blend_, fragment_char_blend_, fragment_char_blend_}};
-    return hsr ? (family == 1 ? *lit_ : hsr_[family]).patched[blend] : legacy[family][blend];
+    return legacy[family][blend];
 }
 
 void Renderer::bind_material_fragment(int family, bool masked, int blend) {
@@ -4621,6 +4621,33 @@ void Renderer::draw_contacts(const ContactFrame& contacts, const float wvp[16]) 
     }
 }
 
+// Reserve before submission. One binding can contribute multiple copies of
+// each of its draws. Material replacements may change the bucket they use.
+void Renderer::prepare_scene_order(const std::vector<SceneDraw>& draws) {
+    size_t entries = draws.size();
+    const auto& movers = tables_.movers();
+    if (movers.size() > tables_.bindings().size()) {
+        for (const auto& d : draws) {
+            if (d.binding_index < 0 || size_t(d.binding_index) >= movers.size()) continue;
+            const auto copies = movers[size_t(d.binding_index)].count;
+            if (copies > 1) entries += copies - 1;
+        }
+    }
+    const size_t room = std::min({opaque_order_.capacity(), masked_order_.capacity(), blended_order_.capacity()});
+    if (entries > room) {
+        const auto capacity = std::max(entries, room * 3 / 2);
+        opaque_order_.reserve(capacity);
+        masked_order_.reserve(capacity);
+        blended_order_.reserve(capacity);
+    }
+#ifdef ME_VITA
+    if (distortion) bend_.draws.reserve(std::max(entries, room));
+#endif
+    if (qualification_ && !lod_options_.enabled) {
+        qualification_order_.prepare(draws.size());
+    }
+}
+
 void Renderer::prepare_lod(const Camera& camera) {
     if (!lod_options_.enabled || !context_) return;
     const uint64_t t0 = sceKernelGetProcessTimeWide();
@@ -4664,6 +4691,7 @@ void Renderer::retire_after_lod(uint64_t* wait_start) {
         lod_writes_.begin(retire, []() -> uint64_t { return sceKernelGetProcessTimeWide(); });
         levels_->upload(scene_draws_, draw_centroid_, &lod_writes_);
         lod_writes_.finish();
+        prepare_scene_order(scene_draws_);
         pipe_times_.indices.add(lod_writes_.copy_us());
         lod_prepared_ = true;
         return;

@@ -228,7 +228,8 @@ struct ParticleLife::Record {
     // A component can stay at the same relative rotation for thousands of
     // frames. Translation and scale still come from the live property blocks.
     Rot3 parent_rotation{}, local_rotation{};
-    bool axes_valid = false, absolute_rotation = false;
+    Vec3 translation{}, offset{};
+    bool axes_valid = false, absolute_rotation = false, offset_valid = false;
     Object* visual_mesh = nullptr;
     Name visual_socket;
     VisualPose visual_offset;
@@ -1376,7 +1377,9 @@ void ParticleLife::tick(float dt) {
     // The PC does not draw a hidden effect, and a level that is not visible has no components at all. The clock of a
     // hidden effect goes on when its actor ticks.
     if (config_.visual) for (const auto& group : order) {
-        const bool seen = world_.actor_render_visible(group.actor);
+        // No callback since ticks_actor checked liveness and level visibility.
+        // A static or tick-disabled actor can still be visible.
+        const bool seen = group.eligible || world_.actor_render_visible(group.actor);
         for (uint32_t serial : *group.serials) {
             Record* r = records_[serial].get();
             if (!r || !r->visual_published || !r->owner || !world_.is_live(r->owner)) continue;
@@ -1436,7 +1439,12 @@ void ParticleLife::tick_component(Record& r, float dt) {
         const bool rotated = !r.axes_valid || r.absolute_rotation != absolute ||
             std::memcmp(&r.local_rotation, &local, sizeof local) ||
             (!absolute && std::memcmp(&r.parent_rotation, &rotation, sizeof rotation));
-        if (!absolute && (translate || rotated)) rotation_axes(parent, rotation);
+        const auto translation = component.read<Vec3>(cp.Translation, PropKind::Struct);
+        // Only the rotated offset is reusable. Read the owner's location on every step.
+        // Compare bits so signed zero and NaN payloads cannot alias.
+        const bool changed = translate && (rotated || !r.offset_valid ||
+            std::memcmp(&r.translation, &translation, sizeof translation));
+        if (!absolute && (changed || rotated)) rotation_axes(parent, rotation);
         if (rotated) {
             rotation_axes(p, local);
             for (Vec3& axis : p.axes) axis = parent.normal(axis);
@@ -1445,9 +1453,12 @@ void ParticleLife::tick_component(Record& r, float dt) {
             r.absolute_rotation = absolute;
             r.axes_valid = true;
         }
-        p.origin = component.read<Vec3>(cp.Translation, PropKind::Struct);
-        if (translate)
-            p.origin = add(owner.read<Vec3>(op.Location, PropKind::Struct), parent.normal(p.origin));
+        if (changed) {
+            r.translation = translation;
+            r.offset = parent.normal(translation);
+        }
+        r.offset_valid = translate;
+        p.origin = translate ? add(owner.read<Vec3>(op.Location, PropKind::Struct), r.offset) : translation;
         const float s = component.real(cp.Scale, 1.f);
         p.scale = component.has(cp.Scale3D) ? mul(component.read<Vec3>(cp.Scale3D, PropKind::Struct), s) : Vec3{s, s, s};
         if (inherit_scale) p.scale = mul(p.scale, owner_scale);

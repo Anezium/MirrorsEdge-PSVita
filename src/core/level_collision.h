@@ -85,7 +85,7 @@ struct LevelCollisionWalk {
         std::array<Property*, 4> refs{};
         Property* array = nullptr;
     };
-    enum Phase { Start, Graph, Sources, Inputs, Done } phase = Start;
+    enum Phase { Start, Graph, Terrain, Sources, Inputs, Done } phase = Start;
     std::set<std::string> sources;
     std::unordered_map<const Class*, Props> properties;
     std::unordered_set<const Package*> visited_packages;
@@ -95,6 +95,8 @@ struct LevelCollisionWalk {
     const Package* target = nullptr;
     size_t cursor = 0;
     bool wide_indices = false;
+    // Named story images compare the complete key and never use a digest as a file name.
+    bool key_only = false;
     // The full-file fallback can span frames. Only a finished source
     // enters the shared cache. Dropping this walk releases its open file.
     struct SourceRead;

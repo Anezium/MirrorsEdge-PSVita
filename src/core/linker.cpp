@@ -36,10 +36,11 @@ inline uint32_t prop_slot_hash(uint64_t key) {
 }
 
 void build_prop_index(Struct* s) {
-    if (s->all_props.size() <= 16) return;
+    // Without declarations of its own the entire table belongs to the parent.
+    if (s->all_props.size() <= 16 || s->own_props.empty()) return;
     size_t cap = 16;
     while (cap < s->all_props.size() * 2) cap <<= 1;
-    s->prop_index.assign(cap, PropSlot{});
+    s->prop_index = std::vector<PropSlot>(cap);
     const size_t mask = cap - 1;
     // Reverse order: a subclass property that shadows a superclass one is
     // later in all_props and must win, as it did in the derived-first scan.
@@ -134,23 +135,24 @@ bool Object::is_a(const Class* c) const {
 
 Property* Struct::find_prop(Name n) const {
     if (perf::on) perf::bump(perf::kFindProp);
-    // Structs with more than 16 properties carry an open-addressed table built
-    // by build_prop_index at link time: two cache lines and one key compare in
-    // the common case, instead of a scan over the inherited property list.
-    if (!prop_index.empty()) {
-        const uint64_t key = name_key(n);
-        const size_t mask = prop_index.size() - 1;
-        size_t slot = prop_slot_hash(key) & mask;
-        for (;;) {
-            const PropSlot& e = prop_index[slot];
-            if (!e.prop) return nullptr;
-            if (e.key == key) return e.prop;
-            slot = (slot + 1) & mask;
+    // A table covers the complete ancestry. Until we reach one, search
+    // local declarations first so a shadowing field still wins.
+    for (const Struct* s = this; s; s = s->super) {
+        const auto& index = s->prop_index;
+        if (!index.empty()) {
+            const uint64_t key = name_key(n);
+            const size_t mask = index.size() - 1;
+            size_t slot = prop_slot_hash(key) & mask;
+            for (;;) {
+                const PropSlot& e = index[slot];
+                if (!e.prop) return nullptr;
+                if (e.key == key) return e.prop;
+                slot = (slot + 1) & mask;
+            }
         }
-    }
-    for (const Struct* s = this; s; s = s->super)
         for (Property* p : s->own_props)
             if (p->name == n) return p;
+    }
     return nullptr;
 }
 

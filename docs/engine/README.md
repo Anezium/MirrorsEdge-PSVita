@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 189)
+## Optimisations (`perf`, 193)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -42,6 +42,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Bind particle fields once and never create names while looking up](perf-particle-bindings.md) | engine | host-proven | The particle clock runs for each component on each tick, and spent its time searching fields by name and sorting. |
 | [Bind the shown levels without a copy of their texts](perf-level-bind-texts.md) | engine | host-proven | Each time a level appears or goes away, the frame that shows the change binds all the shown levels again. |
 | [Bound a guard's bodies from his hips before posing him](perf-skeletal-body-balls.md) | engine | host-proven | TdPawn.PlayFootStepSound casts a box and then a ray straight down for 80 units. |
+| [Bound the terrain scan and placement work when a level arrives](perf-streamed-collision-key.md) | engine | proposed | During a timed arrival the game thread could finish the last batch of the collision graph, search every export for terrain and start the source checks before yielding. |
 | [Build an animation tree from one row per node class](perf-anim-node-classes.md) | engine | host-proven | After [the copy plans](perf-object-copy-plan.md), the arrival of one guard still cost about 3.3 million host instructions in one tick. |
 | [Build the scenery list on the second skinning lane](perf-scenery-list-lane.md) | engine | host-proven | After the skin, the render thread chose the visible scenery clusters alone: 6 to 10 ms per frame in E3 (median, 22 December, no switch). |
 | [Cache fields needing destruction for the duration of a collection](perf-gc-owning-fields.md) | engine | host-proven | Collection repeatedly tests the entire class layout while freeing thousands of departing instances. |
@@ -144,6 +145,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Reuse distortion fields and reflection programs across consecutive draws](perf-distortion-and-reflections.md) | engine | host-proven | Four draws on Avenue bound the same displacement field four times and shared one set of buffers with the preceding frame. |
 | [Reuse mover transforms and level indices](perf-mover-bindings.md) | engine | host-proven | E3 synchronizes 221 bindings every snapshot. |
 | [Reuse ordered object offsets when copying animation trees](perf-template-offsets.md) | engine | host-proven | Each bot can copy a large animation graph while its factory tick is still running. |
+| [Reuse package bytes and avoid repeated work during chapter loads](perf-chapter-load-work.md) | engine | proposed | Loading a chapter and preparing later levels repeats file positioning, object lookups and audio list construction. |
 | [Reuse reference layouts when validating metadata for partial detach](perf-detach-reference-layout.md) | engine | host-proven | A streamed level with script fields stalls the game thread during departure. |
 | [Reuse the static geometry found by nearby sweeps](perf-collision-sweep-reuse.md) | engine | host-proven | A walking pawn makes many short sweeps at almost the same place in one frame: move, step up, step down, floor check, camera. |
 | [Run the hot Core operators inside the interpreter](perf-vm-inline-operators.md) | engine | host-proven | A script expression such as `a * b` or `x < y` went through an indirect native call. |
@@ -157,6 +159,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Sort opaque draws by GPU state and skip repeated binds](perf-gxm-state-sort.md) | engine | host-proven | A large scene has thousands of draws, 4,310 in one zone of Mirror's Edge, and each one set its programs, textures and uniforms again. |
 | [Sort out the parameters of a script function once](perf-vm-prepared-calls.md) | engine | host-proven | Script calls script about 600 times per tick in the Office fight of Flight. |
 | [Split the static scene in clusters with simpler versions for far away](perf-scene-lod-clusters.md) | engine | host-proven | PC and Xbox levels draw too many triangles and too many separate objects for the Vita: 802,283 triangles in 788 draws for one view of Alice W1. |
+| [Spread import and music bank checks across streaming ticks and reuse spawn layouts](perf-streaming-admission-work.md) | engine | proposed | A streamed arrival and a wave of actors can coincide with a crossfade. |
 | [Stop visibility rays on the first accepted world obstacle](perf-any-ray.md) | engine | host-proven | Bot sight, CanSeeByPoints and zero-extent FastTrace only ask whether the world blocks a segment. |
 | [Take a context and a call by name without a detour](perf-vm-context-and-name.md) | engine | host-proven | In the Office fight of Flight, scripts make about 300 calls to scripts and 230 calls to natives by name per tick. |
 | [Take the paths of a leaving zone out of the index one by one](perf-path-index-removal.md) | engine | host-proven | A level drop spent 12.6 of its 77.9 million instructions in the path index, although most paths stay. |
@@ -210,6 +213,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [The menus use the scenes that the maps hold, and give them back when they close](perf-menu-memory.md) | engine-in-game-file | host-proven | The real menus took 8.4 MB (COMPUTED for the console) more than no menus in the prologue, while the console has about 23 MB of heap left in Flight (`docs/FLIGHT_HEAP.md`). |
 | [Tick only the actors that have work, wake the others from the store](perf-awake-actors.md) | engine-in-game-file | vita-measured | About 540 actors of a level are not static. |
 | [Tick only the animation nodes that have weight](perf-idle-anim-nodes.md) | engine-in-game-file | host-proven | A tick of an AnimTree went through every node, in the order of the PC. |
+| [Visit awake animation nodes and clear pose weights in order](perf-animation-pose-walk.md) | engine-in-game-file | host-proven | The Mall and Factory fights spend more than half of the host animation samples in the walk of the nodes. |
 | [Cast the long line of the camera only when its answer can matter](perf-look-ahead.md) | game | vita-measured | Since [the game knows what is under the crosshair](rule-what-the-crosshair-sees.md), each tick casts a line of 10,000 units from the camera through every level. |
 | [Cook ordered audio warm plans for chapter zones](perf-zone-audio.md) | game | host-proven | The short E3 replay had no cold audio reads. |
 | [Retain the dummy gun mesh and reuse its local muzzle socket](perf-dummy-muzzle.md) | game | host-proven | An invisible shooter could decode a gun mesh on its first shot and evaluate a static socket every tick. |

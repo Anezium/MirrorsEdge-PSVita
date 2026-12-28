@@ -17,6 +17,8 @@ A tick of an AnimTree went through every node, in the order of the PC. Most node
 
 ## Change
 
+The [later walk](perf-animation-pose-walk.md) keeps the same wake rules and order with a byte per place. The bit operations below describe the original implementation.
+
 The walk keeps one bit per place of the tick order (`tick_due`). It visits the places that have the bit, in the same order.
 
 | The bit is | when |

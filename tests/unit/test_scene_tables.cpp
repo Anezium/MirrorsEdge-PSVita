@@ -5,12 +5,14 @@
 #include "vita/me_scene_material.h"
 #include "vita/scene_batch.h"
 #include "vita/scene_materials.h"
+#include "vita/scene_draw_order.h"
 #include "../../tools/packed_image.h"
 #include "../../tools/scene_chunk_cook.h"
 #include "test.h"
 #include "temp_dir.h"
 #include "../../tools/me_scene_writer.h"
 
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -63,6 +65,50 @@ SceneMaterial& add(SceneData& scene, const std::string& name, int image, uint32_
     m.texture_index = image;
     m.flags = flags;
     return m;
+}
+
+TEST(me_scene_order_matches_stable_sort_for_ties_movers_and_all_key_bits) {
+    uint64_t state = 17;
+    for (size_t count : {0, 1, 2, 191, 192, 193, 257, 2048, 2049}) {
+        for (uint64_t mask : {0ull, 1ull << 63, 0x7f00000000000000ull,
+                              0x00f0000ffffffff0ull, ~0ull}) {
+            std::vector<SceneDrawOrder> order;
+            for (size_t i = 0; i < count; ++i) {
+                if (i % 3 == 0) state = state * 6364136223846793005ull + 1;
+                // Several wearers of one body. The next draw may have the
+                // same material, but is never allowed to precede a wearer.
+                order.push_back({state & mask, uint32_t(i / 3), int32_t(i % 3)});
+            }
+            auto expected = order;
+            std::stable_sort(expected.begin(), expected.end(),
+                             [](const auto& a, const auto& b) { return a.key < b.key; });
+            sort_world_draws(order);
+            CHECK_EQ(order.size(), expected.size());
+            for (size_t i = 0; i < count; ++i) {
+                CHECK_EQ(order[i].key, expected[i].key);
+                CHECK_EQ(order[i].index, expected[i].index);
+                CHECK_EQ(order[i].mover, expected[i].mover);
+            }
+        }
+    }
+}
+
+TEST(me_scene_order_matches_stable_blending_for_decals_and_equal_depths) {
+    std::vector<SceneBlendOrder> draws;
+    for (uint32_t i = 0; i < 2048; ++i) {
+        for (int32_t mover = -1; mover < 3; ++mover)
+            draws.push_back({i % 5 == 0 ? INFINITY : float((i + mover) % 17), i, mover});
+    }
+    auto expected = draws;
+    std::stable_sort(expected.begin(), expected.end(),
+                     [](const auto& a, const auto& b) { return a.distance > b.distance; });
+    sort_world_draws(draws);
+    CHECK_EQ(draws.size(), expected.size());
+    for (size_t i = 0; i < draws.size(); ++i) {
+        CHECK_EQ(draws[i].distance, expected[i].distance);
+        CHECK_EQ(draws[i].index, expected[i].index);
+        CHECK_EQ(draws[i].mover, expected[i].mover);
+    }
 }
 
 TEST(scene_tables_surface_data_survives_reload_and_off_restores_every_byte) {

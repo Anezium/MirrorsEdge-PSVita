@@ -500,10 +500,11 @@ namespace {
 
 class Instancer {
 public:
-    Instancer(Linker& lk, InstanceStats* st) : lk_(lk), st_(st) {}
+    Instancer(Linker& lk, InstanceStats* st, bool rebuild = false)
+        : keep_built(rebuild), lk_(lk), st_(st), slots_(rebuild ? 0 : lk.objects().size()) {}
     void defaults_for(ScriptStruct* ss) { build_defaults(ss, 0); }
     bool ensure(Object* o, int depth);
-    bool keep_built = false;  // what has its values already is not built again
+    const bool keep_built;  // what has its values already is not built again
 
 private:
     bool build(Object* o, int depth);
@@ -520,7 +521,10 @@ private:
 
     Linker& lk_;
     InstanceStats* st_;
-    std::unordered_map<Object*, int> state_;  // 1 = in progress, 2 = done
+    // Full loads visit the linked slots in order. A small rebuild or an
+    // archetype outside that table still needs pointer identity.
+    std::vector<uint8_t> slots_;
+    std::unordered_map<Object*, uint8_t> other_;
     std::unordered_set<ScriptStruct*> done_defaults_;
     std::unordered_set<ScriptStruct*> visiting_;
 };
@@ -579,14 +583,12 @@ void Instancer::copy_from(const Struct* src_cls, const Struct* dst_cls, uint8_t*
 bool Instancer::ensure(Object* o, int depth) {
     if (!o || o->kind != ObjKind::Object) return false;
     if (keep_built && o->props) return true;
-    auto it = state_.find(o);
-    if (it != state_.end()) {
-        if (it->second == 2) return o->props != nullptr;
-        return false;  // already being built: an archetype cycle
-    }
-    state_[o] = 1;
+    auto& state = o->id < slots_.size() && lk_.object(o->id) == o ? slots_[o->id] : other_[o];
+    if (state == 2) return o->props != nullptr;
+    if (state == 1) return false;  // already being built: an archetype cycle
+    state = 1;
     const bool ok = build(o, depth);
-    state_[o] = 2;
+    state = 2;
     return ok && o->props != nullptr;
 }
 
@@ -830,8 +832,7 @@ bool instantiate_all(Linker& lk, InstanceStats* st, const std::function<void()>&
 }
 
 bool build_again(Linker& lk, const std::vector<Object*>& objects, InstanceStats* st) {
-    Instancer inst(lk, st);
-    inst.keep_built = true;
+    Instancer inst(lk, st, true);
     bool all = true;
     for (Object* o : objects) all = inst.ensure(o, 0) && all;
     return all;

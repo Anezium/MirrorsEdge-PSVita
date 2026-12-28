@@ -100,6 +100,15 @@ void timer_pop(Vm& vm, Frame& frame, Object* volume, uint8_t*) {
     vm.native_of(fn)(vm, iterator, volume, nullptr);
 }
 
+void add_timers(amrtest::Pkg& e, int actor) {
+    auto timer_data = e.new_export(e.struct_cls, actor, "TimerData");
+    e.write_struct(timer_data, {e.add_prop(timer_data, "bLoop", e.boolp),
+        e.add_prop(timer_data, "FuncName", e.namep), e.add_prop(timer_data, "Rate", e.floatp),
+        e.add_prop(timer_data, "Count", e.floatp), e.add_prop(timer_data, "TimerObj", e.objp)});
+    auto timer_inner = e.add_prop(0, "TimerInner", e.structp, 0, timer_data);
+    e.append_field(actor, e.add_prop(actor, "Timers", e.arrp, 0, timer_inner));
+}
+
 void synthetic(TouchBroadphaseMode mode, bool teardown = false) {
     amrtest::Pkg e, level;
     auto vec = e.add_struct("Vector", {e.floatp, e.floatp, e.floatp});
@@ -110,12 +119,7 @@ void synthetic(TouchBroadphaseMode mode, bool teardown = false) {
         {"bDeleteMe", e.boolp}}, {
         {"TouchingActors", {{"BaseClass", e.classp, CPF_Parm},
                             {"Actor", e.objp, CPF_Parm | CPF_OutParm}}}});
-    auto timer_data = e.new_export(e.struct_cls, actor, "TimerData");
-    e.write_struct(timer_data, {e.add_prop(timer_data, "bLoop", e.boolp),
-        e.add_prop(timer_data, "FuncName", e.namep), e.add_prop(timer_data, "Rate", e.floatp),
-        e.add_prop(timer_data, "Count", e.floatp), e.add_prop(timer_data, "TimerObj", e.objp)});
-    auto timer_inner = e.add_prop(0, "TimerInner", e.structp, 0, timer_data);
-    e.append_field(actor, e.add_prop(actor, "Timers", e.arrp, 0, timer_inner));
+    add_timers(e, actor);
     e.add_class("VolumeTimer", actor, {}, {});
     e.add_class("Pawn", actor, {}, {});
     e.add_class("WorldInfo", actor, {}, {});
@@ -498,6 +502,48 @@ void edge(const std::string& data, const std::string& root, bool pt2) {
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
 }
 } // namespace
+
+// Run this case under LeakSanitizer. Every firing owns a fresh local, even
+// when several calls are due in one tick or the callback exits via VmError.
+TEST(me_timer_releases_string_locals) {
+    amrtest::Pkg e, level;
+    auto actor = e.add_class("Actor", e.imp("Core", "Class", "Object"), {}, {
+        {"Fire", {{"Message", e.strp}}}});
+    add_timers(e, actor);
+    e.add_class("WorldInfo", actor, {}, {});
+    level.add_actor_export(level.imp("Engine", "Class", "WorldInfo"), "WorldInfo_0");
+    level.add_actor_export(level.imp("Engine", "Class", "Actor"), "Clock");
+    Linker lk;
+    lk.add_package(Package::load("Engine", e.b.build(), nullptr));
+    lk.add_package(Package::load("Room", level.b.build(), nullptr));
+    CHECK(lk.link());
+    InstanceStats stats;
+    CHECK(instantiate_all(lk, &stats));
+    Vm vm(lk);
+    World w(lk, vm);
+    std::string error;
+    if (!w.adopt_levels({"Room"}, &error)) throw std::runtime_error(error);
+    auto* clock = lk.find("Room.Clock");
+    if (!clock) throw std::runtime_error("missing timer actor");
+    static int calls;
+    calls = 0;
+    CHECK(vm.register_native("Engine.Actor.Fire", [](Vm& v, Frame& frame, Object*, uint8_t*) {
+        const auto* p = frame.node->find_prop(names().make("Message"));
+        if (!p) throw std::runtime_error("missing timer local");
+        auto& local = *reinterpret_cast<ScriptArray*>(frame.locals + p->offset);
+        CHECK(!local.data);
+        str_set(local, "first");
+        str_set(local, std::string(80, 'x'));
+        CHECK_EQ(local.num, 81);
+        if (++calls == 2) v.fail(&frame, "test timer error");
+    }));
+    const auto fire = names().make("Fire");
+    w.set_timer(clock, .25f, true, fire, nullptr);
+    w.update_timers(clock, .875f);
+    CHECK_EQ(calls, 3);
+    CHECK_EQ(w.event_errors().size(), size_t(1));
+    CHECK_NEAR(w.timer_count(clock, fire, nullptr), .125f, 1.e-6f);
+}
 
 TEST(test_me_pain_synthetic) {
     for (auto mode : {TouchBroadphaseMode::Off, TouchBroadphaseMode::Check}) synthetic(mode);

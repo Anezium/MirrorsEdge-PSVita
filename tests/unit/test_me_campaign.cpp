@@ -1259,6 +1259,20 @@ void batch_case(BatchCase mode, int binding_steps = 0) try {
         CHECK(stream.release_request(first));
         stream.tick(++frame);
         CHECK(gate.entries().empty());
+        // A new visit can finish a phase even when the last record used
+        // all its time. Drain the private passes without opening the gate.
+        CHECK(stream.request(first, true));
+        bool ready = false;
+        for (int attempt = 0; attempt < 32768 && !ready; ++attempt) {
+            stream.tick(++frame);
+            if (gate.entries().empty()) throw std::runtime_error("missing level ticket");
+            ready = gate.entries().begin()->second.game_ready;
+        }
+        CHECK(ready);
+        private_state();
+        CHECK(stream.release_request(first));
+        stream.tick(++frame);
+        CHECK(gate.entries().empty());
         stream.set_slice_units(211);
         stream.set_slice_time(0);
         // Restart independently at every private pass, including the wait

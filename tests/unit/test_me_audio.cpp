@@ -146,6 +146,43 @@ TEST(me_audio_poll_only_skips_me_without_polled_classes) {
     check("SeqAct_SetSoundMode", true);
 }
 
+TEST(me_audio_output_keeps_its_pcm_buffer_when_the_bridge_catches_up) {
+    amrtest::TempDir dir("me-output-XXXXXX");
+    AudioAsset wave{"Test", "Voice", "ima", {}, "sfx", 24000, 1, 512, 260};
+    CHECK(audio_write_bank(dir.path + "/audio.vap", {wave}, {}, std::vector<uint8_t>(260)));
+    Linker lk;
+    std::string error;
+    auto pkg = Package::load("Engine", PcWave("UnrelatedAction").bytes, &error);
+    if (!pkg) throw std::runtime_error(error);
+    lk.add_package(std::move(pkg));
+    CHECK(lk.link());
+    CHECK(lk.profile() == GameProfile::MirrorsEdge);
+    Vm vm(lk);
+    World world(lk, vm);
+    AudioRuntime audio(lk, world, vm);
+    AudioRuntimeOptions opts;
+    opts.asset_dir = dir.path;
+    opts.threaded = false;
+    if (!audio.initialize(opts, &error)) throw std::runtime_error(error);
+    uintptr_t first = 0;
+    size_t calls = 0, frames = 0;
+    audio.set_output_sink([&](const int16_t* pcm, size_t count) {
+        const auto address = reinterpret_cast<uintptr_t>(pcm);
+        if (!calls++) first = address;
+        CHECK_EQ(address, first);
+        frames = count;
+    }, [&](uint32_t, uint32_t) { return calls ? 2400u : 0u; });
+    audio.tick(1.f / 30.f);
+    CHECK_EQ(frames, 1600u);
+    audio.tick(1.f / 30.f);
+    CHECK_EQ(frames, 4000u);
+    audio.tick(1.f / 20.f);
+    CHECK_EQ(frames, 4800u);
+    CHECK_EQ(calls, 3u);
+    CHECK(world.script_errors().empty());
+    audio.shutdown_output();
+}
+
 TEST(me_audio_pc_wave_rejects_bad_extents_and_conflicting_tags) {
     for (size_t off : {0u, 12u, 16u, 20u, 24u, 28u, 90u, 118u}) {
         PcWave pc;

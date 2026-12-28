@@ -4,6 +4,9 @@
 #include <cstdint>
 namespace amr {
 class Linker;
+struct Object;
+// A single, unambiguous level in export order. References use the stable path.
+void collision_level_inputs(const std::vector<Object*>& exports, std::vector<uint8_t>* out, size_t first, size_t count);
 struct CollisionIdentityCost {
     uint64_t package_stats = 0;
     uint64_t bytes_read = 0;

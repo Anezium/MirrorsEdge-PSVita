@@ -275,6 +275,36 @@ TEST(pose_steps_give_the_bytes_of_the_old_steps) {
     CHECK(moved > 1000);
 }
 
+// The same worker can go from a full body to a smaller mesh and back.
+// A Bind still writes its bone when the clip behind it was asked for none.
+TEST(pose_plan_reuses_weights_across_skeleton_sizes_and_a_bind) {
+    Rig rig;
+    PoseWork work;
+    std::vector<BoneXform> out(kBones);
+    evaluate_pose(rig.plan, BoneSet::first(kBones), work, out.data());
+    const auto full = rig.mesh.bones;
+    rig.mesh.bones.resize(3);
+    rig.plan.steps.clear();
+    rig.plan.poses = 1;
+    rig.step(PosePlan::Do::Clip, 0, 1.f, rig.clip(1, .2f));
+    evaluate_pose(rig.plan, BoneSet::first(3), work, out.data());
+
+    rig.mesh.bones = full;
+    rig.plan.steps.clear();
+    rig.step(PosePlan::Do::Hide, 0, 0.f, 67).link = 2;
+    rig.step(PosePlan::Do::Clip, 0, 1.f, rig.clip(0, .4f));
+    rig.step(PosePlan::Do::Bind, 0, 1.f, 67);
+    BoneSet asked;
+    asked.set(67);
+    const auto before = out;
+    PoseWork fresh;
+    auto expected = before;
+    evaluate_pose(rig.plan, asked, fresh, expected.data());
+    evaluate_pose(rig.plan, asked, work, out.data());
+    CHECK(std::memcmp(&before[67], &expected[67], sizeof(BoneXform)) != 0);
+    CHECK(!std::memcmp(expected.data(), out.data(), kBones * sizeof(BoneXform)));
+}
+
 TEST(pose_plan_hides_only_the_branch_behind_the_node) {
     Rig rig;
     PoseWork work;

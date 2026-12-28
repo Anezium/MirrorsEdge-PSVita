@@ -151,6 +151,30 @@ private:
     std::map<std::string, size_t, AsciiCaseInsensitiveLess> by_name_;
 };
 
+// A prediction may span several changes of the live package set. A partial
+// import check is valid only for the revision in which it started.
+class StreamProviders {
+public:
+    enum Result { Pending, Changed, Same };
+    template<class Match, class Expired>
+    constexpr Result check(uint64_t revision, size_t count, Match matches, Expired expired) {
+        if (revision_ != revision) {
+            revision_ = revision;
+            next_ = 0;
+        }
+        while (next_ < count) {
+            if (!matches(next_)) return Changed;
+            ++next_;
+            if (next_ < count && next_ % 16 == 0 && expired()) return Pending;
+        }
+        return Same;
+    }
+
+private:
+    uint64_t revision_ = 0;
+    size_t next_ = 0;
+};
+
 // End-of-world transitions run after this tick's latent action visits.
 class StreamVisits {
 public:
@@ -319,6 +343,8 @@ public:
     // The display may have speculative requests in the same chapter gate.
     bool owns_display_ticket(LevelStreamGate::Ticket ticket) const;
 #ifdef AMR_TEST_SWITCHES
+    void predict_imports_for_test(std::unique_ptr<Package> package,
+        const std::function<void(const std::vector<Object*>&, const std::vector<Object*>&)>& inspect);
     AsyncPackageLoader& stage_mesh_batch_for_test(std::unique_ptr<Package> package);
 #endif
     void set_package_files(const std::map<std::string, std::string>& files);
@@ -438,7 +464,7 @@ private:
     static bool register_exports(Linker&, std::unique_ptr<Package>, std::vector<Object*>*, std::string*,
                                  bool may_leave = true);
     static bool bind_import(Linker&, size_t index, size_t i, bool batch, bool last,
-                            bool& synthesized_function, const Linker* base);
+                            bool& synthesized_function, const Linker* base, Object** provider = nullptr);
     static bool bind_exports(Linker&, size_t index, bool batch);
     static void link_fields(Linker&, size_t index, bool synthesized_function);
     struct Ticket {
@@ -480,7 +506,7 @@ private:
     void discard_preparations(const char* reason);
     void release_reader(const Slice& job);
     bool rooted(const Slice& job) const;
-    bool can_admit(const Slice& job) const;
+    StreamProviders::Result check_admission(Slice& job, uint64_t deadline) const;
     void admit(Slice& job);
     void restart_slice(const char* reason);
     std::unique_ptr<Slice> unbind(Slice& job);
@@ -500,7 +526,7 @@ private:
     bool transfer_slice(unsigned remaining, uint64_t deadline);
     void settle_paths();
     void track_transfer(bool layouts_changed);
-    void keep_late_bodies(Package& package, const std::vector<Object*>& objects);
+    void keep_late_bodies(Package& package, const std::vector<size_t>& kept);
     void publish_slice(unsigned remaining, uint64_t deadline = 0);
     void ask_ahead(Slice& job, const ArrivalHooks::Levels& levels, uint64_t deadline);
     bool startup_ready(Slice& job, const ArrivalHooks::Levels& levels, uint64_t deadline);

@@ -38,6 +38,27 @@ bool has_action(const std::vector<StreamingState::Action>& actions, size_t index
 
 }  // namespace
 
+TEST(me_stream_admission_rechecks_changed_providers_after_a_pause) {
+    constexpr auto replay = [] {
+        StreamProviders scan;
+        size_t seen = 0;
+        const auto match = [&](size_t i) { return i == seen++; };
+        const auto expired = [] { return true; };
+        if (scan.check(1, 39, match, expired) != StreamProviders::Pending || seen != 16) return false;
+        if (scan.check(1, 39, match, expired) != StreamProviders::Pending || seen != 32) return false;
+        if (scan.check(1, 39, match, expired) != StreamProviders::Same || seen != 39) return false;
+
+        // A provider in the first batch leaves while the second batch waits.
+        seen = 0;
+        if (scan.check(2, 39, match, expired) != StreamProviders::Pending) return false;
+        if (scan.check(3, 39, [](size_t i) { return i != 3; }, expired) != StreamProviders::Changed) return false;
+        seen = 0;
+        return scan.check(4, 39, match, [] { return false; }) == StreamProviders::Same && seen == 39;
+    };
+    static_assert(replay());
+    CHECK(replay());
+}
+
 TEST(streaming_arrival_accounts_nested_reads_once_and_restores_owner) {
     using Phase = ArrivalPhase;
     ArrivalTiming timing(100);
@@ -724,6 +745,53 @@ std::unique_ptr<Package> flare_fixture(const std::string& file, bool map, const 
     return Package::load(file, std::move(bytes), &error);
 }
 }  // namespace
+
+#ifdef AMR_TEST_SWITCHES
+TEST(streaming_prediction_keeps_live_providers_before_private_fallback) {
+    PkgBuilder startup;
+    const int root = startup.import("Core", "Package", 0, "Incoming");
+    startup.import("Core", "Object", root, "Existing");
+    std::string error;
+    Linker live;
+    live.add_package(Package::load("Startup", startup.build(), &error));
+    CHECK(live.link());
+    auto* placeholder = live.find("Incoming.Existing");
+    CHECK(placeholder && placeholder->synthesized);
+    if (!placeholder) return;
+
+    PkgBuilder b;
+    const int core = b.import("Core", "Package", 0, "Core");
+    const int cls = b.import("Core", "Class", core, "Object");
+    const int incoming = b.import("Core", "Package", 0, "Incoming");
+    b.import("Core", "Object", incoming, "Existing");
+    b.import("Core", "Object", incoming, "Local");
+    b.import("Core", "Object", -7, "Child");  // The next import supplies its outer on pass two.
+    CHECK_EQ(b.import("Core", "Package", 0, "Missing"), -7);
+    b.add_export(cls, 0, 0, "Existing");
+    b.add_export(cls, 0, 0, "Local");
+    auto package = Package::load("Incoming", b.build(), &error);
+    CHECK(package);
+    if (!package) return;
+    Vm vm(live);
+    World world(live, vm);
+    Streaming stream(live, vm, world);
+    auto model = std::make_shared<StreamModel>();
+    model->record_us["imports"] = 1;
+    stream.simulate(model);
+    const double before = model->now_us;
+    stream.predict_imports_for_test(std::move(package), [&](const auto& providers, const auto& bound) {
+        CHECK_EQ(providers.size(), 7u);
+        CHECK_EQ(bound.size(), 7u);
+        if (providers.size() != 7 || bound.size() != 7) return;
+        CHECK(providers[2] && providers[2] == bound[2]);
+        CHECK(providers[3] == placeholder && bound[3] && bound[3] != placeholder && bound[3]->export_index == 0);
+        CHECK(!providers[4] && bound[4] && bound[4]->export_index == 1);
+        CHECK(!providers[5] && bound[5] && bound[5]->synthesized && bound[5]->outer == bound[6]);
+        CHECK(!providers[6] && bound[6]);
+    });
+    CHECK_EQ(model->now_us - before, 14.0);  // Both visits still charge every import.
+}
+#endif
 
 TEST(streaming_forced_group_requires_one_qualified_export_of_the_imported_class) {
     enum class Owner { Exact, Absent, WrongClass, Duplicate };
