@@ -66,3 +66,9 @@ the original surface.
 - The fresnel term has its middle value, as everywhere in the cook. A reflection that depends on the eye is refused (the computer of the arena).
 - The films of chapters 3, 8 and 9 take the same way but were not cooked. Chapter 6 E5 was cooked locally. The four views of one film (chapter 9) make a file each.
 - The turning films of the loads are not here: `rule-films-over-the-screen.md`.
+
+## Colour conversion of screen films
+Static PC textures use the PC sRGB table. A decoded movie and its overlays form one film stream and
+retain the previous 2.2 transfer during that bake. Applying the PC table to the overlays alone still
+changed all four CCTV hashes. With the composite kept together, the four 225-frame CCTV files of
+SP06 E5 match the 2c757d9e cook byte for byte, including the film headers.

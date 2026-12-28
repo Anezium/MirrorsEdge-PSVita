@@ -44,6 +44,9 @@ TEST(me_material_pc_sampler_decodes_rgb_taps_before_filtering) {
     CHECK_NEAR(source.sample(.5f,.5f,2), .109447885f, 1.e-7f);
     CHECK_NEAR(source.sample(.5f,.5f,3), 69.f/255, 1.e-7f);
     CHECK_EQ(cooked.at(1,0,0), vita::xbox_gamma_to_linear_fast(128.f/255));
+    const ads::Plane frame(t, ads::Plane::Source::Movie);
+    CHECK_EQ(frame.at(1,0,0), std::pow(128.f/255,2.2f));
+    CHECK_EQ(frame.at(1,0,3), 128.f/255);
     t.srgb = false;
     const ads::Plane data(t);
     for (unsigned i = 0; i < 256; ++i) {

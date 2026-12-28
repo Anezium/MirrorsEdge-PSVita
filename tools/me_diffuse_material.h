@@ -1928,7 +1928,9 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     std::vector<ads::Plane> sources;
     int w=4,h=4;
     for (auto* tex : p.textures) {
-        sources.emplace_back(load(tex));
+        // A film and its overlays bake into a single stream. Keep their
+        // existing transfer function separate from static PC texture samples.
+        sources.emplace_back(load(tex), p.film ? ads::Plane::Source::Movie : ads::Plane::Source::Pc);
         w=std::max(w,sources.back().w);
         h=std::max(h,sources.back().h);
     }

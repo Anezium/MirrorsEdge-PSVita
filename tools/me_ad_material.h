@@ -155,7 +155,7 @@ struct Plane {
     std::vector<uint8_t> pixels;
     float linear[256];
 
-    enum class Source { Pc, CookedGraph };
+    enum class Source { Pc, CookedGraph, Movie };
     explicit Plane(const TextureData& data, Source source = Source::Pc) {
         if (data.mips.empty()) throw std::runtime_error(data.name + ": missing billboard mip");
         const auto& m = data.mips.front();
@@ -168,7 +168,8 @@ struct Plane {
         for (int i = 0; i < 256; ++i) {
             const float u = i / 255.f;
             linear[i] = !data.srgb ? u : source == Source::CookedGraph
-                ? vita::xbox_gamma_to_linear_fast(u) : pc_srgb_sample(uint8_t(i));
+                ? vita::xbox_gamma_to_linear_fast(u) : source == Source::Movie
+                ? std::pow(u, 2.2f) : pc_srgb_sample(uint8_t(i));
         }
     }
     float at(int x, int y, int c) const {
