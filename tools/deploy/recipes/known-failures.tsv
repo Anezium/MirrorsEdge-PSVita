@@ -1,5 +1,3 @@
 # Accepted failures. `since` is the day of the acceptance. Without `until` an entry expires after 7 days.
 # Only a failed check can be here: a case that skips or does not run is always red.
 case	since	until	reason
-w1_tv0042_float_dispatches_cooked_landing_or_slides_from_a_wall	2026-12-23	2027-01-05	Alice only: her script calls AliceGamePawn.PlayConfigAnim, a native that we lack; no script of Mirror's Edge has it
-me_flight_lift_policemen_run_to_the_door_the_player_came_by	2026-12-24		depends on the order: passes alone, fails after the other me_flight_ cases in one process, on me/trial-12 29bb735c too, tests/unit/test_me_sp01_vita.cpp
