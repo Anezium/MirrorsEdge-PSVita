@@ -22,6 +22,8 @@ Such a question needs 13.5 bones and costs 39 k instructions on the host. The pl
 
 ## Change
 
+The [later weight clear](perf-animation-pose-walk.md) replaces the selective reset described here. The backwards pass and the arithmetic of the steps stay in place.
+
 `evaluate_pose` clears only the bones that a step reads or writes. The search for the bones of a mask happens once and its result is kept with the step. A bone that turns with the body takes only its place from the two poses. An aim keeps the rotation of each parent at length one. The formulas are repeated in `pose_plan.cpp` for the compiler to see.
 
 `pose_steps_slow.flag` (`ME_POSE_STEPS_SLOW` on the host) selects the steps of before. The program prints it on its own line.
