@@ -318,6 +318,7 @@ struct MoverLights : Casters {
 };
 
 struct ChapterLights {
+    ScalarWrites scalar_writes;
     std::map<std::string, MoverLights> maps;
     std::map<std::string, std::set<std::string>> neighbours;
 };
@@ -3178,6 +3179,9 @@ me::story_cook::ChapterLights chapter_lights(const campaign::ChapterSpec& spec, 
         instance_me_meshes(world);
         std::string why;
         if (!world.adopt_levels(levels, &why)) throw std::runtime_error(why);
+        // An art package must have identical looks even after the level
+        // containing the sequence that changes them has streamed out.
+        me::collect_scalar_writes(rt.linker, result.scalar_writes);
         me::story_cook::Cook cook(rt.linker);
         for (size_t n = 0; n < rt.linker.packages().size(); ++n) {
             const auto& name = rt.linker.packages()[n]->name();
@@ -3236,6 +3240,7 @@ void cook_scene(MeRuntime& rt, World& w, const fs::path& data, const fs::path& i
     me::story_cook::Cook cook(lk, input / "light-planes", scene, data / "game/TdGame/CookedPC",
                           limit, start, stem, story, catalog);
     cook.chapter = lights;
+    if (lights) cook.settable = me::settable_scalars(lk, lights->scalar_writes);
     cook.mirrors = backdrop;
     cook.sky = apt::property(w.world_info(), "CubeMapOverride").object();
     std::cout << "sky cube " << (cook.sky ? cook.sky->path() : "none") << '\n';

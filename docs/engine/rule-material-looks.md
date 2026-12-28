@@ -60,3 +60,10 @@ fade. A material with more than eight looks keeps the authored one. Vector param
 An image is exact at one light only, so a surface whose lamps differ from side to side is off on the
 darker side. The red channel of the arrow is lower than on the PC (77 against 155): the reflection of the
 glass is not baked.
+
+## Streamed chapter providers
+In SP05, E7 contains the sequence that writes LightSingle and E8 still has the art package.
+Previously the second restore omitted the two button looks and the stream pack rejected the shared level.
+The chapter survey collects scalar writes by full path while each valid world is loaded. Each cook binds
+those values to its own exports. No pointer outlives its linker. The host case
+me_material_states_forced_export_after_sequence_unload checks both values with a second linker.

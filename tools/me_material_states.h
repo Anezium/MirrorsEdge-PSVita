@@ -43,11 +43,13 @@ inline std::vector<Object*> linked_variables(Object* op, const char* property, N
     return out;
 }
 
-inline SettableScalars settable_scalars(Linker& lk) {
+// Full paths and values survive the destruction of each checkpoint's linker.
+using ScalarWrites = std::map<std::string, SettableScalars::mapped_type>;
+
+inline void collect_scalar_writes(Linker& lk, ScalarWrites& writes) {
     // A forced export may occur in both a sequence package and an art
     // package. MeMaterialParams publishes by full object path, so collect
     // all writes to that path before binding the individual providers.
-    std::map<std::string, SettableScalars::mapped_type> writes;
     for (auto* op : lk.objects()) {
         if (!op || !op->cls || !op->props || !apt::is_a(op, "SeqAct_SetMatInstScalarParam")) continue;
         std::vector<Object*> instances;
@@ -65,6 +67,9 @@ inline SettableScalars settable_scalars(Linker& lk) {
             known.moves |= moves;
         }
     }
+}
+
+inline SettableScalars settable_scalars(Linker& lk, const ScalarWrites& writes) {
     SettableScalars out;
     if (writes.empty()) return out;
     for (auto* obj : lk.objects()) {
@@ -73,6 +78,12 @@ inline SettableScalars settable_scalars(Linker& lk) {
         if (it != writes.end()) out.emplace(obj, it->second);
     }
     return out;
+}
+
+inline SettableScalars settable_scalars(Linker& lk) {
+    ScalarWrites writes;
+    collect_scalar_writes(lk, writes);
+    return settable_scalars(lk, writes);
 }
 
 // Colours that the scenes and the Kismet of the loaded maps give to each instance. A ramp stands for values a quarter of its

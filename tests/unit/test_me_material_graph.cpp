@@ -2249,6 +2249,29 @@ TEST(me_material_states_callaghan_distinct_walls_and_ceiling) {
     CHECK(ceiling.count(1) && ceiling.count(10));
 }
 
+TEST(me_material_states_forced_export_after_sequence_unload) {
+    auto dir = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) { amrtest::skip("needs ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+    ScalarWrites writes;
+    {
+        Linker lk;
+        load(lk, dir, {"Mall_Mall_Spt", "Mall_Mall_Art_Pt2"});
+        collect_scalar_writes(lk, writes);
+    }
+    Linker lk;
+    load(lk, dir, {"Mall_Mall_Art_Pt2"});
+    const auto local = settable_scalars(lk);
+    const auto chapter = settable_scalars(lk, writes);
+    unsigned seen = 0;
+    for (auto* obj : lk.objects()) {
+        if (!obj || obj->path() != "P_Generic.Elevators.MI_ElevatorButton_Single") continue;
+        ++seen;
+        CHECK(!local.count(obj));
+        CHECK((chapter.at(obj).at("lightsingle").values == std::set<float>{0.f, 1.f}));
+    }
+    CHECK_EQ(seen, 1u);
+}
+
 TEST(me_material_states_arena_forced_exports) {
     auto dir = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
     if (!dir) { amrtest::skip("needs ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
