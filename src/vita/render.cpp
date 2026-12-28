@@ -1819,6 +1819,8 @@ bool Renderer::bind_material_views() {
 #ifdef ME_VITA
     for (size_t m = 0; m < materials.size(); ++m)
         if (MeAirlinerTrail::matches(materials[m])) bind_airliner_trail(m);
+    for (size_t m = 0; m < materials.size(); ++m)
+        if (materials[m].name.find(",FADE=") != std::string::npos && !create_screen_shader(log_)) return false;
     bind_screen_films();
     bind_mirrors();
 #endif
@@ -2475,6 +2477,82 @@ size_t Renderer::character_part_capacity(size_t part) const {
 }
 
 #ifdef ME_VITA
+bool Renderer::create_paint_shader(LogFn log) {
+    auto& p = paint_;
+    if (p.fs) return true;
+    if (!load_program("tex_paint_v", "app0:shaders", true, &p.vertex, log) ||
+        !load_program("tex_paint_f", "app0:shaders", false, &p.fragment, log)) return false;
+    const auto vertex = [&](const char* name) { return sceGxmProgramFindParameterByName(p.vertex.gxm,name); };
+    const auto fragment = [&](const char* name) { return sceGxmProgramFindParameterByName(p.fragment.gxm,name); };
+    const char* attributes[] = {"aPosition","aTexcoord","aNormal","aTangent"};
+    SceGxmVertexAttribute attr[4]{};
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto* param = vertex(attributes[i]);
+        if (!param) return false;
+        attr[i].offset = i == 0 ? 0 : 8 + 4*i;
+        attr[i].format = i == 0 ? SCE_GXM_ATTRIBUTE_FORMAT_F32 : i == 1 ? SCE_GXM_ATTRIBUTE_FORMAT_F16 : SCE_GXM_ATTRIBUTE_FORMAT_U8N;
+        attr[i].componentCount = i == 0 ? 3 : i == 1 ? 2 : 4;
+        attr[i].regIndex = sceGxmProgramParameterGetResourceIndex(param);
+    }
+    const char* uniforms[] = {"wvp","uEye","uAmbient","uCharDir","uCharLamp","uGround","uSky","uUp"};
+    for (unsigned i = 0; i < 8; ++i) {
+        p.matrices[i] = vertex(uniforms[i]);
+        if (!p.matrices[i]) return false;
+    }
+    p.colour = fragment("uPaint");
+    p.scale = fragment("uScale");
+    if (!p.colour || !p.scale) return false;
+    const char* textures[] = {"diffuseMap","normalMap","specMap","px","nx","py","ny","pz","nz"};
+    for (unsigned i = 0; i < 9; ++i) {
+        const auto* param = fragment(textures[i]);
+        if (!param) return false;
+        p.sampler[i] = sceGxmProgramParameterGetResourceIndex(param);
+    }
+    SceGxmVertexStream stream{};
+    stream.stride = sizeof(AliceDrawVertex);
+    stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    if (sceGxmShaderPatcherCreateVertexProgram(patcher_,p.vertex.id,attr,4,&stream,1,&p.vs) < 0) return false;
+    return sceGxmShaderPatcherCreateFragmentProgram(patcher_,p.fragment.id,SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+        SCE_GXM_MULTISAMPLE_NONE,nullptr,p.vertex.gxm,&p.fs) >= 0;
+}
+
+bool Renderer::bind_paint(const NpcMesh& mesh, const float* view, const Camera& eye, const CharacterShade& shade, float strength) {
+    const auto& p = paint_;
+    sceGxmSetVertexProgram(context_,p.vs);
+    sceGxmSetFragmentProgram(context_,p.fs);
+    void *vs = nullptr, *fs = nullptr;
+    if (sceGxmReserveVertexDefaultUniformBuffer(context_,&vs) < 0 || !vs ||
+        sceGxmReserveFragmentDefaultUniformBuffer(context_,&fs) < 0 || !fs) return false;
+    const auto light = vertex_shade(shade,{});
+    const float camera[] = {eye.x,eye.y,eye.z};
+    const float* inputs[] = {view,camera,light.ambient,light.direction,light.lamp,light.ground,light.sky,light.up};
+    for (unsigned i = 0; i < 8; ++i)
+        sceGxmSetUniformDataF(vs,p.matrices[i],0,i == 0 ? 16 : i == 1 ? 3 : 4,inputs[i]);
+    const uint32_t flags = mesh.materials[0].flags;
+    const float colour[] = {loi_tint_channel(flags,0,1),loi_tint_channel(flags,1,1),loi_tint_channel(flags,2,1),strength};
+    sceGxmSetUniformDataF(fs,p.colour,0,4,colour);
+    sceGxmSetUniformDataF(fs,p.scale,0,1,&light.scale);
+    for (unsigned i = 0; i < 9; ++i)
+        sceGxmSetFragmentTexture(context_,p.sampler[i],&npc_textures_[size_t(mesh.material_texture[i])].gxm);
+    return true;
+}
+
+bool Renderer::create_screen_shader(LogFn log) {
+    if (screen_.fs) return true;
+    auto& program = screen_.fragment;
+    if (!load_program("tex_screen_f", "app0:shaders", false, &program, log)) return false;
+    const auto find = [&](const char* key) { return sceGxmProgramFindParameterByName(program.gxm, key); };
+    const auto *a = find("first"), *b = find("second");
+    screen_.tint = find("uMix");
+    if (!a || !b || !screen_.tint) { error_ = "missing screen crossfade parameters"; return false; }
+    screen_.first = sceGxmProgramParameterGetResourceIndex(a);
+    screen_.second = sceGxmProgramParameterGetResourceIndex(b);
+    const int rc = sceGxmShaderPatcherCreateFragmentProgram(patcher_, program.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+        SCE_GXM_MULTISAMPLE_NONE, nullptr, prog_tex_lit_v_.gxm, &screen_.fs);
+    log_gxm(rc, "CreateFragmentProgram(tex_screen)", log);
+    return rc >= 0;
+}
+
 bool Renderer::create_eye_shadow_shader(LogFn log) {
     if (eye_shadow_.fs) return true;
     auto& program = eye_shadow_.fragment;
@@ -2930,6 +3008,17 @@ void Renderer::draw_npcs(const float* wvp, const Camera& camera, int material_pa
                         size_t(section.material) < nm.material_texture.size())
                         slot = nm.material_texture[size_t(section.material)];
 #ifdef ME_VITA
+                    if (nm.reflective_paint && section.material == 0) {
+                        if (bind_paint(nm,view,eye,npc_shades_[instance].first ? shade : character_shade(light),npc_red_[instance])) {
+                            sceGxmSetCullMode(context_,cull(flags));
+                            sceGxmSetFrontDepthWriteEnable(context_,SCE_GXM_DEPTH_WRITE_ENABLED);
+                            sceGxmDraw(context_,SCE_GXM_PRIMITIVE_TRIANGLES,SCE_GXM_INDEX_FORMAT_U16,
+                                       nm.indices + section.first_index,section.index_count);
+                            ++draw_calls_;
+                        }
+                        sceGxmSetVertexProgram(context_,char_light_ ? vertex_program_char_ : vertex_program_);
+                        continue;
+                    }
                     if (flags & (kMeAircraftGlass | kMeRotorPan | kMeRotorSpin)) {
                         if (bind_aircraft_surface(flags, slot, view, eye)) {
                             sceGxmSetCullMode(context_, cull(flags));
@@ -3131,6 +3220,19 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
             if (!create_light_shaders(log)) return false;
             nm.loi_glow.resize(mesh.materials.size(), -1);
             nm.loi_glow[mm] = row;
+        }
+#endif
+#ifdef ME_VITA
+        if (!mesh.tangents.empty()) {
+            if (nm.material_texture.size() < 9 || !create_paint_shader(log)) return false;
+            for (unsigned k = 0; k < 9; ++k) {
+                if (nm.material_texture[k] < 0) return false;
+                if (k < 3) continue;
+                auto& face = npc_textures_[size_t(nm.material_texture[k])].gxm;
+                sceGxmTextureSetUAddrMode(&face, SCE_GXM_TEXTURE_ADDR_CLAMP);
+                sceGxmTextureSetVAddrMode(&face, SCE_GXM_TEXTURE_ADDR_CLAMP);
+            }
+            nm.reflective_paint = true;
         }
 #endif
         npc_meshes_.push_back(std::move(nm));
@@ -5139,7 +5241,12 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     cur_wvp_static = false;
                 }
                 choose_lit(srgb, audit_no_lightmap);
-                const SceGxmFragmentProgram* fp = lamp ? lamp_.fragment[vertex_light ? 2 : srgb].fs :
+                const SceGxmFragmentProgram* fp =
+#ifdef ME_VITA
+                    material && material->fade_texture >= 0 && material->fade_weight > 0 && !audit_white_diffuse &&
+                    !lamp && !vertex_light && !masked && slot >= 0 && lm_slot < 0 ? screen_.fs :
+#endif
+                    lamp ? lamp_.fragment[vertex_light ? 2 : srgb].fs :
                     material_fragment_program(vertex_light ? 0 : 1, masked, 0);
                 active_hsr_ = hsr_opaque_ && !masked;
                 if (fp != cur_fp) {
@@ -5157,6 +5264,18 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 
                 float tint[4];
                 material_tint(material, slot, tint);
+#ifdef ME_VITA
+                if (fp == screen_.fs && fp) {
+                    void* buffer = nullptr;
+                    if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) continue;
+                    tint[3] = material->fade_weight;
+                    sceGxmSetUniformDataF(buffer, screen_.tint, 0, 4, tint);
+                    sceGxmSetFragmentTexture(context_, screen_.first, &textures_[size_t(slot)].gxm);
+                    sceGxmSetFragmentTexture(context_, screen_.second, &textures_[size_t(material->fade_texture)].gxm);
+                    cur_tex0 = cur_tex1 = nullptr;
+                    cur_frag_valid = false;
+                } else
+#endif
                 if (lamp) {
                     set_lamp(*lamp, vertex_light, srgb, wvp, emission, tint);
                     ++stats_.lamp_draws;
@@ -5187,16 +5306,21 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     }
                 }
 
-                const SceGxmTexture* tex0 = !audit_white_diffuse && slot >= 0 ? &textures_[size_t(slot)].gxm : &white_texture_;
-                if (tex0 != cur_tex0) {
-                    sceGxmSetFragmentTexture(context_, texture_unit_, tex0);
-                    cur_tex0 = tex0;
-                }
-                if (!vertex_light) {
-                    const SceGxmTexture* tex1 = !audit_no_lightmap && lm_slot >= 0 ? &textures_[size_t(lm_slot)].gxm : &white_texture_;
-                    if (tex1 != cur_tex1) {
-                        sceGxmSetFragmentTexture(context_, lm_texture_unit_, tex1);
-                        cur_tex1 = tex1;
+#ifdef ME_VITA
+                if (fp != screen_.fs)
+#endif
+                {
+                    const SceGxmTexture* tex0 = !audit_white_diffuse && slot >= 0 ? &textures_[size_t(slot)].gxm : &white_texture_;
+                    if (tex0 != cur_tex0) {
+                        sceGxmSetFragmentTexture(context_, texture_unit_, tex0);
+                        cur_tex0 = tex0;
+                    }
+                    if (!vertex_light) {
+                        const SceGxmTexture* tex1 = !audit_no_lightmap && lm_slot >= 0 ? &textures_[size_t(lm_slot)].gxm : &white_texture_;
+                        if (tex1 != cur_tex1) {
+                            sceGxmSetFragmentTexture(context_, lm_texture_unit_, tex1);
+                            cur_tex1 = tex1;
+                        }
                     }
                 }
                 const void* vstream = static_cast<uint8_t*>(vertex_base_) + size_t(draw.first_vertex) * kVertexStride;
@@ -5726,7 +5850,13 @@ void Renderer::shutdown() {
             sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_lit_modulate_);
         if (fragment_vc_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_vc_);
 #ifdef ME_VITA
+        if (paint_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_,paint_.fs);
+        if (paint_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_,paint_.vs);
+        if (paint_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_,paint_.fragment.id);
+        if (paint_.vertex.id) sceGxmShaderPatcherUnregisterProgram(patcher_,paint_.vertex.id);
+        if (screen_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, screen_.fs);
         if (eye_shadow_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, eye_shadow_.fs);
+        if (screen_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, screen_.fragment.id);
         if (eye_shadow_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, eye_shadow_.fragment.id);
         if (fade_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fade_.fs);
         if (fade_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, fade_.fragment.id);
@@ -5826,7 +5956,12 @@ void Renderer::shutdown() {
     fragment_post_ = nullptr;
     std::free(prog_tex_f_.data);
 #ifdef ME_VITA
+    std::free(paint_.vertex.data);
+    std::free(paint_.fragment.data);
+    paint_ = {};
+    std::free(screen_.fragment.data);
     std::free(eye_shadow_.fragment.data);
+    screen_ = {};
     eye_shadow_ = {};
     std::free(fade_.fragment.data);
     fade_ = {};
