@@ -150,7 +150,6 @@ class SprintTest(unittest.TestCase):
     def test_the_route_keeps_running_across_the_load(self):
         for chapter, start, end in (("mall", "-46250 10350", "-47100 10300"),
                                     ("heat", "37660 -2370", "37750 -2300"),
-                                    ("kate", "-1100 21450", "-700 21610"),
                                     ("factory", "3290 -2220", "2750 -2210"),
                                     ("factory", "-570 5830", "-1010 5830"),
                                     ("shard", "-8060 2820", "-7640 2820")):
@@ -159,6 +158,14 @@ class SprintTest(unittest.TestCase):
                 steps = [" ".join(row.split()[:3]) for row in route.read_text(encoding="utf-8").splitlines()
                          if row and not row.startswith("#")]
                 self.assertEqual(steps[steps.index("run " + start) + 1], "run " + end)
+
+    def test_the_last_stairwell_of_kate_has_no_fixed_stop(self):
+        # The levels of the mall are there before this checkpoint. She must not wait for one on the way down.
+        steps = [row.split() for row in (ROOT / "tools/routes/kate.route").read_text(encoding="utf-8").splitlines()
+                 if row and not row.startswith("#")]
+        down = steps[steps.index(["check", "Atrium_soft_cp", "5"]):]
+        self.assertGreater(len(down), 5)
+        self.assertNotIn("wait", [step[0] for step in down])
 
 
 class ConsoleSpeed:

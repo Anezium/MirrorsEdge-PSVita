@@ -10,7 +10,7 @@
    "row_file": "tools/routes/kate.level-sets.txt",
    "free": [83886080, 27262976, 52848230],
    "ahead": "tools/routes/kate.stream-ahead.txt",
-   "play": {"route": "tools/routes/kate.route", "console": "tools/routes/kate.console-stream.txt", "from": "After_intro08", "end": "Atrium_soft_cp", "seed": 1}
+   "play": {"route": "tools/routes/kate.route", "console": "tools/routes/kate.console-stream.txt", "from": "kates_convoy", "end": "Atrium_soft_cp", "seed": 1}
   }
  },
  "images": [],
