@@ -413,7 +413,9 @@ private:
     bool fire_output(Object* op, int index);
     bool chained() const;  // the order of the PC, Mirror's Edge
     uint8_t* input_link(Object* op, int index) const;
+    void append_event(Object* seq, Object* dup);
     struct SequenceObjects;
+    const SequenceObjects* sequence_entries(Object* seq) const;
     void process_impulses(SequenceObjects& entries);
     bool activate_sequence(Object* seq, Object* entry);
     void run_native_activated(Object* op, int input_index);
@@ -559,14 +561,19 @@ private:
     std::vector<Object*> ending_events_;  // those of a death or a destroyed actor, in the order of events_
     void check_ending_events() const;
     struct SequenceObjects {
+        // Keep vector teardown out of the dispatch loop and the map's tree walk.
+        ~SequenceObjects();
         struct Output {
             Object* op;
             int32_t offset;
             int32_t stride;
         };
         std::vector<Object*> objects;
+        // Same order as objects, including unnamed variables. Scripts can
+        // change VarName without changing the sequence or the class.
+        std::vector<Object*> variables;
         std::vector<Output> outputs;
-        void append(Object* op);
+        void append(Object* op, Class* variable_class);
     };
     std::map<Object*, SequenceObjects> objects_of_;
     std::map<Object*, std::vector<ActiveOp>> active_ops_;

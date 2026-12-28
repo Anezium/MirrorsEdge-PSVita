@@ -2658,6 +2658,10 @@ AudioRuntime::AudioRuntime(Linker& lk, World& world, Vm& vm) : lk_(lk), world_(w
 
 AudioRuntime::~AudioRuntime() = default;
 
+// Keep the one-time output setup out of the Cortex-A9 hot code.
+#ifdef __vita__
+[[gnu::cold]]
+#endif
 bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* error) {
     // ME streams instances only. If neither polled action class was linked,
     // no level can introduce one. Avoid rebuilding an empty table by walking
@@ -2760,6 +2764,18 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     if (test_request_) test_frame_ = options.test_frame;
     if (ready_ && !mixer_.configure_output(options.threaded, std::move(sink_)))
         world_.note_once("audio: mixer thread could not start; using inline output");
+    // Before the first submission, provision the full 100 ms output block
+    // including the bridge's catch-up frames (audio_reserve_frames). A dry
+    // Echo stays at rest until the first wet block.
+    if (ready_ && lk_.profile() == GameProfile::MirrorsEdge) {
+        auto& renderer = mixer_.output_->renderer;
+        constexpr size_t frames = 4800;
+        renderer.block_.reserve(2 * frames);
+        renderer.mix_l_.reserve(frames);
+        renderer.mix_r_.reserve(frames);
+        renderer.to_echo_.reserve(frames);
+        renderer.echo_ = std::make_unique<Echo>(mixer_.rate_);
+    }
     // The level trace needs every sample of a wave when it is requested.
     if (ready_ && options.threaded && mixer_.bank_ && !sound_inline && !options.level_trace &&
         !mixer_.start_feed(options.wait_for_sound))
