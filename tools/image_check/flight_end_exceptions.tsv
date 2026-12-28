@@ -3,6 +3,7 @@ r1_door1	P_Office.SecurityCamera_01.M_SecurityCamera_01	0.171	a small red and gr
 r1_hall	i_Maintenance.MaintenancePillar.M_MaintenancePillarThin_01	0.235	not examined
 r1_hall	P_Maintenance.PX_PlasticDivider_01.M_PlasticDividerPlastic_01	0.196	the PC colour curve raises contrast here; the check has no curve. With the curve (me_path_view) the mean is within 0.07 of the PC
 r1_hall	P_Generic.Doors.M_Doors_Generic_01	0.172	not examined
+r1_hall	P_SP01.BSPMaterials.M_M_BricksLarge_01_STRIPE	0.159	the PC colour curve raises contrast here; the check has no curve. With the curve (me_path_view) the largest gap of the mean is 0.020 (0.015 before the exact sRGB decoding of source textures)
 r1_hall	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	0.156	the PC colour curve raises contrast here; the check has no curve
 r1_white	P_Generic.Fences.M_TestFence_01	0.206	the same mesh as on PC; its dark wire is paler there, blended with a floor brighter than white before the colour curve
 r1_white	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	0.172	the PC colour curve raises contrast here; the check has no curve
@@ -15,9 +16,11 @@ r1_slc	P_Generic.Doors.M_Doors_Generic_01	0.200	not examined
 r1_slc	M_GenericDecals.Dirt.MD_RunningDirt_03	0.192	the bricks under the dirt are too dark, 0.247 at the same pixels without the decal. The decal itself is right: its factor was read in the material of the PC on 25 December 2026.
 r1_slc	P_Maintenance.CardboardBoxes_01.M_CardboardBoxes_01	0.172	not examined
 r1_slc	P_Maintenance.PX_PlasticDivider_01.M_PlasticDividerPlastic_01_Darker_01	0.172	the PC colour curve raises contrast here; the check has no curve. With the curve (me_path_view) the wall behind is still too dark by about 0.2
+r1_slc	P_SP01.BSPMaterials.M_M_BricksLarge_01_STRIPE	0.154	the PC colour curve raises contrast here; the check has no curve. With the curve (me_path_view) the largest gap of the mean is 0.012 (0.013 before the exact sRGB decoding of source textures)
 r1_lift	P_Generic.Elevators.M_ElevatorFrame_01	0.276	the lift is open in the PC capture and shut in the scene
 r1_lift	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	0.206	the PC colour curve raises contrast here; the check has no curve
 r1_lift	P_SP01.BSPMaterials.MI_M_BricksLarge_01_STRIPE_RED	0.176	the PC colour curve raises contrast here; the check has no curve
+r1_lift	P_Maintenance.Barrel_02.M_Barrel_02	0.153	the PC colour curve raises contrast here; the check has no curve. With the curve (me_path_view) the largest gap of the mean is 0.056 (0.073 before the exact sRGB decoding of source textures)
 r1_lift2	P_Maintenance.PX_PlasticDivider_01.M_PlasticDividerMetal_01	0.436	thin bars, too dark. Seen since the cameras have the field of view of the captures, and red with the bake before the highlights too: PC 0.86 0.60 0.56, before 0.37 0.30 0.28, now 0.42 0.35 0.32
 r1_lift2	P_SP01.BSPMaterials.M_M_BricksLarge_01_STRIPE	0.213	the PC colour curve raises contrast here; the check has no curve
 r1_lift2	i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01	0.183	the PC colour curve raises contrast here; the check has no curve
