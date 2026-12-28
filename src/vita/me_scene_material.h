@@ -171,11 +171,12 @@ private:
 // The part of a surface that a mirror gives has ":MIRROR=<amr::me::Mirror>": its image is what the picture is multiplied by.
 // ":MIRROR=UNDER" is the surface itself while the picture shows, without the grey that stands for its highlights otherwise.
 // With TINT it is no look: the authored image is multiplied by each scalar and its <value>, for the red, green and blue.
+// OPACITY names a unit parameter multiplying the sampled alpha. It carries no texture.
 struct MeMaterialLook {
     struct Scalar { std::string name; float value, authored; };
     std::vector<Scalar> scalars;
     bool runner = false, tint = false;
-    std::string film, mirror;
+    std::string film, mirror, opacity;
     float from = 0, turn = 0;  // seconds: shows from `from` on, in each turn
 
     std::string name(const std::string& path, size_t slot) const {
@@ -188,6 +189,7 @@ struct MeMaterialLook {
             std::snprintf(text, sizeof text, "TIME=%.9g/%.9g,", from, turn);
             out += text;
         }
+        if (!opacity.empty()) out += "OPACITY=" + opacity + ',';
         if (tint) out += "TINT,";
         for (const auto& s : scalars) {
             char text[48];
@@ -213,6 +215,7 @@ struct MeMaterialLook {
                 from = std::strtof(part.c_str() + 5, nullptr);
                 turn = std::strtof(part.c_str() + slash + 1, nullptr);
             }
+            else if (part.compare(0, 8, "OPACITY=") == 0) opacity = part.substr(8);
             else if (part == "TINT") tint = true;
             else if (equal != std::string::npos && slash != std::string::npos)
                 scalars.push_back({part.substr(0, equal), std::strtof(part.c_str() + equal + 1, nullptr),
@@ -232,6 +235,12 @@ public:
             size_t base = 0;
             if (!look.parse(scene.materials[i].name, &path, &base) || base >= i ||
                 scene.materials[base].name != path || !look.film.empty() || !look.mirror.empty()) continue;
+            if (!look.opacity.empty()) {
+                const auto flags = scene.materials[base].flags;
+                if ((flags & (kMaterialTranslucent | kMaterialConstantOpacity)) == kMaterialTranslucent)
+                    opacity_.emplace_back(base, MeMaterialParams::key(WornMaterial::material(path), look.opacity));
+                continue;
+            }
             if (slot_of_[base] < 0) {
                 slot_of_[base] = int(slots_.size());
                 slots_.push_back({base, base});
@@ -248,7 +257,7 @@ public:
         }
     }
 
-    size_t slots() const { return slots_.size(); }  // materials that have looks
+    size_t slots() const { return slots_.size() + opacity_.size(); }  // materials that have looks
 
     // True when the paint of this material is a look, not a tint.
     bool runner(size_t material, float strength) {
@@ -264,8 +273,13 @@ public:
     void capture(const MeMaterialParams& params, double seconds, Publish publish) { capture(params, seconds, publish, [](size_t, const float*) {}); }
     template<class Publish, class Tint>
     void capture(const MeMaterialParams& params, double seconds, Publish publish, Tint tint) {
+        capture(params, seconds, publish, tint, [](size_t, float) {});
+    }
+    template<class Publish, class Tint, class Opacity>
+    void capture(const MeMaterialParams& params, double seconds, Publish publish, Tint tint, Opacity opacity) {
         const bool changed = revision_ != params.revision();
         revision_ = params.revision();
+        if (changed) for (const auto& [slot, key] : opacity_) opacity(slot, params.get(key, 1.f));
         for (auto& slot : slots_) {
             if (changed) for (auto& s : slot.live) s.value = params.get(s.key, s.authored);
             if (changed && !slot.tint.empty()) {
@@ -309,6 +323,7 @@ private:
         std::vector<Live> live, tint;
         std::vector<std::pair<size_t, MeMaterialLook>> looks;
     };
+    std::vector<std::pair<size_t, std::string>> opacity_;
     std::vector<int> slot_of_;
     std::vector<Slot> slots_;
     uint64_t revision_ = 0;

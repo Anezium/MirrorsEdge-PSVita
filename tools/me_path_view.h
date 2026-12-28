@@ -355,7 +355,7 @@ inline Picture draw(const vita::SceneData& scene, const Geometry& geometry, cons
         }
         else if (m.flags & kMaterialTranslucent) {
             *blend = 'a';
-            *alpha = (m.flags & kMaterialConstantOpacity) ? m.opacity() : base[3];
+            *alpha = m.sampled_opacity(base[3]);
         }
         return true;
     };

@@ -232,6 +232,7 @@ public:
 #ifdef ME_VITA
     void set_film_states(const MeMaterialParams& params, bool runs) { films_.state(params, runs); }
 #endif
+    void set_material_opacity(size_t material, float scale) { tables_.set_opacity(material, scale); }
     void set_material_colour(size_t material, const float* rgb) { tables_.set_colour(material, rgb); }
     // The draws of a material that its surface does not wear now are off.
     void turn_material(size_t material, bool on) { tables_.turn(material, on); }

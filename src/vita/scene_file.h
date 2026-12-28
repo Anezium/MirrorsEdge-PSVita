@@ -102,6 +102,7 @@ struct SceneMaterial {
     float runner_strength = 0; // frame snapshot, never serialized
 
     std::shared_ptr<const SurfaceEffect> surface;
+    float opacity_scale = 1.f;  // snapshot of a final scalar multiplier, never serialized
 
     static constexpr uint32_t kBaseTint = 0xff000000u;
     bool has_base_tint() const {
@@ -134,7 +135,10 @@ struct SceneMaterial {
         return float(flags >> 24) / 100.f * vision_amount(preview);
     }
     float opacity() const {
-        return (flags & kMaterialConstantOpacity) ? float((flags >> 8) & 255) / 255.f : 1.f;
+        return (flags & kMaterialConstantOpacity) ? float((flags >> 8) & 255) / 255.f : opacity_scale;
+    }
+    float sampled_opacity(float alpha) const {
+        return (flags & kMaterialConstantOpacity) ? opacity() : alpha * opacity_scale;
     }
 };
 

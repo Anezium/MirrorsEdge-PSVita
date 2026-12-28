@@ -116,6 +116,9 @@ public:
     void set_runner_strength(size_t material, float strength) {
         if (material < materials_.size()) materials_[material].runner_strength = strength;
     }
+    void set_opacity(size_t material, float scale) {
+        if (material < materials_.size()) materials_[material].opacity_scale = scale;
+    }
     // Of a material that has a base tint.
     void set_colour(size_t material, const float* rgb) {
         if (material < materials_.size() && materials_[material].has_base_tint()) std::copy_n(rgb, 3, materials_[material].loi_color);

@@ -68,7 +68,8 @@ inline SettableScalars settable_scalars(Linker& lk) {
 // Colours that the scenes and the Kismet of the loaded maps give to each instance. A ramp stands for values a quarter of its
 // largest one apart.
 using SettableColours = std::map<Object*, std::map<std::string, std::set<std::array<float, 3>>>>;
-inline SettableColours settable_colours(Linker& lk) {
+using ScalarTracks = std::map<Object*, std::set<std::string>>;
+inline SettableColours settable_colours(Linker& lk, ScalarTracks* scalars = nullptr) {
     SettableColours out;
     const auto name_of = [](Object* o) { return NameTable::lower(names().str(apt::property(o, "ParamName").as<Name>(PropKind::Name))); };
     for (auto* op : lk.objects()) {
@@ -93,7 +94,14 @@ inline SettableColours settable_colours(Linker& lk) {
                     const auto tracks = apt::property(group, "InterpTracks");
                     for (int t = 0; bound != actors.end() && t < tracks.array().num; ++t) {
                         auto* track = tracks.element(t).object();
-                        if (!track || !track->props || !apt::is_a(track, "InterpTrackVectorMaterialParam")) continue;
+                        if (!track || !track->props) continue;
+                        if (scalars && apt::is_a(track, "InterpTrackFloatMaterialParam")) {
+                            for (auto* actor : bound->second)
+                                if (apt::is_a(actor, "MaterialInstanceActor"))
+                                    if (auto* instance = apt::property(actor, "MatInst").object())
+                                        (*scalars)[instance].insert(name_of(track));
+                        }
+                        if (!apt::is_a(track, "InterpTrackVectorMaterialParam")) continue;
                         std::set<std::array<float, 3>> values;
                         std::array<float, 3> last{};
                         const auto points = apt::property(track, "VectorTrack").field("Points");
@@ -121,6 +129,43 @@ inline SettableColours settable_colours(Linker& lk) {
         }
     }
     return out;
+}
+
+// A unit scalar on the final Multiply can be applied after sampling, with
+// the same straight-alpha uniform as the other translucent surfaces. Reject
+// nested/nonlinear uses and parameters that also change the colour.
+inline std::string opacity_track(Object* instance, const ScalarTracks& tracks) {
+    const auto found = tracks.find(instance);
+    if (found == tracks.end()) return {};
+    diffuse::Inputs inputs(instance);
+    auto* root = inputs.pin(inputs.base, "Opacity");
+    if (!apt::is_a(root, "MaterialExpressionMultiply")) return {};
+    for (auto* side : {"A", "B"}) {
+        auto* factor = inputs.pin(root, side);
+        if (!apt::is_a(factor, "MaterialExpressionScalarParameter")) continue;
+        const Name parameter = apt::property(factor, "ParameterName").as<Name>(PropKind::Name);
+        if (parameter == Name{}) continue;
+        const auto key = NameTable::lower(names().str(parameter));
+        if (!found->second.count(key) ||
+            inputs.value(factor, "ScalarParameterValues", "DefaultValue").as<float>(PropKind::Float) != 1.f) continue;
+        std::set<Object*> seen;
+        const auto independent = [&](auto& visit, Object* node) -> bool {
+            if (!node || !seen.insert(node).second) return true;
+            if (!node->cls || !node->props) return false;
+            if (apt::is_a(node, "MaterialExpressionScalarParameter") &&
+                apt::property(node, "ParameterName").as<Name>(PropKind::Name) == parameter) return false;
+            for (const auto* field : node->cls->all_props) {
+                if (field->pk != PropKind::Struct) continue;
+                const apt::Value pin{field, node->props + field->offset};
+                if (!visit(visit, pin.field("Expression").object())) return false;
+            }
+            return true;
+        };
+        if (independent(independent, inputs.pin(root, side[0] == 'A' ? "B" : "A")) &&
+            independent(independent, inputs.pin(inputs.base, "EmissiveColor")) &&
+            independent(independent, inputs.pin(inputs.base, "DiffuseColor"))) return key;
+    }
+    return {};
 }
 
 struct MaterialState {

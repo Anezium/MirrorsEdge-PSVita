@@ -374,6 +374,7 @@ struct Cook {
     inline static bool highlights = true;  // --no-highlights: the images without SpecularColor, for a comparison
     std::optional<SettableScalars> settable;
     std::optional<SettableColours> colours;
+    ScalarTracks scalar_tracks;
     std::optional<WornMaterials> worn;
     vita::WornMaterial wearing;  // the surface that is cooked now, when Kismet changes its material
     int worn_draws = 0, tinted = 0;
@@ -1214,7 +1215,7 @@ struct Cook {
         const bool special = roof || dome || ad.mask ||
                              mat.name == "VH_BackdropVehicles.Airliner_01.M_AirlinerTrail";
         if (!settable) settable = settable_scalars(lk);
-        if (!colours) colours = settable_colours(lk);
+        if (!colours) colours = settable_colours(lk, &scalar_tracks);
         const auto moved = colours->find(obj);
         auto [prog, compile] = programs.try_emplace(obj);
         if (compile && !special && obj &&
@@ -1494,6 +1495,20 @@ struct Cook {
             under.look.mirror = "UNDER";
             if (states.empty() && !under.program.same(p)) add_looks({under},info,mesh,first,count,shaded,loi);
             add_mirror(info,glass,mesh,first,count,!glows_only(obj),size_t(it->second));
+        }
+        if (compiled && info.blend == MaterialBlend::Translucent && states.empty() && !tint && !loi &&
+            !glass.mirror && film_file.empty() &&
+            !(before & vita::kMaterialConstantOpacity) && !settable->count(obj)) {
+            vita::MeMaterialLook look;
+            look.opacity = opacity_track(obj, scalar_tracks);
+            if (!look.opacity.empty()) {
+                const auto slot = size_t(it->second);
+                vita::SceneMaterial entry;
+                entry.name = look.name(scene.materials[slot].name, slot);
+                rules.push_back("opacity look-of=" + std::to_string(slot));
+                emission.push_back(0);
+                scene.materials.push_back(std::move(entry));
+            }
         }
         if (compiled && !film_file.empty()) {
             // No draw uses it: it says which film the surface shows.

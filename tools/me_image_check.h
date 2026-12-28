@@ -222,7 +222,7 @@ inline Frame shade(const vita::SceneData& scene, const TextureSource& texture, c
                             } else if (m.flags & vita::kMaterialModulate) layer.blend = '*';
                             else if (m.flags & vita::kMaterialTranslucent) {
                                 layer.blend = 'a';
-                                layer.alpha = m.flags & vita::kMaterialConstantOpacity ? m.opacity() : base[3];
+                                layer.alpha = m.sampled_opacity(base[3]);
                             }
                         }
                         out.layers[size_t(y) * width + x].push_back(layer);
