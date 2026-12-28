@@ -31,7 +31,8 @@ cooks and prints it. A cube of a room (`CM_GenericIndoors`) has no mark and stay
 - `me_material_graph_outdoor_cube_is_the_one_of_the_map`, one material for two maps: red without the rule (2 checks), green with it.
 - Six far facades of Flight in the cooked scenes have the tint that the cube of Escape_p gives, `CM_SP01B` (0x00ecd751, 0x00e9fd24,
   0x00f7ba29): `me_material_graph_facades_are_grey_paint_under_the_sky` computes it, `me_material_graph_flight_readback_and_budget` reads
-  it back within .3 of a code.
+  it back within .3 of a code. A picture for the sRGB sampler has other codes
+  ([texture transfer](format-texture-transfer.md)), so both cases compare it with the exact codes of the same light.
 - MEASURED on the retail packages, the mean that the cook takes (linear red, green, blue). The stand-in is .293 .357 .583.
 
 | Chapter | Mean | Materials | Their instances | Placed meshes that draw one |

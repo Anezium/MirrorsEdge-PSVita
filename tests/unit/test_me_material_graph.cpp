@@ -2633,16 +2633,20 @@ TEST(me_material_graph_fresnel_of_power_zero_is_one) {
 // Each pair is the mean (B-R, G-R) in codes. Compare continuous tint and
 // decoded BC1 bytes separately. Vertex lighting applies gain to encoded
 // colours, so the very same material can have two different BC1 images.
+// A picture for the sRGB sampler (storage flags 5) holds other codes. Its `sampler` is no output of the encoder: the
+// facade case computes red, B-R and G-R from the light and the sRGB formula alone.
 using Tint = std::array<double,2>;
-struct Facade { const char* name; double strength; Tint tint, stored, vertex; };
+struct Facade { const char* name; double strength; Tint tint, stored, vertex; std::array<double,3> sampler; };
 constexpr Facade facades[]={
-    {"B_BD_Commercial.BD_Commercial_02.M_BD_16_03",1,    {.0310,-.0131},  {.0018,.0078},   {.0018,.0078}},
-    {"B_BD_Commercial.BD_Commercial_02.M_BD_16_04",1,    {.2898,-.1234},  {.2938,-.3311},  {.2511,-.1262}},
-    {"B_BD_Residential.BD_Residential_01.M_BDR01_01",0,  {0,0},           {0,-.7795},       {0,-.3784}}, // reflection off
-    {"B_BD_Residential.BD_Residential_01.M_BDR01_02",.8, {1.5691,-.6719}, {1.4065,.0470},  {1.4542,-.7224}},
-    {"B_BD_Residential.BD_Residential_01.M_BDR01_03",.8, {.2561,-.1090},  {.2485,-1.2501}, {.1949,-1.3220}},
-    {"B_C_06.M_C_06_02",-1,                             {2.4403,-.1588}, {2.5098,.0924},  {2.2960,-.2084}}, // different graph
+    {"B_BD_Commercial.BD_Commercial_02.M_BD_16_03",1,    {.0310,-.0131},  {.0018,.0078},   {.0018,.0078}, {247.0500,.0294,-.0125}},
+    {"B_BD_Commercial.BD_Commercial_02.M_BD_16_04",1,    {.2898,-.1234},  {.2938,-.3311},  {.2511,-.1262}, {198.7645,.3014,-.1290}},
+    {"B_BD_Residential.BD_Residential_01.M_BDR01_01",0,  {0,0},           {0,-.7795},       {0,-.3784}, {228.1453,0,0}}, // reflection off
+    {"B_BD_Residential.BD_Residential_01.M_BDR01_02",.8, {1.5691,-.6719}, {1.4065,.0470},  {1.4542,-.7224}, {211.6123,1.3868,-.6019}},
+    {"B_BD_Residential.BD_Residential_01.M_BDR01_03",.8, {.2561,-.1090},  {.2485,-1.2501}, {.1949,-1.3220}, {233.7060,.2476,-.1054}},
+    {"B_C_06.M_C_06_02",-1,                             {2.4403,-.1588}, {2.5098,.0924},  {2.2960,-.2084}, {189.5229,2.6225,-.1900}}, // different graph
 };
+
+double srgb_code(double x) { return 255*(x<=.0031308 ? 12.92*x : 1.055*std::pow(x,1/2.4)-.055); }
 
 Tint facade_tint(const std::vector<uint8_t>& rgba) {
     if (rgba.empty() || rgba.size()%4) throw std::runtime_error("invalid facade pixels");
@@ -2651,6 +2655,18 @@ Tint facade_tint(const std::vector<uint8_t>& rgba) {
         for (int k=0;k<2;++k) sum[k]+=int(rgba[j+2-k])-rgba[j];
     for (auto& delta : sum) delta/=rgba.size()/4;
     return sum;
+}
+
+// Red, B-R and G-R of a picture for the sampler, against the exact codes and not against what the encoder once wrote. BC1 has
+// steps of 8 codes in red and blue and of 4 in green: it moves these means by up to 1.1 and .65 (with the old transfer the
+// tint of `stored` is up to 1.14 from its exact one). The codes of the old transfer or another sky are further away.
+void check_sampler_codes(const std::vector<uint8_t>& rgba, const Facade& f) {
+    const auto tint=facade_tint(rgba);
+    double red=0;
+    for (size_t j=0;j<rgba.size();j+=4) red+=rgba[j]*4./rgba.size();
+    std::printf("    for the sampler: red %.2f of %.2f, blue %.2f of %.2f, green %.2f of %.2f\n",
+                red,f.sampler[0],tint[0],f.sampler[1],tint[1],f.sampler[2]);
+    CHECK(std::abs(red-f.sampler[0])<1.25 && std::abs(tint[0]-f.sampler[1])<.75 && std::abs(tint[1]-f.sampler[2])<.75);
 }
 
 TEST(me_material_graph_facades_are_grey_paint_under_the_sky) {
@@ -2692,13 +2708,18 @@ TEST(me_material_graph_facades_are_grey_paint_under_the_sky) {
         const ads::Plane paint(picture(*drawn));
         const auto sky=mean_reflection(cube,settings.load);
         CHECK(sky[2]>sky[0] && sky[0]>sky[1]);
-        double blue=0, over[2]{}, code[2]{};
+        double blue=0, over[2]{}, code[2]{}, sampler[3]{};
         const size_t n=light.size()/3, side=128;
         for (size_t i=0;i<side*side;++i) blue+=paint.sample((i%side+.5f)/side,(i/side+.5f)/side,2)/(side*side);
         for (size_t i=0;i<n;++i) for (int k=0;k<2;++k) {
             const auto shown=[&](int c) { return 255*vita::xbox_linear_to_gamma_fast(under_gain(light[i*3+c],out.gain,Headroom::Linear)); };
             over[k]+=(light[i*3+2-k]-light[i*3])/n;
             code[k]+=(shown(2-k)-shown(0))/n;
+        }
+        for (size_t i=0;i<n;++i) {
+            const auto code_of=[&](int c) { return srgb_code(under_gain(light[i*3+c],out.gain,Headroom::Linear)); };
+            const double red=code_of(0);
+            sampler[0]+=red/n; sampler[1]+=(code_of(2)-red)/n; sampler[2]+=(code_of(1)-red)/n;
         }
         const auto stored=[](const graph::Result& result) {
             CHECK(result.valid && result.image.format==TextureFormat::DXT1 && result.image.srgb);
@@ -2707,6 +2728,10 @@ TEST(me_material_graph_facades_are_grey_paint_under_the_sky) {
         const auto kept=stored(out);
         const auto vertex=stored(bake(p,picture,128,nullptr,0,0,scalar(1),true,true,0,.5f,nullptr,Headroom::Encoded));
         std::printf("%s blue of the picture %.4f, light over red %.5f %.5f, codes %.2f %.2f, in BC1 %.2f %.2f\n",f->name,blue,over[0],over[1],code[0],code[1],kept[0],kept[1]);
+        for (int k=0;k<3;++k) CHECK_NEAR(sampler[k],f->sampler[k],.01);
+        const auto hardware=bake(p,picture,128,nullptr,0,0,scalar(1),false,true,0,.5f,nullptr,Headroom::Linear,false,nullptr,-1,true);
+        CHECK(hardware.valid && hardware.image.format==TextureFormat::DXT1);
+        check_sampler_codes(cooked_plane(hardware).pixels,*f);
         for (int k=0;k<2;++k) {
             if (f->strength>=0) CHECK_NEAR(over[k],f->strength*blue*(sky[2-k]-sky[0]),2e-4);
             CHECK_NEAR(code[k],f->tint[k],.01);
@@ -2880,10 +2905,12 @@ TEST(me_material_graph_flight_readback_and_budget) {
         CHECK(block(bytes+16)+block(24*scene.vertices.size())+block(2*scene.indices.size()) < 70u*1024*1024);
         std::set<std::string> seen;
         for (const auto& m : scene.materials) {
+            bool for_sampler=false;
             auto pixels=[&](TextureFormat format) {
                 TextureData t;
                 auto file=fs::path(root)/"textures"/scene.textures.at(m.texture_index);
                 if (!read_vita_texture(file.string(),&t,&err)) throw std::runtime_error(err);
+                for_sampler=t.hardware_srgb;
                 CHECK(t.format==format);
                 std::vector<uint8_t> rgba;
                 if (!decode_texture_mip(t.mips.at(0),format,&rgba,&err)) throw std::runtime_error(err);
@@ -2925,14 +2952,21 @@ TEST(me_material_graph_flight_readback_and_budget) {
             if (m.name=="B_C_06.M_C_06_02" || m.name=="B_BD_Commercial.BD_Commercial_02.M_BD_16_03" ||
                 m.name=="B_BD_Commercial.BD_Commercial_02.M_BD_16_04" ||
                 m.name.find("B_BD_Residential.BD_Residential_01.M_BDR01_0")==0) {
-                const auto tint=facade_tint(pixels(TextureFormat::DXT1));
+                const auto rgba=pixels(TextureFormat::DXT1);
+                const auto tint=facade_tint(rgba);
                 const auto* f=std::find_if(std::begin(facades),std::end(facades),[&](const Facade& x) { return m.name==x.name; });
                 CHECK(f!=std::end(facades));
                 if (f==std::end(facades)) continue;
+                seen.insert("facade");
+                if (for_sampler) {
+                    CHECK(!(m.flags & vita::kMaterialVertexLight));  // its gain works on the codes of the old transfer
+                    std::printf("%s %s\n",zone,f->name);
+                    check_sampler_codes(rgba,*f);
+                    continue;
+                }
                 const auto& expected=(m.flags & vita::kMaterialVertexLight) ? f->vertex : f->stored;
                 std::printf("%s %s blue %.2f of %.2f, green %.2f of %.2f\n",zone,f->name,tint[0],expected[0],tint[1],expected[1]);
                 CHECK(std::abs(tint[0]-expected[0])<.3 && std::abs(tint[1]-expected[1])<.3);
-                seen.insert("facade");
             }
         }
         CHECK(seen.count("near") && seen.count("facade"));

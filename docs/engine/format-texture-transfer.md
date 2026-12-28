@@ -42,6 +42,10 @@ after the objectives page. A misprediction fails before publication.
 ## Proof
 Run `amr_unit_tests --no-skip me_phase2a` and `python3 tests/test_shader_stages.py`. The cases cover VTX1
 readback, packed descriptor flags, dark colours, interpolation, alpha and promotion dependencies.
+The six far facades of Flight, cooked from the PC packages with the option, read back in the scenes of E0 and E2: mean red within
+1.2 codes and tint within .7 of the light in the exact sRGB curve. Codes of the old transfer in their place are up to 4.8 off in red.
+The image check against the PC captures was green on the same cook (148 surfaces).
+
 The ordinary core revision rules in [cooked file identity](format-cooked-file-identity.md) still apply.
 
 ## Limits and reuse

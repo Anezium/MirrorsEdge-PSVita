@@ -25,6 +25,8 @@
   "not_packed": {
    "/boot.log": "a log",
    "/frames": "a record that the program writes",
+   "/flight.route": "a route of the automatic player, kept off the card: the player starts when it is there",
+   "/flight.watch": "a list for the automatic player, kept off the card",
    "/flight.tsv": "the record of a played route",
    "flight.tsv": "the record of a played route",
    "/flight.done": "the mark that a route has ended",
