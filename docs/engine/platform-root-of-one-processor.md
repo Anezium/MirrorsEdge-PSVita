@@ -3,8 +3,8 @@ title: Take the inverse root from one processor and keep wide sums in a double
 kind: platform
 scope: engine
 status: host-proven
-commits: [50a12920]
-files: [src/core/detmath.h, src/core/detmath.cpp, src/core/inverse_sqrt_table.h, tools/inverse_sqrt_table.py, tools/inverse_sqrt_table.c, src/core/me_parkour.cpp, src/core/skelmesh.cpp, src/core/movement.cpp, src/core/me_path.cpp, src/core/bsp_check.cpp, src/core/component_time.cpp, tests/unit/test_detmath.cpp, tools/pc_function_bench/pcfn.py]
+commits: [50a12920, 7c740a27, 925715da]
+files: [src/core/detmath.h, src/core/detmath.cpp, src/core/inverse_sqrt_table.h, tools/inverse_sqrt_table.py, tools/inverse_sqrt_table.c, src/core/me_parkour.cpp, src/core/skelmesh.cpp, src/core/movement.cpp, src/core/me_path.cpp, src/core/bsp_check.cpp, src/core/component_time.cpp, src/core/hull_check.cpp, src/core/cylinder_check.cpp, src/core/pc_placement.cpp, src/core/actor_collision.cpp, tests/unit/test_detmath.cpp, tests/unit/test_hull_check.cpp, tests/unit/test_cylinder_check.cpp, tools/pc_function_bench/pcfn.py, tools/pc_function_bench/sweep/pc_sweep.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -27,6 +27,10 @@ Newton step and replaces the two copies in `me_parkour.cpp` and `skelmesh.cpp`. 
 
 The table is a header and not an `.inc`: the key of the cooked files is made of the `.cpp` and `.h` files only.
 
+The checks of a hull, a cylinder, a placed mesh and the BSP had an exact root on all builds. That kept the builds equal, but
+not equal to the game. They take the table as well. A box that stands in the hull of a brush is now tested by
+`box_hull_point`, the function that the meshes had already.
+
 ## Why it is safe
 On the Mac the change to `double` leaves the machine code of the six files as it was, but for the order of one `fabs`
 and one rounding. The table gives the measured answer for each of its rows in 121 exponents.
@@ -40,14 +44,31 @@ and one rounding. The table gives the measured answer for each of its rows in 12
 - `inverse_sqrt_estimate_is_the_one_of_the_recordings` compares the table with the instruction when it runs on that
   processor. `core_sources_compute_the_same_on_each_processor` finds 9 places in the code before this change.
 
+- The checks beside the PC functions in an emulator that takes the same table (`tools/pc_function_bench/sweep`), rows with
+  other bits:
+
+| Rows | Before | Now |
+| --- | --- | --- |
+| 4,248 sweeps against a cylinder | 584 | 0 |
+| 1,752 places in a cylinder | 210 | 0 |
+| 1,824 moves against one mesh by its hulls, 4 levels | 295 | 0 |
+| 1,824 places in one mesh by its hulls, 4 levels | 90 | 0 |
+| 700 moves against one mesh by its triangles | 162 | 20 |
+| 500 moves, 500 places at the BSP of Escape_Off | 0 | 0 |
+
+- A last bit can turn a contact. In `hull_check_a_box_meets_one_triangle_like_the_pc` two axes meet the box at the same
+  time. With an exact root the edge wins and the normal is (0, .37, 0). With the root of the recordings the face wins and it
+  is (0, 1, 0). The old answers of the two unit cases came from an emulator with an exact `rsqrtss`.
+
 ## Gain
 Equal plays, not speed. The cost on the Vita is not measured. The table takes 16 KB.
 
 ## Limits and reuse
 - Another processor has other estimates. With the table that Rosetta gives on a Mac, she dies once in chapter 5. So the
   original game too can end a fight in another way on another PC. This table is the one of the recordings.
-- `hull_check.cpp`, `cylinder_check.cpp` and `pc_placement.cpp` still take an exact root where the PC has `rsqrtss`. That
-  is the same on all our builds, but not the last bits of the PC. The bench shows it in `cylinder_sweep`: 1.8e-7 on a
-  normal, 803 of 4,000 inputs. Before, it gave both sides our root and said "same".
+- Of the 700 moves against triangles 19 still have another last bit and one another normal. Lines (a box without a size)
+  have some more. Both were there before.
+- Other places take an exact root without the Newton step: `natives_core.cpp`, `particle_life.cpp`, `foot_placement.cpp`,
+  `projectile.cpp` and some others. They are the same on all builds. What the PC does there is not read again.
 - `std::cos`, `std::acos` and `std::atan2` on a double still come from the library of each system in `me_parkour.cpp` and
   `movement.cpp`. A difference there would need a last bit of a double to change the rounded float.
