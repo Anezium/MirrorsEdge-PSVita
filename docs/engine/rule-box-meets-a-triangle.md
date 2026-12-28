@@ -23,8 +23,11 @@ function for it (0x0102ece0), in the space of the mesh, and we had not taken it 
 - A start inside is a contact at time -1, before all others, with the normal against the move. It is none when the nearer side
   lies in front.
 
-The walk through the mesh keeps the earliest answer, and of equal ones the first triangle. A box now names the element of the
-triangle it meets (0x00dba97f), as a line did before.
+The walk through the mesh keeps the earliest answer, and of equal ones the first triangle. A contact at the start ends the walk
+of the PC (READ, 0x00dba660): it enters a node only when it meets the box of the node before its best time. A start inside, time -1,
+wins only in the leaf that the PC is in, or when nothing touched at the start before it. So each triangle in the collision file
+has the last four bits of the number of its leaf, in bits of the source that were free, and `box_walk_keeps` compares by it.
+A box now names the element of the triangle it meets (0x00dba97f), as a line did before.
 
 ## Why it is safe
 Only meshes that answer with their triangles go this way: 80 of 12,918 placed ones in the levels of chapter 2, 16 in chapters 1
@@ -43,11 +46,16 @@ MEASURED with `sweep.py --only "mesh by its triangles"` in Stormdrain_All, 1,500
 
 The same with 800 moves each in Stormdrain_Std, Std_Art, StdP_Art and StdE_Art: 0 different. 96 of 100 answers have the same bits,
 the others are within .001. Of 19,500 further rows (seeds 22 and 31 to 36) 4 differ, each at the last bit of a limit. The element was missing in 249 of the box traces and wrong or missing in none now.
-Unit cases: `hull_check_a_box_meets_one_triangle_like_the_pc` with nine answers of the PC function, `alc3_contact_names_its_material`.
+The leaf came later. In 16,500 rows (moves 1, 2, 22, 34 to 36, traces 1, 22, 31 to 33) the rows with another normal went from 3 to 0. The
+one of trace 1 is the ring S_CanalSection_Curve_01: the PC reads one leaf, touches its floor at time 0 and stops. We took a
+triangle of a later leaf that the box began inside. One row stays, of seed 22: the PC meets the ring and we do not.
+Unit cases: `alc3_a_contact_at_the_start_ends_the_walk_through_the_mesh`, `hull_check_a_box_meets_one_triangle_like_the_pc` with nine answers of the
+PC function, `alc3_contact_names_its_material`.
 
 ## Limits and reuse
 - Two triangles that are met at the same time: the PC keeps the first of its walk through the tree, which begins with the nearer
-  child. We take the first triangle of the package. In 1,500 traces against all things 3 normals differed.
+  child. We take the first triangle of the package, also between two leaves that both touch at the start. In 1,500 traces against
+  all things 2 normals differ, each between two things and not inside one mesh.
 - A box that stands still still uses `triangle_box_overlap`.
 - It needs a collision cook with solids, and the revision of the core changes, so every collision file is cooked again.
 

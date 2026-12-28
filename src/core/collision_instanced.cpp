@@ -120,7 +120,8 @@ bool make_mesh(const std::vector<LocalTriangle>& local, MeshData& out) {
             dst.vertex[c] = uint16_t(inserted.first->second);
         }
         dst.ordinal = uint16_t(i);
-        dst.source = uint8_t(t.source);
+        dst.source = uint8_t(t.source) & 15;
+        dst.leaf = t.leaf & 15;
         dst.section = t.section;
         boxes.push_back(triangle_box(t.p));
     }

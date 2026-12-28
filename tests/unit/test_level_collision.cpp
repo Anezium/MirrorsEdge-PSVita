@@ -910,7 +910,7 @@ TEST(alc3_window_overflow_preserves_other_meshes) {
     clip.span = {128,128,224};
     clip.slots.resize(3);
     const Vec3 positions[] = {{-1,0,0},{1,0,0},{0,1,0}};
-    const alc3::Triangle tri{{0,1,2},0,0,0};
+    const alc3::Triangle tri{{0,1,2},0,0,0,0};
     alc3::Instance in{};
     in.mesh_flags = alc3::kIdentity;
     alc3::Mesh mesh{};
@@ -2574,6 +2574,53 @@ TEST(alc3_cook_of_another_version_stops_with_a_clear_line) {
     file.write(old);
     CHECK(!loaded.load_level_cooked(file.path, linker, solids_key(), {}, &error, 3));
     CHECK(error == "ALC3: this collision was cooked as version 5, this program needs version 7: cook the chapter again");
+}
+
+// The walk of the PC through a mesh ends with the first contact at the start (0x00dba660). A triangle of a later leaf that
+// the box starts inside, time -1, is never asked. In the same leaf it is.
+TEST(alc3_a_contact_at_the_start_ends_the_walk_through_the_mesh) {
+    Linker linker;
+    amrtest::PkgBuilder pkg;
+    const int core = pkg.import("Core", "Package", 0, "Core"), object = pkg.import("Core", "Class", core, "Object");
+    pkg.add_export(object, 0, 0, "Pipe");
+    pkg.add_export(object, 0, 1, "Component");
+    File source;
+    source.write(pkg.build());
+    std::string error;
+    linker.add_package(Package::load_file(source.path, &error));
+    CHECK(linker.link());
+    const auto* package = linker.packages()[0].get();
+    auto& summary = const_cast<PackageSummary&>(package->summary());
+    summary.version = 536;
+    summary.licensee = 43;
+    Object *actor = linker.resolve(package, 1), *component = linker.resolve(package, 2);
+    const std::vector<std::string> sources{package->name()};
+    const Vec3 wall[3] = {{-200, 0, -200}, {200, 0, -200}, {0, 0, 300}}, across[3] = {{-5, 200, -200}, {-5, -200, -200}, {-5, 0, 300}};
+    for (const bool wall_first : {true, false}) for (const uint8_t leaf : {uint8_t(0), uint8_t(1), uint8_t(15)}) {
+        CollisionGeometry flat, loaded;
+        alc3::Cook cook;
+        auto& mesh = cook.meshes.emplace_back();
+        cook.hulls.emplace_back();
+        for (int i = 0; i < 2; ++i) {
+            const auto& p = (i == 0) == wall_first ? wall : across;
+            flat.add_triangle(p[0], p[1], p[2], actor, component, CollisionSource::StaticMesh);
+            mesh.push_back({{p[0], p[1], p[2]}, CollisionSource::StaticMesh, 0, i ? leaf : uint8_t(0)});
+        }
+        flat.finalize();
+        cook.placements.push_back({0, 2, 0, {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0}, {1, 1, 1}});
+        File file;
+        CHECK(flat.save_level_instanced(file.path, linker, solids_key(), sources, &error, &cook));
+        CHECK(loaded.load_level_cooked(file.path, linker, solids_key(), sources, &error, 3));
+        if (!loaded.resident_block()) return;
+        LineTraceQuery query;
+        query.complex = true;
+        // Less than .0001 off the wall and creeping along it, and through the middle of the other triangle.
+        const auto hit = loaded.line_trace({0, 30.00005f, 0}, {-22, 30, 0}, {30, 30, 90}, nullptr, -2.f, false, SweepContact::Any, nullptr, &query);
+        const bool on_the_wall = leaf && wall_first;
+        CHECK(hit.hit && hit.time == 0.f && hit.start_penetrating != on_the_wall);
+        CHECK_EQ(hit.triangle, on_the_wall == wall_first ? 0 : 1);
+        CHECK(on_the_wall ? hit.normal.y > .99f : hit.normal.x > .99f);
+    }
 }
 
 // What the PC writes into a hit: the element of a mesh that a line met, the body of a hull, the surface of the BSP. A box names

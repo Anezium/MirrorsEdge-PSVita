@@ -56,7 +56,24 @@ struct Node {
     uint32_t count() const { return link >> kCountShift; }
 };
 // `section`: the element of the mesh that a kDOP triangle belongs to, 0 for the others.
-struct Triangle { uint16_t vertex[3], ordinal; uint8_t source, section; };
+// `leaf`: the last four bits of the number of its kDOP leaf. A leaf has at most kKdopLeaf triangles, one after the other.
+struct Triangle {
+    uint16_t vertex[3], ordinal;
+    uint8_t source : 4, leaf : 4;
+    uint8_t section;
+};
+constexpr uint32_t kKdopLeaf = 15;
+inline bool same_leaf(const Triangle& a, const Triangle& b) {
+    return a.leaf == b.leaf && (a.ordinal > b.ordinal ? a.ordinal - b.ordinal : b.ordinal - a.ordinal) < kKdopLeaf;
+}
+// Whether the walk of a box through the kDOP tree of the PC (0x00dba660) ends with `a` and not with `b`. A leaf keeps the
+// earliest of its triangles, and a start inside counts as -1. A node is entered only while its box is met before the
+// best time. A contact at the start therefore ends the walk: a later leaf cannot replace it, not even with a start inside.
+template<class Answer> bool box_walk_keeps(const Answer& a, const Triangle& ta, const Answer& b, const Triangle& tb) {
+    const auto when = [](const Answer& x) { return x.kind == Answer::Inside ? -1.f : x.time; };
+    if (when(a) <= 0.f && when(b) <= 0.f && !same_leaf(ta, tb)) return ta.ordinal < tb.ordinal;
+    return when(a) != when(b) ? when(a) < when(b) : ta.ordinal < tb.ordinal;
+}
 struct Mesh {
     uint8_t hash[16];
     uint32_t vertex, vertices, triangle, triangles, node, nodes;
@@ -192,7 +209,7 @@ struct HullLists {
     bool add(const LocalHull& hull);  // false: more than the counts can say
 };
 
-struct LocalTriangle { Vec3 p[3]; CollisionSource source; uint8_t section = 0; };
+struct LocalTriangle { Vec3 p[3]; CollisionSource source; uint8_t section = 0, leaf = 0; };
 struct Placement {
     uint32_t first_id, count, local_mesh;
     float matrix[12];
