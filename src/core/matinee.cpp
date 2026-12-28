@@ -96,6 +96,15 @@ Rot3 rotation_of(Vec3 x, Vec3 y, Vec3 z) {
     return out;
 }
 
+// MirrorsEdge.exe RVA 0x00812050 (VA 0x00C12050), 00C127B3..00C127D6,
+// 00C12A5E..00C12B39. Physics 7 and nonblocking hard attachments branch
+// to the matrix product before the loose child's bIgnoreBaseRotation test.
+Rot3 attachment_rotation(const MoveAxes& base, Rot3 relative, Rot3 current, bool ignore, bool mirrors_edge) {
+    if (!mirrors_edge && ignore) return current;
+    const MoveAxes axes(relative);
+    return rotation_of(base.transform(axes.axis(0)), base.transform(axes.axis(1)), base.transform(axes.axis(2)));
+}
+
 // The same turn of an actor when the frame that carries it goes from one to the other.
 Rot3 turned(Rot3 r, const MoveAxes& from, const MoveAxes& to) {
     const MoveAxes axes(r);
@@ -699,19 +708,10 @@ bool Matinee::move_children(Object* parent, Vec3 old_location, Rot3 old_rotation
             visited.push_back(child);
             const Vec3 local = axes.transform(read_vec(child, p_rel_location_, "RelativeLocation"));
             set_actor_loc(child, {origin.x + local.x, origin.y + local.y, origin.z + local.z});
-            if (!read_bool(child, p_ignore_base_rot_, "bIgnoreBaseRotation")) {
-                const MoveAxes relative(read_rot(child, p_rel_rotation_, "RelativeRotation"));
-                const Vec3 x = axes.transform(relative.axis(0));
-                const Vec3 y = axes.transform(relative.axis(1));
-                const Vec3 z = axes.transform(relative.axis(2));
-                constexpr float units = 65536.f / (2.f * 3.1415926535897932f);
-                Rot3 next{ue_round(detmath::atan2(x.z, detmath::sqrt(x.x * x.x + x.y * x.y)) * units),
-                          ue_round(detmath::atan2(x.y, x.x) * units), 0};
-                const Vec3 sy = MoveAxes(next).axis(1);
-                auto dot_sy = [&](Vec3 v) { return v.x * sy.x + v.y * sy.y + v.z * sy.z; };
-                next.roll = ue_round(detmath::atan2(dot_sy(z), dot_sy(y)) * units);
-                set_actor_rot(child, next);
-            }
+            const auto next = attachment_rotation(axes, read_rot(child, p_rel_rotation_, "RelativeRotation"), rot,
+                                                  read_bool(child, p_ignore_base_rot_, "bIgnoreBaseRotation"),
+                                                  lk_.profile() == GameProfile::MirrorsEdge);
+            if (!same_rotation(next, rot)) set_actor_rot(child, next);
             const Rot3 wanted = actor_rot(child);
             // MovingBrush samples the live pose on its next sweep. Invalidate
             // the actor volume cache as well so overlap queries see that pose.

@@ -1661,6 +1661,13 @@ struct AnimTreeRuntime::Impl {
         bool ticks;  // two bones can share a control: the first one ticks it (ControlTickTag on the PC)
         std::vector<int> strength_nodes;  // its strength is the weight of these nodes
     };
+    struct PlacedTurn {
+        std::string bone;
+        Object* control;
+        TickOffset<PropKind::Struct> rotation;
+        TickOffset<PropKind::Float> strength;
+    };
+    std::vector<PlacedTurn> placed_turns;
     std::vector<TurnControl> turn_controls;  // in the order of the tree
     // A control that moves one bone by what the script writes in it: the hips when she looks down, the right shoulder with
     // a weapon for one hand.
@@ -1933,6 +1940,24 @@ const NodeClass& node_fields(AnimCache& c, Object* node) {
     return row;
 }
 
+template<class Visit>
+void each_control_list(AnimTreeRuntime::Impl* im, Visit visit) {
+    const auto* lists = get_array(im->tree_root, "SkelControlLists");
+    auto* inner = lists ? prop_inner(prop(im->tree_root, "SkelControlLists")) : nullptr;
+    auto* list = inner ? prop_struct_type(inner) : nullptr;
+    auto* bone = list ? list->find_prop(names().make("BoneName")) : nullptr;
+    auto* head = list ? list->find_prop(names().make("ControlHead")) : nullptr;
+    if (!bone || !head || !lists->data) return;
+    for (int32_t i = 0; i < lists->num; ++i) {
+        const auto* entry = static_cast<const uint8_t*>(lists->data) + size_t(i) * size_t(prop_element_stride(inner));
+        Name name;
+        Object* control;
+        std::memcpy(&name, entry + bone->offset, sizeof name);
+        std::memcpy(&control, entry + head->offset, sizeof control);
+        visit(name, control);
+    }
+}
+
 bool init_graph(AnimTreeRuntime::Impl* im) {
     if (im->tree_root) return true;
     perf::SpawnPart cost(perf::SpawnTime::Build);
@@ -1982,6 +2007,19 @@ bool init_graph(AnimTreeRuntime::Impl* im) {
         if (im->kinds[ni] == Kind::Other && im->is_me() && n->cls && n->cls->name == plain_blend) im->kinds[ni] = Kind::Blend;
         if (im->selector_kinds[ni] == SelectorKind::Speed && !im->is_me()) im->selector_kinds[ni] = SelectorKind::Script;
         if (control && !n->package) set_object(n, "SkelComponent", im->component);
+    }
+    if (control && owner && class_is(owner, "SkeletalMeshActor")) {
+        // FindSkelControl initializes the graph even when the placed mesh
+        // does not need a runtime skeleton. Keep only the instance nodes.
+        im->component_turn = prop(im->component, "Rotation");
+        each_control_list(im, [&](Name bone, Object* node) {
+            for (size_t n = 0; node && n < im->nodes.size(); ++n, node = get_object(node, "NextControl")) {
+                if (!node->cls || node->cls->name != names().make("SkelControlSingleBone") ||
+                    !get_bool(node, "bApplyRotation") || !get_bool(node, "bAddRotation") ||
+                    get_bool(node, "bApplyTranslation") || get_byte(node, "BoneRotationSpace") != 1) continue;
+                im->placed_turns.push_back({names().str(bone), node, prop(node, "BoneRotation"), prop(node, "ControlStrength")});
+            }
+        });
     }
     return true;
 }
@@ -2191,21 +2229,10 @@ void bind_turn_controls(AnimTreeRuntime::Impl* im) {
     auto* noise = im->world->linker().find_class("TdGame.TdSkelControlRandom");
     auto* spring = im->world->linker().find_class("TdGame.TdSkelControlLazySpring");
     if ((!im->td_player && !im->td_bot) || !noise || !spring) return;
-    const auto* lists = get_array(im->tree_root, "SkelControlLists");
-    auto* inner = lists ? prop_inner(prop(im->tree_root, "SkelControlLists")) : nullptr;
-    auto* list = inner ? prop_struct_type(inner) : nullptr;
-    auto* bone = list ? list->find_prop(names().make("BoneName")) : nullptr;
-    auto* head = list ? list->find_prop(names().make("ControlHead")) : nullptr;
-    if (!bone || !head || !lists->data) return;
-    for (int32_t i = 0; i < lists->num; ++i) {
-        const auto* entry = static_cast<const uint8_t*>(lists->data) + size_t(i) * size_t(prop_element_stride(inner));
-        Name name;
-        Object* control;
-        std::memcpy(&name, entry + bone->offset, sizeof name);
-        std::memcpy(&control, entry + head->offset, sizeof control);
+    each_control_list(im, [&](Name name, Object* control) {
         const auto found = im->mesh_entry->bone_by_name.find(names().str(name));
-        if (found == im->mesh_entry->bone_by_name.end()) continue;
-        if (!im->new_poses && (!im->td_player || name != names().make("EyeJoint"))) continue;
+        if (found == im->mesh_entry->bone_by_name.end()) return;
+        if (!im->new_poses && (!im->td_player || name != names().make("EyeJoint"))) return;
         for (int length = 0; control && length < 8; ++length, control = get_object(control, "NextControl")) {
             if (im->new_poses && (bind_limb(im, control, size_t(found->second)) ||
                                   bind_foot(im, control, size_t(found->second)) ||
@@ -2220,7 +2247,7 @@ void bind_turn_controls(AnimTreeRuntime::Impl* im) {
             im->turn_controls.push_back({control, size_t(found->second), springs, ticks, nodes_of_strength(im, control)});
             bind_control_fields(im, control, springs);
         }
-    }
+    });
     // The branch of LeftHand_GameIK is composed first (PrioritizedSkelBranches), and it hangs from the right hand.
     if (!im->limb_controls.empty()) {
         const auto grip = im->mesh_entry->bone_by_name.find("LeftHand_GameIK");
@@ -6920,6 +6947,25 @@ Object* AnimTreeRuntime::find_skel_control(Name control_name) const {
         if (get_name(n, "ControlName") == control_name) return n;
     }
     return nullptr;
+}
+
+const std::string* AnimTreeRuntime::placed_turn_bone(size_t index) const {
+    return index < impl_->placed_turns.size() ? &impl_->placed_turns[index].bone : nullptr;
+}
+
+// MirrorsEdge.exe RVA 0x009134C0 (VA 0x00D134C0), additive actor space.
+// The component-to-actor transform includes the mesh import rotation.
+// Keep the original bone origin (00D135BC..00D13618).
+void AnimTreeRuntime::apply_placed_turn(size_t index, Rot3 import, Quat parent, BoneXform& local) const {
+    const auto& binding = impl_->placed_turns[index];
+    const float strength = binding.strength.read(binding.control, 0.f);
+    const auto r = binding.rotation.read(binding.control, Rot3{});
+    if (strength <= 1.e-5f || !((r.pitch | r.yaw | r.roll) & 0xfffc)) return;
+    const auto component = quat_from_rot(impl_->component_turn.read(impl_->component, Rot3{}));
+    const auto axes = quat_mul(component, quat_mul(quat_from_rot(import), parent));
+    const auto turned = quat_mul(quat_from_rot(r), quat_mul(axes, local.rot));
+    const auto target = quat_mul({-axes.x, -axes.y, -axes.z, axes.w}, turned);
+    local.rot = strength >= 1.f ? target : anim_rotation(local.rot, target, strength, true);
 }
 
 Object* AnimTreeRuntime::find_sequence(Name sequence_name) const {

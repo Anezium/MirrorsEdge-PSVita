@@ -1060,7 +1060,9 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
         Mat4 frame;
         bool out_of_reach = false;
         if (hidden_npc(w, prop.actor, prop.component)) return false;
-        const bool cacheable = cache_prop_bounds_ && frustum && (!prop.placed || prop.placed->clip < 0);
+        const auto* tree = prop.placed ? w.find_animtree_runtime(prop.component) : nullptr;
+        const bool controlled = tree && tree->placed_turn_bone(0);
+        const bool cacheable = !controlled && cache_prop_bounds_ && frustum && (!prop.placed || prop.placed->clip < 0);
         auto rejected = [&] {
             return cacheable && prop.bounds.radius >= 0 &&
                    !std::memcmp(&prop.last_frame, &frame, sizeof frame) && prop.bounds.outside(*frustum);
@@ -1078,6 +1080,17 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
             } else {
                 prop_pose_.resize(mesh.bones.size());
                 for (size_t i = 0; i < mesh.bones.size(); ++i) prop_pose_[i] = mesh.bones[i].ref;
+            }
+            if (controlled) {
+                for (size_t i = 0; const auto* name = tree->placed_turn_bone(i); ++i) {
+                    const auto bone = std::find_if(mesh.bones.begin(), mesh.bones.end(),
+                        [&](const auto& b) { return same_name(b.name, *name); });
+                    if (bone == mesh.bones.end()) continue;
+                    Quat parent;
+                    for (int p = bone->parent; p >= 0; p = mesh.bones[size_t(p)].parent)
+                        parent = quat_mul(prop_pose_[size_t(p)].rot, parent);
+                    tree->apply_placed_turn(i, own->rotation, parent, prop_pose_[size_t(bone - mesh.bones.begin())]);
+                }
             }
         } else {
             const auto* rig = cast ? cast->find(prop.component) : nullptr;
