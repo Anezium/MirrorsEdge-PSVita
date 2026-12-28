@@ -592,6 +592,11 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
         ++actor_list_revision_;
     }
     for (Object* a : actors_) set_object(a, "WorldInfo", world_info_);
+    if (lens_flares) {
+        auto* source = lk_.find_class("Engine.LensFlareSource");
+        for (auto* a : actors_)
+            if (source && a->is_a(source)) me_attach_flare(*this, get_object(a, "LensFlareComp"));
+    }
     for (const auto& route : level_routes_) me_link_navigation(*this, route.level, route.actors);
     return true;
 }
@@ -1101,6 +1106,8 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
         if (particle_life_) particle_life_->actor_moved(a, actor_list_revision_);
         note_tick_list(a, true);
         if (vm_.me_state) vm_.me_state->character_lights.actor_listed(*this, a);
+        if (lens_flares && a->is_a(lk_.find_class("Engine.LensFlareSource")))
+            me_attach_flare(*this, get_object(a, "LensFlareComp"));
         note_controller(a, true);
         if (!actor_classes_.empty()) actor_classes_.clear();
         ++added;
@@ -1300,6 +1307,8 @@ Object* World::enter_actor(Object* a, Object* owner, const Vec3& loc, const Rot3
     if (particle_life_) particle_life_->actor_moved(a, actor_list_revision_);
     note_tick_list(a, true);
     if (vm_.me_state) vm_.me_state->character_lights.actor_listed(*this, a);
+    if (lens_flares && a->is_a(lk_.find_class("Engine.LensFlareSource")))
+        me_attach_flare(*this, get_object(a, "LensFlareComp"));
     note_controller(a, true);
     // Grow with actors_ so a burst of spawns reallocates the class list no
     // more often than the actor list it shadows.

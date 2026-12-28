@@ -68,7 +68,10 @@ public:
             return it == found.end() ? -1 : it->second;
         };
         auto material_rows=scene.materials;
-        for (auto& m : material_rows) m.remap_emission(slot);
+        for (auto& m : material_rows) {
+            m.remap_emission(slot);
+            map_water(m.surface, slot);
+        }
         materials_.reset(std::move(material_rows));
         base_.clear();
         for (const auto& m : scene.materials) base_.push_back(slot(m.texture_index));
@@ -122,6 +125,9 @@ public:
     }
     void set_runner_strength(size_t material, float strength) {
         if (material < materials_.size()) materials_[material].runner_strength = strength;
+    }
+    void set_opacity(size_t material, float scale) {
+        if (material < materials_.size()) materials_[material].opacity_scale = scale;
     }
     // Of a material that has a base tint.
     void set_colour(size_t material, const float* rgb) {

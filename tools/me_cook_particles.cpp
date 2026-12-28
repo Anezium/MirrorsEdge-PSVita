@@ -232,7 +232,8 @@ int main(int argc, char** argv) {
     }
 
     fs::create_directories(folders[2]+"/textures");
-    std::ofstream out(folders[2]+"/looks.tsv"), left(folders[2]+"/left.tsv");
+    // The VFS reads the headers byte for byte, including on Windows.
+    std::ofstream out(folders[2]+"/looks.tsv", std::ios::binary), left(folders[2]+"/left.tsv");
     out << "looks 5\n";
     size_t bytes = 0, drawn = 0, aged_pictures = 0;
     std::map<std::string,int> reasons;
@@ -443,7 +444,7 @@ int main(int argc, char** argv) {
         } catch (const std::exception& e) { refuse(std::string("graph: ")+e.what()); }
     }
     if (!worn.empty()) {
-        std::ofstream list(folders[2]+"/shapes.tsv");
+        std::ofstream list(folders[2]+"/shapes.tsv", std::ios::binary);
         list << "shapes 2\n";
         for (const auto& m : worn) list << particles::shape_line(m,shapes[m].shape) << '\n';
     }

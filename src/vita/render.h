@@ -240,6 +240,7 @@ public:
 #ifdef ME_VITA
     void set_film_states(const MeMaterialParams& params, bool runs) { films_.state(params, runs); }
 #endif
+    void set_material_opacity(size_t material, float scale) { tables_.set_opacity(material, scale); }
     void set_material_colour(size_t material, const float* rgb) { tables_.set_colour(material, rgb); }
     // The draws of a material that its surface does not wear now are off.
     void turn_material(size_t material, bool on) { tables_.turn(material, on); }
@@ -1489,6 +1490,17 @@ private:
     std::vector<SceneBlendOrder> blended_order_;
     double surface_time_ = 0;
 #ifdef ME_VITA
+    struct WaterPrograms {
+        Program vertex, fragment[2];
+        SceGxmVertexProgram* vs = nullptr;
+        SceGxmFragmentProgram* fs[2]{};
+        const SceGxmProgramParameter *matrix = nullptr, *eye = nullptr, *color = nullptr;
+        const SceGxmProgramParameter *pan[2][6]{}, *opacity[2]{};
+        unsigned unit[2][5]{};
+    } water_;
+    bool create_water(LogFn log);
+    bool bind_water(const SceneMaterial& material, const float* wvp, const float* delta,
+                    const Camera& camera, bool displace);
     struct MotionShader {
         Program program;
         SceGxmVertexProgram* vs = nullptr;
@@ -1521,7 +1533,7 @@ private:
     bool create_distortion();
     bool create_distortion_bank(DistortionPass::Bank& bank);
     void release_distortion_bank(DistortionPass::Bank& bank);
-    void draw_distortion(const std::vector<SceneDraw>& draws, const float* wvp, SceGxmCullMode front, bool wide);
+    void draw_distortion(const std::vector<SceneDraw>& draws, const Camera& camera, const float* wvp, SceGxmCullMode front, bool wide);
     void release_surfaces();
 #endif
 

@@ -1067,7 +1067,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 material_states.capture(state->material_params, live_world.get_float(live_world.world_info(), "TimeSeconds"), [&](size_t i, size_t look) {
                     renderer.set_material_look(i, look);
                 }, [&](size_t i, const float* rgb) { renderer.set_material_colour(i, rgb); },
-                   [&](size_t a, size_t b, float t) { renderer.crossfade(a, b, t); });
+                   [&](size_t a, size_t b, float t) { renderer.crossfade(a, b, t); },
+                   [&](size_t i, float scale) { renderer.set_material_opacity(i, scale); });
                 renderer.set_film_states(state->material_params, !paused && menu == MeHudMenu::None);
                 worn_materials.capture(state->material_params, [&](size_t i, bool on) { renderer.turn_material(i, on); });
                 if (scene_lamps) {

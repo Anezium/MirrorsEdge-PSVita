@@ -1,0 +1,25 @@
+// RefShaderCache-PC-D3D-SM3 offset 64224339. ONE + ONE into RG/BA.
+// Uniform transforms are (tile.xy, time offset.xy), in graph order.
+float3 linearSample(float3 x)
+{
+    return max(max(x*(255.0/1023.0), x*(510.0/1023.0)-64.0/1023.0),
+               max(x*(387.0*255.0/(96.0*1023.0))-259.0/1023.0,
+                   x*(508.0*255.0/(63.0*1023.0)) + 1.0-508.0*255.0/(63.0*1023.0)));
+}
+float4 main(float4 uv : TEXCOORD0, float4 view : TEXCOORD1,
+            uniform sampler2D maskE, uniform sampler2D maskC,
+            uniform sampler2D maskB, uniform sampler2D maskA,
+            uniform float4 uE, uniform float4 uC, uniform float4 uB, uniform float4 uA,
+            uniform float uOpacity)
+{
+    float z = view.w * rsqrt(max(dot(view.xyz,view.xyz),1e-6f));
+    float f = max(abs(1.0f-max(0.0f,z)),0.0001f);
+    float a = linearSample(tex2D(maskA,uv.zw*uA.xy+uA.zw).rgb).r;
+    float b = linearSample(tex2D(maskB,uv.xy*uB.xy+uB.zw).rgb).r;
+    float c = linearSample(tex2D(maskC,uv.zw*uC.xy+uC.zw).rgb).r;
+    float e = linearSample(tex2D(maskE,uv.zw*uE.xy+uE.zw).rgb).r;
+    float alpha = (1.0f-1.1f*f*f)*a*b*(2.0f*c+b*(1.0f-2.0f*c))*e*uOpacity;
+    float d = 40.0f*alpha;
+    if (2.0f*d*d < 0.1f) discard;
+    return saturate(float4(d,d,-d,-d)/255.0f);
+}

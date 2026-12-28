@@ -46,6 +46,7 @@
 #include "me_ad_material.h"
 #include "me_beam_material.h"
 #include "me_waves_material.h"
+#include "me_water_sheet.h"
 #include "me_decal_cook.h"
 #include "me_surface_effect.h"
 #include "me_diffuse_material.h"
@@ -369,11 +370,13 @@ struct Cook {
     std::map<Object*, bool> emitters;
     std::set<int> glowing_slots;
     std::map<Object*, graph::Program> programs, still_programs;
+    inline static bool water_layers = false;
     inline static bool beams_behind = true;  // --no-beams-behind: a beam ends on the first wall
     Object* sky = nullptr;  // the cube that stands for the outdoors on this map
     inline static bool highlights = true;  // --no-highlights: the images without SpecularColor, for a comparison
     std::optional<SettableScalars> settable;
     std::optional<SettableColours> colours;
+    ScalarTracks scalar_tracks;
     std::optional<WornMaterials> worn;
     vita::WornMaterial wearing;  // the surface that is cooked now, when Kismet changes its material
     int worn_draws = 0, tinted = 0;
@@ -499,6 +502,7 @@ struct Cook {
         : lk(linker), assets(input), dst(output), pages(input), owners(cooked.string(), TexturePlatform::GogPC),
           catalog(std::move(shared)), campaign(story),
           max_diffuse(limit), max_backdrop(std::min(limit, 256)), start(checkpoint), stem(std::move(scene_stem)) {
+        if (water_layers) water::check_shaders((cooked / "RefShaderCache-PC-D3D-SM3.upk").string());
         fs::create_directories(assets);
         for (const auto& file : fs::recursive_directory_iterator(cooked))
             if (file.is_regular_file() && NameTable::lower(file.path().extension().string()) == ".upk")
@@ -1302,7 +1306,7 @@ struct Cook {
         const bool special = roof || dome || ad.mask ||
                              mat.name == "VH_BackdropVehicles.Airliner_01.M_AirlinerTrail";
         if (!settable) settable = settable_scalars(lk);
-        if (!colours) colours = settable_colours(lk);
+        if (!colours) colours = settable_colours(lk, &scalar_tracks);
         const auto moved = colours->find(obj);
         auto [prog, compile] = programs.try_emplace(obj);
         if (compile && !special && obj &&
@@ -1403,6 +1407,22 @@ struct Cook {
         if (fade) {
             lower_emission(info,p,mesh,first,count,mat,rule);
             compiled=true;
+        } else if (water_layers && info.blend == MaterialBlend::Translucent && mesh && water::matches(diffuse::Inputs(obj))) {
+            if (mesh->num_tex_coords < 2 || shaded || loi) throw std::runtime_error("water needs two unlit coordinates");
+            auto surface = std::make_shared<vita::SurfaceEffect>();
+            surface->water = std::make_shared<vita::WaterSheet>(water::lower(diffuse::Inputs(obj), [&](Object* tex) {
+                auto image = source(tex, 0);
+                const auto pot = [](int v) { return v > 0 && !(v & (v-1)); };
+                if (!image.srgb || image.mips.empty() || !pot(image.width) || !pot(image.height) || image.first_mip || image.clamp_v)
+                    throw std::runtime_error("incomplete or non-repeating water image " + tex->path());
+                std::cout << "water sampler " << tex->path() << " " << image.width << "x" << image.height
+                          << " srgb=" << image.srgb << " " << sha256_hex(texture_digest(image)) << '\n';
+                return store(image, "Water-" + sha256_hex(texture_digest(image)) + ".vtex", info, false);
+            }));
+            mat.surface = surface;
+            mat.texture_index = surface->water->image[0];
+            compiled = true;
+            rule += " water-layers-sm3";
         } else if (roof) {
             Object *dirt = nullptr, *mask = nullptr;
             if (!me_roof_inputs(info, dirt, mask)) throw std::runtime_error("unexpected PC roof graph");
@@ -1589,7 +1609,7 @@ struct Cook {
             rule += " coverage=runtime-or-unbaked";
         const auto coordinates=baked_uv.find(it->second);
         const auto uv=coordinates==baked_uv.end() ? info.coordinates_for_mesh(mesh ? mesh->num_tex_coords : 2) : coordinates->second;
-        if (!fade) graph::surface_effect(mat,obj,uv,still && !p.rolls && !p.film,
+        if (!mat.surface) graph::surface_effect(mat,obj,uv,still && !p.rolls && !p.film,
                               [this](Object* texture){ return source(texture,128); },rule);
         rules.push_back((compiled ? "graph" : info.rule) + rule);
         // A simplified material cooks, but does not look like the PC one.
@@ -1631,6 +1651,20 @@ struct Cook {
             under.look.mirror = "UNDER";
             if (states.empty() && !under.program.same(p)) add_looks({under},info,mesh,first,count,shaded,loi);
             add_mirror(info,glass,mesh,first,count,!glows_only(obj),size_t(it->second));
+        }
+        if (compiled && info.blend == MaterialBlend::Translucent && states.empty() && !tint && !loi &&
+            !glass.mirror && film_file.empty() &&
+            !(before & vita::kMaterialConstantOpacity) && !settable->count(obj)) {
+            vita::MeMaterialLook look;
+            look.opacity = opacity_track(obj, scalar_tracks);
+            if (!look.opacity.empty()) {
+                const auto slot = size_t(it->second);
+                vita::SceneMaterial entry;
+                entry.name = look.name(scene.materials[slot].name, slot);
+                rules.push_back("opacity look-of=" + std::to_string(slot));
+                emission.push_back(0);
+                scene.materials.push_back(std::move(entry));
+            }
         }
         if (compiled && !film_file.empty()) {
             // No draw uses it: it says which film the surface shows.
@@ -1755,7 +1789,13 @@ struct Cook {
                                               : bsp_uv_shift(verts[indices[j - (j - first) % 3]], coord.u, coord.v);
                 v.u = float_to_half(pair(uv)[0] * coord.u - shift[0]);
                 v.v = float_to_half(pair(uv)[1] * coord.v - shift[1]);
-                if (is_beam) {
+                if (effect && effect->water) {
+                    const auto n = pose ? pose->normal(src.normal) : src.normal;
+                    const auto pack = [](float x) { return uint8_t(std::clamp(x*127.5f + 128.f, 0.f, 255.f)); };
+                    v.u = float_to_half(src.u); v.v = float_to_half(src.v);
+                    v.u2 = float_to_half(src.u2); v.v2 = float_to_half(src.v2);
+                    v.nx = pack(n.x); v.ny = pack(n.y); v.nz = pack(n.z);
+                } else if (is_beam) {
                     const auto n = pose ? pose->normal(src.normal) : src.normal;
                     const auto t = pose ? pose->direction(src.tangent) : src.tangent;
                     const auto packed = beam::pack(beam::Corner{src.u, src.v, {n.x, n.y, n.z}, {t.x, t.y, t.z}, {}});
@@ -3346,7 +3386,7 @@ int main(int argc, char** argv) try {
     if (argc < 3) {
         std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] [--no-budget] [--pattern-size 128|256|512] "
                      "[--only boot,link,collision,scene[,audio]] [--chapters table] [--survey file] [--zone z0|pt2|all | "
-                     "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] [--streamed] | --backdrop map [--light 512]] [--no-highlights] [--mirrors] [--no-beams-behind] [--no-late-levels] [--screens <me_screen_frames.py>] [--no-screen-times]\n";
+                     "--chapter id [--set E0,E2,L0|checkpoint] [--shared-textures] [--streamed] | --backdrop map [--light 512]] [--no-highlights] [--mirrors] [--water-layers] [--no-beams-behind] [--no-late-levels] [--screens <me_screen_frames.py>] [--no-screen-times]\n";
         return 2;
     }
     std::cout << std::unitbuf;
@@ -3365,6 +3405,7 @@ int main(int argc, char** argv) try {
         if (key == "--streamed") { me::story_cook::Cook::streamed = true; continue; }
         if (key == "--no-budget") { me::story_cook::Cook::no_budget = true; continue; }
         if (key == "--no-screen-times") { me::story_cook::Cook::screen_times = false; continue; }
+        if (key == "--water-layers") { me::story_cook::Cook::water_layers = true; continue; }
         if (key == "--no-beams-behind") { me::story_cook::Cook::beams_behind = false; continue; }
         if (key == "--mirrors") { me::story_cook::Cook::mirror_rows = true; continue; }
         if (key == "--no-highlights") { me::story_cook::Cook::highlights = false; continue; }

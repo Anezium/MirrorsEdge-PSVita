@@ -1,10 +1,91 @@
 #ifdef ME_VITA
 #include "vita/render.h"
 #include "vita/scene_batch.h"
+#include "core/me_beam.h"
 #include <cstdlib>
 #include <cstring>
 
 namespace amr::vita {
+
+bool Renderer::create_water(LogFn log) {
+    auto& p = water_;
+    if (!load_program("tex_water_v", "app0:shaders", true, &p.vertex, log)) return false;
+    const auto vs = [&](const char* name) { return sceGxmProgramFindParameterByName(p.vertex.gxm, name); };
+    p.matrix = vs("wvp");
+    p.eye = vs("uEye");
+    if (!p.matrix || !p.eye) return false;
+    SceGxmVertexAttribute attrs[4]{};
+    const char* names[] = {"aPosition", "aUV", "aNormal", "aSecond"};
+    const unsigned offsets[] = {offsetof(SceneVertex,x),offsetof(SceneVertex,u),offsetof(SceneVertex,nx),offsetof(SceneVertex,u2)};
+    for (int i = 0; i < 4; ++i) {
+        const auto* a = vs(names[i]);
+        if (!a) return false;
+        attrs[i].regIndex = sceGxmProgramParameterGetResourceIndex(a);
+        attrs[i].offset = offsets[i];
+        attrs[i].format = i == 0 ? SCE_GXM_ATTRIBUTE_FORMAT_F32 : i == 2 ? SCE_GXM_ATTRIBUTE_FORMAT_U8N : SCE_GXM_ATTRIBUTE_FORMAT_F16;
+        attrs[i].componentCount = (i & 1) ? 2 : 3;
+    }
+    SceGxmVertexStream stream{};
+    stream.stride = sizeof(SceneVertex);
+    stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    if (sceGxmShaderPatcherCreateVertexProgram(patcher_,p.vertex.id,attrs,4,&stream,1,&p.vs)<0) return false;
+    SceGxmBlendInfo sum{};
+    sum.colorMask = SCE_GXM_COLOR_MASK_ALL;
+    sum.colorFunc = sum.alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
+    sum.colorSrc = sum.colorDst = sum.alphaSrc = sum.alphaDst = SCE_GXM_BLEND_FACTOR_ONE;
+    const char* images[] = {"foam","maskE","maskC","maskB","maskA"};
+    const char* pans[] = {"uFirst","uSecond","uE","uC","uB","uA"};
+    for (int pass = 0; pass < 2; ++pass) {
+        auto& f = p.fragment[pass];
+        if (!load_program(pass ? "tex_water_distort_f" : "tex_water_f", "app0:shaders", false, &f, log)) return false;
+        const auto find = [&](const char* name) { return sceGxmProgramFindParameterByName(f.gxm, name); };
+        if (!pass && !(p.color = find("uColor"))) return false;
+        if (!(p.opacity[pass] = find("uOpacity"))) return false;
+        for (int i = pass; i < 5; ++i) {
+            const auto* sampler = find(images[i]);
+            if (!sampler) return false;
+            p.unit[pass][i] = sceGxmProgramParameterGetResourceIndex(sampler);
+        }
+        for (int i = pass*2; i < 6; ++i)
+            if (!(p.pan[pass][i] = find(pans[i]))) return false;
+        const auto format = pass ? SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4 : SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED;
+        if (sceGxmShaderPatcherCreateFragmentProgram(patcher_,f.id,format,SCE_GXM_MULTISAMPLE_NONE,
+                                                    pass ? &sum : nullptr,p.vertex.gxm,&p.fs[pass]) < 0) return false;
+    }
+    return true;
+}
+
+bool Renderer::bind_water(const SceneMaterial& material, const float* wvp, const float* delta,
+                          const Camera& camera, bool displace) {
+    const auto& p = water_;
+    const auto& sheet = *material.surface->water;
+    const float opacity = material.opacity();
+    if (!opacity || !p.fs[displace]) return false;
+    for (int id : sheet.image) if (size_t(id) >= textures_.size()) return false;
+    sceGxmSetVertexProgram(context_,p.vs);
+    sceGxmSetFragmentProgram(context_,p.fs[displace]);
+    void *vs = nullptr, *fs = nullptr;
+    if (sceGxmReserveVertexDefaultUniformBuffer(context_,&vs) < 0 || !vs ||
+        sceGxmReserveFragmentDefaultUniformBuffer(context_,&fs) < 0 || !fs) return false;
+    me::beam::V3 eye{camera.x, camera.y, camera.z};
+    float moved[16];
+    if (delta) {
+        scene_matrix_multiply(wvp, delta, moved);
+        eye = me::beam::eye_before(delta, eye);
+    }
+    sceGxmSetUniformDataF(vs,p.matrix,0,16,delta ? moved : wvp);
+    sceGxmSetUniformDataF(vs,p.eye,0,3,eye.data());
+    for (int i = int(displace); i < 5; ++i)
+        sceGxmSetFragmentTexture(context_,p.unit[displace][i],&textures_[size_t(sheet.image[i])].gxm);
+    for (int i = int(displace)*2; i < 6; ++i)
+        sceGxmSetUniformDataF(fs,p.pan[displace][i],0,4,sheet.at(i,float(surface_time_)).data());
+    sceGxmSetUniformDataF(fs,p.opacity[displace],0,1,&opacity);
+    if (!displace) {
+        const float color[] = {sheet.color[0],sheet.color[1],sheet.color[2],exposure_};
+        sceGxmSetUniformDataF(fs,p.color,0,4,color);
+    }
+    return true;
+}
 
 bool Renderer::create_motion(LogFn log) {
     for (int vc=0;vc<2;++vc) {
@@ -141,7 +222,7 @@ bool Renderer::create_distortion_bank(DistortionPass::Bank& d) {
     return true;
 }
 
-void Renderer::draw_distortion(const std::vector<SceneDraw>& draws,const float* wvp,SceGxmCullMode front,bool wide) {
+void Renderer::draw_distortion(const std::vector<SceneDraw>& draws,const Camera& camera,const float* wvp,SceGxmCullMode front,bool wide) {
     auto& d=bend_;
     auto& bank=d.bank[d.active];
     sceGxmMidSceneFlush(context_,SCE_GXM_MEMORY_ATTRIB_READ,nullptr,nullptr);
@@ -186,7 +267,14 @@ void Renderer::draw_distortion(const std::vector<SceneDraw>& draws,const float* 
         const auto& draw=draws[entry.index];
         const auto* mat=tables_.picture(draw).material;
         const auto& effect=*mat->surface;
-        if (!same_field(bound, effect, d.draws.size())) {
+        if (effect.water) {
+            const float* delta = entry.mover < 0 ? nullptr : tables_.movers()[size_t(entry.mover)].delta;
+            bound = nullptr;
+            previous_mover = -2;
+            if (!bind_water(*mat, wvp, delta, camera, true)) continue;
+        } else if (!same_field(bound, effect, d.draws.size())) {
+            sceGxmSetVertexProgram(context_, vertex_program_);
+            sceGxmSetFragmentProgram(context_, d.accumulate);
             bound = nullptr;
             unsigned i=0;
             while (i<used && fields[i]!=&effect) ++i;
@@ -212,8 +300,8 @@ void Renderer::draw_distortion(const std::vector<SceneDraw>& draws,const float* 
             sceGxmSetUniformDataF(buffer,d.scale,0,1,&effect.scale);
             ++surface_counts_.field_binds;
         }
-        bound = &effect;
-        if (entry.mover != previous_mover) {
+        if (!effect.water) bound = &effect;
+        if (!effect.water && entry.mover != previous_mover) {
             float moved[16];
             if (entry.mover>=0) scene_matrix_multiply(wvp,tables_.movers()[size_t(entry.mover)].delta,moved);
             previous_mover = set_vertex_matrix(entry.mover>=0 ? moved : wvp) ? entry.mover : -2;
@@ -240,6 +328,13 @@ void Renderer::draw_distortion(const std::vector<SceneDraw>& draws,const float* 
 void Renderer::release_surfaces() {
     auto& d=bend_;
     if (d.target) sceGxmDestroyRenderTarget(d.target);
+    for (auto* fs : water_.fs) if (fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_,fs);
+    if (water_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_,water_.vs);
+    for (auto* p : {&water_.vertex, &water_.fragment[0], &water_.fragment[1]}) {
+        if (p->id) sceGxmShaderPatcherUnregisterProgram(patcher_,p->id);
+        std::free(p->data);
+    }
+    water_ = {};
     for (auto* fs : {d.accumulate,d.resolve}) if (fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_,fs);
     for (auto& m : motion_) if (m.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_,m.vs);
     for (auto* p : {&motion_[0].program,&motion_[1].program,&d.add,&d.apply}) {

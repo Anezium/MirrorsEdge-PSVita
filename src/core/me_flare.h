@@ -20,5 +20,6 @@ struct MeFlare {
     float outer_cone = 0, inner_cone = 0, cone_fudge = 0, radius = 0;
 };
 
+void me_attach_flare(World& w, Object* component);
 void me_flares(World& w, std::vector<MeFlare>& out);
 }  // namespace amr

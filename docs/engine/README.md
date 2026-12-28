@@ -566,6 +566,8 @@ Inside a kind, what any UE3 game can use comes first.
 | [Hands on a wall end the zoom](rule-hands-on-a-wall-end-the-zoom.md) | game | host-proven | She looks through the sight of a rifle and walks up to a wall. |
 | [Hits on fixed objects take effect later, and a guard's gun turns red before a disarm](rule-weapon-tick.md) | game | host-proven | A bullet on a wall left no dust and no sound. |
 | [How far a guard fights and the times of his bursts come from the weapon in his hand](rule-guard-weapon-ranges.md) | game | host-proven | A guard judged before he held his weapon kept the burst times of his class until his range changed. |
+| [Initialize a lens flare from its template before checking visibility](rule-flare-attachment.md) | game | host-proven | An attached lens flare can stay dark if its component misses the template initialization that precedes the display guards. |
+| [Keep water samplers local to each scene and apply Matinee opacity to both passes](rule-water-sheet.md) | game | host-proven | The drain curtain needs all five textures after a level split and the valve must stop both colour and distortion. |
 | [LineOfSightTo looks at the middle, the head and two corners of a body](rule-controller-line-of-sight.md) | game | host-proven | The pilot of a helicopter saw the player later than on the PC when she was partly hidden. |
 | [Measure first-person light and trace the street crowd's effect on landing](rule-avenue-arm-light-and-crowd.md) | game | host-proven | Two g25 Vita observations concerned the Avenue route. |
 | [No guard plans a way over a mantle link](rule-no-guard-takes-a-mantle-link.md) | game | host-proven | Chapter 3 has a `MantleReachSpec` on its roof (`Cranes_Roof_Spt`), a link over a cover. |

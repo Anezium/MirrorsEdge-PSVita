@@ -2887,7 +2887,8 @@ void n_LensFlareSourceSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (!component || !component->props || (component->flags & RF_PendingKill) ||
         world.get_object(component, "Template") == tmpl) return;
     world.set_object(component, "Template", tmpl);
-    if (tmpl && tmpl->props) {
+    if (lens_flares) me_attach_flare(world, component);
+    else if (tmpl && tmpl->props) {
         for (const char* field : {"OuterCone", "InnerCone", "ConeFudgeFactor", "Radius"})
             world.set_float(component, field, world.get_float(tmpl, field));
         if (world.get_bool(component, "bAutoActivate"))

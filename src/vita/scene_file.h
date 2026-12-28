@@ -106,6 +106,7 @@ struct SceneMaterial {
     float runner_strength = 0; // frame snapshot, never serialized
 
     std::shared_ptr<const SurfaceEffect> surface;
+    float opacity_scale = 1.f;  // snapshot of a final scalar multiplier, never serialized
 
     bool depth_emission() const { return surface && surface->emission.rate>0; }
     template<class Remap> void remap_emission(Remap remap) {
@@ -147,7 +148,10 @@ struct SceneMaterial {
         return float(flags >> 24) / 100.f * vision_amount(preview);
     }
     float opacity() const {
-        return (flags & kMaterialConstantOpacity) ? float((flags >> 8) & 255) / 255.f : 1.f;
+        return (flags & kMaterialConstantOpacity) ? float((flags >> 8) & 255) / 255.f : opacity_scale;
+    }
+    float sampled_opacity(float alpha) const {
+        return (flags & kMaterialConstantOpacity) ? opacity() : alpha * opacity_scale;
     }
 };
 

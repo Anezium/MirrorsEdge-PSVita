@@ -3,6 +3,9 @@
 #include "../../tools/scene_chunk_cook.h"
 #include "temp_dir.h"
 #include "test.h"
+#include <cstdlib>
+#include <fstream>
+#include <random>
 
 using namespace amr::vita;
 using namespace amr::vita::chunk;
@@ -138,6 +141,128 @@ TEST(scene_chunk_remaps_local_indices_and_bindings) {
     CHECK(scene.draws[0].first_vertex == 0 && scene.draws[0].first_index == 0);
     CHECK(scene.draws[1].first_vertex == 3 && scene.draws[1].first_index == 3);
     CHECK(scene.draws[1].material_index == 0 && scene.draws[1].binding_index == 0);
+}
+
+namespace {
+// Compare the referenced files, independently of Extract's source-to-local index map.
+size_t matching_images(const SceneData& src, const WaterSheet& sheet,
+                       const SceneData& dst, const SceneMaterial& material) {
+    if (!material.surface || !material.surface->water) return 0;
+    const auto& local = *material.surface->water;
+    size_t matches = 0;
+    for (size_t i = 0; i < sheet.image.size(); ++i) {
+        const auto id = size_t(local.image[i]);
+        if (id < dst.textures.size() && dst.textures[id] == src.textures.at(sheet.image[i])) ++matches;
+    }
+    return matches;
+}
+}
+
+TEST(scene_chunk_water_remaps_shared_images_and_looks) {
+    std::mt19937 rng(42005);
+    for (int trial = 0; trial < 512; ++trial) {
+        SceneData src;
+        for (int i = 0; i < 32; ++i) src.textures.push_back(std::to_string(i) + ".vtex");
+        src.materials.resize(3);
+        src.materials[0].texture_index = 0;
+        src.materials[1].name = "Sheet";
+        MeMaterialLook look;
+        look.scalars = {{"lit", 1, 0}};
+        src.materials[2].name = look.name("Sheet", 1);
+        std::set<int> used{0};
+        for (int i : {1, 2}) {
+            auto sheet = std::make_shared<WaterSheet>();
+            for (auto& id : sheet->image) id = int(rng() % src.textures.size());
+            if (!trial) sheet->image = {30, 0, 29, 28, 29};
+            used.insert(sheet->image.begin(), sheet->image.end());
+            auto surface = std::make_shared<SurfaceEffect>();
+            surface->water = sheet;
+            src.materials[i].surface = surface;
+            src.materials[i].texture_index = sheet->image[0];
+        }
+        Extract part;
+        SceneDraw d;
+        for (int id : {0, 1, 1}) {
+            d.material_index = id;
+            part.append(src, d);
+        }
+        const auto& dst = part.chunk.scene;
+        CHECK_EQ(dst.textures.size(), used.size());
+        CHECK_EQ(dst.materials.size(), 3u);
+        for (int i : {1, 2}) {
+            const auto& sheet = *src.materials[i].surface->water;
+            const auto& material = dst.materials.at(i);
+            CHECK_EQ(matching_images(src, sheet, dst, material), 5u);
+            CHECK(dst.textures.at(material.texture_index) == src.textures.at(sheet.image[0]));
+        }
+    }
+}
+
+// ME_SP02_E5_SCENE points at sp02/E5/scene from --shared-textures --water-layers.
+TEST(scene_chunk_water_sp02_e5) {
+    const auto* dir = std::getenv("ME_SP02_E5_SCENE");
+    if (!dir) {
+        amrtest::skip("requires ME_SP02_E5_SCENE");
+        return;
+    }
+    SceneData src;
+    std::string error, line;
+    if (!load_scene_file((fs::path(dir) / "Stormdrain_p.vsc").string(), &src, &error)) {
+        std::printf("%s\n", error.c_str());
+        CHECK(false);
+        return;
+    }
+    std::ifstream owners(fs::path(dir) / "source-map.csv");
+    CHECK(std::getline(owners, line) && line == "first_index,index_count,level");
+    std::map<std::string, Extract> levels;
+    std::map<std::pair<std::string, int>, int> slots;
+    for (const auto& draw : src.draws) {
+        const auto prefix = std::to_string(draw.first_index) + "," + std::to_string(draw.index_count) + ",";
+        if (!std::getline(owners, line) || line.rfind(prefix, 0) != 0 || line.size() == prefix.size()) {
+            CHECK(false);
+            return;
+        }
+        const auto level = line.substr(prefix.size());
+        auto& part = levels[level];
+        part.append(src, on_its_own(draw));
+        if (draw.material_index < 0) continue;
+        const auto& before = src.materials.at(draw.material_index);
+        if (!before.surface || !before.surface->water) continue;
+        const auto slot = part.chunk.scene.draws.back().material_index;
+        const auto entry = slots.emplace(std::make_pair(level, draw.material_index), slot);
+        CHECK_EQ(entry.first->second, slot);
+    }
+    CHECK(!std::getline(owners, line));
+    std::map<std::string, std::string> names;
+    size_t correct = 0, stale = 0;
+    for (const auto& [source, slot] : slots) {
+        const auto& [level, index] = source;
+        const auto& before = src.materials.at(index);
+        const auto& dst = levels.at(level).chunk.scene;
+        const auto& after = dst.materials.at(slot);
+        CHECK(after.name == before.name);
+        names.emplace(level, before.name.substr(before.name.rfind('.') + 1));
+        const auto& sheet = *before.surface->water;
+        const auto matches = matching_images(src, sheet, dst, after);
+        correct += matches;
+        // Negative control: restore the original scene indices in the split table.
+        stale += matching_images(src, sheet, dst, before);
+        std::printf("%s %s %zu/5\n", level.c_str(), before.name.c_str(), matches);
+        CHECK_EQ(matches, 5u);
+        if (before.name.find("_Switchable") != std::string::npos) {
+            MeMaterialLook look;
+            look.opacity = "opacity";
+            CHECK(dst.materials.at(slot + 1).name == look.name(before.name, slot));
+        }
+    }
+    CHECK((names == std::map<std::string, std::string>{
+        {"Stormdrain_StdP-StdE_slc_Spt", "M_StormDrainWater_01"},
+        {"Stormdrain_StdE", "M_StormDrainWater_01"},
+        {"Stormdrain_StdE_Art", "MI_StormDrainWater_01_Dark"},
+        {"Stormdrain_StdE_Spt", "MI_StormDrainWater_01_Switchable"}}));
+    std::printf("%s water %zu/%zu, original indices %zu/%zu\n", dir, correct, 5*slots.size(), stale, 5*slots.size());
+    CHECK_EQ(correct, 20u);
+    CHECK(stale < correct);
 }
 
 // The game swaps a look in for its material, so a level needs both, and the name must give the new slot.
