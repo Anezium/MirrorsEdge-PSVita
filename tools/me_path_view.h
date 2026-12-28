@@ -73,12 +73,13 @@ struct Chain {
     std::vector<Level> levels;
     bool srgb = false, clamp_v = false;
 
-    void bilinear(const Level& l, float u, float v, float out[4]) const {
+    void bilinear(const Level& l, float u, float v, float out[4], bool clamp = false) const {
         const float x = u * l.w - .5f, y = v * l.h - .5f, fx = x - std::floor(x), fy = y - std::floor(y);
         const auto wrap = [](int i, int n) { i %= n; return i < 0 ? i + n : i; };
-        const int x0 = wrap(int(std::floor(x)), l.w), x1 = wrap(int(std::floor(x)) + 1, l.w);
+        const auto address = [&](int i) { return clamp ? std::clamp(i, 0, l.w - 1) : wrap(i, l.w); };
+        const int x0 = address(int(std::floor(x))), x1 = address(int(std::floor(x)) + 1);
         int y0 = int(std::floor(y)), y1 = y0 + 1;
-        if (clamp_v) { y0 = std::clamp(y0, 0, l.h - 1); y1 = std::clamp(y1, 0, l.h - 1); }
+        if (clamp || clamp_v) { y0 = std::clamp(y0, 0, l.h - 1); y1 = std::clamp(y1, 0, l.h - 1); }
         else { y0 = wrap(y0, l.h); y1 = wrap(y1, l.h); }
         for (int k = 0; k < 4; ++k) {
             const auto at = [&](int px, int py) { return l.rgba[(size_t(py) * l.w + px) * 4 + k]; };
@@ -86,17 +87,17 @@ struct Chain {
         }
     }
     // du, dv: change of the coordinates over one console pixel, both directions.
-    void sample(float u, float v, const float du[2], const float dv[2], float out[4]) const {
+    void sample(float u, float v, const float du[2], const float dv[2], float out[4], bool clamp = false) const {
         if (levels.empty()) { std::fill_n(out, 4, 1.f); return; }
         const auto& top = levels.front();
         float span = 0;
         for (int i = 0; i < 2; ++i) span = std::max(span, std::hypot(du[i] * top.w, dv[i] * top.h));
         const float level = std::clamp(std::log2(std::max(span, 1e-6f)), 0.f, float(levels.size() - 1));
         const int a = int(level), b = std::min(a + 1, int(levels.size()) - 1);
-        bilinear(levels[a], u, v, out);
+        bilinear(levels[a], u, v, out, clamp);
         if (b == a) return;
         float far_[4];
-        bilinear(levels[b], u, v, far_);
+        bilinear(levels[b], u, v, far_, clamp);
         for (int k = 0; k < 4; ++k) out[k] += (far_[k] - out[k]) * (level - a);
     }
 };

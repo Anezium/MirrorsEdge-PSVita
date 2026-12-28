@@ -531,6 +531,7 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         if (!w.is_live(actor)) continue;
         Object* any_component = npc_mesh_component(w, scan_, actor, false);
         const auto* binding = cast ? cast->find(any_component) : nullptr;
+        if (binding && binding->pose_only()) continue;
         const auto* any_mesh = component_mesh(w, any_component);
         const auto& path = scan_.path(any_mesh);
         const CastActor* listed = nullptr;
@@ -1297,6 +1298,8 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         if (const auto mirror = mirror_in_sight.get()) frustum.mirror(mirror->n, mirror->d);
         level_view_ = LevelView::from(eye, 544.f);
     }
+    // A cinematic aircraft is a Cast rig. Material time also advances on retained poses.
+    aircraft_.update(now);
     picture_ = {camera, frustum, anchor};
     bind_npcs(w);
     share_guard_rows(w);
@@ -1385,8 +1388,6 @@ bool Sp01VitaCharacters::capture(World& w, FrameRecord* cost) {
         // GetHumanTarget (needed for live disarm targeting on Vita).
         w.set_float(row.actor, "LastRenderTime", float(now));
 
-        if (row.kind == Sp01NpcMeshKind::Helicopter)
-            aircraft_.update(now, npc_mesh_name(size_t(row.mesh)) == "helicopter-swat.vsk" ? 2. : 3.);
         // A flying helicopter crosses up to 250 units between two poses. It and its gunners keep
         // their vertices and move with the aircraft on every frame.
         row.carried = false;

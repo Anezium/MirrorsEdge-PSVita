@@ -2963,8 +2963,7 @@ bool Renderer::bind_aircraft_surface(uint32_t flags, int slot, const float* wvp,
     const bool glass = flags & kMeAircraftGlass;
     const float view[] = {camera.x, camera.y, camera.z, 1.f};
     const float reflected[] = {0, 0, 0, 1};
-    const auto* movement = glass ? reflected :
-        (flags & kMeRotorPan ? aircraft_.tail.data() : aircraft_.main.data());
+    const auto* movement = glass ? reflected : aircraft_.motion(flags).data();
     sceGxmSetVertexProgram(context_, air_.vs);
     sceGxmSetFragmentProgram(context_, air_.fs[glass]);
     void* buffer = nullptr;

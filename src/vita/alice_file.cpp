@@ -364,6 +364,9 @@ bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error
             texture_offset == 0xFFFFFFFFu ? std::string() : pool_string(texture_offset);
         m.flags = rd32(p + 4);
         m.name = pool_string(rd32(p + 8));
+        // VSK1 files cooked before the Rotator speed was carried explicitly.
+        if ((m.flags & kMeRotorSpin) && m.name == "SWAT_Blackhawk.Materials.M_UH_60_RotorBlur")
+            m.flags |= kMeRotorSpeedTwo;
         m.texture = -1;
         for (uint32_t t = 0; t < texture_count; ++t)
             if (out->textures[t] == texture_name) m.texture = int(t);

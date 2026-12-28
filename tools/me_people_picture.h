@@ -3,6 +3,7 @@
 
 #include "me_path_view.h"
 #include "me_people_file.h"
+#include "vita/me_aircraft.h"
 
 namespace amr::me::path_view {
 
@@ -55,7 +56,13 @@ inline void add_people(const std::vector<Person>& people, PeopleLight way, const
     const float tx = std::tan(view.fov*3.14159265f/360), ty = tx*out.h/out.w;
     const float cy = std::cos(view.yaw), sy = std::sin(view.yaw), cp = std::cos(view.pitch), sp = std::sin(view.pitch);
     const float fwd[3] = {cy*cp, sy*cp, sp}, right[3] = {-sy, cy, 0}, up[3] = {-cy*sp, -sy*sp, cp};
-    for (const auto& person : people) {
+    vita::MeAircraftSurface aircraft;
+    aircraft.update(view.seconds);
+    // Finish opaque depth before blending the unlit discs. Do not write their depth.
+    for (int pass = 0; pass < 2; ++pass) for (const auto& person : people) {
+        if (pass && std::none_of(person.sections.begin(), person.sections.end(), [](const auto& s) {
+                return s.flags & (vita::kMeRotorPan | vita::kMeRotorSpin);
+            })) continue;
         const PeopleShading shade(person.light, way);
         const Chain* paint[8]{};
         for (size_t j = 0; j < person.paint.size(); ++j) {
@@ -84,14 +91,20 @@ inline void add_people(const std::vector<Person>& people, PeopleLight way, const
             }
         }
         for (const auto& s : person.sections) {
+            const bool rotor = s.flags & (vita::kMeRotorPan | vita::kMeRotorSpin);
+            if (rotor != (pass == 1) || (!rotor && (s.flags & vita::kAliceTranslucent))) continue;
             const Chain* chain = s.texture.empty() ? nullptr : texture(s.texture);
-            if (s.flags & vita::kAliceTranslucent) continue;
+            const auto& motion = aircraft.motion(s.flags);
+            if (rotor && !chain) throw std::runtime_error("missing rotor texture");
             for (uint32_t i = s.first; i + 2 < s.first + s.count; i += 3) {
                 const Corner* c[3];
                 for (int k = 0; k < 3; ++k) c[k] = &seen.at(person.indices.at(i+k));
                 if (c[0]->z < 5 || c[1]->z < 5 || c[2]->z < 5) continue;
                 const float area = (c[1]->x-c[0]->x)*(c[2]->y-c[0]->y) - (c[2]->x-c[0]->x)*(c[1]->y-c[0]->y);
                 if (std::abs(area) < 1e-6f) continue;
+                // The two sides of each Blackhawk disc are separate, oppositely wound
+                // triangles. GXM culls clockwise faces (screen y points down).
+                if (rotor && !vita::draws_inner_faces(s.flags) && area > 0) continue;
                 const int x0 = std::max(0, int(std::floor(std::min({c[0]->x, c[1]->x, c[2]->x}))));
                 const int x1 = std::min(out.w-1, int(std::ceil(std::max({c[0]->x, c[1]->x, c[2]->x}))));
                 const int y0 = std::max(0, int(std::floor(std::min({c[0]->y, c[1]->y, c[2]->y}))));
@@ -120,6 +133,29 @@ inline void add_people(const std::vector<Person>& people, PeopleLight way, const
                         w[k] *= z;
                         u += w[k]*c[k]->u, v += w[k]*c[k]->v;
                         n.x += w[k]*c[k]->n.x, n.y += w[k]*c[k]->n.y, n.z += w[k]*c[k]->n.z;
+                    }
+                    if (rotor) {
+                        // Differentiate the perspective divide before rotating the UV gradients.
+                        // A disc seen edge-on has a much larger footprint along one axis.
+                        float a[2]{}, b[2]{};
+                        for (int k = 0; k < 3; ++k) {
+                            const auto& next = *c[(k+1)%3];
+                            const auto& prev = *c[(k+2)%3];
+                            const float scale = z / (area * c[k]->z);
+                            const float dx = (next.y - prev.y) * scale, dy = (prev.x - next.x) * scale;
+                            const float s0 = c[k]->u - u, s1 = c[k]->v - v;
+                            const float ru = motion[0]*s0 - motion[1]*s1, rv = motion[1]*s0 + motion[0]*s1;
+                            a[0] += dx*ru; a[1] += dy*ru;
+                            b[0] += dx*rv; b[1] += dy*rv;
+                        }
+                        const float xuv = .5f + motion[0]*(u-.5f) - motion[1]*(v-.5f) + motion[2];
+                        const float yuv = .5f + motion[1]*(u-.5f) + motion[0]*(v-.5f);
+                        chain->sample(xuv, yuv, a, b, texel, s.flags & vita::kMeRotorSpin);
+                        for (int k = 0; k < 3; ++k) {
+                            auto& dst = out.rgb[pixel*3+k];
+                            dst += texel[3] * (texel[k] - dst);
+                        }
+                        continue;
                     }
                     if (chain) {
                         const float a[2] = {du, 0}, b[2] = {0, dv};

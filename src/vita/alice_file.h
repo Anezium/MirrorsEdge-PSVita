@@ -34,6 +34,8 @@ enum : uint32_t {
     // Optional SP01 effects. The first three bits keep their VSK1 meaning.
     kMeRotorPan = 8,
     kMeRotorSpin = 16,
+    // Upper bits on a rotor describe its Rotator, never LOI paint.
+    kMeRotorSpeedTwo = 1u << 8,
     kMeAircraftGlass = 32,
     // Not a surface: the light that LOI_Strength adds to the material with the same name. No section
     // draws this row. Its texture times the colour in the upper 24 bits, 8 bits a channel in eighths.

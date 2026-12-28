@@ -1230,6 +1230,11 @@ struct Compiler {
         if (p.color < 0 && !p.color_error) {
             p.emission = root("EmissiveColor",p.color_error);
             p.color = p.emission;
+            // An unlit translucent decal without a colour output contributes only
+            // fog and opacity. The neutral white used for lit masks would paint it.
+            if (p.color < 0 && !p.color_error && p.alpha >= 0 && blend == MaterialBlend::Translucent &&
+                apt::is_a(base, "DecalMaterial") && apt::property(base, "LightingModel").as<uint8_t>(PropKind::Byte) == 2)
+                p.color = p.emission = p.constant(0.f);
         } else if (inputs.pin(base,"EmissiveColor")) {
             auto plain = p;
             auto plain_registers = registers;

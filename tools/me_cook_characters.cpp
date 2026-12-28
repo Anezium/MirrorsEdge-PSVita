@@ -472,6 +472,20 @@ struct Cook {
         const bool pan = obj->path() == "VH_Helicopter_01.M_Helicopter_RotorBlur_2";
         const bool spin = obj->path() == "VH_Helicopter_01.M_Helicopter_RotorBlur" ||
                           obj->path() == "SWAT_Blackhawk.Materials.M_UH_60_RotorBlur";
+        uint32_t flags = pan ? vita::kMeRotorPan : spin ? vita::kMeRotorSpin : 0u;
+        Object* mask = nullptr;
+        if (pan || spin) {
+            auto* sample = apt::property(obj, "Opacity").field("Expression").object();
+            auto* uv = apt::property(sample, "Coordinates").field("Expression").object();
+            mask = apt::property(sample, "Texture").object();
+            if (!mask || !apt::is_a(uv, pan ? "MaterialExpressionPanner" : "MaterialExpressionRotator"))
+                throw std::runtime_error(obj->path() + ": unsupported rotor coordinates or opacity");
+            if (spin) {
+                const auto speed = apt::property(uv, "Speed").as<float>(PropKind::Float);
+                if (speed == 2.f) flags |= vita::kMeRotorSpeedTwo;
+                else if (speed != 3.f) throw std::runtime_error(obj->path() + ": unsupported rotor speed");
+            }
+        }
         const auto id = asset_id(tex) + (pan || spin ? "-blur" : "");
         report << "  " << obj->path() << " -> " << tex->path() << " " << id << ".vtex\n";
         if (textures.insert(id).second) {
@@ -480,12 +494,7 @@ struct Cook {
             std::string error;
             if (!load_texture(tex, owners, active_texture_cap, &data, &error))
                 throw std::runtime_error(tex->path() + ": " + error);
-            if (pan || spin) {
-                auto* sample = apt::property(obj, "Opacity").field("Expression").object();
-                auto* uv = apt::property(sample, "Coordinates").field("Expression").object();
-                auto* mask = apt::property(sample, "Texture").object();
-                if (!mask || !apt::is_a(uv, pan ? "MaterialExpressionPanner" : "MaterialExpressionRotator"))
-                    throw std::runtime_error(obj->path() + ": unsupported rotor coordinates or opacity");
+            if (mask) {
                 TextureData alpha;
                 if (!load_texture(mask, owners, active_texture_cap, &alpha, &error))
                     throw std::runtime_error(mask->path() + ": " + error);
@@ -501,7 +510,6 @@ struct Cook {
                     throw std::runtime_error("mip mismatch: " + path);
             texture_bytes += fs::file_size(path);
         }
-        uint32_t flags = pan ? vita::kMeRotorPan : spin ? vita::kMeRotorSpin : 0u;
         const auto tint = me_loi_tint(info);
         if (tint.on && !flags) {
             flags = vita::kMeLoiTint;
@@ -1164,7 +1172,7 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
         // The light form of a large body is for those who stand in the level. A scene that moves the same body takes all of it.
         // What a factory makes takes the same row of the console.
         const bool stands = !component || placed.count(actor) != 0;
-        if (stands && !me_first_person_rig(mesh) && (!component || binding.component()) &&
+        if (stands && !me_first_person_rig(mesh) && (!component || (binding.component() && !binding.pose_only())) &&
             cook.geometry(Part{"", mesh}, component, 0).vertices.size() > kPlacedVertices) key += "/placed";
         auto& rig = rigs[key];
         if (rig.role.empty()) {
@@ -1174,7 +1182,7 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
                   << '\t' << bind.rot_origin[0] << ' ' << bind.rot_origin[1] << ' ' << bind.rot_origin[2];
             rig.basis = basis.str();
             if (me_first_person_rig(mesh)) rig.role = "1p-driver";
-            else if (component && !binding.component()) rig.role = "transparent";
+            else if (component && (!binding.component() || binding.pose_only())) rig.role = "transparent";
             else {
                 rig.role = "mesh";
                 auto* skin = slots > 3 ? overrides.element(3).object() : nullptr;

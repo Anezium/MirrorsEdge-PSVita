@@ -115,7 +115,7 @@ public:
             const std::string name = "f" + std::to_string(frame) + "_" + people[who].name;
             me::PeopleFile(dir_ + "/" + name + ".people", true).people(people);
             cameras << 'E' << game.active_zone_index() << '\t' << name << '\t' << eye.x << '\t' << eye.y << '\t' << eye.z
-                    << '\t' << std::remainder(yaw+side+3.14159265f, 2*3.14159265f) << "\t-0.13\t70\t1\t2\n";
+                    << '\t' << std::remainder(yaw+side+3.14159265f, 2*3.14159265f) << "\t-0.13\t70\t1\t2\t" << w.time() << '\n';
             return;
         }
     }
@@ -191,14 +191,19 @@ public:
         std::vector<me::Person> people;
         std::vector<Object*> actors;
         std::vector<size_t> rows;
-        for (size_t i = 0; i < cast.live_npc_count(); ++i) {
+        std::vector<Object*> components;
+        for (size_t i = 0; i < outputs_.size(); ++i) {
+            // Placed skeletal actors have their own draw rows outside the live NPC array.
+            const bool prop = i >= cast.kFirstProp;
+            if (!prop && (i >= cast.live_npc_count() || !cast.npc_skin_serial(i))) continue;
             const int mesh = cast.draw_mesh(i);
-            const auto& npc = cast.live_npc(i);
-            if (mesh < 0 || !npc.actor || !npc.component || !cast.npc_skin_serial(i)) continue;
+            auto* component = const_cast<Object*>(cast.draw_component(i));
+            auto* actor = prop ? (component ? component->outer : nullptr) : cast.live_npc(i).actor;
+            if (mesh < 0 || !actor || !component) continue;
             const auto& m = cast.npcs.at(size_t(mesh));
             me::Person p;
-            p.name = names().str(npc.actor->name);
-            p.light = now(w, npc.actor, npc.component);
+            p.name = names().str(actor->name);
+            p.light = now(w, actor, component);
             p.vertices.assign(buffers_[i].begin(), buffers_[i].begin() + std::ptrdiff_t(m.vertices.size()));
             p.indices = m.indices;
             for (const auto& s : m.sections) {
@@ -211,7 +216,8 @@ public:
                 p.shadow_indices = shadow_triangles(m, 1000);
             }
             people.push_back(std::move(p));
-            actors.push_back(npc.actor);
+            actors.push_back(actor);
+            components.push_back(component);
             rows.push_back(i);
         }
         for (auto p = places_.begin(); p != places_.end();) {
@@ -230,9 +236,9 @@ public:
             }
             std::vector<CharacterLights::Part> parts;
             LightSphere casts;
-            one.light = now(w, actors[i], cast.live_npc(rows[i]).component, &parts, &p->at, &casts);
+            one.light = now(w, actors[i], components[i], &parts, &p->at, &casts);
             one.shadow = {};
-            if (const auto set = CharacterLights::settings(w, cast.live_npc(rows[i]).component); set.casts) {
+            if (const auto set = CharacterLights::settings(w, components[i]); set.casts) {
                 NpcSphere body = me_vertex_sphere(one.vertices);
                 const Vec3 e = p->eye, look{std::cos(p->eye_yaw*kDegree)*std::cos(p->pitch*kDegree), std::sin(p->eye_yaw*kDegree)*std::cos(p->pitch*kDegree), std::sin(p->pitch*kDegree)};
                 const float depth = (body.center.x-e.x)*look.x + (body.center.y-e.y)*look.y + (body.center.z-e.z)*look.z;
@@ -252,7 +258,7 @@ public:
             std::vector<me::Person> alone{one};
             me::PeopleFile(dir_ + "/" + p->name + ".people", true).people(alone);
             std::ofstream(dir_ + "/cameras.tsv", std::ios::app) << 'E' << game.active_zone_index() << '\t' << p->name << '\t' << p->eye.x
-                << '\t' << p->eye.y << '\t' << p->eye.z << '\t' << p->eye_yaw*kDegree << '\t' << p->pitch*kDegree << '\t' << p->fov << "\t1\t2\n";
+                << '\t' << p->eye.y << '\t' << p->eye.z << '\t' << p->eye_yaw*kDegree << '\t' << p->pitch*kDegree << '\t' << p->fov << "\t1\t2\t" << w.time() << '\n';
             const auto shade = character_shade(one.light);
             std::fprintf(stderr, "light at %s tick %d %s: ambient %.3f %.3f %.3f lamp %.3f %.3f %.3f from %.2f %.2f %.2f\n", p->name.c_str(),
                          frame, one.name.c_str(), double(shade.ambient[0]), double(shade.ambient[1]), double(shade.ambient[2]),

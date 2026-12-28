@@ -3429,7 +3429,7 @@ TEST(me_cinematic_cast_flight_office_and_player) {
     auto* helper = actor("Escape_Off_CS", 403);
     auto* faith = actor("Escape_Off_CS", 406);
     const auto* binding = rig(kate);
-    CHECK(!rig(helper));
+    CHECK(!rig(helper) || rig(helper)->pose_only());
     CHECK(rig(actor("Escape_Off_CS", 404)));
     CHECK(w.get_bool(kate, "bHidden"));
     if (!binding || !rig(faith)) throw std::runtime_error("missing Office rig");
