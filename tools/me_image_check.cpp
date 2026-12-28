@@ -3,7 +3,7 @@
 //                       [--data <game data> --plain <dir with <zone>/plain> [--chapter SP01b]]
 //
 // Compares cooked scenes with captures of the PC game (tools/image_check).
-// With --data the picture goes through the colour curve of the PC at each camera.
+// With --data the picture gets the haze toward the sun and the colour curve of the PC at each camera.
 // Exits with 1 when a surface is further from the PC than the tolerance, or
 // than its recorded exception.
 #include <cstdio>
@@ -135,7 +135,8 @@ int run(int argc, char** argv) {
             }
             return images[i];
         };
-        const auto frame = shade(scene, texture, cam, 320, 180);
+        auto frame = shade(scene, texture, cam, 320, 180);
+        if (!curves.empty()) add_haze(curves[at - curves_from].haze, cam, frame);
         for (int i = 0; i < frame.w * frame.h; ++i) for (const auto& l : frame.layers[i])
             seen[zone].insert(scene.materials[scene.draws[l.draw].material_index].name);
         const auto pc = capture(fs::path(arg["--captures"]) / (cam.name + ".bmp"), frame.w, frame.h);
@@ -170,7 +171,7 @@ int run(int argc, char** argv) {
         std::cout << z << ": " << names.size() - unseen << " of " << names.size() << " materials seen\n";
     }
     std::cout << checked << " surfaces, " << red << " red, " << excused << " exceptions, "
-              << (curves.empty() ? "WITHOUT the colour curve of the PC" : "with the colour curve of the PC") << '\n';
+              << (curves.empty() ? "WITHOUT the haze and the colour curve of the PC" : "with the haze and the colour curve of the PC") << '\n';
     return red ? 1 : 0;
 }
 }  // namespace

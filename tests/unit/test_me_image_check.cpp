@@ -96,6 +96,36 @@ TEST(me_image_check_goes_through_the_colour_curve_of_the_camera) {
     CHECK_NEAR(compare(scene, shade(scene, no_texture, cam, 32, 18), cam, pc, 1, &curve)[0].error, 0, 1.e-3f);
 }
 
+// The PC adds the haze after the scene, by the depth of the solid surface (0x012cd960).
+TEST(me_image_check_adds_the_haze_toward_the_sun) {
+    Camera cam;
+    cam.gamma = 2;
+    auto scene = room();
+    scene.materials[1].loi_color[0] = .01f;  // the card lets the wall through
+    scene.materials[1].loi_color[1] = 60;
+    MeHaze haze;
+    haze.on = true;
+    haze.sun[0] = 1.e6f;  // straight ahead
+    haze.color[0] = 1, haze.color[1] = .5f;
+    haze.angle_curve = haze.distance_curve = 1;
+    haze.distance_divider = 1000;
+    haze.angle_high = haze.close_high = haze.far_high = haze.multiplier = 1;
+    haze.far_distance = 5000;
+    auto frame = shade(scene, no_texture, cam, 33, 19);
+    const int middle = 9 * 33 + 16, corner = 0;
+    add_haze(haze, cam, frame);
+    // 100 units of 1,000, although the card stands at 50. The corner looks 49 degrees aside: longer ray, less sun, the same product.
+    CHECK_NEAR(frame.rgb[middle * 3], .35f, 1.e-4f);
+    CHECK_NEAR(frame.rgb[middle * 3 + 1], .30f, 1.e-4f);
+    CHECK_NEAR(frame.rgb[middle * 3 + 2], .25f, 1.e-4f);
+    CHECK_NEAR(frame.rgb[corner * 3], .35f, 1.e-4f);
+
+    haze.sun[0] = -1.e6f;  // behind her
+    frame = shade(scene, no_texture, cam, 33, 19);
+    add_haze(haze, cam, frame);
+    CHECK_NEAR(frame.rgb[middle * 3], .25f, 1.e-4f);
+}
+
 namespace {
 // A decal in the plane of a wall of that light. The picture holds the root of the factor (vita/decal.h).
 vita::SceneData wall_with_decal(float light, uint32_t kind) {

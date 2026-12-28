@@ -1,6 +1,8 @@
-// The colour curve of the PC game at a camera: tone mapping, desaturation and the curve of the volume that holds it.
+// The picture of the PC game at a camera: the haze toward the sun, then the tone mapping, desaturation and curve of the volume
+// that holds it.
 #pragma once
 
+#include <cmath>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -63,5 +65,25 @@ inline void graded(const MePostSettings& s, const float linear[3], float exposur
     for (int k = 0; k < 3; ++k) x[k] = std::max(0.f, linear[k]) * exposure;
     vita::me_grade(s, x, out, gamma);
 }
+
+// The haze toward the sun in a picture of w by h, on the light of the scene before the exposure.
+struct HazeRays {
+    const MeHaze& haze;
+    int w, h;
+    float tx, ty, cy, sy, cp, sp, sun[3];
+    template<class View> HazeRays(const MeHaze& of, const View& v, int width, int height) : haze(of), w(width), h(height),
+        tx(std::tan(v.fov * 3.14159265f / 360)), ty(tx * height / width), cy(std::cos(v.yaw)), sy(std::sin(v.yaw)),
+        cp(std::cos(v.pitch)), sp(std::sin(v.pitch)) { haze.toward_sun(v.eye, sun); }
+    // `depth`: of the solid surface behind the pixel, along the view. Null for the sky.
+    void add(int px, int py, const float* depth, float rgb[3]) const {
+        const float x = ((px + .5f) / w * 2 - 1) * tx, y = (1 - (py + .5f) / h * 2) * ty;
+        const float ray[3] = {cy * cp - x * sy - y * cy * sp, sy * cp + x * cy - y * sy * sp, sp + y * cp};
+        const float length = std::sqrt(1 + x * x + y * y);
+        const float facing = (ray[0] * sun[0] + ray[1] * sun[1] + ray[2] * sun[2]) / length;
+        float more[3];
+        haze.light(facing, depth ? *depth * length : 65535.f, more);
+        for (int k = 0; k < 3; ++k) rgb[k] += more[k];
+    }
+};
 
 }  // namespace amr::me

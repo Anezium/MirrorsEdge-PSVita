@@ -254,6 +254,14 @@ inline Frame shade(const vita::SceneData& scene, const TextureSource& texture, c
     return out;
 }
 
+// The game draws its haze after the scene, by the depth of the solid surface: glass in front takes the haze of what is behind it.
+inline void add_haze(const MeHaze& haze, const Camera& cam, Frame& frame) {
+    if (!haze.shown()) return;
+    const HazeRays rays(haze, cam, frame.w, frame.h);
+    for (int i = 0; i < frame.w * frame.h; ++i)
+        rays.add(i % frame.w, i / frame.w, frame.complete(i) ? &frame.layers[i].back().depth : nullptr, &frame.rgb[size_t(i) * 3]);
+}
+
 struct Surface {
     std::string material;
     int pixels = 0;

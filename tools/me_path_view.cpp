@@ -156,19 +156,9 @@ struct Finish {
 // The haze toward the sun, on the light of the scene before the exposure.
 void add_haze(const MeHaze& haze, const View& v, Picture& p) {
     if (!haze.shown()) return;
-    const float tx = std::tan(v.fov * 3.14159265f / 360), ty = tx * kHeight / kWidth;
-    const float cy = std::cos(v.yaw), sy = std::sin(v.yaw), cp = std::cos(v.pitch), sp = std::sin(v.pitch);
-    float sun[3];
-    haze.toward_sun(v.eye, sun);
-    for (size_t i = 0; i < p.depth.size(); ++i) {
-        const float x = ((i % kWidth + .5f) / kWidth * 2 - 1) * tx, y = (1 - (i / kWidth + .5f) / kHeight * 2) * ty;
-        const float ray[3] = {cy * cp - x * sy - y * cy * sp, sy * cp + x * cy - y * sy * sp, sp + y * cp};
-        const float length = std::sqrt(1 + x * x + y * y);
-        const float facing = (ray[0] * sun[0] + ray[1] * sun[1] + ray[2] * sun[2]) / length;
-        float more[3];
-        haze.light(facing, p.vertex[i] < 0 ? 65535.f : p.depth[i] * length, more);
-        for (int k = 0; k < 3; ++k) p.rgb[i * 3 + k] += more[k];
-    }
+    const HazeRays rays(haze, v, kWidth, kHeight);
+    for (size_t i = 0; i < p.depth.size(); ++i)
+        rays.add(int(i % kWidth), int(i / kWidth), p.vertex[i] < 0 ? nullptr : &p.depth[i], &p.rgb[i * 3]);
 }
 
 // The fog of the levels on the light of the scene, before the exposure. `exact`: the formula of each pixel; else as the
