@@ -17,6 +17,29 @@ FRAGMENT = {"p.fragment", "fragment", "step.fragment", "prog_grade_post_", "h.pr
 
 
 class ShaderStages(unittest.TestCase):
+    def test_water_prefetch(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            from gxp_cost import inspect
+        finally:
+            sys.path.pop(0)
+        cost = inspect(SHADERS / "tex_water_f.gxp")
+        self.assertEqual(cost["explicit_smp_instructions"], 0)
+        self.assertEqual(cost["nondependent_texture_reads"], 5)  # foam twice
+        self.assertLessEqual(cost["primary_instructions"], 99)
+        data = (SHADERS / "tex_water_f.gxp").read_bytes()
+        varyings = 44 + struct.unpack_from("<I", data, 44)[0]
+        self.assertEqual(struct.unpack_from("<H", data, varyings + 14)[0], 6)
+        vertex = (SHADERS / "tex_water_v.cg").read_text()
+        fragment = (SHADERS / "tex_water_f.cg").read_text()
+        for i, layer in enumerate(("First", "Second", "E", "C", "B", "A"), 2):
+            stream = "aUV" if layer == "B" else "aSecond"
+            sampler = "foam" if i < 4 else "mask" + layer
+            self.assertIn(f"uv{layer} = {stream} * u{layer}.xy + u{layer}.zw", vertex)
+            self.assertIn(f"uv{layer} : TEXCOORD{i}", fragment)
+            self.assertIn(f"tex2D({sampler},uv{layer})", fragment)
+        self.assertIn("discard", (SHADERS / "tex_water_distort_f.cg").read_text())
+
     def test_masked_planes(self):
         sys.path.insert(0, str(ROOT / "tools"))
         try:

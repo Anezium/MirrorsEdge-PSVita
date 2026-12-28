@@ -47,6 +47,13 @@ the five ordered filenames in each of four materials. All 20 match. Removing the
 `shader_water_asks_for_no_switch_of_the_card` reads the renderer, `test_a_chapter_is_cooked_with_its_water` the recipe. Both were red
 before.
 
+The colour pass computes the six affine coordinates before perspective interpolation.
+The two foam reads share a sampler. Count all six varying descriptors and check for zero
+explicit SMPs. Distortion still reads the original UV pair and its own four panners.
+The colour pass blends in units of 1/1023 and uses half precision only for encoding.
+The host test compares quantized framebuffer values on synthetic repeating ramps.
+It cannot measure hardware filtering, derivative precision or mip selection.
+
 ## Limits and reuse
 
 Recook split levels that used zone indices. The remapping rule applies to any nested image reference.

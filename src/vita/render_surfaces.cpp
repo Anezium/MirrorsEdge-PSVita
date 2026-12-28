@@ -47,7 +47,7 @@ bool Renderer::create_water(LogFn log) {
             p.unit[pass][i] = sceGxmProgramParameterGetResourceIndex(sampler);
         }
         for (int i = pass*2; i < 6; ++i)
-            if (!(p.pan[pass][i] = find(pans[i]))) return false;
+            if (!(p.pan[pass][i] = pass ? find(pans[i]) : vs(pans[i]))) return false;
         const auto format = pass ? SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4 : SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED;
         if (sceGxmShaderPatcherCreateFragmentProgram(patcher_,f.id,format,SCE_GXM_MULTISAMPLE_NONE,
                                                     pass ? &sum : nullptr,p.vertex.gxm,&p.fs[pass]) < 0) return false;
@@ -78,7 +78,7 @@ bool Renderer::bind_water(const SceneMaterial& material, const float* wvp, const
     for (int i = int(displace); i < 5; ++i)
         sceGxmSetFragmentTexture(context_,p.unit[displace][i],&textures_[size_t(sheet.image[i])].gxm);
     for (int i = int(displace)*2; i < 6; ++i)
-        sceGxmSetUniformDataF(fs,p.pan[displace][i],0,4,sheet.at(i,float(surface_time_)).data());
+        sceGxmSetUniformDataF(displace ? fs : vs,p.pan[displace][i],0,4,sheet.at(i,float(surface_time_)).data());
     sceGxmSetUniformDataF(fs,p.opacity[displace],0,1,&opacity);
     if (!displace) {
         const float color[] = {sheet.color[0],sheet.color[1],sheet.color[2],exposure_};
