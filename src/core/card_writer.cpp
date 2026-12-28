@@ -202,7 +202,8 @@ private:
                 const auto bytes = start.rfind('\n') + 1;
                 if (start.substr(0, 14) == "MEDG00001 boot" && bytes && bytes + 48 < limit_) {
                     char marker[48];
-                    const auto n = size_t(std::snprintf(marker, sizeof marker, "boot continuation bytes=%zu\n", bytes));
+                    const auto n = size_t(std::snprintf(marker, sizeof marker, "boot continuation bytes=%lu\n",
+                                                        static_cast<unsigned long>(bytes)));
                     if (std::fwrite(start.data(), 1, bytes, card_) != bytes ||
                         std::fwrite(marker, 1, n, card_) != n) failed_ = true;
                     used_ = bytes + n;
