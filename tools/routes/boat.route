@@ -219,10 +219,13 @@ check Ventilation_3 4
 # and down through the vent opening in the fenced room.
 wait 0.5
 mount -7460 26160 2432 55 5
-run -7600 26130 2432 25 4
+# She stands still before the run, so the line onto the wall is always the same.
+run -7570 26090 2432 12 4
+face -7690 26490 2
+wait 0.5
 run -7690 26490 2432 30 4
 hold jump -7800 26900 2700 0.47
-press turn 0.15
+press turn 0.1667
 ahead jump 0.8
 event hang 1
 wait 0.5
