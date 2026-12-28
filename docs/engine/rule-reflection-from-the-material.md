@@ -109,6 +109,29 @@ the disabled selector. Set `ME_REFLECTION_SCENE` to an Office E2 scene with the 
 single-zone streaming check, point `ME_REFLECTION_BASE` and `ME_REFLECTION_PACK` at the matching g21
 and new VLP3 files. Keep the optional file beside the latter.
 
+## SP07 backdrop
+
+In Boat_Bac export 1984, sample 3114 reads the outdoor cube through a signed channel
+permutation. Multiply 2619 negates X. Masks 2194?2196 and appends 2135?2136 feed
+`(-X, Z, Y)` to the sampler. Keep the permutation in the cache key and apply it both to
+the mean and to the directional table. The sky override still selects CM_SP07.
+The parser accepts permutations built out of unit signs, channel masks and appends.
+Other coordinate expressions retain the original sampling path.
+
+DiffuseColor multiplies this reflection by T_Vista_2_S and a factor of 20.
+EmissiveColor has its own UV0 window pattern. On stationary opaque sections with this
+pair of inputs, cook the emission as an additive pass, including on vertex-lit meshes.
+Fitting a uniform 0.1875 of light into the E4 light map made the unlit wall glow.
+The backdrop texture budget for a cube with remapped axes is four times the usual
+side length, 512 for the measured 128 setting. This is a storage choice. The three
+source pictures have 2048 pixels per side. The PC mip in use was not measured.
+
+The E4 host control at (-7277, 23351, 3889) covers 88,098 pixels of the same section.
+Its mean linear RGB changes from (0.11575, 0.15096, 0.18359) to (0.017441, 0.047219,
+0.11668). That view measures the base picture only. It excludes the directional pass
+and PC post-processing. It cannot certify the GXM result. The optical response still
+uses the fit described above. See `decomp/g30-visual-rules.tsv` for the export hashes.
+
 ## Limits and reuse
 The fit, BC1 quantization and flat mesh normals are approximations. Welded vertices share one frame.
 Patterned opacity stays baked. The three lobes share the existing irradiance, so independently coloured

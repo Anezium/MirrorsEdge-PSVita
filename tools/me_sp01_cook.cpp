@@ -631,12 +631,21 @@ struct Cook {
         return idx;
     }
 
+    int texture_limit(const MaterialInfo& info, const graph::Program& p, const std::string& name) const {
+        const bool backdrop = info.material && info.material->package &&
+                              is_backdrop_texture(info.material->package->name(),name);
+        const bool directed = std::any_of(p.cubes.begin(),p.cubes.end(),
+            [](const auto& read) { return read.second != graph::natural_axes; });
+        // A window mask modulates the directional reflection. Preserve the
+        // mask detail in the backdrop instead of averaging whole windows.
+        return backdrop ? (directed ? 4 * max_backdrop : max_backdrop) :
+                        graph::rolling_text(info.material,info.blend,p) ? 4 * max_diffuse : max_diffuse;
+    }
+
     graph::Result bake(const MaterialInfo& info, const graph::Program& p, const std::string& name,
                        const RenderMesh* mesh, unsigned first, unsigned count, graph::Vec factor, bool encoded, bool shaded,
                        graph::Headroom headroom = graph::Headroom::None) {
-        const int cap = info.material && info.material->package &&
-                        is_backdrop_texture(info.material->package->name(),name) ? max_backdrop :
-                        graph::rolling_text(info.material,info.blend,p) ? 4 * max_diffuse : max_diffuse;
+        const int cap = texture_limit(info,p,name);
         const auto run = [&](const graph::Program& program) {
             return graph::bake(program,[&](Object* tex) { return source(tex,cap); },
                                current_sheet ? current_sheet->side : cap,mesh,first,count,factor,encoded,shaded,
@@ -653,7 +662,7 @@ struct Cook {
     inline static bool mirror_rows = false;
     std::vector<vita::MirrorFrame> frames;
     std::map<int,std::string> reflection_rows;
-    std::map<Object*, mirror::Half> halves;
+    std::map<graph::CubeRead, mirror::Half> halves;
     std::set<std::string> mirrored_materials;
     void reflect(int slot, const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh, unsigned first, unsigned count) {
         const auto& mat = scene.materials.at(slot);
@@ -664,7 +673,7 @@ struct Cook {
         const auto key = mat.name + '\t' + texture;
         if (mirrored_materials.count(key)) return;
         graph::Probe probe;
-        const int cap = is_backdrop_texture(info.material->package->name(),mat.name) ? max_backdrop : max_diffuse;
+        const int cap = texture_limit(info,p,mat.name);
         const auto made = graph::bake(p,[&](Object* tex) { return source(tex,cap); },
                                       current_sheet ? current_sheet->side : cap,mesh,first,count,
                                       graph::scalar(1),false,true,0,.5f,nullptr,graph::Headroom::None,false,&probe,-1,
@@ -672,9 +681,9 @@ struct Cook {
         if (!made.valid || probe.places.empty() || made.uv.channel != uv->second.channel ||
             made.uv.u != uv->second.u || made.uv.v != uv->second.v) return;
         std::vector<const mirror::Half*> pictures;
-        for (auto* cube : p.cubes) {
+        for (const auto& cube : p.cubes) {
             auto half = halves.find(cube);
-            if (half == halves.end()) half = halves.emplace(cube, mirror::half_of(cube_image(cube), 64)).first;
+            if (half == halves.end()) half = halves.emplace(cube, mirror::half_of(cube_image(cube.first), 64, cube.second)).first;
             pictures.push_back(&half->second);
         }
         const auto seen = mirror::response(probe, pictures);
@@ -688,7 +697,7 @@ struct Cook {
         file.write(reinterpret_cast<const char*>(seen.bytes.data()), std::streamsize(seen.bytes.size()));
         if (!file) throw std::runtime_error("cannot write " + name);
         std::ostringstream row;
-        row << std::setprecision(9) << (p.cubes.empty() ? "-" : p.cubes.front()->path())
+        row << std::setprecision(9) << (p.cubes.empty() ? "-" : p.cubes.front().first->path())
             << '\t' << name << '\t' << seen.moves << '\t' << seen.left;
         for (const auto* v : {seen.look.at, seen.look.by, seen.look.mean, seen.look.opacity})
             row << '\t' << v[0] << ' ' << v[1] << ' ' << v[2];
@@ -1141,7 +1150,7 @@ struct Cook {
     // Any other additive surface that does not depend on the eye: its light is an image.
     bool lower_added(const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh,
                      unsigned first, unsigned count, vita::SceneMaterial& mat, std::string& rule,
-                     const MaterialCoordinates* shared_uv = nullptr) {
+                     const MaterialCoordinates* shared_uv = nullptr, int cap = 0) {
         const bool live = graph::streams(p,4) & graph::view_input;
         if (!p.complete() || p.color < 0 || p.emitter || live) {
             ++diagnostics;
@@ -1149,10 +1158,11 @@ struct Cook {
                                       p.emitter ? "runtime-emitter" : "runtime-view");
             return false;
         }
-        auto load = [&](Object* tex) { return source(tex, max_diffuse); };
+        if (!cap) cap = max_diffuse;
+        auto load = [&](Object* tex) { return source(tex, cap); };
         int chart_channel = -1;
         const auto bake_factor = [&](graph::Vec scale) {
-            return graph::bake(p, load, max_diffuse, mesh, first, count, scale, false, true, 0, .5f,
+            return graph::bake(p, load, cap, mesh, first, count, scale, false, true, 0, .5f,
                                nullptr, graph::Headroom::None, false, nullptr, chart_channel);
         };
         auto out = bake_factor(graph::scalar(1));
@@ -1207,7 +1217,7 @@ struct Cook {
     }
 
     int material(Object* obj, bool lit, bool shaded, Object* loi_actor, const RenderMesh* mesh,
-                 unsigned first, unsigned count) {
+                 unsigned first, unsigned count, bool static_section = false) {
         auto [entry, added] = materials.try_emplace(obj);
         auto& info = entry->second;
         if (added) info = resolve(obj);
@@ -1281,7 +1291,16 @@ struct Cook {
         const bool mixed = (used & graph::vertex_input) || (used & (used-1)) != 0;
         // The renderer shows a surface without light at full brightness.
         const bool lightless = !lit && !shaded && !special && takes_light(obj);
-        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,used | (decal_pass ? 1u << 31 : 0u) | (pattern_size && mixed && shaded && !lit ? 1u << 30 : 0u),mixed ? mesh : nullptr,mixed ? first : 0,
+        // A separate light is only emitted for a stationary section. Do not
+        // share its diffuse slot with a moving draw of the same material.
+        const bool independent = static_section && mesh && shaded && !loi && !decals.drawing &&
+            wearing.where.empty() && info.blend == MaterialBlend::Opaque &&
+            ((!lit && graph::masked_light(p)) || (graph::directional_windows(p) &&
+             is_backdrop_texture(obj->package->name(),mat.name)));
+        const unsigned features = used | (decal_pass ? 1u << 31 : 0u) |
+            (pattern_size && mixed && shaded && !lit ? 1u << 30 : 0u) | (independent ? 1u << 29 : 0u);
+        auto key = std::make_tuple(obj,lit,shaded || (p.glow < 0 && !lightless),loi ? loi_actor : nullptr,
+                                   features,mixed ? mesh : nullptr,mixed ? first : 0,
                                    wearing.where.empty() ? std::string() : wearing.where + '|' + wearing.asked);
         auto [it, fresh] = slots.emplace(key,int(scene.materials.size()));
         if (!fresh) return it->second;
@@ -1415,9 +1434,7 @@ struct Cook {
                     least_emission = std::max(least_emission,most);
                 }
                 has_looks = !states.empty() || tint;
-                separate_light = mesh && !current_sheet && shaded && !lit && !loi && !has_looks &&
-                                 wearing.where.empty() && !decals.drawing && info.blend == MaterialBlend::Opaque &&
-                                 graph::masked_light(p);
+                separate_light = independent && !has_looks;
                 if (separate_light) {
                     auto diffuse = p;
                     diffuse.glow = -1;
@@ -1494,7 +1511,11 @@ struct Cook {
             mat.name = name.name();
         }
         scene.materials.push_back(std::move(mat));
-        if (compiled) reflect(int(scene.materials.size())-1,info,p,mesh,first,count);
+        if (compiled && separate_light) {
+            auto diffuse = p;
+            diffuse.glow = -1;
+            reflect(int(scene.materials.size())-1,info,diffuse,mesh,first,count);
+        } else if (compiled) reflect(int(scene.materials.size())-1,info,p,mesh,first,count);
         if (compiled) add_looks(states,info,mesh,first,count,shaded,loi);
         // The base of a material has a sky for the picture of its mirror when the map stands behind a menu, or black. The two looks
         // of the mirror need the picture itself.
@@ -1549,7 +1570,7 @@ struct Cook {
             vita::SceneMaterial added;
             added.name = obj->path() + ".EmissiveColor";
             std::string how;
-            if (!lower_added(info,light,mesh,first,count,added,how))
+            if (!lower_added(info,light,mesh,first,count,added,how,nullptr,texture_limit(info,p,obj->path())))
                 throw std::runtime_error(added.name + ": cannot cook masked emission");
             added.flags |= vita::kMaterialAdditive;
             if (info.two_sided) added.flags |= vita::kMaterialTwoSided;
@@ -1570,7 +1591,7 @@ struct Cook {
               const std::vector<uint32_t>& indices, uint32_t first, uint32_t count, Object* mat,
               const Transform* pose, const MeLightMap* light = nullptr, int channel = 0,
               const RenderMesh* mesh = nullptr, Object* loi_actor = nullptr,
-              const graph::BspChart* sheet = nullptr, int light_slot = -1) {
+              const graph::BspChart* sheet = nullptr, int light_slot = -1, bool static_section = false) {
         if (!count) return;
         if (glows_only(mat)) light = nullptr;
         const bool vertex = light && light->type == MeLightMap::Type::Vertex;
@@ -1585,7 +1606,7 @@ struct Cook {
             current_sheet = sheet;
             draw.material_index = material(mat,vertex,shaded,loi_actor,&sheet->mesh,0,unsigned(sheet->mesh.indices.size()));
             current_sheet = nullptr;
-        } else draw.material_index = material(mat,vertex,shaded,loi_actor,mesh,first,count);
+        } else draw.material_index = material(mat,vertex,shaded,loi_actor,mesh,first,count,static_section);
         const bool is_beam = scene.materials.at(draw.material_index).is_beam();
         const bool gradient = vertex_emission.count(draw.material_index) != 0;
         if (is_beam) beam_draws.push_back(scene.draws.size());
@@ -1889,7 +1910,7 @@ struct Cook {
                 if (mobile && s.index_count) moving_draws.insert(scene.draws.size());
                 drawn_mesh = asset;
                 emit(level, src.vertices, src.indices, s.first_index, s.index_count,
-                     mat, &pose, used, channel, &src, loi_actor ? obj->outer : nullptr);
+                     mat, &pose, used, channel, &src, loi_actor ? obj->outer : nullptr, nullptr, -1, !mobile);
                 if (s.index_count) {
                     reach({obj});
                     const auto pass = light_pass.find(scene.draws.back().material_index);

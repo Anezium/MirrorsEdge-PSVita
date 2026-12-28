@@ -1636,6 +1636,36 @@ TEST(me_material_graph_remove_surface_imports) {
     }
 }
 
+TEST(me_material_graph_boat_skyline_reflects_into_authored_cube_axes) {
+    auto dir = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) { amrtest::skip("needs ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+    Linker lk;
+    load(lk, dir, {"FX_TextureGeneric", "Boat_p", "Boat_Bac"});
+    auto* material = lk.find("B_Vista.SP07.M_Vista_Buildings_Cubemap", "Material");
+    auto* sky = lk.find("M_GenericCubemaps.SP07.CM_SP07", "TextureCube");
+    CHECK(material && sky);
+    if (!material || !sky) return;
+    Settings settings;
+    settings.sky = sky;
+    const auto p = Compiler(material, settings).compile(MaterialBlend::Opaque);
+    CHECK(p.complete());
+    CHECK_EQ(p.cubes.size(), 1u);
+    const auto& read = p.cubes.at(0);
+    CHECK(read.first == sky);
+    CHECK((read.second == CubeAxes{-1, 3, 2}));
+    CHECK(directional_windows(p));
+    auto plain = p;
+    plain.cubes[0].second = natural_axes;
+    CHECK(!directional_windows(plain));
+    CHECK(!plain.same(p));
+    for (Vec3 v : {Vec3{1, 0, 0}, Vec3{0, 1, 0}, Vec3{0, 0, 1}, Vec3{.3f, -.6f, .8f}}) {
+        const auto d = cube_direction(v, read.second);
+        CHECK_EQ(d.x, -v.x);
+        CHECK_EQ(d.y, v.z);
+        CHECK_EQ(d.z, v.y);
+    }
+}
+
 TEST(me_material_graph_trailer_emission_is_independent_of_lightmap) {
     auto dir = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
     if (!dir) { amrtest::skip("needs ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
