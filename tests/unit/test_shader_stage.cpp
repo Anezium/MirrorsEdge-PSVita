@@ -47,6 +47,14 @@ TEST(shader_calls_name_the_stage_of_the_program) {
     CHECK(named > 30);
 }
 
+// The player of the console gives two planes, NV12. Read as three, a blue film was grey with stripes. No host plays one.
+TEST(shader_reads_the_picture_of_a_film_as_two_planes) {
+    const std::string source = whole(std::filesystem::path(AMR_SOURCE_DIR) / "src/vita/me_film_gxm.cpp");
+    const std::string call = "sceGxmTextureInitLinear(&picture_, info.pData, ", format = "SCE_GXM_TEXTURE_FORMAT_YVU420P2_CSC0,";
+    const auto at = source.find(call);
+    CHECK(at != std::string::npos && source.compare(at + call.size(), format.size(), format) == 0);
+}
+
 TEST(shader_programs_are_of_the_stage_in_their_name) {
     int seen = 0;
     for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(AMR_SOURCE_DIR) / "shaders")) {

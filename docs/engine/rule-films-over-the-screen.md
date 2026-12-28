@@ -50,5 +50,9 @@ core 0, beside the port of the mixer. The unit test of the thread table refuses 
 Not proven: anything on the console, not the picture, the sound, or the memory. The headers of the system give no figure for
 the memory. COMPUTED: one picture is 765 KiB, and three are asked.
 
+The picture of the player has two planes, NV12. We read it as three planes, and on the console the films were grey with stripes where
+they are blue (seen by the console thread, 28 December). The format is now `YVU420P2_CSC0`. The order of Cb and Cr in it is the one
+that vitaGL uses for NV12. Not seen on the console yet: orange in place of blue would mean that the order is the other one.
+
 ## Limits and reuse
 The turning films of the loads came later, without the player of the system: [films while loading](rule-films-while-loading.md). The rules apply to any game of this engine with films of this kind; the names come from its settings.

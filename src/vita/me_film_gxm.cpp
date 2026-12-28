@@ -179,7 +179,8 @@ bool MeFilmGxm::over() { return !player_ || !sceAvPlayerIsActive(player_); }
 void MeFilmGxm::flush() {
     SceAvPlayerFrameInfo info{};
     if (!player_ || !sceAvPlayerGetVideoData(player_, &info) || !info.pData) return;
-    picture_there_ = sceGxmTextureInitLinear(&picture_, info.pData, SCE_GXM_TEXTURE_FORMAT_YVU420P3_CSC0, info.details.video.width,
+    // The player gives NV12: the light, then one plane with Cb and Cr by turns.
+    picture_there_ = sceGxmTextureInitLinear(&picture_, info.pData, SCE_GXM_TEXTURE_FORMAT_YVU420P2_CSC0, info.details.video.width,
                                              info.details.video.height, 0) >= 0;
     sceGxmTextureSetMinFilter(&picture_, SCE_GXM_TEXTURE_FILTER_LINEAR);
     sceGxmTextureSetMagFilter(&picture_, SCE_GXM_TEXTURE_FILTER_LINEAR);
