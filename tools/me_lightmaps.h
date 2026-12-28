@@ -131,8 +131,14 @@ class LightPages {
         int low[2], high[2];                // the texels of the planes that are its own
         std::vector<std::array<float, 3>> colours;
     };
+    struct Strip {
+        int left, top;
+        ChartAxis x, y;
+    };
     struct Chart {
         const Image* planes[3] = {};
+        const Image* native[3] = {};
+        std::vector<Strip> strips;
         float scales[3][3];
         std::vector<ChartAxis> axes;
         int w, h;
@@ -172,15 +178,16 @@ class LightPages {
     std::map<std::string, Image> images_;
     std::vector<Chart> charts_;
 
-    const Image* plane(Object* obj) {
+    const Image* plane(Object* obj, bool native = false) {
         const auto key = asset_name(obj);
-        auto it = images_.find(key);
+        const auto cache = native ? key + ":0" : key;
+        auto it = images_.find(cache);
         if (it == images_.end()) {
             TextureData tex;
             std::string why;
             if (!read_vita_texture((dir_ / key).string(), &tex, &why) || tex.mips.empty() || tex.srgb)
                 throw std::runtime_error(key + ": expected linear lightmap " + why);
-            size_t level = tex.mips.size() > 1 ? 1 : 0;
+            size_t level = !native && tex.mips.size() > 1 ? 1 : 0;
             while (largest_ && level + 1 < tex.mips.size() && std::max(tex.mips[level].width, tex.mips[level].height) > largest_) ++level;
             const auto& mip = tex.mips[level];
             Image image;
@@ -188,9 +195,152 @@ class LightPages {
             image.h = mip.height;
             if (!decode_texture_mip(mip, tex.format, &image.rgba, &why))
                 throw std::runtime_error(key + ": " + why);
-            it = images_.emplace(key, std::move(image)).first;
+            it = images_.emplace(cache, std::move(image)).first;
         }
         return &it->second;
+    }
+
+    static std::vector<int> islands(const vita::SceneData& scene, const vita::SceneDraw& draw) {
+        // Triangles that share a place in the light UV are one piece.
+        std::vector<int> root(draw.vertex_count);
+        for (size_t i = 0; i < root.size(); ++i) root[i] = int(i);
+        const auto find = [&](int i) { while (root[i] != i) i = root[i] = root[root[i]]; return i; };
+        const auto vertex = [&](size_t i) -> const vita::SceneVertex& { return scene.vertices[draw.first_vertex + i]; };
+        std::map<std::pair<uint16_t, uint16_t>, int> places;
+        for (size_t i = 0; i < root.size(); ++i) {
+            const auto [it, fresh] = places.try_emplace({vertex(i).u2, vertex(i).v2}, int(i));
+            if (!fresh) root[find(int(i))] = find(it->second);
+        }
+        for (size_t i = 0; i < draw.index_count; i += 3) {
+            const auto* t = &scene.indices[draw.first_index + i];
+            root[find(t[1])] = find(t[0]);
+            root[find(t[2])] = find(t[0]);
+        }
+        for (size_t i = 0; i < root.size(); ++i) root[i] = find(int(i));
+        return root;
+    }
+
+    // A long thin face can lose its only column (or row) of samples when
+    // the atlas is halved. Bilinear filtering then mixes in its neighbour.
+    // Test in source texels, before repacking or rounding the page transform.
+    void keep_strips(vita::SceneData& scene, const vita::SceneDraw& draw, const MeLightMap& lm, Chart& chart) {
+        if (chart.axes.empty() || chart.axes[0].step != 1 || !lm.uv_scale[0] || !lm.uv_scale[1]) return;
+        const auto& reduced = *chart.planes[0];
+        // A thin triangle within a wider island has neighbours on the same surface.
+        const auto root = islands(scene, draw);
+        struct Extent {
+            float lo[2] = {INFINITY, INFINITY}, hi[2] = {-INFINITY, -INFINITY};
+            bool keep = false;
+            int strip = -1;
+        };
+        std::vector<Extent> spans(root.size());
+        for (size_t i = 0; i < root.size(); ++i) {
+            auto& box = spans[root[i]];
+            const auto& v = scene.vertices[draw.first_vertex + i];
+            const float uv[] = {half_to_float(v.u2), half_to_float(v.v2)};
+            for (int k = 0; k < 2; ++k) {
+                box.lo[k] = std::min(box.lo[k], uv[k]);
+                box.hi[k] = std::max(box.hi[k], uv[k]);
+            }
+        }
+        auto& full = chart.native;
+        for (size_t j = 0; j < draw.index_count; j += 3) {
+            float lo[2] = {INFINITY, INFINITY}, hi[2] = {-INFINITY, -INFINITY};
+            for (int i = 0; i < 3; ++i) {
+                const auto& v = scene.vertices[draw.first_vertex + scene.indices[draw.first_index + j + i]];
+                const float uv[] = {half_to_float(v.u2), half_to_float(v.v2)};
+                for (int k = 0; k < 2; ++k) {
+                    const float t = (uv[k] * lm.uv_scale[k] + lm.uv_bias[k]) * (k ? reduced.h : reduced.w);
+                    if (!std::isfinite(t) || std::abs(t) > 4096) return;
+                    lo[k] = std::min(lo[k], t);
+                    hi[k] = std::max(hi[k], t);
+                }
+            }
+            for (int k = 0; k < 2; ++k) {
+                const float width = hi[k] - lo[k];
+                // A line has at least two sample centres along the other axis.
+                if (width <= 0 || width >= .5f ||
+                    std::floor(hi[1-k] - .5f) <= std::ceil(lo[1-k] - .5f)) continue;
+                const auto covered = [&](int scale) {
+                    return std::ceil(lo[k] * scale - .5f) <= std::floor(hi[k] * scale - .5f);
+                };
+                if (covered(1) || !covered(2)) continue;
+                auto& box = spans[root[scene.indices[draw.first_index + j]]];
+                if (box.keep) break;
+                if ((box.hi[k] - box.lo[k]) * std::abs(lm.uv_scale[k]) * (k ? reduced.h : reduced.w) >= 1) continue;
+                // The other column in the 2x2 reduction belongs to a different
+                // face. Preserve this strip when that column brings light above
+                // white into a shadow. Measure irradiance after decoding each
+                // plane with the component's scales, along the whole strip.
+                if (!full[0]) {
+                    for (int p = 0; p < 3; ++p) full[p] = plane(lm.planes[p], true);
+                }
+                for (const auto* image : full)
+                    if (image->w != 2 * reduced.w || image->h != 2 * reduced.h) return;
+                const int own = int(std::ceil(lo[k] * 2 - .5f));
+                const int begin = int(std::ceil(lo[1-k] * 2 - .5f));
+                const int end = int(std::floor(hi[1-k] * 2 - .5f)) + 1;
+                if (own < 0 || own >= (k ? full[0]->h : full[0]->w) ||
+                    begin < 0 || end > (k ? full[0]->w : full[0]->h)) continue;
+                // Integrate over the length. Caps can share the shadow even
+                // when the adjacent face is in full sun between them.
+                double sum[2] = {};
+                for (int at = begin; at < end; ++at) {
+                    float value[2] = {};
+                    for (int i = 0; i < 2; ++i) {
+                        const int x = k ? at : (own ^ i), y = k ? (own ^ i) : at;
+                        for (int c = 0; c < 3; ++c) {
+                            uint8_t samples[3];
+                            for (int p = 0; p < 3; ++p) samples[p] = full[p]->rgba[(y * full[p]->w + x) * 4 + c];
+                            value[i] = std::max(value[i], directional_light(samples, lm.scales, c, false, 0));
+                        }
+                    }
+                    sum[0] += value[0];
+                    sum[1] += value[1];
+                }
+                const int samples = end - begin;
+                if (sum[0] < samples && sum[1] > samples) box.keep = true;
+            }
+        }
+        // Keep the original rectangle for the other islands. Copy only the
+        // strips from mip zero, including both bilinear taps and a gutter.
+        for (auto& box : spans) if (box.keep) {
+            const auto axis = [&](int k) {
+                const int size = k ? full[0]->h : full[0]->w;
+                const auto texel = [&](float uv) {
+                    return int(std::floor((uv * lm.uv_scale[k] + lm.uv_bias[k]) * size - .5f));
+                };
+                const int a = texel(box.lo[k]), b = texel(box.hi[k]);
+                return ChartAxis(std::min(a,b), std::max(a,b) + 1, 1);
+            };
+            const auto x = axis(0), y = axis(1);
+            const int right = chart.w + x.count, below = chart.h + y.count;
+            if (std::max(x.count, y.count) > side || std::min(right, below) > side) continue;
+            const bool beside = below > side || (right <= side &&
+                right * std::max(chart.h, y.count) <= below * std::max(chart.w, x.count));
+            const int left = beside ? chart.w : 0, top = beside ? 0 : chart.h;
+            chart.w = std::max(chart.w, left + x.count);
+            chart.h = std::max(chart.h, top + y.count);
+            box.strip = int(chart.strips.size());
+            chart.strips.push_back({left, top, x, y});
+        }
+        // The binding stays the same. Invert it for the vertices of each
+        // relocated island, so the GPU reads the original texel positions.
+        const auto& bind = scene.lightmaps[chart.binding];
+        for (size_t i = 0; i < root.size(); ++i) {
+            const int id = spans[root[i]].strip;
+            if (id < 0) continue;
+            const auto& strip = chart.strips[id];
+            auto& v = scene.vertices[draw.first_vertex + i];
+            const auto move = [&](uint16_t uv, int k, int start, const ChartAxis& axis) {
+                const int size = k ? full[0]->h : full[0]->w;
+                const float source = (half_to_float(uv) * lm.uv_scale[k] + lm.uv_bias[k]) * size;
+                const float packed = start + source + axis.bias();
+                return float_to_half((packed - bind.uv_bias[k] * side) / (bind.uv_scale[k] * side));
+            };
+            v.u2 = move(v.u2, 0, strip.left, strip.x);
+            v.v2 = move(v.v2, 1, strip.top, strip.y);
+        }
     }
 
 public:
@@ -264,25 +414,12 @@ public:
             std::copy_n(lm.scales[p], 3, chart.scales[p]);
         }
         const int size[] = {chart.planes[0]->w, chart.planes[0]->h};
-        // Triangles that share a place in the light UV are one piece.
-        std::vector<int> root(draw.vertex_count);
-        for (size_t i = 0; i < root.size(); ++i) root[i] = int(i);
-        const auto find = [&](int i) { while (root[i] != i) i = root[i] = root[root[i]]; return i; };
+        const auto root = islands(scene, draw);
         const auto vertex = [&](size_t i) -> vita::SceneVertex& { return scene.vertices[draw.first_vertex + i]; };
-        std::map<std::pair<uint16_t, uint16_t>, int> places;
-        for (size_t i = 0; i < root.size(); ++i) {
-            const auto [it, fresh] = places.try_emplace({vertex(i).u2, vertex(i).v2}, int(i));
-            if (!fresh) root[find(int(i))] = find(it->second);
-        }
-        for (size_t i = 0; i < draw.index_count; i += 3) {
-            const auto* t = &scene.indices[draw.first_index + i];
-            root[find(t[1])] = find(t[0]);
-            root[find(t[2])] = find(t[0]);
-        }
         struct Piece { float low[2] = {INFINITY, INFINITY}, high[2] = {-INFINITY, -INFINITY}; Part part; };
         std::map<int, Piece> pieces;
         for (size_t i = 0; i < root.size(); ++i) {
-            auto& piece = pieces[find(int(i))];
+            auto& piece = pieces[root[i]];
             const float uv[] = {half_to_float(vertex(i).u2), half_to_float(vertex(i).v2)};
             for (int k = 0; k < 2; ++k) piece.low[k] = std::min(piece.low[k], uv[k]), piece.high[k] = std::max(piece.high[k], uv[k]);
         }
@@ -338,7 +475,7 @@ public:
             part.colours = stain.paint(part.texels[0], part.texels[1], part.origin, part.extent);
         }
         for (size_t i = 0; i < root.size(); ++i) {
-            const auto& part = pieces.at(find(int(i))).part;
+            const auto& part = pieces.at(root[i]).part;
             auto& v = vertex(i);
             const auto moved = [&](uint16_t uv, int k) {
                 const int side_of_chart = k ? chart.h : chart.w;
@@ -377,10 +514,15 @@ public:
             size_t k = first;
             while (k < charts_.size() && (charts_[k].emission != amount || !charts_[k].parts.empty())) ++k;
             if (k == charts_.size()) {
-                append(scene, lm, name, first_vertex);
-                charts_.back().emission = amount;
+                append(scene, lm, name, scene.vertices, first_vertex, amount);
             }
             draw.lightmap_index = int(charts_[k].binding);
+        }
+        // Make all shared bindings before changing any light UV.
+        if (!largest_) for (size_t j = first_draw; j < scene.draws.size(); ++j) {
+            const auto& draw = scene.draws[j];
+            const size_t k = first + size_t(draw.lightmap_index) - charts_[first].binding;
+            keep_strips(scene, draw, lm, charts_[k]);
         }
     }
 
@@ -430,12 +572,11 @@ public:
                         page.pixels[(top+y)*side+left+x] = encode_rgb9e5(1,1,x >= 2 ? 1.f : 0.f);
                 continue;
             }
-            const auto& src = *chart.planes[0];
-            const auto light = [&](int sx, int sy, float rgb[3]) {
+            const auto light = [&](int sx, int sy, float rgb[3], const Image* const* planes) {
                 for (int k = 0; k < 3; ++k) {
                     uint8_t samples[3];
                     for (int p = 0; p < 3; ++p)
-                        samples[p] = chart.planes[p]->rgba[(sy * src.w + sx) * 4 + k];
+                        samples[p] = planes[p]->rgba[(sy * planes[0]->w + sx) * 4 + k];
                     rgb[k] = directional_light(samples, chart.scales, k, false, chart.emission);
                 }
             };
@@ -453,7 +594,7 @@ public:
                     float rgb[3] = {};
                     for (int j = 0; j < 2; ++j) for (int i = 0; i < 2; ++i) {
                         float one[3];
-                        light(from[0][i], from[1][j], one);
+                        light(from[0][i], from[1][j], one, chart.planes);
                         for (int k = 0; k < 3; ++k) rgb[k] += share[0][i] * share[1][j] * one[k];
                     }
                     const auto& colour = part.colours[size_t(y) * part.texels[0] + x];
@@ -461,14 +602,16 @@ public:
                         encode_rgb9e5(rgb[0] * colour[0], rgb[1] * colour[1], rgb[2] * colour[2]);
                 }
             if (!chart.parts.empty()) continue;
-            for (int y = 0; y < chart.h; ++y) {
-                for (int x = 0; x < chart.w; ++x) {
-                    const int sx = chart.axes[0].source(x, src.w), sy = chart.axes[1].source(y, src.h);
+            const auto copy = [&](const ChartAxis& u, const ChartAxis& v, int dx, int dy, const Image* const* planes) {
+                for (int y = 0; y < v.count; ++y) for (int x = 0; x < u.count; ++x) {
+                    const int sx = u.source(x, planes[0]->w), sy = v.source(y, planes[0]->h);
                     float rgb[3];
-                    light(sx, sy, rgb);
-                    page.pixels[(top + y) * side + left + x] = encode_rgb9e5(rgb[0], rgb[1], rgb[2]);
+                    light(sx, sy, rgb, planes);
+                    page.pixels[(top + dy + y) * side + left + dx + x] = encode_rgb9e5(rgb[0], rgb[1], rgb[2]);
                 }
-            }
+            };
+            copy(chart.axes[0], chart.axes[1], 0, 0, chart.planes);
+            for (const auto& strip : chart.strips) copy(strip.x, strip.y, strip.left, strip.top, chart.native);
         }
         for (size_t i = 0; i < pages.size(); ++i) {
             TextureData tex;

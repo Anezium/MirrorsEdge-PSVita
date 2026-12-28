@@ -684,11 +684,20 @@ bool Sp01VitaCharacters::load_weapons(World& w, const std::string& dir, const ca
         undrawn_weapons_.clear();
         return true;
     }
+    const auto files = me_cooked_weapons(dir);
     std::vector<Object*> wanted;
+    std::vector<MeWeaponExport> exports;
+    auto included = [&](const MeWeaponExport& file) {
+        return std::any_of(exports.begin(), exports.end(), [&](const auto& e) {
+            return e.index == file.index && e.package == file.package;
+        });
+    };
     auto want = [&](Object* asset) {
-        if (asset && asset->package && asset->export_index >= 0 &&
-            std::find(wanted.begin(), wanted.end(), asset) == wanted.end() &&
-            file_present(me_weapon_file(asset, dir))) wanted.push_back(asset);
+        if (!asset || !asset->package || asset->export_index < 0) return;
+        const auto* file = me_find_weapon(files, asset);
+        if (!file || included(*file)) return;
+        wanted.push_back(asset);
+        exports.push_back(*file);
     };
     for (const auto* name : sp01::kArmedTemplates)
         for (bool local : {true, false}) want(me_weapon_mesh(w, name, local));
@@ -711,12 +720,9 @@ bool Sp01VitaCharacters::load_weapons(World& w, const std::string& dir, const ca
         for (const char* view : {"Mesh1p", "Mesh3p"})
             if (auto* mesh = apt::property(held, view).object()) want(w.get_object(mesh, "SkeletalMesh"));
 
-    std::vector<MeWeaponExport> exports;
-    for (const auto* asset : wanted) exports.push_back({asset->package->name(), asset->export_index});
     if (keep_weapons_)
-        for (auto& cooked : me_cooked_weapons(dir))
-            if (std::none_of(wanted.begin(), wanted.end(), [&](const auto* asset) { return cooked.is(asset); }))
-                exports.push_back(std::move(cooked));
+        for (const auto& cooked : files)
+            if (!included(cooked)) exports.push_back(cooked);
 
     const size_t rigs = npc_rigs_.size();
     std::vector<AliceMesh> meshes(exports.size());
@@ -730,7 +736,8 @@ bool Sp01VitaCharacters::load_weapons(World& w, const std::string& dir, const ca
         });
         before[i] = rigs + size_t(known - weapon_exports_.begin());
         if (known != weapon_exports_.end()) meshes[weapon] = std::move(npcs[before[i]]);
-        else if (!(weapon < wanted.size() ? load_me_weapon_mesh(w, wanted[weapon], dir, meshes[weapon], error, skin_layout_)
+        else if (!(weapon < wanted.size() ? load_me_weapon_mesh(w, wanted[weapon], dir, exports[weapon].file(),
+                                                               meshes[weapon], error, skin_layout_)
                                           : load_me_weapon_file(dir, exports[weapon].file(), meshes[weapon], error, skin_layout_)))
             return false;
     }
@@ -1575,11 +1582,12 @@ void Sp01VitaCharacters::weapon_not_drawn(const Object* weapon, const Object* as
 
 // The row of a cooked weapon in `npcs`, or -1 with a line.
 int Sp01VitaCharacters::weapon_mesh_of(const Object* asset, size_t bones, const Object* weapon) {
-    const auto found = std::find_if(weapon_exports_.begin(), weapon_exports_.end(), [&](const auto& e) { return e.is(asset); });
-    const size_t mesh = npc_rigs_.size() + size_t(found - weapon_exports_.begin());
-    const bool cooked = found != weapon_exports_.end();
-    if (cooked && bones == npcs[mesh].bones.size()) return int(mesh);
-    weapon_not_drawn(weapon, asset, cooked ? "another weapon skeleton" : "no cooked weapon");
+    const auto* found = me_find_weapon(weapon_exports_, asset);
+    if (found) {
+        const size_t mesh = npc_rigs_.size() + size_t(found - weapon_exports_.data());
+        if (bones == npcs[mesh].bones.size()) return int(mesh);
+    }
+    weapon_not_drawn(weapon, asset, found ? "another weapon skeleton" : "no cooked weapon");
     return -1;
 }
 

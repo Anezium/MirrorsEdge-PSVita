@@ -198,6 +198,86 @@ TEST(me_light_pages_a_vertex_keeps_its_texel_at_any_place_of_the_page) {
     CHECK_EQ(moved_far, size_t(0));
 }
 
+TEST(me_light_pages_keep_the_only_column_of_a_thin_surface) {
+    using namespace amrtest;
+    PkgBuilder b;
+    const auto cls = b.import("Core", "Class", b.import("Core", "Package", 0, "Core"), "Object");
+    for (const char* name : {"A", "B", "C"}) b.add_export(cls, 0, 0, name);
+    std::string why;
+    const auto package = Package::load("Strip", b.build(), &why);
+    CHECK(bool(package));
+    if (!package) return;
+    TempDir dir("me-light-strip-XXXXXX");
+    Object planes[3];
+    MeLightMap lm;
+    lm.type = MeLightMap::Type::Atlas;
+    lm.uv_scale[0] = lm.uv_scale[1] = 1;
+    auto light = picture(32, [](int x, int y) {
+        // Both caps are shaded, including the neighbour. Only the
+        // interior of the adjacent face receives full sunlight.
+        const bool cap = x == 12 || y == 12 || x == 27 || y == 27;
+        const uint8_t c = x == 9 || y == 9 || cap ? 0 : 255;
+        return std::array<uint8_t, 3>{c, c, c};
+    });
+    light.mips.push_back(picture(16, [](int, int) { return std::array<uint8_t, 3>{192,192,192}; }).mips.front());
+    for (int p = 0; p < 3; ++p) {
+        planes[p].package = package.get();
+        planes[p].export_index = p;
+        lm.planes[p] = &planes[p];
+        CHECK(write_vita_texture(light, dir.path + "/" + asset_name(&planes[p]), &why));
+    }
+    for (bool horizontal : {false,true}) for (float centre : {9.f,9.5f}) for (float scale : {.25f,2.f}) {
+        for (auto& plane : lm.scales) for (auto& s : plane) s = scale;
+        vita::SceneData scene;
+        for (int i = 0; i < 4; ++i) {
+            vita::SceneVertex v{};
+            v.u2 = float_to_half((centre + ((i & 1) ? .25f : -.25f)) / 32);
+            v.v2 = float_to_half(i < 2 ? .375f : .875f);
+            if (horizontal) std::swap(v.u2,v.v2);
+            scene.vertices.push_back(v);
+        }
+        for (int i : {0,1,2,2,1,3}) scene.indices.push_back(uint16_t(i));
+        auto& draw = scene.draws.emplace_back();
+        draw.material_index = 0;
+        draw.vertex_count = 4;
+        draw.index_count = 6;
+        LightPages pages(dir.path);
+        const std::vector<vita::SceneVertex> before(scene.vertices.begin(), scene.vertices.end());
+        pages.bind_mesh(scene, lm, "strip", 0, 0, {0.f});
+        const bool kept = centre == 9.5f && scale == 2;
+        const auto& binding = scene.lightmaps.at(0);
+        CHECK_EQ(binding.uv_scale[0] * 1024, 16.f);  // the rest of the chart has not grown
+        const auto width = [&](const vita::SceneVertex& v) { return half_to_float(horizontal ? v.v2 : v.u2); };
+        const auto& a = scene.vertices[0];
+        const auto& b = scene.vertices[3];
+        CHECK_NEAR((width(b) - width(a)) * 16, kept ? .5f : .25f, .001f);
+        if (kept) {
+            pages.bake(scene, dir.path);
+            TextureData page;
+            CHECK(read_vita_texture(dir.path + "/" + scene.textures.at(binding.texture_index), &page, &why));
+            const int x = int(((half_to_float(a.u2) + half_to_float(b.u2)) * .5f * binding.uv_scale[0] + binding.uv_bias[0]) * page.width);
+            const int y = int(((half_to_float(a.v2) + half_to_float(b.v2)) * .5f * binding.uv_scale[1] + binding.uv_bias[1]) * page.height);
+            uint32_t word;
+            std::memcpy(&word, &page.mips.at(0).data.at(4 * (y * page.width + x)), sizeof word);
+            float rgb[3];
+            decode_rgb9e5(word, rgb);
+            CHECK_EQ(rgb[0], 0);
+        }
+        std::copy(before.begin(), before.end(), scene.vertices.begin());
+        // A second triangle extends the same island past the adjacent column.
+        auto end = scene.vertices[0];
+        end.u2 = end.v2 = float_to_half(.875f);
+        scene.vertices.push_back(end);
+        for (int i : {1,4,3}) scene.indices.push_back(uint16_t(i));
+        draw.vertex_count = 5;
+        draw.index_count = 9;
+        LightPages broad(dir.path);
+        broad.bind_mesh(scene, lm, "panel", 0, 0, {0.f});
+        CHECK_EQ(width(scene.vertices[0]), width(before[0]));
+        CHECK_EQ(width(scene.vertices[3]), width(before[3]));
+    }
+}
+
 TEST(me_light_pages_a_stain_multiplies_the_light_of_its_draw) {
     using namespace amrtest;
     std::string why;

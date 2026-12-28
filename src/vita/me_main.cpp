@@ -1467,7 +1467,9 @@ int main() {
         std::fprintf(file, "ME particles=%d looks=%u cover_limit=%.3f\n", particles, unsigned(amr::particles::looks().size()), double(amr::particles::cover_limit));
         amr::vita::particles_blink = flags.has("particle_gpu.flag");
         std::fprintf(file, "ME particles_blink=%d\n", amr::vita::particles_blink);
-        amr::vita::sun_haze = flags.has("sun_haze.flag");
+        // Even a nearby wall can receive directional haze. The active
+        // post-process settings and the view decide whether to draw it.
+        amr::vita::sun_haze = amr::vita::me_default_haze && !flags.has("sun_haze_off.flag");
         std::fprintf(file, "ME sun_haze=%d\n", amr::vita::sun_haze);
         amr::height_fog = flags.has("height_fog.flag");
         std::fprintf(file, "ME height_fog=%d\n", amr::height_fog);

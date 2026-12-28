@@ -9811,6 +9811,67 @@ TEST(me_flight_weapons_keep_their_rows_for_one_renderer) {
     }
 }
 
+TEST(me_weapon_mesh_paths_survive_level_changes) {
+    amrtest::TempDir dir("me-weapon-paths-XXXXXX");
+    const std::string root = dir.path + "/";
+    std::ofstream paths(root + "weapon-paths.list");
+    auto put = [&](const char* file, const char* path) {
+        std::ofstream(root + file).put('x');
+        paths << file << '\t' << path << '\n';
+    };
+    put("weapon-Boat_Deck_Spt-7024.vsk", "wp_berettam93r.sk_berettam93r");
+    put("weapon-Boat_PDeck_Spt-5894.vsk", "wp_g36c.sk_g36c");
+    put("weapon-TdGame-42526.vsk", "wp_fnscarl.mesh.sk_fnscarl");
+    put("weapon-TdGame-42524.vsk", "wp_colt1911.sk_colt1911");
+    put("weapon-TdGame-42525.vsk", "wp_fnminimi.sk_fnminimi");
+    put("weapon-TdGame-42528.vsk", "wp_neostead.sk_neostead");
+    put("weapon-Boat_Deck_Spt-7025.vsk", "wp_m95.sk_m95");
+    std::ofstream(root + "weapon-Boat_Deck_Spt-7024.l1.vsk").put('x');
+    paths.close();
+    const auto files = me_cooked_weapons(dir.path);
+    CHECK_EQ(files.size(), 7u);
+    Object group{}, nested{}, mesh{};
+    mesh.export_index = 3315;  // Boat_Chase_Spt, whose VSK is absent
+    nested.outer = &group;
+    nested.name = names().make("Mesh");
+    auto check = [&](const char* package, const char* name, bool inside, const char* expected) {
+        group.name = names().make(package);
+        mesh.outer = inside ? &nested : &group;
+        mesh.name = names().make(name);
+        std::string file;
+        for (const auto& entry : files) if (entry.is(&mesh)) {
+            CHECK(file.empty());
+            file = entry.file();
+        }
+        CHECK(file == expected);
+        const auto* found = me_find_weapon(files, &mesh);
+        CHECK(found ? found->file() == expected : !*expected);
+    };
+    check("WP_BerettaM93R", "SK_BerettaM93R", false, "weapon-Boat_Deck_Spt-7024.vsk");
+    check("WP_G36C", "SK_G36C", false, "weapon-Boat_PDeck_Spt-5894.vsk");
+    check("WP_FNSCARL", "SK_FNSCARL", true, "weapon-TdGame-42526.vsk");
+    check("WP_Colt1911", "SK_Colt1911", false, "weapon-TdGame-42524.vsk");
+    check("WP_FNMinimi", "SK_FNMinimi", false, "weapon-TdGame-42525.vsk");
+    check("WP_Neostead", "SK_Neostead", false, "weapon-TdGame-42528.vsk");
+    check("WP_M95", "SK_M95", false, "weapon-Boat_Deck_Spt-7025.vsk");
+    check("WP_G36C", "SK_BerettaM93R", false, "");
+    check("WP_BerettaM93R", "SK_BerettaM93R", true, "");
+    check("WP_FNSCARL", "SK_FNSCARL", false, "");
+    group.name = names().make("WP_BerettaM93R");
+    mesh.name = names().make("SK_BerettaM93R");
+    auto providers = files;
+    providers.push_back({"Boat_Chase_Spt", 3315, "wp_berettam93r.sk_berettam93r"});
+    for (int order = 0; order < 2; ++order) {
+        const auto* found = me_find_weapon(providers, &mesh);
+        CHECK(found && found->package == "Boat_Chase_Spt");
+        std::reverse(providers.begin(), providers.end());
+    }
+    mesh.name.number = 1;
+    CHECK(!me_find_weapon(providers, &mesh));
+    providers.push_back({"Numbered", 0, "wp_berettam93r.sk_berettam93r_0"});
+    CHECK(me_find_weapon(providers, &mesh) == &providers.back());
+}
+
 // Every weapon that a level of Flight gives has its mesh in the pack, and there are enough rows for those who hold it.
 TEST(me_flight_every_weapon_of_a_pawn_is_in_the_pack) {
     const char *data, *stage;
@@ -9831,11 +9892,19 @@ TEST(me_flight_every_weapon_of_a_pawn_is_in_the_pack) {
                 std::set<std::string> files;
                 for (const bool local : {true, false}) {
                     auto* mesh = sp01::weapon_class_mesh(lk, gun.weapon, local);
-                    const auto found = std::find_if(cooked.begin(), cooked.end(), [&](const auto& e) { return e.is(mesh); });
-                    if (!mesh || found == cooked.end())
+                    const auto* found = me_find_weapon(cooked, mesh);
+                    if (!mesh || !found)
                         std::printf("    E%d %s: %s is not in the pack\n", zone, gun.from->path().c_str(), gun.name.c_str());
-                    CHECK(mesh && found != cooked.end());
-                    if (found != cooked.end()) files.insert(found->file());
+                    CHECK(mesh && found);
+                    if (!mesh || !found) continue;
+                    files.insert(found->file());
+                    // Both real package/export selection and the old indexless format.
+                    const auto path = NameTable::lower(mesh->path());
+                    const MeWeaponExport exact{mesh->package->name(), mesh->export_index, path};
+                    const std::vector<MeWeaponExport> providers{{"A", 0, path}, exact};
+                    CHECK(me_find_weapon(providers, mesh) == &providers.back());
+                    const std::vector<MeWeaponExport> legacy{{exact.package, exact.index, {}}};
+                    CHECK(me_find_weapon(legacy, mesh) == &legacy.front());
                 }
                 for (const auto& file : files) bots[file] += gun.bots;
             }

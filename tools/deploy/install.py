@@ -456,7 +456,7 @@ def console_state(console):
 COLLISION = r"alc3\.(?:sources|receipt)"
 SCENE = r"(?:[\w.-]+\.vsc(?:\.vsl)?|scene\.meta|textures\.vtp(?:\.gen)?)"
 # Sp01VitaCharacters probes optional rigs and enumerates cooked weapon exports.
-CHARACTERS = (r"cast\.list|bodies\.list|body-[\w-]+\.vsk|weapon-[\w.-]+-[1-9][0-9]*\.vsk|"
+CHARACTERS = (r"cast\.list|bodies\.list|weapon-paths\.list|body-[\w-]+\.vsk|weapon-[\w.-]+-[1-9][0-9]*\.vsk|"
               r"(?:celeste|cop-(?:patrol|swat))(?:\.vsk|-stand\.van)|"
               r"(?:cop-patrol-(?:head[45]|riot)|cop-support|helicopter|bag|pigeon|kate)\.vsk")
 

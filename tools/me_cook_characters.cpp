@@ -801,6 +801,22 @@ struct Cook {
     }
     static std::string lower_path(Object* asset) { return asset ? NameTable::lower(asset->path()) : "-"; }
 
+    // A chapter is cooked one zone at a time. Keep all providers: their
+    // material textures can differ even when the mesh has the same path.
+    void note_weapon_paths(const std::set<Object*>& written) {
+        const auto file = dst / vita::kMeWeaponPaths;
+        std::map<std::string, std::string> paths;
+        if (fs::exists(file)) {
+            std::ifstream in(file);
+            if (!in) throw std::runtime_error("cannot read " + file.string());
+            for (std::string key, path; in >> key >> path;) paths[key] = path;
+        }
+        for (auto* mesh : written) paths[weapon_file(mesh)] = lower_path(mesh);
+        std::ofstream out(file, std::ios::binary);
+        out.exceptions(std::ios::badbit | std::ios::failbit);
+        for (const auto& [key, path] : paths) out << key << '\t' << path << '\n';
+    }
+
     // The mesh of both views. Several weapons can use a single export.
     void weapon(const sp01::GivenWeapon& gun, std::set<Object*>& seen) {
         for (const bool local : {true, false}) {
@@ -823,6 +839,7 @@ struct Cook {
             if (guns.empty()) throw std::runtime_error(std::string("missing weapon on ") + name);
             for (const auto& gun : guns) weapon(gun, seen);
         }
+        note_weapon_paths(seen);
     }
 
     void verify_pose(const Actor& actor, const AnimSequence& seq, const std::vector<size_t>& tracks,
@@ -1328,6 +1345,7 @@ int check_weapons(const fs::path& data, const fs::path& zone, const fs::path& di
     boot_cast(runtime, data, zone);
     const ZoneWeapons weapons(runtime.linker);
     const auto holders = vita::me_weapon_holders(dir.string());
+    const auto files = vita::me_cooked_weapons(dir.string());
     std::map<std::string, std::string> from;
     for (const auto& gun : weapons.given)
         for (const bool local : {true, false})
@@ -1336,7 +1354,8 @@ int check_weapons(const fs::path& data, const fs::path& zone, const fs::path& di
     int missing = 0;
     for (const auto& [mesh, bots] : weapons.bots) {
         const auto file = Cook::weapon_file(mesh);
-        const bool present = fs::is_regular_file(dir / file);
+        const auto* indexed = vita::me_find_weapon(files, mesh);
+        const bool present = indexed && !indexed->path.empty() && indexed->file() == file && fs::is_regular_file(dir / file);
         const auto known = holders.find(file);
         const bool room = known == holders.end() || known->second >= bots;  // a weapon without a line has every row
         missing += !present || !room;
@@ -1385,7 +1404,8 @@ void cook_bots(const fs::path& data, const fs::path& zone, const fs::path& outpu
     }
     cook.graph_glass = true;
     auto bodies = vita::me_cooked_bodies(output.string());
-    for (const auto& [key, man] : ZoneBodies(lk).men) {
+    const ZoneBodies men(lk);
+    for (const auto& [key, man] : men.men) {
         cook.report << '\n' << man.type->path() << " x" << man.men << '\n';
         auto row = std::find_if(bodies.begin(), bodies.end(), [&](const auto& r) { return r.body == key.first && r.head == key.second; });
         if (row == bodies.end()) {
@@ -1423,6 +1443,9 @@ void cook_bots(const fs::path& data, const fs::path& zone, const fs::path& outpu
     for (const auto& [file, bots] : holders) cook.report << file << " bots=" << bots << '\n';
     cook.report << "weapons VSK1=" << cook.mesh_bytes - weapon_mesh << " VTX1=" << cook.texture_bytes - weapon_texture << '\n';
     note_weapon_holders(output, holders);
+    for (const auto& [key, man] : men.men)
+        if (man.look.shield) written.insert(man.look.shield);
+    cook.note_weapon_paths(written);
     cook.report << "\nmeshes=" << cook.meshes << " textures=" << cook.textures.size() << " VSK1=" << cook.mesh_bytes
                 << " VTX1=" << cook.texture_bytes << '\n';
     std::ofstream report(output / "bots-report.txt");

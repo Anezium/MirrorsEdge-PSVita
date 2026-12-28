@@ -8,7 +8,7 @@ files: [src/vita/render_cheap.cpp, src/vita/render_cheap_grade.cpp, src/vita/add
 games: [Mirror's Edge]
 ---
 ## Problem
-These effects follow the PC, but each one costs too much of the frame to stay on, so they are off.
+These effects compete for frame time. Mirror's Edge enables [sun haze](rule-added-light-haze.md) by default.
 
 ## Cause
 They do their work once per pixel of the display or of a picture of 240x136, and the last pass scales the colour again.

@@ -677,6 +677,45 @@ TEST(me_transfer_retail_world_and_camera) {
     }
 }
 
+TEST(me_transfer_flight_office_receives_directional_haze_at_close_range) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    const auto& spec = *campaign::chapter_for_id("SP01b");
+    const auto& levels = spec.zones.at(7);
+    MeRuntime rt;
+    sp01::boot(rt, data, std::string(stage) + "/E7/plain", levels, "INT");
+    MePost post;
+    std::string why;
+    if (!read_me_post(rt.linker, spec.persistent, post, why)) throw std::runtime_error(why);
+    World world(rt.linker, *rt.vm);
+    if (!world.adopt_levels(levels, &why)) throw std::runtime_error(why);
+    world.capture_volume_model_bounds(world.actors());
+    // tools/image_check/flight_end.tsv, st1_office. Horizontal FOV 90 degrees.
+    Camera eye{10144,49750,4240,1.5708f,-.05f};
+    constexpr float aspect = 640.f / 360;
+    eye.fov_y = 2 * std::atan(1.f / aspect);
+    MePostVolumeEvaluator at;
+    at.reset(post);
+    at.update_camera(eye.x, eye.y, eye.z, 2);
+    const auto& haze = at.settings().haze;
+    const SunHazeTerms terms(haze, eye, aspect, 1);
+    CHECK(terms.seen);
+    if (!terms.seen) return;
+    // At equal depth the wash falls across the plants from the left.
+    float left[3], right[3];
+    terms.pixel(.1f, .5f, 250, left);
+    terms.pixel(.9f, .5f, 250, right);
+    CHECK(left[0] > right[0]);
+    CHECK(left[2] > right[2]);
+    auto off = haze;
+    off.on = false;
+    CHECK(!SunHazeTerms(off, eye, aspect, 1).seen);
+}
+
 TEST(me_transfer_added_light_matches_the_formula_of_the_haze) {
     MeHaze haze;
     haze.on = true;

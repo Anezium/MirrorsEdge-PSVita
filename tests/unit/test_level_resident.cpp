@@ -15,8 +15,10 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <set>
+#include <sstream>
 
 namespace {
 using namespace amr::vita;
@@ -119,6 +121,91 @@ TEST(level_pools_allow_whole_light_pages_in_either_overflow_bank) {
         CHECK(!full.init(h, MiB/2 - 1, true, nullptr));
         CHECK(!host.count);
     }
+}
+
+TEST(me_stream_haze_profiles_match_gxm_allocations) {
+    CHECK(me_default_haze);
+    CHECK(video_depth(true, false, true));
+    CHECK(!video_depth(true, false, false));
+    CHECK(!video_depth(false, false, true));
+    const auto light = surface_bytes(LightStorage::plan(true, false, false, false, false).bytes, true);
+    const auto depth = surface_bytes(depth_bytes(960, 544), true);
+    const auto released = surface_bytes(depth_bytes(960, 544), false);
+    CHECK_EQ(light, 524288u);
+    CHECK_EQ(depth, 2097152u);
+    CHECK_EQ(released, 2088960u);
+    const auto flight = flight_estimate();
+    CHECK_EQ(flight.free[0].front() + light + depth, 82u * MiB);
+    CHECK_EQ(flight.free[1].front(), 26u * MiB);
+    CHECK_EQ(flight.free[2].front() - released, 50u * MiB);
+
+    // Vita g28-c2 through g28-c9, before_pools in MiB with haze off.
+    constexpr unsigned video_mib[] = {80, 82, 80, 81, 82, 82, 81, 81};
+    constexpr unsigned user_mib[] = {49, 51, 49, 50, 51, 49, 50, 48};
+    for (unsigned chapter = 2; chapter <= 9; ++chapter) {
+        std::ifstream file(AMR_SOURCE_DIR "/games/mirrors-edge-sp0" + std::to_string(chapter) + ".json");
+        const std::string json((std::istreambuf_iterator<char>(file)), {});
+        const auto key = json.find("\"free\"");
+        const auto start = json.find('[', key);
+        CHECK(start != std::string::npos);
+        if (start == std::string::npos) continue;
+        std::istringstream input(json.substr(start + 1));
+        uint32_t video = 0, phy = 0, user = 0;
+        char a = 0, b = 0, end = 0;
+        CHECK((input >> video >> a >> phy >> b >> user >> end) && a == ',' && b == ',' && end == ']');
+        CHECK_EQ(video + light + depth, video_mib[chapter - 2] * MiB);
+        CHECK_EQ(phy, 26u * MiB);
+        CHECK_EQ(user - released, user_mib[chapter - 2] * MiB);
+    }
+}
+
+TEST(me_stream_mall_rejects_the_extra_user_light_page) {
+    // The second g29 cook passed the video check alone. Its twentieth
+    // full light page plus the worker stacks cannot fit the g28 sample.
+    Header h;
+    h.capacity[Vertex] = 44790096;
+    h.capacity[Index] = 8824100;
+    h.capacity[Texture] = 9480960;
+    h.capacity[Light] = 85458944;
+    h.capacity[Lod] = 11626265;
+    LevelBudget p;
+    p.free[0] = {81 * MiB - haze_video};
+    p.free[1] = {26 * MiB};
+    p.free[2] = {50 * MiB + haze_user_released};
+    BudgetAllocator tight(p);
+    Pools rejected(tight);
+    CHECK(!admit(h, p, tight, rejected));
+
+    // Replay with room to measure the full request, including the stacks.
+    p.free[2].front() += page_size;
+    BudgetAllocator memory(p);
+    Pools pools(memory);
+    CHECK(admit(h, p, memory, pools));
+    CHECK_EQ(p.free[2].front() - memory.available(Memory::User), 58032128u);
+    CHECK_EQ(memory.available(Memory::Video) - objectives_video, 2359296u);
+    CHECK(pools.placement(Light, {19 * page_size, page_size}) == Memory::User);
+}
+
+TEST(me_stream_objectives_leave_a_mib_after_light_page_spill) {
+    auto profile = flight_estimate();
+    profile.video_limit = 80 * MiB;
+    CHECK_EQ(level_video_limit(video_reserve - 1, profile.video_limit), 0u);
+    CHECK_EQ(level_video_limit(82 * MiB, profile.video_limit), 80u * MiB);
+    Header h;
+    h.capacity[Texture] = 18 * MiB;
+    h.capacity[Light] = 15 * page_size;
+    BudgetAllocator memory(profile);
+    Pools pools(memory);
+    CHECK(admit(h, profile, memory, pools));
+    CHECK_EQ(memory.peak[0], 18 * MiB + 14 * page_size);
+    CHECK_EQ(memory.peak[1], page_size);
+    CHECK(memory.available(Memory::Video) > objectives_video + MiB);
+
+    // Enough bytes in total, but no single hole can hold the page.
+    profile.free[0] = {MiB/2, MiB/2, MiB/2, MiB/2};
+    BudgetAllocator split(profile);
+    Pools empty(split);
+    CHECK(!admit(Header{}, profile, split, empty));
 }
 
 TEST(level_pools_admission_counts_holes_stack_reserve_and_zone_owners) {
@@ -865,7 +952,9 @@ TEST(level_resident_light_maps_in_the_order_of_the_gpu) {
     light_tiled = false;
     if (!plain.open(path, 80*MiB, true, options(), nullptr, why)) throw std::runtime_error(why);
     light_tiled = true;
-    const bool opened = tiled.open(path, 80*MiB, true, options(), nullptr, why);
+    // Also cross the light page boundary imposed by the default haze and objectives.
+    const auto limit = level_video_limit(flight_estimate().free[0].front(), 80*MiB);
+    const bool opened = tiled.open(path, limit, true, options(), nullptr, why);
     light_tiled = false;
     if (!opened) throw std::runtime_error(why);
     size_t lights = 0;

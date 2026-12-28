@@ -1206,7 +1206,7 @@ inline Streams vertex_uv(const RenderMesh& mesh, unsigned i) {
 inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsigned count,
                                   int channel, int w, int h, std::vector<Vec>* colors = nullptr,
                                   UV origin = {0,0}, UV size = {1,1}, bool window = false, bool overlap = false,
-                                  float uv_tolerance = 1e-4f) {
+                                  float uv_tolerance = 1e-4f, bool top_left = false) {
     if (channel < 0 || channel >= 4 || w <= 0 || h <= 0 ||
         w > std::numeric_limits<int>::max()/h || count%3 ||
         first > mesh.indices.size() || count > mesh.indices.size()-first) return {};
@@ -1243,6 +1243,17 @@ inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsign
             float s=(x+.5f)/w-u[0], r=(y+.5f)/h-u[1];
             float f=(s*ey-r*ex)/det, g=(dx*r-dy*s)/det;
             if (f < -1e-6f || g < -1e-6f || f+g > 1.f+1e-6f) continue;
+            // Two islands can meet exactly on a texel centre at the higher
+            // resolution. Rasterize that edge once, even with opposite windings.
+            // Conflicting samples in triangle interiors still reject the chart.
+            if (top_left) {
+                const auto owns = [det](float x, float y) {
+                    if (det < 0) x = -x, y = -y;
+                    return y < 0 || (y == 0 && x > 0);
+                };
+                if ((g <= 1e-6f && !owns(dx,dy)) || (f <= 1e-6f && !owns(-ex,-ey)) ||
+                    (1-f-g <= 1e-6f && !owns(ex-dx,ey-dy))) continue;
+            }
             int id=y*w+x;
             if ((window || overlap) && filled[id]) continue;  // on the edge of two pieces that touch in the chart
             auto assign = [&](float& dest, float value, float tolerance = 1e-4f) {
@@ -1723,6 +1734,40 @@ void add_moments(Program& p, Compile compile) {
     p.moments = std::move(moments);
 }
 
+// A colour mask can span a panel on its own UV while the same panel occupies
+// only a fraction of the light chart. Give that area at least the number of
+// texels read from the mask, up to the largest page used by period() below.
+// Both areas are twice the triangle area, so rotation of a chart costs nothing.
+inline int colour_mask_side(const Program& p, const RenderMesh& mesh, unsigned first, unsigned count,
+                            int side, const std::vector<ads::Plane>& sources) {
+    const auto live = reads(p);
+    for (size_t i = 0; i < p.code.size(); ++i) {
+        const auto& mix = p.code[i];
+        if (!live.node[i] || mix.op != Op::Lerp || p.code[mix.a].streams || p.code[mix.b].streams) continue;
+        const auto& mask = p.code[mix.c];
+        const auto& sample = mask.op == Op::Mask ? p.code[mask.a] : mask;
+        if (sample.op != Op::Sample) continue;
+        const auto uv = lines(p, sample.a);
+        if (!uv || (*uv)[0].channel < 0 || (*uv)[0].channel != (*uv)[1].channel) continue;
+        const int from = stream((*uv)[0].channel, mesh.num_tex_coords);
+        if (from >= 4 || from == mesh.lightmap_channel) continue;
+        const auto& image = sources.at(sample.b);
+        const float texels = float(image.w) * image.h * std::abs((*uv)[0].u * (*uv)[1].v - (*uv)[0].v * (*uv)[1].u);
+        for (size_t j = first; j < size_t(first) + count && side < 1024; j += 3) {
+            const auto a = vertex_uv(mesh, mesh.indices[j]), b = vertex_uv(mesh, mesh.indices[j+1]),
+                       c = vertex_uv(mesh, mesh.indices[j+2]);
+            const auto area = [&](int k) {
+                return std::abs((b[k][0]-a[k][0])*(c[k][1]-a[k][1]) - (c[k][0]-a[k][0])*(b[k][1]-a[k][1]));
+            };
+            const float chart_area = area(mesh.lightmap_channel);
+            if (chart_area < 1e-12f) continue;
+            const float need = area(from) * texels;
+            while (side < 1024 && chart_area * side * side < need) side *= 2;
+        }
+    }
+    return side;
+}
+
 template<class Load>
 Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh = nullptr,
             unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false,
@@ -1767,6 +1812,17 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         sources.emplace_back(load(tex));
         w=std::max(w,sources.back().w);
         h=std::max(h,sources.back().h);
+    }
+    if (!table.empty() && chart_channel < 0 && !vertex && !vertex_lit && p.alpha < 0) {
+        const int larger = colour_mask_side(p, *mesh, first, count, side, sources);
+        if (larger > side) {
+            auto detail = chart(*mesh,first,count,out.uv.channel,larger,larger,nullptr,
+                                {0,0},{1,1},false,false,uv_tolerance,true);
+            if (!detail.empty()) {
+                table = std::move(detail);
+                side = larger;
+            }
+        }
     }
     if (mixed && table.empty() && p.alpha < 0 && p.glow < 0) {
         auto simple = fold_solid_samples(p,sources);

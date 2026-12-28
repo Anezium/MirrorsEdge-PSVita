@@ -796,7 +796,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
                  "sp02/E10/alc3.receipt", "sp02/E10/plain/me-boot.id", "sp02/E10/plain/Core.amb",
                  "sp01b/E0/scene/scene.meta", "sp01b/E0/scene/textures.vtp", "sp01b/E0/scene/textures.vtp.gen",
                  "sp01b/textures/textures.gen", "sp01b/characters/cast.list", "sp01b/characters/weapon-Pkg-1.vsk",
-                 "sp01b/characters/cop-swat.vsk", "sp01b/characters/bodies.list", "sp01b/characters/body-ch_a-sk_b.vsk",
+                 "sp01b/characters/weapon-paths.list", "sp01b/characters/cop-swat.vsk", "sp01b/characters/bodies.list", "sp01b/characters/body-ch_a-sk_b.vsk",
                  "sp01b/audio/INT/audio.vap", "sp01b/audio/FRA/audio-manifest.txt"]
         for name in ("sp01b/characters/player.vsk", "sp01b/characters/weapon-Pkg-1.l1.vsk",
                      "sp01b/characters/weapon-Pkg-0.vsk", "sp01b/audio/player/audio.vap",

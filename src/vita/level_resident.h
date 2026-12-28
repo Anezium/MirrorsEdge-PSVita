@@ -23,8 +23,12 @@ namespace amr::vita::levels {
 
 using Log = void (*)(const char*);
 enum class Memory { Video, Contiguous, User };
+// before_pools already includes post processing. The objectives page can
+// open later and must still leave a MiB free after its upload.
+constexpr size_t objectives_video = MiB;
+constexpr size_t video_reserve = objectives_video + MiB;
 inline size_t level_video_limit(size_t available, size_t cap) {
-    return std::min(cap, available > MiB ? available - MiB : size_t(0));
+    return std::min(cap, available > video_reserve ? available - video_reserve : size_t(0));
 }
 
 // The pack fixes each image's descriptor. Its storage can still move between

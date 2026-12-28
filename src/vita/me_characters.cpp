@@ -101,18 +101,53 @@ Object* me_weapon_mesh(World& w, const Class* bot, bool local) {
     return sp01::weapon_mesh(w.linker(), bot, local);
 }
 
-std::string me_weapon_file(Object* asset, const std::string& dir) {
-    return dir + "/" + MeWeaponExport{asset->package->name(), asset->export_index}.file();
+bool MeWeaponExport::source(const Object* asset) const {
+    return asset && asset->export_index == index && asset->package && asset->package->name() == package;
 }
 
 bool MeWeaponExport::is(const Object* asset) const {
-    return asset && asset->export_index == index && asset->package && asset->package->name() == package;
+    if (path.empty()) return source(asset);
+    // Compare Object::path from the leaf, without constructing a string or
+    // interning names on the game thread. Include UE3 instance numbers.
+    std::string_view left = path;
+    for (auto* part = asset; part; part = part->outer) {
+        const auto dot = left.rfind('.');
+        auto leaf = left.substr(dot == left.npos ? 0 : dot + 1);
+        if (part->name.number) {
+            char digits[12];
+            const auto end = std::to_chars(digits, digits + sizeof digits, uint32_t(part->name.number) - 1);
+            const std::string_view suffix(digits, size_t(end.ptr - digits));
+            if (leaf.size() <= suffix.size() || leaf.substr(leaf.size() - suffix.size()) != suffix) return false;
+            leaf.remove_suffix(suffix.size());
+            if (leaf.back() != '_') return false;
+            leaf.remove_suffix(1);
+        }
+        if (!same_name(leaf, names().view(part->name.index))) return false;
+        if (dot == left.npos) return !part->outer;
+        left = left.substr(0, dot);
+    }
+    return false;
+}
+
+const MeWeaponExport* me_find_weapon(const std::vector<MeWeaponExport>& files, const Object* asset) {
+    const MeWeaponExport* match = nullptr;
+    for (const auto& file : files) {
+        if (!file.is(asset)) continue;
+        if (file.source(asset)) return &file;
+        // The live rows may have moved ahead of the other files.
+        if (!match || file.package < match->package || (file.package == match->package && file.index < match->index))
+            match = &file;
+    }
+    return match;
 }
 
 std::vector<MeWeaponExport> me_cooked_weapons(const std::string& dir) {
     std::vector<MeWeaponExport> found;
     std::vector<std::string> files;
     if (!vfs::list_dir(dir,&files)) return found;
+    std::map<std::string, std::string> paths;
+    auto in = vfs::input(dir + "/" + kMeWeaponPaths);
+    for (std::string file, path; in >> file >> path;) paths[file] = path;
     static constexpr std::string_view kPrefix = "weapon-", kSuffix = ".vsk";
     for (const auto& entry : files) {
         const std::string_view name = entry;
@@ -125,7 +160,7 @@ std::vector<MeWeaponExport> me_cooked_weapons(const std::string& dir) {
         const auto digits = stem.substr(dash + 1);
         const auto end = std::from_chars(digits.data(), digits.data() + digits.size(), number);
         if (end.ec != std::errc() || end.ptr != digits.data() + digits.size() || number < 1) continue;  // weapon-....l1.vsk
-        found.push_back({std::string(stem.substr(0, dash)), number - 1});
+        found.push_back({std::string(stem.substr(0, dash)), number - 1, paths[entry]});
     }
     std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.file() < b.file(); });
     return found;
@@ -163,9 +198,8 @@ bool load_me_weapon_file(const std::string& dir, const std::string& file, AliceM
     return true;
 }
 
-bool load_me_weapon_mesh(World& w, Object* asset, const std::string& dir,
+bool load_me_weapon_mesh(World& w, Object* asset, const std::string& dir, const std::string& file,
                          AliceMesh& mesh, std::string& error, SkinLayout layout) {
-    const auto file = MeWeaponExport{asset->package->name(), asset->export_index}.file();
     if (!load_me_weapon_file(dir, file, mesh, error, layout)) return false;
     // Share this read with the weapon's tree when the factory fires.
     const auto* rig = animtree_cached_mesh(w.linker(), asset);
@@ -181,6 +215,7 @@ bool load_me_weapon_mesh(World& w, Object* asset, const std::string& dir,
 }
 
 bool MeCharacters::load_weapons(World& w, const std::string& dir) {
+    const auto files = me_cooked_weapons(dir);
     // Hers, that of her partner, and the one on the floor: the course has a single kind of weapon.
     for (size_t i = 0; i < weapons_.size(); ++i) {
         auto& weapon = weapons_[i];
@@ -195,7 +230,12 @@ bool MeCharacters::load_weapons(World& w, const std::string& dir) {
             instance_meshes.push_back(instance_meshes[same + 1]);
         } else {
             instance_meshes.push_back(int(npcs.size()));
-            if (!load_me_weapon_mesh(w, asset, dir, npcs.emplace_back(), weapon_warning_)) return false;
+            const auto* file = me_find_weapon(files, asset);
+            if (!file) {
+                weapon_warning_ = "missing weapon mesh " + asset->path();
+                return false;
+            }
+            if (!load_me_weapon_mesh(w, asset, dir, file->file(), npcs.emplace_back(), weapon_warning_)) return false;
         }
         const auto bones = npcs[instance_meshes.back()].bones.size();
         weapon.pose.reserve(bones);

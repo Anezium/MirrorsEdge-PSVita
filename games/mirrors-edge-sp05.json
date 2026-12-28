@@ -8,7 +8,7 @@
    "cook": ["0+1", "1+2", "2+3", "3+4", "4+5", "5+6", "6+7", "7+8", "8+9"],
    "rows": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"],
    "row_file": "tools/routes/mall.level-sets.txt",
-   "free": [85983232, 27262976, 56623104],
+   "free": [82313216, 27262976, 54517760],
    "ahead": "tools/routes/mall.stream-ahead.txt",
    "play": {"route": "tools/routes/mall.route", "console": "tools/routes/mall.console-stream.txt", "from": "LevelStart", "end": "LastCP", "seed": 1}
   }
