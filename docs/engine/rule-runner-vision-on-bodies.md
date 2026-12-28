@@ -40,8 +40,14 @@ that strength. The test `me_material_graph_valve_uses_runner_colour_and_emits_fr
 uses a black diffuse and specular input to measure the floor at three strengths.
 A multiplicative tint alone would return black in every case.
 
-This test exercises the graph compiler. Placed props still lack this paint path in
-the character renderer. The reference material and its expression hashes are in
+The tangent-space valve shader uses the six existing material rows in +X, -X,
++Y, -Y, +Z, -Z order. The NPC upload places the BC chains consecutively at the
+start of the same arena and checks their addresses before binding a single cube.
+Keep the reflection's xzy swizzle and the 2.2 exponent on the filtered product.
+Hardware sRGB conversion would change both the curve and the order of operations.
+The orientation test covers face interiors and both sides of each edge. Exact
+hardware ties and mip filtering still require a paired capture.
+The reference material and its expression hashes are in
 `decomp/g30-visual-rules.tsv`.
 
 ## Limits and reuse

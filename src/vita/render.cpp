@@ -1,5 +1,6 @@
 #include "core/vfs.h"
 #include "vita/render.h"
+#include "vita/texture_layout.h"
 #ifdef ME_AUTO_PLAYER
 #include "automation/present.h"
 #endif
@@ -1298,8 +1299,9 @@ bool Renderer::upload_texture_chain(const TextureData& data, const VitaTextureCh
             if (log) log(line);
             return false;
         }
-        need += align_up(uint32_t(data.mips[i].data.size()), 16);
+        need += texture_mip_stride(data.mips[i].data.size(), swizzle);
     }
+    if (swizzle) need = texture_chain_bytes(need);
     if (need > dst_size) {
         char line[192];
         std::snprintf(line, sizeof line, "render: texture %s is %llu B, arena slot %llu B", label,
@@ -1329,10 +1331,12 @@ bool Renderer::upload_texture_chain(const TextureData& data, const VitaTextureCh
             upload_bytes = swizzled.size();
         }
         std::memcpy(cursor, upload, upload_bytes);
-        const size_t padded = align_up(uint32_t(upload_bytes), 16);
+        const size_t padded = texture_mip_stride(upload_bytes, swizzle);
         if (padded > upload_bytes) std::memset(cursor + upload_bytes, 0, padded - upload_bytes);
         cursor += padded;
     }
+    const size_t written = size_t(cursor - static_cast<uint8_t*>(dst));
+    if (written < need) std::memset(cursor, 0, need - written);
     const unsigned width = unsigned(data.mips.front().width);
     const unsigned height = unsigned(data.mips.front().height);
     if (!describe_texture(out, dst, format, width, height, unsigned(levels), unsigned(need),
@@ -2543,8 +2547,8 @@ bool Renderer::create_paint_shader(LogFn log) {
     p.colour = fragment("uPaint");
     p.scale = fragment("uScale");
     if (!p.colour || !p.scale) return false;
-    const char* textures[] = {"diffuseMap","normalMap","specMap","px","nx","py","ny","pz","nz"};
-    for (unsigned i = 0; i < 9; ++i) {
+    const char* textures[] = {"diffuseMap","normalMap","specMap","envMap"};
+    for (unsigned i = 0; i < 4; ++i) {
         const auto* param = fragment(textures[i]);
         if (!param) return false;
         p.sampler[i] = sceGxmProgramParameterGetResourceIndex(param);
@@ -2573,9 +2577,9 @@ bool Renderer::bind_paint(const NpcMesh& mesh, const float* view, const Camera& 
     const float colour[] = {loi_tint_channel(flags,0,1),loi_tint_channel(flags,1,1),loi_tint_channel(flags,2,1),strength};
     sceGxmSetUniformDataF(fs,p.colour,0,4,colour);
     sceGxmSetUniformDataF(fs,p.scale,0,1,&light.scale);
-    for (unsigned i = 0; i < 9; ++i)
+    for (unsigned i = 0; i < 3; ++i)
         sceGxmSetFragmentTexture(context_,p.sampler[i],&npc_textures_[size_t(mesh.material_texture[i])].gxm);
-    return true;
+    return sceGxmSetFragmentTexture(context_,p.sampler[3],&mesh.paint_cube) >= 0;
 }
 
 bool Renderer::create_screen_shader(LogFn log) {
@@ -3152,6 +3156,23 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
     // All of the scene's NPC textures share one CDRAM block; a name that two
     // meshes use is uploaded once.
     std::vector<std::string> names;
+#ifdef ME_VITA
+    // Put the six swizzled chains first in the existing NPC arena. The g30
+    // material table, not the file or texture dictionary order, defines XYZ.
+    for (const AliceMesh& mesh : meshes) {
+        if (mesh.tangents.empty()) continue;
+        if (mesh.materials.size() < 9) return false;
+        for (size_t face = 0; face < 6; ++face) {
+            const size_t index = size_t(mesh.materials[3 + face].texture);
+            if (index >= mesh.textures.size() || mesh.textures[index].empty()) return false;
+            const auto& name = mesh.textures[index];
+            if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+        }
+    }
+    const size_t cube_faces = names.size();
+#else
+    constexpr size_t cube_faces = 0;
+#endif
     for (const AliceMesh& mesh : meshes)
         for (const std::string& name : mesh.textures) {
             if (name.empty()) continue;
@@ -3163,7 +3184,9 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
     for (size_t i = 0; i < names.size(); ++i) {
         std::string err;
         if (batch.plan(texture_dir, names[i] + ".vtex", &headers[i], &err)) {
-            total += headers[i].chain_bytes;
+            // GXM aligns mipmapped BC faces of 32x32 and larger to 2 KiB.
+            total += i < cube_faces ? align_up(uint32_t(headers[i].chain_bytes), 2048)
+                                    : headers[i].chain_bytes;
         } else {
             char line[192];
             std::snprintf(line, sizeof line, "render: npc texture %s skipped: %s",
@@ -3203,7 +3226,7 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
         tex_base_bytes += size_t(headers[i].levels.front().bytes);
         tex_levels += size_t(headers[i].levels.size());
         tex_file_bytes += headers[i].file_bytes;
-        tcur += align_up(uint32_t(used), 16);
+        tcur += i < cube_faces ? cube_face_stride(used, tex.width, tex.mips) : used;
     }
     {
         // The fixture sums whole .vtex files; the uploaded chain leaves their
@@ -3276,13 +3299,32 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
 #ifdef ME_VITA
         if (!mesh.tangents.empty()) {
             if (nm.material_texture.size() < 9 || !create_paint_shader(log)) return false;
-            for (unsigned k = 0; k < 9; ++k) {
+            for (unsigned k = 0; k < 9; ++k)
                 if (nm.material_texture[k] < 0) return false;
-                if (k < 3) continue;
-                auto& face = npc_textures_[size_t(nm.material_texture[k])].gxm;
-                sceGxmTextureSetUAddrMode(&face, SCE_GXM_TEXTURE_ADDR_CLAMP);
-                sceGxmTextureSetVAddrMode(&face, SCE_GXM_TEXTURE_ADDR_CLAMP);
+            const auto& first = npc_textures_[size_t(nm.material_texture[3])];
+            const auto format = sceGxmTextureGetFormat(&first.gxm);
+            auto* base = static_cast<uint8_t*>(sceGxmTextureGetData(&first.gxm));
+            const unsigned stride = cube_face_stride(first.bytes, first.width, first.mips);
+            if (first.width != first.height || !gxm_pot_size(unsigned(first.width)) ||
+                !base || !stride || size_t(tend - base) / stride < 6) return false;
+            for (unsigned k = 0; k < 6; ++k) {
+                const auto& face = npc_textures_[size_t(nm.material_texture[3 + k])];
+                if (face.width != first.width || face.height != first.height ||
+                    face.mips != first.mips || face.bytes != first.bytes || !face.srgb ||
+                    sceGxmTextureGetType(&face.gxm) != SCE_GXM_TEXTURE_SWIZZLED ||
+                    sceGxmTextureGetFormat(&face.gxm) != format ||
+                    sceGxmTextureGetData(&face.gxm) != base + k * stride) return false;
             }
+            // Keep GAMMA_NONE to avoid double decoding with the port's pow(2.2)
+            // approximation. M_Valve_01_SK.asm uses sampler sRGB decoding instead.
+            auto* cube = &nm.paint_cube;
+            if (sceGxmTextureInitCube(cube, base, format, first.width, first.height, first.mips) < 0 ||
+                sceGxmTextureSetMinFilter(cube, SCE_GXM_TEXTURE_FILTER_LINEAR) < 0 ||
+                sceGxmTextureSetMagFilter(cube, SCE_GXM_TEXTURE_FILTER_LINEAR) < 0 ||
+                sceGxmTextureSetMipFilter(cube, first.mips > 1 ? SCE_GXM_TEXTURE_MIP_FILTER_ENABLED
+                                                               : SCE_GXM_TEXTURE_MIP_FILTER_DISABLED) < 0 ||
+                sceGxmTextureSetUAddrMode(cube, SCE_GXM_TEXTURE_ADDR_CLAMP) < 0 ||
+                sceGxmTextureSetVAddrMode(cube, SCE_GXM_TEXTURE_ADDR_CLAMP) < 0) return false;
             nm.reflective_paint = true;
         }
 #endif

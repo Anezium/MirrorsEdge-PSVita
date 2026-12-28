@@ -31,6 +31,84 @@ class ShaderStages(unittest.TestCase):
         self.assertNotIn("decodeXbox", (SHADERS / "tex_lit_half_f.cg").read_text())
         self.assertIn("decodeXbox", (SHADERS / "tex_lit_half_srgb_f.cg").read_text())
 
+    def test_water_prefetch(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            from gxp_cost import inspect
+        finally:
+            sys.path.pop(0)
+        cost = inspect(SHADERS / "tex_water_f.gxp")
+        self.assertEqual(cost["explicit_smp_instructions"], 0)
+        self.assertEqual(cost["nondependent_texture_reads"], 5)  # foam twice
+        self.assertLessEqual(cost["primary_instructions"], 99)
+        data = (SHADERS / "tex_water_f.gxp").read_bytes()
+        varyings = 44 + struct.unpack_from("<I", data, 44)[0]
+        self.assertEqual(struct.unpack_from("<H", data, varyings + 14)[0], 6)
+        vertex = (SHADERS / "tex_water_v.cg").read_text()
+        fragment = (SHADERS / "tex_water_f.cg").read_text()
+        for i, layer in enumerate(("First", "Second", "E", "C", "B", "A"), 2):
+            stream = "aUV" if layer == "B" else "aSecond"
+            sampler = "foam" if i < 4 else "mask" + layer
+            self.assertIn(f"uv{layer} = {stream} * u{layer}.xy + u{layer}.zw", vertex)
+            self.assertIn(f"uv{layer} : TEXCOORD{i}", fragment)
+            self.assertIn(f"tex2D({sampler},uv{layer})", fragment)
+        self.assertIn("discard", (SHADERS / "tex_water_distort_f.cg").read_text())
+
+    def test_paint_cube(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            from gxp_cost import inspect
+        finally:
+            sys.path.pop(0)
+        cost = inspect(SHADERS / "tex_paint_f.gxp")
+        self.assertEqual(cost["explicit_smp_instructions"], 1)
+        self.assertEqual(cost["nondependent_texture_reads"], 3)
+        self.assertLessEqual(cost["primary_instructions"], 65)
+        shader = (SHADERS / "tex_paint_f.cg").read_text()
+        self.assertIn("texCUBE(envMap,d)", shader)
+        self.assertIn("reflect(normalize(vEye), n).xzy", shader)
+        self.assertIn("pow(cube * tex2D(specMap,uv).rgb,2.2)", shader)
+
+        renderer = (ROOT / "src/vita/render.cpp").read_text()
+        self.assertIn("mesh.materials[3 + face].texture", renderer)
+        self.assertIn("nm.material_texture[3 + k]", renderer)
+        self.assertIn("sceGxmTextureGetData(&face.gxm) != base + k * stride", renderer)
+        self.assertIn("sceGxmTextureInitCube(cube, base, format", renderer)
+        self.assertIn("p.sampler[3],&mesh.paint_cube", renderer)
+
+    def test_paint_orientation(self):
+        # Inverse face projection from M5. At seams test both sides and
+        # the old selector's exact tie priority separately.
+        def direction(face, u, v):
+            return ((1, -v, -u), (-1, -v, u), (u, 1, v), (u, -1, -v),
+                    (u, -v, 1), (-u, -v, -1))[face]
+
+        def select(x, y, z):
+            a, b, c = abs(x), abs(y), abs(z)
+            if a >= max(b, c):
+                return (0 if x >= 0 else 1, (-z if x >= 0 else z)/a, -y/a)
+            if b >= c:
+                return (2 if y >= 0 else 3, x/b, (z if y >= 0 else -z)/b)
+            return (4 if z >= 0 else 5, (x if z >= 0 else -x)/c, -y/c)
+
+        probes = [(0, 0)] + [(u, v) for u in (-.5, .5) for v in (-.5, .5)]
+        edge = 1 - 2**-16
+        probes += [pair for s in (-edge, edge) for t in (-.5, 0, .5)
+                   for pair in ((s, t), (t, s))]
+        swapped = flipped = 0
+        for face in range(6):
+            for u, v in probes:
+                xyz = direction(face, u, v)
+                self.assertEqual(select(*xyz), (face, u, v))
+                swapped += select(*direction(face ^ 1, u, v)) != (face, u, v)
+                flipped += select(*direction(face, -u, v)) != (face, u, v)
+                if edge in (abs(u), abs(v)):
+                    tie = direction(face, u/edge if abs(u) == edge else u,
+                                    v/edge if abs(v) == edge else v)
+                    self.assertEqual(select(*tie)[0]//2, list(map(abs, tie)).index(1))
+        self.assertEqual(swapped, 102)
+        self.assertGreater(flipped, 0)
+
     def test_masked_planes(self):
         sys.path.insert(0, str(ROOT / "tools"))
         try:

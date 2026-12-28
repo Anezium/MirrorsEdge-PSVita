@@ -392,6 +392,38 @@ TEST(me_scene_airliner_scrolls_only_red_and_wraps) {
     CHECK_EQ(alpha[64 * 4], 0);
 }
 
+TEST(me_scene_airliner_bc1_mip_layouts) {
+    // Independent offsets for 64x256 BC1. VTP pads each of the last three blocks.
+    constexpr unsigned direct[] = {0, 8192, 10240, 10752, 10880, 10912, 10928, 10936, 10944};
+    constexpr unsigned packed[] = {0, 8192, 10240, 10752, 10880, 10912, 10928, 10944, 10960};
+    constexpr unsigned lengths[] = {8192, 2048, 512, 128, 32, 16, 8, 8, 8};
+    for (int levels : {8, 9}) {
+        for (bool vtp : {true, false}) {
+            const auto* offsets = vtp ? packed : direct;
+            std::vector<uint8_t> blocks((levels == 8 ? 10944u : 10960u) + (vtp ? 16u : 0u));
+            for (int l = 0; l < levels; ++l) {
+                for (unsigned i = 0; i < lengths[l]; i += 8) {
+                    // RGB565 endpoint zero, green at full scale and red unique per mip.
+                    blocks[offsets[l] + i] = 0xe0;
+                    blocks[offsets[l] + i + 1] = uint8_t(7 | ((l + 1) << 3));
+                }
+            }
+            MeAirlinerTrail trail;
+            const bool ok = trail.prepare(blocks.data(), blocks.size(), levels, false);
+            CHECK(ok);
+            if (!ok) continue;
+            std::vector<uint8_t> alpha(trail.bytes());
+            trail.update(alpha.data(), 0);
+            size_t pos = 0;
+            for (int l = 0; l < levels; ++l) {
+                CHECK_EQ(alpha.at(pos), (l + 1) * 255 / 31);
+                pos += (l < 3 ? 64u >> l : 8u) * (256u >> l);
+            }
+            CHECK_EQ(pos, alpha.size());
+        }
+    }
+}
+
 TEST(me_scene_airliner_emission_and_panned_opacity) {
     using namespace amr;
     constexpr auto path = "VH_BackdropVehicles.Airliner_01.M_AirlinerTrail";
