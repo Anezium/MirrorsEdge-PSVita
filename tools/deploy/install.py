@@ -389,14 +389,18 @@ def loader_order(name):
     return zone[1], 2 if zone[2] == "L" else zone[1] == "sp01b" and zone[3] == "1", int(zone[3]), name
 
 
+# Tables that the program reads on the card, although their ending is also that of the reports, which "host_only" keeps here.
+# A test reads the sources and fails when the program opens another one.
+RUNTIME = re.compile(r"[^/]+/chapter\.tsv|particles/(?:looks|shapes)\.tsv|films/films\.tsv|(?:[^/]+/)+characters/marks\.tsv")
+
+
 def shipped(files, config):
     """Data files only. The executable and VPK contents go to the app folder separately."""
     seen, names = {}, []
     for name in sorted(files, key=loader_order):
         if name == EBOOT or name.lower().endswith(".vpk"):
             continue
-        # The table of a chapter goes on the card, although the reports beside it, of the same kind of file, stay here.
-        if name.endswith(tuple(config.get("host_only", []))) and not re.fullmatch(r"[^/]+/chapter\.tsv", name):
+        if name.endswith(tuple(config.get("host_only", []))) and not RUNTIME.fullmatch(name):
             continue
         if any(fnmatch.fnmatch(name, p) for p in config.get("once", [])):
             first = seen.setdefault((name.partition("/")[0], name.rpartition("/")[2]), name)

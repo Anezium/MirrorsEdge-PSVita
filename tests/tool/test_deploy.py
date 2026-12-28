@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -21,6 +22,7 @@ import accept  # noqa: E402
 import card  # noqa: E402
 import install  # noqa: E402
 import release  # noqa: E402
+from gates import opened  # noqa: E402
 
 
 class FakeFtp:
@@ -207,6 +209,28 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.config["pack"] += ('; mkdir -p "$OUT/sp01b/E0/scene"; echo a > "$OUT/sp01b/E0/scene/Escape_p.vsc"; '
                                 'echo a > "$OUT/sp01b/levels.vlp"')
         self.config["chapters"] = ["sp01b"]
+
+    def test_a_table_that_the_program_reads_is_sent_and_a_report_beside_it_is_not(self):
+        self.config["host_only"] = HOST_ONLY
+        self.config["pack"] += '; mkdir "$OUT/particles"; for f in looks left; do echo $f > "$OUT/particles/$f.tsv"; done'
+        self.release()
+        self.install()
+        held = {n.removeprefix("ux0:/data/me/") for n in self.ftp.files if n.endswith((".tsv", ".csv"))}
+        self.assertEqual(held, {"particles/looks.tsv"})
+        del self.ftp.files["ux0:/data/me/particles/looks.tsv"]
+        with self.assertRaisesRegex(release.Refused, "1 files differ: particles/looks.tsv"):
+            install.verify(self.console(), self.config)
+
+    def test_a_file_that_the_program_opens_and_the_install_keeps_back_stops_the_release(self):
+        (self.root / "repo/src").mkdir()
+        (self.root / "repo/src/app.cpp").write_text('load(ROOT "/list.csv");')
+        (self.root / "repo/game.json").write_text(json.dumps(dict(
+            programs={}, images=[], gates=["gate"], opens=dict(root=["ROOT"], sources=["src"], kinds=["csv"]))))
+        self.commit()
+        with self.assertRaisesRegex(release.Refused, "opened-not-packed"):  # the pack makes it
+            self.release()
+        self.config["host_only"] = []
+        self.release()
 
     def test_a_planned_gate_that_is_not_in_the_recipe_refuses_the_receipt(self):
         (self.root / "repo/game.json").write_text('{"programs": {}, "images": [], "gates": ["gate", "other"]}')
@@ -1479,6 +1503,56 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.fly("both", two, events=watch, name="flight~2")
         (runs / "expected.tsv").write_text(expected)
         self.assertEqual(self.accept(runs)["grey"], [])
+
+
+
+# "host_only" of the release configuration, which stays outside the repository.
+HOST_ONLY = [".csv", ".tsv", ".vpk", ".sha256", "report.txt", "cast-report.txt"]
+
+
+class WhatTheProgramOpens(unittest.TestCase):
+    """The console program reads some tables whose kind is also the kind of the reports of a cook."""
+    REPO = Path(__file__).resolve().parents[2]
+    # Each file with such an ending that the sources name, and all the places where a release has it.
+    PLACES = {
+        "chapter.tsv": ["sp02/chapter.tsv", "sp09/chapter.tsv"],
+        "looks.tsv": ["particles/looks.tsv"],
+        "shapes.tsv": ["particles/shapes.tsv"],
+        "films.tsv": ["films/films.tsv"],
+        "marks.tsv": ["sp00/characters/marks.tsv", "sp01_z0/scene/characters/marks.tsv", "sp01_z2/scene/characters/marks.tsv",
+                      "sp01b/characters/marks.tsv", "sp02/characters/marks.tsv", "sp09/characters/marks.tsv"],
+    }
+    WRITTEN = {"flight.tsv"}  # the program makes it
+
+    def named(self):
+        """Every text of the program that ends like a file which the install keeps back."""
+        rule = json.loads((self.REPO / "games/mirrors-edge.json").read_text(encoding="utf-8"))["opens"]
+        names = {}
+        for folder in rule["sources"]:
+            for path in sorted((self.REPO / folder).rglob("*")):
+                where = path.relative_to(self.REPO).as_posix()
+                if path.suffix in (".cpp", ".h") and where not in rule["other_sources"]:
+                    for text in opened.TOKEN.findall(path.read_text(encoding="utf-8", errors="replace")):
+                        if text[0] == '"' and text[1:-1].endswith(tuple(HOST_ONLY)):
+                            names.setdefault(re.search(r"[^/ ]*$", text[1:-1])[0], where)
+        return names
+
+    def test_each_of_them_is_sent(self):
+        names = self.named()
+        self.assertLessEqual({"looks.tsv", "marks.tsv", "films.tsv"}, set(names))
+        for name, where in sorted(names.items()):
+            if name in self.WRITTEN:
+                continue
+            with self.subTest(name=name, source=where):
+                self.assertIn(name, self.PLACES, "a new file: say where a release has it, and let install.RUNTIME pass it")
+                places = self.PLACES[name]
+                self.assertEqual(install.shipped(dict.fromkeys(places, "1"), dict(host_only=HOST_ONLY)), sorted(places))
+        self.assertEqual(set(self.PLACES) - set(names), set(), "no source names these any more")
+
+    def test_a_report_of_the_cook_stays_here(self):
+        reports = ["sp02/E0/scene/materials.tsv", "sp02/E0/scene/reach.tsv", "sp02/E0/scene/source-map.csv", "particles/left.tsv",
+                   "sp02/characters/report.txt", "sp02/marks.tsv", "looks.tsv", "sp02/E0/chapter.tsv", "sp02/particles/looks.tsv"]
+        self.assertEqual(install.shipped(dict.fromkeys(reports, "1"), dict(host_only=HOST_ONLY)), [])
 
 
 if __name__ == "__main__":

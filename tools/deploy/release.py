@@ -334,7 +334,9 @@ def release(config, commit, *, packed=False):
     verdict = commit_gate.check(game, work, src, config, gates=[g["name"] for g in receipt["gates"]])
     verdict.merge(needs)
     verdict.merge(lineage.check(config, game, Path(config["repo"]).expanduser(), full, src, files))
-    verdict.merge(opened.check(game, src, files))
+    # Judged on what the install sends: a file that it keeps back is as good as absent.
+    from install import shipped
+    verdict.merge(opened.check(game, src, shipped(files, dict(config, once=[]))))
     verdict.show(lambda line: print(line, flush=True), limit=20)
     red += [f"{code}: {len(items)}" for code, items in sorted(verdict.reds.items())]
     if red:
