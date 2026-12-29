@@ -17,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 SRC = HERE.parents[1] / "src/vita/updater"
 BASE = "https://github.com/Anezium/MirrorsEdge-PSVita/releases/download/"
 HASH = "abcdef01" * 8
+REVISION = "1234abcd" * 8
 BOOT = "eboot.bin"
 SFO = "sce_sys/param.sfo"
 ICON = "sce_sys/icon0.png"
@@ -52,6 +53,7 @@ def asset(name="me_vita.vpk", tag="v0.0.4"):
 def compile_driver(src, exe):
     files = ("archive.c", "github_json.c", "sha256.c", "url_allowlist.c", "version.c", "vpk_install.c")
     subprocess.run([os.environ.get("CC", "cc"), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    f'-DME_COOKED_REVISION="{REVISION}"',
                     "-I", src, HERE / "vita_updater_host.c", *(src / f for f in files),
                     "-lz", "-o", exe], check=True)
 
@@ -79,7 +81,7 @@ class Updater(unittest.TestCase):
             p.write_bytes(content)
         self.files = {BOOT: b"SCE\0new", SFO: sfo("00.04"), "shaders/new_g33.gxp": bytes(range(256))*200,
                       "data/extra_pack.bin": b"pack", "sce_sys/pic0.png": b"picture", "LICENSE": b"terms",
-                      ICON: b"icon", LIVE: b"live", "ui/nested/empty": b""}
+                      ICON: b"icon", LIVE: b"live", "ui/nested/empty": b"", "cooked.rev": REVISION.encode()}
         self.before = snapshot(self.root)
 
     def call(self, *args, data=b""):
@@ -87,7 +89,11 @@ class Updater(unittest.TestCase):
 
     def install(self, fault="none", digest=None, tag="v0.0.4", raw=None, current="00.03"):
         raw = raw if raw is not None else package(self.files)
-        (self.root / "release.vpk").write_bytes(raw)
+        # fetch() hard-links the download. A retry must leave any existing
+        # scratch file untouched until the installer has checked the backup.
+        archive = self.root / "release.vpk"
+        archive.unlink(missing_ok=True)
+        archive.write_bytes(raw)
         output = self.call("install", str(fault), digest or hashlib.sha256(raw).hexdigest(),
                            str(len(raw)), tag, current).splitlines()
         self.moves = [line for line in output[:-1] if line.startswith("move ")]
@@ -162,12 +168,29 @@ class Updater(unittest.TestCase):
         self.assertEqual(self.install(), 1)
         self.assertEqual(helper.read_bytes(), self.files["updater.self"])
 
+    def test_cooked_revision(self):
+        (self.root / "app" / SFO).write_bytes(sfo("00.04"))
+        self.files[SFO] = sfo("00.05")
+        self.before = snapshot(self.root)
+        for marker in (None, b"", b"f"*64, REVISION[:-1].encode(), REVISION.encode() + b"\n"):
+            with self.subTest(marker=marker):
+                files = self.files.copy()
+                if marker is None:
+                    del files["cooked.rev"]
+                else:
+                    files["cooked.rev"] = marker
+                self.assertEqual(self.install(raw=package(files), current="00.04", tag="v0.0.5"), 4)
+                self.assertIn("ME-Setup", self.notice)
+                self.assertFalse(self.moves)
+                self.assertEqual(snapshot(self.root), self.before)
+        self.assertEqual(self.install(current="00.04", tag="v0.0.5"), 1)
+
     def test_rollback(self):
         for fault in ["flush", *("damage=app/" + p for p in self.files if self.files[p]),
                       "damage=meta/icon0.png", "damage=meta/" + LIVE[8:]]:
             with self.subTest(fault=fault):
                 self.refused(fault=fault)
-        for i in range(1, 17):  # 11 placements, 5 backups
+        for i in range(1, 18):  # 12 placements, 5 backups
             with self.subTest(rename=i):
                 self.refused(fault=i)
 
@@ -289,6 +312,9 @@ class Updater(unittest.TestCase):
 
 def mutants():
     mutations = [
+        ("vpk_install.c", "same_revision ? UP_OK : UP_RECOOK", "same_revision ? UP_OK : UP_OK",
+         "test_cooked_revision"),
+        ("vpk_install.c", "!memcmp(revision, ME_COOKED_REVISION, 64)", "1", "test_cooked_revision"),
         ("github_json.c", "(prerelease && prerelease != 'f')", "(prerelease && 0)", "test_prerelease"),
         ("vpk_install.c", "!clear_stage(fs->tmp, 0)", "0", "test_interrupted_download"),
         ("vpk_install.c", "rmdir(fs->bak))) return UP_RECOVER", "rmdir(fs->bak))) return UP_FAILED",

@@ -136,6 +136,16 @@ static int matches(const Entry *e, const char *path) {
     return up_hash_file(path, e->member->length, actual) && !strcmp(actual, e->hash);
 }
 
+static int compatible(const char *path) {
+    _Static_assert(sizeof ME_COOKED_REVISION == 65, "expected a full cooked revision");
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    char revision[65];
+    size_t n = fread(revision, 1, sizeof revision, f);
+    int ok = n == 64 && !ferror(f) && !memcmp(revision, ME_COOKED_REVISION, 64);
+    return !fclose(f) && ok;
+}
+
 static int target(Transaction *t, const Install *fs, Member *m, int meta) {
     unsigned i = t->count;
     if (i >= MAX_TARGETS) return 0;
@@ -184,12 +194,14 @@ static int stage(FILE *f, Transaction *t, const Install *fs, int current, int ve
         if (!fs->space(1, meta) || mkdir(fs->meta_tmp, 0777)) return 0;
         t->mirror = 1;
     }
+    int same_revision = 0;
     for (unsigned i = 0; i < t->count; ++i) {
         Entry *e = t->files+i;
         FILE *out = fopen(e->stage, "wb");
         if (!out) return 0;
         int ok = up_extract(f, e->member, out, e->hash);
         if (fclose(out) || !ok || !matches(e, e->stage)) return 0;
+        if (!strcmp(e->member->name, "cooked.rev")) same_revision = compatible(e->stage);
         if (e->member == sfo || e->member == self) {
             size_t length;
             if (kind(e->path, &length) != REGULAR ||
@@ -202,7 +214,7 @@ static int stage(FILE *f, Transaction *t, const Install *fs, int current, int ve
         }
         fs->progress(74 + (i+1)*20/t->count);
     }
-    return 1;
+    return same_revision ? UP_OK : UP_RECOOK;
 }
 
 // Reserve the undo record before creating anything. Parent directories
@@ -279,6 +291,9 @@ undo:;
 }
 
 const char *up_install_message(int result, int storage) {
+    if (result == UP_RECOOK)
+        return "Update cancelled. Game data compatibility could not be verified. "
+               "Use the matching ME-Setup and VPK to update.";
     if (result == UP_RECOVER)
         return "Recovery required. Keep updater_bak and reinstall the VPK with VitaShell.";
     if (result == UP_CLEANUP)
@@ -312,8 +327,8 @@ int up_install(const Install *fs, const Release *r, int current) {
     if (fs->fetch(r, archive) && up_hash_file(archive, r->bytes, actual) && !strcmp(actual, r->hash)) {
         FILE *f = fopen(archive, "rb");
         if (f) {
-            int ok = stage(f, t, fs, current, r->version);
-            if (!fclose(f) && ok) result = swap(t, fs);
+            int staged = stage(f, t, fs, current, r->version);
+            if (!fclose(f)) result = staged == UP_OK ? swap(t, fs) : staged;
         }
     }
     if (result != UP_RECOVER) {

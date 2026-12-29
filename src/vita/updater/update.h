@@ -43,6 +43,6 @@ typedef struct {
     int (*flush)(int meta);
     void (*progress)(int);
 } Install;
-enum { UP_FAILED, UP_OK, UP_RECOVER, UP_CLEANUP };
+enum { UP_FAILED, UP_OK, UP_RECOVER, UP_CLEANUP, UP_RECOOK };
 const char *up_install_message(int result, int storage);
 int up_install(const Install *fs, const Release *release, int current);

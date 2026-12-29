@@ -25,8 +25,9 @@ Mbed TLS packages in `ME_UPDATER_DEPS` (default `<build>/updater-deps`).
 The default AUTO mode builds without the helper if downloads are unavailable.
 OFF skips dependency setup. A package checksum failure stops the build.
 
-Set `ME_VITA_APP_VER` for both executables and the SFO. The default `00.03`
-is `v0.0.3`. Use `00.04` for `v0.0.4`, `00.10` for `v0.1.0` and `01.00`
+Set `ME_VITA_APP_VER` for both executables and the SFO. The default `00.04`
+is `v0.0.4`. Existing build trees keep their cached value. Reconfigure with
+`-DME_VITA_APP_VER=00.04` for this release. Use `00.10` for `v0.1.0` and `01.00`
 for `v1.0.0`. The two digits after the dot in `APP_VER` encode minor and
 patch separately, so each must be in `0..9`. Tags ending in `-beta` or
 `-rc` share the stable number. Publish a higher number to trigger another install.
@@ -67,8 +68,27 @@ moves replaced files to `ux0:data/MirrorsEdge/updater_bak` and installs only und
 also go to `ur0:appmeta/MEDGE0001`, with staging and backups in the sibling
 `MEDGE0001_updater_tmp`. The SFO and executable move last. Both volumes are
 flushed and every installed file is read back and hashed before cleanup.
-Saves in `ux0:data/MirrorsEdge/save/` and cooked packs stay outside the transaction. Check cooked-data
-compatibility separately before publishing a runtime update.
+Saves in `ux0:data/MirrorsEdge/save/` and cooked packs stay outside the transaction.
+
+From v0.0.4, CMake puts the [cooked data revision](engine/format-cooked-file-identity.md)
+in `cooked.rev` at the VPK root (64 lowercase hex bytes without a newline).
+After download and verification, the installed helper compares the staged file
+with its own compiled revision before unmounting or replacing anything. A missing,
+malformed or different marker cancels the update and directs the player to the
+matching ME-Setup and VPK. The helper assumes the installed game and data match.
+It does not scan packs or repair a partial installation.
+
+The marker tracks AMB1, ACC1, collision source signatures and ANP1, plus the
+writers and layouts for scenes and LODs (VSC/VSL), textures (VTX1/VTP1), level
+packs (VLP), mirrors (VMR4) and draw reach (VDR1). ALC images retain their own
+keys. A match says nothing about compatibility of VSK meshes, UI, audio or
+particle files. Check those formats separately before offering an automatic update.
+
+Ship `updater.self` with each OTA release. The helper checks the game version on
+launch. The installed v0.0.3 helper ignores `cooked.rev` and can skip v0.0.4
+entirely. The helper in the downloaded VPK only protects subsequent updates.
+Keep incompatible builds out of the v0.0.3 automatic feed, for example by
+using an asset name outside the recognized patterns and documenting manual setup.
 
 Each rename is atomic on its volume. A failed operation rolls back in reverse
 order, including new files and directories. After an interrupted download,

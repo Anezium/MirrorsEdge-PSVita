@@ -12,7 +12,8 @@ endif()
 set(sdk "${ME_UPDATER_DEPS}/arm-vita-eabi")
 add_executable(me_updater dialog.c network.c archive.c github_json.c sha256.c
                url_allowlist.c version.c vpk_install.c)
-target_compile_definitions(me_updater PRIVATE ME_VITA_APP_VER="${ME_VITA_APP_VER}")
+target_compile_definitions(me_updater PRIVATE ME_VITA_APP_VER="${ME_VITA_APP_VER}"
+                           ME_COOKED_REVISION="${AMR_COLLISION_REVISION}")
 target_compile_options(me_updater PRIVATE -mcpu=cortex-a9 -ffp-contract=off -ffunction-sections
                        -fdata-sections -Wall -Wextra -Werror)
 target_include_directories(me_updater BEFORE PRIVATE "${sdk}/include")

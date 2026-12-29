@@ -21,6 +21,7 @@ jobs:
           key: host-${{ github.sha }}
           restore-keys: host-
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
+      - run: ctest --test-dir build --output-on-failure --no-tests=error -R '^(cooked_revision|vita_updater)$'
       - run: ninja -C build
       - name: Public tests
         run: |
