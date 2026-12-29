@@ -126,6 +126,20 @@ void MeHud::load_catalog(const ConfigDb& db, MeHudLanguage language) {
     label(Prologue, "SP01a UIDataProvider_TdMaps", "MapName", "TdGame");
     label(Objectives, "TdTrainingChallenges", "TitleText");
     label(Loading, "TdUIScene_LoadIndicator", "LoadingLevelMessage", "TdGame");
+    // The map and its two objective providers are separate localization sections.
+    // The files use both OBJ_n and OBJn, and their section order changes with the language.
+    for (size_t i = size_t(MeChapter::SP01b); i < std::size(kMeChapterIds); ++i) {
+        const std::string id = kMeChapterIds[i];
+        auto& page = c.objectives[MeChapter(i)];
+        auto title = localize(db, id + " UIDataProvider_TdMaps", "MapName", "TdGame");
+        page.push_back(title.empty() ? id : title);
+        for (char part : {'A', 'B'}) {
+            const auto key = id.substr(3, 1) + part + " UIDataProvider_TdGameObjectiveProvider";
+            auto text = localize(db, "OBJ_" + key, "FriendlyName", "TdGame");
+            if (text.empty()) text = localize(db, "OBJ" + key, "FriendlyName", "TdGame");
+            if (!text.empty()) page.push_back(std::move(text));
+        }
+    }
     for (size_t i = 0; i < c.challenges.size(); ++i) {
         const auto section = "CHALLENGE" + std::to_string(i + 1) + " UIDataProvider_TdTutorialChallenge";
         if (const auto* s = db.section("TdGame", section))
@@ -457,12 +471,14 @@ void MeHud::refresh_menu() {
         add("Options", MeHudAction::Options);
         if (!resume_only_) add(labels[Quit], MeHudAction::QuitToMenu);
     } else if (state_.menu == MeHudMenu::Objectives) {
-        if (state_.chapter_id == "SP01b") {
-            state_.title = fr ? "OBJECTIFS" : "OBJECTIVES";
-            state_.items = {fr ? "Chapitre 1 : Flight" : "Chapter 1: Flight",
-                            fr ? "Rejoindre Kate et échapper à la police" : "Reach Kate and escape the police"};
-        } else if (state_.chapter_id == "SP01" || state_.chapter_id == "SP01B") {
-            state_.title = fr ? "OBJECTIFS" : "OBJECTIVES";
+        MeChapter chapter{};
+        state_.title = default_label(Objectives, state_.language);
+        if (me_chapter_for_id(state_.chapter_id, chapter) && chapter >= MeChapter::SP01b) {
+            const auto& pages = catalog().objectives;
+            const auto page = pages.find(chapter);
+            if (page != pages.end()) state_.items = page->second;
+            else state_.items.push_back(state_.chapter_id);
+        } else if (chapter == MeChapter::SP01 || state_.chapter_id == "SP01" || state_.chapter_id == "SP01B") {
             if (fr) {
                 state_.items = {
                     "PROLOGUE - LE FIL : Livrer la valise",
@@ -1432,19 +1448,23 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
         ui_emit_fill(pack, out, 0, 0, 12, 544, deep_red);
         ui_emit_text(pack, out, *headline, buttons, state_.title, 72, 58, headline_scale, charcoal);
         ui_emit_fill(pack, out, 72, 112, 260, 4, red);
-        ui_emit_fill(pack, out, 58, 142, 480, 342, ui_rgba(8, 22, 35, 24));
+        const bool training = state_.chapter_id.empty() || state_.chapter_id == me_chapter_id(MeChapter::SP00);
+        const bool prologue = state_.chapter_id == "SP01" || state_.chapter_id == "SP01B" ||
+                              state_.chapter_id == me_chapter_id(MeChapter::SP01);
+        const float width = training || prologue ? 480.f : 844.f;
+        ui_emit_fill(pack, out, 58, 142, width, 342, ui_rgba(8, 22, 35, 24));
         for (size_t i = 0; i < state_.items.size(); ++i) {
             const bool selected = state_.selection == int(i);
             const float y = 158 + float(i) * 43;
             if (selected)
                 ui_emit_sprite(pack, out, MeUiSpriteId::ListMarkerBar, 64, y - 4, 10, 34, red);
             ui_emit_text(pack, out, *small_bold, buttons, state_.items[i], 86, y, small_scale,
-                         selected ? deep_red : charcoal, 420);
+                         selected ? deep_red : charcoal, width - 60);
         }
-        if (state_.chapter_id == "SP01" || state_.chapter_id == "SP01B") {
+        if (prologue) {
             ui_emit_sprite(pack, out, MeUiSpriteId::Objective1A, 574, 148, 330, 165, white);
             ui_emit_sprite(pack, out, MeUiSpriteId::Objective1B, 574, 322, 330, 165, white);
-        } else if (state_.chapter_id != "SP01b") {
+        } else if (training) {
             ui_emit_sprite(pack, out, MeUiSpriteId::Objective0A, 574, 204, 330, 165, white);
         }
         button_bar(fr ? "[CROIX] FERMER" : "[CROSS] CLOSE", true);

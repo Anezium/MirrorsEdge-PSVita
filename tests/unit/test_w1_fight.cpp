@@ -8467,6 +8467,8 @@ TEST(w1_tv0042_float_dispatches_cooked_landing_or_slides_from_a_wall) {
     auto* state = static_cast<State*>(f->lk.find("AliceGame.AlicePlayerController.PlayerFloat", "State"));
     CHECK(pawn && controller && pad && surface && state);
     if (!pawn || !controller || !pad || !surface || !state) return;
+    // Landed calls PlayConfigAnim even without a mesh. Install the same natives as scenario startup.
+    register_anim_natives(*f->vm, world);
     register_audio_natives(*f->vm, world);
     register_ability_camera_natives(*f->vm);
     world.set_object(pawn, "Controller", controller);

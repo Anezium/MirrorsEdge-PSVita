@@ -4,7 +4,7 @@ kind: platform
 scope: engine
 status: host-proven
 commits: [d53de6fb, 9c9c4c37, c5172b11, f377977d, 4b644efa, 037c47cc]
-files: [src/core/ui/widget_objects.cpp, src/core/me_language.h, src/core/me_language.cpp, src/core/me_texts.h, src/core/me_texts.cpp, src/core/ui/picture_pack.cpp, src/core/audio_runtime.cpp, tools/me_languages.py, tools/me_cook_captions.cpp, tools/me_cook_menus.cpp, tools/me_cook_audio.cpp]
+files: [src/core/ui/widget_objects.cpp, src/core/me_language.h, src/core/me_language.cpp, src/core/me_texts.h, src/core/me_texts.cpp, src/core/ui/picture_pack.cpp, src/core/audio_runtime.cpp, tools/me_languages.py, tools/me_cook_captions.cpp, tools/me_cook_menus.cpp, tools/me_cook_audio.cpp, src/core/me_hud.cpp, src/core/me_hud.h, tests/unit/test_me_hud.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -26,12 +26,25 @@ The PC game has ten languages in our reach. The port had two, chosen in ten plac
 7. A font is the one of the package that its path names (`font_of_package`). Its place is kept, so it is looked for once per font.
 8. Before a chapter starts, `me_missing_voices` looks for its voices. Without any, a page names the missing folder and goes back to the main menu; the program closed before.
 
+### SELECT in the story
+The chapter page used to fall through to the training challenges after Flight. For every numbered chapter,
+`MeHud::load_catalog` now reads the map provider's `MapName` and both objective providers' `FriendlyName`
+from the selected TdGame localization. The files spell the keys both `OBJ_nA/B` and `OBJnA/B`.
+Lookup by key keeps A before B even when a translation orders its sections differently. The page uses
+the full text width because the training picture belongs only to training. A missing map title leaves
+the chapter ID. A missing objective leaves no row. The page summarizes both objectives for the chapter,
+without inferring progress from a checkpoint.
+
 ## Why it is safe
 A language that is not on the card, a list that says nothing, a card from before the list and an unknown console all give a language that is there. Each step has a test in `test_me_language.cpp`.
 
 An older build passes over the name in `settings.sav`, and drops it when it saves: the console decides again.
 
 ## Proof
+The host test `me_hud_select_reads_the_chapter_and_both_objectives_from_the_card` compares 54 fields
+across nine chapters in FRA and INT. It also checks the selected row and the return to play. A separate
+test switches an open page between training, a chapter with no localization and the second prologue area.
+
 Letters in video memory, KB per page of the menus (MEASURED on the PC with the page loader of the console and its pack):
 
 | Page | FRA | INT | DEU | ESN | ITA | POL | RUS | CZE | HUN | POR |

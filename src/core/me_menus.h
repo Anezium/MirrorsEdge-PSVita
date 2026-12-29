@@ -56,8 +56,10 @@ constexpr const char* kMeMenuSounds = "A_HUD";
 extern size_t (*me_menu_room)();
 // One of them, while they are in use: its pictures and fonts are read when a scene shows them, so its file stays open.
 bool me_menu_package(const std::string& name);
+// Both the title and a level resolve the packages against the current card and language.
+std::vector<std::string> me_menu_paths(const std::string& data, const std::string& language);
 // Opens them into a linker that is not linked yet, without the ones that are there already.
-void add_me_menu_packages(class Linker& linker, const std::string& data);
+void add_me_menu_packages(class Linker& linker, const std::string& data, const std::string& language);
 // When all is built and linked: the bytes of the packages go, and so do the scenes until one is opened (ui/shelf.h).
 // The training keeps its scenes: it opens one for each message, while the player runs.
 enum class SceneUse : uint8_t { Seldom, Often };
