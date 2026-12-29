@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <malloc.h>
+#include <new>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -26,6 +27,7 @@
 #include "core/thread_layout.h"
 #include "core/me_world.h"
 #include "core/particle_life.h"
+#include "vita/particle_pictures.h"
 #include "core/particle_look.h"
 #include "core/perf.h"
 #include "core/spawn_cost.h"
@@ -413,6 +415,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                  (unsigned long long)seen.no_material, (unsigned long long)seen.no_texture,
                  seen.lacks() ? seen.first.c_str() : "-");
     };
+    bool draw_effects = false;
     unsigned published_frame = 0;
     std::function<void()> settle_draw = [] {};  // until the render thread is idle
     auto publish_levels = [&](unsigned frame, uint64_t tick) {
@@ -499,6 +502,16 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         const auto commit_time = ThreadMark::now();
         const auto commit_waits = take_lock_waits();
         if (resident.generation() != before || from != zone) {
+            // settle_draw() joined the render owner before the level update.
+            // Append pictures of newly decoded templates before submission.
+            if (draw_effects) {
+                try {
+                    if (auto* life = story.scene.world.particle_life())
+                        renderer.publish_particle_textures(particle_pictures(*life, story.scene.world.linker()), log);
+                } catch (const std::bad_alloc&) {
+                    log_line(log, "particles: out of memory publishing zone, keeping resident pictures");
+                }
+            }
             published_frame = frame;
             log_materials(from);
             renderer.mark_publication(from, zone);
@@ -536,7 +549,6 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     };
     std::vector<particles::VisualCommand> effect_commands;
     particles::VisualFrame effect_frame;
-    bool draw_effects = false;
     const auto particle_world = [&]() -> World& {
         return options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world;
     };
@@ -605,11 +617,6 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                      unsigned(cast.upper.vertices.size()), unsigned(cast.parts[0].vertices.size()),
                      unsigned(cast.npcs[0].vertices.size()));
         }
-        // Without them the game is as before, so nothing here stops it.
-        if (auto* life = particle_world().particle_life(); life && particles::looks().size()) {
-            draw_effects = renderer.init_particle_looks(AMR_VITA_DATA_ROOT "/particles/textures", life->picture_files(), log);
-            if (!draw_effects) log_line(log, "%s particles are not drawn: %s", live_tag, renderer.error());
-        }
         // Allocate the second vertex buffer while the loading frame still
         // owns the display. Slot zero is now reserved for the first submit.
         if (!renderer.prepare_skin_slot(0)) {
@@ -633,6 +640,17 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 !live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved)) return 1;
             if (options.restore_started) log_line(log, "stream_restore_wait_ms=%.3f",
                                                   (now_us()-options.restore_started)/1000.);
+        }
+        // Optional pictures and the smoke surface get only what is left after
+        // skin, level pools and the initial publication, before the first frame.
+        try {
+            if (auto* life = particle_world().particle_life(); life && particles::looks().size()) {
+                draw_effects = renderer.init_particle_looks(AMR_VITA_DATA_ROOT "/particles/textures",
+                                                            particle_pictures(*life, particle_world().linker()), log);
+                if (!draw_effects) log_line(log, "%s particles are not drawn: %s", live_tag, renderer.error());
+            }
+        } catch (const std::bad_alloc&) {
+            log_line(log, "%s particles disabled: out of memory at load", live_tag);
         }
     } else
 #endif

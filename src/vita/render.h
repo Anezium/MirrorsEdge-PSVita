@@ -50,6 +50,8 @@
 #include "vita/me_loading_film.h"
 #endif
 #include "vita/level_resident.h"
+#include "vita/particle_smoke.h"
+#include "vita/particle_residency.h"
 #endif
 #include "automation/device_record.h"
 #include "vita/camera.h"
@@ -407,7 +409,8 @@ public:
     bool init_particles(const std::string& texture_dir, LogFn log);
 #ifdef ME_VITA
     // Mirror's Edge: sprites with a cooked look (core/particle_look.h). False leaves the game without particles.
-    // `soon` holds the pictures of the effects that are loaded, read now as long as there is room.
+    // After the initial load, only publish with the render owner idle.
+    void publish_particle_textures(const std::vector<std::string>& files, LogFn log);
     bool init_particle_looks(const std::string& texture_dir, const std::vector<std::string>& soon, LogFn log);
 #endif
     particles::VisualView particle_view(const Camera& camera) const;
@@ -1307,7 +1310,21 @@ private:
     const SceGxmProgramParameter* particle_tile_ = nullptr;
     const SceGxmProgramParameter* particle_material_[2]{};
     unsigned particle_sampler_[2]{};
-    MemBlock particle_ring_, particle_indices_, particle_texture_mem_;
+    MemBlock particle_ring_, particle_indices_;
+    struct ParticleMemory {
+        MemBlock cache;  // W1 LRU
+#ifdef ME_VITA
+        ParticleArena arena;
+        MemBlock blocks[ParticleArena::capacity];
+#endif
+    } particle_texture_mem_;
+    void free_block(ParticleMemory* memory) {
+        free_block(&memory->cache);
+#ifdef ME_VITA
+        for (auto& block : memory->blocks) free_block(&block);
+        memory->arena = {};
+#endif
+    }
     size_t particle_page_ = 0;
 #ifdef ME_VITA
     struct LookShaders {
@@ -1323,7 +1340,7 @@ private:
         bool ready = false;
     } look_shaders_;
     struct HalfSmoke {
-        particles::HalfPlan plan;
+        SmokePlan plan;
         Program vertex, pixels[2];
         SceGxmVertexProgram* vs = nullptr;
         SceGxmFragmentProgram *join = nullptr, *clear = nullptr;

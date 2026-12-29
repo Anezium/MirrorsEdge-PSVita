@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 194)
+## Optimisations (`perf`, 195)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -217,6 +217,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Visit awake animation nodes and clear pose weights in order](perf-animation-pose-walk.md) | engine-in-game-file | host-proven | The Mall and Factory fights spend more than half of the host animation samples in the walk of the nodes. |
 | [Cast the long line of the camera only when its answer can matter](perf-look-ahead.md) | game | vita-measured | Since [the game knows what is under the crosshair](rule-what-the-crosshair-sees.md), each tick casts a line of 10,000 units from the camera through every level. |
 | [Cook ordered audio warm plans for chapter zones](perf-zone-audio.md) | game | host-proven | The short E3 replay had no cold audio reads. |
+| [Load particle pictures after the level pools](perf-particle-residency.md) | game | proposed | With particles enabled the Mall could fail to open its stream pools. |
 | [Retain the dummy gun mesh and reuse its local muzzle socket](perf-dummy-muzzle.md) | game | host-proven | An invisible shooter could decode a gun mesh on its first shot and evaluate a static socket every tick. |
 | [The sounds of the Edge are read before they play, from the plan of the cook](perf-edge-sound-plan.md) | game | host-proven | In the Edge the background of the places, the machines, the radio, a line of a policeman and some of her steps were read from the memory card while they had to sound. |
 | [The sounds of the tutorial are read before they play, from the plan of the cook](perf-tutorial-sound-plan.md) | game | host-proven | While she falls at the first gap of the tutorial, the game read her steps, clothes and breath from the memory card. |

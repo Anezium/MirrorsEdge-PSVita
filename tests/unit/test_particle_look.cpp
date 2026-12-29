@@ -1,5 +1,6 @@
 // The pictures of the particles (core/particle_look.h) and the rule that an effect out of sight costs nothing.
 #include "core/particle_half.h"
+#include "vita/particle_smoke.h"
 #include "core/particle_look.h"
 #include "core/particle_visual.h"
 #include "test.h"
@@ -645,9 +646,35 @@ TEST(particle_half_size_smoke_covers_its_sprites) {
         f.batches.push_back({&smoke,0,40});
         return f;
     };
-    HalfPlan plan;
+    vita::SmokePlan plan;
+    plan.reserve(VisualSimulator::quad_capacity);
+    const auto* const storage = plan.sorted.data();
+    auto equal = fill(0,120);
+    const auto compare = [&](const VisualFrame& frame) {
+        HalfPlan reference;
+        reference.make(frame,v);
+        plan.make(frame,v);
+        CHECK(plan.sorted.data() == storage);
+        CHECK_EQ(plan.parts.size(),reference.parts.size());
+        CHECK_EQ(plan.taken.size(),reference.taken.size());
+        CHECK_EQ(plan.sorted.size(),reference.sorted.size());
+        for (size_t i = 0; i < reference.sorted.size(); ++i)
+            CHECK_EQ(plan.sorted.at(i).rgba[3],reference.sorted[i].rgba[3]);
+        for (size_t i = 0; i < reference.parts.size(); ++i) {
+            const auto& a = plan.parts.at(i);
+            const auto& b = reference.parts[i];
+            CHECK(a.batch == b.batch && a.first == b.first && a.count == b.count);
+            CHECK(a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h);
+            CHECK(a.at_x == b.at_x && a.at_y == b.at_y && a.depth == b.depth && a.bright == b.bright);
+        }
+    };
+    compare(equal);
+    CHECK_EQ(plan.sorted.size(),equal.vertices.size());
+    CHECK(plan.sorted.data() == storage);
+    for (size_t q = 0; q < plan.sorted.size()/4; ++q)
+        CHECK_EQ(plan.sorted[q*4].rgba[3],uint8_t(q));
     auto close = fill(1,120);
-    plan.make(close,v);
+    compare(close);
     CHECK_EQ(plan.parts.size(),size_t(1));
     CHECK(plan.small+plan.quads < .4*plan.before);
     const auto& p = plan.parts.at(0);
@@ -675,7 +702,7 @@ TEST(particle_half_size_smoke_covers_its_sprites) {
     CHECK_EQ(int(join[3].first)-int(join[0].first),p.w/HalfPlan::kTile);
 
     auto spread = fill(20,300);
-    plan.make(spread,v);
+    compare(spread);
     CHECK(plan.parts.size() != 1);  // one depth for 800 units would put smoke before a wall that stands in it
     for (size_t i = 0; i < plan.parts.size(); ++i) {
         const auto& a = plan.parts[i];
@@ -685,10 +712,10 @@ TEST(particle_half_size_smoke_covers_its_sprites) {
         }
     }
     auto little = fill(1,5);
-    plan.make(little,v);
+    compare(little);
     CHECK(plan.parts.empty());
     look->clip = .5f;  // a hard edge: it stays in the frame
-    plan.make(close,v);
+    compare(close);
     CHECK(plan.parts.empty());
 }
 
