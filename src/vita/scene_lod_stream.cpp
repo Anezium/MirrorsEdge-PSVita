@@ -921,11 +921,16 @@ void SceneLodStream::flatten() {
     centers_.clear();
     draw_groups_.clear();
     for (const auto& g : groups_) {
-        draw_groups_.insert(draw_groups_.end(), g.draws.size() + g.single, uint32_t(&g - groups_.data()));
+        const auto group = uint32_t(&g - groups_.data());
+        // emit stores the first draw inline. Most groups have no overflow,
+        // including hidden groups that publish nothing at all.
         if (g.single) {
+            draw_groups_.push_back(group);
             draws_.push_back(g.only);
-            centers_.insert(centers_.end(), g.only_center.begin(), g.only_center.end());
+            for (float v : g.only_center) centers_.push_back(v);
         }
+        if (g.draws.empty()) continue;
+        draw_groups_.insert(draw_groups_.end(), g.draws.size(), group);
         draws_.insert(draws_.end(), g.draws.begin(), g.draws.end());
         centers_.insert(centers_.end(), g.centers.begin(), g.centers.end());
     }

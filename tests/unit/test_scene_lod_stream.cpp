@@ -230,6 +230,51 @@ TEST(lod_stream_budget_and_fidelity_all_modes) {
         }
 }
 
+TEST(lod_stream_preserves_group_identity_across_empty_and_split_draws) {
+    Fixture f;
+    // Hide the even static groups, leave one cluster of group 1 and
+    // several U16 windows of group 3. Group 8 moves and stays drawn.
+    for (size_t i = 0; i < f.lods.clusters.size(); ++i) {
+        auto& c = f.lods.clusters[i];
+        const bool front = (c.group & 1) && (c.group != 1 || i == 1);
+        const float x = (front ? 100.f : -100.f) + float(c.group);
+        c.bounds = {{x,-1,-1},{x+1,1,1}};
+    }
+    SceneLodOptions opt;
+    opt.index16 = true;
+    std::vector<uint16_t> gpu(f.capacity);
+    SceneLodStream stream;
+    CHECK(stream.reset(f.lods, f.source, &f.centers, opt, gpu.data(), gpu.size()*2));
+    Camera cam;
+    for (int turn : {0, 32768, 0}) {
+        cam.yaw = ue_rotator_to_radians(turn);
+        stream.select(cam, 960, 960.f/544, 0);
+        stream.upload(SIZE_MAX);
+        const auto& draws = stream.draws();
+        CHECK_EQ(stream.centers().size(), draws.size()*3);
+        unsigned counts[9] = {};
+        for (size_t i = 0; i < draws.size(); ++i) {
+            const int g = draws[i].material_index;
+            CHECK(g >= 0 && g < 9);
+            if (g < 0 || g >= 9) continue;
+            ++counts[g];
+            if (i) CHECK(draws[i-1].material_index <= g);
+            for (int k = 0; k < 3; ++k)
+                CHECK_EQ(stream.centers().at(i*3+k), f.centers[g*3+k]);
+            unsigned seen = 0;
+            stream.shown_clusters(i, [&](const SceneBounds& box) {
+                CHECK_EQ(box.lo[0], (box.lo[0] < 0 ? -100.f : 100.f) + float(g));
+                ++seen;
+            });
+            CHECK_EQ(seen, g == 1 ? (turn ? 4u : 1u) : 5u);
+        }
+        CHECK(counts[8] > 0);
+        CHECK_EQ(counts[0] == 0, turn == 0);
+        CHECK_EQ(counts[3] > 1, turn == 0);
+        if (!turn) CHECK_EQ(counts[1], 1u);
+    }
+}
+
 TEST(lod_stream_snap_restores_partial_groups_before_refinement) {
     Fixture f;
     // Every static material keeps one member in both views. Looking away
