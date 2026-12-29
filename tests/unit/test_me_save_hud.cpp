@@ -19,6 +19,7 @@
 #include "temp_dir.h"
 #include "test.h"
 #include "vita/me_hud_gxm.h"
+#include "vita/me_menu_start.h"
 
 using namespace amr;
 
@@ -288,6 +289,24 @@ TEST(me_save_rejects_out_of_range_profiles) {
     p = default_me_profile();
     p.perf_mode = MePerfMode(7);
     CHECK(!save_me_profile(root.path, p, error));
+    CHECK(!std::filesystem::exists(me_profile_path(root.path)));
+}
+
+TEST(me_updater_settings_are_accessible_with_the_real_menu_installed) {
+    using namespace amr::vita;
+    CHECK(!use_real_title(false, 0));
+    CHECK(use_real_title(true, 0));
+    CHECK(use_real_title(true, MeMenuPad::L | MeMenuPad::Start));
+    CHECK(use_real_title(true, MeMenuPad::R));
+    CHECK(!use_real_title(true, MeMenuPad::L | MeMenuPad::R));
+    amrtest::TempDir root("me-menu-settings-XXXXXX");
+    MeProfile profile{};
+    read_menu_settings(profile, root.path);
+    CHECK(profile.check_updates && profile.chosen_language.empty());
+    save_me_language(root.path, "ITA");
+    CHECK(save_me_updates(root.path, false));
+    read_menu_settings(profile, root.path);
+    CHECK(!profile.check_updates && profile.chosen_language == "ITA");
     CHECK(!std::filesystem::exists(me_profile_path(root.path)));
 }
 

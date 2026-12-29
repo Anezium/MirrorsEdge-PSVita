@@ -10,10 +10,13 @@ It needs the player's files, so it is skipped without them:
 import math
 import concurrent.futures
 import os
+from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 PROGRAM, PACKAGES, FRONT, STAGE = (os.environ.get("ME_MENUS_" + n) for n in ("PROGRAM", "PACKAGES", "FRONT", "STAGE"))
 STORY = "?AllowCPSaving=TRUE?AllowLevelAchievements=TRUE"
@@ -71,6 +74,8 @@ runs = {}
 
 def walk(name):
     place, save, *programs = WALKS[name]
+    env = os.environ.copy()
+    env.pop("ME_CHAPTER_TABLE", None)  # these walks include a deliberately missing chapter
     with tempfile.TemporaryDirectory() as home:
         folder = os.path.join(home, "save")
         os.mkdir(folder)
@@ -86,7 +91,7 @@ def walk(name):
         for steps in programs:
             run = subprocess.run([PROGRAM, place, *given, *steps.split()], text=True, encoding="utf-8", errors="replace",
                                  capture_output=True, cwd=home, timeout=300,
-                                 env={**os.environ, "HOME": home, **({"ME_FILMS": films} if name.startswith("film") else {}), **({"ME_SAVE": save} if save else {})})
+                                 env={**env, "HOME": home, **({"ME_FILMS": films} if name.startswith("film") else {}), **({"ME_SAVE": save} if save else {})})
             if run.returncode:
                 break
         beside = sorted(set(os.listdir(home)) - {"save", "films"})  # a save outside the folder that was given
@@ -142,6 +147,40 @@ class Menus(unittest.TestCase):
         self.assertIn(("tdstart>TdMainMenu", "LoadGameButton", "runs"), self.scenes("continue"))
         self.assertEqual(self.order("continue")[:3], ["play", "SP01a", "News_Chopper"])
 
+    def test_continue_reads_the_installed_chapter_table(self):
+        # A late chapter is known only through the table. The other walks deliberately
+        # have a smaller installation, including the test for an absent next chapter.
+        with tempfile.TemporaryDirectory() as home:
+            table = Path(home, "chapter.tsv")
+            table.write_text("chapter\tSP05\tMall\tMall_p\t1\ncheckpoint\tLevelStart\t0\t0\ndefault\tLevelStart\n",
+                             encoding="utf-8")
+            save = Path(home, "save")
+            save.mkdir()
+            run = subprocess.run([PROGRAM, "title", PACKAGES, save, f"{PACKAGES}:{FRONT}",
+                                  "150", "cross", "90", "cross", "60"], cwd=home, check=True,
+                                 capture_output=True, timeout=60, env={**os.environ, "HOME": home, "ME_VITA_VIEW": "1",
+                                                                      "ME_SAVE": "SP05:LevelStart", "ME_CHAPTER_TABLE": str(table)})
+            self.assertIn(b"order\tplay\tSP05\tLevelStart\t", run.stdout)
+
+    def test_saving_a_volume_keeps_the_port_settings_without_a_progress_file(self):
+        language = struct.pack("<III3s", 0x4D454C4E, 4, 3, b"ITA")
+        updates = struct.pack("<III3s", 0x4D455550, 4, 3, b"off")
+        content = struct.pack("<I", 2) + language + updates
+        with tempfile.TemporaryDirectory() as home:
+            save = Path(home, "save")
+            save.mkdir()
+            settings = save / "settings.sav"
+            # The v1 writer uses the profile CRC routine, which zeroes bytes 12..15 of its input.
+            crc = zlib.crc32(content[:12] + bytes(4) + content[16:])
+            settings.write_bytes(struct.pack("<4sIII", b"MEST", 1, len(content), crc) + content)
+            subprocess.run([PROGRAM, "story", STAGE, save, f"{STAGE}/sp01_z0", PACKAGES, STORY,
+                            *SOFTER.split(), "cross", "60", "circle", "40"], cwd=home, check=True,
+                           capture_output=True, timeout=120, env={**os.environ, "HOME": home})
+            saved = settings.read_bytes()[16:]
+            self.assertNotEqual(saved, content)
+            self.assertIn(language, saved)
+            self.assertIn(updates, saved)
+
     def test_the_map_holds_the_camera_behind_the_menu(self):
         pawn, *seen = [[float(x) for x in r[1].split()] for r in self.rows("city") if r[0] == "camera"]
         self.assertEqual(len(seen), 2)
@@ -177,7 +216,40 @@ class Menus(unittest.TestCase):
         self.assertIn("open: TdMainMenu", pages("new game"))
         self.assertFalse([line for line in pages("stay in training") if "HUDMessage" in line])
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "the program reads its heap with glibc (mallinfo2)")
+    def test_title_picture_uses_the_console_viewport(self):
+        with tempfile.TemporaryDirectory() as home:
+            target = Path(home, "title.ppm")
+            save = Path(home, "save")
+            save.mkdir()
+            subprocess.run([PROGRAM, "title", PACKAGES, save, f"{PACKAGES}:{FRONT}",
+                            "150", "cross", "90", f"picture:{target}"], cwd=home, check=True,
+                           capture_output=True, timeout=60, env={**os.environ, "HOME": home, "ME_VITA_VIEW": "1"})
+            header, size, depth, pixels = target.read_bytes().split(b"\n", 3)
+            self.assertEqual((header, size, depth), (b"P6", b"960 544", b"255"))
+            self.assertEqual(len(pixels), 960 * 544 * 3)
+            self.assertGreater(len(set(pixels)), 16)
+
+    def test_title_options_enter_and_return_to_every_row_on_the_console_viewport(self):
+        names = ["TdControlsSettings", "TdVideoSettings", "TdAudioSettings", "TdControlsSettingsPS3", "TdGameSettings"]
+        rows = ["GamepadButton", "VideoButton", "AudioButton", "ControlsButton", "GameSettingsButton"]
+        steps = "150 cross 90 right 60 right 90 heap cross 90 circle 60" + " down 20 cross 90 circle 60" * 4
+        with tempfile.TemporaryDirectory() as home:
+            save = Path(home, "save")
+            save.mkdir()
+            run = subprocess.run([PROGRAM, "title", PACKAGES, save, f"{PACKAGES}:{FRONT}", *steps.split()],
+                                 cwd=home, capture_output=True, timeout=120, check=True,
+                                 env={**os.environ, "HOME": home, "ME_SAVE": "SP01a:News_Chopper",
+                                      "ME_VITA_VIEW": "1", "ME_TITLE_HEAP": "1"})
+        lines = [line.split("\t") for line in run.stdout.decode("utf-8", "replace").splitlines()]
+        entered = [r[1].split(">")[-1] for r in lines if r[0] == "90" and r[1].count(">") == 2]
+        self.assertEqual(entered, names)
+        self.assertEqual([r[2] for r in lines if r[0] == "60" and r[1] == "tdstart>TdMainMenu"][-5:], rows)
+        if sys.platform == "darwin" or sys.platform.startswith("linux"):
+            before, opened, closed = [int(r[1]) for r in lines if r[0] == "heap"]
+            self.assertGreater(opened, before)
+            self.assertLess(closed, opened)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "darwin", "no heap counter on this host")
     def test_fifty_visits_give_everything_back(self):
         held = [int(r[1]) for r in self.rows("fifty visits") if r[0] == "heap"]
         self.assertEqual(len(held), 50)
@@ -231,6 +303,17 @@ class Menus(unittest.TestCase):
     def test_the_film_before_the_training_has_its_length(self):
         self.assertEqual(self.films("film before the training"), [["scene_01", "starts"], ["scene_01", "ends", "76"]])
         self.assertEqual(self.scenes("film before the training")[-1], ("", "-", "runs"))
+
+    def test_story_film_uses_the_menus_language(self):
+        with tempfile.TemporaryDirectory() as home:
+            save = Path(home, "save")
+            save.mkdir()
+            Path(home, "films.tsv").write_text(FILMS + "scene_01\t35.0\tMovieVoice\tINT\t-\n", encoding="utf-8")
+            steps = WALKS["film before the training"][-1]
+            run = subprocess.run([PROGRAM, "whole", PACKAGES, save, STAGE, f"{PACKAGES}:{FRONT}", *steps.split()],
+                                 cwd=home, capture_output=True, timeout=120, check=True,
+                                 env={**os.environ, "HOME": home, "ME_FILMS": home, "ME_LANGUAGE": "INT"})
+            self.assertIn(b"film\tscene_01\tends\t35", [line for line in run.stdout.splitlines() if line.startswith(b"film\t")])
 
     def test_the_film_before_the_training_ends_with_a_button_of_the_pc(self):
         self.assertEqual([f[:2] for f in self.films("film before the training skipped")], [["scene_01", "starts"], ["scene_01", "skipped"]])

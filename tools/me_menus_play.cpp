@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -11,6 +12,8 @@
 #include <stdexcept>
 #ifdef __GLIBC__
 #include <malloc.h>
+#elif defined(__APPLE__)
+#include <malloc/malloc.h>
 #endif
 
 #include "automation/menu_hint.h"
@@ -27,6 +30,7 @@
 #include "core/ui/loading_words.h"
 #include "core/ui/widget_objects.h"
 #include "host/ui_picture.h"
+#include "vita/me_menu_start.h"
 #include "vita/me_ui_gxm.h"
 #include "me_settings_effects.h"
 
@@ -193,14 +197,20 @@ void picture(MeMenus& menus, const std::string& file) {
             std::cout << "quad\t" << (q.texture ? q.texture->path() : "") << '\t' << q.x[0] << ' ' << q.y[0] << ' ' << q.x[2] << ' ' << q.y[2]
                       << '\t' << q.color[0] << ' ' << q.color[1] << ' ' << q.color[2] << ' ' << q.color[3] << '\t' << q.column << '\n';
     std::cout << "picture\t" << file << '\t' << list.quads.size() << " quads, pale " << ui::background_pale(r) << '\n';
-    if (!write_ui_picture(list, 1.f, 1280, 720, game ? game : "", file, &r.world.linker())) std::cout << "no picture\n";
+    const auto* size = r.viewport();
+    if (!write_ui_picture(list, 1.f, int(size[0]), int(size[1]), game ? game : "", file, &r.world.linker()))
+        std::cout << "no picture\n";
 }
 
-// What the program holds now, on glibc.
+// Live allocations across the process, excluding pages kept free by the allocator.
 void heap() {
 #ifdef __GLIBC__
     const auto m = mallinfo2();
     std::cout << "heap\t" << m.uordblks + m.hblkhd << '\n';
+#elif defined(__APPLE__)
+    malloc_statistics_t stats{};
+    malloc_zone_statistics(nullptr, &stats);
+    std::cout << "heap\t" << stats.size_in_use << '\n';
 #endif
 }
 
@@ -293,9 +303,17 @@ int main(int argc, char** argv) try {
     }
     std::cout << std::unitbuf;
     const std::string mode = argv[1], data = argv[2], save = argv[3];
+    // The console reads the chapters on the card before the title opens. On the host use
+    // the table from me_chapter_table.py so Continue can resolve a late save too.
+    if (const char* path = std::getenv("ME_CHAPTER_TABLE")) {
+        std::ifstream table(path);
+        if (!table || table.peek() == EOF) throw std::runtime_error(std::string("cannot read chapter table: ") + path);
+        for (const auto& id : campaign::add_chapters(table)) throw std::runtime_error("chapter table mismatch: " + id);
+    }
     std::string error;
     MeProfile profile = default_me_profile();
     load_me_profile(save, profile, error);
+    vita::read_menu_settings(profile, save);
     // ME_SAVE=<chapter>:<checkpoint>: a game that was left there.
     if (const char* given = std::getenv("ME_SAVE")) {
         const std::string place = given;
@@ -311,10 +329,18 @@ int main(int argc, char** argv) try {
         std::cout << "save\t" << me_chapter_id(file.current_chapter) << '\t' << file.last_checkpoint_name << '\n';
     };
     int next = 0;  // the first step that nobody did yet
+    const char* asked = std::getenv("ME_LANGUAGE");
+    std::string language = asked ? asked : "FRA";
+    MeLanguageStart start{};
+    if (mode == "start") {
+        if (argc < 6) throw std::runtime_error("too few words");
+        start = me_language_start(data, profile.chosen_language, std::atoi(argv[5]));
+        language = me_language_code(start.language);
+    }
     // ME_FILMS=<folder of tools/me_cook_films.py>: the films, by their length alone.
     std::unique_ptr<MeFilms> films;
     if (const char* folder = std::getenv("ME_FILMS")) {
-        films = std::make_unique<MeFilms>(folder, "FRA");
+        films = std::make_unique<MeFilms>(folder, language);
         films->log = [](const std::string& line) { std::cout << "log\t" << line << '\n'; };
     }
     me_films = films.get();
@@ -334,7 +360,8 @@ int main(int argc, char** argv) try {
         return out;
     };
     const auto play = [&](MeMenus& menus, World& w, const std::function<MeMenuOrder()>& next_frame) {
-        menus.runtime().resize(1280.f, 720.f);
+        if (std::getenv("ME_VITA_VIEW")) menus.runtime().resize(960.f, 544.f);
+        else menus.runtime().resize(1280.f, 720.f);
         say(menus, w, "start");
         if (auto* audio = std::getenv("ME_SOUND") ? audio_instance() : nullptr)
             audio->set_voice_observer([](const AudioMixer::Event& e) {
@@ -622,8 +649,6 @@ int main(int argc, char** argv) try {
             for (; frames-- > 0 && films->playing(); film_news("ends")) films->step(pad.dt);
         }
     };
-    const char* asked = std::getenv("ME_LANGUAGE");
-    const std::string language = asked ? asked : "FRA";
     // ME_SOUND=<folder with the bank of the menus>, ME_VOICES=<folder with the bank of the level>: what plays, and wav:<file>.
     if (const char* menus = std::getenv("ME_SOUND")) {
         const char* voices = std::getenv("ME_VOICES");
@@ -710,14 +735,11 @@ int main(int argc, char** argv) try {
         return order;
     };
     if (mode == "start") {  // the start of the console: <card> <save> <folders after those of the card> <language of the console>
-        if (argc < 6) throw std::runtime_error("too few words");
-        const auto start = me_language_start(data, profile.chosen_language.empty() ? load_me_language(save) : profile.chosen_language, std::atoi(argv[5]));
         auto folders = start.menus;
         for (const auto& one : cut(argv[4])) folders.push_back(one);
-        const std::string code = me_language_code(start.language);
-        std::cout << "language\t" << code << '\t' << start.card.size() << '\n';
-        setenv("ME_LANGUAGE", code.c_str(), 1);
-        MeTitle place(data, folders, code);
+        std::cout << "language\t" << language << '\t' << start.card.size() << '\n';
+        setenv("ME_LANGUAGE", language.c_str(), 1);
+        MeTitle place(data, folders, language);
         place.start(&profile, save);
         voices(place, data, start.language);
         std::cout << "missing\t" << me_missing_voices(data, "SP00", start.language) << '\n';
@@ -727,7 +749,12 @@ int main(int argc, char** argv) try {
     }
     if (mode == "title") {
         next = 5;
+        // Bracket any "heap" steps with the process footprint outside MeTitle.
+        const bool measure = std::getenv("ME_TITLE_HEAP") != nullptr;
+        if (measure) heap();
         title(data, argv[4]);
+        if (measure) heap();
+        if (ui::data_runtime()) throw std::runtime_error("the menus of the title are still kept");
         return faults ? 1 : 0;
     }
     if (argc < 6) throw std::runtime_error("too few words");

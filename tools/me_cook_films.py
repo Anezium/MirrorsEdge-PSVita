@@ -2,8 +2,8 @@
 
   python me_cook_films.py <the game's TdGame/Movies> <output> FRA [INT ...]
 
-A film with one sound for each language is written once for each language that is asked. A film that is there already is
-kept, so a run that was stopped goes on. The output is a part of the player's data: it never goes into a repository.
+A film with one sound for each language is written once for each language that is asked. On resume, probe existing
+outputs before keeping them. The output is a part of the player's data: it never goes into a repository.
 """
 import argparse
 import json
@@ -45,13 +45,35 @@ def command(ffmpeg, source, sound, rate, output):
                    "-map_metadata", "-1", "-movflags", "+faststart", "-f", "mp4", output]
 
 
-def probe(ffprobe, path):
-    run = subprocess.run([ffprobe, "-v", "error", "-show_streams", "-of", "json", path], capture_output=True, text=True, check=True)
+def probe(ffprobe, path, count_packets=False):
+    flags = ["-count_packets"] if count_packets else []
+    run = subprocess.run([ffprobe, "-v", "error", *flags, "-show_streams", "-of", "json", path], capture_output=True, text=True, check=True)
+    if count_packets and run.stderr.strip():
+        raise ValueError(run.stderr.strip())
     return json.loads(run.stdout)["streams"]
 
 
 def video(streams):
     return next(s for s in streams if s["codec_type"] == "video")
+
+
+def usable(ffprobe, path, seconds, rate, with_sound):
+    """Check what the player will open before listing a cached or freshly encoded file."""
+    try:
+        # faststart puts the full duration and sample counts before the payload.
+        # Even a truncated file may have a completely intact header.
+        streams = probe(ffprobe, path, count_packets=True)
+        picture = video(streams)
+        audio = [s for s in streams if s["codec_type"] == "audio"]
+        return (len(streams) == 1 + int(with_sound) and len(audio) == int(with_sound)
+                and all(int(s["nb_read_packets"]) == int(s["nb_frames"]) > 0 for s in streams)
+                and picture["codec_name"] == "h264" and picture["profile"] == "Main" and picture["level"] == 31
+                and (picture["width"], picture["height"], picture["pix_fmt"]) == (WIDTH, HEIGHT, "yuv420p")
+                and abs(float(picture["duration"]) - seconds) <= .1 and Fraction(picture["r_frame_rate"]) == rate
+                and all(a["codec_name"] == "aac" and a["channels"] == 2 and int(a["sample_rate"]) == 48000
+                        for a in audio))
+    except (subprocess.CalledProcessError, StopIteration, KeyError, ValueError, ZeroDivisionError, TypeError):
+        return False
 
 
 def main():
@@ -80,12 +102,11 @@ def main():
             raise SystemExit(f"{name}: {rate} pictures a second")
         for language, group, sound in plan(name, streams, args.languages):
             target = args.output / (name + ("" if language == "-" else "_" + language.lower()) + ".mp4")
-            if not target.exists():
+            if not target.is_file() or not usable(args.ffprobe, target, seconds, rate, sound is not None):
                 partial = target.with_suffix(".part")
                 subprocess.run(command(args.ffmpeg, source, sound, rate, partial), check=True)
-                made = float(video(probe(args.ffprobe, partial))["duration"])
-                if abs(made - seconds) > .1:
-                    raise SystemExit(f"{target.name}: {made:.3f} s, the film has {seconds:.3f} s")
+                if not usable(args.ffprobe, partial, seconds, rate, sound is not None):
+                    raise SystemExit(f"{target.name}: incompatible streams or timing, expected {seconds:.3f} s at {rate} fps")
                 partial.replace(target)
             size = target.stat().st_size
             total += size
