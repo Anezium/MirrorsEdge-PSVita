@@ -4,7 +4,7 @@ import io
 import unittest
 from unittest.mock import patch
 
-from test_user_setup import Setup, detect, transfer
+from test_user_setup import Setup, app, detect, transfer
 from tools.user_setup import manifest
 import install
 
@@ -23,6 +23,12 @@ MUTANTS = [
     ('shrink_manifest', install, 'loader_order', 'if not zone:', 'if True:'),
     ('once_conflict', manifest, 'retained', 'shipped(files,', 'shipped(dict.fromkeys(files),'),
     ('shrink_manifest', transfer, 'shrink', 'write_manifest(stage, kept)', 'write_manifest(stage, files)'),
+    ('shrink_confirmation', app, 'request_shrink', 'if messagebox.askyesno', 'if not messagebox.askyesno'),
+    ('shrink_interrupted', transfer, 'shrink', 'if dry_run:', 'if False:'),
+    ('shrink_recovery_preserves_unknown', transfer, 'recover', 'digest(backup) != files[name]', 'False'),
+    ('upgrade_usb', transfer, 'prune_previous', 'delete(name)', 'pass'),
+    ('upgrade_changed', transfer, 'prune_previous', 'actual != expected or ', ''),
+    ('upgrade_ftp', transfer, 'prune_previous', 'keeper not in verified', 'False'),
 ]
 
 

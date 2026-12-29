@@ -32,7 +32,7 @@ Setup checks the complete cook first. It then keeps the first copy of each repea
 
 ### Shrink existing v0.0.3 data
 
-You can reclaim about 20 GB on a full campaign without running the converters again. Close the game and any transfer tools. In **Output**, select the folder containing `data/MirrorsEdge/setup.manifest.json` or the root of the mounted VitaShell USB drive. Click **Shrink existing data (~20 GB saved)**. The button applies the cleanup to that location immediately. If you have both a PC copy and a card copy, run it once on each before transferring again.
+You can reclaim about 20 GB on a full campaign without running the converters again. Close the game and any transfer tools. In **Output**, select the folder containing `data/MirrorsEdge/setup.manifest.json` or the root of the mounted VitaShell USB drive. Click **Shrink existing data (~20 GB saved)**. Check the path in the confirmation window before choosing **Yes**. Shrink deletes duplicate `.upk` files with identical SHA-256 hashes. Back up your saves and data first or be prepared to convert again after an interruption.
 
 To preview the file count and space savings, run the first command below. Replace the example folder with your own output folder or drive root.
 
@@ -42,7 +42,7 @@ To preview the file count and space savings, run the first command below. Replac
 .\ME-Setup.exe --cli verify --output "D:\ux0_data_ready"
 ```
 
-Both modes read and verify the data, which can take several minutes over USB. Leave the drive connected until Setup finishes. A hash mismatch stops cleanup before deletion. Setup updates the manifest and any existing transfer receipt, leaves saves alone and reports zero removals on a second run.
+Both modes read and verify the data, which can take about 15–35 minutes over USB depending on the amount of data and drive speed. Leave the drive connected until Setup finishes. If disconnected, reconnect the same drive and run **Shrink existing data** again to recover the interrupted operation. A preview never changes files. Setup updates the manifest and any existing transfer receipt, leaves saves alone and reports zero removals on a second run.
 
 ## Install the application
 
@@ -60,7 +60,7 @@ Close the game before transferring. ME-Setup copies `data/MirrorsEdge/` to `ux0:
 - **Wi-Fi** — Connect to VitaShell as described above, then select **Send data via FTP**.
 - **SD card or phone** — Select **Open output folder** and merge **data** into the root of **ux0**. Never replace whole directories. Manual copies bypass automatic transfer checks.
 
-After an interruption, repeat the same transfer. Setup can resume partial files after verifying the existing bytes. It removes an obsolete developer `build.receipt` and writes `setup.receipt` last. It leaves older chapters and languages in place.
+After an interruption, repeat the same transfer. Setup can resume partial files after verifying the existing bytes. It removes an obsolete developer `build.receipt` and writes `setup.receipt` last. When you transfer reduced data over an older installation, Setup checks both copies on the card by SHA-256 before deleting duplicates listed in the old manifest. This can take longer over FTP. It leaves older chapters and languages in place.
 
 USB reads files back and compares save hashes before and after the transfer. FTP checks new uploads, then uses the previous receipt and file sizes to skip unchanged files. To detect damage that leaves a file’s size unchanged, run `verify` over USB.
 

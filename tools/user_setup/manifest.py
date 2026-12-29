@@ -73,11 +73,15 @@ def retained(files):
     return {name: files[name] for name in names}
 
 
+def manifest_text(files):
+    return json.dumps({'files': files}, sort_keys=True, indent=2) + '\n'
+
+
 def write_manifest(root, files):
     path = plain(root / MANIFEST)
     if path.exists() and path.stat().st_nlink != 1:
         raise ValueError(str(path))
-    path.write_text(json.dumps({'files': files}, sort_keys=True, indent=2) + '\n', encoding='utf-8')
+    path.write_text(manifest_text(files), encoding='utf-8')
 
 
 def publish(root):
@@ -90,22 +94,38 @@ def publish(root):
     return verify(root)
 
 
-def verify(root, exact=True, cancel_event=None, callback=None, snapshots=None, allow_saves=False):
+def manifest_path(root):
     path = checked(root, MANIFEST)
-    data = json.loads(path.read_text(encoding='utf-8'))
+    if not path.is_file():
+        raise ValueError(f'{MANIFEST} missing. Select the USB drive root or output folder containing '
+                         'data/MirrorsEdge/, not data/MirrorsEdge itself. '
+                         'Choisissez la racine du lecteur USB ou du dossier de sortie contenant '
+                         'data/MirrorsEdge/, pas le sous-dossier lui-même.')
+    return path
+
+
+def parse_manifest(raw):
+    data = json.loads(raw)
     files = data.get('files') if isinstance(data, dict) else None
     if not isinstance(files, dict) or not files:
-        raise ValueError(str(path))
+        raise ValueError(MANIFEST)
     if len({n.casefold() for n in files}) != len(files):
-        raise ValueError(f'Duplicate / doublon — {path}')
+        raise ValueError(f'Duplicate / doublon — {MANIFEST}')
+    for name, sha in files.items():
+        safe(name)
+        if not isinstance(sha, str) or not re.fullmatch('[a-f0-9]{64}', sha):
+            raise ValueError(name)
+    return files
+
+
+def verify(root, exact=True, cancel_event=None, callback=None, snapshots=None, allow_saves=False):
+    path = manifest_path(root)
+    files = parse_manifest(path.read_bytes())
     for i, (name, sha) in enumerate(files.items()):
         if callback and (not i or 100 * i // len(files) != 100 * (i - 1) // len(files)):
             callback(i, len(files), f'SHA-256 — {name}', 100 * i // len(files))
         if cancel_event and cancel_event.is_set():
             raise InterruptedError('Cancelled / annulé')
-        safe(name)
-        if not isinstance(sha, str) or not re.fullmatch('[a-f0-9]{64}', sha):
-            raise ValueError(name)
         source = checked(root, name)
         if snapshots is not None and name.lower().endswith('.upk'):
             snapshots[name] = signature(source)

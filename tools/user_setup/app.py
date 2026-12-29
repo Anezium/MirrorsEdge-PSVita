@@ -150,6 +150,20 @@ def display(result, lang):
         print(f'{i}. {label}')
 
 
+def request_shrink(output, language, start, update, cancel):
+    from tkinter import messagebox
+    path = Path(output).expanduser().resolve()
+    title = tr(language, 'Shrink existing data?', 'Réduire les données existantes ?')
+    warning = tr(language,
+                 'Shrink deletes duplicate .upk files with identical SHA-256 hashes. '
+                 'Keep a backup of your saves and data or be ready to convert again if interrupted.',
+                 'Cette opération supprime les doublons .upk dont les empreintes SHA-256 sont identiques. '
+                 'Gardez une copie de sauvegarde de vos parties et données ou soyez prêt à relancer '
+                 'la conversion en cas de coupure.')
+    if messagebox.askyesno(title, f'{path}\n\n{warning}', default='no', icon='warning'):
+        start(lambda: savings(transfer.shrink(path, callback=update, cancel_event=cancel), language))
+
+
 def gui(args):
     try:
         import tkinter as tk
@@ -252,8 +266,7 @@ def gui(args):
         start(lambda: pipeline.cook(*paths, **options)['output'])
 
     def shrink():
-        path, language = Path(output.get()), lang.get()
-        start(lambda: savings(transfer.shrink(path, callback=update, cancel_event=cancel), language))
+        request_shrink(output.get(), lang.get(), start, update, cancel)
 
     def send(mode):
         src, address = Path(output.get()), ftp.get()

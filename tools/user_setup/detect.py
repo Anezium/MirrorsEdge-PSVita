@@ -145,6 +145,6 @@ def validate(game, output, lang='en', required=None, chapters='all'):
     needed = required if required is not None else peak
     if free < needed:
         errors.append(tr(lang, 'Insufficient PC space', 'Espace PC insuffisant')
-                      + f' ({free / 1e9:.1f} < {needed / 1e9:.1f} GB)')
+                      + f" ({free / 1e9:.1f} < {needed / 1e9:.1f} {tr(lang, 'GB', 'Go')})")
     return dict(ok=not errors, game=str(game), text_langs=texts, voice_langs=voices,
                 free_bytes=free, required_bytes=needed, vita_bytes=vita, mirror_bytes=size, errors=errors)

@@ -195,6 +195,154 @@ class Setup(unittest.TestCase):
         self.assertEqual(original, {p: p.read_bytes() for p in self.dest.rglob('*') if p.is_file()})
         self.assertEqual(transfer.shrink(self.usb)['files'], 2)
 
+    def test_shrink_confirmation(self):
+        for lang, word in [('en', 'backup'), ('fr', 'sauvegarde')]:
+            for answer in (False, True):
+                with patch('tkinter.messagebox.askyesno', return_value=answer) as ask, \
+                        patch.object(transfer, 'shrink', return_value=dict(files=0, bytes=0, dry_run=False)) as run:
+                    app.request_shrink(self.output / 'test/..', lang, lambda job: job(), None, None)
+                    ask.assert_called_once()
+                    for text in (str(self.output), 'SHA-256', '.upk', word):
+                        self.assertIn(text, ask.call_args.args[1])
+                    self.assertEqual(run.call_count, int(answer))
+                    if answer:
+                        self.assertEqual(run.call_args.args[0], self.output)
+
+    def test_shrink_missing(self):
+        for action in (transfer.shrink, lambda root: verify(root / 'data/MirrorsEdge')):
+            with self.assertRaisesRegex(ValueError, 'setup.manifest.json.*USB.*data/MirrorsEdge.*racine'):
+                action(self.src)
+        with patch.object(detect, 'free_space', return_value=1):
+            self.assertIn(' Go)', detect.validate(self.game, self.output, 'fr')['errors'][-1])
+
+    def test_shrink_interrupted(self):
+        # Kill the child after an actual rename, bypassing all finally/atexit handlers.
+        self.legacy()
+        for stop in ('0', MANIFEST + '.old', RECEIPT + '.old', RECEIPT):
+            with self.subTest(stop=stop):
+                root = self.usb / stop
+                (root / 'app').mkdir(parents=True)
+                transfer.local(self.output, root)
+                folder = root / 'data/MirrorsEdge'
+                save = put(folder / 'save/slot', b'keep')
+                script = """
+import os, sys
+from pathlib import Path
+from tools.user_setup import transfer
+rename = Path.rename
+def crash(source, target):
+    result = rename(source, target)
+    if target.name == sys.argv[2]:
+        os._exit(79)
+    return result
+Path.rename = crash
+transfer.shrink(sys.argv[1])
+"""
+                run = subprocess.run([sys.executable, '-c', script, root, stop], cwd=ROOT)
+                self.assertEqual(run.returncode, 79)
+                before = {p: p.read_bytes() for p in folder.rglob('*') if p.is_file()}
+                with self.assertRaisesRegex(ValueError, 'shrink'):
+                    transfer.shrink(root, dry_run=True)
+                self.assertEqual(before, {p: p.read_bytes() for p in folder.rglob('*') if p.is_file()})
+                transfer.shrink(root)
+                self.assertEqual(len(transfer.verified_output(folder)), 2)
+                self.assertFalse(list(folder.glob('.shrink-*')))
+                self.assertEqual(save.read_bytes(), b'keep')
+
+    def test_shrink_recovery_preserves_unknown(self):
+        self.legacy()
+        stage = self.src / '.shrink-manual'
+        unique = put(stage / '0', b'unique')
+        (self.src / 'sp01b/E1/plain/a.upk').unlink()
+        with self.assertRaises(ValueError):
+            transfer.shrink(self.output)
+        self.assertTrue(unique.is_file())
+        self.assertEqual(unique.read_bytes(), b'unique')
+
+    def test_shrink_interrupted_preparation(self):
+        self.legacy()
+        stage = self.src / '.shrink-before-move'
+        put(stage / MANIFEST, b'{')
+        self.assertEqual(transfer.shrink(self.output)['files'], 2)
+        self.assertFalse(stage.exists())
+
+    def test_shrink_foreign_receipt(self):
+        self.legacy()
+        stage = self.src / '.shrink-unknown'
+        other = put(stage / (RECEIPT + '.old'), b'unrelated')
+        with self.assertRaises(ValueError):
+            transfer.shrink(self.output)
+        self.assertEqual(other.read_bytes(), b'unrelated')
+        self.assertFalse((self.src / RECEIPT).exists())
+
+    def test_upgrade_usb(self):
+        self.legacy()
+        (self.usb / 'app').mkdir(parents=True)
+        transfer.local(self.output, self.usb)
+        (self.dest / RECEIPT).unlink()  # manual install or interrupted transfer
+        other = put(self.dest / 'sp02/L9/plain/a.upk', b'defg')
+        save = put(self.dest / 'save/slot', b'save')
+        transfer.shrink(self.output)
+        self.assertEqual(transfer.local(self.output, self.usb)['bytes'], 0)
+        self.assertFalse((self.dest / 'sp01b/E1/plain/a.upk').exists())
+        self.assertFalse((self.dest / 'sp02/L0/plain/a.upk').exists())
+        self.assertEqual(transfer.verified_output(self.dest), verify(self.src))
+        self.assertEqual(other.read_bytes(), b'defg')
+        self.assertEqual(save.read_bytes(), b'save')
+
+    def test_upgrade_partial(self):
+        self.legacy()
+        (self.usb / 'app').mkdir(parents=True)
+        transfer.local(self.output, self.usb)
+        for name in ('sp02/E2/plain/a.upk', 'sp02/L0/plain/a.upk'):
+            (self.src / name).unlink()
+        publish(self.src)
+        transfer.local(self.output, self.usb)
+        self.assertFalse((self.dest / 'sp01b/E1/plain/a.upk').exists())
+        for name in ('sp02/E2/plain/a.upk', 'sp02/L0/plain/a.upk'):
+            self.assertEqual((self.dest / name).read_bytes(), b'defg')
+
+    def test_upgrade_changed(self):
+        self.legacy()
+        (self.usb / 'app').mkdir(parents=True)
+        transfer.local(self.output, self.usb)
+        transfer.shrink(self.output)
+        unique = put(self.dest / 'sp02/L0/plain/a.upk', b'edit')
+        with self.assertRaisesRegex(ValueError, 'SHA-256'):
+            transfer.local(self.output, self.usb)
+        self.assertEqual(unique.read_bytes(), b'edit')
+        self.assertEqual(len(json.loads((self.dest / MANIFEST).read_bytes())['files']), 4)
+        unique.write_bytes(b'defg')
+        transfer.local(self.output, self.usb)
+        self.assertFalse(unique.exists())
+
+    def test_upgrade_ftp(self):
+        self.legacy()
+        prefix = 'ux0:/data/MirrorsEdge/'
+        with socketserver.TCPServer(('127.0.0.1', 0), Handler) as server:
+            server.files, server.writes = {}, []
+            address = '%s:%d' % server.server_address
+            thread = threading.Thread(target=server.serve_forever, args=(.03,))
+            thread.start()
+            try:
+                transfer.ftp(self.output, address)
+                transfer.shrink(self.output)
+                keeper = prefix + 'sp01b/E3/plain/a.upk'
+                duplicate = prefix + 'sp01b/E1/plain/a.upk'
+                server.files[keeper] = b'bad'  # same size and valid receipt
+                with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                    transfer.ftp(self.output, address)
+                self.assertEqual(server.files[duplicate], b'abc')
+                server.files[keeper] = b'abc'
+                transfer.ftp(self.output, address)
+                self.assertNotIn(duplicate, server.files)
+                self.assertNotIn(prefix + 'sp02/L0/plain/a.upk', server.files)
+                self.assertEqual(server.files[keeper], b'abc')
+                self.assertEqual(server.files[prefix + RECEIPT], transfer.receipt(self.src, verify(self.src)))
+            finally:
+                server.shutdown()
+                thread.join(2)
+
     def test_shrink_changed_or_cancelled(self):
         index = self.legacy()
         original = index.read_bytes()
@@ -203,9 +351,11 @@ class Setup(unittest.TestCase):
             transfer.shrink(self.output, callback=lambda *_: event.set(), cancel_event=event)
         self.assertEqual(len(verify(self.src)), 4)
 
+        first = next(iter(json.loads(original)['files']))
+
         def changed(i, *_):
             if i == 2:
-                put(self.src / 'sp01b/E3/plain/a.upk', b'changed during verification')
+                put(self.src / first, b'changed during verification')
 
         with self.assertRaisesRegex(ValueError, 'Changed'):
             transfer.shrink(self.output, callback=changed)
