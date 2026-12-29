@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="media/livearea-banner.png" alt="Mirror's Edge PS Vita LiveArea" width="760" />
+  <img src="media/cover.png" alt="Mirror's Edge — PlayStation Vita" width="800" />
 </p>
 
 <h1 align="center">Mirror's Edge — PlayStation Vita Port</h1>
@@ -13,7 +13,12 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue?style=for-the-badge" alt="License — GPLv3" /></a>
 </p>
 
-Follow Faith from her first rooftop jump in *Edge* to the top of *The Shard* on **PlayStation Vita**. This unofficial port of **Mirror's Edge (2008)** by **Anezium** targets **30 FPS** at the Vita's native **960×544** resolution.
+<p align="center">
+  <a href="https://ko-fi.com/anezium" target="_blank"><img src="https://img.shields.io/badge/Support%20on-Ko--fi-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white" alt="Support on Ko-fi" /></a>
+  <a href="https://github.com/sponsors/Anezium" target="_blank"><img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub" /></a>
+</p>
+
+Follow Faith from her first rooftop jump in *Edge* to the top of *The Shard* on **PlayStation Vita**. This unofficial port of **Mirror's Edge (2008)** targets **30 FPS** at the Vita's native **960×544** resolution.
 
 > [!IMPORTANT]
 > **Powered by VitaUE3**
@@ -25,7 +30,7 @@ Follow Faith from her first rooftop jump in *Edge* to the top of *The Shard* on 
   <a href="#controls">Controls</a> ·
   <a href="#known-limitations">Known Limitations</a> ·
   <a href="#building-from-source">Building from Source</a> ·
-  <a href="#support">Support</a>
+  <a href="#credits--licensing">Credits</a>
 </p>
 
 ---
@@ -140,7 +145,6 @@ The build produces **`build/vita/me_vita.vpk`** (title ID `MEDG00001`). Prepare 
 | Contributor or tool | Contribution |
 | :--- | :--- |
 | **DICE / Electronic Arts (EA)** | Original developer and publisher of *Mirror's Edge* |
-| **Anezium** | PS Vita port, VitaUE3 runtime and offline tools |
 | **VitaSDK** | ARM toolchain, PS Vita headers and libraries |
 | **stb_vorbis** by Sean Barrett | Vorbis audio decoding |
 | **meshoptimizer** by Arseny Kapoulkine | Mesh optimization |
@@ -154,18 +158,3 @@ The build produces **`build/vita/me_vita.vpk`** (title ID `MEDG00001`). Prepare 
 This port is free software under the **GNU General Public License v3.0**. See [LICENSE](LICENSE). Third-party components retain their respective licenses.
 
 *Mirror's Edge* and its original content belong to their respective rights holders. This project is independent of Electronic Arts and DICE and has no official endorsement.
-
----
-
-## Support
-
-This port is free and open source. If you enjoy it and want to support my PlayStation Vita ports and **VitaUE3**, you can buy me a coffee on Ko-fi or sponsor me on GitHub (completely optional).
-
-<p>
-  <a href="https://ko-fi.com/anezium" target="_blank">
-    <img height="36" style="border:0px;height:36px;" src="https://storage.ko-fi.com/cdn/kofi4.png?v=6" border="0" alt="Buy Me a Coffee at ko-fi.com" />
-  </a>
-  <a href="https://github.com/sponsors/Anezium" target="_blank">
-    <img height="36" src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub" />
-  </a>
-</p>
