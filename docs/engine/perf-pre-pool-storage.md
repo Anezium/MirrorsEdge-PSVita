@@ -129,7 +129,7 @@ and zero rounded bytes. The four HUD pages trade exactly one MiB between banks.
 The extra 256 KiB lets the final 128 KiB light span move from USER into video memory.
 Vita free counters, pixel parity and timing still require hardware measurements.
 
-## Streamed HUD follow-up on d595d4ae
+### Streamed HUD follow-up on d595d4ae
 
 The remaining 31 textures occupy 1,272,064 bytes. Add the existing 16 spare bytes.
 CDRAM rounds this to 1,310,720 bytes, USER to 1,273,856. Try uncached USER for this
