@@ -61,6 +61,7 @@ struct MeProfile {
     bool subtitles_enabled = true;
     uint8_t audio_volume = 100;  // 0..100 in steps of 10
 
+    bool check_updates = true;  // settings.sav only
     bool sp00_completed = false;
     uint8_t sp00_best_challenge = 0;
     MeChapter current_chapter = MeChapter::SP00;
@@ -119,6 +120,8 @@ void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& 
 MeSettingsFile load_me_settings(const std::string& dir, std::vector<uint8_t>& content, std::string& error);
 
 // MeProfile::chosen_language of this folder, and a new one beside the settings that are there.
+bool load_me_updates(const std::string& dir);
+bool save_me_updates(const std::string& dir, bool enabled);
 std::string load_me_language(const std::string& dir);
 void save_me_language(const std::string& dir, const std::string& code);
 

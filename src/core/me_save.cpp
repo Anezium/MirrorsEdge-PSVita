@@ -714,6 +714,21 @@ MeSettingsFile load_me_settings(const std::string& dir, std::vector<uint8_t>& co
     return found ? MeSettingsFile::Bad : MeSettingsFile::None;
 }
 
+bool load_me_updates(const std::string& dir) {
+    std::vector<uint8_t> content;
+    std::string error;
+    return load_me_settings(dir, content, error) != MeSettingsFile::Bad && settings_updates(content);
+}
+
+bool save_me_updates(const std::string& dir, bool enabled) {
+    std::vector<uint8_t> content;
+    std::string error;
+    if (load_me_settings(dir, content, error) == MeSettingsFile::Bad || !set_settings_updates(content, enabled))
+        return false;
+    if (!content.empty()) save_me_settings_later(dir, content);
+    return true;
+}
+
 std::string load_me_language(const std::string& dir) {
     std::vector<uint8_t> content;
     std::string error;

@@ -27,14 +27,14 @@ void put_word(std::vector<uint8_t>& content, size_t at, uint32_t value) {
     for (int i = 0; i < 4; ++i) content[at + size_t(i)] = uint8_t(value >> (8 * i));
 }
 // False: not the settings of the game.
-bool find(const std::vector<uint8_t>& content, Record& found) {
+bool find(const std::vector<uint8_t>& content, Record& found, uint32_t id) {
     if (content.size() < 4) return false;
     size_t at = 4;
     for (uint32_t left = word(content, 0); left; --left) {
         if (content.size() - at < 12) return false;
         const uint32_t type = word(content, at + 4), size = type == kText || type == kBlock ? word(content, at + 8) : 4;
         if (size > content.size() - at - 12) return false;
-        const Record record{at, at + 12 + size, word(content, at) == uint32_t(kMeLanguageSetting) && type == kText};
+        const Record record{at, at + 12 + size, word(content, at) == id && type == kText};
         if (record.ours) found = record;
         at = record.end;
     }
@@ -144,17 +144,17 @@ std::string me_missing_voices(const std::string& root, const std::string& chapte
 
 std::string settings_language(const std::vector<uint8_t>& content) {
     Record found;
-    if (!find(content, found) || !found.ours) return {};
+    if (!find(content, found, kMeLanguageSetting) || !found.ours) return {};
     return {content.begin() + ptrdiff_t(found.at + 12), content.begin() + ptrdiff_t(found.end)};
 }
 
-void set_settings_language(std::vector<uint8_t>& content, const std::string& code) {
+static bool set_text(std::vector<uint8_t>& content, uint32_t id, const std::string& code) {
     if (content.empty()) {
-        if (code.empty()) return;
+        if (code.empty()) return true;
         content.assign(4, 0);
     }
     Record found;
-    if (!find(content, found)) return;
+    if (!find(content, found, id)) return false;
     uint32_t count = word(content, 0);
     if (found.ours) {
         content.erase(content.begin() + ptrdiff_t(found.at), content.begin() + ptrdiff_t(found.end));
@@ -163,13 +163,29 @@ void set_settings_language(std::vector<uint8_t>& content, const std::string& cod
     if (!code.empty()) {
         const size_t at = content.size();
         content.resize(at + 12);
-        put_word(content, at, uint32_t(kMeLanguageSetting));
+        put_word(content, at, id);
         put_word(content, at + 4, kText);
         put_word(content, at + 8, uint32_t(code.size()));
         content.insert(content.end(), code.begin(), code.end());
         ++count;
     }
     put_word(content, 0, count);
+    return true;
+}
+
+void set_settings_language(std::vector<uint8_t>& content, const std::string& code) {
+    set_text(content, kMeLanguageSetting, code);
+}
+
+// Missing on older cards. Only the opt-out needs a record.
+constexpr uint32_t kUpdateSetting = 0x4d455550;
+bool settings_updates(const std::vector<uint8_t>& content) {
+    Record found;
+    return content.empty() || (find(content, found, kUpdateSetting) && !found.ours);
+}
+
+bool set_settings_updates(std::vector<uint8_t>& content, bool enabled) {
+    return set_text(content, kUpdateSetting, enabled ? "" : "off");
 }
 
 }  // namespace amr
