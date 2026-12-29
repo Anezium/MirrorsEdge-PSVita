@@ -1466,7 +1466,7 @@ private:
     bool mark_brightens_ = false;
     // Those that add light: their own sheet, and one draw each because their light goes with the eye.
     Texture shine_texture_;
-    std::vector<MarkShine> shines_;
+    MeMarkDraw::Shines shines_;
     float shine_gain_ = 0;
     void draw_marks(const float wvp[16], float znear);
     void draw_shines(const float wvp[16], const Camera& camera);

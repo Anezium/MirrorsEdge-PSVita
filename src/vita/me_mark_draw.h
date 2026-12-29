@@ -30,6 +30,26 @@ public:
     static constexpr size_t kCorners = 4096;
     static constexpr size_t kMaxShines = kCorners / 3;  // every visible mark has at least one triangle
 
+    // Separate storage for the game thread and the renderer. Only prepare()
+    // can allocate. Both lists have room for a full bank of triangles.
+    class Shines {
+    public:
+        void prepare() { entries_.resize(kMaxShines); clear(); }
+        void clear() { count_ = 0; }
+        bool append(const MarkShine& one) {
+            if (count_ == entries_.size()) return false;
+            entries_[count_++] = one;
+            return true;
+        }
+        size_t size() const { return count_; }
+        bool empty() const { return !count_; }
+        auto begin() const { return entries_.begin(); }
+        auto end() const { return begin() + count_; }
+    private:
+        std::vector<MarkShine> entries_;
+        size_t count_ = 0;
+    };
+
     // marks.tsv: `sheet`, the cells of a row, 1 when it brightens; `shines`, the cells of a row of the other sheet and its
     // light; then the path of a material and its cell, and the power of one that shines.
     // False without it, with the reason. The cells go to the world.
@@ -43,14 +63,15 @@ public:
     bool brightens() const { return brightens_; }
     float shine_gain() const { return shine_gain_; }  // 0 without a sheet of light
     size_t plain() const { return hidden_ ? 0 : plain_; }  // the corners that multiply; the shining ones follow
-    const std::vector<MarkShine>& shines() const { return shines_; }
-    size_t corners() const { return hidden_ ? 0 : now_.size(); }
+    const Shines& shines() const { return shines_; }
+    size_t corners() const { return hidden_ ? 0 : corners_; }
     size_t left_out() const { return left_out_; }  // marks without room
 
 private:
     static constexpr int32_t kShines = 1 << 16;  // added to the cell of a picture on the sheet of light
     std::vector<SceneVertex> now_;
-    std::vector<MarkShine> shines_;
+    size_t corners_ = 0;
+    Shines shines_;
     std::vector<float> powers_;
     size_t plain_ = 0;
     float shine_gain_ = 0;

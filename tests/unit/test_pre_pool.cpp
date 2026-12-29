@@ -43,6 +43,27 @@ TEST(pre_pool_hud_large_pages_keep_the_small_textures_in_video) {
     CHECK_EQ(2 * depth_bytes(960, 544) - pages.used, 3129344u);
 }
 
+TEST(pre_pool_shines_fit_a_full_vertex_bank_and_reset) {
+    MeMarkDraw::Shines shines;
+    CHECK(!shines.append({}));
+    shines.prepare();
+    for (size_t i = 0; i < MeMarkDraw::kCorners / 3; ++i)
+        CHECK(shines.append({uint16_t(i * 3), 3}));
+    CHECK(!shines.append({}));
+    CHECK_EQ(shines.size(), 1365u);
+    size_t corner = 0;
+    for (const auto& one : shines) {
+        CHECK_EQ(one.first, corner);
+        corner += one.count;
+    }
+    CHECK_EQ(corner, 4095u);
+    shines.clear();
+    CHECK(shines.empty());
+    CHECK(shines.append({42, 3}));
+    CHECK_EQ(shines.begin()->first, 42u);
+    CHECK_EQ(shines.end() - shines.begin(), 1);
+}
+
 TEST(pre_pool_mark_owner_rollback_reload_and_shutdown) {
     struct Block { int uid = -1; uint8_t* base = nullptr; size_t size = 0; } block;
     int live = 0;

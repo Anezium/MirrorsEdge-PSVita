@@ -40,9 +40,11 @@ at relative offsets 0 and 98,304. The 8,192 bytes of indices start at 196,608.
 The last byte is at 331,023. The HUD pages start at 2,179,072 in serial mode and
 4,358,144 in pipeline mode. The HUD retires pending GPU reads before a reload or shutdown.
 Only the block owners unmap or free memory. A failed sheet upload releases its UID and
-restores the byte counter. The capture and draw lists reserve space at load time for
-4,096 corners and at most 1,365 shining marks (at least one triangle each). That costs up to 185,664 bytes of
-capacity in the existing newlib heap across both lists and the corners.
+restores the byte counter. At load time the game allocates space for 4,096 corners
+and two lists of up to 1,365 shining marks (at least one triangle each). This uses
+up to 185,664 bytes in the existing newlib heap. Capture and submission change
+only the active counts and the entries. Reserving a vector and appending to it
+had left allocation branches in the ARM code even when the data always fit.
 
 ## Proof
 The following audit counts app-owned graphics allocations live before `before_pools`.

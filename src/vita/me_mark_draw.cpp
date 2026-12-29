@@ -77,8 +77,8 @@ bool MeMarkDraw::load(World& w, const std::string& dir, std::string& error) {
         }
     }
     if (!cells) return error = "marks.tsv names no picture", false;
-    now_.reserve(kCorners);
-    if (shine_gain_ > 0) shines_.reserve(kMaxShines);
+    now_.resize(kCorners);
+    if (shine_gain_ > 0) shines_.prepare();
     return true;
 }
 
@@ -88,7 +88,7 @@ void MeMarkDraw::capture(const World& w) {
     if (!marks || revision_ == marks->revision()) return;
     revision_ = marks->revision();
     ++serial_;
-    now_.clear();
+    corners_ = 0;
     left_out_ = 0;
     shines_.clear();
     // The factors multiply and the lights add, so the order does not show. It says who stays without room.
@@ -97,13 +97,16 @@ void MeMarkDraw::capture(const World& w) {
         const float cell = 1.f / float(across);
         for (auto* mark = marks->newest(); mark; mark = marks->older(*mark)) {
             if (mark->picture < 0 || !mark->shown || (mark->picture >= kShines) != light) continue;
-            if (now_.size() + mark->corners.size() > kCorners) {
+            if (mark->corners.size() > now_.size() - corners_) {
                 ++left_out_;
                 continue;
             }
             const int place = mark->picture % kShines;
             const float left = float(place % across), top = float(place / across);
-            if (light) shines_.push_back(shine_of(*mark, now_.size(), powers_[size_t(place)]));
+            if (light && !shines_.append(shine_of(*mark, corners_, powers_[size_t(place)]))) {
+                ++left_out_;
+                continue;
+            }
             for (const auto& c : mark->corners) {
                 SceneVertex v;
                 v.x = c.at.x, v.y = c.at.y, v.z = c.at.z;
@@ -111,18 +114,18 @@ void MeMarkDraw::capture(const World& w) {
                 v.v = float_to_half((top + std::min(1.f, std::max(0.f, c.v))) * cell);
                 static const uint16_t white[4] = {0x3C00, 0x3C00, 0x3C00, 0x3C00};
                 std::memcpy(&v.nx, white, sizeof white);
-                now_.push_back(v);
+                now_[corners_++] = v;
             }
         }
-        if (!light) plain_ = now_.size();
+        if (!light) plain_ = corners_;
     }
 }
 
 size_t MeMarkDraw::write(unsigned bank, SceneVertex* out) {
     if (hidden_ || !out) return 0;
-    if (bank_serial_[bank & 1] != serial_ && !now_.empty()) std::memcpy(out, now_.data(), now_.size() * sizeof(SceneVertex));
+    if (bank_serial_[bank & 1] != serial_ && corners_) std::memcpy(out, now_.data(), corners_ * sizeof(SceneVertex));
     bank_serial_[bank & 1] = serial_;
-    return now_.size();
+    return corners_;
 }
 
 }  // namespace amr::vita

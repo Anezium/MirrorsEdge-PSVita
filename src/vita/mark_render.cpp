@@ -53,7 +53,7 @@ bool Renderer::upload_marks(const std::string& texture_dir, const MeMarkDraw& ma
         }
     }
     if (plan.bytes > plan.shine) {
-        shines_.reserve(MeMarkDraw::kMaxShines);
+        shines_.prepare();
         TextureData glow;
         auto* dst = static_cast<uint8_t*>(mark_tex_mem_.base) + plan.shine;
         if (read_vita_texture(light_file, &glow, &why) &&
@@ -77,8 +77,9 @@ bool Renderer::upload_marks(const std::string& texture_dir, const MeMarkDraw& ma
 
 void Renderer::set_marks(unsigned bank, const MeMarkDraw& marks) {
     mark_bank_ = bank & 1, mark_corners_ = marks.plain();
-    if (marks.corners() && shine_gain_ > 0) shines_ = marks.shines();
-    else shines_.clear();
+    shines_.clear();
+    if (marks.corners() && shine_gain_ > 0)
+        for (const auto& one : marks.shines()) shines_.append(one);
 }
 
 // After the glass that they lie on.
