@@ -1,0 +1,319 @@
+"""Player commands and optional Tk front end."""
+import argparse
+import json
+import os
+from pathlib import Path
+import queue
+import subprocess
+import sys
+import threading
+
+from . import APP_DATA, tr
+from . import detect, pipeline, transfer
+from .manifest import checked, verify
+
+DEFAULT_OUTPUT = Path.home() / 'ux0_data_ready'
+DEFAULT_TOOLS = (Path(sys.executable).parent if getattr(sys, 'frozen', False) else Path.cwd()) / 'cook-tools'
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        if self.as_json:
+            print(json.dumps(dict(ok=False, error=message)))
+            self.exit(2)
+        super().error(message)
+
+
+def find_game(game, lang):
+    if game:
+        return game
+    options = detect.find()
+    if len(options) == 1:
+        return next(iter(options))
+    raise ValueError(tr(lang, 'Select an installation with --game', 'Sélectionnez une installation avec --game')
+                     + ' — ' + ', '.join(map(str, options)))
+
+
+def execute(a):
+    t = lambda en, fr: tr(a.lang, en, fr)
+
+    def report(step, total, label, pct):
+        if not a.json:
+            print(f'[{step}/{total}] {pct}%  {label}', file=sys.stderr, flush=True)
+
+    if a.action == 'detect':
+        games = {a.game: 'PC'} if a.game else detect.find()
+        results = [dict(detect.validate(p, a.output, a.lang), store=store) for p, store in games.items()]
+        if not results:
+            raise ValueError(t('Game not found. Use --game.', 'Jeu introuvable. Utilisez --game.'))
+        return dict(ok=any(r['ok'] for r in results), installations=results)
+    if a.action in ('plan', 'cook'):
+        return pipeline.cook(find_game(a.game, a.lang), a.output, a.tools_dir, text_langs=a.text_langs,
+                             voice_langs=a.voice_langs, chapters=a.chapters, lang=a.lang,
+                             dry_run=a.action == 'plan' or a.dry_run, callback=report)
+    if a.action == 'verify':
+        folder = checked(a.output.resolve(), APP_DATA)
+        files = verify(folder, exact=not (folder / transfer.RECEIPT).is_file())
+        if (folder / transfer.RECEIPT).exists():
+            if checked(folder, transfer.RECEIPT).read_bytes() != transfer.receipt(folder, files):
+                raise ValueError('SHA-256 — ' + transfer.RECEIPT)
+        return dict(ok=True, files=len(files), output=str(folder))
+    if sum(bool(x) for x in (a.usb, a.ftp, a.export_dir)) != 1 or (a.vpk and not a.ftp):
+        raise ValueError(t('Select one destination. VPK requires FTP.', 'Choisissez une destination. VPK exige FTP.'))
+    if a.ftp:
+        return transfer.ftp(a.output, a.ftp, a.vpk, callback=report)
+    return transfer.local(a.output, a.usb or a.export_dir, usb=bool(a.usb), callback=report)
+
+
+def main(argv=None):
+    parser = Parser(prog='python3 -m tools.user_setup', allow_abbrev=False,
+        description='Mirror’s Edge • PS Vita | Choose a command / Choisissez une commande',
+        epilog='detect --game PATH | plan --chapters base | cook --tools-dir PATH | transfer --usb PATH | verify')
+    parser.add_argument('action', nargs='?', choices=['detect', 'plan', 'cook', 'transfer', 'verify'])
+    parser.add_argument('--lang', choices=['en', 'fr'], default='en')
+    for key in ('cli', 'json', 'dry-run'):
+        parser.add_argument('--' + key, action='store_true')
+    parser.add_argument('--game', type=Path)
+    parser.add_argument('--output', type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument('--tools-dir', type=Path, default=DEFAULT_TOOLS)
+    parser.add_argument('--text-langs', default='', metavar='INT,FRA')
+    parser.add_argument('--voice-langs', default='', metavar='INT,FRA')
+    parser.add_argument('--chapters', default='all', metavar='all|base|sp02,sp03')
+    parser.add_argument('--usb', nargs='?', const='auto', metavar='MOUNT')
+    parser.add_argument('--ftp', metavar='IP:1337')
+    parser.add_argument('--vpk', type=Path)
+    parser.add_argument('--export-dir', type=Path)
+    parser.as_json = '--json' in (sys.argv[1:] if argv is None else argv)
+    a = parser.parse_args(argv)
+    if not a.action:
+        if a.json:
+            parser.error('detect | plan | cook | transfer | verify')
+        if not a.cli and not a.json and gui(a):
+            return 0
+        parser.print_help()
+        return 0
+    try:
+        if a.dry_run and a.action not in ('cook', 'plan'):
+            raise ValueError('--dry-run (plan | cook)')
+        result = execute(a)
+    except (KeyboardInterrupt, InterruptedError):
+        result = dict(ok=False, error=tr(a.lang, 'Cancelled', 'Annulé'), cancelled=True)
+    except Exception as exc:
+        result = dict(ok=False, error=str(exc))
+    result['message'] = (tr(a.lang, 'Success', 'Succès') if result['ok'] else tr(a.lang, 'Failed', 'Échec'))
+    if a.json:
+        print(json.dumps(result))
+    else:
+        display(result, a.lang)
+    return 0 if result['ok'] else 130 if result.get('cancelled') else 1
+
+
+def display(result, lang):
+    print(result['message'])
+    if 'error' in result:
+        print(result['error'])
+    for row in result.get('installations', []):
+        print(f"{row['store']}   {row['game']}")
+        print(tr(lang, 'Text', 'Textes'), ', '.join(row['text_langs']))
+        print(tr(lang, 'Voice', 'Voix'), ', '.join(row['voice_langs']))
+        print(tr(lang, 'Free / estimated (GiB)', 'Libre / estimation (Gio)'),
+              f"{row['free_bytes'] / 2**30:.1f} / {row['required_bytes'] / 2**30:.1f}")
+        for error in row['errors']:
+            print(error)
+    for key, en, fr in [('output', 'Output', 'Sortie'), ('text_langs', 'Text', 'Textes'),
+                        ('voice_langs', 'Voice', 'Voix'), ('chapters', 'Chapters', 'Chapitres'),
+                        ('tools', 'Required tools', 'Outils requis'), ('files', 'Files', 'Fichiers'),
+                        ('bytes', 'Data bytes sent', 'Octets de données envoyés'), ('path', 'File', 'Fichier')]:
+        if key in result:
+            value = result[key]
+            print(tr(lang, en, fr), ', '.join(value) if isinstance(value, list) else value)
+    for i, label in enumerate(result.get('steps', []), 1):
+        print(f'{i}. {label}')
+
+
+def gui(args):
+    try:
+        import tkinter as tk
+        from tkinter import filedialog, ttk
+    except ImportError:
+        return False
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        return False
+    root.title('Mirror’s Edge   /   PS Vita')
+    root.columnconfigure(0, weight=1)
+    root.minsize(630, 545)
+    lang = tk.StringVar(value=args.lang)
+    game = tk.StringVar(value=str(args.game or ''))
+    output = tk.StringVar(value=str(args.output))
+    tools = tk.StringVar(value=str(args.tools_dir))
+    texts, voices = tk.StringVar(value=args.text_langs), tk.StringVar(value=args.voice_langs)
+    chapters = tk.StringVar(value=args.chapters)
+    target, ftp = tk.StringVar(value=str(args.usb or '')), tk.StringVar(value=args.ftp or '')
+    events, cancel = queue.Queue(), threading.Event()
+    busy = False
+
+    def t(en, fr):
+        return tr(lang.get(), en, fr)
+
+    def start(job):
+        nonlocal busy
+        if busy:
+            return
+        busy = True
+        cancel.clear()
+        bar['value'] = 0
+        log.delete('1.0', 'end')
+        for widget in controls:
+            widget.state(['disabled'])
+        stop.state(['!disabled'])
+
+        def worker():
+            try:
+                events.put(('done', job()))
+            except Exception as exc:
+                events.put(('error', str(exc)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def update(i, total, label, pct):
+        events.put(('progress', (label, pct)))
+
+    def tick():
+        nonlocal busy
+        while not events.empty():
+            kind, value = events.get_nowait()
+            if kind == 'progress':
+                label, pct = value
+                bar['value'] = pct
+                log.insert('end', f'{pct}%  {label}\n')
+            else:
+                busy = False
+                for widget in controls:
+                    widget.state(['!disabled'])
+                stop.state(['disabled'])
+                if kind == 'done':
+                    bar['value'] = 100
+                    value = t('Done', 'Terminé') + ' — ' + str(value)
+                log.insert('end', value + '\n')
+            log.see('end')
+        root.after(100, tick)
+
+    def inspect():
+        try:
+            if not game.get():
+                game.set(str(find_game(None, lang.get())))
+            result = detect.validate(Path(game.get()), Path(output.get()), lang.get())
+            if not result['ok']:
+                raise ValueError('\n'.join(result['errors']))
+            store = detect.find().get(Path(result['game']), 'PC')
+            info.configure(foreground='#228044', text=store + ' ✓  ' + t('Text', 'Textes') + '  '
+                           + ', '.join(result['text_langs']) + '    ' + t('Voice', 'Voix') + '  '
+                           + ', '.join(result['voice_langs']))
+            if not texts.get():
+                texts.set(pipeline.me_languages.of_game(Path(result['game']), None))
+            if not voices.get():
+                voices.set(','.join(pipeline.me_languages.with_voices(pipeline.codes(texts.get()))))
+        except (ValueError, OSError) as exc:
+            info.configure(foreground='#ba2838', text=str(exc))
+
+    def browse(var):
+        if folder := filedialog.askdirectory():
+            var.set(folder)
+            if var == game:
+                texts.set('')
+                voices.set('')
+                inspect()
+
+    def prepare():
+        paths = Path(game.get()), Path(output.get()), Path(tools.get())
+        options = dict(text_langs=texts.get(), voice_langs=voices.get(), chapters=chapters.get(),
+                       callback=update, cancel_event=cancel, lang=lang.get())
+        start(lambda: pipeline.cook(*paths, **options)['output'])
+
+    def send(mode):
+        src, address = Path(output.get()), ftp.get()
+        opts = dict(callback=update, cancel_event=cancel)
+        unit = t('data bytes sent', 'octets de données envoyés')
+        if mode in ('ftp', 'vpk') and not address:
+            log.insert('end', t('Enter the VitaShell IP', 'Saisissez l’adresse IP de VitaShell') + '\n')
+            return
+        if mode == 'vpk':
+            path = filedialog.askopenfilename(filetypes=[('VPK', '*.vpk')])
+            if path:
+                start(lambda: transfer.ftp(src, address, path, **opts)['path'])
+        elif mode == 'ftp':
+            start(lambda: f"{transfer.ftp(src, address, **opts)['bytes']} {unit}")
+        else:
+            mount = target.get() or 'auto'
+            start(lambda: f"{transfer.local(src, mount, **opts)['bytes']} {unit}")
+
+    def open_output():
+        path = Path(output.get())
+        if not path.is_dir():
+            log.insert('end', t('Folder missing', 'Dossier absent') + '\n')
+        elif os.name == 'nt':
+            os.startfile(path)
+        else:
+            subprocess.Popen(['open' if sys.platform == 'darwin' else 'xdg-open', str(path)])
+
+    def build():
+        nonlocal info, log, bar, stop
+        for widget in root.winfo_children():
+            widget.destroy()
+        controls.clear()
+        panel = ttk.Frame(root, padding=16)
+        panel.grid(sticky='ew')
+        panel.columnconfigure(1, weight=1)
+
+        def field(row, label, variable, pick=False):
+            ttk.Label(panel, text=label).grid(row=row, column=0, sticky='w', padx=4)
+            entry = ttk.Entry(panel, textvariable=variable)
+            controls.append(entry)
+            entry.grid(row=row, column=1, columnspan=1 if pick else 2, sticky='ew', pady=3)
+            if pick:
+                button(row, 2, '…', lambda: browse(variable))
+
+        def button(row, col, label, command):
+            b = ttk.Button(panel, text=label, command=command)
+            b.grid(row=row, column=col, padx=4, pady=3, sticky='ew')
+            controls.append(b)
+            return b
+
+        button(0, 0, '1   ' + t('Detect PC game', 'Détecter le jeu PC'), inspect)
+        language = ttk.Combobox(panel, values=('en', 'fr'), state='readonly', textvariable=lang, width=5)
+        language.bind('<<ComboboxSelected>>', lambda e: build())
+        language.grid(row=0, column=2)
+        controls.append(language)
+        field(1, 'Mirror’s Edge', game, True)
+        info = ttk.Label(panel, wraplength=565)
+        info.grid(row=2, columnspan=3, sticky='w', pady=4)
+        field(3, t('Text', 'Textes') + ' (INT,FRA)', texts)
+        field(4, t('Voice', 'Voix') + ' (INT,FRA)', voices)
+        field(5, t('Chapters', 'Chapitres') + ' (base, sp02… / all)', chapters)
+        field(6, 'cook-tools', tools, True)
+        field(7, t('Output', 'Sortie'), output, True)
+        button(8, 0, '2   ' + t('Prepare', 'Préparer'), prepare)
+        bar = ttk.Progressbar(panel)
+        bar.grid(row=8, column=1, sticky='ew')
+        stop = button(8, 2, t('Cancel', 'Annuler'), cancel.set)
+        controls.remove(stop)
+        stop.state(['disabled'])
+        log = tk.Text(panel, height=6, width=56, wrap='word')
+        log.grid(row=9, columnspan=3, sticky='ew', pady=6)
+        field(10, '3   VitaShell USB', target, True)
+        button(11, 0, t('Send USB', 'Envoyer en USB'), lambda: send('usb'))
+        button(11, 1, t('Open output folder', 'Ouvrir le dossier de sortie'), open_output)
+        field(12, 'FTP (IP:1337)', ftp)
+        button(13, 0, t('Send data via FTP', 'Données par FTP'), lambda: send('ftp'))
+        button(13, 1, t('Send VPK only', 'Envoyer le VPK seul'), lambda: send('vpk'))
+        inspect()
+
+    controls = []
+    info = log = bar = stop = None
+    build()
+    tick()
+    root.protocol('WM_DELETE_WINDOW', lambda: cancel.set() if busy else root.destroy())
+    root.mainloop()
+    return True
