@@ -23,12 +23,13 @@ ICON = "sce_sys/icon0.png"
 LIVE = "sce_sys/livearea/contents/template.xml"
 
 
-def sfo(version, title="MEDG00001"):
-    keys = b"TITLE_ID\0APP_VER\0"
+def sfo(version, title="MEDG00001", attribute=12):
+    keys = b"TITLE_ID\0APP_VER\0ATTRIBUTE2\0"
     values = title.encode() + b"\0\0\0" + version.encode() + b"\0\0\0"
-    return (struct.pack("<5I", 0x46535000, 0x101, 52, 72, 2)
+    return (struct.pack("<5I", 0x46535000, 0x101, 68, 96, 3)
             + struct.pack("<HHIII", 0, 0x204, 10, 12, 0)
-            + struct.pack("<HHIII", 9, 0x204, 6, 8, 12) + keys + bytes(3) + values)
+            + struct.pack("<HHIII", 9, 0x204, 6, 8, 12)
+            + struct.pack("<HHIII", 17, 0x404, 4, 4, 20) + keys + values + struct.pack("<I", attribute))
 
 
 def package(entries):
@@ -89,7 +90,8 @@ class Updater(unittest.TestCase):
         (self.root / "release.vpk").write_bytes(raw)
         output = self.call("install", str(fault), digest or hashlib.sha256(raw).hexdigest(),
                            str(len(raw)), tag, current).splitlines()
-        self.moves = output[:-1]
+        self.moves = [line for line in output[:-1] if line.startswith("move ")]
+        self.notice = "\n".join(output[len(self.moves):-1])
         return int(output[-1])
 
     def refused(self, **args):
@@ -130,6 +132,13 @@ class Updater(unittest.TestCase):
         self.assertEqual(self.call("redirect", "https://objects.githubusercontent.com/new"), "1")
         self.assertEqual(self.call("url", "https://release-assets.githubusercontent.com/a?b=c"), "1")
 
+    def test_prerelease(self):
+        stable = dict(tag_name="v0.0.4", draft=False, prerelease=False, assets=[asset()])
+        newer = dict(tag_name="v0.0.5", draft=False, prerelease=True, assets=[asset(tag="v0.0.5")])
+        for feed in ([newer, stable], [stable, newer]):
+            self.assertEqual(self.call("feed", "", data=json.dumps(feed).encode()),
+                             "v0.0.4 me_vita.vpk " + HASH)
+
     def test_future(self):
         self.assertEqual(self.install(), 1)
         self.assertTrue(self.moves[-3].endswith(" app/" + SFO))
@@ -143,6 +152,15 @@ class Updater(unittest.TestCase):
         self.assertEqual({k: v for k, v in actual.items() if v is not None},
                          {k: v for k, v in expected.items() if v is not None})
         self.assertFalse(any("updater_" in k or "meta_tmp" in k for k in actual))
+
+    def test_replace_updater(self):
+        helper = self.root / "app/updater.self"
+        helper.write_bytes(b"SCE\0old helper")
+        self.before = snapshot(self.root)
+        self.files["updater.self"] = b"SCE\0new helper"
+        self.refused(fault="damage=app/updater.self")
+        self.assertEqual(self.install(), 1)
+        self.assertEqual(helper.read_bytes(), self.files["updater.self"])
 
     def test_rollback(self):
         for fault in ["flush", *("damage=app/" + p for p in self.files if self.files[p]),
@@ -160,8 +178,51 @@ class Updater(unittest.TestCase):
         self.assertEqual([p.read_bytes() for p in backup.iterdir()], [b"old terms"])
         self.assertEqual((self.root / "app" / BOOT).read_bytes(), self.before["app/" + BOOT])
         self.assertFalse((self.root / "app/shaders").exists())
+        self.check_recovery_required()
+
+    def check_recovery_required(self):
+        before = snapshot(self.root)
+        self.assertEqual(self.install(), 2)
+        self.assertFalse(self.moves)
+        self.assertEqual(self.notice, "Recovery required. Keep updater_bak and reinstall the VPK with VitaShell.")
+        self.assertEqual(snapshot(self.root), before)
+
+    def check_download_retry(self):
+        tmp = self.root / "data/updater_tmp"
+        (tmp / "partial").mkdir(parents=True)
+        (tmp / "partial/chunk").write_bytes(b"partial")
+        (tmp / "update.vpk").write_bytes(b"interrupted")
+        self.assertEqual(self.install(), 1)
+        self.assertFalse(tmp.exists())
+        self.assertEqual((self.root / "app" / BOOT).read_bytes(), self.files[BOOT])
+
+    def test_interrupted_download(self):
+        self.check_download_retry()
+
+    def test_interrupted_download_empty_backup(self):
+        (self.root / "data/updater_bak").mkdir()
+        (self.root / "meta_tmp").mkdir()
+        (self.root / "meta_tmp/new2").write_bytes(b"partial icon")
+        self.check_download_retry()
+        self.assertFalse((self.root / "meta_tmp").exists())
+
+    def test_interrupted_swap(self):
+        backup = self.root / "data/updater_bak"
+        backup.mkdir()
+        (backup / "old0").write_bytes(b"original")
+        self.check_recovery_required()
+        tmp = self.root / "data/updater_tmp"
+        tmp.mkdir()
+        (tmp / "new1").write_bytes(b"staged")
+        self.check_recovery_required()
+
+    def test_scratch_link(self):
+        tmp = self.root / "data/updater_tmp"
+        tmp.mkdir()
+        (tmp / "link").symlink_to(self.root / "data/save")
         self.before = snapshot(self.root)
         self.refused()
+        self.assertTrue((tmp / "link").is_symlink())
 
     def test_digest(self):
         self.refused(digest="0"*64)
@@ -169,6 +230,11 @@ class Updater(unittest.TestCase):
     def test_title(self):
         self.files[SFO] = sfo("00.04", "OTHER0001")
         self.refused()
+
+    def test_attribute2(self):
+        for invalid in (sfo("00.04", attribute=0), sfo("00.04").replace(b"ATTRIBUTE2", b"OTHER_ATTR"),
+                        sfo("00.04").replace(b"\x11\0\x04\x04", b"\x11\0\x04\x02")):
+            self.refused(raw=package({**self.files, SFO: invalid}))
 
     def test_paths(self):
         for path in ("../savedata/profile.sav", "../evil", "folder/x.SAV", "savedata/file", "a/Savedata/b",
@@ -196,11 +262,9 @@ class Updater(unittest.TestCase):
         self.before = snapshot(self.root)
         self.refused()
         (self.root / "app/shaders").unlink()
-        for name in ("data/updater_tmp", "data/updater_bak", "meta_tmp"):
-            (self.root / name).mkdir()
-            self.before = snapshot(self.root)
-            self.refused()
-            (self.root / name).rmdir()
+        (self.root / "meta_tmp").mkdir()
+        (self.root / "meta_tmp/old2").write_bytes(b"old icon")
+        self.check_recovery_required()
 
     def test_expanded_size(self):
         # Check the directory budget without allocating a 128 MiB fixture.
@@ -219,6 +283,11 @@ class Updater(unittest.TestCase):
 
 def mutants():
     mutations = [
+        ("github_json.c", "(prerelease && prerelease != 'f')", "(prerelease && 0)", "test_prerelease"),
+        ("vpk_install.c", "!clear_stage(fs->tmp, 0)", "0", "test_interrupted_download"),
+        ("vpk_install.c", "rmdir(fs->bak))) return UP_RECOVER", "rmdir(fs->bak))) return UP_FAILED",
+         "test_interrupted_swap"),
+        ("vpk_install.c", "le32(b+data+off) != 12", "0", "test_attribute2"),
         ("vpk_install.c", "!strcmp(actual, r->hash)", "1", "test_digest"),
         ("vpk_install.c", "memcmp(s, b+data+off, len)", "(!id && memcmp(s, b+data+off, len))", "test_title"),
         ("archive.c", "!safe_name(m->name)", '!safe_name(m->name) || !strcmp(m->name, "shaders/new_g33.gxp")',

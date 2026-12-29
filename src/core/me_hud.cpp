@@ -550,7 +550,8 @@ void MeHud::refresh_menu() {
             MeHudAction::OptionChanged);
         add((fr ? "Volume audio : " : "Audio volume : ") +
             std::to_string(profile_->audio_volume) + "%", MeHudAction::OptionChanged);
-        add(profile_->check_updates ? "Check for Updates : On" : "Check for Updates : Off",
+        add((fr ? "Vérifier les mises à jour : " : "Check for Updates : ") +
+            std::string(profile_->check_updates ? (fr ? "Oui" : "On") : (fr ? "Non" : "Off")),
             MeHudAction::OptionChanged);
     }
 }

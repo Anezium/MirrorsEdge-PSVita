@@ -44,4 +44,5 @@ typedef struct {
     void (*progress)(int);
 } Install;
 enum { UP_FAILED, UP_OK, UP_RECOVER, UP_CLEANUP };
+const char *up_install_message(int result, int storage);
 int up_install(const Install *fs, const Release *release, int current);

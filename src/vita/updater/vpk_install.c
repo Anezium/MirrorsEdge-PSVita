@@ -1,5 +1,6 @@
 #include "update.h"
 #include "archive.h"
+#include <dirent.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,7 +60,37 @@ static int kind(const char *path, size_t *size) {
     return REGULAR;
 }
 
-static int valid_sfo(FILE *f, int version) {
+// Only ux0 staging is disposable as a tree. On ur0, oldN backups share
+// the staging directory, so only regular newN files may be discarded.
+static int clear_stage(const char *path, int meta) {
+    int type = kind(path, NULL);
+    if (type == MISSING) return 1;
+    if (type != DIRECTORY) return 0;
+    DIR *dir = opendir(path);
+    if (!dir) return 0;
+    int ok = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) {
+            ok = !errno;
+            break;
+        }
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        if (meta && (strncmp(name, "new", 3) || !name[3] ||
+                     name[3 + strspn(name+3, "0123456789")])) break;
+        char child[PATH_CAP];
+        if (snprintf(child, sizeof child, "%s/%s", path, name) >= PATH_CAP) break;
+        type = kind(child, NULL);
+        if (!meta && type == DIRECTORY) {
+            if (!clear_stage(child, 0)) break;
+        } else if (type != REGULAR || unlink(child)) break;
+    }
+    return !closedir(dir) && ok && !rmdir(path);
+}
+
+static int valid_sfo(FILE *f, int version, int incoming) {
     unsigned char b[16384];
     size_t n = fread(b, 1, sizeof b, f);
     if (n < 20 || n == sizeof b || ferror(f) || memcmp(b, "\0PSF\1\1\0\0", 8)) return 0;
@@ -74,6 +105,12 @@ static int valid_sfo(FILE *f, int version) {
         if (k >= data-keys || len > cap || off > n-data || cap > n-data-off) return 0;
         const char *name = (const char *)b+keys+k;
         if (!memchr(name, 0, data-keys-k)) return 0;
+        if (incoming && !strcmp(name, "ATTRIBUTE2")) {
+            // Same extended-memory budget as the MEDG00001 packaging rule.
+            if ((found & 4) || fmt != 0x404 || len != 4 || le32(b+data+off) != 12) return 0;
+            found |= 4;
+            continue;
+        }
         int id = !strcmp(name, "TITLE_ID");
         if (!id && strcmp(name, "APP_VER")) continue;
         const char *s = id ? TITLE : expected;
@@ -81,14 +118,15 @@ static int valid_sfo(FILE *f, int version) {
         if ((found & bit) || fmt != 0x204 || len != strlen(s)+1 || memcmp(s, b+data+off, len)) return 0;
         found |= bit;
     }
-    return found == 3;
+    return found == (incoming ? 7u : 3u);
 }
 
-static int required(const char *path, int version, int sfo) {
+enum RequiredFile { EXECUTABLE, CURRENT_SFO, INCOMING_SFO };
+static int required(const char *path, int version, enum RequiredFile file) {
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
     char magic[4];
-    int ok = sfo ? valid_sfo(f, version) :
+    int ok = file != EXECUTABLE ? valid_sfo(f, version, file == INCOMING_SFO) :
         fread(magic, 1, 4, f) == 4 && !memcmp(magic, "SCE\0", 4);
     return !fclose(f) && ok;
 }
@@ -100,6 +138,7 @@ static int matches(const Entry *e, const char *path) {
 
 static int target(Transaction *t, const Install *fs, Member *m, int meta) {
     unsigned i = t->count;
+    if (i >= MAX_TARGETS) return 0;
     Entry *e = &t->files[i];
     e->member = m;
     e->meta = meta;
@@ -154,8 +193,8 @@ static int stage(FILE *f, Transaction *t, const Install *fs, int current, int ve
         if (e->member == sfo || e->member == self) {
             size_t length;
             if (kind(e->path, &length) != REGULAR ||
-                !required(e->stage, version, e->member == sfo)) return 0;
-            if (e->member == sfo && !required(e->path, current, 1)) return 0;
+                !required(e->stage, version, e->member == sfo ? INCOMING_SFO : EXECUTABLE)) return 0;
+            if (e->member == sfo && !required(e->path, current, CURRENT_SFO)) return 0;
             if (e->member == self) {
                 char old[65];
                 if (!up_hash_file(e->path, length, old) || !strcmp(old, e->hash)) return 0;
@@ -239,13 +278,29 @@ undo:;
     return fs->flush(t->mirror) && restored ? UP_FAILED : UP_RECOVER;
 }
 
+const char *up_install_message(int result, int storage) {
+    if (result == UP_RECOVER)
+        return "Recovery required. Keep updater_bak and reinstall the VPK with VitaShell.";
+    if (result == UP_CLEANUP)
+        return "Installed. Some updater scratch files remain. Check storage before the next update.";
+    if (result == UP_FAILED)
+        return storage ? "Check free space on ux0: and ur0:." : "Update failed.";
+    return NULL;
+}
+
 int up_install(const Install *fs, const Release *r, int current) {
     char archive[PATH_CAP], actual[65];
     if (current <= 0 || r->version <= current || up_version(r->tag) != r->version ||
         !r->bytes || r->bytes > UP_MAX_VPK || strlen(r->hash) != 64 ||
-        snprintf(archive, PATH_CAP, "%s/update.vpk", fs->tmp) >= PATH_CAP ||
-        kind(fs->app, NULL) != DIRECTORY || kind(fs->bak, NULL) != MISSING ||
-        kind(fs->meta_tmp, NULL) != MISSING || !fs->space(0, r->bytes) || mkdir(fs->tmp, 0777))
+        snprintf(archive, PATH_CAP, "%s/update.vpk", fs->tmp) >= PATH_CAP)
+        return UP_FAILED;
+    // rmdir succeeds only for an empty backup. Never guess which original
+    // oldN belongs to after losing the in-memory transaction.
+    int backup = kind(fs->bak, NULL);
+    if (backup != MISSING && (backup != DIRECTORY || rmdir(fs->bak))) return UP_RECOVER;
+    if (!clear_stage(fs->meta_tmp, 1)) return UP_RECOVER;
+    if (kind(fs->app, NULL) != DIRECTORY || !clear_stage(fs->tmp, 0) ||
+        !fs->space(0, r->bytes) || mkdir(fs->tmp, 0777))
         return UP_FAILED;
     int result = UP_FAILED;
     Transaction *t = calloc(1, sizeof *t);

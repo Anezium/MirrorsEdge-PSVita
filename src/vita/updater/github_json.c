@@ -207,7 +207,9 @@ int up_checksum(const char *asset, const char *text, size_t size, char hash[65])
 static int candidate(const Node *nodes, int row, Release *r) {
     const char *tag = field(nodes, row, "tag_name")->text;
     const Node *assets = field(nodes, row, "assets");
-    if (field(nodes, row, "draft")->type != 'f' || !tag || strlen(tag) >= sizeof r->tag ||
+    const char prerelease = field(nodes, row, "prerelease")->type;
+    if (field(nodes, row, "draft")->type != 'f' || (prerelease && prerelease != 'f') ||
+        !tag || strlen(tag) >= sizeof r->tag ||
         !(r->version = up_version(tag)) || assets->type != '[') return 0;
     strcpy(r->tag, tag);
     // Rank names before validating the selected asset. A malformed digest

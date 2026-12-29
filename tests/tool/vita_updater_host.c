@@ -62,7 +62,10 @@ int main(int argc, char **argv) {
         r.version = up_version(r.tag);
         const Install fs = {"app", "data/updater_tmp", "data/updater_bak", "meta", "meta_tmp",
                             space, fetch, unmount, move_file, flush, progress};
-        printf("%d\n", up_install(&fs, &r, up_version(argv[6])));
+        int result = up_install(&fs, &r, up_version(argv[6]));
+        const char *notice = up_install_message(result, 0);
+        if (notice) puts(notice);
+        printf("%d\n", result);
     } else return 2;
     return 0;
 }

@@ -62,14 +62,20 @@ TEST(thread_layout_is_the_only_place_that_creates_a_thread) {
         const auto ext = entry.path().extension();
         if (ext != ".cpp" && ext != ".h" && ext != ".c") continue;
         ++files;
-        const auto name = entry.path().filename().string();
+        const auto path = entry.path().lexically_relative(AMR_SOURCE_DIR "/src");
+        if (path == "core/thread_layout.cpp") continue;
         std::ifstream in(entry.path(), std::ios::binary);
         const std::string text((std::istreambuf_iterator<char>(in)), {});
-        for (const char* call : {"sceKernelCreateThread(", "sceKernelChangeThreadCpuAffinityMask(", "pthread_create("})
-            if (name != "thread_layout.cpp" && text.find(call) != std::string::npos) {
-                std::printf("    %s calls %s\n", name.c_str(), call);
-                CHECK(false);
-            }
+        for (const std::string call : {"sceKernelCreateThread(", "sceKernelChangeThreadCpuAffinityMask(", "pthread_create("}) {
+            const auto first = text.find(call);
+            if (first == std::string::npos) continue;
+            // updater.self runs in a separate process, before the game exists.
+            // Only its single download worker is outside the engine's thread table.
+            if (path == "vita/updater/dialog.c" && call == "sceKernelCreateThread(" &&
+                text.find(call, first + 1) == std::string::npos) continue;
+            std::printf("    %s calls %s\n", path.string().c_str(), call.c_str());
+            CHECK(false);
+        }
     }
     CHECK(files > 100);
 }

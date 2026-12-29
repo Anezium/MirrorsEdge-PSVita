@@ -293,6 +293,7 @@ TEST(me_save_rejects_out_of_range_profiles) {
 TEST(me_updater_option_preserves_language_and_profile) {
     amrtest::TempDir root("me-updates-XXXXXX");
     MeProfile profile = default_me_profile();
+    profile.language = MeHudLanguage::INT;
     std::string error;
     CHECK(save_me_profile(root.path, profile, error));
     const auto before = read_bytes(me_profile_path(root.path));
@@ -308,6 +309,7 @@ TEST(me_updater_option_preserves_language_and_profile) {
     hud.press(MeHudKey::Up);
     CHECK(hud.state().items.back() == "Check for Updates : On");
     CHECK(hud.press(MeHudKey::Cross) == MeHudAction::OptionChanged);
+    CHECK(hud.state().items.back() == "Check for Updates : Off");
     CHECK(!load_me_updates(root.path));
     CHECK(load_me_language(root.path) == "ITA");
     save_me_language(root.path, "FRA");
@@ -341,6 +343,11 @@ TEST(me_save_hud_options_navigation_fra_int_and_pause) {
     CHECK_EQ(hud.state().items.size(), 8u);
     CHECK(hud.state().items[0].find("Mode graphique : Qualité (30 FPS)") == 0);
     CHECK(hud.state().items[1].find("Langue : Français (FRA)") == 0);
+    CHECK(hud.state().items.back() == "Vérifier les mises à jour : Oui");
+    hud.press(MeHudKey::Up);
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::OptionChanged);
+    CHECK(hud.state().items.back() == "Vérifier les mises à jour : Non");
+    hud.press(MeHudKey::Down);
 
     CHECK(hud.press(MeHudKey::Cross) == MeHudAction::PerformanceMode);
     CHECK(profile.perf_mode == MePerfMode::Performance60);

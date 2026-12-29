@@ -54,13 +54,18 @@ static int worker(SceSize size, void *arg) {
     return 0;
 }
 
-enum { WIDTH = 960, HEIGHT = 544, FRAME = WIDTH*HEIGHT*4 };
+enum {
+    WIDTH = 960, HEIGHT = 544, FRAME = WIDTH*HEIGHT*4,
+    ALIGNMENT = 256 * 1024, SURFACE = (FRAME + ALIGNMENT - 1) & ~(ALIGNMENT - 1)
+};
+_Static_assert(SURFACE >= FRAME && SURFACE % ALIGNMENT == 0, "CDRAM surface alignment");
 static struct {
+    SceUID block;
     unsigned char *pixels;
     SceGxmSyncObject *sync[2];
-    int front;
+    int front, queued;
     atomic_int failed;
-} screen;
+} screen = {.block = -1};
 
 static void display(const void *data) {
     SceDisplayFrameBuf frame = {0};
@@ -73,8 +78,26 @@ static void display(const void *data) {
         sceDisplayWaitSetFrameBuf() < 0) atomic_store(&screen.failed, 1);
 }
 
-// The scanout buffers live until process replacement. Never free a buffer
-// still owned by the display controller. No CDRAM or game renderer required.
+static void close_screen(void) {
+    // Drain callbacks and wait for scanout to detach before freeing CDRAM.
+    // If the display refuses, leave live surfaces to process teardown.
+    if (screen.queued && (sceGxmDisplayQueueFinish() < 0 ||
+        sceDisplaySetFrameBuf(NULL, SCE_DISPLAY_SETBUF_NEXTFRAME) < 0 ||
+        sceDisplayWaitSetFrameBuf() < 0)) return;
+    for (int i = 0; i < 2; ++i) {
+        if (screen.sync[i]) sceGxmSyncObjectDestroy(screen.sync[i]);
+        screen.sync[i] = NULL;
+    }
+    if (screen.pixels) sceGxmUnmapMemory(screen.pixels);
+    if (screen.block >= 0) sceKernelFreeMemBlock(screen.block);
+    screen.block = -1;
+    screen.pixels = NULL;
+    screen.front = screen.queued = 0;
+    atomic_store(&screen.failed, 0);
+    sceGxmTerminate();
+    sceAppUtilShutdown();
+}
+
 static int init_screen(void) {
     SceAppUtilInitParam init = {0};
     SceAppUtilBootParam boot = {0};
@@ -84,20 +107,29 @@ static int init_screen(void) {
     gxm.displayQueueCallback = display;
     gxm.displayQueueCallbackDataSize = sizeof(void *);
     gxm.parameterBufferSize = SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE;
-    if (sceGxmInitialize(&gxm) < 0) return 0;
-    SceUID block = sceKernelAllocMemBlock("ME Dialog", SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_NC_RW,
-                                          2*FRAME, NULL);
+    if (sceGxmInitialize(&gxm) < 0) {
+        sceAppUtilShutdown();
+        return 0;
+    }
+    screen.block = sceKernelAllocMemBlock("ME Dialog", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                                          2*SURFACE, NULL);
     void *base;
-    if (block < 0 || sceKernelGetMemBlockBase(block, &base) < 0 ||
-        sceGxmMapMemory(base, 2*FRAME, SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE) < 0 ||
-        sceGxmSyncObjectCreate(&screen.sync[0]) < 0 || sceGxmSyncObjectCreate(&screen.sync[1]) < 0) return 0;
+    if (screen.block < 0 || sceKernelGetMemBlockBase(screen.block, &base) < 0 ||
+        (uintptr_t)base % ALIGNMENT ||
+        sceGxmMapMemory(base, 2*SURFACE, SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE) < 0)
+        goto fail;
     screen.pixels = base;
+    if (sceGxmSyncObjectCreate(&screen.sync[0]) < 0 || sceGxmSyncObjectCreate(&screen.sync[1]) < 0)
+        goto fail;
     return 1;
+fail:
+    close_screen();
+    return 0;
 }
 
 static int present(void) {
     int back = 1-screen.front;
-    void *pixels = screen.pixels + back*FRAME;
+    void *pixels = screen.pixels + back*SURFACE;
     memset(pixels, 0, FRAME);
     SceCommonDialogUpdateParam update = {0};
     update.renderTarget.colorSurfaceData = pixels;
@@ -107,8 +139,9 @@ static int present(void) {
     update.renderTarget.height = HEIGHT;
     update.displaySyncObject = screen.sync[back];
     if (sceCommonDialogUpdate(&update) < 0 ||
-        sceGxmDisplayQueueAddEntry(screen.sync[screen.front], screen.sync[back], &pixels) < 0 ||
-        sceGxmDisplayQueueFinish() < 0 || atomic_load(&screen.failed)) return 0;
+        sceGxmDisplayQueueAddEntry(screen.sync[screen.front], screen.sync[back], &pixels) < 0) return 0;
+    screen.queued = 1;
+    if (sceGxmDisplayQueueFinish() < 0 || atomic_load(&screen.failed)) return 0;
     screen.front = back;
     return 1;
 }
@@ -194,17 +227,18 @@ int main(int argc, char **argv) {
     unsigned tenths = (r->bytes*10u + 524288u) >> 20;
     snprintf(text, sizeof text, "Mirror's Edge  " ME_VITA_APP_VER " → %s  (%u.%u MiB)\n\n%s\n\n"
              "Download from GitHub and restart?", r->tag, tenths/10, tenths%10, r->notes);
-    if (!message(text, 1)) return resume_game();
-    install();
-    if (task.result == UP_RECOVER) {
-        message("Recovery required. Keep updater_bak and reinstall the VPK with VitaShell.", 0);
-        return 1;
+    if (!message(text, 1)) {
+        close_screen();
+        return resume_game();
     }
-    if (task.result == UP_CLEANUP)
-        message("Installed. Some updater scratch files remain. Check storage before the next update.", 0);
-    if (task.result == UP_FAILED)
-        message(task.storage ? "Check free space on ux0: and ur0:." : "Update failed. Previous version kept.", 0);
-    if (resume_game() < 0 && task.unmounted)
+    install();
+    const char *notice = up_install_message(task.result, task.storage);
+    if (notice) message(notice, 0);
+    close_screen();
+    if (task.result == UP_RECOVER) return 1;
+    if (resume_game() < 0 && task.unmounted && !screen.queued && init_screen()) {
         message("Reopen Mirror's Edge from LiveArea.", 0);
+        close_screen();
+    }
     return 0;
 }
