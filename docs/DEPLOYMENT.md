@@ -141,8 +141,8 @@ the first zone. `env.LANGUAGES` holds the languages of the card, the first one f
 its films, menus or pedestrians, so the presence gate runs `complete.py`: whatever a cook of this commit can make and
 the package lacks is red, and so is a film or a sound bank without one of the languages.
 
-The same gate runs `signed.py`. Bodies (`.amb`) and collision (`.alc`, `alc3.sources`) are made for one exact program. The first and the last
-hold its revision, and the gate reads it. An `.alc` file does not name the program, and the game would take one of an older cook, so the last
+The same gate runs `signed.py`. Bodies (`.amb`) and collision indices (`alc3.sources`) must match the
+[cooked data revision](engine/format-cooked-file-identity.md). An `.alc` file does not name the program, and the game would take one of an older cook, so the last
 line of cook.sh notes the hash of each one it made. The package may hold no other.
 
 `needs.accepted` is a list of red items of the table of needs that a person took for ONE release. Each entry is

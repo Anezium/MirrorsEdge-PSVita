@@ -17,7 +17,7 @@ options and the code that made it.
 ## Change
 Each format starts with a magic name and version, then:
 - the identity of the source: size, GUID or hash, and the export count when export numbers are used;
-- a revision, computed at build time from the source files of `src/core`, for files whose content depends on parsers;
+- a build-time revision for formats that depend on the same readers and cookers;
 - the identity of the pack it was deployed with;
 - a checksum of the content.
 
@@ -33,11 +33,51 @@ Each format starts with a magic name and version, then:
 ## Why it is safe
 A fallback is allowed only when the result is the same and the log says it. If the result could differ, stop.
 
-The normal build keeps the full core hash. Global ACC1 v3, AMB1 v2 and [v3](format-wsn1.md), the source receipt,
-sample indices and the checkpoint store use it. NRM1 also hashes its host cooker. The
-ALC1 and ALC3 images instead key the algorithm version, configuration, source packages
-and placed inputs. The Flight index header and every row carry or depend on the core
-revision. Older indices have only signed rows.
+### Shared revision and OTA updates
+
+The sorted [AMR_CACHE_INPUTS list](../../CMakeLists.txt) is the complete set of files.
+Host and Vita hash the same records, each consisting of the repository-relative path,
+a colon, the lowercase SHA-256 of the file bytes and a line feed. CMake watches every
+input for incremental builds. Use the same checkout and line endings on both hosts.
+
+The original v0.0.3 build at `34b4f1e2` hashed every top-level core, nav and sphinx
+C++ source and header. It missed the host cooker entry points. To keep installed data
+usable, exactly one input digest, `d9bf790a7c9bb3cae3548113d98d67d64ba92249aaafffc325a7530b22f21dca`,
+keeps that build's on-disk revision, `b6ccb7521dc31c44a1e5b564dfb0df7f024695b9fc10913ebd7d51d679c15f71`.
+Every other digest is its own revision. Never refresh the mapping after a format edit.
+No reader exception or trial switch is involved.
+
+| Contract | Writers and readers |
+|---|---|
+| AMB1 v2/v3 | `src/host/amr_body_cook.cpp`, `tools/me_sp01_cook.cpp` and `tools/me_strip_upk.cpp` call `body_blob_cook.cpp`. `package.cpp`, `body_blob.cpp` and [WSN1](format-wsn1.md) provide and read the tables and export bodies. `tools/body_blob_format.py` validates and binds drafts. |
+| ACC1 v3 | `collision_cook.cpp` builds and checks the global key. `movement.cpp` calls the serializer. `tools/collision_cook_format.py` checks the staged cache. |
+| ALC1/ALC3 | `level_collision.cpp`, `collision_instanced.cpp` and `collision_solids.cpp` handle keys, images and solids. `async_level_loader.cpp` also parses the header and key. Geometry comes from `collision.cpp`, the package, mesh, placement and instance code. The images use their own algorithm version, configuration, source packages and placed inputs. Bump the image version and algorithm for incompatible changes. |
+| Collision sources | `me_cook_collision.cpp` (including `MeTitle::cook_collision`), `me_sp01_cook.cpp` and `me_strip_upk.cpp` produce indices through `level_collision.cpp`. It signs and checks every row, checks the optional `@` header and validates the separate local receipt. Headerless indices use the first row's signer throughout. |
+| Chapters | `me_main.cpp` calls [chapter_build_problem](platform-chapter-of-another-build.md) after the prologue. It checks installation state, opens every required index and validates the VLP against the staged scenes. `route_stage.h` and `me_stream_pack.cpp` check host inputs. `signed.py` checks AMB1 revisions, index signatures and the inventory of cooked ALC hashes. |
+| [ANP1](format-anp1.md), NRM1 and checkpoints | `me_animation_pack.h` writes the revision read in `package.cpp`. `native_retention.cpp` uses a derived revision that also hashes `amr_native_retention_cook.cpp`. `checkpoint_runtime.cpp` stamps the engine slot, `checkpoint_store.cpp` persists it and `scenario.cpp` checks it. ME profiles and settings have separate formats. |
+| VSC, VTX1 and VLP | These retain their own binary checks. The shared input list also tracks their serializers and record layouts so an incompatible update changes the OTA revision. Key pairs include `me_scene_writer.h` and `scene_file.cpp`, `texture.cpp` and `texture_pack.cpp`, `me_stream_pack.cpp` and `level_pack.cpp`/`level_resident.cpp`. |
+
+The scope is per file. Mixed files such as `me_title.cpp`, `me_world.cpp` and
+`me_sp01.cpp` participate in offline cooking, so even a comment there invalidates the
+revision. Keep independent changes in UI, HUD, menus, language, texts, profile, updater
+and gameplay files. `card_writer.cpp` schedules jobs and logs. If it starts defining
+cooked records, add it to the list. A link dependency alone does not establish a
+format dependency. Separate release checks still cover content, options and other formats.
+
+The excluded presentation files include `src/core/ui/`, `ui_*`, `me_ui_pack.*`,
+`me_hud*`, `me_menus.*`, `me_popup.*`, `me_language.*`, `me_texts.*`, `me_save.*`
+and all of `src/vita/updater/`. The upload paths in `me_hud_gxm.cpp` and `render.cpp`
+also read VTX1. Change its definition in `texture.h` and `texture.cpp` with any new layout.
+The similarly named `me_body.*`, `me_body_pairs.*`, `me_rigid_body.*`, `actor_collision.*`
+and `particle_collision.*` run animation and contacts during play.
+
+For a new file under `src` or `tools` in a collision, body or cooker family, add it
+to the hash or explain its exclusion in [the classification test](../../tests/tool/test_cooked_revision.py).
+The test also scans for direct revision uses and serializer calls. Review helpers outside
+those patterns when moving format code. Run `ctest --test-dir build/host -R cooked_revision`.
+The [updater](../VITA_UPDATER.md) compares the incoming VPK marker with its compiled key.
+
+### Private trials
 
 For private ME trials only, pass `-DME_TRIAL_REVISION=<installed 64 lowercase hex digits>`
 to both builds. Empty is the default. The readers additionally accept this one AMB1

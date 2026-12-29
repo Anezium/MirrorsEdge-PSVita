@@ -12,8 +12,8 @@ The chapters are separate packages. When the program and the first chapter are n
 the build before, the game started that chapter. Nothing told the player that it does not belong to the program.
 
 ## Cause
-READ: no code of the game read `build.receipt` or `<chapter>.receipt`. Only the installer does. The collision revision is a
-hash of `src/core`, so nearly every build has another one. With another revision:
+Originally only the installer read `build.receipt` or `<chapter>.receipt`. The collision revision
+used to cover most core changes. With another revision:
 - `alc3.sources` of the chapter is refused as a whole, and `open_me_zones` writes one line that ends in `slow reads`;
 - each `.amb` is refused, and the package itself is read;
 - the `.alc` files are taken: their key is the algorithm, the configuration, the packages and the placed inputs;
@@ -60,7 +60,7 @@ folders of chapter 2 when the disk has them in memory. NOT MEASURED on the Vita:
 
 ## Limits and reuse
 - An index that is cut exactly between two rows has no mark of its own. The receipt of the installer covers that case.
-- The revision is a hash of `src/core`. A package made with the same core and another cook tool passes.
+- The revision covers the listed format inputs and cookers. The release checks also cover the cook options and output inventory.
 - The prologue is not looked at: it comes with the program, and its cook does not renew its index.
 - The translations into eight languages wait for a native reader (`me_text_to_read`).
 

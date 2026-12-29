@@ -157,19 +157,131 @@ set(AMR_CORE_SOURCES
   src/core/natives_gfx.cpp
 )
 
-# Cache ABI/converter revision is identical in host and cross builds, and is
-# invalidated by changes to any core input (including geometry/instance math).
-file(GLOB AMR_CACHE_INPUTS CONFIGURE_DEPENDS
-  "src/core/*.cpp" "src/core/*.h"
-  "src/core/sphinx/*.cpp" "src/core/sphinx/*.h"
-  "src/core/nav/*.cpp" "src/core/nav/*.h")
+# Shared cooked data contract. Keep sorted and classify new format files in
+# tests/tool/test_cooked_revision.py. See docs/engine/format-cooked-file-identity.md.
+set(AMR_CACHE_INPUTS
+  src/core/async_level_loader.cpp
+  src/core/body_blob.cpp
+  src/core/body_blob.h
+  src/core/body_blob_cook.cpp
+  src/core/body_blob_cook.h
+  src/core/bsp_check.h
+  src/core/cache_hash.cpp
+  src/core/cache_hash.h
+  src/core/collision.cpp
+  src/core/collision.h
+  src/core/collision_cook.cpp
+  src/core/collision_cook.h
+  src/core/collision_instanced.cpp
+  src/core/collision_instanced.h
+  src/core/collision_revision.h.in
+  src/core/collision_solids.cpp
+  src/core/collision_solids.h
+  src/core/config.cpp
+  src/core/config.h
+  src/core/detmath.cpp
+  src/core/detmath.h
+  src/core/file_version.cpp
+  src/core/file_version.h
+  src/core/gxm_swizzle.cpp
+  src/core/gxm_swizzle.h
+  src/core/hull_check.h
+  src/core/instance.cpp
+  src/core/instance.h
+  src/core/inverse_sqrt_table.h
+  src/core/level_collision.cpp
+  src/core/level_collision.h
+  src/core/linker.cpp
+  src/core/linker.h
+  src/core/lz_block.cpp
+  src/core/lz_block.h
+  src/core/me_mesh_bodies.h
+  src/core/me_placement.h
+  src/core/me_runtime.cpp
+  src/core/me_runtime.h
+  src/core/me_sp01.cpp
+  src/core/me_sp01.h
+  src/core/me_title.cpp
+  src/core/me_title.h
+  src/core/me_world.cpp
+  src/core/me_world.h
+  src/core/mesh.cpp
+  src/core/mesh.h
+  src/core/name_block.h
+  src/core/names.h
+  src/core/native_retention.cpp
+  src/core/native_retention.h
+  src/core/objects.h
+  src/core/package.cpp
+  src/core/package.h
+  src/core/particle_source.h
+  src/core/pc_placement.cpp
+  src/core/pc_placement.h
+  src/core/props.cpp
+  src/core/props.h
+  src/core/scene_binding.cpp
+  src/core/scene_binding.h
+  src/core/stream.h
+  src/core/template_copy.cpp
+  src/core/template_copy.h
+  src/core/texture.cpp
+  src/core/texture.h
+  src/core/ue_math.h
+  src/core/vm.h
+  src/core/world.cpp
+  src/core/world.h
+  src/core/world_snapshot.cpp
+  src/core/world_snapshot.h
+  src/host/amr_body_cook.cpp
+  src/host/amr_meshes.cpp
+  src/vita/level_pack.cpp
+  src/vita/level_pack.h
+  src/vita/level_resident.cpp
+  src/vita/level_resident.h
+  src/vita/scene_file.cpp
+  src/vita/scene_file.h
+  src/vita/scene_lod.cpp
+  src/vita/scene_lod.h
+  src/vita/surface_effect.h
+  src/vita/texture_layout.h
+  src/vita/texture_pack.cpp
+  src/vita/texture_pack.h
+  tools/body_blob_format.py
+  tools/collision_cook_format.py
+  tools/level_collision_format.py
+  tools/me_animation_pack.h
+  tools/me_cook_assets.cpp
+  tools/me_cook_characters.cpp
+  tools/me_cook_collision.cpp
+  tools/me_cook_scene.cpp
+  tools/me_decal_cook.h
+  tools/me_lightmaps.h
+  tools/me_mirror_cook.h
+  tools/me_pack_textures.cpp
+  tools/me_scene_writer.h
+  tools/me_sp01_cook.cpp
+  tools/me_stream_cook.cpp
+  tools/me_stream_pack.cpp
+  tools/me_strip_upk.cpp
+  tools/packed_image.h
+  tools/scene_chunk_cook.h
+  tools/scene_lod_cook.h
+  tools/scene_weld.h
+  tools/upk_stripper.h
+)
 set(AMR_CACHE_REVISION_INPUT "")
 foreach(input IN LISTS AMR_CACHE_INPUTS)
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input}")
-  file(SHA256 "${input}" digest)
-  string(APPEND AMR_CACHE_REVISION_INPUT "${digest}")
+  set(path "${CMAKE_CURRENT_SOURCE_DIR}/${input}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
+  file(SHA256 "${path}" digest)
+  string(APPEND AMR_CACHE_REVISION_INPUT "${input}:${digest}\n")
 endforeach()
 string(SHA256 AMR_COLLISION_REVISION "${AMR_CACHE_REVISION_INPUT}")
+# Preserve v0.0.3's on-disk identity only for its exact format inputs (34b4f1e2).
+# Never extend this mapping to a changed contract or accept another reader key.
+if(AMR_COLLISION_REVISION STREQUAL "d9bf790a7c9bb3cae3548113d98d67d64ba92249aaafffc325a7530b22f21dca")
+  set(AMR_COLLISION_REVISION "b6ccb7521dc31c44a1e5b564dfb0df7f024695b9fc10913ebd7d51d679c15f71")
+endif()
 set(AMR_NRM_COOKER "${CMAKE_CURRENT_SOURCE_DIR}/src/host/amr_native_retention_cook.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AMR_NRM_COOKER}")
 file(SHA256 "${AMR_NRM_COOKER}" AMR_NRM_COOKER_HASH)
@@ -312,7 +424,7 @@ if(AMR_VITA)
     src/vita/skin_ring.cpp src/vita/crowd_render.cpp src/vita/mark_render.cpp src/vita/gpu_timing.cpp src/vita/gpu_scenes_gxm.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_uber.cpp src/vita/render_pipeline.cpp src/vita/render_cheap.cpp src/vita/render_cheap_grade.cpp src/vita/render_hit.cpp src/vita/render_second.cpp src/vita/render_surfaces.cpp src/vita/render_mirror.cpp src/vita/render_reflections.cpp src/vita/render_flare.cpp src/vita/render_over.cpp)
   if(ME_VITA)
     set(vita_app me_vita)
-    set(ME_VITA_APP_VER "00.03" CACHE STRING "Mirror's Edge APP_VER (NN.NN)")
+    set(ME_VITA_APP_VER "00.04" CACHE STRING "Mirror's Edge APP_VER (NN.NN)")
     if(NOT ME_VITA_APP_VER MATCHES "^[0-9][0-9][.][0-9][0-9]$" OR ME_VITA_APP_VER STREQUAL "00.00")
       message(FATAL_ERROR "ME_VITA_APP_VER must be a nonzero NN.NN")
     endif()
@@ -415,6 +527,8 @@ if(AMR_VITA)
   # A separate LiveArea entry also keeps app0:shaders and the executable
   # independent when both data variants are installed on the same device.
   if(ME_VITA)
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/cooked.rev" CONTENT "${AMR_COLLISION_REVISION}")
+    set(ME_REVISION_FILE FILE "${CMAKE_CURRENT_BINARY_DIR}/cooked.rev" cooked.rev)
     set(AMR_VPK_ID MEDGE0001)
     set(AMR_VPK_NAME "Mirror's Edge")
   elseif(AMR_VITA_PS3_DATA)
@@ -467,6 +581,7 @@ if(AMR_VITA)
   vita_create_vpk(${vita_app}.vpk ${AMR_VPK_ID} eboot.bin VERSION ${ME_VITA_APP_VER} NAME "${AMR_VPK_NAME}"
     ${ME_LIVEAREA_FILES}
     ${ME_UPDATER_FILE}
+    ${ME_REVISION_FILE}
     ${ME_SURFACE_FILES}
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_f_opaque.gxp shaders/tex_f_opaque.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f_opaque.gxp shaders/tex_lit_f_opaque.gxp
@@ -792,6 +907,7 @@ else()
     if(UNIX)
       add_test(NAME vita_updater COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/tool/test_vita_updater.py" --no-skip)
     endif()
+    add_test(NAME cooked_revision COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/tool/test_cooked_revision.py")
     add_test(NAME vita_shader_stages COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_shader_stages.py")
   endif()
   # The oracle is a Python host tool and has no engine or packaging inputs.
