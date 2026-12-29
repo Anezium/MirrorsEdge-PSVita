@@ -25,6 +25,7 @@
 #include <direct.h>
 #endif
 #else
+#include "core/vita_paths.h"
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
@@ -288,7 +289,7 @@ inline bool step(const char*) { return true; }
 
 bool write_file_synced(const std::string& path, const std::vector<uint8_t>& bytes, std::string& error) {
 #ifdef __vita__
-    const auto fd = sceIoOpen(path.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0600);
+    const auto fd = sceIoOpen(path.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, AMR_VITA_FILE_CREATE_MODE);
     if (fd < 0) return fail(error, "open-temp", fd);
     size_t done = 0;
     while (done < bytes.size()) {
