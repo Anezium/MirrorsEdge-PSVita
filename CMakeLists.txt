@@ -425,12 +425,16 @@ if(AMR_VITA)
     set(AMR_VPK_NAME "AMR runtime probe")
   endif()
   set(ME_LIVEAREA_FILES)
-  if(ME_VITA AND DEFINED ME_LIVEAREA_DIR AND EXISTS "${ME_LIVEAREA_DIR}/icon0.png")
+  set(ME_LIVEAREA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/media/livearea" CACHE PATH "Mirror's Edge LiveArea artwork")
+  if(ME_VITA AND EXISTS "${ME_LIVEAREA_DIR}/icon0.png")
     set(ME_LIVEAREA_FILES
       FILE "${ME_LIVEAREA_DIR}/icon0.png" sce_sys/icon0.png
       FILE "${ME_LIVEAREA_DIR}/bg.png" sce_sys/livearea/contents/bg.png
       FILE "${ME_LIVEAREA_DIR}/startup.png" sce_sys/livearea/contents/startup.png
       FILE "${ME_LIVEAREA_DIR}/template.xml" sce_sys/livearea/contents/template.xml)
+    if(EXISTS "${ME_LIVEAREA_DIR}/pic0.png")
+      list(APPEND ME_LIVEAREA_FILES FILE "${ME_LIVEAREA_DIR}/pic0.png" sce_sys/pic0.png)
+    endif()
   endif()
   if(ME_VITA)
     file(GLOB uber_programs CONFIGURE_DEPENDS "shaders/uber_*.gxp" "shaders/light_uber_240_*.gxp")

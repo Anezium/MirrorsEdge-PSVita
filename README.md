@@ -90,7 +90,7 @@ Follow Faith from her first rooftop jump in *Edge* to the top of *The Shard* on 
 
 - A homebrew-enabled **PS Vita** with **VitaShell** and a USB or FTP connection.
 - A legally owned copy of **Mirror's Edge (2008)** installed on a Windows PC, including the movies and language packs you want to use.
-- **ME-Setup**, the matching conversion tools and the Vita application package (`me_vita.vpk`).
+- **ME-Setup**, the matching conversion tools and the Vita application package (`MirrorsEdge-PSVita-v0.0.3.vpk`).
 
 The port includes no original game files. Convert your own installation locally and keep the converted data private.
 
@@ -98,14 +98,13 @@ The port includes no original game files. Convert your own installation locally 
 
 ## Installation
 
-> [!NOTE]
-> **ME-Setup** is in development on `feat/me-player-setup-tool`. The three steps below describe the upcoming player release.
+See the [ME-Setup guide](docs/PLAYER_SETUP.md) for supported PC editions, language choices and transfer instructions.
 
 1. **Prepare the campaign.** Keep `ME-Setup.exe` next to the `cook-tools` folder. Open it, select **Detect PC game**, choose your languages and enter `all` for the full campaign. Choose an empty output folder outside the game directory and click **Prepare**.
-2. **Install the VPK.** Close the game. Copy `me_vita.vpk` to the root of `ux0:` over USB, or start VitaShell's FTP server on a trusted network and use **Send VPK only** in ME-Setup. Open `ux0:me_vita.vpk` in VitaShell to install it.
+2. **Install the VPK.** Close the game. Copy `MirrorsEdge-PSVita-v0.0.3.vpk` to the root of `ux0:` over USB, or start VitaShell's FTP server on a trusted network and use **Send VPK only** in ME-Setup. ME-Setup names the file `ux0:me_vita.vpk` over FTP. Open the transferred VPK in VitaShell to install it.
 3. **Transfer the game data.** In ME-Setup, select the `ux0:` drive and choose **Send USB**, or enter VitaShell's server address and choose **Send data via FTP**. When the transfer to `ux0:data/me/` finishes, disconnect and launch *Mirror's Edge* from LiveArea.
 
-**Updating an existing installation?** For compatible updates, repeat step 2 only. Leave the game installed and keep your save folder. Convert the data again only if the release notes call for it.
+**Updating an existing installation?** The [built-in PS Vita updater](docs/VITA_UPDATER.md) checks GitHub Releases at startup and asks before downloading. You can turn it on or off under **Options → Check for Updates**. It verifies the VPK against GitHub's SHA-256 digest or, if unavailable, `SHA256SUMS.txt`, and preserves your saves in `ux0:data/me/save/`. For a manual update, repeat step 2 without uninstalling the game. Convert the data again only if the release notes call for it.
 
 ---
 
