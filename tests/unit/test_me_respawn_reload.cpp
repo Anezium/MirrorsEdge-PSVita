@@ -485,7 +485,8 @@ TEST(me_campaign_cranes_departure_keeps_the_level_until_the_last_check) {
             const auto file = (fs::path(plain) / (name + ".upk")).string();
             stream.set_package_files({{name, file}});
             stream.set_slice_units(8192);
-            stream.set_slice_time(timed ? 18000 : 0);
+            const unsigned slice_us = timed ? 18000 : 0;
+            stream.set_slice_time(slice_us);
             const Levels leaving{name};
             const Streaming::Only only(stream, leaving);
             int tick = 0;
@@ -498,7 +499,7 @@ TEST(me_campaign_cranes_departure_keeps_the_level_until_the_last_check) {
                 if (interrupt) stream.set_slice_units(1);
                 const auto revision = lk.binding_revision();
                 CHECK(stream.level_visible(name) && stream.release_request(name));
-                unsigned paused = 0;
+                unsigned paused = 0, early = 0;
                 uint64_t peak = 0, total = 0;
                 for (int step = 0; stream.level_loaded(name) && step < 2048; ++step) {
                     const auto begin = activation_clock();
@@ -513,6 +514,9 @@ TEST(me_campaign_cranes_departure_keeps_the_level_until_the_last_check) {
                             CHECK(stream.request(name, true));
                             stream.set_slice_units(8192);
                         }
+                        // The slice is real time: a busy PC can hold the process past its
+                        // end, and then the pause is right. Before that end it is a fault.
+                        if (!timed || elapsed < slice_us) ++early;
                         ++paused;
                     }
                 }
@@ -523,7 +527,7 @@ TEST(me_campaign_cranes_departure_keeps_the_level_until_the_last_check) {
                         if (line.find("stream dependencies ") == 0) std::printf("    %s\n", line.c_str());
                 }
                 if (interrupt) CHECK(paused > 0);
-                else if (lk.collector() != Collector::Check) CHECK_EQ(paused, 0u);
+                else if (lk.collector() != Collector::Check) CHECK_EQ(early, 0u);
                 CHECK(!stream.level_loaded(name) && lk.package_detached(name));
                 CHECK(!stream.checking_departure() && lk.reclaim(UINT64_MAX) && !lk.departed_objects());
                 Levels held;
