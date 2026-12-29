@@ -78,9 +78,16 @@ malformed or different marker cancels the update and directs the player to the
 matching ME-Setup and VPK. The helper assumes the installed game and data match.
 It does not scan packs or repair a partial installation.
 
+The marker tracks AMB1, ACC1, collision source signatures and ANP1, plus the
+writers and layouts for scenes and LODs (VSC/VSL), textures (VTX1/VTP1), level
+packs (VLP), mirrors (VMR4) and draw reach (VDR1). ALC images retain their own
+keys. A match says nothing about compatibility of VSK meshes, UI, audio or
+particle files. Check those formats separately before offering an automatic update.
+
 Ship `updater.self` with each OTA release. The helper checks the game version on
-launch. The v0.0.3 helper cannot check this marker and may select a later version
-directly. Keep incompatible builds out of its automatic feed, for example by
+launch. The installed v0.0.3 helper ignores `cooked.rev` and can skip v0.0.4
+entirely. The helper in the downloaded VPK only protects subsequent updates.
+Keep incompatible builds out of the v0.0.3 automatic feed, for example by
 using an asset name outside the recognized patterns and documenting manual setup.
 
 Each rename is atomic on its volume. A failed operation rolls back in reverse

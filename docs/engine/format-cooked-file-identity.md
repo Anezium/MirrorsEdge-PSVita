@@ -35,14 +35,21 @@ A fallback is allowed only when the result is the same and the log says it. If t
 
 ### Shared revision and OTA updates
 
-The sorted [AMR_CACHE_INPUTS list](../../CMakeLists.txt) is the complete set of files.
+The VPK marker `cooked.rev` carries `AMR_COLLISION_REVISION`. It compares the
+installed updater's build with the incoming build. It covers the shared AMB1, ACC1,
+collision source and ANP1 revision, plus the scene, texture and level pack inputs
+listed below. It does not verify installed files, cook options or game data.
+VSK character meshes, UI, audio and particle formats have no compatibility guarantee
+from this marker. Check those separately before publishing an OTA update.
+
+The sorted [AMR_CACHE_INPUTS list](../../CMakeLists.txt) defines the revision.
 Host and Vita hash the same records, each consisting of the repository-relative path,
 a colon, the lowercase SHA-256 of the file bytes and a line feed. CMake watches every
 input for incremental builds. Use the same checkout and line endings on both hosts.
 
 The original v0.0.3 build at `34b4f1e2` hashed every top-level core, nav and sphinx
 C++ source and header. It missed the host cooker entry points. To keep installed data
-usable, exactly one input digest, `d9bf790a7c9bb3cae3548113d98d67d64ba92249aaafffc325a7530b22f21dca`,
+usable, exactly one input digest, `07396110730d0fc0aed87d5b2923229eda76c934d5422e802fdb33ee686e2510`,
 keeps that build's on-disk revision, `b6ccb7521dc31c44a1e5b564dfb0df7f024695b9fc10913ebd7d51d679c15f71`.
 Every other digest is its own revision. Never refresh the mapping after a format edit.
 No reader exception or trial switch is involved.
@@ -55,7 +62,8 @@ No reader exception or trial switch is involved.
 | Collision sources | `me_cook_collision.cpp` (including `MeTitle::cook_collision`), `me_sp01_cook.cpp` and `me_strip_upk.cpp` produce indices through `level_collision.cpp`. It signs and checks every row, checks the optional `@` header and validates the separate local receipt. Headerless indices use the first row's signer throughout. |
 | Chapters | `me_main.cpp` calls [chapter_build_problem](platform-chapter-of-another-build.md) after the prologue. It checks installation state, opens every required index and validates the VLP against the staged scenes. `route_stage.h` and `me_stream_pack.cpp` check host inputs. `signed.py` checks AMB1 revisions, index signatures and the inventory of cooked ALC hashes. |
 | [ANP1](format-anp1.md), NRM1 and checkpoints | `me_animation_pack.h` writes the revision read in `package.cpp`. `native_retention.cpp` uses a derived revision that also hashes `amr_native_retention_cook.cpp`. `checkpoint_runtime.cpp` stamps the engine slot, `checkpoint_store.cpp` persists it and `scenario.cpp` checks it. ME profiles and settings have separate formats. |
-| VSC, VTX1 and VLP | These retain their own binary checks. The shared input list also tracks their serializers and record layouts so an incompatible update changes the OTA revision. Key pairs include `me_scene_writer.h` and `scene_file.cpp`, `texture.cpp` and `texture_pack.cpp`, `me_stream_pack.cpp` and `level_pack.cpp`/`level_resident.cpp`. |
+| Scenes and textures | VSC, VSL, VTX1 and VTP1 retain their own binary checks. The shared list tracks their writers, material evaluation, mesh simplification, texture packing and record layouts. |
+| VLP and companion files | `me_stream_pack.cpp` uses vertex data from `scene_batch.cpp`, including the two float UVs at bytes 16–23. `mirror_file.h` and `draw_reach.h` define the VMR4 and VDR1 files shipped alongside the level pack. |
 
 The scope is per file. Mixed files such as `me_title.cpp`, `me_world.cpp` and
 `me_sp01.cpp` participate in offline cooking, so even a comment there invalidates the
@@ -73,9 +81,16 @@ and `particle_collision.*` run animation and contacts during play.
 
 For a new file under `src` or `tools` in a collision, body or cooker family, add it
 to the hash or explain its exclusion in [the classification test](../../tests/tool/test_cooked_revision.py).
-The test also scans for direct revision uses and serializer calls. Review helpers outside
-those patterns when moving format code. Run `ctest --test-dir build/host -R cooked_revision`.
-The [updater](../VITA_UPDATER.md) compares the incoming VPK marker with its compiled key.
+The test also scans for direct revision uses and serializer calls. Register new binary
+cooker targets in `COOKERS`. The test reads their CMake source lists, follows local
+includes recursively even through excluded files and checks matching core implementations
+(for example, `anim.cpp` supplies the ANP1 start offset). Document any exception by
+exact path and reason. Review code in other linked translation units separately.
+Run `ctest --test-dir build/host -R cooked_revision`.
+
+The **installed** [updater](../VITA_UPDATER.md) performs the comparison starting
+with v0.0.4. The v0.0.3 updater ignores `cooked.rev` and can skip intermediate
+releases. Keep incompatible builds out of its automatic feed.
 
 ### Private trials
 
