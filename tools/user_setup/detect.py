@@ -82,7 +82,15 @@ def free_space(path):
     return shutil.disk_usage(next(p for p in (path, *path.parents) if p.exists())).free
 
 
-def validate(game, output, lang='en', required=None):
+def space_estimate(chapters):
+    # Decimal GB. The loose stage alone is about 5.52 GB for base and 40.33 GB
+    # for all nine packs. Allow another 4 GB for expanded inputs and converters.
+    requested = set(re.split(r'[,\s]+', chapters.lower()))
+    extra = 8 if 'all' in requested else len(requested & {f'sp0{i}' for i in range(2, 10)})
+    return 10_000_000_000 + extra * 4_400_000_000, 4_000_000_000 + extra * 1_950_000_000
+
+
+def validate(game, output, lang='en', required=None, chapters='all'):
     game = Path(game).expanduser().resolve()
     td = game / 'TdGame'
     cooked = td / 'CookedPC'
@@ -133,9 +141,10 @@ def validate(game, output, lang='en', required=None):
     if not voices:
         errors.append(f'{missing} — Maps/SP00/Tutorial_{{p,Aud}}_LOC_???.upk')
     free = free_space(Path(output).expanduser())
-    # Scratch estimate, including expanded packages, the PC mirror and staged output.
-    needed = required if required is not None else (1 << 30) + 4 * size
+    peak, vita = space_estimate(chapters)
+    needed = required if required is not None else peak
     if free < needed:
-        errors.append(tr(lang, 'Insufficient free space', 'Espace libre insuffisant') + f' ({free} < {needed})')
+        errors.append(tr(lang, 'Insufficient PC space', 'Espace PC insuffisant')
+                      + f" ({free / 1e9:.1f} < {needed / 1e9:.1f} {tr(lang, 'GB', 'Go')})")
     return dict(ok=not errors, game=str(game), text_langs=texts, voice_langs=voices,
-                free_bytes=free, required_bytes=needed, errors=errors)
+                free_bytes=free, required_bytes=needed, vita_bytes=vita, mirror_bytes=size, errors=errors)

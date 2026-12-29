@@ -36,6 +36,7 @@ class Recipe:
         self.loc = self.work / 'audio-plain'
         self.banks = []
         self.surveys = {}
+        self.copy_required = 0
 
     def prepare(self):
         (self.work / 'started').touch()
@@ -46,6 +47,9 @@ class Recipe:
         try:
             (self.data / 'game').symlink_to(self.game, target_is_directory=True)
         except OSError:
+            # Only charge the additional PC copy if directory links are unavailable.
+            if shutil.disk_usage(self.work).free < self.copy_required:
+                raise ValueError(f'Insufficient PC space / espace PC insuffisant — {self.copy_required / 1e9:.1f} GB')
             for name in ('Engine/Config', 'Engine/Localization', 'TdGame/Config',
                          'TdGame/Localization', 'TdGame/CookedPC'):
                 if (self.game / name).is_dir():

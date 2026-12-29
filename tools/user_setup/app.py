@@ -10,7 +10,7 @@ import threading
 
 from . import APP_DATA, tr
 from . import detect, pipeline, transfer
-from .manifest import checked, verify
+from .manifest import checked
 
 DEFAULT_OUTPUT = Path.home() / 'ux0_data_ready'
 DEFAULT_TOOLS = (Path(sys.executable).parent if getattr(sys, 'frozen', False) else Path.cwd()) / 'cook-tools'
@@ -43,7 +43,8 @@ def execute(a):
 
     if a.action == 'detect':
         games = {a.game: 'PC'} if a.game else detect.find()
-        results = [dict(detect.validate(p, a.output, a.lang), store=store) for p, store in games.items()]
+        results = [dict(detect.validate(p, a.output, a.lang, chapters=a.chapters), store=store)
+                   for p, store in games.items()]
         if not results:
             raise ValueError(t('Game not found. Use --game.', 'Jeu introuvable. Utilisez --game.'))
         return dict(ok=any(r['ok'] for r in results), installations=results)
@@ -51,12 +52,11 @@ def execute(a):
         return pipeline.cook(find_game(a.game, a.lang), a.output, a.tools_dir, text_langs=a.text_langs,
                              voice_langs=a.voice_langs, chapters=a.chapters, lang=a.lang,
                              dry_run=a.action == 'plan' or a.dry_run, callback=report)
+    if a.action == 'shrink':
+        return transfer.shrink(a.output, dry_run=a.dry_run, callback=report)
     if a.action == 'verify':
         folder = checked(a.output.expanduser().resolve(), APP_DATA)
-        files = verify(folder, exact=not (folder / transfer.RECEIPT).is_file())
-        if (folder / transfer.RECEIPT).exists():
-            if checked(folder, transfer.RECEIPT).read_bytes() != transfer.receipt(folder, files):
-                raise ValueError('SHA-256 — ' + transfer.RECEIPT)
+        files = transfer.verified_output(folder)
         return dict(ok=True, files=len(files), output=str(folder))
     if sum(bool(x) for x in (a.usb, a.ftp, a.export_dir)) != 1 or (a.vpk and not a.ftp):
         raise ValueError(t('Select one destination. VPK requires FTP.', 'Choisissez une destination. VPK exige FTP.'))
@@ -68,8 +68,8 @@ def execute(a):
 def main(argv=None):
     parser = Parser(prog='python3 -m tools.user_setup', allow_abbrev=False,
         description='Mirror’s Edge • PS Vita | Choose a command',
-        epilog='detect --game PATH | plan --chapters base | cook --tools-dir PATH | transfer --usb PATH | verify')
-    parser.add_argument('action', nargs='?', choices=['detect', 'plan', 'cook', 'transfer', 'verify'])
+        epilog='plan --chapters base | cook --tools-dir PATH | shrink --output PATH --dry-run | transfer --usb PATH')
+    parser.add_argument('action', nargs='?', choices=['detect', 'plan', 'cook', 'shrink', 'transfer', 'verify'])
     parser.add_argument('--lang', choices=['en', 'fr'], default='en')
     for key in ('cli', 'json', 'dry-run'):
         parser.add_argument('--' + key, action='store_true')
@@ -87,14 +87,14 @@ def main(argv=None):
     a = parser.parse_args(argv)
     if not a.action:
         if a.json:
-            parser.error('detect | plan | cook | transfer | verify')
+            parser.error('detect | plan | cook | shrink | transfer | verify')
         if not a.cli and not a.json and gui(a):
             return 0
         parser.print_help()
         return 0
     try:
-        if a.dry_run and a.action not in ('cook', 'plan'):
-            raise ValueError('--dry-run (plan | cook)')
+        if a.dry_run and a.action not in ('cook', 'plan', 'shrink'):
+            raise ValueError('--dry-run (plan | cook | shrink)')
         result = execute(a)
     except (KeyboardInterrupt, InterruptedError):
         result = dict(ok=False, error=tr(a.lang, 'Cancelled', 'Annulé'), cancelled=True)
@@ -108,6 +108,19 @@ def main(argv=None):
     return 0 if result['ok'] else 130 if result.get('cancelled') else 1
 
 
+def savings(result, lang):
+    if result['dry_run']:
+        label = tr(lang, 'files to remove', 'fichiers à supprimer')
+    else:
+        label = tr(lang, 'files removed', 'fichiers supprimés')
+    return f"{result['files']} {label} — {result['bytes'] / 1e9:.3f} {tr(lang, 'GB', 'Go')} ({result['bytes']} B)"
+
+
+def space_label(peak, vita, lang):
+    return tr(lang, f'PC peak ~{peak / 1e9:.1f} GB • Vita ~{vita / 1e9:.1f} GB',
+              f'Pic sur PC ~{peak / 1e9:.1f} Go • Vita ~{vita / 1e9:.1f} Go')
+
+
 def display(result, lang):
     print(result['message'])
     if 'error' in result:
@@ -116,10 +129,16 @@ def display(result, lang):
         print(f"{row['store']}   {row['game']}")
         print(tr(lang, 'Text', 'Textes'), ', '.join(row['text_langs']))
         print(tr(lang, 'Voice', 'Voix'), ', '.join(row['voice_langs']))
-        print(tr(lang, 'Free / estimated (GiB)', 'Libre / estimation (Gio)'),
-              f"{row['free_bytes'] / 2**30:.1f} / {row['required_bytes'] / 2**30:.1f}")
+        print(space_label(row['required_bytes'], row['vita_bytes'], lang))
+        print(tr(lang, 'Free PC space (GB)', 'Libre sur PC (Go)'), f"{row['free_bytes'] / 1e9:.1f}")
         for error in row['errors']:
             print(error)
+    if 'dry_run' in result:
+        print(result['output'])
+        print(savings(result, lang))
+        return
+    if 'vita_bytes' in result:
+        print(space_label(result['required_bytes'], result['vita_bytes'], lang))
     for key, en, fr in [('output', 'Output', 'Sortie'), ('text_langs', 'Text', 'Textes'),
                         ('voice_langs', 'Voice', 'Voix'), ('chapters', 'Chapters', 'Chapitres'),
                         ('tools', 'Required tools', 'Outils requis'), ('files', 'Files', 'Fichiers'),
@@ -129,6 +148,20 @@ def display(result, lang):
             print(tr(lang, en, fr), ', '.join(value) if isinstance(value, list) else value)
     for i, label in enumerate(result.get('steps', []), 1):
         print(f'{i}. {label}')
+
+
+def request_shrink(output, language, start, update, cancel):
+    from tkinter import messagebox
+    path = Path(output).expanduser().resolve()
+    title = tr(language, 'Shrink existing data?', 'Réduire les données existantes ?')
+    warning = tr(language,
+                 'Shrink deletes duplicate .upk files with identical SHA-256 hashes. '
+                 'Keep a backup of your saves and data or be ready to convert again if interrupted.',
+                 'Cette opération supprime les doublons .upk dont les empreintes SHA-256 sont identiques. '
+                 'Gardez une copie de sauvegarde de vos parties et données ou soyez prêt à relancer '
+                 'la conversion en cas de coupure.')
+    if messagebox.askyesno(title, f'{path}\n\n{warning}', default='no', icon='warning'):
+        start(lambda: savings(transfer.shrink(path, callback=update, cancel_event=cancel), language))
 
 
 def gui(args):
@@ -204,7 +237,7 @@ def gui(args):
         try:
             if not game.get():
                 game.set(str(find_game(None, lang.get())))
-            result = detect.validate(Path(game.get()), Path(output.get()), lang.get())
+            result = detect.validate(Path(game.get()), Path(output.get()), lang.get(), chapters=chapters.get())
             if not result['ok']:
                 raise ValueError('\n'.join(result['errors']))
             store = detect.find().get(Path(result['game']), 'PC')
@@ -231,6 +264,9 @@ def gui(args):
         options = dict(text_langs=texts.get(), voice_langs=voices.get(), chapters=chapters.get(),
                        callback=update, cancel_event=cancel, lang=lang.get())
         start(lambda: pipeline.cook(*paths, **options)['output'])
+
+    def shrink():
+        request_shrink(output.get(), lang.get(), start, update, cancel)
 
     def send(mode):
         src, address = Path(output.get()), ftp.get()
@@ -308,6 +344,18 @@ def gui(args):
         field(12, 'FTP (IP:1337)', ftp)
         button(13, 0, t('Send data via FTP', 'Données par FTP'), lambda: send('ftp'))
         button(13, 1, t('Send VPK only', 'Envoyer le VPK seul'), lambda: send('vpk'))
+        button(14, 1, t('Shrink existing data (~20 GB saved)', 'Réduire les données existantes (~20 Go gagnés)'),
+               shrink)
+        ttk.Label(panel, text=t('Use Output above', 'Utilise le dossier de sortie')).grid(row=14, column=0)
+        space = ttk.Label(panel)
+        space.grid(row=15, columnspan=3, sticky='w')
+
+        def update_space(*_):
+            space.configure(text=space_label(*detect.space_estimate(chapters.get()), lang.get()))
+
+        token = chapters.trace_add('write', update_space)
+        space.bind('<Destroy>', lambda _: chapters.trace_remove('write', token))
+        update_space()
         inspect()
 
     controls = []

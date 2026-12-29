@@ -1,5 +1,6 @@
 """Install only the verified data set. Never remove unrelated card contents."""
 from contextlib import closing, redirect_stdout
+import fnmatch
 import ftplib
 import hashlib
 import io
@@ -7,13 +8,15 @@ import json
 import os
 from pathlib import Path
 import struct
+import tempfile
 import zipfile
 
 import card
 from install import Console, order
 from release import RECEIPT as BUILD_RECEIPT, digest, identity
 from . import APP_DATA, ROOT, TITLE_ID
-from .manifest import MANIFEST, RECEIPT, checked, desktop_file, plain, protected, verify
+from .manifest import (MANIFEST, ONCE, RECEIPT, checked, desktop_file, manifest_path, manifest_text,
+                       parse_manifest, plain, protected, retained, signature, verify, write_manifest)
 
 
 def mounts():
@@ -51,9 +54,149 @@ def snapshot(mount, data):
 
 
 def receipt(source, files):
-    row = dict(files=len(files), manifest_sha256=digest(source / MANIFEST))
+    return receipt_for(source / MANIFEST, files)
+
+
+def receipt_for(path, files):
+    row = dict(files=len(files), manifest_sha256=digest(path))
     row['id'] = identity(row)
     return json.dumps(row, sort_keys=True).encode()
+
+
+def verified_output(folder, **kwargs):
+    stamp = checked(folder, RECEIPT)
+    files = verify(folder, exact=not stamp.is_file(), allow_saves=True, **kwargs)
+    if stamp.exists() and stamp.read_bytes() != receipt(folder, files):
+        raise ValueError('SHA-256 — ' + RECEIPT)
+    return files
+
+
+def finish_stage(stage, backups):
+    # The old manifest is the journal for the numbered files. Remove it last.
+    for backup in backups:
+        backup.unlink(missing_ok=True)
+    for name in (RECEIPT, MANIFEST, RECEIPT + '.old', MANIFEST + '.old'):
+        (stage / name).unlink(missing_ok=True)
+    stage.rmdir()
+
+
+def recover(folder, stage, cancel_event):
+    """Replay the original sorted move list, including stages left by older builds."""
+    plain(stage)
+    entries = {p.name: plain(p) for p in stage.iterdir()}
+    if not entries:
+        stage.rmdir()
+        return
+    old = entries.get(MANIFEST + '.old')
+    files = parse_manifest((old or manifest_path(folder)).read_bytes())
+    kept = retained(files)
+    moves = {str(i): name for i, name in enumerate(sorted(files.keys() - kept.keys()))}
+    allowed = {MANIFEST, RECEIPT, MANIFEST + '.old', RECEIPT + '.old', *moves}
+    if entries.keys() - allowed or any(not p.is_file() for p in entries.values()):
+        raise ValueError(f'Unexpected files / fichiers inattendus — {stage}')
+    current = checked(folder, MANIFEST)
+    stamp = checked(folder, RECEIPT)
+    pending = entries.get(MANIFEST)
+    # Before the first move a power cut can leave either metadata file truncated.
+    preparing = entries.keys() <= {MANIFEST, RECEIPT}
+    if pending:
+        text = pending.read_text(encoding='utf-8')
+        if not (preparing and manifest_text(kept).startswith(text)) and parse_manifest(text) != kept:
+            raise ValueError(str(pending))
+    if RECEIPT in entries:
+        expected = receipt_for(pending or current, kept)
+        raw = entries[RECEIPT].read_bytes()
+        if raw != expected and not (preparing and expected.startswith(raw)):
+            raise ValueError(str(stage))
+    if RECEIPT + '.old' in entries:
+        if not old or entries[RECEIPT + '.old'].read_bytes() != receipt_for(old, files):
+            raise ValueError(str(stage))
+        if RECEIPT in entries and stamp.exists():
+            raise ValueError(str(stamp))
+    if old and current.exists() and parse_manifest(current.read_bytes()) != kept:
+        raise ValueError(str(current))
+    committed = old and current.exists() and RECEIPT not in entries
+    if committed:
+        # A crash may have happened halfway through deleting the backups.
+        if verify(folder, exact=False, cancel_event=cancel_event) != kept:
+            raise ValueError(str(current))
+        if (stamp.exists() or RECEIPT + '.old' in entries) and (
+                not stamp.exists() or stamp.read_bytes() != receipt(folder, kept)):
+            raise ValueError(str(stamp))
+    backups = []
+    for number, name in moves.items():
+        check_cancel(cancel_event)
+        if number not in entries:
+            continue
+        backup = entries[number]
+        target = checked(folder, name)
+        if target.exists() or digest(backup) != files[name]:
+            raise ValueError(f'SHA-256 — {backup}')
+        if committed:
+            backups.append(backup)
+        else:
+            backup.rename(target)
+    if not committed:
+        # Keep the new receipt paired with its manifest even if rollback is interrupted.
+        if old and current.exists():
+            current.rename(stage / MANIFEST)
+        for name in (RECEIPT, MANIFEST):
+            if name + '.old' in entries:
+                entries[name + '.old'].replace(checked(folder, name))
+    finish_stage(stage, backups)
+
+
+def shrink(output, dry_run=False, callback=None, cancel_event=None):
+    """Only prune verified, manifest-owned packages. Leave saves and other card files alone."""
+    root = plain(Path(output).expanduser()).resolve()
+    folder = checked(root, APP_DATA)
+    if folder.is_relative_to(ROOT) or any(protected(p) or p == '.git' for p in root.parts):
+        raise ValueError(str(root))
+    for stage in folder.glob('.shrink-*'):
+        if dry_run:
+            raise ValueError(f'Run shrink first / Relancez la réduction — {stage}')
+        recover(folder, stage, cancel_event)
+    manifest_path(folder)
+    metadata = [MANIFEST]
+    if checked(folder, RECEIPT).exists():
+        metadata.append(RECEIPT)
+    snapshots = {name: signature(checked(folder, name)) for name in metadata}
+    files = verified_output(folder, cancel_event=cancel_event, callback=callback, snapshots=snapshots)
+    kept = retained(files)
+    remove = files.keys() - kept.keys()
+    size = sum(snapshots[name][2] for name in remove)
+    result = dict(ok=True, output=str(folder), dry_run=dry_run, files=len(remove), bytes=size)
+    check_cancel(cancel_event)
+    if dry_run or not remove:
+        return result
+    # Do not let TemporaryDirectory delete backups if a rollback itself fails.
+    stage = Path(tempfile.mkdtemp(dir=folder, prefix='.shrink-'))
+    backups = []
+    try:
+        write_manifest(stage, kept)
+        if RECEIPT in metadata:
+            (stage / RECEIPT).write_bytes(receipt(stage, kept))
+        for name, before in snapshots.items():
+            if signature(checked(folder, name)) != before:
+                raise ValueError(f'Changed / modifié — {name}')
+        check_cancel(cancel_event)
+    except BaseException:
+        finish_stage(stage, [])
+        raise
+    try:
+        for i, name in enumerate(sorted(remove)):
+            backup = stage / str(i)
+            checked(folder, name).rename(backup)
+            backups.append(backup)
+        for name in metadata:
+            target = checked(folder, name)
+            target.rename(stage / (name + '.old'))
+            (stage / name).rename(target)
+    except BaseException:
+        recover(folder, stage, None)
+        raise
+    finish_stage(stage, backups)
+    return result
 
 
 def writable(root, name):
@@ -62,6 +205,33 @@ def writable(root, name):
         if p.exists() and (not p.is_file() or p.stat().st_nlink != 1):
             raise ValueError(f'Unsafe / interdit — {p}')
     return path
+
+
+def prune_previous(previous, files, read_hash, delete, cancel_event):
+    """Only retire old loader duplicates whose original keeper is still installed."""
+    if not previous or previous == files:
+        return
+    kept = retained(previous)
+    first = {(n.partition('/')[0], n.rpartition('/')[2]): n for n in kept
+             if any(fnmatch.fnmatch(n, pattern) for pattern in ONCE)}
+    installed = {n.casefold() for n in files}
+    verified = set()
+    for name in sorted(previous.keys() - kept.keys()):
+        check_cancel(cancel_event)
+        if name.casefold() in installed:
+            continue
+        keeper = first.get((name.partition('/')[0], name.rpartition('/')[2]))
+        expected = previous[name]
+        if files.get(keeper) != expected:
+            continue
+        actual = read_hash(name)
+        if actual is None:  # already removed before a disconnect
+            continue
+        if actual != expected or (keeper not in verified and read_hash(keeper) != expected):
+            raise ValueError(f'SHA-256 — {name} / {keeper}')
+        verified.add(keeper)
+        check_cancel(cancel_event)
+        delete(name)
 
 
 def local(output, mount, usb=True, callback=None, cancel_event=None):
@@ -85,6 +255,7 @@ def local(output, mount, usb=True, callback=None, cancel_event=None):
     stamp = writable(dst, RECEIPT)
     build = writable(dst, BUILD_RECEIPT)
     manifest = writable(dst, MANIFEST)
+    previous = parse_manifest(manifest.read_bytes()) if manifest.is_file() else {}
     data = receipt(src, files)
     todo = []
     for name in sorted(files, key=order):
@@ -113,6 +284,13 @@ def local(output, mount, usb=True, callback=None, cancel_event=None):
             if card.sha256(target) != files[name]:
                 raise ValueError(f'SHA-256 — {name}')
         check_cancel(cancel_event)
+
+        def read_hash(name):
+            path = writable(dst, name)
+            return card.sha256(path) if path.is_file() else None
+
+        # Keep the old index until cleanup succeeds, even when the receipt is gone.
+        prune_previous(previous, files, read_hash, lambda n: writable(dst, n).unlink(), cancel_event)
         copy(src / MANIFEST, writable(dst, MANIFEST), digest(src / MANIFEST))
         if receipt(dst, files) != data:
             raise ValueError(f'SHA-256 — {MANIFEST}')
@@ -170,18 +348,17 @@ class Vita(Console):
                 self.listed[parent] = True
 
     def previous(self, prefix):
-        """Only trust a completed transfer's index. Never use its paths to write."""
+        """Only a completed transfer permits skipping reads of unchanged files."""
+        raw = self.get(prefix + MANIFEST)
+        files = parse_manifest(raw) if raw is not None else {}
         try:
             stamp = json.loads(self.get(prefix + RECEIPT) or b'null')
-            raw = self.get(prefix + MANIFEST)
             if (isinstance(stamp, dict) and raw and identity(stamp) == stamp.get('id')
                     and hashlib.sha256(raw).hexdigest() == stamp.get('manifest_sha256')):
-                files = json.loads(raw)['files']
-                if isinstance(files, dict):
-                    return files
+                return files, True
         except (ValueError, KeyError, TypeError):
             pass
-        return {}
+        return files, False
 
     def send(self, name, stream, length, sha):
         self.ensure_path(name)
@@ -282,13 +459,14 @@ def ftp(output, address, vpk=None, callback=None, cancel_event=None):
         prefix = APP_DATA + '/'
         stamp = prefix + RECEIPT
         data = receipt(source, files)
-        previous = vita.previous(prefix)
+        previous, complete = vita.previous(prefix)
         todo = []
         for name in sorted(files, key=order):
             check_cancel(cancel_event)
             remote = prefix + name
             if (vita.size(remote) != (source / name).stat().st_size
-                    or (previous.get(name) != files[name] and vita.sha256(remote, tries=1) != files[name])):
+                    or ((not complete or previous.get(name) != files[name])
+                        and vita.sha256(remote, tries=1) != files[name])):
                 todo.append(name)
         check_cancel(cancel_event)
         if vita.size(prefix + BUILD_RECEIPT) is not None:
@@ -303,6 +481,12 @@ def ftp(output, address, vpk=None, callback=None, cancel_event=None):
             path = source / name
             with path.open('rb') as stream:
                 sent += vita.send(prefix + name, stream, path.stat().st_size, files[name])
+
+        def read_hash(name):
+            remote = prefix + name
+            return None if vita.size(remote) is None else vita.sha256(remote, tries=1)
+
+        prune_previous(previous, files, read_hash, lambda n: vita.ftp.delete(vita.path(prefix + n)), cancel_event)
         for name, payload in ((prefix + MANIFEST, (source / MANIFEST).read_bytes()), (stamp, data)):
             check_cancel(cancel_event)
             vita.send(name, io.BytesIO(payload), len(payload), hashlib.sha256(payload).hexdigest())

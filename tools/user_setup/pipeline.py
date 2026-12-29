@@ -109,7 +109,7 @@ def cook(game, output, tools_dir, *, text_langs='', voice_langs='', chapters='al
          callback=None, cancel_event=None, lang='en'):
     output = Path(output).expanduser().resolve()
     tools = Path(tools_dir).expanduser().resolve()
-    report = validate(game, output, lang)
+    report = validate(game, output, lang, chapters=chapters)
     if not report['ok']:
         raise ValueError('\n'.join(report['errors']))
     game = Path(report['game'])
@@ -127,11 +127,12 @@ def cook(game, output, tools_dir, *, text_langs='', voice_langs='', chapters='al
         *(('stream', chapter.upper()) for chapter in selected),
         ('languages', tr(lang, 'Text, voices and captions', 'Textes, voix et sous-titres')),
         ('check', tr(lang, 'Check cooked files', 'Contrôler la cuisson')),
-        ('publish', tr(lang, 'Write and verify SHA-256', 'Écrire et vérifier les SHA-256')),
+        ('publish', tr(lang, 'Remove identical packages and verify SHA-256',
+                       'Dédupliquer les paquets et vérifier les SHA-256')),
     ]
     plan = dict(ok=True, output=str(dest), text_langs=texts, voice_langs=voices,
                 chapters=['sp00', 'sp01a', *selected], steps=[label for _, label in stages],
-                tools=list(PROGRAMS), required_bytes=report['required_bytes'])
+                tools=list(PROGRAMS), required_bytes=report['required_bytes'], vita_bytes=report['vita_bytes'])
     if dry_run:
         return plan
     if dest.exists():
@@ -159,6 +160,7 @@ def cook(game, output, tools_dir, *, text_langs='', voice_langs='', chapters='al
     with tempfile.TemporaryDirectory(dir=output, prefix='.cook-') as tmp:
         run.work = Path(tmp)
         recipe = Recipe(run, game, texts, voices, catalog())
+        recipe.copy_required = report['required_bytes'] + report['mirror_bytes']
         for i, (action, label) in enumerate(stages, 1):
             if callback:
                 callback(i, len(stages), label, 100 * (i - 1) // len(stages))

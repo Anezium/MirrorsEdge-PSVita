@@ -2,13 +2,15 @@
 import json
 import re
 
-from release import digest
+from release import Refused, digest
 from install import shipped, PLAYER_FILES
 
 MANIFEST = 'setup.manifest.json'
 RECEIPT = 'setup.receipt'
 PROTECTED = {'savedata', 'save', 'trial-save', 'route-save', 'test-save', 'profile.sav', 'settings.sav'}
 RESERVED = {MANIFEST, RECEIPT, 'build.manifest', 'build.receipt', 'eboot.bin', *PLAYER_FILES}
+# Same chapter boundaries and glob semantics as the loose g32 deployment.
+ONCE = ('sp01b/E*.upk', *(f'sp0{i}/[EL]*.upk' for i in range(2, 10)))
 
 
 def desktop_file(path):
@@ -57,36 +59,87 @@ def inventory(root):
         seen.add(name.casefold())
         if path.is_file():
             files[name] = digest(path)
-    if not files or set(shipped(files, {})) != set(files):
+    if not files:
         raise ValueError('Invalid data / données invalides')
     return files
 
 
-def publish(root):
-    files = inventory(root)
+def retained(files):
+    """Pass actual SHA-256 values to the deployer's loader-order and equality checks."""
+    try:
+        names = shipped(files, {'once': ONCE})
+    except Refused as exc:
+        raise ValueError(f'SHA-256 — {exc}') from exc
+    return {name: files[name] for name in names}
+
+
+def manifest_text(files):
+    return json.dumps({'files': files}, sort_keys=True, indent=2) + '\n'
+
+
+def write_manifest(root, files):
     path = plain(root / MANIFEST)
     if path.exists() and path.stat().st_nlink != 1:
         raise ValueError(str(path))
-    path.write_text(json.dumps({'files': files}, sort_keys=True, indent=2) + '\n', encoding='utf-8')
+    path.write_text(manifest_text(files), encoding='utf-8')
+
+
+def publish(root):
+    # Private cook scratch, after the completeness checks have seen every zone.
+    files = inventory(root)
+    kept = retained(files)
+    for name in files.keys() - kept.keys():
+        checked(root, name).unlink()
+    write_manifest(root, kept)
     return verify(root)
 
 
-def verify(root, exact=True, cancel_event=None):
+def manifest_path(root):
     path = checked(root, MANIFEST)
-    data = json.loads(path.read_text(encoding='utf-8'))
+    if not path.is_file():
+        raise ValueError(f'{MANIFEST} missing. Select the USB drive root or output folder containing '
+                         'data/MirrorsEdge/, not data/MirrorsEdge itself. '
+                         'Choisissez la racine du lecteur USB ou du dossier de sortie contenant '
+                         'data/MirrorsEdge/, pas le sous-dossier lui-même.')
+    return path
+
+
+def parse_manifest(raw):
+    data = json.loads(raw)
     files = data.get('files') if isinstance(data, dict) else None
     if not isinstance(files, dict) or not files:
-        raise ValueError(str(path))
+        raise ValueError(MANIFEST)
+    if len({n.casefold() for n in files}) != len(files):
+        raise ValueError(f'Duplicate / doublon — {MANIFEST}')
     for name, sha in files.items():
-        if cancel_event and cancel_event.is_set():
-            raise InterruptedError('Cancelled / annulé')
         safe(name)
         if not isinstance(sha, str) or not re.fullmatch('[a-f0-9]{64}', sha):
             raise ValueError(name)
-        if digest(checked(root, name)) != sha:
+    return files
+
+
+def verify(root, exact=True, cancel_event=None, callback=None, snapshots=None, allow_saves=False):
+    path = manifest_path(root)
+    files = parse_manifest(path.read_bytes())
+    for i, (name, sha) in enumerate(files.items()):
+        if callback and (not i or 100 * i // len(files) != 100 * (i - 1) // len(files)):
+            callback(i, len(files), f'SHA-256 — {name}', 100 * i // len(files))
+        if cancel_event and cancel_event.is_set():
+            raise InterruptedError('Cancelled / annulé')
+        source = checked(root, name)
+        if snapshots is not None and name.lower().endswith('.upk'):
+            snapshots[name] = signature(source)
+        if digest(source) != sha:
             raise ValueError(f'SHA-256 — {name}')
     if exact:
-        actual = {p.relative_to(root).as_posix() for p in root.rglob('*') if plain(p).is_file() and not desktop_file(p)}
-        if (actual != {*files, MANIFEST} or len({n.casefold() for n in files}) != len(files)):
+        actual = {p.relative_to(root).as_posix() for p in root.rglob('*')
+                  if plain(p).is_file() and not desktop_file(p)
+                  and not (allow_saves and any(map(protected, p.relative_to(root).parts)))}
+        if actual != {*files, MANIFEST}:
             raise ValueError(f'SHA-256 — {path}')
     return files
+
+
+def signature(path):
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
