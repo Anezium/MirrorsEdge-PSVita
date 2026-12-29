@@ -595,8 +595,9 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
             const Vec3 foot = mul(line,dot(sub(at,m.value.a),line)/dot(line,line));
             // The PC does not add the first end to the foot, so with an end that is not 0 the line is not where it was drawn.
             float share = 0;
-            for (int k = 0; k < 3 && share == 0; ++k)
-                if ((&line.x)[k] != 0) share = ((&foot.x)[k]-(&m.value.a.x)[k])/(&line.x)[k];
+            if (line.x != 0) share = (foot.x-m.value.a.x)/line.x;
+            if (share == 0 && line.y != 0) share = (foot.y-m.value.a.y)/line.y;
+            if (share == 0 && line.z != 0) share = (foot.z-m.value.a.z)/line.z;
             if (!(share >= 0 && share <= 1)) break;
             const float range = scalar(m.extra,share);
             const Vec3 away = sub(at,foot);
@@ -1920,8 +1921,8 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
 }
 
 void build_particle_probe(const VisualView& v, unsigned quads, VisualFrame& frame) {
-    static const VisualMaterial ink{"probe-ink","AliceGame/44096.vtex",VisualBlend::Translucent,false};
-    static const VisualMaterial smoke{"probe-smoke","AliceGame/44345.vtex",VisualBlend::Translucent,false};
+    static const VisualMaterial ink{"probe-ink","AliceGame/44096.vtex",VisualBlend::Translucent,false,{}};
+    static const VisualMaterial smoke{"probe-smoke","AliceGame/44345.vtex",VisualBlend::Translucent,false,{}};
     const float z = v.near*2;
     const Vec3 center = add(v.camera.origin,mul(v.camera.axes[0],z));
     const float hh = v.tan_half_vertical*z*.5f;
@@ -1938,8 +1939,8 @@ void build_particle_probe(const VisualView& v, unsigned quads, VisualFrame& fram
         q.second = uint8_t((i+1)%cells);
         append_quad(q,frame);
     }
-    frame.batches.push_back({&ink,0,ink_layers,4,4,true});
-    frame.batches.push_back({&smoke,ink_layers,quads-ink_layers,2,2,true});
+    frame.batches.push_back({&ink,0,ink_layers,4,4,true,VisualPriority::Effect,1,false,{}});
+    frame.batches.push_back({&smoke,ink_layers,quads-ink_layers,2,2,true,VisualPriority::Effect,1,false,{}});
     frame.pixels = double(v.width)*v.height*.25*quads;
 }
 

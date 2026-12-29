@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -31,6 +32,7 @@ struct Level {
     Span vertices, indices, lod, metadata;
     uint32_t groups = 0, clusters = 0, words = 0;
     uint32_t first = 0, count = 0;
+    uint32_t reserved = 0;  // Former padding, included in the directory hash and written to disk.
     uint64_t checksum = 0;
 };
 struct Header {
@@ -42,7 +44,7 @@ struct Header {
     uint64_t checksum = 0;
 };
 static_assert(sizeof(Span) == 12 && sizeof(Image) == 40 && sizeof(Level) == 176 &&
-              sizeof(Header) == 48, "VLP1 disk layout");
+              offsetof(Level, checksum) == 168 && sizeof(Header) == 48, "VLP1 disk layout");
 struct Directory {
     Header header;
     std::vector<Level> levels;

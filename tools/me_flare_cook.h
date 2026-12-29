@@ -19,6 +19,13 @@
 
 namespace amr::me {
 
+inline uint8_t flare_ring_byte(float root) {
+    // A smaller image can sample a brighter point than the original maximum.
+    if (!(root > 0)) return 0;
+    if (root >= 1) return 255;
+    return uint8_t(std::ceil(root * 255));
+}
+
 class FlareCook {
     using Vec = std::array<float, 4>;
     using Loader = std::function<TextureData(Object*)>;
@@ -408,7 +415,10 @@ private:
             const float p = std::abs((x + .5f) / side - .5f) * 2, q = std::abs((y + .5f) / side - .5f) * 2;
             const float far = std::sqrt(p * p + q * q) / 1.41421356f * vita::FlareImage::rings;
             uint8_t v = 0;
-            for (int k = 0; k < 3; ++k) v = std::max(v, uint8_t(std::ceil(root(best[(size_t(y) * side + x) * 3 + k]) * 255)));
+            for (int k = 0; k < 3; ++k) {
+                const auto channel = flare_ring_byte(root(best[(size_t(y) * side + x) * 3 + k]));
+                if (channel > v) v = channel;
+            }
             // A texel reaches into the rings beside its own.
             const int reach = 1 + vita::FlareImage::rings / side;
             for (int r = std::max(int(far) - reach, 0); r <= std::min(int(far) + reach, vita::FlareImage::rings - 1); ++r)

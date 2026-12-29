@@ -1,9 +1,30 @@
+#include <new>
+
 #include "test.h"
 #include "temp_dir.h"
 #include "../../tools/me_scene_writer.h"
 #define main inline me_stream_pack_cli_for_test
 #include "../../tools/me_stream_pack.cpp"
 #undef main
+
+TEST(me_stream_pack_level_bytes_do_not_depend_on_previous_storage) {
+    Directory a, b;
+    auto prepare = [](Directory& dir, unsigned char fill) {
+        dir.header.levels = 1;
+        auto& level = dir.levels.emplace_back();
+        std::memset(static_cast<void*>(&level), fill, sizeof level);
+        new (&level) Level{};
+        level.name[0] = 'A';
+        level.checksum = 42;
+    };
+    prepare(a, 0x11);
+    prepare(b, 0x22);
+    CHECK_EQ(std::memcmp(a.levels.data(), b.levels.data(), sizeof(Level)), 0);
+    CHECK_EQ(a.checksum(), b.checksum());
+    const auto* bytes = reinterpret_cast<const unsigned char*>(a.levels.data());
+    for (size_t i = offsetof(Level, count) + sizeof(Level::count); i < offsetof(Level, checksum); ++i)
+        CHECK_EQ(bytes[i], 0);
+}
 
 TEST(me_stream_pack_diffuse_reserve_after_bloom_and_fog) {
     amrtest::TempDir tmp{"me-diffuse-XXXXXX"};

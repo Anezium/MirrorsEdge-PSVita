@@ -1,8 +1,23 @@
 #include <cmath>
+#include <limits>
 
 #include "test.h"
 #include "core/me_flare_proxy.h"
 #include "vita/flare_picture.h"
+#include "../../tools/me_flare_cook.h"
+
+TEST(me_flare_cook_ring_byte_saturates_after_downsampling) {
+    // The smaller image can exceed the maximum sampled at the original size.
+    volatile float above = std::nextafter(1.f, 2.f);
+    CHECK_EQ(std::ceil(above * 255), 256.f);
+    CHECK_EQ(amr::me::flare_ring_byte(above), 255);
+    CHECK_EQ(amr::me::flare_ring_byte(1.f), 255);
+    CHECK_EQ(amr::me::flare_ring_byte(.5f), 128);
+    CHECK_EQ(amr::me::flare_ring_byte(0.f), 0);
+    CHECK_EQ(amr::me::flare_ring_byte(-1.f), 0);
+    CHECK_EQ(amr::me::flare_ring_byte(std::numeric_limits<float>::quiet_NaN()), 0);
+    CHECK_EQ(amr::me::flare_ring_byte(std::numeric_limits<float>::infinity()), 255);
+}
 
 namespace {
 using namespace amr;
