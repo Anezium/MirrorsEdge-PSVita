@@ -196,6 +196,7 @@ struct Service {
             append_settings_version(profile);
             auto content = take_settings(profile);
             set_settings_language(content, save().profile->chosen_language);
+            set_settings_updates(content, save().profile->check_updates);
             save_me_settings_later(save().dir, content);
             to_file(rt.world, profile, *save().profile);
             save().story = names_a_place(profile);

@@ -1320,7 +1320,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
 }
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     sceIoMkdir(root, 0777);
     flags.scan(root);
     log_inline = flags.has("log_inline.flag");
@@ -1915,6 +1915,22 @@ int main() {
     }
     profile_dir = amr::me_save_folder(route_boot, replay, profile_dir, route_save_dir);
     if (!replay && !route_boot) {
+        profile.check_updates = amr::load_me_updates(profile_dir);
+#ifdef ME_VITA_UPDATER
+        // LoadExec passes the return marker as an argument to the fresh game process.
+        bool checked = false;
+        for (int i = 1; i < argc; ++i)
+            if (!std::strcmp(argv[i], "--me-updater-done")) checked = true;
+        if (!direct_story && !direct_sp00 && !direct_qual && profile.check_updates && !checked &&
+            !flags.has("test_save.flag") &&
+            sceIoGetstat(AMR_VITA_DATA_ROOT "/flight.route", &st) < 0 &&
+            sceIoGetstat((std::string(root) + "/tests").c_str(), &st) < 0) {
+            char version[] = ME_VITA_APP_VER;
+            char* args[] = {version, nullptr};
+            std::fflush(file);
+            sceAppMgrLoadExec("app0:/updater.self", args, nullptr);
+        }
+#endif
         const auto counter = amr::start_counter();
         amr::core_start_random(counter);
         log("random numbers from " + std::to_string(counter));

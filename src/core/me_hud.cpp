@@ -550,6 +550,9 @@ void MeHud::refresh_menu() {
             MeHudAction::OptionChanged);
         add((fr ? "Volume audio : " : "Audio volume : ") +
             std::to_string(profile_->audio_volume) + "%", MeHudAction::OptionChanged);
+        add((fr ? "Vérifier les mises à jour : " : "Check for Updates : ") +
+            std::string(profile_->check_updates ? (fr ? "Oui" : "On") : (fr ? "Non" : "Off")),
+            MeHudAction::OptionChanged);
     }
 }
 
@@ -731,6 +734,14 @@ MeHudAction MeHud::edit_option(int row, bool increase) {
             profile_->audio_volume = uint8_t(volume);
             break;
         }
+        case 7:
+            if (!save_dir_.empty() && !save_me_updates(save_dir_, !profile_->check_updates)) {
+                notify_save_failed(2500, "settings.sav");
+                return Action::None;
+            }
+            profile_->check_updates = !profile_->check_updates;
+            refresh_menu();
+            return action;
         default:
             return Action::None;
     }
@@ -1436,7 +1447,7 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
         ui_emit_fill(pack, out, 0, 0, 12, 544, deep_red);
         ui_emit_text(pack, out, *headline, buttons, state_.title, 82, 70, headline_scale, charcoal);
         ui_emit_fill(pack, out, 82, 122, 236, 4, red);
-        menu_rows(92, 150, 720, 43, true);
+        menu_rows(92, 144, 720, 39, true);
         button_bar(fr ? "[HSTICK] MODIFIER   [ROND] RETOUR"
                       : "[HSTICK] CHANGE   [CIRCLE] BACK", true);
         save_toast();
