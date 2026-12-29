@@ -792,6 +792,7 @@ else()
     if(UNIX)
       add_test(NAME vita_updater COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/tool/test_vita_updater.py" --no-skip)
     endif()
+    add_test(NAME vita_file_modes COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/tool/test_vita_file_modes.py")
     add_test(NAME vita_shader_stages COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_shader_stages.py")
   endif()
   # The oracle is a Python host tool and has no engine or packaging inputs.
