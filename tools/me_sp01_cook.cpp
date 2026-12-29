@@ -3562,7 +3562,7 @@ int main(int argc, char** argv) try {
     }
     if (cook_z0 && (run("scene") || run("collision"))) {
         MeRuntime rt;
-        sp01::boot(rt, data.string(), plain, first, "FRA");
+        sp01::boot(rt, data.string(), plain, first, "INT");
         World w(rt.linker, *rt.vm);
         instance_me_meshes(w);
         std::string why;
@@ -3577,7 +3577,7 @@ int main(int argc, char** argv) try {
     }
     if (run("collision")) {
         MeRuntime rt;
-        sp01::boot(rt, data.string(), plain, last, "FRA");
+        sp01::boot(rt, data.string(), plain, last, "INT");
         World w(rt.linker, *rt.vm);
         instance_me_meshes(w);
         Levels arriving;
@@ -3587,7 +3587,7 @@ int main(int argc, char** argv) try {
     }
     if (cook_pt2 && run("scene")) {
         MeRuntime rt;
-        sp01::boot(rt, data.string(), plain, last, "FRA");
+        sp01::boot(rt, data.string(), plain, last, "INT");
         World w(rt.linker, *rt.vm);
         instance_me_meshes(w);
         std::string why;
