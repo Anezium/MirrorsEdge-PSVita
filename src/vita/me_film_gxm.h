@@ -37,8 +37,12 @@ public:
 
     struct Memory {
         size_t main = 0, video = 0, main_most = 0, video_most = 0;
+        int free_error = 0;
     };
-    const Memory& bytes() const { return memory_; }
+    Memory bytes() const {
+        std::lock_guard lock(guard_);
+        return memory_;
+    }
 
 private:
     struct Block {
@@ -48,6 +52,7 @@ private:
     };
     void* take(uint32_t alignment, uint32_t size, bool video);
     void give(void* data);
+    void release_video(const Block& block);
     void count(size_t size, bool video, bool more);
     bool fail(const char* what, int code);
     static int sound(unsigned size, void* self);
@@ -60,7 +65,7 @@ private:
     double length_ = 0.;  // of one turn, 0 without a loop
     SceGxmTexture picture_{};
     void* vertices_ = nullptr;
-    std::mutex guard_;  // the player asks for memory on its own threads
+    mutable std::mutex guard_;  // the player asks for memory on its own threads
     std::unordered_map<void*, Block> blocks_;
     Memory memory_;
 };

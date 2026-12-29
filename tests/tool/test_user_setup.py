@@ -929,7 +929,8 @@ elif prog == 'me_stream_pack':
     if not a[0].startswith('--'):
         put(a[2])
 elif prog == 'ffprobe':
-    print('{"streams":[{"codec_type":"video","duration":"2","r_frame_rate":"30/1"}]}')
+    print('{"streams":[{"codec_type":"video","duration":"2","r_frame_rate":"30/1","codec_name":"h264",'
+          '"profile":"Main","level":31,"width":960,"height":544,"pix_fmt":"yuv420p","nb_frames":"60","nb_read_packets":"60"}]}')
 elif prog == 'ffmpeg':
     put(a[-1])
 """

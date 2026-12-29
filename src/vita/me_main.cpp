@@ -73,6 +73,7 @@
 #include "vita/me_film_gxm.h"
 #include "vita/me_hud_gxm.h"
 #include "vita/me_menu_draw.h"
+#include "vita/me_menu_start.h"
 #include "vita/menu_pictures.h"
 #include "vita/screen_picture.h"
 #include "vita/me_pad_replay.h"
@@ -173,19 +174,21 @@ struct SceneClocks {
     }
 };
 
-void report(FILE* file, const std::string& line) {
+void report(FILE* file, const char* line) {
     SceKernelFreeMemorySizeInfo mem{};
     mem.size = sizeof mem;
     const int rc = sceKernelGetFreeMemorySize(&mem);
     const auto heap = mallinfo();
     std::fprintf(file, "%s\nmemory rc=%d user_free=%d cdram_free=%d phycont_free=%d "
                        "heap_used=%u heap_free=%u arena=%u\n",
-                 line.c_str(), rc, mem.size_user, mem.size_cdram, mem.size_phycont,
+                 line, rc, mem.size_user, mem.size_cdram, mem.size_phycont,
                  unsigned(heap.uordblks), unsigned(heap.fordblks), unsigned(heap.arena));
     // Printed between two stages, and before the program ends: on the card before it goes on.
     if (log_inline) std::fflush(file);
     else amr::finish_card_log(file, 5000);
 }
+
+void report(FILE* file, const std::string& line) { report(file, line.c_str()); }
 
 // The next screen shows it once.
 std::string save_error;
@@ -389,7 +392,8 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std
         }
 
         const uint64_t now = sceKernelGetProcessTimeWide();
-        const double dt_ms = std::min(100.0, double(now - last_us) / 1000.0);
+        const double elapsed_ms = double(now - last_us) / 1000.0;
+        const double dt_ms = elapsed_ms < 100.0 ? elapsed_ms : 100.0;
         last_us = now;
         hud_ms += dt_ms;
         const auto elapsed = uint32_t(hud_ms);
@@ -519,6 +523,9 @@ void show_film(FILE* file, FilmShow& show, const std::string& name, amr::vita::L
         report(file, "film " + name + ": " + std::string(renderer.error()));
     }
     renderer.shutdown();
+    // The driver's close log still includes this renderer. Only the loading
+    // frame may be handed to the next scene after shutdown.
+    report(file, "film renderer released");
     scene_log = nullptr;
 }
 
@@ -661,6 +668,7 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
         return true;
     };
     if (!amr::vita::set_scene_sampling_mode(render_log)) return leave("sampling");
+    report(file, "real title before renderer");
     if (!plain()) return leave(renderer->error());
     renderer->show_loading(loading, word);
     // The loading frame took a picture of that renderer: it cannot go on. The next one adopts the frame and ends its film.
@@ -726,7 +734,8 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
             pad.buttons = input.last.buttons | input.pressed;
             pad.lx = (int(input.last.lx) - 128) / 128.f;
             pad.ly = (128 - int(input.last.ly)) / 128.f;
-            pad.dt = std::min(.1f, float(now - last) / 1e6f);
+            const float elapsed = float(now - last) / 1e6f;
+            pad.dt = elapsed < .1f ? elapsed : .1f;
             last = now;
             order = title.frame(pad);
             title.menus().give_back();
@@ -1424,7 +1433,7 @@ int main(int argc, char** argv) {
     const bool loaded_profile = !route_boot && amr::load_me_profile(profile_dir, profile, profile_error);
     log(loaded_profile ? std::string("ME profile loaded from ") + profile_dir + "/profile.sav"
                        : ("ME profile defaults (" + profile_error + ")"));
-    if (loaded_profile) profile.chosen_language = amr::load_me_language(profile_dir);
+    if (!route_boot) amr::vita::read_menu_settings(profile, profile_dir);
     start_language(file, profile);
     {
         amr::me_names_slow = flags.has("names_slow.flag");
@@ -1915,7 +1924,6 @@ int main(int argc, char** argv) {
     }
     profile_dir = amr::me_save_folder(route_boot, replay, profile_dir, route_save_dir);
     if (!replay && !route_boot) {
-        profile.check_updates = amr::load_me_updates(profile_dir);
 #ifdef ME_VITA_UPDATER
         // LoadExec passes the return marker as an argument to the fresh game process.
         bool checked = false;
@@ -1973,7 +1981,7 @@ int main(int argc, char** argv) {
     // 0x011c5ac0 starts the program with the film for no map; from then on the map gives it (0x011c6a70).
     if (!flags.has("loading_films_off.flag"))
         loading.film = [&] {
-            const auto dice = [](int sides) { return 1 + int(sceKernelGetProcessTimeLow() % unsigned(std::max(sides, 1))); };
+            const auto dice = [](int sides) { return 1 + int(sceKernelGetProcessTimeLow() % unsigned(sides > 0 ? sides : 1)); };
             const bool known = !show.films.texts().files.empty();
             const auto name = !order.loading_film.empty() ? order.loading_film
                               : known ? show.films.loading_film(loading_map, dice) : std::string("LoadingSimple");
@@ -1999,6 +2007,13 @@ int main(int argc, char** argv) {
                                 : Target::Title;
     bool ok = true;
     try {
+        if (target == Target::Title && amr::me_real_menus) {
+            SceCtrlData pad{};
+            if (sceCtrlPeekBufferPositive(0, &pad, 1) > 0 && !amr::vita::use_real_title(amr::me_real_menus, pad.buttons)) {
+                amr::me_real_menus = false;
+                log("real menus: off for this launch (L+R)");
+            }
+        }
         // The only name of StartupMovies in the settings of the game, which are not read yet. Nobody may skip it.
         if (target == Target::Title && amr::me_real_menus) show_film(file, show, "StartupMovie", loading, amr::me_loading_banner(profile.language));
 #ifdef ME_AUTO_PLAYER

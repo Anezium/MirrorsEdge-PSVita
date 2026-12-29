@@ -6,7 +6,6 @@
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/sysmodule.h>
 
-#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -35,7 +34,7 @@ void MeFilmGxm::count(size_t size, bool video, bool more) {
     auto& now = video ? memory_.video : memory_.main;
     auto& most = video ? memory_.video_most : memory_.main_most;
     now = more ? now + size : now - size;
-    most = std::max(most, now);
+    if (now > most) most = now;
 }
 
 void* MeFilmGxm::take(uint32_t alignment, uint32_t size, bool video) {
@@ -48,34 +47,41 @@ void* MeFilmGxm::take(uint32_t alignment, uint32_t size, bool video) {
         SceKernelAllocMemBlockOpt option{};
         option.size = sizeof option;
         option.attr = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT;
-        option.alignment = std::max(alignment, uint32_t(256 * 1024));
+        option.alignment = alignment < 256u * 1024 ? 256u * 1024 : alignment;
         block.id = sceKernelAllocMemBlock("me_film", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, block.size, &option);
         if (block.id < 0) return nullptr;
+        count(block.size, true, true);
         if (sceKernelGetMemBlockBase(block.id, &data) < 0 ||
             sceGxmMapMemory(data, block.size, static_cast<SceGxmMemoryAttribFlags>(SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE)) < 0) {
-            sceKernelFreeMemBlock(block.id);
+            release_video(block);
             return nullptr;
         }
     } else {
         block.size = size;
-        data = memalign(std::max(alignment, 8u), size);
+        data = memalign(alignment < 8u ? 8u : alignment, size);
         if (!data) return nullptr;
+        count(block.size, false, true);
     }
-    count(block.size, video, true);
     blocks_[data] = block;
     return data;
+}
+
+void MeFilmGxm::release_video(const Block& block) {
+    const int rc = sceKernelFreeMemBlock(block.id);
+    if (rc < 0) memory_.free_error = rc;
+    else count(block.size, true, false);
 }
 
 void MeFilmGxm::give(void* data) {
     std::lock_guard lock(guard_);
     const auto it = blocks_.find(data);
     if (it == blocks_.end()) return;
-    count(it->second.size, it->second.video, false);
     if (it->second.video) {
         sceGxmUnmapMemory(data);
-        sceKernelFreeMemBlock(it->second.id);
+        release_video(it->second);
     } else {
         std::free(data);
+        count(it->second.size, false, false);
     }
     blocks_.erase(it);
 }
@@ -96,7 +102,9 @@ bool MeFilmGxm::fail(const char* what, int code) {
 bool MeFilmGxm::open(const MeFilm& film, bool loop) {
     if (opened_ || !renderer_) return fail("no renderer", 0);
     opened_ = true;  // from here on `close` has something to give back
-    memory_ = {};
+    // Keep any unreleased blocks visible across subsequent films.
+    memory_.main_most = memory_.main;
+    memory_.video_most = memory_.video;
     length_ = loop ? film.seconds : 0.;
     int rc = sceSysmoduleLoadModule(SCE_SYSMODULE_AVPLAYER);
     if (rc < 0) return fail("the module", rc);
@@ -125,20 +133,25 @@ bool MeFilmGxm::open(const MeFilm& film, bool loop) {
     if (!film.sound.empty()) {
         port_ = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, kGrain, 48000, SCE_AUDIO_OUT_MODE_STEREO);
         if (port_ < 0) return fail("the port of the sound", std::exchange(port_, -1));
+        leave_ = false;
+        thread_ = create_thread(ThreadRole::FilmSound, sound, 16 * 1024);
+        if (thread_ < 0) return fail("the thread of the sound", thread_);
+        auto* self = this;
+        if ((rc = sceKernelStartThread(thread_, sizeof self, &self)) < 0) {
+            sceKernelDeleteThread(std::exchange(thread_, -1));
+            return fail("starting the sound", rc);
+        }
     }
-    leave_ = false;
-    thread_ = create_thread(ThreadRole::FilmSound, sound, 16 * 1024);
-    auto* self = this;
-    if (thread_ < 0 || (rc = sceKernelStartThread(thread_, sizeof self, &self)) < 0) return fail("the thread of the sound", thread_ < 0 ? thread_ : rc);
     const auto begin = sceKernelGetProcessTimeWide();
     while (!picture_there_ && sceKernelGetProcessTimeWide() - begin < kFirstPicture) {
         flush();
         if (!picture_there_) sceKernelDelayThread(2000);
     }
     if (!picture_there_) return fail("no picture came", 0);
+    const auto peak = bytes();
     char line[160];
     std::snprintf(line, sizeof line, "film: %s starts after %.1f ms, main %u KiB, video %u KiB", film.name.c_str(),
-                  double(sceKernelGetProcessTimeWide() - begin) / 1000., unsigned(memory_.main_most / 1024), unsigned(memory_.video_most / 1024));
+                  double(sceKernelGetProcessTimeWide() - begin) / 1000., unsigned(peak.main_most / 1024), unsigned(peak.video_most / 1024));
     if (log_) log_(line);
     return true;
 }
@@ -211,15 +224,19 @@ int MeFilmGxm::draw_frame(const Renderer& renderer) const {
 
 void MeFilmGxm::close() {
     if (!opened_) return;
+    // Both consumers borrow decoder buffers. A skip may arrive before the previous
+    // frame retires, and the mixer may still be copying the samples of a packet.
     leave_ = true;
-    if (player_) sceAvPlayerStop(player_);
     if (thread_ >= 0) {
         sceKernelWaitThreadEnd(thread_, nullptr, nullptr);
         sceKernelDeleteThread(thread_);
     }
     if (renderer_)
         if (const auto r = renderer_->me_ui_resources(); r.context && !r.retired) sceGxmFinish(r.context);
-    if (player_) sceAvPlayerClose(player_);
+    if (player_) {
+        sceAvPlayerStop(player_);
+        if (const int rc = sceAvPlayerClose(player_); rc < 0) fail("closing the player", rc);
+    }
     if (port_ >= 0) sceAudioOutReleasePort(port_);
     if (vertices_) give(vertices_);
     if (!blocks_.empty()) fail("pieces of memory that the player left", int(blocks_.size()));
@@ -228,6 +245,13 @@ void MeFilmGxm::close() {
     player_ = 0, port_ = thread_ = -1;
     vertices_ = nullptr;
     module_ = opened_ = picture_there_ = false;
+    if (log_) {
+        const auto m = bytes();
+        char line[160];
+        std::snprintf(line, sizeof line, "film: closed main_peak=%u video_peak=%u main_left=%u video_left=%u free_rc=0x%08x",
+                      unsigned(m.main_most), unsigned(m.video_most), unsigned(m.main), unsigned(m.video), unsigned(m.free_error));
+        log_(line);
+    }
 }
 
 }  // namespace amr::vita
