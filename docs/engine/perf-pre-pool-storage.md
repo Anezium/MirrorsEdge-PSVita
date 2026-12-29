@@ -41,7 +41,7 @@ The last byte is at 331,023. The HUD pages start at 2,179,072 in serial mode and
 4,358,144 in pipeline mode. The HUD retires pending GPU reads before a reload or shutdown.
 Only the block owners unmap or free memory. A failed sheet upload releases its UID and
 restores the byte counter. The capture and draw lists reserve space at load time for
-4,096 corners and at most 1,365 light triangles. That costs up to 185,664 bytes of
+4,096 corners and at most 1,365 shining marks (at least one triangle each). That costs up to 185,664 bytes of
 capacity in the existing newlib heap across both lists and the corners.
 
 ## Proof
@@ -62,9 +62,9 @@ until a new device trace confirms the active cast and flags. No new cook is requ
 | me_hit_picture | CDRAM | 277,760 | 524,288 |
 | me_cheap_lens | CDRAM | 32,640 | 262,144 |
 | me_hud_ui, including 16 spare bytes | CDRAM | 2,320,656 → 1,272,080 | 2,359,296 → 1,310,720 |
-| amr_alice_tex | CDRAM | 349,616 | 524,288 |
-| amr_alice_parts_tex | CDRAM | 349,616 | 524,288 |
-| amr_npc_tex | CDRAM | 3,009,536 | 3,145,728 |
+| amr_alice_tex | CDRAM | 349,936 | 524,288 |
+| amr_alice_parts_tex | CDRAM | 349,952 | 524,288 |
+| amr_npc_tex | CDRAM | 3,018,320 | 3,145,728 |
 | amr_marks_tex | CDRAM | 349,184 → 360,096 | 524,288 → 524,288 |
 | amr_shines | CDRAM | 10,912 → shared | 262,144 → 0 |
 | amr_depth | USER | 2,088,960 | 2,088,960 |
@@ -84,6 +84,11 @@ until a new device trace confirms the active cast and flags. No new cook is requ
 | All listed USER | | | 23,699,456 → 20,570,112 |
 | All listed PHYCONT | | | 0 → 0 |
 
+For the three cast texture rows, the Vita directory path budgets each known file at
+its size rounded up to 16 bytes minus 48, before any face alignment. Scanning the mip
+tables instead gives 349,616, 349,616 and 3,009,536 bytes including the spare 16 bytes.
+Both methods reserve the same three kernel block sizes.
+
 With crowd enabled the sample also requests 863,616 bytes for amr_crowd (864,256 USER)
 and 180,288 for amr_crowd_tex (262,144 CDRAM). Body shadows raise amr_npc to
 6,693,440 (6,696,960 USER). These additions are identical on both builds.
@@ -94,6 +99,17 @@ Run `amr_unit_tests --no-skip pre_pool_` for offsets, overflow, the HUD cutoff,
 failed allocation, failed copy, reload and double shutdown. The Mall case in
 `me_stream_partial_light_page_uses_both_remaining_banks` uses the recorded spans and
 the real [pool allocator](platform-level-residency.md), including 655,360 bytes for stacks.
+
+An ASan/UBSan host comparison used the VTX1 reader and swizzler with stand-ins for
+GXM and mapped memory. The two uploads, both populated vertex streams and the indices
+matched the base revision byte for byte (924,944 bytes). Across eight frames of 4,095
+corners and 10,920 simulated draws, calls to C++ allocation during capture and
+submission fell from 26 to zero.
+
+The same comparison for the HUD covered 35 base levels (2,320,640 bytes) and their
+format, dimensions and layout. The serial and pipelined paths matched on load and
+reload, including a simulated refusal of the larger USER allocation. All ranges
+were disjoint, the vertex banks stayed intact and two shutdowns left no live block.
 
 ## Gain
 Host calculation for the sampled packs gives 1,310,720 CDRAM and 3,129,344 USER bytes
