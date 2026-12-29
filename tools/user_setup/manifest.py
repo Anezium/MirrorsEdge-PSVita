@@ -64,12 +64,18 @@ def inventory(root):
     return files
 
 
+def hash_mismatch(name):
+    return ValueError(f'SHA-256 mismatch / divergence — {name}. '
+                      'Run verify --output <root> and cook into a new folder if needed. '
+                      'Lancez verify --output <racine> et refaites la cuisson dans un nouveau dossier si nécessaire.')
+
+
 def retained(files):
     """Pass actual SHA-256 values to the deployer's loader-order and equality checks."""
     try:
         names = shipped(files, {'once': ONCE})
     except Refused as exc:
-        raise ValueError(f'SHA-256 — {exc}') from exc
+        raise hash_mismatch(exc) from exc
     return {name: files[name] for name in names}
 
 
@@ -130,7 +136,7 @@ def verify(root, exact=True, cancel_event=None, callback=None, snapshots=None, a
         if snapshots is not None and name.lower().endswith('.upk'):
             snapshots[name] = signature(source)
         if digest(source) != sha:
-            raise ValueError(f'SHA-256 — {name}')
+            raise hash_mismatch(name)
     if exact:
         actual = {p.relative_to(root).as_posix() for p in root.rglob('*')
                   if plain(p).is_file() and not desktop_file(p)

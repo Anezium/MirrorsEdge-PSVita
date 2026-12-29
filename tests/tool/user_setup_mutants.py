@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from test_user_setup import Setup, app, detect, transfer
-from tools.user_setup import manifest
+from tools.user_setup import manifest, recipe
 import install
 
 MUTANTS = [
@@ -27,8 +27,17 @@ MUTANTS = [
     ('shrink_interrupted', transfer, 'shrink', 'if dry_run:', 'if False:'),
     ('shrink_recovery_preserves_unknown', transfer, 'recover', 'digest(backup) != files[name]', 'False'),
     ('upgrade_usb', transfer, 'prune_previous', 'delete(name)', 'pass'),
-    ('upgrade_changed', transfer, 'prune_previous', 'actual != expected or ', ''),
+    ('upgrade_changed', transfer, 'prune_previous', 'actual != expected', 'False'),
     ('upgrade_ftp', transfer, 'prune_previous', 'keeper not in verified', 'False'),
+    ('training_stand', recipe, 'training_stand', 'if not target.exists():', 'if True:'),
+    ('training_stand', recipe, 'training_stand', 'digest(target) != digest(source)', 'False'),
+    ('training_missing', recipe, 'training_stand', "raise ValueError(f'Missing", "return ValueError(f'Missing"),
+    ('training_shrink', manifest, 'retained', 'for name in names}', "for name in names if not name.endswith('.van')}"),
+    ('training_shrink', transfer, 'shrink', 'finish_stage(stage, backups)',
+     "finish_stage(stage, backups)\n    (folder / 'sp00/characters/celeste-stand.van').unlink()"),
+    ('shrink_bad_hash', manifest, 'hash_mismatch', 'verify --output <root>', 'check files'),
+    ('upgrade_changed', transfer, 'prune_previous', 'raise hash_mismatch(name)', 'raise hash_mismatch(keeper)'),
+    ('upgrade_ftp', transfer, 'prune_previous', 'raise hash_mismatch(keeper)', 'raise hash_mismatch(name)'),
 ]
 
 

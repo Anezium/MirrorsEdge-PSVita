@@ -17,9 +17,12 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from tools.user_setup import app, detect, pipeline, transfer
+from tools.user_setup import app, detect, manifest, pipeline, recipe, transfer
 from tools.user_setup.manifest import MANIFEST, RECEIPT, inventory, publish, verify
 from install import shipped
+
+EDGE_STAND = 'sp01_z0/scene/characters/celeste-stand.van'
+TRAINING_STAND = 'sp00/characters/celeste-stand.van'
 
 
 def put(path, data=b'example'):
@@ -110,9 +113,47 @@ class Setup(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'SHA-256.*sp02'):
             publish(self.src)
         self.assertEqual(before, inventory(self.src))
-        with self.assertRaisesRegex(ValueError, 'SHA-256.*sp02'):
+        with self.assertRaisesRegex(ValueError, 'SHA-256.*sp02/E2/plain/a.upk.*sp02/L0/plain/a.upk.*verify.*cook'):
             transfer.shrink(self.output)
         self.assertEqual(verify(self.src), before)
+
+    def test_training_stand(self):
+        source = put(self.src / EDGE_STAND, b'animation')
+        target = self.src / TRAINING_STAND
+        recipe.training_stand(self.src)
+        self.assertTrue(target.is_file())
+        self.assertEqual(target.read_bytes(), source.read_bytes())
+        with patch('shutil.copyfile') as copy:
+            recipe.training_stand(self.src)
+            copy.assert_not_called()
+        target.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, TRAINING_STAND):
+            recipe.training_stand(self.src)
+        self.assertEqual(target.read_bytes(), b'changed')
+
+    def test_training_missing(self):
+        for existing in (False, True):
+            if existing:
+                put(self.src / TRAINING_STAND)
+            with self.assertRaisesRegex(ValueError, EDGE_STAND):
+                recipe.training_stand(self.src)
+            self.assertEqual((self.src / TRAINING_STAND).exists(), existing)
+
+    def test_training_shrink(self):
+        source = put(self.src / EDGE_STAND, b'animation')
+        recipe.training_stand(self.src)
+        target = self.src / TRAINING_STAND
+        self.assertTrue(target.is_file())
+        before = target.stat()
+        self.legacy()
+        self.assertIn(TRAINING_STAND, manifest.retained(inventory(self.src)))
+        self.assertEqual(transfer.shrink(self.output)['files'], 2)
+        self.assertTrue(target.is_file())
+        files = verify(self.src)
+        self.assertIn(TRAINING_STAND, files)
+        self.assertEqual(files[TRAINING_STAND], hashlib.sha256(source.read_bytes()).hexdigest())
+        self.assertTrue(os.path.samestat(before, target.stat()))
+        self.assertEqual(target.stat().st_mtime_ns, before.st_mtime_ns)
 
     def test_shrink_manifest(self):
         index = self.legacy()
@@ -172,7 +213,7 @@ class Setup(unittest.TestCase):
         index = self.legacy()
         before = index.read_bytes()
         changed = put(self.src / 'sp02/L0/plain/a.upk', b'defX')
-        with self.assertRaisesRegex(ValueError, 'SHA-256'):
+        with self.assertRaisesRegex(ValueError, 'SHA-256.*sp02/L0/plain/a.upk.*verify.*cook'):
             transfer.shrink(self.output)
         self.assertEqual(index.read_bytes(), before)
         self.assertEqual(changed.read_bytes(), b'defX')
@@ -307,10 +348,10 @@ transfer.shrink(sys.argv[1])
         (self.usb / 'app').mkdir(parents=True)
         transfer.local(self.output, self.usb)
         transfer.shrink(self.output)
-        unique = put(self.dest / 'sp02/L0/plain/a.upk', b'edit')
-        with self.assertRaisesRegex(ValueError, 'SHA-256'):
+        unique = put(self.dest / 'sp02/L0/plain/a.upk', b'defX')
+        with self.assertRaisesRegex(ValueError, 'SHA-256.*sp02/L0/plain/a.upk.*verify.*cook'):
             transfer.local(self.output, self.usb)
-        self.assertEqual(unique.read_bytes(), b'edit')
+        self.assertEqual(unique.read_bytes(), b'defX')
         self.assertEqual(len(json.loads((self.dest / MANIFEST).read_bytes())['files']), 4)
         unique.write_bytes(b'defg')
         transfer.local(self.output, self.usb)
@@ -329,8 +370,8 @@ transfer.shrink(sys.argv[1])
                 transfer.shrink(self.output)
                 keeper = prefix + 'sp01b/E3/plain/a.upk'
                 duplicate = prefix + 'sp01b/E1/plain/a.upk'
-                server.files[keeper] = b'bad'  # same size and valid receipt
-                with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                server.files[keeper] = b'abX'  # same size and valid receipt
+                with self.assertRaisesRegex(ValueError, 'SHA-256.*sp01b/E3/plain/a.upk.*verify.*cook'):
                     transfer.ftp(self.output, address)
                 self.assertEqual(server.files[duplicate], b'abc')
                 server.files[keeper] = b'abc'
@@ -697,6 +738,9 @@ transfer.shrink(sys.argv[1])
         self.assertEqual(result['chapters'], ['sp00', 'sp01a', 'sp01b', 'sp02'])
         files = verify(self.src)
         self.assertEqual(len(files), result['files'])
+        self.assertIn(EDGE_STAND, files)
+        self.assertIn(TRAINING_STAND, files)
+        self.assertEqual(files[TRAINING_STAND], hashlib.sha256((self.src / EDGE_STAND).read_bytes()).hexdigest())
         self.assertIn('sp02/E0/plain/shared.upk', files)
         self.assertFalse((self.src / 'sp02/L0/plain/shared.upk').exists())
         self.assertEqual((self.src / 'languages.txt').read_bytes(), b'INT' + os.linesep.encode())
@@ -899,6 +943,8 @@ elif prog == 'me_cook_captions':
     put(Path(a[3]) / 'audio.vst')
 elif prog == 'me_cook_characters' and a[0] == '--cast':
     put(Path(a[-1]) / 'cast.tsv')
+elif prog == 'me_cook_characters' and a[0] == '--sp01':
+    put(Path(a[-1]) / 'celeste-stand.van')
 elif prog == 'me_cook_characters' and a[0] == '--marks':
     put(Path(a[2]) / 'marks.tsv')
 elif prog == 'me_sp01_cook':

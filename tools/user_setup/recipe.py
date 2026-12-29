@@ -25,6 +25,19 @@ TdUI_InGame TdUI_InGame_Tutorial TdUI_Options UI_Fonts_PS3 UI_Menus TdUI_FrontEn
 TdUIResources_CheckpointImages TdMenuContent TdMainMenu A_HUD IpDrv Fp""".split()
 
 
+def training_stand(out):
+    """Training needs the same stand animation as Edge in its own character folder."""
+    source = out / 'sp01_z0/scene/characters/celeste-stand.van'
+    target = out / 'sp00/characters/celeste-stand.van'
+    if not source.is_file():
+        raise ValueError(f'Missing animation / Animation absente — {source.relative_to(out).as_posix()}')
+    if not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    if digest(target) != digest(source):
+        raise ValueError(f'SHA-256 — {target.relative_to(out).as_posix()}')
+
+
 class Recipe:
     def __init__(self, run, game, texts, voices, packs):
         self.run, self.work, self.game = run, run.work, game
@@ -140,6 +153,7 @@ class Recipe:
         self.people(first / 'scene/characters', [first], 'z')
         for action in ('--shared-animations', '--edge-animations'):
             self.run('me_stream_pack', action, self.out)
+        training_stand(self.out)
 
     def menus(self):
         fonts = self.work / 'menus'

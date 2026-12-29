@@ -15,7 +15,7 @@ import card
 from install import Console, order
 from release import RECEIPT as BUILD_RECEIPT, digest, identity
 from . import APP_DATA, ROOT, TITLE_ID
-from .manifest import (MANIFEST, ONCE, RECEIPT, checked, desktop_file, manifest_path, manifest_text,
+from .manifest import (MANIFEST, ONCE, RECEIPT, checked, desktop_file, hash_mismatch, manifest_path, manifest_text,
                        parse_manifest, plain, protected, retained, signature, verify, write_manifest)
 
 
@@ -227,8 +227,10 @@ def prune_previous(previous, files, read_hash, delete, cancel_event):
         actual = read_hash(name)
         if actual is None:  # already removed before a disconnect
             continue
-        if actual != expected or (keeper not in verified and read_hash(keeper) != expected):
-            raise ValueError(f'SHA-256 — {name} / {keeper}')
+        if actual != expected:
+            raise hash_mismatch(name)
+        if keeper not in verified and read_hash(keeper) != expected:
+            raise hash_mismatch(keeper)
         verified.add(keeper)
         check_cancel(cancel_event)
         delete(name)
