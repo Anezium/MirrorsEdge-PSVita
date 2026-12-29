@@ -92,7 +92,7 @@ uint32_t place(std::vector<Placement>& spans, unsigned pool) {
 
 // Replay measured residency and marginal image errors through the real pack layout.
 // A plan contains only promotions. Unseen materials retain their original cap.
-void diffuse_plan(const char* layout, const char* measurements) {
+void diffuse_plan(const char* layout, const char* measurements, bool fog) {
     using amr::diffuse::Step;
     Header h{};
     LevelBudget profile;
@@ -120,6 +120,8 @@ void diffuse_plan(const char* layout, const char* measurements) {
         if (!row) throw std::runtime_error("invalid span");
     }
     if (pool != PoolCount || images.empty()) throw std::runtime_error("incomplete layout");
+    charge_video(profile, release_video - haze_video);
+    if (fog) charge_video(profile, fog_video);
     std::map<std::string,std::map<std::string,Step>> groups;
     std::map<std::string,std::set<std::string>> names;
     while (std::getline(scores,line)) {
@@ -163,7 +165,7 @@ void diffuse_plan(const char* layout, const char* measurements) {
         h.capacity[Texture] = place(requests,Texture);
         BudgetAllocator memory(profile);
         Pools pools(memory);
-        if (!admit(h,profile,memory,pools) || memory.available(Memory::Video) < objectives_video+2*MiB)
+        if (!admit(h,profile,memory,pools) || memory.available(Memory::Video) < diffuse_reserve)
             return false;
         if (report) std::cerr << "texture=" << h.capacity[Texture]
             << " free_after_objectives=" << memory.available(Memory::Video)-objectives_video
@@ -250,7 +252,7 @@ void check_banks(const Directory& d, LevelBudget profile) {
     }
     if (!ok) throw std::runtime_error(profile.zone_blocks ? "legacy scene blocks still active" :
                                       "level pools and objectives reserve do not fit the free banks");
-    if (d.has_srgb() && memory.available(Memory::Video) < objectives_video + 2*MiB)
+    if (d.has_srgb() && memory.available(Memory::Video) < diffuse_reserve)
         throw std::runtime_error("diffuse plan leaves less than 2 MiB after objectives");
     const auto& user = profile.free[unsigned(Memory::User)];
     const auto free = memory.available(Memory::User);
@@ -424,8 +426,9 @@ struct Pack {
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc == 4 && std::string(argv[1]) == "--diffuse-budget") {
-        diffuse_plan(argv[2],argv[3]);
+    if ((argc == 4 || (argc == 5 && std::string(argv[4]) == "--height-fog")) &&
+        std::string(argv[1]) == "--diffuse-budget") {
+        diffuse_plan(argv[2], argv[3], argc == 5);
         return 0;
     }
     if (argc == 3 && (std::string(argv[1]) == "--shared-animations" || std::string(argv[1]) == "--edge-animations")) {
@@ -434,15 +437,15 @@ int main(int argc, char** argv) try {
     }
     amr::campaign::take_chapter_table(argc, argv);
     if (argc < 3) throw std::runtime_error(
-        "me_stream_pack --diffuse-budget spans.tsv scores.tsv | "
+        "me_stream_pack --diffuse-budget spans.tsv scores.tsv [--height-fog] | "
         "me_stream_pack [--chapters FILE] chapter chunks file 0+2[+package] ... | --check file --free VIDEO PHY USER "
-        "[--cap bytes] [--user-lights] [--zone-blocks count] [--stage chapter dir]");
+        "[--height-fog] [--cap bytes] [--user-lights] [--zone-blocks count] [--stage chapter dir]");
     const bool check = std::string(argv[1]) == "--check";
     auto* spec = check ? nullptr : amr::campaign::chapter_for_id(argv[1]);
     if (!check && (!spec || argc < 5)) throw std::runtime_error("unknown or incomplete chapter");
     ResidentSets sets;
     LevelBudget profile;
-    bool measured = false;
+    bool measured = false, fog = false;
     std::string stage;
     for (int i = check ? 3 : 4; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -461,6 +464,7 @@ int main(int argc, char** argv) try {
             }
             measured = true;
         } else if (arg == "--cap" && i+1 < argc) profile.video_limit = number(argv[++i]);
+        else if (arg == "--height-fog") fog = true;
         else if (arg == "--user-lights") profile.phy_lights = false;
         else if (arg == "--zone-blocks" && i+1 < argc) profile.zone_blocks = number(argv[++i]);
         else {
@@ -481,8 +485,9 @@ int main(int argc, char** argv) try {
     if (!measured) {
         if (!spec || spec->id != "SP01b") throw std::runtime_error("supply post-upload --free counts");
         profile.free = flight_estimate().free;
-        std::cout << "estimated banks from Flight g28 before_pools, adjusted for haze\n";
+        std::cout << "estimated banks from Flight g28 before_pools, adjusted for haze and bloom\n";
     }
+    if (fog) charge_video(profile, fog_video);
     if (check) {
         Directory d;
         std::string why;

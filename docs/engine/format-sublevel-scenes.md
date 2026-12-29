@@ -4,7 +4,7 @@ kind: format
 scope: engine
 status: host-proven
 commits: [fd7369ad, 5f66c082, 267155bc]
-files: [src/core/level_stream_gate.h, tools/scene_chunk_cook.h, tests/unit/test_scene_chunk_cook.cpp, tools/scene_lod_cook.h, tools/me_stream_cook.cpp, tests/test_scene_chunks.py, tools/scene_lod_build.cpp, src/vita/scene_lod.cpp, src/vita/scene_lod_stream.cpp, src/vita/level_pack.h, tests/unit/test_scene_lod.cpp, src/vita/light_storage.h, src/vita/level_resident.h, tools/level_budget.h, tools/me_stream_pack.cpp, tests/unit/test_level_resident.cpp]
+files: [src/core/level_stream_gate.h, tools/scene_chunk_cook.h, tests/unit/test_scene_chunk_cook.cpp, tools/scene_lod_cook.h, tools/me_stream_cook.cpp, tests/test_scene_chunks.py, tools/scene_lod_build.cpp, src/vita/scene_lod.cpp, src/vita/scene_lod_stream.cpp, src/vita/level_pack.h, tests/unit/test_scene_lod.cpp, src/vita/light_storage.h, src/vita/level_resident.h, tools/level_budget.h, tools/me_stream_pack.cpp, tests/unit/test_level_resident.cpp, tests/unit/test_me_stream_pack.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -58,11 +58,12 @@ The first skyline reduced this to 85,458,944. Splitting the last page brings the
 81,920,000. Mall_bac and Mall_HW_Bac each save 256 rows. Mall_R1 saves another 352.
 The 864 rows at 4,096 bytes each remove 3,538,944 bytes without resampling a chart.
 
-### Default haze and the objectives page
+### Default post-processing and the objectives page
 
-**READ** from the serial 960 × 544 LUT path. With haze on and bloom, cheap effects and
-Uber off, `LightStorage::plan` requests 327,424 bytes. The kernel rounds that block to
-524,288 bytes. Sampled S8D24 scene depth moves from a 2,088,960-byte user block to a
+**READ** from the serial 960 × 544 LUT path. With haze, bloom and cheap effects
+enabled and Uber off, `LightStorage::plan` requests 1,033,912 bytes. The kernel rounds the
+block to 1,048,576 bytes, up from 524,288 for haze alone. Sampled S8D24 scene depth
+moves from a 2,088,960-byte user block to a
 2,097,152-byte CDRAM block. Display depth stays in user memory. This preserves the
 [depth placement](perf-light-cdram.md) of `647b5806a`.
 
@@ -71,19 +72,26 @@ Uber off, `LightStorage::plan` requests 327,424 bytes. The kernel rounds that bl
 All have 26 MiB contiguous and zero legacy zone blocks. Flight uses `g28-f2.log`.
 Its 52,428,800 user bytes replace the old E6 estimate of 58,298,368.
 
-**COMPUTED** for first-choice allocations. Subtract 2,621,440 video bytes and restore
+**COMPUTED** for first-choice allocations. Subtract 3,145,728 video bytes and restore
 2,088,960 user bytes once. Explicit `--free` values are already net of renderer allocations.
 The host and Vita reserve 2 MiB of available video memory before assigning level pools.
 One MiB is for objectives and one must remain free. The configured cap is 80 MiB.
+Diffuse plans and promoted sRGB packs must leave **2 MiB after objectives**. The
+`--diffuse-budget` spans from phase 0.4 already include haze and depth. The planner
+deducts the 524,288-byte increase once. To model `height_fog.flag`, add `--height-fog`
+to planning, packing and checking with the default profiles below. This reserves a
+separate 262,144-byte picture. Omit the option if measured spans already include fog.
 
-| Chapter | g28 video MiB | g28 user MiB | Video with haze, bytes | User with haze, bytes |
+| Chapter | g28 video MiB | g28 user MiB | Default video bytes | Default user bytes |
 |---|---:|---:|---:|---:|
-| Flight | 82 | 50 | 83,361,792 | 54,517,760 |
-| SP02, SP04 | 80 | 49 | 81,264,640 | 53,469,184 |
-| SP03, SP06 | 82 | 51 | 83,361,792 | 55,566,336 |
-| SP05, SP08 | 81 | 50 | 82,313,216 | 54,517,760 |
-| SP07 | 82 | 49 | 83,361,792 | 53,469,184 |
-| SP09 | 81 | 48 | 82,313,216 | 52,420,608 |
+| Flight | 82 | 50 | 82,837,504 | 54,517,760 |
+| SP02, SP04 | 80 | 49 | 80,740,352 | 53,469,184 |
+| SP03, SP06 | 82 | 51 | 82,837,504 | 55,566,336 |
+| SP05, SP08 | 81 | 50 | 81,788,928 | 54,517,760 |
+| SP07 | 82 | 49 | 82,837,504 | 53,469,184 |
+| SP09 | 81 | 48 | 81,788,928 | 52,420,608 |
+
+### Historical packs with haze alone
 
 Replaying both Mall packs against the same haze budget explains the 4,206,592-byte
 user increase at `c2173c3b`. The texture reservation grows from 8,126,464 to 9,699,328
@@ -110,7 +118,7 @@ Two full pages use user memory and the aligned vertex block takes 44,777,472 byt
 Flight uses 62,783,488 light bytes. All fit in video and contiguous memory.
 The host comparison covered 32,902,281 guarded Mall texels and 24,302,048 Flight
 texels. Each RGB9E5 value matched its source in the zone atlas.
-`me_stream_haze_profiles_match_gxm_allocations` checks all nine profiles.
+`me_stream_release_profiles_match_gxm_allocations` checks all nine profiles.
 `me_stream_mall_rejects_the_extra_user_light_page` rejects the previous pack and
 `me_stream_objectives_leave_a_mib_after_light_page_spill` checks fragmented spans.
 Vita g29 fragmentation and bandwidth remain unmeasured.
@@ -138,8 +146,8 @@ For an sRGB pack, prefer contiguous memory for a light page if video would
 fall below 2 MiB after objectives. A move must leave at least 1 MiB contiguous.
 When neither placement meets both targets the runtime can use its usual video
 floor. The packer still rejects a result below the stricter sRGB threshold.
-The measured input already includes post processing. For the bloom profiles
-below, subtract 512 KiB once from the haze estimates above.
+The measured input already includes post processing. The bloom profiles below
+are the default estimates above, so nothing more is subtracted.
 
 The last Mall light page needs 2 MiB plus 128 KiB. Try a whole video or contiguous
 allocation first. Before using user memory, try the first 2 MiB in contiguous memory
@@ -185,7 +193,7 @@ bytes are a separate figure. Metadata, allocation holes, in-flight scratch and G
 The seven normal Flight overlaps peak at 83.25 MiB of aligned image and index storage for E6 plus E7.
 The 45 MiB free in the E6 log was sampled before the HUD and cast. Adding the existing 38.25 MiB of
 scene textures and 4 MiB of indices, then subtracting the 2.25 MiB HUD block and the 0.5, 0.5 and 2 MiB
-cast blocks, gives **82 MiB before haze**. The default haze leaves **79.5 MiB**. Holes, later effects or
+cast blocks, gives **82 MiB before haze**. Haze and bloom leave **79 MiB**. Holes, later effects or
 different asset versions can reduce this. The renderer measures the actual free count after persistent uploads and spills whole pages.
 
 Starting an E4 Continue before E6 and E7 retire would require 88.50 MiB. Overlapping E6, E7 and E8

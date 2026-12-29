@@ -7,7 +7,7 @@
 namespace amr { namespace vita {
 // mid_flush_off.flag: no flush right before the end of the world scene, which flushes by itself.
 inline bool mid_flush_off = false;
-// last_table.flag: the table of the last pass in the video memory left over behind the scene, for the plain pass in 8 bits.
+// ME uses an 8-bit table for the plain pass by default. last_table_off.flag disables it unless uber_post is on.
 inline bool last_table = false;
 // open_ui.flag: the HUD and the menus with the program that throws no pixel away.
 inline bool open_ui = false;

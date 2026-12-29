@@ -308,7 +308,8 @@ def release(config, commit, *, packed=False):
     cook = config["cook"]
     inputs = {p: digests(Path(p).expanduser()) if Path(p).expanduser().is_dir() else digest(Path(p).expanduser())
               for p in cook.get("inputs", [])}
-    key = hashlib.sha256(json.dumps([receipt["tools"], cook["run"], inputs], sort_keys=True).encode()).hexdigest()
+    cook_inputs = [receipt["tools"], cook["run"], inputs, env.get("SCENE_OPTIONS", "")]
+    key = hashlib.sha256(json.dumps(cook_inputs, sort_keys=True).encode()).hexdigest()
     receipt["cook_key"], cooked = key, work / "cook.json"
     done = json.loads(cooked.read_text(encoding="utf-8")) if cooked.is_file() else {}
     # The files must also be the ones that cook left: something else may have written there since.

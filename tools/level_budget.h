@@ -35,19 +35,32 @@ struct LevelBudget {
 // The old post-upload samples include scene depth in user memory and no
 // light block. Model successful first-choice GXM allocations, each rounded
 // separately. Explicit --free spans already reflect these allocations.
-constexpr auto haze_light = LightStorage::plan(me_default_haze, false, false, false, false);
-constexpr bool haze_depth = video_depth(me_default_haze, false, true);
-constexpr uint32_t haze_video = surface_bytes(haze_light.bytes, true) +
-                                (haze_depth ? surface_bytes(depth_bytes(960, 544), true) : 0);
-constexpr uint32_t haze_user_released = haze_depth ? surface_bytes(depth_bytes(960, 544), false) : 0;
+constexpr auto release_light = LightStorage::plan(me_default_haze, me_default_bloom, false, me_default_cheap, false);
+constexpr bool release_depth = video_depth(me_default_haze, me_default_bloom, true);
+constexpr uint32_t release_video = surface_bytes(release_light.bytes, true) +
+                                   (release_depth ? surface_bytes(depth_bytes(960, 544), true) : 0);
+constexpr uint32_t release_user_released = release_depth ? surface_bytes(depth_bytes(960, 544), false) : 0;
+// The original diffuse measurements already paid for depth and the haze-only block.
+constexpr uint32_t haze_video = surface_bytes(LightStorage::plan(true, false, false, false, false).bytes, true) +
+                                surface_bytes(depth_bytes(960, 544), true);
+constexpr uint32_t fog_video = surface_bytes(LightStorage::picture, true);
+constexpr uint32_t diffuse_reserve = objectives_video + 2 * MiB;
+
+// One surface must fit one hole. Reject insufficient spans before subtracting unsigned bytes.
+inline void charge_video(LevelBudget& profile, uint32_t bytes) {
+    auto& video = profile.free[unsigned(Memory::Video)];
+    auto it = std::find_if(video.begin(), video.end(), [bytes](auto n) { return n >= bytes; });
+    if (it == video.end()) throw std::runtime_error("no CDRAM span for post-processing");
+    *it -= bytes;
+}
 
 // Flight g28-f2.log, before_pools with haze off. The HUD, cast and
 // render buffers are already charged. Only move depth and add the light block.
 inline LevelBudget flight_estimate() {
     LevelBudget p;
-    p.free[0] = {82*MiB - haze_video};
+    p.free[0] = {82*MiB - release_video};
     p.free[1] = {26*MiB};
-    p.free[2] = {50*MiB + haze_user_released};
+    p.free[2] = {50*MiB + release_user_released};
     return p;
 }
 

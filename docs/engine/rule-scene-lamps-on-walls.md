@@ -47,8 +47,8 @@ Instructions for one pixel, from the compiler of the console:
 
 | Surface | Usual program | With a lamp |
 |---|---:|---:|
-| light map | 33 (13 with `scene_half.flag`) | 39 |
-| light map, sRGB image | 33 (21) | 45 |
+| light map | 13 by default (33 with `scene_half_off.flag`) | 39 |
+| light map, sRGB image | 21 by default (33 with `scene_half_off.flag`) | 45 |
 | vertex light | 6 | 44 |
 
 The lamp programs count in half. The separate `@emit1` GXP has 13 primary vertex instructions,

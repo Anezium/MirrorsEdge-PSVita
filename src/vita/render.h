@@ -74,13 +74,13 @@ inline bool gpu_pipeline = false;  // gpu_pipeline.flag, streamed play only
 // Beams of light (core/me_beam.h), to weigh them on the console. beam_slow.flag: the first programs, and both sides
 // of every beam. beam_backs.flag: only the second, so also backs that are known to be dark (vita/beam_sides.h).
 inline bool beam_slow = false, beam_backs = false;
-inline bool beam_planes_off = false;  // [BENCH-ONLY] omit masked planes, keep cones, shafts and cards
+inline bool beam_planes_off = false;  // ME omits masked planes by default. beam_planes.flag restores them.
 // particle_gpu.flag: one frame of 32 is drawn without its particles. GXM times a whole picture and not a part of it, so the
 // difference from the frames beside it is what they cost. The picture blinks: only for a trial.
 inline bool particles_blink = false;
 inline bool particle_half_smoke = true;  // broad smoke goes through a small picture (core/particle_half.h)
 
-// scene_half.flag: the pixels of the scene under a light map are computed in half (create_half_scene).
+// ME computes light-mapped pixels in half by default (create_half_scene). scene_half_off.flag restores full precision.
 inline bool scene_half = false;
 // The films of televisions and computers. Off: each shows the picture of its material (screens_off.flag).
 inline bool screen_films = true;
@@ -785,7 +785,7 @@ private:
     SceGxmTexture post_lut_texture_{};
     SceGxmTexture post_direct_texture_{};  // PostLut::direct, for the pass without effects only
     bool post_direct_ = false;
-    SceGxmTexture post_small_texture_{};  // what the plain pass reads: the one above, or with last_table.flag its 8 bits
+    SceGxmTexture post_small_texture_{};  // what the plain pass reads: the one above, or its 8 bits by default in ME
     uint32_t* post_small_ = nullptr;      // in the block of the scene, behind the rows of post_direct_texture_
     void place_small_table();
     PostLut::Row* post_rows() const;
@@ -872,7 +872,7 @@ private:
     void draw_light_picture();
     void draw_light_step(LightPass::Which which);
     void bind_light_grade(bool fades);
-    // The same light the cheap way (render_cheap.cpp). Empty without effects_cheap.flag.
+    // The same light the cheap way (render_cheap.cpp). ME uses it by default. effects_cheap_off.flag requests the full path.
     struct CheapLight {
         enum Which { kHaze, kGlow, kBlur, kRoot, kJoin, kGrade, kPrograms };
         struct Step {

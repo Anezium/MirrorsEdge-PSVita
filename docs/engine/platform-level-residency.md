@@ -146,14 +146,14 @@ No difference is ignored.
 
 The packer replays the runtime allocator before publishing a file. The default Flight estimate
 starts at the g28 Flight `before_pools` sample with 82 MiB of video, 26 MiB of contiguous
-and 50 MiB of user memory. This already accounts for the HUD and cast. For default haze
+and 50 MiB of user memory. This already accounts for the HUD and cast. For default haze and bloom
 the packer charges the light block and moves scene depth from user RAM to video memory. Supply measured
 `before_pools` counts in bytes (already net of those allocations) to
 override it. A plus sign separates holes, in allocation order. Replay a pack without cooking it
 with the same options. For example, with the estimated counts, run
 
 ```sh
-./me_stream_pack --check levels.vlp --free 83361792 27262976 54517760 --cap 83886080
+./me_stream_pack --check levels.vlp --free 82837504 27262976 54517760 --cap 83886080
 ```
 
 The check reserves the reader and two pipeline stacks separately. It rejects a nonzero

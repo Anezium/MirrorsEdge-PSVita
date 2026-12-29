@@ -123,15 +123,15 @@ TEST(level_pools_allow_whole_light_pages_in_either_overflow_bank) {
     }
 }
 
-TEST(me_stream_haze_profiles_match_gxm_allocations) {
-    CHECK(me_default_haze);
+TEST(me_stream_release_profiles_match_gxm_allocations) {
+    CHECK(me_default_haze && me_default_bloom && me_default_cheap);
     CHECK(video_depth(true, false, true));
     CHECK(!video_depth(true, false, false));
     CHECK(!video_depth(false, false, true));
-    const auto light = surface_bytes(LightStorage::plan(true, false, false, false, false).bytes, true);
+    const auto light = surface_bytes(LightStorage::plan(true, true, false, true, false).bytes, true);
     const auto depth = surface_bytes(depth_bytes(960, 544), true);
     const auto released = surface_bytes(depth_bytes(960, 544), false);
-    CHECK_EQ(light, 524288u);
+    CHECK_EQ(light, 1048576u);
     CHECK_EQ(depth, 2097152u);
     CHECK_EQ(released, 2088960u);
     const auto flight = flight_estimate();
@@ -159,6 +159,26 @@ TEST(me_stream_haze_profiles_match_gxm_allocations) {
     }
 }
 
+TEST(me_stream_post_effects_charge_separate_video_blocks) {
+    CHECK_EQ(release_video - haze_video, 512u * 1024);
+    CHECK_EQ(diffuse_reserve, objectives_video + 2 * MiB);
+    auto p = flight_estimate();
+    const auto video = p.free[0].front();
+    charge_video(p, fog_video);
+    CHECK_EQ(p.free[0].front(), video - 256u * 1024);
+    CHECK_EQ(p.free[1].front(), 26u * MiB);
+    CHECK_EQ(p.free[2].front(), 50u * MiB + 2088960u);
+
+    p.free[0] = {128 * 1024, 256 * 1024};
+    charge_video(p, fog_video);
+    CHECK_EQ(p.free[0][0], 128u * 1024);
+    CHECK_EQ(p.free[0][1], 0u);
+    bool refused = false;
+    try { charge_video(p, fog_video); }
+    catch (const std::runtime_error&) { refused = true; }
+    CHECK(refused);
+}
+
 TEST(me_stream_mall_rejects_the_extra_user_light_page) {
     // The second g29 cook passed the video check alone. Its twentieth
     // full light page plus the worker stacks cannot fit the g28 sample.
@@ -171,7 +191,7 @@ TEST(me_stream_mall_rejects_the_extra_user_light_page) {
     LevelBudget p;
     p.free[0] = {81 * MiB - haze_video};
     p.free[1] = {26 * MiB};
-    p.free[2] = {50 * MiB + haze_user_released};
+    p.free[2] = {50 * MiB + release_user_released};
     BudgetAllocator tight(p);
     Pools rejected(tight);
     CHECK(!admit(h, p, tight, rejected));

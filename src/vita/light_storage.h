@@ -46,6 +46,8 @@ constexpr size_t surface_bytes(size_t bytes, bool video) {
 // The release uses serial LUT post at native resolution. Only the sampled
 // depth moves out of user memory. The display depth stays there.
 constexpr bool me_default_haze = true;
+constexpr bool me_default_bloom = true;
+constexpr bool me_default_cheap = true;
 constexpr bool video_depth(bool haze, bool glare, bool light_post) {
     return (haze || glare) && light_post;
 }

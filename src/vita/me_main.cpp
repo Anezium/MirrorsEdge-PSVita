@@ -1496,7 +1496,7 @@ int main() {
         amr::vita::reflections_strong = amr::vita::reflections &&
             flags.has("reflections_strong.flag");
         if (amr::vita::reflections) std::fprintf(file, "ME reflections_strong=%d\n", amr::vita::reflections_strong);
-        amr::vita::bloom = !flags.has("bloom_off.flag");
+        amr::vita::bloom = amr::vita::me_default_bloom && !flags.has("bloom_off.flag");
         std::fprintf(file, "ME bloom=%d\n", amr::vita::bloom);
         amr::hit_pictures = amr::me_hit_pictures_enabled(&flags);
         amr::near_focus = flags.has("near_focus.flag");
@@ -1517,7 +1517,8 @@ int main() {
         amr::vita::gpu_pipeline = flags.has("gpu_pipeline.flag");
         amr::vita::uber_post = flags.has("uber_post.flag");
         std::fprintf(file, "ME uber_post=%d\n", amr::vita::uber_post);
-        amr::vita::effects_cheap = amr::vita::uber_post || !flags.has("effects_cheap_off.flag");
+        amr::vita::effects_cheap = amr::vita::uber_post ||
+            (amr::vita::me_default_cheap && !flags.has("effects_cheap_off.flag"));
         std::fprintf(file, "ME effects_cheap=%d\n", amr::vita::effects_cheap);
         amr::vita::keep_depth = flags.has("keep_depth.flag");
         std::fprintf(file, "ME keep_depth=%d\n", amr::vita::keep_depth);
