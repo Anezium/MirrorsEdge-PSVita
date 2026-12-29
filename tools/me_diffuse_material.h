@@ -1642,6 +1642,7 @@ Program flatten(const Program& p, const std::vector<ads::Plane>& images, Drop dr
 
 struct Result {
     const char* averaged = nullptr;  // which layers were replaced by their mean
+    int chart_request = 0;  // original side if UV overlap forced a smaller chart
     MaterialCoordinates uv;
     TextureData image;
     std::optional<float> opacity;
@@ -1930,8 +1931,13 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     } else if (mixed && mesh && mesh->lightmap_channel >= 0 && mesh->lightmap_channel < 4 &&
         unsigned(mesh->lightmap_channel) < mesh->num_tex_coords && limit >= 4 && !(limit&(limit-1))) {
         out.uv.channel = mesh->lightmap_channel;
-        table = chart(*mesh,first,count,out.uv.channel,limit,limit,vertex ? &colors : nullptr,
-                      {0,0},{1,1});
+        // A promotion can put a texel centre where two UV islands overlap.
+        // Keep the largest unambiguous chart before averaging a layer.
+        for (;;) {
+            table = chart(*mesh,first,count,out.uv.channel,side,side,vertex ? &colors : nullptr);
+            if (!table.empty() || vertex || (side != 512 && side != 256)) break;
+            side /= 2;
+        }
     }
     if (mixed && table.empty() && vertex) return out;
     std::vector<ads::Plane> sources;
@@ -1954,6 +1960,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
             }
         }
     }
+    if (!table.empty() && side < limit) out.chart_request = limit;
     if (mixed && table.empty() && p.alpha < 0 && p.glow < 0) {
         auto simple = fold_solid_samples(p,sources);
         const auto remaining = streams(simple,channels);

@@ -154,6 +154,30 @@ bool decode(char version, const Level& l, const std::vector<uint8_t>& meta, cons
                                    scene.draws, &centers, options, index, l.indices.bytes, std::move(logical))) return false;
     return !reach || (reach->draws == scene.draws.size() && chunk.stream.set_reaches(*reach));
 }
+
+// If the last light page is one contiguous block short, recover it from
+// LOD padding. Only move whole streams, and at most 256 KiB of them.
+uint32_t lod_prefix(const Directory& d, uint32_t lod, uint32_t light, size_t video, size_t phy,
+                    size_t video_margin) {
+    const auto tail = light % page_size;
+    if (tail <= page_size/2 || video >= light || lod >= lod_split || !(lod % MiB)) return lod;
+    const auto reserved = rounded(lod, MiB);
+    if (phy < reserved) return lod;
+    phy -= reserved;
+    const auto full = light / page_size - video / page_size;
+    phy -= std::min<size_t>(full, phy / page_size) * page_size;
+    if (phy != MiB + contiguous_reserve ||
+        video % page_size >= rounded(tail - MiB, MiB/4) + video_margin) return lod;
+
+    const auto boundary = lod / MiB * MiB;
+    auto cut = boundary;
+    for (const auto& level : d.levels)
+        if (level.lod.end() > boundary) cut = std::min(cut, level.lod.start);
+    if (lod - cut > MiB/4) return lod;
+    for (const auto& level : d.levels)
+        if (level.lod.start < cut && level.lod.end() > cut) return lod;
+    return cut;
+}
 } // namespace
 
 Pools::~Pools() {
@@ -168,33 +192,63 @@ bool Pools::allocate(unsigned pool, uint32_t first, uint32_t bytes, Memory memor
     return true;
 }
 
-bool Pools::init(const Header& h, size_t video_limit, bool phy_lights, Log log) {
+bool Pools::init(const Header& h, size_t video_limit, bool phy_lights, Log log, const Directory* layout) {
     if (!blocks_.empty()) return false;
-    blocks_.reserve(7 + h.capacity[Light]/page_size);
+    blocks_.reserve(8 + h.capacity[Light]/page_size);
     const auto* cap = h.capacity;
     const uint32_t fixed = rounded(cap[Index], MiB/4) + rounded(cap[Texture], MiB/4);
-    if (fixed > video_limit || !allocate(Vertex, 0, cap[Vertex], Memory::User) ||
-        !allocate(Index, 0, cap[Index], Memory::Video) || !allocate(Texture, 0, cap[Texture], Memory::Video))
-        return false;
+    if (fixed > video_limit) return false;
     video_limit -= fixed;
-    const auto first = std::min(cap[Lod], lod_split);
-    if (!allocate(Lod, 0, first, Memory::Contiguous) && !allocate(Lod, 0, first, Memory::User)) return false;
-    if (!allocate(Lod, first, cap[Lod]-first, Memory::User)) return false;
+    constexpr auto half = page_size / 2;
+    // The sRGB pack check asks for an extra MiB after objectives.
+    const auto video_margin = layout && layout->has_srgb() ? MiB : 0;
+    auto lod = std::min(cap[Lod], lod_split);
+    if (phy_lights && layout)
+        lod = lod_prefix(*layout, lod, cap[Light], video_limit, allocator_.contiguous_free(), video_margin);
+    // Every draw and the GPU page tracker use offsets from one index base.
+    if (!allocate(Vertex, 0, cap[Vertex], Memory::User) ||
+        !allocate(Index, 0, cap[Index], Memory::Video) ||
+        !allocate(Texture, 0, cap[Texture], Memory::Video)) return false;
+    if (!allocate(Lod, 0, lod, Memory::Contiguous) && !allocate(Lod, 0, lod, Memory::User)) return false;
+    if (!allocate(Lod, lod, cap[Lod]-lod, Memory::User)) return false;
     for (uint32_t p = 0; p < cap[Light]; p += page_size) {
         const auto bytes = std::min(page_size, cap[Light]-p);
-        auto video = rounded(bytes, MiB/4);
-        if (video <= video_limit && allocate(Light, p, bytes, Memory::Video)) video_limit -= video;
-        else if (!(phy_lights && allocate(Light, p, bytes, Memory::Contiguous)) &&
-                 !allocate(Light, p, bytes, Memory::User)) {
-            // The pack aligns each light image to its power-of-two size.
-            // No image in a partial page can straddle the half-page line.
-            // Try this only after all whole-block placements have failed.
-            constexpr auto half = page_size / 2;
-            if (!phy_lights || bytes <= half || bytes == page_size ||
-                rounded(bytes - half, MiB/4) > video_limit ||
-                !allocate(Light, p, half, Memory::Contiguous) ||
-                !allocate(Light, p + half, bytes - half, Memory::Video)) return false;
+        const auto video = rounded(bytes, MiB/4);
+        // Preserve the sRGB margin when a whole light page can move to
+        // contiguous memory. Keep the runtime floor if that bank is full.
+        const bool defer_video = phy_lights && video <= video_limit && video + video_margin > video_limit;
+        const auto take_video = [&] {
+            if (video > video_limit || !allocate(Light, p, bytes, Memory::Video)) return false;
+            video_limit -= video;
+            return true;
+        };
+        if (!defer_video && take_video()) continue;
+        if (phy_lights) {
+            const auto free = allocator_.contiguous_free();
+            if (free >= rounded(bytes, MiB) + contiguous_reserve &&
+                allocate(Light, p, bytes, Memory::Contiguous)) continue;
+            // Only the midpoint is guaranteed by power-of-two alignment.
+            // A smaller cut needs the actual spans of every resident set.
+            if (bytes > half && bytes < page_size) {
+                const auto split = [&](uint32_t cut, Memory bank) {
+                    if (free < cut + contiguous_reserve ||
+                        (bank == Memory::Video && rounded(bytes-cut, MiB/4) + video_margin > video_limit) ||
+                        (cut != half && !layout)) return false;
+                    if (layout && std::any_of(layout->images.begin(), layout->images.end(), [&](const Image& i) {
+                        return i.light && i.span.start < p+cut && i.span.end() > p+cut;
+                    })) return false;
+                    if (!allocate(Light, p, cut, Memory::Contiguous)) return false;
+                    if (allocate(Light, p+cut, bytes-cut, bank)) return true;
+                    allocator_.give(blocks_.back());
+                    blocks_.pop_back();
+                    return false;
+                };
+                if (split(half, Memory::Video) || split(MiB, Memory::Video)) continue;
+                if (!defer_video && split(half, Memory::User)) continue;
+            }
         }
+        if (defer_video && take_video()) continue;
+        if (!allocate(Light, p, bytes, Memory::User)) return false;
     }
     if (log) {
         char line[160];
@@ -305,7 +359,7 @@ bool Resident::open(const std::string& path, size_t video_limit, bool phy_lights
 #if ME_HOST_CHECKS
     for (unsigned pool = 0; pool < PoolCount; ++pool) sizes.capacity[pool] -= std::min(sizes.capacity[pool], cut[pool]);
 #endif
-    if (!pools_.init(sizes, video_limit, phy_lights, log)) {
+    if (!pools_.init(sizes, video_limit, phy_lights, log, &dir_)) {
         why = "stream pool allocation failed";
         return false;
     }

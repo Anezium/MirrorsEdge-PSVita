@@ -49,6 +49,11 @@ struct Directory {
     std::vector<Image> images;
     std::vector<uint32_t> refs;
     std::vector<Sha256Digest> sources;
+    bool has_srgb() const {
+        for (const auto& image : images)
+            if ((image.desc.flags & 5) == 5) return true;
+        return false;
+    }
     size_t source_bytes() const { return sources.empty() ? 0 : 4 + sources.size()*sizeof(Sha256Digest); }
     bool matches(const std::string& stage, const std::string& map, size_t zones,
                  std::string& error, bool full = false) const;

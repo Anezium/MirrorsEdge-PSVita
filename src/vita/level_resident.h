@@ -74,10 +74,13 @@ struct Block {
     }
 };
 
-// One physical allocation per segment. A page is never split between banks.
+// Leave one allocation unit in contiguous RAM when splitting the last page.
+constexpr size_t contiguous_reserve = MiB;
+// One physical allocation per segment. An image never crosses segments.
 // Host tests inject allocation failure and count allocations after boot.
 struct Allocator {
     virtual ~Allocator() = default;
+    virtual size_t contiguous_free() const { return SIZE_MAX; }
     virtual bool take(Block& block) = 0;
     virtual void give(Block& block) = 0;
 };
@@ -87,7 +90,8 @@ public:
     explicit Pools(Allocator& allocator) : allocator_(allocator) {}
     Pools(const Pools&) = delete;
     ~Pools();
-    bool init(const Header& sizes, size_t video_limit, bool phy_lights, Log log);
+    bool init(const Header& sizes, size_t video_limit, bool phy_lights, Log log,
+              const Directory* layout = nullptr);
     bool claim(unsigned pool, Span s);
     bool claim_free(unsigned pool, Span& s);
     // Everything out for a trial, and back.

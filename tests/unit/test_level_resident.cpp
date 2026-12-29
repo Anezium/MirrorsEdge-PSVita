@@ -186,33 +186,137 @@ TEST(me_stream_mall_rejects_the_extra_user_light_page) {
     CHECK(pools.placement(Light, {19 * page_size, page_size}) == Memory::User);
 }
 
-TEST(me_stream_partial_light_page_uses_both_remaining_banks) {
-    // Measured SP05 capacities with the timed display mip and chapter-wide looks.
-    Header h;
-    h.capacity[Vertex] = 44806608;
-    h.capacity[Index] = 8828708;
-    h.capacity[Texture] = 10770816;
+TEST(me_stream_mall_fog_keeps_a_contiguous_block_and_the_objectives_page) {
+    Directory d;
+    auto& h = d.header;
+    h.capacity[Vertex] = 44776272;
+    h.capacity[Index] = 8824100;
+    h.capacity[Texture] = 9480960;
     h.capacity[Light] = 81920000;
-    h.capacity[Lod] = 11590553;
+    h.capacity[Lod] = 11622873;
     LevelBudget p;
-    p.free[0] = {81 * MiB - haze_video};
+    p.free[0] = {80740352};
     p.free[1] = {26 * MiB};
-    p.free[2] = {50 * MiB + haze_user_released};
+    const auto tail = 19 * page_size;
+    // Even when a whole USER page fits, split first.
+    d.images.resize(1);
+    d.images[0].light = 1;
+    d.images[0].span = {tail, MiB/2};
+    for (auto extra : {0u, page_size}) {
+        p.free[2] = {54525952 + extra};
+        BudgetAllocator memory(p);
+        Pools pools(memory);
+        const bool fits = admit(h, p, memory, pools, nullptr, &d);
+        CHECK(fits);
+        if (!fits) continue;
+        CHECK(pools.placement(Light, {tail, MiB}) == Memory::Contiguous);
+        CHECK(pools.placement(Light, {tail + MiB, MiB}) == Memory::Video);
+        CHECK(!pools.claim(Light, {tail + MiB - 16, 32}));
+        CHECK_EQ(memory.available(Memory::Video), video_reserve);
+        CHECK_EQ(memory.available(Memory::Contiguous), MiB);
+        CHECK_EQ(memory.available(Memory::User), 704512u + extra);
+    }
+
+    // A genuine 2 MiB image rules out the smaller split.
+    d.images[0].span.bytes = 2 * MiB;
+    BudgetAllocator whole(p);
+    Pools fallback(whole);
+    CHECK(admit(h, p, whole, fallback, nullptr, &d));
+    CHECK(fallback.placement(Light, {tail, 2 * MiB}) == Memory::User);
+    CHECK_EQ(whole.available(Memory::Contiguous), 2u * MiB);
+}
+
+TEST(me_stream_srgb_flight_keeps_two_video_mib_after_bloom_and_objectives) {
+    Directory d;
+    auto& h = d.header;
+    h.capacity[Vertex] = 37543008;
+    h.capacity[Index] = 7135716;
+    h.capacity[Texture] = 13998848;
+    h.capacity[Light] = 62783488;
+    h.capacity[Lod] = 11102213;
+    d.images.emplace_back().desc.flags = 5;
+    auto p = flight_estimate();
+    p.free[0] = {82*MiB - haze_video - MiB/2};  // bloom, already paid at before_pools
     BudgetAllocator memory(p);
     Pools pools(memory);
-    const bool fits = admit(h, p, memory, pools);
+    const bool fits = admit(h, p, memory, pools, nullptr, &d);
     CHECK(fits);
     if (!fits) return;
+    CHECK(pools.claim(Index, {0, h.capacity[Index]}));
+    CHECK(pools.placement(Light, {13*page_size, page_size}) == Memory::Contiguous);
+    CHECK_EQ(memory.available(Memory::Video) - objectives_video, 5*MiB + MiB/2);
+    CHECK_EQ(memory.available(Memory::Contiguous), 7u*MiB);
+    CHECK_EQ(memory.available(Memory::User), 16318464u);
+}
+
+TEST(me_stream_partial_light_page_uses_both_remaining_banks) {
+    // Measured SP05 sRGB pack, including the final LOD and light spans.
+    Directory d;
+    auto& h = d.header;
+    h.capacity[Vertex] = 44806608;
+    h.capacity[Index] = 8828708;
+    h.capacity[Texture] = 10888192;
+    h.capacity[Light] = 81920000;
+    h.capacity[Lod] = 11590489;
+    d.levels.resize(2);
+    d.levels[0].lod = {11410304, 180185};
+    d.levels[0].indices = {8597760, 217038};
+    d.levels[1].indices = {8814848, 13860};
     const auto tail = 19 * page_size;
-    CHECK(pools.placement(Light, {tail, 2 * MiB}) == Memory::Contiguous);
-    CHECK(pools.placement(Light, {tail + 2 * MiB, MiB/8}) == Memory::Video);
-    CHECK(!pools.claim(Light, {tail + 2 * MiB - 16, 32}));
-    CHECK_EQ(memory.available(Memory::Video) - objectives_video, 2359296u);
-    CHECK_EQ(memory.available(Memory::User), 663552u);
+    d.images.resize(1);
+    d.images[0].light = 1;
+    d.images[0].span = {tail + 2 * MiB, MiB/8};
+    d.images.emplace_back().desc.flags = 5;
+    LevelBudget p;
+    p.free[1] = {26 * MiB};
+    constexpr uint32_t bloom = 81*MiB - haze_video - MiB/2;
+    for (auto video : {82313216u, bloom, 80740352u}) {
+        const bool spill = video < 82313216;
+        p.free[0] = {video};
+        p.free[2] = {video == 80740352 ? 54525952u : 54517760u};
+        BudgetAllocator memory(p);
+        Pools pools(memory);
+        const bool fits = admit(h, p, memory, pools, nullptr, &d);
+        CHECK(fits);
+        if (!fits) continue;
+        CHECK(pools.placement(Lod, d.levels[0].lod) == Memory::User);
+        CHECK(pools.placement(Light, {tail, 2 * MiB}) == Memory::Contiguous);
+        CHECK(pools.placement(Light, d.images[0].span) == (spill ? Memory::User : Memory::Video));
+        CHECK(pools.claim(Index, {0, h.capacity[Index]}));
+        CHECK(pools.placement(Index, {0, 1}) == Memory::Video);
+        CHECK(!pools.claim(Light, {tail + 2 * MiB - 16, 32}));
+        CHECK_EQ(memory.available(Memory::Video), spill ? video - 75 * MiB : 3407872u);
+        CHECK_EQ(memory.available(Memory::Contiguous), MiB);
+        CHECK_EQ(memory.available(Memory::User), spill ? p.free[2].front() - 54165504u : 483328u);
+        if (video == bloom) CHECK_EQ(memory.available(Memory::Video) - objectives_video, 2u*MiB);
+    }
+    // A LOD from another set crosses the proposed boundary. Neither
+    // stream can be split, even though the sum of the free bytes fits.
+    d.levels[1].lod = {11302592, 120000};
+    BudgetAllocator crossed(p);
+    Pools unsplit(crossed);
+    CHECK(!admit(h, p, crossed, unsplit, nullptr, &d));
+    d.levels[1].lod = {};
     p.free[1] = {25 * MiB};
     BudgetAllocator tight(p);
     Pools rejected(tight);
-    CHECK(!admit(h, p, tight, rejected));
+    CHECK(!admit(h, p, tight, rejected, nullptr, &d));
+}
+
+TEST(me_stream_split_rolls_back_when_the_video_hole_is_too_small) {
+    Header h;
+    h.capacity[Light] = 2 * MiB + MiB/8;
+    LevelBudget p;
+    p.free[0] = {MiB/8, MiB/8, MiB/8};
+    p.free[1] = {3 * MiB};
+    p.free[2] = {3 * MiB};
+    BudgetAllocator memory(p);
+    Pools pools(memory);
+    CHECK(pools.init(h, MiB/4, true, nullptr));
+    CHECK_EQ(pools.blocks().size(), 2u);
+    CHECK_EQ(memory.available(Memory::Contiguous), MiB);
+    CHECK_EQ(memory.peak[1], 2u * MiB);
+    CHECK_EQ(memory.available(Memory::User), 3 * MiB - MiB/8);
 }
 
 TEST(me_stream_objectives_leave_a_mib_after_light_page_spill) {
