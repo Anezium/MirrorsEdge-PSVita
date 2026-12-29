@@ -1,60 +1,69 @@
-# Mirror's Edge PSVita
+# Mirror's Edge (2008) for PlayStation Vita
 
-Runtime Unreal Engine 3 C++17 et chaîne de cooking offline pour porter **Mirror's Edge (2008)** sur **PlayStation Vita**.
+This port by **Anezium** is powered by **VitaUE3**, a custom Unreal Engine 3 runtime and offline cooker built in C++17 for multiple UE3 games on PS Vita. The runtime renders directly through `SceGxm`. The cooker converts your PC game files into a format the Vita can load.
 
-**GOG 41238 host baseline:** [reproduce the PC audit, VM checks and SP00 geometry cook](docs/ME_GOG_41238.md).
-The original AMR renderer, deployment scripts and performance reports are not Mirror's Edge results.
+**No copyrighted game files are included.** Use the [player setup tool](#quick-setup-for-players) (`tools/user_setup/`) to convert your own legally owned PC copy.
 
-**Playable prototype:** [Roof Run on Windows and Vita3K](docs/ME_RUN.md) is a six-gate
-time trial on user-supplied SP00 geometry. It uses a separate C++ controller, not the
-original tutorial scripts. No game data is included.
+## What Works
 
-## SP04 · Train_Ride · g29
+- **Full story campaign** from the Prologue (*Edge*) through Chapter 9 (*The Shard*), playable on real PS Vita hardware.
+- **Native 960×544 rendering** through `SceGxm` without an OpenGL wrapper, targeting **30 FPS**.
+- **Parkour physics** alongside gunplay and close-quarters combat (CQC) disarms.
+- **UE3 systems** including the retail UnrealScript VM, Kismet, Matinee, AnimTree and level streaming.
+- **Subtitles, audio and game saves** throughout the campaign.
 
-Après recuisson des scènes et des niveaux partagés, les matériaux 2764 et 2766 utilisent
-par défaut le fondu d’émission `@emit1`. Le fragment GXP compte 58 instructions primaires
-et 2 secondaires. Cette mesure statique ne donne pas le temps GPU sur console.
+## Quick Setup for Players
 
-La lumière projetée par les six fenêtres mobiles du canal 2048 reste à traiter en g30.
-Elle requiert la LightFunction 2738 (amplitude maximale observée de 0,141×),
-ScreenToLight (RVA `0x00cd2a40`), la texture 7504, la normale et le reflet du spot.
-Le réglage historique [`scene_lamps.flag`](docs/engine/rule-scene-lamps-on-walls.md)
-conserve son rôle sur les parois fixes.
+You'll need a PS Vita running HENkaku or Ensō, VitaShell with USB or FTP access, and a legally owned PC installation of *Mirror's Edge (2008)*.
 
-## Origine du fork
+1. **Convert the PC game files.** Open `ME-Setup.exe` on your PC, select your game installation, choose `all` for the full campaign and click **Prepare**. See `docs/PLAYER_SETUP.md` for language and transfer options.
+2. **Install the app.** Choose **Send VPK only** in the setup tool, then open `ux0:me_vita.vpk` in VitaShell to install it.
+3. **Transfer the game data.** With the game closed, use the setup tool to send the prepared `data` folder to `ux0:data/` over USB or FTP. The tool never overwrites your saves in `ux0:data/me/save/`.
 
-Ce dépôt est un fork autonome issu de la branche vérifiée `amr/ps3-streaming-20261212` (commit `1e8d609`) du portage PS Vita d'*Alice: Madness Returns*.
+For compatible updates, repeat **step 2** only. The new `.vpk` is about 6 MB. You can keep your existing game data unless the release notes call for a fresh conversion.
 
-Il réutilise le socle UE3 déjà éprouvé sur vraie PS Vita :
-- lecteur de packages UE3, linker, propriétés taguées et VM UnrealScript (`src/core/`),
-- Kismet, Matinee, AnimTree, level streaming, collisions BVH et audio,
-- renderer PS Vita GXM/vitaGL, skinning NEON multi-core, cooking offline et banc de tests déterministes (`src/vita/`, `src/host/`, `tools/`).
+## Known Limitations
 
-## Écarts techniques cibles (AMR → Mirror's Edge)
+- **PC versions.** GOG 1.01 (build `41238`) is verified. The setup tool detects Steam and EA App installations, but both still need end-to-end testing.
+- **Checkpoint reloads.** After a death, the screen can stay black for 4–8 seconds at demanding checkpoints. Faster reloads are planned.
+- **Chapter 2 water.** Water distortion is off by default for performance. To enable it, create an empty `ux0:data/me/water_bend.flag` file before launching the game.
+- **Visuals.** The rooftop AC fans in Chapter 5 and the brightness of the Chapter 9 car park still need work to match the PC version.
+- **Languages.** An upcoming build will add separate text and voice language selectors to Options.
 
-| Élément | Base AMR (héritée) | Cible Mirror's Edge (2008) |
-|---|---|---|
-| Version UE3 | Package **v690 / licensee 0** (engine 6759) | Package **v536 / licensee 43** (custom DICE) |
-| Données sources | Big-endian (Xbox 360 / PS3) | **PC (little-endian)** en priorité, PS3 en option |
-| Module jeu | `AliceGame` + Kynapse/Sphinx | **`TdGame`** (`TdMove_*` parkour, caméra FPS corps complet, IA, désarmement, Reaction Time) |
-| Éclairage | Lightmaps UE3 (`FLightMap2D`) | Lightmaps statiques **Beast** (`FLightMap2D` format v536/lic43) + **Runner Vision** |
-| UI | Scaleform GFx / SWF | UE3 `UIScene` / `TdUIScene` |
+## Building from Source
 
-## Feuille de route d'adaptation
+Install CMake 3.16 or newer, Ninja and VitaSDK (GCC 15.2). Set `VITASDK` to your SDK directory and run these commands from the repository root.
 
-1. **Isolation du cœur UE3** : extraire les dépendances spécifiques Alice hors du socle commun `src/core/`.
-2. **Support package UE3 v536 / licensee 43** : lecture des headers, tables, `UField`/`UStruct`/`UState`, propriétés et transcodage à 100 % du bytecode `TdGame`.
-3. **Preuve visuelle PS Vita** : extraction/cooking d'une carte (ex. *Prologue* / tutoriel sur les toits) avec lightmaps Beast et mesure RAM/FPS sur Vita3K puis vraie Vita.
-4. **Preuve gameplay `TdGame`** : mouvement de base, requêtes de géométrie parkour et premiers `TdMove_*` (saut, vault, wallrun, climb, slide) + Kismet du tutoriel.
+```sh
+export VITASDK=/path/to/vitasdk
+export PATH="$VITASDK/bin:$PATH"
+cmake -S . -B build/vita -G Ninja -DCMAKE_BUILD_TYPE=Release -DME_VITA=ON
+ninja -C build/vita -j1
+```
 
-## Controls: what differs from the PC game
+The build produces `build/vita/me_vita.vpk`. Game data is prepared separately in [Quick Setup](#quick-setup-for-players).
 
-- **Sticks:** one round dead zone of 15 % for each stick, instead of the PC's 30 % on each axis. The sticks of the Vita
-  are short, so small moves and diagonals answer better this way. This is a choice, not a fault:
-  [why and how](docs/engine/rule-vita-stick-dead-zone.md).
+## Credits and Tools
 
-The other known differences are in [KNOWN_DIVERGENCES](docs/KNOWN_DIVERGENCES.md).
+- **EA / DICE** — Original game.
+- **VitaSDK** — ARMv7 toolchain, headers and stubs.
+- **stb_vorbis** by Sean Barrett — Vorbis audio decoding (public domain or MIT).
+- **meshoptimizer** by Arseny Kapoulkine — Mesh optimization (MIT).
+- **liblzo2** — Offline package decompression in the PC cooking tools.
+- **FFmpeg** — Offline video conversion.
+- **Ghidra** — Reverse engineering.
+- **VitaShell** by TheFloW and **vitastream** by xerpi — File transfers and video streaming.
+- **Req** — The Prologue kickglitch route showcased in the TAS demo.
 
-## Données du jeu
+## Support
 
-Aucune donnée propriétaire du jeu (`.upk`, `.u`, `.xxx`, `.tfc`, `.bik`, exécutables, captures) ne doit entrer dans ce dépôt ; tout reste dans un dossier local séparé hors git.
+This port is free and open source. If you enjoy it and want to support my PlayStation Vita ports and **VitaUE3**, you can support me on Ko-fi or GitHub Sponsors (completely optional):
+
+<a href="https://ko-fi.com/anezium" target="_blank"><img height="36" style="border:0px;height:36px;" src="https://storage.ko-fi.com/cdn/kofi4.png?v=6" border="0" alt="Buy Me a Coffee at ko-fi.com" /></a>
+<a href="https://github.com/sponsors/Anezium" target="_blank"><img height="36" src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub" /></a>
+
+## Legal Disclaimer and License
+
+This project is not affiliated with or endorsed by Electronic Arts or DICE. No copyrighted game assets are included in this repository or in any release package.
+
+This port is licensed under the **GNU General Public License v3.0**. See [LICENSE](LICENSE).
