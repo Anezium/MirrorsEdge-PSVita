@@ -39,6 +39,7 @@
 #include "vita/lock_waits.h"
 #include "vita/me_audio_bridge.h"
 #include "vita/me_characters.h"
+#include "vita/sp00_celeste_fallback.h"
 #include "vita/picture_below.h"
 #include "vita/me_hud_gxm.h"
 #include "core/me_texts.h"
@@ -601,7 +602,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                      unsigned(dynamic_caps.size()),
                      unsigned(max_npc_verts));
         } else {
-            if (!cast.load(options.me_world->world, dir, why) ||
+            const bool loaded = [&] {
+                Sp00CelesteFallback fallback(dir);
+                return cast.load(options.me_world->world, dir, why);
+            }();
+            if (!loaded ||
                 !renderer.upload_character(cast.upper, dir, log) ||
                 !renderer.upload_character_parts(cast.parts, dir, log) ||
                 !renderer.upload_npc_meshes(cast.npcs, cast.instance_meshes, dir, log)) {
