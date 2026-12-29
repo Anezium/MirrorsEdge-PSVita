@@ -74,6 +74,7 @@ void open_options_from_main(MeHud& hud) {
 }  // namespace
 
 TEST(me_save_profile_roundtrip_binary_layout_and_reset) {
+    CHECK(std::string(kMeVitaSaveDir) == "ux0:data/MirrorsEdge/save");
     amrtest::TempDir root("me-save-round-XXXXXX");
     const std::string dir = root.path + "/nested/save";
     MeProfile p = default_me_profile();
@@ -743,8 +744,8 @@ TEST(me_boot_log_truncates_and_bounds_even_one_large_batch) {
 TEST(me_boot_log_repeats_launch_across_ten_segments) {
     amrtest::TempDir root("card-rotate-XXXXXX");
     const auto path = root.path + "/boot.log";
-    const std::string start = "MEDG00001 boot v536/43 log=bounded\nbuild receipt: 123\n"
-        "frame probe: ux0:data/me/frames/123.bin\nFlight window Office frames=1800\n";
+    const std::string start = "MEDGE0001 boot v536/43 log=bounded\nbuild receipt: 123\n"
+        "frame probe: ux0:data/MirrorsEdge/frames/123.bin\nFlight window Office frames=1800\n";
     const std::string marker = "boot continuation bytes=" + std::to_string(start.size()) + "\n";
     auto* log = open_boot_log(path.c_str(), false);
     CHECK(log);

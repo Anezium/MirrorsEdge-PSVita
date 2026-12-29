@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read the times of the scenes that a play with gpu_measure.flag writes to ux0:data/me/frames/*.gpu.
+"""Read the times of the scenes that a play with gpu_measure.flag writes to ux0:data/MirrorsEdge/frames/*.gpu.
 
     python tools/gpu_scenes.py RUN.gpu              work of each scene: median, 9 of 10, most
     python tools/gpu_scenes.py --csv OUT.csv RUN.gpu   one line for each scene of each frame

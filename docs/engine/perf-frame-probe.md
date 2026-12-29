@@ -17,7 +17,7 @@ A write to the card blocks. With one log line per presented frame, the wait was 
 ## Change
 `FrameProbe` reserves 32,768 records of 96 bytes at start (3 MB, 18 minutes at 30 FPS). Each frame stores its times
 (tick, script, collision, animation, skin, draw, GPU), the player position, draws and triangles. Records are written to
-`ux0:data/me/frames` only when the pause menu opens or a scene ends. `frame_probe.py` gives the summary, the worst
+`ux0:data/MirrorsEdge/frames` only when the pause menu opens or a scene ends. `frame_probe.py` gives the summary, the worst
 frames with their position, or a CSV. `perf_check.py` compares the logs of two builds (FPS, p99, boot, heap), and also
 fails on an actor that was not drawn.
 

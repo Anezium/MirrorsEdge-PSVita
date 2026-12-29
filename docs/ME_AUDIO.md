@@ -86,13 +86,13 @@ mono and stereo assets and can be compared byte for byte with the prior cook.
 
 ## Runtime handoff
 
-Place `$O/FRA` under `ux0:data/me/audio/FRA` (or use `INT` in both
+Place `$O/FRA` under `ux0:data/MirrorsEdge/audio/FRA` (or use `INT` in both
 places). Set options **before `MeWorld::prepare`**, which registers the
 audio runtime. If there are existing options, set their `asset_dir` rather
 than replacing them.
 
 ```cpp
-amr::audio_set_options(amr::AudioRuntimeOptions{"ux0:data/me/audio/FRA"});
+amr::audio_set_options(amr::AudioRuntimeOptions{"ux0:data/MirrorsEdge/audio/FRA"});
 ```
 
 The bank contains `audio-manifest.txt` and `files/`. No LOC package is

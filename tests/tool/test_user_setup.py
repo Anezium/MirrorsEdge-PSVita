@@ -30,6 +30,13 @@ def package(tag=0x9E2A83C1, licensee=43):
     return struct.pack('<21I', tag, 536 | licensee << 16, 84, *([0] * 18))
 
 
+def sfo(title=b'MEDGE0001', key=b'TITLE_ID', fmt=0x204):
+    # A single string field with a 12-byte allocation, as in a Vita PSF.
+    return (struct.pack('<5I', 0x46535000, 0x101, 36, 48, 1)
+            + struct.pack('<HHIII', 0, fmt, len(title) + 1, 12, 0)
+            + key.ljust(12, b'\0') + title.ljust(12, b'\0'))
+
+
 def retail(root, codes=('INT',)):
     td = root / 'TdGame'
     for name in ('Core.u', 'Engine.u', 'TdGame.u', 'Maps/SP00/Tutorial_p.me1'):
@@ -52,9 +59,9 @@ class Setup(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.game = retail(self.root / "GOG Games/Mirror's Edge")
         self.output = self.root / 'ux0_data_ready'
-        self.src = self.output / 'data/me'
+        self.src = self.output / 'data/MirrorsEdge'
         self.usb = self.root / 'usb'
-        self.dest = self.usb / 'data/me'
+        self.dest = self.usb / 'data/MirrorsEdge'
 
     def stage(self):
         put(self.src / 'plain/a.upk', b'abcdef')
@@ -154,11 +161,15 @@ class Setup(unittest.TestCase):
         self.stage()
         for name in ('profile.sav', 'save/settings.sav', 'savedata/sub/slot'):
             put(self.dest / name, b'keep')
+        private = self.usb / 'user/00/savedata/MEDGE0001'
+        put(private / 'profile.sav', b'private')
+        self.assertIn(private, transfer.snapshot(self.usb, self.dest))
         before = transfer.saves(self.dest)
         self.assertEqual(len(before), 3)
         info = transfer.local(self.output, self.usb)
         self.assertEqual(info['bytes'], 10)
         self.assertEqual(before, transfer.saves(self.dest))
+        self.assertEqual((private / 'profile.sav').read_bytes(), b'private')
         self.assertEqual((self.dest / 'profile.sav').read_bytes(), b'keep')
         self.assertEqual((self.dest / 'save/settings.sav').read_bytes(), b'keep')
         self.assertTrue((self.dest / RECEIPT).is_file())
@@ -433,13 +444,20 @@ class Setup(unittest.TestCase):
                         archive.writestr(entry, b'test')
                 with self.subTest(entry=entry), self.assertRaises(ValueError):
                     transfer.ftp(None, 'localhost', path)
+            for metadata in (b'metadata', sfo(b'OTHER0001'), sfo(b'medge0001'), sfo(b'MEDGE0001X'),
+                             sfo(key=b'OTHER_ID'), sfo(fmt=0x404), sfo()[:-1]):
+                with zipfile.ZipFile(path, 'w') as archive:
+                    archive.writestr('eboot.bin', b'program')
+                    archive.writestr('sce_sys/param.sfo', metadata)
+                with self.subTest(metadata=metadata), self.assertRaises(ValueError):
+                    transfer.ftp(None, 'localhost', path)
             connect.assert_not_called()
 
     def test_ftp(self):
         self.stage()
         with socketserver.TCPServer(('127.0.0.1', 0), Handler) as server:
-            server.files = {'ux0:/data/me/plain/a.upk.part': b'abc', 'ux0:/data/me/save/profile.sav': b'keep'}
-            stamp = 'ux0:/data/me/build.receipt'
+            server.files = {'ux0:/data/MirrorsEdge/plain/a.upk.part': b'abc', 'ux0:/data/MirrorsEdge/save/profile.sav': b'keep'}
+            stamp = 'ux0:/data/MirrorsEdge/build.receipt'
             server.files[stamp] = b'old'
             put(self.src / 'plain/.DS_Store')
             server.writes = []
@@ -449,29 +467,29 @@ class Setup(unittest.TestCase):
             try:
                 self.assertEqual(transfer.ftp(self.output, address)['bytes'], 7)
                 self.assertNotIn(stamp, server.files)
-                self.assertNotIn('ux0:/data/me/plain/.DS_Store', server.files)
-                self.assertEqual(server.writes[-1], 'ux0:/data/me/' + RECEIPT)
-                self.assertEqual(server.files['ux0:/data/me/plain/a.upk'], b'abcdef')
+                self.assertNotIn('ux0:/data/MirrorsEdge/plain/.DS_Store', server.files)
+                self.assertEqual(server.writes[-1], 'ux0:/data/MirrorsEdge/' + RECEIPT)
+                self.assertEqual(server.files['ux0:/data/MirrorsEdge/plain/a.upk'], b'abcdef')
                 server.writes.clear()
                 server.files[stamp] = b'old'
                 self.assertEqual(transfer.ftp(self.output, address)['bytes'], 0)
                 self.assertNotIn(stamp, server.files)
                 self.assertEqual(server.writes, [])
-                server.files['ux0:/data/me/plain/a.upk'] = b'cut'
+                server.files['ux0:/data/MirrorsEdge/plain/a.upk'] = b'cut'
                 self.assertEqual(transfer.ftp(self.output, address)['bytes'], 6)
                 put(self.src / 'plain/a.upk', b'update')
                 publish(self.src)
                 self.assertEqual(transfer.ftp(self.output, address)['bytes'], 6)
-                self.assertEqual(server.files['ux0:/data/me/plain/a.upk'], b'update')
+                self.assertEqual(server.files['ux0:/data/MirrorsEdge/plain/a.upk'], b'update')
                 vpk = self.root / 'test.vpk'
                 with zipfile.ZipFile(vpk, 'w') as archive:
                     archive.writestr('eboot.bin', b'program')
-                    archive.writestr('sce_sys/param.sfo', b'metadata')
+                    archive.writestr('sce_sys/param.sfo', sfo())
                 server.files[stamp] = b'unchanged'
                 self.assertEqual(transfer.ftp(None, address, vpk)['bytes'], vpk.stat().st_size)
                 self.assertEqual(server.files['ux0:/me_vita.vpk'], vpk.read_bytes())
                 self.assertEqual(server.files[stamp], b'unchanged')
-                self.assertEqual(server.files['ux0:/data/me/save/profile.sav'], b'keep')
+                self.assertEqual(server.files['ux0:/data/MirrorsEdge/save/profile.sav'], b'keep')
             finally:
                 server.shutdown()
                 thread.join(2)

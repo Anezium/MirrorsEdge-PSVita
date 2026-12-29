@@ -19,7 +19,7 @@ as the whole last pass, and the scene is stored in 8 bits, already on its curve.
 ## Change
 From g29 the pictures of a hit are on by default. At boot, `no_hit_pictures.flag`, `effects_off.flag` or
 `ME_NO_HIT_PICTURES=1` turns them off, even with an old `hit_pictures.flag` present. The ME app reads loose flags in
-`ux0:data/me` and ignores `run.cfg`. The separate `screen_effects.flag` and `near_focus.flag` still default to off.
+`ux0:data/MirrorsEdge` and ignores `run.cfg`. The separate `screen_effects.flag` and `near_focus.flag` still default to off.
 
 The PC draws the lens and the death on the light of the scene, then the grade, then the wound, the
 blow, the landing and the flash on the colours of the screen. The materials of Startup_INT (`M_FX_FullScreenFX_*`) all come down to one thing: a part of

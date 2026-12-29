@@ -5,7 +5,7 @@ self-contained. They do not require changes to the VM, world, parkour, or
 checkpoint systems. The intended Vita directory is:
 
 ```text
-ux0:data/me/save/profile.sav
+ux0:data/MirrorsEdge/save/profile.sav
 ```
 
 The enhanced menus are deliberately opt-in. Constructing `MeHud` exactly as

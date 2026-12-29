@@ -129,9 +129,9 @@ class PackedDeploy(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.drive = self.root / "card"
-        self.data = self.drive / "data/me"
+        self.data = self.drive / "data/MirrorsEdge"
         for name, content in {"app/X/eboot.bin": b"old", "app/X/sce_sys/param.sfo": b"TITLE_ID X",
-                              "data/me/save/profile.sav": b"mine", "data/me/flight.route": b"walk"}.items():
+                              "data/MirrorsEdge/save/profile.sav": b"mine", "data/MirrorsEdge/flight.route": b"walk"}.items():
             f = self.drive / name
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_bytes(content)
@@ -207,7 +207,7 @@ class PackedDeploy(unittest.TestCase):
                     'echo mirror > "$F/levels.mirror"; echo reach > "$F/levels.reach"; '
                     'echo levels > "$F/chapter.tsv"; echo report > "$F/report.tsv"')
             config = dict(repo=str(repo), work=str(work), out=str(out), game=key + ".json",
-                          chapters=[chapter], data="ux0:/data/me", app="ux0:/app/X", protect=["save"],
+                          chapters=[chapter], data="ux0:/data/MirrorsEdge", app="ux0:/app/X", protect=["save"],
                           env=dict(CHAPTER=chapter), external=[dict(name="BIN", path=str(host))],
                           host_only=[".tsv", "flight.route"], build=[dict(name="build", run=build)],
                           cook=dict(run=cook, tools=[str(work / "host/me_stream_pack")]), pack="true",

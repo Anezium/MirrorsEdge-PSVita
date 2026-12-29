@@ -13,7 +13,7 @@
 
 #define SELF "eboot.bin"
 #define SFO "sce_sys/param.sfo"
-#define TITLE "MEDG00001"
+#define TITLE "MEDGE0001"
 
 enum { PATH_CAP = 256, MAX_TARGETS = 2 * UP_FILES };
 
@@ -106,7 +106,7 @@ static int valid_sfo(FILE *f, int version, int incoming) {
         const char *name = (const char *)b+keys+k;
         if (!memchr(name, 0, data-keys-k)) return 0;
         if (incoming && !strcmp(name, "ATTRIBUTE2")) {
-            // Same extended-memory budget as the MEDG00001 packaging rule.
+            // Same extended-memory budget as the MEDGE0001 packaging rule.
             if ((found & 4) || fmt != 0x404 || len != 4 || le32(b+data+off) != 12) return 0;
             found |= 4;
             continue;

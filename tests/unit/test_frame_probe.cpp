@@ -116,7 +116,7 @@ TEST(frame_probe_writes_each_frame_once_across_scenes) {
     FrameProbe probe;
     probe.reserve(8);
     for (uint32_t i = 1; i <= 5; ++i) probe.begin()->tick = i;
-    CHECK(probe.write(path, "ux0:data/me/sp01b/E2/scene/Office.vsc", "Office", 3));
+    CHECK(probe.write(path, "ux0:data/MirrorsEdge/sp01b/E2/scene/Office.vsc", "Office", 3));
     CHECK(probe.write(path, "x", "y", 3));  // nothing new, no chunk
     probe.at(3)->timers.lane_wait = 987;
     probe.at(3)->props = 123;

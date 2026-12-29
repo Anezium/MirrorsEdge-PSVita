@@ -392,7 +392,7 @@ if(AMR_VITA)
   # Written to the cache so CMake 3.16 and newer both pass it to mksfoex.
   if(ME_VITA AND VITA_MKSFOEX_FLAGS MATCHES "ATTRIBUTE2=" AND
      NOT VITA_MKSFOEX_FLAGS MATCHES "ATTRIBUTE2=12( |$)")
-    message(FATAL_ERROR "MEDG00001 requires ATTRIBUTE2=12")
+    message(FATAL_ERROR "MEDGE0001 requires ATTRIBUTE2=12")
   endif()
   if(NOT VITA_MKSFOEX_FLAGS MATCHES "ATTRIBUTE2=")
     set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12"
@@ -415,7 +415,7 @@ if(AMR_VITA)
   # A separate LiveArea entry also keeps app0:shaders and the executable
   # independent when both data variants are installed on the same device.
   if(ME_VITA)
-    set(AMR_VPK_ID MEDG00001)
+    set(AMR_VPK_ID MEDGE0001)
     set(AMR_VPK_NAME "Mirror's Edge")
   elseif(AMR_VITA_PS3_DATA)
     set(AMR_VPK_ID AMRP30001)

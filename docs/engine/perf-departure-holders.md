@@ -53,5 +53,5 @@ that leave after a death take 158 and 142 ms instead of 376 and 350 ms, with the
 ## Limits and reuse
 UE3 reaches a similar cost by never visiting the objects loaded at boot. This goes further: zones that stay are not
 visited either, for the price of one test per stored reference. A pointer that native code keeps outside of reflected
-properties is still not found: use an unload listener. `gc_full.flag` in `ux0:data/me` brings the old walk back for a
+properties is still not found: use an unload listener. `gc_full.flag` in `ux0:data/MirrorsEdge` brings the old walk back for a
 measurement, `gc_check.flag` logs what the list missed.

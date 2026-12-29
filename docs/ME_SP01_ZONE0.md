@@ -206,8 +206,8 @@ assets, audio, transient uploads and thread stacks still need device samples.
 This branch deliberately does not change the Vita entry point or renderer.
 There is **no SP01 launch flag in the current VPK**. In the integration branch:
 
-1. Add an opt-in `ux0:data/me/sp01_z0/live.flag` branch in `me_main.cpp`
-   **before** the SP00 `runtime.boot` call. Keep `root=ux0:data/me` for
+1. Add an opt-in `ux0:data/MirrorsEdge/sp01_z0/live.flag` branch in `me_main.cpp`
+   **before** the SP00 `runtime.boot` call. Keep `root=ux0:data/MirrorsEdge` for
    existing `game/` config/localization; `stage=root+"/sp01_z0"`. Use the
    following order and check errors at each step:
 
@@ -257,10 +257,10 @@ There is **no SP01 launch flag in the current VPK**. In the integration branch:
    ```
 
 5. On the authorized console, keep SP00 intact. Mirror `sp01_z0/` with
-   relative paths under `ux0:data/me/`, add the character files and the new
+   relative paths under `ux0:data/MirrorsEdge/`, add the character files and the new
    flag, and retain `game/{Engine,TdGame}/{Config,Localization}` at the
-   existing root. Install the integrated `me_vita.vpk` (`MEDG00001`), launch
-   it and inspect `ux0:data/me/boot.log` for 25 AMB1 hits, 19 maps, login,
+   existing root. Install the integrated `me_vita.vpk` (`MEDGE0001`), launch
+   it and inspect `ux0:data/MirrorsEdge/boot.log` for 25 AMB1 hits, 19 maps, login,
    the first camera and actual heap/user/CDRAM lows. Verify forward + left
    trigger jump, near-fence cutouts, tiles, LOI and audible output. Disable
    the new selector for SP00. None of these device steps ran in this task.

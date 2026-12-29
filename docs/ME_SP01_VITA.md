@@ -406,8 +406,8 @@ deliberately explicit about ownership because `Sp01VitaSession` owns its own
    }
    ```
 
-   The deployment keeps the existing `ux0:data/me/game/` config/localization
-   root and adds `ux0:data/me/sp01_z0/live.flag` only for SP01. Removing the
+   The deployment keeps the existing `ux0:data/MirrorsEdge/game/` config/localization
+   root and adds `ux0:data/MirrorsEdge/sp01_z0/live.flag` only for SP01. Removing the
    flag must return the same VPK byte-for-byte to the old SP00 behavior.
 
 3. In `scene_app.cpp`, route the existing live-loop operations through the

@@ -107,7 +107,7 @@ unsigned int sceUserMainThreadStackSize = 1024u * 1024u;
 
 namespace {
 #if ME_TRIAL
-const char* profile_dir = "ux0:data/me/trial-save";
+const char* profile_dir = AMR_VITA_DATA_ROOT "/trial-save";
 #else
 const char* profile_dir = amr::kMeVitaSaveDir;
 #endif
@@ -1341,7 +1341,7 @@ int main(int argc, char** argv) {
     else amr::keep_last_lines(file);
     log_wait = !log_inline && flags.has("log_wait.flag");
     auto log = [file](const std::string& message) { report(file, message); };
-    log("MEDG00001 boot v536/43 log=bounded");
+    log("MEDGE0001 boot v536/43 log=bounded");
     try {
         const auto base = std::string(root) + "/base.mepak";
         std::string why;
@@ -1358,7 +1358,7 @@ int main(int argc, char** argv) {
         std::fprintf(file, "card ux0: rc=%x free=%llu total=%llu bytes\n", unsigned(rc), (unsigned long long)free, (unsigned long long)total);
     }
     // The tests play with saves of their own: with this file the folder of the owner is neither read nor written.
-    if (flags.has("test_save.flag")) profile_dir = "ux0:data/me/test-save";
+    if (flags.has("test_save.flag")) profile_dir = AMR_VITA_DATA_ROOT "/test-save";
     log(std::string("save folder: ") + profile_dir);
 #if ME_TRIAL
     log("ME_TRIAL_ONLY_V1 trial installed=" ME_TRIAL_REVISION " current=" AMR_COLLISION_REVISION);

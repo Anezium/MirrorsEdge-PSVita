@@ -23,7 +23,7 @@ ICON = "sce_sys/icon0.png"
 LIVE = "sce_sys/livearea/contents/template.xml"
 
 
-def sfo(version, title="MEDG00001", attribute=12):
+def sfo(version, title="MEDGE0001", attribute=12):
     keys = b"TITLE_ID\0APP_VER\0ATTRIBUTE2\0"
     values = title.encode() + b"\0\0\0" + version.encode() + b"\0\0\0"
     return (struct.pack("<5I", 0x46535000, 0x101, 68, 96, 3)
@@ -73,7 +73,7 @@ class Updater(unittest.TestCase):
                               "app/LICENSE": b"old terms", "data/savedata/profile.sav": bytes(range(144)),
                               "data/savedata/settings.sav": b"settings", "data/base.mepak": b"levels",
                               "data/save/profile.sav": bytes(144), "data/save/settings.sav": b"actual settings",
-                              "user/00/savedata/MEDG00001/profile.sav": b"private"}.items():
+                              "user/00/savedata/MEDGE0001/profile.sav": b"private"}.items():
             p = self.root / name
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(content)
@@ -228,8 +228,14 @@ class Updater(unittest.TestCase):
         self.refused(digest="0"*64)
 
     def test_title(self):
-        self.files[SFO] = sfo("00.04", "OTHER0001")
-        self.refused()
+        for title in ("OTHER0001", "medge0001"):
+            with self.subTest(title=title):
+                self.refused(raw=package({**self.files, SFO: sfo("00.04", title)}))
+                (self.root / "app" / SFO).write_bytes(sfo("00.03", title))
+                self.before = snapshot(self.root)
+                self.refused()
+                (self.root / "app" / SFO).write_bytes(sfo("00.03"))
+                self.before = snapshot(self.root)
 
     def test_attribute2(self):
         for invalid in (sfo("00.04", attribute=0), sfo("00.04").replace(b"ATTRIBUTE2", b"OTHER_ATTR"),
@@ -237,7 +243,7 @@ class Updater(unittest.TestCase):
             self.refused(raw=package({**self.files, SFO: invalid}))
 
     def test_paths(self):
-        for path in ("../savedata/profile.sav", "../evil", "folder/x.SAV", "savedata/file", "a/Savedata/b",
+        for path in ("../savedata/profile.sav", "../evil", "folder/x.SAV", "save/file", "savedata/file", "a/Savedata/b",
                      "sce_sys/package/x", "SCE_PFS/x", "sce_sys/clearsign", "sce_sys/KEYSTONE",
                      "a\\b", "ux0:x", "/bad", "a//b", "a/./b", "a\tb", "license", "LICENSE/child"):
             with self.subTest(path=path):

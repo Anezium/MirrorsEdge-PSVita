@@ -198,7 +198,7 @@ private:
                 used_ = 0;
                 const std::string_view start(prefix_.get(), std::min(kPrefix, limit_ / 2));
                 const auto bytes = start.rfind('\n') + 1;
-                if (start.substr(0, 14) == "MEDG00001 boot" && bytes && bytes + 48 < limit_) {
+                if (start.substr(0, 14) == "MEDGE0001 boot" && bytes && bytes + 48 < limit_) {
                     char marker[48];
                     const auto n = size_t(std::snprintf(marker, sizeof marker, "boot continuation bytes=%lu\n",
                                                         static_cast<unsigned long>(bytes)));

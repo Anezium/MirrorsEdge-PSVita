@@ -30,7 +30,7 @@ and nothing caught it.
 - A zone that cannot load goes back to the menu with a reason in the log. Before, only a resumed game did this.
 - New log lines: `swap_heap` (used, arena, largest block that `malloc` gives, free user memory), `swap_retained` (sounds
   and animations kept), `scene_storage` (owner and size of each array, and how often the contiguous pool was taken first or was full) and `play_heap` every 60 s of play.
-- `ux0:data/me/scene_blocks.flag` makes every array of 1 MiB or more act as if the heap had no hole, to test the blocks on
+- `ux0:data/MirrorsEdge/scene_blocks.flag` makes every array of 1 MiB or more act as if the heap had no hole, to test the blocks on
   the console without a long session.
 
 ## Why it is safe

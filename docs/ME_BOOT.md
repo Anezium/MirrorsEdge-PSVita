@@ -39,26 +39,26 @@ cmake -S . -B "$D/vita-me" -G Ninja -DME_VITA=ON -DCMAKE_BUILD_TYPE=Release \
 cmake --build "$D/vita-me" -j 8 --target me_vita.vpk-vpk
 ```
 
-Use only `MEDG00001` and `ux0:data/me`. Check the shared console and FTP
+Use only `MEDGE0001` and `ux0:data/MirrorsEdge`. Check the shared console and FTP
 lock before taking it. If busy, stop. The VPK does not include game files.
-Mirror these inputs under `ux0:data/me` with the same relative paths:
+Mirror these inputs under `ux0:data/MirrorsEdge` with the same relative paths:
 
 - `plain/{Core,Engine,GameFramework,Ts,Tp,TdGame}.upk`
 - `plain/Tutorial_{p,Art,LW,Spt,lgts,Bac,Aud}.upk`
 - `game/Engine/Config/Base*.ini`, `game/TdGame/Config/Default*.ini`
 - `game/{Engine,TdGame}/Localization/{INT,FRA}/` (case-insensitive extensions)
 
-Inspect `ux0:data/me/boot.log` after launch. The memory samples are kernel
+Inspect `ux0:data/MirrorsEdge/boot.log` after launch. The memory samples are kernel
 pool counters and newlib heap usage, in bytes, not estimates from host RSS.
 `SP00 loaded` is not proof of rendering, gameplay, audio or frame rate.
 
 ## Physical receipt (2026-12-16)
 
-The SDK `-s` SELF was installed via VitaShell from `ux0:data/me/me_vita.vpk`
+The SDK `-s` SELF was installed via VitaShell from the original data directory as `me_vita.vpk`
 because this device's vitacompanion 1.07 does not advertise `promote`.
 The installed eboot was SHA-256 checked against the build before launch.
 External receipt: `$D/reports/me-device-boot.log`. The screenshot is black:
-there is no rendering loop at this milestone. `MEDG00001` was closed after
+there is no rendering loop at this milestone. The test application was closed after
 measurement. The other title was not stopped.
 
 | Stage | Physical result |

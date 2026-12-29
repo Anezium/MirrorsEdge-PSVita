@@ -19,7 +19,7 @@ A falling pawn that touches an edge it cannot stand on is pushed off it, and the
 ## Change
 In the falling step, the push keeps the value `EvadeTimer` had before it. `me_edge_push_stops_grab`
 (`src/core/me_parkour.h`) is true, the PC behaviour, everywhere except in the console application, which
-clears it. `ux0:data/me/edge_evade.flag` brings the PC behaviour back on the console.
+clears it. `ux0:data/MirrorsEdge/edge_evade.flag` brings the PC behaviour back on the console.
 
 ## Why it is safe
 The disassembly of the 6,438 scripts of TdGame never names `EvadeTimer`, and the grab check is its only native

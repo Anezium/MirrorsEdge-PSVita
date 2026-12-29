@@ -6,12 +6,13 @@ import io
 import json
 import os
 from pathlib import Path
+import struct
 import zipfile
 
 import card
 from install import Console, order
 from release import RECEIPT as BUILD_RECEIPT, digest, identity
-from . import APP_DATA, ROOT
+from . import APP_DATA, ROOT, TITLE_ID
 from .manifest import MANIFEST, RECEIPT, checked, desktop_file, plain, protected, verify
 
 
@@ -38,7 +39,7 @@ def saves(root):
 
 def snapshot(mount, data):
     """Include standalone VitaShell save directories as well as game-local saves."""
-    roots = [data, mount / 'savedata', mount / 'data/savedata', mount / 'user/00/savedata/MEDG00001']
+    roots = [data, mount / 'savedata', mount / 'data/savedata', mount / 'user/00/savedata' / TITLE_ID]
     state = {}
     for folder in roots:
         if folder == data:
@@ -223,14 +224,40 @@ class Vita(Console):
         return length - offset
 
 
+def check_title(sfo):
+    """Match the updater's PSF bounds and require one exact TITLE_ID string."""
+    if len(sfo) < 20 or sfo[:8] != b'\0PSF\1\1\0\0':
+        raise ValueError('Invalid param.sfo')
+    keys, data, count = struct.unpack_from('<III', sfo, 8)
+    if not 20 + 16 * count <= keys <= data <= len(sfo):
+        raise ValueError('Invalid param.sfo tables')
+    found = False
+    for i in range(count):
+        key, fmt, size, capacity, offset = struct.unpack_from('<HHIII', sfo, 20 + 16 * i)
+        end = sfo.find(b'\0', keys + key, data)
+        if end < 0 or size > capacity or data + offset + capacity > len(sfo):
+            raise ValueError('Invalid param.sfo entry')
+        if sfo[keys + key:end] == b'TITLE_ID':
+            value = sfo[data + offset:data + offset + size]
+            if found or fmt != 0x204 or value != TITLE_ID.encode('ascii') + b'\0':
+                raise ValueError(f'Expected TITLE_ID {TITLE_ID}')
+            found = True
+    if not found:
+        raise ValueError('Missing TITLE_ID')
+
+
 def validate_vpk(path):
     if path.suffix.lower() != '.vpk' or not path.is_file():
         raise ValueError(str(path))
     try:
         with zipfile.ZipFile(path) as archive:
+            names = [name.casefold() for name in archive.namelist()]
             for name in ('eboot.bin', 'sce_sys/param.sfo'):
-                if not archive.getinfo(name).file_size:
-                    raise ValueError(f'Empty VPK entry — {name}')
+                if names.count(name) != 1 or not archive.getinfo(name).file_size:
+                    raise ValueError(f'Invalid VPK entry — {name}')
+            if archive.getinfo('sce_sys/param.sfo').file_size >= 16384:
+                raise ValueError('Oversized param.sfo')
+            check_title(archive.read('sce_sys/param.sfo'))
             if archive.testzip() is not None:
                 raise ValueError(f'Invalid VPK — {path}')
     except (zipfile.BadZipFile, KeyError) as exc:

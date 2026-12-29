@@ -104,7 +104,7 @@ def prepare(work, args):
     for side in ("base", "trial"):
         print(shlex.join(["bash", str(tool), "arm", str(work), side]))
         print('(. "$HOME/wave6/deviceenv3.sh" && "$PY" -c ' +
-              shlex.quote("from ops import d; d.own(); assert d.title == 'MEDG00001'; print(d.vita_launch(d.title))") + ")")
+              shlex.quote("from ops import d; d.own(); assert d.title == 'MEDGE0001'; print(d.vita_launch(d.title))") + ")")
         print(shlex.join(["bash", str(tool), "collect", str(work), side]))
     print(shlex.join(["bash", str(tool), "restore", str(work)]))
 

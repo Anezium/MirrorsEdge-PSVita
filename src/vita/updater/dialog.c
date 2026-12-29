@@ -46,8 +46,8 @@ static int space(int meta, uint64_t bytes) {
 static int worker(SceSize size, void *arg) {
     (void)size;
     (void)arg;
-    const Install paths = {"ux0:app/MEDG00001", "ux0:data/me/updater_tmp", "ux0:data/me/updater_bak",
-        "ur0:appmeta/MEDG00001", "ur0:appmeta/MEDG00001_updater_tmp",
+    const Install paths = {"ux0:app/MEDGE0001", "ux0:data/MirrorsEdge/updater_tmp", "ux0:data/MirrorsEdge/updater_bak",
+        "ur0:appmeta/MEDGE0001", "ur0:appmeta/MEDGE0001_updater_tmp",
         space, up_fetch, release_mount, sceIoRename, flush, up_progress};
     task.result = up_install(&paths, &task.release, up_version(ME_VITA_APP_VER));
     atomic_store(&task.done, 1);

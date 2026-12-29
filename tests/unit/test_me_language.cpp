@@ -158,7 +158,7 @@ TEST(me_language_missing_voices_are_named_and_the_menu_comes_back) {
     constexpr MeText messages[] = {MeText::NoVoices, MeText::NoChapter, MeText::OtherChapter};
     for (int i = 0; i < 3 * kMeLanguages; ++i) {
         MeHud hud(db, L(i / 3));
-        hud.message(messages[i % 3], "ux0:data/me/sp01_z0/audio/FRA");
+        hud.message(messages[i % 3], "ux0:data/MirrorsEdge/sp01_z0/audio/FRA");
         std::vector<MeHudRect> spans;
         hud.draw(spans);
         CHECK(spans.size() > 500 && spans.size() < 10000);

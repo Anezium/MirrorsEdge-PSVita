@@ -50,24 +50,24 @@ The digest relies on GitHub and repository access control.
 ## Package and recovery
 
 Use vita-pack-vpk. Include a changed SELF at `eboot.bin` and a matching
-`sce_sys/param.sfo` for `MEDG00001` with integer `ATTRIBUTE2=12` for the
+`sce_sys/param.sfo` for `MEDGE0001` with integer `ATTRIBUTE2=12` for the
 extended memory budget. Include `updater.self` to replace the helper.
-New assets require no code change.
+Both the installed and incoming SFO must declare exactly `MEDGE0001`.
 Limits are 512 regular files, 64 MiB downloaded and 128 MiB expanded.
 Use stored or deflated entries, portable ASCII paths under 256 bytes
 including the destination prefix, and matching local and central records.
 Avoid extra fields, descriptors, encryption, comments and ZIP64.
 The reader rejects traversal, links, special files, case collisions,
-protected system paths, savedata and save files. It checks every CRC.
+protected system paths, `save` and `savedata` directories, and save files. It checks every CRC.
 
 The installer needs space for the download and staged files.
-It stages under `ux0:data/me/updater_tmp`,
-moves replaced files to `ux0:data/me/updater_bak` and installs only under
-`ux0:app/MEDG00001`. Omitted files stay in place. Icon and LiveArea contents
-also go to `ur0:appmeta/MEDG00001`, with staging and backups in the sibling
-`MEDG00001_updater_tmp`. The SFO and executable move last. Both volumes are
+It stages under `ux0:data/MirrorsEdge/updater_tmp`,
+moves replaced files to `ux0:data/MirrorsEdge/updater_bak` and installs only under
+`ux0:app/MEDGE0001`. Omitted files stay in place. Icon and LiveArea contents
+also go to `ur0:appmeta/MEDGE0001`, with staging and backups in the sibling
+`MEDGE0001_updater_tmp`. The SFO and executable move last. Both volumes are
 flushed and every installed file is read back and hashed before cleanup.
-Saves and cooked packs stay outside the transaction. Check cooked-data
+Saves in `ux0:data/MirrorsEdge/save/` and cooked packs stay outside the transaction. Check cooked-data
 compatibility separately before publishing a runtime update.
 
 Each rename is atomic on its volume. A failed operation rolls back in reverse

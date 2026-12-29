@@ -70,7 +70,7 @@ struct MeProfile {
     uint32_t total_play_seconds = 0;
 };
 
-constexpr const char* kMeVitaSaveDir = "ux0:data/me/save";
+constexpr const char* kMeVitaSaveDir = "ux0:data/MirrorsEdge/save";
 constexpr const char* kMeProfileFilename = "profile.sav";
 constexpr size_t kMeCheckpointNameMax = 64;
 constexpr uint32_t kMeProfileFormatVersion = 1;
@@ -80,7 +80,7 @@ MeProfile default_me_profile();
 void reset_me_profile_progress(MeProfile& profile);
 std::string me_profile_path(const std::string& dir);
 
-// Creates every missing parent component. On Vita use ux0:data/me/save.
+// Creates every missing parent component. On Vita use ux0:data/MirrorsEdge/save.
 bool ensure_me_save_dir(const std::string& dir, std::string& error);
 
 // Saving is atomic with respect to profile.sav: profile.sav.tmp is fully

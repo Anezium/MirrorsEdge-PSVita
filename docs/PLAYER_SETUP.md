@@ -23,13 +23,13 @@ The interface starts in English. Select `fr` in the app or use `--lang fr` on th
 
 **The VPK must include the LiveArea images before the first installation in VitaShell.** Use the VPK that matches your release. Copying game data later will not install the artwork.
 
-Close the game. Start VitaShell’s FTP server on a trusted private network and enter the displayed address, such as `192.168.1.25:1337`, in ME-Setup. Select **Send VPK only**, then open `ux0:me_vita.vpk` in VitaShell to install it. FTP is unencrypted. Turn it off when you finish transferring files.
+Close the game. Start VitaShell’s FTP server on a trusted private network and enter the displayed address, such as `192.168.1.25:1337`, in ME-Setup. Select **Send VPK only**. ME-Setup checks that the VPK declares title ID `MEDGE0001` before connecting. Then open `ux0:me_vita.vpk` in VitaShell to install it. FTP is unencrypted. Turn it off when you finish transferring files.
 
 For a compatible update, install the new VPK over the existing application. Leave the game installed. If the release notes require a new conversion, use the matching **cook-tools** and a fresh output folder.
 
 ## Transfer the data
 
-Close the game before transferring. Game data belongs in `ux0:data/me` and saves stay in `ux0:data/me/save`.
+Close the game before transferring. ME-Setup copies `data/MirrorsEdge/` to `ux0:data/MirrorsEdge/` and leaves `ux0:data/MirrorsEdge/save/` untouched.
 
 - **USB** — In VitaShell, enable USB for **ux0**. In ME-Setup, select the drive root containing **app** or **data**, then **Send USB**. Wait for completion and safely eject the drive before disconnecting.
 - **Wi-Fi** — Connect to VitaShell as described above, then select **Send data via FTP**.
@@ -57,7 +57,7 @@ python3.12 -m tools.user_setup transfer --ftp 192.168.1.25:1337
 python3.12 -m tools.user_setup transfer --export-dir /media/SD
 ```
 
-`--output` specifies the root above `data/me/setup.manifest.json` and defaults to `~/ux0_data_ready`. A bare `--usb` requires exactly one candidate volume. Both `plan` and `cook --dry-run` leave the destination untouched. Add `--json` for scripts. Exit codes are 0 for success, 1 for failure, 2 for usage errors and 130 for cancellation.
+`--output` specifies the root above `data/MirrorsEdge/setup.manifest.json` and defaults to `~/ux0_data_ready`. A bare `--usb` requires exactly one candidate volume. Both `plan` and `cook --dry-run` leave the destination untouched. Add `--json` for scripts. Exit codes are 0 for success, 1 for failure, 2 for usage errors and 130 for cancellation.
 
 ## Build the Windows bundle
 

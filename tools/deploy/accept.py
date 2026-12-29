@@ -184,8 +184,8 @@ def collect(config, runs, name, connect=None, clock=time.time, sleep=time.sleep)
         sleep(install.CLOSING)
     console = connect()
     log = install.launch_log(console)
-    log = log[max(0, log.rfind(b"MEDG00001 boot")):]
-    probe = re.search(rb"frame probe: ux0:data/me/(frames/[0-9-]+\.bin)\r?\n", log)
+    log = log[max(0, log.rfind(b"MEDGE0001 boot")):]
+    probe = re.search(rb"frame probe: ux0:data/MirrorsEdge/(frames/[0-9-]+\.bin)\r?\n", log)
     table = console.get("flight.tsv")
     frames = console.get(probe[1].decode()) if probe else None
     missing = [what for what, data in (("boot.log", log), ("flight.tsv", table), ("frames.bin", frames)) if not data]

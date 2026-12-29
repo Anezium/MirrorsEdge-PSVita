@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read the frame records that the Vita build writes to ux0:data/me/frames.
+"""Read the frame records that the Vita build writes to ux0:data/MirrorsEdge/frames.
 
     python tools/frame_probe.py RUN.bin [RUN.bin ...]     summary per scene
     python tools/frame_probe.py --csv OUT.csv RUN.bin     every frame

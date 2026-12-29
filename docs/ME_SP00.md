@@ -3,7 +3,7 @@
 The recorded runs use the supplied GOG 41238 packages, not the Roof Run demo.
 Build and cook with `contracts/2026-12-16-me-sp00.contract.md`. Keep the data,
 VPK, images and logs under the external data root `$D`. The runtime reads
-`ux0:data/me/sp00/SP00.vsc`, its `.views` and `.vsl` sidecars, and the
+`ux0:data/MirrorsEdge/sp00/SP00.vsc`, its `.views` and `.vsl` sidecars, and the
 referenced VTX1 files. The ALC3 cook is a separate host check, not evidence
 of collision queries on Vita.
 
@@ -39,7 +39,7 @@ SP00 folder to also exercise the geometry and opacity tests.
   lists, 608 slots, 552 non-null and 533 active section overrides. The actor
   LOI flag and material parameters identified 98 draws. Square only forces
   the tint for inspection; it is not the gameplay controller.
-* Physical MEDG00001, 960x544, 300 frames per view, 60 warmup frames each.
+* Physical Vita, 960x544, 300 frames per view, 60 warmup frames each.
   302 scene files read back byte-identical. Eboot SHA-256
   `fc2682c6f91b87a94ec9be81999edbac496f89ec600ed1f413b167b4896184ab`.
   Package load 29.430 s, VSC read 3.903 s (not total time to first frame).
@@ -80,7 +80,7 @@ Three independent issues in the first pass:
   coordinate. The existing independent-channel GXP consumes the new table
   without a London or W1 grade. No frame-dependent exposure adaptation yet.
 
-Physical MEDG00001, 640x363 internal, 960x544 display, bias +1. Same views
+Physical Vita, 640x363 internal, 960x544 display, bias +1. Same views
 and warmup. 289 textures, 41588592 B uploaded. Eboot SHA-256
 `5961268e1f33098be75b37b151b48f9fcfe4a7bf3927808970899cbb15a5626d`.
 Package load 29.607 s, scene read 3.932 s. At view 0: heap used 100779776 B,
@@ -125,7 +125,7 @@ After renderer shutdown: 72373360 B heap used, 117440512 B CDRAM free.
 
 ## First live camera run (f93a482, 2026-12-16)
 
-MEDG00001 on the physical Vita, before the masked-material and audio merges.
+Original build on the physical Vita, before the masked-material and audio merges.
 Preflight saved the prior eboot and found no shader mismatch. Readback
 verified 295 data files (284 textures, VSC, views, VSL and eight collision
 files) and the live eboot. `reports/me-j3-live1-device.log` is the full log.
@@ -183,7 +183,7 @@ Evidence: `$D/reports/me-j2c-{code,run,device}.log`, `shots/20261216-`
 
 ## Live pad, GXM and SceAudio, 2026-12-16
 
-`MEDG00001`, physical console, same SP00 scene (286 textures, 773 masked
+Original build, physical console, same SP00 scene (286 textures, 773 masked
 draws) and 13 AMB1 files in both runs. The new cook, eight collision files,
 character set, FRA bank and stamp were read back. The two host graph hashes
 matched the raw path independently for FRA and INT. The Vita accepted all
@@ -222,7 +222,7 @@ Pipe1 eboot SHA-256:
 
 ## Integrated pass (course8, c9face0, 2026-12-17)
 
-Physical `MEDG00001` with 166 MHz GPU crossbar (`rc 0`, restored to 111 MHz),
+Physical Vita with 166 MHz GPU crossbar (`rc 0`, restored to 111 MHz),
 balanced two-lane skinning + 20 Hz distant Celeste staging, write-keyed
 collision candidate validation, cached AnimTree sequence properties, persistent
 `MEP1` profile + Options menu (`Performance 60 FPS` / `Quality 30 FPS`), and

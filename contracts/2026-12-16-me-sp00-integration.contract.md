@@ -29,7 +29,7 @@ audio and both first-person body parts. Preserve the existing benchmark.
   a substitute for running the tutorial scripts. Distinguish bank readiness,
   audible output, pose evaluation and rendered meshes.
 - A device trial requires exclusive reservation, known originals and
-  verified readback. Only MEDG00001 and ux0:data/me may change. Stop on a
+  verified readback. Only MEDGE0001 and ux0:data/MirrorsEdge may change. Stop on a
   new dump, unexpected device state, lost lock or unknown prior asset.
 - Report remaining gaps and separate host and physical measurements.
 

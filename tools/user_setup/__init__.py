@@ -5,7 +5,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT / 'tools'
 sys.path[:0] = [str(TOOLS / 'deploy'), str(TOOLS)]
-APP_DATA = 'data/me'
+TITLE_ID = 'MEDGE0001'
+APP_DATA = 'data/MirrorsEdge'
 
 
 def tr(lang, en, fr):

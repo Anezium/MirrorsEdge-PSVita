@@ -56,7 +56,7 @@ CLOSING = 240  # seconds after the end of a run, for a program that does not wri
 def launch_log(console, offset=0):
     """Reassemble a bounded launch, or apply the saved offset to an older append-only build."""
     data = console.get("boot.log") or b""
-    header = b"MEDG00001 boot"
+    header = b"MEDGE0001 boot"
 
     def split(segment):
         match = re.search(rb"^boot continuation bytes=(\d{1,5})\n", segment[:(32 << 10) + 48], re.M)
@@ -65,7 +65,7 @@ def launch_log(console, offset=0):
         return segment[:match.start()], segment[match.end():]
 
     prefix, tail = split(data)
-    if prefix and re.match(rb"MEDG00001 boot [^\n]* log=bounded\r?\n", prefix):
+    if prefix and re.match(rb"MEDGE0001 boot [^\n]* log=bounded\r?\n", prefix):
         previous = console.get("boot.log.prev") or b""
         if not previous.startswith(prefix):
             raise Refused("incomplete boot log, mismatched launch header")
@@ -79,10 +79,10 @@ def launch_log(console, offset=0):
         return previous + tail
     if data and header not in data:
         previous = console.get("boot.log.prev") or b""
-        if not re.match(rb"MEDG00001 boot [^\n]* log=bounded\r?\n", previous):
+        if not re.match(rb"MEDGE0001 boot [^\n]* log=bounded\r?\n", previous):
             raise Refused("incomplete boot log, launch header lost")
         data = previous + data
-    if re.match(rb"MEDG00001 boot [^\n]* log=bounded\r?\n", data) and data.count(header) == 1:
+    if re.match(rb"MEDGE0001 boot [^\n]* log=bounded\r?\n", data) and data.count(header) == 1:
         return data
     return data[offset:]
 

@@ -159,22 +159,22 @@ TEST(me_vita_glue_audio_ownership_and_cleanup) {
     CHECK(!bridge.pump(1.f / 30));
     CHECK(!bridge.init(""));
     fail_open = true;
-    CHECK(!bridge.init("ux0:data/me/audio/FRA"));
+    CHECK(!bridge.init("ux0:data/MirrorsEdge/audio/FRA"));
     CHECK_EQ(bridge.stats().output.open_error, -1);
     CHECK(audio_options().asset_dir == saved.asset_dir);
     fail_open = false;
     {
         MeAudioBridge owner;
-        CHECK(owner.init("ux0:data/me/audio/INT"));
+        CHECK(owner.init("ux0:data/MirrorsEdge/audio/INT"));
         CHECK(!owner.bind());
-        CHECK(!bridge.init("ux0:data/me/audio/FRA"));
+        CHECK(!bridge.init("ux0:data/MirrorsEdge/audio/FRA"));
         bridge.shutdown();
         CHECK(port_open && audio_options().threaded);
-        CHECK(audio_options().asset_dir == "ux0:data/me/audio/INT");
+        CHECK(audio_options().asset_dir == "ux0:data/MirrorsEdge/audio/INT");
     }
     CHECK(!port_open && audio_options().asset_dir == saved.asset_dir);
     CHECK(audio_options().threaded == saved.threaded);
-    CHECK(bridge.init("ux0:data/me/audio/FRA"));
+    CHECK(bridge.init("ux0:data/MirrorsEdge/audio/FRA"));
     bridge.shutdown();
     CHECK(!port_open && !bridge.stats().output.opened);
 }

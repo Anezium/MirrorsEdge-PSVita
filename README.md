@@ -43,7 +43,7 @@ Follow Faith from her first rooftop jump in *Edge* to the top of *The Shard* on 
 - **Parkour physics.** Chain wall runs, vaults and landing rolls. Even the [Kickglitch](docs/engine/rule-wall-kick-jump-in-the-air.md) speedrun technique matches the PC game's timing 1:1. Press **L** on the first tick after a wall kick to jump again in midair.
 - **Close-quarters combat.** Time a disarm to take a guard's weapon, then fire it or drop it to regain speed.
 - **Native Vita controls.** Use both sticks to move and look while the shoulder buttons handle jumps, slides and rolls.
-- **Persistent saves.** Keep your checkpoints and settings in `ux0:data/me/save/` across compatible VPK updates.
+- **Persistent saves.** Keep your checkpoints and settings in `ux0:data/MirrorsEdge/save/` across compatible VPK updates.
 
 ---
 
@@ -80,7 +80,7 @@ Follow Faith from her first rooftop jump in *Edge* to the top of *The Shard* on 
 
 - **PC editions.** GOG 1.01 (build `41238`) is verified. Steam testing is in progress. The EA App edition still needs a full test.
 - **Checkpoint reloads.** The screen can stay black for 4–8 seconds after a death at demanding checkpoints.
-- **Chapter 2 water.** Water distortion is off by default to keep frame rates up. To enable it, create an empty `ux0:data/me/water_bend.flag` file before launch. Remove `water_bend_off.flag` if you still have it from an earlier build.
+- **Chapter 2 water.** Water distortion is off by default to keep frame rates up. To enable it, create an empty `ux0:data/MirrorsEdge/water_bend.flag` file before launch. Remove `water_bend_off.flag` if you still have it from an earlier build.
 - **Visual differences.** The rooftop AC fans in Chapter 5 and the brightness of the Chapter 9 parking garage still differ from the PC version.
 - **Languages.** Separate text and voice language selectors are planned for the Options menu.
 
@@ -102,9 +102,11 @@ See the [ME-Setup guide](docs/PLAYER_SETUP.md) for supported PC editions, langua
 
 1. **Prepare the campaign.** Keep `ME-Setup.exe` next to the `cook-tools` folder. Open it, select **Detect PC game**, choose your languages and enter `all` for the full campaign. Choose an empty output folder outside the game directory and click **Prepare**.
 2. **Install the VPK.** Close the game. Copy `MirrorsEdge-PSVita-v0.0.3.vpk` to the root of `ux0:` over USB, or start VitaShell's FTP server on a trusted network and use **Send VPK only** in ME-Setup. ME-Setup names the file `ux0:me_vita.vpk` over FTP. Open the transferred VPK in VitaShell to install it.
-3. **Transfer the game data.** In ME-Setup, select the `ux0:` drive and choose **Send USB**, or enter VitaShell's server address and choose **Send data via FTP**. When the transfer to `ux0:data/me/` finishes, disconnect and launch *Mirror's Edge* from LiveArea.
+3. **Transfer the game data.** In ME-Setup, select the `ux0:` drive and choose **Send USB**, or enter VitaShell's server address and choose **Send data via FTP**. When the transfer to `ux0:data/MirrorsEdge/` finishes, disconnect and launch *Mirror's Edge* from LiveArea.
 
-**Updating an existing installation?** The [built-in PS Vita updater](docs/VITA_UPDATER.md) checks GitHub Releases at startup and asks before downloading. You can turn it on or off under **Options → Check for Updates**. It verifies the VPK against GitHub's SHA-256 digest or, if unavailable, `SHA256SUMS.txt`, and preserves your saves in `ux0:data/me/save/`. For a manual update, repeat step 2 without uninstalling the game. Convert the data again only if the release notes call for it.
+**Coming from a test build with a different title ID?** Install `MEDGE0001` as a new app and prepare fresh data with the matching ME-Setup and cook-tools. Back up your previous saves first. The installer does not migrate them.
+
+**Updating an existing installation of `MEDGE0001`?** The [built-in PS Vita updater](docs/VITA_UPDATER.md) checks GitHub Releases at startup and asks before downloading. You can turn it on or off under **Options → Check for Updates**. It verifies the VPK against GitHub's SHA-256 digest or, if unavailable, `SHA256SUMS.txt`, and preserves your saves in `ux0:data/MirrorsEdge/save/`. For a manual update, repeat step 2 without uninstalling the game. Convert the data again only if the release notes call for it.
 
 ---
 
@@ -141,7 +143,7 @@ cmake -S . -B build/vita -G Ninja -DCMAKE_BUILD_TYPE=Release -DME_VITA=ON
 ninja -C build/vita -j4
 ```
 
-The build produces **`build/vita/me_vita.vpk`** (title ID `MEDG00001`). Prepare the game data separately as described in [Installation](#installation).
+The build produces **`build/vita/me_vita.vpk`** (title ID `MEDGE0001`). Prepare the game data separately as described in [Installation](#installation).
 
 ---
 

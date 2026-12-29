@@ -160,7 +160,7 @@ def arm(console, work, plan, side, flags=(), alone=False):
             console.put(name + ".flag", b"1\n")
     console.delete(TABLE)
     console.delete(DONE)
-    print(f"{saved['run']} armed, launch MEDG00001 once")
+    print(f"{saved['run']} armed, launch MEDGE0001 once")
 
 
 def restore(console, work, plan):
@@ -240,7 +240,7 @@ def collect(console, work, plan, side):
     (folder / "boot.log").write_bytes(log)
     table = console.get(TABLE) or b""
     (folder / TABLE).write_bytes(table)
-    require(log.count(b"MEDG00001 boot") == 1 and
+    require(log.count(b"MEDGE0001 boot") == 1 and
             f"Flight window {plan['checkpoint']} frames={plan['frames']}\n".encode() in log and
             (b"Flight window complete" in log or b"Flight window failed" in log), "missing or wrong timed run")
     require((marker(plan) in log) if side == "trial" else (TRIAL_MARKER not in log), "wrong program")
@@ -250,7 +250,7 @@ def collect(console, work, plan, side):
     for name in saved["flags"]:
         require((f"{name}=1" if name in saved["now"] else f"{name}=0").encode() in re.split(rb"\s", log),
                 "the boot log gives another value for " + name)
-    match = re.search(rb"frame probe: ux0:data/me/(frames/[0-9-]+\.bin)\n", log)
+    match = re.search(rb"frame probe: ux0:data/MirrorsEdge/(frames/[0-9-]+\.bin)\n", log)
     require(match and b"frame probe: cannot write" not in log, "missing or failed frame probe")
     (folder / "frames.bin").write_bytes(console.get(match[1].decode()) or b"")
     result = metrics(folder, plan)

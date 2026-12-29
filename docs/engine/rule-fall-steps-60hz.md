@@ -20,7 +20,7 @@ only had hidden the difference with the game people play, which runs at 60.
 `World::tick` splits the tick of the local Mirror's Edge pawn while it falls (`PHYS_Falling`, or the
 IntoGrab move): move tick, pawn physics and `TickSpecial` run twice with half the time. Player input,
 scripts, state code and timers of actors still run once per frame. `me_fall_step` (`src/core/me_parkour.h`) is
-1/60 s in the console application and 0, one step per frame, everywhere else. `ux0:data/me/fall_frame.flag`
+1/60 s in the console application and 0, one step per frame, everywhere else. `ux0:data/MirrorsEdge/fall_frame.flag`
 puts the console back to one step, for a comparison with an older build on the same recorded path.
 
 ## Why it is safe

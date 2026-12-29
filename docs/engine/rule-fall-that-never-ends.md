@@ -30,7 +30,7 @@ wall stays. Her speed grows, she passes the edge and the exits of the move do th
 moves her by itself or when she stood on the ground.
 
 `fall_holds` is true, the rule of the PC, in the engine and in every comparison. The console application and the two route
-players clear it. `ux0:data/me/fall_holds.flag`, or `ME_FALL_HOLDS=1` for `me_auto_player`, brings the PC rule back.
+players clear it. `ux0:data/MirrorsEdge/fall_holds.flag`, or `ME_FALL_HOLDS=1` for `me_auto_player`, brings the PC rule back.
 A route that is compared with the PC (`ME_ROUTE_PC_STICK=1`) always has the PC rule.
 Boot log: `ME fall_holds=0`.
 

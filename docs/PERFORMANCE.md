@@ -299,12 +299,12 @@ Every run on the console records every frame: the real interval, the time of eac
 threads, the GPU completion times, the pawn position and the draw count (`src/vita/frame_probe.h`).
 A record is 96 bytes in memory reserved at boot; the last 32768 frames are kept (18 minutes at
 30 FPS). Nothing is formatted or written while the game plays: the records go to
-`ux0:data/me/frames/<date>.bin` when the pause menu opens and when a scene ends. Quitting with the
+`ux0:data/MirrorsEdge/frames/<date>.bin` when the pause menu opens and when a scene ends. Quitting with the
 PS button without opening the pause menu loses the frames since the last write.
 
 `python tools/frame_probe.py RUN.bin` prints the rate, the percentiles, the share of late frames
 and the mean of each stage per scene; `--worst 20` lists the slowest frames with their position and
-`--csv` exports all of them. An empty `ux0:data/me/frames.off` turns the probe off, to measure what
+`--csv` exports all of them. An empty `ux0:data/MirrorsEdge/frames.off` turns the probe off, to measure what
 the record itself costs.
 
 ## Instructions per tick on a whole route

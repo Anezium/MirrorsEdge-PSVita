@@ -27,7 +27,7 @@ from gates import opened  # noqa: E402
 
 class FakeFtp:
     def __init__(self):
-        self.files, self.folders, self.writes, self.fail_after = {}, {"ux0:/data/me", "ux0:/app/X"}, [], None
+        self.files, self.folders, self.writes, self.fail_after = {}, {"ux0:/data/MirrorsEdge", "ux0:/app/X"}, [], None
 
     def retrlines(self, command, add):
         root = command[5:]
@@ -107,8 +107,8 @@ def rotated_log(prefix, tail, segments):
 
 class BootLog(unittest.TestCase):
     def test_long_bounded_launch(self):
-        prefix = (b"MEDG00001 boot v536/43 log=bounded\nbuild receipt: 123\n"
-                  b"frame probe: ux0:data/me/frames/123.bin\nFlight window Office frames=1800\n")
+        prefix = (b"MEDGE0001 boot v536/43 log=bounded\nbuild receipt: 123\n"
+                  b"frame probe: ux0:data/MirrorsEdge/frames/123.bin\nFlight window Office frames=1800\n")
         tail = b"z" * (700 << 10) + b"\nFlight window complete\n"
         for segments in (2, 3, 4, 10):
             previous, log = rotated_log(prefix, tail, segments)
@@ -116,7 +116,7 @@ class BootLog(unittest.TestCase):
             card = unittest.mock.Mock(get=files.get)
             result = install.launch_log(card, 623 << 20)
             self.assertTrue(result.startswith(prefix) and result.endswith(tail))
-            self.assertEqual(result.count(b"MEDG00001 boot"), 1)
+            self.assertEqual(result.count(b"MEDGE0001 boot"), 1)
             self.assertEqual(result.count(b"frame probe:"), 1)
             self.assertNotIn(b"boot continuation", result)
             self.assertEqual(len(result), (2 << 20) + len(tail) -
@@ -126,7 +126,7 @@ class BootLog(unittest.TestCase):
                 install.launch_log(card)
 
     def test_collection_handles_new_and_legacy_launches(self):
-        header = b"MEDG00001 boot v536/43 log=bounded\n"
+        header = b"MEDGE0001 boot v536/43 log=bounded\n"
         files = {"boot.log": header + b"script error: bad input\nend\n"}
         class MemoryCard:
             get = files.get
@@ -139,7 +139,7 @@ class BootLog(unittest.TestCase):
         files["boot.log.prev"] = b"partial"
         with self.assertRaisesRegex(release.Refused, "incomplete boot log"):
             install.launch_log(MemoryCard())
-        legacy = b"MEDG00001 boot v1\nend\n"
+        legacy = b"MEDGE0001 boot v1\nend\n"
         files["boot.log"] = original + legacy
         self.assertEqual(install.launch_log(MemoryCard(), len(original)), legacy)
 
@@ -164,10 +164,10 @@ class Deploy(unittest.TestCase):
                           'echo cooked >> "$WORK/cooks"'),
             pack='cp "$SRC/source.txt" "$OUT/eboot.bin"; echo x > "$OUT/list.csv"',
             gates=[dict(name="gate", run='! grep -q bad "$OUT/eboot.bin"')],
-            data="ux0:/data/me", app="ux0:/app/X", protect=["save"], host_only=[".csv"], chapters=[])
+            data="ux0:/data/MirrorsEdge", app="ux0:/app/X", protect=["save"], host_only=[".csv"], chapters=[])
         self.ftp = FakeFtp()
-        self.ftp.folders.add("ux0:/data/me/save")
-        self.ftp.files["ux0:/data/me/save/profile.sav"] = b"mine"
+        self.ftp.folders.add("ux0:/data/MirrorsEdge/save")
+        self.ftp.files["ux0:/data/MirrorsEdge/save/profile.sav"] = b"mine"
 
     def git(self, *args):
         subprocess.run(["git", "-C", str(self.root / "repo"), "-c", "user.name=t", "-c", "user.email=t@t", *args],
@@ -215,9 +215,9 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.config["pack"] += '; mkdir "$OUT/particles"; for f in looks left; do echo $f > "$OUT/particles/$f.tsv"; done'
         self.release()
         self.install()
-        held = {n.removeprefix("ux0:/data/me/") for n in self.ftp.files if n.endswith((".tsv", ".csv"))}
+        held = {n.removeprefix("ux0:/data/MirrorsEdge/") for n in self.ftp.files if n.endswith((".tsv", ".csv"))}
         self.assertEqual(held, {"particles/looks.tsv"})
-        del self.ftp.files["ux0:/data/me/particles/looks.tsv"]
+        del self.ftp.files["ux0:/data/MirrorsEdge/particles/looks.tsv"]
         with self.assertRaisesRegex(release.Refused, "1 files differ: particles/looks.tsv"):
             install.verify(self.console(), self.config)
 
@@ -420,7 +420,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         quick, work, plan = self.trial_fixture()
         self.assertEqual(list(plan["changed"]), ["eboot.bin"])
         self.assertFalse(self.ftp.writes)
-        path = "ux0:/data/me/"
+        path = "ux0:/data/MirrorsEdge/"
         self.ftp.files[path + "flight.route"] = b"old"
         before = dict(self.ftp.files)
         quick.arm(self.console(), work, plan, "base")
@@ -444,16 +444,16 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
     def play_trial(self, quick, work, plan, side, flags=(), values=b"", segments=0):
         """Arm, a launch of 1800 frames that ends well, collect."""
         fp = quick.frame_probe
-        path = "ux0:/data/me/"
+        path = "ux0:/data/MirrorsEdge/"
         self.ftp.folders.add(path + "frames")
         quick.arm(self.console(), work, plan, side, flags)
         marker = quick.marker(plan) if side == "trial" else b""
         self.ftp.files[path + "boot.log"] = self.ftp.files.get(path + "boot.log", b"") + (
-            b"MEDG00001 boot\n" + values + marker + b"\nframe probe: ux0:data/me/frames/123.bin\n"
+            b"MEDGE0001 boot\n" + values + marker + b"\nframe probe: ux0:data/MirrorsEdge/frames/123.bin\n"
             b"Flight window Office frames=1800\nFlight window complete\n")
         if segments:
-            start = (b"MEDG00001 boot v536/43 log=bounded\n" + values + marker +
-                     b"\nframe probe: ux0:data/me/frames/123.bin\nFlight window Office frames=1800\n")
+            start = (b"MEDGE0001 boot v536/43 log=bounded\n" + values + marker +
+                     b"\nframe probe: ux0:data/MirrorsEdge/frames/123.bin\nFlight window Office frames=1800\n")
             self.ftp.files[path + "boot.log.prev"], self.ftp.files[path + "boot.log"] = rotated_log(
                 start, b"\nFlight window complete\n", segments)
         self.ftp.files[path + "flight.tsv"] = (
@@ -484,7 +484,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
     def test_trial_waits_for_the_last_file_of_a_program_that_writes_it(self):
         quick, work, plan = self.trial_fixture()
         quick.write(work / "active.json", dict(side="trial", armed=1000))
-        path, now, asked = "ux0:/data/me/flight.done", [1000.0], []
+        path, now, asked = "ux0:/data/MirrorsEdge/flight.done", [1000.0], []
 
         def connect():
             asked.append(now[0])
@@ -512,7 +512,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
 
     def test_trial_collects_both_probes_and_restores_just_the_changed_app(self):
         quick, work, plan = self.trial_fixture()
-        path, app = "ux0:/data/me/", "ux0:/app/X/"
+        path, app = "ux0:/data/MirrorsEdge/", "ux0:/app/X/"
         self.ftp.files[path + "flight.tsv"] = b"previous"
         original = dict(self.ftp.files)
         for side in ("base", "trial"):
@@ -540,7 +540,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
 
     def test_trial_switches_leave_with_the_run_that_asked_for_them(self):
         quick, work, plan = self.trial_fixture()
-        path = "ux0:/data/me/"
+        path = "ux0:/data/MirrorsEdge/"
         original = dict(self.ftp.files)
         with self.assertRaisesRegex(release.Refused, "no switches"):
             quick.arm(self.console(), work, plan, "base", ["cores"])
@@ -565,7 +565,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         original = dict(self.ftp.files)
         quick.arm(self.console(), work, plan, "trial", ["cores"], alone=True)
         self.assertIn(release.TRIAL_MARKER, self.ftp.files["ux0:/app/X/eboot.bin"])
-        self.assertNotIn("ux0:/data/me/build.receipt", self.ftp.files)
+        self.assertNotIn("ux0:/data/MirrorsEdge/build.receipt", self.ftp.files)
         with self.assertRaisesRegex(release.Refused, "restore the active trial"):
             quick.arm(self.console(), work, plan, "trial", alone=True)
         quick.restore(self.console(), work, plan)
@@ -578,7 +578,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         with self.assertRaisesRegex(release.Refused, "already on the console"):
             quick.arm(self.console(), work, plan, "trial", ["cores"])
         quick.restore(self.console(), work, plan)
-        self.assertIn("ux0:/data/me/cores.flag", self.ftp.files)
+        self.assertIn("ux0:/data/MirrorsEdge/cores.flag", self.ftp.files)
 
     def test_trial_lost_connection_during_app_transfer_can_restore(self):
         quick, work, plan = self.trial_fixture()
@@ -592,22 +592,22 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         with self.assertRaises(OSError):
             quick.arm(self.console(), work, plan, "trial")
         self.assertEqual(self.ftp.files["ux0:/app/X/eboot.bin"], b"half")
-        self.assertNotIn("ux0:/data/me/build.receipt", self.ftp.files)
+        self.assertNotIn("ux0:/data/MirrorsEdge/build.receipt", self.ftp.files)
         self.ftp.fail_after = None
         quick.restore(self.console(), work, plan)
         self.assertEqual(self.ftp.files, original)
 
     def test_trial_refuses_wrong_console_or_changed_program(self):
         quick, work, plan = self.trial_fixture()
-        path = "ux0:/data/me/build.receipt"
+        path = "ux0:/data/MirrorsEdge/build.receipt"
         receipt = self.ftp.files.pop(path)
         with self.assertRaises(release.Refused):
             quick.arm(self.console(), work, plan, "base")
         self.ftp.files[path] = receipt
-        self.ftp.files["ux0:/data/me/sp/deep/a.amb"] = b"cut short"
+        self.ftp.files["ux0:/data/MirrorsEdge/sp/deep/a.amb"] = b"cut short"
         with self.assertRaisesRegex(release.Refused, "base data differs"):
             quick.arm(self.console(), work, plan, "base")
-        self.ftp.files["ux0:/data/me/sp/deep/a.amb"] = b"one"
+        self.ftp.files["ux0:/data/MirrorsEdge/sp/deep/a.amb"] = b"one"
         (work / "trial/eboot.bin").write_bytes(b"edited")
         with self.assertRaises(release.Refused):
             quick.arm(self.console(), work, plan, "base")
@@ -696,7 +696,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.config = chapter
         self.install()
         added = {k for k in self.ftp.files if self.ftp.files[k] != there.get(k)}
-        self.assertEqual(added, {"ux0:/data/me/" + n for n in ("sp02/E0/a.upk", "sp02.receipt", "sp02.manifest")})
+        self.assertEqual(added, {"ux0:/data/MirrorsEdge/" + n for n in ("sp02/E0/a.upk", "sp02.receipt", "sp02.manifest")})
         self.assertEqual({k: self.ftp.files[k] for k in there}, there)
         # The release changes: the chapter of the old one is named, and its package no longer fits.
         self.commit("two")
@@ -706,7 +706,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         with contextlib.redirect_stdout(shown):
             install.install(self.console(), self.config)
         self.assertIn("LEFT OF ANOTHER RELEASE: sp02", shown.getvalue())
-        self.assertIn("ux0:/data/me/sp02/E0/a.upk", self.ftp.files)
+        self.assertIn("ux0:/data/MirrorsEdge/sp02/E0/a.upk", self.ftp.files)
         self.config = chapter
         with self.assertRaisesRegex(release.Refused, "goes on top of"):
             self.install()
@@ -730,7 +730,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.config["chapters"] = ["sp01b"]
         self.release()
         self.install()
-        root = "ux0:/data/me/"
+        root = "ux0:/data/MirrorsEdge/"
         self.ftp.folders.add(root + "sp01b/E1")
         for name in ("sp01b/E1/zone.levels", "sp01b/E1/alc3.sources"):
             self.ftp.files[root + name] = b"old trial"
@@ -784,9 +784,9 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertNotIn("would remove sp01b", plan)
         self.assertIn("left alone: sp01b, sp03", plan)
         self.install()
-        self.assertNotIn("ux0:/data/me/sp02/E1/zone.levels", self.ftp.files)
+        self.assertNotIn("ux0:/data/MirrorsEdge/sp02/E1/zone.levels", self.ftp.files)
         for name in other:
-            self.assertEqual(self.ftp.files["ux0:/data/me/" + name], b"other release")
+            self.assertEqual(self.ftp.files["ux0:/data/MirrorsEdge/" + name], b"other release")
 
     def test_a_chapter_goes_only_when_asked_and_the_plan_prints_each_file(self):
         self.chapter("sp02")
@@ -795,7 +795,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.config["remove_chapters"] = ["sp01b"]
         self.assertIn("would remove sp01b/levels.vlp", self.plan())
         self.install()
-        self.assertNotIn("ux0:/data/me/sp01b/levels.vlp", self.ftp.files)
+        self.assertNotIn("ux0:/data/MirrorsEdge/sp01b/levels.vlp", self.ftp.files)
         self.config["remove_chapters"] = ["sp02"]
         with self.assertRaisesRegex(release.Refused, "sp02 is in the release and in remove_chapters"):
             self.install()
@@ -842,14 +842,14 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         def ignore_zone(path):
             if not path.endswith("/zone.levels"):
                 delete(path)
-            self.assertNotIn("ux0:/data/me/build.receipt", self.ftp.files)
+            self.assertNotIn("ux0:/data/MirrorsEdge/build.receipt", self.ftp.files)
 
         with unittest.mock.patch.object(self.ftp, "delete", ignore_zone):
             with self.assertRaisesRegex(release.Refused, "still present after removal: sp01b/E1/zone.levels"):
                 self.install()
-        self.assertNotIn("ux0:/data/me/build.receipt", self.ftp.files)
+        self.assertNotIn("ux0:/data/MirrorsEdge/build.receipt", self.ftp.files)
         self.install()
-        self.assertNotIn("ux0:/data/me/sp01b/E1/zone.levels", self.ftp.files)
+        self.assertNotIn("ux0:/data/MirrorsEdge/sp01b/E1/zone.levels", self.ftp.files)
 
     def test_cleanup_refuses_protected_or_unreadable_zones_before_writing(self):
         self.config["remove_chapters"] = ["sp01b"]
@@ -876,10 +876,10 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
     def test_install_sends_the_difference_and_leaves_the_saves(self):
         self.release()
         self.install()
-        self.assertEqual(self.ftp.files["ux0:/data/me/sp/deep/a.amb"], b"one")
+        self.assertEqual(self.ftp.files["ux0:/data/MirrorsEdge/sp/deep/a.amb"], b"one")
         self.assertEqual(self.ftp.writes[-3], "ux0:/app/X/eboot.bin")
-        self.assertNotIn("ux0:/data/me/list.csv", self.ftp.files)
-        self.assertEqual(self.ftp.files["ux0:/data/me/save/profile.sav"], b"mine")
+        self.assertNotIn("ux0:/data/MirrorsEdge/list.csv", self.ftp.files)
+        self.assertEqual(self.ftp.files["ux0:/data/MirrorsEdge/save/profile.sav"], b"mine")
         self.ftp.writes.clear()
         self.install()
         self.assertFalse([w for w in self.ftp.writes if not w.rpartition("/")[2].startswith("build.")])
@@ -906,11 +906,11 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertEqual({name for name in shaders if root + name in self.ftp.files}, set(shaders))
         self.assertEqual(receipt["app_files"], {
             name: dict(size=len(data), sha256=hashlib.sha256(data).hexdigest()) for name, data in app.items()})
-        self.assertEqual(json.loads(self.ftp.files["ux0:/data/me/build.receipt"]), receipt)
+        self.assertEqual(json.loads(self.ftp.files["ux0:/data/MirrorsEdge/build.receipt"]), receipt)
         self.assertEqual(self.ftp.writes[-3], root + "eboot.bin")
         self.assertEqual(self.ftp.files[root + "sce_sys/param.sfo"], b"promoted")
         self.assertEqual(self.ftp.files[root + "assets/sub/list.csv"], b"keep")
-        self.assertNotIn("ux0:/data/me/me_vita.vpk", self.ftp.files)
+        self.assertNotIn("ux0:/data/MirrorsEdge/me_vita.vpk", self.ftp.files)
         for name in shaders:
             del self.ftp.files[root + name]
         self.ftp.writes.clear()
@@ -957,7 +957,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         with unittest.mock.patch.object(self.ftp, "storbinary", corrupt):
             with self.assertRaisesRegex(release.Refused, "shaders/a.gxp: SHA-256 differs"):
                 install.install(self.console(), self.config)
-        self.assertNotIn("ux0:/data/me/build.receipt", self.ftp.files)
+        self.assertNotIn("ux0:/data/MirrorsEdge/build.receipt", self.ftp.files)
         self.ftp.writes.clear()
         self.install()
         self.assertEqual(self.ftp.files[shader], b"good")
@@ -970,7 +970,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         del old["app_files"]
         old["version"] = 1
         old["id"] = release.identity(old)
-        self.ftp.files["ux0:/data/me/build.receipt"] = json.dumps(old).encode()
+        self.ftp.files["ux0:/data/MirrorsEdge/build.receipt"] = json.dumps(old).encode()
         with self.assertRaisesRegex(release.Refused, "console receipt has no app file list"):
             install.verify(self.console(), self.config)
         self.install()
@@ -1007,7 +1007,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.install()
         files = dict(self.ftp.files)
         for name in (install.MANIFEST, install.RECEIPT):
-            del self.ftp.files["ux0:/data/me/" + name]
+            del self.ftp.files["ux0:/data/MirrorsEdge/" + name]
         self.ftp.writes.clear()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -1017,7 +1017,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertEqual({w.rpartition("/")[2] for w in self.ftp.writes}, {install.MANIFEST, install.RECEIPT})
         self.assertIn("2 files read back", out.getvalue())
         # The same size with other bytes: only the full read-back sees it, and adopt writes nothing.
-        self.ftp.files["ux0:/data/me/sp/deep/a.amb"] = b"One"
+        self.ftp.files["ux0:/data/MirrorsEdge/sp/deep/a.amb"] = b"One"
         self.ftp.writes.clear()
         with contextlib.redirect_stdout(io.StringIO()):
             install.verify(self.console(), self.config)
@@ -1130,7 +1130,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             self.install()
         self.assertFalse(self.ftp.writes)
         self.install(override="test of the owner")
-        self.assertIn("test of the owner", self.ftp.files["ux0:/data/me/build.receipt"].decode())
+        self.assertIn("test of the owner", self.ftp.files["ux0:/data/MirrorsEdge/build.receipt"].decode())
 
     def test_a_stopped_install_is_visible_and_resumes(self):
         self.release()
@@ -1141,7 +1141,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.ftp.fail_after = 2
         with self.assertRaises(OSError):
             self.install()
-        self.assertNotIn("ux0:/data/me/build.receipt", self.ftp.files)
+        self.assertNotIn("ux0:/data/MirrorsEdge/build.receipt", self.ftp.files)
         with self.assertRaises(release.Refused):
             install.verify(self.console(), self.config)
         self.ftp.fail_after = None
@@ -1158,8 +1158,8 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
     def mounted(self):
         """A plain folder with the game, as the card of a console that never had a release of these tools."""
         root = self.root / "card"
-        for name, data in {"app/X/eboot.bin": b"old", "app/X/sce_sys/param.sfo": b"PSF TITLE_ID X", "data/me/save/profile.sav": b"mine",
-                           "data/me/flight.route": b"walk", "data/me/flight.watch": b"look"}.items():
+        for name, data in {"app/X/eboot.bin": b"old", "app/X/sce_sys/param.sfo": b"PSF TITLE_ID X", "data/MirrorsEdge/save/profile.sav": b"mine",
+                           "data/MirrorsEdge/flight.route": b"walk", "data/MirrorsEdge/flight.watch": b"look"}.items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_bytes(data)
         self.config["pack"] += '; echo walk > "$OUT/flight.route"'
@@ -1178,10 +1178,10 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         said = self.drive()
         self.assertIn("1 saves copied to", said)
         copy, = (self.root / "work/saves").rglob("profile.sav")
-        self.assertEqual((copy.read_bytes(), (root / "data/me/save/profile.sav").read_bytes()), (b"mine", b"mine"))
+        self.assertEqual((copy.read_bytes(), (root / "data/MirrorsEdge/save/profile.sav").read_bytes()), (b"mine", b"mine"))
         self.drive(install.verify, full=True)
         self.assertEqual((root / "app/X/eboot.bin").read_bytes(), b"one")
-        self.assertEqual(sorted(p.name for p in (root / "data/me").iterdir()), ["build.manifest", "build.receipt", "save", "sp"])
+        self.assertEqual(sorted(p.name for p in (root / "data/MirrorsEdge").iterdir()), ["build.manifest", "build.receipt", "save", "sp"])
         # The same card over Wi-Fi: the receipt and the files are the ones of that way in.
         self.ftp.files = {"ux0:/" + p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
         self.ftp.folders = {"ux0:/" + p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_dir()}
@@ -1195,9 +1195,9 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.config["pack"] += '; mkdir -p "$OUT/films"; printf same > "$OUT/films/a"; printf good > "$OUT/films/b"'
         self.commit("two")
         self.release()
-        (root / "data/me/films").mkdir()
-        (root / "data/me/films/a").write_bytes(b"same")  # left by an install of another release that was taken back
-        (root / "data/me/films/b").write_bytes(b"evil")
+        (root / "data/MirrorsEdge/films").mkdir()
+        (root / "data/MirrorsEdge/films/a").write_bytes(b"same")  # left by an install of another release that was taken back
+        (root / "data/MirrorsEdge/films/b").write_bytes(b"evil")
         sent, write = [], card.write
         with unittest.mock.patch.object(card, "write", lambda path, data: (sent.append(path.name), write(path, data))):
             said = self.drive()
@@ -1205,16 +1205,16 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
         self.assertIn("b", sent)
         self.assertNotIn("a", sent)
         self.drive(install.verify, full=True)
-        self.assertEqual((root / "data/me/films/b").read_bytes(), b"good")
+        self.assertEqual((root / "data/MirrorsEdge/films/b").read_bytes(), b"good")
 
     def test_the_route_on_the_card_is_never_accepted(self):
         root = self.mounted()
         self.drive()
-        (root / "data/me/flight.route").write_text("walk")
+        (root / "data/MirrorsEdge/flight.route").write_text("walk")
         with self.assertRaisesRegex(release.Refused, "the automatic player would start: flight.route"):
             self.drive(install.verify)
         self.drive()
-        self.assertFalse((root / "data/me/flight.route").exists())
+        self.assertFalse((root / "data/MirrorsEdge/flight.route").exists())
 
     def test_a_drive_that_goes_away_leaves_no_receipt_and_the_install_resumes(self):
         root, write, count = self.mounted(), card.write, []
@@ -1230,7 +1230,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             write(path, data)
         with unittest.mock.patch.object(card, "write", gone), self.assertRaisesRegex(OSError, "the cable left"):
             self.drive()
-        self.assertFalse((root / "data/me/build.receipt").exists())
+        self.assertFalse((root / "data/MirrorsEdge/build.receipt").exists())
         self.drive()
         self.drive(install.verify, full=True)
         self.assertEqual((root / "app/X/eboot.bin").read_bytes(), b"two")
@@ -1238,12 +1238,12 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
     def test_a_card_that_gives_other_bytes_back_is_refused(self):
         root = self.mounted()
         with unittest.mock.patch.object(card, "pieces", lambda path: iter([b"other"])), self.assertRaisesRegex(release.Refused, "read-back differs"):
-            card.write(root / "data/me/x", b"mine")
+            card.write(root / "data/MirrorsEdge/x", b"mine")
         big = bytes(range(256)) * 12345 + b"end"  # more than two blocks, and no whole number of sectors
-        card.write(root / "data/me/x", big)
-        self.assertEqual(b"".join(card.pieces(root / "data/me/x")), big)
-        card.write(root / "data/me/x", b"")
-        self.assertEqual(list(card.pieces(root / "data/me/x")), [])
+        card.write(root / "data/MirrorsEdge/x", big)
+        self.assertEqual(b"".join(card.pieces(root / "data/MirrorsEdge/x")), big)
+        card.write(root / "data/MirrorsEdge/x", b"")
+        self.assertEqual(list(card.pieces(root / "data/MirrorsEdge/x")), [])
 
     def test_only_the_card_with_the_game_is_written(self):
         root = self.mounted()
@@ -1253,7 +1253,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
                 self.drive(root=name)
         for name in ("C:", "c:\\", Path(self.root.anchor)):
             with self.assertRaisesRegex(release.Refused, "removable|Python of Windows|name a drive"):
-                card.root_of(str(name), "app/X", "data/me")
+                card.root_of(str(name), "app/X", "data/MirrorsEdge")
         with unittest.mock.patch.object(card.shutil, "disk_usage", lambda path: unittest.mock.Mock(free=card.MARGIN)), \
                 self.assertRaisesRegex(release.Refused, "MB free on the card"):
             self.drive()
@@ -1426,11 +1426,11 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
     def test_a_run_is_fetched_once_the_program_has_closed(self):
         self.routed()
         self.install()
-        path, now, asked = "ux0:/data/me/", [0.0], []
-        old = b"MEDG00001 boot v1\nframe probe: ux0:data/me/frames/1.bin\n"
+        path, now, asked = "ux0:/data/MirrorsEdge/", [0.0], []
+        old = b"MEDGE0001 boot v1\nframe probe: ux0:data/MirrorsEdge/frames/1.bin\n"
         self.ftp.folders.add(path + "frames")
         self.ftp.files[path + "frames/2.bin"] = b"probe"
-        self.ftp.files[path + "boot.log"] = old + b"MEDG00001 boot v2\nframe probe: ux0:data/me/frames/2.bin\nFlight window complete\n"
+        self.ftp.files[path + "boot.log"] = old + b"MEDGE0001 boot v2\nframe probe: ux0:data/MirrorsEdge/frames/2.bin\nFlight window complete\n"
         runs = self.root / "fetched"
 
         def connect():
@@ -1460,7 +1460,7 @@ cmp "$2" "$5/E0/scene/Escape_p.vsc"
             fetch("flight")
         # A program that signs its end: only the size of that file is asked, then 15 seconds more.
         (self.root / "out/eboot.bin").write_bytes(b"flight.done")
-        start = b"MEDG00001 boot v536/43 log=bounded\nframe probe: ux0:data/me/frames/2.bin\n"
+        start = b"MEDGE0001 boot v536/43 log=bounded\nframe probe: ux0:data/MirrorsEdge/frames/2.bin\n"
         self.ftp.files[path + "boot.log.prev"], self.ftp.files[path + "boot.log"] = rotated_log(
             start, b"\nFlight window complete\n", 3)
         fetch("flight~2", appears=25)
@@ -1556,6 +1556,10 @@ class WhatTheProgramOpens(unittest.TestCase):
         self.assertLessEqual({"looks.tsv", "marks.tsv", "films.tsv"}, set(names))
         for name, where in sorted(names.items()):
             if name in self.WRITTEN:
+                continue
+            if (name, where) == ("me_vita.vpk", "src/vita/updater/update.h"):
+                # The updater selects a release asset. It must never enter the cooked data.
+                self.assertEqual(install.shipped({name: "1"}, {}), [])
                 continue
             with self.subTest(name=name, source=where):
                 self.assertIn(name, self.PLACES, "a new file: say where a release has it, and let install.RUNTIME pass it")

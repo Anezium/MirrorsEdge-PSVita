@@ -135,7 +135,7 @@ def summarize(office, vent, log):
 def read_run(folder, number, receipt):
     raw = (folder/"boot.log").read_text(encoding="utf-8", errors="replace")
     # boot.log is appended. Reject a newer launch even when an older one matches.
-    log = raw.rsplit("MEDG00001 boot ", 1)[-1]
+    log = raw.rsplit("MEDGE0001 boot ", 1)[-1]
     need("build receipt: "+receipt in log.splitlines(), "different or missing build receipt")
     need("Flight route active" in log and "ME profile loaded" not in log, "not a QA launch")
     need("Flight route checkpoint=Office\n" in log, "missing Office boot confirmation")

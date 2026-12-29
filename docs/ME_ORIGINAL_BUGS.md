@@ -67,7 +67,7 @@ or more, 80 below 80. When she is within 80 units of the hold, the ledge scan no
 is already below the hold. A trial with the full reach after a push saved no other take-off. Not changed.
 
 **Switch.** `me_edge_push_stops_grab` (`src/core/me_parkour.h`) is true, the PC behaviour, in the engine and in
-every comparison with the PC. The console application clears it, unless `ux0:data/me/edge_evade.flag` exists.
+every comparison with the PC. The console application clears it, unless `ux0:data/MirrorsEdge/edge_evade.flag` exists.
 
 **Tests.** `me_flight_big_jump_grabs_after_the_feet_clip_the_edge` for the fix,
 `me_flight_big_jump_grabs_like_a_60hz_pc` for the PC behaviour. Register: `docs/engine/rule-edge-push-grab.md`.
@@ -96,7 +96,7 @@ earlier and nothing is lost.
 
 **Switch.** `me_vault_keeps_speed` (`src/core/me_parkour.h`). It works only with the 60 Hz step of the console
 (`me_fall_step`), so every comparison with a recording at 30 Hz has the PC behaviour, and so has the console with
-`ux0:data/me/fall_frame.flag`.
+`ux0:data/MirrorsEdge/fall_frame.flag`.
 
 **Tests.** `me_walking_sp00_a_vault_keeps_its_speed_at_any_frame` for the fix, `me_pc_oracle_sp00_rail_flat` for the
 PC behaviour.
@@ -118,7 +118,7 @@ from -1000 to -4000. Three units nearer to the wall it never hangs. With our pro
 as after letting go. Shorter stops stay as on the PC.
 
 **Switch.** `fall_holds` (`src/core/movement.h`) is true, the PC behaviour, in the engine and in every comparison with the PC.
-The console application clears it, unless `ux0:data/me/fall_holds.flag` exists. This is the owner's choice against the original, 25 Dec 2026.
+The console application clears it, unless `ux0:data/MirrorsEdge/fall_holds.flag` exists. This is the owner's choice against the original, 25 Dec 2026.
 The two route players clear it too. A route that is compared with the PC (`ME_ROUTE_PC_STICK=1`) keeps the rule of the PC.
 
 **Tests.** `me_grab_in_a_corner_ends`, `me_grab_a_fall_that_moves_is_the_one_of_the_pc`. Register:

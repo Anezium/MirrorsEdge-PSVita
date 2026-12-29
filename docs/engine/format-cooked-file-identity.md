@@ -44,7 +44,7 @@ to both builds. Empty is the default. The readers additionally accept this one A
 and collision source identity. The first signed row fixes the revision of an index
 without a header. An index with a header must use that revision throughout. Writers,
 global ACC, NRM and checkpoint slot checks keep their normal revision. Trial profiles
-live in `ux0:data/me/trial-save`. Automatic routes use no profile files.
+live in `ux0:data/MirrorsEdge/trial-save`. Automatic routes use no profile files.
 
 The uncompressed trial SELF carries `ME_TRIAL_ONLY_V1` and logs the installed and
 current revisions. The release and installer entry points in this tree refuse that

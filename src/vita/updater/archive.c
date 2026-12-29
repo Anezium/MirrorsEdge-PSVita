@@ -19,6 +19,7 @@ static int safe_name(const char *name) {
         if (!*p || *p == '/') {
             size_t n = p-start;
             if (!n || p[-1] == '.' || p[-1] == ' ' ||
+                (n == 4 && !strncasecmp(start, "save", n)) ||
                 (n == 8 && !strncasecmp(start, "savedata", n)) ||
                 (n >= 4 && !strncasecmp(p-4, ".sav", 4))) return 0;
             if (!*p) return 1;

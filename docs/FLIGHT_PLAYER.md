@@ -446,7 +446,7 @@ Never combine cold legs into evidence of a continuous playthrough.
 ## Console handoff
 
 The option is `-DME_AUTO_PLAYER=ON` on a `-DME_VITA=ON` build. It defaults
-off. A QA build without `ux0:data/me/flight.route` follows normal startup.
+off. A QA build without `ux0:data/MirrorsEdge/flight.route` follows normal startup.
 The file takes precedence over direct boot flags and qa.pad. QA starts a
 default profile, never touches the player's save (its own goes to `route-save`)
 and keeps START + SELECT available to stop. Use the existing deployment gates. The following WSL
@@ -466,11 +466,11 @@ python3 tools/deploy/install.py "$Q" install &&
 python3 tools/deploy/install.py "$Q" verify
 ~~~
 
-Launch MEDG00001. Look for `Flight route active` in boot.log, then
+Launch MEDGE0001. Look for `Flight route active` in boot.log, then
 `Flight route passed` or `Flight route failed`. Read back
-`ux0:data/me/flight.tsv` and the normal frame-probe file. Retain the table
+`ux0:data/MirrorsEdge/flight.tsv` and the normal frame-probe file. Retain the table
 even on failure. Timed runs leave existing pictures untouched. For a separate
-visual check, create `ux0:data/me/flight-pictures.flag` before launch to
+visual check, create `ux0:data/MirrorsEdge/flight-pictures.flag` before launch to
 write one 960 by 544 RGB PPM per checkpoint, including `flight-Start.ppm`
 and `flight-Office.ppm`. Remove the flag before measuring frame gaps.
 To compare two settings, create `tick_pictures.flag` instead: every 150 ticks
@@ -513,7 +513,7 @@ The same file works as `flight.route` in an `ME_AUTO_PLAYER` Vita build.
 The checkpoint must be a named check on the route and a real story checkpoint.
 Start uses the original boot. Other checkpoints use Continue with an in-memory
 profile. The automatic player neither loads nor saves the player's profile. On
-the Vita it saves at each checkpoint in `ux0:data/me/route-save`.
+the Vita it saves at each checkpoint in `ux0:data/MirrorsEdge/route-save`.
 The limit is 1 to 3600 simulated seconds at 30 Hz, excluding waits for
 streaming. A timed stop produces a terminal `window` row, never a full-route
 pass. A failure or the end of the route can stop play earlier. Compare only

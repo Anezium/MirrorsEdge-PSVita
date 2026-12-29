@@ -116,7 +116,7 @@ bytes decoded, 7,588,435 retained). This is not a character rendering test.
 Player bodies are staged from the tutorial pawn defaults before streams
 close. The previous fixed-view path does not stage them.
 
-On MEDG00001 only, `ux0:data/me/sp00/live.flag` selects stick control.
+On MEDGE0001 only, `ux0:data/MirrorsEdge/sp00/live.flag` selects stick control.
 The matching scene, VSL and VTX files belong in `sp00`, and all eight
 ALC3 files in `sp00/collision`. No `.views` sequence or free camera runs
 in this mode. START ends the render loop. Without the marker the earlier
