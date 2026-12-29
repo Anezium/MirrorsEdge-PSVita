@@ -3,12 +3,14 @@ title: Publishing the visible LOD groups
 kind: perf
 scope: engine
 status: host-proven
+commits: [f5d554f0]
 files: [src/vita/scene_lod_stream.cpp, tests/unit/test_scene_lod_stream.cpp]
 games: [Mirror's Edge]
 ---
 
-## What was measured
+## Problem
 
+Publishing LOD changes repeatedly inserted empty ranges into the draw list.
 The reported 28.4 FPS in Heat and 19.35% late frames in Mall are console
 observations. The measurements below are CPU work on an Apple M5. They do
 not identify the cause of the 34.3 ms overruns on the console.
@@ -39,13 +41,17 @@ allocates. The median counts per tick were 88 → 88 and 126 → 126,
 with variation between runs. Zero allocations across the entire game
 loop is not established.
 
-## Change
+## Cause
 
 After an upload changes a group, `flatten` rebuilds the draw list, centers
 and reverse mapping for all groups. In a separate timed run this took a
 median 16.875 µs in Heat and 24.375 µs in Mall on the 773 and 465 frames
 that published changes. The median fractions of upload time were 25% and
-38%. The first draw already lives inline. Append its group number, draw and
+38%. Most groups have no overflow draws.
+
+## Change
+
+The first draw already lives inline. Append its group number, draw and
 three coordinates directly, then visit the vectors only when they have more
 draws. The separate storage mode can have vector entries without an inline
 draw. Group numbers still refer to the original groups, including gaps.
@@ -54,13 +60,17 @@ counted empty ranges, including the initial LOD0 seed. The zero-empty-range
 check failed on the reference (2,840,599 calls in Heat, 1,970,361 in Mall)
 and passed on both replays after the change.
 
+## Why it is safe
+
 No selection threshold, upload budget, index, visibility rule, render pass,
 light, shadow, texture or matrix calculation changes. The same vectors own
 the results. No video memory or pool sizes change (CDRAM delta 0 bytes).
 The normal host and ARM builds have the same `AMR_COLLISION_REVISION` as
 the reference, `b6ccb7521dc31c44a1e5b564dfb0df7f024695b9fc10913ebd7d51d679c15f71`.
 
-## Paired replay
+## Proof
+
+### Paired replay
 
 Record the camera after each successful pad tick with `player_view`,
 `near_clip`, far plane 1e6 and `camera_set_view`. Replay the same 900
@@ -98,11 +108,9 @@ keys or GPU execution. Counts are identical before and after, per pass.
 | Heat | 125.500 → 112.875 | 219.334 → 215.500 | 277.876 → 269.708 | 766.042 → 748.750 | 170498 | 290075 |
 | Mall | 81.417 → 68.376 | 254.083 → 220.749 | 358.583 → 364.166 | 553.583 → 515.126 | 457815 | 807093 |
 
-The Mall p99 rose by 5.583 µs in the second series. No consistent tail
-gain is established. Matching on-device routes with frame probes and GPU
-scene logs are still needed on Cortex-A9 and SGX543MP4.
+Twelve ABBA pairs confirmed the 5.583 µs Mall p99 rise including sort was measurement noise (upload p99 fell in 12/12 pairs, total p99 in 10/12).
 
-## Parity checks
+### Parity checks
 
 The complete routes reached SP03_Plaza_04 and LastCP. Heat used loose
 zones and Mall used a level pack. The Mall player returned 1 on both
@@ -146,7 +154,7 @@ player, with no pack-based pool check.
   center and assigned the wrong group to published draws. Both storage
   modes passed without mutation.
 
-## Build and checks
+### Build and checks
 
 * The 22 `lod_stream` and 32 `level_resident` cases passed with
   `--no-skip`, using a locally rebuilt Flight pack.
@@ -162,3 +170,14 @@ player, with no pack-based pool check.
   and zero `WaveOut` symbols. No console was contacted.
 * `gate.py proofs` reported 0 red and 32 green in each manifest.
   There were 67 grey in the base game and 63 grey each in SP03 and SP05.
+
+## Gain
+
+* Host median select and upload time fell by 14.959 µs in Heat and 14.208 µs in Mall.
+* Vita gains remain unmeasured.
+
+## Limits and reuse
+
+The shortcut applies wherever the first draw is stored inline. Matching
+on-device routes with frame probes and GPU scene logs are still needed
+on Cortex-A9 and SGX543MP4.

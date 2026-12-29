@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 196)
+## Optimisations (`perf`, 197)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -127,6 +127,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Prefetch actors without changing callback order](perf-actor-prefetch.md) | engine | host-proven | The Rooftop tape ended with 4,414 actors. |
 | [Prefetch distortion fields and reuse surface programs](perf-distortion-and-reflections.md) | engine | host-proven | Four draws on Avenue bound the same displacement field four times and shared one set of buffers with the preceding frame. |
 | [Prepare the next levels only in the room that a frame has left](perf-elastic-preparation.md) | engine | proposed | In the trial of the whole Flight route the streaming took 4.9 ms of the mean late frame. |
+| [Publishing the visible LOD groups](perf-lod-draw-publication.md) | engine | host-proven | Publishing LOD changes repeatedly inserted empty ranges into the draw list. |
 | [Read an array of plain numbers in one go](perf-plain-number-arrays.md) | engine | host-proven | The preparation of a level can only stop between two objects. |
 | [Read an effect once for its clock and its picture](perf-particle-read-once.md) | engine | host-proven | On the console `ParticleSystemComponent.SetTemplate` took 32.9 ms for four calls in one tick of the Office fight, and 41.8 ms for one call in the tunnels. |
 | [Read the frame and the bones of a mesh without decoding it](perf-mesh-frame-from-kept-bytes.md) | engine | vita-measured | On two frames of Flight, ticks 10,077 and 17,210, the picture capture cost 16.7 M host instructions instead of 0.7 M. |
