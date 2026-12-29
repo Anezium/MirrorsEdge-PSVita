@@ -188,7 +188,7 @@ template<class V> void curve(std::vector<CurvePoint>* out, const V& interp, bool
             l.x = number(p, "LeaveTangent");
         }
         for (int axis = 0; axis < axes; ++axis) {
-            point.out = (&o.x)[axis], point.arrive = (&a.x)[axis], point.leave = (&l.x)[axis];
+            point.out = o.component(axis), point.arrive = a.component(axis), point.leave = l.component(axis);
             out[axis].push_back(point);
         }
     });
@@ -211,7 +211,7 @@ template<class V> void range_curve(Distribution& d, const V& interp) {
                 CurvePoint point;
                 point.in = number(p, "InVal");
                 point.mode = byte(p, "InterpMode");
-                point.out = (&v[0].x)[axis]; point.arrive = (&v[1].x)[axis]; point.leave = (&v[2].x)[axis];
+                point.out = v[0].component(axis); point.arrive = v[1].component(axis); point.leave = v[2].component(axis);
                 (end ? high : d.curve)[axis].push_back(point);
             }
         }
@@ -323,8 +323,8 @@ void bake(Distribution& d, const Object* object) {
         const auto mirror = apt::property(object, "MirrorFlags");
         for (int axis = 0; axis < 3 && mirror.property && mirror.data; ++axis) {
             const uint8_t how = mirror.data[axis * mirror.property->elem_size];
-            if (how == 0) (&low.x)[axis] = (&d.b.x)[axis];
-            else if (how == 2) (&low.x)[axis] = -(&d.b.x)[axis];
+            if (how == 0) low.component(axis) = d.b.component(axis);
+            else if (how == 2) low.component(axis) = -d.b.component(axis);
         }
     }
     const uint8_t locked = pair && d.vector ? byte(ObjectFields{object}, "LockedAxes") : d.locked;
@@ -334,7 +334,7 @@ void bake(Distribution& d, const Object* object) {
         if (d.source == Source::Uniform) return second ? d.b : low;
         Vec3 v{};
         for (unsigned axis = 0; axis < dimension; ++axis)
-            (&v.x)[axis] = curve_eval(d.curve[axis].data() + (second ? keys : 0), keys, time, broken);
+            v.component(axis) = curve_eval(d.curve[axis].data() + (second ? keys : 0), keys, time, broken);
         return v;
     };
     std::vector<float> table{0.f, 0.f};
@@ -342,7 +342,7 @@ void bake(Distribution& d, const Object* object) {
         for (int second = 0; second <= int(pair); ++second) {
             Vec3 v = at(float(i) * step + start, second != 0);
             if (d.vector) v = lock_axes(v, locked);
-            for (unsigned axis = 0; axis < dimension; ++axis) table.push_back((&v.x)[axis]);
+            for (unsigned axis = 0; axis < dimension; ++axis) table.push_back(v.component(axis));
         }
     d.op = !pair ? 1 : d.extremes ? 3 : 2;
     d.chunk = uint8_t(dimension * (pair ? 2 : 1));
@@ -906,11 +906,10 @@ Vec3 Distribution::value(float time, Random& rng, const Parameters& params) cons
     case Source::Constant: return a;
     case Source::Uniform: {
         // Max + (Min - Max) * r per component, one draw each.
-        const float* lo = &a.x; const float* hi = &b.x;
         float out[3]{};
         if (extremes) return lock_axes(rng.draw() > .5f ? b : a, locked); // PC 00de1290
         for (unsigned i = 0; i < dimension; ++i)
-            if (!axis_locked(locked, i)) out[i] = hi[i] + (lo[i] - hi[i]) * rng.draw();
+            if (!axis_locked(locked, i)) out[i] = b.component(i) + (a.component(i) - b.component(i)) * rng.draw();
         return lock_axes({out[0], out[1], out[2]}, locked);
     }
     case Source::ConstantCurve:
@@ -940,12 +939,12 @@ Vec3 Distribution::value(float time, Random& rng, const Parameters& params) cons
             }
             Vec3 out;
             for (int i = 0; i < 3; ++i) {
-                const auto of = [i](const Vec3& v) { return (&v.x)[i]; };
+                const auto of = [i](const Vec3& v) { return v.component(i); };
                 float in = of(input);
                 if (range->mode[size_t(i)] == 1) in = std::fabs(in);
                 const float low = of(range->input_min), high = of(range->input_max);
                 const float slope = high <= low ? 0.f : (of(range->output_max) - of(range->output_min)) / (high - low);
-                (&out.x)[i] = range->mode[size_t(i)] == 2 ? in
+                out.component(i) = range->mode[size_t(i)] == 2 ? in
                     : of(range->output_min) + (std::min(std::max(in, low), high) - low) * slope;
             }
             return out;

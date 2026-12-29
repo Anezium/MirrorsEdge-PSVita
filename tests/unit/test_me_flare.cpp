@@ -6,6 +6,25 @@
 #include "vita/flare_picture.h"
 #include "../../tools/me_flare_cook.h"
 
+TEST(me_flare_cook_mip_byte_saturates_and_rounds) {
+    using amr::me::flare_round_byte;
+    volatile float above = 1.002f;
+    CHECK_EQ(std::lround(above * 255), 256L);
+    CHECK_EQ(flare_round_byte(above), 255);
+    CHECK_EQ(flare_round_byte(-1.f), 0);
+    CHECK_EQ(flare_round_byte(std::numeric_limits<float>::quiet_NaN()), 0);
+    CHECK_EQ(flare_round_byte(std::numeric_limits<float>::infinity()), 255);
+    CHECK_EQ(flare_round_byte(-std::numeric_limits<float>::infinity()), 0);
+    CHECK_EQ(flare_round_byte(0.f), 0);
+    CHECK_EQ(flare_round_byte(1.f), 255);
+    // Compare the old conversion at each rounding boundary and its neighbours.
+    for (int i = 0; i < 255; ++i) {
+        const float half = (i + .5f) / 255.f;
+        for (float v : {std::nextafter(half, 0.f), half, std::nextafter(half, 1.f)})
+            CHECK_EQ(flare_round_byte(v), uint8_t(std::lround(v * 255)));
+    }
+}
+
 TEST(me_flare_cook_ring_byte_saturates_after_downsampling) {
     // The smaller image can exceed the maximum sampled at the original size.
     volatile float above = std::nextafter(1.f, 2.f);

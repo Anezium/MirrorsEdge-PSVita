@@ -26,6 +26,12 @@ inline uint8_t flare_ring_byte(float root) {
     return uint8_t(std::ceil(root * 255));
 }
 
+inline uint8_t flare_round_byte(float root) {
+    if (!(root > 0)) return 0;
+    if (root >= 1) return 255;
+    return uint8_t(std::lround(root * 255));
+}
+
 class FlareCook {
     using Vec = std::array<float, 4>;
     using Loader = std::function<TextureData(Object*)>;
@@ -428,7 +434,7 @@ private:
             for (int by = 0; by < n; by += 4) for (int bx = 0; bx < n; bx += 4) {
                 uint8_t px[16][3], block[8];
                 for (int i = 0; i < 16; ++i) for (int k = 0; k < 3; ++k)
-                    px[i][k] = uint8_t(std::lround(root(best[(size_t(by + i / 4) * n + bx + i % 4) * 3 + k]) * 255));
+                    px[i][k] = flare_round_byte(root(best[(size_t(by + i / 4) * n + bx + i % 4) * 3 + k]));
                 encode_bc1_block(px, block);
                 out.blocks.insert(out.blocks.end(), block, block + 8);
             }

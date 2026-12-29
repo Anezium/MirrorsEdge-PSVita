@@ -87,7 +87,7 @@ bool each_plane(const BspHullView& hull, Take&& take) {
         for (uint32_t j = 0; j < i; ++j)
             for (int k = 0; k < 3; ++k) {
                 const BspPlane &a = hull.planes[i], &b = hull.planes[j];
-                const float x = (&a.normal.x)[k], y = (&b.normal.x)[k];
+                const float x = a.normal.component(k), y = b.normal.component(k);
                 if (!((x < 0.f && y > 0.f) || (x > 0.f && y < 0.f))) continue;
                 if (!(dot(cross(axes[k], a.normal), cross(axes[k], b.normal)) > .001f)) continue;
                 Vec3 at, along;

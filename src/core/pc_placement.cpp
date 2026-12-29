@@ -183,8 +183,8 @@ Vec3 PcHullSpace::reach(const Vec3& half) const {  // 0x00dba0a6..0x00dba108, 0x
     float out[3];
     for (int k = 0; k < 3; ++k) {
         const auto at = [&](int corner) {
-            const auto of = [&](int i) { return (corner >> i & 1 ? side[i] : -side[i]) * (&axes[i].x)[k]; };
-            return ((of(1) + of(0)) + of(2)) + (&origin.x)[k];
+            const auto of = [&](int i) { return (corner >> i & 1 ? side[i] : -side[i]) * axes[i].component(k); };
+            return ((of(1) + of(0)) + of(2)) + origin.component(k);
         };
         float low = at(0), high = low;
         for (int corner = 1; corner < 8; ++corner) low = std::fmin(low, at(corner)), high = std::fmax(high, at(corner));

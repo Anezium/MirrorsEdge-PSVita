@@ -1947,14 +1947,14 @@ void ParticleLife::meet_world(Record& r, size_t slot, const Module& m, float dt)
         const Vec3 origin = r.pose.origin;
         for (int i = 0; i < 3; ++i) {
             const Vec3 axis = r.pose.axes[i];
-            const float size = (&r.pose.scale.x)[i], part = size != 0 ? 1.f / size : 0.f;
+            const float size = r.pose.scale.component(i), part = size != 0 ? 1.f / size : 0.f;
             const Vec3 row = mul(axis, size), column = mul(axis, part);
             for (int k = 0; k < 3; ++k) {
-                space.world[i][k] = (&row.x)[k];
-                space.inverse[k][i] = (&column.x)[k];
+                space.world[i][k] = row.component(k);
+                space.inverse[k][i] = column.component(k);
             }
             space.world[i][3] = space.inverse[i][3] = 0;
-            space.world[3][i] = (&origin.x)[i];
+            space.world[3][i] = origin.component(i);
             space.inverse[3][i] = -dot(origin, column);
         }
         space.world[3][3] = space.inverse[3][3] = 1;

@@ -231,8 +231,8 @@ int main(int argc, char** argv) {
                     }
                     vol.has_box = true;
                     for (int k = 0; k < 3; ++k) {
-                        vol.bmin[k] = (&mn.x)[k] + loc[k];
-                        vol.bmax[k] = (&mx.x)[k] + loc[k];
+                        vol.bmin[k] = mn.component(k) + loc[k];
+                        vol.bmax[k] = mx.component(k) + loc[k];
                     }
                     std::printf("box %zu verts %zu tris\n", mesh.vertices.size(), mesh.triangles);
                 }

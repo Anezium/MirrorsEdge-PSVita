@@ -548,7 +548,13 @@ void core_start_random(uint32_t counter);
 void core_natives_seed(uint32_t seed);  // deterministic Rand/FRand for tests
 
 // Helpers for natives.
-struct Vec3 { float x, y, z; };
+struct Vec3 {
+    float x, y, z;
+
+    // Axis 0..2 selects a member. The three floats are not an array.
+    float& component(unsigned axis) { return axis == 0 ? x : axis == 1 ? y : z; }
+    float component(unsigned axis) const { return axis == 0 ? x : axis == 1 ? y : z; }
+};
 struct Rot3 { int32_t pitch, yaw, roll; };
 
 inline void put_int(uint8_t* r, int32_t v) { std::memcpy(r, &v, 4); }
