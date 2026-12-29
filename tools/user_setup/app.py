@@ -52,7 +52,7 @@ def execute(a):
                              voice_langs=a.voice_langs, chapters=a.chapters, lang=a.lang,
                              dry_run=a.action == 'plan' or a.dry_run, callback=report)
     if a.action == 'verify':
-        folder = checked(a.output.resolve(), APP_DATA)
+        folder = checked(a.output.expanduser().resolve(), APP_DATA)
         files = verify(folder, exact=not (folder / transfer.RECEIPT).is_file())
         if (folder / transfer.RECEIPT).exists():
             if checked(folder, transfer.RECEIPT).read_bytes() != transfer.receipt(folder, files):
@@ -67,7 +67,7 @@ def execute(a):
 
 def main(argv=None):
     parser = Parser(prog='python3 -m tools.user_setup', allow_abbrev=False,
-        description='Mirror’s Edge • PS Vita | Choose a command / Choisissez une commande',
+        description='Mirror’s Edge • PS Vita | Choose a command',
         epilog='detect --game PATH | plan --chapters base | cook --tools-dir PATH | transfer --usb PATH | verify')
     parser.add_argument('action', nargs='?', choices=['detect', 'plan', 'cook', 'transfer', 'verify'])
     parser.add_argument('--lang', choices=['en', 'fr'], default='en')
@@ -250,7 +250,7 @@ def gui(args):
             start(lambda: f"{transfer.local(src, mount, **opts)['bytes']} {unit}")
 
     def open_output():
-        path = Path(output.get())
+        path = Path(output.get()).expanduser()
         if not path.is_dir():
             log.insert('end', t('Folder missing', 'Dossier absent') + '\n')
         elif os.name == 'nt':

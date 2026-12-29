@@ -6,12 +6,13 @@ import io
 import json
 import os
 from pathlib import Path
+import zipfile
 
 import card
 from install import Console, order
-from release import digest, identity
+from release import RECEIPT as BUILD_RECEIPT, digest, identity
 from . import APP_DATA, ROOT
-from .manifest import MANIFEST, RECEIPT, checked, plain, protected, verify
+from .manifest import MANIFEST, RECEIPT, checked, desktop_file, plain, protected, verify
 
 
 def mounts():
@@ -30,7 +31,7 @@ def saves(root):
         for path in root.rglob('*'):
             plain(path)
             rel = path.relative_to(root)
-            if path.is_file() and any(map(protected, rel.parts)):
+            if path.is_file() and not desktop_file(path) and any(map(protected, rel.parts)):
                 result[rel.as_posix()] = card.sha256(path)
     return result
 
@@ -43,7 +44,8 @@ def snapshot(mount, data):
         if folder == data:
             state[folder] = saves(folder)
         elif folder.exists():
-            state[folder] = {p: card.sha256(p) for p in plain(folder).rglob('*') if plain(p).is_file()}
+            state[folder] = {p: card.sha256(p) for p in plain(folder).rglob('*')
+                             if plain(p).is_file() and not desktop_file(p)}
     return state
 
 
@@ -68,7 +70,7 @@ def local(output, mount, usb=True, callback=None, cancel_event=None):
             raise ValueError(f'USB — {options}')
         mount = options[0]
     root = plain(Path(mount).expanduser()).resolve()
-    src = checked(Path(output).resolve(), APP_DATA)
+    src = checked(Path(output).expanduser().resolve(), APP_DATA)
     dst = checked(root, APP_DATA)
     if (root.is_relative_to(ROOT) or dst.is_relative_to(src) or src.is_relative_to(dst)
             or any(protected(p) for p in root.parts)):
@@ -80,6 +82,7 @@ def local(output, mount, usb=True, callback=None, cancel_event=None):
     files = verify(src, cancel_event=cancel_event)
     before = snapshot(root, dst)
     stamp = writable(dst, RECEIPT)
+    build = writable(dst, BUILD_RECEIPT)
     manifest = writable(dst, MANIFEST)
     data = receipt(src, files)
     todo = []
@@ -88,13 +91,16 @@ def local(output, mount, usb=True, callback=None, cancel_event=None):
         target = writable(dst, name)
         if not target.is_file() or card.sha256(target) != files[name]:
             todo.append(name)
+    check_cancel(cancel_event)
     if not todo and manifest.is_file() and digest(manifest) == digest(src / MANIFEST) and stamp.is_file() and stamp.read_bytes() == data:
         if snapshot(root, dst) != before:
             raise ValueError('Save / sauvegarde — SHA-256')
+        build.unlink(missing_ok=True)
         return dict(ok=True, files=0, bytes=0)
     root.mkdir(exist_ok=True, parents=True)
     card.check_room(root, sum((src / n).stat().st_size for n in todo))
     dst.mkdir(parents=True, exist_ok=True)
+    build.unlink(missing_ok=True)
     stamp.unlink(missing_ok=True)
     sent = 0
     try:
@@ -217,15 +223,28 @@ class Vita(Console):
         return length - offset
 
 
+def validate_vpk(path):
+    if path.suffix.lower() != '.vpk' or not path.is_file():
+        raise ValueError(str(path))
+    try:
+        with zipfile.ZipFile(path) as archive:
+            for name in ('eboot.bin', 'sce_sys/param.sfo'):
+                if not archive.getinfo(name).file_size:
+                    raise ValueError(f'Empty VPK entry — {name}')
+            if archive.testzip() is not None:
+                raise ValueError(f'Invalid VPK — {path}')
+    except (zipfile.BadZipFile, KeyError) as exc:
+        raise ValueError(f'Invalid VPK — {path} — {exc}') from exc
+
+
 def ftp(output, address, vpk=None, callback=None, cancel_event=None):
     host, _, port = address.partition(':')
     base = 'ux0:/'
     if vpk:
-        vpk = Path(vpk)
-        if vpk.suffix.lower() != '.vpk' or not vpk.stat().st_size:
-            raise ValueError(str(vpk))
+        vpk = Path(vpk).expanduser()
+        validate_vpk(vpk)
     else:
-        source = checked(Path(output).resolve(), APP_DATA)
+        source = checked(Path(output).expanduser().resolve(), APP_DATA)
         files = verify(source, cancel_event=cancel_event)
     vita = Vita(dict(host=host, port=int(port or 1337), data=base.rstrip('/')))
     with closing(vita.ftp):
@@ -244,6 +263,9 @@ def ftp(output, address, vpk=None, callback=None, cancel_event=None):
             if (vita.size(remote) != (source / name).stat().st_size
                     or (previous.get(name) != files[name] and vita.sha256(remote, tries=1) != files[name])):
                 todo.append(name)
+        check_cancel(cancel_event)
+        if vita.size(prefix + BUILD_RECEIPT) is not None:
+            vita.ftp.delete(vita.path(prefix + BUILD_RECEIPT))
         if not todo and previous == files and vita.get(stamp) == data:
             return dict(ok=True, files=0, bytes=0)
         if vita.size(stamp) is not None:

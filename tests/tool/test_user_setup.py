@@ -12,10 +12,11 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from tools.user_setup import detect, pipeline, transfer
+from tools.user_setup import app, detect, pipeline, transfer
 from tools.user_setup.manifest import MANIFEST, RECEIPT, inventory, publish, verify
 
 
@@ -127,6 +128,12 @@ class Setup(unittest.TestCase):
             pipeline.cook(self.game, self.output, self.root)
         self.assertFalse(self.output.exists())
 
+    def test_unselected_voice(self):
+        report = detect.validate(retail(self.game, ['INT', 'FRA']), self.output)
+        with self.assertRaisesRegex(ValueError, 'FRA'):
+            pipeline.select(report, 'INT', 'INT,FRA', 'base', 'en')
+        self.assertEqual(pipeline.select(report, 'FRA', 'INT', 'base', 'en')[1], ['INT'])
+
     def test_discovery(self):
         ea = retail(self.root / 'EA Games/Mirrors Edge')
         origin = retail(self.root / 'Origin Games/Mirrors Edge')
@@ -168,6 +175,34 @@ class Setup(unittest.TestCase):
         put(self.dest / 'plain/a.upk', b'broken')
         self.assertEqual(transfer.local(self.output, self.usb)['bytes'], 6)
         self.assertEqual((self.dest / 'plain/a.upk').read_bytes(), b'abcdef')
+
+    def test_desktop_files(self):
+        self.stage()
+        expected = verify(self.src)
+        put(self.src / 'plain/Thumbs.db')
+        self.assertEqual(publish(self.src), expected)
+        put(self.src / '.DS_Store')
+        metadata = self.dest / 'save/.DS_Store'
+        transfer.local(self.output, self.usb, callback=lambda *_: put(metadata))
+        self.assertEqual(verify(self.dest, exact=False), expected)
+        self.assertFalse((self.dest / 'plain/Thumbs.db').exists())
+        self.assertFalse((self.dest / '.DS_Store').exists())
+        put(self.src / 'extra.upk')
+        with self.assertRaises(ValueError):
+            verify(self.src)
+
+    def test_build_receipt(self):
+        self.stage()
+        for expected in (10, 0):
+            stamp = put(self.dest / 'build.receipt')
+            self.assertEqual(transfer.local(self.output, self.usb)['bytes'], expected)
+            self.assertFalse(stamp.exists())
+            self.assertTrue((self.dest / RECEIPT).is_file())
+        save = put(self.dest / 'save/slot', b'keep')
+        (self.dest / 'build.receipt').symlink_to(save)
+        with self.assertRaises(ValueError):
+            transfer.local(self.output, self.usb)
+        self.assertEqual(save.read_bytes(), b'keep')
 
     def test_readback(self):
         self.stage()
@@ -257,6 +292,24 @@ class Setup(unittest.TestCase):
         self.assertTrue(json.loads(run.stdout)['ok'])
         self.assertFalse(self.output.exists())
 
+    def test_default_language(self):
+        for args, language in (([], 'en'), (['--lang', 'fr'], 'fr')):
+            with patch.object(app, 'gui', return_value=True) as gui:
+                self.assertEqual(app.main(args), 0)
+                self.assertEqual(gui.call_args.args[0].lang, language)
+
+    def test_output_home(self):
+        self.stage()
+        env = dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root))
+        with patch.dict(os.environ, env), patch.object(detect, 'free_space', return_value=1 << 40) as space:
+            detect.validate(self.game, '~/ux0_data_ready')
+            space.assert_called_once_with(self.output)
+            self.assertEqual(transfer.local('~/ux0_data_ready', self.usb)['bytes'], 10)
+        run = subprocess.run([sys.executable, '-m', 'tools.user_setup', 'verify', '--output',
+                              '~/ux0_data_ready', '--json'], cwd=ROOT, env=env, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+        self.assertEqual(json.loads(run.stdout)['message'], 'Success')
+
     def fake_tools(self):
         from tools.user_setup.recipe import PROGRAMS, SCRIPTS, TUTORIAL, MENU
         cooked = self.game / 'TdGame/CookedPC'
@@ -298,6 +351,7 @@ class Setup(unittest.TestCase):
                 return
             if name == 'deploy/recipes/complete':
                 self.assertIn('INT', args)
+                self.assertTrue((runner.work / 'out/sp00/source-map.csv').is_file())
                 return
             run(runner, name, *args, **kwargs)
 
@@ -310,7 +364,12 @@ class Setup(unittest.TestCase):
         self.assertEqual(len(files), result['files'])
         self.assertEqual((self.src / 'languages.txt').read_bytes(), b'INT\n')
         self.assertEqual((self.src / 'plain/Core.upk').read_bytes(), package())
+        self.assertEqual({p.name for p in (self.src / 'menus/city').iterdir()},
+                         {'TdMainMenu.vsc', 'TdMainMenu.vsc.vsl', 'tile.vtex'})
+        self.assertFalse(any(n.endswith(('.csv', 'material-graph.tsv', 'report.txt', '.sha256', 'sp01-characters.txt'))
+                             or Path(n).name.startswith('cast-') for n in files))
         for name in ('audio/INT/audio.vap', 'sp01b/levels.vlp', 'sp01_z0/audio/INT/audio.vst',
+                     'sp01_z0/plain/Arriving.amb', 'sp00/characters/marks.tsv', 'particles/looks.tsv', 'films/films.tsv',
                      'menus/me-boot.id', 'films/startupmovie.mp4', 'sp02/chapter.tsv', 'sp02/levels.vlp'):
             self.assertIn(name, files)
         with self.assertRaises(ValueError):
@@ -318,6 +377,39 @@ class Setup(unittest.TestCase):
         put(self.src / 'sp01b/levels.vlp', b'bad')
         with self.assertRaisesRegex(ValueError, 'SHA-256'):
             verify(self.src)
+
+    def test_edge_int_only(self):
+        # All three Edge boots (first zone, arriving collisions, second scene)
+        # must work with just the base texts, independent of the audio loop.
+        source = (ROOT / 'tools/me_sp01_cook.cpp').read_text(encoding='utf-8')
+        calls = [line.strip() for line in source.splitlines() if 'sp01::boot(rt, data.string(), plain,' in line]
+        self.assertCountEqual(calls, [f'sp01::boot(rt, data.string(), plain, {zone}, "INT");'
+                                      for zone in ('first', 'last', 'last')])
+
+    def test_edge_bodies(self):
+        run = pipeline.Runner(self.root, self.fake_tools(), None)
+        recipe = pipeline.Recipe(run, self.game, ['INT'], ['INT'], {})
+        recipe.prepare()
+        original = pipeline.Runner.__call__
+
+        def edge(runner, name, *args, **kwargs):
+            if name == 'me_sp01_graph':
+                return
+            if name == 'amr_body_cook':
+                self.assertEqual(args[-2:], ('--pack-id', 'controlled'))
+            if name == 'me_stream_pack':
+                first = recipe.out / 'sp01_z0'
+                initial = set((first / 'zone0.levels').read_text(encoding='ascii').split())
+                last = set((first / 'zone2.levels').read_text(encoding='ascii').split())
+                self.assertEqual(last - initial, {'Arriving'})
+                packages = {p.stem for p in (first / 'plain').glob('*.upk')}
+                self.assertTrue(initial | last <= packages)
+                self.assertEqual({p.stem for p in (first / 'plain').glob('*.amb')}, packages)
+            original(runner, name, *args, **kwargs)
+
+        with patch.object(pipeline.Runner, '__call__', edge):
+            recipe.edge()
+        self.assertEqual((recipe.out / 'sp01_z0/plain/me-boot.id').read_bytes(), b'controlled\n')
 
     def test_cancel(self):
         tools = self.fake_tools()
@@ -332,20 +424,38 @@ class Setup(unittest.TestCase):
         timer.join()
         self.assertEqual(list(self.output.iterdir()), [])
 
+    def test_vpk(self):
+        path = put(self.root / 'bad.vpk', b'not a zip')
+        with patch.object(transfer, 'Vita') as connect:
+            for entry in (None, 'eboot.bin', 'sce_sys/param.sfo'):
+                if entry:
+                    with zipfile.ZipFile(path, 'w') as archive:
+                        archive.writestr(entry, b'test')
+                with self.subTest(entry=entry), self.assertRaises(ValueError):
+                    transfer.ftp(None, 'localhost', path)
+            connect.assert_not_called()
+
     def test_ftp(self):
         self.stage()
         with socketserver.TCPServer(('127.0.0.1', 0), Handler) as server:
             server.files = {'ux0:/data/me/plain/a.upk.part': b'abc', 'ux0:/data/me/save/profile.sav': b'keep'}
+            stamp = 'ux0:/data/me/build.receipt'
+            server.files[stamp] = b'old'
+            put(self.src / 'plain/.DS_Store')
             server.writes = []
             address = '%s:%d' % server.server_address
             thread = threading.Thread(target=server.serve_forever, args=(.03,))
             thread.start()
             try:
                 self.assertEqual(transfer.ftp(self.output, address)['bytes'], 7)
+                self.assertNotIn(stamp, server.files)
+                self.assertNotIn('ux0:/data/me/plain/.DS_Store', server.files)
                 self.assertEqual(server.writes[-1], 'ux0:/data/me/' + RECEIPT)
                 self.assertEqual(server.files['ux0:/data/me/plain/a.upk'], b'abcdef')
                 server.writes.clear()
+                server.files[stamp] = b'old'
                 self.assertEqual(transfer.ftp(self.output, address)['bytes'], 0)
+                self.assertNotIn(stamp, server.files)
                 self.assertEqual(server.writes, [])
                 server.files['ux0:/data/me/plain/a.upk'] = b'cut'
                 self.assertEqual(transfer.ftp(self.output, address)['bytes'], 6)
@@ -353,9 +463,14 @@ class Setup(unittest.TestCase):
                 publish(self.src)
                 self.assertEqual(transfer.ftp(self.output, address)['bytes'], 6)
                 self.assertEqual(server.files['ux0:/data/me/plain/a.upk'], b'update')
-                vpk = put(self.root / 'test.vpk', b'package')
-                self.assertEqual(transfer.ftp(None, address, vpk)['bytes'], 7)
-                self.assertEqual(server.files['ux0:/me_vita.vpk'], b'package')
+                vpk = self.root / 'test.vpk'
+                with zipfile.ZipFile(vpk, 'w') as archive:
+                    archive.writestr('eboot.bin', b'program')
+                    archive.writestr('sce_sys/param.sfo', b'metadata')
+                server.files[stamp] = b'unchanged'
+                self.assertEqual(transfer.ftp(None, address, vpk)['bytes'], vpk.stat().st_size)
+                self.assertEqual(server.files['ux0:/me_vita.vpk'], vpk.read_bytes())
+                self.assertEqual(server.files[stamp], b'unchanged')
                 self.assertEqual(server.files['ux0:/data/me/save/profile.sav'], b'keep')
             finally:
                 server.shutdown()
@@ -431,6 +546,10 @@ elif prog == 'me_cook_collision' and a[0] != 'title':
     Path(os.environ['ME_ALC_SEED_OUT']).write_bytes((row + key).encode())
 elif prog == 'me_cook_scene':
     put(Path(a[2]) / 'SP00.vsc')
+    for name in ('source-map.csv', 'material-graph.tsv', 'report.txt', 'scene.sha256', 'sp01-characters.txt'):
+        put(Path(a[2]) / name)
+elif prog == 'me_cook_particles':
+    put(Path(a[2]) / 'looks.tsv')
 elif prog == 'me_cook_audio':
     code = 'INT' if '--menus' in a else a[a.index('--lang')+1]
     put(Path(a[1]) / code / 'audio.vap')
@@ -438,12 +557,19 @@ elif prog == 'me_cook_captions':
     put(Path(a[3]) / 'audio.vst')
 elif prog == 'me_cook_characters' and a[0] == '--cast':
     put(Path(a[-1]) / 'cast.tsv')
+elif prog == 'me_cook_characters' and a[0] == '--marks':
+    put(Path(a[2]) / 'marks.tsv')
 elif prog == 'me_sp01_cook':
     if '--zone' in a:
-        for i in (0,2):
-            put(Path(a[1]) / f'sp01_z{i}' / f'zone{i}.levels')
+        first = Path(a[1]) / 'sp01_z0'
+        for name in ('me-boot.id', 'First.upk', 'First.amb', 'Arriving.upk'):
+            put(first / 'plain' / name)
+        (first / 'zone0.levels').write_bytes(b'First')
+        (first / 'zone2.levels').write_bytes(b'First Arriving')
+        put(Path(a[1]) / 'sp01_z2/zone2.levels')
     elif '--backdrop' in a:
-        put(Path(a[1]) / 'tdmainmenu/E0/scene/TdMainMenu.vsc')
+        for name in ('TdMainMenu.vsc', 'TdMainMenu.vsc.vsl', 'tile.vtex', 'extra.bin', 'materials.tsv'):
+            put(Path(a[1]) / 'tdmainmenu/E0/scene' / name)
     else:
         chapter = a[a.index('--chapter')+1]
         if chapter == 'sp02':

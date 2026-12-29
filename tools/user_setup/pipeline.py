@@ -41,6 +41,10 @@ def select(report, text_langs, voice_langs, chapters, lang):
     except SystemExit as exc:
         raise ValueError(tr(lang, 'Unsupported text', 'Texte non pris en charge') + f' — {exc}') from exc
     voices = codes(voice_langs) if voice_langs else me_languages.with_voices(texts)
+    extra = set(voices) - set(texts) - {'INT'}
+    if extra:
+        raise ValueError(tr(lang, 'Select matching text for these voices or use INT',
+                            'Sélectionnez les textes de ces voix ou utilisez INT') + ' — ' + ', '.join(sorted(extra)))
     if (not texts or not voices or not set(texts) <= set(report['text_langs'])
             or not set(voices) <= set(report['voice_langs']) & set(me_languages.VOICES)
             or any(t not in voices and 'INT' not in voices for t in texts)):
@@ -162,6 +166,7 @@ def cook(game, output, tools_dir, *, text_langs='', voice_langs='', chapters='al
             if action == 'stream':
                 recipe.stream(label.lower())
             elif action == 'publish':
+                recipe.remove_reports()
                 plan['files'] = len(publish(recipe.out))
             else:
                 getattr(recipe, action)()

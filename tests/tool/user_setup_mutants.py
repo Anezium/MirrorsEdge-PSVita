@@ -18,6 +18,7 @@ MUTANTS = [
     ('readback', transfer, 'local', 'if card.sha256(target) != files[name]:', 'if False:'),
     ('vdf', detect, 'libraries', "row.get('path')", "row.get('missing')"),
     ('difference', transfer, 'local', 'if not target.is_file() or card.sha256(target) != files[name]:', 'if True:'),
+    ('vpk', transfer, 'validate_vpk', "('eboot.bin', 'sce_sys/param.sfo')", "('eboot.bin',)"),
 ]
 
 

@@ -11,6 +11,10 @@ PROTECTED = {'savedata', 'save', 'trial-save', 'route-save', 'test-save', 'profi
 RESERVED = {MANIFEST, RECEIPT, 'build.manifest', 'build.receipt', 'eboot.bin', *PLAYER_FILES}
 
 
+def desktop_file(path):
+    return path.name.casefold() in ('.ds_store', 'thumbs.db')
+
+
 def protected(part):
     return part.casefold() in PROTECTED or part.casefold().endswith('.sav')
 
@@ -45,7 +49,7 @@ def inventory(root):
     for path in plain(root).rglob('*'):
         name = path.relative_to(root).as_posix()
         plain(path)
-        if name in (MANIFEST, RECEIPT):
+        if name in (MANIFEST, RECEIPT) or desktop_file(path):
             continue
         safe(name)
         if name.casefold() in seen:
@@ -82,7 +86,7 @@ def verify(root, exact=True, cancel_event=None):
         if digest(checked(root, name)) != sha:
             raise ValueError(f'SHA-256 — {name}')
     if exact:
-        actual = {plain(p).relative_to(root).as_posix() for p in root.rglob('*') if plain(p).is_file()}
+        actual = {p.relative_to(root).as_posix() for p in root.rglob('*') if plain(p).is_file() and not desktop_file(p)}
         if (actual != {*files, MANIFEST} or len({n.casefold() for n in files}) != len(files)):
             raise ValueError(f'SHA-256 — {path}')
     return files

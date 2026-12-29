@@ -132,7 +132,7 @@ def validate(game, output, lang='en', required=None):
         errors.append(f'{missing} — TdGame/Localization/*')
     if not voices:
         errors.append(f'{missing} — Maps/SP00/Tutorial_{{p,Aud}}_LOC_???.upk')
-    free = free_space(Path(output))
+    free = free_space(Path(output).expanduser())
     # Scratch estimate, including expanded packages, the PC mirror and staged output.
     needed = required if required is not None else (1 << 30) + 4 * size
     if free < needed:

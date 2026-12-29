@@ -9,6 +9,7 @@ import shutil
 
 import me_languages
 import me_unpack
+from install import RUNTIME
 from release import digest, manifest_text
 from . import ROOT
 
@@ -129,6 +130,8 @@ class Recipe:
         for stage, number in ((first, 0), (last, 2)):
             (graph / stage.name).rename(stage)
             self.bank(stage / 'audio', '--plain', graph / 'plain', '--levels', first / f'zone{number}.levels')
+        # The native boot pack covers zone 0. Arriving packages use the same stamp.
+        self.bodies(first / 'plain', (first / 'plain/me-boot.id').read_text(encoding='ascii').strip())
         self.run('me_pack_textures', first / 'scene/Edge_p.vsc', last / 'scene/Edge_Pt2.vsc')
         self.people(first / 'scene/characters', [first], 'z')
         for action in ('--shared-animations', '--edge-animations'):
@@ -163,7 +166,10 @@ class Recipe:
             shutil.copyfile(fonts / (name + '.upk'), city / 'plain' / (name + '.upk'))
         self.run('me_sp01_cook', self.data, city, '--backdrop', 'TdMainMenu', '--light', '512',
                  '--max-diffuse', '256', '--only', 'scene')
-        (city / 'tdmainmenu/E0/scene').rename(target / 'city')
+        (target / 'city').mkdir()
+        for path in (city / 'tdmainmenu/E0/scene').iterdir():
+            if path.suffix in ('.vsc', '.vsl', '.vtex') and path.is_file():
+                path.rename(target / 'city' / path.name)
         self.run('me_pack_textures', target / 'city/TdMainMenu.vsc')
         self.run('me_cook_particles', self.plain, self.game, self.out / 'particles')
         (self.out / 'particles/left.tsv').unlink(missing_ok=True)
@@ -255,3 +261,11 @@ class Recipe:
         self.run('deploy/recipes/complete', ROOT, self.out, self.game, *self.voices)
         for chapter, table in self.surveys.items():
             self.run('deploy/recipes/complete', '--chapter', chapter, self.out, *self.voices, '--survey', table)
+
+    def remove_reports(self):
+        """Run after completeness checks, preserving the deployer's runtime tables."""
+        reports = ('.csv', '.tsv', '.sha256', 'report.txt', 'sp01-characters.txt')
+        for path in self.out.rglob('*'):
+            if (path.name.endswith(reports) and path.is_file()
+                    and not RUNTIME.fullmatch(path.relative_to(self.out).as_posix())):
+                path.unlink()
