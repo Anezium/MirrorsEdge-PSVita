@@ -96,7 +96,7 @@ bool replace_file(const std::string& dir, const CheckpointBytes& bytes, std::str
     const int mk = sceIoMkdir(dir.c_str(), 0777);
     if (mk < 0 && uint32_t(mk) != sce_errno(EEXIST)) return io_failure(error, "mkdir", mk);
     const std::string temp = path + ".tmp";
-    const auto fd = sceIoOpen(temp.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0600);
+    const auto fd = sceIoOpen(temp.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, AMR_VITA_FILE_CREATE_MODE);
     if (fd < 0) return io_failure(error, "open-temp", fd);
     const CheckpointWriteOps file{
         [fd](const uint8_t* data, size_t size) { return sceIoWrite(fd, data, size); },
