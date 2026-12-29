@@ -61,12 +61,18 @@ Follow Faith from her first rooftop jump in *Edge* to the top of *The Shard* on 
 
 | Chapter | Test run | Average FPS | Frames over 50 ms |
 | :--- | :--- | ---: | ---: |
-| **Prologue — Edge** | Tool-assisted speedrun (TAS) with 8 Kickglitches, 50 s | **29.99 FPS** | 0.13% |
-| **Chapter 2 — Jacknife** | Water distortion off | **29.65 FPS** | 0.94% |
-| **Chapter 3 — Heat** | Handheld play, 374 s | **29.50 FPS** | 0.73% |
-| **Chapter 5 — New Eden** | Mall, automated run and handheld play | **29.77–29.82 FPS** | 0.59–0.61% |
+| **Prologue — The Edge** | Tool-assisted speedrun (TAS, 8 Kickglitches, 50 s) | **29.99 FPS** | 0.13% |
+| **Chapter 1 — Flight** | Full automated playthrough | **29.86 FPS** | — |
+| **Chapter 2 — Jacknife** | Full automated playthrough (water distortion off) | **29.65 FPS** | 0.94% |
+| **Chapter 3 — Heat** | Full automated playthrough / Handheld play (374 s) | **29.88 / 29.50 FPS** | 0.55% / 0.73% |
+| **Chapter 4 — Ropeburn** | Full automated playthrough | **29.90 FPS** | 0.69% |
+| **Chapter 5 — New Eden** | Full automated playthrough / Handheld play (197 s) | **29.83 / 29.82 FPS** | 0.86% / 0.61% |
+| **Chapter 6 — Pirandello Kruger** | Full automated playthrough | **29.94 FPS** | 0.38% |
+| **Chapter 7 — The Boat** | Full automated playthrough | **29.83 FPS** | 0.50% |
+| **Chapter 8 — Kate** | Full automated playthrough | **29.91 FPS** | 0.63% |
+| **Chapter 9 — The Shard** | Full automated playthrough | **29.83 FPS** | 0.72% |
 
-*Measured on physical PS Vita hardware at native 960×544. Frame rates occasionally dip in demanding water and combat scenes. The next priority is to shorten the 4–8 seconds it can take to reload after a death.*
+*Measured on physical PS Vita hardware at native 960×544 (0 VM errors across full automated campaign runs). Frame rates occasionally dip in demanding water and combat scenes. The next priority is to shorten the 4–8 seconds it can take to reload after a death.*
 
 ---
 
