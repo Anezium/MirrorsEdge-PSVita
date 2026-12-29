@@ -147,56 +147,70 @@ bool Renderer::init_particle_looks(const std::string& texture_dir, const std::ve
                     SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED,SCE_GXM_MULTISAMPLE_NONE,nullptr,s.vertex[mesh].program.gxm,&fs) < 0) return false;
     }
     if (!particle_ring_.base && !create_particle_buffers(look_quads,log)) return false;
-    const uint64_t start = sceKernelGetProcessTimeWide();
-    const auto result = preload_particle_textures(soon,
-        [&](const std::string& path) -> size_t {
-            auto& item = particle_textures_[path];
-            std::string error;
-            if (scan_vita_texture_chain(texture_dir+"/"+path,&item.header,&error)) return item.header.chain_bytes;
-            item.failed = true;
-            if (log) log(("particles: cannot scan "+path+" "+error).c_str());
-            return 0;
-        },
-        [&](size_t bytes, bool contiguous) {
-            const auto type = contiguous ? SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW
-                                         : SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW;
-            return alloc_block(&particle_texture_mem_,bytes,type,SCE_GXM_MEMORY_ATTRIB_READ,"amr_particle_tex",log);
-        },
-        [&](const std::string& path, size_t offset, size_t available) -> size_t {
-            auto& item = particle_textures_.at(path);
-            const size_t need = item.header.chain_bytes;
-            if (item.failed || !need || need > available) return 0;
-            auto* dst = static_cast<uint8_t*>(particle_texture_mem_.base)+offset;
-            TextureData data;
-            std::string error;
-            if (!read_vita_texture(texture_dir+"/"+path,&data,&error) || data.mips.empty() ||
-                !upload_texture_chain(data,item.header,dst,need,nullptr,&item.texture,path.c_str(),log)) {
-                item.texture = {};
-                if (log) log(("particles: cannot upload "+path+" "+error).c_str());
-                return 0;
-            }
-            item.offset = offset;
-            return need;
-        });
-    if (result.contiguous) stats_.user_bytes += result.reserved;
-    else stats_.cdram_bytes += result.reserved;
-    if (log) {
-        char line[208];
-        std::snprintf(line,sizeof line,"particles: %u/%u loaded, %u B used, %llu B requested, %u B %s in %.1f ms%s",
-                      unsigned(result.loaded),unsigned(soon.size()),unsigned(result.used),
-                      static_cast<unsigned long long>(result.requested),unsigned(result.reserved),
-                      result.contiguous ? "PHYCONT_NC" : "CDRAM",double(sceKernelGetProcessTimeWide()-start)/1000,
-                      result.loaded < soon.size() ? " (degraded: missing or out of room)" : "");
-        log(line);
-    }
-    if (!result.loaded) return false;
+    particle_texture_dir_ = texture_dir;
+    publish_particle_textures(soon, log);
     if (particle_half_smoke) {
-        half_smoke_.plan.reserve(quads);
         half_smoke_.ready = init_half_smoke(log);
         if (!half_smoke_.ready && log) log("particles: smoke surface unavailable, drawing full size");
     }
     s.ready = true;
     return true;
+}
+
+static size_t free_particle_video() {
+    SceKernelFreeMemorySizeInfo mem{};
+    mem.size = sizeof mem;
+    if (sceKernelGetFreeMemorySize(&mem) < 0 || mem.size_cdram <= 0) return 0;
+    return size_t(mem.size_cdram);
+}
+
+void Renderer::publish_particle_textures(const std::vector<std::string>& files, LogFn log) {
+    const uint64_t start = sceKernelGetProcessTimeWide();
+    const auto result = particle_texture_mem_.arena.preload(files, free_particle_video(),
+        [&](const std::string& path) -> size_t {
+            auto& item = particle_textures_[path];
+            if (item.texture.width || item.failed) return 0;
+            if (!item.header.levels.empty()) return item.header.chain_bytes;
+            std::string error;
+            if (scan_vita_texture_chain(particle_texture_dir_+"/"+path,&item.header,&error)) return item.header.chain_bytes;
+            item.failed = true;
+            if (log) log(("particles: cannot scan "+path+" "+error).c_str());
+            return 0;
+        },
+        [&](size_t block, size_t bytes, bool contiguous) {
+            const auto type = contiguous ? SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW
+                                         : SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW;
+            if (!alloc_block(&particle_texture_mem_.blocks[block],bytes,type,SCE_GXM_MEMORY_ATTRIB_READ,"amr_particle_tex",log)) return false;
+            if (contiguous) stats_.user_bytes += bytes;
+            else stats_.cdram_bytes += bytes;
+            return true;
+        },
+        [&](const std::string& path, size_t block, size_t offset) {
+            auto& item = particle_textures_.at(path);
+            auto* dst = static_cast<uint8_t*>(particle_texture_mem_.blocks[block].base)+offset;
+            TextureData data;
+            std::string error;
+            if (!read_vita_texture(particle_texture_dir_+"/"+path,&data,&error) || data.mips.empty() ||
+                !upload_texture_chain(data,item.header,dst,item.header.chain_bytes,nullptr,&item.texture,path.c_str(),log)) {
+                item.texture = {};
+                item.failed = true;
+                if (log) log(("particles: cannot upload "+path+" "+error).c_str());
+                return false;
+            }
+            return true;
+        });
+    if (log) {
+        size_t loaded = 0;
+        for (const auto& path : files) loaded += particle_textures_.at(path).texture.width != 0;
+        char line[240];
+        std::snprintf(line,sizeof line,"particles: %u/%u resident, %u B added, %llu B requested, +%u B %s, %u B total in %.1f ms%s",
+                      unsigned(loaded),unsigned(files.size()),unsigned(result.used),
+                      static_cast<unsigned long long>(result.requested),unsigned(result.reserved),
+                      result.contiguous ? "PHYCONT_NC" : "CDRAM",unsigned(particle_texture_mem_.arena.reserved),
+                      double(sceKernelGetProcessTimeWide()-start)/1000,
+                      loaded < files.size() ? " (degraded: missing or out of room)" : "");
+        log(line);
+    }
 }
 
 // Puts the corners of the frame where the GPU reads them. Then draw_particle_looks can go through the batches in parts.
@@ -304,6 +318,9 @@ bool Renderer::init_half_smoke(LogFn log) {
     auto& h = half_smoke_;
     if (h.target) return true;
     constexpr unsigned side = particles::HalfPlan::kSide;
+    constexpr size_t bytes = size_t(side)*side*4;
+    if (particle_video_room(free_particle_video()) < bytes) return false;
+    h.plan.reserve(quads);
     const auto find = [](const Program& p, const char* name) { return sceGxmProgramFindParameterByName(p.gxm,name); };
     if (!load_program("particle_join_v","app0:shaders",true,&h.vertex,log) || !load_program("particle_join_f","app0:shaders",false,&h.pixels[0],log) ||
         !load_program("particle_clear_f","app0:shaders",false,&h.pixels[1],log) || !create_particle_vertices(h.vertex,&h.vs)) return false;
@@ -316,7 +333,8 @@ bool Renderer::init_half_smoke(LogFn log) {
     for (int i = 0; i < 2; ++i)
         if (sceGxmShaderPatcherCreateFragmentProgram(patcher_,h.pixels[i].id,SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED,SCE_GXM_MULTISAMPLE_NONE,
                                                      nullptr,h.vertex.gxm,i ? &h.clear : &h.join) < 0) return false;
-    if (!alloc_block(&h.memory,size_t(side)*side*4,SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+    if (particle_video_room(free_particle_video()) < bytes ||
+        !alloc_block(&h.memory,bytes,SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                      SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,"me_half_smoke",log)) return false;
     std::memset(h.memory.base,0,h.memory.size);
     if (sceGxmTextureInitLinear(&h.picture,h.memory.base,SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,side,side,1) < 0 ||
@@ -467,7 +485,7 @@ particles::VisualView Renderer::particle_view(const Camera& c) const {
 
 void Renderer::prepare_particle_textures(const particles::VisualFrame& frame) {
 #ifdef ME_VITA
-    // Chapter pictures are immutable. A missing batch stays absent.
+    // Only a level publication may add pictures. A miss here skips the batch.
     (void)frame;
 #else
     // Keep in-flight textures pinned as well. Admit the textures most
@@ -507,13 +525,13 @@ void Renderer::admit_particle_texture(const std::string& relative_path) {
         if (log_) log_(("render: particle texture exceeds the arena: " + path).c_str());
         return;
     }
-    if (!particle_texture_mem_.base) {
-        if (!alloc_block(&particle_texture_mem_,texture_bytes,SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+    if (!particle_texture_mem_.cache.base) {
+        if (!alloc_block(&particle_texture_mem_.cache,texture_bytes,SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                          SCE_GXM_MEMORY_ATTRIB_READ,"amr_particle_tex",log_)) {
             item.failed = true;
             return;
         }
-        stats_.cdram_bytes += particle_texture_mem_.size;
+        stats_.cdram_bytes += particle_texture_mem_.cache.size;
     }
 
     auto& resident = particle_resident_;
@@ -539,7 +557,7 @@ void Renderer::admit_particle_texture(const std::string& relative_path) {
         }
         if (hole || texture_bytes-offset >= need) {
             TextureData data;
-            auto* dst = static_cast<uint8_t*>(particle_texture_mem_.base)+offset;
+            auto* dst = static_cast<uint8_t*>(particle_texture_mem_.cache.base)+offset;
             if (!read_vita_texture(path,&data,&error) || data.mips.empty() ||
                 !upload_texture_chain(data,item.header,dst,need,nullptr,&item.texture,path.c_str(),log_)) {
                 item.failed = true;

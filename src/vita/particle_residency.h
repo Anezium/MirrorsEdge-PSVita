@@ -1,14 +1,20 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
+
+#include "vita/level_resident.h"
 
 namespace amr::vita {
 
-// The memory blocks of both candidate pools take whole 256 KiB pages.
-// The caller supplies distinct paths in a stable order (ParticleLife::picture_files).
-constexpr size_t particle_page_bytes = 256 * 1024;
-constexpr size_t particle_arena_limit = 4 * 1024 * 1024;
+constexpr size_t particle_page_bytes = levels::MiB / 4;
+constexpr size_t particle_arena_limit = 4 * levels::MiB;
+
+inline size_t particle_video_room(size_t available) {
+    return levels::level_video_limit(available, particle_arena_limit);
+}
 
 struct ParticleResidency {
     uint64_t requested = 0;
@@ -16,30 +22,76 @@ struct ParticleResidency {
     bool contiguous = false;
 };
 
-// Scan each header once. A failed transfer leaves the space for the next
-// picture. Never evict a picture or retry a read during submission.
-template<class Files, class Scan, class Allocate, class Upload>
-ParticleResidency preload_particle_textures(const Files& files, Scan scan, Allocate allocate, Upload upload) {
-    ParticleResidency result;
-    for (const auto& file : files) result.requested += scan(file);
-    const size_t bounded = result.requested > particle_arena_limit ? particle_arena_limit : size_t(result.requested);
-    size_t bytes = (bounded + particle_page_bytes - 1) / particle_page_bytes * particle_page_bytes;
-    for (; bytes; bytes -= particle_page_bytes) {
-        if (allocate(bytes, false)) break;
-        if (allocate(bytes, true)) {
-            result.contiguous = true;
-            break;
+// One new block at most per publication. Existing pictures stay at their
+// GPU addresses. The limit includes unused tails and PHYCONT padding.
+struct ParticleArena {
+    static constexpr size_t capacity = particle_arena_limit / particle_page_bytes;
+    struct Block { size_t size = 0, used = 0; };
+    std::array<Block, capacity> blocks{};
+    size_t count = 0, reserved = 0;
+
+    template<class Allocate>
+    void grow(uint64_t request, size_t free_video, Allocate allocate, ParticleResidency& result) {
+        const size_t room = particle_arena_limit - reserved;
+        const size_t bounded = request > room ? room : size_t(request);
+        const size_t video = particle_video_room(free_video);
+        size_t last_phy = 0;
+        for (size_t bytes = (bounded + particle_page_bytes - 1) / particle_page_bytes * particle_page_bytes;
+             bytes; bytes -= particle_page_bytes) {
+            if (bytes <= video && allocate(count, bytes, false)) {
+                result.reserved = bytes;
+                break;
+            }
+            const size_t phy = (bytes + levels::MiB - 1) / levels::MiB * levels::MiB;
+            if (phy > room || phy == last_phy) continue;
+            last_phy = phy;
+            if (allocate(count, phy, true)) {
+                result.reserved = phy;
+                result.contiguous = true;
+                break;
+            }
+        }
+        if (result.reserved) {
+            blocks[count++].size = result.reserved;
+            reserved += result.reserved;
         }
     }
-    result.reserved = bytes;
-    for (const auto& file : files) {
-        if (result.used == bytes) break;
-        const size_t written = upload(file, result.used, bytes - result.used);
-        if (!written) continue;
-        result.used += written;
-        ++result.loaded;
+
+    // Distinct files from ParticleLife::picture_files. Scan returns zero
+    // for resident or failed entries. Never read a payload that cannot fit.
+    template<class Files, class Scan, class Allocate, class Upload>
+    ParticleResidency preload(const Files& files, size_t free_video, Scan scan, Allocate allocate, Upload upload) {
+        ParticleResidency result;
+        struct Pending { size_t index, bytes; };
+        std::vector<Pending> pending;
+        uint64_t extra = 0;
+        const auto place = [&](size_t i, size_t bytes) {
+            for (size_t b = 0; b < count; ++b) {
+                auto& block = blocks[b];
+                if (bytes > block.size - block.used) continue;
+                if (upload(files[i], b, block.used)) {
+                    block.used += bytes;
+                    result.used += bytes;
+                    ++result.loaded;
+                }
+                return true; // attempted once even if the transfer failed
+            }
+            return false;
+        };
+        for (size_t i = 0; i < files.size(); ++i) {
+            const size_t bytes = scan(files[i]);
+            result.requested += bytes;
+            if (bytes && !place(i, bytes)) {
+                pending.push_back({i, bytes});
+                extra += bytes;
+            }
+        }
+        if (extra) {
+            grow(extra, free_video, allocate, result);
+            for (const auto& file : pending) place(file.index, file.bytes);
+        }
+        return result;
     }
-    return result;
-}
+};
 
 } // namespace amr::vita

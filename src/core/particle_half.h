@@ -34,14 +34,6 @@ struct HalfPlan {
     std::vector<Span> taken;
     std::vector<ParticleVertex> sorted;
 
-    void reserve(size_t quads) {
-        parts.reserve(kMost);
-        taken.reserve(quads);
-        sorted.reserve(quads*4);
-        sprites_.reserve(quads);
-        rows_.reserve(kMost);
-        rows_before_.reserve(kMost);
-    }
     void make(const VisualFrame& frame, const VisualView& view);
 
 private:
@@ -139,10 +131,7 @@ inline void HalfPlan::make(const VisualFrame& frame, const VisualView& v) {
             sprites_.push_back(s);
         }
         if (covered < kFew*v.width*v.height) continue;
-        // The original quad index breaks ties in input order without a temporary buffer.
-        std::sort(sprites_.begin(),sprites_.end(),[](const Sprite& a, const Sprite& c) {
-            return a.depth == c.depth ? a.quad < c.quad : a.depth > c.depth;
-        });
+        std::stable_sort(sprites_.begin(),sprites_.end(),[](const Sprite& a, const Sprite& c) { return a.depth > c.depth; });
         const size_t kept = parts.size();
         rows_before_ = rows_;
         const int used = used_;

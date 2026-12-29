@@ -27,6 +27,7 @@
 #include "core/thread_layout.h"
 #include "core/me_world.h"
 #include "core/particle_life.h"
+#include "vita/particle_pictures.h"
 #include "core/particle_look.h"
 #include "core/perf.h"
 #include "core/spawn_cost.h"
@@ -414,6 +415,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                  (unsigned long long)seen.no_material, (unsigned long long)seen.no_texture,
                  seen.lacks() ? seen.first.c_str() : "-");
     };
+    bool draw_effects = false;
     unsigned published_frame = 0;
     std::function<void()> settle_draw = [] {};  // until the render thread is idle
     auto publish_levels = [&](unsigned frame, uint64_t tick) {
@@ -500,6 +502,16 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         const auto commit_time = ThreadMark::now();
         const auto commit_waits = take_lock_waits();
         if (resident.generation() != before || from != zone) {
+            // settle_draw() joined the render owner before the level update.
+            // Append pictures of newly decoded templates before submission.
+            if (draw_effects) {
+                try {
+                    if (auto* life = story.scene.world.particle_life())
+                        renderer.publish_particle_textures(particle_pictures(*life, story.scene.world.linker()), log);
+                } catch (const std::bad_alloc&) {
+                    log_line(log, "particles: out of memory publishing zone, keeping resident pictures");
+                }
+            }
             published_frame = frame;
             log_materials(from);
             renderer.mark_publication(from, zone);
@@ -537,7 +549,6 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     };
     std::vector<particles::VisualCommand> effect_commands;
     particles::VisualFrame effect_frame;
-    bool draw_effects = false;
     const auto particle_world = [&]() -> World& {
         return options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world;
     };
@@ -634,7 +645,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         // skin, level pools and the initial publication, before the first frame.
         try {
             if (auto* life = particle_world().particle_life(); life && particles::looks().size()) {
-                draw_effects = renderer.init_particle_looks(AMR_VITA_DATA_ROOT "/particles/textures", life->picture_files(), log);
+                draw_effects = renderer.init_particle_looks(AMR_VITA_DATA_ROOT "/particles/textures",
+                                                            particle_pictures(*life, particle_world().linker()), log);
                 if (!draw_effects) log_line(log, "%s particles are not drawn: %s", live_tag, renderer.error());
             }
         } catch (const std::bad_alloc&) {
