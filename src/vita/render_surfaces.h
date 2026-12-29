@@ -36,19 +36,15 @@ void trim_distortion(Draws& draws, Visible visible) {
 }
 
 // Each writer owns the two intermediate colours and every field until its
-// final fragment notification. Allocate a second set only on actual overlap.
+// final fragment notification. Publication provides a spare if memory permits.
 struct DistortionBanks {
     unsigned reader[2]{};
-    bool attempted = false, spare = false;
+    bool spare = false;
 
-    template<class Allocate, class Wait>
-    unsigned acquire(unsigned serial, unsigned completed, Allocate allocate, Wait wait) {
+    template<class Wait>
+    unsigned acquire(unsigned serial, unsigned completed, Wait wait) {
         unsigned bank = 0;
         if (reader[0] > completed) {
-            if (!attempted) {
-                attempted = true;
-                spare = allocate();
-            }
             if (spare && reader[1] < reader[0]) bank = 1;
             if (reader[bank] > completed) wait(reader[bank]);
         }

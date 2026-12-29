@@ -35,6 +35,8 @@ bool Renderer::create_water(LogFn log) {
     sum.colorSrc = sum.colorDst = sum.alphaSrc = sum.alphaDst = SCE_GXM_BLEND_FACTOR_ONE;
     const char* images[] = {"foam","maskE","maskC","maskB","maskA"};
     const char* pans[] = {"uFirst","uSecond","uE","uC","uB","uA"};
+    for (int i = 0; i < 6; ++i)
+        if (!(p.pan[i] = vs(pans[i]))) return false;
     for (int pass = 0; pass < 2; ++pass) {
         auto& f = p.fragment[pass];
         if (!load_program(pass ? "tex_water_distort_f" : "tex_water_f", "app0:shaders", false, &f, log)) return false;
@@ -46,8 +48,6 @@ bool Renderer::create_water(LogFn log) {
             if (!sampler) return false;
             p.unit[pass][i] = sceGxmProgramParameterGetResourceIndex(sampler);
         }
-        for (int i = pass*2; i < 6; ++i)
-            if (!(p.pan[pass][i] = pass ? find(pans[i]) : vs(pans[i]))) return false;
         const auto format = pass ? SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4 : SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED;
         if (sceGxmShaderPatcherCreateFragmentProgram(patcher_,f.id,format,SCE_GXM_MULTISAMPLE_NONE,
                                                     pass ? &sum : nullptr,p.vertex.gxm,&p.fs[pass]) < 0) return false;
@@ -78,7 +78,7 @@ bool Renderer::bind_water(const SceneMaterial& material, const float* wvp, const
     for (int i = int(displace); i < 5; ++i)
         sceGxmSetFragmentTexture(context_,p.unit[displace][i],&textures_[size_t(sheet.image[i])].gxm);
     for (int i = int(displace)*2; i < 6; ++i)
-        sceGxmSetUniformDataF(displace ? fs : vs,p.pan[displace][i],0,4,sheet.at(i,float(surface_time_)).data());
+        sceGxmSetUniformDataF(vs,p.pan[i],0,4,sheet.at(i,float(surface_time_)).data());
     sceGxmSetUniformDataF(fs,p.opacity[displace],0,1,&opacity);
     if (!displace) {
         const float color[] = {sheet.color[0],sheet.color[1],sheet.color[2],exposure_};
@@ -145,13 +145,15 @@ bool Renderer::surface_visible(size_t index, int mover, const float* wvp) {
     return scene_bounds_visible(box, moved);
 }
 
-// The two additional scenes are made only after the first visible displacement field.
+// Load on material publication. Only a visible field submits the two extra scenes.
 // A separate render target leaves the ordinary world's scenesPerFrame and memory unchanged.
 bool Renderer::create_distortion() {
     auto& d=bend_;
     if (d.attempted) return d.target!=nullptr;
     d.attempted=true;
-    if (!load_program("distort_add_f","app0:shaders",false,&d.add,log_) ||
+    if (!load_program("distort_add_v","app0:shaders",true,&d.vertex,log_) ||
+        !load_program("particle_clear_f","app0:shaders",false,&d.zero,log_) ||
+        !load_program("distort_add_f","app0:shaders",false,&d.add,log_) ||
         !load_program("distort_apply_f","app0:shaders",false,&d.apply,log_)) return false;
     const auto sampler=[](const Program& prog,const char* name,unsigned& unit){
         const auto* p=sceGxmProgramFindParameterByName(prog.gxm,name);
@@ -159,16 +161,35 @@ bool Renderer::create_distortion() {
         unit=sceGxmProgramParameterGetResourceIndex(p);
         return true;
     };
-    d.uv=sceGxmProgramFindParameterByName(d.add.gxm,"uField");
+    const auto vs=[&](const char* name){ return sceGxmProgramFindParameterByName(d.vertex.gxm,name); };
+    const auto* position=vs("aPosition");
+    const auto* texcoord=vs("aTexcoord");
+    d.matrix=vs("wvp");
+    d.uv=vs("uField");
     d.scale=sceGxmProgramFindParameterByName(d.add.gxm,"uScale");
-    if (!d.uv || !d.scale || !sampler(d.add,"field",d.field) || !sampler(d.apply,"scene",d.scene) ||
+    if (!position || !texcoord || !d.matrix || !d.uv || !d.scale || !sampler(d.add,"field",d.field) || !sampler(d.apply,"scene",d.scene) ||
         !sampler(d.apply,"offsets",d.offsets)) return false;
+    SceGxmVertexAttribute attrs[2]{};
+    attrs[0].regIndex=sceGxmProgramParameterGetResourceIndex(position);
+    attrs[0].offset=offsetof(SceneVertex,x);
+    attrs[0].format=SCE_GXM_ATTRIBUTE_FORMAT_F32;
+    attrs[0].componentCount=3;
+    attrs[1].regIndex=sceGxmProgramParameterGetResourceIndex(texcoord);
+    attrs[1].offset=offsetof(SceneVertex,u);
+    attrs[1].format=SCE_GXM_ATTRIBUTE_FORMAT_F16;
+    attrs[1].componentCount=2;
+    SceGxmVertexStream stream{};
+    stream.stride=sizeof(SceneVertex);
+    stream.indexSource=SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    if (sceGxmShaderPatcherCreateVertexProgram(patcher_,d.vertex.id,attrs,2,&stream,1,&d.vs)<0) return false;
     SceGxmBlendInfo blend{};
     blend.colorMask=SCE_GXM_COLOR_MASK_ALL;
     blend.colorFunc=blend.alphaFunc=SCE_GXM_BLEND_FUNC_ADD;
     blend.colorSrc=blend.colorDst=blend.alphaSrc=blend.alphaDst=SCE_GXM_BLEND_FACTOR_ONE;
     if (sceGxmShaderPatcherCreateFragmentProgram(patcher_,d.add.id,SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
-            SCE_GXM_MULTISAMPLE_NONE,&blend,prog_tex_v_.gxm,&d.accumulate)<0 ||
+            SCE_GXM_MULTISAMPLE_NONE,&blend,d.vertex.gxm,&d.accumulate)<0 ||
+        sceGxmShaderPatcherCreateFragmentProgram(patcher_,d.zero.id,SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED,
+            SCE_GXM_MULTISAMPLE_NONE,nullptr,prog_tex_v_.gxm,&d.clear)<0 ||
         sceGxmShaderPatcherCreateFragmentProgram(patcher_,d.apply.id,SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
             SCE_GXM_MULTISAMPLE_NONE,nullptr,prog_tex_v_.gxm,&d.resolve)<0) return false;
     if (!create_distortion_bank(d.bank[0])) {
@@ -251,12 +272,9 @@ void Renderer::draw_distortion(const std::vector<SceneDraw>& draws,const Camera&
     auto read_only = depth;
     sceGxmDepthStencilSurfaceSetForceStoreMode(&read_only, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
     begin(d.target,&bank.sum.color,&read_only);
-    bind_material_fragment(0,false);
-    const float zero[4]={};
-    set_fragment_tint(zero);
-    sceGxmSetFragmentTexture(context_,texture_unit_,&white_texture_);
+    // The smoke clear also writes four zero bytes, without a sampler or a tint.
+    sceGxmSetFragmentProgram(context_,d.clear);
     quad();
-    sceGxmSetFragmentProgram(context_,d.accumulate);
     // The selected bank has retired. Only adjacent draws with the same
     // field can reuse its sampler and constants. Movers only change the VP.
     const SurfaceEffect* bound = nullptr;
@@ -273,7 +291,8 @@ void Renderer::draw_distortion(const std::vector<SceneDraw>& draws,const Camera&
             previous_mover = -2;
             if (!bind_water(*mat, wvp, delta, camera, true)) continue;
         } else if (!same_field(bound, effect, d.draws.size())) {
-            sceGxmSetVertexProgram(context_, vertex_program_);
+            sceGxmSetVertexProgram(context_, d.vs);
+            previous_mover = -2;  // A new field also changes vertex uniforms.
             sceGxmSetFragmentProgram(context_, d.accumulate);
             bound = nullptr;
             unsigned i=0;
@@ -296,7 +315,6 @@ void Renderer::draw_distortion(const std::vector<SceneDraw>& draws,const Camera&
             sceGxmSetFragmentTexture(context_,d.field,&field);
             void* buffer=nullptr;
             if (sceGxmReserveFragmentDefaultUniformBuffer(context_,&buffer)<0 || !buffer) continue;
-            sceGxmSetUniformDataF(buffer,d.uv,0,4,effect.sample(surface_time_).data());
             sceGxmSetUniformDataF(buffer,d.scale,0,1,&effect.scale);
             ++surface_counts_.field_binds;
         }
@@ -304,8 +322,12 @@ void Renderer::draw_distortion(const std::vector<SceneDraw>& draws,const Camera&
         if (!effect.water && entry.mover != previous_mover) {
             float moved[16];
             if (entry.mover>=0) scene_matrix_multiply(wvp,tables_.movers()[size_t(entry.mover)].delta,moved);
-            previous_mover = set_vertex_matrix(entry.mover>=0 ? moved : wvp) ? entry.mover : -2;
-            if (previous_mover != -2) ++surface_counts_.matrices;
+            void* buffer=nullptr;
+            if (sceGxmReserveVertexDefaultUniformBuffer(context_,&buffer)<0 || !buffer) continue;
+            sceGxmSetUniformDataF(buffer,d.matrix,0,16,entry.mover>=0 ? moved : wvp);
+            sceGxmSetUniformDataF(buffer,d.uv,0,4,effect.sample(surface_time_).data());
+            previous_mover = entry.mover;
+            ++surface_counts_.matrices;
         }
         sceGxmSetCullMode(context_,mat->flags & kMaterialTwoSided ? SCE_GXM_CULL_NONE : front);
         sceGxmSetVertexStream(context_,0,static_cast<uint8_t*>(vertex_base_)+size_t(draw.first_vertex)*sizeof(SceneVertex));
@@ -335,9 +357,10 @@ void Renderer::release_surfaces() {
         std::free(p->data);
     }
     water_ = {};
-    for (auto* fs : {d.accumulate,d.resolve}) if (fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_,fs);
+    if (d.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_,d.vs);
+    for (auto* fs : {d.accumulate,d.resolve,d.clear}) if (fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_,fs);
     for (auto& m : motion_) if (m.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_,m.vs);
-    for (auto* p : {&motion_[0].program,&motion_[1].program,&d.add,&d.apply}) {
+    for (auto* p : {&motion_[0].program,&motion_[1].program,&d.vertex,&d.add,&d.apply,&d.zero}) {
         if (p->id) sceGxmShaderPatcherUnregisterProgram(patcher_,p->id);
         std::free(p->data);
     }

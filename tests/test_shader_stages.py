@@ -52,7 +52,10 @@ class ShaderStages(unittest.TestCase):
             self.assertIn(f"uv{layer} = {stream} * u{layer}.xy + u{layer}.zw", vertex)
             self.assertIn(f"uv{layer} : TEXCOORD{i}", fragment)
             self.assertIn(f"tex2D({sampler},uv{layer})", fragment)
-        self.assertIn("discard", (SHADERS / "tex_water_distort_f.cg").read_text())
+        bend = (SHADERS / "tex_water_distort_f.cg").read_text()
+        for i, layer in enumerate("ECBA", 4):
+            self.assertIn(f"uv{layer} : TEXCOORD{i}", bend)
+            self.assertIn(f"tex2D(mask{layer},uv{layer})", bend)
 
     def test_paint_cube(self):
         sys.path.insert(0, str(ROOT / "tools"))

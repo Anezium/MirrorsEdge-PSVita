@@ -1515,7 +1515,7 @@ private:
         SceGxmVertexProgram* vs = nullptr;
         SceGxmFragmentProgram* fs[2]{};
         const SceGxmProgramParameter *matrix = nullptr, *eye = nullptr, *color = nullptr;
-        const SceGxmProgramParameter *pan[2][6]{}, *opacity[2]{};
+        const SceGxmProgramParameter *pan[6]{}, *opacity[2]{};
         unsigned unit[2][5]{};
     } water_;
     bool create_water(LogFn log);
@@ -1529,9 +1529,10 @@ private:
     bool create_motion(LogFn log);
     void move_surface(MotionUniforms& last, const SurfaceMotion& motion, bool vertex, float emission, const float* wvp, int mover);
     struct DistortionPass {
-        Program add, apply;
-        SceGxmFragmentProgram *accumulate=nullptr, *resolve=nullptr;
-        const SceGxmProgramParameter *uv=nullptr, *scale=nullptr;
+        Program vertex, add, apply, zero;
+        SceGxmVertexProgram* vs=nullptr;
+        SceGxmFragmentProgram *accumulate=nullptr, *resolve=nullptr, *clear=nullptr;
+        const SceGxmProgramParameter *matrix=nullptr, *uv=nullptr, *scale=nullptr;
         unsigned field=0, scene=0, offsets=0;
         struct Target {
             MemBlock block;
