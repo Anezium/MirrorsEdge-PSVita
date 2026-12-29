@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 195)
+## Optimisations (`perf`, 196)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -151,6 +151,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Run the hot Core operators inside the interpreter](perf-vm-inline-operators.md) | engine | host-proven | A script expression such as `a * b` or `x < y` went through an indirect native call. |
 | [Scan movers in 64-byte rows and share their common pose words](perf-mover-rows.md) | engine | host-proven | The Office has 221 moving meshes. |
 | [Select performance comparisons at boot](perf-boot-experiments.md) | engine | host-proven | Separate Vita builds make it difficult to isolate individual changes on the same route. |
+| [Share HUD and shot storage before allocating streamed level pools](perf-pre-pool-storage.md) | engine | host-proven | The measured Mall budget with shot marks enabled could not admit the sRGB level pools and worker stacks. |
 | [Share one mover list between the casts of a native probe](perf-probe-mover-batch.md) | engine | host-proven | A ledge probe, two hands on a wall or a bot's test of a point cast several times in a few units. |
 | [Skin characters on the CPU with NEON and several threads](perf-cpu-skinning.md) | engine | host-proven | The skinning of eight characters took 10.88 ms of a 28.39 ms frame on the Vita (Alice L1, 2aec9bc9). |
 | [Skin story characters from one 32-byte vertex](perf-skin-lines.md) | engine | vita-measured | With three guards in view, skinning took 25.6 ms per frame on the Vita (median, E3, 22 December, no switch) against 7.2 ms with none. |
