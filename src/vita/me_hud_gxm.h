@@ -42,7 +42,7 @@ public:
     MeHudGxm& operator=(const MeHudGxm&) = delete;
 
 #ifdef __vita__
-    bool init(const Renderer& renderer);
+    bool init(const Renderer& renderer, bool streamed = false);
     int draw_frame(const Renderer& renderer) const;
 #else
     bool init();
@@ -56,7 +56,7 @@ public:
     bool update_textured(const MeHudSprite* sprites, size_t count);
 
     // Loads MEUI1 metadata everywhere. On Vita the companion VTX1 base levels
-    // are uploaded to one CDRAM block; a missing or malformed pack leaves the
+    // share the HUD and video blocks. A missing or malformed pack leaves the
     // legacy vector-only path fully intact.
     bool load_ui_pack(const std::string& directory);
     static bool read_ui_base(const std::string& directory, const MeUiTextureDesc& desc,
@@ -88,6 +88,7 @@ private:
     std::string ui_error_;
 #ifdef __vita__
     SceneVertex* first_bank_ = nullptr;
+    uint8_t* pages_ = nullptr;  // tail of block_, after every vertex bank
     const Renderer* renderer_ = nullptr;
     int block_ = -1;
     int ui_block_ = -1;

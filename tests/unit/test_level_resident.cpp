@@ -1,5 +1,6 @@
 #include "core/me_campaign.h"
 #include "vita/level_resident.h"
+#include "vita/pre_pool.h"
 #include "vita/me_level_display.h"
 #include "vita/me_scene_material.h"
 #include "vita/scene_batch.h"
@@ -309,6 +310,22 @@ TEST(me_stream_partial_light_page_uses_both_remaining_banks) {
         CHECK_EQ(memory.available(Memory::Contiguous), MiB);
         CHECK_EQ(memory.available(Memory::User), spill ? p.free[2].front() - 54165504u : 483328u);
         if (video == bloom) CHECK_EQ(memory.available(Memory::Video) - objectives_video, 2u*MiB);
+    }
+    // Same spans with the measured marks-on budget, including the three
+    // worker stacks. Also check the conservative whole-MiB projection.
+    for (bool exact : {false, true}) {
+        const auto sheets = MarkSheets::plan(349184, 10912);
+        const uint32_t saved = surface_bytes(349184, true) + surface_bytes(10912, true) - surface_bytes(sheets.bytes, true);
+        LevelBudget packed;
+        packed.free[0] = {80740352u + uint32_t(HudPages::capacity) + (exact ? saved : 0)};
+        packed.free[1] = {26 * MiB};
+        packed.free[2] = {53477376u + (exact ? uint32_t(2 * depth_bytes(960, 544) - HudPages::capacity) : MiB)};
+        BudgetAllocator memory(packed);
+        Pools pools(memory);
+        CHECK(admit(h, packed, memory, pools, nullptr, &d));
+        CHECK_EQ(memory.available(Memory::Video) - objectives_video, 2 * MiB);
+        CHECK_EQ(memory.available(Memory::Contiguous), MiB);
+        CHECK_EQ(memory.available(Memory::User), exact ? 2572288u : 360448u);
     }
     // A LOD from another set crosses the proposed boundary. Neither
     // stream can be split, even though the sum of the free bytes fits.

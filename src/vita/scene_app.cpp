@@ -556,7 +556,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         if (scripted || options.qualification ||
             (!streamed && !live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved))) return 1;
         const auto hud_start = now_us();
-        if (!hud || !options.me_audio || !hud_stream.init(renderer) || !hud_stream.sync(*hud)) {
+        if (!hud || !options.me_audio || !hud_stream.init(renderer, streamed) || !hud_stream.sync(*hud)) {
             log_line(log, "%s HUD init failed", live_tag);
             return 1;
         }

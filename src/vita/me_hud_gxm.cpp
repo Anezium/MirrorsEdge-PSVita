@@ -12,6 +12,7 @@
 #include "core/gxm_swizzle.h"
 #include "core/vita_paths.h"
 #include "vita/gpu_small.h"
+#include "vita/pre_pool.h"
 #include "vita/render.h"
 #endif
 
@@ -121,24 +122,31 @@ bool upload_ui_base(const TextureMip& mip, uint8_t container_format, void* dst,
 
 }  // namespace
 
-bool MeHudGxm::init(const Renderer& renderer) {
+bool MeHudGxm::init(const Renderer& renderer, bool streamed) {
     if (vertices_) return renderer_ == &renderer;
     const auto r = renderer.me_hud_resources();
     if (!r.context || !r.vertex || !r.blend || !r.indices || !r.wvp || !r.tint || !r.cutoff)
         return false;
-    const size_t bytes = ((max_quads * 4 * sizeof(SceneVertex) + 4095) & ~size_t(4095))
+    const size_t banks = ((max_quads * 4 * sizeof(SceneVertex) + 4095) & ~size_t(4095))
                          * PipelineSerial::banks(renderer.pipelined());
-    const int uid = sceKernelAllocMemBlock("me_hud", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
-                                           bytes, nullptr);
-    if (uid < 0) return false;
-    void* base = nullptr;
-    if (sceKernelGetMemBlockBase(uid, &base) < 0 ||
-        sceGxmMapMemory(base, bytes, SCE_GXM_MEMORY_ATTRIB_READ) < 0) {
-        sceKernelFreeMemBlock(uid);
-        return false;
-    }
-    block_ = uid;
-    first_bank_ = vertices_ = static_cast<SceneVertex*>(base);
+    const auto allocate = [&](bool with_pages) {
+        const size_t bytes = banks + (with_pages ? HudPages::capacity : 0);
+        const int uid = sceKernelAllocMemBlock("me_hud", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                                               bytes, nullptr);
+        if (uid < 0) return false;
+        void* base = nullptr;
+        if (sceKernelGetMemBlockBase(uid, &base) < 0 ||
+            sceGxmMapMemory(base, bytes, SCE_GXM_MEMORY_ATTRIB_READ) < 0) {
+            sceKernelFreeMemBlock(uid);
+            return false;
+        }
+        block_ = uid;
+        first_bank_ = vertices_ = static_cast<SceneVertex*>(base);
+        pages_ = with_pages ? static_cast<uint8_t*>(base) + banks : nullptr;
+        return true;
+    };
+    // A fragmented USER bank can still take the original vertex-only block.
+    if (!(streamed && allocate(true)) && !allocate(false)) return false;
     renderer_ = &renderer;
 #else
 bool MeHudGxm::init() {
@@ -418,7 +426,8 @@ bool MeHudGxm::load_ui_pack(const std::string& directory) {
     }
 
     size_t total = 16;
-    constexpr size_t limit = 32u * 1024 * 1024;  // entire CDRAM
+    HudPages pages;
+    constexpr size_t limit = 32u * 1024 * 1024;  // bound the whole pack before splitting
     for (const auto& desc : candidate.textures()) {
         const auto size = vita_texture_level_bytes(desc.container_format, desc.width, desc.height);
         if (!size || size > limit - total) {
@@ -426,9 +435,11 @@ bool MeHudGxm::load_ui_pack(const std::string& directory) {
             return false;
         }
         total += align_up(uint32_t(size), 16);
+        if (pages_) pages.take(size);
     }
 
-    const uint32_t bytes = align_up(uint32_t(total), 256u * 1024u);
+    total -= pages.used;
+    const uint32_t bytes = align_up(uint32_t(total), HudPages::page);
     const int uid = sceKernelAllocMemBlock("me_hud_ui", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                                            bytes, nullptr);
     if (uid < 0) {
@@ -450,10 +461,15 @@ bool MeHudGxm::load_ui_pack(const std::string& directory) {
 
     uint8_t* cursor = static_cast<uint8_t*>(base);
     uint8_t* const end = cursor + total;
+    pages = {};
     for (const auto& desc : candidate.textures()) {
         TextureMip mip;
+        const size_t size = vita_texture_level_bytes(desc.container_format, desc.width, desc.height);
+        const size_t offset = pages.used;
+        const bool shared = pages_ && pages.take(size);
+        auto* dst = shared ? pages_ + offset : cursor;
         if (!read_ui_base(directory, desc, mip, error) ||
-            !upload_ui_base(mip, desc.container_format, cursor, size_t(end - cursor),
+            !upload_ui_base(mip, desc.container_format, dst, shared ? size : size_t(end - cursor),
                             &ui_textures_[desc.id], &error)) {
             ui_error_ = desc.file + ": " + error;
             const std::string kept = ui_error_;
@@ -462,7 +478,7 @@ bool MeHudGxm::load_ui_pack(const std::string& directory) {
             return false;
         }
         ui_texture_valid_[desc.id] = 1;
-        cursor += align_up(uint32_t(mip.data.size()), 16);
+        if (!shared) cursor += align_up(uint32_t(size), 16);
     }
     ui_pack_ = std::move(candidate);
     ui_pack_loaded_ = true;
@@ -520,6 +536,7 @@ void MeHudGxm::shutdown() {
     if (r.context && !r.retired) sceGxmFinish(r.context);
     sceGxmUnmapMemory(first_bank_);
     first_bank_ = nullptr;
+    pages_ = nullptr;
     sceKernelFreeMemBlock(block_);
     renderer_ = nullptr;
     block_ = -1;

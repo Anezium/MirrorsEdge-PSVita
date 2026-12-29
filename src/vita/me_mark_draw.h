@@ -28,6 +28,7 @@ class MeMarkDraw {
 public:
     // Corners of one picture, three a triangle. The newest marks come first when there are more.
     static constexpr size_t kCorners = 4096;
+    static constexpr size_t kMaxShines = kCorners / 3;  // every visible mark has at least one triangle
 
     // marks.tsv: `sheet`, the cells of a row, 1 when it brightens; `shines`, the cells of a row of the other sheet and its
     // light; then the path of a material and its cell, and the power of one that shines.

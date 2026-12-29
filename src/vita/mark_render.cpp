@@ -6,17 +6,14 @@
 
 #include "vita/decal.h"
 #include "vita/me_mark_draw.h"
+#include "vita/pre_pool.h"
 
 namespace amr::vita {
-namespace {
-size_t padded(size_t n) { return (n + 15) & ~size_t{15}; }
-}  // namespace
 
 bool Renderer::upload_marks(const std::string& texture_dir, const MeMarkDraw& marks, LogFn log) {
     reset_marks();
     const bool brightens = marks.brightens();
     if (!decal_light_[brightens].fs || !vertex_program_vc_) return false;
-    const size_t bank = padded(MeMarkDraw::kCorners * sizeof(SceneVertex));
     const std::string file = texture_dir + "/marks.vtex";
     VitaTextureChain chain;
     TextureData data;
@@ -26,27 +23,53 @@ bool Renderer::upload_marks(const std::string& texture_dir, const MeMarkDraw& ma
         if (log) log(("render: marks: " + why).c_str());
         return false;
     }
-    if (!alloc_block(&mark_mem_, 2 * bank + MeMarkDraw::kCorners * sizeof(uint16_t), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
-                     SCE_GXM_MEMORY_ATTRIB_READ, "amr_marks", log)) return false;
-    stats_.user_bytes += mark_mem_.size;
-    if (!alloc_block(&mark_tex_mem_, padded(chain.chain_bytes), SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, SCE_GXM_MEMORY_ATTRIB_READ, "amr_marks_tex", log)) {
-        reset_marks();
-        return false;
+    auto* base = mark_space_;
+    if (!base) {
+        if (!alloc_block(&mark_mem_, MarkSpace::bytes, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                         SCE_GXM_MEMORY_ATTRIB_READ, "amr_marks", log)) return false;
+        stats_.user_bytes += mark_mem_.size;
+        base = static_cast<uint8_t*>(mark_mem_.base);
     }
-    stats_.cdram_bytes += mark_tex_mem_.size;
-    if (!upload_texture_chain(data, chain, static_cast<uint8_t*>(mark_tex_mem_.base), mark_tex_mem_.size, &used, &mark_texture_, "marks", log)) {
-        reset_marks();
-        return false;
+    const std::string light_file = texture_dir + "/shines.vtex";
+    VitaTextureChain light;
+    const bool wants_light = marks.shine_gain() > 0;
+    const bool found = wants_light && (added_[2].fs || create_light_shaders(log)) &&
+                       scan_vita_texture_chain(light_file, &light, &why);
+    auto plan = MarkSheets::plan(chain.chain_bytes, found ? light.chain_bytes : 0);
+    const auto take = [&](MemBlock& block, size_t bytes) {
+        return alloc_block(&block, bytes, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                           SCE_GXM_MEMORY_ATTRIB_READ, "amr_marks_tex", log);
+    };
+    const auto drop = [&](MemBlock& block) { free_block(&block); };
+    const auto copy = [&](uint8_t* dst, size_t room) {
+        return upload_texture_chain(data, chain, dst, room, &used, &mark_texture_, "marks", log);
+    };
+    // A missing optional chain or a refused larger block must not hide plain marks.
+    if (!plan.open(mark_tex_mem_, stats_.cdram_bytes, take, drop, copy)) {
+        plan = MarkSheets::plan(chain.chain_bytes, 0);
+        if (!found || !plan.open(mark_tex_mem_, stats_.cdram_bytes, take, drop, copy)) {
+            reset_marks();
+            return false;
+        }
     }
-    auto* base = static_cast<uint8_t*>(mark_mem_.base);
-    for (int i = 0; i < 2; ++i) mark_vertices_[i] = reinterpret_cast<SceneVertex*>(base + size_t(i) * bank);
-    mark_indices_ = reinterpret_cast<uint16_t*>(base + 2 * bank);
+    if (plan.bytes > plan.shine) {
+        shines_.reserve(MeMarkDraw::kMaxShines);
+        TextureData glow;
+        auto* dst = static_cast<uint8_t*>(mark_tex_mem_.base) + plan.shine;
+        if (read_vita_texture(light_file, &glow, &why) &&
+            upload_texture_chain(glow, light, dst, plan.bytes - plan.shine, &used, &shine_texture_, "shines", log))
+            shine_gain_ = marks.shine_gain();
+    }
+    if (wants_light && !shine_gain_ && log) log("render: the marks on glass are not drawn");
+    for (int i = 0; i < 2; ++i) mark_vertices_[i] = reinterpret_cast<SceneVertex*>(base + size_t(i) * MarkSpace::bank);
+    mark_indices_ = reinterpret_cast<uint16_t*>(base + MarkSpace::indices);
     for (size_t i = 0; i < MeMarkDraw::kCorners; ++i) mark_indices_[i] = uint16_t(i);
     mark_brightens_ = brightens;
-    if (marks.shine_gain() > 0 && !upload_shines(texture_dir, marks.shine_gain(), log) && log) log("render: the marks on glass are not drawn");
     if (log) {
-        char line[120];
-        std::snprintf(line, sizeof line, "render: marks: a sheet of %d, RAM %u B, CDRAM %u B", data.width, unsigned(mark_mem_.size), unsigned(mark_tex_mem_.size));
+        char line[160];
+        std::snprintf(line, sizeof line, "render: marks: a sheet of %d, RAM %u B, CDRAM %u B, chains %u + %u at %u",
+                      data.width, unsigned(MarkSpace::bytes), unsigned(mark_tex_mem_.size),
+                      unsigned(chain.chain_bytes), unsigned(shine_gain_ ? light.chain_bytes : 0), unsigned(plan.shine));
         log(line);
     }
     return true;
@@ -56,21 +79,6 @@ void Renderer::set_marks(unsigned bank, const MeMarkDraw& marks) {
     mark_bank_ = bank & 1, mark_corners_ = marks.plain();
     if (marks.corners() && shine_gain_ > 0) shines_ = marks.shines();
     else shines_.clear();
-}
-
-bool Renderer::upload_shines(const std::string& texture_dir, float gain, LogFn log) {
-    const std::string file = texture_dir + "/shines.vtex";
-    VitaTextureChain chain;
-    TextureData data;
-    std::string why;
-    size_t used = 0;
-    if ((!added_[2].fs && !create_light_shaders(log)) || !scan_vita_texture_chain(file, &chain, &why) || !read_vita_texture(file, &data, &why) ||
-        !alloc_block(&shine_mem_, padded(chain.chain_bytes), SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, SCE_GXM_MEMORY_ATTRIB_READ, "amr_shines", log))
-        return false;
-    stats_.cdram_bytes += shine_mem_.size;
-    if (!upload_texture_chain(data, chain, static_cast<uint8_t*>(shine_mem_.base), shine_mem_.size, &used, &shine_texture_, "shines", log)) return false;
-    shine_gain_ = gain;
-    return true;
 }
 
 // After the glass that they lie on.
@@ -121,13 +129,10 @@ void Renderer::reset_marks() {
     mark_vertices_[0] = mark_vertices_[1] = nullptr;
     mark_indices_ = nullptr;
     if (mark_mem_.uid >= 0) stats_.user_bytes -= mark_mem_.size;
-    if (mark_tex_mem_.uid >= 0) stats_.cdram_bytes -= mark_tex_mem_.size;
-    if (shine_mem_.uid >= 0) stats_.cdram_bytes -= shine_mem_.size;
+    MarkSheets::close(mark_tex_mem_, stats_.cdram_bytes, [&](MemBlock& block) { free_block(&block); });
     shines_.clear();
     shine_gain_ = 0;
     free_block(&mark_mem_);
-    free_block(&mark_tex_mem_);
-    free_block(&shine_mem_);
 }
 
 }  // namespace amr::vita

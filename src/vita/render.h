@@ -390,7 +390,7 @@ public:
     bool upload_crowd(const MeCrowdDraw& street, const std::string& texture_dir, LogFn log);
     AliceDrawVertex* crowd_vertices(unsigned bank) const { return crowd_vertices_[bank & 1]; }
     void set_crowd(unsigned bank, const std::vector<MeCrowdDraw::Group>& groups);
-    // The marks of shots, mark_render.cpp: MeMarkDraw writes the vertices. Nothing is taken before upload_marks().
+    // The marks of shots, mark_render.cpp: MeMarkDraw writes the vertices. Streamed scenes reserve the banks in ui_mem_.
     bool upload_marks(const std::string& texture_dir, const MeMarkDraw& marks, LogFn log);
     SceneVertex* mark_vertices(unsigned bank) const { return mark_vertices_[bank & 1]; }
     // After write(), on the thread that draws.
@@ -580,7 +580,7 @@ private:
     bool build_textures(const SceneData& scene, const std::string& texture_dir, LogFn log);
     // Font atlas, white texel, clear/upscale quads and the UI vertex/index
     // streams (ui_mem_). Called by init(); idempotent.
-    bool build_ui(LogFn log);
+    bool build_ui(LogFn log, bool streamed = false);
     // The unlit tex_v/tex_f programs, their uniforms and the opaque/blend
     // fragment variants: everything present_loading_banner() and draw_text()
     // bind. Called by init() and again (no-op) by create_pipelines().
@@ -1456,6 +1456,7 @@ private:
     void draw_crowd(const float wvp[16], int pass, bool turned = false);
     bool fill_crowd(const MeCrowdDraw& street, const std::string& texture_dir, LogFn log);
     void reset_crowd();
+    uint8_t* mark_space_ = nullptr;  // borrowed from ui_mem_ only when streaming
     MemBlock mark_mem_, mark_tex_mem_;
     SceneVertex* mark_vertices_[2]{};
     uint16_t* mark_indices_ = nullptr;
@@ -1464,12 +1465,10 @@ private:
     unsigned mark_bank_ = 0;
     bool mark_brightens_ = false;
     // Those that add light: their own sheet, and one draw each because their light goes with the eye.
-    MemBlock shine_mem_;
     Texture shine_texture_;
     std::vector<MarkShine> shines_;
     float shine_gain_ = 0;
     void draw_marks(const float wvp[16], float znear);
-    bool upload_shines(const std::string& texture_dir, float gain, LogFn log);
     void draw_shines(const float wvp[16], const Camera& camera);
     void reset_marks();
     MemBlock npc_mem_;

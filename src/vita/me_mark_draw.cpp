@@ -76,7 +76,10 @@ bool MeMarkDraw::load(World& w, const std::string& dir, std::string& error) {
             marks->pictures[path] = cell;
         }
     }
-    return cells ? true : (error = "marks.tsv names no picture", false);
+    if (!cells) return error = "marks.tsv names no picture", false;
+    now_.reserve(kCorners);
+    if (shine_gain_ > 0) shines_.reserve(kMaxShines);
+    return true;
 }
 
 void MeMarkDraw::capture(const World& w) {

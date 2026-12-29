@@ -1,6 +1,7 @@
 #include "core/vfs.h"
 #include "vita/render.h"
 #include "vita/texture_layout.h"
+#include "vita/pre_pool.h"
 #ifdef ME_AUTO_PLAYER
 #include "automation/present.h"
 #endif
@@ -416,7 +417,9 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame, bool 
                            present_options_.sync != PresentationOptions::Sync::Queue;
     if (!alloc_surface(depth_mem_, depth_samples * 4, light_depth && alternate, "amr_depth", log))
         return false;
-    if (!alloc_block(&stencil_mem_, depth_samples * 4,
+    // Packed S8D24 has its stencil in depthData, just like create_second().
+    // Keep the separate allocations for the non-streaming renderer.
+    if (!streamed && !alloc_block(&stencil_mem_, depth_samples * 4,
                      SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                      SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, "amr_stencil",
                      log))
@@ -474,10 +477,10 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame, bool 
         const uint32_t saligned_h = align_up(uint32_t(sh), SCE_GXM_TILE_SIZEY);
         const size_t sdepth = depth_bytes(saligned_w, saligned_h);
         if (!alloc_surface(scene_depth_mem_, sdepth, light_depth, "amr_scene_depth", log) ||
-            !alloc_block(&scene_stencil_mem_, sdepth,
+            (!streamed && !alloc_block(&scene_stencil_mem_, sdepth,
                          SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                          SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
-                         "amr_scene_stencil", log))
+                         "amr_scene_stencil", log)))
             return false;
         rc = sceGxmDepthStencilSurfaceInit(&scene_depth_, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24,
                                            SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, saligned_w,
@@ -630,7 +633,7 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame, bool 
     // the font atlas, clear quad, UI streams (build_ui adds them to user_bytes)
     // and the unlit tex_v/tex_f pipeline are created here, once.
     // Anything allocated before a failure is released by shutdown().
-    if (!create_ui_pipeline(log) || !build_ui(log)) {
+    if (!create_ui_pipeline(log) || !build_ui(log, streamed)) {
         if (error_.empty()) error_ = "UI pipeline/resources init failed";
         return false;
     }
@@ -1848,7 +1851,7 @@ bool Renderer::bind_material_views() {
     return true;
 }
 
-bool Renderer::build_ui(LogFn log) {
+bool Renderer::build_ui(LogFn log, bool streamed) {
     if (ui_mem_.base && clear_vertices_) return true;
     const size_t font_bytes = size_t(kAtlasW) * kAtlasH * 4;
     const size_t ui_vertices = size_t(kMaxUiQuads) * 4 * sizeof(UiVertex) * 2;
@@ -1861,11 +1864,13 @@ bool Renderer::build_ui(LogFn log) {
                                  8 * ContactFrame::capacity * sizeof(UiVertex);
     const size_t block = font_bytes + ui_vertices + ui_indices + clear_indices +
                          clear_vertices + upscale_vertices + white_bytes + contact_bytes + 64;
-    if (!alloc_block(&ui_mem_, block, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+    const size_t start = texture_chain_bytes(block);
+    if (!alloc_block(&ui_mem_, start + (streamed ? MarkSpace::bytes : 0), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                      SCE_GXM_MEMORY_ATTRIB_READ, "amr_ui", log))
         return false;
     stats_.user_bytes += ui_mem_.size;
     uint8_t* cursor = static_cast<uint8_t*>(ui_mem_.base);
+    mark_space_ = streamed ? cursor + start : nullptr;
     font_data_ = cursor;
     cursor += align_up(font_bytes, 16);
     ui_vertices_[0] = cursor;
@@ -1915,6 +1920,7 @@ bool Renderer::build_ui(LogFn log) {
     // and shutdown() never sees a dangling stream.
     auto release = [&] {
         stats_.user_bytes -= ui_mem_.size;
+        mark_space_ = nullptr;
         free_block(&ui_mem_);
         font_data_ = white_data_ = clear_vertices_ = upscale_vertices_ = nullptr;
         contact_vertices_ = nullptr;
@@ -6230,6 +6236,8 @@ void Renderer::shutdown() {
     ui_sticky_.clear();
     ui_draws_.clear();
     ui_hud_uploaded_ = false;
+    reset_marks();
+    mark_space_ = nullptr;
     // ui_mem_ exists from init() whether or not upload_scene() ran or failed;
     // free_block() ignores a block that was never allocated.
     free_block(&ui_mem_);
@@ -6239,7 +6247,6 @@ void Renderer::shutdown() {
     ui_indices_ = clear_indices_ = nullptr;
     reset_character();
     reset_crowd();
-    reset_marks();
     for (auto& program : particle_programs_) std::free(program.data);
 #ifdef ME_VITA
     for (auto& vertex : look_shaders_.vertex) std::free(vertex.program.data);
