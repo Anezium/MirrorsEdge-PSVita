@@ -663,6 +663,11 @@ struct Cook {
                         graph::display_limit(info.material,info.blend,p,diffuse_cap(name));
     }
 
+    static void log_chart_fallback(const std::string& name, const graph::Result& out) {
+        if (out.chart_request && !out.image.mips.empty())
+            std::cout << "UV chart fallback " << name << ' ' << out.chart_request << " -> " << out.image.width << '\n';
+    }
+
     graph::Result bake(const MaterialInfo& info, const graph::Program& p, const std::string& name,
                        const RenderMesh* mesh, unsigned first, unsigned count, graph::Vec factor, bool encoded, bool shaded,
                        graph::Headroom headroom = graph::Headroom::None, bool hardware_srgb = false) {
@@ -1095,6 +1100,7 @@ struct Cook {
             if (mat.opacity()>=.98f) rule += " opacity=saturated-authored";
             ++scalar_alpha;
         }
+        log_chart_fallback(mat.name,out);
         if (out.averaged) {
             ++diagnostics;
             rule += std::string(" diagnostic=averaged-") + out.averaged;
@@ -1215,6 +1221,7 @@ struct Cook {
             ++diagnostics;
             rule += " diagnostic=additive-reflected-light-dropped";
         }
+        log_chart_fallback(mat.name,out);
         if (out.averaged) {
             ++diagnostics;
             rule += std::string(" diagnostic=averaged-") + out.averaged;
@@ -1274,6 +1281,7 @@ struct Cook {
                                     mesh,first,count,graph::scalar(1),false,true,0,.5f,&rgb);
             if (!out.valid || out.image.mips.empty() || out.averaged)
                 throw std::runtime_error(mat.name+": cannot separate emission UVs");
+            log_chart_fallback(mat.name,out);
             gain = std::max(1.f,*std::max_element(rgb.begin(),rgb.end()));
             if (gain>1) {
                 for (auto& x : rgb) x/=gain;

@@ -1337,15 +1337,18 @@ TEST(me_material_graph_promoted_chart_keeps_both_layers_at_the_largest_clear_siz
         const float extent = .75f/best;
         const auto reference = bake_at(best,extent);
         CHECK(reference.valid && !reference.averaged);
+        CHECK_EQ(reference.chart_request,0);
         for (int request = 2*best; request <= 512; request *= 2) {
             const auto out = bake_at(request,extent);
             CHECK(out.valid && !out.averaged && out.uv.channel == 0);
+            CHECK_EQ(out.chart_request,request);
             CHECK_EQ(out.image.width,best);
             CHECK_EQ(out.image.height,best);
             CHECK(out.image.mips.at(0).data == reference.image.mips.at(0).data);
         }
     }
     const auto conflict = bake_at(512, .75f/64);
+    CHECK_EQ(conflict.chart_request,0);
     CHECK(conflict.valid && conflict.averaged && std::string(conflict.averaged) == "second-UV");
 }
 

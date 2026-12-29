@@ -1642,6 +1642,7 @@ Program flatten(const Program& p, const std::vector<ads::Plane>& images, Drop dr
 
 struct Result {
     const char* averaged = nullptr;  // which layers were replaced by their mean
+    int chart_request = 0;  // original side if UV overlap forced a smaller chart
     MaterialCoordinates uv;
     TextureData image;
     std::optional<float> opacity;
@@ -1959,6 +1960,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
             }
         }
     }
+    if (!table.empty() && side < limit) out.chart_request = limit;
     if (mixed && table.empty() && p.alpha < 0 && p.glow < 0) {
         auto simple = fold_solid_samples(p,sources);
         const auto remaining = streams(simple,channels);
