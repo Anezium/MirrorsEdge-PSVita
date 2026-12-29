@@ -1,69 +1,171 @@
-# Mirror's Edge (2008) for PlayStation Vita
+<p align="center">
+  <img src="media/livearea-banner.png" alt="Mirror's Edge PS Vita LiveArea" width="760" />
+</p>
 
-This port by **Anezium** is powered by **VitaUE3**, a custom Unreal Engine 3 runtime and offline cooker built in C++17 for multiple UE3 games on PS Vita. The runtime renders directly through `SceGxm`. The cooker converts your PC game files into a format the Vita can load.
+<h1 align="center">Mirror's Edge — PlayStation Vita Port</h1>
 
-**No copyrighted game files are included.** Use the [player setup tool](#quick-setup-for-players) (`tools/user_setup/`) to convert your own legally owned PC copy.
+<p align="center">
+  <img src="https://img.shields.io/badge/Resolution-960%C3%97544%20Native-1f6feb?style=for-the-badge" alt="Resolution — 960×544 Native" />
+  <img src="https://img.shields.io/badge/Target-30%20FPS-2ea043?style=for-the-badge" alt="Target — 30 FPS" />
+  <img src="https://img.shields.io/badge/Engine-VitaUE3%20%E2%80%A2%20Native%20SCE%20GXM-8957e5?style=for-the-badge" alt="Engine — VitaUE3 • Native SCE GXM" />
+  <br />
+  <img src="https://img.shields.io/badge/Campaign-Ch.%200%E2%80%939%20Playable-e11018?style=for-the-badge" alt="Campaign — Ch. 0–9 Playable" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue?style=for-the-badge" alt="License — GPLv3" /></a>
+</p>
 
-## What Works
+Follow Faith from her first rooftop jump in *Edge* to the top of *The Shard* on **PlayStation Vita**. This unofficial port of **Mirror's Edge (2008)** by **Anezium** targets **30 FPS** at the Vita's native **960×544** resolution.
 
-- **Full story campaign** from the Prologue (*Edge*) through Chapter 9 (*The Shard*), playable on real PS Vita hardware.
-- **Native 960×544 rendering** through `SceGxm` without an OpenGL wrapper, targeting **30 FPS**.
-- **Parkour physics** alongside gunplay and close-quarters combat (CQC) disarms.
-- **UE3 systems** including the retail UnrealScript VM, Kismet, Matinee, AnimTree and level streaming.
-- **Subtitles, audio and game saves** throughout the campaign.
+> [!IMPORTANT]
+> **Powered by VitaUE3**
+>
+> **VitaUE3** is a C++17 runtime and offline toolchain designed to bring multiple Unreal Engine 3 games to PS Vita. On your PC, the tools convert the levels, textures, audio and movies from your own copy of the game. On the Vita, the runtime executes the original gameplay scripts and renders directly through **`SceGxm`** without `vitaGL`.
 
-## Quick Setup for Players
+<p align="center">
+  <a href="#installation">Installation</a> ·
+  <a href="#controls">Controls</a> ·
+  <a href="#known-limitations">Known Limitations</a> ·
+  <a href="#building-from-source">Building from Source</a> ·
+  <a href="#support">Support</a>
+</p>
 
-You'll need a PS Vita running HENkaku or Ensō, VitaShell with USB or FTP access, and a legally owned PC installation of *Mirror's Edge (2008)*.
+---
 
-1. **Convert the PC game files.** Open `ME-Setup.exe` on your PC, select your game installation, choose `all` for the full campaign and click **Prepare**. See `docs/PLAYER_SETUP.md` for language and transfer options.
-2. **Install the app.** Choose **Send VPK only** in the setup tool, then open `ux0:me_vita.vpk` in VitaShell to install it.
-3. **Transfer the game data.** With the game closed, use the setup tool to send the prepared `data` folder to `ux0:data/` over USB or FTP. The tool never overwrites your saves in `ux0:data/me/save/`.
+## Highlights
 
-For compatible updates, repeat **step 2** only. The new `.vpk` is about 6 MB. You can keep your existing game data unless the release notes call for a fresh conversion.
+- **Native 960×544 rendering.** The `SceGxm` renderer draws the city and HUD at full screen resolution with precompiled shaders.
+- **Full campaign.** Play the Prologue and all nine chapters with Runner Vision, dialogue, subtitles and cutscenes.
+- **Original game logic.** The UnrealScript VM runs the retail scripts. Kismet drives level events, Matinee directs cinematics and AnimTree blends character animations as levels stream in.
+- **Parkour physics.** Chain wall runs, vaults and landing rolls. Even the [Kickglitch](docs/engine/rule-wall-kick-jump-in-the-air.md) speedrun technique matches the PC game's timing 1:1. Press **L** on the first tick after a wall kick to jump again in midair.
+- **Close-quarters combat.** Time a disarm to take a guard's weapon, then fire it or drop it to regain speed.
+- **Native Vita controls.** Use both sticks to move and look while the shoulder buttons handle jumps, slides and rolls.
+- **Persistent saves.** Keep your checkpoints and settings in `ux0:data/me/save/` across compatible VPK updates.
+
+---
+
+## Screenshots (Real PS Vita Hardware · 960×544 Native GXM)
+
+| | |
+| :---: | :---: |
+| ![The rooftops of Edge on PS Vita](media/shot-01-prologue-rooftops.png)<br>*Prologue — The Edge Rooftops (30 FPS)* | ![Runner Vision above New Eden](media/shot-02-ch5-new-eden-rooftops.png)<br>*Ch. 5 New Eden — Rooftops & Runner Vision (30 FPS)* |
+| ![A firefight in the orange offices in Heat](media/shot-03-ch3-heat-atrium.png)<br>*Ch. 3 Heat — Orange Office Gunplay (30 FPS)* | ![The glass atrium inside The Shard](media/shot-04-ch9-shard-atrium.png)<br>*Ch. 9 The Shard — Glass Atrium (30 FPS)* |
+| ![Faith facing a SWAT officer in The Shard](media/shot-05-ch9-swat-disarm.png)<br>*Ch. 9 The Shard — SWAT Combat (30 FPS)* | ![A helicopter pursuing Faith across the rooftops in Heat](media/shot-06-ch3-helicopter.png)<br>*Ch. 3 Heat — Helicopter Rooftop Chase (30 FPS)* |
+
+---
+
+## Hardware Performance (Physical PS Vita · 960×544)
+
+| Chapter | Test run | Average FPS | Frames over 50 ms |
+| :--- | :--- | ---: | ---: |
+| **Prologue — Edge** | Tool-assisted speedrun (TAS) with 8 Kickglitches, 50 s | **29.99 FPS** | 0.13% |
+| **Chapter 2 — Jacknife** | Water distortion off | **29.65 FPS** | 0.94% |
+| **Chapter 3 — Heat** | Handheld play, 374 s | **29.50 FPS** | 0.73% |
+| **Chapter 5 — New Eden** | Mall, automated run and handheld play | **29.77–29.82 FPS** | 0.59–0.61% |
+
+*Measured on physical PS Vita hardware at native 960×544. Frame rates occasionally dip in demanding water and combat scenes. The next priority is to shorten the 4–8 seconds it can take to reload after a death.*
+
+---
 
 ## Known Limitations
 
-- **PC versions.** GOG 1.01 (build `41238`) is verified. The setup tool detects Steam and EA App installations, but both still need end-to-end testing.
-- **Checkpoint reloads.** After a death, the screen can stay black for 4–8 seconds at demanding checkpoints. Faster reloads are planned.
-- **Chapter 2 water.** Water distortion is off by default for performance. To enable it, create an empty `ux0:data/me/water_bend.flag` file before launching the game.
-- **Visuals.** The rooftop AC fans in Chapter 5 and the brightness of the Chapter 9 car park still need work to match the PC version.
-- **Languages.** An upcoming build will add separate text and voice language selectors to Options.
+- **PC editions.** GOG 1.01 (build `41238`) is verified. Steam testing is in progress. The EA App edition still needs a full test.
+- **Checkpoint reloads.** The screen can stay black for 4–8 seconds after a death at demanding checkpoints.
+- **Chapter 2 water.** Water distortion is off by default to keep frame rates up. To enable it, create an empty `ux0:data/me/water_bend.flag` file before launch. Remove `water_bend_off.flag` if you still have it from an earlier build.
+- **Visual differences.** The rooftop AC fans in Chapter 5 and the brightness of the Chapter 9 parking garage still differ from the PC version.
+- **Languages.** Separate text and voice language selectors are planned for the Options menu.
+
+---
+
+## What You Need
+
+- A homebrew-enabled **PS Vita** with **VitaShell** and a USB or FTP connection.
+- A legally owned copy of **Mirror's Edge (2008)** installed on a Windows PC, including the movies and language packs you want to use.
+- **ME-Setup**, the matching conversion tools and the Vita application package (`me_vita.vpk`).
+
+The port includes no original game files. Convert your own installation locally and keep the converted data private.
+
+---
+
+## Installation
+
+> [!NOTE]
+> **ME-Setup** is in development on `feat/me-player-setup-tool`. The three steps below describe the upcoming player release.
+
+1. **Prepare the campaign.** Keep `ME-Setup.exe` next to the `cook-tools` folder. Open it, select **Detect PC game**, choose your languages and enter `all` for the full campaign. Choose an empty output folder outside the game directory and click **Prepare**.
+2. **Install the VPK.** Close the game. Copy `me_vita.vpk` to the root of `ux0:` over USB, or start VitaShell's FTP server on a trusted network and use **Send VPK only** in ME-Setup. Open `ux0:me_vita.vpk` in VitaShell to install it.
+3. **Transfer the game data.** In ME-Setup, select the `ux0:` drive and choose **Send USB**, or enter VitaShell's server address and choose **Send data via FTP**. When the transfer to `ux0:data/me/` finishes, disconnect and launch *Mirror's Edge* from LiveArea.
+
+**Updating an existing installation?** For compatible updates, repeat step 2 only. Leave the game installed and keep your save folder. Convert the data again only if the release notes call for it.
+
+---
+
+## Controls
+
+| PS Vita input | Default action |
+| :--- | :--- |
+| **Left stick** | Move and strafe |
+| **Right stick** | Look and aim |
+| **L** | Jump, vault, climb or wall run |
+| **R** | Crouch, slide or roll on landing |
+| **× Cross** | Interact or confirm a menu selection |
+| **○ Circle** | Look toward the objective or go back in menus |
+| **□ Square** | Punch, kick or fire a weapon |
+| **△ Triangle** | Disarm an opponent, pick up a weapon or drop it |
+| **D-pad ←** | Activate Reaction Time |
+| **D-pad →** | Quick turn (180°) |
+| **D-pad ↑** | Zoom with a supported weapon |
+| **START** | Pause |
+| **SELECT** | Open the in-game menu or skip a cutscene when available |
+
+Use the **D-pad** or **left stick** to navigate menus.
+
+---
 
 ## Building from Source
 
-Install CMake 3.16 or newer, Ninja and VitaSDK (GCC 15.2). Set `VITASDK` to your SDK directory and run these commands from the repository root.
+Install **CMake 3.16+**, **Ninja** and **VitaSDK** (tested with GCC 15.2). From the repository root, set `VITASDK` to your SDK directory and run the following commands.
 
 ```sh
 export VITASDK=/path/to/vitasdk
 export PATH="$VITASDK/bin:$PATH"
 cmake -S . -B build/vita -G Ninja -DCMAKE_BUILD_TYPE=Release -DME_VITA=ON
-ninja -C build/vita -j1
+ninja -C build/vita -j4
 ```
 
-The build produces `build/vita/me_vita.vpk`. Game data is prepared separately in [Quick Setup](#quick-setup-for-players).
+The build produces **`build/vita/me_vita.vpk`** (title ID `MEDG00001`). Prepare the game data separately as described in [Installation](#installation).
 
-## Credits and Tools
+---
 
-- **EA / DICE** — Original game.
-- **VitaSDK** — ARMv7 toolchain, headers and stubs.
-- **stb_vorbis** by Sean Barrett — Vorbis audio decoding (public domain or MIT).
-- **meshoptimizer** by Arseny Kapoulkine — Mesh optimization (MIT).
-- **liblzo2** — Offline package decompression in the PC cooking tools.
-- **FFmpeg** — Offline video conversion.
-- **Ghidra** — Reverse engineering.
-- **VitaShell** by TheFloW and **vitastream** by xerpi — File transfers and video streaming.
-- **Req** — The Prologue kickglitch route showcased in the TAS demo.
+## Credits & Licensing
+
+| Contributor or tool | Contribution |
+| :--- | :--- |
+| **DICE / Electronic Arts (EA)** | Original developer and publisher of *Mirror's Edge* |
+| **Anezium** | PS Vita port, VitaUE3 runtime and offline tools |
+| **VitaSDK** | ARM toolchain, PS Vita headers and libraries |
+| **stb_vorbis** by Sean Barrett | Vorbis audio decoding |
+| **meshoptimizer** by Arseny Kapoulkine | Mesh optimization |
+| **liblzo2** | Package decompression during conversion |
+| **FFmpeg** | Offline movie conversion |
+| **Ghidra** | Reverse engineering |
+| **VitaShell** by TheFloW | VPK installation and file transfers |
+| **vitastream** by xerpi | Video streaming from PS Vita |
+| **Req** | The Prologue Kickglitch route featured in the TAS demo |
+
+This port is free software under the **GNU General Public License v3.0**. See [LICENSE](LICENSE). Third-party components retain their respective licenses.
+
+*Mirror's Edge* and its original content belong to their respective rights holders. This project is independent of Electronic Arts and DICE and has no official endorsement.
+
+---
 
 ## Support
 
-This port is free and open source. If you enjoy it and want to support my PlayStation Vita ports and **VitaUE3**, you can support me on Ko-fi or GitHub Sponsors (completely optional):
+This port is free and open source. If you enjoy it and want to support my PlayStation Vita ports and **VitaUE3**, you can buy me a coffee on Ko-fi or sponsor me on GitHub (completely optional).
 
-<a href="https://ko-fi.com/anezium" target="_blank"><img height="36" style="border:0px;height:36px;" src="https://storage.ko-fi.com/cdn/kofi4.png?v=6" border="0" alt="Buy Me a Coffee at ko-fi.com" /></a>
-<a href="https://github.com/sponsors/Anezium" target="_blank"><img height="36" src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub" /></a>
-
-## Legal Disclaimer and License
-
-This project is not affiliated with or endorsed by Electronic Arts or DICE. No copyrighted game assets are included in this repository or in any release package.
-
-This port is licensed under the **GNU General Public License v3.0**. See [LICENSE](LICENSE).
+<p>
+  <a href="https://ko-fi.com/anezium" target="_blank">
+    <img height="36" style="border:0px;height:36px;" src="https://storage.ko-fi.com/cdn/kofi4.png?v=6" border="0" alt="Buy Me a Coffee at ko-fi.com" />
+  </a>
+  <a href="https://github.com/sponsors/Anezium" target="_blank">
+    <img height="36" src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub" />
+  </a>
+</p>
