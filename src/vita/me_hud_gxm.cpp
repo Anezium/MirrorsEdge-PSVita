@@ -439,27 +439,30 @@ bool MeHudGxm::load_ui_pack(const std::string& directory) {
     }
 
     total -= pages.used;
-    const uint32_t bytes = align_up(uint32_t(total), HudPages::page);
-    const int uid = sceKernelAllocMemBlock("me_hud_ui", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
-                                           bytes, nullptr);
-    if (uid < 0) {
-        ui_error_ = "cannot allocate the UI texture CDRAM block";
+    const auto map_ui = [&](auto type, uint32_t bytes) {
+        const int uid = sceKernelAllocMemBlock("me_hud_ui", type, bytes, nullptr);
+        if (uid < 0) return false;
+        void* base = nullptr;
+        if (sceKernelGetMemBlockBase(uid, &base) < 0 ||
+            sceGxmMapMemory(base, bytes, SCE_GXM_MEMORY_ATTRIB_READ) < 0) {
+            sceKernelFreeMemBlock(uid);
+            return false;
+        }
+        ui_block_ = uid;
+        ui_base_ = base;
+        ui_block_bytes_ = bytes;
+        return true;
+    };
+    const auto user = HudPages::user_bytes(total, pages_ != nullptr);
+    if (!(user && map_ui(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, user)) &&
+        !map_ui(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, align_up(uint32_t(total), HudPages::page))) {
+        ui_error_ = "cannot allocate or map the UI textures";
         return false;
     }
-    void* base = nullptr;
-    if (sceKernelGetMemBlockBase(uid, &base) < 0 ||
-        sceGxmMapMemory(base, bytes, SCE_GXM_MEMORY_ATTRIB_READ) < 0) {
-        sceKernelFreeMemBlock(uid);
-        ui_error_ = "cannot map the UI texture CDRAM block";
-        return false;
-    }
-    ui_block_ = uid;
-    ui_base_ = base;
-    ui_block_bytes_ = bytes;
     ui_textures_.resize(texture_count);
     ui_texture_valid_.assign(texture_count, 0);
 
-    uint8_t* cursor = static_cast<uint8_t*>(base);
+    uint8_t* cursor = static_cast<uint8_t*>(ui_base_);
     uint8_t* const end = cursor + total;
     pages = {};
     for (const auto& desc : candidate.textures()) {

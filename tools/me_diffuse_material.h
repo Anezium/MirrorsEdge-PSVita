@@ -1175,9 +1175,13 @@ struct Compiler {
         const auto pin = Inputs::pin;
         if (!apt::is_a(lerp,"MaterialExpressionLinearInterpolate")) return 0;
         auto* black = pin(lerp,"B");
-        auto* limit = pin(lerp,"Alpha");
-        if (!apt::is_a(black,"MaterialExpressionConstant") || apt::property(black,"R").as<float>(PropKind::Float) != 0 ||
-            !apt::is_a(limit,"MaterialExpressionConstantClamp") || apt::property(limit,"Min").as<float>(PropKind::Float) != 0 ||
+        if (!apt::is_a(black,"MaterialExpressionConstant") || apt::property(black,"R").as<float>(PropKind::Float) != 0) return 0;
+        return clip_ramp(pin(lerp,"Alpha"));
+    }
+
+    float clip_ramp(Object* limit) const {
+        const auto pin = diffuse::Inputs::pin;
+        if (!apt::is_a(limit,"MaterialExpressionConstantClamp") || apt::property(limit,"Min").as<float>(PropKind::Float) != 0 ||
             apt::property(limit,"Max").as<float>(PropKind::Float,1) != 1) return 0;
         auto* product = pin(limit,"Input");
         if (!apt::is_a(product,"MaterialExpressionMultiply")) return 0;
@@ -1199,6 +1203,24 @@ struct Compiler {
             return std::move(p);
         }
         if (!apt::is_a(base,"Material")) { p.color_error = true; p.error = "missing master"; return p; }
+        // An unlit black occluder has no texture to bake. A still taken at
+        // one depth turns it into a full-screen veil at every distance.
+        // Exclude this exact ramp until the blended pass can read clip Z.
+        if (blend == MaterialBlend::Translucent && !inputs.pin(base,"DiffuseColor") &&
+            !inputs.pin(base,"EmissiveColor") && apt::property(base,"LightingModel").as<uint8_t>(PropKind::Byte) == 2) {
+            auto* opacity = inputs.pin(base,"Opacity");
+            if (apt::is_a(opacity,"MaterialExpressionLinearInterpolate")) {
+                auto* a = inputs.pin(opacity,"A");
+                auto* b = inputs.pin(opacity,"B");
+                if (apt::is_a(a,"MaterialExpressionConstant") && number(a,"R") == 0 &&
+                    apt::is_a(b,"MaterialExpressionConstant") && number(b,"R") == 1 &&
+                    clip_ramp(inputs.pin(opacity,"Alpha"))) {
+                    p.color = p.emission = p.alpha = p.constant(0.f);
+                    p.trace = " excluded unlit clip-Z opacity ramp";
+                    return std::move(p);
+                }
+            }
+        }
         // A pin is transactional. Only its trace survives a failed walk or
         // a separate, runtime emissive branch.
         auto root = [&](const char* name, bool& failed) {

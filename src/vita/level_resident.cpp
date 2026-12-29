@@ -166,8 +166,17 @@ uint32_t lod_prefix(const Directory& d, uint32_t lod, uint32_t light, size_t vid
     phy -= reserved;
     const auto full = light / page_size - video / page_size;
     phy -= std::min<size_t>(full, phy / page_size) * page_size;
-    if (phy != MiB + contiguous_reserve ||
-        video % page_size >= rounded(tail - MiB, MiB/4) + video_margin) return lod;
+    if (phy != MiB + contiguous_reserve) return lod;
+    const auto one = rounded(tail - MiB, MiB/4) + video_margin;
+    if (video % page_size >= one) {
+        // A one-MiB cut already fits. Only trade LOD padding for another
+        // MiB of sRGB headroom if no image straddles the half-page cut.
+        const auto half = light - tail + page_size/2;
+        if (video % page_size >= one + video_margin ||
+            std::any_of(d.images.begin(), d.images.end(), [&](const Image& image) {
+                return image.light && image.span.start < half && image.span.end() > half;
+            })) return lod;
+    }
 
     const auto boundary = lod / MiB * MiB;
     auto cut = boundary;

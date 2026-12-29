@@ -13,7 +13,12 @@
 namespace amr::vita {
 inline bool moving_surfaces = false;
 inline bool distortion = false;
-inline bool water_bends = true;  // the two scenes that water adds while it is in view
+inline bool water_bends = false;  // the two scenes that water adds while it is in view
+
+template<class Flags>
+bool water_bend_enabled(const Flags& flags) {
+    return flags.has("water_bend.flag") && !flags.has("water_bend_off.flag");
+}
 
 struct SurfaceMotion {
     float u=0, v=0, speed=0, cx=0, cy=0, aspect=1;

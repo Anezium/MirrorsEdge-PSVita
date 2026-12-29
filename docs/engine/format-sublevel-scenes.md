@@ -67,6 +67,24 @@ moves from a 2,088,960-byte user block to a
 2,097,152-byte CDRAM block. Display depth stays in user memory. This preserves the
 [depth placement](perf-light-cdram.md) of `647b5806a`.
 
+**Current pack profiles.** The nine JSON files use the device samples from
+`d595d4ae` on 29 December 2026. Eleven starts include three identical Mall
+samples. PHYCONT was 27,262,976 bytes throughout. Keep video at the measured
+value and subtract the [streamed HUD mapping](perf-pre-pool-storage.md) from
+USER. This charges 1,273,856 bytes without taking credit for 1,310,720 bytes
+of released video memory. Do not apply the historical renderer adjustment again.
+
+| Chapter | Measured video bytes | Measured USER bytes | JSON USER bytes |
+|---|---:|---:|---:|
+| Flight, SP06 | 81,788,928 | 57,671,680 | 56,397,824 |
+| SP02, SP04 | 80,740,352 | 55,574,528 | 54,300,672 |
+| SP03, SP05 | 81,788,928 | 56,623,104 | 55,349,248 |
+| SP07 | 82,837,504 | 55,574,528 | 54,300,672 |
+| SP08 | 80,740,352 | 56,623,104 | 55,349,248 |
+| SP09 | 81,788,928 | 54,525,952 | 53,252,096 |
+
+### Historical g28 projection
+
 **MEASURED on Vita, g28** with haze off. The 27 successful `before_pools` samples in
 `pc-oracle/w3/evening/logs/g28-*.log` already include the HUD, cast and render buffers.
 All have 26 MiB contiguous and zero legacy zone blocks. Flight uses `g28-f2.log`.

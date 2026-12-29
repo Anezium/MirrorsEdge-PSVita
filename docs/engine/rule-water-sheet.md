@@ -29,7 +29,7 @@ See [distortion costs and limits](perf-distortion-and-reflections.md).
 
 The recipe of a chapter package (`tools/deploy/recipes/chapter-cook.sh`) gives `--water-layers`. The first level with water makes
 the water programs and the two targets of the distortion. `moving_surfaces.flag` and `distortion.flag` are for the other
-materials: the card needs neither for water. `water_bend_off.flag` leaves out the two scenes and keeps the colour. Without memory for the targets the water has its colour and bends nothing. Before,
+materials: the card needs neither for water. The colour is always drawn. Only `water_bend.flag` requests the two extra scenes. A legacy `water_bend_off.flag` takes precedence. Without memory for the targets the water has its colour and bends nothing. Before,
 a level with water was refused on a card without both files.
 
 ## Why it is safe

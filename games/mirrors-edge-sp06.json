@@ -8,7 +8,7 @@
    "cook": ["0+1", "1+2", "2+3", "3+4", "4+5", "5+6"],
    "rows": ["0", "1", "2", "3", "4", "5", "6"],
    "row_file": "tools/routes/factory.level-sets.txt",
-   "free": [82837504, 27262976, 55566336],
+   "free": [81788928, 27262976, 56397824],
    "ahead": "tools/routes/factory.stream-ahead.txt",
    "play": {"route": "tools/routes/factory.route", "console": "tools/routes/factory.console-stream.txt", "from": "Start_point", "end": "Pursuit_chase_end", "seed": 2}
   }

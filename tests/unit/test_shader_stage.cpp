@@ -1,7 +1,7 @@
 // The console refuses a program that is loaded for the other stage, and then no level starts. No host play loads one,
 // so the host reads the calls and the first bytes of the compiled programs.
 #include "test.h"
-#include "vita/water_sheet.h"
+#include "vita/surface_effect.h"
 #include "vita/texture_layout.h"
 
 #include <filesystem>
@@ -166,4 +166,17 @@ TEST(bc1_cube_mip_offsets) {
     CHECK_EQ(cube_face_stride(used, 128, 8), 12288u);
     CHECK_EQ(texture_mip_stride(8, false), 16u);
     CHECK_EQ(texture_mip_stride(17, false), 32u);
+}
+
+TEST(shader_water_bend_is_opt_in) {
+    CHECK(!amr::vita::water_bends);
+    struct Flags {
+        bool on, off;
+        bool has(const std::string& flag) const {
+            return (on && flag == "water_bend.flag") || (off && flag == "water_bend_off.flag");
+        }
+    };
+    for (bool on : {false,true})
+        for (bool off : {false,true})
+            CHECK_EQ(amr::vita::water_bend_enabled(Flags{on,off}), on && !off);
 }

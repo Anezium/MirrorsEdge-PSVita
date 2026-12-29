@@ -23,7 +23,8 @@ Streamed scenes use the depth pointer alone for S8D24, as in the second view. Re
 [light block and sampled depth placement](perf-light-cdram.md). Append the two mark streams
 and static indices to the renderer's mapped UI block. Pack both sheets in one video block.
 Keep up to four full 256 KiB UI images in the mapped USER block after all HUD vertex banks.
-The other 31 images of the sampled pack stay in CDRAM. The choice depends only on size.
+The other 31 images of the sampled pack have their own mapping. The first ledger below
+records their original CDRAM placement. The follow-up moves that mapping to USER.
 If the larger HUD block cannot be mapped, retry the original vertex allocation and put all
 HUD images in video memory.
 
@@ -127,6 +128,34 @@ and zero rounded bytes. The four HUD pages trade exactly one MiB between banks.
 
 The extra 256 KiB lets the final 128 KiB light span move from USER into video memory.
 Vita free counters, pixel parity and timing still require hardware measurements.
+
+## Streamed HUD follow-up on d595d4ae
+
+The remaining 31 textures occupy 1,272,064 bytes. Add the existing 16 spare bytes.
+CDRAM rounds this to 1,310,720 bytes, USER to 1,273,856. Try uncached USER for this
+read-only GXM mapping only with the four shared pages and at most five video pages
+of additional data. On allocation or mapping failure retain the previous CDRAM path.
+The upload loop, mip levels, draw path, marks and shines keep their original data.
+
+The Mall sample on the device before this change was 81,788,928 / 27,262,976 /
+56,623,104 bytes free. The first-choice projection is 83,099,648 / 27,262,976 /
+55,349,248. These are block calculations, not a second device reading.
+
+With the measured sRGB layout, a one-MiB light split alone would consume all
+the extra video space. Prefer a half-page split when whole LOD streams can release
+one contiguous block and no image crosses the midpoint. This moves the last
+128 KiB of light from USER to a 256 KiB video allocation. After worker stacks
+and objectives the host allocator leaves 3,145,728 / 1,048,576 / 1,314,816 bytes.
+The previous placement left 2,097,152 / 1,048,576 / 2,457,600. See
+`me_stream_partial_light_page_uses_both_remaining_banks` and
+`pre_pool_hud_streamed_textures_release_video`.
+
+The host ran `admit` with the nine g32 pack directories at an 80 MiB cap.
+All nine fit each of three profiles. The conservative JSON reserves the USER
+block without crediting its video gain. Mall retains 2,097,152 video bytes
+after objectives and 1,183,744 USER bytes after stacks. Removing one MiB
+from both banks of the first-choice projection leaves 2,097,152 video and
+266,240 USER bytes. This stress case tests admission only.
 
 ## Limits and reuse
 Use the actual MEUI1 sizes and chain lengths when projecting another pack. A fallback

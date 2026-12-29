@@ -140,11 +140,13 @@ TEST(me_stream_release_profiles_match_gxm_allocations) {
     CHECK_EQ(flight.free[1].front(), 26u * MiB);
     CHECK_EQ(flight.free[2].front() - released, 50u * MiB);
 
-    // Vita g28-c2 through g28-c9, before_pools in MiB with haze off.
-    constexpr unsigned video_mib[] = {80, 82, 80, 81, 82, 82, 81, 81};
-    constexpr unsigned user_mib[] = {49, 51, 49, 50, 51, 49, 50, 48};
-    for (unsigned chapter = 2; chapter <= 9; ++chapter) {
-        std::ifstream file(AMR_SOURCE_DIR "/games/mirrors-edge-sp0" + std::to_string(chapter) + ".json");
+    // Vita d595d4ae before_pools. Credit no video gain and charge the
+    // remaining HUD block at its actual USER page alignment.
+    constexpr unsigned video_mib[] = {78, 77, 78, 77, 78, 78, 79, 77, 78};
+    constexpr unsigned user_mib[] = {55, 53, 54, 53, 54, 55, 53, 54, 52};
+    for (unsigned chapter = 1; chapter <= 9; ++chapter) {
+        const std::string suffix = chapter == 1 ? "" : "-sp0" + std::to_string(chapter);
+        std::ifstream file(AMR_SOURCE_DIR "/games/mirrors-edge" + suffix + ".json");
         const std::string json((std::istreambuf_iterator<char>(file)), {});
         const auto key = json.find("\"free\"");
         const auto start = json.find('[', key);
@@ -154,9 +156,9 @@ TEST(me_stream_release_profiles_match_gxm_allocations) {
         uint32_t video = 0, phy = 0, user = 0;
         char a = 0, b = 0, end = 0;
         CHECK((input >> video >> a >> phy >> b >> user >> end) && a == ',' && b == ',' && end == ']');
-        CHECK_EQ(video + light + depth, video_mib[chapter - 2] * MiB);
+        CHECK_EQ(video, video_mib[chapter - 1] * MiB);
         CHECK_EQ(phy, 26u * MiB);
-        CHECK_EQ(user - released, user_mib[chapter - 2] * MiB);
+        CHECK_EQ(user + 1273856u, user_mib[chapter - 1] * MiB);
     }
 }
 
@@ -327,6 +329,41 @@ TEST(me_stream_partial_light_page_uses_both_remaining_banks) {
         CHECK_EQ(memory.available(Memory::Contiguous), MiB);
         CHECK_EQ(memory.available(Memory::User), exact ? 2572288u : 360448u);
     }
+    // Mall before_pools on d595d4ae. Moving the rest of the HUD also
+    // moves the light tail back to video, so account for both changes.
+    for (bool moved : {false, true}) {
+        LevelBudget mall;
+        mall.free[0] = {81788928u + (moved ? uint32_t(surface_bytes(1272080, true)) : 0u)};
+        mall.free[1] = {27262976u};
+        mall.free[2] = {56623104u - uint32_t(HudPages::user_bytes(1272080, moved))};
+        BudgetAllocator memory(mall);
+        Pools pools(memory);
+        CHECK(admit(h, mall, memory, pools, nullptr, &d));
+        CHECK_EQ(memory.available(Memory::Video) - objectives_video, (moved ? 3u : 2u) * MiB);
+        CHECK_EQ(memory.available(Memory::User), moved ? 1314816u : 2457600u);
+        CHECK_EQ(memory.available(Memory::Contiguous), MiB);
+    }
+    LevelBudget conservative;
+    conservative.free[0] = {81788928u};
+    conservative.free[1] = {27262976u};
+    conservative.free[2] = {55349248u};
+    BudgetAllocator floor(conservative);
+    Pools bounded(floor);
+    CHECK(admit(h, conservative, floor, bounded, nullptr, &d));
+    CHECK_EQ(floor.available(Memory::Video) - objectives_video, 2 * MiB);
+    CHECK_EQ(floor.available(Memory::User), 1183744u);
+    // A light image across the midpoint needs the original one-MiB cut.
+    d.images[0].span = {tail + 2 * MiB - 16, 32};
+    LevelBudget wide;
+    wide.free[0] = {83099648u};
+    wide.free[1] = {27262976u};
+    wide.free[2] = {55349248u};
+    BudgetAllocator intact(wide);
+    Pools original(intact);
+    CHECK(admit(h, wide, intact, original, nullptr, &d));
+    CHECK(original.placement(Lod, d.levels[0].lod) == Memory::Contiguous);
+    CHECK(original.placement(Light, d.images[0].span) == Memory::Video);
+    d.images[0].span = {tail + 2 * MiB, MiB/8};
     // A LOD from another set crosses the proposed boundary. Neither
     // stream can be split, even though the sum of the free bytes fits.
     d.levels[1].lod = {11302592, 120000};

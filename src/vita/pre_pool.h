@@ -43,11 +43,16 @@ struct MarkSheets {
     }
 };
 
-// The HUD has a separate lifetime. Keep small, frequently sampled glyphs in
-// video memory and up to four full pages alongside the HUD's vertex banks.
+// Four full pages share the streamed HUD vertex block. Keep the remaining
+// UI in a separate mapping so it can still be reloaded independently.
 struct HudPages {
     static constexpr size_t page = 256 * 1024, capacity = 4 * page;
     size_t used = 0;
+
+    // Bound the extra USER charge even if a different UI pack is loaded.
+    static constexpr size_t user_bytes(size_t rest, bool streamed) {
+        return streamed && rest <= 5 * page ? (rest + 4095) & ~size_t(4095) : 0;
+    }
 
     bool take(size_t bytes) {
         if (bytes != page || used == capacity) return false;

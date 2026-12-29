@@ -1448,7 +1448,7 @@ int main() {
         amr::vita::moving_surfaces = !flags.has("moving_surfaces_off.flag");
         amr::vita::distortion = flags.has("distortion.flag");
         std::fprintf(file, "ME moving_surfaces=%d distortion=%d\n", amr::vita::moving_surfaces, amr::vita::distortion);
-        amr::vita::water_bends = !flags.has("water_bend_off.flag");
+        amr::vita::water_bends = amr::vita::water_bend_enabled(flags);
         std::fprintf(file, "ME water_bends=%d\n", amr::vita::water_bends);
         amr::vita::beam_slow = flags.has("beam_slow.flag");
         std::fprintf(file, "ME beam_slow=%d\n", amr::vita::beam_slow);

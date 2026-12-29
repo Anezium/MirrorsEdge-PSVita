@@ -28,7 +28,7 @@ TEST(pre_pool_vertex_banks_and_both_sheets_fit) {
     CHECK(!MarkSheets::plan(128, UINT32_MAX).bytes);
 }
 
-TEST(pre_pool_hud_large_pages_keep_the_small_textures_in_video) {
+TEST(pre_pool_hud_streamed_textures_release_video) {
     HudPages pages;
     size_t video = 16;
     for (size_t n : {65536,65536,32768,65536,131072,8192,65536,65536,65536,32768,128,128,1024,
@@ -38,7 +38,13 @@ TEST(pre_pool_hud_large_pages_keep_the_small_textures_in_video) {
     }
     CHECK_EQ(pages.used, 1048576u);
     CHECK(!pages.take(262144));
+    CHECK_EQ(video, 1272080u);
     CHECK_EQ(surface_bytes(video, true), 1310720u);
+    CHECK_EQ(HudPages::user_bytes(video, true), 1273856u);
+    CHECK_EQ(HudPages::user_bytes(video, false), 0u);
+    CHECK_EQ(HudPages::user_bytes(5 * HudPages::page + 1, true), 0u);
+    CHECK_EQ(81788928u + surface_bytes(video, true), 83099648u);
+    CHECK_EQ(56623104u - HudPages::user_bytes(video, true), 55349248u);
     CHECK_EQ(surface_bytes(video + pages.used, true) - surface_bytes(video, true), 1048576u);
     CHECK_EQ(2 * depth_bytes(960, 544) - pages.used, 3129344u);
 }

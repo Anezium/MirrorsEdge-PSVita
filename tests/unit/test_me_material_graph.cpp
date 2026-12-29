@@ -1505,6 +1505,47 @@ void load(Linker& lk, const fs::path& dir, const std::vector<std::string>& maps)
 }
 
 
+TEST(me_material_screen_depth_blocker) {
+    Expression base("Material"), screen("MaterialExpressionScreenPosition"), z("MaterialExpressionComponentMask"),
+        scale("MaterialExpressionScalarParameter"), times("MaterialExpressionMultiply"), clamp("MaterialExpressionConstantClamp"),
+        blend("MaterialExpressionLinearInterpolate"), dark("MaterialExpressionConstant"), light("MaterialExpressionConstant");
+    base.field("LightingModel",PropKind::Byte,uint8_t(2));
+    base.pin("Opacity",&blend);
+    blend.pin("A",&dark);
+    blend.pin("B",&light);
+    light.field("R",PropKind::Float,1.f);
+    blend.pin("Alpha",&clamp);
+    clamp.pin("Input",&times);
+    times.pin("A",&z);
+    times.pin("B",&scale);
+    z.pin("Input",&screen);
+    z.field("B",PropKind::Bool,1);
+    scale.field("DefaultValue",PropKind::Float,.00015f);
+    Settings settings;
+    settings.still = true;
+    const auto check = [&](Object* material) {
+        const auto p = Compiler(material,settings).compile(MaterialBlend::Translucent);
+        CHECK(p.complete() && p.color >= 0);
+        const auto out = bake(p,[](Object*) { return TextureData{}; },4);
+        CHECK(out.valid && out.opacity && *out.opacity == 0.f);
+        CHECK(out.solid[0] == 0 && out.solid[1] == 0 && out.solid[2] == 0);
+    };
+    check(&base);
+    if (const auto* dir = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN")) {
+        Linker lk;
+        load(lk,dir,{"Subway_Train_Spt"});
+        auto* material = lk.find("i_SubWay.SubWayTunneLargeBlocker_01.M_SubWayTunnelLargeBlocker_01","Material");
+        CHECK(material);
+        if (material) check(material);
+    }
+    // A connected colour still follows the normal still-picture path.
+    base.pin("EmissiveColor",&light);
+    const auto painted = Compiler(&base,settings).compile(MaterialBlend::Translucent);
+    const auto out = bake(painted,[](Object*) { return TextureData{}; },4);
+    CHECK(out.valid && out.opacity && int(*out.opacity*255+.5f) == 38);
+    CHECK(painted.color >= 0 && painted.code[painted.color].value[0] == 1.f);
+}
+
 TEST(me_material_graph_convoy_tower_window_highlights) {
     auto dir = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN"), game = std::getenv("ME_GAME");
     if (!dir || !game) { amrtest::skip("requires ME_MATERIAL_CAMPAIGN_PLAIN and ME_GAME"); return; }
