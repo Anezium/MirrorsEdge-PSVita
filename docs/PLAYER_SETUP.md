@@ -19,6 +19,31 @@ Setup checks key UE3 packages for version 536 and licensee version 43. Passing t
 
 The interface starts in English. Select `fr` in the app or use `--lang fr` on the command line for French. This setting is independent of the game languages.
 
+### Disk space
+
+| Selection | Free PC space during conversion (estimate) | Data kept on Vita (estimate) |
+| --- | ---: | ---: |
+| `base` | 10 GB | 4 GB |
+| `all` | 45.2 GB | 19.6 GB |
+
+These are decimal GB. The PC estimate includes the staged output and temporary files. Setup checks the free space on the output drive. If Windows cannot create a directory link, Setup also checks for room to copy `TdGame/CookedPC` into scratch. Chapter sizes and language packs vary. Leave some extra room for the VPK and saves on Vita.
+
+Setup checks the complete cook first. It then keeps the first copy of each repeated zone package in the chapter’s load order and compares SHA-256 hashes before removing duplicates. Files from different chapters stay separate.
+
+### Shrink existing v0.0.3 data
+
+You can reclaim about 20 GB on a full campaign without running the converters again. Close the game and any transfer tools. In **Output**, select the folder containing `data/MirrorsEdge/setup.manifest.json` or the root of the mounted VitaShell USB drive. Click **Shrink existing data (~20 GB saved)**. The button applies the cleanup to that location immediately. If you have both a PC copy and a card copy, run it once on each before transferring again.
+
+To preview the file count and space savings, run the first command below. Replace the example folder with your own output folder or drive root.
+
+```powershell
+.\ME-Setup.exe --cli shrink --output "D:\ux0_data_ready" --dry-run
+.\ME-Setup.exe --cli shrink --output "D:\ux0_data_ready"
+.\ME-Setup.exe --cli verify --output "D:\ux0_data_ready"
+```
+
+Both modes read and verify the data, which can take several minutes over USB. Leave the drive connected until Setup finishes. A hash mismatch stops cleanup before deletion. Setup updates the manifest and any existing transfer receipt, leaves saves alone and reports zero removals on a second run.
+
 ## Install the application
 
 **The VPK must include the LiveArea images before the first installation in VitaShell.** Use the VPK that matches your release. Copying game data later will not install the artwork.
@@ -50,6 +75,8 @@ python3.12 -m tools.user_setup detect --json
 python3.12 -m tools.user_setup plan --game "/games/Mirror's Edge" --chapters base
 python3.12 -m tools.user_setup cook --game "/games/Mirror's Edge" --tools-dir ./cook-tools --text-langs INT --voice-langs INT --chapters base
 python3.12 -m tools.user_setup verify
+python3.12 -m tools.user_setup shrink --output ~/ux0_data_ready --dry-run
+python3.12 -m tools.user_setup shrink --output ~/ux0_data_ready
 python3.12 -m tools.user_setup transfer --ftp 192.168.1.25:1337 --vpk ./me_vita.vpk
 python3.12 -m tools.user_setup transfer --usb /Volumes/VITA
 python3.12 -m tools.user_setup verify --output /Volumes/VITA

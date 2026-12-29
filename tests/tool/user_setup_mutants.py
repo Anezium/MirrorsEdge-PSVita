@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from test_user_setup import Setup, detect, transfer
 from tools.user_setup import manifest
+import install
 
 MUTANTS = [
     ('version', detect, 'validate', 'summary = me_unpack.Summary(f)',
@@ -19,6 +20,9 @@ MUTANTS = [
     ('vdf', detect, 'libraries', "row.get('path')", "row.get('missing')"),
     ('difference', transfer, 'local', 'if not target.is_file() or card.sha256(target) != files[name]:', 'if True:'),
     ('vpk', transfer, 'validate_vpk', "check_title(archive.read('sce_sys/param.sfo'))", "pass"),
+    ('shrink_manifest', install, 'loader_order', 'if not zone:', 'if True:'),
+    ('once_conflict', manifest, 'retained', 'shipped(files,', 'shipped(dict.fromkeys(files),'),
+    ('shrink_manifest', transfer, 'shrink', 'write_manifest(stage, kept)', 'write_manifest(stage, files)'),
 ]
 
 
@@ -41,11 +45,11 @@ def main():
         with patch.object(module, name, namespace[name]):
             if run(test):
                 raise RuntimeError(f'{test} — survived')
-        print('RED', test)
-    for test, *_ in MUTANTS:
+        print('RED', test, name)
+    for test, _, name, *_ in MUTANTS:
         if not run(test):
             raise RuntimeError(f'{test} — baseline failed')
-        print('GREEN', test)
+        print('GREEN', test, name)
     print(f'{len(MUTANTS)}/{len(MUTANTS)} RED then GREEN')
 
 

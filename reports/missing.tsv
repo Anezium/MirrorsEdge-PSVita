@@ -1,0 +1,2 @@
+date	issue	area	defect	regression
+2026-12-29	#1	ME-Setup	v0.0.3 retained repeated zone packages in the player output	tests/tool/test_user_setup.py Setup.test_once_loader Setup.test_shrink_cli

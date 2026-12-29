@@ -1,5 +1,5 @@
 """Install only the verified data set. Never remove unrelated card contents."""
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stdout, ExitStack
 import ftplib
 import hashlib
 import io
@@ -7,13 +7,15 @@ import json
 import os
 from pathlib import Path
 import struct
+import tempfile
 import zipfile
 
 import card
 from install import Console, order
 from release import RECEIPT as BUILD_RECEIPT, digest, identity
 from . import APP_DATA, ROOT, TITLE_ID
-from .manifest import MANIFEST, RECEIPT, checked, desktop_file, plain, protected, verify
+from .manifest import (MANIFEST, RECEIPT, checked, desktop_file, plain, protected, retained,
+                       signature, verify, write_manifest)
 
 
 def mounts():
@@ -54,6 +56,59 @@ def receipt(source, files):
     row = dict(files=len(files), manifest_sha256=digest(source / MANIFEST))
     row['id'] = identity(row)
     return json.dumps(row, sort_keys=True).encode()
+
+
+def verified_output(folder, **kwargs):
+    stamp = checked(folder, RECEIPT)
+    files = verify(folder, exact=not stamp.is_file(), allow_saves=True, **kwargs)
+    if stamp.exists() and stamp.read_bytes() != receipt(folder, files):
+        raise ValueError('SHA-256 — ' + RECEIPT)
+    return files
+
+
+def shrink(output, dry_run=False, callback=None, cancel_event=None):
+    """Only prune verified, manifest-owned packages. Leave saves and other card files alone."""
+    root = plain(Path(output).expanduser()).resolve()
+    folder = checked(root, APP_DATA)
+    if folder.is_relative_to(ROOT) or any(protected(p) or p == '.git' for p in root.parts):
+        raise ValueError(str(root))
+    metadata = [MANIFEST]
+    if checked(folder, RECEIPT).exists():
+        metadata.append(RECEIPT)
+    snapshots = {name: signature(checked(folder, name)) for name in metadata}
+    files = verified_output(folder, cancel_event=cancel_event, callback=callback, snapshots=snapshots)
+    kept = retained(files)
+    remove = files.keys() - kept.keys()
+    size = sum(snapshots[name][2] for name in remove)
+    result = dict(ok=True, output=str(folder), dry_run=dry_run, files=len(remove), bytes=size)
+    check_cancel(cancel_event)
+    if dry_run or not remove:
+        return result
+    # Prepare the new index and USB receipt on the same volume before any move.
+    # Roll back all renames on an I/O failure, including a failed receipt update.
+    with tempfile.TemporaryDirectory(dir=folder, prefix='.shrink-') as tmp:
+        stage = Path(tmp)
+        write_manifest(stage, kept)
+        if RECEIPT in metadata:
+            (stage / RECEIPT).write_bytes(receipt(stage, kept))
+        for name, before in snapshots.items():
+            if signature(checked(folder, name)) != before:
+                raise ValueError(f'Changed / modifié — {name}')
+        check_cancel(cancel_event)
+        with ExitStack() as rollback:
+            for i, name in enumerate(sorted(remove)):
+                source = checked(folder, name)
+                backup = stage / str(i)
+                source.rename(backup)
+                rollback.callback(backup.rename, source)
+            for name in metadata:
+                target = checked(folder, name)
+                backup = stage / (name + '.old')
+                target.rename(backup)
+                rollback.callback(backup.replace, target)
+                (stage / name).rename(target)
+            rollback.pop_all()
+    return result
 
 
 def writable(root, name):

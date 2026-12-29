@@ -1,4 +1,5 @@
 """Public player setup tests. All data is synthesized in temporary directories."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from tools.user_setup import app, detect, pipeline, transfer
 from tools.user_setup.manifest import MANIFEST, RECEIPT, inventory, publish, verify
+from install import shipped
 
 
 def put(path, data=b'example'):
@@ -68,6 +70,167 @@ class Setup(unittest.TestCase):
         put(self.src / 'languages.txt', b'INT\n')
         publish(self.src)
         (self.usb / 'app').mkdir(parents=True)
+
+    def legacy(self, different=False):
+        put(self.src / 'sp01b/E1/plain/a.upk', b'abc')
+        put(self.src / 'sp01b/E3/plain/a.upk', b'abc')
+        put(self.src / 'sp02/E2/plain/a.upk', b'defg')
+        put(self.src / 'sp02/L0/plain/a.upk', b'defX' if different else b'defg')
+        files = inventory(self.src)
+        return put(self.src / MANIFEST, json.dumps({'files': files}).encode())
+
+    def test_once_loader(self):
+        patterns = ['sp01b/E*.upk']
+        for chapter in ['sp01b', *(f'sp0{i}' for i in range(2, 10))]:
+            if chapter != 'sp01b':
+                patterns.append(chapter + '/[EL]*.upk')
+            for zone in ('L0', 'E10', 'E2', 'E1'):
+                put(self.src / chapter / zone / 'plain/a.upk', chapter.encode())
+                put(self.src / chapter / zone / 'plain/a.amb', zone.encode())
+        for folder in ('plain', 'sp00/E1', 'sp01_z0/E2', 'sp10/E2', 'sp10/E3'):
+            put(self.src / folder / 'a.upk', folder.encode())
+        before = inventory(self.src)
+        expected = set(shipped(before, {'once': patterns}))
+        self.assertIn('sp01b/E2/plain/a.upk', expected)
+        self.assertIn('sp01b/L0/plain/a.upk', expected)
+        self.assertIn('sp09/E1/plain/a.upk', expected)
+        kept = publish(self.src)
+        self.assertEqual(set(kept), expected)
+        self.assertEqual(inventory(self.src), kept)
+        self.assertEqual(verify(self.src), kept)
+        for name in before.keys() - expected:
+            chapter = name.split('/')[0]
+            zone = 'E2' if chapter == 'sp01b' else 'E1'
+            self.assertEqual(before[name], kept[f'{chapter}/{zone}/plain/a.upk'])
+            self.assertEqual(before[name], hashlib.sha256(chapter.encode()).hexdigest())
+
+    def test_once_conflict(self):
+        self.legacy(different=True)
+        before = inventory(self.src)
+        with self.assertRaisesRegex(ValueError, 'SHA-256.*sp02'):
+            publish(self.src)
+        self.assertEqual(before, inventory(self.src))
+        with self.assertRaisesRegex(ValueError, 'SHA-256.*sp02'):
+            transfer.shrink(self.output)
+        self.assertEqual(verify(self.src), before)
+
+    def test_shrink_manifest(self):
+        index = self.legacy()
+        transfer.shrink(self.output)
+        expected = {'sp01b/E3/plain/a.upk', 'sp02/E2/plain/a.upk'}
+        self.assertEqual(set(json.loads(index.read_bytes())['files']), expected)
+        self.assertEqual(set(verify(self.src)), expected)
+
+    def test_shrink_cli(self):
+        index = self.legacy()
+        original = index.read_bytes()
+
+        def cli(action, *args):
+            run = subprocess.run([sys.executable, '-S', '-m', 'tools.user_setup', '--cli', action,
+                                  '--output', self.output, '--json', *args], cwd=ROOT, capture_output=True)
+            self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+            return json.loads(run.stdout)
+
+        plan = cli('shrink', '--dry-run')
+        self.assertEqual((plan['files'], plan['bytes'], plan['dry_run']), (2, 7, True))
+        self.assertEqual(index.read_bytes(), original)
+        self.assertEqual(len(verify(self.src)), 4)
+        result = cli('shrink')
+        self.assertEqual((result['files'], result['bytes'], result['dry_run']), (2, 7, False))
+        current = index.read_bytes()
+        self.assertEqual(cli('verify')['files'], 2)
+        self.assertEqual(cli('shrink')['files'], 0)
+        self.assertEqual(index.read_bytes(), current)
+
+    def test_shrink_usb(self):
+        self.legacy()
+        (self.usb / 'app').mkdir(parents=True)
+        transfer.local(self.output, self.usb)
+        save = put(self.dest / 'save/slot', b'keep')
+        other = put(self.dest / 'sp02/L1/plain/a.upk', b'untracked')
+        stamp = self.dest / RECEIPT
+        old = stamp.read_bytes()
+        stamp.write_bytes(b'bad')
+        with self.assertRaisesRegex(ValueError, RECEIPT):
+            transfer.shrink(self.usb)
+        stamp.write_bytes(old)
+        self.assertEqual(transfer.shrink(self.usb)['files'], 2)
+        self.assertEqual(save.read_bytes(), b'keep')
+        self.assertEqual(other.read_bytes(), b'untracked')
+        files = verify(self.dest, exact=False)
+        self.assertEqual(len(files), 2)
+        self.assertEqual(stamp.read_bytes(), transfer.receipt(self.dest, files))
+        self.assertEqual(transfer.shrink(self.usb)['bytes'], 0)
+        # A manual copy with a save has no setup.receipt.
+        put(self.src / 'save/slot', b'keep')
+        self.assertEqual(transfer.shrink(self.output)['files'], 2)
+        self.assertEqual((self.src / 'save/slot').read_bytes(), b'keep')
+        self.assertFalse((self.src / RECEIPT).exists())
+        self.assertEqual(len(transfer.verified_output(self.src)), 2)
+
+    def test_shrink_bad_hash(self):
+        index = self.legacy()
+        before = index.read_bytes()
+        changed = put(self.src / 'sp02/L0/plain/a.upk', b'defX')
+        with self.assertRaisesRegex(ValueError, 'SHA-256'):
+            transfer.shrink(self.output)
+        self.assertEqual(index.read_bytes(), before)
+        self.assertEqual(changed.read_bytes(), b'defX')
+        self.assertEqual(len(inventory(self.src)), 4)
+
+    def test_shrink_rollback(self):
+        self.legacy()
+        (self.usb / 'app').mkdir(parents=True)
+        transfer.local(self.output, self.usb)
+        original = {p: p.read_bytes() for p in self.dest.rglob('*') if p.is_file()}
+        rename = Path.rename
+
+        def fail_receipt(path, target):
+            if target == self.dest / RECEIPT:
+                raise OSError('USB write failed')
+            return rename(path, target)
+
+        with patch.object(Path, 'rename', fail_receipt), self.assertRaisesRegex(OSError, 'USB write failed'):
+            transfer.shrink(self.usb)
+        self.assertEqual(original, {p: p.read_bytes() for p in self.dest.rglob('*') if p.is_file()})
+        self.assertEqual(transfer.shrink(self.usb)['files'], 2)
+
+    def test_shrink_changed_or_cancelled(self):
+        index = self.legacy()
+        original = index.read_bytes()
+        event = threading.Event()
+        with self.assertRaises(InterruptedError):
+            transfer.shrink(self.output, callback=lambda *_: event.set(), cancel_event=event)
+        self.assertEqual(len(verify(self.src)), 4)
+
+        def changed(i, *_):
+            if i == 2:
+                put(self.src / 'sp01b/E3/plain/a.upk', b'changed during verification')
+
+        with self.assertRaisesRegex(ValueError, 'Changed'):
+            transfer.shrink(self.output, callback=changed)
+        self.assertEqual(index.read_bytes(), original)
+        self.assertEqual(len(inventory(self.src)), 4)
+
+    def test_shrink_unsafe(self):
+        index = self.legacy()
+        files = verify(self.src)
+        for bad in ('sp01b/E3/save/a.upk', 'sp01b/E3/../a.upk', 'sp01b/e3/plain/a.upk'):
+            edited = {**files, bad: files['sp01b/E3/plain/a.upk']}
+            index.write_text(json.dumps({'files': edited}), encoding='utf-8')
+            (self.src / RECEIPT).write_bytes(transfer.receipt(self.src, edited))
+            with self.assertRaises(ValueError):
+                transfer.shrink(self.output)
+            self.assertEqual(inventory(self.src), files)
+
+    def test_space_by_chapter(self):
+        with patch.object(detect, 'free_space', return_value=100 * 10**9):
+            base, part, full = [pipeline.cook(self.game, self.output, self.root, chapters=c, dry_run=True)
+                                for c in ('base', 'sp02', 'all')]
+        self.assertLess(base['required_bytes'], part['required_bytes'])
+        self.assertLess(part['required_bytes'], full['required_bytes'])
+        self.assertGreater(full['required_bytes'], 40 * 10**9)
+        self.assertEqual((base['vita_bytes'], full['vita_bytes']), (4_000_000_000, 19_600_000_000))
 
     def test_vdf(self):
         library = self.root / 'Library Two'
@@ -321,7 +484,7 @@ class Setup(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
         self.assertEqual(json.loads(run.stdout)['message'], 'Success')
 
-    def fake_tools(self):
+    def fake_tools(self, slow=False):
         from tools.user_setup.recipe import PROGRAMS, SCRIPTS, TUTORIAL, MENU
         cooked = self.game / 'TdGame/CookedPC'
         for name in SCRIPTS + ['TdSharedContent', 'TdSpContent', 'IpDrv', 'Fp', 'TdMenuContent']:
@@ -336,8 +499,19 @@ class Setup(unittest.TestCase):
             put(cooked / f'Maps/Menu/TdMainMenu_Audio{i}.me1', package())
         tools = self.root / 'cook tools'
         put(tools / 'generated/collision_revision.h', b'#define AMR_COLLISION_REVISION "' + b'0' * 64 + b'"')
+        if os.name == 'nt':
+            # Windows needs native launchers for scripts invoked by the helpers.
+            from pip._vendor.distlib.scripts import ScriptMaker
+            maker = ScriptMaker(str(self.root), str(tools))
+            put(tools / 'lzo2.dll')
+            self.enterContext(patch('me_unpack.decoder'))  # fixtures are uncompressed
         for program in PROGRAMS:
-            put(tools / program, (f'#!{sys.executable}\n' + FAKE).encode()).chmod(0o755)
+            script = 'import time\ntime.sleep(15)\n' if slow and program == 'amr_body_cook' else FAKE
+            if os.name == 'nt':
+                put(self.root / program, ('#!python\n' + script).encode())
+                maker.make(program)
+            else:
+                put(tools / program, (f'#!{sys.executable}\n' + script).encode()).chmod(0o755)
         return tools
 
     def test_cook(self):
@@ -373,7 +547,9 @@ class Setup(unittest.TestCase):
         self.assertEqual(result['chapters'], ['sp00', 'sp01a', 'sp01b', 'sp02'])
         files = verify(self.src)
         self.assertEqual(len(files), result['files'])
-        self.assertEqual((self.src / 'languages.txt').read_bytes(), b'INT\n')
+        self.assertIn('sp02/E0/plain/shared.upk', files)
+        self.assertFalse((self.src / 'sp02/L0/plain/shared.upk').exists())
+        self.assertEqual((self.src / 'languages.txt').read_bytes(), b'INT' + os.linesep.encode())
         self.assertEqual((self.src / 'plain/Core.upk').read_bytes(), package())
         self.assertEqual({p.name for p in (self.src / 'menus/city').iterdir()},
                          {'TdMainMenu.vsc', 'TdMainMenu.vsc.vsl', 'tile.vtex'})
@@ -423,10 +599,8 @@ class Setup(unittest.TestCase):
         self.assertEqual((recipe.out / 'sp01_z0/plain/me-boot.id').read_bytes(), b'controlled\n')
 
     def test_cancel(self):
-        tools = self.fake_tools()
+        tools = self.fake_tools(slow=True)
         event = threading.Event()
-        path = tools / 'amr_body_cook'
-        path.write_text(f'#!{sys.executable}\nimport time\ntime.sleep(15)\n', encoding='utf-8')
         timer = threading.Timer(.4, event.set)
         timer.start()
         self.addCleanup(timer.cancel)
@@ -546,7 +720,7 @@ class Handler(socketserver.StreamRequestHandler):
 FAKE = """
 import os, sys
 from pathlib import Path
-prog = Path(sys.argv[0]).name
+prog = Path(sys.argv[0]).stem
 a = sys.argv[1:]
 assert os.environ['JOBS'] == '1'
 def put(path):
@@ -592,6 +766,8 @@ elif prog == 'me_sp01_cook':
         chapter = a[a.index('--chapter')+1]
         if chapter == 'sp02':
             assert a[a.index('--set')+1] == 'E0,L0'
+            for zone in ('E0', 'L0'):
+                put(Path(a[1]) / chapter / zone / 'plain/shared.upk')
         put(Path(a[1]) / chapter / 'E0/zone.levels')
 elif prog == 'me_stream_cook':
     if a[0] == '--chapters':
