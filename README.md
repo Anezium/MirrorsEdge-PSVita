@@ -23,7 +23,7 @@ Follow Faith from her first rooftop jump in *Edge* to the top of *The Shard* on 
 > [!IMPORTANT]
 > **Powered by VitaUE3**
 >
-> **VitaUE3** is a C++17 runtime and offline toolchain designed to bring multiple Unreal Engine 3 games to PS Vita. On your PC, the tools convert the levels, textures, audio and movies from your own copy of the game. On the Vita, the runtime executes the original gameplay scripts and renders directly through **`SceGxm`** without `vitaGL`.
+> **VitaUE3** is a C++17 runtime and offline toolchain designed to bring multiple Unreal Engine 3 games to PS Vita. On your PC, the tools convert the levels, textures, audio and movies from your own copy of the game. On the Vita, the runtime executes the original gameplay scripts and renders directly through **`SceGxm`**.
 
 <p align="center">
   <a href="#installation">Installation</a> ·
