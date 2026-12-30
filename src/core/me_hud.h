@@ -142,7 +142,10 @@ public:
     // Textured retail path. False means the pack lacks the minimum fonts or
     // sprites and the caller should keep the legacy vector-only overlay.
     bool draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) const;
-    static std::string button(const std::string& action_or_key, MeHudLanguage language, bool shoulders_swapped = false);
+    static std::string button(const std::string& action_or_key, MeHudLanguage language, bool shoulders_swapped = false,
+                              bool grip = false);
+    bool grip_enabled() const { return profile_ && profile_->grip_rear_touch; }
+    void refresh_controls() { if (!prompt_key_.empty()) refresh_prompt(); }
     // The hints name the shoulder that does the action in the controller type of the player.
     void set_shoulders_swapped(bool swapped) {
         if (shoulders_swapped_ == swapped) return;

@@ -30,6 +30,131 @@ struct Reading {
     int lx = 128, ly = 128, rx = 128, ry = 128;
 };
 
+TEST(me_grip_default_buttons) {
+    using namespace amr::vita;
+    CHECK_EQ(MePad<Reading>::game_keys(me_key::circle), uint32_t(MeR1));
+    CHECK_EQ(MePad<Reading>::game_keys(me_key::right), uint32_t(MeCircle));
+    CHECK_EQ(MePad<Reading>::game_keys(me_key::left), uint32_t(MeR2));
+    CHECK_EQ(MePad<Reading>::game_keys(me_key::square), uint32_t(MeSquare));
+    CHECK_EQ(MePad<Reading>::game_keys(me_key::r), uint32_t(MeL2));
+}
+
+TEST(me_grip_rear_bounds_and_sampling) {
+    using namespace amr::vita;
+    struct Panel { int minAaX, minAaY, maxAaX, maxAaY; };
+    struct Point { int x, y; };
+    for (Panel area : {Panel{0, 108, 1919, 889}, Panel{0, 0, 1919, 1087}, Panel{100, 50, 1100, 550}}) {
+        const int x = (area.minAaX + area.maxAaX) / 2;
+        Point points[] = {{area.minAaX, area.minAaY}, {area.maxAaX, area.maxAaY}};
+        CHECK_EQ(rear_buttons(area, 0, points), 0u);
+        CHECK_EQ(rear_buttons(area, 1, points), uint32_t(rear_l2));
+        CHECK_EQ(rear_buttons(area, 2, points), uint32_t(rear_l2 | rear_r2));
+        CHECK_EQ(rear_buttons(area, 3, points), 0u);
+        points[0] = points[1];
+        CHECK_EQ(rear_buttons(area, 2, points), uint32_t(rear_r2));
+        points[0] = {x, area.minAaY};
+        points[1] = {x + 1, area.maxAaY};
+        CHECK_EQ(rear_buttons(area, 2, points), 0u);
+        points[0] = {area.minAaX - 1, area.minAaY};
+        points[1] = {area.maxAaX + 1, area.maxAaY};
+        CHECK_EQ(rear_buttons(area, 2, points), 0u);
+        points[0] = {area.minAaX, area.minAaY - 1};
+        points[1] = {area.maxAaX, area.maxAaY + 1};
+        CHECK_EQ(rear_buttons(area, 2, points), 0u);
+    }
+    Point edge[] = {{550, 50}, {650, 50}};
+    CHECK_EQ(rear_buttons(Panel{100, 50, 1100, 550}, 2, edge), 0u);
+    --edge[0].x;
+    ++edge[1].x;
+    CHECK_EQ(rear_buttons(Panel{100, 50, 1100, 550}, 2, edge), uint32_t(rear_l2 | rear_r2));
+    CHECK_EQ(rear_buttons(Panel{100, 50, 1100, 50}, 2, edge), 0u);
+    CHECK_EQ(rear_buttons(Panel{549, 50, 549, 550}, 2, edge), 0u);
+    CHECK_EQ(rear_buttons(Panel{1100, 50, 100, 550}, 2, edge), 0u);
+
+    struct Device {
+        int starts = 0, stops = 0, reads = 0;
+        bool start() { return ++starts != 2; }
+        void stop() { ++stops; }
+        uint32_t peek() { ++reads; return rear_r2; }
+    } device;
+    {
+        MeRearTouch<Device> sampler(device);
+        for (int i = 0; i < 60; ++i) CHECK_EQ(sampler.poll(false), 0u);
+        CHECK(!device.starts && !device.stops && !device.reads);
+        CHECK_EQ(sampler.poll(true), uint32_t(rear_r2));
+        CHECK_EQ(sampler.poll(true), uint32_t(rear_r2));
+        CHECK_EQ(sampler.poll(false), 0u);
+        CHECK_EQ(sampler.poll(false), 0u);
+        CHECK(device.starts == 1 && device.reads == 2 && device.stops == 1);
+        CHECK_EQ(sampler.poll(true), 0u);
+        CHECK_EQ(sampler.poll(true), 0u);
+        CHECK_EQ(sampler.poll(false), 0u);
+        CHECK(device.starts == 2 && device.reads == 2 && device.stops == 1);
+        CHECK_EQ(sampler.poll(true), uint32_t(rear_r2));
+    }
+    CHECK(device.starts == 3 && device.reads == 3 && device.stops == 2);
+}
+
+TEST(me_grip_actions_and_menu_edges) {
+    using namespace amr::vita;
+    using Pad = MePad<Reading>;
+    MeProfile profile;
+    CHECK(!profile.grip_rear_touch);
+    const uint32_t both = rear_l2 | rear_r2;
+    CHECK_EQ(Pad::game_keys(0, false, both), 0u);
+    CHECK_EQ(Pad::game_keys(0, true, rear_l2), uint32_t(MeL2));
+    CHECK_EQ(Pad::game_keys(0, true, rear_r2), uint32_t(MeSquare));
+    CHECK_EQ(Pad::game_keys(0, true, both), uint32_t(MeL2 | MeSquare));
+    CHECK_EQ(Pad::game_keys(me_key::left | me_key::right, true), 0u);
+    CHECK_EQ(Pad::game_keys(me_key::r, true), uint32_t(MeR1));
+    CHECK_EQ(Pad::game_keys(me_key::square, true), uint32_t(MeR2));
+    CHECK_EQ(Pad::game_keys(me_key::circle, true), uint32_t(MeCircle));
+    for (bool grip : {false, true}) {
+        CHECK_EQ(Pad::game_keys(me_key::l, grip), uint32_t(MeL1));
+        CHECK_EQ(Pad::game_keys(me_key::up, grip), uint32_t(MeUp));
+        CHECK_EQ(Pad::game_keys(me_key::cross, grip), uint32_t(MeCross));
+        CHECK_EQ(Pad::game_keys(me_key::triangle, grip), uint32_t(MeTriangle));
+        Pad pad;
+        profile.grip_rear_touch = grip;
+        const auto step = [&](bool paused, bool before) {
+            return pad.gameplay(.03f, paused, before, &profile, false, both).buttons;
+        };
+        CHECK_EQ(step(false, false), grip ? uint32_t(MeL2 | MeSquare) : 0u);
+        for (auto bit : {me_key::circle, me_key::cross}) {
+            pad.input.last.buttons = pad.input.pressed = bit;
+            int calls = 0;
+            pad.menu(true, [&](MeHudKey key) {
+                ++calls;
+                CHECK(key == (bit == me_key::circle ? MeHudKey::Circle : MeHudKey::Cross));
+            });
+            CHECK_EQ(calls, 1);
+            CHECK_EQ(step(true, true), 0u);
+            CHECK_EQ(step(false, true), 0u);
+        }
+    }
+    MeParkourInput input;
+    input.bind([](const char* key, std::string& command) {
+        command = "GBA_LookBehind";
+        return std::string_view(key) == "XboxTypeS_LeftShoulder";
+    });
+    CHECK_EQ(input.actions(MeL1), uint32_t(MeL2));
+    CHECK_EQ(input.actions(MeL2), uint32_t(MeL1));
+    CHECK_EQ(input.actions(MeL1, true), uint32_t(MeR1));
+    CHECK_EQ(input.actions(MeR1, true), uint32_t(MeL1));
+    CHECK_EQ(input.actions(MeL2, true), uint32_t(MeSquare));
+    CHECK_EQ(input.actions(MeSquare, true), uint32_t(MeL2));
+    CHECK_EQ(input.actions(MeR2 | MeCircle, true), uint32_t(MeR2 | MeCircle));
+    for (uint32_t buttons = 0; buttons < 1024; ++buttons) {
+        CHECK_EQ(input.actions(input.actions(buttons, true), true), buttons);
+        CHECK_EQ(input.actions(input.actions(buttons)), buttons);
+    }
+    std::vector<std::string> events;
+    auto send = [&](const char* event) { events.emplace_back(event); };
+    input.update(Pad::game_keys(0, true, rear_r2), send);
+    input.update(0, send);
+    CHECK(events == std::vector<std::string>({"AttackPress", "AttackRelease"}));
+}
+
 TEST(me_controls_replay_input_and_bounds) {
     using namespace amr::vita;
     const auto path = std::filesystem::temp_directory_path() / ("me-pad-" + std::to_string(::getpid()));
@@ -54,7 +179,9 @@ TEST(me_controls_replay_input_and_bounds) {
     CHECK_EQ(replay.seed(), 0xba987654u);
     CHECK_EQ(replay.size(), 5u);
     MePad<Reading> pad;
+    pad.legacy_replay = true;
     MeProfile profile;
+    profile.grip_rear_touch = true;  // tapes are independent of live settings
     profile.invert_y = true;
     bool paused = false;
     int menu_keys = 0;

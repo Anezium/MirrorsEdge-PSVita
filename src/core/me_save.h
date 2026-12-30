@@ -61,6 +61,7 @@ struct MeProfile {
     bool subtitles_enabled = true;
     uint8_t audio_volume = 100;  // 0..100 in steps of 10
 
+    bool grip_rear_touch = false;  // settings.sav only
     bool check_updates = true;  // settings.sav only
     bool sp00_completed = false;
     uint8_t sp00_best_challenge = 0;

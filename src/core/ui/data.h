@@ -130,6 +130,7 @@ bool put_settings(Object* profile, const std::vector<uint8_t>& content);
 bool start_online(Runtime&, std::string* error);
 // Where the settings of the player live between two runs. Without it they last until the end.
 // `profile` is the one of the game, what the menus change is in it at once.
+bool grip_enabled(Runtime& rt);
 void set_save(Runtime&, MeProfile* profile, const std::string& dir);
 void forget_save(Runtime&);
 

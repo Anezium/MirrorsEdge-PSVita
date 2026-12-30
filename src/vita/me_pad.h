@@ -19,6 +19,48 @@ constexpr uint32_t l = 256, r = 512, triangle = 4096, circle = 8192, cross = 163
 constexpr uint32_t all = select | start | up | right | down | left | l | r | triangle | circle | cross | square;
 }  // namespace me_key
 
+// Read the active area supplied by the device, including its vertical offset.
+// Keep the middle tenth neutral. Samples outside the panel never press a key.
+enum MeRearButton : uint32_t { rear_l2 = 1, rear_r2 = 2 };
+template<class Panel, class Report, size_t N>
+uint32_t rear_buttons(const Panel& panel, unsigned count, const Report (&reports)[N]) {
+    const int width = panel.maxAaX - panel.minAaX;
+    if (width <= 0 || panel.maxAaY <= panel.minAaY || count > N) return 0;
+    uint32_t keys = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto& point = reports[i];
+        if (point.x < panel.minAaX || point.x > panel.maxAaX ||
+            point.y < panel.minAaY || point.y > panel.maxAaY) continue;
+        const int x = (point.x - panel.minAaX) * 20;
+        if (x < width * 9) keys |= rear_l2;
+        if (x > width * 11) keys |= rear_r2;
+    }
+    return keys;
+}
+
+// One owner per live scene. A failed start stays inert until the next
+// transition to gameplay. Early exits from the scene also stop sampling.
+template<class Device>
+class MeRearTouch {
+public:
+    explicit MeRearTouch(Device& device) : device_(device) {}
+    MeRearTouch(const MeRearTouch&) = delete;
+    MeRearTouch& operator=(const MeRearTouch&) = delete;
+    ~MeRearTouch() { poll(false); }
+
+    uint32_t poll(bool enabled) {
+        if (enabled != enabled_) {
+            enabled_ = enabled;
+            if (active_) device_.stop();
+            active_ = enabled && device_.start();
+        }
+        return active_ ? device_.peek() : 0u;
+    }
+private:
+    Device& device_;
+    bool enabled_ = false, active_ = false;
+};
+
 // Count sustained pressure without movement. A wedged pawn can alternate
 // Walking and Falling every tick on the same edge. Real falls and respawns
 // reset the window through displacement or loss of control.
@@ -52,6 +94,9 @@ template<class Sample>
 struct MePad {
     MeLivePad<Sample> input;
     uint32_t previous_stick = 0;
+    // MEP1/2 store physical levels from before the Circle/Right exchange.
+    // Keep menu events raw and translate only the gameplay levels and taps.
+    bool legacy_replay = false;
 
     template<class Press>
     void menu(bool was_paused, Press press) {
@@ -83,7 +128,7 @@ struct MePad {
     }
 
     PadSample gameplay(float dt, bool paused, bool was_paused, const MeProfile* profile,
-                       bool sticks_swapped = false) {
+                       bool sticks_swapped = false, uint32_t rear = 0) {
         auto pad = input.last;
         if (sticks_swapped) {  // before the sensitivity, which is for the stick that looks
             std::swap(pad.lx, pad.rx);
@@ -98,20 +143,29 @@ struct MePad {
         // With the menus of the PC, TdPlayerInput.PlayerInput gets both options and does this itself.
         if (profile && !me_real_menus) shape_look_stick(sample.rx, sample.ry, profile->look_sensitivity, profile->invert_y);
         const uint32_t buttons = input.gameplay(paused, was_paused);
-        sample.buttons = game_keys(buttons);
-        sample.again = game_keys(input.again);
+        const bool grip = !legacy_replay && profile && profile->grip_rear_touch;
+        sample.buttons = game_keys(buttons, grip, paused || was_paused ? 0u : rear, legacy_replay);
+        sample.again = game_keys(input.again, grip, 0, legacy_replay);
         return sample;
     }
 
-    static uint32_t game_keys(uint32_t buttons) {
+    static uint32_t game_keys(uint32_t buttons, bool grip = false, uint32_t rear = 0, bool legacy = false) {
         uint32_t keys = 0;
         if (buttons & me_key::l) keys |= MeL1;
-        if (buttons & me_key::r) keys |= MeL2;
-        if (buttons & me_key::right) keys |= MeR1;
-        if (buttons & me_key::left) keys |= MeR2;
+        if (grip) {
+            if (buttons & me_key::r) keys |= MeR1;
+            if (rear & rear_l2) keys |= MeL2;
+            if (rear & rear_r2) keys |= MeSquare;
+            if (buttons & me_key::square) keys |= MeR2;
+            if (buttons & me_key::circle) keys |= MeCircle;
+        } else {
+            if (buttons & me_key::r) keys |= MeL2;
+            if (buttons & me_key::circle) keys |= legacy ? MeCircle : MeR1;
+            if (buttons & me_key::right) keys |= legacy ? MeR1 : MeCircle;
+            if (buttons & me_key::left) keys |= MeR2;
+            if (buttons & me_key::square) keys |= MeSquare;
+        }
         if (buttons & me_key::cross) keys |= MeCross;
-        if (buttons & me_key::circle) keys |= MeCircle;
-        if (buttons & me_key::square) keys |= MeSquare;
         if (buttons & me_key::triangle) keys |= MeTriangle;
         if (buttons & me_key::up) keys |= MeUp;
         return keys;

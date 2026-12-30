@@ -22,6 +22,8 @@
 #ifdef ME_VITA
 #include <psp2/kernel/sysmem.h>
 #include <psp2/power.h>
+#include <psp2/touch.h>
+#include "core/me_films.h"
 #include "vita/me_level_display.h"
 #include "core/kismet.h"
 #include "core/thread_layout.h"
@@ -61,6 +63,22 @@
 namespace amr {
 namespace vita {
 namespace {
+
+#ifdef ME_VITA
+struct RearPanel {
+    SceTouchPanelInfo panel{};
+    bool start() {
+        return sceTouchGetPanelInfo(SCE_TOUCH_PORT_BACK, &panel) >= 0 &&
+               sceTouchSetSamplingState(SCE_TOUCH_PORT_BACK, SCE_TOUCH_SAMPLING_STATE_START) >= 0;
+    }
+    void stop() { sceTouchSetSamplingState(SCE_TOUCH_PORT_BACK, SCE_TOUCH_SAMPLING_STATE_STOP); }
+    uint32_t peek() const {
+        SceTouchData data{};
+        if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &data, 1) != 1) return 0;
+        return rear_buttons(panel, data.reportNum, data.report);
+    }
+};
+#endif
 
 constexpr float kDeadzone = 0.18f;
 constexpr float kMoveSpeed = 800.0f;   // UE units (cm) per second
@@ -356,6 +374,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                                   SCE_CTRL_DOWN | SCE_CTRL_LEFT | SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER |
                                   SCE_CTRL_TRIANGLE | SCE_CTRL_CIRCLE | SCE_CTRL_CROSS | SCE_CTRL_SQUARE));
     MePad<SceCtrlData> live_pad;
+    live_pad.legacy_replay = options.me_replay != nullptr;
+    RearPanel rear_panel;
+    MeRearTouch<RearPanel> rear_touch(rear_panel);
     int previous_move = -1;
     int previous_track = -1;
     uint64_t moving_us = 0, moving_frames = 0;
@@ -926,12 +947,22 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 options.me_audio->set_paused(paused);
                 log_line(log, "%s live pause=%d", live_tag, int(paused));
             }
-            const auto* me = (options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world).vm().me_state;
+            auto& input_world = options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world;
+            const auto* me = input_world.vm().me_state;
+            const bool can_touch = hud->grip_enabled() && !options.me_replay &&
+#ifdef ME_AUTO_PLAYER
+                                   !options.route &&
+#endif
+                                   !paused && !was_paused && !(menus && menus->scene_open()) &&
+                                   !hud->state().covered && !(me_films && me_films->playing());
+            auto* controller = can_touch && input_world.local_player() ? input_world.local_player()->controller() : nullptr;
+            const auto rear = rear_touch.poll(controller && !input_world.get_bool(controller, "bCinematicMode") &&
+                                              !input_world.get_byte(controller, "bIgnoreButtonInput"));
             const auto sample =
 #ifdef ME_AUTO_PLAYER
                 options.route && !(menus && menus->paused() && (options.me_sp01 || menus->hint_open())) ? (options.me_sp01 ? options.route->next(*options.me_sp01) : options.route->next(*options.me_world)) :
 #endif
-                live_pad.gameplay(dt, paused, was_paused, hud->profile(), me && me->input && me->input->sticks_swapped());
+                live_pad.gameplay(dt, paused, was_paused, hud->profile(), me && me->input && me->input->sticks_swapped(), rear);
             perf::TickTimers timers(cost ? &cost->timers : nullptr);
             if (paused) {
                 hud_ms += double(sample.dt) * 1000.;

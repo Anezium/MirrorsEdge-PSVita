@@ -101,13 +101,31 @@ TEST(me_hud_game_time_stops_in_pause_and_voice_uses_offsets) {
     CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Resume);
 }
 
+TEST(me_grip_hud_aliases) {
+    for (bool swapped : {false, true}) for (bool grip : {false, true}) {
+        const auto key = [&](const char* action) { return MeHud::button(action, MeHudLanguage::INT, swapped, grip); };
+        CHECK(key("GBA_Jump") == (grip ? (swapped ? "[R1]" : "[L1]") : (swapped ? "[R]" : "[L]")));
+        CHECK(key("GBA_Crouch") == (grip ? (swapped ? "[R2]" : "[L2]") : (swapped ? "[L]" : "[R]")));
+        CHECK(key("GBA_LookBehind") == (grip ? (swapped ? "[L1]" : "[R1]") : "[CIRCLE]"));
+        CHECK(key("GBA_LookAt") == (grip ? "[CIRCLE]" : "[RIGHT]"));
+        CHECK(key("GBA_Fire") == (grip ? (swapped ? "[L2]" : "[R2]") : "[SQUARE]"));
+        CHECK(key("Attack") == key("GBA_Fire"));
+        CHECK(key("GBA_ReactionTime") == (grip ? "[SQUARE]" : "[LEFT]"));
+        CHECK(key("GBA_ZoomWeapon") == "[UP]");
+        CHECK(key("Cancel") == "[CIRCLE]" && key("Accept") == "[CROSS]");
+    }
+}
+
 TEST(me_hud_wallrun_retry_explains_the_angle_and_keeps_script_timing) {
     ConfigDb db;
     std::string why;
     CHECK(merge_pc_config("TdGameUI.int", "[TdTutorialMessages]\nVJumpGrab=First\nBalance=Second\n",
                           &db, &why));
     for (auto lang : {MeHudLanguage::FRA, MeHudLanguage::INT}) {
+        MeProfile profile;
+        profile.language = lang;
         MeHud hud(db, lang);
+        hud.bind_profile(&profile);
         const auto& state = hud.state();
         hud.enter_game();
         hud.tutorial_challenge_started(17);
@@ -120,8 +138,15 @@ TEST(me_hud_wallrun_retry_explains_the_angle_and_keeps_script_timing) {
         hud.tutorial_move_changed(17, 50);
         CHECK_EQ(state.prompt_ms, 1400u);
         CHECK(state.prompt.find(lang == MeHudLanguage::FRA ? "gauche" : "left") != std::string::npos);
-        CHECK(state.prompt.find(lang == MeHudLanguage::FRA ? "[DROITE]" : "[RIGHT]") != std::string::npos);
+        CHECK(state.prompt.find(lang == MeHudLanguage::FRA ? "[ROND]" : "[CIRCLE]") != std::string::npos);
         CHECK(state.prompt.find("[L]") != state.prompt.rfind("[L]"));
+        profile.grip_rear_touch = true;
+        hud.refresh_controls();
+        CHECK(state.prompt.find("[R1]") != std::string::npos);
+        CHECK(state.prompt.find("[L1]") != state.prompt.rfind("[L1]"));
+        hud.set_shoulders_swapped(true);
+        CHECK(state.prompt.find("[R1]") != state.prompt.rfind("[R1]"));
+        CHECK_EQ(state.prompt_ms, 1400u);
         hud.tick(1400);
         CHECK(state.prompt.empty());
         hud.tutorial_challenge_started(0);

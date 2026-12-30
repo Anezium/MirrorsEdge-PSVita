@@ -157,13 +157,13 @@ void stage_settings(ui::UiBatches& out, const MeVitaSettings& panel) {
         rect(0, 0, 960, 544, 0x101821c0);
         rect(144, 90, 672, 364, white);
         line(180, 118, panel.title, 3, red);
-        for (int i = 0; i < 4; ++i) {
-            const int y = 179 + i * 53;
+        for (int i = 0; i <= panel.back; ++i) {
+            const int y = 170 + i * 44;
             const bool locked = i == 1 && panel.language_locked;
             const auto color = locked ? 0x777777ffu : i == panel.row ? white : dark;
-            if (i == panel.row) rect(144, y - 11, 672, 46, locked ? 0xe0e0e0ffu : red);
+            if (i == panel.row) rect(144, y - 10, 672, 40, locked ? 0xe0e0e0ffu : red);
             line(180, y, panel.labels[i], 2, color);
-            if (i < 3) line(780 - 12 * int(panel.values[i].size()), y, panel.values[i], 2, color);
+            if (i < panel.back) line(780 - 12 * int(panel.values[i].size()), y, panel.values[i], 2, color);
         }
         if (panel.failed) line(180, 401, panel.failure, 2, red);
     }

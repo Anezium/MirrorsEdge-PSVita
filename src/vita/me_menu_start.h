@@ -5,12 +5,13 @@
 namespace amr::vita {
 
 // settings.sav can exist before the first checkpoint or survive a lost profile.sav.
-// The scripts write both port settings back on every save, even a volume change.
+// The scripts write the port settings back on every save, even a volume change.
 inline void read_menu_settings(MeProfile& profile, const std::string& dir) {
     std::vector<uint8_t> content;
     std::string error;
     const auto file = load_me_settings(dir, content, error);
     profile.chosen_language = file == MeSettingsFile::Good ? settings_language(content) : std::string();
+    profile.grip_rear_touch = file == MeSettingsFile::Good && settings_grip(content);
     profile.check_updates = file != MeSettingsFile::Bad && settings_updates(content);
 }
 

@@ -177,6 +177,18 @@ void set_settings_language(std::vector<uint8_t>& content, const std::string& cod
     set_text(content, kMeLanguageSetting, code);
 }
 
+// MEGR. Only a complete, explicit opt-in enables the back panel.
+constexpr uint32_t kGripSetting = 0x4d454752;
+bool settings_grip(const std::vector<uint8_t>& content) {
+    Record found;
+    return find(content, found, kGripSetting) && found.ours && found.end == found.at + 14 &&
+           content[found.at + 12] == 'o' && content[found.at + 13] == 'n';
+}
+
+bool set_settings_grip(std::vector<uint8_t>& content, bool enabled) {
+    return set_text(content, kGripSetting, enabled ? "on" : "");
+}
+
 // Missing on older cards. Only the opt-out needs a record.
 constexpr uint32_t kUpdateSetting = 0x4d455550;
 bool settings_updates(const std::vector<uint8_t>& content) {

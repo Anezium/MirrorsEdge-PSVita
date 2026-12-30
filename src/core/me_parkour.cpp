@@ -3643,9 +3643,20 @@ void MeParkourInput::press_after_kick(World& w, Object* pawn, uint32_t buttons, 
     send("StopJump");
 }
 
-uint32_t MeParkourInput::actions(uint32_t buttons) const {
+uint32_t MeParkourInput::actions(uint32_t buttons, bool grip) const {
     if (!shoulders_swapped_) return buttons;
-    return (buttons & ~uint32_t(MeL1 | MeL2)) | (buttons & MeL1 ? MeL2 : 0) | (buttons & MeL2 ? MeL1 : 0);
+    const auto swap_pair = [&](uint32_t left, uint32_t right) {
+        const auto held = buttons & (left | right);
+        if (held == left || held == right) buttons ^= left | right;
+    };
+    if (grip) {
+        // MeSquare is Fire, the right trigger. MeR2 is Reaction Time on the face.
+        swap_pair(MeL1, MeR1);
+        swap_pair(MeL2, MeSquare);
+    } else {
+        swap_pair(MeL1, MeL2);
+    }
+    return buttons;
 }
 
 void MeParkourInput::bind(const Object* player_input) {
@@ -3680,9 +3691,11 @@ void MeParkourInput::flush(World& w, Object* controller) { release(~0u, commands
 
 bool MeParkourInput::tick(MeWorld& session, const PadSample& pad) {
     PadSample sample = pad;
-    sample.buttons = actions(pad.buttons);
-    sample.again = actions(pad.again);
     auto& w = session.world;
+    const auto* state = w.vm().me_state;
+    const bool grip = state && state->hud && state->hud->grip_enabled();
+    sample.buttons = actions(pad.buttons, grip);
+    sample.again = actions(pad.again, grip);
     auto* player = w.local_player();
     if (!player || !player->player_input()) throw std::logic_error("no active ME player");
     auto* pawn = w.get_object(player->controller(), "Pawn");

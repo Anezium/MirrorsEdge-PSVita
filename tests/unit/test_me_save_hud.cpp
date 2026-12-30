@@ -1149,6 +1149,51 @@ TEST(me_vita_ux_first_launch) {
     }
 }
 
+TEST(me_grip_saved_only_in_settings) {
+    amrtest::TempDir root("me-grip-XXXXXX");
+    MeProfile player;
+    std::string why;
+    const auto settings = root.path + "/" + kMeSettingsFilename;
+    // The old record list contains language and updater only.
+    save_me_language(root.path, "ITA");
+    CHECK(save_me_updates(root.path, false));
+    CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+    const auto old = read_bytes(settings);
+    CHECK(!old.empty());
+    player.grip_rear_touch = true;
+    CHECK(boot_me_saves(root.path, player, why) == MeFileState::Absent);
+    CHECK(!player.grip_rear_touch && !player.check_updates && player.chosen_language == "ITA");
+    CHECK(save_me_vita_options(root.path, player, why));
+    const auto bytes = read_bytes(me_profile_path(root.path));
+    CHECK_EQ(bytes.size(), 144u);
+    for (bool enabled : {true, false}) {
+        player.grip_rear_touch = enabled;
+        CHECK(save_me_vita_options(root.path, player, why));
+        CHECK(read_bytes(me_profile_path(root.path)) == bytes);
+        CHECK((read_bytes(settings) != old) == enabled);
+        player.grip_rear_touch = !enabled;
+        vita::read_menu_settings(player, root.path);
+        CHECK(player.grip_rear_touch == enabled);
+        player.grip_rear_touch = !enabled;
+        CHECK(boot_me_saves(root.path, player, why) == MeFileState::Good);
+        CHECK(player.grip_rear_touch == enabled && !player.check_updates && player.chosen_language == "ITA");
+    }
+    const std::vector<uint8_t> corrupt{1, 2, 3};
+    write_bytes(settings, corrupt);
+    write_bytes(settings + ".bak", corrupt);
+    player.grip_rear_touch = true;
+    CHECK(boot_me_saves(root.path, player, why) == MeFileState::Good);
+    CHECK(me_save_status(root.path).settings_locked && !player.grip_rear_touch);
+    MeVitaSettings panel;
+    panel.bind(&player, root.path, {player.language});
+    for (auto key : {MeMenuPad::Select, MeMenuPad::Up, MeMenuPad::Up, MeMenuPad::Cross}) {
+        panel.input("TdMainMenu", false, {});
+        CHECK(panel.input("TdMainMenu", false, {key}));
+    }
+    CHECK(panel.failed && !player.grip_rear_touch);
+    CHECK(read_bytes(settings) == corrupt && read_bytes(me_profile_path(root.path)) == bytes);
+}
+
 TEST(me_vita_ux_localized_overlay) {
     for (int i = 0; i < kMeLanguages; ++i) {
         auto profile = default_me_profile();
@@ -1167,16 +1212,27 @@ TEST(me_vita_ux_localized_overlay) {
         const auto* bank = out.vertices.data();
         vita::stage_settings(out, panel);
         CHECK(out.vertices.size() / 4 < vita::MeUiGxm::kQuads - 780);
-        panel.open = panel.failed = true;
-        for (int row = 0; row < 4; ++row) {
-            panel.row = row;
-            vita::stage_settings(out, panel);
-            CHECK(out.vertices.data() == bank);
-            CHECK(out.batches.size() == 1 && out.batches.front().quads > 4);
-            CHECK(out.vertices.size() == out.batches.front().quads * 4);
-            CHECK(out.vertices.size() <= vita::MeUiGxm::kQuads * 4);
-            for (const auto& v : out.vertices)
-                CHECK(v.x >= 0 && v.x <= 960 && v.y >= 0 && v.y <= 544);
+        CHECK(panel.labels[3].find(U"L2/R2") != std::u32string::npos);
+        for (bool grip : {false, true}) {
+            profile.grip_rear_touch = grip;
+            profile.perf_mode = grip ? MePerfMode::Performance60 : MePerfMode::Quality30;
+            panel.bind(&profile, "", {profile.language});
+            CHECK(panel.input(grip ? "TdSPPause" : "TdMainMenu", false, {MeMenuPad::Select}));
+            panel.failed = true;
+            CHECK(panel.values[3] == me_letters(me_text(grip ? MeText::On : MeText::Off, profile.language)));
+            CHECK(panel.title.size() * 18 <= 600 && panel.failure.size() * 12 <= 600);
+            for (int row = 0; row <= panel.back; ++row) {
+                panel.row = row;
+                const size_t value = row == panel.back ? 0 : panel.values[row].size();
+                CHECK((panel.labels[row].size() + 1 + value) * 12 <= 600);
+                vita::stage_settings(out, panel);
+                CHECK(out.vertices.data() == bank);
+                CHECK(out.batches.size() == 1 && out.batches.front().quads > 4);
+                CHECK(out.vertices.size() == out.batches.front().quads * 4);
+                CHECK(out.vertices.size() <= vita::MeUiGxm::kQuads * 4);
+                for (const auto& v : out.vertices)
+                    CHECK(v.x >= 0 && v.x <= 960 && v.y >= 0 && v.y <= 544);
+            }
         }
     }
 }
@@ -1219,6 +1275,20 @@ TEST(me_vita_ux_modal) {
         tap(P::Down);
         tap(P::Cross);
         CHECK(profile.check_updates != updates && load_me_updates(root.path) == profile.check_updates);
+        tap(P::Down);
+        CHECK_EQ(panel.row, 3);
+        tap(P::Cross);
+        CHECK(profile.grip_rear_touch && !panel.failed && panel.open);
+        CHECK(panel.values[3] == me_letters(me_text(MeText::On, profile.language)));
+        vita::read_menu_settings(read, root.path);
+        CHECK(read.grip_rear_touch && read.check_updates == profile.check_updates);
+        tap(P::Left);
+        CHECK(!profile.grip_rear_touch);
+        tap(P::Right);
+        CHECK(profile.grip_rear_touch);
+        tap(P::Down);
+        tap(P::Down);
+        CHECK_EQ(panel.row, 0);
         tap(P::Select);
         CHECK(!panel.open && !panel.failed);
         CHECK(panel.input(scene, false, {P::Cross}));
@@ -1227,6 +1297,7 @@ TEST(me_vita_ux_modal) {
         panel.input(scene, false, {});
         CHECK(panel.input(scene, false, {P::Select}));
         tap(P::Up);
+        CHECK_EQ(panel.row, 4);
         tap(P::Cross);
         CHECK(!panel.open);
         panel.bind(&profile, me_profile_path(root.path) + "/bad", {profile.language});

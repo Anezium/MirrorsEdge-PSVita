@@ -181,18 +181,26 @@ std::string pad_key(const Object* input, const std::string& command) {
     return {};
 }
 
-// The button of this console that does the command, where it is not the one of the PlayStation 3. The pad has two
-// shoulders, L and R, and the arrows do what R1, R3 and the time button do there. Empty: the same button.
-// L and R have the pictures of L1 and R1: a letter alone looks like the picture of the left stick, an "L" too.
-// The game has no picture of an arrow. Its word is the key of a keyboard ("DROIT" in French): ours says that it is an
-// arrow in a sentence, and is one word in the list of the page of the pad.
+// Use the retail button font for the four shoulders and face buttons. Arrows
+// need a word in the list and an explicit direction in tutorial sentences.
 std::string own_button(Runtime& rt, const std::string& command, bool swapped, bool sentence) {
+    const auto icon = [&](const char* key) { return rt.localize("TdButtonFont", key, "TdGameUI"); };
     const bool jump = same_text(command, "GBA_Jump");
-    if (jump || same_text(command, "GBA_Crouch"))
-        return rt.localize("TdButtonFont", jump != swapped ? "PS3_LeftBumper" : "PS3_RightBumper", "TdGameUI");
-    if (same_text(command, "GBA_Fire")) return rt.localize("TdButtonFont", "PS3_X", "TdGameUI");
+    const bool crouch = same_text(command, "GBA_Crouch");
+    const bool turn = same_text(command, "GBA_LookBehind");
+    const bool fire = same_text(command, "GBA_Fire");
+    if (grip_enabled(rt)) {
+        if (jump || turn) return icon(jump != swapped ? "PS3_LeftBumper" : "PS3_RightBumper");
+        if (crouch || fire) return icon(crouch != swapped ? "PS3_LeftTrigger" : "PS3_RightTrigger");
+        if (same_text(command, "GBA_LookAt")) return icon("PS3_B");
+        if (same_text(command, "GBA_ReactionTime")) return icon("PS3_X");
+    } else {
+        if (jump || crouch) return icon(jump != swapped ? "PS3_LeftBumper" : "PS3_RightBumper");
+        if (turn) return icon("PS3_B");
+        if (fire) return icon("PS3_X");
+    }
     struct Arrow { const char *command, *key; MeText sentence, word; };
-    static constexpr Arrow arrows[] = {{"GBA_LookBehind", "GMS_Right", MeText::ArrowRight, MeText::Right},
+    static constexpr Arrow arrows[] = {{"GBA_LookAt", "GMS_Right", MeText::ArrowRight, MeText::Right},
                                        {"GBA_ReactionTime", "GMS_Left", MeText::ArrowLeft, MeText::Left},
                                        {"GBA_ZoomWeapon", "GMS_Up", MeText::ArrowUp, MeText::Up}};
     for (const auto& arrow : arrows) {

@@ -80,8 +80,10 @@ std::string pad_label(Runtime& rt, Object* label, const std::string& text) {
     const int at = row_of(keys, name, ": " + text);
     if (at < 0) return text;
     const Row& row = kRows[at];
-    // The types that move the jump to the right shoulder of the game's pad swap L and R here.
-    const bool swapped = key.compare(0, 5, "Right") == 0;
+    // This is the type being previewed, before the player applies it. Fire
+    // and LookBehind normally occupy the right side, Jump and Crouch the left.
+    const bool normally_right = same_text(row.command, "GBA_Fire") || same_text(row.command, "GBA_LookBehind");
+    const bool swapped = (key.compare(0, 5, "Right") == 0) != normally_right;
     const std::string button = button_text(rt, "XboxTypeS_" + key, row.command, swapped);
     if (button.empty()) return text;
     std::string shown = button + ": " + text;

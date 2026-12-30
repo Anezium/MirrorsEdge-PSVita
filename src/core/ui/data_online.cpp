@@ -200,6 +200,7 @@ struct Service {
             auto content = take_settings(profile);
             set_settings_language(content, save().profile->chosen_language);
             set_settings_updates(content, save().profile->check_updates);
+            set_settings_grip(content, save().profile->grip_rear_touch);
             // Never replace settings we could not read with defaults. The
             // profile remains independent until the next successful read.
             if (!save().settings_read_failed) save_me_settings_later(save().dir, content);
@@ -388,6 +389,10 @@ void NoLogin(Vm& vm, Frame& f, Object* self, uint8_t* result) {
 }
 
 }  // namespace
+
+bool grip_enabled(Runtime& rt) {
+    return save().runtime == &rt && save().profile && save().profile->grip_rear_touch;
+}
 
 void set_save(Runtime& rt, MeProfile* profile, const std::string& dir) {
     save().runtime = &rt;

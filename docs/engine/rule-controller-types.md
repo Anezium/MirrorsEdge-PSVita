@@ -27,6 +27,11 @@ The pad reads `Bindings` when the scripts have written them (`ClearBoundKeyCache
 **C and the zoom are a choice of the owner (24 Dec 2026), a deliberate difference from the PC.** To the letter, C puts
 Jump on the right arrow, and the thumb has to leave the stick that moves to reach it.
 
+With the optional L2/R2 grip enabled, types C and D exchange both shoulder pairs as on PS3.
+Jump and quick turn trade L1/R1, crouch and attack trade rear L2/R2. Square still activates Reaction Time
+and Circle still looks toward the objective. With the grip off, Circle turns and the right arrow looks
+toward the objective. MEP1 and MEP2 keep their original gameplay mapping.
+
 The zoom is on the up arrow in all types. `GBA_ZoomWeapon` acts on the press only. The script `ZoomWeapon` itself asks
 whether the pawn and the weapon can zoom, so the arrow does nothing with another weapon.
 
