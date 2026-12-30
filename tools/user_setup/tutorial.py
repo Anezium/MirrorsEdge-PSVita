@@ -13,7 +13,7 @@ import uuid
 import card
 from release import digest
 from . import APP_DATA, ROOT, tr, transfer
-from .manifest import MANIFEST, RECEIPT, checked, plain, protected, safe, parse_manifest
+from .manifest import MANIFEST, RECEIPT, apple_double, checked, plain, protected, safe, parse_manifest
 from .tutorial_scene import SCENE, LOD, PACK, VIEWS, CARD_BYTES, room
 
 METADATA = (MANIFEST, RECEIPT)
@@ -55,7 +55,10 @@ class Disk:
 
     def listing(self, folder=''):
         path = checked(self.root, folder)
-        return {p.name: None if p.is_dir() else p.stat().st_size for p in path.iterdir()} if path.is_dir() else {}
+        if not path.is_dir():
+            return {}
+        return {p.name: None if p.is_dir() else p.stat().st_size
+                for p in path.iterdir() if not apple_double(p)}
 
     def size(self, name):
         path = self.path(name)
@@ -69,7 +72,7 @@ class Disk:
 
     def put(self, source, name, sha):
         path = self.path(name)
-        with source.open('rb') as src, path.open('xb') as dst:
+        with transfer.created_on_disk(path), source.open('rb') as src, path.open('xb') as dst:
             shutil.copyfileobj(src, dst)
             dst.flush()
             os.fsync(dst.fileno())
@@ -92,7 +95,14 @@ class Disk:
         checked(self.root, name).mkdir()
 
     def rmdir(self, name):
-        checked(self.root, name).rmdir()
+        # Only private update directories reach here, including legacy
+        # old/new subfolders. Unlinking a sibling can already remove its
+        # metadata on macOS, so rescan for orphans after normal cleanup.
+        folder = checked(self.root, name)
+        for path in folder.iterdir():
+            if apple_double(path):
+                path.unlink(missing_ok=True)
+        folder.rmdir()
 
     def space(self, needed, lang):
         room(self.root, needed, lang)

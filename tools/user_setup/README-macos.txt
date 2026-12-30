@@ -1,3 +1,65 @@
+ME-Setup v0.0.5 • Apple Silicon (arm64) • macOS 13.0+
+English • Français ci-dessous
+
+ENGLISH
+
+Extract the entire archive. Keep ME-Setup, _internal and cook-tools together.
+Python, FFmpeg and Homebrew do not need to be installed. Supply your complete
+PC game installation. The game and VPK are distributed separately.
+
+Double-click ME-Setup.command and choose en. Select the folder containing
+TdGame and Engine. Enter base under Chapters for the tutorial and first
+chapter. Prepare the data in a new folder on your Mac. Allow up to 10 GB
+of temporary space for base.
+
+This build is ad hoc signed and has no Apple notarization. If Gatekeeper
+blocks it, check where the ZIP came from and verify its SHA-256. Only if
+you trust the copy, open Terminal in the parent of the extracted ME-Setup
+folder and run this command.
+
+xattr -dr com.apple.quarantine "ME-Setup"
+
+You can also run these commands from inside the extracted folder.
+
+./ME-Setup.command --cli --help
+./ME-Setup --cli cook --chapters base --game "/path/to/game" --output "$HOME/ux0_data_ready"
+./ME-Setup --cli verify --output "$HOME/ux0_data_ready"
+./ME-Setup --cli shrink --dry-run --output "$HOME/ux0_data_ready"
+
+Update only the tutorial (~95 MB) on a v0.0.3 or v0.0.4 installation
+
+Close the game and back up your data. Choose the tutorial update in the
+app or use --tutorial-only. Allow 2 GB of working space on your Mac and
+at least 220 MB free at the destination. Choose one existing installation,
+such as the copy on your Mac.
+
+./ME-Setup --cli cook --tutorial-only --game "/path/to/game" --output "$HOME/ux0_data_ready"
+
+To update the card directly, replace --output and its path with
+--usb "/Volumes/PS Vita" or --ftp 192.168.1.25:1337. Use the address shown
+by VitaShell on a trusted private network. FTP is unencrypted. Version
+0.0.5 fixes directory listings, deletion and renaming on VitaShell FTP.
+Wait for verification to finish before stopping the server. After an
+interruption, run the update again with the same destination and mode.
+Sending an older copy later may overwrite this update. Install the matching
+VPK separately.
+
+Transfer prepared data over USB
+
+Back up your data. Enable USB mode in VitaShell. Select the mounted volume
+under /Volumes containing app or data. Specify the volume explicitly if
+more than one drive matches.
+
+./ME-Setup --cli transfer --output "$HOME/ux0_data_ready" --usb "/Volumes/PS Vita"
+./ME-Setup --cli verify --output "/Volumes/PS Vita"
+./ME-Setup --cli shrink --dry-run --output "/Volumes/PS Vita"
+
+Replace PS Vita with the actual volume name. For automatic detection, use
+--usb without a path. Eject the volume before unplugging the cable.
+
+
+FRANÇAIS
+
 ME-Setup v0.0.5 • Apple Silicon (arm64) • macOS 13.0 ou ultérieur
 
 Décompressez l’archive entière. Gardez ME-Setup, _internal et cook-tools

@@ -16,8 +16,8 @@ import card
 from install import Console, order
 from release import RECEIPT as BUILD_RECEIPT, digest, identity
 from . import APP_DATA, ROOT, TITLE_ID, tr
-from .manifest import (MANIFEST, ONCE, RECEIPT, checked, desktop_file, hash_mismatch, manifest_path, manifest_text,
-                       parse_manifest, plain, protected, retained, signature, verify, write_manifest)
+from .manifest import (MANIFEST, ONCE, RECEIPT, apple_double, checked, desktop_file, hash_mismatch, manifest_path,
+                       manifest_text, parse_manifest, plain, protected, retained, signature, verify, write_manifest)
 
 
 def mac_volumes():
@@ -280,6 +280,28 @@ def prune_previous(previous, files, read_hash, delete, cancel_event):
         delete(name)
 
 
+@contextmanager
+def created_on_disk(path):
+    # On FAT, macOS can write provenance metadata even for byte-only
+    # copies. Only remove a sidecar created by this write, never sweep
+    # the volume or remove pre-existing metadata.
+    if sys.platform != 'darwin':
+        yield
+        return
+    sidecar = path.with_name('._' + path.name)
+    existed = os.path.lexists(sidecar)
+    yield
+    if not existed and apple_double(sidecar):
+        sidecar.unlink(missing_ok=True)
+
+
+def make_directories(path):
+    if not path.exists():
+        make_directories(path.parent)
+        with created_on_disk(path):
+            path.mkdir()
+
+
 def local(output, mount, usb=True, callback=None, cancel_event=None):
     if usb and str(mount) == 'auto':
         options = mounts()
@@ -318,7 +340,7 @@ def local(output, mount, usb=True, callback=None, cancel_event=None):
         return dict(ok=True, files=0, bytes=0)
     root.mkdir(exist_ok=True, parents=True)
     card.check_room(root, sum((src / n).stat().st_size for n in todo))
-    dst.mkdir(parents=True, exist_ok=True)
+    make_directories(dst)
     build.unlink(missing_ok=True)
     stamp.unlink(missing_ok=True)
     sent = 0
@@ -326,7 +348,7 @@ def local(output, mount, usb=True, callback=None, cancel_event=None):
         for i, name in enumerate(todo, 1):
             progress(callback, cancel_event, i, len(todo), name)
             source, target = src / name, writable(dst, name)
-            target.parent.mkdir(parents=True, exist_ok=True)
+            make_directories(target.parent)
             sent += copy(source, target, files[name])
             if card.sha256(target) != files[name]:
                 raise ValueError(f'SHA-256 — {name}')
@@ -347,7 +369,8 @@ def local(output, mount, usb=True, callback=None, cancel_event=None):
     check_cancel(cancel_event)
     part = writable(dst, RECEIPT).with_name(stamp.name + '.part')
     card.write(part, data)
-    part.replace(stamp)
+    with created_on_disk(stamp):
+        part.replace(stamp)
     return dict(ok=True, files=len(todo), bytes=sent)
 
 
@@ -367,7 +390,7 @@ def refresh_pack(todo, files, *, incomplete=False):
 def copy(source, target, expected):
     # card.copy_pack reports its verified resume position on stdout. Keep CLI
     # JSON clean, and charge only the bytes following that position.
-    with redirect_stdout(io.StringIO()) as log:
+    with created_on_disk(target), redirect_stdout(io.StringIO()) as log:
         card.copy_pack(source, target, expected)
     message = log.getvalue()
     offset = int(message.rpartition(' at byte ')[2]) if message else 0

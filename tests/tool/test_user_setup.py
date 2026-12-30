@@ -1,5 +1,6 @@
 """Public player setup tests. All data is synthesized in temporary directories."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -17,10 +18,12 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from tools.user_setup import app, detect, manifest, pipeline, recipe, transfer
+from tools.user_setup import app, detect, manifest, pipeline, recipe, transfer, tutorial
 from tools.user_setup.manifest import MANIFEST, RECEIPT, inventory, publish, verify
 from install import shipped
 
+# AppleDouble v2 with one Finder info entry.
+APPLEDOUBLE = struct.pack('>II16sHIII32s', 0x00051607, 0x00020000, b'Mac OS X', 1, 9, 38, 32, b'')
 EDGE_STAND = 'sp01_z0/scene/characters/celeste-stand.van'
 TRAINING_STAND = 'sp00/characters/celeste-stand.van'
 
@@ -624,6 +627,99 @@ transfer.shrink(sys.argv[1])
         put(self.dest / 'plain/a.upk', b'broken')
         self.assertEqual(transfer.local(self.output, self.usb)['bytes'], 6)
         self.assertEqual((self.dest / 'plain/a.upk').read_bytes(), b'abcdef')
+
+    def test_disk_listing(self):
+        scene = self.dest / 'sp00'
+        put(scene / 'wall.vtex', b'wall')
+        put(scene / '._wall.vtex', APPLEDOUBLE)
+        put(scene / '._notes', b'keep')
+        (scene / '.update-stuck').mkdir()
+        (scene / '._folder').mkdir()
+        self.assertEqual(tutorial.Disk(self.dest).listing('sp00'),
+                         {'wall.vtex': 4, '._notes': 4, '.update-stuck': None, '._folder': None})
+
+    def test_disk_cleanup(self):
+        store = tutorial.Disk(self.dest)
+        folder = 'sp00/.update-stuck'
+        stage = self.dest / folder
+        put(stage / 'old-wall.vtex')
+        put(stage / '._old-wall.vtex', APPLEDOUBLE)
+        put(stage / '._orphan', APPLEDOUBLE)
+        # Some macOS filesystems silently discard AppleDouble at rmdir.
+        # Require the directory to be empty before the system call.
+        rmdir = Path.rmdir
+
+        def empty(path):
+            self.assertEqual(list(path.iterdir()), [])
+            rmdir(path)
+
+        try:
+            with patch.object(Path, 'rmdir', empty):
+                tutorial.cleanup(store, folder)
+        except (ValueError, OSError) as exc:
+            self.fail(str(exc))
+        self.assertFalse(stage.exists())
+
+    def test_disk_unexpected(self):
+        folder = 'sp00/.update-stuck'
+        stage = self.dest / folder
+        backup = put(stage / 'old-wall.vtex')
+        for name in ('notes.txt', '._notes', '._old-wall.vtex'):
+            other = put(stage / name, b'keep')
+            with self.assertRaises(ValueError):
+                tutorial.cleanup(tutorial.Disk(self.dest), folder)
+            self.assertTrue(backup.exists())
+            self.assertEqual(other.read_bytes(), b'keep')
+            other.unlink()
+
+    def test_disk_resume(self):
+        from test_user_setup_tutorial import build
+        for name in ('menus/menus.meup', 'plain/a', 'sp01_z0/a', 'sp00/SP00.vsc',
+                     'sp00/SP00.vsc.vsl', 'sp00/textures.vtp', 'sp00/wall.vtex'):
+            put(self.src / name)
+        publish(self.src)
+        (self.usb / 'app').mkdir(parents=True)
+        transfer.local(self.output, self.usb)
+        scene = self.dest / 'sp00'
+        stage = scene / '.update-stuck'
+        put(scene / '._wall.vtex', APPLEDOUBLE)
+        put(stage / 'old-wall.vtex')
+        put(stage / 'old-._wall.vtex', APPLEDOUBLE)
+        put(stage / '._old-._wall.vtex', APPLEDOUBLE)
+        put(stage / '._orphan', APPLEDOUBLE)
+        with patch.object(pipeline.tutorial_scene, 'inputs'), patch.object(pipeline.tutorial_scene, 'prepare'), \
+                patch.object(pipeline, 'check_tools'), patch.object(recipe.Recipe, 'tutorial_scene', side_effect=build), \
+                patch('sys.stdout', new_callable=io.StringIO) as log:
+            code = app.main(['cook', '--tutorial-only', '--game', str(self.game), '--usb', str(self.usb), '--json'])
+            self.assertEqual(code, 0, log.getvalue())
+            self.assertFalse(list(scene.glob('.update-*')))
+            self.assertEqual(app.main(['verify', '--output', str(self.usb), '--json']), 0, log.getvalue())
+        self.assertTrue(list(scene.glob('Graph-*.vtex')))
+
+    def test_disk_manifest(self):
+        self.stage()
+        expected = inventory(self.src)
+        put(self.src / 'plain/._a.upk', APPLEDOUBLE)
+        self.assertEqual(inventory(self.src), expected)
+        self.assertEqual(verify(self.src), expected)
+        put(self.src / 'plain/._notes', b'keep')
+        with self.assertRaises(ValueError):
+            verify(self.src)
+
+    def test_disk_transfer(self):
+        self.stage()
+        before = put(self.dest / '._languages.txt', APPLEDOUBLE)
+        save = put(self.dest / 'save/._slot', APPLEDOUBLE)
+        copy = transfer.card.copy_pack
+
+        def write(source, target, expected):
+            copy(source, target, expected)
+            put(target.with_name('._' + target.name), APPLEDOUBLE)
+
+        with patch.object(sys, 'platform', 'darwin'), patch.object(transfer.card, 'copy_pack', write):
+            transfer.local(self.output, self.usb)
+        self.assertEqual(set(self.usb.rglob('._*')), {before, save})
+        self.assertEqual(transfer.verified_output(self.dest), inventory(self.src))
 
     def test_desktop_files(self):
         self.stage()

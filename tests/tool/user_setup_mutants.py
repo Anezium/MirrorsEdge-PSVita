@@ -12,6 +12,14 @@ from tools.user_setup import manifest, recipe
 import install
 
 MUTANTS = [
+    ('disk_listing', tutorial.Disk, 'listing', 'if not apple_double(p)', ''),
+    ('disk_listing', tutorial.Disk, 'listing', 'if not apple_double(p)', "if not p.name.startswith('.')"),
+    ('disk_cleanup', tutorial.Disk, 'rmdir', 'path.unlink(missing_ok=True)', 'pass'),
+    ('disk_resume', tutorial, 'publish', 'recover(store, lang)', 'pass'),
+    ('disk_listing', tutorial.Disk, 'listing', 'if not apple_double(p)', "if not p.name.startswith('._')"),
+    ('disk_manifest', manifest, 'desktop_file', ' or apple_double(path)', ''),
+    ('disk_transfer', transfer, 'created_on_disk', 'not existed and ', ''),
+    ('disk_transfer', transfer, 'copy', 'created_on_disk(target), ', ''),
     ('tutorial_ftp', tutorial.Remote, 'space', 'except ftplib.error_perm:\n        return',
      'except ftplib.error_perm:\n        raise'),
     ('tutorial_ftp_readback', tutorial.Remote, 'put', 'or self.sha(name) != sha', ''),

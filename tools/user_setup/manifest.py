@@ -1,6 +1,7 @@
 """Player manifests describe data only. They are never release credentials."""
 import json
 import re
+import stat
 
 from release import Refused, digest
 from install import shipped, PLAYER_FILES
@@ -13,8 +14,23 @@ RESERVED = {MANIFEST, RECEIPT, 'build.manifest', 'build.receipt', 'eboot.bin', *
 ONCE = ('sp01b/E*.upk', *(f'sp0{i}/[EL]*.upk' for i in range(2, 10)))
 
 
+def apple_double(path):
+    # A name alone is not proof of ownership. Never follow a link or
+    # treat an ordinary file named ._something as disposable metadata.
+    if not path.name.startswith('._'):
+        return False
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return False
+        with path.open('rb') as stream:
+            return stream.read(8) == b'\x00\x05\x16\x07\x00\x02\x00\x00'  # AppleDouble v2
+    except FileNotFoundError:
+        return False
+
+
 def desktop_file(path):
-    return path.name.casefold() in ('.ds_store', 'thumbs.db')
+    return path.name.casefold() in ('.ds_store', 'thumbs.db') or apple_double(path)
 
 
 def protected(part):
