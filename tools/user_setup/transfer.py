@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import struct
+import sys
 import tempfile
 import zipfile
 
@@ -19,7 +20,24 @@ from .manifest import (MANIFEST, ONCE, RECEIPT, checked, desktop_file, hash_mism
                        parse_manifest, plain, protected, retained, signature, verify, write_manifest)
 
 
+def mac_volumes():
+    try:
+        volumes = list(Path('/Volumes').iterdir())
+    except OSError:
+        return []
+    found = []
+    for path in volumes:
+        try:
+            if not path.is_symlink() and any((path / n).is_dir() for n in ('app', 'data')):
+                found.append(path)
+        except OSError:
+            continue
+    return found
+
+
 def mounts():
+    if sys.platform == 'darwin':
+        return mac_volumes()
     if os.name == 'nt':
         paths = (Path(f'{c}:/') for c in 'DEFGHIJKLMNOPQRSTUVWXYZ' if card.drive_type(c) == card.REMOVABLE)
     else:

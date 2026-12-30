@@ -57,6 +57,74 @@ def retail(root, codes=('INT',)):
     return root
 
 
+class MacAudit(unittest.TestCase):
+    def test_windows_text(self):
+        with tempfile.TemporaryDirectory() as root:
+            out = Path(root)
+            for name in ('scene.meta', 'languages.txt', 'zone0.levels', 'sample.vsc.views'):
+                path = put(out / name, b'first\nsecond\r\n')
+                recipe.windows_text(path)
+                self.assertEqual(path.read_bytes(), b'first\r\nsecond\r\n')
+            for name in ('audio-manifest.txt', 'movie.vsc', 'films.tsv', 'marks.tsv', 'cast.list', 'crowd.list', 'package.upk'):
+                path = put(out / name, b'keep\n')
+                recipe.windows_text(path)
+                self.assertEqual(path.read_bytes(), b'keep\n')
+
+    def test_macos_scene_scratch_and_views(self):
+        with tempfile.TemporaryDirectory() as root:
+            work = Path(root)
+            stage = work / 'scene'
+            textures = work / 'sp00-vtex'
+            views = stage / 'SP00.vsc.views'
+
+            def run(name, *args):
+                if name == 'me_cook_assets':
+                    put(textures / 'raw.vtex')
+                elif name == 'me_cook_scene':
+                    self.assertTrue((textures / 'raw.vtex').is_file())
+                    put(views, b'camera\n')
+                else:
+                    self.assertFalse(textures.exists())
+                    self.assertEqual(views.read_bytes(), b'camera\n')
+
+            run.work = work
+            with patch.object(sys, 'platform', 'darwin'):
+                recipe.Recipe(run, work, [], [], {}).tutorial_scene(stage)
+            self.assertEqual(views.read_bytes(), b'camera\r\n')
+
+    def test_macos_frozen_lzo(self):
+        unpack = recipe.me_unpack
+        with patch.object(sys, 'platform', 'darwin'), patch.object(sys, 'frozen', True, create=True), \
+                patch.object(sys, 'executable', '/release folder/ME-Setup'), patch.object(unpack.ct, 'CDLL') as load:
+            unpack.decoder.cache_clear()
+            self.addCleanup(unpack.decoder.cache_clear)
+            unpack.decoder()
+            load.assert_called_once_with('/release folder/cook-tools/liblzo2.dylib')
+
+    def test_macos_opcodes(self):
+        from tools.user_setup.audit_macos import instruction_counts
+        sample = ('0000000100001234\tfmadd\ts0, s1, s1, s0\n'
+                  '0000000100001238\tfmaxnm.4s\tv4, v0, v16\n'
+                  '000000010000123c\tfminnm\ts0, s1, s2\n'
+                  '0000000100001240\tbl\t_fmadd\n')
+        self.assertEqual(instruction_counts(sample), dict(fmadd=1, fmaxnm=1, fminnm=1))
+        with self.assertRaises(ValueError):
+            instruction_counts('(__TEXT,__text) section')
+
+    def test_deployment_target(self):
+        from tools.user_setup.audit_macos import deployment_target
+        command = 'Load command 2\n  cmd LC_BUILD_VERSION\n  cmdsize 32\n platform 1\n'
+        for value in ('11.0', '12.6.1', '13.0', '13.0.0'):
+            self.assertEqual(deployment_target(command + '  minos ' + value + '\n sdk 27.3', 'app'), value)
+        for value in ('13.0.1', '13.1', '14.0', '27.3', 'invalid', ''):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                deployment_target(command + '  minos ' + value, 'app')
+        valid = command + '  minos 13.0\n'
+        for bad in ('', command, valid * 2, valid.replace('platform 1', 'platform 2')):
+            with self.assertRaises(ValueError):
+                deployment_target(bad, 'app')
+
+
 class Setup(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -423,6 +491,7 @@ transfer.shrink(sys.argv[1])
         self.assertGreater(full['required_bytes'], 40 * 10**9)
         self.assertEqual((base['vita_bytes'], full['vita_bytes']), (4_000_000_000, 19_600_000_000))
 
+    @patch.object(detect, 'free_space', lambda _: 100 * 10**9)
     def test_vdf(self):
         library = self.root / 'Library Two'
         game = retail(library / 'steamapps/common/MiRRors EdGe')
@@ -438,6 +507,7 @@ transfer.shrink(sys.argv[1])
         self.assertEqual(report['voice_langs'], ['INT'])
         self.assertEqual(report['text_langs'], ['INT'])
 
+    @patch.object(detect, 'free_space', lambda _: 100 * 10**9)
     def test_gog(self):
         codes = 'INT FRA DEU ESN ITA JPN POL POR CZE HUN RUS'.split()
         report = detect.validate(retail(self.game, codes), self.output)
@@ -467,6 +537,7 @@ transfer.shrink(sys.argv[1])
             self.assertIn('Engine.u', errors)
             self.assertIn('space', errors)
 
+    @patch.object(detect, 'free_space', lambda _: 100 * 10**9)
     def test_plan(self):
         p = pipeline.cook(self.game, self.output, self.root, dry_run=True)
         self.assertIn('sp09', p['chapters'])
@@ -476,6 +547,7 @@ transfer.shrink(sys.argv[1])
         with self.assertRaises(ValueError):
             pipeline.cook(self.game, self.output, self.root, dry_run=True, chapters='../outside')
 
+    @patch.object(detect, 'free_space', lambda _: 100 * 10**9)
     def test_selection(self):
         retail(self.game, ['FRA', 'INT', 'POR', 'JPN'])
         plan = pipeline.cook(self.game, self.output, self.root, dry_run=True, text_langs='POR,FRA',
@@ -510,6 +582,18 @@ transfer.shrink(sys.argv[1])
         self.assertTrue(all((ROOT / p).is_file() for p in resources))
         self.assertTrue({'tools/' + name + '.py' for name in pipeline.HELPERS} <= resources)
         self.assertFalse(any(Path(p).suffix in ('.upk', '.me1', '.bik', '.vpk') for p in resources))
+
+    def test_volumes(self):
+        volumes = self.root / 'Volumes'
+        vita = volumes / 'Vita USB'
+        (vita / 'app').mkdir(parents=True)
+        (volumes / 'Unrelated').mkdir()
+        with patch.object(transfer.sys, 'platform', 'darwin'), patch.object(
+                transfer, 'Path', side_effect=lambda name: volumes if name == '/Volumes' else Path(name)):
+            self.assertEqual(transfer.mounts(), [vita])
+            (volumes / 'Second/data').mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, 'USB'):
+                transfer.local(self.output, 'auto')
 
     def test_usb(self):
         self.stage()
@@ -633,7 +717,7 @@ transfer.shrink(sys.argv[1])
             for action in ('detect', 'plan', 'verify'):
                 argv = ['--cli', action, '--output', self.output, '--lang', lang, '--json']
                 if action != 'verify':
-                    argv += ['--game', self.game]
+                    argv += ['--game', self.game, '--chapters', 'base']
                 run = subprocess.run([sys.executable, '-S', '-m', 'tools.user_setup', *argv],
                                      cwd=ROOT, capture_output=True, text=True, env=dict(os.environ, DISPLAY=''))
                 self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
@@ -650,7 +734,7 @@ transfer.shrink(sys.argv[1])
         run = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn('detect', run.stdout)
-        run = subprocess.run([sys.executable, '-m', 'tools.user_setup', 'cook', '--dry-run',
+        run = subprocess.run([sys.executable, '-m', 'tools.user_setup', 'cook', '--dry-run', '--chapters', 'base',
                               '--game', self.game, '--output', self.output, '--json'],
                              cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -743,7 +827,9 @@ transfer.shrink(sys.argv[1])
         self.assertEqual(files[TRAINING_STAND], hashlib.sha256((self.src / EDGE_STAND).read_bytes()).hexdigest())
         self.assertIn('sp02/E0/plain/shared.upk', files)
         self.assertFalse((self.src / 'sp02/L0/plain/shared.upk').exists())
-        self.assertEqual((self.src / 'languages.txt').read_bytes(), b'INT' + os.linesep.encode())
+        # The Windows and macOS player archives must publish the same bytes.
+        expected = b'INT\r\n' if sys.platform in ('darwin', 'win32') else b'INT\n'
+        self.assertEqual((self.src / 'languages.txt').read_bytes(), expected)
         self.assertEqual((self.src / 'plain/Core.upk').read_bytes(), package())
         self.assertEqual({p.name for p in (self.src / 'menus/city').iterdir()},
                          {'TdMainMenu.vsc', 'TdMainMenu.vsc.vsl', 'tile.vtex'})
@@ -792,6 +878,7 @@ transfer.shrink(sys.argv[1])
             recipe.edge()
         self.assertEqual((recipe.out / 'sp01_z0/plain/me-boot.id').read_bytes(), b'controlled\n')
 
+    @patch.object(detect, 'free_space', lambda _: 100 * 10**9)
     def test_cancel(self):
         tools = self.fake_tools(slow=True)
         event = threading.Event()

@@ -6,6 +6,7 @@ retail instead. Only 'out' is published. No shell, re-link or console build.
 import hashlib
 from pathlib import Path
 import shutil
+import sys
 
 import me_languages
 import me_unpack
@@ -23,6 +24,13 @@ TUTORIAL = 'Tutorial_p Tutorial_Art Tutorial_LW Tutorial_Spt Tutorial_lgts Tutor
 MENU = """EngineFonts DefaultUISkin UI_Fonts_Final UI_Skins TdUIResources TdUI TdUI_FrontEnd
 TdUI_InGame TdUI_InGame_Tutorial TdUI_Options UI_Fonts_PS3 UI_Menus TdUI_FrontEnd_TimeTrial
 TdUIResources_CheckpointImages TdMenuContent TdMainMenu A_HUD IpDrv Fp""".split()
+
+
+def windows_text(path):
+    """Match the text-mode writers in the Windows release, after the last reader."""
+    if path.name in ('scene.meta', 'languages.txt') or path.name.endswith(('.levels', '.vsc.views')):
+        data = path.read_bytes()
+        path.write_bytes(data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
 
 
 def training_stand(out):
@@ -125,8 +133,15 @@ class Recipe:
         textures = self.work / 'sp00-vtex'
         self.run('me_cook_assets', self.data, textures)
         self.run('me_cook_scene', self.data, textures, stage)
+        # Both the full and incremental recipes are done with source textures.
+        if sys.platform == 'darwin' and textures.is_dir():
+            shutil.rmtree(textures)
         self.run('amr_scene_lod_build', stage / 'SP00.vsc', stage / 'source-map.csv', stage / 'SP00.vsc.vsl')
         self.run('me_pack_textures', stage / 'SP00.vsc')
+        # Incremental updates hash the scene immediately after this step.
+        views = stage / 'SP00.vsc.views'
+        if sys.platform == 'darwin' and views.is_file():
+            windows_text(views)
 
     def tutorial(self):
         stage = self.out / 'sp00'
@@ -162,6 +177,8 @@ class Recipe:
         for action in ('--shared-animations', '--edge-animations'):
             self.run('me_stream_pack', action, self.out)
         training_stand(self.out)
+        if sys.platform == 'darwin':
+            shutil.rmtree(graph)
 
     def menus(self):
         fonts = self.work / 'menus'
@@ -197,6 +214,8 @@ class Recipe:
             if path.suffix in ('.vsc', '.vsl', '.vtex') and path.is_file():
                 path.rename(target / 'city' / path.name)
         self.run('me_pack_textures', target / 'city/TdMainMenu.vsc')
+        if sys.platform == 'darwin':
+            shutil.rmtree(city)
         self.run('me_cook_particles', self.plain, self.game, self.out / 'particles')
         (self.out / 'particles/left.tsv').unlink(missing_ok=True)
         self.run('me_cook_ui', self.data, self.out / 'ui')
@@ -295,3 +314,5 @@ class Recipe:
             if (path.name.endswith(reports) and path.is_file()
                     and not RUNTIME.fullmatch(path.relative_to(self.out).as_posix())):
                 path.unlink()
+            elif sys.platform == 'darwin' and path.is_file():
+                windows_text(path)

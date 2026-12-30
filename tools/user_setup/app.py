@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import signal
 import subprocess
 import sys
 import threading
@@ -77,7 +78,7 @@ def execute(a):
 
 
 def main(argv=None):
-    parser = Parser(prog='python3 -m tools.user_setup', allow_abbrev=False,
+    parser = Parser(prog='ME-Setup' if getattr(sys, 'frozen', False) else 'python3 -m tools.user_setup', allow_abbrev=False,
         description='Mirror’s Edge • PS Vita | Choose a command',
         epilog='plan --chapters base | cook --tools-dir PATH | shrink --output PATH --dry-run | transfer --usb PATH')
     parser.add_argument('action', nargs='?', choices=['detect', 'plan', 'cook', 'shrink', 'transfer', 'verify'])
@@ -232,6 +233,12 @@ def gui(args):
     def update(i, total, label, pct):
         events.put(('progress', (label, pct)))
 
+    closing = False
+
+    def request_close(*_):
+        nonlocal closing
+        closing = True
+
     def tick():
         nonlocal busy
         while not events.empty():
@@ -250,6 +257,11 @@ def gui(args):
                     value = t('Done', 'Terminé') + ' — ' + str(value)
                 log.insert('end', value + '\n')
             log.see('end')
+        if closing:
+            if not busy:
+                root.destroy()
+                return
+            cancel.set()
         root.after(100, tick)
 
     def inspect():
@@ -424,5 +436,13 @@ def gui(args):
     build()
     tick()
     root.protocol('WM_DELETE_WINDOW', lambda: cancel.set() if busy else root.destroy())
-    root.mainloop()
+    if sys.platform == 'darwin':
+        # Quit from the app menu or Terminal on the next Tk event loop tick.
+        root.createcommand('tk::mac::Quit', request_close)
+        previous = signal.signal(signal.SIGTERM, request_close)
+    try:
+        root.mainloop()
+    finally:
+        if sys.platform == 'darwin':
+            signal.signal(signal.SIGTERM, previous)
     return True

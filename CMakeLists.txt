@@ -1375,6 +1375,20 @@ else()
   add_executable(me_sp01_cook tools/me_sp01_cook.cpp src/vita/scene_file.cpp src/vita/scene_batch.cpp)
   target_link_libraries(me_sp01_cook PRIVATE amr_core)
   add_dependencies(me_sp01_cook amr_scene_lod_build)
+  option(ME_SETUP_MACOS "Build the Apple Silicon player setup converters with strict floating point" OFF)
+  if(APPLE AND ME_SETUP_MACOS)
+    # Strict comparisons keep std::min/max as ordered selects on arm64.
+    # Propagate the same options to each converter linked against amr_core.
+    target_compile_options(amr_core PUBLIC
+      -fno-fast-math -ffp-contract=off -ffp-exception-behavior=strict
+      -fno-builtin-fmax -fno-builtin-fmaxf -fno-builtin-fmin -fno-builtin-fminf
+      -fno-builtin-fma -fno-builtin-fmaf
+      "$<$<COMPILE_LANGUAGE:CXX>:-include${CMAKE_CURRENT_SOURCE_DIR}/tools/user_setup/macos_math.h>")
+    foreach(tool me_cook_scene me_sp01_cook)
+      target_sources(${tool} PRIVATE tools/user_setup/macos_math.cpp)
+      target_link_options(${tool} PRIVATE "-Wl,-alias,_me_setup_powf,_powf")
+    endforeach()
+  endif()
   add_executable(me_image_check tools/me_image_check.cpp src/vita/scene_file.cpp)
   target_link_libraries(me_image_check PRIVATE amr_core)
   add_executable(me_path_view tools/me_path_view.cpp src/vita/scene_file.cpp src/vita/scene_batch.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/camera.cpp src/vita/npc_light.cpp src/vita/alice_file.cpp)

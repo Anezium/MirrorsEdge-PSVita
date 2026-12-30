@@ -39,7 +39,7 @@ EXCLUDED = {
     "tools/me_sp01_audit.cpp", "tools/pc_function_bench/sweep/host_scene.cpp",
     "tools/cook_check/sp00/compare.py", "tools/cook_check/sp00/ev.py",
     "tools/cook_check/sp00/upk.py", "tools/cook_check/sp00/vsc.py",
-    "tools/user_setup/tutorial_scene.py",
+    "tools/user_setup/tutorial_scene.py", "tools/user_setup/package_macos.py", "tools/user_setup/audit_macos.py",
     "tools/cook_check/README.md", "tools/cook_check/known.tsv",
     *(f"tools/cook_check/known-sp0{i}.tsv" for i in range(2, 10)),
     # Callers and validators. These use the key without specifying the layout.
@@ -297,6 +297,11 @@ class Revision(unittest.TestCase):
                 header = (build / "generated/collision_revision.h").read_text(encoding="utf-8")
                 revision = re.search(r'#define AMR_COLLISION_REVISION "([0-9a-f]{64})"', header)[1]
                 self.assertEqual(revision, expected(src))
+                retention = re.search(r'#define AMR_NATIVE_RETENTION_REVISION "([0-9a-f]{64})"', header)[1]
+                cooker = hashlib.sha256((src / "src/host/amr_native_retention_cook.cpp").read_bytes()).hexdigest()
+                self.assertEqual(retention, hashlib.sha256((revision + cooker).encode()).hexdigest())
+                if revision == REVISION_003:
+                    self.assertEqual(retention, "941b705571a75cf6ea18c42f2874db3deea586756d9347717f14280ab6e74fe0")
                 return revision
 
             base = configure()

@@ -10,6 +10,12 @@ The VitaUE3 version of Mirror’s Edge needs two things on your Vita. The VPK in
 
 Setup checks key UE3 packages for version 536 and licensee version 43. Passing these checks does not guarantee that every map will work.
 
+On Apple Silicon with macOS 13.0 or later, extract the complete
+`ME-Setup-v0.0.5-macos-arm64.zip` and open `ME-Setup.command`. Keep
+`_internal` and `cook-tools` next to `ME-Setup`. For the commands below,
+use `./ME-Setup` in Terminal and replace Windows paths with your Mac paths.
+The archive is signed locally and has no Apple notarization.
+
 ## Prepare the game data
 
 1. Install the full PC game, including movies and the language packs you want. If files are missing, use the store client’s verify or repair option. Setup reads the packages locally without starting the game.
@@ -45,6 +51,9 @@ packs and a new conversion of the other chapters are unnecessary.
   enter the displayed address and leave the server running until **Done**. Then stop FTP.
   If the server cannot report free space, Setup uploads and checks the temporary files
   before replacing any installed file.
+
+The v0.0.5 VitaShell FTP fix lists absolute device paths, accepts a successful
+226 deletion reply and checks rename destinations before replacing files.
 
 Use the same mode and destination again after an interruption. Leave the game closed until
 Setup finishes recovery and verification. If the recovery log is damaged, preserve the backup
@@ -137,4 +146,43 @@ cook-tools/
   lzo2.dll
 ```
 
-Include the binaries’ runtime libraries. Texture tools need LZO support, and FFmpeg must decode Bink and encode H.264/AAC. Install liblzo2 on macOS or Linux. Exclude private recipe inputs and texture enhancement lists. The player setup receipt is separate from build qualification. Never distribute commercial assets, captures, saves or cooked output.
+Include the binaries’ runtime libraries. Texture tools need LZO support, and FFmpeg must decode Bink and encode H.264/AAC. For an unfrozen source checkout on macOS or Linux, install liblzo2. The Apple Silicon archive includes its own copy. Exclude private recipe inputs and texture enhancement lists. The player setup receipt is separate from build qualification. Never distribute commercial assets, captures, saves or cooked output.
+
+## Build the Apple Silicon release
+
+Use an arm64 Python 3.12 environment with Tcl/Tk 9.0.3 and PyInstaller
+(3.12.13 and 6.22.3 for this release), Xcode command line tools, CMake
+and Ninja. Run from the repository root. Set WORK to a new absolute
+directory outside the checkout, without spaces. The dependency script
+downloads pinned sources and checks their digests before compiling.
+No game files are needed to build or audit the ZIP.
+
+~~~sh
+mkdir "$WORK"
+bash tools/user_setup/build_macos_deps.sh "$WORK/deps"
+D="$WORK/deps/prefix"
+cmake -S . -B "$WORK/native" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DME_SETUP_MACOS=ON \
+  -DME_LZO_INCLUDE="$D/include" -DME_LZO_LIBRARY="$D/lib/liblzo2.a" \
+  -DAMR_LZ4_INCLUDE="$D/include" -DAMR_LZ4_LIBRARY="$D/lib/liblz4.a" \
+  -DAMR_ZSTD_INCLUDE="$D/include" -DAMR_ZSTD_LIBRARY="$D/lib/libzstd.a" \
+  -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG -ffp-contract=off -fno-fast-math" \
+  -DCMAKE_C_FLAGS_RELEASE="-O3 -DNDEBUG -ffp-contract=off -fno-fast-math" \
+  -DCMAKE_CXX_FLAGS="-ffile-prefix-map=$PWD=. -ffile-prefix-map=$WORK=." \
+  -DCMAKE_C_FLAGS="-ffile-prefix-map=$PWD=. -ffile-prefix-map=$WORK=."
+ninja -C "$WORK/native" $(python3 -c 'from tools.user_setup.recipe import PROGRAMS; print(*PROGRAMS[:-2])')
+python3 -m tools.user_setup.package_macos "$WORK/native" "$WORK/dist" --deps "$D"
+unzip -q "$WORK/dist/ME-Setup-v0.0.5-macos-arm64.zip" -d "$WORK/check"
+python3 -m tools.user_setup.audit_macos "$WORK/check/ME-Setup"
+PATH=/usr/bin:/bin "$WORK/check/ME-Setup/ME-Setup.command" --cli --help
+~~~
+
+The audit checks both generated v0.0.5 revisions in the header and the
+collision revision in all 17 native tools. It rejects `fmadd`, `fmaxnm` and
+`fminnm` in their disassembly, including vector forms. The setup build uses
+strict comparisons and calls libSystem for explicit math operations.
+The audit requires
+an arm64 macOS deployment target of 13.0 or earlier on every Mach-O, and
+verifies the loader paths, local signatures and license files. The archive
+uses ad hoc signing without notarization. Test the extracted copy on the
+oldest supported OS before claiming a runtime test there.

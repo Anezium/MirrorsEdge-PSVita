@@ -5,6 +5,7 @@ import ctypes.util
 import functools
 import os
 import struct
+import sys
 import tempfile
 from pathlib import Path
 
@@ -45,8 +46,10 @@ class Summary:
 
 @functools.lru_cache(maxsize=1)
 def decoder():
-    # the python3 of macOS does not look where Homebrew puts its libraries
-    path = ctypes.util.find_library("lzo2") or next(filter(os.path.exists, ["/opt/homebrew/lib/liblzo2.dylib"]), None)
+    if sys.platform == 'darwin' and getattr(sys, 'frozen', False):
+        path = str(Path(sys.executable).parent / 'cook-tools/liblzo2.dylib')
+    else:
+        path = ctypes.util.find_library("lzo2") or next(filter(os.path.exists, ["/opt/homebrew/lib/liblzo2.dylib"]), None)
     if not path:
         raise RuntimeError("Install liblzo2 (Ubuntu: liblzo2-2)")
     decode = ct.CDLL(path).lzo1x_decompress_safe
