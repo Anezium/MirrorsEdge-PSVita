@@ -320,7 +320,7 @@ public:
     // One log line per distinct text, for the parts of a subsystem this
     // runtime does not simulate (the same wording as the natives' log_once).
     void note_once(const std::string& text);
-    const std::set<std::string>& notes() const { return notes_; }
+    const auto& notes() const { return notes_; }
 
     // Native behaviour of the PC game that is missing here (me_native_gaps.cpp), once per function.
     // The sink gets every later line, and first the ones that are already known.
@@ -564,7 +564,7 @@ private:
     uint64_t slomo_submissions_ = 0;
     std::map<std::string, int> event_errors_;
     std::set<std::string> told_errors_;
-    std::set<std::string> notes_;
+    std::set<std::string, std::less<>> notes_;
     std::map<std::string, std::string> native_gaps_;
     std::function<void(const std::string&)> native_gap_sink_;
     std::unordered_set<const Class*> gap_classes_;  // classes whose first tick has been examined

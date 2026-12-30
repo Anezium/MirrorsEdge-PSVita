@@ -1,5 +1,6 @@
 #include "arrival_timing.h"
 #include "linker.h"
+#include "package_path.h"
 #include "body_blob.h"
 #include "world_snapshot.h"
 
@@ -115,11 +116,10 @@ void Linker::lowered_path(const Object* o, std::string* out) {
     int depth = 0;
     for (const Object* c = o; c && depth < 64; c = c->outer) chain[depth++] = c;
     out->clear();
+    const auto& table = names();
     for (int i = depth - 1; i >= 0; --i) {
         if (!out->empty()) out->push_back('.');
-        const Name name = chain[i]->name;
-        if (!name.number && name.index < names().size()) out->append(names().text(name.index));
-        else out->append(names().str(name));
+        append_path_name(*out, table, chain[i]->name);
     }
     // Append each component in bulk. Fold ASCII in one contiguous pass,
     // preserving the exact name spelling rules for numbered and invalid names.

@@ -1302,11 +1302,27 @@ void LevelCollisionWorld::update_stats() {
         [](const Entry& entry) { return entry.geometry->is_instanced(); });
     all_solids_ = all_instanced_ && std::all_of(levels_.begin(), levels_.end(),
         [](const Entry& entry) { return entry.geometry->has_solids(); });
-    stats_={};for(const auto& e:levels_){const auto& s=e.geometry->stats();
+    // The BSP box and triangle count belong to the immutable level image.
+    // Keep activation order and count even the levels without a tree in the
+    // global triangle numbering. Rebuild on adoption, removal and detach.
+    size_t* next = &first_tree_;
+    size_t base = 0;
+    stats_ = {};
+    for (size_t i = 0; i < levels_.size(); ++i) {
+        auto& e = levels_[i];
+        const auto& s = e.geometry->stats();
+        if (!all_solids_ || e.geometry->instanced_->solids->leaves) {
+            *next = i;
+            next = &e.next_tree;
+            e.triangle_base = base;
+        }
+        base += e.geometry->triangle_count();
 #define SUM(n) stats_.n+=s.n;
     COUNTERS(SUM) STORAGE(SUM)
 #undef SUM
-    }stats_.levels=levels_.size();
+    }
+    *next = levels_.size();
+    stats_.levels=levels_.size();
     stats_.bytes+=*meshes->held();
 }
 const LevelCollisionWorld::TraceWindow* LevelCollisionWorld::nearby(
@@ -1463,10 +1479,9 @@ CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& 
         const Vec3 reach{extent.x + more, extent.y + more, extent.z + more};
         const Vec3 lo{std::min(a.x, b.x) - reach.x, std::min(a.y, b.y) - reach.y, std::min(a.z, b.z) - reach.z};
         const Vec3 hi{std::max(a.x, b.x) + reach.x, std::max(a.y, b.y) + reach.y, std::max(a.z, b.z) + reach.z};
-        size_t base = 0;
-        for (const auto& e : levels_) {
-            if (e.geometry->near_tree(lo, hi)) visit(*e.geometry, base, nullptr, 0);
-            base += e.geometry->triangle_count();
+        for (size_t i = first_tree_; i < levels_.size(); i = levels_[i].next_tree) {
+            const auto& e = levels_[i];
+            if (e.geometry->near_tree(lo, hi)) visit(*e.geometry, e.triangle_base, nullptr, 0);
         }
         return best;
     }

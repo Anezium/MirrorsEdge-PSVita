@@ -45,6 +45,12 @@ public:
     ~PathIndex();
 
     void reserve(size_t paths);
+    // After compact(), the first new key would double and copy the entire
+    // live pool. Leave slot growth to actual insertions (duplicates are common).
+    void reserve_arrivals(size_t paths) {
+        if (entries_.size() == entries_.capacity() && !free_entries_)
+            entries_.reserve(entries_.size() + paths);
+    }
     void add(const std::string& path, Object* object);
     void add(const std::string& path, Object* object, uint32_t hash);
     // Transfer a single unchanged spelling before discarding a private index.

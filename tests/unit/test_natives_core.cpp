@@ -297,6 +297,8 @@ int32_t counter_of(TestWorld& w) {
 void Fixture::build_natives() {
     using S = std::vector<Spec>;
 
+    add_fn("Divide_IntInt", {{intp, PARM}, {intp, PARM}, {intp, RET}});
+    add_fn("Divide_FloatFloat", {{floatp, PARM}, {floatp, PARM}, {floatp, RET}});
     add_fn("VSize2D", {{structp, PARM, vec}, {floatp, RET}});
     add_fn("VSizeSq2D", {{structp, PARM, vec}, {floatp, RET}});
     add_fn("Acos", {{floatp, PARM}, {floatp, RET}});
@@ -400,6 +402,26 @@ TEST(nc_world_links) {
     CHECK_EQ(w.lk.stats().fields_failed, 0);
     CHECK_EQ(w.lk.stats().scripts_failed, 0);
     CHECK(w.lk.find_function(w.thing, names().make("Acos")) != nullptr);
+}
+
+TEST(nc_divide_preserves_warnings_and_signed_zero) {
+    TestWorld w;
+    Inv i = make(w, "Divide_IntInt");
+    set_i(i, 0, -11);
+    set_i(i, 1, 0);
+    run(w, i);
+    CHECK_EQ(get_i(i), 0);
+    CHECK(log_has(w, "Divide by zero"));
+    Inv f = make(w, "Divide_FloatFloat");
+    set_f(f, 0, 1.f);
+    set_f(f, 1, -0.f);
+    const auto warnings = w.vm.log().size();
+    run(w, f);
+    CHECK(std::isinf(get_f(f)) && std::signbit(get_f(f)));
+    CHECK_EQ(w.vm.log().size(), warnings + 1);
+    set_f(f, 0, 0.f);
+    run(w, f);
+    CHECK(std::isnan(get_f(f)));
 }
 
 TEST(nc_vsize2d) {
@@ -965,12 +987,14 @@ TEST(nc_push_pop_state) {
     Inv dump = make(w, "DumpStateStack");
     run(w, dump);
     CHECK(log_has(w, "DumpStateStack(Thing0) current state: Second"));
-    CHECK(log_has(w, "0 - First"));
+    // A retail package may have interned "FIRST" before this fixture.
+    const Name first = names().make("First");
+    CHECK(log_has(w, "0 - " + names().str(first)));
     // PopState(): Second.PoppedState then First.ContinuedState.
     Inv pop = make(w, "PopState");
     set_b(pop, 0, false);
     run(w, pop);
-    CHECK(current_state(w) && names().str(current_state(w)->name) == "First");
+    CHECK(current_state(w) && current_state(w)->name == first);
     CHECK_EQ(counter_of(w), 13);
     CHECK(w.vm.state_of(w.self).stack.empty());
     // PopState(true) unwinds every level.
@@ -984,7 +1008,7 @@ TEST(nc_push_pop_state) {
     set_b(all, 0, true);
     run(w, all);
     CHECK(w.vm.state_of(w.self).stack.empty());
-    CHECK(current_state(w) && names().str(current_state(w)->name) == "First");
+    CHECK(current_state(w) && current_state(w)->name == first);
     CHECK_EQ(counter_of(w), 13);
     // PopState on an empty stack only logs.
     size_t before = w.vm.log().size();

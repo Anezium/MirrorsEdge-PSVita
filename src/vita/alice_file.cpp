@@ -590,7 +590,12 @@ void alice_skin_palette(const AliceMesh& mesh, const std::vector<BoneXform>& pos
                         const Mat4& world, std::vector<Mat4>* out) {
     const size_t bones = mesh.bones.size();
     out->resize(bones);
-    std::vector<BoneXform> world_pose(bones);
+    // Most prop rigs fit here. Keep this scratch local to each capture or
+    // skin lane, including the default transforms for a short input pose.
+    BoneXform local[64];
+    std::vector<BoneXform> large;
+    if (bones > 64) large.resize(bones);
+    auto* world_pose = large.empty() ? local : large.data();
     for (size_t i = 0; i < bones && i < pose.size(); ++i) {
         const int16_t parent = mesh.bones[i].parent;
         world_pose[i] = parent < 0 ? pose[i] : xform_mul(world_pose[size_t(parent)], pose[i]);

@@ -128,7 +128,6 @@ struct SkinWorkers::Impl {
     std::vector<OutfitState>* outfits = nullptr;
     // Level actors (docs/NPC.md): one item per whole instance.
     const std::vector<NpcSkinJob>* npc_jobs = nullptr;
-    std::vector<unsigned> npc_order;  // job indices, largest mesh first
     // This frame's work items and their lane assignment.
     std::vector<Item> items;
     std::vector<Item> lane_items[3];
@@ -267,11 +266,23 @@ struct SkinWorkers::Impl {
             else alice_range(item.begin, item.end);
         }
     }
+    void add_rows(const std::vector<NpcSkinJob>& jobs) {
+        for (unsigned i = 0; i < jobs.size(); ++i) {
+            const auto& job = jobs[i];
+            if (job.mesh && job.dst && !job.mesh->vertices.empty())
+                items.push_back({0, job.mesh->vertices.size(), i, true});
+        }
+    }
     // Largest item first onto the least loaded lane: the per-frame split depends
     // only on the visible set, so it is stable frame to frame and lane to lane.
     void assign() {
-        std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
-            return (a.end - a.begin) > (b.end - b.begin);
+        // Preserve insertion order on ties without a temporary sort buffer:
+        // body chunks in offset order, then NPCs in job order.
+        std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
+            const size_t na = a.end - a.begin, nb = b.end - b.begin;
+            if (na != nb) return na > nb;
+            if (a.row != b.row) return !a.row;
+            return a.row ? a.job < b.job : a.begin < b.begin;
         });
         size_t load[3] = {0, 0, 0};
         for (unsigned lane = 0; lane < lanes; ++lane) lane_items[lane].clear();
@@ -371,13 +382,12 @@ void SkinWorkers::draw(const SkelMesh* mesh, const std::vector<BoneXform>& pose,
         s.palette.resize(pose.size());
         for (size_t i = 0; i < pose.size(); ++i)
             s.palette[i] = mat4_mul(mat4_from_xform(pose[i]), s.inverse_bind[i]);
-        if (s.body_normals) {
+        if (s.body_normals && write_normals) {
             s.body_normal_palette.resize(s.palette.size());
             for (size_t i = 0; i < s.palette.size(); ++i)
                 s.body_normal_palette[i] = mat4_mul(world, s.palette[i]);
-            if (write_normals) alice_normal_palette(s.body_normal_palette, &s.body_normal_rot);
-            else s.body_normal_rot.clear();
-        }
+            alice_normal_palette(s.body_normal_palette, &s.body_normal_rot);
+        } else s.body_normal_rot.clear();
     }
     if (s.outfit_body != &body) {
         s.outfit_inverse_bind.resize(body.bind_world.size());
@@ -408,7 +418,6 @@ void SkinWorkers::draw(const SkelMesh* mesh, const std::vector<BoneXform>& pose,
     // One item list for the whole frame: Alice's stream in chunks, then every
     // visible level actor as a whole row.
     s.items.clear();
-    s.npc_jobs = nullptr;
     if (s.total) {
         for (size_t begin = 0; begin < s.total; begin += kAliceChunk) {
             Impl::Item item;
@@ -417,23 +426,8 @@ void SkinWorkers::draw(const SkelMesh* mesh, const std::vector<BoneXform>& pose,
             s.items.push_back(item);
         }
     }
-    if (jobs && !jobs->empty()) {
-        s.npc_jobs = jobs;
-        s.npc_order.clear();
-        for (unsigned i = 0; i < jobs->size(); ++i) {
-            const NpcSkinJob& job = (*jobs)[i];
-            if (!job.mesh || !job.dst || job.mesh->vertices.empty()) continue;
-            s.npc_order.push_back(i);
-        }
-        for (unsigned index : s.npc_order) {
-            Impl::Item item;
-            item.row = true;
-            item.job = index;
-            item.begin = 0;
-            item.end = (*jobs)[index].mesh->vertices.size();
-            s.items.push_back(item);
-        }
-    }
+    s.npc_jobs = jobs;
+    if (jobs) s.add_rows(*jobs);
     s.assign();
     s.run();
     s.npc_jobs = nullptr;
@@ -452,21 +446,7 @@ void SkinWorkers::skin_npcs(const std::vector<NpcSkinJob>& jobs) {
     s.total = 0;
     s.items.clear();
     s.npc_jobs = &jobs;
-    s.npc_order.clear();
-    for (unsigned i = 0; i < jobs.size(); ++i) {
-        const NpcSkinJob& job = jobs[i];
-        if (!job.mesh || !job.dst || job.mesh->vertices.empty()) continue;
-        s.npc_order.push_back(i);
-    }
-    if (s.npc_order.empty()) { s.npc_jobs = nullptr; return; }
-    for (unsigned index : s.npc_order) {
-        Impl::Item item;
-        item.row = true;
-        item.job = index;
-        item.begin = 0;
-        item.end = jobs[index].mesh->vertices.size();
-        s.items.push_back(item);
-    }
+    s.add_rows(jobs);
     s.assign();
     s.run();
     s.npc_jobs = nullptr;

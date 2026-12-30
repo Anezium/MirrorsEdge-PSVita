@@ -23,7 +23,7 @@ struct Cooked {
     const apt::Image* image = nullptr;
     Reader value;
     uint32_t block = 0;
-    Reader fields;
+    Reader fields{};
     bool has_fields = false;
 
     Cooked field(const char* name) const {
@@ -196,12 +196,12 @@ template<class V> void curve(std::vector<CurvePoint>* out, const V& interp, bool
 
 // InterpCurveVector2D or InterpCurveTwoVectors: each point holds both ends of the range.
 template<class V> void range_curve(Distribution& d, const V& interp) {
-    static constexpr const char* ends[2][2] = {{"X","Y"},{"v1","v2"}};
     std::vector<CurvePoint> high[3];
     interp.structure().field("Points").each([&](const auto& entry) {
         const auto p = entry.structure();
         for (int end = 0; end < 2; ++end) {
             Vec3 v[3];
+            static constexpr const char* ends[2][2] = {{"X","Y"},{"v1","v2"}};
             static constexpr const char* parts[] = {"OutVal","ArriveTangent","LeaveTangent"};
             for (int k = 0; k < 3; ++k) {
                 const auto pair = p.field(parts[k]).structure();
@@ -968,14 +968,27 @@ Vec3 Distribution::value(float time, Random& rng, const Parameters& params) cons
     if (op == 2) for (unsigned i = 0; i < dimension; ++i) r[i] = rng.draw();
     if (op == 3) r[0] = rng.draw();
     float t = (time - start_time) * time_scale;
-    t = std::max(t, 0.f);
-    const uint32_t index = t < 4294967040.f ? uint32_t(t) : 0xffffff00u;
+    if (t <= 0) t = 0; // floor(-0) was -0, so its fractional part was +0.
     const uint32_t limit = uint32_t(lookup.size()) - chunk;
-    uint64_t first = uint64_t(index) * chunk + 2;
-    uint64_t second = first + chunk;
-    first = std::min<uint64_t>(first, limit);
-    second = std::min<uint64_t>(second, limit);
-    const float alpha = t - std::floor(t);
+    uint32_t first, second;
+    float alpha;
+    if (t < 0x1p24f) {
+        // The integer part is exact in binary32. Even the second offset fits
+        // in one ARM register: 2 + 2^24 * 255 < 2^32 (chunk is a byte).
+        const uint32_t index = uint32_t(t);
+        first = index * chunk + 2;
+        second = first + chunk;
+        if (first > limit) first = limit;
+        if (second > limit) second = limit;
+        alpha = t - float(index);
+    } else {
+        // Large times, infinities and NaNs retain the original saturation.
+        const uint32_t index = t < 4294967040.f ? uint32_t(t) : 0xffffff00u;
+        const uint64_t offset = uint64_t(index) * chunk + 2;
+        first = offset > limit ? limit : uint32_t(offset);
+        second = offset + chunk > limit ? limit : uint32_t(offset + chunk);
+        alpha = t - std::floor(t);
+    }
     const float* e1 = lookup.data() + first;
     const float* e2 = lookup.data() + second;
     float out[3]{};

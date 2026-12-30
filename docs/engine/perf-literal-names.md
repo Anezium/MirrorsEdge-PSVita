@@ -72,6 +72,10 @@ Timed together with the [decoded scripts](perf-vm-decoded-code.md): -4.27 ms on 
 0.40 ms. The share of the names alone is not known.
 
 ## Limits and reuse
+Apple Clang with AddressSanitizer puts instrumented strings in a separate read-only
+`__TEXT,__asan_cstring` section. Check its bounds as well as `__cstring` in that build.
+The same literal test covers both builds and rejects writable, local and heap buffers.
+
 The tables take 52 KB on the console, 4 KB of it for the classes. A platform without the section marks gets `false` from
 `is_literal` and keeps the former cost. So does `ME_LITERALS_SLOW=1` on the host and
 `literals_slow.flag` on the console.

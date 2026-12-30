@@ -709,3 +709,29 @@ TEST(me_vita_glue_audio_localized_sp00) {
         CHECK_EQ(audio->stats().errors, 0);
     }
 }
+
+TEST(me_vita_glue_hud_clipped_uvs_survive_rotation) {
+    MeHudGxm hud;
+    CHECK(hud.init());
+    MeHudSprite s;
+    s.x = -16;
+    s.y = 528;
+    s.w = 64;
+    s.h = 32;
+    s.rotation_deg = 37;
+    s.pivot_x = .25f;
+    s.pivot_y = .75f;
+    s.v0 = .25f;
+    s.v1 = .5f;
+    CHECK(hud.update_textured(&s, 1));
+    CHECK_EQ(hud.batch_count(), 1u);
+    const auto* v = hud.vertices();
+    // Left edge is 1/4, bottom is 3/8 after clipping. Rotation only moves XY.
+    constexpr uint16_t u[] = {0x3400, 0x3c00, 0x3c00, 0x3400};
+    constexpr uint16_t t[] = {0x3400, 0x3400, 0x3600, 0x3600};
+    for (int i = 0; i < 4; ++i) {
+        CHECK_EQ(v[i].u, u[i]);
+        CHECK_EQ(v[i].v, t[i]);
+        CHECK(v[i].z == 0 && !v[i].nx && !v[i].ny && !v[i].nz && !v[i].reserved && !v[i].u2 && !v[i].v2);
+    }
+}

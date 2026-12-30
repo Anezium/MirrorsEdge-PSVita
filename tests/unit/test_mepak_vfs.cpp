@@ -6,6 +6,7 @@
 #include "core/linker.h"
 #include "core/anim.h"
 #include <cstring>
+#include "core/lz_block.h"
 #include "core/vfs.h"
 #include "vita/me_chapter_build.h"
 #include "vita/me_chapter_mount.h"
@@ -286,6 +287,80 @@ TEST(mepak_animation_shared_delta_stream_and_fallback) {
     CHECK_EQ(original.tail, 40u);
     flip(sizeof(Pack::Header));
     CHECK(!chapter.open(zone, false));
+}
+
+// MPK1 uses raw LZ4 blocks. Check every short run, including matches
+// that repeat their own output and matches ending at the last output byte.
+TEST(mepak_vfs_short_runs_and_truncation) {
+    for (unsigned literals = 1; literals <= 20; ++literals) {
+        for (unsigned length = 4; length <= 21; ++length) {
+            for (unsigned offset = 1; offset <= literals; ++offset) {
+                std::vector<uint8_t> block, expected;
+                const unsigned lit = literals < 15 ? literals : 15;
+                const unsigned code = length < 19 ? length - 4 : 15;
+                block.push_back(uint8_t((lit << 4) | code));
+                if (lit == 15) block.push_back(uint8_t(literals - 15));
+                for (unsigned i = 0; i < literals; ++i) {
+                    block.push_back(uint8_t(31 + i));
+                    expected.push_back(block.back());
+                }
+                block.push_back(uint8_t(offset));
+                block.push_back(0);
+                if (code == 15) block.push_back(uint8_t(length - 19));
+                for (unsigned i = 0; i < length; ++i)
+                    expected.push_back(uint8_t(31 + literals - offset + i % offset));
+                std::vector<uint8_t> out(expected.size() + 2, 0xcd);
+                CHECK(!amr::lz4_block_decode(block.data(), block.size() - 1, out.data() + 1, expected.size()));
+                CHECK(!amr::lz4_block_decode(block.data(), block.size(), out.data() + 1, expected.size() - 1));
+                CHECK_EQ(out[expected.size()], 0xcd);
+                CHECK(amr::lz4_block_decode(block.data(), block.size(), out.data() + 1, expected.size()));
+                CHECK(std::equal(expected.begin(), expected.end(), out.begin() + 1));
+                CHECK_EQ(out.front(), 0xcd);
+                CHECK_EQ(out.back(), 0xcd);
+            }
+        }
+    }
+}
+
+TEST(mepak_vfs_lookup_boundaries_and_remount) {
+    Fixture t;
+    amr::FileVersion version{};
+    const auto root = t.root.generic_string();
+    const auto path = root + "/sUB\\oNe.UPK///";
+    CHECK(packed_version(path, version) && version[0] == t.source.size());
+    CHECK(!packed_version(root + "x/sub/One.upk", version));
+    CHECK(!packed_version(root + "/../sub/One.upk", version));
+    CHECK(!packed_version(root + "//sub/One.upk", version));
+    CHECK(!packed_version(path + std::string("\0x", 2), version));
+    CHECK(!packed_version(root, version));
+    for (size_t n : {255u, 256u, 257u, 1100u}) {
+        const std::string prefix(n - 12, 'a');
+        CHECK(mount_pack(t.pack.string(), prefix));
+        CHECK(packed_version(prefix + "/Sub/ONE.upk", version));
+    }
+    CHECK(mount_pack(t.pack.string(), "/"));
+    CHECK(packed_version("/SUB/One.upk", version));
+    CHECK(!packed_version("SUB/One.upk", version));
+    CHECK(mount_pack(t.pack.string(), root));
+    auto reader = File::open(root + "/sub/one.upk");
+    CHECK(reader);
+    if (!reader) return;
+    std::atomic<bool> valid{true};
+    std::thread worker([&] {
+        amr::FileVersion v{};
+        char data[17];
+        for (unsigned i = 0; i < 2048; ++i) {
+            if (packed_version(path, v) && v[0] != t.source.size()) valid = false;
+            if (!reader->read_at(i, data, sizeof data) ||
+                std::memcmp(data, t.source.data() + i, sizeof data)) valid = false;
+        }
+    });
+    for (unsigned i = 0; i < 32; ++i) {
+        unmount_pack(t.pack.string());
+        CHECK(mount_pack(t.pack.string(), root));
+    }
+    worker.join();
+    CHECK(valid.load());
 }
 
 TEST(mepak_vfs_random_sequential_and_concurrent) {

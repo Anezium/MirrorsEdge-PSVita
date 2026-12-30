@@ -376,6 +376,44 @@ TEST(anim_skeletal_mesh_lod0) {
 }
 
 // --- bind pose composition ---------------------------------------------------
+TEST(anim_world_deep_pose_and_matrix_columns) {
+    SkelMesh mesh;
+    std::vector<BoneXform> pose(1);
+    skel_bind_world(mesh, &pose);
+    CHECK(pose.empty());
+    mesh.bones.resize(257);
+    for (size_t i = 0; i < mesh.bones.size(); ++i) {
+        mesh.bones[i].parent = int(i) - 1;
+        mesh.bones[i].ref.pos = {1.f, -2.f, 3.f};
+    }
+    skel_bind_world(mesh, &pose);
+    CHECK_EQ(pose.size(), mesh.bones.size());
+    for (size_t i = 0; i < pose.size(); ++i) {
+        const float n = float(i + 1);
+        CHECK_EQ(pose[i].pos.x, n);
+        CHECK_EQ(pose[i].pos.y, -2.f * n);
+        CHECK_EQ(pose[i].pos.z, 3.f * n);
+    }
+
+    // Unit length, all cross products nonzero. The signs distinguish
+    // columns from rows and the translated negative zero must survive.
+    const BoneXform x{{.5f, .5f, .5f, .5f}, {-0.f, 3.f, -4.f}};
+    const float expected[] = {0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, -0.f, 3, -4, 1};
+    const Mat4 m = mat4_from_xform(x);
+    CHECK(std::memcmp(m.m, expected, sizeof expected) == 0);
+
+    const Quat zero = quat_normalize({-0.f, 0.f, 0.f, 0.f});
+    const Quat identity{};
+    CHECK(std::memcmp(&zero, &identity, sizeof zero) == 0);
+    const Quat tiny = quat_normalize({0x1p-70f, 0.f, 0.f, 0.f});
+    CHECK(std::memcmp(&tiny, &identity, sizeof tiny) == 0);
+    const Quat inf = quat_normalize({INFINITY, 1.f, -1.f, 0.f});
+    CHECK(std::isnan(inf.x) && inf.y == 0.f && std::signbit(inf.z));
+    const Mat4 nan = mat4_from_xform({{NAN, 1.f, 0.f, 0.f}, x.pos});
+    CHECK(std::isnan(nan.m[0]) && std::isnan(nan.m[10]));
+    CHECK(std::signbit(nan.m[12]) && nan.m[15] == 1.f);
+}
+
 TEST(anim_bind_pose_world) {
     SkelMesh mesh;
     mesh.bones.resize(3);
@@ -415,6 +453,31 @@ TEST(skin_position_only_matches_full_skin_bits) {
         skin_vertex(v, palette, &full, &normal);
         const Vec3 position = skin_vertex_position(v, palette);
         CHECK(std::memcmp(&full, &position, sizeof full) == 0);
+    }
+}
+
+TEST(anim_fixed48_matches_the_float96_path_bit_for_bit) {
+    // The packed reader and the expanded array both use the same decoder.
+    // Compare with the original Float96 reconstruction independently of both.
+    const auto matches = [](uint16_t x, uint16_t y, uint16_t z) {
+        const auto axis = [](uint16_t v) { return (float(v) - 32767.f) / 32767.f; };
+        const auto expected = decode_quat_float96no(axis(x), axis(y), axis(z));
+        const auto actual = decode_quat_fixed48no(x, y, z);
+        return std::memcmp(&actual, &expected, sizeof actual) == 0;
+    };
+    // Include both sides of |xyz| = 1, the centre and the asymmetric high end.
+    constexpr uint16_t edges[] = {0, 1, 32766, 32767, 32768, 65533, 65534, 65535};
+    for (auto x : edges)
+        for (auto y : edges)
+            for (auto z : edges) CHECK(matches(x, y, z));
+    for (unsigned seed : {0x8db23u, 0x3c617u, 0xc859au}) {
+        std::mt19937 random(seed);
+        int different = 0;
+        for (int i = 0; i < 40960; ++i) {
+            const auto x = uint16_t(random()), y = uint16_t(random()), z = uint16_t(random());
+            different += !matches(x, y, z);
+        }
+        CHECK_EQ(different, 0);
     }
 }
 

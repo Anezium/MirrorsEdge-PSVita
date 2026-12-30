@@ -255,7 +255,7 @@ private:
         bool visual = false;
         Program program;
         bool full = false, unknown = false;
-        std::string why;
+        std::string why{};
     };
     void emitter(const Object* emitter);
     static void level(Side& s, Lod& lod, const Object* level);

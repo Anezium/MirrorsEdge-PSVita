@@ -6,6 +6,7 @@
 #include "frame_timers.h"
 #include "host_checks.h"
 #include "kismet.h"
+#include "object_path_match.h"
 
 #include <cstdlib>
 #include <utility>
@@ -1448,8 +1449,12 @@ void Kismet::take_outputs(Object* op, int32_t offset, int32_t stride,
         bool_put(n_.ol_impulse, e, false);
         const std::string desc = str_at(n_.ol_desc, e);
         Property* linksp = n_.out_links_list;
-        std::vector<Object*> targets;
-        std::vector<int> input_idx;
+        // A direct activation can rewrite the links or recurse. Keep the
+        // snapshot in this invocation, in the original order.
+        struct Link { Object* target; int input; };
+        Link local[4];
+        std::vector<Link> overflow;
+        size_t count = 0;
         if (linksp) {
             auto* links = reinterpret_cast<ScriptArray*>(e + linksp->offset);
             const int32_t les = stride_of(linksp);
@@ -1457,23 +1462,26 @@ void Kismet::take_outputs(Object* op, int32_t offset, int32_t stride,
                 uint8_t* le = static_cast<uint8_t*>(links->data) + size_t(k) * size_t(les);
                 Object* t = object_at(n_.oi_op, le);
                 if (!t) continue;
-                targets.push_back(t);
-                input_idx.push_back(int_at(n_.oi_input, le));
+                const Link link{t, int_at(n_.oi_input, le)};
+                if (count < std::size(local)) local[count] = link;
+                else overflow.push_back(link);
+                ++count;
             }
         }
         const float output_delay = float_at(n_.ol_delay, e);
-        if (targets.empty()) {
+        if (!count) {
             if (trace_on_) trace("f" + std::to_string(frame_) + " out " + op_label(op) + " [" +
                   std::to_string(i) + "] \"" + desc + "\" (no linked op)");
             stop(op, "output \"" + desc + "\" has no linked op");
             continue;
         }
-        for (size_t k = 0; k < targets.size(); ++k) {
+        for (size_t k = 0; k < count; ++k) {
+            const auto& link = k < std::size(local) ? local[k] : overflow[k - std::size(local)];
             if (trace_on_) trace("f" + std::to_string(frame_) + " out " + op_label(op) + " [" +
-                  std::to_string(i) + "] \"" + desc + "\" -> " + op_label(targets[k]) +
-                  " [" + std::to_string(input_idx[k]) + "]");
-            const int index = std::max(0, input_idx[k]);
-            uint8_t* input = input_link(targets[k], index);
+                  std::to_string(i) + "] \"" + desc + "\" -> " + op_label(link.target) +
+                  " [" + std::to_string(link.input) + "]");
+            const int index = link.input < 0 ? 0 : link.input;
+            uint8_t* input = input_link(link.target, index);
             // USequence::ExecuteActiveOps: the output and destination
             // input delays are added as float32; a positive sum is queued
             // (an existing record for the same destination/input gets the
@@ -1483,15 +1491,15 @@ void Kismet::take_outputs(Object* op, int32_t offset, int32_t stride,
             if (delay > 0.f) {
                 bool replaced = false;
                 for (DelayedInput& d : delayed_inputs_)
-                    if (d.target == targets[k] && d.index == index) {
+                    if (d.target == link.target && d.index == index) {
                         d.source = op;
                         d.remaining = delay;
                         replaced = true;
                         break;
                     }
-                if (!replaced) delayed_inputs_.push_back({op, targets[k], index, delay});
+                if (!replaced) delayed_inputs_.push_back({op, link.target, index, delay});
             } else {
-                direct(targets[k], index);
+                direct(link.target, index);
             }
         }
     }
@@ -1758,7 +1766,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
     // on InputLinks[i].bHasImpulse); the sequence clears the inputs after the
     // op's step.
     if (input) bool_put(n_.il_impulse, input, true);
-    if (op->cls->path() == "Engine.SeqAct_ToggleCinematicMode" &&
+    if (object_path_equals(op->cls, "Engine.SeqAct_ToggleCinematicMode") &&
         ((!retail_extent_enabled() && action_in_package(op, "Chapter1_W1_Cin_121b") && op->export_index == 389) ||
          action_in_package(op, "Chapter1_W2_RR_02_S") ||
          (action_in_package(op, "Chapter1_W2_CP_02_S") && op->export_index == 1045) ||
@@ -1785,7 +1793,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
     const bool scripted = !bink && script_override(op, "Activated");
     if (kind == KindDummyFire) activate_dummy(op);
     else if (scripted) call_event(op, "Activated");
-    if (scripted && op->cls->path() == "TdGame.SeqAct_TdSpawnPooledEmitter") {
+    if (scripted && object_path_equals(op->cls, "TdGame.SeqAct_TdSpawnPooledEmitter")) {
         // #884 assigns through GetObjectVars. The VM materializes the out
         // array by value, so publish that write back to the wired variables.
         const int index = apt::property(op, "SpawnIndex").as<int32_t>(PropKind::Int, -1);
@@ -1796,7 +1804,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
     if (kind == KindGrenade && !apt::property(op, "Targets").array().num) {
         if (auto* area = world_.get_object(op, "GrenadeTargetArea")) world_.event(area, "ThrowGrenade");
     } else if (!bink && uses_stock_action_handler(op, lk_.profile())) {
-        if (me && op->cls->path() == "Engine.SeqAct_Toggle") toggle_links(op);
+        if (me && object_path_equals(op->cls, "Engine.SeqAct_Toggle")) toggle_links(op);
         dispatch_action_handlers(op);
     }
     else if (!scripted) run_native_activated(op, input_index);
@@ -1824,9 +1832,9 @@ bool Kismet::activate_input(Object* op, int input_index) {
         if (seq) active_list(seq).push_back(a);
     } else {
         if (!is_a(op, gfx_open_class_) && kbool(op, KbAutoActivateOutputLinks) &&
-            op->cls->path() != "AliceGame.SeqCond_IsPlayTest" &&
-            op->cls->path() != "Engine.SeqAct_RandomSwitch" &&
-            op->cls->path() != "AliceGame.SeqAct_ToggleRailRide") {
+            !object_path_equals(op->cls, "AliceGame.SeqCond_IsPlayTest") &&
+            !object_path_equals(op->cls, "Engine.SeqAct_RandomSwitch") &&
+            !object_path_equals(op->cls, "AliceGame.SeqAct_ToggleRailRide")) {
             Property* p = kprop(op, KOutputLinks);
             if (p && p->pk == PropKind::Array) {
                 auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
@@ -1907,7 +1915,7 @@ void Kismet::dispatch_action_handlers(Object* op) {
     }
     // Retail SequenceAction invokes compatible methods on Targets as
     // populated by the variable links. The legacy lane retains its fallback.
-    const bool switch_land = op->cls->path() == "AliceGame.SeqAct_SwitchLand";
+    const bool switch_land = object_path_equals(op->cls, "AliceGame.SeqAct_SwitchLand");
     const bool retail = switch_land || uses_retail_cinematic_handler(op);
     const auto& cls = op->cls->path();
     if (targets.empty() && lk_.profile() == GameProfile::MirrorsEdge && me_receiver(cls)) {
@@ -4233,7 +4241,7 @@ bool Kismet::script_override(Object* op, const char* func) const {
     // The sound-mode manager asset is not in the cook (docs/AUDIO.md); the
     // cooked Activated would call into that missing object. The native branch
     // logs it and fires Out.
-    if (op->cls && op->cls->path() == "Engine.SeqAct_SetSoundMode") return false;
+    if (op->cls && object_path_equals(op->cls, "Engine.SeqAct_SetSoundMode")) return false;
     Function* fn = const_cast<Vm&>(vm_).find_function(op, names().make(func));
     if (!fn) return false;
     return fn->outer && fn->outer != seq_op_class_ && fn->outer != seq_event_class_ &&

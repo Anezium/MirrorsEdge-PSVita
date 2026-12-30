@@ -504,3 +504,20 @@ TEST(skin_rows_of_a_tool_follow_the_weapons_of_the_next_zone) {
     CHECK_EQ(rows[1].size(), 9u);
     CHECK(rows.outputs()[1] == rows[1].data());
 }
+
+TEST(npc_skin_empty_dispatch_clears_previous_load) {
+    AliceMesh mesh;
+    AliceAnim anim;
+    make_skinned_mesh(&mesh, &anim);
+    std::vector<AliceDrawVertex> out(mesh.vertices.size());
+    NpcSkinJob row;
+    row.mesh = &mesh;
+    row.dst = out.data();
+    row.world = alice_actor_matrix({}, 0);
+    SkinWorkers pool(2);
+    pool.skin_npcs({row});
+    CHECK_EQ(pool.lane_load(0), mesh.vertices.size());
+    pool.skin_npcs({NpcSkinJob{}});
+    CHECK_EQ(pool.lane_load(0), 0u);
+    CHECK_EQ(pool.lane_load(1), 0u);
+}

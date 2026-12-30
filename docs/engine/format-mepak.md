@@ -4,7 +4,7 @@ kind: format
 scope: game
 status: host-proven
 commits: [735b39518, df1ac8185]
-files: [tools/me_strip_upk.cpp, tools/upk_stripper.h, tools/me_pack_container.cpp, src/core/mesh.cpp, src/core/collision.cpp, src/core/level_collision.cpp, src/core/vfs.cpp, src/vita/me_chapter_mount.h, src/vita/me_main.cpp, src/vita/mirror_file.h, tests/unit/test_upk_stripper.cpp, tests/unit/test_mepak_vfs.cpp, tests/tool/check_mepak_flight.py]
+files: [tools/me_strip_upk.cpp, tools/upk_stripper.h, tools/me_pack_container.cpp, src/core/mesh.cpp, src/core/collision.cpp, src/core/level_collision.cpp, src/core/vfs.cpp, src/core/lz_block.cpp, src/vita/me_chapter_mount.h, src/vita/me_main.cpp, src/vita/mirror_file.h, tests/unit/test_upk_stripper.cpp, tests/unit/test_mepak_vfs.cpp, tests/tool/check_mepak_flight.py]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -22,6 +22,15 @@ and offsets. Keep fields and required native bodies whole, and keep the bounds a
 Regenerate AMB1 bodies with a chapter stamp and update the validated ALC3 source keys and samples.
 MPK1 stores one payload per SHA-256 digest and indexes the paths by hash and spelling. Independent 64 KiB
 LZ4 blocks have a CRC each. Already compressed AMB, VTP and VAP assets use direct reads.
+
+Lookup folds up to 256 path bytes on the calling thread's stack before taking the mount lock.
+Longer names use a temporary string. Relative names borrow the folded path. Hash matches still
+compare the full spelling with ASCII case and slash folding. The loose directory cache compares
+the original spelling and owns every key it retains.
+
+The shared LZ4 decoder copies short literals and disjoint matches with fixed-size loads and stores.
+For lengths 4 through 16 the first and last words can cover the same bytes. Both stay inside the
+checked run. Matches that repeat bytes produced by that same match keep their forward byte loop.
 
 ## Why it is safe
 The wide-index flag versions a correction to the big-endian console reader. For every Mirror's Edge package
@@ -43,6 +52,15 @@ ticks respectively. Final world hashes were `c983ea75a562809e`, `1a4b364fed6572d
 `d009ee234e92103e`. All nine scheduled runs reached Plaza without a death.
 
 The g20 Flight stage went from 3,932,322,876 to 719,587,152 bytes with all nine zone scenes retained.
+
+For the lookup and decoder change against `34b4f1e2`, pack the loose Flight E0 directory with
+`me_pack_container --verify` and compare every read to its loose file. The host matched all
+250 files (320,720,326 bytes). Under Unicorn 2.1.4, Cortex-A9 Thumb code from VitaSDK GCC 15.2
+at `-O3 -mfloat-abi=hard -mfpu=neon` decoded all 4,366 compressed blocks with the same bytes.
+Dynamic instructions including the SDK memcpy fell from 1,440,484,876 to 1,150,405,888.
+25 blocks used more instructions (at most 5%). No compressed file used more in total.
+These counts exclude card I/O, CRC and scheduling. Run the `mepak_vfs` tests for short runs,
+invalid lengths, path boundaries and readers pinned across remounts.
 
 ## Limits and reuse
 Cook collision, sound and scenes before stripping. Keep original packages for future cooks. A new profile

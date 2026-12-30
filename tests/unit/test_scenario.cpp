@@ -2,6 +2,7 @@
 // The full run needs the game's packages; the host amr_world and the Vita3K run
 // exercise it (REPORT-M).
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -163,6 +164,31 @@ TEST(scenario_parses_the_input_schedule) {
     CHECK(why.find("unknown input axis") != std::string::npos);
     CHECK(!parse_input_schedule("forward", &ranges, &why));
     CHECK(why.find("no frame range") != std::string::npos);
+}
+
+TEST(scenario_frame_preserves_duplicate_axes_buttons_and_empty_names) {
+    const std::vector<InputRange> rows{
+        {InputButton::None, "aBaseY", 1, 2, -0.f},
+        {InputButton::None, "", 2, 2, 3.f},
+        {InputButton::None, "ui_start", 2, 2, 1.f},
+        {InputButton::None, "ui_back", 2, 2, -1.f},
+        {InputButton::None, "aBaseY", 2, 3, 0.75f},
+        {InputButton::None, "alternate_axis_longer_than_inline_storage", 2, 2, 4.f},
+        {InputButton::Context, "aBaseY", 2, 2},
+        {InputButton::Jump, "", 2, 2},
+        {InputButton::Accept, "", 2, 2},
+    };
+    const auto at = frame_input(rows, 2);
+    CHECK(at.context && at.jump && !at.lockon);
+    CHECK_EQ(at.ui_buttons, ui_button(UiButton::Start) | ui_button(UiButton::Accept));
+    CHECK_EQ(at.axes.size(), size_t(4));
+    if (at.axes.size() != 4) return;
+    CHECK(at.axes[0].first == "aBaseY" && at.axes[0].second == 0.f && std::signbit(at.axes[0].second));
+    CHECK(at.axes[1].first.empty() && at.axes[1].second == 3.f);
+    CHECK(at.axes[2].first == "aBaseY" && at.axes[2].second == 0.75f);
+    CHECK(at.axes[3].first == rows[5].axis && at.axes[3].second == 4.f);
+    const auto end = frame_input(rows, 4);
+    CHECK(end.axes.empty() && !end.context && !end.jump && !end.ui_buttons);
 }
 
 TEST(scenario_parses_the_vita_run_config) {

@@ -1214,6 +1214,7 @@ TEST(actor_sweep_meets_the_second_cylinder_of_a_pawn) {
     auto* guard = pawn("TdBotPawn", "Guard", {300, 0, 500});
     auto* other = pawn("TdBotPawn", "OtherGuard", {0, 2000, 500});
     if (!faith || !guard || !other) return;
+    f.world->configure_touch_broadphase(TouchBroadphaseMode::On);
     // The distance between the two middles when the sweep stops, or -1 past the end.
     const auto stop = [&](Object* mover, Object* target, float side) {
         const Vec3 to = get_vec(target, "Location");
@@ -1271,6 +1272,30 @@ TEST(actor_sweep_meets_the_second_cylinder_of_a_pawn) {
     auto* mover = f.by_name("Blocker");
     put_bool(mover, "bBlockActors", true);
     CHECK_NEAR(trace(mover, {30, 30, 90}), 60.6f, 0.01f);
+    // Compare the live broad phase to the full pawn scan, including a
+    // taller secondary cylinder and axes that cannot give an ordered miss.
+    auto* wide = f.world->get_object(guard, "ActorCylinderComponent");
+    put_float(wide, "CollisionHeight", 140.f);
+    const auto compare = [&](const Vec3& a, const Vec3& b) {
+        CollisionHit expected, actual;
+        f.world->configure_touch_broadphase(TouchBroadphaseMode::Off);
+        const bool ref = actor_blocking_sweep(*f.world, faith, a, b, 30, 90, &expected, true);
+        f.world->configure_touch_broadphase(TouchBroadphaseMode::On);
+        CHECK_EQ(actor_blocking_sweep(*f.world, faith, a, b, 30, 90, &actual, true), ref);
+        CHECK(actual.actor == expected.actor && actual.component == expected.component);
+        CHECK(!std::memcmp(&actual.time, &expected.time, sizeof(float)));
+        CHECK(!std::memcmp(&actual.normal, &expected.normal, sizeof(Vec3)));
+        CHECK(!std::memcmp(&actual.location, &expected.location, sizeof(Vec3)));
+    };
+    for (float side : {0.f, -0.f, 70.f, 75.f, std::nextafter(75.f, 0.f), std::nextafter(75.f, 76.f),
+                       std::numeric_limits<float>::denorm_min(), std::numeric_limits<float>::infinity(),
+                       -std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+        const Vec3 a{0, side, 700}, b{600, side, 700};
+        compare(a, b);
+        compare(b, a);
+        compare(b, b);
+    }
+    put_float(wide, "CollisionHeight", 90.f);
     // FullBodyRagdoll takes the flag away.
     put_bool(f.world->get_object(guard, "ActorCylinderComponent"), "BlockNonZeroExtent", false);
     CHECK_NEAR(stop(faith, guard, 0), 60.6f, 0.01f);

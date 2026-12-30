@@ -8,6 +8,14 @@
 #if defined(__APPLE__)
 extern const char amr_literals_begin __asm("section$start$__TEXT$__cstring");
 extern const char amr_literals_end __asm("section$end$__TEXT$__cstring");
+#if defined(__clang__)
+#if __has_feature(address_sanitizer)
+// Apple Clang puts instrumented literals and their red zones in a separate
+// read-only section. Writable globals still live outside both ranges.
+extern const char amr_asan_literals_begin __asm("section$start$__TEXT$__asan_cstring");
+extern const char amr_asan_literals_end __asm("section$end$__TEXT$__asan_cstring");
+#endif
+#endif
 #elif defined(__ELF__) && defined(__GLIBC__) && !defined(__arm__)
 extern "C" const char etext, __data_start;
 #elif defined(__arm__)
@@ -27,6 +35,11 @@ inline bool is_literal(const char* text) {
     const auto at = [](const char& mark) { return reinterpret_cast<uintptr_t>(&mark); };
     const auto address = reinterpret_cast<uintptr_t>(text);
 #if defined(__APPLE__)
+#if defined(__clang__)
+#if __has_feature(address_sanitizer)
+    if (address >= at(amr_asan_literals_begin) && address < at(amr_asan_literals_end)) return true;
+#endif
+#endif
     return address >= at(amr_literals_begin) && address < at(amr_literals_end);
 #elif defined(__ELF__) && defined(__GLIBC__) && !defined(__arm__)
     return address >= at(etext) && address < at(__data_start);

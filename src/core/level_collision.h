@@ -171,7 +171,11 @@ public:
     size_t size() const { return levels_.size(); }
     size_t fallbacks() const { return fallbacks_; }
 private:
-    struct Entry { std::string name; std::unique_ptr<CollisionGeometry> geometry; };
+    struct Entry {
+        std::string name;
+        std::unique_ptr<CollisionGeometry> geometry;
+        size_t next_tree = 0, triangle_base = 0;
+    };
     std::vector<Entry> levels_;
     // The geometry of marked actors, one list for all levels. Emptied with the windows, when a level comes or goes.
     struct Marked { uint32_t level; CollisionGeometry::MarkedGeometry at; };
@@ -205,6 +209,7 @@ private:
     std::array<RayHint,128> light_hints_{};  // a caller for each lamp of each person: they would push the others out
     bool all_instanced_ = false;
     bool all_solids_ = false;
+    size_t first_tree_ = 0;  // levels_.size() ends the chain
     CollisionHit first_contact(const Vec3& a, const Vec3& b, const Vec3& extent, const Object* only, float min_z, bool cull,
                                SweepContact contact, const LineTraceQuery& query) const;
     size_t first_in_octree(const std::vector<CollisionHit>& hits, const Vec3& a, const Vec3& b, const Vec3& extent) const;

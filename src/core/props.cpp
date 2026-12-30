@@ -145,7 +145,7 @@ void remap_object(const Property* p, uint8_t* value,
         } else if (p->pk == PropKind::Array) {
             const Property* inner = prop_inner(p);
             const int32_t item_size = inner ? prop_element_stride(inner) : 0;
-            const auto& array = *reinterpret_cast<ScriptArray*>(entry);
+            const auto& array = *script_storage<ScriptArray>(entry);
             if (item_size > 0)
                 for (int32_t j = 0; j < array.num; ++j)
                     remap_object(inner, static_cast<uint8_t*>(array.data) + size_t(j) * item_size, remap);
@@ -197,15 +197,15 @@ int32_t prop_element_stride(const Property* p) {
 
 namespace {
 
-inline ScriptArray* as_array(uint8_t* v) { return reinterpret_cast<ScriptArray*>(v); }
+inline ScriptArray* as_array(uint8_t* v) { return script_storage<ScriptArray>(v); }
 inline const ScriptArray* as_array(const uint8_t* v) {
-    return reinterpret_cast<const ScriptArray*>(v);
+    return script_storage<ScriptArray>(v);
 }
 inline const ScriptDelegate* as_delegate(const uint8_t* v) {
-    return reinterpret_cast<const ScriptDelegate*>(v);
+    return script_storage<ScriptDelegate>(v);
 }
 inline const ScriptInterface* as_interface(const uint8_t* v) {
-    return reinterpret_cast<const ScriptInterface*>(v);
+    return script_storage<ScriptInterface>(v);
 }
 
 void destroy_elem(const Property* p, uint8_t* v);
@@ -248,8 +248,16 @@ void str_set(ScriptArray& a, const std::string& s) {
     p[s.size()] = '\0';
 }
 
+#ifdef AMR_TEST_SWITCHES
+thread_local void (*script_array_free)(void*) = std::free;
+#endif
+
 void array_free(ScriptArray& a) {
-    std::free(a.data);
+#ifdef AMR_TEST_SWITCHES
+    if (a.data) script_array_free(a.data);
+#else
+    if (a.data) std::free(a.data);
+#endif
     a.data = nullptr;
     a.num = 0;
     a.max = 0;
@@ -298,12 +306,20 @@ void array_resize(ScriptArray& a, int32_t n, int32_t elem_size) {
 // ---------------------------------------------------------------------------
 namespace {
 
+// Keep the recursive walk off the stack of every scalar/empty local.
+// Object references, like numeric elements, own no storage themselves.
+[[gnu::noinline]] void destroy_items(const Property* inner, ScriptArray& a) {
+    const int32_t es = prop_element_stride(inner);
+    if (es <= 0) return;
+    for (int32_t i = 0; i < a.num; ++i)
+        destroy_elem(inner, static_cast<uint8_t*>(a.data) + size_t(i) * size_t(es));
+}
+
 void array_destroy(const Property* p, ScriptArray& a) {
-    Property* inner = prop_inner(p);
-    const int32_t es = inner ? prop_element_stride(inner) : 0;
-    if (inner && a.data && es > 0)
-        for (int32_t i = 0; i < a.num; ++i)
-            destroy_elem(inner, static_cast<uint8_t*>(a.data) + size_t(i) * size_t(es));
+    if (a.data && a.num > 0) {
+        const Property* inner = prop_inner(p);
+        if (inner && prop_requires_destroy(inner)) destroy_items(inner, a);
+    }
     array_free(a);
 }
 
@@ -333,12 +349,24 @@ void prop_destroy_elem(const Property* p, uint8_t* value) {
     if (es > 0) std::memset(value, 0, size_t(es));
 }
 
+// Keep the recursive/multiple-element case out of the scalar frame.
+[[gnu::noinline]] static void destroy_owned(const Property* p, uint8_t* value, int32_t es, int32_t dim) {
+    for (int32_t i = 0; i < dim; ++i) destroy_elem(p, value + size_t(i) * size_t(es));
+    std::memset(value, 0, size_t(es) * size_t(dim));
+}
+
 void prop_destroy(const Property* p, uint8_t* value) {
     if (!p || !value) return;
     const int32_t es = prop_element_stride(p);
     if (es <= 0) return;
-    const int32_t dim = std::max(p->array_dim, 1);
-    for (int32_t i = 0; i < dim; ++i) destroy_elem(p, value + size_t(i) * size_t(es));
+    const int32_t dim = p->array_dim > 1 ? p->array_dim : 1;
+    // A single string or dynamic array is exactly its descriptor. Releasing
+    // it already clears all three fields, including spare capacity.
+    if (es == int32_t(sizeof(ScriptArray)) && dim == 1) {
+        if (p->pk == PropKind::Array) return array_destroy(p, *as_array(value));
+        if (p->pk == PropKind::Str) return array_free(*as_array(value));
+    }
+    if (prop_requires_destroy(p)) return destroy_owned(p, value, es, dim);
     std::memset(value, 0, size_t(es) * size_t(dim));
 }
 

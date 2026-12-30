@@ -1397,13 +1397,16 @@ struct CylinderPlace {
                 h = std::max(h, wide_h);
             }
         }
-        Vec3 at;
-        std::memcpy(&at, actor->props + location, 12);
-        const auto outside = [](float a, float b, float center, float limit) {
+        // Most lines miss on X alone. Read only the axes reached, but
+        // validate both components before ruling out a possible contact.
+        const auto outside = [](float a, float b, const uint8_t* axis, float limit) {
+            float center;
+            std::memcpy(&center, axis, 4);
             return (a < center - limit && b < center - limit) || (a > center + limit && b > center + limit);
         };
-        return outside(start.x, end.x, at.x, r + extent.x) || outside(start.y, end.y, at.y, r + extent.y) ||
-               outside(start.z, end.z, at.z, h + extent.z);
+        const auto* at = actor->props + location;
+        return outside(start.x, end.x, at, r + extent.x) || outside(start.y, end.y, at + 4, r + extent.y) ||
+               outside(start.z, end.z, at + 8, h + extent.z);
     }
 };
 

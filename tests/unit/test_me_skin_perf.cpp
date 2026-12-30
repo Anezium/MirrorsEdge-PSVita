@@ -269,3 +269,69 @@ TEST(me_skin_lines_refuse_unusual_weights) {
     mesh.bind_normals.clear();
     CHECK(!alice_prepare_skin_lines(&mesh));
 }
+
+TEST(me_skin_hostile_streams_match_scalar_bytes) {
+    const auto previous = skin_impl();
+    constexpr size_t count = 40960, run = 11;
+    for (unsigned seed : {0x162a39u, 0x7d7e55u, 0xd81214u}) {
+        std::mt19937 rng(seed);
+        TwoLayouts mesh;
+        auto& m = mesh.split;
+        m.vertices.resize(count);
+        m.tangents.resize(count);
+        m.bones.resize(8);
+        std::vector<uint8_t> normals(4 * count, 128);
+        std::vector<Mat4> palette;
+        for (int b = 0; b < 8; ++b)
+            palette.push_back(alice_actor_matrix_scaled({float(3*b), -7.f, 2.f}, b * 8192, 1.f));
+        for (size_t i = 0; i < count; ++i) {
+            auto& v = m.vertices[i];
+            v.pos = {float(int(rng() % 6000) - 3000) / 37.f, i % 9 ? -0.f : 0x1p-149f,
+                     float(int(rng() % 4000) - 2000) / 13.f};
+            v.u = uint16_t(rng());
+            v.v = uint16_t(rng());
+            m.tangents[i] = uint32_t(rng());
+            const unsigned n = unsigned(i / run % 5);
+            const unsigned first = rng() % 4;
+            unsigned left = 255;
+            for (unsigned k = 0; k < n; ++k) {
+                const unsigned slot = (first + k) % 4;
+                const unsigned more = n - k - 1;
+                const unsigned w = more ? 1 + rng() % (left - more) : left;
+                v.weight[slot] = uint8_t(w);
+                v.bone[slot] = n == 1 ? uint8_t(i / run % 8) : uint8_t(rng() % 8);
+                left -= w;
+            }
+            if (seed != 0xd81214u || i % 41)
+                normals[4*i + rng() % 3] = i % 2 ? 2 : 253;
+        }
+        mesh.prepare(std::move(normals));
+        SkinPalette bones;
+        bones.build(palette);
+        std::vector<float> rot;
+        alice_normal_palette(palette, &rot);
+        std::vector<AliceDrawVertex> ref(count), packed(count), lines(count);
+        set_skin_impl(SkinImpl::Scalar);
+        alice_skin_vertices_range(m, palette, rot, ref.data(), 0, count);
+        set_skin_impl(SkinImpl::Neon);
+        alice_skin_vertices_range(m, palette, rot, packed.data(), 0, count);
+        // A short blend triggers repair for its entire range and can hide a
+        // missing single-bone check. Also run each influence count alone.
+        for (size_t i = 0; i < count; i += run)
+            skin_lines_range(mesh.lines, bones, lines.data(), i, i + run < count ? i + run : count);
+        CHECK(std::memcmp(ref.data(), lines.data(), count * sizeof(ref[0])) == 0);
+        std::memset(static_cast<void*>(lines.data()), 0xa5, count * sizeof(lines[0]));
+        for (size_t i = 0; i < count; i += 256)
+            skin_lines_range(mesh.lines, bones, lines.data(), i, i + 256);
+        for (auto* stream : {&ref, &packed, &lines}) {
+            alice_skin_tangents(m, palette, stream->data());
+            size_t invalid = 0;
+            for (const auto& v : *stream)
+                invalid += !std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z);
+            CHECK_EQ(invalid, 0u);
+        }
+        CHECK(std::memcmp(ref.data(), packed.data(), count * sizeof(ref[0])) == 0);
+        CHECK(std::memcmp(ref.data(), lines.data(), count * sizeof(ref[0])) == 0);
+    }
+    set_skin_impl(previous);
+}

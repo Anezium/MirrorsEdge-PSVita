@@ -1,4 +1,5 @@
 #include "scene_binding.h"
+#include "object_path_match.h"
 #include "host_checks.h"
 #include "collision.h"
 #include "linker.h"
@@ -63,7 +64,7 @@ Object* resolve_actor(const SceneBinding& b, World& w, size_t* slot = nullptr) {
             it = std::find(actors.begin(), from, linked);
             if (it == from) it = actors.end();
         }
-        if (linked && it != actors.end() && linked->path() == b.actor) {
+        if (linked && it != actors.end() && object_path_equals(linked, b.actor)) {
             if (slot) *slot = size_t(it - actors.begin());
             return linked;
         }
@@ -80,7 +81,7 @@ Object* resolve_actor(const SceneBinding& b, World& w, size_t* slot = nullptr) {
     for (size_t i = 0; i < actors.size(); ++i) {
         Object* candidate = actors[i];
         if (!candidate || candidate->name.index != (candidate->name.number ? numbered : literal)) continue;
-        if (names().str(candidate->name) == short_name && candidate->path() == b.actor) {
+        if (names().str(candidate->name) == short_name && object_path_equals(candidate, b.actor)) {
             if (slot) *slot = i;
             return candidate;
         }
@@ -527,11 +528,14 @@ bool SceneBindingPlan::sync_impl(World& w, const StreamingState* stream, bool bo
             target.slot = mover_bind_slow ? 0 : near;
             a = resolve_actor(b, w, &target.slot);
             c = mesh_component(a);
-            if (!a || !c || c->outer != a || !a->outer || c->path() != b.component ||
-                a->outer->path() != b.level) {
+            if (!a || !c || c->outer != a || !a->outer || !object_path_equals(c, b.component) ||
+                !object_path_equals(a->outer, b.level)) {
                 target.miss_revision = actor_rev;
                 continue;
             }
+            size_t depth = 0;
+            for (Object* o = c; o && depth < 64; o = o->outer) ++depth;
+            target.component_path.reserve(depth);
             for (Object* o = c; o && target.component_path.size() < 64; o = o->outer)
                 target.component_path.push_back(o->name);
             target.miss_revision = ~uint64_t(0);

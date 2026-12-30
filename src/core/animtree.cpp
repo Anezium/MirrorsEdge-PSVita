@@ -656,8 +656,10 @@ bool class_is(Object* o, const char* name) {
 }
 bool class_name_has(Object* o, const char* part) {
     if (!o || !o->cls) return false;
-    const std::string n = names().str(o->cls->name);
-    return n.find(part) != std::string::npos;
+    const auto name = o->cls->name;
+    if (!name.number && name.index < names().size())
+        return names().view(name.index).find(part) != std::string_view::npos;
+    return names().str(name).find(part) != std::string::npos;
 }
 
 // --- mesh/sequence lookup ---------------------------------------------------

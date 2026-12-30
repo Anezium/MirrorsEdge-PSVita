@@ -1,6 +1,7 @@
 // Tests for props.h (value storage) and instance.h (tagged property parsing,
 // instantiation, CDO inheritance). Every package here is synthetic.
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -100,6 +101,72 @@ TEST(props_string_copy_and_self_assignment) {
     prop_destroy(&p, src);
     prop_destroy(&p, dst);
 }
+
+TEST(props_destroy_clears_the_whole_descriptor_and_only_its_slot) {
+    constexpr int32_t stride = sizeof(ScriptArray);
+    Property text = make_prop("Text", PropKind::Str, stride, 0);
+    Property array = make_prop("Strings", PropKind::Array, stride, 0);
+    array.ref = &text;
+    ScriptArray slots[3]{};
+    auto* bytes = reinterpret_cast<uint8_t*>(&slots[1]);
+    slots[0].max = 77;
+    slots[2].num = 88;
+    for (auto* field : {&text, &array}) {
+        // An opaque array can have counts without storage.
+        slots[1] = {nullptr, 3, 5};
+        prop_destroy(field, bytes);
+        CHECK(!slots[1].data && !slots[1].num && !slots[1].max);
+        CHECK_EQ(slots[0].max, 77);
+        CHECK_EQ(slots[2].num, 88);
+    }
+    slots[2] = {};
+    array_resize(slots[1], 2, stride);
+    auto* strings = static_cast<ScriptArray*>(slots[1].data);
+    str_set(strings[0], "first");
+    str_set(strings[1], "second");
+    prop_destroy(&array, bytes);
+    CHECK(!slots[1].data && !slots[1].num && !slots[1].max);
+    array.array_dim = 2;
+    array_resize(slots[2], 1, stride);
+    prop_destroy(&array, bytes);
+    CHECK(!slots[2].data && !slots[2].num && !slots[2].max);
+    CHECK_EQ(slots[0].max, 77);
+}
+
+#ifdef AMR_TEST_SWITCHES
+TEST(props_destroy_frees_each_owned_buffer_once) {
+    Property text = make_prop("Text", PropKind::Str, sizeof(ScriptArray), 0);
+    Property array = make_prop("Strings", PropKind::Array, sizeof(ScriptArray), 0);
+    array.ref = &text;
+    ScriptArray slots[2]{};
+    auto* bytes = reinterpret_cast<uint8_t*>(slots);
+    static thread_local unsigned frees;
+    struct Restore {
+        decltype(script_array_free) original = script_array_free;
+        ~Restore() { script_array_free = original; }
+    } restore;
+    script_array_free = [](void* data) { ++frees; std::free(data); };
+
+    str_set(slots[0], "single");
+    frees = 0;
+    prop_destroy(&text, bytes);
+    CHECK_EQ(frees, 1u);
+    for (int dim : {1, 2}) {
+        array.array_dim = dim;
+        for (int i = 0; i < dim; ++i) {
+            array_resize(slots[i], 2, sizeof(ScriptArray));
+            auto* items = static_cast<ScriptArray*>(slots[i].data);
+            str_set(items[0], "left");
+            str_set(items[1], "right");
+        }
+        frees = 0;
+        prop_destroy(&array, bytes);
+        CHECK_EQ(frees, 3u * dim);
+        prop_destroy(&array, bytes);
+        CHECK_EQ(frees, 3u * dim);
+    }
+}
+#endif
 
 TEST(props_array_copy) {
     Property inner = make_prop("N", PropKind::Int, 4, 0);

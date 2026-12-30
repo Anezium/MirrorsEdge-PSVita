@@ -945,6 +945,74 @@ TEST(lod_stream_dirty_single_group_and_reverted_requests) {
     CHECK(found);
 }
 
+TEST(lod_stream_sparse_node_keeps_the_largest_leaf_through_hysteresis) {
+    // At x=0 the largest leaf spans 11 pixels, between the ordinary
+    // cutoff (10) and the re-entry cutoff (12). Put it at either end
+    // of the hierarchy to exercise both children of the root.
+    for (int end : {0, 31}) {
+        SceneLods lods;
+        lods.groups = {0};
+        lods.indices = {0, 1, 2};
+        for (int i = 0; i < 32; ++i) {
+            SceneLodCluster c;
+            const float y = float(i - end) * 8.f;
+            const float half = i == end ? 11.f : 1.f;
+            c.bounds = {{1024.f, y, -half}, {1024.f, y, half}};
+            for (auto& n : c.count) n = 3;
+            lods.clusters.push_back(c);
+        }
+        SceneLodOptions options;
+        options.cull_pixels = 10.f;
+        options.cull_min_distance = 0.f;
+        SceneLodStream stream;
+        std::vector<uint32_t> gpu(3 * lods.clusters.size());
+        CHECK(stream.reset(lods, {SceneDraw{}}, nullptr, options, gpu.data(), gpu.size() * sizeof(gpu[0])));
+        Camera cam;
+        cam.fov_y = ue_rotator_to_radians(16384);
+        const auto check = [&](float x, bool visible) {
+            cam.x = x;
+            stream.select(cam, 1024, 1.f, 0.f);
+            for (int i = 0; i < 32; ++i)
+                CHECK_EQ(stream.selection()[i] >= 0, visible && i == end);
+        };
+        check(256.f, true);
+        check(0.f, true);
+        check(-256.f, false);
+        check(0.f, false);
+        check(256.f, true);
+    }
+}
+
+TEST(lod_stream_second_view_keeps_the_larger_child) {
+    // Two subtrees. At a focal length of 512 only the last cluster
+    // spans more than 10 pixels. A minimum at the root loses it.
+    SceneLods lods;
+    lods.groups = {0};
+    lods.indices = {0, 1, 2};
+    for (int i = 0; i < 16; ++i) {
+        SceneLodCluster c;
+        const float y = float(i - 15) * 8.f;
+        const float half = i == 15 ? 16.f : 1.f;
+        c.bounds = {{1024.f, y, -half}, {1024.f, y, half}};
+        for (auto& n : c.count) n = 3;
+        lods.clusters.push_back(c);
+    }
+    SceneLodOptions options;
+    options.index16 = true;
+    options.cull_pixels = 10.f;
+    options.cull_min_distance = 0.f;
+    SceneLodStream stream;
+    uint16_t gpu[16 * 3], indices[3];
+    CHECK(stream.reset(lods, {SceneDraw{}}, nullptr, options, gpu, sizeof(gpu)));
+    Camera cam;
+    cam.fov_y = ue_rotator_to_radians(16384);
+    SecondList list;
+    list.begin(indices, 3);
+    stream.look(second_view(cam, 1024, 1024), 0.f, list);
+    CHECK_EQ(list.used, 3u);
+    CHECK(list.seen.size() == 1 && list.seen.front().cluster == 15);
+}
+
 TEST(lod_stream_cull_pixels_protects_near_and_culls_micro_clusters) {
     Fixture f;
     SceneLodOptions opt;

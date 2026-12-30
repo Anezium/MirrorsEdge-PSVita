@@ -273,6 +273,21 @@ bool Vm::eligible_fast_body(const FastBody& body, Frame& f) {
 }
 
 void Vm::execute_fast_body(const FastBody& body, Frame& f, uint8_t* result) {
+    // Input predicates read one byte and call nothing. Do not spill the
+    // temporaries of the larger bodies on every input query (Thumb-2).
+    if (body.fn->fast_body < IgnoreButton) return execute_call_body(body, f, result);
+    skipped_optional_ = false;
+    stats_.steps += 5;
+    ++stats_.native_calls;
+    prop = body.operands[0];
+    prop_object = f.object;
+    prop_addr = f.object->props + prop->offset;
+    const bool value = *prop_addr > f.code[12];
+    f.ip = 14;
+    put_bool(result ? result : discard_, value);
+}
+
+[[gnu::noinline]] void Vm::execute_call_body(const FastBody& body, Frame& f, uint8_t* result) {
     const auto& p = body.operands;
     if (body.fn->fast_body >= WalkingOrStanding) {
         // Preserve the last lvalue and count the same expressions and Core
@@ -309,17 +324,11 @@ void Vm::execute_fast_body(const FastBody& body, Frame& f, uint8_t* result) {
             f.ip = 103;
             break;
         }
-        case MeleeMove:
+        default:  // MeleeMove
             stats_.steps += 2;
             stats_.native_calls += 2;
             value = equal(0, 14) || equal(1, 30) || equal(2, 47);
             f.ip = 50;
-            break;
-        default:  // IgnoreButton, IgnoreMove, IgnoreLook
-            stats_.steps += 5;
-            ++stats_.native_calls;
-            value = *read(0) > f.code[12];
-            f.ip = 14;
             break;
         }
         put_bool(result ? result : discard_, value);

@@ -737,11 +737,13 @@ void camera_animation(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     const auto relative = mat4_mul(mat4_rigid_inverse(eye), joint("CameraJoint"));
     Rot3 angles = camera_angles(eye);
     bool add = false;
-    if (!w.event_parms(pawn, "AddCameraDeltaAnimations", {}, [&](Function* fn, const uint8_t* args) {
-            if (!fn->return_prop || fn->return_prop->pk != PropKind::Bool)
-                vm.fail(&f, "unexpected AddCameraDeltaAnimations result");
-            add = bool_get(fn->return_prop, args + fn->return_prop->offset);
-        })) vm.fail(&f, "AddCameraDeltaAnimations failed");
+    const auto read = [&](Function* fn, const uint8_t* args) {
+        if (!fn->return_prop || fn->return_prop->pk != PropKind::Bool)
+            vm.fail(&f, "unexpected AddCameraDeltaAnimations result");
+        add = bool_get(fn->return_prop, args + fn->return_prop->offset);
+    };
+    if (!w.event_parms(pawn, "AddCameraDeltaAnimations", {}, std::cref(read)))
+        vm.fail(&f, "AddCameraDeltaAnimations failed");
     if (add) {
         const auto delta = camera_angles(relative);
         angles.pitch += delta.pitch;

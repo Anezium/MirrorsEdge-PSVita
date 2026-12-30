@@ -1693,11 +1693,27 @@ void World::rouse(Object* actor) {
 }
 
 size_t World::next_awake(size_t slot) const {
+#if defined(__arm__) && defined(__clang__)
+    // Clang already peels the first word on ARM. Keep its shorter last-word exit.
     for (size_t word = slot / 64; word < tick_awake_.size(); ++word) {
         const uint64_t bits = word == slot / 64 ? tick_awake_[word] & (~uint64_t(0) << (slot % 64)) : tick_awake_[word];
         if (bits) return word * 64 + size_t(__builtin_ctzll(bits));
     }
     return tick_list_.size();
+#else
+    // Discard the prefix once. Bit zero then denotes slot in the first
+    // word, and the start of the word in all subsequent iterations.
+    // Re-read the bitmap on every call, including after a callback.
+    size_t word = slot / 64;
+    if (word >= tick_awake_.size()) return tick_list_.size();
+    const uint64_t first = tick_awake_[word] >> (slot % 64);
+    if (first) return slot + size_t(__builtin_ctzll(first));
+    for (++word; word < tick_awake_.size(); ++word) {
+        const uint64_t bits = tick_awake_[word];
+        if (bits) return word * 64 + size_t(__builtin_ctzll(bits));
+    }
+    return tick_list_.size();
+#endif
 }
 
 // Any other change of the actor list is a gap in the revisions: the next reader

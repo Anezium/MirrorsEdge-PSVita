@@ -1639,6 +1639,42 @@ TEST(streaming_rejects_false_property_list_before_component_tags) {
     CHECK_EQ(stream.stats().tags_failed, 0u);
 }
 
+TEST(world_tick_walks_sparse_words_in_snapshot_order) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& w = *f.world;
+    w.filter_static_ticks(true);
+    for (auto* a : w.actors()) if (a) w.set_bool(a, "bStatic", true);
+    auto* cls = f.lk.find_class("Engine.Actor");
+    static std::vector<Object*> seen;
+    std::vector<Object*> expected;
+    // Leave an entire word empty, then put two adjacent callbacks on
+    // opposite sides of the next word boundary and one in the tail.
+    while (w.actors().size() < 203) {
+        const size_t slot = w.actors().size();
+        auto* a = w.spawn(cls, nullptr, {}, {}, {}, nullptr, nullptr);
+        CHECK(a && w.actors().size() == slot + 1);
+        if (!a || w.actors().size() != slot + 1) return;
+        const bool active = slot == 31 || slot == 32 || slot == 63 ||
+                            slot == 128 || slot == 191 || slot == 192 || slot == 202;
+        w.set_bool(a, "bStatic", !active);
+        if (active) expected.push_back(a);
+    }
+    CHECK_EQ(expected.size(), 7u);
+    CHECK(f.vm.register_native("Engine.Actor.Tick", [](Vm& vm, Frame& frame, Object* self, uint8_t*) {
+        vm.get_float(frame);
+        vm.finish(frame);
+        seen.push_back(self);
+    }));
+    for (int i = 0; i < 2; ++i) {
+        seen.clear();
+        CHECK(w.tick(.01f));
+        CHECK(seen == expected);
+    }
+    seen.clear();
+}
+
 TEST(world_static_tick_snapshot_handles_callback_edits) {
     for (bool filter : {false, true}) {
         Fixture f;

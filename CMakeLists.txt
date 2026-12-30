@@ -1232,10 +1232,14 @@ else()
     src/vita/camera.cpp src/vita/npc_cull.cpp)
   target_link_libraries(me_auto_player PRIVATE amr_core amr_skin Threads::Threads)
   target_include_directories(me_auto_player PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-  add_executable(me_pad_bench EXCLUDE_FROM_ALL tools/me_pad_bench.cpp src/vita/me_audio_bridge.cpp
+  set(ME_PAD_RUNTIME src/vita/me_audio_bridge.cpp
     src/vita/level_pack.cpp src/vita/level_resident.cpp src/vita/scene_lod_stream.cpp
     src/vita/me_sp01_vita.cpp src/vita/me_characters.cpp src/vita/scene_file.cpp
     src/vita/camera.cpp src/vita/npc_cull.cpp)
+  add_executable(me_pad_bench EXCLUDE_FROM_ALL tools/me_pad_bench.cpp ${ME_PAD_RUNTIME})
+  add_executable(me_frame_allocations tests/frame_allocations.cpp ${ME_PAD_RUNTIME})
+  target_link_libraries(me_frame_allocations PRIVATE amr_core amr_skin Threads::Threads)
+  add_test(NAME me_frame_allocations COMMAND me_frame_allocations)
   target_link_libraries(me_pad_bench PRIVATE amr_core amr_skin Threads::Threads)
   add_executable(skin_kernel_proof EXCLUDE_FROM_ALL tools/skin_kernel_proof.cpp)
   target_link_libraries(skin_kernel_proof PRIVATE amr_core amr_skin)

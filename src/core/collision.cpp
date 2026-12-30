@@ -43,6 +43,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstdlib>
 #include <cstdio>
@@ -417,8 +418,9 @@ float prop_float(Object* o, const char* name, float def) {
 Vec3 prop_vec(Object* o, const char* name, const Vec3& def) {
     Property* p = find_prop(o, name);
     if (!p || p->pk != PropKind::Struct || p->size() < 12 || !o->props) return def;
-    const uint8_t* v = o->props + p->offset;
-    return v3(*(const float*)v, *(const float*)(v + 4), *(const float*)(v + 8));
+    Vec3 value;
+    std::memcpy(&value, o->props + p->offset, sizeof value);
+    return value;
 }
 
 Rot3 prop_rot(Object* o, const char* name) {
@@ -441,10 +443,17 @@ Object* prop_object(Object* o, const char* name) {
     return v;
 }
 
-ScriptArray* prop_array(Object* o, const char* name) {
+// Linker::link_struct aligns array properties and the stride of containing
+// structs to pointer alignment. Keep the live descriptor across callbacks.
+const ScriptArray* array_field(const void* storage) {
+    assert(uintptr_t(storage) % alignof(ScriptArray) == 0);
+    return static_cast<const ScriptArray*>(storage);
+}
+
+const ScriptArray* prop_array(Object* o, const char* name) {
     Property* p = find_prop(o, name);
     if (!p || p->pk != PropKind::Array || !o->props) return nullptr;
-    return reinterpret_cast<ScriptArray*>(o->props + p->offset);
+    return array_field(o->props + p->offset);
 }
 
 bool class_named(const Object* o, const char* name) {
@@ -729,10 +738,10 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bound
         Struct* agg_struct = agg ? prop_struct_type(agg) : nullptr;
         if (agg && agg_struct) {
             uint8_t* agg_data = out->body_setup->props + agg->offset;
-            auto array_of = [&](const char* name) -> ScriptArray* {
+            auto array_of = [&](const char* name) -> const ScriptArray* {
                 for (Property* q : agg_struct->all_props)
                     if (q->name == names().make(name) && q->pk == PropKind::Array)
-                        return reinterpret_cast<ScriptArray*>(agg_data + q->offset);
+                        return array_field(agg_data + q->offset);
                 return nullptr;
             };
             auto element_struct = [&](const char* name) -> Struct* {
@@ -749,7 +758,7 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bound
                     if (q->name == names().make(name) && q->pk == PropKind::Array) return q;
                 return nullptr;
             };
-            ScriptArray* convex = array_of("ConvexElems");
+            const ScriptArray* convex = array_of("ConvexElems");
             Property* convex_inner = nullptr;
             Struct* convex_struct = nullptr;
             for (Property* q : agg_struct->all_props)
@@ -764,8 +773,8 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bound
                     Property* vp = array_prop(convex_struct, "VertexData");
                     Property* fp = array_prop(convex_struct, "FaceTriData");
                     if (!vp || !fp) break;
-                    auto* va = reinterpret_cast<ScriptArray*>(e + vp->offset);
-                    auto* fa = reinterpret_cast<ScriptArray*>(e + fp->offset);
+                    auto* va = array_field(e + vp->offset);
+                    auto* fa = array_field(e + fp->offset);
                     if (!va->data || !fa->data || va->num <= 0 || fa->num < 3) continue;
                     Property* vi = prop_inner(vp);
                     Property* fi = prop_inner(fp);
@@ -781,12 +790,9 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bound
                         out->prim_verts.push_back(v3(f[0], f[1], f[2]));
                     }
                     for (int32_t k = 0; k + 2 < fa->num; k += 3) {
-                        const int32_t ia = *reinterpret_cast<const int32_t*>(
-                            reinterpret_cast<uint8_t*>(fa->data) + size_t(k) * size_t(fs));
-                        const int32_t ib = *reinterpret_cast<const int32_t*>(
-                            reinterpret_cast<uint8_t*>(fa->data) + size_t(k + 1) * size_t(fs));
-                        const int32_t ic = *reinterpret_cast<const int32_t*>(
-                            reinterpret_cast<uint8_t*>(fa->data) + size_t(k + 2) * size_t(fs));
+                        int32_t indices[3];
+                        std::memcpy(indices, static_cast<const uint8_t*>(fa->data) + size_t(k) * size_t(fs), sizeof indices);
+                        const auto [ia, ib, ic] = indices;
                         if (ia < 0 || ib < 0 || ic < 0 || ia >= va->num || ib >= va->num ||
                             ic >= va->num)
                             continue;
@@ -798,7 +804,7 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bound
                 }
             }
             // BoxElems: TM matrix, X/Y/Z side lengths.
-            ScriptArray* boxes = array_of("BoxElems");
+            const ScriptArray* boxes = array_of("BoxElems");
             Struct* box_struct = element_struct("BoxElems");
             Property* box_inner = nullptr;
             for (Property* q : agg_struct->all_props)
@@ -824,7 +830,8 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bound
                     std::memcpy(&x, e + px->offset, 4);
                     std::memcpy(&y, e + py->offset, 4);
                     std::memcpy(&z, e + pz->offset, 4);
-                    const float* m = reinterpret_cast<const float*>(e + tm->offset);
+                    float m[15];  // through TM[3][2], the last component of the translation
+                    std::memcpy(m, e + tm->offset, sizeof m);
                     const Vec3 center = v3(m[12], m[13], m[14]);
                     const Vec3 half = v3(std::fabs(x) * 0.5f, std::fabs(y) * 0.5f,
                                          std::fabs(z) * 0.5f);
@@ -863,7 +870,7 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bound
                     out->boxes++;
                 }
             }
-            ScriptArray* spheres = array_of("SphereElems");
+            const ScriptArray* spheres = array_of("SphereElems");
             Struct* sphere_struct = element_struct("SphereElems");
             Property* sphere_inner = nullptr;
             for (Property* q : agg_struct->all_props)
@@ -886,7 +893,8 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bound
                     if (!tm || !pr) continue;
                     float radius;
                     std::memcpy(&radius, e + pr->offset, 4);
-                    const float* m = reinterpret_cast<const float*>(e + tm->offset);
+                    float m[15];  // through TM[3][2], the last component of the translation
+                    std::memcpy(m, e + tm->offset, sizeof m);
                     const Vec3 center = v3(m[12], m[13], m[14]);
                     const Vec3 axes[3] = {v3(m[0], m[1], m[2]), v3(m[4], m[5], m[6]),
                                           v3(m[8], m[9], m[10])};
@@ -906,7 +914,7 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bound
                     out->spheres++;
                 }
             }
-            if (ScriptArray* sphyls = array_of("SphylElems")) out->sphyls = size_t(sphyls->num);
+            if (const ScriptArray* sphyls = array_of("SphylElems")) out->sphyls = size_t(sphyls->num);
         }
     }
     out->ok = true;
@@ -962,7 +970,7 @@ void share_sides(const std::vector<alc3::LocalTriangle>& triangles, std::vector<
     }
 }
 
-bool parse_polys(Linker& lk, Object* polys, Object* actor, CollisionGeometry* geom,
+bool parse_polys(Linker&, Object* polys, Object* actor, CollisionGeometry* geom,
                  CollisionStats* stats, size_t* bad, const InstanceTransform& tr,
                  Object* component = nullptr, alc3::Cook* cook = nullptr) {
     if (!polys || !polys->package || polys->export_index < 0) return false;
@@ -1209,7 +1217,7 @@ bool alc3::read_hulls(const Object* holder, const char* property, CollisionSourc
     const Property* list = member(aggregate, "ConvexElems");
     const Property* element = list && list->pk == PropKind::Array ? prop_inner(list) : nullptr;
     if (!element) return false;
-    const auto& elements = *reinterpret_cast<const ScriptArray*>(holder->props + aggregate->offset + list->offset);
+    const auto& elements = *array_field(holder->props + aggregate->offset + list->offset);
     const Property* arrays[4] = {member(element, "VertexData"), member(element, "FaceNormalDirections"),
                                  member(element, "EdgeDirections"), member(element, "FaceTriData")};
     const Property* box = member(element, "ElemBox");
@@ -1221,7 +1229,7 @@ bool alc3::read_hulls(const Object* holder, const char* property, CollisionSourc
     if (!lo || !hi || (elements.num > 0 && !elements.data)) return false;
     for (int32_t i = 0; i < elements.num; ++i) {
         const auto* data = reinterpret_cast<const uint8_t*>(elements.data) + size_t(i) * size_t(element->elem_size);
-        const auto array = [&](int k) -> const ScriptArray& { return *reinterpret_cast<const ScriptArray*>(data + arrays[k]->offset); };
+        const auto array = [&](int k) -> const ScriptArray& { return *array_field(data + arrays[k]->offset); };
         LocalHull hull;
         hull.source = source;
         std::memcpy(&hull.box.lo, data + box->offset + lo->offset, sizeof(Vec3));
@@ -1252,7 +1260,7 @@ bool alc3::read_hulls(const Object* holder, const char* property, CollisionSourc
     const Property* one = boxes && boxes->pk == PropKind::Array ? prop_inner(boxes) : nullptr;
     const Property *tm = member(one, "TM"), *size[3] = {member(one, "X"), member(one, "Y"), member(one, "Z")};
     if (source != CollisionSource::Convex || !tm || !size[0] || !size[1] || !size[2]) return true;
-    const auto& found = *reinterpret_cast<const ScriptArray*>(holder->props + aggregate->offset + boxes->offset);
+    const auto& found = *array_field(holder->props + aggregate->offset + boxes->offset);
     for (int32_t i = 0; found.data && i < found.num; ++i) {
         const auto* data = reinterpret_cast<const uint8_t*>(found.data) + size_t(i) * size_t(one->elem_size);
         float m[16], length[3];
@@ -2027,26 +2035,29 @@ struct SlabDirection {
 
 namespace {
 
-bool slab_test(const Vec3& bmin, const Vec3& bmax, const Vec3& start, const SlabDirection& slabs,
-               float max_time, float* tnear) {
-    float t0 = 0.0f, t1 = max_time;
-    const float s[3] = {start.x, start.y, start.z};
-    const float lo[3] = {bmin.x, bmin.y, bmin.z};
-    const float hi[3] = {bmax.x, bmax.y, bmax.z};
-    for (int a = 0; a < 3; ++a) {
-        if (slabs.parallel[a]) {
-            if (s[a] < lo[a] || s[a] > hi[a]) return false;
-        } else {
-            const float inv = slabs.inverse[a];
-            float tn = (lo[a] - s[a]) * inv;
-            float tf = (hi[a] - s[a]) * inv;
-            if (tn > tf) std::swap(tn, tf);
-            if (tn > t0) t0 = tn;
-            if (tf < t1) t1 = tf;
-            if (t0 > t1) return false;
-        }
+// Clip one axis at a time so an X or Y miss never has to expand the
+// remaining bounds. An unordered bound must not narrow the interval.
+struct SlabInterval {
+    float first, last;
+
+    bool clip(float lo, float hi, float start, const SlabDirection& slabs, int axis) {
+        if (slabs.parallel[axis]) return !(start < lo || start > hi);
+        const float inv = slabs.inverse[axis];
+        float tn = (lo - start) * inv, tf = (hi - start) * inv;
+        if (tn > tf) std::swap(tn, tf);
+        if (tn > first) first = tn;
+        if (tf < last) last = tf;
+        return !(first > last);
     }
-    *tnear = t0;
+};
+
+bool slab_test(const Vec3& lo, const Vec3& hi, const Vec3& extent, const Vec3& start,
+               const SlabDirection& slabs, float max_time, float* tnear) {
+    SlabInterval time{0.f, max_time};
+    if (!time.clip(lo.x - extent.x, hi.x + extent.x, start.x, slabs, 0) ||
+        !time.clip(lo.y - extent.y, hi.y + extent.y, start.y, slabs, 1) ||
+        !time.clip(lo.z - extent.z, hi.z + extent.z, start.z, slabs, 2)) return false;
+    *tnear = time.first;
     return true;
 }
 
@@ -2068,9 +2079,11 @@ bool blocking_node(const Vec3& lo, const Vec3& hi, const Vec3& extent,
         near = std::max(0.f, near);
         return near <= std::min(1.f, far) && near <= best + 4e-6f;
     }
-    float near;
-    return slab_test(sub(sub(lo, start), extent), add(sub(hi, start), extent),
-                     v3(0, 0, 0), slabs, 1.0f, &near) && near <= best + 4e-6f;
+    SlabInterval time{0.f, 1.f};
+    return time.clip((lo.x - start.x) - extent.x, (hi.x - start.x) + extent.x, 0.f, slabs, 0) &&
+           time.clip((lo.y - start.y) - extent.y, (hi.y - start.y) + extent.y, 0.f, slabs, 1) &&
+           time.clip((lo.z - start.z) - extent.z, (hi.z - start.z) + extent.z, 0.f, slabs, 2) &&
+           time.first <= best + 4e-6f;
 }
 
 bool ray_triangle(const Vec3& start, const Vec3& dir, const Vec3& a, const Vec3& b, const Vec3& c,
@@ -2424,17 +2437,21 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
 // two faces.
 struct SolidHull {
     std::vector<std::array<uint16_t, 3>> faces;
+    std::vector<uint32_t> run;
+    std::vector<std::array<uint16_t, 2>> open;
     uint32_t first = 0, end = 0;  // ordinals
 
     bool find(const alc3::Triangle* triangles, uint32_t count, uint8_t source, uint32_t ordinal) {
-        std::vector<const alc3::Triangle*> run(count);
+        // Keep only indices. No address in the scratch may outlive a level.
+        run.assign(count, UINT32_MAX);
         for (uint32_t i = 0; i < count; ++i)
-            if (triangles[i].source == source && triangles[i].ordinal < count) run[triangles[i].ordinal] = &triangles[i];
-        std::vector<std::array<uint16_t, 2>> open;
+            if (triangles[i].source == source && triangles[i].ordinal < count) run[triangles[i].ordinal] = i;
+        open.clear();
         faces.clear();
+        first = end = 0;
         for (uint32_t i = 0; i < count; ++i) {
-            if (!run[i]) continue;
-            const auto* corner = run[i]->vertex;
+            if (run[i] == UINT32_MAX) continue;
+            const auto* corner = triangles[run[i]].vertex;
             if (faces.empty()) first = i;
             faces.push_back({corner[0], corner[1], corner[2]});
             for (int k = 0; k < 3; ++k) {
@@ -2458,8 +2475,9 @@ struct SolidHull {
 // decides this once for the hull. One triangle of it cannot tell: it would
 // open while its neighbour still holds the box.
 bool leaves_hull(const SolidHull& hull, const alc3::Instance& in, const Vec3* positions,
-                 const Vec3& start, const Vec3& motion, const Vec3& extent) {
-    std::vector<std::array<Vec3, 3>> faces;
+                 const Vec3& start, const Vec3& motion, const Vec3& extent,
+                 std::vector<std::array<Vec3, 3>>& faces) {
+    faces.clear();
     faces.reserve(hull.faces.size());
     for (const auto& f : hull.faces)
         faces.push_back({sub(in.world(positions[f[0]]), start), sub(in.world(positions[f[1]]), start),
@@ -3089,7 +3107,7 @@ bool CollisionGeometry::line_near(const MarkedGeometry& at, const Vec3& start, c
     // A whole unit of room, more than the rounding of the box tests of a cast.
     const Vec3 room{1, 1, 1};
     float near;
-    return slab_test(sub(lo, room), add(hi, room), start, SlabDirection(sub(end, start)), 1.f, &near);
+    return slab_test(lo, hi, room, start, SlabDirection(sub(end, start)), 1.f, &near);
 }
 
 // Copy what the next scans compare into the mover's row. A level holds a few
@@ -3416,13 +3434,12 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     auto intersects = [&](const alc3::Box& box) {
         if (contact != SweepContact::Any)
             return blocking_node(box.lo, box.hi, grown, start, slabs, best);
-        const Vec3 lo = sub(box.lo, grown), hi = add(box.hi, grown);
-        if (point) return alc3::encloses({lo, hi}, {start, start});
+        if (point) return alc3::encloses({sub(box.lo, grown), add(box.hi, grown)}, {start, start});
         float near;
         // ALC1's strict rounded slab/best comparison can prune coincident
         // candidates. Keep boundary ties reachable, then compare kernel times
         // exactly. The guard affects traversal only.
-        return slab_test(lo, hi, start, slabs, 1.0f, &near) && (collect || near <= best + 4e-6f);
+        return slab_test(box.lo, box.hi, grown, start, slabs, 1.0f, &near) && (collect || near <= best + 4e-6f);
     };
     // The PC asks the tree of a level, not its faces. A query that wants floors only is ours, so it keeps the faces.
     const bool by_tree = view.solids && !only &&
@@ -3472,7 +3489,15 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         if (solid.in != &in || ordinal < solid.first || ordinal >= solid.end) {
             const auto& mesh = view.meshes[in.mesh()];
             const auto& part = view.parts[in.mesh()];
-            SolidHull hull;
+            // Only reuse storage between searches. From find through leaves_hull
+            // there are no filters or callbacks that could start a nested trace.
+            // each_hull has a callback and keeps its own local hull.
+            struct Scratch {
+                SolidHull hull;
+                std::vector<std::array<Vec3, 3>> faces;
+            };
+            thread_local Scratch scratch;
+            auto& hull = scratch.hull;
             bool found = hull.find(part.triangles, mesh.triangles, source, ordinal);
 #ifdef AMR_TEST_SWITCHES
             if (test_switch::exit_per_triangle && found) {
@@ -3482,7 +3507,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             }
 #endif
             solid = {&in, found ? hull.first : ordinal, found ? hull.end : ordinal + 1,
-                     found && leaves_hull(hull, in, part.vertices, start, motion, extent)};
+                     found && leaves_hull(hull, in, part.vertices, start, motion, extent, scratch.faces)};
         }
         return solid.leaves;
     };
@@ -3538,8 +3563,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         return false;
     };
     // `pose` is the number of a mover's placement that is worth remembering.
-    auto instance = [&](const alc3::Instance& in, bool bounds_checked = false, size_t slot = 0, uint32_t pose = 0) {
-        if (!bounds_checked && !intersects(in.box)) return false;
+    auto instance = [&](const alc3::Instance& in, bool moving, size_t slot = 0, uint32_t pose = 0) {
         solid.in = nullptr;  // movers share one storage
         uint32_t eligible = 0;
         for (unsigned source = 1; source < alc3::kSources; ++source) {
@@ -3793,14 +3817,14 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         }
         // A live mover reuses storage for different poses. Its bounds
         // were already checked, and none of its projections may persist.
-        auto* clip = !bounds_checked && projections ? projections->clip : nullptr;
+        auto* clip = !moving && projections ? projections->clip : nullptr;
         const alc3::WindowClip::Slot* range = nullptr;
         if (clip) {
             auto& entry = clip->slots[projections->first_instance + slot];
             if (entry.state == alc3::WindowClip::State::Pending) clip->build(entry, view, in);
             if (entry.state == alc3::WindowClip::State::Clipped) range = &entry;
         }
-        auto* cache = !bounds_checked && (range || !in.identity()) ? projections : nullptr;
+        auto* cache = !moving && (range || !in.identity()) ? projections : nullptr;
         auto triangles = [&](uint32_t first, uint32_t count, uint32_t mask = 255) {
             for (uint32_t i = first; i < first + count; ++i) {
                 if (!(mask & (1u << (i-first)))) continue;
@@ -3840,7 +3864,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         // passes the requested motion as dir. A mover takes part under the
         // number of its placement, which no later placement gets.
         // Multi-hit collectors always visit the mesh.
-        if (projections && (!bounds_checked || pose) && !collect && !point) {
+        if (projections && (!moving || pose) && !collect && !point) {
             if (!sweep_cache_) sweep_cache_ = std::make_unique<SweepCache>();
             const uint32_t index = pose ? pose : uint32_t(&in - view.instances);
             const uint32_t mode = (uint32_t(times != nullptr) << 7) | (uint32_t(pc_brush) << 6) | (uint32_t(contact) << 4) | (uint32_t(cull) << 3) |
@@ -3905,16 +3929,22 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         }
         return stop;
     };
+    // Reject static misses before entering the mesh and hull visitor. Movers
+    // have already passed the same test on their live bounds below.
+    const auto static_instance = [&](uint32_t index, size_t slot) {
+        const auto& in = view.instances[index];
+        return intersects(in.box) && instance(in, false, slot);
+    };
     if (candidates) {
         for (size_t i = 0; i < candidate_count; ++i)
-            if (instance(view.instances[candidates[i]], false, i)) return hit;
+            if (static_instance(candidates[i], i)) return hit;
         if (any) return hit;  // A hint probes just one static instance.
     } else if (view.instance_count && visit_alc3(view.tlas, [](const alc3::Box& box) { return box; }, intersects,
             [&](uint32_t first, uint32_t count) {
                 for (uint32_t i = first; i < first + count; ++i) {
                     const uint32_t index = view.order[i];
                     if ((instanced_mover_mask_.empty() || !instanced_mover_mask_[index]) &&
-                        instance(view.instances[index])) {
+                        static_instance(index, 0)) {
                         if (blocking_instance) *blocking_instance = index;
                         return true;
                     }
@@ -4163,7 +4193,7 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
         if (!blocking_node(node.bmin, node.bmax, extent, start, slabs, *best)) return false;
     } else {
         float near;
-        if (!slab_test(sub(node.bmin, extent), add(node.bmax, extent),
+        if (!slab_test(node.bmin, node.bmax, extent,
                        start, slabs, max_time, &near) || (!collect && near > *best)) return false;
     }
     if (node.count) {
@@ -5351,7 +5381,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
 
     for (Object* o : objects) {
         if (!o || !is_in_levels(o, levels) || !class_named(o, "StaticMeshCollectionActor")) continue;
-        ScriptArray* comps = prop_array(o, "StaticMeshComponents");
+        const ScriptArray* comps = prop_array(o, "StaticMeshComponents");
         if (!comps || !comps->data || comps->num <= 0) continue;
         BodyTags tags;
         if (!parse_body_tags(*o->package, size_t(o->export_index), o, &tags)) {
@@ -5568,7 +5598,7 @@ static void placed_inputs(const std::vector<Object*>& objects, const std::unorde
         const Vec3 scale=prop_vec(o,"Scale3D",v3(1,1,1)); bytes(&scale,sizeof scale);
         u32(prop_bool(o,"BlockZeroExtent",true)); u32(prop_bool(o,"BlockNonZeroExtent",true));
         for (const char* name : {"BrushComponent","Brush","StaticMesh"}) ref(prop_object(o,name));
-        ScriptArray* comps=prop_array(o,"StaticMeshComponents");
+        const ScriptArray* comps=prop_array(o,"StaticMeshComponents");
         const int count=comps && comps->data && comps->num>0 ? comps->num : 0;
         u32(uint32_t(count));
         auto** components = count ? static_cast<Object**>(comps->data) : nullptr;
@@ -5791,7 +5821,7 @@ void collision_compose_collection_transform(Object* component, float matrix[16],
 size_t collision_collection_matrices(Object* collection_actor, std::vector<float>* matrices) {
     if (!collection_actor || !collection_actor->package || collection_actor->export_index < 0)
         return 0;
-    ScriptArray* comps = prop_array(collection_actor, "StaticMeshComponents");
+    const ScriptArray* comps = prop_array(collection_actor, "StaticMeshComponents");
     if (!comps || !comps->data || comps->num <= 0) return 0;
     BodyTags tags;
     if (!parse_body_tags(*collection_actor->package, size_t(collection_actor->export_index),

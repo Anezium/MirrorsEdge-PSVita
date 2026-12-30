@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -216,4 +218,59 @@ TEST(npc_light_vertex_light_matches_the_shader) {
     CHECK_NEAR(out[3], 0.2, 1e-6);
     CHECK_NEAR(out[1], 0.45, 1e-6);
     CHECK_NEAR(out[4], 0.15, 1e-6);
+    const float special[] = {0, 0, std::numeric_limits<float>::quiet_NaN(),
+                             1, std::numeric_limits<float>::infinity(), 0};
+    character_vertex_light(special, 2, light, out);
+    CHECK_EQ(out[0], light.ambient[0]);
+    CHECK_EQ(out[3], .5f * light.ambient[0]);
+    character_vertex_light(nullptr, 2, light, out);
+    CHECK_EQ(out[3], light.ambient[0]);
+}
+
+TEST(npc_light_scalar_bytes_scale_and_in_place) {
+    constexpr size_t count = 122880;
+    CharacterLight light{{0x1p-149f, .73f, .29f}, {-.75f, .25f, .5f}, .55f};
+    std::vector<float> normals(3*count), expected(3*count), out(3*count);
+    size_t errors = 0;
+    for (size_t i = 0; i < count; ++i) {
+        float* n = normals.data() + 3*i;
+        n[0] = i % 11 ? float(int(i % 511) - 255) / 128.f : 0.f;
+        n[1] = i % 11 ? -0x1p-149f : 0.f;
+        n[2] = i % 11 ? float(int(i % 233) - 116) / 97.f : 0.f;
+        const float d = n[0]*light.direction[0] + n[1]*light.direction[1] + n[2]*light.direction[2];
+        const float h = d*.5f + .5f;
+        const float ndl = h < 0.f ? 0.f : h > 1.f ? 1.f : h;
+        const float k = 1.f + light.strength*(ndl*2.f - 1.f);
+        CharacterShade s;
+        const MeSecondLight surface{i % 2 ? .5f : .75f, i % 3 ? 0.f : .75f, .25f, .5f};
+        for (int c = 0; c < 3; ++c) {
+            expected[3*i+c] = light.ambient[c]*k;
+            s.ambient[c] = float((i+c) % 101) / 83.f;
+            s.lamp[c] = light.ambient[c];
+            s.second[c] = float(c+1)*.125f;
+        }
+        const auto shade = vertex_shade(s, surface);
+        const float grey = .3f*s.second[0] + .59f*s.second[1] + .11f*s.second[2];
+        float ground[3]{}, sky[3]{}, scale = 1.f;
+        for (int c = 0; c < 3; ++c) {
+            if (surface.share > 0) {
+                ground[c] = s.second[c] + surface.down*(grey-s.second[c]);
+                sky[c] = surface.share*(s.second[c] + surface.up*(grey-s.second[c]));
+            }
+            const float extra = surface.edge > .5f ? ground[c]+sky[c] :
+                                (ground[c] > sky[c] ? ground[c] : sky[c]);
+            const float peak = s.ambient[c]+s.lamp[c]+extra;
+            if (peak > scale) scale = peak;
+        }
+        errors += scale != shade.scale;
+        for (int c = 0; c < 3; ++c)
+            errors += shade.ambient[c] != s.ambient[c]/scale || shade.lamp[c] != s.lamp[c]/scale ||
+                      shade.ground[c] != ground[c]/scale || shade.sky[c] != sky[c]/scale;
+    }
+    character_vertex_light(normals.data(), count, light, out.data());
+    character_vertex_light(normals.data(), count, light, normals.data());
+    for (float v : out) errors += !std::isfinite(v);
+    CHECK_EQ(errors, 0u);
+    CHECK(std::memcmp(out.data(), expected.data(), out.size()*sizeof(float)) == 0);
+    CHECK(std::memcmp(normals.data(), expected.data(), out.size()*sizeof(float)) == 0);
 }

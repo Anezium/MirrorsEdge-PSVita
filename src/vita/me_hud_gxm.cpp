@@ -323,17 +323,14 @@ bool MeHudGxm::update_textured(const MeHudSprite* sprites, size_t count) {
                 py[corner] = ry;
             }
         }
-        const float uu[4] = {u0, u1, u1, u0};
-        const float vv[4] = {v0, v0, v1, v1};
+        // Each clipped UV endpoint belongs to two corners, even after rotation.
+        const uint16_t left = float_to_half(u0), right = float_to_half(u1);
+        const uint16_t top = float_to_half(v0), bottom = float_to_half(v1);
         SceneVertex* q = vertices_ + 4 * quads++;
-        for (int corner = 0; corner < 4; ++corner) {
-            SceneVertex vertex{};
-            vertex.x = px[corner];
-            vertex.y = py[corner];
-            vertex.u = float_to_half(uu[corner]);
-            vertex.v = float_to_half(vv[corner]);
-            q[corner] = vertex;
-        }
+        q[0] = {px[0], py[0], 0, left, top};
+        q[1] = {px[1], py[1], 0, right, top};
+        q[2] = {px[2], py[2], 0, right, bottom};
+        q[3] = {px[3], py[3], 0, left, bottom};
         ++batches_[count_ - 1].quads;
     }
     return true;

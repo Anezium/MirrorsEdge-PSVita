@@ -10,6 +10,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <string_view>
 #ifdef __vita__
 #include <psp2/io/fcntl.h>
 #include <psp2/io/dirent.h>
@@ -30,12 +31,20 @@ uint32_t Index::checksum() const {
     crc = body_blob_crc32(blocks.data(),blocks.size()*sizeof(MpkBlock),crc);
     return body_blob_crc32(paths.data(),paths.size(),crc);
 }
+namespace {
+char fold(char c) {
+    if (c == '\\') return '/';
+    return c >= 'A' && c <= 'Z' ? char(c + ('a'-'A')) : c;
+}
+size_t normalize_into(std::string_view path, char* dst) {
+    size_t n = path.size();
+    for (size_t i = 0; i < n; ++i) dst[i] = fold(path[i]);
+    while (n > 1 && dst[n-1] == '/') --n;
+    return n;
+}
+} // namespace
 std::string normalize(std::string path) {
-    for (char& c : path) {
-        if (c == '\\') c = '/';
-        if (c >= 'A' && c <= 'Z') c += 'a'-'A';
-    }
-    while (path.size() > 1 && path.back() == '/') path.pop_back();
+    path.resize(normalize_into(path,path.data()));
     return path;
 }
 namespace {
@@ -85,11 +94,12 @@ bool BootFlags::has(const std::string& name) const {
     return complete_ ? flags_.count(name) != 0 : read_stat(root_ + "/" + name,s);
 }
 
-uint64_t path_hash(const std::string& path) {
+static uint64_t hash_view(std::string_view path) {
     CacheHash h;
     h.update(path.data(),path.size());
     return h.digest();
 }
+uint64_t path_hash(const std::string& path) { return hash_view(path); }
 
 struct DecodePool;
 struct Archive : Index {
@@ -212,11 +222,12 @@ struct Archive : Index {
         }
         return next == h.blocks;
     }
-    bool relative(const std::string& name, std::string& rel) const {
-        if (name == root) { rel.clear(); return true; }
-        const auto prefix = root == "/" ? root : root+"/";
-        if (name.compare(0,prefix.size(),prefix)) return false;
-        rel = name.substr(prefix.size());
+    bool relative(std::string_view name, std::string_view& rel) const {
+        if (name.compare(0,root.size(),root)) return false;
+        rel = name.substr(root.size());
+        if (rel.empty() || root == "/") return true;
+        if (rel.front() != '/') return false;
+        rel.remove_prefix(1);
         return true;
     }
 };
@@ -232,30 +243,33 @@ std::atomic<unsigned> probes{0};
 #endif
 // Only immutable data directories can be absent until the next mount. Keep
 // exact spellings on case-sensitive hosts. Never hold mounts_lock during I/O.
-std::map<std::string,bool> directories;
+std::map<std::string,bool,std::less<>> directories;
 uint32_t mount_revision = 0;
 bool absent_parent(const std::string& path) {
     if (!mount_count.load(std::memory_order_acquire)) return false;
     const auto slash = path.rfind('/');
     if (slash == path.npos || slash > 1024 || path.find("/../") != path.npos) return false;
-    const auto dir = path.substr(0,slash);
+    std::string dir;
     uint32_t revision;
     {
         std::lock_guard<std::mutex> lock(mounts_lock);
-        auto it = directories.find(dir);
+        auto it = directories.find(std::string_view(path.data(),slash));
         if (it != directories.end()) return it->second;
         if (directories.size() >= 128) return false;
+        dir.assign(path,0,slash);
         const auto name = normalize(dir);
-        std::string rel;
+        std::string_view rel;
         bool eligible = false;
         for (const auto& a : mounts) {
             if (!a->relative(name,rel)) continue;
-            const auto leaf = rel.substr(rel.rfind('/') + 1);
+            const auto start = rel.rfind('/') + 1;
+            const auto leaf = rel.substr(start);
+            const auto parent = rel.substr(0,start);
             const bool language = leaf.size() == 3 && leaf.find_first_not_of("abcdefghijklmnopqrstuvwxyz") == leaf.npos;
             if (rel == "plain" || rel == "menus" || rel == "menus/city" || rel == "game" ||
                 rel == "game/engine/config" || rel == "game/tdgame/config" ||
-                (language && (rel == "menus/" + leaf || rel == "game/engine/localization/" + leaf ||
-                              rel == "game/tdgame/localization/" + leaf))) {
+                (language && (parent == "menus/" || parent == "game/engine/localization/" ||
+                              parent == "game/tdgame/localization/"))) {
                 eligible = true;
                 break;
             }
@@ -284,17 +298,29 @@ bool loose(const std::string& path, FileVersion& v) {
 }
 std::shared_ptr<Archive> lookup(const std::string& path, MpkPayload& p) {
     if (!mount_count.load(std::memory_order_acquire)) return {};
+    // Both views live only for this call. Fold before locking, and keep
+    // arbitrary-length host paths valid without a shared scratch buffer.
+    char local[256];
+    std::string storage;
+    std::string_view name, rel;
+    if (path.size() <= sizeof local) {
+        name = {local,normalize_into(path,local)};
+    } else {
+        storage = normalize(path);
+        name = storage;
+    }
     std::lock_guard<std::mutex> lock(mounts_lock);
-    const auto name = normalize(path);
-    std::string rel;
     for (auto i = mounts.rbegin(); i != mounts.rend(); ++i) {
         auto& a = **i;
         if (!a.relative(name,rel)) continue;
-        const auto hash = path_hash(rel);
+        const auto hash = hash_view(rel);
         auto it = std::lower_bound(a.entries.begin(),a.entries.end(),hash,
             [](const MpkEntry& e,uint64_t key) { return e.hash < key; });
         for (; it != a.entries.end() && it->hash == hash; ++it) {
-            if (normalize(a.paths.substr(it->path_off,it->length)) == rel) {
+            // load() already rejected names shortened by normalization.
+            if (it->length == rel.size() &&
+                std::equal(rel.begin(),rel.end(),a.paths.data()+it->path_off,
+                           [](char c, char stored) { return c == fold(stored); })) {
                 p = a.payloads[it->payload];
                 return *i;
             }
@@ -427,9 +453,9 @@ bool list_dir(const std::string& dir, std::vector<std::string>* names) {
         snapshot.assign(mounts.rbegin(),mounts.rend());
     }
     const auto folder = normalize(dir);
-    std::string rel;
+    std::string_view rel;
     for (const auto& a : snapshot) if (a->relative(folder,rel)) {
-        const auto hash = uint32_t(path_hash(rel));
+        const auto hash = uint32_t(hash_view(rel));
         const auto start = rel.empty() ? 0 : rel.size()+1;
         auto it = std::lower_bound(a->children.begin(),a->children.end(),hash,
             [](const Archive::Child& e,uint32_t key) { return e.hash < key; });

@@ -3572,10 +3572,10 @@ bool Renderer::set_vertex_matrix(const float m[16], bool lit, bool vertex_light,
     void* buffer = nullptr;
     if (sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return false;
     const auto* param = vertex_light ? vc_wvp_param_ : lit ? lit_wvp_param_ : wvp_param_;
-    sceGxmSetUniformDataF(buffer, param, 0, 16, m);
+    bool written = sceGxmSetUniformDataF(buffer, param, 0, 16, m) >= 0;
     if (vertex_light && vc_emission_param_)
-        sceGxmSetUniformDataF(buffer, vc_emission_param_, 0, 1, &emission);
-    return true;
+        written &= sceGxmSetUniformDataF(buffer, vc_emission_param_, 0, 1, &emission) >= 0;
+    return written;
 }
 
 void Renderer::create_half_scene(const SceGxmBlendInfo* const* blends, LogFn log) {
@@ -5149,16 +5149,18 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     auto draw_matrix = [&](int32_t mover, bool vertex_light, float emission,
                            bool& is_static, float& previous, const float* from) {
         const float vertex_emission = vertex_light ? emission : 0.f;
+        int32_t uploaded = -1;
         if (mover >= 0) {
             float m[16];
             scene_matrix_multiply(from, movers[size_t(mover)].delta, m);
-            set_vertex_matrix(m, true, vertex_light, vertex_emission);
+            if (set_vertex_matrix(m, true, vertex_light, vertex_emission)) uploaded = mover;
             is_static = false;
         } else if (!is_static || previous != vertex_emission) {
             set_vertex_matrix(from, true, vertex_light, vertex_emission);
             is_static = true;
         }
         previous = vertex_emission;
+        return uploaded;
     };
     auto character_cull = [&](uint32_t material_flags) {
 #ifdef ME_VITA
@@ -5387,6 +5389,13 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 ++stats_.scene_draws; stats_.scene_triangles += int(draw.index_count/3);
                 ++draw_calls_;
             };
+            const auto bind_lightmap = [&](int slot) {
+                const auto* texture = !audit_no_lightmap && slot >= 0 ? &textures_[size_t(slot)].gxm : &white_texture_;
+                if (texture != cur_tex1) {
+                    sceGxmSetFragmentTexture(context_, lm_texture_unit_, texture);
+                    cur_tex1 = texture;
+                }
+            };
             for (auto it = bucket.begin(); it != bucket.end();) {
                 const auto& entry = *it++;
                 const SceneDraw& draw = scene_draws[entry.index];
@@ -5418,8 +5427,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     }
                     // A missing binding must not remove the base layer from the draw list.
                 }
-                if (const auto* mirror = lamp || masked || audit_white_diffuse || audit_no_lightmap
-                                    ? nullptr : reflection_for(reflections, mirrors_.materials, draw, entry.mover)) {
+                const auto* mirror = lamp || masked || audit_white_diffuse || audit_no_lightmap
+                                    ? nullptr : reflection_for(reflections, mirrors_.materials, draw, entry.mover);
+                if (mirror) {
                     if (cur_vp != mirror_state.vp || cur_fp != mirror_state.fp) mirror_state = {};
                     cur_vp = nullptr; cur_fp = nullptr; cur_vstream = nullptr;
                     cur_tex0 = cur_tex1 = nullptr;
@@ -5470,11 +5480,12 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 }
 
                 const float emission = material && !audit_no_lightmap ? material->emitted_light(runner_vision_) : 0.f;
+                int32_t uploaded = -1;
 #ifdef ME_VITA
                 if (moving) move_surface(motion,material->surface->motion,vertex_light,emission,wvp,entry.mover);
                 else
 #endif
-                if (!lamp) draw_matrix(entry.mover, vertex_light, emission, cur_wvp_static, cur_emission, wvp);
+                if (!lamp) uploaded = draw_matrix(entry.mover, vertex_light, emission, cur_wvp_static, cur_emission, wvp);
 
                 float tint[4];
                 material_tint(material, slot, tint);
@@ -5529,15 +5540,36 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                         sceGxmSetFragmentTexture(context_, texture_unit_, tex0);
                         cur_tex0 = tex0;
                     }
-                    if (!vertex_light) {
-                        const SceGxmTexture* tex1 = !audit_no_lightmap && lm_slot >= 0 ? &textures_[size_t(lm_slot)].gxm : &white_texture_;
-                        if (tex1 != cur_tex1) {
-                            sceGxmSetFragmentTexture(context_, lm_texture_unit_, tex1);
-                            cur_tex1 = tex1;
-                        }
-                    }
+                    if (!vertex_light) bind_lightmap(lm_slot);
                 }
                 submit(draw);
+
+                // A material fixes cull, programs, diffuse, tint and emission
+                // for this pass. Keep the matrix and lightmap per draw. The
+                // sort key alone cannot identify a material or a lightmap.
+                // NaNs would force the normal caches to upload again.
+                if (lamp || !cur_frag_valid || std::isnan(emission) || !same4(cur_tint, tint)) continue;
+#ifdef ME_VITA
+                // A failed special bind must retry. A screen can also become
+                // eligible when the next draw has no lightmap.
+                if (mirror || moving || fp == screen_.fs ||
+                    (material && (material->depth_emission() || material->fade_texture >= 0))) continue;
+#endif
+                while (it != bucket.end()) {
+                    const auto& next = scene_draws[it->index];
+                    if (next.material_index != draw.material_index || (it->key >> 57)) break;
+#ifdef ME_VITA
+                    if (reflection_for(reflections, mirrors_.materials, next, it->mover)) break;
+                    mirror_.surfaces.visit(next.material_index, it->index, it->mover);
+#endif
+                    // Only a successful upload can cover another draw of
+                    // the very same mover. A static draw ends that reuse.
+                    if (it->mover < 0 || it->mover != uploaded)
+                        uploaded = draw_matrix(it->mover, vertex_light, emission, cur_wvp_static, cur_emission, wvp);
+                    if (!vertex_light) bind_lightmap(tables_.picture(next).light);
+                    submit(next);
+                    ++it;
+                }
             }
         }
     }

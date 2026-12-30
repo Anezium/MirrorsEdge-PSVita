@@ -464,6 +464,42 @@ std::vector<std::string> memory_report_lines(Linker& lk, const char* when,
     return out;
 }
 
+// The schedule owns the axis strings throughout the tick. Apply every
+// matching row in file order, including repeated writes to the same axis.
+template<class Axis>
+void sample_frame(const std::vector<InputRange>& inputs, int frame, FrameInput& out, Axis axis) {
+    for (const InputRange& r : inputs) {
+        if (frame < r.first || frame > r.last) continue;
+        switch (r.button) {
+        case InputButton::LockOn: out.lockon = true; continue;
+        case InputButton::RangeFire: out.rangefire = true; continue;
+        case InputButton::Aim: out.aim = true; continue;
+        case InputButton::Shrink: out.shrink = true; continue;
+        case InputButton::Context: out.context = true; continue;
+        case InputButton::Vorpal: out.vorpal = true; continue;
+        case InputButton::Jump: out.jump = true; continue;
+        // accept and circle hold the GFx-mapped Cross and Circle, as ui_accept
+        // and ui_back do.
+        case InputButton::Accept: out.ui_buttons |= ui_button(UiButton::Accept); continue;
+        case InputButton::Back: out.ui_buttons |= ui_button(UiButton::Back); continue;
+        case InputButton::None: break;
+        }
+        // PlayerInput axes start with 'a'. Other spellings are legal for
+        // callers that build InputRange directly, including an empty axis.
+        if (!r.axis.empty() && r.axis.front() == 'a') {
+            axis(r.axis, r.value);
+            continue;
+        }
+        if (r.axis == "ui_accept" || r.axis == "ui_back" || r.axis == "ui_start") {
+            const auto button = r.axis == "ui_accept" ? UiButton::Accept :
+                r.axis == "ui_back" ? UiButton::Back : UiButton::Start;
+            if (r.value > 0) out.ui_buttons |= ui_button(button);
+        } else {
+            axis(r.axis, r.value);
+        }
+    }
+}
+
 int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
         const CheckpointSnapshot* boot, bool slot_available, const std::string& checkpoint_pack,
         const CheckpointSnapshot* saved_slot, ChapterProgress& story_profile) {
@@ -1447,8 +1483,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
         local_player.begin_frame();
         if (opt.kismet_trace && opt.kismet_trace_from > 0 && i + 1 == opt.kismet_trace_from)
             world.kismet()->set_trace(true);
-        const FrameInput sample = frame_input(opt.inputs, i);
-        for (const auto& [axis, value] : sample.axes) local_player.set_axis(axis.c_str(), value);
+        FrameInput sample;
+        sample_frame(opt.inputs, i, sample, [&](const std::string& axis, float value) {
+            local_player.set_axis(axis.c_str(), value);
+        });
         const bool lockon = sample.lockon, vorpal = sample.vorpal, jump = sample.jump;
         world.ui().set_buttons(sample.ui_buttons);
         if (opt.tutorial_standin) {
@@ -1994,30 +2032,9 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
 
 FrameInput frame_input(const std::vector<InputRange>& inputs, int frame) {
     FrameInput out;
-    for (const InputRange& r : inputs) {
-        if (frame < r.first || frame > r.last) continue;
-        switch (r.button) {
-        case InputButton::LockOn: out.lockon = true; continue;
-        case InputButton::RangeFire: out.rangefire = true; continue;
-        case InputButton::Aim: out.aim = true; continue;
-        case InputButton::Shrink: out.shrink = true; continue;
-        case InputButton::Context: out.context = true; continue;
-        case InputButton::Vorpal: out.vorpal = true; continue;
-        case InputButton::Jump: out.jump = true; continue;
-        // accept and circle hold the GFx-mapped Cross and Circle, as ui_accept
-        // and ui_back do.
-        case InputButton::Accept: out.ui_buttons |= ui_button(UiButton::Accept); continue;
-        case InputButton::Back: out.ui_buttons |= ui_button(UiButton::Back); continue;
-        case InputButton::None: break;
-        }
-        if (r.axis == "ui_accept" || r.axis == "ui_back" || r.axis == "ui_start") {
-            const auto button = r.axis == "ui_accept" ? UiButton::Accept :
-                r.axis == "ui_back" ? UiButton::Back : UiButton::Start;
-            if (r.value > 0) out.ui_buttons |= ui_button(button);
-        } else {
-            out.axes.emplace_back(r.axis, r.value);
-        }
-    }
+    sample_frame(inputs, frame, out, [&](const std::string& axis, float value) {
+        out.axes.emplace_back(axis, value);
+    });
     return out;
 }
 

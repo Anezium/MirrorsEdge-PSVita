@@ -2759,8 +2759,11 @@ bool Session::hold_for_levels(float dt) {
     const bool room = streaming && !streaming->waits_for_room().empty();
     const bool reload = streaming && streaming->reload_for_room();
     const bool wanted = flush || room || reload || !respawn_levels_.empty();
+    // No wait to start or finish. In particular, keep checking an existing
+    // wait after its last request disappears so the HUD and timer are reset.
+    if (!wanted && !hold_.since) return false;
     const bool done = !awaits_levels();
-    if (wanted && !hold_.since) {
+    if (!hold_.since) {
         auto* pawn = w.get_object(player_->controller(), "Pawn");
         const Vec3 at = w.is_live(pawn) ? w.get_vec(pawn, "Location") : Vec3{};
         char where[96];

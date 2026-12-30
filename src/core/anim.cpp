@@ -4,6 +4,7 @@
 #include "core/anim.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -69,7 +70,9 @@ Name get_name(Object* o, const char* name) {
 ScriptArray* get_array(Object* o, const char* name) {
     Property* p = find_prop(o, name);
     if (!p || p->pk != PropKind::Array || !o->props) return nullptr;
-    return reinterpret_cast<ScriptArray*>(o->props + p->offset);
+    void* const data = o->props + p->offset;
+    assert(reinterpret_cast<uintptr_t>(data) % alignof(ScriptArray) == 0);
+    return static_cast<ScriptArray*>(data);
 }
 
 // Aligns a cursor to four bytes the way UE3's key arrays do.
@@ -391,10 +394,25 @@ Quat decode_quat_float96no(float x, float y, float z) {
     return quat_normalize(Quat{x, y, z, w2 > 0.0f ? detmath::sqrt(w2) : 0.0f});
 }
 
-Quat decode_quat_fixed48no(uint16_t x, uint16_t y, uint16_t z) {
-    return decode_quat_float96no((float(x) - 32767.0f) / 32767.0f,
-                                 (float(y) - 32767.0f) / 32767.0f,
-                                 (float(z) - 32767.0f) / 32767.0f);
+Quat decode_quat_fixed48no(uint16_t ix, uint16_t iy, uint16_t iz) {
+    // Keep the rounded sum from Float96 W reconstruction for normalization.
+    // Fixed48 inputs are finite. Either xyz2 >= 0.5 or w2 >= 0.5, so the
+    // near-zero fallback in quat_normalize cannot apply. Keep the rounded
+    // W product and reciprocal: the reconstructed length need not be one.
+    const float x = (float(ix) - 32767.f) / 32767.f;
+    const float y = (float(iy) - 32767.f) / 32767.f;
+    const float z = (float(iz) - 32767.f) / 32767.f;
+    const float xyz2 = x * x + y * y + z * z;
+    const float w2 = 1.f - xyz2;
+#if defined(__arm__) && defined(__clang__) && __has_builtin(__builtin_elementwise_sqrt)
+    // The argument is nonnegative. Clang can use scalar VSQRT without
+    // saving five VFP registers for a possible libm errno call.
+    const float w = __builtin_elementwise_sqrt(w2 > 0.f ? w2 : 0.f);
+#else
+    const float w = w2 > 0.f ? std::sqrt(w2) : 0.f;
+#endif
+    const float scale = 1.f / std::sqrt(xyz2 + w * w);
+    return {x * scale, y * scale, z * scale, w * scale};
 }
 
 Quat decode_quat_fixed32no(uint32_t bits) {

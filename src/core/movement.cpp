@@ -2370,12 +2370,13 @@ struct TdPhysics {
                 // 012BF8E8 only zeroes the time: StepUp gets the normal already
                 // in the hit, not the floor's. With the floor's, its lift
                 // backs away from the ramp and shortens every uphill tick.
-                auto h = contact;
-                if (n.z < .98f && vdot(n,delta)<0) {
+                const bool into_floor = n.z < .98f && vdot(n,delta)<0;
+                auto h = into_floor ? contact : move(delta);
+                if (into_floor) {
                     h.hit = true;
                     h.time = 0;
                     h.location = loc();
-                } else h = move(delta);
+                }
                 if (h.time < 1) {
                     const double x = delta.x, y = delta.y, z = delta.z;
                     step_up(vmul(delta,1.f/float(std::sqrt((x*x+z*z)+y*y))),vmul(delta,1-h.time),h);
@@ -2394,14 +2395,16 @@ struct TdPhysics {
             auto* standing = fields->base(w, pawn);
             if (standing && standing!=w.world_info() && !w.get_bool(standing,"bCollideActors"))
                 w.set_bool(pawn,"bForceFloorCheck",true);
-            const auto offset = vsub(loc(),w.get_vec(standing,"Location"));
-            const auto relative = fields->relative_location(w, pawn);
+            const auto same_offset = [&] {
+                const auto offset = vsub(loc(),w.get_vec(standing,"Location"));
+                const auto relative = fields->relative_location(w, pawn);
+                return offset.x == relative.x && offset.y == relative.y && offset.z == relative.z;
+            };
             if (support.actor) {
                 // 012BFA16 reuses the final StepUp contact, including its material.
                 support.time = .1f;
             } else if (still && standing && w.get_bool(standing,"bWorldGeometry") &&
-                       offset.x==relative.x && offset.y==relative.y && offset.z==relative.z &&
-                       !fields->b_force_floor_check(w, pawn)) {
+                       same_offset() && !fields->b_force_floor_check(w, pawn)) {
                 support = {true,.1f,loc(),floor(),standing};
             } else {
                 w.set_bool(pawn,"bForceFloorCheck",false);

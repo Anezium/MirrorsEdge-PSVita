@@ -27,7 +27,9 @@ inline float32x4_t skin_transform4(const Mat4& m, const Vec3& p) {
 inline Vec3 skin_position_neon(const PackedSkinVertex& v, const std::vector<Mat4>& palette) {
     if (!v.total) return v.pos;
     auto r = vdupq_n_f32(0);
-    for (int k=0;k<4;++k) {
+    unsigned left = v.total;
+    for (int k=0;k<4 && left;++k) {
+        left -= v.weight[k];
         if (!v.weight[k] || v.bone[k]>=palette.size()) continue;
         r = vaddq_f32(r, vmulq_n_f32(skin_transform4(palette[v.bone[k]],v.pos), v.factor[k]));
     }
@@ -40,14 +42,20 @@ inline void skin_normal_neon(const PackedSkinVertex& v, const uint8_t* bind,
     const float by=float(bind[1])*(1.0f/127.5f)-1.0f;
     const float bz=float(bind[2])*(1.0f/127.5f)-1.0f;
     auto r=vdupq_n_f32(128);
-    for(int k=0;k<4;++k) {
+    unsigned left = v.total;
+    for(int k=0;k<4 && left;++k) {
+        left -= v.weight[k];
         if(!v.weight[k] || v.bone[k]>=bones) continue;
         const float* m=rot+v.bone[k]*9;
-        // The scalar palette has a 9-float stride. Explicit padding avoids
-        // overreading the final bone and lets the compiler use three loads.
-        const float a[4]={m[0],m[1],m[2],0}, b[4]={m[3],m[4],m[5],0}, c[4]={m[6],m[7],m[8],0};
-        auto q=vaddq_f32(vmulq_n_f32(vld1q_f32(a),bx),vmulq_n_f32(vld1q_f32(b),by));
-        q=vaddq_f32(q,vmulq_n_f32(vld1q_f32(c),bz));
+        // The fourth lane is discarded. Overlap the next column, and
+        // duplicate the final float to stay inside the last nine-float bone.
+#if !defined(AMR_NEON_PORTABLE) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+        const auto z = vcombine_f32(vld1_f32(m+6), vld1_dup_f32(m+8));
+#else
+        const float32x4_t z{{m[6],m[7],m[8],m[8]}};
+#endif
+        auto q=vaddq_f32(vmulq_n_f32(vld1q_f32(m),bx),vmulq_n_f32(vld1q_f32(m+3),by));
+        q=vaddq_f32(q,vmulq_n_f32(z,bz));
         if(v.weight[k]!=v.total) q=vmulq_n_f32(q,kWeights.weight[v.weight[k]]*kWeights.recip[v.total]);
         r=vaddq_f32(r,q);
     }

@@ -37,7 +37,6 @@ inline bool in_range(size_t pos, size_t need, size_t size) {
 }
 inline Vec3 v3(float x, float y, float z) { return Vec3{x, y, z}; }
 inline Vec3 vadd(const Vec3& a, const Vec3& b) { return v3(a.x + b.x, a.y + b.y, a.z + b.z); }
-inline Vec3 vsub(const Vec3& a, const Vec3& b) { return v3(a.x - b.x, a.y - b.y, a.z - b.z); }
 inline Vec3 vmul(const Vec3& a, float s) { return v3(a.x * s, a.y * s, a.z * s); }
 inline float vdot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 inline Vec3 vcross(const Vec3& a, const Vec3& b) {
@@ -67,12 +66,30 @@ inline Vec3 decode_packed_position(uint32_t w, const Vec3& origin, const Vec3& r
 }  // namespace
 
 // --- quaternion and transform math -----------------------------------------
+// Clang ARMv7 reverses the final multiply operands if it inlines a
+// helper into the public function. Keep its original NaN selection.
+#if defined(__arm__) && defined(__clang__)
+static constexpr auto& normalized = quat_normalize;
 Quat quat_normalize(const Quat& q) {
+#else
+static Quat normalized(const Quat& q) {
+#endif
     const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
     if (n < 1e-20f) return Quat{};
     const float s = 1.0f / n;
     return Quat{q.x * s, q.y * s, q.z * s, q.w * s};
 }
+
+#if !defined(__arm__) || !defined(__clang__)
+// On ARMv7 GCC 15 packs the four scalar return values on the stack
+// and copies them twice. Keep this ABI boundary in scalar VFP registers.
+#if defined(__arm__) && defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("no-tree-slp-vectorize")))
+#endif
+Quat quat_normalize(const Quat& q) {
+    return normalized(q);
+}
+#endif
 
 Quat quat_mul(const Quat& a, const Quat& b) {
     // (a.w + a.xyz)(b.w + b.xyz), Hamilton product. Rotates b first, then a.
@@ -106,17 +123,17 @@ Quat quat_from_axes(Vec3 x, Vec3 y) {
     const Vec3 z = unit(cross(x, y));
     y = cross(z, x);
     const float trace = x.x + y.y + z.z;
-    if (trace > 0) return quat_normalize({y.z-z.y, z.x-x.z, x.y-y.x, 1.f+trace});
+    if (trace > 0) return normalized({y.z-z.y, z.x-x.z, x.y-y.x, 1.f+trace});
     if (x.x > y.y && x.x > z.z)
-        return quat_normalize({1.f+x.x-y.y-z.z, x.y+y.x, x.z+z.x, y.z-z.y});
-    if (y.y > z.z) return quat_normalize({x.y+y.x, 1.f+y.y-x.x-z.z, y.z+z.y, z.x-x.z});
-    return quat_normalize({x.z+z.x, y.z+z.y, 1.f+z.z-x.x-y.y, x.y-y.x});
+        return normalized({1.f+x.x-y.y-z.z, x.y+y.x, x.z+z.x, y.z-z.y});
+    if (y.y > z.z) return normalized({x.y+y.x, 1.f+y.y-x.x-z.z, y.z+z.y, z.x-x.z});
+    return normalized({x.z+z.x, y.z+z.y, 1.f+z.z-x.x-y.y, x.y-y.x});
 }
 
 Quat quat_slerp(const Quat& a, const Quat& b, float t) {
     t = std::max(0.0f, std::min(1.0f, t));
-    Quat q0 = quat_normalize(a);
-    Quat q1 = quat_normalize(b);
+    Quat q0 = normalized(a);
+    Quat q1 = normalized(b);
     float d = q0.x * q1.x + q0.y * q1.y + q0.z * q1.z + q0.w * q1.w;
     if (d < 0.0f) {
         q1 = Quat{-q1.x, -q1.y, -q1.z, -q1.w};
@@ -126,7 +143,7 @@ Quat quat_slerp(const Quat& a, const Quat& b, float t) {
         // Nearly identical: lerp and renormalise to avoid a division by zero.
         Quat r{q0.x + (q1.x - q0.x) * t, q0.y + (q1.y - q0.y) * t,
                q0.z + (q1.z - q0.z) * t, q0.w + (q1.w - q0.w) * t};
-        return quat_normalize(r);
+        return normalized(r);
     }
     d = std::max(-1.0f, std::min(1.0f, d));
     const float theta = std::acos(d);
@@ -140,7 +157,7 @@ Quat quat_slerp(const Quat& a, const Quat& b, float t) {
 
 Vec3 quat_rotate(const Quat& q, const Vec3& v) {
     // v' = q v q^-1, expanded with a unit quaternion.
-    const Quat n = quat_normalize(q);
+    const Quat n = normalized(q);
     const Vec3 u{n.x, n.y, n.z};
     const float s = n.w;
     const Vec3 uv = vcross(u, v);
@@ -162,28 +179,17 @@ Vec3 xform_point(const BoneXform& x, const Vec3& p) {
 Vec3 xform_dir(const BoneXform& x, const Vec3& d) { return quat_rotate(x.rot, d); }
 
 Mat4 mat4_from_xform(const BoneXform& x) {
-    Mat4 m;
-    const Quat q = quat_normalize(x.rot);
+    const Quat q = normalized(x.rot);
     const float xx = q.x * q.x, yy = q.y * q.y, zz = q.z * q.z;
     const float xy = q.x * q.y, xz = q.x * q.z, yz = q.y * q.z;
     const float wx = q.w * q.x, wy = q.w * q.y, wz = q.w * q.z;
-    m.m[0] = 1.0f - 2.0f * (yy + zz);
-    m.m[1] = 2.0f * (xy + wz);
-    m.m[2] = 2.0f * (xz - wy);
-    m.m[3] = 0.0f;
-    m.m[4] = 2.0f * (xy - wz);
-    m.m[5] = 1.0f - 2.0f * (xx + zz);
-    m.m[6] = 2.0f * (yz + wx);
-    m.m[7] = 0.0f;
-    m.m[8] = 2.0f * (xz + wy);
-    m.m[9] = 2.0f * (yz - wx);
-    m.m[10] = 1.0f - 2.0f * (xx + yy);
-    m.m[11] = 0.0f;
-    m.m[12] = x.pos.x;
-    m.m[13] = x.pos.y;
-    m.m[14] = x.pos.z;
-    m.m[15] = 1.0f;
-    return m;
+    // Build the four columns directly so no identity matrix is copied first.
+    return Mat4{{
+        1.0f - 2.0f * (yy + zz), 2.0f * (xy + wz), 2.0f * (xz - wy), 0.0f,
+        2.0f * (xy - wz), 1.0f - 2.0f * (xx + zz), 2.0f * (yz + wx), 0.0f,
+        2.0f * (xz + wy), 2.0f * (yz - wx), 1.0f - 2.0f * (xx + yy), 0.0f,
+        x.pos.x, x.pos.y, x.pos.z, 1.0f,
+    }};
 }
 
 Mat4 mat4_mul(const Mat4& a, const Mat4& b) {
@@ -578,7 +584,7 @@ bool read_pc_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Li
         if (i == 0 && b.parent == 0) b.parent = -1;
         if (i ? (b.parent < 0 || uint32_t(b.parent) >= i) : b.parent != -1)
             return fail("bad bone parent");
-        b.ref.rot = quat_normalize(q);
+        b.ref.rot = normalized(q);
     }
     mesh.skeletal_depth = r.i32();
     if (!r.ok() || mesh.skeletal_depth < 1 || mesh.skeletal_depth > int32_t(bones))
@@ -658,7 +664,7 @@ static bool read_skeletal_mesh_data(const uint8_t* d, size_t n, size_t pos, Pack
         }
         b.ref.rot = Quat{bef32(d + pos + 12), bef32(d + pos + 16), bef32(d + pos + 20),
                          bef32(d + pos + 24)};
-        b.ref.rot = quat_normalize(b.ref.rot);
+        b.ref.rot = normalized(b.ref.rot);
         b.ref.pos = bevec(d + pos + 28);
         b.parent = bei32(d + pos + 44);
         if (b.parent >= bone_count || (b.parent >= i && b.parent >= 0)) b.parent = -1;
@@ -1058,8 +1064,10 @@ bool read_bone_triangles(const uint8_t* data, size_t size, size_t pos, std::vect
 // read used up the bytes that a closed package kept. Without it, this one uses up none.
 static void add_bone_triangles(const Object* mesh, const CookedBody* whole, SkelMesh* out) {
     const Property* bones = mesh->cls ? mesh->cls->find_prop(names().make("PerPolyCollisionBones")) : nullptr;
-    if (!bones || bones->pk != PropKind::Array || !mesh->props || !mesh->package->summary().is_me() ||
-        !reinterpret_cast<const ScriptArray*>(mesh->props + bones->offset)->num) return;
+    if (!bones || bones->pk != PropKind::Array || !mesh->props || !mesh->package->summary().is_me()) return;
+    int32_t count;
+    std::memcpy(&count, mesh->props + bones->offset + offsetof(ScriptArray, num), sizeof count);
+    if (!count) return;
     CookedBody body;
     if (!whole && read_cooked_body_prefix(*mesh->package, size_t(mesh->export_index), SIZE_MAX, &body)) whole = &body;
     if (whole) read_bone_triangles(whole->data, whole->size, whole->tail, &out->bone_triangles, nullptr);

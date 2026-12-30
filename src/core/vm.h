@@ -453,6 +453,7 @@ private:
     };
     bool eligible_fast_body(const FastBody& body, Frame& f);
     void execute_fast_body(const FastBody& body, Frame& f, uint8_t* result);
+    void execute_call_body(const FastBody& body, Frame& f, uint8_t* result);
     void check_fast_body(const FastBody& body, Frame& f, uint8_t* result);
     VmFastPath fast_path_mode_ = VmFastPath::Off;
     VmFastPathStats fast_path_stats_;
@@ -556,7 +557,7 @@ inline void put_bool(uint8_t* r, bool v) { uint32_t b = v ? 1u : 0u; std::memcpy
 inline void put_byte(uint8_t* r, uint8_t v) { *r = v; }
 inline void put_name(uint8_t* r, Name n) { std::memcpy(r, &n, sizeof n); }
 inline void put_object(uint8_t* r, Object* o) { std::memcpy(r, &o, sizeof o); }
-inline void put_str(uint8_t* r, const std::string& s) { str_set(*reinterpret_cast<ScriptArray*>(r), s); }
+inline void put_str(uint8_t* r, const std::string& s) { str_set(*script_storage<ScriptArray>(r), s); }
 inline void put_vec(uint8_t* r, Vec3 v) { std::memcpy(r, &v, sizeof v); }
 inline void put_rot(uint8_t* r, Rot3 v) { std::memcpy(r, &v, sizeof v); }
 

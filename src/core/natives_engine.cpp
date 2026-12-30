@@ -89,6 +89,17 @@ World& W(Vm& vm, Frame& f) {
 
 // One log line per native for the part that the runtime cannot simulate.
 void log_once(Vm& vm, const char* native, const char* what) {
+    if (vm.world) {
+        char buffer[256];
+        const size_t a = std::strlen(native), b = std::strlen(what);
+        if (a + 2 + b <= sizeof buffer) {
+            std::memcpy(buffer, native, a);
+            std::memcpy(buffer + a, ": ", 2);
+            std::memcpy(buffer + a + 2, what, b);
+            const auto& notes = vm.world->notes();
+            if (notes.find(std::string_view(buffer, a + 2 + b)) != notes.end()) return;
+        }
+    }
     const std::string text = std::string(native) + ": " + what;
     if (vm.world) vm.world->note_once(text);
     else vm.log().push_back(text);
@@ -1209,10 +1220,19 @@ void n_AllControllers(Vm& vm, Frame& f, Object*, uint8_t*) {
     uint8_t* out = vm.get_ref(f, temp, &out_prop);
     vm.finish(f);
     Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
-    const auto list = w.controller_list();
+    // The loop body can spawn or destroy controllers. Snapshot the live
+    // pointers before entering script, even for nested iterators.
+    Object* local[16];
+    const auto& all = w.controllers();
+    std::vector<Object*> large;
+    if (all.size() > 16) large.resize(all.size());
+    auto* list = large.empty() ? local : large.data();
+    size_t count = 0;
+    for (size_t i = all.size(); i-- > 0;)
+        if (w.is_live(all[i])) list[count++] = all[i];
     size_t next = 0;
     vm.iterate(f, [&]() -> bool {
-        while (next < list.size()) {
+        while (next < count) {
             Object* a = list[next++];
             if ((base && !a->is_a(base)) || !w.is_live(a)) continue;
             std::memcpy(out, &a, sizeof a);

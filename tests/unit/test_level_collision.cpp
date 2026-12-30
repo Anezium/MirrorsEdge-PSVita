@@ -2490,6 +2490,45 @@ TEST(alc3_line_asks_the_tree_and_the_hull) {
     ray_triangles = false;
 }
 
+TEST(level_collision_bsp_chain_keeps_ties_and_rebases_after_drop) {
+    Linker linker;
+    LevelCollisionWorld world;
+    const auto add = [&](const char* name, bool tree) {
+        SolidLevel level;
+        if (!tree) {
+            level.cook.solids.nodes.clear();
+            level.cook.solids.planes.clear();
+            level.cook.solids.leaves.clear();
+        }
+        File file;
+        std::string error;
+        CHECK(level.flat.save_level_instanced(file.path, linker, solids_key(), {}, &error, &level.cook));
+        auto loaded = std::make_unique<CollisionGeometry>();
+        CHECK(loaded->load_level_cooked(file.path, linker, solids_key(), {}, &error, 3));
+        CHECK(world.adopt(name, std::move(loaded)));
+    };
+    LineTraceQuery query;
+    query.part = LineTraceQuery::Part::Bsp;
+    const auto trace = [&] {
+        return world.trace({100,64,66}, {100,64,56}, {30,30,61}, nullptr, -2, false,
+                           SweepContact::Any, nullptr, &query);
+    };
+    add("prefix", false);
+    CHECK(!trace().hit);
+    add("first", true);
+    add("gap", false);
+    add("second", true);
+    CHECK_EQ(trace().triangle, 24 + 2);
+    world.drop("first");
+    CHECK_EQ(trace().triangle, 48 + 2);
+    world.drop("prefix");
+    CHECK_EQ(trace().triangle, 24 + 2);
+    world.drop("second");
+    CHECK(!trace().hit);
+    add("first", true);
+    CHECK_EQ(trace().triangle, 24 + 2);
+}
+
 // The two parts of a line check leave out levels whose tree is far and look at the near things only. A level that is asked
 // alone, with nothing left out, must agree.
 TEST(level_collision_parts_of_a_check_miss_nothing) {

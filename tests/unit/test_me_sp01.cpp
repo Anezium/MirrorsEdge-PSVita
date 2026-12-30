@@ -68,3 +68,37 @@ TEST(me_sp01_edge_start_matches_the_adopted_checkpoint_and_story_login) {
     CHECK(w.event_errors().empty());
     CHECK(rt.vm->missing_natives().empty());
 }
+
+TEST(me_sp01_level_wait_ends_when_the_last_request_disappears) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) return amrtest::skip("needs ME_SP01_DATA and ME_SP01_STAGE");
+    const std::string root(stage);
+    const auto levels = sp01::read_levels(root + "/zone0.levels");
+    MeRuntime rt;
+    sp01::boot(rt, data, root + "/plain", levels, "FRA");
+    LevelStreamGate gate;
+    sp01::Session session(rt);
+    session.prepare(levels, root);
+    session.streaming->set_display_gate(gate);
+    auto& hud = session.enable_hud(MeHudLanguage::FRA);
+    CHECK(session.start().error.empty());
+    std::string why;
+    if (!session.advance_to_playable_start(why)) throw std::runtime_error(why);
+    auto& w = session.scene.world;
+    const PadSample pad{};
+    for (int repeat = 0; repeat < 2; ++repeat) {
+        const auto frame = w.frame();
+        gate.reload_wanted = true;
+        for (int tick = 1; tick <= 3; ++tick) {
+            CHECK(session.tick(pad));
+            CHECK(session.world_held() && hud.state().loading && w.frame() == frame);
+            CHECK(gate.reload_now == (tick == 3));
+        }
+        gate.reload_now = gate.reload_wanted = false;
+        CHECK(session.tick(pad));
+        CHECK(!session.world_held() && !hud.state().loading && w.frame() == frame + 1);
+        CHECK(session.active_checkpoint() == "After_Intro");
+    }
+    CHECK(w.script_errors().empty() && w.event_errors().empty() && rt.vm->missing_natives().empty());
+}

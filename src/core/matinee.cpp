@@ -1967,9 +1967,10 @@ void Matinee::give_input(Object* op, Play& play, unsigned pulse) {
     }
     if (!play.playing) play.director_finished = -1;
     store(play);
-    trace(std::string("matinee ") + said[input] + " " + label(op) + " at " + std::to_string(play.position) + " length " +
-          std::to_string(play.length) + (play.playing ? play.reverse ? " backward" : " forward" : " still") +
-          (play.paused ? " paused" : "") + (r.looping ? " looping" : ""));
+    if (kismet_.trace_enabled())
+        trace(std::string("matinee ") + said[input] + " " + label(op) + " at " + std::to_string(play.position) + " length " +
+              std::to_string(play.length) + (play.playing ? play.reverse ? " backward" : " forward" : " still") +
+              (play.paused ? " paused" : "") + (r.looping ? " looping" : ""));
 }
 
 // One update without a new input. True when it is the last one.
@@ -1982,7 +1983,7 @@ bool Matinee::step(Object* op, Play& play, float dt) {
         play.finished = true;
         if (const int output = play.no_scene ? -1 : play.output(play.length); output >= 0) {
             ++(output ? reversals_ : completions_);
-            trace(std::string("matinee ") + (output ? "reversed " : "complete ") + label(op));
+            if (kismet_.trace_enabled()) trace(std::string("matinee ") + (output ? "reversed " : "complete ") + label(op));
             fire_output(&play, output);
         }
         terminate(&play, false);

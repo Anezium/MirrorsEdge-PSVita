@@ -6,6 +6,9 @@
 #include "body_blob.h"
 #include "lz_block.h"
 #include <cerrno>
+#if defined(__arm__) && defined(__ARM_FEATURE_SAT)
+#include <arm_acle.h>
+#endif
 #ifdef __vita__
 #include <psp2/io/fcntl.h>
 #else
@@ -579,9 +582,11 @@ int16_t ima_step_sample(int16_t predictor, int index, int nibble, int* next_inde
     return clamp_i16(p);
 }
 
-// What each nibble does at each index: the change of the predictor above, the next index in the low byte.
+// A signed delta above bit 11 and the next row offset in bits 4..10.
+// The largest delta (61436) still fits after scaling. The low four bits
+// are free for the next nibble, so no row multiply is needed per sample.
 struct ImaSteps {
-    int32_t row[89][16];
+    int32_t entry[89 * 16];
     ImaSteps() {
         for (int index = 0; index < 89; ++index)
             for (int nibble = 0; nibble < 16; ++nibble) {
@@ -591,7 +596,7 @@ struct ImaSteps {
                 if (nibble & 2) diff += step >> 1;
                 if (nibble & 4) diff += step;
                 const int next = std::clamp(index + int(kImaIndex[nibble]), 0, 88);
-                row[index][nibble] = ((nibble & 8) ? -diff : diff) * 256 + next;
+                entry[index * 16 + nibble] = ((nibble & 8) ? -diff : diff) * 4096 + next * 16;
             }
     }
 };
@@ -710,16 +715,23 @@ bool ima_decode(const uint8_t* data, size_t bytes, int channels, size_t frames,
             const uint8_t* packed = data + at + 4;
             int16_t* out = pcm->data() + start * size_t(channels) + size_t(c);
             *out = int16_t(predictor);
+            int offset = index * 16;
             const auto step = [&](int nibble) {
-                const int32_t row = ima_steps.row[index][nibble];
-                index = row & 255;
-                predictor = clamp_i16(predictor + (row >> 8));
+                const int32_t row = ima_steps.entry[offset + nibble];
+                offset = row & 0x7f0;
+                const int32_t sample = predictor + (row >> 12);
+#if defined(__arm__) && defined(__ARM_FEATURE_SAT)
+                predictor = __ssat(sample, 16);
+#else
+                predictor = clamp_i16(sample);
+#endif
                 *(out += channels) = int16_t(predictor);
             };
             size_t left = count - 1;
             for (; left >= 2; left -= 2, ++packed) {
-                step(*packed & 15);
-                step(*packed >> 4);
+                const uint8_t pair = *packed;
+                step(pair & 15);
+                step(pair >> 4);
             }
             if (left) step(*packed & 15);
             at += 260;

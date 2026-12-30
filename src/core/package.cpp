@@ -1,6 +1,7 @@
 #include "core/vfs.h"
 #include "arrival_timing.h"
 #include "package.h"
+#include "package_path.h"
 #include "body_blob.h"
 #include "world_snapshot.h"
 #include "cache_hash.h"
@@ -1337,12 +1338,19 @@ int32_t Package::index_outer(int32_t i) const {
 }
 
 std::string Package::path_of(int32_t i) const {
+    // Keep the original 64-hop limit even when a corrupt outer cycles.
+    // The old prepend loop discarded empty leaves but kept empty parents.
+    const auto& table = name_table();
+    Name chain[64];
+    int depth = 0;
+    for (; i && depth < 64; i = index_outer(i)) chain[depth++] = index_name(i);
+    int leaf = 0;
+    while (leaf < depth && !chain[leaf].number && chain[leaf].index < table.size() &&
+           table.view(chain[leaf].index).empty()) ++leaf;
     std::string out;
-    int guard = 0;
-    while (i != 0 && guard++ < 64) {
-        std::string n = name_table().str(index_name(i));
-        out = out.empty() ? n : n + "." + out;
-        i = index_outer(i);
+    while (depth > leaf) {
+        append_path_name(out, table, chain[--depth]);
+        if (depth > leaf) out.push_back('.');
     }
     return out;
 }

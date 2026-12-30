@@ -745,6 +745,9 @@ bool Streaming::register_exports(Linker& lk, std::unique_ptr<Package> p,
     const size_t pi = lk.packages_.size() - 1;
     auto& L = lk.links_[pi];
 
+    if (pkg->summary().is_me())
+        lk.by_path_.reserve_arrivals(1 + pkg->exports().size() + pkg->imports().size());
+
     // The package object: reuse the placeholder an earlier import created.
     Object* pkg_obj = nullptr;
     auto pit = lk.package_objects_.find(key);
@@ -1917,6 +1920,11 @@ void Streaming::advance_private(Slice& job, unsigned& units, uint64_t deadline, 
             if (!lk_.particle_directory_.empty()) throw std::runtime_error("private particle image unsupported");
             job.pre.package = job.incoming.get();
             src.add_package(std::move(job.incoming));
+            // The private linker starts empty. At most one root, one shell
+            // per export and one synthetic provider per import can arrive.
+            const size_t count = 1 + job.pre.package->exports().size() + job.pre.package->imports().size();
+            src.objects_.reserve(src.objects_.size() + count);
+            src.by_path_.reserve(count);
             const auto existing = lk_.package_objects_.find(key);
             if (existing != lk_.package_objects_.end()) job.root = existing->second;
             else {

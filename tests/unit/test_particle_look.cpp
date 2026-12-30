@@ -101,7 +101,8 @@ TEST(particle_look_line_keeps_every_number) {
     const auto file = (std::filesystem::temp_directory_path()/"amr_particle_looks.tsv").string();
     auto own = l;
     own.texture = "a000.vtex", own.ages = true, own.pick = false;
-    std::ofstream(file) << "looks 5\n" << look_line("Pack.Folder.M_Smoke",l) << "\t# a remark\n" << look_line("Pack.Folder.M_Smoke@Pack.PS_One.Level_0",own) << '\n';
+    // The VFS reads the cooked file as bytes. Keep its LF even on Windows.
+    std::ofstream(file,std::ios::binary) << "looks 5\n" << look_line("Pack.Folder.M_Smoke",l) << "\t# a remark\n" << look_line("Pack.Folder.M_Smoke@Pack.PS_One.Level_0",own) << '\n';
     Looks all;
     std::string error;
     CHECK(all.load(file,&error));
@@ -110,9 +111,9 @@ TEST(particle_look_line_keeps_every_number) {
     const auto level = all.find("Pack.Folder.M_Smoke","Pack.PS_One.LEVEL_0"), other = all.find("Pack.Folder.M_Smoke","Pack.PS_One.Level_1");
     CHECK(level && level->ages && level->texture == "a000.vtex");
     CHECK(other && !other->ages);  // without one of its own it has the one of the material
-    std::ofstream(file) << "looks 4\n" << look_line("Pack.Folder.M_Smoke",l) << '\n';  // a stage of an older cook
+    std::ofstream(file,std::ios::binary) << "looks 4\n" << look_line("Pack.Folder.M_Smoke",l) << '\n';  // a stage of an older cook
     CHECK(all.load(file,&error) && all.size() == 1);
-    std::ofstream(file) << "looks 1\n";
+    std::ofstream(file,std::ios::binary) << "looks 1\n";
     CHECK(!all.load(file,&error));
     CHECK_EQ(all.size(),size_t(1));  // a refused list leaves the one before
     std::remove(file.c_str());

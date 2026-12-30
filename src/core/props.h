@@ -6,6 +6,7 @@
 //   Name : Name, Int/Float : 4 bytes, Byte : 1 byte, Bool : uint32 bitfield + mask
 #pragma once
 
+#include <cassert>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -36,6 +37,19 @@ struct ScriptInterface {
     Object* object = nullptr;
     void* iface = nullptr;
 };
+
+// Linked descriptors live in naturally aligned storage. Keep a reference to
+// the actual descriptor: recursive operations can change its data or length.
+template<class T>
+inline T* script_storage(void* at) {
+    assert(reinterpret_cast<uintptr_t>(at) % alignof(T) == 0);
+    return static_cast<T*>(at);
+}
+template<class T>
+inline const T* script_storage(const void* at) {
+    assert(reinterpret_cast<uintptr_t>(at) % alignof(T) == 0);
+    return static_cast<const T*>(at);
+}
 
 // Layout helpers. element_stride() is the property's elem_size, with a layout
 // fallback for property objects that were never linked (hand-built tests);
@@ -119,7 +133,7 @@ void ReferenceCleaner::scan(const Layout& layout, Byte* value, const Action& act
         if (target) action(target, value + ref.offset, ref.bytes);
     }
     for (const auto& field : layout.arrays) {
-        const auto& a = *reinterpret_cast<const ScriptArray*>(value + field.offset);
+        const auto& a = *script_storage<ScriptArray>(value + field.offset);
         if (a.num <= 0 || !a.data) continue;
         // Defer dynamic element layouts so a recursive TArray of its
         // containing type terminates at the actual end of the data.
@@ -155,6 +169,10 @@ inline void bool_set(const Property* p, uint8_t* value, bool b) {
 // Strings.
 std::string str_get(const ScriptArray& a);
 void str_set(ScriptArray& a, const std::string& s);
+#ifdef AMR_TEST_SWITCHES
+// Observe actual deallocations in one test thread, including nested elements.
+extern thread_local void (*script_array_free)(void*);
+#endif
 void array_free(ScriptArray& a);  // frees storage only; callers destroy elements first
 // Resizes keeping the first min(old, n) elements; new bytes are zeroed.
 void array_resize(ScriptArray& a, int32_t n, int32_t elem_size);

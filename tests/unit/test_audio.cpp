@@ -273,3 +273,36 @@ TEST(audio_ima_four_channels) {
         CHECK(std::abs(int(back[size_t(c)]) - int(pcm[size_t(c)])) < 1000);
     }
 }
+
+TEST(audio_ima_each_index_and_packed_byte) {
+    // Each three-frame block exercises both transitions, including saturation
+    // and the change in step between the low and high nibbles.
+    uint8_t block[260]{};
+    std::vector<int16_t> pcm, reference;
+    for (int index = 0; index <= 88; ++index) {
+        block[2] = uint8_t(index);
+        for (int pair = 0; pair < 256; ++pair) {
+            block[4] = uint8_t(pair);
+            const int predictor = (pair & 8) ? -32000 : 32000;
+            block[0] = uint8_t(predictor);
+            block[1] = uint8_t(uint16_t(predictor) >> 8);
+            const bool saved = mixer_slow;
+            mixer_slow = true;
+            const bool decoded = ima_decode(block, sizeof block, 1, 3, &reference);
+            mixer_slow = saved;
+            CHECK(decoded);
+            CHECK(ima_decode(block, sizeof block, 1, 3, &pcm));
+            CHECK(pcm == reference);
+            CHECK_EQ(pcm.size(), 3u);
+            CHECK_EQ(pcm[0], predictor);
+            if (index == 88 && pair == 0xf7) {
+                CHECK_EQ(pcm[1], 32767);
+                CHECK_EQ(pcm[2], 32767 - 61436);
+            }
+            if (index == 88 && pair == 0x7f) {
+                CHECK_EQ(pcm[1], -32768);
+                CHECK_EQ(pcm[2], -32768 + 61436);
+            }
+        }
+    }
+}

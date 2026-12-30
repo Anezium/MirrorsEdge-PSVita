@@ -68,14 +68,18 @@ struct SceneLodStream::View {
     // original order so a box touching a plane stays visible.
     bool outside(const SceneBounds& b, unsigned mask, unsigned* children = nullptr) const {
         unsigned crossing = 0;
-        for (unsigned i = 0; mask; ++i, mask >>= 1) {
-            if (!(mask & 1u)) continue;
+        // Descendants often inherit just one crossing plane. Visit set bits
+        // in the original order without stepping through the gaps.
+        for (; mask; mask &= mask - 1) {
+            const unsigned i = __builtin_ctz(mask);
             const auto& p = planes[i];
             float high = p[3], low = p[3];
             for (int k = 0; k < 3; ++k) {
-                const bool positive = p[k] >= 0;
-                high += p[k] * (positive ? b.hi[k] : b.lo[k]);
-                if (children) low += p[k] * (positive ? b.lo[k] : b.hi[k]);
+                // Both endpoints are ready without a sign-dependent load.
+                // Equal products can only differ in the sign of zero.
+                const float lo = p[k] * b.lo[k], hi = p[k] * b.hi[k];
+                high += lo > hi ? lo : hi;
+                if (children) low += lo > hi ? hi : lo;
             }
             if (high < 0.f) return true;
             if (children && low < 0.f) crossing |= 1u << i;
@@ -97,6 +101,9 @@ struct SceneLodStream::View {
         if (d2 < near2 || d2 <= cull_dist2) return false;
         return diam2 * focal2 < d2 * cull_px2;
     }
+#if defined(__GNUC__) || defined(__clang__)
+    __attribute__((always_inline))
+#endif
     int8_t choose_leaf(const Leaf& leaf, int8_t previous) const {
         const float d2 = distance2(leaf.bounds);
         if (d2 < near2) return 0;
@@ -242,14 +249,18 @@ bool SceneLodStream::reset_view(LodView lods, const std::vector<SceneDraw>& sour
         leaves_[j] = {c.bounds, bounds_diam2(c.bounds),
                       c.error[1] * c.error[1], c.error[2] * c.error[2], i};
     }
-    // A tiny BVH node midway up a shaft must reach the leaf test too.
-    // Frustum rejection stays unchanged, including on mixed nodes.
-    if (!towers_.empty()) for (auto it = nodes_.rbegin(); it != nodes_.rend(); ++it) {
+    // The box gives a lower bound on distance. Pair it with the largest
+    // leaf diameter, since the space between leaves is never drawn.
+    // A node containing a tower must still reach the protected leaf test.
+    if (options.cull_pixels > 0.f) for (auto it = nodes_.rbegin(); it != nodes_.rend(); ++it) {
         if (it->left) {
+            const float a = nodes_[it->left].diam2, b = nodes_[it->right].diam2;
+            it->diam2 = a > b ? a : b;
             it->tower_mask = nodes_[it->left].tower_mask | nodes_[it->right].tower_mask;
         } else {
             for (auto j = it->begin; j < it->end; ++j) {
-                if (tower_by_draw_[lods.clusters[spatial_[j]].draw] != UINT32_MAX)
+                if (leaves_[j].diam2 > it->diam2) it->diam2 = leaves_[j].diam2;
+                if (!towers_.empty() && tower_by_draw_[lods.clusters[spatial_[j]].draw] != UINT32_MAX)
                     it->tower_mask |= uint8_t(1u << (j - it->begin));
             }
         }
@@ -341,7 +352,7 @@ uint32_t SceneLodStream::build_node(uint32_t begin, uint32_t end) {
     const auto& clusters = lods_.clusters;
     SceneBounds bounds = clusters[spatial_[begin]].bounds;
     for (uint32_t i = begin + 1; i < end; ++i) grow(bounds, clusters[spatial_[i]].bounds);
-    nodes_.push_back({bounds, bounds_diam2(bounds), begin, end});
+    nodes_.push_back({bounds, 0.f, begin, end});
     if (end - begin > std::numeric_limits<decltype(Node::tower_mask)>::digits) {
         int axis = 0;
         for (int k = 1; k < 3; ++k)
@@ -388,8 +399,10 @@ void SceneLodStream::set_choice(uint32_t i, int8_t level) {
 void SceneLodStream::visit(uint32_t index, const View& view, unsigned planes) {
     auto& node = nodes_[index];
     unsigned remaining = 0;
+    // In the main view, internal boxes rarely fail the size test. Defer
+    // it to terminal nodes, where it can still reject a whole leaf range.
     if (view.outside(node.bounds, planes, &remaining) ||
-        (!node.tower_mask && view.node_too_small(node.bounds, node.diam2))) {
+        (!node.left && !node.tower_mask && view.node_too_small(node.bounds, node.diam2))) {
         if (!node.was_outside) {
             for (uint32_t j = node.begin; j < node.end; ++j) {
                 if (leaf_desired_[j] != -1) {

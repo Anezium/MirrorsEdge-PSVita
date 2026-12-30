@@ -403,19 +403,39 @@ CharacterShade character_shade(const CharacterLight& light) {
 VertexShade vertex_shade(const CharacterShade& s, const MeSecondLight& surface) {
     VertexShade out{};
     out.scale = 1;
-    const float grey = .3f*s.second[0] + .59f*s.second[1] + .11f*s.second[2];
-    for (int k = 0; k < 3 && surface.share > 0; ++k) {
-        out.ground[k] = std::max(0.f, s.second[k] + surface.down*(grey - s.second[k]));
-        out.sky[k] = surface.share*std::max(0.f, s.second[k] + surface.up*(grey - s.second[k]));
+    const bool second = surface.share > 0;
+    if (second) {
+        const float grey = .3f*s.second[0] + .59f*s.second[1] + .11f*s.second[2];
+        for (int k = 0; k < 3; ++k) {
+            const float ground = s.second[k] + surface.down*(grey - s.second[k]);
+            const float sky = s.second[k] + surface.up*(grey - s.second[k]);
+            out.ground[k] = ground > 0.f ? ground : 0.f;
+            out.sky[k] = surface.share * (sky > 0.f ? sky : 0.f);
+        }
     }
-    for (int k = 0; k < 3; ++k)  // with an edge of half or less, no height has more than the brighter one of the two
-        out.scale = std::max(out.scale, s.ambient[k] + s.lamp[k] +
-            (surface.edge <= .5f ? std::max(out.ground[k], out.sky[k]) : out.ground[k] + out.sky[k]));
     for (int k = 0; k < 3; ++k) {
-        out.ambient[k] = s.ambient[k] / out.scale;
-        out.lamp[k] = s.lamp[k] / out.scale;
-        out.ground[k] /= out.scale;
-        out.sky[k] /= out.scale;
+        float peak = s.ambient[k] + s.lamp[k];
+        if (second) {
+            // At an edge of half or less only the brighter side can win.
+            const float g = out.ground[k], sky = out.sky[k];
+            peak += surface.edge <= .5f ? (g < sky ? sky : g) : g + sky;
+        }
+        if (peak > out.scale) out.scale = peak;
+    }
+    // A unit scale is common indoors. For brighter draws keep the original
+    // divisions: multiplying by a rounded reciprocal can change the varying.
+    if (out.scale == 1.f) {
+        std::memcpy(out.ambient, s.ambient, sizeof s.ambient);
+        std::memcpy(out.lamp, s.lamp, sizeof s.lamp);
+    } else {
+        for (int k = 0; k < 3; ++k) {
+            out.ambient[k] = s.ambient[k] / out.scale;
+            out.lamp[k] = s.lamp[k] / out.scale;
+            if (second) {
+                out.ground[k] /= out.scale;
+                out.sky[k] /= out.scale;
+            }
+        }
     }
     out.ambient[3] = 1;
     out.direction[0] = s.direction.x;
@@ -434,12 +454,19 @@ void character_vertex_light(const float* normals, size_t vertex_count,
     if (!out_rgb) return;
     for (size_t i = 0; i < vertex_count; ++i) {
         float ndl = 0.5f;  // a missing normal reads as straight up, like the shader
-        if (normals && normals[i * 3 + 0] == normals[i * 3 + 0] &&
-            normals[i * 3 + 1] == normals[i * 3 + 1] && normals[i * 3 + 2] == normals[i * 3 + 2]) {
+        if (normals) {
             const float d = normals[i * 3 + 0] * light.direction[0] +
                             normals[i * 3 + 1] * light.direction[1] +
                             normals[i * 3 + 2] * light.direction[2];
-            ndl = std::min(1.0f, std::max(0.0f, d * 0.5f + 0.5f));
+            // Only an unordered dot can have a NaN input. Preserve the
+            // original clamp for an unordered dot from other causes.
+            if (d == d) {
+                const float h = d * 0.5f + 0.5f;
+                ndl = h > 1.f ? 1.f : h > 0.f ? h : 0.f;
+            } else if (!std::isnan(normals[i*3]) && !std::isnan(normals[i*3+1]) &&
+                       !std::isnan(normals[i*3+2])) {
+                ndl = 0.f;
+            }
         }
         const float k = 1.0f + light.strength * (ndl * 2.0f - 1.0f);
         for (int c = 0; c < 3; ++c) out_rgb[i * 3 + size_t(c)] = light.ambient[c] * k;

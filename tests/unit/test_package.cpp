@@ -119,6 +119,72 @@ int32_t instance_count(const Linker& lk) {
 
 }  // namespace
 
+TEST(package_path_spelling_survives_private_names_cycles_and_missing_imports) {
+    PkgBuilder b;
+    auto root = b.import("Core", "Package", 0, "OptPathRoot");
+    auto child = b.import("Core", "Class", root, "OptNumberedChild");
+    auto empty = b.import("Core", "Class", child, "");
+    auto cycle = b.import("Core", "Class", -4, "OptCycle");
+    auto inner = b.add_export(child, 0, empty, "OptInner");
+    b.add_export(child, 0, 0, "optinner");
+    std::string err;
+    auto bytes = b.build();
+    auto p = Package::load("OptPaths", bytes, &err);
+    CHECK(p);
+    if (!p) return;
+    CHECK(p->path_of(0).empty());
+    CHECK(p->path_of(empty) == "OptPathRoot.OptNumberedChild");
+    CHECK(p->path_of(inner) == "OptPathRoot.OptNumberedChild..OptInner");
+    CHECK(p->index_name(1) == p->index_name(2));
+    std::string repeated = "OptCycle";
+    for (int i = 1; i < 64; ++i) repeated += ".OptCycle";
+    CHECK(p->path_of(cycle) == repeated);
+    const auto offset = size_t(p->summary().import_offset) + 28 + 24;
+    auto patch = [&](size_t at, uint32_t value) {
+        for (unsigned j = 0; j < 4; ++j) bytes[at + j] = uint8_t(value >> (24 - 8*j));
+    };
+    for (int32_t n : {1, -8, INT32_MIN, INT32_MIN + 1, INT32_MAX}) {
+        patch(offset, uint32_t(n));
+        TempPackage file("amr_private_paths", bytes);
+        NameTable local(false, true);
+        PackageLoadContext context(local, false);
+        auto copy = Package::load_stream(file.path(), &err, context);
+        CHECK(copy);
+        if (!copy) return;
+        CHECK(copy->path_of(child) == "OptPathRoot." + local.str(copy->index_name(child)));
+    }
+    patch(offset - 8, 9999);  // outer outside both maps
+    CHECK(!Package::load("Corrupt", bytes, &err));
+    bytes.resize(offset + 2);
+    CHECK(!Package::load("Truncated", bytes, &err));
+
+    Linker lk;
+    CHECK(lk.link());
+    auto* raw = p.get();
+    CHECK(lk.link_package(std::move(p), nullptr, &err));
+    CHECK(!lk.resolve(raw, cycle));
+    CHECK(lk.stats().imports_unresolved == 1);
+    CHECK(lk.resolve(raw, child) && lk.resolve(raw, child)->synthesized);
+}
+
+TEST(package_empty_array_checks_the_loaded_prefix_without_a_destination) {
+    Reader empty;
+    empty.bytes(nullptr, 0);
+    CHECK(empty.ok());
+    CHECK_EQ(empty.pos(), size_t(0));
+
+    const uint8_t bytes[2] = {};
+    Reader r(bytes, sizeof bytes);
+    r.set_loaded(1);
+    ReaderTrace trace;
+    r.trace(&trace);
+    r.seek(2);
+    r.bytes(nullptr, 0);
+    CHECK(!r.ok());
+    CHECK(trace.overrun);
+    CHECK_EQ(trace.max_pos, size_t(2));
+}
+
 TEST(package_rejects_bad_tag) {
     std::vector<uint8_t> junk(64, 0);
     std::string err;

@@ -3693,7 +3693,7 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& pad) {
     // once to the world, including the melee timer and animation graph.
     const float dilation = w.get_float(w.world_info(), "TimeDilation");
     const float game_dt = dilation > 0.f && dilation != 1.f ? sample.dt * dilation : sample.dt;
-    const bool gameplay = w.tick(game_dt, [&](bool active, float& dt) {
+    const auto prepare = [&](bool active, float& dt) {
         player->begin_frame();
         if (active) {
             player->set_axis("aBaseY", pad_binding_axis(sample.ly, true, .3f));
@@ -3705,7 +3705,8 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& pad) {
         if (active && me_auto_kick_glitch) press_after_kick(w, pawn, sample.buttons, commands(w, player->controller()));
         update(active ? sample.buttons : sample.buttons & MeStart, commands(w, player->controller()), active ? sample.again : 0);
         return true;
-    });
+    };
+    const bool gameplay = w.tick(game_dt, std::cref(prepare));
     if (gameplay && pawn && w.is_live(pawn)) {
         take_root_motion(w, pawn);
         // Flying is driven by the traversal move.

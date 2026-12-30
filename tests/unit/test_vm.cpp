@@ -857,6 +857,26 @@ TEST(vm_add_one) {
     CHECK_EQ(ret_int(w, "AddOne", p), 42);
 }
 
+TEST(vm_recursion_limit_unwinds_before_the_next_call) {
+    TestWorld w(build_world());
+    auto* fn = w.fn("AddOne");
+    auto saved = fn->script;
+    fn->script = {EX_Return, EX_FinalFunction, 0, 0, 0, 0, 0, 0, 0, 0,
+                  EX_IntOne, EX_EndFunctionParms, EX_EndOfScript};
+    std::memcpy(fn->script.data() + 2, &fn->id, 4);
+    uint8_t parms[16]{};
+    bool rejected = false;
+    try {
+        w.vm.call(w.self, fn, parms);
+    } catch (const VmError& error) {
+        rejected = error.message.find("script recursion limit") != std::string::npos;
+    }
+    CHECK(rejected);
+    fn->script = std::move(saved);
+    auto p = w.call("AddOne", [](Function* f, uint8_t* b) { put_int(b + f->own_props[0]->offset, 41); });
+    CHECK_EQ(ret_int(w, "AddOne", p), 42);
+}
+
 TEST(vm_unrecognized_bodies_preserve_virtual_calls_and_fast_path_stats) {
     TestWorld w(build_world());
     VmStats reference{};
@@ -1451,6 +1471,23 @@ TEST(vm_me_predicates_shadow_counts_and_fingerprint_rejection) {
     pc->props[input->offset] = 1;
     CHECK_EQ(invoke(fn, pc), 1u);
     CHECK(fn->fast_body != 0);  // default ME registration
+    for (uint8_t ignored : {0, 1, 255}) {
+        pc->props[input->offset] = ignored;
+        // Leave an omitted parameter pending before entering the fast body.
+        const uint8_t omitted[] = {EX_EmptyParmValue};
+        Frame args;
+        args.code = omitted;
+        args.code_size = sizeof omitted;
+        vm.step(args, pc, nullptr);
+        CHECK(!vm.last_parm_given());
+        const auto before = vm.stats();
+        CHECK_EQ(invoke(fn, pc), unsigned(ignored != 0));
+        CHECK_EQ(vm.stats().steps - before.steps, 5u);
+        CHECK_EQ(vm.stats().native_calls - before.native_calls, 1u);
+        CHECK(vm.prop == input && vm.prop_object == pc && vm.prop_addr == pc->props + input->offset);
+        CHECK(vm.last_parm_given());
+    }
+    pc->props[input->offset] = 1;
     vm.configure_fast_paths(VmFastPath::Check);
     CHECK_EQ(invoke(fn, pc), 1u);
     CHECK_EQ(vm.fast_path_stats().runs, 1u);

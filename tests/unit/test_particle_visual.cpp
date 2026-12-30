@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 using namespace amr;
 using namespace amr::particles;
@@ -80,6 +81,81 @@ VisualSimulator::Sample sample(VisualSimulator& sim, unsigned id = 1, size_t slo
     return p;
 }
 } // namespace
+
+// Compare with the wide offsets and floor of the original lookup, including
+// the seed after each call. The header pair is never an interpolation key.
+TEST(particle_table_fraction_offsets_and_draws) {
+    const float inf = std::numeric_limits<float>::infinity();
+    const float times[] = {-inf, -1, -0.f, 0.f, std::numeric_limits<float>::denorm_min(),
+        .375f, std::nextafter(1.f,0.f), 1, std::nextafter(1.f,2.f), 1.75f, 2, 3,
+        0x1.fffffep23f, 0x1p24f, 0x1.000002p24f, 4294967040.f, 0x1p32f, inf,
+        std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::signaling_NaN()};
+    for (unsigned width : {1u,3u}) for (unsigned op : {1u,2u,3u}) for (bool padded : {false,true}) {
+        Distribution d;
+        d.source = Distribution::Source::Table;
+        d.vector = width == 3;
+        d.visual_table = true;
+        d.op = uint8_t(op);
+        d.chunk = uint8_t(padded ? 255 : width*(op == 1 ? 1 : 2));
+        d.time_scale = 1;
+        d.lookup = {-100,100};
+        for (int row = 0; row < 3; ++row)
+            for (int j = 0; j < d.chunk; ++j)
+                d.lookup.push_back(float((row*31+j*7)%29-14)*.3f);
+        for (uint32_t seed : {0x8db7f381u,0x027f950au,0xfedcb987u}) for (float time : times) {
+            Random actual{seed}, ref{seed};
+            const Vec3 v = d.value(time,actual,{});
+            const float t = time < 0 ? 0.f : time;
+            const float alpha = t - std::floor(t);
+            const uint64_t index = t < 4294967040.f ? uint32_t(t) : 0xffffff00u;
+            const unsigned base = op == 3 && ref.draw() > .5f ? width : 0;
+            const auto key = [&](uint64_t row, unsigned axis) {
+                return d.lookup[2 + size_t(row > 2 ? 2 : row)*d.chunk + axis];
+            };
+            const auto at = [&](unsigned axis) {
+                const float a = key(index,axis);
+                return a + (key(index+1,axis)-a)*alpha;
+            };
+            float expected[3]{};
+            for (unsigned i = 0; i < width; ++i) {
+                expected[i] = at(base+i);
+                if (op == 2) expected[i] += (at(width+i)-expected[i])*ref.draw();
+            }
+            const float got[] = {v.x,v.y,v.z};
+            CHECK(std::memcmp(got,expected,sizeof got) == 0);
+            CHECK_EQ(actual.seed,ref.seed);
+        }
+    }
+}
+
+TEST(particle_table_empty_kill_and_respawn) {
+    VisualSimulator sim;
+    sim.advance({});
+    CHECK_EQ(sim.stats().live,0u);
+    auto p = effect(1000000);
+    auto& l = p->slots[0].lods[0];
+    l.duration = 0;
+    l.modules[0].value = table(0,0);
+    l.modules.push_back(op(Kind::ColorLife,vector(1,1,1),table(.25f,.75f)));
+    sim.advance({start(p),step()});
+    CHECK_EQ(sim.stats().live,VisualSimulator::budget);
+    CHECK_EQ(sample(sim).lifetime,0.f);
+    CHECK_EQ(sample(sim).alpha,.25f);
+    sim.advance({command(VisualAction::Kill),step()});
+    CHECK_EQ(sim.stats().live,0u);
+    auto other = effect();
+    auto& next = other->slots[0].lods[0];
+    next.duration = std::numeric_limits<float>::infinity();
+    Distribution curve;
+    curve.source = Distribution::Source::ConstantCurve;
+    Random rng{};
+    CHECK_EQ(curve.scalar(.25f,rng,{}),0.f);
+    curve.curve[0] = {{0,2},{0,3}};
+    next.modules[0].value = curve;
+    sim.advance({start(other,1,2),step(.25f,1,2)});
+    CHECK_EQ(sim.stats().live,1u);
+    CHECK_EQ(sample(sim).lifetime,3.f);
+}
 
 // A sprite that nobody can see costs the console the same as any other. MEASURED prices: rule-particle-unseen-is-left-out.md.
 TEST(particle_visual_what_nobody_can_see_is_not_drawn) {

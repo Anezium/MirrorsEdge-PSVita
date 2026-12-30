@@ -79,6 +79,9 @@ public:
         return f;
     }
     void bytes(void* out, size_t k) {
+        // An empty serialized array can have a null destination. Still
+        // check the cursor against the loaded prefix and update its trace.
+        if (!k) { need(0); return; }
         if (!need(k)) { std::memset(out, 0, k); return; }
         std::memcpy(out, d_ + p_, k);
         p_ += k;

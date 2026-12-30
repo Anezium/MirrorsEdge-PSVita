@@ -285,7 +285,10 @@ void Sp01SkinBatch::run(SkinWorkers& workers, const std::function<void()>* besid
     std::atomic<bool> taken{!beside};
     const auto once = [&] { if (!taken.exchange(true, std::memory_order_relaxed)) (*beside)(); };
     const auto street = [&] { if (people) people->run_lane(); };
-    workers.run_auxiliary([&] { run_lane(); once(); street(); }, [&] { once(); run_lane(); street(); });
+    // run_auxiliary joins both lanes before returning, including on failure.
+    const auto main = [&] { run_lane(); once(); street(); };
+    const auto worker = [&] { once(); run_lane(); street(); };
+    workers.run_auxiliary(std::cref(main), std::cref(worker));
 }
 
 bool chapter_live_flag_present(const std::string& root, const std::string& chapter) {
@@ -2396,10 +2399,11 @@ const std::vector<SceneBindingState>* Sp01VitaSession::capture_snapshot(
     const std::vector<SceneBindingState>* states = nullptr;
     // The previous draw has joined. No tick, streaming or linker changes
     // until both readers finish. Only capture writes LastRenderTime.
-    render.submit([&] {
+    const auto sync = [&] {
         perf::FrameTimer timer(cost ? &cost->timers.bound : nullptr);
         states = plan.sync_bound(world, &stream);
-    });
+    };
+    render.submit(std::cref(sync));
     auto join = [&] {
         perf::FrameTimer timer(cost ? &cost->timers.lane_wait : nullptr);
         render.wait();

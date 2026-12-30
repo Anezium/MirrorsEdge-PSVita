@@ -225,7 +225,10 @@ struct PlanBuilder {
     AudioPlan* plan;
     std::string* why;
     SoundStart start;
+    // Membership is local to the current branch. Shared children play
+    // again when reached from a sibling. Keep the fallback for large cues.
     std::set<int> visiting;
+    uint64_t active = 0;
 
     // How long the graph under a node lasts: 00B755C0, 00B75B30, 00B75DA0, 00B75E00, 00B74EC0.
     float seconds(int index, int depth = 0) const {
@@ -292,11 +295,14 @@ struct PlanBuilder {
     // Returns the end time of the subtree relative to `at`.
     double build(int index, PlanCtx ctx, double at) {
         if (index < 0 || size_t(index) >= cue.nodes.size()) return at;
-        if (visiting.count(index)) return at;
-        visiting.insert(index);
+        const uint64_t bit = index < 64 ? uint64_t(1) << index : 0;
+        if (bit) {
+            if (active & bit) return at;
+            active |= bit;
+        } else if (!visiting.insert(index).second) return at;
         const AudioNodeInfo& n = cue.nodes[size_t(index)];
-        auto children = [&]() { return n.children; };
-        const std::string cls = n.cls;
+        const auto children = [&]() -> const auto& { return n.children; };
+        const auto& cls = n.cls;
         double end = at;
         if (cue.pc_audio && cls == "TdSoundNodeVelocity") ctx.velocity.push_back(n.velocity);
         else if (cue.pc_audio && (cls.rfind("TdSoundNode", 0) == 0 || cls == "SoundNodeOscillator")) add_node(index, n, ctx);
@@ -430,7 +436,8 @@ struct PlanBuilder {
             // subclass does not silence a cue.
             for (int child : children()) end = std::max(end, build(child, ctx, at));
         }
-        visiting.erase(index);
+        if (bit) active &= ~bit;
+        else visiting.erase(index);
         return end;
     }
 };
