@@ -768,6 +768,22 @@ TEST(mpk2_scene_ranges) {
         CHECK(rejects([&] { pack(t.archive, t.options); }));
     }
 }
+TEST(mpk2_whole_scene_mixed_archive) {
+    Fixture t;
+    t.options.splitVsc = false;
+    t.options.transpose = true;
+    write(t.root / "map.vsc", sceneFixture());
+    write(t.root / "map.vsl", lodFixture());
+    pack(t.archive, t.options);
+    CHECK_EQ(verify(t.archive).refs, 6u);
+    CHECK_EQ(verify(t.archive, t.options).files, 2u);
+    auto b = sceneFixture();
+    word(b, 156, 0);
+    write(t.root / "map.vsc", b);
+    fs::remove(t.archive);
+    CHECK(rejects([&] { pack(t.archive, t.options); }));
+}
+
 TEST(mpk2_lod_ranges) {
     graphicsCase(".vsl", lodFixture(), {61, 4, 72, 65536, 2}, 8);
     auto b = lodFixture();
@@ -800,6 +816,15 @@ TEST(mpk2_transpose_inverse) {
     auto decoder = std::make_unique<BlockDecoder>();
     for (auto k : {S2, S4, S24}) {
         unsigned step = k == S2 ? 2 : k == S4 ? 4 : 24;
+        for (unsigned raw : {step - 1, step, step + 1, 2 * step - 1, 2 * step}) {
+            Bytes src(raw, 0x41), data, out(blockSize);
+            CHECK(amr::lz4_block_encode(src.data(), raw, &data));
+            const auto stored = uint32_t(data.size());
+            data.resize(blockSize);
+            auto* decoded = decoder->decode(k, data.data(), stored, out.data(), raw);
+            CHECK(bool(decoded) == validCodec(typedBlocks, k, raw, stored));
+            if (decoded) CHECK(!std::memcmp(src.data(), decoded, raw));
+        }
         for (auto seed : {719, 22489, 90139}) {
             std::mt19937 rng(seed);
             for (unsigned tail = 0; tail < step; ++tail) {
@@ -830,6 +855,18 @@ TEST(mpk2_cold_frame) {
     CHECK(validColdFrame(b.data(), 12, 1024));
     CHECK(!validColdFrame(b.data(), 12, 1023));
     CHECK(!validColdFrame(b.data(), 11, 1024));
+    b[5] = 0x30; // 64 KiB
+    CHECK(validColdFrame(b.data(), 12, 1024));
+    for (auto window : {0x31, 0x38, 0xff}) {
+        b[5] = uint8_t(window);
+        CHECK(!validColdFrame(b.data(), 12, 1024));
+    }
+    Bytes dict{0x28, 0xb5, 0x2f, 0xfd, 0x41, 0, 1, 0, 3, 3, 0x20, 0, 0xff};
+    CHECK(!validColdFrame(dict.data(), 13, 1024));
+    Bytes skip{0x50, 0x2a, 0x4d, 0x18, 1, 0, 0, 0, 0};
+    CHECK(!validColdFrame(skip.data(), 9, 1));
+    CHECK(!validCodec(0, S24, 1024, 12));
+    CHECK(!validCodec(typedBlocks, Zstd, 1024, 12));
     b[5] = 0x48;
     CHECK(!validColdFrame(b.data(), 12, 1024));
     b[5] = 0;

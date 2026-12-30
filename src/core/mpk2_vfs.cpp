@@ -1,4 +1,5 @@
 #include "mpk2_vfs.h"
+#include "read_witness.h"
 #include "mpk2_format.h"
 #include "body_blob.h"
 #include "mpk2_vfs_codec.h"
@@ -37,11 +38,10 @@ struct Workspace {
     uint8_t buffer[gatherSize];
     uint64_t owner = 0, decodedAt = 0;
 
-    BlockDecoder decoder;
     const uint8_t* cached = nullptr;
 
     // Invalidate before any write, even if a read or a decode fails.
-    const uint8_t* decode(const Source& source, uint64_t archive, uint64_t pos, uint32_t stored, uint32_t raw,
+    const uint8_t* decode(BlockDecoder& decoder, const Source& source, uint64_t archive, uint64_t pos, uint32_t stored, uint32_t raw,
                           uint32_t crc, uint32_t kind) {
         if (owner == archive && decodedAt == pos) return cached;
         owner = 0;
@@ -74,6 +74,9 @@ struct Workspace {
                 for (unsigned k = i; k < j; ++k)
                     std::memcpy(queue[k].dst, buffer + size_t(queue[k].pos - first.pos), queue[k].size);
             }
+            // Attribute each scattered span to its own logical destination.
+            ME_WITNESS(for (unsigned k = i; k < j; ++k)
+                           witness::packed_bytes(queue[k].dst, 0, queue[k].size, queue[k].pos, queue[k].size));
             i = j;
         }
         return true;
@@ -163,12 +166,14 @@ struct PagePool {
     unsigned readers = 0;
     Scan scan;
     Workspace slots[2], banks;
+    BlockDecoder decoders[2];
 };
 
 namespace {
 // Include a per-mount allowance for the enclosing Archive, shared ownership,
 // and the two bounded path strings, plus registry and record scratch.
-constexpr size_t reserved = sizeof(PagePool) + maxReaders * (sizeof(Mpk2Reader) + 4096) + 4096;
+constexpr size_t reserved = ((sizeof(PagePool) + 15) & ~size_t(15)) +
+                            maxReaders * (sizeof(Mpk2Reader) + 4096) + 4096;
 static_assert(reserved < 2560 * 1024);
 std::mutex registry;
 std::weak_ptr<PagePool> shared;
@@ -217,7 +222,7 @@ bool Mpk2Reader::mount(const uint8_t* h, uint64_t size, const std::string& path,
         ++pool->readers;
         identity = ++pool->next;
     }
-    if ((features & coldFrames) && (!pool->slots[0].decoder.ready() || !pool->slots[1].decoder.ready()))
+    if ((features & coldFrames) && (!pool->decoders[0].ready() || !pool->decoders[1].ready()))
         return false;
     auto& scan = pool->scan;
     std::lock_guard<std::mutex> guard(scan.lock);
@@ -422,25 +427,78 @@ bool Mpk2Reader::read(const MpkPayload& f, uint64_t at, uint8_t* dst, size_t n) 
     const bool bank = audio.fd >= 0 && (f.flags == 1 || part.kind == Wave);
     if (!compressed(part.kind) && n <= part.raw - part.skip) {
         COUNT(logical);
-        return payload(bank ? audio : data, part.pos + part.skip, dst, n);
+        if (!payload(bank ? audio : data, part.pos + part.skip, dst, n)) return false;
+        ME_WITNESS(witness::packed_bytes(dst, 0, n, part.pos + part.skip, n));
+        return true;
     }
     auto& slots = pool->slots;
     std::unique_lock<std::mutex> guard(bank ? pool->banks.lock : slots[0].lock, std::try_to_lock);
-    auto& scratch = bank ? pool->banks : slots[guard ? 0 : 1];
+    const unsigned slot = guard ? 0 : 1;
+    auto& scratch = bank ? pool->banks : slots[slot];
     if (!guard) guard = std::unique_lock<std::mutex>(scratch.lock);
     const Source* channel = nullptr;
     unsigned count = 0;
     for (;;) {
         COUNT(logical);
         const uint32_t take = n < part.raw - part.skip ? uint32_t(n) : part.raw - part.skip;
-        const auto* source = bank || part.kind == Wave ? &audio : &data;
+        const auto* source = bank || (part.kind == Wave && audio.fd >= 0) ? &audio : &data;
         if (count && (compressed(part.kind) || source != channel || count == window)) {
             if (!scratch.gather(*channel, count)) return false;
             count = 0;
         }
         if (compressed(part.kind)) {
-            const auto* output = scratch.decode(*source, identity, part.pos, part.stored, part.raw, part.crc, part.kind);
+            if (bank) return false;
+            auto& decoder = pool->decoders[slot];
+            // Only gather whole blocks. The first half holds the compressed
+            // run, the second is decode scratch. Transpose goes directly
+            // into the caller's output so it cannot overwrite the next frame.
+            if (!part.skip && take == part.raw && n > take &&
+                !(scratch.owner == identity && scratch.decodedAt == part.pos)) {
+                Part run[16];
+                unsigned used = 1;
+                run[0] = part;
+                uint64_t end = part.pos + part.stored;
+                size_t bytes = take;
+                while (used < 16 && bytes < n) {
+                    Part next;
+                    if (!resolve(f, i + used, at + bytes, next) || next.skip) return false;
+                    if (!compressed(next.kind) || next.raw > n - bytes ||
+                        next.pos != ((end + alignment - 1) & ~uint64_t(alignment - 1)) ||
+                        next.pos + next.stored - part.pos > blockSize) break;
+                    run[used++] = next;
+                    bytes += next.raw;
+                    end = next.pos + next.stored;
+                }
+                if (used > 1) {
+                    scratch.owner = 0;
+                    if (!payload(*source, part.pos, scratch.buffer, size_t(end - part.pos))) return false;
+                    for (unsigned j = 0; j < used; ++j) {
+                        if (j) COUNT(logical);
+                        const auto& block = run[j];
+                        auto* input = scratch.buffer + size_t(block.pos - part.pos);
+                        if (body_blob_crc32(input, block.stored) != block.crc) return false;
+                        const auto* result = decoder.decode(block.kind, input, block.stored,
+                                                            scratch.buffer + blockSize, block.raw, dst);
+                        if (!result) return false;
+                        if (result != dst) std::memcpy(dst, result, block.raw);
+                        ME_WITNESS(witness::packed_bytes(dst, 0, block.raw, block.pos, block.stored));
+                        dst += block.raw;
+                    }
+                    at += bytes;
+                    n -= bytes;
+                    i += used;
+                    if (!n) return true;
+                    if (!resolve(f, i, at, part) || part.skip) return false;
+                    continue;
+                }
+            }
+#ifdef ME_WITNESS_ACTIVE
+            const bool hit = scratch.owner == identity && scratch.decodedAt == part.pos;
+#endif
+            const auto* output = scratch.decode(decoder, *source, identity, part.pos, part.stored,
+                                                part.raw, part.crc, part.kind);
             if (!output) return false;
+            ME_WITNESS(if (!hit) witness::packed_bytes(dst, part.skip, part.raw, part.pos, part.stored));
             std::memcpy(dst, output + part.skip, take);
         } else {
             channel = source;

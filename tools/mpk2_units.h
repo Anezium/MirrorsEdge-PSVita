@@ -300,7 +300,7 @@ struct Layout {
         else return;
         group = type;
     }
-    Layout(const std::string& ext, uint64_t bytes, Read reader, bool typed = true) : size(bytes), read(reader) {
+    Layout(const std::string& ext, uint64_t bytes, Read reader, bool typed = true, bool splitVsc = true) : size(bytes), read(reader) {
         if (ext == ".amb")
             amb();
         else if (ext == ".alc")
@@ -309,6 +309,12 @@ struct Layout {
             vap();
         else {
             if (typed && family(ext) != Family::Other) graphics(family(ext));
+            // Validate every table and draw in both modes. Whole scenes use
+            // the normal fixed grid, even alongside typed VSL/VTX files.
+            if (group == Family::Scene && !splitVsc) {
+                units.clear();
+                cursor = 0;
+            }
             blocks(size - cursor);
         }
         if (cursor < size) add(cursor, size - cursor, Metadata);

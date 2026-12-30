@@ -1372,13 +1372,11 @@ int main(int argc, char** argv) {
     log_wait = !log_inline && flags.has("log_wait.flag");
     auto log = [file](const std::string& message) { report(file, message); };
     log("MEDGE0001 boot v536/43 log=bounded");
+    std::optional<amr::vita::BaseMount> base;
     try {
-        const auto base = std::string(root) + "/base.mepak";
-        std::string why;
-        if (amr::vfs::exists(base) && !amr::vfs::mount_pack(base,root,&why))
-            throw std::runtime_error(why);
+        base.emplace(root);
     } catch (const std::exception& e) {
-        std::fprintf(file, "base.mepak mount failed: %s\n", e.what());
+        std::fprintf(file, "base archive mount failed: %s\n", e.what());
         close_log();
         return 1;
     }

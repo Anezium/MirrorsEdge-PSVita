@@ -23,6 +23,9 @@ using FileStat = struct stat;
 
 // False for a missing or special file.
 bool version_of(const FileStat& info, FileVersion& version);
+#ifdef _WIN32
+bool file_version_fd(int fd, FileVersion& version);
+#endif
 bool file_version(const std::string& path, FileVersion& version);
 
 }  // namespace amr

@@ -1,6 +1,7 @@
 #include "test.h"
 #include "../../tools/mpk2.h"
 #include "core/vfs.h"
+#include "vita/me_chapter_mount.h"
 #include <algorithm>
 #include <chrono>
 #include <cerrno>
@@ -42,6 +43,39 @@ struct Fixture {
         fs::remove_all(dir);
     }
 };
+
+TEST(mpk2_vfs_automatic_mount_lifetime) {
+    Fixture t;
+    const auto root = t.root.generic_string();
+    fs::create_directory(t.root / "sp00");
+    auto make = [&](const char* archive, const char* name, Partition partition) {
+        save(t.src / name, Bytes(10, 4));
+        pack(t.root / archive, {t.src, {}, partition});
+        fs::remove(t.src / name);
+    };
+    make("common.mpk2", "base", Common);
+    make("lang.mpk2", "voice", Language);
+    make("sp02.mpk2", "chapter", Chapter);
+    try {
+        amr::vita::BaseMount missing(root);
+        CHECK(false);
+    } catch (const std::runtime_error&) {}
+    CHECK(!exists(root + "/base"));
+    make("sp00/graphics.mpk2", "scene", Chapter);
+    for (unsigned i = 0; i < 32; ++i) {
+        amr::vita::BaseMount mounted(root);
+        CHECK(exists(root + "/base") && exists(root + "/voice") && exists(root + "/sp00/scene"));
+        {
+            amr::vita::ChapterMount chapter(root, amr::MeChapter::SP02);
+            CHECK(exists(root + "/sp02/chapter"));
+        }
+        CHECK(!exists(root + "/sp02/chapter"));
+    }
+    CHECK(!exists(root + "/base"));
+    save(t.root / "loose_files.flag", {});
+    amr::vita::BaseMount loose(root);
+    CHECK(!exists(root + "/base"));
+}
 
 TEST(mpk2_vfs_card_error_masks_older_archive) {
     Fixture t;
@@ -118,6 +152,10 @@ TEST(mpk2_vfs_source_parity) {
         Bytes full(static_cast<size_t>(n));
         const auto reads = mpk2_physical_reads(), refs = mpk2_logical_extents();
         CHECK(f->read(full.data(), full.size()) == full.size());
+        if (src.extension() == ".vsc")
+            std::printf("VSC %s refs=%llu reads=%llu\n", rel.c_str(),
+                        (unsigned long long)(mpk2_logical_extents() - refs),
+                        (unsigned long long)(mpk2_physical_reads() - reads));
         if (src.extension() == ".alc") {
             alcReads += mpk2_physical_reads() - reads;
             alcRefs += mpk2_logical_extents() - refs;
@@ -300,6 +338,22 @@ TEST(mpk2_vfs_extended_codecs) {
         CHECK(f && !f->read_at(0, &byte, 1) && errno == EIO && !f->read_at(0, &byte, 1));
         break;
     }
+}
+
+TEST(mpk2_vfs_compressed_run) {
+    Fixture t;
+    Bytes src(19 * blockSize);
+    for (unsigned i = 0; i < src.size(); ++i) src[i] = uint8_t(i / blockSize);
+    save(t.src / "run", src);
+    pack(t.archive, {t.src, {}, Common, true});
+    CHECK(t.mount(t.archive));
+    auto file = File::open(t.name("run"));
+    Bytes got(src.size());
+    const auto before = mpk2_physical_reads();
+    CHECK(file && file->read_at(0, got.data(), got.size()) && got == src);
+    CHECK_EQ(mpk2_physical_reads() - before, 2u);
+    CHECK(file && file->read_at(5, got.data(), got.size() - 9));
+    CHECK(!std::memcmp(src.data() + 5, got.data(), got.size() - 9));
 }
 
 TEST(mpk2_vfs_rejects_compressed_bank) {

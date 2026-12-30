@@ -16,8 +16,9 @@ class BlockDecoder {
     BlockDecoder(const BlockDecoder&) = delete;
     BlockDecoder& operator=(const BlockDecoder&) = delete;
     bool ready() const { return context != nullptr; }
-    // Both buffers have blockSize bytes. The compressed input becomes
-    // scratch after LZ4, so the returned pointer can refer to either.
-    uint8_t* decode(uint32_t kind, uint8_t* input, uint32_t stored, uint8_t* output, uint32_t raw);
+    // With no destination, input also serves as blockSize scratch.
+    // With a destination, only stored input bytes are needed and they
+    // are never modified. The destination must hold raw bytes.
+    uint8_t* decode(uint32_t kind, uint8_t* input, uint32_t stored, uint8_t* output, uint32_t raw, uint8_t* destination = nullptr);
 };
 } // namespace amr::mpk2

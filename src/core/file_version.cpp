@@ -1,5 +1,12 @@
 #include "core/vfs.h"
 #include "file_version.h"
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <io.h>
+#endif
 
 namespace amr {
 
@@ -23,9 +30,25 @@ bool version_of(const FileStat& s, FileVersion& v) {
        uint64_t(s.st_ctime),0,uint64_t(s.st_mtime),0};
     return true;
 }
+// UCRT gives stat(path) a drive number but fstat(fd) a zero device.
+static bool windows_version(HANDLE handle, FileVersion& v) {
+    BY_HANDLE_FILE_INFORMATION s{};
+    if (!GetFileInformationByHandle(handle, &s) || (s.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    v = {(uint64_t(s.nFileSizeHigh) << 32) | s.nFileSizeLow, s.dwVolumeSerialNumber,
+         (uint64_t(s.nFileIndexHigh) << 32) | s.nFileIndexLow, s.ftCreationTime.dwHighDateTime,
+         s.ftCreationTime.dwLowDateTime, s.ftLastWriteTime.dwHighDateTime, s.ftLastWriteTime.dwLowDateTime};
+    return true;
+}
+bool file_version_fd(int fd, FileVersion& v) {
+    return windows_version(reinterpret_cast<HANDLE>(_get_osfhandle(fd)), v);
+}
 bool file_version(const std::string& path, FileVersion& v) {
-    FileStat s{};
-    return (!_stat64(path.c_str(),&s) && version_of(s,v)) || vfs::packed_version(path,v);
+    auto h = CreateFileA(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return vfs::packed_version(path,v);
+    const bool ok = windows_version(h,v);
+    CloseHandle(h);
+    return ok;
 }
 #else
 bool version_of(const FileStat& s, FileVersion& v) {

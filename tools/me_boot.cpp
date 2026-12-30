@@ -1,4 +1,8 @@
 #include "core/vfs.h"
+#include "core/me_world.h"
+#include "core/player.h"
+#include "vita/me_chapter_mount.h"
+#include <optional>
 #include <algorithm>
 #include <cinttypes>
 #include <cstddef>
@@ -103,11 +107,15 @@ int world_check(int argc, char** argv) {
     }
     const std::string root = argv[2], stage = argv[3], id = argv[5], mode = argv[6];
     if (mode != "upk" && mode != "wsn" && mode != "auto") return 2;
-    const auto base = root + "/base.mepak";
-    if (vfs::exists(base) && !vfs::mount_pack(base, root)) return 1;
-    std::ifstream table(argv[4]);
-    if (!table) throw std::runtime_error("missing chapter table");
-    campaign::add_chapters(table);
+    vita::BaseMount base(root);
+    std::optional<vita::ChapterMount> mounted;
+    MeChapter selected;
+    if (me_chapter_for_id(id, selected) && selected != MeChapter::SP00) mounted.emplace(root, selected);
+    if (std::string_view(argv[4]) != "-") {
+        auto table = vfs::input(argv[4]);
+        if (!table) throw std::runtime_error("missing chapter table");
+        campaign::add_chapters(table);
+    }
     me_real_menus = true;
     me_menu_folders = {root + "/menus"};
     package_body_blob_enabled(mode != "upk");
@@ -142,13 +150,30 @@ int world_check(int argc, char** argv) {
     constexpr int ticks = 30;
     BootDigest frames;
     const auto sample = [&](const World& world) {
+        const auto errors = world.script_errors();
+        if (!errors.empty()) throw std::runtime_error(errors.front());
         frames.add(uint64_t(world.actors().size()));
         for (const auto* actor : world.actors()) {
             frames.ref(actor);
             if (actor) frames.fields(actor->cls, actor->props);
         }
     };
-    if (id == "TITLE") {
+    if (id == "SP00") {
+        MeRuntime rt;
+        if (!rt.boot(root, "INT", [](const std::string& line) { std::puts(line.c_str()); },
+                     MeRuntime::Use::PrepareWorld)) throw std::runtime_error("tutorial boot");
+        check(rt);
+        MeWorld session(rt);
+        std::string why;
+        if (!session.prepare(stage + "/collision", why)) throw std::runtime_error(why);
+        auto game = session.start();
+        if (!game.error.empty() || !game.pawn) throw std::runtime_error("tutorial login " + game.error);
+        for (int i = 0; i < ticks; ++i) {
+            if (!session.tick_pad({})) throw std::runtime_error("tutorial tick failed");
+            sample(session.world);
+        }
+        std::printf("ticks=%d final_sha256=%s\n", ticks, BootDigest{}.run(rt.linker).c_str());
+    } else if (id == "TITLE") {
         MeProfile profile;
         MeTitle title(root, {root + "/menus", root + "/plain"}, "INT");
         check(title.runtime());
@@ -184,6 +209,10 @@ int world_check(int argc, char** argv) {
         }
         std::printf("ticks=%d final_sha256=%s\n", ticks, BootDigest{}.run(rt.linker).c_str());
     }
+#ifdef AMR_TEST_SWITCHES
+    std::printf("mpk2_payload_reads=%" PRIu64 " page_misses=%" PRIu64 " cache=%" PRIu64 "\n",
+                vfs::mpk2_physical_reads(), vfs::mpk2_page_misses(), uint64_t(vfs::mpk2_cache_bytes()));
+#endif
     std::printf("actors_sha256=%s\n", sha256_hex(frames.hash.digest()).c_str());
     return 0;
 }
@@ -248,8 +277,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: me_boot <data root> [INT|FRA] [--profile]\n");
         return 2;
     }
-    const auto base = std::string(argv[1])+"/base.mepak";
-    if (amr::vfs::exists(base) && !amr::vfs::mount_pack(base,argv[1])) return 1;
+    amr::vita::BaseMount base(argv[1]);
     amr::MeRuntime runtime;
     runtime.linker.boot_timing.enabled = profile;
     Profile times;

@@ -4,7 +4,7 @@
 using namespace amr::mpk2;
 namespace {
 int usage() {
-    std::cerr << "me_pack_v2 --pack ROOT NEW_ARCHIVE [--list FILE] [--partition common|chapter|lang] [--lz4] [--transpose] [--zstd-cold]\n"
+    std::cerr << "me_pack_v2 --pack ROOT NEW_ARCHIVE [--list FILE] [--partition common|chapter|lang] [--lz4] [--transpose] [--zstd-cold] [--no-vsc-split]\n"
                  "           --verify ARCHIVE [ROOT [--list FILE]]\n"
                  "           --extract ARCHIVE NEW_DIRECTORY\n"
                  "           --stats ARCHIVE\n";
@@ -31,6 +31,8 @@ int main(int argc, char** argv) try {
             std::string flag = argv[i];
             if (flag == "--lz4")
                 options.compress = true;
+            else if (flag == "--no-vsc-split" && options.splitVsc)
+                options.splitVsc = false;
             else if (flag == "--transpose")
                 options.transpose = options.compress = true;
             else if (flag == "--zstd-cold")

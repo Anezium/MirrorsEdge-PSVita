@@ -36,6 +36,15 @@ struct Extent {
 };
 void incomplete_read();
 void physical(const std::string& path, uint64_t at, size_t n);
+struct PackedRead {
+    PackedRead(const std::string& path, const void* dst, uint64_t offset);
+    ~PackedRead();
+    const std::string& path;
+    const uint8_t* dst;
+    uint64_t offset;
+    PackedRead* previous;
+};
+void packed_bytes(const uint8_t* dst, uint32_t skip, size_t raw, uint64_t disk, size_t stored);
 } // namespace amr::witness
 #define ME_WITNESS(...) do { if (::amr::witness::enabled()) { __VA_ARGS__; } } while (false)
 #define ME_WITNESS_CAT_INNER(a, b) a##b

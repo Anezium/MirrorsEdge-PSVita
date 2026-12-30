@@ -214,6 +214,15 @@ size_t read(const char* tag, void* dst, size_t width, size_t count, FILE* file) 
 Extent::Extent(const std::string& name, uint64_t off, uint64_t n)
     : path(name), offset(off), size(n), previous(extent) { extent = this; }
 Extent::~Extent() { extent = previous; }
+static thread_local PackedRead* packed_read = nullptr;
+PackedRead::PackedRead(const std::string& name, const void* dest, uint64_t at)
+    : path(name), dst(static_cast<const uint8_t*>(dest)), offset(at), previous(packed_read) { packed_read = this; }
+PackedRead::~PackedRead() { packed_read = previous; }
+void packed_bytes(const uint8_t* dst, uint32_t skip, size_t raw, uint64_t disk, size_t stored) {
+    if (!packed_read) return;
+    const auto at = packed_read->offset + uint64_t(dst - packed_read->dst) - skip;
+    event("physical", packed_read->path, "mpk2", at, raw, "vfs", -1, "-", disk, stored);
+}
 void physical(const std::string& path, uint64_t at, size_t n) {
     if (extent)
         event("physical", extent->path, "mpk1", extent->offset, extent->size, "vfs", -1, "-", at, n);

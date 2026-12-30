@@ -124,11 +124,13 @@ Source::~Source() {
 #endif
 }
 bool Source::version(FileVersion& v) const {
+#ifndef _WIN32
     FileStat st{};
+#endif
 #ifdef __vita__
     return sceIoGetstatByFd(fd,&st) >= 0 && version_of(st,v);
 #elif defined(_WIN32)
-    return !_fstat64(fd,&st) && version_of(st,v);
+    return file_version_fd(fd,v);
 #else
     return !fstat(fd,&st) && version_of(st,v);
 #endif
@@ -614,7 +616,11 @@ bool File::read_at(uint64_t at, void* dst, size_t n) const {
                               archive_->reader ? "mpk2" : archive_->generation ? "mpk1" : "loose", at, n, "vfs"));
     if (!n) return true;
     if (archive_->reader) {
+#ifdef ME_WITNESS_ACTIVE
+        witness::PackedRead request(witness_path_, dst, at);
+#endif
         if (archive_->reader->read(payload_,at,static_cast<uint8_t*>(dst),n)) return true;
+        ME_WITNESS(witness::incomplete_read());
         errno = EIO;
         return false;
     }

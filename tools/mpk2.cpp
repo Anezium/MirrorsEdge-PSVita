@@ -443,7 +443,8 @@ struct Writer {
             f.first = index.files[match].first;
             f.count = index.files[match].count;
         } else {
-            Layout layout(extension(path), f.size, [&](uint64_t at, uint8_t* p, size_t n) { src.readAt(at, p, n); });
+            Layout layout(extension(path), f.size, [&](uint64_t at, uint8_t* p, size_t n) { src.readAt(at, p, n); },
+                          true, options.splitVsc);
             if (layout.group != Family::Other) index.features |= typedBlocks;
             if (f.size) f.first = uint32_t(index.refs.size());
             for (auto u : layout.units) {
@@ -544,7 +545,10 @@ Layout recover(Stream& in, const Index& index, const File& f, Scratch& scratch) 
             at += take;
             ++it;
         }
-    }, (index.features & typedBlocks) != 0);
+    }, (index.features & typedBlocks) != 0,
+       // Fine VSC starts with the 96-byte header. Every valid VSC is
+       // longer than this, so the two layouts are unambiguous.
+       !f.count || index.refs[f.first].size == 96);
 }
 
 unsigned priority(const std::string& ext, bool typed) {

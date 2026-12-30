@@ -45,7 +45,8 @@ inline std::vector<MeChapter> chapters_on_card(const std::string& root) {
         const bool loose = spec ? vfs::exists((chapter == MeChapter::SP01 ? root + "/sp01_z0" : folder + "/E0") + "/scene/" +
                                               spec->persistent + ".vsc")
                                 : vfs::exists(folder + "/chapter.tsv");
-        if (loose || (!vfs::exists(root + "/loose_files.flag") && vfs::exists(folder + ".mepak"))) out.push_back(chapter);
+        if (loose || (!vfs::exists(root + "/loose_files.flag") &&
+                      (vfs::exists(folder + ".mpk2") || vfs::exists(folder + ".mepak")))) out.push_back(chapter);
     }
     return out;
 }

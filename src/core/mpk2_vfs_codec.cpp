@@ -16,7 +16,7 @@ bool validColdFrame(const uint8_t* input, uint32_t stored, uint32_t raw) {
 BlockDecoder::BlockDecoder() : context(ZSTD_initStaticDCtx(arena, sizeof arena)) {}
 
 uint8_t* BlockDecoder::decode(uint32_t kind, uint8_t* input, uint32_t stored, uint8_t* output,
-                                    uint32_t raw) {
+                              uint32_t raw, uint8_t* destination) {
     if (!compressed(kind) || !validCodec(typedBlocks | coldFrames, kind, raw, stored)) return nullptr;
     if (kind == Zstd) {
         if (!context || !validColdFrame(input, stored, raw)) return nullptr;
@@ -26,6 +26,7 @@ uint8_t* BlockDecoder::decode(uint32_t kind, uint8_t* input, uint32_t stored, ui
     if (!lz4_block_decode(input, stored, output, raw)) return nullptr;
     const auto step = stride(kind);
     if (!step) return output;
+    if (destination) input = destination;
     const auto words = raw / step;
     for (unsigned lane = 0; lane < step; ++lane)
         for (unsigned i = 0; i < words; ++i)
