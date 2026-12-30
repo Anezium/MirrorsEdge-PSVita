@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -1320,6 +1321,13 @@ struct SaveSet {
     std::vector<uint8_t> before[4];
 
     SaveSet() {
+        // Retail LevelsOpen record (1001). Both generations must retain it
+        // alongside the language and update records managed by the port.
+        const std::vector<uint8_t> levels = {
+            1, 0, 0, 0, 0xe9, 3, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0xff, 7, 0, 0
+        };
+        save_me_settings_later(root.path, levels);
+        CHECK(finish_me_profile_saves(kMeSaveLimitMs));
         p.current_chapter = MeChapter::SP05;
         p.last_checkpoint_name = "Mall_mid";
         p.chosen_language = "FRA";
@@ -1327,7 +1335,12 @@ struct SaveSet {
         p.chosen_language = "INT";
         p.language = MeHudLanguage::INT;
         CHECK(save_me_vita_options(root.path, p, why));
-        for (int i = 0; i < 4; ++i) before[i] = read_bytes(files[i]);
+        for (int i = 0; i < 4; ++i) {
+            before[i] = read_bytes(files[i]);
+            CHECK(!before[i].empty());
+            if (i >= 2)
+                CHECK(std::search(before[i].begin(), before[i].end(), levels.begin() + 4, levels.end()) != before[i].end());
+        }
     }
     void unchanged() {
         for (int i = 0; i < 4; ++i) CHECK(read_bytes(files[i]) == before[i]);
@@ -1400,6 +1413,8 @@ TEST(me_vita_ux_explicit_file_states) {
     CHECK(load_me_settings(root.path, data, why) == MeFileState::Good);
     for (const auto& file : {path, settings}) {
         auto bytes = read_bytes(file);
+        CHECK(bytes.size() >= 16);
+        if (bytes.size() < 16) return;
         bytes[12] ^= 0x80;
         write_bytes(file, bytes);
     }
