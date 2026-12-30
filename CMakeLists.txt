@@ -70,6 +70,7 @@ endif()
 set(AMR_CORE_SOURCES
   src/core/package.cpp
   src/core/body_blob.cpp
+  src/core/body_blob_crc.cpp
   src/core/world_snapshot.cpp
   src/core/body_blob_cook.cpp
   src/core/linker.cpp
@@ -105,6 +106,7 @@ set(AMR_CORE_SOURCES
   src/core/collision_solids.cpp
   src/core/collision_cook.cpp
   src/core/vfs.cpp
+  src/core/mpk2_vfs.cpp
   src/core/file_version.cpp
   src/core/actor_collision.cpp
   src/core/mover_push.cpp
@@ -170,6 +172,7 @@ set(AMR_CACHE_INPUTS
   src/core/body_blob.h
   src/core/body_blob_cook.cpp
   src/core/body_blob_cook.h
+  src/core/body_blob_crc.cpp
   src/core/bsp_check.cpp
   src/core/bsp_check.h
   src/core/cache_hash.cpp
@@ -235,6 +238,9 @@ set(AMR_CACHE_INPUTS
   src/core/me_world.h
   src/core/mesh.cpp
   src/core/mesh.h
+  src/core/mpk2_format.h
+  src/core/mpk2_vfs.cpp
+  src/core/mpk2_vfs.h
   src/core/name_block.h
   src/core/names.h
   src/core/native_retention.cpp
@@ -1465,6 +1471,15 @@ else()
   target_link_libraries(me_pack_v2 PRIVATE me_mpk2)
   add_executable(mpk2_tests tests/unit/test_main.cpp tests/unit/test_mpk2_dedup.cpp)
   target_link_libraries(mpk2_tests PRIVATE me_mpk2)
+  if(AMR_TEST_SWITCHES)
+    add_executable(mpk2_vfs_tests tests/unit/test_main.cpp tests/unit/test_mpk2_vfs.cpp
+      src/core/vfs.cpp src/core/mpk2_vfs.cpp src/core/file_version.cpp src/core/body_blob_crc.cpp)
+    target_compile_definitions(mpk2_vfs_tests PRIVATE AMR_TEST_SWITCHES)
+    target_link_libraries(mpk2_vfs_tests PRIVATE me_mpk2 Threads::Threads)
+    add_test(NAME mpk2_vfs_tests COMMAND mpk2_vfs_tests --no-skip)
+    target_sources(amr_unit_tests PRIVATE tests/unit/test_mpk2_vfs.cpp)
+    add_test(NAME mpk2_vfs_grouped COMMAND amr_unit_tests --no-skip mpk2_vfs_)
+  endif()
   add_test(NAME mpk2_tests COMMAND mpk2_tests --no-skip)
   add_test(NAME mpk2_empty_pack_list COMMAND me_pack_v2 --pack missing-root unused --list "")
   add_test(NAME mpk2_empty_verify_list COMMAND me_pack_v2 --verify missing-pack missing-root --list "")

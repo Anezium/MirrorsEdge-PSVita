@@ -15,6 +15,8 @@ using FileVersion = std::array<uint64_t, 7>;
 
 #ifdef __vita__
 using FileStat = SceIoStat;
+#elif defined(_WIN32)
+using FileStat = struct _stat64;
 #else
 using FileStat = struct stat;
 #endif

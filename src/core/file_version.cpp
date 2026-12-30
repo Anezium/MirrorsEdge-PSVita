@@ -9,12 +9,23 @@ bool version_of(const FileStat& s, FileVersion& v) {
     auto date = [](const SceDateTime& t) {
         return (((((uint64_t(t.year)*13+t.month)*32+t.day)*24+t.hour)*60+t.minute)*60+t.second)*1000000+t.microsecond;
     };
-    v={uint64_t(s.st_size),s.st_mode,s.st_attr,date(s.st_ctime),date(s.st_mtime),0,0};
+    v={uint64_t(s.st_size),uint64_t(s.st_mode),s.st_attr,date(s.st_ctime),date(s.st_mtime),0,0};
     return true;
 }
 bool file_version(const std::string& path, FileVersion& v) {
     FileStat s{};
     return (sceIoGetstat(path.c_str(), &s) >= 0 && version_of(s, v)) || vfs::packed_version(path,v);
+}
+#elif defined(_WIN32)
+bool version_of(const FileStat& s, FileVersion& v) {
+    if ((s.st_mode & _S_IFMT) != _S_IFREG || s.st_size < 0) return false;
+    v={uint64_t(s.st_size),uint64_t(s.st_dev),uint64_t(s.st_ino),
+       uint64_t(s.st_ctime),0,uint64_t(s.st_mtime),0};
+    return true;
+}
+bool file_version(const std::string& path, FileVersion& v) {
+    FileStat s{};
+    return (!_stat64(path.c_str(),&s) && version_of(s,v)) || vfs::packed_version(path,v);
 }
 #else
 bool version_of(const FileStat& s, FileVersion& v) {
