@@ -16,9 +16,12 @@ title. During play SELECT opens objectives. Films hide the settings badge.
 Place `old_menus.flag` in the data root to force the built-in menus. It takes
 precedence over `real_menus.flag`, which opts a direct boot into retail menus.
 Missing menu data or a pending recovery also selects the built-in title.
-All players can select installed chapters. This exception is evaluated only
-for `TdMaps`. Actual progress in `LevelsOpen` (1001) still determines which
-artwork, videos and music appear. The menu never saves the installation mask.
+With Option A, a new player can open the chapter list on the first visit
+to the retail main menu. As soon as a chapter is installed, the live scene
+enables `LoadLevelButton` and the `TdMaps` list offers the installed rows.
+This needs no checkpoint or completed training. Browsing creates or changes
+neither `profile.sav` nor `settings.sav`. Artwork, videos and music still
+depend on the retail `LevelsOpen` bits (1001). The installation mask stays in memory.
 
 ## Profile binary format v1
 
@@ -69,7 +72,7 @@ previous interval. Actual cadence depends on simulation and GPU load.
 
 `save_me_profile(dir, profile, error)`:
 
-1. validates every ranged field before touching the filesystem;
+1. retries any pending panel recovery and validates the profile;
 2. creates missing parent directories (`sceIoMkdir` on Vita, `mkdir` on host);
 3. writes all 144 bytes to `profile.sav.tmp`;
 4. syncs and closes that temporary file;
@@ -99,8 +102,15 @@ A panel edit records the four before images and both expected fingerprints
 the journal and syncing the device commits the edit. Replay validates the
 entire set before writing. Missing or torn targets can be restored. An
 unrecognized valid generation, a broken journal or an older journal without
-after fingerprints sends the journal to quarantine. A replay I/O failure
-keeps the journal and offers retry or offline play.
+after fingerprints sends the journal to quarantine. If both startup reads of
+the journal fail, it moves to `profile.sav.undo.damaged` and startup checks
+the two save families normally. If the move fails, the journal stays in place
+and the title offers **Try again** and **Play without saving**.
+
+If a card fault interrupts both an edit and its rollback, the next checkpoint,
+settings write or panel edit retries recovery before writing. A successful
+retry lets that same request proceed. A failed replay keeps the journal and
+blocks the write. Offline play leaves the journal untouched.
 
 `reset_me_profile_progress()` clears only campaign/progress fields. Graphics,
 language, camera, reticle, subtitles, and volume survive the reset.
@@ -113,23 +123,25 @@ No `bind_profile()` call: the original pause and main menu item layout is
 unchanged. This is the compatibility mode used by `test_me_hud`,
 `test_me_vita_glue`, `tools/me_world.cpp`, and current `scene_app.cpp` glue.
 
-### Profile-bound title menu
+### Built-in title with a profile directory
 
-`hud.main_menu(sp01_available)` shows:
+The first row starts training on a fresh profile and resumes a saved game
+when one is available. The prologue and chapter selector depend on installation.
 
 ```text
 MIRROR'S EDGE
 
-Continuer / Continue
+Nouvelle partie / New Game               (Continuer / Continue with a save)
 SP00 - Entraînement / SP00 - Training      ([OK] badge when complete)
 SP01 - Prologue
+Chapitre / Chapter
 Options
 ```
 
 The white panel, charcoal type, and `#D91E2A` Runner Vision bar are generated
 as HUD rectangles. Saved SP00 completion and the active checkpoint name are
 shown in the lower status area. Cross returns `Continue`, `StartSP00`,
-`StartSP01`, or enters Options.
+`StartSP01`, `StartChapter`, or enters Options.
 
 ### Pause menu
 
@@ -175,6 +187,11 @@ the 144-byte profile.
 - Main → Options → Pause flow;
 - immediate persistence and toast countdown;
 - title/pause/options/toast rectangle bounds and `MeHudGxm` capacity.
+
+With `ME_CAMPAIGN_DATA_ROOT` and `ME_MENUS_PACKAGES` set, the retail cases in
+`tests/unit/test_me_menus.cpp` drive the title with the pad, open the chapter
+and unlocks pages, and check that starting a game after a settings read error
+preserves the unread file.
 
 The GXM path keeps its display-list storage preallocated. `MeHudGxm::update`
 rejects overflowing rect lists rather than partially rendering them, and the

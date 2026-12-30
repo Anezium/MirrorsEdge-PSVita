@@ -1,11 +1,15 @@
+#include <algorithm>
+#include <cerrno>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <string_view>
 
 #include "core/instance.h"
 #include "core/ui/base.h"
 #include "core/me_menus.h"
+#include "core/me_title.h"
 #include "temp_dir.h"
 #include "test.h"
 
@@ -126,4 +130,124 @@ TEST(me_credits_components_follow_their_buttons) {
     });
     CHECK_EQ(buttons.size(), 6u);
     CHECK(owners == buttons);
+}
+
+namespace {
+struct RetailTitle {
+    amrtest::TempDir dir{"me-retail-XXXXXX"};
+    MeProfile profile = default_me_profile();
+    MeVitaSettings panel;
+    MeVitaSettings* previous = me_vita_settings;
+    MeTitle title;
+    ui::Runtime& ui;
+
+    RetailTitle(const std::string& data, const std::string& menus, uint32_t installed)
+        : title(data, {data + "/plain", menus}, "INT"), ui(start(installed)) {}
+    ui::Runtime& start(uint32_t installed) {
+        panel.bind(&profile, dir.path, {MeHudLanguage::INT});
+        panel.installed = installed;
+        me_vita_settings = &panel;
+        title.start(&profile, dir.path);
+        title.menus().runtime().resize(1280, 720);
+        return title.menus().runtime();
+    }
+    ~RetailTitle() {
+        me_read_fault = nullptr;
+        me_vita_settings = previous;
+        CHECK(ui.vm.missing_natives().empty() && title.world().event_errors().empty());
+        CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+    }
+    void press(uint32_t button, int frames = 60) {
+        title.frame({button});
+        for (int i = 1; i < frames; ++i) title.frame({});
+    }
+    Object* scene() {
+        const auto list = apt::property(ui.client, "ActiveScenes").array();
+        return list.num ? static_cast<Object**>(list.data)[list.num - 1] : nullptr;
+    }
+    bool focus(const char* name) {
+        auto* button = scene() ? ui.focused(scene()) : nullptr;
+        return button && names().str(button->name) == name;
+    }
+    void main_menu() {
+        press(0, 120);
+        press(MeMenuPad::Cross, 120);
+        press(MeMenuPad::Cross, 90);
+        CHECK(scene() && names().str(scene()->name) == "TdMainMenu");
+        if (focus("LoadLevelButton")) press(MeMenuPad::Down, 5);
+        CHECK(focus("NewGameButton"));
+    }
+    std::vector<int32_t> rows(const char* store, const char* field) {
+        auto* source = title.menus().store(store);
+        std::vector<int32_t> result;
+        CHECK(source && ui.store_ops(source).rows(ui, source, field, result));
+        return result;
+    }
+};
+}
+
+TEST(me_vita_ux_retail_first_visit) {
+    const char* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    const char* menus = std::getenv("ME_MENUS_PACKAGES");
+    if (!data || !menus) return amrtest::skip("ME_CAMPAIGN_DATA_ROOT or ME_MENUS_PACKAGES unset");
+    using Pad = MeMenuPad;
+    for (uint32_t installed : {0u, 1u << 10, 0x7ffu}) {
+        RetailTitle menu(data, menus, installed);
+        menu.main_menu();
+        auto* button = ui::find_child(menu.ui, menu.scene(), names().make("LoadLevelButton"), true);
+        CHECK(button && menu.ui.world.get_bool(button, "bHidden") == !installed);
+        CHECK(button && ui::enabled(menu.ui, button, 0, true) == bool(installed));
+        menu.press(Pad::Down, 5);
+        CHECK(menu.focus("LoadLevelButton") == bool(installed));
+        if (installed && menu.focus("LoadLevelButton")) {
+            menu.press(Pad::Cross);
+            CHECK(menu.scene() && names().str(menu.scene()->name) == "TdLoadLevel");
+            const auto maps = menu.rows("TdGameData", "TdMaps");
+            for (int i = 0; i < 11; ++i)
+                if (installed & (1u << i)) CHECK(std::find(maps.begin(), maps.end(), i) != maps.end());
+            CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+            CHECK(std::filesystem::is_empty(menu.dir.path));
+            menu.press(Pad::Circle);
+        }
+        menu.press(Pad::Left, 20);
+        CHECK(menu.focus("UnlocksButton"));
+        menu.press(Pad::Cross);
+        CHECK(menu.scene() && names().str(menu.scene()->name) == "TdUnlocks");
+        for (const char* field : {"UnlockedArtwork", "UnlockedVideos", "UnlockedMusic"})
+            CHECK(menu.rows("TdUnlocksData", field).empty());
+        CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+        CHECK(std::filesystem::is_empty(menu.dir.path));
+    }
+}
+
+TEST(me_vita_ux_retail_settings_read_error) {
+    const char* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    const char* menus = std::getenv("ME_MENUS_PACKAGES");
+    if (!data || !menus) return amrtest::skip("ME_CAMPAIGN_DATA_ROOT or ME_MENUS_PACKAGES unset");
+    for (bool fail : {false, true}) {
+        RetailTitle menu(data, menus, 0);
+        const auto path = menu.dir.path + "/settings.sav";
+        const auto bytes = [&] {
+            std::ifstream in(path, std::ios::binary);
+            return std::vector<char>(std::istreambuf_iterator<char>(in), {});
+        };
+        save_me_language(menu.dir.path, "FRA");
+        CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+        const auto before = bytes();
+        CHECK(!before.empty());
+        if (fail) me_read_fault = [](const char* name) {
+            return std::string_view(name).find("settings.sav") != std::string_view::npos ? EIO : 0;
+        };
+        menu.main_menu();
+        me_read_fault = nullptr;  // the card accepts writes again
+        const auto& log = menu.ui.vm.log();
+        CHECK(std::any_of(log.begin(), log.end(), [](const auto& line) {
+            return line.find("settings.sav: ReadError") != std::string::npos;
+        }) == fail);
+        menu.press(MeMenuPad::Cross);
+        menu.press(MeMenuPad::Cross);
+        CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+        CHECK(std::filesystem::exists(me_profile_path(menu.dir.path)));
+        CHECK((bytes() == before) == fail);
+    }
 }

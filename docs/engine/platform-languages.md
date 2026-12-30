@@ -39,8 +39,9 @@ The language row is editable at the title, where closing the panel rebuilds the 
 During a pause the grey row explains the restriction. Update checks remain editable.
 During play SELECT still opens objectives. Films hide the badge.
 
-All installed chapters appear for every player. The `InstalledChaptersOnly`
-policy extends only the `TdMaps` picker at runtime. The retail progress mask
+All installed chapters appear for every player. On the first visit, the
+`InstalledChaptersOnly` policy enables `LoadLevelButton` in the live main
+menu and offers the installed `TdMaps` rows. The retail progress mask
 remains the source for bonus artwork, music and videos. Changing
 `kMeChapterPolicy` to `Retail` restores progressive selection.
 A failed interactive chapter load returns to the title. Automated runs retain the error.
@@ -50,7 +51,10 @@ to its single `.damaged` slot when its twin is good. A failed rename leaves
 that family read-only. With no valid generation the localized fallback offers
 retry, offline play and an explicit reset. A later read error or timeout
 does not disable future checkpoints. The options journal checks all four
-files before replay and moves aside if a valid file has advanced.
+files before replay and moves aside if a valid file has advanced. After
+two failed reads at startup it moves to `profile.sav.undo.damaged`. If a
+panel edit and its rollback both fail, the next save retries recovery
+before writing. Offline play leaves the journal in place.
 See [save recovery](../ME_SAVE_UX.md#atomic-write-and-recovery-contract).
 Release requires the stream cap from #5A and a console run through SP00, SP01 and pause.
 
@@ -69,6 +73,11 @@ A language that is not on the card, a list that says nothing, a card from before
 An older build passes over the name in `settings.sav`, and drops it when it saves: the console decides again.
 
 ## Proof
+With the retail title packages, `me_vita_ux_retail_first_visit` checks the
+chapter button, map rows and three bonus lists with an empty save directory.
+`me_vita_ux_retail_settings_read_error` starts a new game with and without
+a read fault and compares the settings bytes.
+
 The host test `me_hud_select_reads_the_chapter_and_both_objectives_from_the_card` compares 54 fields
 across nine chapters in FRA and INT. It also checks the selected row and the return to play. A separate
 test switches an open page between training, a chapter with no localization and the second prologue area.

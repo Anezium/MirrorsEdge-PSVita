@@ -1738,9 +1738,9 @@ TEST(me_vita_ux_failed_replay_is_retryable) {
     leave_undo(set);
     me_save_step = [](const char* stage) { return std::string_view(stage) != "restore-options"; };
     CHECK(boot_me_saves(set.root.path, set.p, set.why) == MeFileState::ReadError);
-    me_save_step = nullptr;
     CHECK(me_save_status(set.root.path).pending);
     CHECK(!save_me_profile(set.root.path, set.p, set.why));
+    me_save_step = nullptr;
     CHECK(boot_me_saves(set.root.path, set.p, set.why) == MeFileState::Good);
     CHECK(!me_save_read_blocked(set.root.path));
     set.unchanged();
@@ -1787,4 +1787,137 @@ TEST(me_vita_ux_broken_journal_four_good_generations) {
     CHECK(read_bytes(undo + ".damaged") == bytes && !std::filesystem::exists(undo));
     set.unchanged();
     CHECK(save_me_profile(set.root.path, set.p, set.why));
+}
+
+TEST(me_vita_ux_two_refusals_then_checkpoints) {
+    for (int first = 1; first <= 25; ++first) {
+        SaveSet set;
+        const auto& dir = set.root.path;
+        CHECK(boot_me_saves(dir, set.p, set.why) == MeFileState::Good);
+        auto edit = set.p;
+        edit.chosen_language = "ITA";
+        static int until_failure;
+        until_failure = first;
+        me_save_step = [](const char*) {
+            --until_failure;
+            return until_failure > 0 || until_failure < -1;
+        };
+        CHECK(!save_me_vita_options(dir, edit, set.why));
+        me_save_step = nullptr;
+        int saved = 0;
+        for (int i = 0; i < 3; ++i) {
+            set.p.last_checkpoint_name = "Later_" + std::to_string(i);
+            saved += save_me_profile(dir, set.p, set.why);
+        }
+        std::printf("    step %d, %d/3 checkpoints saved\n", first, saved);
+        CHECK_EQ(saved, 3);
+        CHECK(!me_save_status(dir).pending && !std::filesystem::exists(set.profile + ".undo"));
+        CHECK(read_bytes(set.settings) == set.before[2]);
+        CHECK(load_me_profile(dir, set.p, set.why) && set.p.last_checkpoint_name == "Later_2");
+    }
+}
+
+TEST(me_vita_ux_next_write_replays_without_a_load) {
+    for (int action = 0; action < 3; ++action) {
+        SaveSet set;
+        const auto& dir = set.root.path;
+        auto next = set.p;
+        leave_undo(set);
+        CHECK(me_save_status(dir).pending);
+        if (action == 0) {
+            next.chosen_language = "ITA";
+            CHECK(save_me_vita_options(dir, next, set.why));
+        } else if (action == 1) {
+            next.last_checkpoint_name = "Later";
+            save_me_profile_later(dir, next);
+        } else {
+            std::vector<uint8_t> content;
+            set_settings_language(content, "ITA");
+            save_me_settings_later(dir, content);
+        }
+        CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+        CHECK(!me_save_status(dir).pending && !std::filesystem::exists(set.profile + ".undo"));
+        CHECK(boot_me_saves(dir, set.p, set.why) == MeFileState::Good);
+        CHECK(set.p.last_checkpoint_name == next.last_checkpoint_name);
+        CHECK(set.p.chosen_language == (action == 1 ? "INT" : "ITA"));
+    }
+}
+
+TEST(me_vita_ux_unreadable_journal_three_starts) {
+    SaveSet set;
+    const auto& dir = set.root.path;
+    const auto journal = set.profile + ".undo";
+    const std::vector<uint8_t> bytes(200, 7);
+    write_bytes(journal, bytes);
+    write_bytes(journal + ".damaged", {1});
+    refused_read = journal;
+    read_errno = EIO;
+    once = false;
+    me_read_fault = inject_read;
+    for (int start = 1; start <= 3; ++start) {
+        read_count = 0;
+        const auto state = boot_me_saves(dir, set.p, set.why);
+        CHECK(state == MeFileState::Good && !me_save_read_blocked(dir));
+        if (start == 1) {
+            CHECK_EQ(read_count, 2);
+            set.unchanged();
+        }
+        CHECK(!std::filesystem::exists(journal) && read_bytes(journal + ".damaged") == bytes);
+        const bool saved = save_me_profile(dir, set.p, set.why);
+        std::printf("    start %d, saved=%d\n", start, int(saved));
+        CHECK(saved);
+    }
+    me_read_fault = nullptr;
+}
+
+TEST(me_vita_ux_empty_profile_directory_never_reads) {
+    MeProfile p;
+    std::string error;
+    read_count = 0;
+    me_read_fault = [](const char*) { ++read_count; return EIO; };
+    CHECK(load_me_profile_state("", p, error) == MeFileState::Absent);
+    me_read_fault = nullptr;
+    CHECK_EQ(read_count, 0);
+}
+
+TEST(me_vita_ux_journal_read_retry_and_refused_quarantine) {
+    for (bool transient : {true, false}) {
+        SaveSet set;
+        const auto& dir = set.root.path;
+        leave_undo(set);
+        const auto journal = set.profile + ".undo";
+        const auto bytes = read_bytes(journal);
+        refused_read = journal;
+        read_count = 0;
+        read_errno = EIO;
+        once = transient;
+        me_read_fault = inject_read;
+        me_save_step = deny_quarantine;
+        const auto state = boot_me_saves(dir, set.p, set.why);
+        CHECK_EQ(read_count, 2);
+        if (!transient) {
+            CHECK(state == MeFileState::ReadError && me_save_status(dir).pending);
+            CHECK(!save_me_profile(dir, set.p, set.why));
+            CHECK(read_bytes(journal) == bytes);
+        } else {
+            CHECK(state == MeFileState::Good && !me_save_status(dir).pending);
+        }
+        me_read_fault = nullptr;
+        me_save_step = nullptr;
+        CHECK(boot_me_saves(dir, set.p, set.why) == MeFileState::Good);
+        CHECK(!std::filesystem::exists(journal) && !std::filesystem::exists(journal + ".damaged"));
+        set.unchanged();
+    }
+}
+
+TEST(me_vita_ux_pending_offline_never_replays) {
+    SaveSet set;
+    const auto& dir = set.root.path;
+    leave_undo(set);
+    play_me_offline(dir);
+    CHECK(!save_me_profile(dir, set.p, set.why));
+    CHECK(!save_me_vita_options(dir, set.p, set.why));
+    save_me_settings_later(dir, {1});
+    CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+    CHECK(me_save_status(dir).pending && std::filesystem::exists(set.profile + ".undo"));
 }

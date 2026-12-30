@@ -396,6 +396,15 @@ void MeMenus::note_pages() {
         auto* scene = list[i];
         if (!scene || std::any_of(pages_.begin(), pages_.end(), [&](const auto& page) { return page.first == scene; })) continue;
         if (apt::is_a(scene, "TdUIScene_TutorialHUDMessage")) continue;
+        // Option A applies to the entrance as well as the TdMaps rows.
+        // Change only the live scene, leaving Continue and LevelsOpen alone.
+        if (kMeChapterPolicy == MeChapterPolicy::InstalledChaptersOnly && me_vita_settings &&
+            me_vita_settings->installed && apt::is_a(scene, "TdUIScene_MainMenu")) {
+            if (auto* button = ui::find_child(*runtime_, scene, names().make("LoadLevelButton"), true)) {
+                ui::event_call(*runtime_, button, "SetVisibility", {true});
+                runtime_->ops(button).set_enabled(*runtime_, button, true, 0);
+            }
+        }
         pages_.emplace_back(scene, names().str(scene->name));
         notes_.push_back("real menu page open: " + pages_.back().second);
     }

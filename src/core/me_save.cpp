@@ -622,6 +622,19 @@ bool restore_options(const std::string& dir, std::string& error, bool boot = fal
     Bytes bytes;
     State state;
     if (!read(journal, bytes, undo_header + 4 * kSettingsLimit, state)) {
+        if (boot && state == State::ReadError) {
+            // Both opens failed. A previous boot may already have moved the
+            // journal. Never remove its quarantine copy if the name is gone.
+            error.clear();
+#ifdef __vita__
+            SceIoStat st{};
+            if (uint32_t(sceIoGetstat(journal.c_str(), &st)) == sce_errno(ENOENT)) return true;
+#else
+            struct stat st {};
+            if (stat(journal.c_str(), &st) < 0 && errno == ENOENT) return true;
+#endif
+            return discard();
+        }
         if (state == State::Corrupt) return discard();
         if (state != State::Absent) return false;
         error.clear();
@@ -791,6 +804,18 @@ struct CardAwake {
 #endif
 };
 
+// An interrupted panel edit drained the writer before publishing its undo.
+// Retry only that exceptional path. Ordinary checkpoints never touch the card
+// on the game thread, and offline play must leave the journal alone.
+MeSaveStatus before_write(const std::string& dir) {
+    const auto status = me_save_status(dir);
+    if (!status.pending || status.offline) return status;
+    const CardAwake awake;
+    std::string error;
+    check_journal(dir, error);
+    return me_save_status(dir);
+}
+
 // What the game saved last and the card does not have yet, by the path of the file. A reader takes it when the card is
 // too slow to wait for: the older file would send the player back, and the next save would keep that place.
 struct UnwrittenFiles {
@@ -868,7 +893,7 @@ void save_me_profile_later(const std::string& dir, const MeProfile& profile) {
     if (dir.empty() || me_save_status(dir).offline) return;
     MeProfileReceipt refused;
     refused.checkpoint = profile.last_checkpoint_name;
-    if (!me_save_status(dir).can_profile()) {
+    if (!before_write(dir).can_profile()) {
         refused.error = "save read error";
         return report_save(std::move(refused));
     }
@@ -926,7 +951,8 @@ static bool write_settings(const std::string& dir, const std::vector<uint8_t>& b
 }
 
 bool save_me_vita_options(const std::string& dir, const MeProfile& profile, std::string& error) {
-    if (me_save_read_blocked(dir)) return malformed(error, "save read error");
+    const auto status = before_write(dir);
+    if (!status.can_profile() || !status.can_settings()) return malformed(error, "save read error");
     if (!finish_me_profile_saves(kMeSaveLimitMs)) return malformed(error, "the card does not answer");
     std::vector<uint8_t> content;
     if (!me_writable(load_me_settings(dir, content, error))) return false;
@@ -960,7 +986,7 @@ bool save_me_vita_options(const std::string& dir, const MeProfile& profile, std:
 
 void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& content) {
     if (dir.empty()) return;
-    if (!me_save_status(dir).can_settings()) return;
+    if (!before_write(dir).can_settings()) return;
     auto bytes = settings_bytes(content);
     const uint64_t number = me_save_inline ? 0 : unwritten().keep(settings_path(dir), bytes);
     auto write = [dir, number, bytes = std::move(bytes)] {
@@ -1031,7 +1057,7 @@ bool finish_me_profile_saves(unsigned limit_ms) { return CardWriter::shared().wa
 
 bool save_me_profile(const std::string& dir, const MeProfile& profile, std::string& error) {
     error.clear();
-    if (!me_save_status(dir).can_profile()) return malformed(error, "save read error");
+    if (!before_write(dir).can_profile()) return malformed(error, "save read error");
     if (!validate_profile(profile, error)) return false;
     // An older save must not come after this one.
     if (!finish_me_profile_saves(kMeSaveLimitMs)) return malformed(error, "the card does not answer");
