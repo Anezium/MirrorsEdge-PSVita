@@ -9,6 +9,7 @@ All export indices are zero-based. Install lz4 for faster block verification.
 import argparse
 from bisect import bisect_right
 from collections import Counter
+from contextlib import contextmanager, ExitStack
 import csv
 from dataclasses import dataclass
 import hashlib
@@ -16,6 +17,7 @@ import json
 from pathlib import Path
 import struct
 import sys
+import tempfile
 import zlib
 
 try:
@@ -62,6 +64,7 @@ def decode(block, expected):
         out.extend(block[pos:pos+n])
         pos += n
         if pos == len(block):
+            require((token & 15) == 0, "trailing match nibble")
             break
         require(pos+2 <= len(block), "short match")
         distance = int.from_bytes(block[pos:pos+2], "little")
@@ -276,14 +279,22 @@ def verify(root, archive, expected, manifest=None):
         table = 24*n+32*m
         paths = directory[table+8*blocks:]
         members, seen, last = [[] for _ in range(m)], set(), 0
+        ranges = []
         for key, off, count, zero, payload, parent in struct.iter_unpack("<QIHHII", directory[:24*n]):
             name = paths[off:off+count].decode()
             require(paths[off+count:off+count+1] == b"\0" and name in files and name.lower() not in seen and
                     not zero and payload < m and last <= key == path_hash(name) and
                     parent == path_hash(name.rpartition("/")[0]) & 0xffffffff, f"MPK1 entry {name}")
+            ranges.append((off, off+count+1))
             last = key
             seen.add(name.lower())
             members[payload].append(name)
+        # Entries are hash-sorted, strings are written in source order.
+        cursor = 0
+        for begin, stop in sorted(ranges):
+            require(begin == cursor, "MPK1 string table gap or overlap")
+            cursor = stop
+        require(cursor == strings, "MPK1 trailing string table bytes")
         total, next_block, cursor = 0, 0, end
         for i, (off, raw, stored, first, count, codec, flag) in enumerate(
                 struct.iter_unpack("<3QIHBB", directory[24*n:table])):
@@ -338,6 +349,7 @@ def events(file):
             require(count and line == f"#end\t{count}\t{crc:08x}\n".encode() and not file.read(1),
                     "trace CRC, count or trailing bytes")
             return
+        require(line.endswith(b"\n") and b"\r" not in line, "expected LF in trace body")
         count += 1
         crc = zlib.crc32(line, crc)
         fields = line.removesuffix(b"\n").decode().split("\t")
@@ -352,11 +364,46 @@ def events(file):
     raise ValueError("incomplete witness, missing footer")
 
 
+@contextmanager
+def outputs(paths, *, exclusive=False):
+    """Stage beside each destination. Publish the summary last as the completion marker."""
+    with ExitStack() as rollback, ExitStack() as cleanup:
+        if not exclusive:
+            # A failed rerun must invalidate the previous ledgers at this prefix.
+            for path in paths:
+                rollback.callback(path.unlink, missing_ok=True)
+        with ExitStack() as streams:
+            files = []
+            for path in paths:
+                file = streams.enter_context(tempfile.NamedTemporaryFile(
+                    mode="w", dir=path.parent, suffix=".tmp", encoding="utf-8", newline="", delete=False))
+                cleanup.callback(Path(file.name).unlink, missing_ok=True)
+                files.append(file)
+            yield files
+        if not exclusive:
+            paths[-1].unlink(missing_ok=True)
+        for file, path in zip(files, paths):
+            if exclusive:
+                # Preserve --manifest's create-only contract even across concurrent runs.
+                path.hardlink_to(file.name)
+                rollback.callback(path.unlink, missing_ok=True)
+            else:
+                Path(file.name).replace(path)
+        rollback.pop_all()
+
+
 def trace(root, source, out):
+    paths = [Path(str(out)+suffix) for suffix in (".spans.tsv", ".classes.tsv", ".json")]
+    require(all(p.resolve() != source.resolve() for p in paths), "trace output aliases source")
+    with outputs(paths) as files:
+        return write_trace(root, source, out, *files)
+
+
+def write_trace(root, source, out, log, classes, report):
     root = root.resolve(strict=True)
     packages, totals, layers, callers, paths = {}, Counter(), Counter(), Counter(), {}
     hits = reads = 0
-    with source.open("rb") as file, Path(str(out)+".spans.tsv").open("w", encoding="utf-8", newline="") as log:
+    with source.open("rb") as file:
         ledger = csv.writer(log, delimiter="\t", lineterminator="\n")
         ledger.writerow(("order", "logical_path", "caller_tag", "layer", "backing", "frame", "thread_role",
                          "class", "export_index", "offset", "size", "classification"))
@@ -389,15 +436,14 @@ def trace(root, source, out):
                         print(f"RED {TAIL}: {label} caller={tag} layer={layer} class={span.cls} "
                               f"export={span.index} offset={span.offset} size={span.size}", file=sys.stderr)
     require(reads, "no UPK reads in trace")
-    with Path(str(out)+".classes.tsv").open("w", encoding="utf-8", newline="") as file:
-        writer = csv.writer(file, delimiter="\t", lineterminator="\n")
-        writer.writerow(("layer", "caller_tag", "class", "classification", "bytes"))
-        for key, n in sorted(totals.items()):
-            writer.writerow((*key, n))
+    writer = csv.writer(classes, delimiter="\t", lineterminator="\n")
+    writer.writerow(("layer", "caller_tag", "class", "classification", "bytes"))
+    for key, n in sorted(totals.items()):
+        writer.writerow((*key, n))
     summary = dict(events=sum(layers.values()), layers=layers, callers=callers, upk_reads=reads,
                    tail_hits=hits, trace_sha256=sha256(source),
                    packages={p.relative_to(root).as_posix(): obj.sha256 for p, obj in packages.items()})
-    Path(str(out)+".json").write_text(json.dumps(summary, indent=2, sort_keys=True)+"\n", encoding="utf-8")
+    report.write(json.dumps(summary, indent=2, sort_keys=True)+"\n")
     print(f"{reads} UPK events, {len(packages)} packages, {hits} forbidden spans in {out}.spans.tsv")
     return int(bool(hits))
 
@@ -419,7 +465,7 @@ def main(argv=None):
         if args.action == "trace":
             return trace(args.root, args.source, args.out)
         if args.manifest:
-            with args.manifest.open("x", encoding="utf-8", newline="") as file:
+            with outputs([args.manifest], exclusive=True) as (file,):
                 writer = csv.writer(file, delimiter="\t", lineterminator="\n")
                 writer.writerow(("path", "bytes", "loose_sha256", "packed_sha256", "payload", "stored"))
                 result = verify(args.root, args.archive, args.sha256, writer)
