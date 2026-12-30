@@ -1,6 +1,7 @@
 // A key or a stick goes to the scenes, and there to the widgets whose present states understand it. What a key means
 // for a class of widgets in a state is in the player's configuration: WidgetInputAliases of Engine.UIInputConfiguration.
 #include "core/ui/base.h"
+#include "core/ui/vita_options.h"
 
 #include <algorithm>
 #include <cmath>
@@ -222,6 +223,7 @@ bool scene_input(Runtime& r, Object* scene, InputEvent event) {
     if (mode == None) return false;
     if (!accepts(r, scene, event.player)) return mode != MatchingOnly;
     set_number(scene, "LastPlayerIndex", event.player);
+    if (vita_options_key(r, scene, event)) return true;
     bool used = false;
     auto& keys = input_of(r).subscribed[scene];
     if (const auto entry = keys.find(id_of(event.key)); entry != keys.end()) {
@@ -326,7 +328,7 @@ bool button_key(Runtime& r, Object* o, const InputEvent& event) {
     if (!active_state(o, t.pressed, event.player)) return true;
     r.sound(r.world.get_name(o, "ClickedCue"), event.player);
     bool used = false;
-    if (!delegate_call(r, o, "OnClicked", {o, event.player}, &used) || !used)
+    if (!open_vita_options(r, o) && (!delegate_call(r, o, "OnClicked", {o, event.player}, &used) || !used))
         r.fire(o, "Engine.UIEvent_OnClick", event.player, o);
     deactivate_class(r, o, t.pressed, event.player);
     return true;

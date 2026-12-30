@@ -7,8 +7,10 @@
 #include <string_view>
 
 #include "core/instance.h"
+#include "core/package.h"
 #include "core/ui/base.h"
 #include "core/ui/data.h"
+#include "core/ui/widget_objects.h"
 #include "core/me_menus.h"
 #include "core/me_title.h"
 #include "temp_dir.h"
@@ -145,7 +147,8 @@ struct RetailTitle {
     RetailTitle(const std::string& data, const std::string& menus, uint32_t installed)
         : title(data, {data + "/plain", menus}, "INT"), ui(start(installed)) {}
     ui::Runtime& start(uint32_t installed) {
-        panel.bind(&profile, dir.path, {MeHudLanguage::INT});
+        profile.language = MeHudLanguage::INT;
+        panel.bind(&profile, dir.path, {MeHudLanguage::INT, MeHudLanguage::FRA});
         panel.installed = installed;
         me_vita_settings = &panel;
         title.start(&profile, dir.path);
@@ -187,6 +190,73 @@ struct RetailTitle {
 };
 }
 
+TEST(me_native_vita_options) {
+    const char* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    const char* menus = std::getenv("ME_MENUS_PACKAGES");
+    if (!data || !menus) return amrtest::skip("ME_CAMPAIGN_DATA_ROOT or ME_MENUS_PACKAGES unset");
+    RetailTitle menu(data, menus, 0x7ff);
+    menu.ui.resize(960, 544);
+    menu.main_menu();
+    using P = MeMenuPad;
+    auto& rt = menu.ui;
+    const auto child = [&](const char* name) { return ui::find_child(rt, menu.scene(), names().make(name), true); };
+    const auto markup = [&](const char* name) {
+        const auto text = apt::property(child(name), "DataSource").field("MarkupString");
+        return text.data ? str_get(text.as<ScriptArray>(PropKind::Str)) : std::string();
+    };
+    CHECK(child("LoadLevelButton") && ui::enabled(rt, child("LoadLevelButton"), 0, true));
+    menu.press(P::Left);
+    menu.press(P::Left);
+    CHECK(menu.focus("GamepadButton"));
+    menu.press(P::Up);
+    CHECK(menu.focus("VitaSettingsButton"));
+    if (!menu.focus("VitaSettingsButton")) return;
+    menu.press(P::Down);
+    CHECK(menu.focus("GamepadButton"));
+    menu.press(P::Up);
+    menu.press(P::Cross);
+    CHECK(menu.title.menus().blocks_gameplay_input());
+    CHECK(apt::is_a(menu.scene(), "TdUIScene_OptionMenu"));
+    CHECK(markup("TitleLabel") == "PS VITA");
+    CHECK(menu.focus("DifficultyLabel"));
+    CHECK(markup("DescriptionLabel").find("30 FPS") != std::string::npos);
+    CHECK(markup("DifficultyLabel") == "FRAME RATE");
+    CHECK(markup("SubtitlesLabel") == "GRIP L2/R2");
+    CHECK(markup("UnitLabel") == "LANGUAGE");
+    CHECK(markup("ReticuleLabel") == "CHECK FOR UPDATES");
+    menu.press(P::Up);
+    CHECK(menu.focus("ReticuleLabel"));
+    menu.press(P::Down);
+    CHECK(menu.focus("DifficultyLabel"));
+    menu.press(P::Right);
+    menu.press(P::Down);
+    CHECK(markup("DescriptionLabel").find("rear touch") != std::string::npos);
+    menu.press(P::Left);
+    menu.press(P::Down);
+    CHECK(menu.focus("UnitLabel"));
+    menu.press(P::Right);
+    menu.press(P::Down);
+    menu.press(P::Right);
+    CHECK(!menu.profile.grip_rear_touch && menu.profile.perf_mode == MePerfMode::Quality30);
+    menu.press(P::Circle);
+    CHECK(menu.focus("VitaSettingsButton"));
+    CHECK(menu.profile.language == MeHudLanguage::INT && menu.profile.check_updates);
+    CHECK(!menu.profile.grip_rear_touch && menu.profile.perf_mode == MePerfMode::Quality30);
+    menu.press(P::Cross);
+    for (auto k : {P::Right, P::Down, P::Right, P::Down, P::Left, P::Down, P::Left}) menu.press(k, 12);
+    menu.press(P::Cross);
+    CHECK(menu.focus("VitaSettingsButton"));
+    CHECK(menu.profile.grip_rear_touch && menu.profile.perf_mode == MePerfMode::Performance60);
+    CHECK(menu.profile.language == MeHudLanguage::FRA && !menu.profile.check_updates);
+    CHECK(load_me_language(menu.dir.path) == "FRA" && !load_me_updates(menu.dir.path));
+    MeProfile saved;
+    std::string error;
+    CHECK(boot_me_saves(menu.dir.path, saved, error) == MeFileState::Good);
+    CHECK(saved.grip_rear_touch && saved.perf_mode == MePerfMode::Performance60 && !saved.check_updates);
+    CHECK(std::filesystem::exists(me_profile_path(menu.dir.path)) &&
+          std::filesystem::file_size(me_profile_path(menu.dir.path)) == 144);
+}
+
 TEST(me_grip_retail_buttons) {
     const char* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
     const char* menus = std::getenv("ME_MENUS_PACKAGES");
@@ -204,8 +274,8 @@ TEST(me_grip_retail_buttons) {
     using P = MeMenuPad;
     for (bool grip : {false, true}) {
         if (grip) {
-            for (auto key : {P::Select, P::Up, P::Up, P::Cross, P::Circle}) menu.press(key, 5);
-            CHECK(menu.profile.grip_rear_touch && !menu.panel.open);
+            for (auto key : {P::Up, P::Cross, P::Down, P::Right, P::Cross, P::Down}) menu.press(key, 35);
+            CHECK(menu.profile.grip_rear_touch && !menu.panel.page);
         }
         auto* store = menu.title.menus().store("StringAliasBindings");
         CHECK(store);
@@ -342,5 +412,245 @@ TEST(me_vita_ux_retail_settings_read_error) {
         CHECK(finish_me_profile_saves(kMeSaveLimitMs));
         CHECK(std::filesystem::exists(me_profile_path(menu.dir.path)));
         CHECK((bytes() == before) == fail);
+    }
+}
+
+namespace {
+using MenuKey = MeMenuPad;
+
+bool enter_options(RetailTitle& menu) {
+    menu.main_menu();
+    menu.press(MenuKey::Left, 30);
+    menu.press(MenuKey::Left, 30);
+    CHECK(menu.focus("GamepadButton"));
+    menu.press(MenuKey::Up, 15);
+    CHECK(menu.focus("VitaSettingsButton"));
+    return menu.focus("VitaSettingsButton");
+}
+
+std::string value(RetailTitle& menu, const char* name) {
+    auto* widget = ui::find_child(menu.ui, menu.scene(), names().make(name), true);
+    auto* text = widget ? menu.ui.world.get_object(widget, "StringRenderComponent") : nullptr;
+    return text ? ui::text_of(menu.ui, text, true) : "";
+}
+
+std::string file_contents(const std::string& path) {
+    std::ifstream input(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(input), {}};
+}
+}  // namespace
+
+// Keep the Issue 7 case names so the same suite exercises the replacement UI.
+TEST(me_vita_ux_localized_overlay) {
+    const char* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    const char* menus = std::getenv("ME_MENUS_PACKAGES");
+    if (!data || !menus) return amrtest::skip("ME_CAMPAIGN_DATA_ROOT or ME_MENUS_PACKAGES unset");
+    RetailTitle menu(data, menus, 0);
+    if (!enter_options(menu)) return;
+    auto& settings = menu.panel;
+    settings.languages.clear();
+    for (int i = 0; i < kMeLanguages; ++i) settings.languages.push_back(MeHudLanguage(i));
+    for (int i = 0; i < kMeLanguages; ++i) {
+        menu.profile.language = MeHudLanguage(i);
+        menu.press(MenuKey::Cross);
+        CHECK(settings.page && menu.scene() == settings.page);
+        if (!settings.page) return;
+        CHECK(value(menu, "TitleLabel") == "PS VITA");
+        CHECK(value(menu, "SubtitlesLabel").find("L2/R2") != std::string::npos);
+        for (const char* name : {"DifficultyLabel", "SubtitlesLabel", "UnitLabel", "ReticuleLabel"}) {
+            CHECK(menu.focus(name));
+            CHECK(!value(menu, name).empty() && !value(menu, "DescriptionLabel").empty());
+            menu.press(MenuKey::Down, 10);
+        }
+        menu.press(MenuKey::Down, 10);
+        menu.press(MenuKey::Down, 10);
+        CHECK(menu.focus("UnitLabel"));
+        const auto initial = value(menu, "UnitOption");
+        CHECK(!initial.empty());
+        for (int j = 1; j <= kMeLanguages; ++j) {
+            menu.press(MenuKey::Right, 12);
+            CHECK(!value(menu, "UnitOption").empty());
+            CHECK((value(menu, "UnitOption") == initial) == (j == kMeLanguages));
+        }
+        menu.press(MenuKey::Circle);
+        menu.title.menus().give_back();
+        CHECK(!settings.page && !menu.title.menus().store("VitaOptions"));
+    }
+}
+
+TEST(me_vita_ux_modal) {
+    const char* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    const char* menus = std::getenv("ME_MENUS_PACKAGES");
+    if (!data || !menus) return amrtest::skip("ME_CAMPAIGN_DATA_ROOT or ME_MENUS_PACKAGES unset");
+    RetailTitle menu(data, menus, 0);
+    if (!enter_options(menu)) return;
+    const auto path = me_profile_path(menu.dir.path);
+    const auto file = menu.dir.path + "/settings.sav";
+    std::string error;
+    menu.profile.chosen_language = "INT";
+    CHECK(save_me_vita_options(menu.dir.path, menu.profile, error));
+    const auto profile = file_contents(path), settings = file_contents(file);
+    CHECK(profile.size() == 144 && !settings.empty());
+    menu.press(MenuKey::Cross);
+    menu.press(MenuKey::Down);
+    menu.press(MenuKey::Right);
+    CHECK(value(menu, "SubtitlesOptionButton") == "ON");
+    me_save_step = [](const char* stage) { return std::string_view(stage) != "rename-primary"; };
+    menu.press(MenuKey::Cross);
+    me_save_step = nullptr;
+    CHECK(menu.panel.page && !menu.profile.grip_rear_touch);
+    CHECK(value(menu, "DescriptionLabel") == "Save failed");
+    CHECK(file_contents(path) == profile && file_contents(file) == settings);
+    menu.press(MenuKey::Cross);
+    CHECK(!menu.panel.page && menu.profile.grip_rear_touch);
+    CHECK(file_contents(path) == profile && file_contents(file) != settings);
+    for (const auto& corrupt : {file, file + ".bak"}) std::ofstream(corrupt, std::ios::binary) << "bad";
+    CHECK(boot_me_saves(menu.dir.path, menu.profile, error) == MeFileState::Good);
+    CHECK(me_save_read_blocked(menu.dir.path));
+    CHECK(me_use_retail_title(false, false, false, !me_save_status(menu.dir.path).can_profile(), true));
+    menu.profile.language = MeHudLanguage::INT;
+    menu.press(MenuKey::Cross);
+    CHECK(value(menu, "DescriptionLabel") == "Save read error");
+    menu.press(MenuKey::Right);
+    menu.press(MenuKey::Cross);
+    CHECK(menu.panel.page && menu.profile.perf_mode == MePerfMode::Quality30);
+    CHECK(value(menu, "DescriptionLabel") == "Save read error");
+    CHECK(file_contents(path) == profile && file_contents(file) == "bad" && file_contents(file + ".bak") == "bad");
+    menu.press(MenuKey::Circle);
+    CHECK(!menu.panel.page);
+}
+
+TEST(me_vita_ux_scene_and_film) {
+    const char* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    const char* menus = std::getenv("ME_MENUS_PACKAGES");
+    if (!data || !menus) return amrtest::skip("ME_CAMPAIGN_DATA_ROOT or ME_MENUS_PACKAGES unset");
+    RetailTitle menu(data, menus, 0);
+    menu.main_menu();
+    std::string why;
+    CHECK(menu.title.menus().open("TdUI_InGame.TdSPPause", why));
+    menu.press(0);
+    menu.press(MenuKey::Down);
+    menu.press(MenuKey::Cross);
+    CHECK(apt::is_a(menu.scene(), "TdUIScene_PauseOptions") && menu.title.menus().blocks_gameplay_input());
+    menu.press(MenuKey::Up);
+    CHECK(menu.focus("VitaSettingsButton"));
+    menu.press(MenuKey::Cross);
+    CHECK(menu.panel.page && menu.panel.language_locked && menu.title.menus().blocks_gameplay_input());
+    if (!menu.panel.page) return;
+    CHECK(value(menu, "UnitOption") == "Title menu only");
+    auto* language = ui::find_child(menu.ui, menu.scene(), names().make("UnitOption"), true);
+    CHECK(language && !ui::enabled(menu.ui, language, 0, true));
+    menu.press(MenuKey::Down);
+    menu.press(MenuKey::Down);
+    CHECK(menu.focus("ReticuleLabel"));
+    menu.press(MenuKey::Right);
+    menu.press(MenuKey::Cross);
+    CHECK(menu.profile.language == MeHudLanguage::INT && menu.profile.chosen_language.empty());
+    CHECK(!menu.profile.check_updates && !menu.panel.page && menu.focus("VitaSettingsButton"));
+}
+
+TEST(me_vita_ux_capture_releases_held_key) {
+    const char* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    const char* menus = std::getenv("ME_MENUS_PACKAGES");
+    if (!data || !menus) return amrtest::skip("ME_CAMPAIGN_DATA_ROOT or ME_MENUS_PACKAGES unset");
+    RetailTitle menu(data, menus, 0);
+    if (!enter_options(menu)) return;
+    auto& client = menu.title.menus();
+    menu.press(MenuKey::Select);
+    CHECK(!menu.panel.page && menu.focus("VitaSettingsButton"));
+    for (int i = 0; i < 10; ++i) menu.title.frame({MenuKey::Cross});
+    CHECK(!menu.panel.page && (client.taken() & MenuKey::Cross));
+    menu.press(0);
+    CHECK(menu.panel.page && !client.taken());
+    menu.press(MenuKey::Circle);
+    CHECK(!menu.panel.page && !client.taken() && menu.focus("VitaSettingsButton"));
+}
+
+TEST(me_native_vita_recovery) {
+    const char* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    const char* menus = std::getenv("ME_MENUS_PACKAGES");
+    if (!data || !menus) return amrtest::skip("ME_CAMPAIGN_DATA_ROOT or ME_MENUS_PACKAGES unset");
+    RetailTitle menu(data, menus, 0);
+    std::string error;
+    menu.profile.chosen_language = "INT";
+    CHECK(save_me_vita_options(menu.dir.path, menu.profile, error));
+    const auto file = menu.dir.path + "/settings.sav";
+    std::filesystem::copy_file(file, file + ".bak", std::filesystem::copy_options::overwrite_existing);
+    std::ofstream(file, std::ios::binary) << "bad";
+    CHECK(boot_me_saves(menu.dir.path, menu.profile, error) == MeFileState::Good);
+    CHECK(me_save_status(menu.dir.path).recovered && file_contents(file + ".damaged") == "bad");
+    menu.panel.bind(&menu.profile, menu.dir.path, {});
+    CHECK(!menu.panel.notice.empty() && !menu.panel.show_notice);
+    menu.main_menu();
+    CHECK(menu.panel.show_notice);
+    menu.press(0, 300);
+    CHECK(!menu.panel.show_notice);
+    for (auto k : {MenuKey::Left, MenuKey::Left, MenuKey::Up, MenuKey::Cross}) menu.press(k);
+    CHECK(menu.panel.page && !value(menu, "UnitOption").empty());
+    menu.press(MenuKey::Circle);
+    CHECK(!menu.panel.show_notice && !menu.panel.page);
+}
+
+TEST(me_native_vita_cycles) {
+    const char* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    const char* menus = std::getenv("ME_MENUS_PACKAGES");
+    if (!data || !menus) return amrtest::skip("ME_CAMPAIGN_DATA_ROOT or ME_MENUS_PACKAGES unset");
+    RetailTitle menu(data, menus, 0);
+    if (!enter_options(menu)) return;
+    auto& client = menu.title.menus();
+    const auto close = [&] {
+        menu.press(MenuKey::Circle, 40);
+        client.give_back();
+        CHECK(!menu.panel.page && !client.store("VitaOptions"));
+        CHECK(menu.ui.impl().closed.empty());
+    };
+    for (int i = 0; i < 10; ++i) {
+        CHECK(menu.focus("VitaSettingsButton"));
+        menu.press(MenuKey::Cross, 40);
+        CHECK(menu.panel.page && value(menu, "TitleLabel") == "PS VITA");
+        CHECK(value(menu, "DifficultyOptionButton") == "30 FPS");
+        const auto created = [&] {
+            size_t count = 0;
+            menu.ui.vm.visit_created([&](const Object&) { ++count; });
+            return count;
+        };
+        const auto objects = created();
+        const auto reads = package_disk_reads();
+        menu.press(0, 120);
+        CHECK_EQ(created(), objects);
+        CHECK_EQ(package_disk_reads(), reads);
+        menu.press(MenuKey::Right, 12);
+        CHECK(value(menu, "DifficultyOptionButton") == "60 FPS (Unlocked)");
+        close();
+        menu.press(MenuKey::Down, 12);
+        menu.press(MenuKey::Down, 12);
+        CHECK(menu.focus("VideoButton"));
+        menu.press(MenuKey::Cross, 40);
+        CHECK(apt::is_a(menu.scene(), "TdUIScene_VideoSettings"));
+        CHECK(value(menu, "TitleLabel") != "PS VITA");
+        close();
+        menu.press(MenuKey::Up, 12);
+        menu.press(MenuKey::Up, 12);
+        menu.press(MenuKey::Up, 12);
+        CHECK(menu.focus("GameSettingsButton"));
+        menu.press(MenuKey::Cross, 40);
+        CHECK(apt::is_a(menu.scene(), "TdUIScene_GameSettings"));
+        CHECK(value(menu, "DifficultyLabel") == "DIFFICULTY LEVEL");
+        CHECK(value(menu, "TitleLabel") == "GAME SETTINGS");
+        close();
+        menu.press(MenuKey::Up, 12);
+        CHECK(menu.focus("ControlsButton"));
+        menu.press(MenuKey::Cross, 40);
+        CHECK(apt::is_a(menu.scene(), "TdUIScene_ControlsSettings"));
+        CHECK(value(menu, "TitleLabel") == "CONTROLS");
+        close();
+        menu.press(MenuKey::Down, 12);
+        menu.press(MenuKey::Down, 12);
+        size_t retained = 0;
+        menu.ui.vm.visit_created([&](const Object& o) {
+            if (o.name == names().make("VitaOptions") || o.name == names().make("TdGameSettings")) ++retained;
+        });
+        std::printf("cycle %d retained=%u\n", i + 1, unsigned(retained));
+        CHECK_EQ(retained, 0u);
     }
 }

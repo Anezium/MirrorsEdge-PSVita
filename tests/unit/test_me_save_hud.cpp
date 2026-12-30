@@ -1216,129 +1216,11 @@ TEST(me_grip_saved_only_in_settings) {
     player.grip_rear_touch = true;
     CHECK(boot_me_saves(root.path, player, why) == MeFileState::Good);
     CHECK(me_save_status(root.path).settings_locked && !player.grip_rear_touch);
-    MeVitaSettings panel;
-    panel.bind(&player, root.path, {player.language});
-    for (auto key : {MeMenuPad::Select, MeMenuPad::Up, MeMenuPad::Up, MeMenuPad::Cross}) {
-        panel.input("TdMainMenu", false, {});
-        CHECK(panel.input("TdMainMenu", false, {key}));
-    }
-    CHECK(panel.failed && !player.grip_rear_touch);
+    auto next = player;
+    next.grip_rear_touch = true;
+    CHECK(!save_me_vita_options(root.path, next, why));
+    CHECK(!player.grip_rear_touch);
     CHECK(read_bytes(settings) == corrupt && read_bytes(me_profile_path(root.path)) == bytes);
-}
-
-TEST(me_vita_ux_localized_overlay) {
-    for (int i = 0; i < kMeLanguages; ++i) {
-        auto profile = default_me_profile();
-        profile.language = MeHudLanguage(i);
-        MeVitaSettings panel;
-        panel.bind(&profile, "", {profile.language});
-        CHECK(panel.badge.find(U"[SELECT] ") == 0);
-        for (int id = int(MeText::NewGame); id < int(MeText::Count); ++id) {
-            const auto line = me_letters(me_text(MeText(id), profile.language));
-            CHECK(!line.empty());
-            for (auto c : line) CHECK(me_has_glyph(c));
-        }
-        ui::UiBatches out;
-        out.vertices.reserve(vita::MeUiGxm::kQuads * 4);
-        out.batches.reserve(128);
-        const auto* bank = out.vertices.data();
-        vita::stage_settings(out, panel);
-        CHECK(out.vertices.size() / 4 < vita::MeUiGxm::kQuads - 780);
-        CHECK(panel.labels[3].find(U"L2/R2") != std::u32string::npos);
-        for (bool grip : {false, true}) {
-            profile.grip_rear_touch = grip;
-            profile.perf_mode = grip ? MePerfMode::Performance60 : MePerfMode::Quality30;
-            panel.bind(&profile, "", {profile.language});
-            CHECK(panel.input(grip ? "TdSPPause" : "TdMainMenu", false, {MeMenuPad::Select}));
-            panel.failed = true;
-            CHECK(panel.values[3] == me_letters(me_text(grip ? MeText::On : MeText::Off, profile.language)));
-            CHECK(panel.title.size() * 18 <= 600 && panel.failure.size() * 12 <= 600);
-            for (int row = 0; row <= panel.back; ++row) {
-                panel.row = row;
-                const size_t value = row == panel.back ? 0 : panel.values[row].size();
-                CHECK((panel.labels[row].size() + 1 + value) * 12 <= 600);
-                vita::stage_settings(out, panel);
-                CHECK(out.vertices.data() == bank);
-                CHECK(out.batches.size() == 1 && out.batches.front().quads > 4);
-                CHECK(out.vertices.size() == out.batches.front().quads * 4);
-                CHECK(out.vertices.size() <= vita::MeUiGxm::kQuads * 4);
-                for (const auto& v : out.vertices)
-                    CHECK(v.x >= 0 && v.x <= 960 && v.y >= 0 && v.y <= 544);
-            }
-        }
-    }
-}
-
-TEST(me_vita_ux_modal) {
-    using P = MeMenuPad;
-    for (const char* scene : {"TdMainMenu", "TdSPPause", "TdTutorialPause"}) {
-        amrtest::TempDir root("me-panel-XXXXXX");
-        auto profile = default_me_profile();
-        profile.language = MeHudLanguage::INT;
-        const auto mode = profile.perf_mode;
-        const auto updates = profile.check_updates;
-        MeVitaSettings panel;
-        panel.bind(&profile, root.path, {MeHudLanguage::INT, MeHudLanguage::FRA});
-        CHECK(!panel.input("", false, {P::Select}));
-        CHECK(!panel.input(scene, true, {P::Select}));
-        CHECK(!panel.input("TdPauseOptions", false, {}));
-        CHECK(!panel.visible);
-        CHECK(panel.input(scene, false, {P::Select | P::Cross}));
-        CHECK(panel.open && panel.visible);
-        CHECK(panel.input(scene, false, {P::Select}));
-        CHECK(panel.open && profile.perf_mode == mode);
-        auto tap = [&](uint32_t button) {
-            CHECK(panel.input(scene, false, {}));
-            CHECK(panel.input(scene, false, {button}));
-        };
-        tap(P::Right);
-        CHECK(profile.perf_mode != mode);
-        MeProfile read;
-        std::string why;
-        CHECK(load_me_profile(root.path, read, why) && read.perf_mode == profile.perf_mode);
-        tap(P::Down);
-        tap(P::Left);
-        if (std::string(scene) == "TdMainMenu") {
-            CHECK(profile.language == MeHudLanguage::FRA && load_me_language(root.path) == "FRA");
-        } else {
-            CHECK(profile.language == MeHudLanguage::INT && load_me_language(root.path).empty());
-            CHECK(panel.values[1] == me_letters("Main menu only"));
-        }
-        tap(P::Down);
-        tap(P::Cross);
-        CHECK(profile.check_updates != updates && load_me_updates(root.path) == profile.check_updates);
-        tap(P::Down);
-        CHECK_EQ(panel.row, 3);
-        tap(P::Cross);
-        CHECK(profile.grip_rear_touch && !panel.failed && panel.open);
-        CHECK(panel.values[3] == me_letters(me_text(MeText::On, profile.language)));
-        vita::read_menu_settings(read, root.path);
-        CHECK(read.grip_rear_touch && read.check_updates == profile.check_updates);
-        tap(P::Left);
-        CHECK(!profile.grip_rear_touch);
-        tap(P::Right);
-        CHECK(profile.grip_rear_touch);
-        tap(P::Down);
-        tap(P::Down);
-        CHECK_EQ(panel.row, 0);
-        tap(P::Select);
-        CHECK(!panel.open && !panel.failed);
-        CHECK(panel.input(scene, false, {P::Cross}));
-        panel.input(scene, false, {});
-        CHECK(!panel.input(scene, false, {P::Down}));
-        panel.input(scene, false, {});
-        CHECK(panel.input(scene, false, {P::Select}));
-        tap(P::Up);
-        CHECK_EQ(panel.row, 4);
-        tap(P::Cross);
-        CHECK(!panel.open);
-        panel.bind(&profile, me_profile_path(root.path) + "/bad", {profile.language});
-        CHECK(panel.input(scene, false, {P::Select}));
-        tap(P::Right);
-        CHECK(panel.failed && profile.perf_mode == read.perf_mode);
-        tap(P::Circle);
-        CHECK(!panel.open);
-    }
 }
 
 TEST(me_vita_ux_all_text_is_utf8) {
@@ -1366,18 +1248,6 @@ TEST(me_vita_ux_all_text_is_utf8) {
     }
 }
 
-TEST(me_vita_ux_scene_and_film) {
-    MeProfile profile;
-    MeVitaSettings panel;
-    panel.bind(&profile, "", {});
-    CHECK(panel.input("TdMainMenu", false, {MeMenuPad::Select}));
-    CHECK(panel.input("TdMainMenu", false, {MeMenuPad::Cross}));
-    CHECK(!panel.input("Other", false, {}));
-    CHECK(!panel.open && !panel.visible);
-    CHECK(!panel.input("TdMainMenu", true, {}));
-    CHECK(!panel.visible);
-}
-
 TEST(me_vita_ux_damaged_settings_cannot_commit_profile) {
     amrtest::TempDir root("me-pair-XXXXXX");
     MeProfile p;
@@ -1391,23 +1261,6 @@ TEST(me_vita_ux_damaged_settings_cannot_commit_profile) {
     CHECK(!save_me_vita_options(root.path, p, why));
     CHECK(read_bytes(me_profile_path(root.path)) == before);
     CHECK(read_bytes(settings) == std::vector<uint8_t>({1, 2, 3}));
-}
-
-TEST(me_vita_ux_capture_releases_held_key) {
-    MeProfile profile;
-    MeVitaSettings panel;
-    panel.bind(&profile, "", {});
-    uint32_t down = MeMenuPad::Cross, taken = 0, released = 0;
-    auto capture = [&](uint32_t pad) {
-        return panel.capture("TdMainMenu", false, {pad}, down, taken, [&](uint32_t bits) { released = bits; });
-    };
-    CHECK(capture(MeMenuPad::Select));
-    CHECK(!down && taken == MeMenuPad::Select && released == MeMenuPad::Cross);
-    released = 0;
-    CHECK(capture(MeMenuPad::Down));
-    CHECK(!down && taken == MeMenuPad::Down && !released);
-    CHECK(!panel.input("TdSPPause", false, {}));
-    CHECK(!panel.open);
 }
 
 namespace {

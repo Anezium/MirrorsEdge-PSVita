@@ -99,36 +99,16 @@ constexpr bool recover_chapter_failure(bool ok, bool live_chapter, bool automate
 // Owned by the Vita application. No hook in host simulations or direct QA boots.
 struct MeVitaSettings {
     void bind(MeProfile* player, const std::string& dir, std::vector<MeHudLanguage> languages);
-    bool input(std::string_view scene, bool film, const MeMenuPad& pad);
-    // Clear the retail key state once, including any press that predates SELECT.
-    template<class Release>
-    bool capture(std::string_view scene, bool film, const MeMenuPad& pad,
-                 uint32_t& down, uint32_t& taken, Release release) {
-        if (!input(scene, film, pad)) return false;
-        const auto held = std::exchange(down, 0u);
-        taken = pad.buttons;
-        if (held) release(held);
-        return true;
-    }
-    void scene_changed(std::string_view scene, bool film);
     uint32_t installed = 0;
+    bool show_notice = false;
     float notice_seconds = 0.f;
     std::u32string notice;
-    bool language_locked = false;
     MeProfile* profile = nullptr;
-    bool visible = false, open = false, failed = false;
-    int row = 0;
-    // UTF-8 conversion happens only on binding and explicit edits.
-    static constexpr int back = 4;
-    std::u32string badge, title, labels[back + 1], values[back], failure;
-private:
-    void refresh();
-    std::string directory_;
-    std::vector<MeHudLanguage> languages_;
-    std::u32string other_language_label_;
-    int page_ = 0;
-    uint32_t previous_ = 0;
-    bool releasing_ = false;
+    std::string directory;
+    std::vector<MeHudLanguage> languages;
+    // The active copy owns all widget pointers. Never retain one across a close.
+    Object* page = nullptr;
+    bool language_locked = false;
 };
 inline MeVitaSettings* me_vita_settings = nullptr;
 

@@ -11,8 +11,8 @@ namespace amr {
 
 // FRA and INT are bytes of profile.sav, never reorder them. The others are only for the running game: the file
 // keeps INT for them, and settings.sav the name.
-enum class MeHudLanguage : uint8_t { FRA = 0, INT = 1, DEU, ESN, ITA, POL, RUS, CZE, HUN, POR };
-constexpr int kMeLanguages = 10;
+enum class MeHudLanguage : uint8_t { FRA = 0, INT = 1, DEU, ESN, ITA, POL, RUS, CZE, HUN, POR, JPN };
+constexpr int kMeLanguages = 11;
 
 const char* me_language_code(MeHudLanguage language);  // "FRA"
 bool me_language_for_code(const std::string& code, MeHudLanguage& out);

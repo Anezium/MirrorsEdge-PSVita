@@ -59,7 +59,7 @@ bool MeUiGxm::init(const std::string& pack) {
     error_.clear();
     if (!pack_.open(pack, &error_)) return false;
     if (me_vita_settings && !words_) {
-        // Reserve once while opening the menu. SELECT and navigation need no growth.
+        // Reserve once while opening the menu. The recovery toast and navigation need no growth.
         staged_.vertices.reserve(kQuads * 4);
         staged_.batches.reserve(128);
         draws_.reserve(128);
@@ -114,13 +114,8 @@ void MeUiGxm::close() {
     pack_.close();
 }
 
-// One plain-colour batch, using the same ten-language face as the emergency HUD.
-// The modal replaces the picture only. Retail scenes and focus stay intact.
-void stage_settings(ui::UiBatches& out, const MeVitaSettings& panel) {
-    if (panel.open) {
-        out.vertices.clear();
-        out.batches.clear();
-    }
+// Only the boot recovery toast is drawn over the title.
+static void recovery_notice(ui::UiBatches& out, const MeVitaSettings& panel) {
     ui::UiBatch batch;
     batch.first = uint32_t(out.vertices.size() / 4);
     auto rect = [&](int x, int y, int w, int h, uint32_t color) {
@@ -143,37 +138,16 @@ void stage_settings(ui::UiBatches& out, const MeVitaSettings& panel) {
             x += 6 * scale;
         }
     };
-    constexpr uint32_t white = 0xffffffff, red = 0xc51e32ff, dark = 0x18202aff;
-    if (!panel.open) {
-        const int half = int(panel.badge.size()) * 6;
-        rect(468 - half, 507, 24 + 2 * half, 28, 0x101821df);
-        line(480 - half, 510, panel.badge, 2, white);
-        if (panel.notice_seconds > 0.f) {
-            const int width = int(panel.notice.size()) * 12;
-            rect(468 - width / 2, 475, width + 24, 28, dark);
-            line(480 - width / 2, 478, panel.notice, 2, white);
-        }
-    } else {
-        rect(0, 0, 960, 544, 0x101821c0);
-        rect(144, 90, 672, 364, white);
-        line(180, 118, panel.title, 3, red);
-        for (int i = 0; i <= panel.back; ++i) {
-            const int y = 170 + i * 44;
-            const bool locked = i == 1 && panel.language_locked;
-            const auto color = locked ? 0x777777ffu : i == panel.row ? white : dark;
-            if (i == panel.row) rect(144, y - 10, 672, 40, locked ? 0xe0e0e0ffu : red);
-            line(180, y, panel.labels[i], 2, color);
-            if (i < panel.back) line(780 - 12 * int(panel.values[i].size()), y, panel.values[i], 2, color);
-        }
-        if (panel.failed) line(180, 401, panel.failure, 2, red);
-    }
+    const int width = int(panel.notice.size()) * 12;
+    rect(468 - width / 2, 475, width + 24, 28, 0x18202aff);
+    line(480 - width / 2, 478, panel.notice, 2, 0xffffffff);
     out.batches.push_back(batch);
 }
 
 void MeUiGxm::stage(const ui::DrawList& list, const View& view) {
     staged_.build(list, view.width, view.height);
     staged_columns_ = list.columns;
-    if (me_vita_settings && me_vita_settings->visible) stage_settings(staged_, *me_vita_settings);
+    if (me_vita_settings && me_vita_settings->show_notice) recovery_notice(staged_, *me_vita_settings);
     view_ = view;
     pending_ = true;
 }
