@@ -229,7 +229,13 @@ TEST(mpk2_vfs_legacy_graphics) {
     put32(&b[d + fileSize + refSize + extent::crc], crc32(&b[64], 96));
     seal(b);
     save(t.archive, b);
-    CHECK(verify(t.archive).files == 1 && t.mount(t.archive));
+    try {
+        CHECK(verify(t.archive).files == 1);
+    } catch (const std::exception& e) {
+        std::printf("legacy archive rejected: %s\n", e.what());
+        CHECK(false);
+    }
+    CHECK(t.mount(t.archive));
     auto f = File::open(t.name("old.vsc"));
     Bytes got(96);
     CHECK(f && f->read_at(0, got.data(), got.size()) && !std::memcmp(&b[64], got.data(), 96));

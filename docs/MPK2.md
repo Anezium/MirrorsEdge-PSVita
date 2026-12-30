@@ -9,6 +9,8 @@ Build the CMake targets `me_pack_v2` and `mpk2_tests`. The latter runs with `--n
 ```sh
 me_pack_v2 --pack data/me out/shared.mpk2 --list shared.list --partition common --lz4
 me_pack_v2 --verify out/shared.mpk2 data/me --list shared.list
+me_pack_v2 --pack data/me out/scenes.mpk2 --list scenes.list --partition chapter --transpose
+me_pack_v2 --pack data/me out/boot.mpk2 --list boot.list --partition common --lz4 --zstd-cold
 me_pack_v2 --verify out/shared.mpk2
 me_pack_v2 --stats out/shared.mpk2
 me_pack_v2 --extract out/shared.mpk2 out/fresh
@@ -26,7 +28,7 @@ All integers are unsigned little-endian. Byte offsets are relative to the record
 
 | Record | Byte offsets and fields |
 |---|---|
-| Header, 64 bytes | 0 ASCII MPK2, 4 version u32 = 2, 8 file count F u32, 12 reference count R u32, 16 physical extent count E u32, 20 partition u32 (0 common, 1 chapter, 2 language), 24 absolute directory offset D u64, 32 archive length u64, 40 sum of logical lengths u64, 48 directory CRC u32, 52 header CRC u32 computed with this field zero, 56 reserved u64 zero |
+| Header, 64 bytes | 0 ASCII MPK2, 4 version u32 = 2, 8 file count F u32, 12 reference count R u32, 16 physical extent count E u32, 20 partition u32 (0 common, 1 chapter, 2 language), 24 absolute directory offset D u64, 32 archive length u64, 40 sum of logical lengths u64, 48 directory CRC u32, 52 header CRC u32 computed with this field zero, 56 required features u64 |
 | File, 304 bytes | 0 original path NUL-terminated and zero-filled to 256, 256 logical length u64, 264 first reference index u32, 268 reference count u32, 272 raw SHA-256 digest of logical content (32 bytes) |
 | Reference, 16 bytes | 0 logical start within the file u64, 8 physical extent index u32, 12 decoded length u32 |
 | Physical extent, 32 bytes | 0 absolute data offset u64, 8 decoded length u32, 12 stored length u32, 16 CRC of stored bytes excluding padding u32, 20 kind u32, 24 reserved u64 zero |
@@ -35,30 +37,49 @@ The directory contains the three arrays in table order starting at D, D + 304F a
 
 ## Units and codecs
 
-All kinds except 1 have equal decoded and stored lengths. SHA-256 selects whole-file and typed-unit candidates. A hit is compared byte for byte with the existing stored representation after any outer decoding. Distinct collisions stay in the bucket. Whole-file aliases are counted first. For each distinct reference list, `*_duplicates` counts references to an already stored unit and `*_saved` sums their byte lengths. Repeated units count both within one file and across files. A whole-file alias contributes only to alias totals. Multiple VAP keys naming the same interval contribute one reference, while equal wave bytes at two different offsets can save a unit.
+The revision remains 2. At header offset 56 bit 0 selects typed graphics boundaries and permits transposed LZ4. Bit 1 permits cold Zstd frames in a common partition. Other bits are invalid. Zero selects the original Lot B/C rules, including fixed blocks for graphics. Old readers reject the nonzero field before mounting. With no recognized graphics or cold option the writer keeps the zero mask. A single block never needs two codecs.
+
+Kinds 0 and 2 through 5 have equal decoded and stored lengths. SHA-256 selects whole-file and typed-unit candidates. A hit is compared byte for byte with the existing stored representation after any outer decoding. Distinct collisions stay in the bucket. Whole-file aliases are counted first. For each distinct reference list, `*_duplicates` counts references to an already stored unit and `*_saved` sums their byte lengths. Repeated units count both within one file and across files. A whole-file alias contributes only to alias totals. Multiple VAP keys naming the same interval contribute one reference, while equal wave bytes at two different offsets can save a unit.
 
 | Kind | Representation |
 |---|---|
-| 0 | Raw ordinary block, 65,536 bytes except the final block |
+| 0 | Raw block, up to 65,536 bytes. Ordinary files restart at zero and graphics restart at each span |
 | 1 | With `--lz4`, independent LZ4 block with no frame header or dictionary, only when 100 × stored < 96 × decoded. The decoded length follows the kind 0 rule. |
 | 2 | Raw private metadata or gaps, including the original inner headers and checksums |
 | 3 | One AMB1 v3 stored block copied as-is after the 236 + 12 × block count directory |
 | 4 | One ALC3 v7 mesh, including original four-byte rounding. Length before rounding is 12 × vertices + 28 × nodes + 10 × triangles. Meshes smaller than 4096 bytes follow ranks in the front. Others start at Front.bytes. Both runs follow descriptor order. Instances, transforms, sums, TLAS, order, ranks and solids stay private. |
 | 5 | One complete VAP1 IMA wave, up to 32 MiB. Bank payload is limited to INT32_MAX bytes. The original LZ4 index and cue records remain in the bank. Equal logical intervals in a bank name the same wave. Distinct intervals are visited in physical bank order. Partial overlap is invalid. |
+| 6, 7, 8 | Byte transpose with stride 2, 4, 24 respectively, followed by one ordinary LZ4 block. Requires bit 0. |
+| 9 | A single Zstd frame for a cold block. Requires bit 1. No dictionary, skippable frame, concatenation or trailing bytes. |
+
+### Block boundaries
+
+The layout is derived from the normalized extension and the inner magic and version. Unknown graphics versions use ordinary blocks. Recognized layouts with malformed ranges fail packing and verification. Each span and gap is split into successive 65,536-byte blocks followed by its exact remainder. Padding, headers and trailing bytes are included. Equal decoded blocks share storage within each graphics family. The first stored representation determines the inverse transform even when identical bytes occur in different fields.
+
+- VSC1 v3 (`.vsc`) uses the 96-byte header and the 32-byte draw records. Sort the two streams independently by start. Require exact disjoint coverage of the 24-byte vertices and U16 indices, with no holes or overrun. Draws, materials, texture references, lightmaps, bindings and strings form separate tables.
+- VSL2 (`.vsl`) keeps the 56-byte header and length-prefixed level names together. Groups, clusters and relative indices use 4, 72 and 2 bytes per entry.
+- VLP3 (`.vlp`) starts with the 48-byte header, 176-byte levels, 40-byte images, references and source digests. Sort nonempty file spans for welded vertices, LOD, metadata and images by file offset. The memory-only index reservation has zero file offset and consumes no disk bytes.
+- VTX1 v1 (`.vtex` or `.vtx`) uses the 24-byte header, name and 16-byte mip descriptors. Each addressed mip starts its own span. RGB9E5 stays an opaque four-byte word. No floating-point conversion, texture decoding, swizzling or mip selection occurs.
+
+### Codec selection and bounds
+
+`--transpose` enables LZ4 and one additional candidate per eligible block. Try stride 24 on VSC and VLP vertices, 2 on VSC and VSL indices, 4 on VSC fixed tables and bindings, VSL groups and clusters, the other VLP spans and RGB9E5 mips. For n bytes, stride s and q = floor(n/s), write input byte i ? s + lane to lane ? q + i for each complete word. Copy the last n mod s bytes at their original offsets. Accept only if 100 ? stored < 96 ? min(raw, ordinary LZ4), including ordinary compression that narrowly missed the threshold. Invert after decoding into the upper half of the workspace, reusing the 64 KiB input half for the result. The stored CRC covers the encoded payload. The file digest covers the restored byte stream.
+
+`--zstd-cold` is an explicit declaration that the selected common-partition MEUP, VST and INI files are preloaded outside gameplay. The writer rejects this flag on other partitions and excludes other file types, including banks. A cold file cannot supply compressed bytes through an alias to a hot file. Zstd level 9 uses windowLog 16 and independent blocks up to 65,536 bytes. Accept only if 100 ? stored < 96 ? the current best size. Before decoding, require an ordinary frame with a known content size equal to the reference length, zero dictionary ID, window at most 65,536 bytes and exact input consumption. Check the decoder return length as well. A static context in each fixed arena uses no allocator during reads. The linked Zstd library must provide the static context and frame inspection APIs. A cold mount fails if the context does not fit. Confirm preload timing in the integration and console runs.
 
 The packer and verifier share the layout parser. Tests independently check the on-disk starts, lengths and kinds against fixed AMB, ALC and VAP fixture boundaries. The verifier reads the reconstructed AMB, ALC and VAP metadata and checks the expected unit boundaries and kinds against the references. This includes every VAP wave record, even when several keys name the same interval. A split wave fails even with valid CRCs and an unchanged logical digest. These are storage checks. Internal game semantics and source authenticity require the cook checks and a trusted manifest. No UPK bytes are stripped or rewritten.
 
-## Lot C runtime reader
+## Runtime reader
 
-Call `amr::vfs::mount_pack(archive, root, &error)` for each partition. The first four bytes select the reader. As with MPK1, loose files win, then the most recently added matching mount wins. Replacing a path keeps its priority. Keys use ASCII case and separator folding. Directory listings merge immediate children and preserve the winning spelling. Settings mounts advance the configuration generation. An open view keeps the original descriptor and generation alive after detach.
+Call `amr::vfs::mount_pack(archive, root, &error)` for each partition. The first four bytes select the reader. As with MPK1, loose files win, then the most recently added matching mount wins. Replacing a path keeps its priority. Keys use ASCII case and separator folding. Directory listings merge immediate children and preserve the winning spelling. Settings mounts advance the configuration generation. An open view keeps the original descriptor and generation alive after detach. MPK2 lookup distinguishes Found, Missing and Error. Only Missing continues to an older mount. A failed page read or invalid record stops lookup with EIO, including through stat, File::open and stdio. Payload I/O, CRC and codec failures also fail the selected read without retrying another archive.
 
-The runtime checks header fields, exact 64-bit bounds and header CRC before reserving a reader. One forward scan through a 16 KiB buffer checks directory CRC, path syntax and strict order, reference ranges, logical total, physical placement, kinds and codec sizes. On access, the reader checks the selected logical interval and matching decoded size again. LZ4 blocks are CRC-checked before decoding. Direct partial reads do not hash entire raw units. Keep the installation checks above for all payload CRCs, padding, alias and unit semantics, path conflicts, logical hashes and authenticity.
+The runtime checks header fields, exact 64-bit bounds and header CRC before reserving a reader. One forward scan through a 16 KiB buffer checks directory CRC, path syntax and strict order, reference ranges, logical total, physical placement, kinds and codec sizes. On access, the reader checks the selected logical interval and matching decoded size again. All compressed blocks are CRC-checked before decoding. Direct partial reads do not hash entire raw units. Keep the installation checks above for all payload CRCs, padding, alias and unit semantics, path conflicts, logical hashes and authenticity.
 
 ### Memory and I/O
 
 - One shared LRU holds 96 pages of 16 KiB (1,572,864 bytes) relative to D. A File can cross a page. An Extent can start 16 bytes before the end because its array starts at D + 304F + 16R. A Reference fits in one page. The reader copies one fragment at a time into a record of at most 304 bytes. No pin survives the copy. A filling page is reserved while its positional I/O runs outside the tag lock.
-- The budget also includes the scan buffer, fixed tags, three 128 KiB workspaces with 32 ranges each, eight reader slots and allowances for mount headers, paths and scratch. A compile-time assertion bounds the sum below 2 MiB. The first mount allocates the pool. The last reader releases it. Detached views still occupy slots. Keep archive and root paths within 1,024 bytes each. Leave a free slot for replacement. Caller buffers, open file views, listing results, stream adapters and legacy MPK1 storage are separate.
-- A lower bound on file keys starts a lookup or a prefix scan. A binary search on logical starts selects the first reference for a read. Further references advance sequentially. The reader sorts windows of up to 32 direct ranges by physical offset, coalesces overlaps, adjacent ranges and gaps of at most 15 bytes within 128 KiB, then scatters into logical order. Larger single ranges go directly to the destination. A workspace reuses its last decoded 64 KiB LZ4 block until displaced.
+- The budget also includes the scan buffer, fixed tags, three 128 KiB workspaces with 32 ranges and one additional 128 KiB static Zstd arena each, eight reader slots and allowances for mount headers, paths and scratch. A compile-time assertion bounds the sum below 2.5 MiB. The first mount allocates the pool. The last reader releases it. Detached views still occupy slots. Keep archive and root paths within 1,024 bytes each. Leave a free slot for replacement. Caller buffers, open file views, listing results, stream adapters and legacy MPK1 storage are separate.
+- A lower bound on file keys starts a lookup or a prefix scan. A binary search on logical starts selects the first reference for a read. Further references advance sequentially. The reader sorts windows of up to 32 direct ranges by physical offset, coalesces overlaps, adjacent ranges and gaps of at most 15 bytes within 128 KiB, then scatters into logical order. Larger single ranges go directly to the destination. A workspace reuses its last decoded 64 KiB block until displaced.
 - Each archive uses one descriptor plus a second descriptor when waves are present. VAP banks use the independent descriptor for page misses and payloads and have a separate workspace for multi-range reads. A single wave read bypasses the gather and decode locks. Vita uses `sceIoPread`, POSIX uses `pread`, and Windows serializes seek/read separately per descriptor. No payload read opens a file or allocates a buffer.
 - Use `File::physical_slice(offset, length, &path, &base)` for a nonempty interval in one uncompressed extent, including a complete kind 5 wave or a subrange. `File::backing_slice` covers a whole direct file. Hold the view and keep the installed archive immutable while using physical offsets. The audio bank reads through `File::read_at`. The Windows stdio adapter materializes a seekable delete-on-close temporary because UCRT lacks cookie streams. On Vita and POSIX this adapter remains a callback stream.
 
@@ -71,6 +92,6 @@ mpk2_vfs_tests --no-skip
 amr_unit_tests --no-skip mpk2_vfs_
 ```
 
-The source parity test uses a generated tree by default. To check a private cook, set `ME_MPK2_ROOT`, `ME_MPK2_LIST` (one relative path per line) and `ME_MPK2_ARCHIVE` to the inputs and verified output of the pack command. Run `mpk2_vfs_tests --no-skip mpk2_vfs_source_parity` to compare directory names, sizes, full reads and fragmented reads against the sources.
+The source parity test uses a generated tree by default. To check a private cook, set `ME_MPK2_ROOT`, `ME_MPK2_LIST` (one relative path per line) and `ME_MPK2_ARCHIVE` to the inputs and verified output of the pack command. Run `mpk2_vfs_tests --no-skip mpk2_vfs_source_parity` to compare directory names, sizes, full reads and randomized fragment lengths against the sources, including independent SHA-256 streams.
 
 Test switches expose cumulative payload requests, logical extents, page hits and misses, and the budget in bytes. Payload requests exclude directory traffic. The combined host archive from Lot B averaged 20 physical runs per ALC file (p90 66, maximum 215). The 32-range window is provisional. Lot G must measure read counts, bytes, latency percentiles and audio underruns against sequential reads in an ABBA run on a real Vita. Host byte parity alone gives no console performance verdict.
