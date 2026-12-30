@@ -62,6 +62,11 @@ public:
 // Changes only when a pack containing settings is replaced, mounted or detached.
 uint32_t config_generation();
 #ifdef AMR_TEST_SWITCHES
+uint64_t mpk2_physical_reads();
+uint64_t mpk2_logical_extents();
+uint64_t mpk2_page_hits();
+uint64_t mpk2_page_misses();
+size_t mpk2_cache_bytes();
 unsigned loose_probes();
 bool has_decode_pool();
 #endif
@@ -74,12 +79,14 @@ public:
     bool seek(uint64_t offset);
     size_t read(void* dst, size_t n);
     bool read_at(uint64_t offset, void* dst, size_t n) const;
+    // Nonempty range contained in one directly addressable physical extent.
+    bool physical_slice(uint64_t offset, uint64_t len, std::string* path, uint64_t* phys_offset) const;
     bool backing_slice(std::string* path, uint64_t* base) const;
     bool version(FileVersion& version) const;
 private:
     File() = default;
     friend FILE* open_stdio(const std::string&);
-    static std::unique_ptr<File> open_packed(const std::string& path);
+    static std::unique_ptr<File> open_packed(const std::string& path, bool& failed);
     std::shared_ptr<Archive> archive_;
     MpkPayload payload_{};
     uint64_t cursor_ = 0;

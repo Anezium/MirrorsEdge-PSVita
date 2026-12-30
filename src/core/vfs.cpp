@@ -1,4 +1,13 @@
 #include "vfs.h"
+#include "mpk2_vfs.h"
+#include "mpk2_format.h"
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <io.h>
+#endif
 #include "body_blob.h"
 #include "cache_hash.h"
 #include "lz_block.h"
@@ -62,7 +71,11 @@ template<class Add> bool scan_flags(const std::string& root, Add add) {
 }
 #else
 bool read_stat(const std::string& path, FileStat& s) {
+#ifdef _WIN32
+    return !_stat64(path.c_str(),&s);
+#else
     return !stat(path.c_str(),&s);
+#endif
 }
 template<class Add> bool scan_flags(const std::string& root, Add add) {
     auto* dir = opendir(root.c_str());
@@ -101,66 +114,90 @@ static uint64_t hash_view(std::string_view path) {
 }
 uint64_t path_hash(const std::string& path) { return hash_view(path); }
 
+Source::~Source() {
+    if (fd < 0) return;
+#ifdef __vita__
+    sceIoClose(fd);
+#else
+    ::close(fd);
+#endif
+}
+bool Source::version(FileVersion& v) const {
+    FileStat st{};
+#ifdef __vita__
+    return sceIoGetstatByFd(fd,&st) >= 0 && version_of(st,v);
+#elif defined(_WIN32)
+    return !_fstat64(fd,&st) && version_of(st,v);
+#else
+    return !fstat(fd,&st) && version_of(st,v);
+#endif
+}
+bool Source::open_fd(const std::string& path) {
+#ifdef __vita__
+    fd = sceIoOpen(path.c_str(),SCE_O_RDONLY,0);
+#elif defined(_WIN32)
+    fd = _open(path.c_str(),_O_RDONLY | _O_BINARY | _O_NOINHERIT);
+#else
+    fd = ::open(path.c_str(),O_RDONLY);
+#endif
+    return fd >= 0;
+}
+bool Source::read(uint64_t at, void* dst, size_t n) const {
+    auto* p = static_cast<uint8_t*>(dst);
+#ifdef _WIN32
+    std::lock_guard<std::mutex> lock(position);
+    if (_lseeki64(fd,int64_t(at),SEEK_SET) < 0) return false;
+#endif
+    while (n) {
+        const auto chunk = n > INT32_MAX ? INT32_MAX : unsigned(n);
+#ifdef __vita__
+        const auto got = sceIoPread(fd,p,chunk,at);
+#elif defined(_WIN32)
+        const auto got = _read(fd,p,chunk);
+#else
+        const auto got = pread(fd,p,chunk,at);
+        if (got < 0 && errno == EINTR) continue;
+#endif
+        if (got <= 0 || size_t(got) > n) return false;
+        p += got;
+        at += got;
+        n -= got;
+    }
+    return true;
+}
+
 struct DecodePool;
-struct Archive : Index {
+struct Archive : Index, Source {
     // Each distinct directory also has one entry in its parent. Offsets refer
     // to the existing path table. Hash collisions still compare the prefix.
     struct Child { uint32_t hash, offset; uint16_t length; };
     std::vector<Child> children;
     std::shared_ptr<DecodePool> pool;
     std::string path, root;
-    int fd = -1;
+    std::unique_ptr<Mpk2Reader> reader;
     bool settings = false;
     uint32_t generation = 0;
     std::vector<uint32_t> offsets;
-    ~Archive() {
-        if (fd < 0) return;
-#ifdef __vita__
-        sceIoClose(fd);
-#else
-        ::close(fd);
-#endif
-    }
-    bool version(FileVersion& v) const {
-        FileStat st{};
-#ifdef __vita__
-        return sceIoGetstatByFd(fd,&st) >= 0 && version_of(st,v);
-#else
-        return !fstat(fd,&st) && version_of(st,v);
-#endif
-    }
     bool open(const std::string& name) {
         path = name;
-#ifdef __vita__
-        fd = sceIoOpen(path.c_str(),SCE_O_RDONLY,0);
-#else
-        fd = ::open(path.c_str(),O_RDONLY);
-#endif
         FileVersion v{};
-        if (fd < 0 || !version(v)) return false;
+        if (!open_fd(path) || !version(v)) return false;
         header.file_size = v[0];
-        return true;
-    }
-    bool read(uint64_t at, void* dst, size_t n) const {
-        auto* p = static_cast<uint8_t*>(dst);
-        while (n) {
-#ifdef __vita__
-            const auto got = sceIoPread(fd,p,n,at);
-#else
-            const auto got = pread(fd,p,n,at);
-            if (got < 0 && errno == EINTR) continue;
-#endif
-            if (got <= 0 || size_t(got) > n) return false;
-            p += got;
-            at += got;
-            n -= got;
-        }
         return true;
     }
     bool load() {
         const auto size = header.file_size;
         auto& h = header;
-        if (!read(0,&h,sizeof h) || std::memcmp(h.magic,"MPK1",4) ||
+        if (!read(0,&h,sizeof h)) return false;
+        if (!std::memcmp(h.magic,"MPK2",4)) {
+            if (path.size() > 1024 || root.size() > 1024) return false;
+            reader.reset(new Mpk2Reader(*this));
+            const auto* raw = reinterpret_cast<const uint8_t*>(&h);
+            if (!reader->mount(raw,size,path,settings)) return false;
+            h.crc = mpk2::u32(raw+mpk2::header::crc);
+            return true;
+        }
+        if (std::memcmp(h.magic,"MPK1",4) ||
             h.version != 1 || h.flags > 1 || h.reserved || h.block != block_size ||
             h.index_offset != 64 || h.file_size != size || size > INT32_MAX ||
             h.payloads > h.entries || h.payload_offset != data_start() ||
@@ -232,6 +269,8 @@ struct Archive : Index {
     }
 };
 
+static_assert(sizeof(Archive) <= 1024, "MPK2 per-mount header allowance");
+
 namespace {
 std::mutex mounts_lock;
 std::atomic<size_t> mount_count{0};
@@ -296,7 +335,8 @@ bool loose(const std::string& path, FileVersion& v) {
     FileStat s{};
     return read_stat(path,s) && version_of(s,v);
 }
-std::shared_ptr<Archive> lookup(const std::string& path, MpkPayload& p) {
+std::shared_ptr<Archive> lookup(const std::string& path, MpkPayload& p, bool& failed) {
+    failed = false;
     if (!mount_count.load(std::memory_order_acquire)) return {};
     // Both views live only for this call. Fold before locking, and keep
     // arbitrary-length host paths valid without a shared scratch buffer.
@@ -309,10 +349,28 @@ std::shared_ptr<Archive> lookup(const std::string& path, MpkPayload& p) {
         storage = normalize(path);
         name = storage;
     }
-    std::lock_guard<std::mutex> lock(mounts_lock);
-    for (auto i = mounts.rbegin(); i != mounts.rend(); ++i) {
-        auto& a = **i;
+    std::unique_lock<std::mutex> lock(mounts_lock);
+    for (size_t i = mounts.size(); i;) {
+        auto& a = *mounts[--i];
         if (!a.relative(name,rel)) continue;
+        if (a.reader) {
+            auto pin = mounts[i];
+            const auto revision = mount_revision;
+            lock.unlock();
+            const auto hit = pin->reader->find(rel,p);
+            lock.lock();
+            if (revision != mount_revision) {
+                i = mounts.size();
+                continue;
+            }
+            if (hit == Mpk2Reader::Lookup::Found) return pin;
+            if (hit == Mpk2Reader::Lookup::Error) {
+                failed = true;
+                errno = EIO;
+                return {};
+            }
+            continue;
+        }
         const auto hash = hash_view(rel);
         auto it = std::lower_bound(a.entries.begin(),a.entries.end(),hash,
             [](const MpkEntry& e,uint64_t key) { return e.hash < key; });
@@ -322,7 +380,7 @@ std::shared_ptr<Archive> lookup(const std::string& path, MpkPayload& p) {
                 std::equal(rel.begin(),rel.end(),a.paths.data()+it->path_off,
                            [](char c, char stored) { return c == fold(stored); })) {
                 p = a.payloads[it->payload];
-                return *i;
+                return mounts[i];
             }
         }
     }
@@ -384,7 +442,7 @@ bool mount_pack(const std::string& path, const std::string& root, std::string* e
     auto a = std::make_shared<Archive>();
     a->root = normalize(root);
     if (!a->open(path) || !a->load()) {
-        if (error) *error = "cannot read MPK1 index: " + path;
+        if (error) *error = "cannot read pack index: " + path;
         return false;
     }
     std::lock_guard<std::mutex> lock(mounts_lock);
@@ -421,7 +479,8 @@ void unmount_pack(const std::string& path) {
 }
 bool packed_version(const std::string& path, FileVersion& v) {
     MpkPayload p;
-    auto a = lookup(path,p);
+    bool failed;
+    auto a = lookup(path,p,failed);
     if (!a) return false;
     v = {p.raw,UINT64_MAX,a->generation,p.offset,p.stored,a->header.crc,0};
     return true;
@@ -455,6 +514,10 @@ bool list_dir(const std::string& dir, std::vector<std::string>* names) {
     const auto folder = normalize(dir);
     std::string_view rel;
     for (const auto& a : snapshot) if (a->relative(folder,rel)) {
+        if (a->reader) {
+            if (!a->reader->list(rel,found)) return false;
+            continue;
+        }
         const auto hash = uint32_t(hash_view(rel));
         const auto start = rel.empty() ? 0 : rel.size()+1;
         auto it = std::lower_bound(a->children.begin(),a->children.end(),hash,
@@ -473,11 +536,12 @@ bool list_dir(const std::string& dir, std::vector<std::string>* names) {
     return present || !found.empty();
 }
 
-std::unique_ptr<File> File::open_packed(const std::string& path) {
+std::unique_ptr<File> File::open_packed(const std::string& path, bool& failed) {
+    failed = false;
     FileVersion v;
     if (!mount_count.load(std::memory_order_acquire) || loose(path,v)) return {};
     MpkPayload payload;
-    auto archive = lookup(path,payload);
+    auto archive = lookup(path,payload,failed);
     if (!archive) return {};
     auto f = std::unique_ptr<File>(new File);
     f->archive_ = std::move(archive);
@@ -485,7 +549,12 @@ std::unique_ptr<File> File::open_packed(const std::string& path) {
     return f;
 }
 std::unique_ptr<File> File::open(const std::string& path, std::string* error) {
-    if (auto packed = open_packed(path)) return packed;
+    bool failed;
+    if (auto packed = open_packed(path,failed)) return packed;
+    if (failed) {
+        if (error) *error = "MPK2 directory read failed for " + path;
+        return {};
+    }
     auto f = std::unique_ptr<File>(new File);
     f->archive_ = std::make_shared<Archive>();
     if (!f->archive_->open(path)) {
@@ -500,7 +569,16 @@ bool File::version(FileVersion& v) const {
     v = {size(),UINT64_MAX,archive_->generation,payload_.offset,payload_.stored,archive_->header.crc,0};
     return true;
 }
+bool File::physical_slice(uint64_t at, uint64_t len, std::string* path, uint64_t* base) const {
+    if (!path || !base || !len || at > size() || len > size()-at || payload_.codec) return false;
+    uint64_t physical = payload_.offset+at;
+    if (archive_->reader && !archive_->reader->slice(payload_,at,len,physical)) return false;
+    *path = archive_->path;
+    *base = physical;
+    return true;
+}
 bool File::backing_slice(std::string* path, uint64_t* base) const {
+    if (archive_->reader) return physical_slice(0,size(),path,base);
     if (payload_.codec) return false;
     *path = archive_->path;
     *base = payload_.offset;
@@ -519,6 +597,12 @@ size_t File::read(void* dst, size_t n) {
 }
 bool File::read_at(uint64_t at, void* dst, size_t n) const {
     if (at > size() || n > size()-at || (!dst && n)) return false;
+    if (!n) return true;
+    if (archive_->reader) {
+        if (archive_->reader->read(payload_,at,static_cast<uint8_t*>(dst),n)) return true;
+        errno = EIO;
+        return false;
+    }
     if (!payload_.codec) return archive_->read(payload_.offset+at,dst,n);
     auto& scratch = archive_->pool->slots;
     std::unique_lock<std::mutex> lock(scratch[0].lock,std::try_to_lock);
@@ -539,6 +623,33 @@ bool File::read_at(uint64_t at, void* dst, size_t n) const {
     return true;
 }
 
+#ifdef _WIN32
+namespace {
+// UCRT has no cookie streams. Only the stdio adapter materializes a file.
+FILE* stdio_copy(File& f) {
+    std::unique_ptr<uint8_t[]> buffer(new uint8_t[block_size]);
+    char dir[MAX_PATH+1];
+    const auto len = GetTempPathA(sizeof dir,dir);
+    if (!len || len >= sizeof dir) return nullptr;
+    static std::atomic<unsigned> serial{0};
+    auto name = std::string(dir)+"amr-"+std::to_string(GetCurrentProcessId())+"-"+
+                std::to_string(++serial)+".tmp";
+    HANDLE h = CreateFileA(name.c_str(),GENERIC_READ | GENERIC_WRITE,0,nullptr,CREATE_NEW,
+                           FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE,nullptr);
+    if (h == INVALID_HANDLE_VALUE) return nullptr;
+    int fd = _open_osfhandle(reinterpret_cast<intptr_t>(h),_O_BINARY | _O_RDWR);
+    if (fd < 0) { CloseHandle(h); return nullptr; }
+    FILE* out = _fdopen(fd,"w+b");
+    if (!out) { _close(fd); return nullptr; }
+    while (f.tell() < f.size()) {
+        auto n = f.read(buffer.get(),block_size);
+        if (!n || std::fwrite(buffer.get(),1,n,out) != n) { std::fclose(out); return nullptr; }
+    }
+    if (_fseeki64(out,0,SEEK_SET)) { std::fclose(out); return nullptr; }
+    return out;
+}
+} // namespace
+#else
 namespace {
 int close_file(void* cookie) { delete static_cast<File*>(cookie); return 0; }
 int64_t seek_file(void* cookie, int64_t delta, int mode) {
@@ -558,10 +669,16 @@ ssize_t read_file(void* cookie, char* dst, size_t n) {
     return got;
 }
 } // namespace
+#endif
 
 FILE* open_stdio(const std::string& path) {
-    auto f = File::open_packed(path);
+    bool failed;
+    auto f = File::open_packed(path,failed);
+    if (failed) return nullptr;
     if (!f) return std::fopen(path.c_str(),"rb");
+#ifdef _WIN32
+    return stdio_copy(*f);
+#else
 #if defined(__APPLE__) || defined(__vita__)
     auto seek = [](void* c, fpos_t off, int whence) -> fpos_t { return seek_file(c,off,whence); };
     auto* stream = funopen(f.get(),read_file,nullptr,seek,close_file);
@@ -574,6 +691,7 @@ FILE* open_stdio(const std::string& path) {
 #endif
     if (stream) f.release();
     return stream;
+#endif
 }
 std::istringstream input(const std::string& path, std::ios::openmode) {
     std::istringstream stream;

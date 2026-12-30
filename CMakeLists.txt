@@ -70,6 +70,7 @@ endif()
 set(AMR_CORE_SOURCES
   src/core/package.cpp
   src/core/body_blob.cpp
+  src/core/body_blob_crc.cpp
   src/core/world_snapshot.cpp
   src/core/body_blob_cook.cpp
   src/core/linker.cpp
@@ -104,9 +105,8 @@ set(AMR_CORE_SOURCES
   src/core/collision_instanced.cpp
   src/core/collision_solids.cpp
   src/core/collision_cook.cpp
-  src/core/lz_block.cpp
   src/core/vfs.cpp
-  src/core/cache_hash.cpp
+  src/core/mpk2_vfs.cpp
   src/core/file_version.cpp
   src/core/actor_collision.cpp
   src/core/mover_push.cpp
@@ -172,10 +172,12 @@ set(AMR_CACHE_INPUTS
   src/core/body_blob.h
   src/core/body_blob_cook.cpp
   src/core/body_blob_cook.h
+  src/core/body_blob_crc.cpp
   src/core/bsp_check.cpp
   src/core/bsp_check.h
   src/core/cache_hash.cpp
   src/core/cache_hash.h
+  src/core/cache_hash_file.cpp
   src/core/collision.cpp
   src/core/collision.h
   src/core/collision_cook.cpp
@@ -236,6 +238,11 @@ set(AMR_CACHE_INPUTS
   src/core/me_world.h
   src/core/mesh.cpp
   src/core/mesh.h
+  src/core/mpk2_format.h
+  src/core/mpk2_vfs_codec.cpp
+  src/core/mpk2_vfs_codec.h
+  src/core/mpk2_vfs.cpp
+  src/core/mpk2_vfs.h
   src/core/name_block.h
   src/core/names.h
   src/core/native_retention.cpp
@@ -362,6 +369,9 @@ set(AMR_CACHE_INPUTS
   tools/me_waves_material.h
   tools/me_wire_mesh.h
   tools/me_worn_materials.h
+  tools/mpk2.cpp
+  tools/mpk2.h
+  tools/mpk2_units.h
   tools/packed_image.h
   tools/scene_chunk_cook.h
   tools/scene_lod_build.cpp
@@ -432,6 +442,16 @@ list(APPEND AMR_CORE_SOURCES
   src/core/sphinx/image.cpp src/core/sphinx/compiler.cpp src/core/sphinx/runner.cpp
   src/core/sphinx/fight.cpp src/core/sphinx/motion.cpp src/core/sphinx/world_service.cpp)
 
+# Keep the VFS file helpers in the engine. Host tools only need the
+# incremental hashes and the portable block codec.
+set(AMR_CODEC_SOURCES src/core/mpk2_vfs_codec.cpp src/core/lz_block.cpp src/core/cache_hash.cpp)
+if(AMR_VITA)
+  list(APPEND AMR_CORE_SOURCES ${AMR_CODEC_SOURCES})
+else()
+  add_library(amr_codecs STATIC ${AMR_CODEC_SOURCES})
+  target_include_directories(amr_codecs PUBLIC src)
+endif()
+list(APPEND AMR_CORE_SOURCES src/core/cache_hash_file.cpp)
 add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
 target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp src/core/me_player.cpp
   src/core/me_training.cpp src/core/me_matinee.cpp src/core/me_runner_vision.cpp src/core/me_scene_lamps.cpp src/core/morph.cpp src/core/character_light.cpp src/core/me_navigation.cpp src/core/me_nav_octree.cpp
@@ -1458,16 +1478,44 @@ if(AMR_VITA)
 else()
   find_path(AMR_LZ4_INCLUDE lz4hc.h HINTS /opt/homebrew/include REQUIRED)
   find_library(AMR_LZ4_LIBRARY lz4 HINTS /opt/homebrew/lib REQUIRED)
-  target_include_directories(amr_core PRIVATE ${AMR_LZ4_INCLUDE})
+  target_include_directories(amr_codecs PUBLIC ${AMR_LZ4_INCLUDE})
+  target_link_libraries(amr_codecs PUBLIC ${AMR_LZ4_LIBRARY})
+  target_link_libraries(amr_core PUBLIC amr_codecs)
+  add_library(me_mpk2 STATIC tools/mpk2.cpp)
+  target_link_libraries(me_mpk2 PUBLIC amr_codecs)
+  if(WIN32)
+    target_link_libraries(me_mpk2 PRIVATE bcrypt)
+  endif()
+  add_executable(me_pack_v2 tools/me_pack_v2.cpp)
+  target_link_libraries(me_pack_v2 PRIVATE me_mpk2)
+  add_executable(mpk2_tests tests/unit/test_main.cpp tests/unit/test_mpk2_dedup.cpp)
+  target_link_libraries(mpk2_tests PRIVATE me_mpk2)
+  if(AMR_TEST_SWITCHES)
+    add_executable(mpk2_vfs_tests tests/unit/test_main.cpp tests/unit/test_mpk2_vfs.cpp
+      src/core/vfs.cpp src/core/mpk2_vfs.cpp src/core/file_version.cpp src/core/body_blob_crc.cpp)
+    target_compile_definitions(mpk2_vfs_tests PRIVATE AMR_TEST_SWITCHES)
+    target_link_libraries(mpk2_vfs_tests PRIVATE me_mpk2 Threads::Threads)
+    add_test(NAME mpk2_vfs_tests COMMAND mpk2_vfs_tests --no-skip)
+    target_sources(amr_unit_tests PRIVATE tests/unit/test_mpk2_vfs.cpp)
+    add_test(NAME mpk2_vfs_grouped COMMAND amr_unit_tests --no-skip mpk2_vfs_)
+  endif()
+  add_test(NAME mpk2_tests COMMAND mpk2_tests --no-skip)
+  add_test(NAME mpk2_empty_pack_list COMMAND me_pack_v2 --pack missing-root unused --list "")
+  add_test(NAME mpk2_empty_verify_list COMMAND me_pack_v2 --verify missing-pack missing-root --list "")
+  set_tests_properties(mpk2_empty_pack_list mpk2_empty_verify_list PROPERTIES
+    PASS_REGULAR_EXPRESSION "me_pack_v2 --pack ROOT NEW_ARCHIVE")
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_mpk2_dedup.cpp)
+  target_link_libraries(amr_unit_tests me_mpk2)
   add_executable(me_pack_container tools/me_pack_container.cpp)
   target_include_directories(me_pack_container PRIVATE ${AMR_LZ4_INCLUDE})
   target_link_libraries(me_pack_container PRIVATE amr_core ${AMR_LZ4_LIBRARY})
   add_dependencies(amr_unit_tests me_pack_container)
   set_source_files_properties(tests/unit/test_mepak_vfs.cpp PROPERTIES COMPILE_DEFINITIONS "ME_PACK_TOOL=\"$<TARGET_FILE:me_pack_container>\"")
-  target_link_libraries(amr_core PUBLIC ${AMR_LZ4_LIBRARY})
   find_path(AMR_ZSTD_INCLUDE zstd.h HINTS /opt/homebrew/include REQUIRED)
   find_library(AMR_ZSTD_LIBRARY zstd HINTS /opt/homebrew/lib REQUIRED)
   target_include_directories(amr_core PRIVATE ${AMR_ZSTD_INCLUDE})
+  target_include_directories(amr_codecs PUBLIC ${AMR_ZSTD_INCLUDE})
+  target_link_libraries(amr_codecs PUBLIC ${AMR_ZSTD_LIBRARY})
 endif()
 target_sources(amr_core PRIVATE src/core/activation_bundle.cpp)
 target_link_libraries(amr_core PUBLIC ${AMR_ZSTD_LIBRARY})
