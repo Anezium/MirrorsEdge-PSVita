@@ -174,7 +174,7 @@ The independent reader samples 1,200 points per slot (seed 1, triangles
 weighted by area). It tries up to three instances to identify a matching mesh.
 It evaluates the retail material at the same barycentric coordinates as both
 cooks. The score is the largest RGB channel mean absolute error in linear
-space with values capped at 2. Emissive surfaces use reference irradiance 0.5
+space, including highlights above 2. Emissive surfaces use reference irradiance 0.5
 and the emitted light recorded in the material report. Legacy reports without
 that field cannot reconstruct the old irradiance. The scene tests separately
 inspect the actual vertex light, UV repeats and specular gain.

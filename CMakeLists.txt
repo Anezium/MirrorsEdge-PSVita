@@ -240,6 +240,7 @@ set(AMR_CACHE_INPUTS
   src/core/names.h
   src/core/native_retention.cpp
   src/core/native_retention.h
+  src/core/object_path_match.h
   src/core/object_set.h
   src/core/objects.h
   src/core/octree_order.cpp
@@ -247,6 +248,7 @@ set(AMR_CACHE_INPUTS
   src/core/package.cpp
   src/core/package.h
   src/core/package_load_context.h
+  src/core/package_path.h
   src/core/particle_source.h
   src/core/pc_placement.cpp
   src/core/pc_placement.h
@@ -375,14 +377,15 @@ foreach(input IN LISTS AMR_CACHE_INPUTS)
   string(APPEND AMR_CACHE_REVISION_INPUT "${input}:${digest}\n")
 endforeach()
 string(SHA256 AMR_COLLISION_REVISION "${AMR_CACHE_REVISION_INPUT}")
-# Preserve v0.0.3's on-disk identity only for its exact format inputs (34b4f1e2).
-# Never extend this mapping to a changed contract or accept another reader key.
-if(AMR_COLLISION_REVISION STREQUAL "07396110730d0fc0aed87d5b2923229eda76c934d5422e802fdb33ee686e2510")
-  set(AMR_COLLISION_REVISION "b6ccb7521dc31c44a1e5b564dfb0df7f024695b9fc10913ebd7d51d679c15f71")
-endif()
 set(AMR_NRM_COOKER "${CMAKE_CURRENT_SOURCE_DIR}/src/host/amr_native_retention_cook.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AMR_NRM_COOKER}")
 file(SHA256 "${AMR_NRM_COOKER}" AMR_NRM_COOKER_HASH)
+# Preserve the published v0.0.4 identity only for the byte-checked 00.05 inputs.
+# A change to either the format sources or the retention cooker must stop OTA.
+if(AMR_COLLISION_REVISION STREQUAL "871534f6ccadad56fed1280c1feb86eadcddb70c75e27a37e2d88ea1e29a9ed7"
+   AND AMR_NRM_COOKER_HASH STREQUAL "3e63c792b44608b700774019d29cf3a849e0d61cdebbe4ed5c4536cb7758c93d")
+  set(AMR_COLLISION_REVISION "b6ccb7521dc31c44a1e5b564dfb0df7f024695b9fc10913ebd7d51d679c15f71")
+endif()
 string(SHA256 AMR_NATIVE_RETENTION_REVISION "${AMR_COLLISION_REVISION}${AMR_NRM_COOKER_HASH}")
 # EE's optional att22 A/B consumes the owner's exact immutable baseline pack.
 # Enable only after the retained host recook proves identical cache payloads.
@@ -522,7 +525,7 @@ if(AMR_VITA)
     src/vita/skin_ring.cpp src/vita/crowd_render.cpp src/vita/mark_render.cpp src/vita/gpu_timing.cpp src/vita/gpu_scenes_gxm.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_uber.cpp src/vita/render_pipeline.cpp src/vita/render_cheap.cpp src/vita/render_cheap_grade.cpp src/vita/render_hit.cpp src/vita/render_second.cpp src/vita/render_surfaces.cpp src/vita/render_mirror.cpp src/vita/render_reflections.cpp src/vita/render_flare.cpp src/vita/render_over.cpp)
   if(ME_VITA)
     set(vita_app me_vita)
-    set(ME_VITA_APP_VER "00.04" CACHE STRING "Mirror's Edge APP_VER (NN.NN)")
+    set(ME_VITA_APP_VER "00.05" CACHE STRING "Mirror's Edge APP_VER (NN.NN)")
     if(NOT ME_VITA_APP_VER MATCHES "^[0-9][0-9][.][0-9][0-9]$" OR ME_VITA_APP_VER STREQUAL "00.00")
       message(FATAL_ERROR "ME_VITA_APP_VER must be a nonzero NN.NN")
     endif()

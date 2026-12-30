@@ -461,7 +461,8 @@ TEST(body_blob_stream_file_limit) {
     CHECK(packages.back()->read_range(images.back().size() - 1, &tail, 1));
     CHECK_EQ(tail, images.back().back());
     for (auto& p : packages) p->release_bodies();
-    CHECK_EQ(PackageFile::counts().live_open_files, 0u);
+    // The last raw stream stays hot until eviction or rest. All AMBs closed.
+    CHECK_EQ(PackageFile::counts().live_open_files, 1u);
     const auto io = io_counters();
     uint8_t bytes[79]{};
     for (size_t round = 0; round < 3; ++round) {

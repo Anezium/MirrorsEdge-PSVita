@@ -1481,7 +1481,6 @@ void Package::release_bodies() {
     // re-reads the prefixes from the package file, exactly as it does for a
     // package without a blob.
     if (blob_) blob_->release();
-    if (file_) file_->park();
     if (bodies_.size() != exports_.size()) bodies_.assign(exports_.size(), BodyRef{});
     for (BodyRef& ref : bodies_) ref = BodyRef{};
     reread_known_.assign(exports_.size(), 0);

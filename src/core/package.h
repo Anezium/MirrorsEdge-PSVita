@@ -387,7 +387,8 @@ public:
     // was not read, and reads past it fail instead of touching stale bytes.
     Reader export_reader(size_t export_index) const;
 
-    // Releases cached bodies and physical streams. A later cold
+    // Releases cached bodies and the blob stream. The raw package stream
+    // stays available until eviction or rest. A later cold
     // export_reader (the collision build reads the cooked native tails) re-reads
     // the body into the one parser scratch buffer instead of a per-export
     // arena. Only one reader may be alive at a time after this call.

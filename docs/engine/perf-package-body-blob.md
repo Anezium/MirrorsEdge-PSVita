@@ -25,8 +25,8 @@ All workers and the owner share a limit of 24 open package and blob streams. Bin
 the package stream eligible for normal LRU eviction. Instance prefixes can still need that stream
 when the game thread publishes a level.
 A cold read outside the saved window reopens it after checking the file version and size. Eviction preserves
-the window, cursor and byte counts. Releasing bodies closes both streams. Cold collision builds can still
-read the package until the loader releases its bytes.
+the window, cursor and byte counts. Releasing bodies closes the blob but keeps the raw stream eligible for eviction.
+A later instance read can reuse it without reopening the package. Rest closes it.
 
 Each reader serializes its own cursor and window. A RAM hit updates an atomic recency stamp.
 Only slot reservation, pinning and removal share the pool mutex. A 25th disk request
