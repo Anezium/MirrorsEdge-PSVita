@@ -91,15 +91,24 @@ def check(k, N=3000, seed=1):
     )
     for nm, C in (("old", B), ("new", H)):
         y, u, mm, al = C.color(k, b, C.s.tri(k).reshape(-1, 3)[t])
+        # MeAirlinerTrail uploads a white R111 view. Its BC1 is a pair
+        # of opacity masks, never RGB. Verify the source before scoring it.
+        if mm["name"] == "VH_BackdropVehicles.Airliner_01.M_AirlinerTrail" and mm["flags"] == 4:
+            mask = Path(C.root) / C.s.tex[mm["tex"]]
+            if mask.read_bytes() != (args.data / "sp00-vtex/Tutorial_LW-895.vtex").read_bytes():
+                raise ValueError("unexpected source for the panned airliner mask")
+            y = np.ones_like(y)
         if glow is not None:
             match = re.search(r" irradiance=([0-9.]+)", C.rules[C.s.d[k]["mat"]][3])
             y = y * (0.5 + (float(match[1]) if match else 0))
             out["emissive_mean"] = glow.mean(0).tolist()
         out[nm + "_mean"] = y.mean(0).round(6).tolist()
         out[nm + "_mae"] = (
-            np.abs(np.minimum(y, 2) - np.minimum(x, 2)).mean(0).round(6).tolist()
+            np.abs(y - x).mean(0).round(6).tolist()
         )
+        out[nm + "_std"] = y.std(0).round(6).tolist()
         out[nm + "_flags"] = hex(mm["flags"])
+    out["ref_std"] = x.std(0).round(6).tolist()
     out["ref_mean"] = x.mean(0).round(6).tolist()
     out["specular_mean"] = m.spec.mean(0).tolist() if m.spec is not None else None
     return out
@@ -115,6 +124,15 @@ for k, d in enumerate(H.s.d):
 if set(by) != set(range(len(H.s.m))):
     raise ValueError("unreferenced or invalid SP00 slot")
 bad = done = 0
+# These bindings can disappear without changing a single scored pixel. Check
+# the actual draw, since the default material also occurs on other meshes.
+if H.s.m[H.s.d[752]["mat"]]["name"] != "EngineMaterials.DefaultMaterial":
+    print("RED SP00 missing default material on draw 752")
+    bad += 1
+for k, layer in ((17, "slow-layer"), (2890, "second-UV"), (3129, "second-UV")):
+    if " diagnostic=averaged-" + layer not in H.rules[H.s.d[k]["mat"]][3]:
+        print("RED SP00 unreported averaging", k, layer)
+        bad += 1
 with open(args.report, "w", encoding="utf8") as out:
     for m, draws in sorted(by.items()):
         for k in draws[:3]:
@@ -128,6 +146,9 @@ with open(args.report, "w", encoding="utf8") as out:
         if "err" not in row:
             done += 1
             delta = max(row["new_mae"]) - max(row["old_mae"])
+            if k in (2889, 3128, 3138, 3150) and max(row["new_mae"]) >= 0.03:
+                bad += 1
+                print("RED SP00 paint wear", k, row["new_mae"])
             if not np.isfinite(delta) or delta > 0.02:
                 bad += 1
                 print(

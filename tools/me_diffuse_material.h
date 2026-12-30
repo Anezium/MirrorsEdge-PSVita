@@ -573,6 +573,7 @@ struct Settings {
     std::function<bool(Object*)> film;  // true for a TextureMovie whose pictures the cook has
     std::function<bool(Object*)> reflects;  // true for a picture that a mirror of the map draws; it is black here
     bool moving_emission = false;
+    bool unlit_opacity = false;         // an empty unlit colour pin contributes black
     bool highlight = true;              // the mean of SpecularColor over all views stands on the surface
     float time = 0;                     // of a screen that changes its picture with the time
 };
@@ -1273,10 +1274,11 @@ struct Compiler {
         if (p.color < 0 && !p.color_error) {
             p.emission = root("EmissiveColor",p.color_error);
             p.color = p.emission;
-            // An unlit translucent decal without a colour output contributes only
+            // An unlit translucent surface without a colour output contributes only
             // fog and opacity. The neutral white used for lit masks would paint it.
             if (p.color < 0 && !p.color_error && p.alpha >= 0 && blend == MaterialBlend::Translucent &&
-                apt::is_a(base, "DecalMaterial") && apt::property(base, "LightingModel").as<uint8_t>(PropKind::Byte) == 2)
+                (settings.unlit_opacity || apt::is_a(base, "DecalMaterial")) &&
+                apt::property(base, "LightingModel").as<uint8_t>(PropKind::Byte) == 2)
                 p.color = p.emission = p.constant(0.f);
         } else if (inputs.pin(base,"EmissiveColor")) {
             auto plain = p;
@@ -1594,33 +1596,6 @@ inline std::optional<Period> period(const Program& p, const std::vector<ads::Pla
     return out;
 }
 
-// The UV that carries the detail of a surface: the coverage decides if there is
-// one, then the channel with the most texture repeats over the section.
-inline int detail_channel(const Program& p, const RenderMesh& mesh, unsigned first, unsigned count, int channels) {
-    std::array<float,4> area{}, rate{};
-    for (size_t j=first;j+2<size_t(first)+count && j+2<mesh.indices.size();j+=3) {
-        const auto a=vertex_uv(mesh,mesh.indices[j]), b=vertex_uv(mesh,mesh.indices[j+1]), c=vertex_uv(mesh,mesh.indices[j+2]);
-        for (int k=0;k<4;++k)
-            area[k]+=std::abs((b[k][0]-a[k][0])*(c[k][1]-a[k][1])-(b[k][1]-a[k][1])*(c[k][0]-a[k][0]));
-    }
-    const auto used = reads(p);
-    unsigned covered = p.alpha >= 0 ? p.code[p.alpha].streams & 15 : 0;
-    for (size_t i=0;i<p.code.size();++i) {
-        const auto& n = p.code[i];
-        if (n.op != Op::Sample || !used.bits[i]) continue;
-        const auto l = lines(p,n.a);
-        if (!l || (*l)[0].channel < 0) continue;
-        const int k = stream((*l)[0].channel,channels);
-        rate[k]=std::max(rate[k],std::abs((*l)[0].u*(*l)[1].v));
-    }
-    int best=-1;
-    for (int k=0;k<4;++k) {
-        if (!rate[k] || (covered && !(covered & (1u<<k)))) continue;
-        if (best < 0 || area[k]*rate[k] > area[best]*rate[best]) best=k;
-    }
-    return covered & (covered-1) ? -1 : best;
-}
-
 // A solid texture contributes colour but has no frequency. Remove its coordinate
 // dependency before choosing which pattern to keep. Compare every decoded channel,
 // including alpha. Even a single different texel keeps the sample live.
@@ -1707,6 +1682,70 @@ Program flatten(const Program& p, const std::vector<ads::Plane>& images, Drop dr
     return q;
 }
 
+// The UV that carries the detail of a surface: the coverage decides if there is
+// one, then the channel with the most texture repeats over the section.
+inline int detail_channel(const Program& p, const RenderMesh& mesh, unsigned first, unsigned count, int channels,
+                          const std::vector<ads::Plane>* images = nullptr, int width = 0, int height = 0) {
+    std::array<float,4> area{}, rate{};
+    for (size_t j=first;j+2<size_t(first)+count && j+2<mesh.indices.size();j+=3) {
+        const auto a=vertex_uv(mesh,mesh.indices[j]), b=vertex_uv(mesh,mesh.indices[j+1]), c=vertex_uv(mesh,mesh.indices[j+2]);
+        for (int k=0;k<4;++k)
+            area[k]+=std::abs((b[k][0]-a[k][0])*(c[k][1]-a[k][1])-(b[k][1]-a[k][1])*(c[k][0]-a[k][0]));
+    }
+    const auto used = reads(p);
+    unsigned covered = p.alpha >= 0 ? p.code[p.alpha].streams & 15 : 0;
+    for (size_t i=0;i<p.code.size();++i) {
+        const auto& n = p.code[i];
+        if (n.op != Op::Sample || !used.bits[i]) continue;
+        const auto l = lines(p,n.a);
+        if (!l || (*l)[0].channel < 0) continue;
+        const int k = stream((*l)[0].channel,channels);
+        rate[k]=std::max(rate[k],std::abs((*l)[0].u*(*l)[1].v));
+    }
+    int best=-1;
+    for (int k=0;k<4;++k) {
+        if (!rate[k] || (covered && !(covered & (1u<<k)))) continue;
+        if (best < 0 || area[k]*rate[k] > area[best]*rate[best]) best=k;
+    }
+    if (covered & (covered-1)) return -1;
+    // Once a repeat fits in one output texel, frequency stops predicting
+    // detail. Compare each single-UV approximation with the full graph on
+    // the same surface points. Preserve the existing choice for coverage,
+    // for the chapter cooker and for well-resolved layers.
+    if (!images || covered || best < 0 || rate[best] < width*height || p.color < 0 || p.glow >= 0)
+        return best;
+    double lowest = std::numeric_limits<double>::infinity();
+    std::vector<Vec> ref, sample;
+    for (int k=0;k<channels && k<4;++k) {
+        if (!rate[k]) continue;
+        const auto candidate = flatten(p,*images,[&](const Lines& l) {
+            return l[0].channel >= 0 && stream(l[0].channel,channels) != k;
+        },&mesh,first,count);
+        double error = 0;
+        for (size_t j=first;j+2<size_t(first)+count;j+=3) {
+            const auto* t = &mesh.indices.at(j);
+            const auto& a=mesh.vertices.at(t[0]).pos;
+            const auto& b=mesh.vertices.at(t[1]).pos;
+            const auto& c=mesh.vertices.at(t[2]).pos;
+            const float e[3]={b.x-a.x,b.y-a.y,b.z-a.z}, f[3]={c.x-a.x,c.y-a.y,c.z-a.z};
+            const double weight=std::hypot(e[1]*f[2]-e[2]*f[1],e[2]*f[0]-e[0]*f[2],e[0]*f[1]-e[1]*f[0]);
+            const auto u=vertex_uv(mesh,t[0]), v=vertex_uv(mesh,t[1]), w=vertex_uv(mesh,t[2]);
+            // Odd lattice size avoids locking the probes to a power-of-two tile.
+            constexpr int side = 7;
+            for (int y=0;y<side;++y) for (int x=0;x<side-y;++x) {
+                const float r=(x+1.f/3)/side, s=(y+1.f/3)/side;
+                Streams uv{};
+                for (int i=0;i<4;++i) for (int d=0;d<2;++d)
+                    uv[i][d]=(1-r-s)*u[i][d]+r*v[i][d]+s*w[i][d];
+                if (!p.evaluate(uv,*images,ref) || !candidate.evaluate(uv,*images,sample)) return -1;
+                for (int d=0;d<3;++d) error+=weight*std::abs(ref[p.color][d]-sample[candidate.color][d]);
+            }
+        }
+        if (error < lowest) { lowest=error; best=k; }
+    }
+    return best;
+}
+
 struct Result {
     const char* averaged = nullptr;  // which layers were replaced by their mean
     int chart_request = 0;  // original side if UV overlap forced a smaller chart
@@ -1717,6 +1756,7 @@ struct Result {
     Vec solid{};
     Vec peak{};          // the largest value of each channel
     float gain = 1;      // the image holds the colour divided by it, see Headroom
+    float tint = 1;      // linear multiplier beyond the packed gain byte
     float over = 0;      // the share of the texels that still goes over one, and stops there
     bool valid = false;
 };
@@ -2019,7 +2059,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     // A repeating detail layer needs its own UV when the lightmap would
     // compress many repeats into a single page.
     if (preserve_detail && !table.empty() && !vertex && chart_channel < 0 && p.alpha < 0) {
-        const int detail = detail_channel(p,*mesh,first,count,channels);
+        const int detail = detail_channel(p,*mesh,first,count,channels,preserve_detail ? &sources : nullptr,w,h);
         if (detail >= 0 && detail != out.uv.channel) {
             // Keep a valid chart if the other layer is not affine and
             // therefore cannot be sampled independently.
@@ -2053,7 +2093,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         }
     }
     if (mixed && table.empty()) {
-        const int keep = detail_channel(p,*mesh,first,count,channels);
+        const int keep = detail_channel(p,*mesh,first,count,channels,preserve_detail ? &sources : nullptr,w,h);
         if (keep < 0) {
             // The coverage needs more than one UV: a sheet of water has its outline on one and its pattern on another. A mesh
             // of several sheets lays each over the whole chart. They share the outline, and take the pattern of the first.
@@ -2162,7 +2202,11 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     std::vector<Vec> reg;
     std::vector<float> rgb(w*h*3), alpha(pack ? w*h : 0), glow(p.glow >= 0 ? w*h*3 : 0);
     if (p.glow >= 0 && !preserve_detail) headroom=Headroom::None;
-    const float over = headroom == Headroom::None ? 1.f : headroom_scale(2.55f,headroom);  // the most that the gain of a material holds
+    // A linear, non-runner material has a floating-point base tint as well
+    // as the gain byte. Keep its full range until we know the actual peak.
+    const bool linear_tint = preserve_detail && headroom == Headroom::Linear && !vertex_lit && p.glow < 0 && used;
+    const float over = linear_tint ? std::numeric_limits<float>::max() :
+                       headroom == Headroom::None ? 1.f : headroom_scale(2.55f,headroom);  // the most that the gain of a material holds
     if (probe) {
         *probe = {p,sources,{},{}};
         for (int j=0;j<Probe::side*Probe::side;++j) {
@@ -2198,7 +2242,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
                 glow[i*3+k]=std::max(0.f,e);
             }
         }
-        if (most > over*1.02f) out.over+=1.f/(w*h);
+        if (!linear_tint && most > over*1.02f) out.over+=1.f/(w*h);
         if (p.alpha >= 0) {
             float a=reg[p.alpha][0];
             if (!std::isfinite(a)) return {};
@@ -2227,6 +2271,13 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         if (headroom == Headroom::None) for (auto& c : rgb) c=std::min(c,1.f);
     }
     if (headroom != Headroom::None) {
+        if (linear_tint) {
+            const float peak = *std::max_element(rgb.begin(),rgb.end());
+            if (peak > 2.55f) {
+                out.tint = peak;
+                for (auto& c : rgb) c /= peak;
+            }
+        }
         out.gain=headroom_gain(rgb,headroom);
         if (out.gain > 1) for (auto& c : rgb) c=under_gain(c,out.gain,headroom);
     }

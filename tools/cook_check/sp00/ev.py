@@ -490,6 +490,10 @@ class Mat:
             lit = False
             s.notes.append("emissive")
         else:
+            if (s.v(s.f, "LightingModel") == "MLM_Unlit" and "Opacity" in s.f
+                    and edge(s.p, s.f["Opacity"])):
+                s.spec = None
+                return np.zeros((len(uv[0]), 3))
             raise Skip("no colour")
         x = np.repeat(x, 3, 1) if x.shape[1] == 1 else x[:, :3]
         if (

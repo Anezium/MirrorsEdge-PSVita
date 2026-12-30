@@ -1423,6 +1423,105 @@ TEST(me_sp00_graph_repeats_highlight_and_emission) {
     }
 }
 
+namespace {
+struct TutorialSurface {
+    fs::path dir;
+    amr::vita::SceneData scene;
+    explicit TutorialSurface(const char* root) : dir(root) {
+        std::string error;
+        if (!load_scene_file((dir/"SP00.vsc").string(), &scene, &error)) throw std::runtime_error(error);
+    }
+    const auto& material(unsigned draw) const { return scene.materials.at(scene.draws.at(draw).material_index); }
+    std::vector<uint8_t> pixels(unsigned draw) const {
+        amr::TextureData image;
+        std::string error;
+        std::vector<uint8_t> rgba;
+        if (!read_vita_texture((dir/scene.textures.at(material(draw).texture_index)).string(), &image, &error) ||
+            !decode_texture_mip(image.mips.at(0), image.format, &rgba, &error)) throw std::runtime_error(error);
+        return rgba;
+    }
+};
+}
+
+TEST(me_sp00_unlit_opacity_casts_black_shadows) {
+    const char* dir = std::getenv("ME_SCENE_DIR");
+    if (!dir) return amrtest::skip("requires ME_SCENE_DIR");
+    TutorialSurface t(dir);
+    unsigned count = 0;
+    for (const auto& d : t.scene.draws)
+        if (t.scene.materials.at(d.material_index).name == "VH_BackdropVehicles.Materials.M_DropShadow") ++count;
+    CHECK_EQ(count,13u);
+    for (unsigned id : {2857u,2883u}) {
+        CHECK(t.material(id).name == "VH_BackdropVehicles.Materials.M_DropShadow");
+        CHECK(t.material(id).flags & amr::vita::kMaterialTranslucent);
+        const auto rgba = t.pixels(id);
+        unsigned rgb = 0, dark = 0, clear = 0;
+        for (size_t i=0;i<rgba.size();i+=4) {
+            rgb |= rgba[i] | rgba[i+1] | rgba[i+2];
+            dark += rgba[i+3] > 128;
+            clear += rgba[i+3] == 0;
+        }
+        CHECK_EQ(rgb,0u);
+        CHECK(dark && clear);
+    }
+}
+
+TEST(me_sp00_section_colour_and_material_diagnostics) {
+    using namespace amr;
+    const char* dir = std::getenv("ME_SCENE_DIR");
+    if (!dir) return amrtest::skip("requires ME_SCENE_DIR");
+    TutorialSurface t(dir);
+    CHECK(t.material(752).name == "EngineMaterials.DefaultMaterial");
+    std::ifstream manifest(t.dir/"materials.tsv");
+    std::string line;
+    CHECK(bool(std::getline(manifest,line)));
+    std::vector<std::string> rules;
+    while (std::getline(manifest,line)) rules.push_back(line);
+    for (unsigned id : {2890u,3129u}) {
+        const auto slot = t.scene.draws.at(id).material_index;
+        CHECK(rules.at(slot).find(" diagnostic=averaged-second-UV") != std::string::npos);
+        // The section covers pale asphalt. Integrating unused black atlas space halves its mean.
+        const auto rgba = t.pixels(id);
+        double sum = 0;
+        for (size_t i=0;i<rgba.size();i+=4)
+            for (int c=0;c<3;++c) sum += xbox_gamma_to_linear_fast(rgba[i+c]/255.f);
+        const double mean = sum * t.material(id).diffuse_gain() / (3*(rgba.size()/4));
+        CHECK(mean > .60 && mean < .72);
+    }
+    for (unsigned id : {2872u,2876u}) {
+        const auto& m = t.material(id);
+        CHECK(m.diffuse_gain()*m.base_color(0,true) > 2.9f);
+    }
+    for (unsigned id : {2889u,3128u,3138u})
+        CHECK(rules.at(t.scene.draws.at(id).material_index).find(" UV1 diagnostic=averaged-second-UV") != std::string::npos);
+}
+
+TEST(me_sp00_fan_motion_and_trail_binding) {
+    const char* dir = std::getenv("ME_SCENE_DIR");
+    if (!dir) return amrtest::skip("requires ME_SCENE_DIR");
+    TutorialSurface t(dir);
+    for (unsigned id : {264u,269u,536u}) {
+        const auto& m = t.material(id);
+        CHECK(m.surface && m.surface->motion.active());
+        if (!m.surface) continue;
+        const auto& motion = m.surface->motion;
+        const double speed = id == 269 ? 10. : 7.;
+        for (int tick=0;tick<=30;++tick) {
+            const auto r = motion.rows(tick/30.);
+            CHECK_NEAR(r[0],std::cos(speed*tick/30.),1e-6);
+            CHECK_NEAR(r[4],std::sin(speed*tick/30.),1e-6);
+            CHECK_NEAR(r[0]*motion.cx+r[1]*motion.cy+r[2],motion.cx,1e-6);
+            CHECK_NEAR(r[4]*motion.cx+r[5]*motion.cy+r[6],motion.cy,1e-6);
+        }
+    }
+    for (unsigned id : {2873u,2877u}) {
+        const auto& m = t.material(id);
+        CHECK(MeAirlinerTrail::matches(m));
+        CHECK(!m.surface || !m.surface->motion.active());
+        CHECK(t.scene.textures.at(m.texture_index) == "Tutorial_LW-895.vtex");
+    }
+}
+
 TEST(me_sp00_graph_c36_flared_base) {
     // me_path_view, lesson a002, 640x360. Interior of draw 829 below the windows.
     const char* file = std::getenv("ME_SP00_C36_PPM");

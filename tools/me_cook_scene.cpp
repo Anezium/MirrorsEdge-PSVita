@@ -368,6 +368,12 @@ struct Cook {
             return false;
         };
         if (!info.material) return failure("missing-material");
+        // The renderer scrolls red over stationary green before multiplying
+        // the two channels. A precombined BC3 alpha cannot feed that pass.
+        if (vita::MeAirlinerTrail::matches(mat)) {
+            rule = "runtime panned red times stationary green";
+            return false;
+        }
         if (!p.complete() || (p.color < 0 && p.alpha < 0))
             return failure(!p.error.empty() ? p.error : p.code.empty() ? "blend-not-compiled" : "no-colour-input");
         if (p.emitter || (graph::streams(p,4) & graph::view_input))
@@ -402,6 +408,11 @@ struct Cook {
             std::copy_n(out.solid.begin(),3,mat.loi_color);
             rule += " solid";
         } else {
+            if (out.tint > 1) {
+                mat.flags |= vita::SceneMaterial::kBaseTint;
+                std::fill_n(mat.loi_color,3,out.tint);
+                rule += " tint=" + std::to_string(out.tint);
+            }
             graph::describe_image(mat,out,rule);
             mat.texture_index = store(out.image,"Graph-" + sha256_hex(texture_digest(out.image)) + ".vtex",info,false);
         }
@@ -419,6 +430,7 @@ struct Cook {
         const auto ad = ad_material(info);
         vita::SceneMaterial mat;
         mat.name = obj ? obj->path() : "None";
+        if (info.blend == MaterialBlend::Translucent) mat.flags |= vita::kMaterialTranslucent;
         const bool roof = mat.name == "M_Rooftops.M_C_RooftopsMat_01";
         const bool special = roof || is_baked_dome(mat.name) || ad.mask || decals.drawing ||
                              info.rule == "paired opacity/diffuse lerps (near cutout)";
@@ -429,6 +441,7 @@ struct Cook {
             settings.load = [this](Object* tex) { return source(tex,64); };
             settings.sky = sky_cube;
             settings.highlight = true;
+            settings.unlit_opacity = true;
             p = graph::Compiler(obj,settings).compile(info.blend);
             const bool view_opacity = info.blend == MaterialBlend::Translucent && p.alpha >= 0 &&
                                       (p.code[p.alpha].streams & graph::view_input);
@@ -503,7 +516,7 @@ struct Cook {
         }
         switch (info.blend) {
         case MaterialBlend::Masked: mat.flags |= vita::kMaterialMasked; break;
-        case MaterialBlend::Translucent: mat.flags |= vita::kMaterialTranslucent; break;
+        case MaterialBlend::Translucent: break;
         case MaterialBlend::Additive: mat.flags |= vita::kMaterialAdditive; break;
         case MaterialBlend::Modulate: mat.flags |= vita::kMaterialModulate; break;
         case MaterialBlend::Opaque: break;
@@ -517,7 +530,7 @@ struct Cook {
         }
         const auto coordinates=baked_uv.find(it->second);
         const auto uv=coordinates==baked_uv.end() ? info.coordinates_for_mesh(mesh ? mesh->num_tex_coords : 0) : coordinates->second;
-        graph::surface_effect(mat,obj,uv,true,[this](Object* texture){ return source(texture,128); },rule);
+        graph::surface_effect(mat,obj,uv,!vita::MeAirlinerTrail::matches(mat),[this](Object* texture){ return source(texture,128); },rule);
         manifest << mat.name << '\t' << mat.flags << '\t'
                  << (mat.texture_index < 0 ? "-" : scene.textures[mat.texture_index]) << '\t' << rule << '\n';
         scene.materials.push_back(std::move(mat));
