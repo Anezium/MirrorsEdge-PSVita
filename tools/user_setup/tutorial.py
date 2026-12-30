@@ -18,11 +18,14 @@ from .tutorial_scene import SCENE, LOD, PACK, VIEWS, CARD_BYTES, room
 
 METADATA = (MANIFEST, RECEIPT)
 JOURNAL = 'rollback.json'
+ARCHIVE = 'sp00/graphics.mpk2'
 
 
 def owned(name):
-    if name in METADATA:
-        return True
+    return name in METADATA or name == ARCHIVE or graphics(name)
+
+
+def graphics(name):
     if not name.startswith('sp00/') or name.count('/') != 1:
         return False
     if name[5:] not in (SCENE, LOD, PACK, VIEWS) and not name.lower().endswith('.vtex'):
@@ -177,6 +180,10 @@ def destination(store, lang):
     top = store.listing()
     if any(n.startswith('.shrink-') for n in top):
         raise ValueError(tr(lang, 'Run Shrink again first.', 'Relancez la réduction des données avant la mise à jour.'))
+    if top.get('common.mpk2') and top.get('lang.mpk2') and store.size(ARCHIVE):
+        if not store.size(MANIFEST) or ARCHIVE not in parse_manifest(store.read(MANIFEST)):
+            raise ValueError(MANIFEST)
+        return {ARCHIVE}
     if (any(top.get(n, 0) is not None for n in ('plain', 'menus', 'sp01_z0', 'sp00'))
             or not (store.size('menus.meup') or store.size('menus/menus.meup'))
             or not all(store.size('sp00/' + n) for n in (SCENE, LOD, PACK))):
@@ -211,7 +218,9 @@ def rollback(store, folder, lang):
         record = json.loads(store.read(journal))
         old, new = record['old'], record['new']
         for entries in (old, new):
-            if (not isinstance(entries, dict) or not all('sp00/' + n in entries for n in (SCENE, LOD, PACK))
+            if (not isinstance(entries, dict) or not (
+                    (ARCHIVE in entries and set(entries) <= {ARCHIVE, *METADATA})
+                    or (ARCHIVE not in entries and all('sp00/' + n in entries for n in (SCENE, LOD, PACK))))
                     or len({n.casefold() for n in entries}) != len(entries)
                     or any(not owned(n) or not re.fullmatch('[a-f0-9]{64}', sha) for n, sha in entries.items())):
                 raise ValueError
@@ -297,9 +306,14 @@ def metadata(store, work, sources, hashes, lang):
             hashes[name] = digest(sources[name])
 
 
-def publish(store, stage, scene, check, lang):
+def publish(store, stage, scene, check, lang, pack_scene=None):
     recover(store, lang)
     previous = destination(store, lang)
+    if ARCHIVE in previous:
+        if not pack_scene:
+            raise ValueError(ARCHIVE)
+        source, sha = pack_scene()
+        stage, scene = source.parent, {source.name: sha}
     sources = {'sp00/' + n: stage / n for n in scene}
     new = {'sp00/' + n: sha for n, sha in scene.items()}
     metadata(store, stage.parent, sources, new, lang)
@@ -351,7 +365,7 @@ def publish(store, stage, scene, check, lang):
             check()
             if store.sha(name) != sha:
                 raise ValueError(tr(lang, 'Update verification failed', 'Échec de la vérification'))
-        if isinstance(store, Disk):
+        if isinstance(store, Disk) and ARCHIVE not in new:
             stamp = store.path('sp00/' + PACK).stat().st_mtime_ns
             if any(store.path(n).stat().st_mtime_ns > stamp for n in sources if n.endswith('.vtex')):
                 raise ValueError(tr(lang, 'Check the drive clock.', 'Vérifiez la date du lecteur.'))

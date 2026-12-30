@@ -13,8 +13,8 @@ import zipfile
 from tools.user_setup.recipe import PROGRAMS
 
 HERE = Path(__file__).resolve().parent
-REVISION = 'b6ccb7521dc31c44a1e5b564dfb0df7f024695b9fc10913ebd7d51d679c15f71'
-RETENTION = '941b705571a75cf6ea18c42f2874db3deea586756d9347717f14280ab6e74fe0'
+REVISION = '21a2e889987b00562f0e95b938bb2e919ca5d7ec1d02f7fc6510965f92c572ab'
+RETENTION = '9715001a29a5461109f86d55e940d1255bd474cf76e3c0aab904f87e5a65f085'
 SYSTEM = ('/usr/lib/', '/System/Library/')
 NOTICES = ('FFmpeg-GPLv2', 'x264', 'lzo', 'lz4', 'zstd', 'tcl', 'tk', 'Sources')
 
@@ -125,7 +125,7 @@ def main():
     # Fail before creating a distributable archive, even for an implicit dependency.
     from tools.user_setup.audit_macos import audit
     audit(root)
-    archive = args.out / 'ME-Setup-v0.0.5-macos-arm64.zip'
+    archive = args.out / 'ME-Setup-v0.0.6-macos-arm64.zip'
     with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED) as z:
         for path in sorted(root.rglob('*')):
             if path.is_file():

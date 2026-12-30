@@ -63,18 +63,18 @@ def execute(a):
         return pipeline.cook(find_game(a.game, a.lang), a.output, a.tools_dir, text_langs=a.text_langs,
                              voice_langs=a.voice_langs, chapters=a.chapters, lang=a.lang,
                              dry_run=a.action == 'plan' or a.dry_run, callback=report,
-                             tutorial_only=a.tutorial_only, usb=a.usb, ftp=a.ftp)
+                             vsc_mode=a.vsc_mode, tutorial_only=a.tutorial_only, usb=a.usb, ftp=a.ftp)
     if a.action == 'shrink':
-        return transfer.shrink(a.output, dry_run=a.dry_run, callback=report)
+        return transfer.shrink(a.output, tools=a.tools_dir, dry_run=a.dry_run, callback=report)
     if a.action == 'verify':
         folder = checked(a.output.expanduser().resolve(), APP_DATA)
-        files = transfer.verified_output(folder)
+        files = transfer.verified_output(folder, tools=a.tools_dir)
         return dict(ok=True, files=len(files), output=str(folder))
     if sum(bool(x) for x in (a.usb, a.ftp, a.export_dir)) != 1 or (a.vpk and not a.ftp):
         raise ValueError(t('Select one destination. VPK requires FTP.', 'Choisissez une destination. VPK exige FTP.'))
     if a.ftp:
-        return transfer.ftp(a.output, a.ftp, a.vpk, callback=report, lang=a.lang)
-    return transfer.local(a.output, a.usb or a.export_dir, usb=bool(a.usb), callback=report)
+        return transfer.ftp(a.output, a.ftp, a.vpk, tools=a.tools_dir, callback=report, lang=a.lang)
+    return transfer.local(a.output, a.usb or a.export_dir, usb=bool(a.usb), tools=a.tools_dir, callback=report)
 
 
 def main(argv=None):
@@ -92,6 +92,7 @@ def main(argv=None):
     parser.add_argument('--tools-dir', type=Path, default=DEFAULT_TOOLS)
     parser.add_argument('--text-langs', default='', metavar='INT,FRA')
     parser.add_argument('--voice-langs', default='', metavar='INT,FRA')
+    parser.add_argument('--vsc-mode', choices=('fine', 'whole'), default='fine')
     parser.add_argument('--chapters', default='all', metavar='all|base|sp02,sp03')
     parser.add_argument('--usb', nargs='?', const='auto', metavar='MOUNT')
     parser.add_argument('--ftp', metavar='IP:1337')
@@ -167,7 +168,7 @@ def display(result, lang):
         print(f'{i}. {label}')
 
 
-def request_shrink(output, language, start, update, cancel):
+def request_shrink(output, language, start, update, cancel, tools=None):
     from tkinter import messagebox
     path = Path(output).expanduser().resolve()
     title = tr(language, 'Shrink existing data?', 'Réduire les données existantes ?')
@@ -178,7 +179,7 @@ def request_shrink(output, language, start, update, cancel):
                  'Gardez une copie de sauvegarde de vos parties et données ou soyez prêt à relancer '
                  'la conversion en cas de coupure.')
     if messagebox.askyesno(title, f'{path}\n\n{warning}', default='no', icon='warning'):
-        start(lambda: savings(transfer.shrink(path, callback=update, cancel_event=cancel), language))
+        start(lambda: savings(transfer.shrink(path, callback=update, cancel_event=cancel, tools=tools), language))
 
 
 def gui(args):
@@ -296,7 +297,7 @@ def gui(args):
 
     def prepare():
         paths = Path(game.get()), Path(output.get()), Path(tools.get())
-        options = dict(text_langs=texts.get(), voice_langs=voices.get(), chapters=chapters.get(),
+        options = dict(vsc_mode=args.vsc_mode, text_langs=texts.get(), voice_langs=voices.get(), chapters=chapters.get(),
                        callback=update, cancel_event=cancel, lang=lang.get())
         if tutorial.get():
             if mode.get() == 'ftp' and not ftp.get().strip():
@@ -309,11 +310,11 @@ def gui(args):
         start(lambda: pipeline.cook(*paths, **options)['output'])
 
     def shrink():
-        request_shrink(output.get(), lang.get(), start, update, cancel)
+        request_shrink(output.get(), lang.get(), start, update, cancel, Path(tools.get()))
 
     def send(mode):
         src, address = Path(output.get()), ftp.get()
-        opts = dict(callback=update, cancel_event=cancel)
+        opts = dict(callback=update, cancel_event=cancel, tools=Path(tools.get()))
         if mode in ('ftp', 'vpk'):
             opts['lang'] = lang.get()
         unit = t('data bytes sent', 'octets de données envoyés')

@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
-hiddenimports = ['me_chapter_table', 'me_campaign_survey', 'me_cook_films', 'me_screen_frames']
+hiddenimports = ['mepak', 'recipes.signed', 'me_chapter_table', 'me_campaign_survey', 'me_cook_films', 'me_screen_frames']
 resources = {
     'tools/me_sp01_graph.py', 'tools/me_chapter_table.py', 'tools/me_campaign_survey.py',
     'tools/me_screen_frames.py', 'tools/me_languages.py', 'tools/me_cook_films.py',

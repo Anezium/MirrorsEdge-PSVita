@@ -17,7 +17,7 @@ from . import ROOT
 PROGRAMS = """amr_body_cook amr_scene_lod_build me_cook_assets me_cook_scene
 me_cook_collision me_sp01_cook me_cook_characters me_cook_menus me_cook_ui
 me_cook_particles me_cook_loading_film me_cook_audio me_cook_captions
-me_pack_textures me_stream_cook me_stream_pack me_mirror_pack ffmpeg ffprobe""".split()
+me_pack_textures me_stream_cook me_stream_pack me_mirror_pack me_strip_upk me_pack_v2 ffmpeg ffprobe""".split()
 # docs/ME_BOOT_PERF.md requires binary digests in this order.
 SCRIPTS = 'Core Engine GameFramework Ts Tp TdGame'.split()
 TUTORIAL = 'Tutorial_p Tutorial_Art Tutorial_LW Tutorial_Spt Tutorial_lgts Tutorial_Bac Tutorial_Aud'.split()

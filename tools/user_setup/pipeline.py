@@ -10,7 +10,8 @@ import tempfile
 import me_languages
 from . import APP_DATA, ROOT, TOOLS, tr, tutorial, tutorial_scene
 from .detect import validate
-from .manifest import checked, protected, publish
+from .manifest import checked, protected
+from . import archives
 from .recipe import Recipe, PROGRAMS
 
 HELPERS = {'me_sp01_graph', 'me_chapter_table', 'me_campaign_survey', 'me_languages',
@@ -119,9 +120,11 @@ class Runner:
 
 
 def cook(game, output, tools_dir, *, text_langs='', voice_langs='', chapters='all', dry_run=False,
-         callback=None, cancel_event=None, lang='en', tutorial_only=False, usb=None, ftp=None):
+         callback=None, cancel_event=None, lang='en', tutorial_only=False, usb=None, ftp=None, vsc_mode='fine'):
+    if vsc_mode not in ('fine', 'whole'):
+        raise ValueError('vsc_mode')
     if tutorial_only:
-        return update_tutorial(game, output, tools_dir, dry_run, callback, cancel_event, lang, usb, ftp)
+        return update_tutorial(game, output, tools_dir, dry_run, callback, cancel_event, lang, usb, ftp, vsc_mode)
     output = Path(output).expanduser().resolve()
     tools = Path(tools_dir).expanduser().resolve()
     report = validate(game, output, lang, chapters=chapters)
@@ -142,8 +145,8 @@ def cook(game, output, tools_dir, *, text_langs='', voice_langs='', chapters='al
         *(('stream', chapter.upper()) for chapter in selected),
         ('languages', tr(lang, 'Text, voices and captions', 'Textes, voix et sous-titres')),
         ('check', tr(lang, 'Check cooked files', 'Contrôler la cuisson')),
-        ('publish', tr(lang, 'Remove identical packages and verify SHA-256',
-                       'Dédupliquer les paquets et vérifier les SHA-256')),
+        ('publish', tr(lang, 'Strip chapters, pack MPK2 and verify SHA-256',
+                       'Réduire les chapitres, créer les MPK2 et vérifier les SHA-256')),
     ]
     plan = dict(ok=True, output=str(dest), text_langs=texts, voice_langs=voices,
                 chapters=['sp00', 'sp01a', *selected], steps=[label for _, label in stages],
@@ -168,12 +171,12 @@ def cook(game, output, tools_dir, *, text_langs='', voice_langs='', chapters='al
                 recipe.stream(label.lower())
             elif action == 'publish':
                 recipe.remove_reports()
-                plan['files'] = len(publish(recipe.out))
+                delivery, plan['files'] = archives.deliver(run, recipe.out, selected, vsc_mode)
             else:
                 getattr(recipe, action)()
         run.check()
         dest.parent.mkdir(parents=True, exist_ok=True)
-        recipe.out.rename(dest)
+        delivery.rename(dest)
     if callback:
         callback(len(stages), len(stages), tr(lang, 'Ready', 'Prêt'), 100)
     return plan
@@ -197,12 +200,12 @@ def check_tools(run, programs, lang, collision=False):
                 os.environ['PATH'] = previous
     if missing:
         if not collision:
-            raise ValueError(tr(lang, 'Select the conversion tools included with ME-Setup v0.0.5.',
-                                'Sélectionnez les outils de conversion fournis avec ME-Setup v0.0.5.'))
+            raise ValueError(tr(lang, 'Select the conversion tools included with ME-Setup v0.0.6.',
+                                'Sélectionnez les outils de conversion fournis avec ME-Setup v0.0.6.'))
         raise ValueError(tr(lang, 'Missing tools', 'Outils absents') + f' — {tools} — ' + ', '.join(missing))
 
 
-def update_tutorial(game, output, tools_dir, dry_run, callback, cancel_event, lang, usb, ftp):
+def update_tutorial(game, output, tools_dir, dry_run, callback, cancel_event, lang, usb, ftp, vsc_mode):
     game = Path(game).expanduser().resolve()
     scratch = Path(tempfile.gettempdir())
     tutorial_scene.inputs(game, lang)
@@ -239,7 +242,12 @@ def update_tutorial(game, output, tools_dir, dry_run, callback, cancel_event, la
         hashes = tutorial_scene.verify_scene(stage, lang)
         progress(4)
         with tutorial.connect(game, output, usb, ftp, lang) as store:
-            count = tutorial.publish(store, stage, hashes, run.check, lang)
+            def pack_scene():
+                target = run.work / 'packed' / Path(tutorial.ARCHIVE).name
+                sha = archives.pack(run, stage, hashes, target, 'chapter', vsc_mode)
+                return target, sha
+
+            count = tutorial.publish(store, stage, hashes, run.check, lang, pack_scene)
     done = tr(lang, 'Tutorial updated', 'Tutoriel mis à jour')
     if usb or not ftp:
         done += tr(lang, '. Safely eject any removable drive.', '. Éjectez la carte ou la clé en toute sécurité.')

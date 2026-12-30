@@ -1,4 +1,4 @@
-ME-Setup v0.0.5 • Apple Silicon (arm64) • macOS 13.0+
+ME-Setup v0.0.6 • Apple Silicon (arm64) • macOS 13.0+
 English • Français ci-dessous
 
 ENGLISH
@@ -60,7 +60,7 @@ Replace PS Vita with the actual volume name. For automatic detection, use
 
 FRANÇAIS
 
-ME-Setup v0.0.5 • Apple Silicon (arm64) • macOS 13.0 ou ultérieur
+ME-Setup v0.0.6 • Apple Silicon (arm64) • macOS 13.0 ou ultérieur
 
 Décompressez l’archive entière. Gardez ME-Setup, _internal et cook-tools
 ensemble. Aucun Python, FFmpeg ou Homebrew à installer. Le jeu et le VPK

@@ -19,7 +19,7 @@ from pathlib import Path
 LANGUAGES = ("INT", "FRA", "ITA", "DEU", "ESN", "RUS", "JPN", "POL")
 VOICES_FROM = 6  # films with so many tracks have one for each language (00ac8140)
 WANTED = re.compile(r"(scene_\d\d|loading\w+|attract_movie|startupmovie)$")
-WIDTH, HEIGHT, THREADS = 960, 544, 3
+WIDTH, HEIGHT, THREADS = 960, 544, 2
 
 
 def plan(name, streams, languages):

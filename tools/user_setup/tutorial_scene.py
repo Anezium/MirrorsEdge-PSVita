@@ -127,8 +127,8 @@ def verify_scene(stage, lang):
     baked = {row[2] for line in rows[1:] if len(row := line.split('\t')) == 4
              and row[3].startswith('graph ') and re.fullmatch(r'Graph-[0-9a-f]{64}\.vtex', row[2])}
     if not rows or rows[0] != 'material\tflags\ttexture\trule' or not baked or not baked <= set(names):
-        raise ValueError(tr(lang, 'Use the conversion tools included with ME-Setup v0.0.5.',
-                            'Utilisez les outils de conversion fournis avec ME-Setup v0.0.5.'))
+        raise ValueError(tr(lang, 'Use the conversion tools included with ME-Setup v0.0.6.',
+                            'Utilisez les outils de conversion fournis avec ME-Setup v0.0.6.'))
     verify_pack(stage, names)
     files = [SCENE, LOD, *sorted(p.name for p in stage.glob('*.vtex'))]
     if checked(stage, VIEWS).is_file():

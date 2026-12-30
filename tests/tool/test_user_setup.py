@@ -102,7 +102,7 @@ class MacAudit(unittest.TestCase):
             unpack.decoder.cache_clear()
             self.addCleanup(unpack.decoder.cache_clear)
             unpack.decoder()
-            load.assert_called_once_with('/release folder/cook-tools/liblzo2.dylib')
+            load.assert_called_once_with(str(Path('/release folder/cook-tools/liblzo2.dylib')))
 
     def test_macos_opcodes(self):
         from tools.user_setup.audit_macos import instruction_counts
@@ -138,6 +138,33 @@ class Setup(unittest.TestCase):
         self.src = self.output / 'data/MirrorsEdge'
         self.usb = self.root / 'usb'
         self.dest = self.usb / 'data/MirrorsEdge'
+
+    def test_packed_upgrade_preserves_unmanaged_and_saves(self):
+        old = {"plain/Map.upk": "a", "sp02/E0/scene/Map.vsc": "b", "sp03/E0/plain/User.upk": "c"}
+        new = {"common.mpk2": "d", "sp02.mpk2": "e", "lang.mpk2": "f"}
+        disk = {**old, **new, "save/profile.sav": "s", "settings.sav": "s", "user.bin": "u"}
+        transfer.prune_previous(old, new, disk.get, disk.pop, None)
+        self.assertNotIn("plain/Map.upk", disk)
+        self.assertNotIn("sp02/E0/scene/Map.vsc", disk)
+        for name in ("sp03/E0/plain/User.upk", "save/profile.sav", "settings.sav", "user.bin"):
+            self.assertIn(name, disk)
+        disk["plain/Map.upk"] = "changed"
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            transfer.prune_previous(old, new, disk.get, disk.pop, None)
+
+    def test_archive_requires_structural_verification(self):
+        put(self.src / "common.mpk2", b"unreadable")
+        manifest.write_manifest(self.src, inventory(self.src))
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1, stderr=b"invalid archive")):
+            with self.assertRaisesRegex(ValueError, "MPK2"):
+                verify(self.src)
+        for name in ("common.mpk2", "films/test.mp4"):
+            path = put(self.src / name, b"content")
+            manifest.write_manifest(self.src, inventory(self.src))
+            path.write_bytes(b"Content")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                verify(self.src)
+            path.unlink()
 
     def stage(self):
         put(self.src / 'plain/a.upk', b'abcdef')
@@ -916,18 +943,28 @@ transfer.shrink(sys.argv[1])
                                    callback=lambda *args: steps.append(args))
         self.assertEqual(steps[-1][-1], 100)
         self.assertEqual(result['chapters'], ['sp00', 'sp01a', 'sp01b', 'sp02'])
-        files = verify(self.src)
-        self.assertEqual(len(files), result['files'])
+        installed = verify(self.src, tools=tools)
+        self.assertEqual(len(installed), result['files'])
+        self.assertEqual(set(installed), {'common.mpk2', 'lang.mpk2', tutorial.ARCHIVE,
+                                          'sp01b.mpk2', 'sp02.mpk2', 'films/startupmovie.mp4', 'cooked.rev'})
+        view = self.root / 'view'
+        for name in installed:
+            if name.endswith('.mpk2'):
+                prefix = name[:-5] if name.startswith('sp0') else ''
+                with zipfile.ZipFile(self.src / name) as archive:
+                    archive.extractall(view / ('sp00' if name == tutorial.ARCHIVE else prefix))
+        files = {**inventory(view), **installed}
         self.assertIn(EDGE_STAND, files)
         self.assertIn(TRAINING_STAND, files)
-        self.assertEqual(files[TRAINING_STAND], hashlib.sha256((self.src / EDGE_STAND).read_bytes()).hexdigest())
+        self.assertEqual(files[TRAINING_STAND], hashlib.sha256((view / EDGE_STAND).read_bytes()).hexdigest())
         self.assertIn('sp02/E0/plain/shared.upk', files)
+        self.assertIn('sp02/L0/plain/shared.upk', files)
         self.assertFalse((self.src / 'sp02/L0/plain/shared.upk').exists())
         # The Windows and macOS player archives must publish the same bytes.
         expected = b'INT\r\n' if sys.platform in ('darwin', 'win32') else b'INT\n'
-        self.assertEqual((self.src / 'languages.txt').read_bytes(), expected)
-        self.assertEqual((self.src / 'plain/Core.upk').read_bytes(), package())
-        self.assertEqual({p.name for p in (self.src / 'menus/city').iterdir()},
+        self.assertEqual((view / 'languages.txt').read_bytes(), expected)
+        self.assertEqual((view / 'plain/Core.upk').read_bytes(), package())
+        self.assertEqual({p.name for p in (view / 'menus/city').iterdir()},
                          {'TdMainMenu.vsc', 'TdMainMenu.vsc.vsl', 'tile.vtex'})
         self.assertFalse(any(n.endswith(('.csv', 'material-graph.tsv', 'report.txt', '.sha256', 'sp01-characters.txt'))
                              or Path(n).name.startswith('cast-') for n in files))
@@ -937,7 +974,7 @@ transfer.shrink(sys.argv[1])
             self.assertIn(name, files)
         with self.assertRaises(ValueError):
             pipeline.cook(self.game, self.output, tools)
-        put(self.src / 'sp01b/levels.vlp', b'bad')
+        put(self.src / 'sp01b.mpk2', b'bad')
         with self.assertRaisesRegex(ValueError, 'SHA-256'):
             verify(self.src)
 
@@ -1150,7 +1187,7 @@ import os, sys
 from pathlib import Path
 prog = Path(sys.argv[0]).stem
 a = sys.argv[1:]
-assert os.environ['JOBS'] == '1'
+if prog != 'me_pack_v2': assert os.environ['JOBS'] == '1'
 def put(path):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1198,7 +1235,35 @@ elif prog == 'me_sp01_cook':
             assert a[a.index('--set')+1] == 'E0,L0'
             for zone in ('E0', 'L0'):
                 put(Path(a[1]) / chapter / zone / 'plain/shared.upk')
+        put(Path(a[1]) / chapter / 'E0/plain/shared.upk')
         put(Path(a[1]) / chapter / 'E0/zone.levels')
+elif prog == 'me_strip_upk':
+    import hashlib, shutil
+    assert a[4:] == ['--rekey-alc', '--inventory']
+    dst = Path(a[3])
+    shutil.copytree(a[1], dst)
+    for path in dst.rglob('*.upk'):
+        put(path.with_suffix('.amb'))
+        put(path.with_name('me-boot.id'))
+    put(dst / 'E0/plain/animations.anp')
+    for path in dst.rglob('*'):
+        if path.suffix not in ('.upk', '.amb', '.anp', '.id'): continue
+        sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        size = path.stat().st_size
+        print('MEUPK1', path.relative_to(dst).as_posix(), size, sha, size, sha, sep='\\t')
+elif prog == 'me_pack_v2':
+    import zipfile
+    if a[0] == '--pack':
+        with zipfile.ZipFile(a[2], 'w') as archive:
+            for name in Path(a[a.index('--list')+1]).read_text().splitlines():
+                archive.write(Path(a[1]) / name, name)
+    else:
+        assert a[0] == '--verify'
+        with zipfile.ZipFile(a[1]) as archive:
+            assert archive.testzip() is None
+            if len(a) > 2:
+                for name in archive.namelist():
+                    assert archive.read(name) == (Path(a[2]) / name).read_bytes()
 elif prog == 'me_stream_cook':
     if a[0] == '--chapters':
         a = a[2:]

@@ -2,6 +2,10 @@
 import json
 import re
 import stat
+import subprocess
+import os
+import sys
+from pathlib import Path
 
 from release import Refused, digest
 from install import shipped, PLAYER_FILES
@@ -157,7 +161,17 @@ def manifest_files(data):
     return files
 
 
-def verify(root, exact=True, cancel_event=None, callback=None, snapshots=None, allow_saves=False):
+def verify_archive(path, tools=None):
+    if tools is None:
+        home = Path(sys.executable).parent if getattr(sys, 'frozen', False) else Path.cwd()
+        tools = home / 'cook-tools'
+    exe = Path(tools).resolve() / ('me_pack_v2.exe' if os.name == 'nt' else 'me_pack_v2')
+    result = subprocess.run([exe, '--verify', path], capture_output=True)
+    if result.returncode:
+        raise ValueError(f'MPK2 — {path.name}: {result.stderr.decode("utf-8", "replace")[-512:]}')
+
+
+def verify(root, exact=True, cancel_event=None, callback=None, snapshots=None, allow_saves=False, tools=None):
     path = manifest_path(root)
     raw = path.read_bytes()
     files = parse_manifest(raw)
@@ -172,11 +186,16 @@ def verify(root, exact=True, cancel_event=None, callback=None, snapshots=None, a
             snapshots[name] = signature(source)
         if (name in sizes and source.stat().st_size != sizes[name]) or digest(source) != sha:
             raise hash_mismatch(name)
+    for name in files:
+        if name.lower().endswith('.mpk2'):
+            if cancel_event and cancel_event.is_set():
+                raise InterruptedError('Cancelled / annulé')
+            verify_archive(checked(root, name), tools)
     if exact:
         actual = {p.relative_to(root).as_posix() for p in root.rglob('*')
                   if plain(p).is_file() and not desktop_file(p)
                   and not (allow_saves and (any(map(protected, p.relative_to(root).parts))
-                                            or p.name == 'cooked.rev' or p.suffix == '.flag'))}
+                                            or (p.name == 'cooked.rev' and 'cooked.rev' not in files) or p.suffix == '.flag'))}
         if actual != {*files, MANIFEST}:
             raise ValueError(f'SHA-256 — {path}')
     return files

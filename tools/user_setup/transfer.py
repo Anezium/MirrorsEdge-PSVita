@@ -170,7 +170,7 @@ def recover(folder, stage, cancel_event):
     finish_stage(stage, backups)
 
 
-def shrink(output, dry_run=False, callback=None, cancel_event=None):
+def shrink(output, dry_run=False, callback=None, cancel_event=None, tools=None):
     """Only prune verified, manifest-owned packages. Leave saves and other card files alone."""
     root = plain(Path(output).expanduser()).resolve()
     folder = checked(root, APP_DATA)
@@ -185,7 +185,7 @@ def shrink(output, dry_run=False, callback=None, cancel_event=None):
     if checked(folder, RECEIPT).exists():
         metadata.append(RECEIPT)
     snapshots = {name: signature(checked(folder, name)) for name in metadata}
-    files = verified_output(folder, cancel_event=cancel_event, callback=callback, snapshots=snapshots)
+    files = verified_output(folder, tools=tools, cancel_event=cancel_event, callback=callback, snapshots=snapshots)
     kept = retained(files)
     remove = files.keys() - kept.keys()
     size = sum(snapshots[name][2] for name in remove)
@@ -254,6 +254,24 @@ def prune_previous(previous, files, read_hash, delete, cancel_event):
     """Only retire old loader duplicates whose original keeper is still installed."""
     if not previous or previous == files:
         return
+    if 'common.mpk2' in files:
+        # Keep unselected chapters and anything outside the previous manifest.
+        # Compare before deleting so an interrupted transfer can resume safely.
+        installed = {name.casefold() for name in files}
+        roots = {'plain', 'menus', 'game', 'audio', 'ui', 'particles', 'sp00', 'sp01_z0', 'sp01_z2', 'films'}
+        roots.update(n[:-5] for n in files if n.startswith('sp') and n.endswith('.mpk2'))
+        for name, sha in sorted(previous.items()):
+            if (name.casefold() in installed or any(protected(part) for part in name.split('/'))
+                    or (name.partition('/')[0] not in roots and name not in
+                        {'languages.txt', 'menus.meup', 'base.mepak', *(r + '.mepak' for r in roots)})):
+                continue
+            check_cancel(cancel_event)
+            actual = read_hash(name)
+            if actual is not None:
+                if actual != sha:
+                    raise hash_mismatch(name)
+                delete(name)
+        return
     prune_textures(previous, files, read_hash, delete, cancel_event)
     kept = retained(previous)
     first = {(n.partition('/')[0], n.rpartition('/')[2]): n for n in kept
@@ -302,7 +320,7 @@ def make_directories(path):
             path.mkdir()
 
 
-def local(output, mount, usb=True, callback=None, cancel_event=None):
+def local(output, mount, usb=True, callback=None, cancel_event=None, tools=None):
     if usb and str(mount) == 'auto':
         options = mounts()
         if len(options) != 1:
@@ -318,7 +336,7 @@ def local(output, mount, usb=True, callback=None, cancel_event=None):
         if (root == Path(root.anchor) and (os.name != 'nt' or card.drive_type(root.drive[0]) != card.REMOVABLE)
                 or not any(plain(root / n).is_dir() for n in ('app', 'data'))):
             raise ValueError(f'VitaShell USB — {root} (app/ | data/)')
-    files = verified_output(src, cancel_event=cancel_event)
+    files = verified_output(src, tools=tools, cancel_event=cancel_event)
     before = snapshot(root, dst)
     stamp = writable(dst, RECEIPT)
     build = writable(dst, BUILD_RECEIPT)
@@ -556,14 +574,14 @@ def session(address, data, lang):
                               'Connexion FTP interrompue. Vérifiez VitaShell et relancez l’opération.')) from exc
 
 
-def ftp(output, address, vpk=None, callback=None, cancel_event=None, lang='en'):
+def ftp(output, address, vpk=None, callback=None, cancel_event=None, lang='en', tools=None):
     base = 'ux0:/'
     if vpk:
         vpk = Path(vpk).expanduser()
         validate_vpk(vpk)
     else:
         source = checked(Path(output).expanduser().resolve(), APP_DATA)
-        files = verified_output(source, cancel_event=cancel_event)
+        files = verified_output(source, tools=tools, cancel_event=cancel_event)
     with session(address, base.rstrip('/'), lang) as vita:
         if vpk:
             with vpk.open('rb') as stream:
@@ -578,7 +596,7 @@ def ftp(output, address, vpk=None, callback=None, cancel_event=None, lang='en'):
             check_cancel(cancel_event)
             remote = prefix + name
             if (vita.size(remote) != (source / name).stat().st_size
-                    or ((not complete or previous.get(name) != files[name])
+                    or (("common.mpk2" in files or not complete or previous.get(name) != files[name])
                         and vita.sha256(remote, tries=1) != files[name])):
                 todo.append(name)
         refresh_pack(todo, files, incomplete=not complete)
