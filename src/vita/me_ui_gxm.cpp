@@ -148,6 +148,11 @@ void stage_settings(ui::UiBatches& out, const MeVitaSettings& panel) {
         const int half = int(panel.badge.size()) * 6;
         rect(468 - half, 507, 24 + 2 * half, 28, 0x101821df);
         line(480 - half, 510, panel.badge, 2, white);
+        if (panel.notice_seconds > 0.f) {
+            const int width = int(panel.notice.size()) * 12;
+            rect(468 - width / 2, 475, width + 24, 28, dark);
+            line(480 - width / 2, 478, panel.notice, 2, white);
+        }
     } else {
         rect(0, 0, 960, 544, 0x101821c0);
         rect(144, 90, 672, 364, white);

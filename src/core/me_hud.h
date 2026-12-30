@@ -25,7 +25,7 @@ enum class MeHudMenu { None, Pause, Main, Objectives, Options, Complete, Message
 enum class MeHudKey { Up, Down, Left, Right, Cross, Circle, Start, Select };
 enum class MeHudAction {
     None, Pause, Resume, LastCheckpoint, Restart, Language, QuitToMenu, StartSP00, StartSP01, Objectives,
-    Continue, Options, PerformanceMode, OptionChanged, StartChapter
+    Continue, Options, PerformanceMode, OptionChanged, StartChapter, RetrySave, PlayOffline, ResetSave
 };
 
 struct MeHudState {
@@ -190,7 +190,8 @@ private:
     std::vector<Cue> cues_;
     uint32_t position_ = 0, duration_ = 0;
     float blackout_hold_ = 0.f;
-    bool has_save_ = true;
+    bool has_save_ = true, title_read_failed_ = false;
+    std::string save_notice_;
     MeProfile* profile_ = nullptr;
     std::string save_dir_, save_error_;
     MeHudMenu options_return_ = MeHudMenu::Main;

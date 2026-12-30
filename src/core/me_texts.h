@@ -18,6 +18,7 @@ enum class MeText : uint8_t {
     NoVoices, NoChapter, OtherChapter, MainMenu,
     ArrowUp, ArrowLeft, ArrowRight,  // in a sentence, where "right" alone does not say that it is a button
     NewGame, Continue, ChapterFailed, VitaSettings, Graphics, Language, Updates, On, Off, Back, Unlocked, TitleOnly, ReadFailed,
+    Retry, PlayOffline, Recovered, NoProgress, NoSettings, NoSaving, ResetFiles,
     Count
 };
 const char* me_text(MeText text, MeHudLanguage language);

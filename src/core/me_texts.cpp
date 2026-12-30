@@ -145,6 +145,20 @@ constexpr Row kTexts[] = {
       "Tylko w menu głównym", "Только в главном меню", "Jen v hlavní nabídce", "Csak a főmenüben", "Só no menu principal"}, "DEU ESN ITA POL RUS CZE HUN POR"},
     {{"Erreur de lecture de la sauvegarde", "Save read error", "Lesefehler beim Spielstand", "Error al leer la partida", "Errore di lettura salvataggio",
       "Błąd odczytu zapisu", "Ошибка чтения сохранения", "Chyba čtení uložené hry", "Mentés olvasási hiba", "Erro ao ler o jogo salvo"}, "DEU ESN ITA POL RUS CZE HUN POR"},
+    {{"Réessayer", "Try again", "Erneut versuchen", "Reintentar", "Riprova",
+      "Spróbuj ponownie", "Повторить", "Zkusit znovu", "Újra", "Tentar novamente"}, "DEU ESN ITA POL RUS CZE HUN POR"},
+    {{"Jouer sans sauvegarder", "Play without saving", "Ohne Speichern spielen", "Jugar sin guardar", "Gioca senza salvare",
+      "Graj bez zapisywania", "Играть без сохранения", "Hrát bez ukládání", "Játék mentés nélkül", "Jogar sem salvar"}, "DEU ESN ITA POL RUS CZE HUN POR"},
+    {{"Sauvegarde récupérée", "Save recovered", "Spielstand gerettet", "Partida recuperada", "Salvataggio recuperato",
+      "Odzyskano zapis", "Сохранение восстановлено", "Hra obnovena", "Mentés helyreállítva", "Jogo recuperado"}, "DEU ESN ITA POL RUS CZE HUN POR"},
+    {{"Progression non sauvegardée", "Progress will not be saved", "Fortschritt wird nicht gespeichert", "No se guardará el progreso", "I progressi non verranno salvati",
+      "Postępy nie będą zapisywane", "Прогресс не сохраняется", "Postup se neuloží", "A haladás nem lesz mentve", "O progresso não será salvo"}, "DEU ESN ITA POL RUS CZE HUN POR"},
+    {{"Options non sauvegardées", "Settings will not be saved", "Optionen werden nicht gespeichert", "No se guardarán los ajustes", "Le opzioni non verranno salvate",
+      "Opcje nie będą zapisywane", "Настройки не сохраняются", "Nastavení se neuloží", "A beállítások nem lesznek mentve", "As opções não serão salvas"}, "DEU ESN ITA POL RUS CZE HUN POR"},
+    {{"Aucune sauvegarde. Relancez le jeu.", "Nothing is being saved. Restart the game.", "Speichern aus. Spiel neu starten.", "No se guarda nada. Reinicia el juego.", "Salvataggi disattivati. Riavvia il gioco.",
+      "Zapis wyłączony. Uruchom grę ponownie.", "Сохранение отключено. Перезапустите игру.", "Ukládání vypnuto. Spusťte hru znovu.", "Nincs mentés. Indítsd újra a játékot.", "Nada será salvo. Reinicie o jogo."}, "DEU ESN ITA POL RUS CZE HUN POR"},
+    {{"Réinitialiser les options", "Reset settings", "Optionen zurücksetzen", "Restablecer ajustes", "Ripristina opzioni",
+      "Resetuj opcje", "Сбросить настройки", "Obnovit nastavení", "Beállítások visszaállítása", "Redefinir opções"}, "DEU ESN ITA POL RUS CZE HUN POR"},
 };
 static_assert(std::size(kTexts) == size_t(MeText::Count));
 

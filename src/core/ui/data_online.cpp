@@ -28,6 +28,7 @@ struct Save {
     MeProfile* profile = nullptr;
     std::string dir;
     bool story = false;       // the profile named a place to go on, when it was last read or written
+    bool settings_read_failed = false;
     Object* files = nullptr;  // the Ts.TsSystem that the scripts chose (020553d0)
 };
 Save& save() {
@@ -176,9 +177,11 @@ struct Service {
         uint8_t result = Success;
         profile_defaults(rt.world, profile);
         if (file == MeSettingsFile::Good && !put_settings(profile, content)) result = Failure;
-        if (file == MeSettingsFile::Bad) result = Failure;
+        save().settings_read_failed = file == MeSettingsFile::ReadError;
+        if (save().settings_read_failed || file == MeSettingsFile::Bad) result = Failure;
         if (result == Failure) {
-            rt.vm.log().push_back("settings.sav: " + (error.empty() ? std::string("content") : error));
+            rt.vm.log().push_back(std::string(save().settings_read_failed ? "settings.sav: ReadError " : "settings.sav: ") +
+                                  (error.empty() ? std::string("content") : error));
             profile_defaults(rt.world, profile);
         }
         from_file(rt.world, profile, *save().profile);
@@ -186,7 +189,7 @@ struct Service {
         settings_of_console(profile);
         copy_settings(profile, cache());
         *slot(profile, "AsyncState") = Idle;
-        done("OnReadProfileSettingsComplete", Success);  // the values of profile.sav are good in any case
+        done("OnReadProfileSettingsComplete", result);
     }
 
     // 0119a2b0
@@ -197,7 +200,9 @@ struct Service {
             auto content = take_settings(profile);
             set_settings_language(content, save().profile->chosen_language);
             set_settings_updates(content, save().profile->check_updates);
-            save_me_settings_later(save().dir, content);
+            // Never replace settings we could not read with defaults. The
+            // profile remains independent until the next successful read.
+            if (!save().settings_read_failed) save_me_settings_later(save().dir, content);
             to_file(rt.world, profile, *save().profile);
             save().story = names_a_place(profile);
             save_me_profile_later(save().dir, *save().profile);
@@ -246,9 +251,12 @@ void WriteProfile(Vm& vm, Frame& f, Object* self, uint8_t* result) {
 void GetLastError(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
     ScriptArray text;
-    auto* to = reinterpret_cast<ScriptArray*>(vm.get_ref(f, reinterpret_cast<uint8_t*>(&text)));
+    auto* to = vm.get_ref(f, reinterpret_cast<uint8_t*>(&text));
     vm.finish(f);
-    str_set(*to, "");
+    ScriptArray value;
+    std::memcpy(&value, to, sizeof value);
+    str_set(value, "");
+    std::memcpy(to, &value, sizeof value);
     if (result) *result = Success;
 }
 // 0x01198d20, 011999f0
@@ -385,6 +393,7 @@ void set_save(Runtime& rt, MeProfile* profile, const std::string& dir) {
     save().runtime = &rt;
     save().profile = profile;
     save().dir = dir;
+    save().settings_read_failed = false;
 }
 void forget_save(Runtime& rt) {
     if (save().runtime == &rt) save() = {};
@@ -420,8 +429,10 @@ bool start_online(Runtime& rt, std::string* error) {
     // 0x011cecd0 reads four pads on each tick. The first one of the console is always there: the bar of the buttons has
     // no red band then, and the pages show their keys for a pad.
     if (auto* pads = rt.world.get_object(service, "UoSystem"))
-        if (const auto mask = apt::property(pads, "LastInputDeviceConnectedMask"); mask.data)
-            *reinterpret_cast<int32_t*>(const_cast<uint8_t*>(mask.data)) = 1;
+        if (const auto mask = apt::property(pads, "LastInputDeviceConnectedMask"); mask.data) {
+            const int32_t connected = 1;
+            std::memcpy(const_cast<uint8_t*>(mask.data), &connected, sizeof connected);
+        }
     part("UoPlayer", "Tp.TpUoPlayer", "SetPlayerInterface");
     part("UoPlayerEx", "Tp.TpUoPlayerEx", "SetPlayerInterfaceEx");
     part("UoStats", "Tp.TpUoStats", "SetStatsInterface");

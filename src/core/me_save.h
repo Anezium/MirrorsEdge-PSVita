@@ -104,7 +104,18 @@ MeFileState load_me_profile_state(const std::string& dir, MeProfile& out, std::s
 inline bool load_me_profile(const std::string& dir, MeProfile& out, std::string& error) {
     return load_me_profile_state(dir, out, error) == MeFileState::Good;
 }
-// A failed session read disables all writes until restart, even if the card returns.
+// Only boot and an explicit title retry may set a generation aside. Later
+// reads can fail without changing the write permissions of either family.
+struct MeSaveStatus {
+    bool profile_locked = false, settings_locked = false;
+    bool pending = false, offline = false, recovered = false, has_profile = false;
+    bool can_profile() const { return !offline && !pending && !profile_locked; }
+    bool can_settings() const { return !offline && !pending && !settings_locked; }
+};
+MeSaveStatus me_save_status(const std::string& dir);
+MeFileState boot_me_saves(const std::string& dir, MeProfile& profile, std::string& error);
+bool reset_me_damaged(const std::string& dir, std::string& error);
+void play_me_offline(const std::string& dir);
 bool me_save_read_blocked(const std::string& dir);
 
 // The same save for a frame of play. The bytes are made now, a thread does the card work, and

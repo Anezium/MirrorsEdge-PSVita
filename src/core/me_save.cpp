@@ -9,7 +9,6 @@
 #include <cstring>
 #include <deque>
 #include <map>
-#include <set>
 #include <utility>
 #include <vector>
 
@@ -526,10 +525,7 @@ std::string settings_path(const std::string& dir) {
            kMeSettingsFilename;
 }
 
-bool read_settings(const std::string& path, std::vector<uint8_t>& out, std::string& error, State& state) {
-    std::vector<uint8_t> bytes;
-    if (!read_file(path, bytes, error, kSettingsLimit, &state)) return false;
-    state = State::Corrupt;
+bool decode_settings(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& out, std::string& error) {
     if (bytes.size() < kSettingsHeader) return malformed(error, "short settings file");
     if (std::memcmp(bytes.data(), kSettingsMagic, 4) != 0)
         return malformed(error, "not a settings file");
@@ -541,9 +537,15 @@ bool read_settings(const std::string& path, std::vector<uint8_t>& out, std::stri
     return true;
 }
 
-// Only the game thread admits requests. A transient failure must not turn a
-// default profile into a replacement after the card becomes readable again.
-std::set<std::string> blocked;
+bool read_settings(const std::string& path, std::vector<uint8_t>& out, std::string& error, State& state) {
+    std::vector<uint8_t> bytes;
+    if (!read_file(path, bytes, error, kSettingsLimit, &state)) return false;
+    state = State::Corrupt;
+    return decode_settings(bytes, out, error);
+}
+
+// The game thread owns admission. The worker only sees admitted requests.
+std::map<std::string, MeSaveStatus> sessions;
 
 State inspect(const std::string& path, MeProfile& value, std::string& error) {
     State state;
@@ -571,63 +573,124 @@ bool erase_checked(const std::string& path, std::string& error) {
 #endif
 }
 
-bool restore_options(const std::string& dir, std::string& error) {
+bool quarantine(const std::string& dir, const std::string& path, std::string& error) {
+    if (!rename_overwrite(path, path + ".damaged", error, "quarantine")) return false;
+    sessions[dir].recovered = true;
+    return sync_directory(dir, error);
+}
+
+bool commit_options(const std::string& dir, std::string& error) {
+    return erase_checked(me_profile_path(dir) + ".undo", error) && sync_directory(dir, error);
+}
+
+// MEU3: CRC over everything after it, magic, then four entries containing
+// (size, full CRC) before and after publication. Only the old bytes follow.
+// A zero length means absent. Legacy undo records lack the after image and
+// cannot establish ownership of a newer save.
+using Bytes = std::vector<uint8_t>;
+constexpr size_t undo_header = 8 + 4 * 16;
+struct Fingerprint {
+    uint32_t size, crc;
+    bool matches(const Bytes& data) const {
+        return size == data.size() && crc == crc32(data.data(), data.size(), false);
+    }
+    void store(Bytes& bytes, size_t at) const {
+        put32(bytes, at, size);
+        put32(bytes, at + 4, crc);
+    }
+};
+Fingerprint fingerprint(const Bytes& bytes) {
+    return {uint32_t(bytes.size()), crc32(bytes.data(), bytes.size(), false)};
+}
+
+bool valid_image(size_t i, const Bytes& image, std::string& error) {
+    MeProfile profile;
+    Bytes content;
+    return i < 2 ? !image.empty() && decode_profile(image.data(), image.size(), profile, error)
+                 : decode_settings(image, content, error);
+}
+
+bool restore_options(const std::string& dir, std::string& error, bool boot = false) {
+    const auto read = [&](const std::string& path, Bytes& data, size_t limit, State& state) {
+        if (read_file(path, data, error, limit, &state)) return true;
+        if (!boot || state != State::ReadError) return false;
+        error.clear();
+        return read_file(path, data, error, limit, &state);
+    };
     const auto journal = me_profile_path(dir) + ".undo";
-    std::vector<uint8_t> bytes;
+    const auto discard = [&] { return quarantine(dir, journal, error); };
+    Bytes bytes;
     State state;
-    if (!read_file(journal, bytes, error, 20 + 4 * kSettingsLimit, &state)) {
+    if (!read(journal, bytes, undo_header + 4 * kSettingsLimit, state)) {
+        if (state == State::Corrupt) return discard();
         if (state != State::Absent) return false;
         error.clear();
         return true;
     }
-    if (bytes.size() < 20 || get32(bytes.data()) != crc32(bytes.data() + 4, bytes.size() - 4, false))
-        return malformed(error, "invalid options journal");
+    if (bytes.size() < undo_header || std::memcmp(bytes.data() + 4, "MEU3", 4) ||
+        get32(bytes.data()) != crc32(bytes.data() + 4, bytes.size() - 4, false)) return discard();
+
     const auto paths = save_paths(dir);
-    size_t end = 20;
+    std::array<Bytes, 4> before;
+    std::array<bool, 4> change{};
+    size_t pos = undo_header;
+    // Inspect the entire set before changing even one file. An unrelated
+    // valid generation, including a backup, invalidates the whole undo.
     for (size_t i = 0; i < paths.size(); ++i) {
-        const auto n = get32(bytes.data() + 4 + 4 * i);
-        if (n > kSettingsLimit || n > bytes.size() - end) return malformed(error, "invalid undo length");
-        end += n;
-    }
-    if (end != bytes.size()) return malformed(error, "invalid undo size");
-    size_t pos = 20;
-    for (size_t i = 0; i < paths.size(); ++i) {
-        const auto& path = paths[i];
-        const auto n = get32(bytes.data() + 4 + 4 * i);
-        MeProfile profile;
-        std::vector<uint8_t> content;
-        const auto current = i < 2 ? inspect(path, profile, error) : inspect(path, content, error);
-        if (!me_writable(current)) return false;
-        if (current == State::Good && n) {
-            if (!read_file(path, content, error, kSettingsLimit)) return false;
-            if (content.size() == n && std::memcmp(content.data(), bytes.data() + pos, n) == 0) {
-                pos += n;
-                continue;
-            }
+        const auto* entry = bytes.data() + 8 + 16 * i;
+        const Fingerprint old{get32(entry), get32(entry + 4)};
+        const Fingerprint next{get32(entry + 8), get32(entry + 12)};
+        if (old.size > kSettingsLimit || old.size > bytes.size() - pos || next.size > kSettingsLimit)
+            return discard();
+        before[i].assign(bytes.data() + pos, bytes.data() + pos + old.size);
+        pos += old.size;
+        if (!old.matches(before[i]) || (old.size && !valid_image(i, before[i], error))) return discard();
+        Bytes current;
+        if (read(paths[i], current, kSettingsLimit, state)) {
+            if (current == before[i] && old.size) continue;
+            if (valid_image(i, current, error) && !next.matches(current)) return discard();
+        } else {
+            if (state == State::ReadError) return false;
+            if (state == State::Absent && !old.size) continue;
         }
-        if (n == 0) {
-            if (current == State::Good && !erase_checked(path, error)) return false;
+        change[i] = true;
+    }
+    if (pos != bytes.size()) return discard();
+    error.clear();
+    for (size_t i = 0; i < paths.size(); ++i) {
+        if (!change[i]) continue;
+        const auto& path = paths[i];
+        if (before[i].empty()) {
+            if (!erase_checked(path, error)) return false;
         } else {
             const auto temp = path + ".restore";
-            if (!write_file_synced(temp, {bytes.data() + pos, bytes.data() + pos + n}, error) ||
+            if (!write_file_synced(temp, before[i], error) ||
                 !rename_overwrite(temp, path, error, "restore-options")) return false;
         }
-        pos += n;
     }
-    error.clear();
-    return sync_directory(dir, error) && erase_checked(journal, error);
+    return sync_directory(dir, error) && commit_options(dir, error);
 }
 
-bool begin_options(const std::string& dir, std::string& error) {
+bool begin_options(const std::string& dir, const Bytes& profile, const Bytes* settings, std::string& error) {
     const auto paths = save_paths(dir);
-    std::vector<uint8_t> bytes(20);
+    Bytes bytes(undo_header);
+    std::memcpy(bytes.data() + 4, "MEU3", 4);
+    Fingerprint primary{};
     for (size_t i = 0; i < paths.size(); ++i) {
-        MeProfile profile;
-        std::vector<uint8_t> content;
-        const auto state = i < 2 ? inspect(paths[i], profile, error) : inspect(paths[i], content, error);
-        if (state == State::Absent) continue;
-        if (state != State::Good || !read_file(paths[i], content, error, kSettingsLimit)) return false;
-        put32(bytes, 4 + i * 4, uint32_t(content.size()));
+        Bytes content;
+        State state;
+        if (read_file(paths[i], content, error, kSettingsLimit, &state)) {
+            if (!valid_image(i, content, error)) return false;
+        } else if (state != State::Absent) return false;
+        const auto old = fingerprint(content);
+        if (!(i & 1)) primary = old;
+        auto next = old;
+        if (i < 2 || settings) {
+            if (!(i & 1)) next = fingerprint(i == 0 ? profile : *settings);
+            else if (primary.size) next = primary;
+        }
+        old.store(bytes, 8 + 16 * i);
+        next.store(bytes, 16 + 16 * i);
         bytes.insert(bytes.end(), content.begin(), content.end());
     }
     error.clear();
@@ -638,29 +701,44 @@ bool begin_options(const std::string& dir, std::string& error) {
 }
 
 template<class T>
-State read_pair(const std::string& dir, const std::string& path, T& out, std::string& error) {
-    if (!restore_options(dir, error)) {
-        blocked.insert(dir);
-        return State::ReadError;
-    }
+State read_pair(const std::string& dir, const std::string& path, T& out, std::string& error,
+                bool* boot_lock = nullptr) {
     T primary{}, backup{};
     std::string second;
-    const auto a = inspect(path, primary, error);
-    const auto b = inspect(path + ".bak", backup, second);
-    if (!me_writable(a) || !me_writable(b)) blocked.insert(dir);
-    // A transport error prevents choosing between generations. A CRC failure
-    // still permits inspecting the other generation in read-only mode.
-    if (a == State::ReadError || b == State::ReadError) {
+    const auto read = [&](const std::string& name, T& value, std::string& why) {
+        auto result = inspect(name, value, why);
+        if (boot_lock && result == State::ReadError) {
+            why.clear();
+            result = inspect(name, value, why);
+        }
+        return result;
+    };
+    const auto a = read(path, primary, error);
+    const auto b = read(path + ".bak", backup, second);
+    const bool good = a == State::Good || b == State::Good;
+    const bool transport = a == State::ReadError || b == State::ReadError;
+    if (boot_lock && (!me_writable(a) || !me_writable(b))) {
+        *boot_lock = !good || !quarantine(dir, a == State::Good ? path + ".bak" : path, error);
+    }
+    if (transport && (!boot_lock || !good)) {
         if (b == State::ReadError) error = second;
         return State::ReadError;
     }
-    if (a == State::Good || b == State::Good) {
+    if (good) {
         out = a == State::Good ? std::move(primary) : std::move(backup);
-        error.clear();
+        if (!boot_lock || !*boot_lock) error.clear();
         return State::Good;
     }
     if (b == State::Corrupt) error = second;
     return a == State::Absent && b == State::Absent ? State::Absent : State::Corrupt;
+}
+
+bool check_journal(const std::string& dir, std::string& error) {
+    auto it = sessions.find(dir);
+    if (it != sessions.end() && !it->second.pending) return true;
+    const bool ok = restore_options(dir, error);
+    if (!ok || it != sessions.end()) sessions[dir].pending = !ok;
+    return ok;
 }
 
 template<class T>
@@ -787,10 +865,10 @@ void write_next_save() {
 }  // namespace
 
 void save_me_profile_later(const std::string& dir, const MeProfile& profile) {
-    if (dir.empty()) return;
+    if (dir.empty() || me_save_status(dir).offline) return;
     MeProfileReceipt refused;
     refused.checkpoint = profile.last_checkpoint_name;
-    if (me_save_read_blocked(dir)) {
+    if (!me_save_status(dir).can_profile()) {
         refused.error = "save read error";
         return report_save(std::move(refused));
     }
@@ -860,18 +938,21 @@ bool save_me_vita_options(const std::string& dir, const MeProfile& profile, std:
     if (me_save_read_blocked(dir)) return malformed(error, "save read error");
 
     if (!validate_profile(profile, error) || !ensure_me_save_dir(dir, error)) return false;
-    if (!begin_options(dir, error)) {
+    const auto encoded = encode_profile(profile);
+    const auto changed = original != content;
+    const auto options = changed ? settings_bytes(content) : Bytes{};
+    if (options.size() > kSettingsLimit) return malformed(error, "oversize settings");
+    if (!begin_options(dir, encoded, changed ? &options : nullptr, error)) {
         std::string recovery;
-        if (!restore_options(dir, recovery)) blocked.insert(dir);
+        if (!restore_options(dir, recovery)) sessions[dir].pending = true;
         return false;
     }
     // Publish the profile last. A failed settings write never publishes a profile.
-    if ((original == content || write_settings(dir, settings_bytes(content), error)) &&
-        replace_profile(dir, encode_profile(profile), error) &&
-        erase_checked(me_profile_path(dir) + ".undo", error)) return true;
+    if ((!changed || write_settings(dir, options, error)) &&
+        replace_profile(dir, encoded, error) && commit_options(dir, error)) return true;
     std::string rollback;
     if (!restore_options(dir, rollback)) {
-        blocked.insert(dir);
+        sessions[dir].pending = true;
         error = "options recovery pending: " + rollback;
     }
     return false;
@@ -879,7 +960,7 @@ bool save_me_vita_options(const std::string& dir, const MeProfile& profile, std:
 
 void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& content) {
     if (dir.empty()) return;
-    if (me_save_read_blocked(dir)) return;
+    if (!me_save_status(dir).can_settings()) return;
     auto bytes = settings_bytes(content);
     const uint64_t number = me_save_inline ? 0 : unwritten().keep(settings_path(dir), bytes);
     auto write = [dir, number, bytes = std::move(bytes)] {
@@ -900,17 +981,17 @@ void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& 
 MeSettingsFile load_me_settings(const std::string& dir, std::vector<uint8_t>& content, std::string& error) {
     error.clear();
     content.clear();
-    if (dir.empty()) return MeSettingsFile::None;
+    if (dir.empty() || me_save_status(dir).offline) return MeSettingsFile::None;
     if (!finish_me_profile_saves(kMeSaveLimitMs)) {
         const auto bytes = unwritten().newest(settings_path(dir));
         if (bytes.size() > kSettingsHeader) {
             content.assign(bytes.begin() + ptrdiff_t(kSettingsHeader), bytes.end());
             return MeSettingsFile::Good;
         }
-        blocked.insert(dir);
         error = "settings read timed out";
         return State::ReadError;
     }
+    if (!check_journal(dir, error)) return State::ReadError;
     const auto state = read_pair(dir, settings_path(dir), content, error);
     if (state == State::Absent) error.clear();
     return state;
@@ -925,7 +1006,7 @@ bool load_me_updates(const std::string& dir) {
 bool save_me_updates(const std::string& dir, bool enabled) {
     std::vector<uint8_t> content;
     std::string error;
-    if (!me_writable(load_me_settings(dir, content, error)) || me_save_read_blocked(dir) ||
+    if (!me_writable(load_me_settings(dir, content, error)) || !me_save_status(dir).can_settings() ||
         !set_settings_updates(content, enabled))
         return false;
     if (!content.empty()) save_me_settings_later(dir, content);
@@ -950,7 +1031,7 @@ bool finish_me_profile_saves(unsigned limit_ms) { return CardWriter::shared().wa
 
 bool save_me_profile(const std::string& dir, const MeProfile& profile, std::string& error) {
     error.clear();
-    if (me_save_read_blocked(dir)) return malformed(error, "save read error");
+    if (!me_save_status(dir).can_profile()) return malformed(error, "save read error");
     if (!validate_profile(profile, error)) return false;
     // An older save must not come after this one.
     if (!finish_me_profile_saves(kMeSaveLimitMs)) return malformed(error, "the card does not answer");
@@ -959,6 +1040,8 @@ bool save_me_profile(const std::string& dir, const MeProfile& profile, std::stri
 
 MeFileState load_me_profile_state(const std::string& dir, MeProfile& out, std::string& error) {
     error.clear();
+    if (dir.empty()) return State::Absent;
+    if (me_save_status(dir).offline) return State::Absent;
     const std::string path = me_profile_path(dir);
     MeProfile loaded;
     std::string primary_error;
@@ -968,16 +1051,75 @@ MeFileState load_me_profile_state(const std::string& dir, MeProfile& out, std::s
             out = loaded;
             return State::Good;
         }
-        blocked.insert(dir);
         error = "profile read timed out";
         return State::ReadError;
     }
+    if (!check_journal(dir, error)) return State::ReadError;
     out = default_me_profile();
     return read_pair(dir, path, out, error);
 }
 
+MeSaveStatus me_save_status(const std::string& dir) {
+    const auto it = sessions.find(dir);
+    return it == sessions.end() ? MeSaveStatus{} : it->second;
+}
+
 bool me_save_read_blocked(const std::string& dir) {
-    return blocked.count(dir) != 0;
+    const auto status = me_save_status(dir);
+    return !status.can_profile() || !status.can_settings();
+}
+
+void play_me_offline(const std::string& dir) {
+    sessions[dir].offline = true;
+}
+
+State boot_me_saves(const std::string& dir, MeProfile& profile, std::string& error) {
+    error.clear();
+    if (dir.empty()) return State::Absent;
+    auto& status = sessions[dir];
+    status = {};
+    if (!finish_me_profile_saves(kMeSaveLimitMs)) {
+        status.profile_locked = status.settings_locked = true;
+        error = "save folder timed out";
+        return State::ReadError;
+    }
+    const CardAwake awake;
+    if (!restore_options(dir, error, true)) {
+        status.pending = true;
+        return State::ReadError;
+    }
+    MeProfile loaded;
+    Bytes content;
+    std::string why;
+    const auto state = read_pair(dir, me_profile_path(dir), loaded, error, &status.profile_locked);
+    const auto settings = read_pair(dir, settings_path(dir), content, why, &status.settings_locked);
+    status.has_profile = state == State::Good;
+    if (me_writable(state)) profile = std::move(loaded);
+    if (me_writable(settings)) {
+        profile.chosen_language = settings_language(content);
+        profile.check_updates = settings_updates(content);
+    } else {
+        profile.check_updates = false;
+        error += " settings: " + why;
+    }
+    return state;
+}
+
+bool reset_me_damaged(const std::string& dir, std::string& error) {
+    const auto status = me_save_status(dir);
+    if (dir.empty() || status.pending || status.offline || !finish_me_profile_saves(kMeSaveLimitMs))
+        return false;
+    const CardAwake awake;
+    const auto paths = save_paths(dir);
+    for (size_t i = 0; i < paths.size(); ++i) {
+        if (!(i < 2 ? status.profile_locked : status.settings_locked)) continue;
+        MeProfile profile;
+        Bytes content;
+        const auto state = i < 2 ? inspect(paths[i], profile, error) : inspect(paths[i], content, error);
+        // A card that came back may contain a perfectly good save.
+        if (!me_writable(state) && !quarantine(dir, paths[i], error)) return false;
+    }
+    return true;
 }
 
 }  // namespace amr

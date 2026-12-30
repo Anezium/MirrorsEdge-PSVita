@@ -1451,10 +1451,10 @@ int main(int argc, char** argv) {
                 : std::string("route file: unreadable"));
     }
 #endif
-    const bool loaded_profile = !route_boot && amr::load_me_profile(profile_dir, profile, profile_error);
+    const bool loaded_profile = !route_boot &&
+        amr::boot_me_saves(profile_dir, profile, profile_error) == amr::MeFileState::Good;
     log(loaded_profile ? std::string("ME profile loaded from ") + profile_dir + "/profile.sav"
                        : ("ME profile defaults (" + profile_error + ")"));
-    if (!route_boot) profile.chosen_language = amr::load_me_language(profile_dir);
     start_language(file, profile);
     {
         amr::me_names_slow = flags.has("names_slow.flag");
@@ -2025,11 +2025,13 @@ int main(int argc, char** argv) {
                   : direct_qual ? Target::SP00Qual
                                 : Target::Title;
     const bool direct = target != Target::Title;
-    const bool old = flags.has("old_menus.flag") || amr::me_save_read_blocked(profile_dir);
+    const bool old = flags.has("old_menus.flag");
+    const bool locked = amr::me_save_read_blocked(profile_dir);
     const bool requested = !direct || flags.has("real_menus.flag");
-    amr::me_real_menus = amr::should_enable_real_menus(old, requested && !old && find_menu_pack());
+    amr::me_real_menus = amr::me_use_retail_title(direct, flags.has("real_menus.flag"), old, locked,
+                                                 requested && !old && !locked && find_menu_pack());
     if (amr::me_real_menus) log(std::string("real menus: on, pack=") + menu_pack);
-    else log(amr::me_save_read_blocked(profile_dir) ? "save read error: writes disabled" :
+    else log(locked ? "save recovery: using built-in title" :
              old ? "real menus: off (old_menus.flag)" : !requested ? "real menus: direct boot, off"
                  : "real menus: menus.meup missing or unreadable, using built-in menus");
     amr::MeVitaSettings settings;

@@ -8,10 +8,17 @@ checkpoint systems. The intended Vita directory is:
 ux0:data/MirrorsEdge/save/profile.sav
 ```
 
-The enhanced menus are deliberately opt-in. Constructing `MeHud` exactly as
-before keeps the legacy menu layout used by the original runtime tests. Calling
-`MeHud::bind_profile()` enables the Mirror's Edge title menu, pause Options
-submenu, option persistence, and saving toast.
+Normal startup uses the retail title and pause menus when the installed
+`menus.meup` is readable. **[SELECT] Vita Settings** opens the graphics,
+language and update controls. Language changes are available only at the
+title. During play SELECT opens objectives. Films hide the settings badge.
+
+Place `old_menus.flag` in the data root to force the built-in menus. It takes
+precedence over `real_menus.flag`, which opts a direct boot into retail menus.
+Missing menu data or a pending recovery also selects the built-in title.
+All players can select installed chapters. This exception is evaluated only
+for `TdMaps`. Actual progress in `LevelsOpen` (1001) still determines which
+artwork, videos and music appear. The menu never saves the installation mask.
 
 ## Profile binary format v1
 
@@ -71,11 +78,29 @@ previous interval. Actual cadence depends on simulation and GPU load.
 6. renames `profile.sav.tmp` to `profile.sav` and syncs the containing
    directory/device.
 
-`load_me_profile(dir, out, error)` tries the primary first, then the backup.
-A missing, truncated, malformed, or CRC-invalid primary therefore does not
-erase progress. If neither file is readable, `out` is reset to
-`default_me_profile()` and the function returns false. A successful backup
-fallback still returns true.
+At startup, `boot_me_saves` checks the journal, then reads each pair
+independently. A read error gets one retry. If exactly one copy is damaged
+or still unreadable and the other is valid, the bad copy moves to
+`<filename>.damaged` and the good copy loads immediately. The next save
+can recreate the pair. A failed rename leaves that family read-only.
+Each original name has one quarantine slot, including each backup and
+`profile.sav.undo`. Copy the whole folder elsewhere before manual repairs.
+
+Two missing generations mean a fresh start. With damaged or unreadable
+files and no valid copy, the title explains which writes are disabled.
+**Try again** rereads the card. **Play without saving** disables both
+families until restart. **New Game** or **Reset settings** explicitly sets
+aside the failed files first. A readable profile can still save checkpoints
+when settings are locked. A later read error or a five-second queue timeout
+fails that request and leaves the next checkpoint enabled.
+
+A panel edit records the four before images and both expected fingerprints
+(length and full CRC) in `profile.sav.undo`. Settings publish first. Removing
+the journal and syncing the device commits the edit. Replay validates the
+entire set before writing. Missing or torn targets can be restored. An
+unrecognized valid generation, a broken journal or an older journal without
+after fingerprints sends the journal to quarantine. A replay I/O failure
+keeps the journal and offers retry or offline play.
 
 `reset_me_profile_progress()` clears only campaign/progress fields. Graphics,
 language, camera, reticle, subtitles, and volume survive the reset.
@@ -119,8 +144,8 @@ Cross edits; Circle/Start returns to the originating menu.
 
 | Row | Values |
 | --- | --- |
-| Mode graphique / Graphics mode | Performance (60 FPS) ↔ Qualité/Quality (30 FPS) |
-| Langue / Language | Français (FRA) ↔ English (INT) |
+| Mode graphique / Graphics mode | 60 FPS (unlocked) ↔ 30 FPS |
+| Langue / Language | Installed languages, title only |
 | Sensibilité / Sensitivity | 50% to 200%, 10% steps |
 | Axe Y inversé / Invert Y axis | Non/Off ↔ Oui/On |
 | Sous-titres / Subtitles | Oui/On ↔ Non/Off (also hides active captions immediately) |
@@ -130,150 +155,10 @@ Cross edits; Circle/Start returns to the originating menu.
 Actions are appended after the legacy enum values: `Continue`, `Options`,
 `PerformanceMode`, and `OptionChanged`. Language edits still return `Language`.
 
-If a save directory is bound, every successful edit synchronously writes the
-144-byte profile and raises the localized `SAUVEGARDE...` / `SAVING...` toast
-through `notify_saved(900)`. `notify_saved(duration_ms)` is public so explicit
-checkpoint/profile writes can use the same non-intrusive badge.
-
-## Copy-paste wiring guide
-
-The snippets are intentionally small because `me_main.cpp` and `scene_app.cpp`
-are owned by another integration lane.
-
-### 1. Boot/profile ownership in `me_main.cpp`
-
-Add the include:
-
-```cpp
-#include "core/me_save.h"
-```
-
-In `render_sp00`, declare the profile at function scope, immediately after
-`amr::vita::SceneAppOptions options;`. It must outlive `run_scene_app`; do not
-declare it inside the `if (live)` block because that block closes before the
-scene run:
-
-```cpp
-amr::MeProfile profile;
-std::string save_error;
-if (!amr::load_me_profile(amr::kMeVitaSaveDir, profile, save_error)) {
-    report(file, "ME profile fallback: " + save_error);
-    // load_me_profile has already reset `profile` to defaults.
-}
-```
-
-Replace the existing `options.render_scale = 2.f / 3.f;` assignment with the
-initial video mode, still before renderer creation:
-
-```cpp
-const auto video = amr::me_perf_video_mode(profile.perf_mode);
-options.render_scale = video.render_scale;
-options.presentation.sync = profile.perf_mode == amr::MePerfMode::Quality30
-    ? amr::vita::PresentationOptions::Sync::Queue
-    : amr::vita::PresentationOptions::Sync::Gpu;
-```
-
-Bind the non-owning profile inside the live branch, immediately after creating
-the HUD:
-
-```cpp
-options.me_hud = &session->enable_hud(profile.language);
-auto* hud = options.me_hud;
-hud->bind_profile(&profile, amr::kMeVitaSaveDir);
-audio.set_master_volume(profile.audio_volume / 100.0f);
-```
-
-The constructor language remains a compatibility fallback; `bind_profile()` is
-the authoritative application of the saved language and reticle.
-
-### 2. Forward Left/Right in `scene_app.cpp`
-
-The existing paused-menu input block currently forwards Cross, Circle, Up, and
-Down. Add the horizontal edges after Down:
-
-```cpp
-else if (pressed & SCE_CTRL_LEFT) menu_key(MeHudKey::Left);
-else if (pressed & SCE_CTRL_RIGHT) menu_key(MeHudKey::Right);
-```
-
-### 3. Apply sensitivity and invert Y before `tick_pad`
-
-`PadSample` axes are bytes centered on 128. Scale the signed stick error rather
-than the byte itself:
-
-```cpp
-auto shape_axis = [](int value, float sensitivity, bool invert) {
-    const int centered = value - 128;
-    const int scaled = int(std::lround(centered * sensitivity * (invert ? -1.0f : 1.0f)));
-    return std::max(0, std::min(255, 128 + scaled));
-};
-sample.rx = shape_axis(sample.rx, profile.look_sensitivity, false);
-sample.ry = shape_axis(sample.ry, profile.look_sensitivity, profile.invert_y);
-```
-
-In integration, `profile` can be read through `hud->profile()` if the variable
-is not otherwise in scope.
-
-### 4. Apply audio volume after option edits
-
-`MeHud` stores the value but deliberately does not own `MeAudioBridge`. After
-`press_hud`, apply:
-
-```cpp
-if (action == MeHudAction::OptionChanged)
-    options.me_audio->set_master_volume(hud->profile()->audio_volume / 100.0f);
-```
-
-`press_hud` currently discards the return value in the local lambda in
-`scene_app.cpp`; keep the returned action in a local when wiring this.
-
-### 5. Apply performance mode changes at a scene boundary
-
-Renderer scale and presentation sync are initialization-time properties. When
-`press_hud` returns `PerformanceMode`, the profile has already been persisted.
-The safe integration is to set a `restart_scene_for_video_mode` flag, return to
-the title/chapter transition, tear down the renderer, and re-enter with:
-
-```cpp
-const auto video = amr::me_perf_video_mode(hud->profile()->perf_mode);
-options.render_scale = video.render_scale;
-options.presentation.sync = hud->profile()->perf_mode == amr::MePerfMode::Quality30
-    ? amr::vita::PresentationOptions::Sync::Queue
-    : amr::vita::PresentationOptions::Sync::Gpu;
-```
-
-Do not mutate `Renderer::render_scale_` directly mid-frame: the offscreen target
-is sized during renderer initialization/scene upload.
-
-### 6. Campaign progress writes
-
-Update the same `MeProfile` object when the game owner observes authoritative
-progress events, then call:
-
-```cpp
-std::string why;
-if (amr::save_me_profile(amr::kMeVitaSaveDir, profile, why))
-    hud->notify_saved(900);
-else
-    report(file, "ME profile save failed: " + why);
-```
-
-Typical updates:
-
-```cpp
-profile.sp00_completed = true;
-profile.sp00_best_challenge = challenge_byte;
-profile.current_chapter = amr::MeChapter::SP01;
-profile.last_checkpoint_name = checkpoint_name;  // max 64 bytes
-profile.saved_pawn_pos = {x, y, z, yaw, true};
-profile.total_play_seconds += elapsed_seconds;
-```
-
-For a new-game/reset flow, preserve options with:
-
-```cpp
-amr::reset_me_profile_progress(profile);
-```
+Language edits use the same transaction as the SELECT panel. A refused
+edit keeps the previous language and shows the localized failure toast.
+The update toggle lives in `settings.sav`. Other built-in controls update
+the 144-byte profile.
 
 ## Verification surface
 
@@ -282,7 +167,8 @@ amr::reset_me_profile_progress(profile);
 - deterministic roundtrip and exact 144-byte layout;
 - nested directory creation and validation failures;
 - backup fallback after CRC corruption and truncation;
-- default fallback after total corruption/absence;
+- independent family locks, retry, offline play and explicit reset,
+- rollback, stale journals, interrupted recovery and late read failures,
 - FRA and INT options navigation;
 - Performance/Quality toggling;
 - sensitivity and volume clamping;

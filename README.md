@@ -106,7 +106,7 @@ See the [ME-Setup guide](docs/PLAYER_SETUP.md) for supported PC editions, langua
 
 **Coming from a test build with a different title ID?** Install `MEDGE0001` as a new app and prepare fresh data with the matching ME-Setup and cook-tools. Back up your previous saves first. The installer does not migrate them.
 
-**Updating an existing installation of `MEDGE0001`?** The [built-in PS Vita updater](docs/VITA_UPDATER.md) checks GitHub Releases at startup and asks before downloading. You can turn it on or off under **Options → Check for Updates**. It verifies the VPK against GitHub's SHA-256 digest or, if unavailable, `SHA256SUMS.txt`, and preserves your saves in `ux0:data/MirrorsEdge/save/`. For a manual update, repeat step 2 without uninstalling the game. Convert the data again only if the release notes call for it.
+**Updating an existing installation of `MEDGE0001`?** The [built-in PS Vita updater](docs/VITA_UPDATER.md) checks GitHub Releases at startup and asks before downloading. You can turn it on or off under **[SELECT] Vita Settings → Check for Updates**. It verifies the VPK against GitHub's SHA-256 digest or, if unavailable, `SHA256SUMS.txt`, and preserves your saves in `ux0:data/MirrorsEdge/save/`. For a manual update, repeat step 2 without uninstalling the game. Convert the data again only if the release notes call for it.
 
 ---
 
@@ -126,11 +126,21 @@ See the [ME-Setup guide](docs/PLAYER_SETUP.md) for supported PC editions, langua
 | **D-pad →** | Quick turn (180°) |
 | **D-pad ↑** | Zoom with a supported weapon |
 | **START** | Pause |
-| **SELECT** | Open the in-game menu or skip a cutscene when available |
+| **SELECT** | Open Vita Settings at the title or in pause, or objectives during play |
 
 Use the **D-pad** or **left stick** to navigate menus.
 
 ---
+
+The retail menus open by default. **[SELECT] Vita Settings** offers 30 FPS or
+60 FPS (unlocked), update checks and a language choice at the title. All
+installed chapters are selectable. Bonus content follows your progress.
+Use `old_menus.flag` in the data root for the built-in menus.
+
+If one save copy fails, the game keeps it as `.damaged` and uses its healthy
+twin. If recovery needs your input, choose **Try again** or **Play without
+saving**. See [save recovery](docs/ME_SAVE_UX.md#atomic-write-and-recovery-contract)
+before starting over.
 
 ## Building from Source
 

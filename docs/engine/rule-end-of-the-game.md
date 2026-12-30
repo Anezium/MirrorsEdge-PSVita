@@ -11,7 +11,7 @@ games: [Mirror's Edge]
 Nobody had checked what follows the last chapter. With our old menus the game goes straight to the title.
 
 ## Cause
-Nothing was wrong with the menus of the PC (`real_menus.flag`): only the check was missing. The scripts of the game open the logo of the end
+Nothing was wrong with the default retail menus: only the check was missing. The scripts of the game open the logo of the end
 from the last level and then the credits, and ask for the title when these are over or left with a button.
 
 ## Change

@@ -77,15 +77,20 @@ struct MeMenuPad {
     float dt = 1.f / 30.f;
 };
 
-// Owner decision pending. Keep the retail mask unless the installed policy is selected.
-enum class MeChapterPolicy { Retail, Installed };
-constexpr auto kMeChapterPolicy = MeChapterPolicy::Retail;
-constexpr uint32_t me_open_levels(uint32_t retail, uint32_t installed, MeChapterPolicy policy) {
-    return policy == MeChapterPolicy::Installed ? retail | installed : retail;
+// This exception applies only to the chapter picker. Never change record
+// 1001, which also controls artwork, music and video.
+enum class MeChapterPolicy { Retail, InstalledChaptersOnly };
+constexpr auto kMeChapterPolicy = MeChapterPolicy::InstalledChaptersOnly;
+bool me_extra_chapter(MeChapterPolicy policy, const std::string& field, uint32_t installed, int row);
+constexpr bool me_bonus_unlocked(uint32_t retail, int level) {
+    return (retail & (1u << (level & 31))) != 0;
 }
 
 constexpr bool should_enable_real_menus(bool old_flag, bool readable) {
     return !old_flag && readable;
+}
+constexpr bool me_use_retail_title(bool direct, bool opt_in, bool old, bool locked, bool pack) {
+    return (!direct || opt_in) && !locked && should_enable_real_menus(old, pack);
 }
 constexpr bool recover_chapter_failure(bool ok, bool live_chapter, bool automated) {
     return !ok && live_chapter && !automated;
@@ -107,6 +112,8 @@ struct MeVitaSettings {
     }
     void scene_changed(std::string_view scene, bool film);
     uint32_t installed = 0;
+    float notice_seconds = 0.f;
+    std::u32string notice;
     bool language_locked = false;
     MeProfile* profile = nullptr;
     bool visible = false, open = false, failed = false;

@@ -4,7 +4,7 @@ kind: platform
 scope: engine
 status: host-proven
 commits: [d53de6fb, 9c9c4c37, c5172b11, f377977d, 4b644efa, 037c47cc, bc2051354]
-files: [src/core/ui/widget_objects.cpp, src/core/me_language.h, src/core/me_language.cpp, src/core/me_texts.h, src/core/me_texts.cpp, src/core/ui/picture_pack.cpp, src/core/audio_runtime.cpp, tools/me_languages.py, tools/me_cook_captions.cpp, tools/me_cook_menus.cpp, tools/me_cook_audio.cpp, src/core/me_hud.cpp, src/core/me_hud.h, tests/unit/test_me_hud.cpp, src/core/me_save.cpp, src/core/me_menus.cpp, src/vita/me_main.cpp, src/vita/me_ui_gxm.cpp, tests/unit/test_me_save_hud.cpp]
+files: [src/core/ui/data_online.cpp, src/core/ui/data_resources.cpp, src/core/me_save.h, src/core/me_menus.h, src/core/ui/widget_objects.cpp, src/core/me_language.h, src/core/me_language.cpp, src/core/me_texts.h, src/core/me_texts.cpp, src/core/ui/picture_pack.cpp, src/core/audio_runtime.cpp, tools/me_languages.py, tools/me_cook_captions.cpp, tools/me_cook_menus.cpp, tools/me_cook_audio.cpp, src/core/me_hud.cpp, src/core/me_hud.h, tests/unit/test_me_hud.cpp, src/core/me_save.cpp, src/core/me_menus.cpp, src/vita/me_main.cpp, src/vita/me_ui_gxm.cpp, tests/unit/test_me_save_hud.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -39,15 +39,19 @@ The language row is editable at the title, where closing the panel rebuilds the 
 During a pause the grey row explains the restriction. Update checks remain editable.
 During play SELECT still opens objectives. Films hide the badge.
 
-The retail chapter list follows LevelsOpen. Changing `kMeChapterPolicy` to `Installed`
-adds installed maps to that mask without dropping previous unlocks. The default awaits owner review.
+All installed chapters appear for every player. The `InstalledChaptersOnly`
+policy extends only the `TdMaps` picker at runtime. The retail progress mask
+remains the source for bonus artwork, music and videos. Changing
+`kMeChapterPolicy` to `Retail` restores progressive selection.
 A failed interactive chapter load returns to the title. Automated runs retain the error.
 
-Only a missing primary and backup permit a fresh profile. An unreadable or damaged generation
-locks writes for that session. Exit with START+SELECT, preserve both generations and retry after
-checking the card. Restore damaged files from a verified copy. The panel journals both generations
-of MEP1 and MEST v1 in `profile.sav.undo` before publishing changes. A pending journal is
-replayed on the next read. Keep it with the saves when recovering a card.
+The title reads profile and settings independently. One bad generation moves
+to its single `.damaged` slot when its twin is good. A failed rename leaves
+that family read-only. With no valid generation the localized fallback offers
+retry, offline play and an explicit reset. A later read error or timeout
+does not disable future checkpoints. The options journal checks all four
+files before replay and moves aside if a valid file has advanced.
+See [save recovery](../ME_SAVE_UX.md#atomic-write-and-recovery-contract).
 Release requires the stream cap from #5A and a console run through SP00, SP01 and pause.
 
 ### SELECT in the story

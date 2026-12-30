@@ -1073,8 +1073,11 @@ TEST(me_save_hud_main_options_pause_draw_and_gxm_capacity) {
 }
 
 TEST(me_vita_ux_boot_policy) {
-    CHECK(me_open_levels(0x03, 0x41, MeChapterPolicy::Retail) == 0x03);
-    CHECK(me_open_levels(0x03, 0x41, MeChapterPolicy::Installed) == 0x43);
+    for (int mask = 0; mask < 32; ++mask) {
+        const bool direct = mask & 1, opt_in = mask & 2, old = mask & 4, locked = mask & 8, pack = mask & 16;
+        CHECK(me_use_retail_title(direct, opt_in, old, locked, pack) ==
+              (pack && !locked && !old && (!direct || opt_in)));
+    }
     CHECK(should_enable_real_menus(false, true));
     CHECK(!should_enable_real_menus(true, true));
     CHECK(!should_enable_real_menus(false, false));
@@ -1348,41 +1351,160 @@ struct SaveSet {
 };
 }
 
-TEST(me_vita_ux_transient_read_freezes_both_saves) {
+TEST(me_vita_ux_installation_never_changes_retail_unlocks) {
+    // Fresh install, played v0.0.4 without record 1001, and retail with
+    // just the first two bits earned. Use the same filters as both stores.
+    for (int kind = 0; kind < 3; ++kind) {
+        amrtest::TempDir root("me-chapters-XXXXXX");
+        const auto& dir = root.path;
+        const auto path = dir + "/" + kMeSettingsFilename;
+        std::string error;
+        MeProfile p;
+        if (kind) CHECK(save_me_profile(dir, card::at("Office"), error));
+        std::vector<uint8_t> records;
+        if (kind == 2) records = {1,0,0,0, 0xe9,3,0,0, 1,0,0,0, 0,0,0,0, 3,0,0,0};
+        if (kind) {
+            set_settings_language(records, "INT");
+            save_me_settings_later(dir, records);
+            CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+        }
+        const auto before = read_bytes(path);
+        CHECK(boot_me_saves(dir, p, error) == (kind ? MeFileState::Good : MeFileState::Absent));
+        MeVitaSettings panel;
+        panel.bind(&p, dir, {p.language});
+        panel.installed = 0x7ff;
+        for (int row = 0; row < 11; ++row) {
+            CHECK(me_extra_chapter(kMeChapterPolicy, "TdMaps", panel.installed, row));
+            for (const auto* field : {"UnlockedArtwork", "UnlockedVideos", "UnlockedMusic"}) {
+                CHECK(!me_extra_chapter(kMeChapterPolicy, field, panel.installed, row));
+                CHECK(me_bonus_unlocked(kind == 2 ? 3u : 0u, row) == (kind == 2 && row < 2));
+            }
+            CHECK(!me_extra_chapter(MeChapterPolicy::Retail, "TdMaps", panel.installed, row));
+            CHECK(!me_extra_chapter(kMeChapterPolicy, "TdMaps", panel.installed ^ (1u << row), row));
+        }
+        CHECK(!me_extra_chapter(kMeChapterPolicy, "TdMaps", panel.installed, -1));
+        CHECK(!me_extra_chapter(kMeChapterPolicy, "TdMaps", panel.installed, 32));
+        CHECK(save_me_vita_options(dir, p, error));
+        CHECK(read_bytes(path) == before);
+        if (!kind) CHECK(!std::filesystem::exists(path));
+    }
+}
+
+namespace {
+int read_count;
+bool once;
+int inject_read(const char* path) {
+    if (path != refused_read) return 0;
+    ++read_count;
+    return once && read_count > 1 ? 0 : read_errno;
+}
+bool deny_quarantine(const char* stage) { return std::string_view(stage) != "quarantine"; }
+}
+
+TEST(me_vita_ux_generation_matrix) {
+    for (int i = 0; i < 4; ++i) for (int fault = 0; fault < 7; ++fault) {
+        SaveSet set;
+        const auto& dir = set.root.path;
+        const auto& file = set.files[i];
+        auto damaged = set.before[i];
+        if (fault == 0 || fault == 6) damaged[12] ^= 0x80;
+        if (fault == 1) damaged.resize(10);
+        if (fault == 2) damaged.clear();
+        write_bytes(file, damaged);
+        write_bytes(file + ".damaged", {42});
+        refused_read = file;
+        read_count = 0;
+        read_errno = EIO;
+        once = fault == 3;
+        if (fault >= 3 && fault <= 5) me_read_fault = inject_read;
+        if (fault == 5) me_save_step = deny_quarantine;
+        MeProfile p;
+        const auto state = boot_me_saves(dir, p, set.why);
+        me_read_fault = nullptr;
+        me_save_step = nullptr;
+        CHECK(state == MeFileState::Good && p.last_checkpoint_name == "Mall_mid");
+        if (fault >= 3 && fault <= 5) CHECK(read_count == 2);
+        const auto status = me_save_status(dir);
+        CHECK(status.profile_locked == (i < 2 && fault == 5));
+        CHECK(status.settings_locked == (i >= 2 && fault == 5));
+        CHECK(me_use_retail_title(false, false, false, me_save_read_blocked(dir), true) == (fault != 5));
+        if (fault == 3 || fault == 5) set.unchanged();
+        else {
+            CHECK(status.recovered && !std::filesystem::exists(file));
+            CHECK(std::filesystem::exists(file + ".damaged") && read_bytes(file + ".damaged") == damaged);
+            CHECK(!std::filesystem::exists(file + ".damaged.damaged"));
+        }
+        if (fault == 5) {
+            // The read fault has cleared. Admission must still protect the original.
+            p.audio_volume = 30;
+            save_me_profile_later(dir, p);
+            save_me_settings_later(dir, {1, 2, 3});
+            CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+            card::receipts();
+            CHECK(read_bytes(file) == set.before[i]);
+            CHECK(read_bytes(set.files[i < 2 ? 2 : 0]) != set.before[i < 2 ? 2 : 0]);
+        } else if (fault != 6) {
+            p.chosen_language = "DEU";
+            CHECK(save_me_vita_options(dir, p, set.why));
+            for (const auto& path : set.files) CHECK(!read_bytes(path).empty());
+        }
+        // Fault 6 restarts immediately after quarantine, before any write.
+        CHECK(boot_me_saves(dir, p, set.why) == MeFileState::Good);
+        CHECK(!me_save_read_blocked(dir));
+        ConfigDb db;
+        MeHud hud(db, p.language);
+        hud.bind_profile(&p, dir);
+        hud.saved_title(true, {});
+        CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Continue);
+    }
+}
+
+TEST(me_vita_ux_transient_read_refuses_only_one_operation) {
     for (int fault : {EIO, EACCES, EMFILE}) for (int i = 0; i < 4; ++i) {
         SaveSet set;
         const auto& dir = set.root.path;
+        MeProfile p;
+        CHECK(boot_me_saves(dir, p, set.why) == MeFileState::Good);
         refused_read = set.files[i];
         read_errno = fault;
         me_read_fault = refuse_read;
-        MeProfile defaults;
+        MeProfile spare;
         std::vector<uint8_t> data;
-        const auto state = i < 2 ? load_me_profile_state(dir, defaults, set.why)
+        const auto state = i < 2 ? load_me_profile_state(dir, spare, set.why)
                                  : load_me_settings(dir, data, set.why);
         me_read_fault = nullptr;
-        CHECK(state == MeFileState::ReadError);
-        CHECK(me_save_read_blocked(dir));
-        CHECK(!save_me_profile(dir, defaults, set.why));
-        save_me_profile_later(dir, defaults);
-        save_me_settings_later(dir, {1, 2, 3});
-        MeVitaSettings panel;
-        panel.bind(&defaults, dir, {defaults.language});
-        CHECK(panel.input("TdMainMenu", false, {MeMenuPad::Select}));
-        for (int attempt = 0; attempt < 2; ++attempt) {
-            CHECK(panel.input("TdMainMenu", false, {}));
-            CHECK(panel.input("TdMainMenu", false, {MeMenuPad::Cross}));
-            CHECK(panel.failed);
-        }
-        ConfigDb db;
-        MeHud hud(db, defaults.language);
-        hud.bind_profile(&defaults, dir);
-        for (bool has : {false, true}) {
-            hud.main_menu(true, {}, has);
-            CHECK(hud.press(MeHudKey::Cross) == MeHudAction::None);
-        }
-        CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+        CHECK(state == MeFileState::ReadError && !me_save_read_blocked(dir));
         set.unchanged();
+        CHECK(save_me_profile(dir, p, set.why));
+        CHECK(save_me_updates(dir, false));
+        CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+        CHECK(!load_me_updates(dir));
     }
+}
+
+TEST(me_vita_ux_timeout_is_not_a_session_lock) {
+    SaveSet set;
+    const auto& dir = set.root.path;
+    CHECK(boot_me_saves(dir, set.p, set.why) == MeFileState::Good);
+    CardWriter::shared().post([] { std::this_thread::sleep_for(std::chrono::milliseconds(kMeSaveLimitMs + 500)); });
+    std::vector<uint8_t> data;
+    std::thread profile([&] {
+        MeProfile spare;
+        std::string error;
+        CHECK(load_me_profile_state(dir, spare, error) == MeFileState::ReadError);
+        CHECK(error == "profile read timed out");
+    });
+    CHECK(load_me_settings(dir, data, set.why) == MeFileState::ReadError);
+    CHECK(set.why == "settings read timed out");
+    profile.join();
+    CHECK(!me_save_read_blocked(dir));
+    for (const auto* name : {"Next", "Further"}) {
+        save_me_profile_later(dir, card::at(name));
+        CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+        CHECK(load_me_profile(dir, set.p, set.why) && set.p.last_checkpoint_name == name);
+    }
+    card::receipts();
+    CHECK(load_me_profile_state("", set.p, set.why) == MeFileState::Absent);
 }
 
 TEST(me_vita_ux_pair_rollback) {
@@ -1460,7 +1582,209 @@ TEST(me_vita_ux_title_adopts_checkpoint_and_preserves_session) {
     hud.saved_title(true, {MeChapter::SP05});
     me_read_fault = nullptr;
     CHECK(player.current_chapter == MeChapter::SP05 && player.last_checkpoint_name == "Mall_mid");
-    CHECK(hud.state().items.front() == me_text(MeText::ReadFailed, player.language));
+    CHECK(hud.state().items.front() == me_text(MeText::Retry, player.language));
     CHECK(hud.press(MeHudKey::Cross) == MeHudAction::None);
     set.unchanged();
+}
+
+TEST(me_vita_ux_locked_title_choices) {
+    for (int fault = 0; fault < 4; ++fault) for (int choice = 0; choice < 3; ++choice) {
+        SaveSet set;
+        const auto& dir = set.root.path;
+        const bool absent = fault & 1;
+        if (absent) std::filesystem::remove(set.files[1]);
+        if (fault < 2) {
+            write_bytes(set.profile, {1});
+            if (!absent) write_bytes(set.files[1], {2});
+        } else {
+            me_read_fault = [](const char* path) {
+                return std::string_view(path).find("profile.sav") != std::string_view::npos &&
+                       std::string_view(path).find(".undo") == std::string_view::npos &&
+                       std::filesystem::exists(path) ? EIO : 0;
+            };
+        }
+        MeProfile p;
+        CHECK(!me_writable(boot_me_saves(dir, p, set.why)));
+        CHECK(me_save_status(dir).profile_locked && me_save_status(dir).can_settings());
+        ConfigDb db;
+        MeHud hud(db, p.language);
+        hud.bind_profile(&p, dir);
+        hud.saved_title(true, {});
+        CHECK(hud.state().items.size() >= 3);
+        CHECK(hud.state().items.at(0) == me_text(MeText::Retry, p.language));
+        CHECK(hud.state().items.at(1) == me_text(MeText::PlayOffline, p.language));
+        CHECK(!std::filesystem::exists(set.profile + ".damaged"));
+        if (!choice) {
+            me_read_fault = nullptr;
+            write_bytes(set.profile, set.before[0]);
+            if (!absent) write_bytes(set.files[1], set.before[1]);
+        }
+        for (int n = 0; n < choice; ++n) hud.press(MeHudKey::Down);
+        hud.press(MeHudKey::Cross);
+        me_read_fault = nullptr;
+        if (!choice) {
+            CHECK(!me_save_read_blocked(dir));
+            CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Continue);
+        } else if (choice == 1) {
+            CHECK(me_save_status(dir).offline);
+            CHECK(!save_me_profile(dir, p, set.why));
+            save_me_settings_later(dir, {0});
+            CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+            CHECK(read_bytes(set.settings) == set.before[2]);
+            CHECK(std::filesystem::exists(set.profile));
+            CHECK(hud.press(MeHudKey::Cross) == MeHudAction::StartSP00);
+        } else {
+            CHECK(!me_save_read_blocked(dir));
+            CHECK(std::filesystem::exists(set.profile + ".damaged"));
+            CHECK(std::filesystem::exists(set.files[1] + ".damaged") == !absent);
+            CHECK(!std::filesystem::exists(set.profile));
+            CHECK(hud.press(MeHudKey::Cross) == MeHudAction::StartSP00);
+            CHECK(save_me_profile(dir, p, set.why));
+        }
+    }
+}
+
+TEST(me_vita_ux_refuse_overwrite_and_failed_language) {
+    SaveSet set;
+    const auto& dir = set.root.path;
+    ConfigDb db;
+    MeHud hud(db, set.p.language);
+    hud.bind_profile(&set.p, dir);
+    hud.main_menu(true);
+    open_options_from_main(hud);
+    hud.press(MeHudKey::Down);
+    me_save_step = [](const char* stage) { return std::string_view(stage) != "publish-undo"; };
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::None);
+    me_save_step = nullptr;
+    CHECK(set.p.language == MeHudLanguage::INT && set.p.chosen_language == "INT");
+    CHECK(hud.state().language == MeHudLanguage::INT && hud.state().save_failed && hud.state().save_toast_ms);
+    set.unchanged();
+    write_bytes(set.profile, {9});
+    CHECK(!save_me_profile(dir, set.p, set.why));
+    CHECK(read_bytes(set.profile) == std::vector<uint8_t>{9});
+}
+
+namespace {
+void leave_undo(SaveSet& set) {
+    set.p.chosen_language = "DEU";
+    set.p.audio_volume = 30;
+    primary_count = 0;
+    me_save_step = [](const char* stage) {
+        return fail_second_publish(stage) && std::string_view(stage) != "restore-options";
+    };
+    CHECK(!save_me_vita_options(set.root.path, set.p, set.why));
+    me_save_step = nullptr;
+    CHECK(std::filesystem::exists(set.profile + ".undo"));
+}
+}
+
+TEST(me_vita_ux_stale_or_damaged_undo) {
+    for (int test = 0; test < 6; ++test) {
+        SaveSet set;
+        leave_undo(set);
+        const auto undo = set.profile + ".undo";
+        if (test < 4) {
+            SaveSet other;
+            other.p.audio_volume = 70;
+            other.p.chosen_language = "POR";
+            CHECK(save_me_vita_options(other.root.path, other.p, other.why));
+            write_bytes(set.files[test], read_bytes(other.files[test < 2 ? 0 : 2]));
+        } else {
+            auto bytes = read_bytes(undo);
+            if (test == 4) bytes.resize(100);
+            else bytes[0] ^= 1;
+            write_bytes(undo, bytes);
+        }
+        const auto journal = read_bytes(undo);
+        for (int i = 0; i < 4; ++i) set.before[i] = read_bytes(set.files[i]);
+        MeProfile p;
+        boot_me_saves(set.root.path, p, set.why);
+        CHECK(!me_save_read_blocked(set.root.path));
+        CHECK(!std::filesystem::exists(undo) && read_bytes(undo + ".damaged") == journal);
+        set.unchanged();
+    }
+}
+
+TEST(me_vita_ux_undo_empty_and_missing) {
+    for (int i = 0; i < 4; ++i) {
+        SaveSet set;
+        leave_undo(set);
+        write_bytes(set.files[i], {});
+        CHECK(boot_me_saves(set.root.path, set.p, set.why) == MeFileState::Good);
+        set.unchanged();
+    }
+    SaveSet set;
+    std::filesystem::remove(set.files[3]);
+    // The edit creates the missing settings backup. Observe ordering before
+    // interrupting the profile publication and undoing the settings edit.
+    refused_read = set.settings;
+    primary_count = 0;
+    set.p.chosen_language = "DEU";
+    me_save_step = [](const char* stage) {
+        if (std::string_view(stage) == "rename-primary" && ++primary_count == 2) {
+            CHECK(std::filesystem::exists(refused_read));
+            return false;
+        }
+        return true;
+    };
+    CHECK(!save_me_vita_options(set.root.path, set.p, set.why));
+    me_save_step = nullptr;
+    CHECK(primary_count == 2 && !std::filesystem::exists(set.files[3]));
+    CHECK(read_bytes(set.profile) == set.before[0] && read_bytes(set.settings) == set.before[2]);
+}
+
+TEST(me_vita_ux_failed_replay_is_retryable) {
+    SaveSet set;
+    leave_undo(set);
+    me_save_step = [](const char* stage) { return std::string_view(stage) != "restore-options"; };
+    CHECK(boot_me_saves(set.root.path, set.p, set.why) == MeFileState::ReadError);
+    me_save_step = nullptr;
+    CHECK(me_save_status(set.root.path).pending);
+    CHECK(!save_me_profile(set.root.path, set.p, set.why));
+    CHECK(boot_me_saves(set.root.path, set.p, set.why) == MeFileState::Good);
+    CHECK(!me_save_read_blocked(set.root.path));
+    set.unchanged();
+}
+
+TEST(me_vita_ux_both_settings_damaged_keep_checkpoints_writable) {
+    SaveSet set;
+    const auto& dir = set.root.path;
+    for (int i : {2, 3}) write_bytes(set.files[i], {uint8_t(i)});
+    MeProfile p;
+    CHECK(boot_me_saves(dir, p, set.why) == MeFileState::Good);
+    CHECK(me_save_status(dir).settings_locked && me_save_status(dir).can_profile());
+    ConfigDb db;
+    MeHud hud(db, p.language);
+    hud.bind_profile(&p, dir);
+    hud.saved_title(true, {});
+    for (int i = 0; i < 3; ++i) hud.press(MeHudKey::Down);
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Continue);
+    CHECK(!save_me_updates(dir, false));
+    save_me_profile_later(dir, card::at("Further"));
+    CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+    CHECK(load_me_profile(dir, p, set.why) && p.last_checkpoint_name == "Further");
+    for (int i : {2, 3}) CHECK(read_bytes(set.files[i]) == std::vector<uint8_t>{uint8_t(i)});
+    card::receipts();
+    hud.saved_title(true, {});
+    hud.press(MeHudKey::Down);
+    hud.press(MeHudKey::Down);
+    hud.press(MeHudKey::Cross);
+    CHECK(!me_save_read_blocked(dir));
+    CHECK(p.last_checkpoint_name == "Further");
+    for (int i : {2, 3}) CHECK(read_bytes(set.files[i] + ".damaged") == std::vector<uint8_t>{uint8_t(i)});
+}
+
+TEST(me_vita_ux_broken_journal_four_good_generations) {
+    SaveSet set;
+    leave_undo(set);
+    const auto undo = set.profile + ".undo";
+    auto bytes = read_bytes(undo);
+    bytes.resize(100);
+    write_bytes(undo, bytes);
+    for (int i = 0; i < 4; ++i) write_bytes(set.files[i], set.before[i]);
+    CHECK(boot_me_saves(set.root.path, set.p, set.why) == MeFileState::Good);
+    CHECK(!me_save_read_blocked(set.root.path));
+    CHECK(read_bytes(undo + ".damaged") == bytes && !std::filesystem::exists(undo));
+    set.unchanged();
+    CHECK(save_me_profile(set.root.path, set.p, set.why));
 }

@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "core/config.h"
+#include "core/me_menus.h"
 #include "core/ui/data.h"
 #include "core/ui/text_property.h"
 #include "core/world.h"
@@ -15,6 +16,15 @@
 namespace amr::ui {
 
 namespace {
+
+// Script properties can be byte-aligned. Only the descriptor is copied,
+// the storage remains owned by the VM.
+void set_script_text(uint8_t* address, const std::string& text) {
+    ScriptArray value;
+    std::memcpy(&value, address, sizeof value);
+    str_set(value, text);
+    std::memcpy(address, &value, sizeof value);
+}
 
 struct Rows {
     Name tag;
@@ -436,6 +446,8 @@ class GameData : public Resources {
 
     // 0129ab00: the script of the store looks at the profile, for a map that is not reached yet.
     static bool open(Runtime& rt, Object* self, const std::string& field, int32_t row) {
+        if (me_vita_settings && me_extra_chapter(kMeChapterPolicy, field, me_vita_settings->installed, row))
+            return true;
         const Name name = names().make_split(field);
         bool yes = false;
         rt.world.event_parms(self, "IsElementEnabled", [&](Function* fn, uint8_t* parms) {
@@ -510,7 +522,7 @@ class Unlocks : public Renamed {
         const int32_t open = open_levels(rt);  // by either name, only the open ones
         if (const auto* list = rows_of(self, source(field) ? source(field) : field))
             for (size_t i = 0; i < list->size(); ++i)
-                if (open >> (get_int(list->at(i), "LevelId") & 31) & 1) out.push_back(int32_t(i));
+                if (me_bonus_unlocked(uint32_t(open), get_int(list->at(i), "LevelId"))) out.push_back(int32_t(i));
         return true;
     }
 };
@@ -714,7 +726,7 @@ private:
         } else if (text.empty()) {
             return false;
         }
-        str_set(*reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(one.field("CurrentValue").data)), text);
+        set_script_text(const_cast<uint8_t*>(one.field("CurrentValue").data), text);
         return true;
     }
     Object* resolve_list(Runtime&, Object* self, const std::string&) const override { return self; }  // 0128b400
@@ -766,11 +778,11 @@ void ProviderText(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f), tag = vm.get_name(f);
     const int32_t row = vm.get_int(f);
     alignas(8) uint8_t room[16] = {};
-    auto* out = reinterpret_cast<ScriptArray*>(vm.get_ref(f, room));
+    auto* out = vm.get_ref(f, room);
     vm.finish(f);
     FieldValue value;
     const uint32_t found = data_runtime() && provider(self).cell(*data_runtime(), self, names().str(field), row, tag, value);
-    if (found) str_set(*out, value.text);
+    if (found) set_script_text(out, value.text);
     if (r) std::memcpy(r, &found, sizeof found);
 }
 
@@ -788,19 +800,22 @@ void ProviderValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 }
 
 // 0129f220, a function of the page of the pad: every key binding, behind what the list holds
-void KeyBindingsData(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+void KeyBindingsData(Vm& vm, Frame& f, Object*, uint8_t* r) {
     ScriptArray room{};
-    auto* out = reinterpret_cast<ScriptArray*>(vm.get_ref(f, reinterpret_cast<uint8_t*>(&room)));
+    auto* address = vm.get_ref(f, reinterpret_cast<uint8_t*>(&room));
     vm.finish(f);
+    ScriptArray out;
+    std::memcpy(&out, address, sizeof out);
     auto* rt = data_runtime();
     auto* store = rt ? find_store(rt->stores, "GameResources") : nullptr;
     if (const auto* list = store ? rows_of(store, "KeyBindings") : nullptr)
         for (auto* one : *list) {
             if (!apt::is_a(one, "UIDataProvider_TdKeyBinding")) continue;
-            array_resize(*out, out->num + 1, sizeof one);
-            static_cast<Object**>(out->data)[out->num - 1] = one;
+            array_resize(out, out.num + 1, sizeof one);
+            static_cast<Object**>(out.data)[out.num - 1] = one;
         }
-    const uint32_t any = out->num > 0;
+    std::memcpy(address, &out, sizeof out);
+    const uint32_t any = out.num > 0;
     if (r) std::memcpy(r, &any, sizeof any);
 }
 
@@ -835,7 +850,7 @@ void update_objectives(World& world, Object* self, const std::string& field) {
         }
     }, nullptr);
 }
-void UpdateObjectives(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+void UpdateObjectives(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const Name field = vm.get_name(f);
     vm.finish(f);
     update_objectives(*vm.world, self, names().str(field));
@@ -844,11 +859,13 @@ void UpdateObjectives(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void SubObjectives(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     alignas(8) uint8_t room[16] = {};
-    auto* out = reinterpret_cast<ScriptArray*>(vm.get_ref(f, room));
+    auto* address = vm.get_ref(f, room);
     const bool reached = vm.get_bool(f);
     vm.finish(f);
     const auto* one = current_objective(self, names().str(field));
     if (one) {
+        ScriptArray out;
+        std::memcpy(&out, address, sizeof out);
         const auto steps = apt::property(one, "SubObjectives");
         const auto* step = prop_inner(steps.property);
         const int32_t stride = prop_element_stride(step), count = steps.array().num;
@@ -856,15 +873,16 @@ void SubObjectives(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (reached) {
             taken = std::max(0, std::min(count, get_int(one, "CurrentActiveSubObjectiveIndex") + 1));  // added to the list
         } else {
-            for (int32_t i = 0; i < out->num; ++i) prop_destroy_elem(step, static_cast<uint8_t*>(out->data) + i * stride);
-            array_free(*out);
-            *out = {};
+            for (int32_t i = 0; i < out.num; ++i) prop_destroy_elem(step, static_cast<uint8_t*>(out.data) + i * stride);
+            array_free(out);
+            out = {};
         }
-        const int32_t had = out->num;
-        array_resize(*out, had + taken, stride);
-        if (taken > 0) std::memset(static_cast<uint8_t*>(out->data) + had * stride, 0, size_t(taken) * size_t(stride));
+        const int32_t had = out.num;
+        array_resize(out, had + taken, stride);
+        if (taken > 0) std::memset(static_cast<uint8_t*>(out.data) + had * stride, 0, size_t(taken) * size_t(stride));
         for (int32_t i = 0; i < taken; ++i)
-            prop_copy_elem(step, static_cast<uint8_t*>(out->data) + (had + i) * stride, steps.element(i).data);
+            prop_copy_elem(step, static_cast<uint8_t*>(out.data) + (had + i) * stride, steps.element(i).data);
+        std::memcpy(address, &out, sizeof out);
     }
     const uint32_t found = one != nullptr;
     if (r) std::memcpy(r, &found, sizeof found);
@@ -882,7 +900,7 @@ void ActiveSubObjective(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) std::memcpy(r, &found, sizeof found);
 }
 // 012997b0
-void SetActiveSubObjective(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+void SetActiveSubObjective(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const Name field = vm.get_name(f), step = vm.get_name(f);
     const bool only_higher = vm.get_bool(f);
     vm.finish(f);

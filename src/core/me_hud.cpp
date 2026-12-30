@@ -523,8 +523,27 @@ void MeHud::refresh_menu() {
             return;
         }
         state_.title = "MIRROR'S EDGE";
-        if (me_save_read_blocked(save_dir_)) {
-            add(me_text(MeText::ReadFailed, state_.language), MeHudAction::None);
+        const auto status = me_save_status(save_dir_);
+        save_notice_.clear();
+        if (status.offline || status.pending || (status.profile_locked && status.settings_locked))
+            save_notice_ = me_text(MeText::NoSaving, state_.language);
+        else if (status.profile_locked) save_notice_ = me_text(MeText::NoProgress, state_.language);
+        else if (status.settings_locked) save_notice_ = me_text(MeText::NoSettings, state_.language);
+        else if (title_read_failed_) save_notice_ = me_text(MeText::ReadFailed, state_.language);
+        else if (status.recovered) save_notice_ = me_text(MeText::Recovered, state_.language);
+        if (!status.offline && (title_read_failed_ || me_save_read_blocked(save_dir_))) {
+            add(me_text(MeText::Retry, state_.language), MeHudAction::RetrySave);
+            add(me_text(MeText::PlayOffline, state_.language), MeHudAction::PlayOffline);
+            if (!status.pending && !status.has_profile && status.profile_locked)
+                add(me_text(MeText::NewGame, state_.language), MeHudAction::ResetSave);
+            else if (!status.pending && status.settings_locked)
+                add(me_text(MeText::ResetFiles, state_.language), MeHudAction::ResetSave);
+            if (status.pending || title_read_failed_ || (status.profile_locked && !has_save_)) return;
+            // Keep the usable family available. Limit the list to the space
+            // on the fallback title, even when both recovery actions exist.
+            add(me_text(has_save_ ? MeText::Continue : MeText::NewGame, state_.language),
+                has_save_ ? MeHudAction::Continue : MeHudAction::StartSP00);
+            add("Options", MeHudAction::Options);
             return;
         }
         if (has_save_) add(me_text(MeText::Continue, state_.language), MeHudAction::Continue);
@@ -631,7 +650,14 @@ void MeHud::chapter_complete(MeChapter chapter) {
 void MeHud::saved_title(bool sp01_available, std::vector<MeChapter> chapters) {
     MeProfile saved;
     std::string why;
+    const auto status = me_save_status(save_dir_);
+    if (status.offline || status.profile_locked || status.pending) {
+        title_read_failed_ = false;
+        main_menu(sp01_available, std::move(chapters), status.has_profile);
+        return;
+    }
     const auto state = load_me_profile_state(save_dir_, saved, why);
+    title_read_failed_ = !me_writable(state);
     if (profile_ && state == MeFileState::Good) {
         saved.language = profile_->language;
         saved.chosen_language = profile_->chosen_language;
@@ -718,6 +744,7 @@ bool MeHud::persist_options() {
 MeHudAction MeHud::edit_option(int row, bool increase) {
     using Action = MeHudAction;
     if (!profile_) return Action::None;
+    const auto previous = *profile_;
     Action action = Action::OptionChanged;
     switch (row) {
         case 0:
@@ -729,10 +756,6 @@ MeHudAction MeHud::edit_option(int row, bool increase) {
             if (options_return_ != MeHudMenu::Main) return Action::None;
             profile_->language = next_language(increase);
             profile_->chosen_language = me_language_code(profile_->language);
-            if (!save_dir_.empty()) save_me_language(save_dir_, profile_->chosen_language);
-            state_.language = profile_->language;
-            refresh_prompt();
-            refresh_subtitles();
             action = Action::Language;
             break;
         case 2: {
@@ -748,7 +771,6 @@ MeHudAction MeHud::edit_option(int row, bool increase) {
             break;
         case 4:
             profile_->subtitles_enabled = !profile_->subtitles_enabled;
-            if (!profile_->subtitles_enabled) stop_subtitles();
             break;
         case 5:
             profile_->reticle = profile_->reticle == MeReticle::Dot ? MeReticle::Off : MeReticle::Dot;
@@ -773,7 +795,23 @@ MeHudAction MeHud::edit_option(int row, bool increase) {
         default:
             return Action::None;
     }
-    persist_options();
+    std::string error;
+    if (!save_dir_.empty() && !(action == Action::Language
+            ? save_me_vita_options(save_dir_, *profile_, error)
+            : save_me_profile(save_dir_, *profile_, error))) {
+        *profile_ = previous;
+        apply_profile_identity();
+        notify_save_failed(2500, error);
+        refresh_menu();
+        return Action::None;
+    }
+    if (!save_dir_.empty()) {
+        tutorial_progress_dirty_ = false;
+        save_error_.clear();
+        notify_saved(900);
+    }
+    if (!profile_->subtitles_enabled) stop_subtitles();
+    apply_profile_identity();
     refresh_menu();
     return action;
 }
@@ -828,6 +866,28 @@ MeHudAction MeHud::press(MeHudKey key) {
             refresh_menu();
         }
         if (key != Key::Cross) return Action::None;
+        if (action == Action::PlayOffline) {
+            play_me_offline(save_dir_);
+            title_read_failed_ = false;
+            main_menu(sp01_, chapters_, has_save_);
+            return Action::None;
+        }
+        if (action == Action::RetrySave || action == Action::ResetSave) {
+            std::string why;
+            if (action == Action::ResetSave && !reset_me_damaged(save_dir_, why)) {
+                notify_save_failed(2500, why);
+                return Action::None;
+            }
+            const auto language = profile_->language;
+            const auto loaded = boot_me_saves(save_dir_, *profile_, why);
+            profile_->language = me_start_language(languages_, profile_->chosen_language, -1);
+            if (profile_->chosen_language.empty()) profile_->language = language;
+            apply_profile_identity();
+            title_read_failed_ = false;
+            main_menu(sp01_, chapters_, loaded == MeFileState::Good);
+            if (me_save_read_blocked(save_dir_)) notify_save_failed(2500, why);
+            return Action::None;
+        }
         if (action == Action::Options) enter_options();
         return action;
     }
@@ -975,7 +1035,8 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
         rect(56, 64, 848, 10, runner_red);
         rect(56, 64, 10, 416, runner_red);
         line(me_letters(state_.title), 96, 94, 4, charcoal);
-        line(me_letters(fr ? "COURSE LIBRE" : "RUNNER NETWORK"), 98, 146, 1, runner_red);
+        if (save_notice_.empty()) line(me_letters(fr ? "COURSE LIBRE" : "RUNNER NETWORK"), 98, 146, 1, runner_red);
+        else line(me_letters(save_notice_), 98, 140, 2, runner_red);
         const bool compact = state_.items.size() > 4;
         const int pitch = compact ? 52 : 62;
         const int height = compact ? 42 : 50;
@@ -993,7 +1054,7 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
         if (!profile_->last_checkpoint_name.empty()) {
             line(me_letters((fr ? "POINT DE CONTROLE " : "CHECKPOINT ") + profile_->last_checkpoint_name),
                  96, 464, 1, charcoal);
-        } else {
+        } else if (save_notice_.empty()) {
             line(me_letters(fr ? "SELECTIONNER UN CHAPITRE" : "SELECT A CHAPTER"), 96, 464, 1, charcoal);
         }
         toast();
@@ -1445,7 +1506,8 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
         ui_emit_fill(pack, out, 0, 0, 12, 544, deep_red);
         ui_emit_sprite(pack, out, MeUiSpriteId::StartTitleImage, 128, 54, 704, 176, white);
         ui_emit_fill(pack, out, 82, 248, 344, 5, red);
-        ui_emit_text(pack, out, *small_bold, buttons, fr ? "COURSE LIBRE" : "RUNNER NETWORK",
+        ui_emit_text(pack, out, *small_bold, buttons,
+                     save_notice_.empty() ? (fr ? "COURSE LIBRE" : "RUNNER NETWORK") : save_notice_,
                      84, 262, small_scale, deep_red);
         menu_rows(126, 304, 700, state_.items.size() > 4 ? 38 : 46, true);
         button_bar(fr ? "[CROIX] CHOISIR   [ROND] RETOUR" : "[CROSS] SELECT   [CIRCLE] BACK", true);

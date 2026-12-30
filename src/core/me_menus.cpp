@@ -249,12 +249,24 @@ void MeMenus::button(uint32_t bit, bool down) {
     if (!down) taken_ &= ~bit;
 }
 
+bool me_extra_chapter(MeChapterPolicy policy, const std::string& field, uint32_t installed, int row) {
+    return policy == MeChapterPolicy::InstalledChaptersOnly && ui::same_text(field, "TdMaps") &&
+           row >= 0 && row < 32 && (installed & (1u << row));
+}
+
 void MeVitaSettings::bind(MeProfile* player, const std::string& dir, std::vector<MeHudLanguage> languages) {
     *this = {};
     profile = player;
     directory_ = dir;
     languages_ = std::move(languages);
-    if (profile) refresh();
+    if (profile) {
+        refresh();
+        const auto status = me_save_status(dir);
+        if (status.recovered) {
+            notice = me_letters(me_text(MeText::Recovered, profile->language));
+            notice_seconds = 4.f;
+        }
+    }
 }
 
 void MeVitaSettings::refresh() {
@@ -291,6 +303,7 @@ bool MeVitaSettings::input(std::string_view scene, bool film, const MeMenuPad& p
     using P = MeMenuPad;
     const auto pressed = pad.buttons & ~std::exchange(previous_, pad.buttons);
     scene_changed(scene, film);
+    if (visible && !open && notice_seconds > 0.f) notice_seconds -= pad.dt;
     if (!visible) return false;
     if (releasing_) {
         releasing_ = pad.buttons || std::abs(pad.lx) > .25f || std::abs(pad.ly) > .25f;
@@ -360,18 +373,6 @@ void MeMenus::keys(const MeMenuPad& pad) {
 
 void MeMenus::step(float dt) {
     if (me_films) me_films->step(dt);
-    if constexpr (kMeChapterPolicy == MeChapterPolicy::Installed) {
-        if (me_vita_settings && me_vita_settings->installed) {
-            auto* data = store("OnlinePlayerData");
-            auto* provider = data ? world_.get_object(data, "ProfileProvider") : nullptr;
-            auto* file = provider ? world_.get_object(provider, "Profile") : nullptr;
-            int32_t open = 0;
-            if (file && ui::setting_whole(file, 1001, open)) {
-                const auto bits = me_open_levels(uint32_t(open), me_vita_settings->installed, kMeChapterPolicy);
-                if (bits != uint32_t(open)) ui::set_setting_number(file, 1001, float(bits));
-            }
-        }
-    }
     runtime_->tick(dt);
     // A key can close the pause or start a film in this very frame.
     if (me_vita_settings)

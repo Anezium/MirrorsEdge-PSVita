@@ -40,6 +40,6 @@ The small messages of the PC, in all chapters and at each bag.
 
 ## Limits and reuse
 - READ in the scripts and the maps: only the training calls the lesson page, and nothing calls the message of an objective. It is drawn if one comes.
-- The counts of the bags come from the data stores of the real menus. Without `real_menus.flag` the text of a bag is empty, and nothing is drawn.
+- The counts of the bags come from the data stores of the real menus. With the built-in menus the text of a bag is empty, and nothing is drawn.
 - A scene that hides the display hides this message too, as on the PC.
 - Not seen on a console yet.
