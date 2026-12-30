@@ -1,3 +1,4 @@
+#include "core/read_witness.h"
 #include "core/vfs.h"
 #include "native_retention.h"
 
@@ -45,11 +46,11 @@ bool package_name(const std::string& name) {
 // is absent or malformed, which means no cooked cache can be identified (the
 // loader and the collision builder then take their fallback paths).
 std::string read_pack_stamp(const std::string& path) {
-    std::FILE* f = amr::vfs::open_stdio(path.c_str());
+    std::FILE* f = ME_WITNESS_OPEN(path.c_str());
     if (!f) return std::string();
     char buf[66];
-    const size_t got = std::fread(buf, 1, sizeof buf, f);
-    std::fclose(f);
+    const size_t got = ME_WITNESS_FREAD("native_retention", buf, 1, sizeof buf, f);
+    ME_WITNESS_FCLOSE(f);
     if (got != 65 || buf[64] != '\n') return std::string();
     const std::string id(buf, 64);
     if (id.find_first_not_of("0123456789abcdef") != std::string::npos) return std::string();
@@ -65,14 +66,14 @@ NativeRetention::Open NativeRetention::open(const std::string& path,
     };
     error.clear();
     *this = {};
-    std::unique_ptr<std::FILE, decltype(&std::fclose)> f(amr::vfs::open_stdio(path.c_str()), std::fclose);
+    std::unique_ptr<std::FILE, decltype(&ME_WITNESS_FCLOSE)> f(ME_WITNESS_OPEN(path.c_str()), ME_WITNESS_FCLOSE);
     if (!f) return errno == ENOENT ? Open::Missing : fail("cannot open");
     if (std::fseek(f.get(), 0, SEEK_END)) return fail("cannot seek");
     const auto length = std::ftell(f.get());
     if (length < long(8 + kRevisionSize + kHashSize) || length > long(kMaxImage) ||
         std::fseek(f.get(), 0, SEEK_SET)) return fail("invalid image size");
     std::vector<uint8_t> bytes(static_cast<size_t>(length));
-    if (std::fread(bytes.data(), 1, bytes.size(), f.get()) != bytes.size())
+    if (ME_WITNESS_FREAD("native_retention", bytes.data(), 1, bytes.size(), f.get()) != bytes.size())
         return fail("truncated read");
     Sha256 hash;
     hash.update(bytes.data(), bytes.size() - kHashSize);

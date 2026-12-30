@@ -1,3 +1,4 @@
+#include "core/read_witness.h"
 #include "frame_timers.h"
 #include "me_navigation.h"
 #include "me_path_fields.h"
@@ -42,6 +43,7 @@ Object* level_list_start(Object* level, const std::vector<Object*>& starts,
     const auto& ex = pkg.exports()[level->export_index];
     if (ex.serial_size < 20 || ex.serial_offset < 0) return nullptr;
     const size_t words = std::min(size_t(ex.serial_size / 4), 5 + pkg.exports().size());
+    ME_WITNESS_SCOPE("me_navigation.footer");
     std::vector<uint8_t> footer(words * 4);
     if (!pkg.read_range(uint64_t(ex.serial_offset) + ex.serial_size - footer.size(),
                         footer.data(), footer.size())) return nullptr;

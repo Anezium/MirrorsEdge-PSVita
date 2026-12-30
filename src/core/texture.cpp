@@ -1,3 +1,4 @@
+#include "core/read_witness.h"
 #include "core/vfs.h"
 #include "texture.h"
 #include "mesh.h"
@@ -1141,6 +1142,7 @@ bool is_texture_object(const Object* object) { return class_is_texture(object); 
 
 bool load_texture(Object* object, TextureCacheSet& caches, int max_dim, TextureData* out,
                   std::string* error) {
+    ME_WITNESS_SCOPE("texture.fallback");
     if (!object || !out) return false;
     auto fail = [&](const std::string& s) {
         if (error) *error = s;
@@ -1498,25 +1500,25 @@ bool TextureCacheSet::read(const std::string& cache_name, int32_t offset, int32_
         path += cache_name;
         if (path.size() < 4 || path.compare(path.size() - 4, 4, ".tfc") != 0) path += ".tfc";
     }
-    std::FILE* f = amr::vfs::open_stdio(path.c_str());
+    std::FILE* f = ME_WITNESS_OPEN(path.c_str());
     if (!f) {
         if (error) *error = "cannot open " + path;
         return false;
     }
     if ((platform_ == TexturePlatform::PS3 || platform_ == TexturePlatform::GogPC) &&
         (std::fseek(f, 0, SEEK_END) != 0 || std::ftell(f) < int64_t(offset) + size)) {
-        std::fclose(f);
+        ME_WITNESS_FCLOSE(f);
         if (error) *error = "external mip outside " + path;
         return false;
     }
     if (std::fseek(f, long(offset), SEEK_SET) != 0) {
-        std::fclose(f);
+        ME_WITNESS_FCLOSE(f);
         if (error) *error = "seek failed in " + path;
         return false;
     }
     out->resize(size_t(size));
-    const size_t got = size ? std::fread(out->data(), 1, size_t(size), f) : 0;
-    std::fclose(f);
+    const size_t got = size ? ME_WITNESS_FREAD("texture", out->data(), 1, size_t(size), f) : 0;
+    ME_WITNESS_FCLOSE(f);
     if (got != size_t(size)) {
         if (error) *error = "short read from " + path;
         return false;
@@ -1651,7 +1653,7 @@ bool write_vita_texture(const TextureData& tex, const std::string& path,
 
 bool read_vita_texture(const std::string& path, TextureData* tex, std::string* error) {
     if (!tex) return false;
-    std::FILE* f = amr::vfs::open_stdio(path.c_str());
+    std::FILE* f = ME_WITNESS_OPEN(path.c_str());
     if (!f) {
         if (error) *error = "cannot open " + path;
         return false;
@@ -1659,11 +1661,11 @@ bool read_vita_texture(const std::string& path, TextureData* tex, std::string* e
     std::vector<uint8_t> d;
     uint8_t buf[65536];
     for (;;) {
-        const size_t n = std::fread(buf, 1, sizeof buf, f);
+        const size_t n = ME_WITNESS_FREAD("texture", buf, 1, sizeof buf, f);
         if (n) d.insert(d.end(), buf, buf + n);
         if (n < sizeof buf) break;
     }
-    std::fclose(f);
+    ME_WITNESS_FCLOSE(f);
     if (d.size() < 24 || std::memcmp(d.data(), "VTX1", 4) != 0) {
         if (error) *error = "bad VTX1 header";
         return false;
@@ -1744,14 +1746,14 @@ size_t vita_texture_scene_arena_bytes(const VitaTextureChain& chain, bool mips) 
 bool scan_vita_texture_chain(const std::string& path, VitaTextureChain* chain,
                              std::string* error) {
     if (!chain) return false;
-    std::FILE* f = amr::vfs::open_stdio(path.c_str());
+    std::FILE* f = ME_WITNESS_OPEN(path.c_str());
     if (!f) {
         if (error) *error = "cannot open " + path;
         return false;
     }
     uint8_t h[24];
-    if (std::fread(h, 1, sizeof h, f) != sizeof h || std::memcmp(h, "VTX1", 4) != 0) {
-        std::fclose(f);
+    if (ME_WITNESS_FREAD("texture", h, 1, sizeof h, f) != sizeof h || std::memcmp(h, "VTX1", 4) != 0) {
+        ME_WITNESS_FCLOSE(f);
         if (error) *error = "not a VTX1 file: " + path;
         return false;
     }
@@ -1760,7 +1762,7 @@ bool scan_vita_texture_chain(const std::string& path, VitaTextureChain* chain,
     const uint16_t name_len = get_u16(&h[14]);
     const uint8_t format = h[6];
     if (version != 1 || mip_count == 0 || mip_count > 64 || format < 1 || format > 8) {
-        std::fclose(f);
+        ME_WITNESS_FCLOSE(f);
         if (error) *error = "bad VTX1 fields: " + path;
         return false;
     }
@@ -1768,7 +1770,7 @@ bool scan_vita_texture_chain(const std::string& path, VitaTextureChain* chain,
     std::vector<uint8_t> entries(size_t(mip_count) * 16);
     long file_size = 0;
     bool read_ok = std::fseek(f, table, SEEK_SET) == 0 &&
-                   std::fread(entries.data(), 1, entries.size(), f) == entries.size() &&
+                   ME_WITNESS_FREAD("texture", entries.data(), 1, entries.size(), f) == entries.size() &&
                    std::fseek(f, 0, SEEK_END) == 0 && (file_size = std::ftell(f)) > 0;
     // The cooker's packed tail tile is the last level of a container written
     // before write_vita_texture skipped it: all-zero payload, never sampled.
@@ -1781,11 +1783,11 @@ bool scan_vita_texture_chain(const std::string& path, VitaTextureChain* chain,
         if (bytes > 0 && size_t(bytes) <= 4096 && size_t(at) + bytes <= size_t(file_size) &&
             std::fseek(f, long(at), SEEK_SET) == 0) {
             payload.resize(bytes);
-            if (std::fread(payload.data(), 1, payload.size(), f) == payload.size())
+            if (ME_WITNESS_FREAD("texture", payload.data(), 1, payload.size(), f) == payload.size())
                 drop_tail = all_zero_payload(payload);
         }
     }
-    std::fclose(f);
+    ME_WITNESS_FCLOSE(f);
     if (!read_ok || file_size < table + long(entries.size())) {
         if (error) *error = "short VTX1 mip table: " + path;
         return false;

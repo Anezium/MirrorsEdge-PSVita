@@ -11,6 +11,9 @@ std::vector<Case>& registry() {
     return r;
 }
 int g_failures = 0;
+#if defined(ME_READ_WITNESS) && !defined(__vita__)
+const char* executable = nullptr;
+#endif
 std::atomic<unsigned long long> g_checks{0};
 static bool g_skipped = false;
 
@@ -54,6 +57,9 @@ static void release_fixtures() {
 // Exit codes: 0 verified, 1 failure, 2 no case matched, 77 everything skipped
 // (CTest SKIP_RETURN_CODE).
 int main(int argc, char** argv) {
+#if defined(ME_READ_WITNESS) && !defined(__vita__)
+    amrtest::executable = argv[0];
+#endif
     // Unbuffered: a crash mid-suite must show its own PASS/FAIL site instead
     // of losing the last buffered block of output.
     std::setvbuf(stdout, nullptr, _IONBF, 0);

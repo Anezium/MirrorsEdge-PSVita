@@ -4,6 +4,7 @@
 // AActor::EncroachingOn/EncroachedBy, AActor::TouchingActors, Volume.Encompasses,
 // ActorEnteredVolume/ActorLeavingVolume, PhysicsVolumeChange,
 // SeqEvent_Touch.CheckTouchActivate/CheckUnTouchActivate.
+#include "core/read_witness.h"
 #include "frame_timers.h"
 #include "actor_collision.h"
 #include "cylinder_check.h"
@@ -255,6 +256,7 @@ bool finite3(const Vec3& v) {
 }
 
 VolumeModelBounds model_bounds(Object* model) {
+    ME_WITNESS_SCOPE("actor_collision.bounds");
     if (const auto* b = retained_actor_brush_bounds(model))
         return {true, {(*b)[0], (*b)[1], (*b)[2]}, {(*b)[3], (*b)[4], (*b)[5]}, (*b)[6]};
     VolumeModelBounds out;

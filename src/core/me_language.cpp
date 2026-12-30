@@ -2,6 +2,8 @@
 #include "core/me_language.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <stdexcept>
 #include <cstdio>
 
 namespace amr {
@@ -11,7 +13,10 @@ constexpr uint8_t kText = 4, kBlock = 6;  // the types of a setting that have a 
 
 bool folder_present(const std::string& path) {
     std::vector<std::string> files;
-    return vfs::list_dir(path,&files);
+    errno = 0;
+    if (vfs::list_dir(path,&files)) return true;
+    if (errno == EIO) throw std::runtime_error("Cannot list " + path);
+    return false;
 }
 
 struct Record {
@@ -119,10 +124,17 @@ std::string me_captions_path(const std::string& voices, const std::string& code)
 
 std::string me_voice_dir(const std::string& dir, MeHudLanguage language, const char* file) {
     const auto of = [&](MeHudLanguage l) { return dir + "/" + me_language_code(l); };
-    if (vfs::exists(of(language) + "/" + file)) return of(language);
-    if (vfs::exists(of(MeHudLanguage::INT) + "/" + file)) return of(MeHudLanguage::INT);
+    const auto available = [&](MeHudLanguage lang) {
+        const auto path = of(lang) + "/" + file;
+        errno = 0;
+        if (vfs::exists(path)) return true;
+        if (errno == EIO) throw std::runtime_error("Cannot read voice directory for " + path);
+        return false;
+    };
+    if (available(language)) return of(language);
+    if (available(MeHudLanguage::INT)) return of(MeHudLanguage::INT);
     for (int i = 0; i < kMeLanguages; ++i)
-        if (vfs::exists(of(MeHudLanguage(i)) + "/" + file)) return of(MeHudLanguage(i));
+        if (available(MeHudLanguage(i))) return of(MeHudLanguage(i));
     return {};
 }
 

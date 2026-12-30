@@ -1,3 +1,4 @@
+#include "core/read_witness.h"
 #include "particle_life.h"
 #include "perf.h"
 #include "particle_source.h"
@@ -8971,6 +8972,7 @@ void retain_native_asset_selection(AnimCache& c, Object* const* assets, size_t c
                                                   compress_sequences ? &encoder : nullptr);
             error = std::move(body.error);
         } else {
+            ME_WITNESS_SCOPE("animtree.retain");
             retained = package.retain_native_export(i, &error, &encoder);
         }
         if (!retained) package.report_native_export_error(i, error.c_str());

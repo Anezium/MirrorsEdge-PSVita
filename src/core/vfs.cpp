@@ -1,3 +1,4 @@
+#include "core/read_witness.h"
 #include "vfs.h"
 #include "mpk2_vfs.h"
 #include "mpk2_format.h"
@@ -183,6 +184,14 @@ struct Archive : Index, Source {
         FileVersion v{};
         if (!open_fd(path) || !version(v)) return false;
         header.file_size = v[0];
+        return true;
+    }
+    bool read(uint64_t at, void* dst, size_t n) const {
+        if (!Source::read(at,dst,n)) {
+            ME_WITNESS(witness::incomplete_read());
+            return false;
+        }
+        ME_WITNESS(witness::physical(path,at,n));
         return true;
     }
     bool load() {
@@ -515,7 +524,10 @@ bool list_dir(const std::string& dir, std::vector<std::string>* names) {
     std::string_view rel;
     for (const auto& a : snapshot) if (a->relative(folder,rel)) {
         if (a->reader) {
-            if (!a->reader->list(rel,found)) return false;
+            if (!a->reader->list(rel,found)) {
+                errno = EIO;
+                return false;
+            }
             continue;
         }
         const auto hash = uint32_t(hash_view(rel));
@@ -546,6 +558,7 @@ std::unique_ptr<File> File::open_packed(const std::string& path, bool& failed) {
     auto f = std::unique_ptr<File>(new File);
     f->archive_ = std::move(archive);
     f->payload_ = payload;
+    ME_WITNESS(f->witness_path_ = path);
     return f;
 }
 std::unique_ptr<File> File::open(const std::string& path, std::string* error) {
@@ -597,12 +610,20 @@ size_t File::read(void* dst, size_t n) {
 }
 bool File::read_at(uint64_t at, void* dst, size_t n) const {
     if (at > size() || n > size()-at || (!dst && n)) return false;
+    ME_WITNESS(witness::event("vfs", archive_->generation ? witness_path_ : archive_->path,
+                              archive_->reader ? "mpk2" : archive_->generation ? "mpk1" : "loose", at, n, "vfs"));
     if (!n) return true;
     if (archive_->reader) {
         if (archive_->reader->read(payload_,at,static_cast<uint8_t*>(dst),n)) return true;
         errno = EIO;
         return false;
     }
+#ifdef ME_WITNESS_ACTIVE
+    if (archive_->generation && !payload_.codec) {
+        witness::Extent extent(witness_path_, at, n);
+        return archive_->read(payload_.offset+at,dst,n);
+    }
+#endif
     if (!payload_.codec) return archive_->read(payload_.offset+at,dst,n);
     auto& scratch = archive_->pool->slots;
     std::unique_lock<std::mutex> lock(scratch[0].lock,std::try_to_lock);
@@ -612,6 +633,9 @@ bool File::read_at(uint64_t at, void* dst, size_t n) const {
         const auto block = uint32_t(at/block_size);
         const size_t skip = at%block_size;
         const auto raw = size_t(std::min<uint64_t>(block_size,size()-at+skip));
+#ifdef ME_WITNESS_ACTIVE
+        witness::Extent extent(witness_path_, at - skip, raw);
+#endif
         const auto* data = cache.decode(*archive_,payload_.first+block,raw);
         if (!data) return false;
         const size_t take = std::min(n,raw-skip);
@@ -671,13 +695,24 @@ ssize_t read_file(void* cookie, char* dst, size_t n) {
 } // namespace
 #endif
 
+#ifdef ME_WITNESS_ACTIVE
+FILE* open_stdio(const std::string& path, bool track) {
+#else
 FILE* open_stdio(const std::string& path) {
+#endif
     bool failed;
     auto f = File::open_packed(path,failed);
     if (failed) return nullptr;
-    if (!f) return std::fopen(path.c_str(),"rb");
+    if (!f) {
+        auto* stream = std::fopen(path.c_str(),"rb");
+        ME_WITNESS(if (track) witness::opened(stream, path, false));
+        return stream;
+    }
+#ifdef ME_WITNESS_ACTIVE
+    const bool f_is_mpk2 = bool(f->archive_->reader);
+#endif
 #ifdef _WIN32
-    return stdio_copy(*f);
+    auto* stream = stdio_copy(*f);
 #else
 #if defined(__APPLE__) || defined(__vita__)
     auto seek = [](void* c, fpos_t off, int whence) -> fpos_t { return seek_file(c,off,whence); };
@@ -690,8 +725,9 @@ FILE* open_stdio(const std::string& path) {
     auto* stream = fopencookie(f.get(),"rb",{read_file,nullptr,seek,close_file});
 #endif
     if (stream) f.release();
-    return stream;
 #endif
+    ME_WITNESS(if (track) witness::opened(stream, path, true, f_is_mpk2));
+    return stream;
 }
 std::istringstream input(const std::string& path, std::ios::openmode) {
     std::istringstream stream;

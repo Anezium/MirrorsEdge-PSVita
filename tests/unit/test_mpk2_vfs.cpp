@@ -57,6 +57,9 @@ TEST(mpk2_vfs_card_error_masks_older_archive) {
     auto path = t.name("same");
     CHECK(!stat_size(path, &size) && size == 123);
     CHECK(!exists(path) && errno == EIO);
+    errno = 0;
+    std::vector<std::string> listing;
+    CHECK(!list_dir(t.root.generic_string(), &listing) && errno == EIO);
     std::string error;
     CHECK(!File::open(path, &error) && error.find("MPK2") != std::string::npos);
     CHECK(!input(path));

@@ -1,3 +1,4 @@
+#include "core/read_witness.h"
 #include "arrival_timing.h"
 #include "linker.h"
 #include "package_path.h"
@@ -2330,10 +2331,13 @@ bool Linker::can_detach(const std::string& name, std::string* error) const {
 namespace {
 
 bool receipt(const Package& p, uint64_t& value) {
+    ME_WITNESS_SCOPE("linker.receipt");
     // A whole package is megabytes of card reads. See same_source.
     CacheHash hash;
     if (!p.bytes().empty()) {
         hash.update(p.bytes().data(), p.bytes().size());
+        ME_WITNESS(witness::event("range", p.source_path(), p.source_version()[1] == UINT64_MAX ? "mpk1" : "loose",
+                                  0, p.bytes().size(), "linker.receipt"));
     } else {
         // Prefer the handle supplying the bodies. A released package needs a
         // temporary handle. Both paths keep the read buffer off the Vita stack.

@@ -1,3 +1,4 @@
+#include "core/read_witness.h"
 #include "arrival_timing.h"
 #include "decode_ahead.h"
 #include "engine_clock.h"
@@ -2174,6 +2175,7 @@ void Streaming::publish_slice(unsigned remaining, uint64_t deadline) {
         }
         if (!gate_->publish(job.gate)) throw std::runtime_error("lost display gate: " + name);
         resident_[index] = job.gate;
+        ME_WITNESS(witness::event("publish", name, "loose", 0, 0, "streaming.publish"));
         objects_[row.name].level = pre.level;
         write_flags(index);
         world_.set_streamed_level_visible(pre.level, false);

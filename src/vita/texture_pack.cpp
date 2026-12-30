@@ -1,3 +1,4 @@
+#include "core/read_witness.h"
 #include "core/vfs.h"
 #include "texture_pack.h"
 
@@ -28,7 +29,7 @@ struct Header {
 static_assert(sizeof(Header) == 72 && sizeof(PackedTexture) == 24 &&
               sizeof(TextureSpan) == 24 && sizeof(TextureBlock) == 16);
 struct CloseFile {
-    void operator()(std::FILE* f) const { std::fclose(f); }
+    void operator()(std::FILE* f) const { ME_WITNESS_FCLOSE(f); }
 };
 using File = std::unique_ptr<std::FILE, CloseFile>;
 
@@ -109,9 +110,9 @@ bool valid_index(const TexturePack& pack, size_t file_size) {
 struct Generation {
     uint64_t catalog, index;
     bool read(const std::string& path) {
-        File file(amr::vfs::open_stdio(path.c_str()));
-        return file && std::fread(this, sizeof *this, 1, file.get()) == 1 &&
-               std::fgetc(file.get()) == EOF && !std::ferror(file.get());
+        File file(ME_WITNESS_OPEN(path.c_str()));
+        return file && ME_WITNESS_FREAD("texture_pack", this, sizeof *this, 1, file.get()) == 1 &&
+               ME_WITNESS_GET("texture_pack", file.get()) == EOF && !std::ferror(file.get());
     }
 };
 static_assert(sizeof(Generation) == 16);
@@ -175,13 +176,13 @@ bool TexturePack::matches(const std::vector<std::string>& textures) const {
 
 bool TexturePack::open(const std::string& path, std::string& error) {
     *this = {};
-    File f(amr::vfs::open_stdio(path.c_str()));
+    File f(ME_WITNESS_OPEN(path.c_str()));
     if (!f) return fail(error, "no texture pack");
     if (std::fseek(f.get(), 0, SEEK_END)) return fail(error, "cannot size texture pack");
     const auto length = std::ftell(f.get());
     Header h;
     if (length <= 0 || std::fseek(f.get(), 0, SEEK_SET) ||
-        std::fread(&h, sizeof h, 1, f.get()) != 1 || std::memcmp(h.magic, "VTP1", 4) ||
+        ME_WITNESS_FREAD("texture_pack", &h, sizeof h, 1, f.get()) != 1 || std::memcmp(h.magic, "VTP1", 4) ||
         !h.count || h.count > kMaxTextures || h.spans[0].bytes > kMaxBytes ||
         h.spans[1].bytes > kMaxBytes - h.spans[0].bytes)
         return fail(error, "invalid texture pack header");
@@ -198,8 +199,8 @@ bool TexturePack::open(const std::string& path, std::string& error) {
         n += span.blocks;
     }
     result.blocks.resize(n);
-    if (!n || std::fread(result.entries.data(), sizeof(PackedTexture), h.count, f.get()) != h.count ||
-        std::fread(result.blocks.data(), sizeof(TextureBlock), n, f.get()) != n ||
+    if (!n || ME_WITNESS_FREAD("texture_pack", result.entries.data(), sizeof(PackedTexture), h.count, f.get()) != h.count ||
+        ME_WITNESS_FREAD("texture_pack", result.blocks.data(), sizeof(TextureBlock), n, f.get()) != n ||
         checksum(h, result) != h.checksum || !valid_index(result, size_t(length)))
         return fail(error, "invalid texture pack index");
     *this = std::move(result);
@@ -217,7 +218,7 @@ bool TexturePack::upload(const std::string& path, unsigned part, void* dst, size
     File f(nullptr);
     std::vector<uint8_t> disk, scratch;
     if (!src) {
-        f.reset(amr::vfs::open_stdio(path.c_str()));
+        f.reset(ME_WITNESS_OPEN(path.c_str()));
         if (!f || std::fseek(f.get(), long(span.offset), SEEK_SET))
             return fail(error, "cannot open texture span");
         disk.resize(kBlockBytes);
@@ -231,7 +232,7 @@ bool TexturePack::upload(const std::string& path, unsigned part, void* dst, size
         if (src) {
             src += b.stored;
         } else {
-            if (std::fread(disk.data(), 1, b.stored, f.get()) != b.stored)
+            if (ME_WITNESS_FREAD("texture_pack", disk.data(), 1, b.stored, f.get()) != b.stored)
                 return fail(error, "truncated texture block");
             input = disk.data();
         }

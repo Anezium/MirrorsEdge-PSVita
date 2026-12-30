@@ -769,7 +769,11 @@ bool load_pc_config(const std::string& game_root, const std::string& language,
         for (std::string owner : {"Engine", "TdGame"}) {
             const auto folder = owner + "/Localization/" + lang;
             std::vector<std::string> entries;
-            if (!vfs::list_dir(game_root + "/" + folder,&entries)) continue;
+            errno = 0;
+            if (!vfs::list_dir(game_root + "/" + folder,&entries)) {
+                if (errno == EIO) return fail("cannot list " + folder);
+                continue;
+            }
             if (!load(folder, "", "." + lower_copy(lang))) return false;
             ++folders;
         }

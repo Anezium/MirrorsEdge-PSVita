@@ -1,3 +1,4 @@
+#include "core/read_witness.h"
 #include "arrival_timing.h"
 #include "activation_timing.h"
 #include "world.h"
@@ -633,6 +634,7 @@ void World::capture_level_actor_arrays(const std::vector<Object*>& objects, bool
 // ULevel's native tail begins with TTransArray<AActor*>: owner, count, refs. Read only
 // that array, while the package is open; keep null slots and reject bad refs.
 std::vector<Object*> World::cooked_actors(Object* level, const std::vector<Object*>& fallback) {
+    ME_WITNESS_SCOPE("world.actors");
     if (!level || !level->package || level->export_index < 0) return fallback; // synthetic fixture
     Package& pkg = *level->package;
     auto cached = cooked_actor_refs_.find(level);
@@ -1813,6 +1815,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     perf::TickAllocScope tick_allocations;
     perf::Zone tick_zone(perf::kTick);
     ++frame_;
+    ME_WITNESS(witness::frame(frame_));
 #if ME_HOST_CHECKS
     script_profile::Tick script_tick(frame_);
 #endif

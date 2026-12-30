@@ -85,14 +85,25 @@ public:
     bool version(FileVersion& version) const;
 private:
     File() = default;
+#if defined(ME_READ_WITNESS) && !defined(__vita__)
+    friend FILE* open_stdio(const std::string&, bool);
+#else
     friend FILE* open_stdio(const std::string&);
+#endif
     static std::unique_ptr<File> open_packed(const std::string& path, bool& failed);
     std::shared_ptr<Archive> archive_;
     MpkPayload payload_{};
     uint64_t cursor_ = 0;
+#if defined(ME_READ_WITNESS) && !defined(__vita__)
+    std::string witness_path_;
+#endif
 };
 
 // Adapters for existing parsers. Text is bounded, bulk assets stay seekable.
+#if defined(ME_READ_WITNESS) && !defined(__vita__)
+FILE* open_stdio(const std::string& path, bool track = false);
+#else
 FILE* open_stdio(const std::string& path);
+#endif
 std::istringstream input(const std::string& path, std::ios::openmode = std::ios::in);
 } // namespace amr::vfs

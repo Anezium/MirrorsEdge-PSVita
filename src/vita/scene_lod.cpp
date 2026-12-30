@@ -1,3 +1,4 @@
+#include "core/read_witness.h"
 #include "core/vfs.h"
 #include "vita/scene_lod.h"
 #include <algorithm>
@@ -84,9 +85,10 @@ bool write_scene_lods(const std::string& path,const std::string& vsc,const Scene
 }
 bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneData& scene,SceneLods* out,std::string* error,
                      bool full_verify,SceneFallback fallback) try {
+    ME_WITNESS_SCOPE("scene_lod");
     constexpr size_t kReadBytes = 256 * 1024;
     std::vector<char> buffer(kReadBytes); // File closes before its backing buffer.
-    struct FileClose { FILE* f=nullptr; ~FileClose(){ if(f) std::fclose(f); } } fc{amr::vfs::open_stdio(path.c_str())};
+    struct FileClose { FILE* f=nullptr; ~FileClose(){ if(f) ME_WITNESS_FCLOSE(f); } } fc{ME_WITNESS_OPEN(path.c_str())};
     if(!fc.f)return fail(error,"lod 1 requires a VSL sidecar");
     std::setvbuf(fc.f,buffer.data(),_IOFBF,buffer.size());
     if(std::fseek(fc.f,0,SEEK_END))return fail(error,"cannot seek sidecar");
@@ -96,7 +98,7 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
     const size_t file_size=size_t(n);
     uint8_t hdr[56]={};
     uint64_t bytes;Sha256Digest hash;
-    if(std::fread(hdr,1,56,fc.f)!=56||((std::memcmp(hdr,"VSL1",4)||u32(hdr+4)!=1) &&
+    if(ME_WITNESS_FREAD("scene_lod", hdr,1,56,fc.f)!=56||((std::memcmp(hdr,"VSL1",4)||u32(hdr+4)!=1) &&
        (std::memcmp(hdr,"VSL2",4)||u32(hdr+4)!=2))||
        (full_verify && (!sha256_file(vsc,&bytes,&hash)||std::memcmp(hdr+8,hash.data(),32))))return fail(error,"sidecar version/source digest mismatch");
     // Read last and kept for the whole zone: the vertices keep the heap's holes.
@@ -109,10 +111,10 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
     if(nl>4096||ng>scene.indices.size()/3||nc>scene.indices.size()/3||ni>scene.indices.size()*3ull)return fail(error,"sidecar counts exceed source bounds");
     for(uint32_t i=0;i<nl;++i){
         if(at+4>file_size)return fail(error,"truncated level");
-        uint8_t lbuf[4]={};if(std::fread(lbuf,1,4,fc.f)!=4)return fail(error,"truncated level");
+        uint8_t lbuf[4]={};if(ME_WITNESS_FREAD("scene_lod", lbuf,1,4,fc.f)!=4)return fail(error,"truncated level");
         uint32_t len=u32(lbuf);at+=4;
         if(!len||len>1024||at+len>file_size)return fail(error,"invalid level");
-        std::string level(len,'\0');if(std::fread(&level[0],1,len,fc.f)!=len)return fail(error,"invalid level");
+        std::string level(len,'\0');if(ME_WITNESS_FREAD("scene_lod", &level[0],1,len,fc.f)!=len)return fail(error,"invalid level");
         s.levels.push_back(std::move(level));at+=len;
     }
     if(uint64_t(at)+ng*4ull+nc*72ull+ni*(relative?2ull:4ull)!=file_size)return fail(error,"sidecar tables truncated/trailing");
@@ -120,7 +122,7 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
         words.resize(count);
         for (size_t done = 0; done < count;) {
             const size_t batch = std::min(count - done, kReadBytes / sizeof(words[0]));
-            if (std::fread(words.data() + done, sizeof(words[0]), batch, fc.f) != batch)
+            if (ME_WITNESS_FREAD("scene_lod", words.data() + done, sizeof(words[0]), batch, fc.f) != batch)
                 return false;
             done += batch;
         }
@@ -141,7 +143,7 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
     std::vector<uint64_t> counts(scene.draws.size(),0);
     for(uint32_t done=0;done<nc;){
         const uint32_t batch=std::min<uint32_t>(nc-done,kReadBytes/72);
-        if(std::fread(chunk.data(),1,size_t(batch)*72u,fc.f)!=size_t(batch)*72u)return fail(error,"sidecar tables truncated/trailing");
+        if(ME_WITNESS_FREAD("scene_lod", chunk.data(),1,size_t(batch)*72u,fc.f)!=size_t(batch)*72u)return fail(error,"sidecar tables truncated/trailing");
         for(uint32_t j=0;j<batch;++j){const uint8_t*p=chunk.data()+size_t(j)*72u;SceneLodCluster c;c.draw=u32(p);c.group=u32(p+4);c.level=u32(p+8);
             if(c.draw>=scene.draws.size()||c.group>=ng||c.level>=nl)return fail(error,"cluster reference invalid");
             for(int k=0;k<3;++k){c.bounds.lo[k]=f32(p+12+k*4);c.bounds.hi[k]=f32(p+24+k*4);if(!std::isfinite(c.bounds.lo[k])||!std::isfinite(c.bounds.hi[k])||c.bounds.lo[k]>c.bounds.hi[k])return fail(error,"cluster bounds invalid");}
@@ -154,7 +156,7 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
     if (!(relative ? read_words(s.relative, ni) : read_words(s.indices, ni))) return fail(error,"truncated indices");
     for (auto v : s.indices)
         if (v >= scene.vertices.size()) return fail(error,"LOD index invalid");
-    std::fclose(fc.f);fc.f=nullptr;
+    ME_WITNESS_FCLOSE(fc.f);fc.f=nullptr;
     chunk.clear();chunk.shrink_to_fit();
     for (size_t d = 0; d < scene.draws.size(); ++d)
         if (counts[d] != scene.draws[d].index_count) return fail(error,"LOD0 source coverage mismatch");

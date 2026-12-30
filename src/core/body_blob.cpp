@@ -1,3 +1,4 @@
+#include "core/read_witness.h"
 #include "arrival_timing.h"
 #include "package_load_context.h"
 
@@ -153,6 +154,7 @@ std::unique_ptr<BodyBlob> BodyBlob::open(const Package& package, const std::stri
                                          std::string* why,
                                          PackageLoadContext& context) {
     const auto& name = package.name();
+    ME_WITNESS_SCOPE("body_blob.open");
     const auto package_bytes = package.file_size();
     auto& counters = context.blobs;
     auto fail = [&](const std::string& text) {
@@ -282,6 +284,7 @@ void BodyBlob::use_context(PackageLoadContext& context) {
 }
 
 bool BodyBlob::decode_section(int index) {
+    ME_WITNESS_SCOPE("body_blob.decode");
     if (index < 0 || index >= kBlobSections) return false;
     Section& sec = sections_[index];
     if (sec.decoded) return true;
