@@ -265,14 +265,20 @@ void MeVitaSettings::refresh() {
     labels[1] = text(MeText::Language);
     labels[2] = text(MeText::Updates);
     labels[3] = text(MeText::Back);
-    values[0] = profile->perf_mode == MePerfMode::Quality30 ? U"30 FPS" : U"60 FPS";
+    values[0] = profile->perf_mode == MePerfMode::Quality30 ? U"30 FPS" : text(MeText::Unlocked);
     values[1] = me_letters(me_language_name(profile->language));
+    other_language_label_ = text(MeText::TitleOnly);
+    if (language_locked) values[1].swap(other_language_label_);
     values[2] = text(profile->check_updates ? MeText::On : MeText::Off);
     failure = text(MeText::SaveFailed);
 }
 
-static bool settings_page(std::string_view scene) {
-    return same_name(scene, "TdMainMenu") || same_name(scene, "TdSPPause") || same_name(scene, "TdTutorialPause");
+void MeVitaSettings::scene_changed(std::string_view scene, bool film) {
+    const int page = same_name(scene, "TdMainMenu") ? 1 : same_name(scene, "TdSPPause") ? 2 :
+                     same_name(scene, "TdTutorialPause") ? 3 : 0;
+    visible = profile && !film && page != 0;
+    if (!visible || page != page_) open = releasing_ = false;
+    page_ = page;
 }
 
 static std::string_view top_page(ui::Runtime& runtime) {
@@ -284,17 +290,16 @@ static std::string_view top_page(ui::Runtime& runtime) {
 bool MeVitaSettings::input(std::string_view scene, bool film, const MeMenuPad& pad) {
     using P = MeMenuPad;
     const auto pressed = pad.buttons & ~std::exchange(previous_, pad.buttons);
-    visible = profile && !film && settings_page(scene);
-    if (!visible) {
-        open = releasing_ = false;
-        return false;
-    }
+    scene_changed(scene, film);
+    if (!visible) return false;
     if (releasing_) {
         releasing_ = pad.buttons || std::abs(pad.lx) > .25f || std::abs(pad.ly) > .25f;
         return true;
     }
     if (!open) {
         if (!(pressed & P::Select)) return false;
+        if (language_locked != (page_ != 1)) values[1].swap(other_language_label_);
+        language_locked = page_ != 1;
         open = true;
         row = 0;
         return true;
@@ -310,13 +315,15 @@ bool MeVitaSettings::input(std::string_view scene, bool film, const MeMenuPad& p
             next.perf_mode = next.perf_mode == MePerfMode::Quality30 ? MePerfMode::Performance60 : MePerfMode::Quality30;
         } else if (row == 1) {
             const size_t count = languages_.size();
-            if (count < 2) return true;
+            if (language_locked || count < 2) return true;
             const size_t i = std::find(languages_.begin(), languages_.end(), next.language) - languages_.begin();
             next.language = languages_[(i + (pressed & P::Left ? count - 1 : 1)) % count];
             next.chosen_language = me_language_code(next.language);
         } else next.check_updates = !next.check_updates;
         std::string error;
         failed = !save_me_vita_options(directory_, next, error);
+        if (failed && me_save_read_blocked(directory_))
+            failure = me_letters(me_text(MeText::ReadFailed, profile->language));
         if (!failed) {
             *profile = std::move(next);
             refresh();
@@ -327,26 +334,12 @@ bool MeVitaSettings::input(std::string_view scene, bool film, const MeMenuPad& p
 
 void MeMenus::keys(const MeMenuPad& pad) {
     if (auto* panel = me_vita_settings) {
-        const auto language = panel->profile->language;
-        if (panel->input(top_page(*runtime_), me_films && me_films->playing(), pad)) {
-            taken_ = pad.buttons;
-            down_ = 0;
-#ifdef __vita__
-            // Only on a saved language edit in a running chapter. Keep the world's
-            // packages alive and copy the new prompts and subtitles into the HUD.
-            if (language != panel->profile->language && vm_.me_state && vm_.me_state->hud) {
-                ConfigDb db;
-                std::string why;
-                const auto next = panel->profile->language;
-                if (load_pc_config(AMR_VITA_DATA_ROOT "/game", me_language_code(next), &db, &why))
-                    vm_.me_state->hud->load_catalog(db, next);
-                else notes_.push_back("HUD language: " + why);
-            }
-#else
-            (void)language;
-#endif
-            return;
-        }
+        if (panel->capture(top_page(*runtime_), me_films && me_films->playing(), pad, down_, taken_,
+                           [&](uint32_t held) {
+            for (const auto& key : kKeys)
+                if (held & key.bit)
+                    runtime_->key(names().make(key.key), ui::KeyEvent::Released, 1.f, 0.f);
+        })) return;
     }
     size_t slot = 0;
     for (const auto& key : kKeys) {
@@ -367,10 +360,22 @@ void MeMenus::keys(const MeMenuPad& pad) {
 
 void MeMenus::step(float dt) {
     if (me_films) me_films->step(dt);
+    if constexpr (kMeChapterPolicy == MeChapterPolicy::Installed) {
+        if (me_vita_settings && me_vita_settings->installed) {
+            auto* data = store("OnlinePlayerData");
+            auto* provider = data ? world_.get_object(data, "ProfileProvider") : nullptr;
+            auto* file = provider ? world_.get_object(provider, "Profile") : nullptr;
+            int32_t open = 0;
+            if (file && ui::setting_whole(file, 1001, open)) {
+                const auto bits = me_open_levels(uint32_t(open), me_vita_settings->installed, kMeChapterPolicy);
+                if (bits != uint32_t(open)) ui::set_setting_number(file, 1001, float(bits));
+            }
+        }
+    }
     runtime_->tick(dt);
     // A key can close the pause or start a film in this very frame.
     if (me_vita_settings)
-        me_vita_settings->visible = !(me_films && me_films->playing()) && settings_page(top_page(*runtime_));
+        me_vita_settings->scene_changed(top_page(*runtime_), me_films && me_films->playing());
     note_pages();
     if (const auto loan = std::exchange(ui::last_loan, {}); loan.objects)
         notes_.push_back("scenes read: " + std::to_string(loan.objects) + " objects us=" + std::to_string(loan.us) + " for " + loan.scene);

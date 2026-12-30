@@ -3,8 +3,8 @@ title: Ten languages, each from the texts, the voices and the letters of the PC 
 kind: platform
 scope: engine
 status: host-proven
-commits: [d53de6fb, 9c9c4c37, c5172b11, f377977d, 4b644efa, 037c47cc]
-files: [src/core/ui/widget_objects.cpp, src/core/me_language.h, src/core/me_language.cpp, src/core/me_texts.h, src/core/me_texts.cpp, src/core/ui/picture_pack.cpp, src/core/audio_runtime.cpp, tools/me_languages.py, tools/me_cook_captions.cpp, tools/me_cook_menus.cpp, tools/me_cook_audio.cpp, src/core/me_hud.cpp, src/core/me_hud.h, tests/unit/test_me_hud.cpp]
+commits: [d53de6fb, 9c9c4c37, c5172b11, f377977d, 4b644efa, 037c47cc, bc2051354]
+files: [src/core/ui/widget_objects.cpp, src/core/me_language.h, src/core/me_language.cpp, src/core/me_texts.h, src/core/me_texts.cpp, src/core/ui/picture_pack.cpp, src/core/audio_runtime.cpp, tools/me_languages.py, tools/me_cook_captions.cpp, tools/me_cook_menus.cpp, tools/me_cook_audio.cpp, src/core/me_hud.cpp, src/core/me_hud.h, tests/unit/test_me_hud.cpp, src/core/me_save.cpp, src/core/me_menus.cpp, src/vita/me_main.cpp, src/vita/me_ui_gxm.cpp, tests/unit/test_me_save_hud.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -18,13 +18,37 @@ The PC game has ten languages in our reach. The port had two, chosen in ten plac
 
 ## Change
 1. `me_languages.py choose`: what the player asks for, else `Language=` of the PC game, else English.
-2. `languages.txt` on the card lists the languages, the first one first. The start takes the name that the player chose in our own options, else the language of the console, else the first of the list. The menus of the PC get no new line.
+2. `languages.txt` on the card lists the languages, the first one first. The start takes the name that the player chose in our own options, else the language of the console, else the first of the list. The Vita overlay supplies a separate language row.
 3. The chosen name is one more text setting of `settings.sav`, with a number that the game does not use. `profile.sav` keeps its byte: 0 for French, 1 for all others.
 4. `me_cook_captions` writes `audio.vst` from the texts of the game, as the PC fills `Subtitles` of a SoundNodeWave. The voices and the captions may come from two folders: Czech, Hungarian and Portuguese speak English.
 5. `menus.meup` holds the letters of a language under `<CODE>:<path>`. The scripts read `menus/<CODE>/UI_Fonts_Final.upk`.
 6. `me_texts.cpp` has every text that is ours, in ten languages. Its last column names the languages that a native reader has to check.
 7. A font is the one of the package that its path names (`font_of_package`). Its place is kept, so it is looked for once per font.
 8. Before a chapter starts, `me_missing_voices` looks for its voices. Without any, a page names the missing folder and goes back to the main menu; the program closed before.
+
+### Title and pause controls
+
+Normal startup opens the retail title when the installed root `menus.meup` can be read.
+Place `old_menus.flag` in the data root to use the built-in menus. It takes precedence over
+`real_menus.flag`, which opts a direct boot into the retail menus. Remove the old flag to revert.
+The built-in title also handles a missing pack or a save read error.
+
+SELECT opens Vita Settings on the main menu and both retail pauses. The panel captures
+buttons until release. Graphics offers 30 FPS or 60 FPS (unlocked), with no guaranteed frame rate.
+The language row is editable at the title, where closing the panel rebuilds the menu.
+During a pause the grey row explains the restriction. Update checks remain editable.
+During play SELECT still opens objectives. Films hide the badge.
+
+The retail chapter list follows LevelsOpen. Changing `kMeChapterPolicy` to `Installed`
+adds installed maps to that mask without dropping previous unlocks. The default awaits owner review.
+A failed interactive chapter load returns to the title. Automated runs retain the error.
+
+Only a missing primary and backup permit a fresh profile. An unreadable or damaged generation
+locks writes for that session. Exit with START+SELECT, preserve both generations and retry after
+checking the card. Restore damaged files from a verified copy. The panel journals both generations
+of MEP1 and MEST v1 in `profile.sav.undo` before publishing changes. A pending journal is
+replayed on the next read. Keep it with the saves when recovering a card.
+Release requires the stream cap from #5A and a console run through SP00, SP01 and pause.
 
 ### SELECT in the story
 The chapter page used to fall through to the training challenges after Flight. For every numbered chapter,

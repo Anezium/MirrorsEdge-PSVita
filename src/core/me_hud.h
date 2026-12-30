@@ -98,6 +98,8 @@ public:
     void stop_subtitles();
     void tick(uint32_t elapsed_ms);
     void main_menu(bool sp01_available, bool flight_available = false);
+    // Reconcile the checkpoint on return from play without losing session-only options.
+    void saved_title(bool sp01_available, std::vector<MeChapter> chapters);
     // One row for the installed chapters after the prologue; Left and Right change it.
     void main_menu(bool sp01_available, std::vector<MeChapter> chapters, bool has_save = true);
     MeChapter chosen_chapter() const { return chapters_.at(chapter_); }

@@ -17,7 +17,7 @@ enum class MeText : uint8_t {
     Cross, Circle, Square, Triangle, Up, Left, Right, LeftStick, RightStick,
     NoVoices, NoChapter, OtherChapter, MainMenu,
     ArrowUp, ArrowLeft, ArrowRight,  // in a sentence, where "right" alone does not say that it is a button
-    NewGame, Continue, ChapterFailed, VitaSettings, Graphics, Language, Updates, On, Off, Back,
+    NewGame, Continue, ChapterFailed, VitaSettings, Graphics, Language, Updates, On, Off, Back, Unlocked, TitleOnly, ReadFailed,
     Count
 };
 const char* me_text(MeText text, MeHudLanguage language);

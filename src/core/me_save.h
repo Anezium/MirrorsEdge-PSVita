@@ -93,7 +93,19 @@ bool save_me_profile(const std::string& dir, const MeProfile& profile, std::stri
 inline const char* me_save_folder(bool route, bool replay, const char* player, const char* routes) {
     return route ? routes : replay ? "" : player;
 }
-bool load_me_profile(const std::string& dir, MeProfile& out, std::string& error);
+enum class MeFileState : uint8_t {
+    Absent, Good, ReadError, Corrupt,
+    None = Absent, Bad = Corrupt  // existing retail callers
+};
+constexpr bool me_writable(MeFileState state) {
+    return state == MeFileState::Good || state == MeFileState::Absent;
+}
+MeFileState load_me_profile_state(const std::string& dir, MeProfile& out, std::string& error);
+inline bool load_me_profile(const std::string& dir, MeProfile& out, std::string& error) {
+    return load_me_profile_state(dir, out, error) == MeFileState::Good;
+}
+// A failed session read disables all writes until restart, even if the card returns.
+bool me_save_read_blocked(const std::string& dir);
 
 // The same save for a frame of play. The bytes are made now, a thread does the card work, and
 // the receipt comes when the file is there or when it failed. A save that still waits is replaced
@@ -114,7 +126,7 @@ bool finish_me_profile_saves(unsigned limit_ms);
 
 // settings.sav, beside profile.sav: the settings of the PC's profile that the 144 bytes have no room for.
 // The content is the business of core/ui/data_online.cpp. Bad: there is a file, but none that can be read.
-enum class MeSettingsFile : uint8_t { None, Good, Bad };
+using MeSettingsFile = MeFileState;
 constexpr const char* kMeSettingsFilename = "settings.sav";
 bool save_me_vita_options(const std::string& dir, const MeProfile& profile, std::string& error);
 void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& content);
@@ -128,6 +140,7 @@ void save_me_language(const std::string& dir, const std::string& code);
 
 #if ME_HOST_CHECKS
 // Called before each step on the card. False fails the step. A test can also end the process.
+extern int (*me_read_fault)(const char* path);
 extern bool (*me_save_step)(const char* step);
 #endif
 

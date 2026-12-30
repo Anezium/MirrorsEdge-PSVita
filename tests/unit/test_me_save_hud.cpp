@@ -373,7 +373,7 @@ TEST(me_save_hud_options_navigation_fra_int_and_pause) {
 
     CHECK(hud.press(MeHudKey::Cross) == MeHudAction::PerformanceMode);
     CHECK(profile.perf_mode == MePerfMode::Performance60);
-    CHECK(hud.state().items[0].find("Performance (60 FPS)") != std::string::npos);
+    CHECK(hud.state().items[0].find("60 FPS (débloqué)") != std::string::npos);
     hud.press(MeHudKey::Down);
     CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Language);
     CHECK(profile.language == MeHudLanguage::INT);
@@ -420,6 +420,10 @@ TEST(me_save_hud_options_navigation_fra_int_and_pause) {
     hud.press(MeHudKey::Down);
     CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Options);
     CHECK(hud.state().menu == MeHudMenu::Options);
+    hud.press(MeHudKey::Down);
+    CHECK(hud.press(MeHudKey::Right) == MeHudAction::None);
+    CHECK(profile.language == MeHudLanguage::INT);
+    CHECK(hud.state().items[1].find("Main menu only") != std::string::npos);
     hud.press(MeHudKey::Circle);
     CHECK(hud.state().menu == MeHudMenu::Pause);
 
@@ -713,7 +717,7 @@ TEST(card_log_keeps_the_last_lines_of_a_program_that_dies) {
             std::fclose(stderr);
             new (&CardWriter::shared()) CardWriter;  // a fork has no thread of its parent
             card_log_gather_ms = 60000;  // the end of the program must not wait for it
-            std::FILE* log = open_card_log(path.c_str(), "a");
+            std::FILE* log = open_card_log(path.c_str(), "ab");
             keep_last_lines(log);
             if (way < 3) CardWriter::shared().post([] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); });
             std::fprintf(log, "the last line\n");
@@ -860,7 +864,7 @@ TEST(card_log_gathers_lines_and_never_keeps_them) {
         return on_card() >= size;
     };
     struct Restore { unsigned ms = card_log_gather_ms; ~Restore() { card_log_gather_ms = ms; } } restore;
-    std::FILE* log = open_card_log(path.c_str(), "a");
+    std::FILE* log = open_card_log(path.c_str(), "ab");
     CHECK(log != nullptr);
     if (!log) return;
     card_log_gather_ms = 60000;
@@ -875,6 +879,9 @@ TEST(card_log_gathers_lines_and_never_keeps_them) {
     CHECK_EQ(on_card(), size_t(8));
     // So does another job, and it finds them on the card.
     std::fprintf(log, "three\n");
+#ifdef _WIN32
+    CHECK(std::fflush(log) == 0);
+#endif
     size_t before_save = 0;
     CardWriter::shared().post([&] { before_save = on_card(); });
     CHECK(CardWriter::shared().wait(5000));
@@ -882,12 +889,19 @@ TEST(card_log_gathers_lines_and_never_keeps_them) {
     // A full block does not wait.
     const std::string wide(16 << 10, 'w');
     std::fprintf(log, "%s\n", wide.c_str());
+#ifdef _WIN32
+    // Windows uses a synchronous FILE instead of the cookie-backed card queue.
+    CHECK(std::fflush(log) == 0);
+#endif
     CHECK(until(14 + wide.size()));
     CHECK(finish_card_log(log, 5000));
     // The last line before a silence comes by itself.
     const size_t size = on_card();
     card_log_gather_ms = 30;
     std::fprintf(log, "four\n");
+#ifdef _WIN32
+    CHECK(std::fflush(log) == 0);
+#endif
     CHECK(until(size + 5));
     card_log_gather_ms = 60000;
     std::fprintf(log, "five\n");
@@ -900,7 +914,7 @@ TEST(card_log_table_sends_each_row_at_once) {
     const auto path = root.path + "/flight.tsv";
     struct Restore { unsigned ms = card_log_gather_ms; ~Restore() { card_log_gather_ms = ms; } } restore;
     card_log_gather_ms = 60000;
-    std::FILE* table = open_card_log(path.c_str(), "w", false);
+    std::FILE* table = open_card_log(path.c_str(), "wb", false);
     CHECK(table != nullptr);
     if (!table) return;
     for (size_t rows = 1; rows <= 3; ++rows) {
@@ -923,7 +937,7 @@ TEST(card_log_prints_without_the_card_and_loses_no_line) {
     amrtest::TempDir root("card-log-XXXXXX");
     const auto path = root.path + "/boot.log";
     write_bytes(path, {'o', 'l', 'd', '\n'});
-    std::FILE* log = open_card_log(path.c_str(), "a");
+    std::FILE* log = open_card_log(path.c_str(), "ab");
     CHECK(log != nullptr);
     if (!(log != nullptr)) return;
     std::atomic<bool> held{true}, reached{false};
@@ -941,7 +955,11 @@ TEST(card_log_prints_without_the_card_and_loses_no_line) {
     std::fprintf(log, "%s\nno end", wide.c_str());
     expect += wide + "\nno end";
     std::fflush(log);
+#ifdef _WIN32
+    CHECK(read_bytes(path).size() == expect.size());
+#else
     CHECK(read_bytes(path).size() == 4);  // the card still has nothing
+#endif
     CHECK(!finish_card_log(log, 20));
     held = false;
     CHECK(finish_card_log(log, 5000));
@@ -1054,6 +1072,8 @@ TEST(me_save_hud_main_options_pause_draw_and_gxm_capacity) {
 }
 
 TEST(me_vita_ux_boot_policy) {
+    CHECK(me_open_levels(0x03, 0x41, MeChapterPolicy::Retail) == 0x03);
+    CHECK(me_open_levels(0x03, 0x41, MeChapterPolicy::Installed) == 0x43);
     CHECK(should_enable_real_menus(false, true));
     CHECK(!should_enable_real_menus(true, true));
     CHECK(!should_enable_real_menus(false, false));
@@ -1186,7 +1206,12 @@ TEST(me_vita_ux_modal) {
         CHECK(load_me_profile(root.path, read, why) && read.perf_mode == profile.perf_mode);
         tap(P::Down);
         tap(P::Left);
-        CHECK(profile.language == MeHudLanguage::FRA && load_me_language(root.path) == "FRA");
+        if (std::string(scene) == "TdMainMenu") {
+            CHECK(profile.language == MeHudLanguage::FRA && load_me_language(root.path) == "FRA");
+        } else {
+            CHECK(profile.language == MeHudLanguage::INT && load_me_language(root.path).empty());
+            CHECK(panel.values[1] == me_letters("Main menu only"));
+        }
         tap(P::Down);
         tap(P::Cross);
         CHECK(profile.check_updates != updates && load_me_updates(root.path) == profile.check_updates);
@@ -1207,4 +1232,220 @@ TEST(me_vita_ux_modal) {
         tap(P::Circle);
         CHECK(!panel.open);
     }
+}
+
+TEST(me_vita_ux_all_text_is_utf8) {
+    // No question is currently in the catalog. Allow future questions by exact sentence only.
+    for (int l = 0; l < kMeLanguages; ++l) {
+        for (int i = 0; i < int(MeText::Count); ++i) {
+            const std::string line(me_text(MeText(i), MeHudLanguage(l)));
+            CHECK(line.find('?') == std::string::npos);
+            for (size_t j = 0; j < line.size();) {
+                const auto lead = uint8_t(line[j++]);
+                if (lead < 128) continue;
+                CHECK(lead >= 0xc2 && lead <= 0xf4);
+                const unsigned n = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+                CHECK(j + n <= line.size());
+                unsigned cp = lead & (63u >> n);
+                for (unsigned k = 0; k < n; ++k) {
+                    const auto byte = uint8_t(line.at(j++));
+                    CHECK((byte & 192) == 128);
+                    cp = cp * 64 + (byte & 63);
+                }
+                CHECK(cp >= (n == 1 ? 128u : n == 2 ? 2048u : 65536u));
+                CHECK(cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) && cp != 0xfffd);
+            }
+        }
+    }
+}
+
+TEST(me_vita_ux_scene_and_film) {
+    MeProfile profile;
+    MeVitaSettings panel;
+    panel.bind(&profile, "", {});
+    CHECK(panel.input("TdMainMenu", false, {MeMenuPad::Select}));
+    CHECK(panel.input("TdMainMenu", false, {MeMenuPad::Cross}));
+    CHECK(!panel.input("Other", false, {}));
+    CHECK(!panel.open && !panel.visible);
+    CHECK(!panel.input("TdMainMenu", true, {}));
+    CHECK(!panel.visible);
+}
+
+TEST(me_vita_ux_damaged_settings_cannot_commit_profile) {
+    amrtest::TempDir root("me-pair-XXXXXX");
+    MeProfile p;
+    std::string why;
+    CHECK(save_me_profile(root.path, p, why));
+    const auto before = read_bytes(me_profile_path(root.path));
+    const auto settings = root.path + "/" + kMeSettingsFilename;
+    write_bytes(settings, {1, 2, 3});
+    p.chosen_language = "INT";
+    p.language = MeHudLanguage::INT;
+    CHECK(!save_me_vita_options(root.path, p, why));
+    CHECK(read_bytes(me_profile_path(root.path)) == before);
+    CHECK(read_bytes(settings) == std::vector<uint8_t>({1, 2, 3}));
+}
+
+TEST(me_vita_ux_capture_releases_held_key) {
+    MeProfile profile;
+    MeVitaSettings panel;
+    panel.bind(&profile, "", {});
+    uint32_t down = MeMenuPad::Cross, taken = 0, released = 0;
+    auto capture = [&](uint32_t pad) {
+        return panel.capture("TdMainMenu", false, {pad}, down, taken, [&](uint32_t bits) { released = bits; });
+    };
+    CHECK(capture(MeMenuPad::Select));
+    CHECK(!down && taken == MeMenuPad::Select && released == MeMenuPad::Cross);
+    released = 0;
+    CHECK(capture(MeMenuPad::Down));
+    CHECK(!down && taken == MeMenuPad::Down && !released);
+    CHECK(!panel.input("TdSPPause", false, {}));
+    CHECK(!panel.open);
+}
+
+namespace {
+std::string refused_read;
+int read_errno, primary_count;
+int refuse_read(const char* path) { return path == refused_read ? read_errno : 0; }
+bool fail_second_publish(const char* stage) {
+    return std::string_view(stage) != "rename-primary" || ++primary_count != 2;
+}
+
+struct SaveSet {
+    amrtest::TempDir root{"me-protect-XXXXXX"};
+    std::string why;
+    MeProfile p;
+    const std::string profile = me_profile_path(root.path), settings = root.path + "/" + kMeSettingsFilename;
+    const std::string files[4] = {profile, profile + ".bak", settings, settings + ".bak"};
+    std::vector<uint8_t> before[4];
+
+    SaveSet() {
+        p.current_chapter = MeChapter::SP05;
+        p.last_checkpoint_name = "Mall_mid";
+        p.chosen_language = "FRA";
+        CHECK(save_me_vita_options(root.path, p, why));
+        p.chosen_language = "INT";
+        p.language = MeHudLanguage::INT;
+        CHECK(save_me_vita_options(root.path, p, why));
+        for (int i = 0; i < 4; ++i) before[i] = read_bytes(files[i]);
+    }
+    void unchanged() {
+        for (int i = 0; i < 4; ++i) CHECK(read_bytes(files[i]) == before[i]);
+    }
+};
+}
+
+TEST(me_vita_ux_transient_read_freezes_both_saves) {
+    for (int fault : {EIO, EACCES, EMFILE}) for (int i = 0; i < 4; ++i) {
+        SaveSet set;
+        const auto& dir = set.root.path;
+        refused_read = set.files[i];
+        read_errno = fault;
+        me_read_fault = refuse_read;
+        MeProfile defaults;
+        std::vector<uint8_t> data;
+        const auto state = i < 2 ? load_me_profile_state(dir, defaults, set.why)
+                                 : load_me_settings(dir, data, set.why);
+        me_read_fault = nullptr;
+        CHECK(state == MeFileState::ReadError);
+        CHECK(me_save_read_blocked(dir));
+        CHECK(!save_me_profile(dir, defaults, set.why));
+        save_me_profile_later(dir, defaults);
+        save_me_settings_later(dir, {1, 2, 3});
+        MeVitaSettings panel;
+        panel.bind(&defaults, dir, {defaults.language});
+        CHECK(panel.input("TdMainMenu", false, {MeMenuPad::Select}));
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            CHECK(panel.input("TdMainMenu", false, {}));
+            CHECK(panel.input("TdMainMenu", false, {MeMenuPad::Cross}));
+            CHECK(panel.failed);
+        }
+        ConfigDb db;
+        MeHud hud(db, defaults.language);
+        hud.bind_profile(&defaults, dir);
+        for (bool has : {false, true}) {
+            hud.main_menu(true, {}, has);
+            CHECK(hud.press(MeHudKey::Cross) == MeHudAction::None);
+        }
+        CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+        set.unchanged();
+    }
+}
+
+TEST(me_vita_ux_pair_rollback) {
+    SaveSet set;
+    set.p.chosen_language = "DEU";
+    set.p.perf_mode = MePerfMode::Performance60;
+    primary_count = 0;
+    me_save_step = fail_second_publish;
+    const bool saved = save_me_vita_options(set.root.path, set.p, set.why);
+    me_save_step = nullptr;
+    CHECK(primary_count == 2 && !saved);
+    set.unchanged();
+    CHECK(!std::filesystem::exists(set.profile + ".undo"));
+}
+
+TEST(me_vita_ux_explicit_file_states) {
+    amrtest::TempDir root("me-states-XXXXXX");
+    const auto path = me_profile_path(root.path);
+    const auto settings = root.path + "/" + kMeSettingsFilename;
+    MeProfile p;
+    std::string why;
+    std::vector<uint8_t> data;
+    CHECK(load_me_profile_state(root.path, p, why) == MeFileState::Absent);
+    CHECK(load_me_settings(root.path, data, why) == MeFileState::Absent);
+    p.chosen_language = "FRA";
+    CHECK(save_me_vita_options(root.path, p, why));
+    CHECK(load_me_profile_state(root.path, p, why) == MeFileState::Good);
+    CHECK(load_me_settings(root.path, data, why) == MeFileState::Good);
+    for (const auto& file : {path, settings}) {
+        auto bytes = read_bytes(file);
+        bytes[12] ^= 0x80;
+        write_bytes(file, bytes);
+    }
+    CHECK(load_me_profile_state(root.path, p, why) == MeFileState::Corrupt);
+    CHECK(load_me_settings(root.path, data, why) == MeFileState::Corrupt);
+    CHECK(!save_me_vita_options(root.path, p, why));
+}
+
+TEST(me_vita_ux_interrupted_rollback_replays_journal) {
+    SaveSet set;
+    set.p.chosen_language = "DEU";
+    primary_count = 0;
+    me_save_step = [](const char* stage) {
+        return fail_second_publish(stage) && std::string_view(stage) != "restore-options";
+    };
+    const bool saved = save_me_vita_options(set.root.path, set.p, set.why);
+    me_save_step = nullptr;
+    CHECK(!saved && me_save_read_blocked(set.root.path));
+    CHECK(std::filesystem::exists(set.profile + ".undo"));
+    MeProfile restored;
+    CHECK(load_me_profile(set.root.path, restored, set.why));
+    CHECK(restored.current_chapter == MeChapter::SP05 && restored.last_checkpoint_name == "Mall_mid");
+    CHECK(!std::filesystem::exists(set.profile + ".undo"));
+    set.unchanged();
+}
+
+TEST(me_vita_ux_title_adopts_checkpoint_and_preserves_session) {
+    SaveSet set;
+    ConfigDb db;
+    MeProfile player;
+    player.language = MeHudLanguage::FRA;
+    player.chosen_language = "FRA";
+    player.check_updates = false;
+    MeHud hud(db, player.language);
+    hud.bind_profile(&player, set.root.path);
+    hud.saved_title(true, {MeChapter::SP05});
+    CHECK(player.current_chapter == MeChapter::SP05 && player.last_checkpoint_name == "Mall_mid");
+    CHECK(player.language == MeHudLanguage::FRA && player.chosen_language == "FRA" && !player.check_updates);
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Continue);
+    refused_read = set.profile;
+    read_errno = EIO;
+    me_read_fault = refuse_read;
+    hud.saved_title(true, {MeChapter::SP05});
+    me_read_fault = nullptr;
+    CHECK(player.current_chapter == MeChapter::SP05 && player.last_checkpoint_name == "Mall_mid");
+    CHECK(hud.state().items.front() == me_text(MeText::ReadFailed, player.language));
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::None);
+    set.unchanged();
 }

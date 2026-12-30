@@ -9,6 +9,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -35,6 +36,7 @@
 
 namespace amr {
 #if ME_HOST_CHECKS
+int (*me_read_fault)(const char* path) = nullptr;
 bool (*me_save_step)(const char* step) = nullptr;
 #endif
 namespace {
@@ -77,7 +79,9 @@ float get_float(const uint8_t* p) {
     return v;
 }
 
-uint32_t crc32(const uint8_t* data, size_t size) {
+// Both v1 encoders historically ignore bytes 12..15, even for the MEST payload.
+// The undo record must cover every byte including its fourth length.
+uint32_t crc32(const uint8_t* data, size_t size, bool legacy = true) {
     static const auto table = [] {
         std::array<uint32_t, 256> t{};
         for (unsigned i = 0; i < t.size(); ++i) {
@@ -89,7 +93,7 @@ uint32_t crc32(const uint8_t* data, size_t size) {
     }();
     uint32_t crc = 0xffffffffu;
     for (size_t i = 0; i < size; ++i) {
-        const uint8_t v = i >= 12 && i < 16 ? 0 : data[i];
+        const uint8_t v = legacy && i >= 12 && i < 16 ? 0 : data[i];
         crc = (crc >> 8) ^ table[(crc ^ v) & 255];
     }
     return ~crc;
@@ -221,11 +225,24 @@ bool decode_profile(const uint8_t* bytes, size_t size, MeProfile& out, std::stri
     return true;
 }
 
-bool read_file(const std::string& path, std::vector<uint8_t>& out, std::string& error, size_t limit = 4096) {
+using State = MeFileState;
+
+bool read_file(const std::string& path, std::vector<uint8_t>& out, std::string& error, size_t limit = 4096,
+               State* state = nullptr) {
     out.clear();
+    if (state) *state = State::ReadError;
+#if ME_HOST_CHECKS
+    if (me_read_fault) {
+        const int fault = me_read_fault(path.c_str());
+        if (fault) return fail(error, "open-read", -fault);
+    }
+#endif
 #ifdef __vita__
     const auto fd = sceIoOpen(path.c_str(), SCE_O_RDONLY, 0);
-    if (fd < 0) return fail(error, "open-read", fd);
+    if (fd < 0) {
+        if (state && uint32_t(fd) == sce_errno(ENOENT)) *state = State::Absent;
+        return fail(error, "open-read", fd);
+    }
     std::array<uint8_t, 512> buffer{};
     for (;;) {
         const int n = sceIoRead(fd, buffer.data(), buffer.size());
@@ -240,7 +257,8 @@ bool read_file(const std::string& path, std::vector<uint8_t>& out, std::string& 
         if (out.size() > limit) {
             sceIoClose(fd);
             out.clear();
-            return malformed(error, "profile read exceeds size limit");
+            if (state) *state = State::Corrupt;
+            return malformed(error, "file exceeds size limit");
         }
     }
     const int rc = sceIoClose(fd);
@@ -248,6 +266,7 @@ bool read_file(const std::string& path, std::vector<uint8_t>& out, std::string& 
         out.clear();
         return fail(error, "close-read", rc);
     }
+    if (state) *state = State::Good;
     return true;
 #else
 #ifdef _WIN32
@@ -255,7 +274,10 @@ bool read_file(const std::string& path, std::vector<uint8_t>& out, std::string& 
 #else
     const int fd = open(path.c_str(), O_RDONLY);
 #endif
-    if (fd < 0) return fail(error, "open-read", -errno);
+    if (fd < 0) {
+        if (state && errno == ENOENT) *state = State::Absent;
+        return fail(error, "open-read", -errno);
+    }
     std::array<uint8_t, 512> buffer{};
     for (;;) {
         ssize_t n;
@@ -271,13 +293,15 @@ bool read_file(const std::string& path, std::vector<uint8_t>& out, std::string& 
         if (out.size() > limit) {
             close(fd);
             out.clear();
-            return malformed(error, "profile read exceeds size limit");
+            if (state) *state = State::Corrupt;
+            return malformed(error, "file exceeds size limit");
         }
     }
     if (close(fd)) {
         out.clear();
         return fail(error, "close-read", -errno);
     }
+    if (state) *state = State::Good;
     return true;
 #endif
 }
@@ -395,7 +419,7 @@ bool rename_overwrite(const std::string& from, const std::string& to, std::strin
 
 bool copy_file_atomic(const std::string& from, const std::string& to, std::string& error) {
     std::vector<uint8_t> bytes;
-    if (!read_file(from, bytes, error)) return false;
+    if (!read_file(from, bytes, error, 65536)) return false;
     const std::string temp = to + ".tmp";
     if (!write_file_synced(temp, bytes, error)) return false;
     if (rename_overwrite(temp, to, error, "rename-backup")) return true;
@@ -452,9 +476,10 @@ bool sync_directory(const std::string& dir, std::string& error) {
 #endif
 }
 
-bool decode_file(const std::string& path, MeProfile& out, std::string& error) {
+bool decode_file(const std::string& path, MeProfile& out, std::string& error, State& state) {
     std::vector<uint8_t> bytes;
-    if (!read_file(path, bytes, error)) return false;
+    if (!read_file(path, bytes, error, 4096, &state)) return false;
+    state = State::Corrupt;
     if (bytes.empty()) return malformed(error, "empty profile");
     return decode_profile(bytes.data(), bytes.size(), out, error);
 }
@@ -490,36 +515,6 @@ bool ensure_me_save_dir(const std::string& dir, std::string& error) {
 }
 
 namespace {
-// Puts `bytes` at `path`. Only a primary that `valid` accepts may replace the recovery backup.
-bool replace_file(const std::string& dir, const std::string& path, const std::vector<uint8_t>& bytes,
-                  bool (*valid)(const std::string& path), std::string& error) {
-    if (!ensure_me_save_dir(dir, error)) return false;
-    const std::string temp = path + ".tmp";
-    const std::string backup = path + ".bak";
-    if (!write_file_synced(temp, bytes, error)) {
-        remove_file(temp);
-        return false;
-    }
-    if (valid(path) && !copy_file_atomic(path, backup, error)) {
-        remove_file(temp);
-        return false;
-    }
-
-    if (!rename_overwrite(temp, path, error, "rename-primary")) {
-        remove_file(temp);
-        return false;
-    }
-    return sync_directory(dir, error);
-}
-
-bool replace_profile(const std::string& dir, const std::vector<uint8_t>& bytes, std::string& error) {
-    return replace_file(dir, me_profile_path(dir), bytes, [](const std::string& path) {
-        MeProfile previous;
-        std::string ignored;
-        return decode_file(path, previous, ignored);
-    }, error);
-}
-
 // settings.sav: "MEST", the version, the size of the content, its CRC-32, the content.
 constexpr uint8_t kSettingsMagic[4] = {'M', 'E', 'S', 'T'};
 constexpr uint32_t kSettingsVersion = 1;
@@ -531,12 +526,12 @@ std::string settings_path(const std::string& dir) {
            kMeSettingsFilename;
 }
 
-bool read_settings(const std::string& path, std::vector<uint8_t>& out, std::string& error, bool* found = nullptr) {
+bool read_settings(const std::string& path, std::vector<uint8_t>& out, std::string& error, State& state) {
     std::vector<uint8_t> bytes;
-    if (!read_file(path, bytes, error, kSettingsLimit)) return false;
-    if (found) *found = true;
-    if (bytes.empty()) return malformed(error, "empty settings");
-    if (bytes.size() < kSettingsHeader || std::memcmp(bytes.data(), kSettingsMagic, 4) != 0)
+    if (!read_file(path, bytes, error, kSettingsLimit, &state)) return false;
+    state = State::Corrupt;
+    if (bytes.size() < kSettingsHeader) return malformed(error, "short settings file");
+    if (std::memcmp(bytes.data(), kSettingsMagic, 4) != 0)
         return malformed(error, "not a settings file");
     if (get32(bytes.data() + 4) != kSettingsVersion) return malformed(error, "settings version");
     if (get32(bytes.data() + 8) != bytes.size() - kSettingsHeader) return malformed(error, "settings size");
@@ -544,6 +539,150 @@ bool read_settings(const std::string& path, std::vector<uint8_t>& out, std::stri
         return malformed(error, "settings checksum");
     out.assign(bytes.begin() + ptrdiff_t(kSettingsHeader), bytes.end());
     return true;
+}
+
+// Only the game thread admits requests. A transient failure must not turn a
+// default profile into a replacement after the card becomes readable again.
+std::set<std::string> blocked;
+
+State inspect(const std::string& path, MeProfile& value, std::string& error) {
+    State state;
+    return decode_file(path, value, error, state) ? State::Good : state;
+}
+State inspect(const std::string& path, std::vector<uint8_t>& value, std::string& error) {
+    State state;
+    return read_settings(path, value, error, state) ? State::Good : state;
+}
+
+// A synced undo record covers both primaries AND both generations of backup.
+// Publication of its removal commits the edit. Replaying it is idempotent.
+using SavePaths = std::array<std::string, 4>;
+SavePaths save_paths(const std::string& dir) {
+    const auto p = me_profile_path(dir), s = settings_path(dir);
+    return {p, p + ".bak", s, s + ".bak"};
+}
+
+bool erase_checked(const std::string& path, std::string& error) {
+#ifdef __vita__
+    const int rc = sceIoRemove(path.c_str());
+    return rc >= 0 || uint32_t(rc) == sce_errno(ENOENT) || fail(error, "remove", rc);
+#else
+    return !unlink(path.c_str()) || errno == ENOENT || fail(error, "remove", -errno);
+#endif
+}
+
+bool restore_options(const std::string& dir, std::string& error) {
+    const auto journal = me_profile_path(dir) + ".undo";
+    std::vector<uint8_t> bytes;
+    State state;
+    if (!read_file(journal, bytes, error, 20 + 4 * kSettingsLimit, &state)) {
+        if (state != State::Absent) return false;
+        error.clear();
+        return true;
+    }
+    if (bytes.size() < 20 || get32(bytes.data()) != crc32(bytes.data() + 4, bytes.size() - 4, false))
+        return malformed(error, "invalid options journal");
+    const auto paths = save_paths(dir);
+    size_t end = 20;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        const auto n = get32(bytes.data() + 4 + 4 * i);
+        if (n > kSettingsLimit || n > bytes.size() - end) return malformed(error, "invalid undo length");
+        end += n;
+    }
+    if (end != bytes.size()) return malformed(error, "invalid undo size");
+    size_t pos = 20;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        const auto& path = paths[i];
+        const auto n = get32(bytes.data() + 4 + 4 * i);
+        MeProfile profile;
+        std::vector<uint8_t> content;
+        const auto current = i < 2 ? inspect(path, profile, error) : inspect(path, content, error);
+        if (!me_writable(current)) return false;
+        if (current == State::Good && n) {
+            if (!read_file(path, content, error, kSettingsLimit)) return false;
+            if (content.size() == n && std::memcmp(content.data(), bytes.data() + pos, n) == 0) {
+                pos += n;
+                continue;
+            }
+        }
+        if (n == 0) {
+            if (current == State::Good && !erase_checked(path, error)) return false;
+        } else {
+            const auto temp = path + ".restore";
+            if (!write_file_synced(temp, {bytes.data() + pos, bytes.data() + pos + n}, error) ||
+                !rename_overwrite(temp, path, error, "restore-options")) return false;
+        }
+        pos += n;
+    }
+    error.clear();
+    return sync_directory(dir, error) && erase_checked(journal, error);
+}
+
+bool begin_options(const std::string& dir, std::string& error) {
+    const auto paths = save_paths(dir);
+    std::vector<uint8_t> bytes(20);
+    for (size_t i = 0; i < paths.size(); ++i) {
+        MeProfile profile;
+        std::vector<uint8_t> content;
+        const auto state = i < 2 ? inspect(paths[i], profile, error) : inspect(paths[i], content, error);
+        if (state == State::Absent) continue;
+        if (state != State::Good || !read_file(paths[i], content, error, kSettingsLimit)) return false;
+        put32(bytes, 4 + i * 4, uint32_t(content.size()));
+        bytes.insert(bytes.end(), content.begin(), content.end());
+    }
+    error.clear();
+    put32(bytes, 0, crc32(bytes.data() + 4, bytes.size() - 4, false));
+    const auto journal = paths[0] + ".undo";
+    return write_file_synced(journal + ".tmp", bytes, error) &&
+           rename_overwrite(journal + ".tmp", journal, error, "publish-undo") && sync_directory(dir, error);
+}
+
+template<class T>
+State read_pair(const std::string& dir, const std::string& path, T& out, std::string& error) {
+    if (!restore_options(dir, error)) {
+        blocked.insert(dir);
+        return State::ReadError;
+    }
+    T primary{}, backup{};
+    std::string second;
+    const auto a = inspect(path, primary, error);
+    const auto b = inspect(path + ".bak", backup, second);
+    if (!me_writable(a) || !me_writable(b)) blocked.insert(dir);
+    // A transport error prevents choosing between generations. A CRC failure
+    // still permits inspecting the other generation in read-only mode.
+    if (a == State::ReadError || b == State::ReadError) {
+        if (b == State::ReadError) error = second;
+        return State::ReadError;
+    }
+    if (a == State::Good || b == State::Good) {
+        out = a == State::Good ? std::move(primary) : std::move(backup);
+        error.clear();
+        return State::Good;
+    }
+    if (b == State::Corrupt) error = second;
+    return a == State::Absent && b == State::Absent ? State::Absent : State::Corrupt;
+}
+
+template<class T>
+bool replace_file(const std::string& dir, const std::string& path, const std::vector<uint8_t>& bytes,
+                  std::string& error) {
+    if (!ensure_me_save_dir(dir, error)) return false;
+    const auto temp = path + ".tmp", backup = path + ".bak";
+    T previous;
+    const auto primary = inspect(path, previous, error);
+    if (!me_writable(primary) || !me_writable(inspect(backup, previous, error))) return false;
+    error.clear();
+    if (!write_file_synced(temp, bytes, error) ||
+        (primary == State::Good && !copy_file_atomic(path, backup, error)) ||
+        !rename_overwrite(temp, path, error, "rename-primary")) {
+        remove_file(temp);
+        return false;
+    }
+    return sync_directory(dir, error);
+}
+
+bool replace_profile(const std::string& dir, const std::vector<uint8_t>& bytes, std::string& error) {
+    return replace_file<MeProfile>(dir, me_profile_path(dir), bytes, error);
 }
 
 // The saves that a frame asked for. The game thread fills `waiting`, the card thread `ended`.
@@ -651,6 +790,10 @@ void save_me_profile_later(const std::string& dir, const MeProfile& profile) {
     if (dir.empty()) return;
     MeProfileReceipt refused;
     refused.checkpoint = profile.last_checkpoint_name;
+    if (me_save_read_blocked(dir)) {
+        refused.error = "save read error";
+        return report_save(std::move(refused));
+    }
     if (!validate_profile(profile, refused.error)) return report_save(std::move(refused));
     LateSaves::Request request{dir, profile.last_checkpoint_name, encode_profile(profile), 0};
     if (me_save_inline) return report_save(write_request(request));
@@ -701,29 +844,42 @@ static std::vector<uint8_t> settings_bytes(const std::vector<uint8_t>& content) 
 }
 
 static bool write_settings(const std::string& dir, const std::vector<uint8_t>& bytes, std::string& error) {
-    return replace_file(dir, settings_path(dir), bytes, [](const std::string& path) {
-        std::vector<uint8_t> previous;
-        std::string ignored;
-        return read_settings(path, previous, ignored);
-    }, error);
+    return replace_file<std::vector<uint8_t>>(dir, settings_path(dir), bytes, error);
 }
 
 bool save_me_vita_options(const std::string& dir, const MeProfile& profile, std::string& error) {
+    if (me_save_read_blocked(dir)) return malformed(error, "save read error");
     if (!finish_me_profile_saves(kMeSaveLimitMs)) return malformed(error, "the card does not answer");
     std::vector<uint8_t> content;
-    if (load_me_settings(dir, content, error) == MeSettingsFile::Bad) return false;
+    if (!me_writable(load_me_settings(dir, content, error))) return false;
     const auto original = content;
     set_settings_language(content, profile.chosen_language);
     if (!set_settings_updates(content, profile.check_updates) || settings_language(content) != profile.chosen_language)
         return malformed(error, "invalid settings");
     const CardAwake awake;
-    if (!save_me_profile(dir, profile, error)) return false;
-    if (original == content) return true;
-    return write_settings(dir, settings_bytes(content), error);
+    if (me_save_read_blocked(dir)) return malformed(error, "save read error");
+
+    if (!validate_profile(profile, error) || !ensure_me_save_dir(dir, error)) return false;
+    if (!begin_options(dir, error)) {
+        std::string recovery;
+        if (!restore_options(dir, recovery)) blocked.insert(dir);
+        return false;
+    }
+    // Publish the profile last. A failed settings write never publishes a profile.
+    if ((original == content || write_settings(dir, settings_bytes(content), error)) &&
+        replace_profile(dir, encode_profile(profile), error) &&
+        erase_checked(me_profile_path(dir) + ".undo", error)) return true;
+    std::string rollback;
+    if (!restore_options(dir, rollback)) {
+        blocked.insert(dir);
+        error = "options recovery pending: " + rollback;
+    }
+    return false;
 }
 
 void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& content) {
     if (dir.empty()) return;
+    if (me_save_read_blocked(dir)) return;
     auto bytes = settings_bytes(content);
     const uint64_t number = me_save_inline ? 0 : unwritten().keep(settings_path(dir), bytes);
     auto write = [dir, number, bytes = std::move(bytes)] {
@@ -751,28 +907,26 @@ MeSettingsFile load_me_settings(const std::string& dir, std::vector<uint8_t>& co
             content.assign(bytes.begin() + ptrdiff_t(kSettingsHeader), bytes.end());
             return MeSettingsFile::Good;
         }
+        blocked.insert(dir);
+        error = "settings read timed out";
+        return State::ReadError;
     }
-    std::string second;
-    bool found = false;
-    if (read_settings(settings_path(dir), content, error, &found) ||
-        read_settings(settings_path(dir) + ".bak", content, second, &found)) {
-        error.clear();
-        return MeSettingsFile::Good;
-    }
-    if (!found) error.clear();
-    return found ? MeSettingsFile::Bad : MeSettingsFile::None;
+    const auto state = read_pair(dir, settings_path(dir), content, error);
+    if (state == State::Absent) error.clear();
+    return state;
 }
 
 bool load_me_updates(const std::string& dir) {
     std::vector<uint8_t> content;
     std::string error;
-    return load_me_settings(dir, content, error) != MeSettingsFile::Bad && settings_updates(content);
+    return me_writable(load_me_settings(dir, content, error)) && settings_updates(content);
 }
 
 bool save_me_updates(const std::string& dir, bool enabled) {
     std::vector<uint8_t> content;
     std::string error;
-    if (load_me_settings(dir, content, error) == MeSettingsFile::Bad || !set_settings_updates(content, enabled))
+    if (!me_writable(load_me_settings(dir, content, error)) || me_save_read_blocked(dir) ||
+        !set_settings_updates(content, enabled))
         return false;
     if (!content.empty()) save_me_settings_later(dir, content);
     return true;
@@ -787,7 +941,7 @@ std::string load_me_language(const std::string& dir) {
 void save_me_language(const std::string& dir, const std::string& code) {
     std::vector<uint8_t> content;
     std::string error;
-    if (load_me_settings(dir, content, error) != MeSettingsFile::Good) content.clear();
+    if (!me_writable(load_me_settings(dir, content, error))) return;
     set_settings_language(content, code);
     if (!content.empty()) save_me_settings_later(dir, content);
 }
@@ -796,13 +950,14 @@ bool finish_me_profile_saves(unsigned limit_ms) { return CardWriter::shared().wa
 
 bool save_me_profile(const std::string& dir, const MeProfile& profile, std::string& error) {
     error.clear();
+    if (me_save_read_blocked(dir)) return malformed(error, "save read error");
     if (!validate_profile(profile, error)) return false;
     // An older save must not come after this one.
     if (!finish_me_profile_saves(kMeSaveLimitMs)) return malformed(error, "the card does not answer");
     return replace_profile(dir, encode_profile(profile), error);
 }
 
-bool load_me_profile(const std::string& dir, MeProfile& out, std::string& error) {
+MeFileState load_me_profile_state(const std::string& dir, MeProfile& out, std::string& error) {
     error.clear();
     const std::string path = me_profile_path(dir);
     MeProfile loaded;
@@ -811,27 +966,18 @@ bool load_me_profile(const std::string& dir, MeProfile& out, std::string& error)
         const auto bytes = unwritten().newest(path);
         if (!bytes.empty() && decode_profile(bytes.data(), bytes.size(), loaded, primary_error)) {
             out = loaded;
-            return true;
+            return State::Good;
         }
-        primary_error.clear();
-    }
-    if (decode_file(path, loaded, primary_error)) {
-        out = loaded;
-        return true;
-    }
-    std::string backup_error;
-    if (decode_file(path + ".bak", loaded, backup_error)) {
-        out = loaded;
-        return true;
+        blocked.insert(dir);
+        error = "profile read timed out";
+        return State::ReadError;
     }
     out = default_me_profile();
-    if (!primary_error.empty()) error += "primary: " + primary_error;
-    if (!backup_error.empty()) {
-        if (!error.empty()) error += "; ";
-        error += "backup: " + backup_error;
-    }
-    if (error.empty()) error = "no readable profile";
-    return false;
+    return read_pair(dir, path, out, error);
+}
+
+bool me_save_read_blocked(const std::string& dir) {
+    return blocked.count(dir) != 0;
 }
 
 }  // namespace amr

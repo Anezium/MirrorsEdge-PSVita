@@ -523,6 +523,10 @@ void MeHud::refresh_menu() {
             return;
         }
         state_.title = "MIRROR'S EDGE";
+        if (me_save_read_blocked(save_dir_)) {
+            add(me_text(MeText::ReadFailed, state_.language), MeHudAction::None);
+            return;
+        }
         if (has_save_) add(me_text(MeText::Continue, state_.language), MeHudAction::Continue);
         else add(me_text(MeText::NewGame, state_.language), MeHudAction::StartSP00);
         std::string sp00 = fr ? "SP00 - Entraînement" : "SP00 - Training";
@@ -537,10 +541,12 @@ void MeHud::refresh_menu() {
         const bool quality = profile_->perf_mode == MePerfMode::Quality30;
         add((fr ? "Mode graphique : " : "Graphics mode : ") +
             std::string(quality ? (fr ? "Qualité (30 FPS)" : "Quality (30 FPS)")
-                                : "Performance (60 FPS)"),
+                                : me_text(MeText::Unlocked, state_.language)),
             MeHudAction::PerformanceMode);
+        const bool at_title = options_return_ == MeHudMenu::Main;
         add((fr ? "Langue : " : "Language : ") +
-            std::string(kLanguageNames[int(state_.language)]) + " (" + me_language_code(state_.language) + ")",
+            (at_title ? std::string(kLanguageNames[int(state_.language)]) + " (" + me_language_code(state_.language) + ")"
+                      : me_text(MeText::TitleOnly, state_.language)),
             MeHudAction::Language);
         add((fr ? "Sensibilité : " : "Sensitivity : ") +
             std::to_string(int(std::lround(profile_->look_sensitivity * 100.0f))) + "%",
@@ -620,6 +626,20 @@ void MeHud::chapter_complete(MeChapter chapter) {
     }
     state_.menu = MeHudMenu::Complete;
     refresh_menu();
+}
+
+void MeHud::saved_title(bool sp01_available, std::vector<MeChapter> chapters) {
+    MeProfile saved;
+    std::string why;
+    const auto state = load_me_profile_state(save_dir_, saved, why);
+    if (profile_ && state == MeFileState::Good) {
+        saved.language = profile_->language;
+        saved.chosen_language = profile_->chosen_language;
+        saved.check_updates = profile_->check_updates;
+        *profile_ = std::move(saved);
+        apply_profile_identity();
+    }
+    main_menu(sp01_available, std::move(chapters), state == MeFileState::Good);
 }
 
 void MeHud::main_menu(bool sp01_available, bool flight_available) {
@@ -706,6 +726,7 @@ MeHudAction MeHud::edit_option(int row, bool increase) {
             action = Action::PerformanceMode;
             break;
         case 1:
+            if (options_return_ != MeHudMenu::Main) return Action::None;
             profile_->language = next_language(increase);
             profile_->chosen_language = me_language_code(profile_->language);
             if (!save_dir_.empty()) save_me_language(save_dir_, profile_->chosen_language);
@@ -988,7 +1009,8 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
         int y = 132;
         for (int i = 0; i < int(state_.items.size()); ++i, y += 42) {
             if (state_.selection == i) rect(72, y, 552, 34, runner_red);
-            line(me_letters(state_.items[i]), 88, y + 7, 2);
+            const bool locked = i == 1 && options_return_ != MeHudMenu::Main;
+            line(me_letters(state_.items[i]), 88, y + 7, 2, locked ? 0xb0b0b0ffu : white);
         }
         line(me_letters(fr ? "[HSTICK] MODIFIER  [ROND] RETOUR"
                         : "[HSTICK] CHANGE  [CIRCLE] BACK"), 88, 480, 1);

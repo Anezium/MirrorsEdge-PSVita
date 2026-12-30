@@ -77,6 +77,13 @@ struct MeMenuPad {
     float dt = 1.f / 30.f;
 };
 
+// Owner decision pending. Keep the retail mask unless the installed policy is selected.
+enum class MeChapterPolicy { Retail, Installed };
+constexpr auto kMeChapterPolicy = MeChapterPolicy::Retail;
+constexpr uint32_t me_open_levels(uint32_t retail, uint32_t installed, MeChapterPolicy policy) {
+    return policy == MeChapterPolicy::Installed ? retail | installed : retail;
+}
+
 constexpr bool should_enable_real_menus(bool old_flag, bool readable) {
     return !old_flag && readable;
 }
@@ -88,6 +95,19 @@ constexpr bool recover_chapter_failure(bool ok, bool live_chapter, bool automate
 struct MeVitaSettings {
     void bind(MeProfile* player, const std::string& dir, std::vector<MeHudLanguage> languages);
     bool input(std::string_view scene, bool film, const MeMenuPad& pad);
+    // Clear the retail key state once, including any press that predates SELECT.
+    template<class Release>
+    bool capture(std::string_view scene, bool film, const MeMenuPad& pad,
+                 uint32_t& down, uint32_t& taken, Release release) {
+        if (!input(scene, film, pad)) return false;
+        const auto held = std::exchange(down, 0u);
+        taken = pad.buttons;
+        if (held) release(held);
+        return true;
+    }
+    void scene_changed(std::string_view scene, bool film);
+    uint32_t installed = 0;
+    bool language_locked = false;
     MeProfile* profile = nullptr;
     bool visible = false, open = false, failed = false;
     int row = 0;
@@ -97,6 +117,8 @@ private:
     void refresh();
     std::string directory_;
     std::vector<MeHudLanguage> languages_;
+    std::u32string other_language_label_;
+    int page_ = 0;
     uint32_t previous_ = 0;
     bool releasing_ = false;
 };

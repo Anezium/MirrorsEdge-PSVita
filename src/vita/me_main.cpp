@@ -118,16 +118,9 @@ constexpr const char* film_folder = AMR_VITA_DATA_ROOT "/films";
 const char* menu_pack = AMR_VITA_DATA_ROOT "/menus.meup";
 
 bool find_menu_pack() {
-    // v0.0.4 installs the pack at the root. Also accept it beside the menu packages.
-    for (const char* path : {AMR_VITA_DATA_ROOT "/menus.meup", AMR_VITA_DATA_ROOT "/menus/menus.meup"}) {
-        amr::ui::PicturePack pack;
-        std::string why;
-        if (pack.open(path, &why)) {
-            menu_pack = path;
-            return true;
-        }
-    }
-    return false;
+    amr::ui::PicturePack pack;
+    std::string why;
+    return pack.open(menu_pack, &why);
 }
 constexpr const char* title_city = AMR_VITA_DATA_ROOT "/menus/city/TdMainMenu";  // the map behind the menu
 FILE* scene_log = nullptr;
@@ -351,11 +344,7 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std
     if (missing.empty()) show_save_error(hud);
     const bool prologue = has_chapter(chapters, amr::MeChapter::SP01);
     if (missing.empty()) {
-        // Recheck on return from play, including recovery from the backup.
-        amr::MeProfile saved;
-        std::string why_load;
-        const bool has_save = amr::load_me_profile(profile_dir, saved, why_load);
-        hud.main_menu(prologue, {chapters.begin() + prologue, chapters.end()}, has_save);
+        hud.saved_title(prologue, {chapters.begin() + prologue, chapters.end()});
     }
     else hud.message(why, missing);
     hud_stream.stage(hud);
@@ -1077,7 +1066,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         report(file, "Story scene load failed: " + reason);
         loading.reset();
         *exit_action = amr::MeHudAction::QuitToMenu;
-        rc = replay ? 1 : 0;
+        rc = 1;
     };
     while (true) {
         // A restored checkpoint must commit its renderer and audio before
@@ -1148,7 +1137,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
             if (!session.commit_zone_swap(zone, plan, why)) {
                 report(file, "Story zone swap failed: " + why);
                 if (resume) *exit_action = amr::MeHudAction::QuitToMenu;
-                rc = resume ? 0 : 1;
+                rc = 1;
                 break;
             }
         } catch (const std::bad_alloc&) {
@@ -1465,7 +1454,7 @@ int main(int argc, char** argv) {
     const bool loaded_profile = !route_boot && amr::load_me_profile(profile_dir, profile, profile_error);
     log(loaded_profile ? std::string("ME profile loaded from ") + profile_dir + "/profile.sav"
                        : ("ME profile defaults (" + profile_error + ")"));
-    if (!route_boot) amr::vita::read_menu_settings(profile, profile_dir);
+    if (!route_boot) profile.chosen_language = amr::load_me_language(profile_dir);
     start_language(file, profile);
     {
         amr::me_names_slow = flags.has("names_slow.flag");
@@ -2036,15 +2025,18 @@ int main(int argc, char** argv) {
                   : direct_qual ? Target::SP00Qual
                                 : Target::Title;
     const bool direct = target != Target::Title;
-    const bool old = flags.has("old_menus.flag");
+    const bool old = flags.has("old_menus.flag") || amr::me_save_read_blocked(profile_dir);
     const bool requested = !direct || flags.has("real_menus.flag");
     amr::me_real_menus = amr::should_enable_real_menus(old, requested && !old && find_menu_pack());
     if (amr::me_real_menus) log(std::string("real menus: on, pack=") + menu_pack);
-    else log(old ? "real menus: off (old_menus.flag)" : !requested ? "real menus: direct boot, off"
+    else log(amr::me_save_read_blocked(profile_dir) ? "save read error: writes disabled" :
+             old ? "real menus: off (old_menus.flag)" : !requested ? "real menus: direct boot, off"
                  : "real menus: menus.meup missing or unreadable, using built-in menus");
     amr::MeVitaSettings settings;
     if (!direct && amr::me_real_menus) {
         settings.bind(&profile, profile_dir, amr::me_languages_on_card(root));
+        settings.installed = 1u;  // SP00 ships with the base installation.
+        for (auto installed : chapters) settings.installed |= 1u << unsigned(installed);
         amr::me_vita_settings = &settings;
     }
     bool ok = true;
@@ -2122,6 +2114,7 @@ int main(int argc, char** argv) {
                 }
                 continue;
             }
+            const auto before_launch = profile;
             std::optional<ChapterMount> mounted;
             if (target == Target::Story) {
                 try {
@@ -2189,6 +2182,7 @@ int main(int argc, char** argv) {
             if (amr::recover_chapter_failure(ok, target == Target::Story || target == Target::SP00Live,
                                              direct || replay || route_boot)) {
                 mounted.reset();
+                if (!amr::me_real_menus) profile = before_launch;
                 chapter_failed();
                 continue;
             }
