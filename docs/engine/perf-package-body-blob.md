@@ -3,7 +3,7 @@ title: Cook the package bytes the parsers read into one blob
 kind: perf
 scope: engine
 status: host-proven
-commits: [6c35186a, 526a9b61, 24cbf60a, 9c57c685]
+commits: [6c35186a, 526a9b61, 24cbf60a, 9c57c685, 1f20ee63]
 files: [src/core/body_blob.h, src/core/body_blob.cpp, src/core/body_blob_cook.cpp, src/core/package.cpp, tools/body_blob_format.py]
 games: [Alice, Mirror's Edge]
 ---
@@ -21,13 +21,15 @@ tables and per-export index, field bodies, first bytes of each instance. Each se
 in sequence. The reader API did not change, so no parser changed. Packages without a blob use a 16 KiB read window,
 and 1 KiB after a jump.
 
-All workers share a limit of 16 open package and blob streams. Binding a blob closes the package stream.
+All workers and the owner share a limit of 24 open package and blob streams. Binding a blob keeps
+the package stream eligible for normal LRU eviction. Instance prefixes can still need that stream
+when the game thread publishes a level.
 A cold read outside the saved window reopens it after checking the file version and size. Eviction preserves
 the window, cursor and byte counts. Releasing bodies closes both streams. Cold collision builds can still
 read the package until the loader releases its bytes.
 
 Each reader serializes its own cursor and window. A RAM hit updates an atomic recency stamp.
-Only slot reservation, pinning and removal share the pool mutex. A seventeenth disk request
+Only slot reservation, pinning and removal share the pool mutex. A 25th disk request
 waits if all slots are busy. Closing streams still occupy a slot until close returns.
 The Windows stat adapter uses a temporary descriptor to identify the volume. A path check
 rejects missing files first, then the adapter runs with a slot reserved.
@@ -35,20 +37,20 @@ Cold misses can add a stat, open and seek on the calling thread. The first cappe
 raised physical opens on SP01b boot from 68 to 106 and held the mutex across disk reads.
 The revised pool performs all file operations outside that mutex.
 
-On Vita, each AMB open or reopen sets `_IONBF` before the first seek. VitaSDK newlib
-otherwise refills its default buffer in 1 KiB chunks. The package window already handles
-the 236-byte header and the single table read (12 bytes per block). Each nonempty
-section requests its stored bytes once. Any prefix in the window reduces the disk read.
-This avoids a second 128 KiB buffer per stream.
-
-In an ARM newlib host probe, a cold 873,007-byte section took 853 read calls with
-the default buffer, 7 with 128 KiB and 1 with `_IONBF` when the backend returned all
-requested bytes. The same counts apply to `funopen` callbacks. Inside a compressed
-MPK1 entry, each uncached 64 KiB block still needs its own archive read and decode.
+On Vita, each AMB open or reopen sets `_IONBF` before the first seek. The August 2026
+VitaSDK (newlib 64aa7aa3, used for v0.0.4) defaults to 1 KiB on both backends.
+The November 2026 SDK (newlib 2e428297) uses 64 KiB for loose files
+(`st_blksize = 0x10000`) and 1 KiB for `.mepak` entries served by `funopen`.
+Unbuffered stdio avoids the second buffer on both SDKs. The package window handles
+the 236-byte header and the table (12 bytes per block). A section requests only the
+stored bytes beyond its cached prefix. Each uncached 64 KiB compressed MPK1 block
+still needs its own archive read and decode.
 
 A parked packed stream releases its archive reference. Keep the archive mounted while readers
-need it. A changed generation fails the version check. A failed open reports the path and errno
-and permits a later retry. CRC and codec failures remain permanent for that section.
+need it. A changed generation fails the version check. An open or stat failure allows one more
+attempt on the next request for that section. A short read, failed seek, identity mismatch,
+CRC or codec failure disables the section immediately. Other sections stay usable. The loader
+falls back to the original package. A successful range read preserves an earlier package error.
 
 ## Why it is safe
 The header holds the revision of the core sources, the pack identity and the package size, and each block has a
@@ -60,15 +62,29 @@ that decides what to read at run time, so both agree.
 same (6c35186a). For Mirror's Edge the graph hash is identical (526a9b61).
 
 The host test `body_blob_stream_file_limit` loads 36 packages with blobs. Peak open streams fell from 72
-to 16, with none left open after body release. With test switches enabled,
-`body_blob_independent_readers` blocks one reader during disk I/O and checks another
-reader and a parked destructor. `body_blob_all_slots_pinned` holds all 16 reads until
-a seventeenth request is waiting.
+to 24, with none left open after body release. The tests hold 24 pins, block a close while the
+other 23 slots are reserved, and check that the next waiter wakes only after the close returns.
 
-On Windows, the SP01b harness simulated 3.5 MB/s for 30 seconds with forced zone requests.
-Base 34b4f1e2 and the revised pool recorded zero main-thread lock waits above 0.2 ms and
-zero main-thread physical opens in ticks. Forced zone changes include timeouts. This measures
-lock contention on the host. Card latency remains unmeasured.
+Windows host, real menus enabled, forced zone requests. Boot counts cover the package.cpp
+stdio probe through 30 ticks, including animation pack attempts. The SP01a run covers 48
+zone changes and 448 load/show events. SP01b runs use a 60-second target at each simulated
+read rate. The number of completed requests varies and some zones time out.
+
+| Probe | Base 34b4f1e2 | 93986450 (16, park at bind) | 24, keep at bind |
+|---|---:|---:|---:|
+| Boot TITLE | 58 | 72 | 67 |
+| Boot SP01a | 74 | 119 | 116 |
+| Boot SP01b | 68 | 104 | 103 |
+| SP01a main-thread opens per event | 448/448 | 704/448 | 448/448 |
+| SP01b main-thread opens, 3.5 / 8 MB/s | 2 / 2 | 3 / 3 | 4 / 4 |
+| SP01b main-thread lock waits above 0.2 ms, both rates | 0 | 0 | 0 |
+
+The base already opens files inside ticks. The 24-slot pool recovers the base ratio
+on SP01a. SP01b still reopens a stream for an instance prefix during publication.
+A second run stopped after six zone changes (60 load/show events, one zone timeout
+per run). At both rates the main thread made one open in the base and two in each
+capped build. Worker opens at 3.5 / 8 MB/s were 75 / 76 in the base, 106 / 107 with
+16 slots and 75 / 76 with 24. Card latency remains unmeasured.
 
 ## Gain
 | Scene | Host | Vita |
@@ -79,5 +95,9 @@ lock contention on the host. Card latency remains unmeasured.
 ## Limits and reuse
 The core source hash changes even when the file format stays the same. Reuse of v0.0.4 data
 (`b6ccb7521dc31c44a1e5b564dfb0df7f024695b9fc10913ebd7d51d679c15f71`) without reconversion
-depends on the sealed revision alias audited at final v0.0.5 integration. This change alone
-does not enable the alias. Without it, cook again. See [ME_BOOT_PERF.md](../ME_BOOT_PERF.md).
+depends on the sealed revision alias audited at final v0.0.5 integration. That audit must include
+`AnimationPack::open` in `package.cpp`, which checks ANP1 against the exact core revision,
+and the native retention revision (941b7055… in the base, aaaab9e8… in 93986450,
+69039d7f… in the Windows build measured here). The private trial alias alone leaves
+the old animation packs rejected. Boot reads rose from 1,091 to 1,675 on SP01a and
+979 to 1,541 on SP01b. This change enables no production alias. Without it, cook again. See [ME_BOOT_PERF.md](../ME_BOOT_PERF.md).
