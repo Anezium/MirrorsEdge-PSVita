@@ -25,6 +25,7 @@ struct Draw {
     const void* stream[2];
     const void* indices;
     const SceGxmTexture* textures[5];
+    unsigned water_slots[5];
     unsigned count, primitive, format, depth, sides, cull;
     uint32_t vertex[48], fragment[48];
 };
@@ -41,8 +42,21 @@ const SceGxmProgramParameter* field(unsigned offset) { return token<SceGxmProgra
 SINK void sceGxmSetVertexProgram(SceGxmContext*, const SceGxmVertexProgram* p) { ++calls[Program]; state.vp=p; }
 SINK void sceGxmSetFragmentProgram(SceGxmContext*, const SceGxmFragmentProgram* p) { ++calls[Program]; state.fp=p; }
 SINK int sceGxmSetVertexStream(SceGxmContext*, unsigned i, const void* p) { ++calls[Stream]; state.stream[i]=p; return 0; }
+// Water binds a temporary copy. Its address can be reused for all five
+// images, so record the source slot and check the requested decode.
+static const SceGxmTexture* pending_water;
+SINK int sceGxmTextureSetGammaMode(SceGxmTexture* p, SceGxmTextureGammaMode mode) {
+    require(p && p->data_addr && mode==SCE_GXM_TEXTURE_GAMMA_BGR && !pending_water, "water gamma");
+    pending_water=p;
+    return 0;
+}
 SINK int sceGxmSetFragmentTexture(SceGxmContext*, unsigned i, const SceGxmTexture* p) {
-    ++calls[Texture]; state.textures[i]=p; return 0;
+    ++calls[Texture];
+    if (pending_water) require(p==pending_water, "water descriptor");
+    state.water_slots[i]=pending_water ? p->data_addr : 0;
+    state.textures[i]=pending_water ? nullptr : p;
+    pending_water=nullptr;
+    return 0;
 }
 SINK void sceGxmSetCullMode(SceGxmContext*, SceGxmCullMode v) { ++calls[Raster]; state.cull=v; }
 SINK void sceGxmSetTwoSidedEnable(SceGxmContext*, SceGxmTwoSidedMode v) { ++calls[Raster]; state.sides=v; }
@@ -226,6 +240,7 @@ void hostile() {
     Replay r;
     r.programs();
     r.textures_.resize(3);
+    for (size_t i=0;i<r.textures_.size();++i) r.textures_[i].gxm.data_addr=uint32_t(i+1);
     r.tables_.publish(scene,scene.textures,{0,1,2});
     std::vector<SceneBindingState> movers(2);
     for (int i=0;i<2;++i) {
@@ -280,6 +295,7 @@ void hostile() {
     // second draw can use the screen fade, despite identical material IDs.
     r.lamp_.ready=false;
     r.textures_.resize(65536);
+    for (size_t i=0;i<r.textures_.size();++i) r.textures_[i].gxm.data_addr=uint32_t(i+1);
     r.tables_.publish(scene,scene.textures,{0,65535,2});
     r.scene_draws_.clear();
     r.draw_centroid_.clear();
@@ -382,6 +398,7 @@ void scene_test(const std::filesystem::path& path, bool timing, const char* cams
         require(std::ifstream(file,std::ios::binary).read(h,8) && !std::memcmp(h,"VTX1",4),"missing VTX1");
         slots.push_back(int(i)); r.textures_[i].srgb=h[7]&1;
     }
+    for (size_t i=0;i<r.textures_.size();++i) r.textures_[i].gxm.data_addr=uint32_t(i+1);
     r.tables_.publish(scene,scene.textures,slots);
     std::vector<SceneBindingState> movers(scene.bindings.size());
     for (auto& m:movers) {
