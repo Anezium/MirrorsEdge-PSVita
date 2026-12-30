@@ -6,6 +6,8 @@
 #include <cstring>
 #include <fstream>
 #include <random>
+#include <cstdlib>
+#include <set>
 #include <thread>
 
 namespace {
@@ -39,6 +41,85 @@ struct Fixture {
         fs::remove_all(dir);
     }
 };
+
+// Compare the mounted view with a separate source tree. No source path is
+// visible below the mount root. The same check runs on a private cook when
+// the three ME_MPK2_* inputs are supplied.
+TEST(mpk2_vfs_source_parity) {
+    Fixture t;
+    fs::path source = t.src, archive = t.archive;
+    std::vector<std::string> paths;
+    const auto* dir = std::getenv("ME_MPK2_ROOT");
+    const auto* list = std::getenv("ME_MPK2_LIST");
+    const auto* packPath = std::getenv("ME_MPK2_ARCHIVE");
+    if (dir || list || packPath) {
+        CHECK(dir && list && packPath);
+        if (!dir || !list || !packPath) return;
+        source = dir;
+        archive = packPath;
+        std::ifstream in(list);
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            paths.push_back(line);
+        }
+        CHECK(in.eof() && !paths.empty());
+    } else {
+        paths = {"Data/one", "Data/Sub/two"};
+        fs::create_directories(source / "Data/Sub");
+        save(source / paths[0], Bytes(127, 0x55));
+        save(source / paths[1], Bytes(200071, 0x71));
+        pack(archive, {source, {}, Common, true});
+    }
+    const bool mounted = t.mount(archive);
+    CHECK(mounted);
+    if (!mounted) return;
+    std::mt19937 rng(907119);
+    std::map<std::string, std::set<std::string>> dirs;
+    Bytes fragment(100000), original(100000);
+    uint64_t compared = 0, pieces = 0, alcReads = 0, alcRefs = 0;
+    for (const auto& rel : paths) {
+        for (fs::path child(rel); !child.empty() && child.has_relative_path(); child = child.parent_path())
+            dirs[child.parent_path().generic_string()].insert(child.filename().string());
+        const auto src = source / rel;
+        auto name = t.name(rel);
+        auto f = File::open(name);
+        uint64_t n = 0;
+        CHECK(f && exists(name) && stat_size(name, &n) && n == f->size() && n == fs::file_size(src));
+        if (!f || n != f->size() || n > SIZE_MAX) return;
+        Bytes full(static_cast<size_t>(n));
+        const auto reads = mpk2_physical_reads(), refs = mpk2_logical_extents();
+        CHECK(f->read(full.data(), full.size()) == full.size());
+        if (src.extension() == ".alc") {
+            alcReads += mpk2_physical_reads() - reads;
+            alcRefs += mpk2_logical_extents() - refs;
+        }
+        std::ifstream in(src, std::ios::binary);
+        for (size_t at = 0; at < full.size();) {
+            const size_t want = 1 + rng() % fragment.size();
+            const auto part = want < full.size() - at ? want : full.size() - at;
+            if (!in.read(reinterpret_cast<char*>(original.data()), part) ||
+                !f->read_at(at, fragment.data(), part) ||
+                std::memcmp(original.data(), fragment.data(), part) ||
+                std::memcmp(original.data(), full.data() + at, part)) {
+                std::printf("mismatch %s at %llu\n", rel.c_str(), (unsigned long long)at);
+                CHECK(false);
+                return;
+            }
+            at += part;
+            ++pieces;
+        }
+        compared += n;
+    }
+    for (const auto& dirNames : dirs) {
+        std::vector<std::string> names;
+        CHECK(list_dir(t.name(dirNames.first), &names));
+        CHECK(std::set<std::string>(names.begin(), names.end()) == dirNames.second);
+    }
+    std::printf("files=%u bytes=%llu dirs=%u fragments=%llu ALC refs=%llu reads=%llu\n",
+                unsigned(paths.size()), (unsigned long long)compared, unsigned(dirs.size()),
+                (unsigned long long)pieces, (unsigned long long)alcRefs, (unsigned long long)alcReads);
+}
 
 void seal(Bytes& b) {
     const auto dir = size_t(u64(b.data() + header::directory));

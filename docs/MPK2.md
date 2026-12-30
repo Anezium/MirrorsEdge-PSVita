@@ -71,4 +71,6 @@ mpk2_vfs_tests --no-skip
 amr_unit_tests --no-skip mpk2_vfs_
 ```
 
+The source parity test uses a generated tree by default. To check a private cook, set `ME_MPK2_ROOT`, `ME_MPK2_LIST` (one relative path per line) and `ME_MPK2_ARCHIVE` to the inputs and verified output of the pack command. Run `mpk2_vfs_tests --no-skip mpk2_vfs_source_parity` to compare directory names, sizes, full reads and fragmented reads against the sources.
+
 Test switches expose cumulative payload requests, logical extents, page hits and misses, and the budget in bytes. Payload requests exclude directory traffic. The combined host archive from Lot B averaged 20 physical runs per ALC file (p90 66, maximum 215). The 32-range window is provisional. Lot G must measure read counts, bytes, latency percentiles and audio underruns against sequential reads in an ABBA run on a real Vita. Host byte parity alone gives no console performance verdict.
