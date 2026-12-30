@@ -5020,9 +5020,10 @@ std::vector<MeshMaterialSlot> MeshSlotReader::native(bool skel) {
 
 std::vector<MeshMaterialSlot> MeshSlotReader::slots(size_t end, bool skel) {
     if (!in_range(end, 24, size_t(ex.serial_size))) return {};
-    pos = end + 32;
-    auto rows = native(skel);
-    if (skel || io_error || !rows.empty()) return rows;
+    if (skel) {
+        pos = end + 32;
+        return native(true);
+    }
 
     pos = end + 24;
     const size_t start = pos;
@@ -5030,8 +5031,11 @@ std::vector<MeshMaterialSlot> MeshSlotReader::slots(size_t end, bool skel) {
     if (!read(header, sizeof header)) return {};
     int32_t first = 0;
     const auto count = compact_mesh_slots(header, size_t(ex.serial_size) - start, first);
-    if (!count) return {};
-    rows.resize(count);
+    if (!count) {
+        pos = end + 32;
+        return native(false);
+    }
+    std::vector<MeshMaterialSlot> rows(count);
     Reader r(header + 12, 8, false);
     rows[0] = {r.i32(), first};
     for (size_t i = 1; i < count; ++i) {

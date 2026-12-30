@@ -162,6 +162,53 @@ static Bytes mesh_package(int32_t first) {
     return b;
 }
 
+TEST(upk_stripper_mesh_reader_guards) {
+    auto bytes = mesh_package(1);
+    const size_t entry = get<uint32_t>(bytes,32)+3*72;
+    const size_t body = get<uint32_t>(bytes,entry+36);
+    std::string why;
+    for (size_t field : {60u,80u}) {
+        auto bad = bytes;
+        bad[body+field] ^= 1; // InternalVersion or absolute raw triangles offset
+        auto pkg = Package::load("BadHeader",std::move(bad),&why);
+        CHECK(pkg);
+        if (pkg) CHECK(static_mesh_slots(*pkg,3,12).empty());
+    }
+
+    auto pkg = Package::load("ShortRead",bytes,&why);
+    CHECK(pkg);
+    if (!pkg) return;
+    CHECK_EQ(static_mesh_slots(*pkg,3,12).size(),3u);
+    pkg->release_bytes();
+    CHECK(pkg->released());
+    try {
+        (void)static_mesh_slots(*pkg,3,12);
+        CHECK(false);
+    } catch (const std::runtime_error& error) {
+        CHECK(std::string(error.what()) == "short mesh material read");
+    }
+
+    // A compact record whose pairs also spell a valid one-row native table.
+    // The material and collision readers must both prefer AMSM.
+    bytes.resize(body+160);
+    put(bytes,entry+32,160);
+    std::fill(bytes.begin()+body+36,bytes.end(),0);
+    std::memcpy(bytes.data()+body+36,"AMSM",4);
+    put(bytes,body+40,uint16_t(1));
+    put(bytes,body+42,uint16_t(14));
+    put(bytes,body+44,32);
+    put(bytes,body+48,1);
+    put(bytes,body+52,32);
+    put(bytes,body+84,8);
+    put(bytes,body+92,16);
+    put(bytes,body+96,1);
+    put(bytes,body+112,uint32_t(body+116));
+    put(bytes,body+116,1);
+    auto both = Package::load("Dual",std::move(bytes),&why);
+    CHECK(both);
+    if (both) CHECK_EQ(static_mesh_slots(*both,3,12).size(),14u);
+}
+
 static void check_mesh(Bytes bytes, int first, bool valid) {
     std::string why;
     auto pkg = Package::load("Fixture",std::move(bytes),&why);
