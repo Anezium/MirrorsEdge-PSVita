@@ -110,7 +110,7 @@ void rekey(const fs::path& file, const fs::path& out, const Sources& sources) {
 
 Sha256Digest strip_file(const fs::path& file, const fs::path& out, bool keep) {
     std::string why;
-    auto pkg = Package::load_file(file, Package::Mode::kStream, &why);
+    auto pkg = Package::load_file(file.string(), Package::Mode::kStream, &why);
     require(bool(pkg), file.string() + " " + why);
     const auto bytes = compact(*pkg,keep);
     Sha256 hash;
@@ -165,7 +165,7 @@ void inventory(const fs::path& root, const Sources& sources,
 }
 } // namespace
 
-int main(int argc, char** argv) try {
+static int strip_upk(int argc, const char* const* argv) {
     fs::path input, output, alc;
     bool keys = false, keep = false, refresh = false, report = false;
     for (int i = 1; i < argc; ++i) {
@@ -285,7 +285,13 @@ int main(int argc, char** argv) try {
     }
     if (report) inventory(output,sources,packages);
     std::cout << packages.size() << " packages, " << sources.size() << " unique, id " << id << '\n';
+    return 0;
+}
+#ifndef ME_STRIP_UPK_TEST
+int main(int argc, char** argv) try {
+    return strip_upk(argc, argv);
 } catch (const std::exception& e) {
     std::cerr << "me_strip_upk: " << e.what() << '\n';
     return 1;
 }
+#endif

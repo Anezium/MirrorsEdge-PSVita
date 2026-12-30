@@ -550,7 +550,7 @@ if(AMR_VITA)
     src/vita/skin_ring.cpp src/vita/crowd_render.cpp src/vita/mark_render.cpp src/vita/gpu_timing.cpp src/vita/gpu_scenes_gxm.cpp src/vita/scene_batch.cpp src/vita/render_light.cpp src/vita/render_uber.cpp src/vita/render_pipeline.cpp src/vita/render_cheap.cpp src/vita/render_cheap_grade.cpp src/vita/render_hit.cpp src/vita/render_second.cpp src/vita/render_surfaces.cpp src/vita/render_mirror.cpp src/vita/render_reflections.cpp src/vita/render_flare.cpp src/vita/render_over.cpp)
   if(ME_VITA)
     set(vita_app me_vita)
-    set(ME_VITA_APP_VER "00.05" CACHE STRING "Mirror's Edge APP_VER (NN.NN)")
+    set(ME_VITA_APP_VER "00.06" CACHE STRING "Mirror's Edge APP_VER (NN.NN)")
     if(NOT ME_VITA_APP_VER MATCHES "^[0-9][0-9][.][0-9][0-9]$" OR ME_VITA_APP_VER STREQUAL "00.00")
       message(FATAL_ERROR "ME_VITA_APP_VER must be a nonzero NN.NN")
     endif()
@@ -846,6 +846,12 @@ else()
   target_link_libraries(amr_collision amr_core)
   add_executable(me_strip_upk tools/me_strip_upk.cpp)
   target_link_libraries(me_strip_upk PRIVATE amr_core)
+  add_executable(stripper_tests tests/unit/test_main.cpp tests/unit/test_upk_stripper.cpp
+                 tests/unit/test_strip_delivery.cpp)
+  target_link_libraries(stripper_tests PRIVATE amr_core)
+  add_executable(collision_tests tests/unit/test_main.cpp tests/unit/test_collision.cpp)
+  target_include_directories(collision_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  target_link_libraries(collision_tests PRIVATE amr_core)
   add_executable(amr_body_cook src/host/amr_body_cook.cpp)
   target_link_libraries(amr_body_cook amr_core)
   add_executable(amr_textures src/host/amr_textures.cpp)
@@ -919,7 +925,7 @@ else()
   add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_name_block.cpp tests/unit/test_bsp_check.cpp tests/unit/test_hull_check.cpp tests/unit/test_cylinder_check.cpp tests/unit/test_find_spot.cpp tests/unit/test_particle_read.cpp tests/unit/test_octree_order.cpp tests/unit/test_lock_retry.cpp tests/unit/test_package.cpp
     tests/unit/test_upk_stripper.cpp
     tests/unit/test_mepak_vfs.cpp
-    tests/unit/test_read_witness.cpp
+    tests/unit/test_read_witness.cpp tests/unit/test_strip_delivery.cpp
     tests/unit/test_props.cpp tests/unit/test_vm.cpp tests/unit/test_natives_core.cpp
     tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_ui_data.cpp tests/unit/test_me_language.cpp
     tests/unit/test_ui_draw_batches.cpp tests/unit/test_save_sign.cpp tests/unit/test_game.cpp
@@ -1480,8 +1486,13 @@ endif()
 
 # DY activation bundles: portable LZ4 package blocks and zstd-3 ALC1 blocks.
 if(AMR_VITA)
-  find_library(AMR_ZSTD_LIBRARY zstd REQUIRED)
-  find_path(AMR_ZSTD_INCLUDE zstd.h REQUIRED)
+  # Never resolve a host zstd in a Vita build. An isolated SDK overlay
+  # can supply a static build without changing the machine toolchain.
+  set(AMR_VITA_ZSTD_PREFIX "$ENV{VITASDK}/arm-vita-eabi" CACHE PATH "ARMv7 zstd installation")
+  find_library(AMR_ZSTD_LIBRARY NAMES libzstd.a PATHS "${AMR_VITA_ZSTD_PREFIX}/lib"
+               NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+  find_path(AMR_ZSTD_INCLUDE zstd.h PATHS "${AMR_VITA_ZSTD_PREFIX}/include"
+            NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
   target_include_directories(amr_core PRIVATE ${AMR_ZSTD_INCLUDE})
 else()
   find_path(AMR_LZ4_INCLUDE lz4hc.h HINTS /opt/homebrew/include REQUIRED)

@@ -133,8 +133,8 @@ TEST(upk_stripper_compact_guards) {
 
 // Three material exports and a mesh. The empty tag list ends at byte 12,
 // before the stream scanner's 44-byte probe. The first row has fragments.
-static Bytes mesh_package(int32_t first) {
-    auto b = test_package({"Engine","Class","Material","StaticMesh"});
+static Bytes mesh_package(int32_t first, const char* type = "StaticMesh") {
+    auto b = test_package({"Engine","Class","Material",type});
     const size_t imports = get<uint32_t>(b,40), exports = get<uint32_t>(b,32);
     for (size_t i = 0; i < 3; ++i) {
         put(b,imports+28*(i+1)+8,2); // Class
@@ -160,6 +160,29 @@ static Bytes mesh_package(int32_t first) {
     put(b,body+176,3);
     put(b,body+208,5);
     return b;
+}
+
+TEST(upk_stripper_skeletal_slots) {
+    auto bytes = mesh_package(1, "SkeletalMesh");
+    const auto body = get<uint32_t>(bytes, get<uint32_t>(bytes,32)+3*72+36);
+    put(bytes, body+44, 3);
+    put(bytes, body+48, 2);
+    put(bytes, body+52, 1);
+    put(bytes, body+56, 3);
+    std::string why;
+    auto pkg = Package::load("Skeletal",std::move(bytes),&why);
+    CHECK(pkg);
+    if (!pkg) return;
+    auto* p = pkg.get();
+    Linker lk;
+    lk.add_package(std::move(pkg));
+    CHECK(lk.link());
+    auto* mesh = lk.resolve(p,4);
+    CHECK(mesh && lk.resolve(p,2));
+    CHECK(me_mesh_material(lk,mesh,0) == lk.resolve(p,2));
+    CHECK(me_mesh_material(lk,mesh,1) == lk.resolve(p,1));
+    CHECK(me_mesh_material(lk,mesh,2) == lk.resolve(p,3));
+    CHECK(!me_mesh_material(lk,mesh,3));
 }
 
 TEST(upk_stripper_mesh_reader_guards) {

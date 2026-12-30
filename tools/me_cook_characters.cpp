@@ -1704,7 +1704,7 @@ void cook_crowd(const fs::path& data, const fs::path& output, const std::vector<
         }
     }
     if (empty_street(meshes.size(), spawners)) report << "no spawner of pedestrians in these zones\n";  // the list stays empty: the cook looked
-    std::ofstream list(output / "crowd.list");
+    std::ofstream list(output / "crowd.list", std::ios::binary);
     list.exceptions(std::ios::badbit | std::ios::failbit);
     list << std::setprecision(9);
     for (const auto& [path, file] : meshes) list << "mesh\t" << path << '\t' << file << '\n';

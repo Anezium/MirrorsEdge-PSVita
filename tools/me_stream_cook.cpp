@@ -266,7 +266,7 @@ int main(int argc, char** argv) try {
         extract(root, out, names.back(), spec->zones[i], sets[i], chunks, reaches);
     }
     // A level that only a live set brings has its picture in the scene of that set.
-    const auto drawn_class = [&](const std::string& level) { return campaign::drawn_class(find_package(root, *spec, level)); };
+    const auto drawn_class = [&](const std::string& level) { return campaign::drawn_class(find_package(root, *spec, level).string()); };
     const auto drawn_level = [&](const std::string& level) { return !drawn_class(level).empty(); };
     for (const size_t i : campaign::live_sets_with_new_pictures(*spec, drawn_level)) {
         const auto& levels = spec->live_sets[i];
