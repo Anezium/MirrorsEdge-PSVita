@@ -335,7 +335,8 @@ bool loose(const std::string& path, FileVersion& v) {
     FileStat s{};
     return read_stat(path,s) && version_of(s,v);
 }
-std::shared_ptr<Archive> lookup(const std::string& path, MpkPayload& p) {
+std::shared_ptr<Archive> lookup(const std::string& path, MpkPayload& p, bool& failed) {
+    failed = false;
     if (!mount_count.load(std::memory_order_acquire)) return {};
     // Both views live only for this call. Fold before locking, and keep
     // arbitrary-length host paths valid without a shared scratch buffer.
@@ -356,13 +357,18 @@ std::shared_ptr<Archive> lookup(const std::string& path, MpkPayload& p) {
             auto pin = mounts[i];
             const auto revision = mount_revision;
             lock.unlock();
-            const bool hit = pin->reader->find(rel,p);
+            const auto hit = pin->reader->find(rel,p);
             lock.lock();
             if (revision != mount_revision) {
                 i = mounts.size();
                 continue;
             }
-            if (hit) return pin;
+            if (hit == Mpk2Reader::Lookup::Found) return pin;
+            if (hit == Mpk2Reader::Lookup::Error) {
+                failed = true;
+                errno = EIO;
+                return {};
+            }
             continue;
         }
         const auto hash = hash_view(rel);
@@ -473,7 +479,8 @@ void unmount_pack(const std::string& path) {
 }
 bool packed_version(const std::string& path, FileVersion& v) {
     MpkPayload p;
-    auto a = lookup(path,p);
+    bool failed;
+    auto a = lookup(path,p,failed);
     if (!a) return false;
     v = {p.raw,UINT64_MAX,a->generation,p.offset,p.stored,a->header.crc,0};
     return true;
@@ -529,11 +536,12 @@ bool list_dir(const std::string& dir, std::vector<std::string>* names) {
     return present || !found.empty();
 }
 
-std::unique_ptr<File> File::open_packed(const std::string& path) {
+std::unique_ptr<File> File::open_packed(const std::string& path, bool& failed) {
+    failed = false;
     FileVersion v;
     if (!mount_count.load(std::memory_order_acquire) || loose(path,v)) return {};
     MpkPayload payload;
-    auto archive = lookup(path,payload);
+    auto archive = lookup(path,payload,failed);
     if (!archive) return {};
     auto f = std::unique_ptr<File>(new File);
     f->archive_ = std::move(archive);
@@ -541,7 +549,12 @@ std::unique_ptr<File> File::open_packed(const std::string& path) {
     return f;
 }
 std::unique_ptr<File> File::open(const std::string& path, std::string* error) {
-    if (auto packed = open_packed(path)) return packed;
+    bool failed;
+    if (auto packed = open_packed(path,failed)) return packed;
+    if (failed) {
+        if (error) *error = "MPK2 directory read failed for " + path;
+        return {};
+    }
     auto f = std::unique_ptr<File>(new File);
     f->archive_ = std::make_shared<Archive>();
     if (!f->archive_->open(path)) {
@@ -585,7 +598,11 @@ size_t File::read(void* dst, size_t n) {
 bool File::read_at(uint64_t at, void* dst, size_t n) const {
     if (at > size() || n > size()-at || (!dst && n)) return false;
     if (!n) return true;
-    if (archive_->reader) return archive_->reader->read(payload_,at,static_cast<uint8_t*>(dst),n);
+    if (archive_->reader) {
+        if (archive_->reader->read(payload_,at,static_cast<uint8_t*>(dst),n)) return true;
+        errno = EIO;
+        return false;
+    }
     if (!payload_.codec) return archive_->read(payload_.offset+at,dst,n);
     auto& scratch = archive_->pool->slots;
     std::unique_lock<std::mutex> lock(scratch[0].lock,std::try_to_lock);
@@ -655,7 +672,9 @@ ssize_t read_file(void* cookie, char* dst, size_t n) {
 #endif
 
 FILE* open_stdio(const std::string& path) {
-    auto f = File::open_packed(path);
+    bool failed;
+    auto f = File::open_packed(path,failed);
+    if (failed) return nullptr;
     if (!f) return std::fopen(path.c_str(),"rb");
 #ifdef _WIN32
     return stdio_copy(*f);

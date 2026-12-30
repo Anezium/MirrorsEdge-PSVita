@@ -23,7 +23,8 @@ struct Mpk2Reader {
     explicit Mpk2Reader(const Source& main) : data(main) {}
     ~Mpk2Reader();
     bool mount(const uint8_t* header, uint64_t size, const std::string& path, bool& settings);
-    bool find(std::string_view key, MpkPayload& file) const;
+    enum class Lookup { Found, Missing, Error };
+    Lookup find(std::string_view key, MpkPayload& file) const;
     bool list(std::string_view dir, std::map<std::string, std::string>& names) const;
     bool slice(const MpkPayload& file, uint64_t at, uint64_t len, uint64_t& base) const;
     bool read(const MpkPayload& file, uint64_t at, uint8_t* dst, size_t n) const;

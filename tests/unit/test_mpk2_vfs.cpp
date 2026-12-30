@@ -3,6 +3,7 @@
 #include "core/vfs.h"
 #include <algorithm>
 #include <chrono>
+#include <cerrno>
 #include <cstring>
 #include <fstream>
 #include <random>
@@ -41,6 +42,30 @@ struct Fixture {
         fs::remove_all(dir);
     }
 };
+
+TEST(mpk2_vfs_card_error_masks_older_archive) {
+    Fixture t;
+    save(t.src / "same", Bytes(10, 1));
+    pack(t.archive, {t.src, {}});
+    auto newer = t.dir / "new.mpk2";
+    save(t.src / "same", Bytes(64, 2));
+    pack(newer, {t.src, {}});
+    CHECK(t.mount(t.archive) && t.mount(newer));
+    // The mount scan does not prime the directory LRU.
+    fs::resize_file(newer, headerSize);
+    uint64_t size = 123;
+    auto path = t.name("same");
+    CHECK(!stat_size(path, &size) && size == 123);
+    CHECK(!exists(path) && errno == EIO);
+    std::string error;
+    CHECK(!File::open(path, &error) && error.find("MPK2") != std::string::npos);
+    CHECK(!input(path));
+    FILE* fp = open_stdio(path);
+    CHECK(!fp);
+    if (fp) std::fclose(fp);
+    unmount_pack(newer.string());
+    CHECK(stat_size(path, &size) && size == 10);
+}
 
 // Compare the mounted view with a separate source tree. No source path is
 // visible below the mount root. The same check runs on a private cook when

@@ -326,13 +326,15 @@ bool Mpk2Reader::lower(std::string_view key, uint32_t& index) const {
     return true;
 }
 
-bool Mpk2Reader::find(std::string_view key, MpkPayload& out) const {
+Mpk2Reader::Lookup Mpk2Reader::find(std::string_view key, MpkPayload& out) const {
     uint32_t i;
     uint8_t row[fileSize];
     char folded[pathSize];
-    if (key.size() >= pathSize || !lower(key, i) || i == files || !record(i * fileSize, row, fileSize) ||
-        !key_of(row, folded) || key != folded)
-        return false;
+    if (key.size() >= pathSize) return Lookup::Missing;
+    if (!lower(key, i)) return Lookup::Error;
+    if (i == files) return Lookup::Missing;
+    if (!record(i * fileSize, row, fileSize) || !key_of(row, folded)) return Lookup::Error;
+    if (key != folded) return Lookup::Missing;
     // The existing version tuple uses offset/stored as the list identity.
     // MPK2 counts are 32-bit and must never pass through MpkPayload::count.
     out = {};
@@ -341,7 +343,8 @@ bool Mpk2Reader::find(std::string_view key, MpkPayload& out) const {
     out.stored = u32(row + file::count);
     out.raw = u64(row + file::bytes);
     out.flags = key.size() >= 4 && key.substr(key.size() - 4) == ".vap";
-    return out.first <= refs && out.stored <= refs - out.first && out.raw <= INT64_MAX;
+    return out.first <= refs && out.stored <= refs - out.first && out.raw <= INT64_MAX
+               ? Lookup::Found : Lookup::Error;
 }
 
 bool Mpk2Reader::list(std::string_view dir, std::map<std::string, std::string>& names) const {

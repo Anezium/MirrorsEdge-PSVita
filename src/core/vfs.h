@@ -86,7 +86,7 @@ public:
 private:
     File() = default;
     friend FILE* open_stdio(const std::string&);
-    static std::unique_ptr<File> open_packed(const std::string& path);
+    static std::unique_ptr<File> open_packed(const std::string& path, bool& failed);
     std::shared_ptr<Archive> archive_;
     MpkPayload payload_{};
     uint64_t cursor_ = 0;
