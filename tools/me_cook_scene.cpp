@@ -203,7 +203,9 @@ struct Cook {
     std::map<Object*, RenderMesh> meshes;
     std::map<Object*, MaterialInfo> materials;
     std::vector<float> emission;
-    std::map<std::tuple<Object*, bool, Object*, bool>, int> slots;
+    Object* sky_cube = nullptr;
+    std::map<Object*, graph::Program> programs;
+    std::map<std::tuple<Object*, bool, Object*, bool, bool, unsigned, const RenderMesh*, unsigned, unsigned>, int> slots;
     std::map<std::string, int> textures;
     std::map<Sha256Digest, int> texture_hashes;
     int texture_dedups = 0;
@@ -272,7 +274,7 @@ struct Cook {
 
     static Sha256Digest texture_digest(const TextureData& t) {
         Sha256 hash;
-        const uint8_t meta[2] = {uint8_t(t.format), uint8_t(t.srgb ? 1 : 0)};
+        const uint8_t meta[2] = {uint8_t(t.format), t.storage_flags()};
         hash.update(meta, sizeof meta);
         for (const auto& m : t.mips) {
             const uint32_t wh[2] = {uint32_t(m.width), uint32_t(m.height)};
@@ -299,6 +301,10 @@ struct Cook {
         auto t = source(obj, cap);
         if (ad.mask) t = bake_ad(ad, t, [&](Object* layer) { return source(layer, cap); });
         if (pack) pack_cutout(t, source(info.opacity_texture, cap), info.opacity_channel, info.opacity_clip);
+        return store(t, name, info, pack);
+    }
+
+    int store(const TextureData& t, const std::string& name, const MaterialInfo& info, bool pack) {
         const auto digest = texture_digest(t);
         if (auto hit = texture_hashes.find(digest); hit != texture_hashes.end()) {
             textures.emplace(name, hit->second);
@@ -354,20 +360,101 @@ struct Cook {
         return rule;
     }
 
-    int material(Object* obj, bool lit, Object* loi_actor, const RenderMesh* mesh) {
-        auto& info = look_of(obj);
+    bool picture(const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh,
+                 unsigned first, unsigned count, bool lit, bool shaded, bool loi,
+                 vita::SceneMaterial& mat, std::string& rule) {
+        const auto failure = [&](const std::string& why) {
+            rule = "fallback " + info.rule + " diagnostic=" + why;
+            return false;
+        };
+        if (!info.material) return failure("missing-material");
+        if (!p.complete() || (p.color < 0 && p.alpha < 0))
+            return failure(!p.error.empty() ? p.error : p.code.empty() ? "blend-not-compiled" : "no-colour-input");
+        if (p.emitter || (graph::streams(p,4) & graph::view_input))
+            return failure(p.emitter ? "runtime-emitter" : "runtime-view");
+        if (graph::direct_runner(info,p,mesh)) {
+            rule = "graph runner lighting" + p.trace;
+            return false;
+        }
+        if (p.color >= 0 && p.alpha < 0 && p.glow < 0 && info.blend == MaterialBlend::Opaque &&
+            graph::same_sample(info,p,mesh,p.color)) {
+            rule = "graph direct sample" + p.trace;
+            return false;
+        }
+        const int cap = is_backdrop_texture(info.texture,mat.name) ? max_backdrop : max_diffuse;
+        const bool room = !p.fades && (info.blend == MaterialBlend::Opaque || info.blend == MaterialBlend::Masked);
+        const auto headroom = !room ? graph::Headroom::None : lit ? graph::Headroom::Encoded : graph::Headroom::Linear;
+        auto out = graph::bake_section(info,p,[this](Object* tex, int size) { return source(tex,size); },
+                                       cap,mesh,first,count,graph::scalar(1),lit || loi,shaded,headroom);
+        if (!out.valid) return failure("unrepresentable-UV-or-value");
+        if (loi && out.image.mips.empty()) return failure("runner-solid-tint");
+        rule = "graph" + p.trace + " UV" + std::to_string(out.uv.channel);
+        if (out.averaged) rule += std::string(" diagnostic=averaged-") + out.averaged;
+        baked_uv.emplace(int(scene.materials.size()),out.uv);
+        if (p.glow >= 0) emission.back() = out.emission;
+        if (out.opacity) mat.flags |= vita::kMaterialConstantOpacity | (uint32_t(*out.opacity*255+.5f)<<8);
+        if (out.image.mips.empty()) {
+            mat.flags |= vita::SceneMaterial::kBaseTint;
+            std::copy_n(out.solid.begin(),3,mat.loi_color);
+            rule += " solid";
+        } else {
+            graph::describe_image(mat,out,rule);
+            mat.texture_index = store(out.image,"Graph-" + sha256_hex(texture_digest(out.image)) + ".vtex",info,false);
+        }
+        return true;
+    }
+
+    int material(Object* obj, bool lit, bool shaded, Object* loi_actor, const RenderMesh* mesh,
+                 unsigned first, unsigned count) {
+        const auto& info = look_of(obj);
         const bool multiplies = decals.drawing && info.blend == MaterialBlend::Modulate;
         // The blended pass pulls decals towards the eye and preserves the receiver's depth.
         const bool decal_pass = multiplies || (decals.drawing && (info.blend == MaterialBlend::Masked || info.blend == MaterialBlend::Opaque));
         const bool loi = loi_actor && info.has_loi_strength && info.has_loi_color;
         if (loi) ++loi_draws;
-        auto [it, fresh] = slots.emplace(std::make_tuple(obj, lit, loi ? loi_actor : nullptr, decal_pass), int(scene.materials.size()));
-        if (!fresh) return it->second;
         const auto ad = ad_material(info);
-        emission.push_back(ad.emission);
         vita::SceneMaterial mat;
         mat.name = obj ? obj->path() : "None";
-        if (mat.name == "M_Rooftops.M_C_RooftopsMat_01") {
+        const bool roof = mat.name == "M_Rooftops.M_C_RooftopsMat_01";
+        const bool special = roof || is_baked_dome(mat.name) || ad.mask || decals.drawing ||
+                             info.rule == "paired opacity/diffuse lerps (near cutout)";
+        auto [entry, added] = programs.try_emplace(special ? nullptr : obj);
+        auto& p = entry->second;
+        if (added && !special && obj) {
+            graph::Settings settings;
+            settings.load = [this](Object* tex) { return source(tex,64); };
+            settings.sky = sky_cube;
+            // Runner Vision supplies its own gain and changing light at draw time.
+            settings.highlight = !info.has_loi_strength;
+            p = graph::Compiler(obj,settings).compile(info.blend);
+            const bool view_opacity = info.blend == MaterialBlend::Translucent && p.alpha >= 0 &&
+                                      (p.code[p.alpha].streams & graph::view_input);
+            if (!p.complete() || view_opacity) {
+                settings.still = true;
+                auto still = graph::Compiler(obj,settings).compile(info.blend);
+                if (still.complete() && !(graph::streams(still,4) & graph::view_input)) {
+                    if (view_opacity) {
+                        // Only the colour is static. A single depth must not become a constant opacity.
+                        still.alpha = -1;
+                        still.trace += " diagnostic=runtime-view-opacity";
+                    } else {
+                        still.trace += " diagnostic=still-picture " + p.error;
+                    }
+                    p = std::move(still);
+                }
+            }
+        }
+        // A chart or a distance fade depends on the actual section, even for the same material.
+        const unsigned used = special ? 0 : graph::streams(p,graph::coordinate_count(mesh));
+        const bool section = !special && (p.fades || (used & graph::vertex_input) || (used & (used-1)));
+        auto key = std::make_tuple(obj,lit,loi ? loi_actor : nullptr,decal_pass,shaded && p.glow >= 0,
+                                   used,section ? mesh : nullptr,section ? first : 0,section ? count : 0);
+        auto [it, fresh] = slots.emplace(key,int(scene.materials.size()));
+        if (!fresh) return it->second;
+        emission.push_back(ad.emission);
+        std::string rule = info.rule;
+        bool compiled = false;
+        if (roof) {
             Object *dirt = nullptr, *mask = nullptr;
             if (!me_roof_inputs(info, dirt, mask)) throw std::runtime_error("unexpected PC roof graph");
             // Tutorial_p and Tutorial_Bac export the same material and
@@ -381,9 +468,8 @@ struct Cook {
                 scene.textures.push_back(filename);
             }
             mat.texture_index = id->second;
-            info.uv_channel = 1;
-            info.uv_scale[0] = info.uv_scale[1] = .125f;
-            info.rule = "UV1 lerp(DiffuseMap, Dirtmap, Dirtmap.a * (1-MaskDirt.g))";
+            baked_uv.emplace(it->second, MaterialCoordinates{1,.125f,.125f});
+            rule = "UV1 lerp(DiffuseMap, Dirtmap, Dirtmap.a * (1-MaskDirt.g))";
         } else if (is_baked_dome(mat.name)) {
             TextureData clouds;
             std::string why;
@@ -394,12 +480,14 @@ struct Cook {
             if (!write_vita_texture(sky, (dst / filename).string(), &why)) throw std::runtime_error(why);
             mat.texture_index = int(scene.textures.size());
             scene.textures.push_back(filename);
-            info.rule = "emissive cloud and dome vertex gradient";
+            rule = "emissive cloud and dome vertex gradient";
         } else if (multiplies) {
-            info.rule = decal_picture(obj, *mesh, mat);
+            rule = decal_picture(obj, *mesh, mat);
         } else {
-            mat.texture_index = texture(info, mat.name, ad);
-            if (ad.mask) info.rule = "UV1 billboard colour, dirt, metal and emissive";
+            if (!special) compiled = picture(info,p,mesh,first,count,lit,shaded,loi,mat,rule);
+            if (!compiled) mat.texture_index = texture(info, mat.name, ad);
+            if (decals.drawing) rule = "decal " + rule;
+            if (ad.mask) rule = "UV1 billboard colour, dirt, metal and emissive";
         }
         if (decal_pass && !multiplies) mat.flags |= vita::kMaterialTranslucent;
         if (info.two_sided) mat.flags |= vita::kMaterialTwoSided;
@@ -419,14 +507,16 @@ struct Cook {
         }
         if (!multiplies) {
             vita::apply_me_opacity(mat, obj);
+            const uint32_t gain = mat.flags & 0xff0000u;
             vita::apply_me_runner_lighting(mat, info);
-            if (!ad.mask) me::apply_diffuse_tint(mat, info);
+            if (compiled) mat.flags = (mat.flags & ~0xff0000u) | gain;
+            if (!compiled && !ad.mask) me::apply_diffuse_tint(mat, info);
         }
         const auto coordinates=baked_uv.find(it->second);
         const auto uv=coordinates==baked_uv.end() ? info.coordinates_for_mesh(mesh ? mesh->num_tex_coords : 0) : coordinates->second;
-        graph::surface_effect(mat,obj,uv,true,[this](Object* texture){ return source(texture,128); },info.rule);
+        graph::surface_effect(mat,obj,uv,true,[this](Object* texture){ return source(texture,128); },rule);
         manifest << mat.name << '\t' << mat.flags << '\t'
-                 << (mat.texture_index < 0 ? "-" : scene.textures[mat.texture_index]) << '\t' << info.rule << '\n';
+                 << (mat.texture_index < 0 ? "-" : scene.textures[mat.texture_index]) << '\t' << rule << '\n';
         scene.materials.push_back(std::move(mat));
         return it->second;
     }
@@ -442,7 +532,7 @@ struct Cook {
         draw.first_vertex = uint32_t(scene.vertices.size());
         draw.first_index = uint32_t(scene.indices.size());
         draw.index_count = count;
-        draw.material_index = material(mat, vertex, loi_actor, mesh);
+        draw.material_index = material(mat, vertex, light && light->type != MeLightMap::Type::None, loi_actor, mesh, first, count);
         const auto& info = materials.at(mat);
         const auto baked = baked_uv.find(draw.material_index);
         const auto coord = baked == baked_uv.end() ? info.coordinates_for_mesh(mesh ? mesh->num_tex_coords : 0) : baked->second;
@@ -710,7 +800,13 @@ int main(int argc, char** argv) try {
             for (auto* obj : runtime.linker.package_exports(n)) visit(obj);
         }
     };
-    each([&](auto* obj) { cook.decals.find(obj); });
+    each([&](auto* obj) {
+        if (obj && obj->cls && obj->cls->name == amr::names().make("WorldInfo") &&
+            obj->package->name() == "Tutorial_p")
+            cook.sky_cube = amr::apt::property(obj,"CubeMapOverride").object();
+        cook.decals.find(obj);
+    });
+    std::printf("sky cube %s\n", cook.sky_cube ? cook.sky_cube->path().c_str() : "none");
     each([&](auto* obj) { cook.collect(obj); });
     cook.finish();
     return 0;

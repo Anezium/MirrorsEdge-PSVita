@@ -159,5 +159,5 @@ Some reasons name a surface that is cooked, with a known loss:
 
 * A material the cook translates without complaint can still look wrong. The
   black windows of wave 2 had no diagnostic: `tools/image_check` finds those.
-* The tutorial cook (`me_cook_scene`) does not translate material graphs and
-  writes no reason, so its materials are never reported.
+* The tutorial cook (`me_cook_scene`) writes one row per material slot in
+  `materials.tsv`. Check the scene before ME-Setup removes the reports.

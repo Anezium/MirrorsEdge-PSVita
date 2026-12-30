@@ -2219,4 +2219,67 @@ void fade_mips(Object* material, MaterialBlend blend, float length, Result& out,
     }
 }
 
+// Both scene cookers evaluate the same program at the UV density of this section.
+template<class Load>
+Result bake_section(const MaterialInfo& info, const Program& p, Load load, int cap,
+                    const RenderMesh* mesh, unsigned first, unsigned count, Vec factor, bool encoded,
+                    bool shaded, Headroom headroom, float least_emission = 0, float surface_light = .5f,
+                    bool hardware_srgb = false) {
+    const auto run = [&](const graph::Program& program) {
+        return graph::bake(program,[&](Object* tex) { return load(tex,cap); },
+                           cap,mesh,first,count,factor,encoded,shaded,
+                           least_emission,surface_light,nullptr,headroom,p.film != nullptr,nullptr,-1,hardware_srgb);
+    };
+    auto out = run(p);
+    if (p.fades && mesh && out.valid)
+        graph::fade_mips(info.material,info.blend,graph::uv_length(*mesh,first,count,out.uv.channel)/out.uv.u,out,run);
+    return out;
+}
+
+inline bool direct_runner(const MaterialInfo& info, const Program& p, const RenderMesh* mesh) {
+    // The runner path already draws a plain texture, or a grey times it.
+    if (info.has_loi_strength && p.color >= 0 && p.glow < 0) {
+        const auto old = graph::coordinates(info,mesh);
+        auto plain = [&](int id) {
+            if (p.code[id].op == graph::Op::Mask && p.code[id].b == 7) id = p.code[id].a;
+            const auto& n = p.code[id];
+            if (n.op != graph::Op::Sample || p.textures[n.b] != info.texture) return false;
+            const auto& uv = p.code[n.a];
+            return uv.op == graph::Op::Coord && (mesh ? uv.a : 0) == old.channel && uv.value[0] == old.u && uv.value[1] == old.v;
+        };
+        const auto& root = p.code[p.color];
+        if (plain(p.color)) return true;
+        if (root.op == graph::Op::Multiply && me_runner_lighting(info).gain != 1.f &&
+            (plain(root.a) || plain(root.b))) return true;
+    }
+    return false;
+}
+
+inline bool same_sample(const MaterialInfo& info, const Program& p, const RenderMesh* mesh, int id) {
+    const unsigned channels = graph::coordinate_count(mesh);
+    const auto old = graph::coordinates(info,mesh);
+    if (p.code[id].op == graph::Op::Mask && p.code[id].b == 7) id = p.code[id].a;
+    const auto& n = p.code[id];
+    if (n.op != graph::Op::Sample || p.textures[n.b] != info.texture) return false;
+    const auto& uv = p.code[n.a];
+    return uv.op == graph::Op::Coord && unsigned(old.channel) < channels &&
+           old.channel == graph::stream(uv.a,channels) &&
+           old.u == uv.value[0] && old.v == uv.value[1];
+}
+
+inline void describe_image(vita::SceneMaterial& mat, const Result& out, std::string& rule) {
+    char light[48];
+    if (out.gain > 1) {
+        mat.flags = (mat.flags & ~0xff0000u) | uint32_t(out.gain*100+.5f)<<16;
+        std::snprintf(light,sizeof light," gain=%.2f",out.gain);
+        rule += light;
+    }
+    if (out.over > 0) {
+        std::snprintf(light,sizeof light," over-one=%.3f",out.over);
+        rule += light;
+    }
+    const bool bc3 = out.image.format == TextureFormat::DXT5;
+    rule += bc3 ? " BC3" : " BC1";
+}
+
 } // namespace amr::me::graph

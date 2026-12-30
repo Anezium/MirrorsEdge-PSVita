@@ -1296,6 +1296,120 @@ TEST(me_scene_stair_diffuse_matches_across_prologue_zones) {
     }
 }
 
+TEST(me_sp00_graph_materials_and_pillar_uv) {
+    using namespace amr;
+    const char* data = std::getenv("ME_DATA_ROOT");
+    const char* dir = std::getenv("ME_SCENE_DIR");
+    if (!data || !dir) { amrtest::skip("requires ME_DATA_ROOT and ME_SCENE_DIR"); return; }
+    const fs::path scene_dir(dir);
+    SceneData scene;
+    std::string error;
+    if (!load_scene_file((scene_dir / "SP00.vsc").string(), &scene, &error)) throw std::runtime_error(error);
+    std::ifstream manifest(scene_dir / "materials.tsv");
+    std::string row;
+    CHECK(bool(std::getline(manifest, row)));
+    size_t rows = 0, uncompiled = 0;
+    while (std::getline(manifest, row)) {
+        const auto& m = scene.materials.at(rows++);
+        CHECK(row.find(m.name + "\t") == 0);
+        if (!(m.flags & (kMaterialMasked | kMaterialTranslucent | kMaterialAdditive | kMaterialModulate)) &&
+            row.find("first texture sample") != std::string::npos) ++uncompiled;
+    }
+    CHECK_EQ(rows, scene.materials.size());
+    CHECK_EQ(uncompiled, 0u);
+
+    // Independent retail VTX1 exports, before graph evaluation and BC encoding.
+    struct Sample { unsigned draw; const char *name, *source; };
+    for (const Sample& s : {Sample{821,"M_BDR01_02","Tutorial_p-14133.vtex"},
+                            Sample{820,"M_BDR01_03","Tutorial_p-14135.vtex"},
+                            Sample{3056,"M_BDR05_01","Tutorial_Bac-5959.vtex"},
+                            Sample{3055,"M_BDR05_03","Tutorial_Bac-5962.vtex"},
+                            Sample{829,"M_BD_20_02","Tutorial_p-14127.vtex"}}) {
+        const auto& m = scene.materials.at(scene.draws.at(s.draw).material_index);
+        CHECK(m.name.substr(m.name.rfind('.') + 1) == s.name);
+        TextureData raw, cooked;
+        if (!read_vita_texture((fs::path(data) / "sp00-vtex" / s.source).string(), &raw, &error) ||
+            !read_vita_texture((scene_dir / scene.textures.at(m.texture_index)).string(), &cooked, &error))
+            throw std::runtime_error(error);
+        const auto& top = cooked.mips.at(0);
+        const auto src = std::find_if(raw.mips.begin(), raw.mips.end(), [&](const auto& mip) {
+            return mip.width == top.width && mip.height == top.height;
+        });
+        CHECK(src != raw.mips.end());
+        if (src == raw.mips.end()) continue;
+        std::vector<uint8_t> in, out;
+        if (!decode_texture_mip(*src, raw.format, &in, &error) ||
+            !decode_texture_mip(top, cooked.format, &out, &error)) throw std::runtime_error(error);
+        auto linear = [](uint8_t code) {
+            const double x = code / 255.;
+            return x <= .04045 ? x / 12.92 : std::pow((x + .055) / 1.055, 2.4);
+        };
+        double diff[3]{};
+        unsigned n = 0;
+        for (size_t i = 0; i < in.size(); i += 4) {
+            const double grey = .5 * (linear(in[i]) + linear(in[i+1]));
+            if (linear(in[i+2]) >= .05 || grey <= .2) continue;
+            ++n;
+            for (int c = 0; c < 3; ++c) {
+                const float v = xbox_gamma_to_linear_fast(out.at(i+c) / 255.f) * m.diffuse_gain();
+                diff[c] += std::abs(v * (m.has_base_tint() ? m.loi_color[c] : 1.f) - grey);
+            }
+        }
+        CHECK(n > 0);
+        for (double d : diff) CHECK(d <= .03 * n);
+        if (n) std::printf("%s paint %u MAE %.5f %.5f %.5f\n", s.name, n, diff[0]/n, diff[1]/n, diff[2]/n);
+    }
+
+    MeRuntime runtime;
+    if (!runtime.boot(data, "INT", [](const auto&) {}, MeRuntime::Use::OfflineCook))
+        throw std::runtime_error("tutorial boot");
+    auto& lk = runtime.linker;
+    auto* component = lk.find("Tutorial_p.TheWorld.PersistentLevel.StaticMeshActor_318.StaticMeshComponent_211",
+                              "StaticMeshComponent");
+    auto* asset = me::value<Object*>(component, "StaticMesh", PropKind::Object);
+    RenderMesh mesh;
+    if (!asset || !load_static_mesh(lk, asset, &mesh, &error)) throw std::runtime_error("pillar mesh " + error);
+    for (unsigned k : {820u,821u}) {
+        const auto& draw = scene.draws.at(k);
+        // emit packs each source vertex on first use, before flipping winding.
+        bool matches = false;
+        for (const auto& section : mesh.sections) {
+            if (section.index_count != draw.index_count) continue;
+            std::set<unsigned> seen;
+            bool same = true;
+            for (unsigned i = 0; i < section.index_count; ++i) {
+                const auto id = mesh.indices.at(section.first_index+i);
+                if (!seen.insert(id).second) continue;
+                const auto& v = scene.vertices.at(draw.first_vertex + seen.size()-1);
+                const auto uv = mesh.uv(id, 1);
+                same &= v.u == float_to_half(uv[0]) && v.v == float_to_half(uv[1]);
+            }
+            matches |= same && seen.size() == draw.vertex_count;
+        }
+        CHECK(matches);
+    }
+}
+
+TEST(me_sp00_graph_c36_flared_base) {
+    // me_path_view, lesson a002, 640x360. Interior of draw 829 below the windows.
+    const char* file = std::getenv("ME_SP00_C36_PPM");
+    if (!file) { amrtest::skip("requires ME_SP00_C36_PPM"); return; }
+    std::ifstream frame(file, std::ios::binary);
+    std::string header;
+    std::getline(frame, header);
+    CHECK(header == "P6 640 360 255");
+    std::vector<unsigned char> rgb(640*360*3);
+    if (!frame.read(reinterpret_cast<char*>(rgb.data()), rgb.size())) throw std::runtime_error("C36 frame");
+    int blue = 0, red = 0;
+    for (int y = 158; y < 186; ++y) for (int x = 8; x < 128; ++x) {
+        const int offset = 3*(y*640+x);
+        red += rgb[offset];
+        blue += rgb[offset+2];
+    }
+    CHECK(blue > red);
+}
+
+
 TEST(me_sp00_runner_lighting_excludes_the_plain_fence) {
     const char* dir = std::getenv("ME_SCENE_DIR");
     if (!dir) return;

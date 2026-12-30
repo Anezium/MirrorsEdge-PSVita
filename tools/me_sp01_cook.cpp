@@ -672,15 +672,9 @@ struct Cook {
                        const RenderMesh* mesh, unsigned first, unsigned count, graph::Vec factor, bool encoded, bool shaded,
                        graph::Headroom headroom = graph::Headroom::None, bool hardware_srgb = false) {
         const int cap = texture_limit(info,p,name);
-        const auto run = [&](const graph::Program& program) {
-            return graph::bake(program,[&](Object* tex) { return source(tex,cap); },
-                               cap,mesh,first,count,factor,encoded,shaded,
-                               least_emission,surface_light,nullptr,headroom,p.film != nullptr,nullptr,-1,hardware_srgb);
-        };
-        auto out = run(p);
-        if (p.fades && mesh && out.valid)
-            graph::fade_mips(info.material,info.blend,graph::uv_length(*mesh,first,count,out.uv.channel)/out.uv.u,out,run);
-        return out;
+        return graph::bake_section(info,p,[this](Object* tex, int size) { return source(tex,size); },
+                                   cap,mesh,first,count,factor,encoded,shaded,headroom,
+                                   least_emission,surface_light,hardware_srgb);
     }
 
     // The optional response to the eye. The VSC and all its vertex colours stay untouched.
@@ -945,36 +939,12 @@ struct Cook {
             rule += " diagnostic=cutout-by-texture-only";
             return false;
         }
-        // The runner path already draws a plain texture, or a grey times it.
-        if (info.has_loi_strength && p.color >= 0 && p.glow < 0) {
-            const auto old = graph::coordinates(info,mesh);
-            auto plain = [&](int id) {
-                if (p.code[id].op == graph::Op::Mask && p.code[id].b == 7) id = p.code[id].a;
-                const auto& n = p.code[id];
-                if (n.op != graph::Op::Sample || p.textures[n.b] != info.texture) return false;
-                const auto& uv = p.code[n.a];
-                return uv.op == graph::Op::Coord && (mesh ? uv.a : 0) == old.channel && uv.value[0] == old.u && uv.value[1] == old.v;
-            };
-            const auto& root = p.code[p.color];
-            if (plain(p.color)) return false;
-            if (root.op == graph::Op::Multiply && me_runner_lighting(info).gain != 1.f &&
-                (plain(root.a) || plain(root.b))) return false;
-        }
+        if (graph::direct_runner(info,p,mesh)) return false;
         const bool vertex_lit = mat.flags & vita::kMaterialVertexLight;
         graph::Vec factor = graph::scalar(1);
         if (p.color >= 0 && p.alpha < 0 && p.glow < 0 && info.blend == MaterialBlend::Opaque) {
             const auto& root = p.code[p.color];
-            const unsigned channels = graph::coordinate_count(mesh);
-            const auto old = graph::coordinates(info,mesh);
-            auto same_sample = [&](int id) {
-                if (p.code[id].op == graph::Op::Mask && p.code[id].b == 7) id = p.code[id].a;
-                const auto& n = p.code[id];
-                if (n.op != graph::Op::Sample || p.textures[n.b] != info.texture) return false;
-                const auto& uv = p.code[n.a];
-                return uv.op == graph::Op::Coord && unsigned(old.channel) < channels &&
-                       old.channel == graph::stream(uv.a,channels) &&
-                       old.u == uv.value[0] && old.v == uv.value[1];
-            };
+            const auto same_sample = [&](int id) { return graph::same_sample(info,p,mesh,id); };
             if (same_sample(p.color)) return false;
             auto tinted = mat;
             tinted.texture_index = info.texture ? 0 : -1;
@@ -1076,18 +1046,8 @@ struct Cook {
                 mat.flags |= vita::SceneMaterial::kBaseTint;
                 std::copy_n(factor.begin(),3,mat.loi_color);
             }
-            char light[48];
-            if (out.gain > 1) {
-                mat.flags = (mat.flags & ~0xff0000u) | uint32_t(out.gain*100+.5f)<<16;
-                std::snprintf(light,sizeof light," gain=%.2f",out.gain);
-                rule += light;
-            }
-            if (out.over > 0) {
-                std::snprintf(light,sizeof light," over-one=%.3f",out.over);
-                rule += light;
-            }
+            graph::describe_image(mat,out,rule);
             const bool bc3 = out.image.format == TextureFormat::DXT5;
-            rule += bc3 ? " BC3" : " BC1";
             auto name = "Graph-" + sha256_hex(texture_digest(out.image)) + ".vtex";
             mat.texture_index = store(out.image,name,info,false);
             ++baked;
