@@ -3,8 +3,8 @@ title: Keep water samplers local to each scene and apply Matinee opacity to both
 kind: rule
 scope: game
 status: host-proven
-commits: [fd2c21c5, 6d0dbb5b, 4b0efc459]
-files: [src/vita/level_resident.cpp, src/vita/me_scene_material.h, src/vita/render.cpp, src/vita/render.h, src/vita/render_surfaces.cpp, src/vita/scene_app.cpp, src/vita/scene_batch.cpp, src/vita/scene_batch.h, src/vita/scene_file.cpp, src/vita/scene_file.h, src/vita/scene_materials.h, src/vita/surface_effect.h, src/vita/water_sheet.h, tools/me_image_check.h, tools/me_material_states.h, tools/me_path_view.h, tools/me_sp01_cook.cpp, tools/me_water_sheet.h, tools/scene_chunk_cook.h, shaders/tex_water_v.cg, shaders/tex_water_f.cg, shaders/tex_water_distort_f.cg, tests/unit/test_me_opacity_track.cpp, tests/unit/test_shader_stage.cpp, tests/tool/test_release_complete.py, tools/deploy/recipes/chapter-cook.sh, tests/unit/test_scene_chunk_cook.cpp]
+commits: [fd2c21c5, 6d0dbb5b, 4b0efc459, 0db6ef7a2]
+files: [tests/tool/test_water_transfer.py, src/vita/level_resident.cpp, src/vita/me_scene_material.h, src/vita/render.cpp, src/vita/render.h, src/vita/render_surfaces.cpp, src/vita/scene_app.cpp, src/vita/scene_batch.cpp, src/vita/scene_batch.h, src/vita/scene_file.cpp, src/vita/scene_file.h, src/vita/scene_materials.h, src/vita/surface_effect.h, src/vita/water_sheet.h, tools/me_image_check.h, tools/me_material_states.h, tools/me_path_view.h, tools/me_sp01_cook.cpp, tools/me_water_sheet.h, tools/scene_chunk_cook.h, shaders/tex_water_v.cg, shaders/tex_water_f.cg, shaders/tex_water_distort_f.cg, tests/unit/test_me_opacity_track.cpp, tests/unit/test_shader_stage.cpp, tests/tool/test_release_complete.py, tools/deploy/recipes/chapter-cook.sh, tests/unit/test_scene_chunk_cook.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -32,6 +32,10 @@ the water programs and the two targets of the distortion. `moving_surfaces.flag`
 materials: the card needs neither for water. The colour is always drawn. Only `water_bend.flag` requests the two extra scenes. A legacy `water_bend_off.flag` takes precedence. Without memory for the targets the water has its colour and bends nothing. Before,
 a level with water was refused on a card without both files.
 
+The two water passes set BGR gamma on local GXM descriptors. They share the original BC1 blocks.
+The colour fragment has 49 primary and 3 secondary instructions, distortion has 33 and 4.
+Both programs require the new binding loop. The other materials retain their own transfer.
+
 ## Why it is safe
 
 `map_water` copies the sheet before changing indices. Other levels retain the source indices, repeated images
@@ -55,6 +59,8 @@ explicit SMPs. Distortion still reads the original UV pair and its own four pann
 The colour pass blends in units of 1/1023 and uses half precision only for encoding.
 The host test compares quantized framebuffer values on synthetic repeating ramps.
 It cannot measure hardware filtering, derivative precision or mip selection.
+
+The descriptor test runs both binding loops with aliased sampler IDs.
 
 ## Limits and reuse
 
