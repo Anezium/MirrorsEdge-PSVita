@@ -1,0 +1,389 @@
+#include "test.h"
+#include "../../tools/mpk2.h"
+#include "core/lz_block.h"
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <fstream>
+#include <random>
+
+namespace {
+using namespace amr::mpk2;
+using Bytes = std::vector<uint8_t>;
+
+void write(const fs::path& path, const Bytes& b) {
+    std::ofstream out(path, std::ios::binary);
+    if (!b.empty()) out.write(reinterpret_cast<const char*>(b.data()), b.size());
+    CHECK(out.good());
+}
+Bytes read(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    CHECK(in.good());
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+template <class F> bool rejects(F run) {
+    try {
+        run();
+    } catch (const std::exception&) {
+        return true;
+    }
+    return false;
+}
+struct Fixture {
+    fs::path dir = fs::temp_directory_path() /
+                   ("mpk2-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::path root = dir / "src", archive = dir / "out.mpk2";
+    Options options{root, {}, Chapter, true};
+    Fixture() {
+        if (!fs::create_directories(root)) throw std::runtime_error("temp");
+    }
+    ~Fixture() { fs::remove_all(dir); }
+};
+void word(Bytes& b, size_t at, uint32_t v) { put32(b.data() + at, v); }
+
+Bytes amb(uint8_t tag) {
+    Bytes b(260);
+    std::memcpy(b.data(), "AMB1", 4);
+    word(b, 4, 3);
+    b[8] = tag;
+    word(b, 144, 3);
+    word(b, 148, 2);
+    word(b, 152, 260);
+    word(b, 156, 268);
+    for (unsigned i = 0; i < 3; ++i) {
+        size_t at = 176 + 20 * i;
+        word(b, at + 12, i);
+        word(b, at + 16, 260 + 4 * i);
+        if (i == 2) break;
+        word(b, at, 4);
+        word(b, at + 4, 1);
+        word(b, at + 8, 4);
+        word(b, 236 + 12 * i, 4);
+        word(b, 240 + 12 * i, 4);
+        b.insert(b.end(), 4, i ? tag : 7);
+        word(b, 244 + 12 * i, crc32(b.data() + 260 + 4 * i, 4));
+    }
+    word(b, 172, crc32(b.data(), 260));
+    return b;
+}
+Bytes alc(uint8_t transform) {
+    // Key, Front, two meshes, one sum, instance, TLAS, order, ranks.
+    constexpr unsigned small = 176 + 80 + 8 + 128 + 28 + 4 + 8;
+    constexpr unsigned front = small + 76 + 44;
+    Bytes b(front + 4204);
+    std::memcpy(b.data(), "ALC3", 4);
+    word(b, 4, 7);
+    word(b, 8, uint32_t(b.size()));
+    word(b, 12, 8);
+    word(b, 16, 350);
+    word(b, 20, 2);
+    word(b, 28, 3);
+    word(b, 136, 2);
+    word(b, 140, 2);
+    word(b, 144, 2);
+    word(b, 148, 1);
+    word(b, 152, 1);
+    word(b, 168, front);
+    word(b, 172, 1);
+    for (unsigned i = 0; i < 2; ++i) {
+        size_t at = 176 + 40 * i;
+        word(b, at + 16, i * 3);
+        word(b, at + 20, i ? 347 : 3);
+        word(b, at + 24, i);
+        word(b, at + 28, 1);
+        word(b, at + 32, i);
+        word(b, at + 36, 1);
+    }
+    b[264 + 24] = transform;
+    b[small] = 123;
+    b[front] = 234;
+    return b;
+}
+Bytes vap(uint8_t gain) {
+    constexpr uint32_t size = 260 * 300;
+    Bytes index(8);
+    word(index, 0, 3);
+    word(index, 4, 1);
+    for (unsigned i = 0; i < 4; ++i) {
+        const size_t at = index.size();
+        index.resize(at + 7 + (i == 3 ? 8 : 40));
+        word(index, at, 3);
+        index[at + 4] = 'a';
+        index[at + 5] = '|';
+        index[at + 6] = uint8_t('a' + i);
+        if (i == 3) {
+            word(index, at + 7, 1);
+            break;
+        }
+        word(index, at + 7, i == 1 ? size : 0);
+        word(index, at + 11, size);
+        word(index, at + 19, 22050);
+        word(index, at + 23, 1);
+        word(index, at + 27, 300 * 512);
+        word(index, at + 39, 0x3f800000 + gain);
+        word(index, at + 43, 0x3f800000);
+    }
+    Bytes packed, b(20);
+    CHECK(amr::lz4_block_encode(index.data(), index.size(), &packed));
+    std::memcpy(b.data(), "VAP1", 4);
+    word(b, 4, uint32_t(packed.size()));
+    word(b, 8, 2 * size);
+    word(b, 12, crc32(index.data(), index.size()));
+    word(b, 16, uint32_t(index.size()));
+    b.insert(b.end(), packed.begin(), packed.end());
+    b.insert(b.end(), size, 90);
+    b.insert(b.end(), size, gain);
+    return b;
+}
+
+TEST(mpk2_bucket_compares_bytes) {
+    Candidates c;
+    const amr::Sha256Digest collision{};
+    CHECK_EQ(c.intern(collision, 0, [](unsigned) { return false; }), 0u);
+    CHECK_EQ(c.intern(collision, 1, [](unsigned) { return false; }), 1u);
+    CHECK_EQ(c.intern(collision, 2, [](unsigned i) { return i == 1; }), 1u);
+    CHECK_EQ(c.intern(collision, 2, [](unsigned i) { return i == 0; }), 0u);
+}
+TEST(mpk2_lossless_units_and_boundaries) {
+    Fixture t;
+    for (unsigned i = 1; i <= 2; ++i) {
+        std::string name = std::to_string(i);
+        write(t.root / (name + ".amb"), amb(i));
+        write(t.root / (name + ".alc"), alc(i));
+        write(t.root / (name + ".vap"), vap(i));
+    }
+    write(t.root / "film.MP4", {1});
+    write(t.root / "empty", {});
+    write(t.root / "one", {255});
+    write(t.root / "compress", Bytes(65536, 12));
+    fs::create_directory(t.root / "sub");
+    for (unsigned seed : {137u, 11971u, 33123u}) {
+        std::mt19937 gen(seed);
+        Bytes data(65537 + seed % 3);
+        for (auto& b : data) b = uint8_t(gen());
+        write(t.root / std::to_string(seed), data);
+        write(t.root / "sub" / std::to_string(seed), data);
+    }
+    pack(t.archive, t.options);
+    CHECK(rejects([&] { pack(t.archive, t.options); }));
+    auto s = verify(t.archive, t.options);
+    CHECK_EQ(s.files, 15u);
+    CHECK_EQ(s.aliases, 3u);
+    CHECK_EQ(s.reused[Amb], 1u);
+    CHECK_EQ(s.saved[Amb], 4u);
+    CHECK_EQ(s.reused[Mesh], 2u);
+    CHECK_EQ(s.saved[Mesh], 4280u);
+    CHECK_EQ(s.reused[Wave], 1u);
+    CHECK_EQ(s.waves, 6u);
+    CHECK_EQ(s.saved[Wave], 78000u);
+    CHECK_EQ(s.lz4, 1u);
+    auto dest = t.dir / "out";
+    verify(t.archive, {}, dest);
+    CHECK(!fs::exists(dest / "film.MP4"));
+    CHECK(rejects([&] { verify(t.archive, {}, dest); }));
+    for (const auto& entry : fs::recursive_directory_iterator(t.root))
+        if (entry.is_regular_file() && entry.path().extension() != ".MP4")
+            CHECK(read(entry.path()) == read(dest / entry.path().lexically_relative(t.root)));
+    write(t.root / "one", {254});
+    CHECK(rejects([&] { verify(t.archive, t.options); }));
+    write(t.root / "extra", {});
+    CHECK(rejects([&] { verify(t.archive, t.options); }));
+    auto b = read(t.archive);
+    size_t off = size_t(u64(b.data() + 24)) + fileSize * s.files + refSize * s.refs;
+    unsigned waves = 0;
+    for (size_t i = 0; i < s.extents; ++i, off += extentSize) {
+        const auto* e = b.data() + off;
+        auto kind = u32(e + 20);
+        size_t at = size_t(u64(e));
+        if (kind == Wave) {
+            ++waves;
+            CHECK_EQ(u32(e + 8), 78000u);
+            CHECK_EQ(u32(e + 12), 78000u);
+            CHECK(std::all_of(b.begin() + at, b.begin() + at + 78000, [&](uint8_t v) { return v == b[at]; }));
+        }
+        if (kind == Wave || kind == Amb || kind == Mesh || kind == Lz4) {
+            b[at] ^= 1;
+            write(t.archive, b);
+            CHECK(rejects([&] { verify(t.archive); }));
+            b[at] ^= 1;
+        }
+    }
+    CHECK_EQ(waves, 3u);
+}
+
+void seal(Bytes& b) {
+    auto offset = size_t(u64(b.data() + 24));
+    word(b, 48, crc32(b.data() + offset, b.size() - offset));
+    word(b, 52, 0);
+    word(b, 52, crc32(b.data(), 64));
+}
+TEST(mpk2_rejects_bad_directory_even_with_repaired_crc) {
+    Fixture t;
+    write(t.root / "a", {1, 2, 3});
+    write(t.root / "b", {4, 5, 6});
+    pack(t.archive, t.options);
+    auto good = read(t.archive);
+    size_t d = size_t(u64(good.data() + 24)), r = d + 2 * fileSize, e = r + 2 * refSize;
+    auto bad = [&](Bytes b, bool repair = true) {
+        if (repair) seal(b);
+        write(t.archive, b);
+        CHECK(rejects([&] { verify(t.archive); }));
+    };
+    for (size_t n : {size_t(0), size_t(63), d, good.size() - 1}) bad(Bytes(good.begin(), good.begin() + n), false);
+    auto b = good;
+    b[3] = '1';
+    bad(b);
+    b = good;
+    b[4]++;
+    bad(b);
+    b = good;
+    b[52] ^= 1;
+    bad(b, false);
+    b = good;
+    b[d] ^= 1;
+    bad(b, false);
+    b = good;
+    b[d + 272] ^= 1;
+    bad(b);
+    b = good;
+    b[d + fileSize] = 'A';
+    bad(b);
+    b = good;
+    b[d] = '.';
+    bad(b);
+    b = good;
+    b[e + 16] ^= 1;
+    bad(b);
+    b = good;
+    put64(b.data() + e, UINT64_MAX);
+    bad(b);
+    b = good;
+    put64(b.data() + e + extentSize, 64);
+    bad(b);
+    b = good;
+    put64(b.data() + r, UINT64_MAX);
+    bad(b);
+    b = good;
+    word(b, r + 8, UINT32_MAX);
+    bad(b);
+    b = good;
+    word(b, d + 264, UINT32_MAX);
+    bad(b);
+    b = good;
+    word(b, e + 12, UINT32_MAX);
+    bad(b);
+    b = good;
+    word(b, 12, UINT32_MAX);
+    bad(b);
+    b = good;
+    b[67] = 1;
+    bad(b);
+    b = good;
+    b.push_back(0);
+    bad(b);
+    b = good;
+    put64(b.data() + 24, UINT64_MAX);
+    word(b, 52, 0);
+    word(b, 52, crc32(b.data(), 64));
+    bad(b, false);
+}
+TEST(mpk2_wave_split_with_valid_checksums) {
+    Fixture t;
+    write(t.root / "bank.vap", vap(1));
+    pack(t.archive, t.options);
+    auto b = read(t.archive);
+    size_t d = size_t(u64(b.data() + 24)), r = d + fileSize;
+    CHECK_EQ(u32(b.data() + 12), 3u);
+    CHECK_EQ(u32(b.data() + 16), 3u);
+    // Split the last raw wave on an aligned byte. Payload, logical SHA,
+    // sizes and both CRCs stay correct. The bank's index must veto this.
+    const size_t last = r + 3 * refSize + 2 * extentSize;
+    const auto at = size_t(u64(b.data() + last));
+    const auto start = u64(b.data() + r + 2 * refSize);
+    const uint32_t first = 65536, second = 78000 - first;
+    b.insert(b.begin() + r + 3 * refSize, refSize, 0);
+    b.resize(b.size() + extentSize);
+    word(b, 12, 4);
+    word(b, 16, 4);
+    put64(b.data() + 32, b.size());
+    word(b, d + 268, 4);
+    word(b, r + 2 * refSize + 12, first);
+    put64(b.data() + r + 3 * refSize, start + first);
+    word(b, r + 3 * refSize + 8, 3);
+    word(b, r + 3 * refSize + 12, second);
+    size_t a = last + refSize, z = a + extentSize;
+    word(b, a + 8, first);
+    word(b, a + 12, first);
+    word(b, a + 16, crc32(b.data() + at, first));
+    put64(b.data() + z, at + first);
+    word(b, z + 8, second);
+    word(b, z + 12, second);
+    word(b, z + 16, crc32(b.data() + at + first, second));
+    word(b, z + 20, Wave);
+    seal(b);
+    write(t.archive, b);
+    bool rejected = false;
+    try {
+        verify(t.archive);
+    } catch (const std::runtime_error& error) {
+        rejected = std::string(error.what()) == "unit count";
+    }
+    CHECK(rejected);
+}
+TEST(mpk2_empty_archive_known_sha_and_off_place) {
+    Fixture t;
+    CHECK(rejects([&] { pack(t.root / "self", t.options); }));
+    pack(t.archive, t.options);
+    CHECK_EQ(verify(t.archive, t.options).packed, 64u);
+    fs::remove(t.archive);
+    write(t.root / "a", {'a', 'b', 'c'});
+    write(t.root / "zero", {});
+    write(t.root / "zero2", {});
+    pack(t.archive, t.options);
+    CHECK_EQ(verify(t.archive).aliases, 1u);
+    auto b = read(t.archive);
+    auto d = size_t(u64(b.data() + 24));
+    constexpr uint8_t abc[] = {0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40,
+                               0xde, 0x5d, 0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17,
+                               0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad};
+    CHECK(!std::memcmp(b.data() + d + 272, abc, 32));
+    CHECK_EQ(crc32(reinterpret_cast<const uint8_t*>("123456789"), 9), 0xcbf43926u);
+    b[64] ^= 1;
+    word(b, d + 3 * fileSize + refSize + 16, crc32(b.data() + 64, 3));
+    seal(b);
+    write(t.archive, b);
+    CHECK(rejects([&] { verify(t.archive, {}, t.dir / "bad"); }));
+    CHECK(!fs::exists(t.dir / "bad"));
+}
+
+TEST(mpk2_paths_and_invalid_units) {
+    Fixture t;
+    CHECK(key("SUB\\FiLe") == key("sub/file"));
+    for (auto path : {"../bad", "/abs", "a//b", "a:b", "CON", "x/./y", "foo.", "a/..", "dir/ "})
+        CHECK(rejects([&] { key(path); }));
+    fs::create_directory(t.root / "sub");
+    write(t.root / "sub/file", {42});
+    t.options.list = t.dir / "list";
+    std::ofstream(t.options.list) << "sub/file\nSUB\\FILE\n";
+    CHECK(rejects([&] { pack(t.archive, t.options); }));
+    t.options.list.clear();
+    auto invalid = amb(1);
+    word(invalid, 192, 261);
+    word(invalid, 172, 0);
+    word(invalid, 172, crc32(invalid.data(), 260));
+    write(t.root / "section.amb", invalid);
+    CHECK(rejects([&] { pack(t.archive, t.options); }));
+    fs::remove(t.root / "section.amb");
+    if (fs::exists(t.archive)) fs::remove(t.archive);
+    for (auto suffix : {"amb", "alc", "vap"}) {
+        auto path = t.root / suffix;
+        path += std::string(".") + suffix;
+        auto data = suffix[1] == 'm' ? amb(1) : suffix[1] == 'l' ? alc(1) : vap(1);
+        data.pop_back();
+        write(path, data);
+        CHECK(rejects([&] { pack(t.archive, t.options); }));
+        CHECK(!fs::exists(t.archive));
+        fs::remove(path);
+    }
+}
+} // namespace
