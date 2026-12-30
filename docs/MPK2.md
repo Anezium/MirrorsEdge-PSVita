@@ -1,6 +1,6 @@
-# MPK2 v2 · offline storage
+# MPK2 v2 · storage and runtime reader
 
-MPK2 is a separate host format. The existing MPK1 tools, mounts and loose readers remain unchanged. No game code mounts MPK2 in this revision. An archive contains one independently verifiable partition. Sharing is global within that archive, including across chapter and language directories in its input. There are no references to other archives.
+The host tool writes MPK2. The host and Vita VFS accept MPK1 and MPK2 through the same mount API. An archive contains one independently verifiable partition. Sharing is global within that archive, including across chapter and language directories in its input. There are no references to other archives.
 
 ## Host commands
 
@@ -48,10 +48,27 @@ All kinds except 1 have equal decoded and stored lengths. SHA-256 selects whole-
 
 The packer and verifier share the layout parser. Tests independently check the on-disk starts, lengths and kinds against fixed AMB, ALC and VAP fixture boundaries. The verifier reads the reconstructed AMB, ALC and VAP metadata and checks the expected unit boundaries and kinds against the references. This includes every VAP wave record, even when several keys name the same interval. A split wave fails even with valid CRCs and an unchanged logical digest. These are storage checks. Internal game semantics and source authenticity require the cook checks and a trusted manifest. No UPK bytes are stripped or rewritten.
 
-## Lot C reader budget
+## Lot C runtime reader
 
-A possible mount plan preopens common, current chapter, language and an audio handle, with four slots for movies, base or transitions. Keep a single shared pool of 96 directory pages of 16 KiB (1,572,864 bytes) plus fixed tags, mount headers and record scratch below 2 MiB. Stream the directory CRC at install or mount. Binary search file keys and the selected file's reference starts. Both File (304 bytes) and Extent (32 bytes) can straddle 16 KiB pages. The extent array starts at D + 304F + 16R, guaranteed only 16-byte alignment. A 16-byte Reference cannot straddle a page. A crossing record needs at most two pinned pages and a 304-byte scratch record. Resolve the physical ID directly. Preallocate decode buffers and file views separately, before the game loop. Use positional reads, hold pins through completion and reserve independent audio I/O. For kind 5 a single physical base plus the intra-wave offset serves the entire stream without a block decoder.
+Call `amr::vfs::mount_pack(archive, root, &error)` for each partition. The first four bytes select the reader. As with MPK1, loose files win, then the most recently added matching mount wins. Replacing a path keeps its priority. Keys use ASCII case and separator folding. Directory listings merge immediate children and preserve the winning spelling. Settings mounts advance the configuration generation. An open view keeps the original descriptor and generation alive after detach.
 
-The combined host archive averaged 20 physical runs per ALC file (p90 66, maximum 215). For Lot C, gather a bounded window of references into a preallocated queue, retain each logical destination, sort by physical offset and combine adjacent reads. Scatter completed ranges into their logical positions, reuse the queue for the next window and keep the audio handle independent. Measure read count, bytes, latency percentiles and audio underruns against sequential logical reads on real hardware before choosing the window size.
+The runtime checks header fields, exact 64-bit bounds and header CRC before reserving a reader. One forward scan through a 16 KiB buffer checks directory CRC, path syntax and strict order, reference ranges, logical total, physical placement, kinds and codec sizes. On access, the reader checks the selected logical interval and matching decoded size again. LZ4 blocks are CRC-checked before decoding. Direct partial reads do not hash entire raw units. Keep the installation checks above for all payload CRCs, padding, alias and unit semantics, path conflicts, logical hashes and authenticity.
 
-These are design budgets for a future runtime. The host verifier materializes the bounded directory and streams payloads in 64 KiB chunks. VAP index buffers are capped at 4 MiB each. Split deployment inputs to fit filesystem and reader limits. The format does not automatically shard archives or provide cross-archive deduplication.
+### Memory and I/O
+
+- One shared LRU holds 96 pages of 16 KiB (1,572,864 bytes) relative to D. A File can cross a page. An Extent can start 16 bytes before the end because its array starts at D + 304F + 16R. A Reference fits in one page. The reader copies one fragment at a time into a record of at most 304 bytes. No pin survives the copy. A filling page is reserved while its positional I/O runs outside the tag lock.
+- The budget also includes the scan buffer, fixed tags, three 128 KiB workspaces with 32 ranges each, eight reader slots and allowances for mount headers, paths and scratch. A compile-time assertion bounds the sum below 2 MiB. The first mount allocates the pool. The last reader releases it. Detached views still occupy slots. Keep archive and root paths within 1,024 bytes each. Leave a free slot for replacement. Caller buffers, open file views, listing results, stream adapters and legacy MPK1 storage are separate.
+- A lower bound on file keys starts a lookup or a prefix scan. A binary search on logical starts selects the first reference for a read. Further references advance sequentially. The reader sorts windows of up to 32 direct ranges by physical offset, coalesces overlaps, adjacent ranges and gaps of at most 15 bytes within 128 KiB, then scatters into logical order. Larger single ranges go directly to the destination. A workspace reuses its last decoded 64 KiB LZ4 block until displaced.
+- Each archive uses one descriptor plus a second descriptor when waves are present. VAP banks use the independent descriptor for page misses and payloads and have a separate workspace for multi-range reads. A single wave read bypasses the gather and decode locks. Vita uses `sceIoPread`, POSIX uses `pread`, and Windows serializes seek/read separately per descriptor. No payload read opens a file or allocates a buffer.
+- Use `File::physical_slice(offset, length, &path, &base)` for a nonempty interval in one uncompressed extent, including a complete kind 5 wave or a subrange. `File::backing_slice` covers a whole direct file. Hold the view and keep the installed archive immutable while using physical offsets. The audio bank reads through `File::read_at`. The Windows stdio adapter materializes a seekable delete-on-close temporary because UCRT lacks cookie streams. On Vita and POSIX this adapter remains a callback stream.
+
+### Tests and measurement
+
+Build the host target `mpk2_vfs_tests` with `AMR_TEST_SWITCHES` enabled and run both checks.
+
+```sh
+mpk2_vfs_tests --no-skip
+amr_unit_tests --no-skip mpk2_vfs_
+```
+
+Test switches expose cumulative payload requests, logical extents, page hits and misses, and the budget in bytes. Payload requests exclude directory traffic. The combined host archive from Lot B averaged 20 physical runs per ALC file (p90 66, maximum 215). The 32-range window is provisional. Lot G must measure read counts, bytes, latency percentiles and audio underruns against sequential reads in an ABBA run on a real Vita. Host byte parity alone gives no console performance verdict.
