@@ -17,11 +17,12 @@ struct Options {
     // Optional candidate key projection for collision tests. The on-disk
     // digest and the byte comparisons always use the original data.
     std::function<Sha256Digest(const Sha256Digest&)> candidateKey{};
+    bool transpose = false, zstdCold = false;
 };
 struct Stats {
     uint64_t logical = 0, packed = 0, index = 0, files = 0, aliases = 0, aliasBytes = 0;
     uint64_t refs = 0, extents = 0, waves = 0, lz4 = 0;
-    uint64_t units[6]{}, reused[6]{}, saved[6]{};
+    uint64_t units[KindCount]{}, reused[KindCount]{}, saved[KindCount]{};
 };
 void pack(const fs::path& output, const Options& options);
 Stats verify(const fs::path& archive, const Options& source = {}, const fs::path& extract = {});

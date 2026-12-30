@@ -120,6 +120,8 @@ TEST(mpk2_vfs_source_parity) {
             alcRefs += mpk2_logical_extents() - refs;
         }
         std::ifstream in(src, std::ios::binary);
+        amr::Sha256 expected, sequential, fragmented;
+        sequential.update(full.data(), full.size());
         for (size_t at = 0; at < full.size();) {
             const size_t want = 1 + rng() % fragment.size();
             const auto part = want < full.size() - at ? want : full.size() - at;
@@ -131,9 +133,12 @@ TEST(mpk2_vfs_source_parity) {
                 CHECK(false);
                 return;
             }
+            expected.update(original.data(), part);
+            fragmented.update(fragment.data(), part);
             at += part;
             ++pieces;
         }
+        CHECK(expected.digest() == sequential.digest() && expected.digest() == fragmented.digest());
         compared += n;
     }
     for (const auto& dirNames : dirs) {
@@ -209,6 +214,102 @@ struct Image {
 
 std::string numbered(unsigned i) { return "Data/Item" + std::to_string(10000 + i); }
 
+TEST(mpk2_vfs_legacy_graphics) {
+    // Pre-extension v2 treats even recognized graphics as ordinary blocks.
+    Fixture t;
+    Image image;
+    image.entry("old.vsc", {image.add(Raw, 96, 0)});
+    auto b = image.finish();
+    std::memcpy(&b[64], "VSC1", 4);
+    put32(&b[68], (96 << 16) | 3);
+    const auto d = size_t(u64(&b[24]));
+    amr::Sha256 hash;
+    hash.update(&b[64], 96);
+    std::memcpy(&b[d + file::sha], hash.digest().data(), 32);
+    put32(&b[d + fileSize + refSize + extent::crc], crc32(&b[64], 96));
+    seal(b);
+    save(t.archive, b);
+    CHECK(verify(t.archive).files == 1 && t.mount(t.archive));
+    auto f = File::open(t.name("old.vsc"));
+    Bytes got(96);
+    CHECK(f && f->read_at(0, got.data(), got.size()) && !std::memcmp(&b[64], got.data(), 96));
+}
+
+TEST(mpk2_vfs_extended_codecs) {
+    Fixture t;
+    Bytes tex(40 + blockSize * 2 + 119);
+    std::memcpy(tex.data(), "VTX1", 4);
+    tex[4] = tex[12] = 1;
+    tex[6] = 8;
+    put32(&tex[24], 40);
+    put32(&tex[28], uint32_t(tex.size() - 40));
+    put32(&tex[32], 0x10001);
+    std::mt19937 rng(719153);
+    for (size_t i = 40; i < tex.size(); ++i)
+        tex[i] = i % 4 < 2 ? uint8_t(rng()) : i % 4 == 2 ? 0 : 0xff;
+    save(t.src / "light.vtex", tex);
+    Bytes table(2 * blockSize + 11, 0x31);
+    save(t.src / "menu.meup", table);
+    Options options{t.src, {}, Common, true};
+    options.transpose = options.zstdCold = true;
+    pack(t.archive, options);
+    auto stats = verify(t.archive, options);
+    CHECK(stats.units[S4] >= 2 && stats.units[Zstd] == 2);
+    CHECK(t.mount(t.archive));
+    for (auto name : {"light.vtex", "menu.meup"}) {
+        const auto& expected = name[0] == 'l' ? tex : table;
+        auto file = File::open(t.name(name));
+        std::string path;
+        uint64_t base;
+        CHECK(file && !file->physical_slice(50, 1, &path, &base));
+        if (!file) return;
+        Bytes got(expected.size());
+        CHECK(file->read_at(0, got.data(), got.size()) && got == expected);
+        for (unsigned j = 0; j < 80; ++j) {
+            unsigned off = rng() % blockSize;
+            CHECK(file->read_at(off, got.data(), blockSize) &&
+                  !std::memcmp(got.data(), expected.data() + off, blockSize));
+        }
+    }
+    std::ifstream in(t.archive, std::ios::binary);
+    Bytes b(std::istreambuf_iterator<char>(in), {});
+    const auto dir = size_t(u64(&b[24]));
+    const auto ext = dir + stats.files * fileSize + stats.refs * refSize;
+    for (size_t i = 0; i < stats.extents; ++i) {
+        const auto row = ext + extentSize * i;
+        if (u32(&b[row + extent::kind]) != Zstd) continue;
+        // A bad frame with repaired stored CRC must never read through
+        // to the previously mounted, valid version, including on retry.
+        b[size_t(u64(&b[row]))] ^= 1;
+        put32(&b[row + extent::crc], crc32(&b[size_t(u64(&b[row]))], u32(&b[row + extent::stored])));
+        seal(b);
+        auto bad = t.dir / "broken";
+        save(bad, b);
+        CHECK(t.mount(bad));
+        auto f = File::open(t.name("menu.meup"));
+        uint8_t byte = 0;
+        CHECK(f && !f->read_at(0, &byte, 1) && errno == EIO && !f->read_at(0, &byte, 1));
+        break;
+    }
+}
+
+TEST(mpk2_vfs_rejects_compressed_bank) {
+    Fixture t;
+    save(t.src / "a.bin", Bytes(1024, 17));
+    pack(t.archive, {t.src, {}, Common, true});
+    std::ifstream in(t.archive, std::ios::binary);
+    Bytes b(std::istreambuf_iterator<char>(in), {});
+    auto dir = size_t(u64(&b[24]));
+    std::memcpy(&b[dir], "a.vap", 5);
+    seal(b);
+    auto bad = t.dir / "compressed";
+    save(bad, b);
+    CHECK(t.mount(bad));
+    auto f = File::open(t.name("a.vap"));
+    uint8_t byte = 0;
+    CHECK(f && !f->read_at(0, &byte, 1));
+}
+
 TEST(mpk2_vfs_page_boundaries) {
     Fixture t;
     Image image;
@@ -239,7 +340,7 @@ TEST(mpk2_vfs_lru) {
     auto hits = mpk2_page_hits(), misses = mpk2_page_misses();
     CHECK(t.mount(t.archive));
     CHECK_EQ(mpk2_page_misses(), misses);
-    CHECK(mpk2_cache_bytes() >= 96 * 16384 && mpk2_cache_bytes() < 2 * 1024 * 1024);
+    CHECK(mpk2_cache_bytes() >= 96 * 16384 && mpk2_cache_bytes() < 2560 * 1024);
     std::vector<std::string> names;
     CHECK(list_dir(t.name("data"), &names) && names.size() == 6000);
     CHECK(mpk2_page_misses() - misses > 96);

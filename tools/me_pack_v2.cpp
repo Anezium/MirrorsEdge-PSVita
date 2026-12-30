@@ -4,7 +4,7 @@
 using namespace amr::mpk2;
 namespace {
 int usage() {
-    std::cerr << "me_pack_v2 --pack ROOT NEW_ARCHIVE [--list FILE] [--partition common|chapter|lang] [--lz4]\n"
+    std::cerr << "me_pack_v2 --pack ROOT NEW_ARCHIVE [--list FILE] [--partition common|chapter|lang] [--lz4] [--transpose] [--zstd-cold]\n"
                  "           --verify ARCHIVE [ROOT [--list FILE]]\n"
                  "           --extract ARCHIVE NEW_DIRECTORY\n"
                  "           --stats ARCHIVE\n";
@@ -14,8 +14,8 @@ void print(const Stats& s) {
     std::cout << "verified=" << s.files << " logical=" << s.logical << " packed=" << s.packed << " index=" << s.index
               << " aliases=" << s.aliases << " alias_bytes=" << s.aliasBytes << " refs=" << s.refs
               << " extents=" << s.extents << " lz4=" << s.lz4 << " contiguous_wave_rows=" << s.waves;
-    const char* names[] = {"raw", "lz4", "meta", "amb", "mesh", "wave"};
-    for (auto k : {Amb, Mesh, Wave})
+    const char* names[] = {"raw", "lz4", "meta", "amb", "mesh", "wave", "s2", "s4", "s24", "zstd"};
+    for (auto k : {Amb, Mesh, Wave, S2, S4, S24, Zstd})
         std::cout << " " << names[k] << "_units=" << s.units[k] << " " << names[k] << "_duplicates=" << s.reused[k]
                   << " " << names[k] << "_saved=" << s.saved[k];
     std::cout << '\n';
@@ -31,6 +31,10 @@ int main(int argc, char** argv) try {
             std::string flag = argv[i];
             if (flag == "--lz4")
                 options.compress = true;
+            else if (flag == "--transpose")
+                options.transpose = options.compress = true;
+            else if (flag == "--zstd-cold")
+                options.zstdCold = true;
             else if (flag == "--list" && i + 1 < argc && argv[i + 1][0])
                 options.list = argv[++i];
             else if (flag == "--partition" && i + 1 < argc) {

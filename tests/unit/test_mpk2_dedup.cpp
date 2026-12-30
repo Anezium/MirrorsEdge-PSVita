@@ -1,6 +1,7 @@
 #include "test.h"
 #include "../../tools/mpk2_units.h"
 #include "core/lz_block.h"
+#include "core/mpk2_vfs_codec.h"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -663,5 +664,199 @@ TEST(mpk2_vap_signed_payload_limit) {
     };
     parse(INT32_MAX);
     CHECK(failsWith("VAP1 header", [&] { parse(uint32_t(INT32_MAX) + 1); }));
+}
+// Deliberately scrambled draw and mip order, non-zero gaps and tails.
+Bytes sceneFixture() {
+    Bytes b(224);
+    std::memcpy(b.data(), "VSC1", 4);
+    word(b, 4, (96 << 16) | 3);
+    word(b, 12, 2);
+    word(b, 16, 6);
+    word(b, 20, 2);
+    word(b, 56, 96);
+    word(b, 60, 144);
+    word(b, 64, 156);
+    for (unsigned i : {68, 72, 88, 92}) word(b, i, 220);
+    word(b, 76, 224);
+    word(b, 156, 3);
+    word(b, 164, 1);
+    for (unsigned i : {156, 188}) {
+        word(b, i + 4, 3);
+        word(b, i + 12, 1);
+    }
+    b[96] = b[120] = 0xff;
+    return b;
+}
+Bytes lodFixture() {
+    Bytes b(56 + 5 + 4 + 72 + 65538);
+    std::memcpy(b.data(), "VSL2", 4);
+    word(b, 4, 2);
+    for (unsigned i : {40, 44, 48, 56}) word(b, i, 1);
+    word(b, 52, 32769);
+    b[60] = 'A';
+    b.back() = 0xff;
+    return b;
+}
+Bytes levelFixture() {
+    Bytes b(350);
+    std::memcpy(b.data(), "VLP3", 4);
+    word(b, 4, uint32_t(b.size()));
+    word(b, 28, 1);
+    word(b, 32, 1);
+    word(b, 264, 1);
+    word(b, 148, 24);
+    word(b, 152, 306);
+    word(b, 160, 6);
+    word(b, 172, 7);
+    word(b, 176, 330);
+    word(b, 184, 6);
+    word(b, 188, 300);
+    word(b, 192, 1);
+    word(b, 200, 1);
+    word(b, 228, 12);
+    word(b, 232, 338);
+    b[337] = 0xff;
+    return b;
+}
+Bytes textureFixture() {
+    Bytes b(87, 0xff);
+    std::fill_n(b.begin(), 56, 0);
+    std::memcpy(b.data(), "VTX1", 4);
+    b[4] = 1;
+    b[6] = 8;
+    b[12] = 2;
+    word(b, 24, 68);
+    word(b, 28, 16);
+    word(b, 32, 0x20002);
+    word(b, 40, 60);
+    word(b, 44, 4);
+    word(b, 48, 0x10001);
+    b[68] = 0;
+    return b;
+}
+void graphicsCase(const char* ext, Bytes b, std::vector<uint32_t> lengths, size_t tag) {
+    Fixture t;
+    write(t.root / ("a" + std::string(ext)), b);
+    b[tag] ^= 0x5a;
+    write(t.root / ("b" + std::string(ext)), b);
+    t.options.transpose = true;
+    pack(t.archive, t.options);
+    auto stats = verify(t.archive, t.options);
+    CHECK(stats.refs == lengths.size() * 2 && stats.extents <= lengths.size() + 1);
+    auto a = read(t.archive);
+    CHECK(u64(&a[56]) == typedBlocks);
+    size_t r = size_t(u64(&a[24])) + 2 * fileSize;
+    uint64_t start = 0;
+    for (auto n : lengths) {
+        CHECK(u64(&a.at(r)) == start && u32(&a.at(r + 12)) == n);
+        start += n;
+        r += refSize;
+    }
+    // A legacy directory must not accept typed sub-block boundaries.
+    put64(&a[56], 0);
+    seal(a);
+    write(t.archive, a);
+    CHECK(rejects([&] { verify(t.archive); }));
+}
+TEST(mpk2_scene_ranges) {
+    graphicsCase(".vsc", sceneFixture(), {96, 24, 24, 6, 6, 64, 4}, 8);
+    for (auto i : {156, 164, 160, 168}) {
+        auto b = sceneFixture();
+        word(b, i, 0);
+        Fixture t;
+        write(t.root / "bad.vsc", b);
+        CHECK(rejects([&] { pack(t.archive, t.options); }));
+    }
+}
+TEST(mpk2_lod_ranges) {
+    graphicsCase(".vsl", lodFixture(), {61, 4, 72, 65536, 2}, 8);
+    auto b = lodFixture();
+    word(b, 52, UINT32_MAX);
+    invalidUnit("bad.vsl", b, "block range");
+}
+TEST(mpk2_level_ranges) {
+    graphicsCase(".vlp", levelFixture(), {300, 6, 24, 7, 1, 12}, 40);
+    auto b = levelFixture();
+    word(b, 232, 329);
+    invalidUnit("bad.vlp", b, "overlap or missing range");
+}
+TEST(mpk2_texture_ranges) {
+    graphicsCase(".vtex", textureFixture(), {56, 4, 4, 4, 16, 3}, 7);
+    auto b = textureFixture();
+    word(b, 24, 61);
+    invalidUnit("bad.vtx", b, "overlap or missing range");
+}
+TEST(mpk2_unknown_scene_fallback) {
+    Fixture t;
+    auto b = sceneFixture();
+    b[4] = 4;
+    b.resize(blockSize + 1);
+    write(t.root / "unknown.vsc", b);
+    pack(t.archive, t.options);
+    CHECK(verify(t.archive, t.options).refs == 2);
+    CHECK(u64(read(t.archive).data() + 56) == 0);
+}
+TEST(mpk2_transpose_inverse) {
+    auto decoder = std::make_unique<BlockDecoder>();
+    for (auto k : {S2, S4, S24}) {
+        unsigned step = k == S2 ? 2 : k == S4 ? 4 : 24;
+        for (auto seed : {719, 22489, 90139}) {
+            std::mt19937 rng(seed);
+            for (unsigned tail = 0; tail < step; ++tail) {
+                unsigned words = (blockSize - tail) / step;
+                Bytes b(words * step + tail), planar(b.size()), data, out(blockSize);
+                for (unsigned i = 0; i < words; ++i) {
+                    b[i * step] = uint8_t(rng());
+                    b[i * step + 1] = 0xff;
+                }
+                std::fill(b.end() - tail, b.end(), 0xab);
+                size_t at = 0;
+                for (unsigned j = 0; j < step; ++j)
+                    for (unsigned i = 0; i < words; ++i)
+                        planar[at++] = b[i * step + j];
+                std::copy(b.end() - tail, b.end(), planar.begin() + at);
+                CHECK(amr::lz4_block_encode(planar.data(), planar.size(), &data));
+                auto len = uint32_t(data.size());
+                data.resize(blockSize);
+                auto* decoded = decoder->decode(k, data.data(), len, out.data(), uint32_t(b.size()));
+                CHECK(decoded && !std::memcmp(decoded, b.data(), b.size()));
+            }
+        }
+    }
+}
+TEST(mpk2_cold_frame) {
+    // Single RLE block. Explicit 1 KiB window, content size 1024.
+    Bytes b{0x28, 0xb5, 0x2f, 0xfd, 0x40, 0, 0, 3, 3, 0x20, 0, 0xff};
+    CHECK(validColdFrame(b.data(), 12, 1024));
+    CHECK(!validColdFrame(b.data(), 12, 1023));
+    CHECK(!validColdFrame(b.data(), 11, 1024));
+    b[5] = 0x48;
+    CHECK(!validColdFrame(b.data(), 12, 1024));
+    b[5] = 0;
+    b.push_back(1);
+    CHECK(!validColdFrame(b.data(), 13, 1024));
+    CHECK(!validCodec(typedBlocks, Zstd, 1024, 12));
+    CHECK(!validCodec(coldFrames, Zstd, 65537, 12));
+    CHECK(!validCodec(0, Wave, 1024, 12));
+    CHECK(!validCodec(typedBlocks, S2, 100, 96));
+}
+TEST(mpk2_cold_policy) {
+    Fixture t;
+    auto bank = vap(2);
+    write(t.root / "stream.vap", bank);
+    write(t.root / "cold.ini", Bytes(65536, 0xfe));
+    write(t.root / "hot.bin", Bytes(65536, 0xfe));
+    t.options.zstdCold = true;
+    CHECK(rejects([&] { pack(t.archive, t.options); }));
+    t.options.partition = Common;
+    t.options.transpose = true;
+    pack(t.archive, t.options);
+    auto stats = verify(t.archive, t.options);
+    CHECK(stats.units[Zstd] == 1 && stats.units[Wave] == 2 && stats.aliases == 0);
+    auto b = read(t.archive);
+    word(b, header::partition, Chapter);
+    seal(b);
+    write(t.archive, b);
+    CHECK(rejects([&] { verify(t.archive); }));
 }
 } // namespace

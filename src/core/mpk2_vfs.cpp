@@ -1,7 +1,7 @@
 #include "mpk2_vfs.h"
 #include "mpk2_format.h"
 #include "body_blob.h"
-#include "lz_block.h"
+#include "mpk2_vfs_codec.h"
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -37,20 +37,20 @@ struct Workspace {
     uint8_t buffer[gatherSize];
     uint64_t owner = 0, decodedAt = 0;
 
-    // The upper 64 KiB retain the most recent decoded block until a
-    // scatter operation needs the buffer. Do not retry a failed decode
-    // using the previous cache tag.
+    BlockDecoder decoder;
+    const uint8_t* cached = nullptr;
+
+    // Invalidate before any write, even if a read or a decode fails.
     const uint8_t* decode(const Source& source, uint64_t archive, uint64_t pos, uint32_t stored, uint32_t raw,
-                          uint32_t crc) {
-        auto* output = buffer + blockSize;
-        if (owner == archive && decodedAt == pos) return output;
+                          uint32_t crc, uint32_t kind) {
+        if (owner == archive && decodedAt == pos) return cached;
         owner = 0;
-        if (!payload(source, pos, buffer, stored) || body_blob_crc32(buffer, stored) != crc ||
-            !lz4_block_decode(buffer, stored, output, raw))
-            return nullptr;
+        if (!payload(source, pos, buffer, stored) || body_blob_crc32(buffer, stored) != crc) return nullptr;
+        cached = decoder.decode(kind, buffer, stored, buffer + blockSize, raw);
+        if (!cached) return nullptr;
         owner = archive;
         decodedAt = pos;
-        return output;
+        return cached;
     }
 
     bool gather(const Source& source, unsigned count) {
@@ -142,13 +142,11 @@ bool key_of(const uint8_t* row, char* key) {
     return true;
 }
 
-bool valid_extent(const uint8_t* e, uint64_t dir) {
+bool valid_extent(const uint8_t* e, uint64_t dir, uint64_t features) {
     const auto at = u64(e + extent::offset);
     const auto raw = u32(e + extent::bytes), stored = u32(e + extent::stored), kind = u32(e + extent::kind);
-    return at >= headerSize && !(at % alignment) && at <= dir && stored && stored <= dir - at && raw &&
-           kind <= Wave && !u64(e + extent::reserved) && (kind >= Metadata || raw <= blockSize) &&
-           (kind != Wave || raw <= 32u * 1024 * 1024) &&
-           (kind == Lz4 ? 100ull * stored < 96ull * raw : stored == raw);
+    return at >= headerSize && !(at % alignment) && at <= dir && stored && stored <= dir - at &&
+           !u64(e + extent::reserved) && validCodec(features, kind, raw, stored);
 }
 } // namespace
 
@@ -171,7 +169,7 @@ namespace {
 // Include a per-mount allowance for the enclosing Archive, shared ownership,
 // and the two bounded path strings, plus registry and record scratch.
 constexpr size_t reserved = sizeof(PagePool) + maxReaders * (sizeof(Mpk2Reader) + 4096) + 4096;
-static_assert(reserved < 2 * 1024 * 1024);
+static_assert(reserved < 2560 * 1024);
 std::mutex registry;
 std::weak_ptr<PagePool> shared;
 } // namespace
@@ -194,8 +192,9 @@ bool Mpk2Reader::mount(const uint8_t* h, uint64_t size, const std::string& path,
     uint8_t row[fileSize];
     std::memcpy(row, h, headerSize);
     put32(row + header::crc, 0);
-    if (u32(h + header::revision) != mpk2::version || u32(h + header::partition) > Language ||
-        u64(h + header::reserved) || u32(h + header::crc) != body_blob_crc32(row, headerSize))
+    features = u64(h + header::reserved);
+    if (u32(h + header::revision) != mpk2::version || !featuresValid(features, u32(h + header::partition)) ||
+        u32(h + header::crc) != body_blob_crc32(row, headerSize))
         return false;
     files = u32(h + header::files);
     refs = u32(h + header::refs);
@@ -218,6 +217,8 @@ bool Mpk2Reader::mount(const uint8_t* h, uint64_t size, const std::string& path,
         ++pool->readers;
         identity = ++pool->next;
     }
+    if ((features & coldFrames) && (!pool->slots[0].decoder.ready() || !pool->slots[1].decoder.ready()))
+        return false;
     auto& scan = pool->scan;
     std::lock_guard<std::mutex> guard(scan.lock);
     scan.start(directory, size);
@@ -252,7 +253,7 @@ bool Mpk2Reader::mount(const uint8_t* h, uint64_t size, const std::string& path,
     uint64_t next = headerSize;
     for (uint32_t i = 0; i < extents; ++i) {
         if (!scan.next(data, row, extentSize) || u64(row + extent::offset) != next ||
-            !valid_extent(row, directory))
+            !valid_extent(row, directory, features))
             return false;
         waves |= u32(row + extent::kind) == Wave;
         next = (next + u32(row + extent::stored) + alignment - 1) & ~uint64_t(alignment - 1);
@@ -342,7 +343,7 @@ Mpk2Reader::Lookup Mpk2Reader::find(std::string_view key, MpkPayload& out) const
     out.offset = out.first;
     out.stored = u32(row + file::count);
     out.raw = u64(row + file::bytes);
-    out.flags = key.size() >= 4 && key.substr(key.size() - 4) == ".vap";
+    out.flags = key.size() >= 4 && key.substr(key.size() - 4) == ".vap" ? 1 : coldPath(key) ? 2 : 0;
     return out.first <= refs && out.stored <= refs - out.first && out.raw <= INT64_MAX
                ? Lookup::Found : Lookup::Error;
 }
@@ -371,7 +372,7 @@ bool Mpk2Reader::locate(const MpkPayload& f, uint64_t at, uint32_t& index) const
     while (lo < hi) {
         const auto mid = lo + (hi - lo) / 2;
         uint8_t r[refSize];
-        if (!record(files * fileSize + mid * refSize, r, refSize, f.flags)) return false;
+        if (!record(files * fileSize + mid * refSize, r, refSize, f.flags == 1)) return false;
         if (u64(r + ref::start) <= at)
             lo = mid + 1;
         else
@@ -389,25 +390,25 @@ struct Mpk2Reader::Part {
 
 bool Mpk2Reader::resolve(const MpkPayload& f, uint32_t index, uint64_t at, Part& part) const {
     uint8_t r[refSize], e[extentSize];
-    if (index - f.first >= f.stored || !record(files * fileSize + index * refSize, r, refSize, f.flags))
+    if (index - f.first >= f.stored || !record(files * fileSize + index * refSize, r, refSize, f.flags == 1))
         return false;
     const auto start = u64(r + ref::start);
     const auto id = u32(r + ref::id), raw = u32(r + ref::bytes);
     if (start > at || at - start >= raw || raw > f.raw - start || (index == f.first) != (start == 0) ||
         (index + 1 == f.first + f.stored) != (start + raw == f.raw) || id >= extents ||
-        !record(files * fileSize + refs * refSize + id * extentSize, e, extentSize, f.flags) ||
-        !valid_extent(e, directory) || raw != u32(e + extent::bytes))
+        !record(files * fileSize + refs * refSize + id * extentSize, e, extentSize, f.flags == 1) ||
+        !valid_extent(e, directory, features) || raw != u32(e + extent::bytes))
         return false;
     part = {u64(e + extent::offset), raw,
             u32(e + extent::stored), uint32_t(at - start),
             u32(e + extent::kind),   u32(e + extent::crc)};
-    return true;
+    return !(f.flags == 1 && compressed(part.kind)) && (part.kind != Zstd || f.flags == 2);
 }
 
 bool Mpk2Reader::slice(const MpkPayload& f, uint64_t at, uint64_t len, uint64_t& base) const {
     uint32_t i;
     Part part;
-    if (!locate(f, at, i) || !resolve(f, i, at, part) || part.kind == Lz4 || len > part.raw - part.skip)
+    if (!locate(f, at, i) || !resolve(f, i, at, part) || compressed(part.kind) || len > part.raw - part.skip)
         return false;
     base = part.pos + part.skip;
     return true;
@@ -418,8 +419,8 @@ bool Mpk2Reader::read(const MpkPayload& f, uint64_t at, uint8_t* dst, size_t n) 
     if (!locate(f, at, i)) return false;
     Part part;
     if (!resolve(f, i, at, part)) return false;
-    const bool bank = audio.fd >= 0 && (f.flags || part.kind == Wave);
-    if (part.kind != Lz4 && n <= part.raw - part.skip) {
+    const bool bank = audio.fd >= 0 && (f.flags == 1 || part.kind == Wave);
+    if (!compressed(part.kind) && n <= part.raw - part.skip) {
         COUNT(logical);
         return payload(bank ? audio : data, part.pos + part.skip, dst, n);
     }
@@ -433,12 +434,12 @@ bool Mpk2Reader::read(const MpkPayload& f, uint64_t at, uint8_t* dst, size_t n) 
         COUNT(logical);
         const uint32_t take = n < part.raw - part.skip ? uint32_t(n) : part.raw - part.skip;
         const auto* source = bank || part.kind == Wave ? &audio : &data;
-        if (count && (part.kind == Lz4 || source != channel || count == window)) {
+        if (count && (compressed(part.kind) || source != channel || count == window)) {
             if (!scratch.gather(*channel, count)) return false;
             count = 0;
         }
-        if (part.kind == Lz4) {
-            const auto* output = scratch.decode(*source, identity, part.pos, part.stored, part.raw, part.crc);
+        if (compressed(part.kind)) {
+            const auto* output = scratch.decode(*source, identity, part.pos, part.stored, part.raw, part.crc, part.kind);
             if (!output) return false;
             std::memcpy(dst, output + part.skip, take);
         } else {

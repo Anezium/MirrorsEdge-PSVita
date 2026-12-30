@@ -1,5 +1,7 @@
 #include "mpk2_units.h"
+#include "core/mpk2_vfs_codec.h"
 #include <lz4.h>
+#include <zstd.h>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -209,6 +211,7 @@ struct Extent {
 // One allocation per buffer per operation. Decoding can run while comparing
 // against the source, so the two streams must never share storage.
 struct Scratch {
+    std::unique_ptr<BlockDecoder> decoder = std::make_unique<BlockDecoder>();
     Bytes stored = Bytes(blockSize);
     Bytes decoded = Bytes(blockSize);
     Bytes source = Bytes(blockSize);
@@ -229,7 +232,7 @@ struct Index {
     std::vector<File> files;
     std::vector<Ref> refs;
     std::vector<Extent> extents;
-    uint64_t logical = 0;
+    uint64_t logical = 0, features = 0;
     uint64_t bytes() const {
         auto n = indexBytes(uint32_t(files.size()), uint32_t(refs.size()), uint32_t(extents.size()));
         require(n <= maxDirectory, "directory budget exceeded");
@@ -267,6 +270,7 @@ struct Index {
         uint8_t h[headerSize]{};
         std::memcpy(h, "MPK2", 4);
         put32(h + header::revision, version);
+        put64(h + header::reserved, features);
         put32(h + header::files, uint32_t(files.size()));
         put32(h + header::refs, uint32_t(refs.size()));
         put32(h + header::extents, uint32_t(extents.size()));
@@ -293,10 +297,11 @@ template <class Consume> void decode(Stream& in, const Extent& e, Scratch& scrat
     chunks(e.stored, [&](uint32_t n) {
         in.read(buf.data(), n);
         crc = crc32(buf.data(), n, crc);
-        if (e.kind == Lz4) {
-            auto& decoded = scratch.decoded;
-            require(lz4_block_decode(buf.data(), n, decoded.data(), e.size), "invalid LZ4");
-            consume(decoded.data(), e.size);
+        if (compressed(e.kind)) {
+            require(crc == e.crc, "stored CRC");
+            auto* decoded = scratch.decoder->decode(e.kind, buf.data(), n, scratch.decoded.data(), e.size);
+            require(decoded != nullptr, "invalid compressed block");
+            consume(decoded, e.size);
         } else
             consume(buf.data(), n);
     });
@@ -305,12 +310,22 @@ template <class Consume> void decode(Stream& in, const Extent& e, Scratch& scrat
 
 struct Writer {
     Index index;
-    Candidates whole, units[6];
+    Candidates whole, coldFiles, units[Wave + 1], graphics[unsigned(Family::Count)];
+    Bytes planar = Bytes(blockSize), trial = Bytes(blockSize);
+    std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> zstd{nullptr, ZSTD_freeCCtx};
     Stream& out;
     uint64_t pos = headerSize;
     Scratch scratch;
     const Options& options;
-    Writer(Stream& stream, const Options& opt) : out(stream), options(opt) {}
+    Writer(Stream& stream, const Options& opt) : out(stream), options(opt) {
+        if (options.zstdCold) {
+            require(options.partition == Common, "cold compression requires common partition");
+            zstd.reset(ZSTD_createCCtx());
+            require(zstd && !ZSTD_isError(ZSTD_CCtx_setParameter(zstd.get(), ZSTD_c_compressionLevel, 9)) &&
+                        !ZSTD_isError(ZSTD_CCtx_setParameter(zstd.get(), ZSTD_c_windowLog, 16)), "Zstd setup");
+            index.features |= coldFrames;
+        }
+    }
 
     Sha256Digest bucket(const Sha256Digest& digest) const {
         return options.candidateKey ? options.candidateKey(digest) : digest;
@@ -327,17 +342,58 @@ struct Writer {
             });
         return equal;
     }
-    uint32_t store(Stream& src, Layout::Unit unit) {
+    const uint8_t* encode(Extent& e, Kind shuffle, bool cold) {
+        auto* raw = scratch.source.data();
+        const auto n = e.size;
+        auto& best = scratch.stored;
+        const auto lz = [&](const uint8_t* src, Bytes& dst) {
+            return uint32_t(LZ4_compress_default(reinterpret_cast<const char*>(src),
+                                                 reinterpret_cast<char*>(dst.data()), int(n), int(n)));
+        };
+        auto len = options.compress || options.transpose ? lz(raw, best) : 0;
+        if (len && 100 * len < 96 * n) {
+            e.kind = Lz4;
+            e.stored = len;
+        }
+        if (options.transpose && stride(shuffle)) {
+            const auto step = stride(shuffle), words = n / step;
+            for (unsigned lane = 0; lane < step; ++lane)
+                for (unsigned i = 0; i < words; ++i)
+                    planar[lane * words + i] = raw[i * step + lane];
+            std::memcpy(planar.data() + words * step, raw + words * step, n - words * step);
+            // Compare even against an ordinary LZ4 block just below the raw
+            // size, which would itself miss the four-percent threshold.
+            const auto other = len ? len : n;
+            const auto candidate = lz(planar.data(), trial);
+            if (candidate && 100 * candidate < 96 * other) {
+                best.swap(trial);
+                e.stored = candidate;
+                e.kind = shuffle;
+            }
+        }
+        if (cold) {
+            const auto bytes = ZSTD_compress2(zstd.get(), trial.data(), trial.size(), raw, n);
+            if (!ZSTD_isError(bytes) && 100 * bytes < 96 * e.stored) {
+                best.swap(trial);
+                e.stored = uint32_t(bytes);
+                e.kind = Zstd;
+            }
+        }
+        return e.kind == Raw ? raw : best.data();
+    }
+
+    uint32_t store(Stream& src, Layout::Unit unit, Family group, bool cold) {
         auto next = uint32_t(index.extents.size());
         auto& buf = scratch.source;
         src.seek(unit.start);
-        if (unit.kind >= Amb) {
+        if (unit.kind >= Amb || group != Family::Other) {
             Hash hash;
             chunks(unit.size, [&](uint32_t n) {
                 src.read(buf.data(), n);
                 hash.update(buf.data(), n);
             });
-            auto id = units[unit.kind].intern(bucket(hash.digest()), next, [&](uint32_t i) {
+            auto& candidates = group == Family::Other ? units[unit.kind] : graphics[unsigned(group)];
+            auto id = candidates.intern(bucket(hash.digest()), next, [&](uint32_t i) {
                 const auto& e = index.extents[i];
                 if (e.size != unit.size) return false;
                 src.seek(unit.start);
@@ -355,17 +411,8 @@ struct Writer {
         out.seek(pos);
         chunks(unit.size, [&](uint32_t n) {
             src.read(buf.data(), n);
-            auto& encoded = scratch.stored;
-            auto* p = buf.data();
-            if (options.compress && unit.kind == Raw) {
-                int len = LZ4_compress_default(reinterpret_cast<char*>(p), reinterpret_cast<char*>(encoded.data()),
-                                               int(n), int(encoded.size()));
-                if (len > 0 && uint32_t(len) * 100 < 96 * n) {
-                    p = encoded.data();
-                    e.stored = n = uint32_t(len);
-                    e.kind = Lz4;
-                }
-            }
+            const auto* p = unit.kind == Raw ? encode(e, unit.shuffle, cold) : buf.data();
+            if (unit.kind == Raw) n = e.stored;
             e.crc = crc32(p, n, e.crc);
             out.write(p, n);
         });
@@ -387,7 +434,8 @@ struct Writer {
         });
         f.sha = hash.digest();
         uint32_t next = uint32_t(index.files.size());
-        auto match = whole.intern(bucket(f.sha), next, [&](uint32_t i) {
+        const bool cold = options.zstdCold && coldPath(key(path));
+        auto match = (cold ? coldFiles : whole).intern(bucket(f.sha), next, [&](uint32_t i) {
             const auto& prior = index.files[i];
             return prior.size == f.size && same(src, prior.first, prior.count);
         });
@@ -396,9 +444,10 @@ struct Writer {
             f.count = index.files[match].count;
         } else {
             Layout layout(extension(path), f.size, [&](uint64_t at, uint8_t* p, size_t n) { src.readAt(at, p, n); });
+            if (layout.group != Family::Other) index.features |= typedBlocks;
             if (f.size) f.first = uint32_t(index.refs.size());
             for (auto u : layout.units) {
-                index.refs.push_back({u.start, store(src, u), u.size});
+                index.refs.push_back({u.start, store(src, u, layout.group, cold), u.size});
                 ++f.count;
                 index.bytes();
             }
@@ -414,7 +463,8 @@ void Index::load(Stream& in, uint64_t length) {
     put32(h + header::crc, 0);
     require(!std::memcmp(h, "MPK2", 4) && u32(h + header::revision) == version, "MPK2 magic/version");
     require(crc32(h, sizeof h) == crc, "header CRC");
-    require(u32(h + header::partition) <= Language && !u64(h + header::reserved), "header flags");
+    features = u64(h + header::reserved);
+    require(featuresValid(features, u32(h + header::partition)), "header flags");
     const auto nf = u32(h + header::files), nr = u32(h + header::refs), ne = u32(h + header::extents);
     uint64_t dir = u64(h + header::directory), size = indexBytes(nf, nr, ne);
     require(length == u64(h + header::bytes) && length <= INT64_MAX && dir >= headerSize && dir <= length &&
@@ -450,12 +500,10 @@ void Index::load(Stream& in, uint64_t length) {
     for (unsigned i = 0; i < ne; ++i, p += extentSize) {
         Extent e{u64(p), u32(p + extent::bytes), u32(p + extent::stored), u32(p + extent::crc),
                  Kind(u32(p + extent::kind))};
-        require(e.offset == at && at <= dir && e.stored && e.stored <= dir - at && e.size && e.kind <= Wave &&
+        require(e.offset == at && at <= dir && e.stored && e.stored <= dir - at && e.size &&
                     !u64(p + extent::reserved),
                 "physical range or flags");
-        require((e.kind >= Metadata || e.size <= blockSize) &&
-                    (e.kind == Lz4 ? e.stored * 100ull < 96ull * e.size : e.stored == e.size),
-                "codec size");
+        require(validCodec(features, e.kind, e.size, e.stored), "codec size");
         at += e.stored;
         const auto pad = size_t(aligned(at) - at);
         require(pad <= dir - at, "padding bounds");
@@ -470,32 +518,53 @@ void Index::load(Stream& in, uint64_t length) {
     require(at == dir, "unclaimed data");
 }
 
-// Access only raw metadata during the second parse. There is no need to
-// decode or allocate the bank payload just to inspect its logical index.
-Layout recover(Stream& in, const Index& index, const File& f) {
+// A table can cross shared and compressed blocks. Never materialize
+// graphics payloads just to reconstruct the expected extent boundaries.
+Layout recover(Stream& in, const Index& index, const File& f, Scratch& scratch) {
     return Layout(extension(f.path), f.size, [&](uint64_t at, uint8_t* p, size_t n) {
         auto begin = index.refs.begin() + static_cast<std::ptrdiff_t>(f.first);
         auto end = begin + static_cast<std::ptrdiff_t>(f.count);
         auto it = std::upper_bound(begin, end, at, [](uint64_t off, const Ref& r) { return off < r.start; });
         require(it != begin, "missing metadata");
-        const auto& r = *--it;
-        const auto& e = index.extents[r.id];
-        require(e.kind == Metadata && at - r.start <= r.size && n <= r.size - (at - r.start), "metadata extent");
-        in.readAt(e.offset + (at - r.start), p, n);
-    });
+        --it;
+        while (n) {
+            require(it != end && at >= it->start && at - it->start < it->size, "metadata range");
+            const auto& e = index.extents[it->id];
+            const auto skip = size_t(at - it->start);
+            const auto take = n < it->size - skip ? n : it->size - skip;
+            if (compressed(e.kind)) {
+                decode(in, e, scratch, [&](const uint8_t* data, uint32_t) {
+                    std::memcpy(p, data + skip, take);
+                });
+            } else {
+                in.readAt(e.offset + skip, p, take);
+            }
+            p += take;
+            n -= take;
+            at += take;
+            ++it;
+        }
+    }, (index.features & typedBlocks) != 0);
+}
+
+unsigned priority(const std::string& ext, bool typed) {
+    return special(ext) ? 0 : typed && family(ext) != Family::Other ? 1 : 2;
 }
 
 void validate(Stream& in, const Index& index, Stats& stats) {
     std::map<uint32_t, const File*> lists;
     std::vector<bool> used(index.extents.size());
+    Scratch scratch;
     uint64_t claimed = 0;
     bool empty = false;
     // Typed representatives are checked first, even for an identical file
     // with an unrelated extension sorted earlier in the directory.
-    for (bool typed : {true, false})
+    for (unsigned pass : {0, 1, 2})
         for (const auto& f : index.files) {
             auto ext = extension(f.path);
-            if (typed != special(ext)) continue;
+            if (priority(ext, index.features & typedBlocks) != pass) continue;
+            const bool typed = special(ext);
+            const bool cold = coldPath(key(f.path));
             if (!f.count) {
                 require(!typed, "empty typed file");
                 if (empty) ++stats.aliases;
@@ -508,7 +577,11 @@ void validate(Stream& in, const Index& index, Stats& stats) {
                 require(prior.count == f.count && prior.size == f.size && prior.sha == f.sha, "invalid alias");
                 ++stats.aliases;
                 stats.aliasBytes += f.size;
-                if (!typed) continue;
+                if (pass == 2) {
+                    require(!(index.features & coldFrames) || cold || !coldPath(key(prior.path)),
+                            "cold alias in hot file");
+                    continue;
+                }
             } else {
                 auto next = std::next(it);
                 require(next == lists.end() || f.first + f.count <= next->first, "overlapping lists");
@@ -526,19 +599,20 @@ void validate(Stream& in, const Index& index, Stats& stats) {
                 at += r.size;
             }
             require(at == f.size, "file coverage");
-            auto layout = recover(in, index, f);
+            auto layout = recover(in, index, f, scratch);
             require(layout.units.size() == f.count, "unit count");
             stats.waves += layout.waveRows;
             for (uint32_t j = 0; j < f.count; ++j) {
                 auto& r = index.refs[f.first + j];
                 auto& u = layout.units[j];
                 Kind kind = index.extents[r.id].kind;
-                require(u.start == r.start && u.size == r.size && (kind == u.kind || (u.kind == Raw && kind == Lz4)),
+                require(u.start == r.start && u.size == r.size && (kind == u.kind || (u.kind == Raw &&
+                        (kind == Lz4 || (layout.group != Family::Other && stride(kind)) || (cold && kind == Zstd)))),
                         "wrong unit boundary or codec");
                 if (!unique) continue;
                 ++stats.units[kind];
                 if (used[r.id]) {
-                    require(kind >= Amb, "shared non-unit");
+                    require((kind >= Amb && kind <= Wave) || layout.group != Family::Other, "shared non-unit");
                     ++stats.reused[kind];
                     stats.saved[kind] += r.size;
                 } else if (kind == Lz4)
@@ -566,9 +640,9 @@ void pack(const fs::path& output, const Options& options) {
     Stream out(temp, true);
     try {
         Writer writer(out, options);
-        for (bool typed : {true, false})
+        for (unsigned pass : {0, 1, 2})
             for (const auto& pair : names)
-                if (special(extension(pair.second)) == typed) writer.append(root, pair.second);
+                if (priority(extension(pair.second), true) == pass) writer.append(root, pair.second);
         auto& files = writer.index.files;
         std::sort(files.begin(), files.end(), [](const File& a, const File& b) { return key(a.path) < key(b.path); });
         writer.index.write(out, writer.pos, options.partition);

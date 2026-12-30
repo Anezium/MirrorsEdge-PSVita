@@ -21,17 +21,28 @@ inline uint64_t archiveBytes(uint64_t pos, uint64_t directoryBytes) {
 
 // Reads only format metadata. The verifier applies the same boundaries to
 // the reconstructed logical stream, including references to shared storage.
+enum class Family { Other, Scene, Lod, Level, Texture, Count };
+inline Family family(const std::string& ext) {
+    if (ext == ".vsc") return Family::Scene;
+    if (ext == ".vsl") return Family::Lod;
+    if (ext == ".vlp") return Family::Level;
+    if (ext == ".vtex" || ext == ".vtx") return Family::Texture;
+    return Family::Other;
+}
+
 struct Layout {
     struct Unit {
         uint64_t start;
         uint32_t size;
         Kind kind;
+        Kind shuffle = Raw;
     };
     using Read = std::function<void(uint64_t, uint8_t*, size_t)>;
     uint64_t size, cursor = 0;
     Read read;
     std::vector<Unit> units;
     unsigned waveRows = 0;
+    Family group = Family::Other;
 
     Bytes get(uint64_t off, uint32_t n) const {
         require(off <= size && n <= size - off, "short input metadata");
@@ -163,15 +174,143 @@ struct Layout {
         require(pos == raw, "VAP1 trailing index");
         for (auto [off, n] : ranges) add(20ull + packed + off, n, Wave);
     }
-    Layout(const std::string& ext, uint64_t bytes, Read reader) : size(bytes), read(reader) {
+    // Each span restarts the 64 KiB grid. All bytes between spans,
+    // including padding and unknown fields, are also represented.
+    void blocks(uint64_t n, Kind shuffle = Raw) {
+        require(n <= size - cursor, "block range");
+        while (n) {
+            const auto part = n > blockSize ? blockSize : uint32_t(n);
+            add(cursor, part, Raw);
+            units.back().shuffle = shuffle;
+            n -= part;
+        }
+    }
+    struct Span {
+        uint64_t at, bytes;
+        Kind shuffle;
+    };
+    void spans(std::vector<Span>& ranges, bool exact) {
+        std::sort(ranges.begin(), ranges.end(), [](const Span& a, const Span& b) { return a.at < b.at; });
+        for (const auto& range : ranges) {
+            require(range.at >= cursor && (!exact || range.at == cursor), "overlap or missing range");
+            blocks(range.at - cursor);
+            blocks(range.bytes, range.shuffle);
+        }
+    }
+    void scene() {
+        auto h = get(0, 96);
+        auto field = [&](unsigned i) { return uint64_t(u32(&h[i * 4])); };
+        const auto draws = field(5);
+        require(field(14) == 96 && field(15) == 96 + 24 * field(3) &&
+                    field(16) == field(15) + 2 * field(4) && field(17) == field(16) + 32 * draws &&
+                    field(18) == field(17) + 24 * field(6) && field(22) == field(18) + 4 * field(7) &&
+                    field(23) == field(22) + 56 * field(21) && field(23) + 4 <= field(19) &&
+                    field(19) + field(20) == size && draws <= maxDirectory / (2 * refSize),
+                "VSC1 v3 tables");
+        const auto bindings = u32(get(field(23), 4).data());
+        require(bindings <= 65535 && field(23) + 4 + 76ull * bindings == field(19), "VSC1 bindings");
+        auto table = get(field(16), uint32_t(32 * draws));
+        blocks(96);
+        for (unsigned stream : {0u, 1u}) {
+            const auto step = stream ? 2u : 24u;
+            const auto total = field(3 + stream);
+            std::vector<Span> ranges;
+            for (size_t i = 0; i < draws; ++i) {
+                auto* d = table.data() + 32 * i + (stream ? 0 : 8);
+                const uint64_t start = u32(d), count = u32(d + 4);
+                require(start + count <= total, "VSC1 draw bounds");
+                if (count) ranges.push_back({field(14 + stream) + start * step, count * step, stream ? S2 : S24});
+            }
+            spans(ranges, true);
+            require(cursor == field(15 + stream), "VSC1 incomplete draw coverage");
+        }
+        for (auto i : {17, 18, 22, 23, 19}) blocks(field(i) - cursor, S4);
+        blocks(field(20));
+    }
+    void lod() {
+        auto h = get(0, 56);
+        uint64_t at = 56;
+        auto levels = u32(&h[40]);
+        require(levels <= 4096, "VSL2 levels");
+        for (unsigned i = 0; i < levels; ++i) {
+            auto n = u32(get(at, 4).data());
+            require(n && n <= 1024, "VSL2 level name");
+            at += 4 + n;
+        }
+        blocks(at);
+        blocks(4ull * u32(&h[44]), S4);
+        blocks(72ull * u32(&h[48]), S4);
+        blocks(2ull * u32(&h[52]), S2);
+        require(cursor == size, "VSL2 tables");
+    }
+    void level() {
+        auto h = get(0, 48);
+        auto levels = u32(&h[28]), images = u32(&h[32]), refs = u32(&h[36]);
+        require(u32(&h[4]) == size && levels && levels <= 4096 && images <= 16384 && refs <= 262144,
+                "VLP3 directory");
+        auto rows = get(48, 176 * levels + 40 * images);
+        const auto at = 48 + rows.size() + 4ull * refs;
+        auto zones = u32(get(at, 4).data());
+        require(zones && zones <= 256, "VLP3 sources");
+        blocks(at + 4 + 32ull * zones, S4);
+        std::vector<Span> ranges;
+        auto span = [&](const uint8_t* s, Kind shuffle) {
+            auto n = u32(s + 4);
+            if (n) ranges.push_back({u32(s + 8), n, shuffle});
+        };
+        for (unsigned i = 0; i < levels; ++i) {
+            auto* row = rows.data() + 176 * i;
+            // Index is memory-only. Its byte count is not file storage.
+            require(!(u32(row + 100) % 24) && !u32(row + 116) &&
+                        u32(row + 124) == 5ull * u32(row + 144) + 72ull * u32(row + 148) + 2ull * u32(row + 152),
+                    "VLP3 level spans");
+            span(row + 96, S24);
+            span(row + 120, S4);
+            span(row + 132, S4);
+        }
+        for (unsigned i = 0; i < images; ++i) span(rows.data() + 176 * levels + 40 * i, S4);
+        spans(ranges, false);
+        blocks(size - cursor);
+    }
+    void texture() {
+        auto h = get(0, 24);
+        auto half = [](const uint8_t* p) { return unsigned(p[0]) | unsigned(p[1]) << 8; };
+        auto mips = half(&h[12]), table = 24 + half(&h[14]);
+        require(mips && mips <= 64 && h[6] && h[6] <= 8, "VTX1 header");
+        auto rows = get(table, 16 * mips);
+        blocks(table + rows.size());
+        std::vector<Span> ranges;
+        for (unsigned i = 0; i < mips; ++i) {
+            const auto* row = rows.data() + 16 * i;
+            require(u32(row + 4) && half(row + 8) && half(row + 10), "VTX1 mip");
+            // RGB9E5 is an opaque 32-bit word, including its shared exponent.
+            ranges.push_back({u32(row), u32(row + 4), h[6] == 8 ? S4 : Raw});
+        }
+        spans(ranges, false);
+        blocks(size - cursor);
+    }
+    void graphics(Family type) {
+        if (size < 8) return;
+        auto h = get(0, 8);
+        auto magic = [&](const char* id) { return !std::memcmp(h.data(), id, 4); };
+        if (type == Family::Scene && magic("VSC1") && u32(&h[4]) == ((96u << 16) | 3)) scene();
+        else if (type == Family::Lod && magic("VSL2") && u32(&h[4]) == 2) lod();
+        else if (type == Family::Level && magic("VLP3")) level();
+        else if (type == Family::Texture && magic("VTX1") && h[4] == 1 && !h[5]) texture();
+        else return;
+        group = type;
+    }
+    Layout(const std::string& ext, uint64_t bytes, Read reader, bool typed = true) : size(bytes), read(reader) {
         if (ext == ".amb")
             amb();
         else if (ext == ".alc")
             alc();
         else if (ext == ".vap")
             vap();
-        else
-            while (cursor < size) add(cursor, size - cursor > blockSize ? blockSize : size - cursor, Raw);
+        else {
+            if (typed && family(ext) != Family::Other) graphics(family(ext));
+            blocks(size - cursor);
+        }
         if (cursor < size) add(cursor, size - cursor, Metadata);
     }
 };

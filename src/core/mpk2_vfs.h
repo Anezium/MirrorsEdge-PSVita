@@ -34,7 +34,7 @@ struct Mpk2Reader {
     const Source& data;
     Source audio;
     std::shared_ptr<PagePool> pool;
-    uint64_t identity = 0, directory = 0;
+    uint64_t features = 0, identity = 0, directory = 0;
     uint32_t files = 0, refs = 0, extents = 0, bytes = 0;
     bool record(uint32_t pos, uint8_t* dst, uint32_t size, bool bank = false) const;
     bool lower(std::string_view key, uint32_t& index) const;

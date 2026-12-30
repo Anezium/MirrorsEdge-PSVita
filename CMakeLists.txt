@@ -239,6 +239,8 @@ set(AMR_CACHE_INPUTS
   src/core/mesh.cpp
   src/core/mesh.h
   src/core/mpk2_format.h
+  src/core/mpk2_vfs_codec.cpp
+  src/core/mpk2_vfs_codec.h
   src/core/mpk2_vfs.cpp
   src/core/mpk2_vfs.h
   src/core/name_block.h
@@ -442,7 +444,7 @@ list(APPEND AMR_CORE_SOURCES
 
 # Keep the VFS file helpers in the engine. Host tools only need the
 # incremental hashes and the portable block codec.
-set(AMR_CODEC_SOURCES src/core/lz_block.cpp src/core/cache_hash.cpp)
+set(AMR_CODEC_SOURCES src/core/mpk2_vfs_codec.cpp src/core/lz_block.cpp src/core/cache_hash.cpp)
 if(AMR_VITA)
   list(APPEND AMR_CORE_SOURCES ${AMR_CODEC_SOURCES})
 else()
@@ -1498,6 +1500,8 @@ else()
   find_path(AMR_ZSTD_INCLUDE zstd.h HINTS /opt/homebrew/include REQUIRED)
   find_library(AMR_ZSTD_LIBRARY zstd HINTS /opt/homebrew/lib REQUIRED)
   target_include_directories(amr_core PRIVATE ${AMR_ZSTD_INCLUDE})
+  target_include_directories(amr_codecs PUBLIC ${AMR_ZSTD_INCLUDE})
+  target_link_libraries(amr_codecs PUBLIC ${AMR_ZSTD_LIBRARY})
 endif()
 target_sources(amr_core PRIVATE src/core/activation_bundle.cpp)
 target_link_libraries(amr_core PUBLIC ${AMR_ZSTD_LIBRARY})
