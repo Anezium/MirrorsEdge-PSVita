@@ -9,8 +9,8 @@ namespace amr {
 // The owner or a single package worker supplies all mutable reader state.
 // A prepared package is rebound to the owner before it can enter the linker.
 struct PackageLoadContext {
-    explicit PackageLoadContext(NameTable& names, bool profile = true)
-        : names(names), profile(profile) {}
+    explicit PackageLoadContext(NameTable& table, bool enable_profile = true)
+        : names(table), profile(enable_profile) {}
 
     NameTable& names;
     const bool profile;
