@@ -33,8 +33,9 @@ inline Bytes compact(const Package& pkg, bool keep_mesh) {
         const auto& ex = pkg.exports()[i];
         const auto type = pkg.class_name_of_export(i);
         size_t count = ex.serial_size;
+        // load_morph_shape reads vertex deltas beyond the tagged property list.
         if (type != "Level" && type != "Model" && type != "Polys" &&
-            type != "AnimSequence" && type != "SkeletalMesh" &&
+            type != "AnimSequence" && type != "SkeletalMesh" && type != "MorphTarget" &&
             type != "FaceFXAsset" && type != "FaceFXAnimSet" &&
             !(keep_mesh && type == "StaticMesh")) {
             bool whole;

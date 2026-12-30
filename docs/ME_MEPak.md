@@ -24,6 +24,7 @@ build/me_pack_container --root "$WORK/small/sp01b" --out "$WORK/card/sp01b.mepak
 ```
 
 * Give the stripper a complete chapter, including all providers. It requires a fresh destination outside the source. It also accepts a single input and output package for inspection. Use `--keep-static-mesh` to preserve the native mesh data. A failed stage is incomplete and must be discarded.
+* Keep each `MorphTarget` body intact in both mesh modes. The forearm targets have an empty property list. The 44-byte property probe covers only part of the vertex data that `load_morph_shape` needs. Rebuild previously stripped chapters from the original expanded packages to restore missing deltas.
 * Version 7 collision files are validated against the original package sizes and SHA-256 digests. The stripper signs the new sampled source indices, removes the obsolete ME wide-index suffix, preserves volume keys and updates the front length and checksum. It does not convert other collision versions or update the collision algorithm. Cook again if the placement inputs or algorithm change.
 * The AMB1 cooker runs on the output packages with one stamp derived from the ordered output digests. All providers use this stamp. Use the same core revision for runtime and cookers. For a loose baseline with the same revision and original UPKs, add `--refresh-only` to the stripping command.
 * To pack common data, pass a separate root with paths such as `game/Engine/Config` and `plain/Core.upk` to the packer and name the result `base.mepak`. Keep the tutorial and prologue under their usual directories in the base. The runtime mounts base at the data root and story packs at the corresponding chapter directory. It probes chapter contents during validation and remounts the selected chapter for play.
@@ -37,6 +38,7 @@ Two shared decode slots each hold 64 KiB of input and two 64 KiB decoded blocks.
 
 ```sh
 ME_MEPAK_FLIGHT="$WORK/card/sp01b.mepak" build/amr_unit_tests --no-skip mepak_vfs
+ME_STRIP_SOURCE="$OUT/sp01b/E0/plain/TdGame.upk" build/amr_unit_tests --no-skip upk_stripper_morph
 ME_STRIP_SOURCE="$OUT/sp01b" ME_STRIP_STAGE="$WORK/small/sp01b" build/amr_unit_tests upk_stripper
 python3 tests/tool/check_mepak_flight.py build/me_auto_player "$DATA" "$OUT/flight.route" \
     "$WORK/baseline/sp01b" "$WORK/small/sp01b" "$WORK/card/sp01b"
