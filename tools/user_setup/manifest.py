@@ -79,15 +79,18 @@ def retained(files):
     return {name: files[name] for name in names}
 
 
-def manifest_text(files):
-    return json.dumps({'files': files}, sort_keys=True, indent=2) + '\n'
+def manifest_text(files, sizes=None):
+    data = {'files': files}
+    if sizes:
+        data['sizes'] = {name: size for name, size in sizes.items() if name in files}
+    return json.dumps(data, sort_keys=True, indent=2) + '\n'
 
 
-def write_manifest(root, files):
+def write_manifest(root, files, sizes=None):
     path = plain(root / MANIFEST)
     if path.exists() and path.stat().st_nlink != 1:
         raise ValueError(str(path))
-    path.write_text(manifest_text(files), encoding='utf-8')
+    path.write_text(manifest_text(files, sizes), encoding='utf-8')
 
 
 def publish(root):
@@ -117,6 +120,10 @@ def parse_manifest(raw):
         raise ValueError(MANIFEST)
     if len({n.casefold() for n in files}) != len(files):
         raise ValueError(f'Duplicate / doublon — {MANIFEST}')
+    sizes = data.get('sizes', {})
+    if (not isinstance(sizes, dict) or not sizes.keys() <= files.keys()
+            or any(type(size) is not int or size < 0 for size in sizes.values())):
+        raise ValueError(MANIFEST)
     for name, sha in files.items():
         safe(name)
         if not isinstance(sha, str) or not re.fullmatch('[a-f0-9]{64}', sha):
@@ -126,7 +133,9 @@ def parse_manifest(raw):
 
 def verify(root, exact=True, cancel_event=None, callback=None, snapshots=None, allow_saves=False):
     path = manifest_path(root)
-    files = parse_manifest(path.read_bytes())
+    raw = path.read_bytes()
+    files = parse_manifest(raw)
+    sizes = json.loads(raw).get('sizes', {})
     for i, (name, sha) in enumerate(files.items()):
         if callback and (not i or 100 * i // len(files) != 100 * (i - 1) // len(files)):
             callback(i, len(files), f'SHA-256 — {name}', 100 * i // len(files))
@@ -135,12 +144,13 @@ def verify(root, exact=True, cancel_event=None, callback=None, snapshots=None, a
         source = checked(root, name)
         if snapshots is not None and name.lower().endswith('.upk'):
             snapshots[name] = signature(source)
-        if digest(source) != sha:
+        if (name in sizes and source.stat().st_size != sizes[name]) or digest(source) != sha:
             raise hash_mismatch(name)
     if exact:
         actual = {p.relative_to(root).as_posix() for p in root.rglob('*')
                   if plain(p).is_file() and not desktop_file(p)
-                  and not (allow_saves and any(map(protected, p.relative_to(root).parts)))}
+                  and not (allow_saves and (any(map(protected, p.relative_to(root).parts))
+                                            or p.name == 'cooked.rev' or p.suffix == '.flag'))}
         if actual != {*files, MANIFEST}:
             raise ValueError(f'SHA-256 — {path}')
     return files

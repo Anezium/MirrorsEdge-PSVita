@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 import me_languages
-from . import APP_DATA, ROOT, TOOLS, tr
+from . import APP_DATA, ROOT, TOOLS, tr, tutorial, tutorial_scene
 from .detect import validate
 from .manifest import checked, protected, publish
 from .recipe import Recipe, PROGRAMS
@@ -106,7 +106,9 @@ class Runner:
 
 
 def cook(game, output, tools_dir, *, text_langs='', voice_langs='', chapters='all', dry_run=False,
-         callback=None, cancel_event=None, lang='en'):
+         callback=None, cancel_event=None, lang='en', tutorial_only=False, usb=None, ftp=None):
+    if tutorial_only:
+        return update_tutorial(game, output, tools_dir, dry_run, callback, cancel_event, lang, usb, ftp)
     output = Path(output).expanduser().resolve()
     tools = Path(tools_dir).expanduser().resolve()
     report = validate(game, output, lang, chapters=chapters)
@@ -139,23 +141,7 @@ def cook(game, output, tools_dir, *, text_langs='', voice_langs='', chapters='al
         raise ValueError(tr(lang, 'Choose a new output folder', 'Choisissez un nouveau dossier de sortie'))
     run = Runner(output, tools, cancel_event)
     run.check()
-    missing = [name for name in PROGRAMS if not run.binary(name).is_file()]
-    if not (tools / 'generated/collision_revision.h').is_file():
-        missing.append('generated/collision_revision.h')
-    if os.name == 'nt':
-        # ctypes.util.find_library in me_unpack searches PATH for lzo2.dll.
-        if not (tools / 'lzo2.dll').is_file():
-            missing.append('lzo2.dll')
-        else:
-            import me_unpack
-            previous = os.environ.get('PATH', '')
-            try:
-                os.environ['PATH'] = run.env['PATH']
-                me_unpack.decoder()
-            finally:
-                os.environ['PATH'] = previous
-    if missing:
-        raise ValueError(tr(lang, 'Missing tools', 'Outils absents') + f' — {tools} — ' + ', '.join(missing))
+    check_tools(run, PROGRAMS, lang, collision=True)
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output, prefix='.cook-') as tmp:
         run.work = Path(tmp)
@@ -178,3 +164,74 @@ def cook(game, output, tools_dir, *, text_langs='', voice_langs='', chapters='al
     if callback:
         callback(len(stages), len(stages), tr(lang, 'Ready', 'Prêt'), 100)
     return plan
+
+
+def check_tools(run, programs, lang, collision=False):
+    tools = run.tools
+    missing = [name for name in programs if not run.binary(name).is_file()]
+    if collision and not (tools / 'generated/collision_revision.h').is_file():
+        missing.append('generated/collision_revision.h')
+    if os.name == 'nt':
+        if not (tools / 'lzo2.dll').is_file():
+            missing.append('lzo2.dll')
+        else:
+            import me_unpack
+            previous = os.environ.get('PATH', '')
+            try:
+                os.environ['PATH'] = run.env['PATH']
+                me_unpack.decoder()
+            finally:
+                os.environ['PATH'] = previous
+    if missing:
+        if not collision:
+            raise ValueError(tr(lang, 'Select the conversion tools included with ME-Setup v0.0.5.',
+                                'Sélectionnez les outils de conversion fournis avec ME-Setup v0.0.5.'))
+        raise ValueError(tr(lang, 'Missing tools', 'Outils absents') + f' — {tools} — ' + ', '.join(missing))
+
+
+def update_tutorial(game, output, tools_dir, dry_run, callback, cancel_event, lang, usb, ftp):
+    game = Path(game).expanduser().resolve()
+    scratch = Path(tempfile.gettempdir())
+    tutorial_scene.inputs(game, lang)
+    tutorial_scene.room(scratch, tutorial_scene.TEMP_BYTES, lang)
+    steps = [tr(lang, 'Read tutorial packages', 'Lire les données du tutoriel'),
+             tr(lang, 'Convert tutorial graphics', 'Convertir les graphismes du tutoriel'),
+             tr(lang, 'Check the conversion', 'Contrôler la conversion'),
+             tr(lang, 'Update and verify the installation', 'Mettre à jour et vérifier l’installation')]
+    run = Runner(scratch, Path(tools_dir).expanduser().resolve(), cancel_event)
+
+    def progress(i):
+        if callback:
+            callback(i, len(steps), steps[i - 1], 100 * (i - 1) // len(steps))
+        run.check()
+
+    plan = dict(ok=True, steps=steps, chapters=['sp00'], tools=tutorial_scene.PROGRAMS,
+                required_bytes=tutorial_scene.TEMP_BYTES, vita_bytes=tutorial_scene.CARD_BYTES)
+    if dry_run:
+        with tutorial.connect(game, output, usb, ftp, lang) as store:
+            tutorial.destination(store, lang)
+            store.space(tutorial_scene.CARD_BYTES, lang)
+            return dict(plan, output=str(store.root))
+    run.check()
+    check_tools(run, tutorial_scene.PROGRAMS, lang)
+    with tempfile.TemporaryDirectory(dir=scratch, prefix='me-tutorial-') as tmp:
+        run.work = Path(tmp)
+        recipe = Recipe(run, game, [], [], {})
+        stage = run.work / 'scene'
+        progress(1)
+        tutorial_scene.prepare(recipe)
+        progress(2)
+        recipe.tutorial_scene(stage)
+        progress(3)
+        hashes = tutorial_scene.verify_scene(stage, lang)
+        progress(4)
+        with tutorial.connect(game, output, usb, ftp, lang) as store:
+            count = tutorial.publish(store, stage, hashes, run.check, lang)
+    done = tr(lang, 'Tutorial updated', 'Tutoriel mis à jour')
+    if usb or not ftp:
+        done += tr(lang, '. Safely eject any removable drive.', '. Éjectez la carte ou la clé en toute sécurité.')
+    else:
+        done += tr(lang, '. Stop the FTP server.', '. Arrêtez le serveur FTP.')
+    if callback:
+        callback(len(steps), len(steps), done, 100)
+    return dict(plan, output=str(store.root), files=count, done=done)

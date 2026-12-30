@@ -58,7 +58,11 @@ def receipt(source, files):
 
 
 def receipt_for(path, files):
-    row = dict(files=len(files), manifest_sha256=digest(path))
+    return receipt_bytes(path.read_bytes(), files)
+
+
+def receipt_bytes(raw, files):
+    row = dict(files=len(files), manifest_sha256=hashlib.sha256(raw).hexdigest())
     row['id'] = identity(row)
     return json.dumps(row, sort_keys=True).encode()
 
@@ -88,7 +92,9 @@ def recover(folder, stage, cancel_event):
         stage.rmdir()
         return
     old = entries.get(MANIFEST + '.old')
-    files = parse_manifest((old or manifest_path(folder)).read_bytes())
+    raw = (old or manifest_path(folder)).read_bytes()
+    files = parse_manifest(raw)
+    sizes = json.loads(raw).get('sizes')
     kept = retained(files)
     moves = {str(i): name for i, name in enumerate(sorted(files.keys() - kept.keys()))}
     allowed = {MANIFEST, RECEIPT, MANIFEST + '.old', RECEIPT + '.old', *moves}
@@ -101,7 +107,7 @@ def recover(folder, stage, cancel_event):
     preparing = entries.keys() <= {MANIFEST, RECEIPT}
     if pending:
         text = pending.read_text(encoding='utf-8')
-        if not (preparing and manifest_text(kept).startswith(text)) and parse_manifest(text) != kept:
+        if not (preparing and manifest_text(kept, sizes).startswith(text)) and parse_manifest(text) != kept:
             raise ValueError(str(pending))
     if RECEIPT in entries:
         expected = receipt_for(pending or current, kept)
@@ -173,7 +179,8 @@ def shrink(output, dry_run=False, callback=None, cancel_event=None):
     stage = Path(tempfile.mkdtemp(dir=folder, prefix='.shrink-'))
     backups = []
     try:
-        write_manifest(stage, kept)
+        sizes = json.loads(manifest_path(folder).read_bytes()).get('sizes')
+        write_manifest(stage, kept, sizes)
         if RECEIPT in metadata:
             (stage / RECEIPT).write_bytes(receipt(stage, kept))
         for name, before in snapshots.items():
@@ -207,10 +214,29 @@ def writable(root, name):
     return path
 
 
+def prune_textures(previous, files, read_hash, delete, cancel_event):
+    # A full transfer from an updated PC copy must also retire old tutorial
+    # textures. Only delete an exact match for a previously installed file.
+    if {'sp00/SP00.vsc', 'sp00/SP00.vsc.vsl', 'sp00/textures.vtp'} <= files.keys():
+        present = {name.casefold() for name in files}
+        for name in sorted(previous):
+            if (not name.startswith('sp00/') or name.count('/') != 1
+                    or not name.endswith('.vtex') or name.casefold() in present):
+                continue
+            check_cancel(cancel_event)
+            actual = read_hash(name)
+            if actual is not None:
+                if actual != previous[name]:
+                    raise hash_mismatch(name)
+                check_cancel(cancel_event)
+                delete(name)
+
+
 def prune_previous(previous, files, read_hash, delete, cancel_event):
     """Only retire old loader duplicates whose original keeper is still installed."""
     if not previous or previous == files:
         return
+    prune_textures(previous, files, read_hash, delete, cancel_event)
     kept = retained(previous)
     first = {(n.partition('/')[0], n.rpartition('/')[2]): n for n in kept
              if any(fnmatch.fnmatch(n, pattern) for pattern in ONCE)}
@@ -252,7 +278,7 @@ def local(output, mount, usb=True, callback=None, cancel_event=None):
         if (root == Path(root.anchor) and (os.name != 'nt' or card.drive_type(root.drive[0]) != card.REMOVABLE)
                 or not any(plain(root / n).is_dir() for n in ('app', 'data'))):
             raise ValueError(f'VitaShell USB — {root} (app/ | data/)')
-    files = verify(src, cancel_event=cancel_event)
+    files = verified_output(src, cancel_event=cancel_event)
     before = snapshot(root, dst)
     stamp = writable(dst, RECEIPT)
     build = writable(dst, BUILD_RECEIPT)
@@ -260,11 +286,12 @@ def local(output, mount, usb=True, callback=None, cancel_event=None):
     previous = parse_manifest(manifest.read_bytes()) if manifest.is_file() else {}
     data = receipt(src, files)
     todo = []
-    for name in sorted(files, key=order):
+    for name in sorted(files, key=transfer_order):
         check_cancel(cancel_event)
         target = writable(dst, name)
         if not target.is_file() or card.sha256(target) != files[name]:
             todo.append(name)
+    refresh_pack(todo, files)
     check_cancel(cancel_event)
     if not todo and manifest.is_file() and digest(manifest) == digest(src / MANIFEST) and stamp.is_file() and stamp.read_bytes() == data:
         if snapshot(root, dst) != before:
@@ -304,6 +331,16 @@ def local(output, mount, usb=True, callback=None, cancel_event=None):
     card.write(part, data)
     part.replace(stamp)
     return dict(ok=True, files=len(todo), bytes=sent)
+
+
+def transfer_order(name):
+    return name == 'sp00/textures.vtp', order(name)
+
+
+def refresh_pack(todo, files):
+    pack = 'sp00/textures.vtp'
+    if pack in files and pack not in todo and any(n.startswith('sp00/') and n.endswith('.vtex') for n in todo):
+        todo.append(pack)
 
 
 def copy(source, target, expected):
@@ -451,7 +488,7 @@ def ftp(output, address, vpk=None, callback=None, cancel_event=None):
         validate_vpk(vpk)
     else:
         source = checked(Path(output).expanduser().resolve(), APP_DATA)
-        files = verify(source, cancel_event=cancel_event)
+        files = verified_output(source, cancel_event=cancel_event)
     vita = Vita(dict(host=host, port=int(port or 1337), data=base.rstrip('/')))
     with closing(vita.ftp):
         if vpk:
@@ -463,13 +500,14 @@ def ftp(output, address, vpk=None, callback=None, cancel_event=None):
         data = receipt(source, files)
         previous, complete = vita.previous(prefix)
         todo = []
-        for name in sorted(files, key=order):
+        for name in sorted(files, key=transfer_order):
             check_cancel(cancel_event)
             remote = prefix + name
             if (vita.size(remote) != (source / name).stat().st_size
                     or ((not complete or previous.get(name) != files[name])
                         and vita.sha256(remote, tries=1) != files[name])):
                 todo.append(name)
+        refresh_pack(todo, files)
         check_cancel(cancel_event)
         if vita.size(prefix + BUILD_RECEIPT) is not None:
             vita.ftp.delete(vita.path(prefix + BUILD_RECEIPT))

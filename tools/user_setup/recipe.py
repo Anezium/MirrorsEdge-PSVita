@@ -51,6 +51,14 @@ class Recipe:
         self.surveys = {}
         self.copy_required = 0
 
+    def expand_tutorial(self):
+        for name in SCRIPTS + ['TdSharedContent', 'TdSpContent']:
+            self.run.check()
+            me_unpack.unpack(self.cooked / (name + '.u'), self.plain)
+        for name in TUTORIAL:
+            self.run.check()
+            me_unpack.unpack(self.cooked / 'Maps/SP00' / (name + '.me1'), self.plain)
+
     def prepare(self):
         (self.work / 'started').touch()
         self.out.mkdir()
@@ -67,10 +75,7 @@ class Recipe:
                          'TdGame/Localization', 'TdGame/CookedPC'):
                 if (self.game / name).is_dir():
                     shutil.copytree(self.game / name, self.data / 'game' / name)
-        for name in SCRIPTS + ['TdSharedContent', 'TdSpContent']:
-            me_unpack.unpack(self.cooked / (name + '.u'), self.plain)
-        for name in TUTORIAL:
-            me_unpack.unpack(self.cooked / 'Maps/SP00' / (name + '.me1'), self.plain)
+        self.expand_tutorial()
         me_unpack.unpack(self.cooked / 'Audio/int/A_VO_SP_Static.upk', self.loc)
         self.overlays('SP00')
         self.overlays('SP01')
@@ -116,6 +121,13 @@ class Recipe:
         for action in ('--marks', '--crowd'):
             self.run('me_cook_characters', action, self.data, folder, *zones)
 
+    def tutorial_scene(self, stage):
+        textures = self.work / 'sp00-vtex'
+        self.run('me_cook_assets', self.data, textures)
+        self.run('me_cook_scene', self.data, textures, stage)
+        self.run('amr_scene_lod_build', stage / 'SP00.vsc', stage / 'source-map.csv', stage / 'SP00.vsc.vsl')
+        self.run('me_pack_textures', stage / 'SP00.vsc')
+
     def tutorial(self):
         stage = self.out / 'sp00'
         dest = self.out / 'plain'
@@ -126,11 +138,7 @@ class Recipe:
             shutil.copyfile(p, dest / p.name)
             key.update(bytes.fromhex(digest(p)))
         self.bodies(dest, key.hexdigest())
-        textures = self.work / 'sp00-vtex'
-        self.run('me_cook_assets', self.data, textures)
-        self.run('me_cook_scene', self.data, textures, stage)
-        self.run('amr_scene_lod_build', stage / 'SP00.vsc', stage / 'source-map.csv', stage / 'SP00.vsc.vsl')
-        self.run('me_pack_textures', stage / 'SP00.vsc')
+        self.tutorial_scene(stage)
         self.run('me_cook_collision', self.data, stage / 'collision', seed=stage / 'collision/alc3.sources')
         self.bank(self.out / 'audio')
         people = stage / 'characters'

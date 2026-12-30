@@ -885,10 +885,20 @@ class Handler(socketserver.StreamRequestHandler):
             elif op == 'REST':
                 offset = int(arg)
                 reply('350 ok')
-            elif op in ('STOR', 'RETR'):
+            elif op in ('STOR', 'RETR', 'LIST'):
                 reply('150 data')
                 with listener, listener.accept()[0] as stream:
-                    if op == 'STOR':
+                    if op == 'LIST':
+                        prefix = arg.rstrip('/') + '/'
+                        rows = {}
+                        for path in [*files, *getattr(self.server, 'dirs', ())]:
+                            if path.startswith(prefix):
+                                child, sep, _ = path[len(prefix):].partition('/')
+                                directory = sep or path not in files
+                                rows[child] = ('d' if directory else '-', len(files.get(path, b'')))
+                        for name, (kind, size) in rows.items():
+                            stream.sendall(f'{kind}rw-r--r-- 1 ftp ftp {size} Jan 01 00:00 {name}\r\n'.encode())
+                    elif op == 'STOR':
                         with stream.makefile('rb') as data:
                             files[arg] = files.get(arg, b'')[:offset] + data.read()
                     else:
@@ -906,7 +916,12 @@ class Handler(socketserver.StreamRequestHandler):
                 del files[arg]
                 reply('250 ok')
             elif op == 'MKD':
+                if hasattr(self.server, 'dirs'):
+                    self.server.dirs.add(arg)
                 reply('257 created')
+            elif op == 'RMD':
+                self.server.dirs.remove(arg)
+                reply('250 ok')
             else:
                 reply('200 ok')
 

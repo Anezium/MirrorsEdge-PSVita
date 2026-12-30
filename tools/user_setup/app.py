@@ -41,6 +41,9 @@ def execute(a):
         if not a.json:
             print(f'[{step}/{total}] {pct}%  {label}', file=sys.stderr, flush=True)
 
+    if a.tutorial_only and (a.action not in ('cook', 'plan') or a.vpk or a.export_dir or (a.usb and a.ftp)):
+        raise ValueError(t('Choose one tutorial destination (PC, USB or FTP).',
+                           'Choisissez une destination pour le tutoriel (PC, USB ou FTP).'))
     if a.action == 'detect':
         games = {a.game: 'PC'} if a.game else detect.find()
         results = [dict(detect.validate(p, a.output, a.lang, chapters=a.chapters), store=store)
@@ -51,7 +54,8 @@ def execute(a):
     if a.action in ('plan', 'cook'):
         return pipeline.cook(find_game(a.game, a.lang), a.output, a.tools_dir, text_langs=a.text_langs,
                              voice_langs=a.voice_langs, chapters=a.chapters, lang=a.lang,
-                             dry_run=a.action == 'plan' or a.dry_run, callback=report)
+                             dry_run=a.action == 'plan' or a.dry_run, callback=report,
+                             tutorial_only=a.tutorial_only, usb=a.usb, ftp=a.ftp)
     if a.action == 'shrink':
         return transfer.shrink(a.output, dry_run=a.dry_run, callback=report)
     if a.action == 'verify':
@@ -71,6 +75,8 @@ def main(argv=None):
         epilog='plan --chapters base | cook --tools-dir PATH | shrink --output PATH --dry-run | transfer --usb PATH')
     parser.add_argument('action', nargs='?', choices=['detect', 'plan', 'cook', 'shrink', 'transfer', 'verify'])
     parser.add_argument('--lang', choices=['en', 'fr'], default='en')
+    parser.add_argument('--tutorial-only', action='store_true',
+                        help='Update the tutorial (~95 MB) on v0.0.3/v0.0.4 with --output, --usb or --ftp')
     for key in ('cli', 'json', 'dry-run'):
         parser.add_argument('--' + key, action='store_true')
     parser.add_argument('--game', type=Path)
@@ -85,6 +91,8 @@ def main(argv=None):
     parser.add_argument('--export-dir', type=Path)
     parser.as_json = '--json' in (sys.argv[1:] if argv is None else argv)
     a = parser.parse_args(argv)
+    if a.tutorial_only and not a.action and (a.cli or a.json or a.usb or a.ftp or a.game):
+        a.action = 'cook'
     if not a.action:
         if a.json:
             parser.error('detect | plan | cook | shrink | transfer | verify')
@@ -100,7 +108,8 @@ def main(argv=None):
         result = dict(ok=False, error=tr(a.lang, 'Cancelled', 'Annulé'), cancelled=True)
     except Exception as exc:
         result = dict(ok=False, error=str(exc))
-    result['message'] = (tr(a.lang, 'Success', 'Succès') if result['ok'] else tr(a.lang, 'Failed', 'Échec'))
+    result['message'] = (result.get('done', tr(a.lang, 'Success', 'Succès')) if result['ok']
+                         else tr(a.lang, 'Failed', 'Échec'))
     if a.json:
         print(json.dumps(result))
     else:
@@ -183,6 +192,8 @@ def gui(args):
     tools = tk.StringVar(value=str(args.tools_dir))
     texts, voices = tk.StringVar(value=args.text_langs), tk.StringVar(value=args.voice_langs)
     chapters = tk.StringVar(value=args.chapters)
+    tutorial = tk.BooleanVar(value=args.tutorial_only)
+    mode = tk.StringVar(value='ftp' if args.ftp else 'usb' if args.usb else 'pc')
     target, ftp = tk.StringVar(value=str(args.usb or '')), tk.StringVar(value=args.ftp or '')
     events, cancel = queue.Queue(), threading.Event()
     busy = False
@@ -237,6 +248,10 @@ def gui(args):
         try:
             if not game.get():
                 game.set(str(find_game(None, lang.get())))
+            if tutorial.get():
+                pipeline.tutorial_scene.inputs(Path(game.get()), lang.get())
+                info.configure(foreground='#228044', text=t('PC tutorial found', 'Tutoriel PC détecté'))
+                return
             result = detect.validate(Path(game.get()), Path(output.get()), lang.get(), chapters=chapters.get())
             if not result['ok']:
                 raise ValueError('\n'.join(result['errors']))
@@ -263,6 +278,14 @@ def gui(args):
         paths = Path(game.get()), Path(output.get()), Path(tools.get())
         options = dict(text_langs=texts.get(), voice_langs=voices.get(), chapters=chapters.get(),
                        callback=update, cancel_event=cancel, lang=lang.get())
+        if tutorial.get():
+            if mode.get() == 'ftp' and not ftp.get().strip():
+                log.insert('end', t('Enter the VitaShell IP', 'Saisissez l’adresse IP de VitaShell') + '\n')
+                return
+            options.update(tutorial_only=True, usb=(target.get() or 'auto') if mode.get() == 'usb' else None,
+                           ftp=ftp.get().strip() if mode.get() == 'ftp' else None)
+            start(lambda: pipeline.cook(*paths, **options)['done'])
+            return
         start(lambda: pipeline.cook(*paths, **options)['output'])
 
     def shrink():
@@ -325,30 +348,58 @@ def gui(args):
         field(1, 'Mirror’s Edge', game, True)
         info = ttk.Label(panel, wraplength=565)
         info.grid(row=2, columnspan=3, sticky='w', pady=4)
-        field(3, t('Text', 'Textes') + ' (INT,FRA)', texts)
-        field(4, t('Voice', 'Voix') + ' (INT,FRA)', voices)
-        field(5, t('Chapters', 'Chapitres') + ' (base, sp02… / all)', chapters)
-        field(6, 'cook-tools', tools, True)
-        field(7, t('Output', 'Sortie'), output, True)
-        button(8, 0, '2   ' + t('Prepare', 'Préparer'), prepare)
+        toggle = ttk.Checkbutton(panel, variable=tutorial, command=build, text=t(
+            'Update tutorial only (~95 MB) • v0.0.3 / v0.0.4', 'Mettre à jour le tutoriel seul (~95 Mo) • v0.0.3 / v0.0.4'))
+        toggle.grid(row=3, columnspan=3, sticky='w', pady=4)
+        controls.append(toggle)
+        if tutorial.get():
+            ttk.Label(panel, wraplength=560, text=t(
+                'Close the game. Allow 2 GB on the PC and at least 220 MB at the destination. '
+                'Choose the existing installation. Keep the connection open until Done.',
+                'Fermez le jeu. Prévoyez 2 Go sur le PC et au moins 220 Mo à destination. '
+                'Choisissez l’installation existante. Restez connecté jusqu’à « Terminé ».'
+            )).grid(row=4, columnspan=3, sticky='w', pady=6)
+            choices = ttk.Frame(panel)
+            choices.grid(row=5, columnspan=3, sticky='w')
+            for key, label in [('pc', t('PC copy', 'Copie PC')), ('usb', t('USB / card', 'USB / carte')), ('ftp', 'FTP')]:
+                choice = ttk.Radiobutton(choices, variable=mode, value=key, text=label, command=build)
+                choice.pack(side='left', padx=8)
+                controls.append(choice)
+            if mode.get() == 'ftp':
+                field(6, 'VitaShell (IP:1337)', ftp)
+            elif mode.get() == 'usb':
+                field(6, t('Drive or folder', 'Lecteur ou dossier'), target, True)
+            else:
+                field(6, 'Installation', output, True)
+        else:
+            field(4, t('Text', 'Textes') + ' (INT,FRA)', texts)
+            field(5, t('Voice', 'Voix') + ' (INT,FRA)', voices)
+            field(6, t('Chapters', 'Chapitres') + ' (base, sp02… / all)', chapters)
+            field(8, t('Output', 'Sortie'), output, True)
+        field(7, t('Conversion tools', 'Outils de conversion'), tools, True)
+        action = t('Update tutorial', 'Mettre à jour le tutoriel') if tutorial.get() else t('Prepare', 'Préparer')
+        button(9, 0, '2   ' + action, prepare)
         bar = ttk.Progressbar(panel)
-        bar.grid(row=8, column=1, sticky='ew')
-        stop = button(8, 2, t('Cancel', 'Annuler'), cancel.set)
+        bar.grid(row=9, column=1, sticky='ew')
+        stop = button(9, 2, t('Cancel', 'Annuler'), cancel.set)
         controls.remove(stop)
         stop.state(['disabled'])
         log = tk.Text(panel, height=6, width=56, wrap='word')
-        log.grid(row=9, columnspan=3, sticky='ew', pady=6)
-        field(10, '3   VitaShell USB', target, True)
-        button(11, 0, t('Send USB', 'Envoyer en USB'), lambda: send('usb'))
-        button(11, 1, t('Open output folder', 'Ouvrir le dossier de sortie'), open_output)
-        field(12, 'FTP (IP:1337)', ftp)
-        button(13, 0, t('Send data via FTP', 'Données par FTP'), lambda: send('ftp'))
-        button(13, 1, t('Send VPK only', 'Envoyer le VPK seul'), lambda: send('vpk'))
-        button(14, 1, t('Shrink existing data (~20 GB saved)', 'Réduire les données existantes (~20 Go gagnés)'),
+        log.grid(row=10, columnspan=3, sticky='ew', pady=6)
+        if tutorial.get():
+            inspect()
+            return
+        field(11, '3   VitaShell USB', target, True)
+        button(12, 0, t('Send USB', 'Envoyer en USB'), lambda: send('usb'))
+        button(12, 1, t('Open output folder', 'Ouvrir le dossier de sortie'), open_output)
+        field(13, 'FTP (IP:1337)', ftp)
+        button(14, 0, t('Send data via FTP', 'Données par FTP'), lambda: send('ftp'))
+        button(14, 1, t('Send VPK only', 'Envoyer le VPK seul'), lambda: send('vpk'))
+        button(15, 1, t('Shrink existing data (~20 GB saved)', 'Réduire les données existantes (~20 Go gagnés)'),
                shrink)
-        ttk.Label(panel, text=t('Use Output above', 'Utilise le dossier de sortie')).grid(row=14, column=0)
+        ttk.Label(panel, text=t('Use Output above', 'Utilise le dossier de sortie')).grid(row=15, column=0)
         space = ttk.Label(panel)
-        space.grid(row=15, columnspan=3, sticky='w')
+        space.grid(row=16, columnspan=3, sticky='w')
 
         def update_space(*_):
             space.configure(text=space_label(*detect.space_estimate(chapters.get()), lang.get()))

@@ -30,6 +30,34 @@ These are decimal GB. The PC estimate includes the staged output and temporary f
 
 Setup checks the complete cook first. It then keeps the first copy of each repeated zone package in the chapter’s load order and compares SHA-256 hashes before removing duplicates. Files from different chapters stay separate.
 
+### Update just the tutorial on v0.0.3 or v0.0.4
+
+Close the game. Extract the complete v0.0.5 release in a new folder and run its **ME-Setup**.
+Choose your PC game and **Update tutorial only (~95 MB)**. Allow 2 GB on the PC temporary drive
+and at least 220 MB free at the destination. Setup checks the actual update size. Movies, voice
+packs and a new conversion of the other chapters are unnecessary.
+
+- **PC copy** updates your prepared data. Select the output folder containing `data/MirrorsEdge`
+  or that game data folder itself. Then send the updated copy by USB or FTP.
+- **USB / card** updates the existing installation directly. Select the mounted drive or the
+  game data folder. Wait for **Done** and safely eject the drive before disconnecting.
+- **FTP** updates the installation directly over VitaShell. Use a trusted private network,
+  enter the displayed address and leave the server running until **Done**. Then stop FTP.
+  If the server cannot report free space, Setup uploads and checks the temporary files
+  before replacing any installed file.
+
+Use the same mode and destination again after an interruption. Leave the game closed until
+Setup finishes recovery and verification. If the recovery log is damaged, preserve the backup
+folder and the installation together. Keep your PC copy current before sending it again.
+An older copy can overwrite the update. The update preserves saves, other chapters, collision
+and character data. Install the matching VPK separately.
+
+```powershell
+.\ME-Setup.exe --cli cook --tutorial-only --game "C:\Games\Mirror's Edge" --output "C:\ux0_data_ready"
+.\ME-Setup.exe --cli cook --tutorial-only --game "C:\Games\Mirror's Edge" --usb F:\
+.\ME-Setup.exe --cli cook --tutorial-only --game "C:\Games\Mirror's Edge" --ftp 192.168.1.25:1337
+```
+
 ### Shrink existing v0.0.3 data
 
 You can reclaim about 20 GB on a full campaign without running the converters again. Close the game and any transfer tools. In **Output**, select the folder containing `data/MirrorsEdge/setup.manifest.json` or the root of the mounted VitaShell USB drive. Click **Shrink existing data (~20 GB saved)**. Check the path in the confirmation window before choosing **Yes**. Shrink deletes duplicate `.upk` files with identical SHA-256 hashes. Back up your saves and data first or be prepared to convert again after an interruption.
