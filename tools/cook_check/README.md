@@ -161,3 +161,27 @@ Some reasons name a surface that is cooked, with a known loss:
   black windows of wave 2 had no diagnostic: `tools/image_check` finds those.
 * The tutorial cook (`me_cook_scene`) writes one row per material slot in
   `materials.tsv`. Check the scene before ME-Setup removes the reports.
+
+## Tutorial surface comparison
+
+Run against the scene directory before setup strips its reports. Use the same
+retail data for the baseline and candidate. NumPy and the package decoder
+are required. The baseline is the SP00 scene from 34b4f1e2.
+
+    python tools/cook_check/cook_check.py CANDIDATE --known tools/cook_check/known.tsv --sp00 DATA BASE_SCENE slots.jsonl
+
+The independent reader samples 1,200 points per slot (seed 1, triangles
+weighted by area). It tries up to three instances to identify a matching mesh.
+It evaluates the retail material at the same barycentric coordinates as both
+cooks. The score is the largest RGB channel mean absolute error in linear
+space with values capped at 2. Emissive surfaces use reference irradiance 0.5
+and the emitted light recorded in the material report. Legacy reports without
+that field cannot reconstruct the old irradiance. The scene tests separately
+inspect the actual vertex light, UV repeats and specular gain.
+
+An increase above 0.02 fails the slot. This tolerance covers BC quantization
+and the finite sample set. It rejects the street and stair regressions on
+94806998. At least 563 evaluated slots and 592 total are required. The report
+keeps unsupported slots with an error reason. This test measures one instance
+per slot and cannot certify animated, view-dependent or unmatched surfaces.
+The normal diagnostic check still runs and can reject a cook independently.

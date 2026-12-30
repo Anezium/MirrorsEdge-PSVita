@@ -1390,6 +1390,39 @@ TEST(me_sp00_graph_materials_and_pillar_uv) {
     }
 }
 
+TEST(me_sp00_graph_repeats_highlight_and_emission) {
+    using namespace amr;
+    const char* dir = std::getenv("ME_SCENE_DIR");
+    if (!dir) return amrtest::skip("requires ME_SCENE_DIR");
+    SceneData scene;
+    std::string error;
+    if (!load_scene_file((fs::path(dir)/"SP00.vsc").string(), &scene, &error))
+        throw std::runtime_error(error);
+    // Retail UV1 spans two repeats on the stairs, 2.5 on the square,
+    // seven on the asphalt. A lightmap island is smaller than one.
+    for (unsigned id : {3142u,3143u,2890u}) {
+        const auto& d = scene.draws.at(id);
+        float lo=1e9f, hi=-1e9f;
+        for (unsigned i=0;i<d.vertex_count;++i) {
+            float u=half_to_float(scene.vertices.at(d.first_vertex+i).u);
+            if (u < lo) lo=u;
+            if (u > hi) hi=u;
+        }
+        CHECK(std::abs(hi-lo-(id==2890 ? 7.f : id==3142 ? 2.f : 2.5f)) < .01f);
+    }
+    // The white tread plus its Phong term exceeds one.
+    CHECK(scene.materials.at(scene.draws.at(3142).material_index).diffuse_gain() > 1.f);
+    // TURQ_HOT has nonzero EmissiveColor even on the darkest vertex.
+    const auto& lamp=scene.draws.at(2326);
+    CHECK(lamp.vertex_count > 0);
+    for (unsigned i=0;i<lamp.vertex_count;++i) {
+        uint16_t rgb[3];
+        const auto& v=scene.vertices.at(lamp.first_vertex+i);
+        std::memcpy(rgb,reinterpret_cast<const unsigned char*>(&v)+16,sizeof rgb);
+        for (auto code : rgb) CHECK(half_to_float(code) > 2.f);
+    }
+}
+
 TEST(me_sp00_graph_c36_flared_base) {
     // me_path_view, lesson a002, 640x360. Interior of draw 829 below the windows.
     const char* file = std::getenv("ME_SP00_C36_PPM");
@@ -1423,13 +1456,15 @@ TEST(me_sp00_runner_lighting_excludes_the_plain_fence) {
     for (const auto& m : scene.materials) {
         if (m.name == "P_RunnerObjects.M_RunnerObjects_Wood_White") {
             ++wood;
-            CHECK_NEAR(m.diffuse_gain(), 1.6f, .00001f);
+            // Peak including the texture alpha highlight (SpecularPower 40).
+            CHECK_NEAR(m.diffuse_gain(), 1.63f, .00001f);
             CHECK_NEAR(m.emitted_light(true), m.flags & kMaterialRunnerVision ? .1f : 0.f, .00001f);
         }
         if (m.name == "P_Generic.Fences.M_FenceMetal_01" && (m.flags & kMaterialRunnerVision)) {
             ++fence;
             CHECK_EQ(m.emitted_light(true), 0.f);
-            CHECK_EQ(m.diffuse_gain(), 1.f);
+            // SpecularPower 50 raises the peak without adding runner emission.
+            CHECK_NEAR(m.diffuse_gain(), 1.03f, .00001f);
         }
     }
     CHECK(wood && fence);

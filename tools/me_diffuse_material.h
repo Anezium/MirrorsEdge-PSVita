@@ -1638,10 +1638,54 @@ inline Program fold_solid_samples(const Program& p, const std::vector<ads::Plane
     return q;
 }
 
+// Integrate a discarded atlas layer on the section before chart padding.
+// Sample triangle interiors on a barycentric lattice, weighting by UV area.
+// A sub-texel triangle still contributes its centroid.
+inline Vec section_mean(const ads::Plane& image, const Lines& lines, const RenderMesh& mesh,
+                        unsigned first, unsigned count, bool clamp_u, bool clamp_v) {
+    std::array<double,4> sum{};
+    double total = 0;
+    auto point = [&](size_t j) {
+        const auto uv = vertex_uv(mesh,mesh.indices.at(j));
+        UV result{};
+        for (int k=0;k<2;++k) {
+            const auto& l = lines[k];
+            const auto xy = l.channel < 0 ? UV{} : uv[stream(l.channel,coordinate_count(&mesh))];
+            result[k] = l.u*xy[0]+l.v*xy[1]+l.offset;
+        }
+        return result;
+    };
+    for (size_t j=first;j+2<size_t(first)+count;j+=3) {
+        auto a=point(j), b=point(j+1), c=point(j+2);
+        for (int k=0;k<2;++k) { b[k]-=a[k]; c[k]-=a[k]; }
+        const double area = std::abs(double(b[0])*c[1]-double(b[1])*c[0]);
+        if (!(area > 0) || !std::isfinite(area)) continue;
+        const double side = std::ceil(std::sqrt(area*image.w*image.h));
+        const int n = side > 256 ? 256 : int(side);
+        const double weight = area/(n*n);
+        for (int y=0;y<n;++y) for (int x=0;x<n-y;++x) {
+            for (int t=1;t<=1+(x+y+1<n);++t) {
+                const float f=(x+t/3.f)/n, g=(y+t/3.f)/n;
+                const float u=a[0]+f*b[0]+g*c[0], v=a[1]+f*b[1]+g*c[1];
+                for (int k=0;k<4;++k) sum[k]+=weight*image.sample(u,v,k,clamp_u,clamp_v);
+            }
+        }
+        total+=area;
+    }
+    Vec result{};
+    if (total) for (int k=0;k<4;++k) result[k]=float(sum[k]/total);
+    else if (count) {
+        const auto uv=point(first);
+        for (int k=0;k<4;++k) result[k]=image.sample(uv[0],uv[1],k,clamp_u,clamp_v);
+    }
+    return result;
+}
+
 // Replace some layers by their mean colour. Loses their pattern, keeps their
 // tint: the renderer has one colour texture and one UV for it.
 template<class Drop>
-Program flatten(const Program& p, const std::vector<ads::Plane>& images, Drop drop) {
+Program flatten(const Program& p, const std::vector<ads::Plane>& images, Drop drop,
+                const RenderMesh* section = nullptr, unsigned first = 0, unsigned count = 0) {
     Program q = p;
     q.code.clear();
     std::vector<Vec> mean;
@@ -1655,7 +1699,8 @@ Program flatten(const Program& p, const std::vector<ads::Plane>& images, Drop dr
         if (n.op == Op::Sample) {
             const auto l = lines(p,n.a);
             if (l && drop(*l))
-                n={Op::Constant,0,0,0,mean.at(n.b),4};
+                n={Op::Constant,0,0,0,section ? section_mean(images.at(n.b),*l,*section,first,count,
+                                                              n.clamp_u,n.clamp_v) : mean.at(n.b),4};
         }
         q.emit(n);
     }
@@ -1922,7 +1967,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
             unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false,
             bool shaded = true, float least_emission = 0, float light = .5f, std::vector<float>* linear = nullptr,
             Headroom headroom = Headroom::None, bool exact_emission = false, Probe* probe = nullptr,
-            int chart_channel = -1, bool hardware_srgb = false) {
+            int chart_channel = -1, bool hardware_srgb = false, bool preserve_detail = false) {
     Result out;
     Program p = source;
     if (!p.complete() || (p.color < 0 && p.alpha < 0)) return out;
@@ -1971,6 +2016,20 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         w=std::max(w,sources.back().w);
         h=std::max(h,sources.back().h);
     }
+    // A repeating detail layer needs its own UV when the lightmap would
+    // compress many repeats into a single page.
+    if (preserve_detail && !table.empty() && !vertex && chart_channel < 0 && p.alpha < 0) {
+        const int detail = detail_channel(p,*mesh,first,count,channels);
+        if (detail >= 0 && detail != out.uv.channel) {
+            // Keep a valid chart if the other layer is not affine and
+            // therefore cannot be sampled independently.
+            const auto reduced = flatten(p,sources,[&](const Lines& l) {
+                return l[0].channel >= 0 && stream(l[0].channel,channels) != detail;
+            });
+            const auto remaining = streams(reduced,channels);
+            if (!(remaining & (remaining-1))) table.clear();
+        }
+    }
     if (!table.empty() && chart_channel < 0 && !vertex && !vertex_lit && p.alpha < 0) {
         const int larger = colour_mask_side(p, *mesh, first, count, side, sources);
         if (larger > side) {
@@ -2014,7 +2073,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         } else {
             p = flatten(p,sources,[&](const Lines& l) {
                 return l[0].channel >= 0 && stream(l[0].channel,channels) != keep;
-            });
+            }, preserve_detail ? mesh : nullptr,first,count);
             used = streams(p,channels);
             if (used & (used-1)) return out;
             mixed = false;
@@ -2102,7 +2161,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     const bool pack = p.alpha >= 0 && (p.masked || p.code[p.alpha].streams);
     std::vector<Vec> reg;
     std::vector<float> rgb(w*h*3), alpha(pack ? w*h : 0), glow(p.glow >= 0 ? w*h*3 : 0);
-    if (p.glow >= 0) headroom=Headroom::None;
+    if (p.glow >= 0 && !preserve_detail) headroom=Headroom::None;
     const float over = headroom == Headroom::None ? 1.f : headroom_scale(2.55f,headroom);  // the most that the gain of a material holds
     if (probe) {
         *probe = {p,sources,{},{}};
@@ -2165,8 +2224,9 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     if (p.glow >= 0) {
         out.emission=fit_emission(rgb,glow,shaded,least_emission,light,exact_emission);
         std::copy_n(rgb.begin(),3,out.solid.begin());
-        for (auto& c : rgb) c=std::min(c,1.f);
-    } else if (headroom != Headroom::None) {
+        if (headroom == Headroom::None) for (auto& c : rgb) c=std::min(c,1.f);
+    }
+    if (headroom != Headroom::None) {
         out.gain=headroom_gain(rgb,headroom);
         if (out.gain > 1) for (auto& c : rgb) c=under_gain(c,out.gain,headroom);
     }
@@ -2224,11 +2284,11 @@ template<class Load>
 Result bake_section(const MaterialInfo& info, const Program& p, Load load, int cap,
                     const RenderMesh* mesh, unsigned first, unsigned count, Vec factor, bool encoded,
                     bool shaded, Headroom headroom, float least_emission = 0, float surface_light = .5f,
-                    bool hardware_srgb = false) {
+                    bool hardware_srgb = false, bool preserve_detail = false) {
     const auto run = [&](const graph::Program& program) {
         return graph::bake(program,[&](Object* tex) { return load(tex,cap); },
                            cap,mesh,first,count,factor,encoded,shaded,
-                           least_emission,surface_light,nullptr,headroom,p.film != nullptr,nullptr,-1,hardware_srgb);
+                           least_emission,surface_light,nullptr,headroom,p.film != nullptr,nullptr,-1,hardware_srgb,preserve_detail);
     };
     auto out = run(p);
     if (p.fades && mesh && out.valid)

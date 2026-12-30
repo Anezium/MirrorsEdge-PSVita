@@ -11,6 +11,7 @@ import argparse
 import collections
 import re
 import sys
+import subprocess
 from pathlib import Path
 
 HEADER = "# scene\tmaterial\treason\tdraws\n"
@@ -69,7 +70,16 @@ def main(argv=None):
     p.add_argument("cooked", type=Path)
     p.add_argument("--known", type=Path, required=True)
     p.add_argument("--freeze", action="store_true")
+    p.add_argument("--sp00", nargs=3, metavar=("DATA", "BASE_SCENE", "REPORT"),
+                   help="also check every tutorial slot in COOKED against retail and the old scene")
     a = p.parse_args(argv)
+    if a.sp00 and a.freeze:
+        p.error("the retail comparison cannot freeze diagnostics")
+    regression = False
+    if a.sp00:
+        data, base, report = a.sp00
+        verifier = Path(__file__).parent / "sp00" / "compare.py"
+        regression = subprocess.run([sys.executable, verifier, data, base, a.cooked, report]).returncode != 0
     try:
         scenes, found = read_cook(a.cooked)
         if a.freeze:
@@ -86,7 +96,7 @@ def main(argv=None):
     for line in red:
         print("RED    ", line)
     print(f"{len(scenes)} scenes, {len(found)} known or new entries, {len(red)} red, {len(better)} better")
-    return 1 if red else 0
+    return 1 if red or regression else 0
 
 
 if __name__ == "__main__":

@@ -382,16 +382,20 @@ struct Cook {
             return false;
         }
         const int cap = is_backdrop_texture(info.texture,mat.name) ? max_backdrop : max_diffuse;
-        const bool room = !p.fades && (info.blend == MaterialBlend::Opaque || info.blend == MaterialBlend::Masked);
+        const bool room = !p.fades && info.blend != MaterialBlend::Modulate;
         const auto headroom = !room ? graph::Headroom::None : lit ? graph::Headroom::Encoded : graph::Headroom::Linear;
         auto out = graph::bake_section(info,p,[this](Object* tex, int size) { return source(tex,size); },
-                                       cap,mesh,first,count,graph::scalar(1),lit || loi,shaded,headroom);
+                                       cap,mesh,first,count,graph::scalar(1),lit || loi,shaded,headroom,0,.5f,false,true);
         if (!out.valid) return failure("unrepresentable-UV-or-value");
         if (loi && out.image.mips.empty()) return failure("runner-solid-tint");
         rule = "graph" + p.trace + " UV" + std::to_string(out.uv.channel);
         if (out.averaged) rule += std::string(" diagnostic=averaged-") + out.averaged;
         baked_uv.emplace(int(scene.materials.size()),out.uv);
-        if (p.glow >= 0) emission.back() = out.emission;
+        if (out.chart_request) rule += " diagnostic=chart-resolution-loss";
+        if (p.glow >= 0) {
+            emission.back() = out.emission;
+            rule += " irradiance=" + std::to_string(out.emission);
+        }
         if (out.opacity) mat.flags |= vita::kMaterialConstantOpacity | (uint32_t(*out.opacity*255+.5f)<<8);
         if (out.image.mips.empty()) {
             mat.flags |= vita::SceneMaterial::kBaseTint;
@@ -424,8 +428,7 @@ struct Cook {
             graph::Settings settings;
             settings.load = [this](Object* tex) { return source(tex,64); };
             settings.sky = sky_cube;
-            // Runner Vision supplies its own gain and changing light at draw time.
-            settings.highlight = !info.has_loi_strength;
+            settings.highlight = true;
             p = graph::Compiler(obj,settings).compile(info.blend);
             const bool view_opacity = info.blend == MaterialBlend::Translucent && p.alpha >= 0 &&
                                       (p.code[p.alpha].streams & graph::view_input);
@@ -532,6 +535,7 @@ struct Cook {
         draw.first_vertex = uint32_t(scene.vertices.size());
         draw.first_index = uint32_t(scene.indices.size());
         draw.index_count = count;
+        mat = diffuse::surface_material(lk,mat);
         draw.material_index = material(mat, vertex, light && light->type != MeLightMap::Type::None, loi_actor, mesh, first, count);
         const auto& info = materials.at(mat);
         const auto baked = baked_uv.find(draw.material_index);

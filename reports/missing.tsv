@@ -1,3 +1,28 @@
 date	issue	area	defect	regression
 2026-12-29	#1	ME-Setup	v0.0.3 retained repeated zone packages in the player output	tests/tool/test_user_setup.py Setup.test_once_loader Setup.test_shrink_cli
 2026-12-29	P0	ME-Setup	v0.0.3 omitted sp00/characters/celeste-stand.van from Training	tests/tool/test_user_setup.py Setup.test_cook Setup.test_training_shrink
+2026-12-30	#3A	SP00	RED i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01 (draw 17) - slow layer flattened	issue3a-v2-proof/groups/g17[ab].png
+2026-12-30	#3A	SP00	RED i_Maintenance.BSPMaterials.MI_BricksLarge_01_DirtyWhite (draw 38) - slow layer flattened	issue3a-v2-proof/groups/g38[ab].png
+2026-12-30	#3A	SP00	RED P_Ventilation.ACSystem_01.M_ACSystemFan_01 (draw 264) - rotation needs runtime validation	issue3a-v2-proof/groups/g264[ab].png
+2026-12-30	#3A	SP00	RED P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan (draw 269) - rotation needs runtime validation	issue3a-v2-proof/groups/g269[ab].png
+2026-12-30	#3A	SP00	RED M_Rooftops.MI_C_RooftopsStructure_01 (draw 489) - slow layer flattened	issue3a-v2-proof/groups/g489[ab].png
+2026-12-30	#3A	SP00	RED P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord (draw 536) - rotation needs runtime validation	issue3a-v2-proof/groups/g536[ab].png
+2026-12-30	#3A	SP00	RED FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_01 (draw 744) - view-dependent light shaft	issue3a-v2-proof/groups/g744[ab].png
+2026-12-30	#3A	SP00	RED RoadTemplates.M_Sidewalk_01 (draw 964) - secondary UV variation lost	issue3a-v2-proof/groups/g964[ab].png
+2026-12-30	#3A	SP00	RED P_Waste.LitterSmall_01.M_LitterSmall_01_LODFade (draw 1684) - view-dependent opacity	issue3a-v2-proof/groups/g1684[ab].png
+2026-12-30	#3A	SP00	RED VH_BackdropVehicles.Airliner_01.M_AirlinerTrail (draw 2873) - trail panning	issue3a-v2-proof/groups/g2873[ab].png
+2026-12-30	#3A	SP00	RED RoadTemplates.MI_SidewalkEdge_01_B (draw 2888) - secondary UV variation lost	issue3a-v2-proof/groups/g2888[ab].png
+2026-12-30	#3A	SP00	RED G_SP00.MI_RoadLines_01_A (draw 2889) - secondary UV variation lost	issue3a-v2-proof/groups/g2889[ab].png
+2026-12-30	#3A	SP00	RED G_SP00.MI_Asphalt_01_A (draw 2890) - secondary UV variation lost	issue3a-v2-proof/groups/g2890[ab].png
+2026-12-30	#3A	SP00	RED RoadTemplates.MI_Sidewalk_01_B (draw 2892) - secondary UV variation lost	issue3a-v2-proof/groups/g2892[ab].png
+2026-12-30	#3A	SP00	RED RoadTemplates.M_BlindLines_01 (draw 2896) - secondary UV variation lost	issue3a-v2-proof/groups/g2896[ab].png
+2026-12-30	#3A	SP00	RED RoadTemplates.M_RoadLines_01 (draw 2897) - secondary UV variation lost	issue3a-v2-proof/groups/g2897[ab].png
+2026-12-30	#3A	SP00	RED RoadTemplates.M_SidewalkEdge_01 (draw 2899) - secondary UV variation lost	issue3a-v2-proof/groups/g2899[ab].png
+2026-12-30	#3A	SP00	RED RoadTemplates.M_Asphalt_01 (draw 2900) - secondary UV variation lost	issue3a-v2-proof/groups/g2900[ab].png
+2026-12-30	#3A	SP00	RED G_SP00.MI_RoadLines_01_B (draw 3128) - secondary UV variation lost	issue3a-v2-proof/groups/g3128[ab].png
+2026-12-30	#3A	SP00	RED G_SP00.MI_Asphalt_01_B (draw 3129) - secondary UV variation lost	issue3a-v2-proof/groups/g3129[ab].png
+2026-12-30	#3A	SP00	RED G_SP00.MI_RoadLines_01_C (draw 3138) - secondary UV variation lost	issue3a-v2-proof/groups/g3138[ab].png
+2026-12-30	#3A	SP00	RED G_SP00.MI_Asphalt_01_C (draw 3139) - secondary UV variation lost	issue3a-v2-proof/groups/g3139[ab].png
+2026-12-30	#3A	SP00	RED G_PlazaTemplates.MI_PlazaGroundTiles_01_B (draw 3143) - secondary UV variation lost	issue3a-v2-proof/groups/g3143[ab].png
+2026-12-30	#3A	SP00	RED G_PlazaTemplates.MI_PlazaTreeGrating_01_B (draw 3147) - secondary UV variation lost	issue3a-v2-proof/groups/g3147[ab].png
+2026-12-30	#3A	SP00	RED G_SP00.MI_Asphalt_01_D (draw 3151) - secondary UV variation lost	issue3a-v2-proof/groups/g3151[ab].png
