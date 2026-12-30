@@ -1,5 +1,5 @@
 """Install only the verified data set. Never remove unrelated card contents."""
-from contextlib import closing, redirect_stdout
+from contextlib import closing, contextmanager, redirect_stdout
 import fnmatch
 import ftplib
 import hashlib
@@ -14,7 +14,7 @@ import zipfile
 import card
 from install import Console, order
 from release import RECEIPT as BUILD_RECEIPT, digest, identity
-from . import APP_DATA, ROOT, TITLE_ID
+from . import APP_DATA, ROOT, TITLE_ID, tr
 from .manifest import (MANIFEST, ONCE, RECEIPT, checked, desktop_file, hash_mismatch, manifest_path, manifest_text,
                        parse_manifest, plain, protected, retained, signature, verify, write_manifest)
 
@@ -337,9 +337,12 @@ def transfer_order(name):
     return name == 'sp00/textures.vtp', order(name)
 
 
-def refresh_pack(todo, files):
+def refresh_pack(todo, files, *, incomplete=False):
     pack = 'sp00/textures.vtp'
-    if pack in files and pack not in todo and any(n.startswith('sp00/') and n.endswith('.vtex') for n in todo):
+    # A previous FTP attempt may have finished the last texture but lost
+    # the connection before refreshing an otherwise byte-identical pack.
+    textures = files if incomplete else todo
+    if pack in files and pack not in todo and any(n.startswith('sp00/') and n.endswith('.vtex') for n in textures):
         todo.append(pack)
 
 
@@ -366,6 +369,25 @@ def progress(callback, cancel, i, count, label):
 
 class Vita(Console):
     """Use the deployer's FTP login, paths and streaming reads."""
+    def folder(self, path, required=False):
+        # libftpvita skips the leading slash when looking up LIST paths.
+        return super().folder('/' + path.lstrip('/'), required)
+
+    def remove(self, name):
+        # ftplib.delete rejects VitaShell's successful 226 response.
+        reply = self.ftp.voidcmd('DELE ' + self.path(name))
+        if reply[:3] not in ('200', '226', '250'):
+            raise ftplib.error_reply(reply)
+
+    def move(self, src, dst, *, replace=False):
+        # A failed RNTO can leave an extra 226 queued on VitaShell. Only
+        # replace verified transfer targets. Tutorial backups must be unique.
+        if self.size(dst) is not None:
+            if not replace:
+                raise FileExistsError(dst)
+            self.remove(dst)
+        self.ftp.rename(self.path(src), self.path(dst))
+
     def size(self, name):
         try:
             return self.ftp.size(self.path(name))
@@ -409,7 +431,7 @@ class Vita(Console):
             while left:
                 chunk = stream.read(min(left, card.BLOCK))
                 if not chunk:
-                    raise EOFError(name)
+                    raise ValueError(f'Changed / modifié — {name}')
                 prefix.update(chunk)
                 left -= len(chunk)
             if self.sha256(part, tries=1) != prefix.hexdigest():
@@ -428,13 +450,7 @@ class Vita(Console):
                 self.ftp.storbinary('STOR ' + self.path(part), stream, 262144)
         if self.size(part) != length or self.sha256(part, tries=1) != sha:
             raise ValueError(f'SHA-256 — {part}')
-        try:
-            self.ftp.rename(self.path(part), self.path(name))
-        except ftplib.error_perm:
-            if self.size(name) is None:
-                raise
-            self.ftp.delete(self.path(name))
-            self.ftp.rename(self.path(part), self.path(name))
+        self.move(part, name, replace=True)
         if self.size(name) != length:
             raise ValueError(name)
         return length - offset
@@ -480,8 +496,26 @@ def validate_vpk(path):
         raise ValueError(f'Invalid VPK — {path} — {exc}') from exc
 
 
-def ftp(output, address, vpk=None, callback=None, cancel_event=None):
+def disconnected(exc):
+    return (isinstance(exc, (EOFError, ConnectionError, TimeoutError))
+            or isinstance(exc, ftplib.error_temp) and str(exc)[:3] in ('421', '425', '426'))
+
+
+@contextmanager
+def session(address, data, lang):
     host, _, port = address.partition(':')
+    try:
+        vita = Vita(dict(host=host, port=int(port or 1337), data=data))
+        with closing(vita.ftp):
+            yield vita
+    except (EOFError, OSError, ftplib.error_temp) as exc:
+        if not disconnected(exc):
+            raise
+        raise RuntimeError(tr(lang, 'FTP connection lost. Check VitaShell and run it again.',
+                              'Connexion FTP interrompue. Vérifiez VitaShell et relancez l’opération.')) from exc
+
+
+def ftp(output, address, vpk=None, callback=None, cancel_event=None, lang='en'):
     base = 'ux0:/'
     if vpk:
         vpk = Path(vpk).expanduser()
@@ -489,8 +523,7 @@ def ftp(output, address, vpk=None, callback=None, cancel_event=None):
     else:
         source = checked(Path(output).expanduser().resolve(), APP_DATA)
         files = verified_output(source, cancel_event=cancel_event)
-    vita = Vita(dict(host=host, port=int(port or 1337), data=base.rstrip('/')))
-    with closing(vita.ftp):
+    with session(address, base.rstrip('/'), lang) as vita:
         if vpk:
             with vpk.open('rb') as stream:
                 sent = vita.send('me_vita.vpk', stream, vpk.stat().st_size, digest(vpk))
@@ -507,14 +540,14 @@ def ftp(output, address, vpk=None, callback=None, cancel_event=None):
                     or ((not complete or previous.get(name) != files[name])
                         and vita.sha256(remote, tries=1) != files[name])):
                 todo.append(name)
-        refresh_pack(todo, files)
+        refresh_pack(todo, files, incomplete=not complete)
         check_cancel(cancel_event)
         if vita.size(prefix + BUILD_RECEIPT) is not None:
-            vita.ftp.delete(vita.path(prefix + BUILD_RECEIPT))
+            vita.remove(prefix + BUILD_RECEIPT)
         if not todo and previous == files and vita.get(stamp) == data:
             return dict(ok=True, files=0, bytes=0)
         if vita.size(stamp) is not None:
-            vita.ftp.delete(vita.path(stamp))
+            vita.remove(stamp)
         sent = 0
         for i, name in enumerate(todo, 1):
             progress(callback, cancel_event, i, len(todo), name)
@@ -526,7 +559,7 @@ def ftp(output, address, vpk=None, callback=None, cancel_event=None):
             remote = prefix + name
             return None if vita.size(remote) is None else vita.sha256(remote, tries=1)
 
-        prune_previous(previous, files, read_hash, lambda n: vita.ftp.delete(vita.path(prefix + n)), cancel_event)
+        prune_previous(previous, files, read_hash, lambda n: vita.remove(prefix + n), cancel_event)
         for name, payload in ((prefix + MANIFEST, (source / MANIFEST).read_bytes()), (stamp, data)):
             check_cancel(cancel_event)
             vita.send(name, io.BytesIO(payload), len(payload), hashlib.sha256(payload).hexdigest())

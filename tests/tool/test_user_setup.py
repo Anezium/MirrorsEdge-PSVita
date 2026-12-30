@@ -821,6 +821,18 @@ transfer.shrink(sys.argv[1])
                     transfer.ftp(None, 'localhost', path)
             connect.assert_not_called()
 
+    def test_ftp_delete_replies(self):
+        with patch.object(transfer.Vita, 'connect'):
+            vita = transfer.Vita(dict(data='ux0:'))
+        with patch.object(vita, 'ftp', create=True) as ftp:
+            for status in ('200', '226', '250'):
+                ftp.voidcmd.return_value = status + ' File deleted.'
+                vita.remove('data/file')
+                ftp.voidcmd.assert_called_with('DELE ux0:/data/file')
+            ftp.voidcmd.return_value = '213 42'
+            with self.assertRaises(transfer.ftplib.error_reply):
+                vita.remove('data/file')
+
     def test_ftp(self):
         self.stage()
         with socketserver.TCPServer(('127.0.0.1', 0), Handler) as server:
@@ -865,16 +877,24 @@ transfer.shrink(sys.argv[1])
 
 
 class Handler(socketserver.StreamRequestHandler):
-    """Minimal real FTP control and passive data sockets with an in-memory disk."""
+    """Loopback sockets with an in-memory disk and optional VitaShell replies."""
     def handle(self):
         files = self.server.files
+        shell = getattr(self.server, 'shell', False)
         reply = lambda line: self.wfile.write((line + '\r\n').encode())
         reply('220 ready')
         offset = 0
         for line in self.rfile:
             op, _, arg = line.decode().strip().partition(' ')
+            cut = getattr(self.server, 'cut', None) == (op, arg.rsplit('/', 1)[-1])
+            if cut:
+                self.server.cut = None
             if op == 'USER':
+                reply('331 need pass' if shell else '230 ok')
+            elif op == 'PASS':
                 reply('230 ok')
+            elif op == 'TYPE':
+                reply('200 ok')
             elif op == 'SIZE':
                 reply(f'213 {len(files[arg])}' if arg in files else '550 absent')
             elif op == 'PASV':
@@ -889,7 +909,9 @@ class Handler(socketserver.StreamRequestHandler):
                 reply('150 data')
                 with listener, listener.accept()[0] as stream:
                     if op == 'LIST':
-                        prefix = arg.rstrip('/') + '/'
+                        # libftpvita 77a1d39 tests path+1, falling back to
+                        # the current directory (devices) for a bare ux0:.
+                        prefix = arg.strip('/') + '/' if not shell or arg.startswith('/') else ''
                         rows = {}
                         for path in [*files, *getattr(self.server, 'dirs', ())]:
                             if path.startswith(prefix):
@@ -900,7 +922,10 @@ class Handler(socketserver.StreamRequestHandler):
                             stream.sendall(f'{kind}rw-r--r-- 1 ftp ftp {size} Jan 01 00:00 {name}\r\n'.encode())
                     elif op == 'STOR':
                         with stream.makefile('rb') as data:
-                            files[arg] = files.get(arg, b'')[:offset] + data.read()
+                            chunk = data.read()
+                            files[arg] = files.get(arg, b'')[:offset] + (chunk[:len(chunk) // 2] if cut else chunk)
+                            if cut:
+                                return
                     else:
                         stream.sendall(files[arg])
                 offset = 0
@@ -909,12 +934,23 @@ class Handler(socketserver.StreamRequestHandler):
                 old = arg
                 reply('350 ok')
             elif op == 'RNTO':
+                if shell and arg in files:
+                    reply('550 Error renaming the file.')
+                    reply('226 Rename completed.')
+                    continue
                 self.server.writes.append(arg)
                 files[arg] = files.pop(old)
-                reply('250 ok')
+                if cut:
+                    return
+                reply('226 Rename completed.' if shell else '250 ok')
             elif op == 'DELE':
+                if arg not in files:
+                    reply('550 Could not')
+                    continue
                 del files[arg]
-                reply('250 ok')
+                if cut:
+                    return
+                reply('226 File deleted.' if shell else '250 ok')
             elif op == 'MKD':
                 if hasattr(self.server, 'dirs'):
                     self.server.dirs.add(arg)
@@ -923,7 +959,7 @@ class Handler(socketserver.StreamRequestHandler):
                 self.server.dirs.remove(arg)
                 reply('250 ok')
             else:
-                reply('200 ok')
+                reply('502 Sorry, command not implemented.' if shell else '200 ok')
 
 
 FAKE = """

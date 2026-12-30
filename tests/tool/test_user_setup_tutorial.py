@@ -51,8 +51,10 @@ def snapshot(root):
 
 
 @contextmanager
-def server(files):
+def server(files, cut=None):
     with socketserver.TCPServer(('127.0.0.1', 0), Handler) as ftp:
+        ftp.shell = True
+        ftp.cut = cut
         ftp.files = {PREFIX + n: data for n, data in files.items()}
         ftp.dirs = set()
         ftp.writes = []
@@ -154,6 +156,89 @@ class Tutorial(unittest.TestCase):
         self.assertTrue(self.cli('verify')['ok'])
         self.assertEqual(json.loads((self.folder / MANIFEST).read_bytes())['sizes'], index['sizes'])
 
+    def test_tutorial_invalid_manifest(self):
+        with patch.object(pipeline.Runner, '__call__', autospec=True, side_effect=self.fake):
+            for raw in (b'', b'{"files":', b'\xff', b'{"files":[]}'):
+                put(self.folder / MANIFEST, raw)
+                before = snapshot(self.folder)
+                for lang, word in (('fr', 'endommagé'), ('en', 'damaged')):
+                    for action in (('cook', '--tutorial-only'), ('verify',)):
+                        error = self.cli(*action, '--lang', lang, status=1)['error']
+                        self.assertIn(MANIFEST, error)
+                        self.assertIn(word, error)
+                        self.assertEqual(snapshot(self.folder), before)
+
+    def test_tutorial_invalid_receipt(self):
+        put(self.folder / RECEIPT, b'wrong')
+        before = snapshot(self.folder)
+        with self.assertRaisesRegex(ValueError, 'Invalid transfer receipt'):
+            self.update()
+        self.assertEqual(snapshot(self.folder), before)
+
+    def test_tutorial_ftp_invalid_manifest(self):
+        card = dict(self.before)
+        card[MANIFEST] = b''
+        with server(card) as (ftp, address), patch.object(pipeline.Runner, '__call__', autospec=True, side_effect=self.fake):
+            for action in (('cook', '--tutorial-only'), ('transfer',)):
+                error = self.cli(*action, '--ftp', address, '--lang', 'fr', status=1)['error']
+                self.assertIn(MANIFEST, error)
+                self.assertIn('endommagé', error)
+                self.assertEqual(ftp.files, {PREFIX + k: v for k, v in card.items()})
+                self.assertFalse(ftp.writes)
+
+    def test_tutorial_pending_shrink(self):
+        put(self.folder / '.shrink-pending/0', b'backup')
+        before = snapshot(self.folder)
+        with self.assertRaisesRegex(ValueError, 'Shrink'):
+            self.update()
+        self.assertEqual(snapshot(self.folder), before)
+
+    def test_tutorial_future_texture(self):
+        path = put(self.folder / 'sp00' / GRAPH, (self.stage / GRAPH).read_bytes())
+        os.utime(path, (4070908800, 4070908800))  # 2099
+        with patch.object(pipeline.Runner, '__call__', autospec=True, side_effect=self.fake):
+            self.assertTrue(self.cli('cook', '--tutorial-only')['ok'])
+        self.assertLessEqual(path.stat().st_mtime_ns, (path.parent / scene.PACK).stat().st_mtime_ns)
+
+    def test_tutorial_clock(self):
+        move = self.store.move
+        def stale_pack(src, dst):
+            move(src, dst)
+            if dst == 'sp00/' + scene.PACK and '/new-' in src:
+                os.utime(self.folder / dst, (946684800, 946684800))
+        with patch.object(self.store, 'move', stale_pack), self.assertRaisesRegex(ValueError, 'clock'):
+            self.update()
+        self.assertEqual(snapshot(self.folder), self.before)
+
+    def test_tutorial_refresh_pack(self):
+        self.update()
+        card = snapshot(self.folder)
+        del card['sp00/' + GRAPH]
+        with server(card) as (ftp, address):
+            self.assertTrue(self.cli('transfer', '--ftp', address)['ok'])
+            self.assertEqual(ftp.writes, [PREFIX + n for n in ('sp00/' + GRAPH, 'sp00/' + scene.PACK,
+                                                               MANIFEST, RECEIPT)])
+
+    def test_tutorial_resume_pack(self):
+        self.update()
+        card = snapshot(self.folder)
+        del card['sp00/' + GRAPH]
+        with server(card, ('RNTO', GRAPH)) as (ftp, address):
+            self.cli('transfer', '--ftp', address, status=1)
+            self.assertEqual(ftp.writes, [PREFIX + 'sp00/' + GRAPH])
+            self.assertTrue(self.cli('transfer', '--ftp', address)['ok'])
+            self.assertEqual(ftp.writes[1:], [PREFIX + n for n in ('sp00/' + scene.PACK, MANIFEST, RECEIPT)])
+
+    def test_tutorial_prune_hash(self):
+        self.update()
+        card = dict(self.before)
+        card['sp00/obsolete.vtex'] = b'changed'
+        with server(card) as (ftp, address):
+            error = self.cli('transfer', '--ftp', address, status=1)['error']
+            self.assertIn('SHA-256', error)
+            self.assertEqual(ftp.files[PREFIX + 'sp00/obsolete.vtex'], b'changed')
+            self.assertEqual(ftp.files[PREFIX + MANIFEST], self.before[MANIFEST])
+
     def test_tutorial_pc(self):
         (self.folder / RECEIPT).unlink()
         with patch.object(pipeline.Runner, '__call__', autospec=True, side_effect=self.fake), patch.object(Path, 'hardlink_to', side_effect=OSError):
@@ -201,6 +286,47 @@ class Tutorial(unittest.TestCase):
             self.assertEqual(ftp.files, {PREFIX + k: v for k, v in self.before.items()})
             self.assertFalse(ftp.dirs)
 
+    def test_tutorial_ftp_cuts(self):
+        self.update()
+        expected = {PREFIX + n: data for n, data in snapshot(self.folder).items()}
+        for action, cuts in (
+                (('cook', '--tutorial-only'), [('STOR', 'new-SP00.vsc'), ('RNTO', 'SP00.vsc'),
+                                               ('DELE', 'old-SP00.vsc')]),
+                (('transfer',), [('STOR', 'SP00.vsc.part'), ('DELE', 'SP00.vsc'), ('RNTO', 'SP00.vsc')])):
+            for cut in cuts:
+                with self.subTest(action=action, cut=cut), server(self.before, cut) as (ftp, address):
+                    with patch.object(pipeline.Runner, '__call__', autospec=True, side_effect=self.fake):
+                        lang = 'fr' if cut[0] == 'RNTO' else 'en'
+                        args = (*action, '--ftp', address, '--lang', lang)
+                        error = self.cli(*args, status=1)['error']
+                        self.assertIsNone(ftp.cut)
+                        self.assertIn('relancez' if lang == 'fr' else 'run it again', error)
+                        self.assertTrue(self.cli(*args)['ok'])
+                    self.assertEqual(ftp.files, expected)
+                    self.assertFalse(any('.update-' in d for d in ftp.dirs))
+
+    def test_tutorial_ftp_readback(self):
+        with server(self.before) as (ftp, address), t.connect(self.game, None, None, address, 'en') as remote:
+            original = remote.sha
+            def damaged(name):
+                return 'bad' if name.endswith('/new-' + GRAPH) else original(name)
+            with patch.object(remote, 'sha', damaged), self.assertRaises(ValueError):
+                t.publish(remote, self.stage, self.hashes, lambda: None, 'en')
+            self.assertFalse(ftp.writes)
+            self.assertEqual(ftp.files, {PREFIX + k: v for k, v in self.before.items()})
+
+    def test_tutorial_ftp_disconnect(self):
+        with server(self.before) as (ftp, address):
+            with self.assertRaisesRegex(RuntimeError, 'Connexion FTP interrompue'):
+                with t.connect(self.game, None, None, address, 'fr') as remote:
+                    with patch.object(remote, 'put', side_effect=ConnectionAbortedError('[WinError 10053]')):
+                        t.publish(remote, self.stage, self.hashes, lambda: None, 'fr')
+            # Do not try cleanup commands on the broken connection.
+            self.assertTrue(ftp.dirs)
+            with t.connect(self.game, None, None, address, 'fr') as remote:
+                t.recover(remote, 'fr')
+            self.assertFalse(ftp.dirs)
+
     def test_tutorial_ftp_full(self):
         with server(self.before) as (ftp, address), t.connect(self.game, None, None, address, 'fr') as remote:
             with patch.object(remote.ftp, 'sendcmd', return_value='213 1024'), self.assertRaisesRegex(ValueError, 'Mo'):
@@ -227,6 +353,22 @@ class Tutorial(unittest.TestCase):
                 self.assertIn('v0.0.5', result['error'])
                 self.assertEqual(snapshot(self.folder), self.before)
 
+    def test_tutorial_converter_start(self):
+        for lang, word in (('en', 'start'), ('fr', 'démarrer')):
+            for code in (0xC0000135, -1073741515, None):
+                with patch.object(pipeline.subprocess, 'Popen') as launch:
+                    if code is None:
+                        launch.side_effect = FileNotFoundError()
+                    else:
+                        process = launch.return_value
+                        process.__enter__.return_value = process
+                        process.poll.return_value = process.returncode = code
+                    error = self.cli('cook', '--tutorial-only', '--lang', lang, status=1)['error']
+                    self.assertIn('me_cook_assets', error)
+                    self.assertIn(word, error)
+                    self.assertIn('DLL', error)
+                    self.assertEqual(snapshot(self.folder), self.before)
+
     def test_tutorial_links(self):
         os.link(self.folder / 'sp00/Beast-0.vtex', self.root / 'alias')
         with self.assertRaises(ValueError):
@@ -249,6 +391,21 @@ class Tutorial(unittest.TestCase):
         struct.pack_into('<Q', raw, 64, cache_hash(raw[:64] + raw[72:136]))
         path.write_bytes(raw)
         with self.assertRaises(ValueError):
+            scene.verify_scene(self.stage, 'en')
+
+    def test_tutorial_pack_offset(self):
+        path = self.stage / scene.PACK
+        raw = bytearray(path.read_bytes())
+        struct.pack_into('<I', raw, 48, 137)
+        struct.pack_into('<Q', raw, 64, cache_hash(raw[:64] + raw[72:136]))
+        path.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, scene.PACK):
+            scene.verify_scene(self.stage, 'en')
+
+    def test_tutorial_lod_magic(self):
+        path = self.stage / scene.LOD
+        path.write_bytes(b'BAD!' + path.read_bytes()[4:])
+        with self.assertRaisesRegex(ValueError, scene.LOD):
             scene.verify_scene(self.stage, 'en')
 
     def test_tutorial_failure(self):
@@ -366,8 +523,10 @@ class Tutorial(unittest.TestCase):
         for data in (b'', b'{"old":', b'{}'):
             put(folder / t.JOURNAL, data)
             before = snapshot(self.folder)
-            with self.assertRaisesRegex(ValueError, 'Journal de reprise'):
-                t.recover(self.store, 'fr')
+            for lang, message in (('fr', 'Journal de reprise.*Conservez.*conversion complète'),
+                                  ('en', 'recovery log.*Keep.*full conversion')):
+                with self.assertRaisesRegex(ValueError, message):
+                    t.recover(self.store, lang)
             self.assertEqual(before, snapshot(self.folder))
 
     def test_tutorial_interruptions(self):

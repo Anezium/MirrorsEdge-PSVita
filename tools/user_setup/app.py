@@ -10,7 +10,7 @@ import threading
 
 from . import APP_DATA, tr
 from . import detect, pipeline, transfer
-from .manifest import checked
+from .manifest import InvalidManifest, checked
 
 DEFAULT_OUTPUT = Path.home() / 'ux0_data_ready'
 DEFAULT_TOOLS = (Path(sys.executable).parent if getattr(sys, 'frozen', False) else Path.cwd()) / 'cook-tools'
@@ -32,6 +32,13 @@ def find_game(game, lang):
         return next(iter(options))
     raise ValueError(tr(lang, 'Select an installation with --game', 'Sélectionnez une installation avec --game')
                      + ' — ' + ', '.join(map(str, options)))
+
+
+def player_error(exc, lang):
+    if isinstance(exc, InvalidManifest):
+        return tr(lang, f'{exc} is empty or damaged. Restore it or run a full conversion in a new folder.',
+                  f'{exc} est vide ou endommagé. Restaurez-le ou relancez une conversion complète dans un nouveau dossier.')
+    return str(exc)
 
 
 def execute(a):
@@ -65,7 +72,7 @@ def execute(a):
     if sum(bool(x) for x in (a.usb, a.ftp, a.export_dir)) != 1 or (a.vpk and not a.ftp):
         raise ValueError(t('Select one destination. VPK requires FTP.', 'Choisissez une destination. VPK exige FTP.'))
     if a.ftp:
-        return transfer.ftp(a.output, a.ftp, a.vpk, callback=report)
+        return transfer.ftp(a.output, a.ftp, a.vpk, callback=report, lang=a.lang)
     return transfer.local(a.output, a.usb or a.export_dir, usb=bool(a.usb), callback=report)
 
 
@@ -107,7 +114,7 @@ def main(argv=None):
     except (KeyboardInterrupt, InterruptedError):
         result = dict(ok=False, error=tr(a.lang, 'Cancelled', 'Annulé'), cancelled=True)
     except Exception as exc:
-        result = dict(ok=False, error=str(exc))
+        result = dict(ok=False, error=player_error(exc, a.lang))
     result['message'] = (result.get('done', tr(a.lang, 'Success', 'Succès')) if result['ok']
                          else tr(a.lang, 'Failed', 'Échec'))
     if a.json:
@@ -212,12 +219,13 @@ def gui(args):
         for widget in controls:
             widget.state(['disabled'])
         stop.state(['!disabled'])
+        language = lang.get()
 
         def worker():
             try:
                 events.put(('done', job()))
             except Exception as exc:
-                events.put(('error', str(exc)))
+                events.put(('error', player_error(exc, language)))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -294,6 +302,8 @@ def gui(args):
     def send(mode):
         src, address = Path(output.get()), ftp.get()
         opts = dict(callback=update, cancel_event=cancel)
+        if mode in ('ftp', 'vpk'):
+            opts['lang'] = lang.get()
         unit = t('data bytes sent', 'octets de données envoyés')
         if mode in ('ftp', 'vpk') and not address:
             log.insert('end', t('Enter the VitaShell IP', 'Saisissez l’adresse IP de VitaShell') + '\n')

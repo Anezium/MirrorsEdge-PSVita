@@ -1,5 +1,5 @@
 """Recoverable update of the loose tutorial scene on PC, mounted media or FTP."""
-from contextlib import contextmanager, closing
+from contextlib import contextmanager
 import ftplib
 import json
 import os
@@ -126,10 +126,10 @@ class Remote:
             raise ValueError(name)
 
     def move(self, src, dst):
-        self.ftp.rename(self.path(src), self.path(dst))
+        self.vita.move(src, dst)
 
     def remove(self, name):
-        self.ftp.delete(self.path(name))
+        self.vita.remove(name)
 
     def mkdir(self, name):
         self.ftp.mkd(self.path(name))
@@ -152,9 +152,7 @@ class Remote:
 @contextmanager
 def connect(game, output, usb, ftp, lang):
     if ftp:
-        host, _, port = ftp.partition(':')
-        vita = transfer.Vita(dict(host=host, port=int(port or 1337), data='ux0:/' + APP_DATA))
-        with closing(vita.ftp):
+        with transfer.session(ftp, 'ux0:/' + APP_DATA, lang) as vita:
             yield Remote(vita)
     else:
         if usb == 'auto':
@@ -208,8 +206,11 @@ def rollback(store, folder, lang):
                     or any(not owned(n) or not re.fullmatch('[a-f0-9]{64}', sha) for n, sha in entries.items())):
                 raise ValueError
     except (ValueError, KeyError, TypeError) as exc:
-        raise ValueError(tr(lang, 'Damaged recovery log. Keep the backup folder.',
-                            'Journal de reprise endommagé. Conservez le dossier de sauvegarde.') + f' — {folder}') from exc
+        raise ValueError(tr(lang, 'Damaged recovery log. Keep the backup folder. Restore the files manually '
+                            'or run a full conversion in a new folder.',
+                            'Journal de reprise endommagé. Conservez le dossier de sauvegarde. Restaurez les '
+                            'fichiers manuellement ou relancez une conversion complète dans un nouveau dossier.')
+                         + f' — {folder}') from exc
     # Recovery can itself stop between any two renames. Validate the entire
     # old set before consuming any backup, including files already restored.
     restore = {}
@@ -318,7 +319,11 @@ def publish(store, stage, scene, check, lang):
         store.put(record, folder + '/pending', digest(record))
         check()
         store.move(folder + '/pending', journal)
-    except Exception:
+    except Exception as exc:
+        # A broken control connection cannot establish the state of the
+        # last rename. The next session will inspect the journal instead.
+        if isinstance(store, Remote) and transfer.disconnected(exc):
+            raise
         if store.size(journal) is None:
             cleanup(store, folder)
         raise
@@ -342,7 +347,9 @@ def publish(store, stage, scene, check, lang):
                 raise ValueError(tr(lang, 'Check the drive clock.', 'Vérifiez la date du lecteur.'))
         check()
         store.remove(journal)
-    except Exception:
+    except Exception as exc:
+        if isinstance(store, Remote) and transfer.disconnected(exc):
+            raise
         if store.size(journal) is not None:
             rollback(store, folder, lang)
         raise

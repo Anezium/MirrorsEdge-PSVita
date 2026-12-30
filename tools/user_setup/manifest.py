@@ -113,8 +113,18 @@ def manifest_path(root):
     return path
 
 
+class InvalidManifest(ValueError):
+    """Malformed player data, distinct from a missing file or a disk error."""
+
+
 def parse_manifest(raw):
-    data = json.loads(raw)
+    try:
+        return manifest_files(json.loads(raw))
+    except (ValueError, RecursionError) as exc:
+        raise InvalidManifest(MANIFEST) from exc
+
+
+def manifest_files(data):
     files = data.get('files') if isinstance(data, dict) else None
     if not isinstance(files, dict) or not files:
         raise ValueError(MANIFEST)

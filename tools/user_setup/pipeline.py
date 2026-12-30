@@ -60,8 +60,9 @@ def select(report, text_langs, voice_langs, chapters, lang):
 
 
 class Runner:
-    def __init__(self, work, tools, cancel):
+    def __init__(self, work, tools, cancel, lang='en'):
         self.work, self.tools, self.cancel = work, tools, cancel
+        self.lang = lang
         self.env = dict(os.environ, JOBS='1', OMP_NUM_THREADS='1', PYTHONUTF8='1',
                         PYTHONDONTWRITEBYTECODE='1', ME_NO_PATTERNS='1',
                         PATH=str(tools) + os.pathsep + os.environ.get('PATH', ''))
@@ -85,8 +86,15 @@ class Runner:
         if seed:
             env['ME_ALC_SEED_OUT'] = str(seed)
         with (self.work / 'last.log').open('w+b') as log:
-            with subprocess.Popen([*prefix, *args], cwd=self.work, env=env, stdin=stdin or subprocess.DEVNULL,
-                                  stdout=stdout or log, stderr=log, start_new_session=os.name != 'nt') as proc:
+            try:
+                proc = subprocess.Popen([*prefix, *args], cwd=self.work, env=env, stdin=stdin or subprocess.DEVNULL,
+                                        stdout=stdout or log, stderr=log, start_new_session=os.name != 'nt')
+            except OSError as exc:
+                raise RuntimeError(tr(self.lang,
+                    f'Cannot start {name}. Check the conversion tools and their runtime DLLs.',
+                    f'Impossible de démarrer {name}. Vérifiez les outils de conversion et leurs DLL d’exécution.'
+                )) from exc
+            with proc:
                 try:
                     while proc.poll() is None:
                         self.check()
@@ -101,6 +109,11 @@ class Runner:
                         os.killpg(proc.pid, signal.SIGKILL)
                     raise
                 if proc.returncode:
+                    if proc.returncode & 0xFFFFFFFF == 0xC0000135:  # STATUS_DLL_NOT_FOUND
+                        raise RuntimeError(tr(self.lang,
+                            f'Cannot start {name}. A runtime DLL is missing. Reinstall the conversion tools.',
+                            f'Impossible de démarrer {name}. Il manque une DLL. Réinstallez les outils de conversion.'
+                        ))
                     log.seek(max(0, log.tell() - 1500))
                     raise RuntimeError(f'{name} ({proc.returncode}) — ' + log.read().decode('utf-8', 'replace'))
 
@@ -139,7 +152,7 @@ def cook(game, output, tools_dir, *, text_langs='', voice_langs='', chapters='al
         return plan
     if dest.exists():
         raise ValueError(tr(lang, 'Choose a new output folder', 'Choisissez un nouveau dossier de sortie'))
-    run = Runner(output, tools, cancel_event)
+    run = Runner(output, tools, cancel_event, lang)
     run.check()
     check_tools(run, PROGRAMS, lang, collision=True)
     output.mkdir(parents=True, exist_ok=True)
@@ -198,7 +211,7 @@ def update_tutorial(game, output, tools_dir, dry_run, callback, cancel_event, la
              tr(lang, 'Convert tutorial graphics', 'Convertir les graphismes du tutoriel'),
              tr(lang, 'Check the conversion', 'Contrôler la conversion'),
              tr(lang, 'Update and verify the installation', 'Mettre à jour et vérifier l’installation')]
-    run = Runner(scratch, Path(tools_dir).expanduser().resolve(), cancel_event)
+    run = Runner(scratch, Path(tools_dir).expanduser().resolve(), cancel_event, lang)
 
     def progress(i):
         if callback:
