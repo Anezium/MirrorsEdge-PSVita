@@ -116,6 +116,7 @@ bool finish_me_profile_saves(unsigned limit_ms);
 // The content is the business of core/ui/data_online.cpp. Bad: there is a file, but none that can be read.
 enum class MeSettingsFile : uint8_t { None, Good, Bad };
 constexpr const char* kMeSettingsFilename = "settings.sav";
+bool save_me_vita_options(const std::string& dir, const MeProfile& profile, std::string& error);
 void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& content);
 MeSettingsFile load_me_settings(const std::string& dir, std::vector<uint8_t>& content, std::string& error);
 

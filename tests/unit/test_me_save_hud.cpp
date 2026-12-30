@@ -15,11 +15,13 @@
 
 #include "core/card_writer.h"
 #include "core/me_hud.h"
+#include "core/me_menus.h"
 #include "core/me_save.h"
 #include "temp_dir.h"
 #include "test.h"
 #include "vita/me_hud_gxm.h"
 #include "vita/me_menu_start.h"
+#include "vita/me_ui_gxm.h"
 
 using namespace amr;
 
@@ -1049,4 +1051,160 @@ TEST(me_save_hud_main_options_pause_draw_and_gxm_capacity) {
     hud.tick(100);
     CHECK_EQ(hud.state().save_toast_ms, 0u);
     stream.shutdown();
+}
+
+TEST(me_vita_ux_boot_policy) {
+    CHECK(should_enable_real_menus(false, true));
+    CHECK(!should_enable_real_menus(true, true));
+    CHECK(!should_enable_real_menus(false, false));
+    CHECK(!should_enable_real_menus(true, false));
+    CHECK(recover_chapter_failure(false, true, false));
+    CHECK(!recover_chapter_failure(true, true, false));
+    CHECK(!recover_chapter_failure(false, false, false));
+    CHECK(!recover_chapter_failure(false, true, true));
+}
+
+TEST(me_vita_ux_reads_v004_profile_and_settings) {
+    // Frozen output of 34b4f1e2's encoders. MEP1 and MEST v1 have their own CRCs,
+    // independent of the revision of the collision cache. Never regenerate here.
+    const std::vector<uint8_t> profile_bytes = {
+        0x4d, 0x45, 0x50, 0x31, 0x01, 0x00, 0x00, 0x00, 0x90, 0x00, 0x00, 0x00, 0x45, 0xfc, 0x3a, 0x74,
+        0x01, 0x01, 0x0a, 0x1e, 0x64, 0x00, 0x01, 0x00, 0xd2, 0x04, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00,
+        0x45, 0x64, 0x67, 0x65, 0x5f, 0x53, 0x74, 0x61, 0x72, 0x74, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x20, 0x41, 0x00, 0x00, 0xa0, 0x41, 0x00, 0x00, 0xf0, 0x41, 0x00, 0x00, 0xb4, 0x42,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+    const std::vector<uint8_t> settings_bytes = {
+        0x4d, 0x45, 0x53, 0x54, 0x01, 0x00, 0x00, 0x00, 0x22, 0x00, 0x00, 0x00, 0xb0, 0x23, 0xb8, 0xdd,
+        0x02, 0x00, 0x00, 0x00, 0x4e, 0x4c, 0x45, 0x4d, 0x04, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
+        0x44, 0x45, 0x55, 0x50, 0x55, 0x45, 0x4d, 0x04, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x6f,
+        0x66, 0x66,
+    };
+    amrtest::TempDir root("me-v004-XXXXXX");
+    const auto settings = root.path + "/" + kMeSettingsFilename;
+    write_bytes(me_profile_path(root.path), profile_bytes);
+    write_bytes(settings, settings_bytes);
+    MeProfile profile;
+    std::string error;
+    CHECK(load_me_profile(root.path, profile, error));
+    CHECK(profile.sp00_completed && profile.current_chapter == MeChapter::SP01);
+    CHECK(profile.last_checkpoint_name == "Edge_Start" && profile.total_play_seconds == 1234);
+    CHECK(profile.saved_pawn_pos.valid && profile.saved_pawn_pos.yaw == 90.f);
+    CHECK(profile.perf_mode == MePerfMode::Quality30);
+    profile.chosen_language = load_me_language(root.path);
+    CHECK(profile.chosen_language == "DEU");
+    CHECK(me_language_for_code(profile.chosen_language, profile.language));
+    profile.check_updates = load_me_updates(root.path);
+    CHECK(!profile.check_updates);
+    profile.perf_mode = MePerfMode::Performance60;
+    CHECK(save_me_vita_options(root.path, profile, error));
+    CHECK(read_bytes(settings) == settings_bytes);
+    CHECK(load_me_profile(root.path, profile, error));
+    CHECK(profile.perf_mode == MePerfMode::Performance60 && profile.last_checkpoint_name == "Edge_Start");
+    CHECK(profile.saved_pawn_pos.valid && profile.total_play_seconds == 1234);
+    CHECK(load_me_language(root.path) == "DEU" && !load_me_updates(root.path));
+}
+
+TEST(me_vita_ux_first_launch) {
+    ConfigDb db;
+    MeProfile profile = default_me_profile();
+    for (auto lang : {MeHudLanguage::INT, MeHudLanguage::FRA}) {
+        profile.language = lang;
+        MeHud hud(db, lang);
+        hud.bind_profile(&profile);
+        hud.main_menu(false, std::vector<MeChapter>{}, false);
+        CHECK(hud.state().items.front() == (lang == MeHudLanguage::INT ? "New Game" : "Nouvelle partie"));
+        CHECK(hud.press(MeHudKey::Cross) == MeHudAction::StartSP00);
+        hud.main_menu(false, std::vector<MeChapter>{}, true);
+        CHECK(hud.state().items.front() == (lang == MeHudLanguage::INT ? "Continue" : "Continuer"));
+        CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Continue);
+    }
+}
+
+TEST(me_vita_ux_localized_overlay) {
+    for (int i = 0; i < kMeLanguages; ++i) {
+        auto profile = default_me_profile();
+        profile.language = MeHudLanguage(i);
+        MeVitaSettings panel;
+        panel.bind(&profile, "", {profile.language});
+        CHECK(panel.badge.find(U"[SELECT] ") == 0);
+        for (int id = int(MeText::NewGame); id < int(MeText::Count); ++id) {
+            const auto line = me_letters(me_text(MeText(id), profile.language));
+            CHECK(!line.empty());
+            for (auto c : line) CHECK(me_has_glyph(c));
+        }
+        ui::UiBatches out;
+        out.vertices.reserve(vita::MeUiGxm::kQuads * 4);
+        out.batches.reserve(128);
+        const auto* bank = out.vertices.data();
+        vita::stage_settings(out, panel);
+        CHECK(out.vertices.size() / 4 < vita::MeUiGxm::kQuads - 780);
+        panel.open = panel.failed = true;
+        for (int row = 0; row < 4; ++row) {
+            panel.row = row;
+            vita::stage_settings(out, panel);
+            CHECK(out.vertices.data() == bank);
+            CHECK(out.batches.size() == 1 && out.batches.front().quads > 4);
+            CHECK(out.vertices.size() == out.batches.front().quads * 4);
+            CHECK(out.vertices.size() <= vita::MeUiGxm::kQuads * 4);
+            for (const auto& v : out.vertices)
+                CHECK(v.x >= 0 && v.x <= 960 && v.y >= 0 && v.y <= 544);
+        }
+    }
+}
+
+TEST(me_vita_ux_modal) {
+    using P = MeMenuPad;
+    for (const char* scene : {"TdMainMenu", "TdSPPause", "TdTutorialPause"}) {
+        amrtest::TempDir root("me-panel-XXXXXX");
+        auto profile = default_me_profile();
+        profile.language = MeHudLanguage::INT;
+        const auto mode = profile.perf_mode;
+        const auto updates = profile.check_updates;
+        MeVitaSettings panel;
+        panel.bind(&profile, root.path, {MeHudLanguage::INT, MeHudLanguage::FRA});
+        CHECK(!panel.input("", false, {P::Select}));
+        CHECK(!panel.input(scene, true, {P::Select}));
+        CHECK(!panel.input("TdPauseOptions", false, {}));
+        CHECK(!panel.visible);
+        CHECK(panel.input(scene, false, {P::Select | P::Cross}));
+        CHECK(panel.open && panel.visible);
+        CHECK(panel.input(scene, false, {P::Select}));
+        CHECK(panel.open && profile.perf_mode == mode);
+        auto tap = [&](uint32_t button) {
+            CHECK(panel.input(scene, false, {}));
+            CHECK(panel.input(scene, false, {button}));
+        };
+        tap(P::Right);
+        CHECK(profile.perf_mode != mode);
+        MeProfile read;
+        std::string why;
+        CHECK(load_me_profile(root.path, read, why) && read.perf_mode == profile.perf_mode);
+        tap(P::Down);
+        tap(P::Left);
+        CHECK(profile.language == MeHudLanguage::FRA && load_me_language(root.path) == "FRA");
+        tap(P::Down);
+        tap(P::Cross);
+        CHECK(profile.check_updates != updates && load_me_updates(root.path) == profile.check_updates);
+        tap(P::Select);
+        CHECK(!panel.open && !panel.failed);
+        CHECK(panel.input(scene, false, {P::Cross}));
+        panel.input(scene, false, {});
+        CHECK(!panel.input(scene, false, {P::Down}));
+        panel.input(scene, false, {});
+        CHECK(panel.input(scene, false, {P::Select}));
+        tap(P::Up);
+        tap(P::Cross);
+        CHECK(!panel.open);
+        panel.bind(&profile, me_profile_path(root.path) + "/bad", {profile.language});
+        CHECK(panel.input(scene, false, {P::Select}));
+        tap(P::Right);
+        CHECK(panel.failed && profile.perf_mode == read.perf_mode);
+        tap(P::Circle);
+        CHECK(!panel.open);
+    }
 }

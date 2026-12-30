@@ -14,6 +14,8 @@
 
 namespace amr {
 
+const char* me_language_name(MeHudLanguage language);
+
 class MeUiPack;
 class AudioRuntime;
 class AudioMixer;
@@ -97,7 +99,7 @@ public:
     void tick(uint32_t elapsed_ms);
     void main_menu(bool sp01_available, bool flight_available = false);
     // One row for the installed chapters after the prologue; Left and Right change it.
-    void main_menu(bool sp01_available, std::vector<MeChapter> chapters);
+    void main_menu(bool sp01_available, std::vector<MeChapter> chapters, bool has_save = true);
     MeChapter chosen_chapter() const { return chapters_.at(chapter_); }
     // ActiveMovementChallenge is a script enum, not a completion counter.
     void tutorial_challenge_started(uint8_t challenge);
@@ -186,6 +188,7 @@ private:
     std::vector<Cue> cues_;
     uint32_t position_ = 0, duration_ = 0;
     float blackout_hold_ = 0.f;
+    bool has_save_ = true;
     MeProfile* profile_ = nullptr;
     std::string save_dir_, save_error_;
     MeHudMenu options_return_ = MeHudMenu::Main;

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -75,6 +76,31 @@ struct MeMenuPad {
     float lx = 0.f, ly = 0.f;  // -1 to 1, up and right are positive
     float dt = 1.f / 30.f;
 };
+
+constexpr bool should_enable_real_menus(bool old_flag, bool readable) {
+    return !old_flag && readable;
+}
+constexpr bool recover_chapter_failure(bool ok, bool live_chapter, bool automated) {
+    return !ok && live_chapter && !automated;
+}
+
+// Owned by the Vita application. No hook in host simulations or direct QA boots.
+struct MeVitaSettings {
+    void bind(MeProfile* player, const std::string& dir, std::vector<MeHudLanguage> languages);
+    bool input(std::string_view scene, bool film, const MeMenuPad& pad);
+    MeProfile* profile = nullptr;
+    bool visible = false, open = false, failed = false;
+    int row = 0;
+    // UTF-8 conversion happens only on binding and explicit edits.
+    std::u32string badge, title, labels[4], values[3], failure;
+private:
+    void refresh();
+    std::string directory_;
+    std::vector<MeHudLanguage> languages_;
+    uint32_t previous_ = 0;
+    bool releasing_ = false;
+};
+inline MeVitaSettings* me_vita_settings = nullptr;
 
 class MeMenus {
 public:

@@ -1,4 +1,6 @@
 #include "vita/me_ui_gxm.h"
+#include "core/me_menus.h"
+#include "core/me_texts.h"
 
 #include <algorithm>
 #include <cmath>
@@ -56,6 +58,13 @@ bool MeUiGxm::init(const std::string& pack) {
 #endif
     error_.clear();
     if (!pack_.open(pack, &error_)) return false;
+    if (me_vita_settings && !words_) {
+        // Reserve once while opening the menu. SELECT and navigation need no growth.
+        staged_.vertices.reserve(kQuads * 4);
+        staged_.batches.reserve(128);
+        draws_.reserve(128);
+        pending_draws_.reserve(128);
+    }
     counts_ = {};
     counts_.vertex_bytes = up(uint32_t(kQuads * 4 * sizeof(ui::UiVertex)), 4096);
 #ifdef __vita__
@@ -105,9 +114,60 @@ void MeUiGxm::close() {
     pack_.close();
 }
 
+// One plain-colour batch, using the same ten-language face as the emergency HUD.
+// The modal replaces the picture only. Retail scenes and focus stay intact.
+void stage_settings(ui::UiBatches& out, const MeVitaSettings& panel) {
+    if (panel.open) {
+        out.vertices.clear();
+        out.batches.clear();
+    }
+    ui::UiBatch batch;
+    batch.first = uint32_t(out.vertices.size() / 4);
+    auto rect = [&](int x, int y, int w, int h, uint32_t color) {
+        for (int i = 0; i != 4; ++i)
+            out.vertices.push_back({float(x + (i == 1 || i == 2 ? w : 0)), float(y + (i > 1 ? h : 0)), 0, 0,
+                                    {uint8_t(color >> 24), uint8_t(color >> 16), uint8_t(color >> 8), uint8_t(color)}});
+        ++batch.quads;
+    };
+    auto line = [&](int x, int y, const std::u32string& text, int scale, uint32_t color) {
+        for (auto c : text) {
+            const auto glyph = me_glyph(c);
+            for (int r = 0; r < 10; ++r) {
+                for (int i = 0; i < 5;) {
+                    if (!(glyph[r] & (16 >> i))) { ++i; continue; }
+                    const int start = i++;
+                    while (i < 5 && (glyph[r] & (16 >> i))) ++i;
+                    rect(x + start * scale, y + r * scale, (i - start) * scale, scale, color);
+                }
+            }
+            x += 6 * scale;
+        }
+    };
+    constexpr uint32_t white = 0xffffffff, red = 0xc51e32ff, dark = 0x18202aff;
+    if (!panel.open) {
+        const int half = int(panel.badge.size()) * 6;
+        rect(468 - half, 507, 24 + 2 * half, 28, 0x101821df);
+        line(480 - half, 510, panel.badge, 2, white);
+    } else {
+        rect(0, 0, 960, 544, 0x101821c0);
+        rect(144, 90, 672, 364, white);
+        line(180, 118, panel.title, 3, red);
+        for (int i = 0; i < 4; ++i) {
+            const int y = 179 + i * 53;
+            const auto color = i == panel.row ? white : dark;
+            if (i == panel.row) rect(144, y - 11, 672, 46, red);
+            line(180, y, panel.labels[i], 2, color);
+            if (i < 3) line(780 - 12 * int(panel.values[i].size()), y, panel.values[i], 2, color);
+        }
+        if (panel.failed) line(180, 401, panel.failure, 2, red);
+    }
+    out.batches.push_back(batch);
+}
+
 void MeUiGxm::stage(const ui::DrawList& list, const View& view) {
     staged_.build(list, view.width, view.height);
     staged_columns_ = list.columns;
+    if (me_vita_settings && me_vita_settings->visible) stage_settings(staged_, *me_vita_settings);
     view_ = view;
     pending_ = true;
 }
@@ -283,7 +343,7 @@ bool MeUiGxm::flush() {
 #endif
     pending_ = false;
     veil_ = view_.veil, fade_ = view_.fade;
-    draws_.clear(), columns_.clear();
+    draws_.clear(), pending_draws_.clear(), columns_.clear();
     counts_.draws = counts_.quads = counts_.left_out = 0;
     std::fill(used_.begin(), used_.end(), uint8_t(0));
 
@@ -310,7 +370,7 @@ bool MeUiGxm::flush() {
             used_[size_t(d.picture)] = 1;
             loaded_[size_t(d.picture)].opacity |= b.opacity;
         }
-        draws_.push_back(d);
+        pending_draws_.push_back(d);
     }
     const auto load_all = [&](Room room) {
         bool all = true;
@@ -329,10 +389,8 @@ bool MeUiGxm::flush() {
 
     // The stream, without what has no place in it or no picture.
     const auto there = [&](int i) { return i >= 0 && loaded_[size_t(i)].slab >= 0; };
-    std::vector<Draw> all;
-    all.swap(draws_);
     size_t at = 0;
-    for (auto d : all) {
+    for (auto d : pending_draws_) {
         bool good = d.picture < 0 && d.column < 0;
         if (d.column >= 0) {
             const auto& m = columns_[size_t(d.column)].masks;

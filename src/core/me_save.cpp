@@ -23,6 +23,8 @@
 #include <unistd.h>
 #ifdef _WIN32
 #include <direct.h>
+#define NOMINMAX
+#include <windows.h>
 #endif
 #else
 #include "core/vita_paths.h"
@@ -248,7 +250,11 @@ bool read_file(const std::string& path, std::vector<uint8_t>& out, std::string& 
     }
     return true;
 #else
+#ifdef _WIN32
+    const int fd = open(path.c_str(), O_RDONLY | O_BINARY);
+#else
     const int fd = open(path.c_str(), O_RDONLY);
+#endif
     if (fd < 0) return fail(error, "open-read", -errno);
     std::array<uint8_t, 512> buffer{};
     for (;;) {
@@ -282,7 +288,7 @@ inline bool step(const char* name) {
     errno = 0;
     return !me_save_step || me_save_step(name);
 }
-#else
+#elif !defined(__vita__)
 inline bool under_test() { return false; }
 inline bool step(const char*) { return true; }
 #endif
@@ -312,7 +318,11 @@ bool write_file_synced(const std::string& path, const std::vector<uint8_t>& byte
     return true;
 #else
     if (!step("open-temp")) return fail(error, "open-temp", -ENOSPC);
+#ifdef _WIN32
+    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0600);
+#else
     const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+#endif
     if (fd < 0) return fail(error, "open-temp", -errno);
     size_t done = 0;
     if (under_test()) {
@@ -334,7 +344,11 @@ bool write_file_synced(const std::string& path, const std::vector<uint8_t>& byte
         }
         done += size_t(n);
     }
+#ifdef _WIN32
+    if (!step("sync-file") || _commit(fd)) {
+#else
     if (!step("sync-file") || fsync(fd)) {
+#endif
         const int rc = errno ? -errno : -EIO;
         fail(error, "sync-file", rc);
         close(fd);
@@ -369,7 +383,12 @@ bool rename_overwrite(const std::string& from, const std::string& to, std::strin
         unlink(to.c_str());
         if (!step(stage)) return fail(error, stage, -EIO);
     }
+#ifdef _WIN32
+    if (!MoveFileExA(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        return fail(error, stage, -int(GetLastError()));
+#else
     if (std::rename(from.c_str(), to.c_str())) return fail(error, stage, -errno);
+#endif
     return true;
 #endif
 }
@@ -415,8 +434,14 @@ bool mkdir_one(const std::string& path, std::string& error) {
 
 bool sync_directory(const std::string& dir, std::string& error) {
 #ifdef __vita__
+    (void)dir;
     const int rc = sceIoSync("ux0:", 0);
     return rc >= 0 || fail(error, "sync-device", rc);
+#elif defined(_WIN32)
+    // The replacement itself uses MOVEFILE_WRITE_THROUGH.
+    (void)dir;
+    (void)error;
+    return true;
 #else
     const int fd = open(dir.c_str(), O_RDONLY);
     if (fd < 0) return fail(error, "open-dir", -errno);
@@ -665,14 +690,41 @@ std::string describe(const MeProfileReceipt& r) {
            (r.error.empty() ? "" : " error=" + r.error);
 }
 
-void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& content) {
-    if (dir.empty()) return;
+static std::vector<uint8_t> settings_bytes(const std::vector<uint8_t>& content) {
     std::vector<uint8_t> bytes(kSettingsHeader);
     std::memcpy(bytes.data(), kSettingsMagic, 4);
     put32(bytes, 4, kSettingsVersion);
     put32(bytes, 8, uint32_t(content.size()));
     put32(bytes, 12, crc32(content.data(), content.size()));
     bytes.insert(bytes.end(), content.begin(), content.end());
+    return bytes;
+}
+
+static bool write_settings(const std::string& dir, const std::vector<uint8_t>& bytes, std::string& error) {
+    return replace_file(dir, settings_path(dir), bytes, [](const std::string& path) {
+        std::vector<uint8_t> previous;
+        std::string ignored;
+        return read_settings(path, previous, ignored);
+    }, error);
+}
+
+bool save_me_vita_options(const std::string& dir, const MeProfile& profile, std::string& error) {
+    if (!finish_me_profile_saves(kMeSaveLimitMs)) return malformed(error, "the card does not answer");
+    std::vector<uint8_t> content;
+    if (load_me_settings(dir, content, error) == MeSettingsFile::Bad) return false;
+    const auto original = content;
+    set_settings_language(content, profile.chosen_language);
+    if (!set_settings_updates(content, profile.check_updates) || settings_language(content) != profile.chosen_language)
+        return malformed(error, "invalid settings");
+    const CardAwake awake;
+    if (!save_me_profile(dir, profile, error)) return false;
+    if (original == content) return true;
+    return write_settings(dir, settings_bytes(content), error);
+}
+
+void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& content) {
+    if (dir.empty()) return;
+    auto bytes = settings_bytes(content);
     const uint64_t number = me_save_inline ? 0 : unwritten().keep(settings_path(dir), bytes);
     auto write = [dir, number, bytes = std::move(bytes)] {
         MeProfileReceipt receipt;
@@ -680,11 +732,7 @@ void save_me_settings_later(const std::string& dir, const std::vector<uint8_t>& 
         const CardAwake awake;
         for (receipt.tries = 1; receipt.tries <= 2 && !receipt.ok; ++receipt.tries) {
             receipt.error.clear();
-            receipt.ok = replace_file(dir, settings_path(dir), bytes, [](const std::string& path) {
-                std::vector<uint8_t> previous;
-                std::string ignored;
-                return read_settings(path, previous, ignored);
-            }, receipt.error);
+            receipt.ok = write_settings(dir, bytes, receipt.error);
         }
         if (number) unwritten().written(settings_path(dir), number);
         if (!receipt.ok) report_save(std::move(receipt));

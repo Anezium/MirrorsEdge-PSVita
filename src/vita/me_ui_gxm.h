@@ -21,7 +21,11 @@
 #include <psp2/gxm.h>
 #endif
 
+namespace amr { struct MeVitaSettings; }
+
 namespace amr::vita {
+
+void stage_settings(ui::UiBatches& out, const MeVitaSettings& panel);
 
 class Renderer;
 
@@ -120,7 +124,7 @@ private:
     float fade_ = 1;
 
     ui::PicturePack pack_;
-    std::vector<Draw> draws_;
+    std::vector<Draw> draws_, pending_draws_;
     std::vector<Column> columns_;
     std::vector<Loaded> loaded_;
     std::unordered_map<const void*, int> by_texture_;  // or by the name in words_

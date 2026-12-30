@@ -95,6 +95,10 @@ std::string MeHud::button(const std::string& key, MeHudLanguage language, bool s
     return "[" + std::string(name) + "]";
 }
 
+const char* me_language_name(MeHudLanguage language) {
+    return kLanguageNames[int(language)];
+}
+
 MeHud::MeHud(const ConfigDb& db, MeHudLanguage language) {
     state_.language = language;
     // Even before a localization database is loaded, both menu catalogs carry
@@ -151,6 +155,7 @@ void MeHud::load_catalog(const ConfigDb& db, MeHudLanguage language) {
     if (auto* s = db.section("Subtitles", "Subtitles")) c.captions = *s;
     if (auto* f = db.localization_file("A_VO_SP00")) c.voices = *f;
     c.loaded = true;
+    if (profile_ && profile_->language == language) state_.language = language;
     if (state_.language == language) {
         refresh_prompt();
         refresh_subtitles();
@@ -518,7 +523,8 @@ void MeHud::refresh_menu() {
             return;
         }
         state_.title = "MIRROR'S EDGE";
-        add(fr ? "Continuer" : "Continue", MeHudAction::Continue);
+        if (has_save_) add(me_text(MeText::Continue, state_.language), MeHudAction::Continue);
+        else add(me_text(MeText::NewGame, state_.language), MeHudAction::StartSP00);
         std::string sp00 = fr ? "SP00 - Entraînement" : "SP00 - Training";
         if (profile_->sp00_completed) sp00 += " [OK]";
         add(sp00, MeHudAction::StartSP00);
@@ -620,7 +626,8 @@ void MeHud::main_menu(bool sp01_available, bool flight_available) {
     main_menu(sp01_available, flight_available ? std::vector<MeChapter>{MeChapter::SP01b} : std::vector<MeChapter>{});
 }
 
-void MeHud::main_menu(bool sp01_available, std::vector<MeChapter> chapters) {
+void MeHud::main_menu(bool sp01_available, std::vector<MeChapter> chapters, bool has_save) {
+    has_save_ = has_save;
     chapters_ = std::move(chapters);
     chapter_ = 0;
     for (size_t i = 0; profile_ && i < chapters_.size(); ++i)

@@ -115,7 +115,20 @@ const char* profile_dir = amr::kMeVitaSaveDir;
 constexpr const char* root = AMR_VITA_DATA_ROOT;
 amr::vfs::BootFlags flags;
 constexpr const char* film_folder = AMR_VITA_DATA_ROOT "/films";
-constexpr const char* menu_pack = AMR_VITA_DATA_ROOT "/menus.meup";
+const char* menu_pack = AMR_VITA_DATA_ROOT "/menus.meup";
+
+bool find_menu_pack() {
+    // v0.0.4 installs the pack at the root. Also accept it beside the menu packages.
+    for (const char* path : {AMR_VITA_DATA_ROOT "/menus.meup", AMR_VITA_DATA_ROOT "/menus/menus.meup"}) {
+        amr::ui::PicturePack pack;
+        std::string why;
+        if (pack.open(path, &why)) {
+            menu_pack = path;
+            return true;
+        }
+    }
+    return false;
+}
 constexpr const char* title_city = AMR_VITA_DATA_ROOT "/menus/city/TdMainMenu";  // the map behind the menu
 FILE* scene_log = nullptr;
 bool log_inline = false;  // write the log on the thread that prints, as before
@@ -337,7 +350,13 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, const std
     hud.bind_profile(&profile, profile_dir);
     if (missing.empty()) show_save_error(hud);
     const bool prologue = has_chapter(chapters, amr::MeChapter::SP01);
-    if (missing.empty()) hud.main_menu(prologue, {chapters.begin() + prologue, chapters.end()});
+    if (missing.empty()) {
+        // Recheck on return from play, including recovery from the backup.
+        amr::MeProfile saved;
+        std::string why_load;
+        const bool has_save = amr::load_me_profile(profile_dir, saved, why_load);
+        hud.main_menu(prologue, {chapters.begin() + prologue, chapters.end()}, has_save);
+    }
     else hud.message(why, missing);
     hud_stream.stage(hud);
     renderer.wait_previous_frame();
@@ -428,6 +447,12 @@ class FilmShow {
 public:
     explicit FilmShow(amr::MeHudLanguage language)
         : language_(language), films(film_folder, amr::me_language_code(language), &screen_) {
+        films.log = [](const std::string& line) { film_log(line.c_str()); };
+    }
+    void language(amr::MeHudLanguage next) {
+        if (next == language_) return;
+        language_ = next;
+        films = amr::MeFilms(film_folder, amr::me_language_code(next), &screen_);
         films.log = [](const std::string& line) { film_log(line.c_str()); };
     }
     void attach(amr::vita::Renderer& renderer) { screen_.attach(renderer_ = &renderer); }
@@ -638,7 +663,8 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
     const char* word = amr::me_loading_banner(profile.language);
     std::unique_ptr<amr::vita::Renderer> renderer;
     std::unique_ptr<amr::vita::TitleCity> city;
-    amr::vita::MenuDraw draw(menu_pack, amr::me_language_code(profile.language));
+    const auto title_language = profile.language;
+    amr::vita::MenuDraw draw(menu_pack, amr::me_language_code(title_language));
     const auto leave = [&](const std::string& why) {
         if (!why.empty()) report(file, "Real title failed, our old menus from now on: " + why);
         scene_log = nullptr;
@@ -738,6 +764,11 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
             pad.dt = elapsed < .1f ? elapsed : .1f;
             last = now;
             order = title.frame(pad);
+            // Localized packages belong to this world. Rebuild after the panel closes.
+            if (!order && profile.language != title_language && amr::me_vita_settings && !amr::me_vita_settings->open) {
+                order.go = amr::MeMenuOrder::Go::MainMenu;
+                break;
+            }
             title.menus().give_back();
             for (const auto& note : title.menus().take_notes()) {
                 std::fprintf(file, "title menu %s heap_used=%u\n", note.c_str(), unsigned(mallinfo().uordblks));
@@ -747,6 +778,7 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
             const bool film = show.films.playing();
             draw.stage(order || film ? nullptr : &title.menus().runtime(), float(now / 1000 % 3600000) / 1000.f);
             renderer->wait_previous_frame();
+            renderer->set_present_interval(amr::me_present_interval(profile.perf_mode));
             if (amr::vita::menu_pictures) {
                 if (const auto name = amr::vita::menu_pictures->take(now); !name.empty()) {
                     const char* failed = amr::vita::write_screen_picture((std::string(root) + "/" + name).c_str());
@@ -1170,7 +1202,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
 }
 
 bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudAction* exit_action,
-                 amr::vita::LoadingFrame& loading, amr::MeMenuOrder& order, amr::vita::MePadReplay* replay = nullptr, bool route_boot = false) {
+                 amr::vita::LoadingFrame& loading, amr::MeMenuOrder& order, amr::vita::MePadReplay* replay = nullptr, [[maybe_unused]] bool route_boot = false) {
     SceneClocks clocks(file);
     auto log = [file](const std::string& message) { report(file, message); };
     amr::MeRuntime runtime;
@@ -1867,8 +1899,6 @@ int main(int argc, char** argv) {
         const auto used = size_t(mallinfo().uordblks);
         return used < _newlib_heap_size_user ? size_t(_newlib_heap_size_user - used) : size_t(0);
     };
-    amr::me_real_menus = flags.has("real_menus.flag");
-    log(std::string("real menus: ") + (amr::me_real_menus ? "on" : "off"));
     if (static amr::vita::MenuPictures pictures; flags.has("menu_pictures.flag")) {
         amr::vita::menu_pictures = &pictures;
         log("menu pictures: on");
@@ -2005,7 +2035,31 @@ int main(int argc, char** argv) {
                   : direct_sp00 ? Target::SP00Live
                   : direct_qual ? Target::SP00Qual
                                 : Target::Title;
+    const bool direct = target != Target::Title;
+    const bool old = flags.has("old_menus.flag");
+    const bool requested = !direct || flags.has("real_menus.flag");
+    amr::me_real_menus = amr::should_enable_real_menus(old, requested && !old && find_menu_pack());
+    if (amr::me_real_menus) log(std::string("real menus: on, pack=") + menu_pack);
+    else log(old ? "real menus: off (old_menus.flag)" : !requested ? "real menus: direct boot, off"
+                 : "real menus: menus.meup missing or unreadable, using built-in menus");
+    amr::MeVitaSettings settings;
+    if (!direct && amr::me_real_menus) {
+        settings.bind(&profile, profile_dir, amr::me_languages_on_card(root));
+        amr::me_vita_settings = &settings;
+    }
     bool ok = true;
+    const auto chapter_failed = [&] {
+        const std::string id = target == Target::Story ? amr::me_chapter_id(chapter) : "SP00";
+        log("chapter load failed: " + id + ", returning to title");
+        order = {};
+        resume_story = false;
+        loading_map.clear();
+        loading.reset();
+        target = Target::Title;
+        ok = true;
+        run_title_screen(file, profile, chapters, chapter, loading, id, amr::MeText::ChapterFailed);
+        loading.reset();
+    };
     try {
         if (target == Target::Title && amr::me_real_menus) {
             SceCtrlData pad{};
@@ -2028,6 +2082,7 @@ int main(int argc, char** argv) {
 #endif
         bool told = refused.empty();
         while (ok && target != Target::Exit) {
+            if (amr::me_real_menus) show.language(profile.language);
             if (target == Target::Title && !std::exchange(told, true)) {
                 std::string names;
                 for (const auto& name : refused) names += (names.empty() ? "" : " ") + name;
@@ -2037,7 +2092,10 @@ int main(int argc, char** argv) {
             if (target == Target::Title && amr::me_real_menus) {
                 order = {};
                 if (run_real_title(file, profile, loading, order, show)) obey(target);
-                else amr::me_real_menus = false;  // ours, from now on
+                else {
+                    amr::me_vita_settings = nullptr;
+                    amr::me_real_menus = false;
+                }
                 finish_saves(file);
                 continue;
             }
@@ -2071,10 +2129,7 @@ int main(int argc, char** argv) {
                 } catch (const std::exception& e) {
                     std::fprintf(file, "chapter mount failed: %s\n", e.what());
                     if (replay || route_boot) { ok = false; break; }
-                    loading.reset();
-                    order = {};
-                    resume_story = false;
-                    target = Target::Title;
+                    chapter_failed();
                     continue;
                 }
             }
@@ -2104,24 +2159,39 @@ int main(int argc, char** argv) {
                 scene_log = nullptr;
             }
             amr::MeHudAction exit_action = amr::MeHudAction::None;
-            if (target == Target::Story) {
-                log("SP01 live stick mode");
-                ok = render_story(file, profile, chapter, chapters, &exit_action, loading, resume_story, replay, route_boot, order);
-                resume_story = false;
-                amr::exit_step = nullptr;
-                log(ok ? "SP01 renderer finished" : "SP01 renderer failed");
-            } else if (target == Target::SP00Live) {
-                // Tutorial practice updates its own progress at pause and
-                // completion. Keep Continue on the current story checkpoint.
-                log("SP00 live stick mode");
-                ok = render_sp00(file, true, profile, &exit_action, loading, order, replay, route_boot);
-                log(ok ? "SP00 renderer finished" : "SP00 renderer failed");
-            } else {
-                log("SP00 loader / fixed views");
-                ok = render_sp00(file, false, profile, &exit_action, loading, order);
-                log(ok ? "SP00 renderer finished" : "SP00 renderer failed");
+            try {
+                if (target == Target::Story) {
+                    log("SP01 live stick mode");
+                    ok = render_story(file, profile, chapter, chapters, &exit_action, loading, resume_story, replay, route_boot, order);
+                    resume_story = false;
+                    log(ok ? "SP01 renderer finished" : "SP01 renderer failed");
+                } else if (target == Target::SP00Live) {
+                    // Tutorial practice updates its own progress at pause and
+                    // completion. Keep Continue on the current story checkpoint.
+                    log("SP00 live stick mode");
+                    ok = render_sp00(file, true, profile, &exit_action, loading, order, replay, route_boot);
+                    log(ok ? "SP00 renderer finished" : "SP00 renderer failed");
+                } else {
+                    log("SP00 loader / fixed views");
+                    ok = render_sp00(file, false, profile, &exit_action, loading, order);
+                    log(ok ? "SP00 renderer finished" : "SP00 renderer failed");
+                }
+            } catch (const amr::VmError& error) {
+                log("chapter VM error: " + error.message);
+                ok = false;
+            } catch (const std::exception& error) {
+                log(std::string("chapter exception: ") + error.what());
+                ok = false;
             }
+            amr::exit_step = nullptr;
+            scene_log = nullptr;
             finish_saves(file);
+            if (amr::recover_chapter_failure(ok, target == Target::Story || target == Target::SP00Live,
+                                             direct || replay || route_boot)) {
+                mounted.reset();
+                chapter_failed();
+                continue;
+            }
             if (!ok || replay || route_boot) break;
             if (order) obey(target);
             else if (exit_action == amr::MeHudAction::QuitToMenu) target = Target::Title;
@@ -2139,6 +2209,7 @@ int main(int argc, char** argv) {
         ok = false;
         log(std::string("exception: ") + error.what());
     }
+    amr::me_vita_settings = nullptr;
     loading.still();
     sound.shutdown();
     close_log();
