@@ -48,7 +48,7 @@ std::string unquote(const std::string& text) {
     return text.substr(1, text.size() - 2);
 }
 
-std::string expand(const std::string& text, MeHudLanguage language, bool shoulders_swapped) {
+std::string expand(const std::string& text, MeHudLanguage language, bool shoulders_swapped, bool grip) {
     std::string out, previous;
     for (size_t i = 0; i < text.size();) {
         if (text.compare(i, 9, "%SixAxis_") == 0) {
@@ -58,7 +58,7 @@ std::string expand(const std::string& text, MeHudLanguage language, bool shoulde
         if (text.compare(i, 21, "<StringAliasBindings:") == 0 || text.compare(i, 16, "<StringAliasMap:") == 0) {
             const auto from = text.find(':', i) + 1, end = text.find('>', from);
             if (end != std::string::npos) {
-                auto label = MeHud::button(text.substr(from, end - from), language, shoulders_swapped);
+                auto label = MeHud::button(text.substr(from, end - from), language, shoulders_swapped, grip);
                 // PC ships separate keyboard, mouse and stick tags for one gesture.
                 if (label != previous) out += label;
                 previous = std::move(label);
@@ -75,20 +75,23 @@ std::string expand(const std::string& text, MeHudLanguage language, bool shoulde
 }
 }  // namespace
 
-std::string MeHud::button(const std::string& key, MeHudLanguage language, bool shoulders_swapped) {
+std::string MeHud::button(const std::string& key, MeHudLanguage language, bool shoulders_swapped, bool grip) {
     const std::string_view name = key.compare(0, 4, "GBA_") == 0 ? std::string_view(key).substr(4) : key;
     if (name == "Jump" || name == "SpaceBar" || name == "XboxTypeS_LeftShoulder")
-        return shoulders_swapped ? "[R]" : "[L]";
+        return grip ? (shoulders_swapped ? "[R1]" : "[L1]") : (shoulders_swapped ? "[R]" : "[L]");
     if (name == "Crouch" || name == "LeftShift" || name == "XboxTypeS_LeftTrigger")
-        return shoulders_swapped ? "[L]" : "[R]";
+        return grip ? (shoulders_swapped ? "[R2]" : "[L2]") : (shoulders_swapped ? "[L]" : "[R]");
     const auto named = [&](MeText text) { return std::string("[") + me_text(text, language) + "]"; };
     if (name == "ZoomWeapon") return named(MeText::Up);
     if (name == "Accept" || name == "Use" || name == "E" || name == "XboxTypeS_A") return named(MeText::Cross);
-    if (name == "Cancel" || name == "LookAt" || name == "LeftAlt" || name == "XboxTypeS_B") return named(MeText::Circle);
-    if (name == "Fire" || name == "LeftMouseButton" || name == "XboxTypeS_RightTrigger") return named(MeText::Square);
+    if (name == "Cancel") return named(MeText::Circle);
+    if (name == "LookAt" || name == "LeftAlt" || name == "XboxTypeS_B") return named(grip ? MeText::Circle : MeText::Right);
+    if (name == "Fire" || name == "Attack" || name == "LeftMouseButton" || name == "XboxTypeS_RightTrigger")
+        return grip ? (shoulders_swapped ? "[L2]" : "[R2]") : named(MeText::Square);
     if (name == "SwitchWeapon" || name == "RightMouseButton" || name == "XboxTypeS_Y") return named(MeText::Triangle);
-    if (name == "LookBehind" || name == "Q" || name == "XboxTypeS_RightShoulder") return named(MeText::Right);
-    if (name == "ReactionTime" || name == "R" || name == "XboxTypeS_X") return named(MeText::Left);
+    if (name == "LookBehind" || name == "Q" || name == "XboxTypeS_RightShoulder")
+        return grip ? (shoulders_swapped ? "[L1]" : "[R1]") : named(MeText::Circle);
+    if (name == "ReactionTime" || name == "R" || name == "XboxTypeS_X") return named(grip ? MeText::Square : MeText::Left);
     if (name == "InGameMenu" || name == "TAB" || name == "XboxTypeS_Back") return "[SELECT]";
     if (name == "MoveForward" || name == "Backward" || name.substr(0, 6) == "Strafe") return named(MeText::LeftStick);
     if (name.substr(0, 4) == "Look" || name.substr(0, 4) == "Turn") return named(MeText::RightStick);
@@ -227,15 +230,15 @@ bool MeHud::refresh_prompt() {
     for (auto* section : {&c.tutorial, &c.legacy, &c.feedback}) {
         if (const auto* key = section->find(prompt_key_)) {
             if (wallrun_hint_ && key == section->find("VJumpGrab")) {
-                const auto jump = button("Jump", state_.language, shoulders_swapped_);
-                const auto turn = button("LookBehind", state_.language);
+                const auto jump = button("Jump", state_.language, shoulders_swapped_, grip_enabled());
+                const auto turn = button("LookBehind", state_.language, shoulders_swapped_, grip_enabled());
                 state_.prompt.clear();
                 for (const char* at = me_text(MeText::WallrunHint, state_.language); *at; ++at) {
                     if (*at == '%') state_.prompt += *++at == '1' ? jump : turn;
                     else state_.prompt += *at;
                 }
             } else {
-                state_.prompt = expand(unquote(key->value), state_.language, shoulders_swapped_);
+                state_.prompt = expand(unquote(key->value), state_.language, shoulders_swapped_, grip_enabled());
             }
             return true;
         }
@@ -581,6 +584,8 @@ void MeHud::refresh_menu() {
             MeHudAction::OptionChanged);
         add((fr ? "Volume audio : " : "Audio volume : ") +
             std::to_string(profile_->audio_volume) + "%", MeHudAction::OptionChanged);
+        add(std::string(me_text(MeText::Grip, state_.language)) + " : " +
+            me_text(grip_enabled() ? MeText::On : MeText::Off, state_.language), MeHudAction::OptionChanged);
         add((fr ? "Vérifier les mises à jour : " : "Check for Updates : ") +
             std::string(profile_->check_updates ? (fr ? "Oui" : "On") : (fr ? "Non" : "Off")),
             MeHudAction::OptionChanged);
@@ -662,6 +667,7 @@ void MeHud::saved_title(bool sp01_available, std::vector<MeChapter> chapters) {
         saved.language = profile_->language;
         saved.chosen_language = profile_->chosen_language;
         saved.check_updates = profile_->check_updates;
+        saved.grip_rear_touch = profile_->grip_rear_touch;
         *profile_ = std::move(saved);
         apply_profile_identity();
     }
@@ -785,6 +791,9 @@ MeHudAction MeHud::edit_option(int row, bool increase) {
             break;
         }
         case 7:
+            profile_->grip_rear_touch = !profile_->grip_rear_touch;
+            break;
+        case 8:
             if (!save_dir_.empty() && !save_me_updates(save_dir_, !profile_->check_updates)) {
                 notify_save_failed(2500, "settings.sav");
                 return Action::None;
@@ -796,7 +805,8 @@ MeHudAction MeHud::edit_option(int row, bool increase) {
             return Action::None;
     }
     std::string error;
-    if (!save_dir_.empty() && !(action == Action::Language
+    const bool grip_changed = previous.grip_rear_touch != profile_->grip_rear_touch;
+    if (!save_dir_.empty() && !(action == Action::Language || grip_changed
             ? save_me_vita_options(save_dir_, *profile_, error)
             : save_me_profile(save_dir_, *profile_, error))) {
         *profile_ = previous;
@@ -810,6 +820,7 @@ MeHudAction MeHud::edit_option(int row, bool increase) {
         save_error_.clear();
         notify_saved(900);
     }
+    if (grip_changed) refresh_controls();
     if (!profile_->subtitles_enabled) stop_subtitles();
     apply_profile_identity();
     refresh_menu();
@@ -1068,7 +1079,7 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
         rect(56, 58, 8, 66, runner_red);
         line(me_letters(state_.title), 88, 74, 3);
         int y = 132;
-        for (int i = 0; i < int(state_.items.size()); ++i, y += 42) {
+        for (int i = 0; i < int(state_.items.size()); ++i, y += 38) {
             if (state_.selection == i) rect(72, y, 552, 34, runner_red);
             const bool locked = i == 1 && options_return_ != MeHudMenu::Main;
             line(me_letters(state_.items[i]), 88, y + 7, 2, locked ? 0xb0b0b0ffu : white);
@@ -1226,9 +1237,8 @@ std::vector<UiAtom> ui_atoms(const MeUiPack& pack, const MeUiFont& font,
         if (text[i] != '[') { ++i; continue; }
         const size_t close = text.find(']', i + 1);
         if (close == std::string::npos || close - i > 28) { ++i; continue; }
-        // The PC button font contains L1 / R1 / L2 / R2. The Vita has
-        // just two shoulders. Draw their physical labels using the text
-        // font so Crouch never asks the player to hold L2.
+        // The bare Vita uses text for L/R. With a grip the numbered
+        // shoulders below use the original four button glyphs.
         const auto token = text.substr(i + 1, close - i - 1);
         if (token == "L" || token == "R") {
             if (const auto* glyph = pack.glyph(font, uint32_t(token[0]))) {

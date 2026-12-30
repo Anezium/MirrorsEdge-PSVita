@@ -212,6 +212,7 @@ std::vector<Object*> key_listeners(Runtime& r, Object* scene, Name key, int32_t 
 bool scene_input(Runtime& r, Object* scene, InputEvent event);  // UIScene 23C, true: no scene below may have it
 void forget_input(Runtime& r, Object* scene);
 void update_input(Runtime& r);
+void refresh_binding_text(Runtime& r);
 void start_film(Runtime& r, Object* scene, const std::string& name, bool block_input, bool may_skip = false);
 void stop_film(Runtime& r, Object* scene);
 void event_variables(Runtime& r, Object* event);  // what an event writes in its variables

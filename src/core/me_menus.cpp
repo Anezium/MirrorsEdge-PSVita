@@ -211,6 +211,13 @@ bool MeMenus::open(const std::string& scene, std::string& error) {
 
 bool MeMenus::scene_open() const { return apt::property(runtime_->client, "ActiveScenes").array().num > 0; }
 
+// IsUIActive (0x00c237a0): a tutorial banner can be drawn without taking
+// input or pausing play. Check the entire stack, including newly opened scenes.
+bool MeMenus::blocks_gameplay_input() const {
+    return (me_vita_settings && me_vita_settings->open) || ui::interface_active(*runtime_, 2u | 4u) ||
+           world_.get_bool(runtime_->interaction, "bProcessInput");  // GetSceneInputMode can be delegated
+}
+
 bool MeMenus::hint_open() const {
     const auto scenes = apt::property(runtime_->client, "ActiveScenes").array();
     auto* top = scenes.num ? static_cast<Object**>(scenes.data)[scenes.num - 1] : nullptr;
@@ -276,12 +283,14 @@ void MeVitaSettings::refresh() {
     labels[0] = text(MeText::Graphics);
     labels[1] = text(MeText::Language);
     labels[2] = text(MeText::Updates);
-    labels[3] = text(MeText::Back);
+    labels[3] = text(MeText::Grip);
+    labels[back] = text(MeText::Back);
     values[0] = profile->perf_mode == MePerfMode::Quality30 ? U"30 FPS" : text(MeText::Unlocked);
     values[1] = me_letters(me_language_name(profile->language));
     other_language_label_ = text(MeText::TitleOnly);
     if (language_locked) values[1].swap(other_language_label_);
     values[2] = text(profile->check_updates ? MeText::On : MeText::Off);
+    values[3] = text(profile->grip_rear_touch ? MeText::On : MeText::Off);
     failure = text(MeText::SaveFailed);
 }
 
@@ -317,12 +326,12 @@ bool MeVitaSettings::input(std::string_view scene, bool film, const MeMenuPad& p
         row = 0;
         return true;
     }
-    if ((pressed & (P::Select | P::Circle)) || (row == 3 && (pressed & P::Cross))) {
+    if ((pressed & (P::Select | P::Circle)) || (row == back && (pressed & P::Cross))) {
         open = false;
         releasing_ = true;
     } else if (pressed & (P::Up | P::Down)) {
-        row = (row + (pressed & P::Up ? 3 : 1)) % 4;
-    } else if (row != 3 && (pressed & (P::Left | P::Right | P::Cross))) {
+        row = (row + (pressed & P::Up ? back : 1)) % (back + 1);
+    } else if (row != back && (pressed & (P::Left | P::Right | P::Cross))) {
         auto next = *profile;
         if (row == 0) {
             next.perf_mode = next.perf_mode == MePerfMode::Quality30 ? MePerfMode::Performance60 : MePerfMode::Quality30;
@@ -332,7 +341,8 @@ bool MeVitaSettings::input(std::string_view scene, bool film, const MeMenuPad& p
             const size_t i = std::find(languages_.begin(), languages_.end(), next.language) - languages_.begin();
             next.language = languages_[(i + (pressed & P::Left ? count - 1 : 1)) % count];
             next.chosen_language = me_language_code(next.language);
-        } else next.check_updates = !next.check_updates;
+        } else if (row == 2) next.check_updates = !next.check_updates;
+        else next.grip_rear_touch = !next.grip_rear_touch;
         std::string error;
         failed = !save_me_vita_options(directory_, next, error);
         if (failed && me_save_read_blocked(directory_))
@@ -347,12 +357,20 @@ bool MeVitaSettings::input(std::string_view scene, bool film, const MeMenuPad& p
 
 void MeMenus::keys(const MeMenuPad& pad) {
     if (auto* panel = me_vita_settings) {
+        const bool grip = panel->profile && panel->profile->grip_rear_touch;
         if (panel->capture(top_page(*runtime_), me_films && me_films->playing(), pad, down_, taken_,
                            [&](uint32_t held) {
             for (const auto& key : kKeys)
                 if (held & key.bit)
                     runtime_->key(names().make(key.key), ui::KeyEvent::Released, 1.f, 0.f);
-        })) return;
+        })) {
+            if (panel->profile && grip != panel->profile->grip_rear_touch) {
+                auto* state = runtime_->vm.me_state;
+                if (state && state->hud) state->hud->refresh_controls();
+                ui::refresh_binding_text(*runtime_);
+            }
+            return;
+        }
     }
     size_t slot = 0;
     for (const auto& key : kKeys) {

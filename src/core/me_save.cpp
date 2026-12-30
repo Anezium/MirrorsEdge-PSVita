@@ -958,7 +958,8 @@ bool save_me_vita_options(const std::string& dir, const MeProfile& profile, std:
     if (!me_writable(load_me_settings(dir, content, error))) return false;
     const auto original = content;
     set_settings_language(content, profile.chosen_language);
-    if (!set_settings_updates(content, profile.check_updates) || settings_language(content) != profile.chosen_language)
+    if (!set_settings_updates(content, profile.check_updates) || !set_settings_grip(content, profile.grip_rear_touch) ||
+        settings_grip(content) != profile.grip_rear_touch || settings_language(content) != profile.chosen_language)
         return malformed(error, "invalid settings");
     const CardAwake awake;
     if (me_save_read_blocked(dir)) return malformed(error, "save read error");
@@ -1121,6 +1122,7 @@ State boot_me_saves(const std::string& dir, MeProfile& profile, std::string& err
     const auto settings = read_pair(dir, settings_path(dir), content, why, &status.settings_locked);
     status.has_profile = state == State::Good;
     if (me_writable(state)) profile = std::move(loaded);
+    profile.grip_rear_touch = settings == State::Good && settings_grip(content);
     if (me_writable(settings)) {
         profile.chosen_language = settings_language(content);
         profile.check_updates = settings_updates(content);

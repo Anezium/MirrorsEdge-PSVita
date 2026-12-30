@@ -67,6 +67,7 @@ struct Run {
     Run(const Options& o, MeWorld& session, MeHud& h)
         : opt(o), scene(session), w(scene.world), hud(h), game(session.start()), tape(o.seed),
           pawn(game.pawn), pc(game.player_controller), random(o.seed) {
+        pad.legacy_replay = true;
         require(game.error.empty() && pawn && pc && game.player_input, "startup " + game.error);
         PadSample neutral;
         neutral.dt = 1.f / 60.f;

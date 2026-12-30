@@ -589,7 +589,7 @@ if(AMR_VITA)
   target_compile_definitions(${vita_app} PRIVATE AMR_VITA_HEAP_MIB=${AMR_VITA_HEAP_MIB})
   target_compile_options(${vita_app} PRIVATE -mcpu=cortex-a9)
   target_link_libraries(${vita_app} amr_core
-    SceDisplay_stub SceCtrl_stub SceSysmodule_stub SceKernelThreadMgr_stub
+    SceDisplay_stub SceCtrl_stub SceTouch_stub SceSysmodule_stub SceKernelThreadMgr_stub
     SceAppMgr_stub SceIofilemgr_stub SceSysmem_stub SceLibKernel_stub SceGxm_stub
     SceAudio_stub ScePower_stub SceAvPlayer_stub m)
   target_link_libraries(${vita_app} amr_skin ScePerf_stub SceAppUtil_stub)

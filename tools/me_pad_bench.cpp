@@ -162,6 +162,7 @@ int main(int argc, char** argv) {
         cold = audio->stats().bank_fallback_reads;
     }
     MePad<Pad> input;
+    input.legacy_replay = true;
     MeProfile profile;
     Pad pad;
     uint64_t hash = 1469598103934665603ull;

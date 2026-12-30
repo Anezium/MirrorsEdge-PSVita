@@ -16,7 +16,7 @@
 namespace amr {
 
 class LocalPlayer;
-class Object;
+struct Object;
 class Vm;
 class World;
 namespace ui { class Runtime; }
@@ -119,7 +119,8 @@ struct MeVitaSettings {
     bool visible = false, open = false, failed = false;
     int row = 0;
     // UTF-8 conversion happens only on binding and explicit edits.
-    std::u32string badge, title, labels[4], values[3], failure;
+    static constexpr int back = 4;
+    std::u32string badge, title, labels[back + 1], values[back], failure;
 private:
     void refresh();
     std::string directory_;
@@ -150,6 +151,7 @@ public:
     uint32_t taken() const { return taken_; }
     bool paused() const;
     bool scene_open() const;
+    bool blocks_gameplay_input() const;
     // A window of the level (SeqAct_TdTriggerSplashHint) is on top: the game stands still until its button.
     bool hint_open() const;
     bool open(const std::string& scene, std::string& error);  // "TdUI_FrontEnd.TdStartScreen"

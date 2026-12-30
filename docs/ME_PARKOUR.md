@@ -31,17 +31,18 @@ match the prompts already displayed by `MeHud` on this base:
 |---|---|---|---|
 | L | `MeL1` | `Jump` | `StopJump` |
 | R | `MeL2` | `Crouch` | `StopCrouch` |
-| D-pad right | `MeR1` | `LookBehind` | - |
+| Circle | `MeR1` | `LookBehind` | - |
 | D-pad left | `MeR2` | `AttemptReactionTime` | - |
 | Cross | `MeCross` | `UsePress` | `UseRelease` |
 | Square | `MeSquare` | `AttackPress` | `AttackRelease` |
-| Circle | `MeCircle` | `LookAtPress` | `LookAtRelease` |
+| D-pad right | `MeCircle` | `LookAtPress` | `LookAtRelease` |
 | Triangle | `MeTriangle` | `PressedSwitchWeapon` | `ReleasedSwitchWeapon` |
 | D-pad up | `MeUp` | `ZoomWeapon` | - |
 | Start | `MeStart` | - | `PauseGame` |
 
-L2/R2 are logical triggers. A front end with extra triggers can use them
-directly. Do not send attack together with QuickTurn or use together with
+The optional grip puts crouch on rear L2, attack on rear R2, quick turn on R,
+Reaction Time on Square and focus on Circle. MEP1/2 retain the original layout
+for playback (quick turn on D-pad right and focus on Circle). Do not send attack together with QuickTurn or use together with
 focus. Combat, use interactions and pause UI are not certified by these
 replays. No shared player, world, audio or device source was changed.
 

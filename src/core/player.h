@@ -61,6 +61,7 @@ struct PadSample {
     int lx = 128, ly = 128, rx = 128, ry = 128;
     bool context_down = false;
     bool left_click = false;
+    bool grip_rear_touch = false;  // layout used to map this sample, always false on legacy tapes
     uint32_t buttons = 0;  // LivePadButton mask; 0 keeps the legacy context/L3 path
     uint32_t again = 0;    // of those, let go and pressed again since the last sample
 };

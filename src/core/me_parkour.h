@@ -106,10 +106,10 @@ public:
     // The four controller types of the options, read from the Bindings that they write in the PlayerInput.
     // A, the game's own files: every button does what the table in me_parkour.cpp says. B: the sticks change
     // places. C: the game exchanges L1 with R1 and L2 with R2; the console has two shoulders, so Jump and Crouch
-    // change places and the others stay (owner's choice, 24 Dec 2026). D: both.
+    // change places and the others stay. With a grip both pairs swap as on PS3. D: both.
     void bind(const Object* player_input);
     void bind(const std::function<bool(const char* key, std::string& command)>& command);
-    uint32_t actions(uint32_t buttons) const;  // the buttons of that table that do the same
+    uint32_t actions(uint32_t buttons, bool grip = false) const;  // the buttons of that table that do the same
     bool shoulders_swapped() const { return shoulders_swapped_; }
     bool sticks_swapped() const { return sticks_swapped_; }
     bool tick(MeWorld& session, const PadSample& sample);

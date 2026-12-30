@@ -119,16 +119,22 @@ See the [ME-Setup guide](docs/PLAYER_SETUP.md) for supported PC editions, langua
 | **L** | Jump, vault, climb or wall run |
 | **R** | Crouch, slide or roll on landing |
 | **× Cross** | Interact or confirm a menu selection |
-| **○ Circle** | Look toward the objective or go back in menus |
+| **○ Circle** | Quick turn (180°) or go back in menus |
 | **□ Square** | Punch, kick or fire a weapon |
 | **△ Triangle** | Disarm an opponent, pick up a weapon or drop it |
 | **D-pad ←** | Activate Reaction Time |
-| **D-pad →** | Quick turn (180°) |
+| **D-pad →** | Look toward the objective |
 | **D-pad ↑** | Zoom with a supported weapon |
 | **START** | Pause |
 | **SELECT** | Open Vita Settings at the title or in pause, or objectives during play |
 
 Use the **D-pad** or **left stick** to navigate menus.
+
+With a trigger grip, enable **[SELECT] Vita Settings → L2/R2 Grip**. The rear
+touchpad is off by default. When enabled, the left and right sides act as
+**L2** (crouch, slide or roll) and **R2** (attack or fire). **R** turns 180°,
+**Square** activates Reaction Time and **Circle** looks toward the objective.
+Controller types C and D swap the left and right shoulders and both rear triggers.
 
 ---
 

@@ -8,6 +8,7 @@
 
 #include "core/instance.h"
 #include "core/ui/base.h"
+#include "core/ui/data.h"
 #include "core/me_menus.h"
 #include "core/me_title.h"
 #include "temp_dir.h"
@@ -184,6 +185,98 @@ struct RetailTitle {
         return result;
     }
 };
+}
+
+TEST(me_grip_retail_buttons) {
+    const char* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    const char* menus = std::getenv("ME_MENUS_PACKAGES");
+    if (!data || !menus) return amrtest::skip("ME_CAMPAIGN_DATA_ROOT or ME_MENUS_PACKAGES unset");
+    RetailTitle menu(data, menus, 0);
+    menu.main_menu();
+    auto& rt = menu.ui;
+    const auto icon = [&](const char* key) {
+        const auto text = rt.localize("TdButtonFont", key, "TdGameUI");
+        CHECK(!text.empty());
+        return text;
+    };
+    CHECK(ui::button_text(rt, {}, "GBA_LookBehind", false) == icon("PS3_B"));
+    CHECK(ui::button_text(rt, {}, "GBA_LookAt", false) == "RIGHT");
+    using P = MeMenuPad;
+    for (bool grip : {false, true}) {
+        if (grip) {
+            for (auto key : {P::Select, P::Up, P::Up, P::Cross, P::Circle}) menu.press(key, 5);
+            CHECK(menu.profile.grip_rear_touch && !menu.panel.open);
+        }
+        auto* store = menu.title.menus().store("StringAliasBindings");
+        CHECK(store);
+        if (!store) return;
+        const auto hint = [&](const char* command) {
+            ui::FieldValue out;
+            CHECK(ui::provider(store).get(rt, store, command, -1, out));
+            return out.text;
+        };
+        CHECK(hint("GBA_LookAt") == (grip ? icon("PS3_B") : "RIGHT ARROW"));
+        CHECK(hint("GBA_LookBehind") == icon(grip ? "PS3_RightBumper" : "PS3_B"));
+        for (bool swapped : {false, true}) {
+            const auto button = [&](const char* action) { return ui::button_text(rt, {}, action, swapped); };
+            CHECK(button("GBA_Jump") == icon(swapped ? "PS3_RightBumper" : "PS3_LeftBumper"));
+            CHECK(button("GBA_Crouch") == (grip ? icon(swapped ? "PS3_RightTrigger" : "PS3_LeftTrigger")
+                                                : icon(swapped ? "PS3_LeftBumper" : "PS3_RightBumper")));
+            CHECK(button("GBA_LookBehind") == (grip ? icon(swapped ? "PS3_LeftBumper" : "PS3_RightBumper") : icon("PS3_B")));
+            CHECK(button("GBA_Fire") == (grip ? icon(swapped ? "PS3_LeftTrigger" : "PS3_RightTrigger") : icon("PS3_X")));
+            CHECK(button("GBA_ReactionTime") == (grip ? icon("PS3_X") : "LEFT"));
+            CHECK(button("GBA_LookAt") == (grip ? icon("PS3_B") : "RIGHT"));
+            CHECK(button("GBA_ZoomWeapon") == "UP");
+        }
+        if (!grip) {
+            menu.press(P::Left, 20);
+            menu.press(P::Left, 20);
+        }
+        CHECK(menu.focus("GamepadButton"));
+        menu.press(P::Cross);
+        const auto keys = apt::property(menu.scene(), "KeyData");
+        CHECK(keys.data);
+        if (!keys.data) return;
+        auto check_label = [&](const char* key, const char* command, bool swapped) {
+            auto* label = ui::find_child(rt, menu.scene(), names().make(std::string("ControllerLabel_") + key), true);
+            CHECK(label);
+            if (!label) return;
+            std::string action;
+            for (int i = 0; i < keys.array().num; ++i) {
+                auto* item = keys.element(i).object();
+                if (item && ui::same_text(ui::get_text(item, "Command"), command)) action = ui::get_text(item, "FriendlyName");
+            }
+            CHECK(!action.empty());
+            const auto expected = ui::button_text(rt, {}, command, swapped) + ": " + action;
+            CHECK(ui::pad_label(rt, label, action) == expected);
+            const auto markup = apt::property(label, "DataSource").field("MarkupString");
+            CHECK(str_get(markup.as<ScriptArray>(PropKind::Str)) == expected);
+        };
+        check_label("RightShoulder", "GBA_LookBehind", false);
+        check_label("LeftShoulder", "GBA_Jump", false);
+        check_label("RightTrigger", "GBA_Fire", false);
+        check_label("LeftTrigger", "GBA_Crouch", false);
+        check_label("B", "GBA_LookAt", false);
+        if (!grip) {
+            menu.press(P::Circle);
+            continue;
+        }
+        // Preview type C before applying it, then let the retail script rewrite settings.sav.
+        for (int i = 0; i < 10 && !menu.focus("ControllerConfLabel"); ++i) menu.press(P::Down, 5);
+        CHECK(menu.focus("ControllerConfLabel"));
+        menu.press(P::Right, 5);
+        menu.press(P::Right, 5);
+        check_label("LeftShoulder", "GBA_LookBehind", true);
+        check_label("RightShoulder", "GBA_Jump", true);
+        check_label("LeftTrigger", "GBA_Fire", true);
+        check_label("RightTrigger", "GBA_Crouch", true);
+        menu.press(P::Cross);
+        CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+        std::vector<uint8_t> content;
+        std::string why;
+        CHECK(load_me_settings(menu.dir.path, content, why) == MeSettingsFile::Good);
+        CHECK(settings_grip(content) && content.size() > 18);
+    }
 }
 
 TEST(me_vita_ux_retail_first_visit) {

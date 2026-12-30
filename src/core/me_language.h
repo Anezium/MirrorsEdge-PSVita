@@ -45,6 +45,8 @@ std::string me_missing_voices(const std::string& root, const std::string& chapte
 // The name in the content of settings.sav (core/ui/data_profile.cpp has the format): one more text setting,
 // with a number that the game does not have, so every build before this one passes over it.
 constexpr int32_t kMeLanguageSetting = 0x4d454c4e;
+bool settings_grip(const std::vector<uint8_t>& content);
+bool set_settings_grip(std::vector<uint8_t>& content, bool enabled);
 bool settings_updates(const std::vector<uint8_t>& content);
 bool set_settings_updates(std::vector<uint8_t>& content, bool enabled);
 std::string settings_language(const std::vector<uint8_t>& content);
