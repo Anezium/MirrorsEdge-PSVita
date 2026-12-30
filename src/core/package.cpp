@@ -236,9 +236,11 @@ bool PackageFile::open_locked(std::string* error) {
         return fail(reason, error);
     }
 #if defined(ME_VITA)
-    // AMB reads already transfer a whole section directly into its destination.
-    if (!package_body_blob_enabled(*context_) &&
-        (path_.size() < 4 || path_.compare(path_.size() - 4, 4, ".amb") != 0))
+    // Vita newlib refills buffered streams in 1 KiB chunks by default.
+    // Let fread pass AMB window fills and section tails straight to read or funopen.
+    if (path_.size() >= 4 && path_.compare(path_.size() - 4, 4, ".amb") == 0)
+        std::setvbuf(f, nullptr, _IONBF, 0);
+    else if (!package_body_blob_enabled(*context_))
         std::setvbuf(f, nullptr, _IOFBF, 128 * 1024);
 #endif
     const long n = std::fseek(f, 0, SEEK_END) == 0 ? std::ftell(f) : -1;

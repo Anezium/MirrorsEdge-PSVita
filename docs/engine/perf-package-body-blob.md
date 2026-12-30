@@ -33,8 +33,18 @@ The Windows stat adapter uses a temporary descriptor to identify the volume. A p
 rejects missing files first, then the adapter runs with a slot reserved.
 Cold misses can add a stat, open and seek on the calling thread. The first capped host build
 raised physical opens on SP01b boot from 68 to 106 and held the mutex across disk reads.
-The revised pool performs all file operations outside that mutex. AMB reads use the default
-stdio buffer on Vita to avoid requesting another 128 KiB at each reopen.
+The revised pool performs all file operations outside that mutex.
+
+On Vita, each AMB open or reopen sets `_IONBF` before the first seek. VitaSDK newlib
+otherwise refills its default buffer in 1 KiB chunks. The package window already handles
+the 236-byte header and the single table read (12 bytes per block). Each nonempty
+section requests its stored bytes once. Any prefix in the window reduces the disk read.
+This avoids a second 128 KiB buffer per stream.
+
+In an ARM newlib host probe, a cold 873,007-byte section took 853 read calls with
+the default buffer, 7 with 128 KiB and 1 with `_IONBF` when the backend returned all
+requested bytes. The same counts apply to `funopen` callbacks. Inside a compressed
+MPK1 entry, each uncached 64 KiB block still needs its own archive read and decode.
 
 A parked packed stream releases its archive reference. Keep the archive mounted while readers
 need it. A changed generation fails the version check. A failed open reports the path and errno
