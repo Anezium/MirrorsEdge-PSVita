@@ -1,11 +1,5 @@
 // RefShaderCache-PC-D3D-SM3 offset 64224339. ONE + ONE into RG/BA.
 // Reuse the colour pass coordinates from tex_water_v.
-float3 linearSample(float3 x)
-{
-    return max(max(x*(255.0/1023.0), x*(510.0/1023.0)-64.0/1023.0),
-               max(x*(387.0*255.0/(96.0*1023.0))-259.0/1023.0,
-                   x*(508.0*255.0/(63.0*1023.0)) + 1.0-508.0*255.0/(63.0*1023.0)));
-}
 float4 main(float4 view : TEXCOORD1,
             float2 uvE : TEXCOORD4, float2 uvC : TEXCOORD5,
             float2 uvB : TEXCOORD6, float2 uvA : TEXCOORD7,
@@ -15,10 +9,10 @@ float4 main(float4 view : TEXCOORD1,
 {
     float z = view.w * rsqrt(max(dot(view.xyz,view.xyz),1e-6f));
     float f = max(abs(1.0f-max(0.0f,z)),0.0001f);
-    float a = linearSample(tex2D(maskA,uvA).rgb).r;
-    float b = linearSample(tex2D(maskB,uvB).rgb).r;
-    float c = linearSample(tex2D(maskC,uvC).rgb).r;
-    float e = linearSample(tex2D(maskE,uvE).rgb).r;
+    float a = tex2D(maskA,uvA).r;
+    float b = tex2D(maskB,uvB).r;
+    float c = tex2D(maskC,uvC).r;
+    float e = tex2D(maskE,uvE).r;
     float alpha = (1.0f-1.1f*f*f)*a*b*(2.0f*c+b*(1.0f-2.0f*c))*e*uOpacity;
     float d = 40.0f*alpha;
     d = 2.0f*d*d < 0.1f ? 0.0f : d;

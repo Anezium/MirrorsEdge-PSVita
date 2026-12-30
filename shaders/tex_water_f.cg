@@ -1,11 +1,5 @@
 // RefShaderCache-PC-D3D-SM3 offset 64254286. Straight alpha.
 // Uniform transforms are (tile.xy, time offset.xy), in graph order.
-float3 linearSample(float3 x)
-{
-    return max(max(x*(255.0/1023.0), x*(510.0/1023.0)-64.0/1023.0),
-               max(x*(387.0*255.0/(96.0*1023.0))-259.0/1023.0,
-                   x*(508.0*255.0/(63.0*1023.0)) + 1.0-508.0*255.0/(63.0*1023.0)));
-}
 // Blend in 10-bit linear units. The framebuffer segments then use exact
 // powers of two, including the inverse conversion before rounding to U8.
 float3 decodeFrame(float3 code)
@@ -27,13 +21,13 @@ __nativecolor __regformat unsigned char4 main(__regformat unsigned char4 frame :
 {
     float z = view.w * rsqrt(max(dot(view.xyz,view.xyz),1e-6f));
     float f = max(abs(1.0f-max(0.0f,z)),0.0001f);
-    float a = linearSample(tex2D(maskA,uvA).rgb).r;
-    float b = linearSample(tex2D(maskB,uvB).rgb).r;
-    float c = linearSample(tex2D(maskC,uvC).rgb).r;
-    float e = linearSample(tex2D(maskE,uvE).rgb).r;
+    float a = tex2D(maskA,uvA).r;
+    float b = tex2D(maskB,uvB).r;
+    float c = tex2D(maskC,uvC).r;
+    float e = tex2D(maskE,uvE).r;
     float alpha = (1.0f-1.1f*f*f)*a*b*(2.0f*c+b*(1.0f-2.0f*c))*e*uOpacity;
-    float3 d0 = linearSample(tex2D(foam,uvFirst).rgb);
-    float3 d1 = linearSample(tex2D(foam,uvSecond).rgb);
+    float3 d0 = tex2D(foam,uvFirst).rgb;
+    float3 d1 = tex2D(foam,uvSecond).rgb;
     float3 source = (2.0f*d0*d1+uColor.rgb)*(uColor.w*1023.0f);
     float3 x = lerp(decodeFrame(float3(frame.rgb)), source, saturate(alpha));
     half3 y = half3(x);

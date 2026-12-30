@@ -75,8 +75,12 @@ bool Renderer::bind_water(const SceneMaterial& material, const float* wvp, const
     }
     sceGxmSetUniformDataF(vs,p.matrix,0,16,delta ? moved : wvp);
     sceGxmSetUniformDataF(vs,p.eye,0,3,eye.data());
-    for (int i = int(displace); i < 5; ++i)
-        sceGxmSetFragmentTexture(context_,p.unit[displace][i],&textures_[size_t(sheet.image[i])].gxm);
+    for (int i = int(displace); i < 5; ++i) {
+        // Other materials can still decode this shared image in their shader.
+        SceGxmTexture image = textures_[size_t(sheet.image[i])].gxm;
+        if (sceGxmTextureSetGammaMode(&image, SCE_GXM_TEXTURE_GAMMA_BGR) < 0 ||
+            sceGxmSetFragmentTexture(context_, p.unit[displace][i], &image) < 0) return false;
+    }
     for (int i = int(displace)*2; i < 6; ++i)
         sceGxmSetUniformDataF(vs,p.pan[i],0,4,sheet.at(i,float(surface_time_)).data());
     sceGxmSetUniformDataF(fs,p.opacity[displace],0,1,&opacity);
