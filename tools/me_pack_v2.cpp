@@ -31,7 +31,7 @@ int main(int argc, char** argv) try {
             std::string flag = argv[i];
             if (flag == "--lz4")
                 options.compress = true;
-            else if (flag == "--list" && i + 1 < argc)
+            else if (flag == "--list" && i + 1 < argc && argv[i + 1][0])
                 options.list = argv[++i];
             else if (flag == "--partition" && i + 1 < argc) {
                 std::string value = argv[++i];
@@ -47,7 +47,8 @@ int main(int argc, char** argv) try {
                 return usage();
         }
         pack(argv[3], options);
-    } else if (mode == "--verify" && (argc == 3 || argc == 4 || (argc == 6 && std::string(argv[4]) == "--list"))) {
+    } else if (mode == "--verify" &&
+               (argc == 3 || argc == 4 || (argc == 6 && std::string(argv[4]) == "--list" && argv[5][0]))) {
         if (argc >= 4) options.root = argv[3];
         if (argc == 6) options.list = argv[5];
         print(verify(argv[2], options));

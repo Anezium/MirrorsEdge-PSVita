@@ -1,6 +1,8 @@
 #include "mpk2_units.h"
 #include <lz4.h>
 #include <array>
+#include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <fstream>
 #include <memory>
@@ -8,6 +10,8 @@
 #define NOMINMAX
 #include <windows.h>
 #include <bcrypt.h>
+#elif defined(__linux__)
+#include <fcntl.h>
 #endif
 
 namespace amr::mpk2 {
@@ -133,10 +137,28 @@ void checkParents(const Names& names) {
         for (size_t i = pair.first.find('/'); i != std::string::npos; i = pair.first.find('/', i + 1))
             require(!names.count(pair.first.substr(0, i)), "path is both file and directory");
 }
+void checkSource(const fs::path& path) {
+#ifdef _WIN32
+    const auto attributes = GetFileAttributesW(path.c_str());
+    require(attributes != INVALID_FILE_ATTRIBUTES, "cannot inspect source");
+    require(!(attributes & FILE_ATTRIBUTE_REPARSE_POINT), "source symlink");
+#else
+    require(!fs::is_symlink(path), "source symlink");
+#endif
+}
+bool movie(const fs::path& path) {
+    // Check native code units before attempting any narrow path conversion.
+    const auto& s = path.native();
+    const auto n = s.size();
+    return n >= 4 && s[n - 4] == '.' && (s[n - 3] == 'm' || s[n - 3] == 'M') &&
+           (s[n - 2] == 'p' || s[n - 2] == 'P') && s[n - 1] == '4';
+}
 Names inventory(const Options& opt) {
+    checkSource(opt.root);
     require(fs::is_directory(opt.root), "missing input directory");
     Names names;
     if (!opt.list.empty()) {
+        checkSource(opt.list);
         std::ifstream in(opt.list);
         require(in.good(), "missing list");
         char row[pathSize + 1];
@@ -152,17 +174,17 @@ Names inventory(const Options& opt) {
             auto path = opt.root;
             for (const auto& part : fs::path(pair.second)) {
                 path /= part;
-                require(!fs::is_symlink(path), "source symlink");
+                checkSource(path);
             }
             require(fs::is_regular_file(path), "missing listed file");
         }
     } else {
         for (const auto& entry : fs::recursive_directory_iterator(opt.root)) {
-            require(!entry.is_symlink(), "source symlink");
+            checkSource(entry.path());
             if (entry.is_directory()) continue;
             require(entry.is_regular_file(), "special input");
-            auto path = entry.path().lexically_relative(opt.root).generic_string();
-            if (extension(path) != ".mp4") insertPath(names, path);
+            if (movie(entry.path())) continue;
+            insertPath(names, entry.path().lexically_relative(opt.root).generic_string());
         }
     }
     checkParents(names);
@@ -184,7 +206,13 @@ struct Extent {
     uint32_t size, stored, crc;
     Kind kind;
 };
-using Buffer = std::array<uint8_t, blockSize>;
+// One allocation per buffer per operation. Decoding can run while comparing
+// against the source, so the two streams must never share storage.
+struct Scratch {
+    Bytes stored = Bytes(blockSize);
+    Bytes decoded = Bytes(blockSize);
+    Bytes source = Bytes(blockSize);
+};
 template <class F> void chunks(uint64_t n, F process) {
     while (n) {
         uint32_t take = n > blockSize ? blockSize : uint32_t(n);
@@ -212,7 +240,7 @@ struct Index {
         logical += n;
     }
     void write(Stream& out, uint64_t pos, Partition part) const {
-        Bytes data(bytes());
+        Bytes data(static_cast<size_t>(bytes()));
         auto* p = data.data();
         for (const auto& f : files) {
             std::memcpy(p, f.path.data(), f.path.size());
@@ -244,7 +272,7 @@ struct Index {
         put32(h + header::extents, uint32_t(extents.size()));
         put32(h + header::partition, part);
         put64(h + header::directory, pos);
-        put64(h + header::bytes, pos + data.size());
+        put64(h + header::bytes, archiveBytes(pos, data.size()));
         put64(h + header::logical, logical);
         put32(h + header::indexCrc, crc32(data.data(), data.size()));
         put32(h + header::crc, crc32(h, sizeof h));
@@ -258,15 +286,15 @@ struct Index {
 
 // Compressed blocks fit in one scratch buffer. Other extents, even long
 // streaming waves, pass through in chunks with an incremental stored CRC.
-template <class Consume> void decode(Stream& in, const Extent& e, Consume consume) {
-    Buffer buf;
+template <class Consume> void decode(Stream& in, const Extent& e, Scratch& scratch, Consume consume) {
+    auto& buf = scratch.stored;
     in.seek(e.offset);
     uint32_t crc = 0;
     chunks(e.stored, [&](uint32_t n) {
         in.read(buf.data(), n);
         crc = crc32(buf.data(), n, crc);
         if (e.kind == Lz4) {
-            Buffer decoded;
+            auto& decoded = scratch.decoded;
             require(lz4_block_decode(buf.data(), n, decoded.data(), e.size), "invalid LZ4");
             consume(decoded.data(), e.size);
         } else
@@ -280,15 +308,20 @@ struct Writer {
     Candidates whole, units[6];
     Stream& out;
     uint64_t pos = headerSize;
-    bool compress;
-    Writer(Stream& stream, bool lz4) : out(stream), compress(lz4) {}
+    Scratch scratch;
+    const Options& options;
+    Writer(Stream& stream, const Options& opt) : out(stream), options(opt) {}
+
+    Sha256Digest bucket(const Sha256Digest& digest) const {
+        return options.candidateKey ? options.candidateKey(digest) : digest;
+    }
 
     bool same(Stream& src, uint32_t first, uint32_t count) {
         src.seek(0);
-        Buffer other;
+        auto& other = scratch.source;
         bool equal = true;
         for (uint32_t i = 0; equal && i < count; ++i)
-            decode(out, index.extents[index.refs[first + i].id], [&](uint8_t* p, uint32_t n) {
+            decode(out, index.extents[index.refs[first + i].id], scratch, [&](uint8_t* p, uint32_t n) {
                 src.read(other.data(), n);
                 if (std::memcmp(other.data(), p, n)) equal = false;
             });
@@ -296,7 +329,7 @@ struct Writer {
     }
     uint32_t store(Stream& src, Layout::Unit unit) {
         auto next = uint32_t(index.extents.size());
-        Buffer buf;
+        auto& buf = scratch.source;
         src.seek(unit.start);
         if (unit.kind >= Amb) {
             Hash hash;
@@ -304,12 +337,12 @@ struct Writer {
                 src.read(buf.data(), n);
                 hash.update(buf.data(), n);
             });
-            auto id = units[unit.kind].intern(hash.digest(), next, [&](uint32_t i) {
+            auto id = units[unit.kind].intern(bucket(hash.digest()), next, [&](uint32_t i) {
                 const auto& e = index.extents[i];
                 if (e.size != unit.size) return false;
                 src.seek(unit.start);
                 bool equal = true;
-                decode(out, e, [&](uint8_t* p, uint32_t n) {
+                decode(out, e, scratch, [&](uint8_t* p, uint32_t n) {
                     src.read(buf.data(), n);
                     if (std::memcmp(buf.data(), p, n)) equal = false;
                 });
@@ -322,9 +355,9 @@ struct Writer {
         out.seek(pos);
         chunks(unit.size, [&](uint32_t n) {
             src.read(buf.data(), n);
-            Buffer encoded;
+            auto& encoded = scratch.stored;
             auto* p = buf.data();
-            if (compress && unit.kind == Raw) {
+            if (options.compress && unit.kind == Raw) {
                 int len = LZ4_compress_default(reinterpret_cast<char*>(p), reinterpret_cast<char*>(encoded.data()),
                                                int(n), int(encoded.size()));
                 if (len > 0 && uint32_t(len) * 100 < 96 * n) {
@@ -346,7 +379,7 @@ struct Writer {
         Stream src(root / path);
         File f{path, fs::file_size(root / path)};
         index.addSize(f.size);
-        Buffer buf;
+        auto& buf = scratch.source;
         Hash hash;
         chunks(f.size, [&](uint32_t n) {
             src.read(buf.data(), n);
@@ -354,7 +387,7 @@ struct Writer {
         });
         f.sha = hash.digest();
         uint32_t next = uint32_t(index.files.size());
-        auto match = whole.intern(f.sha, next, [&](uint32_t i) {
+        auto match = whole.intern(bucket(f.sha), next, [&](uint32_t i) {
             const auto& prior = index.files[i];
             return prior.size == f.size && same(src, prior.first, prior.count);
         });
@@ -441,9 +474,9 @@ void Index::load(Stream& in, uint64_t length) {
 // decode or allocate the bank payload just to inspect its logical index.
 Layout recover(Stream& in, const Index& index, const File& f) {
     return Layout(extension(f.path), f.size, [&](uint64_t at, uint8_t* p, size_t n) {
-        auto begin = index.refs.begin() + f.first;
-        auto it =
-            std::upper_bound(begin, begin + f.count, at, [](uint64_t off, const Ref& r) { return off < r.start; });
+        auto begin = index.refs.begin() + static_cast<std::ptrdiff_t>(f.first);
+        auto end = begin + static_cast<std::ptrdiff_t>(f.count);
+        auto it = std::upper_bound(begin, end, at, [](uint64_t off, const Ref& r) { return off < r.start; });
         require(it != begin, "missing metadata");
         const auto& r = *--it;
         const auto& e = index.extents[r.id];
@@ -527,9 +560,12 @@ void pack(const fs::path& output, const Options& options) {
         if (dir == dir.root_path()) break;
     }
     const auto names = inventory(options);
-    Stream out(output, true);
+    require(!fs::exists(output), "archive already exists");
+    auto temp = output;
+    temp += ".tmp-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    Stream out(temp, true);
     try {
-        Writer writer(out, options.compress);
+        Writer writer(out, options);
         for (bool typed : {true, false})
             for (const auto& pair : names)
                 if (special(extension(pair.second)) == typed) writer.append(root, pair.second);
@@ -537,13 +573,25 @@ void pack(const fs::path& output, const Options& options) {
         std::sort(files.begin(), files.end(), [](const File& a, const File& b) { return key(a.path) < key(b.path); });
         writer.index.write(out, writer.pos, options.partition);
         out.close();
+        // Atomic publication without replacing a competing writer's file.
+#ifdef _WIN32
+        require(MoveFileW(temp.c_str(), output.c_str()) != 0, "cannot publish archive");
+#elif defined(__linux__)
+        require(renameat2(AT_FDCWD, temp.c_str(), AT_FDCWD, output.c_str(), RENAME_NOREPLACE) == 0,
+                "cannot publish archive");
+#elif defined(__APPLE__)
+        require(renamex_np(temp.c_str(), output.c_str(), RENAME_EXCL) == 0, "cannot publish archive");
+#else
+        fs::create_hard_link(temp, output);
+        fs::remove(temp);
+#endif
     } catch (...) {
         if (out.f) {
             std::fclose(out.f);
             out.f = nullptr;
         }
         std::error_code ec;
-        fs::remove(output, ec);
+        fs::remove(temp, ec);
         throw;
     }
 }
@@ -569,6 +617,8 @@ Stats verify(const fs::path& archive, const Options& source, const fs::path& ext
                     "source path or size mismatch");
         }
     }
+    Scratch scratch;
+    auto& buf = scratch.source;
     if (!extract.empty()) require(fs::create_directory(extract), "destination already exists");
     try {
         for (const auto& f : index.files) {
@@ -580,10 +630,9 @@ Stats verify(const fs::path& archive, const Options& source, const fs::path& ext
                 dst = std::make_unique<Stream>(target, true);
             }
             Hash hash;
-            Buffer buf;
             for (uint32_t j = 0; j < f.count; ++j) {
                 auto& e = index.extents[index.refs[f.first + j].id];
-                decode(in, e, [&](uint8_t* p, uint32_t n) {
+                decode(in, e, scratch, [&](uint8_t* p, uint32_t n) {
                     hash.update(p, n);
                     if (src) {
                         src->read(buf.data(), n);

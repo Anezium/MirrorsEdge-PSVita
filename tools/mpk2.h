@@ -2,6 +2,7 @@
 #include "core/mpk2_format.h"
 #include "core/cache_hash.h"
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -13,6 +14,9 @@ struct Options {
     fs::path root, list;
     Partition partition = Common;
     bool compress = false;
+    // Optional candidate key projection for collision tests. The on-disk
+    // digest and the byte comparisons always use the original data.
+    std::function<Sha256Digest(const Sha256Digest&)> candidateKey{};
 };
 struct Stats {
     uint64_t logical = 0, packed = 0, index = 0, files = 0, aliases = 0, aliasBytes = 0;

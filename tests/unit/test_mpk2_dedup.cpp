@@ -1,11 +1,16 @@
 #include "test.h"
-#include "../../tools/mpk2.h"
+#include "../../tools/mpk2_units.h"
 #include "core/lz_block.h"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <fstream>
 #include <random>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#include <winioctl.h>
+#endif
 
 namespace {
 using namespace amr::mpk2;
@@ -41,7 +46,7 @@ struct Fixture {
 };
 void word(Bytes& b, size_t at, uint32_t v) { put32(b.data() + at, v); }
 
-Bytes amb(uint8_t tag) {
+Bytes amb(uint8_t tag, uint32_t length = 4) {
     Bytes b(260);
     std::memcpy(b.data(), "AMB1", 4);
     word(b, 4, 3);
@@ -49,19 +54,19 @@ Bytes amb(uint8_t tag) {
     word(b, 144, 3);
     word(b, 148, 2);
     word(b, 152, 260);
-    word(b, 156, 268);
+    word(b, 156, 260 + 2 * length);
     for (unsigned i = 0; i < 3; ++i) {
         size_t at = 176 + 20 * i;
         word(b, at + 12, i);
-        word(b, at + 16, 260 + 4 * i);
+        word(b, at + 16, 260 + length * i);
         if (i == 2) break;
-        word(b, at, 4);
+        word(b, at, length);
         word(b, at + 4, 1);
-        word(b, at + 8, 4);
-        word(b, 236 + 12 * i, 4);
-        word(b, 240 + 12 * i, 4);
-        b.insert(b.end(), 4, i ? tag : 7);
-        word(b, 244 + 12 * i, crc32(b.data() + 260 + 4 * i, 4));
+        word(b, at + 8, length);
+        word(b, 236 + 12 * i, length);
+        word(b, 240 + 12 * i, length);
+        b.insert(b.end(), length, i ? tag : 7);
+        word(b, 244 + 12 * i, crc32(b.data() + 260 + length * i, length));
     }
     word(b, 172, crc32(b.data(), 260));
     return b;
@@ -99,7 +104,7 @@ Bytes alc(uint8_t transform) {
     b[front] = 234;
     return b;
 }
-Bytes vap(uint8_t gain) {
+Bytes vap(uint8_t gain, void (*edit)(Bytes&) = nullptr) {
     constexpr uint32_t size = 260 * 300;
     Bytes index(8);
     word(index, 0, 3);
@@ -123,6 +128,7 @@ Bytes vap(uint8_t gain) {
         word(index, at + 39, 0x3f800000 + gain);
         word(index, at + 43, 0x3f800000);
     }
+    if (edit) edit(index);
     Bytes packed, b(20);
     CHECK(amr::lz4_block_encode(index.data(), index.size(), &packed));
     std::memcpy(b.data(), "VAP1", 4);
@@ -385,5 +391,277 @@ TEST(mpk2_paths_and_invalid_units) {
         CHECK(!fs::exists(t.archive));
         fs::remove(path);
     }
+}
+
+template <class F> bool failsWith(const char* reason, F run) {
+    try {
+        run();
+    } catch (const std::runtime_error& e) {
+        return e.what() == std::string(reason);
+    }
+    return false;
+}
+
+TEST(mpk2_archive_seek_limit) {
+    CHECK_EQ(archiveBytes(INT64_MAX - 32, 32), uint64_t(INT64_MAX));
+    CHECK(failsWith("archive size overflow", [] { archiveBytes(INT64_MAX - 31, 32); }));
+}
+
+TEST(mpk2_resealed_path_needs_source) {
+    Fixture t;
+    write(t.root / "a", {42});
+    pack(t.archive, t.options);
+    auto b = read(t.archive);
+    const auto d = size_t(u64(&b[24]));
+    b[d] = 'b';
+    seal(b);
+    write(t.archive, b);
+    CHECK_EQ(verify(t.archive).files, 1u);
+    CHECK(failsWith("source path or size mismatch", [&] { verify(t.archive, t.options); }));
+}
+
+TEST(mpk2_kind_resealed) {
+    for (bool bank : {false, true}) {
+        Fixture t;
+        write(t.root / (bank ? "a.vap" : "a.amb"), bank ? vap(2) : amb(2));
+        pack(t.archive, t.options);
+        auto b = read(t.archive);
+        const size_t refs = size_t(u64(&b[24])) + fileSize;
+        const size_t extents = refs + 3 * refSize;
+        const auto id = u32(&b[refs + refSize + ref::id]);
+        for (auto k : {Raw, Metadata, bank ? Amb : Wave}) {
+            if (bank && k == Raw) continue; // Too large for a Raw block.
+            word(b, extents + id * extentSize + extent::kind, k);
+            seal(b);
+            write(t.archive, b);
+            CHECK(failsWith("wrong unit boundary or codec", [&] { verify(t.archive); }));
+        }
+    }
+}
+
+TEST(mpk2_shared_private_extent) {
+    for (bool typed : {false, true}) {
+        Fixture t;
+        const auto data = typed ? amb(2) : Bytes{1, 2, 3};
+        write(t.root / (typed ? "a.amb" : "a"), data);
+        write(t.root / (typed ? "b.amb" : "b"), data);
+        pack(t.archive, t.options);
+        auto b = read(t.archive);
+        // Turn an alias into a separate reference list sharing the original
+        // physical Raw or Metadata extent. All logical digests stay valid.
+        const size_t d = size_t(u64(&b[24])), r = d + 2 * fileSize;
+        const uint32_t n = u32(&b[12]);
+        Bytes copy(&b[r], &b[r + n * refSize]);
+        b.insert(b.begin() + r, copy.begin(), copy.end());
+        word(b, d + fileSize + file::first, n);
+        word(b, 12, 2 * n);
+        put64(&b[32], b.size());
+        seal(b);
+        write(t.archive, b);
+        CHECK(failsWith("shared non-unit", [&] { verify(t.archive); }));
+    }
+}
+
+TEST(mpk2_independent_unit_boundaries) {
+    Fixture t;
+    auto bank = vap(90);
+    write(t.root / "a.amb", amb(7, 4096));
+    write(t.root / "b.alc", alc(1));
+    write(t.root / "c.vap", bank);
+    pack(t.archive, t.options);
+    auto b = read(t.archive);
+    // Derive expected lengths from the fixture, independently of Layout.
+    // 176 + 80 + 8 + 132 + 28 + 8 = 432, followed by a 76-byte mesh.
+    const size_t d = size_t(u64(&b[24]));
+    const uint32_t n = u32(&b[12]);
+    const size_t r = d + 3 * fileSize, e = r + n * refSize;
+    CHECK_EQ(n, 10u);
+    unsigned i = 0;
+    auto check = [&](uint64_t at, uint32_t bytes, Kind kind) {
+        const size_t row = r + refSize * i++;
+        CHECK_EQ(u64(&b.at(row)), at);
+        CHECK_EQ(u32(&b.at(row + 12)), bytes);
+        const size_t extentRow = e + extentSize * u32(&b.at(row + 8));
+        CHECK_EQ(u32(&b.at(extentRow + 12)), bytes);
+        CHECK_EQ(u32(&b.at(extentRow + 20)), kind);
+    };
+    check(0, 260, Metadata);
+    check(260, 4096, Amb);
+    check(4356, 4096, Amb);
+    check(0, 432, Metadata);
+    check(432, 76, Mesh);
+    check(508, 44, Metadata);
+    check(552, 4204, Mesh);
+    const auto indexEnd = 20 + u32(&bank[4]);
+    check(0, indexEnd, Metadata);
+    check(indexEnd, 78000, Wave);
+    check(indexEnd + 78000, 78000, Wave);
+    if (u32(&b.at(e + extentSize + extent::kind)) != Amb) return;
+    auto stats = verify(t.archive, t.options);
+    CHECK_EQ(stats.lz4, 0u);
+    CHECK_EQ(stats.reused[Amb], 1u);
+    CHECK_EQ(stats.saved[Amb], 4096u);
+    CHECK_EQ(stats.reused[Wave], 1u);
+    CHECK_EQ(stats.saved[Wave], 78000u);
+}
+
+TEST(mpk2_forced_file_collision) {
+    Fixture t;
+    Bytes first(65537, 1), second = first;
+    second.back() = 2;
+    write(t.root / "a", first);
+    write(t.root / "b", second);
+    write(t.root / "c", second);
+    unsigned keys = 0;
+    t.options.candidateKey = [&](const auto&) {
+        ++keys;
+        return amr::Sha256Digest{};
+    };
+    pack(t.archive, t.options);
+    CHECK_EQ(keys, 3u);
+    CHECK(!rejects([&] { CHECK_EQ(verify(t.archive, t.options).aliases, 1u); }));
+}
+
+TEST(mpk2_forced_unit_collision) {
+    Fixture t;
+    write(t.root / "a.amb", amb(3, 4096));
+    unsigned keys = 0;
+    t.options.candidateKey = [&](const auto&) {
+        ++keys;
+        return amr::Sha256Digest{};
+    };
+    pack(t.archive, t.options);
+    CHECK_EQ(keys, 3u);
+    CHECK(!rejects([&] { CHECK_EQ(verify(t.archive, t.options).reused[Amb], 0u); }));
+}
+
+TEST(mpk2_atomic_no_clobber) {
+    Fixture t;
+    write(t.root / "a", {1});
+    // A competing publisher wins while the packer is still streaming.
+    t.options.candidateKey = [&](const auto& digest) {
+        CHECK(!fs::exists(t.archive));
+        write(t.archive, {42});
+        return digest;
+    };
+    CHECK(rejects([&] { pack(t.archive, t.options); }));
+    CHECK(read(t.archive) == Bytes{42});
+    for (const auto& entry : fs::directory_iterator(t.dir))
+        CHECK(entry.path() == t.archive || entry.path() == t.root);
+}
+
+TEST(mpk2_prefix_and_movie_list) {
+    Fixture t;
+    write(t.root / "film.Mp4", {1});
+    t.options.list = t.dir / "list";
+    std::ofstream(t.options.list) << "film.Mp4\n";
+    CHECK(failsWith("noncanonical or external path", [&] { pack(t.archive, t.options); }));
+    fs::remove(t.archive);
+    t.options.list.clear();
+    write(t.root / "a", {1});
+    write(t.root / "bxx", {2});
+    pack(t.archive, t.options);
+    auto b = read(t.archive);
+    const size_t d = size_t(u64(&b[24]));
+    std::memcpy(&b[d + fileSize], "a/b", 3);
+    seal(b);
+    write(t.archive, b);
+    CHECK(failsWith("path is both file and directory", [&] { verify(t.archive); }));
+}
+
+TEST(mpk2_movie_excluded_before_path_validation) {
+    Fixture t;
+    write(t.root / fs::u8path(u8"caf\u00e9.Mp4"), {1});
+    write(t.root / "a", {1});
+    CHECK(!rejects([&] { pack(t.archive, t.options); }));
+    if (fs::exists(t.archive)) CHECK_EQ(verify(t.archive, t.options).files, 1u);
+}
+
+#ifdef _WIN32
+// Mount-point reparse data for an unprivileged NTFS directory junction.
+void junction(const fs::path& link, const fs::path& target) {
+    fs::create_directory(link);
+    const auto name = L"\\??\\" + fs::absolute(target).native();
+    const auto bytes = uint16_t(name.size() * sizeof(wchar_t));
+    Bytes data(16 + bytes + 4);
+    word(data, 0, IO_REPARSE_TAG_MOUNT_POINT);
+    word(data, 4, uint32_t(data.size() - 8));
+    word(data, 8, uint32_t(bytes) << 16);
+    word(data, 12, bytes + 2);
+    std::memcpy(&data[16], name.data(), bytes);
+    auto h = CreateFileW(link.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    DWORD result = 0;
+    const auto ok = DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, data.data(), DWORD(data.size()),
+                                    nullptr, 0, &result, nullptr);
+    CloseHandle(h);
+    CHECK(ok);
+}
+#endif
+
+TEST(mpk2_reject_source_links) {
+    Fixture t;
+    auto external = t.dir / "outside", link = t.root / "link";
+    fs::create_directory(external);
+    write(external / "data", {42});
+#ifdef _WIN32
+    junction(link, external);
+#else
+    fs::create_directory_symlink(external, link);
+#endif
+    CHECK(fs::is_regular_file(link / "data"));
+    CHECK(failsWith("source symlink", [&] { pack(t.archive, t.options); }));
+    fs::remove(t.archive);
+    t.options.list = t.dir / "list";
+    std::ofstream(t.options.list) << "link/data\n";
+    CHECK(failsWith("source symlink", [&] { pack(t.archive, t.options); }));
+    fs::remove(link);
+    CHECK(fs::exists(external / "data"));
+}
+
+void invalidUnit(const char* name, const Bytes& data, const char* message) {
+    Fixture t;
+    write(t.root / name, data);
+    CHECK(failsWith(message, [&] { pack(t.archive, t.options); }));
+    for (const auto& entry : fs::directory_iterator(t.dir)) CHECK(entry.path() == t.root);
+}
+
+TEST(mpk2_amb_crc_and_alc_indices) {
+    auto a = amb(2);
+    a[172] ^= 1;
+    invalidUnit("a.amb", a, "AMB1 header CRC");
+    for (auto field : {16, 24, 32}) {
+        auto mesh = alc(1);
+        word(mesh, 216 + field, 0);
+        invalidUnit("m.alc", mesh, "ALC3 mesh indices");
+    }
+}
+
+TEST(mpk2_vap_records) {
+    // Wave rows start at 15, 62 and 109. The cue count starts at 156.
+    invalidUnit("w.vap", vap(1, [](Bytes& i) { word(i, 35, 512); }), "VAP1 IMA range");
+    invalidUnit("w.vap", vap(1, [](Bytes& i) { word(i, 160, 3); }), "VAP1 cue reference");
+    invalidUnit("w.vap", vap(1, [](Bytes& i) {
+        word(i, 156, 4);
+        i.resize(176);
+    }), "VAP1 cue count");
+    invalidUnit("w.vap", vap(1, [](Bytes& i) { i.push_back(0); }), "VAP1 trailing index");
+    invalidUnit("w.vap", vap(1, [](Bytes& i) { word(i, 62, 260); }), "overlap or invalid unit range");
+    invalidUnit("w.vap", vap(1, [](Bytes& i) {
+        word(i, 113, 260);
+        word(i, 129, 512);
+    }), "overlap or invalid unit range");
+}
+
+TEST(mpk2_vap_signed_payload_limit) {
+    auto data = vap(1);
+    auto parse = [&](uint32_t payload) {
+        word(data, 8, payload);
+        Layout layout(".vap", 20ull + u32(&data[4]) + payload, [&](uint64_t at, uint8_t* out, size_t n) {
+            std::memcpy(out, &data.at(size_t(at)), n);
+        });
+    };
+    parse(INT32_MAX);
+    CHECK(failsWith("VAP1 header", [&] { parse(uint32_t(INT32_MAX) + 1); }));
 }
 } // namespace

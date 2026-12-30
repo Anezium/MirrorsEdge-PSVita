@@ -13,6 +13,12 @@ inline void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
+inline uint64_t archiveBytes(uint64_t pos, uint64_t directoryBytes) {
+    require(directoryBytes <= uint64_t(INT64_MAX) && pos <= uint64_t(INT64_MAX) - directoryBytes,
+            "archive size overflow");
+    return pos + directoryBytes;
+}
+
 // Reads only format metadata. The verifier applies the same boundaries to
 // the reconstructed logical stream, including references to shared storage.
 struct Layout {
@@ -120,7 +126,7 @@ struct Layout {
         auto h = get(0, 20);
         uint32_t packed = u32(&h[4]), payload = u32(&h[8]), raw = u32(&h[16]);
         require(!std::memcmp(h.data(), "VAP1", 4) && packed && packed <= (4u << 20) && raw >= 8 &&
-                    raw <= (4u << 20) && 20ull + packed + payload == size,
+                    raw <= (4u << 20) && payload <= INT32_MAX && 20ull + packed + payload == size,
                 "VAP1 header");
         auto encoded = get(20, packed);
         Bytes index(raw);
