@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -83,9 +84,14 @@ struct Part {
     const Node* nodes = nullptr;
     const Triangle* triangles = nullptr;
     Part() = default;
-    Part(const uint8_t* bytes, const Mesh& mesh)
-        : vertices(reinterpret_cast<const Vec3*>(bytes)), nodes(reinterpret_cast<const Node*>(vertices + mesh.vertices)),
-          triangles(reinterpret_cast<const Triangle*>(nodes + mesh.nodes)) {}
+    Part(const void* bytes, const Mesh& mesh) {
+        // Shared blocks start at the allocation base. mesh_bytes rounds
+        // each inline block up to the same four-byte boundary.
+        assert(uintptr_t(bytes) % alignof(Vec3) == 0);
+        vertices = static_cast<const Vec3*>(bytes);
+        nodes = reinterpret_cast<const Node*>(vertices + mesh.vertices);
+        triangles = reinterpret_cast<const Triangle*>(nodes + mesh.nodes);
+    }
 };
 // A box that moves against the triangles of a mesh, in the space of the mesh. `reach`: half the size of the box around it there.
 struct MovingBox { const Vec3 (&axes)[3]; Vec3 from, to, half, reach; };
@@ -113,19 +119,19 @@ struct Instance {
     Vec3 world(const Vec3& p) const {
         return identity() ? p : transform_collision_point<3>(matrix, scale, p);
     }
-    Box project(const Box& box) const;
+    Box project(const Box& local) const;
 };
 static_assert(sizeof(Box) == 24 && sizeof(Node) == 28 && sizeof(Triangle) == 10 &&
               sizeof(Mesh) == 40 && sizeof(Instance) == 128, "ALC3 disk ABI");
 
-inline Box Instance::project(const Box& box) const {
-    if (identity()) return box;
+inline Box Instance::project(const Box& local) const {
+    if (identity()) return local;
     // Endpoint form of center +/- |A| * half extent. Select the minimizing
     // and maximizing corner per world axis and evaluate in the same float
     // operation order as world(). The selected endpoints bound even rounded
     // leaf coordinates by monotonicity, including cancellation at large offsets.
-    const Vec3 lo{box.lo.x * scale.x, box.lo.y * scale.y, box.lo.z * scale.z};
-    const Vec3 hi{box.hi.x * scale.x, box.hi.y * scale.y, box.hi.z * scale.z};
+    const Vec3 lo{local.lo.x * scale.x, local.lo.y * scale.y, local.lo.z * scale.z};
+    const Vec3 hi{local.hi.x * scale.x, local.hi.y * scale.y, local.hi.z * scale.z};
     const Vec3 a{std::min(lo.x, hi.x), std::min(lo.y, hi.y), std::min(lo.z, hi.z)};
     const Vec3 b{std::max(lo.x, hi.x), std::max(lo.y, hi.y), std::max(lo.z, hi.z)};
     float low[3], high[3];

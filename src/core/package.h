@@ -516,7 +516,9 @@ public:
     // not walk) or the instance prefix the loader's scan found. *whole says
     // which of the two, so the cook can put them in the right section.
     bool cook_activation(std::vector<uint8_t>* raw, std::string* error) const;
-    bool cooked_body(size_t e, std::vector<uint8_t>* bytes, bool* whole) const;
+    // A native reader needs the actual end of the plain tags. The probe in
+    // bytes may extend past it. Zero means no verified plain terminator.
+    bool cooked_body(size_t e, std::vector<uint8_t>* bytes, bool* whole, size_t* tags_end = nullptr) const;
 
     // AMB1 state: the cooked body blob serving this package's tables and bodies,
     // or null when the package takes the file path (no blob, identity mismatch,
@@ -552,7 +554,7 @@ private:
     void remember_bytes_read();
     // Reads the prefix of an instance body up to the end of its tagged
     // property list and returns false when it has to be read whole.
-    bool read_instance_prefix(size_t export_index, std::vector<uint8_t>* bytes) const;
+    bool read_instance_prefix(size_t export_index, std::vector<uint8_t>* bytes, size_t* tags_end = nullptr) const;
     // True when the export's class is one of the field meta-classes, whose
     // bodies the linker parses from the first byte to the last.
     bool export_is_field(size_t export_index) const;

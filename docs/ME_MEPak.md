@@ -30,6 +30,38 @@ build/me_pack_container --root "$WORK/small/sp01b" --out "$WORK/card/sp01b.mepak
 * To pack common data, pass a separate root with paths such as `game/Engine/Config` and `plain/Core.upk` to the packer and name the result `base.mepak`. Keep the tutorial and prologue under their usual directories in the base. The runtime mounts base at the data root and story packs at the corresponding chapter directory. It probes chapter contents during validation and remounts the selected chapter for play.
 * Loose files override entries. A loose `loose_files.flag` in the data root disables archive mounting at startup. Removing a pack does not create loose assets.
 
+## Static mesh materials in stripped UPKs
+
+For expanded v536/43 packages, the default strip keeps the bytes through the
+first 24 bytes after the property terminator (Origin and BoxExtent). The
+terminator ends at `tags.end`. The AMB1 property probe can extend beyond that
+offset, particularly for an empty list. The stripper skips the sphere radius,
+BodySetup reference, kDOP arrays and render streams.
+
+When LOD0 has a readable, nonempty Elements table, the following little-endian
+record starts at `tags.end + 24`. Offsets below are relative to the record.
+
+| Offset | Type | Field |
+| --- | --- | --- |
+| 0 | 4 bytes | ASCII `AMSM` |
+| 4 | u16 | Version 1 |
+| 6 | u16 | Number of rows N, 1 through 4096 |
+| 8 | i32 | First serialized material reference, including zero |
+| 12 + 8i | i32 | Element i, MaterialIndex (word 8) |
+| 16 + 8i | i32 | Element i, package material reference (word 0) |
+
+The export ends at exactly `tags.end + 24 + 12 + 8*N`. The first reference
+must equal row zero's reference. Keep duplicates, signed references and row
+order. For an in-range index, GetMaterial looks up that row's number and
+resolves the first row with that number. A larger nonnegative index is itself
+a number to look up. An empty or unreadable table leaves only the bounds after
+the tags. A file read error fails the cook.
+
+AMSM supplies no collision geometry. Use cooked collision or the complete
+original package for geometry. `--keep-static-mesh` retains full native bodies.
+Rebuild earlier stripped stages from expanded sources to recover discarded
+materials. The AMB1, ALC3 and MPK2 layouts are unchanged.
+
 ## Format and checks
 
 MPK1 stores little-endian records defined in `src/core/vfs.h`. The CRC covers the first 56 bytes plus the entry, payload, block and path tables. Paths preserve spelling for enumeration. Lookup folds ASCII case and checks the full path after binary search. SHA-256 deduplication happens at cook time. A VAP, VTP or AMB alias forces its shared payload to RAW. Other files use independent 64 KiB LZ4HC blocks when they save more than four percent. Each block CRC covers its stored bytes. RAW payloads rely on install verification. The format limits one archive to INT32_MAX bytes.

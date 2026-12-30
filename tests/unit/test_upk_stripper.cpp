@@ -1,5 +1,8 @@
 #include "test.h"
 #include "temp_dir.h"
+#include "core/collision.h"
+#include "core/linker.h"
+#include "core/mesh.h"
 #include "core/morph.h"
 #include "core/objects.h"
 #include "core/package_load_context.h"
@@ -80,10 +83,10 @@ TEST(upk_stripper_pc536_mixed_exports) {
     CHECK_EQ(p->exports().size(),size_t(n));
     CHECK_EQ(p->exports()[0].serial_offset,int(start));
     CHECK_EQ(p->exports()[0].serial_size,44);
-    CHECK_EQ(p->exports()[1].serial_size,68);
+    CHECK_EQ(p->exports()[1].serial_size,36);
     CHECK_EQ(p->exports().back().serial_size,44);
     for (int i = 2; i < n-1; ++i) CHECK_EQ(p->exports()[i].serial_size,100);
-    CHECK_EQ(compact(*pkg,true).size(),p->file_size()+32);
+    CHECK_EQ(compact(*pkg,true).size(),p->file_size()+64);
 
     // Also check every export when qualifying a real post-cook stage.
     const char* from = std::getenv("ME_STRIP_SOURCE");
@@ -91,6 +94,174 @@ TEST(upk_stripper_pc536_mixed_exports) {
     if (from && !to && fs::is_regular_file(from)) return; // Single-file morph check below.
     CHECK(bool(from) == bool(to));
     if (from && to) compare_retail_exports(from,to);
+}
+
+TEST(upk_stripper_compact_guards) {
+    // The loader already checks the maps. Inject inconsistencies after loading
+    // so each failure must come from the stripper itself.
+    std::string why;
+    auto pkg = Package::load("Guards",test_package({"Level"}),&why);
+    CHECK(pkg);
+    if (!pkg) return;
+    auto rejects = [&](const char* reason) {
+        try {
+            (void)compact(*pkg,false);
+            CHECK(false);
+        } catch (const std::runtime_error& error) {
+            CHECK(std::string(error.what()) == reason);
+        }
+    };
+    auto& summary = const_cast<PackageSummary&>(pkg->summary());
+    auto& header = const_cast<Bytes&>(pkg->bytes());
+    for (size_t field : {32u,36u}) {
+        const size_t at = summary.export_offset + field;
+        header[at] ^= 1;
+        rejects("invalid export layout");
+        header[at] ^= 1;
+    }
+    ++summary.depends_offset;
+    rejects("export map length");
+    --summary.depends_offset;
+    ++summary.licensee;
+    rejects("expected expanded v536/43");
+    --summary.licensee;
+    summary.compression_flags = 1;
+    rejects("expected expanded v536/43");
+    summary.compression_flags = 0;
+    CHECK(!compact(*pkg,false).empty());
+}
+
+// Three material exports and a mesh. The empty tag list ends at byte 12,
+// before the stream scanner's 44-byte probe. The first row has fragments.
+static Bytes mesh_package(int32_t first) {
+    auto b = test_package({"Engine","Class","Material","StaticMesh"});
+    const size_t imports = get<uint32_t>(b,40), exports = get<uint32_t>(b,32);
+    for (size_t i = 0; i < 3; ++i) {
+        put(b,imports+28*(i+1)+8,2); // Class
+        put(b,imports+28*(i+1)+16,-1); // Engine
+        put(b,exports+72*i,-3);
+    }
+    const auto body = b.size()-100;
+    b.resize(body+12+32+16+24+4+3*40+8);
+    put(b,exports+3*72+32,int32_t(b.size()-body));
+    put(b,body+12,-0.f);
+    put(b,body+32,7.5f);
+    put(b,body+44,32);
+    put(b,body+52,8);
+    put(b,body+60,16);
+    put(b,body+64,1);
+    put(b,body+80,int32_t(body+84));
+    put(b,body+84,3);
+    put(b,body+88,first);
+    put(b,body+120,9);
+    put(b,body+124,1);
+    put(b,body+136,2);
+    put(b,body+168,9);
+    put(b,body+176,3);
+    put(b,body+208,5);
+    return b;
+}
+
+static void check_mesh(Bytes bytes, int first, bool valid) {
+    std::string why;
+    auto pkg = Package::load("Fixture",std::move(bytes),&why);
+    CHECK(pkg);
+    if (!pkg) return;
+    auto* p = pkg.get();
+    Linker lk;
+    lk.add_package(std::move(pkg));
+    CHECK(lk.link());
+    CHECK(lk.errors().empty());
+    auto* mesh = lk.resolve(p,4);
+    auto* a = lk.resolve(p,first);
+    auto* c = lk.resolve(p,3);
+    CHECK(mesh && c && (!first || a));
+    Vec3 center{}, extent{};
+    CHECK(collision_static_mesh_bounds(mesh,center,extent));
+    CHECK(std::signbit(center.x) && extent.z == 7.5f);
+    CHECK(static_mesh_first_material(lk,mesh) == (valid ? a : nullptr));
+    for (int slot : {0,1,9}) CHECK(me_mesh_material(lk,mesh,slot) == (valid ? a : nullptr));
+    for (int slot : {2,5}) CHECK(me_mesh_material(lk,mesh,slot) == (valid ? c : nullptr));
+    for (int slot : {-1,3,INT32_MAX}) CHECK(!me_mesh_material(lk,mesh,slot));
+    CHECK(!prepare_retained_collision_mesh(lk,mesh));
+    CHECK(static_mesh_first_material(lk,mesh) == (valid ? a : nullptr));
+}
+
+TEST(upk_stripper_static_mesh_materials) {
+    amrtest::TempDir tmp("strip-mesh-XXXXXX");
+    const auto path = fs::path(tmp.path)/"Fixture.upk";
+    for (int first : {1,0,-3}) {
+        const auto src = mesh_package(first);
+        check_mesh(src,first,true);
+        write_package(path,src);
+        std::string why;
+        auto pkg = Package::load_file(path.string(),Package::Mode::kStream,&why);
+        CHECK(pkg);
+        if (!pkg) return;
+        auto bytes = compact(*pkg,false);
+        const size_t entry = get<uint32_t>(bytes,32)+3*72;
+        const size_t body = get<uint32_t>(bytes,entry+36);
+        const size_t at = body+36;
+        CHECK_EQ(bytes.size(),at+36);
+        if (bytes.size() != at+36) return;
+        const auto original = get<uint32_t>(src,entry+36);
+        CHECK(!std::memcmp(src.data()+original,bytes.data()+body,36));
+        const auto full = compact(*pkg,true);
+        const auto kept = get<uint32_t>(full,entry+36);
+        CHECK(kept <= full.size() && full.size()-kept == src.size()-original &&
+              !std::memcmp(src.data()+original,full.data()+kept,src.size()-original));
+        CHECK(!std::memcmp(bytes.data()+at,"AMSM",4));
+        CHECK_EQ(get<uint16_t>(bytes,at+4),1);
+        CHECK_EQ(get<uint16_t>(bytes,at+6),3);
+        CHECK_EQ(get<int32_t>(bytes,at+8),first);
+        const int32_t pairs[] = {9,first,9,2,5,3};
+        CHECK(!std::memcmp(bytes.data()+at+12,pairs,sizeof pairs));
+        check_mesh(bytes,first,true);
+        if (first != 1) continue;
+        auto reject = [&](Bytes bad) {
+            put(bad,entry+32,int32_t(bad.size()-body));
+            check_mesh(std::move(bad),first,false);
+        };
+        for (size_t offset : {0u,4u,8u}) {
+            auto bad = bytes;
+            bad[at+offset] ^= 1;
+            reject(std::move(bad));
+        }
+        auto bad = bytes;
+        bad.pop_back();
+        reject(bad);
+        bad.resize(bytes.size()+1);
+        reject(bad);
+        bad.resize(at+12+4096*8);
+        put(bad,at+6,uint16_t(4096));
+        put(bad,at+12+5*8,5);
+        put(bad,at+12+9*8,9);
+        put(bad,entry+32,int32_t(bad.size()-body));
+        check_mesh(bad,first,true);
+        bad.resize(at+12+4097*8);
+        put(bad,at+6,uint16_t(4097));
+        reject(bad);
+        bad.resize(at+12);
+        put(bad,at+6,uint16_t(0));
+        reject(bad);
+        bad.resize(at);
+        reject(bad);
+
+        // A missing table and a truncated fragment list both keep just the bounds.
+        pkg.reset();
+        for (const bool empty : {true,false}) {
+            auto broken = src;
+            if (empty) put(broken,original+84,0);
+            else put(broken,original+124,UINT32_MAX);
+            write_package(path,broken);
+            auto input = Package::load_file(path.string(),Package::Mode::kStream,&why);
+            CHECK(input);
+            if (!input) return;
+            auto cut = compact(*input,false);
+            CHECK_EQ(cut.size(),at);
+            check_mesh(std::move(cut),first,false);
+        }
+    }
 }
 
 static bool decode_morph(Package& pkg, size_t index, MorphShape& shape) {
@@ -137,9 +308,13 @@ static void check_morph(Package& source, Package& stripped, size_t index, int si
 TEST(upk_stripper_morph_native_deltas) {
     auto bytes = test_package({"MorphTarget"});
     const size_t body = bytes.size()-100;
+    constexpr int size = 5120;
+    constexpr unsigned deltas = 282;
+    bytes.resize(body+size,0x5a);
+    put(bytes,get<int32_t>(bytes,32)+32,size);
     put(bytes,body+12,1u); // One level after NetIndex and None.
-    put(bytes,body+16,4u);
-    for (unsigned i = 0; i < 4; ++i) {
+    put(bytes,body+16,deltas);
+    for (unsigned i = 0; i < deltas; ++i) {
         const size_t at = body+20+18*i;
         put(bytes,at,-float(i));
         put(bytes,at+4,float(i)+0.25f);
@@ -147,8 +322,8 @@ TEST(upk_stripper_morph_native_deltas) {
         put(bytes,at+12,0xff807f01u+i);
         put(bytes,at+16,uint16_t(2*i));
     }
-    put(bytes,body+92,7u);
-    put(bytes,body+96,0xdeadbeefu); // Also retain bytes past the level-zero decoder.
+    put(bytes,body+20+18*deltas,2*deltas-1);
+    put(bytes,body+size-4,0xdeadbeefu); // Also retain bytes past the level-zero decoder.
     amrtest::TempDir tmp("strip-morph-XXXXXX");
     const auto path = fs::path(tmp.path)/"shape.upk";
     write_package(path,bytes);
@@ -159,7 +334,7 @@ TEST(upk_stripper_morph_native_deltas) {
     for (bool mesh : {false,true}) {
         auto stripped = Package::load("Compact",compact(*source,mesh),&why);
         CHECK(stripped);
-        if (stripped) check_morph(*source,*stripped,0,100,4);
+        if (stripped) check_morph(*source,*stripped,0,size,deltas);
     }
 }
 
@@ -212,13 +387,28 @@ static void compare_retail_exports(const char* from, const char* to) {
             CHECK(u.name == v.name && u.class_index == v.class_index && u.outer == v.outer &&
                   u.archetype == v.archetype && u.super_index == v.super_index && u.object_flags == v.object_flags);
             bool m, n;
-            CHECK(a->cooked_body(i,&x,&m) && b->cooked_body(i,&y,&n) && x == y && m == n);
+            size_t end = 0, after = 0;
+            CHECK(a->cooked_body(i,&x,&m,&end) && b->cooked_body(i,&y,&n,&after) && m == n && end == after);
             const auto type = a->class_name_of_export(i);
+            if (!m && type == "StaticMesh" && end && size_t(u.serial_size) >= end+24) {
+                const auto rows = static_mesh_slots(*a,i,end);
+                const auto kept = static_mesh_slots(*b,i,end);
+                CHECK_EQ(rows.size(),kept.size());
+                for (size_t j = 0; j < rows.size() && j < kept.size(); ++j) {
+                    CHECK_EQ(rows[j].number,kept[j].number);
+                    CHECK_EQ(rows[j].reference,kept[j].reference);
+                }
+                CHECK_EQ(size_t(v.serial_size),end+24+(rows.empty() ? 0 : 12+8*rows.size()));
+                x.resize(end+24); y.resize(end+24);
+                CHECK(a->read_range(u.serial_offset,x.data(),x.size()) &&
+                      b->read_range(v.serial_offset,y.data(),y.size()) && x == y);
+                continue;
+            }
+            CHECK(x == y);
             const bool full = m || type == "Level" || type == "Model" || type == "Polys" ||
                 type == "FaceFXAsset" || type == "FaceFXAnimSet" || type == "SkeletalMesh" ||
-                type == "AnimSequence" || type == "MorphTarget";
-            const size_t size = full ? size_t(u.serial_size) :
-                std::min(size_t(u.serial_size),x.size()+(type == "StaticMesh" ? 24 : 0));
+                type == "AnimSequence" || type == "MorphTarget" || type == "StaticMesh";
+            const size_t size = full ? size_t(u.serial_size) : x.size();
             CHECK_EQ(size,size_t(v.serial_size));
             x.resize(size); y.resize(size);
             CHECK(!size || (a->read_range(u.serial_offset,x.data(),size) &&
