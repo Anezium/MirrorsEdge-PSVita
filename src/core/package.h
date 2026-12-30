@@ -156,11 +156,18 @@ void package_read_window(size_t window_bytes);
 size_t package_read_window_bytes();
 size_t package_read_block_bytes();
 
+// Process-wide, including AMB streams and all loader contexts.
+struct PackageFileCounts {
+    size_t live_open_files = 0;
+    size_t peak_open_files = 0;
+};
+
 class PackageFile {
 public:
     static std::unique_ptr<PackageFile> open(const std::string& path, std::string* error,
                                              PackageLoadContext& context = owner_package_context());
     void use_context(PackageLoadContext& context) { context_ = &context; }
+    static PackageFileCounts counts();
     ~PackageFile();
     PackageFile(const PackageFile&) = delete;
     PackageFile& operator=(const PackageFile&) = delete;
@@ -181,6 +188,10 @@ private:
     explicit PackageFile(PackageLoadContext& context) : context_(&context) {}
     PackageLoadContext* context_;
     std::string filename_;
+    std::string path_;
+    void park();
+    void close_locked();
+    bool open_locked(std::string* error);
     bool read(uint64_t offset, void* dst, size_t n, const ExportEntry* run, size_t count);
     size_t read_disk(uint64_t offset, void* dst, size_t n);
     std::FILE* file_ = nullptr;
@@ -351,13 +362,13 @@ public:
     // was not read, and reads past it fail instead of touching stale bytes.
     Reader export_reader(size_t export_index) const;
 
-    // Releases the cached export bodies but keeps the file open: a later
+    // Releases cached bodies and physical streams. A later cold
     // export_reader (the collision build reads the cooked native tails) re-reads
     // the body into the one parser scratch buffer instead of a per-export
     // arena. Only one reader may be alive at a time after this call.
     void release_bodies();
     // The body cache of a package whose objects are complete. It keeps the bodies of
-    // these exports and frees the others. The file stays open, so a body that nobody
+    // these exports and frees the others. The file remains readable, so a body that nobody
     // foresaw is still read, from the card, and late_bodies() counts it.
     void keep_bodies(const std::vector<size_t>& exports);
     // One line for each such body. Null when nobody looks.

@@ -202,8 +202,9 @@ std::unique_ptr<BodyBlob> BodyBlob::open(const Package& package, const std::stri
     ++counters.packages;
     if (!package_body_blob_enabled(context)) return fail("off");
     if (context.pack_id.size() != 64) return fail("pack-id absent");
-    auto file = PackageFile::open(path, nullptr, context);
-    if (!file) return fail("absent");
+    std::string error;
+    auto file = PackageFile::open(path, &error, context);
+    if (!file) return fail(error);
     const uint64_t size = file->size();
     if (size < kHeaderBase) return fail("truncated header");
     uint8_t head[kHeaderBase];

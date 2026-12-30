@@ -21,6 +21,11 @@ tables and per-export index, field bodies, first bytes of each instance. Each se
 in sequence. The reader API did not change, so no parser changed. Packages without a blob use a 16 KiB read window,
 and 1 KiB after a jump.
 
+All workers share a limit of 16 open package and blob streams. Binding a blob closes the package stream.
+A cold read outside the saved window reopens it after checking the file version and size. Eviction preserves
+the window, cursor and byte counts. Releasing bodies closes both streams. Cold collision builds can still
+read the package until the loader releases its bytes.
+
 ## Why it is safe
 The header holds the revision of the core sources, the pack identity and the package size, and each block has a
 CRC. A missing or stale blob logs once and falls back to the package. The index is produced by the same function
@@ -29,6 +34,9 @@ that decides what to read at run time, so both agree.
 ## Proof
 900 raw state rows are identical with and without the blob; 30,160 objects and 8,167,139 property bytes counted the
 same (6c35186a). For Mirror's Edge the graph hash is identical (526a9b61).
+
+The host test `body_blob_stream_file_limit` loads 36 packages with blobs. Peak open streams fell from 72
+to 16, with none left open after body release.
 
 ## Gain
 | Scene | Host | Vita |

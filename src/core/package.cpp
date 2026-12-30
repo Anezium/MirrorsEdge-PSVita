@@ -14,6 +14,7 @@
 #include "perf.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdlib>
 #include <zstd.h>
 #include <cstdio>
@@ -95,48 +96,93 @@ static bool parse_summary(Reader& r, PackageSummary& s, std::string* err) {
 
 namespace {
 void init_geometry_from_env(PackageLoadContext& context);
+
+// Contexts can move from a worker to the owner. Keep one process-wide LRU
+// of physical streams, oldest first. The lock pins a stream through seek/read.
+// Eviction leaves the logical reader, its readahead and its accounting intact.
+struct PackageStreams {
+    std::mutex lock;
+    std::array<PackageFile*, 16> files{};
+    PackageFileCounts counts;
+
+    void touch(PackageFile* file) {
+        auto end = files.begin() + counts.live_open_files;
+        auto at = std::find(files.begin(), end, file);
+        std::rotate(at, at + 1, end);
+    }
+};
+PackageStreams streams;
+}  // namespace
+
+PackageFileCounts PackageFile::counts() {
+    std::lock_guard<std::mutex> guard(streams.lock);
+    return streams.counts;
 }
 
 std::unique_ptr<PackageFile> PackageFile::open(const std::string& path, std::string* error,
                                                PackageLoadContext& context) {
     init_geometry_from_env(context);
-    std::string dummy;
-    std::string* err = error ? error : &dummy;
+    auto pf = std::unique_ptr<PackageFile>(new PackageFile(context));
+    pf->path_ = path;
+    pf->filename_ = path.substr(path.find_last_of("/\\:") + 1);
+    std::lock_guard<std::mutex> guard(streams.lock);
+    if (!pf->open_locked(error)) return nullptr;
+    return pf;
+}
+
+bool PackageFile::open_locked(std::string* error) {
+    auto& counts = streams.counts;
+    if (counts.live_open_files == streams.files.size()) streams.files.front()->close_locked();
     FileVersion version{};
-    if (!file_version(path, version)) version = {};
-    std::FILE* f = amr::vfs::open_stdio(path.c_str());
+    if (!file_version(path_, version)) version = {};
+    if (size_ && version != version_) return false;
+    std::FILE* f = amr::vfs::open_stdio(path_);
     if (!f) {
-        *err = "cannot open " + path;
-        return nullptr;
+        const int reason = errno;
+        if (error) *error = "cannot open " + path_ + ": " + std::strerror(reason) +
+                            " (errno=" + std::to_string(reason) + ")";
+        return false;
     }
 #if defined(ME_VITA)
     // Let newlib own the buffer until fclose. AMB1 reads contiguous sections.
     // With blobs enabled the UPK normally contributes just a 4 KiB summary,
     // then sparse native reads: avoid fetching 128 KiB for each of those.
-    if ((path.size() >= 4 && path.compare(path.size() - 4, 4, ".amb") == 0) ||
-        !package_body_blob_enabled(context))
+    if ((path_.size() >= 4 && path_.compare(path_.size() - 4, 4, ".amb") == 0) ||
+        !package_body_blob_enabled(*context_))
         std::setvbuf(f, nullptr, _IOFBF, 128 * 1024);
 #endif
-    std::fseek(f, 0, SEEK_END);
-    const long n = std::ftell(f);
-    const bool rewound = std::fseek(f, 0, SEEK_SET) == 0;
-    if (n <= 0) {
+    const long n = std::fseek(f, 0, SEEK_END) == 0 ? std::ftell(f) : -1;
+    if (n <= 0 || (size_ && uint64_t(n) != size_)) {
         std::fclose(f);
-        *err = "empty or unseekable " + path;
-        return nullptr;
+        if (error) *error = "empty or unseekable " + path_;
+        return false;
     }
-    auto pf = std::unique_ptr<PackageFile>(new PackageFile(context));
-    pf->file_ = f;
-    if (rewound) pf->cursor_ = 0;
-    pf->filename_ = path.substr(path.find_last_of("/\\:") + 1);
-    pf->size_ = uint64_t(n);
-    pf->version_ = version;
-    return pf;
+    if (!size_) cursor_ = 0;
+    if (cursor_ != UINT64_MAX && std::fseek(f, long(cursor_), SEEK_SET) != 0)
+        cursor_ = UINT64_MAX;
+    size_ = uint64_t(n);
+    version_ = version;
+    file_ = f;
+    streams.files[counts.live_open_files++] = this;
+    if (counts.live_open_files > counts.peak_open_files)
+        counts.peak_open_files = counts.live_open_files;
+    return true;
 }
 
-PackageFile::~PackageFile() {
-    if (file_) std::fclose(file_);
+void PackageFile::close_locked() {
+    if (!file_) return;
+    std::fclose(file_);
+    file_ = nullptr;
+    streams.touch(this);
+    streams.files[--streams.counts.live_open_files] = nullptr;
 }
+
+void PackageFile::park() {
+    std::lock_guard<std::mutex> guard(streams.lock);
+    close_locked();
+}
+
+PackageFile::~PackageFile() { park(); }
 
 namespace {
 // The readahead window. Measured on att9: the card serves 64 KiB freads at
@@ -309,7 +355,9 @@ bool PackageFile::read(uint64_t offset, void* dst, size_t n, const ExportEntry* 
     std::optional<perf::Zone> zone;
     if (context_->profile) zone.emplace(perf::kIo);
     ++context_->io.requests;
-    if (!file_ || offset > size_ || n > size_ - offset) return false;
+    if (offset > size_ || n > size_ - offset) return false;
+    std::lock_guard<std::mutex> guard(streams.lock);
+    if (file_) streams.touch(this);
     if (n <= window_len_ && offset >= window_off_ && offset + n <= window_off_ + window_len_) {
         std::memcpy(dst, window_.data() + size_t(offset - window_off_), n);
         read_ += n;
@@ -317,6 +365,7 @@ bool PackageFile::read(uint64_t offset, void* dst, size_t n, const ExportEntry* 
         ++context_->io.window_hits;
         return true;
     }
+    if (!file_ && !open_locked(nullptr)) return false;
     // On a miss starting inside the window, its remaining bytes are a
     // strict prefix of the request. Both paths can continue at the cursor.
     const uint64_t end = window_off_ + window_len_;
@@ -669,6 +718,7 @@ std::unique_ptr<Package> Package::open_stream_raw(const std::string& name, const
                 p->table_bytes_ += uint64_t(table);
                 blob->release_tables();
                 p->blob_ = std::move(blob);
+                p->file_->park();  // Keep the summary window for cold native reads.
             }
         }
         // A rejected blob is logged once by the load phase line (the counters
@@ -1212,7 +1262,7 @@ bool Package::wake() const {
     if (file_) return true;
     if (!resting_) return false;
     auto file = PackageFile::open(source_path_, nullptr, *context_);
-    if (!file || file->size() != file_size_) return false;
+    if (!file || file->size() != file_size_ || file->version() != source_version_) return false;
     file_ = std::move(file);
     bodies_.assign(exports_.size(), BodyRef{});
     return true;
@@ -1264,6 +1314,7 @@ void Package::release_bodies() {
     // re-reads the prefixes from the package file, exactly as it does for a
     // package without a blob.
     if (blob_) blob_->release();
+    if (file_) file_->park();
     if (bodies_.size() != exports_.size()) bodies_.assign(exports_.size(), BodyRef{});
     for (BodyRef& ref : bodies_) ref = BodyRef{};
     reread_known_.assign(exports_.size(), 0);

@@ -1,6 +1,8 @@
 // AMB1 body blob: the cook is deterministic, the blob serves exactly the bytes
 // the file path serves, and every mismatch, corrupt block or release drops the
 // blob and falls back to the package file.
+#include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -13,6 +15,7 @@
 #include "core/instance.h"
 #include "core/linker.h"
 #include "core/package.h"
+#include "core/package_load_context.h"
 #include "pkg_builder.h"
 #include "test.h"
 
@@ -76,7 +79,7 @@ private:
 // Class Thing with one Int property Count, the class and property bodies as
 // fields, and instance Thing0 carrying [NetIndex][Count = 7][None][tail]; the
 // tail stands in for the cooked native data the runtime never reads.
-std::vector<uint8_t> build_instance_fixture(size_t tail) {
+std::vector<uint8_t> build_instance_fixture(size_t tail, uint32_t seed = 0) {
     PkgBuilder b;
     const int32_t core = b.import("Core", "Package", 0, "Core");
     const int32_t intp = b.import("Core", "Class", core, "IntProperty");
@@ -97,6 +100,15 @@ std::vector<uint8_t> build_instance_fixture(size_t tail) {
     cl.i32(0).i32(0);
     b.put_name(cl, "None");
     cl.i32(0);
+
+    // In the eviction test the field section must exceed the read window,
+    // otherwise every AMB body would be served from the cached header read.
+    if (seed) {
+        for (size_t i = 0; i < 24000; ++i) {
+            seed = 1664525u * seed + 1013904223u;
+            cl.u8(uint8_t(seed >> 24));
+        }
+    }
 
     Bytes& ib = b.body(inst);
     ib.i32(0);  // NetIndex
@@ -385,4 +397,139 @@ TEST(body_blob_crc32_matches_the_stage_tool) {
     const uint32_t whole = body_blob_crc32(data, sizeof data - 1);
     const uint32_t part = body_blob_crc32(data + 10, sizeof data - 1 - 10, body_blob_crc32(data, 10));
     CHECK_EQ(part, whole);
+}
+
+TEST(body_blob_stream_file_limit) {
+    struct RestoreWindow {
+        size_t bytes = package_read_window_bytes();
+        ~RestoreWindow() { package_read_window(bytes); }
+    } restore;
+    package_read_window(16384);
+    std::vector<std::unique_ptr<TempBlobPackage>> files;
+    std::vector<std::unique_ptr<Package>> packages;
+    std::vector<std::vector<uint8_t>> images;
+    std::string err;
+    for (int i = 0; i < 36; ++i) {
+        images.push_back(build_instance_fixture(180000 + i, uint32_t(i + 1)));
+        images.back().back() = uint8_t(i);
+        files.push_back(std::make_unique<TempBlobPackage>(
+            "fd" + std::to_string(i), images.back(), blob_pack_id()));
+        CHECK(files.back()->cooked());
+        if (!files.back()->cooked()) return;
+    }
+    package_body_pack_id(blob_pack_id());
+    package_body_blob_enabled(true);
+    const auto before = body_blob_counters();
+    for (auto& f : files) {
+        auto p = Package::load_file(f->upk(), Package::Mode::kStream, &err);
+        CHECK(p && p->has_body_blob());
+        if (!p) return;
+        packages.push_back(std::move(p));
+        if (packages.size() == 1) CHECK_EQ(PackageFile::counts().live_open_files, 1u);
+    }
+    CHECK_EQ(body_blob_counters().used - before.used, 36u);
+    std::printf("    PackageFile peak=%zu live=%zu\n", PackageFile::counts().peak_open_files,
+                PackageFile::counts().live_open_files);
+    CHECK(PackageFile::counts().peak_open_files <= 16);
+    const auto body_start = io_counters();
+    uint64_t served = 0;
+    for (size_t j = 0; j < packages.size(); ++j) {
+        const size_t i = j * 17 % packages.size();
+        auto& p = *packages[i];
+        for (size_t e = 0; e < p.exports().size(); ++e) {
+            Reader r = p.export_reader(e);
+            served += r.loaded();
+            CHECK(r.ok() && r.loaded() > 0);
+            if (r.ok() && r.loaded())
+                CHECK(std::memcmp(r.data(), images[i].data() + p.exports()[e].serial_offset,
+                                  r.loaded()) == 0);
+        }
+        CHECK_EQ(p.file_bytes_read(), 4096u);
+    }
+    const auto blobs = body_blob_delta(before);
+    CHECK(io_counters().reads - body_start.reads >= 36);
+    CHECK_EQ(blobs.bodies, 108u);
+    CHECK_EQ(blobs.body_bytes, served);
+    // Force one raw stream back into the pool before body release.
+    uint8_t tail = 0;
+    CHECK(packages.back()->read_range(images.back().size() - 1, &tail, 1));
+    CHECK_EQ(tail, images.back().back());
+    for (auto& p : packages) p->release_bodies();
+    CHECK_EQ(PackageFile::counts().live_open_files, 0u);
+    const auto io = io_counters();
+    uint8_t bytes[79]{};
+    for (size_t round = 0; round < 3; ++round) {
+        for (size_t j = 0; j < packages.size(); ++j) {
+            const size_t i = (17 * j + round) % packages.size();
+            const auto offset = images[i].size() - sizeof bytes - round * 70001;
+            CHECK(packages[i]->read_range(offset, bytes, sizeof bytes));
+            CHECK(std::memcmp(bytes, images[i].data() + offset, sizeof bytes) == 0);
+            CHECK_EQ(packages[i]->file_bytes_read(), 4096 + (i == 35) + (round + 1) * sizeof bytes);
+        }
+    }
+    CHECK_EQ(io_counters().served_bytes - io.served_bytes, 108 * sizeof bytes);
+    for (auto& p : packages) p->rest();
+    CHECK_EQ(PackageFile::counts().live_open_files, 0u);
+    for (size_t i = 0; i < packages.size(); ++i) {
+        auto& p = *packages[i];
+        CHECK(p.wake());
+        CHECK(p.read_range(123, bytes, sizeof bytes));
+        CHECK(std::memcmp(bytes, images[i].data() + 123, sizeof bytes) == 0);
+        CHECK_EQ(p.file_bytes_read(), 4096 + (i == 35) + 3 * sizeof bytes);
+    }
+    packages.clear();
+    CHECK_EQ(PackageFile::counts().live_open_files, 0u);
+    CHECK(PackageFile::counts().peak_open_files <= 16);
+}
+
+TEST(body_blob_missing_file_diagnostics) {
+    TempBlobPackage f("missing_blob", build_instance_fixture(0), blob_pack_id(), false);
+    package_body_pack_id(blob_pack_id());
+    package_body_blob_enabled(true);
+    std::string err;
+    auto p = Package::load_file(f.upk(), Package::Mode::kStream, &err);
+    CHECK(p != nullptr);
+    if (!p) return;
+    CHECK(!PackageFile::open(f.amb(), &err));
+    CHECK(err.find(f.amb()) != std::string::npos);
+    CHECK(err.find(std::strerror(ENOENT)) != std::string::npos);
+    CHECK(err.find("errno=" + std::to_string(ENOENT)) != std::string::npos);
+    std::string why;
+    CHECK(!BodyBlob::open(*p, f.amb(), &why, owner_package_context()));
+    CHECK(why == err);
+}
+
+TEST(body_blob_reopen_rejects_changed_files) {
+    const auto image = build_instance_fixture(300000);
+    TempBlobPackage a("truncate", image, blob_pack_id(), false);
+    TempBlobPackage b("replace", image, blob_pack_id(), false);
+    TempBlobPackage c("other", image, blob_pack_id(), false);
+    auto first = PackageFile::open(a.upk(), nullptr);
+    auto second = PackageFile::open(b.upk(), nullptr);
+    CHECK(first && second);
+    if (!first || !second) return;
+    uint8_t byte = 0;
+    CHECK(first->read(10, &byte, 1));
+    CHECK(second->read(11, &byte, 1));
+    NameTable names(false);
+    PackageLoadContext worker(names, false);
+    std::vector<std::unique_ptr<PackageFile>> other;
+    for (int i = 0; i < 16; ++i) {
+        other.push_back(PackageFile::open(c.upk(), nullptr, worker));
+        CHECK(other.back() != nullptr);
+    }
+    CHECK_EQ(PackageFile::counts().live_open_files, 16u);
+    std::filesystem::resize_file(a.upk(), 12);
+    const auto stamp = std::filesystem::last_write_time(b.upk());
+    auto* out = std::fopen(b.upk().c_str(), "r+b");
+    CHECK(out != nullptr);
+    if (!out) return;
+    CHECK_EQ(std::fseek(out, 290000, SEEK_SET), 0);
+    CHECK(std::fputc(image[290000] ^ 1, out) != EOF);
+    CHECK_EQ(std::fclose(out), 0);
+    std::filesystem::last_write_time(b.upk(), stamp - std::chrono::seconds(10));
+    CHECK(!first->read(290000, &byte, 1));
+    CHECK(!second->read(290000, &byte, 1));
+    CHECK_EQ(first->bytes_read(), 1u);
+    CHECK_EQ(second->bytes_read(), 1u);
 }
