@@ -3,7 +3,7 @@ title: Cook the package bytes the parsers read into one blob
 kind: perf
 scope: engine
 status: host-proven
-commits: [6c35186a, 526a9b61, 24cbf60a, 9c57c685, 1f20ee63]
+commits: [6c35186a, 526a9b61, 24cbf60a, 9c57c685, a612ac3190, d6b1dab640, bf1d5761f2, 414cf5a0eb, 050cc91e49]
 files: [src/core/body_blob.h, src/core/body_blob.cpp, src/core/body_blob_cook.cpp, src/core/package.cpp, tools/body_blob_format.py]
 games: [Alice, Mirror's Edge]
 ---
@@ -93,11 +93,8 @@ capped build. Worker opens at 3.5 / 8 MB/s were 75 / 76 in the base, 106 / 107 w
 | Mirror's Edge boot table, 2026-12-16 | 4,388.219 -> 3,140.288 (better reads) -> 1,547.526 ms (blob) | not measured in isolation |
 
 ## Limits and reuse
-The core source hash changes even when the file format stays the same. Reuse of v0.0.4 data
-(`b6ccb7521dc31c44a1e5b564dfb0df7f024695b9fc10913ebd7d51d679c15f71`) without reconversion
-depends on the sealed revision alias audited at final v0.0.5 integration. That audit must include
-`AnimationPack::open` in `package.cpp`, which checks ANP1 against the exact core revision,
-and the native retention revision (941b7055… in the base, aaaab9e8… in 93986450,
-69039d7f… in the Windows build measured here). The private trial alias alone leaves
-the old animation packs rejected. Boot reads rose from 1,091 to 1,675 on SP01a and
-979 to 1,541 on SP01b. This change enables no production alias. Without it, cook again. See [ME_BOOT_PERF.md](../ME_BOOT_PERF.md).
+The [00.05 format check](format-cooked-file-identity.md) preserves the published
+v0.0.4 identity for the audited inputs. This includes ANP1. With the private trial
+switch alone the old animation packs were rejected and boot reads rose from
+1,091 to 1,675 on SP01a and 979 to 1,541 on SP01b. Keep testing both chapters
+with their original packs. See [ME_BOOT_PERF.md](../ME_BOOT_PERF.md).

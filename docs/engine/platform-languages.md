@@ -3,7 +3,7 @@ title: Ten languages, each from the texts, the voices and the letters of the PC 
 kind: platform
 scope: engine
 status: host-proven
-commits: [d53de6fb, 9c9c4c37, c5172b11, f377977d, 4b644efa, 037c47cc, bc2051354]
+commits: [d53de6fb, 9c9c4c37, c5172b11, f377977d, 4b644efa, 037c47cc, cc482a5a62, 5d5ce717fb, a931b1ff07, b2edb58146]
 files: [src/core/ui/data_online.cpp, src/core/ui/data_resources.cpp, src/core/me_save.h, src/core/me_menus.h, src/core/ui/widget_objects.cpp, src/core/me_language.h, src/core/me_language.cpp, src/core/me_texts.h, src/core/me_texts.cpp, src/core/ui/picture_pack.cpp, src/core/audio_runtime.cpp, tools/me_languages.py, tools/me_cook_captions.cpp, tools/me_cook_menus.cpp, tools/me_cook_audio.cpp, src/core/me_hud.cpp, src/core/me_hud.h, tests/unit/test_me_hud.cpp, src/core/me_save.cpp, src/core/me_menus.cpp, src/vita/me_main.cpp, src/vita/me_ui_gxm.cpp, tests/unit/test_me_save_hud.cpp]
 games: [Mirror's Edge]
 ---

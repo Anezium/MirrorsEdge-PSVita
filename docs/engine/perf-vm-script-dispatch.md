@@ -3,7 +3,7 @@ title: Release VM locals and dispatch input predicates with smaller ARM frames
 kind: perf
 scope: engine
 status: host-proven
-commits: [d95a14864]
+commits: [9ca47fb812]
 files: [src/core/props.cpp, src/core/props.h, src/core/vm.h, src/core/vm_fastpath.cpp, tests/bench/vm_script.cpp, tests/bench/vm_script_arm.py]
 games: [Mirror's Edge]
 ---

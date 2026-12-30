@@ -3,7 +3,7 @@ title: Keep water samplers local to each scene and apply Matinee opacity to both
 kind: rule
 scope: game
 status: host-proven
-commits: [fd2c21c5, 6d0dbb5b, 4b0efc459, 0db6ef7a2]
+commits: [fd2c21c5, 6d0dbb5b, 4b0efc459, 0a822ed458]
 files: [tests/tool/test_water_transfer.py, src/vita/level_resident.cpp, src/vita/me_scene_material.h, src/vita/render.cpp, src/vita/render.h, src/vita/render_surfaces.cpp, src/vita/scene_app.cpp, src/vita/scene_batch.cpp, src/vita/scene_batch.h, src/vita/scene_file.cpp, src/vita/scene_file.h, src/vita/scene_materials.h, src/vita/surface_effect.h, src/vita/water_sheet.h, tools/me_image_check.h, tools/me_material_states.h, tools/me_path_view.h, tools/me_sp01_cook.cpp, tools/me_water_sheet.h, tools/scene_chunk_cook.h, shaders/tex_water_v.cg, shaders/tex_water_f.cg, shaders/tex_water_distort_f.cg, tests/unit/test_me_opacity_track.cpp, tests/unit/test_shader_stage.cpp, tests/tool/test_release_complete.py, tools/deploy/recipes/chapter-cook.sh, tests/unit/test_scene_chunk_cook.cpp]
 games: [Mirror's Edge]
 ---

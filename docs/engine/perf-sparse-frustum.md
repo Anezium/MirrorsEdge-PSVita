@@ -3,7 +3,7 @@ title: Sparse frustum masks and bounds for small clusters
 kind: perf
 scope: engine
 status: host-proven
-commits: [fa20895e3f7c]
+commits: [9ca47fb812]
 files: [src/vita/scene_lod_stream.cpp, tests/unit/test_scene_lod_stream.cpp]
 games: [Mirror's Edge]
 ---

@@ -3,7 +3,7 @@ title: Reject missed collision boxes before visiting their meshes
 kind: perf
 scope: engine
 status: host-proven
-commits: [143293a07, bd3aa2930]
+commits: [9ca47fb812]
 files: [src/core/collision.cpp, tests/collision_sweeps.cpp]
 games: [Mirror's Edge]
 ---

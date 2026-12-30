@@ -3,7 +3,7 @@ title: Reuse the particle table index for the interpolation fraction
 kind: perf
 scope: engine
 status: host-proven
-commits: [000a1e741]
+commits: [9ca47fb812]
 files: [src/core/particle_program.cpp, src/core/particle_program.h, tests/unit/test_particle_visual.cpp, tests/unit/test_particle_look.cpp]
 games: [Mirror's Edge]
 ---

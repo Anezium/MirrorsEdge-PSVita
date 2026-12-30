@@ -3,7 +3,7 @@ title: Reuse GXM bindings within a secondary view
 kind: perf
 scope: engine
 status: host-proven
-commits: [b50df2877]
+commits: [9ca47fb812]
 files: [src/vita/render_second.cpp]
 games: [Mirror's Edge]
 ---

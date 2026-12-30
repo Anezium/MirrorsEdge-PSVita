@@ -3,7 +3,7 @@ title: Reuse material state across adjacent main-view draws
 kind: perf
 scope: engine
 status: host-proven
-commits: [dfe353c1e]
+commits: [9ca47fb812]
 files: [src/vita/render.cpp, tests/render/main_trace.cpp, tests/render/main_trace.py]
 games: [Mirror's Edge]
 ---

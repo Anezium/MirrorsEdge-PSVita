@@ -24,7 +24,7 @@ Inside a kind, what any UE3 game can use comes first.
 9. [Give opaque materials a shader without discard](perf-opaque-hidden-surface.md)
 10. [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md)
 
-## Optimisations (`perf`, 196)
+## Optimisations (`perf`, 209)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -44,6 +44,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Bound a guard's bodies from his hips before posing him](perf-skeletal-body-balls.md) | engine | host-proven | TdPawn.PlayFootStepSound casts a box and then a ray straight down for 80 units. |
 | [Bound the terrain scan and placement work when a level arrives](perf-streamed-collision-key.md) | engine | proposed | During a timed arrival the game thread could finish the last batch of the collision graph, search every export for terrain and start the source checks before yielding. |
 | [Build an animation tree from one row per node class](perf-anim-node-classes.md) | engine | host-proven | After [the copy plans](perf-object-copy-plan.md), the arrival of one guard still cost about 3.3 million host instructions in one tick. |
+| [Build streamed package paths in place and reserve their index entries](perf-streaming-linker-load.md) | engine | host-proven | Linking Edge_Pt1_Art after the six script packages made 41,268 C++ allocations, including 26,606 in export path construction. |
 | [Build the scenery list on the second skinning lane](perf-scenery-list-lane.md) | engine | host-proven | After the skin, the render thread chose the visible scenery clusters alone: 6 to 10 ms per frame in E3 (median, 22 December, no switch). |
 | [Cache fields needing destruction for the duration of a collection](perf-gc-owning-fields.md) | engine | host-proven | Collection repeatedly tests the entire class layout while freeing thousands of departing instances. |
 | [Cache function resolution per class, state and call site](perf-vm-call-caches.md) | engine | host-proven | Every virtual script call and every event searched its function by name through the state, its parents, then the class and its parents. |
@@ -108,6 +109,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Look at the place of an actor's cylinder before its filters](perf-actor-scan-place.md) | engine | host-proven | A trace against the actors looks at 8 to 170 candidates. |
 | [Look at the touch gates again only after a store into one of them](perf-touch-gates-counted.md) | engine | host-proven | The first touch check of each tick read one flag of about 4,000 actors that nothing can touch. |
 | [Look for a destroyed actor at the end of the lists it joined](perf-destroy-lists.md) | engine | vita-measured | The same tick as in `perf-destroy-events`. |
+| [Measure and remove repeated allocations in a frame](perf-frame-allocation-sites.md) | engine | host-proven | The host pad replay allocated a temporary world pose for every visible prop, even with its destination palette already sized. |
 | [Measure each navigation point once when its level enters the octree](perf-navigation-measure-once.md) | engine | host-proven | The navigation octree of an arriving level is filled in the tick in which its actors start. |
 | [Measure retained animation reads and compression separately](perf-animation-retention-timing.md) | engine | host-proven | The startup retention phase includes selecting assets, reading animation bodies, retaining meshes, copying tails and compressing them. |
 | [Measure the whole arrival tick with exclusive streaming timers](perf-streaming-arrival-timing.md) | engine | host-proven | The frame that makes a level visible can take seconds, and a separate stall can occur several frames earlier. |
@@ -136,17 +138,24 @@ Inside a kind, what any UE3 game can use comes first.
 | [Read the texts and the clusters of a display level in one block each](perf-display-level-in-blocks.md) | engine | host-proven | The thread that reads the display half of a level shares the heap with the game thread. |
 | [Rebuild the collision of a mover only when its transform bits change](perf-mover-collision-poses.md) | engine | host-proven | Doors, lifts and other `InterpActor` meshes must collide at their live position, and each sweep computed it. |
 | [Record every frame of a run in memory and write it outside of play](perf-frame-probe.md) | engine | host-proven | An average frame time does not show where a run was slow, and writing a log line per frame makes the run slower. |
+| [Reduce ARMv7 stack traffic in quaternion returns and scan awake actors once per word](perf-world-skelmesh-tick.md) | engine | host-proven | The world scans a sparse tick bitmap after every callback. |
+| [Reject missed collision boxes before visiting their meshes](perf-collision-slab-rejection.md) | engine | host-proven | On the 600 measured ticks of the Tutorial jump and slide replay at `34b4f1e2`, the trace path spent more time visiting instance candidates than checking triangles. |
 | [Release only the actors that leave from the touch index](perf-touch-index-departure.md) | engine | vita-measured | In the frame after each of the six levels that leave when the Office ends, collision took 16 to 30 ms more than in the frames around it (trial 8, three runs). |
+| [Release VM locals and dispatch input predicates with smaller ARM frames](perf-vm-script-dispatch.md) | engine | host-proven | Destroying script locals saved registers for a recursive walk even for empty arrays and scalars. |
 | [Remember the leaves and sweeps of a mover until its placement changes](perf-standing-mover-leaves.md) | engine | vita-measured | On the console the median collision time of the Avenue rose from 8.6 ms (a4577916) to 11.1 ms (e1b250d8). |
 | [Remember the number of a bone, and the fields of a head that follows her](perf-head-focus-bones.md) | engine | host-proven | The head and the eyes of each policeman cost about 18 k instructions a tick, 118 k in the Office fight. |
 | [Remember where the drawn movers are in the actor list](perf-scene-binding-plan.md) | engine | host-proven | The renderer draws a static scene cooked offline, with matrices for the few parts that move. |
 | [Remove a level in one pass over the native tables](perf-level-removal-set.md) | engine | host-proven | Removing a level took up to 52.8 million host instructions on the Flight route. |
 | [Replace a hot script function by C++ only when its bytecode is recognised](perf-vm-verified-fast-bodies.md) | engine | host-proven | A few small script functions run hundreds of times per frame, for example the predicates that ask whether a bot is walking or whether input is ignored. |
 | [Retire streamed GPU submissions by bank](perf-gpu-pipeline.md) | engine | proposed | The render owner already overlaps skinning and LOD selection with the preceding picture. |
+| [Reuse GXM bindings within a secondary view](perf-gxm-state-elision.md) | engine | host-proven | Secondary views repeatedly submitted identical culling, textures and vertex constants. |
+| [Reuse material state across adjacent main-view draws](perf-render-main-cpu.md) | engine | host-proven | Opaque and masked draws repeat the same material work even when their GXM bindings stay unchanged. |
 | [Reuse mover transforms and level indices](perf-mover-bindings.md) | engine | host-proven | E3 synchronizes 221 bindings every snapshot. |
 | [Reuse ordered object offsets when copying animation trees](perf-template-offsets.md) | engine | host-proven | Each bot can copy a large animation graph while its factory tick is still running. |
 | [Reuse package bytes and avoid repeated work during chapter loads](perf-chapter-load-work.md) | engine | proposed | Loading a chapter and preparing later levels repeats file positioning, object lookups and audio list construction. |
 | [Reuse reference layouts when validating metadata for partial detach](perf-detach-reference-layout.md) | engine | host-proven | A streamed level with script fields stalls the game thread during departure. |
+| [Reuse the particle table index for the interpolation fraction](perf-particles-cpu.md) | engine | host-proven | In 60 steps at 30 Hz for each of 1,000 retail particle systems, the picture simulation evaluated 2,719,423 tables. |
+| [Reuse the squared vector length in Fixed48 rotation decoding](perf-fixed48-rotation.md) | engine | host-proven | Packed Fixed48 rotations cost two decodes per interpolated bone. |
 | [Reuse the static geometry found by nearby sweeps](perf-collision-sweep-reuse.md) | engine | host-proven | A walking pawn makes many short sweeps at almost the same place in one frame: move, step up, step down, floor check, camera. |
 | [Run the hot Core operators inside the interpreter](perf-vm-inline-operators.md) | engine | host-proven | A script expression such as `a * b` or `x < y` went through an indirect native call. |
 | [Scan movers in 64-byte rows and share their common pose words](perf-mover-rows.md) | engine | host-proven | The Office has 221 moving meshes. |
@@ -156,9 +165,11 @@ Inside a kind, what any UE3 game can use comes first.
 | [Skin characters on the CPU with NEON and several threads](perf-cpu-skinning.md) | engine | host-proven | The skinning of eight characters took 10.88 ms of a 28.39 ms frame on the Vita (Alice L1, 2aec9bc9). |
 | [Skin story characters from one 32-byte vertex](perf-skin-lines.md) | engine | vita-measured | With three guards in view, skinning took 25.6 ms per frame on the Vita (median, E3, 22 December, no switch) against 7.2 ms with none. |
 | [Skip a body that a shot passes at a distance or reaches after its known hit](perf-skeletal-ray-distance.md) | engine | host-proven | The dearest query of the slow Office ticks is the script Trace of a shot: about 365,000 instructions, most of them for the pose of each body near the line. |
+| [Skip empty BSP levels and defer unused actor and floor reads](perf-actor-collision-movement.md) | engine | host-proven | Short traces revisit empty BSP trees and read coordinates they never use. |
 | [Snapshot the actors a moving pawn can hit, checked by one counter](perf-motion-candidates.md) | engine | host-proven | Each pawn sweep needs the short list of actors that can block it. |
 | [Sort opaque draws by GPU state and skip repeated binds](perf-gxm-state-sort.md) | engine | host-proven | A large scene has thousands of draws, 4,310 in one zone of Mirror's Edge, and each one set its programs, textures and uniforms again. |
 | [Sort out the parameters of a script function once](perf-vm-prepared-calls.md) | engine | host-proven | Script calls script about 600 times per tick in the Office fight of Flight. |
+| [Sparse frustum masks and bounds for small clusters](perf-sparse-frustum.md) | engine | host-proven | The main view repeats plane and projected size tests for thousands of static clusters. |
 | [Split the static scene in clusters with simpler versions for far away](perf-scene-lod-clusters.md) | engine | host-proven | PC and Xbox levels draw too many triangles and too many separate objects for the Vita: 802,283 triangles in 788 draws for one view of Alice W1. |
 | [Spread import and music bank checks across streaming ticks and reuse spawn layouts](perf-streaming-admission-work.md) | engine | proposed | A streamed arrival and a wave of actors can coincide with a crossfade. |
 | [Stage moving brush polygons with the streamed meshes](perf-moving-brush-polys.md) | engine | host-proven | Binding a moving blocking volume can read its polygon export from disk during level publication. |
@@ -178,11 +189,13 @@ Inside a kind, what any UE3 game can use comes first.
 | [Write the log on another thread](perf-log-thread.md) | engine | vita-measured | Frame 1687 of the Office route spent 6.2 to 7.7 ms in its log lines (trial 8, runs A1 to A3, field `logging`). |
 | [Write the text of a spawn trace only for a reader](perf-factory-trace-text.md) | engine | host-proven | The tick in which a factory creates a policeman of the Office fight ran 15.2 M host instructions. |
 | [A walk asked twice in one condition is swept once](perf-walk-asked-twice.md) | engine-in-game-file | host-proven | The slowest ticks of a fight are those where several guards choose a new goal. |
+| [Apply scheduled axes in order and skip idle story wait checks](perf-scenario-sp01-tick.md) | engine-in-game-file | host-proven | An ordinary story tick checked level demand twice. |
 | [Bind navigation fields per search and group walking sweeps](perf-path-fields.md) | engine-in-game-file | vita-measured | One controller can retry a blocked route and walk probe every tick. |
 | [Bind repeated movement and firing reads by class](perf-native-field-reads.md) | engine-in-game-file | host-proven | Walking, velocity integration and bot fire decisions repeatedly resolve the same field names on the same pawn or controller. |
 | [Bound animated bodies before sampling the trace pose](perf-skeletal-line-reach.md) | engine-in-game-file | host-proven | Short footstep traces built poses for bots across the room. |
 | [Budget mesh reads, ambient sound and secondary views on a running frame](perf-stream-and-draw-budget.md) | engine-in-game-file | host-proven | The last pad tick can end a chapter before the route reads its final event. |
 | [Check nearby movers once per walking substep](perf-walking-mover-window.md) | engine-in-game-file | host-proven | Office has 221 moving meshes. |
+| [Decode IMA pairs with signed saturation and share HUD half coordinates](perf-hud-audio-cpu.md) | engine-in-game-file | host-proven | The in-memory and streaming mixers both decode IMA blocks. |
 | [Defer mover rotations and reuse completed character pose plans](perf-mover-and-pose-work.md) | engine-in-game-file | host-proven | On the Office_AfterCS stretch of Flight, 1,683 ticks made 30,574 box against triangle calls, 120,163 box against hull calls and 1,435 ray against hull calls (90.42 per tick). |
 | [Do not pose a looping prop whose whole clip is out of view](perf-prop-clip-bounds.md) | engine-in-game-file | host-proven | A placed object that plays a looping clip (a flag, a fan) was posed on every frame, wherever it was. |
 | [Do not skin characters that are out of view or did not move](perf-skin-only-what-changed.md) | engine-in-game-file | host-proven | Cinematics place many skeletal actors, and most of them are behind the camera or stand still. |

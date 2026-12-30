@@ -3,7 +3,7 @@ title: Reduce ARMv7 stack traffic in quaternion returns and scan awake actors on
 kind: perf
 scope: engine
 status: host-proven
-commits: [ad264326b]
+commits: [9ca47fb812]
 files: [src/core/world.cpp, src/core/skelmesh.cpp, tests/unit/test_anim.cpp, tests/unit/test_player.cpp, tests/bench/world_skel/replay.py]
 games: [Mirror's Edge]
 ---

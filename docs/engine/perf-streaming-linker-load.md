@@ -3,7 +3,7 @@ title: Build streamed package paths in place and reserve their index entries
 kind: perf
 scope: engine
 status: host-proven
-commits: [48bb48345]
+commits: [9ca47fb812]
 files: [src/core/linker.cpp, src/core/linker.h, src/core/package.cpp, src/core/package_path.h, src/core/streaming.cpp, src/core/stream.h]
 games: [Mirror's Edge]
 ---

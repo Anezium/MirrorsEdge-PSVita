@@ -3,7 +3,7 @@ title: Skip empty BSP levels and defer unused actor and floor reads
 kind: perf
 scope: engine
 status: host-proven
-commits: [30d8e7d9d, 68b6e4400]
+commits: [9ca47fb812]
 files: [src/core/actor_collision.cpp, src/core/level_collision.cpp, src/core/level_collision.h, src/core/movement.cpp, tests/actor_move_replay.cpp, tests/unit/test_actor_collision.cpp, tests/unit/test_level_collision.cpp]
 games: [Mirror's Edge]
 ---

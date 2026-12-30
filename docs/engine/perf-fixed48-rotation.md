@@ -3,7 +3,7 @@ title: Reuse the squared vector length in Fixed48 rotation decoding
 kind: perf
 scope: engine
 status: host-proven
-commits: [63862cb15]
+commits: [9ca47fb812]
 files: [src/core/anim.cpp, src/core/skelmesh.cpp, tests/unit/test_anim.cpp]
 games: [Mirror's Edge]
 ---

@@ -3,8 +3,8 @@ title: Measure and remove repeated allocations in a frame
 kind: perf
 scope: engine
 status: host-proven
-commits: [fa4d5866e, 88ca04b77]
-files: [src/vita/alice_file.cpp, src/vita/me_sp01_vita.cpp, src/core/audio_runtime.cpp, src/core/animtree.cpp, src/core/kismet.cpp, src/core/matinee.cpp, src/core/me_parkour.cpp, src/core/me_player.cpp, src/core/natives_engine.cpp, src/core/object_path_match.h, src/core/scene_binding.cpp, src/core/world.h, tests/frame_allocations.cpp, tools/me_pad_bench.cpp, tools/me_pad_allocations.h]
+commits: [9ca47fb812]
+files: [src/vita/alice_file.cpp, src/vita/me_sp01_vita.cpp, src/core/audio_runtime.cpp, src/core/animtree.cpp, src/core/kismet.cpp, src/core/matinee.cpp, src/core/me_parkour.cpp, src/core/me_player.cpp, src/core/natives_engine.cpp, src/core/object_path_match.h, src/core/scene_binding.cpp, src/core/world.h, tests/frame_allocations.cpp]
 games: [Mirror's Edge]
 ---
 ## Problem
@@ -27,7 +27,7 @@ Controller and link snapshots survive script re-entry. No worker shares pose scr
 
 Build the host target `me_frame_allocations` and run `ctest -R '^me_frame_allocations$'`. Over 120 calls the original palette and lane implementations allocated 120 and 240 times. Restoring each independently failed the test. The synthetic cue graph went from 1,320 allocations to zero with 240 lookups. The test also visits a cycle through node 64.
 
-On macOS configure a RelWithDebInfo host build with `-DME_PAD_ALLOCATIONS=ON`. Run `me_pad_bench ROOT STAGE SP01a PAD 240`. Each stderr `alloc` row gives the zero-based frame, ordinary C++ allocation count and requested bytes from the start of the tick through skinning, including the snapshot. Repeat with `ME_PAD_STACKS=1` for `site` rows with the count, bytes and unslid addresses for `atos -o me_pad_bench`. Keep the matching object files or a dSYM. Use a separate build with the option off for timings.
+The original macOS replay used the allocation counters from fa4d5866e. The release tree includes the regression test and omits that optional instrumentation.
 
 ## Gain
 

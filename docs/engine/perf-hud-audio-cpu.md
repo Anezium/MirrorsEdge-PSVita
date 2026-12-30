@@ -3,7 +3,7 @@ title: Decode IMA pairs with signed saturation and share HUD half coordinates
 kind: perf
 scope: engine-in-game-file
 status: host-proven
-commits: [4b79b666e]
+commits: [9ca47fb812]
 files: [src/core/audio_data.cpp, src/vita/me_hud_gxm.cpp, tests/unit/test_audio.cpp, tests/unit/test_me_vita_glue.cpp, tests/bench/hud_audio.cpp]
 games: [Mirror's Edge]
 ---

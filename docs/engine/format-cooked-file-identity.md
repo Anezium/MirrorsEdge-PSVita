@@ -3,7 +3,7 @@ title: What every cooked file must say about its origin
 kind: format
 scope: engine
 status: host-proven
-commits: [3459acfa, 6c35186a, d8373de2, 7082179c, 790bcdd5, 2526ec43]
+commits: [3459acfa, 6c35186a, d8373de2, 7082179c, 790bcdd5, 2526ec43, 050cc91e49]
 files: [src/core/cache_hash.h, src/core/collision_revision.h.in, src/core/body_blob.h, src/core/native_retention.h, src/vita/texture_pack.h, tools/amr_stage_pack.py, tools/deploy/trial_cook.py]
 games: [Alice, Mirror's Edge]
 ---
@@ -47,12 +47,19 @@ Host and Vita hash the same records, each consisting of the repository-relative 
 a colon, the lowercase SHA-256 of the file bytes and a line feed. CMake watches every
 input for incremental builds. Use the same checkout and line endings on both hosts.
 
-The original v0.0.3 build at `34b4f1e2` hashed every top-level core, nav and sphinx
-C++ source and header. It missed the host cooker entry points. To keep installed data
-usable, exactly one input digest, `07396110730d0fc0aed87d5b2923229eda76c934d5422e802fdb33ee686e2510`,
-keeps that build's on-disk revision, `b6ccb7521dc31c44a1e5b564dfb0df7f024695b9fc10913ebd7d51d679c15f71`.
-Every other digest is its own revision. Never refresh the mapping after a format edit.
-No reader exception or trial switch is involved.
+The published v0.0.4 VPK (00300338ef7e) and its updater use
+`b6ccb7521dc31c44a1e5b564dfb0df7f024695b9fc10913ebd7d51d679c15f71`.
+The updater requires this exact value before it replaces any files. Version 00.05
+preserves it for one combination of SHA-256 values.
+
+- The sorted list including the two path helpers hashes to
+  `871534f6ccadad56fed1280c1feb86eadcddb70c75e27a37e2d88ea1e29a9ed7`.
+- The native retention cooker hashes to
+  `3e63c792b44608b700774019d29cf3a849e0d61cdebbe4ed5c4536cb7758c93d`.
+
+If either changes, CMake uses the raw list digest and derives the NRM1 revision
+from that digest and the cooker hash. The reader checks are unchanged. Keep LF
+attributes on every input. Never refresh the mapping after a format edit.
 
 | Contract | Writers and readers |
 |---|---|
