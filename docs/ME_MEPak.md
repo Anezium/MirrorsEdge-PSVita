@@ -30,6 +30,65 @@ build/me_pack_container --root "$WORK/small/sp01b" --out "$WORK/card/sp01b.mepak
 * To pack common data, pass a separate root with paths such as `game/Engine/Config` and `plain/Core.upk` to the packer and name the result `base.mepak`. Keep the tutorial and prologue under their usual directories in the base. The runtime mounts base at the data root and story packs at the corresponding chapter directory. It probes chapter contents during validation and remounts the selected chapter for play.
 * Loose files override entries. A loose `loose_files.flag` in the data root disables archive mounting at startup. Removing a pack does not create loose assets.
 
+## Chapter delivery contract
+
+Only `sp01b` and `sp02` through `sp09` use the reduced stream in
+`deploy/mepak.py`. Keep the UPKs in `plain`, `menus`, `sp00` and
+`sp01_z0` intact. The input must be the complete, checked loose cook.
+Finish geometry, collision, texture, animation, audio and level conversions
+before this pass. Keep the originals for any later conversion.
+
+The chapter is dense. Copy bytes in [0, DependsOffset), patch only SerialSize
+and SerialOffset in each export record and append the retained bodies in
+export order, starting at DependsOffset. The old depends data, gaps and
+omitted tails have no address in this stream. No zero filling or lookup by
+old offsets is supported. Preserve Level, Model, Polys, SkeletalMesh,
+AnimSequence, MorphTarget, FaceFXAsset and FaceFXAnimSet in full. For other
+classes use the AMB scanner's whole body or prefix, including the minimum
+probe. Keep field bodies and unrecognized tag lists whole. StaticMesh uses
+the exception below. Rebuild AMB1 and WSN1 from these delivered offsets.
+Identical source bytes can share a conversion, but different package names
+need distinct WSN1 keys.
+
+1. For each path record the expanded UPK length and SHA-256. Require a valid
+   source sample index for each collision zone. Reject stale revisions,
+   unknown algorithms, wrong levels and ALC3 source names, lengths or hashes
+   missing from this chapter. A diagnostic trial build can explicitly admit
+   its pinned earlier source revision. Normal builds require the current cook.
+2. Hash the dense bytes and check the written file. Replace each named ALC3
+   source with its delivered length and SHA-256, then update the front checksum.
+   Write LF stamps and one chapter-wide sample table copied to every zone.
+   For a delivered length L, read N = min(4096, L) bytes at offsets 0,
+   floor((L - N) / 2) and L - N, once if L = N. All reads fall in [0, L).
+   The cook checks each result through the runtime reader and fails on a
+   full-file fallback. The sampled digest includes L as a little-endian u64.
+3. The chapter stamp is SHA-256 over the concatenated 32-byte delivery
+   digests in sorted path order, including aliases. Rebuild and reopen
+   `E0/plain/animations.anp` with that stamp and the current revision.
+   The base shared animation pack must use the same cooker revision.
+4. `--inventory` with `--rekey-alc` emits private tab-separated rows on
+   stdout. Each row has `MEUPK1`, relative path, source length, source
+   SHA-256, delivery length and delivery SHA-256. Companions use 0 and
+   `-` for the two UPK source fields. Keep this output separate from
+   the stage. The Python recipe checks the original UPKs against the
+   pre-strip inventory and rehashes the UPKs, AMBs, ANP, stamps, ALCs
+   and sample indices before packing and after archive readback. A
+   mismatch prevents publication.
+
+The receipt is a private build handoff. Preserve a trusted archive digest
+for installation and check it before mounting. Sampling alone cannot
+detect edits outside the windows. The loose runtime can still attempt a
+full hash on a sample miss. CRC checks on compressed blocks and the packer's
+round trip alone cannot establish that the input stage was the intended one.
+A reduced package cannot serve PC texture, sound or geometry fallbacks
+that require a discarded tail.
+
+Run `python3 tests/tool/test_upk_delivery.py` for receipt fault cases.
+Link `tests/tool/check_upk_delivery.cpp` with the host core and run it
+once per chapter with the original E0/plain, delivered E0/plain and
+base plain directories, in that order. It compares mesh access and reads
+retained animation and morph data after package release.
+
 ## Static mesh materials in stripped UPKs
 
 For expanded v536/43 packages, the default strip keeps the bytes through the
