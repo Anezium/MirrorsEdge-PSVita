@@ -695,7 +695,14 @@ struct TerrainAlphaMaps {
 const TerrainAlphaMaps* terrain_alpha_maps(const Object* terrain);
 // Cooked retention selects individual breakable stage meshes.
 Object* static_mesh_first_material(Linker& linker, Object* mesh);
-void prepare_retained_collision_mesh(Linker& linker, Object* mesh);
+// False when the export cannot supply geometry, including a materials-only mesh.
+bool prepare_retained_collision_mesh(Linker& linker, Object* mesh);
+
+// LOD0 rows in serialized order. The cooker and the runtime use the same
+// bounded reader, including the fragment lists between successive rows.
+struct MeshMaterialSlot { int32_t number, reference; };
+constexpr uint16_t kMaxMeshSlots = 4096;
+std::vector<MeshMaterialSlot> static_mesh_slots(const Package& package, size_t index, size_t tags_end);
 // Shared enumerator for the offline cook and the manifest-absent fallback.
 void visit_breakable_collision_meshes(Object* actor, const std::function<void(Object*)>& visit);
 void prepare_breakable_collision_assets(Linker& linker, Object* actor);

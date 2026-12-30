@@ -53,6 +53,43 @@ def view(work, archives):
     return names
 
 
+def verify_delivery(root, chapter, files, inventory, source):
+    """Check the private stripper receipt against both sides of the cook."""
+    from release import digest
+
+    def covered(path):
+        return path.suffix in {".upk", ".alc", ".amb", ".anp"} or path.name in {"me-boot.id", "alc3.sources"}
+
+    if not STORY.fullmatch(chapter):
+        raise ValueError("unexpected stripped chapter")
+    expected = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() and covered(p)}
+    required = {name[len(chapter)+1:] for name in files if name.startswith(chapter + "/") and covered(Path(name))}
+    sources = {name for name in required if name.endswith(".upk")}
+    required.add("E0/plain/animations.anp")
+    for name in sources:
+        required.add(Path(name).with_suffix(".amb").as_posix())
+        required.add(Path(name).with_name("me-boot.id").as_posix())
+    if not sources or not required.issubset(expected):
+        raise ValueError("incomplete chapter delivery")
+    for line in inventory.splitlines():
+        if not line.startswith("MEUPK1\t"):
+            continue
+        _, name, original_size, original, size, delivered = line.split("\t")
+        if name not in expected:
+            raise ValueError("unexpected or repeated delivery path " + name)
+        expected.remove(name)
+        path = root / name
+        if path.suffix == ".upk":
+            if (name not in sources or files[chapter + "/" + name] != original
+                    or (source / name).stat().st_size != int(original_size)):
+                raise ValueError("wrong UPK source " + name)
+            sources.remove(name)
+        if path.is_symlink() or path.stat().st_size != int(size) or digest(path) != delivered:
+            raise ValueError("delivery mismatch " + name)
+    if sources or expected:
+        raise ValueError("incomplete delivery inventory")
+
+
 def prepare(work, out, config):
     from install import check_level_files, cleaned_chapters, shipped
     from release import EBOOT, MANIFEST, RECEIPT, digests
@@ -108,17 +145,21 @@ def prepare(work, out, config):
         for key, root in sorted(roots.items()):
             if key != "base":
                 stripped = tmp / "stripped" / key
-                subprocess.run([host / TOOLS[0], "--in", root, "--out", stripped, "--rekey-alc"], check=True)
+                result = subprocess.run([host / TOOLS[0], "--in", root, "--out", stripped,
+                                         "--rekey-alc", "--inventory"], check=True, stdout=subprocess.PIPE,
+                                        encoding="utf-8")
+                source_files = {name: files[name] for name in data if name.startswith(key + "/")}
+                verify_delivery(stripped, key, source_files, result.stdout, root)
                 root = stripped
-            # Strip rekeys me-boot.id. Generate the index only once the final
-            # package tables and stamps are in place, in the private input tree.
-            if key != "base" or (root / "plain/TdGame.upk").is_file():
-                mode = "shared" if key == "base" else "chapter"
-                subprocess.run([host / TOOLS[1], "--animations", mode, root], check=True)
+            # Chapter ANP is already bound to the stripper's final stamp.
+            if key == "base" and (root / "plain/TdGame.upk").is_file():
+                subprocess.run([host / TOOLS[1], "--animations", "shared", root], check=True)
             if key == "base" and (root / "sp01_z0/plain/me-boot.id").is_file():
                 subprocess.run([host / TOOLS[1], "--animations", "edge", root], check=True)
             archive = stage / (key + ".mepak")
             subprocess.run([host / TOOLS[1], "--root", root, "--out", archive, "--verify"], check=True)
+            if key != "base":
+                verify_delivery(root, key, source_files, result.stdout, roots[key])
             expected = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
             if members(archive) != expected:
                 raise ValueError(f"{archive} does not cover its input")

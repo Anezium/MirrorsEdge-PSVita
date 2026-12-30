@@ -118,8 +118,7 @@ struct CollisionAssetCache {
     std::unordered_map<size_t, TerrainAlphaMaps> terrain;
     std::unordered_map<size_t, MeshData> meshes;
     std::unordered_map<size_t, int32_t> first_materials;
-    struct Slot { int32_t number, reference; };
-    std::unordered_map<size_t, std::vector<Slot>> slots;
+    std::unordered_map<size_t, std::vector<MeshMaterialSlot>> slots;
 
     static CollisionAssetCache* get(const Package& package) {
         return package.collision_assets_.get();
@@ -583,11 +582,32 @@ bool read_kdop_splits(Reader& r, size_t at, uint32_t nodes, uint32_t triangles, 
     return height(0) >= 0 && next == triangles && r.ok();
 }
 
+// AMSM v1 is exactly a 12-byte header and one or more 8-byte rows.
+// Inspect only the header and the first row, even on a released package.
+static uint16_t compact_mesh_slots(const uint8_t* data, size_t size, int32_t& first) {
+    if (size < 20 || std::memcmp(data, "AMSM", 4)) return 0;
+    Reader r(data, 20, false);
+    r.skip(4);
+    if (r.u16() != 1) return 0;
+    const auto count = r.u16();
+    if (count > kMaxMeshSlots || size != 12 + size_t(count) * 8) return 0;
+    const auto reference = r.i32();
+    r.skip(4);
+    if (reference != r.i32()) return 0;
+    first = reference;
+    return count;
+}
+
 // Both cooks use the first LOD0 position stream for the kDOP triangles.
 bool parse_pc_collision(Linker& lk, Package& pkg, const BodyTags& tags, MeshData* out,
                         bool material_only) {
     const auto* data = tags.data;
     const size_t n = tags.size;
+    // A failed geometry preparation can still cache first_material. Never
+    // interpret the first reference as a kDOP stride or the version as a body.
+    if (in_range(tags.end, 24, n) &&
+        compact_mesh_slots(data + tags.end + 24, n - tags.end - 24, out->first_material))
+        return material_only;
     Bulk nodes, triangles;
     if (!in_range(tags.end, 32, n) ||
         !read_bulk(data, n, tags.end + 32, &nodes, false) || nodes.elem_size != 32 ||
@@ -1220,8 +1240,8 @@ bool alc3::read_hulls(const Object* holder, const char* property, CollisionSourc
     const auto& elements = *array_field(holder->props + aggregate->offset + list->offset);
     const Property* arrays[4] = {member(element, "VertexData"), member(element, "FaceNormalDirections"),
                                  member(element, "EdgeDirections"), member(element, "FaceTriData")};
-    const Property* box = member(element, "ElemBox");
-    const Property *lo = member(box, "Min"), *hi = member(box, "Max");
+    const Property* element_box = member(element, "ElemBox");
+    const Property *lo = member(element_box, "Min"), *hi = member(element_box, "Max");
     for (int i = 0; i < 4; ++i) {
         const Property* inner = arrays[i] && arrays[i]->pk == PropKind::Array ? prop_inner(arrays[i]) : nullptr;
         if (!inner || inner->elem_size != (i == 3 ? 4 : 12)) return false;
@@ -1232,8 +1252,8 @@ bool alc3::read_hulls(const Object* holder, const char* property, CollisionSourc
         const auto array = [&](int k) -> const ScriptArray& { return *array_field(data + arrays[k]->offset); };
         LocalHull hull;
         hull.source = source;
-        std::memcpy(&hull.box.lo, data + box->offset + lo->offset, sizeof(Vec3));
-        std::memcpy(&hull.box.hi, data + box->offset + hi->offset, sizeof(Vec3));
+        std::memcpy(&hull.box.lo, data + element_box->offset + lo->offset, sizeof(Vec3));
+        std::memcpy(&hull.box.hi, data + element_box->offset + hi->offset, sizeof(Vec3));
         std::vector<Vec3>* lists[] = {&hull.points, &hull.faces, &hull.edges};
         for (int k = 0; k < 3; ++k) {
             const auto& from = array(k);
@@ -1408,9 +1428,9 @@ struct CollisionGeometry::InstancedMover {
     };
     static_assert(sizeof(Pose) == 24 * sizeof(uint32_t), "compare pose bits without padding");
 
-    InstancedMover(uint32_t slot, Object* actor, Object* component)
-        : actor(actor), component(component), index(slot),
-          full_transform(component->package && component->package->summary().is_me()) {}
+    InstancedMover(uint32_t slot, Object* owner, Object* piece)
+        : actor(owner), component(piece), index(slot),
+          full_transform(piece->package && piece->package->summary().is_me()) {}
 
     // Every query reads these of a mover that stands still, so they come first
     // and together. The box is the first member of `placed`.
@@ -3384,7 +3404,7 @@ static Vec3 highest(const Vec3& a, const Vec3& b) { return {std::max(a.x, b.x), 
 
 CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                                 const Object* only, float min_z, bool cull, bool point,
-                                                bool any, SweepContact contact,
+                                                bool any, SweepContact contact_mode,
                                                 const Vec3* requested_delta, const LineTraceQuery* query,
                                                 const uint32_t* candidates, size_t candidate_count,
                                                 alc3::ProjectionCache* projections,
@@ -3393,14 +3413,14 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     const auto& view = *instanced_;
     if (candidates && !candidate_count && !view.tile_count && instanced_movers_.empty() && !view.solids) return {};
     CollisionHit hit;
-    const auto part = query ? query->part : LineTraceQuery::Part::All;
+    const auto trace_part = query ? query->part : LineTraceQuery::Part::All;
     // `best` is the raw time after which nothing counts. `first` is what contacts are compared by: the same time, or for a
     // part of a line the time that the component of the PC reports. Many of those are 0, so the order decides more often.
     float best = 1.0f, first_time = 1.0f;
     uint32_t best_rank = UINT32_MAX;
     // Direct queries (including a ray hint) may arrive without a world trace.
     std::optional<ComponentTimes> local;
-    if (!times && part != LineTraceQuery::Part::All)
+    if (!times && trace_part != LineTraceQuery::Part::All)
         times = &local.emplace(dir, extent.x == 0.f && extent.y == 0.f && extent.z == 0.f);
     const auto closer_than_best = [&](float time, uint32_t rank, const Group& group) {
         if (!times) return time < best || (time == best && rank < best_rank);
@@ -3418,13 +3438,13 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     const uint8_t block = ray ? 1 : 2;
     // Include the short, one-sided rays in TdPlayerPawn::CheckValidFloor.
     // Projectiles also use Clearance, with two-sided contacts.
-    const bool pawn_sweep = !only && ((contact == SweepContact::Blocking && (!ray || cull)) ||
-                                        (contact == SweepContact::Clearance && !ray && cull));
+    const bool pawn_sweep = !only && ((contact_mode == SweepContact::Blocking && (!ray || cull)) ||
+                                        (contact_mode == SweepContact::Clearance && !ray && cull));
     const bool collect = query && query->hits;
     const bool filter_normal = cull || min_z > -2.0f;
     const SlabDirection slabs(dir);
     // A box meets a hull as a whole, like on the PC (box_hull_check), which grows its boxes by .1.
-    bool by_hull = view.solids && !ray && (point || (!any && contact != SweepContact::Clearance && min_z <= -2.f));
+    bool by_hull = view.solids && !ray && (point || (!any && contact_mode != SweepContact::Clearance && min_z <= -2.f));
 #ifdef AMR_TEST_SWITCHES
     if (test_switch::exit_per_triangle) by_hull = false;  // that fault is one of the triangles
 #endif
@@ -3432,7 +3452,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     const bool by_ray = view.solids && ray && !point && !ray_triangles && min_z <= -2.f;
     const Vec3 grown = by_hull ? add(extent, {.1f, .1f, .1f}) : extent;
     auto intersects = [&](const alc3::Box& box) {
-        if (contact != SweepContact::Any)
+        if (contact_mode != SweepContact::Any)
             return blocking_node(box.lo, box.hi, grown, start, slabs, best);
         if (point) return alc3::encloses({sub(box.lo, grown), add(box.hi, grown)}, {start, start});
         float near;
@@ -3443,7 +3463,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     };
     // The PC asks the tree of a level, not its faces. A query that wants floors only is ours, so it keeps the faces.
     const bool by_tree = view.solids && !only &&
-                         (point || by_ray || (!any && !ray && min_z <= -2.f && contact != SweepContact::Clearance));
+                         (point || by_ray || (!any && !ray && min_z <= -2.f && contact_mode != SweepContact::Clearance));
     const Group* tree = by_tree && view.bsp_group != alc3::kNoGroup ? &level_groups_[view.bsp_group] : nullptr;
     if (tree && point) {
         if (trace_group_enabled(*tree, block, only, query)) {
@@ -3451,7 +3471,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             if (alc3::bsp_point(view, start, extent, &aside, &normal))
                 return {true, 0.f, aside, normal, tree->actor, tree->component, CollisionSource::Bsp, -1};
         }
-    } else if (tree && ray && part != LineTraceQuery::Part::Things && trace_group_enabled(*tree, block, only, query)) {
+    } else if (tree && ray && trace_part != LineTraceQuery::Part::Things && trace_group_enabled(*tree, block, only, query)) {
         const auto met = alc3::bsp_ray(view, start, add(start, motion));
         if (met.hit) {
             hit = {true, met.time, add(start, mul(dir, met.time)), met.normal, tree->actor, tree->component,
@@ -3466,9 +3486,9 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             if (collect) query->collect(hit);
             best = std::min(met.time, 1.f);
             best_rank = met.time < 1.f ? 0 : UINT32_MAX;
-            if (part == LineTraceQuery::Part::All) first_time = best;
+            if (trace_part == LineTraceQuery::Part::All) first_time = best;
         }
-    } else if (tree && part != LineTraceQuery::Part::Things && trace_group_enabled(*tree, block, only, query)) {
+    } else if (tree && trace_part != LineTraceQuery::Part::Things && trace_group_enabled(*tree, block, only, query)) {
         const auto met = alc3::bsp_box(view, start, motion, extent, query && query->past_end);
         if (met.hit) {
             hit = {true, met.time, add(start, mul(dir, met.time)), met.normal, tree->actor, tree->component,
@@ -3478,7 +3498,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             best_rank = met.time < 1.f ? 0 : UINT32_MAX;
         }
     }
-    if (part == LineTraceQuery::Part::Bsp && by_tree) return hit;
+    if (trace_part == LineTraceQuery::Part::Bsp && by_tree) return hit;
     // The last hull of the current instance that a deep box was tested against.
     struct {
         const alc3::Instance* in = nullptr;
@@ -3528,14 +3548,14 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 if (!ray_triangle(start, dir, a, b, c, &time)) return false;
             } else {
                 const Vec3 face = normal;
-                const bool retail = query && query->retail_kdop && contact == SweepContact::Any &&
+                const bool retail = query && query->retail_kdop && contact_mode == SweepContact::Any &&
                                     CollisionSource(group.source) == CollisionSource::StaticMesh;
                 const bool found = retail
                     ? retail_sweep_triangle(start, dir, extent, a, b, c, face, &time, &normal)
-                    : sweep_triangle(start, dir, extent, a, b, c, face, 1.0f, contact, motion,
+                    : sweep_triangle(start, dir, extent, a, b, c, face, 1.0f, contact_mode, motion,
                                      &time, &normal, &depth, placed != nullptr);
                 if (!found) return false;
-                if (placed && contact != SweepContact::Any && (time <= best || collect) &&
+                if (placed && contact_mode != SweepContact::Any && (time <= best || collect) &&
                     dot(face, sub(start, a)) - std::fabs(face.x) * extent.x - std::fabs(face.y) * extent.y -
                         std::fabs(face.z) * extent.z < -2.f * kContactSkin &&
                     leaves_solid(*placed, group.source, uint32_t(mesh_triangle))) return false;
@@ -3791,8 +3811,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 });
                 if (by_order || even) {
                     if (!face_trees_) face_trees_ = std::make_unique<FaceTrees>();
-                    const auto& tree = face_trees_->of(part, mesh.triangles);
-                    if (!tree.nodes.empty()) tree.walk(part, {space.axes, from, to, extent, space.reach(extent)}, &first, &which);
+                    const auto& face_tree = face_trees_->of(part, mesh.triangles);
+                    if (!face_tree.nodes.empty()) face_tree.walk(part, {space.axes, from, to, extent, space.reach(extent)}, &first, &which);
                 }
                 if (which != UINT32_MAX) {
                     const auto ordinal = part.triangles[which].ordinal;
@@ -3867,7 +3887,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         if (projections && (!moving || pose) && !collect && !point) {
             if (!sweep_cache_) sweep_cache_ = std::make_unique<SweepCache>();
             const uint32_t index = pose ? pose : uint32_t(&in - view.instances);
-            const uint32_t mode = (uint32_t(times != nullptr) << 7) | (uint32_t(pc_brush) << 6) | (uint32_t(contact) << 4) | (uint32_t(cull) << 3) |
+            const uint32_t mode = (uint32_t(times != nullptr) << 7) | (uint32_t(pc_brush) << 6) | (uint32_t(contact_mode) << 4) | (uint32_t(cull) << 3) |
                 (uint32_t(reverse_pc_faces) << 2) | (uint32_t(pc_body) << 1) |
                 uint32_t(query && query->retail_kdop);
             const auto level = projections->level;
@@ -4221,11 +4241,11 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
             } else {
                 const bool retail = query && query->retail_kdop && contact == SweepContact::Any &&
                                     CollisionSource(g.source) == CollisionSource::StaticMesh;
-                const bool found = retail
+                const bool intersects_face = retail
                     ? retail_sweep_triangle(start, dir, extent, a, b, c, normal, &tt, &nrm)
                     : sweep_triangle(start, dir, extent, a, b, c, normal, max_time, contact, motion,
                                      &tt, &nrm, &depth);
-                if (!found) continue;
+                if (!intersects_face) continue;
             }
             if (tt < 0.0f || tt >= max_time || (!collect && tt >= *best)) continue;
             CollisionHit candidate{true, tt, add(start, mul(dir, tt)), nrm, g.actor, g.component,
@@ -4946,9 +4966,99 @@ static const MeshData* prepare_collision_mesh(Linker& linker, Object* mesh) {
     return &decoded;
 }
 
+namespace {
+struct MeshSlotReader {
+    const Package& package;
+    const ExportEntry& ex;
+    PackageFile* file = nullptr;
+    size_t pos = 0;
+    bool io_error = false;
+
+    bool read(void* dst, size_t n) {
+        if (!in_range(pos, n, size_t(ex.serial_size))) return false;
+        const auto offset = uint64_t(ex.serial_offset) + pos;
+        if (!(file ? file->read(offset, dst, n) : package.read_range(offset, dst, n))) {
+            io_error = true;
+            return false;
+        }
+        pos += n;
+        return true;
+    }
+
+    std::vector<MeshMaterialSlot> native(bool skel);
+    std::vector<MeshMaterialSlot> slots(size_t end, bool skel);
+};
+
+// Skip both kDOP arrays without fetching their payload. Never publish a
+// partial table when a later row or fragment list is truncated.
+std::vector<MeshMaterialSlot> MeshSlotReader::native(bool skel) {
+    if (!skel) {
+        for (uint32_t stride : {32u, 8u}) {
+            uint32_t bulk[2];
+            if (!read(bulk, 8) || bulk[0] != stride || bulk[1] > (size_t(ex.serial_size)-pos)/stride) return {};
+            pos += bulk[1]*stride;
+        }
+        uint32_t header[6];  // InternalVersion, LOD count and empty raw triangles, as in me_lod
+        if (!read(header, sizeof header) || header[0] != 16 || !header[1] || header[1] > 4 ||
+            header[2] || header[3] || header[4] || header[5] != uint64_t(ex.serial_offset) + pos) return {};
+    }
+    uint32_t count;
+    if (!read(&count, 4) || !count || count > kMaxMeshSlots ||
+        count > (size_t(ex.serial_size) - pos) / (skel ? 4 : 40)) return {};
+    std::vector<MeshMaterialSlot> rows(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        int32_t row[10];
+        if (!read(row, skel ? 4 : sizeof row)) return {};
+        rows[i] = {skel ? int32_t(i) : row[8], row[0]};
+        if (!skel) {
+            if (uint32_t(row[9]) > (size_t(ex.serial_size)-pos)/8) return {};
+            pos += size_t(row[9])*8;
+        }
+    }
+    return rows;
+}
+
+std::vector<MeshMaterialSlot> MeshSlotReader::slots(size_t end, bool skel) {
+    if (!in_range(end, 24, size_t(ex.serial_size))) return {};
+    if (skel) {
+        pos = end + 32;
+        return native(true);
+    }
+
+    pos = end + 24;
+    const size_t start = pos;
+    uint8_t header[20];
+    if (!read(header, sizeof header)) return {};
+    int32_t first = 0;
+    const auto count = compact_mesh_slots(header, size_t(ex.serial_size) - start, first);
+    if (!count) {
+        pos = end + 32;
+        return native(false);
+    }
+    std::vector<MeshMaterialSlot> rows(count);
+    Reader r(header + 12, 8, false);
+    rows[0] = {r.i32(), first};
+    for (size_t i = 1; i < count; ++i) {
+        uint8_t pair[8];
+        if (!read(pair, sizeof pair)) return {};
+        Reader row(pair, sizeof pair, false);
+        rows[i] = {row.i32(), row.i32()};
+    }
+    return rows;
+}
+
+}  // namespace
+
+std::vector<MeshMaterialSlot> static_mesh_slots(const Package& package, size_t index, size_t tags_end) {
+    MeshSlotReader reader{package, package.exports().at(index)};
+    auto rows = reader.slots(tags_end, false);
+    if (reader.io_error) throw std::runtime_error("short mesh material read");
+    return rows;
+}
+
 // A v536 mesh starts with NetIndex and tags. Read only the tag list and slot table, even after
 // release_bytes(). A fresh handle must still name the same file. Leave one-shot animation data intact.
-static void keep_mesh_materials(Object* mesh, std::vector<CollisionAssetCache::Slot>& slots) {
+static void keep_mesh_materials(Object* mesh, std::vector<MeshMaterialSlot>& slots) {
     auto& pkg = *mesh->package;
     const auto& ex = pkg.exports()[size_t(mesh->export_index)];
     if (ex.serial_size <= 0 || ex.serial_offset < 0 || pkg.summary().has_state_frame(mesh->flags)) return;
@@ -4959,46 +5069,16 @@ static void keep_mesh_materials(Object* mesh, std::vector<CollisionAssetCache::S
         file = PackageFile::open(pkg.source_path(), nullptr);
         if (!file || file->version() != pkg.source_version() || file->size() != pkg.file_size()) return;
     }
-    size_t pos = 0;
-    const auto read = [&](void* dst, size_t n) {
-        const auto offset = uint64_t(ex.serial_offset) + pos;
-        if (!in_range(pos, n, size) || !(file ? file->read(offset, dst, n) : pkg.read_range(offset, dst, n))) return false;
-        pos += n;
-        return true;
-    };
+    MeshSlotReader reader{pkg, ex, file.get()};
     BodyTags tags;
     for (size_t n = std::min<size_t>(size, 512); ; n = std::min(size, n*2)) {
         tags.owned.resize(n);
-        pos = 0;
-        if (!read(tags.owned.data(), n)) return;
+        reader.pos = 0;
+        if (!reader.read(tags.owned.data(), n)) return;
         if (parse_tags_at(pkg, tags.owned.data(), n, 4, &tags.tags, &tags.end)) break;
         if (n == size) return;
     }
-    const bool skel = class_named(mesh, "SkeletalMesh");
-    pos = tags.end + 32;  // bounds and BodySetup, or UV count and bounds
-    if (!skel) {
-        for (uint32_t stride : {32u, 8u}) {
-            uint32_t bulk[2];
-            if (!read(bulk, 8) || bulk[0] != stride || bulk[1] > (size_t(ex.serial_size)-pos)/stride) return;
-            pos += bulk[1]*stride;
-        }
-        uint32_t header[6];  // InternalVersion, LOD count and empty raw triangles, as in me_lod
-        if (!read(header, sizeof header) || header[0] != 16 || !header[1] || header[1] > 4 ||
-            header[2] || header[3] || header[4] || header[5] != uint64_t(ex.serial_offset) + pos) return;
-    }
-    uint32_t count;
-    if (!read(&count, 4) || !count || count > 4096) return;
-    std::vector<CollisionAssetCache::Slot> rows(count);
-    for (uint32_t i = 0; i < count; ++i) {
-        int32_t row[10];
-        if (!read(row, skel ? 4 : sizeof row)) return;
-        rows[i] = {skel ? int32_t(i) : row[8], row[0]};
-        if (!skel) {
-            if (uint32_t(row[9]) > (size_t(ex.serial_size)-pos)/8) return;
-            pos += size_t(row[9])*8;
-        }
-    }
-    slots = std::move(rows);
+    slots = reader.slots(tags.end, class_named(mesh, "SkeletalMesh"));
 }
 
 Object* me_mesh_material(Linker& lk, Object* mesh, int32_t slot) {
@@ -5033,12 +5113,13 @@ Object* static_mesh_first_material(Linker& linker, Object* mesh) {
     return linker.resolve(&package, it->second);
 }
 
-void prepare_retained_collision_mesh(Linker& linker, Object* mesh) {
-    if (!mesh || !mesh->package || mesh->export_index < 0 || !class_named(mesh, "StaticMesh")) return;
+bool prepare_retained_collision_mesh(Linker& linker, Object* mesh) {
+    if (!mesh || !mesh->package || mesh->export_index < 0 || !class_named(mesh, "StaticMesh")) return false;
     const auto* decoded = prepare_collision_mesh(linker, mesh);
     if (mesh->package->released() && (!decoded || !decoded->ok))
         mesh->package->report_native_export_error(size_t(mesh->export_index),
             "breakable collision is unavailable after package release");
+    return decoded && decoded->ok;
 }
 
 void visit_breakable_collision_meshes(Object* actor, const std::function<void(Object*)>& prepare) {
@@ -5548,7 +5629,7 @@ bool CollisionGeometry::bind_moving_brushes(Linker& lk, std::vector<Object*> act
 }
 
 static void placed_inputs(const std::vector<Object*>& objects, const std::unordered_set<std::string>* levels,
-                          std::vector<uint8_t>* out, size_t first, size_t count) {
+                          std::vector<uint8_t>* out, size_t first, size_t object_count) {
     if (cooked_flags_mode && first == 0) {
         const char tag[] = "ea-cooked-flags-5";
         out->insert(out->end(), tag, tag + sizeof(tag));
@@ -5572,7 +5653,7 @@ static void placed_inputs(const std::vector<Object*>& objects, const std::unorde
     // building a fresh hash table for every short slice of the placement key.
     const Class* previous = nullptr;
     int role = Other;
-    const size_t last = first + std::min(count, objects.size() - first);
+    const size_t last = first + std::min(object_count, objects.size() - first);
     for (size_t index = first; index < last; ++index) {
         Object* o = objects[index];
         if (!o || !o->cls || (!stable && !is_in_levels(o, *levels))) continue;
@@ -5595,7 +5676,7 @@ static void placed_inputs(const std::vector<Object*>& objects, const std::unorde
         ref(o);
         const InstanceTransform tr=actor_transform(role == Mesh ? o->outer : o);
         bytes(tr.m,sizeof tr.m); bytes(&tr.scale,sizeof tr.scale);
-        const Vec3 scale=prop_vec(o,"Scale3D",v3(1,1,1)); bytes(&scale,sizeof scale);
+        const Vec3 scale3d=prop_vec(o,"Scale3D",v3(1,1,1)); bytes(&scale3d,sizeof scale3d);
         u32(prop_bool(o,"BlockZeroExtent",true)); u32(prop_bool(o,"BlockNonZeroExtent",true));
         for (const char* name : {"BrushComponent","Brush","StaticMesh"}) ref(prop_object(o,name));
         const ScriptArray* comps=prop_array(o,"StaticMeshComponents");

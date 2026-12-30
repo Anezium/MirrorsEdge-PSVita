@@ -209,7 +209,7 @@ public:
     void track_departures();
     // Around script that spawns what is given to a streamed level afterwards.
     struct LeavingSpawn {
-        explicit LeavingSpawn(Vm& vm) : vm(vm) { ++vm.leaving_spawns_; }
+        explicit LeavingSpawn(Vm& owner) : vm(owner) { ++vm.leaving_spawns_; }
         ~LeavingSpawn() { --vm.leaving_spawns_; }
         LeavingSpawn(const LeavingSpawn&) = delete;
         Vm& vm;

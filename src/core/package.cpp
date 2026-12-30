@@ -992,7 +992,7 @@ bool Package::read_export_bytes(size_t e, size_t offset, void* dst, size_t n) co
 // enum name a struct/byte tag carries) and steps over each value by its Size,
 // so the native data after the list is never read. It mirrors the header read
 // and the 4/8/12/16-byte template-record candidates of Instancer::parse_body.
-bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const {
+bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes, size_t* tags_end) const {
     const ExportEntry& ex = exports_[e];
     const uint64_t size = uint64_t(ex.serial_size > 0 ? ex.serial_size : 0);
     if (size == 0) return false;
@@ -1169,6 +1169,7 @@ bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const 
     }
     if (prefix <= after) return false;  // no tag list at all
     if (!ensure(prefix)) return false;
+    if (tags_end && plain.terminated && plain.typed) *tags_end = size_t(plain.end);
     bytes->resize(size_t(prefix));
     return true;
 }
@@ -1178,7 +1179,8 @@ bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const 
 // loader's own scan finds, or the whole body when that scan does not walk. The
 // cook runs this exact decision, so the blob's entries and the file path always
 // agree about which of the two a reader gets.
-bool Package::cooked_body(size_t e, std::vector<uint8_t>* bytes, bool* whole) const {
+bool Package::cooked_body(size_t e, std::vector<uint8_t>* bytes, bool* whole, size_t* tags_end) const {
+    if (tags_end) *tags_end = 0;
     if (!bytes) return false;
     bytes->clear();
     if (whole) *whole = true;
@@ -1186,7 +1188,7 @@ bool Package::cooked_body(size_t e, std::vector<uint8_t>* bytes, bool* whole) co
     const ExportEntry& ex = exports_[e];
     const size_t want = size_t(ex.serial_size > 0 ? ex.serial_size : 0);
     if (mode_ == Mode::kStream) {
-        if (want > 0 && !export_is_field(e) && read_instance_prefix(e, bytes)) {
+        if (want > 0 && !export_is_field(e) && read_instance_prefix(e, bytes, tags_end)) {
             if (whole) *whole = false;
             return true;
         }

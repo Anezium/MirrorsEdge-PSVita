@@ -1,4 +1,5 @@
 #pragma once
+#include "core/collision.h"
 #include "core/package.h"
 #include <algorithm>
 #include <cstring>
@@ -33,26 +34,51 @@ inline Bytes compact(const Package& pkg, bool keep_mesh) {
         const auto& ex = pkg.exports()[i];
         const auto type = pkg.class_name_of_export(i);
         size_t count = ex.serial_size;
+        std::vector<MeshMaterialSlot> slots;
+        // load_morph_shape reads vertex deltas beyond the tagged property list.
         if (type != "Level" && type != "Model" && type != "Polys" &&
-            type != "AnimSequence" && type != "SkeletalMesh" &&
+            type != "AnimSequence" && type != "SkeletalMesh" && type != "MorphTarget" &&
             type != "FaceFXAsset" && type != "FaceFXAnimSet" &&
             !(keep_mesh && type == "StaticMesh")) {
             bool whole;
-            require(pkg.cooked_body(i, &prefix, &whole), "cannot scan " + type);
-            if (!whole) count = std::min(count, prefix.size() + (type == "StaticMesh" ? 24 : 0));
+            size_t end;
+            require(pkg.cooked_body(i, &prefix, &whole, &end), "cannot scan " + type);
+            if (!whole && type == "StaticMesh") {
+                // The AMB probe may extend past None. Keep exactly Origin
+                // and BoxExtent, then replace the native tail with AMSM.
+                if (end && end <= count && count - end >= 24) {
+                    count = end + 24;
+                    slots = static_mesh_slots(pkg, i, end);
+                }
+            } else if (!whole) count = prefix.size();
         }
         // v536 has variable component and generation maps. Confirm the
         // location against the parser before touching either serial word.
+        const size_t trailer = slots.empty() ? 0 : 12 + slots.size() * 8;
         require(get<int32_t>(out, entry+32) == ex.serial_size &&
                 get<int32_t>(out, entry+36) == ex.serial_offset &&
-                out.size() + count <= INT32_MAX, "invalid export layout");
-        put(out, entry+32, int32_t(count));
+                uint64_t(out.size()) + count + trailer <= INT32_MAX, "invalid export layout");
+        put(out, entry+32, int32_t(count + trailer));
         put(out, entry+36, int32_t(out.size()));
         entry += 44 + 12ull * get<uint32_t>(out, entry+40);
         entry += 28 + 4ull * get<uint32_t>(out, entry+4);
         const auto start = out.size();
-        out.resize(start + count);
+        out.resize(start + count + trailer);
         require(!count || pkg.read_range(ex.serial_offset, out.data()+start, count), "short body");
+        if (!slots.empty()) {
+            size_t at = start + count;
+            std::memcpy(out.data()+at, "AMSM", 4);
+            put(out, at+4, uint16_t(1));
+            put(out, at+6, uint16_t(slots.size()));
+            // The first serialized reference, even if null or numbered nonzero.
+            put(out, at+8, slots.front().reference);
+            at += 12;
+            for (const auto& slot : slots) {
+                put(out, at, slot.number);
+                put(out, at+4, slot.reference);
+                at += 8;
+            }
+        }
     }
     require(entry == size_t(s.depends_offset), "export map length");
     return out;
