@@ -15,6 +15,8 @@
 #pragma once
 
 #include <array>
+#include <atomic>
+#include <mutex>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -169,6 +171,12 @@ public:
     void use_context(PackageLoadContext& context) { context_ = &context; }
     static PackageFileCounts counts();
     ~PackageFile();
+    const std::string& io_error() const { return io_error_; }
+#ifdef AMR_TEST_SWITCHES
+    static thread_local void (*before_disk_read)();
+    static std::mutex& pool_lock_for_test();
+    friend struct PackageFileTest;
+#endif
     PackageFile(const PackageFile&) = delete;
     PackageFile& operator=(const PackageFile&) = delete;
 
@@ -190,11 +198,16 @@ private:
     std::string filename_;
     std::string path_;
     void park();
-    void close_locked();
+    struct Pin;
+    std::mutex file_lock_;
+    std::string io_error_;
+    std::atomic<uint64_t> last_use_{0};
+    unsigned pins_ = 0;  // pool lock only
+    bool fail(int reason, std::string* error);
     bool open_locked(std::string* error);
     bool read(uint64_t offset, void* dst, size_t n, const ExportEntry* run, size_t count);
     size_t read_disk(uint64_t offset, void* dst, size_t n);
-    std::FILE* file_ = nullptr;
+    std::atomic<std::FILE*> file_{nullptr};
     uint64_t cursor_ = UINT64_MAX;  // stdio position, unknown after a failed seek or read
     uint64_t size_ = 0;
     FileVersion version_{};

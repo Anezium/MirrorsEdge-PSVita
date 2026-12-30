@@ -2,6 +2,7 @@
 #include "package_load_context.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -324,7 +325,7 @@ bool BodyBlob::decode_section(int index) {
     if (index < 0 || index >= kBlobSections) return false;
     Section& sec = sections_[index];
     if (sec.decoded) return true;
-    // One failed attempt is final: without this, a damaged section would be
+    // A corrupt block is final: without this, a damaged section would be
     // re-read and re-checked for every one of the 30,160 export bodies.
     if (sec.failed) return false;
     if (!file_ || sec.ncomp == 0) return false;
@@ -339,8 +340,11 @@ bool BodyBlob::decode_section(int index) {
     uint8_t* stored = packed ? packed.get() : sec.data.data();
     const uint64_t t_read = now();
     if (!file_->read(uint64_t(sec.payload_off), stored, sec.ncomp)) {
-        sec.failed = true;
-        note_miss(counters, name_, std::string("section ") + body_blob_section_name(index) + " read");
+        // A parked stream may be temporarily unavailable. Retry on demand.
+        const int reason = errno;
+        note_miss(counters, name_, std::string("section ") + body_blob_section_name(index) +
+                  " read " + file_->io_error());
+        errno = reason;
         return false;
     }
     counters.read_us[index] += now() - t_read;

@@ -26,6 +26,20 @@ A cold read outside the saved window reopens it after checking the file version 
 the window, cursor and byte counts. Releasing bodies closes both streams. Cold collision builds can still
 read the package until the loader releases its bytes.
 
+Each reader serializes its own cursor and window. A RAM hit updates an atomic recency stamp.
+Only slot reservation, pinning and removal share the pool mutex. A seventeenth disk request
+waits if all slots are busy. Closing streams still occupy a slot until close returns.
+The Windows stat adapter uses a temporary descriptor to identify the volume. A path check
+rejects missing files first, then the adapter runs with a slot reserved.
+Cold misses can add a stat, open and seek on the calling thread. The first capped host build
+raised physical opens on SP01b boot from 68 to 106 and held the mutex across disk reads.
+The revised pool performs all file operations outside that mutex. AMB reads use the default
+stdio buffer on Vita to avoid requesting another 128 KiB at each reopen.
+
+A parked packed stream releases its archive reference. Keep the archive mounted while readers
+need it. A changed generation fails the version check. A failed open reports the path and errno
+and permits a later retry. CRC and codec failures remain permanent for that section.
+
 ## Why it is safe
 The header holds the revision of the core sources, the pack identity and the package size, and each block has a
 CRC. A missing or stale blob logs once and falls back to the package. The index is produced by the same function
@@ -36,7 +50,15 @@ that decides what to read at run time, so both agree.
 same (6c35186a). For Mirror's Edge the graph hash is identical (526a9b61).
 
 The host test `body_blob_stream_file_limit` loads 36 packages with blobs. Peak open streams fell from 72
-to 16, with none left open after body release.
+to 16, with none left open after body release. With test switches enabled,
+`body_blob_independent_readers` blocks one reader during disk I/O and checks another
+reader and a parked destructor. `body_blob_all_slots_pinned` holds all 16 reads until
+a seventeenth request is waiting.
+
+On Windows, the SP01b harness simulated 3.5 MB/s for 30 seconds with forced zone requests.
+Base 34b4f1e2 and the revised pool recorded zero main-thread lock waits above 0.2 ms and
+zero main-thread physical opens in ticks. Forced zone changes include timeouts. This measures
+lock contention on the host. Card latency remains unmeasured.
 
 ## Gain
 | Scene | Host | Vita |
@@ -45,6 +67,7 @@ to 16, with none left open after body release.
 | Mirror's Edge boot table, 2026-12-16 | 4,388.219 -> 3,140.288 (better reads) -> 1,547.526 ms (blob) | not measured in isolation |
 
 ## Limits and reuse
-Works for any UE3 package the runtime can already parse. **Every change in `src/core` invalidates the blobs**, because
-the identity is a hash of the sources: cook again before each device test. Detail:
-[ME_BOOT_PERF.md](../ME_BOOT_PERF.md).
+The core source hash changes even when the file format stays the same. Reuse of v0.0.4 data
+(`b6ccb7521dc31c44a1e5b564dfb0df7f024695b9fc10913ebd7d51d679c15f71`) without reconversion
+depends on the sealed revision alias audited at final v0.0.5 integration. This change alone
+does not enable the alias. Without it, cook again. See [ME_BOOT_PERF.md](../ME_BOOT_PERF.md).

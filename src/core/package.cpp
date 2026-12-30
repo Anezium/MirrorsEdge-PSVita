@@ -15,6 +15,10 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <condition_variable>
+#ifdef _WIN32
+#include <io.h>
+#endif
 #include <cstdlib>
 #include <zstd.h>
 #include <cstdio>
@@ -97,27 +101,61 @@ static bool parse_summary(Reader& r, PackageSummary& s, std::string* err) {
 namespace {
 void init_geometry_from_env(PackageLoadContext& context);
 
-// Contexts can move from a worker to the owner. Keep one process-wide LRU
-// of physical streams, oldest first. The lock pins a stream through seek/read.
-// Eviction leaves the logical reader, its readahead and its accounting intact.
+// file_lock_ -> pool lock. Never acquire a victim's file_lock_: its stream
+// can only be used while pinned. Reservations include streams being closed.
 struct PackageStreams {
     std::mutex lock;
+    std::condition_variable available;
     std::array<PackageFile*, 16> files{};
+    size_t reserved = 0;
     PackageFileCounts counts;
+    std::atomic<uint64_t> clock{0};
 
     void touch(PackageFile* file) {
         auto end = files.begin() + counts.live_open_files;
         auto at = std::find(files.begin(), end, file);
+        if (at == end) return;
         std::rotate(at, at + 1, end);
     }
+
+    void remove(PackageFile* file) {
+        touch(file);
+        files[--counts.live_open_files] = nullptr;
+        ++reserved;
+    }
+
+    void release_slot() {
+        std::lock_guard<std::mutex> guard(lock);
+        --reserved;
+        available.notify_one();
+    }
 };
-PackageStreams streams;
+
+PackageStreams& pool() {
+    static auto* streams = new PackageStreams;
+    return *streams;
+}
 }  // namespace
 
+#ifdef AMR_TEST_SWITCHES
+thread_local void (*PackageFile::before_disk_read)() = nullptr;
+std::mutex& PackageFile::pool_lock_for_test() { return pool().lock; }
+#endif
+
 PackageFileCounts PackageFile::counts() {
+    auto& streams = pool();
     std::lock_guard<std::mutex> guard(streams.lock);
     return streams.counts;
 }
+
+struct PackageFile::Pin {
+    PackageFile& owner;
+    ~Pin() {
+        auto& streams = pool();
+        std::lock_guard<std::mutex> guard(streams.lock);
+        if (!--owner.pins_) streams.available.notify_one();
+    }
+};
 
 std::unique_ptr<PackageFile> PackageFile::open(const std::string& path, std::string* error,
                                                PackageLoadContext& context) {
@@ -125,61 +163,122 @@ std::unique_ptr<PackageFile> PackageFile::open(const std::string& path, std::str
     auto pf = std::unique_ptr<PackageFile>(new PackageFile(context));
     pf->path_ = path;
     pf->filename_ = path.substr(path.find_last_of("/\\:") + 1);
-    std::lock_guard<std::mutex> guard(streams.lock);
     if (!pf->open_locked(error)) return nullptr;
+    Pin pin{*pf};
     return pf;
 }
 
+bool PackageFile::fail(int reason, std::string* error) {
+    if (!reason) reason = EIO;
+    io_error_ = "cannot open " + path_ + ": " + std::strerror(reason) +
+                " (errno=" + std::to_string(reason) + ")";
+    if (error) *error = io_error_;
+    errno = reason;
+    return false;
+}
+
+// Returns with one pin. Initial open is private, reopens hold file_lock_.
 bool PackageFile::open_locked(std::string* error) {
-    auto& counts = streams.counts;
-    if (counts.live_open_files == streams.files.size()) streams.files.front()->close_locked();
+    auto& streams = pool();
     FileVersion version{};
-    if (!file_version(path_, version)) version = {};
-    if (size_ && version != version_) return false;
+    auto check_version = [&]() -> int {
+        errno = 0;
+        if (!file_version(path_, version)) return errno ? errno : ENOENT;
+        if (size_ && version != version_) return EIO;
+        return version[0] ? 0 : EINVAL;
+    };
+#ifdef _WIN32
+    // The host stat adapter opens a temporary descriptor for the volume ID.
+    // Reject missing paths without a descriptor, then stat inside the budget.
+    if (_access(path_.c_str(), 0) != 0 && !vfs::packed_version(path_, version))
+        return fail(errno ? errno : ENOENT, error);
+#else
+    if (const int reason = check_version()) return fail(reason, error);
+#endif
+
+    std::FILE* old = nullptr;
+    auto& counts = streams.counts;
+    {
+        std::unique_lock<std::mutex> guard(streams.lock);
+        while (counts.live_open_files + streams.reserved == streams.files.size()) {
+            PackageFile* victim = nullptr;
+            uint64_t oldest = UINT64_MAX;
+            for (auto* candidate : streams.files) {
+                if (!candidate || candidate->pins_) continue;
+                const auto stamp = candidate->last_use_.load(std::memory_order_relaxed);
+                if (!victim || stamp < oldest) {
+                    victim = candidate;
+                    oldest = stamp;
+                }
+            }
+            if (victim) {
+                streams.remove(victim);
+                // Last access to the victim. Its destructor may now skip the pool.
+                old = victim->file_.exchange(nullptr);
+                break;
+            }
+            streams.available.wait(guard);
+        }
+        if (!old) ++streams.reserved;
+    }
+    if (old) std::fclose(old);
+#ifdef _WIN32
+    if (const int reason = check_version()) {
+        streams.release_slot();
+        return fail(reason, error);
+    }
+#endif
+    errno = 0;
     std::FILE* f = amr::vfs::open_stdio(path_);
     if (!f) {
         const int reason = errno;
-        if (error) *error = "cannot open " + path_ + ": " + std::strerror(reason) +
-                            " (errno=" + std::to_string(reason) + ")";
-        return false;
+        streams.release_slot();
+        return fail(reason, error);
     }
 #if defined(ME_VITA)
-    // Let newlib own the buffer until fclose. AMB1 reads contiguous sections.
-    // With blobs enabled the UPK normally contributes just a 4 KiB summary,
-    // then sparse native reads: avoid fetching 128 KiB for each of those.
-    if ((path_.size() >= 4 && path_.compare(path_.size() - 4, 4, ".amb") == 0) ||
-        !package_body_blob_enabled(*context_))
+    // AMB reads already transfer a whole section directly into its destination.
+    if (!package_body_blob_enabled(*context_) &&
+        (path_.size() < 4 || path_.compare(path_.size() - 4, 4, ".amb") != 0))
         std::setvbuf(f, nullptr, _IOFBF, 128 * 1024);
 #endif
     const long n = std::fseek(f, 0, SEEK_END) == 0 ? std::ftell(f) : -1;
     if (n <= 0 || (size_ && uint64_t(n) != size_)) {
+        const int reason = n < 0 ? errno : EIO;
         std::fclose(f);
-        if (error) *error = "empty or unseekable " + path_;
-        return false;
+        streams.release_slot();
+        return fail(reason, error);
     }
-    if (!size_) cursor_ = 0;
+    if (!size_) {
+        cursor_ = 0;
+        size_ = uint64_t(n);
+        version_ = version;
+    }
     if (cursor_ != UINT64_MAX && std::fseek(f, long(cursor_), SEEK_SET) != 0)
         cursor_ = UINT64_MAX;
-    size_ = uint64_t(n);
-    version_ = version;
+    std::lock_guard<std::mutex> guard(streams.lock);
+    --streams.reserved;
     file_ = f;
+    ++pins_;
+    last_use_ = ++streams.clock;
     streams.files[counts.live_open_files++] = this;
     if (counts.live_open_files > counts.peak_open_files)
         counts.peak_open_files = counts.live_open_files;
     return true;
 }
 
-void PackageFile::close_locked() {
-    if (!file_) return;
-    std::fclose(file_);
-    file_ = nullptr;
-    streams.touch(this);
-    streams.files[--streams.counts.live_open_files] = nullptr;
-}
-
 void PackageFile::park() {
-    std::lock_guard<std::mutex> guard(streams.lock);
-    close_locked();
+    std::lock_guard<std::mutex> local(file_lock_);
+    if (!file_) return;
+    auto& streams = pool();
+    std::FILE* f;
+    {
+        std::lock_guard<std::mutex> guard(streams.lock);
+        f = file_.exchange(nullptr);
+        if (!f) return;
+        streams.remove(this);
+    }
+    std::fclose(f);
+    streams.release_slot();
 }
 
 PackageFile::~PackageFile() { park(); }
@@ -327,6 +426,9 @@ BodyIoCounters body_io_delta(const BodyIoCounters& before) {
 // Direct AMB1 section reads discard the window but leave stdio positioned
 // for the next section. Keep the cursor independent of the readahead policy.
 size_t PackageFile::read_disk(uint64_t offset, void* dst, size_t n) {
+#ifdef AMR_TEST_SWITCHES
+    if (before_disk_read) before_disk_read();
+#endif
     ArrivalZone read(ArrivalPhase::Read);
     PackageReadTimer read_timer{context_->io, filename_.c_str()};
     if (offset != cursor_) {
@@ -352,20 +454,30 @@ bool PackageFile::read(uint64_t offset, void* dst, size_t n) {
 
 bool PackageFile::read(uint64_t offset, void* dst, size_t n, const ExportEntry* run, size_t count) {
     if (n == 0) return true;
+    std::lock_guard<std::mutex> local(file_lock_);
+    io_error_.clear();
     std::optional<perf::Zone> zone;
     if (context_->profile) zone.emplace(perf::kIo);
     ++context_->io.requests;
     if (offset > size_ || n > size_ - offset) return false;
-    std::lock_guard<std::mutex> guard(streams.lock);
-    if (file_) streams.touch(this);
+    auto& streams = pool();
     if (n <= window_len_ && offset >= window_off_ && offset + n <= window_off_ + window_len_) {
+        last_use_ = ++streams.clock;
         std::memcpy(dst, window_.data() + size_t(offset - window_off_), n);
         read_ += n;
         context_->io.served_bytes += n;
         ++context_->io.window_hits;
         return true;
     }
+    {
+        std::lock_guard<std::mutex> guard(streams.lock);
+        if (file_) {
+            ++pins_;
+            last_use_ = ++streams.clock;
+        }
+    }
     if (!file_ && !open_locked(nullptr)) return false;
+    Pin pin{*this};
     // On a miss starting inside the window, its remaining bytes are a
     // strict prefix of the request. Both paths can continue at the cursor.
     const uint64_t end = window_off_ + window_len_;
@@ -851,7 +963,8 @@ bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const 
         const size_t old = bytes->size();
         bytes->resize(size_t(grow));
         if (!read_export_bytes(e, old, bytes->data() + old, size_t(grow - old))) {
-            io_error_ = "short read of " + name_ + " export " + std::to_string(e);
+            io_error_ = file_ && !file_->io_error().empty() ? file_->io_error() :
+                        "short read of " + name_ + " export " + std::to_string(e);
             return false;
         }
         return true;
@@ -1033,7 +1146,8 @@ bool Package::cooked_body(size_t e, std::vector<uint8_t>* bytes, bool* whole) co
         }
         bytes->resize(want);
         if (want > 0 && (!file_ || !read_export_bytes(e, 0, bytes->data(), want))) {
-            io_error_ = "short read of " + name_ + " export " + std::to_string(e);
+            io_error_ = file_ && !file_->io_error().empty() ? file_->io_error() :
+                        "short read of " + name_ + " export " + std::to_string(e);
             bytes->clear();
             return false;
         }
@@ -1096,7 +1210,8 @@ const Package::BodyRef& Package::body(size_t e) const {
         // whose tag list the scan could not walk.
         scratch_.resize(want);
         if (want > 0 && !read_export_bytes(e, 0, scratch_.data(), want)) {
-            io_error_ = "short read of " + name_ + " export " + std::to_string(e);
+            io_error_ = file_ && !file_->io_error().empty() ? file_->io_error() :
+                        "short read of " + name_ + " export " + std::to_string(e);
             scratch_.clear();
         }
     }
@@ -1261,8 +1376,15 @@ void Package::rest() {
 bool Package::wake() const {
     if (file_) return true;
     if (!resting_) return false;
-    auto file = PackageFile::open(source_path_, nullptr, *context_);
-    if (!file || file->size() != file_size_ || file->version() != source_version_) return false;
+    auto file = PackageFile::open(source_path_, &io_error_, *context_);
+    if (!file) return false;
+    if (file->size() != file_size_ || file->version() != source_version_) {
+        file.reset();
+        io_error_ = "changed package " + source_path_ + " (errno=" + std::to_string(EIO) + ")";
+        errno = EIO;
+        return false;
+    }
+    io_error_.clear();
     file_ = std::move(file);
     bodies_.assign(exports_.size(), BodyRef{});
     return true;
@@ -1432,7 +1554,14 @@ bool Package::read_range(uint64_t offset, void* dst, size_t n) const {
         }
     }
     if (!wake()) return false;
-    return file_->read(offset, dst, n);
+    if (file_->read(offset, dst, n)) {
+        io_error_.clear();
+        return true;
+    }
+    const int reason = errno;
+    io_error_ = file_->io_error();
+    errno = reason;
+    return false;
 }
 
 bool Package::promote_native_asset(size_t index) {
