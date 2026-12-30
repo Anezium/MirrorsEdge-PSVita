@@ -211,6 +211,13 @@ bool MeMenus::open(const std::string& scene, std::string& error) {
 
 bool MeMenus::scene_open() const { return apt::property(runtime_->client, "ActiveScenes").array().num > 0; }
 
+// IsUIActive (0x00c237a0): a tutorial banner can be drawn without taking
+// input or pausing play. Check the entire stack, including newly opened scenes.
+bool MeMenus::blocks_gameplay_input() const {
+    return (me_vita_settings && me_vita_settings->open) || ui::interface_active(*runtime_, 2u | 4u) ||
+           world_.get_bool(runtime_->interaction, "bProcessInput");  // GetSceneInputMode can be delegated
+}
+
 bool MeMenus::hint_open() const {
     const auto scenes = apt::property(runtime_->client, "ActiveScenes").array();
     auto* top = scenes.num ? static_cast<Object**>(scenes.data)[scenes.num - 1] : nullptr;
@@ -360,6 +367,7 @@ void MeMenus::keys(const MeMenuPad& pad) {
             if (panel->profile && grip != panel->profile->grip_rear_touch) {
                 auto* state = runtime_->vm.me_state;
                 if (state && state->hud) state->hud->refresh_controls();
+                ui::refresh_binding_text(*runtime_);
             }
             return;
         }

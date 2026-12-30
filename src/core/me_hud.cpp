@@ -584,6 +584,8 @@ void MeHud::refresh_menu() {
             MeHudAction::OptionChanged);
         add((fr ? "Volume audio : " : "Audio volume : ") +
             std::to_string(profile_->audio_volume) + "%", MeHudAction::OptionChanged);
+        add(std::string(me_text(MeText::Grip, state_.language)) + " : " +
+            me_text(grip_enabled() ? MeText::On : MeText::Off, state_.language), MeHudAction::OptionChanged);
         add((fr ? "Vérifier les mises à jour : " : "Check for Updates : ") +
             std::string(profile_->check_updates ? (fr ? "Oui" : "On") : (fr ? "Non" : "Off")),
             MeHudAction::OptionChanged);
@@ -789,6 +791,9 @@ MeHudAction MeHud::edit_option(int row, bool increase) {
             break;
         }
         case 7:
+            profile_->grip_rear_touch = !profile_->grip_rear_touch;
+            break;
+        case 8:
             if (!save_dir_.empty() && !save_me_updates(save_dir_, !profile_->check_updates)) {
                 notify_save_failed(2500, "settings.sav");
                 return Action::None;
@@ -800,7 +805,8 @@ MeHudAction MeHud::edit_option(int row, bool increase) {
             return Action::None;
     }
     std::string error;
-    if (!save_dir_.empty() && !(action == Action::Language
+    const bool grip_changed = previous.grip_rear_touch != profile_->grip_rear_touch;
+    if (!save_dir_.empty() && !(action == Action::Language || grip_changed
             ? save_me_vita_options(save_dir_, *profile_, error)
             : save_me_profile(save_dir_, *profile_, error))) {
         *profile_ = previous;
@@ -814,6 +820,7 @@ MeHudAction MeHud::edit_option(int row, bool increase) {
         save_error_.clear();
         notify_saved(900);
     }
+    if (grip_changed) refresh_controls();
     if (!profile_->subtitles_enabled) stop_subtitles();
     apply_profile_identity();
     refresh_menu();
@@ -1072,7 +1079,7 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
         rect(56, 58, 8, 66, runner_red);
         line(me_letters(state_.title), 88, 74, 3);
         int y = 132;
-        for (int i = 0; i < int(state_.items.size()); ++i, y += 42) {
+        for (int i = 0; i < int(state_.items.size()); ++i, y += 38) {
             if (state_.selection == i) rect(72, y, 552, 34, runner_red);
             const bool locked = i == 1 && options_return_ != MeHudMenu::Main;
             line(me_letters(state_.items[i]), 88, y + 7, 2, locked ? 0xb0b0b0ffu : white);

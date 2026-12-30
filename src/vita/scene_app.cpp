@@ -67,15 +67,17 @@ namespace {
 #ifdef ME_VITA
 struct RearPanel {
     SceTouchPanelInfo panel{};
+    MeRearHistory history;
     bool start() {
+        history.restart();
         return sceTouchGetPanelInfo(SCE_TOUCH_PORT_BACK, &panel) >= 0 &&
                sceTouchSetSamplingState(SCE_TOUCH_PORT_BACK, SCE_TOUCH_SAMPLING_STATE_START) >= 0;
     }
     void stop() { sceTouchSetSamplingState(SCE_TOUCH_PORT_BACK, SCE_TOUCH_SAMPLING_STATE_STOP); }
-    uint32_t peek() const {
-        SceTouchData data{};
-        if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &data, 1) != 1) return 0;
-        return rear_buttons(panel, data.reportNum, data.report);
+    uint32_t peek() {
+        SceTouchData data[MeRearHistory::depth];
+        const int count = sceTouchPeek(SCE_TOUCH_PORT_BACK, data, history.requested());
+        return history.read(panel, data, count);
     }
 };
 #endif
@@ -949,12 +951,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             }
             auto& input_world = options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world;
             const auto* me = input_world.vm().me_state;
-            const bool can_touch = hud->grip_enabled() && !options.me_replay &&
+            const bool can_touch = !options.me_replay &&
 #ifdef ME_AUTO_PLAYER
                                    !options.route &&
 #endif
-                                   !paused && !was_paused && !(menus && menus->scene_open()) &&
-                                   !hud->state().covered && !(me_films && me_films->playing());
+                                   me_can_touch(*hud, menus, paused, was_paused, me_films && me_films->playing());
             auto* controller = can_touch && input_world.local_player() ? input_world.local_player()->controller() : nullptr;
             const auto rear = rear_touch.poll(controller && !input_world.get_bool(controller, "bCinematicMode") &&
                                               !input_world.get_byte(controller, "bIgnoreButtonInput"));
@@ -962,7 +963,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 #ifdef ME_AUTO_PLAYER
                 options.route && !(menus && menus->paused() && (options.me_sp01 || menus->hint_open())) ? (options.me_sp01 ? options.route->next(*options.me_sp01) : options.route->next(*options.me_world)) :
 #endif
-                live_pad.gameplay(dt, paused, was_paused, hud->profile(), me && me->input && me->input->sticks_swapped(), rear);
+                live_pad.gameplay(dt, paused, was_paused, hud->profile(), me && me->input && me->input->sticks_swapped(),
+                                  rear, rear_panel.history.again());
             perf::TickTimers timers(cost ? &cost->timers : nullptr);
             if (paused) {
                 hud_ms += double(sample.dt) * 1000.;

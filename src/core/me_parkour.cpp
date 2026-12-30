@@ -3692,10 +3692,8 @@ void MeParkourInput::flush(World& w, Object* controller) { release(~0u, commands
 bool MeParkourInput::tick(MeWorld& session, const PadSample& pad) {
     PadSample sample = pad;
     auto& w = session.world;
-    const auto* state = w.vm().me_state;
-    const bool grip = state && state->hud && state->hud->grip_enabled();
-    sample.buttons = actions(pad.buttons, grip);
-    sample.again = actions(pad.again, grip);
+    sample.buttons = actions(pad.buttons, pad.grip_rear_touch);
+    sample.again = actions(pad.again, pad.grip_rear_touch);
     auto* player = w.local_player();
     if (!player || !player->player_input()) throw std::logic_error("no active ME player");
     auto* pawn = w.get_object(player->controller(), "Pawn");

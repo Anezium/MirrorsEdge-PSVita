@@ -492,6 +492,21 @@ Drawn& drawn(Runtime& r) {
     return *one;
 }
 
+// Open scenes retain the original markup. Resolve cached button labels on
+// the explicit settings edit, without restarting scenes or waiting for a tick.
+void refresh_binding_text(Runtime& r) {
+    if (!r.impl().drawn) return;
+    for (auto& [component, state] : r.impl().drawn->strings) {
+        if (state.value.find(u"<StringAliasBindings:") == std::u16string::npos) continue;
+        state.parsed = false;
+        state.waiting = true;
+        // The cache uses const keys for lookups. Its live components belong
+        // to the mutable scene and may resize their widgets during layout.
+        resolve_text(r, const_cast<Object*>(component));
+        if (state.waiting) r.request(component->outer, Runtime::Positions);
+    }
+}
+
 void forget_drawn(Runtime& r, Object* scene) {
     auto& all = drawn(r);
     for (auto it = all.strings.begin(); it != all.strings.end();) {

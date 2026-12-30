@@ -14,7 +14,9 @@
 #include "core/me_sp01.h"
 #include "core/props.h"
 #include "core/ue_math.h"
+#include "core/ui/widget_objects.h"
 #include "vita/me_pad_replay.h"
+#include "temp_dir.h"
 #include "test.h"
 
 using namespace amr;
@@ -29,6 +31,172 @@ struct Reading {
     uint32_t buttons;
     int lx = 128, ly = 128, rx = 128, ry = 128;
 };
+
+TEST(me_grip_sp00_tutorial) {
+    using namespace amr::vita;
+    const char* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    if (!data) return amrtest::skip("ME_CAMPAIGN_DATA_ROOT unset");
+    amrtest::TempDir dir("me-touch-XXXXXX");
+    MeProfile profile = default_me_profile();
+    profile.language = MeHudLanguage::INT;
+    profile.grip_rear_touch = true;
+    MeVitaSettings panel;
+    panel.bind(&profile, dir.path, {profile.language});
+    struct Restore {
+        bool real = me_real_menus;
+        MeVitaSettings* settings = me_vita_settings;
+        ~Restore() { me_real_menus = real; me_vita_settings = settings; }
+    } restore;
+    me_real_menus = true;
+    me_vita_settings = &panel;
+    MeRuntime runtime;
+    if (!runtime.boot(data, "INT", [](const std::string&) {}, MeRuntime::Use::PrepareWorld))
+        throw std::runtime_error("SP00 boot failed");
+    MeWorld session(runtime);
+    std::string why;
+    if (!session.prepare(std::string(data) + "/sp00/collision", why)) throw std::runtime_error(why);
+    auto& hud = session.enable_hud(profile.language);
+    hud.bind_profile(&profile, dir.path);
+    session.enable_menus(&profile, dir.path, {});
+    const auto game = session.start();
+    if (!game.error.empty() || !game.player_controller) throw std::runtime_error("SP00 login: " + game.error);
+    auto* menus = session.menus();
+    auto& rt = menus->runtime();
+    rt.resize(960, 544);
+    auto& w = session.world;
+    MePad<Reading> pad;
+    struct Panel {
+        bool start() { return true; }
+        void stop() {}
+        uint32_t peek() { return rear_l2 | rear_r2; }
+    } device;
+    MeRearTouch<Panel> touch(device);
+    const auto buttons = [&](bool paused = false, bool before = false, bool film = false) {
+        const auto rear = touch.poll(me_can_touch(hud, menus, paused, before, film));
+        return pad.gameplay(1.f / 30.f, paused, before, &profile, false, rear).buttons;
+    };
+    int playable = 0, accepted = 0;
+    for (int i = 0; i < 1500; ++i) {
+        menus->keys({});
+        if (!menus->paused()) session.tick_pad({});
+        menus->step(1.f / 30.f);
+        const auto scenes = apt::property(rt.client, "ActiveScenes").array();
+        if (scenes.num != 1 || !apt::is_a(static_cast<Object**>(scenes.data)[0], "TdUIScene_TutorialHUDMessage") ||
+            menus->paused() || w.get_bool(game.player_controller, "bCinematicMode") ||
+            w.get_byte(game.player_controller, "bIgnoreButtonInput")) continue;
+        ++playable;
+        if (buttons() == (MeL2 | MeSquare)) ++accepted;
+    }
+    std::printf("SP00 accepted=%d playable=%d\n", accepted, playable);
+    CHECK(playable > 0);
+    CHECK_EQ(accepted, playable);
+    CHECK(menus->scene_open() && !menus->blocks_gameplay_input());
+    CHECK_EQ(buttons(true), 0u);
+    CHECK_EQ(buttons(false, true), 0u);
+    CHECK_EQ(buttons(false, false, true), 0u);
+    panel.open = true;
+    CHECK_EQ(buttons(), 0u);
+    panel.open = false;
+
+    // Exercise each independent reason for blocking, without ticking the
+    // scene while its flags or the stack are temporarily changed.
+    const auto list = apt::property(rt.client, "ActiveScenes").array();
+    if (list.num != 1) throw std::runtime_error("expected the tutorial banner");
+    auto& scene = static_cast<Object**>(list.data)[0];
+    auto* banner = scene;
+    for (auto* name : {"TdGame.TdUIScene_SPPause", "TdGame.TdUIScene_SplashHint"}) {
+        auto* type = runtime.linker.find_class(name);
+        if (!type || !type->cdo) throw std::runtime_error(name);
+        scene = type->cdo;
+        CHECK_EQ(buttons(), 0u);
+        scene = banner;
+    }
+    w.set_byte(banner, "SceneInputMode", 1);
+    CHECK_EQ(buttons(), 0u);
+    w.set_byte(banner, "SceneInputMode", 0);
+    w.set_bool(banner, "bPauseGameWhileActive", true);
+    CHECK_EQ(buttons(), 0u);
+    w.set_bool(banner, "bPauseGameWhileActive", false);
+    w.set_bool(rt.interaction, "bProcessInput", true);
+    CHECK_EQ(buttons(), 0u);
+    w.set_bool(rt.interaction, "bProcessInput", false);
+    CHECK_EQ(buttons(), uint32_t(MeL2 | MeSquare));
+
+    // Advance to a binding that differs between layouts, then open the real
+    // tutorial pause over that message and edit both ways through SELECT.
+    const auto advance = [&](uint32_t key) {
+        menus->keys({});
+        PadSample sample;
+        sample.buttons = key;
+        session.tick_pad(sample);
+        menus->step(sample.dt);
+    };
+    for (int i = 0; i < 8; ++i) advance(MeL1);
+    for (int i = 0; i < 100; ++i) advance(0);
+    const auto stack = apt::property(rt.client, "ActiveScenes").array();
+    if (stack.num != 1) throw std::runtime_error("expected crouch prompt");
+    auto* label = ui::find_child(rt, static_cast<Object**>(stack.data)[0], names().make("MessageText"), true);
+    auto* text = label ? w.get_object(label, "StringRenderComponent") : nullptr;
+    if (!text) throw std::runtime_error("missing tutorial label");
+    const auto raw = ui::text_of(rt, text, false);
+    CHECK(raw.find("<StringAliasBindings:GBA_Crouch>") != std::string::npos);
+    const auto icon = [&](bool grip) {
+        const auto markup = rt.localize("TdButtonFont", grip ? "PS3_LeftTrigger" : "PS3_RightBumper", "TdGameUI");
+        const auto begin = markup.find('>'), end = markup.rfind('<');
+        if (begin == std::string::npos || end == std::string::npos || end <= begin + 1)
+            throw std::runtime_error("missing button glyph");
+        return markup.substr(begin + 1, end - begin - 1);
+    };
+    CHECK(ui::text_of(rt, text, true).find(icon(true)) != std::string::npos);
+    using P = MeMenuPad;
+    const auto press = [&](uint32_t key) {
+        menus->keys({key});
+        menus->step(1.f / 30.f);
+        for (int i = 0; i < 15; ++i) { menus->keys({}); menus->step(1.f / 30.f); }
+    };
+    press(P::Start);
+    CHECK(menus->paused() && apt::property(rt.client, "ActiveScenes").array().num == 2);
+    CHECK_EQ(buttons(), 0u);
+    CHECK(hud.prompt("ButtonTestCrouch"));
+    for (auto key : {P::Select, P::Up, P::Up}) press(key);
+    CHECK(panel.open);
+    for (bool grip : {false, true}) {
+        menus->keys({P::Cross});
+        CHECK(!panel.failed && profile.grip_rear_touch == grip);
+        CHECK_EQ(buttons(), 0u);
+        CHECK(hud.state().prompt.find(grip ? "[L2]" : "[R]") != std::string::npos);
+        CHECK(ui::text_of(rt, text, false) == raw);
+        const auto processed = ui::text_of(rt, text, true);
+        std::printf("SP00 grip=%d prompt=%s\n", int(grip), processed.c_str());
+        CHECK(processed.find(icon(grip)) == 0);
+        press(0);
+        CHECK(ui::text_of(rt, text, true) == processed);
+    }
+    press(P::Circle);
+    press(P::Start);
+    CHECK(!menus->paused() && !menus->blocks_gameplay_input());
+    CHECK_EQ(buttons(), uint32_t(MeL2 | MeSquare));
+
+    // Observe the actions tick actually held, without releasing them in the game.
+    auto& input = *runtime.vm->me_state->input;
+    input.bind([](const char* key, std::string& command) {
+        command = "GBA_LookBehind";
+        return std::string_view(key) == "XboxTypeS_LeftShoulder";
+    });
+    for (bool legacy : {false, true}) {
+        pad.legacy_replay = legacy;
+        pad.input.last.buttons = legacy ? me_key::square : 0u;
+        session.tick_pad(pad.gameplay(1.f / 30.f, false, false, &profile, false, rear_r2));
+        MeParkourInput held;
+        held.take_keys(input);
+        std::vector<std::string> events;
+        held.flush([&](const char* command) { events.emplace_back(command); });
+        CHECK(events == std::vector<std::string>{legacy ? "AttackRelease" : "StopCrouch"});
+        advance(0);
+    }
+    CHECK(runtime.vm->missing_natives().empty() && w.event_errors().empty());
+    CHECK(finish_me_profile_saves(kMeSaveLimitMs));
+}
 
 TEST(me_grip_default_buttons) {
     using namespace amr::vita;
@@ -93,6 +261,84 @@ TEST(me_grip_rear_bounds_and_sampling) {
         CHECK_EQ(sampler.poll(true), uint32_t(rear_r2));
     }
     CHECK(device.starts == 3 && device.reads == 3 && device.stops == 2);
+}
+
+TEST(me_grip_rear_history) {
+    using namespace amr::vita;
+    struct Panel { int minAaX, minAaY, maxAaX, maxAaY; } panel{0, 0, 1000, 500};
+    struct Point { int x, y; };
+    struct Sample { uint64_t timeStamp; unsigned reportNum; Point report[2]; };
+    MeRearHistory history;
+    CHECK_EQ(history.requested(), 1);
+    Sample start[] = {{0, 1, {{100, 50}}}, {1, 0, {}}};
+    CHECK_EQ(history.read(panel, start, 2), 0u);  // discard pre-START history
+    CHECK_EQ(history.requested(), MeRearHistory::depth);
+    Sample tap[] = {{1, 0, {}}, {16667, 1, {{950, 10}}}, {33333, 0, {}}};
+    CHECK_EQ(history.read(panel, tap, 3), uint32_t(rear_r2));
+    CHECK_EQ(history.read(panel, tap, 3), 0u);  // no new data, last level was up
+    Sample full[MeRearHistory::depth]{};
+    for (int i = 0; i < MeRearHistory::depth; ++i) full[i].timeStamp = 40000 + i;
+    full[0] = {40000, 1, {{0, 0}}};
+    full[MeRearHistory::depth - 1].reportNum = 1;
+    full[MeRearHistory::depth - 1].report[0] = {1000, 500};
+    std::reverse(std::begin(full), std::end(full));
+    CHECK_EQ(history.read(panel, full, MeRearHistory::depth), uint32_t(rear_l2 | rear_r2));
+    CHECK_EQ(history.read(panel, full, MeRearHistory::depth), uint32_t(rear_r2));
+    CHECK_EQ(history.again(), 0u);
+    Sample repeat[] = {{50000, 0, {}}, {50001, 1, {{900, 20}}}, {50002, 0, {}}};
+    const auto rear = history.read(panel, repeat, 3);
+    CHECK_EQ(rear, uint32_t(rear_r2));
+    CHECK_EQ(history.again(), uint32_t(rear_r2));
+    MePad<Reading> pad;
+    MeProfile profile;
+    profile.grip_rear_touch = true;
+    CHECK_EQ(pad.gameplay(.033f, false, false, &profile, false, rear, history.again()).again, uint32_t(MeSquare));
+    CHECK_EQ(history.read(panel, repeat, 3), 0u);
+    CHECK_EQ(history.again(), 0u);
+    repeat[2].reportNum = 1;  // duplicate timestamp with different contents
+    CHECK_EQ(history.read(panel, repeat, 3), 0u);
+    CHECK_EQ(history.read(panel, repeat, -1), 0u);
+    CHECK_EQ(history.read(panel, repeat, 0), 0u);
+    CHECK_EQ(history.read(panel, repeat, 4), 0u);
+
+    MeRearHistory wrap;
+    Sample rollover[] = {{UINT64_MAX - 1, 0, {}}, {UINT64_MAX, 1, {{0, 0}}}, {0, 0, {}}};
+    CHECK_EQ(wrap.read(panel, rollover, 1), 0u);
+    CHECK_EQ(wrap.read(panel, rollover, 3), uint32_t(rear_l2));
+    CHECK_EQ(wrap.read(panel, rollover, 3), 0u);
+    CHECK_EQ(wrap.read(panel, rollover, 2), 0u);
+
+    Sample resume[] = {{1, 1, {{100, 50}}}, {2, 0, {}}};
+    CHECK_EQ(wrap.read(panel, resume, 1), uint32_t(rear_l2));
+    wrap.restart();
+    CHECK_EQ(wrap.requested(), 1);
+    CHECK_EQ(wrap.read(panel, resume, 1), 0u);  // pre-pause packet still in the driver
+    CHECK_EQ(wrap.read(panel, resume, 2), 0u);
+    CHECK_EQ(wrap.requested(), MeRearHistory::depth);
+}
+
+TEST(me_grip_legacy_repeat) {
+    using namespace amr::vita;
+    MePad<Reading> pad;
+    pad.legacy_replay = true;
+    MeProfile profile;
+    profile.grip_rear_touch = true;
+    Reading last{};
+    for (uint32_t key : {me_key::circle, me_key::right}) {
+        Reading samples[] = {{1, key}, {2, 0}, {3, key}};
+        pad.input = {};
+        for (int count : {1, 3}) {
+            CHECK(pad.input.poll(last, [&](Reading* out, int) {
+                std::copy_n(samples, count, out);
+                return count;
+            }));
+            const auto sample = pad.gameplay(.033f, false, false, &profile);
+            const uint32_t want = key == me_key::circle ? MeCircle : MeR1;
+            CHECK_EQ(sample.buttons, want);
+            CHECK_EQ(sample.again, count == 3 ? want : 0u);
+            CHECK(!sample.grip_rear_touch);
+        }
+    }
 }
 
 TEST(me_grip_actions_and_menu_edges) {

@@ -363,7 +363,7 @@ TEST(me_save_hud_options_navigation_fra_int_and_pause) {
     hud.press(MeHudKey::Down);
     CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Options);
     CHECK(hud.state().menu == MeHudMenu::Options);
-    CHECK_EQ(hud.state().items.size(), 8u);
+    CHECK_EQ(hud.state().items.size(), 9u);
     CHECK(hud.state().items[0].find("Mode graphique : Qualité (30 FPS)") == 0);
     CHECK(hud.state().items[1].find("Langue : Français (FRA)") == 0);
     CHECK(hud.state().items.back() == "Vérifier les mises à jour : Oui");
@@ -1149,11 +1149,43 @@ TEST(me_vita_ux_first_launch) {
     }
 }
 
+TEST(me_grip_fallback_title) {
+    amrtest::TempDir root("me-grip-title-XXXXXX");
+    MeProfile player = default_me_profile();
+    player.language = MeHudLanguage::INT;
+    player.grip_rear_touch = true;
+    std::string why;
+    CHECK(save_me_vita_options(root.path, player, why));
+    ConfigDb db;
+    MeHud hud(db, player.language);
+    hud.bind_profile(&player, root.path);
+    hud.saved_title(false, {});
+    CHECK(hud.grip_enabled());
+    hud.press(MeHudKey::Up);
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Options);
+    hud.press(MeHudKey::Up);
+    hud.press(MeHudKey::Up);
+    for (bool enabled : {false, true}) {
+        CHECK(hud.press(MeHudKey::Cross) == MeHudAction::OptionChanged);
+        CHECK(hud.grip_enabled() == enabled);
+        CHECK(hud.state().items.at(hud.state().selection) == (enabled ? "L2/R2 Grip : On" : "L2/R2 Grip : Off"));
+        MeProfile loaded;
+        CHECK(boot_me_saves(root.path, loaded, why) == MeFileState::Good);
+        CHECK(loaded.grip_rear_touch == enabled && loaded.check_updates == player.check_updates);
+    }
+}
+
 TEST(me_grip_saved_only_in_settings) {
     amrtest::TempDir root("me-grip-XXXXXX");
     MeProfile player;
     std::string why;
     const auto settings = root.path + "/" + kMeSettingsFilename;
+    std::vector<uint8_t> record;
+    CHECK(set_settings_grip(record, true) && settings_grip(record));
+    if (!record.empty()) {
+        record.back() = 'x';
+        CHECK(!settings_grip(record));  // "ox" is not "on"
+    }
     // The old record list contains language and updater only.
     save_me_language(root.path, "ITA");
     CHECK(save_me_updates(root.path, false));

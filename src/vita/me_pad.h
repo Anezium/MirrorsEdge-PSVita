@@ -19,6 +19,11 @@ constexpr uint32_t l = 256, r = 512, triangle = 4096, circle = 8192, cross = 163
 constexpr uint32_t all = select | start | up | right | down | left | l | r | triangle | circle | cross | square;
 }  // namespace me_key
 
+inline bool me_can_touch(const MeHud& hud, const MeMenus* menus, bool paused, bool was_paused, bool film) {
+    return hud.grip_enabled() && !paused && !was_paused && !hud.state().covered && !film &&
+           !(menus && menus->blocks_gameplay_input());
+}
+
 // Read the active area supplied by the device, including its vertical offset.
 // Keep the middle tenth neutral. Samples outside the panel never press a key.
 enum MeRearButton : uint32_t { rear_l2 = 1, rear_r2 = 2 };
@@ -37,6 +42,53 @@ uint32_t rear_buttons(const Panel& panel, unsigned count, const Report (&reports
     }
     return keys;
 }
+
+// A peek overlaps previous frames. Start with the current level only so
+// opening play never replays touches made in a menu. The driver timestamp
+// is unsigned and can wrap. Keep a completed tap for one game tick only.
+class MeRearHistory {
+public:
+    static constexpr int depth = 8;
+    void restart() {
+        // STOP need not flush the device buffer. Keep the last timestamp.
+        held_ = delivered_ = again_ = 0;
+        first_ = true;
+    }
+    int requested() const { return first_ ? 1 : depth; }
+    uint32_t again() const { return again_; }
+
+    template<class Panel, class Sample, size_t N>
+    uint32_t read(const Panel& panel, const Sample (&data)[N], int count) {
+        again_ = 0;
+        if (count <= 0 || size_t(count) > N) {
+            held_ = delivered_ = 0;
+            return 0;
+        }
+        const bool reversed = newer(data[0].timeStamp, data[count - 1].timeStamp);
+        uint32_t pressed = 0;
+        for (int i = first_ ? count - 1 : 0; i < count; ++i) {
+            const auto& sample = data[reversed ? count - 1 - i : i];
+            if (initialized_ && !newer(sample.timeStamp, last_)) continue;
+            const auto keys = rear_buttons(panel, sample.reportNum, sample.report);
+            pressed |= keys & ~held_;
+            held_ = keys;
+            last_ = sample.timeStamp;
+            initialized_ = true;
+            first_ = false;
+        }
+        again_ = delivered_ & pressed;
+        delivered_ = held_ | pressed;
+        return delivered_;
+    }
+
+private:
+    static bool newer(uint64_t a, uint64_t b) {
+        return a != b && (a - b) < (uint64_t{1} << 63);
+    }
+    uint64_t last_ = 0;
+    uint32_t held_ = 0, delivered_ = 0, again_ = 0;
+    bool initialized_ = false, first_ = true;
+};
 
 // One owner per live scene. A failed start stays inert until the next
 // transition to gameplay. Early exits from the scene also stop sampling.
@@ -128,7 +180,7 @@ struct MePad {
     }
 
     PadSample gameplay(float dt, bool paused, bool was_paused, const MeProfile* profile,
-                       bool sticks_swapped = false, uint32_t rear = 0) {
+                       bool sticks_swapped = false, uint32_t rear = 0, uint32_t rear_again = 0) {
         auto pad = input.last;
         if (sticks_swapped) {  // before the sensitivity, which is for the stick that looks
             std::swap(pad.lx, pad.rx);
@@ -144,8 +196,10 @@ struct MePad {
         if (profile && !me_real_menus) shape_look_stick(sample.rx, sample.ry, profile->look_sensitivity, profile->invert_y);
         const uint32_t buttons = input.gameplay(paused, was_paused);
         const bool grip = !legacy_replay && profile && profile->grip_rear_touch;
-        sample.buttons = game_keys(buttons, grip, paused || was_paused ? 0u : rear, legacy_replay);
-        sample.again = game_keys(input.again, grip, 0, legacy_replay);
+        sample.grip_rear_touch = grip;
+        if (paused || was_paused) rear = 0;
+        sample.buttons = game_keys(buttons, grip, rear, legacy_replay);
+        sample.again = game_keys(input.again, grip, rear_again & rear, legacy_replay);
         return sample;
     }
 
