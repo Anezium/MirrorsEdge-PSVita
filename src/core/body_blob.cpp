@@ -339,8 +339,11 @@ bool BodyBlob::decode_section(int index) {
     else packed.reset(new uint8_t[sec.ncomp]);
     uint8_t* stored = packed ? packed.get() : sec.data.data();
     const uint64_t t_read = now();
-    if (!file_->read(uint64_t(sec.payload_off), stored, sec.ncomp)) {
-        // A parked stream may be temporarily unavailable. Retry on demand.
+    bool retryable = false;
+    if (!file_->read(uint64_t(sec.payload_off), stored, sec.ncomp, nullptr, 0, &retryable)) {
+        // Give a parked stream one more chance on the next request. Never
+        // read a bad sector again for every export in the same section.
+        sec.failed = !retryable || ++sec.open_failures >= 2;
         const int reason = errno;
         note_miss(counters, name_, std::string("section ") + body_blob_section_name(index) +
                   " read " + file_->io_error());

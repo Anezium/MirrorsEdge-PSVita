@@ -106,7 +106,7 @@ void init_geometry_from_env(PackageLoadContext& context);
 struct PackageStreams {
     std::mutex lock;
     std::condition_variable available;
-    std::array<PackageFile*, 16> files{};
+    std::array<PackageFile*, 24> files{};
     size_t reserved = 0;
     PackageFileCounts counts;
     std::atomic<uint64_t> clock{0};
@@ -139,6 +139,15 @@ PackageStreams& pool() {
 
 #ifdef AMR_TEST_SWITCHES
 thread_local void (*PackageFile::before_disk_read)() = nullptr;
+thread_local PackageFile::TestHooks PackageFile::hooks;
+size_t PackageFile::reserved_for_test() {
+    std::lock_guard<std::mutex> guard(pool().lock);
+    return pool().reserved;
+}
+void PackageFile::wake_waiters_for_test() {
+    std::lock_guard<std::mutex> guard(pool().lock);
+    pool().available.notify_all();
+}
 std::mutex& PackageFile::pool_lock_for_test() { return pool().lock; }
 #endif
 
@@ -178,22 +187,39 @@ bool PackageFile::fail(int reason, std::string* error) {
 }
 
 // Returns with one pin. Initial open is private, reopens hold file_lock_.
-bool PackageFile::open_locked(std::string* error) {
+bool PackageFile::open_locked(std::string* error, bool* retryable) {
     auto& streams = pool();
     FileVersion version{};
-    auto check_version = [&]() -> int {
+    auto unavailable = [&](int reason) {
+        if (retryable) *retryable = true;
+        return fail(reason, error);
+    };
+    auto check_version = [&]() -> bool {
         errno = 0;
-        if (!file_version(path_, version)) return errno ? errno : ENOENT;
-        if (size_ && version != version_) return EIO;
-        return version[0] ? 0 : EINVAL;
+#ifdef AMR_TEST_SWITCHES
+        const bool ok = hooks.stat_file ? hooks.stat_file(path_, version) : file_version(path_, version);
+#else
+        const bool ok = file_version(path_, version);
+#endif
+        if (!ok) {
+            if (errno) return unavailable(errno);
+            // sceIoGetstat may fail without setting the C library's errno.
+            if (retryable) *retryable = true;
+            io_error_ = "cannot open " + path_ + ": stat failed (errno=0)";
+            if (error) *error = io_error_;
+            errno = 0;
+            return false;
+        }
+        if (size_ && version != version_) return fail(EIO, error);
+        return version[0] || fail(EINVAL, error);
     };
 #ifdef _WIN32
     // The host stat adapter opens a temporary descriptor for the volume ID.
     // Reject missing paths without a descriptor, then stat inside the budget.
     if (_access(path_.c_str(), 0) != 0 && !vfs::packed_version(path_, version))
-        return fail(errno ? errno : ENOENT, error);
+        return unavailable(errno ? errno : ENOENT);
 #else
-    if (const int reason = check_version()) return fail(reason, error);
+    if (!check_version()) return false;
 #endif
 
     std::FILE* old = nullptr;
@@ -217,26 +243,34 @@ bool PackageFile::open_locked(std::string* error) {
                 old = victim->file_.exchange(nullptr);
                 break;
             }
+#ifdef AMR_TEST_SWITCHES
+            if (hooks.before_wait) hooks.before_wait();
+#endif
             streams.available.wait(guard);
         }
         if (!old) ++streams.reserved;
     }
+    // Keep the slot charged while closing an evicted stream, checking the
+    // path and constructing the VFS reader (which may throw on allocation).
+    struct Reservation {
+        PackageStreams& streams;
+        bool active = true;
+        ~Reservation() { if (active) streams.release_slot(); }
+    } reservation{streams};
     if (old) std::fclose(old);
 #ifdef _WIN32
-    if (const int reason = check_version()) {
-        streams.release_slot();
-        return fail(reason, error);
-    }
+    if (!check_version()) return false;
 #endif
     errno = 0;
+#ifdef AMR_TEST_SWITCHES
+    std::FILE* f = hooks.open_file ? hooks.open_file(path_) : amr::vfs::open_stdio(path_);
+#else
     std::FILE* f = amr::vfs::open_stdio(path_);
-    if (!f) {
-        const int reason = errno;
-        streams.release_slot();
-        return fail(reason, error);
-    }
+#endif
+    if (!f) return unavailable(errno);
 #if defined(ME_VITA)
-    // Vita newlib refills buffered streams in 1 KiB chunks by default.
+    // August VitaSDK (64aa7aa3) defaults to 1 KiB. November (2e428297)
+    // uses st_blksize (64 KiB) for loose files, still 1 KiB for funopen.
     // Let fread pass AMB window fills and section tails straight to read or funopen.
     if (path_.size() >= 4 && path_.compare(path_.size() - 4, 4, ".amb") == 0)
         std::setvbuf(f, nullptr, _IONBF, 0);
@@ -247,7 +281,6 @@ bool PackageFile::open_locked(std::string* error) {
     if (n <= 0 || (size_ && uint64_t(n) != size_)) {
         const int reason = n < 0 ? errno : EIO;
         std::fclose(f);
-        streams.release_slot();
         return fail(reason, error);
     }
     if (!size_) {
@@ -259,6 +292,7 @@ bool PackageFile::open_locked(std::string* error) {
         cursor_ = UINT64_MAX;
     std::lock_guard<std::mutex> guard(streams.lock);
     --streams.reserved;
+    reservation.active = false;
     file_ = f;
     ++pins_;
     last_use_ = ++streams.clock;
@@ -279,7 +313,11 @@ void PackageFile::park() {
         if (!f) return;
         streams.remove(this);
     }
-    std::fclose(f);
+#ifdef AMR_TEST_SWITCHES
+    if (hooks.close_file) hooks.close_file(f);
+    else
+#endif
+        std::fclose(f);
     streams.release_slot();
 }
 
@@ -440,7 +478,12 @@ size_t PackageFile::read_disk(uint64_t offset, void* dst, size_t n) {
             return 0;
         }
     }
+#ifdef AMR_TEST_SWITCHES
+    const size_t got = hooks.read_file ? hooks.read_file(dst, n, file_, path_) :
+                                         std::fread(dst, 1, n, file_);
+#else
     const size_t got = std::fread(dst, 1, n, file_);
+#endif
     cursor_ = got == n ? offset + got : UINT64_MAX;
     arrival_read(got);
     disk_ += uint64_t(got);
@@ -454,7 +497,9 @@ bool PackageFile::read(uint64_t offset, void* dst, size_t n) {
     return read(offset, dst, n, nullptr, 0);
 }
 
-bool PackageFile::read(uint64_t offset, void* dst, size_t n, const ExportEntry* run, size_t count) {
+bool PackageFile::read(uint64_t offset, void* dst, size_t n, const ExportEntry* run, size_t count,
+                       bool* retryable) {
+    if (retryable) *retryable = false;
     if (n == 0) return true;
     std::lock_guard<std::mutex> local(file_lock_);
     io_error_.clear();
@@ -478,7 +523,7 @@ bool PackageFile::read(uint64_t offset, void* dst, size_t n, const ExportEntry* 
             last_use_ = ++streams.clock;
         }
     }
-    if (!file_ && !open_locked(nullptr)) return false;
+    if (!file_ && !open_locked(nullptr, retryable)) return false;
     Pin pin{*this};
     // On a miss starting inside the window, its remaining bytes are a
     // strict prefix of the request. Both paths can continue at the cursor.
@@ -832,7 +877,6 @@ std::unique_ptr<Package> Package::open_stream_raw(const std::string& name, const
                 p->table_bytes_ += uint64_t(table);
                 blob->release_tables();
                 p->blob_ = std::move(blob);
-                p->file_->park();  // Keep the summary window for cold native reads.
             }
         }
         // A rejected blob is logged once by the load phase line (the counters
@@ -1386,7 +1430,6 @@ bool Package::wake() const {
         errno = EIO;
         return false;
     }
-    io_error_.clear();
     file_ = std::move(file);
     bodies_.assign(exports_.size(), BodyRef{});
     return true;
@@ -1556,12 +1599,9 @@ bool Package::read_range(uint64_t offset, void* dst, size_t n) const {
         }
     }
     if (!wake()) return false;
-    if (file_->read(offset, dst, n)) {
-        io_error_.clear();
-        return true;
-    }
+    if (file_->read(offset, dst, n)) return true;
     const int reason = errno;
-    io_error_ = file_->io_error();
+    if (io_error_.empty()) io_error_ = file_->io_error();
     errno = reason;
     return false;
 }

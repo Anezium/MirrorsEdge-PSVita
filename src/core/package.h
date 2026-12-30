@@ -174,6 +174,16 @@ public:
     const std::string& io_error() const { return io_error_; }
 #ifdef AMR_TEST_SWITCHES
     static thread_local void (*before_disk_read)();
+    struct TestHooks {
+        bool (*stat_file)(const std::string&, FileVersion&) = nullptr;
+        std::FILE* (*open_file)(const std::string&) = nullptr;
+        size_t (*read_file)(void*, size_t, std::FILE*, const std::string&) = nullptr;
+        void (*close_file)(std::FILE*) = nullptr;
+        void (*before_wait)() = nullptr;
+    };
+    static thread_local TestHooks hooks;
+    static size_t reserved_for_test();
+    static void wake_waiters_for_test();
     static std::mutex& pool_lock_for_test();
     friend struct PackageFileTest;
 #endif
@@ -193,6 +203,7 @@ public:
 
 private:
     friend class Package;
+    friend class BodyBlob;
     explicit PackageFile(PackageLoadContext& context) : context_(&context) {}
     PackageLoadContext* context_;
     std::string filename_;
@@ -204,8 +215,9 @@ private:
     std::atomic<uint64_t> last_use_{0};
     unsigned pins_ = 0;  // pool lock only
     bool fail(int reason, std::string* error);
-    bool open_locked(std::string* error);
-    bool read(uint64_t offset, void* dst, size_t n, const ExportEntry* run, size_t count);
+    bool open_locked(std::string* error, bool* retryable = nullptr);
+    bool read(uint64_t offset, void* dst, size_t n, const ExportEntry* run, size_t count,
+              bool* retryable = nullptr);
     size_t read_disk(uint64_t offset, void* dst, size_t n);
     std::atomic<std::FILE*> file_{nullptr};
     uint64_t cursor_ = UINT64_MAX;  // stdio position, unknown after a failed seek or read

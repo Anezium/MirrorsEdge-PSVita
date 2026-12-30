@@ -159,7 +159,8 @@ private:
         uint32_t payload_off = 0;
         std::vector<uint8_t> data;  // decoded, empty until first use
         bool decoded = false;
-        bool failed = false;  // CRC or codec check failed: stop retrying
+        bool failed = false;
+        uint8_t open_failures = 0;
     };
     struct Block {
         uint32_t raw = 0;

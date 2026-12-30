@@ -401,6 +401,10 @@ TEST(body_blob_crc32_matches_the_stage_tool) {
     CHECK_EQ(part, whole);
 }
 
+namespace {
+constexpr unsigned kStreamLimit = 24;
+}
+
 TEST(body_blob_stream_file_limit) {
     struct RestoreWindow {
         size_t bytes = package_read_window_bytes();
@@ -427,12 +431,12 @@ TEST(body_blob_stream_file_limit) {
         CHECK(p && p->has_body_blob());
         if (!p) return;
         packages.push_back(std::move(p));
-        if (packages.size() == 1) CHECK_EQ(PackageFile::counts().live_open_files, 1u);
+        if (packages.size() == 1) CHECK_EQ(PackageFile::counts().live_open_files, 2u);
     }
     CHECK_EQ(body_blob_counters().used - before.used, 36u);
     std::printf("    PackageFile peak=%zu live=%zu\n", PackageFile::counts().peak_open_files,
                 PackageFile::counts().live_open_files);
-    CHECK(PackageFile::counts().peak_open_files <= 16);
+    CHECK(PackageFile::counts().peak_open_files <= kStreamLimit);
     const auto body_start = io_counters();
     uint64_t served = 0;
     for (size_t j = 0; j < packages.size(); ++j) {
@@ -481,7 +485,7 @@ TEST(body_blob_stream_file_limit) {
     }
     packages.clear();
     CHECK_EQ(PackageFile::counts().live_open_files, 0u);
-    CHECK(PackageFile::counts().peak_open_files <= 16);
+    CHECK(PackageFile::counts().peak_open_files <= kStreamLimit);
 }
 
 TEST(body_blob_missing_file_diagnostics) {
@@ -516,11 +520,11 @@ TEST(body_blob_reopen_rejects_changed_files) {
     NameTable names(false);
     PackageLoadContext worker(names, false);
     std::vector<std::unique_ptr<PackageFile>> other;
-    for (int i = 0; i < 16; ++i) {
+    for (unsigned i = 0; i < kStreamLimit; ++i) {
         other.push_back(PackageFile::open(c.upk(), nullptr, worker));
         CHECK(other.back() != nullptr);
     }
-    CHECK_EQ(PackageFile::counts().live_open_files, 16u);
+    CHECK_EQ(PackageFile::counts().live_open_files, kStreamLimit);
     std::filesystem::resize_file(a.upk(), 12);
     const auto stamp = std::filesystem::last_write_time(b.upk());
     auto* out = std::fopen(b.upk().c_str(), "r+b");
@@ -568,7 +572,7 @@ TEST(body_blob_retry_after_missing_stream) {
     CHECK(blob && blob->bind(p->exports(), &err));
     if (!blob) return;
     std::vector<std::unique_ptr<PackageFile>> other;
-    for (unsigned i = 0; i < 16; ++i) other.push_back(PackageFile::open(f.upk(), nullptr));
+    for (unsigned i = 0; i < kStreamLimit; ++i) other.push_back(PackageFile::open(f.upk(), nullptr));
     other.clear();
     // Withhold the path without changing the original file's metadata.
     const auto dir = std::filesystem::path(f.amb()).parent_path();
@@ -585,7 +589,12 @@ TEST(body_blob_retry_after_missing_stream) {
     CHECK(!body && reason == ENOENT);
     CHECK(!raw && raw_reason == ENOENT);
     CHECK(p->io_error().find(f.upk()) != std::string::npos);
+    const auto first_error = p->io_error();
     CHECK(p->read_range(image.size() - 1, &byte, 1) && byte == image.back());
+    CHECK(p->io_error() == first_error);
+    p->rest();
+    CHECK(p->read_range(image.size() - 1, &byte, 1) && byte == image.back());
+    CHECK(p->io_error() == first_error);
     CHECK(blob->body(0, &data, &length));
     CHECK(data && length && !std::memcmp(data, image.data() + p->exports()[0].serial_offset, length));
 }
@@ -604,16 +613,147 @@ struct PackageFileTest {
 };
 }
 
+namespace {
+struct ResetHooks {
+    ~ResetHooks() { PackageFile::hooks = {}; }
+};
+thread_local unsigned attempts;
+}
+
+TEST(body_blob_section_fault_short_read) {
+    const auto image = build_instance_fixture(180000, 42);
+    TempBlobPackage f("short", image, blob_pack_id());
+    NameTable names(false);
+    PackageLoadContext ctx(names, false);
+    ctx.geometry_fixed = ctx.blob_env_read = true;
+    ctx.pack_id = blob_pack_id();
+    auto p = Package::load_stream(f.upk(), nullptr, ctx);
+    CHECK(p && p->body_blob());
+    if (!p || !p->body_blob()) return;
+    ResetHooks reset;
+    attempts = 0;
+    PackageFile::hooks.read_file = [](void* dst, size_t n, std::FILE* file, const std::string& path) {
+        if (path.compare(path.size() - 4, 4, ".amb") == 0) {
+            ++attempts;
+            --n;  // A real short transfer on the already open stream.
+        }
+        return std::fread(dst, 1, n, file);
+    };
+    for (size_t e : {0u, 1u}) {
+        auto r = p->export_reader(e);
+        const auto& ex = p->exports()[e];
+        CHECK(r.ok() && r.loaded() == size_t(ex.serial_size));
+        CHECK(r.data() && !std::memcmp(r.data(), image.data() + ex.serial_offset, r.loaded()));
+    }
+    for (int i = 0; i < 32; ++i) CHECK(!p->body_blob()->body(0, nullptr, nullptr));
+    CHECK_EQ(attempts, 1u);
+    CHECK_EQ(ctx.blobs.bodies, 0u);
+    CHECK(p->io_error().empty());
+}
+
+TEST(body_blob_section_fault_reopen) {
+    const auto image = build_instance_fixture(180000, 42);
+    TempBlobPackage f("reopen", image, blob_pack_id());
+    NameTable names(false);
+    PackageLoadContext ctx(names, false);
+    ctx.geometry_fixed = ctx.blob_env_read = true;
+    ctx.pack_id = blob_pack_id();
+    for (auto fault : {0, 1, 2}) {
+        auto p = Package::load_stream(f.upk(), nullptr, ctx);
+        CHECK(p && p->body_blob());
+        if (!p || !p->body_blob()) return;
+        std::vector<std::unique_ptr<PackageFile>> other;
+        for (unsigned i = 0; i < kStreamLimit; ++i)
+            other.push_back(PackageFile::open(f.upk(), nullptr));
+        other.clear();
+        ResetHooks reset;
+        attempts = 0;
+        if (fault == 0) {
+            PackageFile::hooks.stat_file = [](const std::string&, FileVersion&) {
+                ++attempts;
+                errno = EIO;
+                return false;
+            };
+        } else {
+            PackageFile::hooks.open_file = [](const std::string&) -> std::FILE* {
+                ++attempts;
+                errno = EMFILE;
+                return nullptr;
+            };
+        }
+        auto& blob = *p->body_blob();
+        CHECK(!blob.body(0, nullptr, nullptr));
+        CHECK_EQ(attempts, 1u);
+        if (fault == 2) {
+            CHECK_EQ(errno, EMFILE);
+            PackageFile::hooks = {};
+            const uint8_t* data = nullptr;
+            uint32_t length = 0;
+            CHECK(blob.body(0, &data, &length));
+            const auto& ex = p->exports()[0];
+            CHECK_EQ(length, uint32_t(ex.serial_size));
+            CHECK(data && !std::memcmp(data, image.data() + ex.serial_offset, length));
+        } else {
+            for (int i = 0; i < 32; ++i) CHECK(!blob.body(0, nullptr, nullptr));
+            CHECK_EQ(attempts, 2u);
+            PackageFile::hooks = {};
+            CHECK(!blob.body(0, nullptr, nullptr));
+            CHECK(blob.body(2, nullptr, nullptr));  // Only the field section failed.
+        }
+    }
+}
+
+TEST(body_blob_stat_without_errno) {
+    TempBlobPackage f("stat", build_instance_fixture(0), blob_pack_id(), false);
+    ResetHooks reset;
+    PackageFile::hooks.stat_file = [](const std::string&, FileVersion&) {
+        errno = 0;
+        return false;
+    };
+    std::string error;
+    CHECK(!PackageFile::open(f.upk(), &error));
+    CHECK(error.find(f.upk()) != std::string::npos);
+    CHECK(error.find("stat failed (errno=0)") != std::string::npos);
+    CHECK_EQ(PackageFile::reserved_for_test(), 0u);
+}
+
+TEST(body_blob_failed_reservation) {
+    TempBlobPackage f("emfile", build_instance_fixture(0), blob_pack_id(), false);
+    ResetHooks reset;
+    PackageFile::hooks.open_file = [](const std::string&) -> std::FILE* {
+        errno = EMFILE;
+        return nullptr;
+    };
+    std::string error;
+    CHECK(!PackageFile::open(f.upk(), &error));
+    CHECK(error.find(f.upk()) != std::string::npos);
+    CHECK_EQ(PackageFile::reserved_for_test(), 0u);
+}
+
+TEST(body_blob_reservation_exception) {
+    TempBlobPackage f("alloc", build_instance_fixture(0), blob_pack_id(), false);
+    ResetHooks reset;
+    PackageFile::hooks.open_file = [](const std::string&) -> std::FILE* { throw std::bad_alloc(); };
+    bool caught = false;
+    try {
+        PackageFile::open(f.upk(), nullptr);
+    } catch (const std::bad_alloc&) {
+        caught = true;
+    }
+    CHECK(caught);
+    CHECK_EQ(PackageFile::reserved_for_test(), 0u);
+}
+
 TEST(body_blob_reopen_size_and_lru) {
     TempBlobPackage f("lru", build_instance_fixture(300000), blob_pack_id(), false);
     std::vector<std::unique_ptr<PackageFile>> readers;
     uint8_t byte;
-    for (unsigned i = 0; i < 16; ++i) {
+    for (unsigned i = 0; i < kStreamLimit; ++i) {
         readers.push_back(PackageFile::open(f.upk(), nullptr));
         CHECK(readers.back() && readers.back()->read(0, &byte, 1));
     }
     CHECK(!PackageFile::open(f.amb(), nullptr));
-    CHECK(PackageFile::counts().live_open_files == 16);
+    CHECK(PackageFile::counts().live_open_files == kStreamLimit);
     CHECK(readers[0]->read(0, &byte, 1));  // a RAM hit must count as a use
     auto next = PackageFile::open(f.upk(), nullptr);
     CHECK(next && PackageFileTest::open(*readers[0]));
@@ -731,14 +871,14 @@ TEST(body_blob_all_slots_pinned) {
     std::vector<std::unique_ptr<PackageFile>> files;
     DiskGate gate;
     std::vector<std::future<bool>> reads;
-    for (unsigned i = 0; i < 16; ++i) {
+    for (unsigned i = 0; i < kStreamLimit; ++i) {
         contexts.push_back(std::make_unique<PackageLoadContext>(names, false));
         files.push_back(PackageFile::open(f.upk(), nullptr, *contexts.back()));
         CHECK(files.back());
         if (!files.back()) { gate.release(); return; }
         reads.push_back(gate.read(*files.back(), image.front()));
     }
-    CHECK(gate.wait(16));
+    CHECK(gate.wait(kStreamLimit));
     std::promise<void> started;
     auto next = std::async(std::launch::async, [&] {
         started.set_value();
@@ -748,8 +888,72 @@ TEST(body_blob_all_slots_pinned) {
     CHECK(next.wait_for(100ms) == std::future_status::timeout);
     gate.release();
     for (auto& read : reads) CHECK(read.get());
-    CHECK(next.wait_for(5s) == std::future_status::ready);
+    const auto status = next.wait_for(5s);
+    CHECK(status == std::future_status::ready);
+    if (status != std::future_status::ready) files.clear();  // rescue missing pin notification
     CHECK(next.get());
-    CHECK(PackageFile::counts().peak_open_files <= 16);
+    CHECK(PackageFile::counts().peak_open_files <= kStreamLimit);
+}
+
+TEST(body_blob_closing_slot_wakes_waiter) {
+    using namespace std::chrono_literals;
+    TempBlobPackage f("closing", build_instance_fixture(1024), blob_pack_id(), false);
+    // Keep every other slot reserved in open_stdio. No victim or pin release
+    // can wake the waiter until the closing stream returns its own slot.
+    DiskGate opening, closing;
+    std::vector<std::future<bool>> pending;
+    for (unsigned i = 1; i < kStreamLimit; ++i) {
+        pending.push_back(std::async(std::launch::async, [&] {
+            NameTable names(false);
+            PackageLoadContext ctx(names, false);
+            DiskGate::current = &opening;
+            PackageFile::hooks.open_file = [](const std::string&) -> std::FILE* {
+                DiskGate::block();
+                errno = EMFILE;
+                return nullptr;
+            };
+            return !PackageFile::open(f.upk(), nullptr, ctx);
+        }));
+    }
+    CHECK(opening.wait(kStreamLimit - 1));
+    auto file = PackageFile::open(f.upk(), nullptr);
+    CHECK(file);
+    if (!file) { opening.release(); return; }
+    std::atomic<bool> closed{false};
+    static thread_local std::atomic<bool>* done;
+    auto close = std::async(std::launch::async, [&] {
+        DiskGate::current = &closing;
+        done = &closed;
+        PackageFile::hooks.close_file = [](std::FILE* stream) {
+            DiskGate::block();
+            *done = std::fclose(stream) == 0;
+        };
+        file.reset();
+    });
+    CHECK(closing.wait(1));
+    CHECK_EQ(PackageFile::reserved_for_test(), kStreamLimit);
+    std::promise<bool> decision;
+    auto result = decision.get_future();
+    static thread_local std::promise<bool>* waiting;
+    auto next = std::async(std::launch::async, [&] {
+        waiting = &decision;
+        PackageFile::hooks.before_wait = [] {
+            if (waiting) waiting->set_value(true);
+            waiting = nullptr;
+        };
+        auto reader = PackageFile::open(f.upk(), nullptr);
+        if (waiting) waiting->set_value(false);
+        return reader && closed.load();
+    });
+    CHECK(result.wait_for(5s) == std::future_status::ready && result.get());
+    closing.release();
+    close.get();
+    const auto status = next.wait_for(2s);
+    CHECK(status == std::future_status::ready);
+    if (status != std::future_status::ready) PackageFile::wake_waiters_for_test();
+    opening.release();
+    for (auto& request : pending) CHECK(request.get());
+    CHECK(next.get());
+    CHECK_EQ(PackageFile::reserved_for_test(), 0u);
 }
 #endif
