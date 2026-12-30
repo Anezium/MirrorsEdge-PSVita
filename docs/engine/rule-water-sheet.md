@@ -60,7 +60,10 @@ The colour pass blends in units of 1/1023 and uses half precision only for encod
 The host test compares quantized framebuffer values on synthetic repeating ramps.
 It cannot measure hardware filtering, derivative precision or mip selection.
 
-The descriptor test runs both binding loops with aliased sampler IDs.
+CTest runs `vita_water_transfer` against the paired Cg and GXP hashes, instruction counts and sampler tables.
+Sheet slots 1 through 4 use GXP units 0 through 3 in both passes. Only colour uses slot 0 (foam) on unit 4.
+The host runs the binding loop with aliased images, checks all 256 storage flag values for ordinary textures
+and checks that the linear distortion field receives no gamma override.
 
 ## Limits and reuse
 

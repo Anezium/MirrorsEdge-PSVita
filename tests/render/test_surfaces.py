@@ -95,7 +95,7 @@ class SurfaceTests(unittest.TestCase):
         limits = {
             "tex_move_lit_v": (13, 0), "tex_move_vc_v": (36, 0),
             "distort_add_v": (9, 0), "distort_add_f": (17, 1),
-            "tex_water_distort_f": (69, 4), "distort_apply_f": (5, 2),
+            "tex_water_distort_f": (37, 4), "distort_apply_f": (5, 2),
             "tex_mirror_f": (51, 3), "tex_reflection_v": (32, 0),
             "tex_reflection_f": (32, 3), "tex_reflection_fresnel_f": (41, 3),
             "tex_reflection_srgb_f": (40, 3), "tex_reflection_srgb_fresnel_f": (49, 3),

@@ -1014,6 +1014,7 @@ else()
     add_test(NAME cooked_revision COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/tool/test_cooked_revision.py")
     add_test(NAME vita_file_modes COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/tool/test_vita_file_modes.py")
     add_test(NAME vita_shader_stages COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_shader_stages.py")
+    add_test(NAME vita_water_transfer COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/tool/test_water_transfer.py")
   endif()
   # The oracle is a Python host tool and has no engine or packaging inputs.
   add_executable(amr_ui_replay src/host/amr_ui_replay.cpp)

@@ -40,7 +40,7 @@ class ShaderStages(unittest.TestCase):
         cost = inspect(SHADERS / "tex_water_f.gxp")
         self.assertEqual(cost["explicit_smp_instructions"], 0)
         self.assertEqual(cost["nondependent_texture_reads"], 5)  # foam twice
-        self.assertLessEqual(cost["primary_instructions"], 99)
+        self.assertLessEqual(cost["primary_instructions"], 49)
         data = (SHADERS / "tex_water_f.gxp").read_bytes()
         varyings = 44 + struct.unpack_from("<I", data, 44)[0]
         self.assertEqual(struct.unpack_from("<H", data, varyings + 14)[0], 6)
