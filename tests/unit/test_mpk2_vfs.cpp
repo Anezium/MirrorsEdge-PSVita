@@ -53,6 +53,15 @@ TEST(mpk2_vfs_automatic_mount_lifetime) {
         pack(t.root / archive, {t.src, {}, partition});
         fs::remove(t.src / name);
     };
+    auto next_fd = [&]() {
+        FILE* file = std::fopen((t.dir / "probe").string().c_str(), "wb");
+        if (!file) throw std::runtime_error("descriptor probe");
+        const int fd = fileno(file);
+        std::fclose(file);
+        return fd;
+    };
+    const int initial = next_fd();
+    int peak = initial;
     make("common.mpk2", "base", Common);
     make("lang.mpk2", "voice", Language);
     make("sp02.mpk2", "chapter", Chapter);
@@ -68,10 +77,14 @@ TEST(mpk2_vfs_automatic_mount_lifetime) {
         {
             amr::vita::ChapterMount chapter(root, amr::MeChapter::SP02);
             CHECK(exists(root + "/sp02/chapter"));
+            peak = std::max(peak, next_fd());
         }
         CHECK(!exists(root + "/sp02/chapter"));
     }
     CHECK(!exists(root + "/base"));
+    const int after = next_fd();
+    std::printf("mount fds initial=%d peak=%d after=%d cycles=32\n", initial, peak, after);
+    CHECK(peak > initial && peak - initial <= 8 && after == initial);
     save(t.root / "loose_files.flag", {});
     amr::vita::BaseMount loose(root);
     CHECK(!exists(root + "/base"));
@@ -354,6 +367,52 @@ TEST(mpk2_vfs_compressed_run) {
     CHECK_EQ(mpk2_physical_reads() - before, 2u);
     CHECK(file && file->read_at(5, got.data(), got.size() - 9));
     CHECK(!std::memcmp(src.data() + 5, got.data(), got.size() - 9));
+}
+
+TEST(mpk2_vfs_hot_file_refuses_cold_frame) {
+    Fixture t;
+    save(t.src / "a.ini", Bytes(blockSize, 0x55));
+    Options options{t.src, {}, Common, true};
+    options.zstdCold = true;
+    pack(t.archive, options);
+    CHECK_EQ(verify(t.archive).units[Zstd], 1u);
+    std::ifstream in(t.archive, std::ios::binary);
+    Bytes b(std::istreambuf_iterator<char>(in), {});
+    std::memcpy(&b[size_t(u64(&b[24]))], "a.bin", 5);
+    seal(b);
+    auto bad = t.dir / "hot";
+    save(bad, b);
+    CHECK(t.mount(bad));
+    auto f = File::open(t.name("a.bin"));
+    uint8_t byte = 0;
+    CHECK(f && !f->read_at(0, &byte, 1) && errno == EIO);
+}
+
+TEST(mpk2_vfs_cache_invalidation) {
+    Fixture t;
+    Bytes data(4 * blockSize, 0x3c);
+    std::mt19937 rng(4831);
+    for (size_t i = blockSize; i < 3 * blockSize; ++i) data[i] = uint8_t(rng());
+    save(t.src / "data", data);
+    pack(t.archive, {t.src, {}, Common, true});
+    std::ifstream in(t.archive, std::ios::binary);
+    Bytes b(std::istreambuf_iterator<char>(in), {});
+    const auto ext = size_t(u64(&b[24])) + fileSize + 4 * refSize;
+    b[size_t(u64(&b[ext + 3 * extentSize]))] ^= 0x40;
+    const auto bad = t.dir / "bad";
+    save(bad, b);
+    CHECK(t.mount(bad));
+    auto f = File::open(t.name("data"));
+    Bytes got(2 * blockSize);
+    CHECK(f && f->read_at(0, got.data(), 1) && got[0] == 0x3c);
+    CHECK(f && f->read_at(blockSize, got.data(), got.size()));
+    auto reads = mpk2_physical_reads();
+    CHECK(f && f->read_at(0, got.data(), 1) && got[0] == 0x3c);
+    CHECK_EQ(mpk2_physical_reads() - reads, 1u);
+    CHECK(f && !f->read_at(3 * blockSize, got.data(), 1));
+    reads = mpk2_physical_reads();
+    CHECK(f && f->read_at(0, got.data(), 1) && got[0] == 0x3c);
+    CHECK_EQ(mpk2_physical_reads() - reads, 1u);
 }
 
 TEST(mpk2_vfs_rejects_compressed_bank) {

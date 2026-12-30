@@ -22,6 +22,12 @@ void print(const Stats& s) {
 }
 } // namespace
 int main(int argc, char** argv) try {
+#ifdef ME_PACK_BUILD_REVISION
+    if (argc == 2 && std::string(argv[1]) == "--revision") {
+        std::cout << ME_PACK_BUILD_REVISION << '\n';
+        return 0;
+    }
+#endif
     if (argc < 3) return usage();
     std::string mode = argv[1];
     Options options;
@@ -55,6 +61,7 @@ int main(int argc, char** argv) try {
         pack(argv[3], options);
     } else if (mode == "--verify" &&
                (argc == 3 || argc == 4 || (argc == 6 && std::string(argv[4]) == "--list" && argv[5][0]))) {
+        if (argc >= 4 && std::string(argv[3]) == "--no-vsc-split") return usage();
         if (argc >= 4) options.root = argv[3];
         if (argc == 6) options.list = argv[5];
         print(verify(argv[2], options));

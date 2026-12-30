@@ -28,6 +28,7 @@ EXCLUDED = {
     "tools/me_cook_audio.cpp", "tools/me_cook_captions.cpp", "tools/me_cook_films.py",
     "tools/me_cook_loading_film.cpp", "tools/me_cook_menus.cpp", "tools/me_cook_particles.cpp",
     "tools/me_cook_ui.cpp", "tools/me_flare_cook.h",
+    "tools/v006_witness_audit.py",
     # Drivers, probes and reports. The invoked serializers are tracked separately.
     "src/host/amr_collision.cpp", "tools/bsp_judge/alc_cases.cpp",
     "tools/console/compare_console_cooks.py", "tools/cook_check/cook_check.py",
@@ -65,6 +66,8 @@ COOKERS = {
 
 # Exact paths only. Still descend through these files to check their includes.
 INCLUDE_EXCEPTIONS = {
+    # Host-only read telemetry never changes serialized bytes.
+    "src/core/read_witness.h",
     # Has a separate digest derived from this one (AMR_NATIVE_RETENTION_REVISION).
     "src/host/amr_native_retention_cook.cpp",
     # Character meshes, cast lists, skinning and visibility. The mixed character

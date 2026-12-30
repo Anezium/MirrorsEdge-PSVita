@@ -240,10 +240,10 @@ set(AMR_CACHE_INPUTS
   src/core/mesh.cpp
   src/core/mesh.h
   src/core/mpk2_format.h
-  src/core/mpk2_vfs_codec.cpp
-  src/core/mpk2_vfs_codec.h
   src/core/mpk2_vfs.cpp
   src/core/mpk2_vfs.h
+  src/core/mpk2_vfs_codec.cpp
+  src/core/mpk2_vfs_codec.h
   src/core/name_block.h
   src/core/names.h
   src/core/native_retention.cpp
@@ -1507,6 +1507,12 @@ else()
   endif()
   add_executable(me_pack_v2 tools/me_pack_v2.cpp)
   target_link_libraries(me_pack_v2 PRIVATE me_mpk2)
+  target_compile_definitions(me_pack_v2 PRIVATE ME_PACK_BUILD_REVISION="${AMR_COLLISION_REVISION}")
+  if(APPLE AND ME_SETUP_MACOS)
+    foreach(target amr_codecs me_mpk2 me_pack_v2)
+      target_compile_options(${target} PRIVATE -fno-fast-math -ffp-contract=off -ffp-exception-behavior=strict)
+    endforeach()
+  endif()
   add_executable(mpk2_tests tests/unit/test_main.cpp tests/unit/test_mpk2_dedup.cpp)
   target_link_libraries(mpk2_tests PRIVATE me_mpk2)
   if(AMR_TEST_SWITCHES)
@@ -1520,13 +1526,19 @@ else()
       target_compile_definitions(mpk2_vfs_tests PRIVATE ME_READ_WITNESS)
     endif()
     add_test(NAME mpk2_vfs_tests COMMAND mpk2_vfs_tests --no-skip)
+    add_executable(mpk2_client_tests tests/unit/test_main.cpp tests/unit/test_mpk2_clients.cpp)
+    target_link_libraries(mpk2_client_tests PRIVATE amr_core me_mpk2)
+    add_test(NAME mpk2_client_tests COMMAND mpk2_client_tests --no-skip)
+    target_sources(amr_unit_tests PRIVATE tests/unit/test_mpk2_clients.cpp)
     target_sources(amr_unit_tests PRIVATE tests/unit/test_mpk2_vfs.cpp)
     add_test(NAME mpk2_vfs_grouped COMMAND amr_unit_tests --no-skip mpk2_vfs_)
   endif()
   add_test(NAME mpk2_tests COMMAND mpk2_tests --no-skip)
   add_test(NAME mpk2_empty_pack_list COMMAND me_pack_v2 --pack missing-root unused --list "")
   add_test(NAME mpk2_empty_verify_list COMMAND me_pack_v2 --verify missing-pack missing-root --list "")
-  set_tests_properties(mpk2_empty_pack_list mpk2_empty_verify_list PROPERTIES
+  add_test(NAME mpk2_duplicate_vsc_mode COMMAND me_pack_v2 --pack missing-root unused --no-vsc-split --no-vsc-split)
+  add_test(NAME mpk2_verify_vsc_mode COMMAND me_pack_v2 --verify missing-pack --no-vsc-split)
+  set_tests_properties(mpk2_duplicate_vsc_mode mpk2_verify_vsc_mode mpk2_empty_pack_list mpk2_empty_verify_list PROPERTIES
     PASS_REGULAR_EXPRESSION "me_pack_v2 --pack ROOT NEW_ARCHIVE")
   target_sources(amr_unit_tests PRIVATE tests/unit/test_mpk2_dedup.cpp)
   target_link_libraries(amr_unit_tests me_mpk2)
