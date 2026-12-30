@@ -367,6 +367,9 @@ set(AMR_CACHE_INPUTS
   tools/me_waves_material.h
   tools/me_wire_mesh.h
   tools/me_worn_materials.h
+  tools/mpk2.cpp
+  tools/mpk2.h
+  tools/mpk2_units.h
   tools/packed_image.h
   tools/scene_chunk_cook.h
   tools/scene_lod_build.cpp
