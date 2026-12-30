@@ -83,6 +83,16 @@ class Delivery(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete chapter delivery"):
             self.verify([line for line in self.lines if "Map.alc" not in line])
 
+    def test_copied_scene(self):
+        path = self.stage / "E0/scene/Map.vsc"
+        path.parent.mkdir()
+        path.write_bytes(b"scene")
+        self.files["sp02/E0/scene/Map.vsc"] = digest(b"scene")
+        self.verify()
+        path.write_bytes(b"Scene")
+        with self.assertRaisesRegex(ValueError, "delivery mismatch"):
+            self.verify()
+
     def test_base(self):
         with self.assertRaisesRegex(ValueError, "unexpected stripped chapter"):
             self.verify(chapter="sp00")

@@ -88,6 +88,17 @@ def verify_delivery(root, chapter, files, inventory, source):
             raise ValueError("delivery mismatch " + name)
     if sources or expected:
         raise ValueError("incomplete delivery inventory")
+    copied = {name[len(chapter)+1:]: sha for name, sha in files.items()
+              if name.startswith(chapter + "/") and not covered(Path(name))}
+    for path in root.rglob("*"):
+        if path.is_symlink():
+            raise ValueError("unexpected link " + str(path))
+        if path.is_file() and not covered(path):
+            name = path.relative_to(root).as_posix()
+            if copied.pop(name, None) != digest(path):
+                raise ValueError("delivery mismatch " + name)
+    if copied:
+        raise ValueError("incomplete copied files")
 
 
 def prepare(work, out, config):
