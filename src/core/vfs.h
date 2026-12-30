@@ -83,6 +83,9 @@ private:
     std::shared_ptr<Archive> archive_;
     MpkPayload payload_{};
     uint64_t cursor_ = 0;
+#if defined(ME_READ_WITNESS) && !defined(__vita__)
+    std::string witness_path_;
+#endif
 };
 
 // Adapters for existing parsers. Text is bounded, bulk assets stay seekable.

@@ -1,3 +1,4 @@
+#include "core/read_witness.h"
 #include "core/vfs.h"
 #include "vita/level_pack.h"
 #include "core/cache_hash.h"
@@ -28,7 +29,7 @@ uint64_t Directory::checksum() const {
 bool Directory::open(const std::string& path, std::string& error) {
     auto close = [](FILE* f) { std::fclose(f); };
     std::unique_ptr<FILE, decltype(close)> f(amr::vfs::open_stdio(path.c_str()), close);
-    if (!f || std::fread(&header, sizeof header, 1, f.get()) != 1 ||
+    if (!f || ME_WITNESS_FREAD("level_pack", &header, sizeof header, 1, f.get()) != 1 ||
         header.magic != Header{}.magic || (header.version != '1' && header.version != '2' && header.version != '3') ||
         !header.levels || header.levels > 4096 ||
         header.images > 16384 || header.refs > 262144 || header.bytes > INT32_MAX ||
@@ -39,12 +40,12 @@ bool Directory::open(const std::string& path, std::string& error) {
     }
     auto read = [&](auto& a, size_t count) {
         a.resize(count);
-        return !count || std::fread(a.data(), sizeof(a[0]), count, f.get()) == count;
+        return !count || ME_WITNESS_FREAD("level_pack", a.data(), sizeof(a[0]), count, f.get()) == count;
     };
     sources.clear();
     uint32_t zones = 0;
     if (!read(levels, header.levels) || !read(images, header.images) || !read(refs, header.refs) ||
-        (header.version == '3' && (std::fread(&zones, 4, 1, f.get()) != 1 ||
+        (header.version == '3' && (ME_WITNESS_FREAD("level_pack", &zones, 4, 1, f.get()) != 1 ||
                                    !zones || zones > 256 || !read(sources, zones))) ||
         header.checksum != checksum()) {
         error = "bad level directory";
@@ -55,6 +56,7 @@ bool Directory::open(const std::string& path, std::string& error) {
 
 bool Directory::matches(const std::string& stage, const std::string& map, size_t zones,
                         std::string& error, bool full) const {
+    ME_WITNESS_SCOPE("level_pack.sources");
     if (sources.empty() || sources.size() != zones) {
         error = "level pack requires matching VLP3 cook";
         return false;
@@ -65,7 +67,7 @@ bool Directory::matches(const std::string& stage, const std::string& map, size_t
         auto read = [](const std::string& path, void* data, size_t bytes) {
             FILE* f = amr::vfs::open_stdio(path.c_str());
             if (!f) return false;
-            const bool ok = !bytes || std::fread(data, 1, bytes, f) == bytes;
+            const bool ok = !bytes || ME_WITNESS_FREAD("level_pack", data, 1, bytes, f) == bytes;
             std::fclose(f);
             return ok;
         };

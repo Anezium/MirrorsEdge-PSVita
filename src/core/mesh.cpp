@@ -1,5 +1,6 @@
 // Render geometry decoders: UStaticMesh LOD0 and UModel BSP. See mesh.h for
 // the serialised layouts and docs/SCENE.md for the inventory and figures.
+#include "core/read_witness.h"
 #include "core/mesh.h"
 
 #include <algorithm>
@@ -384,6 +385,7 @@ bool me_tail(Object& object, bool component, std::vector<uint8_t>& bytes, Reader
              std::string* error, int32_t* lightmap_channel = nullptr) {
     auto& pkg = *object.package;
     const auto index = size_t(object.export_index);
+    ME_WITNESS_SCOPE("mesh.me_tail");
     if (!pkg.read_native_export(index, bytes, error)) return false;
     r = Reader(bytes.data(), bytes.size(), false);
     if (pkg.summary().has_state_frame(object.flags)) {

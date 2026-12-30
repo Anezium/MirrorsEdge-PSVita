@@ -1,6 +1,7 @@
 // Animation decoder: see anim.h for the layout and docs/SKELETAL.md for the
 // inventory. The native field layout follows UE Viewer's UAnimSequence decoder
 // (MIT, Unreal/UnrealMesh/UnAnim3.cpp) for package version 690.
+#include "core/read_witness.h"
 #include "core/anim.h"
 
 #include <algorithm>
@@ -158,6 +159,7 @@ static bool find_tail(const Package& pkg, const ExportEntry& ex, NameTable& tabl
 // Without a limit the read uses up the kept bytes of the export.
 static bool read_body(const Package& pkg, size_t export_index, CookedBody* out, NameTable& table,
                       std::optional<size_t> limit = {}) {
+    ME_WITNESS_SCOPE("anim.read_body");
     out->ok = false;
     out->owned.clear();
     out->data = nullptr;
@@ -295,6 +297,7 @@ size_t Package::native_start(size_t index, const std::vector<uint8_t>& body) con
 }
 
 size_t Package::stage_native_assets(size_t budget, StageMisses* skipped) {
+    ME_WITNESS_SCOPE("anim.stage");
     if (released_ || staged_assets_) return 0;
     auto staged = std::make_unique<StagedAssets>();
     NativeExportEncoder encoder;

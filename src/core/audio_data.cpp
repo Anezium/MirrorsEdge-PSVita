@@ -1,3 +1,4 @@
+#include "core/read_witness.h"
 #include "core/vfs.h"
 // Audio data model: SoundNodeWave cooked payloads, SoundCue graphs and the
 // first level's audio inventory. See audio_data.h for the format notes.
@@ -257,6 +258,7 @@ const char* audio_codec_name(AudioCodec c) {
 
 static bool read_audio_body(const Package& pkg, int32_t export_index, std::vector<uint8_t>& body,
                             size_t* tail, std::string* error) {
+    ME_WITNESS_SCOPE("audio_data.export");
     auto fail = [&](const std::string& why) {
         if (error) *error = why;
         return false;
@@ -1723,6 +1725,7 @@ struct AudioBank::Stream {
     }
     int64_t size() const { return file->size(); }
     bool read(uint8_t* data, uint32_t n, uint32_t at) const {
+        ME_WITNESS_SCOPE("audio_data.bank");
         return file->read_at(at,data,n);
     }
 };

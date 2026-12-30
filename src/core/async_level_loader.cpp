@@ -1,3 +1,4 @@
+#include "core/read_witness.h"
 #include "core/vfs.h"
 #include "core/native_thread.h"
 #include "engine_clock.h"
@@ -392,6 +393,7 @@ struct AsyncLevelLoader::Impl {
         result.geometry=std::move(g);result.key=std::move(key);result.prepare_us=clock_us()-begin;
     }
     void loop() {
+        ME_WITNESS(witness::role("level"));
         detmath::configure_fp();
         for(;;) {
             wake.wait();if(stop.load(std::memory_order_acquire))break;

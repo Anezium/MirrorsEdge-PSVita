@@ -61,6 +61,7 @@ endif()
 
 # Host only: every load and store reports to tools/me_cache_model.cpp. Build only me_auto_player with it.
 option(ME_CACHE_MODEL "Count the data cache misses of the console on a route" OFF)
+option(ME_READ_WITNESS "Compile host-only read telemetry (set ME_READ_WITNESS to a new trace path)" OFF)
 if(ME_CACHE_MODEL)
   add_compile_definitions(ME_CACHE_MODEL=1)
   add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fsanitize-coverage=func,inline-8bit-counters,trace-loads,trace-stores>)
@@ -446,6 +447,10 @@ target_sources(amr_core PRIVATE src/core/me_ladder.cpp src/core/crowd.cpp)
 target_sources(amr_core PRIVATE src/core/me_swing.cpp src/core/me_zipline.cpp)
 if(NOT AMR_VITA)
   target_sources(amr_core PRIVATE src/core/script_profile.cpp)
+  if(ME_READ_WITNESS)
+    target_sources(amr_core PRIVATE src/core/read_witness.cpp)
+    target_compile_definitions(amr_core PUBLIC ME_READ_WITNESS)
+  endif()
 endif()
 target_include_directories(amr_core PUBLIC src)
 if(NOT AMR_VITA)
@@ -894,6 +899,7 @@ else()
   add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_name_block.cpp tests/unit/test_bsp_check.cpp tests/unit/test_hull_check.cpp tests/unit/test_cylinder_check.cpp tests/unit/test_find_spot.cpp tests/unit/test_particle_read.cpp tests/unit/test_octree_order.cpp tests/unit/test_lock_retry.cpp tests/unit/test_package.cpp
     tests/unit/test_upk_stripper.cpp
     tests/unit/test_mepak_vfs.cpp
+    tests/unit/test_read_witness.cpp
     tests/unit/test_props.cpp tests/unit/test_vm.cpp tests/unit/test_natives_core.cpp
     tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_ui_data.cpp tests/unit/test_me_language.cpp
     tests/unit/test_ui_draw_batches.cpp tests/unit/test_save_sign.cpp tests/unit/test_game.cpp

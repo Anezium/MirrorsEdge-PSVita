@@ -1,3 +1,4 @@
+#include "core/read_witness.h"
 #include "vfs.h"
 #include "body_blob.h"
 #include "cache_hash.h"
@@ -151,6 +152,7 @@ struct Archive : Index {
             if (got < 0 && errno == EINTR) continue;
 #endif
             if (got <= 0 || size_t(got) > n) return false;
+            ME_WITNESS(witness::physical(path, at, size_t(got)));
             p += got;
             at += got;
             n -= got;
@@ -482,6 +484,7 @@ std::unique_ptr<File> File::open_packed(const std::string& path) {
     auto f = std::unique_ptr<File>(new File);
     f->archive_ = std::move(archive);
     f->payload_ = payload;
+    ME_WITNESS(f->witness_path_ = path);
     return f;
 }
 std::unique_ptr<File> File::open(const std::string& path, std::string* error) {
@@ -519,6 +522,14 @@ size_t File::read(void* dst, size_t n) {
 }
 bool File::read_at(uint64_t at, void* dst, size_t n) const {
     if (at > size() || n > size()-at || (!dst && n)) return false;
+    ME_WITNESS(witness::event("vfs", archive_->generation ? witness_path_ : archive_->path,
+                              archive_->generation ? "mpk1" : "loose", at, n, "vfs"));
+#ifdef ME_WITNESS_ACTIVE
+    if (archive_->generation && !payload_.codec) {
+        witness::Extent extent(witness_path_, at, n);
+        return archive_->read(payload_.offset+at,dst,n);
+    }
+#endif
     if (!payload_.codec) return archive_->read(payload_.offset+at,dst,n);
     auto& scratch = archive_->pool->slots;
     std::unique_lock<std::mutex> lock(scratch[0].lock,std::try_to_lock);
@@ -528,6 +539,9 @@ bool File::read_at(uint64_t at, void* dst, size_t n) const {
         const auto block = uint32_t(at/block_size);
         const size_t skip = at%block_size;
         const auto raw = size_t(std::min<uint64_t>(block_size,size()-at+skip));
+#ifdef ME_WITNESS_ACTIVE
+        witness::Extent extent(witness_path_, at - skip, raw);
+#endif
         const auto* data = cache.decode(*archive_,payload_.first+block,raw);
         if (!data) return false;
         const size_t take = std::min(n,raw-skip);
@@ -561,7 +575,11 @@ ssize_t read_file(void* cookie, char* dst, size_t n) {
 
 FILE* open_stdio(const std::string& path) {
     auto f = File::open_packed(path);
-    if (!f) return std::fopen(path.c_str(),"rb");
+    if (!f) {
+        auto* stream = std::fopen(path.c_str(),"rb");
+        ME_WITNESS(witness::opened(stream, path, false));
+        return stream;
+    }
 #if defined(__APPLE__) || defined(__vita__)
     auto seek = [](void* c, fpos_t off, int whence) -> fpos_t { return seek_file(c,off,whence); };
     auto* stream = funopen(f.get(),read_file,nullptr,seek,close_file);
@@ -573,6 +591,7 @@ FILE* open_stdio(const std::string& path) {
     auto* stream = fopencookie(f.get(),"rb",{read_file,nullptr,seek,close_file});
 #endif
     if (stream) f.release();
+    ME_WITNESS(witness::opened(stream, path, true));
     return stream;
 }
 std::istringstream input(const std::string& path, std::ios::openmode) {

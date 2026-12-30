@@ -1,3 +1,4 @@
+#include "core/read_witness.h"
 #include "core/vfs.h"
 #include "native_retention.h"
 
@@ -48,7 +49,7 @@ std::string read_pack_stamp(const std::string& path) {
     std::FILE* f = amr::vfs::open_stdio(path.c_str());
     if (!f) return std::string();
     char buf[66];
-    const size_t got = std::fread(buf, 1, sizeof buf, f);
+    const size_t got = ME_WITNESS_FREAD("native_retention", buf, 1, sizeof buf, f);
     std::fclose(f);
     if (got != 65 || buf[64] != '\n') return std::string();
     const std::string id(buf, 64);
@@ -72,7 +73,7 @@ NativeRetention::Open NativeRetention::open(const std::string& path,
     if (length < long(8 + kRevisionSize + kHashSize) || length > long(kMaxImage) ||
         std::fseek(f.get(), 0, SEEK_SET)) return fail("invalid image size");
     std::vector<uint8_t> bytes(static_cast<size_t>(length));
-    if (std::fread(bytes.data(), 1, bytes.size(), f.get()) != bytes.size())
+    if (ME_WITNESS_FREAD("native_retention", bytes.data(), 1, bytes.size(), f.get()) != bytes.size())
         return fail("truncated read");
     Sha256 hash;
     hash.update(bytes.data(), bytes.size() - kHashSize);

@@ -1,3 +1,4 @@
+#include "core/read_witness.h"
 #include "core/native_thread.h"
 #include "engine_clock.h"
 #include "core/thread_layout.h"
@@ -194,6 +195,7 @@ struct AsyncPackageLoader::Impl {
         }
     }
     void loop() {
+        ME_WITNESS(witness::role("package"));
         detmath::configure_fp();
         for (;;) {
             wake.wait(); if (stop.load(std::memory_order_acquire)) break;

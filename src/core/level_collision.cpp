@@ -1,3 +1,4 @@
+#include "core/read_witness.h"
 #include "core/vfs.h"
 #include "component_time.h"
 #include "octree_order.h"
@@ -46,7 +47,7 @@ bool anyray_slow = std::getenv("ME_ANYRAY_SLOW") != nullptr;
 namespace {
 size_t collision_read(void* data, size_t size, size_t count, FILE* file) {
     ArrivalZone read(ArrivalPhase::Read);
-    const auto got = std::fread(data, size, count, file);
+    const auto got = ME_WITNESS_FREAD("level_collision", data, size, count, file);
     arrival_read(size * got);
     return got;
 }
@@ -114,6 +115,7 @@ namespace {
 // (including its GUID), interior and tail. This detects a mismatched install,
 // not arbitrary edits outside the samples. Use alc3.strict for a full audit.
 bool fingerprint(const std::string& path, uint64_t size, std::string& result, uint64_t& bytes) {
+    ME_WITNESS_SCOPE("level_collision.sample");
     std::unique_ptr<FILE, decltype(&std::fclose)> f(amr::vfs::open_stdio(path.c_str()), std::fclose);
     if (!f || !size || size > INT32_MAX) return false;
     Sha256 sha;
@@ -154,10 +156,10 @@ bool LevelCollisionSourceHashes::open_samples(const std::string& path, std::stri
     // Legacy files start with a hexadecimal fingerprint. Never trust a
     // matching header alone. Check every row against the compiled revision.
     std::string signing_revision;
-    const int first = std::fgetc(f.get());
+    const int first = ME_WITNESS_GET("level_collision", f.get());
     if (first == '@') {
         char header[65];
-        if (std::fread(header, 1, sizeof header, f.get()) != sizeof header || header[64] != '\n')
+        if (ME_WITNESS_FREAD("level_collision", header, 1, sizeof header, f.get()) != sizeof header || header[64] != '\n')
             return false;
         const std::string found(header, 64);
         if (!hex_text(found)) return false;
@@ -168,7 +170,7 @@ bool LevelCollisionSourceHashes::open_samples(const std::string& path, std::stri
     decltype(samples_) parsed;
     char record[193];
     for (unsigned i = 0; i <= 1024; ++i) {
-        const size_t n = std::fread(record, 1, sizeof record, f.get());
+        const size_t n = ME_WITNESS_FREAD("level_collision", record, 1, sizeof record, f.get());
         if (!n && std::feof(f.get()) && !std::ferror(f.get()) && !parsed.empty()) {
             samples_ = std::move(parsed);
             return true;
@@ -216,7 +218,7 @@ std::string LevelCollisionSourceHashes::open_me_zones(const std::vector<std::str
             const auto body = dir + "/plain/Core.amb";
             std::unique_ptr<FILE, decltype(&std::fclose)> f(amr::vfs::open_stdio(body.c_str()), std::fclose);
             char header[blobfmt::kOffPackId];
-            if (f && std::fread(header, 1, sizeof header, f.get()) == sizeof header &&
+            if (f && ME_WITNESS_FREAD("level_collision", header, 1, sizeof header, f.get()) == sizeof header &&
                 !std::memcmp(header, "AMB1", 4)) {
                 const std::string revision(header + blobfmt::kOffRevision, 64);
                 if (hex_text(revision)) found = revision + " (Core.amb)";
@@ -283,6 +285,7 @@ struct LevelCollisionWalk::SourceRead {
 bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, Sha256Digest* digest,
                                       LevelCollisionIdentity::Cost& cost, bool config, bool allow_pipeline,
                                       LevelCollisionWalk* walk, uint64_t deadline) {
+    ME_WITNESS_SCOPE("level_collision.hash");
     auto& io = config ? cost.config_io_us : cost.package_io_us;
     auto& cpu = config ? cost.config_sha_us : cost.package_sha_us;
     auto& bytes = config ? cost.config_bytes : cost.package_bytes;
@@ -403,7 +406,7 @@ bool LevelCollisionSourceHashes::open_receipt(const std::string& path, const std
     const long length=std::ftell(f.get());
     if (length<=0 || size_t(length)>limit || std::fseek(f.get(),0,SEEK_SET)) return false;
     std::string blob(size_t(length),'\0');
-    if (std::fread(blob.data(),1,blob.size(),f.get())!=blob.size()) return false;
+    if (ME_WITNESS_FREAD("level_collision", blob.data(),1,blob.size(),f.get())!=blob.size()) return false;
     if (blob=="AMR-ALC-SOURCE-SEED-1\n") {
         receipt_path_=path; pack_=pack; return true;
     }
@@ -772,7 +775,7 @@ bool PrivateCollision::prepare(const std::string& file, size_t& budget) {
         if (collision_read(data.get() + i, 1, n, f.get()) != n) return false;
         i += n;
     }
-    if (std::fgetc(f.get()) != EOF || std::ferror(f.get())) return false;
+    if (ME_WITNESS_GET("level_collision", f.get()) != EOF || std::ferror(f.get())) return false;
     key.assign(data.get() + sizeof h, data.get() + sizeof h + keys);
     auto image = std::make_unique<CollisionGeometry>();
     std::string error;
@@ -902,7 +905,7 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
             clear();
             return false;
         }
-        if (in_parts && (taken != total || (f && std::fgetc(f.get()) != EOF))) return fail("file size");
+        if (in_parts && (taken != total || (f && ME_WITNESS_GET("level_collision", f.get()) != EOF))) return fail("file size");
     } catch (const std::bad_alloc&) {
         return fail("allocation failed");
     }
