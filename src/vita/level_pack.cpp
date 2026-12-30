@@ -27,8 +27,8 @@ uint64_t Directory::checksum() const {
 }
 
 bool Directory::open(const std::string& path, std::string& error) {
-    auto close = [](FILE* f) { std::fclose(f); };
-    std::unique_ptr<FILE, decltype(close)> f(amr::vfs::open_stdio(path.c_str()), close);
+    auto close = [](FILE* f) { ME_WITNESS_FCLOSE(f); };
+    std::unique_ptr<FILE, decltype(close)> f(ME_WITNESS_OPEN(path.c_str()), close);
     if (!f || ME_WITNESS_FREAD("level_pack", &header, sizeof header, 1, f.get()) != 1 ||
         header.magic != Header{}.magic || (header.version != '1' && header.version != '2' && header.version != '3') ||
         !header.levels || header.levels > 4096 ||
@@ -65,10 +65,10 @@ bool Directory::matches(const std::string& stage, const std::string& map, size_t
         const std::string zone = stage + "/E" + std::to_string(i);
         const auto vsc = zone + "/scene/" + map + ".vsc";
         auto read = [](const std::string& path, void* data, size_t bytes) {
-            FILE* f = amr::vfs::open_stdio(path.c_str());
+            FILE* f = ME_WITNESS_OPEN(path.c_str());
             if (!f) return false;
             const bool ok = !bytes || ME_WITNESS_FREAD("level_pack", data, 1, bytes, f) == bytes;
-            std::fclose(f);
+            ME_WITNESS_FCLOSE(f);
             return ok;
         };
         // A partial install can omit an entire restore. Compare the source

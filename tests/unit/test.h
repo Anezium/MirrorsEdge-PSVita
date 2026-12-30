@@ -17,6 +17,9 @@ struct Case {
 
 std::vector<Case>& registry();
 extern int g_failures;
+#if defined(ME_READ_WITNESS) && !defined(__vita__)
+extern const char* executable;
+#endif
 // Incremented by every CHECK, including those on worker threads. A case that
 // returns without evaluating one has verified nothing.
 extern std::atomic<unsigned long long> g_checks;

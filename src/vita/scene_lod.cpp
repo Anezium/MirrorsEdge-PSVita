@@ -88,7 +88,7 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
     ME_WITNESS_SCOPE("scene_lod");
     constexpr size_t kReadBytes = 256 * 1024;
     std::vector<char> buffer(kReadBytes); // File closes before its backing buffer.
-    struct FileClose { FILE* f=nullptr; ~FileClose(){ if(f) std::fclose(f); } } fc{amr::vfs::open_stdio(path.c_str())};
+    struct FileClose { FILE* f=nullptr; ~FileClose(){ if(f) ME_WITNESS_FCLOSE(f); } } fc{ME_WITNESS_OPEN(path.c_str())};
     if(!fc.f)return fail(error,"lod 1 requires a VSL sidecar");
     std::setvbuf(fc.f,buffer.data(),_IOFBF,buffer.size());
     if(std::fseek(fc.f,0,SEEK_END))return fail(error,"cannot seek sidecar");
@@ -156,7 +156,7 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
     if (!(relative ? read_words(s.relative, ni) : read_words(s.indices, ni))) return fail(error,"truncated indices");
     for (auto v : s.indices)
         if (v >= scene.vertices.size()) return fail(error,"LOD index invalid");
-    std::fclose(fc.f);fc.f=nullptr;
+    ME_WITNESS_FCLOSE(fc.f);fc.f=nullptr;
     chunk.clear();chunk.shrink_to_fit();
     for (size_t d = 0; d < scene.draws.size(); ++d)
         if (counts[d] != scene.draws[d].index_count) return fail(error,"LOD0 source coverage mismatch");

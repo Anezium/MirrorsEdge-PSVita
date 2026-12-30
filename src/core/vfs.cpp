@@ -144,6 +144,10 @@ struct Archive : Index {
     }
     bool read(uint64_t at, void* dst, size_t n) const {
         auto* p = static_cast<uint8_t*>(dst);
+#ifdef ME_WITNESS_ACTIVE
+        // A compressed block has a logical extent only once the fill completes.
+        const auto start = at;
+#endif
         while (n) {
 #ifdef __vita__
             const auto got = sceIoPread(fd,p,n,at);
@@ -151,12 +155,15 @@ struct Archive : Index {
             const auto got = pread(fd,p,n,at);
             if (got < 0 && errno == EINTR) continue;
 #endif
-            if (got <= 0 || size_t(got) > n) return false;
-            ME_WITNESS(witness::physical(path, at, size_t(got)));
+            if (got <= 0 || size_t(got) > n) {
+                ME_WITNESS(if (at != start) witness::incomplete_read());
+                return false;
+            }
             p += got;
             at += got;
             n -= got;
         }
+        ME_WITNESS(witness::physical(path, start, size_t(at - start)));
         return true;
     }
     bool load() {
@@ -573,11 +580,15 @@ ssize_t read_file(void* cookie, char* dst, size_t n) {
 }
 } // namespace
 
+#ifdef ME_WITNESS_ACTIVE
+FILE* open_stdio(const std::string& path, bool track) {
+#else
 FILE* open_stdio(const std::string& path) {
+#endif
     auto f = File::open_packed(path);
     if (!f) {
         auto* stream = std::fopen(path.c_str(),"rb");
-        ME_WITNESS(witness::opened(stream, path, false));
+        ME_WITNESS(if (track) witness::opened(stream, path, false));
         return stream;
     }
 #if defined(__APPLE__) || defined(__vita__)
@@ -591,7 +602,7 @@ FILE* open_stdio(const std::string& path) {
     auto* stream = fopencookie(f.get(),"rb",{read_file,nullptr,seek,close_file});
 #endif
     if (stream) f.release();
-    ME_WITNESS(witness::opened(stream, path, true));
+    ME_WITNESS(if (track) witness::opened(stream, path, true));
     return stream;
 }
 std::istringstream input(const std::string& path, std::ios::openmode) {

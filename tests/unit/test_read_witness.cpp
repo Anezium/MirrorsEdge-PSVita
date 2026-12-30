@@ -9,6 +9,8 @@
 
 TEST(read_witness_disabled_does_not_evaluate_arguments) {
     int side_effect = 0;
+    ME_WITNESS_SCOPE("outer");
+    ME_WITNESS_SCOPE("inner");
     ME_WITNESS(++side_effect);
 #ifdef ME_WITNESS_ACTIVE
     CHECK_EQ(side_effect, amr::witness::enabled() ? 1 : 0);
@@ -18,6 +20,19 @@ TEST(read_witness_disabled_does_not_evaluate_arguments) {
 }
 
 #ifdef ME_WITNESS_ACTIVE
+#include <cstdlib>
+#include <iterator>
+#include <sstream>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <process.h>
+#else
+#include <spawn.h>
+#include <sys/wait.h>
+extern char** environ;
+#endif
+
 TEST(read_witness_reads_are_observational) {
     amrtest::TempDir dir("read-witness-XXXXXX");
     const auto path = dir.path + "/sample.bin";
@@ -37,5 +52,154 @@ TEST(read_witness_reads_are_observational) {
     worker.join();
     CHECK(std::string(data) == "012");
     CHECK(!file->read_at(9, data, 2));
+}
+
+namespace {
+using namespace amr::witness;
+
+void emit_reads(const std::string& mode) {
+    CHECK(enabled());
+    frame(37);
+    event("range", "sample.upk", "loose", 4, 1, "before");
+    char bytes[8]{};
+    if (mode == "pipe" || mode == "short-pipe") {
+        int fd[2];
+#ifdef _WIN32
+        const int result = _pipe(fd, 512, _O_BINARY);
+#else
+        const int result = pipe(fd);
+#endif
+        CHECK_EQ(result, 0);
+        if (result) return;
+        auto* writer = fdopen(fd[1], "wb");
+        CHECK(writer);
+        if (!writer) return;
+        CHECK_EQ(std::fwrite("x0123", 1, 5, writer), 5u);
+        std::fclose(writer);
+        auto* input = fdopen(fd[0], "rb");
+        CHECK(input);
+        if (!input) return;
+        opened(input, "pipe.upk", false);
+        CHECK_EQ(std::setvbuf(input, nullptr, _IONBF, 0), 0);
+        if (mode == "pipe") {
+            // UCRT can report position zero on an untouched pipe. Prime it first.
+            CHECK_EQ(std::fgetc(input), 'x');
+            CHECK(std::ftell(input) < 0);
+            CHECK_EQ(ME_WITNESS_FREAD("pipe", bytes, 1, 4, input), 4u);
+            CHECK(std::string(bytes) == "0123");
+        } else {
+            CHECK_EQ(ME_WITNESS_FREAD("pipe", bytes, 4, 2, input), 1u);
+            CHECK(std::string(bytes, 4) == "x012");
+        }
+        ME_WITNESS_FCLOSE(input);
+    } else {
+        amrtest::TempDir dir("trace-XXXXXX");
+        const auto path = dir.path + "/sample.upk";
+        std::ofstream(path, std::ios::binary) << "0123456";
+        auto* input = ME_WITNESS_OPEN(path);
+        CHECK(input);
+        if (!input) return;
+        if (mode == "reuse") {
+            // Model a close followed by reuse of the very same FILE address.
+            closed(input);
+            CHECK_EQ(ME_WITNESS_GET("unregistered", input), '0');
+        } else {
+            ME_WITNESS_SCOPE("outer");
+            ME_WITNESS_SCOPE("inner");
+            CHECK_EQ(ME_WITNESS_FREAD("fallback", bytes, 4, 2, input), 1u);
+            CHECK_EQ(ME_WITNESS_FCLOSE(input), 0);
+            std::thread writers[2];
+            for (auto& worker : writers) worker = std::thread([] {
+                for (int i = 0; i < 256; ++i)
+                    event("range", "worker.upk", "loose", i, 1, "worker");
+            });
+            for (auto& worker : writers) worker.join();
+            return;
+        }
+        ME_WITNESS_FCLOSE(input);
+    }
+    event("range", "after.upk", "loose", 0, 1, "after");
+}
+
+// Start a fresh recorder, including its process initialization and final footer.
+int child(const std::string& path, const char* mode) {
+    const auto* old = std::getenv("ME_READ_WITNESS");
+    const std::string saved = old ? old : "";
+    setenv("ME_READ_WITNESS", path.c_str(), 1);
+    setenv("ME_TEST_WITNESS_CHILD", mode, 1);
+    const auto* exe = amrtest::executable;
+    const char* test = "read_witness_trace";
+    int code = -1;
+#ifdef _WIN32
+    code = int(_spawnl(_P_WAIT, exe, "witness", test, nullptr));
+#else
+    pid_t pid;
+    char* args[] = {const_cast<char*>(exe), const_cast<char*>(test), nullptr};
+    int status;
+    if (!posix_spawnp(&pid, exe, nullptr, nullptr, args, environ) &&
+        waitpid(pid, &status, 0) == pid && WIFEXITED(status)) code = WEXITSTATUS(status);
+#endif
+    unsetenv("ME_TEST_WITNESS_CHILD");
+    if (saved.empty()) unsetenv("ME_READ_WITNESS");
+    else setenv("ME_READ_WITNESS", saved.c_str(), 1);
+    return code;
+}
+
+std::string contents(const std::string& path) {
+    std::ifstream file(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(file), {}};
+}
+} // namespace
+
+TEST(read_witness_trace) {
+    if (const char* mode = std::getenv("ME_TEST_WITNESS_CHILD")) {
+        emit_reads(mode);
+        return;
+    }
+    amrtest::TempDir dir("witness-XXXXXX");
+    const auto path = dir.path + "/valid.tsv";
+    CHECK_EQ(child(path, "valid"), 0);
+    const auto trace = contents(path);
+    std::istringstream lines(trace);
+    std::string line;
+    CHECK(std::getline(lines, line) && line.find("order\tlayer\tlogical_path\t") == 0);
+    unsigned count = 0;
+    uint32_t crc = 0xffffffffu;
+    unsigned seen[256]{};
+    while (std::getline(lines, line) && line.rfind("#end", 0) != 0) {
+        ++count;
+        CHECK(line.find(std::to_string(count) + "\t") == 0);
+        if (count == 2 || count == 3) {
+            CHECK(line.find(count == 2 ? "\tstdio\t" : "\tphysical\t") != std::string::npos);
+            CHECK(line.find("/sample.upk\tinner\tloose\t0\t7\t37\tmain\t-1\t-\t0\t" +
+                            std::to_string(count == 2 ? 0 : 7)) != std::string::npos);
+        } else if (count > 3) {
+            unsigned offset;
+            if (std::sscanf(line.c_str(), "%*u\trange\tworker.upk\tworker\tloose\t%u", &offset) == 1 &&
+                offset < 256) ++seen[offset];
+            CHECK(line.find("\t1\t37\tworker\t-1\t-\t0\t0") != std::string::npos);
+        }
+        for (unsigned char c : line + "\n") {
+            crc ^= c;
+            for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
+        }
+    }
+    CHECK_EQ(count, 515u);
+    for (auto n : seen) CHECK_EQ(n, 2u);
+    char footer[64];
+    std::snprintf(footer, sizeof footer, "#end\t%u\t%08x", count, unsigned(~crc));
+    CHECK(line == footer && lines.peek() == EOF);
+    CHECK_EQ(child(path, "valid"), 2);
+    CHECK(trace == contents(path));
+    CHECK_EQ(child(dir.path + "/missing/out", "valid"), 2);
+    for (auto mode : {"pipe", "short-pipe", "reuse"}) {
+        const auto bad = dir.path + "/" + mode;
+        CHECK_EQ(child(bad, mode), 0);
+        const auto rejected = contents(bad);
+        CHECK(rejected.find("\tbefore\t") != std::string::npos);
+        CHECK(rejected.find("#end") == std::string::npos);
+        CHECK(rejected.find("after.upk") == std::string::npos);
+        CHECK(rejected.find("unregistered") == std::string::npos);
+    }
 }
 #endif

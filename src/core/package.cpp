@@ -1647,7 +1647,7 @@ uint32_t AnimationPack::checksum(Header h, const std::vector<Row>& rows) {
 
 bool AnimationPack::open(const std::string& plain, bool shared) {
     *this = AnimationPack{};
-    decltype(file_) f(amr::vfs::open_stdio((plain + "/animations.anp").c_str()), &std::fclose);
+    decltype(file_) f(ME_WITNESS_OPEN((plain + "/animations.anp").c_str()), &ME_WITNESS_FCLOSE);
     if (!f) return false;
     std::setvbuf(f.get(), nullptr, _IONBF, 0);
     const auto id = read_pack_stamp(plain + "/me-boot.id");
@@ -1815,6 +1815,10 @@ Package::KeptExport Package::share_native_export(size_t index) const {
     const auto it = retained_native_exports_.find(index);
     if (it == retained_native_exports_.end()) return {};
     const auto omitted = it->second.omitted_prefix;
+    ME_WITNESS(witness::event("retained", source_path_, source_version_[1] == UINT64_MAX ? "mpk1" : "loose",
+                              uint64_t(exports_[index].serial_offset) + omitted,
+                              size_t(exports_[index].serial_size) - omitted, "package.share", int(index),
+                              class_name_of_export(index).c_str()));
     return {it->second.bytes, size_t(exports_[index].serial_size) - omitted, omitted, it->second.native_start};
 }
 

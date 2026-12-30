@@ -116,7 +116,7 @@ namespace {
 // not arbitrary edits outside the samples. Use alc3.strict for a full audit.
 bool fingerprint(const std::string& path, uint64_t size, std::string& result, uint64_t& bytes) {
     ME_WITNESS_SCOPE("level_collision.sample");
-    std::unique_ptr<FILE, decltype(&std::fclose)> f(amr::vfs::open_stdio(path.c_str()), std::fclose);
+    std::unique_ptr<FILE, decltype(&ME_WITNESS_FCLOSE)> f(ME_WITNESS_OPEN(path.c_str()), ME_WITNESS_FCLOSE);
     if (!f || !size || size > INT32_MAX) return false;
     Sha256 sha;
     sha.update(&size, sizeof size); // ME host and target are little endian
@@ -151,7 +151,7 @@ bool LevelCollisionSourceHashes::append_sample(const std::string& index, const s
 
 bool LevelCollisionSourceHashes::open_samples(const std::string& path, std::string* revision) {
     if (revision) revision->clear();
-    std::unique_ptr<FILE, decltype(&std::fclose)> f(amr::vfs::open_stdio(path.c_str()), std::fclose);
+    std::unique_ptr<FILE, decltype(&ME_WITNESS_FCLOSE)> f(ME_WITNESS_OPEN(path.c_str()), ME_WITNESS_FCLOSE);
     if (!f) return false;
     // Legacy files start with a hexadecimal fingerprint. Never trust a
     // matching header alone. Check every row against the compiled revision.
@@ -216,7 +216,7 @@ std::string LevelCollisionSourceHashes::open_me_zones(const std::vector<std::str
         // body cook separately, without treating it as proof of the index.
         if (found.empty()) {
             const auto body = dir + "/plain/Core.amb";
-            std::unique_ptr<FILE, decltype(&std::fclose)> f(amr::vfs::open_stdio(body.c_str()), std::fclose);
+            std::unique_ptr<FILE, decltype(&ME_WITNESS_FCLOSE)> f(ME_WITNESS_OPEN(body.c_str()), ME_WITNESS_FCLOSE);
             char header[blobfmt::kOffPackId];
             if (f && ME_WITNESS_FREAD("level_collision", header, 1, sizeof header, f.get()) == sizeof header &&
                 !std::memcmp(header, "AMB1", 4)) {
@@ -401,7 +401,7 @@ bool LevelCollisionSourceHashes::open_receipt(const std::string& path, const std
     // installation. This is not a substitute for re-auditing writable media.
     constexpr size_t limit=256*1024;
     if (!hex_text(pack)) return false;
-    std::unique_ptr<FILE,decltype(&std::fclose)> f(amr::vfs::open_stdio(path.c_str()),std::fclose);
+    std::unique_ptr<FILE,decltype(&ME_WITNESS_FCLOSE)> f(ME_WITNESS_OPEN(path.c_str()),ME_WITNESS_FCLOSE);
     if (!f || std::fseek(f.get(),0,SEEK_END)) return false;
     const long length=std::ftell(f.get());
     if (length<=0 || size_t(length)>limit || std::fseek(f.get(),0,SEEK_SET)) return false;
@@ -731,8 +731,8 @@ bool CollisionGeometry::write_level_image(std::vector<uint8_t>& b,const std::str
 }
 
 bool alc3_matches_key(const std::string& path, const std::vector<uint8_t>& key) {
-    const auto close = [](FILE* file) { std::fclose(file); };
-    std::unique_ptr<FILE, decltype(close)> f(amr::vfs::open_stdio(path.c_str()), close);
+    const auto close = [](FILE* file) { ME_WITNESS_FCLOSE(file); };
+    std::unique_ptr<FILE, decltype(close)> f(ME_WITNESS_OPEN(path.c_str()), close);
     uint8_t bytes[4096];
     if (!f || key.empty() || !native_little() ||
         collision_read(bytes, 1, header_size, f.get()) != header_size ||
@@ -747,7 +747,7 @@ bool alc3_matches_key(const std::string& path, const std::vector<uint8_t>& key) 
 }
 
 bool PrivateCollision::prepare(const std::string& file, size_t& budget) {
-    std::unique_ptr<FILE, decltype(&std::fclose)> f(amr::vfs::open_stdio(file.c_str()), std::fclose);
+    std::unique_ptr<FILE, decltype(&ME_WITNESS_FCLOSE)> f(ME_WITNESS_OPEN(file.c_str()), ME_WITNESS_FCLOSE);
     uint8_t h[header_size];
     if (!f || collision_read(h, 1, sizeof h, f.get()) != sizeof h || std::memcmp(h, "ALC3", 4) ||
         !alc3::valid_version(3, u32(h + 4))) return false;
@@ -809,7 +809,7 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
     clear();
     auto fail=[&](const char* why){clear();if(error)*error=std::string(format==3 ? "ALC3: " : "ALC1: ")+why;return false;};
     if (format != 1 && format != 3) return fail("unsupported format");
-    std::unique_ptr<std::FILE,decltype(&std::fclose)> f(image ? nullptr : amr::vfs::open_stdio(path.c_str()),std::fclose);
+    std::unique_ptr<std::FILE,decltype(&ME_WITNESS_FCLOSE)> f(image ? nullptr : ME_WITNESS_OPEN(path.c_str()),ME_WITNESS_FCLOSE);
     uint8_t h[header_size];
     if(!f && !image)return fail("file absent");
     // Many meshes are small: read the card in pieces of 64 kB all the same.
