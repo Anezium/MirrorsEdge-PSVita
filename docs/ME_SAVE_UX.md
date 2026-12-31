@@ -9,9 +9,10 @@ ux0:data/MirrorsEdge/save/profile.sav
 ```
 
 Normal startup uses the retail title and pause menus when the installed
-`menus.meup` is readable. **[SELECT] Vita Settings** opens the graphics,
-language and update controls. Language changes are available only at the
-title. During play SELECT opens objectives. Films hide the settings badge.
+`menus.meup` is readable. Open **OPTIONS → PS VITA** at the title or in
+pause to change the frame rate, grip controls and update checks. Language
+changes are available only at the title. Cross saves the changes together
+and Circle discards them. During play SELECT opens objectives.
 
 Place `old_menus.flag` in the data root to force the built-in menus. It takes
 precedence over `real_menus.flag`, which opts a direct boot into retail menus.
@@ -167,7 +168,7 @@ Cross edits; Circle/Start returns to the originating menu.
 Actions are appended after the legacy enum values: `Continue`, `Options`,
 `PerformanceMode`, and `OptionChanged`. Language edits still return `Language`.
 
-Language edits use the same transaction as the SELECT panel. A refused
+Language edits use the same transaction as **OPTIONS → PS VITA**. A refused
 edit keeps the previous language and shows the localized failure toast.
 The update toggle lives in `settings.sav`. Other built-in controls update
 the 144-byte profile.

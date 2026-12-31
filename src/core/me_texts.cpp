@@ -277,6 +277,11 @@ bool shape(char32_t c, MeGlyph& g) {
 }  // namespace
 
 const char* me_text(MeText text, MeHudLanguage language) {
+    // The emergency bitmap face has no kana. Native UI uses the retail Japanese fonts.
+    if (language == MeHudLanguage::JPN) {
+        if (text == MeText::Loading) return "YOMIKOMICHUU...";
+        language = MeHudLanguage::INT;
+    }
     return kTexts[int(text)].text[int(language) < kMeLanguages ? int(language) : int(MeHudLanguage::INT)];
 }
 const char* me_text_to_read(MeText text) { return kTexts[int(text)].to_read; }

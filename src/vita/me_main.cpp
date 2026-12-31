@@ -753,8 +753,8 @@ bool run_real_title(FILE* file, amr::MeProfile& profile, amr::vita::LoadingFrame
             pad.dt = elapsed < .1f ? elapsed : .1f;
             last = now;
             order = title.frame(pad);
-            // Localized packages belong to this world. Rebuild after the panel closes.
-            if (!order && profile.language != title_language && amr::me_vita_settings && !amr::me_vita_settings->open) {
+            // Localized packages belong to this world. Rebuild after the options page closes.
+            if (!order && profile.language != title_language && amr::me_vita_settings && !amr::me_vita_settings->page) {
                 order.go = amr::MeMenuOrder::Go::MainMenu;
                 break;
             }
@@ -2024,6 +2024,7 @@ int main(int argc, char** argv) {
                                 : Target::Title;
     const bool direct = target != Target::Title;
     const bool old = flags.has("old_menus.flag");
+    // Only the built-in title offers recovery for a damaged profile or settings pair.
     const bool locked = amr::me_save_read_blocked(profile_dir);
     const bool requested = !direct || flags.has("real_menus.flag");
     amr::me_real_menus = amr::me_use_retail_title(direct, flags.has("real_menus.flag"), old, locked,

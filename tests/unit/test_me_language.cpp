@@ -110,6 +110,11 @@ TEST(me_language_start_never_stops) {
     for (const char* code : {"POL", "CZE"}) put(root.path + "/menus/" + code + "/UI_Fonts_Final.upk", "");
     const auto card = me_languages_on_card(root.path);  // no Russian texts, no language XXX
     CHECK((card == std::vector<L>{L::CZE, L::POL, L::INT}));
+    put(root.path + "/game/TdGame/Localization/JPN/a", "");
+    put(root.path + "/languages.txt", "JPN INT");
+    CHECK(me_languages_on_card(root.path) == std::vector<L>{L::INT});
+    put(root.path + "/menus/JPN/UI_Fonts_Final.upk", "");
+    CHECK((me_languages_on_card(root.path) == std::vector<L>{L::JPN, L::INT}));
     put(root.path + "/languages.txt", "nothing good");
     CHECK(me_languages_on_card(root.path) == std::vector<L>{L::INT});
 
@@ -121,8 +126,8 @@ TEST(me_language_start_never_stops) {
     CHECK(me_start_language({}, "", 0) == L::INT);
 
     // Each value that the console can give, and some that it cannot: always a language that is there.
-    const std::vector<L> all{L::CZE, L::FRA, L::INT, L::DEU, L::ESN, L::ITA, L::POL, L::RUS, L::HUN, L::POR};
-    const std::map<int, L> known{{1, L::INT}, {18, L::INT}, {2, L::FRA}, {3, L::ESN}, {4, L::DEU}, {5, L::ITA},
+    const std::vector<L> all{L::CZE, L::FRA, L::INT, L::DEU, L::ESN, L::ITA, L::POL, L::RUS, L::HUN, L::POR, L::JPN};
+    const std::map<int, L> known{{0, L::JPN}, {1, L::INT}, {18, L::INT}, {2, L::FRA}, {3, L::ESN}, {4, L::DEU}, {5, L::ITA},
                                  {7, L::POR}, {17, L::POR}, {8, L::RUS}, {16, L::POL}};
     for (int value = -2; value < 70; ++value) {
         const auto found = known.find(value);

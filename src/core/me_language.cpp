@@ -8,7 +8,7 @@
 
 namespace amr {
 namespace {
-constexpr const char* kCodes[kMeLanguages] = {"FRA", "INT", "DEU", "ESN", "ITA", "POL", "RUS", "CZE", "HUN", "POR"};
+constexpr const char* kCodes[kMeLanguages] = {"FRA", "INT", "DEU", "ESN", "ITA", "POL", "RUS", "CZE", "HUN", "POR", "JPN"};
 constexpr uint8_t kText = 4, kBlock = 6;  // the types of a setting that have a size and bytes
 
 bool folder_present(const std::string& path) {
@@ -60,6 +60,7 @@ bool me_language_for_code(const std::string& code, MeHudLanguage& out) {
 bool me_language_for_console(int value, MeHudLanguage& out) {
     using L = MeHudLanguage;
     switch (value) {  // SceSystemParamLang of psp2/system_param.h
+        case 0: out = L::JPN; return true;
         case 1: case 18: out = L::INT; return true;  // of the United States, of Great Britain
         case 2: out = L::FRA; return true;
         case 3: out = L::ESN; return true;
@@ -74,7 +75,7 @@ bool me_language_for_console(int value, MeHudLanguage& out) {
 
 static bool own_letters(MeHudLanguage language) {
     using L = MeHudLanguage;
-    return language == L::POL || language == L::RUS || language == L::CZE || language == L::HUN;
+    return language == L::POL || language == L::RUS || language == L::CZE || language == L::HUN || language == L::JPN;
 }
 
 std::vector<MeHudLanguage> me_languages_on_card(const std::string& root) {

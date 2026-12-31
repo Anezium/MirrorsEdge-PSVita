@@ -21,7 +21,7 @@ uint32_t caption_ms(double seconds) {
 }
 
 constexpr const char* kLanguageNames[kMeLanguages] = {"Français", "English", "Deutsch", "Español", "Italiano",
-                                                      "Polski", "Русский", "Čeština", "Magyar", "Português"};
+                                                      "Polski", "Русский", "Čeština", "Magyar", "Português", "Nihongo"};
 
 enum Label { Pause, Resume, Checkpoint, Restart, Language, Quit, Main, Training, Prologue, Objectives, Loading };
 

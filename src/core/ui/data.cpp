@@ -5,6 +5,7 @@
 #include "core/core_operators.h"
 #include "core/ui/base.h"
 #include "core/ui/data.h"
+#include "core/ui/vita_options.h"
 #include "core/world.h"
 
 namespace amr::ui {
@@ -212,7 +213,10 @@ void add_data(Runtime& rt) {
         disable_options(r, scene);
         pad_page_shown(r, scene);
     };
-    rt.impl().label_text = pad_label;
+    rt.impl().label_text = [](Runtime& r, Object* widget, const std::string& value) {
+        if (const char* help = vita_description(r, widget, value)) return std::string(help);
+        return pad_label(r, widget, value);
+    };
     StoreOps ops;
     ops.get = get;
     ops.set = set;

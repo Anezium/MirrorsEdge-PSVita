@@ -21,11 +21,7 @@
 #include <psp2/gxm.h>
 #endif
 
-namespace amr { struct MeVitaSettings; }
-
 namespace amr::vita {
-
-void stage_settings(ui::UiBatches& out, const MeVitaSettings& panel);
 
 class Renderer;
 

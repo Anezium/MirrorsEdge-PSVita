@@ -3,6 +3,7 @@
 #include "core/kismet.h"
 #include "core/me_world.h"
 #include "core/ui/base.h"
+#include "core/ui/vita_options.h"
 #include "core/ui/widget_objects.h"
 
 #include <algorithm>
@@ -129,6 +130,7 @@ namespace {
 
 // 0x0129f910
 void game_scene_initialize(Runtime& r, Object* scene, Object* parent, Object* owner) {
+    add_vita_button(r, scene);
     take_children(r, scene, false);
     scene_initialize(r, scene, parent, owner);
     take_children(r, scene, true);
@@ -204,6 +206,7 @@ void leave(Runtime& r, Object* scene) {
     event_call(r, scene, "SceneDeactivated", {});
     r.sound(r.world.get_name(scene, "SceneClosedCue"), 0);
     leave_values(r, scene, r.world.get_bool(scene, "bSaveSceneValuesOnClose"));
+    leave_vita_options(r, scene);
     delegate_call(r, scene, "OnSceneDeactivated", {scene});
 }
 

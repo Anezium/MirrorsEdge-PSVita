@@ -88,15 +88,12 @@ TEST(me_grip_sp00_tutorial) {
         if (buttons() == (MeL2 | MeSquare)) ++accepted;
     }
     std::printf("SP00 accepted=%d playable=%d\n", accepted, playable);
-    CHECK(playable > 0);
+    CHECK_EQ(playable, 1049);
     CHECK_EQ(accepted, playable);
     CHECK(menus->scene_open() && !menus->blocks_gameplay_input());
     CHECK_EQ(buttons(true), 0u);
     CHECK_EQ(buttons(false, true), 0u);
     CHECK_EQ(buttons(false, false, true), 0u);
-    panel.open = true;
-    CHECK_EQ(buttons(), 0u);
-    panel.open = false;
 
     // Exercise each independent reason for blocking, without ticking the
     // scene while its flags or the stack are temporarily changed.
@@ -123,7 +120,7 @@ TEST(me_grip_sp00_tutorial) {
     CHECK_EQ(buttons(), uint32_t(MeL2 | MeSquare));
 
     // Advance to a binding that differs between layouts, then open the real
-    // tutorial pause over that message and edit both ways through SELECT.
+    // tutorial pause over that message and edit both ways through the pause options.
     const auto advance = [&](uint32_t key) {
         menus->keys({});
         PadSample sample;
@@ -152,17 +149,29 @@ TEST(me_grip_sp00_tutorial) {
     const auto press = [&](uint32_t key) {
         menus->keys({key});
         menus->step(1.f / 30.f);
-        for (int i = 0; i < 15; ++i) { menus->keys({}); menus->step(1.f / 30.f); }
+        for (int i = 0; i < 35; ++i) { menus->keys({}); menus->step(1.f / 30.f); }
     };
     press(P::Start);
     CHECK(menus->paused() && apt::property(rt.client, "ActiveScenes").array().num == 2);
     CHECK_EQ(buttons(), 0u);
     CHECK(hud.prompt("ButtonTestCrouch"));
-    for (auto key : {P::Select, P::Up, P::Up}) press(key);
-    CHECK(panel.open);
+    press(P::Down);  // Skip Tutorial precedes Options here.
+    press(P::Down);
+    press(P::Cross);
+    CHECK(menus->blocks_gameplay_input());
+    press(P::Up);
     for (bool grip : {false, true}) {
-        menus->keys({P::Cross});
-        CHECK(!panel.failed && profile.grip_rear_touch == grip);
+        press(P::Cross);
+        CHECK(panel.page && panel.language_locked && menus->blocks_gameplay_input());
+        if (!panel.page) return;
+        auto* language = ui::find_child(rt, panel.page, names().make("UnitOption"), true);
+        CHECK(language && !ui::enabled(rt, language, 0, true));
+        auto* language_label = ui::find_child(rt, panel.page, names().make("UnitLabel"), true);
+        CHECK(language_label && !ui::enabled(rt, language_label, 0, false));
+        press(P::Down);
+        press(P::Right);
+        press(P::Cross);
+        CHECK(!panel.page && profile.grip_rear_touch == grip);
         CHECK_EQ(buttons(), 0u);
         CHECK(hud.state().prompt.find(grip ? "[L2]" : "[R]") != std::string::npos);
         CHECK(ui::text_of(rt, text, false) == raw);
