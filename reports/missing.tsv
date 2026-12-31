@@ -32,3 +32,4 @@ date	issue	area	defect	regression
 2026-12-30	B2	Vita saves	First 00.05 candidate restored 0600 for save and checkpoint creation instead of 0777	tests/tool/test_vita_file_modes.py
 2026-12-30	B3	SP00	First 00.05 candidate lost the Celeste fallback for installations prepared with v0.0.3	tests/sp00_celeste.cpp
 2026-12-30	M1	Vita films	First 00.05 candidate stopped the player before the audio thread and GPU finished	tests/tool/test_me_film_gxm.py
+2026-12-31	#8	SP02	Early reload notification reactivated the elevator actor and inactive Matinee seeks left the fallen body in its bind pose	tests/unit/test_me_campaign.cpp me_jacknife_fallen_after_three_missed_jumps

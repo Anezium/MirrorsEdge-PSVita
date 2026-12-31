@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -2149,6 +2150,127 @@ void live(const char* map, const char* point, int hz, int ticks, Restore mode = 
     CHECK(false);
 }
 }  // namespace
+
+TEST(me_jacknife_fallen_after_three_missed_jumps) try {
+    const auto* data = std::getenv("ME_SP01_DATA");
+    const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain) return amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
+    const auto& chapter = *chapter_for_map("Stormdrain_p");
+    const auto& levels = chapter.zones.at(chapter.checkpoint("Boss_checkpoint1")->zone);
+    Scratch scratch;
+    std::string error;
+    {
+        MeRuntime cooker;
+        sp01::boot(cooker, data, plain, levels, "INT");
+        World world(cooker.linker, *cooker.vm);
+        instance_me_meshes(world);
+        if (!world.adopt_levels(levels, &error)) throw std::runtime_error(error);
+        prepare_collision_cook(world);
+        cook(cooker.linker, levels, scratch.root / "zone0");
+        fs::copy(scratch.root / "zone0", scratch.root / "zone2", fs::copy_options::recursive);
+        fs::create_directory(scratch.root / "plain");
+        for (const auto& level : levels) {
+            const auto file = level + ".upk";
+            fs::copy_file(fs::path(plain) / file, scratch.root / "plain" / file);
+        }
+    }
+    MeRuntime rt;
+    sp01::boot(rt, data, plain, levels, "INT");
+    sp01::Session session(rt);
+    session.prepare(levels, scratch.root.string());
+    auto& w = session.scene.world;
+    const auto start = session.start();
+    if (!start.pawn || !session.advance_to_playable_start(error)) throw std::runtime_error(start.error + error);
+    const auto pawn = [&] { return w.get_object(start.player_controller, "Pawn"); };
+    const auto towards = [&](float x, float y) {
+        const auto p = w.get_vec(pawn(), "Location");
+        const auto yaw = w.get_rot(start.player_controller, "Rotation").yaw;
+        const float angle = std::atan2(y - p.y, x - p.x) - yaw * (6.28318530718f / 65536.f);
+        PadSample pad;
+        pad.lx += int(std::lround(127 * std::sin(angle)));
+        pad.ly -= int(std::lround(127 * std::cos(angle)));
+        return pad;
+    };
+    const auto tick = [&](PadSample pad = {}) {
+        if (!session.tick(pad)) throw std::runtime_error("story tick failed");
+    };
+    CHECK(session.active_checkpoint() == "after_loading_boss");
+    for (int i = 0; i < 706; ++i) tick(i > 355 && i < 487 ? towards(17624, 3630) : PadSample{});
+    CHECK(session.active_checkpoint() == "Boss_checkpoint1");
+
+    // Take the first fall with an immediate reload, the next two with
+    // the same streaming barriers used in the player.
+    auto& stream = *session.streaming;
+    std::map<std::string, std::string> files;
+    for (const auto& pkg : rt.linker.packages())
+        if (stream.has_level(pkg->name())) files.emplace(pkg->name(), pkg->source_path());
+    stream.set_package_files(files);
+    for (int death = 1; death <= 3; ++death) {
+        stream.set_slice_units(death == 1 ? 0 : 8192);
+        stream.set_slice_time(death == 1 ? 0 : 18000);
+        bool held = false;
+        auto* victim = pawn();
+        bool fell = false;
+        for (int i = 0; i < 2400; ++i) {
+            tick(i < 175 && pawn() ? towards(17396, 2090) : PadSample{});
+            held |= session.world_held();
+            if (pawn() && pawn() != victim) break;
+            if (pawn() && w.get_vec(pawn(), "Location").z < 1500) fell = true;
+        }
+        CHECK(fell);
+        CHECK(held == (death > 1));
+        if (!pawn() || pawn() == victim) throw std::runtime_error("no replacement pawn");
+        CHECK(session.active_checkpoint() == "Boss_checkpoint1");
+        const auto spawn = w.get_vec(pawn(), "Location");
+        CHECK(std::abs(spawn.x - 17624) < 1 && std::abs(spawn.y - 3780) < 1 && std::abs(spawn.z - 3909) < 1);
+        CHECK(!w.get_bool(w.world_info(), "bReloadScriptLevelsDone"));
+        for (int frame = 1; frame <= 150; ++frame) {
+            tick();
+            if (frame != 1 && frame != 150) continue;
+            int visible = 0, actors = 0;
+            for (auto* a : w.actors()) {
+                if (!w.is_live(a) || !a->package || a->package->name() != "Stormdrain_boss_Spt") continue;
+                const int id = a->export_index + 1;
+                if (id != 6134 && id != 6135 && id != 6137) continue;
+                ++actors;
+                auto* c = w.get_object(a, "SkeletalMeshComponent");
+                auto* b = w.vm().me_state->matinee_cast->find(c);
+                if (!b) throw std::runtime_error("missing Matinee actor");
+                CHECK(b->pose_only() == (id == 6134));
+                const bool drawn = !b->pose_only() && w.actor_render_visible(a) &&
+                    !w.get_bool(a, "bHidden") && !w.get_bool(c, "HiddenGame");
+                visible += drawn;
+                CHECK(drawn == (id == 6135));
+                if (id != 6135) continue;
+                float position = -1;
+                auto* track = w.kismet()->matinee()->anim_control(a, position);
+                BoneXform root{};
+                CHECK(b->bone_transform(w, names().make(b->mesh().bones[0].name), 0, root));
+                std::printf("death=%d frame=%d track=%d clip=%s time=%.4f root=%.2f %.2f %.2f\n",
+                            death, frame, track ? track->export_index + 1 : 0,
+                            b->sequence() ? b->sequence()->name.c_str() : "-", b->time(), root.pos.x, root.pos.y, root.pos.z);
+                CHECK(track && track->export_index + 1 == 2671 && position == 0.f);
+                CHECK(b->time() == 0.f);
+                // World-space landmarks of the first frame, on the far roof.
+                BoneXform hips{}, head{}, foot{};
+                CHECK(b->bone_transform(w, names().make("Hips"), 0, hips));
+                CHECK(b->bone_transform(w, names().make("Head"), 0, head));
+                CHECK(b->bone_transform(w, names().make("RightFoot"), 0, foot));
+                CHECK(std::abs(hips.pos.x - 20143) < 1 && std::abs(hips.pos.y - 3888) < 1 && std::abs(hips.pos.z - 2800) < 1);
+                CHECK(std::abs(head.pos.z - hips.pos.z) < 1 && std::abs(foot.pos.z - hips.pos.z) < 6);
+                CHECK(head.pos.x < hips.pos.x - 50 && foot.pos.x > hips.pos.x + 90);
+                CHECK(b->sequence() && b->sequence()->name == "cs5_r1_jacknife");
+            }
+            CHECK_EQ(actors, 3);
+            CHECK_EQ(visible, 1);
+        }
+    }
+    CHECK(w.event_errors().empty() && w.script_errors().empty() && rt.vm->missing_natives().empty());
+    CHECK(!session.streaming->stats().failed && !session.streaming->stats().tags_failed);
+} catch (const std::exception& e) {
+    std::printf("Jacknife rooftop failed: %s\n", e.what());
+    CHECK(false);
+}
 
 TEST(me_campaign_traverse_30) { traverse(30, false); }
 TEST(me_campaign_traverse_60) { traverse(60, false); }
