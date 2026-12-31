@@ -21,9 +21,13 @@
 Follow Faith from her first rooftop jump in *Edge* to the top of *The Shard* on **PlayStation Vita**. This unofficial port of **Mirror's Edge (2008)** targets **30 FPS** at the Vita's native **960×544** resolution.
 
 > [!IMPORTANT]
+> **[Download v0.0.6](https://github.com/Anezium/MirrorsEdge-PSVita/releases/tag/v0.0.6)** · [Installation and upgrade guide](#installation)
+>
+> **Upgrading from v0.0.5 or earlier?** Back up `ux0:data/MirrorsEdge/save/` and keep the app installed. You must convert your PC game again with ME-Setup v0.0.6. The new VPK cannot read the old data.
+
 > **Powered by VitaUE3**
 >
-> **VitaUE3** is a C++17 runtime and offline toolchain designed to bring multiple Unreal Engine 3 games to PS Vita. On your PC, the tools convert the levels, textures, audio and movies from your own copy of the game. On the Vita, the runtime executes the original gameplay scripts and renders directly through **`SceGxm`**.
+> **VitaUE3** is a C++17 runtime and offline toolchain designed to bring multiple Unreal Engine 3 games to PS Vita. On Windows or macOS, the tools convert the levels, textures, audio and movies from your own copy of the game. On the Vita, the runtime executes the original gameplay scripts and renders directly through **`SceGxm`**.
 
 <p align="center">
   <a href="#installation">Installation</a> ·
@@ -39,6 +43,8 @@ Follow Faith from her first rooftop jump in *Edge* to the top of *The Shard* on 
 
 - **Native 960×544 rendering.** The `SceGxm` renderer draws the city and HUD at full screen resolution with precompiled shaders.
 - **Full campaign.** Play the Prologue and all nine chapters with Runner Vision, dialogue, subtitles and cutscenes.
+- **Smaller game files.** With all 10 text languages and 7 voice languages, the full campaign took **6.2 GB across 84 files** in our test. Choose fewer chapters or languages in ME-Setup to save space.
+- **Original 3D menus.** Jump to any installed chapter or open **Options → PS Vita** to adjust the frame rate, rear touch controls and update checks.
 - **Original game logic.** The UnrealScript VM runs the retail scripts. Kismet drives level events, Matinee directs cinematics and AnimTree blends character animations as levels stream in.
 - **Parkour physics.** Chain wall runs, vaults and landing rolls. Even the [Kickglitch](docs/engine/rule-wall-kick-jump-in-the-air.md) speedrun technique matches the PC game's timing 1:1. Press **L** on the first tick after a wall kick to jump again in midair.
 - **Close-quarters combat.** Time a disarm to take a guard's weapon, then fire it or drop it to regain speed.
@@ -72,41 +78,40 @@ Follow Faith from her first rooftop jump in *Edge* to the top of *The Shard* on 
 | **Chapter 8 — Kate** | Full automated playthrough | **29.91 FPS** | 0.63% |
 | **Chapter 9 — The Shard** | Full automated playthrough | **29.83 FPS** | 0.72% |
 
-*Measured on physical PS Vita hardware at native 960×544 (0 VM errors across full automated campaign runs). Frame rates occasionally dip in demanding water and combat scenes. The next priority is to shorten the 4–8 seconds it can take to reload after a death.*
+*Measured on physical PS Vita hardware at native 960×544 (0 VM errors across full automated campaign runs). Frame rates occasionally dip in demanding water and combat scenes.*
 
 ---
 
 ## Known Limitations
 
-- **PC editions.** GOG 1.01 (build `41238`) is verified. Steam testing is in progress. The EA App edition still needs a full test.
+- **PC editions.** GOG 1.01 (build `41238`) is verified. A [Steam player](https://github.com/Anezium/MirrorsEdge-PSVita/issues/12) confirmed that the game runs on Vita after a movie conversion fix now included in v0.0.6. The EA App edition still needs a full test.
 - **Checkpoint reloads.** The screen can stay black for 4–8 seconds after a death at demanding checkpoints.
 - **Chapter 2 water.** Water distortion is off by default to keep frame rates up. To enable it, create an empty `ux0:data/MirrorsEdge/water_bend.flag` file before launch. Remove `water_bend_off.flag` if you still have it from an earlier build.
 - **Visual differences.** The rooftop AC fans in Chapter 5 and the brightness of the Chapter 9 parking garage still differ from the PC version.
-- **Languages.** Separate text and voice language selectors are planned for the Options menu.
+- **Languages.** Choose text and voice packs separately in ME-Setup. The title menu has a single language selector. Czech, Hungarian and Portuguese use English voices.
 
 ---
 
 ## What You Need
 
 - A homebrew-enabled **PS Vita** with **VitaShell** and a USB or FTP connection.
-- A legally owned copy of **Mirror's Edge (2008)** installed on a Windows PC, including the movies and language packs you want to use.
-- **ME-Setup**, the matching conversion tools and the Vita application package (`MirrorsEdge-PSVita-v0.0.3.vpk`).
-
-The port includes no original game files. Convert your own installation locally and keep the converted data private.
-
----
+- Your own PC copy of **Mirror's Edge (2008)**, including the movies and language packs you want to use. The downloads contain no game data.
+- **Windows x64** or an **Apple Silicon Mac running macOS 13 or later** to convert the game.
+- Enough space on the card for the converted files, VPK and saves. When upgrading, allow room for both versions until the transfer finishes.
 
 ## Installation
 
-See the [ME-Setup guide](docs/PLAYER_SETUP.md) for supported PC editions, language choices and transfer instructions.
+1. **Download the [v0.0.6 release](https://github.com/Anezium/MirrorsEdge-PSVita/releases/tag/v0.0.6).** Get `MirrorsEdge-PSVita-v0.0.6.vpk` and the ME-Setup archive for your computer. You can verify both against `SHA256SUMS.txt`.
+2. **Extract the entire archive.** Keep the bundled tools together. Open `ME-Setup.exe` on Windows or `ME-Setup.command` on macOS.
+3. **Prepare the game.** Select the PC game folder containing `TdGame` and `Engine`. Choose your languages and enter `all` for the full campaign. Select a fresh output folder outside the game directory and click **Prepare**.
+4. **Transfer the data with the game closed.** In ME-Setup, select the mounted `ux0:` drive and choose **Send USB**, or connect to VitaShell on a trusted network and choose **Send data via FTP**. ME-Setup puts the new MPK2 archives in `ux0:data/MirrorsEdge/`, removes obsolete managed files and preserves `save/`. Copying files over an old installation by hand can leave outdated files in use.
+5. **Install the VPK in VitaShell.** Copy the VPK to the root of `ux0:` over USB, or use **Send VPK only** over FTP and open `ux0:me_vita.vpk`. Once the app and data are both updated, launch *Mirror's Edge* from LiveArea.
 
-1. **Prepare the campaign.** Keep `ME-Setup.exe` next to the `cook-tools` folder. Open it, select **Detect PC game**, choose your languages and enter `all` for the full campaign. Choose an empty output folder outside the game directory and click **Prepare**.
-2. **Install the VPK.** Close the game. Copy `MirrorsEdge-PSVita-v0.0.3.vpk` to the root of `ux0:` over USB, or start VitaShell's FTP server on a trusted network and use **Send VPK only** in ME-Setup. ME-Setup names the file `ux0:me_vita.vpk` over FTP. Open the transferred VPK in VitaShell to install it.
-3. **Transfer the game data.** In ME-Setup, select the `ux0:` drive and choose **Send USB**, or enter VitaShell's server address and choose **Send data via FTP**. When the transfer to `ux0:data/MirrorsEdge/` finishes, disconnect and launch *Mirror's Edge* from LiveArea.
+See the [v0.0.6 ME-Setup guide](https://github.com/Anezium/MirrorsEdge-PSVita/blob/v0.0.6/docs/PLAYER_SETUP.md) for language combinations, disk space and transfer instructions.
 
-**Coming from a test build with a different title ID?** Install `MEDGE0001` as a new app and prepare fresh data with the matching ME-Setup and cook-tools. Back up your previous saves first. The installer does not migrate them.
+**Coming from a test build with a different title ID?** Back up your previous saves first. Install `MEDGE0001` as a new app and prepare fresh data. The installer does not migrate saves between title IDs.
 
-**Updating an existing installation of `MEDGE0001`?** The [built-in PS Vita updater](docs/VITA_UPDATER.md) checks GitHub Releases at startup and asks before downloading. You can turn it on or off under **[SELECT] Vita Settings → Check for Updates**. It verifies the VPK against GitHub's SHA-256 digest or, if unavailable, `SHA256SUMS.txt`, and preserves your saves in `ux0:data/MirrorsEdge/save/`. For a manual update, repeat step 2 without uninstalling the game. Convert the data again only if the release notes call for it.
+**Future updates.** The [built-in updater](docs/VITA_UPDATER.md) checks GitHub Releases at startup and asks before downloading the VPK. Toggle it under **Options → PS Vita → Check for Updates**. It verifies the download and preserves your saves. Check the release notes before updating to see whether you also need to convert your data again.
 
 ---
 
@@ -119,22 +124,33 @@ See the [ME-Setup guide](docs/PLAYER_SETUP.md) for supported PC editions, langua
 | **L** | Jump, vault, climb or wall run |
 | **R** | Crouch, slide or roll on landing |
 | **× Cross** | Interact or confirm a menu selection |
-| **○ Circle** | Look toward the objective or go back in menus |
+| **○ Circle** | Quick turn (180°) or go back in menus |
 | **□ Square** | Punch, kick or fire a weapon |
 | **△ Triangle** | Disarm an opponent, pick up a weapon or drop it |
 | **D-pad ←** | Activate Reaction Time |
-| **D-pad →** | Quick turn (180°) |
+| **D-pad →** | Look toward the objective |
 | **D-pad ↑** | Zoom with a supported weapon |
 | **START** | Pause |
-| **SELECT** | Open Vita Settings at the title or in pause, or objectives during play |
+| **SELECT** | Open objectives during play |
 
 Use the **D-pad** or **left stick** to navigate menus.
 
+With a trigger grip, enable **OPTIONS → PS VITA → GRIP L2/R2**. The rear
+touchpad is off by default. When enabled, the left and right sides act as
+**L2** (crouch, slide or roll) and **R2** (attack or fire). **R** turns 180°,
+**Square** activates Reaction Time and **Circle** looks toward the objective.
+Controller types C and D swap the left and right shoulders and both rear triggers.
+
 ---
 
-The retail menus open by default. **[SELECT] Vita Settings** offers 30 FPS or
-60 FPS (unlocked), update checks and a language choice at the title. All
-installed chapters are selectable. Bonus content follows your progress.
+## PS Vita Settings
+
+At the title or while paused, open
+**OPTIONS → PS VITA** to change the frame rate (30 FPS cap or unlocked up to 60 FPS),
+grip controls and update checks. You can change the language only at the title.
+Press **Cross** to save or **Circle** to cancel.
+
+All installed chapters are selectable. Bonus content follows your progress.
 Use `old_menus.flag` in the data root for the built-in menus.
 
 If one save copy fails, the game keeps it as `.damaged` and uses its healthy
@@ -143,6 +159,8 @@ saving**. See [save recovery](docs/ME_SAVE_UX.md#atomic-write-and-recovery-contr
 before starting over.
 
 ## Building from Source
+
+To build the published version, check out the [v0.0.6 tag](https://github.com/Anezium/MirrorsEdge-PSVita/tree/v0.0.6) and use the matching ME-Setup release.
 
 Install **CMake 3.16+**, **Ninja** and **VitaSDK** (tested with GCC 15.2). From the repository root, set `VITASDK` to your SDK directory and run the following commands.
 
