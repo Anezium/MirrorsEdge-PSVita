@@ -13,8 +13,8 @@ import zipfile
 from tools.user_setup.recipe import PROGRAMS
 
 HERE = Path(__file__).resolve().parent
-REVISION = 'f260f6149b39493a3bb0dd51ac367420e022e20ad64b64ae841aabb343634231'
-RETENTION = '1f54c53c2e732e359f32054bd8937d5364df8112ebad244f563b2e6276566a2f'
+REVISION = 'b9b3ac484655f534d76437ebe2dcf4255af013d1c48ac4b5f0fc316cdb6a492b'
+RETENTION = '2da1e640ed28dfac3153ce3f416627f3b7f96c342b955b474fcb0aa81548d13d'
 SYSTEM = ('/usr/lib/', '/System/Library/')
 NOTICES = ('FFmpeg-GPLv2', 'x264', 'lzo', 'lz4', 'zstd', 'tcl', 'tk', 'Sources')
 

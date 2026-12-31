@@ -28,6 +28,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "core/skelmesh.h"  // Quat, BoneXform, Vec3
@@ -101,7 +102,8 @@ public:
         if (step_ == 3) return decode_quat_fixed48no(w[0], w[1], w[2]);
         if (step_ == 2) return decode_quat_fixed32no(uint32_t(w[0]) | uint32_t(w[1]) << 16);
         Quat q;
-        std::memcpy(&q, w, sizeof q);
+        static_assert(std::is_trivially_copyable_v<Quat>);
+        std::memcpy(static_cast<void*>(&q), w, sizeof q);
         return q;
     }
     void push_back(const Quat& q) {
