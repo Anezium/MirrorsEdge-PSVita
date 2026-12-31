@@ -4,12 +4,75 @@
 #include "core/config.h"
 #include "core/package.h"
 #include "core/me_language.h"
+#include "core/texture.h"
+#include "core/ui/picture_pack.h"
 #include "core/vfs.h"
 #include "../../tools/mpk2.h"
 #include <fstream>
 #include <cerrno>
 #include "vita/me_characters.h"
 #include "core/read_witness.h"
+
+TEST(mpk2_clients_menu_pictures) {
+    namespace fs = std::filesystem;
+    amrtest::TempDir tmp("menu-pictures-XXXXXX");
+    const auto root = fs::path(tmp.path);
+    const auto src = root / "src";
+    fs::create_directory(src);
+    const auto path = (src / "menus.meup").generic_string();
+    const auto archive = (root / "common.mpk2").generic_string();
+    amr::ui::PictureSource base;
+    base.path = "Menu.Logo";
+    base.picture.width = base.picture.height = 4;
+    base.picture.format = uint8_t(amr::TextureFormat::G8);
+    base.picture.bytes = 16;
+    base.data = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 255};
+    auto french = base;
+    french.path = "FRA:" + base.path;
+    for (auto& byte : french.data) byte ^= 0xff;
+    std::string error;
+    amr::ui::PicturePack pack;
+    auto check_image = [&](const amr::ui::PictureSource& expected) {
+        const int index = pack.find(base.path);
+        CHECK(index >= 0);
+        if (index < 0) return;
+        CHECK(expected.path == pack.name(index));
+        std::vector<uint8_t> bytes(pack[index].bytes);
+        CHECK(pack.read(index, bytes.data()));
+        CHECK(bytes == expected.data);
+    };
+    enum class Input { Valid, Truncated, TrailingByte };
+    for (auto input : {Input::Valid, Input::Truncated, Input::TrailingByte}) {
+        CHECK(amr::ui::write_picture_pack(path, {base, french}, &error));
+        if (input == Input::Valid) {
+            CHECK(pack.open(path, &error));
+            check_image(base);
+            pack.close();
+        } else {
+            const auto size = fs::file_size(path);
+            fs::resize_file(path, input == Input::Truncated ? size - 1 : size + 1);
+        }
+        amr::mpk2::pack(archive, {src, {}, amr::mpk2::Common});
+        CHECK(fs::remove(path));
+        CHECK(amr::vfs::mount_pack(archive, src.generic_string()));
+        if (input == Input::Valid) {
+            CHECK(pack.open(path, &error));
+            CHECK_EQ(pack.size(), 2u);
+            check_image(base);
+            pack.set_language("FRA");
+            check_image(french);
+            pack.close();
+        } else {
+            error.clear();
+            CHECK(!pack.open(path, &error));
+            CHECK(!error.empty());
+            CHECK(!pack.is_open());
+            CHECK_EQ(pack.size(), 0u);
+        }
+        amr::vfs::unmount_pack(archive);
+        CHECK(fs::remove(archive));
+    }
+}
 
 TEST(mpk2_clients_weapon_listing) {
     namespace fs = std::filesystem;

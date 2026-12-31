@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 #include "core/gxm_swizzle.h"
 #include "core/texture.h"
+#include "core/vfs.h"
 
 namespace amr::ui {
 namespace {
@@ -44,9 +46,12 @@ uint32_t picture_level_bytes(uint8_t format, uint32_t width, uint32_t height) {
     return ((width + u.side - 1) / u.side) * ((height + u.side - 1) / u.side) * u.bytes;
 }
 
+PicturePack::PicturePack() = default;
+PicturePack::~PicturePack() = default;
+
 bool PicturePack::open(const std::string& path, std::string* error) {
     close();
-    file_ = std::fopen(path.c_str(), "rb");
+    file_ = vfs::File::open(path);
     if (!file_) return fail(error, "cannot open " + path);
     const auto bad = [&](const char* why) {
         close();
@@ -54,18 +59,18 @@ bool PicturePack::open(const std::string& path, std::string* error) {
     };
     Header h;
     const Header good;
-    std::fseek(file_, 0, SEEK_END);
-    const long size = std::ftell(file_);
-    std::rewind(file_);
-    if (std::fread(&h, sizeof h, 1, file_) != 1 || std::memcmp(h.magic, good.magic, 4) || h.version != good.version ||
+    const uint64_t size = file_->size();
+    if (!file_->read_at(0, &h, sizeof h) || std::memcmp(h.magic, good.magic, 4) || h.version != good.version ||
         h.record != good.record) return bad("not a pack of pictures of this version");
-    if (size < 0 || h.size != uint32_t(size) || h.count > 65536 || h.names > h.size || !h.names ||
-        uint64_t(sizeof h) + uint64_t(h.count) * sizeof(Picture) + h.names > h.data || h.data > h.size)
+    const uint64_t records = uint64_t(h.count) * sizeof(Picture);
+    const uint64_t names_offset = sizeof h + records;
+    if (size > UINT32_MAX || h.size != uint32_t(size) || h.count > 65536 || h.names > h.size || !h.names ||
+        names_offset + h.names > h.data || h.data > h.size)
         return bad("cut short");
     pictures_.resize(h.count);
     names_.resize(h.names);
-    if ((h.count && std::fread(pictures_.data(), sizeof(Picture), h.count, file_) != h.count) ||
-        std::fread(names_.data(), 1, h.names, file_) != h.names || names_.back()) return bad("cut short");
+    if ((h.count && !file_->read_at(sizeof h, pictures_.data(), size_t(records))) ||
+        !file_->read_at(names_offset, names_.data(), h.names) || names_.back()) return bad("cut short");
     for (size_t i = 0; i < pictures_.size(); ++i) {
         const auto& p = pictures_[i];
         uint32_t bytes = 0;
@@ -82,8 +87,7 @@ bool PicturePack::open(const std::string& path, std::string* error) {
 }
 
 void PicturePack::close() {
-    if (file_) std::fclose(file_);
-    file_ = nullptr;
+    file_.reset();
     std::vector<Picture>().swap(pictures_);
     std::vector<char>().swap(names_);
 }
@@ -100,7 +104,7 @@ int PicturePack::find(const std::string& path) const {
 bool PicturePack::read(size_t i, void* to) const {
     if (!file_ || i >= pictures_.size()) return false;
     const auto& p = pictures_[i];
-    return std::fseek(file_, long(p.offset), SEEK_SET) == 0 && std::fread(to, 1, p.bytes, file_) == p.bytes;
+    return file_->read_at(p.offset, to, p.bytes);
 }
 
 bool picture_rows(const Picture& p, const uint8_t* data, std::vector<uint8_t>* rgba, std::string* error) {

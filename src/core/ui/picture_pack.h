@@ -5,12 +5,13 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace amr {
 struct TextureData;
+namespace vfs { class File; }
 }
 namespace amr::ui {
 
@@ -28,8 +29,8 @@ static_assert(sizeof(Picture) == 28, "the record of the file");
 
 class PicturePack {
 public:
-    PicturePack() = default;
-    ~PicturePack() { close(); }
+    PicturePack();
+    ~PicturePack();
     PicturePack(const PicturePack&) = delete;
     PicturePack& operator=(const PicturePack&) = delete;
 
@@ -45,7 +46,7 @@ public:
     bool read(size_t i, void* to) const;       // `bytes` of them
 
 private:
-    std::FILE* file_ = nullptr;
+    std::unique_ptr<vfs::File> file_;
     std::vector<Picture> pictures_;  // by name
     std::vector<char> names_;
     std::string own_;
