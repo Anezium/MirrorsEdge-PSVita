@@ -20,8 +20,9 @@ Clocks and priorities have valid ranges that the SDK headers do not explain well
 ## Change
 - Clocks in MHz: CPU 444, bus 222, GPU 222, GPU crossbar **166**. A crossbar of 222 is refused
   (rc -2144665600) and stays at 111. The code logs each result and restores the old clocks at exit.
-- Each clock goes to a lower accepted step first (CPU 333, bus 166, GPU 166, crossbar 111), then to its target, so
-  the console always gets a real change. A refused value, or one that reads back different, is a line `ERROR clock`.
+- The CPU, GPU and crossbar first request 333, 111 and 111 MHz respectively. The bus goes straight to 222 MHz.
+  At 222 MHz the GPU and bus can acknowledge 166 MHz and still read 222. Each request is checked against the
+  value logged immediately afterwards. A refusal or a different reading produces an `ERROR clock` line.
 - At exit a clock found at its highest step goes to the value of a normal start (333, 222, 111, 111), so that the
   fault is not handed to the next title. One found between the two comes back as it was.
 - Render and skinning threads: priority 0x10000100, the same as the game thread.
@@ -36,8 +37,8 @@ game thread and the loaders share the same three cores.
 
 ## Proof
 Console logs: `clock ... rc ... actual ...` lines, and the failed loader start that fca60485 fixes.
-`tests/unit/test_scene_clocks.cpp` gives the class a false power interface where a clock counts only after a change:
-4 of its 6 cases fail on the class as it was.
+`tests/unit/test_scene_clocks.cpp` simulates inherited clocks and a successful setter with unchanged readback.
+It checks each lower step independently, the direct bus request and the clocks left for the next title.
 
 ## Gain
 Not measured separately. Three skinning threads were not better than two with the pipeline (18.04 and 17.98 ms, att19).

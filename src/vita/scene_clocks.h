@@ -19,12 +19,13 @@ struct ClockPorts {
 //
 // A clock that reads its target may not run at it: a title that leaves the GPU
 // at 222 MHz makes the next program read 222 and draw 40 % slower until the
-// clock changes. So each clock goes to a lower step first, then to its target.
+// clock changes. Step down first where possible. The bus stays at 222 MHz
+// even when ScePower reports success for 166 MHz.
 class SceneClocks {
 public:
     SceneClocks(std::FILE* f, const ClockPorts& ports, bool arm_333)
-        : clocks{{"arm", ports.arm, 444, 333, 333}, {"bus", ports.bus, 222, 166, 222},
-                 {"gpu", ports.gpu, 222, 166, 111}, {"xbar", ports.xbar, 166, 111, 111}}, file(f) {
+        : clocks{{"arm", ports.arm, 444, 333, 333}, {"bus", ports.bus, 222, 0, 222},
+                 {"gpu", ports.gpu, 222, 111, 111}, {"xbar", ports.xbar, 166, 111, 111}}, file(f) {
         for (auto& c : clocks) {
             const int before = c.port.get();
             // The highest step was left there by another program: the next one must not find it.
@@ -38,8 +39,9 @@ public:
     ~SceneClocks() {
         for (auto& c : clocks) {
             const int rc = c.port.set(c.restore);
-            std::fprintf(file, "clock %s restore rc %d actual %d MHz\n", c.name, rc, c.port.get());
-            check(c, c.restore, rc);
+            const int actual = c.port.get();
+            std::fprintf(file, "clock %s restore rc %d actual %d MHz\n", c.name, rc, actual);
+            check(c, c.restore, rc, actual);
         }
     }
     SceneClocks(const SceneClocks&) = delete;
@@ -50,22 +52,25 @@ private:
         const char* name;
         ClockPort port;
         int target;
-        int step;     // accepted, below the target
+        int step;     // below the target, or zero to request the target directly
         int restore;  // the console's own value at a normal start, or what this scene found below the target
         int before = 0;
     };
     void raise() {
         for (auto& c : clocks) {
-            const int down = c.port.set(c.step);
-            std::fprintf(file, "clock %s step %d rc %d actual %d MHz\n", c.name, c.step, down, c.port.get());
-            check(c, c.step, down);
+            if (c.step > 0) {
+                const int down = c.port.set(c.step);
+                const int actual = c.port.get();
+                std::fprintf(file, "clock %s step %d rc %d actual %d MHz\n", c.name, c.step, down, actual);
+                check(c, c.step, down, actual);
+            }
             const int rc = c.port.set(c.target);
-            std::fprintf(file, "clock %s before %d target %d rc %d actual %d MHz\n", c.name, c.before, c.target, rc, c.port.get());
-            check(c, c.target, rc);
+            const int actual = c.port.get();
+            std::fprintf(file, "clock %s before %d target %d rc %d actual %d MHz\n", c.name, c.before, c.target, rc, actual);
+            check(c, c.target, rc, actual);
         }
     }
-    void check(const Clock& c, int asked, int rc) {
-        const int now = c.port.get();
+    void check(const Clock& c, int asked, int rc, int now) {
         if (rc < 0 || now != asked)
             std::fprintf(file, "ERROR clock %s: %d MHz refused, rc %d, now %d MHz\n", c.name, asked, rc, now);
     }
