@@ -28,3 +28,4 @@ jobs:
           cd build && ./amr_unit_tests | tee units.txt | tail -1
           grep -q " 0 failed" units.txt
       - run: python3 tests/tool/test_deploy.py
+      - run: python3 tests/tool/test_gate_endurance.py

@@ -7,6 +7,7 @@
     gate.py play   --game games/G.json --build DIR --data DIR --stage DIR --cook KEY --out RUN [--src TREE]
     gate.py night  --game games/G.json --run RUN --pc DIR --cook KEY [--src TREE] [--commit SHA] [--recordings DIR...] [--data DATA]
     gate.py proofs --game games/G.json [--data DATA]
+    gate.py endurance --game games/G.json --run RUN --vpk VPK
     gate.py merge  --game games/G.json --data DATA --parent REV [--src TREE]
 
 `list` writes what a build must prove, before anything runs. `commit` compares the outputs of a built
@@ -22,7 +23,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from gates import commit, needs, plan, proofs, rules, scenes
+from gates import commit, endurance, needs, plan, proofs, rules, scenes
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -79,10 +80,19 @@ def do_proofs(a):
     return verdict.code
 
 
+def do_endurance(a):
+    verdict = endurance.check(a.run_dir, a.vpk, head(a.src))
+    verdict.show()
+    return verdict.code
+
+
 def do_merge(a):
     verdict = needs.from_config({"needs": {"data": a.data, "parent": a.parent}}, load(a.game), a.src)
     verdict.merge(rules.check(a.src, a.parent))
     verdict.merge(prove(a))
+    if load(a.game).get("vita_endurance"):
+        run = a.run_dir or a.data / "gates" / "endurance"
+        verdict.merge(endurance.check(run, a.vpk or run / "me_vita.vpk", head(a.src)))
     verdict.show(limit=a.limit)
     return verdict.code
 
@@ -134,7 +144,14 @@ def main(argv=None):
     p = mode.add_parser("proofs")
     p.add_argument("--data", type=Path)
     p.set_defaults(run=do_proofs)
+    p = mode.add_parser("endurance")
+    p.add_argument("--src", type=Path, default=ROOT)
+    p.add_argument("--run", dest="run_dir", type=Path, required=True)
+    p.add_argument("--vpk", type=Path, required=True)
+    p.set_defaults(run=do_endurance)
     p = mode.add_parser("merge")
+    p.add_argument("--run", dest="run_dir", type=Path)
+    p.add_argument("--vpk", type=Path)
     p.add_argument("--data", type=Path, required=True)
     p.add_argument("--parent", required=True)
     p.add_argument("--src", type=Path, default=ROOT)

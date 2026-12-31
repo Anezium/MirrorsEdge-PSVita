@@ -1,0 +1,2 @@
+date	area	regression	enforcement
+2026-12-31	Vita renderer	Chapter reloads lost 212992 bytes per renderer and GPU readback could hide a refused step	tools/gate.py endurance and merge, tests/tool/test_gate_endurance.py

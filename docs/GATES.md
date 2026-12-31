@@ -11,7 +11,22 @@ printed and it is never green. The game file holds the names; the tool holds non
 | `needs` | every merge | a new `note_once(` or `stop(` text without a row, a state that falls, a row that disappears, one more `__vita__` conditional, a "not needed" that the PC contradicts, a new rule of our own under a PC address, a new native with neither address nor reason |
 | `play`, `night` | each night | a fight that differs from the PC, a skip without its seek, a film that nobody watched to its end |
 | `proofs` | each night and each merge | a check that stays green on the fault kept for it |
-| `merge` | before every merge | `needs`, `proofs`, and a commit that changes a checker with what it expects |
+| `endurance` | before a Vita release | a stale VPK, restart, leak, refused load, failed clock transition, missing return or new dump |
+| `merge` | before every merge | `needs`, `proofs`, `endurance` for games with `vita_endurance`, and a commit that changes a checker with what it expects |
+
+### Vita endurance
+
+Use the real console with the release VPK, matching cook, `real_menus.flag`, `test_save.flag` and
+`log_full.flag`. Start with 222 MHz inherited. From the level menu play SP00, SP01a, SP01b, SP02,
+SP03, SP04 and SP05 twice in a single launch. Leave each live level through Pause. Save the original
+`boot.log` after the last return, while the title is still running. A rotated log cannot prove continuity.
+
+Run `python tools/gate.py endurance --game games/mirrors-edge.json --run RUN --vpk VPK`.
+Pass the same two paths to `merge` or put the evidence and `me_vita.vpk` in `DATA/gates/endurance`.
+Keep the evidence private. Before launch, record `commit`, `vpk_sha256`, read-back `eboot_sha256`,
+data revision `cook` and the `dumps` filename-to-size map in `build.receipt`. Append `id` last using
+`tools/deploy/release.py`'s `identity` and install the receipt beside the data. After the run, capture
+the console's receipt ID as `receipt`, the executable hash as `eboot_sha256` and `dumps` in `after.json`.
 
 The merge command, where REV is the commit that the branch goes on top of:
 
