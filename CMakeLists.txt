@@ -380,9 +380,10 @@ string(SHA256 AMR_COLLISION_REVISION "${AMR_CACHE_REVISION_INPUT}")
 set(AMR_NRM_COOKER "${CMAKE_CURRENT_SOURCE_DIR}/src/host/amr_native_retention_cook.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AMR_NRM_COOKER}")
 file(SHA256 "${AMR_NRM_COOKER}" AMR_NRM_COOKER_HASH)
-# Preserve the published v0.0.4 identity only for the byte-checked 00.05 inputs.
+# The second digest changes only runtime Session reload dispatch (issue #8).
 # A change to either the format sources or the retention cooker must stop OTA.
-if(AMR_COLLISION_REVISION STREQUAL "871534f6ccadad56fed1280c1feb86eadcddb70c75e27a37e2d88ea1e29a9ed7"
+if((AMR_COLLISION_REVISION STREQUAL "871534f6ccadad56fed1280c1feb86eadcddb70c75e27a37e2d88ea1e29a9ed7"
+    OR AMR_COLLISION_REVISION STREQUAL "8777a85b096892b3b359c24386c82e06823c22846d5d84cde3a0b5eac85e5c3c")
    AND AMR_NRM_COOKER_HASH STREQUAL "3e63c792b44608b700774019d29cf3a849e0d61cdebbe4ed5c4536cb7758c93d")
   set(AMR_COLLISION_REVISION "b6ccb7521dc31c44a1e5b564dfb0df7f024695b9fc10913ebd7d51d679c15f71")
 endif()

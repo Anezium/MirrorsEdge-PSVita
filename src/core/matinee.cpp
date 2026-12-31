@@ -2946,6 +2946,16 @@ void Matinee::set_position(Object* op, float position, bool jump) {
     if (!p.data) return;
     if (position < 0.f) position = 0.f;
     if (p.length > 0.f && position > p.length) position = p.length;
+    // SetPosition updates AnimControl even on an inactive interp
+    // (0x00e4f9b5, 0x00e5165e). Keep its sampled channel without starting
+    // playback, stopping a different action or taking control of the pawn.
+    if (lk_.profile() == GameProfile::MirrorsEdge) {
+        for (const auto& group : p.groups) {
+            if (!group.anim_control || !world_.is_live(group.actor) || world_.get_bool(group.actor, "bDeleteMe")) continue;
+            auto channel = anim_channels_.find(group.actor);
+            if (channel != anim_channels_.end()) channel->second = {op, group.anim_control};
+        }
+    }
     // SeqAct_Interp.Reset rewinds even completed actions with
     // SetPosition(0, false). Treat a backwards seek outside reverse playback
     // as a jump so it cannot re-fire e.g. SP00's time-zero attachment.

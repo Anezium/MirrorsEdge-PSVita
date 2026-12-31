@@ -2552,7 +2552,7 @@ bool Session::finish_checkpoint_reload(bool wait, bool live) {
         boot_log(runtime_.data_root, "script level reload: " + error);
         return false;
     }
-    return script_reload_ || notify_checkpoint_reload();
+    return script_reload_ || notify_checkpoint_reload(live);
 }
 
 // Keep the game clock stopped across both barriers. The second request
@@ -2597,17 +2597,26 @@ bool Session::step_script_reload() {
     const auto steps = job.steps;
     const auto peak = job.peak_us;
     script_reload_.reset();
-    if (!notify_checkpoint_reload()) return false;
+    if (!notify_checkpoint_reload(true)) return false;
     boot_log(runtime_.data_root, "script levels reloaded count=" + std::to_string(count) +
         " slices=" + std::to_string(steps) + " peak_us=" + std::to_string(std::max(peak, activation_clock() - start)) +
         " natives_held=" + std::to_string(natives));
     return true;
 }
 
-bool Session::notify_checkpoint_reload() {
+bool Session::notify_checkpoint_reload(bool live) {
     auto& w = scene.world;
-    auto* game = w.get_object(w.world_info(), "Game");
     w.kismet()->end_arrivals();
+    // UTdGameEngine::Tick (0x011c8150) finishes the reload by setting
+    // WorldInfo bit 3 (0x011c698a). TdSPStoryGame.Tick consumes it after
+    // Kismet has run the arriving sequences' first LevelLoaded. Resetting
+    // those events while still active queues another activation after the
+    // checkpoint's own actions. Only a synchronous restore has no world tick.
+    if (live) {
+        w.set_bool(w.world_info(), "bReloadScriptLevelsDone", true);
+        return true;
+    }
+    auto* game = w.get_object(w.world_info(), "Game");
     if (!w.event(game, "OnScriptLevelsReloaded")) return false;
     // Resetting a live controller calls PawnDied, which schedules another
     // ResetLevel. The replacement pawn has already been possessed here.

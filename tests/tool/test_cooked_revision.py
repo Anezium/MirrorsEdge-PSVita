@@ -9,6 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 FORMAT_005 = "871534f6ccadad56fed1280c1feb86eadcddb70c75e27a37e2d88ea1e29a9ed7"
+FORMAT_006_RELOAD = "8777a85b096892b3b359c24386c82e06823c22846d5d84cde3a0b5eac85e5c3c"
 RETENTION_005 = "3e63c792b44608b700774019d29cf3a849e0d61cdebbe4ed5c4536cb7758c93d"
 REVISION_003 = "b6ccb7521dc31c44a1e5b564dfb0df7f024695b9fc10913ebd7d51d679c15f71"
 
@@ -225,7 +226,7 @@ def expected(root):
         content = hashlib.sha256((root / name).read_bytes()).hexdigest()
         digest.update(f"{name}:{content}\n".encode())
     cooker = hashlib.sha256((root / "src/host/amr_native_retention_cook.cpp").read_bytes()).hexdigest()
-    if digest.hexdigest() == FORMAT_005 and cooker == RETENTION_005:
+    if digest.hexdigest() in (FORMAT_005, FORMAT_006_RELOAD) and cooker == RETENTION_005:
         return REVISION_003
     return digest.hexdigest()
 
@@ -307,7 +308,7 @@ class Revision(unittest.TestCase):
             sensitive = ["src/core/" + name for name in (
                 "collision.cpp", "collision_cook.cpp", "collision_instanced.cpp", "collision_solids.cpp",
                 "level_collision.cpp", "async_level_loader.cpp", "body_blob.cpp", "body_blob_cook.cpp", "texture.cpp",
-                "world_snapshot.cpp", "me_placement.h")] + [
+                "world_snapshot.cpp", "me_placement.h", "me_sp01.cpp", "me_sp01.h")] + [
                 "src/host/amr_body_cook.cpp", "tools/me_cook_collision.cpp", "tools/me_sp01_cook.cpp",
                 "tools/me_scene_writer.h", "src/vita/scene_file.h", "src/vita/level_pack.cpp",
                 "tools/me_stream_pack.cpp", "src/vita/scene_batch.cpp", "src/core/anim.cpp",

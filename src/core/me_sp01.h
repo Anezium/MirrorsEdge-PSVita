@@ -184,7 +184,7 @@ private:
     ActionObserver action_observer_;
     bool reloads_scripts();
     bool finish_checkpoint_reload(bool wait = true, bool live = false);
-    bool notify_checkpoint_reload();
+    bool notify_checkpoint_reload(bool live);
     // The levels of the active checkpoint that are wanted and not there yet.
     Levels missing_checkpoint_levels();
     // The last word of the lift scripts (SeqAct_TdInElevator): it holds the
