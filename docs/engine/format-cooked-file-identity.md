@@ -62,6 +62,11 @@ list digest `ae716778c04ddddb8dfc9807ecc68049054c2f124f4144ce66fc54ea6d17825e` w
 the same retention cooker. Only the runtime methods and private signature in
 `me_sp01.cpp` and `me_sp01.h` differ within the list. Neither is used by a writer.
 
+The integrated 00.06 format includes the MPK2 inputs. Its 218 entries give
+`67e770e1feee4bdabcbdd6b62d65c9211826259917f29a6f95877681c3d89083` and derive
+`f2dc6aba6d635559ef32454b89958c7391284b44077ec723c4a2fcb6e0d05848` for NRM1.
+Setup checks both against the generated header.
+
 For any other pair, CMake uses the raw list digest and derives the NRM1 revision
 from that digest and the cooker hash. The reader checks are unchanged. Keep LF
 attributes on every input. Never refresh the mapping after a format edit.

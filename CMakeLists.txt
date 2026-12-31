@@ -391,7 +391,8 @@ string(SHA256 AMR_COLLISION_REVISION "${AMR_CACHE_REVISION_INPUT}")
 set(AMR_NRM_COOKER "${CMAKE_CURRENT_SOURCE_DIR}/src/host/amr_native_retention_cook.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AMR_NRM_COOKER}")
 file(SHA256 "${AMR_NRM_COOKER}" AMR_NRM_COOKER_HASH)
-# The second digest changes only runtime Session reload dispatch (issue #8).
+# Only the isolated reload fix shares the 00.05 format. Integrated 00.06
+# includes new pack inputs and uses the computed digest without an alias.
 # A change to either the format sources or the retention cooker must stop OTA.
 if((AMR_COLLISION_REVISION STREQUAL "871534f6ccadad56fed1280c1feb86eadcddb70c75e27a37e2d88ea1e29a9ed7"
     OR AMR_COLLISION_REVISION STREQUAL "ae716778c04ddddb8dfc9807ecc68049054c2f124f4144ce66fc54ea6d17825e")

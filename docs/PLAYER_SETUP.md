@@ -51,7 +51,7 @@ layouts. Use a fresh output directory for each full cook. The verify command
 needs the matching cook-tools folder to validate every archive in addition
 to the SHA-256 checks on all files. The generated header and `cooked.rev`
 share the v0.0.6 revision
-`b9b3ac484655f534d76437ebe2dcf4255af013d1c48ac4b5f0fc316cdb6a492b`.
+`67e770e1feee4bdabcbdd6b62d65c9211826259917f29a6f95877681c3d89083`.
 
 ### Update just the tutorial on a loose or MPK2 installation
 

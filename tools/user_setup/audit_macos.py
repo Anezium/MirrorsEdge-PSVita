@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from tools.user_setup.package_macos import NOTICES, PROGRAMS, REVISION, SYSTEM, check_header, output
+from tools.user_setup.package_macos import NOTICES, PROGRAMS, RETENTION, REVISION, SYSTEM, check_header, output
 
 
 MAX_MINOS = (13, 0, 0)
@@ -41,6 +41,7 @@ def audit(root):
                 root / 'cook-tools/liblzo2.dylib'}
     header = root / 'cook-tools/generated/collision_revision.h'
     check_header(header)
+    print(header.relative_to(root), 'AMR_NATIVE_RETENTION_REVISION', RETENTION)
     for path in sorted(root.rglob('*')):
         if path.is_symlink() or path.suffix.lower() in {'.vpk', '.me1', '.upk', '.u', '.bik', '.van', '.amb', '.alc'}:
             raise ValueError(path)

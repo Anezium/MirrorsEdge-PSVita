@@ -4,10 +4,14 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from tools.user_setup.package_macos import check_header
+
 FORMAT_005 = "871534f6ccadad56fed1280c1feb86eadcddb70c75e27a37e2d88ea1e29a9ed7"
 FORMAT_006_RELOAD = "ae716778c04ddddb8dfc9807ecc68049054c2f124f4144ce66fc54ea6d17825e"
 RETENTION_005 = "3e63c792b44608b700774019d29cf3a849e0d61cdebbe4ed5c4536cb7758c93d"
@@ -309,6 +313,8 @@ class Revision(unittest.TestCase):
                 return revision
 
             base = configure()
+            # Setup ships the unmodified build. Mutations below must still invalidate it.
+            check_header(build / "generated/collision_revision.h")
             stable = ["src/core/" + name for name in (
                 "me_hud.cpp", "me_menus.cpp", "ui/base.cpp", "me_language.cpp", "me_save.cpp",
                 "card_writer.cpp", "me_parkour.cpp", "me_hud.h", "audio_data.h", "particle_image.h")] + [
