@@ -11,6 +11,7 @@
 #include "core/ui/base.h"
 #include "core/ui/data.h"
 #include "core/ui/widget_objects.h"
+#include "core/me_hud.h"
 #include "core/me_menus.h"
 #include "core/me_title.h"
 #include "temp_dir.h"
@@ -507,7 +508,8 @@ TEST(me_vita_ux_modal) {
     for (const auto& corrupt : {file, file + ".bak"}) std::ofstream(corrupt, std::ios::binary) << "bad";
     CHECK(boot_me_saves(menu.dir.path, menu.profile, error) == MeFileState::Good);
     CHECK(me_save_read_blocked(menu.dir.path));
-    CHECK(me_use_retail_title(false, false, false, !me_save_status(menu.dir.path).can_profile(), true));
+    // A read failure after entering the native menus must still be reported on the page.
+    CHECK(!me_use_retail_title(false, false, false, me_save_read_blocked(menu.dir.path), true));
     menu.profile.language = MeHudLanguage::INT;
     menu.press(MenuKey::Cross);
     CHECK(value(menu, "DescriptionLabel") == "Save read error");
@@ -518,6 +520,83 @@ TEST(me_vita_ux_modal) {
     CHECK(file_contents(path) == profile && file_contents(file) == "bad" && file_contents(file + ".bak") == "bad");
     menu.press(MenuKey::Circle);
     CHECK(!menu.panel.page);
+}
+
+TEST(me_native_vita_reset_damaged_settings) {
+    const char* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    const char* menus = std::getenv("ME_MENUS_PACKAGES");
+    if (!data || !menus) return amrtest::skip("ME_CAMPAIGN_DATA_ROOT or ME_MENUS_PACKAGES unset");
+    RetailTitle menu(data, menus, 0);
+    const auto& dir = menu.dir.path;
+    std::string error;
+    CHECK(save_me_vita_options(dir, menu.profile, error));
+    const auto profile = file_contents(me_profile_path(dir));
+    const auto file = dir + "/settings.sav";
+    std::ofstream(file, std::ios::binary) << "bad primary";
+    std::ofstream(file + ".bak", std::ios::binary) << "bad backup";
+    CHECK(boot_me_saves(dir, menu.profile, error) == MeFileState::Good);
+    CHECK(me_save_status(dir).can_profile() && !me_save_status(dir).can_settings());
+    const auto native_title = [&] { return me_use_retail_title(false, false, false, me_save_read_blocked(dir), true); };
+    CHECK(!native_title());
+
+    // Select Reset settings on the built-in title. This runs reset_me_damaged and reloads the saves.
+    menu.profile.language = MeHudLanguage::INT;
+    ConfigDb db;
+    MeHud hud(db, menu.profile.language);
+    hud.bind_profile(&menu.profile, dir);
+    hud.saved_title(true, {});
+    const auto& items = hud.state().items;
+    CHECK(items.size() >= 3 && items[0] == "Try again" && items[1] == "Play without saving" &&
+          items[2] == "Reset settings");
+    hud.press(MeHudKey::Down);
+    hud.press(MeHudKey::Down);
+    hud.press(MeHudKey::Cross);
+    CHECK(native_title() && file_contents(me_profile_path(dir)) == profile);
+    CHECK(file_contents(file + ".damaged") == "bad primary");
+    CHECK(file_contents(file + ".bak.damaged") == "bad backup");
+
+    if (!enter_options(menu)) return;
+    menu.press(MenuKey::Cross);
+    CHECK(menu.panel.page && !menu.profile.grip_rear_touch);
+    menu.press(MenuKey::Down);
+    menu.press(MenuKey::Right);
+    menu.press(MenuKey::Cross);
+    CHECK(!menu.panel.page && menu.profile.grip_rear_touch);
+    MeProfile saved;
+    CHECK(boot_me_saves(dir, saved, error) == MeFileState::Good);
+    CHECK(saved.grip_rear_touch && !me_save_read_blocked(dir));
+}
+
+TEST(me_native_vita_square_ignores_defaults) {
+    const char* data = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    const char* menus = std::getenv("ME_MENUS_PACKAGES");
+    if (!data || !menus) return amrtest::skip("ME_CAMPAIGN_DATA_ROOT or ME_MENUS_PACKAGES unset");
+    RetailTitle menu(data, menus, 0);
+    if (!enter_options(menu)) return;
+    std::string error;
+    menu.profile.chosen_language = "INT";
+    CHECK(save_me_vita_options(menu.dir.path, menu.profile, error));
+    const auto path = me_profile_path(menu.dir.path), file = menu.dir.path + "/settings.sav";
+    const auto profile = file_contents(path), settings = file_contents(file);
+    CHECK(profile.size() == 144 && !settings.empty());
+    menu.press(MenuKey::Cross);
+    auto* page = menu.panel.page;
+    CHECK(page && menu.scene() == page);
+    for (auto key : {MenuKey::Right, MenuKey::Down, MenuKey::Right, MenuKey::Down,
+                     MenuKey::Right, MenuKey::Down, MenuKey::Right}) menu.press(key, 12);
+    const auto draft = [&] {
+        return std::vector<std::string>{value(menu, "DifficultyOptionButton"), value(menu, "SubtitlesOptionButton"),
+                                        value(menu, "UnitOption"), value(menu, "ReticuleOptionButton")};
+    };
+    const auto before = draft();
+    CHECK(before[1] == "ON" && before[3] == "OFF");
+    menu.press(MenuKey::Square);
+    CHECK(menu.panel.page == page && menu.scene() == page && menu.focus("ReticuleLabel"));
+    CHECK(draft() == before);
+    CHECK(menu.profile.perf_mode == MePerfMode::Quality30 && !menu.profile.grip_rear_touch &&
+          menu.profile.language == MeHudLanguage::INT && menu.profile.check_updates);
+    CHECK(file_contents(path) == profile && file_contents(file) == settings);
+    menu.press(MenuKey::Circle);
 }
 
 TEST(me_vita_ux_scene_and_film) {
@@ -540,6 +619,8 @@ TEST(me_vita_ux_scene_and_film) {
     CHECK(value(menu, "UnitOption") == "Title menu only");
     auto* language = ui::find_child(menu.ui, menu.scene(), names().make("UnitOption"), true);
     CHECK(language && !ui::enabled(menu.ui, language, 0, true));
+    auto* label = ui::find_child(menu.ui, menu.scene(), names().make("UnitLabel"), true);
+    CHECK(label && !ui::enabled(menu.ui, label, 0, false));
     menu.press(MenuKey::Down);
     menu.press(MenuKey::Down);
     CHECK(menu.focus("ReticuleLabel"));

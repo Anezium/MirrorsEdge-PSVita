@@ -33,11 +33,11 @@ Place `old_menus.flag` in the data root to use the built-in menus. It takes prec
 `real_menus.flag`, which opts a direct boot into the retail menus. Remove the old flag to revert.
 The built-in title also handles a missing pack or a save read error.
 
-SELECT opens Vita Settings on the main menu and both retail pauses. The panel captures
-buttons until release. Graphics offers 30 FPS or 60 FPS (unlocked), with no guaranteed frame rate.
-The language row is editable at the title, where closing the panel rebuilds the menu.
-During a pause the grey row explains the restriction. Update checks remain editable.
-During play SELECT still opens objectives. Films hide the badge.
+Open **OPTIONS → PS VITA** at the title or from the story or tutorial pause menu.
+Saving a language change at the title rebuilds the menu in the selected language.
+In pause, the language label and control are greyed out and navigation skips the row.
+Frame rate (30 FPS or 60 FPS unlocked), grip controls and update checks remain editable.
+Cross saves the changes and Circle cancels them. During play SELECT opens objectives.
 
 All installed chapters appear for every player. On the first visit, the
 `InstalledChaptersOnly` policy enables `LoadLevelButton` in the live main

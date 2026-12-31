@@ -166,6 +166,8 @@ TEST(me_grip_sp00_tutorial) {
         if (!panel.page) return;
         auto* language = ui::find_child(rt, panel.page, names().make("UnitOption"), true);
         CHECK(language && !ui::enabled(rt, language, 0, true));
+        auto* language_label = ui::find_child(rt, panel.page, names().make("UnitLabel"), true);
+        CHECK(language_label && !ui::enabled(rt, language_label, 0, false));
         press(P::Down);
         press(P::Right);
         press(P::Cross);

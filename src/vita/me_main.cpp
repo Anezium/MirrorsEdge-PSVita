@@ -2026,9 +2026,8 @@ int main(int argc, char** argv) {
                                 : Target::Title;
     const bool direct = target != Target::Title;
     const bool old = flags.has("old_menus.flag");
-    // Profile and interrupted transaction recovery need the built-in title. A locked settings file
-    // alone still permits checkpoints. Report it on the native page and refuse to commit changes.
-    const bool locked = !amr::me_save_status(profile_dir).can_profile();
+    // Only the built-in title offers recovery for a damaged profile or settings pair.
+    const bool locked = amr::me_save_read_blocked(profile_dir);
     const bool requested = !direct || flags.has("real_menus.flag");
     amr::me_real_menus = amr::me_use_retail_title(direct, flags.has("real_menus.flag"), old, locked,
                                                  requested && !old && !locked && find_menu_pack());

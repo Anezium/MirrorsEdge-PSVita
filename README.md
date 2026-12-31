@@ -106,7 +106,7 @@ See the [ME-Setup guide](docs/PLAYER_SETUP.md) for supported PC editions, langua
 
 **Coming from a test build with a different title ID?** Install `MEDGE0001` as a new app and prepare fresh data with the matching ME-Setup and cook-tools. Back up your previous saves first. The installer does not migrate them.
 
-**Updating an existing installation of `MEDGE0001`?** The [built-in PS Vita updater](docs/VITA_UPDATER.md) checks GitHub Releases at startup and asks before downloading. You can turn it on or off under **[SELECT] Vita Settings → Check for Updates**. It verifies the VPK against GitHub's SHA-256 digest or, if unavailable, `SHA256SUMS.txt`, and preserves your saves in `ux0:data/MirrorsEdge/save/`. For a manual update, repeat step 2 without uninstalling the game. Convert the data again only if the release notes call for it.
+**Updating an existing installation of `MEDGE0001`?** The [built-in PS Vita updater](docs/VITA_UPDATER.md) checks GitHub Releases at startup and asks before downloading. You can turn it on or off under **OPTIONS → PS VITA → CHECK FOR UPDATES**. It verifies the VPK against GitHub's SHA-256 digest or, if unavailable, `SHA256SUMS.txt`, and preserves your saves in `ux0:data/MirrorsEdge/save/`. For a manual update, repeat step 2 without uninstalling the game. Convert the data again only if the release notes call for it.
 
 ---
 
@@ -126,11 +126,11 @@ See the [ME-Setup guide](docs/PLAYER_SETUP.md) for supported PC editions, langua
 | **D-pad →** | Look toward the objective |
 | **D-pad ↑** | Zoom with a supported weapon |
 | **START** | Pause |
-| **SELECT** | Open Vita Settings at the title or in pause, or objectives during play |
+| **SELECT** | Open objectives during play |
 
 Use the **D-pad** or **left stick** to navigate menus.
 
-With a trigger grip, enable **[SELECT] Vita Settings → L2/R2 Grip**. The rear
+With a trigger grip, enable **OPTIONS → PS VITA → GRIP L2/R2**. The rear
 touchpad is off by default. When enabled, the left and right sides act as
 **L2** (crouch, slide or roll) and **R2** (attack or fire). **R** turns 180°,
 **Square** activates Reaction Time and **Circle** looks toward the objective.
@@ -138,9 +138,11 @@ Controller types C and D swap the left and right shoulders and both rear trigger
 
 ---
 
-The retail menus open by default. **[SELECT] Vita Settings** offers 30 FPS or
-60 FPS (unlocked), update checks and a language choice at the title. All
-installed chapters are selectable. Bonus content follows your progress.
+The retail menus open by default. At the title or while paused, open
+**OPTIONS → PS VITA** to change the frame rate (30 FPS or 60 FPS unlocked),
+grip controls and update checks. You can change the language only at the title.
+Press **Cross** to save or **Circle** to cancel.
+All installed chapters are selectable. Bonus content follows your progress.
 Use `old_menus.flag` in the data root for the built-in menus.
 
 If one save copy fails, the game keeps it as `.damaged` and uses its healthy
