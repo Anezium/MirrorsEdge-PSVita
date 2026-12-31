@@ -19,8 +19,9 @@ Two rules of the original were missing.
 ## Change
 - `TdSPStoryGame.ResetLevel` only sets `WorldInfo.bReloadScriptLevels`. The native tick of the game
   engine answers it: every **visible** streamed level whose package name contains `_Spt` or `_Lw`, in
-  any case, is unloaded, memory is collected once, and the same levels are loaded again. Only then
-  `OnScriptLevelsReloaded` runs and resets the rest. `Session::reload_script_levels` does this.
+  any case, is unloaded, memory is collected once, and the same levels are loaded again. After a
+  death the engine sets `bReloadScriptLevelsDone` (RVA 0xdc698a). The arriving sequences process
+  their first `LevelLoaded` before `TdSPStoryGame.Tick` calls `OnScriptLevelsReloaded` and clears the bit.
 - A streamed level adds its root sequence to `SequenceObjects` of the root of the persistent level.
   Script walks that array, so `Sequence.Reset` of a respawn also reaches the levels that are not
   loaded again (`_Slc`, art). `Kismet::list_streamed_root` does this, for Mirror's Edge.
@@ -51,8 +52,11 @@ With slices, a zone takes many frames to come and to go, so a respawn can fall i
 - **The levels of the checkpoint.** 0x011c6360 first finishes every pending level, so the PC respawns
   with all of them in place. The player needs those of the checkpoint. When one is wanted and not
   visible, `finish_checkpoint_reload` keeps `bReloadScriptLevels` set and the world waits for it in
-  slices, as in [rule-block-while-loading](rule-block-while-loading.md). Then the reload and
-  `OnScriptLevelsReloaded` run, before the next world tick. `boot.log` says `level wait begins respawn`.
+  slices, as in [rule-block-while-loading](rule-block-while-loading.md). Then the engine reloads the script levels. A direct restart with
+  a live pawn can also finish this wait on a later tick. In that case the session calls
+  `OnScriptLevelsReloaded` immediately and clears the extra `ResetLevel` timer armed by `PawnDied`
+  during replacement. Otherwise that timer would restart the lift again on every respawn.
+  `boot.log` says `level wait begins respawn`.
 - **What has to leave.** The PC function takes every visible level and sets `bShouldBeLoaded`,
   `bShouldBeVisible` and `bShouldBlockOnLoad` again (0x380). It cannot keep a level that script has
   released: a restart from the menu fades for 0.5 s, kills the player and waits for the respawn, hides

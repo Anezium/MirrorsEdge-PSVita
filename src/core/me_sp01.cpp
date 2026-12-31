@@ -2611,8 +2611,10 @@ bool Session::notify_checkpoint_reload(bool live) {
     // WorldInfo bit 3 (0x011c698a). TdSPStoryGame.Tick consumes it after
     // Kismet has run the arriving sequences' first LevelLoaded. Resetting
     // those events while still active queues another activation after the
-    // checkpoint's own actions. Only a synchronous restore has no world tick.
-    if (live) {
+    // checkpoint's own actions. A direct restart can wait for streamed
+    // levels and resume here on a live tick with the old pawn still present.
+    // In that case we must also cancel the timer armed by PawnDied below.
+    if (live && !w.is_live(w.get_object(player_->controller(), "Pawn"))) {
         w.set_bool(w.world_info(), "bReloadScriptLevelsDone", true);
         return true;
     }

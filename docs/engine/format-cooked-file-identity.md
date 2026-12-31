@@ -58,7 +58,7 @@ preserves it for one combination of SHA-256 values.
   `3e63c792b44608b700774019d29cf3a849e0d61cdebbe4ed5c4536cb7758c93d`.
 
 The runtime change to Session checkpoint dispatch in 00.06 also accepts the exact
-list digest `8777a85b096892b3b359c24386c82e06823c22846d5d84cde3a0b5eac85e5c3c` with
+list digest `ae716778c04ddddb8dfc9807ecc68049054c2f124f4144ce66fc54ea6d17825e` with
 the same retention cooker. Only the runtime methods and private signature in
 `me_sp01.cpp` and `me_sp01.h` differ within the list. Neither is used by a writer.
 

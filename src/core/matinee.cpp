@@ -2478,6 +2478,13 @@ void Matinee::update_tracks(Play* play, float time, float prev, bool jump, bool 
     for (GroupInst& gi : play->groups) {
         for (TrackInst& ti : gi.tracks)
             update_track(play, &gi, &ti, time, prev, jump, include_prev, simulation_dt);
+        // MirrorsEdge.exe RVA 0xa50e40, 0xa5163c and 0xa516ab. Both playback
+        // and seeks send the sampled position to the actor. A temporary seek
+        // does not stop another action, which writes again on its next update.
+        if (gi.anim_control && lk_.profile() == GameProfile::MirrorsEdge && world_.is_live(gi.actor)) {
+            auto channel = anim_channels_.find(gi.actor);
+            if (channel != anim_channels_.end()) channel->second = {play->op, gi.anim_control};
+        }
         if (gi.anim_control && gi.actor && !jump && time > prev && vm_.me_state && vm_.me_state->matinee_cast)
             vm_.me_state->matinee_cast->play_events(world_, gi.actor, gi.anim_control, prev, time);
         if (gi.anim_control && gi.actor && vm_.me_state && vm_.me_state->matinee_cast)
@@ -2946,16 +2953,6 @@ void Matinee::set_position(Object* op, float position, bool jump) {
     if (!p.data) return;
     if (position < 0.f) position = 0.f;
     if (p.length > 0.f && position > p.length) position = p.length;
-    // SetPosition updates AnimControl even on an inactive interp
-    // (0x00e4f9b5, 0x00e5165e). Keep its sampled channel without starting
-    // playback, stopping a different action or taking control of the pawn.
-    if (lk_.profile() == GameProfile::MirrorsEdge) {
-        for (const auto& group : p.groups) {
-            if (!group.anim_control || !world_.is_live(group.actor) || world_.get_bool(group.actor, "bDeleteMe")) continue;
-            auto channel = anim_channels_.find(group.actor);
-            if (channel != anim_channels_.end()) channel->second = {op, group.anim_control};
-        }
-    }
     // SeqAct_Interp.Reset rewinds even completed actions with
     // SetPosition(0, false). Treat a backwards seek outside reverse playback
     // as a jump so it cannot re-fire e.g. SP00's time-zero attachment.
