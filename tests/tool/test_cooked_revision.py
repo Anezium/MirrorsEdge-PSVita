@@ -239,6 +239,20 @@ def expected(root):
 
 
 class Revision(unittest.TestCase):
+    def test_lf_attributes(self):
+        names = inputs(ROOT) + ["src/host/amr_native_retention_cook.cpp"]
+        attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8")
+        rules = set(attributes.partition("# CMake hashes")[2].splitlines())
+        missing = [name for name in names if f"/{name} text eol=lf" not in rules]
+        self.assertEqual(missing, [])
+        for name in names:
+            with self.subTest(name=name):
+                self.assertNotIn(b"\r\n", (ROOT / name).read_bytes(), name)
+        if shutil.which("git") and (ROOT / ".git").exists():
+            lines = subprocess.check_output(
+                ["git", "check-attr", "eol", "--", *names], cwd=ROOT, text=True)
+            self.assertEqual(lines.splitlines(), [f"{name}: eol: lf" for name in names])
+
     def test_classification(self):
         hashed = inputs(ROOT)
         self.assertEqual(hashed, sorted(set(hashed)))
