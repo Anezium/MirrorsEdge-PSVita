@@ -14,6 +14,9 @@ printed and it is never green. The game file holds the names; the tool holds non
 | `endurance` | before a Vita release | a stale VPK, restart, leak, refused load, failed clock transition, missing return or new dump |
 | `merge` | before every merge | `needs`, `proofs`, `endurance` for games with `vita_endurance`, and a commit that changes a checker with what it expects |
 
+The Mirror's Edge host test plan includes the five MPK2 read telemetry cases in `amr_unit_tests`.
+Configure that host suite with `-DME_READ_WITNESS=ON`. The console build keeps it off.
+
 ### Vita endurance
 
 Use the real console with the release VPK, matching cook, `real_menus.flag`, `test_save.flag` and

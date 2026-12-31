@@ -2,7 +2,7 @@
  "name": "Mirror's Edge",
  "vita_endurance": true,
  "programs": {
-  "amr_unit_tests": ["AMR_TEXTURE_PS3_ZLIB", "AMR_TEST_SWITCHES"],
+  "amr_unit_tests": ["AMR_TEXTURE_PS3_ZLIB", "AMR_TEST_SWITCHES", "ME_READ_WITNESS", "ME_WITNESS_ACTIVE"],
   "test_me_captions": ["ME_TEST_COOK_AUDIO", "ME_COUNT_MIX_ALLOCATIONS"],
   "amr_audio_level_tests": [],
   "amr_player_replay_tests": [],
