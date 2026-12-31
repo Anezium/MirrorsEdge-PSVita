@@ -22,9 +22,10 @@ Clocks and priorities have valid ranges that the SDK headers do not explain well
   (rc -2144665600) and stays at 111. The code logs each result and restores the old clocks at exit.
 - The CPU, GPU and crossbar first request 333, 111 and 111 MHz respectively. The bus goes straight to 222 MHz.
   At 222 MHz the GPU and bus can acknowledge 166 MHz and still read 222. On a direct SP00 boot the GPU
-  reported the inherited 222 MHz at 0 and 1 ms after requesting 111 MHz, then 111 MHz at 17 ms.
-  On a successful GPU request with stale readback, check again at 1, 17 and 33 ms without reissuing the
-  request. A refusal or a persistent different reading produces an `ERROR clock` line.
+  first reported 111 MHz at 17 ms on one boot and 47.687 ms on another (still 222 at 38.307 ms).
+  After a successful GPU request with stale readback, wait 1 ms between reads. Allow up to 100 waits for
+  the inherited step and 33 otherwise. Never reissue the request. A refusal or a persistent different
+  reading produces an `ERROR clock` line.
 - At exit a clock found at its highest step goes to the value of a normal start (333, 222, 111, 111), so that the
   fault is not handed to the next title. One found between the two comes back as it was.
 - Render and skinning threads: priority 0x10000100, the same as the game thread.

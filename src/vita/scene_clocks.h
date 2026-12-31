@@ -60,12 +60,12 @@ private:
     };
     int read_back(const Clock& c, int asked, int rc) const {
         int actual = c.port.get();
-        // On direct boot the Vita still reported the inherited 222 MHz after
-        // 1 ms, then 111 MHz at 17 ms without another set. Allow one more frame.
+        // The first step on two direct boots settled at 17 and 47.687 ms.
+        // Read until the change is visible, without reissuing the request.
         if (&c == &clocks[2] && rc == 0 && wait_us && actual != asked) {
-            constexpr unsigned delays[] = {1000, 16000, 16000};
-            for (unsigned delay : delays) {
-                wait_us(delay);
+            const int attempts = c.before == c.target && asked == c.step ? 100 : 33;
+            for (int i = 0; i < attempts; ++i) {
+                wait_us(1000);
                 actual = c.port.get();
                 if (actual == asked) break;
             }

@@ -127,31 +127,40 @@ TEST(scene_clocks_a_silently_ignored_step_is_reported_even_if_the_target_reads_c
 
 TEST(scene_clocks_wait_for_gpu_readback_but_keep_a_permanent_refusal_red) {
     static unsigned elapsed;
-    static bool settles;
+    static unsigned settles_at;
     ClockPorts device = ports;
     device.wait_us = [](unsigned us) {
         elapsed += us;
-        if (settles && elapsed >= 17000) {
+        if (settles_at && elapsed >= settles_at) {
             gpu.reads = 111;
             gpu.real = true;
         }
     };
-    for (bool delayed : {true, false}) {
+    // Two direct Vita boots first read 111 MHz at 17 ms and 47.687 ms.
+    for (unsigned observed : {17000u, 47687u, 0u}) {
         start(333, 222, 111);
         elapsed = 0;
-        settles = delayed;
+        settles_at = observed;
         gpu.ignore_once = 111;
         Log log;
         {
             SceneClocks clocks(log.file, device, false);
             CHECK(gpu.calls == 3);
             CHECK(gpu.reads == 222);
-            CHECK(gpu.real == delayed);
-            CHECK(log.has("ERROR clock gpu") == !delayed);
-            CHECK(elapsed == (delayed ? 17000u : 33000u));
+            CHECK(gpu.real == (observed != 0));
+            CHECK(log.has("ERROR clock gpu") == (observed == 0));
+            CHECK(elapsed == (observed ? (observed + 999) / 1000 * 1000 : 100000u));
         }
         CHECK(gpu.reads == 111);
     }
+    // A negative setter result is final even when the device can delay.
+    start(333, 222, 111);
+    gpu.refuse = 111;
+    elapsed = 0;
+    Log log;
+    SceneClocks clocks(log.file, device, false);
+    CHECK(elapsed == 0);
+    CHECK(log.has("ERROR clock gpu: 111 MHz refused, rc -2144665600"));
 }
 
 TEST(scene_clocks_a_clock_between_the_two_comes_back) {
