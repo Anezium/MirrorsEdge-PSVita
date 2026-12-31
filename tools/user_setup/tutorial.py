@@ -187,8 +187,8 @@ def destination(store, lang):
     if (any(top.get(n, 0) is not None for n in ('plain', 'menus', 'sp01_z0', 'sp00'))
             or not (store.size('menus.meup') or store.size('menus/menus.meup'))
             or not all(store.size('sp00/' + n) for n in (SCENE, LOD, PACK))):
-        raise ValueError(tr(lang, 'Select an existing v0.0.3 or v0.0.4 installation.',
-                            'Sélectionnez une installation existante v0.0.3 ou v0.0.4.'))
+        raise ValueError(tr(lang, 'Select an existing installation with complete tutorial data.',
+                            'Sélectionnez une installation existante avec un tutoriel complet.'))
     return {'sp00/' + n for n in store.listing('sp00') if owned('sp00/' + n)}
 
 

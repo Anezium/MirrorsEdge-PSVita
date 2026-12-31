@@ -11,7 +11,7 @@ The VitaUE3 version of Mirror’s Edge needs two things on your Vita. The VPK in
 Setup checks key UE3 packages for version 536 and licensee version 43. Passing these checks does not guarantee that every map will work.
 
 On Apple Silicon with macOS 13.0 or later, extract the complete
-`ME-Setup-v0.0.5-macos-arm64.zip` and open `ME-Setup.command`. Keep
+`ME-Setup-v0.0.6-macos-arm64.zip` and open `ME-Setup.command`. Keep
 `_internal` and `cook-tools` next to `ME-Setup`. For the commands below,
 use `./ME-Setup` in Terminal and replace Windows paths with your Mac paths.
 The archive is signed locally and has no Apple notarization.
@@ -27,18 +27,30 @@ The interface starts in English. Select `fr` in the app or use `--lang fr` on th
 
 ### Disk space
 
-| Selection | Free PC space during conversion (estimate) | Data kept on Vita (estimate) |
+| Selection | Free PC space during conversion (estimate) | Conservative card allowance |
 | --- | ---: | ---: |
-| `base` | 10 GB | 4 GB |
-| `all` | 45.2 GB | 19.6 GB |
+| `base` | 19 GB | 4 GB |
+| `all` | 69.8 GB | 19.6 GB |
 
 These are decimal GB. The PC estimate includes the staged output and temporary files. Setup checks the free space on the output drive. If Windows cannot create a directory link, Setup also checks for room to copy `TdGame/CookedPC` into scratch. Chapter sizes and language packs vary. Leave some extra room for the VPK and saves on Vita.
 
-Setup checks the complete cook first. It then keeps the first copy of each repeated zone package in the chapter’s load order and compares SHA-256 hashes before removing duplicates. Files from different chapters stay separate.
+ME-Setup v0.0.6 builds [MPK2 archives](ME_MEPak.md) and keeps MP4 movies
+as ordinary files. The PC allowance includes the loose cook, temporary chapter
+and delivery. Read the actual delivered size in your output folder. Keep room
+for both versions during an upgrade. Send the verified folder using ME-Setup
+so it can retire old managed files after the copy. A manual overlay can leave
+stale loose files taking priority. The installer preserves saves and settings.
 
-### Update just the tutorial on v0.0.3 or v0.0.4
+Use `--vsc-mode fine` (default) or `--vsc-mode whole` for the two scene
+layouts. Use a fresh output directory for each full cook. The verify command
+needs the matching cook-tools folder to validate every archive in addition
+to the SHA-256 checks on all files. The generated header and `cooked.rev`
+share the v0.0.6 revision
+`d09dde0e726feb7237bff1f7dfe3ed1ff6c9a96ab3e19da97216fe614e06e361`.
 
-Close the game. Extract the complete v0.0.5 release in a new folder and run its **ME-Setup**.
+### Update just the tutorial on a loose or MPK2 installation
+
+Close the game. Extract the complete v0.0.6 release in a new folder and run its **ME-Setup**.
 Choose your PC game and **Update tutorial only (~95 MB)**. Allow 2 GB on the PC temporary drive
 and at least 220 MB free at the destination. Setup checks the actual update size. Movies, voice
 packs and a new conversion of the other chapters are unnecessary.
@@ -69,7 +81,7 @@ and character data. Install the matching VPK separately.
 
 ### Shrink existing v0.0.3 data
 
-You can reclaim about 20 GB on a full campaign without running the converters again. Close the game and any transfer tools. In **Output**, select the folder containing `data/MirrorsEdge/setup.manifest.json` or the root of the mounted VitaShell USB drive. Click **Shrink existing data (~20 GB saved)**. Check the path in the confirmation window before choosing **Yes**. Shrink deletes duplicate `.upk` files with identical SHA-256 hashes. Back up your saves and data first or be prepared to convert again after an interruption.
+For older loose installations you can reclaim about 20 GB on a full campaign without running the converters again. Close the game and any transfer tools. In **Output**, select the folder containing `data/MirrorsEdge/setup.manifest.json` or the root of the mounted VitaShell USB drive. Click **Shrink existing data (~20 GB saved)**. Check the path in the confirmation window before choosing **Yes**. Shrink deletes duplicate `.upk` files with identical SHA-256 hashes. Back up your saves and data first or be prepared to convert again after an interruption.
 
 To preview the file count and space savings, run the first command below. Replace the example folder with your own output folder or drive root.
 
@@ -133,6 +145,14 @@ Copy-Item -Recurse -Path .\cook-tools -Destination .\dist\cook-tools
 .\dist\ME-Setup.exe --cli detect --lang en --json
 ```
 
+To make the player ZIP, put LLVM’s `llvm-readobj` on PATH. Supply the
+Ninja build, the frozen executable, runtime directories with redistributable
+DLLs and FFmpeg, and matching license notices.
+
+```powershell
+py -3.12 -m tools.user_setup.package_win .\build .\packages --app .\dist\ME-Setup.exe --runtime .\cook-tools --runtime .\llvm-mingw\bin --notices .\THIRD-PARTY-LICENSES.txt
+```
+
 Include the following files in **cook-tools**. Use the `.exe` extension for Windows executables.
 
 ```text
@@ -141,7 +161,7 @@ cook-tools/
   me_cook_collision  me_sp01_cook  me_cook_characters  me_cook_menus
   me_cook_ui  me_cook_particles  me_cook_loading_film  me_cook_audio
   me_cook_captions  me_pack_textures  me_stream_cook  me_stream_pack
-  me_mirror_pack  ffmpeg  ffprobe
+  me_mirror_pack  me_strip_upk  me_pack_v2  ffmpeg  ffprobe
   generated/collision_revision.h
   lzo2.dll
 ```
@@ -172,13 +192,13 @@ cmake -S . -B "$WORK/native" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_FLAGS="-ffile-prefix-map=$PWD=. -ffile-prefix-map=$WORK=."
 ninja -C "$WORK/native" $(python3 -c 'from tools.user_setup.recipe import PROGRAMS; print(*PROGRAMS[:-2])')
 python3 -m tools.user_setup.package_macos "$WORK/native" "$WORK/dist" --deps "$D"
-unzip -q "$WORK/dist/ME-Setup-v0.0.5-macos-arm64.zip" -d "$WORK/check"
+unzip -q "$WORK/dist/ME-Setup-v0.0.6-macos-arm64.zip" -d "$WORK/check"
 python3 -m tools.user_setup.audit_macos "$WORK/check/ME-Setup"
 PATH=/usr/bin:/bin "$WORK/check/ME-Setup/ME-Setup.command" --cli --help
 ~~~
 
-The audit checks both generated v0.0.5 revisions in the header and the
-collision revision in all 17 native tools. It rejects `fmadd`, `fmaxnm` and
+The audit checks both generated v0.0.6 revisions in the header and the
+collision revision in all 19 native tools. It rejects `fmadd`, `fmaxnm` and
 `fminnm` in their disassembly, including vector forms. The setup build uses
 strict comparisons and calls libSystem for explicit math operations.
 The audit requires

@@ -4,7 +4,42 @@ Run the normal cooks on the expanded PC packages. Keep that loose tree for the c
 
 For a [packed release](../tools/deploy/MEPAK.md), reserve enough card space for **both the existing loose files and all new archives at once**. The installer only removes the old files once the archives have been copied and verified.
 
-## Chapter packaging
+## ME-Setup v0.0.6
+
+Start with a complete loose cook in private scratch. Run the signed collision and
+completeness checks before discarding reports. The setup program leaves base UPKs
+intact. For each story chapter it runs `me_strip_upk --rekey-alc --inventory` on
+a separate copy, verifies the receipt against both trees and checks the resulting
+ALC, ANP and boot keys. Both trees are checked again after packing. Keep the
+original PC installation unchanged.
+
+The runtime opens these paths below `ux0:data/MirrorsEdge/`.
+
+| Path | Mount point and lifetime |
+| --- | --- |
+| `common.mpk2` | Root, shared boot, menus, tutorial and both Edge zones throughout the session |
+| `lang.mpk2` | Root, selected base voices, language table and localization throughout the session |
+| `sp00/graphics.mpk2` | `sp00/`, tutorial graphics replaceable independently |
+| `sp01b.mpk2`, `sp02.mpk2` … `sp09.mpk2` | Corresponding chapter directory, including its local audio, only while selected |
+| `films/*.mp4` | Physical files for SceAvPlayer |
+| `cooked.rev` | Exact ASCII cache revision from the build header |
+
+A loose file wins over any archive. Among mounts, the most recent matching
+archive wins. A lookup error stops fallback. When common is present both other
+base archives are mandatory. Without common, `base.mepak` and loose trees
+remain supported. Chapters prefer MPK2 to MPK1. `loose_files.flag` disables
+automatic mounting. A new VPK may need a fresh cook for its cache revision.
+Unselected legacy chapters are left alone.
+
+The setup manifest contains full SHA-256 values for every delivered file.
+Each archive also passes `me_pack_v2 --verify` against its source during
+production and a standalone check on verification. Receipts cover the manifest.
+Use the normal installer for migration. It checks every transferred file before
+removing superseded entries with matching hashes in the previous manifest.
+Keep user files, settings and saves outside the managed list. Resolve any
+unmanaged path conflict before retrying.
+
+## Legacy MPK1 chapter packaging
 
 Run the optional final pass **after** the last loose cook and **before** generating the install manifest. The ordinary loose release and QA recipes still use their original inputs.
 

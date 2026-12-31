@@ -67,6 +67,8 @@ def audit(root):
         minimum = deployment_target(loads, relative)
         versions[minimum] += 1
         if path.parent == root / 'cook-tools' and path.name in PROGRAMS and path.name not in ('ffmpeg', 'ffprobe'):
+            if path.name == 'me_pack_v2' and output(path, '--revision') != REVISION:
+                raise ValueError(f'{relative}: incorrect MPK2 tool revision')
             if REVISION.encode() not in data:
                 raise ValueError(f'{relative}: wrong or missing collision revision')
             print(relative, 'AMR_COLLISION_REVISION', REVISION)

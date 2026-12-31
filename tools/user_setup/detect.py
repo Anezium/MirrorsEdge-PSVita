@@ -84,10 +84,14 @@ def free_space(path):
 
 def space_estimate(chapters):
     # Decimal GB. The loose stage alone is about 5.52 GB for base and 40.33 GB
-    # for all nine packs. Allow another 4 GB for expanded inputs and converters.
+    # for all nine packs. Allow 4 GB for expanded inputs and converters,
+    # one chapter scratch copy and the accumulating delivery alongside it.
     requested = set(re.split(r'[,\s]+', chapters.lower()))
     extra = 8 if 'all' in requested else len(requested & {f'sp0{i}' for i in range(2, 10)})
-    return 10_000_000_000 + extra * 4_400_000_000, 4_000_000_000 + extra * 1_950_000_000
+    loose = 10_000_000_000 + extra * 4_400_000_000
+    # Keep the older loose install estimate as a conservative card allowance.
+    card = 4_000_000_000 + extra * 1_950_000_000
+    return loose + 5_000_000_000 + card, card
 
 
 def validate(game, output, lang='en', required=None, chapters='all'):

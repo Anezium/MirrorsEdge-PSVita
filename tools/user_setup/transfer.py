@@ -251,7 +251,7 @@ def prune_textures(previous, files, read_hash, delete, cancel_event):
 
 
 def prune_previous(previous, files, read_hash, delete, cancel_event):
-    """Only retire old loader duplicates whose original keeper is still installed."""
+    """Remove verified legacy files covered by the new delivery or their retained copies."""
     if not previous or previous == files:
         return
     if 'common.mpk2' in files:
@@ -348,6 +348,8 @@ def local(output, mount, usb=True, callback=None, cancel_event=None, tools=None)
         check_cancel(cancel_event)
         target = writable(dst, name)
         if not target.is_file() or card.sha256(target) != files[name]:
+            if 'common.mpk2' in files and target.exists() and name not in previous:
+                raise ValueError(f'Unmanaged file / fichier hors manifeste — {name}')
             todo.append(name)
     refresh_pack(todo, files)
     check_cancel(cancel_event)
@@ -595,9 +597,12 @@ def ftp(output, address, vpk=None, callback=None, cancel_event=None, lang='en', 
         for name in sorted(files, key=transfer_order):
             check_cancel(cancel_event)
             remote = prefix + name
-            if (vita.size(remote) != (source / name).stat().st_size
+            size = vita.size(remote)
+            if (size != (source / name).stat().st_size
                     or (("common.mpk2" in files or not complete or previous.get(name) != files[name])
                         and vita.sha256(remote, tries=1) != files[name])):
+                if 'common.mpk2' in files and size is not None and name not in previous:
+                    raise ValueError(f'Unmanaged file / fichier hors manifeste — {name}')
                 todo.append(name)
         refresh_pack(todo, files, incomplete=not complete)
         check_cancel(cancel_event)

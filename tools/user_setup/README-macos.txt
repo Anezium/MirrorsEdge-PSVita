@@ -9,7 +9,7 @@ PC game installation. The game and VPK are distributed separately.
 
 Double-click ME-Setup.command and choose en. Select the folder containing
 TdGame and Engine. Enter base under Chapters for the tutorial and first
-chapter. Prepare the data in a new folder on your Mac. Allow up to 10 GB
+chapter. Prepare the data in a new folder on your Mac. Allow up to 19 GB
 of temporary space for base.
 
 This build is ad hoc signed and has no Apple notarization. If Gatekeeper
@@ -26,7 +26,7 @@ You can also run these commands from inside the extracted folder.
 ./ME-Setup --cli verify --output "$HOME/ux0_data_ready"
 ./ME-Setup --cli shrink --dry-run --output "$HOME/ux0_data_ready"
 
-Update only the tutorial (~95 MB) on a v0.0.3 or v0.0.4 installation
+Update only the tutorial (~95 MB) on loose or MPK2 data
 
 Close the game and back up your data. Choose the tutorial update in the
 app or use --tutorial-only. Allow 2 GB of working space on your Mac and
@@ -69,7 +69,7 @@ ne sont pas fournis. Utilisez votre installation PC complète du jeu.
 Double-cliquez sur ME-Setup.command puis choisissez fr. Sélectionnez le
 dossier contenant TdGame et Engine. Pour le tutoriel et le premier chapitre,
 saisissez base dans Chapitres. Préparez les données dans un nouveau dossier
-sur le Mac. La préparation peut temporairement utiliser 10 Go pour base.
+sur le Mac. La préparation peut temporairement utiliser 19 Go pour base.
 
 La signature est locale (ad hoc), sans notarisation Apple. Si Gatekeeper
 bloque le démarrage, vérifiez la provenance et le SHA-256 du ZIP. Uniquement
@@ -85,7 +85,7 @@ Dans Terminal, depuis le dossier extrait, vous pouvez aussi utiliser
 ./ME-Setup --cli verify --output "$HOME/ux0_data_ready"
 ./ME-Setup --cli shrink --dry-run --output "$HOME/ux0_data_ready"
 
-Mise à jour du tutoriel seul (~95 Mo) sur une installation v0.0.3 ou v0.0.4
+Mise à jour du tutoriel seul (~95 Mo) sur fichiers séparés ou MPK2
 
 Fermez le jeu et sauvegardez vos données. Choisissez la mise à jour du
 tutoriel dans l’application ou utilisez --tutorial-only. Prévoyez 2 Go de

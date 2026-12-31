@@ -139,6 +139,14 @@ class Setup(unittest.TestCase):
         self.usb = self.root / 'usb'
         self.dest = self.usb / 'data/MirrorsEdge'
 
+    def test_packed_upgrade_refuses_unmanaged_destination(self):
+        put(self.src / "common.mpk2", b"archive")
+        manifest.write_manifest(self.src, inventory(self.src))
+        other = put(self.dest / "common.mpk2", b"user data")
+        with patch.object(manifest, "verify_archive"), self.assertRaisesRegex(ValueError, "common.mpk2"):
+            transfer.local(self.output, self.usb)
+        self.assertEqual(other.read_bytes(), b"user data")
+
     def test_packed_upgrade_preserves_unmanaged_and_saves(self):
         old = {"plain/Map.upk": "a", "sp02/E0/scene/Map.vsc": "b", "sp03/E0/plain/User.upk": "c"}
         new = {"common.mpk2": "d", "sp02.mpk2": "e", "lang.mpk2": "f"}

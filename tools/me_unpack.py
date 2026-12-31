@@ -108,7 +108,10 @@ def expand(f, out):
 
 def unpack(source, directory):
     directory = directory.resolve()
-    check(not directory.is_relative_to(Path(__file__).resolve().parents[1]),
+    # In a one-file build the module is directly under the private extraction
+    # directory. Its parent can be the system temp folder used for conversion.
+    root = Path(sys._MEIPASS).resolve() if getattr(sys, 'frozen', False) else Path(__file__).resolve().parents[1]
+    check(not directory.is_relative_to(root),
           "output must be outside the repository")
     target = directory / (source.stem + ".upk")
     check(source.resolve() != target.resolve(), "refusing to overwrite source")

@@ -2,6 +2,18 @@
 
 The host tool writes MPK2. The host and Vita VFS accept MPK1 and MPK2 through the same mount API. An archive contains one independently verifiable partition. Sharing is global within that archive, including across chapter and language directories in its input. There are no references to other archives.
 
+## Vita dependencies
+
+Build the static Zstandard library for ARMv7 hard-float with the same VitaSDK
+as the application. Zstandard 1.5.7 supports the required frame inspection
+and static decoder APIs. A decoder-only build can use the C files in
+`lib/common` and `lib/decompress` with `ZSTD_LEGACY_SUPPORT=0` and
+`ZSTD_DISABLE_ASM`. Install `include/zstd.h`, `include/zstd_errors.h`
+and `lib/libzstd.a` in the SDK target prefix or an isolated prefix selected
+by `-DAMR_VITA_ZSTD_PREFIX=...`. Use a fresh CMake build directory with
+`-DME_VITA=ON`. The search excludes host paths. Do not mix host cache entries
+or host libraries with a target build.
+
 ## Host commands
 
 Build the CMake targets `me_pack_v2` and `mpk2_tests`. The latter runs with `--no-skip`. The normal POSIX host unit suite includes the same cases. Both targets use the standalone `amr_codecs` library. Its incremental hashes and portable block codec have no VFS dependency. The engine retains the file-based hash helpers. Both the standard LZ4 compressor and the project's block decoder are required. The Windows host uses CNG SHA-256, other hosts use the core incremental SHA-256 implementation.
@@ -15,6 +27,13 @@ me_pack_v2 --verify out/shared.mpk2
 me_pack_v2 --stats out/shared.mpk2
 me_pack_v2 --extract out/shared.mpk2 out/fresh
 ```
+
+For the card comparison, add `--no-vsc-split` to the pack command only.
+This still checks VSC structure but uses ordinary blocks up to 64 KiB for
+the scene. Default fine packing keeps typed scene ranges. Verification and
+extraction infer the layout per scene from the references. Both layouts use
+version 2. Compare equal source lists and identical codec flags in ABBA order.
+Record real card reads, load times and frame times separately from host counters.
 
 Use a stable source tree, an existing output parent outside that tree and a new archive name. The packer reads sources in multiple passes. The packer exclusively creates a sibling temporary file and publishes the closed archive atomically without replacing an existing name. Handled errors remove the temporary file. An abrupt termination can leave an unpublished temporary file.
 
@@ -78,8 +97,8 @@ The runtime checks header fields, exact 64-bit bounds and header CRC before rese
 ### Memory and I/O
 
 - One shared LRU holds 96 pages of 16 KiB (1,572,864 bytes) relative to D. A File can cross a page. An Extent can start 16 bytes before the end because its array starts at D + 304F + 16R. A Reference fits in one page. The reader copies one fragment at a time into a record of at most 304 bytes. No pin survives the copy. A filling page is reserved while its positional I/O runs outside the tag lock.
-- The budget also includes the scan buffer, fixed tags, three 128 KiB workspaces with 32 ranges and one additional 128 KiB static Zstd arena each, eight reader slots and allowances for mount headers, paths and scratch. A compile-time assertion bounds the sum below 2.5 MiB. The first mount allocates the pool. The last reader releases it. Detached views still occupy slots. Keep archive and root paths within 1,024 bytes each. Leave a free slot for replacement. Caller buffers, open file views, listing results, stream adapters and legacy MPK1 storage are separate.
-- A lower bound on file keys starts a lookup or a prefix scan. A binary search on logical starts selects the first reference for a read. Further references advance sequentially. The reader sorts windows of up to 32 direct ranges by physical offset, coalesces overlaps, adjacent ranges and gaps of at most 15 bytes within 128 KiB, then scatters into logical order. Larger single ranges go directly to the destination. A workspace reuses its last decoded 64 KiB block until displaced.
+- The budget also includes the scan buffer, fixed tags, three 128 KiB workspaces with 32 ranges and two 128 KiB static Zstd arenas for the non-audio workspaces, eight reader slots and allowances for mount headers, paths and scratch. A compile-time assertion bounds the sum below 2.5 MiB. The first mount allocates the pool. The last reader releases it. Detached views still occupy slots. Keep archive and root paths within 1,024 bytes each. Leave a free slot for replacement. Caller buffers, open file views, listing results, stream adapters and legacy MPK1 storage are separate.
+- A lower bound on file keys starts a lookup or a prefix scan. A binary search on logical starts selects the first reference for a read. Further references advance sequentially. The reader sorts windows of up to 32 direct ranges by physical offset, coalesces overlaps, adjacent ranges and gaps of at most 15 bytes within 128 KiB, then scatters into logical order. Larger single ranges go directly to the destination. A workspace reuses its last decoded 64 KiB block until displaced. A read of complete compressed blocks can gather up to 16 adjacent aligned extents into 64 KiB, validating each CRC and decoding each frame independently. An audio bank uses the gather buffer alone.
 - Each archive uses one descriptor plus a second descriptor when waves are present. VAP banks use the independent descriptor for page misses and payloads and have a separate workspace for multi-range reads. A single wave read bypasses the gather and decode locks. Vita uses `sceIoPread`, POSIX uses `pread`, and Windows serializes seek/read separately per descriptor. No payload read opens a file or allocates a buffer.
 - Use `File::physical_slice(offset, length, &path, &base)` for a nonempty interval in one uncompressed extent, including a complete kind 5 wave or a subrange. `File::backing_slice` covers a whole direct file. Hold the view and keep the installed archive immutable while using physical offsets. The audio bank reads through `File::read_at`. The Windows stdio adapter materializes a seekable delete-on-close temporary because UCRT lacks cookie streams. On Vita and POSIX this adapter remains a callback stream.
 
