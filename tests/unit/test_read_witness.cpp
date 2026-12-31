@@ -21,6 +21,7 @@ TEST(read_witness_disabled_does_not_evaluate_arguments) {
 }
 
 #ifdef ME_WITNESS_ACTIVE
+#include "../../tools/mpk2.h"
 #include <cstdlib>
 #include <iterator>
 #include <sstream>
@@ -63,6 +64,26 @@ void emit_reads(const std::string& mode) {
     frame(37);
     event("range", "sample.upk", "loose", 4, 1, "before");
     char bytes[8]{};
+    if (mode == "packed") {
+        amrtest::TempDir dir("hash-mpk2-XXXXXX");
+        const auto src = std::filesystem::path(dir.path) / "src";
+        std::filesystem::create_directory(src);
+        const std::string expected = std::string(65536, 'a') + std::string(65536, 'b');
+        std::ofstream(src / "data.bin", std::ios::binary) << expected;
+        const auto archive = dir.path + "/test.mpk2";
+        const auto root = dir.path + "/view";
+        amr::mpk2::pack(archive, {src, {}, amr::mpk2::Common, true});
+        CHECK(amr::vfs::mount_pack(archive, root));
+        const auto path = root + "/data.bin";
+        auto file = amr::vfs::File::open(path);
+        std::string got(expected.size(), ' ');
+        CHECK(file && file->read_at(0, got.data(), got.size()) && got == expected);
+        uint64_t size = 0, hash = 0;
+        CHECK(amr::cache_hash_file(path, &size, &hash));
+        CHECK_EQ(size, expected.size());
+        amr::vfs::unmount_pack(archive);
+        return;
+    }
     if (mode == "hash") {
         amrtest::TempDir dir("hash-XXXXXX");
         const auto path = dir.path + "/hash.bin";
@@ -163,6 +184,32 @@ std::string contents(const std::string& path) {
     return {std::istreambuf_iterator<char>(file), {}};
 }
 } // namespace
+
+TEST(read_witness_mpk2_gather_and_stdio) {
+    amrtest::TempDir dir("witness-packed-XXXXXX");
+    const auto path = dir.path + "/packed.tsv";
+    CHECK_EQ(child(path, "packed"), 0);
+    std::istringstream lines(contents(path));
+    std::string line;
+    unsigned physical = 0, hashed = 0;
+    while (std::getline(lines, line)) {
+        if (line.find("/data.bin\t") == std::string::npos) continue;
+        if (line.find("\tphysical\t") != std::string::npos) {
+            if (physical < 2) {
+                const auto at = physical ? "65536" : "0";
+                CHECK(line.find(std::string("\tvfs\tmpk2\t") + at + "\t65536\t37\t") != std::string::npos);
+            }
+            ++physical;
+        }
+        if (line.find("\tstdio\t") != std::string::npos) {
+            const auto at = hashed ? "65536" : "0";
+            CHECK(line.find(std::string("\tcache_hash\tmpk2\t") + at + "\t65536\t37\t") != std::string::npos);
+            ++hashed;
+        }
+    }
+    CHECK(physical >= 2);
+    CHECK_EQ(hashed, 2u);
+}
 
 TEST(read_witness_cache_hash_ranges) {
     amrtest::TempDir dir("witness-hash-XXXXXX");
