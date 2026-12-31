@@ -108,6 +108,18 @@ struct PackageStreams {
     std::mutex lock;
     std::condition_variable available;
     std::array<PackageFile*, 24> files{};
+#ifdef _WIN32
+    // UCRT has no funopen. Keep mounted views in the same 24 slots as
+    // loose streams instead of copying each package to a temporary file.
+    std::unordered_map<PackageFile*, std::unique_ptr<vfs::File>> views;
+    std::unique_ptr<vfs::File> detach(PackageFile* file) {
+        auto it = views.find(file);
+        if (it == views.end()) return {};
+        auto view = std::move(it->second);
+        views.erase(it);
+        return view;
+    }
+#endif
     size_t reserved = 0;
     PackageFileCounts counts;
     std::atomic<uint64_t> clock{0};
@@ -224,6 +236,10 @@ bool PackageFile::open_locked(std::string* error, bool* retryable) {
 #endif
 
     std::FILE* old = nullptr;
+#ifdef _WIN32
+    std::unique_ptr<vfs::File> old_view;
+#endif
+    bool evicted = false;
     auto& counts = streams.counts;
     {
         std::unique_lock<std::mutex> guard(streams.lock);
@@ -240,6 +256,10 @@ bool PackageFile::open_locked(std::string* error, bool* retryable) {
             }
             if (victim) {
                 streams.remove(victim);
+                evicted = true;
+#ifdef _WIN32
+                old_view = streams.detach(victim);
+#endif
                 // Last access to the victim. Its destructor may now skip the pool.
                 old = victim->file_.exchange(nullptr);
                 break;
@@ -249,7 +269,7 @@ bool PackageFile::open_locked(std::string* error, bool* retryable) {
 #endif
             streams.available.wait(guard);
         }
-        if (!old) ++streams.reserved;
+        if (!evicted) ++streams.reserved;
     }
     // Keep the slot charged while closing an evicted stream, checking the
     // path and constructing the VFS reader (which may throw on allocation).
@@ -258,9 +278,31 @@ bool PackageFile::open_locked(std::string* error, bool* retryable) {
         bool active = true;
         ~Reservation() { if (active) streams.release_slot(); }
     } reservation{streams};
+    auto publish = [&] {
+        --streams.reserved;
+        reservation.active = false;
+        ++pins_;
+        last_use_ = ++streams.clock;
+        streams.files[counts.live_open_files++] = this;
+        counts.peak_open_files = std::max(counts.peak_open_files, counts.live_open_files);
+        return true;
+    };
     if (old) std::fclose(old);
 #ifdef _WIN32
+    old_view.reset();
     if (!check_version()) return false;
+    if (version[1] == UINT64_MAX) {
+        auto view = vfs::File::open(path_);
+        if (!view) return unavailable(errno);
+        FileVersion opened{};
+        if (!view->version(opened) || opened != version) return fail(EIO, error);
+        std::lock_guard<std::mutex> guard(streams.lock);
+        streams.views.emplace(this, std::move(view));
+        size_ = version[0];
+        version_ = version;
+        cursor_ = 0;
+        return publish();
+    }
 #endif
     errno = 0;
 #ifdef AMR_TEST_SWITCHES
@@ -292,28 +334,38 @@ bool PackageFile::open_locked(std::string* error, bool* retryable) {
     if (cursor_ != UINT64_MAX && std::fseek(f, long(cursor_), SEEK_SET) != 0)
         cursor_ = UINT64_MAX;
     std::lock_guard<std::mutex> guard(streams.lock);
-    --streams.reserved;
-    reservation.active = false;
     file_ = f;
-    ++pins_;
-    last_use_ = ++streams.clock;
-    streams.files[counts.live_open_files++] = this;
-    if (counts.live_open_files > counts.peak_open_files)
-        counts.peak_open_files = counts.live_open_files;
-    return true;
+    return publish();
 }
 
 void PackageFile::park() {
     std::lock_guard<std::mutex> local(file_lock_);
+#ifdef _WIN32
+    if (!file_ && version_[1] != UINT64_MAX) return;
+    std::unique_ptr<vfs::File> view;
+#else
     if (!file_) return;
+#endif
     auto& streams = pool();
     std::FILE* f;
     {
         std::lock_guard<std::mutex> guard(streams.lock);
         f = file_.exchange(nullptr);
+#ifdef _WIN32
+        view = streams.detach(this);
+        if (!f && !view) return;
+#else
         if (!f) return;
+#endif
         streams.remove(this);
     }
+#ifdef _WIN32
+    if (view) {
+        view.reset();
+        streams.release_slot();
+        return;
+    }
+#endif
 #ifdef AMR_TEST_SWITCHES
     if (hooks.close_file) hooks.close_file(f);
     else
@@ -472,19 +524,35 @@ size_t PackageFile::read_disk(uint64_t offset, void* dst, size_t n) {
 #endif
     ArrivalZone read(ArrivalPhase::Read);
     PackageReadTimer read_timer{context_->io, filename_.c_str()};
-    if (offset != cursor_) {
-        ++context_->io.seeks;
-        if (std::fseek(file_, long(offset), SEEK_SET) != 0) {
-            cursor_ = UINT64_MAX;
-            return 0;
+    size_t got;
+#ifdef _WIN32
+    if (version_[1] == UINT64_MAX) {
+        // The pin keeps this view alive after releasing the pool lock.
+        auto& streams = pool();
+        vfs::File* view;
+        {
+            std::lock_guard<std::mutex> guard(streams.lock);
+            view = streams.views.at(this).get();
         }
-    }
-#ifdef AMR_TEST_SWITCHES
-    const size_t got = hooks.read_file ? hooks.read_file(dst, n, file_, path_) :
-                                         std::fread(dst, 1, n, file_);
-#else
-    const size_t got = std::fread(dst, 1, n, file_);
+        if (offset != cursor_) ++context_->io.seeks;
+        got = view->read_at(offset, dst, n) ? n : 0;
+    } else
 #endif
+    {
+        if (offset != cursor_) {
+            ++context_->io.seeks;
+            if (std::fseek(file_, long(offset), SEEK_SET) != 0) {
+                cursor_ = UINT64_MAX;
+                return 0;
+            }
+        }
+#ifdef AMR_TEST_SWITCHES
+        got = hooks.read_file ? hooks.read_file(dst, n, file_, path_) :
+                                std::fread(dst, 1, n, file_);
+#else
+        got = std::fread(dst, 1, n, file_);
+#endif
+    }
     cursor_ = got == n ? offset + got : UINT64_MAX;
     ME_WITNESS(if (version_[1] != UINT64_MAX)
         witness::event("physical", path_, "loose", offset, got, "package", -1, "-", offset, got));
@@ -521,14 +589,19 @@ bool PackageFile::read(uint64_t offset, void* dst, size_t n, const ExportEntry* 
         ++context_->io.window_hits;
         return true;
     }
+    bool pinned;
     {
         std::lock_guard<std::mutex> guard(streams.lock);
-        if (file_) {
+        pinned = file_ != nullptr;
+#ifdef _WIN32
+        if (!pinned && version_[1] == UINT64_MAX) pinned = streams.views.count(this) != 0;
+#endif
+        if (pinned) {
             ++pins_;
             last_use_ = ++streams.clock;
         }
     }
-    if (!file_ && !open_locked(nullptr, retryable)) return false;
+    if (!pinned && !open_locked(nullptr, retryable)) return false;
     Pin pin{*this};
     // On a miss starting inside the window, its remaining bytes are a
     // strict prefix of the request. Both paths can continue at the cursor.

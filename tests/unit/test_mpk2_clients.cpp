@@ -2,6 +2,7 @@
 #include "temp_dir.h"
 #include "core/audio_data.h"
 #include "core/config.h"
+#include "core/package.h"
 #include "core/me_language.h"
 #include "core/vfs.h"
 #include "../../tools/mpk2.h"
@@ -47,5 +48,41 @@ TEST(mpk2_clients_card_error) {
     fs::resize_file(archive, amr::mpk2::headerSize);
     CHECK(!amr::load_pc_config(root.generic_string(), "POR", &db, &error, false));
     CHECK(error == "cannot list Engine/Localization/POR");
+    amr::vfs::unmount_pack(archive);
+}
+
+TEST(mpk2_clients_packed_package_budget) {
+    namespace fs = std::filesystem;
+    amrtest::TempDir tmp("package-budget-XXXXXX");
+    const auto root = fs::path(tmp.path);
+    fs::create_directory(root / "src");
+    const auto path = (root / "view/chunk.upk").generic_string();
+    std::ofstream(root / "src/chunk.upk", std::ios::binary) << std::string(65536, 'X') << 'Y';
+    const auto archive = (root / "packages.mpk2").string();
+    amr::mpk2::pack(archive, {root / "src", {}, amr::mpk2::Common, true});
+    CHECK(amr::vfs::mount_pack(archive, (root / "view").generic_string()));
+    auto next_fd = [&]() {
+        FILE* file = std::fopen((root / "probe").string().c_str(), "wb");
+        if (!file) throw std::runtime_error("descriptor probe");
+        int fd = fileno(file);
+        std::fclose(file);
+        return fd;
+    };
+    const int initial = next_fd();
+    std::vector<std::unique_ptr<amr::PackageFile>> readers;
+    for (unsigned i = 0; i < 36; ++i) {
+        readers.push_back(amr::PackageFile::open(path, nullptr));
+        CHECK(readers.back() && amr::PackageFile::counts().live_open_files <= 24);
+    }
+    for (auto& reader : readers) {
+        char c = 0;
+        CHECK(reader && reader->read(65536, &c, 1) && c == 'Y');
+        CHECK(reader && reader->read(0, &c, 1) && c == 'X');
+    }
+    CHECK_EQ(amr::PackageFile::counts().live_open_files, 24u);
+    CHECK_EQ(next_fd(), initial);
+    readers.clear();
+    CHECK_EQ(amr::PackageFile::counts().live_open_files, 0u);
+    CHECK_EQ(next_fd(), initial);
     amr::vfs::unmount_pack(archive);
 }
