@@ -34,8 +34,17 @@ def check_log(log):
     # One title and one scene per selection, then a final live title, still at 222.
     # Check every transition in order, even a silent refusal with a successful return code.
     gpu = re.findall(r"^clock gpu (.*)$", log, re.M)
-    expected = []
-    for scene in range(2 * len(ORDER) + 1):
+    # StartupMovie can leave 111 MHz before the first scene. A direct SP00
+    # exercises inheritance before the menu, in addition to the 14 selections.
+    initial = log.split(MAIN, 1)[0]
+    direct = "SP00 live stick mode" in initial
+    if direct and not re.search(r"SP00 live challenge frame=1 .*?page open: Td\w*Pause\b.*?"
+                                r"script errors at the end: 0.*?SP00 renderer finished.*?real title before renderer",
+                                initial, re.S):
+        v.red("vita-return", "inherited-clock SP00", "need a live frame, pause, clean exit and title")
+    scenes = 2 * len(ORDER) + 1 + int(direct)
+    expected = ["inherited 222 rc 0 actual 222 MHz"]
+    for scene in range(scenes):
         if scene:
             expected.append("restore rc 0 actual 111 MHz")
         before = 111 if scene else 222
@@ -67,7 +76,7 @@ def check_log(log):
                     v.red("vita-pools", label, f"{phase} needs {minimum}, got {free[:1]}")
     if not v.code:
         v.green("vita-returns", len(ORDER))
-        v.green("vita-gpu-scenes", 2 * len(ORDER) + 1)
+        v.green("vita-gpu-scenes", scenes)
     return v
 
 

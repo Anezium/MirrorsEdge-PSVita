@@ -34,3 +34,4 @@ date	issue	area	defect	regression
 2026-12-30	M1	Vita films	First 00.05 candidate stopped the player before the audio thread and GPU finished	tests/tool/test_me_film_gxm.py
 2026-12-31	#8	SP02	Early reload notification reactivated the elevator actor and inactive Matinee seeks left the fallen body in its bind pose	tests/unit/test_me_campaign.cpp me_jacknife_fallen_after_three_missed_jumps
 2026-12-31	P1	SP05	RC3 freed three mapped USSE blocks per renderer and exhausted kernel memory before New Eden	tools/gate.py endurance and tests/unit/test_render_lifetime.cpp
+2026-12-31	P1	Vita clocks	Direct SP00 inherited 222 MHz and reported success setting 111 while still reading 222	tools/gate.py endurance and scene_clocks_an_inherited_gpu_needs_a_request_before_the_step

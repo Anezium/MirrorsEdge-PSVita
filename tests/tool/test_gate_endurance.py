@@ -17,7 +17,8 @@ def sample():
     gpu = "clock gpu step 111 rc 0 actual 111 MHz\nclock gpu before 111 target 222 rc 0 actual 222 MHz\n"
     change = "clock gpu restore rc 0 actual 111 MHz\n" + gpu
     log = ("MEDGE0001 boot v536/43 log=bounded\nframe probe: frames/test.bin\nreal menus: on\n"
-           "save folder: ux0:data/MirrorsEdge/test-save\n") + gpu.replace("before 111", "before 222") + title
+           "save folder: ux0:data/MirrorsEdge/test-save\nclock gpu inherited 222 rc 0 actual 222 MHz\n")
+    log += gpu.replace("before 111", "before 222") + title
     for chapter in "SP00 SP01a SP01b SP02 SP03 SP04 SP05".split() * 2:
         log += f"Real title order go=1 chapter={chapter} checkpoint=\n" + change
         if chapter == "SP05":
@@ -38,6 +39,7 @@ class Endurance(unittest.TestCase):
             ("2097152", "-2097152", "vita-pools"),
             ("SP01b", "SP01a", "vita-order"),
             ("before 222", "before 111", "vita-gpu"),
+            ("inherited 222 rc 0", "inherited 222 rc -1", "vita-gpu"),
             ("step 111", "step 166", "vita-gpu"),
             ("actual 222", "actual 111", "vita-gpu"),
             ("restore rc 0", "restore rc -1", "vita-gpu"),
@@ -53,6 +55,17 @@ class Endurance(unittest.TestCase):
                       "render: unmap amr_patch_v uid=7 rc=0x80024703", "render: free amr_fusse uid=8 rc=0x80024703"):
             self.assertIn("vita-runtime", endurance.check_log(log + error).reds)
         self.assertTrue(endurance.check_log(log[:log.rfind("chapter=SP05")]).code)
+
+    def test_direct_boot_must_itself_return_before_the_two_passes(self):
+        prefix = ("SP00 live stick mode\nclock gpu inherited 222 rc 0 actual 222 MHz\n"
+                  "clock gpu step 111 rc 0 actual 111 MHz\nclock gpu before 222 target 222 rc 0 actual 222 MHz\n"
+                  "SP00 live challenge frame=1 track=0\nSP00 menu real menu page open: TdTutorialPause\n"
+                  "script errors at the end: 0\nclock gpu restore rc 0 actual 111 MHz\nSP00 renderer finished\n")
+        log = sample().replace("before 222", "before 111").replace("clock gpu inherited 222 rc 0 actual 222 MHz\n", prefix)
+        self.assertEqual(endurance.check_log(log).code, 0)
+        self.assertIn("vita-return", endurance.check_log(log.replace("SP00 renderer finished", "")).reds)
+        refused = log.replace("step 111 rc 0 actual 111", "step 111 rc 0 actual 222", 1)
+        self.assertIn("vita-gpu", endurance.check_log(refused).reds)
 
     def test_evidence_belongs_to_this_program(self):
         with tempfile.TemporaryDirectory() as path:
