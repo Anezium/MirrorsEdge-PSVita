@@ -2151,6 +2151,82 @@ void live(const char* map, const char* point, int hz, int ticks, Restore mode = 
 }
 }  // namespace
 
+void check_idle_after_respawn(const char* point, const char* package, int id, const char* clip) try {
+    const auto* data = std::getenv("ME_SP01_DATA");
+    const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain) return amrtest::skip("requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
+    const auto& chapter = *chapter_for_map("Stormdrain_p");
+    const auto& levels = chapter.zones.at(chapter.checkpoint(point)->zone);
+    Scratch scratch;
+    std::string error;
+    {
+        MeRuntime cooker;
+        sp01::boot(cooker, data, plain, levels, "INT");
+        World world(cooker.linker, *cooker.vm);
+        instance_me_meshes(world);
+        if (!world.adopt_levels(levels, &error)) throw std::runtime_error(error);
+        prepare_collision_cook(world);
+        cook(cooker.linker, levels, scratch.root / "zone0");
+        fs::create_directory(scratch.root / "zone2");
+        for (const auto& file : fs::directory_iterator(scratch.root / "zone0"))
+            fs::create_hard_link(file.path(), scratch.root / "zone2" / file.path().filename());
+        fs::create_directory(scratch.root / "plain");
+        for (const auto& level : levels) {
+            const auto file = level + ".upk";
+            fs::copy_file(fs::path(plain) / file, scratch.root / "plain" / file);
+        }
+    }
+    MeRuntime rt;
+    sp01::boot(rt, data, plain, levels, "INT");
+    sp01::Session session(rt);
+    session.prepare(levels, scratch.root.string());
+    auto& w = session.scene.world;
+    const auto start = session.start();
+    if (!start.pawn || !session.advance_to_playable_start(error) || !session.resume_checkpoint(point, error))
+        throw std::runtime_error(start.error + error);
+    const auto pawn = [&] { return w.get_object(start.player_controller, "Pawn"); };
+    PadSample pad{};
+    pad.dt = 1.f / 30;
+    auto tick = [&] { if (!session.tick(pad)) throw std::runtime_error("tick failed"); };
+    CHECK(session.active_checkpoint() == point);
+    for (int i = 0; i < 30; ++i) tick();
+    auto* victim = pawn();
+    std::printf("start=%s death=%s\n", point, session.active_checkpoint().c_str());
+    CHECK(victim && w.event(victim, "Suicide"));
+    for (int i = 0; i < 600 && (!pawn() || pawn() == victim); ++i) tick();
+    CHECK(pawn() && pawn() != victim);
+    float previous = -1.f;
+    for (int i = 1; i <= 195; ++i) {
+        tick();
+        if (i < 150 || i % 15) continue;
+        int found = 0;
+        for (auto* a : w.actors()) {
+            if (!w.is_live(a) || !a->package || a->package->name() != package || a->export_index + 1 != id) continue;
+            auto* c = w.get_object(a, "SkeletalMeshComponent");
+            auto* body = w.vm().me_state->matinee_cast->find(c);
+            CHECK(w.actor_render_visible(a) && !w.get_bool(a, "bHidden") && !w.get_bool(c, "HiddenGame"));
+            if (!body || !body->sequence()) throw std::runtime_error("missing animal clip");
+            std::printf("%s #%d +%d %s %.4f\n", point, id, i, body->sequence()->name.c_str(), body->time());
+            CHECK(body->sequence()->name == clip);
+            CHECK(body->time() != previous);
+            previous = body->time();
+            ++found;
+        }
+        CHECK_EQ(found, 1);
+    }
+    CHECK(w.event_errors().empty() && w.script_errors().empty() && rt.vm->missing_natives().empty());
+    CHECK(!session.streaming->stats().failed && !session.streaming->stats().tags_failed);
+} catch (const std::exception& e) {
+    std::printf("%s respawn failed: %s\n", point, e.what());
+    CHECK(false);
+}
+
+TEST(me_campaign_idle_after_respawn) {
+    check_idle_after_respawn("Canals_checkpoint_1", "Stormdrain_All_SPT", 7361, "swingmoveidle");
+    check_idle_after_respawn("PillarRoom_Savepoint", "Stormdrain_StdP_Spt", 2888, "Idle");
+}
+
+
 TEST(me_jacknife_fallen_after_three_missed_jumps) try {
     const auto* data = std::getenv("ME_SP01_DATA");
     const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
@@ -2260,6 +2336,19 @@ TEST(me_jacknife_fallen_after_three_missed_jumps) try {
                 CHECK(std::abs(head.pos.z - hips.pos.z) < 1 && std::abs(foot.pos.z - hips.pos.z) < 6);
                 CHECK(head.pos.x < hips.pos.x - 50 && foot.pos.x > hips.pos.x + 90);
                 CHECK(b->sequence() && b->sequence()->name == "cs5_r1_jacknife");
+                if (death == 3 && frame == 150) {
+                    // A second action targets this same actor. Pending deletion
+                    // must suppress its seek even while the object still exists.
+                    auto* other = w.linker().resolve(a->package, 5849);
+                    auto* matinee = w.kismet()->matinee();
+                    w.set_bool(a, "bDeleteMe", true);
+                    matinee->set_position(other, 0.f, false);
+                    CHECK(matinee->anim_control(a, position) == track);
+                    w.set_bool(a, "bDeleteMe", false);
+                    matinee->set_position(other, 0.f, false);
+                    auto* next = matinee->anim_control(a, position);
+                    CHECK(next && next->export_index + 1 == 2670);
+                }
             }
             CHECK_EQ(actors, 3);
             CHECK_EQ(visible, 1);
