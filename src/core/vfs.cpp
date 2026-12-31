@@ -181,6 +181,14 @@ struct Archive : Index, Source {
     bool settings = false;
     uint32_t generation = 0;
     std::vector<uint32_t> offsets;
+    FileVersion member_version(const MpkPayload& p) const {
+        FileVersion v{p.raw, UINT64_MAX, generation, p.offset, p.stored, header.crc, 0};
+#ifdef ME_WITNESS_ACTIVE
+        // Preserve the backing type even after the mount has been released.
+        if (reader) v[6] = 2;
+#endif
+        return v;
+    }
     bool open(const std::string& name) {
         path = name;
         FileVersion v{};
@@ -493,7 +501,7 @@ bool packed_version(const std::string& path, FileVersion& v) {
     bool failed;
     auto a = lookup(path,p,failed);
     if (!a) return false;
-    v = {p.raw,UINT64_MAX,a->generation,p.offset,p.stored,a->header.crc,0};
+    v = a->member_version(p);
     return true;
 }
 bool stat_size(const std::string& path, uint64_t* size) {
@@ -581,7 +589,7 @@ std::unique_ptr<File> File::open(const std::string& path, std::string* error) {
 }
 bool File::version(FileVersion& v) const {
     if (!archive_->generation) return archive_->version(v);
-    v = {size(),UINT64_MAX,archive_->generation,payload_.offset,payload_.stored,archive_->header.crc,0};
+    v = archive_->member_version(payload_);
     return true;
 }
 bool File::physical_slice(uint64_t at, uint64_t len, std::string* path, uint64_t* base) const {

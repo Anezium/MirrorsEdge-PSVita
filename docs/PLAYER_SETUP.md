@@ -41,12 +41,17 @@ for both versions during an upgrade. Send the verified folder using ME-Setup
 so it can retire old managed files after the copy. A manual overlay can leave
 stale loose files taking priority. The installer preserves saves and settings.
 
+Keep the setup manifest on the card. If you add a chapter later, Setup uses
+it to verify and remove that chapter?s older loose files. After an interrupted
+transfer, leave the temporary files in place and run Setup again with the
+game closed. Setup can resume from a fresh conversion in either scene layout.
+
 Use `--vsc-mode fine` (default) or `--vsc-mode whole` for the two scene
 layouts. Use a fresh output directory for each full cook. The verify command
 needs the matching cook-tools folder to validate every archive in addition
 to the SHA-256 checks on all files. The generated header and `cooked.rev`
 share the v0.0.6 revision
-`98fdee05cc5a03558544f9774765281e4aaab2456e327b2f5c72dd71784a1f8d`.
+`f260f6149b39493a3bb0dd51ac367420e022e20ad64b64ae841aabb343634231`.
 
 ### Update just the tutorial on a loose or MPK2 installation
 

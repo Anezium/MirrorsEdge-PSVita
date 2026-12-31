@@ -28,12 +28,8 @@ TEST(read_witness_disabled_does_not_evaluate_arguments) {
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
-#include <process.h>
-#else
-#include <spawn.h>
-#include <sys/wait.h>
-extern char** environ;
 #endif
+#include "witness_child.h"
 
 TEST(read_witness_reads_are_observational) {
     amrtest::TempDir dir("read-witness-XXXXXX");
@@ -73,6 +69,16 @@ void emit_reads(const std::string& mode) {
         const auto archive = dir.path + "/test.mpk2";
         const auto root = dir.path + "/view";
         amr::mpk2::pack(archive, {src, {}, amr::mpk2::Common, true});
+        // Save the actual extent coordinates independently of the recorder.
+        using namespace amr::mpk2;
+        std::ifstream input(archive, std::ios::binary);
+        std::vector<uint8_t> image(std::istreambuf_iterator<char>(input), {});
+        const auto first = u64(image.data() + header::directory) + fileSize + 2 * refSize;
+        std::ofstream coords(std::string(std::getenv("ME_READ_WITNESS")) + ".extents");
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto* row = image.data() + first + i * extentSize;
+            coords << u64(row + extent::offset) << '\t' << u32(row + extent::stored) << '\n';
+        }
         CHECK(amr::vfs::mount_pack(archive, root));
         const auto path = root + "/data.bin";
         auto file = amr::vfs::File::open(path);
@@ -155,28 +161,8 @@ void emit_reads(const std::string& mode) {
     event("range", "after.upk", "loose", 0, 1, "after");
 }
 
-// Start a fresh recorder, including its process initialization and final footer.
 int child(const std::string& path, const char* mode) {
-    const auto* old = std::getenv("ME_READ_WITNESS");
-    const std::string saved = old ? old : "";
-    setenv("ME_READ_WITNESS", path.c_str(), 1);
-    setenv("ME_TEST_WITNESS_CHILD", mode, 1);
-    const auto* exe = amrtest::executable;
-    const char* test = "read_witness_trace";
-    int code = -1;
-#ifdef _WIN32
-    code = int(_spawnl(_P_WAIT, exe, "witness", test, nullptr));
-#else
-    pid_t pid;
-    char* args[] = {const_cast<char*>(exe), const_cast<char*>(test), nullptr};
-    int status;
-    if (!posix_spawnp(&pid, exe, nullptr, nullptr, args, environ) &&
-        waitpid(pid, &status, 0) == pid && WIFEXITED(status)) code = WEXITSTATUS(status);
-#endif
-    unsetenv("ME_TEST_WITNESS_CHILD");
-    if (saved.empty()) unsetenv("ME_READ_WITNESS");
-    else setenv("ME_READ_WITNESS", saved.c_str(), 1);
-    return code;
+    return amrtest::witness_child("read_witness_trace", path, mode);
 }
 
 std::string contents(const std::string& path) {
@@ -191,11 +177,15 @@ TEST(read_witness_mpk2_gather_and_stdio) {
     CHECK_EQ(child(path, "packed"), 0);
     std::istringstream lines(contents(path));
     std::string line;
+    std::ifstream coords(path + ".extents");
     unsigned physical = 0, hashed = 0;
     while (std::getline(lines, line)) {
         if (line.find("/data.bin\t") == std::string::npos) continue;
         if (line.find("\tphysical\t") != std::string::npos) {
             if (physical < 2) {
+                std::string expected;
+                CHECK(std::getline(coords, expected) && !expected.empty());
+                CHECK(line.substr(line.rfind('\t', line.rfind('\t') - 1) + 1) == expected);
                 const auto at = physical ? "65536" : "0";
                 CHECK(line.find(std::string("\tvfs\tmpk2\t") + at + "\t65536\t37\t") != std::string::npos);
             }

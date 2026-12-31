@@ -4,12 +4,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
 #include <fstream>
+#include <stdexcept>
 #include <string_view>
 
 #include "core/animtree.h"
@@ -144,7 +146,11 @@ const MeWeaponExport* me_find_weapon(const std::vector<MeWeaponExport>& files, c
 std::vector<MeWeaponExport> me_cooked_weapons(const std::string& dir) {
     std::vector<MeWeaponExport> found;
     std::vector<std::string> files;
-    if (!vfs::list_dir(dir,&files)) return found;
+    errno = 0;
+    if (!vfs::list_dir(dir, &files)) {
+        if (errno == EIO) throw std::runtime_error("Cannot list weapon directory " + dir);
+        return found;
+    }
     std::map<std::string, std::string> paths;
     auto in = vfs::input(dir + "/" + kMeWeaponPaths);
     for (std::string file, path; in >> file >> path;) paths[file] = path;

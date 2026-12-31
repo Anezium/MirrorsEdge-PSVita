@@ -369,6 +369,53 @@ TEST(mpk2_vfs_compressed_run) {
     CHECK(!std::memcmp(src.data() + 5, got.data(), got.size() - 9));
 }
 
+TEST(mpk2_vfs_run_invalidates_decoded_block) {
+    Fixture t;
+    Bytes src(3 * blockSize);
+    for (unsigned i = 0; i < src.size(); ++i) src[i] = uint8_t(7 + i / blockSize);
+    save(t.src / "run", src);
+    pack(t.archive, {t.src, {}, Common, true});
+    CHECK(t.mount(t.archive));
+    auto f = File::open(t.name("run"));
+    Bytes got(2 * blockSize);
+    CHECK(f && f->read_at(0, got.data(), 1) && got[0] == 7);
+    CHECK(f && f->read_at(blockSize, got.data(), got.size()));
+    const auto before = mpk2_physical_reads();
+    CHECK(f && f->read_at(0, got.data(), 1) && got[0] == 7);
+    CHECK_EQ(mpk2_physical_reads() - before, 1u);
+}
+
+TEST(mpk2_vfs_run_crc_and_gap) {
+    Fixture t;
+    Bytes src(3 * blockSize);
+    for (unsigned i = 0; i < src.size(); ++i) src[i] = uint8_t(i / blockSize);
+    save(t.src / "run", src);
+    pack(t.archive, {t.src, {}, Common, true});
+    std::ifstream input(t.archive, std::ios::binary);
+    Bytes image(std::istreambuf_iterator<char>(input), {});
+    const auto refs = size_t(u64(image.data() + header::directory)) + fileSize;
+    const auto extents = refs + 3 * refSize;
+    // Bad CRC on block two, valid compressed frame and sealed directory.
+    Bytes bad = image;
+    bad[extents + extentSize + extent::crc] ^= 1;
+    seal(bad);
+    save(t.dir / "bad", bad);
+    CHECK(t.mount(t.dir / "bad"));
+    auto f = File::open(t.name("run"));
+    Bytes got(2 * blockSize);
+    CHECK(f && !f->read_at(0, got.data(), got.size()) && errno == EIO);
+    // Reference the third extent in place of the second, skipping one frame.
+    put32(image.data() + refs + refSize + ref::id, 2);
+    seal(image);
+    save(t.dir / "gap", image);
+    CHECK(t.mount(t.dir / "gap"));
+    f = File::open(t.name("run"));
+    const auto before = mpk2_physical_reads();
+    CHECK(f && f->read_at(0, got.data(), got.size()));
+    CHECK(got.front() == 0 && got.back() == 2);
+    CHECK_EQ(mpk2_physical_reads() - before, 2u);
+}
+
 TEST(mpk2_vfs_hot_file_refuses_cold_frame) {
     Fixture t;
     save(t.src / "a.ini", Bytes(blockSize, 0x55));

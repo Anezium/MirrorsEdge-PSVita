@@ -33,6 +33,13 @@ namespace amr {
 
 namespace {
 
+#ifdef ME_WITNESS_ACTIVE
+const char* package_backing(const FileVersion& version) {
+    if (version[1] != UINT64_MAX) return "loose";
+    return version[6] == 2 ? "mpk2" : "mpk1";
+}
+#endif
+
 // First read of a summary; grown only for a folder string longer than this.
 constexpr uint64_t kSummaryBytes = 4096;
 // Tag list scan guard, the same order as the parsers' own limits.
@@ -578,7 +585,7 @@ bool PackageFile::read(uint64_t offset, void* dst, size_t n, const ExportEntry* 
     if (context_->profile) zone.emplace(perf::kIo);
     ++context_->io.requests;
     if (offset > size_ || n > size_ - offset) return false;
-    ME_WITNESS(witness::event("package", path_, version_[1] == UINT64_MAX ? "mpk1" : "loose",
+    ME_WITNESS(witness::event("package", path_, package_backing(version_),
                               offset, n, "package"));
     auto& streams = pool();
     if (n <= window_len_ && offset >= window_off_ && offset + n <= window_off_ + window_len_) {
@@ -1061,7 +1068,7 @@ bool Package::export_is_field(size_t e) const {
 bool Package::read_export_bytes(size_t e, size_t offset, void* dst, size_t n) const {
     const auto& ex = exports_[e];
     const bool scan = summary_.is_me() && !bodies_released_;
-    ME_WITNESS(witness::event("export", source_path_, source_version_[1] == UINT64_MAX ? "mpk1" : "loose",
+    ME_WITNESS(witness::event("export", source_path_, package_backing(source_version_),
                               uint64_t(ex.serial_offset) + offset, n, "package.scan", int(e),
                               class_name_of_export(e).c_str()));
     return file_->read(uint64_t(ex.serial_offset) + offset, dst, n,
@@ -1666,7 +1673,7 @@ std::string Package::class_name_of_export(size_t e) const {
 bool Package::read_range(uint64_t offset, void* dst, size_t n) const {
     if (!dst && n) return false;
     if (offset > file_size_ || n > file_size_ - offset) return false;
-    ME_WITNESS(witness::event("range", source_path_, source_version_[1] == UINT64_MAX ? "mpk1" : "loose",
+    ME_WITNESS(witness::event("range", source_path_, package_backing(source_version_),
                               offset, n, "package.range"));
     if (!bytes_.empty()) {
         std::memcpy(dst, bytes_.data() + offset, n);
@@ -1863,7 +1870,7 @@ bool Package::peek_native_export(size_t index, size_t size, std::vector<uint8_t>
     if (retained == retained_native_exports_.end() || retained->second.omitted_prefix ||
         size > size_t(exports_[index].serial_size)) return false;
     const auto& stored = *retained->second.bytes;
-    ME_WITNESS(witness::event("retained", source_path_, source_version_[1] == UINT64_MAX ? "mpk1" : "loose",
+    ME_WITNESS(witness::event("retained", source_path_, package_backing(source_version_),
                               exports_[index].serial_offset, size, "package.peek", int(index),
                               class_name_of_export(index).c_str()));
     if (stored.size() == size_t(exports_[index].serial_size)) {
@@ -1890,7 +1897,7 @@ Package::KeptExport Package::share_native_export(size_t index) const {
     const auto it = retained_native_exports_.find(index);
     if (it == retained_native_exports_.end()) return {};
     const auto omitted = it->second.omitted_prefix;
-    ME_WITNESS(witness::event("retained", source_path_, source_version_[1] == UINT64_MAX ? "mpk1" : "loose",
+    ME_WITNESS(witness::event("retained", source_path_, package_backing(source_version_),
                               uint64_t(exports_[index].serial_offset) + omitted,
                               size_t(exports_[index].serial_size) - omitted, "package.share", int(index),
                               class_name_of_export(index).c_str()));
@@ -1925,7 +1932,7 @@ bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
         const auto prefix = retained->second.omitted_prefix;
         if (prefix && !omitted_prefix) return fail("only the native tail was retained");
         if (omitted_prefix) *omitted_prefix = prefix;
-        ME_WITNESS(witness::event("retained", source_path_, source_version_[1] == UINT64_MAX ? "mpk1" : "loose",
+        ME_WITNESS(witness::event("retained", source_path_, package_backing(source_version_),
                                   offset + prefix, size - prefix, "package.native", int(index),
                                   class_name_of_export(index).c_str()));
         const auto held = std::move(retained->second.bytes);
@@ -1954,7 +1961,7 @@ bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
     }
 
     if (released_) return fail("native export is unavailable after package release");
-    ME_WITNESS(witness::event("export", source_path_, source_version_[1] == UINT64_MAX ? "mpk1" : "loose",
+    ME_WITNESS(witness::event("export", source_path_, package_backing(source_version_),
                               offset, size, "package.native", int(index), class_name_of_export(index).c_str()));
     bytes.resize(size);
     if (!read_range(offset, bytes.data(), size)) {
