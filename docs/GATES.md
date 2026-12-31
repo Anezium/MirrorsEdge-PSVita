@@ -22,6 +22,10 @@ Configure that host suite with `-DME_READ_WITNESS=ON`. The console build keeps i
 Use the real console with the release VPK, matching cook, `real_menus.flag`, `test_save.flag` and
 `log_full.flag`. Start with 222 MHz inherited. When the startup movie resets the clock, use
 `sp00/live.flag` to boot directly into SP00 and return through Pause before starting the two passes.
+Direct boot uses the profile's chapter progress. Use an isolated test profile that has reached SP05
+(LevelStart). Check the displayed chapter before confirming it. Never change the player's saves.
+Every return must recover 80,740,352 bytes of user memory and at least 117,440,512 bytes of CDRAM.
+The first ordinary title after StartupMovie is exempt from the CDRAM minimum.
 This extra level has its own live frame, clock and return checks. From the level menu play SP00, SP01a, SP01b, SP02,
 SP03, SP04 and SP05 twice in a single launch. Leave each live level through Pause. Save the original
 `boot.log` after the last return, while the title is still running. A rotated log cannot prove continuity.

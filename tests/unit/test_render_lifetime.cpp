@@ -132,6 +132,33 @@ TEST(render_lifetime_handover) {
     const std::vector<std::string> expected{"memory display", "render: unmap display uid=9 rc=0xfffffffe",
                                             "memory display", "free 9"};
     CHECK(events == expected);
+
+    // At the SP03 return a reader still held the old display after GXM drained.
+    constexpr int busy = static_cast<int>(0x80024703u);
+    for (bool held : {true, false}) {
+        b = block(17, "amr_display");
+        CHECK(b.mapped(BlockMap::Memory, 0));
+        events.clear();
+        free_rc = busy;
+        static bool persistent;
+        persistent = held;
+        ops.release(b, log_error, [] {
+            events.emplace_back("wait");
+            if (!persistent) free_rc = 0;
+        });
+        CHECK(events[0] == "memory amr_display");
+        CHECK(events[1] == "free 17");
+        CHECK(events.size() == (held ? 11u : 5u));
+        CHECK(events.back() == (held ? "render: free amr_display uid=17 rc=0x80024703"
+                                     : "render: display released uid=17 waits=1"));
+        CHECK(b.uid == -1);
+    }
+    b = block(18, "amr_display");
+    events.clear();
+    free_rc = -3;
+    ops.release(b, log_error, [] { events.emplace_back("unexpected wait"); });
+    CHECK(events.size() == 2 && events.back() == "render: free amr_display uid=18 rc=0xfffffffd");
+    free_rc = 0;
 }
 
 TEST(render_lifetime_errors) {

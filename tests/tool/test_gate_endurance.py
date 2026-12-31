@@ -12,13 +12,13 @@ from gates import endurance  # noqa: E402
 
 
 def sample():
-    title = ("real title before renderer\nmemory rc=0 user_free=80740352 cdram_free=115343360\n"
+    title = ("real title before renderer\nmemory rc=0 user_free=80740352 cdram_free=117440512\n"
              "title menu real menu page open: TdMainMenu\n")
     gpu = "clock gpu step 111 rc 0 actual 111 MHz\nclock gpu before 111 target 222 rc 0 actual 222 MHz\n"
     change = "clock gpu restore rc 0 actual 111 MHz\n" + gpu
     log = ("MEDGE0001 boot v536/43 log=bounded\nframe probe: frames/test.bin\nreal menus: on\n"
            "save folder: ux0:data/MirrorsEdge/test-save\nclock gpu inherited 222 rc 0 actual 222 MHz\n")
-    log += gpu.replace("before 111", "before 222") + title
+    log += gpu.replace("before 111", "before 222") + title.replace("117440512", "115343360")
     for chapter in "SP00 SP01a SP01b SP02 SP03 SP04 SP05".split() * 2:
         log += f"Real title order go=1 chapter={chapter} checkpoint=\n" + change
         if chapter == "SP05":
@@ -36,6 +36,7 @@ class Endurance(unittest.TestCase):
         self.assertEqual(endurance.check_log(log).code, 0)
         for old, new, code in [
             ("80740352", "79691776", "vita-title-memory"),
+            ("117440512", "115343360", "vita-display-memory"),
             ("2097152", "-2097152", "vita-pools"),
             ("SP01b", "SP01a", "vita-order"),
             ("before 222", "before 111", "vita-gpu"),
@@ -62,7 +63,10 @@ class Endurance(unittest.TestCase):
                   "SP00 live challenge frame=1 track=0\nSP00 menu real menu page open: TdTutorialPause\n"
                   "script errors at the end: 0\nclock gpu restore rc 0 actual 111 MHz\nSP00 renderer finished\n")
         log = sample().replace("before 222", "before 111").replace("clock gpu inherited 222 rc 0 actual 222 MHz\n", prefix)
+        log = log.replace("115343360", "117440512", 1)
         self.assertEqual(endurance.check_log(log).code, 0)
+        held = log.replace("117440512", "115343360", 1)
+        self.assertIn("vita-display-memory", endurance.check_log(held).reds)
         self.assertIn("vita-return", endurance.check_log(log.replace("SP00 renderer finished", "")).reds)
         refused = log.replace("step 111 rc 0 actual 111", "step 111 rc 0 actual 222", 1)
         self.assertIn("vita-gpu", endurance.check_log(refused).reds)

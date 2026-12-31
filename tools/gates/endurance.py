@@ -38,6 +38,11 @@ def check_log(log):
     # exercises inheritance before the menu, in addition to the 14 selections.
     initial = log.split(MAIN, 1)[0]
     direct = "SP00 live stick mode" in initial
+    # StartupMovie holds another 2 MiB on the first ordinary title only.
+    # Every chapter return, including the direct prelude, must recover it.
+    video = re.findall(r"^real title before renderer\nmemory rc=0 user_free=-?\d+ cdram_free=(-?\d+)\b", log, re.M)
+    if len(video) != len(ORDER) + 1 or any(int(n) < 117440512 for n in video[0 if direct else 1:]):
+        v.red("vita-display-memory", "need 117440512 bytes on every title return", " ".join(video))
     if direct and not re.search(r"SP00 live challenge frame=1 .*?page open: Td\w*Pause\b.*?"
                                 r"script errors at the end: 0.*?SP00 renderer finished.*?real title before renderer",
                                 initial, re.S):

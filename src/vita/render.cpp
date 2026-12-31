@@ -6332,9 +6332,8 @@ void Renderer::shutdown() {
     free_block(&vdm_ring_);
     free_block(&stencil_mem_);
     free_block(&depth_mem_);
-    free_block(&display_mem_[0]);
-    free_block(&display_mem_[1]);
-    free_block(&display_mem_[2]);
+    for (auto& display : display_mem_)
+        block_ops.release(display, log_, [] { sceDisplayWaitVblankStart(); });
     if (gxm_initialized_) {
         sceGxmTerminate();
         gxm_initialized_ = false;
