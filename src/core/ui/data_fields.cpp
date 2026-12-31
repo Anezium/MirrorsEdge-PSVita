@@ -5,6 +5,7 @@
 #include <unordered_map>
 
 #include "core/ui/data.h"
+#include "core/ui/ref_room.h"
 #include "core/world.h"
 
 namespace amr::ui {
@@ -235,24 +236,19 @@ int32_t int_or(Vm& vm, Frame& f, int32_t otherwise) {
     const int32_t value = vm.get_int(f);
     return vm.last_parm_given() ? value : otherwise;
 }
-struct Room {
-    alignas(8) uint8_t bytes[16] = {};
-    ScriptArray* at(Vm& vm, Frame& f) { return reinterpret_cast<ScriptArray*>(vm.get_ref(f, bytes)); }
-};
-
 // 00cb11d0: the value of a field for a script, without the way through other providers.
 // 0x00cb11d0
 void GetFieldValueFromScript(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    Room text;
+    ArrayRoom text;
     const auto field = str_get(*text.at(vm, f));
-    alignas(8) uint8_t room[256] = {};
-    auto* out = vm.get_ref(f, room);
+    StructRoom<256> room;
+    auto* out = room.output(vm, f);
     const int32_t index = int_or(vm, f, -1);
     vm.finish(f);
     FieldValue value;
     auto* rt = data_runtime();
     const bool done = rt && provider(self).get(*rt, self, field, index, value);
-    if (done || value.set) give_value(vm, "Engine.UIDataProvider.GetFieldValueFromScript", out, names().make_split(field), value);
+    if (out && (done || value.set)) give_value(vm, "Engine.UIDataProvider.GetFieldValueFromScript", out, names().make_split(field), value);
     answer(r, done);
 }
 void InitializeRuntimeFields(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -292,7 +288,7 @@ void ClearFields(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // 00cd42a0
 void GetCollectionValueSchema(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
-    Room room;
+    ArrayRoom room;
     auto* out = room.at(vm, f);
     const bool persistent = vm.get_bool(f);
     vm.finish(f);
@@ -306,7 +302,7 @@ void GetCollectionValueSchema(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // 00ccb000
 void GetCollectionValueArray(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
-    Room room;
+    ArrayRoom room(ArrayRoom::Strings);
     auto* out = room.at(vm, f);
     const bool persistent = vm.get_bool(f);
     const Name tag = vm.get_name(f);
@@ -334,7 +330,7 @@ bool clear_texts(const Object* self, Name field, bool persistent, Name tag) {
 // 00cd6a50
 void SetCollectionValueArray(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
-    Room room;
+    ArrayRoom room(ArrayRoom::Strings);
     const auto* in = room.at(vm, f);
     bool clear = vm.get_bool(f);
     if (!vm.last_parm_given()) clear = true;
@@ -354,7 +350,7 @@ void SetCollectionValueArray(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // 00cd6c70
 void InsertCollectionValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
-    Room room;
+    ArrayRoom room;
     const auto text = str_get(*room.at(vm, f));
     const int32_t index = int_or(vm, f, -1);
     const bool persistent = vm.get_bool(f), twice = vm.get_bool(f);
@@ -369,7 +365,7 @@ void InsertCollectionValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // 00cc6db0
 void RemoveCollectionValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
-    Room room;
+    ArrayRoom room;
     const auto text = str_get(*room.at(vm, f));
     const bool persistent = vm.get_bool(f);
     const Name tag = vm.get_name(f);
@@ -404,7 +400,7 @@ void RemoveCollectionValueByIndex(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // 00cc1c40
 void ReplaceCollectionValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
-    Room room[2];
+    ArrayRoom room[2];
     const auto now = str_get(*room[0].at(vm, f)), wanted = str_get(*room[1].at(vm, f));
     const bool persistent = vm.get_bool(f);
     const Name tag = vm.get_name(f);
@@ -418,7 +414,7 @@ void ReplaceCollectionValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void ReplaceCollectionValueByIndex(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     const int32_t index = vm.get_int(f);
-    Room room;
+    ArrayRoom room;
     const auto wanted = str_get(*room.at(vm, f));
     const bool persistent = vm.get_bool(f);
     const Name tag = vm.get_name(f);
@@ -438,7 +434,7 @@ void ClearCollectionValueArray(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void GetCollectionValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
     const int32_t index = vm.get_int(f);
-    Room room;
+    ArrayRoom room;
     auto* out = room.at(vm, f);
     const bool persistent = vm.get_bool(f);
     const Name tag = vm.get_name(f);
@@ -450,7 +446,7 @@ void GetCollectionValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // 00cc1e80
 void FindCollectionValueIndex(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
-    Room room;
+    ArrayRoom room;
     const auto text = str_get(*room.at(vm, f));
     const bool persistent = vm.get_bool(f);
     const Name tag = vm.get_name(f);

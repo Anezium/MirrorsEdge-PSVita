@@ -9,6 +9,7 @@
 #include "core/config.h"
 #include "core/core_operators.h"
 #include "core/ui/data.h"
+#include "core/ui/ref_room.h"
 #include "core/world.h"
 
 namespace amr::ui {
@@ -323,7 +324,8 @@ void IsIdMapped(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // 0x00aff1f0
 void GetValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
-    OUT(ScriptArray, value);
+    ArrayRoom room;
+    auto* value = room.at(vm, f);
     vm.finish(f);
     std::string text;
     const bool found = Settings(self).value(id, text);
@@ -337,7 +339,8 @@ void GetValueName(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 }
 void GetValues(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
-    OUT(ScriptArray, list);
+    ArrayRoom room;
+    auto* list = room.at(vm, f);
     vm.finish(f);
     std::vector<Name> names;
     const bool found = Settings(self).values(id, names);
@@ -350,7 +353,8 @@ void GetValues(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // 01017f20
 void GetValueByName(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name name = vm.get_name(f);
-    OUT(ScriptArray, value);
+    ArrayRoom room;
+    auto* value = room.at(vm, f);
     vm.finish(f);
     int32_t id;
     std::string text;
@@ -361,7 +365,8 @@ void GetValueByName(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // 01017f70
 void SetValueByName(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name name = vm.get_name(f);
-    OUT(ScriptArray, value);
+    ArrayRoom room;
+    auto* value = room.at(vm, f);
     vm.finish(f);
     int32_t id;
     ANSWER(Settings(self).id(name, id) && Settings(self).set_value(id, str_get(*value)));
@@ -369,7 +374,8 @@ void SetValueByName(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // 0x00c99b90
 void SetValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
-    OUT(ScriptArray, value);
+    ArrayRoom room;
+    auto* value = room.at(vm, f);
     vm.finish(f);
     ANSWER(Settings(self).set_value(id, str_get(*value)));
 }
@@ -775,8 +781,8 @@ static bool raw_setting(Object* self, int32_t id) {
 static void SetStretch(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
     const float total = vm.get_float(f);
-    alignas(8) uint8_t room[16] = {};
-    const auto* times = reinterpret_cast<const ScriptArray*>(vm.get_ref(f, room));
+    ArrayRoom room;
+    const auto* times = room.at(vm, f);
     std::string block;
     if (times->data && times->num > 0) block.assign(static_cast<const char*>(times->data), size_t(times->num) * sizeof(float));
     const float rest[3] = {total, vm.get_float(f), vm.get_float(f)};
@@ -789,11 +795,12 @@ static void SetStretch(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // 0x011b8d90, 011b9b10
 static void GetStretch(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t id = vm.get_int(f);
-    alignas(8) uint8_t room[4][16] = {};
+    alignas(8) uint8_t room[3][16] = {};
+    ArrayRoom splits;
     auto* total = vm.get_ref(f, room[0]);
-    auto* times = reinterpret_cast<ScriptArray*>(vm.get_ref(f, room[1]));
-    auto* speed = vm.get_ref(f, room[2]);
-    auto* distance = vm.get_ref(f, room[3]);
+    auto* times = splits.at(vm, f);
+    auto* speed = vm.get_ref(f, room[1]);
+    auto* distance = vm.get_ref(f, room[2]);
     vm.finish(f);
     const std::string block = raw_setting(self, id) ? Settings(self).data(id).bytes() : std::string();
     const uint32_t done = block.size() >= 3 * sizeof(float);

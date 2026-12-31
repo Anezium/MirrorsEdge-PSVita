@@ -10,6 +10,7 @@
 #include "core/config.h"
 #include "core/me_menus.h"
 #include "core/ui/data.h"
+#include "core/ui/ref_room.h"
 #include "core/ui/text_property.h"
 #include "core/world.h"
 
@@ -777,8 +778,8 @@ void ProviderCount(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void ProviderText(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f), tag = vm.get_name(f);
     const int32_t row = vm.get_int(f);
-    alignas(8) uint8_t room[16] = {};
-    auto* out = vm.get_ref(f, room);
+    ArrayRoom room;
+    auto* out = reinterpret_cast<uint8_t*>(room.at(vm, f));
     vm.finish(f);
     FieldValue value;
     const uint32_t found = data_runtime() && provider(self).cell(*data_runtime(), self, names().str(field), row, tag, value);
@@ -790,19 +791,19 @@ void ProviderText(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void ProviderValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f), tag = vm.get_name(f);
     const int32_t row = vm.get_int(f);
-    alignas(8) uint8_t room[256] = {};
-    auto* out = vm.get_ref(f, room);
+    StructRoom<256> room;
+    auto* out = room.output(vm, f);
     vm.finish(f);
     FieldValue value;
     const uint32_t found = data_runtime() && provider(self).cell(*data_runtime(), self, names().str(field), row, tag, value);
-    if (found || value.set) give_value(vm, "TdGame.UIDataStore_TdGameResource.GetValueFromProviderSet", out, tag, value);
+    if (out && (found || value.set)) give_value(vm, "TdGame.UIDataStore_TdGameResource.GetValueFromProviderSet", out, tag, value);
     if (r) std::memcpy(r, &found, sizeof found);
 }
 
 // 0129f220, a function of the page of the pad: every key binding, behind what the list holds
 void KeyBindingsData(Vm& vm, Frame& f, Object*, uint8_t* r) {
-    ScriptArray room{};
-    auto* address = vm.get_ref(f, reinterpret_cast<uint8_t*>(&room));
+    ArrayRoom room;
+    auto* address = room.at(vm, f);
     vm.finish(f);
     ScriptArray out;
     std::memcpy(&out, address, sizeof out);
@@ -858,12 +859,12 @@ void UpdateObjectives(Vm& vm, Frame& f, Object* self, uint8_t*) {
 // 01291cd0
 void SubObjectives(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
-    alignas(8) uint8_t room[16] = {};
-    auto* address = vm.get_ref(f, room);
+    ArrayRoom room;
+    auto* address = room.output(vm, f);
     const bool reached = vm.get_bool(f);
     vm.finish(f);
     const auto* one = current_objective(self, names().str(field));
-    if (one) {
+    if (one && address) {
         ScriptArray out;
         std::memcpy(&out, address, sizeof out);
         const auto steps = apt::property(one, "SubObjectives");
@@ -890,12 +891,12 @@ void SubObjectives(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // 0128de20
 void ActiveSubObjective(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const Name field = vm.get_name(f);
-    alignas(8) uint8_t room[64] = {};
-    auto* out = vm.get_ref(f, room);
+    StructRoom<64> room;
+    auto* out = room.output(vm, f);
     vm.finish(f);
     const auto* one = current_objective(self, names().str(field));
     const auto step = one ? apt::property(one, "SubObjectives").element(get_int(one, "CurrentActiveSubObjectiveIndex")) : apt::Value{};
-    if (step.data) prop_copy_elem(step.property, out, step.data);
+    if (out && step.data) prop_copy_elem(step.property, out, step.data);
     const uint32_t found = step.data != nullptr;
     if (r) std::memcpy(r, &found, sizeof found);
 }

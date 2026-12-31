@@ -1,6 +1,7 @@
 // What a widget shows can come from a data store. Its scripts change the source, and the store tells of a new value.
 // The functions of the interface UIDataStoreSubscriber, which the PC keeps in a table of its own for each class.
 #include "core/ui/base.h"
+#include "core/ui/ref_room.h"
 #include "core/ui/data.h"
 
 namespace amr::ui {
@@ -79,8 +80,8 @@ void NotifyDataStoreValueUpdated(Vm& vm, Frame& f, Object* self, uint8_t*) {
         ops.refresh_value(*running, self, source.field("BindingIndex").as<int32_t>(PropKind::Int));
 }
 void SaveSubscriberValue(Vm& vm, Frame& f, Object* self, uint8_t* out) {
-    ScriptArray spare{};
-    vm.get_ref(f, reinterpret_cast<uint8_t*>(&spare));
+    ArrayRoom spare;
+    spare.at(vm, f);
     int32_t binding = vm.get_int(f);
     if (!vm.last_parm_given()) binding = -1;
     vm.finish(f);

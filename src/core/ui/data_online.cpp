@@ -14,6 +14,7 @@
 #include "core/me_save.h"
 #include "core/me_world.h"
 #include "core/ui/data.h"
+#include "core/ui/ref_room.h"
 
 namespace amr::ui {
 namespace {
@@ -251,8 +252,8 @@ void WriteProfile(Vm& vm, Frame& f, Object* self, uint8_t* result) {
 // 0119a550: what went wrong last, for the message of the first page. Ours never fails there
 void GetLastError(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     NEVER;
-    ScriptArray text;
-    auto* to = vm.get_ref(f, reinterpret_cast<uint8_t*>(&text));
+    ArrayRoom text;
+    auto* to = text.at(vm, f);
     vm.finish(f);
     ScriptArray value;
     std::memcpy(&value, to, sizeof value);

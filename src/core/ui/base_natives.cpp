@@ -6,6 +6,7 @@
 #include "core/player.h"
 #include "core/ui/base.h"
 #include "core/ui/loading_words.h"
+#include "core/ui/ref_room.h"
 
 namespace amr::ui {
 
@@ -163,8 +164,8 @@ void ContainsChildOfClass(Vm& vm, Frame& f, Object* self, uint8_t* out) {
 // 0x00c59e90
 void FindEventsOfClass(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* type = static_cast<Class*>(vm.get_object(f));
-    ScriptArray spare{};
-    auto* list = reinterpret_cast<ScriptArray*>(vm.get_ref(f, reinterpret_cast<uint8_t*>(&spare)));
+    ArrayRoom spare;
+    auto* list = spare.at(vm, f);
     auto* state = vm.get_object(f);
     const bool exact = vm.get_bool(f);
     vm.finish(f);
@@ -174,7 +175,6 @@ void FindEventsOfClass(Vm& vm, Frame& f, Object* self, uint8_t* out) {
         array_resize(*list, list->num + 1, sizeof(Object*));
         static_cast<Object**>(list->data)[list->num - 1] = event;
     }
-    if (list == &spare) array_resize(spare, 0, sizeof(Object*));
 }
 // 0x00c6c750
 void ActivateEventByClass(Vm& vm, Frame& f, Object* self, uint8_t* out) {
@@ -182,9 +182,9 @@ void ActivateEventByClass(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* type = static_cast<Class*>(vm.get_object(f));
     auto* activator = vm.get_object(f);
     const bool now = vm.get_bool(f);
-    ScriptArray outputs{}, events{};
-    vm.get_ref(f, reinterpret_cast<uint8_t*>(&outputs));
-    vm.get_ref(f, reinterpret_cast<uint8_t*>(&events));
+    ArrayRoom outputs, events;
+    outputs.at(vm, f);
+    events.at(vm, f);
     vm.finish(f);
     if (type) fire(*running, self, player, type, activator, now);
 }
@@ -378,8 +378,8 @@ void ConditionalActivateUIEvent(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto* owner = vm.get_object(f);
     auto* activator = vm.get_object(f);
     const bool now = vm.get_bool(f);
-    ScriptArray outputs{};
-    vm.get_ref(f, reinterpret_cast<uint8_t*>(&outputs));
+    ArrayRoom outputs;
+    outputs.at(vm, f);
     vm.finish(f);
     const bool done = activate_event(*running, self, player, owner, activator, now);
     if (out) put_bool(out, done);
