@@ -11,6 +11,7 @@ struct ClockPort {
 };
 struct ClockPorts {
     ClockPort arm, bus, gpu, xbar;
+    void (*wait_us)(unsigned) = nullptr;
 };
 
 // Request the maximum application clocks. ScePower rejects a 222 MHz GPU
@@ -25,7 +26,8 @@ class SceneClocks {
 public:
     SceneClocks(std::FILE* f, const ClockPorts& ports, bool arm_333)
         : clocks{{"arm", ports.arm, 444, 333, 333}, {"bus", ports.bus, 222, 0, 222},
-                 {"gpu", ports.gpu, 222, 111, 111}, {"xbar", ports.xbar, 166, 111, 111}}, file(f) {
+                 {"gpu", ports.gpu, 222, 111, 111}, {"xbar", ports.xbar, 166, 111, 111}},
+          file(f), wait_us(ports.wait_us) {
         for (auto& c : clocks) {
             const int before = c.port.get();
             // The highest step was left there by another program: the next one must not find it.
@@ -39,7 +41,7 @@ public:
     ~SceneClocks() {
         for (auto& c : clocks) {
             const int rc = c.port.set(c.restore);
-            const int actual = c.port.get();
+            const int actual = read_back(c, c.restore, rc);
             std::fprintf(file, "clock %s restore rc %d actual %d MHz\n", c.name, rc, actual);
             check(c, c.restore, rc, actual);
         }
@@ -56,24 +58,37 @@ private:
         int restore;  // the console's own value at a normal start, or what this scene found below the target
         int before = 0;
     };
+    int read_back(const Clock& c, int asked, int rc) const {
+        int actual = c.port.get();
+        // On direct boot the Vita still reported the inherited 222 MHz after
+        // 1 ms, then 111 MHz at 17 ms without another set. Allow one more frame.
+        if (&c == &clocks[2] && rc == 0 && wait_us && actual != asked) {
+            constexpr unsigned delays[] = {1000, 16000, 16000};
+            for (unsigned delay : delays) {
+                wait_us(delay);
+                actual = c.port.get();
+                if (actual == asked) break;
+            }
+        }
+        return actual;
+    }
     void raise() {
         for (auto& c : clocks) {
-            // Direct boot after another title can report 222 but ignore the first
-            // request for 111. Establish this process's target before stepping down.
+            // Establish this process's target before stepping down on direct boot.
             if (&c == &clocks[2] && c.before == c.target) {
                 const int rc = c.port.set(c.target);
-                const int actual = c.port.get();
+                const int actual = read_back(c, c.target, rc);
                 std::fprintf(file, "clock gpu inherited %d rc %d actual %d MHz\n", c.target, rc, actual);
                 check(c, c.target, rc, actual);
             }
             if (c.step > 0) {
                 const int down = c.port.set(c.step);
-                const int actual = c.port.get();
+                const int actual = read_back(c, c.step, down);
                 std::fprintf(file, "clock %s step %d rc %d actual %d MHz\n", c.name, c.step, down, actual);
                 check(c, c.step, down, actual);
             }
             const int rc = c.port.set(c.target);
-            const int actual = c.port.get();
+            const int actual = read_back(c, c.target, rc);
             std::fprintf(file, "clock %s before %d target %d rc %d actual %d MHz\n", c.name, c.before, c.target, rc, actual);
             check(c, c.target, rc, actual);
         }
@@ -84,6 +99,7 @@ private:
     }
     Clock clocks[4];
     std::FILE* file;
+    void (*wait_us)(unsigned);
 };
 
 }  // namespace amr::vita

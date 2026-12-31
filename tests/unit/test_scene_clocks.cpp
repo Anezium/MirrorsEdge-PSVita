@@ -125,6 +125,35 @@ TEST(scene_clocks_a_silently_ignored_step_is_reported_even_if_the_target_reads_c
     }
 }
 
+TEST(scene_clocks_wait_for_gpu_readback_but_keep_a_permanent_refusal_red) {
+    static unsigned elapsed;
+    static bool settles;
+    ClockPorts device = ports;
+    device.wait_us = [](unsigned us) {
+        elapsed += us;
+        if (settles && elapsed >= 17000) {
+            gpu.reads = 111;
+            gpu.real = true;
+        }
+    };
+    for (bool delayed : {true, false}) {
+        start(333, 222, 111);
+        elapsed = 0;
+        settles = delayed;
+        gpu.ignore_once = 111;
+        Log log;
+        {
+            SceneClocks clocks(log.file, device, false);
+            CHECK(gpu.calls == 3);
+            CHECK(gpu.reads == 222);
+            CHECK(gpu.real == delayed);
+            CHECK(log.has("ERROR clock gpu") == !delayed);
+            CHECK(elapsed == (delayed ? 17000u : 33000u));
+        }
+        CHECK(gpu.reads == 111);
+    }
+}
+
 TEST(scene_clocks_a_clock_between_the_two_comes_back) {
     start(222, 166, 83);
     Log log;

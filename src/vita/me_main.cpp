@@ -150,7 +150,8 @@ struct SceneClocks : amr::vita::SceneClocks {
         : amr::vita::SceneClocks(f, {{scePowerGetArmClockFrequency, scePowerSetArmClockFrequency},
                                      {scePowerGetBusClockFrequency, scePowerSetBusClockFrequency},
                                      {scePowerGetGpuClockFrequency, scePowerSetGpuClockFrequency},
-                                     {scePowerGetGpuXbarClockFrequency, scePowerSetGpuXbarClockFrequency}},
+                                     {scePowerGetGpuXbarClockFrequency, scePowerSetGpuXbarClockFrequency},
+                                     [](unsigned us) { sceKernelDelayThread(us); }},
                                  experiments.arm_333) {}
 };
 
