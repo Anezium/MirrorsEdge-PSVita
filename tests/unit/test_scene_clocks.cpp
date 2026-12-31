@@ -15,12 +15,15 @@ struct Domain {
     int refuse = 0;  // this value is refused, as the console refuses 222 for the crossbar
     int ignore_once = 0;  // success with no change, even though the next request can succeed
     int calls = 0;
+    bool inherited = false;
 };
 Domain arm, bus, gpu, xbar;
 
 template<Domain& d> int get() { return d.reads; }
 template<Domain& d> int set(int mhz) {
     ++d.calls;
+    if (d.inherited && mhz == 111) return 0;
+    if (mhz == 222) d.inherited = false;
     if (mhz == d.refuse) return -2144665600;
     if (mhz == d.ignore_once) {
         d.ignore_once = 0;
@@ -78,7 +81,7 @@ TEST(scene_clocks_a_raised_clock_left_by_another_title_is_really_set) {
     {
         SceneClocks clocks(log.file, ports, false);
         CHECK(reads(444, 222, 222, 166));
-        CHECK(arm.calls == 2 && bus.calls == 1 && gpu.calls == 2 && xbar.calls == 2);
+        CHECK(arm.calls == 2 && bus.calls == 1 && gpu.calls == 3 && xbar.calls == 2);
         CHECK(all_real());
         CHECK(!log.has("clock bus step"));
         CHECK(log.has("clock arm step 333 rc 0 actual 333 MHz\n"));
@@ -88,6 +91,20 @@ TEST(scene_clocks_a_raised_clock_left_by_another_title_is_really_set) {
     }
     // The next title must not find what this one found.
     CHECK(reads(333, 222, 111, 111));
+    CHECK(!log.has("ERROR"));
+}
+
+TEST(scene_clocks_an_inherited_gpu_needs_a_request_before_the_step) {
+    start(333, 222, 111);
+    gpu.inherited = true;
+    Log log;
+    {
+        SceneClocks clocks(log.file, ports, false);
+        CHECK(gpu.real);
+        CHECK(gpu.reads == 222);
+        CHECK(log.has("clock gpu step 111 rc 0 actual 111 MHz\n"));
+    }
+    CHECK(gpu.reads == 111);
     CHECK(!log.has("ERROR"));
 }
 

@@ -58,6 +58,14 @@ private:
     };
     void raise() {
         for (auto& c : clocks) {
+            // Direct boot after another title can report 222 but ignore the first
+            // request for 111. Establish this process's target before stepping down.
+            if (&c == &clocks[2] && c.before == c.target) {
+                const int rc = c.port.set(c.target);
+                const int actual = c.port.get();
+                std::fprintf(file, "clock gpu inherited %d rc %d actual %d MHz\n", c.target, rc, actual);
+                check(c, c.target, rc, actual);
+            }
             if (c.step > 0) {
                 const int down = c.port.set(c.step);
                 const int actual = c.port.get();
