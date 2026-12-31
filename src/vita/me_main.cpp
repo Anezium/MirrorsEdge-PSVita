@@ -92,6 +92,7 @@
 #include "vita/scene_prefetch.h"
 #include "vita/frame_pipeline.h"
 #include "vita/frame_probe.h"
+#include "vita/scene_clocks.h"
 #include "vita/gpu_scenes.h"
 #include "vita/gpu_small.h"
 #include "vita/heap_log.h"
@@ -144,40 +145,13 @@ struct Experiments {
     int pmu;
 } experiments{};
 
-// Request the maximum application clocks. ScePower rejects a 222 MHz GPU
-// crossbar (rc -2144665600, left at 111); 166 is the highest accepted step.
-// Restore the previous settings before idling, including on setup failures.
-struct SceneClocks {
-    struct Clock {
-        const char* name;
-        int (*get)();
-        int (*set)(int);
-        int target, original;
-    };
-    Clock clocks[4] = {
-        {"arm", scePowerGetArmClockFrequency, scePowerSetArmClockFrequency, 444, 0},
-        {"bus", scePowerGetBusClockFrequency, scePowerSetBusClockFrequency, 222, 0},
-        {"gpu", scePowerGetGpuClockFrequency, scePowerSetGpuClockFrequency, 222, 0},
-        {"xbar", scePowerGetGpuXbarClockFrequency, scePowerSetGpuXbarClockFrequency, 166, 0},
-    };
-    FILE* file;
-    explicit SceneClocks(FILE* f) : file(f) {
-        // A tick that waits on memory hardly slows down with the processor.
-        if (experiments.arm_333) clocks[0].target = 333;
-        for (auto& c : clocks) c.original = c.get();
-        for (auto& c : clocks) {
-            const bool lower = experiments.arm_333 && c.original > c.target;
-            const int rc = c.original > 0 && (c.original < c.target || lower) ? c.set(c.target) : 0;
-            std::fprintf(file, "clock %s before %d target %d rc %d actual %d MHz\n",
-                         c.name, c.original, c.target, rc, c.get());
-        }
-    }
-    ~SceneClocks() {
-        for (auto& c : clocks) {
-            const int rc = c.original > 0 && c.get() != c.original ? c.set(c.original) : 0;
-            std::fprintf(file, "clock %s restore rc %d actual %d MHz\n", c.name, rc, c.get());
-        }
-    }
+struct SceneClocks : amr::vita::SceneClocks {
+    explicit SceneClocks(FILE* f)
+        : amr::vita::SceneClocks(f, {{scePowerGetArmClockFrequency, scePowerSetArmClockFrequency},
+                                     {scePowerGetBusClockFrequency, scePowerSetBusClockFrequency},
+                                     {scePowerGetGpuClockFrequency, scePowerSetGpuClockFrequency},
+                                     {scePowerGetGpuXbarClockFrequency, scePowerSetGpuXbarClockFrequency}},
+                                 experiments.arm_333) {}
 };
 
 void report(FILE* file, const char* line) {
