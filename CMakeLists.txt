@@ -599,6 +599,9 @@ if(AMR_VITA)
     SceAppMgr_stub SceIofilemgr_stub SceSysmem_stub SceLibKernel_stub SceGxm_stub
     SceAudio_stub ScePower_stub SceAvPlayer_stub m)
   target_link_libraries(${vita_app} amr_skin ScePerf_stub SceAppUtil_stub)
+  # vita-elf-create looks this up after linking. No code reference keeps the
+  # main stack request alive under --gc-sections.
+  target_link_options(${vita_app} PRIVATE -Wl,-u,sceUserMainThreadStackSize)
   # Native sceKernel threads still need GCC's emulated TLS. Weak pthread
   # references alone resolve to zero and silently share every thread_local.
   # Keep every formerly weak gthread reference strong; audit the final ELF.
