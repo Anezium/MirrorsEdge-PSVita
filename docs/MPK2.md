@@ -6,9 +6,10 @@ The host tool writes MPK2. The host and Vita VFS accept MPK1 and MPK2 through th
 
 Build the static Zstandard library for ARMv7 hard-float with the same VitaSDK
 as the application. Zstandard 1.5.7 supports the required frame inspection
-and static decoder APIs. A decoder-only build can use the C files in
-`lib/common` and `lib/decompress` with `ZSTD_LEGACY_SUPPORT=0` and
-`ZSTD_DISABLE_ASM`. Install `include/zstd.h`, `include/zstd_errors.h`
+and static decoder APIs. For the full game, compile the C files in
+`lib/common`, `lib/decompress` and `lib/compress` with
+`ZSTD_LEGACY_SUPPORT=0` and
+`ZSTD_DISABLE_ASM`. Native export retention also needs the encoder. Install `include/zstd.h`, `include/zstd_errors.h`
 and `lib/libzstd.a` in the SDK target prefix or an isolated prefix selected
 by `-DAMR_VITA_ZSTD_PREFIX=...`. Use a fresh CMake build directory with
 `-DME_VITA=ON`. The search excludes host paths. Do not mix host cache entries
