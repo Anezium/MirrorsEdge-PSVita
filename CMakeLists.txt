@@ -989,6 +989,8 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_sp01.cpp tests/unit/test_me_sp01_kismet_ai.cpp
     tests/unit/test_me_campaign.cpp)
   target_link_libraries(amr_unit_tests amr_skin)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_render_lifetime.cpp)
+  add_test(NAME render_lifetime COMMAND amr_unit_tests --no-skip render_lifetime_)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_skin_neon.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_skin_perf.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_level_file.cpp src/host/vsk_write.cpp)

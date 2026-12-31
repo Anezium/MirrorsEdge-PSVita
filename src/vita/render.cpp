@@ -47,6 +47,9 @@ namespace amr {
 namespace vita {
 namespace {
 
+constexpr BlockOps block_ops{sceGxmUnmapMemory, sceGxmUnmapVertexUsseMemory,
+                             sceGxmUnmapFragmentUsseMemory, sceKernelFreeMemBlock};
+
 constexpr int kVertexStride = 24;       // SceneVertex, and the UI vertex copy
 static_assert(offsetof(AliceDrawVertex, nx) == 16 && offsetof(AliceDrawVertex, ny) == 17 &&
               offsetof(AliceDrawVertex, nz) == 18 && sizeof(AliceDrawVertex) == kVertexStride);
@@ -281,6 +284,7 @@ bool Renderer::alloc_block(MemBlock* block, size_t size, SceKernelMemBlockType t
                            unsigned int attribs, const char* name, LogFn log) {
     const bool cdram = (type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW);
     const uint32_t aligned = uint32_t(surface_bytes(size, cdram));
+    block->name = name;
     block->uid = sceKernelAllocMemBlock(name, type, aligned, nullptr);
     if (block->uid < 0) {
         char line[160];
@@ -292,8 +296,7 @@ bool Renderer::alloc_block(MemBlock* block, size_t size, SceKernelMemBlockType t
     }
     if (sceKernelGetMemBlockBase(block->uid, &block->base) < 0) {
         if (log) log("render: memblock base failed");
-        sceKernelFreeMemBlock(block->uid);
-        block->uid = -1;
+        free_block(block);
         return false;
     }
     block->size = aligned;
@@ -301,12 +304,10 @@ bool Renderer::alloc_block(MemBlock* block, size_t size, SceKernelMemBlockType t
     if (attribs != 0) {
         if (sceGxmMapMemory(block->base, aligned, static_cast<SceGxmMemoryAttribFlags>(attribs)) < 0) {
             if (log) log("render: sceGxmMapMemory failed");
-            sceKernelFreeMemBlock(block->uid);
-            block->uid = -1;
-            block->base = nullptr;
+            free_block(block);
             return false;
         }
-        block->mapped = true;
+        block->mapping = BlockMap::Memory;
     }
     return true;
 }
@@ -326,10 +327,7 @@ bool Renderer::alloc_surface(MemBlock& block, size_t bytes, bool prefer_video, c
 }
 
 void Renderer::free_block(MemBlock* block) {
-    if (block->uid < 0) return;
-    if (block->mapped) sceGxmUnmapMemory(block->base);
-    sceKernelFreeMemBlock(block->uid);
-    *block = MemBlock{};
+    block_ops.release(*block, log_);
 }
 
 void Renderer::log_gxm(int rc, const char* what, LogFn log) {
@@ -341,6 +339,7 @@ void Renderer::log_gxm(int rc, const char* what, LogFn log) {
 }
 
 bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame, bool streamed) {
+    if (shutdown_done_ || gxm_initialized_) return false;
     log_ = log;
     width_ = width;
     height_ = height;
@@ -357,6 +356,7 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame, bool 
     log_gxm(rc, "sceGxmInitialize", log);
     if (rc < 0) return false;
     gxm_initialized_ = true;
+    InitRollback<Renderer> rollback{this};
 
     for (int i = 0; i < display_buffers_; ++i) {
         const bool adopt = i == front_ && frame && frame->ready();
@@ -368,7 +368,7 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame, bool 
                 log_gxm(rc, "loading frame remap", log);
                 return false;
             }
-            display_mem_[i] = {frame->uid_, frame->base_, frame->size_, true, true};
+            display_mem_[i] = {frame->uid_, frame->base_, frame->size_, BlockMap::Memory, true, "amr_display"};
             frame->uid_ = -1;
 #ifdef ME_VITA
             loading_film_ = std::move(frame->playing_);
@@ -386,9 +386,12 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame, bool 
                                     SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, width, height, width,
                                     display_buffer_[i]);
         log_gxm(rc, "sceGxmColorSurfaceInit", log);
-        rc = sceGxmSyncObjectCreate(&display_sync_[i]);
+        if (rc < 0) return false;
+        SceGxmSyncObject* display = nullptr;
+        rc = sceGxmSyncObjectCreate(&display);
         log_gxm(rc, "sceGxmSyncObjectCreate", log);
         if (rc < 0) return false;
+        display_sync_[i] = display;
     }
 
     SceGxmRenderTargetParams rt_params{};
@@ -399,9 +402,11 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame, bool 
     rt_params.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
     rt_params.multisampleLocations = 0;
     rt_params.driverMemBlock = -1;
-    rc = sceGxmCreateRenderTarget(&rt_params, &render_target_);
+    SceGxmRenderTarget* render = nullptr;
+    rc = sceGxmCreateRenderTarget(&rt_params, &render);
     log_gxm(rc, "sceGxmCreateRenderTarget", log);
     if (rc < 0) return false;
+    render_target_ = render;
 
     const uint32_t aligned_w = align_up(uint32_t(width), SCE_GXM_TILE_SIZEX);
     const uint32_t aligned_h = align_up(uint32_t(height), SCE_GXM_TILE_SIZEY);
@@ -470,9 +475,11 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame, bool 
         scene_params.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
         scene_params.multisampleLocations = 0;
         scene_params.driverMemBlock = -1;
-        rc = sceGxmCreateRenderTarget(&scene_params, &scene_target_);
+        SceGxmRenderTarget* scene = nullptr;
+        rc = sceGxmCreateRenderTarget(&scene_params, &scene);
         log_gxm(rc, "sceGxmCreateRenderTarget(scene)", log);
         if (rc < 0) return false;
+        scene_target_ = scene;
         const uint32_t saligned_w = align_up(uint32_t(sw), SCE_GXM_TILE_SIZEX);
         const uint32_t saligned_h = align_up(uint32_t(sh), SCE_GXM_TILE_SIZEY);
         const size_t sdepth = depth_bytes(saligned_w, saligned_h);
@@ -527,10 +534,15 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame, bool 
     rc = sceGxmMapFragmentUsseMemory(fragment_usse_ring_.base, fragment_usse_ring_.size,
                                      &fragment_usse_offset);
     log_gxm(rc, "sceGxmMapFragmentUsseMemory(ring)", log);
-    if (rc < 0) return false;
+    if (!fragment_usse_ring_.mapped(BlockMap::FragmentUsse, rc)) return false;
 
     SceGxmContextParams ctx_params{};
-    ctx_params.hostMem = std::malloc(SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE);
+    context_host_mem_ = std::malloc(SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE);
+    if (!context_host_mem_) {
+        if (log) log("render: context host allocation failed");
+        return false;
+    }
+    ctx_params.hostMem = context_host_mem_;
     ctx_params.hostMemSize = SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE;
     ctx_params.vdmRingBufferMem = vdm_ring_.base;
     ctx_params.vdmRingBufferMemSize = vdm_ring_.size;
@@ -541,9 +553,11 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame, bool 
     ctx_params.fragmentUsseRingBufferMem = fragment_usse_ring_.base;
     ctx_params.fragmentUsseRingBufferMemSize = fragment_usse_ring_.size;
     ctx_params.fragmentUsseRingBufferOffset = fragment_usse_offset;
-    rc = sceGxmCreateContext(&ctx_params, &context_);
+    SceGxmContext* context = nullptr;
+    rc = sceGxmCreateContext(&ctx_params, &context);
     log_gxm(rc, "sceGxmCreateContext", log);
     if (rc < 0) return false;
+    context_ = context;
 
     // The optional post pass adds up to 26 fragment programs. The six reflection
     // variants add ten patches over the original opaque and blended pair.
@@ -567,11 +581,11 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame, bool 
     rc = sceGxmMapVertexUsseMemory(patcher_vertex_usse_.base, patcher_vertex_usse_.size,
                                    &patcher_v_offset);
     log_gxm(rc, "sceGxmMapVertexUsseMemory(patcher)", log);
-    if (rc < 0) return false;
+    if (!patcher_vertex_usse_.mapped(BlockMap::VertexUsse, rc)) return false;
     rc = sceGxmMapFragmentUsseMemory(patcher_fragment_usse_.base, patcher_fragment_usse_.size,
                                      &patcher_f_offset);
     log_gxm(rc, "sceGxmMapFragmentUsseMemory(patcher)", log);
-    if (rc < 0) return false;
+    if (!patcher_fragment_usse_.mapped(BlockMap::FragmentUsse, rc)) return false;
 
     SceGxmShaderPatcherParams patcher_params{};
     patcher_params.userData = nullptr;
@@ -591,9 +605,11 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame, bool 
     patcher_params.fragmentUsseMem = patcher_fragment_usse_.base;
     patcher_params.fragmentUsseMemSize = patcher_fragment_usse_.size;
     patcher_params.fragmentUsseOffset = patcher_f_offset;
-    rc = sceGxmShaderPatcherCreate(&patcher_params, &patcher_);
+    SceGxmShaderPatcher* patcher = nullptr;
+    rc = sceGxmShaderPatcherCreate(&patcher_params, &patcher);
     log_gxm(rc, "sceGxmShaderPatcherCreate", log);
     if (rc < 0) return false;
+    patcher_ = patcher;
 
     stats_.cdram_bytes = scene_color_mem_.size;
     for (int i = 0; i < display_buffers_; ++i) stats_.cdram_bytes += display_mem_[i].size;
@@ -640,6 +656,7 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame, bool 
     std::snprintf(line, sizeof line, "render: UI/banner resources ready at init (%u B user)",
                   unsigned(ui_mem_.size));
     if (log) log(line);
+    rollback.owner = nullptr;
     return true;
 }
 
@@ -1529,18 +1546,19 @@ bool Renderer::upload_pack(const std::string& path, const TexturePack& pack, std
     const auto& local = pack.spans[TexturePack::kLocal];
     if (texture_stream_) common.uid = texture_stream_->take(shared);
     if (common.uid >= 0) {
+        common.name = "me_tex";
         common.size = align_up(shared.bytes, 256u * 1024u);
         if (sceKernelGetMemBlockBase(common.uid, &common.base) >= 0 &&
             sceGxmMapMemory(common.base, common.size, SCE_GXM_MEMORY_ATTRIB_READ) >= 0)
-            common.mapped = true;
+            common.mapping = BlockMap::Memory;
         else
             free_block(&common);
     }
-    const bool retained = common.mapped;
+    const bool retained = common.mapping == BlockMap::Memory;
     const auto* ahead = texture_stream_ ? texture_stream_->prefetched(path, local) : nullptr;
     auto load = [&](unsigned i, MemBlock& block, const void* src) {
         const auto& part = pack.spans[i];
-        if (!part.bytes || block.mapped) return true;
+        if (!part.bytes || block.mapping == BlockMap::Memory) return true;
         if (!alloc_block(&block, part.bytes, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                          SCE_GXM_MEMORY_ATTRIB_READ, "me_tex", log)) {
             why = "cannot allocate packed texture block";
@@ -2038,6 +2056,8 @@ void Renderer::synchronize_scene(World& world, const StreamingState* streaming) 
 #ifdef ME_VITA
 namespace {
 struct LevelAllocator final : levels::Allocator {
+    explicit LevelAllocator(LogFn log) : log_(log) {}
+    LogFn log_;
     size_t contiguous_free() const override {
         SceKernelFreeMemorySizeInfo mem{};
         mem.size = sizeof mem;
@@ -2058,15 +2078,16 @@ struct LevelAllocator final : levels::Allocator {
         void* base = nullptr;
         if (sceKernelGetMemBlockBase(b.id, &base) < 0 ||
             (gpu && sceGxmMapMemory(base, size, SCE_GXM_MEMORY_ATTRIB_READ) < 0)) {
-            sceKernelFreeMemBlock(b.id);
+            BlockOps::check(sceKernelFreeMemBlock(b.id), "free", "me_levels", b.id, log_);
             return false;
         }
         b.base = static_cast<uint8_t*>(base);
         return true;
     }
     void give(levels::Block& b) override {
-        if (b.pool != levels::Lod) sceGxmUnmapMemory(b.base);
-        sceKernelFreeMemBlock(b.id);
+        if (b.pool != levels::Lod)
+            BlockOps::check(sceGxmUnmapMemory(b.base), "unmap", "me_levels", b.id, log_);
+        BlockOps::check(sceKernelFreeMemBlock(b.id), "free", "me_levels", b.id, log_);
     }
 };
 } // namespace
@@ -2091,7 +2112,7 @@ void Renderer::mark_publication(int from, int to) {
 
 bool Renderer::open_levels(const std::string& path, size_t video_limit, bool phy_lights) {
     films_.folder = path.substr(0, path.find_last_of('/')) + "/screens";
-    level_allocator_ = std::make_unique<LevelAllocator>();
+    level_allocator_ = std::make_unique<LevelAllocator>(log_);
     levels_ = std::make_unique<levels::Resident>(*level_allocator_);
     if (!levels_->open(path, video_limit, phy_lights, lod_options_, log_, error_)) return false;
     level_views_.reset(levels_->directory().images.size());
@@ -4562,7 +4583,7 @@ void Renderer::show_loading(LoadingFrame& frame, const char* word) {
     sceGxmFinish(context_);
     sceGxmDisplayQueueFinish();
     auto& block = display_mem_[front_];
-    if (sceGxmUnmapMemory(block.base) < 0) return;
+    if (!block_ops.unmap(block, log_)) return;
     frame.uid_ = block.uid;
     frame.base_ = block.base;
     frame.size_ = block.size;
@@ -6182,9 +6203,8 @@ void Renderer::shutdown() {
 #endif
         for (auto& program : particle_programs_)
             if (program.id) sceGxmShaderPatcherUnregisterProgram(patcher_,program.id);
-        sceGxmShaderPatcherDestroy(patcher_);
-        patcher_ = nullptr;
     }
+    RenderLifetime::release(*this, sceGxmShaderPatcherDestroy, sceGxmDestroyContext);
     for (auto* h : {&hsr_[0], &hsr_[1], &hsr_[2], &half_[0], &half_[1]}) { std::free(h->program.data); *h = HsrFragment{}; }
     half_ready_ = false;
 #ifdef ME_VITA
@@ -6237,10 +6257,6 @@ void Renderer::shutdown() {
     prog_tex_f_ = Program{};
     prog_tex_char_v_ = Program{};
     prog_tex_char_f_ = Program{};
-    if (context_) {
-        sceGxmDestroyContext(context_);
-        context_ = nullptr;
-    }
     if (scene_target_) {
         sceGxmDestroyRenderTarget(scene_target_);
         scene_target_ = nullptr;
@@ -6301,8 +6317,8 @@ void Renderer::shutdown() {
     films_.shutdown();
     // Finish and the display queue drain above precede this handover. GXM
     // context ownership ends here even if the underlying CDRAM stays live.
-    if (retain_shared_ && texture_stream_ && shared_texture_mem_.mapped &&
-        sceGxmUnmapMemory(shared_texture_mem_.base) >= 0) {
+    if (retain_shared_ && texture_stream_ && shared_texture_mem_.mapping == BlockMap::Memory &&
+        block_ops.unmap(shared_texture_mem_, log_)) {
         texture_stream_->retain(shared_texture_mem_.uid, shared_identity_, shared_bytes_);
         shared_texture_mem_ = {};
     }
@@ -6310,10 +6326,7 @@ void Renderer::shutdown() {
 #endif
     free_block(&index_mem_);
     free_block(&vertex_mem_);
-    free_block(&patcher_fragment_usse_);
-    free_block(&patcher_vertex_usse_);
     free_block(&patcher_buffer_);
-    free_block(&fragment_usse_ring_);
     free_block(&fragment_ring_);
     free_block(&vertex_ring_);
     free_block(&vdm_ring_);

@@ -40,6 +40,7 @@ void Renderer::release_mirror() {
     release_second(mirror_.picture);
     if (mirror_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, mirror_.fs);
     if (mirror_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, mirror_.fragment.id);
+    RenderLifetime::release_program(mirror_.fragment);
     mirror_ = {};
 }
 

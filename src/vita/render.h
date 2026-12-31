@@ -10,6 +10,7 @@
 #include "core/me_fade.h"
 #include "core/me_mirror.h"
 #include "vita/post_lut.h"
+#include "vita/render_lifetime.h"
 #include "vita/post_slots.h"
 #include "vita/body_shadow.h"
 #include "vita/contact_shadow.h"
@@ -119,7 +120,7 @@ public:
 #ifdef ME_VITA
         playing_.reset();
 #endif
-        if (uid_ >= 0) sceKernelFreeMemBlock(uid_);
+        if (uid_ >= 0) BlockOps::check(sceKernelFreeMemBlock(uid_), "free", "amr_display", uid_, nullptr);
         uid_ = -1;
     }
 };
@@ -507,12 +508,8 @@ private:
     PostLut post_lut_;
     bool char_light_ = true, grade_ = true, npc_draw_ = true, alice_draw_ = true;
     double display_wait_ms_ = 0, finish_wait_ms_ = 0;
-    struct MemBlock {
-        SceUID uid = -1;
-        void* base = nullptr;
-        size_t size = 0;
-        bool mapped = false, cdram = false;
-    };
+    friend struct RenderLifetime;
+    using MemBlock = GpuBlock;
     struct Program {
         void* data = nullptr;
         uint32_t size = 0;
@@ -686,6 +683,7 @@ private:
     RenderStats stats_;
 
     SceGxmContext* context_ = nullptr;
+    void* context_host_mem_ = nullptr;
     SceGxmRenderTarget* render_target_ = nullptr;
     SceGxmColorSurface color_surface_[3]{};
     SceGxmDepthStencilSurface depth_surface_{};
