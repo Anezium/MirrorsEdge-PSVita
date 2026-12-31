@@ -4,11 +4,15 @@ kind: platform
 scope: engine
 status: host-proven
 commits: [fca60485]
-files: [src/vita/me_main.cpp, src/vita/main.cpp, src/vita/frame_pipeline.cpp, src/vita/skin_workers.cpp, src/core/async_level_loader.cpp, src/core/audio_runtime.cpp]
+files: [src/vita/me_main.cpp, src/vita/scene_clocks.h, tests/unit/test_scene_clocks.cpp, src/vita/main.cpp, src/vita/frame_pipeline.cpp, src/vita/skin_workers.cpp, src/core/async_level_loader.cpp, src/core/audio_runtime.cpp]
 games: [Alice, Mirror's Edge]
 ---
 ## Problem
 The console starts below its maximum clocks, and it refuses some values without stopping the program.
+
+A clock that reads 222 MHz may not run at it. A title that sets the GPU to 222 and does not put it back makes the
+next program read 222 before it asks for anything. Mirror's Edge then never called the setter ("already there"):
+12.9 ms of vertex work instead of 9.3 in the same views of chapter 4.
 
 ## Cause
 Clocks and priorities have valid ranges that the SDK headers do not explain well.
@@ -16,6 +20,10 @@ Clocks and priorities have valid ranges that the SDK headers do not explain well
 ## Change
 - Clocks in MHz: CPU 444, bus 222, GPU 222, GPU crossbar **166**. A crossbar of 222 is refused
   (rc -2144665600) and stays at 111. The code logs each result and restores the old clocks at exit.
+- Each clock goes to a lower accepted step first (CPU 333, bus 166, GPU 166, crossbar 111), then to its target, so
+  the console always gets a real change. A refused value, or one that reads back different, is a line `ERROR clock`.
+- At exit a clock found at its highest step goes to the value of a normal start (333, 222, 111, 111), so that the
+  fault is not handed to the next title. One found between the two comes back as it was.
 - Render and skinning threads: priority 0x10000100, the same as the game thread.
 - Loaders, texture reads and save files: 0x10000110, lower. The range for applications is 64 to 191, and
   0x10000100 means 160, so an offset of 0x20 is refused (fca60485).
@@ -28,6 +36,8 @@ game thread and the loaders share the same three cores.
 
 ## Proof
 Console logs: `clock ... rc ... actual ...` lines, and the failed loader start that fca60485 fixes.
+`tests/unit/test_scene_clocks.cpp` gives the class a false power interface where a clock counts only after a change:
+4 of its 6 cases fail on the class as it was.
 
 ## Gain
 Not measured separately. Three skinning threads were not better than two with the pipeline (18.04 and 17.98 ms, att19).
