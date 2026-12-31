@@ -350,7 +350,7 @@ class Tutorial(unittest.TestCase):
             for lang in ('fr', 'en'):
                 result = self.cli('--tutorial-only', '--lang', lang, status=1)
                 self.assertFalse(result['ok'])
-                self.assertIn('v0.0.5', result['error'])
+                self.assertIn('v0.0.6', result['error'])
                 self.assertEqual(snapshot(self.folder), self.before)
 
     def test_tutorial_converter_start(self):

@@ -18,7 +18,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from tools.user_setup import app, detect, manifest, pipeline, recipe, transfer, tutorial
+from tools.user_setup import app, archives, detect, manifest, pipeline, recipe, transfer, tutorial
 from tools.user_setup.manifest import MANIFEST, RECEIPT, inventory, publish, verify
 from install import shipped
 
@@ -138,6 +138,167 @@ class Setup(unittest.TestCase):
         self.src = self.output / 'data/MirrorsEdge'
         self.usb = self.root / 'usb'
         self.dest = self.usb / 'data/MirrorsEdge'
+
+    def test_packed_order(self):
+        names = ['common.mpk2', 'films/startupmovie.mp4', 'lang.mpk2', 'lang_fra.mpk2',
+                 'sp00/graphics.mpk2', 'cooked.rev', 'sp01b.mpk2', 'sp02.mpk2']
+        self.assertEqual(sorted(names, key=transfer.transfer_order)[-2:], ['common.mpk2', 'cooked.rev'])
+
+    def test_pack_vsc_mode(self):
+        calls = []
+
+        def run(*args):
+            calls.append(args)
+            if args[1] == '--pack':
+                put(args[3])
+
+        run.work = self.root
+        for mode in ('whole', 'fine'):
+            archives.pack(run, self.src, ['sample.vsc'], self.root / 'out.mpk2', 'chapter', mode)
+            self.assertEqual(calls[-2][:2], ('me_pack_v2', '--pack'))
+            self.assertEqual(calls[-2].count('--no-vsc-split'), int(mode == 'whole'))
+
+    def test_packed_verify_before_pruning(self):
+        previous = {'plain/a': 'a', 'sp00/b': 'b', 'films/movie.mp4': 'old'}
+        files = {'common.mpk2': 'new', 'films/movie.mp4': 'new'}
+        disk = {**previous, **files, 'sp00/b': 'changed'}
+        deleted = []
+        with self.assertRaisesRegex(ValueError, 'sp00/b'):
+            transfer.prune_previous(previous, files, disk.get, deleted.append, None)
+        self.assertEqual(deleted, [])
+        disk['sp00/b'] = 'b'
+        transfer.prune_previous(previous, files, disk.get, deleted.append, None)
+        self.assertEqual(deleted, ['plain/a', 'sp00/b'])
+
+    def packed(self, mode=b'fine', chapter=False):
+        for name in ('lang.mpk2', 'sp00/graphics.mpk2', 'common.mpk2', 'films/a.mp4', 'cooked.rev'):
+            put(self.src / name, mode)
+        if chapter:
+            put(self.src / 'sp02.mpk2', mode)
+        files = inventory(self.src)
+        manifest.write_manifest(self.src, files, {n: (self.src / n).stat().st_size for n in files})
+
+    def loopback(self):
+        server = socketserver.TCPServer(('127.0.0.1', 0), Handler)
+        self.addCleanup(server.server_close)
+        server.files, server.writes, server.shell = {}, [], True
+        thread = threading.Thread(target=server.serve_forever, args=(.03,))
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.shutdown)
+        return server, '%s:%d' % server.server_address
+
+    @patch.object(manifest, 'verify_archive')
+    def test_packed_ftp_unmanaged_and_readback(self, _):
+        self.packed()
+        server, address = self.loopback()
+        target = 'ux0:/data/MirrorsEdge/lang.mpk2'
+        server.files[target] = b'mine'
+        with self.assertRaisesRegex(ValueError, 'Unmanaged'):
+            transfer.ftp(self.output, address)
+        self.assertEqual(server.files.pop(target), b'mine')
+        transfer.ftp(self.output, address)
+        server.files[target] = b'Fine'
+        self.assertEqual(transfer.ftp(self.output, address)['bytes'], len(b'fine'))
+        self.assertEqual(server.files[target], b'fine')
+
+    @patch.object(manifest, 'verify_archive')
+    def test_packed_later_chapter(self, _):
+        server, address = self.loopback()
+        prefix = 'ux0:/data/MirrorsEdge/'
+        for name in ('sp02/levels.vlp', 'sp02/E0/alc3.sources'):
+            put(self.dest / name, b'old')
+        old = inventory(self.dest)
+        manifest.write_manifest(self.dest, old)
+        put(self.dest / 'sp02/custom.txt', b'mine')
+        for path in self.dest.rglob('*'):
+            if path.is_file():
+                server.files[prefix + path.relative_to(self.dest).as_posix()] = path.read_bytes()
+        for chapter in (False, True):
+            self.packed(chapter=chapter)
+            transfer.local(self.output, self.usb)
+            transfer.ftp(self.output, address)
+            expected = inventory(self.src)
+            if not chapter:
+                expected.update(old)
+            self.assertEqual(transfer.verified_output(self.dest), expected)
+            raw = server.files[prefix + MANIFEST]
+            self.assertEqual(manifest.parse_manifest(raw), expected)
+            self.assertEqual(server.files[prefix + RECEIPT], transfer.receipt_bytes(raw, expected))
+            for name in old:
+                self.assertEqual((self.dest / name).exists(), not chapter)
+                self.assertEqual(prefix + name in server.files, not chapter)
+            self.assertEqual((self.dest / 'sp02/custom.txt').read_bytes(), b'mine')
+            self.assertEqual(server.files[prefix + 'sp02/custom.txt'], b'mine')
+
+    def interrupted(self, address, stop='cooked.rev'):
+        def cut(i, count, label, percent):
+            if label == stop:
+                raise InterruptedError()
+
+        for send, target in ((transfer.local, self.usb), (transfer.ftp, address)):
+            with self.assertRaises(InterruptedError):
+                send(self.output, target, callback=cut)
+
+    @patch.object(manifest, 'verify_archive')
+    def test_packed_reconvert_after_cut(self, _):
+        server, address = self.loopback()
+        (self.usb / 'app').mkdir(parents=True)
+        self.packed()
+        self.interrupted(address)
+        self.packed(b'whole')
+        for send, target in ((transfer.local, self.usb), (transfer.ftp, address)):
+            with self.subTest(target=target):
+                send(self.output, target)
+                self.assertEqual(send(self.output, target)['files'], 0)
+        self.assertEqual((self.dest / 'common.mpk2').read_bytes(), b'whole')
+        self.assertEqual(server.files['ux0:/data/MirrorsEdge/common.mpk2'], b'whole')
+
+    @patch.object(manifest, 'verify_archive')
+    def test_packed_changed_after_cut(self, _):
+        server, address = self.loopback()
+        (self.usb / 'app').mkdir(parents=True)
+        self.packed()
+        self.interrupted(address)
+        path = put(self.dest / 'common.mpk2', b'mine')
+        name = 'ux0:/data/MirrorsEdge/common.mpk2'
+        server.files[name] = b'mine'
+        self.packed(b'whole')
+        for send, target in ((transfer.local, self.usb), (transfer.ftp, address)):
+            with self.assertRaisesRegex(ValueError, 'Unmanaged'):
+                send(self.output, target)
+        self.assertEqual(path.read_bytes(), b'mine')
+        self.assertEqual(server.files[name], b'mine')
+
+    @patch.object(manifest, 'verify_archive')
+    def test_packed_second_cut_before_first_copy(self, _):
+        server, address = self.loopback()
+        (self.usb / 'app').mkdir(parents=True)
+        self.packed()
+        self.interrupted(address)
+        self.packed(b'whole')
+        self.interrupted(address, 'films/a.mp4')
+        for send, target in ((transfer.local, self.usb), (transfer.ftp, address)):
+            with self.subTest(target=target):
+                send(self.output, target)
+
+    @patch.object(manifest, 'verify_archive')
+    def test_packed_ftp_dependency_rename_gap(self, _):
+        server, address = self.loopback()
+        prefix = 'ux0:/data/MirrorsEdge/'
+        self.packed()
+        transfer.ftp(self.output, address)
+        for dependency in ('lang.mpk2', 'sp00/graphics.mpk2'):
+            with self.subTest(dependency=dependency):
+                server.files[prefix + dependency] = b'Fine'
+                server.cut = ('DELE', Path(dependency).name)
+                with self.assertRaisesRegex(RuntimeError, 'connection lost'):
+                    transfer.ftp(self.output, address)
+                self.assertNotIn(prefix + dependency, server.files)
+                self.assertNotIn(prefix + 'common.mpk2', server.files)
+                transfer.ftp(self.output, address)
+                self.assertEqual(server.files[prefix + dependency], b'fine')
+                self.assertEqual(server.files[prefix + 'common.mpk2'], b'fine')
 
     def test_packed_upgrade_refuses_unmanaged_destination(self):
         put(self.src / "common.mpk2", b"archive")

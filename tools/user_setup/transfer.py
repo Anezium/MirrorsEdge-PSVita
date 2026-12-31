@@ -17,7 +17,7 @@ from install import Console, order
 from release import RECEIPT as BUILD_RECEIPT, digest, identity
 from . import APP_DATA, ROOT, TITLE_ID, tr
 from .manifest import (MANIFEST, ONCE, RECEIPT, apple_double, checked, desktop_file, hash_mismatch, manifest_path,
-                       manifest_text, parse_manifest, plain, protected, retained, signature, verify, write_manifest)
+                       manifest_files, manifest_text, parse_manifest, plain, protected, retained, signature, verify, write_manifest)
 
 
 def mac_volumes():
@@ -250,28 +250,44 @@ def prune_textures(previous, files, read_hash, delete, cancel_event):
                 delete(name)
 
 
+def packed_cleanup(previous, files):
+    installed = {name.casefold() for name in files}
+    roots = {'plain', 'menus', 'game', 'audio', 'ui', 'particles', 'sp00', 'sp01_z0', 'sp01_z2', 'films'}
+    roots.update(n[:-5] for n in files if n.startswith('sp') and n.endswith('.mpk2'))
+    loose = {'languages.txt', 'menus.meup', 'base.mepak', *(r + '.mepak' for r in roots)}
+    remove, deferred = {}, {}
+    for name, sha in previous.items():
+        if name.casefold() in installed or any(protected(part) for part in name.split('/')):
+            continue
+        if name.partition('/')[0] in roots or name in loose:
+            remove[name] = sha
+        else:
+            deferred[name] = sha
+    return remove, deferred
+
+
 def prune_previous(previous, files, read_hash, delete, cancel_event):
-    """Remove verified legacy files covered by the new delivery or their retained copies."""
+    """Validate the entire plan before the first destructive operation."""
     if not previous or previous == files:
         return
+    pending = []
     if 'common.mpk2' in files:
-        # Keep unselected chapters and anything outside the previous manifest.
-        # Compare before deleting so an interrupted transfer can resume safely.
-        installed = {name.casefold() for name in files}
-        roots = {'plain', 'menus', 'game', 'audio', 'ui', 'particles', 'sp00', 'sp01_z0', 'sp01_z2', 'films'}
-        roots.update(n[:-5] for n in files if n.startswith('sp') and n.endswith('.mpk2'))
-        for name, sha in sorted(previous.items()):
-            if (name.casefold() in installed or any(protected(part) for part in name.split('/'))
-                    or (name.partition('/')[0] not in roots and name not in
-                        {'languages.txt', 'menus.meup', 'base.mepak', *(r + '.mepak' for r in roots)})):
-                continue
+        remove, _ = packed_cleanup(previous, files)
+        for name, sha in sorted(remove.items()):
             check_cancel(cancel_event)
             actual = read_hash(name)
             if actual is not None:
                 if actual != sha:
                     raise hash_mismatch(name)
-                delete(name)
-        return
+                pending.append(name)
+    else:
+        prune_loose(previous, files, read_hash, pending.append, cancel_event)
+    for name in pending:
+        check_cancel(cancel_event)
+        delete(name)
+
+
+def prune_loose(previous, files, read_hash, delete, cancel_event):
     prune_textures(previous, files, read_hash, delete, cancel_event)
     kept = retained(previous)
     first = {(n.partition('/')[0], n.rpartition('/')[2]): n for n in kept
@@ -320,6 +336,65 @@ def make_directories(path):
             path.mkdir()
 
 
+PENDING = 'setup.pending.receipt'
+BACKUP = 'setup.previous.receipt'
+
+
+def planned_manifest(source, previous, files):
+    raw = (source / MANIFEST).read_bytes()
+    if parse_manifest(raw) != files:
+        raise hash_mismatch(MANIFEST)
+    if 'common.mpk2' in files:
+        if not {'lang.mpk2', 'sp00/graphics.mpk2'} <= files.keys():
+            raise ValueError('Incomplete base / base incomplète — common.mpk2')
+        _, deferred = packed_cleanup(previous, files)
+        if deferred:
+            files = {**deferred, **files}
+            raw = manifest_text(files, json.loads(raw).get('sizes')).encode()
+    return raw, receipt_bytes(raw, files)
+
+
+def transfer_journal(raw, recovered):
+    # A second interruption may leave bytes from either attempt on disk.
+    data = {'install': json.loads(raw), 'recovered': recovered}
+    return json.dumps(data, sort_keys=True).encode()
+
+
+def recover_pending(previous, journals, read_hash, cancel_event):
+    # A pending manifest is an intent, not proof that a path was written.
+    # Only adopt exact, published bytes. Never adopt a .part or a changed file.
+    recovered = {}
+    for raw in journals:
+        if raw is None:
+            continue
+        data = json.loads(raw)
+        if not isinstance(data, dict) or set(data) != {'install', 'recovered'}:
+            raise ValueError(PENDING)
+        pending = manifest_files(data['install'])
+        if 'common.mpk2' not in pending:
+            raise ValueError(PENDING)
+        prior = data['recovered']
+        if prior != {}:
+            manifest_files({'files': prior})
+        for name, sha in pending.items():
+            check_cancel(cancel_event)
+            if name in previous or name in recovered:
+                continue
+            actual = read_hash(name)
+            if actual is not None and actual in (sha, prior.get(name)):
+                recovered[name] = actual
+    previous.update(recovered)
+    return recovered
+
+
+def write_metadata(dst, name, data):
+    target = writable(dst, name)
+    part = target.with_name(name + '.part')
+    with created_on_disk(part), created_on_disk(target):
+        card.write(part, data)
+        part.replace(target)
+
+
 def local(output, mount, usb=True, callback=None, cancel_event=None, tools=None):
     if usb and str(mount) == 'auto':
         options = mounts()
@@ -342,7 +417,15 @@ def local(output, mount, usb=True, callback=None, cancel_event=None, tools=None)
     build = writable(dst, BUILD_RECEIPT)
     manifest = writable(dst, MANIFEST)
     previous = parse_manifest(manifest.read_bytes()) if manifest.is_file() else {}
-    data = receipt(src, files)
+
+    def read_hash(name):
+        path = writable(dst, name)
+        return card.sha256(path) if path.is_file() else None
+
+    pending = writable(dst, PENDING)
+    packed = 'common.mpk2' in files
+    journal = pending.read_bytes() if packed and pending.is_file() else None
+    recovered = recover_pending(previous, [journal], read_hash, cancel_event)
     todo = []
     for name in sorted(files, key=transfer_order):
         check_cancel(cancel_event)
@@ -353,7 +436,9 @@ def local(output, mount, usb=True, callback=None, cancel_event=None, tools=None)
             todo.append(name)
     refresh_pack(todo, files)
     check_cancel(cancel_event)
-    if not todo and manifest.is_file() and digest(manifest) == digest(src / MANIFEST) and stamp.is_file() and stamp.read_bytes() == data:
+    raw, data = planned_manifest(src, previous, files)
+    if (not todo and not pending.exists() and manifest.is_file() and manifest.read_bytes() == raw
+            and stamp.is_file() and stamp.read_bytes() == data):
         if snapshot(root, dst) != before:
             raise ValueError('Save / sauvegarde — SHA-256')
         build.unlink(missing_ok=True)
@@ -361,6 +446,10 @@ def local(output, mount, usb=True, callback=None, cancel_event=None, tools=None)
     root.mkdir(exist_ok=True, parents=True)
     card.check_room(root, sum((src / n).stat().st_size for n in todo))
     make_directories(dst)
+    remove = []
+    if packed:
+        prune_previous(previous, files, read_hash, remove.append, cancel_event)
+        write_metadata(dst, PENDING, transfer_journal(raw, recovered))
     build.unlink(missing_ok=True)
     stamp.unlink(missing_ok=True)
     sent = 0
@@ -374,28 +463,27 @@ def local(output, mount, usb=True, callback=None, cancel_event=None, tools=None)
                 raise ValueError(f'SHA-256 — {name}')
         check_cancel(cancel_event)
 
-        def read_hash(name):
-            path = writable(dst, name)
-            return card.sha256(path) if path.is_file() else None
-
-        # Keep the old index until cleanup succeeds, even when the receipt is gone.
-        prune_previous(previous, files, read_hash, lambda n: writable(dst, n).unlink(), cancel_event)
-        copy(src / MANIFEST, writable(dst, MANIFEST), digest(src / MANIFEST))
-        if receipt(dst, files) != data:
+        if not packed:
+            prune_previous(previous, files, read_hash, remove.append, cancel_event)
+        for name in remove:
+            check_cancel(cancel_event)
+            writable(dst, name).unlink()
+        write_metadata(dst, MANIFEST, raw)
+        if manifest.read_bytes() != raw:
             raise ValueError(f'SHA-256 — {MANIFEST}')
     finally:
         if snapshot(root, dst) != before:
             raise ValueError('Save / sauvegarde — SHA-256')
     check_cancel(cancel_event)
-    part = writable(dst, RECEIPT).with_name(stamp.name + '.part')
-    card.write(part, data)
-    with created_on_disk(stamp):
-        part.replace(stamp)
+    if packed:
+        pending.unlink()
+    write_metadata(dst, RECEIPT, data)
     return dict(ok=True, files=len(todo), bytes=sent)
 
 
 def transfer_order(name):
-    return name == 'sp00/textures.vtp', order(name)
+    # BaseMount requires language and graphics as soon as common appears.
+    return {'sp00/textures.vtp': 1, 'common.mpk2': 2, 'cooked.rev': 3}.get(name, 0), order(name)
 
 
 def refresh_pack(todo, files, *, incomplete=False):
@@ -591,8 +679,20 @@ def ftp(output, address, vpk=None, callback=None, cancel_event=None, lang='en', 
             return dict(ok=True, files=1, bytes=sent, path=base + 'me_vita.vpk')
         prefix = APP_DATA + '/'
         stamp = prefix + RECEIPT
-        data = receipt(source, files)
         previous, complete = vita.previous(prefix)
+
+        def read_hash(name):
+            remote = prefix + name
+            return None if vita.size(remote) is None else vita.sha256(remote, tries=1)
+
+        def publish(name, payload):
+            check_cancel(cancel_event)
+            vita.send(prefix + name, io.BytesIO(payload), len(payload), hashlib.sha256(payload).hexdigest())
+
+        packed = 'common.mpk2' in files
+        pending = vita.get(prefix + PENDING) if packed else None
+        backup = vita.get(prefix + BACKUP) if packed else None
+        recovered = recover_pending(previous, [pending, backup], read_hash, cancel_event)
         todo = []
         for name in sorted(files, key=transfer_order):
             check_cancel(cancel_event)
@@ -606,12 +706,33 @@ def ftp(output, address, vpk=None, callback=None, cancel_event=None, lang='en', 
                 todo.append(name)
         refresh_pack(todo, files, incomplete=not complete)
         check_cancel(cancel_event)
+        raw, data = planned_manifest(source, previous, files)
+        remove = []
+        if packed:
+            prune_previous(previous, files, read_hash, remove.append, cancel_event)
         if vita.size(prefix + BUILD_RECEIPT) is not None:
             vita.remove(prefix + BUILD_RECEIPT)
-        if not todo and previous == files and vita.get(stamp) == data:
+        if not todo and pending is None and backup is None and complete and vita.get(stamp) == data:
             return dict(ok=True, files=0, bytes=0)
+        if packed:
+            # VitaShell cannot replace by rename. Keep the last intent until
+            # its successor is verified, even if a second transfer is cut.
+            if pending is not None:
+                vita.move(prefix + PENDING, prefix + BACKUP, replace=True)
+                backup = pending
+            publish(PENDING, transfer_journal(raw, recovered))
+            if backup is not None:
+                vita.remove(prefix + BACKUP)
         if vita.size(stamp) is not None:
             vita.remove(stamp)
+        if packed and {'lang.mpk2', 'sp00/graphics.mpk2'}.intersection(todo):
+            # A DELE/RNTO gap on either dependency must not activate BaseMount.
+            common = 'common.mpk2'
+            if vita.size(prefix + common) is not None:
+                vita.move(prefix + common, prefix + common + '.part')
+                if common not in todo:
+                    todo.append(common)
+                    todo.sort(key=transfer_order)
         sent = 0
         for i, name in enumerate(todo, 1):
             progress(callback, cancel_event, i, len(todo), name)
@@ -619,12 +740,13 @@ def ftp(output, address, vpk=None, callback=None, cancel_event=None, lang='en', 
             with path.open('rb') as stream:
                 sent += vita.send(prefix + name, stream, path.stat().st_size, files[name])
 
-        def read_hash(name):
-            remote = prefix + name
-            return None if vita.size(remote) is None else vita.sha256(remote, tries=1)
-
-        prune_previous(previous, files, read_hash, lambda n: vita.remove(prefix + n), cancel_event)
-        for name, payload in ((prefix + MANIFEST, (source / MANIFEST).read_bytes()), (stamp, data)):
+        if not packed:
+            prune_previous(previous, files, read_hash, remove.append, cancel_event)
+        for name in remove:
             check_cancel(cancel_event)
-            vita.send(name, io.BytesIO(payload), len(payload), hashlib.sha256(payload).hexdigest())
+            vita.remove(prefix + name)
+        publish(MANIFEST, raw)
+        if packed:
+            vita.remove(prefix + PENDING)
+        publish(RECEIPT, data)
         return dict(ok=True, files=len(todo), bytes=sent)
