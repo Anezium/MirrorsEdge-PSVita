@@ -52,3 +52,29 @@ class Resume(unittest.TestCase):
     def test_bad_new_output_is_never_published(self):
         with self.assertRaises(SystemExit):
             self.run_cook([], [VIDEO])
+
+    def test_mp4_rational_framerate_rounding_is_accepted(self):
+        cases = (
+            ("80670000/2733731", "826580/28011", "91.124"),
+            ("10000000/333333", "999991/33333", "2.000"),
+            ("24000/1001", "23976024/1000000", "17.500"),
+        )
+        for src_rate, out_rate, dur in cases:
+            with self.subTest(src_rate=src_rate, out_rate=out_rate):
+                out = dict(VIDEO, r_frame_rate=out_rate, duration=dur)
+                with patch.object(cook, "probe", return_value=[out, AUDIO]):
+                    self.assertTrue(cook.usable("ffprobe", Path("x.mp4"), float(dur), cook.Fraction(src_rate), True))
+
+    def test_real_framerate_mismatch_is_still_rejected(self):
+        cases = (
+            ("30/1", "30000/1001"),
+            ("30/1", "2997/100"),
+            ("30/1", "25/1"),
+            ("30/1", "24/1"),
+            ("30/1", str(cook.Fraction(30, 1) + cook.Fraction(1, 99999))),
+        )
+        for src_rate, out_rate in cases:
+            with self.subTest(src_rate=src_rate, out_rate=out_rate):
+                out = dict(VIDEO, r_frame_rate=out_rate, duration="2.0")
+                with patch.object(cook, "probe", return_value=[out, AUDIO]):
+                    self.assertFalse(cook.usable("ffprobe", Path("x.mp4"), 2.0, cook.Fraction(src_rate), True))

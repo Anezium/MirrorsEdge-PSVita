@@ -69,7 +69,8 @@ def usable(ffprobe, path, seconds, rate, with_sound):
                 and all(int(s["nb_read_packets"]) == int(s["nb_frames"]) > 0 for s in streams)
                 and picture["codec_name"] == "h264" and picture["profile"] == "Main" and picture["level"] == 31
                 and (picture["width"], picture["height"], picture["pix_fmt"]) == (WIDTH, HEIGHT, "yuv420p")
-                and abs(float(picture["duration"]) - seconds) <= .1 and Fraction(picture["r_frame_rate"]) == rate
+                and abs(float(picture["duration"]) - seconds) <= .1
+                and abs(Fraction(picture["r_frame_rate"]) - rate) <= Fraction(1, 100000)
                 and all(a["codec_name"] == "aac" and a["channels"] == 2 and int(a["sample_rate"]) == 48000
                         for a in audio))
     except (subprocess.CalledProcessError, StopIteration, KeyError, ValueError, ZeroDivisionError, TypeError):
