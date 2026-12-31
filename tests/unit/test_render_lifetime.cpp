@@ -133,32 +133,26 @@ TEST(render_lifetime_handover) {
                                             "memory display", "free 9"};
     CHECK(events == expected);
 
-    // At the SP03 return a reader still held the old display after GXM drained.
-    constexpr int busy = static_cast<int>(0x80024703u);
-    for (bool held : {true, false}) {
-        b = block(17, "amr_display");
-        CHECK(b.mapped(BlockMap::Memory, 0));
-        events.clear();
-        free_rc = busy;
-        static bool persistent;
-        persistent = held;
-        ops.release(b, log_error, [] {
-            events.emplace_back("wait");
-            if (!persistent) free_rc = 0;
-        });
-        CHECK(events[0] == "memory amr_display");
-        CHECK(events[1] == "free 17");
-        CHECK(events.size() == (held ? 11u : 5u));
-        CHECK(events.back() == (held ? "render: free amr_display uid=17 rc=0x80024703"
-                                     : "render: display released uid=17 waits=1"));
-        CHECK(b.uid == -1);
-    }
-    b = block(18, "amr_display");
+    // The title adopts the current picture. Shutdown can only free the others.
+    b = block(42, "amr_display");
+    CHECK(b.mapped(BlockMap::Memory, 0));
     events.clear();
-    free_rc = -3;
-    ops.release(b, log_error, [] { events.emplace_back("unexpected wait"); });
-    CHECK(events.size() == 2 && events.back() == "render: free amr_display uid=18 rc=0xfffffffd");
-    free_rc = 0;
+    int uid = -1;
+    void* base = nullptr;
+    size_t bytes = 0;
+    unmap_rc = -2;
+    CHECK(!ops.handover(b, uid, base, bytes, log_error));
+    CHECK(uid < 0 && !base && !bytes && b.uid == 42);
+    unmap_rc = 0;
+    events.clear();
+    const auto address = b.base;
+    CHECK(ops.handover(b, uid, base, bytes, log_error));
+    ops.release(b, log_error);
+    CHECK(b.uid == -1 && uid == 42 && base == address && bytes == 4096);
+    CHECK(events == std::vector<std::string>{"memory amr_display"});
+    auto other = block(43, "other");
+    CHECK(!ops.handover(other, uid, base, bytes, log_error));
+    CHECK(uid == 42 && other.uid == 43 && events.size() == 1);
 }
 
 TEST(render_lifetime_errors) {

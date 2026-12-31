@@ -24,8 +24,9 @@ Use the real console with the release VPK, matching cook, `real_menus.flag`, `te
 `sp00/live.flag` to boot directly into SP00 and return through Pause before starting the two passes.
 Direct boot uses the profile's chapter progress. Use an isolated test profile that has reached SP05
 (LevelStart). Check the displayed chapter before confirming it. Never change the player's saves.
-Every return must recover 80,740,352 bytes of user memory and at least 117,440,512 bytes of CDRAM.
-The first ordinary title after StartupMovie is exempt from the CDRAM minimum.
+Every return must transfer the last displayed picture to the title. From 117,440,512 bytes of CDRAM
+one 2 MiB display buffer stays live for adoption. Require exactly 115,343,360 bytes free on each title
+entry and 80,740,352 bytes of user memory. A second retained picture or a missing transfer fails the run.
 This extra level has its own live frame, clock and return checks. From the level menu play SP00, SP01a, SP01b, SP02,
 SP03, SP04 and SP05 twice in a single launch. Leave each live level through Pause. Save the original
 `boot.log` after the last return, while the title is still running. A rotated log cannot prove continuity.

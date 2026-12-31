@@ -147,6 +147,7 @@ public:
     Renderer& operator=(const Renderer&) = delete;
 
     bool init(int width, int height, LogFn log, LoadingFrame* frame = nullptr, bool streamed = false);
+    bool keep_display(LoadingFrame& frame);  // the next renderer adopts the last presented picture
     void show_loading(LoadingFrame& frame, const char* word);  // of me_loading_banner
     // render.cfg `render_scale`: below 1.0 the 3D scene is drawn into a smaller
     // colour+depth target and upscaled once to the display; the overlay text

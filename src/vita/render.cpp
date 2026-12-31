@@ -4562,6 +4562,16 @@ void Renderer::end_loading_film() {
 }
 #endif
 
+bool Renderer::keep_display(LoadingFrame& frame) {
+    sceGxmFinish(context_);
+    sceGxmDisplayQueueFinish();
+    if (!block_ops.handover(display_mem_[front_], frame.uid_, frame.base_, frame.size_, log_)) return false;
+#ifdef ME_VITA
+    frame.playing_ = std::move(loading_film_);
+#endif
+    return true;
+}
+
 void Renderer::show_loading(LoadingFrame& frame, const char* word) {
     if (frame.ready()) return;
     frame.start_us = sceKernelGetProcessTimeWide();
@@ -4580,16 +4590,8 @@ void Renderer::show_loading(LoadingFrame& frame, const char* word) {
     present_loading_banner(word);
     if (front_ == previous) return;
 #endif
-    sceGxmFinish(context_);
-    sceGxmDisplayQueueFinish();
-    auto& block = display_mem_[front_];
-    if (!block_ops.unmap(block, log_)) return;
-    frame.uid_ = block.uid;
-    frame.base_ = block.base;
-    frame.size_ = block.size;
-    block = MemBlock{};
+    if (!keep_display(frame)) return;
 #ifdef ME_VITA
-    frame.playing_ = std::move(loading_film_);
     ink.draw(static_cast<uint32_t*>(frame.base_), size_t(width_));  // until the first picture of the film, or for the whole load
     if (file.empty()) return;
     frame.playing_ = std::make_unique<MeLoadingFilm>();
@@ -6332,8 +6334,9 @@ void Renderer::shutdown() {
     free_block(&vdm_ring_);
     free_block(&stencil_mem_);
     free_block(&depth_mem_);
-    for (auto& display : display_mem_)
-        block_ops.release(display, log_, [] { sceDisplayWaitVblankStart(); });
+    free_block(&display_mem_[0]);
+    free_block(&display_mem_[1]);
+    free_block(&display_mem_[2]);
     if (gxm_initialized_) {
         sceGxmTerminate();
         gxm_initialized_ = false;

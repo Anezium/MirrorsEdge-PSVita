@@ -53,24 +53,19 @@ struct BlockOps {
         return true;
     }
 
-    void release(GpuBlock& b, Log log, void (*wait_display)() = nullptr) const {
+    bool handover(GpuBlock& b, int& uid, void*& base, size_t& size, Log log) const {
+        if (uid >= 0 || b.uid < 0 || !unmap(b, log)) return false;
+        uid = b.uid;
+        base = b.base;
+        size = b.size;
+        b = {};
+        return true;
+    }
+
+    void release(GpuBlock& b, Log log) const {
         if (b.uid < 0) return;
-        const bool unmapped = unmap(b, log);
-        int rc = free_uid(b.uid);
-        // A reader of the previous picture may outlive the GXM queue.
-        // Keep its UID until the reader lets go. Do not repeat the unmap.
-        constexpr unsigned block_in_use = 0x80024703u;
-        int waits = 0;
-        while (wait_display && unmapped && unsigned(rc) == block_in_use && waits < 4) {
-            wait_display();
-            ++waits;
-            rc = free_uid(b.uid);
-        }
-        if (check(rc, "free", b.name, b.uid, log) && waits && log) {
-            char line[96];
-            std::snprintf(line, sizeof line, "render: display released uid=%d waits=%d", b.uid, waits);
-            log(line);
-        }
+        unmap(b, log);
+        check(free_uid(b.uid), "free", b.name, b.uid, log);
         b = {};
     }
 };

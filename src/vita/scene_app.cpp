@@ -1608,6 +1608,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         if (options.loading_frame && ((options.me_sp01_zone_swap && *options.me_sp01_zone_swap) ||
             (options.me_exit_action && *options.me_exit_action == MeHudAction::Restart)))
             renderer.show_loading(*options.loading_frame, me_loading_banner(hud->state().language));
+        else if (options.loading_frame && ((options.me_order && options.me_order->go == MeMenuOrder::Go::MainMenu) ||
+                 (options.me_exit_action && *options.me_exit_action == MeHudAction::QuitToMenu))) {
+            // The display can still be reading the last picture after the queue drains.
+            // The title replaces it with its own loading picture after adopting the block.
+            if (renderer.keep_display(*options.loading_frame)) log_line(log, "display handed to title");
+        }
         banner_end = now_us();
         if (auto* cost = frames ? probe.at(probe_first + uint64_t(frames) - 1) : nullptr) gpu_cost(renderer, *cost);
         if (frames) record_interval(double(banner_end - last) / 1000.);
