@@ -31,6 +31,8 @@ cookers. `docs/` holds one page per subsystem; start with `ME_SP01.md`, `MATINEE
 - Console builds go through `tools/deploy` only (docs/DEPLOYMENT.md). Never copy files by hand:
   files without a receipt have already hidden a failed build once.
 - One thread owns the console and the integration branch. The others hand over commits.
+- Before Windows remote input, call `tools/deploy/card.py`'s `require_network_mode(remote_input=True)`
+  and verify fresh video. Never send blind VitaShell input. On a timeout stop and inspect the screen.
 - Every console run records its frame times (`tools/frame_probe.py`). Compare them with the
   previous build on the same route, and give the number of passes.
 

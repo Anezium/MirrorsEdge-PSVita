@@ -1,2 +1,3 @@
 date	area	regression	enforcement
 2026-12-31	Vita renderer	Chapter reloads lost 212992 bytes per renderer and GPU readback could hide a refused step	tools/gate.py endurance and merge, tests/tool/test_gate_endurance.py
+2026-12-31	Vita USB	Windows reported the card ejected while the storage node remained present and ux0 stopped responding	tools/deploy/card.py require_network_mode, tests/tool/test_deploy.py VitaUsbMode

@@ -96,6 +96,7 @@ class Console:
         self.listed = {}
 
     def connect(self):
+        card.require_network_mode()
         self.ftp = ftplib.FTP()
         self.ftp.connect(self.config["host"], self.config.get("port", 1337), timeout=30)
         self.ftp.login()
@@ -285,7 +286,8 @@ class Drive(Console):
         if not self.letter:
             return print("a folder, not a card: nothing to eject")
         left = card.eject(self.letter)
-        print("NOT EJECTED: " + left if left else f"{self.letter}: is ejected, the cable may leave")
+        print("NOT EJECTED: " + left if left else
+              f"Windows ejected drive {self.letter}. Check the VitaShell screen and finish USB mode on the console.")
 
 
 def signs_end(eboot):

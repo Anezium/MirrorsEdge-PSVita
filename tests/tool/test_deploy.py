@@ -105,6 +105,34 @@ def rotated_log(prefix, tail, segments):
         return (Path(tmp) / "boot.log.prev").read_bytes(), (Path(tmp) / "boot.log").read_bytes()
 
 
+class VitaUsbMode(unittest.TestCase):
+    def test_storage_even_after_windows_eject_blocks_ftp_before_connect(self):
+        # A present storage node can have code 47 and no drive letter.
+        storage = r"USB\VID_054C&PID_05D3\VITA"
+        stream = r"USB\VID_054C&PID_1337&MI_00\VITA"
+        with unittest.mock.patch.object(card, "present_usb_ids") as ids, \
+                unittest.mock.patch.object(install.ftplib, "FTP") as ftp:
+            for devices in ([storage], [stream, storage.lower()]):
+                ids.return_value = devices
+                with self.assertRaisesRegex(release.Refused, "VitaShell"):
+                    install.Console({"host": "test"})
+                ftp.assert_not_called()
+            ids.return_value = [stream]
+            install.Console({"host": "test"})
+            ftp.return_value.connect.assert_called_once()
+
+    def test_remote_input_needs_camera_and_no_storage(self):
+        camera = r"USB\VID_054C&PID_1337&MI_00\VITA"
+        with unittest.mock.patch.object(card, "WINDOWS", True), \
+                unittest.mock.patch.object(card, "present_usb_ids") as ids:
+            for devices in ([], [camera, r"USB\VID_054C&PID_05D3\VITA"], [camera.replace("MI_00", "MI_02")]):
+                ids.return_value = devices
+                with self.assertRaises(release.Refused):
+                    card.require_network_mode(remote_input=True)
+            ids.return_value = [camera]
+            card.require_network_mode(remote_input=True)
+
+
 class BootLog(unittest.TestCase):
     def test_long_bounded_launch(self):
         prefix = (b"MEDGE0001 boot v536/43 log=bounded\nbuild receipt: 123\n"

@@ -22,6 +22,30 @@ REMOVABLE = 2
 MARGIN = 200 << 20  # bytes that stay free
 
 
+def present_usb_ids():
+    """Include devices held for eject (code 47), even after the volume disappeared."""
+    if not WINDOWS:
+        return []
+    cm = ctypes.WinDLL("cfgmgr32")
+    flags = 0x101  # CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT
+    size = ctypes.c_uint32()
+    if cm.CM_Get_Device_ID_List_SizeW(ctypes.byref(size), "USB", flags) or not size.value:
+        raise Refused("Cannot check VitaShell USB state on Windows. Stop the transfer.")
+    ids = ctypes.create_unicode_buffer(size.value)
+    if cm.CM_Get_Device_ID_ListW("USB", ids, size.value, flags):
+        raise Refused("USB devices changed during the VitaShell check. Stop the transfer.")
+    return ids[:].rstrip("\0").split("\0")
+
+
+def require_network_mode(*, remote_input=False):
+    devices = [name.upper() for name in present_usb_ids()]
+    if any(name.startswith("USB\\VID_054C&PID_05D3\\") for name in devices):
+        raise Refused("VitaShell USB storage is still present. Stop FTP and remote input. "
+                      "Check the console screen and finish USB mode before resuming.")
+    if remote_input and WINDOWS and not any(name.startswith("USB\\VID_054C&PID_1337&MI_00\\") for name in devices):
+        raise Refused("No vitastream camera. Stop remote input and check the console screen.")
+
+
 def kernel():
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     k.CreateFileW.restype = ctypes.c_void_p

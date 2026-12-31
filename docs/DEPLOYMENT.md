@@ -40,6 +40,12 @@ installs without a receipt and keeps the reason on the console.
 
 ### The memory card as a drive of the PC
 
+Windows can release the drive while the Vita still exposes USB storage (VID_054C, PID_05D3,
+including code 47). Stop FTP and remote input while this device is present. Verify the USB dialog
+on the console before ending USB mode. Never automate SELECT, close VitaShell or cycle the cable
+to recover an unknown screen. Resume network access only after the storage device disappears.
+On Windows `card.require_network_mode()` checks this before each FTP connection.
+
 Wi-Fi is the default. For a large release, `--drive X:` writes to the memory card that the USB mode of VitaShell shows on the PC:
 
     python tools/deploy/install.py CONFIG plan --drive X: --files-at \\wsl.localhost\NAME
