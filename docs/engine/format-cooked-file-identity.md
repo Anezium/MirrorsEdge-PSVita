@@ -57,7 +57,12 @@ preserves it for one combination of SHA-256 values.
 - The native retention cooker hashes to
   `3e63c792b44608b700774019d29cf3a849e0d61cdebbe4ed5c4536cb7758c93d`.
 
-If either changes, CMake uses the raw list digest and derives the NRM1 revision
+The runtime change to Session checkpoint dispatch in 00.06 also accepts the exact
+list digest `ae716778c04ddddb8dfc9807ecc68049054c2f124f4144ce66fc54ea6d17825e` with
+the same retention cooker. Only the runtime methods and private signature in
+`me_sp01.cpp` and `me_sp01.h` differ within the list. Neither is used by a writer.
+
+For any other pair, CMake uses the raw list digest and derives the NRM1 revision
 from that digest and the cooker hash. The reader checks are unchanged. Keep LF
 attributes on every input. Never refresh the mapping after a format edit.
 
